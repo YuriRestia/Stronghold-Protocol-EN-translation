@@ -249,7 +249,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
   // `swing`: the phase of the missile's sideways sway (bomb below)
   const queueBomb = (land, x, y, tv = null, swing = 0) => {
-    const h = bombLift(x, y, 0), len = Math.max(0.266667, (6.457 + h) / SPEED);
+    // at under half the shells' speed (the user, 2026-11-28: "can we also slow the missile speed?"), but never longer
+    // than its own fall, so it still lands as the sim's missile hits
+    const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), (6.457 + h) / (SPEED * 0.45)));
     drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing });
   };
   // The prefab IS the fall: its clip drops the missile (node `fixed`, with `daodan` on) from (0.05, 3.73, −5.27) onto the
@@ -267,9 +269,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; }
       const k = Math.min(1, Math.max(0, age / d.len)), s = 1 - k * k, u = d.lift * s;
       // its fall from above, with a sideways sine sway (the user, 2026-11-28: "fall from above like before, but with a
-      // sinusoidal factor in their trajectory"; a curve in from the side was rejected): about 2 swings over the fall,
-      // the sway fading out so it lands on its enemy; `d.swing` sets the phase and side so a wave's missiles differ
-      const wob = 0.22 * s * Math.sin(s * 4 * Math.PI + (d.swing || 0));
+      // sinusoidal factor in their trajectory"; a curve in from the side was rejected): one lazy swing over the fall (two
+      // were "too much frequency ... it should be more laxed"), the sway fading out so it lands on its enemy; `d.swing`
+      // sets the phase so a wave's missiles differ
+      const wob = 0.3 * s * Math.sin(s * 2 * Math.PI + (d.swing || 0));
       out[0] = d.x - 10 + M_DIR[0] * u + wob; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
       return out;
     };
@@ -279,14 +282,94 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     // Its clip runs on the effect's own time, which a playback speed does not slow (the prefab's `usePlaybackSpeed` is off:
     // effect.js setPlayback), so the missile dropped in 0.267 s and switched off mid-air while the effect slid on (the user,
     // 2026-11-28: the airstrike had "the same issue"): its time is set each frame to the same share of the clip as of the fall
+    const body = missileBody(d.len);
     handle = ofx.spawn(BOMB_KEY, { pos: place([0, 0, 0], 0), groundZ: -d.z, rootRot: [0, 0, 0, 1] }, {
       important: true, delayShift: -2.75,
       track: (e) => {
         place(e.anchor, e.age);
         e.time = e.delay + Math.min(0.999, Math.max(0, e.age / d.len)) * M_CLIP;
-        if (e.age >= d.len + 0.1) { try { handle?.stop?.(); } catch { /* gone */ } }
+        if (body) { e.worldOv = BOMB_NO_BODY; moveBody(body, e); }
+        if (e.age >= d.len + 0.1) { try { handle?.stop?.(); } catch { /* gone */ } dropBody(body); }
       },
     });
+    if (!handle) dropBody(body);
+  };
+  // ---- the airstrike missile's own body (the user, 2026-11-28: "come up with a sprite for a missile with red seeker
+  // that's suitable here"): drawn here once — a gunmetal body with brass bands and tail fins (the steam-age look of his
+  // Victoria), a red glass seeker in its nose with a blinking red glow — over the official missile's flame and smoke,
+  // whose own body (node 6 `daodan`, a mesh particle) is moved 500 units below the board, out of sight
+  const BOMB_NO_BODY = new Map([[6, Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1])]]);
+  const M_W = 48, M_H = 160, M_LEN_TILES = 0.62;
+  let mTex = null, gTex = null;
+  const bodies = new Set();   // { sp, glow, until }
+  const missileTextures = () => {
+    if (mTex || typeof document === 'undefined' || !fx?.P) return mTex;
+    const P = fx.P, c = document.createElement('canvas');
+    c.width = M_W; c.height = M_H;
+    const g = c.getContext('2d');
+    const metal = (x0, x1) => { const l = g.createLinearGradient(x0, 0, x1, 0); l.addColorStop(0, '#1d2127'); l.addColorStop(0.45, '#9aa3ad'); l.addColorStop(0.6, '#5d656e'); l.addColorStop(1, '#16191e'); return l; };
+    // tail fins (the missile points down: the tail is at the top)
+    g.fillStyle = '#2a2f36';
+    for (const s of [-1, 1]) {
+      g.beginPath(); g.moveTo(24 + s * 8, 26); g.lineTo(24 + s * 23, 6); g.lineTo(24 + s * 23, 0); g.lineTo(24 + s * 8, 8); g.closePath(); g.fill();
+    }
+    g.fillStyle = '#3a4048'; g.fillRect(22, 0, 4, 24);   // the fin seen edge-on
+    // body
+    g.fillStyle = metal(14, 34); g.fillRect(14, 10, 20, 112);
+    // brass bands
+    const brass = g.createLinearGradient(14, 0, 34, 0);
+    brass.addColorStop(0, '#5a3d14'); brass.addColorStop(0.45, '#f0c46a'); brass.addColorStop(1, '#4a3210');
+    g.fillStyle = brass; g.fillRect(13, 22, 22, 6); g.fillRect(13, 98, 22, 6);
+    // nose cone
+    g.fillStyle = metal(14, 34);
+    g.beginPath(); g.moveTo(14, 122); g.lineTo(34, 122); g.lineTo(31, 140); g.lineTo(17, 140); g.closePath(); g.fill();
+    // the red seeker: a glass dome with a hot centre and a highlight
+    const r = g.createRadialGradient(22, 146, 1, 24, 147, 11);
+    r.addColorStop(0, '#ffd0c8'); r.addColorStop(0.25, '#ff3a2a'); r.addColorStop(0.7, '#a80a06'); r.addColorStop(1, '#3a0000');
+    g.fillStyle = r; g.beginPath(); g.ellipse(24, 146, 9, 11, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); g.ellipse(21, 142, 2.5, 3.5, -0.4, 0, Math.PI * 2); g.fill();
+    mTex = P.Texture.from(c);
+    const gc = document.createElement('canvas');
+    gc.width = gc.height = 64;
+    const gg = gc.getContext('2d'), rg = gg.createRadialGradient(32, 32, 0, 32, 32, 32);
+    rg.addColorStop(0, 'rgba(255,90,70,1)'); rg.addColorStop(0.3, 'rgba(255,30,20,0.6)'); rg.addColorStop(1, 'rgba(255,0,0,0)');
+    gg.fillStyle = rg; gg.fillRect(0, 0, 64, 64);
+    gTex = P.Texture.from(gc);
+    return mTex;
+  };
+  const missileBody = (len) => {
+    const layers = fx?.ctx?.layers;
+    if (!missileTextures() || !layers?.fxNormal || !layers?.fxAdd) return null;
+    const P = fx.P;
+    const sp = new P.Sprite(mTex), glow = new P.Sprite(gTex);
+    sp.anchor.set(0.5, 0.5); glow.anchor.set(0.5, 0.5);
+    glow.blendMode = P.BLEND_MODES.ADD;
+    sp.visible = glow.visible = false;
+    layers.fxNormal.addChild(sp); layers.fxAdd.addChild(glow);
+    const b = { sp, glow, until: shellT + len + 0.3, lx: null, ly: null, rot: 0 };
+    bodies.add(b);
+    return b;
+  };
+  /** The body on the missile's node (`fixed`, node 2: its clip's fall), turned along its motion on the screen. */
+  const moveBody = (b, e) => {
+    const w = e.world?.[2], a = e.anchor;
+    const bx = (w ? w[12] : a[0]) + 10, by = (w ? w[13] : a[1]) + 9, bz = -(w ? w[14] : a[2]);
+    const p = proj(bx, by, bz);
+    if (!p || !Number.isFinite(p.x)) return;
+    const x = p.x, y = p.y, s = p.s || 64;
+    if (b.lx != null && Math.hypot(x - b.lx, y - b.ly) > 0.5) b.rot = Math.atan2(y - b.ly, x - b.lx) - Math.PI / 2;
+    b.lx = x; b.ly = y;
+    const k = (M_LEN_TILES * s) / M_H;
+    b.sp.position.set(x, y); b.sp.rotation = b.rot; b.sp.scale.set(k, k); b.sp.visible = true;
+    // the seeker's glow at the nose, blinking
+    const nx = x - Math.sin(b.rot) * 0.42 * M_H * k, ny = y + Math.cos(b.rot) * 0.42 * M_H * k;
+    b.glow.position.set(nx, ny); b.glow.scale.set(k * 0.9, k * 0.9);
+    b.glow.alpha = 0.55 + 0.45 * Math.sin(shellT * 28); b.glow.visible = true;
+  };
+  const dropBody = (b) => {
+    if (!b || !bodies.has(b)) return;
+    bodies.delete(b);
+    b.sp.destroy(); b.glow.destroy();
   };
   // `maxLen`: the artillery's shells fall within one shot gap, so one is in the air at a time (the user, 2026-11-28: "i
   // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
@@ -307,6 +390,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // projectiles projectile_enemy_acstmr main / hit] — the user, 2026-11-28: "the artillery shell and effects should be
   // armor piercer" (the pick from the candidate clips; the reskin's own shell hit "look like a joke" next to Horn's S3)
   const AP_SHELL = 'enemy_acstmr_move', AP_BLAST = 'enemy_acstmr_explode';
+  // its shell drawn at half size, about the reskin's shell it replaces (the user, 2026-11-28: "scale the armor piercer
+  // shell to be more in line with the current artillery shell, it's too big"); the blast keeps its own size
+  const AP_SCALE = 0.5;
   /** Turns a flying effect along unit direction u (battle frame), as the wiring turns a flight: yaw in the board plane,
    *  pitch with the climb (vfx/wiring.js flights). */
   const aim = (e, u) => { e.mirror = false; e.yaw = Math.atan2(u[1], u[0]); e.pitch = Math.atan2(-u[2], Math.hypot(u[0], u[1])); };
@@ -314,7 +400,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const apFly = (from, u, run, len, ease, follow = null) => {
     let handle = null;
     handle = ofx.spawn(AP_SHELL, { pos: from.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
-      important: true, loop: true,
+      important: true, loop: true, rootScale: AP_SCALE,
       track: (e) => {
         const k = Math.min(1, Math.max(0, e.age / len)), s = ease ? k * k : 1 - (1 - k) * (1 - k);
         const o = follow ? follow() : from;
@@ -617,6 +703,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         const d = drops.splice(i, 1)[0];
         if (d.bomb) bomb(d); else if (d.ap) apDrop(d); else drop(d);
       }
+      // a missile body whose effect ended without its last frame (killed, the tier cut it) goes with its time
+      for (const b of bodies) if (shellT >= b.until) dropBody(b);
       for (const [k, m] of shellMarks) {
         if (shellT < m.until) continue;
         for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
@@ -633,6 +721,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const p of puffs.splice(0)) { try { p.h.stop?.(); } catch { /* gone */ } }
       for (const m of shellMarks.values()) for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
       shellMarks.clear(); rangeAt.clear(); drops.length = 0;
+      for (const b of [...bodies]) dropBody(b);
       steam.clear(); leapOk.clear(); marks.clear();
     },
   };
