@@ -245,7 +245,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     }
     return 60;
   };
-  // `swing`: which way and how far (tiles) the missile curves in before it locks on (bomb below)
+  // `swing`: the phase of the missile's sideways sway (bomb below)
   const queueBomb = (land, x, y, tv = null, swing = 0) => {
     const h = bombLift(x, y, 0), len = Math.max(0.266667, (6.457 + h) / SPEED);
     drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing });
@@ -264,11 +264,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // (guided: on its enemy as it walks, where it fell if it died)
       if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; }
       const k = Math.min(1, Math.max(0, age / d.len)), s = 1 - k * k, u = d.lift * s;
-      // a homing path, not a shell's straight drop (the user, 2026-11-28: "the missiles should perhaps fly a more dynamic
-      // path down"): it comes in from one side and bends onto its enemy (the sideways offset dies away as s², so the
-      // last stretch is straight down onto it), with a small corkscrew wobble that also fades out
-      const side = (d.swing || 0) * s * s, wob = 0.18 * s * Math.sin(s * 9 * Math.PI + (d.swing || 0) * 3);
-      out[0] = d.x - 10 + M_DIR[0] * u + side + wob; out[1] = d.y - 9 + M_DIR[1] * u + 0.6 * wob; out[2] = -d.z + M_DIR[2] * u;
+      // its fall from above, with a sideways sine sway (the user, 2026-11-28: "fall from above like before, but with a
+      // sinusoidal factor in their trajectory"; a curve in from the side was rejected): about 2 swings over the fall,
+      // the sway fading out so it lands on its enemy; `d.swing` sets the phase and side so a wave's missiles differ
+      const wob = 0.22 * s * Math.sin(s * 4 * Math.PI + (d.swing || 0));
+      out[0] = d.x - 10 + M_DIR[0] * u + wob; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
       return out;
     };
     let handle = null;
@@ -411,8 +411,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             const tv = views.get(t), land = fall + i * (Number(d.gap) || 0);
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
-            // the curve's side and width: alternating left / right, 1.5-3 tiles, varied by the missile's place in the wave
-            queueBomb(land, tv.x, tv.y, tv, (i % 2 ? 1 : -1) * (1.5 + 0.75 * ((i * 7 + (Number(d.shot) || 0)) % 3)));
+            // the sway's phase: spread over the wave's missiles so they do not sway in step
+            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI));
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land);
           });
           break;

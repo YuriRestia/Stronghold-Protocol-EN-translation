@@ -37,8 +37,8 @@ const START = Object.freeze({
   airDmg: 0.5,
   // [src: official projectile_enemy_stmkgt_s lifeTime 5.5 (index.json projectiles)] how long a shell of the airstrike takes to come down
   airFall: 5.5,
-  // [ASSUMED] at most 5 missiles a wave of the airstrike (3 waves: the user, 2026-11-28; 5 = the top of the counts offered), waiting for the user's OK
-  airPerWave: 5,
+  // [ASSUMED] at most 8 missiles a wave of the airstrike, 3 waves; user OK 2026-11-28 ("let's go with 8 missiles in one wave")
+  airPerWave: 8,
 });
 
 /** [key, label, unit, start value, step, hint]. */
