@@ -26,6 +26,7 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_marker_01', 'stmkgt_skill_02_range_01',
   // the artillery opening (Armor of the Empire's Appear) and the airstrike
   'enemy_vtsk_skill_01_trail_01', 'enemy_vtsk_skill_01_marker_01', 'enemy_vtsk_skill_01_range_01', 'enemy_vtsk_skill_01_hit_01',
+  'bombd_attack_01_trail', 'bombd_attack_01_range',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -190,22 +191,67 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const UP = [0, Math.cos(T30), -Math.sin(T30)];   // the model plane's up in the battle frame (Graphic tilt −30° about X)
   // the Graphic tilt · 180° about the plane's normal: the shell's path runs down instead of up
   const DROP_ROT = [0, Math.sin(T30 / 2), Math.cos(T30 / 2), 0];
-  const drops = [];   // { at, tv, x, y }
-  const dropAt = (out, d) => {
+  // The prefab's own path is 8.37 units (1.63 → 10): from where a target stands on a zoomed view its start could sit in
+  // the middle of the screen (the user, 2026-11-27: "the spawning in the middle of the screen issue"). So the shell starts
+  // `lift` further up its path — as far as it takes to be above the screen's top edge — and the whole effect comes down
+  // that much more over the flight (easing in, so the fall speeds up into the hit), at the prefab's own speed.
+  const PATH = 10 - 1.63, SPEED = PATH / DROP_LEN;
+  const drops = [];   // { at, tv, x, y, z, lift, len }
+  const dropAt = (out, d, age = Infinity) => {
     const v = d.tv && !d.tv.destroyed ? d.tv : null;
     if (v) { d.x = v.x; d.y = v.y; d.z = v.z || 0; }
-    // its path's end (1.5 to the side, 10 up the plane, turned over) on the target
-    out[0] = d.x - 10 + 1.5 + UP[0] * 10; out[1] = d.y - 9 + UP[1] * 10; out[2] = -(d.z || 0) + UP[2] * 10;
+    const k = Math.min(1, Math.max(0, age / d.len)), up = 10 + d.lift * (1 - k * k);
+    // its path's end (1.5 to the side, 10 up the plane, turned over) on the target, plus the lift still to come down
+    out[0] = d.x - 10 + 1.5 + UP[0] * up; out[1] = d.y - 9 + UP[1] * up; out[2] = -(d.z || 0) + UP[2] * up;
     return out;
+  };
+  /** How far up its path a shell must start to be off the top of the screen (0 when the prefab's start already is). */
+  const liftFor = (x, y, z) => {
+    for (let lift = 0; lift <= 60; lift += 2) {
+      const up = PATH + lift;
+      const p = proj(x + 1.5 - 0.14, y + UP[1] * up, z - UP[2] * up);   // board x, y and height of the shell's start
+      if (p && Number.isFinite(p.y) && p.y < -40) return lift;
+    }
+    return 60;
   };
   const drop = (d) => {
     if (!has(DROP_KEY)) return;
-    const pos = dropAt([0, 0, 0], d);
+    const pos = dropAt([0, 0, 0], d, 0);
     ofx.spawn(DROP_KEY, { pos, groundZ: -(d.z || 0), rootRot: DROP_ROT }, {
-      important: true, track: (e) => { if (d.tv) dropAt(e.anchor, d); },
+      important: true, track: (e) => dropAt(e.anchor, d, e.age),
     });
   };
-  const queueDrop = (fall, tv, x, y) => drops.push({ at: shellT + Math.max(0, fall - DROP_LEN), tv: tv || null, x, y, z: tv?.z || 0 });
+  // ---- the airstrike's bombs (the user, 2026-11-27: the airstrike and the artillery should not look the same): the
+  // bomber drone's own falling bomb (bombd_attack_01_trail, the flying body of enemy_1040_bombd's projectile_bombd — a
+  // bomb mesh with its smoke, trail and flame jet [src: official index.json units.enemy_1040_bombd refs]), dropped
+  // straight down from above the screen's top edge onto its tile, turned along its fall as the wiring turns a flight
+  // (vfx/wiring.js: yaw in the board plane, pitch with the climb), at the shells' speed, easing in
+  const BOMB_KEY = 'bombd_attack_01_trail';
+  const bombLift = (x, y, z) => {
+    for (let h = 4; h <= 60; h += 2) { const p = proj(x, y, z + h); if (p && Number.isFinite(p.y) && p.y < -40) return h; }
+    return 60;
+  };
+  const queueBomb = (land, x, y) => {
+    const h = bombLift(x, y, 0), len = Math.max(DROP_LEN, h / SPEED);
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, x, y, z: 0, lift: h, len });
+  };
+  const bomb = (d) => {
+    if (!has(BOMB_KEY)) return;
+    const at = (age) => { const k = Math.min(1, Math.max(0, age / d.len)); return -(d.z + d.lift * (1 - k * k)); };
+    let handle = null;
+    handle = ofx.spawn(BOMB_KEY, { pos: [d.x - 10, d.y - 9, at(0)], groundZ: -d.z, rootRot: [0, 0, 0, 1] }, {
+      important: true,
+      track: (e) => {
+        e.anchor[0] = d.x - 10; e.anchor[1] = d.y - 9; e.anchor[2] = at(e.age);
+        e.mirror = false; e.yaw = 0; e.pitch = -Math.PI / 2;   // straight down (dz > 0: pitch atan2(−dz, 0))
+        if (e.age >= d.len) { try { handle?.stop?.(); } catch { /* gone */ } }
+      },
+    });
+  };
+  const queueDrop = (land, tv, x, y) => {
+    const z = tv?.z || 0, lift = liftFor(x, y, z), len = Math.max(DROP_LEN, (PATH + lift) / SPEED);
+    drops.push({ at: shellT + Math.max(0, land - len), tv: tv || null, x, y, z, lift, len });
+  };
   const range = (fxKey, x, y) => {
     const k = `${Math.round(x)},${Math.round(y)}`;
     if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return false;
@@ -260,11 +306,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'artyShot': {
           sound('artyShot');
           if (v) wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
-          for (const t of Array.isArray(d.targets) ? d.targets : []) {
-            const tv = views.get(t);
-            mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, Number(d.fall) || 0);
-            if (tv) queueDrop(Number(d.fall) || 0, tv, tv.x, tv.y);
-          }
+          // shell k of the burst lands at fall + k · gap (the sim's order)
+          (Array.isArray(d.targets) ? d.targets : []).forEach((t, k) => {
+            const tv = views.get(t), land = (Number(d.fall) || 0) + k * (Number(d.gap) || 0);
+            mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, land);
+            if (tv) queueDrop(land, tv, tv.x, tv.y);
+          });
           break;
         }
         case 'artyHit': {
@@ -279,18 +326,19 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // every enemy marked, an area on each tile (a volley on all of them)
           const fall = Number(d.fall) || 0;
           for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`s${t}`, 'stmkgt_skill_02_marker_01', views.get(t), fall);
-          for (const [r, c] of Array.isArray(d.tiles) ? d.tiles : []) {
-            const k = `r${c},${r}`;
+          (Array.isArray(d.tiles) ? d.tiles : []).forEach(([r, c], i) => {
+            const land = fall + i * (Number(d.gap) || 0), k = `r${c},${r}`;
+            queueBomb(land, c, r);
             const m = shellMarks.get(k);
-            if (m) { m.until = Math.max(m.until, shellT + fall); continue; }
+            if (m) { m.until = Math.max(m.until, shellT + land); return; }
             const h = official('stmkgt_skill_02_range_01', c, r, { loop: true });
-            if (h) shellMarks.set(k, { hs: [h], until: shellT + fall });
-            queueDrop(fall, null, c, r);
-          }
+            if (h) shellMarks.set(k, { hs: [h], until: shellT + land });
+          });
           break;
         }
         case 'airHit':
-          official('enemy_vtsk_skill_01_hit_01', x, y);
+          // the bomber's own blast (bombd_attack_01_range: explosion, rocks, ground cracks), not the artillery's hit
+          if (!official('bombd_attack_01_range', x, y)) official('enemy_vtsk_skill_01_hit_01', x, y);
           // one sound and one shake a volley (its hits land in one frame)
           if (shellT - airAt > 0.1) { airAt = shellT; sound('landing'); shake?.(0.08, 0.25); }
           break;
@@ -436,7 +484,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       }
       // the shells' marks: each until its last shell comes down
       shellT += step;
-      for (let i = drops.length - 1; i >= 0; i--) if (shellT >= drops[i].at) drop(drops.splice(i, 1)[0]);
+      for (let i = drops.length - 1; i >= 0; i--) {
+        if (shellT < drops[i].at) continue;
+        const d = drops.splice(i, 1)[0];
+        if (d.bomb) bomb(d); else drop(d);
+      }
       for (const [k, m] of shellMarks) {
         if (shellT < m.until) continue;
         for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }

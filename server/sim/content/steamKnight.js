@@ -311,18 +311,20 @@ export function steamKnightKit(bb, raw) {
       const artyShot = (i) => {
         const fall = ARTY.mark - ARTY.first;
         const marked = shellFoes().slice(0, ARTY.burst);
-        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: marked.map((e) => e.id), fall });
-        battle.after(fall, () => {
+        // a burst's shells come down one after another over the gap to the next shot (the user, 2026-11-27: "the
+        // shells shouldn't come down at the same time ... It's a barrage"): shell k at fall + k · gap
+        const gap = ARTY.every / ARTY.burst;
+        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: marked.map((e) => e.id), fall, gap });
+        const live = (e) => e.alive && !e.hidden;
+        const taken = new Set();
+        marked.forEach((m, k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;
-          const amount = unit.s.atk * cfg().artyDmg;
-          const live = (e) => e.alive && !e.hidden;
-          const used = new Set(marked.filter(live));
-          const spare = shellFoes().filter((e) => !used.has(e));
-          for (const m of marked) {
-            const e = live(m) ? m : spare.shift();
-            if (e) shellHit('artyHit', e, amount, 'artillery');
-          }
-        }, { owner: unit });
+          // its own enemy wherever it went; one that died meanwhile: the next enemy there now no shell of this burst took
+          const e = live(m) ? m : shellFoes().find((f) => !taken.has(f) && !marked.includes(f));
+          if (!e) return;
+          taken.add(e);
+          shellHit('artyHit', e, unit.s.atk * cfg().artyDmg, 'artillery');
+        }, { owner: unit }));
       };
 
       // ---- the airstrike while he is up in a leap (AIR_AREA): every shot on every enemy at once (the user, 2026-11-27:
@@ -338,22 +340,22 @@ export function steamKnightKit(bb, raw) {
           if (!tiles.some(([a, b]) => a === r && b === col)) tiles.push([r, col]);
         }
         const fall = has(c.airFall) ? c.airFall : 0;
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: foes.map((e) => e.id), tiles, fall });
-        battle.after(fall, () => {
+        // the volley's shells land one after another over the gap to the next volley (a barrage, as the artillery)
+        const gap = ARTY.every / tiles.length;
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: foes.map((e) => e.id), tiles, fall, gap });
+        const hit = new Set();
+        tiles.forEach(([r, col], k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;
           const amount = unit.s.atk * cfg().airDmg;
-          const hit = new Set();
-          for (const [r, col] of tiles) {
-            battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: col, y: r });
-            for (const f of battle.enemies) {
-              if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
-              if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {
-                hit.add(f);
-                battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
-              }
+          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: col, y: r });
+          for (const f of battle.enemies) {
+            if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
+            if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {
+              hit.add(f);
+              battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
             }
           }
-        }, { owner: unit });
+        }, { owner: unit }));
       };
 
       // ---- the standing Zantetsuken (his official charge, no dash): stance, then thrust; 3 hits at its strike frame
