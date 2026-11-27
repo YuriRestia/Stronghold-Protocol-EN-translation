@@ -2321,9 +2321,11 @@ export class UnitView {
     this.root.position.set(bx, by);
     this.root.alpha = alpha;
     // (fork) the Steam Knight ally sorts with the operators by depth like any unit (the user, 2026-11-27: always over
-    // them "feels odd"; the 2026-11-24 lift of 30 is gone)
-    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, this._planeDepth());
-    if (this.info.defId === 'enemy_1533_stmkgt') this.ctx.skFront = { v: this, z: zi };
+    // them "feels odd"; the 2026-11-24 lift of 30 is gone). He is an enemy record, so his skin's plane is the enemies'
+    // (PLANE_DEPTH.enemy), which put him 5 over every operator of his row: as an ally he takes the allies' plane.
+    const sk = this.info.defId === 'enemy_1533_stmkgt';
+    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
+    if (sk) this.ctx.skFront = { v: this, z: zi };
     else if (this.isEnemy && this.ctx.skFront?.v.alive && !this.ctx.skFront.v.destroyed) {
       // and the enemies over him (the user, 2026-11-25): the ones his body would cover, up to the row behind him
       const k = this.ctx.skFront, dy = this.y - k.v.y;
