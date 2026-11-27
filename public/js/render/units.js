@@ -2340,25 +2340,12 @@ export class UnitView {
     if (lungeK) { const q = cam.project(this.x + this.gx + lx, this.y + this.gy + ly, this.z + this.hover + this.lift, LG_P); bx = q.x; by = q.y; }
     this.root.position.set(bx, by);
     this.root.alpha = alpha;
-    // (fork) the Steam Knight ally sorts with the operators by depth like any unit (the user, 2026-11-27: always over
-    // them "feels odd"; the 2026-11-24 lift of 30 is gone). He is an enemy record, so his skin's plane is the enemies'
-    // (PLANE_DEPTH.enemy), which put him 5 over every operator of his row: as an ally he takes the allies' plane.
-    // (the user, 2026-11-27: "I kinda don't want him to be in front of vina", "his towering size behind her") he also
-    // stands just behind the operators of his own row and tile: 1 of the 50 a row is worth, the row behind stays behind him
+    // (fork) the Steam Knight ally sorts by depth exactly like an operator, no special order (the user, 2026-11-27: "let's
+    // get rid of special cases"). He is an enemy record, so his skin's plane would be the enemies' (PLANE_DEPTH.enemy, 5
+    // over every operator of his row): as an ally he takes the allies' plane. `skFront` is his shadow's (_skShade).
     const sk = this.info.defId === 'enemy_1533_stmkgt';
-    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth()) - (sk ? 1 : 0);
-    // ...except in his big moves (the user, 2026-11-27, option A: crouched for the boost Vina's sprite covered him): while
-    // the stance, the boost or the blow plays he steps in front of his row (30 of the 50 a row is worth), back behind after
-    if (sk) {
-      const clip = this.actor?.spine?.state?.tracks?.[0]?.animation?.name;
-      if (SK_FRONT_CLIPS.has(clip)) zi += 31;
-    }
+    const zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
     if (sk) this.ctx.skFront = { v: this, z: zi };
-    else if (this.isEnemy && this.ctx.skFront?.v.alive && !this.ctx.skFront.v.destroyed) {
-      // and the enemies over him (the user, 2026-11-25): the ones his body would cover, up to the row behind him
-      const k = this.ctx.skFront, dy = this.y - k.v.y;
-      if (dy < 1.3 && dy > -0.5 && Math.abs(this.x - k.v.x) < 2) zi = Math.max(zi, k.z + 1 - dy);
-    }
     this.root.zIndex = zi;
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
     if (this._cull(bx, by, s, dt)) return;
@@ -3507,8 +3494,6 @@ export const PLANE_DEPTH = Object.freeze({ ally: -0.1, enemy: -0.152 });
  * [ASSUMED] width 2.6 tiles (his tile and half of each side's), depth 0.7 of that, shade up to 45 % towards a cool
  * grey: start values waiting for the user's look
  */
-/** (fork) The Steam Knight's clips in which he is drawn in front of his row: the stance, the boost, the blow (FORMS above). */
-const SK_FRONT_CLIPS = new Set(['Skill_1_Begin_A', 'Boost_A', 'Skill_1_Attack_A']);
 const SK_SHADOW = Object.freeze({ width: 2.6, depthK: 0.7, shade: 0.45, color: 0x3a3a4a });
 /** The camera's view direction in the Unity battle frame (z = −height): the official 30° pitch. */
 const VIEW_F = [0, Math.sin(Math.PI / 6), Math.cos(Math.PI / 6)];
