@@ -51,6 +51,8 @@ const ARTY = Object.freeze({ len: 6.033, first: 1.033, every: 0.5333, shots: 5, 
 // in waves"; "go with 3 waves of missiles"): 3 waves, each landing before the next is fired; the missiles a wave holds
 // at most are a panel value, `airPerWave`
 const AIR_WAVES = 3;
+// [ASSUMED] the beat a wave's missiles land on, 0.12 s apart (the user, 2026-11-28: "the missiles fly in too slow. Give it a rhythm"; no official value), waiting for the user's OK
+const AIR_BEAT = 0.12;
 /** Squared distance from `e` to the nearest of `pts` (Infinity with none): the spread's spacing measure. */
 const nearest2 = (e, pts) => {
   let m = Infinity;
@@ -404,8 +406,9 @@ export function steamKnightKit(bb, raw) {
           aimed.push(best);
         }
         for (const e of aimed) airHits.set(e, (airHits.get(e) || 0) + 1);
-        // the volley's missiles land one after another over the gap to the next volley (a barrage, as the artillery)
-        const gap = ARTY.every / aimed.length;
+        // the wave's missiles land one after another on a steady beat (the user, 2026-11-28: "Give it a rhythm"; they
+        // were spread over the whole 0.53 s gap)
+        const gap = AIR_BEAT;
         battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap });
         const hit = new Set();
         aimed.forEach((e, k) => battle.after(fall + k * gap, () => {
@@ -421,6 +424,8 @@ export function steamKnightKit(bb, raw) {
             }
           }
         }, { owner: unit }));
+        // the wave's span: the next wave is fired once its last missile is down (at least the old one shot gap)
+        return fall + Math.max(ARTY.every, aimed.length * gap);
       };
 
       // ---- the standing Zantetsuken (his official charge, no dash): stance, then thrust; 3 hits at its strike frame
@@ -643,7 +648,7 @@ export function steamKnightKit(bb, raw) {
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
           // the airstrike (panel damage set): he stays up for its shots ('air'), then lands
-          if (has(cfg().airDmg)) { setPhase('air', { shots: 0 }); airHits.clear(); return; }
+          if (has(cfg().airDmg)) { setPhase('air', { shots: 0, airNext: 0 }); airHits.clear(); return; }
           const spot = bestLanding();   // read again at the landing: the field has moved on
           if (!spot) { endBunker(); return; }
           sk.beginLanding(spot.c, spot.r, spot.d, true);
@@ -765,8 +770,8 @@ export function steamKnightKit(bb, raw) {
           case 'air':
             // up in the leap: a wave from the start and one each time the last is down, then he comes down where the field
             // is best now, once the last wave has landed
-            while (sk.shots < AIR_WAVES && sk.t >= sk.shots * airWave() - 1e-9) airShot(sk.shots++);
-            if (sk.t >= AIR_WAVES * airWave() - 1e-9) {
+            while (sk.shots < AIR_WAVES && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
+            if (sk.shots >= AIR_WAVES && sk.t >= sk.airNext - 1e-9) {
               const spot = bestLanding();
               if (!spot) { endBunker(); break; }
               sk.beginLanding(spot.c, spot.r, spot.d, true);

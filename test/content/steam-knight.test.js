@@ -411,6 +411,8 @@ test('the airstrike: he stays up for 3 waves, each down before the next, coverin
   // a wave = its 0.5 s fall + the 0.5333 s its missiles land over
   assert.ok(Math.abs(h.b.time - t0 - 3 * (0.5 + 0.5333)) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the waves`);
   assert.equal(skFx(h, 'airShot').length, 3);
+  // a wave's missiles land on a steady 0.12 s beat
+  for (const s of skFx(h, 'airShot')) assert.equal(s.gap, 0.12);
   // every wave's missiles are down before the next wave is fired
   assert.equal(skFx(h, 'airHit').length, 6, 'all landed before he comes down');
   // the two side by side share one missile; the far one gets its own

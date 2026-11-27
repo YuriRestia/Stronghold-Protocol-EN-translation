@@ -26,7 +26,7 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_marker_01', 'stmkgt_skill_02_range_01',
   // the artillery opening (Armor of the Empire's Appear) and the airstrike
   'enemy_vtsk_skill_01_trail_01', 'enemy_vtsk_skill_01_marker_01', 'enemy_vtsk_skill_01_range_01', 'enemy_vtsk_skill_01_hit_01',
-  'enemy_emppnt_attack_01_trail', 'enemy_emppnt_attack_01_hit',
+  'enemy_emppnt_attack_01_hit',
   // the artillery's shell and blast (the user, 2026-11-28: "the artillery shell and effects should be armor piercer")
   'enemy_acstmr_move', 'enemy_acstmr_explode',
 ]);
@@ -232,12 +232,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     });
   };
   // ---- the airstrike's missiles (the user, 2026-11-27: the airstrike should not look like the artillery; "surely we
-  // have a missile somewhere"): the Empire artillery enemy's missile (enemy_emppnt_attack_01_trail, the flying body of
-  // enemy_1112_emppnt's projectile_enemy_emppnt — its `daodan` with flame, black smoke and speed lines [src: official
-  // index.json units.enemy_1112_emppnt modes attack projectileKey]), dropped straight down from above the screen's top
-  // edge onto its tile, turned along its fall as the wiring turns a flight (vfx/wiring.js: yaw in the board plane, pitch
-  // with the climb), at the shells' speed, easing in
-  const BOMB_KEY = 'enemy_emppnt_attack_01_trail';
+  // have a missile somewhere"): they come down from above the screen's top edge onto their enemies along the line of the
+  // Empire artillery enemy's missile (enemy_emppnt_attack_01_trail, the flying body of enemy_1112_emppnt's
+  // projectile_enemy_emppnt [src: official index.json units.enemy_1112_emppnt modes attack projectileKey]); drawn by us
+  // (`bomb` below)
   /** How far back along the missile's own line (beyond its 6.46-unit clip path) it must start to be off the screen's top. */
   const bombLift = (x, y, z) => {
     for (let h = 0; h <= 60; h += 2) {
@@ -249,100 +247,73 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
   // `swing`: the phase of the missile's sideways sway (bomb below)
   const queueBomb = (land, x, y, tv = null, swing = 0) => {
-    // at under half the shells' speed (the user, 2026-11-28: "can we also slow the missile speed?"), but never longer
-    // than its own fall, so it still lands as the sim's missile hits
-    const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), (6.457 + h) / (SPEED * 0.45)));
+    // a quick 0.4 s drop from above the screen onto its beat (the user, 2026-11-28: "the missiles fly in too slow. Give it
+    // a rhythm" — they drifted down over their whole 1.5 s fall; slowed before that at "can we also slow the missile
+    // speed?" from a 0.27 s streak), never longer than its own fall, so it still lands as the sim's missile hits
+    const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), 0.4));
     drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing });
   };
-  // The prefab IS the fall: its clip drops the missile (node `fixed`, with `daodan` on) from (0.05, 3.73, −5.27) onto the
-  // effect's own spot in 0.267 s, then switches the missile off [src: official prefab enemy_emppnt_attack_01_trail clip
-  // fixed localPosition, daodan / huoyan m_IsActive]. So it sits on the target, unturned, its clip slowed to last the
-  // whole fall (`speed`), and the effect itself slides in from further back along that same line, so the missile starts
-  // above the screen's top edge. (Turned and moved as a flight it was edge-on and its own drop went sideways: the user,
-  // 2026-11-28, "his airstrike lacks a projectile that falls onto the target")
-  const M_PATH = [0.05, 3.73, -5.27], M_LEN = Math.hypot(...M_PATH), M_CLIP = 0.266667;
+  // The missile is all ours now (the user, 2026-11-28: "your missiles should be shorter, white, have the same black
+  // outline like the other projectiles, the flame vfx should point the correct direction, its flame smaller, but have a
+  // longer smoke trail"): a drawn body, a small flame drawn behind it along its heading, and a smoke trail left hanging
+  // in the air behind it. The official missile prefab (its body hidden, its flame and short smoke kept) is no longer
+  // played: its flame pointed along its own line, not ours. The fall keeps the official missile's line — M_PATH, its
+  // clip's drop [src: official prefab enemy_emppnt_attack_01_trail clip fixed localPosition] — as the last stretch of
+  // one steady slide from above the screen's top edge.
+  const M_PATH = [0.05, 3.73, -5.27], M_LEN = Math.hypot(...M_PATH);
   const M_DIR = M_PATH.map((v) => v / M_LEN);
+  const flights = new Set();   // { d, t0, body, sx, sy }
   const bomb = (d) => {
-    if (!has(BOMB_KEY)) return;
-    const place = (out, age) => {
-      // (guided: on its enemy as it walks, where it fell if it died)
-      if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; }
-      // at a steady speed: eased in (1 − k²) it spent most of its fall above the screen and showed only in its last
-      // quarter second (the user, 2026-11-28: "check when it's actually flying")
-      const k = Math.min(1, Math.max(0, age / d.len)), s = 1 - k, u = d.lift * s;
-      // its fall from above, with a sideways sine sway (the user, 2026-11-28: "fall from above like before, but with a
-      // sinusoidal factor in their trajectory"; a curve in from the side was rejected): one lazy swing over the fall (two
-      // were "too much frequency ... it should be more laxed"), the sway fading out so it lands on its enemy; `d.swing`
-      // sets the phase so a wave's missiles differ
-      const ph = s * 2 * Math.PI + (d.swing || 0), wob = 0.3 * s * Math.sin(ph);
-      out[0] = d.x - 10 + M_DIR[0] * u + wob; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
-      // its heading, the path's own direction now (the user, 2026-11-28: "the path is curved but the missile doesn't
-      // point the way it's going"): per unit of k it falls the slide plus the clip's own drop down −M_DIR, and sways
-      // −d(wob)/ds sideways
-      const fall = d.lift + M_LEN, side = -0.3 * (Math.sin(ph) + s * 2 * Math.PI * Math.cos(ph));
-      d.vel = [-M_DIR[0] * fall + side, -M_DIR[1] * fall, -M_DIR[2] * fall];
-      return out;
-    };
-    let handle = null;
-    // (delayShift −2.75: the prefab's root waits 2.75 s before its drop [src: official prefab enemy_emppnt_attack_01_trail
-    // root FxDelay._delayTime 2.75] — stopped at the hit, ours never got to it: no missile was ever drawn)
-    // Its clip runs on the effect's own time, which a playback speed does not slow (the prefab's `usePlaybackSpeed` is off:
-    // effect.js setPlayback), so the missile dropped in 0.267 s and switched off mid-air while the effect slid on (the user,
-    // 2026-11-28: the airstrike had "the same issue"): its time is set each frame to the same share of the clip as of the fall
     const body = missileBody(d.len);
-    handle = ofx.spawn(BOMB_KEY, { pos: place([0, 0, 0], 0), groundZ: -d.z, rootRot: [0, 0, 0, 1] }, {
-      important: true, delayShift: -2.75,
-      track: (e) => {
-        place(e.anchor, e.age);
-        // the official flame and smoke turned with it: the root rotated from its own drop line (−M_DIR) onto the heading
-        if (d.vel) {
-          const vn = Math.hypot(d.vel[0], d.vel[1], d.vel[2]);
-          const a0 = -M_DIR[0], a1 = -M_DIR[1], a2 = -M_DIR[2], b0 = d.vel[0] / vn, b1 = d.vel[1] / vn, b2 = d.vel[2] / vn;
-          const q = [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0, 1 + a0 * b0 + a1 * b1 + a2 * b2];
-          const qn = Math.hypot(q[0], q[1], q[2], q[3]);
-          if (qn > 1e-6) { const r = e.rootRot || (e.rootRot = [0, 0, 0, 1]); r[0] = q[0] / qn; r[1] = q[1] / qn; r[2] = q[2] / qn; r[3] = q[3] / qn; }
-        }
-        e.time = e.delay + Math.min(0.999, Math.max(0, e.age / d.len)) * M_CLIP;
-        if (body) { e.worldOv = BOMB_NO_BODY; moveBody(body, e, Math.min(0.999, Math.max(0, e.age / d.len)), d.vel); }
-        if (e.age >= d.len + 0.1) { try { handle?.stop?.(); } catch { /* gone */ } dropBody(body); }
-      },
-    });
-    if (!handle) dropBody(body);
+    if (body) flights.add({ d, t0: shellT, body, sx: null, sy: null });
   };
-  // ---- the airstrike missile's own body (the user, 2026-11-28: "come up with a sprite for a missile with red seeker
-  // that's suitable here"): drawn here once — a gunmetal body with brass bands and tail fins (the steam-age look of his
-  // Victoria), a red glass seeker in its nose with a blinking red glow — over the official missile's flame and smoke,
-  // whose own body (node 6 `daodan`, a mesh particle) is moved 500 units below the board, out of sight
-  const BOMB_NO_BODY = new Map([[6, Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1])]]);
-  const M_W = 48, M_H = 160, M_LEN_TILES = 0.62;
-  let mTex = null, gTex = null;
-  const bodies = new Set();   // { sp, glow, until }
+  /** A missile's board point (x, y, height) `age` s into its fall; sets `d.vel`, its heading in the battle frame. */
+  const flightAt = (d, age, out) => {
+    // (guided: on its enemy as it walks, where it fell if it died)
+    if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; }
+    // at a steady speed: eased in (1 − k²) it spent most of its fall above the screen and showed only in its last
+    // quarter second (the user, 2026-11-28: "check when it's actually flying")
+    const k = Math.min(1, Math.max(0, age / d.len)), s = 1 - k, fall = d.lift + M_LEN, u = fall * s;
+    // its fall from above, with a sideways sine sway (the user, 2026-11-28: "fall from above like before, but with a
+    // sinusoidal factor in their trajectory"; a curve in from the side was rejected): one lazy swing over the fall (two
+    // were "too much frequency ... it should be more laxed"), the sway fading out so it lands on its enemy; `d.swing`
+    // sets the phase so a wave's missiles differ
+    const ph = s * 2 * Math.PI + (d.swing || 0), wob = 0.3 * s * Math.sin(ph);
+    out[0] = d.x + M_DIR[0] * u + wob; out[1] = d.y + M_DIR[1] * u; out[2] = (d.z || 0) - M_DIR[2] * u;
+    // its heading, the path's own direction now (the user, 2026-11-28: "the path is curved but the missile doesn't
+    // point the way it's going"): per unit of k it falls `fall` down −M_DIR and sways −d(wob)/ds sideways
+    const side = -0.3 * (Math.sin(ph) + s * 2 * Math.PI * Math.cos(ph));
+    d.vel = [-M_DIR[0] * fall + side, -M_DIR[1] * fall, -M_DIR[2] * fall];
+    return out;
+  };
+  // ---- its look, drawn here once (the user, 2026-11-28: "come up with a sprite for a missile with red seeker"; then
+  // "shorter, white, have the same black outline like the other projectiles"): a white body with a grey band and tail
+  // fins in a black outline, a red glass seeker in its nose with a blinking red glow; a small flame texture (hot base,
+  // orange tip) drawn behind it; the smoke is the fx atlas's own `smoke` puff
+  const M_W = 48, M_H = 112, M_LEN_TILES = 0.45;
+  let mTex = null, gTex = null, fTex = null;
+  const bodies = new Set();   // { sp, glow, flame, until, rot }
   const missileTextures = () => {
     if (mTex || typeof document === 'undefined' || !fx?.P) return mTex;
     const P = fx.P, c = document.createElement('canvas');
     c.width = M_W; c.height = M_H;
     const g = c.getContext('2d');
-    const metal = (x0, x1) => { const l = g.createLinearGradient(x0, 0, x1, 0); l.addColorStop(0, '#1d2127'); l.addColorStop(0.45, '#9aa3ad'); l.addColorStop(0.6, '#5d656e'); l.addColorStop(1, '#16191e'); return l; };
+    g.lineJoin = 'round';
+    const shape = (draw, fill) => { g.beginPath(); draw(); g.fillStyle = fill; g.fill(); g.lineWidth = 3; g.strokeStyle = '#000'; g.stroke(); };
+    const white = (x0, x1) => { const l = g.createLinearGradient(x0, 0, x1, 0); l.addColorStop(0, '#c9ced6'); l.addColorStop(0.4, '#ffffff'); l.addColorStop(1, '#aab1bb'); return l; };
     // tail fins (the missile points down: the tail is at the top)
-    g.fillStyle = '#2a2f36';
-    for (const s of [-1, 1]) {
-      g.beginPath(); g.moveTo(24 + s * 8, 26); g.lineTo(24 + s * 23, 6); g.lineTo(24 + s * 23, 0); g.lineTo(24 + s * 8, 8); g.closePath(); g.fill();
-    }
-    g.fillStyle = '#3a4048'; g.fillRect(22, 0, 4, 24);   // the fin seen edge-on
-    // body
-    g.fillStyle = metal(14, 34); g.fillRect(14, 10, 20, 112);
-    // brass bands
-    const brass = g.createLinearGradient(14, 0, 34, 0);
-    brass.addColorStop(0, '#5a3d14'); brass.addColorStop(0.45, '#f0c46a'); brass.addColorStop(1, '#4a3210');
-    g.fillStyle = brass; g.fillRect(13, 22, 22, 6); g.fillRect(13, 98, 22, 6);
-    // nose cone
-    g.fillStyle = metal(14, 34);
-    g.beginPath(); g.moveTo(14, 122); g.lineTo(34, 122); g.lineTo(31, 140); g.lineTo(17, 140); g.closePath(); g.fill();
-    // the red seeker: a glass dome with a hot centre and a highlight
-    const r = g.createRadialGradient(22, 146, 1, 24, 147, 11);
-    r.addColorStop(0, '#ffd0c8'); r.addColorStop(0.25, '#ff3a2a'); r.addColorStop(0.7, '#a80a06'); r.addColorStop(1, '#3a0000');
-    g.fillStyle = r; g.beginPath(); g.ellipse(24, 146, 9, 11, 0, 0, Math.PI * 2); g.fill();
-    g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); g.ellipse(21, 142, 2.5, 3.5, -0.4, 0, Math.PI * 2); g.fill();
+    for (const s of [-1, 1]) shape(() => { g.moveTo(24 + s * 8, 26); g.lineTo(24 + s * 21, 6); g.lineTo(24 + s * 21, 2); g.lineTo(24 + s * 8, 8); g.closePath(); }, '#e9ecf0');
+    // body, its nose squared off (the user, 2026-11-28: "the nose should be more squarish instead of looking like a
+    // glowing red nipple"): straight sides to a short chamfer and a flat front
+    shape(() => { g.moveTo(15, 8); g.lineTo(33, 8); g.lineTo(33, 90); g.lineTo(30, 96); g.lineTo(18, 96); g.lineTo(15, 90); g.closePath(); }, white(15, 33));
+    // a grey band
+    g.fillStyle = '#6d7480'; g.fillRect(16, 30, 16, 5);
+    g.lineWidth = 2; g.strokeStyle = '#000'; g.beginPath(); g.moveTo(15, 30); g.lineTo(33, 30); g.moveTo(15, 35); g.lineTo(33, 35); g.stroke();
+    // the red seeker: a flat square lens set in the front, outlined, with a glint
+    const r = g.createLinearGradient(0, 96, 0, 106);
+    r.addColorStop(0, '#ff5a46'); r.addColorStop(0.5, '#d01410'); r.addColorStop(1, '#6a0000');
+    shape(() => { g.rect(18, 96, 12, 9); }, r);
+    g.fillStyle = 'rgba(255,255,255,0.8)'; g.fillRect(20, 98, 3, 2);
     mTex = P.Texture.from(c);
     const gc = document.createElement('canvas');
     gc.width = gc.height = 64;
@@ -350,54 +321,80 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     rg.addColorStop(0, 'rgba(255,90,70,1)'); rg.addColorStop(0.3, 'rgba(255,30,20,0.6)'); rg.addColorStop(1, 'rgba(255,0,0,0)');
     gg.fillStyle = rg; gg.fillRect(0, 0, 64, 64);
     gTex = P.Texture.from(gc);
+    // the flame: its base at the bottom (on the missile's tail), its tip up (behind the missile)
+    const fc = document.createElement('canvas');
+    fc.width = 32; fc.height = 64;
+    const fg = fc.getContext('2d'), lg = fg.createLinearGradient(0, 64, 0, 0);
+    lg.addColorStop(0, 'rgba(255,255,230,1)'); lg.addColorStop(0.25, 'rgba(255,214,90,1)'); lg.addColorStop(0.6, 'rgba(255,120,30,0.8)'); lg.addColorStop(1, 'rgba(255,60,10,0)');
+    fg.fillStyle = lg; fg.beginPath(); fg.moveTo(16, 0); fg.quadraticCurveTo(30, 40, 22, 64); fg.lineTo(10, 64); fg.quadraticCurveTo(2, 40, 16, 0); fg.fill();
+    fTex = P.Texture.from(fc);
     return mTex;
   };
   const missileBody = (len) => {
     const layers = fx?.ctx?.layers;
     if (!missileTextures() || !layers?.fxNormal || !layers?.fxAdd) return null;
     const P = fx.P;
-    const sp = new P.Sprite(mTex), glow = new P.Sprite(gTex);
-    sp.anchor.set(0.5, 0.5); glow.anchor.set(0.5, 0.5);
-    glow.blendMode = P.BLEND_MODES.ADD;
-    sp.visible = glow.visible = false;
-    layers.fxNormal.addChild(sp); layers.fxAdd.addChild(glow);
-    const b = { sp, glow, until: shellT + len + 0.3, lx: null, ly: null, rot: 0 };
+    const sp = new P.Sprite(mTex), glow = new P.Sprite(gTex), flame = new P.Sprite(fTex);
+    sp.anchor.set(0.5, 0.5); glow.anchor.set(0.5, 0.5); flame.anchor.set(0.5, 1);
+    glow.blendMode = P.BLEND_MODES.ADD; flame.blendMode = P.BLEND_MODES.ADD;
+    sp.visible = glow.visible = flame.visible = false;
+    layers.fxNormal.addChild(sp); layers.fxAdd.addChild(glow, flame);
+    const b = { sp, glow, flame, until: shellT + len + 0.3, rot: 0 };
     bodies.add(b);
     return b;
   };
   /**
-   * The body where the missile is this frame — on the missile's node (`fixed`, node 2, whose clip drop is uneven), read
-   * from its world matrix a frame old and moved on by this frame's slide of the anchor (before the clip has run: the
-   * anchor plus the clip's drop still to come, share `kc`) — turned down the fall line as the screen shows it. (Turned by
-   * its frame-to-frame motion it flipped sideways when a frame barely moved; placed by the clip share alone it ran ahead
-   * of its flame — the user, 2026-11-28: "your missile sprites are bugged")
+   * A missile drawn at its board point `pt`, turned along its heading `vel` (battle frame) as the screen shows it — a
+   * point half a unit ahead, projected (turned by its frame-to-frame motion it flipped sideways when a frame barely
+   * moved: the user, 2026-11-28, "your missile sprites are bugged") — its flame behind its tail along that heading, and
+   * a smoke puff left in the air every few pixels it moves (a trail about a second long).
    */
-  const moveBody = (b, e, kc, vel = null) => {
-    const a = e.anchor, w = e.world?.[2], r = 1 - kc;
-    let ax, ay, az;
-    if (w && b.pa && Number.isFinite(w[12])) { ax = w[12] + a[0] - b.pa[0]; ay = w[13] + a[1] - b.pa[1]; az = w[14] + a[2] - b.pa[2]; }
-    else { ax = a[0] + M_PATH[0] * r; ay = a[1] + M_PATH[1] * r; az = a[2] + M_PATH[2] * r; }
-    b.pa = [a[0], a[1], a[2]];
-    const bx = ax + 10, by = ay + 9, bz = -az;
-    const p = proj(bx, by, bz);
+  const drawMissile = (f, pt, vel) => {
+    const b = f.body;
+    const p = proj(pt[0], pt[1], pt[2]);
     if (!p || !Number.isFinite(p.x)) return;
     const x = p.x, y = p.y, s = p.s || 64;
-    // (a point half a unit ahead along its heading — the path's direction, `vel` in the battle frame — else the fall line)
     const vn = vel ? Math.hypot(vel[0], vel[1], vel[2]) : 0;
     const h = vn > 1e-6 ? [vel[0] / vn, vel[1] / vn, vel[2] / vn] : [-M_DIR[0], -M_DIR[1], -M_DIR[2]];
-    const q = proj(bx + h[0] * 0.5, by + h[1] * 0.5, bz - h[2] * 0.5);
+    const q = proj(pt[0] + h[0] * 0.5, pt[1] + h[1] * 0.5, pt[2] - h[2] * 0.5);
     if (q && Number.isFinite(q.x) && Math.hypot(q.x - x, q.y - y) > 0.5) b.rot = Math.atan2(q.y - y, q.x - x) - Math.PI / 2;
-    const k = (M_LEN_TILES * s) / M_H;
+    const k = (M_LEN_TILES * s) / M_H, sn = Math.sin(b.rot), cs = Math.cos(b.rot);
     b.sp.position.set(x, y); b.sp.rotation = b.rot; b.sp.scale.set(k, k); b.sp.visible = true;
     // the seeker's glow at the nose, blinking
-    const nx = x - Math.sin(b.rot) * 0.42 * M_H * k, ny = y + Math.cos(b.rot) * 0.42 * M_H * k;
-    b.glow.position.set(nx, ny); b.glow.scale.set(k * 0.9, k * 0.9);
-    b.glow.alpha = 0.55 + 0.45 * Math.sin(shellT * 28); b.glow.visible = true;
+    const nose = 0.4 * M_H * k;
+    // (a small blink on the lens, not a blob)
+    b.glow.position.set(x - sn * nose, y + cs * nose); b.glow.scale.set(k * 0.4, k * 0.4);
+    b.glow.alpha = 0.35 + 0.35 * Math.sin(shellT * 28); b.glow.visible = true;
+    // the flame on its tail, pointing back along its heading, flickering
+    const tail = 0.44 * M_H * k, tx = x + sn * tail, ty = y - cs * tail;
+    // (its texture's tip is up, as the body's tail: turned as the body is, it points back — turned 180° more, as it was,
+    // it lay under the body, out of sight)
+    b.flame.position.set(tx, ty); b.flame.rotation = b.rot;
+    const fl = 0.85 + 0.3 * Math.random();
+    b.flame.scale.set(k * 0.75, k * 0.75 * fl); b.flame.visible = true;
+    // the smoke trail: a grey puff every 7 px of its way, growing and fading over a second where it was left
+    const tipX = tx + sn * 64 * k * 0.6, tipY = ty - cs * 64 * k * 0.6;
+    if (f.sx == null || Math.hypot(tipX - f.sx, tipY - f.sy) >= 7) {
+      f.sx = tipX; f.sy = tipY;
+      if (fx._room?.() !== false) {
+        fx.particle('smoke', tipX, tipY, { add: false, tint: 0xd6d6d6, life: 1.1, s0: (s / 128) * 0.16, s1: (s / 128) * 0.5,
+          a0: 0.55, a1: 0, vx: (Math.random() - 0.5) * 6, vy: -4 });
+      }
+    }
   };
   const dropBody = (b) => {
     if (!b || !bodies.has(b)) return;
     bodies.delete(b);
-    b.sp.destroy(); b.glow.destroy();
+    b.sp.destroy(); b.glow.destroy(); b.flame.destroy();
+  };
+  const _pt = [0, 0, 0];
+  /** Every frame: each missile in the air moved and drawn; gone as it lands. */
+  const stepFlights = () => {
+    for (const f of flights) {
+      const age = shellT - f.t0;
+      if (age >= f.d.len) { dropBody(f.body); flights.delete(f); continue; }
+      drawMissile(f, flightAt(f.d, age, _pt), f.d.vel);
+    }
   };
   // `maxLen`: the artillery's shells fall within one shot gap, so one is in the air at a time (the user, 2026-11-28: "i
   // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
@@ -769,6 +766,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         if (d.bomb) bomb(d); else if (d.ap) apDrop(d); else drop(d);
       }
       // a missile body whose effect ended without its last frame (killed, the tier cut it) goes with its time
+      stepFlights();
       for (const b of bodies) if (shellT >= b.until) dropBody(b);
       for (const [k, m] of shellMarks) {
         if (shellT < m.until) continue;
@@ -787,6 +785,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const m of shellMarks.values()) for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
       shellMarks.clear(); rangeAt.clear(); drops.length = 0;
       for (const b of [...bodies]) dropBody(b);
+      flights.clear();
       steam.clear(); leapOk.clear(); marks.clear();
     },
   };
