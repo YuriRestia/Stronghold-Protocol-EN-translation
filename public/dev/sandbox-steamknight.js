@@ -37,6 +37,8 @@ const START = Object.freeze({
   airDmg: 0.5,
   // [src: official projectile_enemy_stmkgt_s lifeTime 5.5 (index.json projectiles)] how long a shell of the airstrike takes to come down
   airFall: 5.5,
+  // [ASSUMED] at most 5 missiles a wave of the airstrike (3 waves: the user, 2026-11-28; 5 = the top of the counts offered), waiting for the user's OK
+  airPerWave: 5,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -53,8 +55,9 @@ const FIELDS = [
   ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from his last shot to the first shell landing (the rest follow one a shot gap); empty = the official 4.77'],
   ['artyRadius', 'Artillery blast radius', 'tiles', START.artyRadius, 0.05, 'start value, you set it: every enemy this close to a shell\'s impact is hit; empty = its target alone'],
   ['airRadius', 'Airstrike blast radius', 'tiles', START.airRadius, 0.05, 'start value, you set it: every enemy this close to a missile\'s impact is hit; empty = its target alone'],
-  ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 8 shells while he is up in a leap; empty = no airstrike'],
-  ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; shorter = the shells land sooner'],
+  ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
+  ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; each wave lands before the next fires, so he stays up about 3 × (this + 0.53 s)'],
+  ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
   ['atk', 'ATK', '', 1600, 50, 'official value (enemy_database atk), yours to change', true],

@@ -245,9 +245,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     }
     return 60;
   };
-  const queueBomb = (land, x, y, tv = null) => {
+  // `swing`: which way and how far (tiles) the missile curves in before it locks on (bomb below)
+  const queueBomb = (land, x, y, tv = null, swing = 0) => {
     const h = bombLift(x, y, 0), len = Math.max(0.266667, (6.457 + h) / SPEED);
-    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len });
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing });
   };
   // The prefab IS the fall: its clip drops the missile (node `fixed`, with `daodan` on) from (0.05, 3.73, −5.27) onto the
   // effect's own spot in 0.267 s, then switches the missile off [src: official prefab enemy_emppnt_attack_01_trail clip
@@ -262,8 +263,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const place = (out, age) => {
       // (guided: on its enemy as it walks, where it fell if it died)
       if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; }
-      const k = Math.min(1, Math.max(0, age / d.len)), u = d.lift * (1 - k * k);
-      out[0] = d.x - 10 + M_DIR[0] * u; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
+      const k = Math.min(1, Math.max(0, age / d.len)), s = 1 - k * k, u = d.lift * s;
+      // a homing path, not a shell's straight drop (the user, 2026-11-28: "the missiles should perhaps fly a more dynamic
+      // path down"): it comes in from one side and bends onto its enemy (the sideways offset dies away as s², so the
+      // last stretch is straight down onto it), with a small corkscrew wobble that also fades out
+      const side = (d.swing || 0) * s * s, wob = 0.18 * s * Math.sin(s * 9 * Math.PI + (d.swing || 0) * 3);
+      out[0] = d.x - 10 + M_DIR[0] * u + side + wob; out[1] = d.y - 9 + M_DIR[1] * u + 0.6 * wob; out[2] = -d.z + M_DIR[2] * u;
       return out;
     };
     let handle = null;
@@ -406,7 +411,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             const tv = views.get(t), land = fall + i * (Number(d.gap) || 0);
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
-            queueBomb(land, tv.x, tv.y, tv);
+            // the curve's side and width: alternating left / right, 1.5-3 tiles, varied by the missile's place in the wave
+            queueBomb(land, tv.x, tv.y, tv, (i % 2 ? 1 : -1) * (1.5 + 0.75 * ((i * 7 + (Number(d.shot) || 0)) % 3)));
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land);
           });
           break;

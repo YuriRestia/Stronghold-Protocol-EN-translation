@@ -395,7 +395,7 @@ test('the artillery shells are blasts: an enemy within the radius of the impact 
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the airstrike: he stays up for 8 volleys, each covering every enemy with spread blasts, then lands', () => {
+test('the airstrike: he stays up for 3 waves, each down before the next, covering every enemy with spread blasts, then lands', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1 } }, units: [], enemies: [] });
   h.step();
@@ -404,23 +404,59 @@ test('the airstrike: he stays up for 8 volleys, each covering every enemy with s
   const far = h.spawn('enemy_norm', { pos: [7, 12] });   // out of it
   const k = spawnSteamKnight(h.b, 'p1');
   h.runUntil(() => k.mem.sk.phase === 'leapUp', 60);
-  const hp0 = near.hp;
+  const hp0 = near.hp, farHp = far.hp;
   h.runUntil(() => k.mem.sk.phase === 'air', 3);
   const t0 = h.b.time;
   h.runUntil(() => k.mem.sk.phase === 'drop', 8);
-  assert.ok(Math.abs(h.b.time - t0 - 8 * 0.5333) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the shots`);
-  assert.equal(skFx(h, 'airShot').length, 8);
+  // a wave = its 0.5 s fall + the 0.5333 s its missiles land over
+  assert.ok(Math.abs(h.b.time - t0 - 3 * (0.5 + 0.5333)) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the waves`);
+  assert.equal(skFx(h, 'airShot').length, 3);
+  // every wave's missiles are down before the next wave is fired
+  assert.equal(skFx(h, 'airHit').length, 6, 'all landed before he comes down');
   // the two side by side share one missile; the far one gets its own
   for (const s of skFx(h, 'airShot')) assert.equal(s.targets.length, 2, `spread: ${s.targets}`);
   for (const s of skFx(h, 'airShot')) assert.ok(s.targets.includes(far.id) && (s.targets.includes(elite.id) !== s.targets.includes(near.id)));
-  const farHp = far.hp;
   h.run(1);
-  assert.equal(skFx(h, 'airHit').length, 16, '8 volleys x 2 missiles');
+  assert.equal(skFx(h, 'airHit').length, 6, '3 waves x 2 missiles');
   assert.ok(far.hp < farHp, 'the far enemy is hit');
-  // the neighbour, covered by the other's 3x3: 8 hits of 0.5 ATK, once a volley
+  // the neighbour, covered by the other's blast: 3 hits of 0.5 ATK, once a wave
   const dmg = hp0 - near.hp;
-  assert.ok(Math.abs(dmg - 8 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${dmg} = 8 x 0.5 ATK`);
+  assert.ok(Math.abs(dmg - 3 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${dmg} = 3 x 0.5 ATK`);
   assert.ok(elite.alive);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the airstrike waves hold at most airPerWave missiles, spread: the enemies the last waves missed come first', () => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 0.5, airPerWave: 2 } }, units: [], enemies: [] });
+  h.step();
+  const foes = [[3, 3], [3, 12], [9, 3], [9, 12]].map(([r, c]) => h.spawn('enemy_norm', { pos: [r, c] }));
+  h.b.on('tick', () => { for (const [i, e] of foes.entries()) { e.x = [3, 12, 3, 12][i]; e.y = [3, 3, 9, 9][i]; } });   // held apart
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'drop' && skFx(h, 'airShot').length > 0, 60);
+  const waves = skFx(h, 'airShot');
+  assert.equal(waves.length, 3);
+  for (const w of waves) assert.equal(w.targets.length, 2, 'two a wave');
+  // the first two waves take all four, none twice
+  assert.equal(new Set([...waves[0].targets, ...waves[1].targets]).size, 4, `${waves[0].targets} / ${waves[1].targets}`);
+  // and a wave's two are the far apart pair, not neighbours: their distance is the field's diagonal
+  const at = (id) => foes.find((e) => e.id === id);
+  const [p, q] = waves[0].targets.map(at);
+  assert.ok(Math.hypot(p.x - q.x, p.y - q.y) > 10, 'the first wave spreads across the field');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the artillery spreads: with shells in the air the next goes to the enemy furthest from their targets', () => {
+  const h = field({ panel: { ...PANEL, artyDmg: 1, artyFall: 3, artyRadius: 0.5 } });
+  const foes = [[7, 9], [7, 10], [2, 2]].map(([r, c]) => h.spawn('enemy_norm', { pos: [r, c] }));
+  h.b.on('tick', () => { for (const [i, e] of foes.entries()) { e.x = [9, 10, 2][i]; e.y = [7, 7, 2][i]; } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  h.runUntil(() => skFx(h, 'artyShot').length >= 2 || (h.step(), false), 10);
+  const [s0, s1] = skFx(h, 'artyShot').map((s) => s.targets[0]);
+  // whichever the first took, the second is not its next-door neighbour when a far one is free
+  const pair = new Set([foes[0].id, foes[1].id]);
+  assert.ok(!(pair.has(s0) && pair.has(s1)), `the second shell went far: ${s0}, ${s1}`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 

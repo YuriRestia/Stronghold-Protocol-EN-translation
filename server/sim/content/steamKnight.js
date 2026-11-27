@@ -43,13 +43,22 @@ const CLIP = Object.freeze({
 // enemy_database enemy_10027_vtsk Appear times 8]. A shell comes down when its mark ends: 5.8 s after the cast, so shell i
 // lands 5.8 − 1.033 s after it is fired. BURST: the user's 5.
 // (the user, 2026-11-28: the barrage "should be reduced in length", "fire less shells ... How about 5 shots": 5 shots;
-// the opening ends one shot gap after the last, its shells' fall is a panel value, `artyFall`; AIR_SHOTS keeps the 8)
+// the opening ends one shot gap after the last, its shells' fall is a panel value, `artyFall`)
 // (and, the same day: "get rid of the each shot turning into multiple on landing. just have 1 shell fall down for each
 // shot, as long as the shells shouldn't clump onto the same target unless there's no other option": burst 1)
 const ARTY = Object.freeze({ len: 6.033, first: 1.033, every: 0.5333, shots: 5, mark: 5.8, burst: 1 });
-const AIR_SHOTS = 8;
-// The airstrike in his leap (the user, 2026-11-27, "the airstrike sounds like a good plan"): the same 8 shots at the
-// same cadence while he is up, each on one enemy, a 3x3 area (the user: "a 3x3 area gets bombarded") [unverified: the
+// The airstrike in waves (the user, 2026-11-28: "too many missiles, too many squares ... the airstrikes should also comes
+// in waves"; "go with 3 waves of missiles"): 3 waves, each landing before the next is fired; the missiles a wave holds
+// at most are a panel value, `airPerWave`
+const AIR_WAVES = 3;
+/** Squared distance from `e` to the nearest of `pts` (Infinity with none): the spread's spacing measure. */
+const nearest2 = (e, pts) => {
+  let m = Infinity;
+  for (const p of pts) { const d = (e.x - p.x) * (e.x - p.x) + (e.y - p.y) * (e.y - p.y); if (d < m) m = d; }
+  return m;
+};
+// The airstrike in his leap (the user, 2026-11-27, "the airstrike sounds like a good plan"): waves of missiles (AIR_WAVES)
+// while he is up, each on one enemy, a 3x3 area (the user: "a 3x3 area gets bombarded") [unverified: the
 // official area's size] at his Hero Bomb's 0.5 ATK [src: official enemy_database enemy_1533_stmkgt skills
 // HeroBomb[first_state] atk_scale 0.5]; damage and fall are panel values (fall start: his bomb projectile_enemy_stmkgt_s
 // lifeTime 5.5 s, overlay entries.json projectiles).
@@ -327,7 +336,11 @@ export function steamKnightKit(bb, raw) {
         const R = has(cfg().artyRadius) ? cfg().artyRadius : 0;
         const coming = foes.filter((e) => (incoming.get(e) || 0) > 0);
         const covered = (e) => (coming.some((c) => c !== e && inBlast(e, c.x, c.y, R)) ? 1 : 0);
-        const marked = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0) || covered(a) - covered(b) || rank.get(a) - rank.get(b)).slice(0, ARTY.burst);
+        // ... then the furthest from where the shells in the air are aimed (the user, 2026-11-28: "find a way to make them
+        // spread their targeting out amongst targets"); then the threat order
+        const far = new Map(foes.map((e) => [e, nearest2(e, coming.filter((c) => c !== e))]));
+        const marked = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0) || covered(a) - covered(b)
+          || (far.get(b) === far.get(a) ? 0 : far.get(b) > far.get(a) ? 1 : -1) || rank.get(a) - rank.get(b)).slice(0, ARTY.burst);
         for (const e of marked) incoming.set(e, (incoming.get(e) || 0) + 1);
         // a burst's shells come down one after another over the gap to the next shot (the user, 2026-11-27: "the
         // shells shouldn't come down at the same time ... It's a barrage"): shell k at fall + k · gap
@@ -357,6 +370,9 @@ export function steamKnightKit(bb, raw) {
       // ---- the airstrike while he is up in a leap: every volley on every enemy at once (the user, 2026-11-27: "make him
       // shoot all enemies at once per shot"), each missile a blast of `airRadius` around its enemy; an enemy in several
       // blasts of one volley is hit once
+      const airHits = new Map();   // missiles each enemy drew in this airstrike's earlier waves
+      /** A wave's span: its missiles' fall plus the gap they land over, so a wave is down before the next is fired. */
+      const airWave = () => (has(cfg().airFall) ? cfg().airFall : 0) + ARTY.every;
       const airShot = (i) => {
         const c = cfg();
         const foes = shellFoes();
@@ -368,11 +384,25 @@ export function steamKnightKit(bb, raw) {
         // already inside an aimed missile's blast gets none of its own — its neighbour's covers it — so the volley's
         // missiles fall apart and every enemy is still in one blast
         const R = has(c.airRadius) ? c.airRadius : 0;
+        // a wave (the user, 2026-11-28: "1 wave of missiles per volley"; "spread their targeting out amongst targets"):
+        // at most `airPerWave` missiles; each next one on the enemy the earlier waves hit least, then the furthest from this
+        // wave's other missiles, then the threat order; one inside an aimed missile's blast gets none of its own
+        const cap = has(c.airPerWave) ? Math.max(1, Math.floor(c.airPerWave)) : Infinity;
+        const rank = new Map(foes.map((e, j) => [e, j]));
         const aimed = [];
-        for (const e of foes) {
-          if (aimed.some((a) => inBlast(e, a.x, a.y, R))) continue;
-          aimed.push(e);
+        while (aimed.length < cap) {
+          let best = null, bestHits = 0, bestFar = 0;
+          for (const e of foes) {
+            if (aimed.includes(e) || aimed.some((a) => inBlast(e, a.x, a.y, R))) continue;
+            const hits = airHits.get(e) || 0, far = nearest2(e, aimed);
+            if (!best || hits < bestHits || (hits === bestHits && (far > bestFar || (far === bestFar && rank.get(e) < rank.get(best))))) {
+              best = e; bestHits = hits; bestFar = far;
+            }
+          }
+          if (!best) break;
+          aimed.push(best);
         }
+        for (const e of aimed) airHits.set(e, (airHits.get(e) || 0) + 1);
         // the volley's missiles land one after another over the gap to the next volley (a barrage, as the artillery)
         const gap = ARTY.every / aimed.length;
         battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap });
@@ -612,7 +642,7 @@ export function steamKnightKit(bb, raw) {
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
           // the airstrike (panel damage set): he stays up for its shots ('air'), then lands
-          if (has(cfg().airDmg)) { setPhase('air', { shots: 0 }); return; }
+          if (has(cfg().airDmg)) { setPhase('air', { shots: 0 }); airHits.clear(); return; }
           const spot = bestLanding();   // read again at the landing: the field has moved on
           if (!spot) { endBunker(); return; }
           sk.beginLanding(spot.c, spot.r, spot.d, true);
@@ -732,9 +762,10 @@ export function steamKnightKit(bb, raw) {
             if (sk.t >= Math.min(ARTY.len, ARTY.first + ARTY.shots * ARTY.every) - 1e-9) { charging(false); startStance(); }
             break;
           case 'air':
-            // up in the leap: a shot every ARTY.every from the start, then he comes down where the field is best now
-            while (sk.shots < AIR_SHOTS && sk.t >= sk.shots * ARTY.every - 1e-9) airShot(sk.shots++);
-            if (sk.t >= AIR_SHOTS * ARTY.every - 1e-9) {
+            // up in the leap: a wave from the start and one each time the last is down, then he comes down where the field
+            // is best now, once the last wave has landed
+            while (sk.shots < AIR_WAVES && sk.t >= sk.shots * airWave() - 1e-9) airShot(sk.shots++);
+            if (sk.t >= AIR_WAVES * airWave() - 1e-9) {
               const spot = bestLanding();
               if (!spot) { endBunker(); break; }
               sk.beginLanding(spot.c, spot.r, spot.d, true);
