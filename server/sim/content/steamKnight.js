@@ -305,31 +305,46 @@ export function steamKnightKit(bb, raw) {
         phaseFx('skArty', { dur: ARTY.len });
         battle.fx('steamKnight', { id: unit.id, kind: 'arty', x: unit.x, y: unit.y, dur: ARTY.len });
       };
+      // a shell's burst is aimed when it comes down, at the enemies there then (the user, 2026-11-27: "make it target
+      // current enemy on screen, not just the enemies at the start of the barrage"); the marks at the shot show the
+      // enemies it is aimed at as it leaves
       const artyShot = (i) => {
         const fall = ARTY.mark - ARTY.first;
-        const targets = shellFoes().slice(0, ARTY.burst);
-        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: targets.map((e) => e.id), fall });
-        const amount = unit.s.atk * cfg().artyDmg;
-        for (const e of targets) battle.after(fall, () => { if (unit.alive) shellHit('artyHit', e, amount, 'artillery'); }, { owner: unit });
+        const marked = shellFoes().slice(0, ARTY.burst);
+        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: marked.map((e) => e.id), fall });
+        battle.after(fall, () => {
+          if (!unit.alive) return;
+          const amount = unit.s.atk * cfg().artyDmg;
+          for (const e of shellFoes().slice(0, ARTY.burst)) shellHit('artyHit', e, amount, 'artillery');
+        }, { owner: unit });
       };
 
-      // ---- the airstrike while he is up in a leap (AIR_AREA): one enemy a shot, a 3x3 area where it stood
+      // ---- the airstrike while he is up in a leap (AIR_AREA): every shot on every enemy at once (the user, 2026-11-27:
+      // "make him shoot all enemies at once per shot"), a 3x3 area where each stood; an enemy in several areas of one
+      // shot is hit once
       const airShot = (i) => {
         const c = cfg();
         const foes = shellFoes();
         if (!foes.length) return;
-        const e = foes[i % foes.length];
-        const r = Math.round(e.y), col = Math.round(e.x);
+        const tiles = [];
+        for (const e of foes) {
+          const r = Math.round(e.y), col = Math.round(e.x);
+          if (!tiles.some(([a, b]) => a === r && b === col)) tiles.push([r, col]);
+        }
         const fall = has(c.airFall) ? c.airFall : 0;
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: col, y: r, shot: i, target: e.id, fall });
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: foes.map((e) => e.id), tiles, fall });
         battle.after(fall, () => {
           if (!unit.alive) return;
           const amount = unit.s.atk * cfg().airDmg;
-          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: col, y: r });
-          for (const f of battle.enemies) {
-            if (!f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
-            if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {
-              battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
+          const hit = new Set();
+          for (const [r, col] of tiles) {
+            battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: col, y: r });
+            for (const f of battle.enemies) {
+              if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
+              if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {
+                hit.add(f);
+                battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
+              }
             }
           }
         }, { owner: unit });

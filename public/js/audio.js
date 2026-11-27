@@ -1646,6 +1646,17 @@ export class AudioManager {
       swing: [{ url: `${E}e_atk/e_atk_stmwpn_n.mp3`, pool: 'battle.ON_ABILITY_START.enemy_1533_stmkgt.combat' }],
       landing: [H1],
       shove: [{ url: `${E}e_imp/e_imp_stmwpn_n.mp3`, pool: 'battle.ON_ABILITY_HIT.enemy_1533_stmkgt.combat' }],
+      // the artillery opening: Armor of the Empire's own Appear banks (the user, 2026-11-27: "i'm not hearing the shooting
+      // sound") — its start, each shot, a shell landing, a mark's end [src: audio_data soundFXBanks
+      // battle.ON_ABILITY_START.enemy_10027_vtsk.Appear / .Appear.1, battle.ON_ABILITY_ON.enemy_10027_vtsk.Appear.3,
+      // battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s (h1 / h2), battle.ON_CUSTOM_TRIGGER.enemy_vtsk_skillRange; all
+      // customMixerGroup Battle_E_NAtk / Battle_E_NImp]
+      arty: [{ url: `${E}e_atk/e_atk_martyrselect.mp3`, pool: 'battle.ON_ABILITY_START.enemy_10027_vtsk.Appear', group: 'Battle_E_NAtk' },
+        { url: `${E}e_atk/e_atk_chargeboost.mp3`, pool: 'battle.ON_ABILITY_START.enemy_10027_vtsk.Appear.1', group: 'Battle_E_NAtk' }],
+      artyShot: [{ url: `${E}e_atk/e_atk_cannonrot.mp3`, pool: 'battle.ON_ABILITY_ON.enemy_10027_vtsk.Appear.3', group: 'Battle_E_NAtk' }],
+      artyHit: [Math.random() < 0.5 ? { url: `${E}e_imp/e_imp_stmkgt_h1.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }
+        : { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }],
+      artyRange: [{ url: `${E}e_skill/e_skill_stmblock_u.mp3`, pool: 'battle.ON_CUSTOM_TRIGGER.enemy_vtsk_skillRange', group: 'Battle_E_NAtk' }],
     };
     // (a warm-up: every file decoded ahead, so the first hit is not late)
     if (kind === 'warm') { for (const list of Object.values(PARTS)) for (const p of list) this._buffer(p.url); return; }

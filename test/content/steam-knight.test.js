@@ -320,7 +320,22 @@ test('the artillery opening: after a landing 8 shells, each a burst on up to 5 e
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the airstrike: he stays up for 8 shots, each a 3x3 hit around one enemy, then lands', () => {
+test('the artillery aims each burst when it lands: an enemy that arrives during the barrage is shelled', () => {
+  const h = field({ panel: { ...PANEL, artyDmg: 1 } });
+  h.spawn('enemy_norm', { pos: [7, 9] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'arty', 3);
+  h.run(3);   // every shell is in the air, none down yet
+  const late = h.spawn('enemy_norm', { pos: [11, 12] });
+  const hp0 = late.hp;
+  h.run(8);
+  assert.ok(late.hp < hp0, 'the late enemy was shelled');
+  assert.ok(skFx(h, 'artyHit').some((f) => f.target === late.id));
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the airstrike: he stays up for 8 volleys, each a 3x3 hit around every enemy, then lands', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5 } }, units: [], enemies: [] });
   h.step();
@@ -334,9 +349,12 @@ test('the airstrike: he stays up for 8 shots, each a 3x3 hit around one enemy, t
   h.runUntil(() => k.mem.sk.phase === 'drop', 8);
   assert.ok(Math.abs(h.b.time - t0 - 8 * 0.5333) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the shots`);
   assert.equal(skFx(h, 'airShot').length, 8);
+  for (const s of skFx(h, 'airShot')) assert.deepEqual(new Set(s.targets), new Set([elite.id, near.id]), 'every enemy each volley');
   h.run(1);
-  assert.equal(skFx(h, 'airHit').length, 8);
-  assert.ok(near.hp < hp0, 'the 3x3 around a shelled enemy is hit');
+  assert.equal(skFx(h, 'airHit').length, 16, '8 volleys x 2 tiles');
+  // one hit a volley for an enemy in two areas (its own tile and its neighbour's): 8 hits of 0.5 ATK, not 16
+  const dmg = hp0 - near.hp;
+  assert.ok(Math.abs(dmg - 8 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${dmg} = 8 x 0.5 ATK`);
   assert.ok(elite.alive);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });

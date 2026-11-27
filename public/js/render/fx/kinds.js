@@ -76,6 +76,13 @@ export const FX_KINDS = Object.freeze({
   // (fork, enemy sound audit job 3) sound-only moments (public/js/audio.js _fxSound): an official sound with no effect of
   // its own here — 'sound' { kind }, and Mudrock's tier 'mode' { n } — draw nothing
   sound: { a: 'none', c: 0xffffff }, mode: { a: 'none', c: 0xffffff },
+  // (fork) the Steam Knight slice's own events (render/steamKnightFx.js draws each, procedural fallbacks included): the
+  // generic flash at its position read as "that funny bright glow under him" at every artillery shot (the user, 2026-11-27)
+  steamKnight: { a: 'none', c: 0xffffff },
+  // and his clip forms (content/steamKnight.js phaseFx: the 'phase' fx's kind = render/units.js FORMS key), which the
+  // sim-fx scan reads as kinds: the model's clip is their look
+  skDrop: { a: 'none', c: 0xffffff }, skStance: { a: 'none', c: 0xffffff }, skArty: { a: 'none', c: 0xffffff },
+  skBlow: { a: 'none', c: 0xffffff }, skLeapUp: { a: 'none', c: 0xffffff },
   // (fork) a kit's 'ability' (id = the unit, name = the client buff template whose action triggers one of its abilities):
   // the official talent binding it fires draws it (render/vfx/talents.js triggerKinds `ability:<template>`); nothing else
   ability: { a: 'none', c: 0xffffff },

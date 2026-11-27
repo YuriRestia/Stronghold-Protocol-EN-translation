@@ -170,7 +170,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const proj = (x, y, z = 0) => fx._proj(x, y, z);
   // the shells' marks (key → { hs, until }) on the shells' own clock; a range effect at most once a tile per 0.5 s (a
   // burst of 5 on one enemy would stack them)
-  let shellT = 0;
+  let shellT = 0, airAt = -1;
   const shellMarks = new Map(), rangeAt = new Map();
   const mark = (key, fxKey, tv, dur) => {
     const m = shellMarks.get(key);
@@ -180,9 +180,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
   const range = (fxKey, x, y) => {
     const k = `${Math.round(x)},${Math.round(y)}`;
-    if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return;
+    if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return false;
     rangeAt.set(k, shellT);
     official(fxKey, Math.round(x), Math.round(y));
+    return true;
   };
 
   return {
@@ -225,29 +226,40 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         // ---- the artillery opening (Armor of the Empire's Appear on his ported Skill_1): each shot's trail leaves the
         // reskin's point on him; every enemy of its burst wears the reskin's mark until its shell lands
+        case 'arty':
+          sound('arty');
+          break;
         case 'artyShot': {
+          sound('artyShot');
           if (v) wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
           for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', views.get(t), Number(d.fall) || 0);
           break;
         }
         case 'artyHit': {
           const tv = d.target != null ? views.get(d.target) : null;
+          sound('artyHit');
           if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true }))) official('enemy_vtsk_skill_01_hit_01', x, y);
-          range('enemy_vtsk_skill_01_range_01', x, y);
+          if (range('enemy_vtsk_skill_01_range_01', x, y)) sound('artyRange');
           break;
         }
         // ---- the airstrike (his own Hero Bomb looks): the mark on the enemy, the area on its tile, the burst when it lands
         case 'airShot': {
+          // every enemy marked, an area on each tile (a volley on all of them)
           const fall = Number(d.fall) || 0;
-          mark(`s${d.target}`, 'stmkgt_skill_02_marker_01', d.target != null ? views.get(d.target) : null, fall);
-          const h = official('stmkgt_skill_02_range_01', x, y, { loop: true });
-          if (h) shellMarks.set(`r${d.shot}:${x},${y}`, { hs: [h], until: shellT + fall });
+          for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`s${t}`, 'stmkgt_skill_02_marker_01', views.get(t), fall);
+          for (const [r, c] of Array.isArray(d.tiles) ? d.tiles : []) {
+            const k = `r${c},${r}`;
+            const m = shellMarks.get(k);
+            if (m) { m.until = Math.max(m.until, shellT + fall); continue; }
+            const h = official('stmkgt_skill_02_range_01', c, r, { loop: true });
+            if (h) shellMarks.set(k, { hs: [h], until: shellT + fall });
+          }
           break;
         }
         case 'airHit':
           official('enemy_vtsk_skill_01_hit_01', x, y);
-          sound('landing');
-          shake?.(0.08, 0.25);
+          // one sound and one shake a volley (its hits land in one frame)
+          if (shellT - airAt > 0.1) { airAt = shellT; sound('landing'); shake?.(0.08, 0.25); }
           break;
         case 'bunkerEnd':
           // the pile bunker or Zantetsuken is over (ON_CAST_END): its loops stop with their fade, and the marker
