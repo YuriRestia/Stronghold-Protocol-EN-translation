@@ -70,8 +70,11 @@ const EMPIRE_SKIN = 'enemy_10027_vtsk';
 export const EMPIRE_FX = Object.freeze({
   stmkgt_attack_weapon_01: 'enemy_vtsk_attack_weapon_01', stmkgt_attack_start_01: 'enemy_vtsk_attack_start_01',
   stmkgt_attack_hit_01: 'enemy_vtsk_attack_hit_01',
-  stmkgt_skill_01_start_01: 'enemy_vtsk_skill_02_start_01', stmkgt_skill_01_start_02: 'enemy_vtsk_skill_02_start_02',
-  stmkgt_skill_01_start_03: 'enemy_vtsk_skill_02_start_03', stmkgt_skill_01_hit_01: 'enemy_vtsk_skill_02_hit_01',
+  // (the pile's glows start_02 / start_03 stay his own in the look: the twin glow is the same art — every material,
+  // colour, texture and node of enemy_vtsk_skill_02_start_02 matches stmkgt_skill_01_start_02 — timed for the reskin's
+  // 4.97 s Skill_2, so on his 7.5 s stance and thrust it lit late and short; the user, 2026-11-28: "it sucks compared to
+  // the normal one ... the timing is just off")
+  stmkgt_skill_01_start_01: 'enemy_vtsk_skill_02_start_01', stmkgt_skill_01_hit_01: 'enemy_vtsk_skill_02_hit_01',
 });
 
 /**
@@ -80,12 +83,8 @@ export const EMPIRE_FX = Object.freeze({
  * strike's 3 s against his 0 s [src: official prefabs enemy_vtsk_skill_02_start_02 / _03, stmkgt_skill_01_start_02 / _03
  * FxDelay._delayTime]. Seconds added to the twin's (negative: taken off).
  */
-// The twin glow's particle (weapon_glow_01) also lives 2.8 s against his 5 s, fully bright 0.81-1.80 s after it appears
-// (alpha key 0.288-0.644) [src: official prefabs enemy_vtsk_skill_02_start_02 / stmkgt_skill_01_start_02 weapon_glow_01
-// startLifetime, startDelay 1, colour gradient]: with his root delay it was gone by the thrust (the user, 2026-11-28: "the
-// glow fizzled out again"), so it appears 4.6 s into the charge (root 3.6 s), fully bright 5.4-6.4 s, over the pile's
-// extension about 5.9 s in (the 5 s stance + Skill_1_Attack_A's ~0.9 s)
-const EMPIRE_DELAY = Object.freeze({ enemy_vtsk_skill_02_start_02: 3.6 - 0.45, enemy_vtsk_skill_02_start_03: 0 - 3 });
+// (none left: the glows whose delays differed are his own in the look now, EMPIRE_FX)
+const EMPIRE_DELAY = Object.freeze({});
 /**
  * The twins drawn at his effects' size (the user, 2026-11-27: the look's normal attack "should have the same size as
  * his normal look"; the reskin's are authored smaller): the swing's flash 34.457 / 26.5, the hit's nodes 1 / 0.75; the

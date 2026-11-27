@@ -137,7 +137,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // (rootScale: the effects sit on the pile's bones at the official size, but his body is drawn at UNIT.modelScale
       // 1/320 tile per skeleton unit against the official 0.01 × 0.28 — so the pile's spike glow sat behind the drawn tip;
       // the user, 2026-11-27, against the official thrust)
-      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: v.skLook === 'empire' ? BODY_K_EMPIRE : BODY_K });
+      // (the reskin's twin at the size it was made for; his own effects at his — the pile glows stay his in either look)
+      const twinned = v.skLook === 'empire' && EMPIRE_FX[k];
+      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: twinned ? BODY_K_EMPIRE : BODY_K });
       if (h) { e.keys.add(k); e.hs.push(h); any = true; }
     }
     return any;
@@ -265,10 +267,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     let handle = null;
     // (delayShift −2.75: the prefab's root waits 2.75 s before its drop [src: official prefab enemy_emppnt_attack_01_trail
     // root FxDelay._delayTime 2.75] — stopped at the hit, ours never got to it: no missile was ever drawn)
+    // Its clip runs on the effect's own time, which a playback speed does not slow (the prefab's `usePlaybackSpeed` is off:
+    // effect.js setPlayback), so the missile dropped in 0.267 s and switched off mid-air while the effect slid on (the user,
+    // 2026-11-28: the airstrike had "the same issue"): its time is set each frame to the same share of the clip as of the fall
     handle = ofx.spawn(BOMB_KEY, { pos: place([0, 0, 0], 0), groundZ: -d.z, rootRot: [0, 0, 0, 1] }, {
-      important: true, speed: M_CLIP / d.len, delayShift: -2.75,
+      important: true, delayShift: -2.75,
       track: (e) => {
         place(e.anchor, e.age);
+        e.time = e.delay + Math.min(0.999, Math.max(0, e.age / d.len)) * M_CLIP;
         if (e.age >= d.len + 0.1) { try { handle?.stop?.(); } catch { /* gone */ } }
       },
     });
