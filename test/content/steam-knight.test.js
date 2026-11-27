@@ -299,7 +299,7 @@ test('he attacks every enemy he blocks (the Centurion rule), not just one', () =
 });
 
 /** The knight's 'steamKnight' fx of a kind in the harness events (['fx', 'steamKnight', x, y, extra]). */
-const skFx = (h, kind) => h.events.filter((e) => e[0] === 'fx' && e[1] === 'steamKnight' && e[4]?.kind === kind).map((e) => e[4]);
+const skFx = (h, kind) => h.events.filter((e) => e[0] === 'fx' && e[1] === 'steamKnight' && e[4]?.kind === kind).map((e) => ({ ...e[4], x: e[2], y: e[3] }));
 
 test('the artillery opening: after a landing 8 shells, each a burst on up to 5 enemies, then the stance', () => {
   const h = field({ panel: { ...PANEL, artyDmg: 1 } });
@@ -332,6 +332,22 @@ test('the artillery aims each burst when it lands: an enemy that arrives during 
   h.run(8);
   assert.ok(late.hp < hp0, 'the late enemy was shelled');
   assert.ok(skFx(h, 'artyHit').some((f) => f.target === late.id));
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the artillery is guided: a marked enemy that moves away is still hit where it went', () => {
+  const h = field({ panel: { ...PANEL, artyDmg: 1 } });
+  const e = h.spawn('enemy_norm', { pos: [7, 9] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  h.runUntil(() => skFx(h, 'artyShot').length > 0 || (h.step(), false), 10);
+  assert.ok(skFx(h, 'artyShot')[0].targets.includes(e.id), 'marked');
+  e.x += 3; e.y += 2;   // gone elsewhere before the shell lands
+  const hp0 = e.hp;
+  h.run(6);
+  assert.ok(e.hp < hp0, 'the shell followed it');
+  const hits = skFx(h, 'artyHit').filter((f) => f.target === e.id);
+  assert.ok(hits.length >= 1 && Math.hypot(hits[0].x - 9, hits[0].y - 7) > 1, `it landed on the enemy, away from where it was marked (${hits[0]?.x}, ${hits[0]?.y})`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 

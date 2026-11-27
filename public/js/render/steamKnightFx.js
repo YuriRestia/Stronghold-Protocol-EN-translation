@@ -172,12 +172,40 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // burst of 5 on one enemy would stack them)
   let shellT = 0, airAt = -1;
   const shellMarks = new Map(), rangeAt = new Map();
+  // (stick: the mark rides on its enemy as it walks — the user, 2026-11-27: "its mark as well")
   const mark = (key, fxKey, tv, dur) => {
     const m = shellMarks.get(key);
     if (m) { m.until = Math.max(m.until, shellT + dur); return; }
-    const h = tv && has(fxKey) ? wiring.playOn?.(fxKey, tv, { loop: true, important: true }) : null;
+    const h = tv && has(fxKey) ? wiring.playOn?.(fxKey, tv, { loop: true, important: true, stick: true }) : null;
     if (h) shellMarks.set(key, { hs: [h], until: shellT + dur });
   };
+
+  // ---- the falling shells (the user, 2026-11-27: the airstrike's "just pops up on the screen and fall"; the artillery
+  // should act "like a guided shell or a missile"): the reskin's own shell (enemy_vtsk_skill_01_trail_01, whose clip flies
+  // its shell `ctrl2` from (0.14, 1.63) to (1.5, 10) along the model's plane in 0.667 s [src: official prefab clip
+  // static_offset/rotation_y/ctrl2 localPosition]) turned upside down, so it comes down from above the screen and ends on
+  // its target; a guided one follows its enemy each frame
+  const DROP_KEY = 'enemy_vtsk_skill_01_trail_01', DROP_LEN = 0.666667;
+  const T30 = SKELETON_TILT * Math.PI / 180;
+  const UP = [0, Math.cos(T30), -Math.sin(T30)];   // the model plane's up in the battle frame (Graphic tilt −30° about X)
+  // the Graphic tilt · 180° about the plane's normal: the shell's path runs down instead of up
+  const DROP_ROT = [0, Math.sin(T30 / 2), Math.cos(T30 / 2), 0];
+  const drops = [];   // { at, tv, x, y }
+  const dropAt = (out, d) => {
+    const v = d.tv && !d.tv.destroyed ? d.tv : null;
+    if (v) { d.x = v.x; d.y = v.y; d.z = v.z || 0; }
+    // its path's end (1.5 to the side, 10 up the plane, turned over) on the target
+    out[0] = d.x - 10 + 1.5 + UP[0] * 10; out[1] = d.y - 9 + UP[1] * 10; out[2] = -(d.z || 0) + UP[2] * 10;
+    return out;
+  };
+  const drop = (d) => {
+    if (!has(DROP_KEY)) return;
+    const pos = dropAt([0, 0, 0], d);
+    ofx.spawn(DROP_KEY, { pos, groundZ: -(d.z || 0), rootRot: DROP_ROT }, {
+      important: true, track: (e) => { if (d.tv) dropAt(e.anchor, d); },
+    });
+  };
+  const queueDrop = (fall, tv, x, y) => drops.push({ at: shellT + Math.max(0, fall - DROP_LEN), tv: tv || null, x, y, z: tv?.z || 0 });
   const range = (fxKey, x, y) => {
     const k = `${Math.round(x)},${Math.round(y)}`;
     if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return false;
@@ -232,7 +260,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'artyShot': {
           sound('artyShot');
           if (v) wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
-          for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', views.get(t), Number(d.fall) || 0);
+          for (const t of Array.isArray(d.targets) ? d.targets : []) {
+            const tv = views.get(t);
+            mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, Number(d.fall) || 0);
+            if (tv) queueDrop(Number(d.fall) || 0, tv, tv.x, tv.y);
+          }
           break;
         }
         case 'artyHit': {
@@ -253,6 +285,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             if (m) { m.until = Math.max(m.until, shellT + fall); continue; }
             const h = official('stmkgt_skill_02_range_01', c, r, { loop: true });
             if (h) shellMarks.set(k, { hs: [h], until: shellT + fall });
+            queueDrop(fall, null, c, r);
           }
           break;
         }
@@ -403,6 +436,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       }
       // the shells' marks: each until its last shell comes down
       shellT += step;
+      for (let i = drops.length - 1; i >= 0; i--) if (shellT >= drops[i].at) drop(drops.splice(i, 1)[0]);
       for (const [k, m] of shellMarks) {
         if (shellT < m.until) continue;
         for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
@@ -418,7 +452,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const id of [...jets.keys()]) douse(id);
       for (const p of puffs.splice(0)) { try { p.h.stop?.(); } catch { /* gone */ } }
       for (const m of shellMarks.values()) for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
-      shellMarks.clear(); rangeAt.clear();
+      shellMarks.clear(); rangeAt.clear(); drops.length = 0;
       steam.clear(); leapOk.clear(); marks.clear();
     },
   };

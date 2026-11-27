@@ -305,9 +305,9 @@ export function steamKnightKit(bb, raw) {
         phaseFx('skArty', { dur: ARTY.len });
         battle.fx('steamKnight', { id: unit.id, kind: 'arty', x: unit.x, y: unit.y, dur: ARTY.len });
       };
-      // a shell's burst is aimed when it comes down, at the enemies there then (the user, 2026-11-27: "make it target
-      // current enemy on screen, not just the enemies at the start of the barrage"); the marks at the shot show the
-      // enemies it is aimed at as it leaves
+      // a shell's burst is aimed as it is fired, at the enemies there then (each shot picks anew: the user, 2026-11-27,
+      // "target current enemy on screen"), and is guided: it hits them wherever they have gone ("act like a guided shell
+      // or a missile"); one whose target died meanwhile takes the next enemy there now
       const artyShot = (i) => {
         const fall = ARTY.mark - ARTY.first;
         const marked = shellFoes().slice(0, ARTY.burst);
@@ -315,7 +315,13 @@ export function steamKnightKit(bb, raw) {
         battle.after(fall, () => {
           if (!unit.alive) return;
           const amount = unit.s.atk * cfg().artyDmg;
-          for (const e of shellFoes().slice(0, ARTY.burst)) shellHit('artyHit', e, amount, 'artillery');
+          const live = (e) => e.alive && !e.hidden;
+          const used = new Set(marked.filter(live));
+          const spare = shellFoes().filter((e) => !used.has(e));
+          for (const m of marked) {
+            const e = live(m) ? m : spare.shift();
+            if (e) shellHit('artyHit', e, amount, 'artillery');
+          }
         }, { owner: unit });
       };
 
