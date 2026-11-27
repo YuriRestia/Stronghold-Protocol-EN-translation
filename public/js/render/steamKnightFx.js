@@ -27,6 +27,8 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   // the artillery opening (Armor of the Empire's Appear) and the airstrike
   'enemy_vtsk_skill_01_trail_01', 'enemy_vtsk_skill_01_marker_01', 'enemy_vtsk_skill_01_range_01', 'enemy_vtsk_skill_01_hit_01',
   'enemy_emppnt_attack_01_trail', 'enemy_emppnt_attack_01_hit',
+  // the artillery's shell and blast (the user, 2026-11-28: "the artillery shell and effects should be armor piercer")
+  'enemy_acstmr_move', 'enemy_acstmr_explode',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -290,8 +292,47 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
   // the 0.53 s between landings); the shell's own 0.667 s clip then plays faster to match (`speed`)
   const queueDrop = (land, tv, x, y, maxLen = Infinity) => {
-    const z = tv?.z || 0, lift = liftFor(x, y, z), len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
+    const z = tv?.z || 0;
+    if (has(AP_SHELL)) {
+      // the Armor Piercer shell: down the missile's line from above the screen's top edge (apDrop below)
+      const run = 6.457 + bombLift(x, y, z), len = Math.min(maxLen, Math.max(0.3, run / SPEED));
+      drops.push({ at: shellT + Math.max(0, land - len), ap: true, tv: tv || null, x, y, z, run, len });
+      return;
+    }
+    const lift = liftFor(x, y, z), len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
     drops.push({ at: shellT + Math.max(0, land - len), tv: tv || null, x, y, z, lift, len });
+  };
+  // ---- the artillery's shell and blast: OpFor: Armor's shell (enemy_acstmr_move, the flying part of its projectile
+  // projectile_enemy_acstmr) and its blast (enemy_acstmr_explode) [src: official index.json units.enemy_9013_acstmk
+  // projectiles projectile_enemy_acstmr main / hit] — the user, 2026-11-28: "the artillery shell and effects should be
+  // armor piercer" (the pick from the candidate clips; the reskin's own shell hit "look like a joke" next to Horn's S3)
+  const AP_SHELL = 'enemy_acstmr_move', AP_BLAST = 'enemy_acstmr_explode';
+  /** Turns a flying effect along unit direction u (battle frame), as the wiring turns a flight: yaw in the board plane,
+   *  pitch with the climb (vfx/wiring.js flights). */
+  const aim = (e, u) => { e.mirror = false; e.yaw = Math.atan2(u[1], u[0]); e.pitch = Math.atan2(-u[2], Math.hypot(u[0], u[1])); };
+  /** A shell flying `run` units along `u` from `from` (battle frame) over `len` s, easing in (`ease`) or out, then gone. */
+  const apFly = (from, u, run, len, ease, follow = null) => {
+    let handle = null;
+    handle = ofx.spawn(AP_SHELL, { pos: from.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
+      important: true, loop: true,
+      track: (e) => {
+        const k = Math.min(1, Math.max(0, e.age / len)), s = ease ? k * k : 1 - (1 - k) * (1 - k);
+        const o = follow ? follow() : from;
+        e.anchor[0] = o[0] + u[0] * run * s; e.anchor[1] = o[1] + u[1] * run * s; e.anchor[2] = o[2] + u[2] * run * s;
+        aim(e, u);
+        if (e.age >= len) { try { handle?.kill?.(); } catch { /* gone */ } }
+      },
+    });
+    return handle;
+  };
+  /** A queued Armor Piercer shell coming down on its enemy (guided: it rides on the enemy as it walks). */
+  const apDrop = (d) => {
+    const down = [-M_DIR[0], -M_DIR[1], -M_DIR[2]];
+    const top = () => {
+      if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; d.z = d.tv.z || 0; }
+      return [d.x - 10 + M_DIR[0] * d.run, d.y - 9 + M_DIR[1] * d.run, -(d.z || 0) + M_DIR[2] * d.run];
+    };
+    apFly(top(), down, d.run, d.len, true, top);
   };
   /**
    * A shell's ground square as its countdown (the user, 2026-11-28: "make it so the tile effect gets small as the shell
@@ -375,7 +416,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           sound('artyShot');
           // the shot going up; gone at the end of its flight (its clip holds the shell 10 up for the prefab's whole 6.2 s:
           // the user, 2026-11-28, saw "like 3 shells on screen at the same time" hanging in the sky)
-          if (v) {
+          // (the Armor Piercer shell: up the missile's line from his shoulder, off the top of the screen, slowing as it climbs)
+          if (v && has(AP_SHELL)) {
+            const run = 6.457 + bombLift(v.x, v.y, 1.6);
+            apFly([v.x - 10, v.y - 9, -(v.z || 0) - 1.6], M_DIR, run, Math.max(0.3, run / SPEED), false);
+          } else if (v) {
             const h = wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
             if (h) shellMarks.set(`up${clock}:${d.shot}`, { hs: [h], until: shellT + DROP_LEN });
           }
@@ -396,8 +441,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // enemy_vtsk_skill_01_hit_01 clip ctrl localPosition y 5.61 → −0.26; nodes ctrl / ctrl2 / Trail_01 / bullet_01] —
           // with ours from the screen's top that was two shells a landing (the user, 2026-11-28: "5 shots ... going up ...
           // yet 10 shells are falling down"); the branch is placed far below the board, out of sight
+          // (now the Armor Piercer blast, AP_BLAST; the reskin's hit stays as the fallback when that file is missing)
           const noShell = { track: (e) => { e.worldOv = HIT_NO_SHELL; } };
-          if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true, ...noShell }))) official('enemy_vtsk_skill_01_hit_01', x, y, noShell);
+          if (!official(AP_BLAST, x, y) && !(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true, ...noShell }))) official('enemy_vtsk_skill_01_hit_01', x, y, noShell);
           // (the square itself was the countdown before the hit, shrinkTile; it ends here. Its official sound stays)
           if (shellT - rangeSoundAt > 0.25) { rangeSoundAt = shellT; sound('artyRange'); }
           break;
@@ -569,7 +615,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (let i = drops.length - 1; i >= 0; i--) {
         if (shellT < drops[i].at) continue;
         const d = drops.splice(i, 1)[0];
-        if (d.bomb) bomb(d); else drop(d);
+        if (d.bomb) bomb(d); else if (d.ap) apDrop(d); else drop(d);
       }
       for (const [k, m] of shellMarks) {
         if (shellT < m.until) continue;
