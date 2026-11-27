@@ -39,6 +39,8 @@ const START = Object.freeze({
   airFall: 5.5,
   // [ASSUMED] at most 8 missiles a wave of the airstrike, 3 waves; user OK 2026-11-28 ("let's go with 8 missiles in one wave")
   airPerWave: 8,
+  // [ASSUMED] the artillery's steam shell drawn at 0.35 of its own size (0.5 "too big", 0.2 "too small": the user, 2026-11-28), waiting for the user's OK
+  shellSize: 0.35,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -57,6 +59,7 @@ const FIELDS = [
   ['airRadius', 'Airstrike blast radius', 'tiles', START.airRadius, 0.05, 'start value, you set it: every enemy this close to a missile\'s impact is hit; empty = its target alone'],
   ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; each wave lands before the next fires, so he stays up about 3 × (this + 0.53 s)'],
+  ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size, 1 = its own; empty = 0.35'],
   ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]

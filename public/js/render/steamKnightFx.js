@@ -274,8 +274,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // sinusoidal factor in their trajectory"; a curve in from the side was rejected): one lazy swing over the fall (two
       // were "too much frequency ... it should be more laxed"), the sway fading out so it lands on its enemy; `d.swing`
       // sets the phase so a wave's missiles differ
-      const wob = 0.3 * s * Math.sin(s * 2 * Math.PI + (d.swing || 0));
+      const ph = s * 2 * Math.PI + (d.swing || 0), wob = 0.3 * s * Math.sin(ph);
       out[0] = d.x - 10 + M_DIR[0] * u + wob; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
+      // its heading, the path's own direction now (the user, 2026-11-28: "the path is curved but the missile doesn't
+      // point the way it's going"): per unit of k it falls the slide plus the clip's own drop down −M_DIR, and sways
+      // −d(wob)/ds sideways
+      const fall = d.lift + M_LEN, side = -0.3 * (Math.sin(ph) + s * 2 * Math.PI * Math.cos(ph));
+      d.vel = [-M_DIR[0] * fall + side, -M_DIR[1] * fall, -M_DIR[2] * fall];
       return out;
     };
     let handle = null;
@@ -289,8 +294,16 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       important: true, delayShift: -2.75,
       track: (e) => {
         place(e.anchor, e.age);
+        // the official flame and smoke turned with it: the root rotated from its own drop line (−M_DIR) onto the heading
+        if (d.vel) {
+          const vn = Math.hypot(d.vel[0], d.vel[1], d.vel[2]);
+          const a0 = -M_DIR[0], a1 = -M_DIR[1], a2 = -M_DIR[2], b0 = d.vel[0] / vn, b1 = d.vel[1] / vn, b2 = d.vel[2] / vn;
+          const q = [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0, 1 + a0 * b0 + a1 * b1 + a2 * b2];
+          const qn = Math.hypot(q[0], q[1], q[2], q[3]);
+          if (qn > 1e-6) { const r = e.rootRot || (e.rootRot = [0, 0, 0, 1]); r[0] = q[0] / qn; r[1] = q[1] / qn; r[2] = q[2] / qn; r[3] = q[3] / qn; }
+        }
         e.time = e.delay + Math.min(0.999, Math.max(0, e.age / d.len)) * M_CLIP;
-        if (body) { e.worldOv = BOMB_NO_BODY; moveBody(body, e, Math.min(0.999, Math.max(0, e.age / d.len))); }
+        if (body) { e.worldOv = BOMB_NO_BODY; moveBody(body, e, Math.min(0.999, Math.max(0, e.age / d.len)), d.vel); }
         if (e.age >= d.len + 0.1) { try { handle?.stop?.(); } catch { /* gone */ } dropBody(body); }
       },
     });
@@ -359,7 +372,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
    * its frame-to-frame motion it flipped sideways when a frame barely moved; placed by the clip share alone it ran ahead
    * of its flame — the user, 2026-11-28: "your missile sprites are bugged")
    */
-  const moveBody = (b, e, kc) => {
+  const moveBody = (b, e, kc, vel = null) => {
     const a = e.anchor, w = e.world?.[2], r = 1 - kc;
     let ax, ay, az;
     if (w && b.pa && Number.isFinite(w[12])) { ax = w[12] + a[0] - b.pa[0]; ay = w[13] + a[1] - b.pa[1]; az = w[14] + a[2] - b.pa[2]; }
@@ -369,7 +382,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const p = proj(bx, by, bz);
     if (!p || !Number.isFinite(p.x)) return;
     const x = p.x, y = p.y, s = p.s || 64;
-    const q = proj(bx - M_DIR[0] * 0.5, by - M_DIR[1] * 0.5, bz + M_DIR[2] * 0.5);
+    // (a point half a unit ahead along its heading — the path's direction, `vel` in the battle frame — else the fall line)
+    const vn = vel ? Math.hypot(vel[0], vel[1], vel[2]) : 0;
+    const h = vn > 1e-6 ? [vel[0] / vn, vel[1] / vn, vel[2] / vn] : [-M_DIR[0], -M_DIR[1], -M_DIR[2]];
+    const q = proj(bx + h[0] * 0.5, by + h[1] * 0.5, bz - h[2] * 0.5);
     if (q && Number.isFinite(q.x) && Math.hypot(q.x - x, q.y - y) > 0.5) b.rot = Math.atan2(q.y - y, q.x - x) - Math.PI / 2;
     const k = (M_LEN_TILES * s) / M_H;
     b.sp.position.set(x, y); b.sp.rotation = b.rot; b.sp.scale.set(k, k); b.sp.visible = true;
@@ -386,12 +402,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // `maxLen`: the artillery's shells fall within one shot gap, so one is in the air at a time (the user, 2026-11-28: "i
   // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
   // the 0.53 s between landings); the shell's own 0.667 s clip then plays faster to match (`speed`)
-  const queueDrop = (land, tv, x, y, maxLen = Infinity) => {
+  const queueDrop = (land, tv, x, y, maxLen = Infinity, scale = AP_SCALE) => {
     const z = tv?.z || 0;
     if (has(AP_SHELL)) {
       // the Armor Piercer shell: down the missile's line from above the screen's top edge (apDrop below)
       const run = 6.457 + bombLift(x, y, z), len = Math.min(maxLen, Math.max(0.3, run / SPEED));
-      drops.push({ at: shellT + Math.max(0, land - len), ap: true, tv: tv || null, x, y, z, run, len });
+      drops.push({ at: shellT + Math.max(0, land - len), ap: true, tv: tv || null, x, y, z, run, len, scale });
       return;
     }
     const lift = liftFor(x, y, z), len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
@@ -402,18 +418,22 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // projectiles projectile_enemy_acstmr main / hit] — the user, 2026-11-28: "the artillery shell and effects should be
   // armor piercer" (the pick from the candidate clips; the reskin's own shell hit "look like a joke" next to Horn's S3)
   const AP_SHELL = 'enemy_acstmr_move', AP_BLAST = 'enemy_acstmr_explode';
-  // its shell drawn at 0.2, the reskin's shell's length (the user, 2026-11-28: "scale the armor piercer shell to be more
-  // in line with the current artillery shell, it's too big"; at 0.5 it was "bigger" still: measured side by side in the
-  // fx viewer on the same path, its body ran 40 px against the reskin shell's 15); the blast keeps its own size
-  const AP_SCALE = 0.2;
+  // its shell's drawn size (the user, 2026-11-28: "scale the armor piercer shell to be more in line with the current
+  // artillery shell, it's too big"; 0.5 still "bigger", 0.2 "too small"): the panel's `shellSize` (the shot's `size`),
+  // else 0.35; the blast keeps its own size. Both shells shrink and stretch in flight: their paths run towards and away
+  // from the camera (the perspective shortens them) and the reskin's trails behind it. Measured in the game at the same
+  // moments, the reskin's drill runs about 0.75 of the steam shell's length at size 1 — a side-on viewer shot (0.2) was
+  // wrong, it saw the reskin's shell almost head-on
+  const AP_SCALE = 0.35;
+  const shellScale = (size) => (Number(size) > 0 ? Math.min(2, Number(size)) : AP_SCALE);
   /** Turns a flying effect along unit direction u (battle frame), as the wiring turns a flight: yaw in the board plane,
    *  pitch with the climb (vfx/wiring.js flights). */
   const aim = (e, u) => { e.mirror = false; e.yaw = Math.atan2(u[1], u[0]); e.pitch = Math.atan2(-u[2], Math.hypot(u[0], u[1])); };
   /** A shell flying `run` units along `u` from `from` (battle frame) over `len` s, easing in (`ease`) or out, then gone. */
-  const apFly = (from, u, run, len, ease, follow = null) => {
+  const apFly = (from, u, run, len, ease, follow = null, scale = AP_SCALE) => {
     let handle = null;
     handle = ofx.spawn(AP_SHELL, { pos: from.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
-      important: true, loop: true, rootScale: AP_SCALE,
+      important: true, loop: true, rootScale: scale,
       track: (e) => {
         const k = Math.min(1, Math.max(0, e.age / len)), s = ease ? k * k : 1 - (1 - k) * (1 - k);
         const o = follow ? follow() : from;
@@ -433,7 +453,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
    * the end of the flight. (Riding the node's world matrix put it far off to the side: not the anchor's frame.)
    */
   const UP_NO_SHELL = new Map([4, 5, 6, 7].map((i) => [i, Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1])]));
-  const apUp = (v, key) => {
+  const apUp = (v, key, scale = AP_SCALE) => {
     const st = { cur: null, dir: null, ap: null, base: null, side: 1 };
     const entry = { hs: [], until: shellT + DROP_LEN };
     const h = wiring.playOn?.(DROP_KEY, v, {
@@ -447,7 +467,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
         if (!st.ap) {
           st.ap = ofx.spawn(AP_SHELL, { pos: st.cur.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
-            important: true, loop: true, rootScale: AP_SCALE,
+            important: true, loop: true, rootScale: scale,
             track: (a) => { a.anchor[0] = st.cur[0]; a.anchor[1] = st.cur[1]; a.anchor[2] = st.cur[2]; if (st.dir) aim(a, st.dir); },
           });
           if (st.ap) entry.hs.push(st.ap);
@@ -465,7 +485,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; d.z = d.tv.z || 0; }
       return [d.x - 10 + M_DIR[0] * d.run, d.y - 9 + M_DIR[1] * d.run, -(d.z || 0) + M_DIR[2] * d.run];
     };
-    apFly(top(), down, d.run, d.len, true, top);
+    apFly(top(), down, d.run, d.len, true, top, d.scale);
   };
   /**
    * A shell's ground square as its countdown (the user, 2026-11-28: "make it so the tile effect gets small as the shell
@@ -550,7 +570,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the shot going up; gone at the end of its flight (its clip holds the shell 10 up for the prefab's whole 6.2 s:
           // the user, 2026-11-28, saw "like 3 shells on screen at the same time" hanging in the sky)
           // (the steam shell rides the official shot: out of his cannon's muzzle along its own path — apUp)
-          if (v && has(AP_SHELL)) apUp(v, `up${clock}:${d.shot}`);
+          if (v && has(AP_SHELL)) apUp(v, `up${clock}:${d.shot}`, shellScale(d.size));
           else if (v) {
             const h = wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
             if (h) shellMarks.set(`up${clock}:${d.shot}`, { hs: [h], until: shellT + DROP_LEN });
@@ -559,7 +579,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, k) => {
             const tv = views.get(t), land = (Number(d.fall) || 0) + k * (Number(d.gap) || 0);
             mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, land);
-            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333));
+            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333), shellScale(d.size));
             if (tv) shrinkTile('enemy_vtsk_skill_01_range_01', tv, tv.x, tv.y, land);
           });
           break;
