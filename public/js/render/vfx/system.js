@@ -578,12 +578,15 @@ export class FxHandle {
     }
     fx.data = this.opts.data ?? null;
     fx.onBody = !!this.opts.onBody;
+    // (fork) a uniform scale on the root (default 1): an effect on a model drawn at another size than the official's
+    // (render/steamKnightFx.js: his pile's glow on a body 1/320 ÷ 0.0028 times the official)
+    fx.rootScale = this.opts.rootScale > 0 ? this.opts.rootScale : 1;
     fx.underMesh = !!this.opts.underMesh;
     if (this.opts.onFinish) fx.onFinish = this.opts.onFinish;
     // a chained effect of the prefab itself (OnPlayEmitter) starts with the same placement and owner; a looping one
     // stops with it (OnFinishEmitter's start where it finished)
     this.children = [];
-    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner };
+    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner, rootScale: this.opts.rootScale };
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);

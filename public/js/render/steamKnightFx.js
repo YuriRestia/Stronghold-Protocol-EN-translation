@@ -26,6 +26,13 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
+/**
+ * His drawn body ÷ the official's: the field view draws every skeleton at UNIT.modelScale 1/320 tile per unit
+ * [src: public/js/render/style.js UNIT.modelScale], the client his at SkeletonDataAsset 0.01 × Graphic 0.28 [src: official
+ * enm_pfb stmkgt prefab Graphic scale, index.json units.enemy_1533_stmkgt.graphic.scale] = 1.116. Effects on his bones
+ * are drawn that much bigger so they sit on his body as in the client.
+ */
+const BODY_K = (1 / 320) / (0.01 * 0.28);
 
 /**
  * @param {{ fx: any, ofx: any, wiring: any, views: Map<any, any>, preload?: (keys: string[]) => void, audio?: () => any }} deps
@@ -120,7 +127,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // (onBody: the pile's spike glow is its one layer that tests the board's depth, and the raised tiles behind him cut
       // it off along a straight edge as the pile swung back; and it lay a frame behind the swinging pile — the user,
       // 2026-11-24)
-      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true });
+      // (rootScale: the effects sit on the pile's bones at the official size, but his body is drawn at UNIT.modelScale
+      // 1/320 tile per skeleton unit against the official 0.01 × 0.28 — so the pile's spike glow sat behind the drawn tip;
+      // the user, 2026-11-27, against the official thrust)
+      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: BODY_K });
       if (h) { e.keys.add(k); e.hs.push(h); any = true; }
     }
     return any;

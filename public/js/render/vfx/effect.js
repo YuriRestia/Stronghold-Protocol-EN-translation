@@ -729,6 +729,8 @@ export class Effect {
       // the root takes its mount point's world rotation: the client sets the effect's transform.rotation to it (the
       // unit's Graphic tilt, its facing turn and a BoneFollower's bone angle — weapon effects are authored along it)
       if (i === 0 && this.mountRot) { const r = this.mountRot; _q[0] = r[0]; _q[1] = r[1]; _q[2] = r[2]; _q[3] = r[3]; }
+      // (fork) a uniform root scale the player gives it (system.js FxHandle `rootScale`, default 1)
+      if (i === 0 && this.rootScale > 0 && this.rootScale !== 1) { _s3[0] *= this.rootScale; _s3[1] *= this.rootScale; _s3[2] *= this.rootScale; }
       mat4Trs(_p3, _q, _s3, _m);
       const p = def.parent[i];
       if (p < 0) {
