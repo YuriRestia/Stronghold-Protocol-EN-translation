@@ -245,9 +245,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     }
     return 60;
   };
-  const queueBomb = (land, x, y) => {
+  const queueBomb = (land, x, y, tv = null) => {
     const h = bombLift(x, y, 0), len = Math.max(0.266667, (6.457 + h) / SPEED);
-    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, x, y, z: 0, lift: h, len });
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len });
   };
   // The prefab IS the fall: its clip drops the missile (node `fixed`, with `daodan` on) from (0.05, 3.73, −5.27) onto the
   // effect's own spot in 0.267 s, then switches the missile off [src: official prefab enemy_emppnt_attack_01_trail clip
@@ -260,6 +260,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const bomb = (d) => {
     if (!has(BOMB_KEY)) return;
     const place = (out, age) => {
+      // (guided: on its enemy as it walks, where it fell if it died)
+      if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; }
       const k = Math.min(1, Math.max(0, age / d.len)), u = d.lift * (1 - k * k);
       out[0] = d.x - 10 + M_DIR[0] * u; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
       return out;
@@ -390,15 +392,15 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         }
         // ---- the airstrike (his own Hero Bomb looks): the mark on the enemy, the area on its tile, the burst when it lands
         case 'airShot': {
-          // every enemy marked, an area on each tile (a volley on all of them)
+          // a guided missile on every enemy, missile k landing at fall + k · gap (the sim's order); its mark and its ground
+          // square (counting down to the hit, gone with it) ride on the enemy
           const fall = Number(d.fall) || 0;
-          for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`s${t}`, 'stmkgt_skill_02_marker_01', views.get(t), fall);
-          (Array.isArray(d.tiles) ? d.tiles : []).forEach(([r, c], i) => {
-            // (the ground square counts down to its missile and is gone at the hit — they used to stay seconds after it and
-            // clutter the field: the user, 2026-11-28)
-            const land = fall + i * (Number(d.gap) || 0);
-            queueBomb(land, c, r);
-            shrinkTile('stmkgt_skill_02_range_01', null, c, r, land);
+          (Array.isArray(d.targets) ? d.targets : []).forEach((t, i) => {
+            const tv = views.get(t), land = fall + i * (Number(d.gap) || 0);
+            if (!tv) return;
+            mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
+            queueBomb(land, tv.x, tv.y, tv);
+            shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land);
           });
           break;
         }

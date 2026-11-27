@@ -350,20 +350,18 @@ export function steamKnightKit(bb, raw) {
         const c = cfg();
         const foes = shellFoes();
         if (!foes.length) return;
-        const tiles = [];
-        for (const e of foes) {
-          const r = Math.round(e.y), col = Math.round(e.x);
-          if (!tiles.some(([a, b]) => a === r && b === col)) tiles.push([r, col]);
-        }
+        // one missile an enemy, guided like the artillery (the user, 2026-11-28: "why dont they follow their targets as
+        // well?"): it comes down on its enemy where it is then (where it fell if it died), the 3x3 around it
         const fall = has(c.airFall) ? c.airFall : 0;
-        // the volley's shells land one after another over the gap to the next volley (a barrage, as the artillery)
-        const gap = ARTY.every / tiles.length;
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: foes.map((e) => e.id), tiles, fall, gap });
+        // the volley's missiles land one after another over the gap to the next volley (a barrage, as the artillery)
+        const gap = ARTY.every / foes.length;
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: foes.map((e) => e.id), fall, gap });
         const hit = new Set();
-        tiles.forEach(([r, col], k) => battle.after(fall + k * gap, () => {
+        foes.forEach((e, k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;
+          const r = Math.round(e.y), col = Math.round(e.x);
           const amount = unit.s.atk * cfg().airDmg;
-          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: col, y: r });
+          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: e.x, y: e.y, target: e.id });
           for (const f of battle.enemies) {
             if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
             if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {

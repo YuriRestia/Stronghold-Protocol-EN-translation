@@ -388,10 +388,29 @@ test('the airstrike: he stays up for 8 volleys, each a 3x3 hit around every enem
   assert.equal(skFx(h, 'airShot').length, 8);
   for (const s of skFx(h, 'airShot')) assert.deepEqual(new Set(s.targets), new Set([elite.id, near.id]), 'every enemy each volley');
   h.run(1);
-  assert.equal(skFx(h, 'airHit').length, 16, '8 volleys x 2 tiles');
+  assert.equal(skFx(h, 'airHit').length, 16, '8 volleys x 2 missiles');
   // one hit a volley for an enemy in two areas (its own tile and its neighbour's): 8 hits of 0.5 ATK, not 16
   const dmg = hp0 - near.hp;
   assert.ok(Math.abs(dmg - 8 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${dmg} = 8 x 0.5 ATK`);
   assert.ok(elite.alive);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the airstrike is guided: a missile comes down on its enemy where it has gone', () => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 2 } }, units: [], enemies: [] });
+  h.step();
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  const runner = h.spawn('enemy_norm', { pos: [7, 10] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'air', 60);
+  h.runUntil(() => skFx(h, 'airShot').length > 0 || (h.step(), false), 2);
+  const hp0 = runner.hp;
+  // away from the tile it stood on when the volley was fired, and held there (the engine walks it back to its route)
+  h.b.on('tick', () => { runner.x = 13; });
+  h.run(2.5);
+  const hits = skFx(h, 'airHit').filter((f) => f.target === runner.id);
+  assert.ok(hits.length >= 1 && Math.abs(hits[0].x - 13) < 0.01, `it landed on the enemy where it went (${hits[0]?.x})`);
+  assert.ok(runner.hp < hp0, 'and hit it');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
