@@ -607,6 +607,9 @@ export class FxHandle {
     // (fork) a cast that began `lead` s before it was shown (an attack not wound up): its FxDelay counts from there (in
     // the effect's own time, which runs at its speed)
     if (this.opts.lead > 0) fx.delayLead = Math.min(2, this.opts.lead) * fx.speed;
+    // (fork) `delayShift`: its FxDelay nodes wait this many s longer (negative: shorter) — a twin prefab timed for
+    // another clip played on this one (render/vfx/wiring.js EMPIRE_DELAY)
+    if (Number.isFinite(this.opts.delayShift) && this.opts.delayShift) fx.delayLead -= this.opts.delayShift * fx.speed;
     if (this.opts.skip > 0) fx.update(Math.min(1, this.opts.skip));
     if (this.stopped) fx.stop(this.stopped);
     s._add(fx);

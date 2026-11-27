@@ -74,6 +74,23 @@ export const EMPIRE_FX = Object.freeze({
   stmkgt_skill_01_start_03: 'enemy_vtsk_skill_02_start_03', stmkgt_skill_01_hit_01: 'enemy_vtsk_skill_02_hit_01',
 });
 
+/**
+ * The twins' start delays differ from his where its skill clip is timed otherwise (its Skill_2 4.97 s against his
+ * stance + thrust): played on his clips they wait his delay — the glow root FxDelay 0.45 s against his 1.8 s, the
+ * strike's 3 s against his 0 s [src: official prefabs enemy_vtsk_skill_02_start_02 / _03, stmkgt_skill_01_start_02 / _03
+ * FxDelay._delayTime]. Seconds added to the twin's (negative: taken off).
+ */
+const EMPIRE_DELAY = Object.freeze({ enemy_vtsk_skill_02_start_02: 1.8 - 0.45, enemy_vtsk_skill_02_start_03: 0 - 3 });
+/**
+ * The twins drawn at his effects' size (the user, 2026-11-27: the look's normal attack "should have the same size as
+ * his normal look"; the reskin's are authored smaller): the swing's flash 34.457 / 26.5, the hit's nodes 1 / 0.75, the
+ * blade 1.256 / 1.201 [src: official prefabs stmkgt_attack_start_01 / enemy_vtsk_attack_start_01 node andi scale,
+ * *_attack_hit_01 node scales, *_attack_weapon_01 node sword_01 position].
+ */
+const EMPIRE_SCALE = Object.freeze({
+  enemy_vtsk_attack_start_01: 34.457 / 26.5, enemy_vtsk_attack_hit_01: 1 / 0.75, enemy_vtsk_attack_weapon_01: 1.256 / 1.201,
+});
+
 const MELEE_WINDOW = 0.4;
 /** Battle seconds a projectile's arrival covers the damage event it stands for. */
 const ARRIVAL_WINDOW = 0.35;
@@ -737,7 +754,9 @@ export class FxWiring {
     const place = { pos, groundZ: -ground, yaw: 0, mirror: false, flipY: false, mountRot: null, rootRot: null };
     this._rotate(P, place, skin, pose);
     this._orient(def, place, pose, o, v);
-    const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v, onBody: !!o.onBody, ...(o.rootScale > 0 ? { rootScale: o.rootScale } : {}) };
+    const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v, onBody: !!o.onBody,
+      ...(o.rootScale > 0 || (twinOk && EMPIRE_SCALE[k]) ? { rootScale: (o.rootScale > 0 ? o.rootScale : 1) * (twinOk && EMPIRE_SCALE[k] || 1) } : {}),
+      ...(twinOk && EMPIRE_DELAY[k] ? { delayShift: EMPIRE_DELAY[k] } : {}) };
     // the owner each frame: FollowMountPoint keeps the effect on the unit's point (and its rotation), a held effect
     // moves with the unit (`keep`), FollowDirection turns it with the unit, PauseEffectIf hides it while the unit shows
     // a condition; a prefab with chained effects (OnPlayEmitter: system.js FxHandle._start hands them this track) has

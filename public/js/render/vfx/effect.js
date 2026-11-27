@@ -766,7 +766,9 @@ export class Effect {
     // cross product, turned by the mirror), as Unity's Local mode takes the world rotation without the parents' scale —
     // an empty column made the frame singular and a world-space system's limit-velocity round trip blew up.
     const o = i * 10, L = this.loc;
-    const sx = mode === 1 ? L[o + 7] : 1, sy = mode === 1 ? L[o + 8] : 1, sz = mode === 1 ? L[o + 9] : 1;
+    // (fork) the player's root scale (`rootScale`) still applies: it stands for a body drawn bigger, not a parent's scale
+    const rs = this.rootScale > 0 ? this.rootScale : 1;
+    const sx = mode === 1 ? L[o + 7] * rs : 1, sy = mode === 1 ? L[o + 8] * rs : 1, sz = mode === 1 ? L[o + 9] * rs : 1;
     const B = this.__basis || (this.__basis = new Float64Array(9));
     basisOf(w, this.mirror ? -1 : 1, B);
     const m = f.m;
