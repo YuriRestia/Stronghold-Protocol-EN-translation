@@ -219,6 +219,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const pos = dropAt([0, 0, 0], d, 0);
     ofx.spawn(DROP_KEY, { pos, groundZ: -(d.z || 0), rootRot: DROP_ROT }, {
       important: true, track: (e) => dropAt(e.anchor, d, e.age),
+      ...(d.len < DROP_LEN ? { speed: DROP_LEN / d.len } : {}),
     });
   };
   // ---- the airstrike's missiles (the user, 2026-11-27: the airstrike should not look like the artillery; "surely we
@@ -249,8 +250,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       },
     });
   };
-  const queueDrop = (land, tv, x, y) => {
-    const z = tv?.z || 0, lift = liftFor(x, y, z), len = Math.max(DROP_LEN, (PATH + lift) / SPEED);
+  // `maxLen`: the artillery's shells fall within one shot gap, so one is in the air at a time (the user, 2026-11-28: "i
+  // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
+  // the 0.53 s between landings); the shell's own 0.667 s clip then plays faster to match (`speed`)
+  const queueDrop = (land, tv, x, y, maxLen = Infinity) => {
+    const z = tv?.z || 0, lift = liftFor(x, y, z), len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
     drops.push({ at: shellT + Math.max(0, land - len), tv: tv || null, x, y, z, lift, len });
   };
   const range = (fxKey, x, y) => {
@@ -311,7 +315,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, k) => {
             const tv = views.get(t), land = (Number(d.fall) || 0) + k * (Number(d.gap) || 0);
             mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, land);
-            if (tv) queueDrop(land, tv, tv.x, tv.y);
+            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333));
           });
           break;
         }
