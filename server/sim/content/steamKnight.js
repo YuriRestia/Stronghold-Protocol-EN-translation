@@ -42,7 +42,12 @@ const CLIP = Object.freeze({
 // units.enemy_10027_vtsk skills.appear: MultiRangedAttack additionalTimes 7 triggerDelta 0.5333, marker life 5.8;
 // enemy_database enemy_10027_vtsk Appear times 8]. A shell comes down when its mark ends: 5.8 s after the cast, so shell i
 // lands 5.8 − 1.033 s after it is fired. BURST: the user's 5.
-const ARTY = Object.freeze({ len: 6.033, first: 1.033, every: 0.5333, shots: 8, mark: 5.8, burst: 5 });
+// (the user, 2026-11-28: the barrage "should be reduced in length", "fire less shells ... How about 5 shots": 5 shots;
+// the opening ends one shot gap after the last, its shells' fall is a panel value, `artyFall`; AIR_SHOTS keeps the 8)
+// (and, the same day: "get rid of the each shot turning into multiple on landing. just have 1 shell fall down for each
+// shot, as long as the shells shouldn't clump onto the same target unless there's no other option": burst 1)
+const ARTY = Object.freeze({ len: 6.033, first: 1.033, every: 0.5333, shots: 5, mark: 5.8, burst: 1 });
+const AIR_SHOTS = 8;
 // The airstrike in his leap (the user, 2026-11-27, "the airstrike sounds like a good plan"): the same 8 shots at the
 // same cadence while he is up, each on one enemy, a 3x3 area (the user: "a 3x3 area gets bombarded") [unverified: the
 // official area's size] at his Hero Bomb's 0.5 ATK [src: official enemy_database enemy_1533_stmkgt skills
@@ -299,6 +304,7 @@ export function steamKnightKit(bb, raw) {
         const c = cfg();
         if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
         setPhase('arty', { shots: 0 });
+        incoming.clear();   // a new barrage counts its own shells
         shield(false);   // the landing's invincibility ends with the landing clip
         charging(true);  // he holds his ground (blocks) with his weapon busy
         if (!unit.findBuff('sk:contact')) battle.addBuff(unit, { key: 'sk:contact', persist: true, allowDead: true, flags: { noNewBlock: true } });
@@ -308,9 +314,15 @@ export function steamKnightKit(bb, raw) {
       // a shell's burst is aimed as it is fired, at the enemies there then (each shot picks anew: the user, 2026-11-27,
       // "target current enemy on screen"), and is guided: it hits them wherever they have gone ("act like a guided shell
       // or a missile"); one whose target died meanwhile takes the next enemy there now
+      // shells on their way to each enemy: a burst takes the enemies with the fewest first, in threat order (the user,
+      // 2026-11-28: "it should try not to flock all its shells into the same target")
+      const incoming = new Map();
       const artyShot = (i) => {
-        const fall = ARTY.mark - ARTY.first;
-        const marked = shellFoes().slice(0, ARTY.burst);
+        const fall = has(cfg().artyFall) ? cfg().artyFall : ARTY.mark - ARTY.first;
+        const foes = shellFoes();
+        const rank = new Map(foes.map((e, j) => [e, j]));
+        const marked = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0) || rank.get(a) - rank.get(b)).slice(0, ARTY.burst);
+        for (const e of marked) incoming.set(e, (incoming.get(e) || 0) + 1);
         // a burst's shells come down one after another over the gap to the next shot (the user, 2026-11-27: "the
         // shells shouldn't come down at the same time ... It's a barrage"): shell k at fall + k · gap
         const gap = ARTY.every / ARTY.burst;
@@ -318,6 +330,7 @@ export function steamKnightKit(bb, raw) {
         const live = (e) => e.alive && !e.hidden;
         const taken = new Set();
         marked.forEach((m, k) => battle.after(fall + k * gap, () => {
+          incoming.set(m, Math.max(0, (incoming.get(m) || 0) - 1));
           if (!unit.alive) return;
           // its own enemy wherever it went; one that died meanwhile: the next enemy there now no shell of this burst took
           const e = live(m) ? m : shellFoes().find((f) => !taken.has(f) && !marked.includes(f));
@@ -694,12 +707,13 @@ export function steamKnightKit(bb, raw) {
           case 'arty':
             contactBlock();
             while (sk.shots < ARTY.shots && sk.t >= ARTY.first + sk.shots * ARTY.every - 1e-9) artyShot(sk.shots++);
-            if (sk.t >= ARTY.len - 1e-9) { charging(false); startStance(); }
+            // over one shot gap after the last shot (the clip's own 6.033 s would stand him there 2.3 s more)
+            if (sk.t >= Math.min(ARTY.len, ARTY.first + ARTY.shots * ARTY.every) - 1e-9) { charging(false); startStance(); }
             break;
           case 'air':
             // up in the leap: a shot every ARTY.every from the start, then he comes down where the field is best now
-            while (sk.shots < ARTY.shots && sk.t >= sk.shots * ARTY.every - 1e-9) airShot(sk.shots++);
-            if (sk.t >= ARTY.shots * ARTY.every - 1e-9) {
+            while (sk.shots < AIR_SHOTS && sk.t >= sk.shots * ARTY.every - 1e-9) airShot(sk.shots++);
+            if (sk.t >= AIR_SHOTS * ARTY.every - 1e-9) {
               const spot = bestLanding();
               if (!spot) { endBunker(); break; }
               sk.beginLanding(spot.c, spot.r, spot.d, true);

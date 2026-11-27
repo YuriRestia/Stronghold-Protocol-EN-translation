@@ -25,8 +25,10 @@ const START = Object.freeze({
   blockCnt: 1,
   // [src: official stmkgt_shield_01 shield__01: mesh general_ring_04 half width 0.9138 x scale 1.2212 = 1.116 tiles] the dome's edge
   blockDist: 1.12,
-  // [ASSUMED] artillery: 1 x ATK per shell of each burst (8 shells x 5 targets), the reskin's data names no scale; user OK 2026-11-27 ("Yes" to the 1x pick)
+  // [ASSUMED] artillery: 1 x ATK per shell (5 shells, one enemy each), the reskin's data names no scale; user OK 2026-11-27 ("Yes" to the 1x pick)
   artyDmg: 1,
+  // [ASSUMED] artillery shell fall 1.5 s from the shot (the official mark is 5.8 s: the user, 2026-11-28, the barrage "should be reduced in length"), waiting for the user's OK
+  artyFall: 1.5,
   // [src: official enemy_database enemy_1533_stmkgt skills HeroBomb[first_state] atk_scale 0.5] the airstrike's damage
   airDmg: 0.5,
   // [src: official projectile_enemy_stmkgt_s lifeTime 5.5 (index.json projectiles)] how long a shell of the airstrike takes to come down
@@ -43,7 +45,8 @@ const FIELDS = [
   ['zanPushForce', 'Push force on the Zantetsuken hit', '', START.zanPushForce, 1, 'start value, you set it: the same force scale as the boost\'s; empty = no push'],
   ['blockCnt', 'Enemies he blocks at once (and drags along)', '', START.blockCnt, 1, 'start value, you set it (the official enemy record has none)'],
   ['blockDist', 'Block distance along his lane', 'tiles', START.blockDist, 0.05, 'start value, the dome\'s edge, you set it: where he blocks and catches enemies; empty = the official 0.71'],
-  ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 8 shells, each bursting on 5 enemies; empty = no artillery'],
+  ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 5 shells, one enemy each, spread over the enemies; empty = no artillery'],
+  ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from a shot to its burst landing (official mark 5.8); empty = the official 4.77'],
   ['airDmg', 'Airstrike damage (3x3)', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 8 shells while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; shorter = the shells land sooner'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values

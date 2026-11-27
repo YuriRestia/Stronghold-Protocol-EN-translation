@@ -26,7 +26,7 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_marker_01', 'stmkgt_skill_02_range_01',
   // the artillery opening (Armor of the Empire's Appear) and the airstrike
   'enemy_vtsk_skill_01_trail_01', 'enemy_vtsk_skill_01_marker_01', 'enemy_vtsk_skill_01_range_01', 'enemy_vtsk_skill_01_hit_01',
-  'bombd_attack_01_trail', 'bombd_attack_01_range',
+  'enemy_emppnt_attack_01_trail', 'enemy_emppnt_attack_01_hit',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -221,12 +221,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       important: true, track: (e) => dropAt(e.anchor, d, e.age),
     });
   };
-  // ---- the airstrike's bombs (the user, 2026-11-27: the airstrike and the artillery should not look the same): the
-  // bomber drone's own falling bomb (bombd_attack_01_trail, the flying body of enemy_1040_bombd's projectile_bombd — a
-  // bomb mesh with its smoke, trail and flame jet [src: official index.json units.enemy_1040_bombd refs]), dropped
-  // straight down from above the screen's top edge onto its tile, turned along its fall as the wiring turns a flight
-  // (vfx/wiring.js: yaw in the board plane, pitch with the climb), at the shells' speed, easing in
-  const BOMB_KEY = 'bombd_attack_01_trail';
+  // ---- the airstrike's missiles (the user, 2026-11-27: the airstrike should not look like the artillery; "surely we
+  // have a missile somewhere"): the Empire artillery enemy's missile (enemy_emppnt_attack_01_trail, the flying body of
+  // enemy_1112_emppnt's projectile_enemy_emppnt — its `daodan` with flame, black smoke and speed lines [src: official
+  // index.json units.enemy_1112_emppnt modes attack projectileKey]), dropped straight down from above the screen's top
+  // edge onto its tile, turned along its fall as the wiring turns a flight (vfx/wiring.js: yaw in the board plane, pitch
+  // with the climb), at the shells' speed, easing in
+  const BOMB_KEY = 'enemy_emppnt_attack_01_trail';
   const bombLift = (x, y, z) => {
     for (let h = 4; h <= 60; h += 2) { const p = proj(x, y, z + h); if (p && Number.isFinite(p.y) && p.y < -40) return h; }
     return 60;
@@ -337,10 +338,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         }
         case 'airHit':
-          // the bomber's own blast (bombd_attack_01_range: explosion, rocks, ground cracks), not the artillery's hit
-          if (!official('bombd_attack_01_range', x, y)) official('enemy_vtsk_skill_01_hit_01', x, y);
-          // one sound and one shake a volley (its hits land in one frame)
-          if (shellT - airAt > 0.1) { airAt = shellT; sound('landing'); shake?.(0.08, 0.25); }
+          // the missile's own hit (enemy_emppnt_attack_01_hit) and sound, at most one sound each 0.1 s; no camera shake
+          // (the user, 2026-11-27: "it shouldn't shake the screen")
+          if (!official('enemy_emppnt_attack_01_hit', x, y)) official('enemy_vtsk_skill_01_hit_01', x, y);
+          if (shellT - airAt > 0.1) { airAt = shellT; sound('airHit'); }
           break;
         case 'bunkerEnd':
           // the pile bunker or Zantetsuken is over (ON_CAST_END): its loops stop with their fade, and the marker

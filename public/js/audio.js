@@ -1657,6 +1657,9 @@ export class AudioManager {
       artyHit: [Math.random() < 0.5 ? { url: `${E}e_imp/e_imp_stmkgt_h1.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }
         : { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }],
       artyRange: [{ url: `${E}e_skill/e_skill_stmblock_u.mp3`, pool: 'battle.ON_CUSTOM_TRIGGER.enemy_vtsk_skillRange', group: 'Battle_E_NAtk' }],
+      // the airstrike's missile hits: the missile's own bank [src: audio_data soundFXBanks
+      // battle.ON_PROJECTILE_HIT.projectile_enemy_emppnt, customMixerGroup Battle_E_NImp]
+      airHit: [{ url: `${E}e_imp/e_imp_grenade_n.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_emppnt', group: 'Battle_E_NImp' }],
     };
     // (a warm-up: every file decoded ahead, so the first hit is not late)
     if (kind === 'warm') { for (const list of Object.values(PARTS)) for (const p of list) this._buffer(p.url); return; }

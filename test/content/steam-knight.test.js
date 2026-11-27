@@ -301,7 +301,24 @@ test('he attacks every enemy he blocks (the Centurion rule), not just one', () =
 /** The knight's 'steamKnight' fx of a kind in the harness events (['fx', 'steamKnight', x, y, extra]). */
 const skFx = (h, kind) => h.events.filter((e) => e[0] === 'fx' && e[1] === 'steamKnight' && e[4]?.kind === kind).map((e) => ({ ...e[4], x: e[2], y: e[3] }));
 
-test('the artillery opening: after a landing 8 shells, each a burst on up to 5 enemies, then the stance', () => {
+test('the artillery spreads its shells: each on an enemy no shell is coming for, doubling up only when it must', () => {
+  const spread = (n) => {
+    const h = field({ panel: { ...PANEL, artyDmg: 1, artyFall: 3 } });
+    for (let i = 0; i < n; i++) h.spawn('enemy_norm', { pos: [7 + (i % 2) * 4, 9 + i] });
+    const k = spawnSteamKnight(h.b, 'p1');
+    k.mem.sk.beginLanding(5, 10, [0, 1]);
+    h.runUntil(() => k.mem.sk.phase === 'stance', 15);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return skFx(h, 'artyShot').map((s) => s.targets[0]);
+  };
+  const six = spread(6);
+  assert.equal(new Set(six).size, 5, `5 shells on 6 enemies: 5 different (${six})`);
+  const two = spread(2);
+  assert.equal(new Set(two).size, 2, `on 2 enemies both are shelled (${two})`);
+  assert.ok(Math.abs(two.filter((t) => t === two[0]).length - two.filter((t) => t !== two[0]).length) <= 1, 'shared evenly');
+});
+
+test('the artillery opening: after a landing 5 shells, one enemy each, then the stance', () => {
   const h = field({ panel: { ...PANEL, artyDmg: 1 } });
   const foes = [];
   for (let i = 0; i < 6; i++) foes.push(h.spawn('enemy_norm', { pos: [7 + (i % 2) * 4, 9 + i] }));
@@ -312,11 +329,11 @@ test('the artillery opening: after a landing 8 shells, each a burst on up to 5 e
   h.runUntil(() => { if (phases.at(-1) !== k.mem.sk.phase) phases.push(k.mem.sk.phase); return k.mem.sk.phase === 'stance'; }, 15);
   assert.deepEqual(phases.slice(0, 3), ['drop', 'arty', 'stance']);
   const shots = skFx(h, 'artyShot');
-  assert.equal(shots.length, 8, 'eight shells');
-  for (const s of shots) assert.equal(s.targets.length, 5, 'a burst of 5 on 6 enemies');
-  h.run(6);   // the last shell comes down 4.767 s after it was fired
-  assert.equal(skFx(h, 'artyHit').length, 40, '8 shells x 5');
-  assert.ok(foes.filter((e, i) => e.hp < hp0[i]).length >= 5, 'the shelled enemies took damage');
+  assert.equal(shots.length, 5, 'five shells');
+  for (const s of shots) assert.equal(s.targets.length, 1, 'one shell a shot');
+  h.run(6);   // the last shell comes down 4.767 s after it was fired (no panel fall: the official mark)
+  assert.equal(skFx(h, 'artyHit').length, 5, '5 shells');
+  assert.equal(foes.filter((e, i) => e.hp < hp0[i]).length, 5, 'five different enemies took a shell');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
