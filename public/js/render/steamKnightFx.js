@@ -164,6 +164,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       const v = id != null ? views.get(id) : null;
       switch (d.kind) {
         case 'landing': {
+          // the panel's look (sandbox `sk-look`): the Armor of the Empire texture on his own skeleton; the view swaps its
+          // model in place (units.js _modelEntry → retryAssets)
+          if (v && (d.look === 'empire') !== (v.skLook === 'empire')) { v.skLook = d.look === 'empire' ? 'empire' : null; v.retryAssets?.(); }
           // the steam stays on him from the first drop (Boost: always on): the official loop on his own mount point, held
           // with `follow` so it moves with him (and `frame` stops it when he dies). Without the hold it stayed where he
           // first landed and never stopped (the code review, 2026-11-24)

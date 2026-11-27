@@ -205,7 +205,8 @@ export function steamKnightKit(bb, raw) {
         shield(true);
         phaseFx('skDrop', { dur: CLIP.landLen });
         setPhase('drop', { dir, dur: CLIP.landLen, dash: null, target: null });
-        battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap });
+        // `look`: the panel's appearance ('empire': the Armor of the Empire texture, render/units.js steamKnightEmpire), display only
+        battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap, ...(cfg().look === 'empire' ? { look: 'empire' } : {}) });
         // the moment his feet hit the ground (the clip's touchdown): the impact look and the shake hang on it
         battle.after(CLIP.landTouch, () => { if (unit.alive) battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y }); }, { owner: unit });
       };

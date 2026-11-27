@@ -108,6 +108,24 @@ export function unitDir(info) {
  * Official size factor of an enemy's model (enemies.json `modelScale`: its battle prefab's scale / the standard 0.27;
  * 1 when absent or unusable) — applied on top of UNIT.modelScale to the skeleton and to the head (bar) height.
  */
+/**
+ * (fork) The Steam Knight slice's "Armor of the Empire" look (the user, 2026-11-27; sandbox panel `sk-look=empire`): his
+ * own skeleton drawn with enemy_10027_vtsk's texture — a reskin of him, 41 of his 42 atlas regions under the same names;
+ * his Eye, which it lacks, sits on a transparent corner (hidden). The three files (`<his name>_empire.skel` / `.atlas` /
+ * `.png`) are in his private art folder beside his own; the reskin's page is premultiplied (its atlas `pma: true`).
+ */
+const SK_EMPIRE = new WeakMap();
+function steamKnightEmpire(e) {
+  let out = SK_EMPIRE.get(e);
+  if (!out) {
+    const swap = (u) => String(u).replace(/enemy_1533_stmkgt\.(skel|atlas|png)$/, 'enemy_1533_stmkgt_empire.$1');
+    // (its fallback stays his own entry's: naming his own model there would read as "no change" to retryAssets)
+    out = { ...e, skel: swap(e.skel), atlas: e.atlas ? swap(e.atlas) : e.atlas, textures: (e.textures || []).map(swap), pma: true };
+    SK_EMPIRE.set(e, out);
+  }
+  return out;
+}
+
 export function enemyModelScale(rec) {
   const k = Number(rec && rec.modelScale);
   return Number.isFinite(k) && k > 0.05 && k < 20 ? k : 1;
@@ -1175,7 +1193,8 @@ export class UnitView {
     const id = this._modelId(); // (fork) the outfit model when the manifest has it
     // 皮肤 (docs/SKINS.md): `info.skin` is the owner's chosen appearance; sparkineEntry falls back to the operator's own
     // model when the manifest holds no such skin (or no model for it), so a view always resolves something to draw
-    return a && a.spineEntry && id ? a.spineEntry(id, this.info.skin ? { back, skin: this.info.skin } : { back }) || null : null;
+    const e = a && a.spineEntry && id ? a.spineEntry(id, this.info.skin ? { back, skin: this.info.skin } : { back }) || null : null;
+    return this.skLook === 'empire' && e ? steamKnightEmpire(e) : e;
   }
 
   /** @param {boolean} [retry] load again even after a remembered failure (assets.js acquire `{ retry }`) */
