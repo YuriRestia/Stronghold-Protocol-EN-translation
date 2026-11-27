@@ -61,6 +61,19 @@ export const CAST_LOOP_S = 0.6;
  */
 export const UNWOUND_LEAD = 2;
 /** Battle seconds a melee blow waits for its damage. */
+/**
+ * (fork) The Steam Knight slice's Armor of the Empire look (render/units.js steamKnightEmpire): enemy_10027_vtsk is a
+ * reskin of him with a twin of each of his weapon effects (the same pieces, its own textures and delays) [src: official
+ * index.json units.enemy_10027_vtsk modes / skills.multicombat, units.enemy_1533_stmkgt modes / skills.zantetsuken].
+ */
+const EMPIRE_SKIN = 'enemy_10027_vtsk';
+export const EMPIRE_FX = Object.freeze({
+  stmkgt_attack_weapon_01: 'enemy_vtsk_attack_weapon_01', stmkgt_attack_start_01: 'enemy_vtsk_attack_start_01',
+  stmkgt_attack_hit_01: 'enemy_vtsk_attack_hit_01',
+  stmkgt_skill_01_start_01: 'enemy_vtsk_skill_02_start_01', stmkgt_skill_01_start_02: 'enemy_vtsk_skill_02_start_02',
+  stmkgt_skill_01_start_03: 'enemy_vtsk_skill_02_start_03', stmkgt_skill_01_hit_01: 'enemy_vtsk_skill_02_hit_01',
+});
+
 const MELEE_WINDOW = 0.4;
 /** Battle seconds a projectile's arrival covers the damage event it stands for. */
 const ARRIVAL_WINDOW = 0.35;
@@ -697,6 +710,13 @@ export class FxWiring {
     // (fork) the outfit's twin of the effect: by the unit it comes from (o.by, else the side it is turned from — the
     // attacker of a hit —, else the unit it plays on)
     k = this.skinKey(k, o.by || o.flipFrom || v);
+    // (fork) the Steam Knight slice's Armor of the Empire look (view `skLook`): his effect's twin of that enemy, placed
+    // by its skin's points (its SpecialPoint0 / 1 are Sword_A / Weapon_Hc, his own the other way round)
+    // (a hit plays on its target: the twin follows the attacker, `o.by` / `o.flipFrom`, as the outfit twin above; only an
+    // effect on him takes the skin's points)
+    const twinOk = (o.by || o.flipFrom || v)?.skLook === 'empire' && EMPIRE_FX[k] && this.ofx.lib.has(EMPIRE_FX[k]);
+    if (twinOk) k = EMPIRE_FX[k];
+    const empire = twinOk && v?.skLook === 'empire' ? this.idx?.skins?.[EMPIRE_SKIN] || null : null;
     let def = this.ofx.lib.def(k);
     if (def && def.switchable) {
       const alt = lc(this._variant(def.switchable, v, this.pose(v)));
@@ -704,7 +724,7 @@ export class FxWiring {
       if (alt && alt !== k && this.ofx.lib.has(alt)) { k = alt; def = this.ofx.lib.def(k); }
     }
     const u = this.unitOf(v);
-    let skin = this.skinOf(u);
+    let skin = empire || this.skinOf(u);
     const pose = this.pose(v);
     pose.strike = !!o.strike;
     let P = this._placing(def, def ? null : this.idx?.prefabs?.[k] || null, o);

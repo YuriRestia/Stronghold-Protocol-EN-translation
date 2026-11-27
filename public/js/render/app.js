@@ -2190,6 +2190,10 @@ export async function createFieldView(host, options = {}) {
     try {
       const flying = !!camTo;
       stepCamera(now);
+      // (fork) the shake moves the camera before anything is placed with it: stepped after the units (as it was), the
+      // board and the models used the frame's old camera and the official effects, drawn later, the new one — every
+      // effect on a body came loose by the shake's step while it shook (the user, 2026-11-27)
+      stepShake(dt);
       // a drag under a still pointer follows a camera flight — the shop-collapsed zoom of a deploy (GitHub #602) starts
       // as the piece is picked up: the target tile and the dragged piece are judged again at the pointer
       if (flying && mode === 'prep' && drag.dragging) drag.refresh();
@@ -2248,7 +2252,6 @@ export async function createFieldView(host, options = {}) {
       tiles.update(dt);
       ofx.refollow();   // (fork) the effects on a unit's body, now that the models are posed
       skFx.frame(udt);
-      stepShake(udt);
       fx.update(udt);
       stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
       sampledMs = clipBoundsSpentMs();

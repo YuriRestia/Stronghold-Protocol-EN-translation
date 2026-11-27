@@ -16,6 +16,7 @@
 // Every number here is a look, not a rule: nothing in it reaches the sim.
 
 import { SKELETON_TILT } from './vfx/mounts.js';
+import { EMPIRE_FX } from './vfx/wiring.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_end_01', 'stmkgt_skill_02_begin_01', 'stmkgt_skill_02_begin_02', 'stmkgt_skill_01_start_01',
@@ -33,6 +34,8 @@ const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
  * are drawn that much bigger so they sit on his body as in the client.
  */
 const BODY_K = (1 / 320) / (0.01 * 0.28);
+/** The same for the Armor of the Empire look: its effects were made for that enemy's Graphic 0.27 [src: official index.json units.enemy_10027_vtsk.graphic.scale]. */
+const BODY_K_EMPIRE = (1 / 320) / (0.01 * 0.27);
 
 /**
  * @param {{ fx: any, ofx: any, wiring: any, views: Map<any, any>, preload?: (keys: string[]) => void, audio?: () => any }} deps
@@ -68,9 +71,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const EXHAUST = ['stmkgt_skill_01_start_weapon_01', 'stmkgt_skill_01_start_weapon_02'], EXHAUST_SKIP = 0.5;
   const puffs = [];            // { h, left }
   const puff = (j) => {
-    if (!has(PUFF_KEY)) return;
+    const key = twin(PUFF_KEY, j.v);
+    if (!has(key)) return;
     const t = -SKELETON_TILT / 2 * Math.PI / 180;
-    const h = ofx.spawn(PUFF_KEY, { pos: [j.v.x - 10 - j.dc * PUFF_BACK, j.v.y - 9 - j.dr * PUFF_BACK, -(j.v.z || 0)], groundZ: -(j.v.z || 0), rootRot: [Math.sin(t), 0, 0, Math.cos(t)], flipY: j.dc < 0 }, { important: true, skip: PUFF_SKIP });
+    const h = ofx.spawn(key, { pos: [j.v.x - 10 - j.dc * PUFF_BACK, j.v.y - 9 - j.dr * PUFF_BACK, -(j.v.z || 0)], groundZ: -(j.v.z || 0), rootRot: [Math.sin(t), 0, 0, Math.cos(t)], flipY: j.dc < 0 }, { important: true, skip: PUFF_SKIP });
     if (h) puffs.push({ h, left: PUFF_LIFE });
   };
   let preloaded = false;
@@ -130,7 +134,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // (rootScale: the effects sit on the pile's bones at the official size, but his body is drawn at UNIT.modelScale
       // 1/320 tile per skeleton unit against the official 0.01 × 0.28 — so the pile's spike glow sat behind the drawn tip;
       // the user, 2026-11-27, against the official thrust)
-      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: BODY_K });
+      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: v.skLook === 'empire' ? BODY_K_EMPIRE : BODY_K });
       if (h) { e.keys.add(k); e.hs.push(h); any = true; }
     }
     return any;
@@ -149,11 +153,15 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     if (preloaded) return;
     preloaded = true;
     sound('warm');
-    try { preload?.(STEAM_KNIGHT_FX_KEYS.slice()); } catch { /* the procedural look alone */ }
+    // (the Armor of the Empire twins too: loaded only when they are needed, a late one-shot is dropped)
+    try { preload?.([...STEAM_KNIGHT_FX_KEYS, ...Object.values(EMPIRE_FX)]); } catch { /* the procedural look alone */ }
   };
   const has = (key) => !!(ofx?.active && ofx.lib.has(key));
   /** An official effect at a board point; null when it cannot play (the caller falls back to the procedural look). */
-  const official = (key, x, y, opts = {}) => {
+  /** His effect key as his look plays it: the Armor of the Empire twin (vfx/wiring.js EMPIRE_FX) when he wears it. */
+  const twin = (key, kv) => (kv?.skLook === 'empire' && EMPIRE_FX[key] && has(EMPIRE_FX[key]) ? EMPIRE_FX[key] : key);
+  const official = (key, x, y, opts = {}, kv = null) => {
+    key = twin(key, kv);
     if (!has(key)) return null;
     return ofx.spawn(key, { pos: [x - 10, y - 9, 0], groundZ: 0 }, { important: true, ...opts }) || null;
   };
@@ -261,7 +269,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           if (zanAt !== clock) { zanAt = clock; sound('zanHit'); }
           spell(id, v);
           const tv = d.target != null ? views.get(d.target) : null;
-          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, {}))) official('stmkgt_skill_01_hit_01', x, y);
+          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v }))) official('stmkgt_skill_01_hit_01', x, y);
           break;
         }
         case 'retarget': {
@@ -279,13 +287,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'dragHit': {
           // the boost's blow on one he dragged: the target's own hit effect (the blow's sound is the impact's)
           const tv = d.target != null ? views.get(d.target) : null;
-          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, {}))) official('stmkgt_skill_01_hit_01', x, y);
+          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v }))) official('stmkgt_skill_01_hit_01', x, y);
           break;
         }
         case 'shove': {
           sound('shove');
           const tv = d.target != null ? views.get(d.target) : null;
-          const ok = tv && has('stmkgt_attack_hit_01') && wiring.playOn?.('stmkgt_attack_hit_01', tv, {});
+          const ok = tv && has('stmkgt_attack_hit_01') && wiring.playOn?.('stmkgt_attack_hit_01', tv, { by: v });
           if (!ok && !official('stmkgt_attack_hit_01', x, y)) {
             const p = proj(x, y, 0.4);
             fx.burst(p.x, p.y, p.s, 8, HOT, { speed: 2.6, life: 0.35, size: 0.4 });
@@ -299,8 +307,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           { const m = marks.get(id); if (m) { try { m.stop?.(); } catch { /* gone */ } marks.delete(id); } }
           // the official hit effects on the target's own hit point, plus the ground twin under him (the blow is the big one)
           const tv = d.target != null ? views.get(d.target) : null;
-          const a = tv && has('stmkgt_skill_01_hit_01') ? !!wiring.playOn?.('stmkgt_skill_01_hit_01', tv, {}) : official('stmkgt_skill_01_hit_01', x, y);
-          const b = official('stmkgt_attack_hit_01', x, y);
+          const a = tv && has('stmkgt_skill_01_hit_01') ? !!wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v }) : official('stmkgt_skill_01_hit_01', x, y);
+          const b = official('stmkgt_attack_hit_01', x, y, {}, v);
           // weight (the user, 2026-11-24: "the impact needs more oomph"): the leap's bomb hit and the revive burst layered
           // in at the contact, cut short, and a camera shake that grows with the tiles boosted
           brief('stmkgt_skill_02_hit_01', x, y, 0.8);
