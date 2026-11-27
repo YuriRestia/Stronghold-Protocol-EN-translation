@@ -353,11 +353,19 @@ export function steamKnightKit(bb, raw) {
         // one missile an enemy, guided like the artillery (the user, 2026-11-28: "why dont they follow their targets as
         // well?"): it comes down on its enemy where it is then (where it fell if it died), the 3x3 around it
         const fall = has(c.airFall) ? c.airFall : 0;
+        // spread (the user, 2026-11-28: "can the targeting try to spread the attacks out more?"): in threat order, an enemy
+        // already inside an aimed missile's 3x3 gets none of its own — its neighbour's covers it — so the volley's missiles
+        // fall apart and every enemy is still in one area
+        const aimed = [];
+        for (const e of foes) {
+          if (aimed.some((a) => Math.abs(Math.round(a.y) - Math.round(e.y)) <= AIR_AREA && Math.abs(Math.round(a.x) - Math.round(e.x)) <= AIR_AREA)) continue;
+          aimed.push(e);
+        }
         // the volley's missiles land one after another over the gap to the next volley (a barrage, as the artillery)
-        const gap = ARTY.every / foes.length;
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: foes.map((e) => e.id), fall, gap });
+        const gap = ARTY.every / aimed.length;
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap });
         const hit = new Set();
-        foes.forEach((e, k) => battle.after(fall + k * gap, () => {
+        aimed.forEach((e, k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;
           const r = Math.round(e.y), col = Math.round(e.x);
           const amount = unit.s.atk * cfg().airDmg;

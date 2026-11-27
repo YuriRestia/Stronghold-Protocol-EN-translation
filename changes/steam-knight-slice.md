@@ -45,6 +45,7 @@
 - Round 30 (the user's review): in the Armor of the Empire look the pile's glows are his own (the twin is the same art timed for the reskin's shorter skill, so it lit late and short); the airstrike's missile stays drawn for its whole fall (its clip ignores the playback speed, so it switched the missile off after 0.267 s; its clip time now follows the fall).
 - Round 31 (the user's idea): each shell's ground square is its countdown — it appears as the shell is fired, rides on its enemy (an airstrike missile's stays on its tile), shrinks to 15 % as the shell comes in and is gone at the impact, instead of playing at the impact and staying up to 5 s.
 - Round 32 (the user's review): the airstrike's missiles are guided like the artillery — one on each enemy, it comes down (and hits the 3x3) where that enemy is when it lands, its mark and countdown square riding on it.
+- Round 33 (the user's review): the airstrike spreads its missiles — in threat order, an enemy already inside an aimed missile's 3x3 gets none of its own, so a volley still covers every enemy with fewer, spread-out missiles.
   - artillery shell fall 1.5 s, [ASSUMED] (no official short fall), waiting for the user's OK
   - artillery damage per shell 1 × ATK, [ASSUMED] the reskin's data names no scale; user OK 2026-11-27 ("Yes" to the 1× pick)
   - push force on the Zantetsuken hit 3 (round 16), [ASSUMED] less than the boost's 5; user OK 2026-11-25 ("a lesser amount. Probably let me tune that attack push force")

@@ -372,12 +372,13 @@ test('the artillery is guided: a marked enemy that moves away is still hit where
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the airstrike: he stays up for 8 volleys, each a 3x3 hit around every enemy, then lands', () => {
+test('the airstrike: he stays up for 8 volleys, each covering every enemy with spread 3x3 hits, then lands', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5 } }, units: [], enemies: [] });
   h.step();
   const elite = h.spawn('enemy_elite', { pos: [10, 9] });
   const near = h.spawn('enemy_norm', { pos: [11, 9] });   // in the 3x3 around the elite
+  const far = h.spawn('enemy_norm', { pos: [7, 12] });   // out of it
   const k = spawnSteamKnight(h.b, 'p1');
   h.runUntil(() => k.mem.sk.phase === 'leapUp', 60);
   const hp0 = near.hp;
@@ -386,10 +387,14 @@ test('the airstrike: he stays up for 8 volleys, each a 3x3 hit around every enem
   h.runUntil(() => k.mem.sk.phase === 'drop', 8);
   assert.ok(Math.abs(h.b.time - t0 - 8 * 0.5333) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the shots`);
   assert.equal(skFx(h, 'airShot').length, 8);
-  for (const s of skFx(h, 'airShot')) assert.deepEqual(new Set(s.targets), new Set([elite.id, near.id]), 'every enemy each volley');
+  // the two side by side share one missile; the far one gets its own
+  for (const s of skFx(h, 'airShot')) assert.equal(s.targets.length, 2, `spread: ${s.targets}`);
+  for (const s of skFx(h, 'airShot')) assert.ok(s.targets.includes(far.id) && (s.targets.includes(elite.id) !== s.targets.includes(near.id)));
+  const farHp = far.hp;
   h.run(1);
   assert.equal(skFx(h, 'airHit').length, 16, '8 volleys x 2 missiles');
-  // one hit a volley for an enemy in two areas (its own tile and its neighbour's): 8 hits of 0.5 ATK, not 16
+  assert.ok(far.hp < farHp, 'the far enemy is hit');
+  // the neighbour, covered by the other's 3x3: 8 hits of 0.5 ATK, once a volley
   const dmg = hp0 - near.hp;
   assert.ok(Math.abs(dmg - 8 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${dmg} = 8 x 0.5 ATK`);
   assert.ok(elite.alive);
