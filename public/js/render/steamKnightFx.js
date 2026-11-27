@@ -246,12 +246,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     return 60;
   };
   // `swing`: the phase of the missile's sideways sway (bomb below)
-  const queueBomb = (land, x, y, tv = null, swing = 0) => {
+  // `tid`: its enemy's id — the missile waits on it for its own hit (stepFlights)
+  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null) => {
     // a quick 0.4 s drop from above the screen onto its beat (the user, 2026-11-28: "the missiles fly in too slow. Give it
     // a rhythm" — they drifted down over their whole 1.5 s fall; slowed before that at "can we also slow the missile
     // speed?" from a 0.27 s streak), never longer than its own fall, so it still lands as the sim's missile hits
     const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), 0.4));
-    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing });
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid });
   };
   // The missile is all ours now (the user, 2026-11-28: "your missiles should be shorter, white, have the same black
   // outline like the other projectiles, the flame vfx should point the correct direction, its flame smaller, but have a
@@ -388,13 +389,24 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     b.sp.destroy(); b.glow.destroy(); b.flame.destroy();
   };
   const _pt = [0, 0, 0];
-  /** Every frame: each missile in the air moved and drawn; gone as it lands. */
+  /**
+   * Every frame: each missile in the air moved and drawn. One that is down waits on its enemy for its own hit (`landed`,
+   * the sim's `airHit`), at most 0.25 s: the sim strikes on its next 1/30 s tick and our clock starts a frame early, so a
+   * missile gone at its own landing time left a tick or two of nothing before its blast (the user, 2026-11-28, stepping
+   * one tick at a time: "the missiles already impacted [and] disappeared ... it's explosion only show later").
+   */
   const stepFlights = () => {
     for (const f of flights) {
       const age = shellT - f.t0;
-      if (age >= f.d.len) { dropBody(f.body); flights.delete(f); continue; }
-      drawMissile(f, flightAt(f.d, age, _pt), f.d.vel);
+      if (age >= f.d.len + 0.25) { dropBody(f.body); flights.delete(f); continue; }
+      drawMissile(f, flightAt(f.d, Math.min(age, f.d.len), _pt), f.d.vel);
     }
+  };
+  /** Its hit came: the oldest missile in the air on that enemy goes with its blast. */
+  const landed = (tid) => {
+    let first = null;
+    for (const f of flights) if (f.d.tid === tid && (!first || f.t0 < first.t0)) first = f;
+    if (first) { dropBody(first.body); flights.delete(first); }
   };
   // `maxLen`: the artillery's shells fall within one shot gap, so one is in the air at a time (the user, 2026-11-28: "i
   // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
@@ -606,7 +618,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
-            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI));
+            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t);
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land);
           });
           break;
@@ -614,6 +626,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'airHit':
           // the missile's own hit (enemy_emppnt_attack_01_hit) and sound, at most one sound each 0.1 s; no camera shake
           // (the user, 2026-11-27: "it shouldn't shake the screen")
+          landed(d.target);
           if (!official('enemy_emppnt_attack_01_hit', x, y)) official('enemy_vtsk_skill_01_hit_01', x, y);
           blastRing(x, y, d.r, ORANGE);
           if (shellT - airAt > 0.1) { airAt = shellT; sound('airHit'); }
