@@ -173,7 +173,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const proj = (x, y, z = 0) => fx._proj(x, y, z);
   // the shells' marks (key → { hs, until }) on the shells' own clock; a range effect at most once a tile per 0.5 s (a
   // burst of 5 on one enemy would stack them)
-  let shellT = 0, airAt = -1;
+  let shellT = 0, airAt = -1, rangeSoundAt = -1;
   const shellMarks = new Map(), rangeAt = new Map();
   // (stick: the mark rides on its enemy as it walks — the user, 2026-11-27: "its mark as well")
   const mark = (key, fxKey, tv, dur) => {
@@ -286,6 +286,27 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const z = tv?.z || 0, lift = liftFor(x, y, z), len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
     drops.push({ at: shellT + Math.max(0, land - len), tv: tv || null, x, y, z, lift, len });
   };
+  /**
+   * A shell's ground square as its countdown (the user, 2026-11-28: "make it so the tile effect gets small as the shell
+   * approaches the target? same for missiles"): it appears as the shell is fired, rides on its enemy (`tv`; a missile's
+   * stays on its tile), shrinks from full size to 15 % as the shell comes in (the effect's root scale, set each frame) and is
+   * gone at the impact, `dur` s later. The official square plays once at the impact and stays up to 5 s.
+   */
+  const shrinkTile = (fxKey, tv, x, y, dur) => {
+    if (!has(fxKey) || !(dur > 0)) return;
+    const t0 = shellT;
+    let handle = null;
+    handle = official(fxKey, Math.round(x), Math.round(y), {
+      loop: true,
+      track: (e) => {
+        if (tv && !tv.destroyed && tv.alive !== false) { e.anchor[0] = tv.x - 10; e.anchor[1] = tv.y - 9; e.anchor[2] = -(tv.z || 0); }
+        const k = Math.min(1, Math.max(0, (shellT - t0) / dur));
+        e.rootScale = 1 - 0.85 * k;
+        if (k >= 1) { try { handle?.kill?.(); } catch { /* gone */ } }
+      },
+    });
+    if (handle) shellMarks.set(`t${t0}:${x},${y}:${fxKey}`, { hs: [handle], until: t0 + dur + 0.1 });
+  };
   const range = (fxKey, x, y) => {
     const k = `${Math.round(x)},${Math.round(y)}`;
     if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return false;
@@ -350,6 +371,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             const tv = views.get(t), land = (Number(d.fall) || 0) + k * (Number(d.gap) || 0);
             mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, land);
             if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333));
+            if (tv) shrinkTile('enemy_vtsk_skill_01_range_01', tv, tv.x, tv.y, land);
           });
           break;
         }
@@ -362,7 +384,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // yet 10 shells are falling down"); the branch is placed far below the board, out of sight
           const noShell = { track: (e) => { e.worldOv = HIT_NO_SHELL; } };
           if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true, ...noShell }))) official('enemy_vtsk_skill_01_hit_01', x, y, noShell);
-          if (range('enemy_vtsk_skill_01_range_01', x, y)) sound('artyRange');
+          // (the square itself was the countdown before the hit, shrinkTile; it ends here. Its official sound stays)
+          if (shellT - rangeSoundAt > 0.25) { rangeSoundAt = shellT; sound('artyRange'); }
           break;
         }
         // ---- the airstrike (his own Hero Bomb looks): the mark on the enemy, the area on its tile, the burst when it lands
@@ -371,8 +394,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           const fall = Number(d.fall) || 0;
           for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`s${t}`, 'stmkgt_skill_02_marker_01', views.get(t), fall);
           (Array.isArray(d.tiles) ? d.tiles : []).forEach(([r, c], i) => {
-            // (no ground square on the tiles any more: they stayed too long and cluttered the field — the user, 2026-11-28)
-            queueBomb(fall + i * (Number(d.gap) || 0), c, r);
+            // (the ground square counts down to its missile and is gone at the hit — they used to stay seconds after it and
+            // clutter the field: the user, 2026-11-28)
+            const land = fall + i * (Number(d.gap) || 0);
+            queueBomb(land, c, r);
+            shrinkTile('stmkgt_skill_02_range_01', null, c, r, land);
           });
           break;
         }
