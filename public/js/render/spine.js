@@ -900,10 +900,11 @@ export class SpineActor {
   has(name) {
     if (!name) return false;
     if (this.names.has(name)) return true;
-    let a = null;
-    try { a = this.spine?.spineData?.findAnimation?.(name) || null; } catch { a = null; }
+    // (its clip list, not findAnimation: that may answer any name — test fakes do)
+    const list = this.spine?.spineData?.animations;
+    const a = Array.isArray(list) && list.some((x) => x && x.name === name);
     if (a) this.names.add(name);
-    return !!a;
+    return a;
   }
   dur(name) { const d = this.durations[name]; return typeof d === 'number' && d > 0 ? d : this._durFromData(name); }
 

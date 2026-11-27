@@ -309,6 +309,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     });
     if (handle) shellMarks.set(`t${t0}:${x},${y}:${fxKey}`, { hs: [handle], until: t0 + dur + 0.1 });
   };
+  /** A blast's area on the ground (the user, 2026-11-28: "make it so their explosions sort of showcase their AOE size"):
+   *  a shock ring that sweeps out to exactly the blast radius the sim hit (`r`, tiles) and fades. */
+  const blastRing = (x, y, r, tint) => {
+    const R = Number(r);
+    if (R > 0) fx.ring(x, y, 0, 0.1, R, tint, 0.35, 'shock');
+  };
   const range = (fxKey, x, y) => {
     const k = `${Math.round(x)},${Math.round(y)}`;
     if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return false;
@@ -380,6 +386,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'artyHit': {
           const tv = d.target != null ? views.get(d.target) : null;
           sound('artyHit');
+          blastRing(x, y, d.r, HOT);
           // the hit without its own shell: its `ctrl` branch drops a shell from 5.6 up in 0.2 s [src: official prefab
           // enemy_vtsk_skill_01_hit_01 clip ctrl localPosition y 5.61 → −0.26; nodes ctrl / ctrl2 / Trail_01 / bullet_01] —
           // with ours from the screen's top that was two shells a landing (the user, 2026-11-28: "5 shots ... going up ...
@@ -408,6 +415,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the missile's own hit (enemy_emppnt_attack_01_hit) and sound, at most one sound each 0.1 s; no camera shake
           // (the user, 2026-11-27: "it shouldn't shake the screen")
           if (!official('enemy_emppnt_attack_01_hit', x, y)) official('enemy_vtsk_skill_01_hit_01', x, y);
+          blastRing(x, y, d.r, ORANGE);
           if (shellT - airAt > 0.1) { airAt = shellT; sound('airHit'); }
           break;
         case 'bunkerEnd':

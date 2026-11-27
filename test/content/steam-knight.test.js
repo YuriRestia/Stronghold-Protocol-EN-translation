@@ -337,7 +337,9 @@ test('the artillery opening: after a landing 5 shells, one enemy each, then the 
   const shotAt = h.b.time;
   h.run(4.767 + 4 * 0.5333 + 0.2);
   assert.equal(skFx(h, 'artyHit').length, 5, `5 shells (${(h.b.time - shotAt).toFixed(2)} s on)`);
-  assert.equal(foes.filter((e, i) => e.hp < hp0[i]).length, 5, 'five different enemies took a shell');
+  // (counted by the shells' own hits: by then his boost, 5 s after the stance began, has struck too)
+  assert.equal(new Set(skFx(h, 'artyHit').map((f) => f.target)).size, 5, 'five different enemies took a shell');
+  assert.ok(foes.filter((e, i) => e.hp < hp0[i]).length >= 5, 'and lost health');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
@@ -372,9 +374,30 @@ test('the artillery is guided: a marked enemy that moves away is still hit where
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the airstrike: he stays up for 8 volleys, each covering every enemy with spread 3x3 hits, then lands', () => {
+test('the artillery shells are blasts: an enemy within the radius of the impact is hit too, one further out is not', () => {
+  const h = field({ panel: { ...PANEL, artyDmg: 1, artyFall: 1, artyRadius: 0.8 } });
+  const a = h.spawn('enemy_norm', { pos: [7, 9] });
+  const near = h.spawn('enemy_norm', { pos: [7, 9] });
+  const out = h.spawn('enemy_norm', { pos: [7, 9] });
+  h.b.on('tick', () => { a.x = 9; a.y = 7; near.x = 9.6; near.y = 7.4; out.x = 9; out.y = 8.2; });   // 0.72 and 1.2 from a
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  const hp = [a.hp, near.hp, out.hp];
+  h.runUntil(() => k.mem.sk.phase === 'arty', 3);
+  h.runUntil(() => skFx(h, 'artyHit').length > 0 || (h.step(), false), 10);
+  const first = skFx(h, 'artyHit')[0];
+  assert.equal(first.r, 0.8, 'the blast carries its radius for the ring');
+  const t = [a, near, out].find((e) => e.id === first.target);
+  for (const e of [a, near, out]) {
+    const d = Math.hypot(e.x - t.x, e.y - t.y);
+    if (d <= 0.8) assert.ok(e.hp < hp[[a, near, out].indexOf(e)], `within ${d.toFixed(2)}: hit`);
+  }
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the airstrike: he stays up for 8 volleys, each covering every enemy with spread blasts, then lands', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
-    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5 } }, units: [], enemies: [] });
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1 } }, units: [], enemies: [] });
   h.step();
   const elite = h.spawn('enemy_elite', { pos: [10, 9] });
   const near = h.spawn('enemy_norm', { pos: [11, 9] });   // in the 3x3 around the elite

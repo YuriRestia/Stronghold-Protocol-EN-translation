@@ -53,7 +53,10 @@ const AIR_SHOTS = 8;
 // official area's size] at his Hero Bomb's 0.5 ATK [src: official enemy_database enemy_1533_stmkgt skills
 // HeroBomb[first_state] atk_scale 0.5]; damage and fall are panel values (fall start: his bomb projectile_enemy_stmkgt_s
 // lifeTime 5.5 s, overlay entries.json projectiles).
-const AIR_AREA = 1;   // tiles to each side of the target's tile: 3 x 3
+// Their areas (the user, 2026-11-28: the 3x3 "too huge", "the square + half way into the next square at most for the
+// radius ... should be more than 1 square"): a circle around the impact, its radius in tiles a panel value each
+// (`artyRadius`, `airRadius`); a cleared one hits the target alone
+const inBlast = (e, x, y, r) => (e.x - x) * (e.x - x) + (e.y - y) * (e.y - y) <= r * r + 1e-9;
 
 // Zantetsuken [src: official enemy_database enemy_1533_stmkgt skills Zantetsuken]: times 3, atk_scale 1.25, spCost 4
 const ZAN_TIMES = 3, ZAN_SCALE = 1.25, ZAN_SP = 4;
@@ -293,11 +296,6 @@ export function steamKnightKit(bb, raw) {
         const ks = new Map(foes.map((e) => [e, key(e)]));
         return foes.sort((a, b) => ks.get(a) - ks.get(b) || a.id - b.id);
       };
-      /** One shell's hit on `e` (where it stands now; a dead one only shows the burst where it fell). */
-      const shellHit = (kind, e, amount, tag) => {
-        if (e.alive && !e.hidden && amount > 0) battle.dealDamage(unit, e, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', tag] });
-        battle.fx('steamKnight', { id: unit.id, kind, x: e.x, y: e.y, target: e.id });
-      };
 
       // ---- the artillery opening after a landing: Armor of the Empire's Appear, every shell a burst of 5 (ARTY)
       const startArty = () => {
@@ -322,9 +320,14 @@ export function steamKnightKit(bb, raw) {
         // the shooting and then the shells come down one by one"): shell i lands (shots − 1) gaps after its shot plus the
         // fall (the panel's, else the official mark's)
         const fall = (has(cfg().artyFall) ? cfg().artyFall : ARTY.mark - ARTY.first) + (ARTY.shots - 1) * ARTY.every;
+        // spread (the user, 2026-11-28): the fewest shells coming first; then away from the enemies the shells in the air
+        // are aimed at — one inside another shell's blast comes after every one outside them —; then the threat order
         const foes = shellFoes();
         const rank = new Map(foes.map((e, j) => [e, j]));
-        const marked = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0) || rank.get(a) - rank.get(b)).slice(0, ARTY.burst);
+        const R = has(cfg().artyRadius) ? cfg().artyRadius : 0;
+        const coming = foes.filter((e) => (incoming.get(e) || 0) > 0);
+        const covered = (e) => (coming.some((c) => c !== e && inBlast(e, c.x, c.y, R)) ? 1 : 0);
+        const marked = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0) || covered(a) - covered(b) || rank.get(a) - rank.get(b)).slice(0, ARTY.burst);
         for (const e of marked) incoming.set(e, (incoming.get(e) || 0) + 1);
         // a burst's shells come down one after another over the gap to the next shot (the user, 2026-11-27: "the
         // shells shouldn't come down at the same time ... It's a barrage"): shell k at fall + k · gap
@@ -339,13 +342,21 @@ export function steamKnightKit(bb, raw) {
           const e = live(m) ? m : shellFoes().find((f) => !taken.has(f) && !marked.includes(f));
           if (!e) return;
           taken.add(e);
-          shellHit('artyHit', e, unit.s.atk * cfg().artyDmg, 'artillery');
+          // the blast: every enemy within the radius of where its enemy is now (the user, 2026-11-28: "Make the artillery
+          // shells AOE like airstrikes as well")
+          const r = has(cfg().artyRadius) ? cfg().artyRadius : 0, x = e.x, y = e.y;
+          const amount = unit.s.atk * cfg().artyDmg;
+          battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x, y, target: e.id, r });
+          for (const f of battle.enemies) {
+            if (!f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
+            if ((f === e || inBlast(f, x, y, r)) && amount > 0) battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'artillery'] });
+          }
         }, { owner: unit }));
       };
 
-      // ---- the airstrike while he is up in a leap (AIR_AREA): every shot on every enemy at once (the user, 2026-11-27:
-      // "make him shoot all enemies at once per shot"), a 3x3 area where each stood; an enemy in several areas of one
-      // shot is hit once
+      // ---- the airstrike while he is up in a leap: every volley on every enemy at once (the user, 2026-11-27: "make him
+      // shoot all enemies at once per shot"), each missile a blast of `airRadius` around its enemy; an enemy in several
+      // blasts of one volley is hit once
       const airShot = (i) => {
         const c = cfg();
         const foes = shellFoes();
@@ -354,11 +365,12 @@ export function steamKnightKit(bb, raw) {
         // well?"): it comes down on its enemy where it is then (where it fell if it died), the 3x3 around it
         const fall = has(c.airFall) ? c.airFall : 0;
         // spread (the user, 2026-11-28: "can the targeting try to spread the attacks out more?"): in threat order, an enemy
-        // already inside an aimed missile's 3x3 gets none of its own — its neighbour's covers it — so the volley's missiles
-        // fall apart and every enemy is still in one area
+        // already inside an aimed missile's blast gets none of its own — its neighbour's covers it — so the volley's
+        // missiles fall apart and every enemy is still in one blast
+        const R = has(c.airRadius) ? c.airRadius : 0;
         const aimed = [];
         for (const e of foes) {
-          if (aimed.some((a) => Math.abs(Math.round(a.y) - Math.round(e.y)) <= AIR_AREA && Math.abs(Math.round(a.x) - Math.round(e.x)) <= AIR_AREA)) continue;
+          if (aimed.some((a) => inBlast(e, a.x, a.y, R))) continue;
           aimed.push(e);
         }
         // the volley's missiles land one after another over the gap to the next volley (a barrage, as the artillery)
@@ -367,12 +379,12 @@ export function steamKnightKit(bb, raw) {
         const hit = new Set();
         aimed.forEach((e, k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;
-          const r = Math.round(e.y), col = Math.round(e.x);
+          const x = e.x, y = e.y, r = has(cfg().airRadius) ? cfg().airRadius : 0;
           const amount = unit.s.atk * cfg().airDmg;
-          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: e.x, y: e.y, target: e.id });
+          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x, y, target: e.id, r });
           for (const f of battle.enemies) {
             if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
-            if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {
+            if ((f === e || inBlast(f, x, y, r)) && amount > 0) {
               hit.add(f);
               battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
             }

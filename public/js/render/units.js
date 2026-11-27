@@ -2414,6 +2414,11 @@ export class UnitView {
         this._far = this._far ? s < 60 : s < 52;
         interval = Math.max(interval, loadFloor(lvl, { enemy: this.isEnemy, far: this._far, mode: animMode }));
       }
+      // (fork) the Steam Knight slice: he is always drawn directly. As an impostor his model went through the crowd's
+      // render texture, which has no antialiasing: his armour's edges came out stair-stepped, the Armor of the Empire
+      // look's bright silver worst (the user, 2026-11-28: "jagged lines", "looks a bit pixelated"). One unit; the crowd's
+      // savings are the many small enemies
+      if (this.info.defId === 'enemy_1533_stmkgt' && !this.actor.clipped) interval = 0;
       let clipFlip = false;
       if (this.actor.clipped) {
         const clip = this.ctx.clipAllowed ? this.ctx.clipAllowed() : true;

@@ -29,6 +29,10 @@ const START = Object.freeze({
   artyDmg: 1,
   // [ASSUMED] artillery shell fall 1.5 s from the shot (the official mark is 5.8 s: the user, 2026-11-28, the barrage "should be reduced in length"), waiting for the user's OK
   artyFall: 1.5,
+  // [ASSUMED] blast radius 0.8 tiles around an artillery shell's impact (the user, 2026-11-28: "more than 1 square", at most "the square + half way into the next" = 1.0), waiting for the user's OK
+  artyRadius: 0.8,
+  // [ASSUMED] blast radius 1.0 tile around a missile's impact: the user's stated maximum (2026-11-28), waiting for the user's OK
+  airRadius: 1,
   // [src: official enemy_database enemy_1533_stmkgt skills HeroBomb[first_state] atk_scale 0.5] the airstrike's damage
   airDmg: 0.5,
   // [src: official projectile_enemy_stmkgt_s lifeTime 5.5 (index.json projectiles)] how long a shell of the airstrike takes to come down
@@ -47,7 +51,9 @@ const FIELDS = [
   ['blockDist', 'Block distance along his lane', 'tiles', START.blockDist, 0.05, 'start value, the dome\'s edge, you set it: where he blocks and catches enemies; empty = the official 0.71'],
   ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 5 shells, one enemy each, spread over the enemies; empty = no artillery'],
   ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from his last shot to the first shell landing (the rest follow one a shot gap); empty = the official 4.77'],
-  ['airDmg', 'Airstrike damage (3x3)', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 8 shells while he is up in a leap; empty = no airstrike'],
+  ['artyRadius', 'Artillery blast radius', 'tiles', START.artyRadius, 0.05, 'start value, you set it: every enemy this close to a shell\'s impact is hit; empty = its target alone'],
+  ['airRadius', 'Airstrike blast radius', 'tiles', START.airRadius, 0.05, 'start value, you set it: every enemy this close to a missile\'s impact is hit; empty = its target alone'],
+  ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 8 shells while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; shorter = the shells land sooner'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
