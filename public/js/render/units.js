@@ -2320,9 +2320,10 @@ export class UnitView {
     if (lungeK) { const q = cam.project(this.x + this.gx + lx, this.y + this.gy + ly, this.z + this.hover + this.lift, LG_P); bx = q.x; by = q.y; }
     this.root.position.set(bx, by);
     this.root.alpha = alpha;
-    // (fork) the Steam Knight ally is drawn over the operators he stands among (the user, 2026-11-24): 30 of the 50 a row is worth
+    // (fork) the Steam Knight ally sorts with the operators by depth like any unit (the user, 2026-11-27: always over
+    // them "feels odd"; the 2026-11-24 lift of 30 is gone)
     let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, this._planeDepth());
-    if (this.info.defId === 'enemy_1533_stmkgt') { zi += 30; this.ctx.skFront = { v: this, z: zi }; }
+    if (this.info.defId === 'enemy_1533_stmkgt') this.ctx.skFront = { v: this, z: zi };
     else if (this.isEnemy && this.ctx.skFront?.v.alive && !this.ctx.skFront.v.destroyed) {
       // and the enemies over him (the user, 2026-11-25): the ones his body would cover, up to the row behind him
       const k = this.ctx.skFront, dy = this.y - k.v.y;
