@@ -46,7 +46,7 @@ const FIELDS = [
   ['blockCnt', 'Enemies he blocks at once (and drags along)', '', START.blockCnt, 1, 'start value, you set it (the official enemy record has none)'],
   ['blockDist', 'Block distance along his lane', 'tiles', START.blockDist, 0.05, 'start value, the dome\'s edge, you set it: where he blocks and catches enemies; empty = the official 0.71'],
   ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 5 shells, one enemy each, spread over the enemies; empty = no artillery'],
-  ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from a shot to its burst landing (official mark 5.8); empty = the official 4.77'],
+  ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from his last shot to the first shell landing (the rest follow one a shot gap); empty = the official 4.77'],
   ['airDmg', 'Airstrike damage (3x3)', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 8 shells while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; shorter = the shells land sooner'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
@@ -63,6 +63,7 @@ const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", strai
   ['K', 'K · 14-10 story "frontline"'], ['L', 'L · 14-10 story "batmeeting"'], ['M', 'M · 14-10 story "newhope01"'],
   ['A', 'A · Chapter 13 battle 1, Victoria'], ['B', 'B · Chapter 13 battle 2, Victoria'],
   ['D', 'D · Hortus de Escapismo'], ['E', 'E · Zwillingstürme im Herbst'], ['F', 'F · Museum event'], ['G', 'G · Crisis Contract'], ['H', 'H · Near Light, Blood Knight'],
+  ['N', 'N · Centuries (your song)'],
   ['2', 'his own second-phase theme'], ['1', 'his own first-phase theme'], ['3', 'Alistair'], ['0', "off: the round's own music"]]);
 
 export const STEAM_KNIGHT_FIELDS = FIELDS;

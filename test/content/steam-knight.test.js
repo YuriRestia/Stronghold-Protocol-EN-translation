@@ -331,8 +331,12 @@ test('the artillery opening: after a landing 5 shells, one enemy each, then the 
   const shots = skFx(h, 'artyShot');
   assert.equal(shots.length, 5, 'five shells');
   for (const s of shots) assert.equal(s.targets.length, 1, 'one shell a shot');
-  h.run(6);   // the last shell comes down 4.767 s after it was fired (no panel fall: the official mark)
-  assert.equal(skFx(h, 'artyHit').length, 5, '5 shells');
+  assert.equal(skFx(h, 'artyHit').length, 0, 'no shell lands while he still shoots');
+  // no panel fall: the official mark's 4.767 s after the last shot, then one a shot gap; the stance began at the last
+  // shot + one gap
+  const shotAt = h.b.time;
+  h.run(4.767 + 4 * 0.5333 + 0.2);
+  assert.equal(skFx(h, 'artyHit').length, 5, `5 shells (${(h.b.time - shotAt).toFixed(2)} s on)`);
   assert.equal(foes.filter((e, i) => e.hp < hp0[i]).length, 5, 'five different enemies took a shell');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
@@ -361,7 +365,7 @@ test('the artillery is guided: a marked enemy that moves away is still hit where
   assert.ok(skFx(h, 'artyShot')[0].targets.includes(e.id), 'marked');
   e.x += 3; e.y += 2;   // gone elsewhere before the shell lands
   const hp0 = e.hp;
-  h.run(6);
+  h.run(4.767 + 4 * 0.5333 + 0.5);   // its shell lands after the last shot
   assert.ok(e.hp < hp0, 'the shell followed it');
   const hits = skFx(h, 'artyHit').filter((f) => f.target === e.id);
   assert.ok(hits.length >= 1 && Math.hypot(hits[0].x - 9, hits[0].y - 7) > 1, `it landed on the enemy, away from where it was marked (${hits[0]?.x}, ${hits[0]?.y})`);

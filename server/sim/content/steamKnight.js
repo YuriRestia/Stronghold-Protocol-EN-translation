@@ -318,7 +318,10 @@ export function steamKnightKit(bb, raw) {
       // 2026-11-28: "it should try not to flock all its shells into the same target")
       const incoming = new Map();
       const artyShot = (i) => {
-        const fall = has(cfg().artyFall) ? cfg().artyFall : ARTY.mark - ARTY.first;
+        // the shells come down after his last shot, one by one at the shots' own rhythm (the user, 2026-11-28: "he finish
+        // the shooting and then the shells come down one by one"): shell i lands (shots − 1) gaps after its shot plus the
+        // fall (the panel's, else the official mark's)
+        const fall = (has(cfg().artyFall) ? cfg().artyFall : ARTY.mark - ARTY.first) + (ARTY.shots - 1) * ARTY.every;
         const foes = shellFoes();
         const rank = new Map(foes.map((e, j) => [e, j]));
         const marked = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0) || rank.get(a) - rank.get(b)).slice(0, ARTY.burst);
