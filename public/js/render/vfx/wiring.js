@@ -80,7 +80,12 @@ export const EMPIRE_FX = Object.freeze({
  * strike's 3 s against his 0 s [src: official prefabs enemy_vtsk_skill_02_start_02 / _03, stmkgt_skill_01_start_02 / _03
  * FxDelay._delayTime]. Seconds added to the twin's (negative: taken off).
  */
-const EMPIRE_DELAY = Object.freeze({ enemy_vtsk_skill_02_start_02: 1.8 - 0.45, enemy_vtsk_skill_02_start_03: 0 - 3 });
+// The twin glow's particle (weapon_glow_01) also lives 2.8 s against his 5 s, fully bright 0.81-1.80 s after it appears
+// (alpha key 0.288-0.644) [src: official prefabs enemy_vtsk_skill_02_start_02 / stmkgt_skill_01_start_02 weapon_glow_01
+// startLifetime, startDelay 1, colour gradient]: with his root delay it was gone by the thrust (the user, 2026-11-28: "the
+// glow fizzled out again"), so it appears 4.6 s into the charge (root 3.6 s), fully bright 5.4-6.4 s, over the pile's
+// extension about 5.9 s in (the 5 s stance + Skill_1_Attack_A's ~0.9 s)
+const EMPIRE_DELAY = Object.freeze({ enemy_vtsk_skill_02_start_02: 3.6 - 0.45, enemy_vtsk_skill_02_start_03: 0 - 3 });
 /**
  * The twins drawn at his effects' size (the user, 2026-11-27: the look's normal attack "should have the same size as
  * his normal look"; the reskin's are authored smaller): the swing's flash 34.457 / 26.5, the hit's nodes 1 / 0.75; the

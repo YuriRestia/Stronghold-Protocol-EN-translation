@@ -187,6 +187,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // static_offset/rotation_y/ctrl2 localPosition]) turned upside down, so it comes down from above the screen and ends on
   // its target; a guided one follows its enemy each frame
   const DROP_KEY = 'enemy_vtsk_skill_01_trail_01', DROP_LEN = 0.666667;
+  // the Empire hit's own shell branch (node 9 `ctrl` and everything under it) moved 500 units below the board
+  const HIT_NO_SHELL = new Map([[9, Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1])]]);
   const T30 = SKELETON_TILT * Math.PI / 180;
   const UP = [0, Math.cos(T30), -Math.sin(T30)];   // the model plane's up in the battle frame (Graphic tilt −30° about X)
   // the Graphic tilt · 180° about the plane's normal: the shell's path runs down instead of up
@@ -217,8 +219,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const drop = (d) => {
     if (!has(DROP_KEY)) return;
     const pos = dropAt([0, 0, 0], d, 0);
-    ofx.spawn(DROP_KEY, { pos, groundZ: -(d.z || 0), rootRot: DROP_ROT }, {
-      important: true, track: (e) => dropAt(e.anchor, d, e.age),
+    // (gone as it lands: its clip held the shell on the target for the rest of the prefab's 6.2 s)
+    let handle = null;
+    handle = ofx.spawn(DROP_KEY, { pos, groundZ: -(d.z || 0), rootRot: DROP_ROT }, {
+      important: true,
+      track: (e) => { dropAt(e.anchor, d, e.age); if (e.age >= d.len) { try { handle?.stop?.(); } catch { /* gone */ } } },
       ...(d.len < DROP_LEN ? { speed: DROP_LEN / d.len } : {}),
     });
   };
@@ -229,24 +234,42 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // edge onto its tile, turned along its fall as the wiring turns a flight (vfx/wiring.js: yaw in the board plane, pitch
   // with the climb), at the shells' speed, easing in
   const BOMB_KEY = 'enemy_emppnt_attack_01_trail';
+  /** How far back along the missile's own line (beyond its 6.46-unit clip path) it must start to be off the screen's top. */
   const bombLift = (x, y, z) => {
-    for (let h = 4; h <= 60; h += 2) { const p = proj(x, y, z + h); if (p && Number.isFinite(p.y) && p.y < -40) return h; }
+    for (let h = 0; h <= 60; h += 2) {
+      const D = 6.457 + h;   // the clip path's length (M_PATH below) + the extra slide
+      const p = proj(x + 0.0077 * D, y + 0.5777 * D, z + 0.8162 * D);   // board x, y, height of the start along M_DIR
+      if (p && Number.isFinite(p.y) && p.y < -40) return h;
+    }
     return 60;
   };
   const queueBomb = (land, x, y) => {
-    const h = bombLift(x, y, 0), len = Math.max(DROP_LEN, h / SPEED);
+    const h = bombLift(x, y, 0), len = Math.max(0.266667, (6.457 + h) / SPEED);
     drops.push({ at: shellT + Math.max(0, land - len), bomb: true, x, y, z: 0, lift: h, len });
   };
+  // The prefab IS the fall: its clip drops the missile (node `fixed`, with `daodan` on) from (0.05, 3.73, −5.27) onto the
+  // effect's own spot in 0.267 s, then switches the missile off [src: official prefab enemy_emppnt_attack_01_trail clip
+  // fixed localPosition, daodan / huoyan m_IsActive]. So it sits on the target, unturned, its clip slowed to last the
+  // whole fall (`speed`), and the effect itself slides in from further back along that same line, so the missile starts
+  // above the screen's top edge. (Turned and moved as a flight it was edge-on and its own drop went sideways: the user,
+  // 2026-11-28, "his airstrike lacks a projectile that falls onto the target")
+  const M_PATH = [0.05, 3.73, -5.27], M_LEN = Math.hypot(...M_PATH), M_CLIP = 0.266667;
+  const M_DIR = M_PATH.map((v) => v / M_LEN);
   const bomb = (d) => {
     if (!has(BOMB_KEY)) return;
-    const at = (age) => { const k = Math.min(1, Math.max(0, age / d.len)); return -(d.z + d.lift * (1 - k * k)); };
+    const place = (out, age) => {
+      const k = Math.min(1, Math.max(0, age / d.len)), u = d.lift * (1 - k * k);
+      out[0] = d.x - 10 + M_DIR[0] * u; out[1] = d.y - 9 + M_DIR[1] * u; out[2] = -d.z + M_DIR[2] * u;
+      return out;
+    };
     let handle = null;
-    handle = ofx.spawn(BOMB_KEY, { pos: [d.x - 10, d.y - 9, at(0)], groundZ: -d.z, rootRot: [0, 0, 0, 1] }, {
-      important: true,
+    // (delayShift −2.75: the prefab's root waits 2.75 s before its drop [src: official prefab enemy_emppnt_attack_01_trail
+    // root FxDelay._delayTime 2.75] — stopped at the hit, ours never got to it: no missile was ever drawn)
+    handle = ofx.spawn(BOMB_KEY, { pos: place([0, 0, 0], 0), groundZ: -d.z, rootRot: [0, 0, 0, 1] }, {
+      important: true, speed: M_CLIP / d.len, delayShift: -2.75,
       track: (e) => {
-        e.anchor[0] = d.x - 10; e.anchor[1] = d.y - 9; e.anchor[2] = at(e.age);
-        e.mirror = false; e.yaw = 0; e.pitch = -Math.PI / 2;   // straight down (dz > 0: pitch atan2(−dz, 0))
-        if (e.age >= d.len) { try { handle?.stop?.(); } catch { /* gone */ } }
+        place(e.anchor, e.age);
+        if (e.age >= d.len + 0.1) { try { handle?.stop?.(); } catch { /* gone */ } }
       },
     });
   };
@@ -310,7 +333,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         case 'artyShot': {
           sound('artyShot');
-          if (v) wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
+          // the shot going up; gone at the end of its flight (its clip holds the shell 10 up for the prefab's whole 6.2 s:
+          // the user, 2026-11-28, saw "like 3 shells on screen at the same time" hanging in the sky)
+          if (v) {
+            const h = wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
+            if (h) shellMarks.set(`up${clock}:${d.shot}`, { hs: [h], until: shellT + DROP_LEN });
+          }
           // shell k of the burst lands at fall + k · gap (the sim's order)
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, k) => {
             const tv = views.get(t), land = (Number(d.fall) || 0) + k * (Number(d.gap) || 0);
@@ -322,7 +350,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'artyHit': {
           const tv = d.target != null ? views.get(d.target) : null;
           sound('artyHit');
-          if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true }))) official('enemy_vtsk_skill_01_hit_01', x, y);
+          // the hit without its own shell: its `ctrl` branch drops a shell from 5.6 up in 0.2 s [src: official prefab
+          // enemy_vtsk_skill_01_hit_01 clip ctrl localPosition y 5.61 → −0.26; nodes ctrl / ctrl2 / Trail_01 / bullet_01] —
+          // with ours from the screen's top that was two shells a landing (the user, 2026-11-28: "5 shots ... going up ...
+          // yet 10 shells are falling down"); the branch is placed far below the board, out of sight
+          const noShell = { track: (e) => { e.worldOv = HIT_NO_SHELL; } };
+          if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true, ...noShell }))) official('enemy_vtsk_skill_01_hit_01', x, y, noShell);
           if (range('enemy_vtsk_skill_01_range_01', x, y)) sound('artyRange');
           break;
         }
@@ -332,12 +365,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           const fall = Number(d.fall) || 0;
           for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`s${t}`, 'stmkgt_skill_02_marker_01', views.get(t), fall);
           (Array.isArray(d.tiles) ? d.tiles : []).forEach(([r, c], i) => {
-            const land = fall + i * (Number(d.gap) || 0), k = `r${c},${r}`;
-            queueBomb(land, c, r);
-            const m = shellMarks.get(k);
-            if (m) { m.until = Math.max(m.until, shellT + land); return; }
-            const h = official('stmkgt_skill_02_range_01', c, r, { loop: true });
-            if (h) shellMarks.set(k, { hs: [h], until: shellT + land });
+            // (no ground square on the tiles any more: they stayed too long and cluttered the field — the user, 2026-11-28)
+            queueBomb(fall + i * (Number(d.gap) || 0), c, r);
           });
           break;
         }

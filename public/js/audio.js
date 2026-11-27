@@ -375,9 +375,10 @@ const STEAM_KNIGHT_BGM = Object.freeze({
   // (C above), its mid-battle scene main_14_09_AVG plays fightback, its story level_main_14-09_beg / _end the others]
   'steamKnight:I': skTrack('m_avg_fightback'), 'steamKnight:J': skTrack('m_avg_fightback', false), 'steamKnight:K': skTrack('m_avg_frontline'),
   'steamKnight:L': skTrack('m_avg_batmeeting'), 'steamKnight:M': skTrack('m_dia_newhope01'),
-  // the user's own song (2026-11-28: "add this song into the bgm list for him"), its audio from their video, looped whole
-  // (private folder, not game music)
-  'steamKnight:N': skTrack('m_user_centuries', false),
+  // the user's own song (2026-11-28: "add this song into the bgm list for him"; "the very start is kinda weak"), its audio
+  // from their video (private folder, not game music): it starts at 1:06, where it turns loud and stays loud (measured:
+  // about −8 dB RMS for 37 s against −10 to −44 before), and loops from 0:28 (its first loud bars), not the quiet opening
+  'steamKnight:N': skTrack('m_user_centuries'),
 });
 
 /**
