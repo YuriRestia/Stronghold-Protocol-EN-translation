@@ -98,11 +98,24 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
     mk('p', { className: 'sb-hint', textContent: 'Dev slice, sandbox only. Needs 6 Victoria on the board. Round 13: ?map=act1autochess_m03&enemies=hard-normal-r13. Every number below has no official source: the starting values are yours to change.' }),
   );
   const inputs = {};
-  for (const [k, label, unit, , step, hint, official] of FIELDS) {
+  // (the user, 2026-11-28: "the sandbox needs a way for me to reset each of his values back to default"): a ↺ beside each
+  // value puts its default back (the start value, or the official one), and "Reset all" below does every one at once
+  const resetBtn = (title, fn) => {
+    const b = mk('button', { type: 'button', textContent: '↺', title, className: 'sb-reset' });
+    b.style.marginLeft = '0.4em';
+    b.addEventListener('click', (ev) => { ev.preventDefault(); fn(); onChange?.(); });
+    return b;
+  };
+  for (const [k, label, unit, start, step, hint, official] of FIELDS) {
     const inp = mk('input', { type: 'number', min: 0, step, value: String(st.values[k]), className: 'sb-num', id: `sk-${k}` });
     inp.style.width = '5.5em';
     inputs[k] = inp;
-    host.append(mk('label', { className: 'sb-check', title: hint }, [`${label} `, inp, unit ? ` ${unit}` : '', official ? ' (official, you can change it)' : ' (start value, you set it)']));
+    const row = mk('div', { className: 'sb-check', title: hint }, [
+      mk('label', {}, [`${label} `, inp, unit ? ` ${unit}` : '']),
+      resetBtn(`back to the default ${start}${unit ? ` ${unit}` : ''}`, () => { inp.value = String(start); }),
+      ` default ${start}${official ? ' (official)' : ''}`,
+    ]);
+    host.append(row);
   }
   host.append(mk('label', { className: 'sb-check' }, [drag, ' The boost drags the enemies it runs into along, elites too, not what cannot be pushed (up to his block count); off: they are only shoved aside']));
   host.append(mk('label', { className: 'sb-check' }, [empire, ' Armor of the Empire look (the official reskin enemy_10027_vtsk\'s texture on his model)']));
@@ -110,6 +123,14 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
   const music = mk('select', { id: 'sk-bgm' }, BGM.map(([v, label]) => mk('option', { value: v, textContent: label })));
   music.value = BGM.some(([v]) => v === q.get('sk-bgm')) ? q.get('sk-bgm') : BGM_START;
   host.append(mk('label', { className: 'sb-check' }, ['Music while he is on the field ', music]));
+  const all = mk('button', { type: 'button', textContent: 'Reset all his values to default', className: 'sb-reset-all' });
+  all.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    for (const [k, , , start] of FIELDS) inputs[k].value = String(start);
+    drag.checked = true; empire.checked = false; resist.checked = false; music.value = BGM_START;
+    onChange?.(); onMusic?.();
+  });
+  host.append(mk('div', { className: 'sb-check' }, [all]));
   // a pick while he is fighting changes the music at once
   music.addEventListener('change', () => onMusic?.());
   for (const el of [on, resist, drag, empire, music, ...Object.values(inputs)]) el.addEventListener('change', () => onChange?.());
