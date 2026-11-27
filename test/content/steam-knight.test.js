@@ -297,3 +297,46 @@ test('he attacks every enemy he blocks (the Centurion rule), not just one', () =
   assert.ok(e2.hp < hp2, 'the second blocked enemy took a hit');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
+
+/** The knight's 'steamKnight' fx of a kind in the harness events (['fx', 'steamKnight', x, y, extra]). */
+const skFx = (h, kind) => h.events.filter((e) => e[0] === 'fx' && e[1] === 'steamKnight' && e[4]?.kind === kind).map((e) => e[4]);
+
+test('the artillery opening: after a landing 8 shells, each a burst on up to 5 enemies, then the stance', () => {
+  const h = field({ panel: { ...PANEL, artyDmg: 1 } });
+  const foes = [];
+  for (let i = 0; i < 6; i++) foes.push(h.spawn('enemy_norm', { pos: [7 + (i % 2) * 4, 9 + i] }));
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  const hp0 = foes.map((e) => e.hp);
+  const phases = [];
+  h.runUntil(() => { if (phases.at(-1) !== k.mem.sk.phase) phases.push(k.mem.sk.phase); return k.mem.sk.phase === 'stance'; }, 15);
+  assert.deepEqual(phases.slice(0, 3), ['drop', 'arty', 'stance']);
+  const shots = skFx(h, 'artyShot');
+  assert.equal(shots.length, 8, 'eight shells');
+  for (const s of shots) assert.equal(s.targets.length, 5, 'a burst of 5 on 6 enemies');
+  h.run(6);   // the last shell comes down 4.767 s after it was fired
+  assert.equal(skFx(h, 'artyHit').length, 40, '8 shells x 5');
+  assert.ok(foes.filter((e, i) => e.hp < hp0[i]).length >= 5, 'the shelled enemies took damage');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the airstrike: he stays up for 8 shots, each a 3x3 hit around one enemy, then lands', () => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5 } }, units: [], enemies: [] });
+  h.step();
+  const elite = h.spawn('enemy_elite', { pos: [10, 9] });
+  const near = h.spawn('enemy_norm', { pos: [11, 9] });   // in the 3x3 around the elite
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'leapUp', 60);
+  const hp0 = near.hp;
+  h.runUntil(() => k.mem.sk.phase === 'air', 3);
+  const t0 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'drop', 8);
+  assert.ok(Math.abs(h.b.time - t0 - 8 * 0.5333) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the shots`);
+  assert.equal(skFx(h, 'airShot').length, 8);
+  h.run(1);
+  assert.equal(skFx(h, 'airHit').length, 8);
+  assert.ok(near.hp < hp0, 'the 3x3 around a shelled enemy is hit');
+  assert.ok(elite.alive);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});

@@ -34,6 +34,22 @@ const CLIP = Object.freeze({
   landLen: 1.5,           // DownToTile: Skill_2_End_A 1.5 s (the only landing clip)
   landTouch: 0.4,         // its touchdown: bone Common's translate falls from 4952 to 0 at key 0.400 (skel Skill_2_End_A)
 });
+// The artillery opening (the user, 2026-11-27: after a landing "he would use the artillery attack first to shell the
+// targets a few times before going into his boost attack"; "8 shells, but when each comes down it's 5 shells attacking
+// 5 targets. Like a burst munition"): Armor of the Empire's "Appear" (enemy_10027_vtsk, his reskin) on his skeleton —
+// its Skill_1 clip 6.033 s, the first shot at its OnAttack 1.033 s, then one every 0.5333 s, 8 in all; its targets are
+// marked for 5.8 s [src: official enemy_10027_vtsk.skel Skill_1 (data/assets.json spine animations / hits); index.json
+// units.enemy_10027_vtsk skills.appear: MultiRangedAttack additionalTimes 7 triggerDelta 0.5333, marker life 5.8;
+// enemy_database enemy_10027_vtsk Appear times 8]. A shell comes down when its mark ends: 5.8 s after the cast, so shell i
+// lands 5.8 − 1.033 s after it is fired. BURST: the user's 5.
+const ARTY = Object.freeze({ len: 6.033, first: 1.033, every: 0.5333, shots: 8, mark: 5.8, burst: 5 });
+// The airstrike in his leap (the user, 2026-11-27, "the airstrike sounds like a good plan"): the same 8 shots at the
+// same cadence while he is up, each on one enemy, a 3x3 area (the user: "a 3x3 area gets bombarded") [unverified: the
+// official area's size] at his Hero Bomb's 0.5 ATK [src: official enemy_database enemy_1533_stmkgt skills
+// HeroBomb[first_state] atk_scale 0.5]; damage and fall are panel values (fall start: his bomb projectile_enemy_stmkgt_s
+// lifeTime 5.5 s, overlay entries.json projectiles).
+const AIR_AREA = 1;   // tiles to each side of the target's tile: 3 x 3
+
 // Zantetsuken [src: official enemy_database enemy_1533_stmkgt skills Zantetsuken]: times 3, atk_scale 1.25, spCost 4
 const ZAN_TIMES = 3, ZAN_SCALE = 1.25, ZAN_SP = 4;
 // Boost [src: official enemy_database skills Boost]: move_speed +0.3, attack_speed +100, cooldown 45, initCooldown 25
@@ -258,6 +274,67 @@ export function steamKnightKit(bb, raw) {
         }, { owner: unit });
       };
 
+      // ---- shells: the enemies to shell first — the ones nearest the ally blue box (a route's end), else nearest him
+      const SHELL = Object.freeze({ canHitFly: true });
+      const shellFoes = () => {
+        const ends = homeEnds(battle);
+        const foes = battle.enemies.filter((e) => e.alive && !e.hidden && canTargetEnemy(unit, e, SHELL));
+        const key = (e) => {
+          if (!ends.length) return hypot(e.x - unit.x, e.y - unit.y);
+          let d = Infinity;
+          for (const [r, c] of ends) d = Math.min(d, hypot(e.x - c, e.y - r));
+          return d;
+        };
+        const ks = new Map(foes.map((e) => [e, key(e)]));
+        return foes.sort((a, b) => ks.get(a) - ks.get(b) || a.id - b.id);
+      };
+      /** One shell's hit on `e` (where it stands now; a dead one only shows the burst where it fell). */
+      const shellHit = (kind, e, amount, tag) => {
+        if (e.alive && !e.hidden && amount > 0) battle.dealDamage(unit, e, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', tag] });
+        battle.fx('steamKnight', { id: unit.id, kind, x: e.x, y: e.y, target: e.id });
+      };
+
+      // ---- the artillery opening after a landing: Armor of the Empire's Appear, every shell a burst of 5 (ARTY)
+      const startArty = () => {
+        const c = cfg();
+        if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
+        setPhase('arty', { shots: 0 });
+        shield(false);   // the landing's invincibility ends with the landing clip
+        charging(true);  // he holds his ground (blocks) with his weapon busy
+        if (!unit.findBuff('sk:contact')) battle.addBuff(unit, { key: 'sk:contact', persist: true, allowDead: true, flags: { noNewBlock: true } });
+        phaseFx('skArty', { dur: ARTY.len });
+        battle.fx('steamKnight', { id: unit.id, kind: 'arty', x: unit.x, y: unit.y, dur: ARTY.len });
+      };
+      const artyShot = (i) => {
+        const fall = ARTY.mark - ARTY.first;
+        const targets = shellFoes().slice(0, ARTY.burst);
+        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: targets.map((e) => e.id), fall });
+        const amount = unit.s.atk * cfg().artyDmg;
+        for (const e of targets) battle.after(fall, () => { if (unit.alive) shellHit('artyHit', e, amount, 'artillery'); }, { owner: unit });
+      };
+
+      // ---- the airstrike while he is up in a leap (AIR_AREA): one enemy a shot, a 3x3 area where it stood
+      const airShot = (i) => {
+        const c = cfg();
+        const foes = shellFoes();
+        if (!foes.length) return;
+        const e = foes[i % foes.length];
+        const r = Math.round(e.y), col = Math.round(e.x);
+        const fall = has(c.airFall) ? c.airFall : 0;
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: col, y: r, shot: i, target: e.id, fall });
+        battle.after(fall, () => {
+          if (!unit.alive) return;
+          const amount = unit.s.atk * cfg().airDmg;
+          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: col, y: r });
+          for (const f of battle.enemies) {
+            if (!f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
+            if (Math.abs(Math.round(f.y) - r) <= AIR_AREA && Math.abs(Math.round(f.x) - col) <= AIR_AREA && amount > 0) {
+              battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
+            }
+          }
+        }, { owner: unit });
+      };
+
       // ---- the standing Zantetsuken (his official charge, no dash): stance, then thrust; 3 hits at its strike frame
       const startZan = (target) => {
         sk.zanReady = false;
@@ -477,6 +554,8 @@ export function steamKnightKit(bb, raw) {
         setPhase('leapUp');
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
+          // the airstrike (panel damage set): he stays up for its shots ('air'), then lands
+          if (has(cfg().airDmg)) { setPhase('air', { shots: 0 }); return; }
           const spot = bestLanding();   // read again at the landing: the field has moved on
           if (!spot) { endBunker(); return; }
           sk.beginLanding(spot.c, spot.r, spot.d, true);
@@ -579,14 +658,29 @@ export function steamKnightKit(bb, raw) {
         unit.moving = false;   // only stepToward sets it: the view plays his Move clip while he walks (snapshot animOf)
         // a stun (unit.canAct: units.js) cuts the stance, the boost or the Zantetsuken before its strike: no blow
         // lands from a stunned knight (the code review, 2026-11-24)
-        if (!unit.canAct && (sk.phase === 'stance' || sk.phase === 'dash' || sk.phase === 'zan' || (sk.phase === 'zanBlow' && !sk.zanHit))) {
+        // (and the artillery opening: its shells still in the air come down)
+        if (!unit.canAct && (sk.phase === 'arty' || sk.phase === 'stance' || sk.phase === 'dash' || sk.phase === 'zan' || (sk.phase === 'zanBlow' && !sk.zanHit))) {
           zanning(false);
           endBunker();
           return;
         }
         switch (sk.phase) {
           case 'drop':
-            if (sk.t >= sk.dur - 1e-9) startStance();
+            if (sk.t >= sk.dur - 1e-9) startArty();
+            break;
+          case 'arty':
+            contactBlock();
+            while (sk.shots < ARTY.shots && sk.t >= ARTY.first + sk.shots * ARTY.every - 1e-9) artyShot(sk.shots++);
+            if (sk.t >= ARTY.len - 1e-9) { charging(false); startStance(); }
+            break;
+          case 'air':
+            // up in the leap: a shot every ARTY.every from the start, then he comes down where the field is best now
+            while (sk.shots < ARTY.shots && sk.t >= sk.shots * ARTY.every - 1e-9) airShot(sk.shots++);
+            if (sk.t >= ARTY.shots * ARTY.every - 1e-9) {
+              const spot = bestLanding();
+              if (!spot) { endBunker(); break; }
+              sk.beginLanding(spot.c, spot.r, spot.d, true);
+            }
             break;
           case 'stance': {
             contactBlock();   // he holds his ground while the pile presses (the user, 2026-11-24)

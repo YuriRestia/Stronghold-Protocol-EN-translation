@@ -88,6 +88,7 @@ import { MoteRing } from './motes.js';
 import { loadFloor } from './crowd.js';
 import { UF, ANIM } from '../../../shared/constants.js';
 import { SpineActor } from './spine.js';
+import { ensureEmpireClips } from './steamKnightClips.js';
 import { skillAttackMode } from './skillAttack.js';
 import { ATTACK_CLIPS } from './vfx/wiring.js';
 import { MANIFOLD, isManifold, manifoldCopyForm, manifoldAttackForm } from './manifold.js';
@@ -587,6 +588,8 @@ export const FORMS = Object.freeze({
     skBlow: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, roles: Object.freeze({}) }),
     skBlowAgain: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, roles: Object.freeze({}) }),   // a boost aimed at its next target
     skLeapUp: Object.freeze({ change: 'Skill_2_Begin_A', hold: true, roles: Object.freeze({}) }),
+    // the artillery opening: Armor of the Empire's Skill_1 (6.033 s) ported onto his skeleton (render/steamKnightClips.js)
+    skArty: Object.freeze({ change: 'Empire_Skill_1', roles: Object.freeze({}) }),
   }),
   enemy_9011_acrefr: Object.freeze({
     stopped: Object.freeze({ change: null, roles: clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack') }),
@@ -1265,6 +1268,8 @@ export class UnitView {
       if (this.destroyed || req !== this._spineReq) { this._releaseEntry(entry); return; }
       this._spineTries = 0;
       this._retryAt = 0;
+      // (fork) the Steam Knight slice: Armor of the Empire's artillery clips on his skeleton (render/steamKnightClips.js)
+      if (this.info.defId === 'enemy_1533_stmkgt') ensureEmpireClips(data, a);
       let actor = null;
       try {
         actor = new SpineActor(data, entry);

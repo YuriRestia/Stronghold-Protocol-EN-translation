@@ -83,12 +83,14 @@ export const EMPIRE_FX = Object.freeze({
 const EMPIRE_DELAY = Object.freeze({ enemy_vtsk_skill_02_start_02: 1.8 - 0.45, enemy_vtsk_skill_02_start_03: 0 - 3 });
 /**
  * The twins drawn at his effects' size (the user, 2026-11-27: the look's normal attack "should have the same size as
- * his normal look"; the reskin's are authored smaller): the swing's flash 34.457 / 26.5, the hit's nodes 1 / 0.75, the
- * blade 1.256 / 1.201 [src: official prefabs stmkgt_attack_start_01 / enemy_vtsk_attack_start_01 node andi scale,
- * *_attack_hit_01 node scales, *_attack_weapon_01 node sword_01 position].
+ * his normal look"; the reskin's are authored smaller): the swing's flash 34.457 / 26.5, the hit's nodes 1 / 0.75; the
+ * laser blade (a built-in 1 x 1 quad, so it spans its x position ± half its x scale) reaches as far as his — his tip
+ * 1.256 + 0.5 = 1.756, the reskin's held blade 1.127 + 0.75 / 2 = 1.502 (the user, 2026-11-27: "The laser blade reached
+ * nowhere as far") [src: official prefabs stmkgt_attack_start_01 / enemy_vtsk_attack_start_01 node andi scale,
+ * *_attack_hit_01 node scales, *_attack_weapon_01 sword_01 position / localScale.x and their clip curves].
  */
 const EMPIRE_SCALE = Object.freeze({
-  enemy_vtsk_attack_start_01: 34.457 / 26.5, enemy_vtsk_attack_hit_01: 1 / 0.75, enemy_vtsk_attack_weapon_01: 1.256 / 1.201,
+  enemy_vtsk_attack_start_01: 34.457 / 26.5, enemy_vtsk_attack_hit_01: 1 / 0.75, enemy_vtsk_attack_weapon_01: 1.756 / 1.502,
 });
 
 const MELEE_WINDOW = 0.4;
@@ -741,7 +743,8 @@ export class FxWiring {
       if (alt && alt !== k && this.ofx.lib.has(alt)) { k = alt; def = this.ofx.lib.def(k); }
     }
     const u = this.unitOf(v);
-    let skin = empire || this.skinOf(u);
+    // (`o.skin`: another index skin's points — the Steam Knight's ported Empire artillery leaves from the reskin's points)
+    let skin = empire || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOf(u);
     const pose = this.pose(v);
     pose.strike = !!o.strike;
     let P = this._placing(def, def ? null : this.idx?.prefabs?.[k] || null, o);

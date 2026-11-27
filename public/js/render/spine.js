@@ -896,7 +896,15 @@ export class SpineActor {
     this.changeUntil = hold ? Infinity : this.clock + Math.max(0, (fit > 0 ? fit : this.dur(clip)) - start);
   }
 
-  has(name) { return !!name && this.names.has(name); }
+  // (fork) a clip added to the data after this actor was built (render/steamKnightClips.js) counts once it is there
+  has(name) {
+    if (!name) return false;
+    if (this.names.has(name)) return true;
+    let a = null;
+    try { a = this.spine?.spineData?.findAnimation?.(name) || null; } catch { a = null; }
+    if (a) this.names.add(name);
+    return !!a;
+  }
   dur(name) { const d = this.durations[name]; return typeof d === 'number' && d > 0 ? d : this._durFromData(name); }
 
   _durFromData(name) {

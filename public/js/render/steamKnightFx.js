@@ -23,7 +23,9 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_01_start_02', 'stmkgt_skill_01_start_03', 'stmkgt_skill_01_start_weapon_01', 'stmkgt_skill_01_start_weapon_02',
   'stmkgt_skill_01_hit_01', 'stmkgt_presure_buff_01', 'stmkgt_attack_hit_01',
   'stmkgt_skill_02_hit_01', 'stmkgt_attack_start_01', 'stmkgt_attack_weapon_01',
-  'stmkgt_skill_02_marker_01',
+  'stmkgt_skill_02_marker_01', 'stmkgt_skill_02_range_01',
+  // the artillery opening (Armor of the Empire's Appear) and the airstrike
+  'enemy_vtsk_skill_01_trail_01', 'enemy_vtsk_skill_01_marker_01', 'enemy_vtsk_skill_01_range_01', 'enemy_vtsk_skill_01_hit_01',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -166,6 +168,22 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     return ofx.spawn(key, { pos: [x - 10, y - 9, 0], groundZ: 0 }, { important: true, ...opts }) || null;
   };
   const proj = (x, y, z = 0) => fx._proj(x, y, z);
+  // the shells' marks (key → { hs, until }) on the shells' own clock; a range effect at most once a tile per 0.5 s (a
+  // burst of 5 on one enemy would stack them)
+  let shellT = 0;
+  const shellMarks = new Map(), rangeAt = new Map();
+  const mark = (key, fxKey, tv, dur) => {
+    const m = shellMarks.get(key);
+    if (m) { m.until = Math.max(m.until, shellT + dur); return; }
+    const h = tv && has(fxKey) ? wiring.playOn?.(fxKey, tv, { loop: true, important: true }) : null;
+    if (h) shellMarks.set(key, { hs: [h], until: shellT + dur });
+  };
+  const range = (fxKey, x, y) => {
+    const k = `${Math.round(x)},${Math.round(y)}`;
+    if (shellT - (rangeAt.get(k) ?? -1) < 0.5) return;
+    rangeAt.set(k, shellT);
+    official(fxKey, Math.round(x), Math.round(y));
+  };
 
   return {
     /** Preload the official files (call before the battle starts). */
@@ -204,6 +222,32 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // falls should be removed) — the official landing effect and the TriggerHeroBomb shield stay
           sound('landing');
           shake?.(0.16, 0.4);
+          break;
+        // ---- the artillery opening (Armor of the Empire's Appear on his ported Skill_1): each shot's trail leaves the
+        // reskin's point on him; every enemy of its burst wears the reskin's mark until its shell lands
+        case 'artyShot': {
+          if (v) wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
+          for (const t of Array.isArray(d.targets) ? d.targets : []) mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', views.get(t), Number(d.fall) || 0);
+          break;
+        }
+        case 'artyHit': {
+          const tv = d.target != null ? views.get(d.target) : null;
+          if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true }))) official('enemy_vtsk_skill_01_hit_01', x, y);
+          range('enemy_vtsk_skill_01_range_01', x, y);
+          break;
+        }
+        // ---- the airstrike (his own Hero Bomb looks): the mark on the enemy, the area on its tile, the burst when it lands
+        case 'airShot': {
+          const fall = Number(d.fall) || 0;
+          mark(`s${d.target}`, 'stmkgt_skill_02_marker_01', d.target != null ? views.get(d.target) : null, fall);
+          const h = official('stmkgt_skill_02_range_01', x, y, { loop: true });
+          if (h) shellMarks.set(`r${d.shot}:${x},${y}`, { hs: [h], until: shellT + fall });
+          break;
+        }
+        case 'airHit':
+          official('enemy_vtsk_skill_01_hit_01', x, y);
+          sound('landing');
+          shake?.(0.08, 0.25);
           break;
         case 'bunkerEnd':
           // the pile bunker or Zantetsuken is over (ON_CAST_END): its loops stop with their fade, and the marker
@@ -345,6 +389,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         try { puffs[i].h.stop?.(); } catch { /* gone */ }
         puffs.splice(i, 1);
       }
+      // the shells' marks: each until its last shell comes down
+      shellT += step;
+      for (const [k, m] of shellMarks) {
+        if (shellT < m.until) continue;
+        for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
+        shellMarks.delete(k);
+      }
     },
 
     /** A new battle or the prep board: every handle stopped, every map emptied (a knight of the next battle may get
@@ -354,6 +405,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const id of [...held.keys()]) stopHeld(id);
       for (const id of [...jets.keys()]) douse(id);
       for (const p of puffs.splice(0)) { try { p.h.stop?.(); } catch { /* gone */ } }
+      for (const m of shellMarks.values()) for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
+      shellMarks.clear(); rangeAt.clear();
       steam.clear(); leapOk.clear(); marks.clear();
     },
   };
