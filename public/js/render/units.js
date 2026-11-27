@@ -1805,6 +1805,26 @@ export class UnitView {
    * (fork) This unit's model-plane depth along the camera's view (unitDepthKey): its official skin's (render/vfx index)
    * once the index is in, else PLANE_DEPTH by side.
    */
+  /**
+   * (fork) An operator standing in the Steam Knight's shadow is drawn darker (the user, 2026-11-27: "something to give
+   * off the feeling that he's covering for the operators he's on"): full shade at his feet, none at the shadow's edge
+   * (SK_SHADOW.width across, a ground ellipse), eased in and out over a quarter second as he lands, leaps or dies.
+   */
+  _skShade(tint, dt) {
+    const k = this.ctx.skFront?.v;
+    let want = 0;
+    if (k && k !== this && k.alive && !k.destroyed && !(k.lift > 0) && k.root?.visible !== false) {
+      const rx = SK_SHADOW.width / 2, ry = rx * SK_SHADOW.depthK;
+      const dx = (this.x + this.gx - (k.x + k.gx)) / rx, dy = (this.y + this.gy - (k.y + k.gy)) / ry;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < 1) want = SK_SHADOW.shade * (1 - d * d);
+    }
+    const cur = this._skShadeK || 0;
+    const step = dt / 0.25;
+    this._skShadeK = want > cur ? Math.min(want, cur + step) : Math.max(want, cur - step);
+    return this._skShadeK > 0.001 ? mixTint(tint, SK_SHADOW.color, this._skShadeK) : tint;
+  }
+
   _planeDepth() {
     if (this._plane != null) return this._plane;
     const skin = this.ctx.skinOfView ? this.ctx.skinOfView(this) : undefined;
@@ -2323,8 +2343,10 @@ export class UnitView {
     // (fork) the Steam Knight ally sorts with the operators by depth like any unit (the user, 2026-11-27: always over
     // them "feels odd"; the 2026-11-24 lift of 30 is gone). He is an enemy record, so his skin's plane is the enemies'
     // (PLANE_DEPTH.enemy), which put him 5 over every operator of his row: as an ally he takes the allies' plane.
+    // (the user, 2026-11-27: "I kinda don't want him to be in front of vina", "his towering size behind her") he also
+    // stands just behind the operators of his own row and tile: 1 of the 50 a row is worth, the row behind stays behind him
     const sk = this.info.defId === 'enemy_1533_stmkgt';
-    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
+    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth()) - (sk ? 1 : 0);
     if (sk) this.ctx.skFront = { v: this, z: zi };
     else if (this.isEnemy && this.ctx.skFront?.v.alive && !this.ctx.skFront.v.destroyed) {
       // and the enemies over him (the user, 2026-11-25): the ones his body would cover, up to the row behind him
@@ -2343,7 +2365,9 @@ export class UnitView {
     placeOnGround(this.ctx, this.shadow, this.ctx.layers.shadow, this.y + this.gy, shz);
     const sh = cam.project(this.x + this.gx, this.y + this.gy, shz, SH_P);
     this.shadow.position.set(sh.x, sh.y);
-    const shw = s * (this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
+    // (fork) the Steam Knight casts a wide shadow over the operators he guards (the user, 2026-11-27: "his shadow can
+    // be bigger"); [ASSUMED] SK_SHADOW.width tiles across, waiting for the user's look
+    const shw = s * (this.info.defId === 'enemy_1533_stmkgt' ? SK_SHADOW.width : this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
     this.shadow.scale.set(shw, shw * (this.shadow.texture === shadowTexture() ? 1 : 1.05));
     this.shadow.alpha = 0.5 * alpha * (this.lift > 0 ? 0.6 : 1);
 
@@ -2360,6 +2384,7 @@ export class UnitView {
       else if (this.flags & UF.FROZEN) tint = 0x9fd4ff;
       else if (this.flags & UF.COLD) tint = 0xcfe6ff;
       if (flashK > 0) tint = mixTint(tint, 0xff8a80, flashK * 0.8);
+      if (!this.isEnemy) tint = this._skShade(tint, dt);
       let animDt = dt * (this.ctx.animRate?.() || 1);
       if (this._offDt > 0) { animDt += Math.min(0.5, this._offDt); this._offDt = 0; }
       // (fork) the crowd's interval for this unit's side and the load level's floor: enemies first, the player's and
@@ -3471,6 +3496,12 @@ const ICON_TMP = [];
  * her (youtu.be/L1yV18aMIos 0:25: the robot covers her reindeer's antlers).
  */
 export const PLANE_DEPTH = Object.freeze({ ally: -0.1, enemy: -0.152 });
+/**
+ * (fork) The Steam Knight's shadow over the operators he guards (the user, 2026-11-27). No official source.
+ * [ASSUMED] width 2.6 tiles (his tile and half of each side's), depth 0.7 of that, shade up to 45 % towards a cool
+ * grey: start values waiting for the user's look
+ */
+const SK_SHADOW = Object.freeze({ width: 2.6, depthK: 0.7, shade: 0.45, color: 0x3a3a4a });
 /** The camera's view direction in the Unity battle frame (z = −height): the official 30° pitch. */
 const VIEW_F = [0, Math.sin(Math.PI / 6), Math.cos(Math.PI / 6)];
 
