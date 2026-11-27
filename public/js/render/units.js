@@ -2369,7 +2369,7 @@ export class UnitView {
     // be bigger"); [ASSUMED] SK_SHADOW.width tiles across, waiting for the user's look
     const shw = s * (this.info.defId === 'enemy_1533_stmkgt' ? SK_SHADOW.width : this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
     this.shadow.scale.set(shw, shw * (this.shadow.texture === shadowTexture() ? 1 : 1.05));
-    this.shadow.alpha = 0.5 * alpha * (this.lift > 0 ? 0.6 : 1);
+    this.shadow.alpha = (this.info.defId === 'enemy_1533_stmkgt' ? SK_SHADOW.ground : 0.5) * alpha * (this.lift > 0 ? 0.6 : 1);
 
     // model / fallback
     const spineShown = this.actor && this.spineReady;
@@ -3498,10 +3498,10 @@ const ICON_TMP = [];
 export const PLANE_DEPTH = Object.freeze({ ally: -0.1, enemy: -0.152 });
 /**
  * (fork) The Steam Knight's shadow over the operators he guards (the user, 2026-11-27). No official source.
- * [ASSUMED] width 2.6 tiles (his tile and half of each side's), depth 0.7 of that, shade up to 45 % towards a cool
- * grey: start values waiting for the user's look
+ * [ASSUMED] width 2.6 tiles (his tile and half of each side's), depth 0.7 of that, shade up to 65 % towards a cool
+ * grey (45 % was too light: the user, 2026-11-27 "Make it darker"), ground shadow 0.8 opaque (others 0.5): waiting for the user's look
  */
-const SK_SHADOW = Object.freeze({ width: 2.6, depthK: 0.7, shade: 0.45, color: 0x3a3a4a });
+const SK_SHADOW = Object.freeze({ width: 2.6, depthK: 0.7, shade: 0.65, color: 0x2a2a38, ground: 0.8 });
 /** The camera's view direction in the Unity battle frame (z = −height): the official 30° pitch. */
 const VIEW_F = [0, Math.sin(Math.PI / 6), Math.cos(Math.PI / 6)];
 
