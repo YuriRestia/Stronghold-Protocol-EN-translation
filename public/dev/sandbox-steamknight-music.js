@@ -1,7 +1,8 @@
 // public/dev/sandbox-steamknight-music.js — the Steam Knight music panel (flow v2 A2, the user's mock-up of 2026-11-28,
-// "ok that panel is good"), a floating panel opened from a button on the Steam Knight panel: the track he fights to, its beat drop to the millisecond (typed, nudged, dragged
-// on two waveform strips, ← / →), saved per track in the link as `&sk-drop-<key>=<s>`, two listen buttons and a readout of
-// how the entrance lines the drop up with his touchdown. The battle side (sandbox.js) reads `key()` and `drop()`.
+// "ok that panel is good"), a floating panel opened from a button on the Steam Knight panel: the track he fights to, its
+// beat drop to the millisecond (typed, nudged, dragged on two waveform strips, ← / →), saved per track in the link as
+// `&sk-drop-<key>=<s>`, each track's default (the analysis, or the user's own in this browser), a playhead, two listen
+// buttons and a readout of how the entrance lines the drop up with his touchdown. sandbox.js reads `key()` and `drop()`.
 
 import { steamKnightTrack } from '../js/audio.js';
 
@@ -15,14 +16,37 @@ const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", strai
   ['2', 'his own second-phase theme'], ['1', 'his own first-phase theme'], ['3', 'Alistair'], ['0', "off: the round's own music"]]);
 
 /**
- * Each track's measured beat drop: [seconds on the track as it plays (intro, then the loop), how it was found]. A track
- * not listed falls back to the intro's end (the hand-over to the loop), or 0:00 when it has no intro.
+ * Each track's measured beat drop: [seconds on the track as it plays (intro, then the loop), how it was found, the next
+ * candidates]. Measured by Dev 89 on 2026-11-28 from the files (mono 8 kHz, dB RMS per 50 ms, the intro then the loop as
+ * the game plays them, a loop time 0.02 s earlier for the crossfade): the biggest rise of the 3 s after a point over the
+ * 3 s before it, from 5 s in and only out of music already playing (above −40 dB), its onset to 10 ms; the candidates are
+ * the next two such rises at least 8 s away. A loudness rise, not an ear's pick: the panel's buttons try the others.
+ * A track not listed falls back to the intro's end, or 0:00 when it has no intro.
  */
 const DROPS = Object.freeze({
-  // Dev 65, 2026-11-28: the intro hands over to the loop here and the level rises 6 dB (m_bat_stmkgt_02_intro.mp3 is 27.183 s)
-  2: [27.183, 'where the intro hands over to the loop (+6 dB)'],
+  // Dev 65, 2026-11-28: the intro hands over to the loop here and the level rises 6 dB (m_bat_stmkgt_02_intro.mp3 is
+  // 27.183 s); Dev 89's measure finds the same rise at 0:27.190 (+4.1 dB over 3 s)
+  2: [27.183, 'where the intro hands over to the loop (+6 dB)', [46.82, 38.78]],
+  1: [12.98, 'the biggest rise, +4.6 dB (−29 → −24 dB)', [24.0, 43.2]],
+  3: [24.25, 'a rise of +8.8 dB (−31 → −22 dB); the same rise at 0:06.09 is the quiet opening coming in', [6.09, 42.97]],
+  A: [15.75, 'the biggest rise, +7.3 dB (−25 → −17 dB)', [91.82, 33.93]],
+  B: [140.69, 'the biggest rise, +7.0 dB (−29 → −22 dB)', [150.17, 13.45]],
+  C: [66.6, 'the biggest rise, +10.7 dB (−29 → −18 dB)', [107.11, 41.11]],
+  D: [38.375, 'where the intro hands over to the loop, +21.2 dB (−37 → −16 dB)', [137.58, 66.78]],
+  E: [24.23, 'the biggest rise, +7.6 dB (−24 → −17 dB)', [145.04, 65.28]],
+  F: [134.07, 'the biggest rise, only +3.1 dB (−18 → −15 dB): this track has no clear drop', [14.286, 146.79]],
+  G: [104.75, 'the biggest rise, +9.2 dB (−22 → −12 dB)', [24.64, 8.99]],
+  H: [194.04, 'the biggest rise, +8.2 dB (−25 → −17 dB)', [40.78, 129.39]],
+  I: [32.78, 'the biggest rise, +12.8 dB (−33 → −20 dB), in the intro', [18.9, 52.01]],
+  J: [0, 'the track start: it is loud all through (no rise above +1.8 dB), so it comes in on his touchdown', [16.24]],
+  K: [5.64, 'the biggest rise, +11.9 dB (−31 → −19 dB)', [77.25, 88.48]],
+  L: [121.09, 'the biggest rise, +7.2 dB (−23 → −16 dB)', [32.29, 15.88]],
+  M: [35.13, 'the biggest rise, +6.0 dB (−29 → −23 dB)', [7.69, 56.57]],
+  N: [164.63, 'the biggest rise, +29.4 dB (−39 → −10 dB), just after the intro\'s quiet end', [125.54, 326.2]],
 });
 
+/** The user's own default drop per track (this browser): { [key]: s }. */
+const DEFAULTS_KEY = 'sp.dev.sandbox.skDrops';
 const STEP = 0.05;    // the waveform's step (s)
 const ZOOM = 4;       // the zoomed strip: this many s on each side of the drop
 const fmt = (s) => { const m = Math.floor(s / 60), r = s - m * 60; return `${m}:${r.toFixed(3).padStart(6, '0')}`; };
@@ -94,17 +118,23 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   const opener = mk('button', { type: 'button', id: 'sk-music-open' });
   opener.style.cssText = 'width:100%;text-align:left';
   host.append(mk('div', { className: 'sb-check' }, [opener]));
-  const setOpen = (on) => { win.hidden = !on; opener.setAttribute('aria-expanded', String(on)); if (on) show(); };
+  const setOpen = (on) => { win.hidden = !on; opener.setAttribute('aria-expanded', String(on)); if (on) load(); };
   opener.addEventListener('click', (ev) => { ev.preventDefault(); setOpen(win.hidden); });
   close.addEventListener('click', (ev) => { ev.preventDefault(); setOpen(false); });
   const music = mk('select', { id: 'sk-bgm' }, BGM.map(([v, label]) => mk('option', { value: v, textContent: label })));
   music.value = BGM.some(([v]) => v === q.get('sk-bgm')) ? q.get('sk-bgm') : BGM_START;
-  // the drop of each track the user moved (from the link); a track not in here is at its measured drop
+  // each track's default: the user's own when they made one (the user, 2026-11-28: "the default drop should also be
+  // adjustable by me, in case your analysis sucks"; kept in this browser, DEFAULTS_KEY), else the analysis (DROPS)
+  const mine = (() => { try { const o = JSON.parse(localStorage.getItem(DEFAULTS_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; } catch { return {}; } })();
+  const saveMine = () => { try { localStorage.setItem(DEFAULTS_KEY, JSON.stringify(mine)); } catch { /* private mode */ } };
+  // the drop of each track the user moved off its default (from the link); a track not in here is at its default
   const own = new Map();
   for (const [v] of BGM) { const n = parse(q.get(`sk-drop-${v}`) ?? ''); if (n !== null) own.set(v, round3(n)); }
   const info = new Map();   // key → its wave (once loaded)
   const measured = (v) => DROPS[v]?.[0] ?? info.get(v)?.seam ?? 0;
-  const dropOf = (v) => (own.has(v) ? own.get(v) : measured(v));
+  const hasMine = (v) => Number.isFinite(mine[v]);
+  const deflt = (v) => (hasMine(v) ? mine[v] : measured(v));
+  const dropOf = (v) => (own.has(v) ? own.get(v) : deflt(v));
 
   const tIn = mk('input', { className: 'sb-num', id: 'sk-drop', value: '' });
   tIn.style.cssText = 'width:7.5em;font-variant-numeric:tabular-nums;text-align:right';
@@ -113,9 +143,17 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
     b.addEventListener('click', (ev) => { ev.preventDefault(); set(dropOf(music.value) + d); });
     return b;
   });
-  const back = mk('button', { type: 'button', textContent: '↺ measured', title: 'back to the measured drop' });
+  const back = mk('button', { type: 'button', textContent: '↺ default', title: "back to this track's default drop" });
   back.addEventListener('click', (ev) => { ev.preventDefault(); own.delete(music.value); show(); opts.onChange?.(); });
+  // the user's own default: this drop from now on (this browser), or back to the analysis
+  const makeDefault = mk('button', { type: 'button', textContent: '★ Make this the default', title: "this drop becomes this track's default in this browser (the link no longer needs it)" });
+  makeDefault.addEventListener('click', (ev) => { ev.preventDefault(); const v = music.value; mine[v] = dropOf(v); saveMine(); own.delete(v); show(); opts.onChange?.(); });
+  const toAnalysis = mk('button', { type: 'button', title: "forget your default for this track: the analysis' drop again" });
+  toAnalysis.addEventListener('click', (ev) => { ev.preventDefault(); const v = music.value; delete mine[v]; saveMine(); show(); opts.onChange?.(); });
   const meas = mk('div', { className: 'sb-hint' });
+  // the next measured rises of the track (DROPS): one click puts the drop there, to try by ear
+  const cands = mk('div', { id: 'sk-drop-cands' });
+  cands.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px';
   const strip = (h, id) => {
     const el = mk('div', { id, tabIndex: 0 });
     el.style.cssText = `position:relative;height:${h}px;background:#121815;border:1px solid #26302b;cursor:crosshair;touch-action:none`;
@@ -133,9 +171,10 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   readout.style.cssText = 'padding:0.4em 0.6em;border-left:3px solid #c8a04a;white-space:pre-line;font-variant-numeric:tabular-nums';
   const row = (kids) => { const r = mk('div', {}, kids); r.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap'; return r; };
   const dropRow = row([mk('label', {}, ['Beat drop at ', tIn]), ...nudges, back]);
+  const defaultRow = row([makeDefault, toAnalysis]);
   box.append(
     mk('label', { className: 'sb-check' }, ['Music while he is on the field ', music]),
-    dropRow, meas, all,
+    dropRow, defaultRow, meas, cands, all,
     mk('div', { className: 'sb-hint', textContent: `Whole track: click or drag to move the drop. Below: ${ZOOM} s on each side of it, ticks every 0.1 s, drag to slide it. ← / → after clicking a strip: 0.01 s (Shift 0.1 s, Alt 1 s).` }),
     zoom, row([hear, entrance, stop, listenHint]), readout,
   );
@@ -145,7 +184,7 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   const set = (s) => {
     const w = info.get(music.value);
     const v = round3(Math.min(w ? w.len : Infinity, Math.max(0, s)));
-    if (Math.abs(v - measured(music.value)) < 0.0005) own.delete(music.value); else own.set(music.value, v);
+    if (Math.abs(v - deflt(music.value)) < 0.0005) own.delete(music.value); else own.set(music.value, v);
     show();
     opts.onChange?.();
   };
@@ -240,8 +279,22 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
     if (document.activeElement !== tIn) tIn.value = fmt(d);
     const m = DROPS[v];
     const w = info.get(v);
-    const meant = m ? `Measured: ${fmt(m[0])}, ${m[1]}.` : w ? `Not measured yet: ${w.seam != null ? `the intro's end, ${fmt(w.seam)}` : 'the track start, 0:00'}.` : 'Not measured yet.';
-    meas.textContent = off ? '' : `${meant} ${own.has(v) ? `Yours: ${fmt(d)}, saved in the link (&sk-drop-${v}=${d}).` : `Saved per track in the link (&sk-drop-${v}=…) once you move it.`}`;
+    const analysis = m ? `the analysis: ${fmt(m[0])}, ${m[1]}` : w ? `not measured: ${w.seam != null ? `the intro's end, ${fmt(w.seam)}` : 'the track start, 0:00'}` : 'not measured';
+    const meant = hasMine(v) ? `Default: yours, ${fmt(mine[v])} (${analysis}).` : `Default: ${analysis}.`;
+    makeDefault.disabled = off || Math.abs(dropOf(v) - deflt(v)) < 0.0005;
+    toAnalysis.hidden = off || !hasMine(v);
+    toAnalysis.textContent = `Back to the analysis (${fmt(measured(v))})`;
+    defaultRow.style.opacity = off ? '0.4' : '';
+    const alts = off ? [] : m?.[2] ?? [];
+    if (cands.dataset.key !== v) {
+      cands.dataset.key = v;
+      cands.replaceChildren(...(alts.length ? [mk('span', { className: 'sb-hint', textContent: 'Other rises:' }), ...[...(m ? [m[0]] : []), ...alts].map((t, i) => {
+        const b = mk('button', { type: 'button', textContent: `${i === 0 ? '★ ' : ''}${fmt(t)}`, title: i === 0 ? 'the measured pick' : 'put the drop here' });
+        b.addEventListener('click', (ev) => { ev.preventDefault(); set(t); });
+        return b;
+      })] : []));
+    }
+    meas.textContent = off ? '' : `${meant} ${own.has(v) ? `Moved to ${fmt(d)}: saved in the link (&sk-drop-${v}=${d}).` : `A drop you move is saved in the link (&sk-drop-${v}=…).`}`;
     paintStrips();
     updateReadout();
     run();
@@ -250,6 +303,9 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   function load() {
     const v = music.value;
     show();
+    // decoded ahead and kept by the audio manager (armBgm, once it has its context), so a listen or his entrance starts
+    // on time: the 6-minute Centuries took about 2 s to decode, cut off the first press's run-up
+    opts.audio?.armBgm?.(v !== '0' ? `steamKnight:${v}` : null);
     if (v === '0' || info.has(v)) return;
     waveOf(v).then((w) => { if (w) info.set(v, w); if (music.value === v) show(); });
   }

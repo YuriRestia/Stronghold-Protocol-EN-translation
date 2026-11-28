@@ -1132,7 +1132,22 @@ export class AudioManager {
     const urls = new Set();
     if (this.bgm?.loopUrl) urls.add(this.bgm.loopUrl);
     if (this.bgmStarting && this.bgmStarting.token === this.bgmToken) urls.add(this.bgmStarting.url);
+    for (const u of this.bgmArmed ?? []) urls.add(u);
     return urls;
+  }
+
+  /**
+   * (fork, the Steam Knight slice) Decode `key`'s track now and keep it out of _trimBuffers' reach until another key (or
+   * null) is armed, so a timed start (playBgmTimed: his entrance, the sandbox's listen buttons) begins on time: an idle
+   * track past the budget was dropped right after decoding (his 6-minute Centuries decodes to about 138 MB, the budget
+   * is 64 MB), and its next start waited about 2 s for a new decode. Before the context exists: nothing.
+   */
+  armBgm(key) {
+    try {
+      const track = key ? this._bgmTrack(key) : null;
+      this.bgmArmed = track ? [track.intro, track.loop].filter(Boolean) : null;
+      if (this.ctx && this.bgmArmed) for (const u of this.bgmArmed) this._buffer(u);
+    } catch (err) { this._warn('bgm-arm', err); }
   }
 
   /**
