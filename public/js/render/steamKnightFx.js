@@ -18,7 +18,7 @@
 import { SKELETON_TILT } from './vfx/mounts.js';
 import { EMPIRE_FX } from './vfx/wiring.js';
 import { MISSILE_DESIGNS, drawMissileDesign } from './steamKnightMissiles.js';
-import { gaugeEvent } from './steamKnightGauge.js';
+import { gaugeEvent, gaugeMockOn } from './steamKnightGauge.js';
 import { skBlastKey, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_EMPIRE_HIT } from './steamKnightLooks.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
@@ -81,6 +81,44 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // and cut after PUFF_LIFE (looks, not rules). The pile's exhausts blow with it, their 0.5 s `_delayToPlay` skipped.
   const PUFF_KEY = 'stmkgt_skill_01_start_01', PUFF_SKIP = 0.4, PUFF_EVERY = 0.07, PUFF_BACK = 1.2, PUFF_LIFE = 0.9;
   const EXHAUST = ['stmkgt_skill_01_start_weapon_01', 'stmkgt_skill_01_start_weapon_02'], EXHAUST_SKIP = 0.5;
+  // His Boost by the steam gauge (combat flow v2 §F, the user, 2026-11-28: "normally, he just by himself with the shield
+  // dome. When he's ready to leap, he would do the boost animation, and have the heat like vfx around him from it turn on.
+  // When he's fully ready, then the steam puffs of that vfx comes on"). The official Boost is EmptyAnimatedAbility animKey
+  // Boost (clip Boost_A, 1 s) with the buff stmkgt_t_boost looping stmkgt_presure_buff_01 [src: official index.json
+  // units.enemy_1533_stmkgt.skills.boost]. Below 50 %: no Boost effect. From 50 %: Boost_A once (the sim's `boost` fx —
+  // Dev 87's piece 5: once per cycle, when he is free, his attacks held for its `dur` — else here as he gets free), and
+  // only once it has played (the user, 2026-11-28: "the effect should only start playing after he do the boost
+  // animation") the effect with its steam nodes (BOOST_STEAM) held off: the heat, flow, light and sparks. In the reward
+  // zone: the steam nodes on. Off while he is up and after a vent below 50 %.
+  const BOOST_KEY = 'stmkgt_presure_buff_01', BOOST_CLIP = 'Boost_A';
+  const BOOST_STEAM = (name) => name.startsWith('smoke_');
+  const steamOn = new Map();   // knight id → whether the Boost's steam nodes are on now
+  const boostWait = new Map(); // knight id → s left of this cycle's Boost_A (0: played, the effect may run)
+  let simBoost = false;        // the sim sends `boost`: Boost_A follows it, not the gauge
+  const boostLen = (v, dur) => (Number(dur) > 0 ? Number(dur) : v.actor?.dur?.(BOOST_CLIP) || 1);
+  const stepBoost = (step) => {
+    for (const [id, v] of views) {
+      if (v?.info?.defId !== 'enemy_1533_stmkgt') continue;
+      const g = v.skGauge;
+      if (!g?.seen) continue;
+      const ready = g.reward || g.v >= 0.5;
+      if (!ready) boostWait.delete(id);
+      else if (!boostWait.has(id) && !simBoost && !v.skUp && v.playOnce?.(BOOST_CLIP)) boostWait.set(id, boostLen(v));
+      if (boostWait.get(id) > 0) boostWait.set(id, Math.max(0, boostWait.get(id) - step));
+      const want = ready && !v.skUp && !v.destroyed && v.alive !== false && boostWait.get(id) === 0;
+      let h = steam.get(id);
+      if (!want) {
+        if (h) { try { h.stop?.(); } catch { /* gone */ } steam.delete(id); steamOn.delete(id); }
+        continue;
+      }
+      if (!h && has(BOOST_KEY)) {
+        h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true, important: true });
+        if (h) steam.set(id, h);
+      }
+      const e = h?.effect, on = !!g.reward;
+      if (e && steamOn.get(id) !== on) { e.setNodesOff(BOOST_STEAM, !on); steamOn.set(id, on); }
+    }
+  };
   const puffs = [];            // { h, left }
   const puff = (j) => {
     const key = twin(PUFF_KEY, j.v);
@@ -830,8 +868,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the steam stays on him from the first drop (Boost: always on): the official loop on his own mount point, held
           // with `follow` so it moves with him (and `frame` stops it when he dies). Without the hold it stayed where he
           // first landed and never stopped (the code review, 2026-11-24)
-          if (v && id != null && !steam.has(id) && has('stmkgt_presure_buff_01')) {
-            const h = wiring.playOn?.('stmkgt_presure_buff_01', v, { follow: true, loop: true });
+          // (combat flow v2: once his steam gauge runs, stepBoost holds it by the gauge instead)
+          if (v) v.skUp = false;
+          if (v && id != null && !steam.has(id) && !v.skGauge?.seen && !gaugeMockOn() && has(BOOST_KEY)) {
+            const h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true });
             if (h) steam.set(id, h);
           }
           // a leap's landing is the end of its official window (DownToTile, on his own position); the first drop plays it here
@@ -841,6 +881,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         }
         // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
+        case 'boost':   // (when the sim sends it) his Boost: Boost_A now, the heat from stepBoost
+          if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); boostWait.set(id, boostLen(v, d.dur)); }
+          break;
         case 'gauge':
         case 'vent':
           if (v) v.skGauge = gaugeEvent(v.skGauge, d);
@@ -929,6 +972,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         case 'leapUp': {
           sound('takeoff');
+          if (v) v.skUp = true;     // in the air: his Boost look stops until he lands (stepBoost)
           // the official HeroBomb window (slot 2 of his record): FlyToMoon's start effects now, DownToTile's end at its end
           const ok = !!(v && wiring.enemyCast?.(v, 2, 1.2));
           leapOk.set(id, ok);
@@ -938,6 +982,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           }
           break;
         }
+        // `pileStance` (combat flow v2, Dev 87's piece 4): the Pile Driver's quick draw — the contract's rename of the
+        // Zantetsuken's `stance`, which the boost's charge keeps; the same official cast loops, no thrusters (no `boostIn`)
+        case 'pileStance':
         case 'stance': {
           sound('stance');
           // the official Zantetsuken (index.json units.enemy_1533_stmkgt.skills.zantetsuken, a MultiMeleeAttack): its
@@ -1052,6 +1099,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         try { h.stop?.(); } catch { /* gone */ }
         steam.delete(id);
       }
+      stepBoost(step);
       for (const j of jets.values()) {
         if (!j.hs && (j.wait -= step) <= 0) ignite(j);
         if (j.puffIn != null && step > 0 && (j.puffIn -= step) <= 0) { j.puffIn += PUFF_EVERY; puff(j); }
@@ -1091,6 +1139,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const b of [...bodies]) dropBody(b);
       flights.clear();
       steam.clear(); leapOk.clear(); marks.clear();
+      steamOn.clear(); boostWait.clear(); simBoost = false;
     },
   };
 }

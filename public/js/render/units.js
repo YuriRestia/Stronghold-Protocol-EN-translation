@@ -1418,6 +1418,18 @@ export class UnitView {
     if (f?.swing && this.actor.mode === 'attack' && !change) this.actor.syncFormPose();
   }
 
+  /**
+   * (fork) Play `clip` once over what the model is doing, back to its clips after it (the Steam Knight's Boost_A as his
+   * gauge reaches 50 %: render/steamKnightFx.js). Only while no form runs (a sim form — his stance, blow, leap — owns the
+   * model then) and he stands or attacks; a look only, the sim is not told. Returns whether it played.
+   */
+  playOnce(clip) {
+    const a = this.actor;
+    if (this.form || !a || a.dead || !a.has?.(clip) || (a.mode !== 'base' && a.mode !== 'attack')) return false;
+    a._change(clip);
+    return true;
+  }
+
   // ---- HUD -------------------------------------------------------------------------------------------------
 
   _buildHud() {

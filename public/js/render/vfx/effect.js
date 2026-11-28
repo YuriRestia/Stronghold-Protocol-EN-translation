@@ -395,6 +395,22 @@ export class Effect {
     if (!this.def.fxDelay.has(node) && !this.forcedOff[node]) this.act[node] = on ? 1 : 0;
   }
 
+  /**
+   * (fork) Hold the nodes whose name `match`es off (`off` true; their children go with them), or let them play again —
+   * a looping effect's parts switched by the game's state (the Steam Knight's Boost: its steam only in the reward zone,
+   * render/steamKnightFx.js). A node switched back on returns to its own active flag.
+   * @param {(name: string) => boolean} match
+   * @param {boolean} off
+   */
+  setNodesOff(match, off) {
+    const nodes = this.def.nodes;
+    for (let i = 0; i < this.def.n; i++) {
+      if (!match(String(nodes[i]?.name || ''))) continue;
+      this.forcedOff[i] = off ? 1 : 0;
+      this.act[i] = off ? 0 : this.def.activeBase[i];
+    }
+  }
+
   /** (fork) Illustration mode: the Animator on `node` plays clip index `clip` of def.clips from now (a trigger). */
   setAnimatorClip(node, clip) {
     if (!this.animOv) this.animOv = new Map();
