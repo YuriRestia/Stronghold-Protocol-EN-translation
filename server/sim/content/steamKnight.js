@@ -153,12 +153,13 @@ function lane(battle, r, c, d, foes) {
   return { n, hits };
 }
 
-function freeTileNear(battle, x, y, avoid = null) {
+function freeTileNear(battle, x, y, avoid = null, skip = null) {
   let best = null, bd = Infinity;
   const r0 = Math.round(y), c0 = Math.round(x);
   for (let r = r0 - 3; r <= r0 + 3; r++) {
     for (let c = c0 - 3; c <= c0 + 3; c++) {
       if (!battle.grid.inRect(r, c) || !battle.grid.groundPassable(r, c) || !battle.grid.isLow(r, c)) continue;
+      if (skip && skip(r, c)) continue;
       const o = battle._occ[r * COLS + c];
       if ((o && o.alive && o !== avoid) || battle.downOn(r, c)) continue;
       const d = (c - x) * (c - x) + (r - y) * (r - y);
@@ -413,13 +414,20 @@ export function steamKnightKit(bb, raw) {
         return future([...v.others, me], [...v.walkers, ...v.held].sort(v.byEta));
       };
       /** The most urgent threat he can still reach: the first walker that leaks if he stays and gets to the box after he is down. */
+      // Never onto the blue box itself, and no leap to where he already is (the user, 2026-11-28: "he leaped into the blue
+      // box around 1509. This also feels so weird"; round 13 had two threat leaps land on the box tile, one a 0.7-tile hop
+      // from beside it): the spot stops at the path's last tile before the box, no box tile is taken, and a spot within
+      // NEAR of him is no leap — he is at the most urgent threat already and fights it where he stands.
       const threatSpot = (v, d) => {
+        const ends = homeEnds(battle), onBox = (r, c) => ends.some(([er, ec]) => er === r && ec === c);
         for (const w of v.stay.leaked) {
-          if (w.eta < v.T - 1e-9) continue;
-          // ahead of it on its path, where it will be when he is down, one tile on
-          const k = Math.min(w.path.length - 1, Math.ceil(w.speed * v.T) + 1);
-          const t = freeTileNear(battle, w.path[k][1], w.path[k][0], unit);
-          if (t) return { r: t[0], c: t[1], d, w };
+          if (w.eta < v.T - 1e-9 || w.path.length < 2) continue;
+          // ahead of it on its path, where it will be when he is down, one tile on (short of the box)
+          const k = Math.min(w.path.length - 2, Math.ceil(w.speed * v.T) + 1);
+          const t = freeTileNear(battle, w.path[k][1], w.path[k][0], unit, onBox);
+          if (!t) continue;
+          if (hypot(t[1] - unit.x, t[0] - unit.y) <= NEAR + 1e-9) return null;
+          return { r: t[0], c: t[1], d, w };
         }
         return null;
       };
@@ -906,7 +914,9 @@ export function steamKnightKit(bb, raw) {
         const pushes = [], away = awayFromBox();
         for (const { e, k, blocked: b } of hits) {
           // the push away from the blue box, dead or alive (the user, 2026-11-25 / 2026-11-28), by its own panel force
-          pushes.push(readyAwayPush(e, c.zanPushForce, away, first.includes(e)));
+          // (none on his box side moves, held or not: they take the hit only — the user, 2026-11-28: "enemies behind his
+          // position (closer to blue box) when pile driver-ed dont get pulled or pushed, they just take damage")
+          pushes.push(readyAwayPush(e, c.zanPushForce, away, false));
           const pierce = b && has(c.pilePierce) ? Math.min(1, c.pilePierce) : 0;
           if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierce, tags: ['steamKnight', 'pileDriver'] });
           if (b && e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
@@ -956,10 +966,10 @@ export function steamKnightKit(bb, raw) {
        * the push-immune stay, as in readyPush. A slide a wall or the field's edge cuts short hurts a survivor: `wallDmg` ×
        * ATK physical (panel). A body slides the same way, with no wall hit.
        */
-      // `through`: an enemy at his body (one he blocks, or the one in front he strikes) may be pulled through him; one farther
-      // down the stake's line on his box side only takes the hit (the user, 2026-11-28: "box side enemies should only take
-      // damage in the case, it's would be much weirder when the pile extends forward but the enemies get pulled towards
-      // him")
+      // `through`: an enemy on his box side is pulled through him (the Breakthrough Charge's); false: it does not move and
+      // only takes the hit (the Pile Driver's, every one on his box side — the user, 2026-11-28: "box side enemies should
+      // only take damage", then "enemies behind his position (closer to blue box) when pile driver-ed dont get pulled or
+      // pushed, they just take damage")
       const readyAwayPush = (e, force, a, through = true) => {
         if (typeof force !== 'number' || !Number.isFinite(force) || (e.alive && !battle._displaceable(e))) return () => {};
         const level = battle.forceLevel(e, force);
@@ -1545,8 +1555,10 @@ export function steamKnightKit(bb, raw) {
             else if (sk.zanReady && !unit.cast) queueHold(true);
             contactBlock();
             if (unit.blocking.length) {
-              // he faces the side his blocked enemies are on (their mean; between swings, so a swing is never turned)
-              if (!unit.cast) { const live = unit.blocking.filter((e) => e.alive); if (live.length) faceBy(live.reduce((s, e) => s + e.x, 0) / live.length - unit.x); }
+              // he faces the side his blocked enemies are on (their mean), only between swings: from a swing's cast to the end
+              // of its clip his facing is locked (the user, 2026-11-28, "Lock per swing": "he raises his arm facing left, and
+              // to immediately turn right and swing the strike" — the cast is over at the hit, the clip is not)
+              if (!unit.cast && battle.time >= swingEnd() - 1e-9) { const live = unit.blocking.filter((e) => e.alive); if (live.length) faceBy(live.reduce((s, e) => s + e.x, 0) / live.length - unit.x); }
               closing(false);
               break;   // blocking: he stays
             }

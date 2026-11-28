@@ -1153,25 +1153,27 @@ test('Boost_A locks his leaps: a leap ready before this cycle\'s Boost_A waits f
  * walkers come down route 0 (row 9) toward the blue box at column 2 [test/helpers/battleHarness.js flatRoutes]. Returns
  * the first leap (or null) and where he came down.
  */
-function stayOrGo({ held = [], threat = [], blockCnt = 1, secs = 6, gauge = 0.6 }) {
+function stayOrGo({ held = [], threat = [], blockCnt = 1, secs = 6, gauge = 0.6, from = [9, 7], at = [12, 9] }) {
   const walker = (key, hp) => enemyRec({ key, hp, speed: 0.3, def: 0 });
   const h = makeBattle({ defs: { enemies: { ...ENEMIES, enemy_strong: walker('enemy_strong', 1e7), enemy_weak: walker('enemy_weak', 2e6) } }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, blockCnt, gaugeSec: 0 } }, units: [], enemies: [] });
   h.step();
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
-  k.x = 9; k.y = 12;
+  k.x = at[1]; k.y = at[0];
   k.mem.sk.boosted = true;
   const mine = held.map((key) => h.spawn(key, { routeIndex: 1, pos: [12, 10] }));
   h.runUntil(() => mine.every((e) => k.blocking.includes(e)), 10);
   assert.ok(mine.every((e) => k.blocking.includes(e)), 'he holds his enemies');
-  const coming = threat.map((key) => h.spawn(key, { routeIndex: 0, pos: [9, 7] }));
+  const coming = threat.map((key) => h.spawn(key, { routeIndex: 0, pos: from }));
   k.mem.sk.gauge = gauge;
   const t0 = h.b.time;
   while (!skFx(h, 'leapUp').length && h.b.time < t0 + secs) h.step();
   const leap = skFx(h, 'leapUp')[0] ?? null;
   let down = null;
-  if (leap) { while (!skFx(h, 'touchdown').length && h.b.time < t0 + secs + 20) h.step(); down = skFx(h, 'touchdown')[0] ?? null; }
+  // (the leap's own landing: the touchdowns before it are his first drop at the spawn)
+  const tds0 = skFx(h, 'touchdown').length;
+  if (leap) { while (skFx(h, 'touchdown').length <= tds0 && h.b.time < t0 + secs + 20) h.step(); down = skFx(h, 'touchdown')[tds0] ?? null; }
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
   return { leap, down, coming };
 }
@@ -1181,6 +1183,16 @@ test('threat: an enemy nobody stops on its way to the blue box calls him off one
   assert.equal(r.leap?.why, 'threat');
   assert.equal(r.down.y, 9, 'on its row');
   assert.ok(r.down.x < 7, `between it and the blue box (${r.down.x})`);
+});
+
+test('threat: never onto the blue box, even for one two tiles from it; and no hop to where he already is', () => {
+  // (the blue box is at row 9, column 2; the threat walks row 9 toward it. Two tiles out the old spot, "ahead of it",
+  // was the box tile itself; one tile out it is past any spot before he is down, so he would stay)
+  const close = stayOrGo({ threat: ['enemy_strong'], from: [9, 4] });
+  assert.equal(close.leap?.why, 'threat');
+  assert.ok(!(close.down.y === 9 && close.down.x === 2), `not on the box tile (${close.down.x},${close.down.y})`);
+  const beside = stayOrGo({ threat: ['enemy_strong'], from: [9, 5], at: [9, 4] });   // he is one tile ahead of it
+  assert.equal(beside.leap, null, 'already there: he fights where he stands');
 });
 
 test('threat: lives first — he stays when letting his own go would leak more than the threat', () => {
@@ -1300,12 +1312,13 @@ function pileOn(dx, { at = null, panel = {} } = {}) {
   return { k, e, x0, hit: hp0 - e.hp, walls: skFx(h, 'wallHit').length };
 }
 
-test('the Pile Driver pushes away from the blue box: one in front goes on, one on his box side is pulled through him', () => {
+test('the Pile Driver pushes away from the blue box: one in front goes on, one on his box side only takes the hit', () => {
   // (the field's blue box is at column 2 [test/helpers/battleHarness.js flatRoutes]: away from it is to the right)
   const front = pileOn(0.6, { at: 5 });
   assert.ok(front.e.x > front.x0 + 1, `in front: pushed on (${front.x0} → ${front.e.x})`);
   const behind = pileOn(-0.6, { at: 5 });
-  assert.ok(behind.x0 < behind.k.x && behind.e.x > behind.k.x + 1, `his box side: through him and past him (${behind.x0} → ${behind.e.x}, he is at ${behind.k.x})`);
+  assert.equal(behind.e.x, behind.x0, `his box side: not moved (${behind.x0} → ${behind.e.x})`);
+  assert.ok(behind.e.hp < behind.e.s.maxHp, 'but hit');   // (pileOn's `hit` counts only what comes after the strike)
 });
 
 test('a push a wall cuts short hurts: the wall hit, physical, only with the panel value', () => {
@@ -1343,7 +1356,7 @@ test('he faces the way he will charge while he winds up: the launch turns nothin
   assert.equal(r.before, 'LEFT');
 });
 
-test('the Pile Driver pulls only the enemies at his body through him; farther down the line on his box side they only take the hit', () => {
+test('the Pile Driver moves nobody on his box side, the one he holds or the line beyond: they only take the hit', () => {
   const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileReach: 3, pileDrop: 0.2, pileMin: 0.2 } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
@@ -1353,11 +1366,31 @@ test('the Pile Driver pulls only the enemies at his body through him; farther do
   h.runUntil(() => k.blocking.includes(held), 5);
   k.mem.sk.zanReady = true;
   h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
-  const farX = far.x, farHp = far.hp;
+  const farX = far.x, heldX = held.x;
   h.run(0.2);
-  assert.ok(held.x > k.x + 1, `the held one went through him (${held.x}, he is at ${k.x})`);
+  assert.equal(held.x, heldX, `the held one stayed (${held.x}, he is at ${k.x})`);
   assert.equal(far.x, farX, 'the farther one stayed');
-  assert.ok(skFx(h, 'zanHit').some((f) => f.target === far.id) && far.hp <= farHp, 'and was hit');
+  const hit = skFx(h, 'zanHit').map((f) => f.target);
+  assert.ok(hit.includes(held.id) && hit.includes(far.id), 'both were hit');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('his facing is locked through each swing: a swing raised to the left strikes to the left, he turns after its clip', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 3, gaugeSec: 0 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const at = (dx) => { const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x + dx)] }); e.x = k.x + dx; e.y = k.y; return e; };
+  at(-0.6);   // one on his left
+  h.runUntil(() => k.dir === 'LEFT' && !!k.cast, 15);
+  assert.equal(k.dir, 'LEFT');
+  const cast = k.lastCastAt;
+  at(0.6); at(0.65);   // two on his right, mid-swing: their mean is now to his right
+  const end = cast + swingLen(k);
+  const dirs = new Set();
+  while (h.b.time < end - 1 / 30) { h.step(); dirs.add(k.dir); }
+  assert.deepEqual([...dirs], ['LEFT'], 'no turn while the swing plays');
+  h.runUntil(() => k.dir === 'RIGHT', 2);
+  assert.equal(k.dir, 'RIGHT', 'and he turns once it is over');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
