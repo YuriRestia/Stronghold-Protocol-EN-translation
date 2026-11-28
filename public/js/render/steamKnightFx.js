@@ -565,20 +565,39 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
    * stays on its tile), shrinks from full size to 15 % as the shell comes in (the effect's root scale, set each frame) and is
    * gone at the impact, `dur` s later. The official square plays once at the impact and stays up to 5 s.
    */
-  const shrinkTile = (fxKey, tv, x, y, dur) => {
+  // One square an enemy, fainter and smaller (the user, 2026-11-28: the targeting squares "are cluttering quite a bit";
+  // "one square per enemy, and make the squares fainter and smaller"): a second shell or missile on an enemy whose
+  // square is still up stretches that square's countdown to its own landing instead of adding one.
+  // [ASSUMED] the square starts at 0.7 of the official size and is drawn at 0.55 of its colour and opacity (no official
+  // value: the official square is full size and opaque), waiting for the user's look
+  const SQUARE = Object.freeze({ start: 0.7, alpha: 0.55 });
+  const SQUARE_TINT = [SQUARE.alpha, SQUARE.alpha, SQUARE.alpha, SQUARE.alpha];
+  const squares = new Map();   // `${fxKey}:${enemy id}` → { t0, end, entry }
+  const shrinkTile = (fxKey, tv, x, y, dur, id = null) => {
     if (!has(fxKey) || !(dur > 0)) return;
-    const t0 = shellT;
+    const key = `${fxKey}:${id ?? `${Math.round(x)},${Math.round(y)}`}`;
+    const live = squares.get(key);
+    if (live && shellT < live.end) {
+      live.end = Math.max(live.end, shellT + dur);
+      live.entry.until = live.end + 0.1;
+      return;
+    }
+    const sq = { t0: shellT, end: shellT + dur, entry: null };
     let handle = null;
     handle = official(fxKey, Math.round(x), Math.round(y), {
       loop: true,
       track: (e) => {
         if (tv && !tv.destroyed && tv.alive !== false) { e.anchor[0] = tv.x - 10; e.anchor[1] = tv.y - 9; e.anchor[2] = -(tv.z || 0); }
-        const k = Math.min(1, Math.max(0, (shellT - t0) / dur));
-        e.rootScale = 1 - 0.85 * k;
+        const k = Math.min(1, Math.max(0, (shellT - sq.t0) / (sq.end - sq.t0)));
+        e.rootScale = SQUARE.start * (1 - 0.85 * k);
+        e.tint = SQUARE_TINT;
         if (k >= 1) { try { handle?.kill?.(); } catch { /* gone */ } }
       },
     });
-    if (handle) shellMarks.set(`t${t0}:${x},${y}:${fxKey}`, { hs: [handle], until: t0 + dur + 0.1 });
+    if (!handle) return;
+    sq.entry = { hs: [handle], until: sq.end + 0.1 };
+    squares.set(key, sq);
+    shellMarks.set(`t${sq.t0}:${key}`, sq.entry);
   };
   /** A blast's area on the ground (the user, 2026-11-28: "make it so their explosions sort of showcase their AOE size"):
    *  a shock ring that sweeps out to exactly the blast radius the sim hit (`r`, tiles) and fades. */
@@ -654,7 +673,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             // (coming down at its own size: the old shell falls drawn far bigger than it rises — the user, 2026-11-28,
             // the falling one "looks kinda small compared to the original version")
             if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333), shellScale(d.sizeDown ?? d.size));
-            if (tv) shrinkTile('enemy_vtsk_skill_01_range_01', tv, tv.x, tv.y, land);
+            if (tv) shrinkTile('enemy_vtsk_skill_01_range_01', tv, tv.x, tv.y, land, t);
           });
           break;
         }
@@ -684,7 +703,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
             queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t);
-            shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land);
+            shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land, t);
           });
           break;
         }
@@ -851,6 +870,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
         shellMarks.delete(k);
       }
+      for (const [k, sq] of squares) if (shellT >= sq.end + 0.1) squares.delete(k);
     },
 
     /** A new battle or the prep board: every handle stopped, every map emptied (a knight of the next battle may get
@@ -861,7 +881,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const id of [...jets.keys()]) douse(id);
       for (const p of puffs.splice(0)) { try { p.h.stop?.(); } catch { /* gone */ } }
       for (const m of shellMarks.values()) for (const h of m.hs) { try { h.stop?.(); } catch { /* gone */ } }
-      shellMarks.clear(); rangeAt.clear(); drops.length = 0;
+      shellMarks.clear(); squares.clear(); rangeAt.clear(); drops.length = 0;
       for (const b of [...bodies]) dropBody(b);
       flights.clear();
       steam.clear(); leapOk.clear(); marks.clear();
