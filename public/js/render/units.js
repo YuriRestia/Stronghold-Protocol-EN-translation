@@ -2398,6 +2398,20 @@ export class UnitView {
     // get rid of special cases"). He is an enemy record, so his skin's plane would be the enemies' (PLANE_DEPTH.enemy, 5
     // over every operator of his row): as an ally he takes the allies' plane. `skFront` is his shadow's (_skShade).
     const sk = this.info.defId === 'enemy_1533_stmkgt';
+    // (fork) his view built ahead at his `entrance` (steamKnightFx.js warmView) waits unseen until his first snapshot:
+    // drawn at alpha 0.01 so the GPU takes his model now, not in the frame he drops in; no HUD, shadow or arm to see
+    if (sk && this._seen === false) {
+      this._skEarly = true;
+      this.root.alpha = 0.01;
+      this.hud.visible = false;
+      this.shadow.visible = false;
+      if (this._skArm) this._skArm.alpha = 0.01;
+    } else if (this._skEarly) {   // seen: back to normal once (the culling owns these from now on)
+      this._skEarly = false;
+      this.hud.visible = !this.culled;
+      this.shadow.visible = !this.culled;
+      if (this._skArm) this._skArm.alpha = 1;
+    }
     let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
     // ... except against the operator on the tile his feet are centred on: he draws over her (the user, 2026-11-28: "he
     // still sorts like before, it's just that he's above the operator on the 'center' tile he's on"). An operator stands

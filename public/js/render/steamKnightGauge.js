@@ -17,14 +17,15 @@
 
 import { fxAtlas } from './textures.js';
 
-/** The demo feed: fills to TOP over FILL s with a pip every FILL / 4, holds for HOLD s, then vents. FILL / HOLD are the
- *  sandbox's `&sk-gaugeMockFill=` / `&sk-gaugeMockHold=` (s) when given; the defaults leave his Boost room to play in
- *  order (the user, 2026-11-28: "you seriously need to slow the dial down", the 10 s fill rushed it). */
+/** The demo feed, steam as fuel (the user's model of 2026-11-28): fills from 0 to TOP over FILL s with a pip every
+ *  FILL / 4, holds for HOLD s, burns down to 0 over BURN s, then vents at empty. FILL / HOLD / BURN are the sandbox's
+ *  `&sk-gaugeMockFill=` / `&sk-gaugeMockHold=` / `&sk-gaugeMockBurn=` (s) when given; the defaults leave his Boost room
+ *  to play in order (the user, 2026-11-28: "you seriously need to slow the dial down", the 10 s fill rushed it). */
 const DEMO = (() => {
   let q = null;
   try { q = new URLSearchParams(globalThis.location?.search || ''); } catch { /* no page */ }
   const sec = (k, d) => { const n = Number(q?.get(k)); return n > 0 ? n : d; };
-  return Object.freeze({ fill: sec('sk-gaugeMockFill', 40), hold: sec('sk-gaugeMockHold', 8), top: 0.95 });
+  return Object.freeze({ fill: sec('sk-gaugeMockFill', 40), hold: sec('sk-gaugeMockHold', 8), burn: sec('sk-gaugeMockBurn', 20), top: 0.95 });
 })();
 /** The dial's sweep (rad, screen angles, 0 = right, clockwise): from lower left round over the top to lower right. */
 const A0 = Math.PI * 0.75, SWEEP = Math.PI * 1.5;
@@ -178,21 +179,17 @@ export function steamKnightGauge(P, hud) {
     puffs.push({ sp, x, y, age: 0, life: 0.5 + Math.random() * 0.3, vx: Math.cos(a) * v0, vy: Math.sin(a) * v0, size: 0.32 * s });
   };
 
-  /** The demo feed (sk-gaugeMock=1): the events the sim will send, on a fixed cycle — fills from what the last vent left
-   *  to DEMO.top, holds there (the reward zone), then vents, carrying what is over REWARD_AT into the next cycle. */
-  let demoFrom = 0;
+  /** The demo feed (sk-gaugeMock=1): the events the sim will send, on a fixed cycle — fills to DEMO.top, holds there
+   *  (the reward zone), burns down to 0, then vents at empty (`left` 0, as the sim does since steam is fuel). */
+  const step5 = (v) => Math.round(v * 20) / 20;   // in 5 % steps, as the sim sends them
   const demoStep = (dt) => {
-    const cyc = DEMO.fill + DEMO.hold;
+    const { fill, hold, burn, top } = DEMO, cyc = fill + hold + burn;
     demoClock += dt;
-    if (demoClock >= cyc) {
-      demoClock -= cyc;
-      demoFrom = Math.round((DEMO.top - REWARD_AT) * 100) / 100;
-      return { kind: 'vent', full: true, left: demoFrom };
-    }
-    const k = Math.min(1, demoClock / DEMO.fill);
-    // in 5 % steps, as the sim sends them
-    const v = Math.max(demoFrom, Math.floor((demoFrom + (DEMO.top - demoFrom) * k) * 20 + 1e-6) / 20);
-    return { kind: 'gauge', v, pips: Math.min(4, Math.floor(k * 4 + 1e-6)) };
+    if (demoClock >= cyc) { demoClock -= cyc; return { kind: 'vent', full: false, left: 0 }; }
+    const t = demoClock, pips = Math.min(4, Math.floor(Math.min(1, t / fill) * 4 + 1e-6));
+    if (t < fill) return { kind: 'gauge', v: step5(top * (t / fill)), pips };
+    if (t < fill + hold) return { kind: 'gauge', v: step5(top), pips };
+    return { kind: 'gauge', v: step5(top * (1 - (t - fill - hold) / burn)), pips };
   };
 
   return {

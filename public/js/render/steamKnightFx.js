@@ -25,6 +25,8 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_end_01', 'stmkgt_skill_02_begin_01', 'stmkgt_skill_02_begin_02', 'stmkgt_skill_01_start_01',
   'stmkgt_skill_01_start_02', 'stmkgt_skill_01_start_03', 'stmkgt_skill_01_start_weapon_01', 'stmkgt_skill_01_start_weapon_02',
   'stmkgt_skill_01_hit_01', 'stmkgt_presure_buff_01', 'stmkgt_attack_hit_01',
+  // his dome (the TriggerHeroBomb talent's loop): loaded ahead so his view warm-up can draw it before he spawns
+  'stmkgt_shield_01',
   'stmkgt_skill_02_hit_01', 'stmkgt_attack_start_01', 'stmkgt_attack_weapon_01',
   'stmkgt_skill_02_marker_01', 'stmkgt_skill_02_range_01',
   // the artillery opening (Armor of the Empire's Appear) and the airstrike
@@ -89,23 +91,29 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // Dev 87's piece 5: once per cycle, when he is free, his attacks held for its `dur` — else here as he gets free), and
   // only once it has played (the user, 2026-11-28: "the effect should only start playing after he do the boost
   // animation") the effect with its steam nodes (BOOST_STEAM) held off: the heat, flow, light and sparks. In the reward
-  // zone: the steam nodes on. Off while he is up and after a vent below 50 %.
+  // zone: the steam nodes on. Steam is his fuel (the user's model of 2026-11-28, Dev 87's piece 5): once pressurized
+  // ("Pneumatic Pressurization") he stays so while there is steam, through his leaps and below 50 %, until the `vent`
+  // at empty; the effect runs from Boost_A to that vent.
   const BOOST_KEY = 'stmkgt_presure_buff_01', BOOST_CLIP = 'Boost_A';
   const BOOST_STEAM = (name) => name.startsWith('smoke_');
   const steamOn = new Map();   // knight id → whether the Boost's steam nodes are on now
-  const boostWait = new Map(); // knight id → s left of this cycle's Boost_A (0: played, the effect may run)
+  const boostWait = new Map(); // knight id → s left of this pressurization's Boost_A (0: played, the effect runs)
+  const pressVents = new Map(); // knight id → his vent count when he was pressurized (a new vent ends it)
   let simBoost = false;        // the sim sends `boost`: Boost_A follows it, not the gauge
   const boostLen = (v, dur) => (Number(dur) > 0 ? Number(dur) : v.actor?.dur?.(BOOST_CLIP) || 1);
+  /** He is pressurized now (Boost_A starting): his Boost look follows once it has played. */
+  const pressurize = (id, v, dur) => { pressVents.set(id, v.skGauge?.vents ?? 0); boostWait.set(id, boostLen(v, dur)); sound('boost'); };
   const stepBoost = (step) => {
     for (const [id, v] of views) {
       if (v?.info?.defId !== 'enemy_1533_stmkgt') continue;
       const g = v.skGauge;
       if (!g?.seen) continue;
-      const ready = g.reward || g.v >= 0.5;
-      if (!ready) boostWait.delete(id);
-      else if (!boostWait.has(id) && !simBoost && !v.skUp && v.playOnce?.(BOOST_CLIP)) { boostWait.set(id, boostLen(v)); sound('boost'); }
+      if (pressVents.has(id) && g.vents !== pressVents.get(id)) { pressVents.delete(id); boostWait.delete(id); }
+      // (the sim sends `boost` once per pressurization — Dev 87's piece 5 — and Boost_A plays from it alone; this stand-in
+      // is only for the sandbox's demo gauge, where no sim sends one: it played a second Boost_A before the sim's)
+      if (gaugeMockOn() && !pressVents.has(id) && !simBoost && (g.reward || g.v >= 0.5) && !v.skUp && v.playOnce?.(BOOST_CLIP)) pressurize(id, v);
       if (boostWait.get(id) > 0) boostWait.set(id, Math.max(0, boostWait.get(id) - step));
-      const want = ready && !v.skUp && !v.destroyed && v.alive !== false && boostWait.get(id) === 0;
+      const want = pressVents.has(id) && !v.destroyed && v.alive !== false && boostWait.get(id) === 0;
       let h = steam.get(id);
       if (!want) {
         if (h) { try { h.stop?.(); } catch { /* gone */ } steam.delete(id); steamOn.delete(id); }
@@ -117,6 +125,69 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       }
       const e = h?.effect, on = !!g.reward;
       if (e && steamOn.get(id) !== on) { e.setNodesOff(BOOST_STEAM, !on); steamOn.set(id, on); }
+    }
+  };
+  // His view warmed before he drops in (Dev 89 for the user, 2026-11-28: the page froze ~0.4 s before his touchdown as
+  // his view was set up — its first model build, layers and first pose — so his feet landed after the music's beat
+  // drop). A throwaway copy built at `entrance` did not help: the stall comes back with every new view of him (captures
+  // of 2026-11-28: ~250 ms at the copy, ~250 ms again at his spawn, in no JS method — the GPU taking his new model).
+  // So on `entrance` (Dev 87's piece 1: `touchdownIn` s before his feet touch) his real view is built ahead and put in
+  // the field's view map under his id, from any live view's constructor and context (the effects module owns no
+  // view): the field keeps a view no snapshot has shown hidden (render/app.js: root alpha 0, removed after 8 s unseen —
+  // `_born` is moved on by `touchdownIn` for that), and his spawn finds it (app.js battleView reuses it, `respawn`
+  // takes the real info). Until he is seen his HUD, shadow and arm layer are hidden too (units.js, `_seen`). The
+  // effects that start with him (WARM_FX) are drawn once tiny now as well, so their textures and programs are ready.
+  const WARM_FX = ['stmkgt_shield_01', 'stmkgt_presure_buff_01', 'stmkgt_skill_02_end_01'], WARM_FX_S = 0.6;
+  const SK_INFO = Object.freeze({ uid: null, kind: 'token', side: 'ally', ownerId: null, defId: 'enemy_1533_stmkgt', name: '',
+    tier: 1, golden: false, spine: 'enemy_1533_stmkgt', avatar: 'enemy_1533_stmkgt', facing: 1, maxHp: 1, boss: false,
+    atkInterval: 2.5, dir: 'RIGHT', form: null, skin: null, sourceSkin: null });
+  let warmFx = null;           // { hs, left }
+  // built WARM_AFTER s after `entrance` (not in its frame, where his music is scheduled), when there is time for it
+  const WARM_AFTER = 1;
+  let warmLater = null;        // { id, x, y, touchdownIn, wait }
+  const warmSoon = (id, x, y, touchdownIn) => {
+    const td = Number(touchdownIn) || 0;
+    if (td > WARM_AFTER + 1.5) warmLater = { id, x, y, touchdownIn: td - WARM_AFTER, wait: WARM_AFTER };
+    else warmView(id, x, y, td);
+  };
+  const warmView = (id, x, y, touchdownIn) => {
+    if (id == null || views.has(id)) return;
+    let src = null;
+    for (const v of views.values()) if (v?.ctx && v.constructor?.name === 'UnitView' && !v.destroyed) { src = v; break; }
+    if (!src) return;
+    try {
+      const v = new src.constructor(src.ctx, { ...SK_INFO, id, x, y }, { prep: false });
+      v.setWorld?.(x, y, 0);
+      v._seen = false;
+      v._born = performance.now() + Math.max(0, Number(touchdownIn) || 0) * 1000;
+      views.set(id, v);
+    } catch { /* his spawn builds it as before */ }
+    if (!warmFx) warmFx = { hs: WARM_FX.map((k) => official(k, x, y, { rootScale: 0.01 })).filter(Boolean), left: WARM_FX_S };
+  };
+  // While his early view waits unseen, the effect wiring already starts his talents' loops on it (his dome showed on
+  // the operators seconds before he arrived): every effect he owns is held off until he is seen, then let back on.
+  const heldOff = new Map();   // effect of his unseen view held off → its owner then (a pooled effect may be reused)
+  const stepWarm = (dt) => {
+    if (warmLater && (warmLater.wait -= dt) <= 0) {
+      const w = warmLater;
+      warmLater = null;
+      warmView(w.id, w.x, w.y, w.touchdownIn);
+    }
+    if (warmFx &&(warmFx.left -= Math.max(dt, 1 / 60)) <= 0) {
+      for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } }
+      warmFx = null;
+    }
+    let early = null;
+    for (const v of views.values()) if (v?._skEarly && v.info?.defId === 'enemy_1533_stmkgt') { early = v; break; }
+    if (early) {
+      for (const e of ofx?.effects || []) {
+        if (e.owner !== early || heldOff.has(e)) continue;
+        e.setNodesOff?.(() => true, true);
+        heldOff.set(e, early);
+      }
+    } else if (heldOff.size) {
+      for (const [e, owner] of heldOff) if (e.owner === owner && e.state !== 'done' && !owner.destroyed) e.setNodesOff?.(() => true, false);
+      heldOff.clear();
     }
   };
   const puffs = [];            // { h, left }
@@ -881,8 +952,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         }
         // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
+        case 'entrance':   // (Dev 87's piece 1) he is on his way: warm his view on his landing tile before he spawns
+          warmSoon(id, x, y, d.touchdownIn);
+          break;
         case 'boost':   // (when the sim sends it) his Boost: Boost_A now, the heat from stepBoost
-          if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); boostWait.set(id, boostLen(v, d.dur)); sound('boost'); }
+          if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); pressurize(id, v, d.dur); }
           break;
         case 'gauge':
         case 'vent':
@@ -972,7 +1046,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         case 'leapUp': {
           sound('takeoff');
-          if (v) v.skUp = true;     // in the air: his Boost look stops until he lands (stepBoost)
+          if (v) v.skUp = true;     // in the air: the stand-in plays no Boost_A until he lands (stepBoost)
           // the official HeroBomb window (slot 2 of his record): FlyToMoon's start effects now, DownToTile's end at its end
           const ok = !!(v && wiring.enemyCast?.(v, 2, 1.2));
           leapOk.set(id, ok);
@@ -1100,6 +1174,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         steam.delete(id);
       }
       stepBoost(step);
+      stepWarm(step);
       for (const j of jets.values()) {
         if (!j.hs && (j.wait -= step) <= 0) ignite(j);
         if (j.puffIn != null && step > 0 && (j.puffIn -= step) <= 0) { j.puffIn += PUFF_EVERY; puff(j); }
@@ -1139,7 +1214,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const b of [...bodies]) dropBody(b);
       flights.clear();
       steam.clear(); leapOk.clear(); marks.clear();
-      steamOn.clear(); boostWait.clear(); simBoost = false;
+      steamOn.clear(); boostWait.clear(); pressVents.clear(); simBoost = false;
+      if (warmFx) { for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } } warmFx = null; }
+      heldOff.clear(); warmLater = null;
     },
   };
 }
