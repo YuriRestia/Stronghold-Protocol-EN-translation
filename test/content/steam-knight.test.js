@@ -763,3 +763,26 @@ test('no landing hit with its damage cleared', () => {
   assert.equal(skFx(h, 'landingHit').length, 0);
   assert.equal(near.hp, hp0);
 });
+
+// ---- piece 3: one ranged attack per leap (decision C)
+test('one ranged attack per leap: the entrance airstrike, then artillery leap, airstrike leap, alternating', () => {
+  const { h, members } = victorians({ ...PANEL, entranceAfter: 1, airDmg: 0.5, airFall: 0.4, airPerWave: 2, artyDmg: 0.01, artyFall: 0.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  // each landing in order, with what came between it and the next: [air phases before it, arty phases after it]
+  const seq = [];
+  let last = null;
+  h.b.on('tick', () => {
+    const k = knightOf(h);
+    const p = k?.mem.sk.phase;
+    if (p && p !== last) { if (p === 'air' || p === 'arty' || p === 'drop' || p === 'leapUp') seq.push(p); last = p; }
+  });
+  h.run(105);   // entrance at 1 s, leaps 25 s and 70 s after he arrives
+  const k = knightOf(h);
+  assert.ok(k, 'called');
+  // entrance: air → drop, no arty; leap 1: leapUp → drop → arty; leap 2: leapUp → air → drop, no arty
+  assert.deepEqual(seq.slice(0, 8), ['air', 'drop', 'leapUp', 'drop', 'arty', 'leapUp', 'air', 'drop'], seq.join(' '));
+  assert.notEqual(seq[8], 'arty', 'no artillery after the airstrike leap');
+  assert.deepEqual(skFx(h, 'leapUp').map((f) => f.ranged), ['arty', 'air']);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});

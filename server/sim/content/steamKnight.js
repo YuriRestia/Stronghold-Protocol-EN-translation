@@ -263,8 +263,11 @@ export function steamKnightKit(bb, raw) {
       }, { owner: unit });
 
       // ---- every landing starts the bunker
-      sk.beginLanding = (x, y, dir, leap = false) => {
+      // `after`: what follows the landing clip, 'arty' (the artillery, then the boost) or 'stance' (straight to the boost:
+      // the leap's ranged attack was its airstrike)
+      sk.beginLanding = (x, y, dir, leap = false, after = 'arty') => {
         sk.walk = null;
+        sk.afterLand = after;
         battle.releaseBlocked(unit);
         unit.x = x; unit.y = y;
         shield(true);
@@ -370,6 +373,7 @@ export function steamKnightKit(bb, raw) {
         const c = cfg();
         if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
         setPhase('arty', { shots: 0 });
+        sk.lastRanged = 'arty';
         incoming.clear();   // a new barrage counts its own shells
         shield(false);   // the landing's invincibility ends with the landing clip
         charging(true);  // he holds his ground (blocks) with his weapon busy
@@ -751,16 +755,22 @@ export function steamKnightKit(bb, raw) {
         shield(true);
         battle.releaseBlocked(unit);
         sk.walk = null;
+        // one ranged attack per leap, alternating (flow v2 C, the user, 2026-11-28: "good"): the one he did not use last —
+        // after the entrance's airstrike the artillery, then the airstrike, … An airstrike leap with no airstrike damage
+        // set falls back to the artillery
+        const ranged = sk.lastRanged === 'air' || !has(cfg().airDmg) ? 'arty' : 'air';
         phaseFx('skLeapUp', { dur: CLIP.leapUpLen });
-        battle.fx('steamKnight', { id: unit.id, kind: 'leapUp', x: unit.x, y: unit.y });
+        // (`ranged`: which one this leap brings, 'air' while he is up or 'arty' after he lands)
+        battle.fx('steamKnight', { id: unit.id, kind: 'leapUp', x: unit.x, y: unit.y, ranged });
         setPhase('leapUp');
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
-          // the airstrike (panel damage set): he stays up for its shots ('air'), then lands
-          if (has(cfg().airDmg)) { setPhase('air', { shots: 0, airNext: 0, airEnd: 0 }); airHits.clear(); return; }
+          // the airstrike leap: he stays up for its shots ('air'), then lands straight into the boost
+          if (ranged === 'air') { sk.lastRanged = 'air'; setPhase('air', { shots: 0, airNext: 0, airEnd: 0 }); airHits.clear(); return; }
+          // the artillery leap: no airstrike, the artillery after the landing
           const spot = bestLanding();   // read again at the landing: the field has moved on
           if (!spot) { endBunker(); return; }
-          sk.beginLanding(spot.c, spot.r, spot.d, true);
+          sk.beginLanding(spot.c, spot.r, spot.d, true, 'arty');
         }, { owner: unit });
         return true;
       };
@@ -784,6 +794,7 @@ export function steamKnightKit(bb, raw) {
           span = airSpan(c, fall, offs);
           T = (airWaves(c) - 1) * span + Math.max(span, fall + offs[offs.length - 1]);
           setPhase('air', { shots: 0, airNext: 0, airEnd: 0, dir: land.d });
+          sk.lastRanged = 'air';
           airHits.clear();
         } else {
           setPhase('air', { shots: airWaves(c), airNext: 0, airEnd: 0, dir: land.d });   // no airstrike: straight down
@@ -895,7 +906,8 @@ export function steamKnightKit(bb, raw) {
         }
         switch (sk.phase) {
           case 'drop':
-            if (sk.t >= sk.dur - 1e-9) startArty();
+            // one ranged attack per leap (flow v2 C): a landing after an airstrike goes straight to the boost
+            if (sk.t >= sk.dur - 1e-9) { if (sk.afterLand === 'stance') startStance(); else startArty(); }
             break;
           case 'arty':
             contactBlock();
@@ -918,7 +930,8 @@ export function steamKnightKit(bb, raw) {
                 // the client meets him now: the spawn and deploy events held back at the call (callSteamKnight)
                 battle._ev(['spawn', unitInfo(unit)]);
                 battle._ev(['deploy', unit.id]);
-                sk.beginLanding(spot.c, spot.r, spot.d);
+                // the entrance's ranged attack is its airstrike: no artillery after it (one with no airstrike set, the artillery)
+                sk.beginLanding(spot.c, spot.r, spot.d, false, sk.lastRanged === 'air' ? 'stance' : 'arty');
               }
               break;
             }
@@ -926,7 +939,7 @@ export function steamKnightKit(bb, raw) {
             if (sk.shots >= airWaves(c) && sk.t >= sk.airNext - 1e-9 && sk.t >= (sk.airEnd || 0) - 1e-9) {
               const spot = bestLanding();
               if (!spot) { endBunker(); break; }
-              sk.beginLanding(spot.c, spot.r, spot.d, true);
+              sk.beginLanding(spot.c, spot.r, spot.d, true, 'stance');   // an airstrike leap: no artillery
             }
             break;
           case 'stance': {
