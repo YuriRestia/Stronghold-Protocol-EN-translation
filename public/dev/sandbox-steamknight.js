@@ -61,6 +61,9 @@ const START = Object.freeze({
   // ---- combat flow v2 (the user's decisions of 2026-11-28, steam-knight-flow-v2.md)
   // [ASSUMED] the entrance's fallback timer, 20 s into the battle when no Victorian is in danger before (Dev 65's suggestion, no official source), waiting for the user's OK
   entranceAfter: 20,
+  // the landing hit (decision B, the user's "B is good"): 1 x ATK, the smallest official push force, 微小力 -1 (weight 0 goes 0.44 tiles, weight 1 0.12: constants.js PUSH_TILES); its reach is his block distance (the user, 2026-11-28: "should reach where he usually blocks enemy at"); user OK 2026-11-28
+  landDmg: 1,
+  landForce: -1,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -87,6 +90,8 @@ const FIELDS = [
   ['airSalvoGap', 'Gap inside a salvo', 's', START.airSalvoGap, 0.01, 'start value, you set it: between the missiles of one salvo'],
   ['airSalvoEvery', 'Salvo every', 's', START.airSalvoEvery, 0.02, 'start value, you set it: from one salvo\'s first missile to the next salvo\'s'],
   ['airOverlap', 'Wave overlap', 's', START.airOverlap, 0.1, 'how long before a wave is down the next one fires: 0 = one after another, more = one continuous rain'],
+  ['landDmg', 'Landing hit damage', '× ATK', START.landDmg, 0.1, 'your pick (B): to each ground enemy within his block distance of where he touches down, at every landing; empty = no landing hit'],
+  ['landForce', 'Landing hit push force', '', START.landForce, 1, 'your pick (B): the official force scale (-1 to 5), pushed straight away from where he lands; -1 moves a light enemy 0.44 tiles; empty = no push'],
   ['entranceAfter', 'Entrance fallback timer', 's', START.entranceAfter, 1, 'start value, you set it: he comes in when a Victorian of yours is at half HP or knocked out (landing on them), or at this battle time if nobody is (landing on the lowest-HP Victorian that blocks an enemy, else the lowest-HP Victorian, ties to the one nearest the blue box); empty = only on need'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
@@ -114,6 +119,9 @@ const PICKS = Object.freeze([
 ]);
 
 export const STEAM_KNIGHT_FIELDS = FIELDS;
+/** The lowest value a field takes: 0, except the push forces, whose official scale starts at 微小力 −1 (constants.js PUSH_TILES). */
+const FORCE_FIELDS = new Set(['pushForce', 'zanPushForce', 'landForce']);
+const lowest = (k) => (FORCE_FIELDS.has(k) ? -1 : 0);
 
 /** The panel's state from the URL: { on, resist, values }. */
 export function readSteamKnightQuery(q) {
@@ -121,7 +129,7 @@ export function readSteamKnightQuery(q) {
   for (const [k, , , start] of FIELDS) {
     const raw = q.get(`sk-${k}`);
     const n = raw == null || raw === '' ? NaN : Number(raw);
-    values[k] = Number.isFinite(n) && n >= 0 ? n : start;
+    values[k] = Number.isFinite(n) && n >= lowest(k) ? n : start;
   }
   for (const [k, , start, opts] of PICKS) {
     const n = Number(q.get(`sk-${k}`));
@@ -163,7 +171,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
   const readout = mk('div', { className: 'sb-hint', id: 'sk-air-readout' });
   readout.style.cssText = 'margin:0.3em 0 0.6em;padding:0.4em 0.6em;border-left:3px solid #c8a04a;white-space:pre-line;font-variant-numeric:tabular-nums';
   for (const [k, label, unit, start, step, hint, official] of FIELDS) {
-    const inp = mk('input', { type: 'number', min: 0, step, value: String(st.values[k]), className: 'sb-num', id: `sk-${k}` });
+    const inp = mk('input', { type: 'number', min: lowest(k), step, value: String(st.values[k]), className: 'sb-num', id: `sk-${k}` });
     inp.style.width = '5.5em';
     inputs[k] = inp;
     const row = mk('div', { className: 'sb-check', title: hint }, [
@@ -243,7 +251,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
       for (const [k] of FIELDS) {
         const raw = String(inputs[k].value).trim();
         const n = Number(raw);
-        if (raw !== '' && Number.isFinite(n) && n >= 0) out[k] = n;
+        if (raw !== '' && Number.isFinite(n) && n >= lowest(k)) out[k] = n;
       }
       for (const [k] of PICKS) out[k] = Number(picks[k].value);
       return out;

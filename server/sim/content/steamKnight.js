@@ -272,8 +272,35 @@ export function steamKnightKit(bb, raw) {
         setPhase('drop', { dir, dur: CLIP.landLen, dash: null, target: null });
         // `look`: the panel's appearance ('empire': the Armor of the Empire texture, render/units.js steamKnightEmpire), display only
         battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap, ...(cfg().look === 'empire' ? { look: 'empire' } : {}) });
-        // the moment his feet hit the ground (the clip's touchdown): the impact look and the shake hang on it
-        battle.after(CLIP.landTouch, () => { if (unit.alive) battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y }); }, { owner: unit });
+        // the moment his feet hit the ground (the clip's touchdown): the impact look and the shake hang on it, and the
+        // landing hit lands (`r`: its radius, for the look)
+        battle.after(CLIP.landTouch, () => {
+          if (!unit.alive) return;
+          battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y, r: reach() });
+          landingHit(x, y, dir);
+        }, { owner: unit });
+      };
+      // ---- the landing hit (flow v2 B, the user, 2026-11-28: "B is good"): every ground enemy within his block reach of
+      // where his feet touch down (the user, the same day: "the landing hit should reach where he usually blocks enemy
+      // at" — 1 tile reached nobody standing in front of the operator he lands on) takes `landDmg` × ATK and is pushed
+      // straight away from that point by `landForce` (the official force scale; dead bodies slide the same way). The
+      // reach is the panel's block distance (the dome's edge), else the official ground block radius; a cleared damage:
+      // no hit
+      const landingHit = (x, y, dir) => {
+        const c = cfg();
+        if (!has(c.landDmg)) return;
+        const r = reach(), targets = [], pushes = [];
+        for (const e of groundFoes(battle, unit)) {
+          if (!inBlast(e, x, y, r)) continue;
+          const dx = e.x - x, dy = e.y - y, d = hypot(dx, dy);
+          // outward from the landing point; one right under him goes the way he faces
+          const out = d > 1e-6 ? [dy / d, dx / d] : dir;
+          pushes.push(readyPush(e, c.landForce, out));
+          targets.push(e.id);
+          if (c.landDmg > 0) battle.dealDamage(unit, e, { amount: unit.s.atk * c.landDmg, type: dmgType, isSkill: true, tags: ['steamKnight', 'landing'] });
+        }
+        pushLater(pushes);
+        battle.fx('steamKnight', { id: unit.id, kind: 'landingHit', x, y, r, targets, reward: false });
       };
 
       /** The stance's pick, taken at once when the charge ends (the user, 2026-11-24: no waiting): an elite or boss in the
@@ -540,7 +567,8 @@ export function steamKnightKit(bb, raw) {
        * the blow the same distance, its slide marked `corpse` for the view (units.js slideTo).
        */
       const readyPush = (e, force, dir) => {
-        if (!has(force) || !battle._displaceable(e)) return () => {};
+        // (any official force, the negative 微小力 −1 too; a cleared panel field is no push)
+        if (typeof force !== 'number' || !Number.isFinite(force) || !battle._displaceable(e)) return () => {};
         const level = battle.forceLevel(e, force);
         return () => {
           if (e.hidden) return;

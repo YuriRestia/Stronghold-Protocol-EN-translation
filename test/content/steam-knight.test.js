@@ -728,3 +728,38 @@ test('entrance: the fallback timer brings him onto the weakest blocking Victoria
   assert.equal(knightOf(none.h), null, 'no timer, nobody in danger: he never comes');
   assert.equal(timed.h.b.errors.length + none.h.b.errors.length, 0);
 });
+
+// ---- piece 2: the landing hit (decision B)
+test('the landing hit: enemies within his block reach take its damage at touchdown and are pushed away; one further out is not', () => {
+  const h = field({ panel: { ...PANEL, blockDist: 1.12, landDmg: 1, landForce: -1 } });
+  const near = h.spawn('enemy_norm', { pos: [10, 6] });   // 1 tile right of where he lands (col 5, row 10), inside 1.12
+  const far = h.spawn('enemy_norm', { pos: [10, 7] });    // 2 tiles: outside
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  const hp0 = near.hp, x0 = near.x, farHp = far.hp;
+  // (spawnSteamKnight's own drop lands elsewhere at the same moment: this test's landing is the one at col 5)
+  const at5 = (kind) => skFx(h, kind).filter((f) => f.x === 5);
+  while (!at5('landingHit').length && h.b.time < 3) h.step();
+  const [td] = at5('touchdown'), [lh] = at5('landingHit');
+  assert.equal(td.r, 1.12, 'his block distance');
+  assert.equal(lh.r, 1.12);
+  assert.deepEqual(lh.targets, [near.id]);
+  assert.equal(lh.reward, false);
+  assert.ok(Math.abs(hp0 - near.hp - k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0 - near.hp} = 1 x ATK`);
+  assert.equal(far.hp, farHp, 'out of reach');
+  h.run(1);
+  // 微小力 −1 on a weight-1 enemy: 受力等级 −2, 0.12 tiles, away from him
+  assert.ok(near.x - x0 > 0.1, `pushed away (${(near.x - x0).toFixed(3)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('no landing hit with its damage cleared', () => {
+  const h = field({ panel: { ...PANEL, blockDist: 1.12, landForce: -1 } });
+  const near = h.spawn('enemy_norm', { pos: [10, 6] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  const hp0 = near.hp;
+  h.run(1);
+  assert.equal(skFx(h, 'landingHit').length, 0);
+  assert.equal(near.hp, hp0);
+});
