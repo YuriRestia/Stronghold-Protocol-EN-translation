@@ -47,8 +47,8 @@ const START = Object.freeze({
   shellDownSize: 0.61,
   // [ASSUMED] the airstrike's missile design starts as design 2 (the sensor-dome) of the user's four picks (1, 2, 7, 8: "all four in game" to compare, 2026-11-28), waiting for the user's pick
   missileLook: 2,
-  // [ASSUMED] the missile's flight effect starts as 3 (Magallan's S3 drone missile trails) of the three the user named (the old shell, the armor piercer, Magallan: 2026-11-28), waiting for the user's pick
-  missileFx: 3,
+  // [ASSUMED] the missile's flight effect starts as 4 (the armor piercer glow envelope) of the four envelopes the user asked for (2026-11-28: "I want the vfx to cover the missile itself"), waiting for the user's pick
+  missileFx: 4,
   // the barrage's shape (the user, 2026-11-28: "customize how his barrage works (salvos, timing, count, etc..) along with calculations of total damage, time to finish, and relevant data"):
   // 3 waves: user OK 2026-11-28 ("I think we should go with 3 waves of missiles then")
   airWaves: 3,
@@ -105,7 +105,8 @@ const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", strai
  *  number"): [key, label, START value, [[value, name]…]] — the value goes to the sim as the number it was. */
 const PICKS = Object.freeze([
   ['missileLook', 'Missile design', START.missileLook, [[1, 'Radio-guided rocket'], [2, 'Sensor-dome missile'], [7, 'Drill-head missile'], [8, 'Bunker buster'], [0, 'Plain white (the first one)']]],
-  ['missileFx', 'Missile flight effect', START.missileFx, [[3, "Magallan's drone missile (tracer and smoke)"], [1, 'Armor piercer (golden glow)'], [2, 'Old shell (golden ribbon)'], [0, 'None']]],
+  ['missileFx', 'Missile flight effect', START.missileFx, [[4, 'Envelope: armor piercer glow'], [5, 'Envelope: fire sheath'], [6, "Envelope: Horn's outfit shell glow"], [7, "Envelope: Magallan's outfit missile head"],
+    [3, "Trail: Magallan's drone missile (tracer and smoke)"], [1, 'Trail: armor piercer'], [2, 'Trail: old shell (golden ribbon)'], [0, 'None']]],
 ]);
 
 export const STEAM_KNIGHT_FIELDS = FIELDS;

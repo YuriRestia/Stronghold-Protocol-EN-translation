@@ -32,6 +32,8 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'enemy_acstmr_move', 'enemy_acstmr_explode',
   // a missile flight effect choice (WRAP): Magallan's S3 drone missile
   'token_mgllan_skill_03_trail',
+  // the missile envelopes (WRAP 6, 7): Horn's and Magallan's CN outfit projectiles
+  'horn_skill_03_trail_02_epoque#59', 'token_mgllan_skill_03_trail_epoque#60',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -439,6 +441,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     b.flame.position.set(tx, ty); b.flame.rotation = b.rot;
     const fl = 0.85 + 0.3 * Math.random();
     b.flame.scale.set(kk * 1.5, kk * 1.5 * fl); b.flame.visible = true;
+    // the fire sheath round it (wrapFlight `fx` 5): its hot core on the nose, the shroud over the body, 1.6 × its length
+    if (b.sheath) {
+      const nose = 0.47 * L.h * k, sc = (M_LEN_TILES * s * 1.6) / 192, fs = 0.9 + 0.2 * Math.random();
+      b.sheath.position.set(x - sn * nose, y + cs * nose); b.sheath.rotation = b.rot;
+      b.sheath.scale.set(sc, sc * fs); b.sheath.visible = true;
+    }
     // the smoke trail: a grey puff every 7 px of its way, growing and fading over a second where it was left
     const tipX = tx + sn * 64 * kk * 1.2, tipY = ty - cs * 64 * kk * 1.2;
     if (f.sx == null || Math.hypot(tipX - f.sx, tipY - f.sy) >= 7) {
@@ -460,23 +468,39 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // placeholders. The old shell's branch is moved by its own clip (ctrl2 climbs 8.4 units), so it is pinned to the
   // missile (`ride`: its world matrix set to the effect's root, at the missile's point).
   // [ASSUMED] the three sizes (rootScale 0.45 / 0.7 / 0.8: by eye against the 0.32-tile missile), waiting for the user's look
+  // Then the envelopes (the user, 2026-11-28: "I want the vfx to cover the missile itself, not trailing behind it. Like
+  // make the missiles look like an attack"): 4 the armour piercer's glow layers and flow streak with no smoke, centred on
+  // the missile (they sit 0.367 behind that prefab's root: `shift` moves the root ahead by that × its scale) [src:
+  // official enemy_acstmr_move node 3 localPosition x −0.367]; 6 Horn's CN outfit S3 shell glow (horn_skill_03_trail_02
+  // _epoque#59 without its shell sanguang and its four ribbon trails: its glow meshes, ray and gold sparks and leaves);
+  // 7 Magallan's CN outfit missile head (token_mgllan_skill_03_trail_epoque#60 without its three ribbon trails and its
+  // trailing stars: the star-flare head mesh, stars and sparks); 5 is drawn here (`sheath`, drawMissile)
+  // [ASSUMED] their sizes (rootScale 0.9 / 1.1 / 1.0: by eye to cover the 0.32-tile missile), waiting for the user's look
   const WRAP = Object.freeze({
     1: { key: 'enemy_acstmr_move', scale: 0.45, hide: [2, 3, 9, 10, 12] },
     2: { key: DROP_KEY, scale: 0.7, hide: [2, 6, 8, 9, 10, 11], ride: 3 },
     3: { key: 'token_mgllan_skill_03_trail', scale: 0.8, hide: [2, 7, 9, 12] },
+    4: { key: 'enemy_acstmr_move', scale: 0.9, hide: [2, 3, 4, 9, 10, 12], shift: 0.367 },
+    6: { key: 'horn_skill_03_trail_02_epoque#59', scale: 1.1, hide: [2, 3, 4, 5, 6, 9] },
+    7: { key: 'token_mgllan_skill_03_trail_epoque#60', scale: 1.0, hide: [2, 4, 5, 6, 11, 12] },
   });
+  /** The fire sheath (`fx` 5): drawn round the missile in drawMissile, no prefab. */
+  const SHEATH = 5;
   const WRAP_TINT = new Map(Object.entries(WRAP).map(([k, w]) => [Number(k), new Map(w.hide.map((i) => [i, [1, 1, 1, 0]]))]));
   const wrapFlight = (f, fxLook) => {
     const id = Number(fxLook), w = WRAP[id];
+    if (id === SHEATH && f.body) { f.body.sheath = sheathSprite(); return; }
     if (!w || !has(w.key) || !f.body) return;
     const p0 = flightAt(f.d, 0, [0, 0, 0]);
     f.pos = [p0[0] - 10, p0[1] - 9, -p0[2]];
     let ov = null;
+    const sh = (w.shift || 0) * w.scale;
     f.body.wrap = ofx.spawn(w.key, { pos: f.pos.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
       important: true, loop: true, rootScale: w.scale,
       track: (e) => {
         e.nodeTint = WRAP_TINT.get(id);
-        e.anchor[0] = f.pos[0]; e.anchor[1] = f.pos[1]; e.anchor[2] = f.pos[2];
+        const u = f.dir || [0, 0, 0];
+        e.anchor[0] = f.pos[0] + u[0] * sh; e.anchor[1] = f.pos[1] + u[1] * sh; e.anchor[2] = f.pos[2] + u[2] * sh;
         if (f.dir) aim(e, f.dir);
         if (w.ride != null && e.world?.[0]) {
           if (!ov) { ov = new Float64Array(16); e.worldOv = new Map([[w.ride, ov]]); }
@@ -485,12 +509,39 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       },
     }) || null;
   };
+  // the fire sheath (`fx` 5): a burning shroud drawn by us — hot white-yellow on the nose, orange round the body, red
+  // tongues streaming back past the tail — in additive light over the missile, flickering (the nose at the bottom)
+  let shTex = null;
+  const sheathSprite = () => {
+    const layers = fx?.ctx?.layers;
+    if (!layers?.fxAdd || !fx?.P || typeof document === 'undefined') return null;
+    if (!shTex) {
+      const c = document.createElement('canvas'); c.width = 96; c.height = 192;
+      const g = c.getContext('2d');
+      const blob = (cy, rx, ry, col, blur) => { g.save(); g.shadowColor = col; g.shadowBlur = blur; g.fillStyle = col; g.beginPath(); g.ellipse(48, cy, rx, ry, 0, 0, Math.PI * 2); g.fill(); g.restore(); };
+      // tongues streaming back (up), then the shroud, then the hot nose
+      for (const [dx, h] of [[-14, 70], [0, 96], [14, 64]]) {
+        const l = g.createLinearGradient(0, 150, 0, 150 - h * 1.4);
+        l.addColorStop(0, 'rgba(255,110,30,0.75)'); l.addColorStop(1, 'rgba(200,30,10,0)');
+        g.fillStyle = l; g.beginPath(); g.moveTo(48 + dx - 12, 150); g.quadraticCurveTo(48 + dx, 150 - h * 1.6, 48 + dx + 12, 150); g.closePath(); g.fill();
+      }
+      blob(132, 26, 46, 'rgba(255,120,40,0.55)', 18);
+      blob(150, 18, 26, 'rgba(255,190,80,0.8)', 12);
+      blob(162, 10, 12, 'rgba(255,248,220,0.95)', 10);
+      shTex = fx.P.Texture.from(c);
+    }
+    const sp = new fx.P.Sprite(shTex);
+    sp.anchor.set(0.5, 0.84); sp.blendMode = fx.P.BLEND_MODES.ADD; sp.visible = false;
+    layers.fxAdd.addChild(sp);
+    return sp;
+  };
   const dropBody = (b) => {
     if (!b || !bodies.has(b)) return;
     bodies.delete(b);
     b.sp.destroy(); b.glow.destroy(); b.flame.destroy();
     // (its flight effect stops emitting and its trails fade out where they were)
     if (b.wrap) { try { b.wrap.stop?.(); } catch { /* gone */ } b.wrap = null; }
+    if (b.sheath) { b.sheath.destroy(); b.sheath = null; }
   };
   const _pt = [0, 0, 0];
   /**
