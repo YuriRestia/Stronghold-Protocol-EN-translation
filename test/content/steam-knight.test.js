@@ -1131,6 +1131,25 @@ test('from 50 %, a Victorian in danger elsewhere calls him early (onto them); be
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('a knocked-out Victorian calls no rescue leap (only his entrance): there is nobody left to protect', () => {
+  const { h, horn, mint, members } = victorians({ ...PANEL, gaugeSec: 0, entranceAfter: 0.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.runUntil(() => knightOf(h) && knightOf(h).mem.sk.phase === 'fight', 15);
+  const k = knightOf(h);
+  k.mem.sk.boosted = true;
+  k.x = 8; k.y = 10;
+  h.b.kill(horn);
+  assert.ok(h.b.isDown(horn));
+  k.mem.sk.gauge = 0.6;
+  h.run(4);
+  assert.equal(skFx(h, 'leapUp').length, 0, 'Horn is down: no leap for her');
+  mint.hp = mint.s.maxHp * 0.3;   // a living one in danger still calls him
+  while (!skFx(h, 'leapUp').length && h.b.time < 60) h.step();
+  assert.equal(skFx(h, 'leapUp')[0]?.why, 'need');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('Boost_A locks his leaps: a leap ready before this cycle\'s Boost_A waits for it — boost first, then the leap', () => {
   const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
   h.spawn('enemy_elite', { pos: [10, 9] });

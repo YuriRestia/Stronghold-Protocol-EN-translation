@@ -331,7 +331,10 @@ export function steamKnightKit(bb, raw) {
 
       /** A Victorian of his in danger, not at his side (E2: "elsewhere"): the neediest one more than NEAR tiles off. */
       const NEAR = 1.5;   // [ASSUMED] not one he already stands by (his range: his tile and the 4 around it), waiting for the user's OK
-      const needOf = () => neediest(battle, (sk.members || []).filter((a) => hypot(a.x - unit.x, a.y - unit.y) > NEAR + 1e-9));
+      // Only a living one: a knocked-out Victorian calls his entrance (onto the body), but a leap cannot help one any more
+      // (the user, 2026-11-28: "check tick 3100 onwards … that's some fast leaping there" — two leaps 1 tick apart onto
+      // knocked-out Victorians' tiles, the highest tier first)
+      const needOf = () => neediest(battle, (sk.members || []).filter((a) => a.alive && !battle.isDown(a) && hypot(a.x - unit.x, a.y - unit.y) > NEAR + 1e-9));
       // ---- threat prioritization (the user, 2026-11-28: "he should leap if he can if the enemies he block cannot reach the
       // blue box faster than the more immediately threat. Basically he needs to have some kind of threat prioritization";
       // "lives first and strength breaking ties"). Every leap weighs two futures: he STAYS, or he GOES to a spot. In each,
