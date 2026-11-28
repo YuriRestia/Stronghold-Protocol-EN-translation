@@ -837,14 +837,17 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // a guided missile on every enemy, missile k landing at fall + offs[k] (the sim's salvo plan, airOffsets); its mark
           // and its ground square (counting down to the hit, gone with it) ride on the enemy
           const fall = Number(d.fall) || 0, offs = Array.isArray(d.offs) ? d.offs : null;
-          // (the wave fans out from where he leapt: x, y of the shot are his)
+          // (each missile flies from where he is in the sky as it launches, `ox, oy`: his flight from where he leapt to where
+          // he lands; without them the whole wave from x, y)
           const origin = Number.isFinite(x) && Number.isFinite(y) ? fanOrigin(x, y) : null;
+          const ox = Array.isArray(d.ox) ? d.ox : null, oy = Array.isArray(d.oy) ? d.oy : null;
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, i) => {
             const tv = views.get(t), land = fall + (offs ? Number(offs[i]) || 0 : i * (Number(d.gap) || 0));
             if (!tv) return;
+            const from = ox && oy && Number.isFinite(ox[i]) && Number.isFinite(oy[i]) ? fanOrigin(ox[i], oy[i]) : origin;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
-            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null, d.fx ?? null, origin);
+            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null, d.fx ?? null, from);
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land, t);
           });
           break;

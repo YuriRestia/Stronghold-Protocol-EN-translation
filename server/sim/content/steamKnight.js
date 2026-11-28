@@ -60,6 +60,9 @@ const AIR_BEAT = 0.12;
  * value is today's: one missile a salvo on the 0.12 s beat, AIR_WAVES waves, no overlap.
  * Each missile's landing after the wave's fall, in s.
  */
+// A drawn missile's dive before its landing: 0.4 s, at least 0.2667 s, never longer than its fall [src:
+// public/js/render/steamKnightFx.js queueBomb `len`]: where it leaves him (`ox, oy` in airShot)
+const AIR_DIVE = 0.4, AIR_DIVE_MIN = 0.266667;
 /** Missiles a salvo (panel `airSalvo`, else 1). */
 export const airSalvoSize = (c) => (has(c.airSalvo) && c.airSalvo >= 1 ? Math.floor(c.airSalvo) : 1);
 export function airOffsets(c, n) {
@@ -457,13 +460,24 @@ export function steamKnightKit(bb, raw) {
         const offs = airOffsets(c, aimed.length);
         // (`look`: the panel's missile design, `fx` its flight effect, a look only — render/steamKnightMissiles.js;
         // `offs`: each missile's landing after the fall, in s)
-        // `x, y`: where he is in the sky as this wave fires, the point its missiles fan out from (the user, 2026-11-28: "it
-        // feels like he's just hovers in place in the air above the screen, shoots missile from there and then immediately
-        // lands on his destination"): on his way from where he leapt to where he will come down (the best landing now),
-        // wave k of n at (k + 1) / n of the way, so the last wave fires from above the spot he drops on
-        const spot = bestLanding(), f = Math.min(1, (i + 1) / airWaves(c));
-        const ox = spot ? unit.x + (spot.c - unit.x) * f : unit.x, oy = spot ? unit.y + (spot.r - unit.y) * f : unit.y;
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: ox, y: oy, shot: i, targets: aimed.map((e) => e.id), fall, offs,
+        // `ox, oy`: where he is in the sky as each missile launches, the point it flies from (the user, 2026-11-28: "it feels
+        // like he's just hovers in place in the air above the screen, shoots missile from there and then immediately lands
+        // on his destination"; then, of one point a wave: "Can we make it so the missiles starts along his flight path, so
+        // that it actually feels like he's flying and shooting?"): he flies at a steady pace from where he leapt (he stays
+        // on that tile in the sim while up) to where he will come down (the best landing now), from the air phase's start
+        // to its end, and each missile leaves him at its launch, its landing less its dive. The end is this wave's
+        // estimate, the later waves taken as long as this one: the next waves fire one span apart and he comes down once
+        // the last one's span and missiles are done (the 'air' phase below)
+        const spot = bestLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
+        const tEnd = sk.t + (airWaves(c) - 1 - i) * span + Math.max(span, fall + last);
+        const along = (k) => {
+          const land = fall + offs[k], dive = Math.max(AIR_DIVE_MIN, Math.min(land, AIR_DIVE));
+          return tEnd > 0 ? Math.min(1, Math.max(0, (sk.t + Math.max(0, land - dive)) / tEnd)) : 1;
+        };
+        const r2 = (v) => Math.round(v * 100) / 100;
+        const ox = offs.map((_, k) => r2(spot ? unit.x + (spot.c - unit.x) * along(k) : unit.x));
+        const oy = offs.map((_, k) => r2(spot ? unit.y + (spot.r - unit.y) * along(k) : unit.y));
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: ox[0] ?? unit.x, y: oy[0] ?? unit.y, ox, oy, shot: i, targets: aimed.map((e) => e.id), fall, offs,
           ...(has(c.missileLook) ? { look: c.missileLook } : {}), ...(has(c.missileFx) ? { fx: c.missileFx } : {}) });
         // each missile its own hit (the user, 2026-11-28, "Each missile hits"; and on a cap of one hit a salvo: "you get
         // hit by 2 missiles, and yet you take damage from 1??? that's plain stupid"): every blast hits every enemy it

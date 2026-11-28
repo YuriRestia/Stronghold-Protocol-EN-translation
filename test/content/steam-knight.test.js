@@ -429,25 +429,43 @@ test('the airstrike: he stays up for 3 waves, each down before the next, coverin
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the airstrike waves fire from his way across the sky, the last from above where he lands', () => {
-  // (the user, 2026-11-28: "it feels like he's just hovers in place in the air above the screen ... then immediately lands")
-  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
-    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.4, airRadius: 1 } }, units: [], enemies: [] });
-  h.step();
-  h.spawn('enemy_elite', { pos: [10, 9] });
-  h.spawn('enemy_norm', { pos: [7, 12] });
-  const k = spawnSteamKnight(h.b, 'p1');
-  h.runUntil(() => k.mem.sk.phase === 'air', 60);
-  const from = { x: k.x, y: k.y };
-  h.runUntil(() => k.mem.sk.phase === 'drop', 20);
-  const to = skFx(h, 'landing').at(-1), waves = skFx(h, 'airShot');
-  assert.equal(waves.length, 3);
-  assert.ok(Math.hypot(to.x - from.x, to.y - from.y) > 1, `he travels: ${JSON.stringify([from, to])}`);
-  waves.forEach((w, i) => {
-    const f = (i + 1) / 3;
-    assert.ok(Math.hypot(w.x - (from.x + (to.x - from.x) * f), w.y - (from.y + (to.y - from.y) * f)) < 0.02, `wave ${i} at ${w.x}, ${w.y}`);   // (fx positions are rounded to 0.01)
-  });
-  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+test('each airstrike missile launches from his flight path, from where he leapt to where he lands', () => {
+  // (the user, 2026-11-28: "it feels like he's just hovers in place in the air above the screen ... then immediately
+  // lands"; "make it so the missiles starts along his flight path, so that it actually feels like he's flying and shooting")
+  const strike = (extra) => {
+    const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+      flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.4, airRadius: 1, airPerWave: 16, airSalvo: 4, airSalvoGap: 0.04, airSalvoEvery: 0.36, ...extra } }, units: [], enemies: [] });
+    h.step();
+    h.spawn('enemy_elite', { pos: [10, 9] });
+    h.spawn('enemy_norm', { pos: [7, 12] });
+    const k = spawnSteamKnight(h.b, 'p1');
+    h.runUntil(() => k.mem.sk.phase === 'air', 60);
+    const from = { x: k.x, y: k.y };
+    h.runUntil(() => k.mem.sk.phase === 'drop', 20);
+    const to = skFx(h, 'landing').at(-1);
+    assert.ok(Math.hypot(to.x - from.x, to.y - from.y) > 1, `he travels: ${JSON.stringify([from, to])}`);
+    // every launch point on the line from `from` to `to`, at its share of the way (fx values are rounded to 0.01)
+    const L = Math.hypot(to.x - from.x, to.y - from.y), fs = [];
+    for (const w of skFx(h, 'airShot')) {
+      assert.equal(w.ox.length, w.targets.length);
+      w.ox.forEach((x, j) => {
+        const f = ((x - from.x) * (to.x - from.x) + (w.oy[j] - from.y) * (to.y - from.y)) / (L * L);
+        const off = Math.abs((x - from.x) * (to.y - from.y) - (w.oy[j] - from.y) * (to.x - from.x)) / L;
+        assert.ok(off < 0.02 && f > -0.01 && f < 1.01, `launch ${x}, ${w.oy[j]} off his path`);
+        fs.push(f);
+      });
+    }
+    // launched in order along the way: from the start (where he leapt) to near its end (his last missile's dive before he lands)
+    for (let j = 1; j < fs.length; j++) assert.ok(fs[j] >= fs[j - 1] - 0.01, `in order: ${fs.map((f) => f.toFixed(2))}`);
+    // (the first leaves a tick into the air phase; the last 0.4 s, its dive, before he comes down)
+    assert.ok(fs[0] < 0.05 && fs.at(-1) > 0.75, `the whole way: ${fs[0].toFixed(2)} to ${fs.at(-1).toFixed(2)}`);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return fs;
+  };
+  strike({});
+  // one long salvo: still spread over the whole way, not one point
+  const one = strike({ airWaves: 1, airSalvo: 16, airSalvoGap: 0.1 });
+  assert.ok(new Set(one.map((f) => f.toFixed(2))).size > 10, `spread: ${one.map((f) => f.toFixed(2))}`);
 });
 
 test('the airstrike lands in salvos and its waves can overlap, as the panel sets them', () => {
