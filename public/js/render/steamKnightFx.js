@@ -202,6 +202,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // `lift` further up its path — as far as it takes to be above the screen's top edge — and the whole effect comes down
   // that much more over the flight (easing in, so the fall speeds up into the hit), at the prefab's own speed.
   const PATH = 10 - 1.63, SPEED = PATH / DROP_LEN;
+  // that path turned over, as a line in the battle frame: from the target 1.36 to the side and 8.37 up the plane
+  const D_RUN = Math.hypot(1.36, PATH), D_DIR = [1.36 / D_RUN, UP[1] * PATH / D_RUN, UP[2] * PATH / D_RUN];
   const drops = [];   // { at, tv, x, y, z, lift, len }
   const dropAt = (out, d, age = Infinity) => {
     const v = d.tv && !d.tv.destroyed ? d.tv : null;
@@ -291,7 +293,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // "shorter, white, have the same black outline like the other projectiles"): a white body with a grey band and tail
   // fins in a black outline, a red glass seeker in its nose with a blinking red glow; a small flame texture (hot base,
   // orange tip) drawn behind it; the smoke is the fx atlas's own `smoke` puff
-  const M_W = 48, M_H = 112, M_LEN_TILES = 0.45;
+  // (the user, 2026-11-28: "the missiles should be shorter, the red seeker should be in line with the missile body ...
+  // very simplified looking": a stubby white tube, two fins, a red front as wide as the body, one black outline)
+  const M_W = 40, M_H = 76, M_LEN_TILES = 0.32;
   let mTex = null, gTex = null, fTex = null;
   const bodies = new Set();   // { sp, glow, flame, until, rot }
   const missileTextures = () => {
@@ -301,20 +305,15 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const g = c.getContext('2d');
     g.lineJoin = 'round';
     const shape = (draw, fill) => { g.beginPath(); draw(); g.fillStyle = fill; g.fill(); g.lineWidth = 3; g.strokeStyle = '#000'; g.stroke(); };
-    const white = (x0, x1) => { const l = g.createLinearGradient(x0, 0, x1, 0); l.addColorStop(0, '#c9ced6'); l.addColorStop(0.4, '#ffffff'); l.addColorStop(1, '#aab1bb'); return l; };
-    // tail fins (the missile points down: the tail is at the top)
-    for (const s of [-1, 1]) shape(() => { g.moveTo(24 + s * 8, 26); g.lineTo(24 + s * 21, 6); g.lineTo(24 + s * 21, 2); g.lineTo(24 + s * 8, 8); g.closePath(); }, '#e9ecf0');
-    // body, its nose squared off (the user, 2026-11-28: "the nose should be more squarish instead of looking like a
-    // glowing red nipple"): straight sides to a short chamfer and a flat front
-    shape(() => { g.moveTo(15, 8); g.lineTo(33, 8); g.lineTo(33, 90); g.lineTo(30, 96); g.lineTo(18, 96); g.lineTo(15, 90); g.closePath(); }, white(15, 33));
-    // a grey band
-    g.fillStyle = '#6d7480'; g.fillRect(16, 30, 16, 5);
-    g.lineWidth = 2; g.strokeStyle = '#000'; g.beginPath(); g.moveTo(15, 30); g.lineTo(33, 30); g.moveTo(15, 35); g.lineTo(33, 35); g.stroke();
-    // the red seeker: a flat square lens set in the front, outlined, with a glint
-    const r = g.createLinearGradient(0, 96, 0, 106);
-    r.addColorStop(0, '#ff5a46'); r.addColorStop(0.5, '#d01410'); r.addColorStop(1, '#6a0000');
-    shape(() => { g.rect(18, 96, 12, 9); }, r);
-    g.fillStyle = 'rgba(255,255,255,0.8)'; g.fillRect(20, 98, 3, 2);
+    // tail fins (the missile points down: the tail is at the top), flat white
+    for (const s of [-1, 1]) shape(() => { g.moveTo(20 + s * 7, 20); g.lineTo(20 + s * 16, 6); g.lineTo(20 + s * 16, 3); g.lineTo(20 + s * 7, 6); g.closePath(); }, '#ffffff');
+    // the body: one straight tube, flat white, its front cut square with a short chamfer (the user, 2026-11-28: "more
+    // squarish"); the front's last part is the red seeker, as wide as the body — no lens sticking out
+    const body = () => { g.moveTo(13, 4); g.lineTo(27, 4); g.lineTo(27, 69); g.lineTo(25, 72); g.lineTo(15, 72); g.lineTo(13, 69); g.closePath(); };
+    g.beginPath(); body(); g.fillStyle = '#ffffff'; g.fill();
+    g.save(); g.beginPath(); body(); g.clip(); g.fillStyle = '#e01a14'; g.fillRect(0, 61, M_W, 12); g.restore();
+    g.lineWidth = 2; g.strokeStyle = '#000'; g.beginPath(); g.moveTo(13, 61); g.lineTo(27, 61); g.stroke();
+    g.beginPath(); body(); g.lineWidth = 3; g.stroke();
     mTex = P.Texture.from(c);
     const gc = document.createElement('canvas');
     gc.width = gc.height = 64;
@@ -362,12 +361,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const k = (M_LEN_TILES * s) / M_H, sn = Math.sin(b.rot), cs = Math.cos(b.rot);
     b.sp.position.set(x, y); b.sp.rotation = b.rot; b.sp.scale.set(k, k); b.sp.visible = true;
     // the seeker's glow at the nose, blinking
-    const nose = 0.4 * M_H * k;
+    const nose = 0.37 * M_H * k;   // the red front's middle (y 61-72 of 76)
     // (a small blink on the lens, not a blob)
     b.glow.position.set(x - sn * nose, y + cs * nose); b.glow.scale.set(k * 0.4, k * 0.4);
     b.glow.alpha = 0.35 + 0.35 * Math.sin(shellT * 28); b.glow.visible = true;
     // the flame on its tail, pointing back along its heading, flickering
-    const tail = 0.44 * M_H * k, tx = x + sn * tail, ty = y - cs * tail;
+    const tail = 0.45 * M_H * k, tx = x + sn * tail, ty = y - cs * tail;
     // (its texture's tip is up, as the body's tail: turned as the body is, it points back — turned 180° more, as it was,
     // it lay under the body, out of sight)
     b.flame.position.set(tx, ty); b.flame.rotation = b.rot;
@@ -413,13 +412,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // the 0.53 s between landings); the shell's own 0.667 s clip then plays faster to match (`speed`)
   const queueDrop = (land, tv, x, y, maxLen = Infinity, scale = AP_SCALE) => {
     const z = tv?.z || 0;
+    const lift = liftFor(x, y, z);
     if (has(AP_SHELL)) {
-      // the Armor Piercer shell: down the missile's line from above the screen's top edge (apDrop below)
-      const run = 6.457 + bombLift(x, y, z), len = Math.min(maxLen, Math.max(0.3, run / SPEED));
+      // the steam shell: down the reskin shell's own line (apDrop below), from as far up it as that shell starts
+      const run = D_RUN + lift, len = Math.min(maxLen, Math.max(0.3, run / SPEED));
       drops.push({ at: shellT + Math.max(0, land - len), ap: true, tv: tv || null, x, y, z, run, len, scale });
       return;
     }
-    const lift = liftFor(x, y, z), len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
+    const len = Math.min(maxLen, Math.max(DROP_LEN, (PATH + lift) / SPEED));
     drops.push({ at: shellT + Math.max(0, land - len), tv: tv || null, x, y, z, lift, len });
   };
   // ---- the artillery's shell and blast: OpFor: Armor's shell (enemy_acstmr_move, the flying part of its projectile
@@ -487,12 +487,18 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     entry.hs.push(h);
     shellMarks.set(key, entry);
   };
-  /** A queued Armor Piercer shell coming down on its enemy (guided: it rides on the enemy as it walks). */
+  /**
+   * A queued steam shell coming down on its enemy (guided: it rides on the enemy as it walks) along the reskin shell's
+   * own way down — `drop`'s turned-over ctrl2 path, from (1.36, 8.37) beside and up the model plane onto the target — not
+   * the missile's steeper line: coming down that one it ran more towards the camera, so the perspective drew it shorter
+   * than the reskin's shell (the user, 2026-11-28: "the artillery shell size when coming down looks kinda small compared
+   * to the original version ... I want both versions to match")
+   */
   const apDrop = (d) => {
-    const down = [-M_DIR[0], -M_DIR[1], -M_DIR[2]];
+    const down = [-D_DIR[0], -D_DIR[1], -D_DIR[2]];
     const top = () => {
       if (d.tv && !d.tv.destroyed && d.tv.alive !== false) { d.x = d.tv.x; d.y = d.tv.y; d.z = d.tv.z || 0; }
-      return [d.x - 10 + M_DIR[0] * d.run, d.y - 9 + M_DIR[1] * d.run, -(d.z || 0) + M_DIR[2] * d.run];
+      return [d.x - 10 + D_DIR[0] * d.run, d.y - 9 + D_DIR[1] * d.run, -(d.z || 0) + D_DIR[2] * d.run];
     };
     apFly(top(), down, d.run, d.len, true, top, d.scale);
   };
@@ -588,7 +594,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, k) => {
             const tv = views.get(t), land = (Number(d.fall) || 0) + k * (Number(d.gap) || 0);
             mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, land);
-            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333), shellScale(d.size));
+            // (coming down at its own size: the old shell falls drawn far bigger than it rises — the user, 2026-11-28,
+            // the falling one "looks kinda small compared to the original version")
+            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333), shellScale(d.sizeDown ?? d.size));
             if (tv) shrinkTile('enemy_vtsk_skill_01_range_01', tv, tv.x, tv.y, land);
           });
           break;

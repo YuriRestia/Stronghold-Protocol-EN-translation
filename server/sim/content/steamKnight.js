@@ -347,8 +347,10 @@ export function steamKnightKit(bb, raw) {
         // a burst's shells come down one after another over the gap to the next shot (the user, 2026-11-27: "the
         // shells shouldn't come down at the same time ... It's a barrage"): shell k at fall + k · gap
         const gap = ARTY.every / ARTY.burst;
-        // (`size`: the panel's shell size, a look only — the render draws the steam shell at it)
-        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: marked.map((e) => e.id), fall, gap, ...(has(cfg().shellSize) ? { size: cfg().shellSize } : {}) });
+        // (`size` / `sizeDown`: the panel's shell sizes going up and coming down, a look only — the render draws the
+        // steam shell at them)
+        battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: marked.map((e) => e.id), fall, gap,
+          ...(has(cfg().shellSize) ? { size: cfg().shellSize } : {}), ...(has(cfg().shellDownSize) ? { sizeDown: cfg().shellDownSize } : {}) });
         const live = (e) => e.alive && !e.hidden;
         const taken = new Set();
         marked.forEach((m, k) => battle.after(fall + k * gap, () => {
