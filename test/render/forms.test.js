@@ -693,3 +693,19 @@ describe('予愿安洁莉娜 S2: Skill_2_Takeoff_End holds until Skill_2_Begin (
     assert.equal(clip(v), 'Idle', 'not stuck on the faded-out frame');
   });
 });
+
+// (fork) the Steam Knight's Pile Driver draw: the sim's phase fx may carry `blend` (game s), the crossfade into the change
+// clip (render/spine.js _change); without it the usual 0.08
+describe('a form change with the fx `blend`', () => {
+  for (const [fx, mix] of [[{ blend: 0.4 }, 0.4], [null, 0.08], [{ blend: 0 }, 0.08]]) {
+    test(`${JSON.stringify(fx)} → mix ${mix}`, async () => {
+      const v = await syufo();
+      try {
+        v.sync(sample(), 1);
+        v.setForm('crawl', fx);
+        assert.equal(clip(v), 'Change');
+        assert.equal(v.actor.spine.state.tracks[0].mixDuration, mix);
+      } finally { v.destroy(); }
+    });
+  }
+});
