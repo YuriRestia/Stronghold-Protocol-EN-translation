@@ -1624,6 +1624,12 @@ export class AudioManager {
     // his own bank's mixer group (it used to borrow projectile_enemy_vtsk_s, another enemy's, on a louder group)
     // [src: audio_data soundFXBanks battle.ON_PROJECTILE_HIT.projectile_enemy_stmkgt_s customMixerGroup Battle_BE_NImp]
     const H1 = { url: `${E}e_imp/e_imp_stmkgt_h1.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_stmkgt_s', group: 'Battle_BE_NImp' };
+    // that bank as the client plays it, for the airstrike's hits (keys as _playBank looks them up: the path under
+    // /assets/audio/sfx/, or the whole path of a file served from the knight's own folder)
+    const pitch = { minPitch: 0.8, maxPitch: 1.2, delay: 0 };
+    const bank = { maxSoundAllowed: 4, popOldest: true,
+      sounds: { 'enemy/e_imp/e_imp_stmkgt_h1.mp3': pitch, [`${K}e_imp_stmkgt_h2.mp3`]: pitch } };
+    const BOMB_HIT = [{ ...H1, pool: 'sk.bombHit', bank }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.bombHit', group: 'Battle_BE_NImp', bank }];
     const PARTS = {
       stance: [{ url: `${E}e_atk/e_atk_stmwpn_d1.mp3`, pool: 'battle.ON_ABILITY_START.enemy_1533_stmkgt.Zantetsuken' }],
       // the stance clip's OnPlayAudio(zan_hold) event (bank battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.zan_hold).
@@ -1661,13 +1667,16 @@ export class AudioManager {
       artyHit: [Math.random() < 0.5 ? { url: `${E}e_imp/e_imp_stmkgt_h1.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }
         : { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }],
       artyRange: [{ url: `${E}e_skill/e_skill_stmblock_u.mp3`, pool: 'battle.ON_CUSTOM_TRIGGER.enemy_vtsk_skillRange', group: 'Battle_E_NAtk' }],
-      // the airstrike's missile hits: the missile's own bank [src: audio_data soundFXBanks
-      // battle.ON_PROJECTILE_HIT.projectile_enemy_emppnt, customMixerGroup Battle_E_NImp]
-      airHit: [{ url: `${E}e_imp/e_imp_grenade_n.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_emppnt', group: 'Battle_E_NImp' }],
+      // the airstrike's missile hits: his own bomb's hit (the user, 2026-11-28: "we can use his bomb's hit instead of the
+      // grenade sounds"), its bank's two files at even odds, pitch 0.8-1.2, at most 4 at once, the oldest giving way
+      // [src: audio_data soundFXBanks battle.ON_PROJECTILE_HIT.projectile_enemy_stmkgt_s: weights 40 / 40, minPitch 0.8,
+      // maxPitch 1.2, maxSoundAllowed 4, popOldest, customMixerGroup Battle_BE_NImp]. The manifest has no pool for it, so
+      // its rules ride along (`bank`)
+      airHit: [BOMB_HIT[Math.random() < 0.5 ? 0 : 1]],
     };
     // (a warm-up: every file decoded ahead, so the first hit is not late)
-    if (kind === 'warm') { for (const list of Object.values(PARTS)) for (const p of list) this._buffer(p.url); return; }
-    for (const p of PARTS[kind] || []) this._playBank(p.url, p.pool, UNIT_BASE_GAIN * STEAM_KNIGHT_GAIN * (p.gain || 1), p.group);
+    if (kind === 'warm') { for (const p of [...Object.values(PARTS).flat(), ...BOMB_HIT]) this._buffer(p.url); return; }
+    for (const p of PARTS[kind] || []) this._playBank(p.url, p.pool, UNIT_BASE_GAIN * STEAM_KNIGHT_GAIN * (p.gain || 1), p.bank ? { ...p.bank, group: p.group, spatial: true } : p.group);
   }
 
   _playParts(e, gain) {
@@ -1766,8 +1775,10 @@ export class AudioManager {
   _playBank(url, poolId, volume, group = null) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
-    // (fork) `group`: the mixer group of a bank the manifest has no pool for (the Steam Knight's spine-event banks)
-    const params = this.getManifest()?.audio?.sfx?.pools?.[poolId] ?? (group ? { group, spatial: true } : null);
+    // (fork) `group`: the mixer group of a bank the manifest has no pool for (the Steam Knight's spine-event banks), or
+    // that bank's whole settings ({ group, maxSoundAllowed, popOldest, sounds }, as a manifest pool)
+    const params = this.getManifest()?.audio?.sfx?.pools?.[poolId]
+      ?? (group && typeof group === 'object' ? group : group ? { group, spatial: true } : null);
     const field = this.stingField;
     this._buffer(url).then((buf) => {
       if (!buf || ctx !== this.ctx || field !== this.stingField || this.volumes.muted) return;
