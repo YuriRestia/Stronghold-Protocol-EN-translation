@@ -18,6 +18,7 @@
 import { SKELETON_TILT } from './vfx/mounts.js';
 import { EMPIRE_FX } from './vfx/wiring.js';
 import { MISSILE_DESIGNS, drawMissileDesign } from './steamKnightMissiles.js';
+import { skBlastKey, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_EMPIRE_HIT } from './steamKnightLooks.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_end_01', 'stmkgt_skill_02_begin_01', 'stmkgt_skill_02_begin_02', 'stmkgt_skill_01_start_01',
@@ -32,8 +33,8 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'enemy_acstmr_move', 'enemy_acstmr_explode',
   // a missile flight effect choice (WRAP): Magallan's S3 drone missile
   'token_mgllan_skill_03_trail',
-  // the missile envelopes (WRAP 6, 7): Horn's and Magallan's CN outfit projectiles
-  'horn_skill_03_trail_02_epoque#59', 'token_mgllan_skill_03_trail_epoque#60',
+  // the missile envelope WRAP 6: Horn's CN outfit projectile
+  'horn_skill_03_trail_02_epoque#59',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -167,6 +168,21 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     sound('warm');
     // (the Armor of the Empire twins too: loaded only when they are needed, a late one-shot is dropped)
     try { preload?.([...STEAM_KNIGHT_FX_KEYS, ...Object.values(EMPIRE_FX)]); } catch { /* the procedural look alone */ }
+    warmMissiles();
+  };
+  // The missile looks drawn and sent to the GPU ahead (when he first shows), not on the airstrike's first missile: drawn
+  // then, the canvases, their textures' upload and the sheath's held the frame (a capture of the user's link stood still
+  // about 0.6 s as the first salvo came in)
+  const warmMissiles = () => {
+    try {
+      if (!missileTextures()) return;
+      const tex = [mTex, gTex, fTex];
+      for (const id of [0, ...Object.keys(MISSILE_DESIGNS).map(Number)]) { const l = lookOf(id); if (l) tex.push(l.tex); }
+      const sh = sheathSprite();
+      if (sh) { tex.push(sh.texture); sh.destroy(); }
+      const r = fx?.ctx?.renderer, prep = r?.prepare || r?.plugins?.prepare;
+      for (const t of tex) if (t) prep?.upload?.(t);
+    } catch { /* drawn on first use instead */ }
   };
   const has = (key) => !!(ofx?.active && ofx.lib.has(key));
   /** An official effect at a board point; null when it cannot play (the caller falls back to the procedural look). */
@@ -284,6 +300,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const f = { d, t0: shellT, body, sx: null, sy: null };
     flights.add(f);
     wrapFlight(f, d.fx);
+    // (no launch or incoming sound per salvo: the only candidate, HeroBomb[first_state].4, is his own landing's sound in
+    // the client — the user, 2026-11-28: "it's for a giant steam knight landing sound, not a tiny missile")
   };
   /** A missile's board point (x, y, height) `age` s into its fall; sets `d.vel`, its heading in the battle frame. */
   const flightAt = (d, age, out) => {
@@ -470,19 +488,19 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // [ASSUMED] the three sizes (rootScale 0.45 / 0.7 / 0.8: by eye against the 0.32-tile missile), waiting for the user's look
   // Then the envelopes (the user, 2026-11-28: "I want the vfx to cover the missile itself, not trailing behind it. Like
   // make the missiles look like an attack"): 4 the armour piercer's glow layers and flow streak with no smoke, centred on
-  // the missile (they sit 0.367 behind that prefab's root: `shift` moves the root ahead by that × its scale) [src:
-  // official enemy_acstmr_move node 3 localPosition x −0.367]; 6 Horn's CN outfit S3 shell glow (horn_skill_03_trail_02
+  // the missile (they sit 0.367 behind that prefab's root [src: official enemy_acstmr_move node 3 localPosition x
+  // −0.367]: `center` names the node that must land on the missile — its first glow — and stepFlights moves the root by
+  // where that node is drawn, measured each frame); 6 Horn's CN outfit S3 shell glow (horn_skill_03_trail_02
   // _epoque#59 without its shell sanguang and its four ribbon trails: its glow meshes, ray and gold sparks and leaves);
-  // 7 Magallan's CN outfit missile head (token_mgllan_skill_03_trail_epoque#60 without its three ribbon trails and its
-  // trailing stars: the star-flare head mesh, stars and sparks); 5 is drawn here (`sheath`, drawMissile)
-  // [ASSUMED] their sizes (rootScale 0.9 / 1.1 / 1.0: by eye to cover the 0.32-tile missile), waiting for the user's look
+  // 5 is drawn here (`sheath`, drawMissile). (7, Magallan's CN outfit missile head, was dropped: its head is a white
+  // flower, no glow — the user, 2026-11-28: "that's not a glowy effect for a missile")
+  // [ASSUMED] their sizes (rootScale 0.9 / 1.1: by eye to cover the 0.32-tile missile), waiting for the user's look
   const WRAP = Object.freeze({
     1: { key: 'enemy_acstmr_move', scale: 0.45, hide: [2, 3, 9, 10, 12] },
     2: { key: DROP_KEY, scale: 0.7, hide: [2, 6, 8, 9, 10, 11], ride: 3 },
     3: { key: 'token_mgllan_skill_03_trail', scale: 0.8, hide: [2, 7, 9, 12] },
-    4: { key: 'enemy_acstmr_move', scale: 0.9, hide: [2, 3, 4, 9, 10, 12], shift: 0.367 },
+    4: { key: 'enemy_acstmr_move', scale: 0.9, hide: [2, 3, 4, 9, 10, 12], center: 5 },
     6: { key: 'horn_skill_03_trail_02_epoque#59', scale: 1.1, hide: [2, 3, 4, 5, 6, 9] },
-    7: { key: 'token_mgllan_skill_03_trail_epoque#60', scale: 1.0, hide: [2, 4, 5, 6, 11, 12] },
   });
   /** The fire sheath (`fx` 5): drawn round the missile in drawMissile, no prefab. */
   const SHEATH = 5;
@@ -494,13 +512,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const p0 = flightAt(f.d, 0, [0, 0, 0]);
     f.pos = [p0[0] - 10, p0[1] - 9, -p0[2]];
     let ov = null;
-    const sh = (w.shift || 0) * w.scale;
+    f.corr = [0, 0, 0];   // (`center`: how far the root sits off the missile so that node lands on it; stepFlights)
     f.body.wrap = ofx.spawn(w.key, { pos: f.pos.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
       important: true, loop: true, rootScale: w.scale,
       track: (e) => {
         e.nodeTint = WRAP_TINT.get(id);
-        const u = f.dir || [0, 0, 0];
-        e.anchor[0] = f.pos[0] + u[0] * sh; e.anchor[1] = f.pos[1] + u[1] * sh; e.anchor[2] = f.pos[2] + u[2] * sh;
+        e.anchor[0] = f.pos[0] + f.corr[0]; e.anchor[1] = f.pos[1] + f.corr[1]; e.anchor[2] = f.pos[2] + f.corr[2];
         if (f.dir) aim(e, f.dir);
         if (w.ride != null && e.world?.[0]) {
           if (!ov) { ov = new Float64Array(16); e.worldOv = new Map([[w.ride, ov]]); }
@@ -561,6 +578,24 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         f.pos = [pt[0] - 10, pt[1] - 9, -pt[2]];
         const v = f.d.vel, n = v ? Math.hypot(v[0], v[1], v[2]) : 0;
         if (n > 1e-6) f.dir = [v[0] / n, v[1] / n, v[2] / n];
+        // placed again on the missile's new point: the effects step (ofx.update, render/app.js) runs before this, so its
+        // `track` read last frame's point and the envelope lay a frame's fall behind the missile — at the dive's speed
+        // more than a missile length (the user, 2026-11-28: "I want the vfx to cover the missile itself, not trailing
+        // behind it"); vfx/system.js refollow does the same for effects on a body
+        const e = f.body.wrap.effect;
+        if (e && e.track && !e.done) {
+          try {
+            e.track(e); e.reframe();
+            // `center`: that node's drawn point moved onto the missile (the root's offset to it turns with the heading)
+            const c = WRAP[Number(f.d.fx)]?.center, g = c != null ? e.world?.[c] : null;
+            if (g) {
+              const dx = f.pos[0] - g[12], dy = f.pos[1] - g[13], dz = f.pos[2] - g[14];
+              f.corr[0] += dx; f.corr[1] += dy; f.corr[2] += dz;
+              e.anchor[0] += dx; e.anchor[1] += dy; e.anchor[2] += dz;
+              e.reframe();
+            }
+          } catch { /* gone */ }
+        }
       }
     }
   };
@@ -573,10 +608,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // `maxLen`: the artillery's shells fall within one shot gap, so one is in the air at a time (the user, 2026-11-28: "i
   // often see 2 shells falling at the same time" — at the prefab's speed a fall from above the screen took 1-2 s against
   // the 0.53 s between landings); the shell's own 0.667 s clip then plays faster to match (`speed`)
-  const queueDrop = (land, tv, x, y, maxLen = Infinity, scale = AP_SCALE) => {
+  const queueDrop = (land, tv, x, y, maxLen = Infinity, scale = AP_SCALE, shell = null) => {
     const z = tv?.z || 0;
     const lift = liftFor(x, y, z);
-    if (has(AP_SHELL)) {
+    if (apOn(shell)) {
       // the steam shell: down the reskin shell's own line (apDrop below), from as far up it as that shell starts
       const run = D_RUN + lift, len = Math.min(maxLen, Math.max(0.3, run / SPEED));
       drops.push({ at: shellT + Math.max(0, land - len), ap: true, tv: tv || null, x, y, z, run, len, scale });
@@ -589,7 +624,27 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // projectile_enemy_acstmr) and its blast (enemy_acstmr_explode) [src: official index.json units.enemy_9013_acstmk
   // projectiles projectile_enemy_acstmr main / hit] — the user, 2026-11-28: "the artillery shell and effects should be
   // armor piercer" (the pick from the candidate clips; the reskin's own shell hit "look like a joke" next to Horn's S3)
-  const AP_SHELL = 'enemy_acstmr_move', AP_BLAST = 'enemy_acstmr_explode';
+  const AP_SHELL = 'enemy_acstmr_move';
+  // the panel's shell pick (sandbox `sk-shellLook`, the shot's `shell`; steamKnightLooks.js SK_SHELLS): 2 = Armor of the
+  // Empire's own steam shell, the look before the Armor Piercer's; anything else the Armor Piercer's when it can play
+  const apOn = (shell) => Number(shell) !== 2 && has(AP_SHELL);
+  /**
+   * A blast by the panel's pick (sandbox `sk-missileBlast` / `sk-shellBlast`, the hit's `blast`; steamKnightLooks.js
+   * SK_BLASTS), else `def`, at its own size; the Armor of the Empire hit without its own falling shell (HIT_NO_SHELL),
+   * on the enemy when it is there. A pick that cannot play falls back to `def`, then to that hit.
+   */
+  const blastAt = (pick, def, x, y, tv) => {
+    const empire = () => {
+      const noShell = { track: (e) => { e.worldOv = HIT_NO_SHELL; } };
+      if (!(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true, ...noShell }))) official('enemy_vtsk_skill_01_hit_01', x, y, noShell);
+    };
+    for (const id of [pick, def]) {
+      if (id == null || !skBlastKey(id)) continue;
+      if (Number(id) === SK_EMPIRE_HIT) { empire(); return; }
+      if (official(skBlastKey(id), x, y)) return;
+    }
+    empire();
+  };
   // its shell's drawn size (the user, 2026-11-28: "scale the armor piercer shell to be more in line with the current
   // artillery shell, it's too big"; 0.5 still "bigger", 0.2 "too small"): the panel's `shellSize` (the shot's `size`),
   // else 0.35; the blast keeps its own size. Both shells shrink and stretch in flight: their paths run towards and away
@@ -801,7 +856,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the shot going up; gone at the end of its flight (its clip holds the shell 10 up for the prefab's whole 6.2 s:
           // the user, 2026-11-28, saw "like 3 shells on screen at the same time" hanging in the sky)
           // (the steam shell rides the official shot: out of his cannon's muzzle along its own path — apUp)
-          if (v && has(AP_SHELL)) apUp(v, `up${clock}:${d.shot}`, shellScale(d.size));
+          if (v && apOn(d.shell)) apUp(v, `up${clock}:${d.shot}`, shellScale(d.size));
           else if (v) {
             const h = wiring.playOn?.('enemy_vtsk_skill_01_trail_01', v, { skin: 'enemy_10027_vtsk', important: true });
             if (h) shellMarks.set(`up${clock}:${d.shot}`, { hs: [h], until: shellT + DROP_LEN });
@@ -812,7 +867,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             mark(`a${t}`, 'enemy_vtsk_skill_01_marker_01', tv, land);
             // (coming down at its own size: the old shell falls drawn far bigger than it rises — the user, 2026-11-28,
             // the falling one "looks kinda small compared to the original version")
-            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333), shellScale(d.sizeDown ?? d.size));
+            if (tv) queueDrop(land, tv, tv.x, tv.y, 0.9 * (Number(d.gap) || 0.5333), shellScale(d.sizeDown ?? d.size), d.shell);
             if (tv) shrinkTile('enemy_vtsk_skill_01_range_01', tv, tv.x, tv.y, land, t);
           });
           break;
@@ -825,9 +880,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // enemy_vtsk_skill_01_hit_01 clip ctrl localPosition y 5.61 → −0.26; nodes ctrl / ctrl2 / Trail_01 / bullet_01] —
           // with ours from the screen's top that was two shells a landing (the user, 2026-11-28: "5 shots ... going up ...
           // yet 10 shells are falling down"); the branch is placed far below the board, out of sight
-          // (now the Armor Piercer blast, AP_BLAST; the reskin's hit stays as the fallback when that file is missing)
-          const noShell = { track: (e) => { e.worldOv = HIT_NO_SHELL; } };
-          if (!official(AP_BLAST, x, y) && !(tv && wiring.playOn?.('enemy_vtsk_skill_01_hit_01', tv, { important: true, ...noShell }))) official('enemy_vtsk_skill_01_hit_01', x, y, noShell);
+          // (now the panel's pick, by default the Armor Piercer blast; the reskin's hit stays as the fallback — blastAt)
+          blastAt(d.blast, SK_SHELL_BLAST, x, y, tv);
           // (the square itself was the countdown before the hit, shrinkTile; it ends here. Its official sound stays)
           if (shellT - rangeSoundAt > 0.25) { rangeSoundAt = shellT; sound('artyRange'); }
           break;
@@ -856,7 +910,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the missile's own hit (enemy_emppnt_attack_01_hit) and sound, at most one sound each 0.1 s; no camera shake
           // (the user, 2026-11-27: "it shouldn't shake the screen")
           landed(d.target);
-          if (!official('enemy_emppnt_attack_01_hit', x, y)) official('enemy_vtsk_skill_01_hit_01', x, y);
+          // (the panel's pick, by default the missile's own hit — blastAt)
+          blastAt(d.blast, SK_MISSILE_BLAST, x, y, d.target != null ? views.get(d.target) : null);
           blastRing(x, y, d.r, ORANGE);
           if (shellT - airAt > 0.1) { airAt = shellT; sound('airHit'); }
           break;
