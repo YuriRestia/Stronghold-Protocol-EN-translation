@@ -2179,6 +2179,7 @@ export async function createFieldView(host, options = {}) {
     const dt = Number.isFinite(playbackT) ? Math.max(0, playbackT - (frame.playbackT ?? playbackT)) : Math.min(0.1, Math.max(0, dtRaw));
     frame.playbackT = playbackT;
     let udt = dt;   // the units' / effects' frame time ((fork) frozen: the game time a step added, set below)
+    let skDt = udt;   // (fork) the Steam Knight's shells and missiles: the battle clock in a battle (set below)
     const workRaw = Math.max(0, dtRaw * 1000 - sampledMs);   // (fork) this frame without the last frame's sampling
     sampledMs = 0;   // set again by this frame's stepClipBounds (a frame that skips it subtracts nothing next time)
     if (dtRaw < 0.25) { frameMs = frameMs * 0.9 + dtRaw * 1000 * 0.1; workMs = workMs * 0.9 + workRaw * 0.1; }
@@ -2218,6 +2219,9 @@ export async function createFieldView(host, options = {}) {
           fxClock += gdt;
           if (justEnded) { wiring.clear(); ofx.finish(); pluginFx.finish(); }
           if (frozen) udt = gdt / Math.max(0.25, interp.rate || 1);
+          // their flights are timed in the sim's game seconds (fall, beat): on the real clock they came down ten times
+          // early at 0.1× and late at 2× / 4×, and a speed switch mid-flight threw them off their blasts
+          skDt = gdt;
           pluginFx.update(gdt);
           if (!presentation.ended) { pluginFx.sync(views.values()); wiring.sync(views.values()); }
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
@@ -2251,7 +2255,7 @@ export async function createFieldView(host, options = {}) {
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
       tiles.update(dt);
       ofx.refollow();   // (fork) the effects on a unit's body, now that the models are posed
-      skFx.frame(udt);
+      skFx.frame(skDt);
       fx.update(udt);
       stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
       sampledMs = clipBoundsSpentMs();
@@ -2381,6 +2385,12 @@ export async function createFieldView(host, options = {}) {
       interp.delay = on ? Math.max(0.034, LOCAL_LOOKAHEAD / speed) : 0.1;
       interp.defaultRate = on ? Math.min(20, speed) : 2;
       interp.maxRate = on ? Math.max(8, speed * 1.5) : 8;
+      // (fork) a local feed knows its speed: the clock takes it at once — estimated from the frames' arrivals (a 1.5 s
+      // window, smoothed) it ran at the old pace for seconds after the sandbox's speed switch and then jumped to catch
+      // up, and its 0.25 floor never let it settle at 0.1× (ahead, frozen, ahead: the user, 2026-11-28, "the preview is
+      // behaving weirdly when i switch between speed in the middle of combat")
+      interp.minRate = on ? Math.min(0.25, speed * 0.5) : 0.25;
+      if (on && interp.rate !== speed) { interp.rate = speed; interp.arrivals.length = 0; }
       return true;
     },
     highlightTiles(tilesList, style) {
