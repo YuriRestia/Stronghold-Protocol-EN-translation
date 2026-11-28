@@ -286,7 +286,9 @@ Each domain file `server/sim/content/{tokens,bonds,garrisons,items,bands,enemies
 The Steam Knight ally (`content/steamKnight.js`, dev sandbox slice, history §37.112) is the one walking ground ally: a token
 that hops tile to tile (`relocate` keeps `_occ` and his block true) toward the nearest enemy, with a state machine in its
 `tick` hook (drop, stance, dash, blow, leap, fight). It exists only with `battle.flags.steamKnight`; a battle without it
-never reaches the file.
+never reaches the file. The Victoria bond calls him in (`callSteamKnight`): a tick hook waits for a bond member in danger
+(half HP or knocked out) or the panel's fallback timer, then spawns him hidden and untouchable for the entrance
+airstrike, whose waves run on a plan fixed at the call, and drops him onto that operator's tile.
 
 假想敌：淤困 (`enemy_9007_acelem`) is an exception to the usual block-contact position: on attachment it blinks to
 the blocker's tile centre and holds 自缚 until the block ends (PRTS 假想敌：淤困). Its content kit clears the cached

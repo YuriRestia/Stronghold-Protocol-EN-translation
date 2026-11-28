@@ -12,10 +12,12 @@
 // after a landing and the wait limit have NO official source: they are PANEL VALUES (`flags.steamKnight.*`), read here
 // without a default — a missing one switches that part off (no dash / no extra damage), never a guessed number.
 
-import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK } from '../constants.js';
+import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
+import { tierOf } from './support/index.js';
+import { unitInfo } from '../snapshot.js';
 
 export const STEAM_KNIGHT_ID = 'enemy_1533_stmkgt';
 
@@ -235,6 +237,28 @@ export function steamKnightKit(bb, raw) {
       };
       // walking up to an enemy in reach that nobody blocks: no swing starts on the way
       const CLOSE = 'sk:close';
+      /** His leap is due (the leap timer; a dash speed set, else no leap). */
+      const leapDue = () => sk.clock >= sk.leapAt - 1e-9 && has(cfg().dashSpeed) && cfg().dashSpeed > 0;
+      // a queued action (the leap, the Pile Driver): no new swing starts until it does. Only ever put on between swings —
+      // never during a cast, which a disarm cancels
+      const HOLD = 'sk:queued';
+      const queueHold = (on) => {
+        if (on && !unit.findBuff(HOLD)) battle.addBuff(unit, { key: HOLD, persist: true, allowDead: true, flags: { disarm: true } });
+        if (!on && unit.findBuff(HOLD)) battle.removeBuff(unit, HOLD);
+      };
+      /**
+       * When his last swing's clip ends, as the view plays it: the client stretches the whole attack clip by the scale that
+       * puts its strike frame on the hit — the interval over the clip's length, clamped (server/sim/ai.js allyCastWindup,
+       * render/app/windup.js) — so it ends that clip × scale after the cast. It follows his attack speed.
+       * [src: data/tokens.json enemy_1533_stmkgt attackAnim (Attack_A 2 s, strike 1.133 s)]
+       */
+      const swingEnd = () => {
+        if (!Number.isFinite(unit.lastCastAt)) return -Infinity;   // he has not swung: nothing to wait for
+        const a = unit.def?.attackAnim, iv = unit.s.interval;
+        if (!a || !(a.dur > 0) || !(iv > 0)) return unit.lastCastAt + CLIP.attackLen;
+        const max = Number.isFinite(a.maxScale) ? (a.maxScale < 0 ? Infinity : a.maxScale) : ALLY_ANIM_SCALE_MAX;
+        return unit.lastCastAt + a.dur * Math.min(max, Math.max(ALLY_ANIM_SCALE_MIN, iv / a.dur));
+      };
       const closing = (on) => {
         if (on && !unit.findBuff(CLOSE)) battle.addBuff(unit, { key: CLOSE, persist: true, allowDead: true, flags: { disarm: true } });
         if (!on && unit.findBuff(CLOSE)) battle.removeBuff(unit, CLOSE);
@@ -248,7 +272,10 @@ export function steamKnightKit(bb, raw) {
       battle.on('hit', (ctx) => {
         if (ctx.source !== unit || !ctx.dmg?.isAttack || !ctx.target || ctx.target.side !== 'enemy') return;
         sk.attacks++;
+        // charged: no new swing starts (the Pile Driver comes next), and it waits for this swing's clip to end (below)
         if (sk.attacks >= ZAN_SP) sk.zanReady = true;
+        // a queued action (the leap, the Pile Driver): the swing that was in progress has landed, no new one starts
+        if (sk.phase === 'fight' && (leapDue() || sk.zanReady)) queueHold(true);
       }, { owner: unit });
 
       // ---- his normal attacks take the enemies he blocks (the user, 2026-11-24: "attack all enemies he blocks"):
@@ -261,8 +288,11 @@ export function steamKnightKit(bb, raw) {
       }, { owner: unit });
 
       // ---- every landing starts the bunker
-      sk.beginLanding = (x, y, dir, leap = false) => {
+      // `after`: what follows the landing clip, 'arty' (the artillery, then the boost) or 'stance' (straight to the boost:
+      // the leap's ranged attack was its airstrike)
+      sk.beginLanding = (x, y, dir, leap = false, after = 'arty') => {
         sk.walk = null;
+        sk.afterLand = after;
         battle.releaseBlocked(unit);
         unit.x = x; unit.y = y;
         shield(true);
@@ -270,8 +300,35 @@ export function steamKnightKit(bb, raw) {
         setPhase('drop', { dir, dur: CLIP.landLen, dash: null, target: null });
         // `look`: the panel's appearance ('empire': the Armor of the Empire texture, render/units.js steamKnightEmpire), display only
         battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap, ...(cfg().look === 'empire' ? { look: 'empire' } : {}) });
-        // the moment his feet hit the ground (the clip's touchdown): the impact look and the shake hang on it
-        battle.after(CLIP.landTouch, () => { if (unit.alive) battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y }); }, { owner: unit });
+        // the moment his feet hit the ground (the clip's touchdown): the impact look and the shake hang on it, and the
+        // landing hit lands (`r`: its radius, for the look)
+        battle.after(CLIP.landTouch, () => {
+          if (!unit.alive) return;
+          battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y, r: reach() });
+          landingHit(x, y, dir);
+        }, { owner: unit });
+      };
+      // ---- the landing hit (flow v2 B, the user, 2026-11-28: "B is good"): every ground enemy within his block reach of
+      // where his feet touch down (the user, the same day: "the landing hit should reach where he usually blocks enemy
+      // at" — 1 tile reached nobody standing in front of the operator he lands on) takes `landDmg` × ATK and is pushed
+      // straight away from that point by `landForce` (the official force scale; dead bodies slide the same way). The
+      // reach is the panel's block distance (the dome's edge), else the official ground block radius; a cleared damage:
+      // no hit
+      const landingHit = (x, y, dir) => {
+        const c = cfg();
+        if (!has(c.landDmg)) return;
+        const r = reach(), targets = [], pushes = [];
+        for (const e of groundFoes(battle, unit)) {
+          if (!inBlast(e, x, y, r)) continue;
+          const dx = e.x - x, dy = e.y - y, d = hypot(dx, dy);
+          // outward from the landing point; one right under him goes the way he faces
+          const out = d > 1e-6 ? [dy / d, dx / d] : dir;
+          pushes.push(readyPush(e, c.landForce, out));
+          targets.push(e.id);
+          if (c.landDmg > 0) battle.dealDamage(unit, e, { amount: unit.s.atk * c.landDmg, type: dmgType, isSkill: true, tags: ['steamKnight', 'landing'] });
+        }
+        pushLater(pushes);
+        battle.fx('steamKnight', { id: unit.id, kind: 'landingHit', x, y, r, targets, reward: false });
       };
 
       /** The stance's pick, taken at once when the charge ends (the user, 2026-11-24: no waiting): an elite or boss in the
@@ -341,6 +398,7 @@ export function steamKnightKit(bb, raw) {
         const c = cfg();
         if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
         setPhase('arty', { shots: 0 });
+        sk.lastRanged = 'arty';
         incoming.clear();   // a new barrage counts its own shells
         shield(false);   // the landing's invincibility ends with the landing clip
         charging(true);  // he holds his ground (blocks) with his weapon busy
@@ -471,8 +529,9 @@ export function steamKnightKit(bb, raw) {
         // to its end, and each missile leaves him at its launch, its landing less its dive. The end is this wave's
         // estimate, the later waves taken as long as this one: the next waves fire one span apart and he comes down once
         // the last one's span and missiles are done (the 'air' phase below)
-        const spot = bestLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
-        const tEnd = sk.t + (airWaves(c) - 1 - i) * span + Math.max(span, fall + last);
+        // (the entrance: its landing is fixed, the operator in need's tile, and so is its end, the planned touchdown)
+        const spot = sk.plan ? sk.plan.spot : bestLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
+        const tEnd = sk.plan ? sk.plan.T : sk.t + (airWaves(c) - 1 - i) * span + Math.max(span, fall + last);
         const along = (k) => {
           const land = fall + offs[k], dive = Math.max(AIR_DIVE_MIN, Math.min(land, AIR_DIVE));
           return tEnd > 0 ? Math.min(1, Math.max(0, (sk.t + Math.max(0, land - dive)) / tEnd)) : 1;
@@ -506,15 +565,63 @@ export function steamKnightKit(bb, raw) {
         return airSpan(c, fall, offs);
       };
 
-      // ---- the standing Zantetsuken (his official charge, no dash): stance, then thrust; 3 hits at its strike frame
+      // ---- the Pile Driver (flow v2 D, the user, 2026-11-28: "how about calling it pile driver?"; the official data's
+      // skill key stays Zantetsuken): his standing pile bunker hit, charged by 4 of his attacks (the official spCost).
+      // A quick draw (Z1: the stance clip from `pileDrawFrom` s on; cleared = the whole official 5 s stance), then one
+      // hit (P1: the official 3 × 1.25 ATK as one, 3.75 ATK) on every enemy he blocks, driving on through them into the
+      // line behind (P2) for `pileReach` tiles with the L4 falloff: each enemy takes 1 − `pileDrop` × the enemies the
+      // stake has passed through, at least `pileMin`. Only the blocked ones take it whole, ignore `pilePierce` of their DEF
+      // (P3) and have their DEF cracked by `pileCrack` for `pileCrackDur` s (P4) — the user: "P3 is yes but only for
+      // enemies he blocks, Same for P4". All panel values.
+      // The quick draw is the stance clip's end at its own speed, not the whole clip sped up (the user, 2026-11-28: "instead
+      // of accelerating the windup, the initial part of it should be cut to a convenient point"; their pick from its
+      // frames: 1.5 s, the arm raised): `pileDrawFrom` s into Skill_1_Begin_A, so the draw lasts 5 − that
+      const drawFrom = () => (has(cfg().pileDrawFrom) ? Math.min(cfg().pileDrawFrom, CLIP.stanceBeginLen - 0.1) : 0);
       const startZan = (target) => {
         sk.zanReady = false;
         sk.attacks = 0;
         zanning(true);
-        setPhase('zan', { target, zanHit: false });
-        phaseFx('skStance', { dur: CLIP.stanceBeginLen });
-        battle.fx('steamKnight', { id: unit.id, kind: 'stance', x: unit.x, y: unit.y, castDur: CLIP.stanceBeginLen + CLIP.blowLen });
-        holdSound(CLIP.stanceBeginLen);
+        const from = drawFrom(), w = CLIP.stanceBeginLen - from;
+        setPhase('zan', { target, zanHit: false, windup: w });
+        // the clip at its own length (no speed change), started `from` s in (the view's form `lead`); `blend`: how long the
+        // view cross-fades from his stance into it (a look only; the user, 2026-11-28: "the interpolation happens too fast")
+        phaseFx('skStance', { dur: CLIP.stanceBeginLen, lead: from, ...(has(cfg().pileBlend) ? { blend: cfg().pileBlend } : {}) });
+        // `pileStance` (the contract's rename of the Zantetsuken's `stance`; the boost's charge keeps `stance`)
+        battle.fx('steamKnight', { id: unit.id, kind: 'pileStance', x: unit.x, y: unit.y, castDur: w + CLIP.blowHit, windup: w, from });
+        // the clip's own zan_hold sound at its 2.5 s, if the cut leaves it in
+        if (from <= 2.5) {
+          const ph = sk.phase;
+          battle.after(2.5 - from, () => { if (unit.alive && sk.phase === ph) battle.fx('steamKnight', { id: unit.id, kind: 'zanHold', x: unit.x, y: unit.y }); }, { owner: unit });
+        }
+      };
+      /** The Pile Driver's hit: blocked (or, with none, the one in front) whole, then the line behind with the falloff. */
+      const pileHit = (c) => {
+        const blocked = (unit.blocking || []).filter((e) => e.alive);
+        const first = blocked.length ? blocked : [zanTarget()].filter(Boolean);
+        if (!first.length) return;
+        const d = unit.fwd, along = (e) => (e.y - unit.y) * d[0] + (e.x - unit.x) * d[1];
+        const side = (e) => Math.abs((e.y - unit.y) * d[1] - (e.x - unit.x) * d[0]);
+        const amount = unit.s.atk * ZAN_TIMES * ZAN_SCALE;
+        const drop = has(c.pileDrop) ? c.pileDrop : 0, min = has(c.pileMin) ? Math.min(1, c.pileMin) : 0;
+        const hits = first.map((e) => ({ e, k: 1, blocked: blocked.includes(e) }));
+        if (has(c.pileReach) && c.pileReach > 0) {
+          const from = Math.max(...first.map(along));
+          const line = groundFoes(battle, unit).filter((e) => !first.includes(e) && side(e) < 0.5 && along(e) > from + 1e-9 && along(e) <= from + c.pileReach + 1e-9);
+          line.sort((a, b) => along(a) - along(b) || a.id - b.id);
+          line.forEach((e, i) => hits.push({ e, k: Math.max(min, 1 - drop * (first.length + i)), blocked: false }));
+        }
+        const pushes = [];
+        for (const { e, k, blocked: b } of hits) {
+          // the push the way he faces, dead or alive (the user, 2026-11-25), by its own panel force
+          pushes.push(readyPush(e, c.zanPushForce, d));
+          const pierce = b && has(c.pilePierce) ? Math.min(1, c.pilePierce) : 0;
+          if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierce, tags: ['steamKnight', 'pileDriver'] });
+          if (b && e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
+            battle.addBuff(e, { key: 'sk:pileCrack', duration: c.pileCrackDur, mods: { defPct: -Math.min(1, c.pileCrack) } });
+          }
+          battle.fx('steamKnight', { id: unit.id, kind: 'zanHit', x: e.x, y: e.y, target: e.id, k: Math.round(k * 1000) / 1000, blocked: b });
+        }
+        pushLater(pushes);
       };
       const zanTarget = () => {
         const t = sk.target;
@@ -537,7 +644,8 @@ export function steamKnightKit(bb, raw) {
        * the blow the same distance, its slide marked `corpse` for the view (units.js slideTo).
        */
       const readyPush = (e, force, dir) => {
-        if (!has(force) || !battle._displaceable(e)) return () => {};
+        // (any official force, the negative 微小力 −1 too; a cleared panel field is no push)
+        if (typeof force !== 'number' || !Number.isFinite(force) || !battle._displaceable(e)) return () => {};
         const level = battle.forceLevel(e, force);
         return () => {
           if (e.hidden) return;
@@ -720,18 +828,52 @@ export function steamKnightKit(bb, raw) {
         shield(true);
         battle.releaseBlocked(unit);
         sk.walk = null;
+        // one ranged attack per leap, alternating (flow v2 C, the user, 2026-11-28: "good"): the one he did not use last —
+        // after the entrance's airstrike the artillery, then the airstrike, … An airstrike leap with no airstrike damage
+        // set falls back to the artillery
+        const ranged = sk.lastRanged === 'air' || !has(cfg().airDmg) ? 'arty' : 'air';
         phaseFx('skLeapUp', { dur: CLIP.leapUpLen });
-        battle.fx('steamKnight', { id: unit.id, kind: 'leapUp', x: unit.x, y: unit.y });
+        // (`ranged`: which one this leap brings, 'air' while he is up or 'arty' after he lands)
+        battle.fx('steamKnight', { id: unit.id, kind: 'leapUp', x: unit.x, y: unit.y, ranged });
         setPhase('leapUp');
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
-          // the airstrike (panel damage set): he stays up for its shots ('air'), then lands
-          if (has(cfg().airDmg)) { setPhase('air', { shots: 0, airNext: 0, airEnd: 0 }); airHits.clear(); return; }
+          // the airstrike leap: he stays up for its shots ('air'), then lands straight into the boost
+          if (ranged === 'air') { sk.lastRanged = 'air'; setPhase('air', { shots: 0, airNext: 0, airEnd: 0 }); airHits.clear(); return; }
+          // the artillery leap: no airstrike, the artillery after the landing
           const spot = bestLanding();   // read again at the landing: the field has moved on
           if (!spot) { endBunker(); return; }
-          sk.beginLanding(spot.c, spot.r, spot.d, true);
+          sk.beginLanding(spot.c, spot.r, spot.d, true, 'arty');
         }, { owner: unit });
         return true;
+      };
+
+      // ---- the entrance (flow v2 A, the user, 2026-11-28: "entrance is as recommended"): he is called in by need (callSteamKnight
+      // below), the entrance airstrike plays while he is still above the screen — nothing of his shows: he is hidden and
+      // untouchable — then he drops onto the tile of the operator in need. Its waves fire on a plan fixed at the call (each
+      // wave as long as a full one of `airPerWave` missiles), so the moment his feet touch the ground is known up front:
+      // the `entrance` fx carries it as `touchdownIn` (battle s) for the music's beat drop (A2.3)
+      sk.beginEntrance = (land, from) => {
+        const c = cfg();
+        sk.walk = null;
+        unit.hidden = true;
+        shield(true);
+        unit.x = from.c; unit.y = from.r;
+        let T = 0, span = 0;
+        if (has(c.airDmg)) {
+          const fall = has(c.airFall) ? c.airFall : 0;
+          const n = has(c.airPerWave) ? Math.max(1, Math.floor(c.airPerWave)) : Math.max(1, groundFoes(battle, unit).length);
+          const offs = airOffsets(c, n);
+          span = airSpan(c, fall, offs);
+          T = (airWaves(c) - 1) * span + Math.max(span, fall + offs[offs.length - 1]);
+          setPhase('air', { shots: 0, airNext: 0, airEnd: 0, dir: land.d });
+          sk.lastRanged = 'air';
+          airHits.clear();
+        } else {
+          setPhase('air', { shots: airWaves(c), airNext: 0, airEnd: 0, dir: land.d });   // no airstrike: straight down
+        }
+        sk.plan = { spot: land, span, T };
+        battle.fx('steamKnight', { id: unit.id, kind: 'entrance', x: land.c, y: land.r, touchdownIn: T + CLIP.landTouch, ...(sk.call ? { called: sk.call } : {}) });
       };
 
       // ---- walking (a ground ally: tile hops; relocate keeps the tile occupancy true)
@@ -837,7 +979,8 @@ export function steamKnightKit(bb, raw) {
         }
         switch (sk.phase) {
           case 'drop':
-            if (sk.t >= sk.dur - 1e-9) startArty();
+            // one ranged attack per leap (flow v2 C): a landing after an airstrike goes straight to the boost
+            if (sk.t >= sk.dur - 1e-9) { if (sk.afterLand === 'stance') startStance(); else startArty(); }
             break;
           case 'arty':
             contactBlock();
@@ -849,11 +992,27 @@ export function steamKnightKit(bb, raw) {
             // up in the leap: a wave from the start and one each time the last is down, then he comes down where the field
             // is best now, once the last wave has landed
             // (with overlapping waves he still comes down only once the last missile of the last wave is down: airEnd)
+            if (sk.plan) {
+              // the entrance: the waves on the plan's beat, the drop at its end (whatever the waves held)
+              while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) { airShot(sk.shots++); sk.airNext += sk.plan.span; }
+              if (sk.plan.T <= sk.t + 1e-9) {
+                const { spot } = sk.plan;
+                sk.plan = null;
+                unit.hidden = false;
+                unit.x = spot.c; unit.y = spot.r;
+                // the client meets him now: the spawn and deploy events held back at the call (callSteamKnight)
+                battle._ev(['spawn', unitInfo(unit)]);
+                battle._ev(['deploy', unit.id]);
+                // the entrance's ranged attack is its airstrike: no artillery after it (one with no airstrike set, the artillery)
+                sk.beginLanding(spot.c, spot.r, spot.d, false, sk.lastRanged === 'air' ? 'stance' : 'arty');
+              }
+              break;
+            }
             while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
             if (sk.shots >= airWaves(c) && sk.t >= sk.airNext - 1e-9 && sk.t >= (sk.airEnd || 0) - 1e-9) {
               const spot = bestLanding();
               if (!spot) { endBunker(); break; }
-              sk.beginLanding(spot.c, spot.r, spot.d, true);
+              sk.beginLanding(spot.c, spot.r, spot.d, true, 'stance');   // an airstrike leap: no artillery
             }
             break;
           case 'stance': {
@@ -913,7 +1072,7 @@ export function steamKnightKit(bb, raw) {
             break;
           case 'zan': {
             contactBlock();   // he blocks through the Zantetsuken's charge too (the user, 2026-11-24)
-            if (sk.t < CLIP.stanceBeginLen - 1e-9) break;
+            if (sk.t < (sk.windup ?? CLIP.stanceBeginLen) - 1e-9) break;
             setPhase('zanBlow', { target: sk.target, zanHit: false });
             // lead 0: the clip and the hit play on one feed, so its strike frame is the hit (the form's own 0.2 s lead put
             // the pile out before the hit's sound and burst — the user, 2026-11-24)
@@ -924,17 +1083,7 @@ export function steamKnightKit(bb, raw) {
             contactBlock();   // and through its thrust: the enemies he held take its three hits
             if (!sk.zanHit && sk.t >= CLIP.blowHit - 1e-9) {
               sk.zanHit = true;
-              // every enemy he blocks takes the three hits (the user, 2026-11-24); with none blocked, the one in front
-              const blocked = (unit.blocking || []).filter((e) => e.alive);
-              const t = blocked.length ? null : zanTarget();
-              // and is pushed the way he faces (his thrust), dead or alive (the user, 2026-11-25), by its own panel force
-              const pushes = [];
-              for (const x of blocked.length ? blocked : t ? [t] : []) {
-                pushes.push(readyPush(x, c.zanPushForce, unit.fwd));
-                for (let i = 0; i < ZAN_TIMES; i++) battle.dealDamage(unit, x, { amount: unit.s.atk * ZAN_SCALE, type: dmgType, isSkill: true, tags: ['steamKnight', 'zantetsuken'] });
-                battle.fx('steamKnight', { id: unit.id, kind: 'zanHit', x: x.x, y: x.y, target: x.id });
-              }
-              pushLater(pushes);
+              pileHit(c);
             }
             if (sk.t >= CLIP.blowLen - 1e-9) {
               zanning(false);
@@ -954,10 +1103,25 @@ export function steamKnightKit(bb, raw) {
             bunker(false);
             if (!unit.findBuff('sk:contact')) battle.addBuff(unit, { key: 'sk:contact', persist: true, allowDead: true, flags: { noNewBlock: true } });
             refreshKeys();
-            if (sk.clock >= sk.leapAt - 1e-9 && has(c.dashSpeed) && c.dashSpeed > 0 && startLeap()) break;
+            // ---- his queued actions, the leap and the Pile Driver, one rule (the user, 2026-11-28: "both leap and pile
+            // driver follow the same rule, queue after the current attack, and let it return to normal (by not having
+            // extra attacks once it's commanded), and it must work even if his attack speed increases"): once one is
+            // commanded no new swing starts (`hold`); a swing in progress is never cancelled (its cast lands; the 'hit'
+            // hook above holds the next one); the action starts when that swing's clip has played out at the speed it
+            // was played (swingEnd: it scales with his attack speed). The leap first; it needs somewhere to land.
+            // (`queueHold` is the hold; `hold` below is the boost drag's)
+            const leapNow = leapDue() && bestLanding();
+            const pileNow = !leapNow && sk.zanReady && zanTarget();
+            if (leapNow || pileNow) {
+              if (!unit.cast) {
+                queueHold(true);
+                if (battle.time >= swingEnd() - 1e-9) {
+                  if (leapNow) { const up = startLeap(); queueHold(false); if (up) break; }
+                  else { const t = zanTarget(); sk.target = t; startZan(t); queueHold(false); break; }
+                }
+              }
+            } else queueHold(false);
             contactBlock();
-            // 4 SP: the standing Zantetsuken on the enemy in front of him (blocked, else the nearest in reach)
-            if (sk.zanReady && !unit.cast) { const t = zanTarget(); if (t) { sk.target = t; startZan(t); break; } }
             if (unit.blocking.length) { closing(false); break; }   // blocking: he stays
             closing(stepToward(dt) === true);
           }
@@ -972,23 +1136,126 @@ export function steamKnightKit(bb, raw) {
 
 const isVina = (u) => /^chess_char_6_07_/.test(String(u.defId ?? ''));
 
-/** Called at battle start by the Victoria bond (bonds/core.js installVictoria) when `flags.steamKnight.enabled`. */
-export function spawnSteamKnight(battle, playerId) {
-  if (!cfgOf(battle)) return null;
+/** Where he lands for an operator: its own position, or the tile its knocked-out body lies on (he stands over it). */
+const opSpot = (battle, a) => {
+  if (battle.isDown(a)) { const [r, c] = a.body ?? [a.tileR, a.tileC]; return { x: c, y: r }; }
+  return { x: a.x, y: a.y };
+};
+/** The no-need landing of the first drop: Vina, else the first ground operator, else any; null with none. */
+const firstPick = (battle, playerId) => {
+  const ops = battle.allyUnits.filter((a) => a.kind === 'op' && a.alive && a.deployed && a.ownerId === playerId);
+  return ops.find(isVina) ?? ops.find((a) => a.ground) ?? ops[0] ?? null;
+};
+/** His player's facing and the landing point for `who` (null: in front of the ally blue box, else the field's centre). */
+function landingFor(battle, playerId, who) {
   const ps = battle.getPlayer(playerId);
   const dirName = ps ? ps.dir : 'RIGHT';
-  const dir = DIRS[dirName] ?? DIRS.RIGHT;
-  const ops = battle.allyUnits.filter((a) => a.kind === 'op' && a.alive && a.deployed && a.ownerId === playerId);
-  const vina = ops.find(isVina) ?? ops.find((a) => a.ground) ?? ops[0] ?? null;
-  // no operator of his player: in front of the ally blue box (a route's end), else the field's centre
-  const home = vina ? null : homeEnds(battle)[0] ?? null;
-  const ax = vina ? vina.x : home ? home[1] : (battle.rect.c0 + battle.rect.c1) / 2;
-  const ay = vina ? vina.y : home ? home[0] : (battle.rect.r0 + battle.rect.r1) / 2;
-  const spot = freeTileNear(battle, ax, ay, null);
+  const home = who ? null : homeEnds(battle)[0] ?? null;
+  const p = who ? opSpot(battle, who) : null;
+  const x = p ? p.x : home ? home[1] : (battle.rect.c0 + battle.rect.c1) / 2;
+  const y = p ? p.y : home ? home[0] : (battle.rect.r0 + battle.rect.r1) / 2;
+  return { dirName, dir: DIRS[dirName] ?? DIRS.RIGHT, x, y };
+}
+function spawnAt(battle, playerId, l) {
+  const spot = freeTileNear(battle, l.x, l.y, null);
   if (!spot) return null;
-  const u = battle.spawnToken(playerId, STEAM_KNIGHT_ID, spot[0], spot[1], { dir: dirName });
+  const u = battle.spawnToken(playerId, STEAM_KNIGHT_ID, spot[0], spot[1], { dir: l.dirName });
   if (!u) return null;
   u.mem.steamKnight = true;
-  u.mem.sk.beginLanding(ax, ay, dir);
   return u;
+}
+
+/** Spawns him and drops him at once onto Vina (else the first ground operator): the old battle-start entrance, kept for tests. */
+export function spawnSteamKnight(battle, playerId) {
+  if (!cfgOf(battle)) return null;
+  const l = landingFor(battle, playerId, firstPick(battle, playerId));
+  const u = spawnAt(battle, playerId, l);
+  if (!u) return null;
+  u.mem.sk.beginLanding(l.x, l.y, l.dir);
+  return u;
+}
+
+/** A Victorian in danger (flow v2 A1): at or below half HP, or knocked out. */
+const DANGER_HP = 0.5;   // the user's decision, 2026-11-28 ("at or below 50% HP, or knocked out")
+const inDanger = (battle, a) => battle.isDown(a) || (a.alive && a.deployed && !a.hidden && a.hpRatio <= DANGER_HP + 1e-9);
+/**
+ * Of `members` (the Victoria bond members of his player), the one he comes for: Vina first, then the highest tier (shop
+ * tier, support tierOf), then the lowest HP % (a knocked-out one is 0), then the lowest id. null: nobody is in danger.
+ */
+export function neediest(battle, members) {
+  let best = null, key = null;
+  for (const a of members) {
+    if (!a || a.kind !== 'op' || !inDanger(battle, a)) continue;
+    const k = [isVina(a) ? 0 : 1, -tierOf(a), battle.isDown(a) ? 0 : a.hpRatio, a.id];
+    if (!best || k[0] < key[0] || (k[0] === key[0] && (k[1] < key[1] || (k[1] === key[1] && (k[2] < key[2] - 1e-9 || (Math.abs(k[2] - key[2]) <= 1e-9 && k[3] < key[3])))))) { best = a; key = k; }
+  }
+  return best;
+}
+
+/**
+ * The timer's pick (the user, 2026-11-28: "he should land on the lowest HP victorian operator that's blocking enemy"): of
+ * `members` on the field blocking a living enemy, the lowest HP %, then the lowest id; null when none blocks.
+ */
+export function weakestBlocker(members) {
+  return weakest(members.filter((a) => (a?.blocking || []).some((e) => e.alive)));
+}
+/**
+ * The timer's fallback with no Victorian blocking (the user, 2026-11-28: "he falls back to lowest HP victorian, then the
+ * victorian operator nearest the blue box. Dropping in a busy spot is kinda bad for his damage"): of `members` on the
+ * field, the lowest HP %, then the nearest an ally blue box end (`ends`, [r, c]), then the lowest id; null with none.
+ */
+export function weakest(members, ends = []) {
+  const home = (a) => { let d = Infinity; for (const [r, c] of ends) d = Math.min(d, hypot(a.y - r, a.x - c)); return d; };
+  let best = null, bh = Infinity;
+  for (const a of members) {
+    if (!a || a.kind !== 'op' || !a.alive || !a.deployed || a.hidden) continue;
+    const h = home(a);
+    const better = !best || a.hpRatio < best.hpRatio - 1e-9
+      || (Math.abs(a.hpRatio - best.hpRatio) <= 1e-9 && (h < bh - 1e-9 || (Math.abs(h - bh) <= 1e-9 && a.id < best.id)));
+    if (better) { best = a; bh = h; }
+  }
+  return best;
+}
+
+/**
+ * Called at battle start by the Victoria bond (bonds/core.js installVictoria) when `flags.steamKnight.enabled`: the
+ * entrance on need (flow v2 A, the user's pick of 2026-11-28). He waits until a Victoria bond member of his player is in
+ * danger, or the panel's fallback timer `entranceAfter` (battle s; cleared = no timer) runs out — then the entrance
+ * airstrike plays (beginEntrance) and he drops onto that operator's tile (with the timer: Vina's, else the first ground
+ * operator's, as before). `members`: the bond's members (installVictoria); returns the hook, removed once he is called.
+ */
+export function callSteamKnight(battle, playerId, members = []) {
+  if (!cfgOf(battle)) return null;
+  const h = battle.on('tick', () => {
+    const c = cfgOf(battle) ?? {};
+    let who = neediest(battle, members), by = 'need';
+    if (!who) {
+      if (!(has(c.entranceAfter) && battle.time >= c.entranceAfter - 1e-9)) return;
+      // the timer: the Victorian blocking an enemy with the lowest HP %; none blocking, the lowest HP % Victorian, ties
+      // to the one nearest the blue box; no Victorian on the field, the first operator as before
+      by = 'timer';
+      who = weakestBlocker(members) ?? weakest(members, homeEnds(battle)) ?? firstPick(battle, playerId);
+    }
+    battle.off(h);
+    const l = landingFor(battle, playerId, who);
+    const u = spawnAt(battle, playerId, l);
+    if (!u) return;
+    // Nothing of his shows before the drop: the client builds a unit's view from its 'spawn' event and draws it there
+    // even while the snapshots leave a hidden unit out (render/app.js battleView), so the spawn and deploy events of
+    // this tick are held back and sent at his landing (the 'air' phase's plan end)
+    const q = battle._evq;
+    if (Array.isArray(q)) {
+      for (let i = q.length - 1; i >= 0; i--) {
+        const e = q[i];
+        if ((e[0] === 'spawn' && e[1]?.id === u.id) || (e[0] === 'deploy' && e[1] === u.id)) q.splice(i, 1);
+      }
+    }
+    // he flies in from above his player's blue box (the route end nearest the landing), else from right above it
+    const ends = homeEnds(battle);
+    let from = { r: l.y, c: l.x }, bd = Infinity;
+    for (const [r, cc] of ends) { const d = hypot(r - l.y, cc - l.x); if (d < bd) { bd = d; from = { r, c: cc }; } }
+    u.mem.sk.call = { by, ...(who ? { target: who.id } : {}) };
+    u.mem.sk.beginEntrance({ c: l.x, r: l.y, d: l.dir }, from);
+  });
+  return h;
 }
