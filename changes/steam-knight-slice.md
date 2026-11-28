@@ -55,6 +55,7 @@
 - Round 40 (the user's review): the airstrike's missiles are drawn entirely by us — shorter, white with a black outline like the other projectiles, a squared-off nose with a flat red seeker lens, a small flame pointing back along the heading and a smoke trail about a second long; each drops in quickly (0.4 s) and a wave's missiles land on a steady 0.12 s beat.
 - Round 41 (the user's review, stepping one tick at a time): a missile that is down waits on its enemy for its own hit (at most 0.25 s), so it goes in the same frame its blast appears instead of a tick or two before it.
 - Round 42 (the user's review): the missile is simpler and shorter — a plain white tube with two fins, its red seeker the full width of the body at the front, one black outline; the artillery's steam shell now comes down the same way the old shell did, drawn at its own falling size (a new panel field, start 0.8) so it matches the old shell in the air.
+- Round 43 (the user): the dev sandbox has a 0.1× speed button (and `&speed=0.1`) for watching effects in slow motion.
   - airstrike missiles landing 0.12 s apart, [ASSUMED] no official value (the user, 2026-11-28: "Give it a rhythm"), waiting for the user's OK
   - artillery steam shell drawn at 0.35, [ASSUMED] between the user's "too big" 0.5 and "too small" 0.2 (2026-11-28), waiting for the user's OK
   - at most 8 missiles a wave of the airstrike, [ASSUMED] no official count; user OK 2026-11-28 ("let's go with 8 missiles in one wave")

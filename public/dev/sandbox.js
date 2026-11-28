@@ -19,7 +19,7 @@
 //        &layers=<bondId>:<n>,… (the bonds' stacks) &bonus=<bondId>:<n>,… (extra members: the match's bondCountBonus)
 //        &map=<stageId> (one of the 7 HARD maps, default act2autochess_m01; a preset belongs to the map it was saved on)
 //        &enemies=hard-normal-rN | hard-boss-r14 (Final Assault) | hard-hidden-r15 (Hidden Core: both on the boss field,
-//        the own pieces on its left half, the partner's captured board on the right) | empty | preset:<name> (default hard-normal-r13) &speed=1|2|4 (also changed mid-battle: runner.setSpeed) &imp=0 (normal
+//        the own pieces on its left half, the partner's captured board on the right) | empty | preset:<name> (default hard-normal-r13) &speed=0.1|1|2|4 (also changed mid-battle: runner.setSpeed) &imp=0 (normal
 //        rendering) &legacy=1 (old box) &fight=1 (start the battle on load) &notes=ours (Sakiko's notes drawn by our
 //        fallback renderer instead of her official effects, to compare)
 //        &variant=<enemy type> (SPECIAL, FLY, TIMES, ELEMENT, DOT, INVISIBLE, REFLECTION: data/factions.json `types`)
@@ -306,8 +306,9 @@ async function main() {
   $('enemies').value = waveId;
   if (preset) $('preset-name').value = preset.name;
   if (waveId === W.EMPTY) $('wave-edit').open = true;
-  // the battle speed: 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does not)
-  let speed = ['1', '2', '4'].includes(q.get('speed')) ? Number(q.get('speed')) : 2;
+  // the battle speed: 0.1× / 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does
+  // not); 0.1× is slow motion for looking at effects (the user, 2026-11-28: "the sandbox needs an option for 0.1x speed")
+  let speed = ['0.1', '1', '2', '4'].includes(q.get('speed')) ? Number(q.get('speed')) : 2;
   const renderSpeed = () => { for (const b of $('speed').querySelectorAll('button[data-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed)); };
   renderSpeed();
   $('impostors').checked = q.get('imp') !== '0';
