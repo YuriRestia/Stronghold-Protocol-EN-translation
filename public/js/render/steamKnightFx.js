@@ -253,12 +253,18 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // `swing`: the phase of the missile's sideways sway (bomb below)
   // `tid`: its enemy's id — the missile waits on it for its own hit (stepFlights)
   // `look`: the panel's missile design (missileBody); `fxLook`: its flight effect (wrapFlight)
-  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null, look = null, fxLook = null) => {
+  // `origin`: the board point (x, y, height) the wave fans out from (fanOrigin), or null: the old parallel drop
+  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null, look = null, fxLook = null, origin = null) => {
     // a quick 0.4 s drop from above the screen onto its beat (the user, 2026-11-28: "the missiles fly in too slow. Give it
     // a rhythm" — they drifted down over their whole 1.5 s fall; slowed before that at "can we also slow the missile
     // speed?" from a 0.27 s streak), never longer than its own fall, so it still lands as the sim's missile hits
     const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), 0.4));
-    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid, look, fx: fxLook });
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid, look, fx: fxLook, origin });
+  };
+  /** The point a wave fans out from: up the missile line from where he leapt (board x, y), just above the screen's top. */
+  const fanOrigin = (x, y) => {
+    const D = 6.457 + bombLift(x, y, 0);
+    return [x + 0.0077 * D, y + 0.5777 * D, 0.8162 * D];
   };
   // The missile is all ours now (the user, 2026-11-28: "your missiles should be shorter, white, have the same black
   // outline like the other projectiles, the flame vfx should point the correct direction, its flame smaller, but have a
@@ -289,10 +295,19 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     // were "too much frequency ... it should be more laxed"), the sway fading out so it lands on its enemy; `d.swing`
     // sets the phase so a wave's missiles differ
     const ph = s * 2 * Math.PI + (d.swing || 0), wob = 0.3 * s * Math.sin(ph);
+    const side = -0.3 * (Math.sin(ph) + s * 2 * Math.PI * Math.cos(ph));
+    if (d.origin) {
+      // fanned out from where he is (the user, 2026-11-28, barrage idea 1 "fan from where he is"): every missile of the
+      // wave starts at one point above the screen in line with him and flies to its own enemy, so the trails converge on
+      // him; per unit of k it moves −(origin − target) and sways as below
+      const O = d.origin, v0 = O[0] - d.x, v1 = O[1] - d.y, v2 = O[2] - (d.z || 0);
+      out[0] = d.x + v0 * s + wob; out[1] = d.y + v1 * s; out[2] = (d.z || 0) + v2 * s;
+      d.vel = [-v0 + side, -v1, v2];
+      return out;
+    }
     out[0] = d.x + M_DIR[0] * u + wob; out[1] = d.y + M_DIR[1] * u; out[2] = (d.z || 0) - M_DIR[2] * u;
     // its heading, the path's own direction now (the user, 2026-11-28: "the path is curved but the missile doesn't
     // point the way it's going"): per unit of k it falls `fall` down −M_DIR and sways −d(wob)/ds sideways
-    const side = -0.3 * (Math.sin(ph) + s * 2 * Math.PI * Math.cos(ph));
     d.vel = [-M_DIR[0] * fall + side, -M_DIR[1] * fall, -M_DIR[2] * fall];
     return out;
   };
@@ -771,12 +786,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // a guided missile on every enemy, missile k landing at fall + offs[k] (the sim's salvo plan, airOffsets); its mark
           // and its ground square (counting down to the hit, gone with it) ride on the enemy
           const fall = Number(d.fall) || 0, offs = Array.isArray(d.offs) ? d.offs : null;
+          // (the wave fans out from where he leapt: x, y of the shot are his)
+          const origin = Number.isFinite(x) && Number.isFinite(y) ? fanOrigin(x, y) : null;
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, i) => {
             const tv = views.get(t), land = fall + (offs ? Number(offs[i]) || 0 : i * (Number(d.gap) || 0));
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
-            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null, d.fx ?? null);
+            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null, d.fx ?? null, origin);
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land, t);
           });
           break;
