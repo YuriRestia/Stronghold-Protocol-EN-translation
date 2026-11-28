@@ -4,6 +4,7 @@
 // something to play with — the user sets them in the panel (they stay in the URL).
 
 import { genUrl } from '../js/gen.js';
+import { SK_BLASTS, SK_SHELLS, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_SHELL } from '../js/render/steamKnightLooks.js';
 
 /**
  * THE start values: the one table of the numbers the user sets in the panel (no official source for any). The user said on
@@ -101,12 +102,20 @@ const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", strai
   ['N', 'N · Centuries (your song)'],
   ['2', 'his own second-phase theme'], ['1', 'his own first-phase theme'], ['3', 'Alistair'], ['0', "off: the round's own music"]]);
 
+/** `opts` with option `v` moved to the top (today's look first in its dropdown). */
+const firstOf = (opts, v) => [...opts.filter(([x]) => x === v), ...opts.filter(([x]) => x !== v)];
+
 /** Look-only picks shown as named dropdowns (the user, 2026-11-28: "a drop down with the name of the damn thing, not a
  *  number"): [key, label, START value, [[value, name]…]] — the value goes to the sim as the number it was. */
 const PICKS = Object.freeze([
   ['missileLook', 'Missile design', START.missileLook, [[1, 'Radio-guided rocket'], [2, 'Sensor-dome missile'], [7, 'Drill-head missile'], [8, 'Bunker buster'], [0, 'Plain white (the first one)']]],
-  ['missileFx', 'Missile flight effect', START.missileFx, [[4, 'Envelope: armor piercer glow'], [5, 'Envelope: fire sheath'], [6, "Envelope: Horn's outfit shell glow"], [7, "Envelope: Magallan's outfit missile head"],
+  ['missileFx', 'Missile flight effect', START.missileFx, [[4, 'Envelope: armor piercer glow'], [5, 'Envelope: fire sheath'], [6, "Envelope: Horn's outfit shell glow"],
     [3, "Trail: Magallan's drone missile (tracer and smoke)"], [1, 'Trail: armor piercer'], [2, 'Trail: old shell (golden ribbon)'], [0, 'None']]],
+  // his blasts and shell (the user, 2026-11-28: "Yes, dropdowns"): the shared table, today's pick first
+  // (render/steamKnightLooks.js; the sim passes the number on as the hit's `blast` / the shot's `shell`)
+  ['missileBlast', 'Missile blast', SK_MISSILE_BLAST, firstOf(SK_BLASTS.map(([v, , name]) => [v, name]), SK_MISSILE_BLAST)],
+  ['shellLook', 'Artillery shell', SK_SHELL, SK_SHELLS.map(([v, name]) => [v, name])],
+  ['shellBlast', 'Artillery shell blast', SK_SHELL_BLAST, firstOf(SK_BLASTS.map(([v, , name]) => [v, name]), SK_SHELL_BLAST)],
 ]);
 
 export const STEAM_KNIGHT_FIELDS = FIELDS;
