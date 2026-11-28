@@ -335,8 +335,9 @@ async function main() {
   $('legacy').checked = q.get('legacy') === '1';
   $('note-ours').checked = q.get('notes') === 'ours';
   // (fork) the Steam Knight slice: its flag and panel values (sandbox-steamknight.js); off, the battle is the vanilla one
-  const skPanel = mountSteamKnightPanel($('sk-panel'), q, () => sync(), () => knightMusic?.());
+  const skPanel = mountSteamKnightPanel($('sk-panel'), q, () => sync(), () => knightMusic?.(), { audio, speed: () => speed, float: floatPanel });
   let knightMusic = null;   // set by a running battle: his music again (a new pick)
+  let skDrop = null;        // a running battle's entrance music timing, until his touchdown (fight(): skTime / skWatch)
   if (skPanel.cfg()) $('sk-box').open = true;
 
   const stage = data.lookup('stages', template.spec.stageId);
@@ -1408,6 +1409,7 @@ async function main() {
     renderSpeed();
     sync();
     if (runner?.setSpeed?.(speed)) localFeed(speed);
+    skPanel.musicRefresh?.();
   };
   $('impostors').onchange = () => { sync(); view.setSettings(settings()); };
   // the frame rate and what the crowd rules do (render/crowd.js impostors, render/vfx/system.js crowd budget), each second
@@ -1466,7 +1468,55 @@ async function main() {
     me.playerEffects = [];
     // (another version: the battles run on its data and bounds, like a room of that version — runner.js loadSim)
     let knightId = null;
-    knightMusic = () => { if (runner && knightId != null) { if (skPanel.bgm()) audio.playBgm(skPanel.bgm()); else bgm(true); } };
+    // (flow v2 A2) his entrance music: the `entrance` fx gives `touchdownIn` (battle s to his feet on the ground), so the
+    // touchdown's game time is known; the music starts so the track's beat drop (the music panel's) is heard when the
+    // screen's render clock reaches it — silence first when the run-up is shorter than the wait, else part-way in. The
+    // clock's rate (the speed; 0 while paused) is watched until the touchdown: a change re-times the music once, with a
+    // short fade (paused: it fades out and is timed again on Resume). Later leaps leave it alone (A2.5).
+    clearInterval(skDrop?.timer);
+    skDrop = null;   // { G: game s of the touchdown, rate: the speed it was timed at, timed, timer }
+    // the battle's speed as the sandbox sets it (0 while paused): not the render clock's own rate, which wobbles while
+    // it eases toward the sim and re-timed the music every few tenths of a second
+    const skRate = () => (paused ? 0 : speed);
+    const skTime = () => {
+      const d = skDrop;
+      const key = skPanel.bgm();
+      if (!d || !key) { if (d) clearInterval(d.timer); skDrop = null; return; }
+      const now = view.debug?.interp?.renderT;
+      const rate = skRate();
+      d.rate = rate;
+      if (!(rate > 0)) { audio.stopTimedBgm({ fade: 0.25, back: false }); d.timed = false; return; }
+      const inS = (d.G - (Number.isFinite(now) ? now : d.gt)) / rate;
+      if (inS <= 0) { clearInterval(d.timer); skDrop = null; return; }
+      audio.playBgmTimed(key, { dropAt: skPanel.drop(), inS, fade: d.timed ? 0.25 : 0.8 });
+      d.timed = true;
+    };
+    const skWatch = () => {
+      const d = skDrop;
+      if (!d) return;
+      const now = view.debug?.interp?.renderT;
+      if (Number.isFinite(now) && now >= d.G) { clearInterval(d.timer); skDrop = null; return; }   // landed: no more re-timing
+      if (skRate() !== d.rate) { skTime(); return; }
+      // the drift check (the user, 2026-11-28: "Add the correction"): the picture can fall behind the music while the page
+      // stalls (a headless run froze about 2 s in the airstrike, the drop came 0.17–0.35 s early), so once, about 1 s
+      // before his touchdown, the music is re-timed (short fade) when it is more than 0.1 s off the screen's clock
+      const rate = d.rate;
+      if (d.corrected || !(rate > 0) || !Number.isFinite(now)) return;
+      const left = (d.G - now) / rate;
+      if (left > 1.0) return;
+      d.corrected = true;
+      const p = audio.bgmPosition?.();
+      if (!p || p.key !== skPanel.bgm() || left < 0.3) return;
+      const drift = p.t - (skPanel.drop() - left);
+      sb.skMusicDrift = +drift.toFixed(3);   // (dev hook: what the check found; + = the music was ahead)
+      if (Math.abs(drift) > 0.1) skTime();
+    };
+    if (skPanel.bgm()) audio.armBgm(skPanel.bgm());   // decoded now and kept, so the entrance starts on time
+    knightMusic = () => {
+      if (!runner || knightId == null) return;
+      if (skDrop) { skTime(); return; }   // a new pick before his touchdown: timed to it as well
+      if (skPanel.bgm()) audio.playBgm(skPanel.bgm()); else bgm(true);
+    };
     runner = createBattleRunner({ net, store: null, ...(seasonSim ? { loadSim: () => loadBrowserSim(seasonSim) } : null) });
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
@@ -1499,11 +1549,24 @@ async function main() {
       tlEv(ev);
       // the Steam Knight slice: his music while he is on the field (the panel's pick), the round's own once he is gone
       for (const e of Array.isArray(ev?.ev) ? ev.ev : []) {
-        if (e?.[0] === 'spawn' && e[1]?.defId === 'enemy_1533_stmkgt') {
+        if (e?.[0] === 'fx' && e[1] === 'steamKnight' && e[4]?.kind === 'entrance' && Number.isFinite(e[4].touchdownIn)) {
+          // his entrance (above): the music timed to his touchdown
+          knightId = e[4].id;
+          if (skPanel.bgm()) {
+            clearInterval(skDrop?.timer);
+            const gt = Number(ev.gt) || 0;
+            skDrop = { G: gt + e[4].touchdownIn, gt, rate: null, timed: false, timer: setInterval(skWatch, 100) };
+            skTime();
+          }
+        } else if (e?.[0] === 'spawn' && e[1]?.defId === 'enemy_1533_stmkgt') {
+          // the spawn of an entrance comes at his landing, the music already on; without one (the old flow) it starts now
+          const timed = knightId === e[1].id;
           knightId = e[1].id;
-          if (skPanel.bgm()) audio.playBgm(skPanel.bgm());
+          if (!timed && skPanel.bgm()) audio.playBgm(skPanel.bgm());
         } else if (e?.[0] === 'die' && knightId != null && e[1] === knightId) {
           knightId = null;
+          clearInterval(skDrop?.timer);
+          skDrop = null;
           audio.playSteamKnight?.('die');
           if (skPanel.bgm()) bgm(true);
         }

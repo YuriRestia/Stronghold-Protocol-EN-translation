@@ -5,6 +5,7 @@
 
 import { genUrl } from '../js/gen.js';
 import { SK_BLASTS, SK_SHELLS, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_SHELL } from '../js/render/steamKnightLooks.js';
+import { mountSteamKnightMusic } from './sandbox-steamknight-music.js';
 
 /**
  * THE start values: the one table of the numbers the user sets in the panel (no official source for any). The user said on
@@ -124,15 +125,6 @@ const FIELDS = [
   ['bat', 'Attack interval', 's', 5, 0.1, 'official value (enemy_database baseAttackTime); the Boost\'s +100 attack speed halves it', true],
 ];
 
-/** Music picks: [value, label] (audio.js STEAM_KNIGHT_BGM). */
-const BGM_START = 'J';   // the user's pick, 2026-11-25
-const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", straight to its loud part (default)'], ['I', 'I · the same with its intro'], ['C', 'C · 14-10 battle'],
-  ['K', 'K · 14-10 story "frontline"'], ['L', 'L · 14-10 story "batmeeting"'], ['M', 'M · 14-10 story "newhope01"'],
-  ['A', 'A · Chapter 13 battle 1, Victoria'], ['B', 'B · Chapter 13 battle 2, Victoria'],
-  ['D', 'D · Hortus de Escapismo'], ['E', 'E · Zwillingstürme im Herbst'], ['F', 'F · Museum event'], ['G', 'G · Crisis Contract'], ['H', 'H · Near Light, Blood Knight'],
-  ['N', 'N · Centuries (your song)'],
-  ['2', 'his own second-phase theme'], ['1', 'his own first-phase theme'], ['3', 'Alistair'], ['0', "off: the round's own music"]]);
-
 /** `opts` with option `v` moved to the top (today's look first in its dropdown). */
 const firstOf = (opts, v) => [...opts.filter(([x]) => x === v), ...opts.filter(([x]) => x !== v)];
 
@@ -169,8 +161,11 @@ export function readSteamKnightQuery(q) {
   return { on: q.get('sk') === '1', resist: q.get('sk-resist') === '1', drag: q.get('sk-drag') !== '0', empire: q.get('sk-look') === 'empire', values };
 }
 
-/** Build the panel's inputs into `host` and return { cfg(), write(params) }. */
-export function mountSteamKnightPanel(host, q, onChange, onMusic) {
+/**
+ * Build the panel's inputs into `host` and return { cfg(), bgm(), drop(), write(params) }. `musicOpts`: { audio, speed(),
+ * float } for the music panel (sandbox-steamknight-music.js).
+ */
+export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}) {
   const st = readSteamKnightQuery(q);
   host.innerHTML = '';
   const mk = (tag, props = {}, kids = []) => {
@@ -227,22 +222,20 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
   host.append(mk('label', { className: 'sb-check' }, [drag, ' The boost drags the enemies it runs into along, elites too, not what cannot be pushed (up to his block count); off: they are only shoved aside']));
   host.append(mk('label', { className: 'sb-check' }, [empire, ' Armor of the Empire look (the official reskin enemy_10027_vtsk\'s texture on his model)']));
   host.append(mk('label', { className: 'sb-check' }, [resist," Second form's 30 % damage resistance (official reborn.damage_resistance), off by default"]));
-  const music = mk('select', { id: 'sk-bgm' }, BGM.map(([v, label]) => mk('option', { value: v, textContent: label })));
-  music.value = BGM.some(([v]) => v === q.get('sk-bgm')) ? q.get('sk-bgm') : BGM_START;
-  host.append(mk('label', { className: 'sb-check' }, ['Music while he is on the field ', music]));
-  const all = mk('button', { type: 'button', textContent: 'Reset all his values to default', className: 'sb-reset-all' });
+  // the music (flow v2 A2): a button here opens its own panel with the track, its beat drop and the listen buttons; a
+  // pick while he is fighting changes the music at once (onMusic)
+  const mus = mountSteamKnightMusic(host, q, { ...musicOpts, touchdownIn: () => touchdownIn(), onPick: () => { onMusic?.(); onChange?.(); }, onChange: () => onChange?.() });
+  const all =mk('button', { type: 'button', textContent: 'Reset all his values to default', className: 'sb-reset-all' });
   all.addEventListener('click', (ev) => {
     ev.preventDefault();
     for (const [k, , , start] of FIELDS) inputs[k].value = String(start);
     for (const [k, , start] of PICKS) picks[k].value = String(start);
     updateReadout();
-    drag.checked = true; empire.checked = false; resist.checked = false; music.value = BGM_START;
+    drag.checked = true; empire.checked = false; resist.checked = false; mus.reset();
     onChange?.(); onMusic?.();
   });
   host.append(mk('div', { className: 'sb-check' }, [all]));
-  // a pick while he is fighting changes the music at once
-  music.addEventListener('change', () => onMusic?.());
-  for (const el of [on, resist, drag, empire, music, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => onChange?.());
+  for (const el of [on, resist, drag, empire, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => onChange?.());
   // the readout follows every keystroke
   let sim = null;
   const val = (k) => { const raw = String(inputs[k]?.value ?? '').trim(); const n = Number(raw); return raw !== '' && Number.isFinite(n) && n >= 0 ? n : undefined; };
@@ -270,8 +263,23 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
       ...(size > 1 && every !== undefined && (size - 1) * gap >= every - 1e-9 ? [`Note: a salvo lasts ${fmt((size - 1) * gap)} s, as long as "Salvo every" or longer, so the salvos run into each other`] : []),
     ].join('\n');
   };
-  for (const el of Object.values(inputs)) el.addEventListener('input', updateReadout);
-  import(genUrl('/sim/content/steamKnight.js')).then((m) => { sim = m; updateReadout(); }, () => { readout.textContent = 'Airstrike numbers: the sim module did not load.'; });
+  // the music block's entrance readout: battle s from the entrance to his touchdown with the values above — the sim's own
+  // `entranceTouchdownIn(c, n)` when it has one, else its plan (beginEntrance: the waves, then the landing clip's 0.4 s);
+  // null until the sim module is here (called while the panel is still being built, before `sim` exists)
+  function touchdownIn() {
+    try {
+      if (!sim) return null;
+      const c = {};
+      for (const [k] of FIELDS) { const v = val(k); if (v !== undefined) c[k] = v; }
+      const n = c.airPerWave !== undefined ? Math.max(1, Math.floor(c.airPerWave)) : 8;
+      if (typeof sim.entranceTouchdownIn === 'function') return sim.entranceTouchdownIn(c, n);
+      if (c.airDmg === undefined) return 0.4;
+      const fall = c.airFall ?? 0, offs = sim.airOffsets(c, n), span = sim.airSpan(c, fall, offs);
+      return (sim.airWaves(c) - 1) * span + Math.max(span, fall + offs[offs.length - 1]) + 0.4;
+    } catch { return null; }
+  }
+  for (const el of Object.values(inputs)) el.addEventListener('input', () => { updateReadout(); mus.refresh(); });
+  import(genUrl('/sim/content/steamKnight.js')).then((m) => { sim = m; updateReadout(); mus.refresh(); }, () => { readout.textContent = 'Airstrike numbers: the sim module did not load.'; });
   updateReadout();
   return {
     /** The flag object for the BattleSpec (`spec.flags.steamKnight`), or null when off. */
@@ -288,9 +296,13 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
       return out;
     },
     /** The audio manager's BGM key of the picked music (audio.js STEAM_KNIGHT_BGM), or null: the round's own. */
-    bgm() { return on.checked && music.value !== '0' ? `steamKnight:${music.value}` : null; },
+    bgm() { return on.checked ? mus.key() : null; },
+    /** The picked track's beat drop (s on the track as it plays): his touchdown lands on it (flow v2 A2). */
+    drop() { return mus.drop(); },
+    /** The music readout again (the battle speed changed). */
+    musicRefresh() { mus.refresh(); },
     write(p) {
-      if (on.checked && music.value !== BGM_START) p.set('sk-bgm', music.value); else p.delete('sk-bgm');
+      mus.write(p, on.checked);
       if (on.checked) p.set('sk', '1'); else p.delete('sk');
       if (resist.checked) p.set('sk-resist', '1'); else p.delete('sk-resist');
       if (on.checked && !drag.checked) p.set('sk-drag', '0'); else p.delete('sk-drag');
