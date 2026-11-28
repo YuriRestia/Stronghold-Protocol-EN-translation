@@ -295,7 +295,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // orange tip) drawn behind it; the smoke is the fx atlas's own `smoke` puff
   // (the user, 2026-11-28: "the missiles should be shorter, the red seeker should be in line with the missile body ...
   // very simplified looking": a stubby white tube, two fins, a red front as wide as the body, one black outline)
-  const M_W = 40, M_H = 76, M_LEN_TILES = 0.32;
+  // (and: "The missiles should get color and shading similar to other shells. It currently looks like a child's drawing":
+  // the same shape drawn at twice the pixels with a round metal body — dark edges, a bright stripe off-centre, a soft
+  // shadow side —, shaded fins, a dark nozzle ring at the tail and a glossy red seeker)
+  const M_W = 80, M_H = 152, M_LEN_TILES = 0.32;
   let mTex = null, gTex = null, fTex = null;
   const bodies = new Set();   // { sp, glow, flame, until, rot }
   const missileTextures = () => {
@@ -304,16 +307,36 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     c.width = M_W; c.height = M_H;
     const g = c.getContext('2d');
     g.lineJoin = 'round';
-    const shape = (draw, fill) => { g.beginPath(); draw(); g.fillStyle = fill; g.fill(); g.lineWidth = 3; g.strokeStyle = '#000'; g.stroke(); };
-    // tail fins (the missile points down: the tail is at the top), flat white
-    for (const s of [-1, 1]) shape(() => { g.moveTo(20 + s * 7, 20); g.lineTo(20 + s * 16, 6); g.lineTo(20 + s * 16, 3); g.lineTo(20 + s * 7, 6); g.closePath(); }, '#ffffff');
-    // the body: one straight tube, flat white, its front cut square with a short chamfer (the user, 2026-11-28: "more
-    // squarish"); the front's last part is the red seeker, as wide as the body — no lens sticking out
-    const body = () => { g.moveTo(13, 4); g.lineTo(27, 4); g.lineTo(27, 69); g.lineTo(25, 72); g.lineTo(15, 72); g.lineTo(13, 69); g.closePath(); };
-    g.beginPath(); body(); g.fillStyle = '#ffffff'; g.fill();
-    g.save(); g.beginPath(); body(); g.clip(); g.fillStyle = '#e01a14'; g.fillRect(0, 61, M_W, 12); g.restore();
-    g.lineWidth = 2; g.strokeStyle = '#000'; g.beginPath(); g.moveTo(13, 61); g.lineTo(27, 61); g.stroke();
-    g.beginPath(); body(); g.lineWidth = 3; g.stroke();
+    const OUT = 5;   // the black outline (2.5 px of the old texture's 3 at half the size)
+    // a round body's shading across x0..x1: dark rim, lit side, a bright stripe, then the shadow side
+    const round = (x0, x1, stops) => { const l = g.createLinearGradient(x0, 0, x1, 0); for (const [k, col] of stops) l.addColorStop(k, col); return l; };
+    const METAL = [[0, '#7d848f'], [0.18, '#d9dde3'], [0.34, '#ffffff'], [0.42, '#f4f6f8'], [0.7, '#b9bec6'], [1, '#5f6670']];
+    const RED = [[0, '#6e0606'], [0.2, '#d4221a'], [0.36, '#ff7a64'], [0.46, '#ff3a2a'], [0.75, '#b8100c'], [1, '#520303']];
+    const cx = M_W / 2, R = 14;   // the body's middle and half width
+    // tail fins (the missile points down: the tail is at the top), lit on their outer edge
+    for (const s of [-1, 1]) {
+      g.beginPath(); g.moveTo(cx + s * R, 44); g.lineTo(cx + s * 33, 14); g.lineTo(cx + s * 33, 6); g.lineTo(cx + s * R, 14); g.closePath();
+      g.fillStyle = round(cx + s * R, cx + s * 33, [[0, '#9aa1ab'], [0.6, '#e6e9ee'], [1, '#c3c8cf']]); g.fill();
+      g.lineWidth = OUT; g.strokeStyle = '#000'; g.stroke();
+    }
+    // the nozzle ring at the tail, dark metal
+    g.beginPath(); g.rect(cx - R + 4, 2, 2 * R - 8, 10);
+    g.fillStyle = round(cx - R + 4, cx + R - 4, [[0, '#1d2026'], [0.35, '#5a606b'], [1, '#14161a']]); g.fill();
+    g.lineWidth = OUT; g.strokeStyle = '#000'; g.stroke();
+    // the body: one straight tube, its front cut square with a short chamfer (the user, 2026-11-28: "more squarish");
+    // the front's last part is the red seeker, as wide as the body — no lens sticking out
+    const body = () => { g.moveTo(cx - R, 10); g.lineTo(cx + R, 10); g.lineTo(cx + R, 138); g.lineTo(cx + R - 5, 145); g.lineTo(cx - R + 5, 145); g.lineTo(cx - R, 138); g.closePath(); };
+    g.beginPath(); body(); g.fillStyle = round(cx - R, cx + R, METAL); g.fill();
+    g.save(); g.beginPath(); body(); g.clip();
+    // a seam and a faint panel line on the metal, and the red seeker's glossy front with its sheen
+    g.fillStyle = 'rgba(40,46,56,0.55)'; g.fillRect(0, 50, M_W, 2); g.fillRect(0, 98, M_W, 1.5);
+    g.fillStyle = round(cx - R, cx + R, RED); g.fillRect(0, 120, M_W, 30);
+    const sheen = g.createLinearGradient(0, 120, 0, 146); sheen.addColorStop(0, 'rgba(255,255,255,0.35)'); sheen.addColorStop(0.4, 'rgba(255,255,255,0)'); sheen.addColorStop(1, 'rgba(0,0,0,0.25)');
+    g.fillStyle = sheen; g.fillRect(0, 120, M_W, 30);
+    g.fillStyle = 'rgba(255,235,230,0.85)'; g.fillRect(cx - 6, 124, 3, 12);
+    g.restore();
+    g.lineWidth = 3; g.strokeStyle = '#000'; g.beginPath(); g.moveTo(cx - R, 120); g.lineTo(cx + R, 120); g.stroke();
+    g.beginPath(); body(); g.lineWidth = OUT; g.stroke();
     mTex = P.Texture.from(c);
     const gc = document.createElement('canvas');
     gc.width = gc.height = 64;
@@ -361,19 +384,19 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const k = (M_LEN_TILES * s) / M_H, sn = Math.sin(b.rot), cs = Math.cos(b.rot);
     b.sp.position.set(x, y); b.sp.rotation = b.rot; b.sp.scale.set(k, k); b.sp.visible = true;
     // the seeker's glow at the nose, blinking
-    const nose = 0.37 * M_H * k;   // the red front's middle (y 61-72 of 76)
+    const nose = 0.37 * M_H * k;   // the red front's middle (y 120-145 of 152)
     // (a small blink on the lens, not a blob)
-    b.glow.position.set(x - sn * nose, y + cs * nose); b.glow.scale.set(k * 0.4, k * 0.4);
+    b.glow.position.set(x - sn * nose, y + cs * nose); b.glow.scale.set(k * 0.8, k * 0.8);   // (k is per texture pixel: the 2x texture halves it)
     b.glow.alpha = 0.35 + 0.35 * Math.sin(shellT * 28); b.glow.visible = true;
     // the flame on its tail, pointing back along its heading, flickering
-    const tail = 0.45 * M_H * k, tx = x + sn * tail, ty = y - cs * tail;
+    const tail = 0.48 * M_H * k, tx = x + sn * tail, ty = y - cs * tail;
     // (its texture's tip is up, as the body's tail: turned as the body is, it points back — turned 180° more, as it was,
     // it lay under the body, out of sight)
     b.flame.position.set(tx, ty); b.flame.rotation = b.rot;
     const fl = 0.85 + 0.3 * Math.random();
-    b.flame.scale.set(k * 0.75, k * 0.75 * fl); b.flame.visible = true;
+    b.flame.scale.set(k * 1.5, k * 1.5 * fl); b.flame.visible = true;
     // the smoke trail: a grey puff every 7 px of its way, growing and fading over a second where it was left
-    const tipX = tx + sn * 64 * k * 0.6, tipY = ty - cs * 64 * k * 0.6;
+    const tipX = tx + sn * 64 * k * 1.2, tipY = ty - cs * 64 * k * 1.2;
     if (f.sx == null || Math.hypot(tipX - f.sx, tipY - f.sy) >= 7) {
       f.sx = tipX; f.sy = tipY;
       if (fx._room?.() !== false) {
@@ -433,7 +456,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // from the camera (the perspective shortens them) and the reskin's trails behind it. Measured in the game at the same
   // moments, the reskin's drill runs about 0.75 of the steam shell's length at size 1 — a side-on viewer shot (0.2) was
   // wrong, it saw the reskin's shell almost head-on
-  const AP_SCALE = 0.35;
+  // (re-measured the same day against the rising old shell, by area: 0.73 — sandbox-steamknight.js START.shellSize)
+  const AP_SCALE = 0.73;
   const shellScale = (size) => (Number(size) > 0 ? Math.min(2, Number(size)) : AP_SCALE);
   /** Turns a flying effect along unit direction u (battle frame), as the wiring turns a flight: yaw in the board plane,
    *  pitch with the climb (vfx/wiring.js flights). */

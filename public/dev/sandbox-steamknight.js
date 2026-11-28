@@ -39,8 +39,8 @@ const START = Object.freeze({
   airFall: 5.5,
   // [ASSUMED] at most 8 missiles a wave of the airstrike, 3 waves; user OK 2026-11-28 ("let's go with 8 missiles in one wave")
   airPerWave: 8,
-  // [ASSUMED] the artillery's steam shell drawn at 0.35 of its own size (0.5 "too big", 0.2 "too small": the user, 2026-11-28), waiting for the user's OK
-  shellSize: 0.35,
+  // [ASSUMED] the artillery's steam shell drawn at 0.73 of its own size going up: the old shell's area at the same moments of the rise (its drill about 110 x 16 px, the steam shell's 41 x 10 at 0.35; the user, 2026-11-28: 0.35 "seems too small ... around 0.44 for me"), waiting for the user's OK
+  shellSize: 0.73,
   // [ASSUMED] the steam shell drawn at 0.8 of its own size coming down: measured against the old shell at the same moment of a fall (its drill about 100 px long by 14 wide, the steam shell's 35 by 8 at 0.35: about the same area at 0.8), waiting for the user's OK
   shellDownSize: 0.8,
 });
@@ -61,7 +61,7 @@ const FIELDS = [
   ['airRadius', 'Airstrike blast radius', 'tiles', START.airRadius, 0.05, 'start value, you set it: every enemy this close to a missile\'s impact is hit; empty = its target alone'],
   ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; each wave lands before the next fires, so he stays up about 3 × (this + 0.53 s)'],
-  ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.35'],
+  ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.73'],
   ['shellDownSize', 'Artillery shell size falling (look only)', '×', START.shellDownSize, 0.05, 'start value, you set it: the steam shell\'s drawn size coming down, 1 = its own; empty = the size going up'],
   ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
