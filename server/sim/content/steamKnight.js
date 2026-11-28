@@ -12,7 +12,7 @@
 // after a landing and the wait limit have NO official source: they are PANEL VALUES (`flags.steamKnight.*`), read here
 // without a default — a missing one switches that part off (no dash / no extra damage), never a guessed number.
 
-import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK } from '../constants.js';
+import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
@@ -237,6 +237,28 @@ export function steamKnightKit(bb, raw) {
       };
       // walking up to an enemy in reach that nobody blocks: no swing starts on the way
       const CLOSE = 'sk:close';
+      /** His leap is due (the leap timer; a dash speed set, else no leap). */
+      const leapDue = () => sk.clock >= sk.leapAt - 1e-9 && has(cfg().dashSpeed) && cfg().dashSpeed > 0;
+      // a queued action (the leap, the Pile Driver): no new swing starts until it does. Only ever put on between swings —
+      // never during a cast, which a disarm cancels
+      const HOLD = 'sk:queued';
+      const queueHold = (on) => {
+        if (on && !unit.findBuff(HOLD)) battle.addBuff(unit, { key: HOLD, persist: true, allowDead: true, flags: { disarm: true } });
+        if (!on && unit.findBuff(HOLD)) battle.removeBuff(unit, HOLD);
+      };
+      /**
+       * When his last swing's clip ends, as the view plays it: the client stretches the whole attack clip by the scale that
+       * puts its strike frame on the hit — the interval over the clip's length, clamped (server/sim/ai.js allyCastWindup,
+       * render/app/windup.js) — so it ends that clip × scale after the cast. It follows his attack speed.
+       * [src: data/tokens.json enemy_1533_stmkgt attackAnim (Attack_A 2 s, strike 1.133 s)]
+       */
+      const swingEnd = () => {
+        if (!Number.isFinite(unit.lastCastAt)) return -Infinity;   // he has not swung: nothing to wait for
+        const a = unit.def?.attackAnim, iv = unit.s.interval;
+        if (!a || !(a.dur > 0) || !(iv > 0)) return unit.lastCastAt + CLIP.attackLen;
+        const max = Number.isFinite(a.maxScale) ? (a.maxScale < 0 ? Infinity : a.maxScale) : ALLY_ANIM_SCALE_MAX;
+        return unit.lastCastAt + a.dur * Math.min(max, Math.max(ALLY_ANIM_SCALE_MIN, iv / a.dur));
+      };
       const closing = (on) => {
         if (on && !unit.findBuff(CLOSE)) battle.addBuff(unit, { key: CLOSE, persist: true, allowDead: true, flags: { disarm: true } });
         if (!on && unit.findBuff(CLOSE)) battle.removeBuff(unit, CLOSE);
@@ -250,7 +272,10 @@ export function steamKnightKit(bb, raw) {
       battle.on('hit', (ctx) => {
         if (ctx.source !== unit || !ctx.dmg?.isAttack || !ctx.target || ctx.target.side !== 'enemy') return;
         sk.attacks++;
+        // charged: no new swing starts (the Pile Driver comes next), and it waits for this swing's clip to end (below)
         if (sk.attacks >= ZAN_SP) sk.zanReady = true;
+        // a queued action (the leap, the Pile Driver): the swing that was in progress has landed, no new one starts
+        if (sk.phase === 'fight' && (leapDue() || sk.zanReady)) queueHold(true);
       }, { owner: unit });
 
       // ---- his normal attacks take the enemies he blocks (the user, 2026-11-24: "attack all enemies he blocks"):
@@ -540,15 +565,63 @@ export function steamKnightKit(bb, raw) {
         return airSpan(c, fall, offs);
       };
 
-      // ---- the standing Zantetsuken (his official charge, no dash): stance, then thrust; 3 hits at its strike frame
+      // ---- the Pile Driver (flow v2 D, the user, 2026-11-28: "how about calling it pile driver?"; the official data's
+      // skill key stays Zantetsuken): his standing pile bunker hit, charged by 4 of his attacks (the official spCost).
+      // A quick draw (Z1: the stance clip from `pileDrawFrom` s on; cleared = the whole official 5 s stance), then one
+      // hit (P1: the official 3 × 1.25 ATK as one, 3.75 ATK) on every enemy he blocks, driving on through them into the
+      // line behind (P2) for `pileReach` tiles with the L4 falloff: each enemy takes 1 − `pileDrop` × the enemies the
+      // stake has passed through, at least `pileMin`. Only the blocked ones take it whole, ignore `pilePierce` of their DEF
+      // (P3) and have their DEF cracked by `pileCrack` for `pileCrackDur` s (P4) — the user: "P3 is yes but only for
+      // enemies he blocks, Same for P4". All panel values.
+      // The quick draw is the stance clip's end at its own speed, not the whole clip sped up (the user, 2026-11-28: "instead
+      // of accelerating the windup, the initial part of it should be cut to a convenient point"; their pick from its
+      // frames: 1.5 s, the arm raised): `pileDrawFrom` s into Skill_1_Begin_A, so the draw lasts 5 − that
+      const drawFrom = () => (has(cfg().pileDrawFrom) ? Math.min(cfg().pileDrawFrom, CLIP.stanceBeginLen - 0.1) : 0);
       const startZan = (target) => {
         sk.zanReady = false;
         sk.attacks = 0;
         zanning(true);
-        setPhase('zan', { target, zanHit: false });
-        phaseFx('skStance', { dur: CLIP.stanceBeginLen });
-        battle.fx('steamKnight', { id: unit.id, kind: 'stance', x: unit.x, y: unit.y, castDur: CLIP.stanceBeginLen + CLIP.blowLen });
-        holdSound(CLIP.stanceBeginLen);
+        const from = drawFrom(), w = CLIP.stanceBeginLen - from;
+        setPhase('zan', { target, zanHit: false, windup: w });
+        // the clip at its own length (no speed change), started `from` s in (the view's form `lead`); `blend`: how long the
+        // view cross-fades from his stance into it (a look only; the user, 2026-11-28: "the interpolation happens too fast")
+        phaseFx('skStance', { dur: CLIP.stanceBeginLen, lead: from, ...(has(cfg().pileBlend) ? { blend: cfg().pileBlend } : {}) });
+        // `pileStance` (the contract's rename of the Zantetsuken's `stance`; the boost's charge keeps `stance`)
+        battle.fx('steamKnight', { id: unit.id, kind: 'pileStance', x: unit.x, y: unit.y, castDur: w + CLIP.blowHit, windup: w, from });
+        // the clip's own zan_hold sound at its 2.5 s, if the cut leaves it in
+        if (from <= 2.5) {
+          const ph = sk.phase;
+          battle.after(2.5 - from, () => { if (unit.alive && sk.phase === ph) battle.fx('steamKnight', { id: unit.id, kind: 'zanHold', x: unit.x, y: unit.y }); }, { owner: unit });
+        }
+      };
+      /** The Pile Driver's hit: blocked (or, with none, the one in front) whole, then the line behind with the falloff. */
+      const pileHit = (c) => {
+        const blocked = (unit.blocking || []).filter((e) => e.alive);
+        const first = blocked.length ? blocked : [zanTarget()].filter(Boolean);
+        if (!first.length) return;
+        const d = unit.fwd, along = (e) => (e.y - unit.y) * d[0] + (e.x - unit.x) * d[1];
+        const side = (e) => Math.abs((e.y - unit.y) * d[1] - (e.x - unit.x) * d[0]);
+        const amount = unit.s.atk * ZAN_TIMES * ZAN_SCALE;
+        const drop = has(c.pileDrop) ? c.pileDrop : 0, min = has(c.pileMin) ? Math.min(1, c.pileMin) : 0;
+        const hits = first.map((e) => ({ e, k: 1, blocked: blocked.includes(e) }));
+        if (has(c.pileReach) && c.pileReach > 0) {
+          const from = Math.max(...first.map(along));
+          const line = groundFoes(battle, unit).filter((e) => !first.includes(e) && side(e) < 0.5 && along(e) > from + 1e-9 && along(e) <= from + c.pileReach + 1e-9);
+          line.sort((a, b) => along(a) - along(b) || a.id - b.id);
+          line.forEach((e, i) => hits.push({ e, k: Math.max(min, 1 - drop * (first.length + i)), blocked: false }));
+        }
+        const pushes = [];
+        for (const { e, k, blocked: b } of hits) {
+          // the push the way he faces, dead or alive (the user, 2026-11-25), by its own panel force
+          pushes.push(readyPush(e, c.zanPushForce, d));
+          const pierce = b && has(c.pilePierce) ? Math.min(1, c.pilePierce) : 0;
+          if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierce, tags: ['steamKnight', 'pileDriver'] });
+          if (b && e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
+            battle.addBuff(e, { key: 'sk:pileCrack', duration: c.pileCrackDur, mods: { defPct: -Math.min(1, c.pileCrack) } });
+          }
+          battle.fx('steamKnight', { id: unit.id, kind: 'zanHit', x: e.x, y: e.y, target: e.id, k: Math.round(k * 1000) / 1000, blocked: b });
+        }
+        pushLater(pushes);
       };
       const zanTarget = () => {
         const t = sk.target;
@@ -999,7 +1072,7 @@ export function steamKnightKit(bb, raw) {
             break;
           case 'zan': {
             contactBlock();   // he blocks through the Zantetsuken's charge too (the user, 2026-11-24)
-            if (sk.t < CLIP.stanceBeginLen - 1e-9) break;
+            if (sk.t < (sk.windup ?? CLIP.stanceBeginLen) - 1e-9) break;
             setPhase('zanBlow', { target: sk.target, zanHit: false });
             // lead 0: the clip and the hit play on one feed, so its strike frame is the hit (the form's own 0.2 s lead put
             // the pile out before the hit's sound and burst — the user, 2026-11-24)
@@ -1010,17 +1083,7 @@ export function steamKnightKit(bb, raw) {
             contactBlock();   // and through its thrust: the enemies he held take its three hits
             if (!sk.zanHit && sk.t >= CLIP.blowHit - 1e-9) {
               sk.zanHit = true;
-              // every enemy he blocks takes the three hits (the user, 2026-11-24); with none blocked, the one in front
-              const blocked = (unit.blocking || []).filter((e) => e.alive);
-              const t = blocked.length ? null : zanTarget();
-              // and is pushed the way he faces (his thrust), dead or alive (the user, 2026-11-25), by its own panel force
-              const pushes = [];
-              for (const x of blocked.length ? blocked : t ? [t] : []) {
-                pushes.push(readyPush(x, c.zanPushForce, unit.fwd));
-                for (let i = 0; i < ZAN_TIMES; i++) battle.dealDamage(unit, x, { amount: unit.s.atk * ZAN_SCALE, type: dmgType, isSkill: true, tags: ['steamKnight', 'zantetsuken'] });
-                battle.fx('steamKnight', { id: unit.id, kind: 'zanHit', x: x.x, y: x.y, target: x.id });
-              }
-              pushLater(pushes);
+              pileHit(c);
             }
             if (sk.t >= CLIP.blowLen - 1e-9) {
               zanning(false);
@@ -1040,10 +1103,25 @@ export function steamKnightKit(bb, raw) {
             bunker(false);
             if (!unit.findBuff('sk:contact')) battle.addBuff(unit, { key: 'sk:contact', persist: true, allowDead: true, flags: { noNewBlock: true } });
             refreshKeys();
-            if (sk.clock >= sk.leapAt - 1e-9 && has(c.dashSpeed) && c.dashSpeed > 0 && startLeap()) break;
+            // ---- his queued actions, the leap and the Pile Driver, one rule (the user, 2026-11-28: "both leap and pile
+            // driver follow the same rule, queue after the current attack, and let it return to normal (by not having
+            // extra attacks once it's commanded), and it must work even if his attack speed increases"): once one is
+            // commanded no new swing starts (`hold`); a swing in progress is never cancelled (its cast lands; the 'hit'
+            // hook above holds the next one); the action starts when that swing's clip has played out at the speed it
+            // was played (swingEnd: it scales with his attack speed). The leap first; it needs somewhere to land.
+            // (`queueHold` is the hold; `hold` below is the boost drag's)
+            const leapNow = leapDue() && bestLanding();
+            const pileNow = !leapNow && sk.zanReady && zanTarget();
+            if (leapNow || pileNow) {
+              if (!unit.cast) {
+                queueHold(true);
+                if (battle.time >= swingEnd() - 1e-9) {
+                  if (leapNow) { const up = startLeap(); queueHold(false); if (up) break; }
+                  else { const t = zanTarget(); sk.target = t; startZan(t); queueHold(false); break; }
+                }
+              }
+            } else queueHold(false);
             contactBlock();
-            // 4 SP: the standing Zantetsuken on the enemy in front of him (blocked, else the nearest in reach)
-            if (sk.zanReady && !unit.cast) { const t = zanTarget(); if (t) { sk.target = t; startZan(t); break; } }
             if (unit.blocking.length) { closing(false); break; }   // blocking: he stays
             closing(stepToward(dt) === true);
           }

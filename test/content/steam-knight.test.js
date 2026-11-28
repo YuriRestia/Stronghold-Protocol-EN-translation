@@ -11,6 +11,7 @@ const PANEL = { enabled: true, dashSpeed: 6, dmgPerTile: 0.5, sideDamage: 0.5, s
 const ENEMIES = {
   enemy_elite: enemyRec({ key: 'enemy_elite', rank: 'ELITE', hp: 1e7, speed: 0, def: 0 }),
   enemy_norm: enemyRec({ key: 'enemy_norm', hp: 1e6, speed: 0, def: 0 }),
+  enemy_armored: enemyRec({ key: 'enemy_armored', hp: 1e7, speed: 0, def: 400 }),
 };
 
 function field({ panel = PANEL, enemies = [] } = {}) {
@@ -58,7 +59,7 @@ test('the side enemies are shoved and hit, a friendly operator never is, and eve
   k.mem.sk.beginLanding(5, 10, [0, 1]);
   const y0 = side.y;
   const phases = [];
-  h.runUntil((b) => { const p = k.mem.sk.phase; if (phases[phases.length - 1] !== p) phases.push(p); return b.time > 36; }, 45);   // the leap at 25 s, its landing, then the official 5 s stance
+  h.runUntil((b) => { const p = k.mem.sk.phase; if (phases[phases.length - 1] !== p) phases.push(p); return b.time > 42; }, 50);   // the leap at 25 s (after his swing and a Pile Driver), its landing, then the official 5 s stance
   assert.ok(Math.abs(side.y - y0) > 0.5 || side.hp < side.s.maxHp, 'the side enemy was thrown or hit');
   assert.ok(elite.hp < elite.s.maxHp, 'the elite took the blow');
   const hurt = h.hooksOf('damaged').filter((c) => c.source === k && c.target.side === 'ally');
@@ -265,7 +266,7 @@ test('the leap may land on an operator\'s tile: an operator there does not chang
   assert.deepEqual(land([{ uid: 1, chessId: 'chess_char_4_07_b', row: free[0], col: free[1] }]), free);
 });
 
-test('the Zantetsuken pushes what it hits by its own force, and not without one', () => {
+test('the Pile Driver pushes what it hits by its own force, and not without one', () => {
   const run = (zanPushForce) => {
     const h = field({ panel: { ...PANEL, blockCnt: 1, zanPushForce } });
     const k = spawnSteamKnight(h.b, 'p1');
@@ -763,6 +764,92 @@ test('no landing hit with its damage cleared', () => {
   assert.equal(skFx(h, 'landingHit').length, 0);
   assert.equal(near.hp, hp0);
 });
+
+// ---- piece 4: the Pile Driver (decision D)
+test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the line behind with the L4 falloff', () => {
+  const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 };
+  const h = field({ panel: { ...PANEL, blockCnt: 1, ...PILE } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);   // the landing and its bunker are over
+  const at = (key, dx) => { const e = h.spawn(key, { pos: [Math.round(k.y), Math.min(10, Math.round(k.x + dx))] }); e.x = k.x + dx; e.y = k.y; return e; };
+  const held = at('enemy_armored', 0.6);   // blocked
+  const b1 = at('enemy_norm', 1.6), b2 = at('enemy_norm', 2.6), out = at('enemy_norm', 4.0);   // the line: 1, 2 behind; out of reach
+  h.runUntil(() => k.blocking.includes(held), 5);
+  const def0 = held.s.def;
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 10);
+  const t0 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow', 6);
+  assert.ok(Math.abs(h.b.time - t0 - 3.5) < 2 / 30, `the draw: the clip from 1.5 s, ${(h.b.time - t0).toFixed(2)} s`);
+  const st = h.events.find((e) => e[0] === 'fx' && e[1] === 'phase' && e[4]?.form === 'skStance' && e[4]?.lead === 1.5);
+  assert.ok(st && st[4].dur === 5, 'the stance clip at its own length, started 1.5 s in');
+  const hp = [held, b1, b2, out].map((e) => e.hp);
+  h.runUntil(() => k.mem.sk.zanHit, 2);
+  const A = k.s.atk * 3.75, got = [held, b1, b2, out].map((e, i) => hp[i] - e.hp);
+  const near = (a, b) => Math.abs(a - b) < 1e-6 * A + 1;
+  assert.ok(near(got[0], A - 400 * 0.5), `blocked: whole, half its DEF ignored (${got[0]} vs ${A - 200})`);
+  assert.ok(near(got[1], 0.8 * A), `1 passed: 80 % (${got[1] / A})`);
+  assert.ok(near(got[2], 0.6 * A), `2 passed: 60 % (${got[2] / A})`);
+  assert.equal(got[3], 0, 'beyond the reach');
+  assert.ok(Math.abs(held.s.def - def0 * 0.7) < 1e-6, `DEF cracked 30 % (${held.s.def})`);
+  assert.equal(b1.findBuff('sk:pileCrack'), null, 'only the blocked crack');
+  const hits = skFx(h, 'zanHit');
+  assert.deepEqual(hits.map((f) => [f.target, f.k, f.blocked]), [[held.id, 1, true], [b1.id, 0.8, false], [b2.id, 0.6, false]]);
+  assert.equal(skFx(h, 'pileStance').length, 1);
+  h.run(5.1);
+  assert.ok(Math.abs(held.s.def - def0) < 1e-6, 'the crack wears off');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+/** The view's length of his swing clip at his attack speed (ai.js allyCastWindup's scale over Attack_A). */
+const swingLen = (k) => { const a = k.def.attackAnim; return a.dur * Math.min(2.5, Math.max(0.1, k.s.interval / a.dur)); };
+/** Fight a blocked enemy until `kind` fires; returns what happened on the way. */
+function swingThen(h, k, kind, before = () => {}) {
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  let casts = 0, strikes = 0, lastCast = k.lastCastAt, lastStrikeAt = -1, midSwing = false;
+  h.b.on('hit', (c) => { if (c.source === k && c.dmg?.isAttack && c.target === e) { strikes++; lastStrikeAt = h.b.time; } });
+  while (!skFx(h, kind).length && h.b.time < 60) {
+    h.step();
+    if (k.lastCastAt !== lastCast) { casts++; lastCast = k.lastCastAt; }
+    if (before() && k.cast) midSwing = true;
+  }
+  return { fired: skFx(h, kind).length > 0, casts, strikes, lastStrikeAt, midSwing };
+}
+
+for (const fast of [false, true]) {
+  test(`a leap due mid-swing is queued: the swing lands, plays out, no new swing, then he takes off${fast ? ' (attack speed +300)' : ''}`, () => {
+    const h = field({ panel: { ...PANEL, blockCnt: 1 } });
+    h.spawn('enemy_elite', { pos: [10, 9] });   // somewhere to leap to
+    const k = spawnSteamKnight(h.b, 'p1');
+    if (fast) h.b.addBuff(k, { key: 'test:fast', persist: true, mods: { aspd: 300 } });
+    h.run(12);
+    const r = swingThen(h, k, 'leapUp', () => k.mem.sk.clock >= k.mem.sk.leapAt);
+    assert.ok(r.fired, 'he leapt');
+    assert.ok(r.casts > 0, 'he was swinging before the leap');
+    assert.ok(r.midSwing, 'the leap came due while a swing was in progress (the case under test)');
+    assert.equal(r.casts, r.strikes, `no swing cut: ${r.casts} started, ${r.strikes} struck`);
+    // off once the swing clip has played out at his speed — after its hit, never cut short, never a swing later
+    const left = h.b.time - k.lastCastAt;
+    assert.ok(Math.abs(left - swingLen(k)) <= 2 / 30 + 1e-9, `took off at the clip's end: ${left.toFixed(3)} s after the cast, clip ${swingLen(k).toFixed(3)} s`);
+    assert.ok(h.b.time >= r.lastStrikeAt);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  });
+
+  test(`the Pile Driver follows the same rule: the charging swing plays out, then the draw${fast ? ' (attack speed +300)' : ''}`, () => {
+    const h = field({ panel: { ...PANEL, blockCnt: 1, pileDrawFrom: 1.5 } });
+    const k = spawnSteamKnight(h.b, 'p1');
+    if (fast) h.b.addBuff(k, { key: 'test:fast', persist: true, mods: { aspd: 300 } });
+    h.run(12);
+    const r = swingThen(h, k, 'pileStance');
+    assert.ok(r.fired, 'the Pile Driver came');
+    assert.equal(r.casts, 4, 'charged by 4 swings, no fifth');
+    assert.equal(r.strikes, 4);
+    const left = h.b.time - k.lastCastAt;
+    assert.ok(Math.abs(left - swingLen(k)) <= 2 / 30 + 1e-9, `the draw at the clip's end: ${left.toFixed(3)} s after the cast, clip ${swingLen(k).toFixed(3)} s`);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  });
+}
 
 // ---- piece 3: one ranged attack per leap (decision C)
 test('one ranged attack per leap: the entrance airstrike, then artillery leap, airstrike leap, alternating', () => {
