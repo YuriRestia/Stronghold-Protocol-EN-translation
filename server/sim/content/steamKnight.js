@@ -12,7 +12,7 @@
 // after a landing and the wait limit have NO official source: they are PANEL VALUES (`flags.steamKnight.*`), read here
 // without a default — a missing one switches that part off (no dash / no extra damage), never a guessed number.
 
-import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from '../constants.js';
+import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX, UNBALANCE_MIN, MIN_DAMAGE_RATIO } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
@@ -35,6 +35,7 @@ const CLIP = Object.freeze({
   leapUpLen: 1.2,         // FlyToMoon: Skill_2_Begin_A 1.2 s
   landLen: 1.5,           // DownToTile: Skill_2_End_A 1.5 s (the only landing clip)
   landTouch: 0.4,         // its touchdown: bone Common's translate falls from 4952 to 0 at key 0.400 (skel Skill_2_End_A)
+  boostLen: 1,            // Boost_A 1 s (the official Boost skill's animKey "Boost")
 });
 // The artillery opening (the user, 2026-11-27: after a landing "he would use the artillery attack first to shell the
 // targets a few times before going into his boost attack"; "8 shells, but when each comes down it's 5 shells attacking
@@ -101,8 +102,13 @@ const inBlast = (e, x, y, r) => (e.x - x) * (e.x - x) + (e.y - y) * (e.y - y) <=
 
 // Zantetsuken [src: official enemy_database enemy_1533_stmkgt skills Zantetsuken]: times 3, atk_scale 1.25, spCost 4
 const ZAN_TIMES = 3, ZAN_SCALE = 1.25, ZAN_SP = 4;
-// Boost [src: official enemy_database skills Boost]: move_speed +0.3, attack_speed +100, cooldown 45, initCooldown 25
-const BOOST_MOVE = 0.3, BOOST_ASPD = 100, LEAP_CD = 45, LEAP_FIRST = 25;
+// Boost [src: official enemy_database skills Boost]: move_speed +0.3, attack_speed +100 (its cooldown 45 / initCooldown 25
+// timed the leap until flow v2: the steam gauge decides it now)
+const BOOST_MOVE = 0.3, BOOST_ASPD = 100, BOOST_RESIST = 0.3;   // (Boost damage_resistance 0.3)
+// his second form's attack speed, pressurized [src: official enemy_database enemy_1533_stmkgt talents reborn.attack_speed 100]
+const REBORN_ASPD = 100;
+// the boosted state's extra block (B5, the user's pick, 2026-11-28: "+1 block count while boosted")
+const BOOSTED_BLOCK = 1;
 // reborn.damage_resistance 0.3 [src: official enemy_database talentBlackboard reborn.damage_resistance]
 const SECOND_FORM_RESIST = 0.3;
 
@@ -175,7 +181,7 @@ export function steamKnightKit(bb, raw) {
     trait: { attack: 'melee', dmgType, projectile: null, canHitFly: false, maxTargets: 1, hitAllBlocked: true, heal: null, noAttack: false },
     install(battle, unit) {
       const cfg = () => cfgOf(battle) ?? {};
-      const sk = unit.mem.sk = { phase: 'none', walk: null, leapAt: LEAP_FIRST, attacks: 0, t: 0, clock: 0, dir: DIRS.RIGHT, dash: null, target: null };
+      const sk = unit.mem.sk = { phase: 'none', walk: null, attacks: 0, t: 0, clock: 0, dir: DIRS.RIGHT, dash: null, target: null };
       // he blocks (user, 2026-11-24); the official enemy record has blockCnt 0, so how many is a PANEL VALUE. A cleared
       // panel field is off (`sandbox-steamknight.js`: an empty input sends nothing) — the same reading as the dash and
       // the side damage — so the fallback is 0, not 1 (the sandbox panel's own start value is 1)
@@ -183,7 +189,16 @@ export function steamKnightKit(bb, raw) {
       // his own walking speed: an ally's base is 0 (units.js), so he walked on the Boost's +0.3 alone
       // [src: official enemy_database enemy_1533_stmkgt level 0 attributes moveSpeed 0.5]
       unit.base.moveSpeed = num(battle.data.getEnemy(STEAM_KNIGHT_ID)?.stats?.moveSpeed, 0);
+      // his swing at its natural speed (the user, 2026-11-28: "Natural speed" — at his 5 s unpressurized interval the clip
+      // was stretched to 0.4×, "like everything is played in slow motion"): his attack clip may play faster with attack
+      // speed but never slower than its own 2 s (maxScale 1, read by ai.js allyCastWindup; the view times the clip from
+      // the cast's wind-up); between swings he stands ready. His own copy: the record is shared and frozen
+      if (unit.def?.attackAnim && !(unit.def.attackAnim.maxScale <= 1)) {
+        unit.def = Object.freeze({ ...unit.def, attackAnim: Object.freeze({ ...unit.def.attackAnim, maxScale: 1 }) });
+      }
       // full power from spawn: the Boost's move speed and attack speed stay on [src: Boost move_speed / attack_speed]
+      // (the user, 2026-11-28, taking B2 back: "his non boosted attack speed as it is was meant for fighting operators, not
+      // fighting enemies. I think he should always get the 100 attack speed extra")
       battle.addBuff(unit, { key: 'sk:boost', persist: true, allowDead: true, mods: { moveFlat: BOOST_MOVE, aspd: BOOST_ASPD } });
       // his stats, tunable in the sandbox panel (the user, 2026-11-24: "I would like to tune his stats"): a panel value
       // replaces the official record's (enemy_database attributes atk 1600, maxHp 65000, def 2000, baseAttackTime 5)
@@ -203,6 +218,16 @@ export function steamKnightKit(bb, raw) {
       const strikeAt = () => Math.max(1.0, reach());
 
       const setPhase = (p, extra = {}) => { sk.phase = p; sk.t = 0; Object.assign(sk, extra); };
+      // ---- his facing (the user, 2026-11-28: "he can't turn around, the man is moonwalking backwards when he's walking
+      // to an enemy to his left"): he faces where he walks, where his blocked enemies are and where he boosts. An ally's
+      // view turns only by its direction, so it is published in the snapshot (`face`, events.js; the view reads it)
+      unit.mem.publishFacing = true;
+      /** Face left or right by the sign of `dx` (a small dx keeps the facing). */
+      const faceBy = (dx) => {
+        if (Math.abs(dx) <= 0.05) return;
+        const d = dx < 0 ? 'LEFT' : 'RIGHT';
+        if (unit.dir !== d) unit.dir = d;
+      };
       const SHIELD = 'sk:untouchable';
       // Invincible only in the air and at the landing: the official leap flags him invincible from take-off to landing
       // [src: official buff stmkgt_invincible[hero_bomb]]. In the bunker (stance, dash, thrust) he can be hit but blocks
@@ -237,8 +262,185 @@ export function steamKnightKit(bb, raw) {
       };
       // walking up to an enemy in reach that nobody blocks: no swing starts on the way
       const CLOSE = 'sk:close';
-      /** His leap is due (the leap timer; a dash speed set, else no leap). */
-      const leapDue = () => sk.clock >= sk.leapAt - 1e-9 && has(cfg().dashSpeed) && cfg().dashSpeed > 0;
+      // ---- the steam gauge (flow v2 E5 + E2 + E6, the user, 2026-11-28: "Your recommendation sounds like a good idea";
+      // the reward "from 90%"). No more leap timer: the gauge fills from his fighting — each swing that lands (`gaugeHit`),
+      // each hit he takes (`gaugeHurt`), each enemy he kills (`gaugeKill`), a little every second on the ground
+      // (`gaugeSec`), all panel values. At GAUGE_EARLY he plays Boost_A and is pressurized ([Pneumatic Pressurization],
+      // his official name for the Boost: the handbook) — the lock on his leaps. Steam is then his fuel (the user,
+      // 2026-11-28: "after his boost, all gains still work normally. leap, airstrike, boosted pile driver costs like usual,
+      // only when he's idling or walking that the steam drains, and he loses boost when it reaches 0%"; the costs "leap is
+      // 15%, artillery and airstrike is free", the Breakthrough Charge 10 %): a leap pays `leapCost` at take-off, the
+      // Breakthrough Charge after it `chargeCost`; idle or walking, pressurized, he loses `gaugeDrain` a second; at 0 the
+      // pressure is gone (`vent`). From GAUGE_EARLY a Victorian in danger elsewhere (E2) or a breach (E6) calls a leap; at
+      // GAUGE_REWARD he leaps on his own, the reward leap.
+      const GAUGE_EARLY = 0.5, GAUGE_REWARD = 0.9, GAUGE_FULL = 1;   // the user's 50 %, 90 % and 100 % (steam-knight-flow-v2.md E)
+      const BOOSTED = 'sk:boosted';   // pressurized, Boost_A to 0 %: faster walk and swings, steam armour, +1 block, double charge
+      sk.gauge = 0;
+      const gaugeOn = () => !unit.hidden && sk.phase !== 'air' && sk.phase !== 'leapUp';
+      const cost = (key) => (has(cfg()[key]) ? cfg()[key] : 0);
+      /** Steam spent (a leap, the Breakthrough Charge, the idle drain); at 0 a pressurized knight loses his pressure. */
+      const gaugeSpend = (n) => {
+        if (!(n > 0)) return;
+        sk.gauge = Math.max(0, sk.gauge - n);
+        if (sk.gauge <= 1e-9 && sk.boosted) depressurize();
+        else gaugeSend();
+      };
+      /** Out of steam: the pressure is gone (`vent`: the dial drops to 0 with a burst), Boost_A again at the next GAUGE_EARLY. */
+      const depressurize = () => {
+        sk.gauge = 0;
+        sk.boosted = false;
+        if (unit.findBuff(BOOSTED)) battle.removeBuff(unit, BOOSTED);
+        battle.fx('steamKnight', { id: unit.id, kind: 'vent', x: unit.x, y: unit.y, full: false, left: 0, why: 'empty' });
+        gaugeSend(true);
+      };
+      /** The `gauge` event: on a 5 % change, a pip change, a zone change, or `force` (spawn, landing, vent). */
+      const gaugeSend = (force = false) => {
+        const v = Math.round(Math.min(1, sk.gauge) * 1000) / 1000, pips = Math.min(ZAN_SP, sk.attacks | 0);
+        const early = v >= GAUGE_EARLY - 1e-9, reward = v >= GAUGE_REWARD - 1e-9;
+        const last = sk.gaugeSent;
+        if (!force && last && Math.abs(v - last.v) < 0.05 - 1e-9 && pips === last.pips && early === last.early && reward === last.reward) return;
+        sk.gaugeSent = { v, pips, early, reward };
+        battle.fx('steamKnight', { id: unit.id, kind: 'gauge', x: unit.x, y: unit.y, v, pips, early, ...(reward ? { reward: true } : {}) });
+      };
+      const gaugeAdd = (key, n = 1) => {
+        const c = cfg();
+        if (!gaugeOn() || !has(c[key]) || !(c[key] > 0)) return;
+        sk.gauge = Math.min(1, sk.gauge + c[key] * n);
+        gaugeSend();
+      };
+      // hits he takes, and kills of his
+      battle.on('damaged', (c) => { if (c.target === unit && c.amount > 0) gaugeAdd('gaugeHurt'); }, { owner: unit });
+      battle.on('death', (c) => { if (c.killer === unit && c.unit?.side === 'enemy') gaugeAdd('gaugeKill'); }, { owner: unit });
+
+      /** A Victorian of his in danger, not at his side (E2: "elsewhere"): the neediest one more than NEAR tiles off. */
+      const NEAR = 1.5;   // [ASSUMED] not one he already stands by (his range: his tile and the 4 around it), waiting for the user's OK
+      const needOf = () => neediest(battle, (sk.members || []).filter((a) => hypot(a.x - unit.x, a.y - unit.y) > NEAR + 1e-9));
+      // ---- threat prioritization (the user, 2026-11-28: "he should leap if he can if the enemies he block cannot reach the
+      // blue box faster than the more immediately threat. Basically he needs to have some kind of threat prioritization";
+      // "lives first and strength breaking ties"). Every leap weighs two futures: he STAYS, or he GOES to a spot. In each,
+      // the enemies walking to the blue box are caught by the blockers on their way (a free block slot on a tile of their
+      // path, in the order they get there); the rest leak. The cost of a future: the lives they take (each enemy's own
+      // leak cost, `lpr`), then their strength (the hits of his it would take to kill them). Going releases the enemies
+      // he holds and puts him on the spot only once he is down (take-off to touchdown).
+      /** Seconds from his take-off to his touchdown, for the leap he would make now (its airstrike, if it brings one). */
+      const leapTime = () => {
+        const c = cfg();
+        let air = 0;
+        if (!(sk.lastRanged === 'air' || !has(c.airDmg))) {
+          const fall = has(c.airFall) ? c.airFall : 0;
+          const n = has(c.airPerWave) ? Math.max(1, Math.floor(c.airPerWave)) : Math.max(1, groundFoes(battle, unit).length);
+          const offs = airOffsets(c, n), span = airSpan(c, fall, offs);
+          air = (airWaves(c) - 1) * span + Math.max(span, fall + offs[offs.length - 1]);
+        }
+        return CLIP.leapUpLen + air + CLIP.landTouch;
+      };
+      /** His hits to kill `e` now: its HP over one hit of his ATK after its DEF / RES [src: server/sim/attack/calculation.js mitigate]. */
+      const hitsToKill = (e) => {
+        const atk = unit.s.atk;
+        const hit = dmgType === 'arts'
+          ? Math.max(atk * (1 - Math.min(100, Math.max(0, e.s.res ?? 0)) / 100), MIN_DAMAGE_RATIO * atk)
+          : Math.max(atk - Math.max(0, e.s.def ?? 0), MIN_DAMAGE_RATIO * atk);
+        return hit > 0 ? Math.ceil(e.hp / hit) : Infinity;
+      };
+      /** An enemy on its way to the blue box: its path there (tiles, from where it is), speed, ETA, leak cost, strength. */
+      const walkerOf = (e) => {
+        const legs = e.route?.legs, end = legs && legs.length ? legs[legs.length - 1] : null;
+        if (!end || !Number.isFinite(end.r) || !Number.isFinite(end.c)) return null;
+        const speed = e.s.moveSpeed * MOVE_SCALE;
+        if (!(speed > 0)) return null;
+        const path = battle.grid.findPath(Math.round(e.y), Math.round(e.x), end.r, end.c);
+        if (!path || !path.length) return null;
+        return { e, path, speed, eta: (path.length - 1) / speed, lives: num(e.lpr, 1), strength: hitsToKill(e), weight: e.blockWeight ?? 1 };
+      };
+      /**
+       * One future: `holders` [{ r, c, room, from }] (a free block slot count on a tile, there from `from` s on) catch
+       * `walkers` in the order they reach the box; returns the lives and strength that leak, and the walkers that leak.
+       */
+      const future = (holders, walkers) => {
+        const left = holders.map((h) => h.room), at = new Map();
+        holders.forEach((h, i) => { const k = h.r * 1000 + h.c; if (!at.has(k)) at.set(k, []); at.get(k).push(i); });
+        let lives = 0, strength = 0;
+        const leaked = [];
+        for (const w of walkers) {
+          let caught = false;
+          for (let i = 0; i < w.path.length && !caught; i++) {
+            const here = at.get(w.path[i][0] * 1000 + w.path[i][1]);
+            if (!here) continue;
+            for (const j of here) if (left[j] >= w.weight && i / w.speed >= holders[j].from - 1e-9) { left[j] -= w.weight; caught = true; break; }
+          }
+          if (!caught) { lives += w.lives; strength += w.strength; leaked.push(w); }
+        }
+        return { lives, strength, leaked };
+      };
+      const better = (a, b) => a.lives < b.lives || (a.lives === b.lives && a.strength < b.strength);
+      /** The field as it is now (once a tick): the walkers, the other blockers, his own hold. */
+      const threatView = () => {
+        if (sk.threat && sk.threat.t === battle.time) return sk.threat;
+        const weight = (u) => (u.blocking || []).reduce((n, e) => n + (e.alive ? (e.blockWeight ?? 1) : 0), 0);
+        const others = [];
+        for (const a of battle.allyUnits) {
+          if (a === unit || !a.alive || a.hidden || a.isFlying) continue;
+          const room = Math.floor(num(a.s.blockCnt, 0)) - weight(a);
+          if (room > 0) others.push({ r: Math.round(a.y), c: Math.round(a.x), room, from: 0 });
+        }
+        const byEta = (a, b) => a.eta - b.eta || a.e.id - b.e.id;
+        const walkers = groundFoes(battle, unit).filter((e) => e.moving && blockable(e)).map(walkerOf).filter(Boolean).sort(byEta);
+        const held = unit.blocking.filter((e) => e.alive).map(walkerOf).filter(Boolean);
+        const mine = { r: Math.round(unit.y), c: Math.round(unit.x), room: Math.floor(num(unit.s.blockCnt, 1)) - weight(unit), from: 0 };
+        const stay = future([...others, ...(mine.room > 0 ? [mine] : [])], walkers);
+        sk.threat = { t: battle.time, others, walkers, held, stay, T: leapTime(), byEta };
+        return sk.threat;
+      };
+      /** The future if he goes to `spot` ({ r, c }): his hold released, his block slots there once he is down. */
+      const goTo = (v, spot) => {
+        const me = { r: spot.r, c: spot.c, room: Math.floor(num(unit.s.blockCnt, 1)), from: v.T };
+        return future([...v.others, me], [...v.walkers, ...v.held].sort(v.byEta));
+      };
+      /** The most urgent threat he can still reach: the first walker that leaks if he stays and gets to the box after he is down. */
+      const threatSpot = (v, d) => {
+        for (const w of v.stay.leaked) {
+          if (w.eta < v.T - 1e-9) continue;
+          // ahead of it on its path, where it will be when he is down, one tile on
+          const k = Math.min(w.path.length - 1, Math.ceil(w.speed * v.T) + 1);
+          const t = freeTileNear(battle, w.path[k][1], w.path[k][0], unit);
+          if (t) return { r: t[0], c: t[1], d, w };
+        }
+        return null;
+      };
+      /**
+       * What would make him leap now, with where he lands. From GAUGE_EARLY: the most urgent threat to the blue box when
+       * going there leaks less than staying (lives, then strength); else a Victorian in need (on them) when going leaks no
+       * more than staying. At GAUGE_FULL on his own, under the same "no more" rule (else the gauge waits). Every leap at
+       * GAUGE_REWARD or more is a reward leap. null: no leap (or no dash speed set: no bunker, no leap).
+       */
+      const leapWant = () => {
+        const c = cfg();
+        if (!has(c.dashSpeed) || !(c.dashSpeed > 0)) return null;
+        // only a leap he can pay for whole: the take-off and the Breakthrough Charge after it
+        if (sk.gauge < cost('leapCost') + cost('chargeCost') - 1e-9) return null;
+        if (sk.gauge < GAUGE_EARLY - 1e-9) return null;
+        const ps = battle.getPlayer(unit.ownerId), d = DIRS[ps ? ps.dir : 'RIGHT'] ?? DIRS.RIGHT;
+        const onOp = (a) => { const p = opSpot(battle, a); return { r: p.y, c: p.x, d }; };
+        // (the user, 2026-11-28: "only at 100% does he leap on his own, it's just that 90% leap already gives him the reward,
+        // the 10% from 90 to 100 will be given as extra gauge when he lands"): every leap at GAUGE_REWARD or more is a
+        // reward leap, whatever called it; on his own only at GAUGE_FULL
+        const reward = sk.gauge >= GAUGE_REWARD - 1e-9;
+        const v = threatView();
+        const ok = (spot, strict) => { const go = goTo(v, spot); return strict ? better(go, v.stay) : !better(v.stay, go); };
+        const threat = threatSpot(v, d);
+        if (threat && ok(threat, true)) return { kind: 'threat', reward, spot: { r: threat.r, c: threat.c, d } };
+        const who = needOf();
+        if (who) { const spot = onOp(who); if (ok(spot, false)) return { kind: 'need', reward, spot }; }
+        if (sk.gauge >= GAUGE_FULL - 1e-9) {
+          const m = sk.members || [];
+          const pick = weakestBlocker(m) ?? weakest(m, homeEnds(battle));
+          // (no Victorian to land on: the lane rule's spot, read again at the landing — checked as it stands now)
+          const spot = pick ? onOp(pick) : bestLanding();
+          if (spot && ok(spot, false)) return { kind: 'full', reward: true, spot: pick ? spot : null };
+        }
+        return null;
+      };
+      const leapDue = () => !!leapWant();
       // a queued action (the leap, the Pile Driver): no new swing starts until it does. Only ever put on between swings —
       // never during a cast, which a disarm cancels
       const HOLD = 'sk:queued';
@@ -271,11 +473,15 @@ export function steamKnightKit(bb, raw) {
       // [src: official enemy_database enemy_1533_stmkgt skills Zantetsuken spCost 4, times 3, atk_scale 1.25]
       battle.on('hit', (ctx) => {
         if (ctx.source !== unit || !ctx.dmg?.isAttack || !ctx.target || ctx.target.side !== 'enemy') return;
-        sk.attacks++;
+        // once a swing, however many enemies it hits (the user, 2026-11-28: a swing on 4 blocked enemies charged it at
+        // once); B4: double while boosted
+        if (sk.chargeCast !== unit.lastCastAt) { sk.chargeCast = unit.lastCastAt; sk.attacks += unit.findBuff(BOOSTED) ? 2 : 1; }
         // charged: no new swing starts (the Pile Driver comes next), and it waits for this swing's clip to end (below)
         if (sk.attacks >= ZAN_SP) sk.zanReady = true;
+        // the gauge: once a swing (not once a target)
+        if (sk.gaugeCast !== unit.lastCastAt) { sk.gaugeCast = unit.lastCastAt; gaugeAdd('gaugeHit'); } else gaugeSend();
         // a queued action (the leap, the Pile Driver): the swing that was in progress has landed, no new one starts
-        if (sk.phase === 'fight' && (leapDue() || sk.zanReady)) queueHold(true);
+        if (sk.phase === 'fight' && (leapDue() || sk.zanReady || (!sk.boosted && sk.gauge >= GAUGE_EARLY - 1e-9))) queueHold(true);
       }, { owner: unit });
 
       // ---- his normal attacks take the enemies he blocks (the user, 2026-11-24: "attack all enemies he blocks"):
@@ -300,12 +506,18 @@ export function steamKnightKit(bb, raw) {
         setPhase('drop', { dir, dur: CLIP.landLen, dash: null, target: null });
         // `look`: the panel's appearance ('empire': the Armor of the Empire texture, render/units.js steamKnightEmpire), display only
         battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap, ...(cfg().look === 'empire' ? { look: 'empire' } : {}) });
+        sk.leap = null;
+        gaugeSend(true);   // his dial shows again on the ground
+        const rw = leap ? sk.rewardLeap : null;
+        sk.rewardLeap = null;
         // the moment his feet hit the ground (the clip's touchdown): the impact look and the shake hang on it, and the
-        // landing hit lands (`r`: its radius, for the look)
+        // landing hit lands (`r`: its radius, for the look). A reward leap's (`reward`: the crest) gives back the steam
+        // it took off with above 90 % (the user: "the 10% from 90 to 100 will be given as extra gauge when he lands")
         battle.after(CLIP.landTouch, () => {
           if (!unit.alive) return;
-          battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y, r: reach() });
-          landingHit(x, y, dir);
+          battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y, r: reach(), ...(rw ? { reward: true, overflow: rw.overflow } : {}) });
+          landingHit(x, y, dir, !!rw);
+          if (rw && rw.overflow > 0) { sk.gauge = Math.min(1, sk.gauge + rw.overflow); gaugeSend(true); }
         }, { owner: unit });
       };
       // ---- the landing hit (flow v2 B, the user, 2026-11-28: "B is good"): every ground enemy within his block reach of
@@ -314,7 +526,7 @@ export function steamKnightKit(bb, raw) {
       // straight away from that point by `landForce` (the official force scale; dead bodies slide the same way). The
       // reach is the panel's block distance (the dome's edge), else the official ground block radius; a cleared damage:
       // no hit
-      const landingHit = (x, y, dir) => {
+      const landingHit = (x, y, dir, reward = false) => {
         const c = cfg();
         if (!has(c.landDmg)) return;
         const r = reach(), targets = [], pushes = [];
@@ -328,7 +540,7 @@ export function steamKnightKit(bb, raw) {
           if (c.landDmg > 0) battle.dealDamage(unit, e, { amount: unit.s.atk * c.landDmg, type: dmgType, isSkill: true, tags: ['steamKnight', 'landing'] });
         }
         pushLater(pushes);
-        battle.fx('steamKnight', { id: unit.id, kind: 'landingHit', x, y, r, targets, reward: false });
+        battle.fx('steamKnight', { id: unit.id, kind: 'landingHit', x, y, r, targets, reward });
       };
 
       /** The stance's pick, taken at once when the charge ends (the user, 2026-11-24: no waiting): an elite or boss in the
@@ -346,10 +558,13 @@ export function steamKnightKit(bb, raw) {
         shield(false);
         bunker(false);
         charging(false);
+        sk.payCharge = false;   // (a Breakthrough Charge that never started costs nothing)
         // he stays where the thrust left him (free position)
         clearForm();
         battle.fx('steamKnight', { id: unit.id, kind: 'bunkerEnd', x: unit.x, y: unit.y });
         setPhase('fight', { dash: null, target: null });
+        // back to fighting with an action queued (a charged Pile Driver, a leap): no plain swing first
+        if (sk.zanReady || leapDue()) queueHold(true);
       };
 
       const startStance = () => {
@@ -530,7 +745,7 @@ export function steamKnightKit(bb, raw) {
         // estimate, the later waves taken as long as this one: the next waves fire one span apart and he comes down once
         // the last one's span and missiles are done (the 'air' phase below)
         // (the entrance: its landing is fixed, the operator in need's tile, and so is its end, the planned touchdown)
-        const spot = sk.plan ? sk.plan.spot : bestLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
+        const spot = sk.plan ? sk.plan.spot : leapLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
         const tEnd = sk.plan ? sk.plan.T : sk.t + (airWaves(c) - 1 - i) * span + Math.max(span, fall + last);
         const along = (k) => {
           const land = fall + offs[k], dive = Math.max(AIR_DIVE_MIN, Math.min(land, AIR_DIVE));
@@ -610,10 +825,10 @@ export function steamKnightKit(bb, raw) {
           line.sort((a, b) => along(a) - along(b) || a.id - b.id);
           line.forEach((e, i) => hits.push({ e, k: Math.max(min, 1 - drop * (first.length + i)), blocked: false }));
         }
-        const pushes = [];
+        const pushes = [], away = awayFromBox();
         for (const { e, k, blocked: b } of hits) {
-          // the push the way he faces, dead or alive (the user, 2026-11-25), by its own panel force
-          pushes.push(readyPush(e, c.zanPushForce, d));
+          // the push away from the blue box, dead or alive (the user, 2026-11-25 / 2026-11-28), by its own panel force
+          pushes.push(readyAwayPush(e, c.zanPushForce, away));
           const pierce = b && has(c.pilePierce) ? Math.min(1, c.pilePierce) : 0;
           if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierce, tags: ['steamKnight', 'pileDriver'] });
           if (b && e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
@@ -652,6 +867,49 @@ export function steamKnightKit(bb, raw) {
           if (e.alive) { battle.push(e, force, { from: unit, dir: { x: dir[1], y: dir[0] }, fixed: true }); return; }
           slideBody(e, dir, pushTiles(level), pushUnbalance(level));
         };
+      };
+      /**
+       * The push of his two big blows, the Pile Driver and the Breakthrough Charge's (the user, 2026-11-28: "he should push
+       * like a normal operator, but, he should push away from the blue box … If he attacks an enemy behind him … pull
+       * towards him, then they slide past him, and joins the other enemies in the push direction"). `a` = straight away
+       * from the nearest blue box ([dRow, dCol], awayFromBox). An enemy in front of him along `a`, or level with him, goes
+       * straight out from him (an operator's push: displacement.js push from him, at the force's distance); one on his box
+       * side is pulled through him and slides on to the force's distance past his tile (one straight slide). Leaders and
+       * the push-immune stay, as in readyPush. A slide a wall or the field's edge cuts short hurts a survivor: `wallDmg` ×
+       * ATK physical (panel). A body slides the same way, with no wall hit.
+       */
+      const readyAwayPush = (e, force, a) => {
+        if (typeof force !== 'number' || !Number.isFinite(force) || (e.alive && !battle._displaceable(e))) return () => {};
+        const level = battle.forceLevel(e, force);
+        return () => {
+          if (e.hidden) return;
+          const tiles = pushTiles(level), hold = pushUnbalance(level);
+          if (!(tiles > 0)) return;
+          const vx = e.x - unit.x, vy = e.y - unit.y, d = hypot(vx, vy);
+          let dir = d > 0.05 ? [vy / d, vx / d] : a, dist = tiles;
+          if (vy * a[0] + vx * a[1] < -1e-6) {   // his box side: through him, on past him
+            const fx = unit.x + a[1] * tiles - e.x, fy = unit.y + a[0] * tiles - e.y;
+            dist = hypot(fx, fy); dir = [fy / dist, fx / dist];
+          }
+          if (!e.alive) { slideBody(e, dir, dist, hold); return; }
+          let moved;
+          if (dist === tiles) moved = battle.push(e, force, { from: unit, dir: { x: dir[1], y: dir[0] }, fixed: true });
+          else {
+            moved = battle.displace(e, { x: dir[1], y: dir[0] }, dist, { dur: hold, keepFacing: true });
+            if (hold > 0) battle._unbalance(e, moved > 0 ? hold : UNBALANCE_MIN);
+          }
+          const c = cfg();
+          if (e.alive && moved < dist - 1e-6 && has(c.wallDmg) && c.wallDmg > 0) {
+            battle.fx('steamKnight', { id: unit.id, kind: 'wallHit', x: e.x, y: e.y, target: e.id });
+            battle.dealDamage(unit, e, { amount: unit.s.atk * c.wallDmg, type: 'phys', isSkill: true, tags: ['steamKnight', 'wallHit'] });
+          }
+        };
+      };
+      /** Straight away from the nearest ally blue box, from its tile to him ([dRow, dCol]); on the box itself, his facing. */
+      const awayFromBox = () => {
+        let best = null, bd = Infinity;
+        for (const [r, cc] of homeEnds(battle)) { const d = hypot(unit.x - cc, unit.y - r); if (d < bd - 1e-9) { bd = d; best = [unit.y - r, unit.x - cc]; } }
+        return best && bd > 1e-6 ? [best[0] / bd, best[1] / bd] : unit.fwd;
       };
       /** A dead body slides `tiles` along `dir` over the tiles it may cross, in the steps of displacement.js displace. */
       const slideBody = (e, dir, tiles, dur) => {
@@ -710,6 +968,8 @@ export function steamKnightKit(bb, raw) {
 
       const startDash = (target) => {
         const dir = sk.dir;
+        // the Breakthrough Charge after a leap pays its steam now (the entrance's, before any pressure, is free)
+        if (sk.payCharge) { sk.payCharge = false; gaugeSpend(cost('chargeCost')); }
         // the charge ends with the boost: its buff gives way to the bunker's (no blocking from a body that is not on the
         // tile any more), and the enemies he held are let go
         charging(false);
@@ -771,15 +1031,12 @@ export function steamKnightKit(bb, raw) {
         // 0 tiles = the official 3 hits at 1.25 ATK; the distance boosted adds on top (panel: ATK scale per tile)
         const scale = ZAN_TIMES * ZAN_SCALE + (has(c.dmgPerTile) ? c.dmgPerTile * tiles : 0);
         battle.fx('steamKnight', { id: unit.id, kind: 'impact', x: t.x, y: t.y, tiles, dr: d.dir[0], dc: d.dir[1], target: t.id });
-        // the target and everyone he dragged take the whole blow, and are pushed along the boost, dead or alive
-        const pushes = [];
+        // the target and everyone he dragged take the whole blow, and are pushed away from the blue box (readyAwayPush),
+        // dead or alive (a body that died on the way: its weight as it was, pushed with the others)
+        const pushes = [], away = awayFromBox();
         for (const e of [t, ...d.dragged]) {
-          if (!e.alive) {
-            // a body that died on the way: its weight as it was, pushed with the others
-            if (has(c.pushForce)) { const lv = battle.forceLevel(e, c.pushForce); pushes.push(() => slideBody(e, d.dir, pushTiles(lv), pushUnbalance(lv))); }
-            continue;
-          }
-          pushes.push(readyPush(e, c.pushForce, d.dir));
+          pushes.push(readyAwayPush(e, c.pushForce, away));
+          if (!e.alive) continue;
           if (e !== t) battle.fx('steamKnight', { id: unit.id, kind: 'dragHit', x: e.x, y: e.y, target: e.id });
           battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: dmgType, isSkill: true, tags: ['steamKnight', 'bunker'] });
         }
@@ -822,9 +1079,16 @@ export function steamKnightKit(bb, raw) {
         return best;
       };
 
-      const startLeap = () => {
-        if (!bestLanding()) return false;
-        sk.leapAt = sk.clock + LEAP_CD;
+      /** Where this leap comes down: the spot the gauge's rule picked at take-off, else the old lane rule (read now). */
+      const leapLanding = () => sk.leap?.spot ?? bestLanding();
+      const startLeap = (want) => {
+        sk.leap = want;
+        if (!leapLanding()) { sk.leap = null; return false; }
+        // a reward leap (≥ GAUGE_REWARD) remembers the steam above 90 %: it comes back at the touchdown
+        sk.rewardLeap = want.reward ? { overflow: Math.max(0, Math.round((sk.gauge - GAUGE_REWARD) * 1000) / 1000) } : null;
+        // the take-off's steam (`leapCost`); the Breakthrough Charge after the landing pays its own (`chargeCost`, startDash)
+        gaugeSpend(cost('leapCost'));
+        sk.payCharge = true;
         shield(true);
         battle.releaseBlocked(unit);
         sk.walk = null;
@@ -833,15 +1097,16 @@ export function steamKnightKit(bb, raw) {
         // set falls back to the artillery
         const ranged = sk.lastRanged === 'air' || !has(cfg().airDmg) ? 'arty' : 'air';
         phaseFx('skLeapUp', { dur: CLIP.leapUpLen });
-        // (`ranged`: which one this leap brings, 'air' while he is up or 'arty' after he lands)
-        battle.fx('steamKnight', { id: unit.id, kind: 'leapUp', x: unit.x, y: unit.y, ranged });
+        // (`ranged`: which one this leap brings, 'air' while he is up or 'arty' after he lands; `why`: 'reward' at 90 %,
+        // 'need' for a Victorian in danger, 'threat' for the most urgent threat to the blue box, 'full' on his own)
+        battle.fx('steamKnight', { id: unit.id, kind: 'leapUp', x: unit.x, y: unit.y, ranged, why: want.kind, reward: !!want.reward });
         setPhase('leapUp');
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
           // the airstrike leap: he stays up for its shots ('air'), then lands straight into the boost
           if (ranged === 'air') { sk.lastRanged = 'air'; setPhase('air', { shots: 0, airNext: 0, airEnd: 0 }); airHits.clear(); return; }
           // the artillery leap: no airstrike, the artillery after the landing
-          const spot = bestLanding();   // read again at the landing: the field has moved on
+          const spot = leapLanding();   // (the lane rule is read again at the landing: the field has moved on)
           if (!spot) { endBunker(); return; }
           sk.beginLanding(spot.c, spot.r, spot.d, true, 'arty');
         }, { owner: unit });
@@ -873,7 +1138,10 @@ export function steamKnightKit(bb, raw) {
           setPhase('air', { shots: airWaves(c), airNext: 0, airEnd: 0, dir: land.d });   // no airstrike: straight down
         }
         sk.plan = { spot: land, span, T };
-        battle.fx('steamKnight', { id: unit.id, kind: 'entrance', x: land.c, y: land.r, touchdownIn: T + CLIP.landTouch, ...(sk.call ? { called: sk.call } : {}) });
+        // `touchdownIn` on the tick grid: his drop starts on the first of his ticks (the next battle tick) whose air time
+        // reaches T — at least one tick, so with no airstrike one tick after this call (Dev 89 measured the gap)
+        const landIn = Math.max(1, Math.ceil(T / TICK - 1e-6)) * TICK;
+        battle.fx('steamKnight', { id: unit.id, kind: 'entrance', x: land.c, y: land.r, touchdownIn: Math.round((landIn + CLIP.landTouch) * 1e6) / 1e6, ...(sk.call ? { called: sk.call } : {}) });
       };
 
       // ---- walking (a ground ally: tile hops; relocate keeps the tile occupancy true)
@@ -929,18 +1197,26 @@ export function steamKnightKit(bb, raw) {
         const room = unit.blocking.reduce((n, e) => n + (e.blockWeight ?? 1), 0) < Math.floor(num(unit.s.blockCnt, 1));
         // He walks only to an enemy that stands (blocked, waiting): one walking on toward the blue box outpaces him, and
         // following it was the drag the user saw.
-        let tgt = null, bd = Infinity, near = Infinity, free = null, fd = Infinity;
+        // With no enemy standing and none blocked, he goes to meet the nearest one still on its way to the blue box (farther
+        // from it than he is): it walks into contact and he blocks it (the user, 2026-11-28: "standing still waiting for
+        // the last fan enemy to come close"). Never one already past him: that was the drag.
+        const ends = homeEnds(battle);
+        const toBox = (x, y) => ends.reduce((m, [r, cc]) => Math.min(m, hypot(x - cc, y - r)), Infinity);
+        const mine = ends.length ? toBox(unit.x, unit.y) : Infinity;
+        let tgt = null, bd = Infinity, near = Infinity, free = null, fd = Infinity, come = null, cd = Infinity;
         for (const e of groundFoes(battle, unit)) {
           const d = hypot(e.x - unit.x, e.y - unit.y);
           if (d < near) near = d;
           if (!e.moving && d < bd - 1e-9) { bd = d; tgt = e; }
           if (room && !e.moving && blockable(e) && d < fd - 1e-9) { fd = d; free = e; }
+          if (e.moving && Number.isFinite(mine) && toBox(e.x, e.y) > mine + 0.25 && d < cd - 1e-9) { cd = d; come = e; }
         }
+        if (!tgt && !unit.blocking.some((e) => e.alive)) tgt = come;
         if (free && fd <= 1.5) {
           // straight at it, to inside the official block radius (0.707 tiles [src: server/sim/constants.js
           // BLOCK_RADIUS_SQ.ground]); contactBlock takes it on the next tick
           const s = Math.min(walkSpeed() * dt, Math.max(0, fd - 0.5));
-          if (s > 1e-6) { unit.moving = true; unit.x += ((free.x - unit.x) / fd) * s; unit.y += ((free.y - unit.y) / fd) * s; }
+          if (s > 1e-6) { unit.moving = true; faceBy(free.x - unit.x); unit.x += ((free.x - unit.x) / fd) * s; unit.y += ((free.y - unit.y) / fd) * s; }
           return true;   // closing in: no swing starts until he is there
         }
         // no step while an enemy is within his range's reach (1 tile + the 0.5 an enemy can sit off a tile's centre)
@@ -952,6 +1228,7 @@ export function steamKnightKit(bb, raw) {
         if (!(d > 1e-6)) return;
         const s = Math.min(d, walkSpeed() * dt);
         unit.moving = true;
+        faceBy(dx);
         unit.x += (dx / d) * s; unit.y += (dy / d) * s;
       };
 
@@ -967,6 +1244,13 @@ export function steamKnightKit(bb, raw) {
         if (!unit.alive || !unit.deployed) return;
         const c = cfg();
         sk.clock += dt; sk.t += dt;
+        // a little steam every second on the ground (not while up, nor before his drop); pressurized and idle or walking
+        // (fighting nobody: no enemy blocked, no swing, no scripted sequence) he burns `gaugeDrain` a second instead
+        const idle = sk.phase === 'fight' && !unit.cast && !(unit.blocking || []).some((e) => e.alive);
+        // pressurized, no per-second steam at all: only his fighting (swings, kills, hits taken) feeds the engine (the user,
+        // 2026-11-28, measured too net positive with it: "Yes, do that")
+        if (sk.boosted) { if (idle && gaugeOn()) gaugeSpend(cost('gaugeDrain') * dt); }
+        else gaugeAdd('gaugeSec', dt);
         if (sk.phase !== 'fight' || !unit.canAct) closing(false);
         unit.moving = false;   // only stepToward sets it: the view plays his Move clip while he walks (snapshot animOf)
         // a stun (unit.canAct: units.js) cuts the stance, the boost or the Zantetsuken before its strike: no blow
@@ -1010,7 +1294,7 @@ export function steamKnightKit(bb, raw) {
             }
             while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
             if (sk.shots >= airWaves(c) && sk.t >= sk.airNext - 1e-9 && sk.t >= (sk.airEnd || 0) - 1e-9) {
-              const spot = bestLanding();
+              const spot = leapLanding();
               if (!spot) { endBunker(); break; }
               sk.beginLanding(spot.c, spot.r, spot.d, true, 'stance');   // an airstrike leap: no artillery
             }
@@ -1043,6 +1327,7 @@ export function steamKnightKit(bb, raw) {
             const mv = Math.min(c.dashSpeed * dt, Math.max(0, along));
             const nr = Math.round(unit.y + d.dir[0] * mv), nc = Math.round(unit.x + d.dir[1] * mv);
             if (!battle.grid.inRect(nr, nc) || !battle.grid.groundPassable(nr, nc)) { endBunker(); break; }
+            faceBy(d.dir[1]);   // he faces the way he boosts (an up / down lane keeps his facing)
             unit.y += d.dir[0] * mv; unit.x += d.dir[1] * mv; d.travelled += mv;
             carry(d, mv);
             // the enemies at its sides (elites that no push moves left out): damage and shove (panel values); the ones he runs into come along (drag)
@@ -1110,19 +1395,53 @@ export function steamKnightKit(bb, raw) {
             // hook above holds the next one); the action starts when that swing's clip has played out at the speed it
             // was played (swingEnd: it scales with his attack speed). The leap first; it needs somewhere to land.
             // (`queueHold` is the hold; `hold` below is the boost drag's)
-            const leapNow = leapDue() && bestLanding();
-            const pileNow = !leapNow && sk.zanReady && zanTarget();
-            if (leapNow || pileNow) {
+            // Boost_A (the user's body cue, with Dev 88, 2026-11-28): the first time a cycle's gauge reaches GAUGE_EARLY he plays
+            // the official Boost animation, `boost` (dur: Boost_A's 1 s [src: data/assets.json enemies.enemy_1533_stmkgt
+            // spineLocal.animations Boost_A]), queued like the others and holding his swings while it plays
+            const inBoost = battle.time < (sk.boostUntil ?? -Infinity) - 1e-9;
+            // Boost_A is the lock on his enhanced abilities (the user, 2026-11-28: "When an early leap is ready, he should
+            // boost first, and then leap. Treat the boost as a lock for his "enhanced" abilities, like leaping"): no leap
+            // before this cycle's Boost_A; one that is ready waits for it, and Boost_A comes before a waiting Pile Driver
+            const want = inBoost ? null : leapWant();
+            const leapNow = want && sk.boosted && (want.spot || bestLanding()) ? want : null;
+            const boostNow = !inBoost && !leapNow && !sk.boosted && sk.gauge >= GAUGE_EARLY - 1e-9;
+            const pileNow = !inBoost && !leapNow && !boostNow && sk.zanReady && zanTarget();
+            if (leapNow || pileNow || boostNow) {
               if (!unit.cast) {
                 queueHold(true);
                 if (battle.time >= swingEnd() - 1e-9) {
-                  if (leapNow) { const up = startLeap(); queueHold(false); if (up) break; }
-                  else { const t = zanTarget(); sk.target = t; startZan(t); queueHold(false); break; }
+                  if (leapNow) { const up = startLeap(leapNow); queueHold(false); if (up) break; }
+                  else if (pileNow) { const t = zanTarget(); sk.target = t; startZan(t); queueHold(false); break; }
+                  else {
+                    sk.boosted = true;
+                    sk.boostUntil = battle.time + CLIP.boostLen;
+                    battle.fx('steamKnight', { id: unit.id, kind: 'boost', x: unit.x, y: unit.y, dur: CLIP.boostLen });
+                    // (the view plays Boost_A on this `boost` event: steamKnightFx.js, Dev 88)
+                    // pressurized until 0 % (the user, 2026-11-28: the boost "pays off more for the cost of the animation
+                    // doing no damage"; their picks B1, B4, B5 — B2, the attack speed, is his from spawn again)
+                    // [src: official enemy_database enemy_1533_stmkgt skills Boost move_speed 0.3, damage_resistance 0.3]:
+                    //  - he walks faster: the Boost's move speed once more, 0.5 + 0.3 + 0.3 = 1.1, × MOVE_SCALE 0.5 = 0.55
+                    //    tiles/s ("if it's not boosted, he walks 0.4 tiles/s, if he is, he walks at 0.55")
+                    //  - B1: its 30 % damage resistance; B5: +1 block count
+                    //  - B4: his swings charge the Pile Driver double (the 'hit' hook)
+                    //  - his second form's +100 attack speed on top of the Boost's (the user, 2026-11-28: "yes add")
+                    //    [src: official enemy_database enemy_1533_stmkgt talents reborn.attack_speed 100]
+                    battle.addBuff(unit, { key: BOOSTED, persist: true, allowDead: true,
+                      mods: { moveFlat: BOOST_MOVE, aspd: REBORN_ASPD, dmgTakenMul: 1 - BOOST_RESIST, blockCnt: BOOSTED_BLOCK } });
+                  }
                 }
               }
-            } else queueHold(false);
+            } else if (!inBoost && !sk.zanReady) queueHold(false);
+            // (a charged Pile Driver with nobody in reach keeps the hold: no plain swing may take its place when an enemy
+            // steps in — the engine's swing would start a tick before this check could fire the Pile Driver)
+            else if (sk.zanReady && !unit.cast) queueHold(true);
             contactBlock();
-            if (unit.blocking.length) { closing(false); break; }   // blocking: he stays
+            if (unit.blocking.length) {
+              // he faces the side his blocked enemies are on (their mean; between swings, so a swing is never turned)
+              if (!unit.cast) { const live = unit.blocking.filter((e) => e.alive); if (live.length) faceBy(live.reduce((s, e) => s + e.x, 0) / live.length - unit.x); }
+              closing(false);
+              break;   // blocking: he stays
+            }
             closing(stepToward(dt) === true);
           }
         }
@@ -1255,6 +1574,7 @@ export function callSteamKnight(battle, playerId, members = []) {
     let from = { r: l.y, c: l.x }, bd = Infinity;
     for (const [r, cc] of ends) { const d = hypot(r - l.y, cc - l.x); if (d < bd) { bd = d; from = { r, c: cc }; } }
     u.mem.sk.call = { by, ...(who ? { target: who.id } : {}) };
+    u.mem.sk.members = members;   // the Victorians his gauge's early leaps look after (E2)
     u.mem.sk.beginEntrance({ c: l.x, r: l.y, d: l.dir }, from);
   });
   return h;

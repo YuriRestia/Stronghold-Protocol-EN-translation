@@ -66,6 +66,16 @@ const START = Object.freeze({
   // the landing hit (decision B, the user's "B is good"): 1 x ATK, the smallest official push force, 微小力 -1 (weight 0 goes 0.44 tiles, weight 1 0.12: constants.js PUSH_TILES); its reach is his block distance (the user, 2026-11-28: "should reach where he usually blocks enemy at"); user OK 2026-11-28
   landDmg: 1,
   landForce: -1,
+  // the steam gauge (decision E: E5 + E2 + E6; early leaps from 50 %, the reward leap at 90 %, the user's)
+  // [ASSUMED] fill rates aimed at a reward leap about every 40-45 s in a busy melee (his official Boost cooldown is 45 s): 1 % a second on the ground, 2 % a landed swing, 2 % a kill, 0.2 % a hit taken, waiting for the user's OK
+  gaugeSec: 0.01,
+  gaugeHit: 0.02,
+  gaugeKill: 0.02,
+  gaugeHurt: 0.002,
+  // steam as fuel once pressurized (the user, 2026-11-28: a leap 15 %, airstrike and artillery free, the Breakthrough Charge 10 %, a 3 %/s drain only while idle or walking, pressure lost at 0 %; "alright, lets go with this for now"); user OK 2026-11-28
+  leapCost: 0.15,
+  chargeCost: 0.1,
+  gaugeDrain: 0.03,
   // the Pile Driver (decision D, the user's picks Z1 + P1 + P2 with the L4 falloff, P3 / P4 on blocked enemies only):
   // the quick draw (Z1): the stance clip from 1.5 s on, at its own speed (3.5 s), the user's pick from its frames; user OK 2026-11-28
   pileDrawFrom: 1.5,
@@ -80,16 +90,20 @@ const START = Object.freeze({
   // [ASSUMED] P4: the blocked enemies' DEF cracked by 30 % for 5 s ("a few seconds", no amount given), waiting for the user's OK
   pileCrack: 0.3,
   pileCrackDur: 5,
+  // [ASSUMED] the wall hit of his two big pushes: 0.5 × ATK physical (the user asked for "extra physical damage", no
+  // amount), waiting for the user's OK
+  wallDmg: 0.5,
 });
 
 /** [key, label, unit, start value, step, hint]. */
 const FIELDS = [
-  ['dashSpeed', 'Dash speed', 'tiles/s', START.dashSpeed, 0.5, 'start value, you set it: how fast the pile bunker boosts along its lane'],
-  ['dmgPerTile', 'Blow damage per tile boosted', '× ATK', START.dmgPerTile, 0.05, 'start value, you set it: added on top of the official 3 hits at 1.25 ATK'],
-  ['sideDamage', 'Side damage', '× ATK', START.sideDamage, 0.05, 'start value, you set it: to each enemy the boost throws aside'],
+  ['dashSpeed', 'Breakthrough Charge: dash speed', 'tiles/s', START.dashSpeed, 0.5, 'start value, you set it: how fast the Breakthrough Charge runs along its lane'],
+  ['dmgPerTile', 'Breakthrough Charge: blow damage per tile', '× ATK', START.dmgPerTile, 0.05, 'start value, you set it: added on top of the official 3 hits at 1.25 ATK'],
+  ['sideDamage', 'Breakthrough Charge: side damage', '× ATK', START.sideDamage, 0.05, 'start value, you set it: to each enemy the Breakthrough Charge throws aside'],
   ['shoveDist', 'Side shove distance', 'tiles', START.shoveDist, 0.1, 'start value, you set it: how far an enemy is thrown aside'],
-  ['pushForce', 'Push force on the boost hit', '', START.pushForce, 1, 'start value, you set it: the official force scale (-1 to 5); the distance is this less the enemy\'s weight, and bosses of a boss fight do not move'],
-  ['zanPushForce', 'Push force on the Pile Driver hit', '', START.zanPushForce, 1, 'start value, you set it: the same force scale as the boost\'s; empty = no push'],
+  ['pushForce', 'Breakthrough Charge: push force', '', START.pushForce, 1, 'start value, you set it: the official force scale (-1 to 5); the distance is this less the enemy\'s weight, and bosses of a boss fight do not move'],
+  ['zanPushForce', 'Push force on the Pile Driver hit', '', START.zanPushForce, 1, 'start value, you set it: the same force scale as the Breakthrough Charge\'s; empty = no push'],
+  ['wallDmg', 'Wall hit damage (both pushes)', '× ATK', START.wallDmg, 0.05, 'waiting for your OK: physical damage to an enemy whose push from the Pile Driver or the Breakthrough Charge a wall cuts short; both push away from your blue box, one on his box side is pulled through him; empty = none'],
   ['blockCnt', 'Enemies he blocks at once (and drags along)', '', START.blockCnt, 1, 'start value, you set it (the official enemy record has none)'],
   ['blockDist', 'Block distance along his lane', 'tiles', START.blockDist, 0.05, 'start value, the dome\'s edge, you set it: where he blocks and catches enemies; empty = the official 0.71'],
   ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 5 shells, one enemy each, spread over the enemies; empty = no artillery'],
@@ -107,6 +121,13 @@ const FIELDS = [
   ['airSalvoEvery', 'Salvo every', 's', START.airSalvoEvery, 0.02, 'start value, you set it: from one salvo\'s first missile to the next salvo\'s'],
   ['airOverlap', 'Wave overlap', 's', START.airOverlap, 0.1, 'how long before a wave is down the next one fires: 0 = one after another, more = one continuous rain'],
   ['landDmg', 'Landing hit damage', '× ATK', START.landDmg, 0.1, 'your pick (B): to each ground enemy within his block distance of where he touches down, at every landing; empty = no landing hit'],
+  ['gaugeSec', 'Steam gauge: per second', '× gauge', START.gaugeSec, 0.005, 'waiting for your OK: steam added each second he is on the ground before he is pressurized (1 = a full gauge); at 50 % he plays Boost_A and is pressurized (Pneumatic Pressurization: only his fighting feeds him then, idle he burns steam; his leaps open: the most urgent threat to your blue box or a Victorian in danger can call him, when leaving costs no lives he would otherwise save); a leap at 90 % or more is a reward leap and gets the steam above 90 % back on landing; at 100 % he leaps on his own, unless leaving would let enemies through; empty = none'],
+  ['gaugeHit', 'Steam gauge: per landed swing', '× gauge', START.gaugeHit, 0.005, 'waiting for your OK: steam added for each swing that lands (once a swing, however many it hits); empty = none'],
+  ['gaugeKill', 'Steam gauge: per kill', '× gauge', START.gaugeKill, 0.005, 'waiting for your OK: steam added for each enemy he kills; empty = none'],
+  ['gaugeHurt', 'Steam gauge: per hit taken', '× gauge', START.gaugeHurt, 0.001, 'waiting for your OK: steam added for each hit he takes; empty = none'],
+  ['leapCost', 'Steam cost: leap', '× gauge', START.leapCost, 0.01, 'your pick: the steam a leap takes at take-off (its airstrike or artillery is free); he only leaps if he can also pay for the Breakthrough Charge after it'],
+  ['chargeCost', 'Steam cost: Breakthrough Charge', '× gauge', START.chargeCost, 0.01, 'your pick: the steam the charge after a leap takes (the entrance\'s is free)'],
+  ['gaugeDrain', 'Steam drain while idle or walking', '× gauge / s', START.gaugeDrain, 0.005, 'your pick: pressurized and fighting nobody, he burns this much a second; at 0 % he loses his pressure'],
   ['pileDrawFrom', 'Pile Driver draw starts at', 's', START.pileDrawFrom, 0.25, 'your pick (Z1): where in his 5 s charge clip the draw starts; the rest plays at its own speed, so the wind-up is 5 − this; empty = the whole clip'],
   ['pileBlend', 'Pile Driver blend into the draw', 's', START.pileBlend, 0.05, 'waiting for your OK (look only): how long his pose blends from his stance into the draw\'s first frame; empty = the renderer\'s own 0.08 s'],
   ['pileDrop', 'Pile Driver drop per enemy passed', '×', START.pileDrop, 0.05, 'your pick (L4): each enemy behind his blocked ones takes 1 − this × the enemies the stake has gone through'],
@@ -122,7 +143,7 @@ const FIELDS = [
   ['atk', 'ATK', '', 1600, 50, 'official value (enemy_database atk), yours to change', true],
   ['maxHp', 'Max HP', '', 65000, 1000, 'official value (enemy_database maxHp), yours to change', true],
   ['def', 'DEF', '', 2000, 50, 'official value (enemy_database def), yours to change', true],
-  ['bat', 'Attack interval', 's', 5, 0.1, 'official value (enemy_database baseAttackTime); the Boost\'s +100 attack speed halves it', true],
+  ['bat', 'Attack interval', 's', 5, 0.1, 'official value (enemy_database baseAttackTime); Pneumatic Pressurization\'s +100 attack speed halves it while he is pressurized', true],
 ];
 
 /** `opts` with option `v` moved to the top (today's look first in its dropdown). */
