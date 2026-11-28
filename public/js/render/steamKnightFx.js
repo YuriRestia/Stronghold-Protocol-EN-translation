@@ -136,44 +136,66 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // view): the field keeps a view no snapshot has shown hidden (render/app.js: root alpha 0, removed after 8 s unseen —
   // `_born` is moved on by `touchdownIn` for that), and his spawn finds it (app.js battleView reuses it, `respawn`
   // takes the real info). Until he is seen his HUD, shadow and arm layer are hidden too (units.js, `_seen`). The
-  // effects that start with him (WARM_FX) are drawn once tiny now as well, so their textures and programs are ready.
+  // effects that start with him (WARM_FX) are drawn once tiny at `entrance` as well, so their textures and programs are
+  // ready.
+  // Built at `entrance` + 1 s it still cost a 200–450 ms frame there, a visible hitch 4 s before he lands (Dev 89 / Dev 65
+  // for the user, 2026-11-28). Measured: the build's own JS is ~3 ms (constructor, clips, actor, arm, bounds) and no long
+  // task runs; the frame is lost outside JS (a long-animation-frame of 444 ms with 33 ms of script); not drawing the view
+  // did not help, nor turning the impostors off. So it is moved where nobody sees it: on the battle's first frames
+  // (still loading, the field not yet playing) his view is built under PRE_KEY, unseen and kept (its `_born` far ahead);
+  // at `entrance` it is only re-keyed to his id and moved to his landing tile (no build), else built then as before.
   const WARM_FX = ['stmkgt_shield_01', 'stmkgt_presure_buff_01', 'stmkgt_skill_02_end_01'], WARM_FX_S = 0.6;
   const SK_INFO = Object.freeze({ uid: null, kind: 'token', side: 'ally', ownerId: null, defId: 'enemy_1533_stmkgt', name: '',
     tier: 1, golden: false, spine: 'enemy_1533_stmkgt', avatar: 'enemy_1533_stmkgt', facing: 1, maxHp: 1, boss: false,
     atkInterval: 2.5, dir: 'RIGHT', form: null, skin: null, sourceSkin: null });
+  const PRE_KEY = 'sk-pre', PRE_AT = [10, 9];
+  let pre = null;              // his view built on the battle's first frames, waiting under PRE_KEY
+  let preTried = false;        // once a battle (clear resets it)
   let warmFx = null;           // { hs, left }
-  // built WARM_AFTER s after `entrance` (not in its frame, where his music is scheduled), when there is time for it
-  const WARM_AFTER = 1;
-  let warmLater = null;        // { id, x, y, touchdownIn, wait }
-  const warmSoon = (id, x, y, touchdownIn) => {
-    const td = Number(touchdownIn) || 0;
-    if (td > WARM_AFTER + 1.5) warmLater = { id, x, y, touchdownIn: td - WARM_AFTER, wait: WARM_AFTER };
-    else warmView(id, x, y, td);
+  /** Any battle view to build from (its constructor and context); none on the prep board ('p:' keys). */
+  const viewSource = () => {
+    for (const [k, v] of views) if (!String(k).startsWith('p:') && v?.ctx && v.constructor?.name === 'UnitView' && !v.destroyed) return v;
+    return null;
   };
-  const warmView = (id, x, y, touchdownIn) => {
-    if (id == null || views.has(id)) return;
-    let src = null;
-    for (const v of views.values()) if (v?.ctx && v.constructor?.name === 'UnitView' && !v.destroyed) { src = v; break; }
-    if (!src) return;
+  const buildView = (key, id, x, y, until) => {
+    const src = viewSource();
+    if (!src) return null;
     try {
       const v = new src.constructor(src.ctx, { ...SK_INFO, id, x, y }, { prep: false });
       v.setWorld?.(x, y, 0);
       v._seen = false;
-      v._born = performance.now() + Math.max(0, Number(touchdownIn) || 0) * 1000;
-      views.set(id, v);
-    } catch { /* his spawn builds it as before */ }
+      v._born = until;
+      views.set(key, v);
+      return v;
+    } catch { return null; }   // his spawn builds it as before
+  };
+  /** The battle's first frames (his effects preloaded: the sandbox with him in it): build his view ahead, unseen. */
+  const prebuild = () => {
+    if (preTried || !preloaded || !viewSource()) return;
+    preTried = true;
+    pre = buildView(PRE_KEY, PRE_KEY, PRE_AT[0], PRE_AT[1], performance.now() + 1e9);
+  };
+  /** He is on his way: his pre-built view becomes his (or one is built now), on his landing tile. */
+  const warmSoon = (id, x, y, touchdownIn) => {
+    if (id == null || views.has(id)) return;
+    const until = performance.now() + Math.max(0, Number(touchdownIn) || 0) * 1000;
+    if (pre && !pre.destroyed && views.get(PRE_KEY) === pre) {
+      views.delete(PRE_KEY);
+      pre.id = id;
+      pre.info = { ...pre.info, id, x, y };
+      pre.setWorld?.(x, y, 0);
+      pre._born = until;
+      views.set(id, pre);
+    } else buildView(id, id, x, y, until);
+    pre = null;
     if (!warmFx) warmFx = { hs: WARM_FX.map((k) => official(k, x, y, { rootScale: 0.01 })).filter(Boolean), left: WARM_FX_S };
   };
   // While his early view waits unseen, the effect wiring already starts his talents' loops on it (his dome showed on
   // the operators seconds before he arrived): every effect he owns is held off until he is seen, then let back on.
   const heldOff = new Map();   // effect of his unseen view held off → its owner then (a pooled effect may be reused)
   const stepWarm = (dt) => {
-    if (warmLater && (warmLater.wait -= dt) <= 0) {
-      const w = warmLater;
-      warmLater = null;
-      warmView(w.id, w.x, w.y, w.touchdownIn);
-    }
-    if (warmFx &&(warmFx.left -= Math.max(dt, 1 / 60)) <= 0) {
+    prebuild();
+    if (warmFx && (warmFx.left -= Math.max(dt, 1 / 60)) <= 0) {
       for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } }
       warmFx = null;
     }
@@ -1216,7 +1238,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       steam.clear(); leapOk.clear(); marks.clear();
       steamOn.clear(); boostWait.clear(); pressVents.clear(); simBoost = false;
       if (warmFx) { for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } } warmFx = null; }
-      heldOff.clear(); warmLater = null;
+      heldOff.clear(); pre = null; preTried = false;   // (a battle's views, the pre-built one too, go with the field: render/app.js clearViews)
     },
   };
 }
