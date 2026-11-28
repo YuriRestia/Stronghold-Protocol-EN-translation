@@ -1306,6 +1306,10 @@ export class UnitView {
       this._actorEntry = entry;
       this.baseTint = (!entry.local && ALIAS_TINT[id]) || 0xffffff;   // the web alias of a local-only model
       this.body.addChild(this.actor.spine);
+      if (this.info.defId === 'enemy_1533_stmkgt') {
+        this._skArm = steamKnightArm(this.P, this, this.actor.spine);
+        if (this._skArm) this.ctx.layers.units.addChild(this._skArm);
+      }
       this.spineReady = true;
       this.swapT = swap ? 1 : 0;
       this.actor.spine.alpha = swap ? 1 : 0;
@@ -1814,6 +1818,7 @@ export class UnitView {
       try { if (this.imp.slot) this.ctx.impostors?.free(this.imp.slot); this.imp.sprite.destroy(); if (this.imp.rt) this.imp.rt.destroy(true); } catch { /* ignore */ }
       this.imp = null;
     }
+    if (this._skArm) { this._skArm.split(false); this._skArm.destroy(); this._skArm = null; }
     this._box = null;
     this._plane = null;   // (fork) the next model's skin has its own plane depth (_planeDepth)
     this._tint = undefined;   // the next model gets the current tint on its first frame (a knocked-down one its grey)
@@ -2373,7 +2378,17 @@ export class UnitView {
     // still sorts like before, it's just that he's above the operator on the 'center' tile he's on"). An operator stands
     // on her tile's centre on the allies' plane, so her key is that tile's; he takes it plus less than one column's
     // tie-break (0.001), so everyone else — the next column, the row in front — sorts against him as before
-    if (sk) zi = Math.max(zi, unitDepthKey(cam, Math.round(this.x + this.gx), Math.round(this.y + this.gy), 0, PLANE_DEPTH.ally) + 0.0005);
+    // ... and since the pile bunker arm is its own layer (steamKnightArm), only that arm draws over her: his body goes
+    // just behind her (the user, 2026-11-28, after the mock-up: "Yes"). Up in a leap both stay over everything.
+    if (sk) {
+      const tile = unitDepthKey(cam, Math.round(this.x + this.gx), Math.round(this.y + this.gy), 0, PLANE_DEPTH.ally);
+      const arm = Math.max(zi, tile + 0.0005);
+      if (this._skArm?.on && !(this.lift > 0)) zi = Math.min(zi, tile - 0.0005);
+      else zi = arm;
+      // the arm's key before the enemies' turn (render/app.js steamKnightArmSort)
+      this._skArmZ = this.lift > 0 ? zi : arm;
+      if (this._skArm) this._skArm.zIndex = this._skArmZ;
+    }
     if (sk) this.ctx.skFront = { v: this, z: zi };
     this.root.zIndex = zi;
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
@@ -2443,7 +2458,9 @@ export class UnitView {
         if (this.imp) this._leaveImpostor();
         this._drawDirect(sc, flip, tint, animDt, held);
       }
-    }
+      // (fork) the Steam Knight's arm layer: on while his skeleton is drawn directly (an impostor draws him whole)
+      if (this._skArm) this._skArm.split(!this.imp);
+    } else if (this._skArm) this._skArm.split(false);
     // the diamond is only needed while no model shows (a cross-fade keeps whatever diamond was already up)
     if (!spineShown) this._ensurePicture();
     if (!spineShown || this.swapT < 1) {
@@ -3529,6 +3546,67 @@ export const PLANE_DEPTH = Object.freeze({ ally: -0.1, enemy: -0.152 });
  * grey: start values waiting for the user's look
  */
 const SK_SHADOW = Object.freeze({ width: 2.6, depthK: 0.7, shade: 0.45, color: 0x3a3a4a });
+/**
+ * (fork) The Steam Knight's pile bunker arm, drawn as a layer of its own (the user, 2026-11-28: "his pile bunker arm"
+ * over the operator on his tile, "while his body is behind"; and "above enemies that are in front of him, under enemies
+ * behind him"). Its slots — the arm, hand, forearm, chains and the bunker itself (skeleton names L_*, Chains,
+ * Weapon_H*) — come last in his skeleton's draw order, so drawing them later never covers a part of his own.
+ * pixi-spine puts every slot container back into the skeleton on each update (SpineBase.update), so the slots stay
+ * there, hidden (`renderable` off: their transforms still update), and this layer draws them at its own zIndex.
+ */
+const SK_ARM = /^(L_Arm|L_Hand|L_Forearm|Chains|Weapon_H)/;
+// [ASSUMED] the enemies the arm sorts against by side: within 2.5 tiles along the row and 1.2 tiles across of him (the
+// reach of his pile bunker drawn on screen; the user, 2026-11-28: "without cheating the draw order too much"), waiting
+// for the user's look
+const SK_ARM_NEAR = Object.freeze({ along: 2.5, across: 1.2 });
+/**
+ * After every view has its key (render/app.js, each frame): the arm layer goes over the enemies near him on the side its
+ * pile bunker points to, and under the ones near him on his back side (the user, 2026-11-28: "his pile bunker should be
+ * above enemies that are in front of him, under enemies behind him"). The side is where the arm is drawn on screen, so
+ * it follows his facing. Only those enemies move the arm; his body and everyone else keep their depth order, and the arm
+ * never sinks under his own body.
+ * @param {any} k the Steam Knight's view (ctx.skFront.v), or nothing
+ * @param {Iterable<any>} views every unit view
+ */
+export function steamKnightArmSort(k, views) {
+  const arm = k?._skArm;
+  if (!arm || !arm.on || !k.alive || k.lift > 0 || k.destroyed) return;
+  let ax = 0, n = 0;
+  for (const c of arm.parts) { if (c.worldTransform) { ax += c.worldTransform.tx; n++; } }
+  if (!n) return;
+  const side = Math.sign(ax / n - k.root.worldTransform.tx) || 1;
+  let lo = -Infinity, hi = Infinity;
+  for (const e of views) {
+    if (!e || e === k || !e.isEnemy || !e.alive || e.destroyed || !e.root) continue;
+    const along = (e.x - k.x) * side, across = Math.abs(e.y - k.y);
+    if (across > SK_ARM_NEAR.across || Math.abs(along) > SK_ARM_NEAR.along) continue;
+    if (along > 0) lo = Math.max(lo, e.root.zIndex); else hi = Math.min(hi, e.root.zIndex);
+  }
+  let z = k._skArmZ;
+  if (lo > -Infinity) z = Math.max(z, lo + 0.0005);
+  if (hi < Infinity && z >= hi) z = lo > -Infinity ? Math.max(lo + 0.0005, hi - 0.0005) : hi - 0.0005;
+  arm.zIndex = Math.max(z, k.root.zIndex + 0.0001);
+}
+function steamKnightArm(P, view, spine) {
+  const parts = spine.skeleton.drawOrder.filter((s) => SK_ARM.test(s.data.name)).map((s) => spine.slotContainers[s.data.index]).filter(Boolean);
+  if (!parts.length) return null;
+  const layer = new P.Container();
+  layer.parts = parts;
+  layer.on = false;
+  /** Split on: the skeleton skips the arm and this layer draws it; off: the skeleton draws it again. */
+  layer.split = (on) => {
+    if (layer.on === on) return;
+    layer.on = on;
+    layer.visible = on;
+    for (const c of parts) c.renderable = !on;
+  };
+  layer.render = (renderer) => {
+    if (!layer.on || !view.root.visible || !spine.parent || !spine.worldVisible) return;
+    for (const c of parts) { c.renderable = true; c.render(renderer); c.renderable = false; }
+  };
+  layer.visible = false;
+  return layer;
+}
 /** The camera's view direction in the Unity battle frame (z = −height): the official 30° pitch. */
 const VIEW_F = [0, Math.sin(Math.PI / 6), Math.cos(Math.PI / 6)];
 

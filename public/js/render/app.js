@@ -154,7 +154,7 @@ import { Camera, presetCamera, lerpCamera, easeInOutCubic, pickTile, normRect } 
 import { SnapshotBuffer, frameTime } from './interp.js';
 import { BattlePresentation } from './battlePresentation.js';
 import { TileField } from './tiles.js';
-import { UnitView, ItemView, DeviceView, FORMS, syncView } from './units.js';
+import { UnitView, ItemView, DeviceView, FORMS, syncView, steamKnightArmSort } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
 import { OfficialFx } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
@@ -2251,6 +2251,8 @@ export async function createFieldView(host, options = {}) {
         v.update(udt, cam, clock);
         if (v.remove) { dropView(key); if (mode === 'battle') gone.add(key); }
       }
+      // (fork) the Steam Knight's pile bunker arm against the enemies at his sides, now that every view has its key
+      if (mode === 'battle' && ctx.skFront) steamKnightArmSort(ctx.skFront.v, views.values());
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
       tiles.update(dt);
