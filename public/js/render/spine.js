@@ -1151,7 +1151,11 @@ export class SpineActor {
     const speed = clampN(hit / windUp, 0.1, 10);
     const into = clampN(elapsed, 0, windUp);
     this.mode = 'attack';
-    this._play(loop, true, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
+    // (fork) a clip-per-attack actor (the Steam Knight: his casts come slower than his clip) plays it once and holds its
+    // last frame through CAST_HOLD / holdCast: looped, it ran past its end back into the wind-up frames before resting
+    // (the user, 2026-11-29, via Dev 87: "his normal attacks have a twitchy motion at the end"); the next cast still
+    // restarts it from frame 0. Operators keep their loop
+    this._play(loop, !this.clipPerAttack, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
     this.windTs = speed;
     this.windUntil = this.clock + (windUp - into);
     this.attackUntil = this.windUntil + Math.max(0, dur - hit) / speed + CAST_HOLD;

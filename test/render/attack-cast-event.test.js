@@ -264,6 +264,25 @@ test('castAttack starts the clip at frame 0, its strike frame on the hit; the hi
   assert.equal(a.mode, 'base');
 });
 
+test('(fork) a clip-per-attack actor\'s cast plays its clip once (no wrap back into the wind-up before rest); an operator\'s loops', async () => {
+  // the Steam Knight (render/units.js clipPerAttack): his casts come slower than his clip, and the loop ran past the clip's
+  // end into its wind-up frames before the rest pose (the user, 2026-11-29: "a twitchy motion at the end")
+  const op = await view();
+  assert.equal(op.castAttack(0.934, 0, 'none', null), true);
+  assert.equal(op.actor.spine.state.tracks[0].loop, true, 'an operator: its rhythm loop');
+  const sk = await view();
+  sk.actor.clipPerAttack = true;
+  assert.equal(sk.castAttack(0.934, 0, 'none', null), true);
+  const e = sk.actor.spine.state.tracks[0];
+  assert.equal(e.loop, false, 'played once');
+  sk.actor.update(0.934);
+  sk.actor.attack(1.868);
+  assert.equal(sk.actor.spine.state.tracks[0], e, 'the hit keeps the same clip');
+  assert.equal(e.loop, false);
+  assert.equal(sk.castAttack(0.934, 0, 'none', null), true, 'the next cast restarts it');
+  assert.ok(Math.abs(sk.actor.spine.state.tracks[0].trackTime) < 1e-9, 'from its first frame');
+});
+
 test('the next cast close ahead keeps the last swing looping (no rest pose between two casts); a resting unit stays at rest', async () => {
   const H = harness();
   const holds = [];
