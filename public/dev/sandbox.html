@@ -180,6 +180,41 @@
     .sb-ctl { display: flex; gap: 4px; align-items: center; }
     .sb-ctl button { flex: 1; padding: 5px 4px; }
     .sb-ctl .sb-sep { width: 6px; flex: none; }
+    /* Jump to: the row, the timeline (sandbox.js "Jump to") */
+    .jt { min-width: 720px; display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+    .jt__row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .jt__row button, .jt .sb-ctl button { flex: none; }
+    .jt__lbl { color: var(--text-lo); font-size: 12px; }
+    #goto { width: 6em; flex: none; text-align: right; }
+    .jt__unit button { min-width: 0; padding: 5px 7px; }
+    .jt__pinned { display: inline-flex; align-items: center; gap: 4px; color: var(--text-lo); font-size: 12px; }
+    .jt__pinned b { color: var(--text-hi); font-weight: 600; }
+    .jt__pinned button { padding: 2px 7px; }
+    .jt__line { position: relative; height: 74px; margin: 2px 6px 0; cursor: pointer; touch-action: none; user-select: none; }
+    .jt__track { position: absolute; left: 0; right: 0; bottom: 6px; height: 4px; border-radius: 2px; background: var(--bg-2); border: 1px solid var(--line-3); }
+    .jt__done { position: absolute; left: 0; bottom: 5px; height: 6px; width: 0; border-radius: 3px; background: var(--mint-500); }
+    .jt__head { position: absolute; bottom: 0; width: 4px; height: 18px; margin-left: -2px; background: var(--text-hi); border-radius: 2px; box-shadow: 0 0 6px var(--mint-500); pointer-events: none; }
+    .jt__ghost { position: absolute; bottom: 0; width: 2px; height: 22px; margin-left: -1px; background: var(--text-hi); opacity: .6; pointer-events: none; }
+    .jt__ghost::before { content: attr(data-at); position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 11px; color: var(--text-hi); background: var(--bg-1, #111); padding: 1px 4px; border-radius: 3px; }
+    .jt__mk { position: absolute; transform: translateX(-50%); font-size: 11px; line-height: 13px; white-space: nowrap; color: var(--text-hi); cursor: pointer; }
+    .jt__mk:hover { text-decoration: underline; }
+    .jt__mk::after { content: ''; pointer-events: none; position: absolute; left: calc(50% + var(--off, 0px)); top: 14px; width: 2px; margin-left: -1px; height: var(--stem, 10px); background: var(--mk, #f5a524); }
+    .jt__mk.is-op { --mk: #7cc4ff; }
+    .jt__mk.is-token { --mk: #c39bff; }
+    .jt__mk.is-dot { width: 7px; height: 13px; }
+    .jt__ax { position: relative; height: 13px; margin: 0 6px; color: var(--text-lo); font-size: 11px; }
+    .jt__ax span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+    .jt__ax span:first-child { transform: none; }
+    .jt__ax span:last-child { transform: translateX(-100%); }
+    .jt__who summary { color: var(--text-lo); font-size: 12px; cursor: pointer; }
+    .jt__units { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 4px 2px; font-size: 12px; }
+    .jt__units fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; }
+    .jt__units legend { float: left; color: var(--text-lo); margin-right: 6px; padding: 0; }
+    .jt__units label { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; cursor: pointer; }
+    .jt__units input[type="checkbox"] { width: 14px; height: 14px; min-width: 0; min-height: 0; flex: none; margin: 0; padding: 0; }
+    .jt__units .sw { width: 8px; height: 8px; border-radius: 2px; background: var(--mk, #f5a524); }
+    .jt__units .is-op { --mk: #7cc4ff; }
+    .jt__units .is-token { --mk: #c39bff; }
     .sb [hidden] { display: none !important; }
     .sb details > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sb details > summary small { color: var(--text-lo); font-weight: 400; margin-left: 4px; }
@@ -294,6 +329,22 @@
         <div class="sb-ctl" id="speed" role="group" aria-label="Battle speed and frame step"><button type="button" data-speed="0.1" aria-pressed="false" title="Slow motion: a tenth of normal speed">0.1×</button><button type="button" data-speed="1" aria-pressed="false">1×</button><button type="button" data-speed="2" aria-pressed="true">2×</button><button type="button" data-speed="4" aria-pressed="false">4×</button><span class="sb-sep"></span><button id="pause" type="button" disabled>Pause</button><button id="step1" type="button" disabled title="One frame (1/30 s of battle)">+1</button><button id="step10" type="button" disabled title="Ten frames">+10</button></div>
         <div class="sb-bar__grp"><button id="clear" type="button">Clear board</button></div>
         <div class="sb-bar__grp" id="bank-row" hidden><button id="bank" type="button" disabled>Bank stacks</button><button id="bank-next" type="button" disabled>Bank + next round</button></div>
+      </div>
+      <div class="jt" id="jt" role="group" aria-label="Jump to a moment of the battle">
+        <div class="jt__row">
+          <label class="jt__lbl" for="goto">Jump to</label>
+          <input id="goto" type="text" inputmode="decimal" size="7" autocomplete="off" title="The same battle runs ahead silently to a second before this moment, steps that last second on screen and stops on it, paused; Resume plays on. Effects that started earlier than that second are not drawn: go a bit earlier to see one whole.">
+          <div class="sb-ctl jt__unit" id="goto-unit" role="group" aria-label="Seconds or ticks"><button type="button" data-unit="s" aria-pressed="true" title="Battle time in seconds">s</button><button type="button" data-unit="t" aria-pressed="false" title="Ticks: 30 a second, the simulation's own steps">ticks</button></div>
+          <button id="goto-go" type="button">Go</button>
+          <span class="sb-sep"></span>
+          <div class="sb-ctl" id="goto-rel" role="group" aria-label="Back or ahead from the moment on screen"><button type="button" data-rel="-2"></button><button type="button" data-rel="-1"></button><button type="button" data-rel="1"></button><button type="button" data-rel="2"></button></div>
+          <span class="sb-sep"></span>
+          <button id="goto-pin" type="button" title="Open this page at this moment next time (&amp;at= in the link)">Start here next time</button>
+          <span class="jt__pinned" id="goto-pinned" hidden>Opens at <b id="goto-pinned-at"></b><button id="goto-unpin" type="button" title="Open at the start again (removes &amp;at= from the link)" aria-label="Clear">×</button></span>
+        </div>
+        <div class="jt__line" id="tl" title="Click or drag to jump there"><div class="jt__track"></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
+        <div class="jt__ax" id="tl-ax"></div>
+        <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small></summary><div class="jt__units" id="tl-units"></div></details>
       </div>
       <div class="sb-row3" id="cam-row" hidden><button id="cam-L" type="button">My side</button><button id="cam-ALL" type="button" aria-pressed="true">Whole field</button><button id="cam-R" type="button">Partner's side</button></div>
     </div>
