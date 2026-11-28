@@ -92,7 +92,8 @@ function waveOf(key) {
 
 /**
  * Put the music button into `host` and the music panel on the page. `opts`: { audio (the audio manager), speed() (the
- * sandbox's battle speed), float(el, grip, key) (sandbox.js floatPanel),
+ * sandbox's battle speed), float(el, grip, key) (sandbox.js floatPanel), mount (an element: the block goes in there, no
+ * window or opener of its own; Dev 87's tuning panel, which calls shown() when it comes on screen),
  * touchdownIn() (battle s from the entrance to his touchdown with the panel's values, or null), onPick (a new track),
  * onChange (anything to save) }. Returns { key(), drop(), refresh(), reset(), write(p, on) }.
  */
@@ -113,11 +114,19 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
     mk('span', { className: 'sb-grip__dots', textContent: '⠿', ariaHidden: 'true' }), mk('h1', { textContent: 'Steam Knight music' }), close]);
   const win = mk('section', { className: 'sb brackets', id: 'sk-music-win', ariaLabel: 'Steam Knight music', hidden: true }, [mk('div', { className: 'sb-body' }, [head, box])]);
   win.style.cssText = 'left:330px;width:640px;z-index:8';
-  document.body.append(win);
-  opts.float?.(win, head, 'skMusic');
   const opener = mk('button', { type: 'button', id: 'sk-music-open' });
   opener.style.cssText = 'width:100%;text-align:left';
-  host.append(mk('div', { className: 'sb-check' }, [opener]));
+  // `opts.mount` (Dev 87, the tuning panel; the user, 2026-11-29: "music beat drop already have its own panel, why not give it
+  // its own place in the tuning panel as well"): the block goes into that element, no window and no opener of its own; it
+  // counts as open while that element is on screen. Without it, its own window as before
+  const mount = opts.mount || null;
+  if (mount) mount.append(box);
+  else {
+    document.body.append(win);
+    opts.float?.(win, head, 'skMusic');
+    host.append(mk('div', { className: 'sb-check' }, [opener]));
+  }
+  const closed = () => (mount ? !mount.isConnected || mount.offsetParent === null : win.hidden);
   const setOpen = (on) => { win.hidden = !on; opener.setAttribute('aria-expanded', String(on)); if (on) load(); };
   opener.addEventListener('click', (ev) => { ev.preventDefault(); setOpen(win.hidden); });
   close.addEventListener('click', (ev) => { ev.preventDefault(); setOpen(false); });
@@ -179,7 +188,7 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
     zoom, row([hear, entrance, stop, listenHint]), readout,
   );
   // the strips follow the panel's size (its resize corner)
-  new ResizeObserver(() => { if (!win.hidden) show(); }).observe(box);
+  new ResizeObserver(() => { if (!closed()) show(); }).observe(box);
 
   const set = (s) => {
     const w = info.get(music.value);
@@ -229,7 +238,7 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   let raf = 0;
   const frame = () => {
     raf = 0;
-    if (win.hidden) return;
+    if (closed()) return;
     const p = opts.audio?.bgmPosition?.();
     const mine = p && music.value !== '0' && p.key === `steamKnight:${music.value}`;
     const next = mine && p.t >= 0 ? p.t : null;
@@ -240,7 +249,7 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
     if (next !== playAt) { playAt = next; paintStrips(); }
     raf = requestAnimationFrame(frame);
   };
-  const run = () => { if (!raf && !win.hidden) raf = requestAnimationFrame(frame); };
+  const run = () => { if (!raf && !closed()) raf = requestAnimationFrame(frame); };
   readout.before(nowEl);
   const paintStrips = () => {
     const w = info.get(music.value), d = dropOf(music.value);
@@ -271,7 +280,7 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   function show() {
     const v = music.value, off = v === '0';
     const name = BGM.find(([k]) => k === v)?.[1] ?? v;
-    opener.textContent = `♪ Music: ${name}${off ? '' : ` · drop ${fmt(dropOf(v))}`} ${win.hidden ? '▸' : '▾'}`;
+    opener.textContent = `♪ Music: ${name}${off ? '' : ` · drop ${fmt(dropOf(v))}`} ${closed() ? '▸' : '▾'}`;
     opener.title = 'Opens the music panel: the track, its beat drop, the listen buttons';
     for (const el of [dropRow, all, zoom, hear, entrance, stop]) el.style.opacity = off ? '0.4' : '';
     for (const el of [tIn, ...nudges, back, hear, entrance, stop]) el.disabled = off;
@@ -365,6 +374,8 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
     /** The select, for the panel's change listeners. */
     el: music,
     reset() { music.value = BGM_START; own.clear(); load(); },
+    /** A mounted block came on screen (opts.mount): its waves and playhead start, as its own window's opening does. */
+    shown() { load(); show(); run(); },
     write(p, on) {
       if (on && music.value !== BGM_START) p.set('sk-bgm', music.value); else p.delete('sk-bgm');
       for (const [v] of BGM) { if (on && own.has(v)) p.set(`sk-drop-${v}`, String(own.get(v))); else p.delete(`sk-drop-${v}`); }

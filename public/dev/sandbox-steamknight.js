@@ -188,10 +188,80 @@ const PICKS = Object.freeze([
   ['shellBlast', 'Artillery shell blast', SK_SHELL_BLAST, firstOf(SK_BLASTS.map(([v, , name]) => [v, name]), SK_SHELL_BLAST)],
 ]);
 
+/**
+ * The tuning window's groups (the user, 2026-11-29: "his tuning panel needs a redesign, too many options, have it open up
+ * to its own panel with more space, grouping of options"; the mock-up crew-docs/tuning-panel-mockup.png, "Build it"):
+ * [name, one line, FIELDS keys]. A key in no group lands in "Other". `prefix`: the label's own words for the group, left
+ * out inside its card ("Pile Driver draw starts at" → "Draw starts at").
+ */
+const GROUPS = Object.freeze([
+  { name: 'Stats', sub: 'His base numbers', keys: ['atk', 'maxHp', 'def', 'bat', 'blockCnt', 'blockDist'] },
+  { name: 'Entrance & landing', sub: 'How he arrives, and what every landing does', keys: ['entranceAfter', 'landDmg', 'landForce'] },
+  { name: 'Breakthrough Charge', sub: 'The dash after a landing', prefix: /^Breakthrough Charge:\s*/i, keys: ['dashSpeed', 'dmgPerTile', 'sideDamage', 'shoveDist', 'pushForce', 'wallDmg'] },
+  { name: 'Pile Driver', sub: 'Its timing, its push and the stake line', prefix: /^Pile Driver\s+/i, keys: ['pileDrawFrom', 'pileDrawTo', 'pileThrustFrom', 'pileBlend', 'zanPushForce', 'pileDrop', 'pileMin', 'pileReach', 'pilePierce', 'pileCrack', 'pileCrackDur'] },
+  { name: 'Artillery', sub: 'The shells after an artillery leap', prefix: /^Artillery\s+/i, keys: ['artyDmg', 'artyFall', 'artyRadius', 'shellSize', 'shellDownSize'] },
+  { name: 'Airstrike', sub: 'The missiles while he is up', prefix: /^Airstrike:?\s+/i, keys: ['airDmg', 'airFall', 'airRadius', 'airPerWave', 'airWaves', 'airSalvo', 'airSalvoGap', 'airSalvoEvery', 'airOverlap'] },
+  { name: 'Blasts', sub: 'Shared by his shells and missiles', keys: ['splashShare'] },
+  { name: 'Steam & leaps', sub: 'What fills and what spends his gauge', prefix: /^Steam\s+/i, keys: ['gaugeSec', 'gaugeHit', 'gaugeKill', 'gaugeHurt', 'leapCost', 'chargeCost', 'gaugeDrain'] },
+  { name: 'Reward & overdrive', sub: 'A leap taken at 90 % or more', keys: ['rewardDmg', 'rewardReach', 'rewardForce', 'odDur', 'odExtra', 'odAspd'] },
+]);
+
 export const STEAM_KNIGHT_FIELDS = FIELDS;
+export const STEAM_KNIGHT_GROUPS = GROUPS;
 /** The lowest value a field takes: 0, except the push forces, whose official scale starts at 微小力 −1 (constants.js PUSH_TILES). */
 const FORCE_FIELDS = new Set(['pushForce', 'zanPushForce', 'landForce', 'rewardForce']);
 const lowest = (k) => (FORCE_FIELDS.has(k) ? -1 : 0);
+
+/** The tuning window's styles, once a page (the sandbox's own `.sb` look: sandbox.html). */
+function tuneStyle() {
+  if (document.getElementById('sk-tune-style')) return;
+  const css = `
+.sb.sk-tune { left: auto; right: 12px; top: 12px; width: min(1040px, calc(100vw - 340px)); height: calc(100vh - 24px); max-height: none; z-index: 8; overflow: hidden; }
+.sb.sk-tune[hidden] { display: none; }
+.sk-tune .sk-tune__body { grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; box-sizing: border-box; }
+.sk-tune .sk-tune__head { flex-wrap: wrap; }
+.sk-tune .sk-tune__head h1 { flex: none; margin-right: 6px; }
+.sk-tune .sk-tune__search { width: 220px; }
+.sk-tune .sk-tune__sp { flex: 1; }
+.sk-tune .sk-tune__tg.is-on { border-color: #c8a04a; color: #ffd76a; background: #3a3220; }
+.sk-tune .sk-tune__cols { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 10px; min-height: 0; }
+.sk-tune .sk-tune__nav { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+.sk-tune .sk-tune__nav-b { display: flex; justify-content: space-between; gap: 6px; text-align: left; background: transparent; border: 0; border-left: 3px solid transparent; min-height: 30px; color: var(--text-md); }
+.sk-tune .sk-tune__nav-b.is-here { background: var(--bg-2); border-left-color: #e8b84a; color: var(--text-hi); }
+.sk-tune .sk-tune__nav-b.is-changed > span:first-child::after { content: ' ●'; color: #ffd76a; font-size: 9px; }
+.sk-tune .sk-tune__nav-b[hidden] { display: none; }
+.sk-tune .sk-tune__n { color: var(--text-lo); font-weight: 400; }
+.sk-tune .sk-tune__main { position: relative; overflow: auto; padding-right: 4px; }
+.sk-tune .sk-tune__flow { columns: 2 330px; column-gap: 12px; }
+.sk-tune .sk-tune__card { break-inside: avoid; display: block; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px 4px; margin: 0 0 12px; }
+.sk-tune .sk-tune__card[hidden] { display: none; }
+.sk-tune .sk-tune__card.is-wide { column-span: all; }
+.sk-tune .sk-tune__card h3 { display: flex; justify-content: space-between; margin: 0; font-size: 13.5px; color: var(--text-hi); }
+.sk-tune .sk-tune__card > p { margin: 1px 0 6px; font-size: 11.5px; color: var(--text-lo); }
+.sk-tune .sk-tune__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); }
+.sk-tune .sk-tune__row[hidden] { display: none; }
+.sk-tune .sk-tune__lab { display: block; font-size: 12.5px; color: var(--text-md); }
+.sk-tune .sk-tune__i { color: var(--text-lo); font-size: 11px; }
+.sk-tune .sk-tune__tag { font-size: 10px; padding: 1px 6px; border-radius: 9px; margin-left: 5px; white-space: nowrap; }
+.sk-tune .sk-tune__tag.is-ok { background: #4a3a14; color: #ffd76a; }
+.sk-tune .sk-tune__tag.is-off { background: #16334a; color: #8cc8ff; }
+.sk-tune .sk-tune__tag.is-pick { background: #20302a; color: #9fd6b8; }
+.sk-tune .sk-tune__val { display: flex; align-items: center; gap: 5px; }
+.sk-tune .sk-tune__val input[type=number] { width: 80px; text-align: right; }
+.sk-tune .sk-tune__val select { max-width: 230px; }
+.sk-tune .sk-tune__val input[type=checkbox] { width: 16px; height: 16px; min-height: 0; padding: 0; }
+.sk-tune .sk-tune__u { min-width: 44px; font-size: 11px; color: var(--text-lo); }
+.sk-tune .sk-tune__row.is-changed input, .sk-tune .sk-tune__row.is-changed select { border-color: #c8a04a; color: #ffd76a; }
+.sk-tune .sk-tune__rs { min-height: 0; padding: 0 4px; background: none; border: 0; color: #ffd76a; }
+.sk-tune .sk-tune__rs[hidden], .sk-tune .sk-tune__def[hidden] { display: none; }
+.sk-tune .sk-tune__def { font-size: 10.5px; color: var(--text-lo); white-space: nowrap; }
+.sk-tune .sk-tune__readout { margin: 6px 0; padding: 6px 8px; border-left: 3px solid #c8a04a; white-space: pre-line; font-variant-numeric: tabular-nums; }
+.sk-tune .sk-tune__foot { font-size: 11.5px; color: var(--text-lo); }
+.sb .sk-tune-open { width: 100%; font-weight: 700; background: #e8b84a; color: #111; border-color: #e8b84a; }
+.sb .sk-tune-sum { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; font-size: 12px; margin-top: 4px; }
+.sb .sk-tune-sum b { color: #ffd76a; font-variant-numeric: tabular-nums; }`;
+  document.head.append(Object.assign(document.createElement('style'), { id: 'sk-tune-style', textContent: css }));
+}
 
 /** The panel's state from the URL: { on, resist, values }. */
 export function readSteamKnightQuery(q) {
@@ -221,68 +291,206 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
     for (const k of kids) el.append(k);
     return el;
   };
+  tuneStyle();
   const on = mk('input', { type: 'checkbox', id: 'sk-on', checked: st.on });
   const resist = mk('input', { type: 'checkbox', id: 'sk-resist', checked: st.resist });
   const drag = mk('input', { type: 'checkbox', id: 'sk-drag', checked: st.drag });
   const empire = mk('input', { type: 'checkbox', id: 'sk-look', checked: st.empire });
+
+  // ---- the sidebar card: on / off, the button to the tuning window, a few key numbers (the user, 2026-11-29: "have it
+  // open up to its own panel with more space"; the mock-up crew-docs/tuning-panel-mockup.png)
+  const opener = mk('button', { type: 'button', id: 'sk-tune-open', className: 'sk-tune-open', textContent: 'Open tuning panel ▸' });
+  const summary = mk('div', { className: 'sk-tune-sum' });
   host.append(
     mk('label', { className: 'sb-check' }, [on, ' Steam Knight joins the Victoria bond (6 members: he drops onto Vina Victoria, then fights for you)']),
-    mk('p', { className: 'sb-hint', textContent: 'Dev slice, sandbox only. Needs 6 Victoria on the board. Round 13: ?map=act1autochess_m03&enemies=hard-normal-r13. Every number below has no official source: the starting values are yours to change.' }),
+    mk('p', { className: 'sb-hint', textContent: 'Dev slice, sandbox only. Needs 6 Victoria on the board. Round 13: ?map=act1autochess_m03&enemies=hard-normal-r13.' }),
+    opener, summary,
   );
-  const inputs = {};
-  // (the user, 2026-11-28: "the sandbox needs a way for me to reset each of his values back to default"): a ↺ beside each
-  // value puts its default back (the start value, or the official one), and "Reset all" below does every one at once
-  const resetBtn = (title, fn) => {
-    const b = mk('button', { type: 'button', textContent: '↺', title, className: 'sb-reset' });
-    b.style.marginLeft = '0.4em';
-    b.addEventListener('click', (ev) => { ev.preventDefault(); fn(); onChange?.(); });
-    return b;
+
+  // ---- the tuning window: a floating panel of its own (sandbox.js floatPanel, as the music had: drag its head, resize its
+  // corner, double-click the head to put it back)
+  const search = mk('input', { type: 'search', id: 'sk-tune-search', className: 'sk-tune__search', placeholder: 'Search… (push, steam, 0.5)' });
+  const onlyChanged = mk('button', { type: 'button', className: 'sk-tune__tg', textContent: 'Changed only', title: 'Only the values that differ from their defaults' });
+  const onlyOk = mk('button', { type: 'button', className: 'sk-tune__tg', title: 'Only the values still waiting for your OK (no official source, not your pick yet)' });
+  const copy = mk('button', { type: 'button', textContent: 'Copy link', title: 'Copies this page\'s link: every value is in it' });
+  const all = mk('button', { type: 'button', textContent: 'Reset all', className: 'sb-reset-all', title: 'Every value, pick and option back to its default' });
+  const close = mk('button', { type: 'button', textContent: 'Close' });
+  const head = mk('div', { className: 'sb-head sb-grip sk-tune__head', title: 'Drag to move' }, [
+    mk('span', { className: 'sb-grip__dots', textContent: '⠿', ariaHidden: 'true' }), mk('h1', { textContent: 'Steam Knight tuning' }),
+    search, onlyChanged, onlyOk, mk('span', { className: 'sk-tune__sp' }), copy, all, close]);
+  const nav = mk('nav', { className: 'sk-tune__nav', ariaLabel: 'Groups' });
+  // (the cards flow in columns inside the scrolling list: columns on the scrolling box itself, with its fixed height, ran
+  // on sideways out of sight instead of down)
+  const flow = mk('div', { className: 'sk-tune__flow' });
+  const main = mk('div', { className: 'sk-tune__main' }, [flow]);
+  const foot = mk('div', { className: 'sk-tune__foot' });
+  const win = mk('section', { className: 'sb brackets sk-tune', id: 'sk-tune-win', ariaLabel: 'Steam Knight tuning', hidden: true },
+    [mk('div', { className: 'sb-body sk-tune__body' }, [head, mk('div', { className: 'sk-tune__cols' }, [nav, main]), foot])]);
+  document.body.append(win);
+  musicOpts.float?.(win, head, 'skTune');
+
+  const inputs = {}, picks = {}, rows = [];
+  const tagOf = (hint, official) => (official || /^official/i.test(hint) ? ['official', 'is-off'] : /^waiting for your OK/i.test(hint) ? ['needs your OK', 'is-ok'] : /^your pick/i.test(hint) ? ['your pick', 'is-pick'] : null);
+  const label1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  /** One value's row: label (its note in the tooltip), the field, its unit, and ↺ / its default when it is changed. */
+  const rowOf = ({ id, label, unit, hint, tag, field, isChanged, reset, defText }) => {
+    const rs = mk('button', { type: 'button', className: 'sk-tune__rs', textContent: '↺', title: `back to the default ${defText}` });
+    const def = mk('span', { className: 'sk-tune__def', textContent: `default ${defText}` });
+    rs.addEventListener('click', (ev) => { ev.preventDefault(); reset(); mark(); updateReadout(); onChange?.(); });
+    const lab = mk('label', { className: 'sk-tune__lab', htmlFor: id }, [label, hint ? mk('span', { className: 'sk-tune__i', textContent: ' ⓘ' }) : '']);
+    if (tag) lab.append(mk('span', { className: `sk-tune__tag ${tag[1]}`, textContent: tag[0] }));
+    const row = mk('div', { className: 'sk-tune__row', title: hint || '' }, [lab, mk('div', { className: 'sk-tune__val' }, [field, mk('span', { className: 'sk-tune__u', textContent: unit || '' }), rs, def])]);
+    const r = { row, rs, def, isChanged, needsOk: tag?.[1] === 'is-ok', text: `${label} ${id} ${hint || ''}`.toLowerCase(), field };
+    rows.push(r);
+    return r;
   };
+  const cards = [];
+  /** A group's card and its nav entry. */
+  const cardOf = (name, sub, kids, own = []) => {
+    const count = mk('span', { className: 'sk-tune__n' });
+    const card = mk('section', { className: 'sk-tune__card' }, [mk('h3', {}, [name, count]), mk('p', { textContent: sub }), ...kids]);
+    const link = mk('button', { type: 'button', className: 'sk-tune__nav-b' }, [mk('span', { textContent: name }), mk('span', { className: 'sk-tune__n' })]);
+    // (the list is the cards' offset parent: position relative)
+    link.addEventListener('click', (ev) => { ev.preventDefault(); main.scrollTo({ top: Math.max(0, card.offsetTop - 8), behavior: 'smooth' }); });
+    nav.append(link);
+    flow.append(card);
+    // (`text`: the card's name only — a search for a group shows all of it; its line under the name is not matched, or
+    // "push" opened the whole Pile Driver card through "its push and the stake line")
+    const c = { name, card, link, count, rows: own, text: name.toLowerCase() };
+    cards.push(c);
+    return c;
+  };
+
+  // the numbers, by group
+  const byKey = new Map(FIELDS.map((f) => [f[0], f]));
+  const grouped = new Set(GROUPS.flatMap((g) => g.keys));
+  const groups = [...GROUPS, { name: 'Other', sub: 'Values with no group yet', keys: FIELDS.map((f) => f[0]).filter((k) => !grouped.has(k)) }];
   // the airstrike's numbers, worked out live from the values above with the sim's own timing (server/sim/content/
   // steamKnight.js airOffsets / airSpan / airWaves, served at /sim/): the user, 2026-11-28, "calculations of total
   // damage, time to finish, and relevant data"
-  const readout = mk('div', { className: 'sb-hint', id: 'sk-air-readout' });
-  readout.style.cssText = 'margin:0.3em 0 0.6em;padding:0.4em 0.6em;border-left:3px solid #c8a04a;white-space:pre-line;font-variant-numeric:tabular-nums';
-  for (const [k, label, unit, start, step, hint, official] of FIELDS) {
-    const inp = mk('input', { type: 'number', min: lowest(k), step, value: String(st.values[k]), className: 'sb-num', id: `sk-${k}` });
-    inp.style.width = '5.5em';
-    inputs[k] = inp;
-    const row = mk('div', { className: 'sb-check', title: hint }, [
-      mk('label', {}, [`${label} `, inp, unit ? ` ${unit}` : '']),
-      resetBtn(`back to the default ${start}${unit ? ` ${unit}` : ''}`, () => { inp.value = String(start); }),
-      ` default ${start}${official ? ' (official)' : ''}`,
-    ]);
-    host.append(row);
-    if (k === 'airOverlap') host.append(readout);
+  const readout = mk('div', { className: 'sb-hint sk-tune__readout', id: 'sk-air-readout' });
+  for (const g of groups) {
+    const own = [];
+    for (const k of g.keys) {
+      const f = byKey.get(k);
+      if (!f) continue;
+      const [, label, unit, start, step, hint, official] = f;
+      const inp = mk('input', { type: 'number', min: lowest(k), step, value: String(st.values[k]), className: 'sb-num', id: `sk-${k}` });
+      inputs[k] = inp;
+      own.push(rowOf({ id: `sk-${k}`, label: label1(g.prefix ? label.replace(g.prefix, '') : label), unit, hint, tag: tagOf(hint, official), field: inp,
+        isChanged: () => { const raw = String(inp.value).trim(); return raw === '' || Number(raw) !== start; },
+        reset: () => { inp.value = String(start); }, defText: `${start}${unit ? ` ${unit}` : ''}` }));
+    }
+    if (!own.length) continue;
+    cardOf(g.name, g.sub, [...own.map((r) => r.row), ...(g.name === 'Airstrike' ? [readout] : [])], own);
   }
-  const picks = {};
+  // the looks (named dropdowns, the user, 2026-11-28) and the options
+  const looks = [];
   for (const [k, label, start, opts] of PICKS) {
     const sel = mk('select', { id: `sk-${k}` }, opts.map(([v, name]) => mk('option', { value: String(v), textContent: name })));
     sel.value = String(st.values[k]);
     picks[k] = sel;
-    const startName = opts.find(([v]) => v === start)?.[1] ?? String(start);
-    host.append(mk('div', { className: 'sb-check' }, [
-      mk('label', {}, [`${label} `, sel]),
-      resetBtn(`back to the default: ${startName}`, () => { sel.value = String(start); }),
-    ]));
+    looks.push(rowOf({ id: `sk-${k}`, label, field: sel, isChanged: () => Number(sel.value) !== start, reset: () => { sel.value = String(start); },
+      defText: opts.find(([v]) => v === start)?.[1] ?? String(start) }));
   }
-  host.append(mk('label', { className: 'sb-check' }, [drag, ' The boost drags the enemies it runs into along, elites too, not what cannot be pushed (up to his block count); off: they are only shoved aside']));
-  host.append(mk('label', { className: 'sb-check' }, [empire, ' Armor of the Empire look (the official reskin enemy_10027_vtsk\'s texture on his model)']));
-  host.append(mk('label', { className: 'sb-check' }, [resist," Second form's 30 % damage resistance (official reborn.damage_resistance), off by default"]));
-  // the music (flow v2 A2): a button here opens its own panel with the track, its beat drop and the listen buttons; a
-  // pick while he is fighting changes the music at once (onMusic)
-  const mus = mountSteamKnightMusic(host, q, { ...musicOpts, touchdownIn: () => touchdownIn(), onPick: () => { onMusic?.(); onChange?.(); }, onChange: () => onChange?.() });
-  const all =mk('button', { type: 'button', textContent: 'Reset all his values to default', className: 'sb-reset-all' });
+  cardOf('Looks', 'How his missiles, shells and blasts are drawn (looks only)', looks.map((r) => r.row), looks);
+  const flag = (box, def, label, hint) => rowOf({ id: box.id, label, hint, field: box, isChanged: () => box.checked !== def, reset: () => { box.checked = def; }, defText: def ? 'on' : 'off' });
+  const options = [
+    flag(drag, true, 'The boost drags enemies along', 'The boost drags the enemies it runs into along, elites too, not what cannot be pushed (up to his block count); off: they are only shoved aside'),
+    flag(empire, false, 'Armor of the Empire look', 'The official reskin enemy_10027_vtsk\'s texture on his model'),
+    flag(resist, false, 'Second form\'s 30 % damage resistance', 'Official reborn.damage_resistance; off by default'),
+  ];
+  cardOf('Options', 'Switches', options.map((r) => r.row), options);
+  // the music (flow v2 A2): its track, beat drop and listen buttons, in a card of its own here (the user, 2026-11-29: "music
+  // beat drop already have its own panel, why not give it its own place in the tuning panel as well"); a pick while he
+  // is fighting changes the music at once (onMusic)
+  const musicBox = mk('div', { className: 'sk-tune__music' });
+  const musicCard = cardOf('Music', 'The entrance track and its beat drop', [musicBox]);
+  musicCard.card.classList.add('is-wide');
+  const mus = mountSteamKnightMusic(host, q, { ...musicOpts, mount: musicBox, touchdownIn: () => touchdownIn(), onPick: () => { onMusic?.(); onChange?.(); }, onChange: () => onChange?.() });
+
+  // ---- what is changed / shown
+  let changedOnly = false, okOnly = false;
+  const needOk = rows.filter((r) => r.needsOk).length;
+  onlyOk.textContent = `Needs OK (${needOk})`;
+  function mark() {
+    let changed = 0;
+    for (const r of rows) { const c = r.isChanged(); r.row.classList.toggle('is-changed', c); r.rs.hidden = !c; r.def.hidden = !c; if (c) changed++; }
+    for (const c of cards) {
+      const n = c.rows.filter((r) => r.isChanged()).length;
+      c.link.classList.toggle('is-changed', n > 0);
+      const label = c.rows.length ? String(c.rows.length) : '';
+      c.count.textContent = label; c.link.lastChild.textContent = label;
+    }
+    foot.textContent = `${FIELDS.length} values in ${cards.length - 3} groups, plus looks, options and music · ${changed} changed from the defaults (gold) · every change goes into the link · hover a value for its note`;
+    const v = (k) => inputs[k]?.value ?? '';
+    summary.replaceChildren(...[['ATK', v('atk')], ['Blocks', v('blockCnt')], ['Blast splash', v('splashShare') === '' ? 'full' : `${Math.round(Number(v('splashShare')) * 100)} %`],
+      ['Airstrike', `${v('airWaves') || '?'} × ${v('airPerWave') || 'all'}`], ['Changed from defaults', String(changed)]]
+      .flatMap(([a, b]) => [mk('span', { textContent: a }), mk('b', { textContent: b })]));
+    filter();
+  }
+  function filter() {
+    const term = search.value.trim().toLowerCase();
+    for (const c of cards) {
+      let shown = 0;
+      for (const r of c.rows) {
+        const ok = (!term || r.text.includes(term) || String(r.field.value).includes(term) || c.text.includes(term)) && (!changedOnly || r.isChanged()) && (!okOnly || r.needsOk);
+        r.row.hidden = !ok;
+        if (ok) shown++;
+      }
+      // (a card with no rows of its own, the music: shown unless a filter is on that it cannot meet)
+      const visible = c.rows.length ? shown > 0 : !changedOnly && !okOnly && (!term || c.text.includes(term));
+      c.card.hidden = !visible;
+      c.link.hidden = !visible;
+    }
+  }
+  const toggle = (btn, set) => { btn.addEventListener('click', (ev) => { ev.preventDefault(); set(!btn.classList.contains('is-on')); btn.classList.toggle('is-on'); filter(); }); };
+  toggle(onlyChanged, (v) => { changedOnly = v; });
+  toggle(onlyOk, (v) => { okOnly = v; });
+  search.addEventListener('input', filter);
+  // the group in view lights up in the list
+  // (the highest card still on screen, the left one on a tie: the cards sit in one or two columns)
+  main.addEventListener('scroll', () => {
+    const top = main.getBoundingClientRect().top + 8;
+    let cur = null, best = null;
+    for (const c of cards) {
+      if (c.card.hidden) continue;
+      const r = c.card.getBoundingClientRect();
+      if (r.bottom <= top) continue;
+      if (!best || r.top < best.top - 1 || (Math.abs(r.top - best.top) <= 1 && r.left < best.left)) { best = r; cur = c; }
+    }
+    for (const c of cards) c.link.classList.toggle('is-here', c === cur);
+  });
+
+  // ---- open / close (remembered in this browser)
+  const OPEN_KEY = 'sp.dev.sandbox.skTuneOpen';
+  const setOpen = (v) => {
+    win.hidden = !v;
+    opener.textContent = v ? 'Close tuning panel ◂' : 'Open tuning panel ▸';
+    opener.setAttribute('aria-expanded', String(v));
+    try { localStorage.setItem(OPEN_KEY, v ? '1' : '0'); } catch { /* private mode */ }
+    if (v) { mark(); mus.shown?.(); main.dispatchEvent(new Event('scroll')); }
+  };
+  opener.addEventListener('click', (ev) => { ev.preventDefault(); setOpen(win.hidden); });
+  close.addEventListener('click', (ev) => { ev.preventDefault(); setOpen(false); });
+  copy.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    navigator.clipboard?.writeText(location.href).then(() => { copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy link'; }, 1200); }, () => {});
+  });
   all.addEventListener('click', (ev) => {
     ev.preventDefault();
     for (const [k, , , start] of FIELDS) inputs[k].value = String(start);
     for (const [k, , start] of PICKS) picks[k].value = String(start);
     updateReadout();
     drag.checked = true; empire.checked = false; resist.checked = false; mus.reset();
+    mark();
     onChange?.(); onMusic?.();
   });
-  host.append(mk('div', { className: 'sb-check' }, [all]));
-  for (const el of [on, resist, drag, empire, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => onChange?.());
+  for (const el of [on, resist, drag, empire, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => { mark(); onChange?.(); });
+  let stored = null;
+  try { stored = localStorage.getItem(OPEN_KEY); } catch { /* private mode */ }
+  mark();
+  if (stored === '1') setOpen(true);
   // the readout follows every keystroke
   let sim = null;
   const val = (k) => { const raw = String(inputs[k]?.value ?? '').trim(); const n = Number(raw); return raw !== '' && Number.isFinite(n) && n >= 0 ? n : undefined; };
@@ -325,7 +533,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
       return (sim.airWaves(c) - 1) * span + Math.max(span, fall + offs[offs.length - 1]) + 0.4;
     } catch { return null; }
   }
-  for (const el of Object.values(inputs)) el.addEventListener('input', () => { updateReadout(); mus.refresh(); });
+  for (const el of Object.values(inputs)) el.addEventListener('input', () => { updateReadout(); mus.refresh(); mark(); });
   import(genUrl('/sim/content/steamKnight.js')).then((m) => { sim = m; updateReadout(); mus.refresh(); }, () => { readout.textContent = 'Airstrike numbers: the sim module did not load.'; });
   updateReadout();
   return {
