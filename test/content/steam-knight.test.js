@@ -428,6 +428,34 @@ test('the airstrike: he stays up for 3 waves, each down before the next, coverin
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('the airstrike fires its whole airPerWave even when the enemies stand packed, each still hit once a wave', () => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1, airPerWave: 10 } }, units: [], enemies: [] });
+  h.step();
+  // six enemies a tile apart in one lane: every one is under a neighbour's blast (the user, 2026-11-28: "very few
+  // missiles actually strike" — the cover rule alone stopped a wave at 3 here)
+  const pos = [3, 4, 5, 6, 7, 8].map((c) => [10, c]);
+  const foes = pos.map((p) => h.spawn('enemy_norm', { pos: p }));
+  h.b.on('tick', () => { foes.forEach((e, i) => { e.x = pos[i][1]; e.y = pos[i][0]; }); });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'air', 60);
+  const hp0 = foes.map((e) => e.hp);
+  h.runUntil(() => k.mem.sk.phase === 'drop', 20);
+  const waves = skFx(h, 'airShot');
+  assert.equal(waves.length, 3);
+  for (const w of waves) assert.equal(w.targets.length, 10, `a full wave: ${w.targets}`);
+  // every enemy drew a missile, and none more than twice in a wave (spread before doubling up)
+  for (const w of waves) {
+    const n = new Map();
+    for (const t of w.targets) n.set(t, (n.get(t) || 0) + 1);
+    assert.equal(n.size, 6);
+    assert.ok(Math.max(...n.values()) <= 2, JSON.stringify([...n]));
+  }
+  // damage is still once a wave: 3 x 0.5 ATK each
+  foes.forEach((e, i) => assert.ok(Math.abs(hp0[i] - e.hp - 3 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp}`));
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('the airstrike waves hold at most airPerWave missiles, spread: the enemies the last waves missed come first', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 0.5, airPerWave: 2 } }, units: [], enemies: [] });

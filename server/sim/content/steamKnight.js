@@ -407,6 +407,25 @@ export function steamKnightKit(bb, raw) {
           if (!best) break;
           aimed.push(best);
         }
+        // ... and once every enemy is under a blast, the wave still fires its `airPerWave` (the user, 2026-11-28: "im
+        // seeing very few missiles actually strike" — enemies a tile apart stopped a wave of 20 at 6-8): the next
+        // missile on the enemy with the fewest of this wave's, then the furthest from them, then the threat order. An
+        // enemy is still hit once a wave (`hit` below): the extra missiles are blasts, not damage
+        if (Number.isFinite(cap) && aimed.length) {
+          const n = new Map();
+          for (const e of aimed) n.set(e, (n.get(e) || 0) + 1);
+          while (aimed.length < cap) {
+            let best = null, bestN = 0, bestFar = 0;
+            for (const e of foes) {
+              const ne = n.get(e) || 0, far = nearest2(e, aimed.filter((a) => a !== e));
+              if (!best || ne < bestN || (ne === bestN && (far > bestFar || (far === bestFar && rank.get(e) < rank.get(best))))) {
+                best = e; bestN = ne; bestFar = far;
+              }
+            }
+            aimed.push(best);
+            n.set(best, bestN + 1);
+          }
+        }
         for (const e of aimed) airHits.set(e, (airHits.get(e) || 0) + 1);
         // the wave's missiles land one after another on a steady beat (the user, 2026-11-28: "Give it a rhythm"; they
         // were spread over the whole 0.53 s gap)
