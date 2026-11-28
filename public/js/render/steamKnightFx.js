@@ -456,8 +456,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // from the camera (the perspective shortens them) and the reskin's trails behind it. Measured in the game at the same
   // moments, the reskin's drill runs about 0.75 of the steam shell's length at size 1 — a side-on viewer shot (0.2) was
   // wrong, it saw the reskin's shell almost head-on
-  // (re-measured the same day against the rising old shell, by area: 0.73 — sandbox-steamknight.js START.shellSize)
-  const AP_SCALE = 0.73;
+  // (re-measured the same day against the rising old shell, by its width: 0.56 — by area, 0.73, it looked "much wider
+  // than the old one"; sandbox-steamknight.js START.shellSize)
+  const AP_SCALE = 0.56;
   const shellScale = (size) => (Number(size) > 0 ? Math.min(2, Number(size)) : AP_SCALE);
   /** Turns a flying effect along unit direction u (battle frame), as the wiring turns a flight: yaw in the board plane,
    *  pitch with the climb (vfx/wiring.js flights). */
