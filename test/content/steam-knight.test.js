@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
+import { COLS } from '../../server/sim/constants.js';
 import { spawnSteamKnight, callSteamKnight, neediest, weakestBlocker, weakest, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
 
 // panel values of a test run (the sandbox panel sets them for real: none has an official source)
@@ -135,6 +136,20 @@ test('a normal enemy within reach that nobody blocks: he steps into contact and 
   e.x = k.x + 1.2; e.y = k.y;   // inside his reach, outside the block radius
   h.runUntil(() => e.blockedBy === k, 8);   // a swing that had started ends first, then he walks (0.8 move speed)
   assert.equal(e.blockedBy, k, `blocked by contact (gap ${Math.hypot(e.x - k.x, e.y - k.y).toFixed(2)}, phase ${k.mem.sk.phase}, e at ${e.x},${e.y} alive ${e.alive})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('he walks up to a standing enemy out of his range, even one only a diagonal away (the round\'s last, held by another)', () => {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5; k.y = 9;
+  const e = h.spawn('enemy_norm', { pos: [10, 6] });   // a diagonal: 1.41 tiles off, outside his tile and the 4 around it
+  const x0 = k.x, y0 = k.y;
+  h.run(4);
+  assert.ok(Math.hypot(k.x - x0, k.y - y0) > 0.2, `he moved (${k.x.toFixed(2)}, ${k.y.toFixed(2)})`);
+  h.runUntil(() => e.hp < e.s.maxHp, 15);
+  assert.ok(e.hp < e.s.maxHp, 'and hit it');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
@@ -849,7 +864,8 @@ test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through 
   h.run(12);   // the landing and its bunker are over
   const at = (key, dx) => { const e = h.spawn(key, { pos: [Math.round(k.y), Math.min(10, Math.round(k.x + dx))] }); e.x = k.x + dx; e.y = k.y; return e; };
   const held = at('enemy_armored', 0.6);   // blocked
-  const b1 = at('enemy_norm', 1.6), b2 = at('enemy_norm', 2.6), out = at('enemy_norm', 4.0);   // the line: 1, 2 behind; out of reach
+  // the line: 1, 2 behind (the 1st armoured: the piercing and the crack reach the line too); out of reach
+  const b1 = at('enemy_armored', 1.6), b2 = at('enemy_norm', 2.6), out = at('enemy_norm', 4.0);
   h.runUntil(() => k.blocking.includes(held), 5);
   const def0 = held.s.def;
   k.mem.sk.zanReady = true;
@@ -864,17 +880,38 @@ test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through 
   const A = k.s.atk * 3.75, got = [held, b1, b2, out].map((e, i) => hp[i] - e.hp);
   const near = (a, b) => Math.abs(a - b) < 1e-6 * A + 1;
   assert.ok(near(got[0], A - 400 * 0.5), `blocked: whole, half its DEF ignored (${got[0]} vs ${A - 200})`);
-  assert.ok(near(got[1], 0.8 * A), `1 passed: 80 % (${got[1] / A})`);
+  assert.ok(near(got[1], 0.8 * A - 400 * 0.5), `1 passed: 80 %, half its DEF ignored too (${got[1]} vs ${0.8 * A - 200})`);
   assert.ok(near(got[2], 0.6 * A), `2 passed: 60 % (${got[2] / A})`);
   assert.equal(got[3], 0, 'beyond the reach');
   assert.ok(Math.abs(held.s.def - def0 * 0.7) < 1e-6, `DEF cracked 30 % (${held.s.def})`);
-  assert.equal(b1.findBuff('sk:pileCrack'), null, 'only the blocked crack');
+  assert.ok(Math.abs(b1.s.def - 400 * 0.7) < 1e-6, `and the line's: every enemy hit cracks (${b1.s.def})`);
+  assert.equal(out.findBuff('sk:pileCrack'), null, 'not one beyond the reach');
   const hits = skFx(h, 'zanHit');
   assert.deepEqual(hits.map((f) => [f.target, f.k, f.blocked]), [[held.id, 1, true], [b1.id, 0.8, false], [b2.id, 0.6, false]]);
   assert.equal(skFx(h, 'pileStance').length, 1);
   h.run(5.1);
   assert.ok(Math.abs(held.s.def - def0) < 1e-6, 'the crack wears off');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the Breakthrough Charge\'s blow breaks armour too: the same piercing and DEF crack as the Pile Driver', () => {
+  const run = (panel) => {
+    const h = field({ panel: { ...PANEL, blockCnt: 1, sideDamage: 0, dmgPerTile: 0, ...panel } });
+    const t = h.spawn('enemy_armored', { pos: [10, 9] });   // DEF 400
+    const k = spawnSteamKnight(h.b, 'p1');
+    k.mem.sk.beginLanding(5, 10, [0, 1]);
+    h.runUntil(() => k.mem.sk.phase === 'dash', 20);
+    // (the blow's own tick: a swing of his can land between the dash's start and the blow)
+    let hp0 = t.hp;
+    while (!skFx(h, 'impactHit').length && h.b.time < 60) { hp0 = t.hp; h.step(); }
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    // (the blow's own multiplier, from its event: 3.75 and the distance part)
+    return { got: hp0 - t.hp, def: t.s.def, A: k.s.atk * skFx(h, 'impactHit')[0].scale };
+  };
+  const plain = run({}), broke = run({ pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 });
+  assert.ok(Math.abs(plain.got - (plain.A - 400)) < 1, `no piercing set: DEF whole (${plain.got} vs ${plain.A - 400})`);
+  assert.ok(Math.abs(broke.got - (broke.A - 200)) < 1, `half its DEF ignored (${broke.got} vs ${broke.A - 200})`);
+  assert.ok(Math.abs(broke.def - 280) < 1e-6, `and cracked 30 % (${broke.def})`);
 });
 
 /** The view's length of his swing clip at his attack speed (ai.js allyCastWindup's scale over Attack_A). */
@@ -1190,6 +1227,31 @@ test('he fires the artillery facing right (the field\'s way), whatever way he fa
   const dirs = new Set();
   while (k.mem.sk.phase === 'arty' && h.b.time < 60) { dirs.add(k.dir); h.step(); }
   assert.deepEqual([...dirs], ['RIGHT']);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('he only lands where a melee operator could stand: a Victorian on a walkway floor gets him on the tile beside her', () => {
+  const { h, horn, members } = victorians({ ...PANEL, gaugeSec: 0, entranceAfter: 0.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.runUntil(() => knightOf(h) && knightOf(h).mem.sk.phase === 'fight', 15);
+  const k = knightOf(h);
+  k.mem.sk.boosted = true;
+  k.x = 8; k.y = 10;
+  // Horn's tile (9, 3) made a `tile_floor` (act1autochess_m03's raised walkway): walkable, LOW, but no operator goes there
+  const i = 9 * COLS + 3, floor = { ...h.b.grid.tiles[i], key: 'tile_floor', build: 'NONE' };
+  h.b.grid.tiles[i] = floor;
+  assert.equal(h.b.grid.blockable(9, 3), false);
+  horn.hp = horn.s.maxHp * 0.3;
+  k.mem.sk.gauge = 0.55;
+  while (!skFx(h, 'leapUp').length && h.b.time < 60) h.step();
+  assert.equal(skFx(h, 'leapUp')[0]?.why, 'need');
+  const n0 = skFx(h, 'touchdown').length;
+  while (skFx(h, 'touchdown').length <= n0 && h.b.time < 80) h.step();
+  const td = skFx(h, 'touchdown').at(-1);
+  assert.ok(!(td.y === 9 && td.x === 3), `not on the walkway floor (${td.x},${td.y})`);
+  assert.ok(h.b.grid.blockable(td.y, td.x), 'on ground a melee operator could stand on');
+  assert.ok(Math.hypot(td.x - 3, td.y - 9) <= 1.5, `beside Horn (${td.x},${td.y})`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
