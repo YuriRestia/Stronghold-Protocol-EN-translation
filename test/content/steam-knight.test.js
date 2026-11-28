@@ -1225,6 +1225,67 @@ test('a push a wall cuts short hurts: the wall hit, physical, only with the pane
   assert.ok(walled.hit > none.hit + 1, `the wall hit hurt (${walled.hit} vs ${none.hit})`);
 });
 
+/** A landing at (row, col) facing right; the first Breakthrough Charge after it: its target and direction. */
+function chargeFrom(row, col, place) {
+  const defs = {
+    ...ENEMIES,
+    enemy_tank: enemyRec({ key: 'enemy_tank', hp: 1e7, speed: 0, def: 0 }),                       // a normal one, very tough
+    enemy_frail_elite: enemyRec({ key: 'enemy_frail_elite', rank: 'ELITE', hp: 1e5, speed: 0, def: 0 }),
+    enemy_crawler: enemyRec({ key: 'enemy_crawler', hp: 1e5, speed: 0.02, def: 0 }),             // walking to the box
+  };
+  const h = makeBattle({ defs: { enemies: defs }, timeLimit: 600, autoFinish: false, seed: 3, flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, gaugeSec: 0 } }, units: [], enemies: [] });
+  h.step();
+  const foes = place(h);
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(col, row, [0, 1]);
+  let before = null;   // his facing the tick before the launch
+  while (!skFx(h, 'dashStart').length && h.b.time < 30) { before = k.dir; h.step(); }
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  const [s] = skFx(h, 'dashStart');
+  return { s, foes, before, target: s ? h.b.enemies.find((e) => e.id === s.target) : null };
+}
+
+test('he faces the way he will charge while he winds up: the launch turns nothing', () => {
+  const r = chargeFrom(10, 6, (h) => ({ left: h.spawn('enemy_tank', { pos: [10, 3] }) }));   // (he lands facing right)
+  assert.equal(r.before, 'LEFT');
+});
+
+test('the Pile Driver pulls only the enemies at his body through him; farther down the line on his box side they only take the hit', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileReach: 3, pileDrop: 0.2, pileMin: 0.2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 6;
+  const held = h.spawn('enemy_norm', { pos: [Math.round(k.y), 5] }), far = h.spawn('enemy_norm', { pos: [Math.round(k.y), 4] });
+  held.x = k.x - 0.6; held.y = k.y; far.x = k.x - 2; far.y = k.y;   // (the blue box is to the left, column 2)
+  h.runUntil(() => k.blocking.includes(held), 5);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
+  const farX = far.x, farHp = far.hp;
+  h.run(0.2);
+  assert.ok(held.x > k.x + 1, `the held one went through him (${held.x}, he is at ${k.x})`);
+  assert.equal(far.x, farX, 'the farther one stayed');
+  assert.ok(skFx(h, 'zanHit').some((f) => f.target === far.id) && far.hp <= farHp, 'and was hit');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the Breakthrough Charge goes for the strongest, not the elite: a tough normal enemy over a frail elite', () => {
+  const r = chargeFrom(10, 5, (h) => ({ tank: h.spawn('enemy_tank', { pos: [10, 7] }), elite: h.spawn('enemy_frail_elite', { pos: [10, 9] }) }));
+  assert.equal(r.target, r.foes.tank);
+});
+
+test('the Breakthrough Charge looks in every direction: an enemy only to his left takes him left', () => {
+  const r = chargeFrom(10, 6, (h) => ({ left: h.spawn('enemy_tank', { pos: [10, 3] }) }));
+  assert.equal(r.target, r.foes.left);
+  assert.deepEqual([r.s.dr, r.s.dc], [0, -1]);
+});
+
+test('the Breakthrough Charge takes the most urgent threat to the blue box before the strongest', () => {
+  // (row 9 is route 0's lane to the blue box at column 2: the crawler walks it and nobody else blocks it)
+  const r = chargeFrom(9, 6, (h) => ({ tank: h.spawn('enemy_tank', { pos: [9, 9] }), crawler: h.spawn('enemy_crawler', { routeIndex: 0, pos: [9, 4] }) }));
+  assert.equal(r.target, r.foes.crawler);
+  assert.deepEqual([r.s.dr, r.s.dc], [0, -1]);
+});
+
 test('a full gauge waits while leaving would let his enemies through; with nothing to lose he leaps on his own', () => {
   assert.equal(stayOrGo({ held: ['enemy_strong'], gauge: 1 }).leap, null, 'holding one that would walk to the box: he stays');
   assert.equal(stayOrGo({ held: ['enemy_armored'], gauge: 1 }).leap?.why, 'full', 'holding one that stands: he goes');
