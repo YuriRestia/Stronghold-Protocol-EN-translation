@@ -89,7 +89,7 @@ import { loadFloor } from './crowd.js';
 import { UF, ANIM } from '../../../shared/constants.js';
 import { SpineActor } from './spine.js';
 import { ensureEmpireClips } from './steamKnightClips.js';
-import { steamKnightGauge } from './steamKnightGauge.js';
+import { steamKnightGauge, gaugeEvent } from './steamKnightGauge.js';
 import { skillAttackMode } from './skillAttack.js';
 import { ATTACK_CLIPS } from './vfx/wiring.js';
 import { MANIFOLD, isManifold, manifoldCopyForm, manifoldAttackForm } from './manifold.js';
@@ -1436,7 +1436,8 @@ export class UnitView {
     h.addChild(this.spGlow);
     // nothing shows until the first HUD update decides (a culled or prep view never draws bars)
     for (const b of [this.hpBg, this.hpGhost, this.hpFill, this.negFill, this.shieldBar, this.barrierFill, this.spBg, this.spFill, this.spGlow]) b.visible = false;
-    // the Steam Knight's pressure dial and Pile Driver pips: a dev MOCK-UP behind `&sk-gaugeMock=1` (steamKnightGauge.js)
+    // the Steam Knight's pressure dial and Pile Driver pips (steamKnightGauge.js), fed by his `gauge` / `vent` fx
+    // (steamKnightFx.js → this.skGauge); hidden until the first one
     this._skGauge = this.info.defId === 'enemy_1533_stmkgt' ? steamKnightGauge(P, h) : null;
     this.chip = null;
     // operators only: summon tokens have no tier (hand and field alike)
@@ -2622,7 +2623,10 @@ export class UnitView {
       this.spGlow.scale.set((spH * 5) / 128);
       this.spGlow.alpha = pulse;
     }
-    this._skGauge?.update(dt, t, { show: showBars, x0, bw, cy, bh, x, y, feetY, s });
+    if (this._skGauge) {
+      this._skGauge.update(dt, t, { show: showBars, x0, bw, cy, bh, g: this.skGauge,
+        feed: (d) => (this.skGauge = gaugeEvent(this.skGauge, d, true)) });
+    }
     // tier chip (left of the bars in battle; above the head in prep)
     if (this.chip) {
       const cs = clamp(s * (prep ? 0.24 : 0.19), 11, 28) / 44;
