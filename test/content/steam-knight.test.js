@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { spawnSteamKnight, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
+import { spawnSteamKnight, callSteamKnight, neediest, weakestBlocker, weakest, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
 
 // panel values of a test run (the sandbox panel sets them for real: none has an official source)
 const PANEL = { enabled: true, dashSpeed: 6, dmgPerTile: 0.5, sideDamage: 0.5, shoveDist: 1.5, blockCnt: 1 };
@@ -604,4 +604,127 @@ test('the airstrike is guided: a missile comes down on its enemy where it has go
   assert.ok(hits.length >= 1 && Math.abs(hits[0].x - 13) < 0.01, `it landed on the enemy where it went (${hits[0]?.x})`);
   assert.ok(runner.hp < hp0, 'and hit it');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+// ---- combat flow v2, piece 1: the entrance on need (steam-knight-flow-v2.md A)
+// Vina (tier 6), Horn (tier 5) and Mint (tier 3) stand for the Victoria bond's members
+const VICS = [
+  { uid: 1, chessId: 'chess_char_6_07_b', row: 10, col: 3 },
+  { uid: 2, chessId: 'chess_char_5_08_b', row: 9, col: 3 },
+  { uid: 3, chessId: 'chess_char_3_08_b', row: 11, col: 3 },
+];
+function victorians(panel) {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: panel }, units: VICS, enemies: [] });
+  h.step();
+  const [vina, horn, mint] = [1, 2, 3].map((uid) => h.b.allyUnits.find((u) => u.uid === uid));
+  return { h, vina, horn, mint, members: [vina, horn, mint] };
+}
+const knightOf = (h) => h.b.allyUnits.find((u) => u.defId === STEAM_KNIGHT_ID) ?? null;
+
+test('entrance on need: nothing of him until a Victorian is at half HP, then the airstrike, then the drop on that operator', () => {
+  const { h, horn, members } = victorians({ ...PANEL, airDmg: 0.5, airFall: 0.4, airPerWave: 2 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.run(3);
+  assert.equal(knightOf(h), null, 'not called while nobody is in danger');
+  horn.hp = horn.s.maxHp * 0.5;   // at half: in danger
+  h.step();
+  const k = knightOf(h);
+  assert.ok(k, 'called');
+  const [ent] = skFx(h, 'entrance');
+  assert.ok(ent, 'the entrance fx');
+  assert.equal(ent.called.by, 'need');
+  assert.equal(ent.called.target, horn.id);
+  assert.ok(k.hidden, 'above the screen: nothing of his shows');
+  const spawned = () => h.events.filter((e) => e[0] === 'spawn' && e[1]?.id === k.id).length;
+  assert.equal(spawned(), 0, 'the client is not told of him before the drop (it would draw him)');
+  const t0 = h.b.time;
+  while (!skFx(h, 'landing').length && h.b.time < t0 + 10) h.step();
+  assert.equal(spawned(), 1, 'his spawn event comes with the landing');
+  const sp = h.events.find((e) => e[0] === 'spawn' && e[1]?.id === k.id)[1];
+  assert.deepEqual([sp.y, sp.x], [9, 3], 'where he lands');
+  while (!skFx(h, 'touchdown').length && h.b.time < t0 + 10) h.step();   // (step drains the events each tick)
+  // the music's beat drop: his feet touch the ground touchdownIn after the entrance fx (a tick of slack)
+  assert.ok(Math.abs(h.b.time - t0 - ent.touchdownIn) <= 2 / 30 + 1e-9, `touchdown ${(h.b.time - t0).toFixed(3)} s, planned ${ent.touchdownIn.toFixed(3)}`);
+  assert.equal(skFx(h, 'airShot').length, 3, 'the entrance airstrike: its 3 waves');
+  assert.ok(!k.hidden);
+  assert.deepEqual([Math.round(k.y), Math.round(k.x)], [9, 3], "on Horn's tile");
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('entrance: a knocked-out Victorian calls him too, and he lands over the body', () => {
+  const { h, mint, members } = victorians({ ...PANEL });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.run(1);
+  h.b.kill(mint);
+  assert.ok(h.b.isDown(mint));
+  h.step();
+  const [ent] = skFx(h, 'entrance');
+  assert.equal(ent.called.target, mint.id);
+  assert.ok(Math.abs(ent.touchdownIn - 0.4) < 1e-9, 'no airstrike set: straight down, the landing clip\'s touchdown');
+  h.run(1);
+  const k = knightOf(h);
+  assert.deepEqual([Math.round(k.y), Math.round(k.x)], [11, 3]);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('entrance: Vina first, then the highest tier, then the lowest HP %', () => {
+  const { h, vina, horn, mint, members } = victorians({ ...PANEL });
+  vina.hp = vina.s.maxHp * 0.5; horn.hp = horn.s.maxHp * 0.1; mint.hp = mint.s.maxHp * 0.05;
+  assert.equal(neediest(h.b, members), vina);
+  vina.hp = vina.s.maxHp;
+  assert.equal(neediest(h.b, members), horn, 'tier 5 before tier 3, whatever the HP');
+  horn.hp = horn.s.maxHp;
+  assert.equal(neediest(h.b, members), mint);
+  mint.hp = mint.s.maxHp * 0.51;
+  assert.equal(neediest(h.b, members), null, 'above half: nobody');
+});
+
+test('entrance: of two Victorians of one tier, the lower HP % first', () => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: PANEL },
+    units: [{ uid: 1, chessId: 'chess_char_5_08_b', row: 9, col: 3 }, { uid: 2, chessId: 'chess_char_5_03_b', row: 10, col: 3 }], enemies: [] });
+  h.step();
+  const [a, b] = [1, 2].map((uid) => h.b.allyUnits.find((u) => u.uid === uid));
+  a.hp = a.s.maxHp * 0.4; b.hp = b.s.maxHp * 0.2;
+  assert.equal(neediest(h.b, [a, b]), b);
+  b.hp = b.s.maxHp * 0.45;
+  assert.equal(neediest(h.b, [a, b]), a);
+});
+
+test('entrance: the fallback timer brings him onto the weakest blocking Victorian, else the weakest, else the nearest the blue box', () => {
+  const timed = victorians({ ...PANEL, entranceAfter: 5 });
+  timed.h.spawn('enemy_elite', { pos: [10, 9] });
+  timed.mint.hp = timed.mint.s.maxHp * 0.6;   // above half: no need, but the lowest HP
+  callSteamKnight(timed.h.b, 'p1', timed.members);
+  timed.h.runUntil(() => knightOf(timed.h), 8);
+  const [ent] = skFx(timed.h, 'entrance');
+  assert.equal(ent.called.by, 'timer');
+  assert.equal(ent.called.target, timed.mint.id, 'nobody blocks: the lowest HP Victorian');
+  assert.ok(Math.abs(timed.h.b.time - 5) < 2 / 30, `at ${timed.h.b.time.toFixed(2)} s`);
+  timed.h.run(1);
+  assert.deepEqual([Math.round(knightOf(timed.h).y), Math.round(knightOf(timed.h).x)], [11, 3], "Mint's tile");
+  // all at full HP: the one nearest the blue box
+  const full = victorians({ ...PANEL });
+  const ends = [[11, 2]];
+  assert.equal(weakest(full.members, ends), full.mint);
+  assert.equal(weakest(full.members, [[9, 2]]), full.horn);
+  // a Victorian blocking an enemy: the lowest HP one of those, whatever the crowd elsewhere
+  const blk = victorians({ ...PANEL, entranceAfter: 3 });
+  const foe = blk.h.spawn('enemy_norm', { pos: [10, 9] });
+  const foe2 = blk.h.spawn('enemy_norm', { pos: [9, 9] });
+  blk.mint.blocking.push(foe); blk.horn.blocking.push(foe2);
+  blk.mint.hp = blk.mint.s.maxHp * 0.8; blk.horn.hp = blk.horn.s.maxHp * 0.7;   // both above half: no need
+  blk.vina.hp = blk.vina.s.maxHp * 0.55;   // lower, but she blocks nothing
+  assert.equal(weakestBlocker(blk.members), blk.horn);
+  callSteamKnight(blk.h.b, 'p1', blk.members);
+  blk.h.runUntil(() => knightOf(blk.h), 5);
+  assert.equal(skFx(blk.h, 'entrance')[0].called.target, blk.horn.id, 'the weakest blocker first');
+  const none = victorians({ ...PANEL });
+  callSteamKnight(none.h.b, 'p1', none.members);
+  none.h.run(30);
+  assert.equal(knightOf(none.h), null, 'no timer, nobody in danger: he never comes');
+  assert.equal(timed.h.b.errors.length + none.h.b.errors.length, 0);
 });

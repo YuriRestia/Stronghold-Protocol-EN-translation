@@ -16,6 +16,8 @@ import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
+import { tierOf } from './support/index.js';
+import { unitInfo } from '../snapshot.js';
 
 export const STEAM_KNIGHT_ID = 'enemy_1533_stmkgt';
 
@@ -468,8 +470,9 @@ export function steamKnightKit(bb, raw) {
         // to its end, and each missile leaves him at its launch, its landing less its dive. The end is this wave's
         // estimate, the later waves taken as long as this one: the next waves fire one span apart and he comes down once
         // the last one's span and missiles are done (the 'air' phase below)
-        const spot = bestLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
-        const tEnd = sk.t + (airWaves(c) - 1 - i) * span + Math.max(span, fall + last);
+        // (the entrance: its landing is fixed, the operator in need's tile, and so is its end, the planned touchdown)
+        const spot = sk.plan ? sk.plan.spot : bestLanding(), span = airSpan(c, fall, offs), last = offs.length ? offs[offs.length - 1] : 0;
+        const tEnd = sk.plan ? sk.plan.T : sk.t + (airWaves(c) - 1 - i) * span + Math.max(span, fall + last);
         const along = (k) => {
           const land = fall + offs[k], dive = Math.max(AIR_DIVE_MIN, Math.min(land, AIR_DIVE));
           return tEnd > 0 ? Math.min(1, Math.max(0, (sk.t + Math.max(0, land - dive)) / tEnd)) : 1;
@@ -730,6 +733,33 @@ export function steamKnightKit(bb, raw) {
         return true;
       };
 
+      // ---- the entrance (flow v2 A, the user, 2026-11-28: "entrance is as recommended"): he is called in by need (callSteamKnight
+      // below), the entrance airstrike plays while he is still above the screen — nothing of his shows: he is hidden and
+      // untouchable — then he drops onto the tile of the operator in need. Its waves fire on a plan fixed at the call (each
+      // wave as long as a full one of `airPerWave` missiles), so the moment his feet touch the ground is known up front:
+      // the `entrance` fx carries it as `touchdownIn` (battle s) for the music's beat drop (A2.3)
+      sk.beginEntrance = (land, from) => {
+        const c = cfg();
+        sk.walk = null;
+        unit.hidden = true;
+        shield(true);
+        unit.x = from.c; unit.y = from.r;
+        let T = 0, span = 0;
+        if (has(c.airDmg)) {
+          const fall = has(c.airFall) ? c.airFall : 0;
+          const n = has(c.airPerWave) ? Math.max(1, Math.floor(c.airPerWave)) : Math.max(1, groundFoes(battle, unit).length);
+          const offs = airOffsets(c, n);
+          span = airSpan(c, fall, offs);
+          T = (airWaves(c) - 1) * span + Math.max(span, fall + offs[offs.length - 1]);
+          setPhase('air', { shots: 0, airNext: 0, airEnd: 0, dir: land.d });
+          airHits.clear();
+        } else {
+          setPhase('air', { shots: airWaves(c), airNext: 0, airEnd: 0, dir: land.d });   // no airstrike: straight down
+        }
+        sk.plan = { spot: land, span, T };
+        battle.fx('steamKnight', { id: unit.id, kind: 'entrance', x: land.c, y: land.r, touchdownIn: T + CLIP.landTouch, ...(sk.call ? { called: sk.call } : {}) });
+      };
+
       // ---- walking (a ground ally: tile hops; relocate keeps the tile occupancy true)
       // ---- a free position, like an enemy (the user, 2026-11-24: "fight without having to snap to a specific tile"): his
       // x / y never snap, and he blocks by contact from where he stands, not from a tile — an enemy within the official
@@ -845,6 +875,21 @@ export function steamKnightKit(bb, raw) {
             // up in the leap: a wave from the start and one each time the last is down, then he comes down where the field
             // is best now, once the last wave has landed
             // (with overlapping waves he still comes down only once the last missile of the last wave is down: airEnd)
+            if (sk.plan) {
+              // the entrance: the waves on the plan's beat, the drop at its end (whatever the waves held)
+              while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) { airShot(sk.shots++); sk.airNext += sk.plan.span; }
+              if (sk.plan.T <= sk.t + 1e-9) {
+                const { spot } = sk.plan;
+                sk.plan = null;
+                unit.hidden = false;
+                unit.x = spot.c; unit.y = spot.r;
+                // the client meets him now: the spawn and deploy events held back at the call (callSteamKnight)
+                battle._ev(['spawn', unitInfo(unit)]);
+                battle._ev(['deploy', unit.id]);
+                sk.beginLanding(spot.c, spot.r, spot.d);
+              }
+              break;
+            }
             while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
             if (sk.shots >= airWaves(c) && sk.t >= sk.airNext - 1e-9 && sk.t >= (sk.airEnd || 0) - 1e-9) {
               const spot = bestLanding();
@@ -968,23 +1013,126 @@ export function steamKnightKit(bb, raw) {
 
 const isVina = (u) => /^chess_char_6_07_/.test(String(u.defId ?? ''));
 
-/** Called at battle start by the Victoria bond (bonds/core.js installVictoria) when `flags.steamKnight.enabled`. */
-export function spawnSteamKnight(battle, playerId) {
-  if (!cfgOf(battle)) return null;
+/** Where he lands for an operator: its own position, or the tile its knocked-out body lies on (he stands over it). */
+const opSpot = (battle, a) => {
+  if (battle.isDown(a)) { const [r, c] = a.body ?? [a.tileR, a.tileC]; return { x: c, y: r }; }
+  return { x: a.x, y: a.y };
+};
+/** The no-need landing of the first drop: Vina, else the first ground operator, else any; null with none. */
+const firstPick = (battle, playerId) => {
+  const ops = battle.allyUnits.filter((a) => a.kind === 'op' && a.alive && a.deployed && a.ownerId === playerId);
+  return ops.find(isVina) ?? ops.find((a) => a.ground) ?? ops[0] ?? null;
+};
+/** His player's facing and the landing point for `who` (null: in front of the ally blue box, else the field's centre). */
+function landingFor(battle, playerId, who) {
   const ps = battle.getPlayer(playerId);
   const dirName = ps ? ps.dir : 'RIGHT';
-  const dir = DIRS[dirName] ?? DIRS.RIGHT;
-  const ops = battle.allyUnits.filter((a) => a.kind === 'op' && a.alive && a.deployed && a.ownerId === playerId);
-  const vina = ops.find(isVina) ?? ops.find((a) => a.ground) ?? ops[0] ?? null;
-  // no operator of his player: in front of the ally blue box (a route's end), else the field's centre
-  const home = vina ? null : homeEnds(battle)[0] ?? null;
-  const ax = vina ? vina.x : home ? home[1] : (battle.rect.c0 + battle.rect.c1) / 2;
-  const ay = vina ? vina.y : home ? home[0] : (battle.rect.r0 + battle.rect.r1) / 2;
-  const spot = freeTileNear(battle, ax, ay, null);
+  const home = who ? null : homeEnds(battle)[0] ?? null;
+  const p = who ? opSpot(battle, who) : null;
+  const x = p ? p.x : home ? home[1] : (battle.rect.c0 + battle.rect.c1) / 2;
+  const y = p ? p.y : home ? home[0] : (battle.rect.r0 + battle.rect.r1) / 2;
+  return { dirName, dir: DIRS[dirName] ?? DIRS.RIGHT, x, y };
+}
+function spawnAt(battle, playerId, l) {
+  const spot = freeTileNear(battle, l.x, l.y, null);
   if (!spot) return null;
-  const u = battle.spawnToken(playerId, STEAM_KNIGHT_ID, spot[0], spot[1], { dir: dirName });
+  const u = battle.spawnToken(playerId, STEAM_KNIGHT_ID, spot[0], spot[1], { dir: l.dirName });
   if (!u) return null;
   u.mem.steamKnight = true;
-  u.mem.sk.beginLanding(ax, ay, dir);
   return u;
+}
+
+/** Spawns him and drops him at once onto Vina (else the first ground operator): the old battle-start entrance, kept for tests. */
+export function spawnSteamKnight(battle, playerId) {
+  if (!cfgOf(battle)) return null;
+  const l = landingFor(battle, playerId, firstPick(battle, playerId));
+  const u = spawnAt(battle, playerId, l);
+  if (!u) return null;
+  u.mem.sk.beginLanding(l.x, l.y, l.dir);
+  return u;
+}
+
+/** A Victorian in danger (flow v2 A1): at or below half HP, or knocked out. */
+const DANGER_HP = 0.5;   // the user's decision, 2026-11-28 ("at or below 50% HP, or knocked out")
+const inDanger = (battle, a) => battle.isDown(a) || (a.alive && a.deployed && !a.hidden && a.hpRatio <= DANGER_HP + 1e-9);
+/**
+ * Of `members` (the Victoria bond members of his player), the one he comes for: Vina first, then the highest tier (shop
+ * tier, support tierOf), then the lowest HP % (a knocked-out one is 0), then the lowest id. null: nobody is in danger.
+ */
+export function neediest(battle, members) {
+  let best = null, key = null;
+  for (const a of members) {
+    if (!a || a.kind !== 'op' || !inDanger(battle, a)) continue;
+    const k = [isVina(a) ? 0 : 1, -tierOf(a), battle.isDown(a) ? 0 : a.hpRatio, a.id];
+    if (!best || k[0] < key[0] || (k[0] === key[0] && (k[1] < key[1] || (k[1] === key[1] && (k[2] < key[2] - 1e-9 || (Math.abs(k[2] - key[2]) <= 1e-9 && k[3] < key[3])))))) { best = a; key = k; }
+  }
+  return best;
+}
+
+/**
+ * The timer's pick (the user, 2026-11-28: "he should land on the lowest HP victorian operator that's blocking enemy"): of
+ * `members` on the field blocking a living enemy, the lowest HP %, then the lowest id; null when none blocks.
+ */
+export function weakestBlocker(members) {
+  return weakest(members.filter((a) => (a?.blocking || []).some((e) => e.alive)));
+}
+/**
+ * The timer's fallback with no Victorian blocking (the user, 2026-11-28: "he falls back to lowest HP victorian, then the
+ * victorian operator nearest the blue box. Dropping in a busy spot is kinda bad for his damage"): of `members` on the
+ * field, the lowest HP %, then the nearest an ally blue box end (`ends`, [r, c]), then the lowest id; null with none.
+ */
+export function weakest(members, ends = []) {
+  const home = (a) => { let d = Infinity; for (const [r, c] of ends) d = Math.min(d, hypot(a.y - r, a.x - c)); return d; };
+  let best = null, bh = Infinity;
+  for (const a of members) {
+    if (!a || a.kind !== 'op' || !a.alive || !a.deployed || a.hidden) continue;
+    const h = home(a);
+    const better = !best || a.hpRatio < best.hpRatio - 1e-9
+      || (Math.abs(a.hpRatio - best.hpRatio) <= 1e-9 && (h < bh - 1e-9 || (Math.abs(h - bh) <= 1e-9 && a.id < best.id)));
+    if (better) { best = a; bh = h; }
+  }
+  return best;
+}
+
+/**
+ * Called at battle start by the Victoria bond (bonds/core.js installVictoria) when `flags.steamKnight.enabled`: the
+ * entrance on need (flow v2 A, the user's pick of 2026-11-28). He waits until a Victoria bond member of his player is in
+ * danger, or the panel's fallback timer `entranceAfter` (battle s; cleared = no timer) runs out — then the entrance
+ * airstrike plays (beginEntrance) and he drops onto that operator's tile (with the timer: Vina's, else the first ground
+ * operator's, as before). `members`: the bond's members (installVictoria); returns the hook, removed once he is called.
+ */
+export function callSteamKnight(battle, playerId, members = []) {
+  if (!cfgOf(battle)) return null;
+  const h = battle.on('tick', () => {
+    const c = cfgOf(battle) ?? {};
+    let who = neediest(battle, members), by = 'need';
+    if (!who) {
+      if (!(has(c.entranceAfter) && battle.time >= c.entranceAfter - 1e-9)) return;
+      // the timer: the Victorian blocking an enemy with the lowest HP %; none blocking, the lowest HP % Victorian, ties
+      // to the one nearest the blue box; no Victorian on the field, the first operator as before
+      by = 'timer';
+      who = weakestBlocker(members) ?? weakest(members, homeEnds(battle)) ?? firstPick(battle, playerId);
+    }
+    battle.off(h);
+    const l = landingFor(battle, playerId, who);
+    const u = spawnAt(battle, playerId, l);
+    if (!u) return;
+    // Nothing of his shows before the drop: the client builds a unit's view from its 'spawn' event and draws it there
+    // even while the snapshots leave a hidden unit out (render/app.js battleView), so the spawn and deploy events of
+    // this tick are held back and sent at his landing (the 'air' phase's plan end)
+    const q = battle._evq;
+    if (Array.isArray(q)) {
+      for (let i = q.length - 1; i >= 0; i--) {
+        const e = q[i];
+        if ((e[0] === 'spawn' && e[1]?.id === u.id) || (e[0] === 'deploy' && e[1] === u.id)) q.splice(i, 1);
+      }
+    }
+    // he flies in from above his player's blue box (the route end nearest the landing), else from right above it
+    const ends = homeEnds(battle);
+    let from = { r: l.y, c: l.x }, bd = Infinity;
+    for (const [r, cc] of ends) { const d = hypot(r - l.y, cc - l.x); if (d < bd) { bd = d; from = { r, c: cc }; } }
+    u.mem.sk.call = { by, ...(who ? { target: who.id } : {}) };
+    u.mem.sk.beginEntrance({ c: l.x, r: l.y, d: l.dir }, from);
+  });
+  return h;
 }

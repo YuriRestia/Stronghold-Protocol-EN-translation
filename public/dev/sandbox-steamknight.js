@@ -58,6 +58,9 @@ const START = Object.freeze({
   airSalvoEvery: 0.36,
   // 0 s overlap: each wave is down before the next fires (the user, 2026-11-28: "the airstrikes should also comes in waves")
   airOverlap: 0,
+  // ---- combat flow v2 (the user's decisions of 2026-11-28, steam-knight-flow-v2.md)
+  // [ASSUMED] the entrance's fallback timer, 20 s into the battle when no Victorian is in danger before (Dev 65's suggestion, no official source), waiting for the user's OK
+  entranceAfter: 20,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -84,6 +87,7 @@ const FIELDS = [
   ['airSalvoGap', 'Gap inside a salvo', 's', START.airSalvoGap, 0.01, 'start value, you set it: between the missiles of one salvo'],
   ['airSalvoEvery', 'Salvo every', 's', START.airSalvoEvery, 0.02, 'start value, you set it: from one salvo\'s first missile to the next salvo\'s'],
   ['airOverlap', 'Wave overlap', 's', START.airOverlap, 0.1, 'how long before a wave is down the next one fires: 0 = one after another, more = one continuous rain'],
+  ['entranceAfter', 'Entrance fallback timer', 's', START.entranceAfter, 1, 'start value, you set it: he comes in when a Victorian of yours is at half HP or knocked out (landing on them), or at this battle time if nobody is (landing on the lowest-HP Victorian that blocks an enemy, else the lowest-HP Victorian, ties to the one nearest the blue box); empty = only on need'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
   ['atk', 'ATK', '', 1600, 50, 'official value (enemy_database atk), yours to change', true],
