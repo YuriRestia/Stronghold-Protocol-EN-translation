@@ -768,6 +768,32 @@ test('no landing hit with its damage cleared', () => {
   assert.equal(near.hp, hp0);
 });
 
+test('the Pile Driver cut at both ends: the charge clip ends at frame 131, the thrust starts at its frame 8, the strike that much sooner', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, pileDrawFrom: 1.5, pileDrawTo: 4.367, pileThrustFrom: 0.267 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  h.runUntil(() => k.blocking.includes(e), 5);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 10);
+  const t0 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow', 6);
+  const t1 = h.b.time;
+  h.runUntil(() => k.mem.sk.zanHit, 2);
+  const t2 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'fight', 4);
+  const t3 = h.b.time, tick = 1 / 30 + 1e-9;
+  assert.ok(Math.abs(t1 - t0 - (4.367 - 1.5)) <= tick, `the wind-up: 1.5 → 4.367 s of the charge clip (${(t1 - t0).toFixed(3)} s)`);
+  assert.ok(Math.abs(t2 - t1 - (0.7 - 0.267)) <= tick, `the strike 0.433 s into the cut thrust (${(t2 - t1).toFixed(3)} s)`);
+  assert.ok(Math.abs(t3 - t1 - (2.5 - 0.267)) <= tick, `the rest of the thrust clip (${(t3 - t1).toFixed(3)} s)`);
+  const blow = h.events.find((x) => x[0] === 'fx' && x[1] === 'phase' && x[4]?.form === 'skBlow' && x[4]?.id === k.id);
+  assert.equal(blow[4].lead, 0.267, 'the view starts the thrust clip at frame 8');
+  const [ps] = skFx(h, 'pileStance');
+  assert.ok(Math.abs(ps.castDur - (4.367 - 1.5 + 0.7 - 0.267)) < 1e-9 && ps.thrust === 0.267, `pileStance castDur ${ps.castDur}`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 // ---- piece 4: the Pile Driver (decision D)
 test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the line behind with the L4 falloff', () => {
   const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 };
@@ -961,8 +987,8 @@ test('the steam gauge fills from his swings, hits taken and kills, once a swing;
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('on his own only at 100 %; a leap at 90 %+ is a reward leap, its steam above 90 % back at the touchdown; costs at take-off and the dash', () => {
-  const h = field({ panel: { ...PANEL, gaugeSec: 0, leapCost: 0.15, chargeCost: 0.1, landDmg: 0.01, blockDist: 1.12 } });
+test('on his own only at 100 %; a reward leap (90 %+) resets the gauge, gives back the steam above 90 % at the touchdown, pays no Charge, and holds his pressure through the overdrive', () => {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, leapCost: 0.15, chargeCost: 0.1, landDmg: 0.01, blockDist: 1.12, odDur: 2, odExtra: 0, odAspd: 100 } });
   h.spawn('enemy_elite', { pos: [10, 9] });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
@@ -975,17 +1001,84 @@ test('on his own only at 100 %; a leap at 90 %+ is a reward leap, its steam abov
   const [up] = skFx(h, 'leapUp');
   assert.equal(up.why, 'full');
   assert.equal(up.reward, true);
-  assert.ok(Math.abs(k.mem.sk.gauge - 0.85) < 1e-9, `the leap's 15 % (${k.mem.sk.gauge})`);
+  assert.equal(k.mem.sk.gauge, 0, 'the whole tank spent at take-off');
+  assert.ok(k.mem.sk.boosted, 'his pressure held');
+  assert.equal(skFx(h, 'vent').length, 0, 'no vent at take-off (it would end his Boost look)');
   while (skFx(h, 'touchdown').length < 2 && h.b.time < 60) h.step();
   const td = skFx(h, 'touchdown').at(-1);
   assert.equal(td.reward, true);
   assert.ok(Math.abs(td.overflow - 0.1) < 1e-9, `the 10 % above 90 % (${td.overflow})`);
-  assert.ok(Math.abs(k.mem.sk.gauge - 0.95) < 1e-9, `refunded at the touchdown (${k.mem.sk.gauge})`);
+  assert.ok(Math.abs(k.mem.sk.gauge - 0.1) < 1e-9, `refunded at the touchdown (${k.mem.sk.gauge})`);
   assert.equal(skFx(h, 'landingHit').at(-1).reward, true);
   while (!skFx(h, 'dashStart').length && h.b.time < 60) h.step();
-  assert.ok(Math.abs(k.mem.sk.gauge - 0.85) < 1e-6, `the Breakthrough Charge's 10 % (${k.mem.sk.gauge})`);
-  assert.ok(k.mem.sk.boosted, 'still pressurized: he has steam');
+  assert.ok(Math.abs(k.mem.sk.gauge - 0.1) < 1e-6, `no Breakthrough Charge cost (${k.mem.sk.gauge})`);
+  assert.ok(k.mem.sk.boosted, 'still pressurized: held through the sequence');
+  while (!skFx(h, 'overdrive').length && h.b.time < 80) h.step();
+  assert.ok(k.mem.sk.boosted, 'and through the overdrive');
+  while (!skFx(h, 'vent').length && h.b.time < 90) h.step();
+  const [v] = skFx(h, 'vent');
+  assert.equal(v.why, 'overdrive');
+  assert.ok(Math.abs(v.left - 0.1) < 1e-9, `he keeps the steam he has (${v.left})`);
+  assert.equal(k.mem.sk.boosted, false, 'the pressure released once the overdrive is over');
+  assert.equal(k.findBuff('sk:boosted'), null);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+/** A leap's landing at (10, 5), a reward one with `overflow` (steam above 90 %) or not; what the touchdown did. */
+function rewardLanding(overflow, panel = {}) {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, landDmg: 1, landForce: -1, blockDist: 1.12, rewardDmg: 2, rewardReach: 1.5, rewardForce: 0, odDur: 5, odExtra: 5, odAspd: 100, ...panel } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const e = h.spawn('enemy_norm', { pos: [10, 6] });
+  e.x = 6.5; e.y = 10;   // 1.5 tiles off: past his block distance (1.12), inside 1.5 × it (1.68)
+  const hp0 = e.hp, aspd0 = k.s.aspd ?? 0, ends0 = skFx(h, 'bunkerEnd').length;
+  k.mem.sk.rewardLeap = overflow == null ? null : { overflow };
+  k.mem.sk.beginLanding(5, 10, [0, 1], true, 'stance');
+  while (!skFx(h, 'touchdown').some((f) => f.x === 5) && h.b.time < 40) h.step();
+  h.step();
+  const hit = hp0 - e.hp, atTouchdown = skFx(h, 'overdrive').length;
+  // (the overdrive waits for the landing's sequence: back to fighting at its bunkerEnd)
+  while (skFx(h, 'bunkerEnd').length <= ends0 && h.b.time < 60) h.step();
+  const end = h.b.time;
+  h.step();
+  const td = skFx(h, 'touchdown').at(-1), od = skFx(h, 'overdrive').at(-1) ?? null;
+  const r = { h, k, td, od, hit, atTouchdown, end, aspd: (k.s.aspd ?? 0) - aspd0, buff: k.findBuff('sk:overdrive') };
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  return r;
+}
+
+test('R3: a reward landing hits harder and wider than a normal one', () => {
+  const plain = rewardLanding(null), reward = rewardLanding(0);
+  assert.ok(Math.abs(plain.td.r - 1.12) < 1e-9 && Math.abs(reward.td.r - 1.68) < 1e-9, `reach ${plain.td.r} → ${reward.td.r}`);
+  assert.equal(plain.hit, 0, 'a normal landing does not reach 1.5 tiles');
+  assert.ok(Math.abs(reward.hit - 2 * reward.k.s.atk) < 1e-6, `2 × the landing damage (${reward.hit})`);
+  assert.equal(reward.td.reward, true);
+});
+
+test('R5: overdrive once a reward landing\'s sequence is over, 5 s at 90 % up to 10 s at 100 %, faster attacks; none after a normal landing', () => {
+  assert.equal(rewardLanding(null).od, null);
+  const at90 = rewardLanding(0), at95 = rewardLanding(0.05), at100 = rewardLanding(0.1);
+  assert.deepEqual([at90.od.dur, at95.od.dur, at100.od.dur], [5, 7.5, 10]);
+  assert.equal(at100.atTouchdown, 0, 'not at the touchdown: his sequence (the charge) comes first');
+  assert.ok(at100.buff, 'the overdrive buff is on, back to fighting');
+  assert.equal(at100.buff.mods.aspd, 100);
+  // its clock stops while a Pile Driver plays: 10 s of it outside the Pile Driver, however long that takes
+  const { h, k } = at100;
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  k.mem.sk.zanReady = true;
+  let running = 0, piling = 0;
+  while (k.findBuff('sk:overdrive') && h.b.time < 120) {
+    const inPile = k.mem.sk.phase === 'zan' || k.mem.sk.phase === 'zanBlow';
+    h.step();
+    if (inPile) piling += 1 / 30; else running += 1 / 30;
+  }
+  assert.ok(piling > 3, `a Pile Driver played during it (${piling.toFixed(2)} s)`);
+  assert.ok(Math.abs(running - 10) <= 2 / 30 + 1e-9, `10 s of it outside the Pile Driver (${running.toFixed(3)} s)`);
+  const marks = skFx(h, 'overdrive').map((f) => f.paused);
+  assert.ok(marks.includes(true) && marks.at(-1) === false, `paused and resumed (${marks})`);
+  // (its end releasing a reward leap's held pressure: the reward leap test; this landing had no take-off to hold it)
+  assert.equal(rewardLanding(0.1, { odDur: undefined }).od, null, 'no time set: no overdrive');
 });
 
 test('pressurized he burns steam only idle or walking, and loses his pressure at 0 %', () => {
@@ -1038,6 +1131,40 @@ test('from 50 %, a Victorian in danger elsewhere calls him early (onto them); be
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('he fires the artillery facing right (the field\'s way), whatever way he faced before', () => {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, artyDmg: 1 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  h.spawn('enemy_elite', { pos: [10, 3] });   // something on his left
+  k.dir = 'LEFT';
+  k.mem.sk.beginLanding(6, 10, [0, -1], true, 'arty');
+  h.runUntil(() => k.mem.sk.phase === 'arty', 5);
+  assert.equal(k.mem.sk.phase, 'arty');
+  const dirs = new Set();
+  while (k.mem.sk.phase === 'arty' && h.b.time < 60) { dirs.add(k.dir); h.step(); }
+  assert.deepEqual([...dirs], ['RIGHT']);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('a knocked-out Victorian calls no rescue leap (only his entrance): there is nobody left to protect', () => {
+  const { h, horn, mint, members } = victorians({ ...PANEL, gaugeSec: 0, entranceAfter: 0.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.runUntil(() => knightOf(h) && knightOf(h).mem.sk.phase === 'fight', 15);
+  const k = knightOf(h);
+  k.mem.sk.boosted = true;
+  k.x = 8; k.y = 10;
+  h.b.kill(horn);
+  assert.ok(h.b.isDown(horn));
+  k.mem.sk.gauge = 0.6;
+  h.run(4);
+  assert.equal(skFx(h, 'leapUp').length, 0, 'Horn is down: no leap for her');
+  mint.hp = mint.s.maxHp * 0.3;   // a living one in danger still calls him
+  while (!skFx(h, 'leapUp').length && h.b.time < 60) h.step();
+  assert.equal(skFx(h, 'leapUp')[0]?.why, 'need');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('Boost_A locks his leaps: a leap ready before this cycle\'s Boost_A waits for it — boost first, then the leap', () => {
   const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
   h.spawn('enemy_elite', { pos: [10, 9] });
@@ -1060,25 +1187,27 @@ test('Boost_A locks his leaps: a leap ready before this cycle\'s Boost_A waits f
  * walkers come down route 0 (row 9) toward the blue box at column 2 [test/helpers/battleHarness.js flatRoutes]. Returns
  * the first leap (or null) and where he came down.
  */
-function stayOrGo({ held = [], threat = [], blockCnt = 1, secs = 6, gauge = 0.6 }) {
+function stayOrGo({ held = [], threat = [], blockCnt = 1, secs = 6, gauge = 0.6, from = [9, 7], at = [12, 9] }) {
   const walker = (key, hp) => enemyRec({ key, hp, speed: 0.3, def: 0 });
   const h = makeBattle({ defs: { enemies: { ...ENEMIES, enemy_strong: walker('enemy_strong', 1e7), enemy_weak: walker('enemy_weak', 2e6) } }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, blockCnt, gaugeSec: 0 } }, units: [], enemies: [] });
   h.step();
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
-  k.x = 9; k.y = 12;
+  k.x = at[1]; k.y = at[0];
   k.mem.sk.boosted = true;
   const mine = held.map((key) => h.spawn(key, { routeIndex: 1, pos: [12, 10] }));
   h.runUntil(() => mine.every((e) => k.blocking.includes(e)), 10);
   assert.ok(mine.every((e) => k.blocking.includes(e)), 'he holds his enemies');
-  const coming = threat.map((key) => h.spawn(key, { routeIndex: 0, pos: [9, 7] }));
+  const coming = threat.map((key) => h.spawn(key, { routeIndex: 0, pos: from }));
   k.mem.sk.gauge = gauge;
   const t0 = h.b.time;
   while (!skFx(h, 'leapUp').length && h.b.time < t0 + secs) h.step();
   const leap = skFx(h, 'leapUp')[0] ?? null;
   let down = null;
-  if (leap) { while (!skFx(h, 'touchdown').length && h.b.time < t0 + secs + 20) h.step(); down = skFx(h, 'touchdown')[0] ?? null; }
+  // (the leap's own landing: the touchdowns before it are his first drop at the spawn)
+  const tds0 = skFx(h, 'touchdown').length;
+  if (leap) { while (skFx(h, 'touchdown').length <= tds0 && h.b.time < t0 + secs + 20) h.step(); down = skFx(h, 'touchdown')[tds0] ?? null; }
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
   return { leap, down, coming };
 }
@@ -1088,6 +1217,16 @@ test('threat: an enemy nobody stops on its way to the blue box calls him off one
   assert.equal(r.leap?.why, 'threat');
   assert.equal(r.down.y, 9, 'on its row');
   assert.ok(r.down.x < 7, `between it and the blue box (${r.down.x})`);
+});
+
+test('threat: never onto the blue box, even for one two tiles from it; and no hop to where he already is', () => {
+  // (the blue box is at row 9, column 2; the threat walks row 9 toward it. Two tiles out the old spot, "ahead of it",
+  // was the box tile itself; one tile out it is past any spot before he is down, so he would stay)
+  const close = stayOrGo({ threat: ['enemy_strong'], from: [9, 4] });
+  assert.equal(close.leap?.why, 'threat');
+  assert.ok(!(close.down.y === 9 && close.down.x === 2), `not on the box tile (${close.down.x},${close.down.y})`);
+  const beside = stayOrGo({ threat: ['enemy_strong'], from: [9, 5], at: [9, 4] });   // he is one tile ahead of it
+  assert.equal(beside.leap, null, 'already there: he fights where he stands');
 });
 
 test('threat: lives first — he stays when letting his own go would leak more than the threat', () => {
@@ -1207,12 +1346,13 @@ function pileOn(dx, { at = null, panel = {} } = {}) {
   return { k, e, x0, hit: hp0 - e.hp, walls: skFx(h, 'wallHit').length };
 }
 
-test('the Pile Driver pushes away from the blue box: one in front goes on, one on his box side is pulled through him', () => {
+test('the Pile Driver pushes away from the blue box: one in front goes on, one on his box side only takes the hit', () => {
   // (the field's blue box is at column 2 [test/helpers/battleHarness.js flatRoutes]: away from it is to the right)
   const front = pileOn(0.6, { at: 5 });
   assert.ok(front.e.x > front.x0 + 1, `in front: pushed on (${front.x0} → ${front.e.x})`);
   const behind = pileOn(-0.6, { at: 5 });
-  assert.ok(behind.x0 < behind.k.x && behind.e.x > behind.k.x + 1, `his box side: through him and past him (${behind.x0} → ${behind.e.x}, he is at ${behind.k.x})`);
+  assert.equal(behind.e.x, behind.x0, `his box side: not moved (${behind.x0} → ${behind.e.x})`);
+  assert.ok(behind.e.hp < behind.e.s.maxHp, 'but hit');   // (pileOn's `hit` counts only what comes after the strike)
 });
 
 test('a push a wall cuts short hurts: the wall hit, physical, only with the panel value', () => {
@@ -1250,7 +1390,7 @@ test('he faces the way he will charge while he winds up: the launch turns nothin
   assert.equal(r.before, 'LEFT');
 });
 
-test('the Pile Driver pulls only the enemies at his body through him; farther down the line on his box side they only take the hit', () => {
+test('the Pile Driver moves nobody on his box side, the one he holds or the line beyond: they only take the hit', () => {
   const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileReach: 3, pileDrop: 0.2, pileMin: 0.2 } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
@@ -1260,11 +1400,31 @@ test('the Pile Driver pulls only the enemies at his body through him; farther do
   h.runUntil(() => k.blocking.includes(held), 5);
   k.mem.sk.zanReady = true;
   h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
-  const farX = far.x, farHp = far.hp;
+  const farX = far.x, heldX = held.x;
   h.run(0.2);
-  assert.ok(held.x > k.x + 1, `the held one went through him (${held.x}, he is at ${k.x})`);
+  assert.equal(held.x, heldX, `the held one stayed (${held.x}, he is at ${k.x})`);
   assert.equal(far.x, farX, 'the farther one stayed');
-  assert.ok(skFx(h, 'zanHit').some((f) => f.target === far.id) && far.hp <= farHp, 'and was hit');
+  const hit = skFx(h, 'zanHit').map((f) => f.target);
+  assert.ok(hit.includes(held.id) && hit.includes(far.id), 'both were hit');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('his facing is locked through each swing: a swing raised to the left strikes to the left, he turns after its clip', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 3, gaugeSec: 0 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const at = (dx) => { const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x + dx)] }); e.x = k.x + dx; e.y = k.y; return e; };
+  at(-0.6);   // one on his left
+  h.runUntil(() => k.dir === 'LEFT' && !!k.cast, 15);
+  assert.equal(k.dir, 'LEFT');
+  const cast = k.lastCastAt;
+  at(0.6); at(0.65);   // two on his right, mid-swing: their mean is now to his right
+  const end = cast + swingLen(k);
+  const dirs = new Set();
+  while (h.b.time < end - 1 / 30) { h.step(); dirs.add(k.dir); }
+  assert.deepEqual([...dirs], ['LEFT'], 'no turn while the swing plays');
+  h.runUntil(() => k.dir === 'RIGHT', 2);
+  assert.equal(k.dir, 'RIGHT', 'and he turns once it is over');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
