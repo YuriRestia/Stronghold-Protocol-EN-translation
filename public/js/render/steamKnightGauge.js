@@ -17,8 +17,15 @@
 
 import { fxAtlas } from './textures.js';
 
-/** The demo feed: fills to TOP over FILL s with a pip every FILL / 4, holds for HOLD s, then vents. */
-const DEMO = Object.freeze({ fill: 10, hold: 2.5, top: 0.95 });
+/** The demo feed: fills to TOP over FILL s with a pip every FILL / 4, holds for HOLD s, then vents. FILL / HOLD are the
+ *  sandbox's `&sk-gaugeMockFill=` / `&sk-gaugeMockHold=` (s) when given; the defaults leave his Boost room to play in
+ *  order (the user, 2026-11-28: "you seriously need to slow the dial down", the 10 s fill rushed it). */
+const DEMO = (() => {
+  let q = null;
+  try { q = new URLSearchParams(globalThis.location?.search || ''); } catch { /* no page */ }
+  const sec = (k, d) => { const n = Number(q?.get(k)); return n > 0 ? n : d; };
+  return Object.freeze({ fill: sec('sk-gaugeMockFill', 40), hold: sec('sk-gaugeMockHold', 8), top: 0.95 });
+})();
 /** The dial's sweep (rad, screen angles, 0 = right, clockwise): from lower left round over the top to lower right. */
 const A0 = Math.PI * 0.75, SWEEP = Math.PI * 1.5;
 /** Where the reward zone starts when the sim sends no `reward` flag (the user, 2026-11-28: reward from 90 %). */

@@ -4,13 +4,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { spawnSteamKnight, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
+import { spawnSteamKnight, callSteamKnight, neediest, weakestBlocker, weakest, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
 
 // panel values of a test run (the sandbox panel sets them for real: none has an official source)
 const PANEL = { enabled: true, dashSpeed: 6, dmgPerTile: 0.5, sideDamage: 0.5, shoveDist: 1.5, blockCnt: 1 };
 const ENEMIES = {
   enemy_elite: enemyRec({ key: 'enemy_elite', rank: 'ELITE', hp: 1e7, speed: 0, def: 0 }),
   enemy_norm: enemyRec({ key: 'enemy_norm', hp: 1e6, speed: 0, def: 0 }),
+  enemy_armored: enemyRec({ key: 'enemy_armored', hp: 1e7, speed: 0, def: 400 }),
 };
 
 function field({ panel = PANEL, enemies = [] } = {}) {
@@ -58,7 +59,7 @@ test('the side enemies are shoved and hit, a friendly operator never is, and eve
   k.mem.sk.beginLanding(5, 10, [0, 1]);
   const y0 = side.y;
   const phases = [];
-  h.runUntil((b) => { const p = k.mem.sk.phase; if (phases[phases.length - 1] !== p) phases.push(p); return b.time > 36; }, 45);   // the leap at 25 s, its landing, then the official 5 s stance
+  h.runUntil((b) => { const p = k.mem.sk.phase; if (phases[phases.length - 1] !== p) phases.push(p); return b.time > 42; }, 50);   // the leap at 25 s (after his swing and a Pile Driver), its landing, then the official 5 s stance
   assert.ok(Math.abs(side.y - y0) > 0.5 || side.hp < side.s.maxHp, 'the side enemy was thrown or hit');
   assert.ok(elite.hp < elite.s.maxHp, 'the elite took the blow');
   const hurt = h.hooksOf('damaged').filter((c) => c.source === k && c.target.side === 'ally');
@@ -265,7 +266,7 @@ test('the leap may land on an operator\'s tile: an operator there does not chang
   assert.deepEqual(land([{ uid: 1, chessId: 'chess_char_4_07_b', row: free[0], col: free[1] }]), free);
 });
 
-test('the Zantetsuken pushes what it hits by its own force, and not without one', () => {
+test('the Pile Driver pushes what it hits by its own force, and not without one', () => {
   const run = (zanPushForce) => {
     const h = field({ panel: { ...PANEL, blockCnt: 1, zanPushForce } });
     const k = spawnSteamKnight(h.b, 'p1');
@@ -603,5 +604,272 @@ test('the airstrike is guided: a missile comes down on its enemy where it has go
   const hits = skFx(h, 'airHit').filter((f) => f.target === runner.id);
   assert.ok(hits.length >= 1 && Math.abs(hits[0].x - 13) < 0.01, `it landed on the enemy where it went (${hits[0]?.x})`);
   assert.ok(runner.hp < hp0, 'and hit it');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+// ---- combat flow v2, piece 1: the entrance on need (steam-knight-flow-v2.md A)
+// Vina (tier 6), Horn (tier 5) and Mint (tier 3) stand for the Victoria bond's members
+const VICS = [
+  { uid: 1, chessId: 'chess_char_6_07_b', row: 10, col: 3 },
+  { uid: 2, chessId: 'chess_char_5_08_b', row: 9, col: 3 },
+  { uid: 3, chessId: 'chess_char_3_08_b', row: 11, col: 3 },
+];
+function victorians(panel) {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: panel }, units: VICS, enemies: [] });
+  h.step();
+  const [vina, horn, mint] = [1, 2, 3].map((uid) => h.b.allyUnits.find((u) => u.uid === uid));
+  return { h, vina, horn, mint, members: [vina, horn, mint] };
+}
+const knightOf = (h) => h.b.allyUnits.find((u) => u.defId === STEAM_KNIGHT_ID) ?? null;
+
+test('entrance on need: nothing of him until a Victorian is at half HP, then the airstrike, then the drop on that operator', () => {
+  const { h, horn, members } = victorians({ ...PANEL, airDmg: 0.5, airFall: 0.4, airPerWave: 2 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.run(3);
+  assert.equal(knightOf(h), null, 'not called while nobody is in danger');
+  horn.hp = horn.s.maxHp * 0.5;   // at half: in danger
+  h.step();
+  const k = knightOf(h);
+  assert.ok(k, 'called');
+  const [ent] = skFx(h, 'entrance');
+  assert.ok(ent, 'the entrance fx');
+  assert.equal(ent.called.by, 'need');
+  assert.equal(ent.called.target, horn.id);
+  assert.ok(k.hidden, 'above the screen: nothing of his shows');
+  const spawned = () => h.events.filter((e) => e[0] === 'spawn' && e[1]?.id === k.id).length;
+  assert.equal(spawned(), 0, 'the client is not told of him before the drop (it would draw him)');
+  const t0 = h.b.time;
+  while (!skFx(h, 'landing').length && h.b.time < t0 + 10) h.step();
+  assert.equal(spawned(), 1, 'his spawn event comes with the landing');
+  const sp = h.events.find((e) => e[0] === 'spawn' && e[1]?.id === k.id)[1];
+  assert.deepEqual([sp.y, sp.x], [9, 3], 'where he lands');
+  while (!skFx(h, 'touchdown').length && h.b.time < t0 + 10) h.step();   // (step drains the events each tick)
+  // the music's beat drop: his feet touch the ground touchdownIn after the entrance fx (a tick of slack)
+  assert.ok(Math.abs(h.b.time - t0 - ent.touchdownIn) <= 2 / 30 + 1e-9, `touchdown ${(h.b.time - t0).toFixed(3)} s, planned ${ent.touchdownIn.toFixed(3)}`);
+  assert.equal(skFx(h, 'airShot').length, 3, 'the entrance airstrike: its 3 waves');
+  assert.ok(!k.hidden);
+  assert.deepEqual([Math.round(k.y), Math.round(k.x)], [9, 3], "on Horn's tile");
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('entrance: a knocked-out Victorian calls him too, and he lands over the body', () => {
+  const { h, mint, members } = victorians({ ...PANEL });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.run(1);
+  h.b.kill(mint);
+  assert.ok(h.b.isDown(mint));
+  h.step();
+  const [ent] = skFx(h, 'entrance');
+  assert.equal(ent.called.target, mint.id);
+  assert.ok(Math.abs(ent.touchdownIn - 0.4) < 1e-9, 'no airstrike set: straight down, the landing clip\'s touchdown');
+  h.run(1);
+  const k = knightOf(h);
+  assert.deepEqual([Math.round(k.y), Math.round(k.x)], [11, 3]);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('entrance: Vina first, then the highest tier, then the lowest HP %', () => {
+  const { h, vina, horn, mint, members } = victorians({ ...PANEL });
+  vina.hp = vina.s.maxHp * 0.5; horn.hp = horn.s.maxHp * 0.1; mint.hp = mint.s.maxHp * 0.05;
+  assert.equal(neediest(h.b, members), vina);
+  vina.hp = vina.s.maxHp;
+  assert.equal(neediest(h.b, members), horn, 'tier 5 before tier 3, whatever the HP');
+  horn.hp = horn.s.maxHp;
+  assert.equal(neediest(h.b, members), mint);
+  mint.hp = mint.s.maxHp * 0.51;
+  assert.equal(neediest(h.b, members), null, 'above half: nobody');
+});
+
+test('entrance: of two Victorians of one tier, the lower HP % first', () => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: PANEL },
+    units: [{ uid: 1, chessId: 'chess_char_5_08_b', row: 9, col: 3 }, { uid: 2, chessId: 'chess_char_5_03_b', row: 10, col: 3 }], enemies: [] });
+  h.step();
+  const [a, b] = [1, 2].map((uid) => h.b.allyUnits.find((u) => u.uid === uid));
+  a.hp = a.s.maxHp * 0.4; b.hp = b.s.maxHp * 0.2;
+  assert.equal(neediest(h.b, [a, b]), b);
+  b.hp = b.s.maxHp * 0.45;
+  assert.equal(neediest(h.b, [a, b]), a);
+});
+
+test('entrance: the fallback timer brings him onto the weakest blocking Victorian, else the weakest, else the nearest the blue box', () => {
+  const timed = victorians({ ...PANEL, entranceAfter: 5 });
+  timed.h.spawn('enemy_elite', { pos: [10, 9] });
+  timed.mint.hp = timed.mint.s.maxHp * 0.6;   // above half: no need, but the lowest HP
+  callSteamKnight(timed.h.b, 'p1', timed.members);
+  timed.h.runUntil(() => knightOf(timed.h), 8);
+  const [ent] = skFx(timed.h, 'entrance');
+  assert.equal(ent.called.by, 'timer');
+  assert.equal(ent.called.target, timed.mint.id, 'nobody blocks: the lowest HP Victorian');
+  assert.ok(Math.abs(timed.h.b.time - 5) < 2 / 30, `at ${timed.h.b.time.toFixed(2)} s`);
+  timed.h.run(1);
+  assert.deepEqual([Math.round(knightOf(timed.h).y), Math.round(knightOf(timed.h).x)], [11, 3], "Mint's tile");
+  // all at full HP: the one nearest the blue box
+  const full = victorians({ ...PANEL });
+  const ends = [[11, 2]];
+  assert.equal(weakest(full.members, ends), full.mint);
+  assert.equal(weakest(full.members, [[9, 2]]), full.horn);
+  // a Victorian blocking an enemy: the lowest HP one of those, whatever the crowd elsewhere
+  const blk = victorians({ ...PANEL, entranceAfter: 3 });
+  const foe = blk.h.spawn('enemy_norm', { pos: [10, 9] });
+  const foe2 = blk.h.spawn('enemy_norm', { pos: [9, 9] });
+  blk.mint.blocking.push(foe); blk.horn.blocking.push(foe2);
+  blk.mint.hp = blk.mint.s.maxHp * 0.8; blk.horn.hp = blk.horn.s.maxHp * 0.7;   // both above half: no need
+  blk.vina.hp = blk.vina.s.maxHp * 0.55;   // lower, but she blocks nothing
+  assert.equal(weakestBlocker(blk.members), blk.horn);
+  callSteamKnight(blk.h.b, 'p1', blk.members);
+  blk.h.runUntil(() => knightOf(blk.h), 5);
+  assert.equal(skFx(blk.h, 'entrance')[0].called.target, blk.horn.id, 'the weakest blocker first');
+  const none = victorians({ ...PANEL });
+  callSteamKnight(none.h.b, 'p1', none.members);
+  none.h.run(30);
+  assert.equal(knightOf(none.h), null, 'no timer, nobody in danger: he never comes');
+  assert.equal(timed.h.b.errors.length + none.h.b.errors.length, 0);
+});
+
+// ---- piece 2: the landing hit (decision B)
+test('the landing hit: enemies within his block reach take its damage at touchdown and are pushed away; one further out is not', () => {
+  const h = field({ panel: { ...PANEL, blockDist: 1.12, landDmg: 1, landForce: -1 } });
+  const near = h.spawn('enemy_norm', { pos: [10, 6] });   // 1 tile right of where he lands (col 5, row 10), inside 1.12
+  const far = h.spawn('enemy_norm', { pos: [10, 7] });    // 2 tiles: outside
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  const hp0 = near.hp, x0 = near.x, farHp = far.hp;
+  // (spawnSteamKnight's own drop lands elsewhere at the same moment: this test's landing is the one at col 5)
+  const at5 = (kind) => skFx(h, kind).filter((f) => f.x === 5);
+  while (!at5('landingHit').length && h.b.time < 3) h.step();
+  const [td] = at5('touchdown'), [lh] = at5('landingHit');
+  assert.equal(td.r, 1.12, 'his block distance');
+  assert.equal(lh.r, 1.12);
+  assert.deepEqual(lh.targets, [near.id]);
+  assert.equal(lh.reward, false);
+  assert.ok(Math.abs(hp0 - near.hp - k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0 - near.hp} = 1 x ATK`);
+  assert.equal(far.hp, farHp, 'out of reach');
+  h.run(1);
+  // 微小力 −1 on a weight-1 enemy: 受力等级 −2, 0.12 tiles, away from him
+  assert.ok(near.x - x0 > 0.1, `pushed away (${(near.x - x0).toFixed(3)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('no landing hit with its damage cleared', () => {
+  const h = field({ panel: { ...PANEL, blockDist: 1.12, landForce: -1 } });
+  const near = h.spawn('enemy_norm', { pos: [10, 6] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  const hp0 = near.hp;
+  h.run(1);
+  assert.equal(skFx(h, 'landingHit').length, 0);
+  assert.equal(near.hp, hp0);
+});
+
+// ---- piece 4: the Pile Driver (decision D)
+test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the line behind with the L4 falloff', () => {
+  const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 };
+  const h = field({ panel: { ...PANEL, blockCnt: 1, ...PILE } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);   // the landing and its bunker are over
+  const at = (key, dx) => { const e = h.spawn(key, { pos: [Math.round(k.y), Math.min(10, Math.round(k.x + dx))] }); e.x = k.x + dx; e.y = k.y; return e; };
+  const held = at('enemy_armored', 0.6);   // blocked
+  const b1 = at('enemy_norm', 1.6), b2 = at('enemy_norm', 2.6), out = at('enemy_norm', 4.0);   // the line: 1, 2 behind; out of reach
+  h.runUntil(() => k.blocking.includes(held), 5);
+  const def0 = held.s.def;
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 10);
+  const t0 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow', 6);
+  assert.ok(Math.abs(h.b.time - t0 - 3.5) < 2 / 30, `the draw: the clip from 1.5 s, ${(h.b.time - t0).toFixed(2)} s`);
+  const st = h.events.find((e) => e[0] === 'fx' && e[1] === 'phase' && e[4]?.form === 'skStance' && e[4]?.lead === 1.5);
+  assert.ok(st && st[4].dur === 5, 'the stance clip at its own length, started 1.5 s in');
+  const hp = [held, b1, b2, out].map((e) => e.hp);
+  h.runUntil(() => k.mem.sk.zanHit, 2);
+  const A = k.s.atk * 3.75, got = [held, b1, b2, out].map((e, i) => hp[i] - e.hp);
+  const near = (a, b) => Math.abs(a - b) < 1e-6 * A + 1;
+  assert.ok(near(got[0], A - 400 * 0.5), `blocked: whole, half its DEF ignored (${got[0]} vs ${A - 200})`);
+  assert.ok(near(got[1], 0.8 * A), `1 passed: 80 % (${got[1] / A})`);
+  assert.ok(near(got[2], 0.6 * A), `2 passed: 60 % (${got[2] / A})`);
+  assert.equal(got[3], 0, 'beyond the reach');
+  assert.ok(Math.abs(held.s.def - def0 * 0.7) < 1e-6, `DEF cracked 30 % (${held.s.def})`);
+  assert.equal(b1.findBuff('sk:pileCrack'), null, 'only the blocked crack');
+  const hits = skFx(h, 'zanHit');
+  assert.deepEqual(hits.map((f) => [f.target, f.k, f.blocked]), [[held.id, 1, true], [b1.id, 0.8, false], [b2.id, 0.6, false]]);
+  assert.equal(skFx(h, 'pileStance').length, 1);
+  h.run(5.1);
+  assert.ok(Math.abs(held.s.def - def0) < 1e-6, 'the crack wears off');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+/** The view's length of his swing clip at his attack speed (ai.js allyCastWindup's scale over Attack_A). */
+const swingLen = (k) => { const a = k.def.attackAnim; return a.dur * Math.min(2.5, Math.max(0.1, k.s.interval / a.dur)); };
+/** Fight a blocked enemy until `kind` fires; returns what happened on the way. */
+function swingThen(h, k, kind, before = () => {}) {
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  let casts = 0, strikes = 0, lastCast = k.lastCastAt, lastStrikeAt = -1, midSwing = false;
+  h.b.on('hit', (c) => { if (c.source === k && c.dmg?.isAttack && c.target === e) { strikes++; lastStrikeAt = h.b.time; } });
+  while (!skFx(h, kind).length && h.b.time < 60) {
+    h.step();
+    if (k.lastCastAt !== lastCast) { casts++; lastCast = k.lastCastAt; }
+    if (before() && k.cast) midSwing = true;
+  }
+  return { fired: skFx(h, kind).length > 0, casts, strikes, lastStrikeAt, midSwing };
+}
+
+for (const fast of [false, true]) {
+  test(`a leap due mid-swing is queued: the swing lands, plays out, no new swing, then he takes off${fast ? ' (attack speed +300)' : ''}`, () => {
+    const h = field({ panel: { ...PANEL, blockCnt: 1 } });
+    h.spawn('enemy_elite', { pos: [10, 9] });   // somewhere to leap to
+    const k = spawnSteamKnight(h.b, 'p1');
+    if (fast) h.b.addBuff(k, { key: 'test:fast', persist: true, mods: { aspd: 300 } });
+    h.run(12);
+    const r = swingThen(h, k, 'leapUp', () => k.mem.sk.clock >= k.mem.sk.leapAt);
+    assert.ok(r.fired, 'he leapt');
+    assert.ok(r.casts > 0, 'he was swinging before the leap');
+    assert.ok(r.midSwing, 'the leap came due while a swing was in progress (the case under test)');
+    assert.equal(r.casts, r.strikes, `no swing cut: ${r.casts} started, ${r.strikes} struck`);
+    // off once the swing clip has played out at his speed — after its hit, never cut short, never a swing later
+    const left = h.b.time - k.lastCastAt;
+    assert.ok(Math.abs(left - swingLen(k)) <= 2 / 30 + 1e-9, `took off at the clip's end: ${left.toFixed(3)} s after the cast, clip ${swingLen(k).toFixed(3)} s`);
+    assert.ok(h.b.time >= r.lastStrikeAt);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  });
+
+  test(`the Pile Driver follows the same rule: the charging swing plays out, then the draw${fast ? ' (attack speed +300)' : ''}`, () => {
+    const h = field({ panel: { ...PANEL, blockCnt: 1, pileDrawFrom: 1.5 } });
+    const k = spawnSteamKnight(h.b, 'p1');
+    if (fast) h.b.addBuff(k, { key: 'test:fast', persist: true, mods: { aspd: 300 } });
+    h.run(12);
+    const r = swingThen(h, k, 'pileStance');
+    assert.ok(r.fired, 'the Pile Driver came');
+    assert.equal(r.casts, 4, 'charged by 4 swings, no fifth');
+    assert.equal(r.strikes, 4);
+    const left = h.b.time - k.lastCastAt;
+    assert.ok(Math.abs(left - swingLen(k)) <= 2 / 30 + 1e-9, `the draw at the clip's end: ${left.toFixed(3)} s after the cast, clip ${swingLen(k).toFixed(3)} s`);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  });
+}
+
+// ---- piece 3: one ranged attack per leap (decision C)
+test('one ranged attack per leap: the entrance airstrike, then artillery leap, airstrike leap, alternating', () => {
+  const { h, members } = victorians({ ...PANEL, entranceAfter: 1, airDmg: 0.5, airFall: 0.4, airPerWave: 2, artyDmg: 0.01, artyFall: 0.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  // each landing in order, with what came between it and the next: [air phases before it, arty phases after it]
+  const seq = [];
+  let last = null;
+  h.b.on('tick', () => {
+    const k = knightOf(h);
+    const p = k?.mem.sk.phase;
+    if (p && p !== last) { if (p === 'air' || p === 'arty' || p === 'drop' || p === 'leapUp') seq.push(p); last = p; }
+  });
+  h.run(105);   // entrance at 1 s, leaps 25 s and 70 s after he arrives
+  const k = knightOf(h);
+  assert.ok(k, 'called');
+  // entrance: air → drop, no arty; leap 1: leapUp → drop → arty; leap 2: leapUp → air → drop, no arty
+  assert.deepEqual(seq.slice(0, 8), ['air', 'drop', 'leapUp', 'drop', 'arty', 'leapUp', 'air', 'drop'], seq.join(' '));
+  assert.notEqual(seq[8], 'arty', 'no artillery after the airstrike leap');
+  assert.deepEqual(skFx(h, 'leapUp').map((f) => f.ranged), ['arty', 'air']);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
