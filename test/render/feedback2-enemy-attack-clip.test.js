@@ -71,6 +71,30 @@ test('an enemy attacking quicker than its clip plays it faster, one clip per att
   assert.equal(a.current, 'Move', 'the rest of the clip at 2×: 0.23 s');
 });
 
+// (fork) a blocker hits every enemy it blocks: one ['atk'] per target in the same tick (server/sim/ai.js). The strike
+// shown for the first one covers the rest — the Steam Knight's swing restarted 3-4 times at each strike on 4 blocked
+test('(fork) one strike on several targets in the same frame plays one swing, wound up or seen late', () => {
+  const a = actor(JSHOOT, true);
+  assert.ok(a.windUp(2.7, 0.2));
+  run(a, 0.2);
+  a.attack(2.7);
+  const swing = track(a), at = swing.trackTime;
+  a.attack(2.7); a.attack(2.7); a.attack(2.7);
+  assert.equal(track(a), swing, 'the same clip plays on, not restarted per target');
+  assert.equal(track(a).trackTime, at);
+  run(a, 2.4);
+  assert.ok(a.windUp(2.7, 0.3), 'the next attack winds up as usual');
+  const late = actor('enemy_1121_lifbos', true);
+  late.attack(3);                                  // seen late, whole clip from its wind-up
+  const once = track(late);
+  late.attack(3); late.attack(3);
+  assert.equal(track(late), once);
+  assert.equal(track(late).trackTime, 0);
+  run(late, 1 / 60);
+  late.attack(3);                                  // a later frame is a new attack
+  assert.notEqual(track(late), once);
+});
+
 // #246 (by @TsangAsuna, accepted by the owner on 2026-10-07): seen late, an attack whose rhythm leaves room for the whole
 // clip plays it complete from the wind-up — 重犯's iron ball lifts before the slam instead of the slam appearing alone
 test('an attack seen late plays the whole clip from its wind-up when the rhythm leaves room for it (重犯), else from the strike frame', () => {

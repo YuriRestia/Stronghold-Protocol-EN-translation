@@ -1059,6 +1059,10 @@ export class SpineActor {
    * cast (no rhythm): the clip plays once at its own speed from its strike frame, then the resting state.
    */
   attack(interval, once = false) {
+    // (fork) one strike on several targets (server/sim/ai.js sends one ['atk'] per enemy a blocker hits, all in one tick):
+    // the strike just shown this frame covers them all — a clip-per-attack actor would restart its swing per target.
+    // strikeLead stays as that strike set it, for the other targets' cast effects (render/vfx/wiring.js attack)
+    if (!once && this.mode === 'attack' && this.lastStrikeAt != null && this.lastStrikeAt === this.clock) return;
     this.strikeLead = undefined;   // (fork) set below once this attack's clip is known (render/vfx/wiring.js attack)
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change') return;   // a form change plays out
     // (fork) the hit of a cast (castAttack): the clip already reached its strike frame at the cast's speed — it plays on
