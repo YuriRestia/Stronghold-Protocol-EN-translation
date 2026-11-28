@@ -335,7 +335,7 @@ async function main() {
   $('legacy').checked = q.get('legacy') === '1';
   $('note-ours').checked = q.get('notes') === 'ours';
   // (fork) the Steam Knight slice: its flag and panel values (sandbox-steamknight.js); off, the battle is the vanilla one
-  const skPanel = mountSteamKnightPanel($('sk-panel'), q, () => sync(), () => knightMusic?.());
+  const skPanel = mountSteamKnightPanel($('sk-panel'), q, () => sync(), () => knightMusic?.(), { audio, speed: () => speed, float: floatPanel });
   let knightMusic = null;   // set by a running battle: his music again (a new pick)
   if (skPanel.cfg()) $('sk-box').open = true;
 
@@ -1408,6 +1408,7 @@ async function main() {
     renderSpeed();
     sync();
     if (runner?.setSpeed?.(speed)) localFeed(speed);
+    skPanel.musicRefresh?.();
   };
   $('impostors').onchange = () => { sync(); view.setSettings(settings()); };
   // the frame rate and what the crowd rules do (render/crowd.js impostors, render/vfx/system.js crowd budget), each second
