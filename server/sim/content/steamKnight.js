@@ -189,7 +189,9 @@ export function steamKnightKit(bb, raw) {
       unit.base.blockCnt = has(cfg().blockCnt) ? Math.floor(cfg().blockCnt) : 0;
       // his own walking speed: an ally's base is 0 (units.js), so he walked on the Boost's +0.3 alone
       // [src: official enemy_database enemy_1533_stmkgt level 0 attributes moveSpeed 0.5]
-      unit.base.moveSpeed = num(battle.data.getEnemy(STEAM_KNIGHT_ID)?.stats?.moveSpeed, 0);
+      // (the normalized enemy record carries it at the top, simdata.js normalizeEnemy — `.stats.moveSpeed` read nothing,
+      // so he walked 0.15 / 0.3 tiles/s instead of the user's 0.4 / 0.55)
+      unit.base.moveSpeed = num(battle.data.getEnemy(STEAM_KNIGHT_ID)?.moveSpeed, 0);
       // his swing at its natural speed (the user, 2026-11-28: "Natural speed" — at his 5 s unpressurized interval the clip
       // was stretched to 0.4×, "like everything is played in slow motion"): his attack clip may play faster with attack
       // speed but never slower than its own 2 s (maxScale 1, read by ai.js allyCastWindup; the view times the clip from
@@ -690,6 +692,10 @@ export function steamKnightKit(bb, raw) {
       };
 
       // ---- the artillery opening after a landing: Armor of the Empire's Appear, every shell a burst of 5 (ARTY)
+      // The blast falloff of his shells and missiles (G1, the user, 2026-11-29: "let's go with G1"): each one's own target
+      // takes the whole hit, everyone else in its blast `splashShare` of it (50 %, the G1 model's share, panel). Cleared:
+      // the whole hit for everyone, as before.
+      const splash = () => { const c = cfg(); return has(c.splashShare) ? Math.max(0, Math.min(1, c.splashShare)) : 1; };
       const startArty = () => {
         const c = cfg();
         if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
@@ -755,7 +761,8 @@ export function steamKnightKit(bb, raw) {
           battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x, y, target: e.id, r, ...(has(cfg().shellBlast) ? { blast: cfg().shellBlast } : {}) });
           for (const f of battle.enemies) {
             if (!f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
-            if ((f === e || inBlast(f, x, y, r)) && amount > 0) battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'artillery'] });
+            const a = f === e ? amount : inBlast(f, x, y, r) ? amount * splash() : 0;   // G1: the shell's own target whole
+            if (a > 0) battle.dealDamage(unit, f, { amount: a, type: dmgType, isSkill: true, tags: ['steamKnight', 'artillery'] });
           }
         }, { owner: unit }));
       };
@@ -852,9 +859,10 @@ export function steamKnightKit(bb, raw) {
           battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x, y, target: e.id, r, ...(has(cfg().missileBlast) ? { blast: cfg().missileBlast } : {}) });
           for (const f of battle.enemies) {
             if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
-            if ((f === e || inBlast(f, x, y, r)) && amount > 0) {
+            const a = f === e ? amount : inBlast(f, x, y, r) ? amount * splash() : 0;   // G1: the missile's own target whole
+            if (a > 0) {
               hit.add(f);
-              battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
+              battle.dealDamage(unit, f, { amount: a, type: dmgType, isSkill: true, tags: ['steamKnight', 'airstrike'] });
             }
           }
         }, { owner: unit }));
@@ -868,8 +876,8 @@ export function steamKnightKit(bb, raw) {
       // skill key stays Zantetsuken): his standing pile bunker hit, charged by 4 of his attacks (the official spCost).
       // A quick draw (Z1: the stance clip from `pileDrawFrom` s on; cleared = the whole official 5 s stance), then one
       // hit (P1: the official 3 × 1.25 ATK as one, 3.75 ATK) on every enemy he blocks, driving on through them into the
-      // line behind (P2) for `pileReach` tiles with the L4 falloff: each enemy takes 1 − `pileDrop` × the enemies the
-      // stake has passed through, at least `pileMin`. Only the blocked ones take it whole, ignore `pilePierce` of their DEF
+      // line behind (P2) for `pileReach` tiles with the L4 falloff: the n-th enemy of that line takes 1 − n × `pileDrop`,
+      // at least `pileMin` (the blocked ones do not count). Only the blocked ones take it whole, ignore `pilePierce` of their DEF
       // (P3) and have their DEF cracked by `pileCrack` for `pileCrackDur` s (P4) — the user: "P3 is yes but only for
       // enemies he blocks, Same for P4". All panel values.
       // The quick draw is the stance clip's end at its own speed, not the whole clip sped up (the user, 2026-11-28: "instead
@@ -915,7 +923,9 @@ export function steamKnightKit(bb, raw) {
           const from = Math.max(...first.map(along));
           const line = groundFoes(battle, unit).filter((e) => !first.includes(e) && side(e) < 0.5 && along(e) > from + 1e-9 && along(e) <= from + c.pileReach + 1e-9);
           line.sort((a, b) => along(a) - along(b) || a.id - b.id);
-          line.forEach((e, i) => hits.push({ e, k: Math.max(min, 1 - drop * (first.length + i)), blocked: false }));
+          // the falloff counts the line only, not the enemies he blocks (the user, 2026-11-29: "I dont think blocked enemies
+          // should count" — with 4-5 held, everyone behind was at the floor): the 1st behind them 1 − drop, the 2nd 1 − 2 drop…
+          line.forEach((e, i) => hits.push({ e, k: Math.max(min, 1 - drop * (i + 1)), blocked: false }));
         }
         const pushes = [], away = awayFromBox();
         for (const { e, k, blocked: b } of hits) {

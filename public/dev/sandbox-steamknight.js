@@ -37,6 +37,9 @@ const START = Object.freeze({
   artyRadius: 0.8,
   // [ASSUMED] blast radius 1.0 tile around a missile's impact: the user's stated maximum (2026-11-28), waiting for the user's OK
   airRadius: 1,
+  // the blast falloff (decision G, the user's pick G1, 2026-11-29: "let's go with G1"): a shell's or missile's own
+  // target takes the whole hit, everyone else in its blast 50 % (the G1 model's share); user OK 2026-11-29
+  splashShare: 0.5,
   // [src: official enemy_database enemy_1533_stmkgt skills HeroBomb[first_state] atk_scale 0.5] the airstrike's damage
   airDmg: 0.5,
   // [ASSUMED] 0.4 s from a wave's firing to its first missile down: the drawn missile's own dive (steamKnightFx.js queueBomb, at most 0.4 s), so a wave is in the air as soon as it fires (the official bomb shell's 5.5 s lifeTime, the old start, was a silent wait before every wave: the user, 2026-11-28, "it doesn't make sense"), waiting for the user's OK
@@ -124,6 +127,7 @@ const FIELDS = [
   ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from his last shot to the first shell landing (the rest follow one a shot gap); empty = the official 4.77'],
   ['artyRadius', 'Artillery blast radius', 'tiles', START.artyRadius, 0.05, 'start value, you set it: every enemy this close to a shell\'s impact is hit; empty = its target alone'],
   ['airRadius', 'Airstrike blast radius', 'tiles', START.airRadius, 0.05, 'start value, you set it: every enemy this close to a missile\'s impact is hit; empty = its target alone'],
+  ['splashShare', 'Blast splash share (shells and missiles)', '×', START.splashShare, 0.05, 'your pick (G1): a shell\'s or missile\'s own target takes the whole hit, every other enemy in its blast this share of it; empty = the whole hit for everyone'],
   ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'start value, you set it: from a wave\'s firing to its first missile down; a missile is drawn for its last 0.4 s at most, so more than 0.4 s is a wait with only the target squares showing (the official bomb shell lives 5.5 s)'],
   ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.56'],
@@ -146,7 +150,7 @@ const FIELDS = [
   ['pileDrawTo', 'Pile Driver draw ends at', 's', START.pileDrawTo, 1 / 30, 'your pick (frame 131): where in the 5 s charge clip the wind-up ends and the thrust starts (frame ÷ 30 = seconds); empty = the clip\'s end'],
   ['pileThrustFrom', 'Pile Driver thrust starts at', 's', START.pileThrustFrom, 1 / 30, 'your pick (frame 8): how far into the 2.5 s thrust clip it starts; its strike at 0.7 s comes that much sooner; empty = from its start'],
   ['pileBlend', 'Pile Driver blend into the draw', 's', START.pileBlend, 0.05, 'waiting for your OK (look only): how long his pose blends from his stance into the draw\'s first frame; empty = the renderer\'s own 0.08 s'],
-  ['pileDrop', 'Pile Driver drop per enemy passed', '×', START.pileDrop, 0.05, 'your pick (L4): each enemy behind his blocked ones takes 1 − this × the enemies the stake has gone through'],
+  ['pileDrop', 'Pile Driver drop per enemy passed', '×', START.pileDrop, 0.05, 'your pick (L4): the n-th enemy behind his blocked ones takes 1 − n × this (the blocked ones do not count: the 1st behind takes 1 − this)'],
   ['pileMin', 'Pile Driver minimum share', '×', START.pileMin, 0.05, 'your pick (L4): nobody in the line takes less than this share'],
   ['pileReach', 'Pile Driver reach behind', 'tiles', START.pileReach, 0.5, 'your pick (P2): how far behind his blocked enemies the stake goes; empty = his blocked enemies only'],
   ['pilePierce', 'Pile Driver armour piercing', '× DEF', START.pilePierce, 0.05, 'waiting for your OK (P3): the share of DEF his blocked enemies ignore; empty = none'],
@@ -300,8 +304,8 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
       `Per wave: ${n ?? 'one per enemy (8 shown)'} missiles in ${salvos} salvo(s); they land over ${fmt(last)} s after a ${fmt(fall)} s fall`,
       `Airstrike: ${waves} waves, ${n !== null ? n * waves : 'one per enemy per wave'} missiles; a new wave every ${fmt(span)} s`,
       `First launch to last impact: ${fmt(firstToLast)} s; he is up about ${fmt(1.2 + firstToLast)} s (with the 1.2 s take-off)`,
-      `One missile's blast: ${fmt(c.airDmg)} × ATK = ${fmt(blast, 0)} to every enemy within ${fmt(c.airRadius ?? 0)} tiles`,
-      `Per enemy: ${fmt(blast, 0)} for every blast that reaches it; aimed at it alone, ${n !== null ? `${n * waves} missiles at most = ${fmt(n * waves * blast, 0)}` : 'one a wave'} per airstrike (missiles spread over the enemies, so it is usually far less)`,
+      `One missile's blast: ${fmt(c.airDmg)} × ATK = ${fmt(blast, 0)} to its target, ${fmt(blast * (c.splashShare ?? 1), 0)} (${fmt((c.splashShare ?? 1) * 100, 0)} %) to every other enemy within ${fmt(c.airRadius ?? 0)} tiles`,
+      `Per enemy: up to ${fmt(blast, 0)} for every blast that reaches it; aimed at it alone, ${n !== null ? `${n * waves} missiles at most = ${fmt(n * waves * blast, 0)}` : 'one a wave'} per airstrike (missiles spread over the enemies, so it is usually far less)`,
       ...(fall > 0.4 + 1e-9 ? [`Note: the fall is longer than a missile's 0.4 s dive, so each wave waits ${fmt(fall - 0.4)} s with only the squares showing`] : []),
       ...(size > 1 && every !== undefined && (size - 1) * gap >= every - 1e-9 ? [`Note: a salvo lasts ${fmt((size - 1) * gap)} s, as long as "Salvo every" or longer, so the salvos run into each other`] : []),
     ].join('\n');

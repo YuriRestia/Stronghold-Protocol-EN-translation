@@ -529,6 +529,36 @@ test('every airstrike missile hits every enemy its blast reaches, salvos or not 
   { const { h, k, foes, hp0 } = packedStrike({ airSalvo: 10, airSalvoGap: 0.02 }); blastsEach(h, k, foes, hp0); }
 });
 
+/** G1: what `foes` took from the blasts `hits` (fx with x, y, r, target): its own target `scale` × ATK, others in reach half. */
+const g1Expected = (hits, foes, scale, atk) => foes.map((e) => hits.reduce((s, d) => s + (d.target === e.id ? 1 : (e.x - d.x) ** 2 + (e.y - d.y) ** 2 <= d.r * d.r + 1e-9 ? 0.5 : 0), 0) * scale * atk);
+
+test('G1 blast falloff: a missile\'s own target takes the whole hit, the others in its blast half', () => {
+  const { h, k, foes, hp0 } = packedStrike({ splashShare: 0.5 });
+  const want = g1Expected(skFx(h, 'airHit'), foes, 0.5, k.s.atk);
+  foes.forEach((e, i) => assert.ok(Math.abs(hp0[i] - e.hp - want[i]) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} vs ${want[i]}`));
+  // (packed a tile apart, every enemy is in neighbours' blasts: with no falloff each would take 0.5 ATK a blast)
+  const full = foes.map((e) => skFx(h, 'airHit').filter((d) => (e.x - d.x) ** 2 + (e.y - d.y) ** 2 <= d.r * d.r + 1e-9).length * 0.5 * k.s.atk);
+  assert.ok(foes.every((e, i) => want[i] < full[i] - 1), `less than the full hit from every blast (${want.map(Math.round)} vs ${full.map(Math.round)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('G1 blast falloff: an artillery shell\'s own target takes the whole hit, the others in its blast half', () => {
+  const h = field({ panel: { ...PANEL, artyDmg: 1, artyFall: 1, artyRadius: 0.8, splashShare: 0.5 } });
+  const a = h.spawn('enemy_norm', { pos: [7, 9] }), near = h.spawn('enemy_norm', { pos: [7, 9] });
+  h.b.on('tick', () => { a.x = 9; a.y = 7; near.x = 9.6; near.y = 7.4; });   // 0.72 apart: in each other's blast
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'arty', 3);
+  const hp0 = [a.hp, near.hp];
+  h.runUntil(() => k.mem.sk.phase !== 'arty', 12);
+  h.run(3);   // (the last shells' fall)
+  const hits = skFx(h, 'artyHit');
+  assert.ok(hits.length > 0);
+  const want = g1Expected(hits, [a, near], 1, k.s.atk);
+  [a, near].forEach((e, i) => assert.ok(Math.abs(hp0[i] - e.hp - want[i]) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} vs ${want[i]}`));
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('the airstrike fires its whole airPerWave even when the enemies stand packed, every missile hitting', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1, airPerWave: 10, airSalvo: 10, airSalvoGap: 0.02 } }, units: [], enemies: [] });
@@ -791,6 +821,23 @@ test('the Pile Driver cut at both ends: the charge clip ends at frame 131, the t
   assert.equal(blow[4].lead, 0.267, 'the view starts the thrust clip at frame 8');
   const [ps] = skFx(h, 'pileStance');
   assert.ok(Math.abs(ps.castDur - (4.367 - 1.5 + 0.7 - 0.267)) < 1e-9 && ps.thrust === 0.267, `pileStance castDur ${ps.castDur}`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the Pile Driver falloff counts only the line behind, not the enemies he blocks: three held, the 1st behind still takes 80 %', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 3, gaugeSec: 0, pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const at = (key, dx, dy = 0) => { const e = h.spawn(key, { pos: [Math.round(k.y + dy), Math.min(10, Math.round(k.x + dx))] }); e.x = k.x + dx; e.y = k.y + dy; return e; };
+  const held = [at('enemy_armored', 0.5), at('enemy_armored', 0.6), at('enemy_armored', 0.4, 0.3)];
+  const b1 = at('enemy_norm', 1.6), b2 = at('enemy_norm', 2.6);
+  h.runUntil(() => held.every((e) => k.blocking.includes(e)), 5);
+  assert.ok(held.every((e) => k.blocking.includes(e)), 'he holds all three');
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
+  const share = (e) => skFx(h, 'zanHit').find((f) => f.target === e.id)?.k;
+  assert.deepEqual([share(b1), share(b2)], [0.8, 0.6]);
+  assert.deepEqual(held.map(share), [1, 1, 1]);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
@@ -1239,6 +1286,20 @@ test('threat: equal lives, strength decides — he goes for a strong threat, sta
   assert.equal(strong.leap?.why, 'threat', 'lets a weak one go for a strong one');
   const weak = stayOrGo({ held: ['enemy_strong'], threat: ['enemy_weak'] });
   assert.equal(weak.leap, null, 'keeps a strong one over a weak one');
+});
+
+test('his walk: the official base move speed 0.5 + his own 0.3, 0.4 tiles/s; boosted 0.55 tiles/s (the user\'s numbers)', () => {
+  // (the game data, not a test record: the official enemy_1533_stmkgt moveSpeed 0.5 [src: data/enemies.json])
+  const h = makeBattle({ timeLimit: 600, autoFinish: false, seed: 3, flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, gaugeSec: 0 } }, units: [], enemies: [] });
+  h.step();
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.step();
+  assert.equal(k.base.moveSpeed, 0.5, 'the official base');
+  const tiles = (u) => Math.round(u.s.moveSpeed * 0.5 * 1000) / 1000;   // × MOVE_SCALE 0.5 [src: server/sim/constants.js]
+  assert.equal(tiles(k), 0.4);
+  h.b.addBuff(k, { key: 'sk:boosted', persist: true, mods: { moveFlat: 0.3 } });   // (the Boost's step, as the pressurized buff)
+  assert.equal(tiles(k), 0.55);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
 test('pressurized (Boost_A to 0 %): +100 attack speed (his second form\'s), 30 % less damage taken, +1 block, the Pile Driver charging double', () => {
