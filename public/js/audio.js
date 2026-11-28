@@ -1617,7 +1617,7 @@ export class AudioManager {
    * of the dash (spine event zan_hold: e_atk_stmwpn_d2), the blow's ON_ABILITY_ON (e_imp_stmwpn_d) and the skill hit
    * (e_imp_stmkgt_h1), a shove's normal hit (e_imp_stmwpn_n). The official second hit (e_imp_stmkgt_h2) and the death
    * sound (e_atk_stmkgtdie) are in neither local client: absent.
-   * @param {'stance'|'hold'|'dash'|'impact'|'landing'|'shove'} kind
+   * @param {'stance'|'hold'|'dash'|'boost'|'impact'|'landing'|'shove'} kind
    */
   playSteamKnight(kind) {
     const E = '/assets/audio/sfx/enemy/', K = STEAM_KNIGHT_AUDIO;
@@ -1640,6 +1640,10 @@ export class AudioManager {
       // the boost: his own steam-boost burst (bank battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.second_boost, the Die_A
       // clip's OnPlayAudio(second_boost) as he boosts back up), borrowed for the pile bunker's boost
       dash: [{ url: `${E}e_atk/e_atk_chargeboost.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.second_boost', group: 'Battle_BE_NAtk' }],
+      // his Boost (Boost_A, as the steam gauge reaches 50 %: render/steamKnightFx.js): the official Boost has no bank and
+      // Boost_A no audio event [src: audio_data soundFXBanks — no enemy_1533_stmkgt.Boost; his skel's Boost_A has no
+      // events], so it borrows the same burst (the user, 2026-11-28: give the Boost a sound)
+      boost: [{ url: `${E}e_atk/e_atk_chargeboost.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.second_boost', group: 'Battle_BE_NAtk' }],
       // the pile's hit (the user, 2026-11-25: "isnt very satisfying"): his official Zantetsuken sound takes 130 ms to peak
       // [src: measured, e_imp_stmwpn_d 10 ms RMS], so a crunch that peaks at once (e_imp_rhcarcrash) leads it and his
       // official second bomb hit (e_imp_stmkgt_h2, bank projectile_enemy_stmkgt_s) is the weight under it; the boost's
