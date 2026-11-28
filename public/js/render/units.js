@@ -2368,7 +2368,12 @@ export class UnitView {
     // get rid of special cases"). He is an enemy record, so his skin's plane would be the enemies' (PLANE_DEPTH.enemy, 5
     // over every operator of his row): as an ally he takes the allies' plane. `skFront` is his shadow's (_skShade).
     const sk = this.info.defId === 'enemy_1533_stmkgt';
-    const zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
+    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
+    // ... except against the operator on the tile his feet are centred on: he draws over her (the user, 2026-11-28: "he
+    // still sorts like before, it's just that he's above the operator on the 'center' tile he's on"). An operator stands
+    // on her tile's centre on the allies' plane, so her key is that tile's; he takes it plus less than one column's
+    // tie-break (0.001), so everyone else — the next column, the row in front — sorts against him as before
+    if (sk) zi = Math.max(zi, unitDepthKey(cam, Math.round(this.x + this.gx), Math.round(this.y + this.gy), 0, PLANE_DEPTH.ally) + 0.0005);
     if (sk) this.ctx.skFront = { v: this, z: zi };
     this.root.zIndex = zi;
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
