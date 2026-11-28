@@ -310,7 +310,8 @@ export class Effect {
     this.pausedBy = false;                             // PauseAnotherEffect of another effect on its owner (system.js)
     this.owner = null;                                 // the unit it plays on (FxWiring.playOn; system.js pauses by it)
     this.tint = def.colorMod || null;
-    this.speed = 1;                                    // playback speed (1 = the battle clock; setPlayback)
+    this.nodeTint = null;                              // (fork) Map node → colour its player sets (_tint)
+    this.speed = 1;                                  // playback speed (1 = the battle clock; setPlayback)
     this.age = 0;                                      // battle s since it was started (`time` runs at `speed`)
     this.ttl = Infinity;                               // battle s after which a still-playing effect is stopped (a cap)
     this.onFinish = null;                              // callback (chained effects)
@@ -356,7 +357,7 @@ export class Effect {
     this.time = 0;
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
-    this.tint = def.colorMod || null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
+    this.tint = def.colorMod || null; this.nodeTint = null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
     this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0;
     this.persist = false; this.relDelay = false; this.want = null; this.enAt = null; this.worldOv = null; this.animOv = null;
     const seed0 = (num(seed, 0) >>> 0) || ((Math.random() * 4294967296) >>> 0);
@@ -911,7 +912,7 @@ export class Effect {
   /** Write a gathered entry's geometry into the frame buffers: { kind, first, count } or null. */
   build(e, cam, fd, frameNo) {
     const def = this.def, i = e.node, w = this.world[i];
-    const tint = this._tint();
+    const tint = this._tint(i);
     switch (e.part) {
       case 'ps': {
         const r = def.psr[i], s = this.sys[i];
@@ -959,13 +960,19 @@ export class Effect {
     });
   }
 
-  /** The colour multiplier of this frame: ColorModifier × the stop fade. */
-  _tint() {
+  /**
+   * The colour multiplier of this frame: ColorModifier × the stop fade — (fork) × the owner's own colour for node `i`
+   * (`nodeTint`: Map node → [r, g, b, a], set by its player; the Steam Knight's steam shell recolours its glows and
+   * sparks, not the shell).
+   */
+  _tint(i = -1) {
     const f = this.fade ?? 1;
-    if (f >= 1) return this.tint;
+    const nt = i >= 0 && this.nodeTint ? this.nodeTint.get(i) : null;
+    if (f >= 1 && !nt) return this.tint;
     const t = this.__t4 || (this.__t4 = [1, 1, 1, 1]);
     const b = this.tint || [1, 1, 1, 1];
-    t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * f;
+    t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * Math.min(1, f);
+    if (nt) { t[0] *= nt[0]; t[1] *= nt[1]; t[2] *= nt[2]; t[3] *= nt[3]; }
     return t;
   }
 
@@ -983,7 +990,7 @@ export class Effect {
     }
     if (k < 2) return null;
     const P = tr.params, wm = this.rendOv.get(i)?.width ?? P.width;
-    const tint = this._tint();
+    const tint = this._tint(i);
     return buildRibbon(buf, k, (j, u) => evalCurve(P.widthCurve, u) * wm / 2, (j, u, out) => {
       P.color.at(u, out);
       if (tint) { out[0] *= tint[0]; out[1] *= tint[1]; out[2] *= tint[2]; out[3] *= tint[3]; }

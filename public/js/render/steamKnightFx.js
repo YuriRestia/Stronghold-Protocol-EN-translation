@@ -473,6 +473,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         const o = follow ? follow() : from;
         e.anchor[0] = o[0] + u[0] * run * s; e.anchor[1] = o[1] + u[1] * run * s; e.anchor[2] = o[2] + u[2] * run * s;
         aim(e, u);
+        e.nodeTint = SHELL_FX_TINT;
         if (e.age >= len) { try { handle?.kill?.(); } catch { /* gone */ } }
       },
     });
@@ -487,24 +488,55 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
    * the end of the flight. (Riding the node's world matrix put it far off to the side: not the anchor's frame.)
    */
   const UP_NO_SHELL = new Map([4, 5, 6, 7].map((i) => [i, Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1])]));
+  // [ASSUMED] the steam shell climbs its path in 1.0 s, easing out (the reskin's own shot: 0.667 s at a steady speed),
+  // so it reads as a shell and not a streak (the user, 2026-11-28: "at this speed, the shells just become a really
+  // really fast golden streak"; "slowing the climb is good"), waiting for the user's OK
+  const UP_LEN = 1.0;
+  // [ASSUMED] the steam shell's glows, sparks and streak drawn orange-red, its drill keeping its own colours (the user,
+  // 2026-11-28: "have the particle effects be a different color, thinking orange/red" — both were yellow): every node of
+  // enemy_acstmr_move but the drill quad (node 12 `bullet`), waiting for the user's look
+  // Nodes 2-3 (`fixed`, `1`) drawn clear: Unity's default particle systems (materials Default-ParticleSystem /
+  // Default-Particle, an InitialModule only: speed 5, life 5 s, local space) [src: official enemy_acstmr_move prefab
+  // nodes 2-3] — the faint streak that flew ahead of the shell (the user, 2026-11-28: "why does the shell have an effect
+  // flying way in front of it"); stopping them ended the whole effect, so they run unseen. So do nodes 9-10 (`1`, `2`):
+  // two orange mesh pieces 1.0 and 1.17 units AHEAD of the drill (the drill at 0.47) [src: official enemy_acstmr_move
+  // prefab nodes 9, 10, 12 localPosition y], a bow wave for the armour's sideways shot — on a climb they read as a
+  // streak running in front of the shell
+  const SHELL_FX_TINT = new Map([2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => [i, i <= 3 || i === 9 || i === 10 ? [1, 1, 1, 0] : [1, 0.45, 0.22, 1]]));
   const apUp = (v, key, scale = AP_SCALE) => {
     const st = { cur: null, dir: null, ap: null, base: null, side: 1 };
-    const entry = { hs: [], until: shellT + DROP_LEN };
+    const entry = { hs: [], until: shellT + UP_LEN };
+    const n = Math.hypot(1.36, 8.37);
+    const place = (t) => {
+      const k = 1 - (1 - t) * (1 - t), along = 0.14 + 1.36 * k, up = 1.63 + 8.37 * k;
+      st.cur = [st.base[0] + st.side * along, st.base[1] + UP[1] * up, st.base[2] + UP[2] * up];
+    };
     const h = wiring.playOn?.(DROP_KEY, v, {
       skin: 'enemy_10027_vtsk', important: true,
       track: (e) => {
         e.worldOv = UP_NO_SHELL;
-        if (!st.base) { st.base = e.anchor.slice(); st.side = e.mirror ? -1 : 1; }
-        const k = Math.min(1, Math.max(0, e.age / DROP_LEN)), along = 0.14 + 1.36 * k, up = 1.63 + 8.37 * k;
-        st.cur = [st.base[0] + st.side * along, st.base[1] + UP[1] * up, st.base[2] + UP[2] * up];
-        const n = Math.hypot(1.36, 8.37);
-        st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
+        // its muzzle sparks off (the user, 2026-11-28: "turn off the muzzle spark"): spark_add_01 and its ring (nodes
+        // 8-9) — the golden streaks that ran ahead of the steam shell; the muzzle smoke stays
+        if (!st.off && e.forcedOff) { st.off = true; for (const i of [8, 9]) { e.forcedOff[i] = 1; if (e.act) e.act[i] = 0; } e.sys?.[8]?.clear?.(); }
+        if (!st.base) {
+          st.base = e.anchor.slice(); st.side = e.mirror ? -1 : 1;
+          place(0);
+          st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
+        }
         if (!st.ap) {
-          st.ap = ofx.spawn(AP_SHELL, { pos: st.cur.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
+          // the steam shell on its own clock (the shot's clip is shorter than its climb)
+          let ap = null;
+          ap = ofx.spawn(AP_SHELL, { pos: st.cur.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
             important: true, loop: true, rootScale: scale,
-            track: (a) => { a.anchor[0] = st.cur[0]; a.anchor[1] = st.cur[1]; a.anchor[2] = st.cur[2]; if (st.dir) aim(a, st.dir); },
+            track: (a) => {
+              a.nodeTint = SHELL_FX_TINT;
+              place(Math.min(1, Math.max(0, a.age / UP_LEN)));
+              a.anchor[0] = st.cur[0]; a.anchor[1] = st.cur[1]; a.anchor[2] = st.cur[2]; aim(a, st.dir);
+              if (a.age >= UP_LEN) { try { ap?.kill?.(); } catch { /* gone */ } }
+            },
           });
-          if (st.ap) entry.hs.push(st.ap);
+          st.ap = ap || true;
+          if (ap) entry.hs.push(ap);
         }
       },
     });
