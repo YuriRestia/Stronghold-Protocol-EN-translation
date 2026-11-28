@@ -222,7 +222,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
       `Airstrike: ${waves} waves, ${n !== null ? n * waves : 'one per enemy per wave'} missiles; a new wave every ${fmt(span)} s`,
       `First launch to last impact: ${fmt(firstToLast)} s; he is up about ${fmt(1.2 + firstToLast)} s (with the 1.2 s take-off)`,
       `One missile's blast: ${fmt(c.airDmg)} × ATK = ${fmt(blast, 0)} to every enemy within ${fmt(c.airRadius ?? 0)} tiles`,
-      `Per enemy, at most: ${waves * salvos} salvos × ${fmt(blast, 0)} = ${fmt(waves * salvos * blast, 0)} per airstrike (each missile does its own damage; an enemy takes one hit a salvo, however many of its blasts reach it)`,
+      `Per enemy: ${fmt(blast, 0)} for every blast that reaches it; aimed at it alone, ${n !== null ? `${n * waves} missiles at most = ${fmt(n * waves * blast, 0)}` : 'one a wave'} per airstrike (missiles spread over the enemies, so it is usually far less)`,
       ...(fall > 0.4 + 1e-9 ? [`Note: the fall is longer than a missile's 0.4 s dive, so each wave waits ${fmt(fall - 0.4)} s with only the squares showing`] : []),
       ...(size > 1 && every !== undefined && (size - 1) * gap >= every - 1e-9 ? [`Note: a salvo lasts ${fmt((size - 1) * gap)} s, as long as "Salvo every" or longer, so the salvos run into each other`] : []),
     ].join('\n');

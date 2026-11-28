@@ -435,7 +435,7 @@ export function steamKnightKit(bb, raw) {
         // ... and once every enemy is under a blast, the wave still fires its `airPerWave` (the user, 2026-11-28: "im
         // seeing very few missiles actually strike" — enemies a tile apart stopped a wave of 20 at 6-8): the next
         // missile on the enemy with the fewest of this wave's, then the furthest from them, then the threat order. Each
-        // missile does its own damage, an enemy at most once a salvo (`hit` below)
+        // missile does its own damage to every enemy its blast reaches (below)
         if (Number.isFinite(cap) && aimed.length) {
           const n = new Map();
           for (const e of aimed) n.set(e, (n.get(e) || 0) + 1);
@@ -457,17 +457,20 @@ export function steamKnightKit(bb, raw) {
         const offs = airOffsets(c, aimed.length);
         // (`look`: the panel's missile design, `fx` its flight effect, a look only — render/steamKnightMissiles.js;
         // `offs`: each missile's landing after the fall, in s)
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, offs,
+        // `x, y`: where he is in the sky as this wave fires, the point its missiles fan out from (the user, 2026-11-28: "it
+        // feels like he's just hovers in place in the air above the screen, shoots missile from there and then immediately
+        // lands on his destination"): on his way from where he leapt to where he will come down (the best landing now),
+        // wave k of n at (k + 1) / n of the way, so the last wave fires from above the spot he drops on
+        const spot = bestLanding(), f = Math.min(1, (i + 1) / airWaves(c));
+        const ox = spot ? unit.x + (spot.c - unit.x) * f : unit.x, oy = spot ? unit.y + (spot.r - unit.y) * f : unit.y;
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: ox, y: oy, shot: i, targets: aimed.map((e) => e.id), fall, offs,
           ...(has(c.missileLook) ? { look: c.missileLook } : {}), ...(has(c.missileFx) ? { fx: c.missileFx } : {}) });
-        // each missile its own hit (the user, 2026-11-28, "Each missile hits": the wave's missiles past the enemy count
-        // used to do nothing, an enemy taking one hit a wave): an enemy takes at most one hit a salvo, so a salvo's
-        // overlapping blasts do not stack on it
-        const size = airSalvoSize(c), salvoHits = new Map();   // salvo → the enemies it has hit
+        // each missile its own hit (the user, 2026-11-28, "Each missile hits"; and on a cap of one hit a salvo: "you get
+        // hit by 2 missiles, and yet you take damage from 1??? that's plain stupid"): every blast hits every enemy it
+        // reaches, so two blasts on an enemy are two hits
         aimed.forEach((e, k) => battle.after(fall + offs[k], () => {
           if (!unit.alive) return;
-          const s = Math.floor(k / size);
-          let hit = salvoHits.get(s);
-          if (!hit) salvoHits.set(s, (hit = new Set()));
+          const hit = new Set();
           const x = e.x, y = e.y, r = has(cfg().airRadius) ? cfg().airRadius : 0;
           const amount = unit.s.atk * cfg().airDmg;
           battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x, y, target: e.id, r });
