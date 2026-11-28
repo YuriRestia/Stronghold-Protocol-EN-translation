@@ -37,8 +37,8 @@ const START = Object.freeze({
   airRadius: 1,
   // [src: official enemy_database enemy_1533_stmkgt skills HeroBomb[first_state] atk_scale 0.5] the airstrike's damage
   airDmg: 0.5,
-  // [src: official projectile_enemy_stmkgt_s lifeTime 5.5 (index.json projectiles)] how long a shell of the airstrike takes to come down
-  airFall: 5.5,
+  // [ASSUMED] 0.4 s from a wave's firing to its first missile down: the drawn missile's own dive (steamKnightFx.js queueBomb, at most 0.4 s), so a wave is in the air as soon as it fires (the official bomb shell's 5.5 s lifeTime, the old start, was a silent wait before every wave: the user, 2026-11-28, "it doesn't make sense"), waiting for the user's OK
+  airFall: 0.4,
   // [ASSUMED] at most 8 missiles a wave of the airstrike, 3 waves; user OK 2026-11-28 ("let's go with 8 missiles in one wave")
   airPerWave: 8,
   // [ASSUMED] the artillery's steam shell drawn at 0.56 of its own size going up: the old shell's WIDTH at the same moments of the rise (its drill about 16 px wide, the steam shell's 10 at 0.35; matching the area, 0.73, made it "much wider than the old one": the user, 2026-11-28), waiting for the user's OK
@@ -75,7 +75,7 @@ const FIELDS = [
   ['artyRadius', 'Artillery blast radius', 'tiles', START.artyRadius, 0.05, 'start value, you set it: every enemy this close to a shell\'s impact is hit; empty = its target alone'],
   ['airRadius', 'Airstrike blast radius', 'tiles', START.airRadius, 0.05, 'start value, you set it: every enemy this close to a missile\'s impact is hit; empty = its target alone'],
   ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
-  ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; each wave lands before the next fires, so he stays up about 3 × (this + 0.53 s)'],
+  ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'start value, you set it: from a wave\'s firing to its first missile down; a missile is drawn for its last 0.4 s at most, so more than 0.4 s is a wait with only the target squares showing (the official bomb shell lives 5.5 s)'],
   ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.56'],
   ['shellDownSize', 'Artillery shell size falling (look only)', '×', START.shellDownSize, 0.05, 'start value, you set it: the steam shell\'s drawn size coming down, 1 = its own; empty = the size going up'],
   ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
@@ -214,14 +214,17 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
     const offs = sim.airOffsets(c, n ?? 8), last = offs.length ? offs[offs.length - 1] : 0;
     const span = sim.airSpan(c, fall, offs);
     const firstToLast = (waves - 1) * span + fall + last;
-    const size = c.airSalvo >= 1 ? Math.floor(c.airSalvo) : 1;
+    const size = sim.airSalvoSize(c), salvos = Math.ceil((n ?? 8) / size);
     const blast = c.airDmg * atk;
+    const gap = c.airSalvoGap ?? 0, every = c.airSalvoEvery;
     readout.textContent = [
-      `Per wave: ${n ?? 'one per enemy (8 shown)'} missiles in ${Math.ceil((n ?? 8) / size)} salvo(s); they land over ${fmt(last)} s after a ${fmt(fall)} s fall`,
+      `Per wave: ${n ?? 'one per enemy (8 shown)'} missiles in ${salvos} salvo(s); they land over ${fmt(last)} s after a ${fmt(fall)} s fall`,
       `Airstrike: ${waves} waves, ${n !== null ? n * waves : 'one per enemy per wave'} missiles; a new wave every ${fmt(span)} s`,
       `First launch to last impact: ${fmt(firstToLast)} s; he is up about ${fmt(1.2 + firstToLast)} s (with the 1.2 s take-off)`,
       `One missile's blast: ${fmt(c.airDmg)} × ATK = ${fmt(blast, 0)} to every enemy within ${fmt(c.airRadius ?? 0)} tiles`,
-      `Per enemy, at most: ${waves} × ${fmt(blast, 0)} = ${fmt(waves * blast, 0)} per airstrike (an enemy takes one hit a wave, however many missiles land on it)`,
+      `Per enemy, at most: ${waves * salvos} salvos × ${fmt(blast, 0)} = ${fmt(waves * salvos * blast, 0)} per airstrike (each missile does its own damage; an enemy takes one hit a salvo, however many of its blasts reach it)`,
+      ...(fall > 0.4 + 1e-9 ? [`Note: the fall is longer than a missile's 0.4 s dive, so each wave waits ${fmt(fall - 0.4)} s with only the squares showing`] : []),
+      ...(size > 1 && every !== undefined && (size - 1) * gap >= every - 1e-9 ? [`Note: a salvo lasts ${fmt((size - 1) * gap)} s, as long as "Salvo every" or longer, so the salvos run into each other`] : []),
     ].join('\n');
   };
   for (const el of Object.values(inputs)) el.addEventListener('input', updateReadout);

@@ -455,9 +455,45 @@ test('the airstrike lands in salvos and its waves can overlap, as the panel sets
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+/** Six enemies a tile apart in one lane under a whole airstrike; returns { h, k, foes, hp0 } once he drops. */
+const packedStrike = (extra = {}) => {
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1, airPerWave: 10, ...extra } }, units: [], enemies: [] });
+  h.step();
+  const pos = [3, 4, 5, 6, 7, 8].map((c) => [10, c]);
+  const foes = pos.map((p) => h.spawn('enemy_norm', { pos: p }));
+  h.b.on('tick', () => { foes.forEach((e, i) => { e.x = pos[i][1]; e.y = pos[i][0]; }); });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'air', 60);
+  const hp0 = foes.map((e) => e.hp);
+  h.runUntil(() => k.mem.sk.phase === 'drop', 20);
+  return { h, k, foes, hp0 };
+};
+
+test('every airstrike missile does its own damage, an enemy at most once a salvo (the user, 2026-11-28: "Each missile hits")', () => {
+  // one missile a salvo: each blast hits every enemy within its 1 tile
+  {
+    const { h, k, foes, hp0 } = packedStrike();
+    const hits = skFx(h, 'airHit');
+    assert.equal(hits.length, 30);
+    foes.forEach((e, i) => {
+      const n = hits.filter((d) => (e.x - d.x) ** 2 + (e.y - d.y) ** 2 <= d.r * d.r + 1e-9).length;
+      assert.ok(n > 3, `more than one hit a wave: ${n}`);
+      assert.ok(Math.abs(hp0[i] - e.hp - n * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} = ${n} x 0.5 ATK`);
+    });
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  }
+  // the whole wave in one salvo of 10: its overlapping blasts do not stack, one hit a wave
+  {
+    const { h, k, foes, hp0 } = packedStrike({ airSalvo: 10, airSalvoGap: 0.02 });
+    foes.forEach((e, i) => assert.ok(Math.abs(hp0[i] - e.hp - 3 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} = 3 x 0.5 ATK`));
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  }
+});
+
 test('the airstrike fires its whole airPerWave even when the enemies stand packed, each still hit once a wave', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
-    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1, airPerWave: 10 } }, units: [], enemies: [] });
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1, airPerWave: 10, airSalvo: 10, airSalvoGap: 0.02 } }, units: [], enemies: [] });
   h.step();
   // six enemies a tile apart in one lane: every one is under a neighbour's blast (the user, 2026-11-28: "very few
   // missiles actually strike" — the cover rule alone stopped a wave at 3 here)
