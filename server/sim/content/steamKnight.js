@@ -885,9 +885,10 @@ export function steamKnightKit(bb, raw) {
       // A quick draw (Z1: the stance clip from `pileDrawFrom` s on; cleared = the whole official 5 s stance), then one
       // hit (P1: the official 3 × 1.25 ATK as one, 3.75 ATK) on every enemy he blocks, driving on through them into the
       // line behind (P2) for `pileReach` tiles with the L4 falloff: the n-th enemy of that line takes 1 − n × `pileDrop`,
-      // at least `pileMin` (the blocked ones do not count). Only the blocked ones take it whole, ignore `pilePierce` of their DEF
-      // (P3) and have their DEF cracked by `pileCrack` for `pileCrackDur` s (P4) — the user: "P3 is yes but only for
-      // enemies he blocks, Same for P4". All panel values.
+      // at least `pileMin` (the blocked ones do not count). Only the blocked ones take it whole; every one it hits ignores
+      // `pilePierce` of its DEF (P3) and has its DEF cracked by `pileCrack` for `pileCrackDur` s (P4) — first "only for
+      // enemies he blocks", then (2026-11-29) all of them, and the Breakthrough Charge's blow too (pierceOf / crack). All
+      // panel values.
       // The quick draw is the stance clip's end at its own speed, not the whole clip sped up (the user, 2026-11-28: "instead
       // of accelerating the windup, the initial part of it should be cut to a convenient point"; their pick from its
       // frames: 1.5 s, the arm raised): `pileDrawFrom` s into Skill_1_Begin_A, so the draw lasts 5 − that
@@ -918,6 +919,15 @@ export function steamKnightKit(bb, raw) {
         }
       };
       /** The Pile Driver's hit: blocked (or, with none, the one in front) whole, then the line behind with the falloff. */
+      // The armour break of his two big blows, the Pile Driver's and the Breakthrough Charge's (the user, 2026-11-29: "The def
+      // ignore and debuffs should also apply to the breakthrough charge"): the hit ignores `pilePierce` of the enemy's DEF,
+      // and every enemy it hits has its DEF cracked by `pileCrack` for `pileCrackDur` s (panel values, one set for both)
+      const pierceOf = (c) => (has(c.pilePierce) ? Math.max(0, Math.min(1, c.pilePierce)) : 0);
+      const crack = (c, e) => {
+        if (e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
+          battle.addBuff(e, { key: 'sk:pileCrack', duration: c.pileCrackDur, mods: { defPct: -Math.min(1, c.pileCrack) } });
+        }
+      };
       const pileHit = (c) => {
         const blocked = (unit.blocking || []).filter((e) => e.alive);
         const first = blocked.length ? blocked : [zanTarget()].filter(Boolean);
@@ -941,11 +951,10 @@ export function steamKnightKit(bb, raw) {
           // (none on his box side moves, held or not: they take the hit only — the user, 2026-11-28: "enemies behind his
           // position (closer to blue box) when pile driver-ed dont get pulled or pushed, they just take damage")
           pushes.push(readyAwayPush(e, c.zanPushForce, away, false));
-          const pierce = b && has(c.pilePierce) ? Math.min(1, c.pilePierce) : 0;
-          if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierce, tags: ['steamKnight', 'pileDriver'] });
-          if (b && e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
-            battle.addBuff(e, { key: 'sk:pileCrack', duration: c.pileCrackDur, mods: { defPct: -Math.min(1, c.pileCrack) } });
-          }
+          // the armour break on every enemy the stake hits, the line behind too (the user, 2026-11-29: "his pile driver and
+          // debuffs the first enemy hit, instead of all of them" — it was the blocked ones only, P3 / P4 of 2026-11-28)
+          if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierceOf(c), tags: ['steamKnight', 'pileDriver'] });
+          crack(c, e);
           battle.fx('steamKnight', { id: unit.id, kind: 'zanHit', x: e.x, y: e.y, target: e.id, k: Math.round(k * 1000) / 1000, blocked: b });
         }
         pushLater(pushes);
@@ -1155,7 +1164,9 @@ export function steamKnightKit(bb, raw) {
           pushes.push(readyAwayPush(e, c.pushForce, away));
           if (!e.alive) continue;
           if (e !== t) battle.fx('steamKnight', { id: unit.id, kind: 'dragHit', x: e.x, y: e.y, target: e.id });
-          battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: dmgType, isSkill: true, tags: ['steamKnight', 'bunker'] });
+          // (the armour break, as the Pile Driver's: pierceOf / crack)
+          battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: dmgType, isSkill: true, defIgnorePct: pierceOf(c), tags: ['steamKnight', 'bunker'] });
+          crack(c, e);
         }
         pushLater(pushes);
         // the thrust holds its ground: he blocks by contact again (an enemy walked through him during it, and he crept
@@ -1329,10 +1340,11 @@ export function steamKnightKit(bb, raw) {
         const ends = homeEnds(battle);
         const toBox = (x, y) => ends.reduce((m, [r, cc]) => Math.min(m, hypot(x - cc, y - r)), Infinity);
         const mine = ends.length ? toBox(unit.x, unit.y) : Infinity;
-        let tgt = null, bd = Infinity, near = Infinity, free = null, fd = Infinity, come = null, cd = Infinity;
+        let tgt = null, bd = Infinity, near = Infinity, nearWalking = Infinity, free = null, fd = Infinity, come = null, cd = Infinity;
         for (const e of groundFoes(battle, unit)) {
           const d = hypot(e.x - unit.x, e.y - unit.y);
           if (d < near) near = d;
+          if (e.moving && d < nearWalking) nearWalking = d;
           if (!e.moving && d < bd - 1e-9) { bd = d; tgt = e; }
           if (room && !e.moving && blockable(e) && d < fd - 1e-9) { fd = d; free = e; }
           if (e.moving && Number.isFinite(mine) && toBox(e.x, e.y) > mine + 0.25 && d < cd - 1e-9) { cd = d; come = e; }
@@ -1345,8 +1357,13 @@ export function steamKnightKit(bb, raw) {
           if (s > 1e-6) { unit.moving = true; faceBy(free.x - unit.x); unit.x += ((free.x - unit.x) / fd) * s; unit.y += ((free.y - unit.y) / fd) * s; }
           return true;   // closing in: no swing starts until he is there
         }
-        // no step while an enemy is within his range's reach (1 tile + the 0.5 an enemy can sit off a tile's centre)
-        if (!tgt || near <= 1.5) return;
+        // no step while an enemy is in his range (his tile and the 4 around it, refreshKeys) — he can hit it from here. Not a
+        // distance: one 1.5 tiles off on a diagonal is out of his range, and he stood idle beside the round's last enemy
+        // there to the end (the user, 2026-11-29: "look at [tick] 4808 … why isnt he walking up to fight that last enemy")
+        // (one walking within 1.5 tiles still holds him: it comes into contact or walks on past him, and creeping after it was
+        // the drag of 2026-11-24)
+        refreshKeys();
+        if (!tgt || nearWalking <= 1.5 || battle.enemiesInKeys(unit.rangeKeys, unit, PROFILE).some((e) => e.alive)) return;
         const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(tgt.y), Math.round(tgt.x));
         const next = path && path.length >= 2 ? path[1] : null;
         if (!next) return;
