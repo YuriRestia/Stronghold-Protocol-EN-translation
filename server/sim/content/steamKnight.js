@@ -694,6 +694,9 @@ export function steamKnightKit(bb, raw) {
         const c = cfg();
         if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
         setPhase('arty', { shots: 0 });
+        // he fires it facing the way the field faces, toward where the enemies come from (the user, 2026-11-29: "When he
+        // fires the artillery, he should always face right"): his player's direction, RIGHT on the normal field
+        { const ps = battle.getPlayer(unit.ownerId); faceBy((DIRS[ps ? ps.dir : 'RIGHT'] ?? DIRS.RIGHT)[1]); }
         sk.lastRanged = 'arty';
         incoming.clear();   // a new barrage counts its own shells
         shield(false);   // the landing's invincibility ends with the landing clip

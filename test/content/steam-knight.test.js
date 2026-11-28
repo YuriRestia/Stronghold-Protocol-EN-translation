@@ -1131,6 +1131,21 @@ test('from 50 %, a Victorian in danger elsewhere calls him early (onto them); be
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('he fires the artillery facing right (the field\'s way), whatever way he faced before', () => {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, artyDmg: 1 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  h.spawn('enemy_elite', { pos: [10, 3] });   // something on his left
+  k.dir = 'LEFT';
+  k.mem.sk.beginLanding(6, 10, [0, -1], true, 'arty');
+  h.runUntil(() => k.mem.sk.phase === 'arty', 5);
+  assert.equal(k.mem.sk.phase, 'arty');
+  const dirs = new Set();
+  while (k.mem.sk.phase === 'arty' && h.b.time < 60) { dirs.add(k.dir); h.step(); }
+  assert.deepEqual([...dirs], ['RIGHT']);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('a knocked-out Victorian calls no rescue leap (only his entrance): there is nobody left to protect', () => {
   const { h, horn, mint, members } = victorians({ ...PANEL, gaugeSec: 0, entranceAfter: 0.5 });
   h.spawn('enemy_elite', { pos: [10, 9] });
