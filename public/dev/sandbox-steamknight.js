@@ -105,7 +105,7 @@ const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", strai
  *  number"): [key, label, START value, [[value, name]…]] — the value goes to the sim as the number it was. */
 const PICKS = Object.freeze([
   ['missileLook', 'Missile design', START.missileLook, [[1, 'Radio-guided rocket'], [2, 'Sensor-dome missile'], [7, 'Drill-head missile'], [8, 'Bunker buster'], [0, 'Plain white (the first one)']]],
-  ['missileFx', 'Missile flight effect', START.missileFx, [[4, 'Envelope: armor piercer glow'], [5, 'Envelope: fire sheath'], [6, "Envelope: Horn's outfit shell glow"], [7, "Envelope: Magallan's outfit missile head"],
+  ['missileFx', 'Missile flight effect', START.missileFx, [[4, 'Envelope: armor piercer glow'], [5, 'Envelope: fire sheath'], [6, "Envelope: Horn's outfit shell glow"],
     [3, "Trail: Magallan's drone missile (tracer and smoke)"], [1, 'Trail: armor piercer'], [2, 'Trail: old shell (golden ribbon)'], [0, 'None']]],
 ]);
 

@@ -32,8 +32,8 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'enemy_acstmr_move', 'enemy_acstmr_explode',
   // a missile flight effect choice (WRAP): Magallan's S3 drone missile
   'token_mgllan_skill_03_trail',
-  // the missile envelopes (WRAP 6, 7): Horn's and Magallan's CN outfit projectiles
-  'horn_skill_03_trail_02_epoque#59', 'token_mgllan_skill_03_trail_epoque#60',
+  // the missile envelope WRAP 6: Horn's CN outfit projectile
+  'horn_skill_03_trail_02_epoque#59',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -470,19 +470,19 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // [ASSUMED] the three sizes (rootScale 0.45 / 0.7 / 0.8: by eye against the 0.32-tile missile), waiting for the user's look
   // Then the envelopes (the user, 2026-11-28: "I want the vfx to cover the missile itself, not trailing behind it. Like
   // make the missiles look like an attack"): 4 the armour piercer's glow layers and flow streak with no smoke, centred on
-  // the missile (they sit 0.367 behind that prefab's root: `shift` moves the root ahead by that × its scale) [src:
-  // official enemy_acstmr_move node 3 localPosition x −0.367]; 6 Horn's CN outfit S3 shell glow (horn_skill_03_trail_02
+  // the missile (they sit 0.367 behind that prefab's root [src: official enemy_acstmr_move node 3 localPosition x
+  // −0.367]: `center` names the node that must land on the missile — its first glow — and stepFlights moves the root by
+  // where that node is drawn, measured each frame); 6 Horn's CN outfit S3 shell glow (horn_skill_03_trail_02
   // _epoque#59 without its shell sanguang and its four ribbon trails: its glow meshes, ray and gold sparks and leaves);
-  // 7 Magallan's CN outfit missile head (token_mgllan_skill_03_trail_epoque#60 without its three ribbon trails and its
-  // trailing stars: the star-flare head mesh, stars and sparks); 5 is drawn here (`sheath`, drawMissile)
-  // [ASSUMED] their sizes (rootScale 0.9 / 1.1 / 1.0: by eye to cover the 0.32-tile missile), waiting for the user's look
+  // 5 is drawn here (`sheath`, drawMissile). (7, Magallan's CN outfit missile head, was dropped: its head is a white
+  // flower, no glow — the user, 2026-11-28: "that's not a glowy effect for a missile")
+  // [ASSUMED] their sizes (rootScale 0.9 / 1.1: by eye to cover the 0.32-tile missile), waiting for the user's look
   const WRAP = Object.freeze({
     1: { key: 'enemy_acstmr_move', scale: 0.45, hide: [2, 3, 9, 10, 12] },
     2: { key: DROP_KEY, scale: 0.7, hide: [2, 6, 8, 9, 10, 11], ride: 3 },
     3: { key: 'token_mgllan_skill_03_trail', scale: 0.8, hide: [2, 7, 9, 12] },
-    4: { key: 'enemy_acstmr_move', scale: 0.9, hide: [2, 3, 4, 9, 10, 12], shift: 0.367 },
+    4: { key: 'enemy_acstmr_move', scale: 0.9, hide: [2, 3, 4, 9, 10, 12], center: 5 },
     6: { key: 'horn_skill_03_trail_02_epoque#59', scale: 1.1, hide: [2, 3, 4, 5, 6, 9] },
-    7: { key: 'token_mgllan_skill_03_trail_epoque#60', scale: 1.0, hide: [2, 4, 5, 6, 11, 12] },
   });
   /** The fire sheath (`fx` 5): drawn round the missile in drawMissile, no prefab. */
   const SHEATH = 5;
@@ -494,13 +494,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const p0 = flightAt(f.d, 0, [0, 0, 0]);
     f.pos = [p0[0] - 10, p0[1] - 9, -p0[2]];
     let ov = null;
-    const sh = (w.shift || 0) * w.scale;
+    f.corr = [0, 0, 0];   // (`center`: how far the root sits off the missile so that node lands on it; stepFlights)
     f.body.wrap = ofx.spawn(w.key, { pos: f.pos.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
       important: true, loop: true, rootScale: w.scale,
       track: (e) => {
         e.nodeTint = WRAP_TINT.get(id);
-        const u = f.dir || [0, 0, 0];
-        e.anchor[0] = f.pos[0] + u[0] * sh; e.anchor[1] = f.pos[1] + u[1] * sh; e.anchor[2] = f.pos[2] + u[2] * sh;
+        e.anchor[0] = f.pos[0] + f.corr[0]; e.anchor[1] = f.pos[1] + f.corr[1]; e.anchor[2] = f.pos[2] + f.corr[2];
         if (f.dir) aim(e, f.dir);
         if (w.ride != null && e.world?.[0]) {
           if (!ov) { ov = new Float64Array(16); e.worldOv = new Map([[w.ride, ov]]); }
@@ -561,6 +560,24 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         f.pos = [pt[0] - 10, pt[1] - 9, -pt[2]];
         const v = f.d.vel, n = v ? Math.hypot(v[0], v[1], v[2]) : 0;
         if (n > 1e-6) f.dir = [v[0] / n, v[1] / n, v[2] / n];
+        // placed again on the missile's new point: the effects step (ofx.update, render/app.js) runs before this, so its
+        // `track` read last frame's point and the envelope lay a frame's fall behind the missile — at the dive's speed
+        // more than a missile length (the user, 2026-11-28: "I want the vfx to cover the missile itself, not trailing
+        // behind it"); vfx/system.js refollow does the same for effects on a body
+        const e = f.body.wrap.effect;
+        if (e && e.track && !e.done) {
+          try {
+            e.track(e); e.reframe();
+            // `center`: that node's drawn point moved onto the missile (the root's offset to it turns with the heading)
+            const c = WRAP[Number(f.d.fx)]?.center, g = c != null ? e.world?.[c] : null;
+            if (g) {
+              const dx = f.pos[0] - g[12], dy = f.pos[1] - g[13], dz = f.pos[2] - g[14];
+              f.corr[0] += dx; f.corr[1] += dy; f.corr[2] += dz;
+              e.anchor[0] += dx; e.anchor[1] += dy; e.anchor[2] += dz;
+              e.reframe();
+            }
+          } catch { /* gone */ }
+        }
       }
     }
   };
