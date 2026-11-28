@@ -1,18 +1,37 @@
-// public/js/render/steamKnightGauge.js — MOCK-UP (dev sandbox only, `&sk-gaugeMock=1`): the Steam Knight's steam
-// pressure dial and Pile Driver pips beside his HP bar, and the body cue (steam from his vents growing with the gauge).
-// The user, 2026-11-28, picked "F6 + body cue" for combat flow v2 (crew-docs/steam-knight-flow-v2.md §F): "I want to see
-// what you'll make". Nothing in the sim feeds it yet: with the flag the gauge and the pips run a fixed demo cycle; without
-// it nothing is drawn. The zones follow the leap rules the user picked (E5 + E2 + E6): below 50 % he stays, from 50 % a
-// Victorian in danger or a breach can call him, full = the reward leap (R3 + R5).
+// public/js/render/steamKnightGauge.js — the Steam Knight's steam pressure dial and Pile Driver pips beside his HP bar
+// (combat flow v2, crew-docs/steam-knight-flow-v2.md §F: the user, 2026-11-28, picked "F6 + body cue").
+//
+// Fed by the sim's `fx 'steamKnight'` events (render/steamKnightFx.js passes them on; the contract is in
+// steam-knight-flow-v2-build.md):
+//   gauge { v, pips, early, reward? }  v = the steam gauge 0–1, pips = the Pile Driver charge 0–4, early = v ≥ 50 % (he can
+//                                      be called), reward = the next leap is the reward leap (without it: v ≥ REWARD_AT)
+//   vent  { full, left? }              take-off of a leap: the gauge vents down to `left` (the steam carried over to the
+//                                      next cycle; 0 without it), the needle dropping with a burst of steam
+// The zones follow the leap rules the user picked (E5 + E2 + E6): steam blue below 50 % (he stays), amber 50–89 % (a
+// Victorian in danger or a breach can call him), red from 90 % (the next leap is the reward leap, R3 + R5; the user,
+// 2026-11-28: "full reward is given from 90% ... the extra 10% can just go to the next cycle"). An arc fills up to the
+// needle, each sector in its own colour.
+//
+// Nothing is drawn until his first `gauge` event. `&sk-gaugeMock=1` (dev sandbox) feeds a demo cycle through the same path
+// until the sim sends real ones (the first real event ends the demo). Every number here is a look, not a rule.
 
 import { fxAtlas } from './textures.js';
 
-/** The demo cycle (s): the gauge fills over FILL, holds full for HOLD; a pip every PIP s, all four held for PIP_HOLD. */
-const DEMO = Object.freeze({ fill: 11, hold: 3, pip: 2, pipHold: 2 });
+/** The demo feed: fills to TOP over FILL s with a pip every FILL / 4, holds for HOLD s, then vents. */
+const DEMO = Object.freeze({ fill: 10, hold: 2.5, top: 0.95 });
 /** The dial's sweep (rad, screen angles, 0 = right, clockwise): from lower left round over the top to lower right. */
 const A0 = Math.PI * 0.75, SWEEP = Math.PI * 1.5;
-const ZONES = Object.freeze([[0, 0.5, '#6d7378'], [0.5, 0.9, '#d9a13a'], [0.9, 1, '#e0442c']]);
-const MAX_PUFFS = 48;
+/** Where the reward zone starts when the sim sends no `reward` flag (the user, 2026-11-28: reward from 90 %). */
+export const REWARD_AT = 0.9;
+/** [from, to, dim colour, fill colour]: steam blue < 50 %, amber 50–89 %, red from 90 %. The arc fills up to the needle,
+ *  each sector in its own colour (the user, 2026-11-28: "fill arc, with steam blue, but the 3 sectors have their own
+ *  colors"). */
+const ZONES = Object.freeze([[0, 0.5, '#2c3a42', 0x6fa6c4], [0.5, REWARD_AT, '#4a3a1c', 0xffb43a], [REWARD_AT, 1, '#4a1a12', 0xff4a2a]]);
+/** The arc's radius and width as a share of the dial (the face texture's 43 and 12 of 128 px). */
+const ARC_R = 43 / 128, ARC_W = 12 / 128;
+/** The needle's follow (1/s: an exponential ease toward the gauge) and the vent's drop to 0 (s). */
+const FOLLOW = 7, VENT_DROP = 0.35;
+const MAX_PUFFS = 24;
 
 // read once as the module loads: the sandbox rewrites the page's query from its panel later (sandbox.js replaceState),
 // which drops this flag before his HUD is built
@@ -21,135 +40,200 @@ const MOCK = (() => {
 })();
 export const gaugeMockOn = () => MOCK;
 
-let _dialTex = null;
-/** The dial face (brass rim, dark face, the three zones, ticks), drawn once: 128 px. */
-function dialTexture(P) {
-  if (_dialTex) return _dialTex;
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d'), C = 64;
-  // brass rim
+/** The zone a gauge value is in: 0 blue, 1 amber (≥ 50 %), 2 red (the reward: `reward`, else ≥ REWARD_AT). */
+export const gaugeZone = (v, reward) => ((reward ?? v >= REWARD_AT - 1e-6) ? 2 : v >= 0.5 ? 1 : 0);
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+
+/**
+ * The gauge state a view keeps (on the view, not the widget, so a HUD rebuild keeps it): the last `gauge` event's values
+ * plus a count of vents. Pure: steamKnightFx.js calls it with each event.
+ * @param {any} st the view's state (or null)
+ * @param {{ kind: string, v?: number, pips?: number, early?: boolean, reward?: boolean, full?: boolean, left?: number }} d the sim event
+ * @param {boolean} [demo] fed by the mock demo (once a real event came, the demo is ignored)
+ */
+export function gaugeEvent(st, d, demo = false) {
+  const s = st || { v: 0, pips: 0, early: false, reward: false, vents: 0, fullVent: false, real: false, seen: false };
+  if (!demo) s.real = true;
+  else if (s.real) return s;
+  s.seen = true;
+  if (d.kind === 'gauge') {
+    const v = Number(d.v);
+    if (Number.isFinite(v)) s.v = clamp01(v);
+    const p = Number(d.pips);
+    if (Number.isFinite(p)) s.pips = Math.max(0, Math.min(4, Math.round(p)));
+    s.early = d.early != null ? !!d.early : s.v >= 0.5;
+    s.reward = gaugeZone(s.v, d.reward != null ? !!d.reward : undefined) === 2;
+  } else if (d.kind === 'vent') {
+    const left = Number(d.left);
+    s.v = Number.isFinite(left) ? clamp01(left) : 0;
+    s.early = s.v >= 0.5; s.reward = false; s.vents++; s.fullVent = !!d.full;
+  }
+  return s;
+}
+
+const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const arc = (g, C, r, a, b, w, col) => { g.beginPath(); g.arc(C, C, r, A0 + SWEEP * a, A0 + SWEEP * b); g.lineWidth = w; g.strokeStyle = col; g.stroke(); };
+
+let _tex = null;
+/** The textures, drawn once: the dial face (128 px: brass rim, dark face, dim zones, ticks), the needle, the pip. */
+function textures(P) {
+  if (_tex) return _tex;
+  const c = canvas(128, 128), g = c.getContext('2d'), C = 64;
   const rim = g.createLinearGradient(0, 0, 128, 128);
   rim.addColorStop(0, '#f1d58a'); rim.addColorStop(0.45, '#b8913f'); rim.addColorStop(1, '#5e4519');
   g.beginPath(); g.arc(C, C, 62, 0, Math.PI * 2); g.fillStyle = rim; g.fill();
   g.beginPath(); g.arc(C, C, 62, 0, Math.PI * 2); g.lineWidth = 3; g.strokeStyle = '#000'; g.stroke();
-  // face
+  for (let i = 0; i < 8; i++) {   // rivets on the rim
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    g.beginPath(); g.arc(C + Math.cos(a) * 57, C + Math.sin(a) * 57, 2.2, 0, Math.PI * 2); g.fillStyle = '#5a4116'; g.fill();
+  }
   const face = g.createRadialGradient(C - 10, C - 14, 6, C, C, 54);
   face.addColorStop(0, '#3a3128'); face.addColorStop(1, '#14100c');
   g.beginPath(); g.arc(C, C, 52, 0, Math.PI * 2); g.fillStyle = face; g.fill();
-  // zones
-  for (const [a, b, col] of ZONES) {
-    g.beginPath(); g.arc(C, C, 43, A0 + SWEEP * a, A0 + SWEEP * b); g.lineWidth = 12; g.strokeStyle = col; g.stroke();
-  }
-  // ticks: every 10 %, long at 0 / 50 / 100
-  for (let i = 0; i <= 10; i++) {
-    const a = A0 + SWEEP * (i / 10), long = i % 5 === 0, r0 = long ? 28 : 33;
+  for (const [a, b, dim] of ZONES) arc(g, C, 43, a, b, 12, dim);
+  for (let i = 0; i <= 10; i++) {   // ticks: every 10 %, long at 0 / 50 / 100
+    const a = A0 + SWEEP * (i / 10), long = i % 5 === 0, r0 = long ? 27 : 32;
     g.beginPath(); g.moveTo(C + Math.cos(a) * r0, C + Math.sin(a) * r0); g.lineTo(C + Math.cos(a) * 37, C + Math.sin(a) * 37);
     g.lineWidth = long ? 4 : 2; g.strokeStyle = '#e9dcc0'; g.stroke();
   }
-  _dialTex = P.Texture.from(c);
-  return _dialTex;
+  // the needle: pivot at x 10 (the hub), points right
+  const n = canvas(64, 12), ng = n.getContext('2d');
+  ng.beginPath(); ng.moveTo(2, 6); ng.lineTo(10, 2); ng.lineTo(62, 6); ng.lineTo(10, 10); ng.closePath();
+  ng.fillStyle = '#f3ead6'; ng.fill(); ng.lineWidth = 1.5; ng.strokeStyle = '#000'; ng.stroke();
+  ng.beginPath(); ng.arc(10, 6, 5, 0, Math.PI * 2); ng.fillStyle = '#c9a24c'; ng.fill(); ng.strokeStyle = '#000'; ng.stroke();
+  // a Pile Driver pip: a rounded cartridge (white, tinted) in a dark brass-edged slot
+  const pc = canvas(32, 16), pg = pc.getContext('2d');
+  pg.fillStyle = '#ffffff'; pg.beginPath(); pg.roundRect(1, 1, 30, 14, 4); pg.fill();
+  const pe = canvas(32, 16), peg = pe.getContext('2d');
+  peg.fillStyle = '#1d1a16'; peg.beginPath(); peg.roundRect(1, 1, 30, 14, 4); peg.fill();
+  peg.lineWidth = 2; peg.strokeStyle = '#8a6a2c'; peg.stroke();
+  _tex = { face: P.Texture.from(c), needle: P.Texture.from(n), pip: P.Texture.from(pc), pipBack: P.Texture.from(pe) };
+  return _tex;
 }
 
-let _needleTex = null;
-function needleTexture(P) {
-  if (_needleTex) return _needleTex;
-  const c = document.createElement('canvas');
-  c.width = 64; c.height = 12;
-  const g = c.getContext('2d');
-  // pivot at x 10 (the hub); points right
-  g.beginPath(); g.moveTo(2, 6); g.lineTo(10, 2); g.lineTo(62, 6); g.lineTo(10, 10); g.closePath();
-  g.fillStyle = '#f3ead6'; g.fill(); g.lineWidth = 1.5; g.strokeStyle = '#000'; g.stroke();
-  g.beginPath(); g.arc(10, 6, 5, 0, Math.PI * 2); g.fillStyle = '#c9a24c'; g.fill(); g.strokeStyle = '#000'; g.stroke();
-  _needleTex = P.Texture.from(c);
-  return _needleTex;
-}
-
-/** Build the mock gauge into the unit's HUD container `hud`; returns { update(dt, t, o), destroy() } or null when off. */
+/**
+ * Build the gauge into the unit's HUD container `hud`; returns { update(dt, t, o), destroy() } (null without a DOM).
+ * Nothing shows until the view's gauge state has seen an event.
+ */
 export function steamKnightGauge(P, hud) {
-  if (!gaugeMockOn() || typeof document === 'undefined') return null;
+  if (typeof document === 'undefined') return null;
+  const T = textures(P), atlas = fxAtlas();
   const root = new P.Container();
+  root.visible = false;
   hud.addChild(root);
-  const atlas = fxAtlas();
-  // the puffs under the dial (the body cue)
   const steam = new P.Container();
-  root.addChild(steam);
   const glow = new P.Sprite(atlas.tex.glow);
-  glow.anchor.set(0.5); glow.tint = 0xff4a2a; glow.blendMode = P.BLEND_MODES.ADD;
-  root.addChild(glow);
-  const dial = new P.Sprite(dialTexture(P));
+  glow.anchor.set(0.5); glow.blendMode = P.BLEND_MODES.ADD;
+  const dial = new P.Sprite(T.face);
   dial.anchor.set(0.5);
-  root.addChild(dial);
-  const needle = new P.Sprite(needleTexture(P));
+  // the fill arc (redrawn only when the needle or the dial's size moves) and a soft additive copy of it as its glow
+  const fillGlow = new P.Graphics(), fill = new P.Graphics();
+  fillGlow.blendMode = P.BLEND_MODES.ADD;
+  let drawn = '';
+  const drawFill = (dx, dy, d, v) => {
+    const key = `${dx.toFixed(1)},${dy.toFixed(1)},${d.toFixed(1)},${v.toFixed(3)}`;
+    if (key === drawn) return;
+    drawn = key;
+    fill.clear(); fillGlow.clear();
+    const r = d * ARC_R, w = d * ARC_W;
+    for (const [a, b, , col] of ZONES) {
+      const e = Math.min(b, v);
+      if (e <= a) continue;
+      const s0 = A0 + SWEEP * a, s1 = A0 + SWEEP * e;
+      for (const [g, lw, al] of [[fill, w, 1], [fillGlow, w * 2.2, 0.35]]) {
+        g.lineStyle({ width: lw, color: col, alpha: al });
+        g.moveTo(dx + Math.cos(s0) * r, dy + Math.sin(s0) * r);
+        g.arc(dx, dy, r, s0, s1);
+      }
+    }
+  };
+  const needle = new P.Sprite(T.needle);
   needle.anchor.set(10 / 64, 0.5);
-  root.addChild(needle);
-  // the Pile Driver's 4 pips
+  root.addChild(glow, dial, fillGlow, fill, needle, steam);
   const pips = [];
   for (let i = 0; i < 4; i++) {
-    const back = new P.Sprite(P.Texture.WHITE), fill = new P.Sprite(P.Texture.WHITE);
-    back.tint = 0x3a3f44; back.alpha = 0.95; fill.tint = 0xf0c15a;
+    const back = new P.Sprite(T.pipBack), fill = new P.Sprite(T.pip);
     for (const s of [back, fill]) { s.anchor.set(0, 0.5); root.addChild(s); }
-    pips.push({ back, fill });
+    pips.push({ back, fill, pop: 0, was: false });
   }
   const pipGlow = new P.Sprite(atlas.tex.glow);
   pipGlow.anchor.set(0.5); pipGlow.tint = 0xffd36a; pipGlow.blendMode = P.BLEND_MODES.ADD;
   root.addChild(pipGlow);
   const puffs = [];
-  let clock = 0, emitAcc = 0;
+  let shown = 0, vents = -1, drop = 0, dropFrom = 0, demo = null, demoClock = 0, lastZone = 0, flash = 0;
 
-  const puff = (x, y, s, jet) => {
-    if (puffs.length >= MAX_PUFFS) { const old = puffs.shift(); old.sp.destroy(); }
+  const puff = (x, y, s) => {
+    if (puffs.length >= MAX_PUFFS) puffs.shift().sp.destroy();
     const sp = new P.Sprite(atlas.tex.smoke);
     sp.anchor.set(0.5); sp.tint = 0xf4f6f8;
     steam.addChild(sp);
-    const side = Math.random() < 0.5 ? -1 : 1;
-    puffs.push({ sp, x, y, age: 0, life: jet ? 0.55 : 1.0, vx: side * (jet ? 0.25 : 0.12) * s, vy: -(jet ? 1.6 : 0.55) * s, size: (jet ? 0.42 : 0.3) * s, jet });
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.6, v0 = (1 + Math.random()) * s;
+    puffs.push({ sp, x, y, age: 0, life: 0.5 + Math.random() * 0.3, vx: Math.cos(a) * v0, vy: Math.sin(a) * v0, size: 0.32 * s });
+  };
+
+  /** The demo feed (sk-gaugeMock=1): the events the sim will send, on a fixed cycle — fills from what the last vent left
+   *  to DEMO.top, holds there (the reward zone), then vents, carrying what is over REWARD_AT into the next cycle. */
+  let demoFrom = 0;
+  const demoStep = (dt) => {
+    const cyc = DEMO.fill + DEMO.hold;
+    demoClock += dt;
+    if (demoClock >= cyc) {
+      demoClock -= cyc;
+      demoFrom = Math.round((DEMO.top - REWARD_AT) * 100) / 100;
+      return { kind: 'vent', full: true, left: demoFrom };
+    }
+    const k = Math.min(1, demoClock / DEMO.fill);
+    // in 5 % steps, as the sim sends them
+    const v = Math.max(demoFrom, Math.floor((demoFrom + (DEMO.top - demoFrom) * k) * 20 + 1e-6) / 20);
+    return { kind: 'gauge', v, pips: Math.min(4, Math.floor(k * 4 + 1e-6)) };
   };
 
   return {
     /**
-     * o: { show, x0, bw, cy, bh, x, y, feetY, s } — the HP bar's left end, width, centre line and height, and the unit's
-     * screen x, head y, feet y and scale (units.js _updateHud).
+     * o: { show, x0, bw, cy, bh, g, feed(d) } — the HP bar's left end, width, centre line and height, the view's gauge state
+     * and how the demo feeds it (units.js _updateHud).
      */
     update(dt, t, o) {
-      root.visible = !!o.show;
-      if (!o.show) return;
-      clock += dt;
-      // demo values
-      const cyc = DEMO.fill + DEMO.hold, ph = clock % cyc;
-      const gauge = Math.min(1, ph / DEMO.fill);
-      const pcyc = DEMO.pip * 4 + DEMO.pipHold, pph = clock % pcyc;
-      const nPips = Math.min(4, Math.floor(pph / DEMO.pip));
-      const full = gauge >= 0.999;
-      // the dial: right of the HP bar, its centre on the bar's line
-      const d = Math.max(30, o.bw * 0.42), r = d / 2;
-      const dx = o.x0 + o.bw + r + 3, dy = o.cy;
-      dial.position.set(dx, dy); dial.width = dial.height = d;
-      const shake = full ? Math.sin(t * 70) * 0.04 : 0;
-      needle.position.set(dx, dy); needle.rotation = A0 + SWEEP * gauge + shake;
-      needle.scale.set((r * 0.86) / (64 - 10), (r * 0.18) / 12 * 2.2);
-      glow.visible = full;
-      if (full) { glow.position.set(dx, dy); glow.scale.set((d * 2.4) / 128); glow.alpha = 0.45 + 0.35 * Math.sin(t * 8); }
-      // the pips: under the HP bar, where an operator's SP bar sits
-      const gap = 3, ph2 = Math.max(5, o.bh * 0.9), pw = (o.bw - gap * 3) / 4, py = o.cy + o.bh / 2 + ph2 / 2 + 1.5;
-      pips.forEach((p, i) => {
-        const px = o.x0 + i * (pw + gap);
-        p.back.position.set(px - 1, py); p.back.width = pw + 2; p.back.height = ph2 + 2;
-        p.fill.position.set(px, py); p.fill.width = pw; p.fill.height = ph2;
-        p.fill.visible = i < nPips;
-      });
-      pipGlow.visible = nPips >= 4;
-      if (nPips >= 4) { pipGlow.position.set(o.x0 + o.bw, py); pipGlow.scale.set((ph2 * 6) / 128); pipGlow.alpha = 0.5 + 0.35 * Math.sin(t * 6); }
-      // the body cue: steam from two vents on his back, faster and bigger through the zones; a jet when full
-      // (two vents on his back, below the bar: measured off the bar, as `y`/`feetY` meet at the bar line here)
-      const vents = [[o.x0 + o.bw * 0.22, o.cy + o.bw * 0.5], [o.x0 + o.bw * 0.72, o.cy + o.bw * 0.42]];
-      const ps = o.bw;   // the puffs' scale
-      const every = full ? 0.05 : gauge >= 0.5 ? 0.28 : 1.1;
-      emitAcc += dt;
-      while (emitAcc >= every) {
-        emitAcc -= every;
-        for (const [vx, vy] of vents) if (full || Math.random() < 0.7) puff(vx, vy, ps, full);
+      let g = o.g;
+      if (MOCK && !(g && g.real) && o.feed) {
+        const d = demoStep(dt);
+        if (!demo || d.kind === 'vent' || d.kind !== demo.kind || d.v !== demo.v || d.pips !== demo.pips) { g = o.feed(d); demo = d; }
       }
+      const on = !!o.show && !!(g && g.seen);
+      root.visible = on;
+      if (!on) return;
+      // the needle eases toward the gauge; a vent drops it to what is left (the carry-over) over VENT_DROP with a burst of
+      // steam out of the dial
+      if (g.vents !== vents) {
+        if (vents >= 0) { drop = VENT_DROP; dropFrom = shown; flash = 1; }
+        vents = g.vents;
+      }
+      if (drop > 0) {
+        drop = Math.max(0, drop - dt);
+        const k = drop / VENT_DROP;
+        shown = g.v + (dropFrom - g.v) * k * k;
+      } else shown += (g.v - shown) * (1 - Math.exp(-FOLLOW * dt));
+      const zone = drop > 0 ? gaugeZone(g.v, false) : g.reward ? 2 : gaugeZone(g.v, false);
+      if (zone > lastZone) flash = 1;
+      lastZone = zone;
+      flash = Math.max(0, flash - dt * 2.5);
+      const full = zone === 2;
+      // the dial: right of the HP bar, its centre on the bar's line
+      const d = Math.max(36, o.bw * 0.56), r = d / 2;
+      const dx = o.x0 + o.bw + r + 2, dy = o.cy + o.bh * 0.6;
+      dial.position.set(dx, dy); dial.width = dial.height = d;
+      drawFill(dx, dy, d, shown);
+      fillGlow.alpha = full ? 0.7 + 0.3 * Math.sin(t * 9) : 0.6 + 0.4 * flash;
+      const shake = full ? Math.sin(t * 70) * 0.05 : 0;
+      needle.position.set(dx, dy); needle.rotation = A0 + SWEEP * shown + shake;
+      needle.scale.set((r * 0.86) / (64 - 10), (r * 0.4) / 12);
+      glow.visible = full || flash > 0;
+      if (glow.visible) {
+        glow.tint = ZONES[zone][3];
+        glow.position.set(dx, dy); glow.scale.set((d * 2.4) / 128);
+        glow.alpha = full ? 0.45 + 0.35 * Math.sin(t * 8) : 0.6 * flash;
+      }
+      if (drop > VENT_DROP * 0.3) for (let i = 0; i < 2; i++) puff(dx, dy - r * 0.8, d);
       for (let i = puffs.length - 1; i >= 0; i--) {
         const p = puffs[i];
         p.age += dt;
@@ -157,10 +241,24 @@ export function steamKnightGauge(P, hud) {
         if (k >= 1) { p.sp.destroy(); puffs.splice(i, 1); continue; }
         p.x += p.vx * dt; p.y += p.vy * dt;
         p.sp.position.set(p.x, p.y);
-        const sz = p.size * (0.6 + 1.6 * k);
-        p.sp.width = p.sp.height = sz;
-        p.sp.alpha = (p.jet ? 0.9 : 0.75) * (1 - k) * Math.min(1, k * 6);
+        p.sp.width = p.sp.height = p.size * (0.6 + 1.8 * k);
+        p.sp.alpha = 0.85 * (1 - k) * Math.min(1, k * 8);
       }
+      // the pips: cartridges under the HP bar, where an operator's SP bar sits; a new one pops in, all four glow
+      const gap = 3, ph = Math.max(6, o.bh * 1.1), pw = (o.bw - gap * 3) / 4, py = o.cy + o.bh / 2 + ph / 2 + 2;
+      pips.forEach((p, i) => {
+        const px = o.x0 + i * (pw + gap), lit2 = i < g.pips;
+        if (lit2 && !p.was) p.pop = 1;
+        p.was = lit2;
+        p.pop = Math.max(0, p.pop - dt * 4);
+        p.back.position.set(px - 1, py); p.back.width = pw + 2; p.back.height = ph + 2;
+        const grow = 1 + 0.35 * p.pop;
+        p.fill.position.set(px - (pw * (grow - 1)) / 2, py); p.fill.width = pw * grow; p.fill.height = ph * grow;
+        p.fill.visible = lit2;
+        p.fill.tint = g.pips >= 4 ? 0xffe08a : 0xf0c15a;
+      });
+      pipGlow.visible = g.pips >= 4;
+      if (pipGlow.visible) { pipGlow.position.set(o.x0 + o.bw, py); pipGlow.scale.set((ph * 6) / 128); pipGlow.alpha = 0.5 + 0.35 * Math.sin(t * 6); }
     },
     destroy() { for (const p of puffs) p.sp.destroy(); puffs.length = 0; root.destroy({ children: true }); },
   };

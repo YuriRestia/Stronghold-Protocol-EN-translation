@@ -18,6 +18,7 @@
 import { SKELETON_TILT } from './vfx/mounts.js';
 import { EMPIRE_FX } from './vfx/wiring.js';
 import { MISSILE_DESIGNS, drawMissileDesign } from './steamKnightMissiles.js';
+import { gaugeEvent } from './steamKnightGauge.js';
 import { skBlastKey, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_EMPIRE_HIT } from './steamKnightLooks.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
@@ -839,6 +840,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           }
           break;
         }
+        // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
+        case 'gauge':
+        case 'vent':
+          if (v) v.skGauge = gaugeEvent(v.skGauge, d);
+          break;
         case 'touchdown':
           // his feet hit the ground (the sim times it on the landing clip's touchdown, 0.4 s in): the landing sound and
           // the camera shake. The revive burst and the leap hit were cut (the user, 2026-11-24: the gold ribbons as he

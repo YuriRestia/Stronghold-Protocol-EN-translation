@@ -1799,10 +1799,13 @@ async function main() {
   const ghost = (clientX) => {
     const g = $('tl-ghost');
     if (clientX == null) { g.hidden = true; return; }
-    const r = $('tl').getBoundingClientRect();
     const t = tickAtX(clientX);
     g.hidden = false;
-    g.style.left = `${(t / (tlSpan() * TPS)) * r.width}px`;
+    // in the line's own CSS px (clientWidth), as the markers and the head are (renderTl): the panel is zoomed
+    // (sandbox.html .sb-body `zoom: var(--sb-zoom)`), so the on-screen width getBoundingClientRect gives is zoom × that,
+    // and a left set from it drifted right of the mouse by (zoom − 1) × the distance (the user, 2026-11-28: "why is the
+    // timeline slider offset from my mouse?")
+    g.style.left = `${(t / (tlSpan() * TPS)) * ($('tl').clientWidth || 1)}px`;
     g.dataset.at = jtUnit === 't' ? `tick ${t}` : `${secText(t)} s`;
   };
   let tlDrag = null;

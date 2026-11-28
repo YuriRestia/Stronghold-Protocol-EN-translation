@@ -89,7 +89,7 @@ import { loadFloor } from './crowd.js';
 import { UF, ANIM } from '../../../shared/constants.js';
 import { SpineActor } from './spine.js';
 import { ensureEmpireClips } from './steamKnightClips.js';
-import { steamKnightGauge } from './steamKnightGauge.js';
+import { steamKnightGauge, gaugeEvent } from './steamKnightGauge.js';
 import { skillAttackMode } from './skillAttack.js';
 import { ATTACK_CLIPS } from './vfx/wiring.js';
 import { MANIFOLD, isManifold, manifoldCopyForm, manifoldAttackForm } from './manifold.js';
@@ -1408,7 +1408,9 @@ export class UnitView {
     // the sim may time the change clip itself (the Steam Knight's blow sends `lead`: the clip starts this far in, so its
     // strike frame is the sim's hit for that run); a form's own `lead` is the fallback
     const lead = fx && Number(fx.lead) >= 0 && fx.lead != null ? Number(fx.lead) : f?.lead && !late ? f.lead : 0;
-    if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur : 0, lead);
+    // and may set the crossfade into it (the Steam Knight's Pile Driver draw sends `blend`, game s); without it the usual one
+    const blend = fx && Number(fx.blend) > 0 ? Number(fx.blend) : 0;
+    if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur : 0, lead, blend);
     else if (prev) this.actor.setForm(null, prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null);
     // a swing already running (the freeing attack's own: ON_BEFORE_ATTACK switches the mode before the attack starts, so the
     // swing must show the new mode's clip, not the old form's) goes on in the new set's attack clip at the same point
@@ -1436,7 +1438,8 @@ export class UnitView {
     h.addChild(this.spGlow);
     // nothing shows until the first HUD update decides (a culled or prep view never draws bars)
     for (const b of [this.hpBg, this.hpGhost, this.hpFill, this.negFill, this.shieldBar, this.barrierFill, this.spBg, this.spFill, this.spGlow]) b.visible = false;
-    // the Steam Knight's pressure dial and Pile Driver pips: a dev MOCK-UP behind `&sk-gaugeMock=1` (steamKnightGauge.js)
+    // the Steam Knight's pressure dial and Pile Driver pips (steamKnightGauge.js), fed by his `gauge` / `vent` fx
+    // (steamKnightFx.js → this.skGauge); hidden until the first one
     this._skGauge = this.info.defId === 'enemy_1533_stmkgt' ? steamKnightGauge(P, h) : null;
     this.chip = null;
     // operators only: summon tokens have no tier (hand and field alike)
@@ -2622,7 +2625,10 @@ export class UnitView {
       this.spGlow.scale.set((spH * 5) / 128);
       this.spGlow.alpha = pulse;
     }
-    this._skGauge?.update(dt, t, { show: showBars, x0, bw, cy, bh, x, y, feetY, s });
+    if (this._skGauge) {
+      this._skGauge.update(dt, t, { show: showBars, x0, bw, cy, bh, g: this.skGauge,
+        feed: (d) => (this.skGauge = gaugeEvent(this.skGauge, d, true)) });
+    }
     // tier chip (left of the bars in battle; above the head in prep)
     if (this.chip) {
       const cs = clamp(s * (prep ? 0.24 : 0.19), 11, 28) / 44;
