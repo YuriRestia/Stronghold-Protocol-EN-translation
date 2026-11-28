@@ -8,11 +8,40 @@
   <link rel="stylesheet" href="/fonts/fonts.css" />
   <script src="/vendor/pixi.min.js"></script>
   <style>
-    html, body { margin: 0; height: 100%; background: #1a201e; overflow: hidden; }
-    #field { position: fixed; inset: 0; width: 100%; height: 100%; }
+    html, body { margin: 0; height: 100%; background: #1a201e; overflow: hidden; color: #e8f0ec; font: 13px system-ui, sans-serif; }
+    #bar { position: fixed; left: 0; right: 0; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+      padding: 6px 10px; background: #11161499; border-bottom: 1px solid #3a4742; backdrop-filter: blur(4px); }
+    #bar label { display: inline-flex; gap: 4px; align-items: center; }
+    #bar input, #bar select, #bar button { font: inherit; color: inherit; background: #222a27; border: 1px solid #3a4742; border-radius: 4px; padding: 3px 6px; }
+    #bar button { cursor: pointer; }
+    #bar button:hover { background: #2c3632; }
+    #model { width: 220px; }
+    #scrub { width: min(420px, 40vw); }
+    #now { min-width: 150px; font-variant-numeric: tabular-nums; }
+    #clipsPanel { position: fixed; right: 10px; top: 52px; z-index: 3; max-height: calc(100vh - 70px); overflow: auto; width: 280px;
+      background: #141a18f2; border: 1px solid #3a4742; border-radius: 6px; padding: 8px; display: none; }
+    #clipsPanel.open { display: block; }
+    #clipsPanel label { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
+    #clipsPanel .row { display: flex; gap: 6px; margin-bottom: 6px; }
+    #help { opacity: .65; font-size: 12px; }
+    #field { position: fixed; left: 0; right: 0; bottom: 0; top: 44px; }
   </style>
 </head>
 <body>
+  <div id="bar">
+    <label>Model <input id="model" list="models" spellcheck="false" placeholder="enemy_… / char_… / token_…" /></label>
+    <datalist id="models"></datalist>
+    <button id="clipsBtn" type="button">Clips ▾</button>
+    <button id="play" type="button" title="Play / pause (Space)">❚❚</button>
+    <button id="back" type="button" title="One frame back (←; Shift: 0.1 s)">◀</button>
+    <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" title="Scrub through the clips" />
+    <button id="fwd" type="button" title="One frame on (→; Shift: 0.1 s)">▶</button>
+    <span id="now">0.000 s · frame 0</span>
+    <label>Speed <select id="speed"><option>0.1</option><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select></label>
+    <button id="reset" type="button" title="Back to the whole grid (double-click the view does the same)">Reset view</button>
+    <span id="help">Wheel: zoom · drag: pan · frames at 30 fps</span>
+  </div>
+  <div id="clipsPanel"><div class="row"><button id="all" type="button">All</button><button id="none" type="button">None</button><button id="apply" type="button">Show</button></div><div id="clipList"></div></div>
   <div id="field"></div>
   <script type="module" src="./clip-viewer.js"></script>
 </body>

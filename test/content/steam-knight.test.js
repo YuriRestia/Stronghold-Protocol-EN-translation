@@ -768,6 +768,32 @@ test('no landing hit with its damage cleared', () => {
   assert.equal(near.hp, hp0);
 });
 
+test('the Pile Driver cut at both ends: the charge clip ends at frame 131, the thrust starts at its frame 8, the strike that much sooner', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, pileDrawFrom: 1.5, pileDrawTo: 4.367, pileThrustFrom: 0.267 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  h.runUntil(() => k.blocking.includes(e), 5);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 10);
+  const t0 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow', 6);
+  const t1 = h.b.time;
+  h.runUntil(() => k.mem.sk.zanHit, 2);
+  const t2 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'fight', 4);
+  const t3 = h.b.time, tick = 1 / 30 + 1e-9;
+  assert.ok(Math.abs(t1 - t0 - (4.367 - 1.5)) <= tick, `the wind-up: 1.5 → 4.367 s of the charge clip (${(t1 - t0).toFixed(3)} s)`);
+  assert.ok(Math.abs(t2 - t1 - (0.7 - 0.267)) <= tick, `the strike 0.433 s into the cut thrust (${(t2 - t1).toFixed(3)} s)`);
+  assert.ok(Math.abs(t3 - t1 - (2.5 - 0.267)) <= tick, `the rest of the thrust clip (${(t3 - t1).toFixed(3)} s)`);
+  const blow = h.events.find((x) => x[0] === 'fx' && x[1] === 'phase' && x[4]?.form === 'skBlow' && x[4]?.id === k.id);
+  assert.equal(blow[4].lead, 0.267, 'the view starts the thrust clip at frame 8');
+  const [ps] = skFx(h, 'pileStance');
+  assert.ok(Math.abs(ps.castDur - (4.367 - 1.5 + 0.7 - 0.267)) < 1e-9 && ps.thrust === 0.267, `pileStance castDur ${ps.castDur}`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 // ---- piece 4: the Pile Driver (decision D)
 test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the line behind with the L4 falloff', () => {
   const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 };
@@ -961,8 +987,8 @@ test('the steam gauge fills from his swings, hits taken and kills, once a swing;
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('on his own only at 100 %; a leap at 90 %+ is a reward leap, its steam above 90 % back at the touchdown; costs at take-off and the dash', () => {
-  const h = field({ panel: { ...PANEL, gaugeSec: 0, leapCost: 0.15, chargeCost: 0.1, landDmg: 0.01, blockDist: 1.12 } });
+test('on his own only at 100 %; a reward leap (90 %+) resets the gauge, gives back the steam above 90 % at the touchdown, pays no Charge, and holds his pressure through the overdrive', () => {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, leapCost: 0.15, chargeCost: 0.1, landDmg: 0.01, blockDist: 1.12, odDur: 2, odExtra: 0, odAspd: 100 } });
   h.spawn('enemy_elite', { pos: [10, 9] });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
@@ -975,17 +1001,84 @@ test('on his own only at 100 %; a leap at 90 %+ is a reward leap, its steam abov
   const [up] = skFx(h, 'leapUp');
   assert.equal(up.why, 'full');
   assert.equal(up.reward, true);
-  assert.ok(Math.abs(k.mem.sk.gauge - 0.85) < 1e-9, `the leap's 15 % (${k.mem.sk.gauge})`);
+  assert.equal(k.mem.sk.gauge, 0, 'the whole tank spent at take-off');
+  assert.ok(k.mem.sk.boosted, 'his pressure held');
+  assert.equal(skFx(h, 'vent').length, 0, 'no vent at take-off (it would end his Boost look)');
   while (skFx(h, 'touchdown').length < 2 && h.b.time < 60) h.step();
   const td = skFx(h, 'touchdown').at(-1);
   assert.equal(td.reward, true);
   assert.ok(Math.abs(td.overflow - 0.1) < 1e-9, `the 10 % above 90 % (${td.overflow})`);
-  assert.ok(Math.abs(k.mem.sk.gauge - 0.95) < 1e-9, `refunded at the touchdown (${k.mem.sk.gauge})`);
+  assert.ok(Math.abs(k.mem.sk.gauge - 0.1) < 1e-9, `refunded at the touchdown (${k.mem.sk.gauge})`);
   assert.equal(skFx(h, 'landingHit').at(-1).reward, true);
   while (!skFx(h, 'dashStart').length && h.b.time < 60) h.step();
-  assert.ok(Math.abs(k.mem.sk.gauge - 0.85) < 1e-6, `the Breakthrough Charge's 10 % (${k.mem.sk.gauge})`);
-  assert.ok(k.mem.sk.boosted, 'still pressurized: he has steam');
+  assert.ok(Math.abs(k.mem.sk.gauge - 0.1) < 1e-6, `no Breakthrough Charge cost (${k.mem.sk.gauge})`);
+  assert.ok(k.mem.sk.boosted, 'still pressurized: held through the sequence');
+  while (!skFx(h, 'overdrive').length && h.b.time < 80) h.step();
+  assert.ok(k.mem.sk.boosted, 'and through the overdrive');
+  while (!skFx(h, 'vent').length && h.b.time < 90) h.step();
+  const [v] = skFx(h, 'vent');
+  assert.equal(v.why, 'overdrive');
+  assert.ok(Math.abs(v.left - 0.1) < 1e-9, `he keeps the steam he has (${v.left})`);
+  assert.equal(k.mem.sk.boosted, false, 'the pressure released once the overdrive is over');
+  assert.equal(k.findBuff('sk:boosted'), null);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+/** A leap's landing at (10, 5), a reward one with `overflow` (steam above 90 %) or not; what the touchdown did. */
+function rewardLanding(overflow, panel = {}) {
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, landDmg: 1, landForce: -1, blockDist: 1.12, rewardDmg: 2, rewardReach: 1.5, rewardForce: 0, odDur: 5, odExtra: 5, odAspd: 100, ...panel } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const e = h.spawn('enemy_norm', { pos: [10, 6] });
+  e.x = 6.5; e.y = 10;   // 1.5 tiles off: past his block distance (1.12), inside 1.5 × it (1.68)
+  const hp0 = e.hp, aspd0 = k.s.aspd ?? 0, ends0 = skFx(h, 'bunkerEnd').length;
+  k.mem.sk.rewardLeap = overflow == null ? null : { overflow };
+  k.mem.sk.beginLanding(5, 10, [0, 1], true, 'stance');
+  while (!skFx(h, 'touchdown').some((f) => f.x === 5) && h.b.time < 40) h.step();
+  h.step();
+  const hit = hp0 - e.hp, atTouchdown = skFx(h, 'overdrive').length;
+  // (the overdrive waits for the landing's sequence: back to fighting at its bunkerEnd)
+  while (skFx(h, 'bunkerEnd').length <= ends0 && h.b.time < 60) h.step();
+  const end = h.b.time;
+  h.step();
+  const td = skFx(h, 'touchdown').at(-1), od = skFx(h, 'overdrive').at(-1) ?? null;
+  const r = { h, k, td, od, hit, atTouchdown, end, aspd: (k.s.aspd ?? 0) - aspd0, buff: k.findBuff('sk:overdrive') };
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  return r;
+}
+
+test('R3: a reward landing hits harder and wider than a normal one', () => {
+  const plain = rewardLanding(null), reward = rewardLanding(0);
+  assert.ok(Math.abs(plain.td.r - 1.12) < 1e-9 && Math.abs(reward.td.r - 1.68) < 1e-9, `reach ${plain.td.r} → ${reward.td.r}`);
+  assert.equal(plain.hit, 0, 'a normal landing does not reach 1.5 tiles');
+  assert.ok(Math.abs(reward.hit - 2 * reward.k.s.atk) < 1e-6, `2 × the landing damage (${reward.hit})`);
+  assert.equal(reward.td.reward, true);
+});
+
+test('R5: overdrive once a reward landing\'s sequence is over, 5 s at 90 % up to 10 s at 100 %, faster attacks; none after a normal landing', () => {
+  assert.equal(rewardLanding(null).od, null);
+  const at90 = rewardLanding(0), at95 = rewardLanding(0.05), at100 = rewardLanding(0.1);
+  assert.deepEqual([at90.od.dur, at95.od.dur, at100.od.dur], [5, 7.5, 10]);
+  assert.equal(at100.atTouchdown, 0, 'not at the touchdown: his sequence (the charge) comes first');
+  assert.ok(at100.buff, 'the overdrive buff is on, back to fighting');
+  assert.equal(at100.buff.mods.aspd, 100);
+  // its clock stops while a Pile Driver plays: 10 s of it outside the Pile Driver, however long that takes
+  const { h, k } = at100;
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  k.mem.sk.zanReady = true;
+  let running = 0, piling = 0;
+  while (k.findBuff('sk:overdrive') && h.b.time < 120) {
+    const inPile = k.mem.sk.phase === 'zan' || k.mem.sk.phase === 'zanBlow';
+    h.step();
+    if (inPile) piling += 1 / 30; else running += 1 / 30;
+  }
+  assert.ok(piling > 3, `a Pile Driver played during it (${piling.toFixed(2)} s)`);
+  assert.ok(Math.abs(running - 10) <= 2 / 30 + 1e-9, `10 s of it outside the Pile Driver (${running.toFixed(3)} s)`);
+  const marks = skFx(h, 'overdrive').map((f) => f.paused);
+  assert.ok(marks.includes(true) && marks.at(-1) === false, `paused and resumed (${marks})`);
+  // (its end releasing a reward leap's held pressure: the reward leap test; this landing had no take-off to hold it)
+  assert.equal(rewardLanding(0.1, { odDur: undefined }).od, null, 'no time set: no overdrive');
 });
 
 test('pressurized he burns steam only idle or walking, and loses his pressure at 0 %', () => {

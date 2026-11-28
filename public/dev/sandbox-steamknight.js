@@ -79,6 +79,10 @@ const START = Object.freeze({
   // the Pile Driver (decision D, the user's picks Z1 + P1 + P2 with the L4 falloff, P3 / P4 on blocked enemies only):
   // the quick draw (Z1): the stance clip from 1.5 s on, at its own speed (3.5 s), the user's pick from its frames; user OK 2026-11-28
   pileDrawFrom: 1.5,
+  // and the other end, the user's frames from the clip viewer ("The thrust clip should start at frame 8, windup ends at
+  // frame 131", 30 fps): the charge clip ends at 4.367 s, the thrust clip starts 0.267 s in; user OK 2026-11-28
+  pileDrawTo: 4.367,
+  pileThrustFrom: 0.267,
   // [ASSUMED] 0.4 s cross-fade from his stance into the draw's first frame (the renderer's own is 0.08 s: "the interpolation happens too fast", the user, 2026-11-28), a look only, waiting for the user's OK
   pileBlend: 0.4,
   // L4: -20 % per enemy passed through, at least 20 %, 3 tiles behind his blocked enemies (the user: "i would like to be able to adjust values"); user OK 2026-11-28
@@ -93,6 +97,16 @@ const START = Object.freeze({
   // [ASSUMED] the wall hit of his two big pushes: 0.5 × ATK physical (the user asked for "extra physical damage", no
   // amount), waiting for the user's OK
   wallDmg: 0.5,
+  // [ASSUMED] R3, the reward landing: 2 × the landing damage, 1.5 × its reach, push force 0 (1.7 tiles for a light enemy
+  // [src: server/sim/constants.js PUSH_TILES]) against the normal −1; no amounts given, waiting for the user's OK
+  rewardDmg: 2,
+  rewardReach: 1.5,
+  rewardForce: 0,
+  // [ASSUMED] R5, the overdrive: 5 s at 90 %, up to 10 s at 100 %, +100 attack speed ("faster attacks for a few
+  // seconds", no amounts; the 5 / 10 s were Dev 87's example in the economy walk-through), waiting for the user's OK
+  odDur: 5,
+  odExtra: 5,
+  odAspd: 100,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -129,6 +143,8 @@ const FIELDS = [
   ['chargeCost', 'Steam cost: Breakthrough Charge', '× gauge', START.chargeCost, 0.01, 'your pick: the steam the charge after a leap takes (the entrance\'s is free)'],
   ['gaugeDrain', 'Steam drain while idle or walking', '× gauge / s', START.gaugeDrain, 0.005, 'your pick: pressurized and fighting nobody, he burns this much a second; at 0 % he loses his pressure'],
   ['pileDrawFrom', 'Pile Driver draw starts at', 's', START.pileDrawFrom, 0.25, 'your pick (Z1): where in his 5 s charge clip the draw starts; the rest plays at its own speed, so the wind-up is 5 − this; empty = the whole clip'],
+  ['pileDrawTo', 'Pile Driver draw ends at', 's', START.pileDrawTo, 1 / 30, 'your pick (frame 131): where in the 5 s charge clip the wind-up ends and the thrust starts (frame ÷ 30 = seconds); empty = the clip\'s end'],
+  ['pileThrustFrom', 'Pile Driver thrust starts at', 's', START.pileThrustFrom, 1 / 30, 'your pick (frame 8): how far into the 2.5 s thrust clip it starts; its strike at 0.7 s comes that much sooner; empty = from its start'],
   ['pileBlend', 'Pile Driver blend into the draw', 's', START.pileBlend, 0.05, 'waiting for your OK (look only): how long his pose blends from his stance into the draw\'s first frame; empty = the renderer\'s own 0.08 s'],
   ['pileDrop', 'Pile Driver drop per enemy passed', '×', START.pileDrop, 0.05, 'your pick (L4): each enemy behind his blocked ones takes 1 − this × the enemies the stake has gone through'],
   ['pileMin', 'Pile Driver minimum share', '×', START.pileMin, 0.05, 'your pick (L4): nobody in the line takes less than this share'],
@@ -137,6 +153,12 @@ const FIELDS = [
   ['pileCrack', 'Pile Driver DEF crack', '× DEF', START.pileCrack, 0.05, 'waiting for your OK (P4): how much DEF his blocked enemies lose after the hit; empty = none'],
   ['pileCrackDur', 'Pile Driver DEF crack time', 's', START.pileCrackDur, 0.5, 'waiting for your OK (P4): how long the crack lasts'],
   ['landForce', 'Landing hit push force', '', START.landForce, 1, 'your pick (B): the official force scale (-1 to 5), pushed straight away from where he lands; -1 moves a light enemy 0.44 tiles; empty = no push'],
+  ['rewardDmg', 'Reward landing: damage', '× landing', START.rewardDmg, 0.1, 'waiting for your OK (R3): a reward landing (a leap at 90 % or more) hits this many times harder than a normal landing; empty = the same'],
+  ['rewardReach', 'Reward landing: reach', '× reach', START.rewardReach, 0.1, 'waiting for your OK (R3): and this many times wider; empty = the same'],
+  ['rewardForce', 'Reward landing: push force', '', START.rewardForce, 1, 'waiting for your OK (R3): the official force scale (-1 to 5) of its push, instead of the landing hit\'s; 0 moves a light enemy 1.7 tiles; empty = the landing hit\'s'],
+  ['odDur', 'Overdrive: time', 's', START.odDur, 0.5, 'waiting for your OK (R5): after a reward landing he attacks faster for this long (at 90 %); empty = no overdrive'],
+  ['odExtra', 'Overdrive: extra at 100 %', 's', START.odExtra, 0.5, 'waiting for your OK (R5): this much longer at 100 %, in proportion from 90 %; empty = none'],
+  ['odAspd', 'Overdrive: attack speed', '', START.odAspd, 10, 'waiting for your OK (R5): attack speed added while it lasts (on top of his own +100 and the Boost\'s)'],
   ['entranceAfter', 'Entrance fallback timer', 's', START.entranceAfter, 1, 'start value, you set it: he comes in when a Victorian of yours is at half HP or knocked out (landing on them), or at this battle time if nobody is (landing on the lowest-HP Victorian that blocks an enemy, else the lowest-HP Victorian, ties to the one nearest the blue box); empty = only on need'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
@@ -164,7 +186,7 @@ const PICKS = Object.freeze([
 
 export const STEAM_KNIGHT_FIELDS = FIELDS;
 /** The lowest value a field takes: 0, except the push forces, whose official scale starts at 微小力 −1 (constants.js PUSH_TILES). */
-const FORCE_FIELDS = new Set(['pushForce', 'zanPushForce', 'landForce']);
+const FORCE_FIELDS = new Set(['pushForce', 'zanPushForce', 'landForce', 'rewardForce']);
 const lowest = (k) => (FORCE_FIELDS.has(k) ? -1 : 0);
 
 /** The panel's state from the URL: { on, resist, values }. */
