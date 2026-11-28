@@ -220,6 +220,23 @@ export function compileEffect(desc, lib = {}) {
     let p = def.parent[i];
     while (p >= 0) { if (def.ps[p]) { def.hasPsAncestor[i] = 1; break; } p = def.parent[p]; }
   }
+  // (fork) the effect's own ParticleSystem — ParticleEffect.Awake takes GetComponentInChildren<ParticleSystem>: the first
+  // active system depth first — and the systems under it: the ones its `_delayToPlay` holds (Effect.holdParticles)
+  // [src: official GameAssembly.dll ParticleEffect.Awake 0x1288760, GetComponentInChildren at 0x12887E5]
+  def.mainPs = new Uint8Array(n);
+  if (n) {
+    const kids = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i++) if (def.parent[i] >= 0) kids[def.parent[i]].push(i);
+    const stack = [rootIdx];
+    let first = -1;
+    while (stack.length && first < 0) {
+      const i = stack.pop();
+      if (!def.activeBase[i]) continue;
+      if (def.ps[i]) first = i;
+      else for (let k = kids[i].length - 1; k >= 0; k--) stack.push(kids[i][k]);
+    }
+    if (first >= 0) for (let i = 0; i < n; i++) for (let j = i, g = 0; j >= 0 && g < 64; j = def.parent[j], g++) if (j === first) { def.mainPs[i] = 1; break; }
+  }
   const pe = def.pe || def.proj || {};
   def.delayToPlay = Math.max(0, num(pe._delayToPlay, 0));
   def.randomDelay = Math.max(0, num(pe._randomPlayDelay, 0));
@@ -303,6 +320,7 @@ export class Effect {
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.lateWake = false;      // 'play' | 'stopping' | 'linger' | 'done'
     this.delayLead = 0;                              // (fork) s its FxDelay nodes already waited (a cast begun earlier)
+    this.psWait = 0; this.psGo = false;              // (fork) holdParticles: `time` its main system starts at / started
     this.linger = 0;
     this.started = false;
     this.track = null;
@@ -358,7 +376,7 @@ export class Effect {
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
     this.tint = def.colorMod || null; this.nodeTint = null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
-    this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0;
+    this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0; this.psWait = 0; this.psGo = false;
     this.persist = false; this.relDelay = false; this.want = null; this.enAt = null; this.worldOv = null; this.animOv = null;
     const seed0 = (num(seed, 0) >>> 0) || ((Math.random() * 4294967296) >>> 0);
     for (let i = 0; i < n; i++) {
@@ -480,6 +498,24 @@ export class Effect {
   get ctime() { return this.time - this.delay; }
 
   /**
+   * (fork) `_delayToPlay` as the client plays a ParticleEffect (CN GameAssembly.dll, disassembled): Effect._PlayInternal
+   * calls OnBeforePlay at once and DoPlay after the delay; ParticleEffect.OnBeforePlay activates its ParticleSystem's
+   * GameObject, then stops and clears it; ParticleEffect.DoPlay plays it, with its children. So only that system and the
+   * systems under it wait (def.mainPs): the Animator, the meshes and every other part run from the start [src: official
+   * GameAssembly.dll Effect._PlayInternal 0x12621E0 (OnBeforePlay 0x126249A, get_delayToPlay 0x12624C1, DoPlay at once
+   * 0x1262511 or later through GameObjectUtil.InvokeAsync 0x126261D); ParticleEffect.OnBeforePlay 0x1289230 (Stop
+   * 0x128930F, Clear 0x128932F); ParticleEffect.DoPlay 0x1288840 (ParticleSystem.Play 0x12888BD)]. Opt-in (system.js
+   * spawn `clientDelay`): checked for ParticleEffect only and used for the Steam Knight's effects (the user, 2026-11-28:
+   * "if not then we're going to apply the full fix for steam knight only"); every other effect still waits whole.
+   * Call it before setPlayback, as the effect starts.
+   */
+  holdParticles() {
+    if (this.def.proj || !(this.delay > 0) || this.started) return this;
+    this.psWait = this.delay; this.delay = 0; this.psGo = false;
+    return this;
+  }
+
+  /**
    * (fork) Play at an ability's playback speed, as the client does (GameAssembly of 2026-09-13, disassembled):
    * Effect._PlayInternal caps `speed` at `_limitedPlaybackSpeed` / Time.timeScale (_LimitedPlaybackSpeed: −1 = no cap; the
    * cap counts in real time, so at 2× battle speed a 2× cap allows 1× of the battle clock) and waits `_delayToPlay` /
@@ -496,6 +532,7 @@ export class Effect {
     const c = this.def.usePlaybackSpeed ? s : 1;
     // `time` runs at `c`, so a delay of d / s battle s is d · c / s of it
     this.delay = this.delay * c / s;
+    this.psWait = this.psWait * c / s;
     this.speed = c;
     return this;
   }
@@ -661,12 +698,19 @@ export class Effect {
     // world matrices
     this._matrices();
     // systems
+    const hold = this.psWait > 0 && !this.psGo, go = hold && this.time >= this.psWait;
+    if (go) this.psGo = true;
     for (let i = 0; i < n; i++) {
       const s = this.sys[i];
       if (!s) continue;
       const h = this.hier[i];
       if (!h) { if (s.playing && this.prevHier[i]) { s.clear(); s.playing = false; } continue; }
       const frame = this._frame(i);
+      // (fork) holdParticles: the main system and the systems under it wait, then play together (Play with children)
+      if (hold && def.mainPs[i] && !s.isSub) {
+        if (go && !s.playing && this.state === 'play') { s.play(frame); s.update(Math.min(dt, this.time - this.psWait), frame); }
+        continue;
+      }
       if (!s.playing && !s.isSub) {
         const becameActive = !this.prevHier[i] || first;
         if (becameActive && (s.def.playOnAwake || (first && def.hasPsAncestor[i])) && (this.state === 'play' || this.lateWake)) {
@@ -821,6 +865,7 @@ export class Effect {
     // fades during the `_delayToFinish` linger — a standing trail holds one point for ever)
     if (!busy && this.state === 'stopping') for (const t of this.trails.values()) if (t.n > 1) { busy = true; break; }
     if (!busy) for (const [nd, d] of def.fxDelay) if (!this.forcedOff[nd] && ct + this.delayLead < d) { busy = true; break; }
+    if (!busy && this.state === 'play' && this.psWait > 0 && !this.psGo) busy = true; // holdParticles: still to start
     if (!busy && this.state === 'play') {
       for (const a of def.animators) {
         const c = def.clips[a.clip];
