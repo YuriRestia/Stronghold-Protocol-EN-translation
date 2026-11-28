@@ -1588,7 +1588,10 @@ export class UnitView {
     }
     if (this.isEnemy && !this.slide?.keepFacing && Math.abs(s.vx) > 0.08) this.visFacing = s.vx < 0 ? -1 : 1;
     // a scripted sign (心虚设计师, b.snap face) wins while the unit stands: a block freezes vx, so velocity never turns it
-    if (this.isEnemy && (s.face === -1 || s.face === 1) && !this.slide) this.visFacing = s.face;
+    // (fork) the Steam Knight fights on the player's side, but the sim turns him like an enemy (b.snap `face`: toward his
+    // step, his blocked enemies, his boost — combat flow v2, Dev 87); without it he walked left facing right (the user,
+    // 2026-11-28: "the man is moonwalking backwards")
+    if ((this.isEnemy || this.info.defId === 'enemy_1533_stmkgt') && (s.face === -1 || s.face === 1) && !this.slide) this.visFacing = s.face;
     if ((prevFlags ^ this.flags) & UF.SKILL) this.setSkill(!!(this.flags & UF.SKILL));
     if (this.anim === ANIM.DIE && this.alive) this.die();
     if (this.actor && this.alive) this.actor.setBase(this._baseFromAnim());

@@ -103,7 +103,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       if (!g?.seen) continue;
       const ready = g.reward || g.v >= 0.5;
       if (!ready) boostWait.delete(id);
-      else if (!boostWait.has(id) && !simBoost && !v.skUp && v.playOnce?.(BOOST_CLIP)) boostWait.set(id, boostLen(v));
+      else if (!boostWait.has(id) && !simBoost && !v.skUp && v.playOnce?.(BOOST_CLIP)) { boostWait.set(id, boostLen(v)); sound('boost'); }
       if (boostWait.get(id) > 0) boostWait.set(id, Math.max(0, boostWait.get(id) - step));
       const want = ready && !v.skUp && !v.destroyed && v.alive !== false && boostWait.get(id) === 0;
       let h = steam.get(id);
@@ -882,7 +882,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         }
         // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
         case 'boost':   // (when the sim sends it) his Boost: Boost_A now, the heat from stepBoost
-          if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); boostWait.set(id, boostLen(v, d.dur)); }
+          if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); boostWait.set(id, boostLen(v, d.dur)); sound('boost'); }
           break;
         case 'gauge':
         case 'vent':
