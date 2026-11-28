@@ -768,11 +768,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         }
         // ---- the airstrike (his own Hero Bomb looks): the mark on the enemy, the area on its tile, the burst when it lands
         case 'airShot': {
-          // a guided missile on every enemy, missile k landing at fall + k · gap (the sim's order); its mark and its ground
-          // square (counting down to the hit, gone with it) ride on the enemy
-          const fall = Number(d.fall) || 0;
+          // a guided missile on every enemy, missile k landing at fall + offs[k] (the sim's salvo plan, airOffsets); its mark
+          // and its ground square (counting down to the hit, gone with it) ride on the enemy
+          const fall = Number(d.fall) || 0, offs = Array.isArray(d.offs) ? d.offs : null;
           (Array.isArray(d.targets) ? d.targets : []).forEach((t, i) => {
-            const tv = views.get(t), land = fall + i * (Number(d.gap) || 0);
+            const tv = views.get(t), land = fall + (offs ? Number(offs[i]) || 0 : i * (Number(d.gap) || 0));
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step

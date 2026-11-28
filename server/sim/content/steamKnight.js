@@ -53,6 +53,29 @@ const ARTY = Object.freeze({ len: 6.033, first: 1.033, every: 0.5333, shots: 5, 
 const AIR_WAVES = 3;
 // [ASSUMED] the beat a wave's missiles land on, 0.12 s apart (the user, 2026-11-28: "the missiles fly in too slow. Give it a rhythm"; no official value), waiting for the user's OK
 const AIR_BEAT = 0.12;
+/**
+ * The barrage's timing (the user, 2026-11-28: "customize how his barrage works (salvos, timing, count, etc..)"), all panel
+ * values: `airSalvo` missiles a salvo, `airSalvoGap` s between the missiles of a salvo, `airSalvoEvery` s from one salvo's
+ * first missile to the next's, `airWaves` waves, `airOverlap` s the next wave fires before the last one is down. A cleared
+ * value is today's: one missile a salvo on the 0.12 s beat, AIR_WAVES waves, no overlap.
+ * Each missile's landing after the wave's fall, in s.
+ */
+export function airOffsets(c, n) {
+  const size = has(c.airSalvo) && c.airSalvo >= 1 ? Math.floor(c.airSalvo) : 1;
+  const gap = has(c.airSalvoGap) ? c.airSalvoGap : 0;
+  const every = has(c.airSalvoEvery) ? c.airSalvoEvery : AIR_BEAT * size;
+  const out = [];
+  for (let k = 0; k < n; k++) out.push(Math.floor(k / size) * every + (size > 1 ? (k % size) * gap : 0));
+  return out;
+}
+/** A wave's span: from its firing to the next wave's (its fall and last landing, at least one shot gap, less the overlap). */
+export function airSpan(c, fall, offs) {
+  const last = offs.length ? offs[offs.length - 1] : 0;
+  const over = has(c.airOverlap) ? c.airOverlap : 0;
+  return Math.max(0.1, fall + Math.max(ARTY.every, last) - over);
+}
+/** The number of waves (panel `airWaves`, else AIR_WAVES). */
+export const airWaves = (c) => (has(c.airWaves) && c.airWaves >= 1 ? Math.floor(c.airWaves) : AIR_WAVES);
 /** Squared distance from `e` to the nearest of `pts` (Infinity with none): the spread's spacing measure. */
 const nearest2 = (e, pts) => {
   let m = Infinity;
@@ -427,14 +450,15 @@ export function steamKnightKit(bb, raw) {
           }
         }
         for (const e of aimed) airHits.set(e, (airHits.get(e) || 0) + 1);
-        // the wave's missiles land one after another on a steady beat (the user, 2026-11-28: "Give it a rhythm"; they
-        // were spread over the whole 0.53 s gap)
-        const gap = AIR_BEAT;
-        // (`look`: the panel's missile design, a look only — render/steamKnightMissiles.js)
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap,
+        // the wave's missiles land in salvos (airOffsets: the user, 2026-11-28, "I would like to be able to customize how
+        // his barrage works (salvos, timing, count, etc..)"); with no salvo values one after another on the 0.12 s beat
+        const offs = airOffsets(c, aimed.length);
+        // (`look`: the panel's missile design, `fx` its flight effect, a look only — render/steamKnightMissiles.js;
+        // `offs`: each missile's landing after the fall, in s)
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, offs,
           ...(has(c.missileLook) ? { look: c.missileLook } : {}), ...(has(c.missileFx) ? { fx: c.missileFx } : {}) });
         const hit = new Set();
-        aimed.forEach((e, k) => battle.after(fall + k * gap, () => {
+        aimed.forEach((e, k) => battle.after(fall + offs[k], () => {
           if (!unit.alive) return;
           const x = e.x, y = e.y, r = has(cfg().airRadius) ? cfg().airRadius : 0;
           const amount = unit.s.atk * cfg().airDmg;
@@ -447,8 +471,10 @@ export function steamKnightKit(bb, raw) {
             }
           }
         }, { owner: unit }));
-        // the wave's span: the next wave is fired once its last missile is down (at least the old one shot gap)
-        return fall + Math.max(ARTY.every, aimed.length * gap);
+        // the wave's span: the next wave is fired once its last missile is down (at least the old one shot gap), or
+        // `airOverlap` s before that (the waves overlap: one continuous rain)
+        sk.airEnd = Math.max(sk.airEnd || 0, sk.t + fall + (offs.length ? offs[offs.length - 1] : 0));
+        return airSpan(c, fall, offs);
       };
 
       // ---- the standing Zantetsuken (his official charge, no dash): stance, then thrust; 3 hits at its strike frame
@@ -671,7 +697,7 @@ export function steamKnightKit(bb, raw) {
         battle.after(CLIP.leapUpLen, () => {
           if (!unit.alive || sk.phase !== 'leapUp') return;
           // the airstrike (panel damage set): he stays up for its shots ('air'), then lands
-          if (has(cfg().airDmg)) { setPhase('air', { shots: 0, airNext: 0 }); airHits.clear(); return; }
+          if (has(cfg().airDmg)) { setPhase('air', { shots: 0, airNext: 0, airEnd: 0 }); airHits.clear(); return; }
           const spot = bestLanding();   // read again at the landing: the field has moved on
           if (!spot) { endBunker(); return; }
           sk.beginLanding(spot.c, spot.r, spot.d, true);
@@ -793,8 +819,9 @@ export function steamKnightKit(bb, raw) {
           case 'air':
             // up in the leap: a wave from the start and one each time the last is down, then he comes down where the field
             // is best now, once the last wave has landed
-            while (sk.shots < AIR_WAVES && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
-            if (sk.shots >= AIR_WAVES && sk.t >= sk.airNext - 1e-9) {
+            // (with overlapping waves he still comes down only once the last missile of the last wave is down: airEnd)
+            while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
+            if (sk.shots >= airWaves(c) && sk.t >= sk.airNext - 1e-9 && sk.t >= (sk.airEnd || 0) - 1e-9) {
               const spot = bestLanding();
               if (!spot) { endBunker(); break; }
               sk.beginLanding(spot.c, spot.r, spot.d, true);

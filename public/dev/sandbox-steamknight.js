@@ -3,6 +3,8 @@
 // to the sim and the battle is the vanilla one. The numbers have NO official source: the START values below are only
 // something to play with — the user sets them in the panel (they stay in the URL).
 
+import { genUrl } from '../js/gen.js';
+
 /**
  * THE start values: the one table of the numbers the user sets in the panel (no official source for any). The user said on
  * 2026-11-24 "just put a number that [you think] is good for now. Do let me edit it in the sim panel though" (relayed by the
@@ -47,6 +49,15 @@ const START = Object.freeze({
   missileLook: 2,
   // [ASSUMED] the missile's flight effect starts as 3 (Magallan's S3 drone missile trails) of the three the user named (the old shell, the armor piercer, Magallan: 2026-11-28), waiting for the user's pick
   missileFx: 3,
+  // the barrage's shape (the user, 2026-11-28: "customize how his barrage works (salvos, timing, count, etc..) along with calculations of total damage, time to finish, and relevant data"):
+  // 3 waves: user OK 2026-11-28 ("I think we should go with 3 waves of missiles then")
+  airWaves: 3,
+  // [ASSUMED] 4 missiles a salvo, 0.04 s apart, a salvo every 0.36 s (the user picked salvos, 2026-11-28; no official value), waiting for the user's OK
+  airSalvo: 4,
+  airSalvoGap: 0.04,
+  airSalvoEvery: 0.36,
+  // 0 s overlap: each wave is down before the next fires (the user, 2026-11-28: "the airstrikes should also comes in waves")
+  airOverlap: 0,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -68,6 +79,11 @@ const FIELDS = [
   ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.56'],
   ['shellDownSize', 'Artillery shell size falling (look only)', '×', START.shellDownSize, 0.05, 'start value, you set it: the steam shell\'s drawn size coming down, 1 = its own; empty = the size going up'],
   ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
+  ['airWaves', 'Airstrike waves', '', START.airWaves, 1, 'your pick: waves of missiles while he is up'],
+  ['airSalvo', 'Missiles per salvo', '', START.airSalvo, 1, 'start value, you set it: a wave lands in salvos of this many; empty = one at a time on a 0.12 s beat'],
+  ['airSalvoGap', 'Gap inside a salvo', 's', START.airSalvoGap, 0.01, 'start value, you set it: between the missiles of one salvo'],
+  ['airSalvoEvery', 'Salvo every', 's', START.airSalvoEvery, 0.02, 'start value, you set it: from one salvo\'s first missile to the next salvo\'s'],
+  ['airOverlap', 'Wave overlap', 's', START.airOverlap, 0.1, 'how long before a wave is down the next one fires: 0 = one after another, more = one continuous rain'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
   ['atk', 'ATK', '', 1600, 50, 'official value (enemy_database atk), yours to change', true],
@@ -136,6 +152,11 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
     b.addEventListener('click', (ev) => { ev.preventDefault(); fn(); onChange?.(); });
     return b;
   };
+  // the airstrike's numbers, worked out live from the values above with the sim's own timing (server/sim/content/
+  // steamKnight.js airOffsets / airSpan / airWaves, served at /sim/): the user, 2026-11-28, "calculations of total
+  // damage, time to finish, and relevant data"
+  const readout = mk('div', { className: 'sb-hint', id: 'sk-air-readout' });
+  readout.style.cssText = 'margin:0.3em 0 0.6em;padding:0.4em 0.6em;border-left:3px solid #c8a04a;white-space:pre-line;font-variant-numeric:tabular-nums';
   for (const [k, label, unit, start, step, hint, official] of FIELDS) {
     const inp = mk('input', { type: 'number', min: 0, step, value: String(st.values[k]), className: 'sb-num', id: `sk-${k}` });
     inp.style.width = '5.5em';
@@ -146,6 +167,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
       ` default ${start}${official ? ' (official)' : ''}`,
     ]);
     host.append(row);
+    if (k === 'airOverlap') host.append(readout);
   }
   const picks = {};
   for (const [k, label, start, opts] of PICKS) {
@@ -169,6 +191,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
     ev.preventDefault();
     for (const [k, , , start] of FIELDS) inputs[k].value = String(start);
     for (const [k, , start] of PICKS) picks[k].value = String(start);
+    updateReadout();
     drag.checked = true; empire.checked = false; resist.checked = false; music.value = BGM_START;
     onChange?.(); onMusic?.();
   });
@@ -176,6 +199,33 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
   // a pick while he is fighting changes the music at once
   music.addEventListener('change', () => onMusic?.());
   for (const el of [on, resist, drag, empire, music, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => onChange?.());
+  // the readout follows every keystroke
+  let sim = null;
+  const val = (k) => { const raw = String(inputs[k]?.value ?? '').trim(); const n = Number(raw); return raw !== '' && Number.isFinite(n) && n >= 0 ? n : undefined; };
+  const fmt = (n, d = 2) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString('en-US');
+  const updateReadout = () => {
+    if (!sim) { readout.textContent = 'Airstrike numbers: loading…'; return; }
+    const c = {};
+    for (const [k] of FIELDS) { const v = val(k); if (v !== undefined) c[k] = v; }
+    if (c.airDmg === undefined) { readout.textContent = 'Airstrike: off (no damage value).'; return; }
+    const per = c.airPerWave, n = per !== undefined ? Math.max(1, Math.floor(per)) : null;
+    const waves = sim.airWaves(c), fall = c.airFall ?? 0, atk = c.atk ?? 0;
+    const offs = sim.airOffsets(c, n ?? 8), last = offs.length ? offs[offs.length - 1] : 0;
+    const span = sim.airSpan(c, fall, offs);
+    const firstToLast = (waves - 1) * span + fall + last;
+    const size = c.airSalvo >= 1 ? Math.floor(c.airSalvo) : 1;
+    const blast = c.airDmg * atk;
+    readout.textContent = [
+      `Per wave: ${n ?? 'one per enemy (8 shown)'} missiles in ${Math.ceil((n ?? 8) / size)} salvo(s); they land over ${fmt(last)} s after a ${fmt(fall)} s fall`,
+      `Airstrike: ${waves} waves, ${n !== null ? n * waves : 'one per enemy per wave'} missiles; a new wave every ${fmt(span)} s`,
+      `First launch to last impact: ${fmt(firstToLast)} s; he is up about ${fmt(1.2 + firstToLast)} s (with the 1.2 s take-off)`,
+      `One missile's blast: ${fmt(c.airDmg)} × ATK = ${fmt(blast, 0)} to every enemy within ${fmt(c.airRadius ?? 0)} tiles`,
+      `Per enemy, at most: ${waves} × ${fmt(blast, 0)} = ${fmt(waves * blast, 0)} per airstrike (an enemy takes one hit a wave, however many missiles land on it)`,
+    ].join('\n');
+  };
+  for (const el of Object.values(inputs)) el.addEventListener('input', updateReadout);
+  import(genUrl('/sim/content/steamKnight.js')).then((m) => { sim = m; updateReadout(); }, () => { readout.textContent = 'Airstrike numbers: the sim module did not load.'; });
+  updateReadout();
   return {
     /** The flag object for the BattleSpec (`spec.flags.steamKnight`), or null when off. */
     cfg() {

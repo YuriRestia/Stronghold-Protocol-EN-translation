@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { spawnSteamKnight, STEAM_KNIGHT_ID } from '../../server/sim/content/steamKnight.js';
+import { spawnSteamKnight, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
 
 // panel values of a test run (the sandbox panel sets them for real: none has an official source)
 const PANEL = { enabled: true, dashSpeed: 6, dmgPerTile: 0.5, sideDamage: 0.5, shoveDist: 1.5, blockCnt: 1 };
@@ -412,7 +412,8 @@ test('the airstrike: he stays up for 3 waves, each down before the next, coverin
   assert.ok(Math.abs(h.b.time - t0 - 3 * (0.5 + 0.5333)) < 0.1, `up ${(h.b.time - t0).toFixed(2)} s for the waves`);
   assert.equal(skFx(h, 'airShot').length, 3);
   // a wave's missiles land on a steady 0.12 s beat
-  for (const s of skFx(h, 'airShot')) assert.equal(s.gap, 0.12);
+  // (no salvo values: one at a time on the 0.12 s beat; each missile's landing after the fall is in `offs`)
+  for (const s of skFx(h, 'airShot')) assert.deepEqual(s.offs.map((o) => Math.round(o * 1000) / 1000), [0, 0.12]);
   // every wave's missiles are down before the next wave is fired
   assert.equal(skFx(h, 'airHit').length, 6, 'all landed before he comes down');
   // the two side by side share one missile; the far one gets its own
@@ -425,6 +426,32 @@ test('the airstrike: he stays up for 3 waves, each down before the next, coverin
   const dmg = hp0 - near.hp;
   assert.ok(Math.abs(dmg - 3 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${dmg} = 3 x 0.5 ATK`);
   assert.ok(elite.alive);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the airstrike lands in salvos and its waves can overlap, as the panel sets them', () => {
+  const panel = { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 0.2, airPerWave: 6, airWaves: 2, airSalvo: 3, airSalvoGap: 0.05, airSalvoEvery: 0.4, airOverlap: 0.3 };
+  // the plan itself: salvo k·0.4 s, missile j of a salvo +j·0.05 s
+  assert.deepEqual(airOffsets(panel, 6).map((o) => Math.round(o * 1000) / 1000), [0, 0.05, 0.1, 0.4, 0.45, 0.5]);
+  // the next wave fires its fall + last landing less the overlap after this one: 0.5 + 0.5333 − 0.3
+  assert.ok(Math.abs(airSpan(panel, 0.5, airOffsets(panel, 6)) - (0.5 + 0.5333 - 0.3)) < 1e-9);
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: panel }, units: [], enemies: [] });
+  h.step();
+  const pos = [3, 5, 7, 9, 11, 13].map((c) => [10, c]);
+  const foes = pos.map((p) => h.spawn('enemy_norm', { pos: p }));
+  h.b.on('tick', () => { foes.forEach((e, i) => { e.x = pos[i][1]; e.y = pos[i][0]; }); });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'air', 60);
+  const t0 = h.b.time;
+  h.runUntil(() => k.mem.sk.phase === 'drop', 20);
+  const waves = skFx(h, 'airShot');
+  assert.equal(waves.length, 2, 'two waves');
+  for (const w of waves) assert.equal(w.targets.length, 6);
+  // every missile hit, and he came down only after the second wave's last one (0.5 + 0.5 s after its firing)
+  assert.equal(skFx(h, 'airHit').length, 12);
+  const up = h.b.time - t0, want = (0.5 + 0.5333 - 0.3) + 0.5 + 0.5;
+  assert.ok(Math.abs(up - want) < 0.1, `up ${up.toFixed(2)} s, want ${want.toFixed(2)}`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
