@@ -2428,7 +2428,8 @@ export class UnitView {
       this._skArmZ = this.lift > 0 ? zi : arm;
       if (this._skArm) this._skArm.zIndex = this._skArmZ;
     }
-    if (sk) this.ctx.skFront = { v: this, z: zi };
+    // (not his view built ahead and still unseen: steamKnightFx.js prebuild, waiting mid-board)
+    if (sk && !this._skEarly) this.ctx.skFront = { v: this, z: zi };
     this.root.zIndex = zi;
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
     if (this._cull(bx, by, s, dt)) return;
