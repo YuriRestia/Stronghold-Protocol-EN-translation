@@ -30,6 +30,8 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'enemy_emppnt_attack_01_hit',
   // the artillery's shell and blast (the user, 2026-11-28: "the artillery shell and effects should be armor piercer")
   'enemy_acstmr_move', 'enemy_acstmr_explode',
+  // a missile flight effect choice (WRAP): Magallan's S3 drone missile
+  'token_mgllan_skill_03_trail',
 ]);
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
@@ -250,13 +252,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
   // `swing`: the phase of the missile's sideways sway (bomb below)
   // `tid`: its enemy's id — the missile waits on it for its own hit (stepFlights)
-  // `look`: the panel's missile design (missileBody)
-  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null, look = null) => {
+  // `look`: the panel's missile design (missileBody); `fxLook`: its flight effect (wrapFlight)
+  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null, look = null, fxLook = null) => {
     // a quick 0.4 s drop from above the screen onto its beat (the user, 2026-11-28: "the missiles fly in too slow. Give it
     // a rhythm" — they drifted down over their whole 1.5 s fall; slowed before that at "can we also slow the missile
     // speed?" from a 0.27 s streak), never longer than its own fall, so it still lands as the sim's missile hits
     const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), 0.4));
-    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid, look });
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid, look, fx: fxLook });
   };
   // The missile is all ours now (the user, 2026-11-28: "your missiles should be shorter, white, have the same black
   // outline like the other projectiles, the flame vfx should point the correct direction, its flame smaller, but have a
@@ -270,7 +272,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const flights = new Set();   // { d, t0, body, sx, sy }
   const bomb = (d) => {
     const body = missileBody(d.len, d.look);
-    if (body) flights.add({ d, t0: shellT, body, sx: null, sy: null });
+    if (!body) return;
+    const f = { d, t0: shellT, body, sx: null, sy: null };
+    flights.add(f);
+    wrapFlight(f, d.fx);
   };
   /** A missile's board point (x, y, height) `age` s into its fall; sets `d.vel`, its heading in the battle frame. */
   const flightAt = (d, age, out) => {
@@ -429,10 +434,48 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       }
     }
   };
+  // ---- its flight effect: an official projectile's own effect wrapped round the drawn missile (the user, 2026-11-28:
+  // "reference the old shell and the armor piercer, along with magallan vfx. Having some kind of effect covering the
+  // projectile makes it better"), riding its point and heading; the wave's `fx` (panel "Missile flight effect"): 1 the
+  // armour piercer's flight (enemy_acstmr_move: its glows, flow streak and smoke), 2 the old shell's (the reskin's
+  // ctrl2 branch: its golden Trail_01 ribbon, sparks and smoke), 3 Magallan's S3 drone missile (token_mgllan_skill_03_trail
+  // "daodan": two ribbon trails and smoke) [src: official prefabs, node names and parents]. Each one's own projectile and
+  // the parts that do not belong on a falling missile are drawn clear (`hide`): the drill quad and the two bow-wave pieces
+  // ahead of it, the reskin's drill trail and muzzle flash, Magallan's two missile models, and the default-particle
+  // placeholders. The old shell's branch is moved by its own clip (ctrl2 climbs 8.4 units), so it is pinned to the
+  // missile (`ride`: its world matrix set to the effect's root, at the missile's point).
+  // [ASSUMED] the three sizes (rootScale 0.45 / 0.7 / 0.8: by eye against the 0.32-tile missile), waiting for the user's look
+  const WRAP = Object.freeze({
+    1: { key: 'enemy_acstmr_move', scale: 0.45, hide: [2, 3, 9, 10, 12] },
+    2: { key: DROP_KEY, scale: 0.7, hide: [2, 6, 8, 9, 10, 11], ride: 3 },
+    3: { key: 'token_mgllan_skill_03_trail', scale: 0.8, hide: [2, 7, 9, 12] },
+  });
+  const WRAP_TINT = new Map(Object.entries(WRAP).map(([k, w]) => [Number(k), new Map(w.hide.map((i) => [i, [1, 1, 1, 0]]))]));
+  const wrapFlight = (f, fxLook) => {
+    const id = Number(fxLook), w = WRAP[id];
+    if (!w || !has(w.key) || !f.body) return;
+    const p0 = flightAt(f.d, 0, [0, 0, 0]);
+    f.pos = [p0[0] - 10, p0[1] - 9, -p0[2]];
+    let ov = null;
+    f.body.wrap = ofx.spawn(w.key, { pos: f.pos.slice(), groundZ: 0, rootRot: [0, 0, 0, 1] }, {
+      important: true, loop: true, rootScale: w.scale,
+      track: (e) => {
+        e.nodeTint = WRAP_TINT.get(id);
+        e.anchor[0] = f.pos[0]; e.anchor[1] = f.pos[1]; e.anchor[2] = f.pos[2];
+        if (f.dir) aim(e, f.dir);
+        if (w.ride != null && e.world?.[0]) {
+          if (!ov) { ov = new Float64Array(16); e.worldOv = new Map([[w.ride, ov]]); }
+          ov.set(e.world[0]); ov[12] = f.pos[0]; ov[13] = f.pos[1]; ov[14] = f.pos[2];
+        }
+      },
+    }) || null;
+  };
   const dropBody = (b) => {
     if (!b || !bodies.has(b)) return;
     bodies.delete(b);
     b.sp.destroy(); b.glow.destroy(); b.flame.destroy();
+    // (its flight effect stops emitting and its trails fade out where they were)
+    if (b.wrap) { try { b.wrap.stop?.(); } catch { /* gone */ } b.wrap = null; }
   };
   const _pt = [0, 0, 0];
   /**
@@ -445,7 +488,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     for (const f of flights) {
       const age = shellT - f.t0;
       if (age >= f.d.len + 0.25) { dropBody(f.body); flights.delete(f); continue; }
-      drawMissile(f, flightAt(f.d, Math.min(age, f.d.len), _pt), f.d.vel);
+      const pt = flightAt(f.d, Math.min(age, f.d.len), _pt);
+      drawMissile(f, pt, f.d.vel);
+      // (where its flight effect rides: the battle frame's point and unit heading)
+      if (f.body?.wrap) {
+        f.pos = [pt[0] - 10, pt[1] - 9, -pt[2]];
+        const v = f.d.vel, n = v ? Math.hypot(v[0], v[1], v[2]) : 0;
+        if (n > 1e-6) f.dir = [v[0] / n, v[1] / n, v[2] / n];
+      }
     }
   };
   /** Its hit came: the oldest missile in the air on that enemy goes with its blast. */
@@ -726,7 +776,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
-            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null);
+            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null, d.fx ?? null);
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land, t);
           });
           break;

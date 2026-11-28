@@ -432,7 +432,7 @@ export function steamKnightKit(bb, raw) {
         const gap = AIR_BEAT;
         // (`look`: the panel's missile design, a look only — render/steamKnightMissiles.js)
         battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap,
-          ...(has(c.missileLook) ? { look: c.missileLook } : {}) });
+          ...(has(c.missileLook) ? { look: c.missileLook } : {}), ...(has(c.missileFx) ? { fx: c.missileFx } : {}) });
         const hit = new Set();
         aimed.forEach((e, k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;
