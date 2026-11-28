@@ -1286,7 +1286,11 @@ export class UnitView {
         };
         actor.setRunMode(this.moveFast);
         // enemies play their attack clip once per attack, then walk on (GitHub #58: the sim stands them for that clip)
-        actor.clipPerAttack = this.isEnemy;
+        // (fork) the Steam Knight too, though he fights for the player: an enemy record whose clip never stretches slower
+        // than its own 2 s (his data attackAnim.maxScale 1). As an operator's rhythm loop it swung on and on at 0.8×
+        // over his 2.5 s interval, the arm hanging between strikes (the user, 2026-11-28: "the cancelled attacks look
+        // really annoying"); per attack it plays once at its own speed (faster only when the attacks come quicker), then rests
+        actor.clipPerAttack = this.isEnemy || this.info.defId === 'enemy_1533_stmkgt';
         actor.shot = this.shot;
       } catch (err) {
         console.warn('[render] spine build failed', id, err?.message || err);
