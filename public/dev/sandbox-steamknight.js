@@ -66,8 +66,6 @@ const FIELDS = [
   ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; each wave lands before the next fires, so he stays up about 3 × (this + 0.53 s)'],
   ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.56'],
-  ['missileLook', 'Missile design (look only)', '#', START.missileLook, 1, 'start value, you set it: 1 radio-guided, 2 sensor-dome, 7 drill-head, 8 bunker buster; any other number = the plain white one'],
-  ['missileFx', 'Missile flight effect (look only)', '#', START.missileFx, 1, 'start value, you set it: 1 armor piercer, 2 old shell, 3 Magallan; 0 = none'],
   ['shellDownSize', 'Artillery shell size falling (look only)', '×', START.shellDownSize, 0.05, 'start value, you set it: the steam shell\'s drawn size coming down, 1 = its own; empty = the size going up'],
   ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
@@ -87,6 +85,13 @@ const BGM = Object.freeze([['J', 'J · 14-10 mid-battle scene "fightback", strai
   ['N', 'N · Centuries (your song)'],
   ['2', 'his own second-phase theme'], ['1', 'his own first-phase theme'], ['3', 'Alistair'], ['0', "off: the round's own music"]]);
 
+/** Look-only picks shown as named dropdowns (the user, 2026-11-28: "a drop down with the name of the damn thing, not a
+ *  number"): [key, label, START value, [[value, name]…]] — the value goes to the sim as the number it was. */
+const PICKS = Object.freeze([
+  ['missileLook', 'Missile design', START.missileLook, [[1, 'Radio-guided rocket'], [2, 'Sensor-dome missile'], [7, 'Drill-head missile'], [8, 'Bunker buster'], [0, 'Plain white (the first one)']]],
+  ['missileFx', 'Missile flight effect', START.missileFx, [[3, "Magallan's drone missile (tracer and smoke)"], [1, 'Armor piercer (golden glow)'], [2, 'Old shell (golden ribbon)'], [0, 'None']]],
+]);
+
 export const STEAM_KNIGHT_FIELDS = FIELDS;
 
 /** The panel's state from the URL: { on, resist, values }. */
@@ -96,6 +101,10 @@ export function readSteamKnightQuery(q) {
     const raw = q.get(`sk-${k}`);
     const n = raw == null || raw === '' ? NaN : Number(raw);
     values[k] = Number.isFinite(n) && n >= 0 ? n : start;
+  }
+  for (const [k, , start, opts] of PICKS) {
+    const n = Number(q.get(`sk-${k}`));
+    values[k] = opts.some(([v]) => v === n) && q.get(`sk-${k}`) !== null && q.get(`sk-${k}`) !== '' ? n : start;
   }
   return { on: q.get('sk') === '1', resist: q.get('sk-resist') === '1', drag: q.get('sk-drag') !== '0', empire: q.get('sk-look') === 'empire', values };
 }
@@ -138,6 +147,17 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
     ]);
     host.append(row);
   }
+  const picks = {};
+  for (const [k, label, start, opts] of PICKS) {
+    const sel = mk('select', { id: `sk-${k}` }, opts.map(([v, name]) => mk('option', { value: String(v), textContent: name })));
+    sel.value = String(st.values[k]);
+    picks[k] = sel;
+    const startName = opts.find(([v]) => v === start)?.[1] ?? String(start);
+    host.append(mk('div', { className: 'sb-check' }, [
+      mk('label', {}, [`${label} `, sel]),
+      resetBtn(`back to the default: ${startName}`, () => { sel.value = String(start); }),
+    ]));
+  }
   host.append(mk('label', { className: 'sb-check' }, [drag, ' The boost drags the enemies it runs into along, elites too, not what cannot be pushed (up to his block count); off: they are only shoved aside']));
   host.append(mk('label', { className: 'sb-check' }, [empire, ' Armor of the Empire look (the official reskin enemy_10027_vtsk\'s texture on his model)']));
   host.append(mk('label', { className: 'sb-check' }, [resist," Second form's 30 % damage resistance (official reborn.damage_resistance), off by default"]));
@@ -148,13 +168,14 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
   all.addEventListener('click', (ev) => {
     ev.preventDefault();
     for (const [k, , , start] of FIELDS) inputs[k].value = String(start);
+    for (const [k, , start] of PICKS) picks[k].value = String(start);
     drag.checked = true; empire.checked = false; resist.checked = false; music.value = BGM_START;
     onChange?.(); onMusic?.();
   });
   host.append(mk('div', { className: 'sb-check' }, [all]));
   // a pick while he is fighting changes the music at once
   music.addEventListener('change', () => onMusic?.());
-  for (const el of [on, resist, drag, empire, music, ...Object.values(inputs)]) el.addEventListener('change', () => onChange?.());
+  for (const el of [on, resist, drag, empire, music, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => onChange?.());
   return {
     /** The flag object for the BattleSpec (`spec.flags.steamKnight`), or null when off. */
     cfg() {
@@ -166,6 +187,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
         const n = Number(raw);
         if (raw !== '' && Number.isFinite(n) && n >= 0) out[k] = n;
       }
+      for (const [k] of PICKS) out[k] = Number(picks[k].value);
       return out;
     },
     /** The audio manager's BGM key of the picked music (audio.js STEAM_KNIGHT_BGM), or null: the round's own. */
@@ -179,6 +201,10 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic) {
       for (const [k, , , start] of FIELDS) {
         const n = Number(inputs[k].value);
         if (on.checked && Number.isFinite(n) && n !== start) p.set(`sk-${k}`, String(n)); else p.delete(`sk-${k}`);
+      }
+      for (const [k, , start] of PICKS) {
+        const n = Number(picks[k].value);
+        if (on.checked && n !== start) p.set(`sk-${k}`, String(n)); else p.delete(`sk-${k}`);
       }
     },
   };
