@@ -17,6 +17,7 @@
 
 import { SKELETON_TILT } from './vfx/mounts.js';
 import { EMPIRE_FX } from './vfx/wiring.js';
+import { MISSILE_DESIGNS, drawMissileDesign } from './steamKnightMissiles.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_end_01', 'stmkgt_skill_02_begin_01', 'stmkgt_skill_02_begin_02', 'stmkgt_skill_01_start_01',
@@ -249,12 +250,13 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
   // `swing`: the phase of the missile's sideways sway (bomb below)
   // `tid`: its enemy's id — the missile waits on it for its own hit (stepFlights)
-  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null) => {
+  // `look`: the panel's missile design (missileBody)
+  const queueBomb = (land, x, y, tv = null, swing = 0, tid = null, look = null) => {
     // a quick 0.4 s drop from above the screen onto its beat (the user, 2026-11-28: "the missiles fly in too slow. Give it
     // a rhythm" — they drifted down over their whole 1.5 s fall; slowed before that at "can we also slow the missile
     // speed?" from a 0.27 s streak), never longer than its own fall, so it still lands as the sim's missile hits
     const h = bombLift(x, y, 0), len = Math.max(0.266667, Math.min(Math.max(land, 0.266667), 0.4));
-    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid });
+    drops.push({ at: shellT + Math.max(0, land - len), bomb: true, tv, x, y, z: 0, lift: h, len, swing, tid, look });
   };
   // The missile is all ours now (the user, 2026-11-28: "your missiles should be shorter, white, have the same black
   // outline like the other projectiles, the flame vfx should point the correct direction, its flame smaller, but have a
@@ -267,7 +269,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const M_DIR = M_PATH.map((v) => v / M_LEN);
   const flights = new Set();   // { d, t0, body, sx, sy }
   const bomb = (d) => {
-    const body = missileBody(d.len);
+    const body = missileBody(d.len, d.look);
     if (body) flights.add({ d, t0: shellT, body, sx: null, sy: null });
   };
   /** A missile's board point (x, y, height) `age` s into its fall; sets `d.vel`, its heading in the battle frame. */
@@ -353,16 +355,35 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     fTex = P.Texture.from(fc);
     return mTex;
   };
-  const missileBody = (len) => {
+  // The panel's missile design (`d.look` of the wave: the user, 2026-11-28, "all four in game" to compare 1, 2, 7 and 8 of
+  // the design rounds — render/steamKnightMissiles.js): its texture once, its height in texture pixels, where its lit
+  // seeker sits (a share of the height from the middle toward the nose; null: none) and its nozzle. Any other number is
+  // the plain design above.
+  const looks = new Map();
+  const lookOf = (look) => {
+    const id = Number(look);
+    if (looks.has(id)) return looks.get(id);
+    let l = null;
+    if (MISSILE_DESIGNS[id] && fx?.P) {
+      const c = drawMissileDesign(id);
+      if (c) l = { tex: fx.P.Texture.from(c), h: c.height, seeker: MISSILE_DESIGNS[id].seeker, tail: 0.49 };
+    }
+    if (!l && missileTextures()) l = { tex: mTex, h: M_H, seeker: 0.37, tail: 0.48 };
+    if (l) looks.set(id, l);
+    return l;
+  };
+  const missileBody = (len, look) => {
     const layers = fx?.ctx?.layers;
     if (!missileTextures() || !layers?.fxNormal || !layers?.fxAdd) return null;
+    const l = lookOf(look);
+    if (!l) return null;
     const P = fx.P;
-    const sp = new P.Sprite(mTex), glow = new P.Sprite(gTex), flame = new P.Sprite(fTex);
+    const sp = new P.Sprite(l.tex), glow = new P.Sprite(gTex), flame = new P.Sprite(fTex);
     sp.anchor.set(0.5, 0.5); glow.anchor.set(0.5, 0.5); flame.anchor.set(0.5, 1);
     glow.blendMode = P.BLEND_MODES.ADD; flame.blendMode = P.BLEND_MODES.ADD;
     sp.visible = glow.visible = flame.visible = false;
     layers.fxNormal.addChild(sp); layers.fxAdd.addChild(glow, flame);
-    const b = { sp, glow, flame, until: shellT + len + 0.3, rot: 0 };
+    const b = { sp, glow, flame, until: shellT + len + 0.3, rot: 0, look: l };
     bodies.add(b);
     return b;
   };
@@ -381,22 +402,25 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const h = vn > 1e-6 ? [vel[0] / vn, vel[1] / vn, vel[2] / vn] : [-M_DIR[0], -M_DIR[1], -M_DIR[2]];
     const q = proj(pt[0] + h[0] * 0.5, pt[1] + h[1] * 0.5, pt[2] - h[2] * 0.5);
     if (q && Number.isFinite(q.x) && Math.hypot(q.x - x, q.y - y) > 0.5) b.rot = Math.atan2(q.y - y, q.x - x) - Math.PI / 2;
-    const k = (M_LEN_TILES * s) / M_H, sn = Math.sin(b.rot), cs = Math.cos(b.rot);
+    // (k: the body's texture pixel at the missile's length; kk: the plain design's, which the glow, flame and smoke were
+    // sized against — the same on screen whatever the design's texture size)
+    const L = b.look, k = (M_LEN_TILES * s) / L.h, kk = (M_LEN_TILES * s) / M_H, sn = Math.sin(b.rot), cs = Math.cos(b.rot);
     b.sp.position.set(x, y); b.sp.rotation = b.rot; b.sp.scale.set(k, k); b.sp.visible = true;
-    // the seeker's glow at the nose, blinking
-    const nose = 0.37 * M_H * k;   // the red front's middle (y 120-145 of 152)
-    // (a small blink on the lens, not a blob)
-    b.glow.position.set(x - sn * nose, y + cs * nose); b.glow.scale.set(k * 0.8, k * 0.8);   // (k is per texture pixel: the 2x texture halves it)
-    b.glow.alpha = 0.35 + 0.35 * Math.sin(shellT * 28); b.glow.visible = true;
+    // the seeker's glow at the nose, blinking (a small blink on the lens, not a blob); a design with no seeker has none
+    if (L.seeker != null) {
+      const nose = L.seeker * L.h * k;
+      b.glow.position.set(x - sn * nose, y + cs * nose); b.glow.scale.set(kk * 0.8, kk * 0.8);
+      b.glow.alpha = 0.35 + 0.35 * Math.sin(shellT * 28); b.glow.visible = true;
+    } else b.glow.visible = false;
     // the flame on its tail, pointing back along its heading, flickering
-    const tail = 0.48 * M_H * k, tx = x + sn * tail, ty = y - cs * tail;
+    const tail = L.tail * L.h * k, tx = x + sn * tail, ty = y - cs * tail;
     // (its texture's tip is up, as the body's tail: turned as the body is, it points back — turned 180° more, as it was,
     // it lay under the body, out of sight)
     b.flame.position.set(tx, ty); b.flame.rotation = b.rot;
     const fl = 0.85 + 0.3 * Math.random();
-    b.flame.scale.set(k * 1.5, k * 1.5 * fl); b.flame.visible = true;
+    b.flame.scale.set(kk * 1.5, kk * 1.5 * fl); b.flame.visible = true;
     // the smoke trail: a grey puff every 7 px of its way, growing and fading over a second where it was left
-    const tipX = tx + sn * 64 * k * 1.2, tipY = ty - cs * 64 * k * 1.2;
+    const tipX = tx + sn * 64 * kk * 1.2, tipY = ty - cs * 64 * kk * 1.2;
     if (f.sx == null || Math.hypot(tipX - f.sx, tipY - f.sy) >= 7) {
       f.sx = tipX; f.sy = tipY;
       if (fx._room?.() !== false) {
@@ -702,7 +726,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             if (!tv) return;
             mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
-            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t);
+            queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null);
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land, t);
           });
           break;

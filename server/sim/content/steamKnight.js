@@ -430,7 +430,9 @@ export function steamKnightKit(bb, raw) {
         // the wave's missiles land one after another on a steady beat (the user, 2026-11-28: "Give it a rhythm"; they
         // were spread over the whole 0.53 s gap)
         const gap = AIR_BEAT;
-        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap });
+        // (`look`: the panel's missile design, a look only — render/steamKnightMissiles.js)
+        battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: i, targets: aimed.map((e) => e.id), fall, gap,
+          ...(has(c.missileLook) ? { look: c.missileLook } : {}) });
         const hit = new Set();
         aimed.forEach((e, k) => battle.after(fall + k * gap, () => {
           if (!unit.alive) return;

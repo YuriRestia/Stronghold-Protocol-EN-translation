@@ -43,6 +43,8 @@ const START = Object.freeze({
   shellSize: 0.56,
   // [ASSUMED] the steam shell drawn at 0.61 of its own size coming down: the old shell's width at the same moment of a fall (its drill about 14 px wide, the steam shell's 8 at 0.35), waiting for the user's OK
   shellDownSize: 0.61,
+  // [ASSUMED] the airstrike's missile design starts as design 2 (the sensor-dome) of the user's four picks (1, 2, 7, 8: "all four in game" to compare, 2026-11-28), waiting for the user's pick
+  missileLook: 2,
 });
 
 /** [key, label, unit, start value, step, hint]. */
@@ -62,6 +64,7 @@ const FIELDS = [
   ['airDmg', 'Airstrike damage', '× ATK', START.airDmg, 0.05, 'official Hero Bomb scale: 3 waves of missiles while he is up in a leap; empty = no airstrike'],
   ['airFall', 'Airstrike shell fall time', 's', START.airFall, 0.1, 'official: his bomb shell\'s life; each wave lands before the next fires, so he stays up about 3 × (this + 0.53 s)'],
   ['shellSize', 'Artillery shell size (look only)', '×', START.shellSize, 0.05, 'start value, you set it: the steam shell\'s drawn size going up, 1 = its own; empty = 0.56'],
+  ['missileLook', 'Missile design (look only)', '#', START.missileLook, 1, 'start value, you set it: 1 radio-guided, 2 sensor-dome, 7 drill-head, 8 bunker buster; any other number = the plain white one'],
   ['shellDownSize', 'Artillery shell size falling (look only)', '×', START.shellDownSize, 0.05, 'start value, you set it: the steam shell\'s drawn size coming down, 1 = its own; empty = the size going up'],
   ['airPerWave', 'Airstrike missiles per wave', '', START.airPerWave, 1, 'start value, you set it: the most missiles one wave fires, spread over the enemies; empty = one per enemy'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
