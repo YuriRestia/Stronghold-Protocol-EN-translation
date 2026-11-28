@@ -195,7 +195,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const proj = (x, y, z = 0) => fx._proj(x, y, z);
   // the shells' marks (key → { hs, until }) on the shells' own clock; a range effect at most once a tile per 0.5 s (a
   // burst of 5 on one enemy would stack them)
-  let shellT = 0, airAt = -1, rangeSoundAt = -1, salvoAt = -1;
+  let shellT = 0, airAt = -1, rangeSoundAt = -1;
   const shellMarks = new Map(), rangeAt = new Map();
   // (stick: the mark rides on its enemy as it walks — the user, 2026-11-27: "its mark as well")
   const mark = (key, fxKey, tv, dur) => {
@@ -299,12 +299,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const f = { d, t0: shellT, body, sx: null, sy: null };
     flights.add(f);
     wrapFlight(f, d.fx);
-    // a salvo's incoming sound as its first missile comes into view (audio.js airIncoming; the user, 2026-11-28, picked
-    // it alone, no launch sound): a missile more than 0.15 s after the one before starts a new salvo — the panel's salvo
-    // has its missiles 0.04 s apart and the next salvo 0.36 s on (sandbox-steamknight.js airSalvoGap / airSalvoEvery), so
-    // one cue a salvo; a single file of missiles on the 0.12 s beat is one cue for the wave
-    if (shellT - salvoAt > 0.15) sound('airIncoming');
-    salvoAt = shellT;
+    // (no launch or incoming sound per salvo: the only candidate, HeroBomb[first_state].4, is his own landing's sound in
+    // the client — the user, 2026-11-28: "it's for a giant steam knight landing sound, not a tiny missile")
   };
   /** A missile's board point (x, y, height) `age` s into its fall; sets `d.vel`, its heading in the battle frame. */
   const flightAt = (d, age, out) => {
