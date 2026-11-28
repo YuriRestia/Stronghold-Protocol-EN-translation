@@ -380,7 +380,9 @@ export function steamKnightKit(bb, raw) {
         // (`size` / `sizeDown`: the panel's shell sizes going up and coming down, a look only — the render draws the
         // steam shell at them)
         battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: i, targets: marked.map((e) => e.id), fall, gap,
-          ...(has(cfg().shellSize) ? { size: cfg().shellSize } : {}), ...(has(cfg().shellDownSize) ? { sizeDown: cfg().shellDownSize } : {}) });
+          ...(has(cfg().shellSize) ? { size: cfg().shellSize } : {}), ...(has(cfg().shellDownSize) ? { sizeDown: cfg().shellDownSize } : {}),
+          // (`shell`: the panel's shell design, a look only — Dev 85's PICKS `shellLook`)
+          ...(has(cfg().shellLook) ? { shell: cfg().shellLook } : {}) });
         const live = (e) => e.alive && !e.hidden;
         const taken = new Set();
         marked.forEach((m, k) => battle.after(fall + k * gap, () => {
@@ -394,7 +396,8 @@ export function steamKnightKit(bb, raw) {
           // shells AOE like airstrikes as well")
           const r = has(cfg().artyRadius) ? cfg().artyRadius : 0, x = e.x, y = e.y;
           const amount = unit.s.atk * cfg().artyDmg;
-          battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x, y, target: e.id, r });
+          // (`blast`: the panel's shell blast look, a look only — Dev 85's PICKS `shellBlast`)
+          battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x, y, target: e.id, r, ...(has(cfg().shellBlast) ? { blast: cfg().shellBlast } : {}) });
           for (const f of battle.enemies) {
             if (!f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
             if ((f === e || inBlast(f, x, y, r)) && amount > 0) battle.dealDamage(unit, f, { amount, type: dmgType, isSkill: true, tags: ['steamKnight', 'artillery'] });
@@ -490,7 +493,8 @@ export function steamKnightKit(bb, raw) {
           const hit = new Set();
           const x = e.x, y = e.y, r = has(cfg().airRadius) ? cfg().airRadius : 0;
           const amount = unit.s.atk * cfg().airDmg;
-          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x, y, target: e.id, r });
+          // (`blast`: the panel's missile blast look, a look only — Dev 85's PICKS `missileBlast`)
+          battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x, y, target: e.id, r, ...(has(cfg().missileBlast) ? { blast: cfg().missileBlast } : {}) });
           for (const f of battle.enemies) {
             if (hit.has(f) || !f.alive || f.hidden || !canTargetEnemy(unit, f, SHELL)) continue;
             if ((f === e || inBlast(f, x, y, r)) && amount > 0) {
