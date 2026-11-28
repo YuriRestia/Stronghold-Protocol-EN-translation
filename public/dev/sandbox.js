@@ -97,6 +97,7 @@ import { diySlotIds, diySlot, diyPool, diyRecord, isPrototypePick, lockedSelecti
 import * as W from './sandbox-waves.js';
 import * as V from './sandbox-variants.js';
 import { mountSteamKnightPanel } from './sandbox-steamknight.js';
+import { mountBoardCoords } from './sandbox-coords.js';
 import { renderOverlay, operatorGroups, itemGroups, HoldControls } from './sandbox-ui.js';
 import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
@@ -1943,6 +1944,8 @@ async function main() {
   $('bank-next').onclick = () => bank(true);
 
   sb.view = view;
+  // the board's row / column numbers (sandbox-coords.js): the battle's field, else the round's prep field
+  sb.coords = mountBoardCoords(view, () => battleField?.rect ?? template?.spec?.rect ?? null);
   sb.units = () => board.map(({ uid, ...u }) => u);
   // the skill hold of board unit i, changed mid-battle (the step hook reads it every step: holdSkill) — a proof capture turns
   // a skill on, then off, at the moments it records (crew-tools capture.mjs --at)

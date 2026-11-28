@@ -288,7 +288,11 @@ that hops tile to tile (`relocate` keeps `_occ` and his block true) toward the n
 `tick` hook (drop, stance, dash, blow, leap, fight). It exists only with `battle.flags.steamKnight`; a battle without it
 never reaches the file. The Victoria bond calls him in (`callSteamKnight`): a tick hook waits for a bond member in danger
 (half HP or knocked out) or the panel's fallback timer, then spawns him hidden and untouchable for the entrance
-airstrike, whose waves run on a plan fixed at the call, and drops him onto that operator's tile.
+airstrike, whose waves run on a plan fixed at the call, and drops him onto that operator's tile. After that a steam
+gauge (not a timer) opens his leaps, and each one passes a stay-or-go check: in both futures the enemies walking to the
+blue box are caught by blockers with a free slot on their `grid.findPath` path, and going (his hold released, his slots
+at the landing once he is down) must leak fewer lives, then less strength, than staying — or no more, for a Victorian
+in danger or his own full-gauge leap. The check runs once a tick at most, only while a leap is affordable.
 
 假想敌：淤困 (`enemy_9007_acelem`) is an exception to the usual block-contact position: on attachment it blinks to
 the blocker's tile centre and holds 自缚 until the block ends (PRTS 假想敌：淤困). Its content kit clears the cached
