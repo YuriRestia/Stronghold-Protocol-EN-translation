@@ -189,7 +189,9 @@ export function steamKnightKit(bb, raw) {
       unit.base.blockCnt = has(cfg().blockCnt) ? Math.floor(cfg().blockCnt) : 0;
       // his own walking speed: an ally's base is 0 (units.js), so he walked on the Boost's +0.3 alone
       // [src: official enemy_database enemy_1533_stmkgt level 0 attributes moveSpeed 0.5]
-      unit.base.moveSpeed = num(battle.data.getEnemy(STEAM_KNIGHT_ID)?.stats?.moveSpeed, 0);
+      // (the normalized enemy record carries it at the top, simdata.js normalizeEnemy — `.stats.moveSpeed` read nothing,
+      // so he walked 0.15 / 0.3 tiles/s instead of the user's 0.4 / 0.55)
+      unit.base.moveSpeed = num(battle.data.getEnemy(STEAM_KNIGHT_ID)?.moveSpeed, 0);
       // his swing at its natural speed (the user, 2026-11-28: "Natural speed" — at his 5 s unpressurized interval the clip
       // was stretched to 0.4×, "like everything is played in slow motion"): his attack clip may play faster with attack
       // speed but never slower than its own 2 s (maxScale 1, read by ai.js allyCastWindup; the view times the clip from

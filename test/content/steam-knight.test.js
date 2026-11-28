@@ -1288,6 +1288,20 @@ test('threat: equal lives, strength decides — he goes for a strong threat, sta
   assert.equal(weak.leap, null, 'keeps a strong one over a weak one');
 });
 
+test('his walk: the official base move speed 0.5 + his own 0.3, 0.4 tiles/s; boosted 0.55 tiles/s (the user\'s numbers)', () => {
+  // (the game data, not a test record: the official enemy_1533_stmkgt moveSpeed 0.5 [src: data/enemies.json])
+  const h = makeBattle({ timeLimit: 600, autoFinish: false, seed: 3, flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, gaugeSec: 0 } }, units: [], enemies: [] });
+  h.step();
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.step();
+  assert.equal(k.base.moveSpeed, 0.5, 'the official base');
+  const tiles = (u) => Math.round(u.s.moveSpeed * 0.5 * 1000) / 1000;   // × MOVE_SCALE 0.5 [src: server/sim/constants.js]
+  assert.equal(tiles(k), 0.4);
+  h.b.addBuff(k, { key: 'sk:boosted', persist: true, mods: { moveFlat: 0.3 } });   // (the Boost's step, as the pressurized buff)
+  assert.equal(tiles(k), 0.55);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('pressurized (Boost_A to 0 %): +100 attack speed (his second form\'s), 30 % less damage taken, +1 block, the Pile Driver charging double', () => {
   const h = field({ panel: { ...PANEL, blockCnt: 2, gaugeSec: 0, gaugeDrain: 0.5 } });
   h.spawn('enemy_elite', { pos: [10, 9] });   // somewhere to leap to
