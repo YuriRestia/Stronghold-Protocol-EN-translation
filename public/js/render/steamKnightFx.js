@@ -262,8 +262,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     jets.delete(id);
   };
 
-  /** Start official loops on his mount points, held until stopHeld; false when none could play. */
-  const holdOn = (id, v, keys) => {
+  /** Start official loops on his mount points (`skip` s into their timelines), held until stopHeld; false when none could play. */
+  const holdOn = (id, v, keys, skip = 0) => {
     if (!v || id == null) return false;
     const e = held.get(id) || { keys: new Set(), hs: [] };
     held.set(id, e);
@@ -279,8 +279,19 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // the user, 2026-11-27, against the official thrust)
       // (the reskin's twin at the size it was made for; his own effects at his — the pile glows stay his in either look)
       const twinned = v.skLook === 'empire' && EMPIRE_FX[k];
-      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: twinned ? BODY_K_EMPIRE : BODY_K });
+      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: twinned ? BODY_K_EMPIRE : BODY_K, ...(skip > 0 ? { skip } : {}) });
       if (h) { e.keys.add(k); e.hs.push(h); any = true; }
+      // (a start past 1 s: the effect system advances a late start by at most 1 s (render/vfx/system.js `skip`), so the
+      // rest is advanced here once the effect is built)
+      const rest = skip - 1;
+      if (h && rest > 0) {
+        const go = (n) => {
+          if (h.done || h.cancelled) return;
+          if (h.effect) h.effect.update(rest);
+          else if (n > 0) setTimeout(() => go(n - 1), 16);
+        };
+        go(60);
+      }
     }
     return any;
   };
@@ -1086,10 +1097,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the official Zantetsuken (index.json units.enemy_1533_stmkgt.skills.zantetsuken, a MultiMeleeAttack): its
           // ON_CAST_START loops start_01 (steam) / start_02 (the pile's glow: weapon_glow_01 on the bone Weapon_Hc, lit 1 s
           // in, flaring at 2.2 s, over a 7.3 s clip — the 5 s charge and the thrust) now, until ON_CAST_END (bunkerEnd);
-          // start_03 (ON_SPELL_ON) and the exhaust steam (ON_SPELL_END) come with the strike (spell)
+          // start_03 (ON_SPELL_ON) and the exhaust steam (ON_SPELL_END) come with the strike (spell).
+          // The Pile Driver's quick draw starts his clip `from` s in (Dev 87: the sim's pileDrawFrom, `windup` = 5 − from):
+          // the loops start as far into their own timelines, so the glow is lit at the draw and flares with his skeleton
+          // (they used to start at their frame 0, every beat `from` s late). The boost's `stance` keeps 0.
           stopHeld(id);
           douse(id);
-          if (!holdOn(id, v, ['stmkgt_skill_01_start_01', 'stmkgt_skill_01_start_02'])) {
+          const from = d.kind === 'pileStance' && Number(d.from) > 0 ? Number(d.from) : 0;
+          if (!holdOn(id, v, ['stmkgt_skill_01_start_01', 'stmkgt_skill_01_start_02'], from)) {
             const got = ['start_01', 'start_02'].map((n) => official(`stmkgt_skill_01_${n}`, x, y));
             if (!got.some(Boolean)) fx.ring(x, y, 0, 0.2, 1.2, HOT, 0.4, 'shock');
           }
