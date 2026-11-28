@@ -545,13 +545,22 @@ export function steamKnightKit(bb, raw) {
 
       /** The stance's pick, taken at once when the charge ends (the user, 2026-11-24: no waiting): an elite or boss in the
        *  lane first, else the farthest enemy in it — the longest boost does the most damage — and none ends the bunker. */
-      const pickLaneTarget = (dir, skip = []) => {
-        const { hits } = lane(battle, Math.round(unit.y), Math.round(unit.x), dir, groundFoes(battle, unit).filter((e) => !skip.includes(e)));
-        if (!hits.length) return null;
-        const big = hits.filter((h) => isBig(h.e));
-        const pool = big.length ? big : hits;
-        pool.sort((a, b) => b.along - a.along);
-        return pool[0].e;
+      /**
+       * The Breakthrough Charge's target (the user, 2026-11-28: "the elite priority for breakthrough charge isnt working
+       * that quite well … the fans seems a lot more annoying"; then "alright, let's go with this"): of the enemies in his
+       * straight lanes `dirs` from his tile (each as far as it is clear), first the most urgent threat to the blue box (the
+       * first that leaks if he stays: threatView), else the strongest (his hits to kill it: hitsToKill, its HP now after its
+       * DEF / RES), the farther on a tie. No rank check: an elite is first only when it is the stronger. { e, dir } or null.
+       */
+      const pickChargeTarget = (dirs, skip = []) => {
+        const foes = groundFoes(battle, unit).filter((e) => !skip.includes(e));
+        const r = Math.round(unit.y), c = Math.round(unit.x), cands = [];
+        for (const dir of dirs) for (const h of lane(battle, r, c, dir, foes).hits) cands.push({ e: h.e, dir, along: h.along });
+        if (!cands.length) return null;
+        for (const w of threatView().stay.leaked) { const hit = cands.find((x) => x.e === w.e); if (hit) return hit; }
+        const strength = (e) => Math.min(1e9, hitsToKill(e));
+        cands.sort((a, b) => strength(b.e) - strength(a.e) || b.along - a.along || a.e.id - b.e.id);
+        return cands[0];
       };
 
       const endBunker = () => {
@@ -828,7 +837,7 @@ export function steamKnightKit(bb, raw) {
         const pushes = [], away = awayFromBox();
         for (const { e, k, blocked: b } of hits) {
           // the push away from the blue box, dead or alive (the user, 2026-11-25 / 2026-11-28), by its own panel force
-          pushes.push(readyAwayPush(e, c.zanPushForce, away));
+          pushes.push(readyAwayPush(e, c.zanPushForce, away, first.includes(e)));
           const pierce = b && has(c.pilePierce) ? Math.min(1, c.pilePierce) : 0;
           if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierce, tags: ['steamKnight', 'pileDriver'] });
           if (b && e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
@@ -878,7 +887,11 @@ export function steamKnightKit(bb, raw) {
        * the push-immune stay, as in readyPush. A slide a wall or the field's edge cuts short hurts a survivor: `wallDmg` ×
        * ATK physical (panel). A body slides the same way, with no wall hit.
        */
-      const readyAwayPush = (e, force, a) => {
+      // `through`: an enemy at his body (one he blocks, or the one in front he strikes) may be pulled through him; one farther
+      // down the stake's line on his box side only takes the hit (the user, 2026-11-28: "box side enemies should only take
+      // damage in the case, it's would be much weirder when the pile extends forward but the enemies get pulled towards
+      // him")
+      const readyAwayPush = (e, force, a, through = true) => {
         if (typeof force !== 'number' || !Number.isFinite(force) || (e.alive && !battle._displaceable(e))) return () => {};
         const level = battle.forceLevel(e, force);
         return () => {
@@ -888,6 +901,7 @@ export function steamKnightKit(bb, raw) {
           const vx = e.x - unit.x, vy = e.y - unit.y, d = hypot(vx, vy);
           let dir = d > 0.05 ? [vy / d, vx / d] : a, dist = tiles;
           if (vy * a[0] + vx * a[1] < -1e-6) {   // his box side: through him, on past him
+            if (!through) return;
             const fx = unit.x + a[1] * tiles - e.x, fy = unit.y + a[0] * tiles - e.y;
             dist = hypot(fx, fy); dir = [fy / dist, fx / dist];
           }
@@ -1000,7 +1014,7 @@ export function steamKnightKit(bb, raw) {
       };
       /** The next best target of a boost under way: the charge's own pick in the lane ahead, else the foremost he drags. */
       const retarget = (d) => {
-        let t = pickLaneTarget(d.dir, [...d.dragged, d.target]);
+        let t = pickChargeTarget([d.dir], [...d.dragged, d.target])?.e ?? null;   // (on along the boost's own lane)
         if (!t) {
           const al = (e) => (e.y - unit.y) * d.dir[0] + (e.x - unit.x) * d.dir[1];
           for (const e of d.dragged) if (e.alive && !e.hidden && canTargetEnemy(unit, e, PROFILE) && (!t || al(e) > al(t) + 1e-9)) t = e;
@@ -1301,13 +1315,21 @@ export function steamKnightKit(bb, raw) {
             break;
           case 'stance': {
             contactBlock();   // he holds his ground while the pile presses (the user, 2026-11-24)
-            if (sk.t < sk.stanceDur - 1e-9) break;
-            // the pick is taken the moment the charge ends (the user, 2026-11-24: no waiting for an elite): the lane's
-            // best — an elite or boss, else the farthest enemy — and no target ends the bunker
-            const tgt = sk.target && sk.target.alive ? sk.target : pickLaneTarget(sk.dir);
-            if (!tgt) { endBunker(); break; }
-            sk.target = tgt;
-            startDash(tgt);
+            if (sk.t < sk.stanceDur - 1e-9) {
+              // he faces the way he will boost as he winds up, so the launch turns nothing (the user, 2026-11-28: "it looks
+              // kinda odd for him to face left to windup for so long only to flips right the moment he attacks"); an
+              // up / down lane keeps his facing
+              const p = pickChargeTarget(CARDINAL);
+              if (p) faceBy(p.dir[1]);
+              break;
+            }
+            // the pick is taken the moment the charge ends (the user, 2026-11-24: no waiting for an elite), in any of his
+            // four lanes (pickChargeTarget; the boost goes that way), and no target ends the bunker
+            const pick = pickChargeTarget(CARDINAL);
+            if (!pick) { endBunker(); break; }
+            sk.dir = pick.dir;
+            sk.target = pick.e;
+            startDash(pick.e);
             break;
           }
           case 'dash': {
@@ -1357,7 +1379,12 @@ export function steamKnightKit(bb, raw) {
             break;
           case 'zan': {
             contactBlock();   // he blocks through the Zantetsuken's charge too (the user, 2026-11-24)
-            if (sk.t < (sk.windup ?? CLIP.stanceBeginLen) - 1e-9) break;
+            if (sk.t < (sk.windup ?? CLIP.stanceBeginLen) - 1e-9) {
+              // he keeps facing the enemies he holds as he winds up (the side the stake drives into at the hit)
+              const live = unit.blocking.filter((e) => e.alive);
+              if (live.length) faceBy(live.reduce((s, e) => s + e.x, 0) / live.length - unit.x);
+              break;
+            }
             setPhase('zanBlow', { target: sk.target, zanHit: false });
             // lead 0: the clip and the hit play on one feed, so its strike frame is the hit (the form's own 0.2 s lead put
             // the pile out before the hit's sound and burst — the user, 2026-11-24)
