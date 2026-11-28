@@ -429,6 +429,45 @@ test('the airstrike: he stays up for 3 waves, each down before the next, coverin
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('each airstrike missile launches from his flight path, from where he leapt to where he lands', () => {
+  // (the user, 2026-11-28: "it feels like he's just hovers in place in the air above the screen ... then immediately
+  // lands"; "make it so the missiles starts along his flight path, so that it actually feels like he's flying and shooting")
+  const strike = (extra) => {
+    const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
+      flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.4, airRadius: 1, airPerWave: 16, airSalvo: 4, airSalvoGap: 0.04, airSalvoEvery: 0.36, ...extra } }, units: [], enemies: [] });
+    h.step();
+    h.spawn('enemy_elite', { pos: [10, 9] });
+    h.spawn('enemy_norm', { pos: [7, 12] });
+    const k = spawnSteamKnight(h.b, 'p1');
+    h.runUntil(() => k.mem.sk.phase === 'air', 60);
+    const from = { x: k.x, y: k.y };
+    h.runUntil(() => k.mem.sk.phase === 'drop', 20);
+    const to = skFx(h, 'landing').at(-1);
+    assert.ok(Math.hypot(to.x - from.x, to.y - from.y) > 1, `he travels: ${JSON.stringify([from, to])}`);
+    // every launch point on the line from `from` to `to`, at its share of the way (fx values are rounded to 0.01)
+    const L = Math.hypot(to.x - from.x, to.y - from.y), fs = [];
+    for (const w of skFx(h, 'airShot')) {
+      assert.equal(w.ox.length, w.targets.length);
+      w.ox.forEach((x, j) => {
+        const f = ((x - from.x) * (to.x - from.x) + (w.oy[j] - from.y) * (to.y - from.y)) / (L * L);
+        const off = Math.abs((x - from.x) * (to.y - from.y) - (w.oy[j] - from.y) * (to.x - from.x)) / L;
+        assert.ok(off < 0.02 && f > -0.01 && f < 1.01, `launch ${x}, ${w.oy[j]} off his path`);
+        fs.push(f);
+      });
+    }
+    // launched in order along the way: from the start (where he leapt) to near its end (his last missile's dive before he lands)
+    for (let j = 1; j < fs.length; j++) assert.ok(fs[j] >= fs[j - 1] - 0.01, `in order: ${fs.map((f) => f.toFixed(2))}`);
+    // (the first leaves a tick into the air phase; the last 0.4 s, its dive, before he comes down)
+    assert.ok(fs[0] < 0.05 && fs.at(-1) > 0.75, `the whole way: ${fs[0].toFixed(2)} to ${fs.at(-1).toFixed(2)}`);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return fs;
+  };
+  strike({});
+  // one long salvo: still spread over the whole way, not one point
+  const one = strike({ airWaves: 1, airSalvo: 16, airSalvoGap: 0.1 });
+  assert.ok(new Set(one.map((f) => f.toFixed(2))).size > 10, `spread: ${one.map((f) => f.toFixed(2))}`);
+});
+
 test('the airstrike lands in salvos and its waves can overlap, as the panel sets them', () => {
   const panel = { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 0.2, airPerWave: 6, airWaves: 2, airSalvo: 3, airSalvoGap: 0.05, airSalvoEvery: 0.4, airOverlap: 0.3 };
   // the plan itself: salvo k·0.4 s, missile j of a salvo +j·0.05 s
@@ -470,28 +509,24 @@ const packedStrike = (extra = {}) => {
   return { h, k, foes, hp0 };
 };
 
-test('every airstrike missile does its own damage, an enemy at most once a salvo (the user, 2026-11-28: "Each missile hits")', () => {
-  // one missile a salvo: each blast hits every enemy within its 1 tile
-  {
-    const { h, k, foes, hp0 } = packedStrike();
-    const hits = skFx(h, 'airHit');
-    assert.equal(hits.length, 30);
-    foes.forEach((e, i) => {
-      const n = hits.filter((d) => (e.x - d.x) ** 2 + (e.y - d.y) ** 2 <= d.r * d.r + 1e-9).length;
-      assert.ok(n > 3, `more than one hit a wave: ${n}`);
-      assert.ok(Math.abs(hp0[i] - e.hp - n * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} = ${n} x 0.5 ATK`);
-    });
-    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
-  }
-  // the whole wave in one salvo of 10: its overlapping blasts do not stack, one hit a wave
-  {
-    const { h, k, foes, hp0 } = packedStrike({ airSalvo: 10, airSalvoGap: 0.02 });
-    foes.forEach((e, i) => assert.ok(Math.abs(hp0[i] - e.hp - 3 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} = 3 x 0.5 ATK`));
-    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
-  }
+/** Each enemy's damage is 0.5 ATK for every blast that reached it. */
+const blastsEach = (h, k, foes, hp0) => {
+  const hits = skFx(h, 'airHit');
+  foes.forEach((e, i) => {
+    const n = hits.filter((d) => (e.x - d.x) ** 2 + (e.y - d.y) ** 2 <= d.r * d.r + 1e-9).length;
+    assert.ok(n > 3, `more than one hit a wave: ${n}`);
+    assert.ok(Math.abs(hp0[i] - e.hp - n * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp} = ${n} x 0.5 ATK`);
+  });
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+};
+
+test('every airstrike missile hits every enemy its blast reaches, salvos or not (the user, 2026-11-28: "Each missile hits")', () => {
+  // (and: "you get hit by 2 missiles, and yet you take damage from 1??? that's plain stupid")
+  { const { h, k, foes, hp0 } = packedStrike(); assert.equal(skFx(h, 'airHit').length, 30); blastsEach(h, k, foes, hp0); }
+  { const { h, k, foes, hp0 } = packedStrike({ airSalvo: 10, airSalvoGap: 0.02 }); blastsEach(h, k, foes, hp0); }
 });
 
-test('the airstrike fires its whole airPerWave even when the enemies stand packed, each still hit once a wave', () => {
+test('the airstrike fires its whole airPerWave even when the enemies stand packed, every missile hitting', () => {
   const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, airDmg: 0.5, airFall: 0.5, airRadius: 1, airPerWave: 10, airSalvo: 10, airSalvoGap: 0.02 } }, units: [], enemies: [] });
   h.step();
@@ -514,9 +549,8 @@ test('the airstrike fires its whole airPerWave even when the enemies stand packe
     assert.equal(n.size, 6);
     assert.ok(Math.max(...n.values()) <= 2, JSON.stringify([...n]));
   }
-  // damage is still once a wave: 3 x 0.5 ATK each
-  foes.forEach((e, i) => assert.ok(Math.abs(hp0[i] - e.hp - 3 * 0.5 * k.s.atk) < 1e-6 * k.s.atk + 1, `${hp0[i] - e.hp}`));
-  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+  // every blast that reached an enemy hit it
+  blastsEach(h, k, foes, hp0);
 });
 
 test('the airstrike waves hold at most airPerWave missiles, spread: the enemies the last waves missed come first', () => {
