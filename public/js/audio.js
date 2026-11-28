@@ -1721,7 +1721,7 @@ export class AudioManager {
    * of the dash (spine event zan_hold: e_atk_stmwpn_d2), the blow's ON_ABILITY_ON (e_imp_stmwpn_d) and the skill hit
    * (e_imp_stmkgt_h1), a shove's normal hit (e_imp_stmwpn_n). The official second hit (e_imp_stmkgt_h2) and the death
    * sound (e_atk_stmkgtdie) are in neither local client: absent.
-   * @param {'stance'|'hold'|'dash'|'boost'|'impact'|'landing'|'shove'} kind
+   * @param {'stance'|'hold'|'dash'|'boost'|'impact'|'landing'|'shove'|'takeoff'|'mark'|'lockOn'|'fall'} kind
    */
   playSteamKnight(kind) {
     const E = '/assets/audio/sfx/enemy/', K = STEAM_KNIGHT_AUDIO;
@@ -1734,6 +1734,12 @@ export class AudioManager {
     const bank = { maxSoundAllowed: 4, popOldest: true,
       sounds: { 'enemy/e_imp/e_imp_stmkgt_h1.mp3': pitch, [`${K}e_imp_stmkgt_h2.mp3`]: pitch } };
     const BOMB_HIT = [{ ...H1, pool: 'sk.bombHit', bank }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.bombHit', group: 'Battle_BE_NImp', bank }];
+    // his leap's own banks, HeroBomb[first_state] sub-ability n (.1 FlyToMoon, .2 MarkMaxHpDes, .3 BombAttack, .4
+    // DownToTile): each one file, pitch 0.8-1.2, at most 2 at once, the oldest giving way, on Battle_BE_NAtk [src:
+    // audio_data soundFXBanks battle.ON_ABILITY_START.HeroBomb[first_state].1 / ON_ABILITY_HIT .2 / ON_ABILITY_START .3 /
+    // ON_ABILITY_HIT .4]. The manifest has no pool for them, so their rules ride along (`bank`)
+    const leap = (n, on, url, path, gain) => ({ url, pool: `battle.${on}.HeroBomb[first_state].${n}`, group: 'Battle_BE_NAtk', ...(gain ? { gain } : {}),
+      bank: { maxSoundAllowed: 2, popOldest: true, sounds: { [path]: pitch } } });
     const PARTS = {
       stance: [{ url: `${E}e_atk/e_atk_stmwpn_d1.mp3`, pool: 'battle.ON_ABILITY_START.enemy_1533_stmkgt.Zantetsuken' }],
       // the stance clip's OnPlayAudio(zan_hold) event (bank battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.zan_hold).
@@ -1754,8 +1760,20 @@ export class AudioManager {
       // adds his first hit and an explosion's low end. Which layers and how loud is a look, no official mix
       zanHit: [{ url: `${K}e_imp_rhcarcrash.mp3`, pool: 'sk.crunch', group: 'Battle_BE_NImp', gain: 1.4 }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.h2', group: 'Battle_BE_NImp' }, { url: `${E}e_imp/e_imp_stmwpn_d.mp3`, pool: 'battle.ON_ABILITY_ON.enemy_1533_stmkgt.Zantetsuken' }],
       impact: [{ url: `${K}e_imp_rhcarcrash.mp3`, pool: 'sk.crunch', group: 'Battle_BE_NImp', gain: 1.6 }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.h2', group: 'Battle_BE_NImp', gain: 1.2 }, { url: `${K}e_imp_explo.mp3`, pool: 'sk.explo', group: 'Battle_BE_NImp', gain: 1.2 }, { url: `${E}e_imp/e_imp_stmwpn_d.mp3`, pool: 'battle.ON_ABILITY_ON.enemy_1533_stmkgt.Zantetsuken' }],
-      // the leap's take-off: his own official sound [src: audio_data soundFXBanks battle.ON_ABILITY_START.HeroBomb[first_state].1]
-      takeoff: [{ url: `${K}e_atk_stmkgt_h.mp3`, pool: 'battle.ON_ABILITY_START.HeroBomb[first_state].1', group: 'Battle_BE_NAtk' }],
+      // the leap's take-off (FlyToMoon's start): his own official sound
+      takeoff: [leap(1, 'ON_ABILITY_START', `${K}e_atk_stmkgt_h.mp3`, `${K}e_atk_stmkgt_h.mp3`)],
+      // his targets picked, once a leap (the airstrike's first wave: render/steamKnightFx.js): MarkMaxHpDes's hit, the mark
+      // sting, at its bank's volume 2 [src: audio_data soundFXBanks battle.ON_ABILITY_HIT.HeroBomb[first_state].2 minVolume 2,
+      // maxVolume 2], then BombAttack's start, the lock-on. Both sub-abilities start as FlyToMoon ends, the mark first, with
+      // no pre-delay and no wait for a clip event [src: client bundle battle/enm_pfb_18.ab enemy_1533_stmkgt
+      // HeroBomb[first_state] MarkMaxHpDes / BombAttack _preDelay 0, _waitForAttackEvent 0]
+      mark: [leap(2, 'ON_ABILITY_HIT', `${E}e_atk/e_atk_martyrselect.mp3`, 'enemy/e_atk/e_atk_martyrselect.mp3', 2)],
+      lockOn: [leap(3, 'ON_ABILITY_START', `${E}e_skill/e_skill_stmblock_u.mp3`, 'enemy/e_skill/e_skill_stmblock_u.mp3')],
+      // his fall (DownToTile's hit): as Skill_2_End starts, 0.4 s before his feet touch the ground — DownToTile has no
+      // pre-delay and waits for no clip event [src: enm_pfb_18.ab DownToTile _animKey Skill_2_End, _preDelay 0,
+      // _waitForAttackEvent 0; dump.cs AbstractAnimatedAbility._preDelay Inspect("waitForAttackEvent", False)], and
+      // Skill_2_End_A has no events [src: enemy_1533_stmkgt.skel]
+      fall: [leap(4, 'ON_ABILITY_HIT', `${E}e_atk/e_atk_sfsuiborn_u.mp3`, 'enemy/e_atk/e_atk_sfsuiborn_u.mp3')],
       // [src: audio_data soundFXBanks battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.first_die]
       die: [{ url: `${K}e_atk_stmkgtdie.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.first_die', group: 'Battle_BE_NAtk' }],
       // the laser blade: an ON_ABILITY_START bank, so it starts with the arm's rise (the cast), not at the strike; it peaks

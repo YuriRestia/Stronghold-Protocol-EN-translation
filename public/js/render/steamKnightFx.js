@@ -64,6 +64,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     return !!h;
   };
   const leapOk = new Map();    // knight id → his leap's official window started (its end plays the landing)
+  const markDue = new Set();   // knight ids whose airstrike has not picked its targets yet (the mark and lock-on sounds)
   const marks = new Map();     // knight id → the marker loop on the enemy he boosts at
   const steam = new Map();     // knight id → the Boost's steam loop, held on him (follow) until he dies
   const held = new Map();      // knight id → { keys: Set, hs: [] } the Zantetsuken loops on him until its cast ends
@@ -971,6 +972,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the panel's look (sandbox `sk-look`): the Armor of the Empire texture on his own skeleton; the view swaps its
           // model in place (units.js _modelEntry → retryAssets)
           if (v && (d.look === 'empire') !== (v.skLook === 'empire')) { v.skLook = d.look === 'empire' ? 'empire' : null; v.retryAssets?.(); }
+          // his fall: DownToTile's own sound as the landing clip starts (audio.js 'fall'), the first drop and every leap
+          sound('fall');
+          markDue.delete(id);   // an airstrike with no wave (no enemies) picks no targets
           // the steam stays on him from the first drop (Boost: always on): the official loop on his own mount point, held
           // with `follow` so it moves with him (and `frame` stops it when he dies). Without the hold it stayed where he
           // first landed and never stopped (the code review, 2026-11-24)
@@ -989,6 +993,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
         case 'entrance':   // (Dev 87's piece 1) he is on his way: warm his view on his landing tile before he spawns
           warmSoon(id, x, y, d.touchdownIn);
+          if (id != null) markDue.add(id);   // its airstrike's first wave plays the mark and the lock-on
           break;
         case 'boost':   // (when the sim sends it) his Boost: Boost_A now, the heat from stepBoost
           if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); pressurize(id, v); }
@@ -1049,6 +1054,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // a guided missile on every enemy, missile k landing at fall + offs[k] (the sim's salvo plan, airOffsets); its mark
           // and its ground square (counting down to the hit, gone with it) ride on the enemy
           const fall = Number(d.fall) || 0, offs = Array.isArray(d.offs) ? d.offs : null;
+          // the first wave of a leap's (or the entrance's) airstrike: his targets are picked — the mark sting and the
+          // lock-on, once (audio.js playSteamKnight 'mark' / 'lockOn')
+          if (markDue.delete(id)) { sound('mark'); sound('lockOn'); }
           // (each missile flies from where he is in the sky as it launches, `ox, oy`: his flight from where he leapt to where
           // he lands; without them the whole wave from x, y)
           const origin = Number.isFinite(x) && Number.isFinite(y) ? fanOrigin(x, y) : null;
@@ -1081,6 +1089,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         case 'leapUp': {
           sound('takeoff');
+          // an airstrike leap picks its targets in the air (its first airShot); the artillery leap's opening has its own
+          // mark sound (audio.js 'arty')
+          if (id != null && d.ranged === 'air') markDue.add(id); else markDue.delete(id);
           if (v) v.skUp = true;     // in the air: the stand-in plays no Boost_A until he lands (stepBoost)
           // the official HeroBomb window (slot 2 of his record): FlyToMoon's start effects now, DownToTile's end at its end
           const ok = !!(v && wiring.enemyCast?.(v, 2, 1.2));
