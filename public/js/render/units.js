@@ -3560,27 +3560,26 @@ const SK_ARM = /^(L_Arm|L_Hand|L_Forearm|Chains|Weapon_H)/;
 // for the user's look
 const SK_ARM_NEAR = Object.freeze({ along: 2.5, across: 1.2 });
 /**
- * After every view has its key (render/app.js, each frame): the arm layer goes over the enemies near him on the side its
- * pile bunker points to, and under the ones near him on his back side (the user, 2026-11-28: "his pile bunker should be
- * above enemies that are in front of him, under enemies behind him"). The side is where the arm is drawn on screen, so
- * it follows his facing. Only those enemies move the arm; his body and everyone else keep their depth order, and the arm
- * never sinks under his own body.
+ * After every view has its key (render/app.js, each frame): the arm layer goes over every ally near him (the operators
+ * he guards: the user, 2026-11-28, saw it "above vina but below horn") and over the enemies near him on the side he
+ * faces, under the ones near him at his back (the user: "his pile bunker should be above enemies that are in front of
+ * him, under enemies behind him"). The side is his facing on the board (visFacing: −1 left, +1 right), which only
+ * changes when he turns — taken from where the arm was drawn, it flipped as the boost and the Zantetsuken swung the arm
+ * across his body ("it just seems random whether the PB is above or below the enemy"). Only those units move the arm;
+ * his body and everyone else keep their depth order, and the arm never sinks under his own body.
  * @param {any} k the Steam Knight's view (ctx.skFront.v), or nothing
  * @param {Iterable<any>} views every unit view
  */
 export function steamKnightArmSort(k, views) {
   const arm = k?._skArm;
   if (!arm || !arm.on || !k.alive || k.lift > 0 || k.destroyed) return;
-  let ax = 0, n = 0;
-  for (const c of arm.parts) { if (c.worldTransform) { ax += c.worldTransform.tx; n++; } }
-  if (!n) return;
-  const side = Math.sign(ax / n - k.root.worldTransform.tx) || 1;
+  const side = k.visFacing < 0 ? -1 : 1;
   let lo = -Infinity, hi = Infinity;
   for (const e of views) {
-    if (!e || e === k || !e.isEnemy || !e.alive || e.destroyed || !e.root) continue;
+    if (!e || e === k || !e.alive || e.destroyed || !e.root || e.down) continue;
     const along = (e.x - k.x) * side, across = Math.abs(e.y - k.y);
     if (across > SK_ARM_NEAR.across || Math.abs(along) > SK_ARM_NEAR.along) continue;
-    if (along > 0) lo = Math.max(lo, e.root.zIndex); else hi = Math.min(hi, e.root.zIndex);
+    if (!e.isEnemy || along > 0) lo = Math.max(lo, e.root.zIndex); else hi = Math.min(hi, e.root.zIndex);
   }
   let z = k._skArmZ;
   if (lo > -Infinity) z = Math.max(z, lo + 0.0005);
