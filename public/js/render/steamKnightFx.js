@@ -167,6 +167,21 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     sound('warm');
     // (the Armor of the Empire twins too: loaded only when they are needed, a late one-shot is dropped)
     try { preload?.([...STEAM_KNIGHT_FX_KEYS, ...Object.values(EMPIRE_FX)]); } catch { /* the procedural look alone */ }
+    warmMissiles();
+  };
+  // The missile looks drawn and sent to the GPU ahead (when he first shows), not on the airstrike's first missile: drawn
+  // then, the canvases, their textures' upload and the sheath's held the frame (a capture of the user's link stood still
+  // about 0.6 s as the first salvo came in)
+  const warmMissiles = () => {
+    try {
+      if (!missileTextures()) return;
+      const tex = [mTex, gTex, fTex];
+      for (const id of [0, ...Object.keys(MISSILE_DESIGNS).map(Number)]) { const l = lookOf(id); if (l) tex.push(l.tex); }
+      const sh = sheathSprite();
+      if (sh) { tex.push(sh.texture); sh.destroy(); }
+      const r = fx?.ctx?.renderer, prep = r?.prepare || r?.plugins?.prepare;
+      for (const t of tex) if (t) prep?.upload?.(t);
+    } catch { /* drawn on first use instead */ }
   };
   const has = (key) => !!(ofx?.active && ofx.lib.has(key));
   /** An official effect at a board point; null when it cannot play (the caller falls back to the procedural look). */
@@ -180,7 +195,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const proj = (x, y, z = 0) => fx._proj(x, y, z);
   // the shells' marks (key → { hs, until }) on the shells' own clock; a range effect at most once a tile per 0.5 s (a
   // burst of 5 on one enemy would stack them)
-  let shellT = 0, airAt = -1, rangeSoundAt = -1;
+  let shellT = 0, airAt = -1, rangeSoundAt = -1, salvoAt = -1;
   const shellMarks = new Map(), rangeAt = new Map();
   // (stick: the mark rides on its enemy as it walks — the user, 2026-11-27: "its mark as well")
   const mark = (key, fxKey, tv, dur) => {
@@ -284,6 +299,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const f = { d, t0: shellT, body, sx: null, sy: null };
     flights.add(f);
     wrapFlight(f, d.fx);
+    // a salvo's incoming sound as its first missile comes into view (audio.js airIncoming; the user, 2026-11-28, picked
+    // it alone, no launch sound): a missile more than 0.15 s after the one before starts a new salvo — the panel's salvo
+    // has its missiles 0.04 s apart and the next salvo 0.36 s on (sandbox-steamknight.js airSalvoGap / airSalvoEvery), so
+    // one cue a salvo; a single file of missiles on the 0.12 s beat is one cue for the wave
+    if (shellT - salvoAt > 0.15) sound('airIncoming');
+    salvoAt = shellT;
   };
   /** A missile's board point (x, y, height) `age` s into its fall; sets `d.vel`, its heading in the battle frame. */
   const flightAt = (d, age, out) => {

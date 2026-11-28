@@ -1664,10 +1664,22 @@ export class AudioManager {
       // the airstrike's missile hits: the missile's own bank [src: audio_data soundFXBanks
       // battle.ON_PROJECTILE_HIT.projectile_enemy_emppnt, customMixerGroup Battle_E_NImp]
       airHit: [{ url: `${E}e_imp/e_imp_grenade_n.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_emppnt', group: 'Battle_E_NImp' }],
+      // a salvo's fall (the user, 2026-11-28, picked "C": the incoming sound alone, no launch sound): a 0.7 s sound
+      // falling in pitch from about 2.7 to 0.9 kHz [src: measured, the file's spectrum] — no whistle file is on disk.
+      // In the client this bank is his leap's LANDING, not an airstrike: HeroBomb[first_state] is an AbilitySequenceGroup
+      // whose sub-abilities take the signal id `<id>.<n>` in `_abilities` order [src: dump.cs AbilitySequenceGroup
+      // DoSetData RVA 0xF8DFE0, String.Format of options.signalId and index+1] — 1 FlyToMoon, 2 MarkMaxHpDes,
+      // 3 BombAttack, 4 DownToTile (Skill_2_End) [src: enm_pfb_18.ab enemy_1533_stmkgt
+      // Modes/HeroBomb_1/Skills/HeroBomb[first_state] _abilities] — so .4 HIT is the landing's hit. Borrowed here with its
+      // own bank rules: pitch 0.8-1.2, 2 at once, the oldest gives way [src: audio_data soundFXBanks
+      // battle.ON_ABILITY_HIT.HeroBomb[first_state].4 minPitch / maxPitch / maxSoundAllowed / popOldest, customMixerGroup
+      // Battle_BE_NAtk]
+      airIncoming: [{ url: `${E}e_atk/e_atk_sfsuiborn_u.mp3`, pool: 'battle.ON_ABILITY_HIT.HeroBomb[first_state].4', group: 'Battle_BE_NAtk',
+        bank: { maxSoundAllowed: 2, popOldest: true, sounds: { 'enemy/e_atk/e_atk_sfsuiborn_u.mp3': { minPitch: 0.8, maxPitch: 1.2, delay: 0 } } } }],
     };
     // (a warm-up: every file decoded ahead, so the first hit is not late)
     if (kind === 'warm') { for (const list of Object.values(PARTS)) for (const p of list) this._buffer(p.url); return; }
-    for (const p of PARTS[kind] || []) this._playBank(p.url, p.pool, UNIT_BASE_GAIN * STEAM_KNIGHT_GAIN * (p.gain || 1), p.group);
+    for (const p of PARTS[kind] || []) this._playBank(p.url, p.pool, UNIT_BASE_GAIN * STEAM_KNIGHT_GAIN * (p.gain || 1), p.bank ? { ...p.bank, group: p.group, spatial: true } : p.group);
   }
 
   _playParts(e, gain) {
@@ -1766,8 +1778,10 @@ export class AudioManager {
   _playBank(url, poolId, volume, group = null) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
-    // (fork) `group`: the mixer group of a bank the manifest has no pool for (the Steam Knight's spine-event banks)
-    const params = this.getManifest()?.audio?.sfx?.pools?.[poolId] ?? (group ? { group, spatial: true } : null);
+    // (fork) `group`: the mixer group of a bank the manifest has no pool for (the Steam Knight's spine-event banks), or
+    // that bank's whole settings ({ group, maxSoundAllowed, popOldest, sounds }, as a manifest pool)
+    const params = this.getManifest()?.audio?.sfx?.pools?.[poolId]
+      ?? (group && typeof group === 'object' ? group : group ? { group, spatial: true } : null);
     const field = this.stingField;
     this._buffer(url).then((buf) => {
       if (!buf || ctx !== this.ctx || field !== this.stingField || this.volumes.muted) return;
