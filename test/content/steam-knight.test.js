@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
+import { COLS } from '../../server/sim/constants.js';
 import { spawnSteamKnight, callSteamKnight, neediest, weakestBlocker, weakest, STEAM_KNIGHT_ID, airOffsets, airSpan } from '../../server/sim/content/steamKnight.js';
 
 // panel values of a test run (the sandbox panel sets them for real: none has an official source)
@@ -1190,6 +1191,31 @@ test('he fires the artillery facing right (the field\'s way), whatever way he fa
   const dirs = new Set();
   while (k.mem.sk.phase === 'arty' && h.b.time < 60) { dirs.add(k.dir); h.step(); }
   assert.deepEqual([...dirs], ['RIGHT']);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('he only lands where a melee operator could stand: a Victorian on a walkway floor gets him on the tile beside her', () => {
+  const { h, horn, members } = victorians({ ...PANEL, gaugeSec: 0, entranceAfter: 0.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  h.runUntil(() => knightOf(h) && knightOf(h).mem.sk.phase === 'fight', 15);
+  const k = knightOf(h);
+  k.mem.sk.boosted = true;
+  k.x = 8; k.y = 10;
+  // Horn's tile (9, 3) made a `tile_floor` (act1autochess_m03's raised walkway): walkable, LOW, but no operator goes there
+  const i = 9 * COLS + 3, floor = { ...h.b.grid.tiles[i], key: 'tile_floor', build: 'NONE' };
+  h.b.grid.tiles[i] = floor;
+  assert.equal(h.b.grid.blockable(9, 3), false);
+  horn.hp = horn.s.maxHp * 0.3;
+  k.mem.sk.gauge = 0.55;
+  while (!skFx(h, 'leapUp').length && h.b.time < 60) h.step();
+  assert.equal(skFx(h, 'leapUp')[0]?.why, 'need');
+  const n0 = skFx(h, 'touchdown').length;
+  while (skFx(h, 'touchdown').length <= n0 && h.b.time < 80) h.step();
+  const td = skFx(h, 'touchdown').at(-1);
+  assert.ok(!(td.y === 9 && td.x === 3), `not on the walkway floor (${td.x},${td.y})`);
+  assert.ok(h.b.grid.blockable(td.y, td.x), 'on ground a melee operator could stand on');
+  assert.ok(Math.hypot(td.x - 3, td.y - 9) <= 1.5, `beside Horn (${td.x},${td.y})`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 

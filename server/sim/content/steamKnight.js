@@ -153,12 +153,20 @@ function lane(battle, r, c, d, foes) {
   return { n, hits };
 }
 
+/**
+ * A tile he may land on: walkable ground a melee operator could be deployed on (grid.js blockable: LOW, buildable ALL /
+ * MELEE). The user, 2026-11-29, on a landing onto Vendla's tile (10,3) of act1autochess_m03 — a `tile_floor`, LOW and
+ * walkable but buildable NONE, drawn raised: "he's a ground unit, and he leaped to a high ground tile". `tile_floor`
+ * is no place an operator of his kind could be put, so it is no place to land.
+ */
+const landable = (battle, r, c) => battle.grid.groundPassable(r, c) && battle.grid.blockable(r, c);
+
 function freeTileNear(battle, x, y, avoid = null, skip = null) {
   let best = null, bd = Infinity;
   const r0 = Math.round(y), c0 = Math.round(x);
   for (let r = r0 - 3; r <= r0 + 3; r++) {
     for (let c = c0 - 3; c <= c0 + 3; c++) {
-      if (!battle.grid.inRect(r, c) || !battle.grid.groundPassable(r, c) || !battle.grid.isLow(r, c)) continue;
+      if (!battle.grid.inRect(r, c) || !landable(battle, r, c)) continue;
       if (skip && skip(r, c)) continue;
       const o = battle._occ[r * COLS + c];
       if ((o && o.alive && o !== avoid) || battle.downOn(r, c)) continue;
@@ -1171,7 +1179,7 @@ export function steamKnightKit(bb, raw) {
         const R = battle.rect;
         for (let r = R.r0; r <= R.r1; r++) {
           for (let c = R.c0; c <= R.c1; c++) {
-            if (!battle.grid.groundPassable(r, c) || !battle.grid.isLow(r, c)) continue;
+            if (!landable(battle, r, c)) continue;
             if (ends.some(([er, ec]) => er === r && ec === c)) continue;   // in front of the box, not on it
             // a tile an operator stands on is as good (his position is free, as at the first drop onto Vina; the user,
             // 2026-11-25: "why not land where horn is for more boost distance?")
@@ -1593,8 +1601,13 @@ const isVina = (u) => /^chess_char_6_07_/.test(String(u.defId ?? ''));
 
 /** Where he lands for an operator: its own position, or the tile its knocked-out body lies on (he stands over it). */
 const opSpot = (battle, a) => {
-  if (battle.isDown(a)) { const [r, c] = a.body ?? [a.tileR, a.tileC]; return { x: c, y: r }; }
-  return { x: a.x, y: a.y };
+  const down = battle.isDown(a);
+  const [r, c] = down ? (a.body ?? [a.tileR, a.tileC]) : [Math.round(a.y), Math.round(a.x)];
+  // on ground he may land on: the operator's own spot; else (a ranged one on high ground, one on a walkway floor) the
+  // nearest tile beside it that he may land on (landable)
+  if (landable(battle, r, c)) return down ? { x: c, y: r } : { x: a.x, y: a.y };
+  const t = freeTileNear(battle, c, r, a);
+  return t ? { x: t[1], y: t[0] } : (down ? { x: c, y: r } : { x: a.x, y: a.y });
 };
 /** The no-need landing of the first drop: Vina, else the first ground operator, else any; null with none. */
 const firstPick = (battle, playerId) => {
