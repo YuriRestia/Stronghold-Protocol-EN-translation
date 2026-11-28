@@ -90,17 +90,22 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // units.enemy_1533_stmkgt.skills.boost]. Below 50 %: no Boost effect. From 50 %: Boost_A once (the sim's `boost` fx —
   // Dev 87's piece 5: once per cycle, when he is free, his attacks held for its `dur` — else here as he gets free), and
   // with it the whole effect, its steam included (the user, 2026-11-28: "just give him the full vfx instead of splitting
-  // the steam part to above 90%"). The effect starts with Boost_A and shows 0.5 s in, halfway through it, by its own
-  // start delay [src: official stmkgt_presure_buff_01 node 0 _delayToPlay 0.5] (the user, 2026-11-28, "Halfway
-  // (official)": started once Boost_A had played, it showed 1.5 s after the clip began — 0.5 s after it ended — and
-  // felt late). Steam is his fuel (the user's model of 2026-11-28, Dev 87's piece 5): once pressurized
+  // the steam part to above 90%"). The effect starts with Boost_A and plays its start delay as the client does
+  // (`clientDelay`, render/vfx/effect.js holdParticles): its glow — the root Animator's clip on the meshes bg_01,
+  // flow_01, flow_start_01 — from the first frame, its sparks and smoke (the systems under rotation_y) 0.5 s in
+  // [src: official stmkgt_presure_buff_01 node 0 _delayToPlay 0.5, its animator clip stmkgt_buff_01_animation, node 2
+  // the first ParticleSystem]. In the client the heat is on him as he goes into the pose [src: official CN footage
+  // youtu.be/4YVN95Q4otU ~2:00, frame by frame against ours: with the whole effect waiting, ours showed 0.5 s after the
+  // client's] (the user, 2026-11-28: "at the start of the pressurize animation, I can already see the vfx on the video,
+  // but not on our side"; before that, started once Boost_A had played, it showed 1.5 s after the clip began and felt
+  // late). Steam is his fuel (the user's model of 2026-11-28, Dev 87's piece 5): once pressurized
   // ("Pneumatic Pressurization") he stays so while there is steam, through his leaps and below 50 %, until the `vent`
   // at empty; the effect runs from Boost_A to that vent.
   const BOOST_KEY = 'stmkgt_presure_buff_01', BOOST_CLIP = 'Boost_A';
   const boostWait = new Map(); // knight id → s before this pressurization's effect starts (0: it runs)
   const pressVents = new Map(); // knight id → his vent count when he was pressurized (a new vent ends it)
   let simBoost = false;        // the sim sends `boost`: Boost_A follows it, not the gauge
-  /** He is pressurized now (Boost_A starting): his Boost look starts with it (its own delay shows it halfway). */
+  /** He is pressurized now (Boost_A starting): his Boost look starts with it (its glow at once, as the client's). */
   const pressurize = (id, v) => { pressVents.set(id, v.skGauge?.vents ?? 0); boostWait.set(id, 0); sound('boost'); };
   const stepBoost = (step) => {
     for (const [id, v] of views) {
@@ -119,7 +124,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         continue;
       }
       if (!h && has(BOOST_KEY)) {
-        h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true, important: true });
+        h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true, important: true, clientDelay: true });
         if (h) steam.set(id, h);
       }
     }

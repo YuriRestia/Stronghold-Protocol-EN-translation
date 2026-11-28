@@ -225,7 +225,7 @@ export class OfficialFx {
   /**
    * Start an effect. place: { pos (Unity), yaw, pitch, mirror, groundZ }; opts: { loop?: boolean (keep pending until
    * it loads), important?: boolean, seed?: number, track?: fn, onFinish?: fn, data?: any, skip?: s to start it in,
-   * owner?: the unit it plays on (PauseAnotherEffect pauses by it) }.
+   * owner?: the unit it plays on (PauseAnotherEffect pauses by it), clientDelay?: boolean (Effect.holdParticles) }.
    * Returns a handle (its `effect` is null until the prefab is loaded) or null when off / absent / over the caps.
    */
   spawn(key, place, opts = {}) {
@@ -599,6 +599,8 @@ export class FxHandle {
     };
     this.effect = fx;
     // started late (a cast whose wind-up began past the clip's start): advanced to where it would be
+    // (fork) `clientDelay`: its `_delayToPlay` holds only its main particle system, as the client's (Effect.holdParticles)
+    if (this.opts.clientDelay) fx.holdParticles();
     // (fork) an ability's effect plays at its playback speed (an attack: its clip's speed, SpineActor.abilitySpeed)
     if (this.opts.speed > 0 && this.opts.speed !== 1) {
       const r = Number(s.ctx?.rate?.());

@@ -711,7 +711,7 @@ export class FxWiring {
 
   /**
    * Spawn an effect key on a view (o: { toward (view|point), flipFrom (view), track, follow, stick, strike, loop,
-   * important, skip, data }): at its FollowMountPoint's point when it has one — the client keeps it there from its first
+   * important, skip, data, clientDelay }): at its FollowMountPoint's point when it has one — the client keeps it there from its first
    * frame, with the point's rotation unless `_keepOriginRotation` (a weapon effect rides its bone: 安洁莉娜's staff glow,
    * 灰毫's muzzle flash; a 驭械术士's floating unit its Special point) —, else at its spawn location (MUZZLE_POINT and the
    * Special points with the point's rotation; DESIGN §33.11). `follow`: a held effect (a status, an aura, a skill's or
@@ -761,7 +761,7 @@ export class FxWiring {
     const place = { pos, groundZ: -ground, yaw: 0, mirror: false, flipY: false, mountRot: null, rootRot: null };
     this._rotate(P, place, skin, pose);
     this._orient(def, place, pose, o, v);
-    const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v, onBody: !!o.onBody,
+    const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v, onBody: !!o.onBody, ...(o.clientDelay ? { clientDelay: true } : {}),
       ...(o.rootScale > 0 || (twinOk && EMPIRE_SCALE[k]) ? { rootScale: (o.rootScale > 0 ? o.rootScale : 1) * (twinOk && EMPIRE_SCALE[k] || 1) } : {}),
       ...(twinOk && EMPIRE_DELAY[k] ? { delayShift: EMPIRE_DELAY[k] } : {}) };
     // the owner each frame: FollowMountPoint keeps the effect on the unit's point (and its rotation), a held effect
