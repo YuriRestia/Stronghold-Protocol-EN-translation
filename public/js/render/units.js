@@ -89,6 +89,7 @@ import { loadFloor } from './crowd.js';
 import { UF, ANIM } from '../../../shared/constants.js';
 import { SpineActor } from './spine.js';
 import { ensureEmpireClips } from './steamKnightClips.js';
+import { steamKnightGauge } from './steamKnightGauge.js';
 import { skillAttackMode } from './skillAttack.js';
 import { ATTACK_CLIPS } from './vfx/wiring.js';
 import { MANIFOLD, isManifold, manifoldCopyForm, manifoldAttackForm } from './manifold.js';
@@ -1435,6 +1436,8 @@ export class UnitView {
     h.addChild(this.spGlow);
     // nothing shows until the first HUD update decides (a culled or prep view never draws bars)
     for (const b of [this.hpBg, this.hpGhost, this.hpFill, this.negFill, this.shieldBar, this.barrierFill, this.spBg, this.spFill, this.spGlow]) b.visible = false;
+    // the Steam Knight's pressure dial and Pile Driver pips: a dev MOCK-UP behind `&sk-gaugeMock=1` (steamKnightGauge.js)
+    this._skGauge = this.info.defId === 'enemy_1533_stmkgt' ? steamKnightGauge(P, h) : null;
     this.chip = null;
     // operators only: summon tokens have no tier (hand and field alike)
     if (!this.isEnemy && !this.isToken && this.info.kind !== 'device') {
@@ -2510,8 +2513,11 @@ export class UnitView {
     // keep the original short-circuit: many views never build an actor (prep chips, diamonds, tests), so the model
     // only counts when a spine is actually shown
     const actor = spineShown ? this.actor : null;
+    // (fork) the Steam Knight fights on your side but is an enemy's tall model: his bars go above his head from his model's
+    // own box, as an enemy's do, not at an operator's fixed headroom (that put them on his chest: the user, 2026-11-28, "it's
+    // just on the middle of his body. Maybe move it above his head")
     const headTiles = this._headTiles = headTilesForUnit({
-      isEnemy: this.isEnemy, isBoss: this.isBoss, spineShown,
+      isEnemy: this.isEnemy || this.info.defId === 'enemy_1533_stmkgt', isBoss: this.isBoss, spineShown,
       bounds: actor && actor.entry ? actor.entry.bounds : null,
       modelK: this.modelK, modelKY: this.modelKY,
     });
@@ -2616,6 +2622,7 @@ export class UnitView {
       this.spGlow.scale.set((spH * 5) / 128);
       this.spGlow.alpha = pulse;
     }
+    this._skGauge?.update(dt, t, { show: showBars, x0, bw, cy, bh, x, y, feetY, s });
     // tier chip (left of the bars in battle; above the head in prep)
     if (this.chip) {
       const cs = clamp(s * (prep ? 0.24 : 0.19), 11, 28) / 44;
