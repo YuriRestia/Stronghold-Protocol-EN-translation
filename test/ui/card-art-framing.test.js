@@ -8,8 +8,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { toUnits, fromUnits, stillFraming, artOfKey, STILL_AR, STILL_ZOOMS } from '../../tools/card-art-framing.mjs';
-import { TOP_MIN, BAND, FACE_MAX } from '../../tools/dyn-cover-framing.mjs';
+import { toUnits, fromUnits, stillFraming, artOfKey, STILL_AR, STILL_ZOOMS, REFACE_BELOW, unframedArts, describeUnframed, artFiles } from '../../tools/card-art-framing.mjs';
+import { TOP_MIN, FACE_MAX } from '../../tools/dyn-cover-framing.mjs';
 import { cardArtRect, staticPlacement } from '../../public/js/ui/dynCards.js';
 import { chessFullArtUrl } from '../../public/js/ui/assetUrls.js';
 
@@ -41,21 +41,22 @@ test('card units: the tool\'s round trip, and the card\'s box (cardArtRect) the 
   assert.ok(near(apart.left, p.left), 'separate: its own box');
 });
 
-test('a still full art is framed on its face: the line, the head inside, the smallest zoom that covers', () => {
+test('a still full art is framed like the linked arts: the head\'s top 0.03 from the card\'s top, the art over the card', () => {
   // an opaque square art, the face high in it
   const opaque = { w: 64, h: 64, A: new Float32Array(64 * 64).fill(1) };
   const p = stillFraming({ x: 0.5, y: 0.2, top: 0.12 }, opaque);
   assert.equal(p.zoom, 1, 'an opaque art covers at once');
   assert.equal(p.uncovered, 0);
-  assert.ok(p.faceY >= BAND[0] - 1e-9 && p.faceY <= FACE_MAX + 1e-9, `face line ${p.faceY}`);
-  assert.ok(p.top >= TOP_MIN - 1e-9, `head ${p.top}`);
+  // the linked arts' placement (median head top 0.03, face 0.16 of the card, 2026-11-24)
+  assert.ok(Math.abs(p.top - (TOP_MIN + 0.01)) < 1e-9, `head top ${p.top}`);
+  assert.ok(p.faceY > 0 && p.faceY <= FACE_MAX + 1e-9, `face ${p.faceY}`);
   // the art covers the card's sides: x ≤ 0 and x + w ≥ the card's width
   assert.ok(p.rect.x <= 1e-9 && p.rect.x + p.rect.w >= STILL_AR - 1e-9);
-  // an art transparent in its left 60 %: no zoom covers the card (its opaque part is narrower than the card even at 2×),
+  // an art transparent in its left 60 %: no zoom covers the card (its opaque part is narrower than the card at any step),
   // the pick is the best covering one — the largest zoom
   const part = { w: 64, h: 64, A: new Float32Array(64 * 64).map((_, i) => ((i % 64) < 38 ? 0 : 1)) };
   const q = stillFraming({ x: 0.8, y: 0.3, top: 0.2 }, part);
-  assert.ok(q.uncovered > 0 && q.top >= TOP_MIN, JSON.stringify(q));
+  assert.ok(q.uncovered > 0 && q.top >= TOP_MIN - 1e-9, JSON.stringify(q));
   assert.equal(q.zoom, STILL_ZOOMS.at(-1));
 });
 
@@ -97,5 +98,33 @@ test('data/card-art-framing.json: generated; every full art framed on its own (s
   }
   for (const [art, e] of Object.entries(t.stills)) assert.ok(e.rect.length === 4 && e.rect[2] > 0 && e.rect[3] > 0, art);
   // the full arts this checkout has
-  if (existsSync(path.join(ROOT, 'public/assets/outfit/art'))) assert.ok(Object.keys(t.stills).length >= 500, `${Object.keys(t.stills).length} stills`);
+  if (existsSync(path.join(ROOT, 'public/assets/outfit/art2k'))) assert.ok(Object.keys(t.stills).length >= 500, `${Object.keys(t.stills).length} stills`);
+});
+
+test('every outfit art is framed: the two added 2026-11-27 (official faces and prefab boxes), and the check finds a new one', () => {
+  const t = JSON.parse(readFileSync(path.join(ROOT, 'data/card-art-framing.json'), 'utf8'));
+  // Dark Proton and Beneath the Bark (feature/new-cn-outfits-gap-check): the face from the official portrait, the tall
+  // card's box from the client's prefab [src: official skinpack/char_1047_halo2.ab, skinpack/char_248_mgllan.ab
+  // illust_<portraitId> RectTransform]
+  for (const id of ['char_1047_halo2@striker#4', 'char_248_mgllan@epoque#60']) {
+    const art = path.basename(assets.outfits.chars[id].art);
+    const s = t.stills[art];
+    assert.ok(s, `${id}: ${art} framed`);
+    assert.ok(s.score >= REFACE_BELOW, `${art} face score ${s.score}`);
+    assert.ok(Array.isArray(s.official) && s.official.length === 4 && s.official[2] > 0, `${art} official box`);
+  }
+  // no outfit of the asset list is left unframed (a new outfit: docs/OUTFITS.md "Adding outfits" step 5)
+  const chars = { outfits: { chars: assets.outfits.chars, defaults: {} } };
+  assert.deepEqual(unframedArts(t, chars), [], describeUnframed(unframedArts(t, chars)).join('\n'));
+  // the check: an outfit with no entry is listed, one without a portrait (nothing to match) or file is not
+  const fake = { outfits: { chars: {
+    'char_x@new#1': { art: '/assets/outfit/art2k/char_x_new_1.webp', portrait: '/assets/outfit/portrait/char_x_new_1.png' },
+    'char_x@noport#1': { art: '/assets/outfit/art2k/char_x_noport_1.webp' },
+    'char_x@nofile#1': { art: '/assets/outfit/art2k/char_x_nofile_1.webp', portrait: '/p.png' },
+  }, defaults: { char_y: { art: '/assets/outfit/art2k/char_y_default.webp' } } } };
+  const rows = unframedArts({ stills: {} }, fake, (u) => !u.includes('nofile') && !u.includes('char_y'));
+  assert.deepEqual(rows, [{ id: 'char_x@new#1', art: 'char_x_new_1.webp' }]);
+  assert.match(describeUnframed(rows).join('\n'), /1 full arts have no framing.*--only <name>[\s\S]*char_x@new#1/);
+  // the art files are read where the asset list puts them (outfit/art2k), never a fixed folder
+  assert.equal(artFiles(assets).get('char_1047_halo2_striker_4.webp'), '/assets/outfit/art2k/char_1047_halo2_striker_4.webp');
 });

@@ -480,6 +480,28 @@ export class FxWiring {
   skinOf(u) { return u && u.skin && this.idx ? this.idx.skins[u.skin] || null : null; }
 
   /**
+   * (fork) The mount points of view v's drawn model: its outfit's own (index.json skins['<charId>@<outfit>#N'],
+   * tools/local-extract/fx.py outfit_skins — the outfit's gun or arm sits elsewhere: 暗能质子's muzzle), each point
+   * the outfit's prefab lacks taken from the unit's (19 outfits name fewer Special points than their default model);
+   * else its unit's (the default model's).
+   */
+  skinOfView(v) {
+    const base = this.skinOf(this.unitOf(v));
+    const m = v?.info?.model;
+    const id = typeof m === 'string' && m.includes('@') ? m.toLowerCase() : null;
+    const own = id && this.idx?.skins ? this.idx.skins[id] : null;
+    if (!own) return base;
+    if (!base?.points) return own;
+    this._outfitSkins ??= new Map();
+    let merged = this._outfitSkins.get(id);
+    if (!merged || merged.own !== own || merged.base !== base) {
+      merged = { own, base, skin: { ...own, points: { ...base.points, ...own.points } } };
+      this._outfitSkins.set(id, merged);
+    }
+    return merged.skin;
+  }
+
+  /**
    * (fork) The outfit suffix a view wears (its info.model: `char_4182_oblvns@avemujica#1` → 'avemujica#1'), or null — the key of index.json `skinFx` (tools/local-extract/fx.py skin_variant).
    */
   outfitOf(v) {
@@ -746,9 +768,9 @@ export class FxWiring {
       if (alt === 'common_empty') return null;
       if (alt && alt !== k && this.ofx.lib.has(alt)) { k = alt; def = this.ofx.lib.def(k); }
     }
-    const u = this.unitOf(v);
-    // (`o.skin`: another index skin's points — the Steam Knight's ported Empire artillery leaves from the reskin's points)
-    let skin = empire || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOf(u);
+    // (`o.skin`: another index skin's points — the Steam Knight's ported Empire artillery leaves from the reskin's points;
+    // else the drawn model's own, its outfit's points first: skinOfView)
+    let skin = empire || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOfView(v);
     const pose = this.pose(v);
     pose.strike = !!o.strike;
     let P = this._placing(def, def ? null : this.idx?.prefabs?.[k] || null, o);
@@ -769,7 +791,7 @@ export class FxWiring {
     // a condition; a prefab with chained effects (OnPlayEmitter: system.js FxHandle._start hands them this track) has
     // one for them
     const stick = !!o.stick;
-    if (!o.track && (P.follow || P.keep || stick || !def || def.direction || def.pause || def.onPlay?.length)) {
+    if (!o.track && (P.follow || P.keep || stick || o.turn || !def || def.direction || def.pause || def.onPlay?.length)) {
       let d = def;
       const at0 = [pose.ux ?? pose.x, pose.uy ?? pose.y, pose.uz ?? pose.z], kept = new WeakMap(), chained = new Map();
       opts.track = (fx) => {
@@ -840,6 +862,9 @@ export class FxWiring {
           fx.yaw = pl.yaw; fx.mirror = pl.mirror; fx.flipY = pl.flipY;
         }
         if (d && d.pause) fx.hidden = this._paused(d.pause, v, p);
+        // (fork) `turn`: the player's own direction for it each frame, after the placing above (skillfx.js SUMMON_FX
+        // `aim`: a summon shell turned along its flight)
+        if (o.turn) o.turn(fx);
       };
     }
     return this.ofx.spawn(k, place, opts);
@@ -1339,8 +1364,7 @@ export class FxWiring {
    * time of its own (a shot flown for show, R16). Returns the battle seconds until the hit.
    */
   _fly(proj, src, tgt, kind, time, o = {}) {
-    const su = this.unitOf(src), tu = this.unitOf(tgt);
-    const sSkin = this.skinOf(su), tSkin = this.skinOf(tu);
+    const sSkin = this.skinOfView(src), tSkin = this.skinOfView(tgt);
     // the start: the mount point as the attack clip poses it at its strike frame (a follow-up shot: as it is drawn then);
     // a rope's end on the shooter follows the point as it is drawn
     const startAt = (out, strike = false) => {
@@ -1785,7 +1809,7 @@ export class FxWiring {
   /** A chain's bounce lands: its line from prev to next (kept on their HitPoints while it shows), its hit on next. */
   _bounce(c, prev, next) {
     if (!next || next.destroyed) return;
-    const ps = this.skinOf(this.unitOf(prev)), ns = this.skinOf(this.unitOf(next));
+    const ps = this.skinOfView(prev), ns = this.skinOfView(next);
     const a = unitPoint(ps, 'hit', this.pose(prev)), b = unitPoint(ns, 'hit', this.pose(next));
     if (c.line && this.ofx.lib.has(c.line)) {
       const h = this.ofx.spawn(this.skinKey(c.line, c.src), { pos: a.slice(), groundZ: -(prev.z || 0) }, {
@@ -2045,7 +2069,7 @@ export class FxWiring {
    */
   hitPoint(v) {
     if (!v || v.destroyed) return null;
-    const skin = this.skinOf(this.unitOf(v));
+    const skin = this.skinOfView(v);
     if (!skinPoint(skin, 'hit', false)) return null;
     const pose = this.pose(v);
     const o = unitPoint(skin, 'hit', pose, this._hitOut || (this._hitOut = [0, 0, 0]));
