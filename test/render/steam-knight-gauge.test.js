@@ -63,3 +63,18 @@ test('steam knight gauge: a vent keeps what it carries over to the next cycle', 
   assert.equal(s.reward, false);
   assert.equal(s.vents, 1);
 });
+
+test('steam knight gauge: overdrive keeps its full length through pauses and ends at its vent', () => {
+  const s = gaugeEvent(null, { kind: 'overdrive', dur: 10 });
+  assert.deepEqual(s.od, { total: 10, left: 10, paused: false });
+  gaugeEvent(s, { kind: 'overdrive', dur: 7.4, paused: true });   // a Pile Driver pauses it
+  assert.deepEqual(s.od, { total: 10, left: 7.4, paused: true });
+  gaugeEvent(s, { kind: 'overdrive', dur: 7.4 });                 // and resumes it
+  assert.deepEqual(s.od, { total: 10, left: 7.4, paused: false });
+  gaugeEvent(s, { kind: 'vent', full: true, left: 0.2 });         // a plain vent leaves it running
+  assert.equal(s.od.total, 10);
+  gaugeEvent(s, { kind: 'vent', full: true, left: 0.2, why: 'overdrive' });
+  assert.equal(s.od, null);
+  gaugeEvent(s, { kind: 'overdrive', dur: 6 });                   // a new one starts afresh
+  assert.equal(s.od.total, 6);
+});

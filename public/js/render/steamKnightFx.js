@@ -1241,6 +1241,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         case 'gauge':
         case 'vent':
+        case 'overdrive':   // the dial's overdrive look (its red glow + the thermometer, steamKnightGauge.js)
           if (v) v.skGauge = gaugeEvent(v.skGauge, d);
           break;
         case 'touchdown':
