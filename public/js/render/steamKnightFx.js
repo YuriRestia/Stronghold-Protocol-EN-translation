@@ -379,23 +379,27 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
 
   /** Start official loops on his mount points (`skip` s into their timelines), held until stopHeld; false when none could play. */
   /** One held loop on his body (holdOn's options), `skip` s into its timeline. */
-  const playHeld = (k, v, skip = 0) => {
+  const playHeld = (k, v, skip = 0, speed = 1) => {
     const twinned = v.skLook === 'empire' && EMPIRE_FX[k];
     const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: twinned ? BODY_K_EMPIRE : BODY_K, ...(skip > 0 ? { skip } : {}) });
     // (a start past 1 s: the effect system advances a late start by at most 1 s (render/vfx/system.js `skip`), so the
     // rest is advanced here once the effect is built)
+    // (`speed`: the Pile Driver's sped-up draw, `drawScale` — its loops run as fast as his clip, so the pile's glow still
+    // flares with his body; set on the content clock directly, as his clip's timeScale is)
     const rest = skip - 1;
-    if (h && rest > 0) {
+    if (h && (rest > 0 || speed !== 1)) {
       const go = (n) => {
         if (h.done || h.cancelled) return;
-        if (h.effect) h.effect.update(rest);
-        else if (n > 0) setTimeout(() => go(n - 1), 16);
+        if (h.effect) {
+          if (rest > 0) h.effect.update(rest);
+          if (speed !== 1) h.effect.speed = speed;
+        } else if (n > 0) setTimeout(() => go(n - 1), 16);
       };
       go(60);
     }
     return h;
   };
-  const holdOn = (id, v, keys, skip = 0) => {
+  const holdOn = (id, v, keys, skip = 0, speed = 1) => {
     if (!v || id == null) return false;
     const e = held.get(id) || { keys: new Set(), hs: [], by: new Map() };
     held.set(id, e);
@@ -410,7 +414,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // 1/320 tile per skeleton unit against the official 0.01 × 0.28 — so the pile's spike glow sat behind the drawn tip;
       // the user, 2026-11-27, against the official thrust)
       // (the reskin's twin at the size it was made for; his own effects at his — the pile glows stay his in either look)
-      const h = playHeld(k, v, skip);
+      const h = playHeld(k, v, skip, speed);
       if (h) { e.keys.add(k); e.hs.push(h); e.by.set(k, h); any = true; }
     }
     return any;
@@ -1268,7 +1272,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           stopHeld(id);
           douse(id);
           const from = d.kind === 'pileStance' && Number(d.from) > 0 ? Number(d.from) : 0;
-          if (!holdOn(id, v, ['stmkgt_skill_01_start_01', 'stmkgt_skill_01_start_02'], from)) {
+          // (Dev 87's `drawScale`: the draw sped up by his attack speed — the loops keep pace with his clip)
+          const drawScale = d.kind === 'pileStance' && Number(d.drawScale) > 1 ? Number(d.drawScale) : 1;
+          if (!holdOn(id, v, ['stmkgt_skill_01_start_01', 'stmkgt_skill_01_start_02'], from, drawScale)) {
             const got = ['start_01', 'start_02'].map((n) => official(`stmkgt_skill_01_${n}`, x, y));
             if (!got.some(Boolean)) fx.ring(x, y, 0, 0.2, 1.2, HOT, 0.4, 'shock');
           }

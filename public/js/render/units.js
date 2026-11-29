@@ -1440,7 +1440,10 @@ export class UnitView {
     const lead = fx && Number(fx.lead) >= 0 && fx.lead != null ? Number(fx.lead) : f?.lead && !late ? f.lead : 0;
     // and may set the crossfade into it (the Steam Knight's Pile Driver draw sends `blend`, game s); without it the usual one
     const blend = fx && Number(fx.blend) > 0 ? Number(fx.blend) : 0;
-    if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur : 0, lead, blend);
+    // (fork) the Steam Knight's Pile Driver draw speeds up with his attack speed (Dev 87's `drawScale`, the user's "W1:
+    // draw only"): its clip, fitted to the stance's `dur`, plays drawScale × faster and ends with the shortened wind-up
+    const scale = fx && Number(fx.drawScale) > 1 ? Number(fx.drawScale) : 1;
+    if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur / scale : 0, lead, blend);
     else if (prev) this.actor.setForm(null, prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null);
     // a swing already running (the freeing attack's own: ON_BEFORE_ATTACK switches the mode before the attack starts, so the
     // swing must show the new mode's clip, not the old form's) goes on in the new set's attack clip at the same point
