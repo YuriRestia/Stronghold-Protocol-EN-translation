@@ -1044,6 +1044,40 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
    * the end of the flight. (Riding the node's world matrix put it far off to the side: not the anchor's frame.)
    */
   const UP_NO_SHELL = new Map([4, 5, 6, 7].map((i) => [i, Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1])]));
+  const UP_TINT = new Map([[8, [1, 1, 1, 0]]]);
+  // His muzzle, ported from Armor of the Empire's (the user, 2026-11-29: the ring and the shell started "too close to the
+  // barrel" — "can we port empire's muzzle bone or muzzle point"). The reskin's shot is placed at the owner's feet
+  // (_spawnLocation 1 FOOT_POINT) [src: official enemy_vtsk_skill_01_trail_01 prefab node 0 ParticleEffect
+  // _spawnLocation], its shell, ring and smoke authored around the Empire's raised barrel: the shell leaves from the
+  // barrel's end (ctrl2 at its first frame), the ring 0.07 further along that line (node 9 under the flash, node 8). Seen
+  // on the Empire in the game, its ring sits on its barrel's end as it fires, the shell climbing out of it. His model has
+  // no Muzzle bone; his barrel is the Cannon_A bone's mesh, its muzzle the bore in the mesh's clamped end (the user marked
+  // it on the atlas image, 2026-11-29: atlas pixel (218, 265) of enemy_1533_stmkgt.png), at (156.7, 4.1) in the bone's
+  // frame [src: official enemy_1533_stmkgt.atlas Cannon_A (xy 208, 238, rotate) and .skel mesh Cannon_A, its vertices
+  // and region UVs read posed in the game]. The shot is pinned there by its shell start and turned along his barrel
+  // (RING_AT, RING_AXIS); the steam shell starts there too
+  const SK_MUZZLE_BONE = 'Cannon_A', SK_MUZZLE = [156.7, 4.1];
+  // Quaternions [x, y, z, w]: product, conjugate, a vector turned, the shortest turn taking unit a onto unit b
+  const qMul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+  const qConj = (q) => [-q[0], -q[1], -q[2], q[3]];
+  const qRot = (q, p) => { const r = qMul(qMul(q, [p[0], p[1], p[2], 0]), qConj(q)); return [r[0], r[1], r[2]]; };
+  const qArc = (a, b) => {
+    const la = Math.hypot(...a), lb = Math.hypot(...b), u = a.map((x) => x / la), w = b.map((x) => x / lb);
+    const d = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+    const c = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    const q = [c[0], c[1], c[2], 1 + d], l = Math.hypot(...q);
+    return l > 1e-9 ? q.map((x) => x / l) : [0, 0, 1, 0];
+  };
+  // The shot's own shell start, ctrl2 at its first frame (under the root's static_offset / rotation_y) [src: official
+  // enemy_vtsk_skill_01_trail_01 clip ctrl2 localPosition x 0.137, y 1.627, z 0 at 0 s] — pinned where our steam shell
+  // starts, so its ring and smoke keep their places beside the shell as in the Empire's —, and its barrel's line: that
+  // shell's path to (1.5, 10, 0) at 0.667 s [src: same clip, ctrl2 localPosition at 0.666667 s]. Turned onto his barrel,
+  // the ring (node 9, its way 14° off that line) keeps its own angle to it as in the Empire's; its root turned by the
+  // Empire's Graphic tilt (FOOT_POINT) [src: official index.json skins.enemy_10027_vtsk graphic.rot]
+  const RING_AT = [0.137, 1.627, 0];
+  const RING_AXIS = [1.5 - 0.137, 10 - 1.627, 0];
+  const EMPIRE_TILT = [-0.258819, 0, 0, 0.965926];
   // [ASSUMED] the steam shell climbs its path in 1.0 s, easing out (the reskin's own shot: 0.667 s at a steady speed),
   // so it reads as a shell and not a streak (the user, 2026-11-28: "at this speed, the shells just become a really
   // really fast golden streak"; "slowing the climb is good"), waiting for the user's OK
@@ -1063,27 +1097,63 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const st = { cur: null, dir: null, ap: null, base: null, side: 1 };
     const entry = { hs: [], until: shellT + UP_LEN };
     const n = Math.hypot(1.36, 8.37);
+    // (with his muzzle, `st.mz`: the Empire's climb run out of his barrel's end along it, `st.dir`)
     const place = (t) => {
-      const k = 1 - (1 - t) * (1 - t), along = 0.14 + 1.36 * k, up = 1.63 + 8.37 * k;
+      const k = 1 - (1 - t) * (1 - t);
+      if (st.mz) {
+        const s = n * k;
+        st.cur = [st.mz[0] + st.dir[0] * s, st.mz[1] + st.dir[1] * s, st.mz[2] + st.dir[2] * s];
+        return;
+      }
+      const along = 0.14 + 1.36 * k, up = 1.63 + 8.37 * k;
       st.cur = [st.base[0] + st.side * along, st.base[1] + UP[1] * up, st.base[2] + UP[2] * up];
     };
     const h = wiring.playOn?.(DROP_KEY, v, {
       skin: 'enemy_10027_vtsk', important: true,
       track: (e) => {
         e.worldOv = UP_NO_SHELL;
-        // its muzzle sparks off (the user, 2026-11-28: "turn off the muzzle spark"): spark_add_01 and its ring (nodes
-        // 8-9) — the golden streaks that ran ahead of the steam shell; the muzzle smoke stays
-        if (!st.off && e.forcedOff) { st.off = true; for (const i of [8, 9]) { e.forcedOff[i] = 1; if (e.act) e.act[i] = 0; } e.sys?.[8]?.clear?.(); }
+        // its muzzle sparks drawn clear (the user, 2026-11-28: "turn off the muzzle spark"): spark_add_01 (node 8), the
+        // golden streaks that ran ahead of the steam shell. Its child `ring 01` (node 9) still plays: the ring of the
+        // shell leaving the barrel (the user, 2026-11-29: "the circle thing, kinda like a sonic boom" was missing — the
+        // node was switched off with its parent, and a node plays only while its parent does). The smoke stays too
+        e.nodeTint = UP_TINT;
+        // stopped at the end of its own clip (DROP_LEN): kept on through the steam shell's longer climb (UP_LEN) its
+        // ring and smoke emitted a second time (the user, 2026-11-29: "the effect is played an extra time a bit after")
+        if (e.age >= DROP_LEN && st.h && !st.stopped) { st.stopped = true; try { st.h.stop(); } catch { /* gone */ } }
         if (!st.base) {
           // the side his cannon points: his drawn facing (the user, 2026-11-29: he now fires facing his main target, left
           // too — "the correct fix is for the shell to spawn and move properly"). The shot's own `mirror` is not it: a
           // FLIP_TWO_SIDE prefab with a _rotationY helper turns by `flipY`, one on its mount's rotation by none
           // (vfx/wiring.js _orient), so facing left the shell climbed to the right, away from the barrel
           const face = faceOf(v);
-          st.base = e.anchor.slice(); st.side = face < 0 || (face == null && e.mirror) ? -1 : 1;
+          st.side = face < 0 || (face == null && e.mirror) ? -1 : 1;
+          // its muzzle smoke (nodes 10-11, under the prefab's rotation_y helper) by the same side: the wiring flips that
+          // helper by his pose, which stays right-facing while he fires at a target on his left (vfx/wiring.js _orient
+          // FLIP_TWO_SIDE), so the smoke sat behind him, off his barrel (the user, 2026-11-29: the barrel effect "missing")
+          st.flipY = (st.side < 0) !== !!ofx.lib.def(DROP_KEY)?.leftIsDefault;
+          // out of his barrel's end (SK_MUZZLE), along it
+          const tip = v.boneOffset?.(SK_MUZZLE_BONE, { x: 0, up: 0, angle: 0, flip: 1 }, false, SK_MUZZLE);
+          const feet = e.anchor.slice();
+          if (tip) {
+            // the shell along his barrel: the Cannon_A bone's angle (the barrel runs along it, within 4°: its mesh's
+            // drawn tube), drawn mirrored when he faces left
+            const a = tip.angle * Math.PI / 180;
+            st.mz = [feet[0] + tip.x, feet[1] + UP[1] * tip.up, feet[2] + UP[2] * tip.up];
+            st.dir = [tip.flip * Math.cos(a), UP[1] * Math.sin(a), UP[2] * Math.sin(a)];
+            // the shot turned so its shell's path (RING_AXIS) runs along his barrel, its shell start (RING_AT) on ours
+            // (the user, 2026-11-29: the ring "isnt quite lining up right" — placed by the Empire's resting muzzle point
+            // it kept the Empire's barrel's lean and sat off his barrel's line)
+            const q0 = Array.isArray(e.rootRot) || ArrayBuffer.isView(e.rootRot) ? Array.from(e.rootRot) : EMPIRE_TILT;
+            const fl = (p) => (st.flipY ? [-p[0], p[1], -p[2]] : p);
+            const q = qMul(q0, qArc(fl(RING_AXIS), qRot(qConj(q0), st.dir)));
+            e.rootRot = q;
+            const off = qRot(q, fl(RING_AT));
+            e.anchor[0] = st.mz[0] - off[0]; e.anchor[1] = st.mz[1] - off[1]; e.anchor[2] = st.mz[2] - off[2];
+          } else st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
+          st.base = e.anchor.slice();
           place(0);
-          st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
         }
+        e.flipY = st.flipY;
         if (!st.ap) {
           // the steam shell on its own clock (the shot's clip is shorter than its climb)
           let ap = null;
@@ -1102,6 +1172,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       },
     });
     if (!h) return;
+    st.h = h;
     entry.hs.push(h);
     shellMarks.set(key, entry);
   };
