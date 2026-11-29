@@ -16,6 +16,7 @@ import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALL
 import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
+import { mitigate } from '../attack.js';
 import { tierOf } from './support/index.js';
 import { unitInfo } from '../snapshot.js';
 
@@ -133,6 +134,39 @@ const homeEnds = (battle) => {
   return out;
 };
 const groundFoes = (battle, u) => battle.enemies.filter((e) => e.alive && !e.hidden && !e.isFlying && canTargetEnemy(u, e, PROFILE));
+// ---- the leader fields (the user, 2026-11-29: "he is so confused in final assaults and hidden cores, for example, against
+// opfor: gun"; their go-ahead "Build it" on the plan): a round's leader no one blocks (OpFor: Gun is unblockable,
+// server/sim/content/bosses.js 'boss:unblockable') walked through him while he stood and fought what his block found.
+/** A leader of the round: his main target where one stands on the field. */
+const isLeader = (e) => !!e.isBoss;
+/** Is (x, y) on his player's part of the field: the engine's owner rule (spawns.js _ownerForTile: a pair field's half,
+ *  columns 11 on the right one; one player owns the whole field). */
+const onMine = (battle, u, x, y) => {
+  const o = typeof battle._ownerForTile === 'function' ? battle._ownerForTile([Math.round(y), Math.round(x)]) : null;
+  return o == null || u.ownerId == null || o === u.ownerId;
+};
+/** The enemies on his half first: those of `list` there, else all of them (he crosses over only when his half is empty). */
+const mineFirst = (battle, u, list) => { const m = list.filter((e) => onMine(battle, u, e.x, e.y)); return m.length ? m : list; };
+/** The leaders he goes for: the live, targetable ones on his half first. */
+const leadersOf = (battle, u) => mineFirst(battle, u, groundFoes(battle, u).filter(isLeader));
+/**
+ * What a hit of `raw` (`type`, `pierce` of DEF ignored) on `e` costs the round's leaders, estimated before it lands (the
+ * user, 2026-11-29, on the Hidden Core: "Most boss damage"): the hit after DEF / RES [src: server/sim/attack/calculation.js
+ * mitigate] and the damage-taken multipliers (as estimateTargetDamage: OpFor: Gun's ×0.2 while its springs live is one,
+ * bosses.js 'boss:confession'), a Gunshatter's while its shield is up (its talent `1.damage_scale`, 0.1 [src: data/
+ * enemies.json enemy_9018_actrpa talents]; bosses.js kitSpring), at most the HP it has. A leader costs itself that; a
+ * Gunshatter passes the same amount on to OpFor: Gun as HP loss (bosses.js PART_TRANSFER, "等量"), so it costs the leaders
+ * as much while one lives; anyone else costs them nothing.
+ */
+const leaderCost = (battle, e, raw, type, pierce = 0) => {
+  const spring = !!e.findBuff?.('boss:springUnblockable');
+  if (!isLeader(e) && !(spring && battle.enemies.some((o) => o.alive && isLeader(o)))) return 0;
+  // (the taken multipliers as the engine's own estimate reads them: calculation.js estimateTargetDamage, private to attack/)
+  const taken = num(e.s.dmgTakenMul, 1) * (type === 'arts' ? num(e.s.artsTakenMul, 1) : num(e.s.physTakenMul, 1));
+  let d = Math.max(0, mitigate(raw, type, e.s, { defIgnorePct: pierce }) * taken);
+  if (spring && e.findBuff('boss:springShield')) d *= Math.max(0, Math.min(1, num(e.def?.talents?.bb?.['1.damage_scale'], 1)));
+  return Math.min(d, Math.max(0, e.hp));
+};
 
 /** Straight lane from tile (r, c) along `d`: the clear tile count and the enemies on it (offset < 0.5), nearest first. */
 function lane(battle, r, c, d, foes) {
@@ -152,6 +186,28 @@ function lane(battle, r, c, d, foes) {
   hits.sort((a, b) => a.along - b.along);
   return { n, hits };
 }
+
+/**
+ * Is the straight line from (x0, y0) to (x1, y1) walkable ground all the way: every tile it crosses, and at a corner it
+ * cuts both tiles beside it, so it never slips diagonally past a wall's or a raised tile's corner (the user, 2026-11-29,
+ * of a charge at an angle: "it would be ridiculous if he charges over unwalkable terrain").
+ */
+function clearLine(battle, x0, y0, x1, y1) {
+  const ok = (r, c) => battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c);
+  const dx = x1 - x0, dy = y1 - y0;
+  const n = Math.min(10 * (ROWS + COLS), Math.ceil(hypot(dx, dy) / 0.1));   // loop-cap: 0.1-tile steps across the field
+  let pr = Math.round(y0), pc = Math.round(x0);
+  for (let i = 1; i <= n; i++) {
+    const r = Math.round(y0 + (dy * i) / n), c = Math.round(x0 + (dx * i) / n);
+    if (r === pr && c === pc) continue;
+    if (!ok(r, c) || (r !== pr && c !== pc && (!ok(pr, c) || !ok(r, pc)))) return false;
+    pr = r; pc = c;
+  }
+  return true;
+}
+/** The held Breakthrough Charge on a leader field: how long he waits in the charged pose for a clear line to a leader
+ *  before he goes back to fighting and takes the fallback leap (the user, 2026-11-29: "a 20s timeout"). */
+const CHARGE_HOLD = 20;
 
 /**
  * A tile he may land on: walkable ground a melee operator could be deployed on (grid.js blockable: LOW, buildable ALL /
@@ -524,10 +580,24 @@ export function steamKnightKit(bb, raw) {
       // ---- his normal attacks take the enemies he blocks (the user, 2026-11-24: "attack all enemies he blocks"):
       // `hitAllBlocked` collects up to his block count from his range with the blocked ones first (ai.js targetCount);
       // this narrows them to the blocked ones, so a large block count never reaches enemies that walk past him
+      // ... and the enemies no one can block in his reach (reachable) keep his swing's spread, leaders first, up to his
+      // block count (the user, 2026-11-29: "when the enemies cant be blocked, it seems to lose its AOE feature": a single
+      // blocked enemy narrowed the swing to it, the OpFor: Gun beside him left out)
       battle.on('beforeAttack', (ctx) => {
         if (ctx.attacker !== unit || ctx.isSkill) return;
         const blocked = (unit.blocking || []).filter((e) => e.alive);
-        if (blocked.length) ctx.targets = blocked.slice();
+        const cap = Math.max(1, Math.floor(num(unit.s.blockCnt, 1)), blocked.length);
+        const cannotBlock = (e) => !!(e.s.flags.unblockable || e.s.flags.levitate);
+        const dist = (e) => hypot(e.x - unit.x, e.y - unit.y);
+        // (the most cost to the leaders first — leaderCost: "Most boss damage", the user, 2026-11-29 —, then the nearer)
+        const cost = new Map(reachable().map((e) => [e, leaderCost(battle, e, unit.s.atk, dmgType)]));
+        const free = [...cost.keys()].filter((e) => !blocked.includes(e) && cannotBlock(e))
+          .sort((a, b) => cost.get(b) - cost.get(a) || Number(isLeader(b)) - Number(isLeader(a)) || dist(a) - dist(b) || a.id - b.id);
+        if (blocked.length) { ctx.targets = [...blocked, ...free].slice(0, cap); return; }
+        if (!free.length) return;
+        const rest = (ctx.targets || []).filter((e) => e && !free.includes(e));
+        const lead = free.filter((e) => cost.get(e) > 0), others = free.filter((e) => !(cost.get(e) > 0));
+        ctx.targets = [...lead, ...rest, ...others].slice(0, cap);
       }, { owner: unit });
 
       // ---- every landing starts the bunker
@@ -632,15 +702,103 @@ export function steamKnightKit(bb, raw) {
        * first that leaks if he stays: threatView), else the strongest (his hits to kill it: hitsToKill, its HP now after its
        * DEF / RES), the farther on a tie. No rank check: an elite is first only when it is the stronger. { e, dir } or null.
        */
+      // On a leader field (the user's go-ahead of 2026-11-29 on the plan): a leader no push moves ends its lane — he cannot
+      // run through it, so nothing past it is in reach (in r14 he ran through his OpFor: Gun and stopped 1.9 tiles past
+      // it) —; the enemies on his half come first (mineFirst); and after the urgent threats the leaders come first.
       const pickChargeTarget = (dirs, skip = []) => {
-        const foes = groundFoes(battle, unit).filter((e) => !skip.includes(e));
+        const foes = mineFirst(battle, unit, groundFoes(battle, unit).filter((e) => !skip.includes(e)));
         const r = Math.round(unit.y), c = Math.round(unit.x), cands = [];
-        for (const dir of dirs) for (const h of lane(battle, r, c, dir, foes).hits) cands.push({ e: h.e, dir, along: h.along });
+        for (const dir of dirs) {
+          for (const h of lane(battle, r, c, dir, foes).hits) {
+            cands.push({ e: h.e, dir, along: h.along });
+            if (isLeader(h.e) && !battle._displaceable(h.e)) break;   // a wall he stops at
+          }
+        }
         if (!cands.length) return null;
         for (const w of threatView().stay.leaked) { const hit = cands.find((x) => x.e === w.e); if (hit) return hit; }
+        const lead = cands.filter((x) => isLeader(x.e)).sort((a, b) => a.along - b.along || a.e.id - b.e.id)[0];
+        if (lead) return lead;
         const strength = (e) => Math.min(1e9, hitsToKill(e));
         cands.sort((a, b) => strength(b.e) - strength(a.e) || b.along - a.along || a.e.id - b.e.id);
         return cands[0];
+      };
+      /** A leader he can charge straight at from (x, y), at any angle, over walkable ground (clearLine); nearest first. */
+      const leaderLine = (x, y) => {
+        const list = leadersOf(battle, unit).map((e) => ({ e, d: hypot(e.x - x, e.y - y) })).filter((o) => o.d > 1e-6)
+          .sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+        for (const { e, d } of list) if (clearLine(battle, x, y, e.x, e.y)) return { e, dir: [(e.y - y) / d, (e.x - x) / d], along: d };
+        return null;
+      };
+      /**
+       * The Breakthrough Charge's pick (the user, 2026-11-29, on the Hidden Core: the first charge "went through windup and
+       * all but then cancelled it"). A normal field: his four lanes (pickChargeTarget). A leader field: an urgent threat to
+       * the blue box in his lanes first, then a leader in his lanes, then a leader at any angle over walkable ground
+       * (leaderLine); with none, null — he holds the charge (the stance case), "your pick" for the rest.
+       */
+      // Then (the user, 2026-11-29: "his breakthrough charge should be able to turn corners at this point, cause there might
+      // be maps where there's not enough room"; "Your picks, no limit"), on every field: his lanes first, as before; else
+      // the best target (urgent threats, then leaders, then the strongest) he can reach — straight at it at any angle over
+      // walkable ground, else along the walking path around corners (pathTo), with no length limit. On a leader field only
+      // the leaders count once his lanes give no threat or leader: with none reachable at all he holds the charge.
+      const chargePick = () => {
+        const p = pickChargeTarget(CARDINAL);
+        const leaders = leadersOf(battle, unit);
+        if (p && (!leaders.length || isLeader(p.e) || threatView().stay.leaked.some((w) => w.e === p.e))) return p;
+        return freePick(leaders.length ? leaders : mineFirst(battle, unit, groundFoes(battle, unit)));
+      };
+      /** Of `foes`, best first: the urgent threats to the blue box, then the leaders, then the strongest (hitsToKill). */
+      const ranked = (foes) => {
+        const leaked = new Set(threatView().stay.leaked.map((w) => w.e));
+        const strength = new Map(foes.map((e) => [e, Math.min(1e9, hitsToKill(e))]));
+        return foes.slice().sort((a, b) => Number(leaked.has(b)) - Number(leaked.has(a)) || Number(isLeader(b)) - Number(isLeader(a))
+          || strength.get(b) - strength.get(a) || a.id - b.id);
+      };
+      /** The best of `foes` he can reach: straight at it over walkable ground (clearLine), else along the walking path. */
+      const freePick = (foes) => {
+        const list = ranked(foes);
+        for (const e of list) {
+          const d = hypot(e.x - unit.x, e.y - unit.y);
+          if (d > 1e-6 && clearLine(battle, unit.x, unit.y, e.x, e.y)) return { e, dir: [(e.y - unit.y) / d, (e.x - unit.x) / d], along: d };
+        }
+        for (const e of list) { const r = pathTo(e); if (r) return { e, dir: r.dir, along: r.len, route: r.pts }; }
+        return null;
+      };
+      /**
+       * The walking path from him to `e` (grid.findPath, tile to tile), as waypoints at the tile centres after his own
+       * tile, its length (from where he stands), and the way to the first; null with no path or nowhere to go.
+       */
+      const pathTo = (e) => {
+        const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(e.y), Math.round(e.x));
+        if (!path || path.length < 2) return null;
+        const pts = path.slice(1).map(([r, c]) => [r, c]);
+        let len = 0, x = unit.x, y = unit.y;
+        for (const [r, c] of pts) { len += hypot(c - x, r - y); x = c; y = r; }
+        const [r0, c0] = pts[0], d0 = hypot(c0 - unit.x, r0 - unit.y);
+        if (!(d0 > 1e-6)) return null;
+        return { pts, len, dir: [(r0 - unit.y) / d0, (c0 - unit.x) / d0] };
+      };
+      /**
+       * The fallback leap's landing (the user, 2026-11-29: "force a fallback leap for him to land on a valid tile for him to
+       * actually fight and reach the boss"): a tile he may land on (landable, his half first, not on the blue box) with a
+       * clear line to a leader at least a tile off; of those, as the lane rule: nearest a route's end, then the longest line.
+       */
+      const reachLanding = () => {
+        const ends = homeEnds(battle), R = battle.rect;
+        const own = leadersOf(battle, unit).some((e) => onMine(battle, unit, e.x, e.y));
+        let best = null;
+        for (let r = R.r0; r <= R.r1; r++) {
+          for (let c = R.c0; c <= R.c1; c++) {
+            if (!landable(battle, r, c) || (own && !onMine(battle, unit, c, r))) continue;
+            if (ends.some(([er, ec]) => er === r && ec === c)) continue;
+            if (r === Math.round(unit.y) && c === Math.round(unit.x)) continue;   // a leap, not a hop on the spot
+            const l = leaderLine(c, r);
+            if (!l || l.along < 1 - 1e-9) continue;
+            let home = 0;
+            if (ends.length) { home = Infinity; for (const [er, ec] of ends) home = Math.min(home, hypot(r - er, c - ec)); }
+            if (!best || home < best.home - 1e-9 || (home <= best.home + 1e-9 && l.along > best.len + 1e-9)) best = { r, c, d: l.dir, len: l.along, home };
+          }
+        }
+        return best;
       };
 
       const endBunker = () => {
@@ -665,7 +823,7 @@ export function steamKnightKit(bb, raw) {
         // 2026-11-24: "His charge up for the boost should play that animation at the correct speed, and he only boost
         // forward when he's actually ready") [src: official enm_art_17.ab enemy_1533_stmkgt.skel Skill_1_Begin_A 5 s]
         const stanceDur = CLIP.stanceBeginLen;
-        setPhase('stance', { stanceDur });
+        setPhase('stance', { stanceDur, holding: false });
         shield(false);   // the landing's invincibility ends with the landing clip
         charging(true);
         // (the engine's tile block stays off; contactBlock holds the enemies he catches)
@@ -930,15 +1088,24 @@ export function steamKnightKit(bb, raw) {
       };
       const pileHit = (c) => {
         const blocked = (unit.blocking || []).filter((e) => e.alive);
-        const first = blocked.length ? blocked : [zanTarget()].filter(Boolean);
-        if (!first.length) return;
+        // At the strike nothing waits (zanTarget's wait for a leader is for starting one): the one he wound up at if it is
+        // still in reach, else the leader in reach, else the nearest in reach; with none, the stake still drives its line
+        // from him the way he faces (the user, 2026-11-29: "whiffed pile driver" — 2 of 22 on their Hidden Core link hit
+        // nothing: OpFor: Gun had walked out of reach in the wind-up and the wait for it left the strike no target)
+        const t0 = sk.target, near = reachable();
+        const strike = t0 && t0.alive && near.includes(t0) ? t0 : pileBossHit(near) ?? leaderInReach() ?? nearestOf(near);
+        const first = blocked.length ? blocked : [strike].filter(Boolean);
+        // a leader in his reach takes the whole hit with them, blocked or not (no one blocks OpFor: Gun; the plan of
+        // 2026-11-29: "the big blow lands on it")
+        const lead = leaderInReach();
+        if (lead && !first.includes(lead)) first.push(lead);
         const d = unit.fwd, along = (e) => (e.y - unit.y) * d[0] + (e.x - unit.x) * d[1];
         const side = (e) => Math.abs((e.y - unit.y) * d[1] - (e.x - unit.x) * d[0]);
         const amount = unit.s.atk * ZAN_TIMES * ZAN_SCALE;
         const drop = has(c.pileDrop) ? c.pileDrop : 0, min = has(c.pileMin) ? Math.min(1, c.pileMin) : 0;
         const hits = first.map((e) => ({ e, k: 1, blocked: blocked.includes(e) }));
         if (has(c.pileReach) && c.pileReach > 0) {
-          const from = Math.max(...first.map(along));
+          const from = first.length ? Math.max(...first.map(along)) : 0;
           const line = groundFoes(battle, unit).filter((e) => !first.includes(e) && side(e) < 0.5 && along(e) > from + 1e-9 && along(e) <= from + c.pileReach + 1e-9);
           line.sort((a, b) => along(a) - along(b) || a.id - b.id);
           // the falloff counts the line only, not the enemies he blocks (the user, 2026-11-29: "I dont think blocked enemies
@@ -961,10 +1128,53 @@ export function steamKnightKit(bb, raw) {
       };
       const zanTarget = () => {
         const t = sk.target;
-        if (t && t.alive && unit.blocking.includes(t)) return t;
-        let best = unit.blocking.find((e) => e.alive) ?? null, bd = Infinity;
-        if (!best) for (const e of groundFoes(battle, unit)) { const d = hypot(e.x - unit.x, e.y - unit.y); if (d <= 1.5 && d < bd - 1e-9) { bd = d; best = e; } }
+        // the one he wound up at, while it is still in his reach: the stake goes where he faces (the user, 2026-11-29:
+        // "the pile driver at tick 5154 … seems to completely whiff", the boss behind him)
+        if (t && t.alive && (unit.blocking.includes(t) || reachable().includes(t))) return t;
+        const held = unit.blocking.find((e) => e.alive);
+        if (held) return held;
+        const lead = pileBossHit(reachable()) ?? leaderInReach();
+        if (lead) return lead;
+        // a leader standing on the field that he can walk to: the Pile Driver waits for it, he goes there (stepToward)
+        // (the user, 2026-11-29: "he seems to focus too hard on the gunshatterers instead of the main boss" — 148k of
+        // his Pile Driver on them, 34k on the boss, in their Hidden Core round); one on the move: what is in reach now
+        if (leaderGoal()) return null;
+        return nearestOf(reachable());
+      };
+      const nearestOf = (list) => {
+        let best = null, bd = Infinity;
+        for (const e of list) { const d = hypot(e.x - unit.x, e.y - unit.y); if (d < bd - 1e-9) { bd = d; best = e; } }
         return best;
+      };
+      // His reach, one rule for the Pile Driver, his swings at what he cannot block, and where his walk to a leader stops:
+      // within 1.5 tiles or in his range (his tile and the 4 beside it, as the engine counts it: enemiesInKeys). The two
+      // disagreed: charged, he held his swings for the Pile Driver while a leader 2.05 tiles off was "in range" — so he
+      // did not walk — but out of its 1.5: he stood 6 s doing nothing (the user, 2026-11-29: "tick 4734 he's so confused
+      // again")
+      const reachable = () => {
+        refreshKeys();
+        const inR = battle.enemiesInKeys(unit.rangeKeys, unit, PROFILE);
+        return groundFoes(battle, unit).filter((e) => inR.includes(e) || hypot(e.x - unit.x, e.y - unit.y) <= 1.5);
+      };
+      /** Of `list`, the one whose hit costs the leaders most (leaderCost), the nearer on a tie; null when none costs them. */
+      const bossHit = (list, raw, pierce = 0) => {
+        let best = null, bv = 0, bd = Infinity;
+        for (const e of list) {
+          const v = leaderCost(battle, e, raw, dmgType, pierce), d = hypot(e.x - unit.x, e.y - unit.y);
+          if (v > bv + 1e-6 || (v > 0 && Math.abs(v - bv) <= 1e-6 && d < bd - 1e-9)) { best = e; bv = v; bd = d; }
+        }
+        return best;
+      };
+      /** The Pile Driver's whole hit (3 × 1.25 ATK as one, its armour piercing) on the best of `list` for the leaders. */
+      const pileBossHit = (list) => bossHit(list, unit.s.atk * ZAN_TIMES * ZAN_SCALE, pierceOf(cfg()));
+      /** The nearest leader in his reach, on his half first; else null. */
+      const leaderInReach = () => { const near = reachable(); return nearestOf(leadersOf(battle, unit).filter((e) => near.includes(e))); };
+      /** Holding nobody: the nearest leader that stands (not on the move) and that he can walk to; else null. */
+      const leaderGoal = () => {
+        if (unit.blocking.some((e) => e.alive)) return null;
+        const e = nearestOf(leadersOf(battle, unit));
+        if (!e || e.moving) return null;
+        return battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(e.y), Math.round(e.x)) ? e : null;
       };
 
       // ---- the pushes of his big blows (the boost's, the standing Zantetsuken's; the force of each is a PANEL VALUE)
@@ -1102,16 +1312,21 @@ export function steamKnightKit(bb, raw) {
         bunker(true);
         const held = unit.blocking.slice();
         battle.releaseBlocked(unit);
-        const dash = { dir, target, travelled: 0, shoved: new Set(), dragged: [], clipAt: sk.clock, lead: 0, form: 'skBlow' };
+        // (`route`: the walking path's waypoints of a charge around corners, chargePick; null for a straight one)
+        const dash = { dir, target, travelled: 0, shoved: new Set(), dragged: [], clipAt: sk.clock, lead: 0, form: 'skBlow', route: sk.route ?? null };
+        sk.route = null;
         // the enemies he was holding come along
         for (const e of held) if (e !== target && e.alive && canDrag(e) && dragRoom(dash, e)) grab(dash, e);
         // He boosts at once and the thrust clip runs with it, started this far into its wind-up so that its strike frame
         // (0.7 s) is the moment he reaches the target (the user, 2026-11-24: the pile was fully out while he still stood
         // at the start — never again: the boost and the wind-up share the run, and the extension is the hit). The clip's
         // OnAttack frame at the hit holds for any run: the lead is the strike frame less the run.
-        dash.lead = Math.max(0, CLIP.blowHit - runTo(dir, target));
+        // (around corners: the run is the path's length — sk.runLen, pathTo)
+        const run = dash.route ? Math.max(0, num(sk.runLen, 0) - strikeAt()) / c0().dashSpeed : runTo(dir, target);
+        dash.lead = Math.max(0, CLIP.blowHit - run);
         phaseFx('skBlow', { dur: CLIP.blowLen, lead: dash.lead });
-        battle.fx('steamKnight', { id: unit.id, kind: 'dashStart', x: unit.x, y: unit.y, dr: dir[0], dc: dir[1], target: target.id });
+        // (`path`: a charge around corners — each turn is a `dashTurn` with the new dr / dc)
+        battle.fx('steamKnight', { id: unit.id, kind: 'dashStart', x: unit.x, y: unit.y, dr: dir[0], dc: dir[1], target: target.id, ...(dash.route ? { path: true } : {}) });
         setPhase('dash', { dash });
       };
       const c0 = () => cfg();
@@ -1126,12 +1341,19 @@ export function steamKnightKit(bb, raw) {
       };
       /** The next best target of a boost under way: the charge's own pick in the lane ahead, else the foremost he drags. */
       const retarget = (d) => {
-        let t = pickChargeTarget([d.dir], [...d.dragged, d.target])?.e ?? null;   // (on along the boost's own lane)
+        // (on along the boost's own lane; an angled charge has no tile lane: the foremost he drags, else it ends)
+        const straight = d.dir[0] === 0 || d.dir[1] === 0;
+        let t = straight ? pickChargeTarget([d.dir], [...d.dragged, d.target])?.e ?? null : null;
         if (!t) {
           const al = (e) => (e.y - unit.y) * d.dir[0] + (e.x - unit.x) * d.dir[1];
           for (const e of d.dragged) if (e.alive && !e.hidden && canTargetEnemy(unit, e, PROFILE) && (!t || al(e) > al(t) + 1e-9)) t = e;
         }
         if (!t) return false;
+        aimAt(d, t);
+        return true;
+      };
+      /** The boost's target is now `t`: the thrust aimed again at it. */
+      const aimAt = (d, t) => {
         d.dragged = d.dragged.filter((e) => e !== t);
         d.target = t;
         sk.target = t;
@@ -1144,7 +1366,28 @@ export function steamKnightKit(bb, raw) {
           phaseFx(d.form, { dur: CLIP.blowLen, lead });
         }
         battle.fx('steamKnight', { id: unit.id, kind: 'retarget', x: t.x, y: t.y, target: t.id });
-        return true;
+      };
+      /** The boost turns toward (x, y): its direction (and his lanes' `sk.dir`); a real turn is a `dashTurn` for the view. */
+      const turnTo = (d, x, y) => {
+        const l = hypot(x - unit.x, y - unit.y);
+        if (!(l > 1e-6)) return;
+        const dir = [(y - unit.y) / l, (x - unit.x) / l];
+        if (Math.abs(dir[0] - d.dir[0]) < 1e-6 && Math.abs(dir[1] - d.dir[1]) < 1e-6) return;
+        d.dir = dir; sk.dir = dir;
+        battle.fx('steamKnight', { id: unit.id, kind: 'dashTurn', x: unit.x, y: unit.y, dr: dir[0], dc: dir[1] });
+      };
+      /** A leader no push moves, ahead in his lane before the target: he cannot run through it, it stops the boost. */
+      const wallAhead = (d) => {
+        const al = (e) => (e.y - unit.y) * d.dir[0] + (e.x - unit.x) * d.dir[1];
+        const off = (e) => Math.abs((e.y - unit.y) * d.dir[1] - (e.x - unit.x) * d.dir[0]);
+        const to = al(d.target);
+        let w = null;
+        for (const e of groundFoes(battle, unit)) {
+          if (e === d.target || !isLeader(e) || battle._displaceable(e) || off(e) >= 0.5) continue;
+          const a = al(e);
+          if (a > -1e-9 && a < to - 1e-9 && (!w || a < al(w) - 1e-9)) w = e;
+        }
+        return w;
       };
 
       // The blow clip (Skill_1_Attack_A) starts on the flight path, so that its strike frame (0.7 s) is the moment he
@@ -1178,10 +1421,12 @@ export function steamKnightKit(bb, raw) {
 
       // ---- the leap: take-off (FlyToMoon), then the landing at the rear tile with the longest clear lane to an elite / boss
       const bestLanding = () => {
-        const foes = groundFoes(battle, unit);
+        const foes = mineFirst(battle, unit, groundFoes(battle, unit));   // his half's enemies first (2026-11-29 plan)
         const big = foes.filter(isBig);
         const pool = big.length ? big : foes;
         if (!pool.length) return null;
+        // and his half's tiles while it has enemies (a pair field: never into his partner's half for them)
+        const ownTiles = pool.some((e) => onMine(battle, unit, e.x, e.y));
         // He lands in front of the ally blue box, the ground routes' end (the user, 2026-11-24: with no ground operator
         // left the longest lane put him in front of the enemy red box): of the tiles with a clear lane to the target,
         // those nearest a route's end; then the longest lane. A field with no ground route end: the longest lane alone.
@@ -1191,6 +1436,7 @@ export function steamKnightKit(bb, raw) {
         for (let r = R.r0; r <= R.r1; r++) {
           for (let c = R.c0; c <= R.c1; c++) {
             if (!landable(battle, r, c)) continue;
+            if (ownTiles && !onMine(battle, unit, c, r)) continue;
             if (ends.some(([er, ec]) => er === r && ec === c)) continue;   // in front of the box, not on it
             // a tile an operator stands on is as good (his position is free, as at the first drop onto Vina; the user,
             // 2026-11-25: "why not land where horn is for more boost distance?")
@@ -1208,7 +1454,8 @@ export function steamKnightKit(bb, raw) {
       };
 
       /** Where this leap comes down: the spot the gauge's rule picked at take-off, else the old lane rule (read now). */
-      const leapLanding = () => sk.leap?.spot ?? bestLanding();
+      // (the fallback leap's is read again at the landing too, the leader having moved: reachLanding)
+      const leapLanding = () => (sk.leap?.kind === 'reach' ? reachLanding() ?? sk.leap.spot : sk.leap?.spot ?? bestLanding());
       const startLeap = (want) => {
         sk.leap = want;
         if (!leapLanding()) { sk.leap = null; return false; }
@@ -1221,6 +1468,9 @@ export function steamKnightKit(bb, raw) {
           sk.rewardHold = true;
           sk.payCharge = false;
           gaugeSend(true);
+        } else if (want.free) {
+          // the fallback leap after a held charge timed out: free, its Charge too (the user, 2026-11-29: "it should be free")
+          sk.payCharge = false;
         } else {
           // the take-off's steam (`leapCost`); the Breakthrough Charge after the landing pays its own (`chargeCost`, startDash)
           gaugeSpend(cost('leapCost'));
@@ -1363,7 +1613,21 @@ export function steamKnightKit(bb, raw) {
         // (one walking within 1.5 tiles still holds him: it comes into contact or walks on past him, and creeping after it was
         // the drag of 2026-11-24)
         refreshKeys();
-        if (!tgt || nearWalking <= 1.5 || battle.enemiesInKeys(unit.rangeKeys, unit, PROFILE).some((e) => e.alive)) return;
+        const inRange = battle.enemiesInKeys(unit.rangeKeys, unit, PROFILE).filter((e) => e.alive);
+        // A leader (the plan of 2026-11-29): holding nobody, he goes to the nearest one, on his half first, walking or not
+        // — no one blocks OpFor: Gun, so it never walks into his block —, until it is in his range, whatever else is
+        // there; the walkers near him do not hold him for it (they come into his block or walk on)
+        let lead = null;
+        if (!unit.blocking.some((e) => e.alive)) {
+          let ld = Infinity;
+          for (const e of leadersOf(battle, unit)) { const d = hypot(e.x - unit.x, e.y - unit.y); if (d < ld - 1e-9) { ld = d; lead = e; } }
+        }
+        // (stops where it is in his reach: his range or 1.5 tiles, the Pile Driver's — reachable)
+        // (1.5 tiles is the Pile Driver's reach, not his swing's: only with it charged does a leader there stop his walk —
+        // the user's Hidden Core link, ticks 4979-5084: OpFor: Gun 1.5 tiles off on a diagonal, out of his swings, no
+        // Pile Driver charged, and he stood 3.5 s)
+        if (lead) { if (inRange.includes(lead) || (sk.zanReady && hypot(lead.x - unit.x, lead.y - unit.y) <= 1.5)) return; tgt = lead; }
+        else if (!tgt || nearWalking <= 1.5 || inRange.length) return;
         const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(tgt.y), Math.round(tgt.x));
         const next = path && path.length >= 2 ? path[1] : null;
         if (!next) return;
@@ -1450,36 +1714,82 @@ export function steamKnightKit(bb, raw) {
               // he faces the way he will boost as he winds up, so the launch turns nothing (the user, 2026-11-28: "it looks
               // kinda odd for him to face left to windup for so long only to flips right the moment he attacks"); an
               // up / down lane keeps his facing
-              const p = pickChargeTarget(CARDINAL);
+              const p = chargePick();
               if (p) faceBy(p.dir[1]);
               break;
             }
             // the pick is taken the moment the charge ends (the user, 2026-11-24: no waiting for an elite), in any of his
             // four lanes (pickChargeTarget; the boost goes that way), and no target ends the bunker
-            const pick = pickChargeTarget(CARDINAL);
+            // A leader field with no line to a leader (chargePick): he holds the charged pose (the stance form holds its last
+            // frame, render/units.js skStance `hold`) and charges the moment one opens; after CHARGE_HOLD s he goes back to
+            // fighting and takes the fallback leap (the user, 2026-11-29: "He will stay in the charged pose. If he reaches the
+            // fall back, he returns to normal first before going to the fallback leap")
+            const pick = chargePick();
+            if (!pick && leadersOf(battle, unit).length) {
+              if (sk.t < sk.stanceDur + CHARGE_HOLD - 1e-9) {
+                // (`chargeHold`: once, as the hold begins — the view's cue that the boost is not now; `chargeTimeout` ends it)
+                if (!sk.holding) { sk.holding = true; battle.fx('steamKnight', { id: unit.id, kind: 'chargeHold', x: unit.x, y: unit.y, max: CHARGE_HOLD }); }
+                const e = nearestOf(leadersOf(battle, unit));
+                if (e) faceBy(e.x - unit.x);
+                break;
+              }
+              endBunker();
+              sk.fallbackLeap = true;
+              battle.fx('steamKnight', { id: unit.id, kind: 'chargeTimeout', x: unit.x, y: unit.y });
+              break;
+            }
             if (!pick) { endBunker(); break; }
             sk.dir = pick.dir;
             sk.target = pick.e;
+            sk.route = pick.route ?? null;
+            sk.runLen = pick.along;
             startDash(pick.e);
             break;
           }
           case 'dash': {
             const d = sk.dash;
-            // the target died, hid or left his line (pushed aside, or behind him; the band is the shove's own: 1 tile to a
-            // side, 0.5 behind): he goes on at the next best one (the user, 2026-11-25), and only with none left it ends
-            if (lostTarget(d) && !retarget(d)) { endBunker(); break; }
+            let bound = Infinity;   // how far this tick's step may go: to the target's reach, or to the next waypoint
+            // around corners (d.route, chargePick): to each waypoint in turn, and straight at the target once the line to it
+            // is walkable all the way (clearLine) — from then on the straight run below. A target gone: the next best, as
+            // there (retarget); a waypoint reached with no line yet (the target moved): the path again
+            if (d.route) {
+              const t0 = d.target;
+              if ((!t0 || !t0.alive || t0.hidden || !canTargetEnemy(unit, t0, PROFILE)) && !retarget(d)) { endBunker(); break; }
+              const t = d.target;
+              if (clearLine(battle, unit.x, unit.y, t.x, t.y)) { d.route = null; turnTo(d, t.x, t.y); }
+              else {
+                while (d.route.length && hypot(d.route[0][1] - unit.x, d.route[0][0] - unit.y) < 1e-3) d.route.shift();   // loop-cap: the route's length
+                if (!d.route.length) d.route = pathTo(t)?.pts ?? null;
+                if (!d.route) { endBunker(); break; }
+                const [wr, wc] = d.route[0];
+                turnTo(d, wc, wr);
+                bound = hypot(wc - unit.x, wr - unit.y);
+              }
+            }
+            if (!d.route) {
+              // the target died, hid or left his line (pushed aside, or behind him; the band is the shove's own: 1 tile to a
+              // side, 0.5 behind): he goes on at the next best one (the user, 2026-11-25), and only with none left it ends
+              if (lostTarget(d) && !retarget(d)) { endBunker(); break; }
+              // a leader that came into his lane ahead of the target: the blow lands on it (the plan of 2026-11-29)
+              { const w = wallAhead(d); if (w) aimAt(d, w); }
+              const t = d.target;
+              const along = (t.y - unit.y) * d.dir[0] + (t.x - unit.x) * d.dir[1];
+              const remain = Math.max(0, along - strikeAt());
+              // he reaches the pile's reach: the blow lands now — the thrust clip was started (with its lead) so that its
+              // strike frame is this moment, never a pause at the start (the user, 2026-11-24)
+              if (remain <= 1e-9) { impact(); break; }
+              // (fork, 2026-11-24) bounded by the distance to the target, not by `remain`: a target that walks away
+              // kept `remain` at one tick's step, so the boost matched its walk and trailed it forever (the user saw him
+              // "slowly sliding back" from tick 2538). Bounding by `along` always closes in; the impact fires at 1.0
+              bound = Math.max(0, along);
+            }
             const t = d.target;
-            const along = (t.y - unit.y) * d.dir[0] + (t.x - unit.x) * d.dir[1];
-            const remain = Math.max(0, along - strikeAt());
-            // he reaches the pile's reach: the blow lands now — the thrust clip was started (with its lead) so that its
-            // strike frame is this moment, never a pause at the start (the user, 2026-11-24)
-            if (remain <= 1e-9) { impact(); break; }
-            // (fork, 2026-11-24) bounded by the distance to the target, not by `remain`: a target that walks away
-            // kept `remain` at one tick's step, so the boost matched its walk and trailed it forever (the user saw him
-            // "slowly sliding back" from tick 2538). Bounding by `along` always closes in; the impact fires at 1.0
-            const mv = Math.min(c.dashSpeed * dt, Math.max(0, along));
+            const mv = Math.min(c.dashSpeed * dt, bound);
             const nr = Math.round(unit.y + d.dir[0] * mv), nc = Math.round(unit.x + d.dir[1] * mv);
             if (!battle.grid.inRect(nr, nc) || !battle.grid.groundPassable(nr, nc)) { endBunker(); break; }
+            // (an angled charge, leaderLine: a step that cuts a corner needs both tiles beside it walkable — clearLine)
+            { const pr = Math.round(unit.y), pc = Math.round(unit.x);
+              if (nr !== pr && nc !== pc && !clearLine(battle, unit.x, unit.y, unit.x + d.dir[1] * mv, unit.y + d.dir[0] * mv)) { endBunker(); break; } }
             faceBy(d.dir[1]);   // he faces the way he boosts (an up / down lane keeps his facing)
             unit.y += d.dir[0] * mv; unit.x += d.dir[1] * mv; d.travelled += mv;
             carry(d, mv);
@@ -1514,6 +1824,7 @@ export function steamKnightKit(bb, raw) {
               // he keeps facing the enemies he holds as he winds up (the side the stake drives into at the hit)
               const live = unit.blocking.filter((e) => e.alive);
               if (live.length) faceBy(live.reduce((s, e) => s + e.x, 0) / live.length - unit.x);
+              else if (sk.target?.alive) faceBy(sk.target.x - unit.x);   // holding none: the one he aims at (a leader)
               break;
             }
             // `thrust`: the clip starts that far in (pileThrustFrom) and its strike frame is still the hit (lead 0 before:
@@ -1557,6 +1868,14 @@ export function steamKnightKit(bb, raw) {
             // Boost_A (the user's body cue, with Dev 88, 2026-11-28): the first time a cycle's gauge reaches GAUGE_EARLY he plays
             // the official Boost animation, `boost` (dur: Boost_A's 1 s [src: data/assets.json enemies.enemy_1533_stmkgt
             // spineLocal.animations Boost_A]), queued like the others and holding his swings while it plays
+            // the fallback leap after a held charge timed out (CHARGE_HOLD), once he is back to fighting: free, with its
+            // ranged attack as any leap's (the user, 2026-11-29: "it should be free, and does have an airstrike/artillery"),
+            // onto a tile with a line to a leader (reachLanding); with none anywhere he stays and fights
+            if (sk.fallbackLeap && !unit.cast && battle.time >= swingEnd() - 1e-9) {
+              sk.fallbackLeap = false;
+              const spot = reachLanding();
+              if (spot && startLeap({ kind: 'reach', reward: false, free: true, spot })) { queueHold(false); break; }
+            }
             const inBoost = battle.time < (sk.boostUntil ?? -Infinity) - 1e-9;
             // Boost_A is the lock on his enhanced abilities (the user, 2026-11-28: "When an early leap is ready, he should
             // boost first, and then leap. Treat the boost as a lock for his "enhanced" abilities, like leaping"): no leap

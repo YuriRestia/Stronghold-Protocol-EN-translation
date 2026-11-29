@@ -249,7 +249,9 @@ test('a target killed mid-boost: he goes on at the next best, then the dragged, 
   assert.ok(!run({}).struck, 'nobody left: no blow');
 });
 
-test('an elite that is not the target is dragged too; a leader no push moves is left where it is', () => {
+// (2026-11-29, the leader-field plan: a leader no push moves is no longer run through — the charge stops at it and its
+// blow lands there; this test asserted the old pass-through and was brought up to the new rule)
+test('an elite that is not the target is dragged too; a leader no push moves stops the charge and takes the blow', () => {
   const run = (immovable) => {
     const h = field({ panel: { ...PANEL, blockCnt: 2, pushForce: 5 } });
     const far = h.spawn('enemy_elite', { pos: [10, 9] }), near = h.spawn('enemy_elite', { pos: [10, 7] });
@@ -257,7 +259,7 @@ test('an elite that is not the target is dragged too; a leader no push moves is 
     const k = spawnSteamKnight(h.b, 'p1');
     k.mem.sk.beginLanding(5, 10, [0, 1]);
     h.runUntil(() => k.mem.sk.phase === 'dash', 20);
-    assert.equal(k.mem.sk.dash.target, far);
+    assert.equal(k.mem.sk.dash.target, immovable ? near : far);
     h.runUntil(() => k.mem.sk.phase === 'blow', 5);
     h.run(0.15);
     assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
@@ -265,7 +267,7 @@ test('an elite that is not the target is dragged too; a leader no push moves is 
   };
   const a = run(false), b = run(true);
   assert.ok(a.x > 8 && a.hurt, `the near elite came along and took the blow (${a.x})`);
-  assert.ok(Math.abs(b.x - 7) < 1e-9 && !b.hurt, `the immovable one stayed (${b.x})`);
+  assert.ok(Math.abs(b.x - 7) < 1e-9 && b.hurt, `the immovable one stayed and took the blow (${b.x})`);
 });
 
 test('the leap may land on an operator\'s tile: an operator there does not change the landing', () => {
@@ -943,10 +945,12 @@ for (const fast of [false, true]) {
   test(`a leap due mid-swing is queued: the swing lands, plays out, no new swing, then he takes off${fast ? ' (attack speed +300)' : ''}`, () => {
     // (no gauge fill of its own: the test fills it to the reward mid-swing — his second swing's cast)
     const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0 } });
-    h.spawn('enemy_elite', { pos: [10, 9] });   // somewhere to leap to
     const k = spawnSteamKnight(h.b, 'p1');
     if (fast) h.b.addBuff(k, { key: 'test:fast', persist: true, mods: { aspd: 300 } });
     h.run(12);
+    // somewhere to leap to — put there after his entrance (2026-11-29: his entrance charge now reaches any target, at an
+    // angle or around corners, and would have taken him to it)
+    h.spawn('enemy_elite', { pos: [10, 9] });
     k.mem.sk.boosted = true;   // (Boost_A has its own test)
     const r = swingThen(h, k, 'leapUp', () => k.mem.sk.gauge >= 1, (n) => { if (n === 2) k.mem.sk.gauge = 1; });
     assert.ok(r.fired, 'he leapt');
@@ -1366,9 +1370,9 @@ test('his walk: the official base move speed 0.5 + his own 0.3, 0.4 tiles/s; boo
 
 test('pressurized (Boost_A to 0 %): +100 attack speed (his second form\'s), 30 % less damage taken, +1 block, the Pile Driver charging double', () => {
   const h = field({ panel: { ...PANEL, blockCnt: 2, gaugeSec: 0, gaugeDrain: 0.5 } });
-  h.spawn('enemy_elite', { pos: [10, 9] });   // somewhere to leap to
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
+  h.spawn('enemy_elite', { pos: [10, 9] });   // somewhere to leap to (after his entrance: its charge would reach it now)
   const iv0 = k.s.interval, block0 = k.s.blockCnt;
   const hurt = () => { const hp = k.hp; h.b.dealDamage(null, k, { amount: 1000, type: 'true' }); const d = hp - k.hp; k.hp = k.s.maxHp; return d; };
   const d0 = hurt();
@@ -1591,4 +1595,249 @@ test('with nobody standing, he walks to meet an enemy still on its way to the bl
   const coming = run(4, 9), past = run(8, 5);
   assert.ok(coming > 0.2, `walked to meet it (${coming})`);
   assert.ok(Math.abs(past) < 1e-9, `stayed for one past him (${past})`);
+});
+
+// ---- the leader fields (the user, 2026-11-29: "he is so confused in final assaults and hidden cores"; the plan's
+// "Build it"): a leader no one blocks, as OpFor: Gun (server/sim/content/bosses.js 'boss:unblockable')
+const LEADER_DEFS = { ...ENEMIES, enemy_leader: enemyRec({ key: 'enemy_leader', rank: 'BOSS', hp: 1e9, speed: 0, def: 0 }) };
+function leaderField(opts = {}) {
+  const h = makeBattle({ defs: { enemies: LEADER_DEFS }, timeLimit: 600, autoFinish: false, seed: 3,
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, gaugeSec: 0, ...opts.panel } }, units: [], enemies: [], ...opts.battle });
+  h.step();
+  return h;
+}
+const leaderAt = (h, x, y) => {
+  const e = h.spawn('enemy_leader', { pos: [Math.round(y), Math.round(x)] });
+  e.x = x; e.y = y; e.isBoss = true;
+  h.b.addBuff(e, { key: 'test:unblockable', persist: true, flags: { unblockable: true } });
+  return e;
+};
+
+test('holding nobody, he walks up to a leader no one can block and stops once it is in his range', () => {
+  const h = leaderField();
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const e = leaderAt(h, 8, k.y);
+  h.run(10);
+  assert.ok(!k.blocking.includes(e), 'never blocked');
+  assert.ok(k.x >= 6.4 && k.x <= 8, `walked into range of it (${k.x})`);
+  const x1 = k.x;
+  h.run(3);
+  assert.ok(Math.abs(k.x - x1) < 1e-9, `and stays there (${x1} → ${k.x})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('the Pile Driver lands whole on a leader in reach that he does not block', () => {
+  const h = leaderField({ panel: { blockCnt: 1, zanPushForce: 2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const e = leaderAt(h, 6, k.y);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
+  const hit = skFx(h, 'zanHit').find((f) => f.target === e.id);
+  assert.ok(hit, 'the leader was hit');
+  assert.equal(hit.k, 1, 'the whole hit');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('a leader that steps into his lane during the Breakthrough Charge stops it: the blow lands on the leader', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 2, pushForce: 5, dashSpeed: 2 } });
+  const far = h.spawn('enemy_elite', { pos: [10, 9] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(3, 10, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'dash', 20);
+  assert.equal(k.mem.sk.dash.target, far);
+  const e = leaderAt(h, k.x + 2, 10);
+  h.runUntil(() => k.mem.sk.phase === 'blow', 5);
+  assert.equal(k.mem.sk.dash?.target ?? k.mem.sk.target, e, 'the leader became the target');
+  assert.ok(k.x < e.x, `he stopped before it (${k.x} vs ${e.x})`);
+  h.run(0.15);
+  assert.ok(e.hp < e.s.maxHp, 'and took the blow');
+  assert.equal(far.hp, far.s.maxHp, 'the one past it did not');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('charged, a leader in his range but past 1.5 tiles gets the Pile Driver: he does not stand there holding it', () => {
+  // (the user's Hidden Core round, tick 4734: OpFor: Gun 2.05 tiles off, its collider on his range's tile; he held his
+  // swings for the Pile Driver, which reached only 1.5, and did not walk, it being "in range")
+  const h = leaderField({ panel: { blockCnt: 1 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const e = leaderAt(h, 6.55, k.y);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 4);
+  assert.equal(k.mem.sk.phase, 'zan', 'the Pile Driver started');
+  assert.equal(k.mem.sk.target, e);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('charged, the Pile Driver waits for a standing leader he can walk to, not the one beside him', () => {
+  const h = leaderField({ panel: { blockCnt: 1 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const side = h.spawn('enemy_norm', { pos: [Math.round(k.y), 6] });
+  side.x = 5.8; side.y = k.y;
+  h.b.addBuff(side, { key: 'test:unblockable', persist: true, flags: { unblockable: true } });   // a Gunshatter
+  const e = leaderAt(h, 8.5, k.y);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 25);
+  assert.equal(k.mem.sk.target, e, 'the leader, once he got there');
+  assert.ok(k.x > 6, `he walked to it (${k.x})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('his swing keeps a leader he cannot block beside the one he blocks', () => {
+  const h = leaderField({ panel: { blockCnt: 2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const held = h.spawn('enemy_norm', { pos: [Math.round(k.y), 6] });
+  held.x = 5.6; held.y = k.y;
+  const e = leaderAt(h, 4, k.y);
+  h.runUntil(() => k.blocking.includes(held), 5);
+  assert.ok(k.blocking.includes(held), 'he blocks the normal one');
+  const hp = held.hp;
+  h.runUntil(() => held.hp < hp, 15);
+  assert.ok(held.hp < hp, 'his swing hit the blocked one');
+  assert.ok(e.hp < e.s.maxHp, 'and the leader beside him');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('a leader that walks out of reach during the wind-up: the Pile Driver still strikes the one in reach', () => {
+  // (the user's Hidden Core link: 2 of 22 hit nothing — the wait for the leader left the strike no target)
+  const h = leaderField({ panel: { blockCnt: 1 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const e = leaderAt(h, 6, k.y);
+  const side = h.spawn('enemy_norm', { pos: [Math.round(k.y), 6] });
+  side.x = 5.9; side.y = k.y;
+  h.b.addBuff(side, { key: 'test:unblockable', persist: true, flags: { unblockable: true } });
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 5);
+  assert.equal(k.mem.sk.target, e);
+  e.x = 8.6;   // it walks off, out of his reach and range
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 10);
+  h.run(0.1);
+  const hit = skFx(h, 'zanHit').map((f) => f.target);
+  assert.ok(hit.includes(side.id), `the strike hit the one in reach (${hit})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('a leader 1.5 tiles off on a diagonal, no Pile Driver charged: he steps into range instead of standing', () => {
+  const h = leaderField({ panel: { blockCnt: 1 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const e = leaderAt(h, 6, k.y + 1);
+  h.run(4);
+  const inR = h.b.enemiesInKeys(k.rangeKeys, k, { canHitFly: false });
+  assert.ok(inR.includes(e), `it is in his range now (he is at ${k.x}, ${k.y})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('Hidden Core: the Pile Driver takes the hit that costs the boss most — a Gunshatter with its shield down over the boss at ×0.2', () => {
+  // (the user, 2026-11-29: "Most boss damage"; a Gunshatter passes every damage it takes on to OpFor: Gun, bosses.js
+  // PART_TRANSFER, and its shield cuts damage to its talent 1.damage_scale; the boss takes ×0.2 while one lives)
+  const pick = (shield) => {
+    const h = leaderField({ panel: { blockCnt: 1 } });
+    const k = spawnSteamKnight(h.b, 'p1');
+    h.run(12);
+    k.x = 5;
+    const boss = leaderAt(h, 5.9, k.y);
+    h.b.addBuff(boss, { key: 'test:confession', persist: true, mods: { physTakenMul: 0.2 } });
+    const spring = h.spawn('enemy_norm', { pos: [Math.round(k.y), 4] });
+    spring.x = 4.1; spring.y = k.y;
+    spring.def = { ...spring.def, talents: { bb: { '1.damage_scale': 0.1 } } };
+    h.b.addBuff(spring, { key: 'boss:springUnblockable', persist: true, flags: { unblockable: true } });
+    if (shield) h.b.addBuff(spring, { key: 'boss:springShield', persist: true });
+    k.mem.sk.zanReady = true;
+    h.runUntil(() => k.mem.sk.phase === 'zan', 5);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return k.mem.sk.target === spring ? 'spring' : k.mem.sk.target === boss ? 'boss' : String(k.mem.sk.target?.defId);
+  };
+  assert.equal(pick(false), 'spring', 'shield down: the Gunshatter (its whole hit passes to the boss)');
+  assert.equal(pick(true), 'boss', 'shield up: the boss (0.2 beats 0.1)');
+});
+
+test('on a leader field the Breakthrough Charge goes at an angle to a leader off his four lanes', () => {
+  const h = leaderField();
+  const e = leaderAt(h, 8, 11.4);   // 1.4 rows off his row, 3 columns off his column
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  h.runUntil(() => skFx(h, 'dashStart').length > 0, 15);
+  const [s] = skFx(h, 'dashStart');
+  assert.ok(s, 'he charged (no wind-up then cancel)');
+  assert.equal(s.target, e.id);
+  assert.ok(s.dr !== 0 && s.dc !== 0, `at an angle (${s.dr}, ${s.dc})`);
+  h.runUntil(() => k.mem.sk.phase === 'blow', 5);
+  h.run(0.15);
+  assert.ok(e.hp < e.s.maxHp, 'and the blow landed');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('no walkable line to the leader: he holds the charge 20 s, then a free fallback leap lands him where he can charge it', () => {
+  const h = leaderField();
+  const R = h.b.grid.rect;
+  for (let r = R.r0; r <= R.r1; r++) { const i = r * COLS + 7; h.b.grid.tiles[i] = { ...h.b.grid.tiles[i], pass: 'NONE' }; }   // a wall at column 7
+  const e = leaderAt(h, 9, 10);
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'stance', 10);
+  const t0 = h.b.time, g0 = k.mem.sk.gauge;
+  h.runUntil(() => k.mem.sk.phase !== 'stance', 30);   // (h.events fills between runs: wait on his phase)
+  const held = h.b.time - t0;
+  assert.ok(held >= 5 + 20 - 0.1 && held <= 5 + 20 + 0.2, `the wind-up, then held 20 s (${held})`);
+  h.runUntil(() => k.mem.sk.phase === 'leapUp', 3);
+  assert.equal(skFx(h, 'chargeTimeout').length, 1, 'the hold timed out');
+  assert.equal(skFx(h, 'dashStart').length, 0, 'no charge through the wall');
+  const [up] = skFx(h, 'leapUp');
+  assert.equal(up?.why, 'reach', 'the fallback leap');
+  assert.equal(k.mem.sk.gauge, g0, 'free');
+  h.runUntil(() => skFx(h, 'dashStart').length > 0, 30);
+  const land = skFx(h, 'touchdown').at(-1);
+  assert.ok(land.x > 7, `landed past the wall (${land.x})`);
+  assert.equal(skFx(h, 'dashStart')[0].target, e.id, 'and charged the leader');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('no straight way to the target: the Breakthrough Charge runs the walking path around the wall, never over it', () => {
+  // (the user, 2026-11-29: "his breakthrough charge should be able to turn corners"; "Your picks, no limit")
+  const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
+  const R = h.b.grid.rect;
+  for (let r = R.r0; r < R.r1; r++) { const i = r * COLS + 7; h.b.grid.tiles[i] = { ...h.b.grid.tiles[i], pass: 'NONE' }; }   // a wall, open at the last row
+  const e = h.spawn('enemy_elite', { pos: [10, 9] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(5, 10, [0, 1]);
+  let offGround = 0;
+  while (k.mem.sk.phase !== 'blow' && h.b.time < 25) {
+    h.step();
+    if (k.mem.sk.phase === 'dash' && !h.b.grid.groundPassable(Math.round(k.y), Math.round(k.x))) offGround++;
+  }
+  const [s] = skFx(h, 'dashStart');
+  assert.ok(s?.path, 'a charge along the path');
+  assert.equal(s.target, e.id);
+  assert.ok(skFx(h, 'dashTurn').length >= 2, `it turned (${skFx(h, 'dashTurn').length})`);
+  assert.equal(offGround, 0, 'never on the wall');
+  h.run(0.15);
+  assert.ok(k.x > 7 && e.hp < e.s.maxHp, `past the wall, the blow landed (${k.x}, ${k.y})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('on a pair field he goes for the leader on his own half, even when his partner\'s is nearer', () => {
+  const h = leaderField({ battle: { kind: 'boss', players: [
+    { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [] },
+    { playerId: 'p2', seat: 1, side: 'R', colOffset: 8, units: [] },
+  ] } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 10; k.y = 2;
+  const mine = leaderAt(h, 6, 2), theirs = leaderAt(h, 13, 2);
+  h.run(4);
+  assert.ok(k.x < 10 - 0.5, `walked toward his own half's leader (${k.x}; his at ${mine.x}, the partner's at ${theirs.x})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
