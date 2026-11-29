@@ -37,6 +37,9 @@ export const REWARD_AT = 0.9;
 const ZONES = Object.freeze([[0, 0.5, '#2c3a42', 0x6fa6c4], [0.5, REWARD_AT, '#4a3a1c', 0xffb43a], [REWARD_AT, 1, '#4a1a12', 0xff4a2a]]);
 /** The arc's radius and width as a share of the dial (the face texture's 43 and 12 of 128 px). */
 const ARC_R = 43 / 128, ARC_W = 12 / 128;
+/** The overdrive thermometer's radius and width as a share of the dial (just outside the brass rim, 62 of 128 px) and its
+ *  sweep (a quarter). Looks, not rules. */
+const OD_R = 70 / 128, OD_W = 9 / 128, OD_SPAN = Math.PI / 2;
 /** The needle's follow (1/s: an exponential ease toward the gauge) and the vent's drop to 0 (s). */
 const FOLLOW = 7, VENT_DROP = 0.35;
 const MAX_PUFFS = 24;
@@ -75,6 +78,13 @@ export function gaugeEvent(st, d, demo = false) {
     const left = Number(d.left);
     s.v = Number.isFinite(left) ? clamp01(left) : 0;
     s.early = s.v >= 0.5; s.reward = false; s.vents++; s.fullVent = !!d.full;
+    if (d.why === 'overdrive') s.od = null;   // the overdrive is over: its held pressure goes
+  } else if (d.kind === 'overdrive') {
+    // { dur, paused? }: its start (dur = all of it), then again with what is left on each Pile Driver pause / resume.
+    // The thermometer's full length is the start's `dur`; the widget runs `left` down while it is not paused.
+    const dur = Math.max(0, Number(d.dur) || 0), od = s.od;
+    const fresh = !od || od.left <= 0 || (!d.paused && !od.paused);
+    s.od = { total: fresh ? dur : Math.max(od.total, dur), left: dur, paused: !!d.paused };
   }
   return s;
 }
@@ -155,9 +165,65 @@ export function steamKnightGauge(P, hud) {
       }
     }
   };
+  // The overdrive thermometer (the user, 2026-11-29: a quarter arc on the dial's top right, "more like a
+  // thermometer look", with the dial's red glow): a curved glass tube from the top round to a bulb on the right, with
+  // three brass ticks; red liquid fills it from the bulb and sinks back into the bulb as the overdrive runs out (held
+  // while a Pile Driver pauses it). The tube is there whenever the dial is, empty outside an overdrive.
+  const odTrack = new P.Graphics(), odGlow = new P.Graphics(), odRing = new P.Graphics(), odShine = new P.Graphics();
+  odGlow.blendMode = P.BLEND_MODES.ADD;
+  const ROUND = P.LINE_CAP?.ROUND ?? 'round';
+  let odDrawn = '', trackDrawn = '';
+  const OD_S0 = -Math.PI / 2, OD_E = OD_S0 + OD_SPAN, LIQUID = 0xff3a22;
+  const at = (dx, dy, r, a) => [dx + Math.cos(a) * r, dy + Math.sin(a) * r];
+  const drawTrack = (dx, dy, d) => {
+    const key = `${dx.toFixed(1)},${dy.toFixed(1)},${d.toFixed(1)}`;
+    if (key === trackDrawn) return;
+    trackDrawn = key;
+    odTrack.clear(); odShine.clear();
+    const r = d * OD_R, w = d * OD_W, br = w * 1.05, [bx, by] = at(dx, dy, r, OD_E);
+    // the tube in the dial's own style (the user, 2026-11-29: "the tube keeps the brass outline", "i want the style to
+    // match the dial"): the rim's black edge and brass, the face's dark inside the liquid runs in (round ends)
+    for (const [lw, col] of [[w + 4, 0x000000], [w + 2.5, 0xb8913f], [w * 0.7, 0x14100c]]) {
+      odTrack.lineStyle({ width: lw, color: col, alpha: 1, cap: ROUND });
+      odTrack.moveTo(...at(dx, dy, r, OD_S0));
+      odTrack.arc(dx, dy, r, OD_S0, OD_E);
+    }
+    // the bulb at its right end, the same way
+    odTrack.lineStyle(0);
+    for (const [rr, col] of [[br + 2, 0x000000], [br + 1.25, 0xb8913f], [br * 0.72, 0x14100c]]) { odTrack.beginFill(col); odTrack.drawCircle(bx, by, rr); odTrack.endFill(); }
+    // three brass ticks on the outside of the tube, at a quarter, a half and three quarters
+    for (let i = 1; i <= 3; i++) {
+      const a = OD_E - OD_SPAN * (i / 4), [x0, y0] = at(dx, dy, r + w * 0.75, a), [x1, y1] = at(dx, dy, r + w * 1.35, a);
+      odTrack.lineStyle({ width: Math.max(1, w * 0.28), color: 0xc9a24c, alpha: 1 });
+      odTrack.moveTo(x0, y0); odTrack.lineTo(x1, y1);
+    }
+    // the brass's light edge, as the rim's lit side (#f1d58a): along the tube's outer side and on the bulb's top left
+    odShine.lineStyle({ width: Math.max(1, w * 0.18), color: 0xf1d58a, alpha: 0.8, cap: ROUND });
+    odShine.moveTo(...at(dx, dy, r + w * 0.5, OD_S0 + 0.08));
+    odShine.arc(dx, dy, r + w * 0.5, OD_S0 + 0.08, OD_E - 0.4);
+    odShine.lineStyle({ width: Math.max(1, w * 0.18), color: 0xf1d58a, alpha: 0.8 });
+    odShine.moveTo(...at(bx, by, br + 0.6, Math.PI * 1.05));
+    odShine.arc(bx, by, br + 0.6, Math.PI * 1.05, Math.PI * 1.45);
+  };
+  const drawRing = (dx, dy, d, k) => {
+    drawTrack(dx, dy, d);
+    const key = `${dx.toFixed(1)},${dy.toFixed(1)},${d.toFixed(1)},${k.toFixed(3)}`;
+    if (key === odDrawn) return;
+    odDrawn = key;
+    odRing.clear(); odGlow.clear();
+    if (!(k > 0)) return;
+    const r = d * OD_R, w = d * OD_W, br = w * 1.05, [bx, by] = at(dx, dy, r, OD_E), s1 = OD_E - OD_SPAN * k;
+    // the liquid: the bulb full, the column up the tube from it (anticlockwise toward the top)
+    odRing.lineStyle(0); odRing.beginFill(LIQUID); odRing.drawCircle(bx, by, br * 0.6); odRing.endFill();
+    for (const [g, lw, al] of [[odRing, w * 0.5, 1], [odGlow, w * 2, 0.4]]) {
+      g.lineStyle({ width: lw, color: LIQUID, alpha: al, cap: ROUND });
+      g.moveTo(...at(dx, dy, r, OD_E));
+      g.arc(dx, dy, r, OD_E, s1, true);
+    }
+  };
   const needle = new P.Sprite(T.needle);
   needle.anchor.set(10 / 64, 0.5);
-  root.addChild(glow, dial, fillGlow, fill, needle, steam);
+  root.addChild(glow, odTrack, odGlow, odRing, odShine, dial, fillGlow, fill, needle, steam);
   const pips = [];
   for (let i = 0; i < 4; i++) {
     const back = new P.Sprite(T.pipBack), fill = new P.Sprite(T.pip);
@@ -168,7 +234,7 @@ export function steamKnightGauge(P, hud) {
   pipGlow.anchor.set(0.5); pipGlow.tint = 0xffd36a; pipGlow.blendMode = P.BLEND_MODES.ADD;
   root.addChild(pipGlow);
   const puffs = [];
-  let shown = 0, vents = -1, drop = 0, dropFrom = 0, demo = null, demoClock = 0, lastZone = 0, flash = 0;
+  let shown = 0, vents = -1, drop = 0, dropFrom = 0, demo = null, demoClock = 0, lastZone = 0, flash = 0, odRef = null, odLeft = 0;
 
   const puff = (x, y, s) => {
     if (puffs.length >= MAX_PUFFS) puffs.shift().sp.destroy();
@@ -218,22 +284,27 @@ export function steamKnightGauge(P, hud) {
         shown = g.v + (dropFrom - g.v) * k * k;
       } else shown += (g.v - shown) * (1 - Math.exp(-FOLLOW * dt));
       const zone = drop > 0 ? gaugeZone(g.v, false) : g.reward ? 2 : gaugeZone(g.v, false);
-      if (zone > lastZone) flash = 1;
+      // (the reward zone is the red arc alone: its glow and pulse are the overdrive's now)
+      if (zone > lastZone && zone < 2) flash = 1;
       lastZone = zone;
       flash = Math.max(0, flash - dt * 2.5);
-      const full = zone === 2;
+      // the overdrive: `left` from its last event, run down here while it is not paused
+      if (g.od !== odRef) { odRef = g.od; odLeft = g.od ? g.od.left : 0; }
+      if (g.od && !g.od.paused) odLeft = Math.max(0, odLeft - dt);
+      const full = !!g.od && odLeft > 0;
       // the dial: right of the HP bar, its centre on the bar's line
       const d = Math.max(36, o.bw * 0.56), r = d / 2;
       const dx = o.x0 + o.bw + r + 2, dy = o.cy + o.bh * 0.6;
       dial.position.set(dx, dy); dial.width = dial.height = d;
       drawFill(dx, dy, d, shown);
+      drawRing(dx, dy, d, full && g.od.total > 0 ? clamp01(odLeft / g.od.total) : 0);
       fillGlow.alpha = full ? 0.7 + 0.3 * Math.sin(t * 9) : 0.6 + 0.4 * flash;
       const shake = full ? Math.sin(t * 70) * 0.05 : 0;
       needle.position.set(dx, dy); needle.rotation = A0 + SWEEP * shown + shake;
       needle.scale.set((r * 0.86) / (64 - 10), (r * 0.4) / 12);
       glow.visible = full || flash > 0;
       if (glow.visible) {
-        glow.tint = ZONES[zone][3];
+        glow.tint = full ? ZONES[2][3] : ZONES[zone][3];
         glow.position.set(dx, dy); glow.scale.set((d * 2.4) / 128);
         glow.alpha = full ? 0.45 + 0.35 * Math.sin(t * 8) : 0.6 * flash;
       }
