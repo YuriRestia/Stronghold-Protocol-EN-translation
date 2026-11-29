@@ -1230,19 +1230,26 @@ test('from 50 %, a Victorian in danger elsewhere calls him early (onto them); be
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('he fires the artillery facing right (the field\'s way), whatever way he faced before', () => {
-  const h = field({ panel: { ...PANEL, gaugeSec: 0, artyDmg: 1 } });
-  const k = spawnSteamKnight(h.b, 'p1');
-  h.run(12);
-  h.spawn('enemy_elite', { pos: [10, 3] });   // something on his left
-  k.dir = 'LEFT';
-  k.mem.sk.beginLanding(6, 10, [0, -1], true, 'arty');
-  h.runUntil(() => k.mem.sk.phase === 'arty', 5);
-  assert.equal(k.mem.sk.phase, 'arty');
-  const dirs = new Set();
-  while (k.mem.sk.phase === 'arty' && h.b.time < 60) { dirs.add(k.dir); h.step(); }
-  assert.deepEqual([...dirs], ['RIGHT']);
-  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+// (2026-11-29, the user: "his artillery shots should face the direction of his main target, back then, I asked for it to
+// always face right cause the shell gets detached" — this test asserted the old always-right rule and follows the new one)
+test('he fires the artillery facing his main target; with no enemy, the field\'s way', () => {
+  const arty = (pos, dir0) => {
+    const h = field({ panel: { ...PANEL, gaugeSec: 0, artyDmg: 1 } });
+    const k = spawnSteamKnight(h.b, 'p1');
+    h.run(12);
+    if (pos) h.spawn('enemy_elite', { pos });
+    k.dir = dir0;
+    k.mem.sk.beginLanding(6, 10, [0, -1], true, 'arty');
+    h.runUntil(() => k.mem.sk.phase === 'arty', 5);
+    assert.equal(k.mem.sk.phase, 'arty');
+    const dirs = new Set();
+    while (k.mem.sk.phase === 'arty' && h.b.time < 60) { dirs.add(k.dir); h.step(); }
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return [...dirs];
+  };
+  assert.deepEqual(arty([10, 3], 'RIGHT'), ['LEFT'], 'its target on his left: he faces left');
+  assert.deepEqual(arty([10, 9], 'LEFT'), ['RIGHT'], 'on his right: right');
+  assert.deepEqual(arty(null, 'LEFT'), ['RIGHT'], 'no enemy: the field\'s way');
 });
 
 test('he only lands where a melee operator could stand: a Victorian on a walkway floor gets him on the tile beside her', () => {
@@ -1494,13 +1501,15 @@ function pileOn(dx, { at = null, panel = {} } = {}) {
   return { k, e, x0, hit: hp0 - e.hp, walls: skFx(h, 'wallHit').length };
 }
 
-test('the Pile Driver pushes away from the blue box: one in front goes on, one on his box side only takes the hit', () => {
-  // (the field's blue box is at column 2 [test/helpers/battleHarness.js flatRoutes]: away from it is to the right)
+// (2026-11-29, U1 — the user: "i want U1": every push straight away from him, toward the blue box too; these Pile Driver
+// tests asserted the old "box side only takes the hit" rule and now follow U1)
+test('U1: the Pile Driver pushes away from him either way, the blue box side too', () => {
+  // (the field's blue box is at column 2 [test/helpers/battleHarness.js flatRoutes])
   const front = pileOn(0.6, { at: 5 });
-  assert.ok(front.e.x > front.x0 + 1, `in front: pushed on (${front.x0} → ${front.e.x})`);
+  assert.ok(front.e.x > front.x0 + 1, `away from the box: pushed on (${front.x0} → ${front.e.x})`);
   const behind = pileOn(-0.6, { at: 5 });
-  assert.equal(behind.e.x, behind.x0, `his box side: not moved (${behind.x0} → ${behind.e.x})`);
-  assert.ok(behind.e.hp < behind.e.s.maxHp, 'but hit');   // (pileOn's `hit` counts only what comes after the strike)
+  assert.ok(behind.e.x < behind.x0 - 1, `his box side: pushed toward the box (${behind.x0} → ${behind.e.x})`);
+  assert.ok(behind.e.hp < behind.e.s.maxHp, 'and hit');
 });
 
 test('a push a wall cuts short hurts: the wall hit, physical, only with the panel value', () => {
@@ -1538,7 +1547,7 @@ test('he faces the way he will charge while he winds up: the launch turns nothin
   assert.equal(r.before, 'LEFT');
 });
 
-test('the Pile Driver moves nobody on his box side, the one he holds or the line beyond: they only take the hit', () => {
+test('U1: the Pile Driver pushes his box side away from him too, the one he holds and the line beyond', () => {
   const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileReach: 3, pileDrop: 0.2, pileMin: 0.2 } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
@@ -1550,8 +1559,8 @@ test('the Pile Driver moves nobody on his box side, the one he holds or the line
   h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
   const farX = far.x, heldX = held.x;
   h.run(0.2);
-  assert.equal(held.x, heldX, `the held one stayed (${held.x}, he is at ${k.x})`);
-  assert.equal(far.x, farX, 'the farther one stayed');
+  assert.ok(held.x < heldX - 0.5, `the held one pushed away from him, toward the box (${heldX} → ${held.x}, he is at ${k.x})`);
+  assert.ok(far.x < farX - 0.5, `the farther one too (${farX} → ${far.x})`);
   const hit = skFx(h, 'zanHit').map((f) => f.target);
   assert.ok(hit.includes(held.id) && hit.includes(far.id), 'both were hit');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
@@ -1968,6 +1977,25 @@ test('E1: pressurized and tanking a leader, his per-second steam keeps coming', 
   h.run(3);
   assert.ok(k.mem.sk.gauge > 0.6 + 0.02, `rose (${k.mem.sk.gauge})`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('U1: the Breakthrough Charge\'s blow pushes away from him, toward the blue box too', () => {
+  // (the user, 2026-11-29: "i want U1"; the blue box is at column 2)
+  const charge = (col) => {
+    const h = field({ panel: { ...PANEL, gaugeSec: 0, pushForce: 5, dmgPerTile: 0 } });
+    const e = h.spawn('enemy_armored', { pos: [10, col] });
+    const k = spawnSteamKnight(h.b, 'p1');
+    k.mem.sk.beginLanding(6, 10, [0, 1]);
+    h.runUntil(() => k.mem.sk.phase === 'blow', 20);
+    const x0 = e.x;
+    h.run(0.3);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return { moved: e.x - x0, hurt: e.hp < e.s.maxHp };
+  };
+  const out = charge(9), home = charge(3);
+  assert.ok(out.hurt && out.moved > 0.5, `away from the box: pushed on (${out.moved})`);
+  // (it stands a tile from the box at column 2: the push carries it toward the box until the ground runs out there)
+  assert.ok(home.hurt && home.moved < -0.1, `toward the box: pushed that way too (${home.moved})`);
 });
 
 test('the Pile Driver empties his dial\'s charge counter as it starts', () => {

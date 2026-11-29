@@ -12,7 +12,7 @@
 // after a landing and the wait limit have NO official source: they are PANEL VALUES (`flags.steamKnight.*`), read here
 // without a default — a missing one switches that part off (no dash / no extra damage), never a guessed number.
 
-import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX, UNBALANCE_MIN, MIN_DAMAGE_RATIO } from '../constants.js';
+import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX, MIN_DAMAGE_RATIO } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
@@ -847,7 +847,7 @@ export function steamKnightKit(bb, raw) {
        *  walking path; null with no way there. */
       const runFrom = (x, y, e) => {
         const d = hypot(e.x - x, e.y - y);
-        let pts = null, len = 0;
+        let pts, len = 0;
         if (d > 1e-6 && clearLine(battle, x, y, e.x, e.y)) { pts = [[y, x], [e.y, e.x]]; len = d; }
         else {
           const path = battle.grid.findPath(Math.round(y), Math.round(x), Math.round(e.y), Math.round(e.x));
@@ -1002,9 +1002,16 @@ export function steamKnightKit(bb, raw) {
         const c = cfg();
         if (!has(c.artyDmg)) { startStance(); return; }   // a cleared panel field: no artillery
         setPhase('arty', { shots: 0 });
-        // he fires it facing the way the field faces, toward where the enemies come from (the user, 2026-11-29: "When he
-        // fires the artillery, he should always face right"): his player's direction, RIGHT on the normal field
-        { const ps = battle.getPlayer(unit.ownerId); faceBy((DIRS[ps ? ps.dir : 'RIGHT'] ?? DIRS.RIGHT)[1]); }
+        // he fires it facing his main target, the enemy its first shells go to (shellFoes: the one nearest the blue box) —
+        // the user, 2026-11-29: "his artillery shots should face the direction of his main target, back then, I asked for it
+        // to always face right cause the shell gets detached. I think the correct fix is for the shell to spawn and move
+        // properly" (the shell's launch is the view's: Dev 90). With no enemy, the way the field faces (his player's
+        // direction, RIGHT on the normal field), as before
+        {
+          const main = shellFoes()[0];
+          if (main && Math.abs(main.x - unit.x) > 1e-6) faceBy(main.x - unit.x);
+          else { const ps = battle.getPlayer(unit.ownerId); faceBy((DIRS[ps ? ps.dir : 'RIGHT'] ?? DIRS.RIGHT)[1]); }
+        }
         sk.lastRanged = 'arty';
         incoming.clear();   // a new barrage counts its own shells
         shield(false);   // the landing's invincibility ends with the landing clip
@@ -1268,7 +1275,7 @@ export function steamKnightKit(bb, raw) {
           // the push away from the blue box, dead or alive (the user, 2026-11-25 / 2026-11-28), by its own panel force
           // (none on his box side moves, held or not: they take the hit only — the user, 2026-11-28: "enemies behind his
           // position (closer to blue box) when pile driver-ed dont get pulled or pushed, they just take damage")
-          pushes.push(readyAwayPush(e, c.zanPushForce, away, false));
+          pushes.push(readyAwayPush(e, c.zanPushForce, away));
           // the armour break on every enemy the stake hits, the line behind too (the user, 2026-11-29: "his pile driver and
           // debuffs the first enemy hit, instead of all of them" — it was the blocked ones only, P3 / P4 of 2026-11-28)
           if (k > 0) battle.dealDamage(unit, e, { amount: amount * k, type: dmgType, isSkill: true, defIgnorePct: pierceOf(c), tags: ['steamKnight', 'pileDriver'] });
@@ -1351,20 +1358,17 @@ export function steamKnightKit(bb, raw) {
         };
       };
       /**
-       * The push of his two big blows, the Pile Driver and the Breakthrough Charge's (the user, 2026-11-28: "he should push
-       * like a normal operator, but, he should push away from the blue box … If he attacks an enemy behind him … pull
-       * towards him, then they slide past him, and joins the other enemies in the push direction"). `a` = straight away
-       * from the nearest blue box ([dRow, dCol], awayFromBox). An enemy in front of him along `a`, or level with him, goes
-       * straight out from him (an operator's push: displacement.js push from him, at the force's distance); one on his box
-       * side is pulled through him and slides on to the force's distance past his tile (one straight slide). Leaders and
-       * the push-immune stay, as in readyPush. A slide a wall or the field's edge cuts short hurts a survivor: `wallDmg` ×
-       * ATK physical (panel). A body slides the same way, with no wall hit.
+       * The push of his two big blows, the Pile Driver and the Breakthrough Charge's (first, 2026-11-28, "away from the blue
+       * box", the box side pulled through him or left in place — replaced by U1 below). Leaders and the push-immune stay, as
+       * in readyPush. A push a wall or the field's edge cuts short hurts a survivor: `wallDmg` × ATK physical (panel). A
+       * body slides the same way, with no wall hit.
        */
-      // `through`: an enemy on his box side is pulled through him (the Breakthrough Charge's); false: it does not move and
-      // only takes the hit (the Pile Driver's, every one on his box side — the user, 2026-11-28: "box side enemies should
-      // only take damage", then "enemies behind his position (closer to blue box) when pile driver-ed dont get pulled or
-      // pushed, they just take damage")
-      const readyAwayPush = (e, force, a, through = true) => {
+      // U1 (the user, 2026-11-29: "about his pushes, I think the requirement for never pushing towards the blue box makes things
+      // too messy and unreable"; their pick "i want U1" — "He should have drawbacks"): one rule for every push of his —
+      // straight away from him, as an operator's push (displacement.js push from him), toward the blue box too: a push frees
+      // the enemy, it walks on from where it lands (a leak only at the end of its own walk) and an operator with room
+      // there blocks it again. `a` is only the way for one right on his tile.
+      const readyAwayPush = (e, force, a) => {
         if (typeof force !== 'number' || !Number.isFinite(force) || (e.alive && !battle._displaceable(e))) return () => {};
         const level = battle.forceLevel(e, force);
         return () => {
@@ -1372,19 +1376,9 @@ export function steamKnightKit(bb, raw) {
           const tiles = pushTiles(level), hold = pushUnbalance(level);
           if (!(tiles > 0)) return;
           const vx = e.x - unit.x, vy = e.y - unit.y, d = hypot(vx, vy);
-          let dir = d > 0.05 ? [vy / d, vx / d] : a, dist = tiles;
-          if (vy * a[0] + vx * a[1] < -1e-6) {   // his box side: through him, on past him
-            if (!through) return;
-            const fx = unit.x + a[1] * tiles - e.x, fy = unit.y + a[0] * tiles - e.y;
-            dist = hypot(fx, fy); dir = [fy / dist, fx / dist];
-          }
+          const dir = d > 0.05 ? [vy / d, vx / d] : a, dist = tiles;
           if (!e.alive) { slideBody(e, dir, dist, hold); return; }
-          let moved;
-          if (dist === tiles) moved = battle.push(e, force, { from: unit, dir: { x: dir[1], y: dir[0] }, fixed: true });
-          else {
-            moved = battle.displace(e, { x: dir[1], y: dir[0] }, dist, { dur: hold, keepFacing: true });
-            if (hold > 0) battle._unbalance(e, moved > 0 ? hold : UNBALANCE_MIN);
-          }
+          const moved = battle.push(e, force, { from: unit, dir: { x: dir[1], y: dir[0] }, fixed: true });
           const c = cfg();
           if (e.alive && moved < dist - 1e-6 && has(c.wallDmg) && c.wallDmg > 0) {
             battle.fx('steamKnight', { id: unit.id, kind: 'wallHit', x: e.x, y: e.y, target: e.id });
