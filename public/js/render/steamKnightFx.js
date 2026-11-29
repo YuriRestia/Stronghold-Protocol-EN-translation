@@ -121,8 +121,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const boostWait = new Map(); // knight id → s before this pressurization's effect starts (0: it runs)
   const pressVents = new Map(); // knight id → his vent count when he was pressurized (a new vent ends it)
   let simBoost = false;        // the sim sends `boost`: Boost_A follows it, not the gauge
-  /** He is pressurized now (Boost_A starting): his Boost look starts with it (its glow at once, as the client's). */
-  const pressurize = (id, v) => { pressVents.set(id, v.skGauge?.vents ?? 0); boostWait.set(id, 0); sound('boost'); };
+  /** He is pressurized now (Boost_A starting): his Boost look starts with it (its glow at once, as the client's).
+   *  `quiet`: pressurized with no Boost_A (his entrance comes down already pressurized), so no Boost sound either. */
+  const pressurize = (id, v, quiet = false) => { pressVents.set(id, v.skGauge?.vents ?? 0); boostWait.set(id, 0); if (!quiet) sound('boost'); };
   const stepBoost = (step) => {
     for (const [id, v] of views) {
       if (v?.info?.defId !== 'enemy_1533_stmkgt') continue;
@@ -1132,6 +1133,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // first landed and never stopped (the code review, 2026-11-24)
           // (combat flow v2: once his steam gauge runs, stepBoost holds it by the gauge instead)
           if (v) v.skUp = false;
+          // (Dev 87, 2026-11-29: the entrance arrives already pressurized, `pressurized`, with no `boost` / Boost_A of its
+          // own): his pressure look starts on the landing and runs to the sim's next `vent`, as after a Boost_A
+          if (v && id != null && d.pressurized && !pressVents.has(id)) pressurize(id, v, true);
           // a reward leap coming down (or every landing with &sk-crestMock=1): the crest marks where he lands
           if (v && id != null && (v.skReward || CREST_MOCK) && !fallMarks.has(id)) markLanding(id, x, y);
           if (v && id != null && !steam.has(id) && !v.skGauge?.seen && !gaugeMockOn() && has(BOOST_KEY)) {
