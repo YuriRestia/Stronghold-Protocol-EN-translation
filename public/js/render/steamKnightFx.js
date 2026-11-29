@@ -291,6 +291,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     const until = performance.now() + Math.max(0, Number(touchdownIn) || 0) * 1000;
     if (pre && !pre.destroyed && views.get(PRE_KEY) === pre) {
       views.delete(PRE_KEY);
+      // the talent loops the wiring started on it under PRE_KEY (his dome, stmkgt_shield_01) stop here: re-keyed, the
+      // wiring starts them again under his id and the old ones were never let go — two domes on him all battle (the
+      // user, 2026-11-29: "check his shield effect if it's actually duplicated and fix it")
+      try { wiring.talents?.release?.(pre); wiring.talents?.units?.delete(PRE_KEY); } catch { /* none */ }
       pre.id = id;
       pre.info = { ...pre.info, id, x, y };
       pre.setWorld?.(x, y, 0);
@@ -337,6 +341,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const ignite = (j, skip = 0) => {
     if (j.hs || !has(JET_KEY)) return;
     j.hs = [];
+    j.face = j.v.facing;   // the side he faces as they light (frame: relit the other way if he turns)
     // the jets point down the model's plane; turned in that plane to point against the boost (dc, dr: board right / up)
     const a = Math.atan2(-j.dc, j.dr) / 2, t = -SKELETON_TILT / 2 * Math.PI / 180;
     const rootRot = [Math.sin(t) * Math.cos(a), -Math.sin(t) * Math.sin(a), Math.cos(t) * Math.sin(a), Math.cos(t) * Math.cos(a)];
@@ -373,9 +378,26 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
 
   /** Start official loops on his mount points (`skip` s into their timelines), held until stopHeld; false when none could play. */
+  /** One held loop on his body (holdOn's options), `skip` s into its timeline. */
+  const playHeld = (k, v, skip = 0) => {
+    const twinned = v.skLook === 'empire' && EMPIRE_FX[k];
+    const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: twinned ? BODY_K_EMPIRE : BODY_K, ...(skip > 0 ? { skip } : {}) });
+    // (a start past 1 s: the effect system advances a late start by at most 1 s (render/vfx/system.js `skip`), so the
+    // rest is advanced here once the effect is built)
+    const rest = skip - 1;
+    if (h && rest > 0) {
+      const go = (n) => {
+        if (h.done || h.cancelled) return;
+        if (h.effect) h.effect.update(rest);
+        else if (n > 0) setTimeout(() => go(n - 1), 16);
+      };
+      go(60);
+    }
+    return h;
+  };
   const holdOn = (id, v, keys, skip = 0) => {
     if (!v || id == null) return false;
-    const e = held.get(id) || { keys: new Set(), hs: [] };
+    const e = held.get(id) || { keys: new Set(), hs: [], by: new Map() };
     held.set(id, e);
     let any = false;
     for (const k of keys) {
@@ -388,22 +410,31 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       // 1/320 tile per skeleton unit against the official 0.01 × 0.28 — so the pile's spike glow sat behind the drawn tip;
       // the user, 2026-11-27, against the official thrust)
       // (the reskin's twin at the size it was made for; his own effects at his — the pile glows stay his in either look)
-      const twinned = v.skLook === 'empire' && EMPIRE_FX[k];
-      const h = wiring.playOn?.(k, v, { follow: true, loop: true, important: true, onBody: true, rootScale: twinned ? BODY_K_EMPIRE : BODY_K, ...(skip > 0 ? { skip } : {}) });
-      if (h) { e.keys.add(k); e.hs.push(h); any = true; }
-      // (a start past 1 s: the effect system advances a late start by at most 1 s (render/vfx/system.js `skip`), so the
-      // rest is advanced here once the effect is built)
-      const rest = skip - 1;
-      if (h && rest > 0) {
-        const go = (n) => {
-          if (h.done || h.cancelled) return;
-          if (h.effect) h.effect.update(rest);
-          else if (n > 0) setTimeout(() => go(n - 1), 16);
-        };
-        go(60);
-      }
+      const h = playHeld(k, v, skip);
+      if (h) { e.keys.add(k); e.hs.push(h); e.by.set(k, h); any = true; }
     }
     return any;
+  };
+  // The held Breakthrough Charge (Dev 87's `chargeHold`: up to 20 s in the charged pose) outlasts the pile's glow: the
+  // official stmkgt_skill_01_start_02 is a 7.3 s clip [src: its prefab, clip stmkgt_skill_01_start_02_animation length]
+  // whose systems all run once (weapon_glow_01 one particle at 1 s, the sparks for 5 s from 1 s: looping false), so it
+  // was dark ~9 s in (the user, 2026-11-29: "during the held charge, the pile glow will fizzle out, this should not
+  // happen"). Past its clip's length a fresh one takes over, started GLOW_SKIP s in: lit, past its 2.2 s flare.
+  // [ASSUMED] GLOW_SKIP 3 s, waiting for the user's OK
+  const GLOW_KEY = 'stmkgt_skill_01_start_02', GLOW_SKIP = 3;
+  const stepGlow = () => {
+    for (const e of held.values()) {
+      const h = e.by?.get(GLOW_KEY), fx = h?.effect;
+      if (!fx || h.done || h.cancelled || !fx.owner || fx.owner.destroyed) continue;
+      const c = fx.def?.desc?.clips?.[0];
+      const len = Number(c?.length ?? c?.len) || 0;
+      if (!(len > GLOW_SKIP) || fx.time < len) continue;
+      const nh = playHeld(GLOW_KEY, fx.owner, GLOW_SKIP);
+      if (!nh) continue;
+      try { h.stop?.(); } catch { /* gone */ }
+      e.hs[e.hs.indexOf(h)] = nh;
+      e.by.set(GLOW_KEY, nh);
+    }
   };
   const stopHeld = (id) => {
     const e = held.get(id);
@@ -1346,8 +1377,18 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       stepBoost(step);
       stepParts(step);
       stepWarm(step);
+      stepGlow();
       for (const j of jets.values()) {
         if (!j.hs && (j.wait -= step) <= 0) ignite(j);
+        // he turned left / right while they burn (the charge facing his target, the held charge his nearest leader): his
+        // model only faces left or right, so the jets flip with him, lit at full (the user, 2026-11-29: "the thrusters can
+        // kept as is unless he flips direction")
+        if (j.hs && j.dc && j.v && !j.v.destroyed && j.face != null && j.v.facing != null && j.v.facing !== j.face) {
+          for (const h of j.hs) { try { h.stop?.(); } catch { /* gone */ } }
+          j.hs = null;
+          j.dc = -j.dc;
+          ignite(j, JET_LIT);
+        }
         if (j.puffIn != null && step > 0 && (j.puffIn -= step) <= 0) { j.puffIn += PUFF_EVERY; puff(j); }
       }
       for (let i = puffs.length - 1; i >= 0; i--) {
