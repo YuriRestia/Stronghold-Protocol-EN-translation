@@ -60,7 +60,7 @@ const stateWith = (cards) => ({ ...defaultState(5), open: cards.map((parts, i) =
 const won = { win: true, difficulty: 4, humans: 1, bots: 0, solo: true, cheats: false, risk: 8, seeded: false, tags: {}, rounds: 15, hiddenCleared: false, durationMin: 40, nobodyOut: true, lpLost: 0, perfectRounds: 5, stats: { kills: 320, gold: 250, leaks: 3 }, layers: { yanShip: 320 }, active: ['yanShip'], golden: 0, custom: 0 };
 
 test('complete: a card whose parts all hold is spent, paid, listed, replaced by an unfrozen card; the others stay as they are', () => {
-  const s = stateWith([['win', 'risk>=6'], ['win', 'risk>=15'], ['win', 'bond:yanShip>=300']]); // 0 and 2 hold; 1 (frozen) does not
+  const s = stateWith([['win', 'difficulty>=4'], ['win', 'humans>=4'], ['win', 'noLpLost']]); // 0 and 2 hold; 1 (frozen) does not
   const r = complete(s, won, [], prior, 1000);
   assert.deepEqual(r.completed.map((c) => c.index), [0, 2]);
   assert.equal(r.points, 10 + 30);
@@ -71,11 +71,22 @@ test('complete: a card whose parts all hold is spent, paid, listed, replaced by 
 });
 
 test('complete: nothing holds, an unknown part, or switched off = no change; a lost match completes nothing', () => {
-  const s = stateWith([['win', 'risk>=15'], ['win', 'bondsActive>=9'], ['win', 'bond:yanShip>=800']]);
+  const s = stateWith([['win', 'humans>=4'], ['win', 'humans>=3'], ['win', 'humans>=2']]);
   assert.equal(complete(s, won, [], prior).state, s);
   assert.equal(complete(s, { ...won, win: false }, [], prior).completed.length, 0);
   assert.equal(complete({ ...s, enabled: false }, won, [], prior).state.enabled, false);
   assert.equal(complete(s, null, [], prior).completed.length, 0);
   const unknown = complete(stateWith([['win', 'noLpLost'], ['win'], ['win']]), { ...won, lpLost: null }, [], prior);
   assert.deepEqual(unknown.completed.map((c) => c.index), [1, 2], 'an unknown condition is neither completed nor failed');
+});
+
+test('cards and history saved by 0.3.4-4 hold instances this catalog no longer has: they drop, nothing throws', () => {
+  const old = { ...stateWith([['win', 'dmgDealt>=1000000'], ['win', 'risk>=6'], ['win', 'difficulty>=3']]), v: 1 };
+  const loaded = normalizeState(JSON.parse(JSON.stringify(old)));
+  assert.equal(loaded.open[0], null); assert.equal(loaded.open[1], null); assert.ok(loaded.open[2], 'a card of known parts stays');
+  // a card that slipped through unresolved is neither completed nor a crash
+  assert.equal(complete(old, won, [], prior).completed.map((c) => c.index).join(), '2');
+  const filled = ensure(loaded, [{ ...won, active: ['yanShip'], layers: { yanShip: 400 } }], prior);
+  assert.ok(filled.open.every((c) => c && c.parts.every((id) => BY_ID.has(id) || id.includes(':'))));
+  assert.equal(normalizeState({ ...old, done: [{ at: 1, pts: 10, parts: ['win', 'risk>=6'] }] }).done.length, 1, 'history of finished cards is kept as it was');
 });

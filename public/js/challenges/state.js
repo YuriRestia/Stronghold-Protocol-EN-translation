@@ -73,7 +73,8 @@ export function complete(state, facts, history, prior, now = Date.now()) {
   if (!state.enabled || !facts) return { state, completed: [], points: 0 };
   const completed = [];
   state.open.forEach((c, index) => {
-    if (c && check(c.parts.map((id) => resolve(id)), facts) === true) completed.push({ index, parts: c.parts, points: c.points });
+    const parts = c ? c.parts.map((id) => resolve(id)) : [];
+    if (c && parts.every(Boolean) && check(parts, facts) === true) completed.push({ index, parts: c.parts, points: c.points });
   });
   if (!completed.length) return { state, completed, points: 0 };
   const points = completed.reduce((n, c) => n + c.points, 0);

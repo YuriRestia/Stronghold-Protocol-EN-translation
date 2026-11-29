@@ -57,7 +57,7 @@ test('frozen cards are kept exactly, through a level change and a reroll', () =>
 
 test('ability: no history = 0, a strong history > 0, a weak one < 0, and it is bounded', () => {
   assert.equal(ability([], prior).theta, 0);
-  const strong = Array.from({ length: 30 }, () => match({ stats: { kills: 600, gold: 800, leaks: 0, dmgDealt: 2e8, refreshes: 400, merges: 60, itemsEquipped: 150, bossDamage: 1e8, activatedLayers: 7000 }, layers: { yanShip: 999 }, hiddenCleared: true, perfectRounds: 12, risk: 20 }));
+  const strong = Array.from({ length: 30 }, () => match({ stats: { kills: 600, gold: 800, leaks: 0, dmgDealt: 2e8, refreshes: 400, merges: 60, itemsEquipped: 150, bossDamage: 1e8, activatedLayers: 7000 }, layers: { yanShip: 999, sargonShip: 999, victoriaShip: 999, kjeragShip: 999, lateranoShip: 999, egirShip: 999 }, active: ['yanShip', 'sargonShip', 'victoriaShip', 'kjeragShip', 'lateranoShip', 'egirShip', 'siracusaShip', 'kazimierzShip', 'preciShip', 'swiftShip'], hiddenCleared: true, perfectRounds: 12, risk: 20 }));
   const weak = Array.from({ length: 30 }, () => match({ win: false, rounds: 6, stats: { kills: 40, gold: 40, leaks: 40, dmgDealt: 1e5, refreshes: 5, merges: 2, itemsEquipped: 3, bossDamage: 0, activatedLayers: 20 }, layers: { yanShip: 20 }, nobodyOut: false, lpLost: 30, perfectRounds: 0 }));
   const s = ability(strong, prior), w = ability(weak, prior);
   assert.ok(s.theta > 0.5 && w.theta < -0.5, `${s.theta} ${w.theta}`);
@@ -66,21 +66,22 @@ test('ability: no history = 0, a strong history > 0, a weak one < 0, and it is b
 });
 
 test('a stronger player gets harder cards (higher ratings) from the same seed', () => {
-  const strong = Array.from({ length: 30 }, () => match({ stats: { kills: 600, gold: 800, leaks: 0, dmgDealt: 2e8, refreshes: 400, merges: 60, itemsEquipped: 150, bossDamage: 1e8, activatedLayers: 7000 }, layers: { yanShip: 999 }, hiddenCleared: true, perfectRounds: 12 }));
+  const strong = Array.from({ length: 30 }, () => match({ stats: { kills: 600, gold: 800, leaks: 0, dmgDealt: 2e8, refreshes: 400, merges: 60, itemsEquipped: 150, bossDamage: 1e8, activatedLayers: 7000 }, layers: { yanShip: 999, sargonShip: 999, victoriaShip: 999, kjeragShip: 999, lateranoShip: 999, egirShip: 999 }, active: ['yanShip', 'sargonShip', 'victoriaShip', 'kjeragShip', 'lateranoShip', 'egirShip', 'siracusaShip', 'kazimierzShip', 'preciShip', 'swiftShip'], hiddenCleared: true, perfectRounds: 12 }));
   const avg = (h) => { let s = 0, n = 0; for (let seed = 1; seed <= 60; seed++) for (const r of ratingsOf(generatePanel({ prior, history: h, seed }))) { s += r; n++; } return s / n; };
   assert.ok(avg(strong) > avg([]) + 0.5);
 });
 
-test('novelty: an Alliance the player always uses comes up less than a new one', () => {
-  const hist = Array.from({ length: 40 }, () => match({ active: ['yanShip'], layers: { yanShip: 400 } }));
+test('novelty: a Risk tag the player always uses comes up less than a new one', () => {
+  const hist = Array.from({ length: 40 }, () => match({ tags: { ccSwift: 1 } }));
   const ps = playstyle(hist);
-  const yan = [...BY_ID.values()].find((c) => c.bond === 'yanShip'), other = [...BY_ID.values()].find((c) => c.bond === 'sargonShip');
-  assert.equal(ps.novelty(yan), 1); assert.ok(ps.novelty(other) > 1.5);
-  assert.equal(ps.novelty(BY_ID.get('risk>=6')), 1);
+  const swift = BY_ID.get('tag:ccSwift>=1'), other = BY_ID.get('tag:ccBoss>=1');
+  assert.ok(swift && other);
+  assert.equal(ps.novelty(swift), 1); assert.ok(ps.novelty(other) > 1.5);
+  assert.equal(ps.novelty(BY_ID.get('difficulty>=3')), 1);
   assert.equal(playstyle([]).novelty(other), 1);
-  const count = (h, b) => { let n = 0; for (let seed = 1; seed <= 300; seed++) for (const c of generatePanel({ prior, history: h, level: 2, seed }).cards) if (c.parts.some((id) => BY_ID.get(id).bond === b)) n++; return n; };
-  const control = Array.from({ length: 40 }, () => match({ active: ['sargonShip'], layers: { sargonShip: 400 } })); // same strength, another Alliance
-  assert.ok(count(hist, 'yanShip') < count(control, 'yanShip'), 'Yan comes up less for a Yan player than for a Sargon player');
+  const count = (h, b) => { let n = 0; for (let seed = 1; seed <= 300; seed++) for (const c of generatePanel({ prior, history: h, level: 2, seed }).cards) if (c.parts.some((id) => BY_ID.get(id).key === b)) n++; return n; };
+  const control = Array.from({ length: 40 }, () => match({ tags: { ccBoss: 1 } })); // same strength, another tag
+  assert.ok(count(hist, 'tag:ccSwift') < count(control, 'tag:ccSwift'), 'Swift comes up less for a Swift player than for a Boss player');
 });
 
 test('a generated card can be checked against a match', () => {
