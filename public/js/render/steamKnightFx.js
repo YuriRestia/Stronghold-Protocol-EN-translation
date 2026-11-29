@@ -1203,6 +1203,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // (Dev 87, 2026-11-29: the entrance arrives already pressurized, `pressurized`, with no `boost` / Boost_A of its
           // own): his pressure look starts on the landing and runs to the sim's next `vent`, as after a Boost_A
           if (v && id != null && d.pressurized && !pressVents.has(id)) pressurize(id, v, true);
+          // (Dev 87, 2026-11-29: the entrance is a free reward landing with no `leapUp`, so its `landing` says `reward`
+          // itself; a leap's landing leaves it to its `leapUp`): the crest and the reward touchdown as for a reward leap
+          if (v && d.reward === true) v.skReward = true;
           // a reward leap coming down (or every landing with &sk-crestMock=1): the crest marks where he lands
           if (v && id != null && (v.skReward || CREST_MOCK) && !fallMarks.has(id)) markLanding(id, x, y);
           // ... and the Victoria crest stands there from the moment he shows falling (crestWatch: stepCrests plays it in
