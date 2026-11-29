@@ -114,7 +114,7 @@ import { layerKeysOf } from './talentfx.js';
  */
 export const SUMMON_FX = Object.freeze({
   split: Object.freeze({ unit: 'token_10030_mlyss_wtrman', keys: Object.freeze(['token_10030_mlyss_wtrman_split_start_01']), gone: Object.freeze(['token_10030_mlyss_wtrman_c3_to_c0']) }),
-  shell: Object.freeze({ unit: 'enemy_9016_acstmr', keys: Object.freeze(['enemy_acstmr_move']), gone: Object.freeze(['enemy_acstmr_explode']), hold: true }),
+  shell: Object.freeze({ unit: 'enemy_9016_acstmr', keys: Object.freeze(['enemy_acstmr_move']), gone: Object.freeze(['enemy_acstmr_explode']), hold: true, aim: true }),
 });
 import { unitPoint } from './mounts.js';
 import { projectileParts } from './flight.js';
@@ -1333,8 +1333,18 @@ export class SkillFx {
         const by = this.w.view(sv.info?.summonerId) || sv;
         let drew = false;
         const hs = [];
+        // (fork) `aim`: turned along its flight, from where the summon is to the fx's target tile (tx, ty) — the client's
+        // projectile flies its ProjectileEffect turned toward the target, the art authored along its `_mainDir`
+        // (enemy_acstmr_move: RIGHT) [src: official enemy_acstmr_move prefab node 0 ProjectileEffect _mainDir 1]; held
+        // unturned it flew backwards whenever the shell went left (the user, 2026-11-29: it "looks backwards while it's
+        // flying")
+        const tx = Number(extra.tx), ty = Number(extra.ty);
+        const turn = sf.aim && Number.isFinite(tx) && Number.isFinite(ty) ? (e) => {
+          const dx = tx - (Number.isFinite(sv.x) ? sv.x : x), dy = ty - (Number.isFinite(sv.y) ? sv.y : y);
+          if (Math.abs(dx) + Math.abs(dy) > 0.05) { e.mirror = false; e.yaw = Math.atan2(dy, dx); }
+        } : undefined;
         for (const k of sf.keys) {
-          const h = this.w.playOn(k, sv, sf.hold ? { important: true, by, follow: true, loop: true } : { important: true, by });
+          const h = this.w.playOn(k, sv, sf.hold ? { important: true, by, follow: true, loop: true, turn } : { important: true, by, turn });
           if (h) { drew = true; if (sf.hold) hs.push(h); }
         }
         if (sf.gone?.length || hs.length) this.marked.set(extra.id, { sf, by, hs });
