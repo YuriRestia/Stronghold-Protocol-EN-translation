@@ -704,6 +704,7 @@ test('the entrance lands as a free 100 % reward: the reward landing, 10 % steam 
   // keeps it through the overdrive; at its end the pressure goes (`vent`, why 'overdrive')
   assert.ok(k.mem.sk.boosted && k.mem.sk.rewardHold, 'pressurized, held');
   assert.equal(land?.pressurized, true, 'the landing tells the view he comes down pressurized');
+  assert.equal(land?.reward, true, 'and that it is a reward landing (the view\'s crest)');
   assert.equal(boostA, 0, 'no Boost_A of his own');
   let vent = null;
   const t1 = h.b.time;

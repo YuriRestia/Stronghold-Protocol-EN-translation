@@ -655,8 +655,10 @@ export function steamKnightKit(bb, raw) {
         setPhase('drop', { dir, dur: CLIP.landLen, dash: null, target: null });
         // `look`: the panel's appearance ('empire': the Armor of the Empire texture, render/units.js steamKnightEmpire), display only
         // (`pressurized`: he comes down already pressurized with no Boost_A of his own — the entrance's — for the view's
-        // pressure look)
-        battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap, ...(reward && !leap && sk.boosted ? { pressurized: true } : {}), ...(cfg().look === 'empire' ? { look: 'empire' } : {}) });
+        // pressure look; `reward`: a reward landing with no reward leap before it — the entrance's — for the view's crest,
+        // which a leap's reward flag on its `leapUp` starts otherwise (the user, 2026-11-29: "how comes im not seeing any
+        // crest on the landing … on the entrance"))
+        battle.fx('steamKnight', { id: unit.id, kind: 'landing', x, y, leap, ...(reward && !leap ? { reward: true } : {}), ...(reward && !leap && sk.boosted ? { pressurized: true } : {}), ...(cfg().look === 'empire' ? { look: 'empire' } : {}) });
         sk.leap = null;
         gaugeSend(true);   // his dial shows again on the ground
         const rw = leap ? sk.rewardLeap : reward;
