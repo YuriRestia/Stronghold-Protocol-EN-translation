@@ -610,7 +610,11 @@ test('the airstrike waves hold at most airPerWave missiles, spread: the enemies 
   const foes = [[3, 3], [3, 12], [9, 3], [9, 12]].map(([r, c]) => h.spawn('enemy_norm', { pos: [r, c] }));
   h.b.on('tick', () => { for (const [i, e] of foes.entries()) { e.x = [3, 12, 3, 12][i]; e.y = [3, 3, 9, 9][i]; } });   // held apart
   const k = spawnSteamKnight(h.b, 'p1');
-  k.mem.sk.gauge = 1;   // (a full gauge: his own leap)
+  // (a full gauge: his own leap. 2026-11-29: a 100 % leap never lands within 1.5 tiles of him — no hop — and his entrance
+  // put him beside the one enemy on the field, so he starts this one from a few tiles off)
+  h.runUntil(() => k.mem.sk.phase === 'fight', 15);
+  k.x = 8;
+  k.mem.sk.gauge = 1;
   h.runUntil(() => k.mem.sk.phase === 'drop' && skFx(h, 'airShot').length > 0, 60);
   const waves = skFx(h, 'airShot');
   assert.equal(waves.length, 3);
@@ -1300,16 +1304,17 @@ test('Boost_A locks his leaps: a leap ready before this cycle\'s Boost_A waits f
  * walkers come down route 0 (row 9) toward the blue box at column 2 [test/helpers/battleHarness.js flatRoutes]. Returns
  * the first leap (or null) and where he came down.
  */
-function stayOrGo({ held = [], threat = [], blockCnt = 1, secs = 6, gauge = 0.6, from = [9, 7], at = [12, 9] }) {
+function stayOrGo({ held = [], threat = [], blockCnt = 1, secs = 6, gauge = 0.6, from = [9, 7], at = [12, 9], routes = undefined, heldFrom = null }) {
   const walker = (key, hp) => enemyRec({ key, hp, speed: 0.3, def: 0 });
   const h = makeBattle({ defs: { enemies: { ...ENEMIES, enemy_strong: walker('enemy_strong', 1e7), enemy_weak: walker('enemy_weak', 2e6) } }, timeLimit: 600, autoFinish: false, seed: 3,
-    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, blockCnt, gaugeSec: 0 } }, units: [], enemies: [] });
+    flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, blockCnt, gaugeSec: 0 } }, units: [], enemies: [], ...(routes ? { routes } : {}) });
   h.step();
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
   k.x = at[1]; k.y = at[0];
   k.mem.sk.boosted = true;
-  const mine = held.map((key) => h.spawn(key, { routeIndex: 1, pos: [12, 10] }));
+  // (`heldFrom`: [route, row, col] where his own start; default route 1 from its start)
+  const mine = held.map((key) => h.spawn(key, heldFrom ? { routeIndex: heldFrom[0], pos: [heldFrom[1], heldFrom[2]] } : { routeIndex: 1, pos: [12, 10] }));
   h.runUntil(() => mine.every((e) => k.blocking.includes(e)), 10);
   assert.ok(mine.every((e) => k.blocking.includes(e)), 'he holds his enemies');
   const coming = threat.map((key) => h.spawn(key, { routeIndex: 0, pos: from }));
@@ -1343,7 +1348,16 @@ test('threat: never onto the blue box, even for one two tiles from it; and no ho
 });
 
 test('threat: lives first — he stays when letting his own go would leak more than the threat', () => {
-  const r = stayOrGo({ held: ['enemy_strong', 'enemy_strong'], threat: ['enemy_strong'], blockCnt: 2 });
+  // (2026-11-29, the user's "Yes, leave them": the threat leap now lands just before the blue box, where every walker of
+  // the test field passes, so it caught his own again there and going no longer leaked more. His own walk to a second box
+  // here (route 1 to row 12): leaving them still lets them through)
+  const routes = [
+    { motion: 'WALK', start: [9, 10], end: [9, 2], checkpoints: [] },
+    { motion: 'WALK', start: [12, 10], end: [12, 2], checkpoints: [] },
+    { motion: 'FLY', start: [9, 10], end: [9, 2], checkpoints: [] },
+    { motion: 'FLY', start: [12, 10], end: [12, 2], checkpoints: [] },
+  ];
+  const r = stayOrGo({ held: ['enemy_strong', 'enemy_strong'], threat: ['enemy_strong'], blockCnt: 2, routes });
   assert.equal(r.leap, null);
 });
 
@@ -1574,7 +1588,9 @@ test('the Breakthrough Charge takes the most urgent threat to the blue box befor
 });
 
 test('a full gauge waits while leaving would let his enemies through; with nothing to lose he leaps on his own', () => {
-  assert.equal(stayOrGo({ held: ['enemy_strong'], gauge: 1 }).leap, null, 'holding one that would walk to the box: he stays');
+  // (2026-11-29, "Yes, leave them": his 100 % leap takes any landing that lets nobody through, and one on its path would
+  // catch it again — so he holds it beside the blue box, column 2, where no tile is left between it and the box)
+  assert.equal(stayOrGo({ held: ['enemy_strong'], gauge: 1, at: [9, 3], heldFrom: [0, 9, 4] }).leap, null, 'holding one that would walk to the box: he stays');
   assert.equal(stayOrGo({ held: ['enemy_armored'], gauge: 1 }).leap?.why, 'full', 'holding one that stands: he goes');
 });
 
@@ -1873,9 +1889,55 @@ test('fighting a leader he cannot block, his steam stays full and the 100 % leap
   k.mem.sk.gauge = 1;
   h.runUntil(() => k.mem.sk.phase === 'leapUp', 6);
   assert.equal(k.mem.sk.phase, 'leapUp', 'he leapt');
-  assert.ok(k.mem.sk.leap?.boss, 'the leader-field 100 % leap');
+  assert.ok(k.mem.sk.leap?.run, 'the 100 % leap, onto a run-up landing (R1)');
   h.runUntil(() => k.mem.sk.phase === 'dash', 25);
   assert.equal(k.mem.sk.dash?.target, e, 'and charged the leader after it');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('a Victorian in a revive state (Blaze the Igniting Spark down, climbing back) does not call him', () => {
+  // (the user, 2026-11-29: "he should just ignore it")
+  const h = makeBattle({ defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed: 3, flags: { dpPerSec: 0, dpMax: 999, steamKnight: PANEL },
+    units: [{ uid: 1, chessId: 'chess_char_5_03_b', row: 10, col: 3 }] });
+  h.step();
+  const a = h.b.allyUnits.find((u) => u.uid === 1 || u.chessId === 'chess_char_5_03_b');
+  a.hp = a.s.maxHp * 0.2;
+  assert.equal(neediest(h.b, [a]), a, 'low HP: in danger');
+  a.mem.downed = true;
+  assert.equal(neediest(h.b, [a]), null, 'in her revive state: not');
+});
+
+test('the Pile Driver empties his dial\'s charge counter as it starts', () => {
+  // (the user, 2026-11-29: the counter stayed at 4 through the Pile Driver until his next swing)
+  const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+  e.x = k.x + 0.6; e.y = k.y;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 40);
+  assert.equal(k.mem.sk.phase, 'zan');
+  const pips = skFx(h, 'gauge').map((g) => g.pips);
+  assert.equal(pips.at(-1), 0, `the last counter sent is 0 (${pips.slice(-4)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('his 100 % leap lands for a long run-up: the Breakthrough Charge after it runs most of the field to his target', () => {
+  // (the user, 2026-11-29: "account for damage from the charge distance when leaping, cause as it is, he just leaps a
+  // short distance"; R1)
+  const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
+  const e = h.spawn('enemy_elite', { pos: [10, 9] });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'fight', 15);
+  k.x = 7; k.y = 10;
+  k.mem.sk.boosted = true;
+  k.mem.sk.gauge = 1;
+  h.runUntil(() => k.mem.sk.phase === 'leapUp', 6);
+  assert.ok(k.mem.sk.leap?.run, 'the run-up landing');
+  const n0 = skFx(h, 'impact').length;
+  h.runUntil(() => skFx(h, 'impact').length > n0, 30);
+  const hit = skFx(h, 'impact')[n0];
+  assert.equal(hit?.target, e.id);
+  assert.ok(hit.tiles >= 4, `a long run (${hit.tiles} tiles)`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 

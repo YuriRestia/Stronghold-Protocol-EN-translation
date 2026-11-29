@@ -165,10 +165,15 @@ const leadersOf = (battle, u) => mineFirst(battle, u, groundFoes(battle, u).filt
 const leaderCost = (battle, e, raw, type, pierce = 0) => {
   const spring = !!e.findBuff?.('boss:springUnblockable');
   if (!isLeader(e) && !(spring && battle.enemies.some((o) => o.alive && isLeader(o)))) return 0;
+  return hitEstimate(e, raw, type, pierce);
+};
+/** A hit of `raw` on `e` estimated before it lands: after DEF / RES and its damage-taken multipliers, a Gunshatter's shield
+ *  (leaderCost), at most its HP. */
+const hitEstimate = (e, raw, type, pierce = 0) => {
   // (the taken multipliers as the engine's own estimate reads them: calculation.js estimateTargetDamage, private to attack/)
   const taken = num(e.s.dmgTakenMul, 1) * (type === 'arts' ? num(e.s.artsTakenMul, 1) : num(e.s.physTakenMul, 1));
   let d = Math.max(0, mitigate(raw, type, e.s, { defIgnorePct: pierce }) * taken);
-  if (spring && e.findBuff('boss:springShield')) d *= Math.max(0, Math.min(1, num(e.def?.talents?.bb?.['1.damage_scale'], 1)));
+  if (e.findBuff?.('boss:springUnblockable') && e.findBuff('boss:springShield')) d *= Math.max(0, Math.min(1, num(e.def?.talents?.bb?.['1.damage_scale'], 1)));
   return Math.min(d, Math.max(0, e.hp));
 };
 
@@ -504,7 +509,12 @@ export function steamKnightKit(bb, raw) {
         for (const w of v.stay.leaked) {
           if (w.eta < v.T - 1e-9 || w.path.length < 2) continue;
           // ahead of it on its path, where it will be when he is down, one tile on (short of the box)
-          const k = Math.min(w.path.length - 2, Math.ceil(w.speed * v.T) + 1);
+          let k = Math.min(w.path.length - 2, Math.ceil(w.speed * v.T) + 1);
+          // R2 (the user, 2026-11-29, "alright, let's go with that"): as far on along its path as still catches it — the
+          // last tile before the box, if it has not got there by the time his Breakthrough Charge starts (the landing clip
+          // and the stance after the touchdown) — the longest run back at it
+          const atCharge = Math.ceil(w.speed * (v.T + CLIP.landLen + CLIP.stanceBeginLen));
+          if (w.path.length - 2 > Math.max(k, atCharge)) k = w.path.length - 2;
           const t = freeTileNear(battle, w.path[k][1], w.path[k][0], unit, onBox);
           if (!t) continue;
           if (hypot(t[1] - unit.x, t[0] - unit.y) <= NEAR + 1e-9) return null;
@@ -533,21 +543,22 @@ export function steamKnightKit(bb, raw) {
         const v = threatView();
         const ok = (spot, strict) => { const go = goTo(v, spot); return strict ? better(go, v.stay) : !better(v.stay, go); };
         const threat = threatSpot(v, d);
-        if (threat && ok(threat, true)) return { kind: 'threat', reward, spot: { r: threat.r, c: threat.c, d } };
+        if (threat && ok(threat, true)) return { kind: 'threat', reward, spot: { r: threat.r, c: threat.c, d, e: threat.w.e } };
         const who = needOf();
         if (who) { const spot = onOp(who); if (ok(spot, false)) return { kind: 'need', reward, spot }; }
         if (sk.gauge >= GAUGE_FULL - 1e-9) {
           // L2 (the user, 2026-11-29: "both L1 and L2"): on a leader field his 100 % leap is a strike on the leader, not a
           // retreat — he comes down on a tile he can charge one from (reachLanding, read again at the landing)
-          if (leadersOf(battle, unit).length) {
-            const spot = reachLanding();
-            if (spot && ok(spot, false)) return { kind: 'full', reward: true, spot, boss: true };
-          }
+          // R1 (2026-11-29, on every field): the landing that gives his Breakthrough Charge the biggest blow (runLandings),
+          // the first of them that the stay-or-go check lets him take
+          for (const spot of runLandings()) if (ok(spot, false)) return { kind: 'full', reward: true, spot, run: true };
           const m = sk.members || [];
           const pick = weakestBlocker(m) ?? weakest(m, homeEnds(battle));
           // (no Victorian to land on: the lane rule's spot, read again at the landing — checked as it stands now)
           const spot = pick ? onOp(pick) : bestLanding();
-          if (spot && ok(spot, false)) return { kind: 'full', reward: true, spot: pick ? spot : null };
+          // (no hop: never a 100 % leap onto a spot within NEAR of him — the old lane rule took the tile he stood on)
+          const hop = spot && hypot(spot.c - unit.x, spot.r - unit.y) <= NEAR + 1e-9;
+          if (spot && !hop && ok(spot, false)) return { kind: 'full', reward: true, spot: pick ? spot : null };
         }
         return null;
       };
@@ -761,6 +772,13 @@ export function steamKnightKit(bb, raw) {
       // the leaders count once his lanes give no threat or leader: with none reachable at all he holds the charge.
       const chargePick = () => {
         const p = pickChargeTarget(CARDINAL);
+        // a run-up landing's target (R1 / R2: sk.chargeAim, set where the landing was picked): the run it was picked for,
+        // unless an urgent threat stands in his lanes
+        const aim = sk.chargeAim;
+        if (aim && aim.alive && !aim.hidden && canTargetEnemy(unit, aim, PROFILE) && !(p && threatView().stay.leaked.some((w) => w.e === p.e))) {
+          const a = freePick([aim]);
+          if (a) return a;
+        }
         const leaders = leadersOf(battle, unit);
         if (p && (!leaders.length || isLeader(p.e) || threatView().stay.leaked.some((w) => w.e === p.e))) return p;
         return freePick(leaders.length ? leaders : mineFirst(battle, unit, groundFoes(battle, unit)));
@@ -819,8 +837,80 @@ export function steamKnightKit(bb, raw) {
         }
         return best;
       };
+      // ---- the run-up landing (the user, 2026-11-29: "there should be a way for him to also account for damage from the
+      // charge distance when leaping, cause as it is, he just leaps a short distance"; their go-ahead "alright, let's go with
+      // that" on R1 / R2 and the tie-break): on their link the Breakthrough Charges after his leaps ran 0 to 2.7 tiles, and
+      // its blow grows with every tile (`dmgPerTile`)
+      /** The Breakthrough Charge's run from (x, y) to `e` up to its reach: straight over walkable ground, else along the
+       *  walking path; null with no way there. */
+      const runFrom = (x, y, e) => {
+        const d = hypot(e.x - x, e.y - y);
+        if (d > 1e-6 && clearLine(battle, x, y, e.x, e.y)) return Math.max(0, d - strikeAt());
+        const path = battle.grid.findPath(Math.round(y), Math.round(x), Math.round(e.y), Math.round(e.x));
+        if (!path || path.length < 2) return null;
+        let len = 0, px = x, py = y;
+        for (const [r, c] of path.slice(1)) { len += hypot(c - px, r - py); px = c; py = r; }
+        return Math.max(0, len - strikeAt());
+      };
+      /** Its blow on `e` after a run of `run` tiles, estimated (whole tiles: runs a part of a tile apart are as good) — on a
+       *  leader field what it costs the leaders (leaderCost). */
+      const blowValue = (e, run) => {
+        const c = cfg();
+        const raw = unit.s.atk * (ZAN_TIMES * ZAN_SCALE + (has(c.dmgPerTile) ? c.dmgPerTile * Math.floor(run + 1e-9) : 0));
+        return leadersOf(battle, unit).length ? leaderCost(battle, e, raw, dmgType, pierceOf(c)) : hitEstimate(e, raw, dmgType, pierceOf(c));
+      };
+      /**
+       * R1: the landings of a leap whose point is damage (his 100 % leap, the fallback leap), best first: every tile he may
+       * land on (landable, his half first, not the blue box, not within NEAR of him — no hop), by the blow his Breakthrough
+       * Charge would land from there on his best target (a leader field: each leader; else the best of `ranked`), at any
+       * angle or around corners; on an equal blow the tile in the range of fewer other leaders (the user's tie-break: "prefer
+       * the one out of the second boss's range"), then the one nearest a route's end. Each carries the target `e`.
+       */
+      const runLandings = () => {
+        if (sk.runCache && sk.runCache.t === battle.time) return sk.runCache.list;
+        const leaders = leadersOf(battle, unit);
+        // (no leader: his best target he can reach — the next of `ranked` when no landing has a way to the one before)
+        const queue = leaders.length ? [leaders] : ranked(mineFirst(battle, unit, groundFoes(battle, unit))).map((e) => [e]);
+        let list = [];
+        for (const targets of queue) {
+          list = landingsFor(targets, leaders);
+          if (list.length) break;
+        }
+        sk.runCache = { t: battle.time, list };
+        return list;
+      };
+      const landingsFor = (targets, leaders) => {
+        const list = [];
+        if (targets.length) {
+          const own = targets.some((e) => onMine(battle, unit, e.x, e.y));
+          const ends = homeEnds(battle), R = battle.rect;
+          for (let r = R.r0; r <= R.r1; r++) {
+            for (let c = R.c0; c <= R.c1; c++) {
+              if (!landable(battle, r, c) || (own && !onMine(battle, unit, c, r))) continue;
+              if (ends.some(([er, ec]) => er === r && ec === c)) continue;
+              if (hypot(c - unit.x, r - unit.y) <= NEAR + 1e-9) continue;
+              let best = null;
+              for (const e of targets) {
+                const run = runFrom(c, r, e);
+                if (run == null) continue;
+                const v = blowValue(e, run);
+                if (!best || v > best.v + 1e-6) best = { e, v };
+              }
+              if (!best) continue;
+              const exposure = leaders.filter((o) => o !== best.e && hypot(o.x - c, o.y - r) <= num(o.s.rangeRadius, 0) + 1e-9).length;
+              let home = 0;
+              if (ends.length) { home = Infinity; for (const [er, ec] of ends) home = Math.min(home, hypot(r - er, c - ec)); }
+              const l = hypot(best.e.x - c, best.e.y - r) || 1;
+              list.push({ r, c, d: [(best.e.y - r) / l, (best.e.x - c) / l], e: best.e, v: best.v, exposure, home });
+            }
+          }
+          list.sort((a, b) => b.v - a.v || a.exposure - b.exposure || a.home - b.home || a.r - b.r || a.c - b.c);
+        }
+        return list;
+      };
 
       const endBunker = () => {
+        sk.chargeAim = null;
         shield(false);
         bunker(false);
         charging(false);
@@ -1079,6 +1169,10 @@ export function steamKnightKit(bb, raw) {
       const startZan = (target) => {
         sk.zanReady = false;
         sk.attacks = 0;
+        // the counter on his dial empties as the charge is spent (the user, 2026-11-29: "his pile driver charge counter is
+        // bugged on the preview after he does a breakthrough into pile driver" — it kept its 4 pips through the wind-up and
+        // the thrust, up to 175 ticks, until his next swing sent the gauge again)
+        gaugeSend();
         zanning(true);
         const from = drawFrom(), w = drawTo(from) - from;
         setPhase('zan', { target, zanHit: false, windup: w });
@@ -1334,6 +1428,7 @@ export function steamKnightKit(bb, raw) {
         // (`route`: the walking path's waypoints of a charge around corners, chargePick; null for a straight one)
         const dash = { dir, target, travelled: 0, shoved: new Set(), dragged: [], clipAt: sk.clock, lead: 0, form: 'skBlow', route: sk.route ?? null };
         sk.route = null;
+        sk.chargeAim = null;
         // the enemies he was holding come along
         for (const e of held) if (e !== target && e.alive && canDrag(e) && dragRoom(dash, e)) grab(dash, e);
         // He boosts at once and the thrust clip runs with it, started this far into its wind-up so that its strike frame
@@ -1474,10 +1569,20 @@ export function steamKnightKit(bb, raw) {
 
       /** Where this leap comes down: the spot the gauge's rule picked at take-off, else the old lane rule (read now). */
       // (the fallback leap's is read again at the landing too, the leader having moved: reachLanding)
-      const leapLanding = () => (sk.leap?.kind === 'reach' || sk.leap?.boss ? reachLanding() ?? sk.leap.spot : sk.leap?.spot ?? bestLanding());
+      // (the run-up landings, R1 — the 100 % leap's and the fallback leap's —: the best one now, and his charge aims at its
+      // target: sk.chargeAim, chargePick)
+      const leapLanding = () => {
+        if (sk.leap?.run || sk.leap?.kind === 'reach') {
+          const s = runLandings()[0] ?? (sk.leap.kind === 'reach' ? reachLanding() : null) ?? sk.leap.spot;
+          if (s?.e) sk.chargeAim = s.e;
+          return s;
+        }
+        return sk.leap?.spot ?? bestLanding();
+      };
       const startLeap = (want) => {
         sk.leap = want;
-        if (!leapLanding()) { sk.leap = null; return false; }
+        sk.chargeAim = want.spot?.e ?? null;   // (a threat leap's threat, R2; the run-up landings set theirs: leapLanding)
+        if (!leapLanding()) { sk.leap = null; sk.chargeAim = null; return false; }
         // a reward leap (≥ GAUGE_REWARD) remembers the steam above 90 %: it comes back at the touchdown
         sk.rewardLeap = want.reward ? { overflow: Math.max(0, Math.round((sk.gauge - GAUGE_REWARD) * 1000) / 1000) } : null;
         if (sk.rewardLeap) {
@@ -1939,7 +2044,7 @@ export function steamKnightKit(bb, raw) {
             // onto a tile with a line to a leader (reachLanding); with none anywhere he stays and fights
             if (sk.fallbackLeap && !unit.cast && battle.time >= swingEnd() - 1e-9) {
               sk.fallbackLeap = false;
-              const spot = reachLanding();
+              const spot = runLandings()[0] ?? reachLanding();   // (R1: the run-up landing; reachLanding as before without one)
               if (spot && startLeap({ kind: 'reach', reward: false, free: true, spot })) { queueHold(false); break; }
             }
             const inBoost = battle.time < (sk.boostUntil ?? -Infinity) - 1e-9;
@@ -2046,7 +2151,10 @@ export function spawnSteamKnight(battle, playerId) {
 
 /** A Victorian in danger (flow v2 A1): at or below half HP, or knocked out. */
 const DANGER_HP = 0.5;   // the user's decision, 2026-11-28 ("at or below 50% HP, or knocked out")
-const inDanger = (battle, a) => battle.isDown(a) || (a.alive && a.deployed && !a.hidden && a.hpRatio <= DANGER_HP + 1e-9);
+// (not one in a revive state — Blaze the Igniting Spark's 绝处重燃: she cannot die, regains her HP and stands up at full,
+// `mem.downed`, kits/ops/chess_char_5_03-blaze2.js; the user, 2026-11-29: "he should just ignore it" — 3 of his 5
+// rescue leaps on their Hidden Core link went to her while she climbed back from 5 %)
+const inDanger = (battle, a) => battle.isDown(a) || (a.alive && a.deployed && !a.hidden && !a.mem?.downed && a.hpRatio <= DANGER_HP + 1e-9);
 /**
  * Of `members` (the Victoria bond members of his player), the one he comes for: Vina first, then the highest tier (shop
  * tier, support tierOf), then the lowest HP % (a knocked-out one is 0), then the lowest id. null: nobody is in danger.
