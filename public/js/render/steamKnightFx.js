@@ -1276,6 +1276,17 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           if (v && d.boostIn > 0) jets.set(id, { v, dr: Number(d.dr) || 0, dc: Number(d.dc) || 0, wait: d.boostIn - JET_LIT, hs: null });
           break;
         }
+        // His first defeat (Dev 87, the user's revive rule): `reborn` { dur } — he lies in the official revive clip
+        // Die_A (8 s, the revive's own length) until `form2` { inv }, then stands in his second form: the _B clip set,
+        // Die_B his real death (render/units.js skFormKind / FORMS sk…2). His charge's loops and jets end with it.
+        case 'reborn':
+          stopHeld(id);
+          douse(id);
+          if (v) { v._skReborn = true; v.setForm?.('skReborn', { dur: Number(d.dur) || 0 }); }
+          break;
+        case 'form2':
+          if (v) { v._skReborn = false; v._skForm2 = true; v.setForm?.(null); }
+          break;
         case 'zanHold':
           sound('hold');
           break;
