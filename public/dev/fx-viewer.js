@@ -83,6 +83,8 @@ async function main() {
   app.stage.addChild(ofx.ground, markers, ofx.over);
   api.ofx = ofx; api.lib = ofx.lib; api.app = app;
   const ok = await ofx.init();
+  // (fork) the Steam Knight's landing variants are built in code (render/steamKnightLanding.js): ?key=sk_landing_a|b|c
+  if (ok && /^sk_landing_/.test(state.key)) await (await import('../js/render/steamKnightLanding.js')).registerLanding(ofx.lib);
   if (!ok) { $('stats').textContent = 'no extracted effects (data/local-fx.json)'; api.error = 'no effects'; api.ready = true; return; }
   const index = await ofx.lib.index();
   const keys = Object.keys(ofx.lib.groups['fx/prefabs']).sort();
