@@ -20,7 +20,7 @@ import { EMPIRE_FX } from './vfx/wiring.js';
 import { MISSILE_DESIGNS, drawMissileDesign } from './steamKnightMissiles.js';
 import { gaugeEvent, gaugeMockOn } from './steamKnightGauge.js';
 import { skBlastKey, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_EMPIRE_HIT } from './steamKnightLooks.js';
-import { LANDING_R, landingKey, registerLanding } from './steamKnightLanding.js';
+import { CREST_BEAT, CREST_KEY, CREST_TOUCH, LANDING_R, REWARD_SHAKE_DUR, landingKey, registerLanding } from './steamKnightLanding.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_end_01', 'stmkgt_skill_02_begin_01', 'stmkgt_skill_02_begin_02', 'stmkgt_skill_01_start_01',
@@ -54,6 +54,11 @@ const CREST_MOCK = (() => {
 const LANDING_PICK = (() => {
   try { return new URLSearchParams(globalThis.location?.search || '').get('sk-landing') || 'a'; } catch { return 'a'; }
 })();
+// Every landing breaks the ground (the user, 2026-11-29: "we should make the current reward landing the normal landing,
+// and the reward landing to be even more spectacular"): a plain one plays the landing's `full` grade, a reward one its
+// `reward` grade with the crest (render/steamKnightLanding.js GRADES), and his official landing effect is cut to its
+// falling sparks on both. Each plays at its reach: a reward landing's is LANDING_R (scale 1), a plain one's two thirds
+// of that [src: server/sim/content/steamKnight.js landReach: reach × rewardReach on a reward].
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
 /**
@@ -177,6 +182,67 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const trimLanding = (x, y) => { const t = { x, y, left: LAND_TRIM_S, done: new Set() }; landTrims.push(t); trimLandingFx(t); };
   const parts = [];            // { h, keep, tint, from, to, grow, age, cut, life, again }: parts still to cut / grow / replay / stop
   const fallMarks = new Map(); // knight id → his falling mark's part
+  const crestFalls = new Set(); // knight ids whose current fall has its crest (cleared at the touchdown)
+  const crestWatch = new Map(); // knight id → { x, y }: a reward fall whose crest waits for him to come into view
+  const crestHold = new Map();  // knight id → { h, until }: a crest slowed through its hold, back to speed at `until`
+  // The reward crest (render/steamKnightLanding.js CREST_KEY) at his landing point, root scale 1 (a reward's reach is
+  // LANDING_R); null when it cannot play
+  const playCrest = (id, w) => {
+    crestWatch.delete(id);
+    if (!has(CREST_KEY)) return null;
+    const h = official(CREST_KEY, w.x, w.y, { rootScale: 1 });
+    if (h) crestHold.set(id, { h, until: null });
+    return h;
+  };
+  // Whether any of his falling model is in view: his landing clip (Skill_2_End_A) carries him down from above by its
+  // root bone Common's translate (4952 → 0 by 0.4 s [src: server/sim/content/steamKnight.js CLIP landTouch's note]);
+  // UnitView.boneOffset gives where the model draws that bone now (tiles up the model from his feet), his screen
+  // record the feet's canvas point and px per tile (render/units.js), so the lowest of him — his feet, and BODY_LOW
+  // below them — is that many px above the feet. In view once that is below the canvas's top edge. Null: no model to
+  // read (the touchdown plays it then). The clip is cross-faded in: in the frame of the `landing` fx the bone read 3.09
+  // tiles up (between his old pose and the clip's start), in view; then 8.65, 13.6 at its top 0.06 s in, and down at
+  // about 43 tiles/s to the ground 0.38 s in (a per-frame log of one fall, feet at canvas y 687, 142 px a tile: his
+  // feet cross the top edge 0.28 s in, 0.10 s before the touchdown). That first frame lit the crest 0.39 s before he
+  // showed, so it waits until he has been seen out of view (`armed`); a fall that never leaves the view gets its crest
+  // at the touchdown
+  const BODY_LOW = 0.1;
+  const fallState = (v) => {
+    const o = v && !v.destroyed && v.placed ? v.boneOffset?.('Common') : null;
+    const s = v?.screen;
+    if (!o || !s || !(s.s > 0)) return null;
+    return { up: o.up, inView: s.y - (o.up - BODY_LOW) * s.s > 0 };
+  };
+  const stepCrests = () => {
+    for (const [id, w] of crestWatch) {
+      const v = views.get(id);
+      if (!v || v.destroyed || v.alive === false) { crestWatch.delete(id); crestFalls.delete(id); continue; }
+      const f = fallState(v);
+      if (!f) continue;
+      if (!f.inView) w.armed = true;
+      else if (w.armed) playCrest(id, w);
+    }
+    // a crest slowed through its hold (touchdown) runs at the battle's speed again from its dissolve on
+    for (const [id, c] of crestHold) {
+      const e = c.h?.effect;
+      if (!c.h?.alive) { crestHold.delete(id); continue; }
+      if (e && c.until != null && e.age >= c.until) { e.speed = 1; crestHold.delete(id); }
+    }
+  };
+  // At his touchdown: a crest not yet shown plays now; then the playing crest is put at the clip's touchdown time
+  // (CREST_TOUCH), so its dissolve comes the shake's REWARD_SHAKE_DUR and its beat after the real impact whatever the
+  // time from his appearance: run ahead when he showed later than CREST_TOUCH before the impact, slowed through the
+  // hold (shake + beat: its look stands still then, only its speed lines and rise run slower) when earlier
+  const crestTouchdown = (id) => {
+    const w = crestWatch.get(id);
+    if (w) playCrest(id, w);
+    const c = crestHold.get(id), e = c?.h?.effect;
+    if (!e) return;
+    // (Effect.update(d) steps it d s at once, as a late start's `skip` does; `speed` is the rate its content runs at —
+    // set here directly: setPlayback only applies to a prefab with `_usePlaybackSpeed`)
+    const d = CREST_TOUCH - e.age, hold = REWARD_SHAKE_DUR + CREST_BEAT;
+    if (d > 0) { e.update(d); crestHold.delete(id); }
+    else { e.speed = Math.max(0.25, (hold + d) / hold); c.until = e.age + hold; }
+  };
   const spawnPart = (key, x, y, o) => official(key, x, y, { rootScale: o.from, ...(o.loop ? { loop: true } : {}) });
   // (`again`: a one-shot effect played over and over while it is held — its particles play once even when kept alive
   // (`loop` only keeps it from being stopped: render/vfx/system.js), so it starts anew each time its authored duration ends)
@@ -195,11 +261,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     for (const p of fallMarks.get(id) || []) stopPart(p);
     fallMarks.set(id, []);
   };
-  /** The reward touchdown: the ground breaking under him (cracks, rocks, dust and a steam column). */
-  const rewardLanding = (id, x, y, r) => {
+  /** A touchdown's ground break at reach `r`: a plain landing's (`grade` 'full') or a reward's ('reward'). */
+  const rewardLanding = (id, x, y, r, grade = 'full') => {
     for (const p of fallMarks.get(id) || []) stopPart(p);
     fallMarks.delete(id);
-    const lk = landingKey(LANDING_PICK);
+    const lk = landingKey(LANDING_PICK, grade);
     if (has(lk)) official(lk, x, y, { rootScale: (Number(r) > 0 ? Number(r) : LANDING_R) / LANDING_R });
     else if (ofx?.lib) registerLanding(ofx.lib);
   };
@@ -478,7 +544,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   };
   const has = (key) => !!(ofx?.active && ofx.lib.has(key));
   // his reward landing's ground shatter, built once from its template (render/steamKnightLanding.js)
-  if (ofx?.lib) registerLanding(ofx.lib);
+  // (the crest's programs and its two made textures go to the GPU now: it must be on in the very frame he shows)
+  if (ofx?.lib) registerLanding(ofx.lib).then((ok) => { if (ok) preload?.([CREST_KEY]); }, () => {});
   /** An official effect at a board point; null when it cannot play (the caller falls back to the procedural look). */
   /** His effect key as his look plays it: the Armor of the Empire twin (vfx/wiring.js EMPIRE_FX) when he wears it. */
   const twin = (key, kv) => (kv?.skLook === 'empire' && EMPIRE_FX[key] && has(EMPIRE_FX[key]) ? EMPIRE_FX[key] : key);
@@ -1138,6 +1205,15 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           if (v && id != null && d.pressurized && !pressVents.has(id)) pressurize(id, v, true);
           // a reward leap coming down (or every landing with &sk-crestMock=1): the crest marks where he lands
           if (v && id != null && (v.skReward || CREST_MOCK) && !fallMarks.has(id)) markLanding(id, x, y);
+          // ... and the Victoria crest stands there from the moment he shows falling (crestWatch: stepCrests plays it in
+          // the first frame any of him is in view; the user, 2026-11-29, of it lit here, at the `landing` event: "Now it's
+          // too early, the crest appeared for awhile before he actually showed up on the screen", then "I feel like the
+          // crest should be tied to him"). Once a fall (crestFalls, cleared at its touchdown); not at the `entrance`,
+          // long before the fall
+          if (v && id != null && (v.skReward || CREST_MOCK) && !crestFalls.has(id)) {
+            crestFalls.add(id);
+            crestWatch.set(id, { x, y });
+          }
           if (v && id != null && !steam.has(id) && !v.skGauge?.seen && !gaugeMockOn() && has(BOOST_KEY)) {
             const h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true });
             if (h) steam.set(id, h);
@@ -1146,8 +1222,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           if (!(d.leap && leapOk.get(id))) {
             if (!official(LAND_END, x, y)) fx.ring(x, y, 0, 0.2, 2.4, STEAM, 0.6, 'shock');
           }
-          // a reward landing: only the landing effect's falling sparks (trimLanding)
-          if (v && (v.skReward || CREST_MOCK)) trimLanding(x, y);
+          // every landing breaks the ground with our own effect: of his official one only the falling sparks (trimLanding)
+          if (v) trimLanding(x, y);
           break;
         }
         // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
@@ -1170,9 +1246,17 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // falls should be removed) — the official landing effect and the TriggerHeroBomb shield stay
           sound('landing');
           // (a reward landing jolts the camera harder and a little longer than a plain one: a look, not a client value)
-          if (d.reward || CREST_MOCK || v?.skReward) { shake?.(0.3, 0.55); trimLanding(x, y); rewardLanding(id, x, y, d.r); }
-          else shake?.(0.16, 0.4);
+          trimLanding(x, y);
+          if (d.reward || CREST_MOCK || v?.skReward) {
+            // (`&sk-crestMock=1` on a landing the sim did not make a reward: its `r` is a plain landing's, so the mock
+            // shows the reward at a real one's reach, LANDING_R)
+            // (REWARD_SHAKE_DUR: the crest stands whole through it, render/steamKnightLanding.js crestTimes)
+            shake?.(0.3, REWARD_SHAKE_DUR); rewardLanding(id, x, y, d.reward ? d.r : LANDING_R, 'reward');
+          } else { shake?.(0.16, 0.4); rewardLanding(id, x, y, d.r, 'full'); }
           if (v) v.skReward = false;
+          // his crest: shown now at the latest, and timed from this impact (crestTouchdown)
+          if (id != null && crestFalls.has(id)) crestTouchdown(id);
+          if (id != null) crestFalls.delete(id);
           break;
         // ---- the artillery opening (Armor of the Empire's Appear on his ported Skill_1): each shot's trail leaves the
         // reskin's point on him; every enemy of its burst wears the reskin's mark until its shell lands
@@ -1405,6 +1489,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       }
       stepBoost(step);
       stepParts(step);
+      stepCrests();
       stepWarm(step);
       stepGlow();
       for (const j of jets.values()) {
@@ -1459,7 +1544,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const p of parts.splice(0)) stopPart(p);
       if (warmFx) { for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } } warmFx = null; }
       heldOff.clear(); pre = null; preTried = false;   // (a battle's views, the pre-built one too, go with the field: render/app.js clearViews)
-      fallMarks.clear();
+      fallMarks.clear(); crestFalls.clear(); crestWatch.clear(); crestHold.clear();
     },
   };
 }
