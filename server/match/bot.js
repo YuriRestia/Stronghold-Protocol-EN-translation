@@ -4715,6 +4715,9 @@ export const LEGACY_PREP_ACTIONS = Object.freeze({
   applyPlanSteps, resolveTemp, freeHandSlot, rememberOwned,
   hasHandRoom: (ps) => freeSlot(ps.hand) >= 0,
   ready: (ps) => tryDo(() => ps.setReady(true)),
+  // rlbot #197 I1: legacy itself never re-arranges after the rehearsed layout (§37.71); only a tactic that takes
+  // this point (botTactics.js finishLayout) does.
+  finishLayout: () => {},
 });
 
 /** Reuse prep scheduling with explicit operation overrides; definitions hold no per-seat state. */
