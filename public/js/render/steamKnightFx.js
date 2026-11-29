@@ -337,11 +337,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   let preloaded = false;
   let clock = 0, zanAt = -1;   // frames drawn; the frame the last Zantetsuken hit sounded in
 
+  /** The way he is drawn facing (±1): the sim's face (UnitView.visFacing); his `facing` can still say right while he is
+   *  drawn facing left (seen 2026-11-29 through a whole left-facing artillery volley). */
+  const faceOf = (v) => (Number.isFinite(v?.visFacing) && v.visFacing ? v.visFacing : v?.facing);
   /** Light his thrusters `skip` s into the flame's own fade-in, kept on him until douse. */
   const ignite = (j, skip = 0) => {
     if (j.hs || !has(JET_KEY)) return;
     j.hs = [];
-    j.face = j.v.facing;   // the side he faces as they light (frame: relit the other way if he turns)
+    j.face = faceOf(j.v);   // the side he faces as they light (frame: relit the other way if he turns)
     // the jets point down the model's plane; turned in that plane to point against the boost (dc, dr: board right / up)
     const a = Math.atan2(-j.dc, j.dr) / 2, t = -SKELETON_TILT / 2 * Math.PI / 180;
     const rootRot = [Math.sin(t) * Math.cos(a), -Math.sin(t) * Math.sin(a), Math.cos(t) * Math.sin(a), Math.cos(t) * Math.cos(a)];
@@ -1008,7 +1011,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // too — "the correct fix is for the shell to spawn and move properly"). The shot's own `mirror` is not it: a
           // FLIP_TWO_SIDE prefab with a _rotationY helper turns by `flipY`, one on its mount's rotation by none
           // (vfx/wiring.js _orient), so facing left the shell climbed to the right, away from the barrel
-          const face = Number.isFinite(v.visFacing) && v.visFacing ? v.visFacing : v.facing;
+          const face = faceOf(v);
           st.base = e.anchor.slice(); st.side = face < 0 || (face == null && e.mirror) ? -1 : 1;
           place(0);
           st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
@@ -1405,7 +1408,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         // he turned left / right while they burn (the charge facing his target, the held charge his nearest leader): his
         // model only faces left or right, so the jets flip with him, lit at full (the user, 2026-11-29: "the thrusters can
         // kept as is unless he flips direction")
-        if (j.hs && j.dc && j.v && !j.v.destroyed && j.face != null && j.v.facing != null && j.v.facing !== j.face) {
+        if (j.hs && j.dc && j.v && !j.v.destroyed && j.face != null && faceOf(j.v) != null && faceOf(j.v) !== j.face) {
           for (const h of j.hs) { try { h.stop?.(); } catch { /* gone */ } }
           j.hs = null;
           j.dc = -j.dc;
