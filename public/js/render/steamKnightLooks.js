@@ -30,7 +30,7 @@ export const SK_BLASTS = Object.freeze([
   [21, 'enemy_ftzlc_boom_01', 'Cabbage Seedling burst'],
   [22, 'horn_skill_03_hit_02', 'Horn S3 hit'],
   [23, 'horn_skill_03_hit_02_epoque#24', 'Horn S3 hit, outfit To Effloresce Whitely'],
-  [24, 'horn_skill_03_hit_02_epoque#59', 'Horn S3 hit, CN-only outfit 锋光初现'],
+  [24, 'horn_skill_03_hit_02_epoque#59', 'Horn S3 hit, outfit The First Gleam'],
   [25, 'jesca2_skill_03_hit_02', 'Jessica the Liberated S3 blast'],
   [26, 'jesca2_skill_03_hit_02_cfa#1', "Jessica the Liberated S3 blast, outfit 'Ride to Davistown'"],
   [27, 'cqbw_skill_03_hit', 'W S3 hit'],
@@ -40,10 +40,10 @@ export const SK_BLASTS = Object.freeze([
   [31, 'phenxi_skill_02_hit_02_boc#9', 'Fiammetta S2 hit, outfit Judgment Day'],
   [32, 'reed2_skill_03_hit_epoque#30', 'Reed the Flame Shadow S3 hit, outfit Curator'],
   [33, 'reed2_debuff_boom_01', 'Reed the Flame Shadow burst'],
-  [34, 'token_mgllan_skill_03_hit_02_epoque#60', 'Magallan S3 missile hit, CN-only outfit 绿影之下'],
+  [34, 'token_mgllan_skill_03_hit_02_epoque#60', 'Magallan S3 missile hit, outfit Beneath the Bark'],
   [35, 'token_mgllan_skill_03_hit_kitchen#1', 'Magallan S3 missile hit, outfit Shaved-Ice Memories'],
   [36, 'wisdel_skill_03_hit_02_sale#14', "Wiš'adel S3 hit, outfit Supernova"],
-  [37, 'wisdel_skill_03_hit_game#9', "Wiš'adel S3 hit, CN-only outfit 绝对主角"],
+  [37, 'wisdel_skill_03_hit_game#9', "Wiš'adel S3 hit, outfit I am Wiš'adel"],
   [38, 'token_ironmn_pile3_skill_03_hit', 'Stainless S3 device hit'],
 ]);
 
