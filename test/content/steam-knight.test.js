@@ -1828,6 +1828,57 @@ test('no straight way to the target: the Breakthrough Charge runs the walking pa
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('his first defeat is a revive: 8 s untouchable, then his second form — full HP, pressurized and overdrive for good, 30 % more resistance, 15 s invincible; the second defeat is his death', () => {
+  // (the user, 2026-11-29: "let's try having his phase 2 mode active with permanent overdrive and the 30% damage
+  // resistance from phase 2"; official reborn.duration 8, reborn_invincible 15)
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, odAspd: 50 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  const hurt = () => { const hp = k.hp; h.b.dealDamage(null, k, { amount: 1000, type: 'true' }); return hp - k.hp; };
+  const d0 = hurt();
+  k.hp = k.s.maxHp;
+  h.b.dealDamage(null, k, { amount: 1e12, type: 'true' });
+  assert.ok(k.alive, 'not dead');
+  assert.equal(k.mem.sk.phase, 'reborn');
+  assert.ok(k.s.flags.untargetable && k.s.flags.invulnerable, 'untouchable while he revives');
+  h.run(8 - 0.2);
+  assert.equal(k.mem.sk.phase, 'reborn', 'still reviving just before 8 s');
+  h.run(0.3);
+  assert.ok(k.mem.sk.form2, 'second form');
+  assert.equal(k.hp, k.s.maxHp, 'full HP');
+  assert.ok(k.mem.sk.boosted && k.findBuff('sk:boosted'), 'pressurized');
+  assert.ok(k.findBuff('sk:overdrive'), 'overdrive');
+  assert.equal(hurt(), 0, 'invincible right after');
+  h.run(15);
+  k.mem.sk.gauge = 0;
+  h.b.dealDamage(null, k, { amount: 1, type: 'true' });   // (a spend to 0 would end a first-form pressure)
+  k.hp = k.s.maxHp;
+  const d2 = hurt();
+  assert.ok(Math.abs(d2 - d0 * 0.7 * 0.7) < 1e-6, `pressure's 30 % and the second form's 30 % (${d0} → ${d2})`);
+  assert.ok(k.findBuff('sk:boosted') && k.findBuff('sk:overdrive'), 'still pressurized and in overdrive');
+  h.b.dealDamage(null, k, { amount: 1e12, type: 'true' });
+  assert.ok(!k.alive, 'the second defeat is his death');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('fighting a leader he cannot block, his steam stays full and the 100 % leap comes: it lands where he can charge the leader', () => {
+  // (the user, 2026-11-29: "he would get to 100% steam, but since he's the one tanking the boss, nothing triggers his
+  // leap"; "both L1 and L2")
+  const h = leaderField({ panel: { blockCnt: 1, gaugeDrain: 0.5 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  const e = leaderAt(h, 6, k.y);
+  k.mem.sk.boosted = true;
+  k.mem.sk.gauge = 1;
+  h.runUntil(() => k.mem.sk.phase === 'leapUp', 6);
+  assert.equal(k.mem.sk.phase, 'leapUp', 'he leapt');
+  assert.ok(k.mem.sk.leap?.boss, 'the leader-field 100 % leap');
+  h.runUntil(() => k.mem.sk.phase === 'dash', 25);
+  assert.equal(k.mem.sk.dash?.target, e, 'and charged the leader after it');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('on a pair field he goes for the leader on his own half, even when his partner\'s is nearer', () => {
   const h = leaderField({ battle: { kind: 'boss', players: [
     { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [] },

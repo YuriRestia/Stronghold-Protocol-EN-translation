@@ -112,6 +112,10 @@ const REBORN_ASPD = 100;
 const BOOSTED_BLOCK = 1;
 // reborn.damage_resistance 0.3 [src: official enemy_database talentBlackboard reborn.damage_resistance]
 const SECOND_FORM_RESIST = 0.3;
+// his revive (the user, 2026-11-29: "I don't think he should actually dies, after the long wait animation, let's try having
+// his phase 2 mode active"): the official wait before the second form and the invincibility after it
+// [src: official enemy_database enemy_1533_stmkgt talents reborn.duration 8, reborn.stmkgt_t_state_2[reborn_invincible].duration 15]
+const REBORN_DUR = 8, REBORN_INV = 15;
 
 const DIRS = Object.freeze({ RIGHT: [0, 1], LEFT: [0, -1], UP: [1, 0], DOWN: [-1, 0] }); // dir.js: UP = +row (row 0 is the bottom)
 const CARDINAL = Object.freeze([[0, 1], [0, -1], [1, 0], [-1, 0]]);
@@ -359,10 +363,17 @@ export function steamKnightKit(bb, raw) {
        * (`rewardHold`) through the landing's sequence and the overdrive, filling from his fighting; then the pressure is
        * released (`vent`, why 'overdrive', `left`: the steam he has earned since) and Boost_A comes again at GAUGE_EARLY.
        */
+      /** Pressurized (the boost branch below has why each one): the Boost's walk, his second form's +100 attack speed, the
+       *  Boost's 30 % resistance, +1 block. */
+      const pressurize = () => {
+        sk.boosted = true;
+        if (!unit.findBuff(BOOSTED)) battle.addBuff(unit, { key: BOOSTED, persist: true, allowDead: true,
+          mods: { moveFlat: BOOST_MOVE, aspd: REBORN_ASPD, dmgTakenMul: 1 - BOOST_RESIST, blockCnt: BOOSTED_BLOCK } });
+      };
       const releaseReward = () => {
         if (!sk.rewardHold) return;
         sk.rewardHold = false;
-        if (!unit.alive || !sk.boosted) return;
+        if (!unit.alive || !sk.boosted || sk.form2) return;   // (his second form keeps its pressure: form2)
         sk.boosted = false;
         if (unit.findBuff(BOOSTED)) battle.removeBuff(unit, BOOSTED);
         battle.fx('steamKnight', { id: unit.id, kind: 'vent', x: unit.x, y: unit.y, full: true, left: Math.round(sk.gauge * 1000) / 1000, why: 'overdrive' });
@@ -370,6 +381,7 @@ export function steamKnightKit(bb, raw) {
       };
       /** Out of steam: the pressure is gone (`vent`: the dial drops to 0 with a burst), Boost_A again at the next GAUGE_EARLY. */
       const depressurize = () => {
+        if (sk.form2) { sk.gauge = 0; gaugeSend(true); return; }   // his second form is pressurized for good (form2)
         sk.gauge = 0;
         sk.boosted = false;
         if (unit.findBuff(BOOSTED)) battle.removeBuff(unit, BOOSTED);
@@ -525,6 +537,12 @@ export function steamKnightKit(bb, raw) {
         const who = needOf();
         if (who) { const spot = onOp(who); if (ok(spot, false)) return { kind: 'need', reward, spot }; }
         if (sk.gauge >= GAUGE_FULL - 1e-9) {
+          // L2 (the user, 2026-11-29: "both L1 and L2"): on a leader field his 100 % leap is a strike on the leader, not a
+          // retreat — he comes down on a tile he can charge one from (reachLanding, read again at the landing)
+          if (leadersOf(battle, unit).length) {
+            const spot = reachLanding();
+            if (spot && ok(spot, false)) return { kind: 'full', reward: true, spot, boss: true };
+          }
           const m = sk.members || [];
           const pick = weakestBlocker(m) ?? weakest(m, homeEnds(battle));
           // (no Victorian to land on: the lane rule's spot, read again at the landing — checked as it stands now)
@@ -640,6 +658,7 @@ export function steamKnightKit(bb, raw) {
       const OVERDRIVE = 'sk:overdrive';
       const overdrive = (x, y, overflow) => {
         const c = cfg();
+        if (sk.form2) { releaseReward(); return; }   // his second form's overdrive is on for good (form2)
         if (!has(c.odDur) || !(c.odDur > 0)) { releaseReward(); return; }   // no overdrive: the held pressure goes now
         const share = Math.max(0, Math.min(1, overflow / (GAUGE_FULL - GAUGE_REWARD)));
         const dur = Math.round((c.odDur + (has(c.odExtra) && c.odExtra > 0 ? c.odExtra * share : 0)) * 1000) / 1000;
@@ -656,7 +675,7 @@ export function steamKnightKit(bb, raw) {
        */
       const overdriveTick = (dt) => {
         const od = sk.od;
-        if (!od) return;
+        if (!od || sk.form2) return;
         const paused = sk.phase === 'zan' || sk.phase === 'zanBlow';
         if (paused !== od.paused) {
           od.paused = paused;
@@ -1455,7 +1474,7 @@ export function steamKnightKit(bb, raw) {
 
       /** Where this leap comes down: the spot the gauge's rule picked at take-off, else the old lane rule (read now). */
       // (the fallback leap's is read again at the landing too, the leader having moved: reachLanding)
-      const leapLanding = () => (sk.leap?.kind === 'reach' ? reachLanding() ?? sk.leap.spot : sk.leap?.spot ?? bestLanding());
+      const leapLanding = () => (sk.leap?.kind === 'reach' || sk.leap?.boss ? reachLanding() ?? sk.leap.spot : sk.leap?.spot ?? bestLanding());
       const startLeap = (want) => {
         sk.leap = want;
         if (!leapLanding()) { sk.leap = null; return false; }
@@ -1639,6 +1658,48 @@ export function steamKnightKit(bb, raw) {
         unit.x += (dx / d) * s; unit.y += (dy / d) * s;
       };
 
+      // ---- his revive and second form (the user, 2026-11-29: "I don't think he should actually dies, after the long wait
+      // animation, let's try having his phase 2 mode active with permanent overdrive and the 30% damage resistance from
+      // phase 2"; their answers: pressurized and overdrive both, DEF / RES penalties left out, full HP, 15 s invincible
+      // after, the second defeat is his death). His first defeat is stopped (the engine's 'fatal' hook, as an undying
+      // does): REBORN_DUR s of the revive — he cannot be hit or targeted, blocks nobody, does nothing — then his second
+      // form at full HP: pressurized for good, the overdrive's attack speed for good, the second form's own 30 %
+      // resistance (SECOND_FORM_RESIST, on top of the pressure's), REBORN_INV s of invincibility. Events: `reborn`
+      // { dur } at the defeat, `form2` { inv } at the stand-up (the view: Dev 90).
+      const REBORN = 'sk:reborn', REBORN_SAFE = 'sk:rebornInv';
+      battle.on('fatal', (c) => {
+        if (c.unit !== unit || c.prevented || sk.form2 || sk.phase === 'reborn') return;
+        c.prevented = true;
+        unit.hp = Math.min(1, unit.s.maxHp);
+        // whatever he was doing ends (the view's held loops with it: bunkerEnd)
+        zanning(false); shield(false); bunker(false); charging(false); queueHold(false); closing(false);
+        battle.releaseBlocked(unit);
+        sk.zanReady = false; sk.attacks = 0; sk.fallbackLeap = false; sk.leap = null; sk.walk = null;
+        battle.fx('steamKnight', { id: unit.id, kind: 'bunkerEnd', x: unit.x, y: unit.y });
+        clearForm();
+        battle.addBuff(unit, { key: REBORN, duration: REBORN_DUR, persist: true, allowDead: true,
+          flags: { invulnerable: true, untargetable: true, noBlock: true, disarm: true, noMove: true } });
+        setPhase('reborn', { dash: null, target: null });
+        battle.fx('steamKnight', { id: unit.id, kind: 'reborn', x: unit.x, y: unit.y, dur: REBORN_DUR });
+      }, { owner: unit });
+      const standUp = () => {
+        sk.form2 = true;
+        battle.removeBuff(unit, REBORN);
+        unit.hp = unit.s.maxHp;
+        pressurize();
+        sk.boostUntil = -Infinity;
+        sk.rewardHold = false;
+        sk.od = null;
+        const c = cfg();
+        battle.removeBuff(unit, OVERDRIVE);
+        battle.addBuff(unit, { key: OVERDRIVE, persist: true, allowDead: true, mods: { aspd: has(c.odAspd) ? c.odAspd : 0 } });
+        if (!unit.findBuff('sk:resist')) battle.addBuff(unit, { key: 'sk:resist', persist: true, allowDead: true, mods: { dmgTakenMul: 1 - SECOND_FORM_RESIST } });
+        battle.addBuff(unit, { key: REBORN_SAFE, duration: REBORN_INV, allowDead: true, flags: { invulnerable: true } });
+        battle.fx('steamKnight', { id: unit.id, kind: 'form2', x: unit.x, y: unit.y, inv: REBORN_INV });
+        gaugeSend(true);
+        setPhase('fight', { target: null });
+      };
+
       // his death mid-bunker: the view's held loops (the Zantetsuken's, the marker on his target) end with him (the code
       // review, 2026-11-24: they ran on until the target died). Display only.
       battle.on('death', (c) => {
@@ -1654,7 +1715,9 @@ export function steamKnightKit(bb, raw) {
         overdriveTick(dt);
         // a little steam every second on the ground (not while up, nor before his drop); pressurized and idle or walking
         // (fighting nobody: no enemy blocked, no swing, no scripted sequence) he burns `gaugeDrain` a second instead
-        const idle = sk.phase === 'fight' && !unit.cast && !(unit.blocking || []).some((e) => e.alive);
+        // (an enemy in his reach is fighting too, blocked or not — the user, 2026-11-29, "both L1 and L2": on a leader field
+        // he blocks nobody, so between swings he drained 100 % back to 99 % and his 100 % leap never came)
+        const idle = sk.phase === 'fight' && !unit.cast && !(unit.blocking || []).some((e) => e.alive) && !reachable().length;
         // pressurized, no per-second steam at all: only his fighting (swings, kills, hits taken) feeds the engine (the user,
         // 2026-11-28, measured too net positive with it: "Yes, do that")
         // (a reward leap's held pressure burns nothing: its tank is already spent — releaseReward)
@@ -1850,6 +1913,9 @@ export function steamKnightKit(bb, raw) {
           }
           case 'leapUp':
             break;
+          case 'reborn':   // the revive's wait (the 'fatal' hook above), then his second form
+            if (sk.t >= REBORN_DUR - 1e-9) standUp();
+            break;
           default: {   // 'none' / 'fight'
             if (sk.phase === 'none') setPhase('fight');
             if (!unit.canAct || unit.s.flags.noMove) break;
@@ -1904,8 +1970,7 @@ export function steamKnightKit(bb, raw) {
                     //  - B4: his swings charge the Pile Driver double (the 'hit' hook)
                     //  - his second form's +100 attack speed on top of the Boost's (the user, 2026-11-28: "yes add")
                     //    [src: official enemy_database enemy_1533_stmkgt talents reborn.attack_speed 100]
-                    battle.addBuff(unit, { key: BOOSTED, persist: true, allowDead: true,
-                      mods: { moveFlat: BOOST_MOVE, aspd: REBORN_ASPD, dmgTakenMul: 1 - BOOST_RESIST, blockCnt: BOOSTED_BLOCK } });
+                    pressurize();
                   }
                 }
               }
