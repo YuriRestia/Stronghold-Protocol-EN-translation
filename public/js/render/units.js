@@ -1796,8 +1796,10 @@ export class UnitView {
    * @param {string|string[]} names
    * @param {{ x: number, up: number, angle: number, flip: number }} [out]
    * @param {boolean} [strike]
+   * @param {number[]} [local] (fork) a point in the bone's own frame (skeleton units) instead of its origin: the
+   *   Steam Knight's barrel tip on his Cannon_A bone (render/steamKnightFx.js SK_MUZZLE)
    */
-  boneOffset(names, out = { x: 0, up: 0, angle: 0, flip: 1 }, strike = false) {
+  boneOffset(names, out = { x: 0, up: 0, angle: 0, flip: 1 }, strike = false, local = null) {
     const a = this.actor;
     const sp = a && this.spineReady && !this.destroyed ? a.spine : null;
     const sk = sp && sp.skeleton;
@@ -1810,7 +1812,8 @@ export class UnitView {
     else if (!a._applied && !a.frozen) b = bonePose(sp, b) || b;
     // pixi-spine keeps the bone's world transform in `matrix` (skeleton space, y down; spine-ts's worldX / worldY else)
     const m = b.matrix;
-    const tx = m ? m.tx : b.worldX, ty = m ? m.ty : b.worldY;
+    let tx = m ? m.tx : b.worldX, ty = m ? m.ty : b.worldY;
+    if (local && m) { tx += m.a * local[0] + m.c * local[1]; ty += m.b * local[0] + m.d * local[1]; }
     if (!Number.isFinite(tx) || !Number.isFinite(ty)) return null;
     const flip = this.modelFlip();
     const k = UNIT.modelScale * this.modelK;
