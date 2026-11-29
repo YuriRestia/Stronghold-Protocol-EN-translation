@@ -20,6 +20,7 @@ import { EMPIRE_FX } from './vfx/wiring.js';
 import { MISSILE_DESIGNS, drawMissileDesign } from './steamKnightMissiles.js';
 import { gaugeEvent, gaugeMockOn } from './steamKnightGauge.js';
 import { skBlastKey, SK_MISSILE_BLAST, SK_SHELL_BLAST, SK_EMPIRE_HIT } from './steamKnightLooks.js';
+import { LANDING_R, landingKey, registerLanding } from './steamKnightLanding.js';
 
 export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'stmkgt_skill_02_end_01', 'stmkgt_skill_02_begin_01', 'stmkgt_skill_02_begin_02', 'stmkgt_skill_01_start_01',
@@ -38,7 +39,21 @@ export const STEAM_KNIGHT_FX_KEYS = Object.freeze([
   'token_mgllan_skill_03_trail',
   // the missile envelope WRAP 6: Horn's CN outfit projectile
   'horn_skill_03_trail_02_epoque#59',
+  // the prefab the reward landing's ground break is copied from (the Londinium Mobile Defense Artillery's shell
+  // landing: render/steamKnightLanding.js TEMPLATE)
+  'enemy_stmgun_skill_hit',
 ]);
+
+// `&sk-crestMock=1` (dev sandbox): the crest on every landing, until the sim sends `reward` on `touchdown` (Dev 87's
+// piece 6). Read once as the module loads (the sandbox rewrites the query from its panel later).
+const CREST_MOCK = (() => {
+  try { return new URLSearchParams(globalThis.location?.search || '').get('sk-crestMock') === '1'; } catch { return false; }
+})();
+// `&sk-landing=a|b|c` (dev sandbox): which ground-break variant his reward landing plays (render/steamKnightLanding.js),
+// while the user picks one (default a)
+const LANDING_PICK = (() => {
+  try { return new URLSearchParams(globalThis.location?.search || '').get('sk-landing') || 'a'; } catch { return 'a'; }
+})();
 
 const WHITE = 0xffffff, HOT = 0xfff1c9, ORANGE = 0xff8a2a, STEAM = 0xcfe6ff;
 /**
@@ -128,6 +143,98 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true, important: true, clientDelay: true });
         if (h) steam.set(id, h);
       }
+    }
+  };
+  // The reward landing (the user, 2026-11-28: an "incoming landing marker"; then "armor piercer blast area looks like a
+  // good start, but ... some sort of element going up, looking 3D ... a steam blast as well as some kind of ground
+  // crack/rocks shatter/lifted up around him cause it's a giant mech dropping straight down"). While he falls (`landing`
+  // → `touchdown` of a reward leap: `leapUp` why 'full' / `reward`; his entrance drop from `entrance` with its
+  // `touchdownIn`), nothing on his landing tile: the Armor Piercer's blast area that marked it is gone (the user,
+  // 2026-11-29: "we may as well get rid of the armor piercer effect, it's just pointless clutter now"). At the
+  // touchdown: our own ground-break effect (render/steamKnightLanding.js landingKey(LANDING_PICK): the Londinium Mobile
+  // Defense Artillery's crater and its painted rocks as placed ground chunks — the user, 2026-11-28: the mashup of
+  // official effects "isn't the right thing"; Fiammetta's column "is just so weird") at the landing's reach.
+  // No Victoria crest any more (the user, 2026-11-28: "I dont think initially there should be a crest anymore"; it was
+  // Horn's CN outfit S3 blast's crest, horn_skill_03_hit_02_epoque#59). Every size here is a look, not a rule.
+  const BLAST_ROOT = ['static_offset', 'fixed', 'rotation_y'];
+  // On a reward landing his own landing effect keeps only its falling speed lines (the user, 2026-11-29: "for this reward
+  // landing, can we disable the official landing effect? Just keep the vertical sparks that shows his velocity when he
+  // falls down"): `spark_add_01 (1)`, stretched sparks whose velocity runs straight down [src: official
+  // stmkgt_skill_02_end_01 node 10, VelocityModule y −5…−1]; its ground smoke, rings, flash and stones hid the crater.
+  // It is played here on his first drop and by his leap's official window otherwise, so every copy on the landing spot
+  // is trimmed for LAND_TRIM_S after `landing` (and after a `touchdown` with `reward`, if the leap did not say so).
+  const LAND_END = 'stmkgt_skill_02_end_01', LAND_SPARKS = new Set(['spark_add_01 (1)']), LAND_TRIM_S = 0.6;
+  const landTrims = [];        // { x, y, left, done }: landing spots whose landing effect is trimmed while `left` > 0
+  // (`done`: the instances this trim has cut — effects are pooled, so no mark is left on the instance itself)
+  const trimLandingFx = (t) => {
+    for (const e of ofx?.effects || []) {
+      if (e.def?.key !== LAND_END || t.done.has(e) || Math.hypot(e.anchor[0] - (t.x - 10), e.anchor[1] - (t.y - 9)) > 1.5) continue;
+      e.setNodesOff((n) => n !== LAND_END && !BLAST_ROOT.includes(n) && !LAND_SPARKS.has(n), true);
+      t.done.add(e);
+    }
+  };
+  const trimLanding = (x, y) => { const t = { x, y, left: LAND_TRIM_S, done: new Set() }; landTrims.push(t); trimLandingFx(t); };
+  const parts = [];            // { h, keep, tint, from, to, grow, age, cut, life, again }: parts still to cut / grow / replay / stop
+  const fallMarks = new Map(); // knight id → his falling mark's part
+  const spawnPart = (key, x, y, o) => official(key, x, y, { rootScale: o.from, ...(o.loop ? { loop: true } : {}) });
+  // (`again`: a one-shot effect played over and over while it is held — its particles play once even when kept alive
+  // (`loop` only keeps it from being stopped: render/vfx/system.js), so it starts anew each time its authored duration ends)
+  const part = (key, x, y, o) => {
+    const h = spawnPart(key, x, y, o);
+    if (!h) return null;
+    const p = { h, keep: o.keep ? new Set([key, ...BLAST_ROOT, ...o.keep]) : null, tint: o.tint || null, from: o.from,
+      to: o.to ?? o.from, grow: o.grow || 0, pulse: !!o.pulse, age: 0, cut: false, life: o.life ?? Infinity,
+      again: o.again ? { key, x, y, o, t: 0 } : null };
+    parts.push(p);
+    return p;
+  };
+  const stopPart = (p) => { if (!p) return; p.life = 0; try { p.h.stop?.(); } catch { /* gone */ } };
+  /** He is coming down there: no marker any more (the Armor Piercer's was cut), only the fall is noted for touchdown. */
+  const markLanding = (id) => {
+    for (const p of fallMarks.get(id) || []) stopPart(p);
+    fallMarks.set(id, []);
+  };
+  /** The reward touchdown: the ground breaking under him (cracks, rocks, dust and a steam column). */
+  const rewardLanding = (id, x, y, r) => {
+    for (const p of fallMarks.get(id) || []) stopPart(p);
+    fallMarks.delete(id);
+    const lk = landingKey(LANDING_PICK);
+    if (has(lk)) official(lk, x, y, { rootScale: (Number(r) > 0 ? Number(r) : LANDING_R) / LANDING_R });
+    else if (ofx?.lib) registerLanding(ofx.lib);
+  };
+  const stepParts = (step) => {
+    for (let i = landTrims.length - 1; i >= 0; i--) {
+      const t = landTrims[i];
+      trimLandingFx(t);
+      if ((t.left -= step) <= 0) landTrims.splice(i, 1);
+    }
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i], e = p.h.effect;
+      p.age += step;
+      if (p.h.done || p.h.cancelled) { parts.splice(i, 1); continue; }
+      if (p.age >= p.life) { try { p.h.stop?.(); } catch { /* gone */ } parts.splice(i, 1); continue; }
+      if (!e) continue;
+      if (p.again && (p.again.t += step) >= (Number(e.def?.stats?.duration) || 1)) {
+        const a = p.again, h = spawnPart(a.key, a.x, a.y, a.o);
+        if (h) { try { p.h.stop?.(); } catch { /* gone */ } p.h = h; p.cut = false; }
+        a.t = 0;
+        continue;
+      }
+      if (!p.cut) {
+        p.cut = true;
+        if (p.keep) e.setNodesOff((name) => !p.keep.has(name), true);
+        if (p.tint) {
+          const m = new Map();
+          e.def.nodes.forEach((n, k) => { const c = p.tint(String(n?.name || '')); if (c) m.set(k, c); });
+          if (m.size) e.nodeTint = m;
+        }
+      }
+      if (p.grow > 0 || p.pulse) {
+        const k = p.grow > 0 ? Math.min(1, p.age / p.grow) : 1, ease = 1 - (1 - k) * (1 - k) * (1 - k);
+        e.rootScale = (p.from + (p.to - p.from) * ease) * (p.pulse ? 1 + 0.08 * Math.sin(p.age * 9) : 1);
+      }
+      // done with it once grown (a pulsing marker stays until stopped)
+      if ((p.grow <= 0 || p.age >= p.grow) && !p.pulse && !p.again && p.life === Infinity) parts.splice(i, 1);
     }
   };
   // His view warmed before he drops in (Dev 89 for the user, 2026-11-28: the page froze ~0.4 s before his touchdown as
@@ -331,6 +438,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     } catch { /* drawn on first use instead */ }
   };
   const has = (key) => !!(ofx?.active && ofx.lib.has(key));
+  // his reward landing's ground shatter, built once from its template (render/steamKnightLanding.js)
+  if (ofx?.lib) registerLanding(ofx.lib);
   /** An official effect at a board point; null when it cannot play (the caller falls back to the procedural look). */
   /** His effect key as his look plays it: the Armor of the Empire twin (vfx/wiring.js EMPIRE_FX) when he wears it. */
   const twin = (key, kv) => (kv?.skLook === 'empire' && EMPIRE_FX[key] && has(EMPIRE_FX[key]) ? EMPIRE_FX[key] : key);
@@ -980,20 +1089,26 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // first landed and never stopped (the code review, 2026-11-24)
           // (combat flow v2: once his steam gauge runs, stepBoost holds it by the gauge instead)
           if (v) v.skUp = false;
+          // a reward leap coming down (or every landing with &sk-crestMock=1): the crest marks where he lands
+          if (v && id != null && (v.skReward || CREST_MOCK) && !fallMarks.has(id)) markLanding(id, x, y);
           if (v && id != null && !steam.has(id) && !v.skGauge?.seen && !gaugeMockOn() && has(BOOST_KEY)) {
             const h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true });
             if (h) steam.set(id, h);
           }
           // a leap's landing is the end of its official window (DownToTile, on his own position); the first drop plays it here
           if (!(d.leap && leapOk.get(id))) {
-            if (!official('stmkgt_skill_02_end_01', x, y)) fx.ring(x, y, 0, 0.2, 2.4, STEAM, 0.6, 'shock');
+            if (!official(LAND_END, x, y)) fx.ring(x, y, 0, 0.2, 2.4, STEAM, 0.6, 'shock');
           }
+          // a reward landing: only the landing effect's falling sparks (trimLanding)
+          if (v && (v.skReward || CREST_MOCK)) trimLanding(x, y);
           break;
         }
         // ---- combat flow v2: the steam gauge and the Pile Driver pips (the dial: steamKnightGauge.js, kept on the view)
         case 'entrance':   // (Dev 87's piece 1) he is on his way: warm his view on his landing tile before he spawns
           warmSoon(id, x, y, d.touchdownIn);
           if (id != null) markDue.add(id);   // its airstrike's first wave plays the mark and the lock-on
+          // (&sk-crestMock=1) his entrance drop shows the incoming marker for its whole fall
+          if (CREST_MOCK && id != null) markLanding(id, x, y, d.touchdownIn);
           break;
         case 'boost':   // (when the sim sends it) his Boost: Boost_A now, the heat from stepBoost
           if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); pressurize(id, v); }
@@ -1007,7 +1122,10 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the camera shake. The revive burst and the leap hit were cut (the user, 2026-11-24: the gold ribbons as he
           // falls should be removed) — the official landing effect and the TriggerHeroBomb shield stay
           sound('landing');
-          shake?.(0.16, 0.4);
+          // (a reward landing jolts the camera harder and a little longer than a plain one: a look, not a client value)
+          if (d.reward || CREST_MOCK || v?.skReward) { shake?.(0.3, 0.55); trimLanding(x, y); rewardLanding(id, x, y, d.r); }
+          else shake?.(0.16, 0.4);
+          if (v) v.skReward = false;
           break;
         // ---- the artillery opening (Armor of the Empire's Appear on his ported Skill_1): each shot's trail leaves the
         // reskin's point on him; every enemy of its burst wears the reskin's mark until its shell lands
@@ -1093,6 +1211,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // mark sound (audio.js 'arty')
           if (id != null && d.ranged === 'air') markDue.add(id); else markDue.delete(id);
           if (v) v.skUp = true;     // in the air: the stand-in plays no Boost_A until he lands (stepBoost)
+          // a reward leap (Dev 87's piece 5: `reward` true at ≥ 90 %; `why` 'need' | 'breach' | 'full'): the crest marks his landing
+          if (v) v.skReward = d.reward === true || d.why === 'full';
           // the official HeroBomb window (slot 2 of his record): FlyToMoon's start effects now, DownToTile's end at its end
           const ok = !!(v && wiring.enemyCast?.(v, 2, 1.2));
           leapOk.set(id, ok);
@@ -1224,6 +1344,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         steam.delete(id);
       }
       stepBoost(step);
+      stepParts(step);
       stepWarm(step);
       for (const j of jets.values()) {
         if (!j.hs && (j.wait -= step) <= 0) ignite(j);
@@ -1264,9 +1385,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const b of [...bodies]) dropBody(b);
       flights.clear();
       steam.clear(); leapOk.clear(); marks.clear();
-      boostWait.clear(); pressVents.clear(); simBoost = false;
+      boostWait.clear(); pressVents.clear(); simBoost = false; landTrims.length = 0;
+      for (const p of parts.splice(0)) stopPart(p);
       if (warmFx) { for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } } warmFx = null; }
       heldOff.clear(); pre = null; preTried = false;   // (a battle's views, the pre-built one too, go with the field: render/app.js clearViews)
+      fallMarks.clear();
     },
   };
 }

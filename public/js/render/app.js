@@ -154,7 +154,7 @@ import { Camera, presetCamera, lerpCamera, easeInOutCubic, pickTile, normRect } 
 import { SnapshotBuffer, frameTime } from './interp.js';
 import { BattlePresentation } from './battlePresentation.js';
 import { TileField } from './tiles.js';
-import { UnitView, ItemView, DeviceView, FORMS, syncView, steamKnightArmSort } from './units.js';
+import { UnitView, ItemView, DeviceView, FORMS, syncView, steamKnightArmSort, unitDepthKey } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
 import { OfficialFx } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
@@ -470,7 +470,10 @@ export async function createFieldView(host, options = {}) {
   let noteFrame = 0;
   // the official battle effects (设置「官方特效」, render/vfx): drawn on the 3D board only (the 2D board fallback keeps the
   // procedural fx), on the battle clock; their files load on demand (data/local-fx.json)
-  const ofx = new OfficialFx({ P, renderer: app.renderer, assets, cam: () => cam, heightAt, fieldRect: fx.ctx.fieldRect, rate: () => ctx.timeScale() });
+  // (depthLayer, depthKey: a standing piece of an effect built in code is drawn in the units' painter order, as a unit
+  // standing at its point of the floor — render/vfx/system.js depthSorted)
+  const ofx = new OfficialFx({ P, renderer: app.renderer, assets, cam: () => cam, heightAt, fieldRect: fx.ctx.fieldRect, rate: () => ctx.timeScale(),
+    depthLayer: layers.units, depthKey: (x, y) => unitDepthKey(cam, x, y, 0) });
   setupCleanup.push(() => ofx.destroy());
   layers.vfxGround.addChild(ofx.ground);
   layers.vfxOver.addChild(ofx.over);

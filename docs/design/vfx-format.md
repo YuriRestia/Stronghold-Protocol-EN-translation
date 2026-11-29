@@ -573,6 +573,14 @@ the start of `UnitView.root`, sorting after that owner's platform and before its
 and batched independently; finished effects and destroyed owners release the node. Its authored order 0 and its
 siblings' original pass remain unchanged [ASSUMED: a scoped painter-order mapping, not full Unity distance sorting;
 history 0.3.4 §37.106].
+(fork) An effect built in code can ask for more than either pass gives: a mesh renderer with `depthAt: [x, y]` (a point
+of the floor in the effect root's frame) is drawn in the units' own painter order, as a unit standing at that point
+would be — in front of the units behind it, behind the units in front of it. `OfficialFx` takes the units' sorted
+layer and its depth key (`ctx.depthLayer`, `ctx.depthKey(x, y)`, from render/app.js: `layers.units`,
+`unitDepthKey`) and keeps one draw node per depth key in that layer (`depthSorted`), made and sorted in at once,
+released a few frames after nothing is drawn at that depth. Without the layer (the effect viewer) such a mesh is
+drawn over the units, back to front by its sorting order. No extracted prefab has the field: only
+render/steamKnightLanding.js's standing plates and rocks use it (test/render/vfx-depth-sorted.test.js).
 
 ### 33.7 Materials (`descriptor.materials[]`)
 

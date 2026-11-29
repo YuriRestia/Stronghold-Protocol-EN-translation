@@ -134,7 +134,9 @@ function byUnityOrder(a, b) {
 export class OfficialFx {
   /**
    * @param {{ P: any, renderer: any, assets?: any, cam: () => any, heightAt?: (r: number, c: number) => number,
-   *           fieldRect?: () => any, lib?: FxLibrary, tier?: string, rate?: () => number }} ctx
+   *           fieldRect?: () => any, lib?: FxLibrary, tier?: string, rate?: () => number,
+   *           depthLayer?: any, depthKey?: (x: number, y: number) => number }} ctx
+   * `depthLayer`, `depthKey` (fork): the units' sorted layer and a field point's depth key in it (depthSorted)
    * `rate`: the battle speed (the client's Time.timeScale, 2 at 2×): an effect's playback-speed cap counts in real time
    * (Effect.setPlayback)
    */
@@ -158,6 +160,11 @@ export class OfficialFx {
     this.fd = new FrameData();
     this.items = { ground: [], over: [] };
     this.unitBack = new Map(); // owner view → { container, items }: depth-sorted with that owner, not below high ground
+    // (fork) standing pieces drawn in the units' painter order (an entry's `depthAt`, render/vfx/effect.js): depth key →
+    // { container (a child of ctx.depthLayer, the units' sorted layer, its zIndex the key), items, frame (last used) }.
+    // ctx.depthKey(x, y) → the zIndex a unit standing at that field point has. Without both, such a piece is drawn
+    // over the units (the effect viewer).
+    this.depthSorted = new Map();
     this.needDepth = false;
     this.particles = 0;
     this.dropped = 0;
@@ -306,6 +313,10 @@ export class OfficialFx {
         this.unitBack.delete(owner);
       }
     }
+    // (fork) a depth nothing was drawn at for a few frames: its container goes
+    for (const [z, bucket] of this.depthSorted) {
+      if (this.frameNo - bucket.frame > 3) { if (!bucket.container.destroyed) bucket.container.destroy(); this.depthSorted.delete(z); }
+    }
     this.particles = parts;
     this._pauseOthers();
   }
@@ -424,6 +435,8 @@ export class OfficialFx {
     this.recent.clear();
     for (const bucket of this.unitBack.values()) if (!bucket.container.destroyed) bucket.container.destroy();
     this.unitBack.clear();
+    for (const bucket of this.depthSorted.values()) if (!bucket.container.destroyed) bucket.container.destroy();
+    this.depthSorted.clear();
     this.items.ground.length = 0;
     this.items.over.length = 0;
     this.prepared = -1;
@@ -440,6 +453,30 @@ export class OfficialFx {
       owner.root.addChildAt(container, 0);
       this.unitBack.set(owner, bucket);
     }
+    return bucket.items;
+  }
+
+  /**
+   * (fork) The draw list of the units' painter order at a point of the floor ([x, y], Unity frame), or null without the
+   * units' layer and its depth key (ctx.depthLayer, ctx.depthKey). One container per depth key (rounded to a whole
+   * unit, 1/50 of a row), sorted into the layer at once: it is drawn in this same frame.
+   */
+  _depthBucket(at) {
+    const layer = this.ctx.depthLayer, keyOf = this.ctx.depthKey;
+    if (!layer?.addChild || layer.destroyed || typeof keyOf !== 'function') return null;
+    const z = Math.round(keyOf(at[0] + 10, at[1] + 9));
+    if (!Number.isFinite(z)) return null;
+    let bucket = this.depthSorted.get(z);
+    if (!bucket || bucket.container.destroyed) {
+      const container = new this.P.Container();
+      bucket = { container, items: [], frame: this.frameNo };
+      container.zIndex = z;
+      container._render = renderer => this.renderPass('unitBack', renderer, bucket.items);
+      layer.addChild(container);
+      layer.sortChildren?.();
+      this.depthSorted.set(z, bucket);
+    }
+    bucket.frame = this.frameNo;
     return bucket.items;
   }
 
@@ -466,16 +503,17 @@ export class OfficialFx {
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
+    for (const bucket of this.depthSorted.values()) bucket.items.length = 0;
     let seq = 0, depth = false;
     const sink = (e) => {
       e.seq = seq++;
       if (e.effect.onBody && e.mat.state.zTest) e.mat = untested(e.mat);
       if (e.effect.underMesh && e.part === 'mesh') e.ground = true;   // (fork) its flat meshes under the units (a thruster)
       if (e.mat.state.zTest) depth = true;
-      (e.unitBack ? this._unitBackground(e.effect.owner) || g : e.ground ? g : o).push(e);
+      ((e.depthAt && this._depthBucket(e.depthAt)) || (e.unitBack ? this._unitBackground(e.effect.owner) || g : e.ground ? g : o)).push(e);
     };
     for (const fx of this.effects) fx.gather(basis, sink);
-    const lists = [g, ...[...this.unitBack.values()].map(bucket => bucket.items), o];
+    const lists = [g, ...[...this.unitBack.values()].map(bucket => bucket.items), ...[...this.depthSorted.values()].map(bucket => bucket.items), o];
     for (const list of lists) list.sort(byUnityOrder);
     // geometry in draw order: neighbours of one material and kind become one draw (their ranges are contiguous)
     const frameNo = this.frameNo;
