@@ -1174,19 +1174,25 @@ export function steamKnightKit(bb, raw) {
         // the thrust, up to 175 ticks, until his next swing sent the gauge again)
         gaugeSend();
         zanning(true);
-        const from = drawFrom(), w = drawTo(from) - from;
+        // The draw shortens with his attack speed above his normal (the user, 2026-11-29: "the extra attack speed should let
+        // him do the windup for pile driver faster"; their pick "W1: draw only" — official, it doesn't): × his normal attack
+        // speed (100 + the Boost's BOOST_ASPD, always on) over his attack speed now, never slower than the cut draw; the
+        // thrust keeps its timing. `drawScale`: the clip's speed for the view (1 = its own)
+        const from = drawFrom(), w0 = drawTo(from) - from;
+        const speed = Math.max(1, num(unit.s.aspd, 100) / (100 + BOOST_ASPD));
+        const w = w0 / speed;
         setPhase('zan', { target, zanHit: false, windup: w });
-        // the clip at its own length (no speed change), started `from` s in (the view's form `lead`); `blend`: how long the
+        // the clip at its own speed × `drawScale`, started `from` s in (the view's form `lead`); `blend`: how long the
         // view cross-fades from his stance into it (a look only; the user, 2026-11-28: "the interpolation happens too fast")
-        phaseFx('skStance', { dur: CLIP.stanceBeginLen, lead: from, ...(has(cfg().pileBlend) ? { blend: cfg().pileBlend } : {}) });
+        phaseFx('skStance', { dur: CLIP.stanceBeginLen, lead: from, ...(speed > 1 ? { drawScale: speed } : {}), ...(has(cfg().pileBlend) ? { blend: cfg().pileBlend } : {}) });
         // `pileStance` (the contract's rename of the Zantetsuken's `stance`; the boost's charge keeps `stance`)
         // (`thrust`: how far into the thrust clip it starts; `castDur`: from now to the strike)
         const th = thrustFrom();
-        battle.fx('steamKnight', { id: unit.id, kind: 'pileStance', x: unit.x, y: unit.y, castDur: w + CLIP.blowHit - th, windup: w, from, thrust: th });
-        // the clip's own zan_hold sound at its 2.5 s, if the cuts leave it in
-        if (from <= 2.5 && from + w > 2.5) {
+        battle.fx('steamKnight', { id: unit.id, kind: 'pileStance', x: unit.x, y: unit.y, castDur: w + CLIP.blowHit - th, windup: w, from, thrust: th, ...(speed > 1 ? { drawScale: speed } : {}) });
+        // the clip's own zan_hold sound at its 2.5 s, if the cuts leave it in (at the sped-up draw's same point)
+        if (from <= 2.5 && from + w0 > 2.5) {
           const ph = sk.phase;
-          battle.after(2.5 - from, () => { if (unit.alive && sk.phase === ph) battle.fx('steamKnight', { id: unit.id, kind: 'zanHold', x: unit.x, y: unit.y }); }, { owner: unit });
+          battle.after((2.5 - from) / speed, () => { if (unit.alive && sk.phase === ph) battle.fx('steamKnight', { id: unit.id, kind: 'zanHold', x: unit.x, y: unit.y }); }, { owner: unit });
         }
       };
       /** The Pile Driver's hit: blocked (or, with none, the one in front) whole, then the line behind with the falloff. */

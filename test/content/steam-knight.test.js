@@ -878,7 +878,9 @@ test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through 
   h.runUntil(() => k.mem.sk.phase === 'zan', 10);
   const t0 = h.b.time;
   h.runUntil(() => k.mem.sk.phase === 'zanBlow', 6);
-  assert.ok(Math.abs(h.b.time - t0 - 3.5) < 2 / 30, `the draw: the clip from 1.5 s, ${(h.b.time - t0).toFixed(2)} s`);
+  // (2026-11-29, "W1: draw only": the draw shortens with his attack speed above his normal 200 — pressurized here)
+  const want = 3.5 / Math.max(1, k.s.aspd / 200);
+  assert.ok(Math.abs(h.b.time - t0 - want) < 2 / 30, `the draw: the clip from 1.5 s, ${(h.b.time - t0).toFixed(2)} s (want ${want.toFixed(2)})`);
   const st = h.events.find((e) => e[0] === 'fx' && e[1] === 'phase' && e[4]?.form === 'skStance' && e[4]?.lead === 1.5);
   assert.ok(st && st[4].dur === 5, 'the stance clip at its own length, started 1.5 s in');
   const hp = [held, b1, b2, out].map((e) => e.hp);
@@ -1905,6 +1907,29 @@ test('a Victorian in a revive state (Blaze the Igniting Spark down, climbing bac
   assert.equal(neediest(h.b, [a]), a, 'low HP: in danger');
   a.mem.downed = true;
   assert.equal(neediest(h.b, [a]), null, 'in her revive state: not');
+});
+
+test('the Pile Driver\'s draw shortens with his attack speed above his normal 200, the thrust keeps its timing', () => {
+  // (the user, 2026-11-29: "the extra attack speed should let him do the windup for pile driver faster"; "W1: draw only")
+  const draw = (aspd) => {
+    const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, pileDrawFrom: 1.5, pileDrawTo: 4.367 } });
+    const k = spawnSteamKnight(h.b, 'p1');
+    h.run(12);
+    if (aspd) h.b.addBuff(k, { key: 'test:aspd', persist: true, mods: { aspd } });
+    const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
+    e.x = k.x + 0.6; e.y = k.y;
+    k.mem.sk.zanReady = true;
+    h.runUntil(() => k.mem.sk.phase === 'zan', 10);
+    const t0 = h.b.time;
+    h.runUntil(() => k.mem.sk.phase === 'zanBlow', 10);
+    assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+    return h.b.time - t0;
+  };
+  const w0 = 4.367 - 1.5, tick = 1 / 30 + 1e-9;
+  assert.ok(Math.abs(draw(0) - w0) <= tick, `normal (200): the whole draw (${draw(0)})`);
+  assert.ok(Math.abs(draw(100) - w0 * 2 / 3) <= tick, `pressurized (300): 2/3 (${draw(100)})`);
+  assert.ok(Math.abs(draw(200) - w0 / 2) <= tick, `overdrive too (400): half (${draw(200)})`);
+  assert.ok(Math.abs(draw(-50) - w0) <= tick, `slowed: never longer than the draw (${draw(-50)})`);
 });
 
 test('the Pile Driver empties his dial\'s charge counter as it starts', () => {
