@@ -864,7 +864,8 @@ test('the Pile Driver falloff counts only the line behind, not the enemies he bl
 
 // ---- piece 4: the Pile Driver (decision D)
 test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the line behind with the L4 falloff', () => {
-  const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 };
+  // (2026-11-29, the user's "replace the current debuff … with fragile": no DEF crack of his own; the panel's debuff, Fragile)
+  const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, blowDebuff: 1, debuffAmt: 0.3, debuffDur: 5 };
   const h = field({ panel: { ...PANEL, blockCnt: 1, ...PILE } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);   // the landing and its bunker are over
@@ -891,18 +892,19 @@ test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through 
   assert.ok(near(got[1], 0.8 * A - 400 * 0.5), `1 passed: 80 %, half its DEF ignored too (${got[1]} vs ${0.8 * A - 200})`);
   assert.ok(near(got[2], 0.6 * A), `2 passed: 60 % (${got[2] / A})`);
   assert.equal(got[3], 0, 'beyond the reach');
-  assert.ok(Math.abs(held.s.def - def0 * 0.7) < 1e-6, `DEF cracked 30 % (${held.s.def})`);
-  assert.ok(Math.abs(b1.s.def - 400 * 0.7) < 1e-6, `and the line's: every enemy hit cracks (${b1.s.def})`);
-  assert.equal(out.findBuff('sk:pileCrack'), null, 'not one beyond the reach');
+  assert.ok(Math.abs(held.s.dmgTakenMul - 1.3) < 1e-6, `Fragile +30 % (${held.s.dmgTakenMul})`);
+  assert.ok(Math.abs(b1.s.dmgTakenMul - 1.3) < 1e-6, `and the line's: every enemy hit (${b1.s.dmgTakenMul})`);
+  assert.ok(Math.abs(out.s.dmgTakenMul - 1) < 1e-9, 'not one beyond the reach');
+  assert.ok(Math.abs(held.s.def - def0) < 1e-6, 'no DEF crack of his own any more');
   const hits = skFx(h, 'zanHit');
   assert.deepEqual(hits.map((f) => [f.target, f.k, f.blocked]), [[held.id, 1, true], [b1.id, 0.8, false], [b2.id, 0.6, false]]);
   assert.equal(skFx(h, 'pileStance').length, 1);
   h.run(5.1);
-  assert.ok(Math.abs(held.s.def - def0) < 1e-6, 'the crack wears off');
+  assert.ok(Math.abs(held.s.dmgTakenMul - 1) < 1e-9, 'the debuff wears off');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the Breakthrough Charge\'s blow breaks armour too: the same piercing and DEF crack as the Pile Driver', () => {
+test('the Breakthrough Charge\'s blow breaks armour too: the same piercing and debuff as the Pile Driver', () => {
   const run = (panel) => {
     const h = field({ panel: { ...PANEL, blockCnt: 1, sideDamage: 0, dmgPerTile: 0, ...panel } });
     const t = h.spawn('enemy_armored', { pos: [10, 9] });   // DEF 400
@@ -914,12 +916,15 @@ test('the Breakthrough Charge\'s blow breaks armour too: the same piercing and D
     while (!skFx(h, 'impactHit').length && h.b.time < 60) { hp0 = t.hp; h.step(); }
     assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
     // (the blow's own multiplier, from its event: 3.75 and the distance part)
-    return { got: hp0 - t.hp, def: t.s.def, A: k.s.atk * skFx(h, 'impactHit')[0].scale };
+    return { got: hp0 - t.hp, def: t.s.def, taken: t.s.dmgTakenMul, A: k.s.atk * skFx(h, 'impactHit')[0].scale };
   };
-  const plain = run({}), broke = run({ pilePierce: 0.5, pileCrack: 0.3, pileCrackDur: 5 });
+  const plain = run({}), broke = run({ pilePierce: 0.5, blowDebuff: 1, debuffAmt: 0.3, debuffDur: 5 });
   assert.ok(Math.abs(plain.got - (plain.A - 400)) < 1, `no piercing set: DEF whole (${plain.got} vs ${plain.A - 400})`);
   assert.ok(Math.abs(broke.got - (broke.A - 200)) < 1, `half its DEF ignored (${broke.got} vs ${broke.A - 200})`);
-  assert.ok(Math.abs(broke.def - 280) < 1e-6, `and cracked 30 % (${broke.def})`);
+  assert.ok(Math.abs(broke.taken - 1.3) < 1e-6, `and Fragile +30 % after it (${broke.taken})`);
+  // another of the panel's picks: DEF down 30 % (the old crack, now one of the game's statuses)
+  const defDown = run({ blowDebuff: 5, debuffAmt: 0.3, debuffDur: 5 });
+  assert.ok(Math.abs(defDown.def - 280) < 1e-6, `DEF down 30 % (${defDown.def})`);
 });
 
 /** The view's length of his swing clip at his attack speed (ai.js allyCastWindup's scale over Attack_A). */
@@ -1932,6 +1937,39 @@ test('the Pile Driver\'s draw shortens with his attack speed above his normal 20
   assert.ok(Math.abs(draw(-50) - w0) <= tick, `slowed: never longer than the draw (${draw(-50)})`);
 });
 
+test('team scaling: a share of his Victorians\' ATK at battle start and the Victoria bond\'s per-stack damage; the switch turns both off', () => {
+  // (the user, 2026-11-29: "maybe he gets a percentage of every victorian operator ATK stat? And yeah let his damage grow
+  // with victoria stacks as well. Let's give that a test, with a toggle to disable it")
+  const run = (teamScale) => {
+    const v = victorians({ ...PANEL, entranceAfter: 1, atkShare: 0.3, teamScale });
+    const sum = v.members.reduce((s, a) => s + a.s.atk, 0);
+    callSteamKnight(v.h.b, 'p1', v.members);
+    v.h.runUntil(() => knightOf(v.h), 5);
+    const k = knightOf(v.h);
+    assert.equal(v.h.b.errors.length, 0, JSON.stringify(v.h.b.errors[0]));
+    return { k, sum };
+  };
+  const on = run(true);
+  assert.ok(Math.abs(on.k.findBuff('sk:teamAtk').mods.atkFlat - on.sum * 0.3) < 1e-6, `30 % of their ATK (${on.sum})`);
+  assert.ok(Math.abs(on.k.findBuff('sk:victoriaStacks').mods.dmgDealtMul - 1.25) < 1e-9, 'no stacks: the bond\'s base 1.25');
+  const off = run(false);
+  assert.ok(!off.k.findBuff('sk:teamAtk') && !off.k.findBuff('sk:victoriaStacks'), 'switched off: neither');
+});
+
+test('E1: pressurized and tanking a leader, his per-second steam keeps coming', () => {
+  // (the user, 2026-11-29: "Let's go with E1")
+  const h = leaderField({ panel: { blockCnt: 1, gaugeSec: 0.01, gaugeHit: 0, gaugeHurt: 0, gaugeKill: 0, gaugeDrain: 0.03 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 5;
+  leaderAt(h, 6, k.y);
+  k.mem.sk.boosted = true;
+  k.mem.sk.gauge = 0.6;
+  h.run(3);
+  assert.ok(k.mem.sk.gauge > 0.6 + 0.02, `rose (${k.mem.sk.gauge})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('the Pile Driver empties his dial\'s charge counter as it starts', () => {
   // (the user, 2026-11-29: the counter stayed at 4 through the Pile Driver until his next swing)
   const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
@@ -1963,6 +2001,49 @@ test('his 100 % leap lands for a long run-up: the Breakthrough Charge after it r
   const hit = skFx(h, 'impact')[n0];
   assert.equal(hit?.target, e.id);
   assert.ok(hit.tiles >= 4, `a long run (${hit.tiles} tiles)`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('on a pair field his 100 % leap may land on his partner\'s half for a longer run at the leader on his own', () => {
+  // (the user, 2026-11-29: "make him be able to use the other side of the field as well for his charges … As long has he
+  // still prioritizes the owner's boss"; "Yes, build it")
+  const h = leaderField({ battle: { kind: 'boss', players: [
+    { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [] },
+    { playerId: 'p2', seat: 1, side: 'R', colOffset: 8, units: [] },
+  ] } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'fight', 15);
+  k.x = 4; k.y = 2;
+  const mine = leaderAt(h, 3, 2);
+  k.mem.sk.boosted = true;
+  k.mem.sk.gauge = 1;
+  h.runUntil(() => k.mem.sk.phase === 'leapUp', 6);
+  const spot = k.mem.sk.leap?.spot;
+  assert.ok(spot && spot.c >= 11, `landed across, on column ${spot?.c}`);
+  assert.equal(spot.e, mine, 'charging his own half\'s leader');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('a run-up landing never puts another leader between him and his target (his charge would stop at it)', () => {
+  // (setup 2, 2026-11-29: landed across, he ran 2.7 and 0 tiles into his partner's OpFor: Gun standing in the way)
+  const h = leaderField({ battle: { kind: 'boss', players: [
+    { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [] },
+    { playerId: 'p2', seat: 1, side: 'R', colOffset: 8, units: [] },
+  ] } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'fight', 15);
+  k.x = 4; k.y = 2;
+  const mine = leaderAt(h, 3, 2), theirs = leaderAt(h, 13, 2);
+  k.mem.sk.boosted = true;
+  k.mem.sk.gauge = 1;
+  h.runUntil(() => k.mem.sk.phase === 'leapUp', 6);
+  const s = k.mem.sk.leap?.spot;
+  assert.ok(s, 'he leapt');
+  assert.equal(s.e, mine);
+  // the partner's leader is not on the straight run from the landing to his own
+  const sl = Math.hypot(mine.x - s.c, mine.y - s.r), t = ((theirs.x - s.c) * (mine.x - s.c) + (theirs.y - s.r) * (mine.y - s.r)) / (sl * sl);
+  const off = Math.hypot(theirs.x - (s.c + (mine.x - s.c) * t), theirs.y - (s.r + (mine.y - s.r) * t));
+  assert.ok(!(t > 0 && t < 1 && off < 0.5), `landed at (${s.r}, ${s.c}): the partner's leader is not in the way`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 

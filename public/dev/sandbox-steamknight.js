@@ -29,6 +29,10 @@ const START = Object.freeze({
   blockCnt: 1,
   // [src: official stmkgt_shield_01 shield__01: mesh general_ring_04 half width 0.9138 x scale 1.2212 = 1.116 tiles] the dome's edge
   blockDist: 1.12,
+  // team scaling (the user, 2026-11-29: "maybe he gets a percentage of every victorian operator ATK stat"): his share of the
+  // Victorians' ATK sum at battle start, as the Yan bond's 炎佑 takes 30 % of the Yan operators' (bonds/core.js yanyouShare)
+  // [ASSUMED] the same 30 % for him, waiting for the user's OK
+  atkShare: 0.3,
   // [ASSUMED] artillery: 1 x ATK per shell (5 shells, one enemy each), the reskin's data names no scale; user OK 2026-11-27 ("Yes" to the 1x pick)
   artyDmg: 1,
   // [ASSUMED] artillery shell fall 1.5 s from the shot (the official mark is 5.8 s: the user, 2026-11-28, the barrage "should be reduced in length"), waiting for the user's OK
@@ -94,9 +98,12 @@ const START = Object.freeze({
   pileReach: 3,
   // [ASSUMED] P3: the blocked enemies ignore half their DEF (the user picked P3 with no amount), waiting for the user's OK
   pilePierce: 0.5,
-  // [ASSUMED] P4: the blocked enemies' DEF cracked by 30 % for 5 s ("a few seconds", no amount given), waiting for the user's OK
-  pileCrack: 0.3,
-  pileCrackDur: 5,
+  // the debuff of his two big blows (the user, 2026-11-29: "replace the current debuff … with fragile", the kind a dropdown):
+  // Fragile (1), at the engine's own Fragile default +30 % [src: server/sim/buffs.js STATUS fragile valued 0.3], for the
+  // 15 s the user set for the old DEF crack on their links (sk-pileCrackDur=15)
+  blowDebuff: 1,
+  debuffAmt: 0.3,
+  debuffDur: 15,
   // [ASSUMED] the wall hit of his two big pushes: 0.5 × ATK physical (the user asked for "extra physical damage", no
   // amount), waiting for the user's OK
   wallDmg: 0.5,
@@ -123,6 +130,7 @@ const FIELDS = [
   ['wallDmg', 'Wall hit damage (both pushes)', '× ATK', START.wallDmg, 0.05, 'waiting for your OK: physical damage to an enemy whose push from the Pile Driver or the Breakthrough Charge a wall cuts short; both push away from your blue box, one on his box side is pulled through him; empty = none'],
   ['blockCnt', 'Enemies he blocks at once (and drags along)', '', START.blockCnt, 1, 'start value, you set it (the official enemy record has none)'],
   ['blockDist', 'Block distance along his lane', 'tiles', START.blockDist, 0.05, 'start value, the dome\'s edge, you set it: where he blocks and catches enemies; empty = the official 0.71'],
+  ['atkShare', 'Team scaling: share of the Victorians\' ATK', '× their sum', START.atkShare, 0.05, 'waiting for your OK: at battle start he gains this share of the ATK of every Victorian on the field (the Yan bond\'s dragon takes 30 % of the Yan operators\' ATK); needs the Team scaling switch; empty = none'],
   ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 5 shells, one enemy each, spread over the enemies; empty = no artillery'],
   ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from his last shot to the first shell landing (the rest follow one a shot gap); empty = the official 4.77'],
   ['artyRadius', 'Artillery blast radius', 'tiles', START.artyRadius, 0.05, 'start value, you set it: every enemy this close to a shell\'s impact is hit; empty = its target alone'],
@@ -154,8 +162,11 @@ const FIELDS = [
   ['pileMin', 'Pile Driver minimum share', '×', START.pileMin, 0.05, 'your pick (L4): nobody in the line takes less than this share'],
   ['pileReach', 'Pile Driver reach behind', 'tiles', START.pileReach, 0.5, 'your pick (P2): how far behind his blocked enemies the stake goes; empty = his blocked enemies only'],
   ['pilePierce', 'Pile Driver armour piercing (also the Charge)', '× DEF', START.pilePierce, 0.05, 'waiting for your OK (P3): the share of DEF ignored by every enemy the Pile Driver hits, and by the Breakthrough Charge\'s blow; empty = none'],
-  ['pileCrack', 'Pile Driver DEF crack (also the Charge)', '× DEF', START.pileCrack, 0.05, 'waiting for your OK (P4): how much DEF every enemy hit by the Pile Driver or the Breakthrough Charge\'s blow loses; empty = none'],
-  ['pileCrackDur', 'Pile Driver DEF crack time (also the Charge)', 's', START.pileCrackDur, 0.5, 'waiting for your OK (P4): how long the crack lasts'],
+  // (the user, 2026-11-29: "I think we replace the current debuff that his pile driver and breakthrough charge with fragile
+  // then. Can you make the tuning panel let me select the debuffs and amount as well?" — the DEF crack is gone; the kind is
+  // the dropdown `blowDebuff`, these its amount and time)
+  ['debuffAmt', 'Pile Driver debuff amount (also the Charge)', '', START.debuffAmt, 0.05, 'your pick: Fragile kinds +this share of damage taken (0.3 = +30 %); DEF down ×(1 − this); RES down −this RES; empty = no debuff'],
+  ['debuffDur', 'Pile Driver debuff time (also the Charge)', 's', START.debuffDur, 0.5, 'your pick: how long it lasts; the same kind from anyone does not stack, the strongest applies'],
   ['landForce', 'Landing hit push force', '', START.landForce, 1, 'your pick (B): the official force scale (-1 to 5), pushed straight away from where he lands; -1 moves a light enemy 0.44 tiles; empty = no push'],
   ['rewardDmg', 'Reward landing: damage', '× landing', START.rewardDmg, 0.1, 'waiting for your OK (R3): a reward landing (a leap at 90 % or more) hits this many times harder than a normal landing; empty = the same'],
   ['rewardReach', 'Reward landing: reach', '× reach', START.rewardReach, 0.1, 'waiting for your OK (R3): and this many times wider; empty = the same'],
@@ -178,6 +189,9 @@ const firstOf = (opts, v) => [...opts.filter(([x]) => x === v), ...opts.filter((
 /** Look-only picks shown as named dropdowns (the user, 2026-11-28: "a drop down with the name of the damn thing, not a
  *  number"): [key, label, START value, [[value, name]…]] — the value goes to the sim as the number it was. */
 const PICKS = Object.freeze([
+  // the debuff kind of his two big blows: the game's own statuses (server/sim/buffs.js STATUS), numbered for the link;
+  // its row sits in the Pile Driver card, not under Looks (DEBUFF_PICK)
+  ['blowDebuff', 'Pile Driver debuff (also the Charge)', START.blowDebuff, [[1, 'Fragile (all damage)'], [2, 'Arts Fragile'], [3, 'Physical Fragile'], [4, 'Elemental Fragile'], [5, 'DEF down'], [6, 'RES down'], [0, 'None']]],
   ['missileLook', 'Missile design', START.missileLook, [[1, 'Radio-guided rocket'], [2, 'Sensor-dome missile'], [7, 'Drill-head missile'], [8, 'Bunker buster'], [0, 'Plain white (the first one)']]],
   ['missileFx', 'Missile flight effect', START.missileFx, [[4, 'Envelope: armor piercer glow'], [5, 'Envelope: fire sheath'], [6, "Envelope: Horn's outfit shell glow"],
     [3, "Trail: Magallan's drone missile (tracer and smoke)"], [1, 'Trail: armor piercer'], [2, 'Trail: old shell (golden ribbon)'], [0, 'None']]],
@@ -196,9 +210,11 @@ const PICKS = Object.freeze([
  */
 const GROUPS = Object.freeze([
   { name: 'Stats', sub: 'His base numbers', keys: ['atk', 'maxHp', 'def', 'bat', 'blockCnt', 'blockDist'] },
+  // (the user, 2026-11-29: "there should be a tab on the tuning panel for this, and move the team scaling toggle there")
+  { name: 'Team scaling', sub: 'How he grows with your Victorians (its switch on top)', prefix: /^Team scaling:\s*/i, keys: ['atkShare'] },
   { name: 'Entrance & landing', sub: 'How he arrives, and what every landing does', keys: ['entranceAfter', 'landDmg', 'landForce'] },
   { name: 'Breakthrough Charge', sub: 'The dash after a landing', prefix: /^Breakthrough Charge:\s*/i, keys: ['dashSpeed', 'dmgPerTile', 'sideDamage', 'shoveDist', 'pushForce', 'wallDmg'] },
-  { name: 'Pile Driver', sub: 'Its timing, its push and the stake line', prefix: /^Pile Driver\s+/i, keys: ['pileDrawFrom', 'pileDrawTo', 'pileThrustFrom', 'pileBlend', 'zanPushForce', 'pileDrop', 'pileMin', 'pileReach', 'pilePierce', 'pileCrack', 'pileCrackDur'] },
+  { name: 'Pile Driver', sub: 'Its timing, its push and the stake line', prefix: /^Pile Driver\s+/i, keys: ['pileDrawFrom', 'pileDrawTo', 'pileThrustFrom', 'pileBlend', 'zanPushForce', 'pileDrop', 'pileMin', 'pileReach', 'pilePierce', 'debuffAmt', 'debuffDur'] },
   { name: 'Artillery', sub: 'The shells after an artillery leap', prefix: /^Artillery\s+/i, keys: ['artyDmg', 'artyFall', 'artyRadius', 'shellSize', 'shellDownSize'] },
   { name: 'Airstrike', sub: 'The missiles while he is up', prefix: /^Airstrike:?\s+/i, keys: ['airDmg', 'airFall', 'airRadius', 'airPerWave', 'airWaves', 'airSalvo', 'airSalvoGap', 'airSalvoEvery', 'airOverlap'] },
   { name: 'Blasts', sub: 'Shared by his shells and missiles', keys: ['splashShare'] },
@@ -275,7 +291,7 @@ export function readSteamKnightQuery(q) {
     const n = Number(q.get(`sk-${k}`));
     values[k] = opts.some(([v]) => v === n) && q.get(`sk-${k}`) !== null && q.get(`sk-${k}`) !== '' ? n : start;
   }
-  return { on: q.get('sk') === '1', resist: q.get('sk-resist') === '1', drag: q.get('sk-drag') !== '0', empire: q.get('sk-look') === 'empire', values };
+  return { on: q.get('sk') === '1', resist: q.get('sk-resist') === '1', drag: q.get('sk-drag') !== '0', empire: q.get('sk-look') === 'empire', team: q.get('sk-team') !== '0', values };
 }
 
 /**
@@ -296,6 +312,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
   const resist = mk('input', { type: 'checkbox', id: 'sk-resist', checked: st.resist });
   const drag = mk('input', { type: 'checkbox', id: 'sk-drag', checked: st.drag });
   const empire = mk('input', { type: 'checkbox', id: 'sk-look', checked: st.empire });
+  const team = mk('input', { type: 'checkbox', id: 'sk-team', checked: st.team !== false });
 
   // ---- the sidebar card: on / off, the button to the tuning window, a few key numbers (the user, 2026-11-29: "have it
   // open up to its own panel with more space"; the mock-up crew-docs/tuning-panel-mockup.png)
@@ -369,9 +386,24 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
   // steamKnight.js airOffsets / airSpan / airWaves, served at /sim/): the user, 2026-11-28, "calculations of total
   // damage, time to finish, and relevant data"
   const readout = mk('div', { className: 'sb-hint sk-tune__readout', id: 'sk-air-readout' });
+  const flag = (box, def, label, hint) => rowOf({ id: box.id, label, hint, field: box, isChanged: () => box.checked !== def, reset: () => { box.checked = def; }, defText: def ? 'on' : 'off' });
+  // the Team scaling tab's switch, first in its card
+  const teamRow = flag(team, true, 'Team scaling', 'On: his share of the Victorians\' ATK (below) and the Victoria bond\'s per-stack damage bonus (×(1.25 + 0.008 per stack), the one its equipped members get); off: neither');
+  // the dropdowns (named, the user, 2026-11-28): the looks go under Looks, the blows' debuff into the Pile Driver card
+  const pickRows = new Map();
+  for (const [k, label, start, opts] of PICKS) {
+    const sel = mk('select', { id: `sk-${k}` }, opts.map(([v, name]) => mk('option', { value: String(v), textContent: name })));
+    sel.value = String(st.values[k]);
+    picks[k] = sel;
+    pickRows.set(k, rowOf({ id: `sk-${k}`, label: k === 'blowDebuff' ? 'Debuff (also the Charge)' : label, field: sel,
+      ...(k === 'blowDebuff' ? { hint: 'your pick: the game\'s own status every enemy hit by the Pile Driver or the Breakthrough Charge\'s blow gets; amount and time below' } : {}),
+      isChanged: () => Number(sel.value) !== start, reset: () => { sel.value = String(start); },
+      defText: opts.find(([v]) => v === start)?.[1] ?? String(start) }));
+  }
   for (const g of groups) {
-    const own = [];
+    const own = g.name === 'Team scaling' ? [teamRow] : [];
     for (const k of g.keys) {
+      if (k === 'debuffAmt') own.push(pickRows.get('blowDebuff'));
       const f = byKey.get(k);
       if (!f) continue;
       const [, label, unit, start, step, hint, official] = f;
@@ -385,16 +417,8 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
     cardOf(g.name, g.sub, [...own.map((r) => r.row), ...(g.name === 'Airstrike' ? [readout] : [])], own);
   }
   // the looks (named dropdowns, the user, 2026-11-28) and the options
-  const looks = [];
-  for (const [k, label, start, opts] of PICKS) {
-    const sel = mk('select', { id: `sk-${k}` }, opts.map(([v, name]) => mk('option', { value: String(v), textContent: name })));
-    sel.value = String(st.values[k]);
-    picks[k] = sel;
-    looks.push(rowOf({ id: `sk-${k}`, label, field: sel, isChanged: () => Number(sel.value) !== start, reset: () => { sel.value = String(start); },
-      defText: opts.find(([v]) => v === start)?.[1] ?? String(start) }));
-  }
+  const looks = [...pickRows].filter(([k]) => k !== 'blowDebuff').map(([, r]) => r);
   cardOf('Looks', 'How his missiles, shells and blasts are drawn (looks only)', looks.map((r) => r.row), looks);
-  const flag = (box, def, label, hint) => rowOf({ id: box.id, label, hint, field: box, isChanged: () => box.checked !== def, reset: () => { box.checked = def; }, defText: def ? 'on' : 'off' });
   const options = [
     flag(drag, true, 'The boost drags enemies along', 'The boost drags the enemies it runs into along, elites too, not what cannot be pushed (up to his block count); off: they are only shoved aside'),
     flag(empire, false, 'Armor of the Empire look', 'The official reskin enemy_10027_vtsk\'s texture on his model'),
@@ -482,11 +506,11 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
     for (const [k, , , start] of FIELDS) inputs[k].value = String(start);
     for (const [k, , start] of PICKS) picks[k].value = String(start);
     updateReadout();
-    drag.checked = true; empire.checked = false; resist.checked = false; mus.reset();
+    drag.checked = true; empire.checked = false; resist.checked = false; team.checked = true; mus.reset();
     mark();
     onChange?.(); onMusic?.();
   });
-  for (const el of [on, resist, drag, empire, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => { mark(); onChange?.(); });
+  for (const el of [on, resist, drag, empire, team, ...Object.values(inputs), ...Object.values(picks)]) el.addEventListener('change', () => { mark(); onChange?.(); });
   let stored = null;
   try { stored = localStorage.getItem(OPEN_KEY); } catch { /* private mode */ }
   mark();
@@ -540,7 +564,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
     /** The flag object for the BattleSpec (`spec.flags.steamKnight`), or null when off. */
     cfg() {
       if (!on.checked) return null;
-      const out = { enabled: true, secondFormResist: resist.checked, drag: drag.checked, ...(empire.checked ? { look: 'empire' } : {}) };
+      const out = { enabled: true, secondFormResist: resist.checked, drag: drag.checked, teamScale: team.checked, ...(empire.checked ? { look: 'empire' } : {}) };
       // a cleared field is left out (that part off: the sim reads a missing value as off; Number('') would be 0)
       for (const [k] of FIELDS) {
         const raw = String(inputs[k].value).trim();
@@ -562,6 +586,7 @@ export function mountSteamKnightPanel(host, q, onChange, onMusic, musicOpts = {}
       if (resist.checked) p.set('sk-resist', '1'); else p.delete('sk-resist');
       if (on.checked && !drag.checked) p.set('sk-drag', '0'); else p.delete('sk-drag');
       if (on.checked && empire.checked) p.set('sk-look', 'empire'); else p.delete('sk-look');
+      if (on.checked && !team.checked) p.set('sk-team', '0'); else p.delete('sk-team');
       for (const [k, , , start] of FIELDS) {
         const n = Number(inputs[k].value);
         if (on.checked && Number.isFinite(n) && n !== start) p.set(`sk-${k}`, String(n)); else p.delete(`sk-${k}`);

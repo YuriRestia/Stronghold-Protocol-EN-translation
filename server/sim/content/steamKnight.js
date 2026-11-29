@@ -17,7 +17,7 @@ import { canTargetEnemy } from '../targeting.js';
 import { pushTiles, pushUnbalance } from '../battle/displacement.js';
 import { hypot } from '../detmath.js';
 import { mitigate } from '../attack.js';
-import { tierOf } from './support/index.js';
+import { tierOf, buffParams, bondRecord, bondLayers } from './support/index.js';
 import { unitInfo } from '../snapshot.js';
 
 export const STEAM_KNIGHT_ID = 'enemy_1533_stmkgt';
@@ -116,6 +116,8 @@ const SECOND_FORM_RESIST = 0.3;
 // his phase 2 mode active"): the official wait before the second form and the invincibility after it
 // [src: official enemy_database enemy_1533_stmkgt talents reborn.duration 8, reborn.stmkgt_t_state_2[reborn_invincible].duration 15]
 const REBORN_DUR = 8, REBORN_INV = 15;
+/** The debuffs his two big blows may give, by the panel's `blowDebuff` number (public/dev/sandbox-steamknight.js PICKS). */
+const BLOW_DEBUFFS = Object.freeze([null, 'fragile', 'artsFragile', 'physFragile', 'elemFragile', 'defDown', 'resDown']);
 
 const DIRS = Object.freeze({ RIGHT: [0, 1], LEFT: [0, -1], UP: [1, 0], DOWN: [-1, 0] }); // dir.js: UP = +row (row 0 is the bottom)
 const CARDINAL = Object.freeze([[0, 1], [0, -1], [1, 0], [-1, 0]]);
@@ -845,12 +847,34 @@ export function steamKnightKit(bb, raw) {
        *  walking path; null with no way there. */
       const runFrom = (x, y, e) => {
         const d = hypot(e.x - x, e.y - y);
-        if (d > 1e-6 && clearLine(battle, x, y, e.x, e.y)) return Math.max(0, d - strikeAt());
-        const path = battle.grid.findPath(Math.round(y), Math.round(x), Math.round(e.y), Math.round(e.x));
-        if (!path || path.length < 2) return null;
-        let len = 0, px = x, py = y;
-        for (const [r, c] of path.slice(1)) { len += hypot(c - px, r - py); px = c; py = r; }
+        let pts = null, len = 0;
+        if (d > 1e-6 && clearLine(battle, x, y, e.x, e.y)) { pts = [[y, x], [e.y, e.x]]; len = d; }
+        else {
+          const path = battle.grid.findPath(Math.round(y), Math.round(x), Math.round(e.y), Math.round(e.x));
+          if (!path || path.length < 2) return null;
+          pts = [[y, x], ...path.slice(1)];
+          for (let i = 1; i < pts.length; i++) len += hypot(pts[i][1] - pts[i - 1][1], pts[i][0] - pts[i - 1][0]);
+        }
+        // a leader no push moves on the way stops the run there (wallAhead): no run at `e` from here (setup 2, 2026-11-29:
+        // landed across, he ran 2.7 and 0 tiles into his partner's OpFor: Gun standing between him and his own)
+        if (walledOff(pts, e)) return null;
         return Math.max(0, len - strikeAt());
+      };
+      /** A leader other than `e` that no push moves, within half a tile of the run's line `pts` ([r, c] points). */
+      const walledOff = (pts, e) => {
+        for (const o of groundFoes(battle, unit)) {
+          if (o === e || !isLeader(o) || battle._displaceable(o)) continue;
+          for (let i = 1; i < pts.length; i++) {
+            const [r0, c0] = pts[i - 1], [r1, c1] = pts[i];
+            const sl = hypot(c1 - c0, r1 - r0);
+            if (!(sl > 1e-9)) continue;
+            const t = ((o.x - c0) * (c1 - c0) + (o.y - r0) * (r1 - r0)) / (sl * sl);
+            if (t <= 0 || t >= 1) continue;
+            const px = c0 + (c1 - c0) * t, py = r0 + (r1 - r0) * t;
+            if (hypot(o.x - px, o.y - py) < 0.5) return true;
+          }
+        }
+        return false;
       };
       /** Its blow on `e` after a run of `run` tiles, estimated (whole tiles: runs a part of a tile apart are as good) — on a
        *  leader field what it costs the leaders (leaderCost). */
@@ -882,11 +906,14 @@ export function steamKnightKit(bb, raw) {
       const landingsFor = (targets, leaders) => {
         const list = [];
         if (targets.length) {
-          const own = targets.some((e) => onMine(battle, unit, e.x, e.y));
+          // the whole field for the run-up, his partner's half too (the user, 2026-11-29: "make him be able to use the other
+          // side of the field as well for his charges … As long has he still prioritizes the owner's boss"; "Yes, build it"):
+          // the targets stay his own half's first (leadersOf / mineFirst), only where he lands may be across — on their
+          // setup 2 his runs had been 3.7 to 5.7 tiles, all from his own half
           const ends = homeEnds(battle), R = battle.rect;
           for (let r = R.r0; r <= R.r1; r++) {
             for (let c = R.c0; c <= R.c1; c++) {
-              if (!landable(battle, r, c) || (own && !onMine(battle, unit, c, r))) continue;
+              if (!landable(battle, r, c)) continue;
               if (ends.some(([er, ec]) => er === r && ec === c)) continue;
               if (hypot(c - unit.x, r - unit.y) <= NEAR + 1e-9) continue;
               let best = null;
@@ -1198,12 +1225,17 @@ export function steamKnightKit(bb, raw) {
       /** The Pile Driver's hit: blocked (or, with none, the one in front) whole, then the line behind with the falloff. */
       // The armour break of his two big blows, the Pile Driver's and the Breakthrough Charge's (the user, 2026-11-29: "The def
       // ignore and debuffs should also apply to the breakthrough charge"): the hit ignores `pilePierce` of the enemy's DEF,
-      // and every enemy it hits has its DEF cracked by `pileCrack` for `pileCrackDur` s (panel values, one set for both)
+      // and every enemy it hits gets the panel's debuff (one set for both)
       const pierceOf = (c) => (has(c.pilePierce) ? Math.max(0, Math.min(1, c.pilePierce)) : 0);
+      // The debuff (the user, 2026-11-29: "I think we replace the current debuff that his pile driver and breakthrough charge
+      // with fragile then. Can you make the tuning panel let me select the debuffs and amount as well?"): no DEF crack of
+      // his own any more but one of the game's statuses (server/sim/buffs.js STATUS), `blowDebuff` its number on the panel,
+      // `debuffAmt` its value (Fragile kinds: + that share of damage taken; DEF down ×(1 − it); RES down − it RES) for
+      // `debuffDur` s; through the engine's applyStatus, so the same kind does not stack, the strongest applies
       const crack = (c, e) => {
-        if (e.alive && has(c.pileCrack) && c.pileCrack > 0 && has(c.pileCrackDur) && c.pileCrackDur > 0) {
-          battle.addBuff(e, { key: 'sk:pileCrack', duration: c.pileCrackDur, mods: { defPct: -Math.min(1, c.pileCrack) } });
-        }
+        const key = BLOW_DEBUFFS[has(c.blowDebuff) ? Math.floor(c.blowDebuff) : 1] ?? null;
+        if (!key || !e.alive || !has(c.debuffAmt) || !(c.debuffAmt > 0) || !has(c.debuffDur) || !(c.debuffDur > 0)) return;
+        battle.applyStatus(e, key, { duration: c.debuffDur, source: unit, value: c.debuffAmt });
       };
       const pileHit = (c) => {
         const blocked = (unit.blocking || []).filter((e) => e.alive);
@@ -1832,7 +1864,12 @@ export function steamKnightKit(bb, raw) {
         // pressurized, no per-second steam at all: only his fighting (swings, kills, hits taken) feeds the engine (the user,
         // 2026-11-28, measured too net positive with it: "Yes, do that")
         // (a reward leap's held pressure burns nothing: its tank is already spent — releaseReward)
-        if (sk.boosted) { if (idle && gaugeOn() && !sk.rewardHold) gaugeSpend(cost('gaugeDrain') * dt); }
+        // E1 (the user, 2026-11-29: "Let's go with E1"): tanking a leader is fighting too — pressurized, with a leader in his
+        // reach, his per-second steam keeps coming (on a boss field nothing dies to him: 0 kills in their setup 2)
+        if (sk.boosted) {
+          if (idle && gaugeOn() && !sk.rewardHold) gaugeSpend(cost('gaugeDrain') * dt);
+          else if (sk.phase === 'fight' || sk.phase === 'zan' || sk.phase === 'zanBlow') { if (leaderInReach()) gaugeAdd('gaugeSec', dt); }
+        }
         else gaugeAdd('gaugeSec', dt);
         if (sk.phase !== 'fight' || !unit.canAct) closing(false);
         unit.moving = false;   // only stepToward sets it: the view plays his Move clip while he walks (snapshot animOf)
@@ -2207,8 +2244,30 @@ export function weakest(members, ends = []) {
  * airstrike plays (beginEntrance) and he drops onto that operator's tile (with the timer: Vina's, else the first ground
  * operator's, as before). `members`: the bond's members (installVictoria); returns the hook, removed once he is called.
  */
+/**
+ * His team scaling (the user, 2026-11-29: "how about we do something similar to Yan dragons …, maybe he gets a percentage of
+ * every victorian operator ATK stat? And yeah let his damage grow with victoria stacks as well. Let's give that a test,
+ * with a toggle to disable it"), the panel's `teamScale` (off: false):
+ * - ATK + `atkShare` × the ATK of every Victorian on the field at battle start — as the Yan bond's 炎佑 takes 30 % of the
+ *   Yan operators' ATK sum then (bonds/core.js installYan, yanyouShare: the bond text's "总和的30%"); `teamAtk` is that sum;
+ * - his damage × the Victoria bond's own per-stack scale, the one its equipped members get: base_damage_scale +
+ *   damage_scale_per_stack × stacks [src: data/bonds.json victoriaShip bb 1.25, 0.008] (bonds/core.js installVictoria).
+ */
+function teamScaling(battle, unit, playerId, teamAtk) {
+  const c = cfgOf(battle);
+  if (!c || c.teamScale === false) return;
+  const share = has(c.atkShare) ? c.atkShare : 0;
+  if (share > 0 && teamAtk > 0) battle.addBuff(unit, { key: 'sk:teamAtk', persist: true, allowDead: true, mods: { atkFlat: teamAtk * share } });
+  const bb = buffParams(bondRecord('victoriaShip'), 'act1autochess_bond_eff_victoria');
+  if (!bb) return;
+  const mul = num(bb.base_damage_scale, 1) + num(bb.damage_scale_per_stack, 0) * bondLayers(battle, playerId, 'victoriaShip');
+  if (mul > 0) battle.addBuff(unit, { key: 'sk:victoriaStacks', persist: true, allowDead: true, mods: { dmgDealtMul: mul } });
+}
+
 export function callSteamKnight(battle, playerId, members = []) {
   if (!cfgOf(battle)) return null;
+  // (his share of the Victorians' ATK is taken now, at battle start, as the 炎佑's: teamScaling)
+  const teamAtk = members.reduce((s, a) => s + (a && a.alive && a.deployed && !battle.isDown(a) ? num(a.s?.atk, 0) : 0), 0);
   const h = battle.on('tick', () => {
     const c = cfgOf(battle) ?? {};
     let who = neediest(battle, members), by = 'need';
@@ -2239,6 +2298,7 @@ export function callSteamKnight(battle, playerId, members = []) {
     for (const [r, cc] of ends) { const d = hypot(r - l.y, cc - l.x); if (d < bd) { bd = d; from = { r, c: cc }; } }
     u.mem.sk.call = { by, ...(who ? { target: who.id } : {}) };
     u.mem.sk.members = members;   // the Victorians his gauge's early leaps look after (E2)
+    teamScaling(battle, u, playerId, teamAtk);
     u.mem.sk.beginEntrance({ c: l.x, r: l.y, d: l.dir }, from);
   });
   return h;
