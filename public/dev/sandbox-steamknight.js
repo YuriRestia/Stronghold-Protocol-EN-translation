@@ -31,7 +31,7 @@ const START = Object.freeze({
   blockDist: 1.12,
   // team scaling (the user, 2026-11-29: "maybe he gets a percentage of every victorian operator ATK stat"): his share of the
   // Victorians' ATK sum at battle start, as the Yan bond's 炎佑 takes 30 % of the Yan operators' (bonds/core.js yanyouShare)
-  // [ASSUMED] the same 30 % for him, waiting for the user's OK
+  // [ASSUMED] the same 30 % for him as a start value the user tunes on the panel; user OK 2026-11-29 ("the atk share value can just be tuned by me")
   atkShare: 0.3,
   // [ASSUMED] artillery: 1 x ATK per shell (5 shells, one enemy each), the reskin's data names no scale; user OK 2026-11-27 ("Yes" to the 1x pick)
   artyDmg: 1,
@@ -74,7 +74,7 @@ const START = Object.freeze({
   landDmg: 1,
   landForce: -1,
   // the steam gauge (decision E: E5 + E2 + E6; early leaps from 50 %, the reward leap at 90 %, the user's)
-  // [ASSUMED] fill rates aimed at a reward leap about every 40-45 s in a busy melee (his official Boost cooldown is 45 s): 1 % a second on the ground, 2 % a landed swing, 2 % a kill, 0.2 % a hit taken, waiting for the user's OK
+  // [ASSUMED] fill rates aimed at a reward leap about every 40-45 s in a busy melee (his official Boost cooldown is 45 s): 1 % a second on the ground, 2 % a landed swing, 2 % a kill, 0.2 % a hit taken, start values the user tunes; user OK 2026-11-29
   gaugeSec: 0.01,
   gaugeHit: 0.02,
   gaugeKill: 0.02,
@@ -95,7 +95,6 @@ const START = Object.freeze({
   // L4: -20 % per enemy passed through, at least 20 %, 3 tiles behind his blocked enemies (the user: "i would like to be able to adjust values"); user OK 2026-11-28
   pileDrop: 0.2,
   pileMin: 0.2,
-  pileReach: 3,
   // [ASSUMED] P3: the blocked enemies ignore half their DEF (the user picked P3 with no amount), waiting for the user's OK
   pilePierce: 0.5,
   // the debuff of his two big blows (the user, 2026-11-29: "replace the current debuff … with fragile", the kind a dropdown):
@@ -105,15 +104,15 @@ const START = Object.freeze({
   debuffAmt: 0.3,
   debuffDur: 15,
   // [ASSUMED] the wall hit of his two big pushes: 0.5 × ATK physical (the user asked for "extra physical damage", no
-  // amount), waiting for the user's OK
+  // amount), a start value the user tunes; user OK 2026-11-29
   wallDmg: 0.5,
   // [ASSUMED] R3, the reward landing: 2 × the landing damage, 1.5 × its reach, push force 0 (1.7 tiles for a light enemy
-  // [src: server/sim/constants.js PUSH_TILES]) against the normal −1; no amounts given, waiting for the user's OK
+  // [src: server/sim/constants.js PUSH_TILES]) against the normal −1; no amounts given, start values the user tunes; user OK 2026-11-29
   rewardDmg: 2,
   rewardReach: 1.5,
   rewardForce: 0,
   // [ASSUMED] R5, the overdrive: 5 s at 90 %, up to 10 s at 100 %, +100 attack speed ("faster attacks for a few
-  // seconds", no amounts; the 5 / 10 s were Dev 87's example in the economy walk-through), waiting for the user's OK
+  // seconds", no amounts; the 5 / 10 s were Dev 87's example in the economy walk-through), start values the user tunes; user OK 2026-11-29
   odDur: 5,
   odExtra: 5,
   odAspd: 100,
@@ -127,10 +126,10 @@ const FIELDS = [
   ['shoveDist', 'Side shove distance', 'tiles', START.shoveDist, 0.1, 'start value, you set it: how far an enemy is thrown aside'],
   ['pushForce', 'Breakthrough Charge: push force', '', START.pushForce, 1, 'start value, you set it: the official force scale (-1 to 5); the distance is this less the enemy\'s weight, and bosses of a boss fight do not move'],
   ['zanPushForce', 'Push force on the Pile Driver hit', '', START.zanPushForce, 1, 'start value, you set it: the same force scale as the Breakthrough Charge\'s; empty = no push'],
-  ['wallDmg', 'Wall hit damage (both pushes)', '× ATK', START.wallDmg, 0.05, 'waiting for your OK: physical damage to an enemy whose push from the Pile Driver or the Breakthrough Charge a wall cuts short; both push away from your blue box, one on his box side is pulled through him; empty = none'],
+  ['wallDmg', 'Wall hit damage (both pushes)', '× ATK', START.wallDmg, 0.05, 'start value, you set it: physical damage to an enemy whose push from the Pile Driver or the Breakthrough Charge a wall cuts short; both push away from your blue box, one on his box side is pulled through him; empty = none'],
   ['blockCnt', 'Enemies he blocks at once (and drags along)', '', START.blockCnt, 1, 'start value, you set it (the official enemy record has none)'],
   ['blockDist', 'Block distance along his lane', 'tiles', START.blockDist, 0.05, 'start value, the dome\'s edge, you set it: where he blocks and catches enemies; empty = the official 0.71'],
-  ['atkShare', 'Team scaling: share of the Victorians\' ATK', '× their sum', START.atkShare, 0.05, 'waiting for your OK: at battle start he gains this share of the ATK of every Victorian on the field (the Yan bond\'s dragon takes 30 % of the Yan operators\' ATK); needs the Team scaling switch; empty = none'],
+  ['atkShare', 'Team scaling: share of the Victorians\' ATK', '× their sum', START.atkShare, 0.05, 'start value, you set it: at battle start he gains this share of the ATK of every Victorian on the field (the Yan bond\'s dragon takes 30 % of the Yan operators\' ATK); needs the Team scaling switch; empty = none'],
   ['artyDmg', 'Artillery damage per shell', '× ATK', START.artyDmg, 0.05, 'start value, you set it: after each landing 5 shells, one enemy each, spread over the enemies; empty = no artillery'],
   ['artyFall', 'Artillery shell fall time', 's', START.artyFall, 0.1, 'start value, you set it: from his last shot to the first shell landing (the rest follow one a shot gap); empty = the official 4.77'],
   ['artyRadius', 'Artillery blast radius', 'tiles', START.artyRadius, 0.05, 'start value, you set it: every enemy this close to a shell\'s impact is hit; empty = its target alone'],
@@ -147,10 +146,10 @@ const FIELDS = [
   ['airSalvoEvery', 'Salvo every', 's', START.airSalvoEvery, 0.02, 'start value, you set it: from one salvo\'s first missile to the next salvo\'s'],
   ['airOverlap', 'Wave overlap', 's', START.airOverlap, 0.1, 'how long before a wave is down the next one fires: 0 = one after another, more = one continuous rain'],
   ['landDmg', 'Landing hit damage', '× ATK', START.landDmg, 0.1, 'your pick (B): to each ground enemy within his block distance of where he touches down, at every landing; empty = no landing hit'],
-  ['gaugeSec', 'Steam gauge: per second', '× gauge', START.gaugeSec, 0.005, 'waiting for your OK: steam added each second he is on the ground before he is pressurized (1 = a full gauge); at 50 % he plays Boost_A and is pressurized (Pneumatic Pressurization: only his fighting feeds him then, idle he burns steam; his leaps open: the most urgent threat to your blue box or a Victorian in danger can call him, when leaving costs no lives he would otherwise save); a leap at 90 % or more is a reward leap and gets the steam above 90 % back on landing; at 100 % he leaps on his own, unless leaving would let enemies through; empty = none'],
-  ['gaugeHit', 'Steam gauge: per landed swing', '× gauge', START.gaugeHit, 0.005, 'waiting for your OK: steam added for each swing that lands (once a swing, however many it hits); empty = none'],
-  ['gaugeKill', 'Steam gauge: per kill', '× gauge', START.gaugeKill, 0.005, 'waiting for your OK: steam added for each enemy he kills; empty = none'],
-  ['gaugeHurt', 'Steam gauge: per hit taken', '× gauge', START.gaugeHurt, 0.001, 'waiting for your OK: steam added for each hit he takes; empty = none'],
+  ['gaugeSec', 'Steam gauge: per second', '× gauge', START.gaugeSec, 0.005, 'start value, you set it: steam added each second he is on the ground before he is pressurized (1 = a full gauge); at 50 % he plays Boost_A and is pressurized (Pneumatic Pressurization: only his fighting feeds him then, idle he burns steam; his leaps open: the most urgent threat to your blue box or a Victorian in danger can call him, when leaving costs no lives he would otherwise save); a leap at 90 % or more is a reward leap and gets the steam above 90 % back on landing; at 100 % he leaps on his own, unless leaving would let enemies through; empty = none'],
+  ['gaugeHit', 'Steam gauge: per landed swing', '× gauge', START.gaugeHit, 0.005, 'start value, you set it: steam added for each swing that lands(once a swing, however many it hits); empty = none'],
+  ['gaugeKill', 'Steam gauge: per kill', '× gauge', START.gaugeKill, 0.005, 'start value, you set it: steam added for each enemy he kills; empty = none'],
+  ['gaugeHurt', 'Steam gauge: per hit taken', '× gauge', START.gaugeHurt, 0.001, 'start value, you set it: steam added for each hit he takes; empty = none'],
   ['leapCost', 'Steam cost: leap', '× gauge', START.leapCost, 0.01, 'your pick: the steam a leap takes at take-off (its airstrike or artillery is free); he only leaps if he can also pay for the Breakthrough Charge after it'],
   ['chargeCost', 'Steam cost: Breakthrough Charge', '× gauge', START.chargeCost, 0.01, 'your pick: the steam the charge after a leap takes (the entrance\'s is free)'],
   ['gaugeDrain', 'Steam drain while idle or walking', '× gauge / s', START.gaugeDrain, 0.005, 'your pick: pressurized and fighting nobody, he burns this much a second; at 0 % he loses his pressure'],
@@ -158,9 +157,8 @@ const FIELDS = [
   ['pileDrawTo', 'Pile Driver draw ends at', 's', START.pileDrawTo, 1 / 30, 'your pick (frame 131): where in the 5 s charge clip the wind-up ends and the thrust starts (frame ÷ 30 = seconds); empty = the clip\'s end'],
   ['pileThrustFrom', 'Pile Driver thrust starts at', 's', START.pileThrustFrom, 1 / 30, 'your pick (frame 8): how far into the 2.5 s thrust clip it starts; its strike at 0.7 s comes that much sooner; empty = from its start'],
   ['pileBlend', 'Pile Driver blend into the draw', 's', START.pileBlend, 0.05, 'waiting for your OK (look only): how long his pose blends from his stance into the draw\'s first frame; empty = the renderer\'s own 0.08 s'],
-  ['pileDrop', 'Pile Driver drop per enemy passed', '×', START.pileDrop, 0.05, 'your pick (L4): the n-th enemy behind his blocked ones takes 1 − n × this (the blocked ones do not count: the 1st behind takes 1 − this)'],
-  ['pileMin', 'Pile Driver minimum share', '×', START.pileMin, 0.05, 'your pick (L4): nobody in the line takes less than this share'],
-  ['pileReach', 'Pile Driver reach behind', 'tiles', START.pileReach, 0.5, 'your pick (P2): how far behind his blocked enemies the stake goes; empty = his blocked enemies only'],
+  ['pileDrop', 'Pile Driver drop per enemy passed', '×', START.pileDrop, 0.05, 'your pick (L4): the n-th other enemy in its area (Ch\'en\'s Chi Xiao - Unsheath range, nearest ahead first) takes 1 − n × this (the blocked ones do not count: the 1st takes 1 − this)'],
+  ['pileMin', 'Pile Driver minimum share', '×', START.pileMin, 0.05, 'your pick (L4): nobody in its area takes less than this share'],
   ['pilePierce', 'Pile Driver armour piercing (also the Charge)', '× DEF', START.pilePierce, 0.05, 'waiting for your OK (P3): the share of DEF ignored by every enemy the Pile Driver hits, and by the Breakthrough Charge\'s blow; empty = none'],
   // (the user, 2026-11-29: "I think we replace the current debuff that his pile driver and breakthrough charge with fragile
   // then. Can you make the tuning panel let me select the debuffs and amount as well?" — the DEF crack is gone; the kind is
@@ -168,12 +166,12 @@ const FIELDS = [
   ['debuffAmt', 'Pile Driver debuff amount (also the Charge)', '', START.debuffAmt, 0.05, 'your pick: Fragile kinds +this share of damage taken (0.3 = +30 %); DEF down ×(1 − this); RES down −this RES; empty = no debuff'],
   ['debuffDur', 'Pile Driver debuff time (also the Charge)', 's', START.debuffDur, 0.5, 'your pick: how long it lasts; the same kind from anyone does not stack, the strongest applies'],
   ['landForce', 'Landing hit push force', '', START.landForce, 1, 'your pick (B): the official force scale (-1 to 5), pushed straight away from where he lands; -1 moves a light enemy 0.44 tiles; empty = no push'],
-  ['rewardDmg', 'Reward landing: damage', '× landing', START.rewardDmg, 0.1, 'waiting for your OK (R3): a reward landing (a leap at 90 % or more) hits this many times harder than a normal landing; empty = the same'],
-  ['rewardReach', 'Reward landing: reach', '× reach', START.rewardReach, 0.1, 'waiting for your OK (R3): and this many times wider; empty = the same'],
-  ['rewardForce', 'Reward landing: push force', '', START.rewardForce, 1, 'waiting for your OK (R3): the official force scale (-1 to 5) of its push, instead of the landing hit\'s; 0 moves a light enemy 1.7 tiles; empty = the landing hit\'s'],
-  ['odDur', 'Overdrive: time', 's', START.odDur, 0.5, 'waiting for your OK (R5): after a reward landing he attacks faster for this long (at 90 %); empty = no overdrive'],
-  ['odExtra', 'Overdrive: extra at 100 %', 's', START.odExtra, 0.5, 'waiting for your OK (R5): this much longer at 100 %, in proportion from 90 %; empty = none'],
-  ['odAspd', 'Overdrive: attack speed', '', START.odAspd, 10, 'waiting for your OK (R5): attack speed added while it lasts (on top of his own +100 and the Boost\'s)'],
+  ['rewardDmg', 'Reward landing: damage', '× landing', START.rewardDmg, 0.1, 'start value, you set it (R3): a reward landing (a leap at 90 %or more) hits this many times harder than a normal landing; empty = the same'],
+  ['rewardReach', 'Reward landing: reach', '× reach', START.rewardReach, 0.1, 'start value, you set it (R3): and this many times wider; empty= the same'],
+  ['rewardForce', 'Reward landing: push force', '', START.rewardForce, 1, 'start value, you set it (R3): the official force scale (-1 to 5) of its push, instead of the landing hit\'s; 0 moves a light enemy 1.7 tiles; empty = the landing hit\'s'],
+  ['odDur', 'Overdrive: time', 's', START.odDur, 0.5, 'start value, you set it (R5): after a reward landing he attacks faster for this long (at 90 %); empty = no overdrive'],
+  ['odExtra', 'Overdrive: extra at 100 %', 's', START.odExtra, 0.5, 'start value, you set it (R5): this much longer at 100 %, in proportion from 90 %; empty = none'],
+  ['odAspd', 'Overdrive: attack speed', '', START.odAspd, 10, 'start value, you set it (R5): attack speed added while it lasts (on top of his own +100 and the Boost\'s)'],
   ['entranceAfter', 'Entrance fallback timer', 's', START.entranceAfter, 1, 'start value, you set it: he comes in when a Victorian of yours is at half HP or knocked out (landing on them), or at this battle time if nobody is (landing on the lowest-HP Victorian that blocks an enemy, else the lowest-HP Victorian, ties to the one nearest the blue box); empty = only on need'],
   // his stats (the user, 2026-11-24: "I would like to tune his stats"): these start at the OFFICIAL values
   // [src: official enemy_database enemy_1533_stmkgt level 0 attributes atk / maxHp / def / baseAttackTime]
@@ -214,7 +212,7 @@ const GROUPS = Object.freeze([
   { name: 'Team scaling', sub: 'How he grows with your Victorians (its switch on top)', prefix: /^Team scaling:\s*/i, keys: ['atkShare'] },
   { name: 'Entrance & landing', sub: 'How he arrives, and what every landing does', keys: ['entranceAfter', 'landDmg', 'landForce'] },
   { name: 'Breakthrough Charge', sub: 'The dash after a landing', prefix: /^Breakthrough Charge:\s*/i, keys: ['dashSpeed', 'dmgPerTile', 'sideDamage', 'shoveDist', 'pushForce', 'wallDmg'] },
-  { name: 'Pile Driver', sub: 'Its timing, its push and the stake line', prefix: /^Pile Driver\s+/i, keys: ['pileDrawFrom', 'pileDrawTo', 'pileThrustFrom', 'pileBlend', 'zanPushForce', 'pileDrop', 'pileMin', 'pileReach', 'pilePierce', 'debuffAmt', 'debuffDur'] },
+  { name: 'Pile Driver', sub: 'Its timing, its push and its area', prefix: /^Pile Driver\s+/i, keys: ['pileDrawFrom', 'pileDrawTo', 'pileThrustFrom', 'pileBlend', 'zanPushForce', 'pileDrop', 'pileMin', 'pilePierce', 'debuffAmt', 'debuffDur'] },
   { name: 'Artillery', sub: 'The shells after an artillery leap', prefix: /^Artillery\s+/i, keys: ['artyDmg', 'artyFall', 'artyRadius', 'shellSize', 'shellDownSize'] },
   { name: 'Airstrike', sub: 'The missiles while he is up', prefix: /^Airstrike:?\s+/i, keys: ['airDmg', 'airFall', 'airRadius', 'airPerWave', 'airWaves', 'airSalvo', 'airSalvoGap', 'airSalvoEvery', 'airOverlap'] },
   { name: 'Blasts', sub: 'Shared by his shells and missiles', keys: ['splashShare'] },

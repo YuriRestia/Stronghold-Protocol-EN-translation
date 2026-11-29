@@ -677,6 +677,43 @@ function victorians(panel) {
 }
 const knightOf = (h) => h.b.allyUnits.find((u) => u.defId === STEAM_KNIGHT_ID) ?? null;
 
+test('the entrance lands as a free 100 % reward: the reward landing, 10 % steam back, then the full overdrive', () => {
+  // (the user, 2026-11-29: "it should be a free 'reward' drop to set him off for the rest of the fight"; "use 100% entrance")
+  const { h, horn, members } = victorians({ ...PANEL, gaugeSec: 0, airDmg: 0.5, airFall: 0.4, airPerWave: 2, odDur: 5, odExtra: 5, odAspd: 100, rewardReach: 1.5 });
+  h.spawn('enemy_elite', { pos: [10, 9] });
+  callSteamKnight(h.b, 'p1', members);
+  horn.hp = horn.s.maxHp * 0.5;
+  h.step();
+  const k = knightOf(h);
+  let td = null, od = null, land = null, boostA = 0;
+  const t0 = h.b.time;
+  while (!od && h.b.time < t0 + 40) {
+    h.step();
+    land ??= skFx(h, 'landing')[0] ?? null;
+    boostA += skFx(h, 'boost').length;
+    td ??= skFx(h, 'touchdown')[0] ?? null;
+    od ??= skFx(h, 'overdrive')[0] ?? null;
+    if (td && td.gauge == null) td.gauge = k.mem.sk.gauge;
+  }
+  assert.ok(td && td.reward, 'a reward touchdown');
+  assert.equal(td.overflow, 0.1);
+  assert.ok(Math.abs(td.gauge - 0.1) < 1e-9, `10 % steam back (${td.gauge})`);
+  assert.ok(od, 'his overdrive after the landing\'s sequence');
+  assert.equal(od.dur, 10, 'the 100 % overdrive: 5 s + the 5 s extra');
+  // he arrived pressurized (the user, 2026-11-29: "I think he should arrive already pressurized"), with no Boost_A, and
+  // keeps it through the overdrive; at its end the pressure goes (`vent`, why 'overdrive')
+  assert.ok(k.mem.sk.boosted && k.mem.sk.rewardHold, 'pressurized, held');
+  assert.equal(land?.pressurized, true, 'the landing tells the view he comes down pressurized');
+  assert.equal(boostA, 0, 'no Boost_A of his own');
+  let vent = null;
+  const t1 = h.b.time;
+  // (the overdrive's clock stops in his Pile Drivers: overdriveTick)
+  while (!vent && h.b.time < t1 + 40) { h.step(); vent = skFx(h, 'vent').find((f) => f.why === 'overdrive') ?? null; }
+  assert.ok(vent, `the pressure goes at the overdrive's end (od ${JSON.stringify(k.mem.sk.od)}, phase ${k.mem.sk.phase}, ${(h.b.time - t1).toFixed(1)} s)`);
+  assert.ok(!k.mem.sk.boosted);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('entrance on need: nothing of him until a Victorian is at half HP, then the airstrike, then the drop on that operator', () => {
   const { h, horn, members } = victorians({ ...PANEL, airDmg: 0.5, airFall: 0.4, airPerWave: 2 });
   h.spawn('enemy_elite', { pos: [10, 9] });
@@ -845,8 +882,8 @@ test('the Pile Driver cut at both ends: the charge clip ends at frame 131, the t
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('the Pile Driver falloff counts only the line behind, not the enemies he blocks: three held, the 1st behind still takes 80 %', () => {
-  const h = field({ panel: { ...PANEL, blockCnt: 3, gaugeSec: 0, pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3 } });
+test('the Pile Driver falloff counts only the rest of its area, not the enemies he blocks: three held, the 1st beyond still takes 80 %', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 3, gaugeSec: 0, pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2 } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
   const at = (key, dx, dy = 0) => { const e = h.spawn(key, { pos: [Math.round(k.y + dy), Math.min(10, Math.round(k.x + dx))] }); e.x = k.x + dx; e.y = k.y + dy; return e; };
@@ -863,9 +900,10 @@ test('the Pile Driver falloff counts only the line behind, not the enemies he bl
 });
 
 // ---- piece 4: the Pile Driver (decision D)
-test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the line behind with the L4 falloff', () => {
+test('the Pile Driver: the draw cut to its last 3.5 s, one 3.75 ATK hit through his blocked enemy into the rest of its area with the L4 falloff', () => {
   // (2026-11-29, the user's "replace the current debuff … with fragile": no DEF crack of his own; the panel's debuff, Fragile)
-  const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pileReach: 3, pilePierce: 0.5, blowDebuff: 1, debuffAmt: 0.3, debuffDur: 5 };
+  // (2026-11-29: the area is Ch'en's Chi Xiao - Unsheath range — his tile and 3 ahead in his lane — so `out`, 4 ahead, is not hit)
+  const PILE = { pileDrawFrom: 1.5, pileDrop: 0.2, pileMin: 0.2, pilePierce: 0.5, blowDebuff: 1, debuffAmt: 0.3, debuffDur: 5 };
   const h = field({ panel: { ...PANEL, blockCnt: 1, ...PILE } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);   // the landing and its bunker are over
@@ -1503,7 +1541,7 @@ function pileOn(dx, { at = null, panel = {} } = {}) {
 
 // (2026-11-29, U1 — the user: "i want U1": every push straight away from him, toward the blue box too; these Pile Driver
 // tests asserted the old "box side only takes the hit" rule and now follow U1)
-test('U1: the Pile Driver pushes away from him either way, the blue box side too', () => {
+test('P1: the Pile Driver pushes the way he aims, either way, the blue box side too', () => {
   // (the field's blue box is at column 2 [test/helpers/battleHarness.js flatRoutes])
   const front = pileOn(0.6, { at: 5 });
   assert.ok(front.e.x > front.x0 + 1, `away from the box: pushed on (${front.x0} → ${front.e.x})`);
@@ -1547,8 +1585,8 @@ test('he faces the way he will charge while he winds up: the launch turns nothin
   assert.equal(r.before, 'LEFT');
 });
 
-test('U1: the Pile Driver pushes his box side away from him too, the one he holds and the line beyond', () => {
-  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileReach: 3, pileDrop: 0.2, pileMin: 0.2 } });
+test('P1: the Pile Driver pushes the way he aims on his box side too, the one he holds and the one beyond', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileDrop: 0.2, pileMin: 0.2 } });
   const k = spawnSteamKnight(h.b, 'p1');
   h.run(12);
   k.x = 6;
@@ -1563,6 +1601,78 @@ test('U1: the Pile Driver pushes his box side away from him too, the one he hold
   assert.ok(far.x < farX - 0.5, `the farther one too (${farX} → ${far.x})`);
   const hit = skFx(h, 'zanHit').map((f) => f.target);
   assert.ok(hit.includes(held.id) && hit.includes(far.id), 'both were hit');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+// (the user, 2026-11-29: the Pile Driver aims up, down, left or right — "A": his body keeps its left / right clip — and
+// strikes Ch'en's Chi Xiao - Unsheath range turned that way; his reach is his tile and the 8 around it)
+test('A: a target straight above him — the Pile Driver aims up, strikes Ch\'en\'s area that way and pushes up; his body stays left or right', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2, pileDrop: 0.2, pileMin: 0.2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 6; k.y = 9;   // (the field's ground: rows 9-12, columns 3-10)
+  const at = (dr, dc) => { const e = h.spawn('enemy_norm', { pos: [9 + dr, 6 + dc] }); e.x = 6 + dc; e.y = 9 + dr; return e; };
+  // up is +row (dir.js); the area turned up: his column rows +0..+3, and columns 5 / 7 at rows +0..+1
+  const t = at(1, 0), side = at(1, 1), far = at(3, 0), out = at(3, 1);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
+  assert.equal(k.mem.sk.pileAim, 'UP', 'aimed up');
+  assert.ok(k.dir === 'LEFT' || k.dir === 'RIGHT', `his body keeps a left / right facing (${k.dir})`);
+  const share = (e) => skFx(h, 'zanHit').find((f) => f.target === e.id)?.k;
+  assert.deepEqual([share(t), share(side), share(far), share(out)], [1, 0.8, 0.6, undefined]);
+  const tx = t.x, ty = t.y;
+  h.run(0.2);
+  assert.ok(t.y > ty + 0.5 && Math.abs(t.x - tx) < 0.05, `pushed straight up (${tx},${ty} → ${t.x},${t.y})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('F2: the Pile Driver\'s aim turns with him through the wind-up — what he holds moves to his left, the stake strikes left', () => {
+  // (the user, 2026-11-29: "tick 4277, why he facing left during the pile driver release but the gunshatter behind him get pushed?")
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 6; k.y = 10;
+  const at = (dx) => { const e = h.spawn('enemy_norm', { pos: [10, Math.round(6 + dx)] }); e.x = 6 + dx; e.y = 10; return e; };
+  const held = at(0.6), left = at(-1), right = at(2);
+  h.runUntil(() => k.blocking.includes(held), 5);
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zan', 10);
+  assert.equal(k.mem.sk.pileAim, 'RIGHT', 'aimed right as he commits');
+  held.x = 5.5;   // what he holds is now on his left
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
+  assert.equal(k.dir, 'LEFT');
+  assert.equal(k.mem.sk.pileAim, 'LEFT', 'the aim turned with him');
+  const hit = skFx(h, 'zanHit').map((f) => f.target);
+  assert.ok(hit.includes(left.id) && !hit.includes(right.id), `the stake went left (hit ${hit}; left ${left.id}, right ${right.id})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('his reach is his tile and the 8 around it: one on a diagonal tile 1.8 tiles off is struck from where he stands', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 6; k.y = 10;
+  const e = h.spawn('enemy_norm', { pos: [11, 7] });
+  e.x = 7.3; e.y = 11.2;   // its tile is the diagonal one; 1.77 tiles off (out of the old 1.5)
+  k.mem.sk.zanReady = true;
+  h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
+  assert.ok(Math.abs(k.x - 6) < 0.05 && Math.abs(k.y - 10) < 0.05, `he did not walk (${k.x},${k.y})`);
+  assert.ok(skFx(h, 'zanHit').some((f) => f.target === e.id), 'struck');
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('charged, he walks until his target is in his 9 tiles before he starts the Pile Driver', () => {
+  const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 4; k.y = 10;
+  const e = h.spawn('enemy_norm', { pos: [11, 7] });   // 3 columns and a row off: out of his 9 tiles
+  k.mem.sk.zanReady = true;
+  let at = null;
+  h.runUntil(() => { if (!at && k.mem.sk.phase === 'zan') at = [Math.round(k.y), Math.round(k.x)]; return k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit; }, 30);
+  assert.ok(at, 'he started one');
+  assert.ok(Math.abs(at[0] - Math.round(e.y)) <= 1 && Math.abs(at[1] - Math.round(e.x)) <= 1, `started with it in his 9 tiles (him ${at}, it ${[e.y, e.x]})`);
+  assert.ok(skFx(h, 'zanHit').some((f) => f.target === e.id), 'struck');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
@@ -1674,20 +1784,25 @@ test('the Pile Driver lands whole on a leader in reach that he does not block', 
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('a leader that steps into his lane during the Breakthrough Charge stops it: the blow lands on the leader', () => {
-  const h = field({ panel: { ...PANEL, blockCnt: 2, pushForce: 5, dashSpeed: 2 } });
+// (2026-11-29, idea 1 — the user: "let him to damage to the partner boss as well, but his main target will be his owner's":
+// another leader no longer stops the charge; this test asserted the old stop and follows the new rule)
+test('idea 1: a leader that steps into his lane during the Breakthrough Charge is run past — side damage, not moved — and the blow lands on his target', () => {
+  // (the leader field's enemy records: `field` has no enemy_leader, which then walked as a default enemy)
+  const h = leaderField({ panel: { blockCnt: 2, pushForce: 5, dashSpeed: 2, gaugeSec: 0.04 } });
   const far = h.spawn('enemy_elite', { pos: [10, 9] });
   const k = spawnSteamKnight(h.b, 'p1');
   k.mem.sk.beginLanding(3, 10, [0, 1]);
   h.runUntil(() => k.mem.sk.phase === 'dash', 20);
   assert.equal(k.mem.sk.dash.target, far);
   const e = leaderAt(h, k.x + 2, 10);
-  h.runUntil(() => k.mem.sk.phase === 'blow', 5);
-  assert.equal(k.mem.sk.dash?.target ?? k.mem.sk.target, e, 'the leader became the target');
-  assert.ok(k.x < e.x, `he stopped before it (${k.x} vs ${e.x})`);
+  const ex = e.x;
+  h.runUntil(() => k.mem.sk.phase === 'blow', 8);
+  assert.equal(k.mem.sk.target, far, 'his target stayed his target');
+  assert.ok(k.x > ex, `he ran past the leader (${k.x} vs ${ex})`);
+  assert.ok(e.hp < e.s.maxHp, `the leader took the side damage (${e.hp} of ${e.s.maxHp})`);
+  assert.ok(Math.abs(e.x - ex) < 1e-9, `and stayed put (${ex} → ${e.x})`);
   h.run(0.15);
-  assert.ok(e.hp < e.s.maxHp, 'and took the blow');
-  assert.equal(far.hp, far.s.maxHp, 'the one past it did not');
+  assert.ok(far.hp < far.s.maxHp, 'the blow landed on his target');
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
@@ -1998,6 +2113,81 @@ test('U1: the Breakthrough Charge\'s blow pushes away from him, toward the blue 
   assert.ok(home.hurt && home.moved < -0.1, `toward the box: pushed that way too (${home.moved})`);
 });
 
+test('P1: the Breakthrough Charge\'s blow pushes the way he ran', () => {
+  // (the user, 2026-11-29: "The P1 is okay" — each blow pushes the way it travels)
+  const h = field({ panel: { ...PANEL, gaugeSec: 0, pushForce: 5, dmgPerTile: 0 } });
+  const e = h.spawn('enemy_armored', { pos: [12, 9] });   // up and to the right of his landing: a slanted run
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(6, 9, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'blow', 20);
+  const [imp] = skFx(h, 'impact');
+  assert.ok(imp, 'the blow landed');
+  const x0 = e.x, y0 = e.y;
+  h.run(0.3);
+  const mx = e.x - x0, my = e.y - y0, m = Math.hypot(mx, my);
+  assert.ok(m > 0.5, `pushed (${m})`);
+  assert.ok((my * imp.dr + mx * imp.dc) / m > 0.99, `along his run [${imp.dr}, ${imp.dc}] (moved ${my}, ${mx})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('he stands still while Boost_A plays and walks after it', () => {
+  // (the user, 2026-11-29: "he was moving while doing the pressurize animation, which is wrong")
+  const h = leaderField({ panel: { blockCnt: 1, gaugeSec: 0 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.runUntil(() => k.mem.sk.phase === 'fight', 15);
+  k.x = 3;
+  leaderAt(h, 8, k.y);   // something to walk to
+  k.mem.sk.gauge = 0.6;   // Boost_A now (GAUGE_EARLY)
+  h.runUntil(() => k.mem.sk.boostUntil > h.b.time, 3);
+  assert.ok(k.mem.sk.boostUntil > h.b.time, 'Boost_A started');
+  const x0 = k.x;
+  while (h.b.time < k.mem.sk.boostUntil - 1e-9) { h.step(); assert.equal(k.x, x0, `still at ${h.b.time.toFixed(2)}`); }
+  h.run(2);
+  assert.ok(k.x > x0 + 0.2, `and walked after it (${x0} → ${k.x})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+// B (the user, 2026-11-29: "it feels wasteful if he ended up dumping the big charge onto a weak mob"; "he should reacquire
+// the moment the target becomes targetable again, not when he arrives")
+test('B: his target turns untargetable and moves off his line mid-charge — he takes it again the tick it shows, the blow is its', () => {
+  const h = leaderField({ panel: { dashSpeed: 2, blockCnt: 1 } });
+  const tgt = h.spawn('enemy_elite', { pos: [10, 9] });
+  const mob = h.spawn('enemy_norm', { pos: [10, 8] });   // a weak one left in his old lane
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(3, 10, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'dash', 20);
+  assert.equal(k.mem.sk.dash.target, tgt);
+  h.b.addBuff(tgt, { key: 'test:blink', duration: 0.3, flags: { untargetable: true } });
+  tgt.y = 11.6;   // off his line (a blink)
+  h.run(0.2);
+  assert.ok(k.mem.sk.dash?.hunting, 'heading for where it was while it cannot be targeted');
+  const until = h.b.time + 0.2;
+  while (h.b.time < until) h.step();
+  h.step(); h.step();
+  assert.ok(!k.mem.sk.dash?.hunting && k.mem.sk.dash?.target === tgt, 'back at it as soon as it shows');
+  h.runUntil(() => k.mem.sk.phase === 'blow', 8);
+  assert.equal(k.mem.sk.target ?? tgt, tgt);
+  const [hit] = skFx(h, 'impact');
+  assert.equal(hit?.target, tgt.id, 'the blow on his target, not the weak one');
+  assert.ok(mob.alive);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('B: his target dies mid-charge — the strongest one left, not the next in the lane', () => {
+  const h = leaderField({ panel: { dashSpeed: 2, blockCnt: 1 } });
+  const tgt = h.spawn('enemy_elite', { pos: [10, 9] });
+  const mob = h.spawn('enemy_norm', { pos: [10, 8] });            // next in the lane, weak (1e6 HP)
+  const tank = h.spawn('enemy_armored', { pos: [12, 7] });         // off the lane, strong (1e7 HP, DEF 400)
+  const k = spawnSteamKnight(h.b, 'p1');
+  k.mem.sk.beginLanding(3, 10, [0, 1]);
+  h.runUntil(() => k.mem.sk.phase === 'dash', 20);
+  tgt.hp = 0; h.b.kill(tgt);
+  h.step(); h.step();
+  assert.equal(k.mem.sk.dash?.target, tank, `the strongest left (${k.mem.sk.dash?.target?.defId})`);
+  assert.ok(mob.alive);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('the Pile Driver empties his dial\'s charge counter as it starts', () => {
   // (the user, 2026-11-29: the counter stayed at 4 through the Pile Driver until his next swing)
   const h = field({ panel: { ...PANEL, gaugeSec: 0 } });
@@ -2052,8 +2242,9 @@ test('on a pair field his 100 % leap may land on his partner\'s half for a longe
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
-test('a run-up landing never puts another leader between him and his target (his charge would stop at it)', () => {
-  // (setup 2, 2026-11-29: landed across, he ran 2.7 and 0 tiles into his partner's OpFor: Gun standing in the way)
+// (2026-11-29, idea 1: another leader no longer stops his charge, so a landing with the partner's leader on the run is
+// fine — this test asserted the old "never in the way" rule and now checks the charge runs past it to his own)
+test('idea 1: a run-up landing may have the partner\'s leader on the run; the charge runs past it to his own', () => {
   const h = leaderField({ battle: { kind: 'boss', players: [
     { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [] },
     { playerId: 'p2', seat: 1, side: 'R', colOffset: 8, units: [] },
@@ -2068,10 +2259,11 @@ test('a run-up landing never puts another leader between him and his target (his
   const s = k.mem.sk.leap?.spot;
   assert.ok(s, 'he leapt');
   assert.equal(s.e, mine);
-  // the partner's leader is not on the straight run from the landing to his own
-  const sl = Math.hypot(mine.x - s.c, mine.y - s.r), t = ((theirs.x - s.c) * (mine.x - s.c) + (theirs.y - s.r) * (mine.y - s.r)) / (sl * sl);
-  const off = Math.hypot(theirs.x - (s.c + (mine.x - s.c) * t), theirs.y - (s.r + (mine.y - s.r) * t));
-  assert.ok(!(t > 0 && t < 1 && off < 0.5), `landed at (${s.r}, ${s.c}): the partner's leader is not in the way`);
+  const n0 = skFx(h, 'impact').length;
+  h.runUntil(() => skFx(h, 'impact').length > n0, 30);
+  const hit = skFx(h, 'impact')[n0];
+  assert.equal(hit?.target, mine.id, 'the blow on his own leader');
+  if (s.c > theirs.x) assert.ok(theirs.hp < theirs.s.maxHp, `landed at column ${s.c}, past the partner's: it took the side damage on the way`);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
