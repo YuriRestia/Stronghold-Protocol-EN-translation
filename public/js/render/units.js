@@ -97,6 +97,7 @@ import { diamondTexture, shadowTexture, fxAtlas, tierChip, statusTexture, itemTe
 import { COLORS, TIER_COLORS, ENEMY_FRAME, UNIT, PROJ, statusIconKey, statusIconSuppressed, statusValueLabel } from './style.js';
 import { drawCrate, rowDepthKey, ROW_KEY, deviceBoxOf, DEVICE_BOX } from './tiles.js';
 import { startAtkInterval, nextAtkInterval, clampAtkInterval } from './attackRate.js';
+import { hitRectAt } from './pick.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const DIRS = ['UP', 'RIGHT', 'DOWN', 'LEFT'];
@@ -963,6 +964,8 @@ export class UnitView {
     // the invulnerability ribbons' size (InvulnRibbons): a multi-tile boss (a 巨型 enemy, its data `hitArea`) wears them
     // RIBBON.giant times as big, so they go round it
     this.ribbonK = this.isEnemy && def && def.hitArea ? RIBBON.giant : 1;
+    // its hit rectangle (render/pick.js hitRectAt; the Steam Knight's draw order inside it: steamKnightArmSort)
+    this.hitArea = this.isEnemy && def && def.hitArea ? def.hitArea : null;
     // a fast enemy walks on its model's own Run cycle when it has one (PR #275 by @xcdoge: 猎狗pro, moveSpeed 1.9, Run_Loop
     // 0.53 s next to Move_Loop 0.80 s; also 深池侦察犬 1.7). [ASSUMED] the threshold: faster than the standard 1
     this.moveFast = this.isEnemy && Number(def?.stats?.moveSpeed) > 1;
@@ -3647,8 +3650,22 @@ const SK_ARM_NEAR = Object.freeze({ along: 2.5, across: 1.2 });
  * @param {Iterable<any>} views every unit view
  */
 export function steamKnightArmSort(k, views) {
-  const arm = k?._skArm;
-  if (!arm || !arm.on || !k.alive || k.lift > 0 || k.destroyed) return;
+  if (!k || !k.alive || k.destroyed || !k.root) return;
+  // (Dev 87 / the user, 2026-11-29: "since he can dash into the boss area, big bosses like opfor armor would drawn over
+  // him (but not over his arm)") standing inside a huge boss's hit area (巨型单位, data `hitArea`: the sim's hit
+  // rectangle, render/pick.js hitRectAt), his body draws in front of that boss, the arm layer staying over his body
+  if (!(k.lift > 0)) {
+    for (const e of views) {
+      if (!e || e === k || !e.hitArea || !e.alive || e.destroyed || !e.root || e.down) continue;
+      const R = hitRectAt(e.x, e.y, e.hitArea);
+      if (R && k.x >= R.x0 && k.x <= R.x1 && k.y >= R.y0 && k.y <= R.y1 && k.root.zIndex <= e.root.zIndex) {
+        k.root.zIndex = e.root.zIndex + 0.0005;
+        if (k._skArm && k._skArmZ < k.root.zIndex) { k._skArmZ = k.root.zIndex + 0.0001; k._skArm.zIndex = k._skArmZ; }
+      }
+    }
+  }
+  const arm = k._skArm;
+  if (!arm || !arm.on || k.lift > 0) return;
   const side = k.visFacing < 0 ? -1 : 1;
   let lo = -Infinity, hi = Infinity;
   for (const e of views) {
