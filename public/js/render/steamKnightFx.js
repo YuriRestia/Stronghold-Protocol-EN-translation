@@ -1004,7 +1004,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         // 8-9) — the golden streaks that ran ahead of the steam shell; the muzzle smoke stays
         if (!st.off && e.forcedOff) { st.off = true; for (const i of [8, 9]) { e.forcedOff[i] = 1; if (e.act) e.act[i] = 0; } e.sys?.[8]?.clear?.(); }
         if (!st.base) {
-          st.base = e.anchor.slice(); st.side = e.mirror ? -1 : 1;
+          // the side his cannon points: his drawn facing (the user, 2026-11-29: he now fires facing his main target, left
+          // too — "the correct fix is for the shell to spawn and move properly"). The shot's own `mirror` is not it: a
+          // FLIP_TWO_SIDE prefab with a _rotationY helper turns by `flipY`, one on its mount's rotation by none
+          // (vfx/wiring.js _orient), so facing left the shell climbed to the right, away from the barrel
+          const face = Number.isFinite(v.visFacing) && v.visFacing ? v.visFacing : v.facing;
+          st.base = e.anchor.slice(); st.side = face < 0 || (face == null && e.mirror) ? -1 : 1;
           place(0);
           st.dir = [st.side * 1.36 / n, UP[1] * 8.37 / n, UP[2] * 8.37 / n];
         }
