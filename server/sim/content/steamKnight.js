@@ -671,15 +671,18 @@ export function steamKnightKit(bb, raw) {
           battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x, y, r: landReach(!!rw), ...(rw ? { reward: true, overflow: rw.overflow } : {}) });
           landingHit(x, y, dir, !!rw);
           if (rw && rw.overflow > 0) { sk.gauge = Math.min(1, sk.gauge + rw.overflow); gaugeSend(true); }
-          // the overdrive waits for the landing's sequence (its ranged attack, the Breakthrough Charge) to be over: it is
-          // for his own swings (the user, 2026-11-28, "Overdrive only": an 8.35 s overdrive had run out before his first one)
-          if (rw) sk.odPending = rw.overflow;
+          // the overdrive is on from the touchdown, its clock paused until he is back to his swings (overdriveTick): it is
+          // for his own swings (the user, 2026-11-28, "Overdrive only": an 8.35 s overdrive had run out before his first
+          // one); on at once so its look shows from the landing (the user, 2026-11-29: "his overdrive gauge and glow isnt on
+          // until he finished to boost … the scripted sequences dont drain it, like how pile driver is"; "go ahead").
+          // With no overdrive set, the held pressure still goes only once the landing's sequence is over (odPending)
+          if (rw) { const c = cfg(); if (!sk.form2 && has(c.odDur) && c.odDur > 0) overdrive(x, y, rw.overflow); else sk.odPending = rw.overflow; }
         }, { owner: unit });
       };
       // ---- the reward (flow v2 piece 6, decision E: "R3 is good, R5 is good as well"; the user, 2026-11-28: the 90-100 %
       // range should do "refund plus longer overdrive"). R3: a reward landing hits harder and wider and pushes harder —
-      // `rewardDmg` × the landing damage, `rewardReach` × its reach, its own force `rewardForce` (panel). R5: once the landing's
-      // sequence is over (endBunker), `odDur` s of overdrive, `odExtra` s more at 100 % (in proportion from 90 %), his attacks `odAspd` faster
+      // `rewardDmg` × the landing damage, `rewardReach` × its reach, its own force `rewardForce` (panel). R5: from the touchdown
+      // (its clock paused until he is back to his swings), `odDur` s of overdrive, `odExtra` s more at 100 % (in proportion from 90 %), his attacks `odAspd` faster
       // (attack speed, panel). The `overdrive` event carries `dur` for the look.
       /** The landing hit's reach: his block distance, × `rewardReach` on a reward landing. */
       const landReach = (reward) => { const c = cfg(); return Math.round(reach() * (reward && has(c.rewardReach) && c.rewardReach > 0 ? c.rewardReach : 1) * 1e6) / 1e6; };
@@ -692,19 +695,23 @@ export function steamKnightKit(bb, raw) {
         const dur = Math.round((c.odDur + (has(c.odExtra) && c.odExtra > 0 ? c.odExtra * share : 0)) * 1000) / 1000;
         battle.removeBuff(unit, OVERDRIVE);
         battle.addBuff(unit, { key: OVERDRIVE, persist: true, mods: { aspd: has(c.odAspd) ? c.odAspd : 0 } });
-        battle.fx('steamKnight', { id: unit.id, kind: 'overdrive', x, y, dur });
-        sk.od = { left: dur, paused: false };
+        const paused = odPaused();
+        battle.fx('steamKnight', { id: unit.id, kind: 'overdrive', x, y, dur, ...(paused ? { paused } : {}) });
+        sk.od = { left: dur, paused };
       };
       /**
-       * The overdrive's clock (once a tick): it runs only while he is not in a Pile Driver (the user, 2026-11-28, "Pause
-       * during Pile Driver": a Pile Driver charged before the leap took 6 s of an 8.35 s overdrive), so all of it goes
+       * The overdrive's clock (once a tick): it runs only while he fights with his swings (phase 'fight') — paused in a
+       * Pile Driver (the user, 2026-11-28, "Pause during Pile Driver": a Pile Driver charged before the leap took 6 s of
+       * an 8.35 s overdrive) and in every scripted sequence: a landing's, its ranged attack and Breakthrough Charge, and a
+       * leap's (the user, 2026-11-29: "the scripted sequences dont drain it, like how pile driver is"), so all of it goes
        * to his swings. `overdrive` again on each pause (`paused`, `dur`: what is left) and resume, for the look; at its
        * end the buff goes and the held pressure is released.
        */
+      const odPaused = () => sk.phase !== 'fight';
       const overdriveTick = (dt) => {
         const od = sk.od;
         if (!od || sk.form2) return;
-        const paused = sk.phase === 'zan' || sk.phase === 'zanBlow';
+        const paused = odPaused();
         if (paused !== od.paused) {
           od.paused = paused;
           battle.fx('steamKnight', { id: unit.id, kind: 'overdrive', x: unit.x, y: unit.y, dur: Math.round(od.left * 1000) / 1000, paused });

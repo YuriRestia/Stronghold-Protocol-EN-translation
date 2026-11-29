@@ -1174,13 +1174,13 @@ function rewardLanding(overflow, panel = {}) {
   k.mem.sk.beginLanding(5, 10, [0, 1], true, 'stance');
   while (!skFx(h, 'touchdown').some((f) => f.x === 5) && h.b.time < 40) h.step();
   h.step();
-  const hit = hp0 - e.hp, atTouchdown = skFx(h, 'overdrive').length;
-  // (the overdrive waits for the landing's sequence: back to fighting at its bunkerEnd)
+  const hit = hp0 - e.hp, atTouchdown = skFx(h, 'overdrive').length, odTouchdown = skFx(h, 'overdrive')[0] ?? null;
+  // (the overdrive is on from the touchdown, paused through the landing's sequence: back to fighting at its bunkerEnd)
   while (skFx(h, 'bunkerEnd').length <= ends0 && h.b.time < 60) h.step();
   const end = h.b.time;
   h.step();
   const td = skFx(h, 'touchdown').at(-1), od = skFx(h, 'overdrive').at(-1) ?? null;
-  const r = { h, k, td, od, hit, atTouchdown, end, aspd: (k.s.aspd ?? 0) - aspd0, buff: k.findBuff('sk:overdrive') };
+  const r = { h, k, td, od, hit, atTouchdown, odTouchdown, end, aspd: (k.s.aspd ?? 0) - aspd0, buff: k.findBuff('sk:overdrive') };
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
   return r;
 }
@@ -1193,26 +1193,30 @@ test('R3: a reward landing hits harder and wider than a normal one', () => {
   assert.equal(reward.td.reward, true);
 });
 
-test('R5: overdrive once a reward landing\'s sequence is over, 5 s at 90 % up to 10 s at 100 %, faster attacks; none after a normal landing', () => {
+test('R5: overdrive from a reward touchdown, paused through the landing\'s sequence; 5 s at 90 % up to 10 s at 100 %, faster attacks; none after a normal landing', () => {
   assert.equal(rewardLanding(null).od, null);
   const at90 = rewardLanding(0), at95 = rewardLanding(0.05), at100 = rewardLanding(0.1);
   assert.deepEqual([at90.od.dur, at95.od.dur, at100.od.dur], [5, 7.5, 10]);
-  assert.equal(at100.atTouchdown, 0, 'not at the touchdown: his sequence (the charge) comes first');
+  // (the user, 2026-11-29: "his overdrive gauge and glow isnt on until he finished to boost … the scripted sequences
+  // dont drain it, like how pile driver is"): on at the touchdown, its clock paused until he is back to his swings
+  assert.ok(at100.atTouchdown >= 1, 'on at the touchdown');
+  assert.equal(at100.odTouchdown?.paused, true, 'paused through the landing\'s sequence');
+  assert.equal(at100.odTouchdown?.dur, 10, 'none of it spent before he fights');
   assert.ok(at100.buff, 'the overdrive buff is on, back to fighting');
   assert.equal(at100.buff.mods.aspd, 100);
-  // its clock stops while a Pile Driver plays: 10 s of it outside the Pile Driver, however long that takes
+  // its clock runs only in his swings: 10 s of fighting, however long a Pile Driver (or any sequence) takes
   const { h, k } = at100;
   const e = h.spawn('enemy_armored', { pos: [Math.round(k.y), Math.round(k.x) + 1] });
   e.x = k.x + 0.6; e.y = k.y;
   k.mem.sk.zanReady = true;
   let running = 0, piling = 0;
   while (k.findBuff('sk:overdrive') && h.b.time < 120) {
-    const inPile = k.mem.sk.phase === 'zan' || k.mem.sk.phase === 'zanBlow';
+    const fighting = k.mem.sk.phase === 'fight', inPile = k.mem.sk.phase === 'zan' || k.mem.sk.phase === 'zanBlow';
     h.step();
-    if (inPile) piling += 1 / 30; else running += 1 / 30;
+    if (fighting) running += 1 / 30; else if (inPile) piling += 1 / 30;
   }
   assert.ok(piling > 3, `a Pile Driver played during it (${piling.toFixed(2)} s)`);
-  assert.ok(Math.abs(running - 10) <= 2 / 30 + 1e-9, `10 s of it outside the Pile Driver (${running.toFixed(3)} s)`);
+  assert.ok(Math.abs(running - 10) <= 2 / 30 + 1e-9, `10 s of it in his swings (${running.toFixed(3)} s)`);
   const marks = skFx(h, 'overdrive').map((f) => f.paused);
   assert.ok(marks.includes(true) && marks.at(-1) === false, `paused and resumed (${marks})`);
   // (its end releasing a reward leap's held pressure: the reward leap test; this landing had no take-off to hold it)
