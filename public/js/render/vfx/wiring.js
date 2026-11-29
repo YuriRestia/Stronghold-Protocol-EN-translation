@@ -744,7 +744,7 @@ export class FxWiring {
     // a condition; a prefab with chained effects (OnPlayEmitter: system.js FxHandle._start hands them this track) has
     // one for them
     const stick = !!o.stick;
-    if (!o.track && (P.follow || P.keep || stick || !def || def.direction || def.pause || def.onPlay?.length)) {
+    if (!o.track && (P.follow || P.keep || stick || o.turn || !def || def.direction || def.pause || def.onPlay?.length)) {
       let d = def;
       const at0 = [pose.ux ?? pose.x, pose.uy ?? pose.y, pose.uz ?? pose.z], kept = new WeakMap(), chained = new Map();
       opts.track = (fx) => {
@@ -812,6 +812,9 @@ export class FxWiring {
           fx.yaw = pl.yaw; fx.mirror = pl.mirror; fx.flipY = pl.flipY;
         }
         if (d && d.pause) fx.hidden = this._paused(d.pause, v, p);
+        // (fork) `turn`: the player's own direction for it each frame, after the placing above (skillfx.js SUMMON_FX
+        // `aim`: a summon shell turned along its flight)
+        if (o.turn) o.turn(fx);
       };
     }
     return this.ofx.spawn(k, place, opts);
