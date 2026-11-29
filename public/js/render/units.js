@@ -454,6 +454,18 @@ const clipSet = (idle, move, die, attack = null) => Object.freeze({
 });
 /** A clip set without its `skill` role: the unit's own skill slot clips (anims.skills, setSkillSlot) play in that form. */
 const withoutSkill = (roles) => Object.freeze(Object.fromEntries(Object.entries(roles).filter(([k]) => k !== 'skill')));
+/** (fork) The Steam Knight's second-form clips (enm_art_17's _B set): FORMS enemy_1533_stmkgt sk…2. */
+const SK_B = withoutSkill(clipSet('Idle_B', 'Move_B', 'Die_B', 'Attack_B'));
+/**
+ * (fork) The form his view takes for a sim form `kind` (render/steamKnightFx.js sets the flags): the revive holds
+ * skReborn until `form2`; after it, his second form: no form → sk2 (the _B set), each move → its _B twin.
+ */
+const skFormKind = (v, kind) => {
+  if (v._skReborn) return 'skReborn';
+  if (!v._skForm2) return kind;
+  if (kind == null) return 'sk2';
+  return FORMS.enemy_1533_stmkgt[`${kind}2`] ? `${kind}2` : kind;
+};
 const EMBER = Object.freeze({
   husk: Object.freeze({ change: 'Die', end: 'Revive', next: 'revived', roles: clipSet('Idle_2', 'Move_2', 'Die_2') }),
   revived: Object.freeze({ change: null, roles: Object.freeze({}) }),
@@ -591,6 +603,19 @@ export const FORMS = Object.freeze({
     skLeapUp: Object.freeze({ change: 'Skill_2_Begin_A', hold: true, roles: Object.freeze({}) }),
     // the artillery opening: Armor of the Empire's Skill_1 (6.033 s) ported onto his skeleton (render/steamKnightClips.js)
     skArty: Object.freeze({ change: 'Empire_Skill_1', roles: Object.freeze({}) }),
+    // his revive after the first defeat (Dev 87's `reborn`, render/steamKnightFx.js): the official Die_A, 8 s, held for
+    // the fx `dur` (the revive's own 8 s), standing again on `form2`
+    skReborn: Object.freeze({ change: 'Die_A', hold: true, fit: true, roles: Object.freeze({}) }),
+    // his second form (`form2`, skFormKind): his model's _B set — Idle_B / Move_B / Attack_B, Die_B his real death — and
+    // each move's _B twin; his skeleton has no Boost_B, so the dash keeps Boost_A, and no Empire twin for the artillery
+    sk2: Object.freeze({ change: null, roles: SK_B }),
+    skDrop2: Object.freeze({ change: 'Skill_2_End_B', replay: true, roles: SK_B }),
+    skStance2: Object.freeze({ change: 'Skill_1_Begin_B', hold: true, fit: true, roles: SK_B }),
+    skDash2: Object.freeze({ change: 'Boost_A', hold: true, roles: SK_B }),
+    skBlow2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, roles: SK_B }),
+    skBlowAgain2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, roles: SK_B }),
+    skLeapUp2: Object.freeze({ change: 'Skill_2_Begin_B', hold: true, roles: SK_B }),
+    skArty2: Object.freeze({ change: 'Empire_Skill_1', roles: SK_B }),
   }),
   enemy_9011_acrefr: Object.freeze({
     stopped: Object.freeze({ change: null, roles: clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack') }),
@@ -1394,6 +1419,7 @@ export class UnitView {
    * barrier, a broken charge …) changes nothing. Kept for a model built later.
    */
   setForm(kind, fx = null) {
+    if (this.info.defId === 'enemy_1533_stmkgt') kind = skFormKind(this, typeof kind === 'string' ? kind : null);
     const k = typeof kind === 'string' ? kind : null;
     if (k === this.form) return;
     if (k && !FORMS[this.info.spine || this.info.defId]?.[k]) return;

@@ -174,7 +174,25 @@ export class FxLibrary {
     return isObj(e) && typeof e.path === 'string' ? e.path : null;
   }
 
-  has(key) { return this.pluginFx?.descriptors.has(String(key || '').toLowerCase()) || !!this.url('fx/prefabs', String(key || '').toLowerCase()); }
+  has(key) {
+    const k = String(key || '').toLowerCase();
+    return this.pluginFx?.descriptors.has(k) || !!this.custom?.has(k) || !!this.url('fx/prefabs', k);
+  }
+
+  /**
+   * (fork) An effect built in code (render/steamKnightLanding.js): its fx-prefab descriptor and the meshes it names
+   * (fx-mesh records by key), played by `key` like an extracted prefab; its textures are the extracted ones it names.
+   * Registering the key again replaces it.
+   */
+  register(key, desc, meshes = {}) {
+    const k = String(key || '').toLowerCase();
+    if (!k || !isObj(desc)) return false;
+    for (const [mk, m] of Object.entries(isObj(meshes) ? meshes : {})) this.meshes.set(mk, normalizeMesh(m));
+    (this.custom ||= new Map()).set(k, desc);
+    this.descs.set(k, Promise.resolve(desc));
+    this.defs.delete(k);
+    return true;
+  }
 
   async _json(url) {
     if (!url || !this.fetch) return null;

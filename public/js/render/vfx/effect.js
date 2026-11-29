@@ -122,7 +122,11 @@ export function compileEffect(desc, lib = {}) {
         // This standing background follows its owner's depth, immediately before Spine. The global ground pass
         // also precedes the 2D board's raised tiles, which would cover the bottom of this order-zero mesh.
         // [ASSUMED] Scoped painter-order mapping, not a reconstruction of Unity's full transparent sorting.
-        unitBack: def.key === 'cetsyr_skill_03_buff_01' && nd.name === 'beijing_01' };
+        unitBack: def.key === 'cetsyr_skill_03_buff_01' && nd.name === 'beijing_01',
+        // (fork) `depthAt` [x, y] (the effect root's frame): a standing piece of an effect built in code
+        // (render/steamKnightLanding.js) drawn in the units' own painter order, as a unit standing at that point of
+        // the floor would be — in front of the units behind it, behind those in front (system.js depthSorted)
+        depthAt: Array.isArray(r.depthAt) && r.depthAt.length >= 2 ? [num(r.depthAt[0], 0), num(r.depthAt[1], 0)] : null };
     }
     if (nd.skinnedMeshRenderer) {
       const r = nd.skinnedMeshRenderer;
@@ -930,13 +934,15 @@ export class Effect {
         if (md && md.submeshes) {
           // (fork) upstream's owner pass (unitBack) wins over our nested-depth rule (mr.back): that rule would send
           // Civilight Eterna's S3 background to the ground pass, under raised tiles (upstream #919 / #924)
-          const flat = !mr.unitBack && (behindUnits(mr.layer, mr.order, def.back || mr.back) || (isFlatMesh(md, w) && nearGround));
+          const flat = !mr.unitBack && !mr.depthAt && (behindUnits(mr.layer, mr.order, def.back || mr.back) || (isFlatMesh(md, w) && nearGround));
           for (let k = 0; k < mr.mats.length; k++) {
             if (mr.mats[k] == null || !md.submeshes[k]) continue;
             const mat = def.material(mr.mats[k], lite);
             if (mat) {
               const draw = entry('mesh', i, k, mat, ov, mr.order, mr.layer, dist, flat, this, mr.mesh);
               draw.unitBack = !!mr.unitBack;
+              // (fork) its point of the floor, through the root's placement (its position, scale and mirror)
+              if (mr.depthAt) { const W0 = this.world[def.root || 0], a = mr.depthAt[0], b = mr.depthAt[1]; draw.depthAt = [W0[0] * a + W0[4] * b + W0[12], W0[1] * a + W0[5] * b + W0[13]]; }
               sink(draw);
             }
           }
