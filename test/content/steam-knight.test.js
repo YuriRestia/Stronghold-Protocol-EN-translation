@@ -1648,6 +1648,51 @@ test('F2: the Pile Driver\'s aim turns with him through the wind-up — what he 
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 });
 
+test('he blocks before he swings: a free enemy standing on a diagonal 1.3 tiles off — he walks in and blocks it', () => {
+  // (the user, 2026-11-29: "he doesn't move to block enemies anymore" — in his 9-tile reach he swung at it from where he stood)
+  const h = field({ panel: { ...PANEL, blockCnt: 2, gaugeSec: 0 } });
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  k.x = 6; k.y = 10;
+  const e = h.spawn('enemy_norm', { pos: [11, 7] });
+  e.x = 6.9; e.y = 10.9;   // 1.27 tiles off, its tile the diagonal one: in his range
+  h.runUntil(() => k.blocking.includes(e), 8);
+  assert.ok(k.blocking.includes(e), `blocked (he is at ${k.x.toFixed(2)},${k.y.toFixed(2)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+// (the user, 2026-11-29: interception — he steps onto the path of an enemy walking to the blue box, ahead of it, only
+// where he gets first; one that would leak anywhere he can win the race, one someone else would block within his 9 tiles)
+function interceptField(speed) {
+  const defs = { ...ENEMIES, enemy_walker: enemyRec({ key: 'enemy_walker', hp: 1e6, speed, def: 0 }) };
+  const h = makeBattle({ defs: { enemies: defs }, timeLimit: 600, autoFinish: false, seed: 3, flags: { dpPerSec: 0, dpMax: 999, steamKnight: { ...PANEL, blockCnt: 2, gaugeSec: 0 } }, units: [], enemies: [] });
+  h.step();
+  const k = spawnSteamKnight(h.b, 'p1');
+  h.run(12);
+  // (its path: (12,10) (12,9) (11,8) (11,7) (11,6) (10,5) (10,4) (9,3) to the blue box at (9,2) — 1.41 tiles from him at
+  // (12,5) at the closest, never into contact: only an interception blocks it)
+  k.x = 5; k.y = 12;
+  const e = h.spawn('enemy_walker', { routeIndex: 1 });
+  return { h, k, e };
+}
+
+test('interception: a slow walker heading for the blue box past him 1.4 tiles off, nobody else in its way — he steps across and blocks it', () => {
+  const { h, k, e } = interceptField(0.4);
+  h.runUntil(() => k.blocking.includes(e), 30);
+  assert.ok(k.blocking.includes(e), `blocked (he is at ${k.x.toFixed(2)},${k.y.toFixed(2)}; it at ${e.x.toFixed(2)},${e.y.toFixed(2)})`);
+  assert.ok(e.x > 3, `before it got past him toward the box (${e.x.toFixed(2)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
+test('interception: a walker too fast for him to beat to its path — he does not chase it', () => {
+  const { h, k, e } = interceptField(6);
+  const x0 = k.x, y0 = k.y;
+  h.runUntil(() => e.x < 4 || !e.alive, 10);
+  assert.ok(!k.blocking.includes(e), 'not blocked');
+  assert.ok(Math.hypot(k.x - x0, k.y - y0) < 0.6, `he did not run after it (moved ${Math.hypot(k.x - x0, k.y - y0).toFixed(2)})`);
+  assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
+});
+
 test('his reach is his tile and the 8 around it: one on a diagonal tile 1.8 tiles off is struck from where he stands', () => {
   const h = field({ panel: { ...PANEL, blockCnt: 1, gaugeSec: 0, zanPushForce: 2 } });
   const k = spawnSteamKnight(h.b, 'p1');

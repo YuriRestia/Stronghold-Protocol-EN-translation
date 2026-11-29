@@ -1744,6 +1744,56 @@ export function steamKnightKit(bb, raw) {
         }
       };
       const walkSpeed = () => Math.max(0.05, unit.s.moveSpeed * MOVE_SCALE);
+      /** The field keys of the tile (r, c) and the 8 around it: his range if he stood there. */
+      const keysAround = (r, c) => {
+        const k = [];
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) k.push(rr * COLS + cc); }
+        return k;
+      };
+      /**
+       * Interception (the user, 2026-11-29: "he doesn't move to block enemies anymore"; the rule from their answers that
+       * day): holding nobody, he steps onto the path of an enemy walking to a blue box, ahead of it, to block it there —
+       * - only one he can block, with room for its weight (`fits`), whose route ends at a blue box (homeEnds) — so never
+       *   the boss or its unblockable parts (OpFor: Gun, the Gunshatters);
+       * - only where he gets first ("he should only incept enemies that he can realistically reach … I dont want him to
+       *   walk chasing a dog enemy that will outrun him"): his walk there (after the swing he is in, `wait`) against its
+       *   walk along its path; a fast one he cannot beat is left to his threat leap;
+       * - one that would reach the box otherwise (threatView: no blocker on its way, him where he stands included) anywhere
+       *   on its path he wins; one that someone else would block anyway only where its path passes his 9 tiles ("if it's
+       *   just one tile away to intercept") and, with a leader in his reach now, from where the leader stays in his reach
+       *   ("he can still hit the boss … I dont see a reason why he should ignore it").
+       * Returns the first such tile of the most urgent one ({ e, r, c, t, d }), or null.
+       */
+      const intercept = (fits, wait) => {
+        if (unit.blocking.some((e) => e.alive)) return null;
+        const v = threatView();
+        if (!v.walkers.length) return null;
+        const ends = homeEnds(battle), leaks = new Set(v.stay.leaked.map((w) => w.e));
+        const r0 = Math.round(unit.y), c0 = Math.round(unit.x), sp = walkSpeed();
+        // never one already past him (the user, 2026-11-28 — "Never one already past him: that was the drag"; stepToward's
+        // walk to meet one): only one still farther from the blue box than he is; one past him is his threat leap's
+        const toBox = (x, y) => ends.reduce((m, [r, c]) => Math.min(m, hypot(x - c, y - r)), Infinity), mine = toBox(unit.x, unit.y);
+        const near = reachable();
+        const leads = leadersOf(battle, unit).filter((e) => near.includes(e));
+        let best = null;
+        for (const w of v.walkers) {
+          if (!fits(w.e) || !(toBox(w.e.x, w.e.y) > mine + 0.25)) continue;
+          const end = w.path[w.path.length - 1];
+          if (!end || !ends.some(([r, c]) => r === end[0] && c === end[1])) continue;
+          const leak = leaks.has(w.e);
+          for (let i = 1; i < w.path.length; i++) {   // loop-cap: the walker's path length
+            const [r, c] = w.path[i], t = i / w.speed;
+            if (best && t >= best.t - 1e-9) break;
+            if (!leak && (Math.abs(r - r0) > 1 || Math.abs(c - c0) > 1)) continue;
+            const d = hypot(c - unit.x, r - unit.y);
+            if (wait + d / sp > t + 1e-9 || !clearLine(battle, unit.x, unit.y, c, r)) continue;
+            if (!leak && leads.length) { const there = battle.enemiesInKeys(keysAround(r, c), unit, PROFILE); if (!leads.some((l) => there.includes(l))) continue; }
+            best = { e: w.e, r, c, t, d };
+            break;
+          }
+        }
+        return best;
+      };
       /** One step toward the nearest enemy, along the ground path, unless one is within reach (he fights where he stands). */
       // An enemy that walks past him unblocked (none blocks it, he has room) is met: he steps into contact and blocks it,
       // instead of hitting it from 1.5 tiles while it walks on and then following it (the user, 2026-11-24: "he seems to
@@ -1751,8 +1801,11 @@ export function steamKnightKit(bb, raw) {
       // Never while a swing plays (he slid with his attack clip on), and only to an enemy that stands: creeping after one
       // that walks past was the slide the user saw at tick 1316 (2026-11-24). One that walks into contact is blocked there.
       const stepToward = (dt) => {
-        if (unit.cast || battle.time - unit.lastCastAt < CLIP.attackLen - 1e-9) return;
-        const room = unit.blocking.reduce((n, e) => n + (e.blockWeight ?? 1), 0) < Math.floor(num(unit.s.blockCnt, 1));
+        // (mid-swing he does not move; but a free enemy to block still holds his next swing — below)
+        const midSwing = unit.cast || battle.time - unit.lastCastAt < CLIP.attackLen - 1e-9;
+        const used = unit.blocking.reduce((n, e) => n + (e.blockWeight ?? 1), 0), cap = Math.floor(num(unit.s.blockCnt, 1));
+        // (room for that one's own weight: one too heavy for what is left would hold his swings with no block to come)
+        const fits = (e) => used + (e.blockWeight ?? 1) <= cap;
         // He walks only to an enemy that stands (blocked, waiting): one walking on toward the blue box outpaces him, and
         // following it was the drag the user saw.
         // With no enemy standing and none blocked, he goes to meet the nearest one still on its way to the blue box (farther
@@ -1767,17 +1820,35 @@ export function steamKnightKit(bb, raw) {
           if (d < near) near = d;
           if (e.moving && d < nearWalking) nearWalking = d;
           if (!e.moving && d < bd - 1e-9) { bd = d; tgt = e; }
-          if (room && !e.moving && blockable(e) && d < fd - 1e-9) { fd = d; free = e; }
+          if (fits(e) && !e.moving && blockable(e) && d < fd - 1e-9) { fd = d; free = e; }
           if (e.moving && Number.isFinite(mine) && toBox(e.x, e.y) > mine + 0.25 && d < cd - 1e-9) { cd = d; come = e; }
         }
         if (!tgt && !unit.blocking.some((e) => e.alive)) tgt = come;
         if (free && fd <= 1.5) {
+          // He blocks before he swings: with room and a free enemy standing within 1.5 tiles he finishes the swing he is in,
+          // then walks into contact with no new swing (closing's disarm, true from here) — the 9-tile reach had made one on a
+          // diagonal "in range", so he swung at it back to back from where he stood and never stepped in (the user,
+          // 2026-11-29: "he doesn't move to block enemies anymore"; their link: 0 of 5 blocked, enemies 0.8-1.4 tiles off)
+          if (midSwing) return true;
           // straight at it, to inside the official block radius (0.707 tiles [src: server/sim/constants.js
           // BLOCK_RADIUS_SQ.ground]); contactBlock takes it on the next tick
           const s = Math.min(walkSpeed() * dt, Math.max(0, fd - 0.5));
           if (s > 1e-6) { unit.moving = true; faceBy(free.x - unit.x); unit.x += ((free.x - unit.x) / fd) * s; unit.y += ((free.y - unit.y) / fd) * s; }
           return true;   // closing in: no swing starts until he is there
         }
+        // Interception (intercept): he steps onto a walker's path ahead of it and blocks it there. Mid-swing he only holds
+        // his next swing (closing); on the tile, he waits for it there with his swings on
+        const ic = intercept(fits, midSwing ? Math.max(0, unit.lastCastAt + CLIP.attackLen - battle.time) : 0);
+        if (ic) {
+          if (ic.d < 0.05) return;   // there: he waits for it, swinging at what is in reach
+          if (midSwing) return true;
+          const s = Math.min(walkSpeed() * dt, ic.d);
+          unit.moving = true;
+          faceBy(ic.c - unit.x);
+          unit.x += ((ic.c - unit.x) / ic.d) * s; unit.y += ((ic.r - unit.y) / ic.d) * s;
+          return true;
+        }
+        if (midSwing) return;
         // no step while an enemy is in his range (his tile and the 8 around it, refreshKeys) — he can hit it from here. Not
         // a distance: he stood idle beside the round's last enemy off his range to the end (the user, 2026-11-29: "look at
         // [tick] 4808 … why isnt he walking up to fight that last enemy")
