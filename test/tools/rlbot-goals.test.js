@@ -54,6 +54,22 @@ test('factsOf: one row per seat, with ultimate/victory/bonds/transmitterUses/fun
   }
 });
 
+test('factsOf: bondOf is the peak over every round, not just the final one (orca, #197 2026-11-30)', () => {
+  const rec = {
+    difficulty: 'ABYSS', lobbyRules: {}, awarded: null, actions: [],
+    seats: [{ seat: 0, human: false, roundsPassed: 3, stats: { lpLost: 0, gold: 0 }, left: false }],
+    rounds: [
+      { seats: { 0: { bonds: [{ id: 'yanShip', tier: 2, layers: 500, count: 5 }] } } },
+      { seats: { 0: { bonds: [{ id: 'yanShip', tier: 2, layers: 200, count: 9 }] } } },
+    ],
+    result: { victory: true },
+  };
+  const [fact] = [...factsOf(rec)];
+  const b = fact.bondOf('yanShip');
+  assert.equal(b.layers, 500, 'max layers across rounds, not the last round\'s 200');
+  assert.equal(b.count, 9, 'max count across rounds, not the first round\'s 5');
+});
+
 test('factsOf: ABYSS is Ultimate, and a co-op record yields one row per seat', () => {
   let summary = null;
   const seats = [0, 1].map((seat) => ({ seat, playerId: `ai_${seat}`, name: `AI${seat}`, isBot: true, connected: true }));
