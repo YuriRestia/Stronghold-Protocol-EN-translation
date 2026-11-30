@@ -17,6 +17,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRecord } from './replay-record.mjs';
 import { ruleLabels } from '../shared/rules.js';
+import { getData } from '../server/data.js';
+import { diySlotIds, diySlot } from '../shared/diy.js';
+
+const QUIET_LOG = { warn() {}, error() {}, info() {} };
+const DATA = getData({ log: QUIET_LOG });
+// Every 自选 slot's base id and its elite/golden twin: a Final Assault unit's defId is one of these when it's a
+// custom (diy) operator, not the pick's own charId (the piece fights under the slot's chessId -- fields.js).
+const DIY_DEF_IDS = new Set(diySlotIds(DATA).flatMap((id) => [id, diySlot(id, DATA)?.goldenId].filter(Boolean)));
 
 // English name -> bondId (server/data.js `bonds`, cross-checked against data/i18n/en.json `names`).
 const ALLIANCES = {
@@ -73,6 +81,8 @@ export function* factsOf(rec) {
       human: !!seat.human, roundsPassed: seat.roundsPassed, lpLost: seat.stats.lpLost, alive: !seat.left,
       bondOf, transmitterUses, fundsGame: seat.stats.gold, fundsRoundMax,
       faUnitStats: seat.stats.faUnitStats || [],
+      // rlbot #197 I1: highest Final Assault/Hidden Core damage by a fielded custom (自选) operator (0 if none fielded there).
+      customOpDmg: Math.max(0, ...(seat.stats.faUnitStats || []).flatMap((r) => r.units.filter((u) => DIY_DEF_IDS.has(u.defId)).map((u) => u.dmg))),
     };
   }
 }
@@ -87,7 +97,7 @@ const WINRATE_GOALS = [
 const HIGHSCORE_GOALS = [
   { label: 'Isomorph: 3 Alliance memberships added', requireWin: true, target: 3, unmeasured: 'needs to isolate which memberships came from the Isomorph item specifically, not natural board Alliances' },
   { label: 'Yan with 9 members', requireWin: true, measure: (f) => f.bondOf(ALLIANCES.Yan).count, target: 9 },
-  { label: 'Highest damage by a custom operator', requireWin: true, unmeasured: 'bots cannot field custom operators yet (rlbot I1, unclaimed) -- faUnitStats (#219) is ready once they can' },
+  { label: 'Highest damage by a custom operator', requireWin: true, measure: (f) => f.customOpDmg, target: '?' },
   { label: '999 Stacks of a single Alliance', requireWin: false, measure: (f) => Math.max(0, ...Object.values(ALLIANCES).map((id) => f.bondOf(id).layers)), target: 999 },
   { label: 'Win Ultimate+18 (any tags)', requireWin: true, measure: (f) => f.risk, target: 18, gate: (f) => !f.cheats },
   { label: 'Win the H15 tag set', requireWin: true, target: '3 of 3', unmeasured: 'needs the record\'s lobbyRules matched against the H15 string (grinder-definition.md) -- not yet wired' },
@@ -109,7 +119,7 @@ function poolMatch(pool, f) {
   return true;
 }
 
-export { WINRATE_GOALS, HIGHSCORE_GOALS, PLAYSTYLE_GOALS, ALLIANCES, TRANSMITTER_IDS };
+export { WINRATE_GOALS, HIGHSCORE_GOALS, PLAYSTYLE_GOALS, ALLIANCES, TRANSMITTER_IDS, DIY_DEF_IDS };
 
 function main() {
   const args = process.argv.slice(2);
