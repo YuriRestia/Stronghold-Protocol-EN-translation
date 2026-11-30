@@ -436,8 +436,10 @@ repeatInterval, probability }]` (`m_BurstCount` is their number).
   `inWorldSpace` (0 local, 1 world).
 * `ClampVelocityModule` (Limit Velocity): `magnitude` (or `x` / `y` / `z` with `separateAxis`), `dampen` (the share of
   the excess speed removed per step), `drag` (MinMaxCurve) with `multiplyDragByParticleSize` /
-  `multiplyDragByParticleVelocity`, `inWorldSpace`. **Assumed**: Unity applies dampen once per simulation step
-  (sub-steps of ≤ 1/30 s, §33.2); the client's data cannot show the step (engine code).
+  `multiplyDragByParticleVelocity`, `inWorldSpace`. **Resolved** (fork, 2026-11-30): a step of dt removes
+  1 − (1 − dampen)^(dt · 30) of the excess — dampen is per 1/30 s, the same per second at any frame rate (official
+  UnityPlayer.dll 2021.3.39 game build with its UnityPlayer.pdb: ClampVelocityModule::Update, RVA 0xAFBA40: 1 − dampen,
+  |dt| × 30.0, powf). Before, `psys.js` removed `dampen` of it every sub-step, so a faster screen damped harder.
 * `ForceModule`: `x`, `y`, `z` (acceleration), `inWorldSpace`, `randomizePerFrame`.
 * `InheritVelocityModule`: `m_Mode` (0 Initial, 1 Current), `m_Curve`.
 * `LifetimeByEmitterSpeedModule`, `SizeBySpeedModule`, `RotationBySpeedModule`, `ColorBySpeedModule` (`range` = the
