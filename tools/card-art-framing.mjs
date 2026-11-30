@@ -26,12 +26,18 @@
 //   node tools/card-art-framing.mjs --official <frames.json>   (from tools/local-extract/illust_framing.py; after any
 //     --register run, which writes new stills: where the official card puts each still-only art, for the tall cards)
 //   node tools/card-art-framing.mjs --reface <frames.json>   (after --official: the faces matched wrongly, searched again)
+//   node tools/card-art-framing.mjs --check [--strict]   (the full arts with no framing yet: a new outfit; fetch-assets
+//     prints it too)
+//   A new art only (docs/OUTFITS.md "Adding outfits"): --register <scratch> --keep-registered --keep-stills --stills,
+//   then illust_framing.py, --official and --reface, each with --only <art file name> (the others are left as they are).
+//   The art files are read where data/assets.json puts them (outfit/art2k since 2026-11-24).
 // Caps: 30 pages, 20 min capture, 200 MB of captures, 25 min matching, log < 200 KB.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GOAL, TOP_MIN, FACE_MAX, ZOOMS } from './dyn-cover-framing.mjs';
 import { HOLDER_SCALE, HOLDER_Y } from '../public/js/render/dynillust/framing.js';
+import { artOfKey, artFiles, describeUnframed, checkFraming } from './assets/card-art-check.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d = null) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
@@ -272,15 +278,10 @@ async function capture() {
 }
 
 // ---- the table ------------------------------------------------------------------------------------------------------
-/** The full art of an animated illustration's key (data/dyn-card-framing.json keys): its outfit's art, else (`…_2`, the
- * Elite 2 illustration) the operator's default art. */
-export function artOfKey(assets, key) {
-  const lower = new Map(Object.entries(assets.outfits.chars).map(([id, r]) => [id.replace('@', '_').toLowerCase(), r]));
-  const rec = lower.get(key.toLowerCase());
-  if (rec) return rec.art || null;
-  const m = /^(.*)_2$/.exec(key);
-  return m ? assets.outfits.defaults[m[1]]?.art || null : null;
-}
+// The light check (artOfKey, artFiles, FRAME_FILL, unframedArts, describeUnframed, checkFraming) lives in
+// tools/assets/card-art-check.mjs, which ships in the player package with fetch-assets (Node built-ins only); it is
+// imported at the top and re-exported here for --check and test/ui/card-art-framing.test.js.
+export { artOfKey, artFiles, FRAME_FILL, unframedArts, describeUnframed, checkFraming } from './assets/card-art-check.mjs';
 
 async function build() {
   const { default: sharp } = await import('sharp');
@@ -340,7 +341,7 @@ async function build() {
       if (p.length) list.push({ art: rec.art, portraits: p, id: cid });
     }
     for (const it of list) {
-      if (only && !it.id.includes(only)) continue;
+      if (only && !it.id.includes(only) && !base(it.art).includes(only)) continue;
       if (Date.now() - T0 > LIMIT) { log('time cap'); break; }
       if (out.stills[base(it.art)] || !fs.existsSync(file(it.art))) continue;
       let best = null;
@@ -393,10 +394,11 @@ async function reframe() {
   const OUT = arg('--out', path.join(ROOT, 'data/card-art-framing.json'));
   const t = JSON.parse(fs.readFileSync(OUT, 'utf8'));
   const H = 458, W = H * STILL_AR;
+  const files = artFiles(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8')));
   let n = 0;
   for (const [art, e] of Object.entries(t.stills || {})) {
-    if (!Array.isArray(e.face)) continue;
-    const f = path.join(ROOT, 'public/assets/outfit/art', art);
+    if (!Array.isArray(e.face) || !files.has(art)) continue;
+    const f = path.join(ROOT, 'public', files.get(art).replace(/^\//, ''));
     if (!fs.existsSync(f)) continue;
     const am = await sharp(f).metadata();
     const alpha = await planes(sharp, f, 128, Math.max(8, Math.round(128 * am.height / am.width)));
@@ -443,7 +445,8 @@ async function reface() {
   const { default: sharp } = await import('sharp');
   const OUT = arg('--out', path.join(ROOT, 'data/card-art-framing.json'));
   const t = JSON.parse(fs.readFileSync(OUT, 'utf8')), frames = JSON.parse(fs.readFileSync(arg('--reface'), 'utf8'));
-  const assets = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8')).outfits;
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8'));
+  const assets = manifest.outfits, files = artFiles(manifest), only = arg('--only');
   const linked = new Set(Object.values(t.registered || {}).map((e) => e.art));
   const pub = (u) => path.join(ROOT, 'public', u.replace(/^\//, ''));
   const portraits = new Map();
@@ -452,8 +455,9 @@ async function reface() {
   const T0 = Date.now();
   const H = 458, W = H * STILL_AR;
   for (const [art, e] of Object.entries(t.stills)) {
-    const f = frames[art], file = pub(`/assets/outfit/art/${art}`);
-    if (linked.has(art) || !f || !e.official || !fs.existsSync(file)) continue;
+    if (only && !art.includes(only)) continue;
+    const f = frames[art], file = files.has(art) ? pub(files.get(art)) : null;
+    if (linked.has(art) || !f || !e.official || !file || !fs.existsSync(file)) continue;
     const ui = ((e.face[1] - e.face[2]) / (PORTRAIT_FACE - PORTRAIT_TOP)) * (f.box[3] - f.box[1]) * f.h;
     if (e.score >= REFACE_BELOW && ui >= PORTRAIT_UI[0] && ui <= PORTRAIT_UI[1]) continue;
     if (Date.now() - T0 > 12 * 60e3) throw new Error('time cap, nothing written');
@@ -502,9 +506,13 @@ function official() {
   const OUT = arg('--out', path.join(ROOT, 'data/card-art-framing.json'));
   const t = JSON.parse(fs.readFileSync(OUT, 'utf8')), frames = JSON.parse(fs.readFileSync(arg('--official'), 'utf8'));
   const linked = new Set(Object.values(t.registered || {}).map((e) => e.art));
+  // --only <text>: only the arts whose file name holds it (a frames file made with illust_framing.py --only lists just
+  // those; without this every other art would lose its official box)
+  const only = arg('--only');
   let n = 0;
   const none = [];
   for (const [art, e] of Object.entries(t.stills || {})) {
+    if (only && !art.includes(only)) continue;
     delete e.official;
     if (linked.has(art)) continue;
     if (!frames[art]) { none.push(art); continue; }
@@ -519,7 +527,11 @@ function official() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (arg('--official')) official();
+  if (has('--check')) {
+    const rows = checkFraming();
+    for (const l of rows ? describeUnframed(rows) : ['card art framing: no local art (public/assets/outfit), nothing to check']) console.log(l);
+    if (has('--strict') && rows?.length) process.exitCode = 1;
+  } else if (arg('--official')) official();
   else if (arg('--reface')) await reface();
   else if (has('--reframe')) await reframe();
   else if (arg('--capture')) await capture();
