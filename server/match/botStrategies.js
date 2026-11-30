@@ -6,6 +6,7 @@ import { EXTERNAL_BOT, llmIntegrationEnabledNow } from './llmGate.js';
 import { BUILTIN_BOTS } from './botStrategyList.js';
 import { BASIC_TACTICS } from './botTacticsBasic.js'; // (fork) tactics (botTactics.js)
 import { LEGACY_TACTICS } from './botTacticsLegacy.js';
+import { PLAN_TACTICS } from './botTacticsPlan.js'; // (fork) rlbot #197: plan-bond, for the fishing variants
 import { EVO_TACTICS } from './botTacticsEvo.js'; // (fork) evobot's tactics // (fork) the layered legacy bot's tactics
 import { DIY_TACTICS } from './botTacticsDiy.js'; // (fork) rlbot #197 I1: a bot seat fielding custom operators
 import { defineProfile } from './botTactics.js';
@@ -15,7 +16,7 @@ export const BOT_STRATEGIES = createBotRegistry([...(llmIntegrationEnabledNow &&
   ...BUILTIN_BOTS]);
 
 /** (fork) Every defined tactic by id: profiles given as data name their tactics by these. */
-export const TACTICS = Object.freeze(Object.fromEntries([...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...DIY_TACTICS].map((t) => [t.id, t])));
+export const TACTICS = Object.freeze(Object.fromEntries([...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...PLAN_TACTICS, ...DIY_TACTICS].map((t) => [t.id, t])));
 
 /**
  * (fork) A profile from data, e.g. a tuning run's JSON (tools/botbench.mjs --profile): `{ id?, tactics: [{ tactic:
