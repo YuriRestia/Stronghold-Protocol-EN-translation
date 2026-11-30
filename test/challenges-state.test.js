@@ -90,3 +90,14 @@ test('cards and history saved by 0.3.4-4 hold instances this catalog no longer h
   assert.ok(filled.open.every((c) => c && c.parts.every((id) => BY_ID.has(id) || id.includes(':'))));
   assert.equal(normalizeState({ ...old, done: [{ at: 1, pts: 10, parts: ['win', 'risk>=6'] }] }).done.length, 1, 'history of finished cards is kept as it was');
 });
+
+test('part 2: finishing a tutorial card moves the tutorial to its next rung; the memory survives a save', async () => {
+  const { tutorialRungs } = await import('../public/js/challenges/catalog.js');
+  const s = stateWith([['win', 'merges>=2'], ['win', 'humans>=4'], ['win', 'humans>=3']]);
+  const r = complete(s, { ...won, stats: { merges: 5 } }, [], prior, 5);
+  assert.deepEqual(r.state.tut, { fuse: 1 });
+  assert.deepEqual(normalizeState(JSON.parse(JSON.stringify(r.state))).tut, { fuse: 1 });
+  const again = complete(stateWith([['win', 'merges>=6'], ['win', 'humans>=4'], ['win', 'humans>=3']]), { ...won, stats: { merges: 9 } }, [], prior, 6);
+  assert.deepEqual(again.state.tut, { fuse: tutorialRungs('fuse').length });
+  assert.deepEqual(normalizeState({ ...defaultState(), tut: { fuse: 99, nonsense: 3 } }).tut, { fuse: 9 }, 'bounded, known names only');
+});

@@ -1,0 +1,1 @@
+- Challenges: the generator draws favoured conditions more often, keeps one card of the panel for a tutorial (fusing operators, step by step) until you have done it, and offers "one of these Risk tags" and "playing as one of these Commanders" cards. With "Preference: Vanilla only" you are no longer offered a condition that needs a modded room (#220, #233).

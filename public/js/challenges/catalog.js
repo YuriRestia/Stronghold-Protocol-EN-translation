@@ -65,6 +65,9 @@ export const CONDITIONS = [
   ...[2, 4, 6].map((n, i) => inst(`merges>=${n}`, 'stat', 'performance', n, (f) => ge(f.stats?.merges, n), { key: 'stat:merges', cat: CAT.TUT, tut: 'fuse', rung: i })),
 ];
 
+/** Does a line need a lobby with rules (a modded room)? SPA-CC tags, cheat rules and Mod Z / W / V operators do; a vanilla-only player cannot meet it in matchmaking. */
+export const needsMods = (c) => c.group === 'tag' || (c.group === 'cheats' && c.id !== 'noCheats') || c.key === 'lineup:anyCustom';
+
 export const ALL = [...OUTCOMES, ...CONDITIONS];
 export const BY_ID = new Map(ALL.map((c) => [c.id, c]));
 /** The ladder of a tutorial: its rungs in order. */
