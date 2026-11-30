@@ -1084,17 +1084,24 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // slides 44 back along itself from the shot's key to the next, 0.0667 s later, and is home again 0.267 s after the shot
   // [src: official enemy_10027_vtsk.skel Skill_1 Cannon_A TranslateTimeline keys 1.033 (0.9, -1), 1.100 (-43.9, -4),
   // 1.300 (-0.3, -1); its shots at the OnAttack / OnPlayAudio events 1.033, 1.567, 2.100 … 4.800]. The shot is placed at
-  // the Empire's feet unturned, so its parts were authored around that clip's barrel: its barrel's end at full recoil is
-  // (34.2, 539.1) skeleton units up the model = (0.107, 1.685) [src: same skel, Skill_1 posed at 1.100 s, Cannon_A's
-  // bore point SK_MUZZLE; UNIT.modelScale 1/320] — where the ring is born, (0.107, 1.699) [src: official
+  // the Empire's feet, turned by its Graphic's tilt only, so its parts were authored around that clip's barrel as the
+  // Empire's prefab draws it: its Graphic at (0, −0.2, −0.06) from the feet, tilted as the shot is, scale 0.27 × the
+  // skeleton's 0.01 = 0.0027 a skeleton unit [src: official index.json skins.enemy_10027_vtsk graphic pos / rot / scale;
+  // its Muzzle point (0.0064, 1.0719, −0.7943) is the Muzzle bone's Default pose (2.4, 543.9) × 0.0027 on that Graphic,
+  // which fixes the 0.01] — not our drawing's 1/320 (UNIT.modelScale). In the shot's own frame that Graphic sits at
+  // (0, −0.143, −0.152) (the offset turned back by the tilt), so the barrel's end — (34.2, 539.1) skeleton units at full
+  // recoil [src: same skel, Skill_1 posed at 1.100 s, Cannon_A's bore point SK_MUZZLE] — is at (0.092, 1.313, −0.152);
+  // at rest (51.8, 594.4) 1.462 up. The ring is born at (0.107, 1.699, 0.104) [src: official
   // enemy_vtsk_skill_01_trail_01 prefab nodes 8-9: spark_add_01 localPosition (0.202, 2.096, 0.2) and rotation, ring 01
-  // (0, 0, 0.419) under it], 0.1 s after the shot (node 8 startDelay). So the first ring is born on the recoiled
-  // barrel's end and the barrel comes back up through it; the second, 0.15 s on in the same place, wraps the barrel
-  // below its end — as the game shows. His skeleton carries the same barrel (the Empire is his reskin: Cannon_A's setup
-  // pose and bore point identical, src: both .skel read posed) and plays that clip (EMPIRE_CLIPS), so the shot is pinned
-  // by that point onto his barrel's end at the same recoil frame (skShotPose); placed at the end as the shot left, the
-  // barrel then rested where both rings were born and the second read as a replay of the first
-  const EMPIRE_RECOIL_TIP = [34.2 / 320, 539.1 / 320, 0];
+  // (0, 0, 0.419) under it], 0.1 s after the shot (node 8 startDelay), and the shell leaves from 1.627 (RING_AT): both
+  // clear of the barrel's end, the ring 0.39 above it at full recoil (the user, 2026-11-30: on the official "the sonic
+  // boom and the shell is clearly away from the muzzle. Ours sit so close to it" — read at 1/320 they sat on it). The
+  // barrel comes back up toward the first ring; the second, 0.15 s on in the same place, sits nearer its end. His
+  // skeleton carries the same barrel (the Empire is his reskin: Cannon_A's setup pose and bore point identical, src: both
+  // .skel read posed) and plays that clip (EMPIRE_CLIPS), so the shot is pinned by that point onto his barrel's end at
+  // the same recoil frame (skShotPose)
+  const EMPIRE_SKEL_K = 0.27 * 0.01, EMPIRE_GRAPHIC_AT = [0, -0.143, -0.152];
+  const EMPIRE_RECOIL_TIP = [34.2 * EMPIRE_SKEL_K + EMPIRE_GRAPHIC_AT[0], 539.1 * EMPIRE_SKEL_K + EMPIRE_GRAPHIC_AT[1], EMPIRE_GRAPHIC_AT[2]];
   const SK_RECOIL = 0.0667;
   /** The pose of the shot he fires now at its full recoil: his Skill_1 clip (EMPIRE_CLIPS) at the latest shot key it has
    *  reached (its OnPlayAudio events, one a shot) + SK_RECOIL; null when that clip is not playing (his barrel as drawn). */
