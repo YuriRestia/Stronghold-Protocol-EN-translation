@@ -1,0 +1,45 @@
+// tools/profile-sampler.mjs — rlbot #197: a randomised profile per game, so a choice can be compared against its
+// alternative (ai-players/13 "Randomised profiles"). `botbench --sampler SPACE` draws the knobs of every match from its
+// seed (deterministic: the same seed and space always give the same profile), plays evobot with them, and logs them
+// next to the record (`<config>-<seed>.knobs.json`, read by `game-vectors extract` as k_* columns).
+//
+// The knobs are the hypotheses of ai-players/13: when level 5 is reached (`tempo`: level-curve shift in rounds early),
+// whether the engine operators are bought (`engines`), and which Alliance the plan pushes and how hard (`bond`,
+// `priority`, `fromRound`). Every draw is uniform, so the knobs are independent and any effect can be fitted apart.
+// A profile with a `bond` is a FISHING variant (it trades wins for a goal); `shipped: true` spaces never use one.
+//
+//   node tools/profile-sampler.mjs SPACE SEED...    # print the profiles
+import { pathToFileURL } from 'node:url';
+
+const SPACES = {
+  // v1: evobot + level tempo + engine buying; no Alliance push (shipped-bot candidates)
+  'tempo-engines': { shipped: true, tempo: [0, 1, 2, 3], engines: ['none', 'yan'], bond: ['none'], priority: [3], fromRound: [1] },
+  // v1 fishing: also an Alliance push (a fishing variant: label every number from it)
+  'fishing-v1': { shipped: false, tempo: [0, 1, 2, 3], engines: ['none', 'yan'], bond: ['none', 'yanShip', 'victoriaShip', 'kjeragShip', 'sargonShip'], priority: [1, 3, 5], fromRound: [1, 4] },
+};
+export const SAMPLER_SPACES = Object.freeze(Object.keys(SPACES));
+
+function rng(seed) { // mulberry32, salted so it does not share a stream with the match's own seed
+  let a = (seed ^ 0x9e3779b9) >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+/** @returns {{ def: object, knobs: object }} profile data for profileFromData, and the knobs that made it */
+export function sampleProfile(space, seed) {
+  const sp = SPACES[space];
+  if (!sp) throw new Error(`unknown sampler space ${space}; spaces: ${SAMPLER_SPACES.join(', ')}`);
+  const r = rng(seed >>> 0), pick = (a) => a[Math.floor(r() * a.length)];
+  const knobs = { space, tempo: pick(sp.tempo), engines: pick(sp.engines), bond: pick(sp.bond), priority: pick(sp.priority), fromRound: pick(sp.fromRound) };
+  if (knobs.bond === 'none') { knobs.priority = 0; knobs.fromRound = 0; } // not drawn: keep the column honest
+  const tactics = [];
+  if (knobs.tempo > 0) tactics.push({ tactic: 'level-curve', params: { scale: 'boss', shift: knobs.tempo, maxLevel: 5, reserve: 0 } });
+  if (knobs.bond !== 'none') tactics.push({ tactic: 'plan-bond', params: { bond: knobs.bond, priority: knobs.priority, fromRound: knobs.fromRound } });
+  if (knobs.engines === 'yan') tactics.push({ tactic: 'take-engines', params: { set: 'yan', fromRound: 1, reserve: 0 } });
+  tactics.push({ tactic: 'sell-singles', params: { fromRound: 9, maxTier: 2 } }, { tactic: 'plan-items', params: { set: 'both', fromRound: 5, reserve: 9 } });
+  return { def: { id: 'sampled', tactics }, knobs };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [space, ...seeds] = process.argv.slice(2);
+  for (const s of seeds) console.log(s, JSON.stringify(sampleProfile(space, Number(s))));
+}

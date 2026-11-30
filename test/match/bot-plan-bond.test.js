@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PLAN_BOND, PLAN_BONDS } from '../../server/match/botTacticsPlan.js';
+import { PLAN_BOND, PLAN_BONDS, TAKE_ENGINES } from '../../server/match/botTacticsPlan.js';
 import { TACTICS } from '../../server/match/botStrategies.js';
 import { profileFromData } from '../../server/match/botStrategies.js';
 
@@ -28,4 +28,11 @@ test('plan-bond writes the bond into legacy\'s plan from its round on, once a pr
   assert.deepEqual(d.player._botSelf.plan.bonds, [{ id: 'arcaneShip', priority: 2 }, { id: 'yanShip', priority: 5 }]);
   // a human seat and an autoplay seat are left alone
   for (const over of [{ isBot: false }, { autoplay: true }]) { const e = ctx(5, over); PLAN_BOND.at.sellJunk(e); assert.equal(e.player._botSelf, undefined); }
+});
+
+test('take-engines is registered, validates its set, and passes down when nothing is offered', () => {
+  assert.equal(TACTICS['take-engines'], TAKE_ENGINES);
+  assert.throws(() => profileFromData({ id: 'x', tactics: [{ tactic: 'take-engines', params: { set: 'nonsense' } }] }), TypeError);
+  const out = [...TAKE_ENGINES.at.buyLoopSteps({ match: { round: 3 }, player: { isBot: true, autoplay: true }, params: { set: 'yan', fromRound: 1, reserve: 0 }, args: [{}], next: function* () { yield 1; return 'legacy'; } })];
+  assert.deepEqual(out, [1], 'an autoplay seat is left to legacy');
 });

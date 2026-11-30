@@ -100,6 +100,9 @@ const rules = opt.rules && opt.rules !== true
 // (fork) --profile: built once per thread from the same file, so every worker plays the same profile
 const profile = opt.profile ? profileFromData(JSON.parse(readFileSync(String(opt.profile), 'utf8'))) : null;
 if (profile && opt.bot) throw new Error('--bot and --profile: give one');
+// (fork) --sampler SPACE: a profile drawn per match from its seed (tools/profile-sampler.mjs); the knobs are logged with it
+if (opt.sampler && (profile || opt.bot)) throw new Error('--sampler replaces --bot and --profile');
+const sampler = opt.sampler ? (await import('./profile-sampler.mjs')).sampleProfile : null;
 const scenarioRaw = opt.scenario ? JSON.parse(readFileSync(String(opt.scenario), 'utf8')) : null;
 const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
@@ -108,6 +111,7 @@ const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, 
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
+  const sampled = sampler ? sampler(String(opt.sampler), seed) : null;
   const seats = [];
   for (let i = 0; i < cfg.players; i++) seats.push({ seat: i, playerId: `ai_${i}`, name: `AI-${i + 1}`, isBot: true, connected: true });
   let summary = null;
@@ -115,13 +119,13 @@ async function runOne(cfg, seed) {
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) };
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
-    botStrategy: profile || opt.bot || 'legacy', botStrategySeats: {},
+    botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
   // Test-only band forcing overrides the selected picker, preserving real band metadata for custom strategies.
   if (opt.band && cfg.mode === 'solo') m.bot = defineBotStrategy({ id: m.bot.id, base: m.bot, pickBand: () => String(opt.band) });
   if (recordsDir) installRecorder(m);
-  const rec = { config: cfg.name, botStrategy: m.bot.id, seed, stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; }
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;
   const traceSnapshot = opt.layers ? traceLayers(m, rec) : null;
@@ -242,7 +246,9 @@ async function runOne(cfg, seed) {
   rec.players = (summary && summary.players ? summary.players : []).map((p) => ({ pid: p.playerId, band: p.bandId, rounds: p.roundsPassed, merges: p.stats.merges, spent: p.stats.gold }));
   if (recordsDir && summary) {
     const full = finishRecord(m, summary);
-    if (full) writeFileSync(`${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}.json.gz`, gzipSync(JSON.stringify(full)));
+    const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
+    if (full) writeFileSync(`${stem}.json.gz`, gzipSync(JSON.stringify(full)));
+    if (full && sampled) writeFileSync(`${stem}.knobs.json`, JSON.stringify(sampled.knobs)); // read by game-vectors extract
   }
   m.dispose();
   return rec;
