@@ -490,6 +490,18 @@ describe('UnitView.boneOffset (render/units.js)', () => {
     v.spineReady = false;
     assert.equal(v.boneOffset(['F_Muzzle']), null, 'no model drawn');
   });
+
+  test('(fork) a given clip pose: the bone as that clip poses it then, a local point carried along (the Steam Knight\'s recoil)', () => {
+    const { v } = makeView();
+    // 0.75 s of the clip: (300, −300) at 30°, whatever frame is drawn and over the strike frame
+    const o = v.boneOffset(['F_Muzzle'], undefined, true, null, { anim: clip, time: 0.75 });
+    near(o.x, 300 / 320, 1e-9, 'pose x'); near(o.up, 300 / 320, 1e-9, 'pose up'); near(o.angle, -30, 1e-9, 'pose angle');
+    // a point on the bone (its own frame) goes with it: (10, 0) along its x axis
+    const p = v.boneOffset(['F_Muzzle'], undefined, false, [10, 0], { anim: clip, time: 0.75 });
+    near(p.x, (300 + 10 * Math.cos(Math.PI / 6)) / 320, 1e-9, 'local x'); near(p.up, (300 - 10 * Math.sin(Math.PI / 6)) / 320, 1e-9, 'local up');
+    // no clip given: as before (the drawn pose)
+    near(v.boneOffset(['F_Muzzle'], undefined, false, null, null).up, 0.5, 1e-9, 'no pose: as drawn');
+  });
 });
 
 // With the local client's art and extraction (assets fetched, extract.py --only fx): a skin's static Muzzle is its bone

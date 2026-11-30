@@ -1798,8 +1798,10 @@ export class UnitView {
    * @param {boolean} [strike]
    * @param {number[]} [local] (fork) a point in the bone's own frame (skeleton units) instead of its origin: the
    *   Steam Knight's barrel tip on his Cannon_A bone (render/steamKnightFx.js SK_MUZZLE)
+   * @param {{ anim: any, time: number }|null} [pose] (fork) the bone as that clip poses it at that time (bonePose), in
+   *   place of the frame drawn now: the Steam Knight's barrel at a shot's full recoil (steamKnightFx.js skShotPose)
    */
-  boneOffset(names, out = { x: 0, up: 0, angle: 0, flip: 1 }, strike = false, local = null) {
+  boneOffset(names, out = { x: 0, up: 0, angle: 0, flip: 1 }, strike = false, local = null, pose = null) {
     const a = this.actor;
     const sp = a && this.spineReady && !this.destroyed ? a.spine : null;
     const sk = sp && sp.skeleton;
@@ -1807,7 +1809,7 @@ export class UnitView {
     let b = null;
     for (const n of Array.isArray(names) ? names : [names]) if (n && (b = boneOf(sk, n))) break;
     if (!b) return null;
-    const hit = strike && typeof a.strikePose === 'function' ? a.strikePose() : null;
+    const hit = pose && pose.anim ? pose : strike && typeof a.strikePose === 'function' ? a.strikePose() : null;
     if (hit) b = bonePose(sp, b, hit.anim, hit.time) || b;
     else if (!a._applied && !a.frozen) b = bonePose(sp, b) || b;
     // pixi-spine keeps the bone's world transform in `matrix` (skeleton space, y down; spine-ts's worldX / worldY else)
