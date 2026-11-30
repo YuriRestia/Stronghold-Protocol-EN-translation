@@ -17,6 +17,7 @@ out of the former `fish-edition/ai-players.md` (2026-11-07), keeping its order. 
 | [09-placement.md](09-placement.md) | How legacy lays out the board; Fish's placement ideas against what legacy does and what the records measure |
 | [10-evolution-methods.md](10-evolution-methods.md) | The literature on tuning under noise (irace, SMAC, NTBEA, CMA-ES); iterated racing in `evolve.mjs --race`; why the fitness stays win-aligned |
 | [11-ml-from-scratch.md](11-ml-from-scratch.md) | SPA from first principles (state, actions, objective); ML techniques from the literature; battles are replayable from records at 36 ms each; the battle surrogate, discrete-choice imitation and a value function, ranked for our budget |
+| [13-rlbot-techniques.md](13-rlbot-techniques.md) | rlbot (#197): which techniques, in what order, what they cost; the literature (Go-Explore, HER, IQL, ES, auto-battler agents), the plan and gates to Dec 26 |
 | [12-modz-bots.md](12-modz-bots.md) | Bots with Mod Z picks: `diy-picks`/`field-picks` on evobot, 600 paired seeds -- buying custom picks costs ~8 points of win rate, fielding them with a naive swap costs ~19 more (breaks Alliance counts); closed until a lineup tactic exists |
 | [13-custom-op-pick-policy.md](13-custom-op-pick-policy.md) | rlbot #197 T6: is #12's naive swap good enough to find the "highest damage by a custom operator" goal even though it isn't good policy; paired bench on the current (legacy-based) `fish-diy` profile |
 
