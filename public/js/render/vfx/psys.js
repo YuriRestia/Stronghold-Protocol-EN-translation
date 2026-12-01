@@ -884,8 +884,14 @@ export class PSys {
         const st = No.x.at(t, hashRand(s, RF.NOISE));
         ax += nx * k * st; ay += ny * k * (No.sep ? No.y.at(t, hashRand(s, RF.NOISE)) : st); az += nz * k * (No.sep ? No.z.at(t, hashRand(s, RF.NOISE)) : st);
       }
-      // limit velocity: dampen the excess, then drag (per step)
+      // limit velocity: dampen the excess, then drag (per step). (fork, 2026-11-30) The share of the excess a step removes
+      // is 1 − (1 − dampen)^(dt · 30): the module's dampen holds for a 1/30 s step, the same per second at any frame rate
+      // [src: official UnityPlayer.dll 2021.3.39 game build with its UnityPlayer.pdb: ClampVelocityModule::Update, RVA
+      // 0xAFBA40 — 1 − dampen, |dt| × 30.0, powf, then 1 − that]. Taken raw each step, a fast screen damped the excess more
+      // often and a slide stopped short: a damped ring effect stood still at 1x on a fast monitor and slid only when
+      // stepped tick by tick (found 2026-11-30)
       if (L) {
+        const damp = L.dampen >= 1 ? 1 : L.dampen <= 0 ? 0 : 1 - Math.pow(1 - L.dampen, h * 30);
         let tx = vx + ax, ty = vy + ay, tz = vz + az;
         const toW = L.world && local, toL = !L.world && !local;
         if (toW) { mat4Dir(m, tx, ty, tz, _v3); tx = _v3[0]; ty = _v3[1]; tz = _v3[2]; }
@@ -893,12 +899,12 @@ export class PSys {
         let nx = tx, ny = ty, nz = tz;
         if (L.sep) {
           const lx = L.x.at(t, hashRand(s, RF.LIMIT)), ly = L.y.at(t, hashRand(s, RF.LIMIT)), lz = L.z.at(t, hashRand(s, RF.LIMIT));
-          if (Math.abs(nx) > lx) nx = Math.sign(nx) * (Math.abs(nx) + (lx - Math.abs(nx)) * L.dampen);
-          if (Math.abs(ny) > ly) ny = Math.sign(ny) * (Math.abs(ny) + (ly - Math.abs(ny)) * L.dampen);
-          if (Math.abs(nz) > lz) nz = Math.sign(nz) * (Math.abs(nz) + (lz - Math.abs(nz)) * L.dampen);
+          if (Math.abs(nx) > lx) nx = Math.sign(nx) * (Math.abs(nx) + (lx - Math.abs(nx)) * damp);
+          if (Math.abs(ny) > ly) ny = Math.sign(ny) * (Math.abs(ny) + (ly - Math.abs(ny)) * damp);
+          if (Math.abs(nz) > lz) nz = Math.sign(nz) * (Math.abs(nz) + (lz - Math.abs(nz)) * damp);
         } else {
           const lim = L.mag.at(t, hashRand(s, RF.LIMIT)), sp = Math.sqrt(nx * nx + ny * ny + nz * nz);
-          if (sp > lim && sp > 1e-9) { const k = (sp + (lim - sp) * L.dampen) / sp; nx *= k; ny *= k; nz *= k; }
+          if (sp > lim && sp > 1e-9) { const k = (sp + (lim - sp) * damp) / sp; nx *= k; ny *= k; nz *= k; }
         }
         const drag = L.drag.peak !== 0 || L.drag.min !== 0 ? L.drag.at(t, hashRand(s, RF.DRAG)) : 0;
         if (drag > 0) {

@@ -62,7 +62,8 @@ SCENE_VERSION = 1
 # scene extracted before this still loads. setup / doctor compare this with expected.mjs and ask once when an
 # existing record is older (DESIGN §34.12). 3: emission maps are lossless too, so a version-2 extract (normal and
 # gloss only) is stale and that same prompt asks again. 4: remove exact redundant renderers (#684, §34.24).
-SCENE_EXTRACT_VERSION = 4
+# 5: vertex colours read as 0–1 (unit_colors: they were 0 / 255 only — the sand maps' blend)
+SCENE_EXTRACT_VERSION = 5
 # display-space light value that a lightmap page's 1.0 stands for (decode_rgbm; scene.json lightRange, with
 # lightEncoding 'gamma'). The pages of the eleven scenes stay below 2.8.
 LIGHT_RANGE = 3.0
@@ -174,6 +175,18 @@ def drop_duplicate_renderers(renderers, log):
         log(f"  drop renderer #{r['id']} {r['path']} [{r['group'] or 'base'}]: exact duplicate of "
             f"#{keeper['id']} {keeper['path']} [{keeper['group'] or 'base'}], {triangles} triangles; keep normal bake")
     return [r for r in renderers if r['id'] not in dropped]
+
+
+def unit_colors(colors):
+    """Vertex colours as 0–1 floats. UnityPy hands a UNorm8 colour channel (the scenes' meshes: Color32) over as its raw
+    bytes 0–255; pack_chunk scales 0–1 by 255 and clamps, so every non-zero value became 255 — the sand blend's colour.r
+    (MT_AutochessSand _HG_VERTEX_COLOR_BLEND_ON) then covered every patterned tile in full. A channel set whose values
+    exceed 1 is divided by 255."""
+    if not colors:
+        return colors
+    if any(c > 1.0 + 1e-6 for col in colors for c in col[:4]):
+        return [tuple(c / 255.0 for c in col) for col in colors]
+    return colors
 
 
 def chunk_group_exported(group):
@@ -507,7 +520,7 @@ def export_scene(stage_id, deps, scene_path, ab_root, out_root, manifest, log, m
             try:
                 h = MeshHandler(pptr.read())
                 h.process()
-                mesh_cache[key] = (h.m_Vertices, h.m_Normals, h.m_UV0, h.m_UV1, h.m_Colors, h.get_triangles(),
+                mesh_cache[key] = (h.m_Vertices, h.m_Normals, h.m_UV0, h.m_UV1, unit_colors(h.m_Colors), h.get_triangles(),
                                    getattr(h, 'm_Tangents', None),
                                    {i: getattr(h, f'm_UV{i}') for i in range(2, 8) if getattr(h, f'm_UV{i}', None)})
             except Exception as e:

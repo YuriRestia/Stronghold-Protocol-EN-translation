@@ -259,6 +259,22 @@ describe('simulation', () => {
     assert.ok(Math.abs(sp - 2) < 1e-3, `speed ${sp}`);
   });
 
+  test('(fork) limit velocity: dampen is per 1/30 s, so a damped slide goes as far at any frame rate (Unity\'s ClampVelocityModule::Update)', () => {
+    // a damped shot ring: velocity over lifetime x 3, limit 0, dampen 0.3, life 0.15 s
+    const E = { m_Bursts: [{ time: 0, countCurve: 1, cycleCount: 1, repeatInterval: 0.01, probability: 1 }] };
+    const slide = (dt) => {
+      const p = new PSys(compileSystem(sys({ I: { startLifetime: 5 }, E,
+        extra: { VelocityModule: { x: 3, y: 0, z: 0, inWorldSpace: false }, ClampVelocityModule: { magnitude: 0, dampen: 0.3, separateAxis: false } } })), {});
+      p.play(ID);
+      run(p, 0.15, ID, dt);
+      return p.px[0];
+    };
+    const at30 = slide(1 / 30), at60 = slide(1 / 60), at144 = slide(1 / 144);
+    assert.ok(at30 > 0.1, `slides: ${at30}`);
+    assert.ok(Math.abs(at60 - at30) < 0.03, `60 fps ${at60} as far as 30 fps ${at30}`);
+    assert.ok(Math.abs(at144 - at30) < 0.04, `144 fps ${at144} as far as 30 fps ${at30}`);
+  });
+
   test('scaling mode Local: the node scale sizes the particles; Shape: it does not', () => {
     const E = { m_Bursts: [{ time: 0, countCurve: 1, cycleCount: 1, repeatInterval: 0.01, probability: 1 }] };
     const big = frameAt(0, 0, 0, [0, 0, 0, 1], [2, 2, 2]);
