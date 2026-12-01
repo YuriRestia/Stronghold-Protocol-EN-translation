@@ -7,6 +7,7 @@
 - Before: every patterned tile showed clean. The extractor read the meshes' vertex colours as 0 or 255 only, so the
   blend would have buried every tile in full, and the shader left it out.
 - The scene record version is now 5: `node tools/setup.mjs` asks once to re-extract the scenes (`--scenes`).
+- Contributed in [#26](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation/pull/26), thanks to @rumyndra.
 
 Kind: player
 

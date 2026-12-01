@@ -347,10 +347,13 @@ and tangents use an absolute
 cover the removed copy's visibility (the same group or the always-visible base). Bake preference and stable-id
 ties are described in §34.24; deletion is a remake art correction, not an official activation rule.
 
+Scene extraction version **5** reads the meshes' vertex colours as 0–1 (the sand maps' vertex-colour blend); older
+extracts hold 0 / 255 only (`tools/local-extract/expected.mjs`).
+
 After updating, run `node tools/setup.mjs --scenes`, or answer a typed **yes** to setup's existing version-only
 re-extraction prompt. Version-3 scenes still load but contain the redundant geometry; replacing code alone does
 not repair already extracted files. A missing-scene/partial set retains the existing explicit `--scenes` / `--yes`
-gate. `scene.json` mesh version remains 1; the manifest's `scene` record is version 4.
+gate. `scene.json` mesh version remains 1; the manifest's `scene` record is version 5.
 
 For inspection without replacing installed assets, the local extractor already supports **both** output options:
 
