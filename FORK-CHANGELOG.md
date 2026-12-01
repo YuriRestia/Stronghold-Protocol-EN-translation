@@ -5,6 +5,30 @@ on top of the upstream game ([sganggs/Stronghold-Protocol](https://github.com/sg
 own changes aren't repeated here; each upstream merge links the upstream commit it brought in, and
 [CHANGELOG.en.md](CHANGELOG.en.md) covers what that release contains. Newest first.
 
+## 2026-12-01
+
+### Sand maps: patterned tiles sit partly under sand
+
+- The sand maps' patterned floor tiles are now drawn partly buried under drifted sand, as in the game: the tile shader
+  blends toward the sand colour where the map's vertex colours say so, flattening the bump and the shine there.
+- Before: every patterned tile showed clean. The extractor read the meshes' vertex colours as 0 or 255 only, so the
+  blend would have buried every tile in full, and the shader left it out.
+- The scene record version is now 5: `node tools/setup.mjs` asks once to re-extract the scenes (`--scenes`).
+- Contributed in [#26](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation/pull/26), thanks to @rumyndra.
+
+## 2026-11-30
+
+### Official effects: damped particles move the same at any frame rate
+
+- A particle slowed by its effect's "limit velocity" now slows by the same amount per second whatever the screen's frame rate, as in the game: the damping is per 1/30 s. Before, every drawn frame applied the whole damping, so on a fast monitor such particles stopped almost at once (for example, a ring that should slide outward stood still).
+
+## 2026-11-29
+
+### OpFor: Armor's shell points the way it flies
+
+- The Armor Piercer shell that OpFor: Armor fires now turns toward the tile it flies to, as the game's projectile does.
+- Before: its effect always pointed right, so a shell fired to the left flew backwards.
+
 ## 2026-11-27
 
 ### Dark Proton and Beneath the Bark art framed on the cards
