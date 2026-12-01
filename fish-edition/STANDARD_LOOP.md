@@ -4,7 +4,7 @@ The order of work for each session, or whenever Fish asks to "go through the sta
 skip the ones with nothing to do, and finish with the report in step 11.
 
 Repos (since 2026-12, GitHub #222): **home** is `YuriRestia/Stronghold-Protocol-EN-translation` (remote `yuri`),
-integration branch `dev-0.2`; work goes through `mini/0.3.4-N` branches (BRANCHES.md). Our old fork
+integration branch `dev-0.2`; work goes through `staging` and, during a freeze, a `mini/0.3.4-N` branch (BRANCHES.md, GitHub #30). Our old fork
 `evenifyouforget/Stronghold-Protocol-EN` (remote `origin`) stays open for its old issues, PRs and milestones, and
 **sganggs** is `sganggs/Stronghold-Protocol` (remote `sganggs`, nothing is synced from it any more: they added SPA3,
 2026-11-11).
@@ -15,8 +15,8 @@ the DYYBot line.
 ## 1. Fetch and look around
 
 - `git fetch --all --prune`.
-- Note anything new on `yuri/dev-0.2` and on the current `yuri/mini/*` branch.
-- Check where `dev-0.2` and the current mini stand, and whether their last CI run is green.
+- Note anything new on `yuri/dev-0.2`, `yuri/staging` and the current `yuri/mini/*` branch.
+- Check where `dev-0.2`, `staging` and the current mini stand, and whether their last CI run is green.
 
 ## 2. Sync TODO.md with GitHub
 
@@ -26,8 +26,8 @@ For Yuri's repo (new issues and PRs live there) and our old fork, as far as our 
 - comments on our PRs on Yuri's repo.
 
 Scope is by **milestone**, not label (Fish, 2026-11-24), named for the release by both numbers, e.g. "Release 0.3.4-5
-(Fish) = 0.3.4-13 (Yuri)" (Yuri's live number is Fish's plus 8 since 0.3.4-4 = 0.3.4-12). Milestones exist on our old fork; Yuri's repo has none yet, so the
-mini's branch name and the PR's base say which release a PR is for until Fish adds them there. Every PR and every issue the release means to fix gets the milestone of the release it is
+(Fish) = 0.3.4-13 (Yuri)" (Yuri's live number is Fish's plus 8 since 0.3.4-4 = 0.3.4-12). Milestones exist on our old fork; Yuri's repo has none yet,
+so the milestone name in the PR description says which release a PR is for until Fish adds them there. Every PR and every issue the release means to fix gets the milestone of the release it is
 aimed at (`gh pr create --milestone "Release 0.3.4-N"`, or `gh api -X PATCH repos/…/issues/N -F milestone=<number>`).
 Each loop, move what has slipped to the next milestone and adjust the scopes to what was realistically done; items that
 wait on Fish or aren't planned have no milestone.
@@ -67,18 +67,24 @@ GitHub keeps the text.
   the old one goes.
 - If a file has no "Branch" line, add one while you're there, or ask Fish if it's unclear what the file belongs to.
 
-## 6. Bring `dev-0.2` into the mini, if needed
+## 6. Bring `dev-0.2` into `staging` and the mini, if needed
 
-When `dev-0.2` has moved on (Yuri's own PRs), merge it into the current mini branch with a plain `git merge` (one
+When `dev-0.2` has moved on (an emergency fix, or Yuri's own PRs), merge it into `staging` (and into the current mini, if there is one) with a plain `git merge` (one
 repo now, so the parents are real; the hand-made merge base of the old syncs is no longer needed). Regenerate goldens and
 generated data instead of hand-editing `data/*.json` (`npm run merge:generated`), run the full `npm test`, and say in
 the PR description what conflicted and how it was resolved.
 
-## 7. Freeze and release
+## 7. Staging, freeze and release
 
-A mini is a staged release (GitHub #222). A few days before its release date, stop adding features: internal
-playtest and QA, fixes only. Then the mini → `dev-0.2` PR: title, changelog, `Closes` lines, known issues
-(`pr-descriptions/mini-0.3.4-4.md` is the template). Nothing is "synced to Yuri" any more; it is all one repo.
+The convention is B + C of GitHub #30 (Yuri accepted it, 2026-12-01; the issue stays open until a full release has gone
+through it):
+- Normal work: `dev-0.2 <- staging <- feature/fix branches`. PRs target `staging`.
+- `staging` is also the beta-test branch: a separate beta server is live from it for 1 to 3 days before it reaches
+  production. While it is under that **feature freeze**, new work targets the next `mini/0.3.4-N` (or another name,
+  variation C) instead; the mini merges into `staging` when the freeze ends.
+- An emergency fix goes `dev-0.2 <- wip` directly; a critical fix that ignores the freeze goes `staging <- wip`.
+- Release: the `staging` → `dev-0.2` PR (title, changelog, `Closes` lines, known issues; `pr-descriptions/mini-0.3.4-4.md`
+  is the template). Nothing is "synced to Yuri" any more; it is all one repo.
 
 ## 8. Urgent items
 
@@ -87,7 +93,7 @@ Bugfixes and anything else that blocks players or server owners get a PR before 
 ## 9. Fish's other requests
 
 Features, research, and questions.
-- Dev work targets the current `mini/*` branch where possible (feature branches off it; those PRs run quick CI only).
+- Dev work targets `staging`, or the next mini while `staging` is frozen (step 7).
 - Keep one audience per PR: display-only changes apart from gameplay mods.
 - Log every answer to a question in a file, not only in chat:
   - questions about the bots go in `ai-players/`;
@@ -102,7 +108,7 @@ Features, research, and questions.
 - Commit Claude's edits as Claude. Fish commits Fish's own planning edits.
 - When the loop changed notes that belong in the mini branch, put them in a `wip/loop-notes-<date>` PR into it, with a
   description file in `pr-descriptions/`.
-- When the mini branch is ready for `dev-0.2` (step 7), open the mini → `dev-0.2` PR (title, changelog, `Closes` lines, known issues).
+- When a mini's freeze ends, open its PR into `staging`; when `staging` is ready, the `staging` → `dev-0.2` PR (step 7).
 
 ## 11. Report
 

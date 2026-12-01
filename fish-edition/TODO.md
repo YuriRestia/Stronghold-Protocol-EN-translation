@@ -17,7 +17,7 @@ Open work only, grouped by what blocks what. Each fact has one home, and this fi
 
 **Feature freeze** (eos-notes): only syncs, bug fixes and minor PRs, plus the one final SPA-CC balance update and the
 DYYBot line. No more sganggs syncs (they added SPA3, 2026-11-11); since 2026-12 we work in Yuri's repo (GitHub #222), so no
-more syncs: `dev-0.2` is merged into the mini (STANDARD_LOOP.md step 6).
+more syncs: `dev-0.2` is merged into `staging` and the mini (STANDARD_LOOP.md step 6).
 
 ## What blocks what
 

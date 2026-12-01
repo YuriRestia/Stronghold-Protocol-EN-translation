@@ -34,7 +34,7 @@ of calendar time, always goes on the board.
 
 | What | Where | Visible to collaborators? |
 | --- | --- | --- |
-| Code, tests, player docs | `dev-0.2`, `mini/*` (PRs target the current `mini/*` branch; BRANCHES.md) | yes |
+| Code, tests, player docs | `dev-0.2`, `staging`, `mini/*` (PRs target `staging`, or a mini while it is frozen; BRANCHES.md, GitHub #30) | yes |
 | PR descriptions, changelog fragments | the PR, `changes-fish/` (#158) | yes |
 | Research notes on the bots (`fish-edition/ai-players/`) | branch `wip/loop-notes-2026-11-11` until they're merged | yes, on that branch |
 | Raw research data (match records, bench outputs, ML datasets: `fish-edition/untracked/`) | orca only | **no**: too big for git, or contains players' records |
