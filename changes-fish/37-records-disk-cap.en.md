@@ -1,0 +1,1 @@
+- Match records (for server owner analysis) now have a disk usage cap, `SP_RECORDS_MAX_MB` (default 100 MB): the oldest records are deleted automatically once the folder goes over it. Before this the folder had no limit (evenifyouforget/Stronghold-Protocol-EN#248, #37).

@@ -628,6 +628,11 @@ The server log says `[records] match records on: <folder>` at start. Every finis
 co-op match). The file and folder times are set to that day's midnight (UTC), so an archive of the folder doesn't date the matches either. Test rooms are never recorded. Any set of these files is a valid data set: to share your data, zip a
 day's folder (or several) and send it.
 
+**Disk usage cap**: `SP_RECORDS_MAX_MB` (default `100`). After every match write, and once at startup, the server
+deletes the oldest records — whole day-folders first, then individual files within the oldest remaining day — until
+the folder is back at or under the cap; lowering the value takes effect on the next restart. This only runs while
+the server process is up; it is not a separate background job.
+
 **What a record holds**: the app version and the date; the mode, difficulty, lobby rules, the content hash of plugin
 rooms, and the seed; per seat (`s0`–`s3`): human or AI, strategy, rounds passed, title and the end-screen statistics;
 the outcome; every action that changed the game, in order, without times (buys, sells, refreshes, level-ups, moves,

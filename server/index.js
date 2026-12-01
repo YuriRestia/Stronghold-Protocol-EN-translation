@@ -88,7 +88,7 @@ import { lanUrls, displayHost, isProcessEntry, runMain } from './http/boot.js';
 import { NoticeBoard } from './announce.js';
 import { NewsBoard } from './news.js';
 import { AltArtLedger } from './altArt.js';
-import { RecordStore, recordsDirFrom } from './records.js';
+import { RecordStore, recordsDirFrom, recordsMaxBytesFrom } from './records.js';
 import { MaintenanceBoard } from './maintenance.js';
 import { Presence } from './presence.js';
 import { regionConfigFrom, regionConnectSources } from './regions.js';
@@ -270,7 +270,13 @@ export async function startServer(opts = {}) {
   // (fork) picked rooms + journal of the alternate result background (server/altArt.js); only the real server writes it
   if (opts.altArtDir) lobby.altArt = new AltArtLedger({ dir: opts.altArtDir, log, gen });
   // (fork) opt-in anonymous match records (server/records.js, SP_RECORDS); only the real server passes the folder
-  if (opts.recordsDir) { lobby.records = new RecordStore({ dir: opts.recordsDir, log }); log.info(`[records] match records on: ${opts.recordsDir}`); }
+  if (opts.recordsDir) {
+    lobby.records = new RecordStore({ dir: opts.recordsDir, log, maxBytes: opts.recordsMaxBytes });
+    log.info(`[records] match records on: ${opts.recordsDir} (cap ${Math.round(lobby.records.maxBytes / 1024 / 1024)} MB)`);
+    // (fork, GitHub #248) a lowered cap takes effect here too, without waiting for the next match to end; never
+    // rejects (its own errors are logged and swallowed)
+    lobby.records.prune();
+  }
   if (generation) {
     const helloBefore = lobby.onHello.bind(lobby);
     lobby.onHello = (session, info) => {
@@ -430,4 +436,4 @@ export function roomCodeFromArgv(argv = process.argv.slice(2)) {
 
 // `node server/index.js` / npm start: listen, print the banner, stop on SIGINT / SIGTERM (http/boot.js).
 // (fork) public/server-info.json first: the title screen's version line and "What's new" (serverInfo.js)
-if (isProcessEntry(import.meta.url)) runMain(() => (writeServerInfo(ROOT), startServer({ warmResources: true, altArtDir: path.join(ROOT, 'logs'), roomCode: roomCodeFromArgv(), recordsDir: recordsDirFrom(process.env.SP_RECORDS, ROOT) })));
+if (isProcessEntry(import.meta.url)) runMain(() => (writeServerInfo(ROOT), startServer({ warmResources: true, altArtDir: path.join(ROOT, 'logs'), roomCode: roomCodeFromArgv(), recordsDir: recordsDirFrom(process.env.SP_RECORDS, ROOT), recordsMaxBytes: recordsMaxBytesFrom(process.env.SP_RECORDS_MAX_MB) })));
