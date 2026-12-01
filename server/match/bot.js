@@ -451,8 +451,10 @@ export function botPickCard(m, ps, cards, available) {
  * Chance that the own board as it stands (the 机变 draft comes before the prep) kills one enemy of a bounty card: the
  * planner's exposure model (Layout) for that single enemy — its HP × the round's multiplier against Σ over the tiles of
  * its route (the busiest route of its kind: flyers the flying routes, else the ground ones) of the time it spends there
- * × the DPS of every deployed unit covering the tile against its DEF / RES (dpsVs; flyers anti-air only), plus the
- * first blocker's hold on the ground. 0.5 without data.
+ * × the DPS of every deployed unit covering the tile against its DEF / RES (dpsVs; flyers anti-air only), including the
+ * same hold/secondHold/healHold/blockCnt blocker model as Layout.value() (rlbot #29: a flat one-hold-per-route
+ * approximation here used to drop a chained second blocker or a healer behind one, badly underrating any board that
+ * uses them — most winning ones do). 0.5 without data.
  */
 export function bountyKillChance(m, ps, card) {
   const gd = ps?.gd || m.gd;
@@ -471,23 +473,16 @@ export function bountyKillChance(m, ps, card) {
   const speed = Math.max(0.05, (e.stats.moveSpeed || 1) * sc.speedMul);
   const tileTime = Math.max(0.4, Math.min(6, 1 / (speed * 0.5)));
   const units = [];
-  for (const [k, p] of ps.board) {
-    const rec = p.kind === 'token' ? gd.token(p.id) : rangeRec(ps, gd.chess(p.id));
+  for (const [k, piece] of ps.board) {
+    const rec = piece.kind === 'token' ? gd.token(piece.id) : rangeRec(ps, gd.chess(piece.id));
     if (!rec) continue;
     const [r, c] = parseKey(k);
-    const u = unitOf(rec, k, r, c, pieceDir(p), model);
+    const u = unitOf(rec, k, r, c, pieceDir(piece), model);
     u.vs = dpsVs(rec, def, res) * u.atkMul;
     units.push(u);
   }
-  let exp = 0;
-  let held = false;
-  for (const k of route.tiles) {
-    let t = tileTime;
-    if (!fly && !held && units.some((u) => u.block > 0 && u.key === k)) { t += LAYOUT_PARAMS.hold; held = true; }
-    let dps = 0;
-    for (const u of units) if (u.cover.has(k) && (fly ? u.air : u.ground)) dps += u.vs;
-    exp += t * dps;
-  }
+  const { cover, healCover, blockAt } = routeCoverage(units, (u) => u.vs);
+  const exp = routeExposureTiles({ ...route, tileTime }, cover, healCover, blockAt, LAYOUT_PARAMS);
   return 1 - Math.exp(-exp / (BOUNTY_KILL * hp));
 }
 
@@ -1621,6 +1616,54 @@ function armorFit(model, rec) {
 export let LAYOUT_PARAMS = Object.freeze({ hold: 4, kill: 1.5, secondHold: 0.5, healHold: 0.5, roadPenalty: 0.15, spread: 99 });
 
 /**
+ * The board's coverage, read off `units` (anything with `.cover`/`.ground`/`.air`/`.heal`/`.block`/`.key`): per tile,
+ * the summed ground/air DPS (`dpsOf(u)`, so a generic layout score and a specific enemy's dpsVs can share this),
+ * how many healers cover it, and the summed blockCnt of blockers standing on it. Shared by Layout.value() (every
+ * route, computed once) and bountyKillChance (one enemy's route, the board's own units).
+ */
+function routeCoverage(units, dpsOf) {
+  const cover = new Map(); // key → { g: dps on ground, a: dps on air }
+  const healCover = new Map();
+  const blockAt = new Map();
+  for (const u of units) {
+    const v = dpsOf(u);
+    for (const k of u.cover) {
+      const e = cover.get(k) || { g: 0, a: 0 };
+      if (u.ground) e.g += v;
+      if (u.air) e.a += v;
+      cover.set(k, e);
+      if (u.heal) healCover.set(k, (healCover.get(k) || 0) + 1);
+    }
+    if (u.block > 0) blockAt.set(u.key, (blockAt.get(u.key) || 0) + u.block);
+  }
+  return { cover, healCover, blockAt };
+}
+
+/**
+ * Exposure (Σ tileTime × dps) one enemy accumulates along `route`'s tiles, from `routeCoverage`'s maps: tileTime
+ * per tile (plus a boss route's dwell on its first two), plus the hold time of blockers standing on it (hold ×
+ * blockCnt; a blocker within `spread` tiles of the last one only secondHold × — "a blocker right behind another
+ * one mostly holds what slipped past; a separate line holds again" — healer-covered blockers (1 + healHold ×)
+ * held longer). Flyers skip the hold model (never blocked) and take air cover; ground takes ground cover.
+ */
+export function routeExposureTiles(route, cover, healCover, blockAt, p) {
+  let exp = 0;
+  let lastBlock = -Infinity;
+  for (let i = 0; i < route.tiles.length; i++) {
+    const k = route.tiles[i];
+    let t = route.tileTime + (i < 2 && route.dwell ? route.dwell : 0);
+    if (!route.fly && blockAt.has(k)) {
+      const fresh = i - lastBlock >= p.spread;
+      t += p.hold * blockAt.get(k) * (fresh ? 1 : p.secondHold) * (1 + p.healHold * Math.min(2, healCover.get(k) || 0));
+      lastBlock = i;
+    }
+    const c = cover.get(k);
+    if (c) exp += t * (route.fly ? c.a : c.g);
+  }
+  return exp;
+}
+
+/**
  * Exposure model of a layout: every enemy of route ρ spends tileTime on each tile of its route (plus the hold time
  * of blockers standing on it: hold × blockCnt, later blockers on the same route secondHold ×, healer-covered
  * blockers (1 + healHold) ×) and takes the DPS of every unit whose range covers that tile (flyers: anti-air only).
@@ -1636,35 +1679,10 @@ class Layout {
   value() {
     const { routes } = this.model;
     const p = this.p;
-    const cover = new Map(); // key → { g: dps on ground, a: dps on air }
-    const healCover = new Map();
-    for (const u of this.units) {
-      for (const k of u.cover) {
-        const e = cover.get(k) || { g: 0, a: 0 };
-        if (u.ground) e.g += u.dps;
-        if (u.air) e.a += u.dps;
-        cover.set(k, e);
-        if (u.heal) healCover.set(k, (healCover.get(k) || 0) + 1);
-      }
-    }
-    const blockAt = new Map();
-    for (const u of this.units) if (u.block > 0 && this.model.ground.has(u.key)) blockAt.set(u.key, (blockAt.get(u.key) || 0) + u.block);
+    const { cover, healCover, blockAt } = routeCoverage(this.units, (u) => u.dps);
     let total = 0;
     for (const rt of routes) {
-      let exp = 0;
-      let lastBlock = -Infinity;
-      for (let i = 0; i < rt.tiles.length; i++) {
-        const k = rt.tiles[i];
-        let t = rt.tileTime + (i < 2 && rt.dwell ? rt.dwell : 0);
-        if (!rt.fly && blockAt.has(k)) {
-          // a blocker right behind another one mostly holds what slipped past; a separate line holds again
-          const fresh = i - lastBlock >= p.spread;
-          t += p.hold * blockAt.get(k) * (fresh ? 1 : p.secondHold) * (1 + p.healHold * Math.min(2, healCover.get(k) || 0));
-          lastBlock = i;
-        }
-        const c = cover.get(k);
-        if (c) exp += t * (rt.fly ? c.a : c.g);
-      }
+      const exp = routeExposureTiles(rt, cover, healCover, blockAt, p);
       total += rt.n * (1 - Math.exp(-exp / (p.kill * rt.hp)));
     }
     // §37.61 the body model: a self-bound leader takes the DPS of every dealer whose range touches its body (once each)
