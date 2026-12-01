@@ -4,7 +4,7 @@
 //
 //   node tools/test-tier.mjs                  every test file (what `npm test` runs)
 //   node tools/test-tier.mjs --quick          without the slow files (SLOW_TEST_FILES): ci.yml job `quick`, the check of
-//                                             pull requests into a branch other than main (mini/*, a stack)
+//                                             pull requests into a branch other than dev-0.2 (mini/*, a stack)
 //   node tools/test-tier.mjs --shard 2/3      the 2nd third of the files (ci.yml job `test`: the full suite on 3
 //                                             runners per OS × Node pair)
 //   npm run test:quick                        the same as --quick

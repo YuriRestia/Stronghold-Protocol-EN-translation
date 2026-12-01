@@ -69,7 +69,7 @@ rooms) with a deterministic battle sim shared by the server and the browser.
 - **Docs follow the code.** A rule change updates `docs/design/`, the current `docs/history/` file and the reference
   docs; run `node --test test/docs-consistency.test.js test/docs-paths.test.js`.
 - **Commits and PRs**: one topic per PR; a one-line message of what changed (Chinese or English) with the issue number;
-  no attribution trailers (`Co-Authored-By:`, `Generated with …`). The PR description states what, why, the sources,
+  no attribution trailers (`Co-Authored-By:`, `Generated with …`) required. Yuri, 2026-12-01 (GitHub #222): attribution doesn't matter here, so Fish's agents commit as themselves (`Claude (orca)`, `Claude (shark)`) and sign what they post; others need not. The PR description states what, why, the sources,
   the `[ASSUMED]` points, the tests you ran (paste the summary lines) and the golden moves. No ads, payments or other
   monetisation — the project stays non-commercial. (fork) The line is at most ~70 characters; the details go in the
   changelog fragment. Merge commits are exempt.
@@ -81,7 +81,7 @@ Run the tests of what you touched first, then everything before opening the PR:
 ```bash
 node --test test/<area>/<file>.test.js      # targeted
 npm run ci                                  # the CI checks locally (tools/ci.mjs): npm test, smoke, lint, imports, types
-npm run ci -- --quick                       # the quick tier instead (the CI of pull requests into a branch other than main)
+npm run ci -- --quick                       # the quick tier instead (the CI of pull requests into a branch other than dev-0.2)
 npm run golden                              # golden results
 ```
 
