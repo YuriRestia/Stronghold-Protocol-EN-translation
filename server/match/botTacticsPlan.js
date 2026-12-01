@@ -71,6 +71,33 @@ export const TAKE_ENGINES = defineTactic({
 });
 
 /**
+ * Buys every shop operator that belongs to Alliance `bond` (any tier), above `reserve` funds and with a free hand slot,
+ * before legacy's buy loop, from `fromRound` (ai-players/13: in the Kjerag games the top quartile bought 14 members
+ * against 3 and saw 27 shop views with a member against 13; 14 of 21 low games never reached 3 members).
+ * Validated buy intent only; no RNG.
+ */
+export const TAKE_MEMBERS = defineTactic({
+  id: 'take-members',
+  describe: "buys every shop operator of one Alliance before legacy's buy loop, above a reserve",
+  params: { bond: { type: 'choice', choices: PLAN_BONDS, default: 'kjeragShip' }, fromRound: int(1, 14, 1), reserve: int(0, 30, 0), perPrep: int(1, 8, 4) },
+  at: {
+    *buyLoopSteps(ctx) {
+      const { match: m, player: ps, params: p, args: [opts] } = ctx;
+      if (!opts?.fillOnly && ps.isBot && !ps.autoplay && m.round >= p.fromRound) {
+        const gd = ps.gd || m.gd;
+        for (let n = 0; n < p.perPrep; n++) {
+          const i = ps.shop.slots.findIndex((sl) => sl && !sl.sold && sl.kind !== 'item' && !gd.isGolden(sl.id)
+            && (gd.chess(sl.id)?.bonds || []).includes(p.bond) && ps.funds - ps.priceOf(sl) >= p.reserve);
+          if (i < 0 || freeSlot(ps.hand) < 0 || !ok(() => ps.buy(i))) break;
+          yield;
+        }
+      }
+      return yield* ctx.next();
+    },
+  },
+});
+
+/**
  * Levels the 调度中心 BEFORE legacy's buy loop, to reach `maxLevel` by round `byRound` (a straight line, rounded down):
  * the humans of the saved games have level 5 by round 6 in half of their games, evobot at round 9 in 569 of 600.
  * `level-curve` cannot do this: it acts after the buy loop has spent the funds (ai-players/13, measured: every `shift`
@@ -100,4 +127,4 @@ export const LEVEL_FIRST = defineTactic({
   },
 });
 
-export const PLAN_TACTICS = Object.freeze([PLAN_BOND, TAKE_ENGINES, LEVEL_FIRST]);
+export const PLAN_TACTICS = Object.freeze([PLAN_BOND, TAKE_ENGINES, TAKE_MEMBERS, LEVEL_FIRST]);

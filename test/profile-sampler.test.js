@@ -15,6 +15,7 @@ test('sampleProfile: deterministic per seed, a valid profile, knobs match the ta
       assert.equal(ids.includes('plan-bond'), a.knobs.bond !== 'none');
       assert.equal(ids.includes('level-first'), a.knobs.tempo > 0);
       if (space === 'tempo-engines') assert.equal(a.knobs.bond, 'none', 'the shipped-bot space never pushes an Alliance');
+      assert.equal(ids.includes('take-members'), a.knobs.members === 'buy');
       seen.add(JSON.stringify(a.knobs));
     }
     assert.ok(seen.size > 1, `${space}: the knobs vary`);

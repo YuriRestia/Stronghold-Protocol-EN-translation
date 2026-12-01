@@ -18,6 +18,8 @@ const SPACES = {
   'tempo-engines': { shipped: true, tempo: [0], engines: ['none', 'yan'], bond: ['none'], priority: [3], fromRound: [1] },
   // v1 fishing: also an Alliance push (a fishing variant: label every number from it)
   'fishing-v1': { shipped: false, tempo: [0], engines: ['none', 'yan'], bond: ['none', 'yanShip', 'victoriaShip', 'kjeragShip', 'sargonShip'], priority: [1, 3, 5], fromRound: [1, 4] },
+  // Kjerag (a fishing variant): evobot + a Kjerag push + whether to buy every member offered (ai-players/13 "Run K1")
+  'kjerag-v1': { shipped: false, tempo: [0], engines: ['none'], bond: ['kjeragShip'], priority: [1, 3, 5], fromRound: [1, 3], members: ['none', 'buy'], reserve: [0, 3, 6] },
 };
 export const SAMPLER_SPACES = Object.freeze(Object.keys(SPACES));
 
@@ -32,10 +34,12 @@ export function sampleProfile(space, seed) {
   if (!sp) throw new Error(`unknown sampler space ${space}; spaces: ${SAMPLER_SPACES.join(', ')}`);
   const r = rng(seed >>> 0), pick = (a) => a[Math.floor(r() * a.length)];
   const knobs = { space, tempo: pick(sp.tempo), engines: pick(sp.engines), bond: pick(sp.bond), priority: pick(sp.priority), fromRound: pick(sp.fromRound) };
+  if (sp.members) { knobs.members = pick(sp.members); knobs.reserve = pick(sp.reserve); if (knobs.members === 'none') knobs.reserve = 0; }
   if (knobs.bond === 'none') { knobs.priority = 0; knobs.fromRound = 0; } // not drawn: keep the column honest
   const tactics = [];
   if (knobs.tempo > 0) tactics.push({ tactic: 'level-first', params: { byRound: 9 - knobs.tempo, maxLevel: 5, reserve: 0 } });
   if (knobs.bond !== 'none') tactics.push({ tactic: 'plan-bond', params: { bond: knobs.bond, priority: knobs.priority, fromRound: knobs.fromRound } });
+  if (knobs.members === 'buy') tactics.push({ tactic: 'take-members', params: { bond: knobs.bond, fromRound: knobs.fromRound, reserve: knobs.reserve, perPrep: 4 } });
   if (knobs.engines === 'yan') tactics.push({ tactic: 'take-engines', params: { set: 'yan', fromRound: 1, reserve: 0 } });
   tactics.push({ tactic: 'sell-singles', params: { fromRound: 9, maxTier: 2 } }, { tactic: 'plan-items', params: { set: 'both', fromRound: 5, reserve: 9 } });
   return { def: { id: 'sampled', tactics }, knobs };
