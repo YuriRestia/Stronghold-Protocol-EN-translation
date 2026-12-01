@@ -4,9 +4,9 @@
 // SP_RECORDS), so bot games and human games sit in one table. Dependency free, deterministic, never writes records.
 //
 //   node tools/game-vectors.mjs extract OUT.jsonl LABEL=DIR_OR_FILE...   # one row per seat per game
-//   node tools/game-vectors.mjs analyse [--top N] [--where players=1,difficulty=ABYSS,y_rounds>=3] LABEL=OUT.jsonl...  (compare like with like)
+//   node tools/game-vectors.mjs analyse [--top N] [--where players=1,difficulty=ABYSS,plain=1,y_rounds>=3] LABEL=OUT.jsonl...  (compare like with like)
 //
-// Columns: meta (label, seed, human, players, difficulty), `y_*` = outcome or late facts (never used as features),
+// Columns: meta (label, seed, human, players, difficulty, plain = no lobby rule on: always filter plain=1 when comparing), `y_*` = outcome or late facts (never used as features),
 // `f_*` = features known by the end of round K (default 9). Only rounds <= K feed f_*, so a predicted "win" cannot be
 // read off the finished board. Seeds 5001-5300 are held out of fitting (and reported apart); other seeds split by
 // seed % 5 == 0 as test.
@@ -40,7 +40,9 @@ export function rowsOf(rec, label, K = 9) {
   for (const seat of rec.seats) {
     const sid = seat.seat;
     const mine = rec.actions.filter((a) => a.s === sid);
-    const row = { label, seed: rec.seed, human: seat.human ? 1 : 0, players: rec.seats.length, difficulty: rec.difficulty };
+    // plain = no lobby rule is on (extra funds, tier start, booster packs, Risk tags... change the economy: compare plain with plain)
+    const plain = Object.values(rec.lobbyRules || {}).every((v) => !v || v === 'off' || v === 'A' || (Array.isArray(v) && !v.length)) ? 1 : 0;
+    const row = { label, seed: rec.seed, human: seat.human ? 1 : 0, players: rec.seats.length, difficulty: rec.difficulty, plain };
     const count = (name, r) => mine.filter((a) => a.a === name && a.r === r).length;
     const upto = (name) => mine.filter((a) => a.a === name && a.r >= 1 && a.r <= K).length;
     const rounds = new Map(rec.rounds.map((x) => [x.r, x?.seats?.[sid]]));
