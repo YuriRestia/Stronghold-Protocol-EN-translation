@@ -52,6 +52,78 @@ The existing `plan-bond` (priority 5 from round 1) pointed at one Alliance, 100 
 - So the goal-conditioned push, which lost wins and moved Stacks only by a few per cent on average in `08`, does produce the tail we need, in about 1 game in 100, at a cost of a few wins. That is the shape of a fishing variant; whether the *shipped* bot can do it without the cost is the open question (step 1's timed commitment).
 - Next: more seeds for Yan (does 300 repeat?), the other Alliance goals (Victoria and Sargon 500, Kazimierz, Aegir, Precision...), priority and start round as the two knobs; a farm of 1,000 per Alliance is 5.6 CPU h.
 
+> **Correction (2026-12-01, found while preparing the tempo run): the human tables below are confounded by lobby rules.** Of the human solo Ultimate games in `logs/records-*` (179 solo seats), 148 were played with rules (extra funds, tier start, booster packs, double LP, extra deploy, Risk tags...), 31 on plain rules, and only **2 plain solo games got past round 5**. Humans spending 10 to 14 funds in round 1 against evobot's 4 is `extraFunds`/`tierStart`, not skill. So "humans reach level 5 by round 6 and win 71%", the human-versus-bot vectors and the human buy lists are **not evidence about tempo or about what to copy**; they compare modded games with plain ones. What stands: the bot-only findings (Dusk offered 61% and bought 4% in evobot's plain games, the Yan and Kjerag push results, the funds arithmetic: 0 to 5 funds at the buy loop against an upgrade price of 8 to 13). Any human comparison must filter to the same rules (`game-vectors --where` needs a rules column; added to the to-do) and will have a handful of games.
+
+## Game vectors (2026-12-01, `tools/game-vectors.mjs`, PR #244)
+
+Fish's idea: a game as a vector of numbers (48 features from rounds 1 to 9: level, value, Stacks, buys, sells, equips, member count per Alliance...), then compare vectors. First look, **solo Ultimate seats that got past round 5**, three groups: human (99 seats, from `logs/records-*.tar.xz`, 2026-10-27 to 11-18; win rate 60%, a self-selected set), evobot (600, shark's seeds, 38%), chase-yan (400, **fishing variant**, 33%).
+- **Humans differ from both bots mainly in tempo** (the first principal axis, 25% of all spread): level 3 at +2.8 and level 5 at +2.1 standard deviations over the pooled mean, level 5 about 2 SD earlier, and many more sells (+2.2), equips (+2.3) and merge rewards (+2.1). The cosine between the human and evobot mean vectors is -0.30.
+- **Chase-yan is not the human direction either** (cosine with human -0.46, with evobot -0.71): it differs on the second axis, one Alliance's Stacks and member count (+1.3 SD), and spends more.
+- **Win from rounds 1 to 9** is weakly predictable: test AUC 0.60 (evobot), 0.72 (chase-yan), 0.62 (human, only 22 test seats). The winning direction is more Stacks by round 9 and more Cards.
+- Caveats: human seats are few and self-selected (strong players; games with fewer than 5 rounds, 61 of 179 solo seats, are dropped as quits); human rooms may have used lobby rules, which this table ignores; the evobot seeds are the held-out ones, so only chase and human fit the direction; every number is a first look, not a result.
+- (Confounded, see the correction above.) The hypothesis that was drawn from this, **tempo**: a tactic that levels earlier (evobot's `level-curve` is the knob), measured against evobot on the same seeds.
+
+### Repeat on 400 fresh seeds (**fishing variant**): the 302 did not repeat
+
+Same profile, seeds 417831 to 418230: **131 wins of 400 (32.8%; evobot 38%)**, Yan peak median 5, 90th 39, **max 272, none at 300**, 13 games at 100 or more, 1 at 200. So 302 is a tail of about 1 game in 500, not what the push usually gives. Why the tail exists: the Yan Stacks come from two prep-end engines, **Dusk** (+2 per operator obtained that prep, tier 5) and **Xiaoman** (+1 per operator, tier 2). Games that bought Dusk (36 of 400) have a median peak of 57; with both (23 of 400) 82, and 9 of those 23 were wins; games with neither (about 85%) peak at 5. The push raises how often the bot finds them (evobot: 1 in 100), not how well it uses them. The 302 game bought 8 operators in round 11. Next hypotheses: operators bought per prep after the engines are owned, and when level 5 is reached (tier 5 needs it); both are tempo, which matches the human vectors below.
+
+### Two questions answered from saved games, no new matches (2026-12-01)
+
+Solo Ultimate games that got past round 5 (script `untracked/ml-2026-12/offered.mjs`; tables from `game-vectors`).
+- **Is Dusk (tier 5) even available? Yes, and the bots hardly buy her.** Offered in the shop in at least one prep: human 59 of 99 games, evobot 365 of 600 (61%), chase-yan 252 of 400. **Bought: human 23 (39% of offers), evobot 15 (4%), chase-yan 70 (28%).** Xiaoman (tier 2): offered in 90 / 495 / 314 games, bought 22 / 16 / 125. So the ceiling is not the shop pool; it is the buying rule. Chase-yan's plan push already lifts Dusk from 4% to 28% of offers, and humans take her in 39%.
+- **Tempo, level 5 by round:** evobot reaches level 5 at round 9 in 569 of 600 games (no variation to learn from; the 31 that never do win 19%). Humans: level 5 by round 6 in 49 of 99 games (**71% wins**), at round 7 to 8 in 14 (64%), at 9 in 9 (56%), never in 27 (37%). The gap is confounded with skill (strong players also level early), but evobot's fixed round 9 sits where the humans' slowest third is, so a level curve that reaches level 5 earlier is the cheapest lever to test.
+- Both are consistent with the 302 game (Xiaoman round 8, Dusk round 10, a burst of buys after).
+
+### Randomised profiles: first results (2026-12-01, PR #245)
+
+`botbench --sampler` draws the knobs of each game from its seed and logs them. First set, `tempo-engines` (**shipped-bot candidates**), 200 solo games from seed 700001: 77 wins (39%). By knob: engines on 37% (101 games) against off 40% (99): no effect. **Tempo, `level-curve` shift 0 to 3: 34%, 43%, 42%, 37% wins on 58, 40, 48, 54 games, and the level-5 round is 9 in every group.** So (a) the knob did nothing, and the spread between groups of the **same** profile is a measure of the noise: about ±7 points at 50 games, so differences under 10 points on 100 games mean nothing; (b) the reason is the economy: funds are 0 to 5 when the buy loop starts and an upgrade costs 8 to 13 (it drops by 1 each round it is not bought), so levelling early means not buying, which is what humans do and `level-curve` (after the buy loop) cannot. `level-first` (levels before the buy loop, and with `save` skips legacy's buying below the line) did not move the level either: the fill pass, `plan-items` and `spend-down` spend the funds too. A real tempo tactic must hold funds across all of them: next step, then add `tempo` back to the sampler.
+
+Second set, `fishing-v1` (**fishing variant**), 400 solo games from seed 710001, the Alliance push drawn at random (none / Yan / Victoria / Kjerag / Sargon, priority 1, 3 or 5, from round 1 or 4; the tempo draw was inert, see above). 145 wins (36%).
+
+| push | games | wins | that Alliance's peak Stacks: median / 90th / max | games at 100+ |
+|---|---|---|---|---|
+| none | 100 | 35% | | |
+| Kjerag | 82 | 37% | **149 / 256 / 346** | 53 |
+| Sargon | 76 | 42% | 2 / 201 / 345 | 14 |
+| Victoria | 65 | 37% | 4 / 45 / 416 | 3 |
+| Yan | 77 | 31% | 1 / 25 / 179 | 2 |
+
+- **The push costs no wins that these sample sizes can see** (31 to 42% against 35% for no push; ±7 points is noise at this size), and Kjerag, Sargon and Victoria reach 345 to 416. Goals: Kjerag 800, Sargon 500, Victoria 500. Kjerag is the Alliance the push reliably builds (a median game already at 149); Sargon and Victoria are a tail, as Yan was.
+- Priority (1, 3, 5) and start round (1, 4) show no clear effect on wins (34 to 40%) or mean peak (51 to 62).
+- Buying the Yan engines lowers wins when added to a push (33% against 41%, about 150 games each, roughly 1.9 standard errors): mildly bad, to confirm.
+- So the highscore-fishing side has a recipe for the three-hundreds (Kjerag and the tails of Sargon and Victoria) with no visible win cost; the 500 to 999 goals need the engines of their Alliances found and used, as for Yan's Dusk.
+
+### Run K1, written before it ran (2026-12-01): does buying every Kjerag member lift the Stacks? (**fishing variant**)
+
+*Why this run.* In the 82 Kjerag games of `fishing-v1`, the top quartile (peak 197+, **76% wins**) saw twice as many shop views with a Kjerag member as the bottom quartile (27 against 13 per game), bought four times as many members (14.3 against 3.4), and reached 3 members at a median of round 6; 14 of the 21 bottom games never got 3 members (win rate 24%). Stacks come mostly from `onGain` members (灵知, 雪猎, 角峰, 锏): each purchase adds layers. The push (`plan-bond`) raises the priority but the bot still passes on members it is offered.
+
+*Run.* `botbench --sampler kjerag-v1`, solo Ultimate, 300 games, seeds 720001 to 720300. Knobs drawn per game: `members` (none = control, buy = `take-members`, every offered Kjerag operator from `fromRound`), `reserve` (0, 3, 6 funds kept), `priority` (1, 3, 5), `fromRound` (1, 3). Records saved with `--layers`, knobs beside them; report: `untracked/ml-2026-12/bondreport.mjs` (written and tested on the 400 earlier games before the run).
+
+*Metrics, per knob value:* wins; Kjerag peak (median, 90th, max, games at 300+); members at rounds 6 and 9; first round with 3 members (and games that never get there); shop views with a member; member buys (by round 5); refreshes and total spend.
+
+*Predictions (to be checked, not fitted afterwards):*
+1. `members=buy` raises member buys by round 5 from about 1.3 to at least 2.5 and the median first-3 round stays at 6 or earlier in 80% of games (control: about 65%).
+2. Kjerag peak median rises from about 149 to 200 or more; 90th from 256 to 320 or more.
+3. Wins do not drop by more than 8 points against the control (noise at 150 games a side is ±8).
+4. `reserve` 6 is worse than 0 (buying is the point). `priority` and `fromRound` show no effect, as before.
+5. **If members are bought more but the peak does not move,** the bottleneck is not buying: look at copies of the `onGain` members (selling and rebuying) and at the funds spent, before another run. **If wins drop,** the board is paying for the members: read the round-by-round LP loss. **If the peak is high only in the games that saw many members,** the lever is refreshing for members (a different tactic), and I will fit peak against shop views.
+6. The goal of 800 is reached in none of the 300 games unless a game has 10 or more members; the number to watch is the 90th percentile and the 300+ count.
+
+*Result of K1 (300 games, seeds 720001 to 720300; checked against the predictions above).*
+
+| | games | wins | Kjerag peak p50 / p90 / max | 300+ | member buys per game (by r5) |
+|---|---|---|---|---|---|
+| `members=none` (control) | 149 | 40% | 145 / 253 / 403 | 6 | 11.3 (1.3) |
+| `members=buy` | 151 | 47% | 162 / 256 / 388 | 4 | 12.4 (1.3) |
+
+1. **False.** Buying every member offered did not raise the purchases (1.3 by round 5 in both): the plan push already buys the members it can afford. 2. **Not met:** peak median 162 against 145 (needed 200), p90 256 against 253; within noise. 3. **Met:** wins 47% against 40% (noise ±8). 4. **Not as predicted:** reserve 6 (49%) was not worse than 0 (43%); priority and start round no effect (as predicted). 5. **The third branch:** the peak follows the shop. Per game, the peak correlates **0.72** with the number of shop views that show a Kjerag member and 0.79 with the members bought (0.43 with the share of views bought). Split in thirds by views: fewest (14 views, buy rate 48%): peak median **28, 18% wins**; middle (22 views, 60%): 176, 49%; most (29 views, 54%): **193, 64%**. The buy rate is about half in every third. (Views also grow with the length of the game, which correlates 0.49 with the peak; the third-split is not corrected for it.)
+- **So the lever is seeing members, not buying them.** What decides the Alliance's Stacks is whether the shop shows Kjerag operators in the first rounds, and what the bot can do about that is refresh (it already refreshes 43 times a game) and level (the shop's tier mix changes with the level: Kjerag members are tiers 1 to 6). Next hypothesis (K2): refresh to find members, and the tier mix per level. A recorded game gives the odds per level for free: count member views per shop level.
+- The goals stay out of reach with this recipe: max 403 and 10 of 300 games at 300+, against 800.
+
+*K2 answered offline, no run needed (2026-12-01, `untracked/ml-2026-12/odds.mjs`, the 300 K1 games' shops).* Does the shop level change how often a Kjerag member is offered? **No:** the share of shop slots that is a Kjerag member is 8.1% (level 1), 8.4%, 13.4%, 10.8%, 9.7% (level 5); about 1 slot in 10 whatever the level (10 members, 4 to 5 slots a view), so about 4 views in 10 contain a member at level 3 to 5 and 2 in 10 at level 1. The number of views is what varies, and it is funds: per game, rounds 1 to 4 have 1 to 2 views each, rounds 10 to 14 have 5 to 10 (refreshes cost funds, and the funds pile up late). So the peak's 0.72 correlation with views is mostly **how much money the game had to refresh and buy with**, not a choice the bot makes badly, and a "refresh for members" tactic would only move spending from one place to another. Total spend per game is about 150 funds; a Kjerag member bought is about 1 purchase in 2 of those shown. **The lever is the economy: income, and what it is spent on.** The levelling result (0 to 5 funds at the buy loop against an upgrade of 8 to 13) points the same way. K2 is therefore not run; the next offline step is where funds come from and go in plain games (income per round, interest or refunds, sells, bounty cards) and how a seat that ends rich differs from one that does not.
+
+*The economy is a fixed budget (checked in `server/match/gamedata.js`, `audit.js`).* Round income is `min(3 + r, 12)`: 4, 5, 6, ... 12 from round 9, about 132 funds over 14 rounds, plus pending funds (bounties, a few operator and item effects) and sell refunds. A bot's spend per game is about 150, and its spend each round equals that round's income (nothing is left over), so **there is no income to win by cleverness: every game is the same budget, and a strategy is how it is split** between buying (2 to 6 per operator by tier), refreshing (1), levelling (8 to 13, cheaper by 1 each round it waits) and items. That makes the open question concrete: draw the split at random per game (share held for levelling, share for refreshes, share for the chosen Alliance's members) and fit the outcome; and ask which of the extra funds (pending, sells, item and operator income effects) any seat reaches. Run K3, with its predictions first, after the next sync; not before the funds-hold tactic exists (levelling cannot be sampled without it).
+
 ## Recommendation, in order
 
 1. **Classical first: goal-conditioned comps and model-based economy as new tactics** (`11` §3.2 and 3.3; `plan-bond`, `plan-engines`, `plan-items` of `08`). Tuned by racing. No ML, no new infrastructure, and it serves most of the goals (all Playstyles, Yan 9, 999 Stacks, both Funds goals, Transmitter). Single tactics move the win rate within noise (`small-effects-add-up`), so this is many small tactics with the racing as the judge, not one big one.
