@@ -22,10 +22,13 @@
 //      you answer y to "ship anyway?" or passed --skip-ci.
 //   4. the art on the art server (the first host without :no-art; the US serves no art), file by file against its
 //      own list (scripts/release-art.mjs): uploads only what it lacks or has at another size, the 4 shared lists only
-//      when their content differs, re-checks and repeats (at most 3 rounds), then the gate: every file of the
-//      release's data/assets.json on the server and public/ under 60,000 files. The clip bounds are rebuilt on the PC
-//      only when stale and uploaded only when they differ. Replaced lists are backed up first in
-//      /root/release-backups/<time>/ on the server. Sizes are printed before each upload; over 1 GB asks first.
+//      when their content differs, and a same-size file under public/assets/local when its content differs: hashed
+//      (sha256, both sides) only when the PC's copy is newer than the server's and than the last release that ended
+//      with nothing left to upload there (logs/release-art-checked.json); printed as "changed content" with its size.
+//      Re-checks and repeats (at most 3 rounds), then the gate: every file of the release's data/assets.json on the
+//      server and public/ within MAX_MANIFEST_FILES (100,000) files. The clip bounds are rebuilt on the PC only when
+//      stale and uploaded only when they differ. Replaced lists are backed up first in /root/release-backups/<time>/
+//      on the server. Sizes are printed before each upload; over 1 GB asks first.
 //   5. scripts/deploy-regions.mjs prepare on every server: prints the generation id, the private test URLs and the
 //      activate command. Never activates.
 //
@@ -33,14 +36,16 @@
 // your Windows user only (DPAPI), fed to `sudo -S` over ssh's stdin. Never on a command line, in the repo or a log.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { parseHosts, formatHosts, shQuote, statusCommand, prepare } from './deploy-regions.mjs';
 import {
-  SHARED_LISTS, CLIP_BOUNDS, ASK_ABOVE_BYTES, MAX_PACK_BYTES,
-  parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, mb,
+  SHARED_LISTS, CLIP_BOUNDS, ASK_ABOVE_BYTES, MAX_PACK_BYTES, CHECKED_FILE,
+  parseFileStats, neededArt, artPlan, differingLists, parseSha256, artGate, mb,
+  contentCandidates, changedLines, checkedSince, checkedText,
 } from './release-art.mjs';
 import { MAX_MANIFEST_FILES } from '../shared/resources.js';
 import * as sudoStore from './release-sudo.mjs';
@@ -359,8 +364,50 @@ export function parseDfAvail(res, path) {
   return { error: `could not read free space on ${path}: ${why}` };
 }
 
+/** At most this many characters per hashing command: Windows refuses a command line over 32,767. */
+export const SUMS_COMMAND_MAX = 24000;
+
+/**
+ * The commands that print the server's sha256 of `files` (paths under the app folder), read-only: the list travels
+ * inside each command, gzipped and base64-encoded (stdin carries the sudo password on some servers), cut so that no
+ * command passes SUMS_COMMAND_MAX characters. A file the server cannot read prints nothing (it then counts as
+ * differing). @param {string[]} files @returns {string[]}
+ */
+export function sumsCommands(files) {
+  const line = (batch) => {
+    const b64 = gzipSync(`${batch.join('\n')}\n`).toString('base64');
+    return `sudo bash -c ${shQuote(`cd ${APP} && echo ${b64} | base64 -d | gzip -dc | xargs -d '\\n' -r sha256sum -- 2>/dev/null; true`)}`;
+  };
+  const out = [];
+  const cut = (batch) => {
+    if (!batch.length) return;
+    const l = line(batch);
+    if (l.length <= SUMS_COMMAND_MAX) { out.push(l); return; }
+    if (batch.length === 1) throw new Error(`a path too long to hash on the server: ${batch[0].slice(0, 120)}`);
+    const half = Math.ceil(batch.length / 2);
+    cut(batch.slice(0, half)); cut(batch.slice(half));
+  };
+  // batches of about 96 KB of paths: these compress about tenfold, so most batches fit one command at once
+  for (let i = 0, batch = [], len = 0; i <= files.length; i++) {
+    const f = files[i];
+    if (f === undefined || (len + f.length + 1 > 96 * 1024 && batch.length)) { cut(batch); batch = []; len = 0; }
+    if (f !== undefined) { batch.push(f); len += f.length + 1; }
+  }
+  return out;
+}
+
+function serverSums(r, files) {
+  const sums = {};
+  for (const l of sumsCommands(files)) {
+    const got = r.capture(l);
+    if (got.status !== 0) stop(`${r.host}: cannot hash the art: ${got.stderr.trim()}`);
+    Object.assign(sums, parseSha256(got.stdout));
+  }
+  return sums;
+}
+
 function serverState(r) {
-  const list = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && find public/assets public/fonts -type f -printf '%p\\t%s\\n'`)}`);
+  const list = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && find public/assets public/fonts -type f -printf '%p\\t%s\\t%T@\\n'`)}`);
   if (list.status !== 0) stop(`${r.host}: cannot list the art: ${list.stderr.trim()}`);
   const files = [...SHARED_LISTS, CLIP_BOUNDS];
   const sums = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && sha256sum ${files.join(' ')} 2>/dev/null; true`)}`);
@@ -373,8 +420,9 @@ function serverState(r) {
   const [homeFree, appFree] = free;
   const clip = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && [ -f ${CLIP_BOUNDS} ] && head -c 400 ${CLIP_BOUNDS} && echo && sed ${shQuote(CLIP_STAMP_SED)} ${CLIP_BOUNDS} | sha256sum; true`)}`);
   const [clipHead = '', clipSum = ''] = clip.stdout.split('\n');
+  const stats = parseFileStats(list.stdout);
   return {
-    files: parseFileList(list.stdout), sums: parseSha256(sums.stdout), homeFree, appFree,
+    files: stats.sizes, mtimes: stats.mtimes, sums: parseSha256(sums.stdout), homeFree, appFree,
     clip: { ...clipInfo(clipHead), sum: clipSum.split(/\s+/)[0] || undefined },
   };
 }
@@ -453,23 +501,41 @@ async function artStep(o, runners) {
   const manifest = JSON.parse(manifestText);
   const local = walkFiles(o.root, 'public/assets/local');
   const needed = neededArt(manifest, local);
-  const pc = new Map();
-  for (const f of needed) { try { pc.set(f, statSync(join(o.root, f)).size); } catch { /* the PC lacks it */ } }
+  // read before the PC's files are: a file written after this is newer than the checked time of this release
+  const checkedAt = Date.now();
+  let checkedFileText;
+  try { checkedFileText = readFileSync(join(o.root, CHECKED_FILE), 'utf8'); } catch { /* no release checked yet */ }
+  const since = checkedSince(checkedFileText, artHost.host);
+  const pc = new Map(), pcMtime = new Map();
+  for (const f of needed) { try { const s = statSync(join(o.root, f)); pc.set(f, s.size); pcMtime.set(f, s.mtimeMs); } catch { /* the PC lacks it */ } }
   for (const f of SHARED_LISTS) { try { pc.set(f, statSync(join(o.root, f)).size); } catch { stop(`missing on the PC: ${f}`); } }
   const pcSums = Object.fromEntries([...SHARED_LISTS].map((f) => [f, sha256(join(o.root, f))]));
+  const pcArtSums = new Map();
   const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 13).replace('T', '-');
   say(`  ${artHost.host} is the art server; this release needs ${needed.size} files there`);
+  say(`  same-size local art is hashed when the PC's copy is newer than the server's${since ? ` and than ${new Date(since).toISOString().slice(0, 16).replace('T', ' ')} UTC (the last release checked on ${artHost.host}; ${CHECKED_FILE})` : ` (no release checked on ${artHost.host} yet: ${CHECKED_FILE})`}`);
 
   let srv, plan;
   for (let round = 1; ; round++) {
     srv = serverState(r);
-    plan = artPlan({ needed, pc, server: srv.files, listsDiffer: differingLists(pcSums, srv.sums) });
+    const hash = contentCandidates({ needed, pc, pcMtime, server: srv.files, serverMtime: srv.mtimes, since });
+    let changed = [];
+    if (hash.length) {
+      const nl = hash.filter((f) => /[\n\r]/.test(f));
+      if (nl.length) stop(`file names with a line break cannot be hashed on the server: ${nl.slice(0, 5).join(', ')}`);
+      let hashBytes = 0;
+      for (const f of hash) { hashBytes += pc.get(f) ?? 0; if (!pcArtSums.has(f)) pcArtSums.set(f, sha256(join(o.root, f))); }
+      changed = differingLists(Object.fromEntries(hash.map((f) => [f, pcArtSums.get(f)])), serverSums(r, hash));
+      say(`  round ${round}: same size, PC copy newer: ${hash.length} files (${mb(hashBytes)}) hashed on both sides; changed content: ${changed.length}`);
+    }
+    plan = artPlan({ needed, pc, server: srv.files, listsDiffer: differingLists(pcSums, srv.sums), changed });
     say(`  round ${round}: the server has ${srv.files.size} art files; to upload: ${plan.upload.length} files, ${mb(plan.bytes)}`);
     if (round === 1 && plan.kept.length) say(`  kept on purpose (the server's copy is the right one): ${plan.kept.length} files (release-art.mjs KEEP_SERVER_COPY)`);
     if (plan.nowhere.length) stop(`MISSING ON BOTH PC AND SERVER: ${plan.nowhere.length} files (first: ${plan.nowhere.slice(0, 5).join(', ')}). Fetch or extract them on the PC first.`);
     if (!plan.upload.length) break;
     if (round > ART_ROUNDS) stop(`after ${ART_ROUNDS} uploads the server still differs in ${plan.upload.length} files (first: ${plan.upload.slice(0, 5).join(', ')})`);
     say(folderSummary(plan.upload, pc));
+    if (plan.changed.length) say([`  same size, other content (uploaded for their content): ${plan.changed.length} files`, ...changedLines(plan.changed, pc)].join('\n'));
     const lists = plan.upload.filter((f) => SHARED_LISTS.includes(f));
     if (lists.length) say(`  shared lists replaced (backed up first): ${lists.join(', ')}`);
     if (o.dryRun) { say('  (dry run) nothing uploaded'); break; }
@@ -487,6 +553,11 @@ async function artStep(o, runners) {
   say(`  gate: missing ${gate.missing.length}, files the preload would list ${gate.preloadFiles} (limit ${MAX_MANIFEST_FILES})`);
   if (!gate.ok && !o.dryRun) stop(`the art gate failed:\n  ${gate.problems.join('\n  ')}`);
   if (!gate.ok) say(`  (dry run) a real release would stop here unless the upload above fixes it:\n    ${gate.problems.join('\n    ')}`);
+  if (!o.dryRun && !plan.upload.length && gate.ok) {
+    // every needed file now matches the server: the next release hashes only what the PC rewrites after checkedAt
+    mkdirSync(join(o.root, 'logs'), { recursive: true });
+    writeFileSync(join(o.root, CHECKED_FILE), checkedText(checkedFileText, artHost.host, checkedAt));
+  }
 
   await clipBoundsStep(o, r, srv, stamp);
   return { gate, plan };

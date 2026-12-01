@@ -7,11 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   parseReleaseArgs, githubRepo, ciDecision, ciShips, foldPlan, foldMessage, sudoLine, DEFAULT_HOSTS,
-  clipInfo, clipVerdict, stripClipStamp, unpackCommand, BACKUPS_KEPT, parseDfAvail,
+  clipInfo, clipVerdict, stripClipStamp, unpackCommand, BACKUPS_KEPT, parseDfAvail, sumsCommands, SUMS_COMMAND_MAX,
 } from '../scripts/release.mjs';
 import {
   parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, urlToPath, SHARED_LISTS,
+  parseFileStats, contentCandidates, changedLines, checkedSince, checkedText,
 } from '../scripts/release-art.mjs';
+import { gunzipSync } from 'node:zlib';
 import { MAX_MANIFEST_FILES, isPreloadFile } from '../shared/resources.js';
 import { prepareCommand, statusCommand, sudoCheckCommand } from '../scripts/deploy-regions.mjs';
 import {
@@ -46,6 +48,96 @@ describe('art diff (release-art.mjs)', () => {
     assert.deepEqual(p.nowhere, ['public/assets/gone.png']);
     assert.deepEqual(p.kept, ['public/assets/spine/op/char_4247_oxi/front/x.skel']);
     assert.ok(!p.upload.includes('public/assets/local/fx/index.json'), 'a shared list goes by content, not by size');
+  });
+
+  test('a scene.bin at the same size with other content is uploaded and printed as changed content (2026-12-01)', () => {
+    // the scene extract version 5 rewrote every scene.bin at its old size; a size-only diff kept the old ones
+    const bin = 'public/assets/local/scene/act1autochess_m03/scene.bin', json = 'public/assets/local/scene/act1autochess_m03/scene.json';
+    const listing = `${bin}\t2090668\t1764000000.1234567890\n${json}\t5000\t1764000000.5000000000\n`;
+    const { sizes, mtimes } = parseFileStats(listing);
+    const pc = new Map([[bin, 2090668], [json, 5000]]);
+    const pcMtime = new Map([[bin, 1764590000000], [json, 1764000000900]]); // scene.json: the same second as the server's
+    const hash = contentCandidates({ needed: [bin, json], pc, pcMtime, server: sizes, serverMtime: mtimes });
+    assert.deepEqual(hash, [bin], 'only the newer same-size file is hashed');
+    const changed = differingLists({ [bin]: 'a'.repeat(64) }, parseSha256(`${'b'.repeat(64)}  ${bin}\n`));
+    const p = artPlan({ needed: [bin, json], pc, server: sizes, changed });
+    assert.deepEqual(p.upload, [bin]);
+    assert.deepEqual(p.changed, [bin]);
+    assert.equal(p.bytes, 2090668);
+    assert.deepEqual(changedLines(p.changed, pc), [`    changed content     2.1 MB  ${bin}`]);
+    // the same content on both sides: nothing goes
+    const same = differingLists({ [bin]: 'a'.repeat(64) }, parseSha256(`${'a'.repeat(64)}  ${bin}\n`));
+    assert.deepEqual(artPlan({ needed: [bin, json], pc, server: sizes, changed: same }).upload, []);
+  });
+
+  test('the server list with mtimes: path, size and seconds; the old two-field lines still parse', () => {
+    const { sizes, mtimes } = parseFileStats('public/assets/a.png\t10\t1764000000.5\r\npublic/assets/b\tc.png\t7\npublic/assets/d\t3\t9\t1764000001.0000000000\n');
+    assert.deepEqual([...sizes], [['public/assets/a.png', 10], ['public/assets/b\tc.png', 7], ['public/assets/d\t3', 9]]);
+    assert.deepEqual([...mtimes], [['public/assets/a.png', 1764000000.5], ['public/assets/d\t3', 1764000001]]);
+    assert.deepEqual([...parseFileList('public/assets/a.png\t10\t1764000000.5\n')], [['public/assets/a.png', 10]]);
+  });
+
+  test('hashed only: local art, same size, the PC copy newer by a whole second and newer than the last checked release', () => {
+    const at = (s) => s * 1000;
+    const files = {
+      'public/assets/local/a.bin': [5, at(200), 5, 100.9], // newer: hashed
+      'public/assets/local/sec.bin': [5, at(100) + 900, 5, 100.1], // the same second: not hashed
+      'public/assets/local/old.bin': [5, at(90), 5, 100], // older on the PC: not hashed
+      'public/assets/local/size.bin': [6, at(200), 5, 100], // another size: goes by size, not hashed
+      'public/assets/local/new.bin': [5, at(200), undefined, undefined], // not on the server: goes anyway
+      'public/assets/spine/x.png': [5, at(200), 5, 100], // not local art: size only
+      'public/assets/local/fx/index.json': [5, at(200), 5, 100], // a shared list: by its own sha256
+      'public/assets/local/before.bin': [5, at(150), 5, 100], // newer than the server, not than the last check
+    };
+    const pc = new Map(), pcMtime = new Map(), server = new Map(), serverMtime = new Map();
+    for (const [f, [ps, pm, ss, sm]] of Object.entries(files)) {
+      pc.set(f, ps); pcMtime.set(f, pm);
+      if (ss !== undefined) { server.set(f, ss); serverMtime.set(f, sm); }
+    }
+    const needed = Object.keys(files);
+    assert.deepEqual(contentCandidates({ needed, pc, pcMtime, server, serverMtime }), ['public/assets/local/a.bin', 'public/assets/local/before.bin']);
+    assert.deepEqual(contentCandidates({ needed, pc, pcMtime, server, serverMtime, since: at(160) }), ['public/assets/local/a.bin']);
+    assert.deepEqual(contentCandidates({ needed, pc, pcMtime, server, serverMtime, keep: [/a\.bin$/] }), ['public/assets/local/before.bin']);
+    assert.deepEqual(contentCandidates({ needed, pc, pcMtime, server, serverMtime: new Map() }), [], 'no server mtime: nothing hashed');
+  });
+
+  test('changed content never overrides a kept file, and a file of another size is not reported as changed', () => {
+    const kept = 'public/assets/spine/enemy/enemy_10138_xdsnow/a.png', grown = 'public/assets/local/g.bin';
+    const p = artPlan({ needed: [kept, grown], pc: new Map([[kept, 2], [grown, 4]]), server: new Map([[kept, 2], [grown, 3]]), changed: [kept, grown] });
+    assert.deepEqual(p.upload, [grown]);
+    assert.deepEqual(p.kept, [kept]);
+    assert.deepEqual(p.changed, []);
+    const many = Array.from({ length: 45 }, (_, i) => `public/assets/local/f${i}`);
+    const lines = changedLines(many, new Map());
+    assert.equal(lines.length, 41);
+    assert.equal(lines[40], '    … and 5 more');
+  });
+
+  test('the last checked release: per server, junk read as none, other servers kept', () => {
+    assert.equal(checkedSince(undefined, 'spa'), undefined);
+    assert.equal(checkedSince('not json', 'spa'), undefined);
+    assert.equal(checkedSince('{"spa":{"at":"x"}}', 'spa'), undefined);
+    const t = checkedText('{"usspa":{"at":5}}', 'spa', 1764000000000);
+    assert.equal(checkedSince(t, 'spa'), 1764000000000);
+    assert.equal(checkedSince(t, 'usspa'), 5);
+    assert.equal(checkedSince(checkedText('[1]', 'spa', 7), 'spa'), 7);
+  });
+
+  test('server hashes: read-only commands, the list inside them, none over the Windows command-line limit', () => {
+    const decode = (l) => gunzipSync(Buffer.from(/echo ([A-Za-z0-9+/=]+) \| base64 -d \| gzip -dc \| xargs -d/.exec(l)[1], 'base64')).toString().split('\n').filter(Boolean);
+    const one = sumsCommands(['public/assets/local/scene/act1autochess_m03/scene.bin', "public/assets/local/it's.png"]);
+    assert.equal(one.length, 1);
+    assert.match(one[0], /^sudo bash -c '/);
+    assert.deepEqual(decode(one[0]), ['public/assets/local/scene/act1autochess_m03/scene.bin', "public/assets/local/it's.png"]);
+    assert.deepEqual(sumsCommands([]), []);
+    // 43,635 files (the whole local art of 2026-12-01), names that compress poorly
+    const many = Array.from({ length: 43635 }, (_, i) => `public/assets/local/fx/${(i * 2654435761 >>> 0).toString(36)}/${i.toString(36)}.png`);
+    const lines = sumsCommands(many);
+    assert.ok(lines.length > 1);
+    assert.ok(lines.every((l) => l.length <= SUMS_COMMAND_MAX), 'each command fits a Windows command line');
+    assert.deepEqual(lines.flatMap(decode), many);
+    const src = readFileSync(new URL('../scripts/release.mjs', import.meta.url), 'utf8');
+    assert.match(src, /find public\/assets public\/fonts -type f -printf '%p\\\\t%s\\\\t%T@\\\\n'/, 'the server list carries mtimes');
   });
 
   test('a kept file the server lacks altogether is uploaded', () => {

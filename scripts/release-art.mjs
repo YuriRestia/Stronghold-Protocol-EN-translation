@@ -1,5 +1,5 @@
 // scripts/release-art.mjs — (fork) the art step of scripts/release.mjs, as pure functions (no ssh, no disk writes):
-// which files the art server lacks, which it has at another size, and the gate before `prepare`.
+// which files the art server lacks, which it has at another size or with other content, and the gate before `prepare`.
 //
 // Art rules (crew-docs/deploy-runbook.md "Art rules"): the pack is worked out file by file against the server's own
 // list, never from a fixed folder list; every URL the release's data/assets.json names must be on the server
@@ -7,6 +7,13 @@
 // the live server; a file neither the PC nor the server has stops the release; nothing extra goes inside public/ (the
 // preload manifest would list it for every player, and the browser refuses a manifest over shared/resources.js
 // MAX_MANIFEST_FILES).
+//
+// Other content at the same size (2026-12-01: the scene extract version 5 rewrote every scene.bin at its old size, so
+// a size-only diff would have kept the old scene files on the server): a file under public/assets/local whose size
+// matches is hashed (sha256, both sides) only when the PC's copy is newer than the server's (whole seconds; the
+// release's tar keeps the PC's mtime, so an uploaded file is not newer again) and newer than the last release that
+// ended with nothing left to upload on that server (logs/release-art-checked.json on the PC). Every other file still
+// goes by size alone.
 import { missingAssets } from './generations.mjs';
 import { MAX_MANIFEST_FILES, isPreloadFile } from '../shared/resources.js';
 
@@ -40,20 +47,26 @@ export const ASK_ABOVE_BYTES = 1e9;
 export const MAX_PACK_BYTES = 4e9;
 
 /**
- * `find … -printf '%p\t%s\n'` output → Map(path → size).
- * @param {string} text
+ * `find … -printf '%p\t%s\t%T@\n'` output → sizes and mtimes (seconds; find's %T@ always has a fraction). A line
+ * without the mtime (`%p\t%s`) gives the size only. @param {string} text
+ * @returns {{ sizes: Map<string, number>, mtimes: Map<string, number> }}
  */
-export function parseFileList(text) {
-  const out = new Map();
+export function parseFileStats(text) {
+  const sizes = new Map(), mtimes = new Map();
   for (const line of String(text || '').split('\n')) {
     const t = line.replace(/\r$/, '');
+    const m = /^(.+)\t(\d+)\t(\d+\.\d+)$/.exec(t);
+    if (m) { sizes.set(m[1], Number(m[2])); mtimes.set(m[1], Number(m[3])); continue; }
     const i = t.lastIndexOf('\t');
     if (i <= 0) continue;
     const size = Number(t.slice(i + 1));
-    if (Number.isFinite(size)) out.set(t.slice(0, i), size);
+    if (Number.isFinite(size)) sizes.set(t.slice(0, i), size);
   }
-  return out;
+  return { sizes, mtimes };
 }
+
+/** `find … -printf '%p\t%s\n'` (or with `\t%T@`) output → Map(path → size). @param {string} text */
+export const parseFileList = (text) => parseFileStats(text).sizes;
 
 /** `/assets/a%20b.png?x` → `public/assets/a b.png`. @param {string} url */
 export const urlToPath = (url) => `public${decodeURI(String(url).split(/[?#]/)[0])}`;
@@ -74,30 +87,101 @@ export function neededArt(manifest, localFiles) {
 
 const kept = (p, keep) => keep.some((re) => re.test(p));
 
+/** The files whose content is compared at the same size: the locally extracted art. */
+export const CONTENT_CHECKED = /^public\/assets\/local\//;
+
 /**
- * What to upload. A file goes in the pack when the PC has it and the server lacks it or has another size; the shared
- * lists go by content (`listsDiffer`), never by size; a KEEP_SERVER_COPY file never goes.
- * @param {{ needed: Iterable<string>, pc: Map<string, number>, server: Map<string, number>, listsDiffer?: Iterable<string>, keep?: readonly RegExp[] }} o
- *   pc: the PC's size of each needed file (absent: the PC lacks it)
- * @returns {{ upload: string[], bytes: number, nowhere: string[], kept: string[] }}
- *   nowhere: needed, on neither side (stops the release)
+ * The same-size files worth hashing: under CONTENT_CHECKED, at the same size on both sides, the PC's copy newer than
+ * the server's (whole seconds: tar and the two file systems keep different fractions) and newer than `since` (the
+ * last release that ended with nothing left to upload on that server; absent: no such release). A shared list or a
+ * KEEP_SERVER_COPY file never.
+ * @param {{ needed: Iterable<string>, pc: Map<string, number>, pcMtime: Map<string, number>, server: Map<string, number>,
+ *   serverMtime: Map<string, number>, since?: number, keep?: readonly RegExp[] }} o
+ *   pcMtime: ms (Node's mtimeMs); serverMtime: seconds (find's %T@); since: ms
+ * @returns {string[]}
  */
-export function artPlan({ needed, pc, server, listsDiffer = [], keep = KEEP_SERVER_COPY }) {
-  const upload = new Set(), keptOut = [], nowhere = [];
+export function contentCandidates({ needed, pc, pcMtime, server, serverMtime, since, keep = KEEP_SERVER_COPY }) {
   const lists = new Set(SHARED_LISTS);
+  const out = [];
+  for (const f of needed) {
+    if (!CONTENT_CHECKED.test(f) || lists.has(f) || kept(f, keep)) continue;
+    const size = pc.get(f);
+    if (size === undefined || server.get(f) !== size) continue;
+    const mine = pcMtime.get(f), theirs = serverMtime.get(f);
+    if (mine === undefined || theirs === undefined) continue;
+    if (Math.floor(mine / 1000) <= Math.floor(theirs)) continue;
+    if (since !== undefined && mine <= since) continue;
+    out.push(f);
+  }
+  return out.sort();
+}
+
+/**
+ * What to upload. A file goes in the pack when the PC has it and the server lacks it, has another size, or has the
+ * same size and other content (`changed`: the contentCandidates whose sha256 differs); the shared lists go by content
+ * (`listsDiffer`), never by size; a KEEP_SERVER_COPY file never goes.
+ * @param {{ needed: Iterable<string>, pc: Map<string, number>, server: Map<string, number>, listsDiffer?: Iterable<string>,
+ *   changed?: Iterable<string>, keep?: readonly RegExp[] }} o
+ *   pc: the PC's size of each needed file (absent: the PC lacks it)
+ * @returns {{ upload: string[], bytes: number, nowhere: string[], kept: string[], changed: string[] }}
+ *   nowhere: needed, on neither side (stops the release); changed: uploaded for their content alone (same size)
+ */
+export function artPlan({ needed, pc, server, listsDiffer = [], changed = [], keep = KEEP_SERVER_COPY }) {
+  const upload = new Set(), keptOut = [], nowhere = [], changedOut = [];
+  const lists = new Set(SHARED_LISTS);
+  const differ = new Set(changed);
   for (const f of needed) {
     if (lists.has(f)) continue;
     const mine = pc.get(f), theirs = server.get(f);
     if (mine === undefined) { if (theirs === undefined) nowhere.push(f); continue; }
-    if (theirs === mine) continue;
+    const sameSize = theirs === mine;
+    if (sameSize && !differ.has(f)) continue;
     if (theirs !== undefined && kept(f, keep)) { keptOut.push(f); continue; }
     upload.add(f);
+    if (sameSize) changedOut.push(f);
   }
   for (const f of listsDiffer) upload.add(f);
   const list = [...upload].sort();
   let bytes = 0;
   for (const f of list) bytes += pc.get(f) ?? 0;
-  return { upload: list, bytes, nowhere: nowhere.sort(), kept: keptOut.sort() };
+  return { upload: list, bytes, nowhere: nowhere.sort(), kept: keptOut.sort(), changed: changedOut.sort() };
+}
+
+/**
+ * The lines a release prints for the files uploaded for their content alone: size and path, at most `max`.
+ * @param {string[]} changed @param {Map<string, number>} pc @param {number} [max]
+ */
+export function changedLines(changed, pc, max = 40) {
+  const lines = changed.slice(0, max).map((f) => `    changed content  ${mb(pc.get(f) ?? 0).padStart(9)}  ${f}`);
+  if (changed.length > max) lines.push(`    … and ${changed.length - max} more`);
+  return lines;
+}
+
+/** Where the PC keeps, per art server, the last release that ended with nothing left to upload (logs/ is not in git). */
+export const CHECKED_FILE = 'logs/release-art-checked.json';
+
+/**
+ * The time (ms) of the last release that ended with nothing left to upload on `host`, from CHECKED_FILE's text
+ * (`{ "<host>": { "at": <ms> } }`); anything else: undefined (every newer same-size file is hashed).
+ * @param {string | undefined} text @param {string} host
+ */
+export function checkedSince(text, host) {
+  try {
+    const at = JSON.parse(String(text))?.[host]?.at;
+    return Number.isFinite(at) && at > 0 ? at : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * CHECKED_FILE's new text with `host` checked at `at` (ms); the other hosts kept, at most 16 in all.
+ * @param {string | undefined} text @param {string} host @param {number} at
+ */
+export function checkedText(text, host, at) {
+  let all = {};
+  try { const j = JSON.parse(String(text)); if (j && typeof j === 'object' && !Array.isArray(j)) all = j; } catch { /* a new file */ }
+  const out = { [host]: { at } };
+  for (const [h, v] of Object.entries(all)) if (h !== host && Object.keys(out).length < 16) out[h] = v;
+  return `${JSON.stringify(out, null, 2)}\n`;
 }
 
 /**
