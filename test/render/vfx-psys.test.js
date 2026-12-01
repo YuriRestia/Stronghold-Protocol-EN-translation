@@ -260,7 +260,7 @@ describe('simulation', () => {
   });
 
   test('(fork) limit velocity: dampen is per 1/30 s, so a damped slide goes as far at any frame rate (Unity\'s ClampVelocityModule::Update)', () => {
-    // the Steam Knight's shot ring: velocity over lifetime x 3, limit 0, dampen 0.3, life 0.15 s
+    // a damped shot ring: velocity over lifetime x 3, limit 0, dampen 0.3, life 0.15 s
     const E = { m_Bursts: [{ time: 0, countCurve: 1, cycleCount: 1, repeatInterval: 0.01, probability: 1 }] };
     const slide = (dt) => {
       const p = new PSys(compileSystem(sys({ I: { startLifetime: 5 }, E,

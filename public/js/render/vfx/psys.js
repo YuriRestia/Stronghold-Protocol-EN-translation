@@ -888,8 +888,8 @@ export class PSys {
       // is 1 − (1 − dampen)^(dt · 30): the module's dampen holds for a 1/30 s step, the same per second at any frame rate
       // [src: official UnityPlayer.dll 2021.3.39 game build with its UnityPlayer.pdb: ClampVelocityModule::Update, RVA
       // 0xAFBA40 — 1 − dampen, |dt| × 30.0, powf, then 1 − that]. Taken raw each step, a fast screen damped the excess more
-      // often and a slide stopped short: the Steam Knight's shot rings stood still at 1x on the user's monitor and slid
-      // only when stepped tick by tick (the user, 2026-11-30: "all rings just kinda dont move back anymore")
+      // often and a slide stopped short: a damped ring effect stood still at 1x on a fast monitor and slid only when
+      // stepped tick by tick (found 2026-11-30)
       if (L) {
         const damp = L.dampen >= 1 ? 1 : L.dampen <= 0 ? 0 : 1 - Math.pow(1 - L.dampen, h * 30);
         let tx = vx + ax, ty = vy + ay, tz = vz + az;
