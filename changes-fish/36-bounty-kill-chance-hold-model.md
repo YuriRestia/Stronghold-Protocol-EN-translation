@@ -1,0 +1,1 @@
+- 机变赏金：AI 的命中率估算现在与实际布阵模型（Layout）共享「阻挡时长」逻辑，修正链式第二阻挡位或奶妈覆盖阻挡位时命中率被严重低估的问题（evenifyouforget/Stronghold-Protocol-EN#29, #36）。
