@@ -55,3 +55,17 @@ test('Mimic Matter: not limited by the Dispatch Center Level (an operator above 
   assert.ok(tiers.length > 0, 'it grants something');
   assert.ok(tiers.some((t) => t > 1), `tiers granted at level 1: ${[...new Set(tiers)].sort()}`);
 });
+
+test('Transmitter: offers Operators of the bearer\'s Tier whatever the Dispatch Center Level', REAL, () => {
+  const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', humans: 1, seed: 3, fake: true }).start();
+  h.toPrep(1);
+  const ps = h.ps('p_0');
+  ps.shop.level = 1;
+  const bearer = ps.acquireChess('chess_char_6_11_a', { source: 'test' });
+  const item = ps.acquireItem('chess_item_5_04_e_a', { source: 'test' });
+  assert.deepEqual(h.m.handle('p_0', { t: 'g.equip', itemUid: item.uid, targetUid: bearer.uid }), { ok: true });
+  const gd = ps.gd || h.m.gd;
+  const tiers = ps.offers.flatMap((o) => o.slots.map((s) => gd.tierOf(s.id)));
+  assert.equal(tiers.length, 2, 'two Operators are offered');
+  assert.ok(tiers.every((t) => t === 6), `tiers offered at level 1: ${tiers}`);
+});
