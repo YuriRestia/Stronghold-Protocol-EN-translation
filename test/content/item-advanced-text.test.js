@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeMatch } from '../match/harness.js';
 import { hasGeneratedData } from '../../server/sim/simdata.js';
-import { ADVANCED_ITEM_NOTES, advancedItemNote } from '../../public/js/ui/itemAdvancedText.js';
+import { ADVANCED_ITEM_NOTES, ADVANCED_TAG, advancedItemNotes } from '../../public/js/ui/itemAdvancedText.js';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../../public/js/ui/gameLogic.js';
 
 const REAL = { skip: !hasGeneratedData() };
@@ -17,16 +17,16 @@ test('the setting is off by default, only a real true turns it on, and the norma
   assert.equal(sanitizeSettings({}).advancedItemText, false);
   assert.equal(sanitizeSettings({ advancedItemText: 'yes' }).advancedItemText, false);
   assert.equal(sanitizeSettings({ advancedItemText: true }).advancedItemText, true);
-  assert.equal(advancedItemNote(SC), advancedItemNote('chess_item_2_06_e_b'));
-  assert.ok(advancedItemNote(SC));
-  assert.equal(advancedItemNote('chess_item_1_05_e_a'), null, 'an item without a line shows nothing extra');
-  assert.equal(advancedItemNote(undefined), null);
+  assert.deepEqual(advancedItemNotes(SC), advancedItemNotes('chess_item_2_06_e_b'));
+  assert.equal(advancedItemNotes(SC).length, 2, 'its own line and the shared deck line');
+  assert.deepEqual(advancedItemNotes('chess_item_1_05_e_a'), [], 'an item without a line shows nothing extra');
+  assert.deepEqual(advancedItemNotes(undefined), []);
 });
 
 test('every advanced line is in every language pack', () => {
   for (const lang of ['en', 'ja', 'ko', 'zh-TW']) {
     const pack = JSON.parse(readFileSync(new URL(`../../public/i18n/${lang}.json`, import.meta.url), 'utf8'));
-    for (const key of [...Object.values(ADVANCED_ITEM_NOTES), '进阶道具说明']) assert.ok(pack[key], `${lang}: ${key}`);
+    for (const key of [...new Set(Object.values(ADVANCED_ITEM_NOTES).flat()), ADVANCED_TAG, '进阶道具说明']) assert.ok(pack[key], `${lang}: ${key}`);
   }
 });
 
@@ -68,4 +68,22 @@ test('Transmitter: offers Operators of the bearer\'s Tier whatever the Dispatch 
   const tiers = ps.offers.flatMap((o) => o.slots.map((s) => gd.tierOf(s.id)));
   assert.equal(tiers.length, 2, 'two Operators are offered');
   assert.ok(tiers.every((t) => t === 6), `tiers offered at level 1: ${tiers}`);
+});
+
+test('the shared deck line: a sold-out deck gives Simple Communicator nothing, but Mimic Matter still draws (it ignores the copies left)', REAL, () => {
+  const run = (itemId) => {
+    const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', humans: 1, seed: 5, fake: true }).start();
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.shop.level = 6;
+    for (const e of h.m.pool.entries.values()) e.left = 0;
+    const bearer = ps.acquireChess('chess_char_6_11_a', { source: 'test', fromPool: false });
+    const item = ps.acquireItem(itemId, { source: 'test' });
+    const owned = () => [...ps.board.values(), ...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'chess').length;
+    const n0 = owned();
+    assert.deepEqual(h.m.handle('p_0', { t: 'g.equip', itemUid: item.uid, targetUid: bearer.uid }), { ok: true });
+    return owned() - n0;
+  };
+  assert.equal(run(SC), 0, 'weighted by the copies left: nothing when none are left');
+  assert.equal(run(MM), 1, 'Mimic Matter: equally likely, even at 0 copies');
 });
