@@ -205,6 +205,7 @@
 .dsec { display: flex; flex-direction: column; gap: .08rem; }
 .dsec__title { display: flex; align-items: baseline; gap: .1rem; font-size: calc(.17 * var(--t)); font-weight: 700; color: var(--mint-400); padding-bottom: .04rem; border-bottom: 1px solid var(--line); }
 .dtext { font-size: calc(.15 * var(--t)); line-height: 1.65; color: var(--text-md); }
+.dtext--advanced { margin-top: calc(.08 * var(--t)); padding-left: calc(.1 * var(--t)); border-left: 2px solid var(--accent, currentColor); }
 .dskill { display: flex; gap: .12rem; align-items: center; }
 .dskill__icon { width: .62rem; height: .62rem; flex: none; object-fit: cover; border: 1px solid var(--line-3); background: #0a0d0c; }
 .dskill__icon--empty { display: grid; place-items: center; }
