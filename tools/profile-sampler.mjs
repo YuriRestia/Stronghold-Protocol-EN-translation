@@ -20,6 +20,10 @@ const SPACES = {
   'fishing-v1': { shipped: false, tempo: [0], engines: ['none', 'yan'], bond: ['none', 'yanShip', 'victoriaShip', 'kjeragShip', 'sargonShip'], priority: [1, 3, 5], fromRound: [1, 4] },
   // Kjerag (a fishing variant): evobot + a Kjerag push + whether to buy every member offered (ai-players/13 "Run K1")
   'kjerag-v1': { shipped: false, tempo: [0], engines: ['none'], bond: ['kjeragShip'], priority: [1, 3, 5], fromRound: [1, 3], members: ['none', 'buy'], reserve: [0, 3, 6] },
+  // K3 (shipped-bot candidates): how the fixed budget is split, evobot's own knobs. `refresh` caps the refreshes per prep
+  // (legacy-buy maxRefreshes; evobot makes about 44 a game, 30% of its funds), `level5` is the round Level 5 is first wanted
+  // (legacy-level level5From), `itemsReserve` the funds plan-items keeps (ai-players/13 "Run K3").
+  'alloc-v1': { shipped: true, tempo: [0], engines: ['none'], bond: ['none'], priority: [3], fromRound: [1], refresh: [2, 4, 8, 16], level5: [8, 9, 11], itemsReserve: [3, 9, 15] },
 };
 export const SAMPLER_SPACES = Object.freeze(Object.keys(SPACES));
 
@@ -34,6 +38,7 @@ export function sampleProfile(space, seed) {
   if (!sp) throw new Error(`unknown sampler space ${space}; spaces: ${SAMPLER_SPACES.join(', ')}`);
   const r = rng(seed >>> 0), pick = (a) => a[Math.floor(r() * a.length)];
   const knobs = { space, tempo: pick(sp.tempo), engines: pick(sp.engines), bond: pick(sp.bond), priority: pick(sp.priority), fromRound: pick(sp.fromRound) };
+  if (sp.refresh) { knobs.refreshCap = pick(sp.refresh); knobs.level5From = pick(sp.level5); knobs.itemsReserve = pick(sp.itemsReserve); }
   if (sp.members) { knobs.members = pick(sp.members); knobs.reserve = pick(sp.reserve); if (knobs.members === 'none') knobs.reserve = 0; }
   if (knobs.bond === 'none') { knobs.priority = 0; knobs.fromRound = 0; } // not drawn: keep the column honest
   const tactics = [];
@@ -41,7 +46,8 @@ export function sampleProfile(space, seed) {
   if (knobs.bond !== 'none') tactics.push({ tactic: 'plan-bond', params: { bond: knobs.bond, priority: knobs.priority, fromRound: knobs.fromRound } });
   if (knobs.members === 'buy') tactics.push({ tactic: 'take-members', params: { bond: knobs.bond, fromRound: knobs.fromRound, reserve: knobs.reserve, perPrep: 4 } });
   if (knobs.engines === 'yan') tactics.push({ tactic: 'take-engines', params: { set: 'yan', fromRound: 1, reserve: 0 } });
-  tactics.push({ tactic: 'sell-singles', params: { fromRound: 9, maxTier: 2 } }, { tactic: 'plan-items', params: { set: 'both', fromRound: 5, reserve: 9 } });
+  if (knobs.refreshCap != null) tactics.push({ tactic: 'legacy-buy', params: { maxRefreshes: knobs.refreshCap } }, { tactic: 'legacy-level', params: { level5From: knobs.level5From } });
+  tactics.push({ tactic: 'sell-singles', params: { fromRound: 9, maxTier: 2 } }, { tactic: 'plan-items', params: { set: 'both', fromRound: 5, reserve: knobs.itemsReserve ?? 9 } });
   return { def: { id: 'sampled', tactics }, knobs };
 }
 
