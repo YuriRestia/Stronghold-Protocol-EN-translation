@@ -11,7 +11,7 @@ import { N_ } from '../../../shared/i18n.js';
 /** item base id (without the `_a` / `_b` normal / golden suffix) → the language-pack key of its advanced line. */
 export const ADVANCED_ITEM_NOTES = Object.freeze({
   chess_item_2_06_e: N_('进阶：只会获得阶级不高于当前调度中心等级的干员。没有符合条件的干员时，道具照常消耗，什么也得不到。'),
-  chess_item_5_05_e: N_('进阶：两种结果（第三个同名干员，或随机的同盟约干员）都不受调度中心等级限制，可能获得高于当前等级的干员。'),
+  chess_item_5_05_e: N_('进阶：不受调度中心等级限制（任何时候都可能获得 6 阶干员）。'),
   chess_item_5_08_e: N_('进阶：不受调度中心等级限制。新干员高 1 阶，可以属于任何盟约；6 阶干员会变成另一个 6 阶干员。'),
 });
 
