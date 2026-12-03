@@ -92,6 +92,16 @@ const skillIndex = (u) => {
   return Number.isInteger(i) ? i : null;
 };
 
+/** 【起飞】 Takes Off (Rosa W, Typhon V): while the skill is active, +2 targets, ASPD -30, ATK scale x2, and the attack binds its target 5 s (unbound first). */
+function takesOff(battle, u, key) {
+  liveBuff(battle, u, key, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
+  u.fishUnboundFirst = () => skillBusy(u);
+  battle.on('hit', (c) => {
+    if (c.source !== u || c.target?.side !== 'enemy' || !c.target.alive || !isMainHit(c.dmg) || !skillBusy(u)) return;
+    battle.applyStatus(c.target, 'bind', { duration: 5, source: u });
+  }, { owner: u });
+}
+
 const INSTALL = {
   // ATK and ASPD balanced (+1 % ATK = +1 ASPD): the ATK % and ASPD bonuses are summed and split evenly, the ASPD half
   // capped at +500 (the excess stays on ATK); ASPD +100 from 10 s after each deployment (in the sum). Applied last in
@@ -103,6 +113,44 @@ const INSTALL = {
     u.fishStatPost = typhonBalance;
     u.markDirty();
     maxSpAtFirstSkillEnd(battle, u);
+  },
+
+  // Typhon V (Kjerag anchor): [Kjerag]; Takes Off. Combos need that operator on her player's board this battle (the match gives
+  // the Alliances: PlayerState.battleInput applies them for the battle only, so they can switch on an Alliance or a higher tier):
+  //   Silverash the Reignfrost: Arts damage, +3 arrows a barrage, 4 Sign.   Pramanix the Prerita: 5 % ATK Burn on her attacks, 3 SP to
+  //   Pramanix per attack, 2 Sign.   Degenbrecher: 2 Sign (the assist barrage on a Kjerag cast: not built yet).
+  // Sign: each S3 barrage spends one, +1 stack to each of her own Alliances that is active (Kjerag, the combo ones); at most the
+  // Sign she has; the count is back each round (a battle is one round). [DRAFT]
+  uniequip_fishv_typhon(battle, u) {
+    takesOff(battle, u, `${KEY}:typhonV`);
+    const SVASH = 'char_1045_svash2', PRAM = 'char_1046_sbell2', DEG = 'char_4116_blkkgt';
+    const charOf = (a) => a.def?.charId ?? a.def?.raw?.charId ?? null;
+    const mates = (id) => battle.units.filter((a) => a.kind === 'op' && a.ownerId === u.ownerId && a !== u && charOf(a) === id);
+    let sign = 0, armed = false;
+    const arm = () => {
+      if (armed) return;
+      armed = true;
+      const sv = mates(SVASH).length > 0, pr = mates(PRAM).length > 0, dg = mates(DEG).length > 0;
+      sign = (sv ? 4 : 0) + (pr ? 2 : 0) + (dg ? 2 : 0);
+      if (sv) { if (u.profile) u.profile.dmgType = 'arts'; u.fishRainExtra = 3; }
+      u.fishPram = pr;
+    };
+    battle.on('battleStart', arm, { owner: u });
+    battle.on('typhonRain', (c) => {
+      if (c.unit !== u || sign <= 0) return;
+      sign--;
+      stackOwn(battle, u, 1);
+    }, { owner: u });
+    // Pramanix combo: 5 % ATK Burn on every one of her damage hits (a normal hit, each arrow of a barrage); 3 SP to Pramanix per attack
+    // (a normal attack, or one S3 barrage: its arrows do not each count). [DRAFT: the wording of "per attack" is Fish's to confirm]
+    battle.on('hit', (c) => {
+      if (c.source !== u || c.target?.side !== 'enemy' || !c.target.alive || !u.fishPram) return;
+      if (!isMainHit(c.dmg) && ![...(c.dmg?.tags ?? [])].includes('typhon:rain')) return;
+      battle.dealElementDamage({ source: u, target: c.target, element: 'burn', amount: u.s.atk * 0.05, tags: ['module', 'fishTyphonV'] });
+    }, { owner: u });
+    const pramSp = () => { for (const a of mates(PRAM)) if (a.alive && a.deployed && a.skill && !a.skill.noSkill) a.skill.gainSp?.(3, 'module', false); };
+    battle.on('attack', (c) => { if (c.attacker === u && u.fishPram && !(u.skill?.id === 'skchr_typhon_3' && skillBusy(u))) pramSp(); }, { owner: u });   // S3: the barrage counts, below
+    battle.on('typhonRain', (c) => { if (c.unit === u && u.fishPram) pramSp(); }, { owner: u });
   },
 
   // attacks inflict Cold; on a Frozen target, shatter every enemy within 1 tile: Freeze removed, Stun 4 s, physical
@@ -625,12 +673,7 @@ const INSTALL = {
   // an enemy that dies in her range gives +5 stacks to her active Alliances, 10 times per battle [DRAFT: the stacks are not
   // tied to the skill; +5 and not +2 as asked by Fish 2026-11-25: 50 a battle = Siege W's 50 a round]
   uniequip_fishw_poca(battle, u) {
-    liveBuff(battle, u, `${KEY}:pocaW`, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
-    u.fishUnboundFirst = () => skillBusy(u);
-    battle.on('hit', (c) => {
-      if (c.source !== u || c.target?.side !== 'enemy' || !c.target.alive || !isMainHit(c.dmg) || !skillBusy(u)) return;
-      battle.applyStatus(c.target, 'bind', { duration: 5, source: u });
-    }, { owner: u });
+    takesOff(battle, u, `${KEY}:pocaW`);
     // "in her range" is the engine's own test (an enemy's body covers tiles, so its centre rounded to a tile is not it): the enemies
     // in range at the last tick, checked when one dies
     let kills = 0, inRange = new Set();

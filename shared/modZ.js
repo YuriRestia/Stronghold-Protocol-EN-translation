@@ -30,6 +30,9 @@ export const MODZ = Object.freeze([
     name: N_('提丰的Z型调整'), desc: N_('获得【精准】盟约身份；自动平衡攻击力与攻击速度（攻击力+1%视为攻击速度+1；攻击速度最多+500，超出部分保留为攻击力）；部署10秒后攻击速度+100；每场战斗中第一次技能结束后，立即获得满额技力') },
   { charId: 'char_2012_typhon', code: 'typhon', kind: 'W', type: 'SIE-W', attr: { maxHp: 300, atk: 150, aspd: 10 },
     name: N_('提丰的W型调整'), desc: N_('攻击使目标寒冷；若目标已冻结，改为使其周围1格内的所有敌人碎冰：解除冻结，晕眩4秒并使其受到的物理伤害+40%，持续4秒；非首领回合、非联防阶段：本回合最先倒下的30名敌人会重新加入敌潮（从各自路线的起点出发），重新加入的敌人最大生命+100%、攻击力-70%，漏怪时不扣除生命值，不会传递到联防阶段，也不提供赏金') },
+
+  { charId: 'char_2012_typhon', code: 'typhon', kind: 'V', type: 'SIE-V', attr: { maxHp: 200, atk: 150, aspd: 20 }, bonds: ['kjeragShip'],
+    name: N_('提丰的V型调整'), desc: N_('获得【谢拉格】盟约身份；晋升或获得精英时进行一次特殊刷新，从3名干员中选择1名（优先凛御银灰，其次谢拉格干员，最后其他干员）。\n【起飞】：技能期间，攻击目标数+2，攻击速度-30，攻击倍率×2（与同类效果相乘），攻击使目标束缚5秒（优先束缚未被束缚的目标）。\n联动（战场上有对应干员时生效，多名时全部联动但加成只获得一次；联动赋予的盟约身份只在战斗中有效，可激活原本未激活的盟约或更高人数的效果）：\n凛御银灰：提丰与凛御银灰获得【奥术】与【灵巧】盟约身份；提丰的伤害类型变为法术；三技能箭雨增加3支箭；战斗开始时获得4个【印记】。\n圣聆初雪：提丰与圣聆初雪获得【精准】与【坚守】盟约身份；提丰每次命中额外造成攻击力5%的灼燃损伤（三技能每支箭都算），每次攻击为圣聆初雪回复3点技力（三技能一轮箭雨只算一次攻击，协同攻击同理）；战斗开始时获得2个【印记】。\n锏：提丰与锏获得【突袭】与【不屈】盟约身份；任意谢拉格干员开启技能时，提丰在其攻击范围内进行一次协同攻击（与她三技能的箭雨相同）；战斗开始时获得2个【印记】。\n【印记】：提丰发射三技能箭雨（含协同攻击）时，消耗1个印记，使提丰所有已激活的盟约层数+1；每回合重置。') },
   // Kal'tsit Esperanta has no official module at all: `anyForm` lets withModZ add hers to a form without modules. `keepAssist`: her
   // 协防干员 (emptyShip) stays beside the granted alliances; `grants`: how many more alliances an obtained / promoted elite gains
   // (the highest-stacked active ones she is not in: PlayerState.grantModZBonds); the DR and the starting SP are the sim's.

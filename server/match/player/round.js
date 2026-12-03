@@ -207,6 +207,25 @@ export class PlayerRound {
         units.push(u);
       }
     }
+    // (Fish Edition) Mod V Typhon: her combos' Alliances count in this battle only: put them on the pieces (and on the units), count the
+    // bonds, put everything back. Nothing is left on the player, so the rest phase and the shop never see them.
+    const combos = this.typhonVCombos();
+    let battleBonds = this.bonds;
+    if (combos.size) {
+      const saved = new Map();
+      for (const [piece, bonds] of combos) { saved.set(piece, piece.grantedBonds); piece.grantedBonds = [...(piece.grantedBonds ?? []), ...bonds.filter((b) => !(piece.grantedBonds ?? []).includes(b))]; }
+      const before = this.bonds;
+      try {
+        battleBonds = computeBonds(this.gd, this);
+        for (const u of units) {
+          const piece = [...combos.keys()].find((p) => p.uid === u.uid);
+          if (piece) u.grantedBonds = piece.grantedBonds.slice();
+        }
+      } finally {
+        for (const [piece, old] of saved) { if (old === undefined) delete piece.grantedBonds; else piece.grantedBonds = old; }
+        this.bonds = before;
+      }
+    }
     const bandProgress = this.bandProgressView();
     return {
       playerId: this.playerId,
@@ -214,7 +233,7 @@ export class PlayerRound {
       side,
       colOffset,
       units,
-      bonds: bondSnapshot(reached ? this.bondsView() : this.bonds),
+      bonds: bondSnapshot(reached ? (combos.size ? bondsWithGains(battleBonds, this.pendingLayerGains, layerCapOf(this.m.lobbyRules)) : this.bondsView()) : battleBonds),
       bandId: this.bandId,
       ...(bandProgress ? { bandProgress } : {}),
       playerEffects: this.effects.filter((e) => e.battle !== false).map((e) => ({

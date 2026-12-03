@@ -13,6 +13,14 @@ import { noteGained } from '../autoAward.js';
 import { pieceBonds } from '../bondsMeta.js';
 import { modZOf } from '../../../shared/modZ.js';
 
+/** (Fish Edition) Mod V Typhon: the partners she combos with, and the two Alliances she and each partner share for the battle. */
+const TYPHON_V = 'char_2012_typhon', TYPHON_V_MODULE = 'uniequip_fishv_typhon';
+const TYPHON_V_COMBOS = {
+  char_1045_svash2: ['arcaneShip', 'skillfulShip'], // Silverash the Reignfrost: Arcane, Agile
+  char_1046_sbell2: ['preciShip', 'steadShip'],     // Pramanix the Prerita: Precision, Durable
+  char_4116_blkkgt: ['raidShip', 'indomShip'],      // Degenbrecher: Raid, Resilient
+};
+
 /** (Fish Edition) Mod V Viviana: the free Nearl (1-star) and the Alliance each of the three is granted. */
 const MODV_NEARL = 'chess_char_6_17_a';
 const MODV_BONDS = { char_4064_mlynar: 'steadShip', char_1014_nearl2: 'swiftShip', char_4116_blkkgt: 'raidShip' };
@@ -177,6 +185,29 @@ export class PlayerAcquire {
       if (!Array.isArray(p.grantedBonds)) p.grantedBonds = [];
       if (!p.grantedBonds.includes(bond)) p.grantedBonds.push(bond);
     }
+  }
+
+  /**
+   * (Fish Edition) Mod V Typhon: the Alliances her combos give for ONE battle, as Map(piece -> [bond ids]). An elite Typhon on
+   * the board with the module equipped and a partner on the board (any copy of Silverash the Reignfrost, Pramanix the Prerita,
+   * Degenbrecher): she and every such partner gain the pair's two Alliances. The caller (battleInput) puts them on the pieces
+   * only while it counts the bonds, so they can switch on an Alliance or a higher tier in the battle and are gone in prep.
+   * @returns {Map<any, string[]>}
+   */
+  typhonVCombos() {
+    const out = new Map();
+    const onBoard = [...this.board.values()].filter((p) => p && p.kind === 'chess');
+    const charOf = (p) => this.diyPickOf(p.id)?.charId ?? this.gd.chess(p.id)?.charId;
+    const typhons = onBoard.filter((p) => this.gd.isGolden(p.id) && this.diyPickOf(p.id)?.charId === TYPHON_V
+      && this.diyPickOf(p.id)?.uniEquipId === TYPHON_V_MODULE);
+    if (!typhons.length) return out;
+    const add = (p, bonds) => { const cur = out.get(p) ?? []; for (const b of bonds) if (!cur.includes(b)) cur.push(b); out.set(p, cur); };
+    for (const [charId, bonds] of Object.entries(TYPHON_V_COMBOS)) {
+      const partners = onBoard.filter((p) => charOf(p) === charId);
+      if (!partners.length) continue;
+      for (const p of [...typhons, ...partners]) add(p, bonds);
+    }
+    return out;
   }
 
   /** Promote a normal chess piece to its elite in place (升华, 博士投影). Takes extra pool copies when available. */
