@@ -111,4 +111,11 @@ export const EVO_PROFILES = Object.freeze([
     { tactic: SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
     { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
   ] }),
+  // (fork) rlbot #197 I7: the rlbot line starts as evobot's tactics under its own id, so evobot stays frozen (Fish,
+  // 2026-11-25). The research so far (ai-players/13: H1, K3) found nothing that beats them, so nothing is added yet;
+  // a technique that earns its place goes here. Not in ROOM_BOTS (the AI popup) until it differs from evobot.
+  defineProfile({ id: 'rlbot', tactics: [
+    { tactic: SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
+    { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
+  ] }),
 ]);
