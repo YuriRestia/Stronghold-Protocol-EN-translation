@@ -274,7 +274,7 @@ public/assets/ ─────────▶ public/js/render/, public/js/audio
 - **Lint and types.** `npm run lint` is a correctness-only ESLint (`eslint.config.js`: warnings are allowed, errors
   are not); `npm run typecheck` checks a JSDoc slice (`jsconfig.json`; `types/README.md` says how to widen it). CI
   (`.github/workflows/ci.yml`) runs both once per run, and the tests in one of two tiers (GitHub #43): the full tier
-  (pushes to main, pull requests into main) on Ubuntu and Windows with Node 22 and 24, each split over 3 runners
+  (pushes to dev-0.2, pull requests into dev-0.2) on Ubuntu and Windows with Node 22 and 24, each split over 3 runners
   (`tools/test-tier.mjs --shard k/3`), summed up in the `full CI` check; the quick tier (pull requests into any other branch:
   `mini/*`, a stack) on one Ubuntu runner without the slow files (`npm run test:quick`), summed up in `quick CI`.
 - **Tests.** `npm test` runs every suite that needs no browser (`node --test` over the test files; a bare `node --test`

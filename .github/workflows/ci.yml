@@ -1,14 +1,14 @@
 name: CI
 
 # Two tiers (GitHub #43). The full tier (job `test`, 4 shards × Ubuntu/Windows on Node 22, plus `node24` and `golden`;
-# the `full CI` check) runs on pushes to main, pull requests into main and by hand. The quick tier (job `quick`, one
+# the `full CI` check) runs on pushes to dev-0.2, pull requests into dev-0.2 and by hand. The quick tier (job `quick`, one
 # Ubuntu runner without the slow test files, the `quick CI` check) runs on pull requests into any other branch — a mini/*
-# branch, or the branch below in a stack: what they collect reaches main in a pull request of its own, which runs the
+# branch, or the branch below in a stack: what they collect reaches dev-0.2 in a pull request of its own, which runs the
 # full tier. Pushes to other branches run nothing: a branch with a pull request already gets its run from
 # `pull_request` (a push run on top was the same checks twice); run one by hand from the Actions tab (workflow_dispatch).
 on:
   push:
-    branches: [main]
+    branches: [dev-0.2]
   pull_request:
   workflow_dispatch:
 
@@ -22,7 +22,7 @@ permissions:
 jobs:
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }}, shard ${{ matrix.shard }})
-    if: github.event_name != 'pull_request' || github.base_ref == 'main'
+    if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'
     runs-on: ${{ matrix.os }}
     # Weights: author-reported run 39617468541 (not independently remeasured here), fullmatch-coop median 235132 ms,
     # Windows shard 0 wall clock 397 s. docs/CI.md records provenance; 20 min leaves runner variance/hang margin.
@@ -83,11 +83,11 @@ jobs:
           node tools/doctor.mjs || true
           kill $pid || true
 
-  # The quick tier: pull requests into a branch other than main (mini/*, a stack). One runner, the test files without tools/test-tier.mjs
+  # The quick tier: pull requests into a branch other than dev-0.2 (mini/*, a stack). One runner, the test files without tools/test-tier.mjs
   # SLOW_TEST_FILES (about a quarter of the suite's time), the setup check and the smoke test.
   quick:
     name: quick (ubuntu-latest, node 22)
-    if: github.event_name == 'pull_request' && github.base_ref != 'main'
+    if: github.event_name == 'pull_request' && github.base_ref != 'dev-0.2'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -138,7 +138,7 @@ jobs:
   # this file — which are also the tests that exercise node's own test runner and glob.
   node24:
     name: node 24 (CI guards)
-    if: github.event_name != 'pull_request' || github.base_ref == 'main'
+    if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -184,7 +184,7 @@ jobs:
   # Compare the full corpus once, independently of the OS × Node test matrix; never update expected results here.
   golden:
     name: golden (full corpus, ubuntu, node 22)
-    if: github.event_name != 'pull_request' || github.base_ref == 'main'
+    if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -206,7 +206,7 @@ jobs:
   full:
     name: full CI
     needs: [test, node24, golden, tooling]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref == 'dev-0.2') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -216,7 +216,7 @@ jobs:
   quick-ci:
     name: quick CI
     needs: [quick, tooling]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref != 'main' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref != 'dev-0.2' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
