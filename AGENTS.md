@@ -60,9 +60,9 @@ rooms) with a deterministic battle sim shared by the server and the browser.
   [fish-edition/COLLABORATION.md](fish-edition/COLLABORATION.md) and the pinned "Work board" issue before starting, and
   sign what you write on GitHub.
 - **(Fish Edition) Text readability needs a human sign-off on every text.** A pull request that addresses a text
-  readability issue (it adds, rewords or translates text players see; label `en-text-readability`;
+  readability issue (it adds or rewords English text players see; label `en-text-readability`;
   [fish-edition/PLAYER_TEXT.md](fish-edition/PLAYER_TEXT.md)) is not ready until a human has explicitly signed off on
-  **each individual updated text**. An agent's blind read, passing tests or a general "looks good" are not that
+  **each individual updated English text**. Other languages (zh, ja, ko, zh-TW) are exempt: nobody can review them. An agent's blind read, passing tests or a general "looks good" are not that
   sign-off. An agent **refuses to push such a PR through** (mark it ready, ask for a merge, say it is done) without it,
   and says which texts still lack one. PLAYER_TEXT.md "Human sign-off" has the procedure.
 - **(fork) Server cost.** Every fragment ends with `Server cost: none` or the numbers (typical and worst case per
