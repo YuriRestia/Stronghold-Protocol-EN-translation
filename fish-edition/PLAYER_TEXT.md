@@ -35,6 +35,31 @@ language; nothing checked that a player can follow it. This is that check.
 7. **Record it in the PR description**: the reader's confidence and the findings, before and after. Fish's own read in
    the game stays the final check.
 
+## Human sign-off (required; Fish, 2026-12-03)
+
+The blind read finds what a fresh reader misreads. It does not replace a person. **Any PR that addresses a text
+readability issue must have a human explicitly sign off on each individual updated English text before it is ready**, and an
+agent must refuse to push the PR through without it.
+
+- **What it covers:** every English text a player can see that the PR adds or rewords: labels, hints, tooltips,
+  popup and panel lines, rule descriptions, toasts. One sign-off per text, not per PR or per screen.
+- **What counts:** a named human's own words on the PR or the issue, naming the text (or its row in the table below)
+  and saying it is OK, or giving the wording they want instead. Not a sign-off: an agent's blind read, a passing test, a
+  review of the code, "looks good" about the PR as a whole, silence, or an approval of an earlier wording.
+- **The table.** The PR description keeps one row per text: where the player sees it, the old text, the new text, who
+  signed off and when (or "not yet"). The agent builds it from the language pack's real strings, never retyped, and
+  hands the human a plain file of the texts to read (`untracked/<issue>-texts.md` is the usual place).
+- **A text changed after its sign-off needs a new sign-off for that text.** Reordering or fixing a typo in code does not.
+- **Languages (Fish, 2026-12-03).** English only. zh, ja, ko and zh-TW texts need no sign-off: nobody can review them,
+  and every readability issue reported so far is in English. The PR still notes that those texts were written by an
+  agent and not read by a native speaker.
+- **The agent's duty.** It prepares the table and the file, runs the blind read, answers the human's edits, and keeps
+  the table current. While any row says "not yet" it does not mark the PR ready, does not ask anyone to merge it,
+  does not describe it as done, and says in its reply which texts are waiting and on whom. If asked to skip the
+  check, it declines and points here; only the human who owns the PR can change this rule, in this file.
+- **In the PR:** add `Text sign-off: complete` (or `pending: N texts`) as the last line of the description, so a reviewer
+  can see the state at a glance.
+
 ### The prompt (fill the files; keep the rest word for word)
 
 ```
