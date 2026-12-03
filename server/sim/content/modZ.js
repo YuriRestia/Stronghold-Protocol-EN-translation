@@ -92,7 +92,7 @@ const skillIndex = (u) => {
   return Number.isInteger(i) ? i : null;
 };
 
-/** 【起飞】 Takes Off (Rosa W, Typhon V): while the skill is active, +2 targets, ASPD -30, ATK scale x2, and the attack binds its target 5 s (unbound first). */
+/** 【起飞】 Takes Off (Rosa W): while the skill is active, +2 targets, ASPD -30, ATK scale x2, and the attack binds its target 5 s (unbound first). */
 function takesOff(battle, u, key) {
   liveBuff(battle, u, key, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
   u.fishUnboundFirst = () => skillBusy(u);
@@ -115,14 +115,14 @@ const INSTALL = {
     maxSpAtFirstSkillEnd(battle, u);
   },
 
-  // Typhon V (Kjerag anchor): [Kjerag]; Takes Off. Combos need that operator on her player's board this battle (the match gives
+  // Typhon V (Kjerag anchor): [Kjerag]. Combos need that operator on her player's board this battle (the match gives
   // the Alliances: PlayerState.battleInput applies them for the battle only, so they can switch on an Alliance or a higher tier):
   //   Silverash the Reignfrost: Arts damage, +3 arrows a barrage, 4 Sign.   Pramanix the Prerita: 5 % ATK Burn on her attacks, 3 SP to
   //   Pramanix per attack, 2 Sign.   Degenbrecher: 2 Sign (the assist barrage on a Kjerag cast: not built yet).
   // Sign: each S3 barrage spends one, +1 stack to each of her own Alliances that is active (Kjerag, the combo ones); at most the
   // Sign she has; the count is back each round (a battle is one round). [DRAFT]
   uniequip_fishv_typhon(battle, u) {
-    takesOff(battle, u, `${KEY}:typhonV`);
+    // Takes Off: Fish's text says only "While skill is active, Takes Off." and defines no numbers for Typhon; Rosa W's are NOT assumed (asked)
     const SVASH = 'char_1045_svash2', PRAM = 'char_1046_sbell2', DEG = 'char_4116_blkkgt';
     const charOf = (a) => a.def?.charId ?? a.def?.raw?.charId ?? null;
     const mates = (id) => battle.units.filter((a) => a.kind === 'op' && a.ownerId === u.ownerId && a !== u && charOf(a) === id);
