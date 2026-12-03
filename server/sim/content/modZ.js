@@ -92,8 +92,9 @@ const skillIndex = (u) => {
   return Number.isInteger(i) ? i : null;
 };
 
-/** 【起飞】 Takes Off (Rosa W): while the skill is active, +2 targets, ASPD -30, ATK scale x2, and the attack binds its target 5 s (unbound first). */
+/** 【起飞】 Takes Off (Rosa W): the game's own status (flags liftoff + blockFly), always on as Fish's text says; while the skill is active, +2 targets, ASPD -30, ATK scale x2, and the attack binds its target 5 s (unbound first). */
 function takesOff(battle, u, key) {
+  liveBuff(battle, u, `${key}:liftoff`, () => true, () => ({}), { flags: { liftoff: true, blockFly: true } });
   liveBuff(battle, u, key, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
   u.fishUnboundFirst = () => skillBusy(u);
   battle.on('hit', (c) => {
