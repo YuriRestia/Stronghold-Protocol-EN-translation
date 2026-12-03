@@ -88,7 +88,11 @@ export function createAdminState(now = Date.now) {
   // An unauthenticated failed login never clears itself any other way, so this map would otherwise grow forever
   // under sustained guessing (worse with IPv6, which hands an attacker endless distinct addresses) — swept on every
   // call, same as sessions/downloads above. The caller passes net.js's own per-network key (clientAddress().key),
-  // not the raw address, so that key groups an IPv6 /64 the same way the connection limits already do.
+  // not the raw address, so that key groups an IPv6 /64 the same way the connection limits already do. That key
+  // comes from the same trust-proxy logic as the transport gate, so it inherits the same tradeoff: a peer the
+  // server already treats as a trusted local proxy can rotate X-Forwarded-For to get a fresh key per attempt and
+  // isn't actually slowed down by this. That's the existing "local peer = trusted proxy" tradeoff (see
+  // server/admin/index.js's header comment and docs/DEPLOY.md), not a gap specific to this throttle.
   function sweepFails() { const t = now(); for (const [k, f] of fails) if (f.resetAt <= t) fails.delete(k); }
 
   return {

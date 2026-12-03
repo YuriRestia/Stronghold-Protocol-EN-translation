@@ -209,9 +209,11 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     const body = await readJson(req);
     const d = typeof body.downloadId === 'string' ? state.download(body.downloadId, session.id) : null;
     if (!d) { sendJson(req, res, 404, { error: 'unknown or expired download' }); return; }
+    // Destroyed before the async delete, not after: otherwise two concurrent requests for the same downloadId both
+    // pass the lookup above and both call deleteFiles, double-counting the same files as "deleted" in the audit log.
+    state.destroyDownload(body.downloadId);
     const records = lobby.records;
     const result = records ? await records.deleteFiles(d.files) : { deleted: 0, failed: d.files };
-    state.destroyDownload(body.downloadId);
     log.info?.(`[admin] ${session.name}: deleted ${result.deleted} downloaded record(s)${result.failed.length ? ` (${result.failed.length} failed)` : ''}`);
     sendJson(req, res, 200, result);
   }

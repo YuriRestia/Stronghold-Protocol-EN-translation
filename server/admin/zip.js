@@ -6,10 +6,18 @@
 // at a time, and never blocks the event loop the way building the whole archive with zipFiles would have.
 
 import fsp from 'node:fs/promises';
+import { once } from 'node:events';
 import { crc32 } from '../plugins/zip.js';
 
 const DOS_DATE = (0 << 9) | (1 << 5) | 1; // 1980-01-01, the same fixed stamp server/plugins/zip.js uses
 const DOS_TIME = 0;
+
+// A slow client (or one that pauses reading) makes res.write() return false; without waiting for 'drain' the loop
+// below would keep reading and buffering further record files in memory ahead of what the socket has sent, which
+// defeats the whole point of streaming one file at a time.
+async function writeAwait(res, buf) {
+  if (!res.write(buf)) await once(res, 'drain');
+}
 
 /**
  * Streams `entries` to `res` as a ZIP archive (store method only, no Content-Length: chunked transfer). A file that
@@ -39,7 +47,7 @@ export async function streamZip(res, entries) {
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(name.length, 26);
     local.writeUInt16LE(0, 28);
-    res.write(local); res.write(name); res.write(data);
+    await writeAwait(res, Buffer.concat([local, name, data]));
     central.push({ name, crc, size: data.length, offset });
     offset += local.length + name.length + data.length;
   }
@@ -63,7 +71,7 @@ export async function streamZip(res, entries) {
     h.writeUInt16LE(0, 36);                  // internal attributes
     h.writeUInt32LE((0o100644 << 16) >>> 0, 38); // external: a plain file, rw-r--r--
     h.writeUInt32LE(c.offset, 42);
-    res.write(h); res.write(c.name);
+    await writeAwait(res, Buffer.concat([h, c.name]));
     offset += h.length + c.name.length;
   }
   const end = Buffer.alloc(22);
@@ -72,6 +80,6 @@ export async function streamZip(res, entries) {
   end.writeUInt16LE(central.length, 10);
   end.writeUInt32LE(offset - centralStart, 12);
   end.writeUInt32LE(centralStart, 16);
-  res.write(end);
+  await writeAwait(res, end);
   res.end();
 }
