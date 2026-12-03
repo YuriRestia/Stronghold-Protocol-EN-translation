@@ -1,4 +1,5 @@
 // test/modz.test.js — (Fish Edition) Mod Z / W draft (shared/modZ.js, server/sim/content/modZ.js, the `modZ` cheat rule).
+import { pieceBonds } from '../server/match/bondsMeta.js';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -779,6 +780,57 @@ test('Typhon V in a match: the combos\' Alliances count in the battle input only
     assert.equal(ps.typhonVCombos().size, 0, 'no partner on the board: no combo');
     assert.ok(!last.bonds.arcaneShip.active, 'and Arcane is off');
   } finally { h.m.dispose(); }
+});
+
+test('Typhon V special refresh: obtained as an elite or promoted brings a pick of 3 (Silverash > Kjerag > others), once per copy, x Investor', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 33, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    ps.shop.level = 6;
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    assert.equal(ps.offers.length, 0, 'a normal copy brings nothing');
+    ps.promote(ty);
+    assert.equal(ps.offers.length, 1, 'promoted: one special refresh');
+    const ids = ps.offers[0].slots.map((s) => s.id);
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 3, 'three different operators');
+    const bondsOf = (id) => pieceBonds(ps.gd, { kind: 'chess', id }, h.m.rules);
+    const cls = (id) => (ps.gd.chess(id).charId === 'char_1045_svash2' ? 0 : bondsOf(id).includes('kjeragShip') ? 1 : 2);
+    const classes = ids.map(cls);
+    assert.deepEqual(classes, [...classes].sort(), 'in priority order');
+    assert.ok(classes.filter((c) => c <= 1).length >= 2, 'with the many Kjerag operators in the pool, at least two of the three are Kjerag or Silverash');
+    ps.offers.length = 0;
+    h.m.dispatcher.investRepeat = () => 3;
+    const ty2 = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty2);
+    assert.equal(ps.offers.length, 3, 'a second copy promoted brings its own, and Investor x3 repeats it');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V Degenbrecher combo: a Kjerag Operator (Typhon too) starting a skill brings an assist barrage; an assist does not call another', () => {
+  const V = 'uniequip_fishv_typhon';
+  const run = (partner) => {
+    const units = [op('char_2012_typhon', V, 0, 9, 4), { chessId: 'chess_char_5_14_b', row: 9, col: 5, dir: 'RIGHT' }];
+    if (partner) units.push({ chessId: 'chess_char_6_19_b', row: 9, col: 6, dir: 'RIGHT' });
+    const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 10, interval: 1.5 }], 150, { bonds: { kjeragShip: { count: 4, active: true, tier: 2, layers: 0 } } });
+    const rains = [], starts = [];
+    r.b.on('typhonRain', () => rains.push(r.b.time));
+    r.b.on('skillStart', (c) => starts.push({ t: r.b.time, u: c.unit }));
+    r.h.run(140);
+    noErrors(r.b);
+    return { rains, starts, ty: r.ops[0] };
+  };
+  const none = run(false);
+  assert.equal(none.rains.length, 0, 'no Degenbrecher: no assist barrage (her skill is S1)');
+  const dg = run(true);
+  const kj = dg.starts.filter((s) => s.u.kind === 'op');
+  assert.ok(kj.length > 0 && dg.rains.length > 0, `assist barrages fired: ${dg.rains.length} for ${kj.length} skill starts`);
+  assert.ok(dg.rains.length <= kj.length, 'at most one barrage per skill start, no chain');
 });
 
 test('Typhon V Sign: each barrage spends one (4 Silverash + 2 Pramanix + 2 Degenbrecher), +1 stack to her active Alliances', () => {

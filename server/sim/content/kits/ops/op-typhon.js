@@ -80,8 +80,8 @@ export default {
     const scan = (battle, unit, st) => { st.inArea = battle.foesInColliderRadius(st.x, st.y, MARK_RADIUS).filter((e) => canTargetEnemy(unit, e, unit.profile)); };
     // (Fish Edition) Mod V (content/modZ.js): `unit.fishRainExtra` more arrows; `unit.profile.dmgType` 'arts' makes them Arts;
     // the 'typhonRain' event (Sign) fires once a barrage starts
-    const rain = (battle, unit) => {
-      const st = unit.mem.typhonMark;
+    // `st`: the mark area (her S3's own, by default); an assist barrage (unit.fishAssistRain, below) passes the enemies of another range
+    const rain = (battle, unit, st = unit.mem.typhonMark) => {
       if (!st) return;
       battle.fx('arrowRain', { x: st.x, y: st.y, radius: MARK_RADIUS, id: unit.id });
       if (battle.hasHook('typhonRain')) battle.emit('typhonRain', { unit });
@@ -189,6 +189,13 @@ export default {
       // 攻城手: heaviest first; SIE-X ×atk_scale on her attacks against heavy enemies
       trait: { priority: 'heaviest', ...(xScale !== 1 ? { dmgMul: (b, u, target) => (heavy(target) ? xScale : 1) } : null) },
       install(battle, unit) {
+        // (Fish Edition) Mod V (content/modZ.js): an assist barrage — her S3 barrage (arrows, damage type, Sign) on the enemies in `foes`
+        unit.fishAssistRain = (foes) => {
+          const live = (foes ?? []).filter((e) => e && e.alive && e.deployed && !e.hidden);
+          if (!live.length) return false;
+          rain(battle, unit, { x: live[0].x, y: live[0].y, inArea: live, target: null });
+          return true;
+        };
         // S2: two arrows per attack — both at the one enemy when it is the only target
         if (unit.skill?.id === S2) {
           battle.on('beforeAttack', (ctx) => {

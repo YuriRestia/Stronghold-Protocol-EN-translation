@@ -137,6 +137,7 @@ const INSTALL = {
       sign = (sv ? 4 : 0) + (pr ? 2 : 0) + (dg ? 2 : 0);
       if (sv) { if (u.profile) u.profile.dmgType = 'arts'; u.fishRainExtra = 3; }
       u.fishPram = pr;
+      u.fishDeg = dg;
     };
     battle.on('battleStart', arm, { owner: u });
     battle.on('typhonRain', (c) => {
@@ -154,6 +155,15 @@ const INSTALL = {
     const pramSp = () => { for (const a of mates(PRAM)) if (a.alive && a.deployed && a.skill && !a.skill.noSkill) a.skill.gainSp?.(3, 'module', false); };
     battle.on('attack', (c) => { if (c.attacker === u && u.fishPram && !(u.skill?.id === 'skchr_typhon_3' && skillBusy(u))) pramSp(); }, { owner: u });   // S3: the barrage counts, below
     battle.on('typhonRain', (c) => { if (c.unit === u && u.fishPram) pramSp(); }, { owner: u });
+    // Degenbrecher combo: whenever any Kjerag Operator (Typhon too) starts a skill, she attempts an assist barrage (her S3's, identical)
+    // on the enemies in that Operator's range; with no enemy there nothing happens. An assist barrage is not a skill start, so it
+    // never calls another one. It spends a Sign and counts for Pramanix's SP and the Burn like any barrage (typhonRain, hit).
+    battle.on('skillStart', (c) => {
+      const a = c.unit;
+      if (!u.fishDeg || !a || a.kind !== 'op' || !a.alive || !a.deployed || a.ownerId !== u.ownerId || !u.alive || !u.deployed) return;
+      if (!unitBonds(a).includes('kjeragShip')) return;
+      u.fishAssistRain?.(battle.enemiesInKeys(a.baseRangeKeys ?? a.rangeKeys, a, a.profile));
+    }, { owner: u });
   },
 
   // attacks inflict Cold; on a Frozen target, shatter every enemy within 1 tile: Freeze removed, Stun 4 s, physical

@@ -15,6 +15,7 @@ import { modZOf } from '../../../shared/modZ.js';
 
 /** (Fish Edition) Mod V Typhon: the partners she combos with, and the two Alliances she and each partner share for the battle. */
 const TYPHON_V = 'char_2012_typhon', TYPHON_V_MODULE = 'uniequip_fishv_typhon';
+const TYPHON_V_FIRST = 'char_1045_svash2', TYPHON_V_REFRESH = '提丰的V型调整';
 const TYPHON_V_COMBOS = {
   char_1045_svash2: ['arcaneShip', 'skillfulShip'], // Silverash the Reignfrost: Arcane, Agile
   char_1046_sbell2: ['preciShip', 'steadShip'],     // Pramanix the Prerita: Precision, Durable
@@ -150,6 +151,7 @@ export class PlayerAcquire {
    * when she is sold, and a piece obtained again draws a new list. Called when an elite is obtained, merged or promoted.
    */
   grantModZBonds(piece) {
+    this.typhonVRefresh(piece);
     const rec = piece && piece.kind === 'chess' ? this.gd.chess(piece.id) : null;
     const z = rec && rec.module && rec.module.active ? modZOf(rec.module.id) : null;
     // (Fish Edition) Mod V Viviana: an elite obtained, merged or promoted with it brings the Radiant Knight Nearl, once a match
@@ -185,6 +187,34 @@ export class PlayerAcquire {
       if (!Array.isArray(p.grantedBonds)) p.grantedBonds = [];
       if (!p.grantedBonds.includes(bond)) p.grantedBonds.push(bond);
     }
+  }
+
+  /**
+   * (Fish Edition) Mod V Typhon: "<When obtained (Elite) or promoted> Obtain 1 special refresh: a choice of 3 Operators, prioritizing
+   * Silverash the Reignfrost > any Kjerag Operator > all others." Queued as a reward offer (free pick of one) of up to 3 DIFFERENT
+   * operators of tier <= the shop level, drawn from the pool in that priority (random within a class, the shared shop RNG), and
+   * repeated x Investor like every "when obtained" effect. Each copy obtained or promoted brings one; her own sale brings none.
+   */
+  typhonVRefresh(piece) {
+    const pick = piece && piece.kind === 'chess' && this.gd.isGolden(piece.id) ? this.diyPickOf(piece.id) : null;
+    if (!pick || pick.charId !== TYPHON_V || pick.uniEquipId !== TYPHON_V_MODULE) return 0;
+    const elig = this.m.pool._eligible({ maxTier: Math.max(1, this.shop.level), extra: this.diyStockEntries() });
+    const rank = (id) => {
+      if (this.gd.chess(id)?.charId === TYPHON_V_FIRST) return 0;
+      return pieceBonds(this.gd, { kind: 'chess', id }, this.m?.rules).includes('kjeragShip') ? 1 : 2;
+    };
+    const n = Math.max(1, this.m.dispatcher?.investRepeat?.(this) ?? 1);
+    let made = 0;
+    for (let k = 0; k < n; k++) {
+      const left = elig.map(([id]) => id).filter((id) => this.gd.chess(id) && !(this.gd.chess(id).isDiy && !this.gd.chess(id).diyFor) && id !== piece.id);
+      const ids = [];
+      for (const cls of [0, 1, 2]) {
+        const pool = left.filter((id) => rank(id) === cls && !ids.includes(id));
+        while (pool.length && ids.length < 3) ids.push(pool.splice(Math.floor(this.m.rngShop() * pool.length), 1)[0]);
+      }
+      if (this.pushRewardOffer('module', { ids, label: TYPHON_V_REFRESH })) made++;
+    }
+    return made;
   }
 
   /**
