@@ -541,6 +541,17 @@ export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bond
 }
 
 /**
+ * (fork) 设置「进阶道具说明」 (GitHub #242): the "Advanced" block under an item's official text, off by default. A component of its
+ * own, so the settings hook runs in a render (ItemDetail is also called as a plain function by tests, where a hook throws).
+ */
+function AdvancedItemNote({ itemId }) {
+  const on = useStore((s) => s.advancedItemText === true, Object.is, settingsStore);
+  const keys = on ? advancedItemNotes(itemId) : [];
+  if (!keys.length) return null;
+  return html`<div class="dtext--advanced" data-testid="item-advanced"><b class="dtext__tag">${t(ADVANCED_TAG)}</b>${keys.map((k) => html`<p key=${k} class="dtext">${t(k)}</p>`)}</div>`;
+}
+
+/**
  * An item's card (hand / temp / shop / reward card). An effect-only item (items.json `shopExcluded`: the special 维式重锤,
  * 突变细胞 — user playtest #4 item 5) says it is never sold and where it comes from (`shopExcludedBy`); a rule the
  * official text leaves out (items.json `note`: 突变细胞 returns to the hand after each use) is shown under the effect.
@@ -549,9 +560,6 @@ export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bond
  */
 export function ItemDetail({ item, piece, progress = piece?.progress, editable, onDestroy, offBonds = null, morphMode = 'official', unequipAllowed = false }) {
   const m = data.get('assets');
-  // (fork) 设置「进阶道具说明」 (GitHub #242): one extra precise line under the official text, off by default
-  const advancedOn = useStore((s) => s.advancedItemText === true, Object.is, settingsStore);
-  const advancedKeys = advancedOn ? advancedItemNotes(item.id) : [];
   return html`
     <div class="dhead dhead--item">
       <div class=${cx('dhead__icon', item.isGolden && 'is-golden', item.cursed && 'is-cursed')}><${Img} src=${itemIconUrl(m, item)} fallback=${html`<${GIcon} name="bolt" />`} /></div>
@@ -562,7 +570,7 @@ export function ItemDetail({ item, piece, progress = piece?.progress, editable, 
         ${item.flavor ? html`<span class="dhead__flavor">${item.flavor}</span>` : null}
       </div>
     </div>
-    <${Section} title=${t('效果')} micro="EFFECT"><${RichText} as="p" text=${item.descRaw || item.desc} class="dtext" />${advancedKeys.length ? html`<div class="dtext--advanced" data-testid="item-advanced"><b class="dtext__tag">${t(ADVANCED_TAG)}</b>${advancedKeys.map((k) => html`<p key=${k} class="dtext">${t(k)}</p>`)}</div>` : null}<${ItemProgress} progress=${progress} /><//>
+    <${Section} title=${t('效果')} micro="EFFECT"><${RichText} as="p" text=${item.descRaw || item.desc} class="dtext" />${html`<${AdvancedItemNote} itemId=${item.id} />`}<${ItemProgress} progress=${progress} /><//>
     ${item.canGiveBond ? html`<${Section} title=${t('天赋')} micro="TALENT" class="dsec--morph"><${MorphPairings} off=${offBonds} mode=${morphMode} /><//>` : null}
     ${item.canGiveBond && morphMode === 'plus' ? html`<p class="dhint" data-testid="morph-free"><${Icon} name="info" />${t('不占装备格')}</p>` : null}
     ${!item.canGiveBond && morphBondOf(item) ? html`<${MorphGrantLine} item=${item} off=${offBonds} mode=${morphMode} />` : null}
