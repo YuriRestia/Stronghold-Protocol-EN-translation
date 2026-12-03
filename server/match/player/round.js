@@ -163,7 +163,7 @@ export class PlayerRound {
    * like settle()) — the 联防 field (unite.js; PRTS 卫戍协议/帮助 §联防阶段 "将以其阵地当前的状态", [ASSUMED] the current
    * state includes those layers, as the strip shows them). The gains stay pending: settle() adds them once.
    */
-  battleInput({ side = 'L', colOffset = 0, carry = null, reached = false } = {}) {
+  battleInput({ side = 'L', colOffset = 0, carry = null, reached = false, mates = [] } = {}) {
     // a terrain change not yet followed by a recompute (a content hook at the prep end) never fields an illegal board
     this.deployMap();
     if (this._legalityStale) this.recompute();
@@ -209,7 +209,7 @@ export class PlayerRound {
     }
     // (Fish Edition) Mod V Typhon: her combos' Alliances count in this battle only: put them on the pieces (and on the units), count the
     // bonds, put everything back. Nothing is left on the player, so the rest phase and the shop never see them.
-    const combos = this.typhonVCombos();
+    const combos = this.typhonVCombos(mates);
     let battleBonds = this.bonds;
     if (combos.size) {
       const saved = new Map();

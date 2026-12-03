@@ -128,7 +128,9 @@ const INSTALL = {
     liveBuff(battle, u, `${KEY}:typhonVLiftoff`, () => skillBusy(u), () => ({}), { flags: { liftoff: true, blockFly: true } });
     const SVASH = 'char_1045_svash2', PRAM = 'char_1046_sbell2', DEG = 'char_4116_blkkgt';
     const charOf = (a) => a.def?.charId ?? a.def?.raw?.charId ?? null;
-    const mates = (id) => battle.units.filter((a) => a.kind === 'op' && a.ownerId === u.ownerId && a !== u && charOf(a) === id);
+    // a partner: one of her owner's operators, or, in the Unite Phase and the Final Assault (not a normal battle), one on a friend's half
+    const ours = (a) => a.ownerId === u.ownerId || (battle.kind !== 'normal' && a.side === u.side);
+    const mates = (id) => battle.units.filter((a) => a.kind === 'op' && ours(a) && a !== u && charOf(a) === id);
     let sign = 0, armed = false;
     const arm = () => {
       if (armed) return;
@@ -160,7 +162,7 @@ const INSTALL = {
     // never calls another one. It spends a Sign and counts for Pramanix's SP and the Burn like any barrage (typhonRain, hit).
     battle.on('skillStart', (c) => {
       const a = c.unit;
-      if (!u.fishDeg || !a || a.kind !== 'op' || !a.alive || !a.deployed || a.ownerId !== u.ownerId || !u.alive || !u.deployed) return;
+      if (!u.fishDeg || !a || a.kind !== 'op' || !a.alive || !a.deployed || !ours(a) || !u.alive || !u.deployed) return;
       if (!unitBonds(a).includes('kjeragShip')) return;
       u.fishAssistRain?.(battle.enemiesInKeys(a.baseRangeKeys ?? a.rangeKeys, a, a.profile));
     }, { owner: u });

@@ -812,6 +812,31 @@ test('Typhon V special refresh: obtained as an elite or promoted brings a pick o
   } finally { h.m.dispose(); }
 });
 
+test('Typhon V with a friend (Unite Phase, Final Assault): a partner on the friend\'s board gives Typhon the Alliances, a friend\'s Typhon the same to ours; never to the friend\'s own counts', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const diy = { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } };
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy }, { seat: 1, playerId: 'p_1', name: 'P1', isBot: false, connected: true }];
+  const h = makeMatch({ mode: 'duo', seats, seed: 41, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const a = h.ps('p_0'), b = h.ps('p_1');
+    a.initDiyStock(new Set());
+    const ty = a.acquireChess(T6A, { source: 'buy' });
+    a.promote(ty);
+    a.board.set('10,4', ty);
+    const sv = b.newPiece('chess', 'chess_char_5_14_a');   // Silverash on the FRIEND's board
+    b.board.set('10,4', sv);
+    a.recompute(); b.recompute();
+    assert.equal(a.typhonVCombos().size, 0, 'alone on her own board: no combo');
+    const withFriend = a.typhonVCombos([a, b]);
+    assert.deepEqual([...withFriend.keys()], [ty], 'with the friend\'s Silverash: Typhon only (the friend\'s piece is not ours to give)');
+    assert.deepEqual(withFriend.get(ty).sort(), ['arcaneShip', 'skillfulShip']);
+    assert.equal(b.typhonVCombos([a, b]).get(sv)?.length, 2, 'the friend\'s Silverash gets the two Alliances from our Typhon, in her own call');
+    assert.ok(!(b.typhonVCombos([a, b]).has(ty)), 'and nothing of ours lands on the friend\'s counts');
+  } finally { h.m.dispose(); }
+});
+
 test('Typhon V Degenbrecher combo: a Kjerag Operator (Typhon too) starting a skill brings an assist barrage; an assist does not call another', () => {
   const V = 'uniequip_fishv_typhon';
   const run = (partner) => {

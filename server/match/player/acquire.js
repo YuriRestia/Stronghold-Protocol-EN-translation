@@ -220,22 +220,28 @@ export class PlayerAcquire {
   /**
    * (Fish Edition) Mod V Typhon: the Alliances her combos give for ONE battle, as Map(piece -> [bond ids]). An elite Typhon on
    * the board with the module equipped and a partner on the board (any copy of Silverash the Reignfrost, Pramanix the Prerita,
-   * Degenbrecher): she and every such partner gain the pair's two Alliances. The caller (battleInput) puts them on the pieces
-   * only while it counts the bonds, so they can switch on an Alliance or a higher tier in the battle and are gone in prep.
+   * Degenbrecher): she and every such partner gain the pair's two Alliances. In the Unite Phase and the Final Assault (`mates`: the
+   * other players of the field) the partner may stand on a friend's board: Typhon takes the Alliances, and the pieces of a friend's
+   * Typhon that match one of OUR partners' do too (the friend's own pieces get theirs from their own call). A friend's pieces never
+   * add to our Alliance counts; only what lands on our pieces does. The caller (battleInput) puts them on the pieces only while it
+   * counts the bonds, so they can switch on an Alliance or a higher tier in the battle and are gone in prep.
+   * @param {any[]} [mates]
    * @returns {Map<any, string[]>}
    */
-  typhonVCombos() {
+  typhonVCombos(mates = []) {
     const out = new Map();
-    const onBoard = [...this.board.values()].filter((p) => p && p.kind === 'chess');
-    const charOf = (p) => this.diyPickOf(p.id)?.charId ?? this.gd.chess(p.id)?.charId;
-    const typhons = onBoard.filter((p) => this.gd.isGolden(p.id) && this.diyPickOf(p.id)?.charId === TYPHON_V
-      && this.diyPickOf(p.id)?.uniEquipId === TYPHON_V_MODULE);
-    if (!typhons.length) return out;
+    const boardOf = (ps) => [...ps.board.values()].filter((p) => p && p.kind === 'chess');
+    const charOf = (ps, p) => ps.diyPickOf(p.id)?.charId ?? ps.gd.chess(p.id)?.charId;
+    const typhonsOf = (ps) => boardOf(ps).filter((p) => ps.gd.isGolden(p.id) && ps.diyPickOf(p.id)?.charId === TYPHON_V
+      && ps.diyPickOf(p.id)?.uniEquipId === TYPHON_V_MODULE);
+    const mine = boardOf(this), typhons = typhonsOf(this);
     const add = (p, bonds) => { const cur = out.get(p) ?? []; for (const b of bonds) if (!cur.includes(b)) cur.push(b); out.set(p, cur); };
+    const friends = mates.filter((m) => m && m !== this && m.board);
     for (const [charId, bonds] of Object.entries(TYPHON_V_COMBOS)) {
-      const partners = onBoard.filter((p) => charOf(p) === charId);
-      if (!partners.length) continue;
-      for (const p of [...typhons, ...partners]) add(p, bonds);
+      const partners = mine.filter((p) => charOf(this, p) === charId);
+      const friendPartner = friends.some((m) => boardOf(m).some((p) => charOf(m, p) === charId));
+      if (typhons.length && (partners.length || friendPartner)) for (const p of [...typhons, ...partners]) add(p, bonds);
+      if (partners.length && friends.some((m) => typhonsOf(m).length)) for (const p of partners) add(p, bonds);
     }
     return out;
   }
