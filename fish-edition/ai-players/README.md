@@ -54,3 +54,7 @@ purpose. So:
 
 Earlier notes used small consecutive ranges (101–148, 5001–5300, 7001–9000 …). They stay valid as recorded (each seed is
 hashed through `deriveSeed`, so a range is only bookkeeping), but new work shouldn't pick seeds near them.
+
+## Prep-time budget for `rlbot` (Fish, 2026-11-25; check added 2026-12-03)
+
+About 3x evobot's measured prep time: **16 s of prep CPU a match, p50 about 0.9 s, p95 about 5.3 s a prep** (evobot, solo Ultimate, 6 matches: 5.35 s a match, p50 308 ms, p95 1.76 s). Check: `node tools/botbench.mjs --configs solo:ULTIMATE --jobs 1 --seeds 40 --bot <id> --json out.json`, then `node tools/bot-prep-budget.mjs out.json` (exit 1 when over; a script, not CI). Determinism: `test/match/bot-profile-determinism.test.js` (evobot now; `rlbot` is included once it is registered).
