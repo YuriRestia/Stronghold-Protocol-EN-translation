@@ -122,7 +122,9 @@ const INSTALL = {
   // Sign: each S3 barrage spends one, +1 stack to each of her own Alliances that is active (Kjerag, the combo ones); at most the
   // Sign she has; the count is back each round (a battle is one round). [DRAFT]
   uniequip_fishv_typhon(battle, u) {
-    // Takes Off: Fish's text says only "While skill is active, Takes Off." and defines no numbers for Typhon; Rosa W's are NOT assumed (asked)
+    // 起飞 Takes Off: the game's own status (gamedata_const ba.liftoff "不阻挡地面敌人且不会被地面敌人攻击，可以阻挡飞行敌人"; the buff flags
+    // `liftoff` + `blockFly`, as 蒂比's skills, 司霆惊蛰 and 凯尔希·思衡托 have it) while her skill is active. Fish: "While skill is active, Takes Off."
+    liveBuff(battle, u, `${KEY}:typhonVLiftoff`, () => skillBusy(u), () => ({}), { flags: { liftoff: true, blockFly: true } });
     const SVASH = 'char_1045_svash2', PRAM = 'char_1046_sbell2', DEG = 'char_4116_blkkgt';
     const charOf = (a) => a.def?.charId ?? a.def?.raw?.charId ?? null;
     const mates = (id) => battle.units.filter((a) => a.kind === 'op' && a.ownerId === u.ownerId && a !== u && charOf(a) === id);

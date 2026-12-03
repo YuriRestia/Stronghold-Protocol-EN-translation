@@ -725,6 +725,13 @@ test('Typhon V in battle: Takes Off; the Silverash combo (Arts, +3 arrows, Sign)
   assert.ok(sv.arrows.length > 0 && sv.arrows.every((d) => d.type === 'arts'), 'the arrows are Arts');
   assert.ok(alone.arrows.length > 0 && alone.arrows.every((d) => d.type === 'phys'), 'alone: physical');
   assert.ok(sv.arrows.length / sv.rains.length > alone.arrows.length / alone.rains.length, 'more arrows a barrage with Silverash');
+  // Takes Off (the game's 起飞 status: flags liftoff + blockFly) exactly while her skill is active
+  const lift = rig([op('char_2012_typhon', V, 2, 9, 4)], [{ key: 'enemy_tank', time: 0, count: 4, interval: 2 }], 80);
+  let on = 0, off = 0, wrong = 0;
+  lift.b.on('tick', () => { const f = lift.ops[0].s.flags; const busy = !!lift.ops[0].skill?.active; if (f.liftoff && f.blockFly) on++; else off++; if (!!f.liftoff !== busy) wrong++; });
+  lift.h.run(75);
+  assert.ok(on > 0 && off > 0, `she took off during the skill and landed after it (${on} / ${off} ticks)`);
+  assert.ok(wrong <= 3, `Takes Off follows the skill (${wrong} ticks off by one)`);
   const pr = run([PR]);
   assert.equal(pr.ty.profile.dmgType, 'phys', 'Pramanix alone leaves the damage type');
   const burns = pr.rec.element.filter((e) => e.element === 'burn' && e.source === pr.ty);
