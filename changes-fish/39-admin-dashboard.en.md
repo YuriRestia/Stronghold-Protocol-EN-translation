@@ -1,0 +1,1 @@
+- New admin dashboard, `/admin/` (for server owners): download and delete match records from a browser, no server console needed (evenifyouforget/Stronghold-Protocol-EN#249, #39).

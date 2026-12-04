@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Admin dashboard · Stronghold Protocol</title>
+  <!-- The admin dashboard (GitHub #249): served at /admin/, login-gated, off unless SP_ADMIN_TOKENS names an admin
+       (server/admin/index.js). Deliberately independent of the game's own UI stack (theme.css's root-scale needs the
+       title screen's own JS) -- a small self-contained page instead. -->
+  <link rel="icon" href="/icons/favicon.ico" sizes="16x16 32x32 48x48" />
+  <link rel="stylesheet" href="/admin/admin.css" />
+</head>
+<body>
+  <div id="app">Loading…</div>
+  <script type="module" src="/admin/admin.js"></script>
+</body>
+</html>

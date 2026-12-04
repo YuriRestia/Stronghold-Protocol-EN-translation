@@ -104,6 +104,34 @@ export class RecordStore {
   }
 
   /**
+   * Disk usage by day (GitHub #249's admin dashboard chart): every day folder with its file count and total disk
+   * bytes, oldest first. A day with zero matching files is left out (nothing to show or download for it).
+   * @returns {Promise<{ day: string, files: number, bytes: number }[]>}
+   */
+  async statsByDay() {
+    const byDay = new Map();
+    for (const e of await this._entries()) {
+      const s = byDay.get(e.day) || { day: e.day, files: 0, bytes: 0 };
+      s.files++; s.bytes += e.bytes;
+      byDay.set(e.day, s);
+    }
+    return [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+  }
+
+  /**
+   * The record files of the given days (GitHub #249: a scoped download), or every record when `days` is `'all'` or
+   * omitted. Unknown day strings simply match nothing.
+   * @param {string[] | 'all' | undefined} days
+   * @returns {Promise<{ file: string, day: string, bytes: number, ageMs: number }[]>}
+   */
+  async filesForDays(days) {
+    const entries = await this._entries();
+    if (days === 'all' || days == null) return entries;
+    const want = new Set(days);
+    return entries.filter((e) => want.has(e.day));
+  }
+
+  /**
    * Deletes the oldest record files (oldest day folder first, then by age within it) until disk usage is at or
    * under maxBytes. Best-effort: a delete failure (other than "already gone") is logged and skipped, never thrown.
    * Calls queue on one promise chain, so a startup prune and prune-after-write never race each other's deletes.
@@ -129,6 +157,35 @@ export class RecordStore {
     for (const dayDir of touchedDays) {
       try { if ((await fs.promises.readdir(dayDir)).length === 0) await fs.promises.rmdir(dayDir); } catch { /* not empty, or already gone: fine */ }
     }
+  }
+
+  /**
+   * Deletes exactly these record files (GitHub #249: an admin's scoped "delete the records I just downloaded"),
+   * best-effort (an already-gone file is not an error), and removes any day folder left empty. Queues on the same
+   * chain as prune()/write(), so a delete never races a prune's own delete of the same file.
+   * @param {string[]} files absolute paths — a caller is expected to pass only paths filesForDays/statsByDay gave it,
+   *   never arbitrary input (nothing here re-checks the day/file-name pattern)
+   * @returns {Promise<{ deleted: number, failed: string[] }>}
+   */
+  deleteFiles(files) {
+    const run = () => this._deleteNow(files).catch((err) => { this.log?.error?.('[records] delete failed', err); return { deleted: 0, failed: [...files] }; });
+    this._chain = (this._chain ?? Promise.resolve()).then(run, run);
+    return this._chain;
+  }
+
+  async _deleteNow(files) {
+    let deleted = 0;
+    const failed = [];
+    const touchedDays = new Set();
+    for (const file of files) {
+      touchedDays.add(path.dirname(file));
+      try { await fs.promises.unlink(file); deleted++; }
+      catch (err) { if (err?.code === 'ENOENT') deleted++; else failed.push(file); }
+    }
+    for (const dayDir of touchedDays) {
+      try { if ((await fs.promises.readdir(dayDir)).length === 0) await fs.promises.rmdir(dayDir); } catch { /* not empty, or already gone: fine */ }
+    }
+    return { deleted, failed };
   }
 
   /**
