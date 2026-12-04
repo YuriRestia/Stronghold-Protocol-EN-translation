@@ -326,7 +326,8 @@ const INSTALL = {
       });
     };
     battle.on('attack', (c) => { if (c.attacker === u && p.stacks < 80) { p.stacks++; apply(); } }, { owner: u });
-    battle.on('deploy', (c) => { if (c.unit === u && !c.move) { p.wax = Math.min(10, p.wax + 1); apply(); } }, { owner: u });
+    // a Raid move counts too: it is a deployment and fires deploy effects again (tiles.js `moveTo`: PRTS 移动)
+    battle.on('deploy', (c) => { if (c.unit === u) { p.wax = Math.min(10, p.wax + 1); apply(); } }, { owner: u });
     const tenKey = `${KEY}:helage:tenacity`;
     battle.on('tick', () => {
       const cur = u.findBuff(tenKey);
@@ -348,7 +349,8 @@ const INSTALL = {
   uniequip_fishz_phatom(battle, u) {
     u.fishRaidReady = true;
     let n = 0;
-    battle.on('deploy', (c) => { if (c.unit === u && !c.move && n < 10) { n++; stackOwn(battle, u, 3); } }, { owner: u });
+    // a Raid move counts as a redeployment (it fires deploy effects again: tiles.js `moveTo`, PRTS 移动)
+    battle.on('deploy', (c) => { if (c.unit === u && n < 10) { n++; stackOwn(battle, u, 3); } }, { owner: u });
   },
 
   // block 0, always Invisible; DP she earns ×2; while she is on the field, her player's redeploy timers run +50 %

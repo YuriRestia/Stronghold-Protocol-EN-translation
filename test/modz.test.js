@@ -262,6 +262,8 @@ test('Phantom Z (v2): Victoria, Raid and Resilient; Raid treats his skill as rea
   const L = () => b.getPlayer(u.ownerId).bonds;
   assert.equal(L().raidShip.layers, 3, 'the first deployment counts');
   assert.equal(L().kjeragShip.layers, 0, 'only his own Alliances');
+  b.emit('deploy', { unit: u, initial: false, move: true });
+  assert.equal(L().raidShip.layers, 6, 'a Raid move is a redeployment too');
   for (let i = 0; i < 14; i++) b.emit('deploy', { unit: u });
   assert.equal(L().raidShip.layers, 30, '10 deployments at most');
   noErrors(b);
@@ -917,5 +919,16 @@ test('Eunectes Z: DEF from ATK stops at +5000', () => {
   b.addBuff(u, { key: 'test:atk', mods: { atkFlat: 20000 } });
   h.run(1);
   assert.equal(u.findBuff('fishModZ:zumama')?.mods?.defFlat, 5000, 'capped at +5000');
+  noErrors(b);
+});
+
+test('Hellagur Z: a Raid move is a deployment too (one more Waxing), up to 10', () => {
+  const { h, b, ops: [u] } = rig([op('char_188_helage', 'uniequip_fishz_helage', 0)], []);
+  const p = u.persist.fishModZ;
+  assert.equal(p.wax, 1, 'the first deployment counts');
+  b.emit('deploy', { unit: u, initial: false, move: true });
+  assert.equal(p.wax, 2, 'a move counts');
+  for (let i = 0; i < 12; i++) b.emit('deploy', { unit: u, initial: false, move: true });
+  assert.equal(p.wax, 10, 'at most 10');
   noErrors(b);
 });
