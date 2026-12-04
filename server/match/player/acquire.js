@@ -12,10 +12,11 @@ import { onMerge } from '../botEmotes.js';
 import { noteGained } from '../autoAward.js';
 import { pieceBonds } from '../bondsMeta.js';
 import { modZOf } from '../../../shared/modZ.js';
+import { N_ } from '../../../shared/i18n.js';
 
 /** (Fish Edition) Mod V Typhon: the partners she combos with, and the two Alliances she and each partner share for the battle. */
 const TYPHON_V = 'char_2012_typhon', TYPHON_V_MODULE = 'uniequip_fishv_typhon';
-const TYPHON_V_FIRST = 'char_1045_svash2', TYPHON_V_REFRESH = '提丰的V型调整';
+const TYPHON_V_FIRST = 'char_1045_svash2', TYPHON_V_REFRESH = N_('提丰的V型调整');
 const TYPHON_V_COMBOS = {
   char_1045_svash2: ['arcaneShip', 'skillfulShip'], // Silverash the Reignfrost: Arcane, Agile
   char_1046_sbell2: ['preciShip', 'steadShip'],     // Pramanix the Prerita: Precision, Durable
