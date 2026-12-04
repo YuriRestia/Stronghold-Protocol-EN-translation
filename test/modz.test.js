@@ -1,5 +1,6 @@
 // test/modz.test.js — (Fish Edition) Mod Z / W draft (shared/modZ.js, server/sim/content/modZ.js, the `modZ` cheat rule).
 import { pieceBonds } from '../server/match/bondsMeta.js';
+import { morphBondOf } from '../shared/plugins/rules.js';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -872,4 +873,49 @@ test('Typhon V Sign: each barrage spends one (4 Silverash + 2 Pramanix + 2 Degen
   assert.ok(rains.length > 0, 'barrages fired');
   assert.equal(gains.length, Math.min(rains.length, 8), `one stack a barrage, at most 8 Sign: ${rains.length} barrages, ${gains.length} gains`);
   assert.ok(gains.every((g) => g.k === 1 && g.bond === 'kjeragShip'), 'one stack to the Alliance she has that is active');
+});
+
+test('Phantom Z: an item that lends an Alliance gives it with no Damazti Isomorph (his piece); the same piece without the module, or another piece, still needs the Isomorph', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', P = 'uniequip_fishz_phatom';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_250_phatom', skillIndex: 1, uniEquipId: P } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 44, lobbyRules: { modZ: [P] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    const gd = ps.gd;
+    const T6B = 'chess_char_6_diy1_b';   // the elite id: the module is active only there
+    const own = new Set(pieceBonds(gd, { kind: 'chess', id: T6B }, h.m.rules));
+    const item = Object.values(h.m.data.items).find((r) => r && !r.canGiveBond && morphBondOf(r) && !own.has(morphBondOf(r)) && gd.bond(morphBondOf(r)));
+    assert.ok(item, 'an item that lends an Alliance Phantom does not have');
+    const plain = Object.values(h.m.data.chess).find((r) => Array.isArray(r.bonds) && !r.bonds.includes(morphBondOf(item)) && r.id !== T6B);
+    const withItem = (id) => pieceBonds(gd, { kind: 'chess', id, items: [{ id: item.id }] }, h.m.rules);
+    assert.ok(withItem(T6B).includes(morphBondOf(item)), 'Phantom: one item is enough');
+    assert.ok(!withItem(plain.id).includes(morphBondOf(item)), 'another piece: one item and no Isomorph is nothing');
+  } finally { h.m.dispose(); }
+});
+
+test('Shining Z: the grant cooldown starts at 0, grows 5 s each time an Immortal is used up, and not when one is given', () => {
+  const { h, b, ops: [s, t] } = rig([op('char_147_shining', 'uniequip_fishz_shining', 0), op('char_293_thorns', null, 0, 9, 5)]);
+  const R = 'fishModZ:immortalReady';
+  assert.ok(s.fishHealFull(t) === false, 'Thorns has Immortal already');
+  b.dealDamage({ source: null, target: t, amount: t.hp * 50, type: 'true', calculation: 'precomputed' });
+  b.removeBuff(t, 'fishModZ:immortal');
+  assert.equal(s.fishHealFull(t), true, 'cooldown 0 at the start: she may grant at once, though one was just used up');
+  h.runUntil(() => !!t.findBuff(R), 20);
+  const t1 = b.time;
+  assert.ok(t.findBuff(R), 'granted again');
+  assert.equal(s.fishHealFull({ findBuff: () => null }), false, 'the grant itself added no cooldown to 0 → now it is the 5 s from the used-up one');
+  assert.ok(!s.fishHealPriority || s.fishHealPriority({ findBuff: () => null }) === 1, 'cooling down: no priority');
+  h.run(5.2);
+  assert.equal(s.fishHealFull({ findBuff: () => null }), true, `ready again 5 s after the grant at ${t1.toFixed(1)}`);
+  noErrors(b);
+});
+
+test('Eunectes Z: DEF from ATK stops at +5000', () => {
+  const { h, b, ops: [u] } = rig([op('char_416_zumama', 'uniequip_fishz_zumama', 0)], []);
+  b.addBuff(u, { key: 'test:atk', mods: { atkFlat: 20000 } });
+  h.run(1);
+  assert.equal(u.findBuff('fishModZ:zumama')?.mods?.defFlat, 5000, 'capped at +5000');
+  noErrors(b);
 });
