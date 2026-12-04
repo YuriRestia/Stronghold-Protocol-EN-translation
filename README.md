@@ -233,6 +233,7 @@ Windows 上把最后一段换成 `scripts\start-windows.bat`，并在「命令�
 
 ```bash
 npm run dev                 # node --watch：改动服务器代码后自动重启
+node tools/compute.mjs --detach       # （本分叉）一条命令跑研究用的计算任务：分成小块、可随时中断续跑、按 CPU/内存自动增减；`node tools/compute.mjs stop` 停止，`status` 查看；任务在 compute/jobs/*.json
 npm test                    # 单元 + 集成测试（约 3170 项；缺少素材 / 浏览器的用例会自动跳过；不带文件的 node --test 会把 test/ 下的辅助模块和夹具也当测试跑）
 SP_E2E=1 node --test test/ui/mock.e2e.test.js        # 浏览器端到端测试，需要本机 Chrome（CHROME_PATH 可指定路径）
 SP_REAL_E2E=1 node --test test/ui/real.e2e.test.js   # 需要 Chrome + 已下载的素材
