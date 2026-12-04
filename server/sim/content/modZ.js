@@ -625,6 +625,9 @@ const INSTALL = {
   // an enemy that dies in her range gives +5 stacks to her active Alliances, 10 times per battle [DRAFT: the stacks are not
   // tied to the skill; +5 and not +2 as asked by Fish 2026-11-25: 50 a battle = Siege W's 50 a round]
   uniequip_fishw_poca(battle, u) {
+    // Takes Off is the game's own status (起飞: flags liftoff + blockFly, as Tippy and Kal'tsit Esperanta have it): ground enemies can't
+    // attack her or be blocked by her, flying ones can be blocked. The text names the status, so the unit has it, not only its numbers
+    liveBuff(battle, u, `${KEY}:pocaLiftoff`, () => true, () => ({}), { flags: { liftoff: true, blockFly: true } });
     liveBuff(battle, u, `${KEY}:pocaW`, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
     u.fishUnboundFirst = () => skillBusy(u);
     battle.on('hit', (c) => {

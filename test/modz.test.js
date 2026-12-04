@@ -599,6 +599,7 @@ test('Rosa W: Aid + Marvel (keeps Assist Operator); in her skill +2 targets, ASP
   for (const id of ['deputShip', 'miraShip', 'emptyShip']) assert.ok(rb.includes(id), `${id} among her bonds`);
   assert.equal(u.fishUnboundFirst(), false, 'not in the skill: her usual order');
   assert.ok(!u.findBuff('fishModZ:pocaW'));
+  assert.ok(u.s.flags.liftoff && u.s.flags.blockFly, 'Takes Off (the official status) is always on');
   h.runUntil(() => u.skill.active && u.skill.isTimed, 100);
   h.run(0.5);
   assert.equal(u.fishUnboundFirst(), true, 'in the skill: enemies without Bind first');
