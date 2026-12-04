@@ -12,6 +12,16 @@ import { onMerge } from '../botEmotes.js';
 import { noteGained } from '../autoAward.js';
 import { pieceBonds } from '../bondsMeta.js';
 import { modZOf } from '../../../shared/modZ.js';
+import { N_ } from '../../../shared/i18n.js';
+
+/** (Fish Edition) Mod V Typhon: the partners she combos with, and the two Alliances she and each partner share for the battle. */
+const TYPHON_V = 'char_2012_typhon', TYPHON_V_MODULE = 'uniequip_fishv_typhon';
+const TYPHON_V_FIRST = 'char_1045_svash2', TYPHON_V_REFRESH = N_('提丰的V型调整');
+const TYPHON_V_COMBOS = {
+  char_1045_svash2: ['arcaneShip', 'skillfulShip'], // Silverash the Reignfrost: Arcane, Agile
+  char_1046_sbell2: ['preciShip', 'steadShip'],     // Pramanix the Prerita: Precision, Durable
+  char_4116_blkkgt: ['raidShip', 'indomShip'],      // Degenbrecher: Raid, Resilient
+};
 
 /** (Fish Edition) Mod V Viviana: the free Nearl (1-star) and the Alliance each of the three is granted. */
 const MODV_NEARL = 'chess_char_6_17_a';
@@ -142,6 +152,7 @@ export class PlayerAcquire {
    * when she is sold, and a piece obtained again draws a new list. Called when an elite is obtained, merged or promoted.
    */
   grantModZBonds(piece) {
+    this.typhonVRefresh(piece);
     const rec = piece && piece.kind === 'chess' ? this.gd.chess(piece.id) : null;
     const z = rec && rec.module && rec.module.active ? modZOf(rec.module.id) : null;
     // (Fish Edition) Mod V Viviana: an elite obtained, merged or promoted with it brings the Radiant Knight Nearl, once a match
@@ -177,6 +188,63 @@ export class PlayerAcquire {
       if (!Array.isArray(p.grantedBonds)) p.grantedBonds = [];
       if (!p.grantedBonds.includes(bond)) p.grantedBonds.push(bond);
     }
+  }
+
+  /**
+   * (Fish Edition) Mod V Typhon: "<When obtained (Elite) or promoted> Obtain 1 special refresh: a choice of 3 Operators, prioritizing
+   * Silverash the Reignfrost > any Kjerag Operator > all others." Queued as a reward offer (free pick of one) of up to 3 DIFFERENT
+   * operators of tier <= the shop level, drawn from the pool in that priority (random within a class, the shared shop RNG), and
+   * repeated x Investor like every "when obtained" effect. Each copy obtained or promoted brings one; her own sale brings none.
+   */
+  typhonVRefresh(piece) {
+    const pick = piece && piece.kind === 'chess' && this.gd.isGolden(piece.id) ? this.diyPickOf(piece.id) : null;
+    if (!pick || pick.charId !== TYPHON_V || pick.uniEquipId !== TYPHON_V_MODULE) return 0;
+    const elig = this.m.pool._eligible({ maxTier: Math.max(1, this.shop.level), extra: this.diyStockEntries() });
+    const rank = (id) => {
+      if (this.gd.chess(id)?.charId === TYPHON_V_FIRST) return 0;
+      return pieceBonds(this.gd, { kind: 'chess', id }, this.m?.rules).includes('kjeragShip') ? 1 : 2;
+    };
+    const n = Math.max(1, this.m.dispatcher?.investRepeat?.(this) ?? 1);
+    let made = 0;
+    for (let k = 0; k < n; k++) {
+      const left = elig.map(([id]) => id).filter((id) => this.gd.chess(id) && !(this.gd.chess(id).isDiy && !this.gd.chess(id).diyFor) && id !== piece.id);
+      const ids = [];
+      for (const cls of [0, 1, 2]) {
+        const pool = left.filter((id) => rank(id) === cls && !ids.includes(id));
+        while (pool.length && ids.length < 3) ids.push(pool.splice(Math.floor(this.m.rngShop() * pool.length), 1)[0]);
+      }
+      if (this.pushRewardOffer('module', { ids, label: TYPHON_V_REFRESH })) made++;
+    }
+    return made;
+  }
+
+  /**
+   * (Fish Edition) Mod V Typhon: the Alliances her combos give for ONE battle, as Map(piece -> [bond ids]). An elite Typhon on
+   * the board with the module equipped and a partner on the board (any copy of Silverash the Reignfrost, Pramanix the Prerita,
+   * Degenbrecher): she and every such partner gain the pair's two Alliances. In the Unite Phase and the Final Assault (`mates`: the
+   * other players of the field) the partner may stand on a friend's board: Typhon takes the Alliances, and the pieces of a friend's
+   * Typhon that match one of OUR partners' do too (the friend's own pieces get theirs from their own call). A friend's pieces never
+   * add to our Alliance counts; only what lands on our pieces does. The caller (battleInput) puts them on the pieces only while it
+   * counts the bonds, so they can switch on an Alliance or a higher tier in the battle and are gone in prep.
+   * @param {any[]} [mates]
+   * @returns {Map<any, string[]>}
+   */
+  typhonVCombos(mates = []) {
+    const out = new Map();
+    const boardOf = (ps) => [...ps.board.values()].filter((p) => p && p.kind === 'chess');
+    const charOf = (ps, p) => ps.diyPickOf(p.id)?.charId ?? ps.gd.chess(p.id)?.charId;
+    const typhonsOf = (ps) => boardOf(ps).filter((p) => ps.gd.isGolden(p.id) && ps.diyPickOf(p.id)?.charId === TYPHON_V
+      && ps.diyPickOf(p.id)?.uniEquipId === TYPHON_V_MODULE);
+    const mine = boardOf(this), typhons = typhonsOf(this);
+    const add = (p, bonds) => { const cur = out.get(p) ?? []; for (const b of bonds) if (!cur.includes(b)) cur.push(b); out.set(p, cur); };
+    const friends = mates.filter((m) => m && m !== this && m.board);
+    for (const [charId, bonds] of Object.entries(TYPHON_V_COMBOS)) {
+      const partners = mine.filter((p) => charOf(this, p) === charId);
+      const friendPartner = friends.some((m) => boardOf(m).some((p) => charOf(m, p) === charId));
+      if (typhons.length && (partners.length || friendPartner)) for (const p of [...typhons, ...partners]) add(p, bonds);
+      if (partners.length && friends.some((m) => typhonsOf(m).length)) for (const p of partners) add(p, bonds);
+    }
+    return out;
   }
 
   /** Promote a normal chess piece to its elite in place (升华, 博士投影). Takes extra pool copies when available. */

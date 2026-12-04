@@ -1,4 +1,5 @@
 // test/modz.test.js — (Fish Edition) Mod Z / W draft (shared/modZ.js, server/sim/content/modZ.js, the `modZ` cheat rule).
+import { pieceBonds } from '../server/match/bondsMeta.js';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -599,6 +600,7 @@ test('Rosa W: Aid + Marvel (keeps Assist Operator); in her skill +2 targets, ASP
   for (const id of ['deputShip', 'miraShip', 'emptyShip']) assert.ok(rb.includes(id), `${id} among her bonds`);
   assert.equal(u.fishUnboundFirst(), false, 'not in the skill: her usual order');
   assert.ok(!u.findBuff('fishModZ:pocaW'));
+  assert.ok(u.s.flags.liftoff && u.s.flags.blockFly, 'Takes Off (the official status) is always on');
   h.runUntil(() => u.skill.active && u.skill.isTimed, 100);
   h.run(0.5);
   assert.equal(u.fishUnboundFirst(), true, 'in the skill: enemies without Bind first');
@@ -697,4 +699,177 @@ test('Viviana V: Glimmering Touch\'s aim follows its target to its new tile (one
   assert.ok(last.t <= aoe.t - 0.7 + 1e-6, `the last re-snap (${last.t}) is before the lock (${aoe.t - 0.7})`);
   assert.deepEqual([aoe.x, aoe.y], [last.x, last.y], 'it explodes where the aim was locked');
   noErrors(b);
+});
+
+test('Typhon V in battle: Takes Off; the Silverash combo (Arts, +3 arrows, Sign), the Pramanix combo (Burn, SP to Pramanix); none without partners', () => {
+  const V = 'uniequip_fishv_typhon';
+  assert.ok(MODZ_INSTALLED.includes(V));
+  const run = (partners) => {
+    const units = [op('char_2012_typhon', V, 2, 9, 4), ...partners.map((id, i) => ({ chessId: id, row: 9, col: 5 + i, dir: 'RIGHT' }))];
+    const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 6, interval: 2 }], 80);
+    const [ty, ...mates] = r.ops;
+    const rains = [], arrows = [];
+    r.b.on('typhonRain', (c) => rains.push(r.b.time));
+    const dd = r.b.dealDamage.bind(r.b);
+    r.b.dealDamage = (a, ...rest) => { const o = rest.find((x) => x && typeof x === 'object' && !x.alive); if (o?.tags?.includes('typhon:rain')) arrows.push(o); return dd(a, ...rest); };
+    r.h.run(75);
+    noErrors(r.b);
+    return { ...r, ty, mates, rains, arrows };
+  };
+  const SV = 'chess_char_5_14_b', PR = 'chess_char_6_02_b';
+  const alone = run([]);
+  assert.equal(alone.ty.profile.dmgType, 'phys', 'no partner: her own damage type');
+  assert.ok(!alone.ty.fishRainExtra && !alone.rec.element.some((e) => e.element === 'burn' && e.source === alone.ty), 'no extra arrows, no Burn');
+  const sv = run([SV]);
+  assert.equal(sv.ty.profile.dmgType, 'arts');
+  assert.equal(sv.ty.fishRainExtra, 3);
+  assert.ok(sv.rains.length > 0, 'she fired a barrage');
+  assert.ok(sv.arrows.length > 0 && sv.arrows.every((d) => d.type === 'arts'), 'the arrows are Arts');
+  assert.ok(alone.arrows.length > 0 && alone.arrows.every((d) => d.type === 'phys'), 'alone: physical');
+  assert.ok(sv.arrows.length / sv.rains.length > alone.arrows.length / alone.rains.length, 'more arrows a barrage with Silverash');
+  // Takes Off (the game's 起飞 status: flags liftoff + blockFly) exactly while her skill is active
+  const lift = rig([op('char_2012_typhon', V, 2, 9, 4)], [{ key: 'enemy_tank', time: 0, count: 4, interval: 2 }], 80);
+  let on = 0, off = 0, wrong = 0;
+  lift.b.on('tick', () => { const f = lift.ops[0].s.flags; const busy = !!lift.ops[0].skill?.active; if (f.liftoff && f.blockFly) on++; else off++; if (!!f.liftoff !== busy) wrong++; });
+  lift.h.run(75);
+  assert.ok(on > 0 && off > 0, `she took off during the skill and landed after it (${on} / ${off} ticks)`);
+  assert.ok(wrong <= 3, `Takes Off follows the skill (${wrong} ticks off by one)`);
+  const pr = run([PR]);
+  assert.equal(pr.ty.profile.dmgType, 'phys', 'Pramanix alone leaves the damage type');
+  const burns = pr.rec.element.filter((e) => e.element === 'burn' && e.source === pr.ty);
+  assert.ok(burns.length > 0 && Math.abs(burns[0].amount - pr.ty.s.atk * 0.05) < pr.ty.s.atk * 0.05 * 0.3, 'about 5 % ATK Burn per attack');
+  assert.ok(pr.rec.sp.some((s) => s.unit === pr.mates[0] && s.reason === 'module' && s.amount === 3), '3 SP to Pramanix');
+});
+
+test('Typhon V in a match: the combos\' Alliances count in the battle input only (they can switch on an Alliance), never in prep', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 21, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty);
+    const sv = ps.newPiece('chess', 'chess_char_5_14_a');     // Silverash the Reignfrost: Kjerag, Investor, Swift
+    const pr = ps.newPiece('chess', 'chess_char_6_02_a');     // Pramanix the Prerita: Kjerag, Arcane
+    ps.board.set('10,4', ty); ps.board.set('10,5', sv);
+    ps.recompute();
+    assert.equal(ps.typhonVCombos().size, 2, 'Typhon and Silverash');
+    assert.ok(!ps.bonds.arcaneShip?.active, 'in prep: Arcane is off');
+    ps.board.set('10,6', pr);
+    ps.recompute();
+    assert.equal(ps.typhonVCombos().size, 3, 'and Pramanix (Arcane, Agile, Precision, Durable: two of them from her combo)');
+    assert.ok(!ps.bonds.arcaneShip?.active, 'in prep: still off (only Pramanix has it)');
+    const before = JSON.stringify(ps.bonds);
+    const input = ps.battleInput();
+    assert.ok(input.bonds.arcaneShip.active, 'in the battle: Pramanix + Typhon + Silverash make [Arcane] (it takes 2)');
+    assert.ok(input.bonds.preciShip.count >= 2 && input.bonds.steadShip.count >= 2, 'the Pramanix combo\'s Precision and Durable count too');
+    const tu = input.units.find((u) => u.uid === ty.uid);
+    assert.ok(tu.grantedBonds.includes('arcaneShip') && tu.grantedBonds.includes('skillfulShip') && tu.grantedBonds.includes('preciShip'), 'on the units');
+    assert.equal(JSON.stringify(ps.bonds), before, 'the player\'s own bonds are untouched');
+    assert.equal(ty.grantedBonds, undefined, 'and so are the pieces');
+    assert.equal(ps.battleInput().bonds.arcaneShip.active, true, 'the same next time');
+    ps.board.delete('10,6');
+    ps.recompute();
+    assert.equal(ps.battleInput().bonds.arcaneShip.count, 2, 'Silverash alone: Typhon + Silverash make 2 [Arcane] (the first tier)');
+    ps.board.delete('10,5');
+    ps.recompute();
+    const last = ps.battleInput();
+    assert.equal(ps.typhonVCombos().size, 0, 'no partner on the board: no combo');
+    assert.ok(!last.bonds.arcaneShip.active, 'and Arcane is off');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V special refresh: obtained as an elite or promoted brings a pick of 3 (Silverash > Kjerag > others), once per copy, x Investor', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 33, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    ps.shop.level = 6;
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    assert.equal(ps.offers.length, 0, 'a normal copy brings nothing');
+    ps.promote(ty);
+    assert.equal(ps.offers.length, 1, 'promoted: one special refresh');
+    const ids = ps.offers[0].slots.map((s) => s.id);
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 3, 'three different operators');
+    const bondsOf = (id) => pieceBonds(ps.gd, { kind: 'chess', id }, h.m.rules);
+    const cls = (id) => (ps.gd.chess(id).charId === 'char_1045_svash2' ? 0 : bondsOf(id).includes('kjeragShip') ? 1 : 2);
+    const classes = ids.map(cls);
+    assert.deepEqual(classes, [...classes].sort(), 'in priority order');
+    assert.ok(classes.filter((c) => c <= 1).length >= 2, 'with the many Kjerag operators in the pool, at least two of the three are Kjerag or Silverash');
+    ps.offers.length = 0;
+    h.m.dispatcher.investRepeat = () => 3;
+    const ty2 = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty2);
+    assert.equal(ps.offers.length, 3, 'a second copy promoted brings its own, and Investor x3 repeats it');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V with a friend (Unite Phase, Final Assault): a partner on the friend\'s board gives Typhon the Alliances, a friend\'s Typhon the same to ours; never to the friend\'s own counts', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const diy = { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } };
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy }, { seat: 1, playerId: 'p_1', name: 'P1', isBot: false, connected: true }];
+  const h = makeMatch({ mode: 'duo', seats, seed: 41, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const a = h.ps('p_0'), b = h.ps('p_1');
+    a.initDiyStock(new Set());
+    const ty = a.acquireChess(T6A, { source: 'buy' });
+    a.promote(ty);
+    a.board.set('10,4', ty);
+    const sv = b.newPiece('chess', 'chess_char_5_14_a');   // Silverash on the FRIEND's board
+    b.board.set('10,4', sv);
+    a.recompute(); b.recompute();
+    assert.equal(a.typhonVCombos().size, 0, 'alone on her own board: no combo');
+    const withFriend = a.typhonVCombos([a, b]);
+    assert.deepEqual([...withFriend.keys()], [ty], 'with the friend\'s Silverash: Typhon only (the friend\'s piece is not ours to give)');
+    assert.deepEqual(withFriend.get(ty).sort(), ['arcaneShip', 'skillfulShip']);
+    assert.equal(b.typhonVCombos([a, b]).get(sv)?.length, 2, 'the friend\'s Silverash gets the two Alliances from our Typhon, in her own call');
+    assert.ok(!(b.typhonVCombos([a, b]).has(ty)), 'and nothing of ours lands on the friend\'s counts');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V Degenbrecher combo: a Kjerag Operator (Typhon too) starting a skill brings an assist barrage; an assist does not call another', () => {
+  const V = 'uniequip_fishv_typhon';
+  const run = (partner) => {
+    const units = [op('char_2012_typhon', V, 0, 9, 4), { chessId: 'chess_char_5_14_b', row: 9, col: 5, dir: 'RIGHT' }];
+    if (partner) units.push({ chessId: 'chess_char_6_19_b', row: 9, col: 6, dir: 'RIGHT' });
+    const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 10, interval: 1.5 }], 150, { bonds: { kjeragShip: { count: 4, active: true, tier: 2, layers: 0 } } });
+    const rains = [], starts = [];
+    r.b.on('typhonRain', () => rains.push(r.b.time));
+    r.b.on('skillStart', (c) => starts.push({ t: r.b.time, u: c.unit }));
+    r.h.run(140);
+    noErrors(r.b);
+    return { rains, starts, ty: r.ops[0] };
+  };
+  const none = run(false);
+  assert.equal(none.rains.length, 0, 'no Degenbrecher: no assist barrage (her skill is S1)');
+  const dg = run(true);
+  const kj = dg.starts.filter((s) => s.u.kind === 'op');
+  assert.ok(kj.length > 0 && dg.rains.length > 0, `assist barrages fired: ${dg.rains.length} for ${kj.length} skill starts`);
+  assert.ok(dg.rains.length <= kj.length, 'at most one barrage per skill start, no chain');
+});
+
+test('Typhon V Sign: each barrage spends one (4 Silverash + 2 Pramanix + 2 Degenbrecher), +1 stack to her active Alliances', () => {
+  const V = 'uniequip_fishv_typhon';
+  const units = [op('char_2012_typhon', V, 2, 9, 4), { chessId: 'chess_char_5_14_b', row: 9, col: 5, dir: 'RIGHT' },
+    { chessId: 'chess_char_6_02_b', row: 9, col: 6, dir: 'RIGHT' }, { chessId: 'chess_char_6_19_b', row: 9, col: 7, dir: 'RIGHT' }];
+  const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 8, interval: 1.5 }], 150, { bonds: { kjeragShip: { count: 4, active: true, tier: 2, layers: 0 } } });
+  const rains = [], gains = [];
+  r.b.on('typhonRain', () => rains.push(r.b.time));
+  const al = r.b.addLayers.bind(r.b);
+  r.b.addLayers = (pid, bond, k, reason, o) => { if (reason === 'module' && o?.source === r.ops[0]) gains.push({ bond, k }); return al(pid, bond, k, reason, o); };
+  r.h.run(140);
+  noErrors(r.b);
+  assert.ok(rains.length > 0, 'barrages fired');
+  assert.equal(gains.length, Math.min(rains.length, 8), `one stack a barrage, at most 8 Sign: ${rains.length} barrages, ${gains.length} gains`);
+  assert.ok(gains.every((g) => g.k === 1 && g.bond === 'kjeragShip'), 'one stack to the Alliance she has that is active');
 });
