@@ -1,0 +1,1 @@
+{ "id": "test-shards", "ref": "mini/0.3.4-5", "capture": true, "keepOnFail": true, "exclusive": true, "env": { "SHARD": "{index}" }, "argv": ["tools/test-run.mjs"], "seed": 0, "size": 1, "count": 4 }
