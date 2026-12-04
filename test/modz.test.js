@@ -932,3 +932,57 @@ test('Hellagur Z: a Raid move is a deployment too (one more Waxing), up to 10', 
   assert.equal(p.wax, 10, 'at most 10');
   noErrors(b);
 });
+
+test('Fiammetta Z: max HP +100 % while her skill is active, back after it', () => {
+  const { h, b, ops: [f] } = rig([op('char_300_phenxi', 'uniequip_fishz_phenxi', 0)], [{ key: 'enemy_tank', time: 1, count: 1 }], 60);
+  const plain = f.s.maxHp;
+  assert.ok(!f.skill.active);
+  h.runUntil(() => f.skill.active, 40);
+  assert.ok(f.skill.active, 'her skill is active');
+  assert.ok(Math.abs(f.s.maxHp - 2 * plain) < 2, `max HP ${f.s.maxHp} against ${plain}`);
+  f.skill.end('test');
+  h.run(0.2);
+  assert.ok(!f.skill.active, 'the skill ended');
+  assert.ok(Math.abs(f.s.maxHp - plain) < 2, `back to ${f.s.maxHp}`);
+  noErrors(b);
+});
+
+test('Thorns Z: in his skill range +1 more, +1 attack target and Invisible; outside it none of those', () => {
+  const { h, b, ops: [u] } = rig([op('char_293_thorns', 'uniequip_fishz_thorns', 1)], [{ key: 'enemy_tank', time: 1, count: 1 }], 60);
+  assert.ok(!u.s.flags.stealth, 'not Invisible outside the skill');
+  assert.ok(!u.findBuff('fishModZ:thornsSkill'));
+  h.runUntil(() => u.skill.active, 60);
+  h.run(0.2);
+  const k = u.findBuff('fishModZ:thornsSkill');
+  assert.ok(k, 'in the skill');
+  assert.deepEqual({ ...k.mods }, { rangeExtend: 1, maxTargets: 1 });
+  assert.ok(u.s.flags.stealth, 'Invisible in the skill');
+  noErrors(b);
+});
+
+test('Weedy Z: the Water Cannon redeploys 1 % faster per +10 % ATK from buffs (99 at most)', () => {
+  const { h, b, ops: [u] } = rig([op('char_400_weedy', 'uniequip_fishz_weedy', 0)], []);
+  h.run(0.5);
+  assert.equal(u.fishCannonRedeployMul, 1, 'no ATK from buffs: no change');
+  b.addBuff(u, { key: 'test:atk', mods: { atkFlat: u.base.atk * 0.35 } });
+  h.run(0.5);
+  assert.ok(Math.abs(u.fishCannonRedeployMul - 0.97) < 1e-9, `+35 % ATK: 3 steps, ${u.fishCannonRedeployMul}`);
+  b.addBuff(u, { key: 'test:atk2', mods: { atkFlat: u.base.atk * 50 } });
+  h.run(0.5);
+  assert.ok(Math.abs(u.fishCannonRedeployMul - (1 - 0.01 * 99)) < 1e-9, `99 steps at most, ${u.fishCannonRedeployMul}`);
+  noErrors(b);
+});
+
+test('Viviana Z: the explosion deals 300 % ATK Arts; on an enemy already in a Burn burst 600 % ATK x her living Kazimierz Operators', () => {
+  const explosion = (burning) => {
+    const { h, b, rec, ops: [v] } = rig([op('char_4098_vvana', 'uniequip_fishz_vvana', 0)], [{ key: 'enemy_tank', time: 0, count: 1 }]);
+    if (burning) { const e = b.aliveEnemies()[0]; b.addBuff(e, { key: 'burnBurst', duration: 60, tags: ['test'] }); }
+    h.run(30);
+    const hit = rec.damage.find((x) => x.source === v && x.tags?.includes('fishVvana'));
+    assert.ok(hit, burning ? 'an explosion on the burning enemy' : 'an explosion');
+    return hit.amount / v.s.atk;
+  };
+  assert.ok(Math.abs(explosion(false) - 3) < 0.01, '300 % ATK');
+  const k = explosion(true) / 6;
+  assert.ok(Number.isInteger(Math.round(k)) && Math.abs(k - Math.round(k)) < 0.01 && k >= 1, `600 % x ${k.toFixed(2)} living Kazimierz Operators (Viviana is one)`);
+});
