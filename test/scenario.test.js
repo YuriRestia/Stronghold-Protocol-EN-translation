@@ -52,3 +52,27 @@ test('a scenario fills the bots\' custom operator slots and gifts the piece (pro
     assert.ok(JSON.stringify(rec).includes('uniequip_fishw_typhon'), 'with the W module');
   } finally { h.m.dispose(); }
 });
+
+test('a scenario can jump to a later round and give shop levels, layers and funds beyond 200 there', () => {
+  assert.throws(() => parseScenario({ jump: { round: 1 }, gifts: [{ round: 2, funds: 5 }] }), /bad jump/);
+  assert.throws(() => parseScenario({ gifts: [{ round: 3, level: 1 }] }), /bad shop level/);
+  const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', fake: true, seed: 5,
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }] });
+  try {
+    const bond = Object.keys(h.m.gd._bonds).find((id) => !h.m.gd.modeInactiveBonds.has(id));
+    assert.throws(() => parseScenario({ gifts: [{ round: 5, layers: 'bond_nope', count: 3 }] }, h.m.gd), /unknown Alliance/);
+    const started = [];
+    const sr = h.m.startRound.bind(h.m);
+    h.m.startRound = (r, a) => { started.push(r); return sr(r, a); };
+    const log = applyScenario(h.m, parseScenario({ jump: { round: 5 }, gifts: [{ round: 5, level: 4 }, { round: 5, layers: bond, count: 3 }, { round: 5, funds: 500 }] }, h.m.gd));
+    h.start();
+    h.toPrep(5);
+    const ps = h.m.order[0];
+    assert.equal(h.m.round, 5);
+    assert.equal(started[0], 5, `the first round started: ${started}`);
+    assert.deepEqual(log.map((x) => [x.kind, x.ok]), [['level', true], ['layers', true], ['funds', true]]);
+    assert.ok(ps.shop.level >= 4, `shop level ${ps.shop.level}`);
+    assert.equal(ps.layers[bond], 3);
+    assert.ok(ps.funds >= 500);
+  } finally { h.m.dispose(); }
+});
