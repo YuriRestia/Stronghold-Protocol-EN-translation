@@ -986,3 +986,60 @@ test('Viviana Z: the explosion deals 300 % ATK Arts; on an enemy already in a Bu
   const k = explosion(true) / 6;
   assert.ok(Number.isInteger(Math.round(k)) && Math.abs(k - Math.round(k)) < 0.01 && k >= 1, `600 % x ${k.toFixed(2)} living Kazimierz Operators (Viviana is one)`);
 });
+
+test('Eunectes Z: +1 SP per second while an enemy is in her range, also when she blocks nobody (her Defender trait stops all SP otherwise)', () => {
+  // a synthetic board: one enemy parked on the tile beside her, in her 3×3 range and not on her tile, so she blocks nothing
+  const gained = (mod) => {
+    const { h, b, ops: [u] } = rig([op('char_416_zumama', mod, 1)], [{ key: 'enemy_walk', time: 0, count: 1 }], 90);
+    h.run(1);
+    const e = b.aliveEnemies()[0];
+    b.addBuff(e, { key: 'test:park', flags: { noMove: true }, duration: 600 });
+    e.x = u.x + 1; e.y = u.y;
+    h.run(0.2);
+    assert.ok(b.enemiesInKeys(u.rangeKeys, u, { canHitFly: true }).includes(e) || !mod, 'the enemy is in her range');
+    assert.ok(u.s.flags.noSp, 'she blocks nobody: the Defender stop is on');
+    const s0 = u.skill.sp;
+    h.run(3);
+    return u.skill.sp - s0;
+  };
+  assert.ok(Math.abs(gained(null)) < 1e-6, 'without the module: no SP at all');
+  const g = gained('uniequip_fishz_zumama');
+  assert.ok(g > 2.7 && g < 3.3, `with it: +1/s, ${g.toFixed(2)} in 3 s`);
+});
+
+test('Hellagur Z: 1 % Sanctuary per stack (synthetic board: stacks set directly)', () => {
+  const { h, b, ops: [u] } = rig([op('char_188_helage', 'uniequip_fishz_helage', 0)], []);
+  h.run(0.5);
+  assert.ok(!u.findBuff('protect'), 'no stacks: no Sanctuary');
+  u.persist.fishModZ.stacks = 30;
+  h.run(0.5);
+  const p = u.findBuff('protect');
+  assert.ok(p, 'Sanctuary is on');
+  assert.ok(Math.abs((p.value ?? p.data?.value) - 0.3) < 1e-9, `30 stacks = 30 %: ${p.value ?? p.data?.value}`);
+  noErrors(b);
+});
+
+test('Weedy Z: +0.02 SP per second per +10 % ATK from buffs (synthetic board: ATK buff added directly)', () => {
+  const sp = (gain) => {
+    const { h, b, ops: [u] } = rig([op('char_400_weedy', 'uniequip_fishz_weedy', 1)], []);
+    if (gain) b.addBuff(u, { key: 'test:atk', mods: { atkFlat: u.base.atk * gain } });
+    h.run(0.5);
+    const s0 = u.skill.sp;
+    h.run(10);
+    return u.skill.sp - s0;
+  };
+  const plain = sp(0), buffed = sp(0.35);
+  assert.ok(Math.abs(buffed - plain - 0.02 * 3 * 10) < 0.15, `+35 % ATK = 3 steps = +0.6 SP over 10 s: ${plain.toFixed(2)} → ${buffed.toFixed(2)}`);
+});
+
+test('Weedy W: starting a skill sets her Water Cannon\'s redeploy wait to 1 s when more is left, and leaves a shorter wait (synthetic board: stand-in cannon tokens)', () => {
+  const { h, b, ops: [u] } = rig([op('char_400_weedy', 'uniequip_fishw_weedy', 1)], [{ key: 'enemy_walk', time: 0, count: 2, interval: 1 }]);
+  const cannon = (left, owner = u) => { const t = { kind: 'token', defId: 'token_10009_weedy_cannon', ownerUnit: owner, alive: false, fishCannonWait: { at: b.time + left } }; b.allyUnits.push(t); return t; };
+  const longer = cannon(20), shorter = cannon(0.4), other = cannon(20, null);
+  const t0 = b.time;
+  b.emit('skillStart', { unit: u, skill: u.skill });
+  assert.ok(Math.abs(longer.fishCannonWait.at - (t0 + 1)) < 1e-6, 'more than 1 s left: set to 1 s');
+  assert.ok(Math.abs(shorter.fishCannonWait.at - (t0 + 0.4)) < 1e-6, 'less than 1 s left: unchanged');
+  assert.ok(Math.abs(other.fishCannonWait.at - (t0 + 20)) < 1e-6, 'not her cannon: unchanged');
+  noErrors(b);
+});

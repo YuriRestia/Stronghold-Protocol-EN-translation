@@ -228,12 +228,19 @@ const INSTALL = {
     }, { owner: u });
   },
 
-  // 3×3 range; SP +1/s while an enemy is in range; the start of S2 / S3 (not S1) lures every enemy in range to her
+  // 3×3 range; SP +1/s while an enemy is in range (also while she blocks nobody, when her Defender trait would stop all SP); the start of S2 / S3 (not S1) lures every enemy in range to her
   // until the skill ends; DEF + the ATK she gains (at most +5000)
   uniequip_fishz_zumama(battle, u) {
     u.rangeGrid = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 0], [0, 1], [1, -1], [1, 0], [1, 1]];
     if (u.deployed) battle._refreshRange(u);
     spTime(battle, u, () => (up(u) && !skillBusy(u) && enemyInRange(battle, u) ? 1 : 0));
+    // Fish (2026-12-04): the module is meant to give her a way to gain SP without blocking. Her Defender trait (阻回) is the `noSp` flag
+    // while she blocks nobody, which stops every SP gain; with an enemy in range she gets +1/s anyway (the documented ignoreLock use of
+    // Skill.gainSp). While she blocks, the stop is off and the line above adds the +1/s to her natural recovery.
+    battle.on('tick', () => {
+      if (!up(u) || skillBusy(u) || !u.skill || u.skill.noSkill || !u.s.flags.noSp || !enemyInRange(battle, u)) return;
+      u.skill.gainSp(battle.dt, 'module', false, { ignoreLock: true });
+    }, { owner: u });
     let lured = [];
     battle.on('skillStart', (c) => {
       if (c.unit !== u || skillIndex(u) === 0) return;
