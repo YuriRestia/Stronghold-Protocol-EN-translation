@@ -27,7 +27,10 @@
 //               the tags), so this measures how much a tag costs a tag-unaware player
 //   --scenario F (fork) a scenario test as JSON (tools/scenario.mjs): gifts of operators, items or funds to the bot
 //               seats at a round's prep start, the same on every seed; records carry rec.scenario (what was given)
-//   --band ID   solo configs only: force the opening pickBand hook (e.g. band_cannot); keep gd.bandIds() and
+//   --seat-bots S  (fork) a different registered strategy per bot seat: `0:legacy,1:evobot` (Match botStrategySeats; the
+//               seats not listed play --bot / --profile / legacy). Records carry rec.seatBots.
+//   --band ID   force the opening pickBand hook (e.g. band_cannot) in every bot seat, or per seat: `0:band_a,1:band_b` (the
+//               seats not listed pick as usual; any config, solo or coop); keep gd.bandIds() and
 //               gd.bandBondIds() intact for later effects. Previously these were replaced with [ID] and [] for
 //               the entire match. These are different experiments; rerun both sides when comparing old results.
 //               The forced hook also skips the weighted picker's RNG draw. See docs/BOT_STRATEGIES.md.
@@ -103,6 +106,13 @@ if (profile && opt.bot) throw new Error('--bot and --profile: give one');
 // (fork) --sampler SPACE: a profile drawn per match from its seed (tools/profile-sampler.mjs); the knobs are logged with it
 if (opt.sampler && (profile || opt.bot)) throw new Error('--sampler replaces --bot and --profile');
 const sampler = opt.sampler ? (await import('./profile-sampler.mjs')).sampleProfile : null;
+// (fork) --seat-bots / --band by seat: checked against every config's seat count, so a typo never runs a plain bench
+const seatBots = opt['seat-bots'] && opt['seat-bots'] !== true ? String(opt['seat-bots']) : null;
+const bandList = opt.band && opt.band !== true && String(opt.band).includes(':') ? Object.fromEntries(String(opt.band).split(',').map((kv) => kv.split(':').map((x) => x.trim()))) : null;
+const bandFor = (seat) => (bandList ? bandList[seat] : opt.band && opt.band !== true ? String(opt.band) : undefined);
+for (const [what, seats] of [['--seat-bots', seatBots ? seatBots.split(',').map((p) => p.split(':')[0].trim()) : []], ['--band', bandList ? Object.keys(bandList) : []]]) {
+  for (const s of seats) for (const c of configs) if (!(Number(s) < c.players)) throw new Error(`${what}: seat ${s} does not exist in ${c.name}`);
+}
 const scenarioRaw = opt.scenario ? JSON.parse(readFileSync(String(opt.scenario), 'utf8')) : null;
 const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
@@ -119,13 +129,17 @@ async function runOne(cfg, seed) {
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) };
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
-    botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: {},
+    botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
   // Test-only band forcing overrides the selected picker, preserving real band metadata for custom strategies.
-  if (opt.band && cfg.mode === 'solo') m.bot = defineBotStrategy({ id: m.bot.id, base: m.bot, pickBand: () => String(opt.band) });
+  if (opt.band) {
+    const force = (s) => defineBotStrategy({ id: s.id, base: s, pickBand: (mm, ps) => bandFor(ps.seat) ?? s.pickBand(mm, ps) });
+    m.bot = force(m.bot);
+    m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
+  }
   if (recordsDir) installRecorder(m);
-  const rec = { config: cfg.name, botStrategy: m.bot.id, seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; }
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;
   const traceSnapshot = opt.layers ? traceLayers(m, rec) : null;
