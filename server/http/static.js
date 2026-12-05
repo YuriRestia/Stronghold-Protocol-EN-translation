@@ -8,6 +8,9 @@
 //                              combat, DESIGN §14; the Node-only loader nodeData.js is not served)
 //     /studio/… → never: the plugin studio's page (public/studio/) is served by server/studio/index.js behind its gate (this
 //                machine and the local network only) — a path here that is the studio's, in any spelling, is a 404
+//     /admin/…  → never: the admin dashboard's page (public/admin/, GitHub #249) is served by server/admin/index.js
+//                behind its own login — a path here that is the dashboard's, in any spelling, is a 404, whether the
+//                dashboard is on or off
 //     /data.js → a generated browser stand-in of server/data.js (the sim's content modules
 //                import `../../../data.js`; in the browser it serves the data injected with
 //                /sim/simdata.js setSimData). No other server file is ever served, but for:
@@ -85,10 +88,12 @@ import { sendError, sendJson } from './common.js';
 import { MIME, CompressCache, IMMUTABLE_CACHE, isNotModified, serveFile, serveBuffer } from './files.js';
 import { ASSET_INDEX_ROOTS, hashedFileOpts, hash16 } from './assetIndex.js';
 import { serveMedia } from './media.js';
+import { readFragments, changelogWithFragments } from '../changelogFish.js'; // (fork, GitHub #158)
 import { createPluginRegistry, sameIdentity, statIdentity } from '../plugins/registry.js';
 import { computeVanillaContent } from '../plugins/identity.js';
 import { createVisualSets } from '../plugins/visualSet.js';
 import { isStudioPath } from '../studio/paths.js';
+import { isAdminPath } from '../admin/paths.js';
 import { PACKS_URL, PACK_INDEX_FILE } from '../../shared/packs.js';
 import { MANIFEST_URL, SUMMARY_URL } from '../../shared/resources.js';
 import { isGenSharedPath, rewriteIndexHtml } from '../../shared/gen.js';
@@ -194,6 +199,13 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
     if (studioReal === undefined) studioReal = await fsp.realpath(path.join(path.resolve(publicDir), 'studio')).catch(() => null);
     return studioReal;
   };
+  // (fork, GitHub #249) the same, for public/admin/ (the admin dashboard's page) — kept out of the static mount
+  // whether the dashboard is on or off, so a disabled one never quietly serves its HTML/JS as plain files
+  let adminReal;
+  const adminRealPath = async () => {
+    if (adminReal === undefined) adminReal = await fsp.realpath(path.join(path.resolve(publicDir), 'admin')).catch(() => null);
+    return adminReal;
+  };
   // another official version's data (data/versions/<slug>/, DESIGN §35.22, §35.23): the release carries every version,
   // but only the directories of the versions this server enables are served (versions.servedDirs()); the on-disk path
   // decides (case-insensitive disks, Windows short names), as for the studio below
@@ -271,6 +283,16 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
       const abs = path.resolve(publicDir, '..', decoded.slice(1));
       const st = await fsp.stat(abs).catch(() => null);
       if (!st?.isFile()) { sendError(req, res, 404, '页面不存在 · Not found'); return; }
+      // (fork, GitHub #158) the Fish Edition fragments not yet folded in (server/changelogFish.js), shown in place
+      const fragDir = path.resolve(publicDir, '..', 'changes-fish');
+      const lang = decoded === '/CHANGELOG.en.md' ? 'en' : 'zh';
+      if (readFragments(fragDir, lang).fragments.length) {
+        const text = await fsp.readFile(abs, 'utf8');
+        const body = Buffer.from(changelogWithFragments(text, fragDir, lang), 'utf8');
+        await serveBuffer(req, res, { body, hash: `cl-${hash16(body)}`, type: 'text/plain; charset=utf-8', cacheControl: 'no-cache',
+          key: decoded.slice(1), cache: gzipCache });
+        return;
+      }
       await serveFile(req, res, abs, st, 'release', [decoded.slice(1)], query, gzipCache, log, {
         cacheControl: 'no-cache', headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       });
@@ -278,6 +300,8 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
     }
     // the plugin studio's page is never a static file (server/studio/index.js isStudioPath: any spelling of /studio/)
     if (isStudioPath(decoded)) { sendError(req, res, 404, '页面不存在 · Not found', decoded.length <= 200 ? decoded : ''); return; }
+    // nor the admin dashboard's (server/admin/paths.js isAdminPath, GitHub #249: any spelling of /admin/)
+    if (isAdminPath(decoded)) { sendError(req, res, 404, '页面不存在 · Not found', decoded.length <= 200 ? decoded : ''); return; }
     // /assets/~<hash>/x → /assets/x (the hash decides the cache policy below)
     const hashed = splitHashedPath(decoded);
     const urlHash = hashed.hash;
@@ -504,6 +528,11 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
       const studio = await studioRealPath();
       const real = studio ? await fsp.realpath(absPath).catch(() => null) : null;
       if (studio && (!real || real === studio || real.startsWith(studio + path.sep))) { sendError(req, res, 404, '页面不存在 · Not found', decoded.length <= 200 ? decoded : ''); return; }
+    }
+    if (mount.name === 'public' && (first.toLowerCase().startsWith('admin') || /[^\x00-\x7f]/.test(first))) {
+      const admin = await adminRealPath();
+      const real = admin ? await fsp.realpath(absPath).catch(() => null) : null;
+      if (admin && (!real || real === admin || real.startsWith(admin + path.sep))) { sendError(req, res, 404, '页面不存在 · Not found', decoded.length <= 200 ? decoded : ''); return; }
     }
     // Compare the actual file, including case-insensitive / encoded aliases, before every 200/206/304.
     if (mount.name === 'public' && path.basename(absPath).toLowerCase() === 'simworker.js') {

@@ -1784,6 +1784,9 @@ export class FxWiring {
     const slot = `${id}|${name}`;
     const prev = this.loops.get(slot);
     if (!on) { if (prev) { prev.stop(); this.loops.delete(slot); } return !!prev; }
+    // (fork) A status that arrives after the unit died (the Fear a bird gives itself as the hit that kills it lands, GitHub
+    // #247) would start a loop nothing stops: release() ran at the 'die' event. A dead or downed view shows no status loops.
+    if (v.alive === false) return false;
     if (!this.ofx.active) return false;
     if (prev && prev.alive) return true;
     const key = this.idx.generic?.status?.[name] || this._burstLoop(v, name);

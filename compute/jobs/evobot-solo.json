@@ -1,0 +1,1 @@
+{ "id": "evobot-solo", "argv": ["tools/botbench.mjs", "--configs", "solo:ABYSS", "--bot", "evobot", "--seeds", "{size}", "--seed", "{seed}", "--jobs", "1", "--json", "{out}", "--quiet"], "seed": 900001, "size": 8, "threads": 1 }

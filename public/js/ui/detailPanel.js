@@ -47,8 +47,11 @@ import { attackRangeGrid } from '../../../shared/loadoutRecord.js';
 import { SKILL_SUMMON_START_DEPLOY } from '../../../shared/constants.js';
 import { moduleBadge, fullTraitText } from './loadoutModel.js';
 import { t, tc, N_ } from '../../../shared/i18n.js';
-import { morphSlotPolicy } from '../../../shared/plugins/rules.js';
+import { morphSlotPolicy, morphBondOf } from '../../../shared/plugins/rules.js';
 import { audio } from '../audio.js';
+import { useStore } from '../store.js';
+import { settingsStore } from './settingsStore.js';
+import { advancedItemNotes, ADVANCED_TAG } from './itemAdvancedText.js';
 import { tokenVariantFor } from './gameLogic/loadout.js';
 import { outfitVoiceOf } from './outfits.js';
 import { rangePreviewStore, useSkillRangePreview, setSkillRangePreview, skillRangeGrid } from './rangePreview.js';
@@ -216,13 +219,14 @@ export function MorphPairings({ off = null, carried = null, mode = 'official' })
  * @param {{ item: any, off?: Set<string>|null, carried?: Array<string|{id:string}>|null, mode?: 'official'|'plus' }} props
  */
 export function MorphGrantLine({ item, off = null, carried = null, mode = 'official' }) {
-  const bond = item && !item.canGiveBond && typeof item.giveBondId === 'string' ? data.lookup('bonds', item.giveBondId) : null;
+  const bondId = item && !item.canGiveBond ? morphBondOf(item) : null; // (fork) giveBondId, or a Damazti Isomorph+ pair (#134)
+  const bond = bondId ? data.lookup('bonds', bondId) : null;
   if (!bond) return null;
   const morph = data.list('items').find((r) => r && r.canGiveBond);
   if (!morph) return null;
-  const isOff = isOffIn(off, item.giveBondId);
-  const worn = grantedBonds(carried, (id) => data.lookup('items', id), mode).includes(item.giveBondId);
-  return html`<p class=${cx('dhint', 'dhint--morph', worn && 'is-worn', isOff && 'is-off')} data-bond=${item.giveBondId}>
+  const isOff = isOffIn(off, bondId);
+  const worn = grantedBonds(carried, (id) => data.lookup('items', id), mode).includes(bondId);
+  return html`<p class=${cx('dhint', 'dhint--morph', worn && 'is-worn', isOff && 'is-off')} data-bond=${bondId}>
     <${Icon} name="info" /><span>${t('与{morph}一同装备时，携带者视为【{bond}】成员', { morph: morph.name, bond: bond.name })}${isOff ? html`<span class="dmorph__tag is-off">${t('本局禁用')}</span>` : null}${worn
       ? html`<span class="dmorph__tag is-on">${isOff ? t('已搭配') : t('生效中')}</span>` : null}</span>
   </p>`;
@@ -236,7 +240,7 @@ function ItemRow({ itemId, progress = null, carried = null, off = null, mode = '
     <${UnitThumb} kind="item" id=${itemId} size="sm" />
     <div class="ditem__text"><b>${it?.name || itemId}</b>${free ? html`<span class="dtag" data-testid="morph-free">${t('不占装备格')}</span>` : null}<${RichText} text=${it?.descRaw || it?.desc || ''} class="ditem__desc" />
       <${ItemProgress} progress=${progress} />
-      ${it?.canGiveBond ? html`<${MorphPairings} off=${off} carried=${carried || []} mode=${mode} />` : it?.giveBondId ? html`<${MorphGrantLine} item=${it} off=${off} carried=${carried} mode=${mode} />` : null}
+      ${it?.canGiveBond ? html`<${MorphPairings} off=${off} carried=${carried || []} mode=${mode} />` : morphBondOf(it) ? html`<${MorphGrantLine} item=${it} off=${off} carried=${carried} mode=${mode} />` : null}
       ${onUnequip && Number.isInteger(uid) ? html`<${Button} variant="secondary" size="sm" data-testid="unequip" onClick=${() => onUnequip(uid)}>${t('卸下')}<//>` : null}</div>
   </div>`;
 }
@@ -457,6 +461,7 @@ export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bond
   const carried = piece ? items : (Array.isArray(unitItems) ? unitItems : []);
   const getItem = (id) => data.lookup('items', id);
   const bondIds = pieceBondIds(c, carried, getItem, morphMode);
+  for (const b of Array.isArray(piece?.grantedBonds) ? piece.grantedBonds : []) if (!bondIds.includes(b)) bondIds.push(b);   // Mod Z Kal'tsit Esperanta
   const slotPolicy = morphSlotPolicy(morphMode === 'plus' ? 'plus' : 'official', (it) => !!getItem(typeof it === 'string' ? it : it?.id)?.canGiveBond);
   const grantedIds = bondIds.filter((b) => !(Array.isArray(c.bonds) && c.bonds.includes(b)));
   const sell = c.sellPrice ?? 1;
@@ -536,6 +541,17 @@ export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bond
 }
 
 /**
+ * (fork) 设置「进阶道具说明」 (GitHub #242): the "Advanced" block under an item's official text, off by default. A component of its
+ * own, so the settings hook runs in a render (ItemDetail is also called as a plain function by tests, where a hook throws).
+ */
+function AdvancedItemNote({ itemId }) {
+  const on = useStore((s) => s.advancedItemText === true, Object.is, settingsStore);
+  const keys = on ? advancedItemNotes(itemId) : [];
+  if (!keys.length) return null;
+  return html`<div class="dtext--advanced" data-testid="item-advanced"><b class="dtext__tag">${t(ADVANCED_TAG)}</b>${keys.map((k) => html`<p key=${k} class="dtext">${t(k)}</p>`)}</div>`;
+}
+
+/**
  * An item's card (hand / temp / shop / reward card). An effect-only item (items.json `shopExcluded`: the special 维式重锤,
  * 突变细胞 — user playtest #4 item 5) says it is never sold and where it comes from (`shopExcludedBy`); a rule the
  * official text leaves out (items.json `note`: 突变细胞 returns to the hand after each use) is shown under the effect.
@@ -546,7 +562,7 @@ export function ItemDetail({ item, piece, progress = piece?.progress, editable, 
   const m = data.get('assets');
   return html`
     <div class="dhead dhead--item">
-      <div class=${cx('dhead__icon', item.isGolden && 'is-golden')}><${Img} src=${itemIconUrl(m, item)} fallback=${html`<${GIcon} name="bolt" />`} /></div>
+      <div class=${cx('dhead__icon', item.isGolden && 'is-golden', item.cursed && 'is-cursed')}><${Img} src=${itemIconUrl(m, item)} fallback=${html`<${GIcon} name="bolt" />`} /></div>
       <div class="dhead__info">
         <div class="dhead__chips"><${TierChip} tier=${item.tier} golden=${item.isGolden} size="lg" />${item.isGolden ? html`<span class="dtag-elite">${t('进阶')}</span>` : null}
           <span class="dtag-kind">${item.itemType === 'MAGIC' ? t('奇术') : t('装备')}</span></div>
@@ -554,10 +570,10 @@ export function ItemDetail({ item, piece, progress = piece?.progress, editable, 
         ${item.flavor ? html`<span class="dhead__flavor">${item.flavor}</span>` : null}
       </div>
     </div>
-    <${Section} title=${t('效果')} micro="EFFECT"><${RichText} as="p" text=${item.descRaw || item.desc} class="dtext" /><${ItemProgress} progress=${progress} /><//>
+    <${Section} title=${t('效果')} micro="EFFECT"><${RichText} as="p" text=${item.descRaw || item.desc} class="dtext" />${html`<${AdvancedItemNote} itemId=${item.id} />`}<${ItemProgress} progress=${progress} /><//>
     ${item.canGiveBond ? html`<${Section} title=${t('天赋')} micro="TALENT" class="dsec--morph"><${MorphPairings} off=${offBonds} mode=${morphMode} /><//>` : null}
     ${item.canGiveBond && morphMode === 'plus' ? html`<p class="dhint" data-testid="morph-free"><${Icon} name="info" />${t('不占装备格')}</p>` : null}
-    ${!item.canGiveBond && item.giveBondId ? html`<${MorphGrantLine} item=${item} off=${offBonds} mode=${morphMode} />` : null}
+    ${!item.canGiveBond && morphBondOf(item) ? html`<${MorphGrantLine} item=${item} off=${offBonds} mode=${morphMode} />` : null}
     ${item.note ? html`<p class="dhint dhint--rule"><${Icon} name="info" />${item.note}</p>` : null}
     ${item.itemType === 'MAGIC'
       ? html`<p class="dhint"><${Icon} name="info" />${t('将其拖拽至战场上的格子使用')}</p>`

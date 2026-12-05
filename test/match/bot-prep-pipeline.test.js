@@ -8,7 +8,7 @@ function fixture() {
   const ps = { alive: true, ready: false, room: false, chess: [], allChess() { return this.chess; } };
   const m = { autoPickPersonalChoice(player, source) { assert.equal(player, ps); calls.push(['personal', source]); } };
   const actions = {};
-  for (const name of ['takeOffers', 'sellJunk', 'levelUp', 'spendDown', 'maybeFreeze', 'equipItems', 'resolveTemp', 'freeHandSlot']) {
+  for (const name of ['takeOffers', 'sellJunk', 'levelUp', 'spendDown', 'maybeFreeze', 'equipItems', 'resolveTemp', 'freeHandSlot', 'finishLayout']) {
     actions[name] = (match, player, options) => {
       assert.equal(match, m); assert.equal(player, ps); calls.push([name, options]);
     };
@@ -63,7 +63,7 @@ test('finished winning plan is applied before cleanup and Ready; resumed complet
   iterator.next();
   assert.deepEqual(f.calls, [['applyPlanSteps', chosen, best]]);
   finish(iterator);
-  assert.deepEqual(f.calls.map(x => x[0]), ['applyPlanSteps', 'resolveTemp', 'freeHandSlot', 'remember', 'personal', 'ready']);
+  assert.deepEqual(f.calls.map(x => x[0]), ['applyPlanSteps', 'resolveTemp', 'freeHandSlot', 'finishLayout', 'remember', 'personal', 'ready']);
   finish(f.hooks.prepEnd(f.m, f.ps));
   assert.equal(f.calls.filter(x => x[0] === 'ready').length, 1);
 });
@@ -73,7 +73,7 @@ test('null, pending and unchanged plans clean up without applying a layout', () 
   for (const job of [null, { done: false }, { done: true, best: plan, plans: [plan] }]) {
     const f = fixture(); f.ps.room = true;
     finish(f.hooks.prepEnd(f.m, f.ps, job));
-    assert.deepEqual(f.calls.map(x => x[0]), ['resolveTemp', 'remember', 'personal', 'ready']);
+    assert.deepEqual(f.calls.map(x => x[0]), ['resolveTemp', 'finishLayout', 'remember', 'personal', 'ready']);
   }
 });
 
@@ -81,7 +81,7 @@ test('§37.71: nothing spends or re-arranges after the rehearsed layout, with or
   const f = fixture(); f.ps.room = true;
   f.actions.planSpendSteps = function* () { f.calls.push(['planSpendSteps']); f.ps.chess = [{ uid: 1 }]; yield; };
   finish(createPrepSteps(f.actions, { maxRefreshes: 16 }).prepEnd(f.m, f.ps));
-  assert.deepEqual(f.calls.map(x => x[0]), ['resolveTemp', 'remember', 'personal', 'ready']);
+  assert.deepEqual(f.calls.map(x => x[0]), ['resolveTemp', 'finishLayout', 'remember', 'personal', 'ready']);
 });
 
 test('dead and ready seats cause no prep actions', () => {
