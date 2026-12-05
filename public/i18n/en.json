@@ -2955,7 +2955,7 @@
   "推进之王的Z型调整": "Siege's Z Adjustment",
   "棘刺的Z型调整": "Thorns's Z Adjustment",
   "温蒂的Z型调整": "Weedy's Z Adjustment",
-  "获得【突袭】盟约身份；每次攻击后生命上限+50并获得1%庇护（最多80层，撤退或倒下后保留）；每次部署（包括首次）获得1层【盈月】（最多10层，可累计）：受到治疗+20%，攻击速度+20，造成伤害时额外造成攻击力1%的侵蚀损伤": "Joins the [Raid] Alliance; after each attack, Max HP +50 and 1% Sanctuary (up to 80 stacks, kept through retreats and defeats, this battle only); each deployment (the first one too) gives 1 stack of Waxing (up to 10), each stack: healing received +20%, +20 ASPD Tenacity (like his talent; Tenacity doesn't stack, the highest counts), and dealing damage also deals Corrosion equal to 1% of ATK",
+  "获得【突袭】盟约身份；每次攻击后生命上限+50并获得1%庇护（最多80层，撤退或倒下后保留）；每次部署（包括首次）获得1层【盈月】（最多10层，可累计）：受到治疗+20%，攻击速度+20的坚忍效果（与其天赋相同；坚忍不叠加，取最高），造成伤害时额外造成攻击力1%的侵蚀损伤": "Joins the [Raid] Alliance; after each attack, Max HP +50 and 1% Sanctuary (up to 80 stacks, kept through retreats and defeats, this battle only); each deployment (the first one too) gives 1 stack of Waxing (up to 10), each stack: healing received +20%, +20 ASPD Tenacity (like his talent; Tenacity doesn't stack, the highest counts), and dealing damage also deals Corrosion equal to 1% of ATK",
   "阻挡数始终为0且始终隐匿；自身获得的部署费用翻倍；在场时所有我方干员的再部署时间流逝速度+50%，技能期间改为+300%": "Block is always 0 and she is always Invisible; DP she earns is doubled; while she is alive, every Redeployment Time of yours ticks +50% faster (+300% during her skill: a 120-second timer then ends in 30 seconds)",
   "Z型/W型模组（草案）：{list}": "Mod Z / W (draft): {list}",
   "Z型/W型模组": "Mod Z / W",
