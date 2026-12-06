@@ -139,6 +139,9 @@ function place(ps, q) {
   return false;
 }
 
+/** Sold operators hand their equipment back; it fills the hand and blocks buying. */
+const clearItems = (ps) => { for (const q of ps.hand) if (q?.kind === 'item') ok(() => ps.destroy(q.uid)); };
+
 /**
  * Phase 2: with the Funds the engine banked, take every other Alliance of the match's pool to the cap, one at a time: buy
  * and deploy members until it is active, then let engineSteps feed it (it is the top active one once the core is off) and
@@ -146,22 +149,26 @@ function place(ps, q) {
  * looking for members before an Alliance is skipped.
  */
 export function* flexSteps(m, ps, o) {
-  const gd = ps.gd, st = (ps._flex = { done: [], skipped: [], stop: null });
+  const gd = ps.gd, st = (ps._flex = { done: [], skipped: [], why: {}, stop: null });
   const banned = new Set(m.disabledBonds ?? []);
   const targets = (gd.bondIds ?? Object.keys(gd._bonds)).filter((b) => !CORE.has(b) && !banned.has(b) && (ps.layers[b] ?? 0) < BOND_LAYER_CAP);
   for (const bond of targets) {
     if (ps.funds <= 0) { st.stop = 'funds'; return; }
+    clearItems(ps);
     // shortcut: Sunt (counts elite = merged operators, three copies of one) is not activated and is skipped; upgrade when 16 of 16 matters
     for (let looked = 0; !ps.bonds[bond]?.active && looked <= o.flexPatience; looked++) {
-      const i = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && bondsOf(gd, s.id).includes(bond) && ps.priceOf(s) <= ps.funds);
+      clearItems(ps);
+      const held = new Set([...ps.board.values()].filter((q) => q?.kind === 'chess').map((q) => gd.baseIdOf(q.id)));   // a copy of a deployed operator merges instead of counting
+      const i = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && bondsOf(gd, s.id).includes(bond) && !held.has(gd.baseIdOf(s.id)) && ps.priceOf(s) <= ps.funds);
       if (i >= 0 && ok(() => ps.buy(i))) { for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond) && !ps.board.has?.(String(q.uid))) place(ps, q); yield; continue; }
       if (!ok(() => ps.refresh())) break;
       yield;
     }
-    if (!ps.bonds[bond]?.active) { st.skipped.push(bond); for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond)) ok(() => ps.sell(q.uid)); continue; }
-    const g = engineSteps(m, ps, { ...o, bank: 0, patience: o.flexPatience });
+    if (!ps.bonds[bond]?.active) { st.skipped.push(bond); st.why[bond] = 'not activated'; for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond)) ok(() => ps.sell(q.uid)); continue; }
+    const g = engineSteps(m, ps, { ...o, bank: 0 });
     for (let r = g.next(); !r.done; r = g.next()) yield;
-    (ps.layers[bond] ?? 0) >= BOND_LAYER_CAP ? st.done.push(bond) : st.skipped.push(bond);
+    if ((ps.layers[bond] ?? 0) >= BOND_LAYER_CAP) st.done.push(bond);
+    else { st.skipped.push(bond); st.why[bond] = `${ps._infinite.stop} at ${ps.layers[bond] ?? 0}`; }
     // the Stacks stay when the members go: clear their tiles (the board holds a few operators) for the next Alliance
     for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond)) ok(() => ps.sell(q.uid));
   }
