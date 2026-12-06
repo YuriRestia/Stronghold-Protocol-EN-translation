@@ -126,6 +126,48 @@ export function* engineSteps(m, ps, o) {
   }
 }
 
+const CORE = new Set(SEQUENCE);
+const bondsOf = (gd, id) => gd.chess(gd.baseIdOf(id))?.bonds ?? [];
+
+/** Put a hand piece on the first free deploy tile (non-core Alliances count BOARD members only). */
+function place(ps, q) {
+  for (const k of ps.deployMap().keys()) {
+    if (ps.board.has(k)) continue;
+    const [r, c] = k.split(',').map(Number);
+    if (ok(() => ps.move(q.uid, { area: 'board', row: r, col: c }, 'RIGHT'))) return true;
+  }
+  return false;
+}
+
+/**
+ * Phase 2: with the Funds the engine banked, take every other Alliance of the match's pool to the cap, one at a time: buy
+ * and deploy members until it is active, then let engineSteps feed it (it is the top active one once the core is off) and
+ * switch it off at the cap. Records `ps._flex` { done: [bond], skipped: [bond], stop }. o.flexPatience: Refreshes spent
+ * looking for members before an Alliance is skipped.
+ */
+export function* flexSteps(m, ps, o) {
+  const gd = ps.gd, st = (ps._flex = { done: [], skipped: [], stop: null });
+  const banned = new Set(m.disabledBonds ?? []);
+  const targets = (gd.bondIds ?? Object.keys(gd._bonds)).filter((b) => !CORE.has(b) && !banned.has(b) && (ps.layers[b] ?? 0) < BOND_LAYER_CAP);
+  for (const bond of targets) {
+    if (ps.funds <= 0) { st.stop = 'funds'; return; }
+    // shortcut: Sunt (counts elite = merged operators, three copies of one) is not activated and is skipped; upgrade when 16 of 16 matters
+    for (let looked = 0; !ps.bonds[bond]?.active && looked <= o.flexPatience; looked++) {
+      const i = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && bondsOf(gd, s.id).includes(bond) && ps.priceOf(s) <= ps.funds);
+      if (i >= 0 && ok(() => ps.buy(i))) { for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond) && !ps.board.has?.(String(q.uid))) place(ps, q); yield; continue; }
+      if (!ok(() => ps.refresh())) break;
+      yield;
+    }
+    if (!ps.bonds[bond]?.active) { st.skipped.push(bond); for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond)) ok(() => ps.sell(q.uid)); continue; }
+    const g = engineSteps(m, ps, { ...o, bank: 0, patience: o.flexPatience });
+    for (let r = g.next(); !r.done; r = g.next()) yield;
+    (ps.layers[bond] ?? 0) >= BOND_LAYER_CAP ? st.done.push(bond) : st.skipped.push(bond);
+    // the Stacks stay when the members go: clear their tiles (the board holds a few operators) for the next Alliance
+    for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond)) ok(() => ps.sell(q.uid));
+  }
+  st.stop = 'end';
+}
+
 export const GO_INFINITE = defineTactic({
   id: 'go-infinite',
   describe: 'engine runner: buys Flametail / Ashlock / Swire and sells what they leave, to feed the top active Alliance (needs Foresight, Marvel, Investor active)',
@@ -135,14 +177,16 @@ export const GO_INFINITE = defineTactic({
     swireBelow: { type: 'int', min: 0, max: 200, default: 6 },
     rotate: { type: 'bool', default: true },
     order: { type: 'bool', default: true },
-    bank: { type: 'int', min: 0, max: 20000, default: 3000 },
+    bank: { type: 'int', min: 0, max: 100000, default: 3000 },
+    flex: { type: 'bool', default: false },   // phase 2: then take every other Alliance of the pool to the cap with the banked Funds
+    flexPatience: { type: 'int', min: 50, max: 100000, default: 300 },
     patience: { type: 'int', min: 50, max: 100000, default: 3000 },
   },
   at: {
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, params: p } = ctx;
       const opts = ctx.args.find((x) => x && typeof x === 'object' && 'fillOnly' in x);
-      if (opts && opts.fillOnly === false) yield* engineSteps(m, ps, p);   // the second buy loop of the prep, not the fill-only one
+      if (opts && opts.fillOnly === false) { yield* engineSteps(m, ps, p); if (p.flex) yield* flexSteps(m, ps, p); }   // the second buy loop of the prep, not the fill-only one
       return yield* ctx.next();
     },
   },

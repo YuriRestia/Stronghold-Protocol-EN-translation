@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeMatch } from './match/harness.js';
 import { parseScenario, applyScenario } from '../tools/scenario.mjs';
-import { engineSteps, alliancesAtCap } from '../server/match/botTacticsInfinite.js';
+import { engineSteps, flexSteps, alliancesAtCap } from '../server/match/botTacticsInfinite.js';
 import { profileFromData } from '../server/match/botStrategies.js';
 import { cellScenario } from '../tools/infinite-grid.mjs';
 
@@ -47,4 +47,16 @@ test('go-infinite stops starved when Kazimierz is banned (no Flametail, no Ashlo
 test('the tactic is a registered profile part with bounded params', () => {
   assert.ok(profileFromData({ tactics: [{ tactic: 'go-infinite', params: { bank: 500 } }] }));
   assert.throws(() => profileFromData({ tactics: [{ tactic: 'go-infinite', params: { bank: -1 } }] }), /within/);
+});
+
+test('flex phase: with banked Funds the engine takes the other Alliances of the pool to the cap too', () => {
+  const h = start(2);
+  try {
+    const ps = h.m.order[0];
+    const o = { maxActions: 400000, reserve: 0, swireBelow: 6, rotate: true, bank: 40000, patience: 3000, order: true, flexPatience: 300 };
+    const g = engineSteps(h.m, ps, o); while (!g.next().done);
+    const f = flexSteps(h.m, ps, o); while (!f.next().done);
+    assert.ok(alliancesAtCap(ps) >= 14, `at cap: ${alliancesAtCap(ps)}`);
+    assert.ok(ps._flex.done.includes('yanShip') && !ps._flex.done.includes('suntShip'));   // Sunt (elite count) is a known gap
+  } finally { h.m.dispose(); }
 });
