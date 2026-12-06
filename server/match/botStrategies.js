@@ -9,6 +9,7 @@ import { LEGACY_TACTICS } from './botTacticsLegacy.js';
 import { PLAN_TACTICS } from './botTacticsPlan.js'; // (fork) rlbot #197: plan-bond, for the fishing variants
 import { EVO_TACTICS } from './botTacticsEvo.js'; // (fork) evobot's tactics // (fork) the layered legacy bot's tactics
 import { DIY_TACTICS } from './botTacticsDiy.js'; // (fork) rlbot #197 I1: a bot seat fielding custom operators
+import { INFINITE_TACTICS } from './botTacticsInfinite.js'; // (fork) T9: the go-infinite engine runner
 import { defineProfile } from './botTactics.js';
 
 // Registration does not enable external IO or select an opt-in strategy.
@@ -16,7 +17,7 @@ export const BOT_STRATEGIES = createBotRegistry([...(llmIntegrationEnabledNow &&
   ...BUILTIN_BOTS]);
 
 /** (fork) Every defined tactic by id: profiles given as data name their tactics by these. */
-export const TACTICS = Object.freeze(Object.fromEntries([...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...PLAN_TACTICS, ...DIY_TACTICS].map((t) => [t.id, t])));
+export const TACTICS = Object.freeze(Object.fromEntries([...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...PLAN_TACTICS, ...DIY_TACTICS, ...INFINITE_TACTICS].map((t) => [t.id, t])));
 
 /**
  * (fork) A profile from data, e.g. a tuning run's JSON (tools/botbench.mjs --profile): `{ id?, tactics: [{ tactic:

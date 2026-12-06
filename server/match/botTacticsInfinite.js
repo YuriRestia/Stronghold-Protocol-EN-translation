@@ -1,0 +1,137 @@
+// (fork) The "go infinite" engine runner (Fish, Yuri #197 comment 2026-12-04; fish-edition/TODO.md T9). With Foresight (150
+// Stacks: every operator costs 1 less, latched), Marvel (free refreshes) and Investor (100 Stacks: "When obtained"
+// effects x3) active, a few operators pay for themselves and feed Stacks to the most stacked active Alliance:
+//   Flametail   <When obtained> 1 Wildmane or Ashlock (x3 under Investor): costs 2, three operators to sell back, +9 Stacks per Ashlock
+//   Ashlock     <When obtained> +3 Stacks (x3) to the most stacked ACTIVE Alliance (wasted once that Alliance is at the cap)
+//   Swire       <When obtained> 1 Alliance Coin (x3 = 3 Funds): costs 2, sells for 1
+// The tactic runs inside the buy loop: buy the listed operators, sell what they leave, refresh (free under Marvel), up
+// to `maxActions` actions or until the top active Alliance is at the cap. It acts through PlayerState's validated
+// intents only; no RNG, no clock: browser-safe and deterministic. Not in any shipped profile (experiments only).
+import { defineTactic } from './botTactics.js';
+import { freeSlot } from './board.js';
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
+
+const ok = (fn) => { try { const r = fn(); return !!(r && r.ok); } catch { return false; } };
+
+const ASHLOCK = 'chess_char_2_18_a';
+const FLAMETAIL = 'chess_char_4_19_a';
+const SWIRE = 'chess_char_3_03_a';
+const PROVENCE = 'chess_char_1_07_a';   // <When obtained> 1 free Refresh (x3 under Investor)
+const TEXAS = 'chess_char_1_08_a';      // <When sold> 1 free Refresh
+const COIN = /^chess_item_1_03_e_/;   // Swire's Alliance Coin: Funds when equipped (the item is destroyed)
+const CYCLE = new Set([ASHLOCK, FLAMETAIL, SWIRE, PROVENCE, TEXAS, 'chess_char_1_19_a' /* Wildmane */, 'chess_char_4_20_a' /* Fartooth */]);
+
+/** The active Alliance with the most layers (ties: Alliance data order), as Ashlock's gift picks it. */
+export function topActiveBond(ps) {
+  let best = null, bl = -1;
+  for (const id of ps.gd.bondIds ?? Object.keys(ps.gd._bonds)) {
+    if (!ps.bonds[id]?.active) continue;
+    const l = ps.layers[id] ?? 0;
+    if (l > bl) { bl = l; best = id; }
+  }
+  return best;
+}
+
+/** How many Alliances are at the cap (the success count of T9). */
+export const alliancesAtCap = (ps, cap = BOND_LAYER_CAP) => Object.values(ps.layers).filter((l) => l >= cap).length;
+
+/**
+ * Sells the one owned piece whose loss deactivates `bond` (its distinct members fall below the first threshold) and
+ * costs the fewest other uncapped active Alliances their activity. Returns the sold piece or null.
+ */
+function deactivate(ps, gd, bond, cap) {
+  const need = gd.bond(bond)?.thresholds?.[0] ?? 1;
+  if ((ps.bonds[bond]?.count ?? 0) - 1 >= need) return null;   // one sale would not switch it off
+  let best = null, cost = Infinity;
+  for (const q of ps.allChess()) {
+    const bonds = gd.chess(gd.baseIdOf(q.id))?.bonds ?? [];
+    if (!bonds.includes(bond)) continue;
+    let c = 0;
+    for (const o of bonds) {
+      if (o === bond) continue;
+      const b = ps.bonds[o];
+      if (b?.active && (ps.layers[o] ?? 0) < cap && (b.count ?? 0) - 1 < (gd.bond(o)?.thresholds?.[0] ?? 1)) c++;
+    }
+    if (c < cost) { cost = c; best = q; }
+  }
+  return best && ok(() => ps.sell(best.uid)) ? best : null;
+}
+
+/**
+ * One prep of engine running. Yields after every action. `o`: { maxActions, reserve }. Records its counters on
+ * `ps._infinite` ({ buys, sells, refreshes, freeRefreshes, stop }).
+ */
+export function* engineSteps(m, ps, o) {
+  const gd = ps.gd || m.gd;
+  const st = ps._infinite = { buys: 0, sells: 0, refreshes: 0, freeRefreshes: 0, rotations: 0, coins: 0, stop: 'budget' };
+  const base = (id) => gd.baseIdOf(id);
+  const keep = new Set(ps.allChess().map((q) => q.uid));
+  const cycleSellable = () => ps.allChess().filter((q) => !keep.has(q.uid) && CYCLE.has(base(q.id)));
+  const sellLeftovers = function* () {
+    for (const q of cycleSellable()) if (ok(() => ps.sell(q.uid))) { st.sells++; yield; }
+    // the coins Swire leaves pay out when equipped, on any operator, and free their hand slot
+    for (const it of [...ps.hand, ...ps.temp]) {
+      if (!it || it.kind !== 'item' || !COIN.test(it.id)) continue;
+      const carrier = ps.allChess()[0];
+      if (carrier && ok(() => ps.equip(it.uid, carrier.uid))) { st.coins++; yield; }
+    }
+  };
+  let acts = 0, dry = 0;   // dry: Refreshes since the last buy
+  while (acts < o.maxActions) {
+    const top = topActiveBond(ps);
+    // nothing active to feed (every Alliance that could take the Stacks is capped or off): keep the Funds for the board
+    if (top == null) { st.stop = 'no-target'; break; }
+    const capped = top != null && (ps.layers[top] ?? 0) >= BOND_LAYER_CAP;
+    // a capped top Alliance wastes Ashlock, but Marvel (if still on) keeps Refreshes free: farm Funds with Flametail and
+    // Swire (each a profit) up to `bank` before switching it off, since every later Refresh costs Funds
+    const farm = capped && !!ps.bonds.miraShip?.active && ps.funds < o.bank;
+    if (capped && !farm) {
+      if (!o.rotate || !deactivate(ps, gd, top, BOND_LAYER_CAP)) { st.stop = 'capped'; break; }
+      st.rotations++; st.sells++; yield;
+      continue;
+    }
+    let bought = false;
+    const refreshStock = ps.shop.freeRefreshes === 0 && !ps.bonds.miraShip?.active;   // no Marvel: refreshes cost Funds
+    for (const want of [FLAMETAIL, ASHLOCK, SWIRE, PROVENCE, TEXAS]) {
+      if (farm && want !== FLAMETAIL && want !== SWIRE) continue;
+      if (want === SWIRE && !farm && ps.funds >= o.swireBelow) continue;   // Swire only for Funds
+      if ((want === PROVENCE || want === TEXAS) && !refreshStock) continue;   // free Refreshes only when none are coming
+      const i = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && base(s.id) === want);
+      if (i < 0) continue;
+      if (ps.priceOf(ps.shop.slots[i]) > ps.funds - o.reserve) continue;
+      if (freeSlot(ps.hand) < 0) continue;
+      if (ok(() => ps.buy(i))) { st.buys++; acts++; dry = 0; bought = true; yield; yield* sellLeftovers(); break; }
+    }
+    if (bought) continue;
+    const free = ps.shop.freeRefreshes > 0;
+    if (!free && ps.funds - gd.refreshPrice < o.reserve) { st.stop = 'funds'; break; }
+    if (!ok(() => ps.refresh())) { st.stop = 'refresh'; break; }
+    st.refreshes++; if (free) st.freeRefreshes++;
+    if (++dry >= o.patience) { st.stop = 'starved'; break; }   // the pool of this match may not hold the operators at all
+    acts++;
+    yield;
+  }
+}
+
+export const GO_INFINITE = defineTactic({
+  id: 'go-infinite',
+  describe: 'engine runner: buys Flametail / Ashlock / Swire and sells what they leave, to feed the top active Alliance (needs Foresight, Marvel, Investor active)',
+  params: {
+    maxActions: { type: 'int', min: 1, max: 100000, default: 3000 },
+    reserve: { type: 'int', min: 0, max: 50, default: 0 },
+    swireBelow: { type: 'int', min: 0, max: 200, default: 6 },
+    rotate: { type: 'bool', default: true },
+    bank: { type: 'int', min: 0, max: 20000, default: 3000 },
+    patience: { type: 'int', min: 50, max: 100000, default: 3000 },
+  },
+  at: {
+    *buyLoopSteps(ctx) {
+      const { match: m, player: ps, params: p } = ctx;
+      const opts = ctx.args.find((x) => x && typeof x === 'object' && 'fillOnly' in x);
+      if (opts && opts.fillOnly === false) yield* engineSteps(m, ps, p);   // the second buy loop of the prep, not the fill-only one
+      return yield* ctx.next();
+    },
+  },
+});
+
+export const INFINITE_TACTICS = Object.freeze([GO_INFINITE]);
