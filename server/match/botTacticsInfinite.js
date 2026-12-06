@@ -18,6 +18,7 @@ const FLAMETAIL = 'chess_char_4_19_a';
 const SWIRE = 'chess_char_3_03_a';
 const PROVENCE = 'chess_char_1_07_a';   // <When obtained> 1 free Refresh (x3 under Investor)
 const TEXAS = 'chess_char_1_08_a';      // <When sold> 1 free Refresh
+const SEQUENCE = ['miraShip', 'visiShip', 'investShip'];   // the order the engine Alliances are fed in
 const COIN = /^chess_item_1_03_e_/;   // Swire's Alliance Coin: Funds when equipped (the item is destroyed)
 const CYCLE = new Set([ASHLOCK, FLAMETAIL, SWIRE, PROVENCE, TEXAS, 'chess_char_1_19_a' /* Wildmane */, 'chess_char_4_20_a' /* Fartooth */]);
 
@@ -77,6 +78,8 @@ export function* engineSteps(m, ps, o) {
     }
   };
   let acts = 0, dry = 0;   // dry: Refreshes since the last buy
+  const restore = [];      // { id, bond }: members sold only to switch a later engine Alliance off for a while, bought back when the shop shows them
+  const L = (b) => ps.layers[b] ?? 0;
   while (acts < o.maxActions) {
     const top = topActiveBond(ps);
     // nothing active to feed (every Alliance that could take the Stacks is capped or off): keep the Funds for the board
@@ -84,6 +87,14 @@ export function* engineSteps(m, ps, o) {
     const capped = top != null && (ps.layers[top] ?? 0) >= BOND_LAYER_CAP;
     // a capped top Alliance wastes Ashlock, but Marvel (if still on) keeps Refreshes free: farm Funds with Flametail and
     // Swire (each a profit) up to `bank` before switching it off, since every later Refresh costs Funds
+    // Order (Marvel, then Foresight, then Investor): Marvel makes Refreshes free, Foresight's 150 gives the discount and Investor
+    // the x3, so each is fed while the later ones keep working. The most stacked active Alliance takes every gift, so a later
+    // engine Alliance ahead of the one being fed is switched off until it is passed, then bought back.
+    const target = SEQUENCE.find((b) => ps.bonds[b]?.active && L(b) < BOND_LAYER_CAP);
+    if (o.order && target && top !== target && SEQUENCE.indexOf(top) > SEQUENCE.indexOf(target) && L(top) < BOND_LAYER_CAP) {
+      const q = deactivate(ps, gd, top, BOND_LAYER_CAP);
+      if (q) { restore.push({ id: base(q.id), bond: top }); st.rotations++; st.sells++; yield; continue; }
+    }
     const farm = capped && !!ps.bonds.miraShip?.active && ps.funds < o.bank;
     if (capped && !farm) {
       if (!o.rotate || !deactivate(ps, gd, top, BOND_LAYER_CAP)) { st.stop = 'capped'; break; }
@@ -92,7 +103,9 @@ export function* engineSteps(m, ps, o) {
     }
     let bought = false;
     const refreshStock = ps.shop.freeRefreshes === 0 && !ps.bonds.miraShip?.active;   // no Marvel: refreshes cost Funds
-    for (const want of [FLAMETAIL, ASHLOCK, SWIRE, PROVENCE, TEXAS]) {
+    // a switched-off Alliance comes back once every earlier one is capped or ahead of it
+    const back = restore.filter((r) => SEQUENCE.slice(0, SEQUENCE.indexOf(r.bond)).every((b) => L(b) >= BOND_LAYER_CAP || L(b) > L(r.bond))).map((r) => r.id);
+    for (const want of [...back, FLAMETAIL, ASHLOCK, SWIRE, PROVENCE, TEXAS]) {
       if (farm && want !== FLAMETAIL && want !== SWIRE) continue;
       if (want === SWIRE && !farm && ps.funds >= o.swireBelow) continue;   // Swire only for Funds
       if ((want === PROVENCE || want === TEXAS) && !refreshStock) continue;   // free Refreshes only when none are coming
@@ -100,7 +113,7 @@ export function* engineSteps(m, ps, o) {
       if (i < 0) continue;
       if (ps.priceOf(ps.shop.slots[i]) > ps.funds - o.reserve) continue;
       if (freeSlot(ps.hand) < 0) continue;
-      if (ok(() => ps.buy(i))) { st.buys++; acts++; dry = 0; bought = true; yield; yield* sellLeftovers(); break; }
+      if (ok(() => ps.buy(i))) { const r = restore.findIndex((x) => x.id === want); if (r >= 0) restore.splice(r, 1); st.buys++; acts++; dry = 0; bought = true; yield; yield* sellLeftovers(); break; }
     }
     if (bought) continue;
     const free = ps.shop.freeRefreshes > 0;
@@ -121,6 +134,7 @@ export const GO_INFINITE = defineTactic({
     reserve: { type: 'int', min: 0, max: 50, default: 0 },
     swireBelow: { type: 'int', min: 0, max: 200, default: 6 },
     rotate: { type: 'bool', default: true },
+    order: { type: 'bool', default: true },
     bank: { type: 'int', min: 0, max: 20000, default: 3000 },
     patience: { type: 'int', min: 50, max: 100000, default: 3000 },
   },
