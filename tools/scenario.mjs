@@ -13,6 +13,8 @@
 //       { "round": 3, "funds": 10 },                            funds (any amount)
 //       { "round": 13, "layers": "bond_id", "count": 150 },   add 150 layers to an Alliance at once
 //       { "round": 13, "level": 8 },                           raise the shop level to 8 (paid with its own price)
+//       { "round": 13, "board": [ { "chess": "chess_char_2_02_a", "row": 9, "col": 3, "dir": "RIGHT", "items": ["chess_item_…"] } ] },
+//                                                              a whole board: each operator bought on the pool, put on that tile and equipped
 //       { "round": 7, "chess": "…", "seats": [0] } ] }          only these seats (default: every bot seat)
 //
 // Optional "jump": { "round": 13 } starts the match at that round (the earlier rounds and their settlements are skipped: a
@@ -27,7 +29,7 @@ import { diySlotIds, diySlot } from '../shared/diy.js';
 import { modZOf } from '../shared/modZ.js';
 import { normalizeRules } from '../shared/rules.js';
 
-const KINDS = ['chess', 'item', 'funds', 'diy', 'layers', 'level'];
+const KINDS = ['chess', 'item', 'funds', 'diy', 'layers', 'level', 'board'];
 
 /** Checks a scenario object; throws on a mistake (so a typo never runs a whole bench as a plain one). */
 export function parseScenario(raw, gd = null) {
@@ -47,6 +49,13 @@ export function parseScenario(raw, gd = null) {
       if (!Number.isInteger(g.diy) || g.diy < 0 || g.diy >= (Array.isArray(s.diy) ? s.diy.length : 0)) throw new Error(`scenario gift ${i}: "diy" must index the scenario's diy list`);
     } else if (kind === 'funds') {
       if (!Number.isInteger(g.funds) || g.funds < 1 || g.funds > 1e6) throw new Error(`scenario gift ${i}: bad funds ${g.funds}`);
+    } else if (kind === 'board') {
+      if (!Array.isArray(g.board) || !g.board.length || g.board.length > 30) throw new Error(`scenario gift ${i}: "board" needs 1 to 30 entries`);
+      g.board.forEach((e, j) => {
+        if (!e || typeof e.chess !== 'string' || !Number.isInteger(e.row) || !Number.isInteger(e.col) || (e.items != null && !Array.isArray(e.items))) throw new Error(`scenario gift ${i} board ${j}: needs chess, row, col (items optional)`);
+        if (gd && !gd.chess(e.chess)) throw new Error(`scenario gift ${i} board ${j}: unknown operator ${e.chess}`);
+        for (const it of e.items ?? []) if (gd && !gd.item(it)) throw new Error(`scenario gift ${i} board ${j}: unknown item ${it}`);
+      });
     } else if (kind === 'level') {
       if (!Number.isInteger(g.level) || g.level < 2 || g.level > (gd?.maxShopLevel ?? 20)) throw new Error(`scenario gift ${i}: bad shop level ${g.level}`);
     } else if (gd) {
@@ -54,7 +63,7 @@ export function parseScenario(raw, gd = null) {
       if (kind === 'chess' && !gd.chess(g.chess)) throw new Error(`scenario gift ${i}: unknown operator ${g.chess}`);
       if (kind === 'item' && !gd.item(g.item)) throw new Error(`scenario gift ${i}: unknown item ${g.item}`);
     }
-    return Object.freeze({ round, kind, id: kind === 'funds' ? null : g[kind], funds: kind === 'funds' ? g.funds : 0, count, seats, elite: g.elite === true });
+    return Object.freeze({ round, kind, id: kind === 'funds' ? null : g[kind], funds: kind === 'funds' ? g.funds : 0, count, seats, elite: g.elite === true, board: kind === 'board' ? Object.freeze(g.board.map((e) => Object.freeze({ chess: e.chess, row: e.row, col: e.col, dir: e.dir ?? 'RIGHT', items: Object.freeze([...(e.items ?? [])]) }))) : null });
   });
   const jump = s.jump == null ? null : Object.freeze({ round: Number(s.jump.round) });
   if (jump && (!Number.isInteger(jump.round) || jump.round < 2 || jump.round > 30)) throw new Error(`scenario: bad jump round ${s.jump.round}`);
@@ -63,6 +72,23 @@ export function parseScenario(raw, gd = null) {
     return Object.freeze({ tier: d.tier, index: d.index ?? 0, charId: d.charId, skillIndex: Number.isInteger(d.skillIndex) ? d.skillIndex : 0, uniEquipId: d.uniEquipId ?? null });
   });
   return Object.freeze({ id: String(s.id || 'scenario'), gifts: Object.freeze(gifts), jump, diy: Object.freeze(diy) });
+}
+
+/** A gifted board: each operator comes through the pool path, is put on its tile and gets its items. All-or-nothing in the log. */
+function placeBoard(ps, entries) {
+  let all = true;
+  for (const e of entries) {
+    const got = ps.acquireChess(e.chess, { source: 'scenario' });
+    const q = got && typeof got === 'object' ? (got.piece ?? got) : null;
+    const uid = q?.uid ?? ps.allChess().filter((x) => x.id === e.chess).map((x) => x.uid).pop();
+    if (uid == null || ps.move(uid, { area: 'board', row: e.row, col: e.col }, e.dir)?.ok === false) { all = false; continue; }
+    for (const it of e.items) {
+      const item = ps.acquireItem(it, { source: 'scenario', requirePool: false });
+      const iu = item && typeof item === 'object' ? (item.piece ?? item).uid : null;
+      if (iu == null || ps.equip(iu, uid)?.ok === false) all = false;
+    }
+  }
+  return all;
 }
 
 /**
@@ -115,6 +141,7 @@ export function applyScenario(m, scenario) {
           if (g.kind === 'funds') { ps.funds += g.funds; ok = true; }
           else if (g.kind === 'layers') ok = ps.addLayers(g.id, g.count, { reason: 'scenario' }) === g.count;
           else if (g.kind === 'level') { ok = true; while (ok && ps.shop.level < g.id) { ps.funds += Math.max(0, ps.shop.upgradePrice); ok = ps.levelUp()?.ok === true; } }
+          else if (g.kind === 'board') ok = placeBoard(ps, g.board);
           else if (g.kind === 'chess') ok = !!ps.acquireChess(g.id, { source: 'scenario' });
           else if (g.kind === 'diy') { const sl = slotOf.get(g.id); ok = !!(sl && ps.acquireChess(g.elite ? sl.goldenId : sl.baseId, { source: 'scenario' })); }
           else ok = !!ps.acquireItem(g.id, { source: 'scenario', requirePool: false });
