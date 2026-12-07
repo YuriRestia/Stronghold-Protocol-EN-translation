@@ -12,6 +12,7 @@
 //       { "round": 5, "item": "chess_item_6_09_e_a", "count": 2 },  items
 //       { "round": 3, "funds": 10 },                            funds (any amount)
 //       { "round": 13, "layers": "bond_id", "count": 150 },   add 150 layers to an Alliance at once
+//                                                              ("layers": "*" = every Alliance of the match's pool)
 //       { "round": 13, "level": 8 },                           raise the shop level to 8 (paid with its own price)
 //       { "round": 13, "board": [ { "chess": "chess_char_2_02_a", "row": 9, "col": 3, "dir": "RIGHT", "items": ["chess_item_…"] } ] },
 //                                                              a whole board: each operator bought on the pool, put on that tile and equipped
@@ -19,6 +20,9 @@
 //
 // Optional "jump": { "round": 13 } starts the match at that round (the earlier rounds and their settlements are skipped: a
 // synthetic start state, so say so when reporting; the gifts of that round land in its prep).
+//
+// Optional "stage": "act1autochess_m03" and "boss": "boss_5" pin the layout and the final boss (the seed decides otherwise), so a
+// board is benched on one layout against one boss.
 //
 // Optional "diy": custom operators (自选) for the bot seats, which the bots never pick themselves. `{ "tier": 6, "index": 0,
 // "charId": "char_2012_typhon", "skillIndex": 2, "uniEquipId": "uniequip_fishw_typhon" }` fills the tier's index-th slot
@@ -59,7 +63,7 @@ export function parseScenario(raw, gd = null) {
     } else if (kind === 'level') {
       if (!Number.isInteger(g.level) || g.level < 2 || g.level > (gd?.maxShopLevel ?? 20)) throw new Error(`scenario gift ${i}: bad shop level ${g.level}`);
     } else if (gd) {
-      if (kind === 'layers' && !gd.bond(g.layers)) throw new Error(`scenario gift ${i}: unknown Alliance ${g.layers}`);
+      if (kind === 'layers' && g.layers !== '*' && !gd.bond(g.layers)) throw new Error(`scenario gift ${i}: unknown Alliance ${g.layers}`);
       if (kind === 'chess' && !gd.chess(g.chess)) throw new Error(`scenario gift ${i}: unknown operator ${g.chess}`);
       if (kind === 'item' && !gd.item(g.item)) throw new Error(`scenario gift ${i}: unknown item ${g.item}`);
     }
@@ -71,7 +75,9 @@ export function parseScenario(raw, gd = null) {
     if (!d || ![5, 6].includes(d.tier) || !Number.isInteger(d.index ?? 0) || typeof d.charId !== 'string') throw new Error(`scenario diy ${i}: needs tier 5 or 6, charId and (optionally) index`);
     return Object.freeze({ tier: d.tier, index: d.index ?? 0, charId: d.charId, skillIndex: Number.isInteger(d.skillIndex) ? d.skillIndex : 0, uniEquipId: d.uniEquipId ?? null });
   });
-  return Object.freeze({ id: String(s.id || 'scenario'), gifts: Object.freeze(gifts), jump, diy: Object.freeze(diy) });
+  if (gd && s.stage != null && !gd.stage(s.stage)) throw new Error(`scenario: unknown stage ${s.stage}`);
+  if (gd && s.boss != null && !gd.raw.bosses?.[s.boss]) throw new Error(`scenario: unknown boss ${s.boss}`);
+  return Object.freeze({ id: String(s.id || 'scenario'), gifts: Object.freeze(gifts), jump, diy: Object.freeze(diy), stage: s.stage ?? null, boss: s.boss ?? null });
 }
 
 /** A gifted board: each operator comes through the pool path, is put on its tile and gets its items. All-or-nothing in the log. */
@@ -122,6 +128,11 @@ export function applyScenario(m, scenario) {
       ps.initDiyStock(off);
     }
   }
+  if (scenario.stage) {
+    m.stageId = scenario.stage; m.stage = m.gd.stage(scenario.stage); m._botPath = null;
+    for (const ps of m.players.values()) ps.invalidateDeployMap();
+  }
+  if (scenario.boss) m.bossId = scenario.boss;
   // jump: the match starts at that round, skipping the earlier rounds and their settlements (a synthetic start state)
   if (scenario.jump) {
     const startRound = m.startRound.bind(m);
@@ -139,7 +150,7 @@ export function applyScenario(m, scenario) {
         for (let k = 0; k < (g.kind === 'layers' ? 1 : g.count); k++) {
           let ok;
           if (g.kind === 'funds') { ps.funds += g.funds; ok = true; }
-          else if (g.kind === 'layers') ok = ps.addLayers(g.id, g.count, { reason: 'scenario' }) === g.count;
+          else if (g.kind === 'layers') ok = (g.id === '*' ? (ps.gd.bondIds ?? Object.keys(ps.gd._bonds)).filter((b) => !(m.disabledBonds ?? []).includes(b)) : [g.id]).map((b) => ps.addLayers(b, g.count, { reason: 'scenario' }) === g.count).every(Boolean);
           else if (g.kind === 'level') { ok = true; while (ok && ps.shop.level < g.id) { ps.funds += Math.max(0, ps.shop.upgradePrice); ok = ps.levelUp()?.ok === true; } }
           else if (g.kind === 'board') ok = placeBoard(ps, g.board);
           else if (g.kind === 'chess') ok = !!ps.acquireChess(g.id, { source: 'scenario' });

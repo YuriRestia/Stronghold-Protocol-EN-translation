@@ -95,3 +95,15 @@ test('a board gift puts the operators on their tiles and equips their items; bad
     assert.throws(() => parseScenario({ gifts: [{ round: 13, board: [] }] }), /1 to 30/);
   } finally { h.m.dispose(); }
 });
+
+test('a scenario pins the stage and the boss', () => {
+  const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', fake: true, seed: 1, seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }] });
+  try {
+    const stage = Object.keys(h.m.gd.raw.stages).find((s) => s !== h.m.stageId), boss = Object.keys(h.m.gd.raw.bosses).find((b) => b !== h.m.bossId);
+    applyScenario(h.m, parseScenario({ stage, boss, gifts: [{ round: 3, funds: 5 }] }, h.m.gd));
+    assert.equal(h.m.stageId, stage);
+    assert.equal(h.m.stage.id, stage);
+    assert.equal(h.m.bossId, boss);
+    assert.throws(() => parseScenario({ stage: 'nope', gifts: [{ round: 3, funds: 5 }] }, h.m.gd), /unknown stage/);
+  } finally { h.m.dispose(); }
+});
