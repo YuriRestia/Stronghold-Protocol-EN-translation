@@ -24,6 +24,10 @@ export const DOWNLOAD_TTL_MS = 10 * 60 * 1000;
 export const LOGIN_MAX_FAILS = 10;
 /** The window a login failure counts against (sliding by way of resetAt, not a true sliding window — close enough). */
 export const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+/** Hard ceilings on the in-memory maps so sustained guessing or repeated downloads cannot grow RAM inside a TTL window. */
+export const MAX_SESSIONS = 1000;
+export const MAX_DOWNLOADS = 1000;
+export const MAX_FAIL_KEYS = 10000;
 
 /** An admin name: letters, digits, `_`, `-`, 1–40 chars (also what the audit log and the page show). */
 export const NAME_RE = /^[a-zA-Z0-9_-]{1,40}$/;
@@ -94,6 +98,13 @@ export function createAdminState(now = Date.now) {
   // isn't actually slowed down by this. That's the existing "local peer = trusted proxy" tradeoff (see
   // server/admin/index.js's header comment and docs/DEPLOY.md), not a gap specific to this throttle.
   function sweepFails() { const t = now(); for (const [k, f] of fails) if (f.resetAt <= t) fails.delete(k); }
+  function trimOldest(map, max) {
+    while (map.size >= max) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   return {
     /** Is this key (net.js clientAddress().key, or the ip itself for a local/unkeyed peer) currently throttled? */
@@ -107,8 +118,10 @@ export function createAdminState(now = Date.now) {
       sweepFails();
       const t = now();
       const f = fails.get(key);
-      if (!f || f.resetAt <= t) fails.set(key, { count: 1, resetAt: t + LOGIN_WINDOW_MS });
-      else f.count++;
+      if (!f || f.resetAt <= t) {
+        if (!f) trimOldest(fails, MAX_FAIL_KEYS);
+        fails.set(key, { count: 1, resetAt: t + LOGIN_WINDOW_MS });
+      } else f.count++;
     },
     /** A login under this key succeeded: its recent failures no longer count against it. */
     clearFails(key) { fails.delete(key); },
@@ -116,6 +129,7 @@ export function createAdminState(now = Date.now) {
     /** A new session for `name`; returns its id (the cookie's value). */
     createSession(name) {
       sweepSessions();
+      trimOldest(sessions, MAX_SESSIONS);
       const id = randomBytes(24).toString('base64url');
       sessions.set(id, { name, expires: now() + SESSION_TTL_MS });
       return id;
@@ -131,6 +145,7 @@ export function createAdminState(now = Date.now) {
     /** Remembers which files a completed download covered, scoped to the session that made it. Returns its id. */
     createDownload(sessionId, files) {
       sweepDownloads();
+      trimOldest(downloads, MAX_DOWNLOADS);
       const id = randomBytes(16).toString('base64url');
       downloads.set(id, { sessionId, files: [...files], expires: now() + DOWNLOAD_TTL_MS });
       return id;

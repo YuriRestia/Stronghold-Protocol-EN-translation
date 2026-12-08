@@ -11,8 +11,10 @@ import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { adminTokensFrom, whoIs, createAdminState, MIN_TOKEN_LEN } from '../server/admin/auth.js';
-import { adminMode, createAdmin } from '../server/admin/index.js';
+import { EventEmitter } from 'node:events';
+import { adminTokensFrom, whoIs, createAdminState, MIN_TOKEN_LEN, MAX_SESSIONS, MAX_DOWNLOADS, MAX_FAIL_KEYS } from '../server/admin/auth.js';
+import { adminMode, createAdmin, DOWNLOAD_MAX_FILES } from '../server/admin/index.js';
+import { streamZip } from '../server/admin/zip.js';
 import { unzipFiles } from '../server/plugins/zip.js';
 import { startServer } from '../server/index.js';
 
@@ -82,6 +84,47 @@ test('createAdminState: sessions expire; login throttling kicks in after 10 fail
   assert.equal(state.download(did, 'another-session'), null, 'a different session cannot use it');
   state.destroyDownload(did);
   assert.equal(state.download(did, sid), null);
+});
+
+test('createAdminState: caps in-memory sessions, downloads and login-failure keys within TTL windows', () => {
+  const state = createAdminState(() => 1000);
+  const firstSid = state.createSession('fish');
+  for (let i = 0; i < MAX_SESSIONS; i++) state.createSession('fish');
+  assert.equal(state.session(firstSid), null, 'oldest session evicted at MAX_SESSIONS');
+
+  const sid = state.createSession('fish');
+  const firstDid = state.createDownload(sid, ['/a']);
+  for (let i = 0; i < MAX_DOWNLOADS; i++) state.createDownload(sid, ['/b']);
+  assert.equal(state.download(firstDid, sid), null, 'oldest download evicted at MAX_DOWNLOADS');
+
+  for (let i = 0; i < 10; i++) state.recordFail('k0');
+  assert.equal(state.throttled('k0'), true);
+  for (let i = 1; i <= MAX_FAIL_KEYS; i++) state.recordFail(`k${i}`);
+  assert.equal(state.throttled('k0'), false, 'oldest failure key evicted at MAX_FAIL_KEYS');
+});
+
+test('streamZip: aborts promptly when client closes during backpressure and rejects >65535 entries up front', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-zip-abort-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'a.json.gz');
+  fs.writeFileSync(file, zlib.gzipSync('payload'));
+
+  // Fake response that signals backpressure (write returns false) and then emits 'close' without 'drain'.
+  const res = new EventEmitter();
+  res.destroyed = false;
+  res.writableEnded = false;
+  res.write = () => {
+    queueMicrotask(() => { res.destroyed = true; res.emit('close'); });
+    return false;
+  };
+  res.end = () => { res.writableEnded = true; };
+
+  const ok = await streamZip(res, [{ name: '2026-01-01/a.json.gz', file }]);
+  assert.equal(ok, false, 'resolves false on client close instead of hanging on drain');
+  assert.equal(res.writableEnded, false, 'does not call end() after abort');
+
+  const tooMany = Array.from({ length: DOWNLOAD_MAX_FILES + 1 }, () => ({ name: 'a', file }));
+  await assert.rejects(() => streamZip(res, tooMany), RangeError);
 });
 
 function writeRecordFile(dir, day, bytes) {
@@ -187,6 +230,36 @@ describe('the admin dashboard over HTTP', () => {
     assert.ok(!fs.existsSync(f1), 'the day-1 file is gone');
     assert.ok(!fs.existsSync(path.join(recordsDir, day1)), 'the now-empty day-1 folder is cleaned up');
     assert.ok(fs.existsSync(path.join(recordsDir, day2)), 'day 2 is untouched');
+  });
+
+  test('QA hardening: empty/malformed days -> 400 (never all), malformed cookie -> 401 (never 500), oversized login -> 413, re-login rotates session, method/content-type gates', async () => {
+    const cookie = await login('fish', TOK_A);
+
+    assert.equal((await raw('GET', '/admin/api/download?days=', { cookie })).status, 400, 'empty ?days= must not fall back to all');
+    assert.equal((await raw('GET', '/admin/api/download?days=%ZZ', { cookie })).status, 400, 'malformed percent-encoding is 400, not 500');
+    assert.equal((await raw('GET', '/admin/api/me', { cookie: 'sp_admin=%ZZ' })).status, 401, 'malformed cookie is 401, not 500');
+    assert.equal((await raw('POST', '/admin/api/me', { cookie })).status, 405, '/me rejects non-GET/HEAD');
+    assert.equal((await raw('POST', '/admin/api/logout', { cookie, 'content-type': 'text/plain' })).status, 403, '/logout requires JSON content-type');
+
+    // Oversized body split across chunks where the first chunk alone is valid JSON must be rejected (413), not parsed.
+    const validPrefix = JSON.stringify({ name: 'fish', token: TOK_A });
+    const bigRes = await new Promise((resolve, reject) => {
+      const u = new URL(`${srv.url}/admin/api/login`);
+      const req = http.request({ host: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve({ status: res.statusCode }));
+      });
+      req.on('error', reject);
+      req.write(validPrefix);
+      req.write(' '.repeat(5000));
+      req.end();
+    });
+    assert.equal(bigRes.status, 413);
+
+    // Re-logging in with an existing session cookie invalidates the old session id.
+    const relogin = await json('POST', '/admin/api/login', { name: 'yuri', token: TOK_B }, { cookie });
+    assert.equal(relogin.status, 200);
+    assert.equal((await json('GET', '/admin/api/me', undefined, { cookie })).status, 401, 'old session destroyed on re-login');
   });
 });
 
