@@ -19,4 +19,6 @@ test('--band 0:ID forces only seat 0, --seat-bots gives seat 1 its own strategy'
 test('a seat that the config does not have is refused before any match runs', () => {
   assert.match(run('--band', '3:band_cannot').stderr, /--band: seat 3 does not exist in coop2:NORMAL/);
   assert.match(run('--seat-bots', '2:legacy').stderr, /--seat-bots: seat 2 does not exist/);
+  assert.match(run('--seat-bots', '-1:legacy').stderr, /--seat-bots: seat -1 does not exist/);
+  assert.match(run('--band', ':band_cannot').stderr, /--band: seat  does not exist/);
 });
