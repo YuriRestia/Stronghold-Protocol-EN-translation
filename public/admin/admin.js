@@ -164,6 +164,7 @@ function currentIndexAt(clientX) {
   const canvas = document.getElementById('chart');
   if (!canvas || !stats.days.length) return 0;
   const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0) return 0;
   const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   return chartType === 'bar' ? Math.min(stats.days.length - 1, Math.floor(frac * stats.days.length)) : dayIndexAtFraction(frac, segments());
 }
@@ -185,7 +186,8 @@ window.addEventListener('mouseup', () => {
 });
 
 function renderDashboard() {
-  const weekDays = stats.days.slice(-7).map((d) => d.day);
+  const weekCutoff = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const weekDays = stats.days.filter((d) => d.day >= weekCutoff).map((d) => d.day);
   app.innerHTML = `
     <div class="row" style="justify-content:space-between">
       <h1>Admin dashboard</h1>

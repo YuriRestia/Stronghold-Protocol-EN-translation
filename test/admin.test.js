@@ -237,6 +237,8 @@ describe('the admin dashboard over HTTP', () => {
 
     assert.equal((await raw('GET', '/admin/api/download?days=', { cookie })).status, 400, 'empty ?days= must not fall back to all');
     assert.equal((await raw('GET', '/admin/api/download?days=%ZZ', { cookie })).status, 400, 'malformed percent-encoding is 400, not 500');
+    assert.equal((await raw('GET', '/admin/api/download?days=not-a-day', { cookie })).status, 400, 'non-YYYY-MM-DD day is 400');
+    assert.equal((await raw('GET', '/admin/api/download?days=2026-01-01,../evil', { cookie })).status, 400, 'mixed valid/invalid day list is 400');
     assert.equal((await raw('GET', '/admin/api/me', { cookie: 'sp_admin=%ZZ' })).status, 401, 'malformed cookie is 401, not 500');
     assert.equal((await raw('POST', '/admin/api/me', { cookie })).status, 405, '/me rejects non-GET/HEAD');
     assert.equal((await raw('POST', '/admin/api/logout', { cookie, 'content-type': 'text/plain' })).status, 403, '/logout requires JSON content-type');
@@ -260,6 +262,27 @@ describe('the admin dashboard over HTTP', () => {
     const relogin = await json('POST', '/admin/api/login', { name: 'yuri', token: TOK_B }, { cookie });
     assert.equal(relogin.status, 200);
     assert.equal((await json('GET', '/admin/api/me', undefined, { cookie })).status, 401, 'old session destroyed on re-login');
+  });
+
+  test('failed login audit log strips newlines and control characters from untrusted names', async () => {
+    const warns = [];
+    const admin = createAdmin({ lobby: {}, publicDir: 'public', tokensEnv: `fish:${TOK_A}`, log: { info() {}, error() {}, warn: (m) => warns.push(m) } });
+    const payload = JSON.stringify({ name: 'x)\r\n[admin] fish: logged in from 127.0.0.1', token: 'wrong' });
+    const req = new (await import('node:stream')).Readable({ read() { this.push(payload); this.push(null); } });
+    req.method = 'POST';
+    req.headers = { 'content-type': 'application/json', host: '127.0.0.1' };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    let statusCode = 0;
+    const res = {
+      headersSent: false,
+      setHeader() {},
+      writeHead(c) { statusCode = c; this.headersSent = true; },
+      end() {},
+    };
+    await admin.handle(req, res, '/admin/api/login', '');
+    assert.equal(statusCode, 401);
+    assert.equal(warns.length, 1);
+    assert.ok(!/[\r\n]/.test(warns[0]), `audit log line must stay single-line: ${JSON.stringify(warns[0])}`);
   });
 });
 
