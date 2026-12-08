@@ -66,7 +66,11 @@ export function adminMode(env = process.env) {
   return /^(0|off|false|no)$/i.test(String(env.SP_ADMIN ?? '').trim()) ? 'off' : 'on';
 }
 
-/** A request's day list from `?days=...`: `'all'` when omitted or `'all'`, up to 400 day strings, or `null` when
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Strip ASCII control characters (including CR/LF) from untrusted text before writing it to the audit log. */
+const safeLogText = (s, max = 40) => [...String(s).slice(0, max)].map((c) => (c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f ? '?' : c)).join('');
+
+/** A request's day list from `?days=...`: `'all'` when omitted or `'all'`, up to 400 YYYY-MM-DD strings, or `null` when
  * explicitly empty or malformed (never silently fall back to `'all'` on `?days=` — an empty client selection must not
  * download and subsequently delete every record on the server). */
 function daysFromQuery(query) {
@@ -77,7 +81,8 @@ function daysFromQuery(query) {
   if (!v) return null;
   if (v === 'all') return 'all';
   const days = v.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 400);
-  return days.length ? days : null;
+  if (!days.length || !days.every((d) => DAY_RE.test(d))) return null;
+  return days;
 }
 
 function parseCookie(req, name) {
@@ -191,7 +196,7 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     const name = whoIs(tokens, body.name, body.token);
     if (!name) {
       state.recordFail(throttleKey);
-      log.warn?.(`[admin] login failed from ${ip}${typeof body.name === 'string' ? ` (as ${body.name.slice(0, 40)})` : ''}`);
+      log.warn?.(`[admin] login failed from ${ip}${typeof body.name === 'string' ? ` (as ${safeLogText(body.name)})` : ''}`);
       sendJson(req, res, 401, { error: 'wrong name or token' });
       return;
     }

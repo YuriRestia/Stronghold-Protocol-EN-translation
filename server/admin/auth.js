@@ -138,7 +138,9 @@ export function createAdminState(now = Date.now) {
     session(id) {
       if (typeof id !== 'string' || !id) return null;
       const s = sessions.get(id);
-      return s && s.expires > now() ? s : null;
+      if (!s) return null;
+      if (s.expires <= now()) { sessions.delete(id); return null; }
+      return s;
     },
     destroySession(id) { sessions.delete(id); },
 
