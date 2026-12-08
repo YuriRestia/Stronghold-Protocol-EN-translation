@@ -1044,6 +1044,19 @@ test('Weedy W: starting a skill sets her Water Cannon\'s redeploy wait to 1 s wh
   noErrors(b);
 });
 
+test('Mod Z / W English texts carry the official-term markup for every status they name (hover terms), and every tag is a real term', () => {
+  const en = JSON.parse(readFileSync(new URL('../public/i18n/en.json', import.meta.url), 'utf8'));
+  const terms = JSON.parse(readFileSync(new URL('../data/terms.json', import.meta.url), 'utf8'));
+  const names = { Cold: 'ba.cold', Frozen: 'ba.frozen', Stunned: 'ba.stun', Bind: 'ba.root', Invisible: 'ba.invisible', Lures: 'ba.attract', Tenacity: 'ba.berserk', Sanctuary: 'ba.protect', Corrosion: 'ba.dt.erosion', 'Nervous Impairment': 'ba.dt.neural', Burn: 'ba.dt.burning', Fragile: 'ba.fragile', 'Takes Off': 'ba.liftoff' };
+  for (const m of MODZ) {
+    const text = en[m.desc];
+    assert.ok(text, `${m.id}: an English text`);
+    for (const [, id] of text.matchAll(/<\$([\w.]+)>/g)) assert.ok(terms[id], `${m.id}: ${id} is an official term`);
+    const bare = text.replace(/<\$[^>]+>.*?<\/>/g, '').replace(/\[[^\]]*\]/g, '');
+    for (const w of Object.keys(names)) assert.ok(!new RegExp(`\\b${w}\\b`).test(bare), `${m.id}: "${w}" should be tagged as ${names[w]}`);
+  }
+});
+
 test('Typhon V does not trigger Viviana V\'s free Nearl or permanent Alliance grants, and excludes her own base card from her special refresh', async () => {
   const { makeMatch } = await import('./match/harness.js');
   const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
