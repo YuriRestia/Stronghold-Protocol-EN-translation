@@ -57,8 +57,10 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** A record's file name (`write()`'s own naming: 12 hex digits from `randomBytes(6)`, gzipped JSON). */
 const RECORD_FILE_RE = /^[0-9a-f]{12}\.json\.gz$/;
 
-/** Disk usage of a stat() result: `st.blocks` (512-byte units, what `du` reports), or size rounded up to 4 KiB. */
-const diskBytes = (st) => (typeof st.blocks === 'number' ? st.blocks * 512 : Math.ceil(st.size / 4096) * 4096);
+/** Disk usage of a stat() result: `st.blocks` (512-byte units, what `du` reports), or size rounded up to 4 KiB
+ * when blocks is missing or 0 on a non-empty file (Windows NTFS MFT-resident files have AllocationSize < 512 so
+ * libuv's `AllocationSize >> 9` sets `st.blocks = 0`, which `typeof === 'number'` previously counted as 0 bytes). */
+export const diskBytes = (st) => (typeof st.blocks === 'number' && st.blocks > 0 ? st.blocks * 512 : Math.ceil(st.size / 4096) * 4096);
 
 /** The app version of package.json (the record's `app`); null when unreadable. */
 function appVersion() {
