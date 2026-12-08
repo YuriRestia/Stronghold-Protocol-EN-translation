@@ -72,9 +72,9 @@ function table() {
   const base = path.join(ROOT, 'compute', 'out', id);
   if (!fs.existsSync(base)) throw new Error(`no output: ${base}`);
   const rows = [];
-  for (const cell of fs.readdirSync(base).sort()) {
+  for (const cell of fs.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
     const ms = [];
-    for (const f of fs.readdirSync(path.join(base, cell))) for (const rec of JSON.parse(fs.readFileSync(path.join(base, cell, f), 'utf8'))) { const x = measure(rec, round); if (x) ms.push(x); }
+    for (const f of fs.readdirSync(path.join(base, cell)).filter((n) => n.endsWith('.json'))) for (const rec of JSON.parse(fs.readFileSync(path.join(base, cell, f), 'utf8'))) { const x = measure(rec, round); if (x) ms.push(x); }
     if (!ms.length) continue;
     const n = ms.length, mean = (k) => ms.reduce((a, x) => a + (x[k] ?? 0), 0) / n;
     const share = (p) => ms.filter(p).length / n;
@@ -88,7 +88,7 @@ function table() {
   for (const r of rows) console.log(`| ${r.cell} | ${r.n} | ${f(r.core3)} | ${f(r.ge5)} | ${f(r.ge6)} | ${f(r.mean)} | ${f(r.funds, 0)} | ${f(r.units, 1)} | ${f(r.kazOk)} | ${f(r.core3OkPool)} |`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (cmd === 'make') make();
   else if (cmd === 'table') table();
   else { console.error('usage: infinite-grid.mjs make|table [options] (see the header)'); process.exit(2); }

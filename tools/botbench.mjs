@@ -111,7 +111,7 @@ const seatBots = opt['seat-bots'] && opt['seat-bots'] !== true ? String(opt['sea
 const bandList = opt.band && opt.band !== true && String(opt.band).includes(':') ? Object.fromEntries(String(opt.band).split(',').map((kv) => kv.split(':').map((x) => x.trim()))) : null;
 const bandFor = (seat) => (bandList ? bandList[seat] : opt.band && opt.band !== true ? String(opt.band) : undefined);
 for (const [what, seats] of [['--seat-bots', seatBots ? seatBots.split(',').map((p) => p.split(':')[0].trim()) : []], ['--band', bandList ? Object.keys(bandList) : []]]) {
-  for (const s of seats) for (const c of configs) if (!(Number(s) < c.players)) throw new Error(`${what}: seat ${s} does not exist in ${c.name}`);
+  for (const s of seats) for (const c of configs) if (!/^\d+$/.test(s) || Number(s) >= c.players) throw new Error(`${what}: seat ${s} does not exist in ${c.name}`);
 }
 const scenarioRaw = opt.scenario ? JSON.parse(readFileSync(String(opt.scenario), 'utf8')) : null;
 const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;

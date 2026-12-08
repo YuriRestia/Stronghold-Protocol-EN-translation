@@ -80,7 +80,7 @@ export function* engineSteps(m, ps, o) {
   let acts = 0, dry = 0;   // dry: Refreshes since the last buy
   const restore = [];      // { id, bond }: members sold only to switch a later engine Alliance off for a while, bought back when the shop shows them
   const L = (b) => ps.layers[b] ?? 0;
-  while (acts < o.maxActions) {
+  while (acts < o.maxActions) { // loop-cap: o.maxActions buys/refreshes; rotations sell owned pieces
     const top = topActiveBond(ps);
     // nothing active to feed (every Alliance that could take the Stacks is capped or off): keep the Funds for the board
     if (top == null) { st.stop = 'no-target'; break; }
@@ -158,9 +158,13 @@ export function* flexSteps(m, ps, o) {
     // shortcut: Sunt (counts elite = merged operators, three copies of one) is not activated and is skipped; upgrade when 16 of 16 matters
     for (let looked = 0; !ps.bonds[bond]?.active && looked <= o.flexPatience; looked++) {
       clearItems(ps);
-      const held = new Set([...ps.board.values()].filter((q) => q?.kind === 'chess').map((q) => gd.baseIdOf(q.id)));   // a copy of a deployed operator merges instead of counting
+      const held = new Set(ps.allChess().map((q) => gd.baseIdOf(q.id)));   // a duplicate copy merges instead of counting as a distinct member
       const i = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && bondsOf(gd, s.id).includes(bond) && !held.has(gd.baseIdOf(s.id)) && ps.priceOf(s) <= ps.funds);
-      if (i >= 0 && ok(() => ps.buy(i))) { for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond) && !ps.board.has?.(String(q.uid))) place(ps, q); yield; continue; }
+      if (i >= 0 && ok(() => ps.buy(i))) {
+        const onBoard = new Set([...ps.board.values()].filter((p) => p?.kind === 'chess').map((p) => p.uid));
+        for (const q of ps.allChess()) if (bondsOf(gd, q.id).includes(bond) && !onBoard.has(q.uid) && place(ps, q)) onBoard.add(q.uid);
+        yield; continue;
+      }
       if (!ok(() => ps.refresh())) break;
       yield;
     }
