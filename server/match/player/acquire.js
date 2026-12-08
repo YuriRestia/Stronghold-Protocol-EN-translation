@@ -24,6 +24,7 @@ const TYPHON_V_COMBOS = {
 };
 
 /** (Fish Edition) Mod V Viviana: the free Nearl (1-star) and the Alliance each of the three is granted. */
+const VIVIANA_V_MODULE = 'uniequip_fishv_vvana';
 const MODV_NEARL = 'chess_char_6_17_a';
 const MODV_BONDS = { char_4064_mlynar: 'steadShip', char_1014_nearl2: 'swiftShip', char_4116_blkkgt: 'raidShip' };
 
@@ -157,7 +158,7 @@ export class PlayerAcquire {
     const z = rec && rec.module && rec.module.active ? modZOf(rec.module.id) : null;
     // (Fish Edition) Mod V Viviana: an elite obtained, merged or promoted with it brings the Radiant Knight Nearl, once a match
     // (a 1-star copy outside the shared pool); the Alliances for the three come in applyModVBonds
-    if (z && z.kind === 'V' && !this.modVNearl) {
+    if (z && z.id === VIVIANA_V_MODULE && !this.modVNearl) {
       this.modVNearl = true;
       this.acquireChess(MODV_NEARL, { source: 'module', fromPool: false });
     }
@@ -181,7 +182,7 @@ export class PlayerAcquire {
    */
   applyModVBonds() {
     const chess = this.allChess();
-    if (!chess.some((p) => modZOf(this.gd.chess(p.id)?.module?.active ? this.gd.chess(p.id).module.id : null)?.kind === 'V')) return;
+    if (!chess.some((p) => { const m = this.gd.chess(p.id)?.module; return m?.active && m.id === VIVIANA_V_MODULE; })) return;
     for (const p of chess) {
       const bond = MODV_BONDS[this.gd.chess(p.id)?.charId];
       if (!bond) continue;
@@ -197,8 +198,9 @@ export class PlayerAcquire {
    * repeated x Investor like every "when obtained" effect. Each copy obtained or promoted brings one; her own sale brings none.
    */
   typhonVRefresh(piece) {
-    const pick = piece && piece.kind === 'chess' && this.gd.isGolden(piece.id) ? this.diyPickOf(piece.id) : null;
-    if (!pick || pick.charId !== TYPHON_V || pick.uniEquipId !== TYPHON_V_MODULE) return 0;
+    const rec = piece && piece.kind === 'chess' && this.gd.isGolden(piece.id) ? this.gd.chess(piece.id) : null;
+    if (!rec || rec.charId !== TYPHON_V || !rec.module?.active || rec.module.id !== TYPHON_V_MODULE) return 0;
+    const selfBase = this.gd.baseIdOf(piece.id);
     const elig = this.m.pool._eligible({ maxTier: Math.max(1, this.shop.level), extra: this.diyStockEntries() });
     const rank = (id) => {
       if (this.gd.chess(id)?.charId === TYPHON_V_FIRST) return 0;
@@ -207,11 +209,11 @@ export class PlayerAcquire {
     const n = Math.max(1, this.m.dispatcher?.investRepeat?.(this) ?? 1);
     let made = 0;
     for (let k = 0; k < n; k++) {
-      const left = elig.map(([id]) => id).filter((id) => this.gd.chess(id) && !(this.gd.chess(id).isDiy && !this.gd.chess(id).diyFor) && id !== piece.id);
+      const left = elig.map(([id]) => id).filter((id) => this.gd.chess(id) && !(this.gd.chess(id).isDiy && !this.gd.chess(id).diyFor) && id !== selfBase);
       const ids = [];
       for (const cls of [0, 1, 2]) {
         const pool = left.filter((id) => rank(id) === cls && !ids.includes(id));
-        while (pool.length && ids.length < 3) ids.push(pool.splice(Math.floor(this.m.rngShop() * pool.length), 1)[0]);
+        while (pool.length && ids.length < 3) ids.push(pool.splice(Math.floor(this.m.rngShop() * pool.length), 1)[0]); // loop-cap: <= 3 offers
       }
       if (this.pushRewardOffer('module', { ids, label: TYPHON_V_REFRESH })) made++;
     }
@@ -233,8 +235,11 @@ export class PlayerAcquire {
     const out = new Map();
     const boardOf = (ps) => [...ps.board.values()].filter((p) => p && p.kind === 'chess');
     const charOf = (ps, p) => ps.diyPickOf(p.id)?.charId ?? ps.gd.chess(p.id)?.charId;
-    const typhonsOf = (ps) => boardOf(ps).filter((p) => ps.gd.isGolden(p.id) && ps.diyPickOf(p.id)?.charId === TYPHON_V
-      && ps.diyPickOf(p.id)?.uniEquipId === TYPHON_V_MODULE);
+    const typhonsOf = (ps) => boardOf(ps).filter((p) => {
+      if (!ps.gd.isGolden(p.id)) return false;
+      const rec = ps.gd.chess(p.id);
+      return rec?.charId === TYPHON_V && rec.module?.active && rec.module.id === TYPHON_V_MODULE;
+    });
     const mine = boardOf(this), typhons = typhonsOf(this);
     const add = (p, bonds) => { const cur = out.get(p) ?? []; for (const b of bonds) if (!cur.includes(b)) cur.push(b); out.set(p, cur); };
     const friends = mates.filter((m) => m && m !== this && m.board);
