@@ -1,11 +1,14 @@
 // rlbot #197 I5: the goal tracker (tools/rlbot-goals.mjs) reads a record's facts correctly.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Match } from '../../server/match/Match.js';
 import { VirtualScheduler } from '../../server/match/scheduler.js';
 import { getData } from '../../server/data.js';
 import { finishRecord, installRecorder } from '../../server/match/records.js';
-import { factsOf, ALLIANCES, TRANSMITTER_IDS, DIY_DEF_IDS } from '../../tools/rlbot-goals.mjs';
+import { collectFiles, factsOf, summarizeWinrate, ALLIANCES, TRANSMITTER_IDS, DIY_DEF_IDS } from '../../tools/rlbot-goals.mjs';
 
 const QUIET = { info() {}, debug() {}, warn() {}, error() {} };
 const DATA = getData({ log: QUIET });
@@ -104,4 +107,40 @@ test('factsOf: ABYSS is Ultimate, and a co-op record yields one row per seat', (
   const facts = [...factsOf(rec)];
   assert.equal(facts.length, 2);
   for (const f of facts) { assert.equal(f.ultimate, true); assert.equal(f.players, 2); }
+});
+
+test('collectFiles: recurses into RecordStore YYYY-MM-DD day subdirectories and ignores non-record files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-goals-files-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, '2026-12-01'), { recursive: true });
+  const a = path.join(dir, '2026-12-01', 'a.json.gz');
+  const b = path.join(dir, 'top.json.gz');
+  fs.writeFileSync(a, '');
+  fs.writeFileSync(b, '');
+  fs.writeFileSync(path.join(dir, '2026-12-01', 'notes.txt'), '');
+  assert.deepEqual(collectFiles([dir]), [a, b]);
+});
+
+test('summarizeWinrate: counts one match per 4-player record (not 4x player-rows) and excludes Risk-tag matches', () => {
+  const mkRec = (seats, victory, lobbyRules = {}) => ({
+    difficulty: 'ABYSS', lobbyRules, awarded: null, actions: [], rounds: [],
+    seats: Array.from({ length: seats }, (_, i) => ({ seat: `s${i}`, human: false, roundsPassed: 10, stats: { lpLost: 0, gold: 0 }, left: false })),
+    result: { victory },
+  });
+  const facts = [
+    ...factsOf(mkRec(4, true)),
+    ...factsOf(mkRec(4, false)),
+    ...factsOf(mkRec(4, false, { ccSwift: 1 })), // Risk tag: must not pollute plain Ultimate winrate
+    ...factsOf(mkRec(1, true)),
+    ...factsOf(mkRec(1, false, { ccSwift: 1 })),
+  ];
+  const coop = summarizeWinrate(facts, 'coop4');
+  assert.equal(coop.n, 2, '2 plain 4-player matches, not 8 player-rows and not counting the Risk match');
+  assert.equal(coop.wins, 1);
+  assert.equal(coop.score, 50);
+  assert.ok(Math.abs(coop.se - 100 * Math.sqrt(0.25 / 2)) < 1e-9, 'match-level SE, not halved by 4x seat rows');
+
+  const solo = summarizeWinrate(facts, 'solo');
+  assert.equal(solo.n, 1, 'Risk-tag solo match excluded from plain Ultimate score');
+  assert.equal(solo.score, 100);
 });

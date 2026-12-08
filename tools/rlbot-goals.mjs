@@ -39,11 +39,16 @@ const TRANSMITTER_IDS = new Set(['chess_item_5_04_e_a', 'chess_item_5_04_e_b']);
 
 export function collectFiles(args) {
   const out = [];
+  const walk = (p) => {
+    const st = fs.statSync(p);
+    if (st.isDirectory()) {
+      for (const name of fs.readdirSync(p).sort()) walk(path.join(p, name));
+    } else if (p.endsWith('.json.gz')) out.push(p);
+  };
   for (const a of args) {
     const st = fs.statSync(a);
-    if (st.isDirectory()) {
-      for (const f of fs.readdirSync(a)) if (f.endsWith('.json.gz')) out.push(path.join(a, f));
-    } else out.push(a);
+    if (st.isDirectory()) walk(a);
+    else out.push(a);
   }
   return out;
 }
@@ -62,7 +67,8 @@ export function* factsOf(rec) {
     if (a.a !== 'buy' && a.a !== 'refresh' && a.a !== 'levelUp') continue;
     fundsByRound.set(`${a.s}:${a.r}`, (fundsByRound.get(`${a.s}:${a.r}`) || 0) + (Number(a.price) || 0));
   }
-  for (const seat of rec.seats) {
+  for (let idx = 0; idx < rec.seats.length; idx++) {
+    const seat = rec.seats[idx];
     const sid = seat.seat;
     // Stacks/member-count goals are the peak over the whole game (orca, #197 2026-11-30), so take the max over
     // every round's bonds snapshot, not just the last one.
@@ -76,13 +82,16 @@ export function* factsOf(rec) {
     const bondOf = (id) => peakBonds.get(id) || { tier: 0, layers: 0, count: 0 };
     let fundsRoundMax = 0;
     for (const [k, v] of fundsByRound) if (k.startsWith(`${sid}:`) && v > fundsRoundMax) fundsRoundMax = v;
+    const stats = seat.stats || {};
+    const faUnitStats = stats.faUnitStats || [];
     yield {
+      firstSeat: idx === 0,
       ultimate, players, victory, cheats, seeded, risk,
-      human: !!seat.human, roundsPassed: seat.roundsPassed, lpLost: seat.stats.lpLost, alive: !seat.left,
-      bondOf, transmitterUses, fundsGame: seat.stats.gold, fundsRoundMax,
-      faUnitStats: seat.stats.faUnitStats || [],
+      human: !!seat.human, roundsPassed: seat.roundsPassed, lpLost: stats.lpLost ?? 0, alive: !seat.left,
+      bondOf, transmitterUses, fundsGame: stats.gold ?? 0, fundsRoundMax,
+      faUnitStats,
       // rlbot #197 I1: highest Final Assault/Hidden Core damage by a fielded custom (自选) operator (0 if none fielded there).
-      customOpDmg: Math.max(0, ...(seat.stats.faUnitStats || []).flatMap((r) => r.units.filter((u) => DIY_DEF_IDS.has(u.defId)).map((u) => u.dmg))),
+      customOpDmg: Math.max(0, ...faUnitStats.flatMap((r) => r.units.filter((u) => DIY_DEF_IDS.has(u.defId)).map((u) => u.dmg))),
     };
   }
 }
@@ -119,6 +128,20 @@ function poolMatch(pool, f) {
   return true;
 }
 
+/**
+ * Plain Ultimate match-level winrate for `pool`: one observation per match (`firstSeat !== false`), excluding cheats,
+ * seeded games, and Risk-tag games (`risk === 0`), so 4-clone co-op does not quadruple `n` / halve SE and SPA-CC
+ * Risk runs do not pollute plain Ultimate scores.
+ */
+export function summarizeWinrate(facts, pool) {
+  const matches = facts.filter((f) => f.firstSeat !== false && f.ultimate && !f.cheats && !f.seeded && f.risk === 0 && poolMatch(pool, f));
+  const n = matches.length;
+  const wins = matches.filter((f) => f.victory).length;
+  const score = n ? (100 * wins / n) : NaN;
+  const se = n ? 100 * Math.sqrt((score / 100) * (1 - score / 100) / n) : NaN;
+  return { n, wins, score, se };
+}
+
 export { WINRATE_GOALS, HIGHSCORE_GOALS, PLAYSTYLE_GOALS, ALLIANCES, TRANSMITTER_IDS, DIY_DEF_IDS };
 
 function main() {
@@ -131,17 +154,14 @@ function main() {
     try { const rec = readRecord(f); for (const row of factsOf(rec)) facts.push(row); } catch (e) { errors++; console.error(`skip ${f}: ${e.message}`); }
   }
   // Fish on #197 (2026-11-27): seeded games count for research/highscore purposes, not for winrate/elov3.
-  const ult = facts.filter((f) => f.ultimate && !f.cheats && !f.seeded);
+  const ultPlainMatches = facts.filter((f) => f.firstSeat !== false && f.ultimate && !f.cheats && !f.seeded && f.risk === 0);
   const ultAny = facts.filter((f) => f.ultimate && !f.cheats);
-  console.log(`${files.length} record(s) read (${errors} failed), ${ult.length} Ultimate non-cheat non-seeded player-rows (${ultAny.length} incl. seeded)\n`);
+  console.log(`${files.length} record(s) read (${errors} failed), ${ultPlainMatches.length} plain Ultimate non-cheat non-seeded match(es) (${ultAny.length} Ultimate player-rows incl. seeded/risk)\n`);
 
   console.log('## Winrate');
   for (const g of WINRATE_GOALS) {
-    const pool = ult.filter((f) => poolMatch(g.pool, f));
-    const wins = pool.filter((f) => f.victory).length;
-    const score = pool.length ? (100 * wins / pool.length) : NaN;
-    const se = pool.length ? 100 * Math.sqrt((score / 100) * (1 - score / 100) / pool.length) : NaN;
-    console.log(`- ${g.label}: ${pool.length ? `${score.toFixed(1)}% ± ${se.toFixed(1)} (n=${pool.length})` : 'no data'} — target ${g.target}%`);
+    const { n, score, se } = summarizeWinrate(facts, g.pool);
+    console.log(`- ${g.label}: ${n ? `${score.toFixed(1)}% ± ${se.toFixed(1)} (n=${n})` : 'no data'} — target ${g.target}%`);
   }
 
   console.log('\n## Highscores');
