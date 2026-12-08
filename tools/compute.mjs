@@ -61,16 +61,24 @@ const itemList = (job) => {
 /** Number of chunks, or null when the job goes on forever. */
 export const totalChunks = (job) => (job.items ? itemList(job).length * nVariants(job) : job.count == null ? null : job.count * nVariants(job));
 
-/** Everything about chunk i: its seed or item, arm, output path and the placeholder values. */
-export function chunkInfo(job, i) {
+/** Output file path of chunk i (O(1), non-recursive). */
+export function chunkFile(job, i) {
   const si = Math.floor(i / nVariants(job));
   const variant = job.variants?.[i % nVariants(job)];
   const item = job.items ? itemList(job)[si] : null;
   const seed = job.items ? null : job.seed + si * job.size;
   const name = item ? path.basename(item) : String(seed);
   const ext = job.ext ?? (job.capture ? 'txt' : 'json');
-  const file = path.join(OUT, job.id, ...(variant ? [variant.name] : []), `${name}.${ext}`);
-  const prev = i > 0 ? chunkInfo(job, i - 1).file : 'none';
+  return path.join(OUT, job.id, ...(variant ? [variant.name] : []), `${name}.${ext}`);
+}
+/** Everything about chunk i: its seed or item, arm, output path and the placeholder values. */
+export function chunkInfo(job, i) {
+  const si = Math.floor(i / nVariants(job));
+  const variant = job.variants?.[i % nVariants(job)];
+  const item = job.items ? itemList(job)[si] : null;
+  const seed = job.items ? null : job.seed + si * job.size;
+  const file = chunkFile(job, i);
+  const prev = i > 0 ? chunkFile(job, i - 1) : 'none';
   const vars = { seed, size: job.size, id: job.id, index: i, n: i + 1, variant: variant?.name ?? '', item: item ?? '', prev, ...variant?.vars };
   return { seed, item, variant, file, vars };
 }
@@ -84,19 +92,51 @@ export const chunkSeed = (job, i) => chunkInfo(job, i).seed;
 /** First chunk with no output file yet (running or not), or -1 when the job is finished. */
 export function firstMissing(job, exists = fs.existsSync) {
   const total = totalChunks(job);
-  for (let i = 0; total == null || i < total; i++) if (!exists(chunkInfo(job, i).file)) return i;
+  for (let i = 0; total == null || i < total; i++) if (!exists(chunkFile(job, i))) return i;
   return -1;
 }
 export const isDone = (job, exists) => firstMissing(job, exists) === -1;
+/** How many chunks of `job` already have output files (handles out-of-order completion). */
+export function countDone(job, exists = fs.existsSync) {
+  const total = totalChunks(job);
+  if (total != null) {
+    let done = 0;
+    for (let i = 0; i < total; i++) if (exists(chunkFile(job, i))) done++;
+    return done;
+  }
+  if (exists === fs.existsSync) {
+    const ext = `.${job.ext ?? (job.capture ? 'txt' : 'json')}`;
+    const dirs = job.variants ? job.variants.map((v) => path.join(OUT, job.id, v.name)) : [path.join(OUT, job.id)];
+    let done = 0;
+    for (const d of dirs) {
+      if (!fs.existsSync(d)) continue;
+      for (const f of fs.readdirSync(d)) {
+        if (!f.endsWith(ext)) continue;
+        const n = Number(f.slice(0, -ext.length));
+        if (Number.isInteger(n) && n >= job.seed && (n - job.seed) % job.size === 0) done++;
+      }
+    }
+    return done;
+  }
+  let done = 0;
+  while (exists(chunkFile(job, done))) done++;
+  return done;
+}
 /** The chunk to start next, or -1 when there is none now (a sequential job waits for its running chunk). */
 export function nextChunk(job, running = new Set(), exists = fs.existsSync) {
   const total = totalChunks(job);
   if (job.sequential) { const i = firstMissing(job, exists); return i === -1 || running.has(`${job.id}:${i}`) ? -1 : i; }
-  for (let i = 0; total == null || i < total; i++) if (!exists(chunkInfo(job, i).file) && !running.has(`${job.id}:${i}`)) return i;
+  for (let i = 0; total == null || i < total; i++) if (!exists(chunkFile(job, i)) && !running.has(`${job.id}:${i}`)) return i;
   return -1;
 }
 /** A job is ready when everything it waits for is finished. */
 export const ready = (job, all, exists) => (job.after ?? []).every((id) => { const o = all.find((j) => j.id === id); return o && isDone(o, exists); });
+/** Whether the run loop is finished ('done'), has at least one ready job ('runnable'), or cannot make progress ('stuck'). */
+export function loopState(jobs, all, exists = fs.existsSync) {
+  if (jobs.every((j) => isDone(j, exists))) return 'done';
+  if (jobs.some((j) => !j.disabled && (j.failed || 0) < 3 && !isDone(j, exists) && ready(j, all, exists))) return 'runnable';
+  return 'stuck';
+}
 
 export function loadJobs() {
   const jobs = [];
@@ -139,13 +179,22 @@ const git = (args, cwd = ROOT) => spawnSync('git', args, { cwd, encoding: 'utf8'
 function checkoutFor(job) {
   if (!job.ref) return ROOT;
   let r = git(['rev-parse', '--verify', '--quiet', `${job.ref}^{commit}`]);
-  if (r.status !== 0) { git(['fetch', '--quiet', '--all']); r = git(['rev-parse', '--verify', '--quiet', `origin/${job.ref}^{commit}`]); }
+  if (r.status !== 0) {
+    git(['fetch', '--quiet', '--all']);
+    const remotes = (git(['remote']).stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    for (const cand of [job.ref, ...remotes.map((rem) => `${rem}/${job.ref}`)]) {
+      r = git(['rev-parse', '--verify', '--quiet', `${cand}^{commit}`]);
+      if (r.status === 0) break;
+    }
+  }
   if (r.status !== 0) return null;
   const sha = r.stdout.trim().slice(0, 9);
   const dir = path.join(path.dirname(ROOT), `${path.basename(ROOT)}-compute-${sha}`);
   if (!fs.existsSync(dir)) {
     if (git(['worktree', 'add', '--detach', dir, sha]).status !== 0) return null;
     try { fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction'); } catch { /* the job may not need it */ }
+    const vendor = path.join(ROOT, 'public', 'vendor');
+    if (fs.existsSync(vendor)) try { fs.symlinkSync(vendor, path.join(dir, 'public', 'vendor'), 'junction'); } catch { /* optional */ }
   }
   return dir;
 }
@@ -159,8 +208,7 @@ function status() {
   console.log(pid && alive(pid) ? `compute: running (pid ${pid})` : 'compute: not running');
   for (const j of jobs) {
     const total = totalChunks(j);
-    let done = 0;
-    while ((total == null || done < total) && fs.existsSync(chunkInfo(j, done).file)) done++;
+    const done = countDone(j);
     console.log(`  ${j.id}: ${done}${total != null ? ` of ${total}` : ''} chunks done${j.ref ? ` (ref ${j.ref})` : ''}${j.after ? ` (after ${j.after.join(', ')})` : ''}`);
   }
   if (!jobs.length) console.log('  no jobs (compute/jobs/*.json, compute/local/jobs/*.json)');
@@ -202,16 +250,24 @@ async function run(opts) {
     const rec = { child, started: Date.now(), job };
     running.set(key, rec);
     const timer = setTimeout(() => { console.error(`compute: ${key} hit the 10 minute cap, killed`); child.kill(); }, HARD_CAP_MS);
-    child.on('exit', (code) => {
+    let settled = false;
+    const finish = (code, err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer); running.delete(key);
-      if (fd != null) fs.closeSync(fd);
+      if (fd != null) try { fs.closeSync(fd); } catch { /* already closed */ }
       const secs = Math.round((Date.now() - rec.started) / 1000);
-      if (code === 0 && fs.existsSync(tmp)) { fs.renameSync(tmp, info.file); job.failed = 0; console.log(`compute: ${key} done in ${secs}s`); }
-      else if (job.capture && job.keepOnFail && code != null && fs.existsSync(tmp)) {
+      if (!err && code === 0 && fs.existsSync(tmp)) { fs.renameSync(tmp, info.file); job.failed = 0; console.log(`compute: ${key} done in ${secs}s`); }
+      else if (!err && job.capture && job.keepOnFail && code != null && fs.existsSync(tmp)) {
         fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0;
         console.log(`compute: ${key} finished with exit ${code} (kept) in ${secs}s`);
-      } else { fs.rmSync(tmp, { force: true }); job.failed = (job.failed || 0) + 1; console.error(`compute: ${key} failed (exit ${code}), ${job.failed} in a row for this job`); }
-    });
+      } else {
+        fs.rmSync(tmp, { force: true }); job.failed = (job.failed || 0) + 1;
+        console.error(`compute: ${key} failed (${err ? err.message : `exit ${code}`}), ${job.failed} in a row for this job`);
+      }
+    };
+    child.on('error', (err) => finish(null, err));
+    child.on('exit', (code) => finish(code, null));
     return true;
   };
 
@@ -219,11 +275,17 @@ async function run(opts) {
     if (fs.existsSync(STOP)) stopping = true;
     if (!stopping) {
       target = retarget(target, sampleLoad(), lim, opts.max);
+      if (drain && (drain.disabled || (drain.failed || 0) >= 3 || isDone(drain))) drain = null;
       const runKeys = () => new Set(running.keys());
+      const state = loopState(jobs, all);
+      if (state === 'done' && !running.size) { console.log('compute: every job is finished.'); break; }
+      if (state === 'stuck' && !running.size && !drain) {
+        console.error('\n!!!!!!!! compute: no runnable job left (failing, disabled, or blocked on "after"), exiting !!!!!!!!\n');
+        process.exitCode = 2;
+        break;
+      }
       const live = jobs.filter((j) => !j.disabled && (j.failed || 0) < 3 && !isDone(j) && ready(j, all));
       const open = live.filter((j) => nextChunk(j, runKeys()) !== -1);
-      const unfinished = jobs.filter((j) => !j.disabled && (j.failed || 0) < 3 && !isDone(j));
-      if (!unfinished.length && !running.size) { console.log('compute: every job is finished.'); break; }
       const exclusiveOn = [...running.values()].some((r) => r.job.exclusive);
       if (drain) { if (!running.size) { launch(drain); drain = null; } }
       else if (!exclusiveOn) {
@@ -235,7 +297,11 @@ async function run(opts) {
           if (j.exclusive) break;
         }
       }
-      if (jobs.every((j) => j.disabled || (j.failed || 0) >= 3 || isDone(j)) && !running.size) { console.error('\n!!!!!!!! compute: every unfinished job is failing, exiting !!!!!!!!\n'); break; }
+      if (!running.size && !drain && loopState(jobs, all) === 'stuck') {
+        console.error('\n!!!!!!!! compute: no runnable job left (failing, disabled, or blocked on "after"), exiting !!!!!!!!\n');
+        process.exitCode = 2;
+        break;
+      }
     } else if (!running.size) break;
     await new Promise((r) => setTimeout(r, TICK_MS));
   }

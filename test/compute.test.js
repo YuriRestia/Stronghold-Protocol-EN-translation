@@ -1,7 +1,7 @@
 // (Fish Edition) tools/compute.mjs: chunk seeds and argv templates, the next unfinished chunk, and the load rule.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chunkSeed, chunkArgv, chunkInfo, nextChunk, totalChunks, ready, retarget } from '../tools/compute.mjs';
+import { chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState, retarget } from '../tools/compute.mjs';
 
 const job = { id: 'j', argv: ['b.mjs', '--seed', '{seed}', '--seeds', '{size}', '--json', '{out}'], seed: 100, size: 4, count: 3 };
 
@@ -56,4 +56,32 @@ test('capture jobs write .txt by default; shard index reaches the env placeholde
   const j = { id: 'c', capture: true, env: { SHARD: '{index}' }, argv: [], seed: 0, size: 1, count: 4 };
   assert.match(chunkInfo(j, 3).file, /3\.txt$/);
   assert.equal(chunkInfo(j, 3).vars.index, 3);
+});
+
+test('chunkInfo is O(1) without recursion and works at large chunk indices', () => {
+  const j = { id: 'long', argv: ['{prev}'], seed: 1, size: 4, count: null };
+  const info = chunkInfo(j, 20000);
+  assert.equal(info.seed, 1 + 20000 * 4);
+  assert.equal(info.vars.prev, chunkFile(j, 19999));
+});
+
+test('countDone counts out-of-order completed chunks for finite jobs', () => {
+  const j = { id: 'p', argv: [], seed: 100, size: 4, count: 5 };
+  assert.equal(countDone(j, exists(new Set(['/p/104.json', '/p/112.json', '/p/116.json']))), 3);
+  assert.equal(countDone(j, exists(new Set())), 0);
+});
+
+test('loopState distinguishes done, runnable, and stuck (failing, blocked after, or circular after)', () => {
+  const a = { id: 'a', argv: [], seed: 1, size: 1, count: 1 };
+  const b = { id: 'b', after: ['a'], argv: [], seed: 1, size: 1, count: 1 };
+  assert.equal(loopState([a, b], [a, b], exists(new Set())), 'runnable');
+  assert.equal(loopState([a, b], [a, b], exists(new Set(['/a/1.json', '/b/1.json']))), 'done');
+
+  const failing = { ...a, failed: 3 };
+  assert.equal(loopState([failing], [failing], exists(new Set())), 'stuck', 'a failing job is stuck, not done');
+  assert.equal(loopState([failing, b], [failing, b], exists(new Set())), 'stuck', 'a job waiting on a failing after-dep is stuck');
+
+  const c1 = { id: 'c1', after: ['c2'], argv: [], seed: 1, size: 1, count: 1 };
+  const c2 = { id: 'c2', after: ['c1'], argv: [], seed: 1, size: 1, count: 1 };
+  assert.equal(loopState([c1, c2], [c1, c2], exists(new Set())), 'stuck', 'circular after dependencies are stuck');
 });
