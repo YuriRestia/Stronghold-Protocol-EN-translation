@@ -14,8 +14,9 @@
 //       { "round": 13, "layers": "bond_id", "count": 150 },   add 150 layers to an Alliance at once
 //                                                              ("layers": "*" = every Alliance of the match's pool)
 //       { "round": 13, "level": 8 },                           raise the shop level to 8 (paid with its own price)
-//       { "round": 13, "board": [ { "chess": "chess_char_2_02_a", "row": 9, "col": 3, "dir": "RIGHT", "items": ["chess_item_…"] } ] },
+//       { "round": 13, "board": [ { "chess": "chess_char_2_02_a", "row": 9, "col": 3, "dir": "RIGHT", "items": ["chess_item_…"] } ], "hold": true },
 //                                                              a whole board: each operator bought on the pool, put on that tile and equipped
+//                                                              (optional "hold": true keeps the bot's prep from modifying the gifted board that round)
 //       { "round": 7, "chess": "…", "seats": [0] } ] }          only these seats (default: every bot seat)
 //
 // Optional "jump": { "round": 13 } starts the match at that round (the earlier rounds and their settlements are skipped: a
@@ -32,8 +33,11 @@
 import { diySlotIds, diySlot } from '../shared/diy.js';
 import { modZOf } from '../shared/modZ.js';
 import { normalizeRules } from '../shared/rules.js';
+import { layerCapOf } from '../shared/constants.js';
+import { defineBotStrategy } from '../server/match/botStrategyContract.js';
 
 const KINDS = ['chess', 'item', 'funds', 'diy', 'layers', 'level', 'board'];
+const DIRS = new Set(['UP', 'DOWN', 'LEFT', 'RIGHT']);
 
 /** Checks a scenario object; throws on a mistake (so a typo never runs a whole bench as a plain one). */
 export function parseScenario(raw, gd = null) {
@@ -57,6 +61,7 @@ export function parseScenario(raw, gd = null) {
       if (!Array.isArray(g.board) || !g.board.length || g.board.length > 30) throw new Error(`scenario gift ${i}: "board" needs 1 to 30 entries`);
       g.board.forEach((e, j) => {
         if (!e || typeof e.chess !== 'string' || !Number.isInteger(e.row) || !Number.isInteger(e.col) || (e.items != null && !Array.isArray(e.items))) throw new Error(`scenario gift ${i} board ${j}: needs chess, row, col (items optional)`);
+        if (e.dir != null && !DIRS.has(e.dir)) throw new Error(`scenario gift ${i} board ${j}: bad dir ${e.dir}`);
         if (gd && !gd.chess(e.chess)) throw new Error(`scenario gift ${i} board ${j}: unknown operator ${e.chess}`);
         for (const it of e.items ?? []) if (gd && !gd.item(it)) throw new Error(`scenario gift ${i} board ${j}: unknown item ${it}`);
       });
@@ -67,7 +72,7 @@ export function parseScenario(raw, gd = null) {
       if (kind === 'chess' && !gd.chess(g.chess)) throw new Error(`scenario gift ${i}: unknown operator ${g.chess}`);
       if (kind === 'item' && !gd.item(g.item)) throw new Error(`scenario gift ${i}: unknown item ${g.item}`);
     }
-    return Object.freeze({ round, kind, id: kind === 'funds' ? null : g[kind], funds: kind === 'funds' ? g.funds : 0, count, seats, elite: g.elite === true, board: kind === 'board' ? Object.freeze(g.board.map((e) => Object.freeze({ chess: e.chess, row: e.row, col: e.col, dir: e.dir ?? 'RIGHT', items: Object.freeze([...(e.items ?? [])]) }))) : null });
+    return Object.freeze({ round, kind, id: kind === 'funds' ? null : g[kind], funds: kind === 'funds' ? g.funds : 0, count, seats, elite: g.elite === true, hold: g.hold === true, board: kind === 'board' ? Object.freeze(g.board.map((e) => Object.freeze({ chess: e.chess, row: e.row, col: e.col, dir: e.dir ?? 'RIGHT', items: Object.freeze([...(e.items ?? [])]) }))) : null });
   });
   const jump = s.jump == null ? null : Object.freeze({ round: Number(s.jump.round) });
   if (jump && (!Number.isInteger(jump.round) || jump.round < 2 || jump.round > 30)) throw new Error(`scenario: bad jump round ${s.jump.round}`);
@@ -86,12 +91,12 @@ function placeBoard(ps, entries) {
   for (const e of entries) {
     const got = ps.acquireChess(e.chess, { source: 'scenario' });
     const q = got && typeof got === 'object' ? (got.piece ?? got) : null;
-    const uid = q?.uid ?? ps.allChess().filter((x) => x.id === e.chess).map((x) => x.uid).pop();
-    if (uid == null || ps.move(uid, { area: 'board', row: e.row, col: e.col }, e.dir)?.ok === false) { all = false; continue; }
+    const uid = q?.uid ?? null;
+    if (uid == null || !ps.move(uid, { area: 'board', row: e.row, col: e.col }, e.dir)?.ok) { all = false; continue; }
     for (const it of e.items) {
       const item = ps.acquireItem(it, { source: 'scenario', requirePool: false });
       const iu = item && typeof item === 'object' ? (item.piece ?? item).uid : null;
-      if (iu == null || ps.equip(iu, uid)?.ok === false) all = false;
+      if (iu == null || !ps.equip(iu, uid)?.ok) all = false;
     }
   }
   return all;
@@ -139,6 +144,24 @@ export function applyScenario(m, scenario) {
     let jumped = false;
     m.startRound = (r, after) => (!jumped && r === 1 ? (jumped = true, startRound(scenario.jump.round, after)) : startRound(r, after));
   }
+  // hold: keep the bot's prep from overwriting a gifted board on that round
+  const held = new Set();
+  if (scenario.gifts.some((g) => g.kind === 'board' && g.hold)) {
+    const wrap = (s) => defineBotStrategy({
+      id: s.id,
+      base: s,
+      *prepBegin(mm, ps, opts) {
+        if (held.has(`${mm.round}:${ps.seat}`)) return null;
+        return yield* s.prepBegin(mm, ps, opts);
+      },
+      *prepEnd(mm, ps, job) {
+        if (held.has(`${mm.round}:${ps.seat}`)) return;
+        return yield* s.prepEnd(mm, ps, job);
+      },
+    });
+    if (m.bot) m.bot = wrap(m.bot);
+    if (m.seatBots) m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, wrap(s)])));
+  }
   const enterPrep = m.enterPrep.bind(m);
   m.enterPrep = (...a) => {
     const r = enterPrep(...a);
@@ -150,9 +173,17 @@ export function applyScenario(m, scenario) {
         for (let k = 0; k < (g.kind === 'layers' ? 1 : g.count); k++) {
           let ok;
           if (g.kind === 'funds') { ps.funds += g.funds; ok = true; }
-          else if (g.kind === 'layers') ok = (g.id === '*' ? (ps.gd.bondIds ?? Object.keys(ps.gd._bonds)).filter((b) => !(m.disabledBonds ?? []).includes(b)) : [g.id]).map((b) => ps.addLayers(b, g.count, { reason: 'scenario' }) === g.count).every(Boolean);
+          else if (g.kind === 'layers') {
+            const cap = layerCapOf(m.lobbyRules);
+            const ids = g.id === '*' ? (ps.gd.bondIds ?? Object.keys(ps.gd._bonds)).filter((b) => !(m.disabledBonds ?? []).includes(b)) : [g.id];
+            ok = ids.every((b) => {
+              const before = ps.layers[b] ?? 0;
+              ps.addLayers(b, g.count, { reason: 'scenario' });
+              return (ps.layers[b] ?? 0) >= Math.min(cap, before + g.count);
+            });
+          }
           else if (g.kind === 'level') { ok = true; while (ok && ps.shop.level < g.id) { ps.funds += Math.max(0, ps.shop.upgradePrice); ok = ps.levelUp()?.ok === true; } }
-          else if (g.kind === 'board') ok = placeBoard(ps, g.board);
+          else if (g.kind === 'board') { ok = placeBoard(ps, g.board); if (g.hold) held.add(`${m.round}:${ps.seat}`); }
           else if (g.kind === 'chess') ok = !!ps.acquireChess(g.id, { source: 'scenario' });
           else if (g.kind === 'diy') { const sl = slotOf.get(g.id); ok = !!(sl && ps.acquireChess(g.elite ? sl.goldenId : sl.baseId, { source: 'scenario' })); }
           else ok = !!ps.acquireItem(g.id, { source: 'scenario', requirePool: false });
