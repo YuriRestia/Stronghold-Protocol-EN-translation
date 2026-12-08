@@ -1056,3 +1056,30 @@ test('Mod Z / W English texts carry the official-term markup for every status th
     for (const w of Object.keys(names)) assert.ok(!new RegExp(`\\b${w}\\b`).test(bare), `${m.id}: "${w}" should be tagged as ${names[w]}`);
   }
 });
+
+test('Typhon V does not trigger Viviana V\'s free Nearl or permanent Alliance grants, and excludes her own base card from her special refresh', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 33, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    ps.shop.level = 6;
+    const deg = ps.newPiece('chess', 'chess_char_6_19_a'); // Degenbrecher: Viviana V would grant raidShip
+    ps.board.set('10,5', deg);
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty);
+    assert.equal(ps.modVNearl ?? false, false, 'Typhon V must not consume Viviana V\'s Nearl grant');
+    assert.ok(!ps.allChess().some((p) => ps.gd.chess(p.id)?.charId === 'char_1014_nearl2'), 'no free Nearl the Radiant Knight spawned');
+    assert.equal(deg.grantedBonds, undefined, 'Degenbrecher does not receive Viviana V\'s permanent Raid grant');
+    // verify special refresh excludes Typhon's own base card across many rolls
+    for (let i = 0; i < 20; i++) {
+      ps.offers.length = 0;
+      ps.typhonVRefresh(ty);
+      const ids = ps.offers[0].slots.map((s) => s.id);
+      assert.ok(!ids.includes(T6A), `special refresh must not offer Typhon's own base slot ${T6A}`);
+    }
+  } finally { h.m.dispose(); }
+});

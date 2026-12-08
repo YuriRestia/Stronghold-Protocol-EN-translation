@@ -45,7 +45,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { sendError, sendJson } from '../http/common.js';
 import { serveFile, CompressCache } from '../http/files.js';
-import { streamZip } from './zip.js';
+import { streamZip, ZIP_MAX_ENTRIES } from './zip.js';
 import { clientAddress, isLocalIp, normalizeIp } from '../net.js';
 import { adminTokensFrom, whoIs, createAdminState, SESSION_TTL_MS } from './auth.js';
 import { ADMIN_URL, ADMIN_API, isAdminPath } from './paths.js';
@@ -56,6 +56,8 @@ const COOKIE_PATH = '/admin';
 /** A single download past this many bytes is refused outright: a sanity cap on how long one download runs, now that
  * streaming (see the header) means memory is no longer the concern maxBytes alone would have been. */
 export const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
+/** Classic ZIP EOCD holds entry counts in 16 bits (65,535): refuse more files up front rather than crash mid-stream. */
+export const DOWNLOAD_MAX_FILES = ZIP_MAX_ENTRIES;
 
 const noopLog = { info() {}, warn() {}, error() {} };
 
@@ -64,13 +66,18 @@ export function adminMode(env = process.env) {
   return /^(0|off|false|no)$/i.test(String(env.SP_ADMIN ?? '').trim()) ? 'off' : 'on';
 }
 
-/** A request's day list from `?days=...`: `'all'` (default), or up to 400 YYYY-MM-DD strings. */
+/** A request's day list from `?days=...`: `'all'` when omitted or `'all'`, up to 400 day strings, or `null` when
+ * explicitly empty or malformed (never silently fall back to `'all'` on `?days=` — an empty client selection must not
+ * download and subsequently delete every record on the server). */
 function daysFromQuery(query) {
   const m = /(?:^|&)days=([^&]*)/.exec(query || '');
-  const v = m ? decodeURIComponent(m[1]) : 'all';
-  if (!v || v === 'all') return 'all';
+  if (!m) return 'all';
+  let v;
+  try { v = decodeURIComponent(m[1]).trim(); } catch { return null; }
+  if (!v) return null;
+  if (v === 'all') return 'all';
   const days = v.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 400);
-  return days.length ? days : 'all';
+  return days.length ? days : null;
 }
 
 function parseCookie(req, name) {
@@ -79,7 +86,9 @@ function parseCookie(req, name) {
   for (const part of raw.split(';')) {
     const i = part.indexOf('=');
     const k = (i < 0 ? part : part.slice(0, i)).trim();
-    if (k === name) return decodeURIComponent((i < 0 ? '' : part.slice(i + 1)).trim());
+    if (k === name) {
+      try { return decodeURIComponent((i < 0 ? '' : part.slice(i + 1)).trim()); } catch { return null; }
+    }
   }
   return null;
 }
@@ -100,29 +109,46 @@ function transportAllowed(req, trustProxy) {
 }
 
 /** Is a state-changing request this page's own (mirrors server/studio/gate.js isStudioChange, minus its key check)? */
-function isSameOrigin(req) {
+function isSameOrigin(req, trustProxy) {
   const site = req.headers['sec-fetch-site'];
   if (site !== undefined) return site === 'same-origin' || site === 'none';
   const origin = req.headers.origin;
   if (origin === undefined) return true; // no Origin header: not a browser cross-site request
-  try { return new URL(String(origin)).host.toLowerCase() === String(req.headers.host || '').toLowerCase(); } catch { return false; }
+  try {
+    const u = new URL(String(origin));
+    const wantProto = isHttps(req, trustProxy) ? 'https:' : 'http:';
+    return u.protocol === wantProto && u.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch { return false; }
 }
 /** A JSON POST body is the one shape a cross-site <form> can never send without a CORS preflight we never answer. */
 const isJsonContentType = (req) => /^application\/json(?:;|$)/i.test(String(req.headers['content-type'] || '').trim());
 
-/** A small JSON request body, at most `limit` bytes (over it: the extra bytes are dropped, so parsing just fails). */
+/** A small JSON request body, at most `limit` bytes. Resolves `{ over: true }` if the body exceeds `limit` (never
+ * parses a truncated prefix as if it were the whole body). */
 function readBody(req, limit) {
   return new Promise((resolve) => {
     const chunks = [];
     let n = 0;
-    req.on('data', (c) => { n += c.length; if (n <= limit) chunks.push(c); });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', () => resolve(Buffer.alloc(0)));
+    let over = false;
+    let settled = false;
+    const finish = (v) => { if (!settled) { settled = true; resolve(v); } };
+    req.on('data', (c) => {
+      n += c.length;
+      if (n > limit) {
+        if (!over) { over = true; chunks.length = 0; req.resume(); finish({ over: true, buf: Buffer.alloc(0) }); }
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => finish({ over, buf: over ? Buffer.alloc(0) : Buffer.concat(chunks) }));
+    req.on('error', () => finish({ over: false, buf: Buffer.alloc(0) }));
   });
 }
 async function readJson(req, limit = 4096) {
-  try { const v = JSON.parse((await readBody(req, limit)).toString('utf8') || '{}'); return v && typeof v === 'object' ? v : {}; }
-  catch { return {}; }
+  const { over, buf } = await readBody(req, limit);
+  if (over) return { over: true, body: null };
+  try { const v = JSON.parse(buf.toString('utf8') || '{}'); return { over: false, body: v && typeof v === 'object' ? v : {} }; }
+  catch { return { over: false, body: {} }; }
 }
 
 /**
@@ -151,13 +177,17 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     const secure = isHttps(req, trustProxy) ? '; Secure' : '';
     res.setHeader('Set-Cookie', `${COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`);
   }
-  const clearSessionCookie = (res) => res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=0`);
+  function clearSessionCookie(res, req) {
+    const secure = isHttps(req, trustProxy) ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=0${secure}`);
+  }
 
   async function login(req, res) {
     const { ip, key } = clientAddress(req, trustProxy);
     const throttleKey = key ?? ip;
     if (state.throttled(throttleKey)) { sendJson(req, res, 429, { error: 'too many failed logins — wait a few minutes' }); return; }
-    const body = await readJson(req);
+    const { over, body } = await readJson(req);
+    if (over) { sendJson(req, res, 413, { error: 'request body too large' }); return; }
     const name = whoIs(tokens, body.name, body.token);
     if (!name) {
       state.recordFail(throttleKey);
@@ -165,6 +195,8 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
       sendJson(req, res, 401, { error: 'wrong name or token' });
       return;
     }
+    const prev = sessionOf(req);
+    if (prev) state.destroySession(prev.id);
     state.clearFails(throttleKey);
     setSessionCookie(res, req, state.createSession(name));
     log.info?.(`[admin] ${name}: logged in from ${ip}`);
@@ -174,7 +206,7 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
   function logout(req, res) {
     const s = sessionOf(req);
     if (s) { state.destroySession(s.id); log.info?.(`[admin] ${s.name}: logged out`); }
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     sendJson(req, res, 200, { ok: true });
   }
 
@@ -187,7 +219,12 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     const records = lobby.records;
     if (!records) { sendJson(req, res, 404, { error: 'SP_RECORDS is not set — there is nothing to download' }); return; }
     const days = daysFromQuery(query);
+    if (!days) { sendJson(req, res, 400, { error: 'invalid days parameter' }); return; }
     const entries = await records.filesForDays(days);
+    if (entries.length > DOWNLOAD_MAX_FILES) {
+      sendJson(req, res, 413, { error: `that is ${entries.length} records, over this dashboard's ${DOWNLOAD_MAX_FILES} files limit per download — pick fewer days` });
+      return;
+    }
     const bytes = entries.reduce((n, e) => n + e.bytes, 0);
     if (bytes > DOWNLOAD_MAX_BYTES) {
       sendJson(req, res, 413, { error: `that is ${Math.round(bytes / 1048576)} MB, over this dashboard's ${Math.round(DOWNLOAD_MAX_BYTES / 1048576)} MB limit per download — pick fewer days` });
@@ -197,16 +234,22 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     const label = days === 'all' ? 'all-time' : days.length === 1 ? days[0] : `${days.length}-days`;
     if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' }); res.end(); return; }
     const downloadId = state.createDownload(session.id, entries.map((e) => e.file));
-    log.info?.(`[admin] ${session.name}: downloaded ${entries.length} record(s), ${label} (${Math.round(bytes / 1048576)} MB)`);
     res.writeHead(200, {
       'Content-Type': 'application/zip', 'Cache-Control': 'no-store',
       'Content-Disposition': `attachment; filename="records-${label}.zip"`, 'X-SP-Download-Id': downloadId,
     });
-    await streamZip(res, entries.map((e) => ({ name: `${e.day}/${path.basename(e.file)}`, file: e.file })));
+    const completed = await streamZip(res, entries.map((e) => ({ name: `${e.day}/${path.basename(e.file)}`, file: e.file })));
+    if (!completed) {
+      state.destroyDownload(downloadId);
+      log.warn?.(`[admin] ${session.name}: download aborted mid-stream (${label})`);
+      return;
+    }
+    log.info?.(`[admin] ${session.name}: downloaded ${entries.length} record(s), ${label} (${Math.round(bytes / 1048576)} MB)`);
   }
 
   async function del(req, res, session) {
-    const body = await readJson(req);
+    const { over, body } = await readJson(req);
+    if (over) { sendJson(req, res, 413, { error: 'request body too large' }); return; }
     const d = typeof body.downloadId === 'string' ? state.download(body.downloadId, session.id) : null;
     if (!d) { sendJson(req, res, 404, { error: 'unknown or expired download' }); return; }
     // Destroyed before the async delete, not after: otherwise two concurrent requests for the same downloadId both
@@ -244,27 +287,31 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
       const route = rawPath.slice(ADMIN_API.length);
       if (route === 'login') {
         if (req.method !== 'POST') { sendError(req, res, 405, 'Method not allowed'); return; }
-        if (!isSameOrigin(req) || !isJsonContentType(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }
+        if (!isSameOrigin(req, trustProxy) || !isJsonContentType(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }
         await login(req, res); return;
       }
       if (route === 'logout') {
         if (req.method !== 'POST') { sendError(req, res, 405, 'Method not allowed'); return; }
-        if (!isSameOrigin(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }
+        if (!isSameOrigin(req, trustProxy) || !isJsonContentType(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }
         logout(req, res); return;
       }
       const s = sessionOf(req);
       if (!s) { sendJson(req, res, 401, { error: 'not logged in' }); return; }
-      if (route === 'me') { sendJson(req, res, 200, { name: s.name }); return; }
+      if (route === 'me') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') { sendError(req, res, 405, 'Method not allowed'); return; }
+        sendJson(req, res, 200, { name: s.name }); return;
+      }
       if (route === 'stats' && (req.method === 'GET' || req.method === 'HEAD')) { await stats(req, res); return; }
       if (route === 'download' && (req.method === 'GET' || req.method === 'HEAD')) { await download(req, res, query, s); return; }
       if (route === 'delete' && req.method === 'POST') {
-        if (!isSameOrigin(req) || !isJsonContentType(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }
+        if (!isSameOrigin(req, trustProxy) || !isJsonContentType(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }
         await del(req, res, s); return;
       }
       sendError(req, res, 404, 'Not found');
     } catch (e) {
       log.error?.('[admin] request failed', e);
       if (!res.headersSent) sendError(req, res, 500, 'Internal error');
+      else if (!res.writableEnded) res.destroy();
     }
   }
 

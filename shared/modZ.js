@@ -31,7 +31,7 @@ export const MODZ = Object.freeze([
   { charId: 'char_2012_typhon', code: 'typhon', kind: 'W', type: 'SIE-W', attr: { maxHp: 300, atk: 150, aspd: 10 },
     name: N_('提丰的W型调整'), desc: N_('攻击使目标<$ba.cold>寒冷</>\n若目标已<$ba.frozen>冻结</>，改为使其周围1格内的所有敌人碎冰：解除<$ba.frozen>冻结</>，<$ba.stun>晕眩</>4秒并使其受到的物理伤害+40%，持续4秒\n非首领回合、非联防阶段：本回合最先倒下的30名敌人会重新加入敌潮（从各自路线的起点出发），重新加入的敌人最大生命+100%、攻击力-70%，漏怪时不扣除生命值，不会传递到联防阶段，也不提供赏金') },
 
-  { charId: 'char_2012_typhon', code: 'typhon', kind: 'V', type: 'SIE-V', attr: { maxHp: 200, atk: 150, aspd: 20 }, bonds: ['kjeragShip'],
+  { charId: 'char_2012_typhon', code: 'typhon', kind: 'V', type: 'SIE-V', attr: { maxHp: 200, atk: 150, aspd: 20 }, layerAllow: { own: 8 }, bonds: ['kjeragShip'],
     name: N_('提丰的V型调整'), desc: N_('获得【谢拉格】盟约身份。\n<获得时（精英）或晋升时> 获得1次特殊刷新：本次刷新提供3名干员供选择，优先刷新出凛御银灰 > 【谢拉格】干员 > 其他干员。\n技能期间，<$ba.liftoff>起飞</>。\n联动效果在对应干员在场时生效。联防阶段与最终攻势中，提丰可以与友方半场的干员联动。有多名相同干员时，提丰与全部联动，但只获得一次加成。联动赋予的盟约身份计入盟约人数，不是永久的，只在战斗中有效，休整期无效。它们可以激活原本未激活的盟约，或激活更高人数的效果。\n联动：凛御银灰。提丰与凛御银灰获得【奥术】与【灵巧】盟约身份。提丰的伤害类型变为法术。提丰的三技能箭雨增加3支箭。战斗开始时提丰获得4个<印记>。\n联动：圣聆初雪。提丰与圣聆初雪获得【精准】与【坚守】盟约身份。提丰的每次命中（三技能的每支箭也算）额外造成攻击力5%的<$ba.dt.burning>灼燃损伤</>，每次攻击为圣聆初雪回复3点技力（三技能的一轮箭雨算一次攻击，协同攻击同理）。战斗开始时提丰获得2个<印记>。\n联动：锏。提丰与锏获得【突袭】与【不屈】盟约身份。任意【谢拉格】干员开启技能时（包括联防阶段与最终攻势中友方半场的干员），提丰会尝试在其攻击范围内进行协同攻击，射出一轮箭雨（与她三技能的效果相同）。战斗开始时提丰获得2个<印记>。\n<印记>：提丰发射三技能箭雨时（包括协同攻击），会尝试消耗1个印记，使提丰所有已激活的盟约层数+1。印记数每回合恢复为初始数量。') },
   // Kal'tsit Esperanta has no official module at all: `anyForm` lets withModZ add hers to a form without modules. `keepAssist`: her
   // 协防干员 (emptyShip) stays beside the granted alliances; `grants`: how many more alliances an obtained / promoted elite gains

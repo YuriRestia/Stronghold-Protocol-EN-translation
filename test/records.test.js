@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { RecordStore, recordsDirFrom, recordsMaxBytesFrom, RECORDS_DEFAULT_DIR, RECORDS_DEFAULT_MAX_MB } from '../server/records.js';
+import { RecordStore, diskBytes, recordsDirFrom, recordsMaxBytesFrom, RECORDS_DEFAULT_DIR, RECORDS_DEFAULT_MAX_MB } from '../server/records.js';
 import { readRecords, summarize, tables, verify } from '../tools/records.mjs';
 import { wireOptions, MatchProxy } from '../server/match/host/proxy.js';
 import { validHostMessage } from '../server/match/host/ipc.js';
@@ -24,7 +24,7 @@ import { hasGeneratedData } from '../server/sim/simdata.js';
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sp-records-'));
 const files = (dir) => { const out = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out.push(path.relative(dir, p)); } }; if (fs.existsSync(dir)) walk(dir); return out; };
 /** Mirrors server/records.js's own disk-usage accounting, for a test to set a cap that means the same thing. */
-const diskBytesOf = (file) => { const st = fs.statSync(file); return typeof st.blocks === 'number' ? st.blocks * 512 : Math.ceil(st.size / 4096) * 4096; };
+const diskBytesOf = (file) => diskBytes(fs.statSync(file));
 
 test('SP_RECORDS: off unless set; 1/on = logs/records; anything else names the folder', () => {
   // platform paths (Windows: a drive letter and backslashes)
@@ -42,6 +42,15 @@ test('SP_RECORDS_MAX_MB: unset/blank/non-numeric/zero/negative all mean the 100 
   assert.equal(recordsMaxBytesFrom('5'), 5 * mb);
 });
 
+test('diskBytes: uses 512-byte blocks when positive, falls back to 4 KiB rounding when blocks is missing or 0 (Windows NTFS resident files)', () => {
+  assert.equal(diskBytes({ blocks: 8, size: 70 }), 4096);
+  assert.equal(diskBytes({ blocks: 16, size: 5000 }), 8192);
+  assert.equal(diskBytes({ blocks: 0, size: 70 }), 4096);
+  assert.equal(diskBytes({ blocks: undefined, size: 70 }), 4096);
+  assert.equal(diskBytes({ blocks: 0, size: 4097 }), 8192);
+  assert.equal(diskBytes({ blocks: 0, size: 0 }), 0);
+});
+
 test('RecordStore.prune: deletes oldest-first by day, then by age within a day, until under the cap; empty day folders go with it; never touches a file outside its own naming', async (t) => {
   const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = new RecordStore({ dir, maxBytes: Infinity });
@@ -49,7 +58,7 @@ test('RecordStore.prune: deletes oldest-first by day, then by age within a day, 
   // through RecordStore.write at an unbounded cap, then re-check at a real cap afterward.
   store.now = () => Date.parse('2026-01-01T00:00:00Z');
   const d1a = await store.write({ v: 1, pad: 'x'.repeat(50) });
-  await new Promise((r) => setTimeout(r, 5));
+  await new Promise((r) => setTimeout(r, 25));
   const d1b = await store.write({ v: 1, pad: 'x'.repeat(50) });
   store.now = () => Date.parse('2026-01-02T00:00:00Z');
   const d2a = await store.write({ v: 1, pad: 'x'.repeat(50) });
