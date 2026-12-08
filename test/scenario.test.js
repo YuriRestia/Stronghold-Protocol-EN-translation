@@ -92,8 +92,46 @@ test('a board gift puts the operators on their tiles and equips their items; bad
     assert.equal(ps.board.size, 2);
     assert.equal([...ps.board.values()].find((q) => q.id === 'chess_char_2_02_a').items.length, 1);
     assert.throws(() => parseScenario({ gifts: [{ round: 13, board: [{ chess: 'nope', row: 9, col: 3 }] }] }, h.m.gd), /unknown operator/);
+    assert.throws(() => parseScenario({ gifts: [{ round: 13, board: [{ chess: 'chess_char_2_02_a', row: 9, col: 3, dir: 'DIAGONAL' }] }] }, h.m.gd), /bad dir/);
     assert.throws(() => parseScenario({ gifts: [{ round: 13, board: [] }] }), /1 to 30/);
   } finally { h.m.dispose(); }
+});
+
+test('board gift reports ok: false on illegal tile/equip, layers "*" succeeds even with existing stacks, and hold keeps bot prep off the board', () => {
+  const mk = () => makeMatch({ mode: 'solo', difficulty: 'NORMAL', fake: true, seed: 1, seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }] });
+  const probe = mk(); probe.start(); probe.toPrep(13);
+  const validTile = [...probe.m.order[0].deployMap().keys()][0].split(',').map(Number);
+  probe.m.dispose();
+
+  const h1 = mk();
+  try {
+    const log = applyScenario(h1.m, parseScenario({ jump: { round: 13 }, gifts: [{ round: 13, board: [{ chess: 'chess_char_2_02_a', row: 99, col: 99 }] }] }, h1.m.gd));
+    h1.start(); h1.toPrep(13);
+    assert.equal(log[0].ok, false, 'illegal tile must report ok: false');
+  } finally { h1.m.dispose(); }
+
+  const h2 = mk();
+  try {
+    const bond = Object.keys(h2.m.gd._bonds).find((id) => !h2.m.gd.modeInactiveBonds.has(id) && !(h2.m.disabledBonds ?? []).includes(id));
+    const log = applyScenario(h2.m, parseScenario({
+      jump: { round: 13 },
+      gifts: [
+        { round: 13, layers: bond, count: 5 },
+        { round: 13, layers: '*', count: 999 },
+        { round: 13, board: [{ chess: 'chess_char_2_02_a', row: validTile[0], col: validTile[1], dir: 'LEFT' }], hold: true },
+      ],
+    }, h2.m.gd));
+    h2.start(); h2.toPrep(13);
+    const ps = h2.m.order[0];
+    // Run the bot's prep on round 13: with hold: true it must leave the gifted tile and facing untouched.
+    const gen = h2.m.botFor(ps).prepBegin(h2.m, ps, { delegate: false, pooled: false });
+    let r = gen.next(); while (!r.done) r = gen.next();
+    assert.equal(log[1].ok, true, 'layers "*" capping a bond that already had stacks must report ok: true');
+    assert.equal(ps.board.size, 1, 'hold: true prevents the bot from adding extra operators');
+    const placed = ps.board.get(`${validTile[0]},${validTile[1]}`);
+    assert.equal(placed?.id, 'chess_char_2_02_a');
+    assert.equal(placed?.dir, 'LEFT');
+  } finally { h2.m.dispose(); }
 });
 
 test('a scenario pins the stage and the boss', () => {

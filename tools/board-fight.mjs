@@ -12,17 +12,19 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export async function load(repo = ROOT) {
-  const imp = (p) => import(path.join(repo, p));
+  const imp = (p) => import(pathToFileURL(path.join(repo, p)).href);
   const { createBattleFromSpec, buildBattleSpec, LocalBossPool } = await imp('server/sim/spec.js');
   const { getData } = await imp('server/data.js');
   const { DataSource } = await imp('server/sim/simdata.js');
   const { GameData } = await imp('server/match/gamedata.js');
   const { computeBonds } = await imp('server/match/bondsMeta.js');
+  const { diyGameData } = await imp('server/match/player/diy.js');
+  const { diyRecord } = await imp('shared/diy.js');
   const raw = getData({ log: { warn() {}, error() {}, info() {} } });
   const ds = new DataSource(raw, null);
   // the pool whose HP falls with the damage and wraps at each "kill": the damage dealt is read off it
@@ -30,14 +32,15 @@ export async function load(repo = ROOT) {
     get hp() { return this.maxHp - (this.cum % this.maxHp); }
     set hp(v) { void v; }
   }
-  return { raw, ds, GameData, computeBonds, createBattleFromSpec, buildBattleSpec, WrapPool };
+  return { raw, ds, GameData, computeBonds, diyGameData, diyRecord, createBattleFromSpec, buildBattleSpec, WrapPool };
 }
 
-/** The boss fights of `dir`'s records (*.json.gz, each with battles of kind 'boss'): Map "stage|boss" → { spec, round, poolReal }. */
-export function templatesOf(dir, { rounds = null } = {}) {
+/** The boss fights of `dir`'s records (*.json.gz, each with battles of kind 'boss'): Map "stage|boss" → { spec, modeId, lobbyRules }. */
+export function templatesOf(dir, { rounds = null, difficulty = 'ABYSS' } = {}) {
   const out = new Map();
   for (const f of fs.readdirSync(dir).sort()) {
     let r; try { r = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dir, f)))); } catch { continue; }
+    if (difficulty && r.difficulty && r.difficulty !== difficulty) continue;
     for (const b of r.battles ?? []) {
       if (b.kind !== 'boss' || r.mode !== 'solo' || (rounds && !rounds.includes(b.spec.round))) continue;
       const k = `${b.spec.stageId}|${b.spec.bossId}`;
@@ -49,19 +52,27 @@ export function templatesOf(dir, { rounds = null } = {}) {
 
 /**
  * One fight: the template's boss and the player's `units` (spec unit objects: chessId, row, col, dir, items, …).
- * opts.layers: null keeps the template's Stacks; a number gives that many to every active Alliance (the go-infinite end
- * state: the bonds are recounted from the units, and the Stacks go to the ones that are active). opts.seed: battle seed.
+ * Always recounts active Alliances from `units` (applying any `u.diy` overlays and `tpl.lobbyRules`).
+ * opts.layers: a number gives that many Stacks to every active Alliance (the go-infinite end state); null uses
+ * `opts.stacks` (if provided) or the template's per-Alliance Stack counts. opts.seed: battle seed.
  * Returns { p120, tKill, bonds }.
  */
-export function fightBoard(L, tpl, units, { layers = null, seed = null } = {}) {
-  const gd = new L.GameData(L.raw, tpl.modeId);
-  const pl0 = tpl.spec.players[0];
-  let bonds = pl0.bonds;
-  if (layers != null) {
-    const board = new Map(units.map((u) => [`${u.row},${u.col}`, { kind: 'chess', id: u.chessId, items: u.items ?? [] }]));
-    const stacks = Object.fromEntries(Object.keys(pl0.bonds).map((b) => [b, layers]));
-    bonds = L.computeBonds(gd, { board, hand: [], layers: stacks });
+export function fightBoard(L, tpl, units, { layers = null, stacks = null, seed = null } = {}) {
+  let gd = new L.GameData(L.raw, tpl.modeId);
+  const diyRecs = new Map();
+  for (const u of units) {
+    if (!u.diy) continue;
+    const rec = L.diyRecord(u.chessId, u.diy, { data: L.raw });
+    if (rec) diyRecs.set(u.chessId, rec);
   }
+  if (diyRecs.size) gd = L.diyGameData(gd, diyRecs);
+  const pl0 = tpl.spec.players[0];
+  const board = new Map(units.map((u) => [`${u.row},${u.col}`, { kind: 'chess', id: u.chessId, items: u.items ?? [], grantedBonds: u.grantedBonds }]));
+  const bondIds = gd.bondIds ?? Object.keys(pl0.bonds);
+  const layerMap = layers != null
+    ? Object.fromEntries(bondIds.map((b) => [b, layers]))
+    : stacks ?? Object.fromEntries(Object.entries(pl0.bonds).map(([b, s]) => [b, s?.layers ?? 0]));
+  const bonds = L.computeBonds(gd, { board, hand: [], layers: layerMap, m: { rules: tpl.lobbyRules } });
   const spec = { ...tpl.spec, seed: seed ?? tpl.spec.seed, players: [{ ...pl0, bonds, units }] };
   const s = L.buildBattleSpec(spec);
   const poolReal = tpl.spec.boss?.poolMax;
@@ -86,14 +97,15 @@ async function human(opt) {
     if (only && !only.includes(id)) continue;
     for (const tpl of tpls.values()) {
       if (!tpl.key.startsWith(`${b.stageId}|`)) continue;
+      const ownStacks = b.layers ?? (b.bonds ? Object.fromEntries(Object.entries(b.bonds).map(([k, v]) => [k, v?.layers ?? 0])) : null);
       const mean = (o) => { let p = 0, t = 0, n = 0; for (let i = 0; i < seeds; i++) { const r = fightBoard(L, tpl, b.units, { ...o, seed: base + i }); p += r.p120; if (r.tKill != null) { t += r.tKill; n++; } } return { p120: p / seeds, tKill: n ? t / n : null }; };
-      const a = mean({}), c = mean({ layers });
+      const a = mean({ stacks: ownStacks }), c = mean({ layers });
       console.log(`| ${id} | ${b.stageId} | ${tpl.spec.bossId} | ${a.p120.toFixed(0)} | ${c.p120.toFixed(0)} | ${c.tKill?.toFixed(1) ?? '-'} |`);
     }
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   const opt = {};
   for (let i = 0; i < rest.length; i++) if (rest[i].startsWith('--')) opt[rest[i].slice(2)] = rest[i + 1] && !rest[i + 1].startsWith('--') ? rest[++i] : true;

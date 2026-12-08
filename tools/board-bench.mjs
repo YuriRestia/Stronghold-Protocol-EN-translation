@@ -22,7 +22,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export function candidateScenario(spec, cand) {
   const r = spec.round;
   const gifts = [{ round: r, level: 6 }, { round: r, layers: '*', count: 999 }];
-  if (cand.board?.length) gifts.push({ round: r, board: cand.board });
+  if (cand.board?.length) gifts.push({ round: r, board: cand.board, hold: true });
   return { id: `${spec.stage}-${spec.boss}-${cand.name}`, stage: spec.stage, boss: spec.boss, jump: { round: r }, gifts };
 }
 
@@ -51,22 +51,23 @@ function make(opt) {
     return { name: c.name, args: ['--scenario', file] };
   });
   const size = Number(opt['seeds-per-chunk'] ?? 4);
-  const job = { id, argv: ['tools/botbench.mjs', '--configs', `solo:${String(opt.difficulty ?? 'NORMAL').toUpperCase()}`, '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1', '--json', '{out}', '--quiet'], seed: Number(opt.seed ?? 920001), size, count: Number(opt.count ?? 5), threads: 1, variants };
+  const job = { id, argv: ['tools/botbench.mjs', '--configs', `solo:${String(opt.difficulty ?? 'ABYSS').toUpperCase()}`, '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1', '--json', '{out}', '--quiet'], seed: Number(opt.seed ?? 920001), size, count: Number(opt.count ?? 5), threads: 1, variants };
   fs.writeFileSync(path.join(ROOT, 'compute', 'local', 'jobs', `${id}.json`), JSON.stringify(job, null, 1));
   console.log(`${variants.length} arms x ${job.count * size} seeds: compute/local/jobs/${id}.json`);
 }
 
 function table(opt) {
   const base = path.join(ROOT, 'compute', 'out', String(opt.id ?? 'board-bench'));
+  if (!fs.existsSync(base)) throw new Error(`no output: ${base}`);
   console.log('| board | n | wins | LP left |\n|---|---|---|---|');
-  for (const arm of fs.readdirSync(base).sort()) {
+  for (const arm of fs.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
     const recs = fs.readdirSync(path.join(base, arm)).filter((f) => f.endsWith('.json')).flatMap((f) => JSON.parse(fs.readFileSync(path.join(base, arm, f), 'utf8')));
     const s = summarize(recs);
     console.log(`| ${arm} | ${s.n} | ${s.wins} (${(100 * s.winRate).toFixed(0)}%) | ${s.lpLeft.toFixed(1)} |`);
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   const opt = {};
   for (let i = 0; i < rest.length; i++) if (rest[i].startsWith('--')) opt[rest[i].slice(2)] = rest[i + 1] && !rest[i + 1].startsWith('--') ? rest[++i] : true;
