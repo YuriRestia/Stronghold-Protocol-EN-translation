@@ -6,33 +6,54 @@
 // at a time, and never blocks the event loop the way building the whole archive with zipFiles would have.
 
 import fsp from 'node:fs/promises';
-import { once } from 'node:events';
 import { crc32 } from '../plugins/zip.js';
 
 const DOS_DATE = (0 << 9) | (1 << 5) | 1; // 1980-01-01, the same fixed stamp server/plugins/zip.js uses
 const DOS_TIME = 0;
+/** Classic (non-ZIP64) EOCD holds entry counts in 16 bits. */
+export const ZIP_MAX_ENTRIES = 0xffff;
 
 // A slow client (or one that pauses reading) makes res.write() return false; without waiting for 'drain' the loop
 // below would keep reading and buffering further record files in memory ahead of what the socket has sent, which
-// defeats the whole point of streaming one file at a time.
-async function writeAwait(res, buf) {
-  if (!res.write(buf)) await once(res, 'drain');
+// defeats the whole point of streaming one file at a time. Racing 'drain' against 'close'/'error' guarantees a
+// disconnected client never leaves this promise hanging forever.
+function writeAwait(res, buf) {
+  if (res.destroyed || res.writableEnded) return Promise.resolve(false);
+  if (res.write(buf)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      res.off('drain', onDrain);
+      res.off('close', onAbort);
+      res.off('error', onAbort);
+      resolve(ok);
+    };
+    const onDrain = () => done(true);
+    const onAbort = () => done(false);
+    res.once('drain', onDrain);
+    res.once('close', onAbort);
+    res.once('error', onAbort);
+  });
 }
 
 /**
  * Streams `entries` to `res` as a ZIP archive (store method only, no Content-Length: chunked transfer). A file that
  * is gone by the time it is read (a delete raced this download) is skipped, not fatal — matches server/records.js's
- * own best-effort deletes. Resolves once every byte, including the central directory, has been written.
+ * own best-effort deletes. Resolves `true` once every byte, including the central directory, has been written, or
+ * `false` if the response closed/errored mid-stream.
  * @param {import('node:http').ServerResponse} res
  * @param {{ name: string, file: string }[]} entries name: a '/'-separated path inside the zip; file: the local path to read
+ * @returns {Promise<boolean>}
  */
 export async function streamZip(res, entries) {
+  if (entries.length > ZIP_MAX_ENTRIES) throw new RangeError(`zip exceeds ${ZIP_MAX_ENTRIES} entries`);
   const list = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const central = [];
   let offset = 0;
   for (const e of list) {
+    if (res.destroyed || res.writableEnded) return false;
     let data;
     try { data = await fsp.readFile(e.file); } catch (err) { if (err?.code === 'ENOENT') continue; throw err; }
+    if (res.destroyed || res.writableEnded) return false;
     const name = Buffer.from(e.name, 'utf8');
     const crc = crc32(data);
     const local = Buffer.alloc(30);
@@ -47,12 +68,13 @@ export async function streamZip(res, entries) {
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(name.length, 26);
     local.writeUInt16LE(0, 28);
-    await writeAwait(res, Buffer.concat([local, name, data]));
+    if (!(await writeAwait(res, Buffer.concat([local, name, data])))) return false;
     central.push({ name, crc, size: data.length, offset });
     offset += local.length + name.length + data.length;
   }
   const centralStart = offset;
   for (const c of central) {
+    if (res.destroyed || res.writableEnded) return false;
     const h = Buffer.alloc(46);
     h.writeUInt32LE(0x02014b50, 0);
     h.writeUInt16LE(0x0314, 4);              // made by: Unix, 2.0
@@ -71,7 +93,7 @@ export async function streamZip(res, entries) {
     h.writeUInt16LE(0, 36);                  // internal attributes
     h.writeUInt32LE((0o100644 << 16) >>> 0, 38); // external: a plain file, rw-r--r--
     h.writeUInt32LE(c.offset, 42);
-    await writeAwait(res, Buffer.concat([h, c.name]));
+    if (!(await writeAwait(res, Buffer.concat([h, c.name])))) return false;
     offset += h.length + c.name.length;
   }
   const end = Buffer.alloc(22);
@@ -80,6 +102,7 @@ export async function streamZip(res, entries) {
   end.writeUInt16LE(central.length, 10);
   end.writeUInt32LE(offset - centralStart, 12);
   end.writeUInt32LE(centralStart, 16);
-  await writeAwait(res, end);
+  if (!(await writeAwait(res, end))) return false;
   res.end();
+  return true;
 }

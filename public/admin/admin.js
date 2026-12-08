@@ -15,11 +15,16 @@ let chartType = 'bar'; // 'bar' | 'stacked'
 let selection = null; // { from, to } indices into stats.days, inclusive
 let pendingDownload = null; // { id, label } awaiting a scoped delete
 let status = null; // { text, error } shown under the panel
+let busy = false; // prevents concurrent downloads/deletes on double-click
 
 async function boot() {
-  const r = await api('/me');
-  if (r.ok) { me = (await r.json()).name; await loadStats(); renderDashboard(); }
-  else renderLogin();
+  try {
+    const r = await api('/me');
+    if (r.ok) { me = (await r.json()).name; await loadStats(); renderDashboard(); }
+    else renderLogin();
+  } catch {
+    renderLogin('Could not reach the server.');
+  }
 }
 
 function renderLogin(error) {
@@ -97,6 +102,7 @@ function selectionDays() {
 function selectionLabel() {
   if (!selection) return '';
   const sel = stats.days.slice(selection.from, selection.to + 1);
+  if (!sel.length) return '';
   const files = sel.reduce((n, d) => n + d.files, 0);
   const bytes = sel.reduce((n, d) => n + d.bytes, 0);
   const days = sel.map((d) => d.day);
@@ -105,30 +111,49 @@ function selectionLabel() {
 }
 
 async function doDownload(days, label) {
-  const q = days === 'all' ? 'all' : days.join(',');
-  const r = await fetch(`/admin/api/download?days=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
-  if (!r.ok) { status = { text: (await r.json().catch(() => ({}))).error || 'download failed', error: true }; renderDashboard(); return; }
-  const id = r.headers.get('X-SP-Download-Id');
-  const blob = await r.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = `records-${label}.zip`; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-  pendingDownload = id ? { id, label } : null;
-  status = { text: `Downloaded ${label}.`, error: false };
+  if (busy) return;
+  if (Array.isArray(days) && !days.length) return;
+  busy = true;
   renderDashboard();
+  try {
+    const q = days === 'all' ? 'all' : days.join(',');
+    const r = await fetch(`/admin/api/download?days=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+    if (!r.ok) { status = { text: (await r.json().catch(() => ({}))).error || 'download failed', error: true }; return; }
+    const id = r.headers.get('X-SP-Download-Id');
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `records-${label}.zip`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    pendingDownload = id ? { id, label } : null;
+    status = { text: `Downloaded ${label}.`, error: false };
+  } catch {
+    status = { text: 'Download interrupted.', error: true };
+  } finally {
+    busy = false;
+    renderDashboard();
+  }
 }
 
 async function doDelete() {
-  if (!pendingDownload) return;
-  const r = await api('/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ downloadId: pendingDownload.id }) });
-  const body = await r.json().catch(() => ({}));
-  status = r.ok
-    ? { text: `Deleted ${body.deleted} record(s)${body.failed?.length ? `, ${body.failed.length} failed` : ''}.`, error: false }
-    : { text: body.error || 'delete failed', error: true };
-  pendingDownload = null;
-  await loadStats();
+  if (!pendingDownload || busy) return;
+  busy = true;
   renderDashboard();
+  try {
+    const r = await api('/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ downloadId: pendingDownload.id }) });
+    const body = await r.json().catch(() => ({}));
+    status = r.ok
+      ? { text: `Deleted ${body.deleted} record(s)${body.failed?.length ? `, ${body.failed.length} failed` : ''}.`, error: false }
+      : { text: body.error || 'delete failed', error: true };
+    pendingDownload = null;
+    selection = null;
+    await loadStats();
+  } catch {
+    status = { text: 'Delete failed.', error: true };
+  } finally {
+    busy = false;
+    renderDashboard();
+  }
 }
 
 // Drag-to-select state lives outside renderDashboard: the chart is a fresh <canvas> every render (innerHTML
@@ -182,11 +207,11 @@ function renderDashboard() {
       <canvas id="chart"></canvas>
       <p class="selection-info" id="selection-info"></p>
       <div class="row" style="margin-top:12px">
-        <button id="dl-selected" ${selection ? '' : 'disabled'}>Download selected</button>
-        <button id="dl-week" ${weekDays.length ? '' : 'disabled'}>Download last 7 days</button>
-        <button id="dl-all" class="primary" ${stats.days.length ? '' : 'disabled'}>Download all time</button>
+        <button id="dl-selected" ${selection && !busy ? '' : 'disabled'}>Download selected</button>
+        <button id="dl-week" ${weekDays.length && !busy ? '' : 'disabled'}>Download last 7 days</button>
+        <button id="dl-all" class="primary" ${stats.days.length && !busy ? '' : 'disabled'}>Download all time</button>
       </div>
-      ${pendingDownload ? `<div class="row" style="margin-top:10px"><button id="delete-downloaded" class="danger"></button></div>` : ''}
+      ${pendingDownload ? `<div class="row" style="margin-top:10px"><button id="delete-downloaded" class="danger" ${busy ? 'disabled' : ''}></button></div>` : ''}
       <p class="msg" id="status"></p>
     </div>
     <footer>SP_ADMIN_TOKENS-gated · HTTPS or local network only · GitHub #249</footer>`;
@@ -200,7 +225,10 @@ function renderDashboard() {
   const statusEl = app.querySelector('#status');
   if (status) { statusEl.textContent = status.text; statusEl.classList.add(status.error ? 'error' : 'ok'); }
 
-  app.querySelector('#logout').addEventListener('click', async () => { await api('/logout', { method: 'POST' }); me = null; status = null; selection = null; renderLogin(); });
+  app.querySelector('#logout').addEventListener('click', async () => {
+    await api('/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+    me = null; status = null; selection = null; pendingDownload = null; busy = false; renderLogin();
+  });
   app.querySelectorAll('[data-metric]').forEach((b) => b.addEventListener('click', () => { metric = b.dataset.metric; selection = null; renderDashboard(); }));
   app.querySelectorAll('[data-chart]').forEach((b) => b.addEventListener('click', () => { chartType = b.dataset.chart; selection = null; renderDashboard(); }));
   app.querySelector('#dl-selected')?.addEventListener('click', () => doDownload(selectionDays(), 'selected'));
