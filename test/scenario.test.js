@@ -76,3 +76,34 @@ test('a scenario can jump to a later round and give shop levels, layers and fund
     assert.ok(ps.funds >= 500);
   } finally { h.m.dispose(); }
 });
+
+test('a board gift puts the operators on their tiles and equips their items; bad entries are refused', () => {
+  const mk = () => makeMatch({ mode: 'solo', difficulty: 'NORMAL', fake: true, seed: 1, seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }] });
+  const probe = mk(); probe.start(); probe.toPrep(13);
+  const tiles = [...probe.m.order[0].deployMap().keys()].slice(0, 2).map((k) => k.split(',').map(Number));
+  probe.m.dispose();
+  const h = mk();
+  try {
+    const board = [{ chess: 'chess_char_2_02_a', row: tiles[0][0], col: tiles[0][1], items: ['chess_item_1_01_e_a'] }, { chess: 'chess_char_1_11_a', row: tiles[1][0], col: tiles[1][1] }];
+    const log = applyScenario(h.m, parseScenario({ jump: { round: 13 }, gifts: [{ round: 13, board }] }, h.m.gd));
+    h.start(); h.toPrep(13);
+    const ps = h.m.order[0];
+    assert.equal(log[0].ok, true);
+    assert.equal(ps.board.size, 2);
+    assert.equal([...ps.board.values()].find((q) => q.id === 'chess_char_2_02_a').items.length, 1);
+    assert.throws(() => parseScenario({ gifts: [{ round: 13, board: [{ chess: 'nope', row: 9, col: 3 }] }] }, h.m.gd), /unknown operator/);
+    assert.throws(() => parseScenario({ gifts: [{ round: 13, board: [] }] }), /1 to 30/);
+  } finally { h.m.dispose(); }
+});
+
+test('a scenario pins the stage and the boss', () => {
+  const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', fake: true, seed: 1, seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }] });
+  try {
+    const stage = Object.keys(h.m.gd.raw.stages).find((s) => s !== h.m.stageId), boss = Object.keys(h.m.gd.raw.bosses).find((b) => b !== h.m.bossId);
+    applyScenario(h.m, parseScenario({ stage, boss, gifts: [{ round: 3, funds: 5 }] }, h.m.gd));
+    assert.equal(h.m.stageId, stage);
+    assert.equal(h.m.stage.id, stage);
+    assert.equal(h.m.bossId, boss);
+    assert.throws(() => parseScenario({ stage: 'nope', gifts: [{ round: 3, funds: 5 }] }, h.m.gd), /unknown stage/);
+  } finally { h.m.dispose(); }
+});
