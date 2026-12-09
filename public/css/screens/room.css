@@ -402,7 +402,7 @@
    so the single-row plate keeps the bot name readable and the picker never collapses or overlaps ⓘ */
 .rseat__botbar {
   position: relative; z-index: 2; display: flex; align-items: center; justify-content: center;
-  gap: max(.06rem, 4px); max-width: 100%; min-width: 0;
+  gap: max(.06rem, calc(4px * var(--sp-ui, 1))); max-width: 100%; min-width: 0;
 }
 .rseat__botbar .rseat__botpick {
   flex: 0 1 auto; min-width: 0; max-width: calc(100% - 26px);
