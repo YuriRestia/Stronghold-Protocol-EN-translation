@@ -2,6 +2,18 @@
 
 > English translation of [CHANGELOG.md](CHANGELOG.md). The Chinese original is the authoritative version.
 
+## 0.3.4-5 — 2026-12-09
+
+### Fish Edition
+
+Changes on top of 0.3.4-4 (PR numbers from [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) or [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)).
+
+- New "Advanced item descriptions" toggle in Settings (off by default): appends dispatch-level limits, shared-deck draw rules, custom-operator inclusion, and `<When obtained>` notes to Operator-granting items and Dusk's Scroll (#38, #44).
+- New Mod V for Typhon (when the Mod Z / W / V lobby rule is on): joins Kjerag, Takes Off during her skill, grants a 1-of-3 special refresh on Elite/promotion, and combos with SilverAsh the Reignfrost, Pramanix the Prerita, and Degenbrecher (including on a friend's half in Unite Phase and Final Assault); Rosa Mod W now uses the official Takes Off status (#47, #63).
+- Older Mod Z / W descriptions now show official hover explanations on status terms and are split into one paragraph per effect across all four UI languages (#56).
+- Mod Z bugfixes: Eunectes Mod Z now gains SP while enemies are in range even without blocking; Phantom Mod Z and Hellagur Mod Z `<On deployment>` effects now trigger on Raid redeploys (#55).
+- Fixed status effects applied at the moment a unit is defeated (such as Fear) lingering on defeated enemies until the fight ends (#41).
+
 ## 0.3.4-4 — 2026-11-28
 
 ### Fish Edition
