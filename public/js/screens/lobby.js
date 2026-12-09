@@ -998,7 +998,6 @@ export function LobbyScreen() {
         <${UpdateNews} />
         <${AchievementCard} onOpen=${() => setAchOpen(true)} />
         <${HubTile} icon="key" label=${t('密钥加入')} en="JOIN WITH KEY" class="hub-tile--key" disabled=${queue.queued} onClick=${() => setAllyOpen(true)} />
-        <${ModsPrefButton} />
         <${TipsPanel} />
       </aside>
       <aside class="hub-right">
@@ -1007,15 +1006,18 @@ export function LobbyScreen() {
         <${AchievementPlate} onOpen=${() => setAchOpen(true)} />
         <${ChallengesPlate} />
       </aside>
-      <section class=${`hub-entries${queue.queued ? ' is-queued' : ''}`} aria-label=${t('模拟方式')}>
-        ${queue.queued ? html`<div class="create-box hub-queue"><${QueuePanel} busy=${busy} online=${online} run=${run} /></div>`
-          : MODE_CARDS.filter((c) => c.id !== 'grand' || (largeRooms && version === DEFAULT_VERSION)).map((c) => {
-          const timedCard = c.id === 'solo';
-          const timePoint = timedCard ? soloTimeMsgid('card', { timed: soloTimed, unlimited: soloFree }) : '';
-          const timeShort = timedCard ? soloTimeMsgid('short', { timed: soloTimed, unlimited: soloFree }) : '';
-          return html`<${HubEntry} key=${c.id} card=${c} onOpen=${openMode} timePoint=${timePoint || null} timeShort=${timeShort || null} />`;
-        })}
-      </section>
+      <div class="hub-entries-area">
+        <${ModsPrefButton} class="hub-mods-pref" />
+        <section class=${`hub-entries${queue.queued ? ' is-queued' : ''}`} aria-label=${t('模拟方式')}>
+          ${queue.queued ? html`<div class="create-box hub-queue"><${QueuePanel} busy=${busy} online=${online} run=${run} /></div>`
+            : MODE_CARDS.filter((c) => c.id !== 'grand' || (largeRooms && version === DEFAULT_VERSION)).map((c) => {
+            const timedCard = c.id === 'solo';
+            const timePoint = timedCard ? soloTimeMsgid('card', { timed: soloTimed, unlimited: soloFree }) : '';
+            const timeShort = timedCard ? soloTimeMsgid('short', { timed: soloTimed, unlimited: soloFree }) : '';
+            return html`<${HubEntry} key=${c.id} card=${c} onOpen=${openMode} timePoint=${timePoint || null} timeShort=${timeShort || null} />`;
+          })}
+        </section>
+      </div>
     </main>
 
     ${allyOpen ? html`<${AllianceSelect} onClose=${() => setAllyOpen(false)} onCreate=${() => create('coop')} difficulty=${shownCoop}
