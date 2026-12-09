@@ -398,6 +398,27 @@
 }
 .rseat__botinfo:hover, .rseat__botinfo:focus-visible { color: #5df0c6; border-color: #5df0c6; outline: none; }
 .rseat__botinfo .icon { width: 70%; height: 70%; }
+/* (fork, YuriRestia#74) wide co-op AI card places the bot profile picker and ⓘ inside the art box below the avatar
+   so the single-row plate keeps the bot name readable and the picker never collapses or overlaps ⓘ */
+.rseat__botbar {
+  position: relative; z-index: 2; display: flex; align-items: center; justify-content: center;
+  gap: max(.06rem, 4px); max-width: 100%; min-width: 0;
+}
+.rseat__botbar .rseat__botpick {
+  flex: 0 1 auto; min-width: 0; max-width: calc(100% - 26px);
+  padding: .03rem .08rem; font-size: min(calc(.22 * var(--t)), calc(14px + var(--t-step) / 2));
+  color: #eef0ef; background: rgba(12, 16, 15, .82); border: 1px solid rgba(255, 255, 255, .28); border-radius: 3px;
+}
+.rseat__botbar .rseat__botlabel {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: .02rem .08rem; font-size: min(calc(.20 * var(--t)), calc(13px + var(--t-step) / 2)); color: #cfd4d2;
+  background: rgba(12, 16, 15, .72); border: 1px solid rgba(255, 255, 255, .16); border-radius: 3px;
+}
+.rseat__botbar .rseat__botinfo {
+  position: static; right: auto; bottom: auto; flex: none;
+  width: max(.28rem, 20px); height: max(.28rem, 20px);
+  color: #cfd4d2; background: rgba(12, 16, 15, .82); border-color: rgba(255, 255, 255, .28);
+}
 .botinfo__intro { margin: 0 0 .12rem; font-size: calc(.14 * var(--t)); color: #b9bfbc; }
 .botinfo__bot { padding: .1rem .12rem; margin-top: .08rem; border-left: 2px solid rgba(255, 255, 255, .12); background: rgba(255, 255, 255, .03); }
 .botinfo__bot.is-current { border-left-color: #5df0c6; background: rgba(93, 240, 198, .06); }
@@ -1362,6 +1383,8 @@
   .rs-seats--wide .rseat__acts, .rs-seats--wide .rseat__acts .rseat__state, .rs-seats--wide .rseat:not(.is-lit) .rseat__acts .rseat__state,
   .rs-seats--wide .rseat__acts .rseat__bot { font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   .rs-seats--wide .rseat__acts .rseat__pick, .rs-seats--wide .rseat__acts .rseat__swap, .rs-seats--wide .rseat__acts .rseat__kick { min-width: 20px; height: 20px; }
+  .rs-seats--wide .rseat__botbar .rseat__botpick, .rs-seats--wide .rseat__botbar .rseat__botlabel { font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); padding: 1px 4px; }
+  .rs-seats--wide .rseat__botbar .rseat__botinfo { width: 18px; height: 18px; }
   .rs-seats--wide .rseat__crown { width: 22px; height: 18px; }
   .rs-squad__k, .rs-squad__ready { font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   /* what the plate drops to keep the name readable: the ready word (the ✓ box and the lit card say it; screen readers

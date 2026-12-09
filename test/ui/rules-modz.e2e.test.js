@@ -102,6 +102,40 @@ test('rules dialog: tabs, inline Mod Z with hoverable glossary terms, Preference
     await tab('Risk');
     await page.waitForFunction(() => !document.querySelector('.rules-dialog [data-modz]'));
     assert.ok(await page.$('.rules-dialog .rules-sec'), 'the risk tab shows its section');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.rules-dialog'));
+
+    // 4. Co-op wide AI seat bot profile picker & info button do not collapse or overlap (#74)
+    assert.equal(await page.evaluate(() => globalThis.__SP__.net.request('room.addBot', { lang: 'en' }).then(() => 'ok', (e) => e?.code || String(e))), 'ok');
+    await page.waitForSelector('.rseat.is-bot [data-testid="seat-bot"]', { visible: true, timeout: 10000 });
+    for (const vp of [{ width: 1280, height: 720 }, { width: 1024, height: 600 }]) {
+      await page.setViewport({ ...vp, deviceScaleFactor: 1 });
+      await new Promise((r) => setTimeout(r, 80));
+      const box = await page.evaluate(() => {
+        const seat = document.querySelector('.rseat.is-bot');
+        const pick = seat?.querySelector('[data-testid="seat-bot"]');
+        const info = seat?.querySelector('[data-testid="seat-bot-info"]');
+        const who = seat?.querySelector('.rseat__who');
+        if (!seat || !pick || !info || !who) return null;
+        const sr = seat.getBoundingClientRect().toJSON();
+        const pr = pick.getBoundingClientRect().toJSON();
+        const ir = info.getBoundingClientRect().toJSON();
+        const wr = who.getBoundingClientRect().toJSON();
+        return { sr, pr, ir, wr };
+      });
+      assert.ok(box, `bot seat controls visible at ${vp.width}x${vp.height}`);
+      assert.ok(box.pr.width >= 100 && box.pr.height >= 16, `bot picker collapsed at ${vp.width}x${vp.height}: ${JSON.stringify(box.pr)}`);
+      assert.ok(box.ir.left >= box.pr.right - 1, `bot info overlaps picker at ${vp.width}x${vp.height}: ${JSON.stringify(box)}`);
+      assert.ok(box.pr.left >= box.sr.left && box.ir.right <= box.sr.right + 1, `bot bar exceeds card bounds at ${vp.width}x${vp.height}`);
+      if (vp.width >= 1280) assert.ok(box.wr.width >= 40, `bot name crushed at ${vp.width}x${vp.height}: ${box.wr.width}`);
+    }
+    await page.select('.rseat.is-bot [data-testid="seat-bot"]', 'evobot');
+    await page.waitForFunction(() => document.querySelector('.rseat.is-bot [data-testid="seat-bot"]')?.value === 'evobot', { timeout: 10000 });
+    await page.click('.rseat.is-bot [data-testid="seat-bot-info"]');
+    await page.waitForSelector('.botinfo__bot', { visible: true, timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.botinfo__bot'));
+
     assert.deepEqual(errors, [], 'no browser console/page errors');
     await page.screenshot({ path: process.env.SP_SHOT ?? '/dev/null' }).catch(() => {});
   } finally { await browser.close(); await srv.close(); }
