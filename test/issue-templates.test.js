@@ -25,7 +25,8 @@ for (const file of FILES) {
     assert.match(field, /只作对照/);
     assert.match(field, /\n    validations:\n      required: true$/);
     assert.doesNotMatch(field, /shields\.io/);
-    assert.match(src, /img\.shields\.io\/github\/package-json\/v\/evenifyouforget\/Stronghold-Protocol-EN\/main/);
+    assert.match(src, /img\.shields\.io\/github\/package-json\/v\/YuriRestia\/Stronghold-Protocol-EN-translation\/dev-0\.2/);
+    assert.doesNotMatch(src, /evenifyouforget/);
   });
 }
 
@@ -47,6 +48,7 @@ for (const file of ['BugReport.en.yml', 'FeatureRequest.en.yml']) {
     assert.match(field, /only for comparison/);
     assert.match(field, /\n    validations:\n      required: true$/);
     assert.doesNotMatch(field, /shields\.io/);
-    assert.match(src, /img\.shields\.io\/github\/package-json\/v\/evenifyouforget\/Stronghold-Protocol-EN\/main/);
+    assert.match(src, /img\.shields\.io\/github\/package-json\/v\/YuriRestia\/Stronghold-Protocol-EN-translation\/dev-0\.2/);
+    assert.doesNotMatch(src, /evenifyouforget/);
   });
 }

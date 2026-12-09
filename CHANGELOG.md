@@ -1,8 +1,13 @@
-## 0.3.4-5 — 2026-12-09
+## 0.3.4-13 — 2026-12-09
 
 ### Fish Edition
 
 本服务器在 0.3.4-4 之上的改动（PR 编号来自 [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) 或 [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)）。
+
+- 问题反馈链接与版本信息迁移至 `YuriRestia/Stronghold-Protocol-EN-translation`，新增 `SP_SERVER_BRAND` 环境变量（默认 `yuri`，设为 `fish` 时显示 Fish Edition 说明与版本标识）（evenifyouforget/Stronghold-Protocol-EN#257）。
+- 大厅「更新公告」随版本提交固定条目并在 `logs/news.json` 较旧或缺失时自动回退显示（evenifyouforget/Stronghold-Protocol-EN#256、YuriRestia/Stronghold-Protocol-EN-translation#40）。
+- 自定义房间「Z型模组」界面改为按干员内联展示完整富文本说明（移除「草案」标签），状态词条支持直接悬停与点击查看，并修复 `traitOverride` 富文本漏网与位置问题（evenifyouforget/Stronghold-Protocol-EN#253、#254、#255）。
+- 大厅「偏好：仅限原版 / 允许改动」按钮移至模拟模式入口上方（evenifyouforget/Stronghold-Protocol-EN#252）。
 
 - 挑战：生成器更常抽取推荐条件；面板里会留一张卡给教学任务（逐步学习晋升干员），完成前一直保留；新增「其中一个标签」和「以其中一位指挥官出战」两种卡。选择「偏好：仅限原版」时，不再抽到需要改动房间才能完成的条件（#220、#233）。
 - 挑战：条件列表重做（#220、#230）。新增：「不使用作弊规则（干员的 Z/W/V 型模组除外）」「不使用作弊规则（信标+、变形同构体+/++ 除外）」「至少 2 至 4 名真人玩家」，以及晋升 2、4 或 6 次。移除：击倒数、消耗资金、刷新商店、总伤害与对领袖伤害、漏过敌人、完美作战回合和风险值。已保存的含这些条件的挑战会被替换，已获得的点数保留。

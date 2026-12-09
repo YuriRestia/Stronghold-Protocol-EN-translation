@@ -2,11 +2,16 @@
 
 > English translation of [CHANGELOG.md](CHANGELOG.md). The Chinese original is the authoritative version.
 
-## 0.3.4-5 — 2026-12-09
+## 0.3.4-13 — 2026-12-09
 
 ### Fish Edition
 
 Changes on top of 0.3.4-4 (PR numbers from [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) or [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)).
+
+- Switched About, What's new, and issue-report prefill links to `YuriRestia/Stronghold-Protocol-EN-translation`, with an `SP_SERVER_BRAND` toggle (`yuri` default, `fish` for Fish Edition) (evenifyouforget/Stronghold-Protocol-EN#257).
+- Lobby update news now reads a committed release news file and prefers whichever of the committed file or `logs/news.json` is newer (evenifyouforget/Stronghold-Protocol-EN#256, YuriRestia/Stronghold-Protocol-EN-translation#40).
+- Reworked the Custom Lobby Modifications Mod Z tab into an inline per-operator list with rich-text formatting and hoverable/clickable status glossary terms, dropped the stale `(draft)` wording, and fixed Mod Z `traitOverride` markup handling (evenifyouforget/Stronghold-Protocol-EN#253, #254, #255).
+- Moved the lobby *Preference: Vanilla only / Allow mods* button directly above the matchmaking entries (evenifyouforget/Stronghold-Protocol-EN#252).
 
 - Challenges: the generator draws favoured conditions more often, keeps one card of the panel for a tutorial (fusing operators, step by step) until you have done it, and offers "one of these Risk tags" and "playing as one of these Commanders" cards. With "Preference: Vanilla only" you are no longer offered a condition that needs a modded room (#220, #233).
 - Challenges: the list of conditions is reworked (#220, #230). New: "no cheat rules other than the Operators' Mod V / W / Z", "no cheat rules other than Transmitter+ and Damazti Isomorph+ / ++", "at least 2 to 4 human players", and fusing operators 2, 4 or 6 times. Gone: kills, funds spent, shop refreshes, total and boss damage, leaks, perfect rounds and the Risk total. A saved challenge that held one of them is replaced; points already earned stay.

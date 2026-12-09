@@ -741,3 +741,5 @@ spec 重放每场记录的普通战斗，检查结果是否与记录一致：当
   「下载最近 7 天」），拿到正好是那几天的 zip。
 - 「删除刚下载的记录」只删掉那次下载实际包含的文件——绝不是一键清空，而且只认发起那次下载的管理员会话。
 - 每次登录、下载、删除都会写进服务器日志，带着管理员的名字。
+
+**服务器标识切换**（`SP_SERVER_BRAND`）：同一套代码可按部署环境切换「关于本服务器」与问题反馈预填版本号中的站点标识，默认 `yuri`（显示当前版本号、指向 `YuriRestia/Stronghold-Protocol-EN-translation`）；设为 `SP_SERVER_BRAND=fish` 时在版本行与反馈预填中加入 `Fish Edition` 并切换为 Fish 的服务器说明。修改该变量后重启服务器（或运行 `node scripts/server-info.mjs`）写入 `public/server-info.json` 即生效。
