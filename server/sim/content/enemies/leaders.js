@@ -5,7 +5,7 @@ import { TICK, ROWS, COLS } from '../../constants.js';
 import { aggroCmp, areaSelectable } from '../../targeting.js';
 import { periodicDamage } from '../../attack.js';
 import {
-  nthOf, T, hurt, alliesInTiles, targetsNear, allTargets, areaAllies, areaAlliesInTiles, auraAllies, targetAndArea,
+  nthOf, T, hurt, alliesInTiles, targetsNear, targetsInReach, allTargets, areaAllies, areaAlliesInTiles, auraAllies, targetAndArea,
   byPriority, setForm, auraBuff, watchDeaths, unbalancedNow, castSlot, attackSkillOf, fxWhile,
 } from './helpers.js';
 import {
@@ -274,7 +274,7 @@ function kitLeaderMisc(key, ab, e, b = null) {
     case 'enemy_1513_dekght_2': {
       // 同时攻击两名目标; 爆炸箭: three targets, after `interval` s ATK×atk_scale arts on each target's cross
       const s = ab.sk.TripleAttack;
-      const cands = (b, e2) => byPriority(e2, targetsNear(b, e2, e2.base.rangeRadius || 2.5));
+      const cands = (b, e2) => byPriority(e2, targetsInReach(b, e2, 2.5));
       return [kitDekght(ab), maxTargets(2), skill(s, (b, e2) => {
         const delay = s.bb['dekght_2[aoe].interval'] ?? 0, scale = s.bb['dekght_2[aoe].atk_scale'] ?? 1;
         for (const t of cands(b, e2).slice(0, 3)) {
@@ -545,7 +545,7 @@ function kitWarden(ab) {
       P.n++;
       if (!P.power || P.killer || !iron) return;
       // 能使多名单位晕眩: the skill attack stuns up to max_target units in its range (its target first)
-      const l = byPriority(e, targetsNear(b, e, e.base.rangeRadius || 2));
+      const l = byPriority(e, targetsInReach(b, e, 2));
       for (const t of c.targets) if (!l.includes(t)) l.unshift(t);
       for (const u of l.slice(0, iron.bb.max_target ?? 1)) if (u.alive) b.applyStatus(u, 'stun', { duration: iron.bb.stun ?? 0, source: e });
     },
