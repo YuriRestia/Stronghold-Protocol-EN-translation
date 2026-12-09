@@ -258,7 +258,12 @@ export async function startServer(opts = {}) {
     : null;
   lobby.maintenance = maintenance; // Lobby.startMatch & co. ask maintenance.closed()
   const newsFile = opts.newsFile === undefined ? path.join(ROOT, 'logs', 'news.json') : opts.newsFile;
-  const news = newsFile ? new NewsBoard({ file: newsFile, registry, pollMs: opts.newsPollMs, log }) : null;
+  const committedNewsFile = opts.committedNewsFile === undefined
+    ? (opts.newsFile === undefined ? path.join(ROOT, 'shared', 'release-news.json') : null)
+    : opts.committedNewsFile;
+  const news = newsFile || committedNewsFile
+    ? new NewsBoard({ file: newsFile, committedFile: committedNewsFile, registry, pollMs: opts.newsPollMs, log })
+    : null;
   if (notices || maintenance || news) {
     const lobbyHello = lobby.onHello.bind(lobby);
     lobby.onHello = (session, info) => {

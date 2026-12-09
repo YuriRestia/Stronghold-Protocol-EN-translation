@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { operatorOnly, parseFragment } from '../tools/changelog.mjs';
 import { NEWS_LANGS, createNames, expandLine } from '../tools/news-block.mjs';
-import { newsProblems, parseNews, NEWS_MAX_BYTES, NEWS_MAX_HIGHLIGHTS, NEWS_MAX_POINTS, NEWS_LINE_MAX } from '../shared/news.js';
+import { newsProblems, parseNews, pickNewerNews, NEWS_MAX_BYTES, NEWS_MAX_HIGHLIGHTS, NEWS_MAX_POINTS, NEWS_LINE_MAX } from '../shared/news.js';
 
 const MAX_EDITS = 3;
 /** The Notepad text (and the kept draft) is at most this long. */
@@ -309,12 +309,18 @@ export async function bumpNews(o) {
   }
   const names = o.names || createNames(o.root);
   const live = o.live ? parseNews(o.live) : null;
-  const builtIn = live ? null : builtInNews(readFileSync(join(o.root, 'public', 'js', 'ui', 'matchSearch.js'), 'utf8'), packsOf(o.root));
-  const d = draftNews(live || builtIn, readFragments(o.root, o.fragments), { names });
+  let committed = null;
+  try { committed = parseNews(JSON.parse(readFileSync(join(o.root, 'shared', 'release-news.json'), 'utf8'))); } catch { /* none */ }
+  const baseNews = pickNewerNews(committed, live);
+  const builtIn = baseNews ? null : builtInNews(readFileSync(join(o.root, 'public', 'js', 'ui', 'matchSearch.js'), 'utf8'), packsOf(o.root));
+  const d = draftNews(baseNews || builtIn, readFragments(o.root, o.fragments), { names });
   const english = [...d.highlights, ...d.points].filter((it) => OTHERS.some((l) => !it.lines[l])).length;
   const draftPath = join(o.root, newsDraftFile(d.id));
   const kept = existsSync(draftPath);
-  console.log(`  news: ${live ? `live news ${live.id}` : `no live news, so the built-in ${builtIn?.id ?? '(none)'} is the base`} → ${d.id}; `
+  const baseDesc = baseNews
+    ? (live && baseNews === live ? `live news ${live.id}` : `committed news ${committed.id}`)
+    : `no live news, so the built-in ${builtIn?.id ?? '(none)'} is the base`;
+  console.log(`  news: ${baseDesc} → ${d.id}; `
     + `${d.fresh} new line(s) from News blocks, ${d.noNews.length} player change(s) without one, ${english} live line(s) still English in some language${kept ? `; continuing the kept ${newsDraftFile(d.id)}` : ''}`);
   if (o.dryRun) {
     console.log(`  (dry run) a release opens the ${kept ? 'kept text' : 'draft'} in Notepad, checks it and saves it as ${newsFile(d.id)}; it goes live only when you run the news command after activate`);
