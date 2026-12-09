@@ -21,3 +21,11 @@ Server cost:
 
 - Cap: one target search per boss attack or skill check, as before [src: server/sim/content/bosses.js:762].
 - Estimated, not measured: the change only widens the radius of searches that already ran.
+
+News:
+
+- point: {name:enemy_9017_achunt} now switches to the operator with the highest DEF anywhere in its attack range
+  zh: {name:enemy_9017_achunt}现在会转而攻击其攻击范围内防御力最高的干员
+  ja: {name:enemy_9017_achunt}が、攻撃範囲内で最も防御力の高いオペレーターに攻撃対象を切り替えるようになりました
+  ko: {name:enemy_9017_achunt}이(가) 이제 공격 범위 내에서 방어력이 가장 높은 오퍼레이터로 공격 대상을 바꿉니다
+  zh-TW: {name:enemy_9017_achunt}現在會轉而攻擊其攻擊範圍內防禦力最高的幹員
