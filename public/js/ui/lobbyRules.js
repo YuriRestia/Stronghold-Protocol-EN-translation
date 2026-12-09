@@ -19,6 +19,7 @@ import { VIRTUOSA, BLAZE, CC, ISO_PLUS, LATERANO_B_TEXT, LATERANO_B_LIST, VICTOR
 import { t } from '../../../shared/i18n.js';
 import { AWARDABLE, AWARD_CONDITIONS, AWARD_EVENTS, isAwardable } from '../../../shared/autoAward.js';
 import { MODZ } from '../../../shared/modZ.js';
+import { attrRows } from './loadoutModel.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
 const chessName = (id, fallback) => data.lookup('chess', id)?.name || fallback;
@@ -596,6 +597,7 @@ function ModZPicker({ rules, editable, onSet }) {
             <div class="modz-op__mods">
               ${g.mods.map((m) => {
                 const active = on.has(m.id);
+                const attrs = attrRows(m.attr);
                 return html`<div key=${m.id} class=${cx('modz-row', active && 'is-active')}>
                   <button type="button" class=${cx('modz-pick', active && 'is-active')} aria-pressed=${active ? 'true' : 'false'}
                     data-modz=${m.id} disabled=${!editable} onClick=${() => toggle(m.id)}>
@@ -603,6 +605,7 @@ function ModZPicker({ rules, editable, onSet }) {
                   </button>
                   <div class="modz-row__body">
                     <div class="modz-row__name">${t(m.name)}</div>
+                    ${attrs.length ? html`<div class="modz-row__attrs" data-modz-attrs=${m.id}>${attrs.map((a) => html`<span key=${a.key} class=${cx('modz-attr', a.positive ? 'is-up' : 'is-down')}>${a.label} <b class="num">${a.text}</b></span>`)}</div>` : null}
                     <${RichText} as="div" class="modz-row__desc" text=${t(m.desc)} />
                   </div>
                 </div>`;
