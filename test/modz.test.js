@@ -41,6 +41,10 @@ test('withModZ appends to the elite forms only (forms with modules); the players
       const out = withModZ(m.charId, form);
       if (!form.modules?.length && !m.anyForm) { assert.equal(out, form); continue; }   // anyForm: Kal'tsit Esperanta has no official module
       assert.ok(out.modules.some((x) => x.uniEquipId === m.id && x.fishModZ === m.kind));
+      const added = out.modules.find((x) => x.uniEquipId === m.id);
+      assert.doesNotMatch(added.traitOverride.desc, /<[@$]|<\/>/, `${m.id}: traitOverride.desc strips markup`);
+      assert.doesNotMatch(added.traitOverride.moduleDesc, /<[@$]|<\/>/, `${m.id}: traitOverride.moduleDesc strips markup`);
+      assert.ok(added.traitOverride.moduleDescRaw.length > 0, `${m.id}: moduleDescRaw populated`);
       assert.ok(!(form.modules ?? []).some((x) => x.fishModZ), 'the data form is untouched');
     }
   }

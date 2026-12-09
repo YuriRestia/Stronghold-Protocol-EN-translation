@@ -10,7 +10,7 @@
 
 import { useEffect, useState } from '../../vendor/hooks.module.js';
 import { html, Button, Modal, Icon, MicroLabel, Tooltip, Tabs } from './components.js';
-import { BondGlyph } from './gameComponents.js';
+import { BondGlyph, RichText } from './gameComponents.js';
 import { data, useData } from '../data.js';
 import { DEFAULT_RULES, RULE_EXTRA_DEPLOY, RULE_EXTRA_FUNDS, RULE_BIG_STACK_CAP, BOSS_HIT_LIMIT, modeIdFor } from '../../../shared/constants.js';
 import { rulesInForce, ruleLabels, ruleOf, RULES, ruleRisk, tagParent, normalizeRules, sameRuleValue } from '../../../shared/rules.js';
@@ -65,7 +65,7 @@ export function ruleLabel(key, rules) {
     case 'boosterPack': return t('开局获得补充包');
     case 'itemBoosterPack': return t('开局获得装备补充包');
     case 'transmitterPlus': return t('信标+');
-    case 'modZ': return t('Z型/W型模组（草案）：{list}', { list: (v || []).map(modZShort).join(t('、')) });
+    case 'modZ': return t('Z型模组：{list}', { list: (v || []).map(modZShort).join(t('、')) });
     case 'isoPlus': return `${isoName()}${v === 'plusplus' ? '++' : '+'}`;
     case 'lateranoMod': return t('{bond}模组 {m}', { bond: bondName('lateranoShip'), m: v });
     case 'victoriaMod': return t('{bond}模组 {m}', { bond: bondName('victoriaShip'), m: v });
@@ -546,10 +546,22 @@ export function StagePreview({ stageId }) {
   </figure>`;
 }
 
+/** Group Mod Z / W / V entries by operator (`charId`), preserving `MODZ` order. */
+function groupModZByOp() {
+  const groups = [];
+  const byChar = new Map();
+  for (const m of MODZ) {
+    let g = byChar.get(m.charId);
+    if (!g) { g = { charId: m.charId, mods: [] }; byChar.set(m.charId, g); groups.push(g); }
+    g.mods.push(m);
+  }
+  return groups;
+}
+
 /**
- * (Fish Edition) The Mod Z / W the room equips, one button per module (shared/modZ.js; the cheat `modZ`): an operator's
- * module on = every player's 自选 pick of that operator fields it (shared/diy.js modZRulePicks). One per operator: turning
- * on Typhon W turns his Z off.
+ * (Fish Edition) The Mod Z / W / V modules the room equips, grouped per operator with inline rich-text descriptions
+ * so long multi-paragraph descriptions stay readable and `<$ba.*>` glossary terms can be hovered or clicked directly
+ * (#253, #254). At most one per operator: turning on Typhon V turns his Z or W off.
  */
 function ModZPicker({ rules, editable, onSet }) {
   useData('backups');
@@ -565,20 +577,39 @@ function ModZPicker({ rules, editable, onSet }) {
     }
     set(next);
   };
-  const ops = new Set(MODZ.map((m) => m.charId)).size;
-  return html`<p class="rules-row__desc">${t('为一名干员开启一个模组后，所有博士自选的这名干员都会装备它（本服务器的自制模组：草案，未经平衡）。每名干员最多开启一个模组')}</p>
+  const groups = groupModZByOp();
+  const ops = groups.length;
+  return html`<p class="rules-row__desc">${t('为一名干员开启一个模组后，所有博士自选的这名干员都会装备它（本服务器的自制模组，未经平衡）。每名干员最多开启一个模组')}</p>
     <div class="rules-bans">
       <div class="rules-bans__head"><b>${t('装备的模组')}</b><span class="t-dim">${t('{max}名干员中{n}名已开启模组', { n: on.size, max: ops })}</span>
-        <${Button} size="sm" variant="ghost" disabled=${!editable || on.size === ops} onClick=${() => set(new Set(MODZ.filter((m, i) => MODZ.findIndex((x) => x.charId === m.charId) === i).map((m) => m.id)))}>${t('全部Z型')}<//>
+        <${Button} size="sm" variant="ghost" disabled=${!editable || on.size === ops} onClick=${() => set(new Set(groups.map((g) => g.mods[0].id)))}>${t('全部Z型')}<//>
         <${Button} size="sm" variant="ghost" disabled=${!editable || on.size === 0} onClick=${() => set(new Set())}>${t('清空')}<//>
       </div>
-      <div class="rules-bans__grid">
-        ${MODZ.map((m) => html`<${Tooltip} key=${m.id} text=${`${t(m.name)}（${m.type}）：${t(m.desc)}`}>
-          <button type="button" class=${cx('rules-ban rules-ban--allow', on.has(m.id) && 'is-active')} aria-pressed=${on.has(m.id) ? 'true' : 'false'}
-            data-modz=${m.id} disabled=${!editable} onClick=${() => toggle(m.id)}>
-            <span>${opName(m.charId)}</span><span class="t-dim">${m.type}</span>
-          </button>
-        <//>`)}
+      <div class="modz-list">
+        ${groups.map((g) => {
+          const activeMod = g.mods.find((m) => on.has(m.id)) || null;
+          return html`<section key=${g.charId} class=${cx('modz-op', activeMod && 'is-active')} data-modz-op=${g.charId}>
+            <div class="modz-op__head">
+              <b class="modz-op__name">${opName(g.charId)}</b>
+              ${activeMod ? html`<span class="modz-op__badge">${activeMod.type}</span>` : null}
+            </div>
+            <div class="modz-op__mods">
+              ${g.mods.map((m) => {
+                const active = on.has(m.id);
+                return html`<div key=${m.id} class=${cx('modz-row', active && 'is-active')}>
+                  <button type="button" class=${cx('modz-pick', active && 'is-active')} aria-pressed=${active ? 'true' : 'false'}
+                    data-modz=${m.id} disabled=${!editable} onClick=${() => toggle(m.id)}>
+                    <${Icon} name=${active ? 'check' : 'plus'} /><span>${m.type}</span>
+                  </button>
+                  <div class="modz-row__body">
+                    <div class="modz-row__name">${t(m.name)}</div>
+                    <${RichText} as="div" class="modz-row__desc" text=${t(m.desc)} />
+                  </div>
+                </div>`;
+              })}
+            </div>
+          </section>`;
+        })}
       </div>
     </div>`;
 }
@@ -616,7 +647,7 @@ export function RulesDialog({ open, onClose, room, rules, editable, onSet }) {
     const n = tb.id === 'modZ' ? (rules.modZ || []).length : keys.filter((k) => inForce.has(k)).length;
     return n > 0 ? n : null;
   };
-  const tabLabel = { cheat: t('作弊'), modZ: t('Z型/W型模组'), bonds: t('盟约'), seeded: t('减少随机'), risk: t('风险') };
+  const tabLabel = { cheat: t('作弊'), modZ: t('Z型模组'), bonds: t('盟约'), seeded: t('减少随机'), risk: t('风险') };
   useData('chess', 'bonds', 'backups');
   const lat = bondName('lateranoShip'), vic = bondName('victoriaShip');
   const blazeName = data.get('backups')?.units?.[BLAZE.charId]?.name || BLAZE.charId;
@@ -648,7 +679,7 @@ export function RulesDialog({ open, onClose, room, rules, editable, onSet }) {
       <${IsoPlusChoice} rules=${rules} editable=${editable} onSet=${onSet} />
       ${room.mode === 'solo' ? null : html`<${Toggle} k="untimed" rules=${rules} editable=${editable} onSet=${onSet} label=${ruleLabel('untimed', rules)} desc=${t('选择策略、机变阶段与休整期不限时（作战仍有时间限制）')} />`}
     <//>` : null}
-    ${tab === 'modZ' ? html`<${Section} title=${t('Z型/W型模组（草案）')} note=${t('结算画面将显示「{mark}」', { mark: 'WITH CHEATS' })}>
+    ${tab === 'modZ' ? html`<${Section} title=${t('Z型模组')} note=${t('结算画面将显示「{mark}」', { mark: 'WITH CHEATS' })}>
       <${ModZPicker} rules=${rules} editable=${editable} onSet=${onSet} />
     <//>` : null}
     ${tab === 'bonds' ? html`<${Section} title=${t('盟约模组')} note=${t('不影响结算标签')}>

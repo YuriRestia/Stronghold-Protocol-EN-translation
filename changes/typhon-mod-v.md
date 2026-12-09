@@ -1,6 +1,6 @@
 ## 2026-12-03
 
-### Typhon: Mod V (draft, Custom Lobby Modifications)
+### Typhon: Mod V (Custom Lobby Modifications)
 
 - A new module for Typhon, available only in lobbies that turn on the Mod Z / W / V rule: she joins Kjerag, Takes Off while her skill is active, and combos with SilverAsh the Reignfrost, Pramanix the Prerita and Degenbrecher when they stand on the same board (in the Unite Phase and the Final Assault, on a friend's half too).
 - When she is obtained as an Elite or promoted, you get 1 special refresh: a choice of 3 Operators, SilverAsh the Reignfrost first, then Kjerag Operators, then the rest. Investor repeats it.

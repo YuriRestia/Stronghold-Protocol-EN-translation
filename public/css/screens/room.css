@@ -826,9 +826,63 @@
 .rules-ban .bglyph { flex: none; width: .3rem; height: .3rem; }
 .rules-ban:disabled { cursor: default; opacity: .55; }
 .rules-ban.is-active { opacity: 1; color: #ff9a86; border-color: rgba(231, 49, 24, .7); background: rgba(231, 49, 24, .12); }
-/* (Fish Edition) the Mod Z / W picker (ModZPicker): a pressed button ALLOWS the module, so it lights up like a chosen option */
+/* (Fish Edition) the Mod Z picker (ModZPicker): vertical per-operator cards with inline formatted descriptions (#253, #254) */
 .rules-ban--allow.is-active { color: var(--mint-400); border-color: var(--mint-600); background: rgba(78, 216, 175, .1); }
 .rules-ban.rules-ban--allow.is-active span { text-decoration: none; }
+.modz-list { display: flex; flex-direction: column; gap: .12rem; }
+.modz-op {
+  display: flex;
+  flex-direction: column;
+  gap: .08rem;
+  padding: .1rem .12rem;
+  border: 1px solid var(--line-2);
+  background: rgba(0, 0, 0, .28);
+}
+.modz-op.is-active { border-color: var(--mint-600); background: rgba(78, 216, 175, .05); }
+.modz-op__head { display: flex; align-items: center; gap: .08rem; }
+.modz-op__name { font-size: calc(.16 * var(--t)); color: var(--text-hi); }
+.modz-op__badge {
+  padding: 0 .06rem;
+  border: 1px solid var(--mint-600);
+  background: rgba(78, 216, 175, .12);
+  color: var(--mint-400);
+  font-size: calc(.12 * var(--t));
+  font-weight: 700;
+}
+.modz-op__mods { display: flex; flex-direction: column; gap: .08rem; }
+.modz-row {
+  display: flex;
+  align-items: flex-start;
+  gap: .1rem;
+  padding: .08rem .1rem;
+  border: 1px solid var(--line-1);
+  background: rgba(0, 0, 0, .25);
+}
+.modz-row.is-active { border-color: var(--mint-600); background: rgba(78, 216, 175, .1); }
+.modz-pick {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .05rem;
+  min-width: .96rem;
+  min-height: .34rem;
+  padding: .04rem .08rem;
+  border: 1px solid var(--line-2);
+  background: rgba(0, 0, 0, .35);
+  color: var(--text-md);
+  font-size: calc(.14 * var(--t));
+  font-weight: 700;
+  cursor: pointer;
+}
+.modz-pick:hover:not(:disabled) { color: var(--text-hi); border-color: var(--mint-500); }
+.modz-pick:disabled { cursor: default; opacity: .55; }
+.modz-pick.is-active { opacity: 1; color: var(--mint-400); border-color: var(--mint-600); background: rgba(78, 216, 175, .14); }
+.modz-row__body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .03rem; }
+.modz-row__name { font-size: calc(.14 * var(--t)); font-weight: 700; color: var(--text-hi); }
+.modz-row__desc { font-size: calc(.135 * var(--t)); line-height: 1.5; color: var(--text-md); overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .modz-row { flex-direction: column; gap: .06rem; }
+}
 
 
 /* ---- 搜寻队友 switch (ui/matchSearch.js SearchBar), right above the big button ------------------------------------ */

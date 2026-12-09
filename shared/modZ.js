@@ -109,10 +109,11 @@ export function withModZ(charId, form) {
   const base = form.trait ?? { desc: '', descRaw: '', bb: {}, bbStr: {}, rangeGrid: null };
   const records = defs.map((d) => {
     const desc = t(d.desc);
+    const plain = desc.replace(/<[@$][^>]*>|<\/>/g, '');
     return Object.freeze({
       uniEquipId: d.id, name: t(d.name), typeName: d.type, typeIcon: d.type.toLowerCase(), icon: d.id, level,
       attr: { ...d.attr },
-      traitOverride: { ...base, desc: `${base.desc ?? ''}\n${desc}`, descRaw: `${base.descRaw ?? base.desc ?? ''}\n<@ba.kw>${desc}</>` },
+      traitOverride: { ...base, moduleDesc: plain, moduleDescRaw: desc },
       talentChanges: [],
       fishModZ: d.kind,
     });
