@@ -9,3 +9,11 @@
 Kind: player
 
 Server cost: none
+
+News:
+
+- point: Mod Z / W descriptions now show hover tooltips for status terms and split into paragraphs
+  zh: Z/W型模组文本现支持悬停查看状态说明，并按效果拆分为多段
+  ja: Z/W型モジュールの説明で状態用語のツールチップ表示と段落分けに対応しました
+  ko: Z/W형 모듈 설명에 상태 용어 툴팁 표시 및 문단 구분이 적용되었습니다
+  zh-TW: Z/W型模組文字現支援懸停查看狀態說明，並按效果拆分為多段

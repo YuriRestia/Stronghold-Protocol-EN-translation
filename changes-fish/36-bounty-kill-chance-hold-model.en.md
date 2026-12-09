@@ -1,1 +1,0 @@
-- 机变 bounty draft: the AI's kill-chance estimate now shares the real placement model's (Layout) hold-time logic, fixing badly underrated odds when a board chains a second blocker or a healer behind one (evenifyouforget/Stronghold-Protocol-EN#29, #36).

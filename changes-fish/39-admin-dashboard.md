@@ -1,1 +1,0 @@
-- 新增管理面板 `/admin/`（供服务器所有者使用），可以在浏览器里下载和删除对局记录，不用再登服务器后台（evenifyouforget/Stronghold-Protocol-EN#249，#39）。

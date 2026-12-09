@@ -1,1 +1,0 @@
-- 对局记录（供服务器所有者分析）新增磁盘用量上限 `SP_RECORDS_MAX_MB`（默认 100 MB），超出时自动删除最旧的记录；以前这个文件夹没有上限（evenifyouforget/Stronghold-Protocol-EN#248，#37）。

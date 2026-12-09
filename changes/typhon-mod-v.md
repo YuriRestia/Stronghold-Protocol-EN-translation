@@ -10,3 +10,16 @@
 Kind: player
 
 Server cost: none
+
+News:
+
+- highlight: New {name:char_2012_typhon} Mod V ({name:kjeragShip}, Takes Off, special refresh, and board combos)
+  zh: 新增{name:char_2012_typhon} V型模组（{name:kjeragShip}、起飞、特殊刷新与同场干员联动）
+  ja: {name:char_2012_typhon}のV型モジュールを追加（{name:kjeragShip}、離陸、特別リフレッシュ、味方連携）
+  ko: {name:char_2012_typhon} V형 모듈 추가 ({name:kjeragShip}, 이륙, 특별 새로고침, 동시 배치 연계)
+  zh-TW: 新增{name:char_2012_typhon} V型模組（{name:kjeragShip}、起飛、特殊刷新與同場幹員連動）
+- point: {name:char_197_poca} Mod W now uses the official Takes Off status
+  zh: {name:char_197_poca} W型模组现改用官方「起飞」状态
+  ja: {name:char_197_poca}のW型モジュールに公式の離陸状態を適用
+  ko: {name:char_197_poca} W형 모듈에 공식 이륙 상태를 적용했습니다
+  zh-TW: {name:char_197_poca} W型模組現改用官方「起飛」狀態
