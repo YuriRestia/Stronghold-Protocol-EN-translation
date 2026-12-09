@@ -344,7 +344,10 @@ attack allies whose collider touches their range circle — centre distance ≤ 
 (PRTS 作战机制 §碰撞体积与位置识别: "我方干员碰撞体积基本均为以0.25格为半径的圆形", 索敌 uses the colliders; user playtest #6
 follow-up: 萨卡兹枯朽战车's 2.2 reaches 2.45; enemy skills / zones of content keep their own point radius [ASSUMED]) (a
 MELEE enemy only ever hits its blocker — data/enemies.json already zeroes their `rangeRadius`, the engine enforces it
-for any source; content may set `enemy.profile.melee = false`). Target order
+for any source; content may set `enemy.profile.melee = false`). A kit that picks the attack's targets itself (the leaders'
+random / highest-DEF / every-unit picks, `content/enemies/helpers.js targetsInReach`) uses that same reach, and so do the
+leader skills whose official selector is the attack's own circle (胄's 灭顶之灾, 阿利斯泰尔's 王权号令 and sword, 狱警's stun,
+凋零骑士's 爆炸箭). Target order
 (targeting.js `sortAllyTargets`, PRTS 作战机制 索敌 "阻挡→特殊优先级→仇恨值（更容易被攻击→…→最后部署的目标→不容易被攻击）"):
 its blocker → highest taunt level → latest deployed (`aggroSeq` = the deploy order: a redeploy or a mid-battle summon is the
 latest) — except an enemy whose 索敌不受阻挡影响 (`enemy.profile.blockFree`: 自制投石机), which selects among the allies in

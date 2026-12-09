@@ -2,7 +2,7 @@
 
 ### Clemence's second skill no longer leaves enemies inside walls
 
-- When Clemence stood on a tile enemies cannot walk on (for example the fence tiles of the boss field), her second skill could pick up an enemy right at the start and drop it on her own tile. The enemy then stayed inside the blocked area or walked straight through it.
+- When Clemence stood on a tile enemies cannot walk on (for example the fence tiles of the boss field), the second skill could pick up an enemy right at the start and drop it on Clemence's own tile. The enemy then stayed inside the blocked area or walked straight through it.
 - Now enemies only board the cabin once it is over ground they can walk on, and they leave it where the cabin stops, as before.
 
 Kind: player
@@ -19,5 +19,5 @@ Server cost:
 | Disk | 0 MB/day [src: server/sim/content/kits/ops/op-clemnt.js:100 writes nothing] | 0 MB/day [src: server/sim/content/kits/ops/op-clemnt.js:100] |
 | Bot budget | 0 ms/round: no bot code changed, one tile lookup per moving cabin per tick [unverified] | 0 ms/round [unverified] |
 
-- Cap: one check per moving cabin per tick, only while her second skill's cabin travels [src: server/sim/content/kits/ops/op-clemnt.js:76].
+- Cap: one check per moving cabin per tick, only while the second skill's cabin travels [src: server/sim/content/kits/ops/op-clemnt.js:76].
 - Estimated, not measured: the change adds one tile lookup and can only skip boarding.
