@@ -580,7 +580,7 @@ function ModZPicker({ rules, editable, onSet }) {
   };
   const groups = groupModZByOp();
   const ops = groups.length;
-  return html`<p class="rules-row__desc">${t('为一名干员开启一个模组后，所有博士自选的这名干员都会装备它（本服务器的自制模组，未经平衡）。每名干员最多开启一个模组')}</p>
+  return html`<p class="rules-row__desc">${t('覆盖所有在本局使用该干员的博士在「干员调配」中所选的模组。')}</p>
     <div class="rules-bans">
       <div class="rules-bans__head"><b>${t('装备的模组')}</b><span class="t-dim">${t('{max}名干员中{n}名已开启模组', { n: on.size, max: ops })}</span>
         <${Button} size="sm" variant="ghost" disabled=${!editable || on.size === ops} onClick=${() => set(new Set(groups.map((g) => g.mods[0].id)))}>${t('全部Z型')}<//>

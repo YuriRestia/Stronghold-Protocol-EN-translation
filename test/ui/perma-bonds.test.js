@@ -30,13 +30,13 @@ const KALTS2_PICK = { charId: 'char_1052_kalts2', skillIndex: 2, uniEquipId: 'un
 
 globalThis.fetch = async (url) => {
   const s = String(url);
-  if (s.includes('/i18n/')) {
-    const file = s.split('/').pop().split('?')[0];
-    try { return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(path.join(ROOT, 'public/i18n', file), 'utf8')) }; } catch { return { ok: false, status: 404, json: async () => ({}) }; }
-  }
-  const name = s.split('/').pop();
+  const file = s.split('/').pop().split('?')[0];
+  const full = s.includes('/i18n/')
+    ? path.join(ROOT, 'public/i18n', file)
+    : path.join(ROOT, 'data', file);
   try {
-    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(path.join(ROOT, 'data', name), 'utf8')) };
+    const parsed = JSON.parse(readFileSync(full, 'utf8'));
+    return { ok: true, status: 200, json: async () => parsed };
   } catch {
     return { ok: false, status: 404, json: async () => ({}) };
   }
