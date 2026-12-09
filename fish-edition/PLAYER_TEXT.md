@@ -18,6 +18,7 @@ language; nothing checked that a player can follow it. This is that check.
   ("Barge 1 · Barge 2"); if they differ, the text has to say how.
 - **Name what a thing is when a name is ambiguous** ("the Operator Muelsyse" vs "the Strategy Muelsyse").
 - Use the game's own words for game terms (the language packs' existing translations), and no internal ids.
+- **Inspect and test the real UI consumer:** when adding or rewording `<$…>` / `<@…>` rich-text markup, line breaks, or labels in data or i18n strings, check every UI callsite that renders them (e.g., `<RichText>` vs `<Tooltip>` plain string, `ModZPicker`, `UpdateNews`) and add a rendered-DOM or fake-DOM assertion proving markup renders cleanly instead of leaking raw tags.
 
 ## The blind read (for every PR that adds or rewords text players see)
 

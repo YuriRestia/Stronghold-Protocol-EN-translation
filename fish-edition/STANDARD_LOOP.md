@@ -52,6 +52,7 @@ For each open PR on our repo:
 - keep the description and labels current. Labels always include `drafted-by-ai`, never `playtested`;
 - a PR that adds or rewords text players see gets a blind read before it's ready (`PLAYER_TEXT.md`: the style rule, the
   prompt, the log), with the result in its description;
+- for PRs touching UI or player text, inspect the real rendered consumer (no raw `<$`/`<@` markup leaks) and verify any new or modified menu meets the menu-exit rule (Step 7) before leaving draft;
 - close it if a recent change made it irrelevant, with a comment saying which change.
 
 PRs on Yuri's repo: report what needs doing and ask before pushing to their branches.
@@ -85,6 +86,12 @@ through it):
 - An emergency fix goes `dev-0.2 <- wip` directly; a critical fix that ignores the freeze goes `staging <- wip`.
 - Release: the `staging` → `dev-0.2` PR (title, changelog, `Closes` lines, known issues; `pr-descriptions/mini-0.3.4-4.md`
   is the template). Nothing is "synced to Yuri" any more; it is all one repo.
+- **Pre-Release Gate (before marking any release / `mini/*` / `staging` → `dev-0.2` PR ready — use `.github/PULL_REQUEST_TEMPLATE/release.md` via `?template=release.md`):**
+  1. **Version & repo identity parity:** `APP_VERSION` (`shared/constants.js`), `package.json`, `package-lock.json`, `README.md`, `CHANGELOG*.md`, `UPDATE_NEWS_ID` (`public/js/ui/matchSearch.js`), `shared/release-news.json`, `public/js/ui/about.js`, and `.github/ISSUE_TEMPLATE/*.yml` all match Yuri's target release version and repository (`YuriRestia/Stronghold-Protocol-EN-translation`, `SP_SERVER_BRAND=yuri` default).
+  2. **Full-diff update news:** `shared/release-news.json` covers every player-facing change since the last production deploy (not only the latest mini branch).
+  3. **Browser UI smoke pass:** run headless Chrome UI checks (`SP_E2E=1 node --test test/ui/rules-modz.e2e.test.js`) covering Title, About, Settings bug-report link, Lobby UpdateNews / Preference placement, and the Custom Lobby Modifications dialog with zero console/page errors or raw `<$`/`<@` markup leaks.
+  4. **UI consumer & rendered-markup guard:** any added/reworded `<$…>`/`<@…>` markup or labels were verified in their real UI consumer (`PLAYER_TEXT.md`) and pass `node --test test/ui/no-raw-markup.test.js`.
+  5. **Menu exit accessibility rule:** every non-fullscreen menu/dialog has at least 2 ways to exit and every full-screen modal has at least 3 ways to exit; only the main menu is automatically exempt, plus explicitly documented mandatory in-match gameplay decision prompts whose only meaningful exit is a game action (e.g., strategy/reward/shop pickers). Pre-existing menus that fall short are tracked to tighten up in the next major update (e.g., `0.3.4-14`).
 
 ## 8. Urgent items
 
