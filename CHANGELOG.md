@@ -2,11 +2,12 @@
 
 ### Fish Edition
 
-本服务器在 0.3.4-4 之上的改动（PR 编号来自 [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) 或 [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)）。
+本版本在 0.3.4-4 之上继续更新并与 0.3.4-4 一同发布（`spa.jtai.dev` 自 `0.3.4-3` 直接升级至本版本，`stronghold-en.dev` 也将首次同步下方 `0.3.4-3` 与 `0.3.4-4` 的全部 Fish Edition 特性；PR 编号来自 [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) 或 [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)）。
 
+- 修复同盟等待室宽版 AI 席位卡上 AI 方案下拉框被挤压并与 `ⓘ` 按钮重叠的问题，其他博士也能直接在席位卡内看到当前 AI 方案名与强度分（YuriRestia/Stronghold-Protocol-EN-translation#74）。
 - 问题反馈链接与版本信息迁移至 `YuriRestia/Stronghold-Protocol-EN-translation`，新增 `SP_SERVER_BRAND` 环境变量（默认 `yuri`，设为 `fish` 时显示 Fish Edition 说明与版本标识）（evenifyouforget/Stronghold-Protocol-EN#257）。
 - 大厅「更新公告」随版本提交固定条目并在 `logs/news.json` 较旧或缺失时自动回退显示（evenifyouforget/Stronghold-Protocol-EN#256、YuriRestia/Stronghold-Protocol-EN-translation#40）。
-- 自定义房间「Z型模组」界面改为按干员内联展示完整富文本说明（移除「草案」标签），状态词条支持直接悬停与点击查看，并修复 `traitOverride` 富文本漏网与位置问题（evenifyouforget/Stronghold-Protocol-EN#253、#254、#255）。
+- 自定义房间「Z型模组」界面改为按干员内联展示完整富文本说明（移除「草案」标签），关键词条支持直接悬停与点击查看，并修复 `traitOverride` 富文本漏网与位置问题（evenifyouforget/Stronghold-Protocol-EN#253、#254、#255）。
 - 大厅「偏好：仅限原版 / 允许改动」按钮移至模拟模式入口上方（evenifyouforget/Stronghold-Protocol-EN#252）。
 
 - 挑战：生成器更常抽取推荐条件；面板里会留一张卡给教学任务（逐步学习晋升干员），完成前一直保留；新增「其中一个标签」和「以其中一位指挥官出战」两种卡。选择「偏好：仅限原版」时，不再抽到需要改动房间才能完成的条件（#220、#233）。

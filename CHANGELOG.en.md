@@ -6,11 +6,12 @@
 
 ### Fish Edition
 
-Changes on top of 0.3.4-4 (PR numbers from [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) or [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)).
+Changes on top of 0.3.4-4, shipped together with 0.3.4-4 (`spa.jtai.dev` jumps from `0.3.4-3`, and `stronghold-en.dev` receives all Fish Edition changes from `0.3.4-3` and `0.3.4-4` below for the first time; PR numbers from [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) or [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)).
 
+- Fixed the co-op waiting room's wide AI seat cards collapsing the bot profile picker and overlapping it with the `ⓘ` info button; guests also now see the selected bot profile label cleanly in the seat card (YuriRestia/Stronghold-Protocol-EN-translation#74).
 - Switched About, What's new, and issue-report prefill links to `YuriRestia/Stronghold-Protocol-EN-translation`, with an `SP_SERVER_BRAND` toggle (`yuri` default, `fish` for Fish Edition) (evenifyouforget/Stronghold-Protocol-EN#257).
 - Lobby update news now reads a committed release news file and prefers whichever of the committed file or `logs/news.json` is newer (evenifyouforget/Stronghold-Protocol-EN#256, YuriRestia/Stronghold-Protocol-EN-translation#40).
-- Reworked the Custom Lobby Modifications Mod Z tab into an inline per-operator list with rich-text formatting and hoverable/clickable status glossary terms, dropped the stale `(draft)` wording, and fixed Mod Z `traitOverride` markup handling (evenifyouforget/Stronghold-Protocol-EN#253, #254, #255).
+- Reworked the Custom Lobby Modifications Mod Z tab into an inline per-operator list with rich-text formatting and hoverable/clickable keywords, dropped the stale `(draft)` wording, and fixed Mod Z `traitOverride` markup handling (evenifyouforget/Stronghold-Protocol-EN#253, #254, #255).
 - Moved the lobby *Preference: Vanilla only / Allow mods* button directly above the matchmaking entries (evenifyouforget/Stronghold-Protocol-EN#252).
 
 - Challenges: the generator draws favoured conditions more often, keeps one card of the panel for a tutorial (fusing operators, step by step) until you have done it, and offers "one of these Risk tags" and "playing as one of these Commanders" cards. With "Preference: Vanilla only" you are no longer offered a condition that needs a modded room (#220, #233).

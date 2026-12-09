@@ -24,17 +24,17 @@ export const UPDATE_NEWS_PREF = `news.${UPDATE_NEWS_ID}`;
 /** The 0.3.4-13 fallback announcement's emphasized lines (mirrors shared/release-news.json when offline or without git). */
 const UPDATE_HIGHLIGHTS = [
   N_('<@sp.leaf>原版 / 改动匹配分流</>：模拟方式上方新增「偏好：仅限原版 / 允许改动」，大同盟现也支持改动房间'),
-  N_('<@sp.leaf>挑战系统</>：大厅新增 3 条本地挑战以获取卫戍认证，并重做挑战条件列表'),
+  N_('<@sp.leaf>挑战系统</>：完成本地挑战以获取卫戍认证'),
   N_('<@sp.leaf>自定义房间改动与 SPA-CC</>：支持风险标签（可自动授予）、盟约模组、作弊及自选干员 <@sp.leaf>Z型模组</>'),
-  N_('新增<@sp.leaf>提丰</> V 型模组（谢拉格、起飞、特殊刷新与同场联动），以及<@sp.leaf>薇薇安娜</> V 型与<@sp.leaf>凯尔希·思衡托</> Z 型模组'),
-  N_('<@ba.kw>AI 方案与更强机器人</>：可选 Evobot 等不同策略方案，附带强度分与风险标签胜率'),
+  N_('新增<@sp.leaf>薇薇安娜</> V 型模组：与玛恩纳、耀骑士临光、锏同场时拥有专属联动与高额爆发'),
+  N_('<@ba.kw>AI 方案与更强机器人</>：可选 Evobot 等策略方案，并显示强度分'),
 ];
 
 /** The 0.3.4-13 fallback announcement's points (mirrors shared/release-news.json). */
 const UPDATE_POINTS = [
   N_('大同盟默认创建为私密房间，对陌生人公开时可选择仅限原版或改动房间'),
   N_('设置新增「进阶道具说明」（默认关闭）：为获取干员的道具补充调度等级与共享牌库规则'),
-  N_('Z型模组菜单改版：按干员内联展示完整富文本说明，状态词条可直接悬停查看解释'),
+  N_('Z型模组菜单改版：按干员内联展示完整富文本说明，关键词条支持直接悬停查看'),
   N_('商店新增共享牌库查看按钮，机变阶段新增「查看阵地」切换'),
   N_('早露 W 型模组改用官方「起飞」状态；修复森蚺 Z、赫拉格 Z 与傀影 Z 的若干效果'),
   N_('修复敌人在被击倒瞬间挂上的状态效果残留在倒下单位上直到战斗结束的问题'),
