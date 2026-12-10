@@ -75,7 +75,20 @@ test('rules dialog: tabs, inline Mod Z with hoverable glossary terms, Preference
     const dialogText = await page.$eval('.rules-dialog', (e) => e.textContent);
     assert.doesNotMatch(dialogText, /<[@$]|<\/>/, 'zero raw rich-text markup in Mod Z dialog');
     assert.doesNotMatch(dialogText, /\(draft\)/i, 'no stale (draft) label');
+    assert.doesNotMatch(dialogText, /\bAdjustment\b/, 'no Adjustment label (#72)');
+    assert.match(dialogText, /Overrides the module selected in the Operator Loadout menu, for all Doctors who are using this operator in this match\./, 'Mod Z intro text (#75)');
+    assert.match(dialogText, /Viviana's Mod V/, 'Mod V label (#72)');
+    assert.match(dialogText, /Grants Mlynar membership in \[Durable\]/, 'Viviana V Mlynar Durable grant (#80)');
+    assert.match(dialogText, /These memberships are granted while you own a promoted Viviana/, 'Viviana V Alliance explanation (#80)');
+    assert.match(dialogText, /Combo: Degenbrecher\. Degenbrecher can be redeployed/, 'Degenbrecher combo uses Degenbrecher (#79)');
+    assert.doesNotMatch(dialogText, /Combo: Degenbrecher\. he /i, 'Degenbrecher never uses he (#79)');
     assert.match(dialogText, /Typhon.*SilverAsh/s, 'Typhon V inline text visible');
+    const rosaAttrs = await page.$eval('.rules-dialog [data-modz-attrs="uniequip_fishz_poca"]', (e) => e.textContent);
+    assert.match(rosaAttrs, /ATK \+700/, 'Mod Z stat bonus visible for Rosa Z (#73)');
+    const vvAttrs = await page.$eval('.rules-dialog [data-modz-attrs="uniequip_fishv_vvana"]', (e) => e.textContent);
+    assert.match(vvAttrs, /Max HP \+500/, 'Mod V stat bonus visible for Viviana V (#73)');
+    assert.match(vvAttrs, /ATK \+100/, 'Mod V stat bonus visible for Viviana V (#73)');
+    assert.equal(await page.$('.rules-dialog [data-modz-attrs="uniequip_fishz_kalts2"]'), null, 'no empty attr row for Kaltsit2 Z');
 
     // Hover and click a status term inside Typhon W inline description
     const coldTerm = await page.$('.rules-dialog [data-modz-op="char_2012_typhon"] [data-term="ba.cold"]');

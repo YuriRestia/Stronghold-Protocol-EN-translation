@@ -19,6 +19,7 @@ import { VIRTUOSA, BLAZE, CC, ISO_PLUS, LATERANO_B_TEXT, LATERANO_B_LIST, VICTOR
 import { t } from '../../../shared/i18n.js';
 import { AWARDABLE, AWARD_CONDITIONS, AWARD_EVENTS, isAwardable } from '../../../shared/autoAward.js';
 import { MODZ } from '../../../shared/modZ.js';
+import { attrRows } from './loadoutModel.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
 const chessName = (id, fallback) => data.lookup('chess', id)?.name || fallback;
@@ -579,7 +580,7 @@ function ModZPicker({ rules, editable, onSet }) {
   };
   const groups = groupModZByOp();
   const ops = groups.length;
-  return html`<p class="rules-row__desc">${t('为一名干员开启一个模组后，所有博士自选的这名干员都会装备它（本服务器的自制模组，未经平衡）。每名干员最多开启一个模组')}</p>
+  return html`<p class="rules-row__desc">${t('覆盖所有在本局使用该干员的博士在「干员调配」中所选的模组。')}</p>
     <div class="rules-bans">
       <div class="rules-bans__head"><b>${t('装备的模组')}</b><span class="t-dim">${t('{max}名干员中{n}名已开启模组', { n: on.size, max: ops })}</span>
         <${Button} size="sm" variant="ghost" disabled=${!editable || on.size === ops} onClick=${() => set(new Set(groups.map((g) => g.mods[0].id)))}>${t('全部Z型')}<//>
@@ -596,6 +597,7 @@ function ModZPicker({ rules, editable, onSet }) {
             <div class="modz-op__mods">
               ${g.mods.map((m) => {
                 const active = on.has(m.id);
+                const attrs = attrRows(m.attr);
                 return html`<div key=${m.id} class=${cx('modz-row', active && 'is-active')}>
                   <button type="button" class=${cx('modz-pick', active && 'is-active')} aria-pressed=${active ? 'true' : 'false'}
                     data-modz=${m.id} disabled=${!editable} onClick=${() => toggle(m.id)}>
@@ -603,6 +605,7 @@ function ModZPicker({ rules, editable, onSet }) {
                   </button>
                   <div class="modz-row__body">
                     <div class="modz-row__name">${t(m.name)}</div>
+                    ${attrs.length ? html`<div class="modz-row__attrs" data-modz-attrs=${m.id}>${attrs.map((a) => html`<span key=${a.key} class=${cx('modz-attr', a.positive ? 'is-up' : 'is-down')}>${a.label} <b class="num">${a.text}</b></span>`)}</div>` : null}
                     <${RichText} as="div" class="modz-row__desc" text=${t(m.desc)} />
                   </div>
                 </div>`;

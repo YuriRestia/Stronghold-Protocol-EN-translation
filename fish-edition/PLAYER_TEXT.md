@@ -6,9 +6,7 @@ language; nothing checked that a player can follow it. This is that check.
 
 ## The style rule
 
-- **Designed texts start from the designer's own words.** Before asking Fish what a text means, read Fish's design text
-  (`operator-mod-z/<op>.md`, issue bodies) and earlier answers: the in-game English was shortened via the Chinese
-  source and lost details Fish's English had (2026-11-19).
+- **Designed texts must start from the designer's own human-written words.** Before drafting or asking Fish what a text means, read Fish's design text (`fish-edition/operator-mod-z/<op>.md`, issue bodies) and earlier answers, and start directly from that human-written English — never translate to Chinese and back-translate through AI into worse English (2026-11-19, 2026-12-10).
 
 - **Say what happened, not the rule behind it.** "Round 14: a Doctor got the Operator Muelsyse", not "no Doctor ever
   obtained Muelsyse (failed: round 14, Muelsyse)": next to "failed", a rule reads as the opposite of what happened.
@@ -38,9 +36,7 @@ language; nothing checked that a player can follow it. This is that check.
 
 ## Human sign-off (required; Fish, 2026-12-03)
 
-The blind read finds what a fresh reader misreads. It does not replace a person. **Any PR that addresses a text
-readability issue must have a human explicitly sign off on each individual updated English text before it is ready**, and an
-agent must refuse to push the PR through without it.
+The blind read finds what a fresh reader misreads. It does not replace a person. **Any PR that adds or edits player-facing English text must have a human explicitly sign off on each individual updated English text before it is ready**, and an agent must refuse to push the PR through without it.
 
 - **What it covers:** every English text a player can see that the PR adds or rewords: labels, hints, tooltips,
   popup and panel lines, rule descriptions, toasts. One sign-off per text, not per PR or per screen.
