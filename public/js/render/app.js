@@ -2219,6 +2219,8 @@ export async function createFieldView(host, options = {}) {
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
       tiles.update(dt);
       fx.update(udt);
+      const sh = fx.worldShakeOffset();
+      world.position.set(sh.x, sh.y);
       stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
       sampledMs = clipBoundsSpentMs();
       impostors.flush();
