@@ -101,7 +101,7 @@ describe('#81: permanently gifted Alliances show Perma instead of Iso', () => {
       assert.ok(hasClass(stead, 'is-perma') && !hasClass(stead, 'is-granted'), 'permanent bond uses is-perma, not is-granted');
       assert.equal(stead.props['data-perma'], '1');
       assert.equal(stead.props['data-granted'], null);
-      assert.match(stead.props.title, /\(Permanent\)/);
+      assert.match(stead.props.title, /\(Permanently granted by Viviana's Mod V\)/);
       assert.equal(textOf([...walk(stead)].find((x) => hasClass(x, 'dbond__perma'))), 'Perma');
       assert.equal([...walk(stead)].some((x) => hasClass(x, 'dbond__iso')), false);
 
@@ -141,7 +141,7 @@ describe('#81: permanently gifted Alliances show Perma instead of Iso', () => {
       assert.ok(btn, 'Perma member rendered in popup');
       assert.equal(btn.props['data-perma'], '1');
       assert.equal(btn.props['data-granted'], null);
-      assert.match(btn.props.title, /\(Permanent: counts as a member of this Alliance\)/);
+      assert.match(btn.props.title, /\(Permanently granted membership in this Alliance by Viviana's Mod V\)/);
       assert.equal(textOf([...walk(btn)].find((x) => hasClass(x, 'bpop__perma'))), 'Perma');
       assert.equal([...walk(btn)].some((x) => hasClass(x, 'bpop__iso')), false);
 
@@ -166,7 +166,19 @@ describe('#81: permanently gifted Alliances show Perma instead of Iso', () => {
       const kChips = BondChips([...walk(kBlocks)].find((x) => x.type === BondChips).props);
       const kVic = [...walk(kChips)].find((x) => hasClass(x, 'dbond') && x.props['data-bond'] === 'victoriaShip');
       assert.ok(kVic && hasClass(kVic, 'is-perma') && !hasClass(kVic, 'is-granted'));
+      assert.match(kVic.props.title, /\(Permanently granted by Kal'tsit Esperanta's Mod Z\)/);
       assert.equal(textOf([...walk(kVic)].find((x) => hasClass(x, 'dbond__perma'))), 'Perma');
+
+      const vicPop = BondPopup({
+        bondId: 'victoriaShip',
+        entry: { bondId: 'victoriaShip', count: 1, active: false, tier: 0, layers: 0, thresholds: [3, 6], countsHand: false },
+        priv: privDiy,
+        chess: getDiyChess,
+        onClose() {},
+      });
+      const kBtn = [...walk(vicPop)].find((x) => hasClass(x, 'bpop__member') && hasClass(x, 'is-perma'));
+      assert.ok(kBtn);
+      assert.match(kBtn.props.title, /\(Permanently granted membership in this Alliance by Kal'tsit Esperanta's Mod Z\)/);
     } finally {
       await setLang('zh');
     }

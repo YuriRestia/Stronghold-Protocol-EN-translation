@@ -46,6 +46,7 @@ import { data } from '../data.js';
 import { attackRangeGrid } from '../../../shared/loadoutRecord.js';
 import { SKILL_SUMMON_START_DEPLOY } from '../../../shared/constants.js';
 import { moduleBadge, fullTraitText } from './loadoutModel.js';
+import { permaGrantSource } from '../../../shared/modZ.js';
 import { t, tc, N_ } from '../../../shared/i18n.js';
 import { morphSlotPolicy, morphBondOf } from '../../../shared/plugins/rules.js';
 import { audio } from '../audio.js';
@@ -252,7 +253,7 @@ function ItemRow({ itemId, progress = null, carried = null, off = null, mode = '
  * @param {{ bondIds: string[], bonds?: any[], onBond?: (bondId: string) => void, off?: Set<string>|null, granted?: string[], perma?: string[] }} props —
  *   off: the bonds the mode never activates (gameLogic modeOffBonds): 本局禁用 instead of the count
  */
-export function BondChips({ bondIds, bonds = [], onBond = null, off = null, granted = [], perma = [] }) {
+export function BondChips({ bondIds, bonds = [], onBond = null, off = null, granted = [], perma = [], charId = null }) {
   const ids = Array.isArray(bondIds) ? bondIds.filter((b) => typeof b === 'string') : [];
   if (!ids.length) return null;
   const perm = new Set(Array.isArray(perma) ? perma : []);
@@ -272,7 +273,8 @@ export function BondChips({ bondIds, bonds = [], onBond = null, off = null, gran
       const active = !isOff && (e ? !!e.active : tier > 0);
       const next = nextThreshold(count, th);
       const cap = next ?? th[th.length - 1] ?? null;
-      const grantTag = isPerma ? t('（永久赋予）') : isIso ? t('（变形同构体）') : '';
+      const permaMod = isPerma ? permaGrantSource(charId, id) : null;
+      const grantTag = isPerma ? t('（由{source}永久赋予）', { source: permaMod ? t(permaMod.name) : t('模组') }) : isIso ? t('（变形同构体）') : '';
       // the count holds 调和's +1 (the server's bond entry says so, DESIGN §21.26)
       const harmonyTag = !isOff && Number.isInteger(e?.harmony) && e.harmony > 0 ? t('（含调和 +{harmony}）', { harmony: e.harmony }) : '';
       const label = isOff ? briefingBondTip(rec?.name || id, 'off')
@@ -503,7 +505,7 @@ export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bond
           <span class="dhead__pos">${body.position === 'MELEE' ? t('近战位') : t('远程位')}</span>
         </div>
         ${hp ? html`<div class="dhp"><i style=${`width:${Math.max(0, Math.min(100, (hp.hp / Math.max(1, hp.max)) * 100))}%`}></i><span class="num">${fmtNum(hp.hp)} / ${fmtNum(hp.max)}</span></div>` : null}
-        <${BondChips} bondIds=${bondIds} bonds=${bonds} off=${offBonds} onBond=${onBond} granted=${grantedIds} perma=${permaIds} />
+        <${BondChips} bondIds=${bondIds} bonds=${bonds} off=${offBonds} onBond=${onBond} granted=${grantedIds} perma=${permaIds} charId=${body?.charId ?? c?.charId ?? null} />
       </div>
     </div>`;
   blocks.garrison = garrisons.length > 1

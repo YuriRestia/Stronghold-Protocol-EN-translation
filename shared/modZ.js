@@ -88,6 +88,25 @@ export const isModZ = (id) => !!modZOf(id);
 /** The Mod Z / W definitions of operator `charId` (possibly none). */
 export const modZFor = (charId) => BY_CHAR.get(charId) ?? [];
 
+const PERMA_SOURCE_BY_CHAR_BOND = Object.freeze({
+  char_4064_mlynar: Object.freeze({ steadShip: 'uniequip_fishv_vvana' }),
+  char_1014_nearl2: Object.freeze({ swiftShip: 'uniequip_fishv_vvana' }),
+  char_1045_svash2: Object.freeze({ arcaneShip: 'uniequip_fishv_typhon', skillfulShip: 'uniequip_fishv_typhon' }),
+  char_1046_sbell2: Object.freeze({ preciShip: 'uniequip_fishv_typhon', steadShip: 'uniequip_fishv_typhon' }),
+  char_4116_blkkgt: Object.freeze({ raidShip: 'uniequip_fishv_vvana', indomShip: 'uniequip_fishv_typhon' }),
+});
+
+/**
+ * The Mod Z / W / V definition that granted `bondId` permanently (or via module combo) to `charId`, or null.
+ * @param {string|null|undefined} charId @param {string|null|undefined} bondId
+ */
+export function permaGrantSource(charId, bondId) {
+  if (typeof charId !== 'string') return null;
+  const byChar = PERMA_SOURCE_BY_CHAR_BOND[charId];
+  if (byChar && typeof bondId === 'string' && byChar[bondId]) return BY_ID.get(byChar[bondId]) ?? null;
+  return (BY_CHAR.get(charId) ?? []).find((m) => m.grants > 0 || m.id === 'uniequip_fishv_typhon') ?? null;
+}
+
 const CACHE = new WeakMap();
 /**
  * `form` (a backups form of `charId`) with its Mod Z / W appended to `modules` — only a form that carries modules (the
