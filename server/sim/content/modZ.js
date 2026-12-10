@@ -92,6 +92,17 @@ const skillIndex = (u) => {
   return Number.isInteger(i) ? i : null;
 };
 
+/** 【起飞】 Takes Off (Rosa W): the game's own status (flags liftoff + blockFly), always on as Fish's text says; while the skill is active, +2 targets, ASPD -30, ATK scale x2, and the attack binds its target 5 s (unbound first). */
+function takesOff(battle, u, key) {
+  liveBuff(battle, u, `${key}:liftoff`, () => true, () => ({}), { flags: { liftoff: true, blockFly: true } });
+  liveBuff(battle, u, key, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
+  u.fishUnboundFirst = () => skillBusy(u);
+  battle.on('hit', (c) => {
+    if (c.source !== u || c.target?.side !== 'enemy' || !c.target.alive || !isMainHit(c.dmg) || !skillBusy(u)) return;
+    battle.applyStatus(c.target, 'bind', { duration: 5, source: u });
+  }, { owner: u });
+}
+
 const INSTALL = {
   // ATK and ASPD balanced (+1 % ATK = +1 ASPD): the ATK % and ASPD bonuses are summed and split evenly, the ASPD half
   // capped at +500 (the excess stays on ATK); ASPD +100 from 10 s after each deployment (in the sum). Applied last in
@@ -103,6 +114,58 @@ const INSTALL = {
     u.fishStatPost = typhonBalance;
     u.markDirty();
     maxSpAtFirstSkillEnd(battle, u);
+  },
+
+  // Typhon V (Kjerag anchor): [Kjerag]. Combos need that operator on her player's board this battle (the match gives
+  // the Alliances: PlayerState.battleInput applies them for the battle only, so they can switch on an Alliance or a higher tier):
+  //   Silverash the Reignfrost: Arts damage, +3 arrows a barrage, 4 Sign.   Pramanix the Prerita: 5 % ATK Burn on her attacks, 3 SP to
+  //   Pramanix per attack, 2 Sign.   Degenbrecher: 2 Sign (the assist barrage on a Kjerag cast: not built yet).
+  // Sign: each S3 barrage spends one, +1 stack to each of her own Alliances that is active (Kjerag, the combo ones); at most the
+  // Sign she has; the count is back each round (a battle is one round). [DRAFT]
+  uniequip_fishv_typhon(battle, u) {
+    // 起飞 Takes Off: the game's own status (gamedata_const ba.liftoff "不阻挡地面敌人且不会被地面敌人攻击，可以阻挡飞行敌人"; the buff flags
+    // `liftoff` + `blockFly`, as 蒂比's skills, 司霆惊蛰 and 凯尔希·思衡托 have it) while her skill is active. Fish: "While skill is active, Takes Off."
+    liveBuff(battle, u, `${KEY}:typhonVLiftoff`, () => skillBusy(u), () => ({}), { flags: { liftoff: true, blockFly: true } });
+    const SVASH = 'char_1045_svash2', PRAM = 'char_1046_sbell2', DEG = 'char_4116_blkkgt';
+    const charOf = (a) => a.def?.charId ?? a.def?.raw?.charId ?? null;
+    // a partner: one of her owner's operators, or, in the Unite Phase and the Final Assault (not a normal battle), one on a friend's half
+    const ours = (a) => a.ownerId === u.ownerId || (battle.kind !== 'normal' && a.side === u.side);
+    const mates = (id) => battle.units.filter((a) => a.kind === 'op' && ours(a) && a !== u && charOf(a) === id);
+    let sign = 0, armed = false;
+    const arm = () => {
+      if (armed) return;
+      armed = true;
+      const sv = mates(SVASH).length > 0, pr = mates(PRAM).length > 0, dg = mates(DEG).length > 0;
+      sign = (sv ? 4 : 0) + (pr ? 2 : 0) + (dg ? 2 : 0);
+      if (sv) { if (u.profile) u.profile.dmgType = 'arts'; u.fishRainExtra = 3; }
+      u.fishPram = pr;
+      u.fishDeg = dg;
+    };
+    battle.on('battleStart', arm, { owner: u });
+    battle.on('typhonRain', (c) => {
+      if (c.unit !== u || sign <= 0) return;
+      sign--;
+      stackOwn(battle, u, 1);
+    }, { owner: u });
+    // Pramanix combo: 5 % ATK Burn on every one of her damage hits (a normal hit, each arrow of a barrage); 3 SP to Pramanix per attack
+    // (a normal attack, or one S3 barrage: its arrows do not each count). [DRAFT: the wording of "per attack" is Fish's to confirm]
+    battle.on('hit', (c) => {
+      if (c.source !== u || c.target?.side !== 'enemy' || !c.target.alive || !u.fishPram) return;
+      if (!isMainHit(c.dmg) && ![...(c.dmg?.tags ?? [])].includes('typhon:rain')) return;
+      battle.dealElementDamage({ source: u, target: c.target, element: 'burn', amount: u.s.atk * 0.05, tags: ['module', 'fishTyphonV'] });
+    }, { owner: u });
+    const pramSp = () => { for (const a of mates(PRAM)) if (a.alive && a.deployed && a.skill && !a.skill.noSkill) a.skill.gainSp?.(3, 'module', false); };
+    battle.on('attack', (c) => { if (c.attacker === u && u.fishPram && !(u.skill?.id === 'skchr_typhon_3' && skillBusy(u))) pramSp(); }, { owner: u });   // S3: the barrage counts, below
+    battle.on('typhonRain', (c) => { if (c.unit === u && u.fishPram) pramSp(); }, { owner: u });
+    // Degenbrecher combo: whenever any Kjerag Operator (Typhon too) starts a skill, she attempts an assist barrage (her S3's, identical)
+    // on the enemies in that Operator's range; with no enemy there nothing happens. An assist barrage is not a skill start, so it
+    // never calls another one. It spends a Sign and counts for Pramanix's SP and the Burn like any barrage (typhonRain, hit).
+    battle.on('skillStart', (c) => {
+      const a = c.unit;
+      if (!u.fishDeg || !a || a.kind !== 'op' || !a.alive || !a.deployed || !ours(a) || !u.alive || !u.deployed) return;
+      if (!unitBonds(a).includes('kjeragShip')) return;
+      u.fishAssistRain?.(battle.enemiesInKeys(a.baseRangeKeys ?? a.rangeKeys, a, a.profile));
+    }, { owner: u });
   },
 
   // attacks inflict Cold; on a Frozen target, shatter every enemy within 1 tile: Freeze removed, Stun 4 s, physical
@@ -165,12 +228,19 @@ const INSTALL = {
     }, { owner: u });
   },
 
-  // 3×3 range; SP +1/s while an enemy is in range; the start of S2 / S3 (not S1) lures every enemy in range to her
+  // 3×3 range; SP +1/s while an enemy is in range (also while she blocks nobody, when her Defender trait would stop all SP); the start of S2 / S3 (not S1) lures every enemy in range to her
   // until the skill ends; DEF + the ATK she gains (at most +5000)
   uniequip_fishz_zumama(battle, u) {
     u.rangeGrid = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 0], [0, 1], [1, -1], [1, 0], [1, 1]];
     if (u.deployed) battle._refreshRange(u);
     spTime(battle, u, () => (up(u) && !skillBusy(u) && enemyInRange(battle, u) ? 1 : 0));
+    // Fish (2026-12-04): the module is meant to give her a way to gain SP without blocking. Her Defender trait (阻回) is the `noSp` flag
+    // while she blocks nobody, which stops every SP gain; with an enemy in range she gets +1/s anyway (the documented ignoreLock use of
+    // Skill.gainSp). While she blocks, the stop is off and the line above adds the +1/s to her natural recovery.
+    battle.on('tick', () => {
+      if (!up(u) || skillBusy(u) || !u.skill || u.skill.noSkill || !u.s.flags.noSp || !enemyInRange(battle, u)) return;
+      u.skill.gainSp(battle.dt, 'module', false, { ignoreLock: true });
+    }, { owner: u });
     let lured = [];
     battle.on('skillStart', (c) => {
       if (c.unit !== u || skillIndex(u) === 0) return;
@@ -263,7 +333,8 @@ const INSTALL = {
       });
     };
     battle.on('attack', (c) => { if (c.attacker === u && p.stacks < 80) { p.stacks++; apply(); } }, { owner: u });
-    battle.on('deploy', (c) => { if (c.unit === u && !c.move) { p.wax = Math.min(10, p.wax + 1); apply(); } }, { owner: u });
+    // a Raid move counts too: it is a deployment and fires deploy effects again (tiles.js `moveTo`: PRTS 移动)
+    battle.on('deploy', (c) => { if (c.unit === u) { p.wax = Math.min(10, p.wax + 1); apply(); } }, { owner: u });
     const tenKey = `${KEY}:helage:tenacity`;
     battle.on('tick', () => {
       const cur = u.findBuff(tenKey);
@@ -285,7 +356,8 @@ const INSTALL = {
   uniequip_fishz_phatom(battle, u) {
     u.fishRaidReady = true;
     let n = 0;
-    battle.on('deploy', (c) => { if (c.unit === u && !c.move && n < 10) { n++; stackOwn(battle, u, 3); } }, { owner: u });
+    // a Raid move counts as a redeployment (it fires deploy effects again: tiles.js `moveTo`, PRTS 移动)
+    battle.on('deploy', (c) => { if (c.unit === u && n < 10) { n++; stackOwn(battle, u, 3); } }, { owner: u });
   },
 
   // block 0, always Invisible; DP she earns ×2; while she is on the field, her player's redeploy timers run +50 %
@@ -515,7 +587,7 @@ const INSTALL = {
   // Combos need that operator on the field this battle (alive or fallen), Viviana too; they last the whole battle:
   //   Mlynar: always full Liberator charge; every [Kazimierz] operator +30 ASPD.   Nearl (the Radiant Knight): she and Viviana
   //   attack what the other's range covers; every [Kazimierz] operator +30 % max HP.   Degenbrecher: Raid redeploys after 1 s
-  //   (all the player's Raid members), he may land on ranged tiles; every [Kazimierz] operator +30 % ATK.
+  //   (all the player's Raid members), she may land on ranged tiles; every [Kazimierz] operator +30 % ATK.
   // [DRAFT: the explosion still goes off if she falls meanwhile; the recorded share is computed at detonation; the free Nearl, the
   // Alliances given to the three and the boss-body landing are match-level pieces (PlayerState), not here]
   uniequip_fishv_vvana(battle, u) {
@@ -587,33 +659,63 @@ const INSTALL = {
     };
     // the aim: follows its target (or, when that dies, the best enemy in range) until the last VVANA_V.lock seconds, then stays put
     let aim = null;
-    const telegraph = () => battle.fx('telegraph', { x: aim.tx, y: aim.ty, r: 2.5, dur: Math.max(0.4, aim.at - battle.time), tiles: diamondAt(aim.tx, aim.ty), id: u.id, skill: 'fishVvanaV', key: `fishVvanaV:${u.id}` });
+    const pp = battle._pp(u.ownerId);
+    const nukeKey = `fishVvanaV:${u.id}`;
+    const shareOf = () => (VVANA_V.base + (has.mly ? VVANA_V.mly : 0) + (has.nearl ? VVANA_V.nearl : 0) + (has.deg ? VVANA_V.deg : 0)) / 100;
+    const nukeDamage = (base) => u.s.atk * 15 + (pp ? Math.max(0, pp.bossDamage - base) * shareOf() : 0);
+    const telegraph = () => battle.fx('telegraph', { x: aim.tx, y: aim.ty, r: 2.5, dur: Math.max(0.4, aim.at - battle.time), tiles: diamondAt(aim.tx, aim.ty), id: u.id, skill: 'fishVvanaV', key: nukeKey });
     battle.on('tick', () => {
       if (aim) {
-        if (battle.time >= aim.at - VVANA_V.lock) return;
-        if (!aim.target?.alive) aim.target = findTarget() || aim.target;
-        const t = aim.target;
-        if (!t?.alive) return;
-        const tx = Math.round(t.x), ty = Math.round(t.y);
-        if (tx !== aim.tx || ty !== aim.ty) { aim.tx = tx; aim.ty = ty; telegraph(); }
+        if (battle.time < aim.at - VVANA_V.lock) {
+          if (!aim.target?.alive) aim.target = findTarget() || aim.target;
+          const t = aim.target;
+          if (t?.alive) {
+            const tx = Math.round(t.x), ty = Math.round(t.y);
+            if (tx !== aim.tx || ty !== aim.ty) { aim.tx = tx; aim.ty = ty; telegraph(); }
+          }
+        }
+        if (battle.sharedBoss) {
+          const val = Math.round(nukeDamage(aim.base));
+          const targetId = aim.target?.id ?? null;
+          if ((val !== aim.lastVal || targetId !== aim.lastTargetId || aim.tx !== aim.lastTx || aim.ty !== aim.lastTy) && battle.time - aim.lastEmitAt >= 0.1 - 1e-9) {
+            aim.lastVal = val; aim.lastTargetId = targetId; aim.lastTx = aim.tx; aim.lastTy = aim.ty; aim.lastEmitAt = battle.time;
+            battle.fx('vvanaNuke', {
+              x: aim.tx, y: aim.ty, key: nukeKey, phase: 'tick', val,
+              left: Math.max(0, Math.round((aim.at - battle.time) * 100) / 100), targetId, id: u.id,
+            });
+          }
+        }
         return;
       }
       if (!up(u) || battle.time < readyAt) return;
       const pick = findTarget();
       if (!pick) return;
       readyAt = battle.time + 50;
-      aim = { target: pick, tx: Math.round(pick.x), ty: Math.round(pick.y), at: battle.time + VVANA_V.delay };
-      telegraph();
-      const pp = battle._pp(u.ownerId);
       const base = pp ? pp.bossDamage : 0;
+      const startVal = Math.round(nukeDamage(base));
+      aim = {
+        target: pick, tx: Math.round(pick.x), ty: Math.round(pick.y), at: battle.time + VVANA_V.delay,
+        base, lastVal: startVal, lastTargetId: pick.id, lastTx: Math.round(pick.x), lastTy: Math.round(pick.y), lastEmitAt: battle.time,
+      };
+      telegraph();
+      if (battle.sharedBoss) {
+        battle.fx('vvanaNuke', {
+          x: aim.tx, y: aim.ty, key: nukeKey, phase: 'start', val: startVal,
+          dur: VVANA_V.delay, left: VVANA_V.delay, targetId: pick.id, id: u.id,
+        });
+      }
       battle.after(VVANA_V.delay, () => {
-        const { tx, ty } = aim; aim = null;
-        const share = (VVANA_V.base + (has.mly ? VVANA_V.mly : 0) + (has.nearl ? VVANA_V.nearl : 0) + (has.deg ? VVANA_V.deg : 0)) / 100;
-        const recorded = pp ? Math.max(0, pp.bossDamage - base) * share : 0;
+        const { tx, ty } = aim;
+        const targetId = aim.target?.id ?? null;
+        aim = null;
+        const amt = nukeDamage(base);
+        if (battle.sharedBoss) {
+          battle.fx('vvanaNuke', { x: tx, y: ty, key: nukeKey, phase: 'det', val: Math.round(amt), targetId, id: u.id });
+        }
         battle.fx('aoe', { x: tx, y: ty, radius: 2, id: u.id, skill: 'fishVvanaV' });
         for (const e of battle.aliveEnemies()) {
           if (Math.abs(Math.round(e.x) - tx) + Math.abs(Math.round(e.y) - ty) > 2) continue;
-          battle.dealDamage({ source: u, target: e, amount: u.s.atk * 15 + recorded, type: 'phys',
+          battle.dealDamage({ source: u, target: e, amount: amt, type: 'phys',
             attackType: 'ADDITION', applyWay: 'NONE', calculation: 'precomputed', tags: ['module', 'fishVvanaV'] });
         }
       }, { owner: u });
@@ -625,12 +727,7 @@ const INSTALL = {
   // an enemy that dies in her range gives +5 stacks to her active Alliances, 10 times per battle [DRAFT: the stacks are not
   // tied to the skill; +5 and not +2 as asked by Fish 2026-11-25: 50 a battle = Siege W's 50 a round]
   uniequip_fishw_poca(battle, u) {
-    liveBuff(battle, u, `${KEY}:pocaW`, () => skillBusy(u), () => ({ maxTargets: 2, aspd: -30, atkScaleMul: 2 }));
-    u.fishUnboundFirst = () => skillBusy(u);
-    battle.on('hit', (c) => {
-      if (c.source !== u || c.target?.side !== 'enemy' || !c.target.alive || !isMainHit(c.dmg) || !skillBusy(u)) return;
-      battle.applyStatus(c.target, 'bind', { duration: 5, source: u });
-    }, { owner: u });
+    takesOff(battle, u, `${KEY}:pocaW`);
     // "in her range" is the engine's own test (an enemy's body covers tiles, so its centre rounded to a tile is not it): the enemies
     // in range at the last tick, checked when one dies
     let kills = 0, inRange = new Set();

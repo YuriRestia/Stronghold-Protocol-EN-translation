@@ -72,6 +72,7 @@ import { t } from '../shared/i18n.js';
 import { createTrustedRuntime } from './plugins/trustedRuntime.js';
 import { trustedHostAllowed } from './plugins/trusted.js';
 import { createStudio } from './studio/index.js';
+import { createAdmin } from './admin/index.js';
 import { MIME, COMPRESSIBLE, acceptsGzip, pickEncoding, parseRange } from './http/files.js';
 import { BUILD_INPUTS, computeBuildTag, buildTag, resetBuildTag } from './http/buildTag.js';
 import { createRequestHandler } from './http/routes.js';
@@ -88,7 +89,7 @@ import { lanUrls, displayHost, isProcessEntry, runMain } from './http/boot.js';
 import { NoticeBoard } from './announce.js';
 import { NewsBoard } from './news.js';
 import { AltArtLedger } from './altArt.js';
-import { RecordStore, recordsDirFrom } from './records.js';
+import { RecordStore, recordsDirFrom, recordsMaxBytesFrom } from './records.js';
 import { MaintenanceBoard } from './maintenance.js';
 import { Presence } from './presence.js';
 import { regionConfigFrom, regionConnectSources } from './regions.js';
@@ -122,11 +123,14 @@ export {
  *   versionVoteMs?: number, versionRetryMs?: number,
  *   roomCode?: string | null,
  *   assetIndex?: boolean | { cacheFile?: string | null, delayMs?: number }, studio?: boolean,
+ *   admin?: boolean, adminTokens?: string, adminEnv?: string,
  *   matchHost?: object, versions?: { enabled?: 'all' | string[], default?: string, maxHosts?: number },
  * }} [opts]
  *   assetIndex: the content-hash index (default on; false or SP_ASSET_INDEX=0: off — config.js assetIndexOptionsFrom);
  *   studio: the plugin studio at /studio/ (default on for this machine and the local network — SP_STUDIO=local|off;
  *   false: none);
+ *   admin: the admin dashboard at /admin/ (GitHub #249; off unless SP_ADMIN_TOKENS names an admin — adminTokens /
+ *   adminEnv override SP_ADMIN_TOKENS / SP_ADMIN for tests; false: none);
  *   matchHost: options of the match hosts (server/match/host/index.js — watchdogMs, matchOptions …; tests) — the
  *   version hosts' too; versions: the official versions this server offers (http/config.js versionsFrom; DESIGN §35.23);
  *   versionVoteMs / versionRetryMs: the version vote's answer window and the guard after a declined or expired vote (tests;
@@ -254,7 +258,12 @@ export async function startServer(opts = {}) {
     : null;
   lobby.maintenance = maintenance; // Lobby.startMatch & co. ask maintenance.closed()
   const newsFile = opts.newsFile === undefined ? path.join(ROOT, 'logs', 'news.json') : opts.newsFile;
-  const news = newsFile ? new NewsBoard({ file: newsFile, registry, pollMs: opts.newsPollMs, log }) : null;
+  const committedNewsFile = opts.committedNewsFile === undefined
+    ? (opts.newsFile === undefined ? path.join(ROOT, 'shared', 'release-news.json') : null)
+    : opts.committedNewsFile;
+  const news = newsFile || committedNewsFile
+    ? new NewsBoard({ file: newsFile, committedFile: committedNewsFile, registry, pollMs: opts.newsPollMs, log })
+    : null;
   if (notices || maintenance || news) {
     const lobbyHello = lobby.onHello.bind(lobby);
     lobby.onHello = (session, info) => {
@@ -270,7 +279,19 @@ export async function startServer(opts = {}) {
   // (fork) picked rooms + journal of the alternate result background (server/altArt.js); only the real server writes it
   if (opts.altArtDir) lobby.altArt = new AltArtLedger({ dir: opts.altArtDir, log, gen });
   // (fork) opt-in anonymous match records (server/records.js, SP_RECORDS); only the real server passes the folder
-  if (opts.recordsDir) { lobby.records = new RecordStore({ dir: opts.recordsDir, log }); log.info(`[records] match records on: ${opts.recordsDir}`); }
+  if (opts.recordsDir) {
+    lobby.records = new RecordStore({ dir: opts.recordsDir, log, maxBytes: opts.recordsMaxBytes });
+    log.info(`[records] match records on: ${opts.recordsDir} (cap ${Math.round(lobby.records.maxBytes / 1024 / 1024)} MB)`);
+    // (fork, GitHub #248) a lowered cap takes effect here too, without waiting for the next match to end; never
+    // rejects (its own errors are logged and swallowed)
+    lobby.records.prune();
+  }
+  // (fork, GitHub #249) the admin dashboard at /admin/: off unless SP_ADMIN_TOKENS names an admin (and SP_ADMIN is
+  // not 'off'); reads lobby.records live, so it works whichever order this and the block above run in
+  const admin = opts.admin === false ? null : createAdmin({
+    lobby, log, publicDir, trustProxy: network.opts.trustProxy,
+    ...(opts.adminTokens !== undefined ? { tokensEnv: opts.adminTokens } : {}), ...(opts.adminEnv !== undefined ? { adminEnv: opts.adminEnv } : {}),
+  });
   if (generation) {
     const helloBefore = lobby.onHello.bind(lobby);
     lobby.onHello = (session, info) => {
@@ -298,7 +319,7 @@ export async function startServer(opts = {}) {
   // (fork) the site policy hashes this generation's rewritten import map too (shared/gen.js rewriteIndexHtml), else
   // the browser refuses /g/<gen>/'s map and the page never boots
   const csp = process.env.SP_CSP === 'off' ? null : siteCsp(publicDir, { gen, cfAnalytics: process.env.SP_CF_ANALYTICS === '1', connectSources: regionConnectSources(regions) });
-  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, peer }, log, trustProxy: network.opts.trustProxy, studio, trustedRuntime }));
+  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, trustedRuntime }));
   server.on('clientError', answerClientError);
   const wss = attachWebSocket(server, { network, log, traffic, trafficDetail });
 
@@ -400,7 +421,7 @@ export async function startServer(opts = {}) {
     return closing;
   }
 
-  return { port: actualPort, host: boundHost, url, server, wss, lobby, network, registry, packs, content, visual, contents, hosts, notices, news, maintenance, presence, peer, generation, versions, versionHosts, traffic, trafficDetail, assetIndex, views, studio, eventLoop, simPool, close };
+  return { port: actualPort, host: boundHost, url, server, wss, lobby, network, registry, packs, content, visual, contents, hosts, notices, news, maintenance, presence, peer, generation, versions, versionHosts, traffic, trafficDetail, assetIndex, views, studio, admin, eventLoop, simPool, close };
 }
 
 /**
@@ -430,4 +451,4 @@ export function roomCodeFromArgv(argv = process.argv.slice(2)) {
 
 // `node server/index.js` / npm start: listen, print the banner, stop on SIGINT / SIGTERM (http/boot.js).
 // (fork) public/server-info.json first: the title screen's version line and "What's new" (serverInfo.js)
-if (isProcessEntry(import.meta.url)) runMain(() => (writeServerInfo(ROOT), startServer({ warmResources: true, altArtDir: path.join(ROOT, 'logs'), roomCode: roomCodeFromArgv(), recordsDir: recordsDirFrom(process.env.SP_RECORDS, ROOT) })));
+if (isProcessEntry(import.meta.url)) runMain(() => (writeServerInfo(ROOT), startServer({ warmResources: true, altArtDir: path.join(ROOT, 'logs'), roomCode: roomCodeFromArgv(), recordsDir: recordsDirFrom(process.env.SP_RECORDS, ROOT), recordsMaxBytes: recordsMaxBytesFrom(process.env.SP_RECORDS_MAX_MB) })));

@@ -30,9 +30,10 @@ export const RECORD_VERSION = 1;
 /** PlayerState actions: name → (ps, args) → fields to record, read BEFORE the call (ids that the action may consume). */
 const PS_ACTIONS = {
   buy: (ps, [slot]) => { const s = ps.shop.slots[slot]; return { a: 'buy', slot, id: s ? s.id : null, price: s ? ps.priceOf(s) : null }; },
-  refresh: (ps) => ({ a: 'refresh', free: ps.shop.freeRefreshes > 0 }),
+  // rlbot #197: price, so a per-round/per-game Funds total (buy + non-free refresh + levelUp) can be read from a record
+  refresh: (ps) => { const free = ps.shop.freeRefreshes > 0; return { a: 'refresh', free, price: free ? 0 : ps.gd.refreshPrice }; },
   freeze: (ps) => ({ a: 'freeze', on: !ps.shop.frozen }),
-  levelUp: (ps) => ({ a: 'levelUp', to: ps.shop.level + 1 }),
+  levelUp: (ps) => ({ a: 'levelUp', to: ps.shop.level + 1, price: Math.max(0, ps.shop.upgradePrice) }),
   sell: (ps, [uid]) => ({ a: 'sell', uid, id: pieceId(ps, uid) }),
   move: (ps, [uid, to, dir]) => ({ a: 'move', uid, id: pieceId(ps, uid), to: to ?? null, ...(dir != null ? { dir } : {}) }),
   equip: (ps, [itemUid, targetUid, replaceUid]) => ({ a: 'equip', item: pieceId(ps, itemUid), itemUid, uid: targetUid, id: pieceId(ps, targetUid), ...(replaceUid != null ? { replace: replaceUid } : {}) }),

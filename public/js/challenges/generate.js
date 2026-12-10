@@ -5,7 +5,7 @@
 // success chance = sigmoid(θ − sum), so the target sum θ means "about one match in two". Easier / Harder shift the target by
 // STEP per press; the three slots sit a little apart so the panel offers a choice of effort. A frozen card is kept as it is.
 
-import { OUTCOMES, CONDITIONS, resolve, compatible, META_CUSTOM, anyCustomId } from './catalog.js';
+import { OUTCOMES, CONDITIONS, resolve, compatible, META_CUSTOM, anyCustomId, tagAnyId, bandAnyId, needsMods, tutorialRungs, TUTORIALS, CAT, H15_TAGS, TAG_RISK } from './catalog.js';
 import { ability, playstyle } from './model.js';
 import { MODZ } from '../../../shared/modZ.js';
 
@@ -30,7 +30,10 @@ const pickWeighted = (items, weights, r) => {
 
 /** [PLACEHOLDER, no data: the human records hold too few custom boards to rate operators one by one] rating of "field one of A, B, C". */
 export const ANY_CUSTOM_RATING = 0.8;
-const rateOf = (p, prior) => (p.dynamic ? prior.ratings.anyCustom ?? ANY_CUSTOM_RATING : prior.ratings[p.id] ?? 0);
+/** [PLACEHOLDERS, no data: no records yet of a player choosing one tag of a set, or a Commander of a set] ratings of "one of these Risk tags" and "playing as one of these Commanders". */
+export const TAG_ANY_RATING = 0.3;
+export const BAND_ANY_RATING = 0.2;
+const rateOf = (p, prior) => (p.dynamic ? prior.ratings[p.key] ?? (p.key === 'tag:any' ? TAG_ANY_RATING : p.key === 'band' ? BAND_ANY_RATING : prior.ratings.anyCustom ?? ANY_CUSTOM_RATING) : prior.ratings[p.id] ?? 0);
 export const ratingOf = (parts, prior) => parts.reduce((s, p) => s + rateOf(p, prior), 0);
 
 /**
@@ -50,26 +53,64 @@ export function makeAnyCustom(pool, r) {
   if (!rest.length) return null;
   return resolve(anyCustomId([a, b, rest[Math.floor(r() * rest.length)]]));
 }
+/**
+ * "One of these Risk tags (or a higher level of one)": 2 or 3 tags (Fish, 2026-11-27): at least one is in the human standard kit H15,
+ * and at least one is worth 1 or 2 Risk, so the card is never only a heavy tag. null when there are not enough tags.
+ */
+export function makeTagAny(r) {
+  const keys = Object.keys(TAG_RISK);
+  const pick = (cands) => cands[Math.floor(r() * cands.length)];
+  const level = (k, max) => 1 + Math.floor(r() * Math.min(max, TAG_RISK[k].length - 1));
+  const h15 = Object.keys(H15_TAGS).filter((k) => TAG_RISK[k]);
+  if (!h15.length || keys.length < 3) return null;
+  const a = pick(h15), la = Math.min(H15_TAGS[a], TAG_RISK[a].length - 1);
+  const cheap = keys.filter((k) => k !== a && TAG_RISK[k].some((v, lv) => lv > 0 && (v === 1 || v === 2)));
+  if (!cheap.length) return null;
+  const b = pick(cheap), lb = TAG_RISK[b].findIndex((v, lv) => lv > 0 && (v === 1 || v === 2));
+  const pairs = [[a, la], [b, lb]];
+  if (r() < 0.5) { const rest = keys.filter((k) => k !== a && k !== b); const c = pick(rest); pairs.push([c, level(c, 2)]); }
+  return resolve(tagAnyId(pairs));
+}
+/** "Playing as one of these Commanders": 3 from the pool of this game version (null without one). */
+export function makeBandAny(pool, r) {
+  const left = [...new Set(pool ?? [])];
+  if (left.length < 3) return null;
+  const ids = [];
+  while (ids.length < 3) ids.push(left.splice(Math.floor(r() * left.length), 1)[0]);
+  return resolve(bandAnyId(ids));
+}
+/** The generator's weight of a line by category: favoured lines lead, the rest are offered but rarely. */
+const CAT_WEIGHT = { [CAT.FAV]: 1, [CAT.LESS]: 0.25, [CAT.TUT]: 0.25 };
+/** The next unfinished rung of each tutorial (`tut` = { name: rungs done }). */
+export const nextTutorials = (tut = {}) => TUTORIALS.map((name) => tutorialRungs(name)[tut[name] ?? 0]).filter(Boolean);
+
 /** The points of a challenge (the prior rating, not the personal one: playing badly on purpose cannot raise it). Scale (Fish, 2026-11-27): 100 to 400, about a won match's worth (100 to 450); steps of 10. */
 export const pointsOf = (rating) => Math.min(400, Math.max(100, Math.round((rating * 130) / 10) * 10));
 const isWinOutcome = (p) => p.id === 'win' || p.id === 'winHidden';
 
 /** One challenge near `target` (±tol), avoiding keys in `taken` (what the other cards hold). */
-function makeOne({ prior, style, target, tol, taken, r, usedIds }) {
+function makeOne({ prior, style, target, tol, taken, r, usedIds, allowMods = false, tutorial = null, tutorialsLeft = false }) {
   const rated = (c) => c.needsPrior && prior.ratings[c.id] != null;
-  const outcomes = OUTCOMES.filter((c) => rated(c) && !usedIds.has(c.id));
+  // a performance line (the tutorial's too) only comes with a win outcome; when those are used up the card goes without the tutorial line
+  let tut = tutorial;
+  let outcomes = OUTCOMES.filter((c) => rated(c) && !usedIds.has(c.id) && (tut?.kind !== 'performance' || isWinOutcome(c)));
+  if (!outcomes.length && tut) { tut = null; outcomes = OUTCOMES.filter((c) => rated(c) && !usedIds.has(c.id)); }
   if (!outcomes.length) outcomes.push(...OUTCOMES.filter(rated));
   let best = null;
   for (let attempt = 0; attempt < TRIES; attempt++) {
     const out = pickWeighted(outcomes, outcomes.map((o) => (o.id === 'win' ? 4 : o.id === 'winHidden' ? 2 : 1) * Math.exp(-Math.abs(target - prior.ratings[o.id]) / 2)), r);
     const parts = [out];
+    // the reserved tutorial line (a card in the panel's tutorial slot): the next rung of a tutorial the player has not finished
+    const tutLine = tut && !taken.has(tut.key) && compatible(parts, tut) ? tut : null;
+    if (tutLine) parts.push(tutLine);
     let sum = ratingOf(parts, prior);
     while (parts.length < MAX_PARTS && Math.abs(sum - target) > tol) {
       const gap = target - sum;
-      const dyn = makeAnyCustom(prior.customPool, r);
-      const cands = [...CONDITIONS, ...(dyn ? [dyn] : [])].filter((c) => (c.dynamic || rated(c)) && !taken.has(c.key) && compatible(parts, c) && (c.kind !== 'performance' || isWinOutcome(out)));
+      const dyn = [makeAnyCustom(prior.customPool, r), makeTagAny(r), makeBandAny(prior.bandPool, r)].filter(Boolean);
+      const cands = [...CONDITIONS, ...dyn].filter((c) => (c.dynamic || rated(c)) && !taken.has(c.key) && compatible(parts, c) && (c.kind !== 'performance' || isWinOutcome(out))
+        && (allowMods || !needsMods(c)) && (c.cat !== CAT.TUT || !tutorialsLeft));
       // prefer a condition whose rating closes the gap (a hard condition alone, or a light one that leaves room); novelty favours the unusual
-      const w = cands.map((c) => Math.exp(-Math.abs(gap - rateOf(c, prior))) * (c.dynamic ? 1 : style.novelty(c)));
+      const w = cands.map((c) => Math.exp(-Math.abs(gap - rateOf(c, prior))) * (c.dynamic ? 1 : style.novelty(c)) * (CAT_WEIGHT[c.cat] ?? 1));
       const c = pickWeighted(cands, w, r);
       if (!c) break;
       parts.push(c); sum += rateOf(c, prior);
@@ -83,10 +124,12 @@ function makeOne({ prior, style, target, tol, taken, r, usedIds }) {
 
 /**
  * The panel: `SLOTS` challenges. `frozen[i]` (a saved challenge) is kept; the others are generated.
- * @param {{ prior: any, history?: any[], level?: number, frozen?: (any|null)[], seed: number }} o
+ * `prior.allowMods` (the player's Preference: Allow mods) lets lines that need a modded room in (SPA-CC tags, cheat rules, Mod Z / W / V operators); `prior.bandPool` lists the Commanders.
+ * One slot of the panel is the tutorial slot while the player has an unfinished tutorial (`tut` = { name: rungs done }, state.js): it holds the next rung.
+ * @param {{ prior: any, history?: any[], level?: number, frozen?: (any|null)[], tut?: Record<string, number>, seed: number }} o
  * @returns {{ theta: number, target: number, cards: { id: string, parts: string[], rating: number, points: number, frozen: boolean }[] }}
  */
-export function generatePanel({ prior, history = [], level = 0, frozen = [], seed }) {
+export function generatePanel({ prior, history = [], level = 0, frozen = [], tut = {}, seed }) {
   const { theta } = ability(history, prior);
   const style = playstyle(history);
   const r = rng(seed);
@@ -101,10 +144,18 @@ export function generatePanel({ prior, history = [], level = 0, frozen = [], see
       if (parts.length === f.parts.length) { cards[i] = { ...f, frozen: true }; for (const p of parts) taken.add(p.key); usedIds.add(parts[0].id); }
     }
   }
-  for (let i = 0; i < SLOTS; i++) {
+  const allowMods = prior.allowMods === true;
+  const nextTut = nextTutorials(tut);
+  const tutorialsLeft = nextTut.length > 0;
+  const heldTutorial = cards.some((c) => c && c.parts.some((id) => resolve(id)?.tut));
+  const tutSlot = tutorialsLeft && !heldTutorial ? cards.map((c, i) => (c ? -1 : i)).filter((i) => i >= 0).pop() ?? -1 : -1;
+  const tutorial = tutSlot >= 0 ? nextTut[Math.floor(r() * nextTut.length)] : null;
+  // the tutorial slot is made first: its win outcome must not be one the other cards have already used
+  const order = Array.from({ length: SLOTS }, (_, i) => i).sort((a, b) => (b === tutSlot) - (a === tutSlot) || a - b);
+  for (const i of order) {
     if (cards[i]) continue;
     const centre = target + (i - (SLOTS - 1) / 2) * HALF_WIDTH;
-    const made = makeOne({ prior, style, target: centre, tol: HALF_WIDTH * 0.75, taken, r, usedIds });
+    const made = makeOne({ prior, style, target: centre, tol: HALF_WIDTH * 0.75, taken, r, usedIds, allowMods, tutorial: i === tutSlot ? tutorial : null, tutorialsLeft });
     const rating = ratingOf(made.parts, prior);
     for (const p of made.parts) taken.add(p.key);
     usedIds.add(made.parts[0].id);

@@ -1,0 +1,100 @@
+{
+  "id": "0.3.4-13",
+  "langs": {
+    "en": {
+      "title": "Update 0.3.4-13",
+      "highlights": [
+        "<@sp.leaf>Vanilla or Modded Matchmaking</>: choose \"Vanilla only\" or \"Allow mods\" right above Matchmaking; Grand Alliance now supports non-Vanilla rooms",
+        "<@sp.leaf>Challenges</>: Challenge yourself to earn Stronghold Certification (useless internet points)",
+        "<@sp.leaf>Custom Lobby Modifications & SPA-CC</>: Risk tags (with auto-award), Alliance modules, cheats, and custom <@sp.leaf>Mod Z</>",
+        "New <@sp.leaf>Viviana</> Mod V — unique combo effects with Mlynar/Nearl2/Degenbrecher and a big satisfying nuke!",
+        "<@ba.kw>AI Profiles & Stronger Bots</>: pick bot profiles (Evobot, Legacy, tactics) with elo displayed"
+      ],
+      "points": [
+        "Grand Alliances open private and ask vanilla or modded when opened to strangers",
+        "New \"Advanced item descriptions\" setting (off by default): adds dispatch-level and shared-deck rules to operator-granting items",
+        "Mod Z picker redesigned with inline formatted descriptions and hoverable keywords",
+        "Shared operator deck viewer in the shop, and \"View Fields\" during the Improv Phase",
+        "Rosa Mod W now uses the official Takes Off status; Eunectes, Hellagur, and Phantom Mod Z fixes",
+        "Fixed status effects lingering on defeated enemies until the fight ends",
+        "Sand maps' patterned tiles blend under drifted sand; official FX damped particles and OpFor: Armor's shell direction fixed"
+      ]
+    },
+    "zh": {
+      "title": "0.3.4-13 更新",
+      "highlights": [
+        "<@sp.leaf>原版 / 改动匹配分流</>：模拟方式上方新增「偏好：仅限原版 / 允许改动」，大同盟现也支持改动房间",
+        "<@sp.leaf>挑战系统</>：完成本地挑战以获取卫戍认证",
+        "<@sp.leaf>自定义房间改动与 SPA-CC</>：支持风险标签（可自动授予）、盟约模组、作弊及自选干员 <@sp.leaf>Z型模组</>",
+        "新增<@sp.leaf>薇薇安娜</> V 型模组：与玛恩纳、耀骑士临光、锏同场时拥有专属联动与高额爆发",
+        "<@ba.kw>AI 方案与更强机器人</>：可选 Evobot 等策略方案，并显示强度分"
+      ],
+      "points": [
+        "大同盟默认创建为私密房间，对陌生人公开时可选择仅限原版或改动房间",
+        "设置新增「进阶道具说明」（默认关闭）：为获取干员的道具补充调度等级与共享牌库规则",
+        "Z型模组菜单改版：按干员内联展示完整富文本说明，关键词条支持直接悬停查看",
+        "商店新增共享牌库查看按钮，机变阶段新增「查看阵地」切换",
+        "早露 W 型模组改用官方「起飞」状态；修复森蚺 Z、赫拉格 Z 与傀影 Z 的若干效果",
+        "修复敌人在被击倒瞬间挂上的状态效果残留在倒下单位上直到战斗结束的问题",
+        "荒漠地图花纹地块与积沙融合；修复官方特效阻尼粒子速度与「敌方护甲」炮弹朝向"
+      ]
+    },
+    "ja": {
+      "title": "0.3.4-13 アップデート",
+      "highlights": [
+        "<@sp.leaf>通常 / 改造マッチング</>：モード選択の上で「通常のみ / 改造可」を切替可能、大同盟も非通常ルームに対応",
+        "<@sp.leaf>チャレンジ</>：チャレンジを達成して堅守認証を獲得しよう",
+        "<@sp.leaf>カスタムルーム改造 & SPA-CC</>：リスクタグ（自動付与対応）、盟約モジュール、チート、カスタム <@sp.leaf>Mod Z</>",
+        "<@sp.leaf>ヴィヴィアナ</> V型：ムリナール・耀騎士ニアール・デーゲンブレヒャーとの連携効果と豪快な一撃",
+        "<@ba.kw>AI プロファイル</>：Evobot やレガシーなどの AI 戦術を選択でき、強さスコアを表示"
+      ],
+      "points": [
+        "大同盟は非公開で作成され、公開時にオリジナルのみか改造ルームかを選択します",
+        "設定に「上級者向けアイテム説明」（初期設定オフ）を追加し、招集アイテムの抽選ルールを表示",
+        "Mod Z 一覧を刷新：説明文をインライン表示し、キーワードのホバー解説に対応",
+        "ショップに「共有デッキ」確認ボタン、臨機応変フェーズに「陣地を見る」切替を追加",
+        "ロサ W型が公式の離陸状態に対応；ユーネクテス Z・ヘラグ Z・ファントム Z の不具合を修正",
+        "撃破直前に付与された状態効果が倒れた敵に残り続ける不具合を修正しました",
+        "砂漠マップの模様入りタイルが砂と馴染むよう調整し、公式エフェクトの減衰と砲弾の向きを修正"
+      ]
+    },
+    "ko": {
+      "title": "0.3.4-13 업데이트",
+      "highlights": [
+        "<@sp.leaf>원본 / 개조 매칭 분리</>：모드 선택 위에서 원본 전용/모드 허용 선택, 대동맹도 비원본 방 지원",
+        "<@sp.leaf>도전 과제</>：도전 과제를 달성해 위수 인증을 획득하세요",
+        "<@sp.leaf>커스텀 방 변경 & SPA-CC</>：위험 태그(자동 부여 포함), 맹약 모듈, 치트 및 커스텀 <@sp.leaf>Mod Z</>",
+        "신규 <@sp.leaf>비비아나</> V형：무에나·니어 더 래디언트 나이트·데겐블레허와 연계 효과 및 강력한 일격 추가",
+        "<@ba.kw>AI 프로필</>：Evobot 등 AI 전략 선택 지원 및 강도 점수 표시"
+      ],
+      "points": [
+        "대동맹은 비공개로 생성되며, 공개 전환 시 원본만/개조 방 여부를 선택합니다",
+        "설정에 '고급 아이템 설명'(기본 꺼짐) 추가: 오퍼레이터 획득 아이템의 상점 단계·공유 덱 규칙 표시",
+        "Mod Z 메뉴를 개편해 전체 서식 설명을 바로 표시하고 키워드 마우스 오버 설명을 지원",
+        "상점에 공유 덱 보기 버튼을, 임기응변 단계에 '전장 보기' 전환을 추가했습니다",
+        "로사 W형에 공식 이륙 상태 적용; 유넥티스 Z, 헬라그 Z, 팬텀 Z 모듈 오류 수정",
+        "적이 쓰러지는 순간 부여된 상태 효과가 전투 종료까지 남던 오류를 수정했습니다",
+        "모래 맵의 무늬 타일이 모래와 자연스럽게 어우러지며, 공식 이펙트 감쇠와 포탄 방향을 수정"
+      ]
+    },
+    "zh-TW": {
+      "title": "0.3.4-13 更新",
+      "highlights": [
+        "<@sp.leaf>原版 / 改動配對分流</>：模擬方式上方新增「偏好：僅限原版 / 允許改動」，大同盟現也支援改動房間",
+        "<@sp.leaf>挑戰系統</>：完成本機挑戰以取得衛戍認證",
+        "<@sp.leaf>自訂房間改動與 SPA-CC</>：支援風險標籤（可自動授予）、盟約模組、作弊及自選幹員 <@sp.leaf>Z型模組</>",
+        "新增<@sp.leaf>薇薇安娜</> V 型模組：與瑪恩納、耀騎士臨光、鐧同場時擁有專屬聯動與高額爆發",
+        "<@ba.kw>AI 方案與更強機器人</>：可選 Evobot 等策略方案，並顯示強度分"
+      ],
+      "points": [
+        "大同盟預設建立為私密房間，對陌生人公開時可選擇僅限原版或改動房間",
+        "設定新增「進階道具說明」（預設關閉）：為取得幹員的道具補充調度等級與共享牌庫規則",
+        "Z型模組選單改版：依幹員內嵌顯示完整富文字說明，關鍵詞條支援直接懸停查看",
+        "商店新增共享牌庫查看按鈕，機變階段新增「查看陣地」切換",
+        "早露 W 型模組改用官方「起飛」狀態；修復森蚺 Z、赫拉格 Z 與傀影 Z 的若干效果",
+        "修復敵人在被擊倒瞬間掛上的狀態效果殘留在倒下單位上直到戰鬥結束的問題",
+        "荒漠地圖花紋地塊與積沙融合；修復官方特效阻尼粒子速度與「敵方護甲」砲彈朝向"
+      ]
+    }
+  }
+}

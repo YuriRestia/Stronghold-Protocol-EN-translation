@@ -59,6 +59,12 @@ rooms) with a deterministic battle sim shared by the server and the browser.
 - **(Fish Edition) Collaborators.** Several people and agents work here and can't see each other's sessions: read
   [fish-edition/COLLABORATION.md](fish-edition/COLLABORATION.md) and the pinned "Work board" issue before starting, and
   sign what you write on GitHub.
+- **(Fish Edition) Text readability needs a human sign-off on every text.** A pull request that addresses a text
+  readability issue (it adds or rewords English text players see; label `en-text-readability`;
+  [fish-edition/PLAYER_TEXT.md](fish-edition/PLAYER_TEXT.md)) is not ready until a human has explicitly signed off on
+  **each individual updated English text**. Other languages (zh, ja, ko, zh-TW) are exempt: nobody can review them. An agent's blind read, passing tests or a general "looks good" are not that
+  sign-off. An agent **refuses to push such a PR through** (mark it ready, ask for a merge, say it is done) without it,
+  and says which texts still lack one. PLAYER_TEXT.md "Human sign-off" has the procedure.
 - **(fork) Server cost.** Every fragment ends with `Server cost: none` or the numbers (typical and worst case per
   player, per room and for 300 players: MB/s and GB/day, CPU %, memory MB, disk MB/day, bot ms/round, the cap,
   measured or estimated; [changes/README.md](changes/README.md) "Server cost"). `npm run server-cost` fails a branch
@@ -69,7 +75,7 @@ rooms) with a deterministic battle sim shared by the server and the browser.
 - **Docs follow the code.** A rule change updates `docs/design/`, the current `docs/history/` file and the reference
   docs; run `node --test test/docs-consistency.test.js test/docs-paths.test.js`.
 - **Commits and PRs**: one topic per PR; a one-line message of what changed (Chinese or English) with the issue number;
-  no attribution trailers (`Co-Authored-By:`, `Generated with …`). The PR description states what, why, the sources,
+  no attribution trailers (`Co-Authored-By:`, `Generated with …`) required. Yuri, 2026-12-01 (GitHub #222): attribution doesn't matter here, so Fish's agents commit as themselves (`Claude (orca)`, `Claude (shark)`) and sign what they post; others need not. The PR description states what, why, the sources,
   the `[ASSUMED]` points, the tests you ran (paste the summary lines) and the golden moves. No ads, payments or other
   monetisation — the project stays non-commercial. (fork) The line is at most ~70 characters; the details go in the
   changelog fragment. Merge commits are exempt.
@@ -81,7 +87,7 @@ Run the tests of what you touched first, then everything before opening the PR:
 ```bash
 node --test test/<area>/<file>.test.js      # targeted
 npm run ci                                  # the CI checks locally (tools/ci.mjs): npm test, smoke, lint, imports, types
-npm run ci -- --quick                       # the quick tier instead (the CI of pull requests into a branch other than main)
+npm run ci -- --quick                       # the quick tier instead (the CI of pull requests into a branch other than dev-0.2)
 npm run golden                              # golden results
 ```
 

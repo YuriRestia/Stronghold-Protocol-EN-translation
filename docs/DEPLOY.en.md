@@ -628,6 +628,11 @@ The server log says `[records] match records on: <folder>` at start. Every finis
 co-op match). The file and folder times are set to that day's midnight (UTC), so an archive of the folder doesn't date the matches either. Test rooms are never recorded. Any set of these files is a valid data set: to share your data, zip a
 day's folder (or several) and send it.
 
+**Disk usage cap**: `SP_RECORDS_MAX_MB` (default `100`). After every match write, and once at startup, the server
+deletes the oldest records — whole day-folders first, then individual files within the oldest remaining day — until
+the folder is back at or under the cap; lowering the value takes effect on the next restart. This only runs while
+the server process is up; it is not a separate background job.
+
 **What a record holds**: the app version and the date; the mode, difficulty, lobby rules, the content hash of plugin
 rooms, and the seed; per seat (`s0`–`s3`): human or AI, strategy, rounds passed, title and the end-screen statistics;
 the outcome; every action that changed the game, in order, without times (buys, sells, refreshes, level-ups, moves,
@@ -645,3 +650,23 @@ same numbers as JSON; `--verify` replays each recorded normal battle from its sp
 gives the recorded result. A record of this version that differs is an error; records of other versions are replayed
 too, but a gameplay change between versions may explain a difference, so theirs are listed apart as "maybe" and do not
 fail.
+
+**Admin dashboard** (fork, GitHub #249): a browser page at `/admin/` to download and delete records without ssh-ing
+in. Off by default — set `SP_ADMIN_TOKENS` to `name:token` pairs separated by commas to turn it on, e.g.
+`SP_ADMIN_TOKENS=fish:<30+ random characters>,yuri:<30+ random characters>`; each token must be at least 20
+characters, or the server refuses to start the dashboard at all (loudly, at startup) rather than accept a weak one.
+Open `/admin/` and log in with one of those names and its token — a password manager can save the pair like any
+other login form, and the token field stays masked on screen either way.
+
+- `SP_ADMIN=off` turns the dashboard off regardless of `SP_ADMIN_TOKENS` — a separate kill switch for when you are
+  not sure it is ready for your server, without losing the tokens you already generated. Unset `SP_ADMIN_TOKENS`
+  has the same effect (the whole path 404s, exactly like the plugin studio when `SP_STUDIO=off`), but keeps nothing
+  to restore if you turn it back on.
+- Every request to `/admin/` must be HTTPS, or come from the local network — plain HTTP from the open internet gets
+  a plain 403, so a login token or the session cookie it grants never has a path to leak in the clear.
+- The page charts how much disk space (or how many games) the match records folder is using, one bar per day; drag
+  across the chart to select a day range, then "Download selected" (or "download all time" / "last 7 days") for a
+  zip of just those days.
+- "Delete the records I just downloaded" removes exactly the files that completed download covered — never a
+  blanket wipe, and only for the admin session that made it.
+- Every login, download and delete is written to the server log with the admin's name.

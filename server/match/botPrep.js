@@ -3,7 +3,7 @@
 
 const REQUIRED = Object.freeze(['takeOffers', 'sellJunk', 'buyLoopSteps', 'levelUp', 'planSpendSteps', 'spendDown',
   'maybeFreeze', 'arrangeSteps', 'equipItems', 'applyPlanSteps', 'resolveTemp', 'hasHandRoom', 'freeHandSlot',
-  'rememberOwned', 'ready']);
+  'finishLayout', 'rememberOwned', 'ready']);
 
 /** Construct synchronous prep hooks from explicit actions, preserving the legacy scheduler contract. */
 export function createPrepSteps(actions, { maxRefreshes, arrangeBeforeLevel = false }) {
@@ -44,6 +44,9 @@ export function createPrepSteps(actions, { maxRefreshes, arrangeBeforeLevel = fa
       if (!ops.hasHandRoom(ps)) ops.freeHandSlot(m, ps);
       // §37.71: nothing re-arranges after the rehearsed layout (the advisor pass of §35.13 here put the unrehearsed
       // default layout back whenever it bought a piece)
+      // rlbot #197 I1: a tactic-only extension point here (legacy's own finishLayout is a no-op, so §37.71 still
+      // holds for every built-in bot); field-picks (botTacticsDiy.js) is the first to use it.
+      ops.finishLayout(m, ps);
       ops.rememberOwned(ps);
       m.autoPickPersonalChoice(ps, 'bot');
       ops.ready(ps);

@@ -6,7 +6,7 @@
 //   win            the player won (the team won and the player was still in)
 //   difficulty     1 Standard, 2 Perilous, 3 Dire, 4 Ultimate (0 unknown)
 //   humans, bots   seats of each kind; solo = a one-human room
-//   cheats, risk, seeded, tags   from the lobby rules: any cheat rule, the Risk total, a fixed stage / bans, { ccKey: level }
+//   cheats, cheatKeys, risk, seeded, tags   from the lobby rules: any cheat rule, which cheat rules (shared/rules.js keys), the Risk total, a fixed stage / bans, { ccKey: level }
 //   rounds, hiddenCleared        rounds passed, the hidden core cleared
 //   durationMin    match length in minutes (null unknown)
 //   bossSeconds    the Final Assault fight's length in game seconds (null: not recorded / not fought)
@@ -18,7 +18,7 @@
 //   customIds      charIds of the custom operators fielded at any point of the match (null unknown)
 //   golden, custom elite operators / custom (自选) operators on the final board (null unknown)
 
-import { normalizeRules, ruleLabels } from '../../../shared/rules.js';
+import { normalizeRules, ruleLabels, rulesInForce, RULES } from '../../../shared/rules.js';
 
 const DIFF = { FUNNY: 1, NORMAL: 2, HARD: 3, ABYSS: 4 };
 export const difficultyLevel = (d) => DIFF[d] ?? 0;
@@ -30,7 +30,8 @@ export function ruleFacts(rawRules) {
   const l = ruleLabels(rules);
   const tags = {};
   for (const [k, v] of Object.entries(rules)) if (k.startsWith('cc') && Number.isInteger(v) && v > 0) tags[k] = v;
-  return { cheats: l.cheats, risk: l.risk, seeded: l.seeded, tags };
+  const cheatSet = new Set(RULES.filter((r) => r.category === 'cheat').map((r) => r.key));
+  return { cheats: l.cheats, cheatKeys: rulesInForce(rules).filter((k) => cheatSet.has(k)), risk: l.risk, seeded: l.seeded, tags };
 }
 
 /**

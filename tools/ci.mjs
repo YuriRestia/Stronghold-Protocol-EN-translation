@@ -4,7 +4,7 @@
 //   node tools/ci.mjs                    every step; stops at the first failing one (exit 1)
 //   node tools/ci.mjs --keep-going       run every step even after a failure (exit 1 when any failed)
 //   node tools/ci.mjs --only lint,test   only the named steps (in the workflow's order)
-//   node tools/ci.mjs --quick            the quick tier instead (ci.yml job `quick`: pull requests into a branch other than main)
+//   node tools/ci.mjs --quick            the quick tier instead (ci.yml job `quick`: pull requests into a branch other than dev-0.2)
 //   node tools/ci.mjs --list             print the steps and the ci.yml step each one mirrors
 //   npm run ci                           the same as the first line
 //

@@ -431,6 +431,15 @@ function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot,
         ${art ? html`<span class="seat__op">${operator?.name || ''}</span>` : null}
         ${stateBox}
       </div>`}
+      ${wide && prof ? html`<div class="rseat__botbar">
+        ${facts.isHost && onSetBot
+          ? html`<select class="rseat__botpick" data-testid="seat-bot" value=${prof.id} disabled=${busy === `bot${index}`} title=${t(prof.desc)}
+              aria-label=${t('AI 方案')} onChange=${(e) => onSetBot(index, e.currentTarget.value)}>
+              ${ROOM_BOTS.map((b) => html`<option key=${b.id} value=${b.id}>${t(b.label)}${botScoreSuffix(b.id)}</option>`)}</select>`
+          : html`<span class="rseat__botlabel" title=${t(prof.desc)}>${t(prof.label)}${botScoreSuffix(prof.id)}</span>`}
+        ${onBotInfo ? html`<button type="button" class="rseat__botinfo" data-testid="seat-bot-info" onClick=${() => onBotInfo(prof.id)}
+            title=${t('AI 方案说明')} aria-label=${t('AI 方案说明')}><${Icon} name="info" /></button>` : null}
+      </div>` : null}
     </div>
     ${wide ? null : seatBtns}
     ${swapping && swapFrom !== index ? html`<div class="rseat__swapbox">${swapHere}</div>` : null}
@@ -446,12 +455,12 @@ function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot,
       <span class="rseat__who"><b class="seat__name">${botPrefix ? html`<span class="seat__name-pre">${botPrefix[0]}</span>${botPrefix[1]}` : seat.name || t('博士')}</b>${isMe && !wide ? html`<span class="seat__you" aria-hidden="true">${t('你')}</span>` : null}</span>
       ${wide ? html`<span class="rseat__num num" aria-hidden="true">P${index + 1}</span>
         <span class="rseat__acts">${botTag}${stateBox}${pickBtn}${seatBtns}</span>` : null}
-      ${prof && facts.isHost && onSetBot
+      ${!wide && prof && facts.isHost && onSetBot
         ? html`<select class="rseat__botpick" data-testid="seat-bot" value=${prof.id} disabled=${busy === `bot${index}`} title=${t(prof.desc)}
             aria-label=${t('AI 方案')} onChange=${(e) => onSetBot(index, e.currentTarget.value)}>
             ${ROOM_BOTS.map((b) => html`<option key=${b.id} value=${b.id}>${t(b.label)}${botScoreSuffix(b.id)}</option>`)}</select>`
-        : html`<small class="rseat__doc" title=${prof ? t(prof.desc) : undefined}>${prof ? (seat.bot ? t(prof.label) + botScoreSuffix(prof.id) : 'AUTONOMOUS UNIT') : `DOCTOR #${doctorNo(seat.playerId)}`}</small>`}
-      ${prof && onBotInfo ? html`<button type="button" class="rseat__botinfo" data-testid="seat-bot-info" onClick=${() => onBotInfo(prof.id)}
+        : !wide ? html`<small class="rseat__doc" title=${prof ? t(prof.desc) : undefined}>${prof ? (seat.bot ? t(prof.label) + botScoreSuffix(prof.id) : 'AUTONOMOUS UNIT') : `DOCTOR #${doctorNo(seat.playerId)}`}</small>` : null}
+      ${!wide && prof && onBotInfo ? html`<button type="button" class="rseat__botinfo" data-testid="seat-bot-info" onClick=${() => onBotInfo(prof.id)}
           title=${t('AI 方案说明')} aria-label=${t('AI 方案说明')}><${Icon} name="info" /></button>` : null}
       ${chatOn && !isMe && !seat.isBot ? html`<${ChatMuteButton} player=${seat} muted=${muted} class="team__mute rseat__mute" />` : null}
     </div>

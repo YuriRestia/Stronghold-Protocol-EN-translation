@@ -13,17 +13,28 @@ import { execFileSync } from 'node:child_process';
 export const CHANGES_MAX = 20;
 
 /**
- * The branch, commit, commit date and latest changes of the git checkout at `root`. Throws without git or a repository.
- * A shallow clone lists only the commits it has.
+ * Which server identity to display in "About this server" and issue prefills (`SP_SERVER_BRAND`):
+ * `'fish'` when `SP_SERVER_BRAND=fish` (case-insensitive), else `'yuri'` (the default).
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {'yuri' | 'fish'}
+ */
+export function serverBrandFrom(env = process.env) {
+  return String(env?.SP_SERVER_BRAND || '').trim().toLowerCase() === 'fish' ? 'fish' : 'yuri';
+}
+
+/**
+ * The brand, branch, commit, commit date and latest changes of the git checkout at `root`. Throws without git or a
+ * repository. A shallow clone lists only the commits it has.
  * @param {string} root
  * @param {{ env?: Record<string, string | undefined>, max?: number }} [opts]
- * @returns {{ branch: string, commit: string, date: string, changes: { commit: string, date: string, subject: string }[] }}
+ * @returns {{ brand: 'yuri' | 'fish', branch: string, commit: string, date: string, changes: { commit: string, date: string, subject: string }[] }}
  */
 export function collectServerInfo(root, { env = process.env, max = CHANGES_MAX } = {}) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   const head = git('rev-parse', '--abbrev-ref', 'HEAD');
   const log = git('log', '--first-parent', `-n${max}`, '--format=%H%x09%cI%x09%s');
   return {
+    brand: serverBrandFrom(env),
     // a generation's release worktree is detached ("HEAD"): its branch comes from SP_BRANCH, which
     // scripts/generations.mjs deploy writes to the generation's env file
     branch: head === 'HEAD' && env.SP_BRANCH ? env.SP_BRANCH : head,
@@ -37,7 +48,8 @@ export function collectServerInfo(root, { env = process.env, max = CHANGES_MAX }
 }
 
 /**
- * Writes `<root>/public/server-info.json`; logs one line, and only warns when git is missing.
+ * Writes `<root>/public/server-info.json`; logs one line, and only warns when git is missing (updating an existing
+ * packaged file's `brand` if `SP_SERVER_BRAND` was explicitly provided).
  * @param {string} root
  * @param {{ env?: Record<string, string | undefined>, log?: (s: string) => void }} [opts]
  * @returns {boolean} whether the file was written
@@ -47,9 +59,20 @@ export function writeServerInfo(root, { env = process.env, log = console.log } =
   try {
     const info = collectServerInfo(root, { env });
     fs.writeFileSync(out, `${JSON.stringify(info, null, 2)}\n`);
-    log(`[server-info] ${info.branch} @ ${info.commit.slice(0, 7)} → ${path.relative(root, out)}`);
+    log(`[server-info] ${info.brand} · ${info.branch} @ ${info.commit.slice(0, 7)} → ${path.relative(root, out)}`);
     return true;
   } catch (e) {
+    if (String(env?.SP_SERVER_BRAND || '').trim() && fs.existsSync(out)) {
+      try {
+        const existing = JSON.parse(fs.readFileSync(out, 'utf8'));
+        if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+          existing.brand = serverBrandFrom(env);
+          fs.writeFileSync(out, `${JSON.stringify(existing, null, 2)}\n`);
+          log(`[server-info] ${existing.brand} (updated brand) → ${path.relative(root, out)}`);
+          return true;
+        }
+      } catch { /* fall through to warning */ }
+    }
     console.warn(`[server-info] skipped (${e?.message || e})`);
     return false;
   }

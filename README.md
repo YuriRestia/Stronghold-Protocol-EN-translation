@@ -2,7 +2,7 @@
 
 《明日方舟》季节性自走棋塔防玩法「卫戍协议：盟约」的**非官方同人复刻**：浏览器即开即玩，单人或 1–4 人联机合作。
 
-![version](https://img.shields.io/badge/version-0.3.4--4-2ea44f)
+![version](https://img.shields.io/badge/version-0.3.4--13-2ea44f)
 ![license](https://img.shields.io/badge/code%20license-GPL--3.0--or--later-blue)
 ![node](https://img.shields.io/badge/node-22%20%7C%2024-339933)
 
@@ -233,6 +233,7 @@ Windows 上把最后一段换成 `scripts\start-windows.bat`，并在「命令�
 
 ```bash
 npm run dev                 # node --watch：改动服务器代码后自动重启
+node tools/compute.mjs --detach       # （本分叉）一条命令跑研究用的计算任务：分成小块、可随时中断续跑、按 CPU/内存自动增减；`node tools/compute.mjs stop` 停止，`status` 查看；任务在 compute/jobs/*.json
 npm test                    # 单元 + 集成测试（约 3170 项；缺少素材 / 浏览器的用例会自动跳过；不带文件的 node --test 会把 test/ 下的辅助模块和夹具也当测试跑）
 SP_E2E=1 node --test test/ui/mock.e2e.test.js        # 浏览器端到端测试，需要本机 Chrome（CHROME_PATH 可指定路径）
 SP_REAL_E2E=1 node --test test/ui/real.e2e.test.js   # 需要 Chrome + 已下载的素材
@@ -244,7 +245,7 @@ node tools/perfbench.mjs --cpu 1,4,6 --profile             # 真实战斗的帧�
 - 游戏数据由 `npm run build-data`（`tools/build-data.mjs`）从官方数据表生成，不要手工修改 `data/*.json`。
 - 性能测试：`/dev/battle-perf.html` 在浏览器里跑一场真实战斗（对局用的战斗运行器、模拟和渲染），实时显示帧率与逐帧耗时；在手机上打开后点击「开始测量（10 秒）」，生成的报告可以复制后附在反馈中。用到的战斗来自 `node tools/capture-specs.mjs` 从固定种子的机器人对局里截取的数据（`public/dev/perf/`）。
 - 只重构、不改玩法的提交不能改变 `test/golden/*.json`；有意改变玩法时运行 `npm run golden:update`，检查差异后随改动一起提交（见 [test/golden/README.md](test/golden/README.md)）。
-- GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）分两档：推送到 main 和合入 main 的 PR 跑完整档，在 Ubuntu 与 Windows、Node 22 / 24 上运行 `npm ci`、全部测试（每种组合分 3 个运行器）和服务器冒烟测试；合入其他分支（`mini/*`、叠放的 PR）的 PR 只跑快速档：一个 Ubuntu 运行器、去掉耗时的测试文件（`npm run test:quick`）。
+- GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）分两档：推送到 dev-0.2 和合入 dev-0.2 的 PR 跑完整档，在 Ubuntu 与 Windows、Node 22 / 24 上运行 `npm ci`、全部测试（每种组合分 3 个运行器）和服务器冒烟测试；合入其他分支（`mini/*`、叠放的 PR）的 PR 只跑快速档：一个 Ubuntu 运行器、去掉耗时的测试文件（`npm run test:quick`）。
 - 代码怎么分层、改某个规则该从哪个文件入手，见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 项目结构

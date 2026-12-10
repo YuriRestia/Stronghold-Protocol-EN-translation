@@ -63,6 +63,8 @@ test('the record: seats, outcome, actions, shop rolls, round rows and battle spe
   const buy = r.actions.find((a) => a.a === 'buy');
   assert.equal(typeof buy.id, 'string');
   assert.ok(buy.got.length >= 1 && Number.isInteger(buy.got[0].uid), 'a buy names the piece it gave');
+  // rlbot #197: refresh and levelUp carry their price (0 for a free refresh), so a record can total Funds spent
+  for (const a of r.actions) if (a.a === 'refresh' || a.a === 'levelUp') assert.equal(typeof a.price, 'number', `${a.a}.price`);
   assert.ok(r.rounds.length >= Math.min(r.result.roundsPassed, r.bossRound - 1), 'a row per settled round');
   assert.ok(r.rounds.every((row, i) => i === 0 || row.r > r.rounds[i - 1].r), 'rows in round order');
   // the round the match ended in has its row: a final boss round finishes without a SETTLE (first human records)

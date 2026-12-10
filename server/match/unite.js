@@ -150,7 +150,7 @@ export function uniteBattleOpts(m, plan, timeLimit) {
     // 2 helpers: the first one meets the enemies first on the right-hand field (escaped_multi enters at col 18)
     const colOffset = plan.helpers.length > 1 && i === 0 ? 8 : 0;
     // the layers its own combat reached (bondsView, the round's pending gains; PRTS "以其阵地当前的状态") — see header
-    const input = ps.battleInput({ side: 'L', colOffset, carry, reached: true });
+    const input = ps.battleInput({ side: 'L', colOffset, carry, reached: true, mates: plan.helpers });
     // the Fever gauge of its own combat (sim/fever.js: the field takes the higher of the helpers' [ASSUMED, owner
     // 2026-10-15]; a new round's battle starts at 0)
     if (r && Number.isFinite(r.fever) && r.fever > 0) input.feverCarry = r.fever;

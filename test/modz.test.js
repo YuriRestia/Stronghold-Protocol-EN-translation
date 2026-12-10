@@ -1,4 +1,6 @@
 // test/modz.test.js — (Fish Edition) Mod Z / W draft (shared/modZ.js, server/sim/content/modZ.js, the `modZ` cheat rule).
+import { pieceBonds } from '../server/match/bondsMeta.js';
+import { morphBondOf } from '../shared/plugins/rules.js';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -39,6 +41,10 @@ test('withModZ appends to the elite forms only (forms with modules); the players
       const out = withModZ(m.charId, form);
       if (!form.modules?.length && !m.anyForm) { assert.equal(out, form); continue; }   // anyForm: Kal'tsit Esperanta has no official module
       assert.ok(out.modules.some((x) => x.uniEquipId === m.id && x.fishModZ === m.kind));
+      const added = out.modules.find((x) => x.uniEquipId === m.id);
+      assert.doesNotMatch(added.traitOverride.desc, /<[@$]|<\/>/, `${m.id}: traitOverride.desc strips markup`);
+      assert.doesNotMatch(added.traitOverride.moduleDesc, /<[@$]|<\/>/, `${m.id}: traitOverride.moduleDesc strips markup`);
+      assert.ok(added.traitOverride.moduleDescRaw.length > 0, `${m.id}: moduleDescRaw populated`);
       assert.ok(!(form.modules ?? []).some((x) => x.fishModZ), 'the data form is untouched');
     }
   }
@@ -260,6 +266,8 @@ test('Phantom Z (v2): Victoria, Raid and Resilient; Raid treats his skill as rea
   const L = () => b.getPlayer(u.ownerId).bonds;
   assert.equal(L().raidShip.layers, 3, 'the first deployment counts');
   assert.equal(L().kjeragShip.layers, 0, 'only his own Alliances');
+  b.emit('deploy', { unit: u, initial: false, move: true });
+  assert.equal(L().raidShip.layers, 6, 'a Raid move is a redeployment too');
   for (let i = 0; i < 14; i++) b.emit('deploy', { unit: u });
   assert.equal(L().raidShip.layers, 30, '10 deployments at most');
   noErrors(b);
@@ -599,6 +607,7 @@ test('Rosa W: Aid + Marvel (keeps Assist Operator); in her skill +2 targets, ASP
   for (const id of ['deputShip', 'miraShip', 'emptyShip']) assert.ok(rb.includes(id), `${id} among her bonds`);
   assert.equal(u.fishUnboundFirst(), false, 'not in the skill: her usual order');
   assert.ok(!u.findBuff('fishModZ:pocaW'));
+  assert.ok(u.s.flags.liftoff && u.s.flags.blockFly, 'Takes Off (the official status) is always on');
   h.runUntil(() => u.skill.active && u.skill.isTimed, 100);
   h.run(0.5);
   assert.equal(u.fishUnboundFirst(), true, 'in the skill: enemies without Bind first');
@@ -697,4 +706,384 @@ test('Viviana V: Glimmering Touch\'s aim follows its target to its new tile (one
   assert.ok(last.t <= aoe.t - 0.7 + 1e-6, `the last re-snap (${last.t}) is before the lock (${aoe.t - 0.7})`);
   assert.deepEqual([aoe.x, aoe.y], [last.x, last.y], 'it explodes where the aim was locked');
   noErrors(b);
+});
+
+test('Typhon V in battle: Takes Off; the Silverash combo (Arts, +3 arrows, Sign), the Pramanix combo (Burn, SP to Pramanix); none without partners', () => {
+  const V = 'uniequip_fishv_typhon';
+  assert.ok(MODZ_INSTALLED.includes(V));
+  const run = (partners) => {
+    const units = [op('char_2012_typhon', V, 2, 9, 4), ...partners.map((id, i) => ({ chessId: id, row: 9, col: 5 + i, dir: 'RIGHT' }))];
+    const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 6, interval: 2 }], 80);
+    const [ty, ...mates] = r.ops;
+    const rains = [], arrows = [];
+    r.b.on('typhonRain', (c) => rains.push(r.b.time));
+    const dd = r.b.dealDamage.bind(r.b);
+    r.b.dealDamage = (a, ...rest) => { const o = rest.find((x) => x && typeof x === 'object' && !x.alive); if (o?.tags?.includes('typhon:rain')) arrows.push(o); return dd(a, ...rest); };
+    r.h.run(75);
+    noErrors(r.b);
+    return { ...r, ty, mates, rains, arrows };
+  };
+  const SV = 'chess_char_5_14_b', PR = 'chess_char_6_02_b';
+  const alone = run([]);
+  assert.equal(alone.ty.profile.dmgType, 'phys', 'no partner: her own damage type');
+  assert.ok(!alone.ty.fishRainExtra && !alone.rec.element.some((e) => e.element === 'burn' && e.source === alone.ty), 'no extra arrows, no Burn');
+  const sv = run([SV]);
+  assert.equal(sv.ty.profile.dmgType, 'arts');
+  assert.equal(sv.ty.fishRainExtra, 3);
+  assert.ok(sv.rains.length > 0, 'she fired a barrage');
+  assert.ok(sv.arrows.length > 0 && sv.arrows.every((d) => d.type === 'arts'), 'the arrows are Arts');
+  assert.ok(alone.arrows.length > 0 && alone.arrows.every((d) => d.type === 'phys'), 'alone: physical');
+  assert.ok(sv.arrows.length / sv.rains.length > alone.arrows.length / alone.rains.length, 'more arrows a barrage with Silverash');
+  // Takes Off (the game's 起飞 status: flags liftoff + blockFly) exactly while her skill is active
+  const lift = rig([op('char_2012_typhon', V, 2, 9, 4)], [{ key: 'enemy_tank', time: 0, count: 4, interval: 2 }], 80);
+  let on = 0, off = 0, wrong = 0;
+  lift.b.on('tick', () => { const f = lift.ops[0].s.flags; const busy = !!lift.ops[0].skill?.active; if (f.liftoff && f.blockFly) on++; else off++; if (!!f.liftoff !== busy) wrong++; });
+  lift.h.run(75);
+  assert.ok(on > 0 && off > 0, `she took off during the skill and landed after it (${on} / ${off} ticks)`);
+  assert.ok(wrong <= 3, `Takes Off follows the skill (${wrong} ticks off by one)`);
+  const pr = run([PR]);
+  assert.equal(pr.ty.profile.dmgType, 'phys', 'Pramanix alone leaves the damage type');
+  const burns = pr.rec.element.filter((e) => e.element === 'burn' && e.source === pr.ty);
+  assert.ok(burns.length > 0 && Math.abs(burns[0].amount - pr.ty.s.atk * 0.05) < pr.ty.s.atk * 0.05 * 0.3, 'about 5 % ATK Burn per attack');
+  assert.ok(pr.rec.sp.some((s) => s.unit === pr.mates[0] && s.reason === 'module' && s.amount === 3), '3 SP to Pramanix');
+});
+
+test('Typhon V in a match: the combos\' Alliances count in the battle input only (they can switch on an Alliance), never in prep', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 21, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty);
+    const sv = ps.newPiece('chess', 'chess_char_5_14_a');     // Silverash the Reignfrost: Kjerag, Investor, Swift
+    const pr = ps.newPiece('chess', 'chess_char_6_02_a');     // Pramanix the Prerita: Kjerag, Arcane
+    ps.board.set('10,4', ty); ps.board.set('10,5', sv);
+    ps.recompute();
+    assert.equal(ps.typhonVCombos().size, 2, 'Typhon and Silverash');
+    assert.ok(!ps.bonds.arcaneShip?.active, 'in prep: Arcane is off');
+    ps.board.set('10,6', pr);
+    ps.recompute();
+    assert.equal(ps.typhonVCombos().size, 3, 'and Pramanix (Arcane, Agile, Precision, Durable: two of them from her combo)');
+    assert.ok(!ps.bonds.arcaneShip?.active, 'in prep: still off (only Pramanix has it)');
+    const before = JSON.stringify(ps.bonds);
+    const input = ps.battleInput();
+    assert.ok(input.bonds.arcaneShip.active, 'in the battle: Pramanix + Typhon + Silverash make [Arcane] (it takes 2)');
+    assert.ok(input.bonds.preciShip.count >= 2 && input.bonds.steadShip.count >= 2, 'the Pramanix combo\'s Precision and Durable count too');
+    const tu = input.units.find((u) => u.uid === ty.uid);
+    assert.ok(tu.grantedBonds.includes('arcaneShip') && tu.grantedBonds.includes('skillfulShip') && tu.grantedBonds.includes('preciShip'), 'on the units');
+    assert.equal(JSON.stringify(ps.bonds), before, 'the player\'s own bonds are untouched');
+    assert.equal(ty.grantedBonds, undefined, 'and so are the pieces');
+    assert.equal(ps.battleInput().bonds.arcaneShip.active, true, 'the same next time');
+    ps.board.delete('10,6');
+    ps.recompute();
+    assert.equal(ps.battleInput().bonds.arcaneShip.count, 2, 'Silverash alone: Typhon + Silverash make 2 [Arcane] (the first tier)');
+    ps.board.delete('10,5');
+    ps.recompute();
+    const last = ps.battleInput();
+    assert.equal(ps.typhonVCombos().size, 0, 'no partner on the board: no combo');
+    assert.ok(!last.bonds.arcaneShip.active, 'and Arcane is off');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V special refresh: obtained as an elite or promoted brings a pick of 3 (Silverash > Kjerag > others), once per copy, x Investor', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 33, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    ps.shop.level = 6;
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    assert.equal(ps.offers.length, 0, 'a normal copy brings nothing');
+    ps.promote(ty);
+    assert.equal(ps.offers.length, 1, 'promoted: one special refresh');
+    const ids = ps.offers[0].slots.map((s) => s.id);
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 3, 'three different operators');
+    const bondsOf = (id) => pieceBonds(ps.gd, { kind: 'chess', id }, h.m.rules);
+    const cls = (id) => (ps.gd.chess(id).charId === 'char_1045_svash2' ? 0 : bondsOf(id).includes('kjeragShip') ? 1 : 2);
+    const classes = ids.map(cls);
+    assert.deepEqual(classes, [...classes].sort(), 'in priority order');
+    assert.ok(classes.filter((c) => c <= 1).length >= 2, 'with the many Kjerag operators in the pool, at least two of the three are Kjerag or Silverash');
+    ps.offers.length = 0;
+    h.m.dispatcher.investRepeat = () => 3;
+    const ty2 = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty2);
+    assert.equal(ps.offers.length, 3, 'a second copy promoted brings its own, and Investor x3 repeats it');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V with a friend (Unite Phase, Final Assault): a partner on the friend\'s board gives Typhon the Alliances, a friend\'s Typhon the same to ours; never to the friend\'s own counts', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const diy = { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } };
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy }, { seat: 1, playerId: 'p_1', name: 'P1', isBot: false, connected: true }];
+  const h = makeMatch({ mode: 'duo', seats, seed: 41, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const a = h.ps('p_0'), b = h.ps('p_1');
+    a.initDiyStock(new Set());
+    const ty = a.acquireChess(T6A, { source: 'buy' });
+    a.promote(ty);
+    a.board.set('10,4', ty);
+    const sv = b.newPiece('chess', 'chess_char_5_14_a');   // Silverash on the FRIEND's board
+    b.board.set('10,4', sv);
+    a.recompute(); b.recompute();
+    assert.equal(a.typhonVCombos().size, 0, 'alone on her own board: no combo');
+    const withFriend = a.typhonVCombos([a, b]);
+    assert.deepEqual([...withFriend.keys()], [ty], 'with the friend\'s Silverash: Typhon only (the friend\'s piece is not ours to give)');
+    assert.deepEqual(withFriend.get(ty).sort(), ['arcaneShip', 'skillfulShip']);
+    assert.equal(b.typhonVCombos([a, b]).get(sv)?.length, 2, 'the friend\'s Silverash gets the two Alliances from our Typhon, in her own call');
+    assert.ok(!(b.typhonVCombos([a, b]).has(ty)), 'and nothing of ours lands on the friend\'s counts');
+  } finally { h.m.dispose(); }
+});
+
+test('Typhon V Degenbrecher combo: a Kjerag Operator (Typhon too) starting a skill brings an assist barrage; an assist does not call another', () => {
+  const V = 'uniequip_fishv_typhon';
+  const run = (partner) => {
+    const units = [op('char_2012_typhon', V, 0, 9, 4), { chessId: 'chess_char_5_14_b', row: 9, col: 5, dir: 'RIGHT' }];
+    if (partner) units.push({ chessId: 'chess_char_6_19_b', row: 9, col: 6, dir: 'RIGHT' });
+    const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 10, interval: 1.5 }], 150, { bonds: { kjeragShip: { count: 4, active: true, tier: 2, layers: 0 } } });
+    const rains = [], starts = [];
+    r.b.on('typhonRain', () => rains.push(r.b.time));
+    r.b.on('skillStart', (c) => starts.push({ t: r.b.time, u: c.unit }));
+    r.h.run(140);
+    noErrors(r.b);
+    return { rains, starts, ty: r.ops[0] };
+  };
+  const none = run(false);
+  assert.equal(none.rains.length, 0, 'no Degenbrecher: no assist barrage (her skill is S1)');
+  const dg = run(true);
+  const kj = dg.starts.filter((s) => s.u.kind === 'op');
+  assert.ok(kj.length > 0 && dg.rains.length > 0, `assist barrages fired: ${dg.rains.length} for ${kj.length} skill starts`);
+  assert.ok(dg.rains.length <= kj.length, 'at most one barrage per skill start, no chain');
+});
+
+test('Typhon V Sign: each barrage spends one (4 Silverash + 2 Pramanix + 2 Degenbrecher), +1 stack to her active Alliances', () => {
+  const V = 'uniequip_fishv_typhon';
+  const units = [op('char_2012_typhon', V, 2, 9, 4), { chessId: 'chess_char_5_14_b', row: 9, col: 5, dir: 'RIGHT' },
+    { chessId: 'chess_char_6_02_b', row: 9, col: 6, dir: 'RIGHT' }, { chessId: 'chess_char_6_19_b', row: 9, col: 7, dir: 'RIGHT' }];
+  const r = rig(units, [{ key: 'enemy_tank', time: 0, count: 8, interval: 1.5 }], 150, { bonds: { kjeragShip: { count: 4, active: true, tier: 2, layers: 0 } } });
+  const rains = [], gains = [];
+  r.b.on('typhonRain', () => rains.push(r.b.time));
+  const al = r.b.addLayers.bind(r.b);
+  r.b.addLayers = (pid, bond, k, reason, o) => { if (reason === 'module' && o?.source === r.ops[0]) gains.push({ bond, k }); return al(pid, bond, k, reason, o); };
+  r.h.run(140);
+  noErrors(r.b);
+  assert.ok(rains.length > 0, 'barrages fired');
+  assert.equal(gains.length, Math.min(rains.length, 8), `one stack a barrage, at most 8 Sign: ${rains.length} barrages, ${gains.length} gains`);
+  assert.ok(gains.every((g) => g.k === 1 && g.bond === 'kjeragShip'), 'one stack to the Alliance she has that is active');
+});
+
+test('Phantom Z: an item that lends an Alliance gives it with no Damazti Isomorph (his piece); the same piece without the module, or another piece, still needs the Isomorph', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', P = 'uniequip_fishz_phatom';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_250_phatom', skillIndex: 1, uniEquipId: P } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 44, lobbyRules: { modZ: [P] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    const gd = ps.gd;
+    const T6B = 'chess_char_6_diy1_b';   // the elite id: the module is active only there
+    const own = new Set(pieceBonds(gd, { kind: 'chess', id: T6B }, h.m.rules));
+    const item = Object.values(h.m.data.items).find((r) => r && !r.canGiveBond && morphBondOf(r) && !own.has(morphBondOf(r)) && gd.bond(morphBondOf(r)));
+    assert.ok(item, 'an item that lends an Alliance Phantom does not have');
+    const plain = Object.values(h.m.data.chess).find((r) => Array.isArray(r.bonds) && !r.bonds.includes(morphBondOf(item)) && r.id !== T6B);
+    const withItem = (id) => pieceBonds(gd, { kind: 'chess', id, items: [{ id: item.id }] }, h.m.rules);
+    assert.ok(withItem(T6B).includes(morphBondOf(item)), 'Phantom: one item is enough');
+    assert.ok(!withItem(plain.id).includes(morphBondOf(item)), 'another piece: one item and no Isomorph is nothing');
+  } finally { h.m.dispose(); }
+});
+
+test('Shining Z: the grant cooldown starts at 0, grows 5 s each time an Immortal is used up, and not when one is given', () => {
+  const { h, b, ops: [s, t] } = rig([op('char_147_shining', 'uniequip_fishz_shining', 0), op('char_293_thorns', null, 0, 9, 5)]);
+  const R = 'fishModZ:immortalReady';
+  assert.ok(s.fishHealFull(t) === false, 'Thorns has Immortal already');
+  b.dealDamage({ source: null, target: t, amount: t.hp * 50, type: 'true', calculation: 'precomputed' });
+  b.removeBuff(t, 'fishModZ:immortal');
+  assert.equal(s.fishHealFull(t), true, 'cooldown 0 at the start: she may grant at once, though one was just used up');
+  h.runUntil(() => !!t.findBuff(R), 20);
+  const t1 = b.time;
+  assert.ok(t.findBuff(R), 'granted again');
+  assert.equal(s.fishHealFull({ findBuff: () => null }), false, 'the grant itself added no cooldown to 0 → now it is the 5 s from the used-up one');
+  assert.ok(!s.fishHealPriority || s.fishHealPriority({ findBuff: () => null }) === 1, 'cooling down: no priority');
+  h.run(5.2);
+  assert.equal(s.fishHealFull({ findBuff: () => null }), true, `ready again 5 s after the grant at ${t1.toFixed(1)}`);
+  noErrors(b);
+});
+
+test('Eunectes Z: DEF from ATK stops at +5000', () => {
+  const { h, b, ops: [u] } = rig([op('char_416_zumama', 'uniequip_fishz_zumama', 0)], []);
+  b.addBuff(u, { key: 'test:atk', mods: { atkFlat: 20000 } });
+  h.run(1);
+  assert.equal(u.findBuff('fishModZ:zumama')?.mods?.defFlat, 5000, 'capped at +5000');
+  noErrors(b);
+});
+
+test('Hellagur Z: a Raid move is a deployment too (one more Waxing), up to 10', () => {
+  const { h, b, ops: [u] } = rig([op('char_188_helage', 'uniequip_fishz_helage', 0)], []);
+  const p = u.persist.fishModZ;
+  assert.equal(p.wax, 1, 'the first deployment counts');
+  b.emit('deploy', { unit: u, initial: false, move: true });
+  assert.equal(p.wax, 2, 'a move counts');
+  for (let i = 0; i < 12; i++) b.emit('deploy', { unit: u, initial: false, move: true });
+  assert.equal(p.wax, 10, 'at most 10');
+  noErrors(b);
+});
+
+test('Fiammetta Z: max HP +100 % while her skill is active, back after it', () => {
+  const { h, b, ops: [f] } = rig([op('char_300_phenxi', 'uniequip_fishz_phenxi', 0)], [{ key: 'enemy_tank', time: 1, count: 1 }], 60);
+  const plain = f.s.maxHp;
+  assert.ok(!f.skill.active);
+  h.runUntil(() => f.skill.active, 40);
+  assert.ok(f.skill.active, 'her skill is active');
+  assert.ok(Math.abs(f.s.maxHp - 2 * plain) < 2, `max HP ${f.s.maxHp} against ${plain}`);
+  f.skill.end('test');
+  h.run(0.2);
+  assert.ok(!f.skill.active, 'the skill ended');
+  assert.ok(Math.abs(f.s.maxHp - plain) < 2, `back to ${f.s.maxHp}`);
+  noErrors(b);
+});
+
+test('Thorns Z: in his skill range +1 more, +1 attack target and Invisible; outside it none of those', () => {
+  const { h, b, ops: [u] } = rig([op('char_293_thorns', 'uniequip_fishz_thorns', 1)], [{ key: 'enemy_tank', time: 1, count: 1 }], 60);
+  assert.ok(!u.s.flags.stealth, 'not Invisible outside the skill');
+  assert.ok(!u.findBuff('fishModZ:thornsSkill'));
+  h.runUntil(() => u.skill.active, 60);
+  h.run(0.2);
+  const k = u.findBuff('fishModZ:thornsSkill');
+  assert.ok(k, 'in the skill');
+  assert.deepEqual({ ...k.mods }, { rangeExtend: 1, maxTargets: 1 });
+  assert.ok(u.s.flags.stealth, 'Invisible in the skill');
+  noErrors(b);
+});
+
+test('Weedy Z: the Water Cannon redeploys 1 % faster per +10 % ATK from buffs (99 at most)', () => {
+  const { h, b, ops: [u] } = rig([op('char_400_weedy', 'uniequip_fishz_weedy', 0)], []);
+  h.run(0.5);
+  assert.equal(u.fishCannonRedeployMul, 1, 'no ATK from buffs: no change');
+  b.addBuff(u, { key: 'test:atk', mods: { atkFlat: u.base.atk * 0.35 } });
+  h.run(0.5);
+  assert.ok(Math.abs(u.fishCannonRedeployMul - 0.97) < 1e-9, `+35 % ATK: 3 steps, ${u.fishCannonRedeployMul}`);
+  b.addBuff(u, { key: 'test:atk2', mods: { atkFlat: u.base.atk * 50 } });
+  h.run(0.5);
+  assert.ok(Math.abs(u.fishCannonRedeployMul - (1 - 0.01 * 99)) < 1e-9, `99 steps at most, ${u.fishCannonRedeployMul}`);
+  noErrors(b);
+});
+
+test('Viviana Z: the explosion deals 300 % ATK Arts; on an enemy already in a Burn burst 600 % ATK x her living Kazimierz Operators', () => {
+  const explosion = (burning) => {
+    const { h, b, rec, ops: [v] } = rig([op('char_4098_vvana', 'uniequip_fishz_vvana', 0)], [{ key: 'enemy_tank', time: 0, count: 1 }]);
+    if (burning) { const e = b.aliveEnemies()[0]; b.addBuff(e, { key: 'burnBurst', duration: 60, tags: ['test'] }); }
+    h.run(30);
+    const hit = rec.damage.find((x) => x.source === v && x.tags?.includes('fishVvana'));
+    assert.ok(hit, burning ? 'an explosion on the burning enemy' : 'an explosion');
+    return hit.amount / v.s.atk;
+  };
+  assert.ok(Math.abs(explosion(false) - 3) < 0.01, '300 % ATK');
+  const k = explosion(true) / 6;
+  assert.ok(Number.isInteger(Math.round(k)) && Math.abs(k - Math.round(k)) < 0.01 && k >= 1, `600 % x ${k.toFixed(2)} living Kazimierz Operators (Viviana is one)`);
+});
+
+test('Eunectes Z: +1 SP per second while an enemy is in her range, also when she blocks nobody (her Defender trait stops all SP otherwise)', () => {
+  // a synthetic board: one enemy parked on the tile beside her, in her 3×3 range and not on her tile, so she blocks nothing
+  const gained = (mod) => {
+    const { h, b, ops: [u] } = rig([op('char_416_zumama', mod, 1)], [{ key: 'enemy_walk', time: 0, count: 1 }], 90);
+    h.run(1);
+    const e = b.aliveEnemies()[0];
+    b.addBuff(e, { key: 'test:park', flags: { noMove: true }, duration: 600 });
+    e.x = u.x + 1; e.y = u.y;
+    h.run(0.2);
+    assert.ok(b.enemiesInKeys(u.rangeKeys, u, { canHitFly: true }).includes(e) || !mod, 'the enemy is in her range');
+    assert.ok(u.s.flags.noSp, 'she blocks nobody: the Defender stop is on');
+    const s0 = u.skill.sp;
+    h.run(3);
+    return u.skill.sp - s0;
+  };
+  assert.ok(Math.abs(gained(null)) < 1e-6, 'without the module: no SP at all');
+  const g = gained('uniequip_fishz_zumama');
+  assert.ok(g > 2.7 && g < 3.3, `with it: +1/s, ${g.toFixed(2)} in 3 s`);
+});
+
+test('Hellagur Z: 1 % Sanctuary per stack (synthetic board: stacks set directly)', () => {
+  const { h, b, ops: [u] } = rig([op('char_188_helage', 'uniequip_fishz_helage', 0)], []);
+  h.run(0.5);
+  assert.ok(!u.findBuff('protect'), 'no stacks: no Sanctuary');
+  u.persist.fishModZ.stacks = 30;
+  h.run(0.5);
+  const p = u.findBuff('protect');
+  assert.ok(p, 'Sanctuary is on');
+  assert.ok(Math.abs((p.value ?? p.data?.value) - 0.3) < 1e-9, `30 stacks = 30 %: ${p.value ?? p.data?.value}`);
+  noErrors(b);
+});
+
+test('Weedy Z: +0.02 SP per second per +10 % ATK from buffs (synthetic board: ATK buff added directly)', () => {
+  const sp = (gain) => {
+    const { h, b, ops: [u] } = rig([op('char_400_weedy', 'uniequip_fishz_weedy', 1)], []);
+    if (gain) b.addBuff(u, { key: 'test:atk', mods: { atkFlat: u.base.atk * gain } });
+    h.run(0.5);
+    const s0 = u.skill.sp;
+    h.run(10);
+    return u.skill.sp - s0;
+  };
+  const plain = sp(0), buffed = sp(0.35);
+  assert.ok(Math.abs(buffed - plain - 0.02 * 3 * 10) < 0.15, `+35 % ATK = 3 steps = +0.6 SP over 10 s: ${plain.toFixed(2)} → ${buffed.toFixed(2)}`);
+});
+
+test('Weedy W: starting a skill sets her Water Cannon\'s redeploy wait to 1 s when more is left, and leaves a shorter wait (synthetic board: stand-in cannon tokens)', () => {
+  const { h, b, ops: [u] } = rig([op('char_400_weedy', 'uniequip_fishw_weedy', 1)], [{ key: 'enemy_walk', time: 0, count: 2, interval: 1 }]);
+  const cannon = (left, owner = u) => { const t = { kind: 'token', defId: 'token_10009_weedy_cannon', ownerUnit: owner, alive: false, fishCannonWait: { at: b.time + left } }; b.allyUnits.push(t); return t; };
+  const longer = cannon(20), shorter = cannon(0.4), other = cannon(20, null);
+  const t0 = b.time;
+  b.emit('skillStart', { unit: u, skill: u.skill });
+  assert.ok(Math.abs(longer.fishCannonWait.at - (t0 + 1)) < 1e-6, 'more than 1 s left: set to 1 s');
+  assert.ok(Math.abs(shorter.fishCannonWait.at - (t0 + 0.4)) < 1e-6, 'less than 1 s left: unchanged');
+  assert.ok(Math.abs(other.fishCannonWait.at - (t0 + 20)) < 1e-6, 'not her cannon: unchanged');
+  noErrors(b);
+});
+
+test('Mod Z / W English texts carry the official-term markup for every status they name (hover terms), and every tag is a real term', () => {
+  const en = JSON.parse(readFileSync(new URL('../public/i18n/en.json', import.meta.url), 'utf8'));
+  const terms = JSON.parse(readFileSync(new URL('../data/terms.json', import.meta.url), 'utf8'));
+  const names = { Cold: 'ba.cold', Frozen: 'ba.frozen', Stunned: 'ba.stun', Bind: 'ba.root', Invisible: 'ba.invisible', Lures: 'ba.attract', Tenacity: 'ba.berserk', Sanctuary: 'ba.protect', Corrosion: 'ba.dt.erosion', 'Nervous Impairment': 'ba.dt.neural', Burn: 'ba.dt.burning', Fragile: 'ba.fragile', 'Takes Off': 'ba.liftoff' };
+  for (const m of MODZ) {
+    const text = en[m.desc];
+    assert.ok(text, `${m.id}: an English text`);
+    for (const [, id] of text.matchAll(/<\$([\w.]+)>/g)) assert.ok(terms[id], `${m.id}: ${id} is an official term`);
+    const bare = text.replace(/<\$[^>]+>.*?<\/>/g, '').replace(/\[[^\]]*\]/g, '');
+    for (const w of Object.keys(names)) assert.ok(!new RegExp(`\\b${w}\\b`).test(bare), `${m.id}: "${w}" should be tagged as ${names[w]}`);
+  }
+});
+
+test('Typhon V does not trigger Viviana V\'s free Nearl or permanent Alliance grants, and excludes her own base card from her special refresh', async () => {
+  const { makeMatch } = await import('./match/harness.js');
+  const T6A = 'chess_char_6_diy1_a', V = 'uniequip_fishv_typhon';
+  const seats = [{ seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T6A]: { charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: V } } }];
+  const h = makeMatch({ mode: 'solo', seats, seed: 33, lobbyRules: { modZ: [V] } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    ps.initDiyStock(new Set());
+    ps.shop.level = 6;
+    const deg = ps.newPiece('chess', 'chess_char_6_19_a'); // Degenbrecher: Viviana V would grant raidShip
+    ps.board.set('10,5', deg);
+    const ty = ps.acquireChess(T6A, { source: 'buy' });
+    ps.promote(ty);
+    assert.equal(ps.modVNearl ?? false, false, 'Typhon V must not consume Viviana V\'s Nearl grant');
+    assert.ok(!ps.allChess().some((p) => ps.gd.chess(p.id)?.charId === 'char_1014_nearl2'), 'no free Nearl the Radiant Knight spawned');
+    assert.equal(deg.grantedBonds, undefined, 'Degenbrecher does not receive Viviana V\'s permanent Raid grant');
+    // verify special refresh excludes Typhon's own base card across many rolls
+    for (let i = 0; i < 20; i++) {
+      ps.offers.length = 0;
+      ps.typhonVRefresh(ty);
+      const ids = ps.offers[0].slots.map((s) => s.id);
+      assert.ok(!ids.includes(T6A), `special refresh must not offer Typhon's own base slot ${T6A}`);
+    }
+  } finally { h.m.dispose(); }
 });
