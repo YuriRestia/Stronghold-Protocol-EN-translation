@@ -587,7 +587,7 @@ const INSTALL = {
   // Combos need that operator on the field this battle (alive or fallen), Viviana too; they last the whole battle:
   //   Mlynar: always full Liberator charge; every [Kazimierz] operator +30 ASPD.   Nearl (the Radiant Knight): she and Viviana
   //   attack what the other's range covers; every [Kazimierz] operator +30 % max HP.   Degenbrecher: Raid redeploys after 1 s
-  //   (all the player's Raid members), he may land on ranged tiles; every [Kazimierz] operator +30 % ATK.
+  //   (all the player's Raid members), she may land on ranged tiles; every [Kazimierz] operator +30 % ATK.
   // [DRAFT: the explosion still goes off if she falls meanwhile; the recorded share is computed at detonation; the free Nearl, the
   // Alliances given to the three and the boss-body landing are match-level pieces (PlayerState), not here]
   uniequip_fishv_vvana(battle, u) {
@@ -659,33 +659,63 @@ const INSTALL = {
     };
     // the aim: follows its target (or, when that dies, the best enemy in range) until the last VVANA_V.lock seconds, then stays put
     let aim = null;
-    const telegraph = () => battle.fx('telegraph', { x: aim.tx, y: aim.ty, r: 2.5, dur: Math.max(0.4, aim.at - battle.time), tiles: diamondAt(aim.tx, aim.ty), id: u.id, skill: 'fishVvanaV', key: `fishVvanaV:${u.id}` });
+    const pp = battle._pp(u.ownerId);
+    const nukeKey = `fishVvanaV:${u.id}`;
+    const shareOf = () => (VVANA_V.base + (has.mly ? VVANA_V.mly : 0) + (has.nearl ? VVANA_V.nearl : 0) + (has.deg ? VVANA_V.deg : 0)) / 100;
+    const nukeDamage = (base) => u.s.atk * 15 + (pp ? Math.max(0, pp.bossDamage - base) * shareOf() : 0);
+    const telegraph = () => battle.fx('telegraph', { x: aim.tx, y: aim.ty, r: 2.5, dur: Math.max(0.4, aim.at - battle.time), tiles: diamondAt(aim.tx, aim.ty), id: u.id, skill: 'fishVvanaV', key: nukeKey });
     battle.on('tick', () => {
       if (aim) {
-        if (battle.time >= aim.at - VVANA_V.lock) return;
-        if (!aim.target?.alive) aim.target = findTarget() || aim.target;
-        const t = aim.target;
-        if (!t?.alive) return;
-        const tx = Math.round(t.x), ty = Math.round(t.y);
-        if (tx !== aim.tx || ty !== aim.ty) { aim.tx = tx; aim.ty = ty; telegraph(); }
+        if (battle.time < aim.at - VVANA_V.lock) {
+          if (!aim.target?.alive) aim.target = findTarget() || aim.target;
+          const t = aim.target;
+          if (t?.alive) {
+            const tx = Math.round(t.x), ty = Math.round(t.y);
+            if (tx !== aim.tx || ty !== aim.ty) { aim.tx = tx; aim.ty = ty; telegraph(); }
+          }
+        }
+        if (battle.sharedBoss) {
+          const val = Math.round(nukeDamage(aim.base));
+          const targetId = aim.target?.id ?? null;
+          if ((val !== aim.lastVal || targetId !== aim.lastTargetId || aim.tx !== aim.lastTx || aim.ty !== aim.lastTy) && battle.time - aim.lastEmitAt >= 0.1 - 1e-9) {
+            aim.lastVal = val; aim.lastTargetId = targetId; aim.lastTx = aim.tx; aim.lastTy = aim.ty; aim.lastEmitAt = battle.time;
+            battle.fx('vvanaNuke', {
+              x: aim.tx, y: aim.ty, key: nukeKey, phase: 'tick', val,
+              left: Math.max(0, Math.round((aim.at - battle.time) * 100) / 100), targetId, id: u.id,
+            });
+          }
+        }
         return;
       }
       if (!up(u) || battle.time < readyAt) return;
       const pick = findTarget();
       if (!pick) return;
       readyAt = battle.time + 50;
-      aim = { target: pick, tx: Math.round(pick.x), ty: Math.round(pick.y), at: battle.time + VVANA_V.delay };
-      telegraph();
-      const pp = battle._pp(u.ownerId);
       const base = pp ? pp.bossDamage : 0;
+      const startVal = Math.round(nukeDamage(base));
+      aim = {
+        target: pick, tx: Math.round(pick.x), ty: Math.round(pick.y), at: battle.time + VVANA_V.delay,
+        base, lastVal: startVal, lastTargetId: pick.id, lastTx: Math.round(pick.x), lastTy: Math.round(pick.y), lastEmitAt: battle.time,
+      };
+      telegraph();
+      if (battle.sharedBoss) {
+        battle.fx('vvanaNuke', {
+          x: aim.tx, y: aim.ty, key: nukeKey, phase: 'start', val: startVal,
+          dur: VVANA_V.delay, left: VVANA_V.delay, targetId: pick.id, id: u.id,
+        });
+      }
       battle.after(VVANA_V.delay, () => {
-        const { tx, ty } = aim; aim = null;
-        const share = (VVANA_V.base + (has.mly ? VVANA_V.mly : 0) + (has.nearl ? VVANA_V.nearl : 0) + (has.deg ? VVANA_V.deg : 0)) / 100;
-        const recorded = pp ? Math.max(0, pp.bossDamage - base) * share : 0;
+        const { tx, ty } = aim;
+        const targetId = aim.target?.id ?? null;
+        aim = null;
+        const amt = nukeDamage(base);
+        if (battle.sharedBoss) {
+          battle.fx('vvanaNuke', { x: tx, y: ty, key: nukeKey, phase: 'det', val: Math.round(amt), targetId, id: u.id });
+        }
         battle.fx('aoe', { x: tx, y: ty, radius: 2, id: u.id, skill: 'fishVvanaV' });
         for (const e of battle.aliveEnemies()) {
           if (Math.abs(Math.round(e.x) - tx) + Math.abs(Math.round(e.y) - ty) > 2) continue;
-          battle.dealDamage({ source: u, target: e, amount: u.s.atk * 15 + recorded, type: 'phys',
+          battle.dealDamage({ source: u, target: e, amount: amt, type: 'phys',
             attackType: 'ADDITION', applyWay: 'NONE', calculation: 'precomputed', tags: ['module', 'fishVvanaV'] });
         }
       }, { owner: u });
