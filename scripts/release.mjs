@@ -29,18 +29,18 @@
 //   5. scripts/deploy-regions.mjs prepare on every server: prints the generation id, the private test URLs and the
 //      activate command. Never activates.
 //
-// A server whose sudo asks for a password (the US one): typed once in a hidden PowerShell prompt, stored encrypted for
-// your Windows user only (DPAPI), fed to `sudo -S` over ssh's stdin. Never on a command line, in the repo or a log.
+// A server whose sudo asks for a password (the US one): typed once in a hidden prompt, stored encrypted for your Windows
+// user only (DPAPI) or in your Mac's Keychain (Linux: not stored, each run asks), fed to `sudo -S` over ssh's stdin. Never on a command line, in the repo or a log.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { parseHosts, formatHosts, shQuote, statusCommand, prepare } from './deploy-regions.mjs';
 import {
   SHARED_LISTS, CLIP_BOUNDS, ASK_ABOVE_BYTES, MAX_PACK_BYTES,
-  parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, mb,
+  parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, macJunk, mb,
 } from './release-art.mjs';
 import { MAX_MANIFEST_FILES } from '../shared/resources.js';
 import * as sudoStore from './release-sudo.mjs';
@@ -57,9 +57,20 @@ const CI_POLL_MS = 30_000;
 /** A pushed commit whose CI run has not appeared after this long has none (e.g. Actions off for the fork). */
 const CI_APPEAR_MS = 5 * 60_000;
 const CAPTURE_MAX = 64 * 1024 * 1024;
-const TAR = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
 
 // ---- pure parts (test/release.test.js) ------------------------------------------------------------------------
+
+/**
+ * The tar that packs the file list on its stdin to its stdout. A Mac's tar would also pack each file's Mac-only data, as
+ * `._name` files beside the real ones: COPYFILE_DISABLE and --no-xattrs turn that off.
+ * @param {string} [platform] @param {Record<string, string | undefined>} [env]
+ */
+export function tarCall(platform = process.platform, env = process.env) {
+  const list = ['-cf', '-', '-T', '-'];
+  if (platform === 'win32') return { cmd: join(env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), args: list, env };
+  if (platform === 'darwin') return { cmd: 'tar', args: ['--no-xattrs', ...list], env: { ...env, COPYFILE_DISABLE: '1' } };
+  return { cmd: 'tar', args: list, env };
+}
 
 /** The command line → options, or { error }. @param {string[]} argv @param {Record<string, string | undefined>} [env] */
 export function parseReleaseArgs(argv, env = process.env) {
@@ -398,7 +409,8 @@ function sendTar(r, root, files, expectBytes) {
   return new Promise((resolve, reject) => {
     const recv = `umask 077; f=$(mktemp "$HOME/sp-release-XXXXXX.tar") || exit 1; head -c ${cap + 1} > "$f"; echo "$f $(wc -c < "$f")"`;
     const ssh = spawn('ssh', [r.host, recv], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-    const tar = spawn(TAR, ['-cf', '-', '-T', '-'], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    const pack = tarCall();
+    const tar = spawn(pack.cmd, pack.args, { cwd: root, env: pack.env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
     let sent = 0, out = '', failed = null;
     const fail = (m) => { if (!failed) { failed = m; tar.kill(); ssh.stdin.destroy(); } };
     tar.stdin.end(`${files.join('\n')}\n`);
@@ -466,6 +478,8 @@ async function artStep(o, runners) {
     plan = artPlan({ needed, pc, server: srv.files, listsDiffer: differingLists(pcSums, srv.sums) });
     say(`  round ${round}: the server has ${srv.files.size} art files; to upload: ${plan.upload.length} files, ${mb(plan.bytes)}`);
     if (round === 1 && plan.kept.length) say(`  kept on purpose (the server's copy is the right one): ${plan.kept.length} files (release-art.mjs KEEP_SERVER_COPY)`);
+    const junk = macJunk(plan.upload);
+    if (junk.length) stop(`files a Mac leaves in folders must not go to the server: ${junk.length} (first: ${junk.slice(0, 5).join(', ')}). Delete them and run again; in a Mac's terminal: find public/assets \\( -name '._*' -o -name .DS_Store \\) -delete`);
     if (plan.nowhere.length) stop(`MISSING ON BOTH PC AND SERVER: ${plan.nowhere.length} files (first: ${plan.nowhere.slice(0, 5).join(', ')}). Fetch or extract them on the PC first.`);
     if (!plan.upload.length) break;
     if (round > ART_ROUNDS) stop(`after ${ART_ROUNDS} uploads the server still differs in ${plan.upload.length} files (first: ${plan.upload.slice(0, 5).join(', ')})`);
@@ -474,7 +488,7 @@ async function artStep(o, runners) {
     if (lists.length) say(`  shared lists replaced (backed up first): ${lists.join(', ')}`);
     if (o.dryRun) { say('  (dry run) nothing uploaded'); break; }
     const odd = plan.upload.filter((f) => /[^\x20-\x7e]/.test(f));
-    if (odd.length) stop(`Windows' tar cannot be trusted with these file names (not plain ASCII): ${odd.slice(0, 5).join(', ')}`);
+    if (odd.length) stop(`tar cannot be trusted with these file names (not plain ASCII): ${odd.slice(0, 5).join(', ')}`);
     if (plan.bytes > MAX_PACK_BYTES) stop(`the pack is ${mb(plan.bytes)}, over the ${mb(MAX_PACK_BYTES)} cap: the list is wrong, not the release`);
     if (plan.bytes > ASK_ABOVE_BYTES && !(await ask(`  The pack is ${mb(plan.bytes)} (over 1 GB). Upload it?`))) stop('upload declined');
     if (!(srv.homeFree > plan.bytes * 1.2 + 1e9 && srv.appFree > plan.bytes * 1.2 + 1e9)) stop(`not enough free space on ${r.host} for ${mb(plan.bytes)} (home ${mb(srv.homeFree)}, app ${mb(srv.appFree)} free)`);
@@ -575,7 +589,8 @@ export async function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// realpath: node runs the real file, also when the folder is reached through a link (on a Mac, /tmp and /var are links)
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {
     console.error(`\n[release] stopped: ${e instanceof Stop ? e.message : e?.stack || e}`);
     console.error('Players are not affected: nothing is activated. Fix the cause and run the same command again.');
