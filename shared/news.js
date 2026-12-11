@@ -97,3 +97,44 @@ export function newsEntry(news, chain) {
   for (const code of [...chain, 'en']) if (news.langs[code]) return news.langs[code];
   return null;
 }
+
+const VER_ID_RE = /^(\d+(?:\.\d+)*)(?:-(\d+))?$/;
+const parseNewsTuple = (id) => {
+  const m = VER_ID_RE.exec(String(id || '').trim());
+  if (!m) return null;
+  return [...m[1].split('.').map(Number), m[2] ? Number(m[2]) : 0];
+};
+
+/**
+ * Compare two numeric news ids (`0.3.4-13` vs `0.3.4-2`): returns `-1`, `0`, or `1`, or `null` when either id is a
+ * custom non-version string.
+ * @param {string} a @param {string} b @returns {-1 | 0 | 1 | null}
+ */
+export function compareNewsId(a, b) {
+  const ta = parseNewsTuple(a);
+  const tb = parseNewsTuple(b);
+  if (!ta || !tb) return null;
+  const len = Math.max(ta.length, tb.length);
+  for (let i = 0; i < len; i++) {
+    const va = ta[i] ?? 0;
+    const vb = tb[i] ?? 0;
+    if (va !== vb) return va < vb ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Pick between the release's committed news and the server's live `logs/news.json` (`live`), preferring whichever is
+ * newer (YuriRestia#40). Same version id, newer live id, or custom non-version live id: live wins (allows hotfix edits
+ * and urgent announcements). Older live id left on disk after a release upgrade: committed wins.
+ * @template {{ id: string }} T
+ * @param {T | null | undefined} committed
+ * @param {T | null | undefined} live
+ * @returns {T | null}
+ */
+export function pickNewerNews(committed, live) {
+  if (!committed) return live ?? null;
+  if (!live) return committed;
+  const cmp = compareNewsId(live.id, committed.id);
+  return cmp === null || cmp >= 0 ? live : committed;
+}

@@ -61,3 +61,12 @@ test('sell-singles sells the hand\'s low-tier single copies from its round on, a
   assert.deepEqual(run(8), []);
   assert.deepEqual(run(9), [1], 'the pair of t2 and the tier-3 single stay');
 });
+
+test('rlbot (#197 I7) starts as evobot\'s tactics under its own id, and is not yet a room choice', () => {
+  assert.ok(Object.hasOwn(BOT_STRATEGIES, 'rlbot'));
+  assert.equal(builtinBotStrategy('rlbot').id, 'rlbot');
+  assert.deepEqual(profileOf('rlbot').tactics, BEST.tactics);
+  assert.ok(!ROOM_BOTS.some((b) => b.id === 'rlbot'), 'the AI popup lists it only once it differs from evobot');
+  // the same seed plays the same match as evobot (identical tactics), and evobot itself is unchanged
+  assert.equal(playOut('rlbot', 7), playOut('evobot', 7));
+});

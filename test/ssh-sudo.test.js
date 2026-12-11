@@ -2,6 +2,11 @@
 // deploy-regions.mjs — and deploy-regions' use of it. No real ssh: spawn and the password store are fakes.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as sudoStore from '../scripts/release-sudo.mjs';
 import { sudoLine, hostRunner, sudoRunners } from '../scripts/ssh-sudo.mjs';
 import { main, runnerIo, statusCommand, newsUploadCommand } from '../scripts/deploy-regions.mjs';
 import { sudoLine as releaseSudoLine } from '../scripts/release.mjs';
@@ -121,6 +126,70 @@ describe('sudoRunners', () => {
     const { store, log } = fakeStore({ stored: RIGHT });
     assert.throws(() => run(['down'], { spawn, store }), /down: ssh failed: ssh: connect to host down/);
     assert.deepEqual(log, []);
+  });
+});
+
+describe('Linux and macOS: the password is asked on each run, never stored', () => {
+  const linux = { platform: 'linux' };
+  const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
+
+  test('nothing is ever loaded or deleted, and no Windows folder is needed', () => {
+    assert.equal(sudoStore.load('us', linux), null);
+    assert.deepEqual(sudoStore.forget('us', linux), []);
+    assert.deepEqual(sudoStore.forget(undefined, linux), []);
+  });
+
+  test('it is typed in the terminal and comes back through a pipe, never on a command line', () => {
+    let call;
+    const run = (cmd, args, opts) => { call = { cmd, args, opts }; return { status: 0, stdout: RIGHT }; };
+    assert.equal(sudoStore.askAndRemember('us', { ...linux, run }), RIGHT);
+    assert.equal(call.cmd, 'sh');
+    assert.deepEqual(call.args.slice(0, 3), ['-c', sudoStore.ASK_SH, 'sh']);
+    assert.match(call.args[3], /sudo password for us \(not stored/);
+    assert.equal(call.args[4], '/dev/tty');
+    assert.deepEqual(call.opts.stdio, ['inherit', 'pipe', 'inherit']);
+  });
+
+  test('nothing typed, no terminal, no sh, a bad host name: each stops with its reason', () => {
+    const ask = (r, host = 'us') => () => sudoStore.askAndRemember(host, { ...linux, run: () => r });
+    assert.throws(ask({ status: 3, stdout: '' }), /no password typed/);
+    assert.throws(ask({ status: 4, stdout: '' }), /could not ask .* \(exit 4\)/);
+    assert.throws(ask({ status: null, stdout: '', error: new Error('spawn sh ENOENT') }), /could not ask .*ENOENT/);
+    assert.throws(ask({ status: 0, stdout: RIGHT }, 'us; rm'), /not an ssh host name/);
+  });
+
+  test('the messages never say it is remembered', () => {
+    const { spawn } = fakeSpawn();
+    const { store } = fakeStore({ typed: [RIGHT] });
+    const said = [];
+    const m = sudoRunners([{ host: 'us' }], { spawn, store: { ...store, remembers: false }, interactive: true, say: (s) => said.push(s) });
+    assert.equal(m.get('us').hasPassword, true);
+    assert.deepEqual(said, ['[sudo] us: using the password just typed (for this run only, not stored)']);
+    assert.throws(() => sudoRunners([{ host: 'us' }], { ...quiet, spawn, store: { ...fakeStore().store, remembers: false }, interactive: false }), /run this in a terminal to type it$/);
+  });
+
+  // ASK_SH under a real sh: a file stands in for the terminal, a shell function for stty (it logs what it was asked)
+  test('the prompt script: echo off while typing, restored after, the line printed as typed', { skip: !hasSh && 'no sh here' }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sp-ask-'));
+    const tty = join(dir, 'tty').replaceAll('\\', '/');
+    const stty = 'stty() { if [ "$1" = -g ]; then echo SAVED; else echo "stty $1" >&2; fi; }\n';
+    const ask = (typed) => {
+      writeFileSync(tty, typed);
+      const r = spawnSync('sh', ['-c', stty + sudoStore.ASK_SH, 'sh', 'Password: ', tty], { encoding: 'utf8' });
+      return { status: r.status, out: r.stdout, err: r.stderr };
+    };
+    try {
+      const odd = ' p\\w $x `y` "z" \' % ';
+      const r = ask(`${odd}\nnext line\n`);
+      assert.deepEqual([r.status, r.out], [0, odd], 'spaces, backslashes and quotes arrive untouched');
+      assert.equal(r.err, 'stty -echo\nPassword: \nstty SAVED\n');
+      assert.ok(!r.err.includes(odd), 'the password is not shown');
+      const empty = ask('\n');
+      assert.deepEqual([empty.status, empty.out], [3, '']);
+      assert.match(empty.err, /stty SAVED\n$/, 'restored when nothing is typed');
+      rmSync(tty);
+      assert.equal(spawnSync('sh', ['-c', stty + sudoStore.ASK_SH, 'sh', 'x', tty], { encoding: 'utf8' }).status !== 0, true, 'no terminal');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

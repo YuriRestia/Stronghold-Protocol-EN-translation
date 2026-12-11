@@ -3,6 +3,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,7 +16,7 @@ import {
 import { MAX_MANIFEST_FILES, isPreloadFile } from '../shared/resources.js';
 import { prepareCommand, statusCommand, sudoCheckCommand } from '../scripts/deploy-regions.mjs';
 import {
-  nextNewsId, draftNews, editorText, parseEditorText, newsFromEdit, builtInNews, newsFile, newsDraftFile, untranslatedLines, bumpNews, NEWS_FILE_MAX,
+  nextNewsId, draftNews, editorText, parseEditorText, newsFromEdit, builtInNews, newsFile, newsDraftFile, untranslatedLines, bumpNews, NEWS_FILE_MAX, editInTerminal,
 } from '../scripts/release-news.mjs';
 import { newsProblems, NEWS_MAX_POINTS } from '../shared/news.js';
 
@@ -319,6 +320,45 @@ describe('update news draft (release-news.mjs)', () => {
     assert.deepEqual(Object.keys(news.langs), ['en', 'zh', 'ja', 'ko', 'zh-TW']);
     assert.deepEqual([news.langs.ja.highlights, news.langs.ja.points, news.langs.ja.title], [['Ann new'], ['ja P'], 'Update 1-2']);
     assert.deepEqual(newsProblems(news), []);
+  });
+
+  describe('the editor on Linux and macOS', () => {
+    /** Which editors were tried, given the ones installed, and the prompt shown. */
+    const open = async (env, installed) => {
+      const tried = [];
+      let asked = '';
+      const run = (cmd, args, opts) => {
+        assert.deepEqual([cmd, args[0], args[2], args[3], opts.stdio], ['sh', '-c', 'sh', '/tmp/a b.txt', 'inherit']);
+        const name = args[1].replace(' "$1"', '');
+        tried.push(name);
+        return { status: installed.includes(name) ? 0 : 127 };
+      };
+      await editInTerminal('/tmp/a b.txt', async (q) => { asked = q; return ''; }, { env, run });
+      return { tried, asked };
+    };
+
+    test('$VISUAL, then $EDITOR, then nano, then vi; one not installed falls through', async () => {
+      assert.deepEqual((await open({ VISUAL: 'code --wait', EDITOR: 'vim' }, ['code --wait', 'vim'])).tried, ['code --wait']);
+      assert.deepEqual((await open({ VISUAL: 'gone', EDITOR: 'vim' }, ['vim'])).tried, ['gone', 'vim']);
+      assert.deepEqual((await open({}, ['nano'])).tried, ['nano']);
+      const r = await open({ VISUAL: ' ', EDITOR: 'nano' }, ['vi']);
+      assert.deepEqual(r.tried, ['nano', 'vi'], 'each is tried once');
+      assert.match(r.asked, /Opened \/tmp\/a b\.txt in vi\./);
+    });
+
+    test('no editor at all: the file to edit by hand is named', async () => {
+      assert.match((await open({}, [])).asked, /No editor found \(set \$EDITOR\)\. Edit \/tmp\/a b\.txt in another window/);
+    });
+
+    test('a real shell runs an editor with arguments on a path with a space', { skip: spawnSync('sh', ['-c', 'exit 0']).status !== 0 && 'no sh here' }, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'sp edit-'));
+      const file = join(dir, 'news.txt').replaceAll('\\', '/');
+      try {
+        writeFileSync(file, 'before');
+        await editInTerminal(file, async () => '', { env: { EDITOR: 'printf after >' } });
+        assert.equal(readFileSync(file, 'utf8'), 'after');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
   });
 
   describe('bumpNews', () => {

@@ -6,12 +6,13 @@
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { gotoMock } from '../e2e/mockPage.mjs';
 import { OUT } from '../e2e/client.mjs';
+import { gpuArgs } from '../../tools/perfbench.mjs';
 
-const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const ENABLED = process.env.SP_E2E === '1' && existsSync(CHROME);
+const CHROME = process.env.CHROME_PATH || ['/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync);
+const ENABLED = process.env.SP_E2E === '1' && !!CHROME;
 
 describe('the shared deck popup (GitHub #132, mock harness, headless Chrome)', { skip: !ENABLED && 'set SP_E2E=1 (and have Chrome) to run' }, () => {
   let srv;
@@ -22,11 +23,11 @@ describe('the shared deck popup (GitHub #132, mock harness, headless Chrome)', {
     const puppeteer = (await import('puppeteer-core')).default;
     srv = await startServer({ port: 0, host: '127.0.0.1', quiet: true });
     base = `http://127.0.0.1:${srv.port}`;
-    browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio', '--no-sandbox'] });
+    browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio', '--no-sandbox', ...gpuArgs()] });
   });
   after(async () => { await browser?.close(); await srv?.close(); });
 
-  test('the 牌库 button asks for the deck and shows it by class', async () => {
+  test('the 牌库 button asks for the deck and shows it by class, closing on [x], backdrop click and Esc (#78)', async () => {
     const page = await browser.newPage();
     await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
     await gotoMock(page, `${base}/dev/game-mock.html?shot=1&phase=PREP&render=fallback`);
@@ -60,13 +61,44 @@ describe('the shared deck popup (GitHub #132, mock harness, headless Chrome)', {
     assert.equal(got.ops, n);
     assert.ok(got.groups >= 2);
     assert.equal(got.out, Math.ceil(n / 4));
+    mkdirSync(OUT, { recursive: true });
     await page.screenshot({ path: `${OUT}/deck-popup.png` });
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('.deck__op'));
-    // GitHub #169: the popup also closes with its corner × (Esc can leave browser fullscreen instead)
+    // GitHub #169 / #78: mounted outside .shopbar with pointer-events: auto and full viewport sizing (even when .gm.is-deploy-partial is set)
     await page.click('[data-testid="shop-deck"]');
     await page.waitForSelector('.deck [data-testid="modal-close"]');
-    await page.click('.deck [data-testid="modal-close"]');
+    const hit = await page.evaluate(() => {
+      const gm = document.querySelector('.gm');
+      gm?.classList.add('is-deploy-partial');
+      const modal = document.querySelector('.modal');
+      const btn = document.querySelector('.deck [data-testid="modal-close"]');
+      const mr = modal.getBoundingClientRect().toJSON();
+      const br = btn.getBoundingClientRect().toJSON();
+      const cx = br.left + br.width / 2;
+      const cy = br.top + br.height / 2;
+      const top = document.elementFromPoint(cx, cy);
+      return {
+        insideShopbar: !!modal.closest('.shopbar'),
+        modalPE: getComputedStyle(modal).pointerEvents,
+        btnPE: getComputedStyle(btn).pointerEvents,
+        modalRect: mr,
+        btnCenter: { cx, cy },
+        hitInsideClose: !!top?.closest?.('[data-testid="modal-close"]'),
+      };
+    });
+    assert.equal(hit.insideShopbar, false, 'DeckModal is mounted outside .shopbar');
+    assert.equal(hit.modalPE, 'auto');
+    assert.equal(hit.btnPE, 'auto');
+    assert.ok(hit.modalRect.width >= 1919 && hit.modalRect.height >= 1079, `modal spans viewport: ${JSON.stringify(hit.modalRect)}`);
+    assert.equal(hit.hitInsideClose, true, 'real pointer hit at close button center lands on close button');
+    // Real mouse click on [x] closes it
+    await page.mouse.click(hit.btnCenter.cx, hit.btnCenter.cy);
+    await page.waitForFunction(() => !document.querySelector('.deck'));
+    // Re-open and close via real mouse click on backdrop
+    await page.click('[data-testid="shop-deck"]');
+    await page.waitForSelector('.deck');
+    await page.mouse.click(10, 10);
     await page.waitForFunction(() => !document.querySelector('.deck'));
   });
 });

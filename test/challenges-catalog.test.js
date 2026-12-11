@@ -14,26 +14,44 @@ test('ids are unique and every instance is rated unless it says it has no source
 
 test('conditions check the facts, and unknown is not failed', () => {
   const f = facts();
-  assert.equal(BY_ID.get('risk>=6').test(f), true);
-  assert.equal(BY_ID.get('risk>=10').test(f), false);
-  assert.equal(BY_ID.get('bond:yanShip>=300').test(f), true);
-  assert.equal(BY_ID.get('bond:yanShip>=500').test(f), false);
+  assert.equal(BY_ID.get('difficulty>=3').test(f), true);
+  assert.equal(BY_ID.get('difficulty>=1').test(f), true);
+  assert.equal(BY_ID.get('difficulty>=3').test({ ...f, difficulty: 2 }), false);
+  assert.equal(BY_ID.get('difficulty>=3').test({ ...f, difficulty: 0 }), null, 'unknown difficulty is not failed');
   assert.equal(BY_ID.get('tag:ccBoss>=2').test(f), true);
-  assert.equal(BY_ID.get('leaks<=5').test(f), true);
+  assert.equal(BY_ID.get('tag:ccBoss>=3')?.test(f) ?? false, false);
+  assert.equal(BY_ID.get('humans>=2').test(f), false);
+  assert.equal(BY_ID.get('bond:yanShip>=300').test({ ...f, layers: { yanShip: 310 } }), true, 'the end-of-match Alliance lines stay until the "at any point" ones');
+  assert.equal(BY_ID.get('bond:yanShip>=500').test({ ...f, layers: { yanShip: 310 } }), false);
+  assert.equal(BY_ID.get('noLpLost').test(f), true);
   assert.equal(check([BY_ID.get('win'), BY_ID.get('noLpLost')], facts({ lpLost: null })), null);
-  assert.equal(check([BY_ID.get('win'), BY_ID.get('risk>=15')], f), false);
-  assert.equal(BY_ID.get('bossSeconds<=60').test(f), null, 'not recorded: unknown, never failed');
-  assert.equal(BY_ID.get('bossSeconds<=60').test({ ...f, bossSeconds: 45.5 }), true);
-  assert.equal(BY_ID.get('bossSeconds<=30').test({ ...f, bossSeconds: 45.5 }), false);
+  assert.equal(check([BY_ID.get('win'), BY_ID.get('humans>=4')], f), false);
+  assert.equal(BY_ID.get('merges>=2').test({ ...f, stats: { merges: 3 } }), true);
+  assert.equal(BY_ID.get('merges>=4').test({ ...f, stats: { merges: 3 } }), false);
+  assert.equal(BY_ID.get('merges>=2').test({ ...f, stats: { merges: null } }), null);
+  // cheats: "no cheats other than …" reads the cheat rules in force
+  const only = (keys) => ({ ...f, cheats: keys.length > 0, cheatKeys: keys });
+  assert.equal(BY_ID.get('noCheats').test(only([])), true);
+  assert.equal(BY_ID.get('cheatsOnly:mods').test(only(['modZ'])), true);
+  assert.equal(BY_ID.get('cheatsOnly:mods').test(only(['modZ', 'bigStacks'])), false);
+  assert.equal(BY_ID.get('cheatsOnly:items').test(only(['transmitterPlus', 'isoPlus'])), true);
+  assert.equal(BY_ID.get('cheatsOnly:items').test(only(['modZ'])), false);
+  assert.equal(BY_ID.get('cheatsOnly:items').test({ ...f, cheatKeys: undefined }), null);
 });
 
 test('compatibility', () => {
   const win = BY_ID.get('win');
-  assert.equal(compatible([win], BY_ID.get('bond:yanShip>=300')), true);
-  assert.equal(compatible([win, BY_ID.get('bond:yanShip>=300')], BY_ID.get('bond:yanShip>=500')), false);
+  assert.equal(compatible([win], BY_ID.get('difficulty>=3')), true);
+  assert.equal(compatible([win, BY_ID.get('difficulty>=2')], BY_ID.get('difficulty>=3')), false, 'one difficulty line');
   assert.equal(compatible([win, BY_ID.get('solo')], BY_ID.get('humans>=2')), false);
-  assert.equal(compatible([win, BY_ID.get('risk>=6')], BY_ID.get('tag:ccBoss>=1')), false);
-  assert.equal(compatible([win], BY_ID.get('risk>=6')), true);
+  assert.equal(compatible([win, BY_ID.get('humans>=2')], BY_ID.get('solo')), false);
+  assert.equal(compatible([win, BY_ID.get('noCheats')], BY_ID.get('cheatsOnly:mods')), false);
+  assert.equal(compatible([win, BY_ID.get('cheatsOnly:mods')], BY_ID.get('cheatsOnly:items')), false);
+  assert.equal(compatible([win, BY_ID.get('cheatsOnly:mods')], BY_ID.get('difficulty>=3')), true);
+  const any = resolve('tagAny:ccBoss>=1,ccSwift>=1');
+  assert.ok(any, 'a tag-any line resolves');
+  assert.equal(compatible([win, BY_ID.get('tag:ccBoss>=1')], any), false, 'a tag-any line and a single line of the same tag: one of them');
+  assert.equal(compatible([win], any), true);
 });
 
 test('facts from a client record; a quit record has none', () => {

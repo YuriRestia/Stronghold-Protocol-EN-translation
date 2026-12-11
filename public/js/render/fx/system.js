@@ -13,6 +13,7 @@ import { FxRings } from './rings.js';
 import { FxArrivals } from './arrivals.js';
 import { FxSim } from './simfx.js';
 import { FxZones } from './zones.js';
+import { FxNukeCounter } from './nukeCounter.js';
 
 export class FxSystem {
   /**
@@ -74,6 +75,9 @@ export class FxSystem {
     this.vignette.alpha = 0;
     ctx.layers.screen.addChild(this.vignette);
     this.vigT = 0;
+    this._nukes = new Map();
+    this._worldShake = { x: 0, y: 0 };
+    this._nukeFlash = null;
     this.time = 0;
     this._p = { x: 0, y: 0, s: 0, depth: 0 };
     this._q = { x: 0, y: 0, s: 0, depth: 0 };
@@ -113,6 +117,7 @@ export class FxSystem {
     this.areas.clear();
     this.domainGfx.clear();
     this.tintT = 0; this.tintSprite.alpha = 0;
+    this._clearNukeCounters();
   }
 
   update(dt) {
@@ -130,6 +135,7 @@ export class FxSystem {
     this._updateLabels(dt);
     this._updateDomains(dt);
     this._updateTileFlashes(dt);
+    this._updateNukeCounters(dt);
     if (this.tintT > 0) {
       this.tintT = Math.max(0, this.tintT - dt);
       const size = this.ctx.screenSize();
@@ -162,13 +168,14 @@ export class FxSystem {
     this.tileGfx.destroy();
     this.domainGfx.destroy();
     this.tintSprite.destroy();
+    if (this._nukeFlash) { this._nukeFlash.destroy(); this._nukeFlash = null; }
     for (const list of this._numPools.values()) for (const t of list) t.text.destroy();
     this._numPools.clear();
   }
 }
 
-const FX_PARTS = [FxParticles, FxProjectiles, FxBeams, FxLocks, FxNumbers, FxRings, FxArrivals, FxSim, FxZones];
-const FX_METHOD_ORDER = ["quality","load","maxParticles","rich","_room","_ts","_groundZ","particle","_o","_freeParticle","_updateParticles","_proj","_onGround","_chest","_bodyPt","burst","attack","_takeProj","_dressProj","_releaseProj","_updateProjs","_shotPoint","_stepShot","_stepBoomerang","_stepMortar","_mote","_puff","_muzzle","_impact","_catch","mortar","_landed","_beam","_updateBeams","_flame","_freeFlame","_updateFlames","_lock","_touchLocks","_nearestLock","_releaseLock","_freeLock","_updateLocks","damage","_slash","heal","resourceNumber","officialNumber","number","_growFits","_numSlotPx","_layoutNums","_layoutNumsOnce","_sizeNum","_fadeNum","_takeNum","_releaseNum","_updateNums","ring","_updateRings","skill","_aura","_updateAuras","deploy","promote","death","crateBreak","_viewOf","_where","_point","simFx","explosion","smoke","streak","strike","numberAt","_updateLabels","zone","_freeZone","_updateZones","tileFlash","_updateTileFlashes","domainField","areaField","_updateDomains","_drawAreas","flashScreen","snowfall","leak","pop","_updatePops"];
+const FX_PARTS = [FxParticles, FxProjectiles, FxBeams, FxLocks, FxNumbers, FxRings, FxArrivals, FxSim, FxZones, FxNukeCounter];
+const FX_METHOD_ORDER = ["quality","load","maxParticles","rich","_room","_ts","_groundZ","particle","_o","_freeParticle","_updateParticles","_proj","_onGround","_chest","_bodyPt","burst","attack","_takeProj","_dressProj","_releaseProj","_updateProjs","_shotPoint","_stepShot","_stepBoomerang","_stepMortar","_mote","_puff","_muzzle","_impact","_catch","mortar","_landed","_beam","_updateBeams","_flame","_freeFlame","_updateFlames","_lock","_touchLocks","_nearestLock","_releaseLock","_freeLock","_updateLocks","damage","_slash","heal","resourceNumber","officialNumber","number","_growFits","_numSlotPx","_layoutNums","_layoutNumsOnce","_sizeNum","_fadeNum","_takeNum","_releaseNum","_updateNums","ring","_updateRings","skill","_aura","_updateAuras","deploy","promote","death","crateBreak","_viewOf","_where","_point","simFx","explosion","smoke","streak","strike","numberAt","_updateLabels","zone","_freeZone","_updateZones","tileFlash","_updateTileFlashes","domainField","areaField","_updateDomains","_drawAreas","flashScreen","snowfall","leak","pop","_updatePops","nukeCounter","_updateNukeCounters","_clearNukeCounters","worldShakeOffset"];
 
 for (const key of FX_METHOD_ORDER) {
   let found = null;

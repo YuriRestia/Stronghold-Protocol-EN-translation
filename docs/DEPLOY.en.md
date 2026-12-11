@@ -343,7 +343,7 @@ Deployment notes:
 - A page and its server must be the same build, so every server deploys the same generation id and commit. On your own PC, run `node scripts/deploy-regions.mjs deploy --hosts main-server,other-server:no-art`. It prepares the new generation on every server and only switches once all have succeeded. If any server fails, players aren't affected. `:no-art` marks a server that doesn't download art. To test a release privately on the real servers first, split it: `prepare --hosts …` starts the new generation everywhere without sending anyone there and prints its id and test addresses (`https://main-domain/_build/<id>/`, plus `?region=<id>` for each other server); `activate <id> --hosts …` then switches every server, and refuses without switching any if the generation isn't ready on all of them. A prepared generation that isn't activated within 4 hours is stopped. The servers link up (combined online count, cross-server matchmaking) only after activate.
 - Don't run `generations.mjs deploy` or `rollback` on one server alone: the new generation would exist only there, and pages from it couldn't reach the other server. `generations.mjs status` and `deploy` warn when this happens; another `deploy-regions.mjs` deploy fixes it.
 - Notices must reach every server too: `node scripts/deploy-regions.mjs announce --hosts … --minutes 5 "…"`.
-- (fork) The whole PC side of a release in one command, in the project folder on `dev-0.2`: `node scripts/release.mjs`. It folds the changelog fragments, drafts the live update news from them for you to edit in Notepad, pushes `dev-0.2`, waits for GitHub's checks (`--skip-ci`, or answering y, ships anyway), uploads only the art the art server lacks and checks that nothing the release lists is missing there, then runs `prepare` on every server and prints the `activate` command, and the `news` command to run right after it (live news reaches every generation, so it waits for the switch). It never activates. `--dry-run` does every read (server status, art list, CI) and changes nothing. A server whose sudo asks for a password: you type it once; it's stored encrypted for your Windows user only (DPAPI), and `--forget-sudo` deletes it. `node scripts/deploy-regions.mjs` (status, prepare, activate, deploy, announce, news) uses the same stored password, and takes `--forget-sudo` too.
+- (fork) The whole PC side of a release in one command, in the project folder on `dev-0.2`: `node scripts/release.mjs`. It folds the changelog fragments, drafts the live update news from them for you to edit in Notepad (Linux and macOS: `$VISUAL` or `$EDITOR`, else nano or vi), pushes `dev-0.2`, waits for GitHub's checks (`--skip-ci`, or answering y, ships anyway), uploads only the art the art server lacks and checks that nothing the release lists is missing there, then runs `prepare` on every server and prints the `activate` command, and the `news` command to run right after it (live news reaches every generation, so it waits for the switch). It never activates. `--dry-run` does every read (server status, art list, CI) and changes nothing. A server whose sudo asks for a password: you type it once; it's stored encrypted for your Windows user only (DPAPI), and `--forget-sudo` deletes it. On Linux and macOS nothing is stored: each run asks for it. `node scripts/deploy-regions.mjs` (status, prepare, activate, deploy, announce, news) uses the same stored password, and takes `--forget-sudo` too.
 - The servers talk over signed HTTPS, so no firewall change is needed. While that link is down each server matches locally, and joining by key still works.
 - If the first server goes down, new visitors can't load the page. Pages already open and matches on other servers keep running.
 
@@ -628,6 +628,11 @@ The server log says `[records] match records on: <folder>` at start. Every finis
 co-op match). The file and folder times are set to that day's midnight (UTC), so an archive of the folder doesn't date the matches either. Test rooms are never recorded. Any set of these files is a valid data set: to share your data, zip a
 day's folder (or several) and send it.
 
+**Disk usage cap**: `SP_RECORDS_MAX_MB` (default `100`). After every match write, and once at startup, the server
+deletes the oldest records — whole day-folders first, then individual files within the oldest remaining day — until
+the folder is back at or under the cap; lowering the value takes effect on the next restart. This only runs while
+the server process is up; it is not a separate background job.
+
 **What a record holds**: the app version and the date; the mode, difficulty, lobby rules, the content hash of plugin
 rooms, and the seed; per seat (`s0`–`s3`): human or AI, strategy, rounds passed, title and the end-screen statistics;
 the outcome; every action that changed the game, in order, without times (buys, sells, refreshes, level-ups, moves,
@@ -645,3 +650,23 @@ same numbers as JSON; `--verify` replays each recorded normal battle from its sp
 gives the recorded result. A record of this version that differs is an error; records of other versions are replayed
 too, but a gameplay change between versions may explain a difference, so theirs are listed apart as "maybe" and do not
 fail.
+
+**Admin dashboard** (fork, GitHub #249): a browser page at `/admin/` to download and delete records without ssh-ing
+in. Off by default — set `SP_ADMIN_TOKENS` to `name:token` pairs separated by commas to turn it on, e.g.
+`SP_ADMIN_TOKENS=fish:<30+ random characters>,yuri:<30+ random characters>`; each token must be at least 20
+characters, or the server refuses to start the dashboard at all (loudly, at startup) rather than accept a weak one.
+Open `/admin/` and log in with one of those names and its token — a password manager can save the pair like any
+other login form, and the token field stays masked on screen either way.
+
+- `SP_ADMIN=off` turns the dashboard off regardless of `SP_ADMIN_TOKENS` — a separate kill switch for when you are
+  not sure it is ready for your server, without losing the tokens you already generated. Unset `SP_ADMIN_TOKENS`
+  has the same effect (the whole path 404s, exactly like the plugin studio when `SP_STUDIO=off`), but keeps nothing
+  to restore if you turn it back on.
+- Every request to `/admin/` must be HTTPS, or come from the local network — plain HTTP from the open internet gets
+  a plain 403, so a login token or the session cookie it grants never has a path to leak in the clear.
+- The page charts how much disk space (or how many games) the match records folder is using, one bar per day; drag
+  across the chart to select a day range, then "Download selected" (or "download all time" / "last 7 days") for a
+  zip of just those days.
+- "Delete the records I just downloaded" removes exactly the files that completed download covered — never a
+  blanket wipe, and only for the admin session that made it.
+- Every login, download and delete is written to the server log with the admin's name.

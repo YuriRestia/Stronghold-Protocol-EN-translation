@@ -3,9 +3,12 @@
 // by `botbench --records`, GitHub #207). Prints the current best against each measurable goal line of #197.
 //
 // Not every goal is measured yet (see UNMEASURED below) -- those are printed with the reason, never silently
-// skipped. Definitions (does Funds include level-ups? peak or final Stacks? which action counts as a Transmitter
-// use?) are being confirmed against orca's `fish-edition/untracked/rlbot-2026-11/` scripts (#197 comment,
-// 2026-11-27); numbers here may not match the baseline column exactly until that's settled.
+// skipped. Definitions per orca's #197 comments (2026-11-27, 2026-11-30, reading `fish-edition/untracked/
+// rlbot-2026-11/`'s scripts): Funds = buy + non-free refresh + levelUp; Stacks/member-count goals are the PEAK
+// over the game, not the final round (fixed here -- was reading only the last round's bonds snapshot); a
+// Transmitter use is the `equip` action of the item itself (the hand-off is the item's own server-side effect,
+// not a separate player action). Isomorph membership isolation, H15 set-matching, 4-clone no-loss and elov3 are
+// still unwired (see UNMEASURED).
 //
 //   node tools/rlbot-goals.mjs DIR_OR_FILE...   # one or more folders of .json.gz records, or files directly
 
@@ -14,6 +17,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRecord } from './replay-record.mjs';
 import { ruleLabels } from '../shared/rules.js';
+import { getData } from '../server/data.js';
+import { diySlotIds, diySlot } from '../shared/diy.js';
+
+const QUIET_LOG = { warn() {}, error() {}, info() {} };
+const DATA = getData({ log: QUIET_LOG });
+// Every 自选 slot's base id and its elite/golden twin: a Final Assault unit's defId is one of these when it's a
+// custom (diy) operator, not the pick's own charId (the piece fights under the slot's chessId -- fields.js).
+const DIY_DEF_IDS = new Set(diySlotIds(DATA).flatMap((id) => [id, diySlot(id, DATA)?.goldenId].filter(Boolean)));
 
 // English name -> bondId (server/data.js `bonds`, cross-checked against data/i18n/en.json `names`).
 const ALLIANCES = {
@@ -28,11 +39,16 @@ const TRANSMITTER_IDS = new Set(['chess_item_5_04_e_a', 'chess_item_5_04_e_b']);
 
 export function collectFiles(args) {
   const out = [];
+  const walk = (p) => {
+    const st = fs.statSync(p);
+    if (st.isDirectory()) {
+      for (const name of fs.readdirSync(p).sort()) walk(path.join(p, name));
+    } else if (p.endsWith('.json.gz')) out.push(p);
+  };
   for (const a of args) {
     const st = fs.statSync(a);
-    if (st.isDirectory()) {
-      for (const f of fs.readdirSync(a)) if (f.endsWith('.json.gz')) out.push(path.join(a, f));
-    } else out.push(a);
+    if (st.isDirectory()) walk(a);
+    else out.push(a);
   }
   return out;
 }
@@ -41,26 +57,41 @@ export function collectFiles(args) {
 export function* factsOf(rec) {
   const ultimate = rec.difficulty === 'ABYSS';
   const { cheats, seeded, risk } = ruleLabels(rec.lobbyRules, rec.awarded);
-  const last = rec.rounds[rec.rounds.length - 1];
   const players = rec.seats.length;
   const victory = !!rec.result?.victory;
   const transmitterUses = rec.actions.filter((a) => a.a === 'equip' && TRANSMITTER_IDS.has(a.item)).length;
+  // Funds (#197 issue body, orca): sum of purchases + non-free refreshes + level-ups (evobot's own baseline column
+  // counts level-ups too). refresh/levelUp carry `price` only once records.js records it (rlbot #197 fix).
   const fundsByRound = new Map();
   for (const a of rec.actions) {
-    if (a.a !== 'buy') continue;
+    if (a.a !== 'buy' && a.a !== 'refresh' && a.a !== 'levelUp') continue;
     fundsByRound.set(`${a.s}:${a.r}`, (fundsByRound.get(`${a.s}:${a.r}`) || 0) + (Number(a.price) || 0));
   }
-  for (const seat of rec.seats) {
+  for (let idx = 0; idx < rec.seats.length; idx++) {
+    const seat = rec.seats[idx];
     const sid = seat.seat;
-    const bonds = last?.seats?.[sid]?.bonds || [];
-    const bondOf = (id) => bonds.find((b) => b.id === id) || { tier: 0, layers: 0, count: 0 };
+    // Stacks/member-count goals are the peak over the whole game (orca, #197 2026-11-30), so take the max over
+    // every round's bonds snapshot, not just the last one.
+    const peakBonds = new Map();
+    for (const round of rec.rounds) {
+      for (const b of round?.seats?.[sid]?.bonds || []) {
+        const p = peakBonds.get(b.id) || { tier: 0, layers: 0, count: 0 };
+        peakBonds.set(b.id, { tier: Math.max(p.tier, b.tier), layers: Math.max(p.layers, b.layers), count: Math.max(p.count, b.count) });
+      }
+    }
+    const bondOf = (id) => peakBonds.get(id) || { tier: 0, layers: 0, count: 0 };
     let fundsRoundMax = 0;
     for (const [k, v] of fundsByRound) if (k.startsWith(`${sid}:`) && v > fundsRoundMax) fundsRoundMax = v;
+    const stats = seat.stats || {};
+    const faUnitStats = stats.faUnitStats || [];
     yield {
+      firstSeat: idx === 0,
       ultimate, players, victory, cheats, seeded, risk,
-      human: !!seat.human, roundsPassed: seat.roundsPassed, lpLost: seat.stats.lpLost, alive: !seat.left,
-      bondOf, transmitterUses, fundsGame: seat.stats.gold, fundsRoundMax,
-      faUnitStats: seat.stats.faUnitStats || [],
+      human: !!seat.human, roundsPassed: seat.roundsPassed, lpLost: stats.lpLost ?? 0, alive: !seat.left,
+      bondOf, transmitterUses, fundsGame: stats.gold ?? 0, fundsRoundMax,
+      faUnitStats,
+      // rlbot #197 I1: highest Final Assault/Hidden Core damage by a fielded custom (自选) operator (0 if none fielded there).
+      customOpDmg: Math.max(0, ...faUnitStats.flatMap((r) => r.units.filter((u) => DIY_DEF_IDS.has(u.defId)).map((u) => u.dmg))),
     };
   }
 }
@@ -75,12 +106,12 @@ const WINRATE_GOALS = [
 const HIGHSCORE_GOALS = [
   { label: 'Isomorph: 3 Alliance memberships added', requireWin: true, target: 3, unmeasured: 'needs to isolate which memberships came from the Isomorph item specifically, not natural board Alliances' },
   { label: 'Yan with 9 members', requireWin: true, measure: (f) => f.bondOf(ALLIANCES.Yan).count, target: 9 },
-  { label: 'Highest damage by a custom operator', requireWin: true, unmeasured: 'bots cannot field custom operators yet (rlbot I1, unclaimed) -- faUnitStats (#219) is ready once they can' },
+  { label: 'Highest damage by a custom operator', requireWin: true, measure: (f) => f.customOpDmg, target: '?' },
   { label: '999 Stacks of a single Alliance', requireWin: false, measure: (f) => Math.max(0, ...Object.values(ALLIANCES).map((id) => f.bondOf(id).layers)), target: 999 },
   { label: 'Win Ultimate+18 (any tags)', requireWin: true, measure: (f) => f.risk, target: 18, gate: (f) => !f.cheats },
   { label: 'Win the H15 tag set', requireWin: true, target: '3 of 3', unmeasured: 'needs the record\'s lobbyRules matched against the H15 string (grinder-definition.md) -- not yet wired' },
-  { label: 'Spend 60 Funds in a single round', requireWin: false, measure: (f) => f.fundsRoundMax, target: 60, note: 'buy prices only -- refreshes and level-ups not priced in yet, pending orca\'s definition (#197 comment)' },
-  { label: 'Spend 400 Funds in a single game', requireWin: false, measure: (f) => f.fundsGame, target: 400, note: 'purchases + refreshes (ps.stats.gold) -- level-ups NOT included, pending orca\'s definition' },
+  { label: 'Spend 60 Funds in a single round', requireWin: false, measure: (f) => f.fundsRoundMax, target: 60 },
+  { label: 'Spend 400 Funds in a single game', requireWin: false, measure: (f) => f.fundsGame, target: 400 },
   { label: '4-clone win, no one eliminated, no LP lost', requireWin: true, target: '0 of N', unmeasured: 'needs all 4 seats\' own rows together (roundsPassed/lpLost per seat) -- not yet wired for multi-seat' },
   { label: 'Use Transmitter 10 times in a game', requireWin: false, measure: (f) => f.transmitterUses, target: 10 },
 ];
@@ -97,7 +128,21 @@ function poolMatch(pool, f) {
   return true;
 }
 
-export { WINRATE_GOALS, HIGHSCORE_GOALS, PLAYSTYLE_GOALS, ALLIANCES, TRANSMITTER_IDS };
+/**
+ * Plain Ultimate match-level winrate for `pool`: one observation per match (`firstSeat !== false`), excluding cheats,
+ * seeded games, and Risk-tag games (`risk === 0`), so 4-clone co-op does not quadruple `n` / halve SE and SPA-CC
+ * Risk runs do not pollute plain Ultimate scores.
+ */
+export function summarizeWinrate(facts, pool) {
+  const matches = facts.filter((f) => f.firstSeat !== false && f.ultimate && !f.cheats && !f.seeded && f.risk === 0 && poolMatch(pool, f));
+  const n = matches.length;
+  const wins = matches.filter((f) => f.victory).length;
+  const score = n ? (100 * wins / n) : NaN;
+  const se = n ? 100 * Math.sqrt((score / 100) * (1 - score / 100) / n) : NaN;
+  return { n, wins, score, se };
+}
+
+export { WINRATE_GOALS, HIGHSCORE_GOALS, PLAYSTYLE_GOALS, ALLIANCES, TRANSMITTER_IDS, DIY_DEF_IDS };
 
 function main() {
   const args = process.argv.slice(2);
@@ -108,22 +153,21 @@ function main() {
   for (const f of files) {
     try { const rec = readRecord(f); for (const row of factsOf(rec)) facts.push(row); } catch (e) { errors++; console.error(`skip ${f}: ${e.message}`); }
   }
-  const ult = facts.filter((f) => f.ultimate && !f.cheats && !f.seeded);
-  console.log(`${files.length} record(s) read (${errors} failed), ${ult.length} Ultimate non-cheat non-seeded player-rows\n`);
+  // Fish on #197 (2026-11-27): seeded games count for research/highscore purposes, not for winrate/elov3.
+  const ultPlainMatches = facts.filter((f) => f.firstSeat !== false && f.ultimate && !f.cheats && !f.seeded && f.risk === 0);
+  const ultAny = facts.filter((f) => f.ultimate && !f.cheats);
+  console.log(`${files.length} record(s) read (${errors} failed), ${ultPlainMatches.length} plain Ultimate non-cheat non-seeded match(es) (${ultAny.length} Ultimate player-rows incl. seeded/risk)\n`);
 
   console.log('## Winrate');
   for (const g of WINRATE_GOALS) {
-    const pool = ult.filter((f) => poolMatch(g.pool, f));
-    const wins = pool.filter((f) => f.victory).length;
-    const score = pool.length ? (100 * wins / pool.length) : NaN;
-    const se = pool.length ? 100 * Math.sqrt((score / 100) * (1 - score / 100) / pool.length) : NaN;
-    console.log(`- ${g.label}: ${pool.length ? `${score.toFixed(1)}% ± ${se.toFixed(1)} (n=${pool.length})` : 'no data'} — target ${g.target}%`);
+    const { n, score, se } = summarizeWinrate(facts, g.pool);
+    console.log(`- ${g.label}: ${n ? `${score.toFixed(1)}% ± ${se.toFixed(1)} (n=${n})` : 'no data'} — target ${g.target}%`);
   }
 
   console.log('\n## Highscores');
   for (const g of HIGHSCORE_GOALS) {
     if (g.unmeasured) { console.log(`- ${g.label}: NOT MEASURED — ${g.unmeasured}`); continue; }
-    const pool = ult.filter((f) => (!g.requireWin || f.victory) && (!g.gate || g.gate(f)));
+    const pool = ultAny.filter((f) => (!g.requireWin || f.victory) && (!g.gate || g.gate(f)));
     let best = -Infinity;
     for (const f of pool) { const v = g.measure(f); if (Number.isFinite(v) && v > best) best = v; }
     const note = g.note ? ` (${g.note})` : '';
@@ -132,7 +176,7 @@ function main() {
 
   console.log('\n## Playstyles (at least N Stacks in a won game)');
   for (const g of PLAYSTYLE_GOALS) {
-    const pool = ult.filter((f) => f.victory);
+    const pool = ultAny.filter((f) => f.victory);
     let best = -Infinity;
     for (const f of pool) { const v = g.measure(f); if (Number.isFinite(v) && v > best) best = v; }
     const met = Number.isFinite(best) && best >= g.target;

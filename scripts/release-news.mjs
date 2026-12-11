@@ -11,17 +11,18 @@
 // saved as logs/news-<id>.json (logs/ is not in git). Nothing goes live here: live news is shared by every generation, so
 // old-generation players would read about a release they don't have yet. The release prints the command to put it live
 // right after you activate.
+// "Notepad" is Windows; on Linux and macOS it is $VISUAL, else $EDITOR, else nano or vi.
 //
 // Wording rules (the user's; shown in the editor):
 //   - player-facing changes only: no backend-only lines (server links, CI, tests, tooling, bandwidth or downloads)
 //   - no "Many fixes" line, no minor fixes; the game's own terms ("High Ground", operator names as in the game)
 import { readFileSync, writeFileSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { operatorOnly, parseFragment } from '../tools/changelog.mjs';
 import { NEWS_LANGS, createNames, expandLine } from '../tools/news-block.mjs';
-import { newsProblems, parseNews, NEWS_MAX_BYTES, NEWS_MAX_HIGHLIGHTS, NEWS_MAX_POINTS, NEWS_LINE_MAX } from '../shared/news.js';
+import { newsProblems, parseNews, pickNewerNews, NEWS_MAX_BYTES, NEWS_MAX_HIGHLIGHTS, NEWS_MAX_POINTS, NEWS_LINE_MAX } from '../shared/news.js';
 
 const MAX_EDITS = 3;
 /** The Notepad text (and the kept draft) is at most this long. */
@@ -32,6 +33,8 @@ export const NEWS_FILE_MAX = 2 * NEWS_MAX_BYTES;
 const OTHERS = NEWS_LANGS.filter((l) => l !== 'en');
 /** A news title per language when the previous news has none (the built-in banner's pattern). */
 const TITLES = { en: (id) => `Update ${id}`, zh: (id) => `${id} 更新`, ja: (id) => `${id} アップデート`, ko: (id) => `${id} 업데이트`, 'zh-TW': (id) => `${id} 更新` };
+/** What the messages call the editor. */
+const EDITOR = process.platform === 'win32' ? 'Notepad' : 'the editor';
 const BOM = 0xFEFF;
 const SEP = String.fromCharCode(1);
 
@@ -135,7 +138,7 @@ export function draftNews(previous, fragments, { names = createNames() } = {}) {
 }
 
 const RULES = [
-  '# The lobby update news for this release. Edit it, SAVE, close Notepad, then press Enter in the release window.',
+  `# The lobby update news for this release. Edit it, SAVE, close ${EDITOR}, then press Enter in the release window.`,
   '# Lines starting with # are notes and are ignored.',
   '# Each line: "- English", then its translations under it, indented ("    zh: …", "    ja: …", "    ko: …", "    zh-TW: …").',
   '# A line whose English you rewrite, or a new line, needs its translations too: without them the release stops and',
@@ -245,8 +248,27 @@ export function newsFromEdit(e, englishOnly = new Set(), names = createNames()) 
 /** Read the fragments of changes/. @param {string} root @param {string[]} files */
 export const readFragments = (root, files) => files.map((name) => ({ name, text: readFileSync(join(root, 'changes', name), 'utf8') }));
 
+/**
+ * Linux / macOS: open `file` in $VISUAL, else $EDITOR, else nano, else vi, in this terminal (run through `sh`, as git
+ * does, so "code --wait" works); one that is not installed falls through to the next. Then wait for Enter, since a
+ * graphical editor may return at once. With no editor at all the file is left for you to edit in another window.
+ * @param {string} file @param {(q: string) => Promise<string>} prompt
+ * @param {{ env?: Record<string, string | undefined>, run?: typeof spawnSync }} [o] swapped in tests
+ */
+export async function editInTerminal(file, prompt, { env = process.env, run = spawnSync } = {}) {
+  const editors = [env.VISUAL, env.EDITOR, 'nano', 'vi'].map((e) => String(e || '').trim()).filter(Boolean);
+  for (const editor of new Set(editors)) {
+    const r = run('sh', ['-c', `${editor} "$1"`, 'sh', file], { stdio: 'inherit' });
+    if (r.error || r.status === 127) continue; // not installed
+    await prompt(`  Opened ${file} in ${editor}. Edit and SAVE it (if it is still open), then press Enter here: `);
+    return;
+  }
+  await prompt(`  No editor found (set $EDITOR). Edit ${file} in another window, SAVE it, then press Enter here: `);
+}
+
 /** Open `file` in Notepad and wait for Enter (the Windows 11 Notepad may return before it is closed). */
 async function edit(file, prompt) {
+  if (process.platform !== 'win32') return editInTerminal(file, prompt);
   const ed = spawn('notepad.exe', [file], { stdio: 'ignore', detached: true });
   ed.on('error', () => {});
   ed.unref();
@@ -309,18 +331,24 @@ export async function bumpNews(o) {
   }
   const names = o.names || createNames(o.root);
   const live = o.live ? parseNews(o.live) : null;
-  const builtIn = live ? null : builtInNews(readFileSync(join(o.root, 'public', 'js', 'ui', 'matchSearch.js'), 'utf8'), packsOf(o.root));
-  const d = draftNews(live || builtIn, readFragments(o.root, o.fragments), { names });
+  let committed = null;
+  try { committed = parseNews(JSON.parse(readFileSync(join(o.root, 'shared', 'release-news.json'), 'utf8'))); } catch { /* none */ }
+  const baseNews = pickNewerNews(committed, live);
+  const builtIn = baseNews ? null : builtInNews(readFileSync(join(o.root, 'public', 'js', 'ui', 'matchSearch.js'), 'utf8'), packsOf(o.root));
+  const d = draftNews(baseNews || builtIn, readFragments(o.root, o.fragments), { names });
   const english = [...d.highlights, ...d.points].filter((it) => OTHERS.some((l) => !it.lines[l])).length;
   const draftPath = join(o.root, newsDraftFile(d.id));
   const kept = existsSync(draftPath);
-  console.log(`  news: ${live ? `live news ${live.id}` : `no live news, so the built-in ${builtIn?.id ?? '(none)'} is the base`} → ${d.id}; `
+  const baseDesc = baseNews
+    ? (live && baseNews === live ? `live news ${live.id}` : `committed news ${committed.id}`)
+    : `no live news, so the built-in ${builtIn?.id ?? '(none)'} is the base`;
+  console.log(`  news: ${baseDesc} → ${d.id}; `
     + `${d.fresh} new line(s) from News blocks, ${d.noNews.length} player change(s) without one, ${english} live line(s) still English in some language${kept ? `; continuing the kept ${newsDraftFile(d.id)}` : ''}`);
   if (o.dryRun) {
-    console.log(`  (dry run) a release opens the ${kept ? 'kept text' : 'draft'} in Notepad, checks it and saves it as ${newsFile(d.id)}; it goes live only when you run the news command after activate`);
+    console.log(`  (dry run) a release opens the ${kept ? 'kept text' : 'draft'} in ${EDITOR}, checks it and saves it as ${newsFile(d.id)}; it goes live only when you run the news command after activate`);
     return { say: `would draft ${d.id}` };
   }
-  if (!(o.interactive ?? process.stdin.isTTY) || !o.prompt) throw new Error('the update news is edited in Notepad: run the release in a terminal');
+  if (!(o.interactive ?? process.stdin.isTTY) || !o.prompt) throw new Error(`the update news is edited in ${EDITOR}: run the release in a terminal`);
 
   const englishOnly = new Set(o.englishOnly || []);
   let text = editorText(d);

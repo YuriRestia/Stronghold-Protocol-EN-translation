@@ -1,36 +1,52 @@
 // (fork) The title screen's version and contact links (public/js/ui/about.js).
-//   GitHub #98: the version line says Fish Edition and the running commit; the repository link and About point to our repository.
+//   GitHub #98: the version line says the running version + commit (plus Fish Edition when SP_SERVER_BRAND=fish); the
+//               repository link and About point to YuriRestia/Stronghold-Protocol-EN-translation.
 //   GitHub #99: "What's new" lists the latest commits (server/serverInfo.js, test/server-info.test.js).
 //   GitHub #100: links that open a new issue with its form and version filled in (About, What's new, 设置 → 问题反馈).
-//   Contact goes through GitHub issues: no personal address anywhere in the panel.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { APP_VERSION } from '../../shared/constants.js';
-import { REPO, ISSUES_URL, versionText, newIssueUrl, linkRefs } from '../../public/js/ui/about.js';
+import { REPO, ISSUES_URL, serverBrand, versionText, newIssueUrl, linkRefs } from '../../public/js/ui/about.js';
 
 const read = (f) => fs.readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
 
-test('#98: the repository and the reported version are Fish Edition\'s', () => {
-  assert.equal(REPO, 'https://github.com/evenifyouforget/Stronghold-Protocol-EN');
+test('#98: repository points to YuriRestia and versionText honours SP_SERVER_BRAND', () => {
+  assert.equal(REPO, 'https://github.com/YuriRestia/Stronghold-Protocol-EN-translation');
   assert.equal(ISSUES_URL, `${REPO}/issues`);
-  assert.equal(versionText(null), `${APP_VERSION} Fish Edition`);
-  assert.equal(versionText(false), `${APP_VERSION} Fish Edition`);
-  assert.equal(versionText({ commit: '0123456789abcdef' }), `${APP_VERSION} Fish Edition (0123456)`);
+  assert.equal(serverBrand(null), 'yuri');
+  assert.equal(serverBrand({ brand: 'yuri' }), 'yuri');
+  assert.equal(serverBrand({ brand: 'fish' }), 'fish');
+
+  // Default (yuri)
+  assert.equal(versionText(null), APP_VERSION);
+  assert.equal(versionText(false), APP_VERSION);
+  assert.equal(versionText({ commit: '0123456789abcdef' }), `${APP_VERSION} (0123456)`);
+
+  // SP_SERVER_BRAND=fish
+  assert.equal(versionText({ brand: 'fish' }), `${APP_VERSION} Fish Edition`);
+  assert.equal(versionText({ brand: 'fish', commit: '0123456789abcdef' }), `${APP_VERSION} Fish Edition (0123456)`);
+
   const title = read('public/js/screens/title.js');
   assert.match(title, /<a class="title-repo" href=\$\{REPO\} target="_blank" rel="noopener noreferrer">\$\{t\('项目仓库'\)\}<\/a>/);
   assert.match(title, /<\$\{VersionButton\} \/>/);
   assert.doesNotMatch(title, /sganggs\/Stronghold-Protocol"/);
+  assert.doesNotMatch(read('public/js/ui/about.js'), /evenifyouforget/);
 });
 
 test('#100: a new issue opens its form in the player\'s language with the version filled in', () => {
-  const info = { commit: 'abcdef0123456789' };
-  const v = encodeURIComponent(`${APP_VERSION} Fish Edition (abcdef0)`);
-  assert.equal(newIssueUrl('bug', 'en', info), `${ISSUES_URL}/new?template=BugReport.en.yml&version=${v}`);
-  assert.equal(newIssueUrl('feature', 'ja', info), `${ISSUES_URL}/new?template=FeatureRequest.en.yml&version=${v}`);
-  assert.equal(newIssueUrl('bug', 'zh', info), `${ISSUES_URL}/new?template=BugReport.yml&version=${v}`);
-  assert.equal(newIssueUrl('feature', 'zh-TW', null), `${ISSUES_URL}/new?template=FeatureRequest.yml&version=${encodeURIComponent(`${APP_VERSION} Fish Edition`)}`);
+  const yuriInfo = { brand: 'yuri', commit: 'abcdef0123456789' };
+  const fishInfo = { brand: 'fish', commit: 'abcdef0123456789' };
+  const vy = encodeURIComponent(`${APP_VERSION} (abcdef0)`);
+  const vf = encodeURIComponent(`${APP_VERSION} Fish Edition (abcdef0)`);
+
+  assert.equal(newIssueUrl('bug', 'en', yuriInfo), `${ISSUES_URL}/new?template=BugReport.en.yml&version=${vy}`);
+  assert.equal(newIssueUrl('feature', 'ja', yuriInfo), `${ISSUES_URL}/new?template=FeatureRequest.en.yml&version=${vy}`);
+  assert.equal(newIssueUrl('bug', 'zh', yuriInfo), `${ISSUES_URL}/new?template=BugReport.yml&version=${vy}`);
+  assert.equal(newIssueUrl('feature', 'zh-TW', null), `${ISSUES_URL}/new?template=FeatureRequest.yml&version=${encodeURIComponent(APP_VERSION)}`);
+  assert.equal(newIssueUrl('bug', 'en', fishInfo), `${ISSUES_URL}/new?template=BugReport.en.yml&version=${vf}`);
+
   // each form exists and has the field the query fills
   for (const form of ['BugReport.yml', 'BugReport.en.yml', 'FeatureRequest.yml', 'FeatureRequest.en.yml']) {
     assert.match(read(`.github/ISSUE_TEMPLATE/${form}`), /^\s+id: version$/m, form);
@@ -40,16 +56,25 @@ test('#100: a new issue opens its form in the player\'s language with the versio
   assert.match(settings, /<\$\{IssueLinks\} class="set-diag__issues" \/>/);
 });
 
-test('contact is an issue on our repository, never a personal address', () => {
+test('contact and rights holders match the selected server brand across all 5 languages', () => {
   const about = read('public/js/ui/about.js');
-  assert.doesNotMatch(about, /mailto:|@gmail|\{email\}|yuri_pi/);
-  // every language's intro and Rights holders section send people to {issues}
-  const intros = [...about.matchAll(/^ {4}intro: '(.*)',$/gm)].map((m) => m[1]);
-  assert.equal(intros.length, 5);
-  for (const s of intros) assert.match(s, /\{issues\}/);
-  const rights = [...about.matchAll(/^ {6}\['(Rights holders|权利人|權利人|権利者の方へ|권리자 안내)', '(.*)'\],$/gm)].map((m) => m[2]);
-  assert.equal(rights.length, 5);
-  for (const s of rights) assert.match(s, /\{issues\}/);
+  const yuriIntros = [...about.matchAll(/yuri:\s*\{\s*intro:\s*'(.*)'/gm)].map((m) => m[1]);
+  const fishIntros = [...about.matchAll(/fish:\s*\{\s*intro:\s*'(.*)'/gm)].map((m) => m[1]);
+  assert.equal(yuriIntros.length, 5);
+  assert.equal(fishIntros.length, 5);
+  for (const s of [...yuriIntros, ...fishIntros]) assert.match(s, /\{issues\}/);
+
+  const rightsLines = [...about.matchAll(/rights:\s*'(.*)'/gm)].map((m) => m[1]);
+  assert.equal(rightsLines.length, 10);
+  // Alternating yuri (has {email}) and fish (has {issues}, no {email})
+  for (let i = 0; i < 10; i++) {
+    if (i % 2 === 0) {
+      assert.match(rightsLines[i], /\{email\}/);
+    } else {
+      assert.match(rightsLines[i], /\{issues\}/);
+      assert.doesNotMatch(rightsLines[i], /\{email\}/);
+    }
+  }
 });
 
 test('#99: a change links its pull request, the number GitHub appends on merge; other numbers stay text', () => {

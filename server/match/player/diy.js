@@ -2,8 +2,9 @@
 // 2026-10-05) — the human's picks for the four DIY slots and what a slotted operator changes in the player's own state.
 //   * setDiy: the seat's picks when the match started (seats[].diy, server/lobby.js room.diy), re-checked against this
 //     match's data and kit registry (shared/protocol.js checkDiyPicks, server/sim/content/kits/index.js KITTED_CHARS) and
-//     fixed for the match — an out-of-match setting: a change during a match applies to the next one. Bots field no 自选
-//     piece [ASSUMED]. `diy` = { [slotBaseId]: { charId, skillIndex, uniEquipId } } (frozen; uniEquipId null = none).
+//     fixed for the match — an out-of-match setting: a change during a match applies to the next one. A room's own seat
+//     setup never picks for a bot; a bot profile's own diyPicks tactic may (rlbot #197 I1, botTactics.js, Match.js).
+//     `diy` = { [slotBaseId]: { charId, skillIndex, uniEquipId } } (frozen; uniEquipId null = none).
 //   * the player's data view (diyGameData): with picks, `ps.gd` is a view of the match's GameData whose chess(id) is the
 //     composed 自选 record of a slotted slot, both forms (shared/diy.js diyRecord: the slot's identity — tier, price, sell
 //     price, the 3 → elite merge, status: E2 Lv1 skill rank 4 / E2 Lv60 rank 7 with the module at stage 1 at tier 5, 3 at
@@ -144,12 +145,14 @@ export class PlayerDiy {
    * Fix the 自选 picks for the match (see the header): the seat's picks re-checked against this match's data and kits;
    * a slot whose record cannot be composed is left empty. With picks, `this.gd` becomes the player's data view.
    * @param {any} picks `{ [slotBaseId]: { charId, skillIndex?, uniEquipId? } | null }`
-   * @param {{ kitted?: Iterable<string> }} [opts] the operators with a kit (default: the registry's KITTED_CHARS; tests may
-   *   widen it to slot an operator whose kit is still being written)
-   * @returns {boolean} false when the picks are malformed (nothing changes) or the player is a bot
+   * @param {{ kitted?: Iterable<string>, bot?: boolean }} [opts] the operators with a kit (default: the registry's
+   *   KITTED_CHARS; tests may widen it to slot an operator whose kit is still being written)
+   * @param {boolean} [opts.bot] (rlbot #197 I1) a bot seat's own picks (its profile's diyPicks, Match.js at setup);
+   *   without it a bot's call changes nothing
+   * @returns {boolean} false when the picks are malformed (nothing changes) or the player is a bot without `bot: true`
    */
-  setDiy(picks, { kitted = KITTED_CHARS } = {}) {
-    if (this.isBot) return false;
+  setDiy(picks, { kitted = KITTED_CHARS, bot = false } = {}) {
+    if (this.isBot && !bot) return false;
     const gd = this.m.gd;
     const data = gd.raw;
     // (Fish Edition) the lobby's Mod Z rule equips the Mod Z / W it has on: every pick of that operator fields it

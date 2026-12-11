@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeMatch } from './harness.js';
+import { DATA, makeMatch } from './harness.js';
+import { createFakeBotHost, nodeBotEnv } from './fakeBotHost.js';
 import { createBattleFromSpec, resultDigest } from '../../server/sim/spec.js';
 import { hasGeneratedData } from '../../server/sim/simdata.js';
 
@@ -63,6 +64,8 @@ test('the record: seats, outcome, actions, shop rolls, round rows and battle spe
   const buy = r.actions.find((a) => a.a === 'buy');
   assert.equal(typeof buy.id, 'string');
   assert.ok(buy.got.length >= 1 && Number.isInteger(buy.got[0].uid), 'a buy names the piece it gave');
+  // rlbot #197: refresh and levelUp carry their price (0 for a free refresh), so a record can total Funds spent
+  for (const a of r.actions) if (a.a === 'refresh' || a.a === 'levelUp') assert.equal(typeof a.price, 'number', `${a.a}.price`);
   assert.ok(r.rounds.length >= Math.min(r.result.roundsPassed, r.bossRound - 1), 'a row per settled round');
   assert.ok(r.rounds.every((row, i) => i === 0 || row.r > r.rounds[i - 1].r), 'rows in round order');
   // the round the match ended in has its row: a final boss round finishes without a SETTLE (first human records)
@@ -115,6 +118,27 @@ test('replay: each recorded normal battle runs from its spec to the recorded res
     const res = createBattleFromSpec(JSON.parse(JSON.stringify(b.spec)), h.m.ds, { recordEvents: false, quiet: true }).runToEnd(4000);
     assert.equal(resultDigest(res).hash, b.digest, `R${b.r} ${b.field}`);
   }
+});
+
+test('AI seats played in a browser (botExecution host): they play the same with records on, and their actions are recorded', REAL, () => {
+  const playHost = (record) => {
+    let h = null;
+    const executor = createFakeBotHost(() => h.m, nodeBotEnv({ data: DATA, modeId: 'mode_multi_normal' }));
+    h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', seats: SEATS.map((s) => ({ ...s })), seed: 7, fake: true, record,
+      botExecution: 'host', botExecutor: executor, botTaskLayouts: 0 }).autoHumans().start();
+    h.run(() => h.ended != null || h.m.round > 3, { maxSteps: 2e7 });
+    const out = { tasks: executor.tasks.length, errors: h.logs.error, actions: h.m._record?.actions ?? [],
+      boards: h.m.order.filter((p) => p.isBot).map((p) => [...p.board].map(([at, q]) => `${at}=${q.id}`).sort()) };
+    h.m.dispose();
+    return out;
+  };
+  const on = playHost(true);
+  assert.deepEqual(on.errors, [], 'no seat failed to send (a function on a seat cannot cross: "cannot send seat.buy")');
+  assert.ok(on.tasks > 0, 'the browser was asked');
+  for (const b of on.boards) assert.ok(b.length > 0, 'every AI has operators on its board');
+  for (const a of ['buy', 'move']) assert.ok(on.actions.some((x) => x.a === a && x.bot === 1), `an AI's '${a}' is recorded`);
+  const off = playHost(undefined);
+  assert.deepEqual(on.boards, off.boards, 'recording changes nothing');
 });
 
 test('a human\'s own intents: recorded in order without the bot mark; a refused one is not recorded', REAL, () => {

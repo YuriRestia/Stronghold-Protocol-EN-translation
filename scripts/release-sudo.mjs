@@ -1,5 +1,8 @@
 // scripts/release-sudo.mjs — (fork) the remembered sudo password of a server that asks for one (the US server), for
-// scripts/release.mjs and scripts/deploy-regions.mjs (through scripts/ssh-sudo.mjs). Windows only.
+// scripts/release.mjs and scripts/deploy-regions.mjs (through scripts/ssh-sudo.mjs).
+//
+// Linux and macOS: nothing is remembered. Each run asks in the terminal with the echo off (ASK_SH), and the password
+// stays in this process's memory until the run ends. The rest of this comment is Windows.
 //
 // Where: %LOCALAPPDATA%\Stronghold-Protocol\release\sudo-<host>.dpapi, encrypted with Windows DPAPI for the current
 // Windows user (PowerShell ConvertFrom-SecureString). Only this Windows account on this PC can decrypt it: another
@@ -29,14 +32,46 @@ export function storeFile(host, env = process.env) {
   return join(storeDir(env), `sudo-${host}.dpapi`);
 }
 
+/** Does this PC remember a typed password? Only Windows can encrypt it here (DPAPI); elsewhere each run asks. */
+export const remembers = process.platform === 'win32';
+
+/**
+ * Linux / macOS: ask on the terminal `$2` with the prompt `$1` and the echo off, and print the typed line to stdout
+ * (the pipe this process reads; `printf` is the shell's own, so the password is never a process argument). The terminal
+ * is restored however it ends. Exit 3: nothing typed; 4: no terminal.
+ */
+export const ASK_SH = `
+exec 3<"$2" || exit 4
+saved=$(stty -g <&3) || exit 4
+trap 'stty "$saved" <&3' EXIT
+trap 'exit 130' INT TERM HUP
+stty -echo <&3 || exit 4
+printf '%s' "$1" >&2
+IFS= read -r pw <&3
+printf '\\n' >&2
+[ -n "$pw" ] || exit 3
+printf '%s' "$pw"
+`;
+
+/** Ask for the password in the terminal; nothing is stored. @param {string} host @param {typeof spawnSync} run */
+function askOnTerminal(host, run) {
+  if (!HOST_RE.test(host)) throw new Error(`not an ssh host name: ${host}`);
+  const r = run('sh', ['-c', ASK_SH, 'sh', `sudo password for ${host} (not stored; each run asks): `, '/dev/tty'],
+    { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'], maxBuffer: MAX_BLOB });
+  if (r.status === 3) throw new Error('no password typed');
+  if (r.status !== 0) throw new Error(`could not ask for the sudo password in this terminal (${r.error?.message || `exit ${r.status}`})`);
+  return String(r.stdout);
+}
+
 const ps = (script, opts = {}) => spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8', windowsHide: false, maxBuffer: MAX_BLOB, ...opts });
 
 /**
- * Ask for the password in PowerShell's hidden prompt and store it encrypted. Returns the plain text (memory only).
- * @param {string} host
+ * Ask for the password in PowerShell's hidden prompt and store it encrypted (Linux / macOS: ask in the terminal, store
+ * nothing). Returns the plain text (memory only).
+ * @param {string} host @param {{ platform?: string, run?: typeof spawnSync }} [o] swapped in tests
  */
-export function askAndRemember(host) {
-  if (process.platform !== 'win32') throw new Error('the remembered sudo password needs Windows (DPAPI)');
+export function askAndRemember(host, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform !== 'win32') return askOnTerminal(host, run);
   const file = storeFile(host);
   // the prompt goes to the console, the encrypted text to stdout; the plain password never leaves PowerShell here
   const r = ps(`$s = Read-Host -AsSecureString -Prompt 'sudo password for ${host} (typed once, stored encrypted for your Windows user)'; if ($s.Length -eq 0) { exit 3 }; ConvertFrom-SecureString $s`,
@@ -51,8 +86,12 @@ export function askAndRemember(host) {
   return load(host);
 }
 
-/** The stored password in plain text (memory only), or null when none is stored. @param {string} host */
-export function load(host) {
+/**
+ * The stored password in plain text (memory only), or null when none is stored (Linux / macOS: never one).
+ * @param {string} host @param {{ platform?: string }} [o]
+ */
+export function load(host, { platform = process.platform } = {}) {
+  if (platform !== 'win32') return null;
   const file = storeFile(host);
   if (!existsSync(file)) return null;
   const blob = readFileSync(file, 'utf8').trim();
@@ -66,8 +105,12 @@ export function load(host) {
   return r.stdout;
 }
 
-/** Delete the stored password of `host`, or of every host. Returns the files deleted. @param {string} [host] */
-export function forget(host) {
+/**
+ * Delete the stored password of `host`, or of every host. Returns the files deleted (Linux / macOS: none to delete).
+ * @param {string} [host] @param {{ platform?: string }} [o]
+ */
+export function forget(host, { platform = process.platform } = {}) {
+  if (platform !== 'win32') return [];
   if (host) { const f = storeFile(host); if (!existsSync(f)) return []; unlinkSync(f); return [f]; }
   let dir;
   try { dir = storeDir(); } catch { return []; }

@@ -16,7 +16,8 @@ Open work only, grouped by what blocks what. Each fact has one home, and this fi
 | Fish's scenarios                           | MISC_USER_QUESTIONS.md                                                                      |
 
 **Feature freeze** (eos-notes): only syncs, bug fixes and minor PRs, plus the one final SPA-CC balance update and the
-DYYBot line. No more sganggs syncs (they added SPA3, 2026-11-11); Yuri → main syncs only.
+DYYBot line. No more sganggs syncs (they added SPA3, 2026-11-11); since 2026-12 we work in Yuri's repo (GitHub #222), so no
+more syncs: `dev-0.2` is merged into `staging` and the mini (STANDARD_LOOP.md step 6).
 
 ## What blocks what
 
@@ -271,8 +272,8 @@ Every open issue and PR on the fork that isn't a bug (bugs are allowed: "Bugs" a
   or drop it now that there are no more sganggs syncs?
 - **Lobby rules and SPA-CC for Yuri:** Fish asked Yuri on 2026-10-16 whether gameplay mods are welcome as dormant
   code. Is this still wanted with EoS coming?
-- **Merge commits for sync PRs:** the repo merges by squash only, so every sync needs a hand-picked merge base.
-  Allowing merge commits would make the next sync a plain `git merge`.
+- **Merge strategy on Yuri's repo:** how mini → `dev-0.2` PRs merge (squash or a merge commit) is not decided; a merge
+  commit keeps the mini's history.
 - **Stale branches:** many `wip/*`, `yuri/*` and `wip/loop-notes-*` branches are merged or dead, locally and on the
   fork. They could be pruned. `wip/sync-yuri-0.2.6` is the one known stale branch.
 - **The old `wip/3` notes stash:** `git stash` `stash@{0}` "wip/3: remove-before-merge/ edits …". It can be dropped

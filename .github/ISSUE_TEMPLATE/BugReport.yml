@@ -18,7 +18,7 @@ body:
       label: 检查清单
       description: 在开始反馈这个问题之前，请先检查：
       options:
-        - label: 我已更新到最新版 ![最新的版本号](https://img.shields.io/github/package-json/v/evenifyouforget/Stronghold-Protocol-EN/main?style=flat-square&label=) 测试，并看过 [最新提交](https://github.com/evenifyouforget/Stronghold-Protocol-EN/commits/main/)，确认这一 Bug 还没有修复。我也已在 [Issues](https://github.com/evenifyouforget/Stronghold-Protocol-EN/issues) 中检索，确认这一 Bug 未被提交过。
+        - label: 我已更新到最新版 ![最新的版本号](https://img.shields.io/github/package-json/v/YuriRestia/Stronghold-Protocol-EN-translation/dev-0.2?style=flat-square&label=) 测试，并看过 [最新提交](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation/commits/dev-0.2/)，确认这一 Bug 还没有修复。我也已在 [Issues](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation/issues) 中检索，确认这一 Bug 未被提交过。
           required: true
         - label: 我已知晓并同意，此处仅用于汇报程序中存在的问题（关于其他非程序本身的问题应当在 Discussion 板块提出）。
           required: true

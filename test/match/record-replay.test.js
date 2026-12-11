@@ -8,6 +8,7 @@ import { VirtualScheduler } from '../../server/match/scheduler.js';
 import { getData } from '../../server/data.js';
 import { finishRecord } from '../../server/match/records.js';
 import { replayRecord } from '../../tools/replay-record.mjs';
+import { createFakeBotHost, nodeBotEnv } from './fakeBotHost.js';
 
 const QUIET = { info() {}, debug() {}, warn() {}, error() {} };
 const DATA = getData({ log: QUIET });
@@ -33,6 +34,34 @@ test('a record keeps the seat setup (the loadout) and replays exactly: shop roll
   assert.equal(out.replayed, rec.actions.length);
   assert.ok(out.checks.shops > 10 && out.checks.rounds > 5, JSON.stringify(out.checks));
   assert.deepEqual(out.result, { victory: rec.result.victory, roundsPassed: rec.result.roundsPassed, teamLp: rec.result.teamLp });
+});
+
+test('a match whose AI seats played in a browser (botExecution host) replays exactly too', () => {
+  // the same match twice: as it is, and with what the record says about the AIs' own streams taken out
+  let summary = null;
+  let m = null;
+  const errors = [];
+  const executor = createFakeBotHost(() => m, nodeBotEnv({ data: DATA, modeId: 'mode_multi_funny' }));
+  const seats = [{ seat: 0, playerId: 'h_0', name: 'H', isBot: false, connected: false }, { seat: 1, playerId: 'ai_1', name: 'A', isBot: true, connected: true }];
+  m = new Match({ roomCode: 'THOST', mode: 'coop', difficulty: 'FUNNY', seats, seed: 16, data: DATA, log: { ...QUIET, error: (...a) => errors.push(a.map(String).join(' ')) },
+    scheduler: new VirtualScheduler(), clientCombat: false, botExecution: 'host', botExecutor: executor, botTaskLayouts: 0, record: true,
+    send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; } });
+  for (const ps of m.players.values()) if (!ps.isBot) ps.autoplay = true;
+  m.start();
+  for (let i = 0; i < 5e6 && !summary; i++) if (!m.sched.runNext()) break;
+  assert.ok(summary, 'match ended');
+  assert.deepEqual(errors, []);
+  const rec = summary.record;
+  assert.equal(rec.actions.filter((a) => a.a === 'task').length, executor.tasks.length, 'every turn sent to the browser is marked');
+  assert.ok(rec.actions.some((a) => a.a === 'buy' && a.s === 's1' && a.st === 1), 'the AI\'s own actions ran on its streams');
+  assert.ok(rec.actions.some((a) => a.a === 'shop' && a.after), 'seed 16: a refresh effect changes a shop after its roll (GitHub #90)');
+  const out = replayRecord(rec, { data: DATA });
+  assert.equal(out.diverged, null, JSON.stringify(out.diverged));
+  assert.equal(out.replayed, rec.actions.length);
+  assert.ok(out.checks.shops > 20 && out.checks.rounds > 5, JSON.stringify(out.checks));
+  assert.deepEqual(out.result, { victory: rec.result.victory, roundsPassed: rec.result.roundsPassed, teamLp: rec.result.teamLp });
+  const blind = replayRecord({ ...rec, actions: rec.actions.filter((a) => a.a !== 'task').map(({ st, ...a }) => a) }, { data: DATA });
+  assert.ok(blind.diverged, 'the marks are what makes it replay');
 });
 
 test('--until stops at that round\'s prep; --bot finishes the match from there', () => {

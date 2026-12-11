@@ -301,8 +301,8 @@ export function RewardCards({ offer, priv, editable, onPick, onDetail, onLater, 
  *   the bonds this mode never activates (gameLogic modeOffBonds), struck through on the operator cards
  */
 export function ShopBar({ priv, editable, collapsed, refreshBusy = false, onCollapse, onBuy, onLevel, onRefresh, onFreeze, onDetail, onDetailClose, onRefuse, barRef,
-  reward = null, onReward, onRewardLater, onArm = null, offBonds = null, round = null }) {
-  // (fork, GitHub #132) the shared deck popup (ui/deck.js)
+  reward = null, onReward, onRewardLater, onArm = null, offBonds = null, round = null, onDeck = null }) {
+  // (fork, GitHub #132) standalone fallback state when ShopBar is rendered without a screen-level DeckModal owner
   const [deckOpen, setDeckOpen] = useState(false);
   const shop = priv?.shop || {};
   const slots = Array.isArray(shop.slots) ? shop.slots : [];
@@ -361,11 +361,12 @@ export function ShopBar({ priv, editable, collapsed, refreshBusy = false, onColl
     </div>`;
   }
 
+  const openDeck = () => (onDeck ? onDeck() : setDeckOpen(true));
   const hk = { refresh: hotkeyLabelOf('refresh'), freeze: hotkeyLabelOf('freeze') }; // the player's keys (设置 → 快捷键)
-  return html`<section class=${cx('shopbar', frozen && 'is-frozen', !editable && 'is-locked', showReward && 'has-reward', armed && 'has-armed')} ref=${barRef} aria-label=${t('调度中心')}>
+  const bar = html`<section class=${cx('shopbar', frozen && 'is-frozen', !editable && 'is-locked', showReward && 'has-reward', armed && 'has-armed')} ref=${barRef} aria-label=${t('调度中心')}>
     <div class="shopbar__tools">
       <span class="shopbar__remain">${t('剩余可放置角色：')}<b class=${cx('num', remaining === 0 && 't-orange')}>${remaining}</b></span>
-      <button type="button" class="toolbtn toolbtn--deck" data-testid="shop-deck" onClick=${() => setDeckOpen(true)} title=${t('查看共享牌库里每位干员还剩几张')}>
+      <button type="button" class="toolbtn toolbtn--deck" data-testid="shop-deck" onClick=${openDeck} title=${t('查看共享牌库里每位干员还剩几张')}>
         <${Icon} name="cardCompact" /><span>${t('牌库')}</span>
       </button>
       <button type="button" class=${cx('toolbtn', 'toolbtn--ice', frozen && 'is-on')} disabled=${!!frzReason} onClick=${onFreeze}
@@ -380,7 +381,6 @@ export function ShopBar({ priv, editable, collapsed, refreshBusy = false, onColl
         <kbd>${hk.refresh}</kbd>
       </button>
     </div>
-    <${DeckModal} open=${deckOpen} round=${round} onClose=${() => setDeckOpen(false)} />
     <div class="shopbar__row">
       <${LevelCard} shop=${shop} reason=${lvReason} armed=${armed === levelKey} onTap=${tapLevel} />
       ${showReward ? html`<${RewardCards} offer=${reward} priv=${priv} editable=${editable} onPick=${onReward} onDetail=${onDetail} onLater=${onRewardLater}
@@ -415,4 +415,7 @@ export function ShopBar({ priv, editable, collapsed, refreshBusy = false, onColl
       </div>
     </div>
   </section>`;
+  // Mount DeckModal outside <section class="shopbar"> so .gm__hud > .shopbar (pointer-events: none; transform) never traps it (#78).
+  if (onDeck) return bar;
+  return html`${bar}<${DeckModal} open=${deckOpen} round=${round} onClose=${() => setDeckOpen(false)} />`;
 }
