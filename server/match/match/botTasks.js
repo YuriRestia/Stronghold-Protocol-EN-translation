@@ -333,7 +333,7 @@ export class MatchBotTasks {
   /** Every human is Ready (design B8): nobody waits out a budget. Called whenever a Ready changes. */
   _botMaybeHurry() {
     if (this.botExecution !== 'host' || this.botExecutor || this._botHurryRound === this.round || this.phase !== PHASE.PREP) return;
-    const humans = this.alivePlayers().filter((p) => !p.botControlled);
+    const humans = this.alivePlayers().filter((p) => !p.botControlled && !this._absent(p));
     if (!humans.length || !humans.every((p) => p.ready)) return;
     this._botHurryRound = this.round;
     const active = this._botActive;

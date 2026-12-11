@@ -83,6 +83,14 @@ export class MatchSpDraft {
     }
     const cur = this.players.get(this.spTurn());
     if (cur && cur.botControlled) this.scheduleSpBot();
+    // (fork) a disconnected player: the timeout's random card at once (match/platform.js _absentPick)
+    else if (cur && this._absentPick(cur)) {
+      this.later(0, () => {
+        if (this.phase !== PHASE.SP_DRAFT || token !== this._turnToken || !this.sp || !this._absentPick(cur)) return;
+        const avail = this.sp.cards.filter(c => this.spCardAvailable(c)).map(c => c.idx);
+        if (avail.length) this._applyCard(cur, avail[Math.floor(this.rngDraft() * avail.length)]);
+      });
+    }
     this.markPublic();
   }
 
