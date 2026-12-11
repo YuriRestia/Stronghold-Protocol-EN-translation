@@ -1,10 +1,16 @@
 // scripts/release-sudo.mjs — (fork) the remembered sudo password of a server that asks for one (the US server), for
 // scripts/release.mjs and scripts/deploy-regions.mjs (through scripts/ssh-sudo.mjs).
 //
-// Linux and macOS: nothing is remembered. Each run asks in the terminal with the echo off (ASK_SH), and the password
-// stays in this process's memory until the run ends. The rest of this comment is Windows.
+// Linux: nothing is remembered. Each run asks in the terminal with the echo off (ASK_SH), and the password stays in this
+// process's memory until the run ends.
 //
-// Where: %LOCALAPPDATA%\Stronghold-Protocol\release\sudo-<host>.dpapi, encrypted with Windows DPAPI for the current
+// macOS: asked the same way once, then kept in the login Keychain (item stronghold-release-sudo-<host>), through
+// /usr/bin/security. The password goes to `security -i` on stdin and comes back on stdout: it is never an argument of a
+// process, which any user of the Mac could read. What is kept is the base64 of the password, because security prints a
+// password with other characters in another form, and it is read back at once: a Keychain that did not keep it (locked,
+// missing) is only a note, and the password is used for this run. As on Windows, programs running as you can read it.
+//
+// Windows, where: %LOCALAPPDATA%\Stronghold-Protocol\release\sudo-<host>.dpapi, encrypted with Windows DPAPI for the current
 // Windows user (PowerShell ConvertFrom-SecureString). Only this Windows account on this PC can decrypt it: another
 // account, another PC, or a copy of the file (a backup, a synced folder, the repo) cannot. It does not protect against
 // programs running as you on this PC: those can decrypt it the way this script does.
@@ -32,8 +38,54 @@ export function storeFile(host, env = process.env) {
   return join(storeDir(env), `sudo-${host}.dpapi`);
 }
 
-/** Does this PC remember a typed password? Only Windows can encrypt it here (DPAPI); elsewhere each run asks. */
-export const remembers = process.platform === 'win32';
+/** Can this computer remember a typed password? Windows (DPAPI) and macOS (the Keychain); on Linux each run asks. */
+export const remembers = process.platform === 'win32' || process.platform === 'darwin';
+
+/** macOS: the hosts whose password is in the Keychain as far as this run knows. */
+const inKeychain = new Set();
+
+/** Is the password of `host` remembered now? A Mac's Keychain may have refused it. @param {string} host @param {{ platform?: string }} [o] */
+export const isRemembered = (host, { platform = process.platform } = {}) => platform === 'win32' || (platform === 'darwin' && inKeychain.has(host));
+
+// ---- macOS: the Keychain ----
+
+const SECURITY = '/usr/bin/security';
+const ACCOUNT = 'stronghold-release-sudo';
+const NOT_FOUND = 44; // security's exit code for "no such item"
+/** Long enough to answer the Keychain's own unlock window. */
+const KEYCHAIN_MS = 120_000;
+
+function item(host) {
+  if (!HOST_RE.test(host)) throw new Error(`not an ssh host name: ${host}`);
+  return `${ACCOUNT}-${host}`;
+}
+
+const security = (run, args, input = '') => run(SECURITY, args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: KEYCHAIN_MS, maxBuffer: MAX_BLOB });
+
+/** @returns {{ pw?: string, status: number | null }} */
+function readKeychain(host, run) {
+  const r = security(run, ['find-generic-password', '-a', ACCOUNT, '-s', item(host), '-w']);
+  const text = String(r.stdout || '').trim();
+  if (r.status !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return { status: r.status };
+  return { status: 0, pw: Buffer.from(text, 'base64').toString('utf8') };
+}
+
+/** Keep the password, and read it back. @returns {boolean} kept? */
+function writeKeychain(host, pw, run) {
+  inKeychain.delete(host);
+  security(run, ['-i'], `add-generic-password -U -a ${ACCOUNT} -s ${item(host)} -w ${Buffer.from(pw, 'utf8').toString('base64')}\n`);
+  if (readKeychain(host, run).pw !== pw) return false;
+  inKeychain.add(host);
+  return true;
+}
+
+/** Delete one item; null when there is none. @param {string[]} which */
+function deleteFromKeychain(which, run) {
+  const r = security(run, ['delete-generic-password', '-a', ACCOUNT, ...which]);
+  if (r.status === NOT_FOUND) return null;
+  if (r.status !== 0) throw new Error(`your Mac's Keychain did not delete the password (locked?); delete ${ACCOUNT}-… in the Keychain Access app`);
+  return `${/"svce"<blob>="([^"]+)"/.exec(String(r.stdout || ''))?.[1] || 'the password'} (Keychain)`;
+}
 
 /**
  * Linux / macOS: ask on the terminal `$2` with the prompt `$1` and the echo off, and print the typed line to stdout
@@ -53,10 +105,10 @@ printf '\\n' >&2
 printf '%s' "$pw"
 `;
 
-/** Ask for the password in the terminal; nothing is stored. @param {string} host @param {typeof spawnSync} run */
-function askOnTerminal(host, run) {
+/** Ask for the password in the terminal; nothing is stored. @param {string} host @param {typeof spawnSync} run @param {string} note */
+function askOnTerminal(host, run, note) {
   if (!HOST_RE.test(host)) throw new Error(`not an ssh host name: ${host}`);
-  const r = run('sh', ['-c', ASK_SH, 'sh', `sudo password for ${host} (not stored; each run asks): `, '/dev/tty'],
+  const r = run('sh', ['-c', ASK_SH, 'sh', `sudo password for ${host} (${note}): `, '/dev/tty'],
     { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'], maxBuffer: MAX_BLOB });
   if (r.status === 3) throw new Error('no password typed');
   if (r.status !== 0) throw new Error(`could not ask for the sudo password in this terminal (${r.error?.message || `exit ${r.status}`})`);
@@ -66,12 +118,18 @@ function askOnTerminal(host, run) {
 const ps = (script, opts = {}) => spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8', windowsHide: false, maxBuffer: MAX_BLOB, ...opts });
 
 /**
- * Ask for the password in PowerShell's hidden prompt and store it encrypted (Linux / macOS: ask in the terminal, store
- * nothing). Returns the plain text (memory only).
+ * Ask for the password in PowerShell's hidden prompt and store it encrypted (macOS: ask in the terminal, keep it in the
+ * Keychain; Linux: ask in the terminal, store nothing). Returns the plain text (memory only).
  * @param {string} host @param {{ platform?: string, run?: typeof spawnSync }} [o] swapped in tests
  */
 export function askAndRemember(host, { platform = process.platform, run = spawnSync } = {}) {
-  if (platform !== 'win32') return askOnTerminal(host, run);
+  if (platform === 'darwin') {
+    const pw = askOnTerminal(host, run, "typed once, kept in your Mac's Keychain");
+    console.log(writeKeychain(host, pw, run) ? `[sudo] the password for ${host} is in your Mac's Keychain: ${item(host)}`
+      : `[sudo] your Mac's Keychain did not keep the password for ${host} (locked?): it is used for this run only`);
+    return pw;
+  }
+  if (platform !== 'win32') return askOnTerminal(host, run, 'not stored; each run asks');
   const file = storeFile(host);
   // the prompt goes to the console, the encrypted text to stdout; the plain password never leaves PowerShell here
   const r = ps(`$s = Read-Host -AsSecureString -Prompt 'sudo password for ${host} (typed once, stored encrypted for your Windows user)'; if ($s.Length -eq 0) { exit 3 }; ConvertFrom-SecureString $s`,
@@ -87,10 +145,17 @@ export function askAndRemember(host, { platform = process.platform, run = spawnS
 }
 
 /**
- * The stored password in plain text (memory only), or null when none is stored (Linux / macOS: never one).
- * @param {string} host @param {{ platform?: string }} [o]
+ * The stored password in plain text (memory only), or null when none is stored (Linux: never one; macOS: also when the
+ * Keychain cannot be read, so it is asked for).
+ * @param {string} host @param {{ platform?: string, run?: typeof spawnSync }} [o]
  */
-export function load(host, { platform = process.platform } = {}) {
+export function load(host, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform === 'darwin') {
+    const { pw, status } = readKeychain(host, run);
+    if (pw !== undefined) { inKeychain.add(host); return pw; }
+    if (status !== NOT_FOUND) console.log(`[sudo] your Mac's Keychain did not give the password for ${host} (locked?)`);
+    return null;
+  }
   if (platform !== 'win32') return null;
   const file = storeFile(host);
   if (!existsSync(file)) return null;
@@ -106,10 +171,21 @@ export function load(host, { platform = process.platform } = {}) {
 }
 
 /**
- * Delete the stored password of `host`, or of every host. Returns the files deleted (Linux / macOS: none to delete).
- * @param {string} [host] @param {{ platform?: string }} [o]
+ * Delete the stored password of `host`, or of every host. Returns what was deleted: files, or Keychain items (Linux:
+ * none to delete). A Keychain that cannot be changed is an error when every host is forgotten (--forget-sudo), else a
+ * note: the password is asked for again, and the new one replaces it.
+ * @param {string} [host] @param {{ platform?: string, run?: typeof spawnSync }} [o]
  */
-export function forget(host, { platform = process.platform } = {}) {
+export function forget(host, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform === 'darwin') {
+    if (!host) inKeychain.clear(); else inKeychain.delete(host);
+    if (host) {
+      try { const one = deleteFromKeychain(['-s', item(host)], run); return one ? [one] : []; } catch (e) { console.log(`[sudo] ${e.message}`); return []; }
+    }
+    const gone = [];
+    for (let one; gone.length < 50 && (one = deleteFromKeychain([], run)); ) gone.push(one);
+    return gone;
+  }
   if (platform !== 'win32') return [];
   if (host) { const f = storeFile(host); if (!existsSync(f)) return []; unlinkSync(f); return [f]; }
   let dir;
