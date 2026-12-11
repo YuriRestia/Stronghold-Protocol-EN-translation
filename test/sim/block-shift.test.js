@@ -1,7 +1,7 @@
-// test/sim/block-shift.test.js — (fork, GitHub #61) block shifting (battle/blocking.js _blockShift; arknights.wiki.gg Shift
-// §Block "shifting"): an enemy a ground unit starts blocking inside its tile moves just past the nearest edge
-// (BLOCK_EDGE_OUT) and stays blocked; not against a wall, not from the exact centre; one that would stand where another
-// enemy blocked from the same side stands steps BLOCK_SPREAD to the side.
+// test/sim/block-shift.test.js — (fork, GitHub #61) block shifting (battle/blocking.js _blockShift; the official rule, the
+// client's BlockBalancer: constants.js BLOCK_MIN_DIST): an enemy blocked nearer than 0.5 tile to its blocker's centre goes
+// straight out to 0.5 and stays blocked, not from the exact centre; one that would stand on another enemy the unit blocks
+// steps aside by BLOCK_SPREAD, at the same distance.
 // Fish's scenarios (fish-edition/MISC_USER_QUESTIONS.md), mirrored: the enemy comes from the right, along a 3×1
 // corridor A (col 6) · B (col 5) · C (col 4), a wall past C (col 3), the path leaving C downwards. On A 水月 (block 0, like
 // Ascalon) facing the enemy: her range reaches B behind her, not C. On B 泡泡, on C 蛇屠箱: 1×1 ranges, block 3.
@@ -10,7 +10,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, flatStage, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { BLOCK_EDGE_OUT, BLOCK_SPREAD } from '../../server/sim/constants.js';
+import { BLOCK_MIN_DIST, BLOCK_SPREAD } from '../../server/sim/constants.js';
+
+/** Where a shifted enemy stands: BLOCK_MIN_DIST from its blocker, a hair inside its tile. */
+const at = (a, b) => Math.abs(a - b) < 1e-5;
 
 const MIZUKI = 'chess_char_4_09_a', BUBBLE = 'chess_char_2_08_a', CUORA = 'chess_char_3_16_a';
 const NAME = { [MIZUKI]: 'Mizuki', [BUBBLE]: 'Bubble', [CUORA]: 'Cuora' };
@@ -61,7 +64,7 @@ test('scenario 2: 泡泡 deployed onto an enemy in the half of her tile towards 
   h.step();
   back(h, BUBBLE);
   assert.equal(e.blockedBy, h.unit(BUBBLE));
-  assert.ok(Math.abs(e.x - (B + BLOCK_EDGE_OUT)) < 1e-9 && e.y === 10, `just past the edge (${e.x})`);
+  assert.ok(at(e.x, B + BLOCK_MIN_DIST) && e.y === 10, `at the edge (${e.x})`);
   assert.ok(shifted(h, e), 'its shift, for the client');
   assert.deepEqual(attackers(h, e), ['Mizuki', 'Bubble']);
   checkInvariants(h.b);
@@ -75,7 +78,7 @@ test('scenario 3: … in the half towards C: shifted to that edge, blocked by �
   assert.equal(e.blockedBy, null);
   back(h, BUBBLE);
   assert.equal(e.blockedBy, h.unit(BUBBLE));
-  assert.ok(Math.abs(e.x - (B - BLOCK_EDGE_OUT)) < 1e-9, `just past the edge (${e.x})`);
+  assert.ok(at(e.x, B - BLOCK_MIN_DIST), `at the edge (${e.x})`);
   assert.deepEqual(attackers(h, e), ['Mizuki', 'Bubble', 'Cuora']);
   checkInvariants(h.b);
 });
@@ -103,14 +106,14 @@ test('scenario 5: 蛇屠箱 deployed onto an enemy in the half of her tile towar
   h.step();
   back(h, CUORA);
   assert.equal(e.blockedBy, h.unit(CUORA));
-  assert.ok(Math.abs(e.x - (C + BLOCK_EDGE_OUT)) < 1e-9, `just past the edge (${e.x})`);
+  assert.ok(at(e.x, C + BLOCK_MIN_DIST), `at the edge (${e.x})`);
   back(h, BUBBLE);
   assert.equal(e.blockedBy, h.unit(CUORA), 'still 蛇屠箱\'s');
   assert.deepEqual(attackers(h, e), ['Mizuki', 'Bubble', 'Cuora']);
   checkInvariants(h.b);
 });
 
-test('scenario 6: … in the half towards the wall: the wall holds it on her tile, blocked; only 蛇屠箱 reaches it', () => {
+test('scenario 6: … in the half towards the wall: shifted to the edge, on her tile still, blocked; only 蛇屠箱 reaches it', () => {
   const h = corridor();
   down(h, BUBBLE);
   down(h, CUORA);
@@ -118,7 +121,7 @@ test('scenario 6: … in the half towards the wall: the wall holds it on her til
   h.step();
   back(h, CUORA);
   assert.equal(e.blockedBy, h.unit(CUORA));
-  assert.ok(Math.abs(e.x - (C - 0.3)) < 1e-9, `not moved into the wall (${e.x})`);
+  assert.ok(at(e.x, C - BLOCK_MIN_DIST) && Math.round(e.x) === C, `at the edge, not in the wall (${e.x})`);
   back(h, BUBBLE);
   assert.equal(e.blockedBy, h.unit(CUORA));
   assert.deepEqual(attackers(h, e), ['Cuora']);
@@ -133,6 +136,24 @@ test('the exact centre: deployed onto an enemy on her tile\'s centre, it stays t
   back(h, BUBBLE);
   assert.equal(e.blockedBy, h.unit(BUBBLE));
   assert.deepEqual([e.x, e.y], [B, 10]);
+});
+
+test('straight out from the centre, not along an axis: every direction ends 0.5 tile away', () => {
+  for (const [dy, dx] of [[0.1, 0.2], [-0.3, 0.1], [0.2, -0.2], [-0.05, -0.4]]) {
+    const h = makeBattle({
+      content: 'none', autoFinish: false, timeLimit: 60, flags: { dpPerSec: 0 },
+      defs: { enemies: { enemy_w: enemyRec({ key: 'enemy_w', hp: 1e9, atk: 0, speed: 0, mass: 0 }) } },
+      units: [{ chessId: BUBBLE, row: 10, col: 5 }],
+    });
+    h.step();
+    down(h, BUBBLE);
+    const e = h.spawn('enemy_w', { pos: [10 + dy, 5 + dx] });
+    h.step();
+    back(h, BUBBLE);
+    assert.equal(e.blockedBy, h.unit(BUBBLE));
+    const d = Math.sqrt(dx * dx + dy * dy);
+    assert.ok(at(e.x, 5 + dx / d * BLOCK_MIN_DIST) && at(e.y, 10 + dy / d * BLOCK_MIN_DIST), `(${dx}, ${dy}) → (${e.x}, ${e.y})`);
+  }
 });
 
 test('two enemies deployed onto from the same spot: the first goes to the edge, the second steps BLOCK_SPREAD to the side; apart, nobody steps', () => {
@@ -152,10 +173,10 @@ test('two enemies deployed onto from the same spot: the first goes to the edge, 
   back(h, BUBBLE);
   assert.ok(e1.blockedBy && e2.blockedBy, 'both blocked');
   const [first, second] = h.unit(BUBBLE).blocking;
-  assert.deepEqual([first.x, first.y], [5 + BLOCK_EDGE_OUT, 10], 'the first: the edge');
-  assert.ok(Math.abs(second.x - (5 + BLOCK_EDGE_OUT)) < 1e-9 && Math.abs(Math.abs(second.y - 10) - BLOCK_SPREAD) < 1e-9, `the second: beside it (${second.x}, ${second.y})`);
-  // blocked from the right (blocking direction −x): its left is −y
-  assert.ok(second.y < 10, 'left first');
+  assert.ok(at(first.x, 5 + BLOCK_MIN_DIST) && first.y === 10, `the first: the edge (${first.x}, ${first.y})`);
+  // blocked from the right (blocking direction −x): its left is −y; a step of BLOCK_SPREAD that way, kept 0.5 tile away
+  const l = Math.sqrt(BLOCK_MIN_DIST ** 2 + BLOCK_SPREAD ** 2);
+  assert.ok(at(second.x, 5 + BLOCK_MIN_DIST / l * BLOCK_MIN_DIST) && at(second.y, 10 - BLOCK_SPREAD / l * BLOCK_MIN_DIST), `the second: beside it, to its left (${second.x}, ${second.y})`);
   const g = open();
   const [f1, f2] = [g.spawn('enemy_w', { pos: [10.3, 5.6] }), g.spawn('enemy_w', { pos: [9.7, 5.6] })];
   g.step();
