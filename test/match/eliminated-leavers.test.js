@@ -63,11 +63,12 @@ test('Grand Alliance: a player who leaves mid-battle is eliminated; their battle
   h.m.dispose();
 });
 
-test('Grand Alliance: during the rejoin window the AI plays a dropped player\'s board; when it runs out they are eliminated', () => {
+test('Grand Alliance: during the rejoin window no AI plays a dropped player\'s board; when it runs out they are eliminated', () => {
   const h = at('PREP', 1);
   const ps = h.ps('p_1');
+  h.m.setAutoplay(ps, false); // (the harness turned 托管 on for every human)
   h.m.onDisconnect('p_1');
-  assert.equal(ps.autoplay, true, 'the rejoin window keeps the current behaviour');
+  assert.equal(ps.autoplay, false, 'no AI takeover (test/match/no-ai-takeover.test.js)');
   assert.equal(ps.alive, true);
   h.runToPhase('COMBAT', 1);
   const own = h.m.fields.find((f) => f.fieldId === 'n:p_1');

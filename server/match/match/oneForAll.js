@@ -4,10 +4,10 @@
 // [ASSUMED] A remake-only mode, the user's decisions of 2026-11-12 — no official source:
 //   * Everyone votes at once on the strategy draft screen, one 50 s clock (BAND_TURN_SECONDS); a single human: no clock
 //     (soloUntimed). Both squads vote together. Confirm (g.band) LOCKS the vote; a locked vote cannot change. The vote
-//     ends at once when every voter still deciding has locked (a dropped seat — the AI plays it — is not waited for).
+//     ends at once when every voter still deciding has locked (a dropped seat is not waited for).
 //   * Secret: m.public carries only counts (voters, locked) until the reveal; a player's own vote is in its m.private.
 //   * At the close, a vote not locked counts the strategy the player highlighted (g.bandFocus), else a RANDOM strategy;
-//     a dropped seat (botControlled) votes at random unless it had locked. Random = the allowed strategies of the mode
+//     a dropped seat (or one under AI 托管) votes at random unless it had locked. Random = the allowed strategies of the mode
 //     minus those built around a bond the mode switches off (never 本局禁用), from rngDraft, in seat order.
 //   * AI seats (room.addBot) never vote; a seat that left (g.leave, not alive) before the close loses its vote.
 //   * Most votes wins; a tie is drawn from rngDraft among the tied strategies (gd.bandIds order). The reveal shows the
@@ -56,7 +56,7 @@ export class MatchOneForAll {
     const d = this.draft;
     return d.voters.filter((pid) => {
       const ps = this.players.get(pid);
-      return ps && ps.alive && !ps.botControlled && !d.locks.has(pid);
+      return ps && ps.alive && !ps.botControlled && !this._absent(ps) && !d.locks.has(pid);
     });
   }
 
@@ -113,7 +113,7 @@ export class MatchOneForAll {
       const pid = ps.playerId;
       if (!d.voters.includes(pid) || !ps.alive) continue;
       let id = d.locks.get(pid);
-      if (!id && !ps.botControlled) {
+      if (!id && !ps.botControlled && !this._absent(ps)) {
         const f = d.focus.get(pid);
         if (typeof f === 'string' && this.gd.bandAllowed(f)) id = f;
       }

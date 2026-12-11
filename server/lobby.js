@@ -2768,8 +2768,8 @@ export class Lobby {
         // (fork) bots run in a human's browser (docs/host-browser-bots.md); `SP_BOT_BATTLES=server` keeps their battles here
         ...(String(process.env.SP_BOT_EXECUTION ?? '').trim().toLowerCase() === 'host'
           ? { botExecution: 'host', botBattles: String(process.env.SP_BOT_BATTLES ?? '').trim().toLowerCase() === 'server' ? 'server' : 'host' } : {}),
-        // (fork) a large room (shared/largeRoom.js): squads, one scaled pool, relay 联防; an absent player's board is played
-        // by the AI in a browser, never here, whatever SP_BOT_EXECUTION / SP_BOT_BATTLES say (the owner's rule, 2026-11-08)
+        // (fork) a large room (shared/largeRoom.js): squads, one scaled pool, relay 联防; a seat under AI 托管 and a
+        // dropped player's battles run in a browser, never here, whatever SP_BOT_EXECUTION / SP_BOT_BATTLES say (the owner's rule, 2026-11-08)
         ...(room.large ? { largeRoom: true, botExecution: 'host', botBattles: 'host', onIdle: (playerId) => this.idleKick(room, ctx, playerId) } : {}),
         // (fork) the One for All strategy vote (server/match/match/oneForAll.js); a Grand Alliance only
         ...(room.large && room.oneForAll ? { oneForAll: true } : {}),

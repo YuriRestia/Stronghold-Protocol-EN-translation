@@ -191,8 +191,8 @@ A `choice:<effectId>` registry handler overrides the default application (§2.4)
   connected seat when no replacement was allowed or the request has a later stamp than the attached holder
   (`SESSION_IN_USE`). Equal stamps still allow normal reload/reconnect. These hints do not authenticate players
   and do not change the bearer token or expiration rules below.
-* Disconnected human: the seat keeps playing its last lineup; drafts auto-resolve at their deadlines, prep auto-readies at
-  the deadline (an open 教鞭 choice is picked at random first, §2.5; then the temp pieces due at that prep are sold/destroyed). Nothing is bought for them. A battle the human was authority of goes to the server
+* Disconnected human: the seat keeps playing its last lineup; drafts and Ready do not wait for it (below), prep auto-readies at
+  its end (an open 教鞭 choice is picked at random first, §2.5; then the temp pieces due at that prep are sold/destroyed). Nothing is bought for them. A battle the human was authority of goes to the server
   (normal / 联防: re-simulated from t = 0) or, on a boss field, to the partner's replica (DESIGN §14). The session stays
   resumable for 10 min (net.js `reconnectWindowMs`); a **solo** run's for the official `constants.singleReconnectTime`
   (86 400 s = 24 h, lobby.js `soloResumeWindowMs`) when the data has it, else that same 24 h fallback. 第一期's constData
@@ -201,6 +201,12 @@ A `choice:<effectId>` registry handler overrides the default application (§2.4)
   `onReconnect`
   resends `m.public`, `m.private` and the `b.start` of the field the player is on / watching.
 * `g.autoplay { on }` ("AI 托管"): the bot plays the seat (drafts, buying, placement, an open 教鞭 choice, ready) until turned off.
+  (fork) This is the only way the AI ever plays a human's seat, in every room type: a drop or an idle player never turns
+  it on (user, 2026-12-11), and one the player turned on lasts through a drop (`test/match/no-ai-takeover.test.js`).
+* (fork; user, 2026-12-11) Nobody waits for a disconnected human (not under 托管) until they are back, in every co-op room:
+  the briefing and a prep end once everyone else is Ready (a human who is here among them, else the timer runs), and
+  their strategy or 机变 turn takes at once what its timer would give, while another human is here
+  (`match/platform.js` `_absent`, `_allReady`, `_absentPick`). Their unspent funds lapse at the prep end like anyone's.
 * `onLeave` (quit / reconnect window expired): 中途退出 counts as elimination (research 00-INDEX §3, 01 §9, 06 §7 /
   §10.3): every copy the seat holds returns to the shared pool at once; the seat leaves the round loop and the Final
   Assault pairing (re-planned when it quits before the boss fight) and the boss pool (bloodPoint per player alive when
