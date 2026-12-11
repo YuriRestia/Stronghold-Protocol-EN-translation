@@ -1,5 +1,6 @@
 // scripts/ssh-sudo.mjs — (fork) ssh to a server with its remembered sudo password, shared by scripts/release.mjs and
-// scripts/deploy-regions.mjs. The password is stored by scripts/release-sudo.mjs (Windows DPAPI, per Windows user).
+// scripts/deploy-regions.mjs. The password is stored by scripts/release-sudo.mjs (Windows DPAPI, per Windows user;
+// on Linux and macOS nothing is stored and each run asks).
 //
 // How a command runs: a host whose `sudo -n true` works gets every leading `sudo` as `sudo -n` (never prompts). A host
 // that asks for a password gets `sudo -S -p ''`, and the password goes to ssh's stdin, which sudo reads: never on a
@@ -70,6 +71,7 @@ export function sudoRunners(hosts, o = {}) {
     allowMissing = false, interactive = !!process.stdin.isTTY, store = defaultStore, spawn = spawnSync,
     say = (s) => console.log(s), stop = (msg) => { throw new Error(msg); },
   } = o;
+  const keeps = store.remembers !== false; // Linux / macOS: a typed password is for this run only
   const io = { spawn, say };
   const out = new Map();
   for (const { host } of hosts) {
@@ -82,7 +84,7 @@ export function sudoRunners(hosts, o = {}) {
     if (pw == null) {
       if (!interactive) {
         if (allowMissing) { say(`[sudo] ${host} asks for a sudo password and none is remembered; its sudo reads are skipped`); out.set(host, null); continue; }
-        stop(`${host} asks for a sudo password: run this in a terminal once to type it (it is then remembered)`);
+        stop(`${host} asks for a sudo password: run this in a terminal ${keeps ? 'once to type it (it is then remembered)' : 'to type it'}`);
       }
       pw = store.askAndRemember(host);
       typed = true;
@@ -91,7 +93,8 @@ export function sudoRunners(hosts, o = {}) {
       const r = hostRunner(host, pw, io);
       const check = r.capture('sudo true');
       if (check.status === 0) {
-        say(`[sudo] ${host}: using the ${typed ? 'password just typed (remembered for next time)' : 'remembered sudo password'} (forget it: ${FORGET_HINT})`);
+        if (keeps) say(`[sudo] ${host}: using the ${typed ? 'password just typed (remembered for next time)' : 'remembered sudo password'} (forget it: ${FORGET_HINT})`);
+        else say(`[sudo] ${host}: using the password just typed (for this run only, not stored)`);
         out.set(host, r);
         break;
       }
