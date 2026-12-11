@@ -86,7 +86,8 @@ test('profiles: the default is today\'s build; pins pick a commit per file group
   const { profile: def } = await loadProfile(DEFAULT_VERSION);
   // pinned since master's activity_table lost the 盟约 season (CN 2.7.91, DESIGN §37.91)
   assert.deepEqual(Object.keys(def.pins), ['default', 'character']);
-  assert.equal(pinnedShaOf(def, 'excel/character_table.json'), '08ba2aea0e8dba88eff0ec0d2c87e24b4db626f8');
+  // (fork, 2026-12-12) the operator tables at CN 2.8.01 for 莫菲丝 (before: 08ba2aea, CN 2.7.91)
+  assert.equal(pinnedShaOf(def, 'excel/character_table.json'), '9a71210244df6a1db918b9637a43418c4727a5fd');
   assert.equal(pinnedShaOf(def, 'levels/activities/act2autochess/level_act2autochess_01.json'), '17759cc8cdf37388414145d16262a3a06f3ab25e');
   assert.deepEqual(def.adapters, []);
   assert.equal(def.tables, 'default');
@@ -363,8 +364,8 @@ test('data/versions/act2autochess-v2_1: the same-id records that differ from tod
   // 银灰, 空弦, 卡涅利安 and 伺夜 are V2_1-only 自选 picks (pending: the kitted gate drops them); 焰狐龙梓兰 and 结城理 are not
   // excluded yet
   const minus = (a, b) => a.filter((c) => !b.includes(c)).sort();
-  // (fork) + 丰川祥子 (char_4182_oblvns), dev-0.2's 自选 pick
-  const later = ['char_1015_aglna2', 'char_1051_headb2', 'char_1052_kalts2', 'char_4182_oblvns', 'char_4226_veen', 'char_4228_closur', 'char_4229_aphris',
+  // (fork) + 丰川祥子 (char_4182_oblvns), dev-0.2's 自选 pick; + 莫菲丝 (char_4152_morphs, CN 2.8.01)
+  const later = ['char_1015_aglna2', 'char_1051_headb2', 'char_1052_kalts2', 'char_4152_morphs', 'char_4182_oblvns', 'char_4226_veen', 'char_4228_closur', 'char_4229_aphris',
     'char_4230_mcnist', 'char_4231_clemnt', 'char_4235_thumpy', 'char_4244_tocka', 'char_4246_dminon', 'char_4247_oxi'];
   const own = ['char_172_svrash', 'char_332_archet', 'char_426_billro', 'char_427_vigil'];
   assert.deepEqual([minus(Object.keys(today.diy.operators), Object.keys(v21b.diy.operators)), minus(Object.keys(v21b.diy.operators), Object.keys(today.diy.operators))], [later, own]);
