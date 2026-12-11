@@ -8,7 +8,7 @@
 // Every change is one room.setRules partial update. Names of operators and alliances come from the game data (each
 // language's official name). A room searching for teammates plays the original game (the server refuses rules then).
 
-import { useEffect, useState } from '../../vendor/hooks.module.js';
+import { useEffect, useLayoutEffect, useRef, useState } from '../../vendor/hooks.module.js';
 import { html, Button, Modal, Icon, Tooltip, Tabs } from './components.js';
 import { BondGlyph, RichText } from './gameComponents.js';
 import { data, useData } from '../data.js';
@@ -392,6 +392,22 @@ export function RulesButton({ room, isHost, open, onOpen, onSet }) {
     const id = setTimeout(() => setQuiet(false), 400);
     return () => clearTimeout(id);
   }, [open]);
+  // its text gives way (the icon and the count stay) where the pill's buttons do not fit the pill: 特大 text, a small window
+  const btnRef = useRef(null);
+  useLayoutEffect(() => {
+    const btn = btnRef.current, pill = btn?.closest('.rs-pill'), foot = btn?.closest('.rs-foot');
+    if (!pill || !foot) return undefined;
+    const fit = () => {
+      delete btn.dataset.compact;
+      const last = [...pill.children].filter((e) => !e.classList.contains('rs-opts')).at(-1);
+      if (last.getBoundingClientRect().right > pill.getBoundingClientRect().right) btn.dataset.compact = '';
+    };
+    fit();
+    if (typeof ResizeObserver !== 'function') return undefined;
+    const ro = new ResizeObserver(fit);
+    ro.observe(foot);
+    return () => ro.disconnect();
+  });
   const openDialog = () => {
     onOpen();
     if (!seen) { setSeen(true); savePref(RULES_SEEN_PREF, true); }
@@ -423,7 +439,7 @@ export function RulesButton({ room, isHost, open, onOpen, onSet }) {
     ${on.length ? null : html`<span class="t-lo">${t('作弊、盟约调整与风险词条：开局前由创建者设置')}</span>`}
   </div>`;
   return html`<${Tooltip} text=${open || quiet ? null : tip} class="rs-pill__rulesat">
-    <button type="button" class=${cx('rs-pill__rules', 'rules-open', !seen && 'is-new', on.length > 0 && 'is-on')} data-testid="room-rules"
+    <button ref=${btnRef} type="button" class=${cx('rs-pill__rules', 'rules-open', !seen && 'is-new', on.length > 0 && 'is-on')} data-testid="room-rules"
       onClick=${openDialog} aria-label=${name} aria-haspopup="dialog"><${Icon} name="sliders" /><span class="rs-pill__rulesname">${t('房间规则')}</span>${on.length ? html`<b class="rs-pill__rulesn num">${on.length}</b>` : null}</button>
   <//>`;
 }

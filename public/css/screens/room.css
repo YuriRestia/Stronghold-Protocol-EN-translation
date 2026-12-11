@@ -753,6 +753,8 @@
 .rs-pill__rules:hover, .rs-pill__rules:focus-visible { filter: brightness(1.2); }
 .rs-pill__rules.is-on { color: #ffe0a6; background: rgba(255, 196, 92, .16); }
 .rs-pill__rules.is-on .icon { color: #ffc45c; }
+.rs-pill__rules[data-compact] .rs-pill__rulesname { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-height: 521px) { .rs-pill__version { min-width: 1.4rem; } }
 .rs-pill__rulesn { min-width: 1.35em; padding: 0 .3em; font-size: calc(.17 * var(--t)); line-height: 1.35; text-align: center; color: #1d1203; background: #ffc45c; border-radius: 999px; }
 .rules-tip { display: flex; flex-direction: column; gap: .06rem; }
 .rules-tip .rules-chip { white-space: normal; }
@@ -1135,7 +1137,9 @@
   /* (fork) the rules button its icon and count here: with its text the pill left the status line's row, which came out of
      the seat cards, and squeezed a Grand Alliance pill's ⚙ */
   .rs-pill__rulesname { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .rs-pill__rules { padding: 0 8px; }
+  .rs-pill { gap: 4px; padding: 0 3px; }
+  .rs-pill__diff, .rs-pill__ver { padding: 0 6px; }
+  .rs-pill__rules { padding: 0 6px; }
   .rs-pill__rulesat { position: relative; }
   .rs-pill__rulesn { position: absolute; right: -2px; top: 0; font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   .rs-pill__code { display: none; }
@@ -1364,6 +1368,8 @@
   .rs-seats--wide .rseat__plus::before { width: 4px; }
   .rs-seats--wide .rseat__plus::after { height: 4px; }
   .rs-seats--wide .rseat__add { margin-top: .03rem; min-height: 0; padding-block: .02rem; }
+  .rseat__adds { flex-wrap: nowrap; align-items: stretch; }
+  .rseat__adds .rseat__add { padding-inline: .08rem; }
 }
 /* a small window 521–600 px tall: the plate drops the ready word, as on phones (the user, 2026-11-24, "for your questions, as recommended":
    Dev 62's proposal; the ✓ box and the lit card say it, screen readers still read it) — at 特大 it ran past the plate on 1100 × 530, 960 × 540,
@@ -1526,6 +1532,7 @@
   min-width: 21em; min-height: 6.6em; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px);
   transition: background-color .3s var(--ease-out), border-color .3s var(--ease-out), box-shadow .3s var(--ease-out);
 }
+.clog-room { width: 21em; height: 0; font-size: calc(.18 * var(--t)); }
 .clog.is-sized .clog__list { height: auto; }
 .clog.is-folded { min-height: 0; right: auto; width: 21em; }
 .clog.is-folded .clog__list, .clog.is-folded .clog__new { display: none; }

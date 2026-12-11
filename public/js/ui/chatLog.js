@@ -242,7 +242,8 @@ export function RoomChat({ room, myId, seated, online }) {
   const cls = `clog${short ? ' is-sheet' : ''}${dock && folded ? ' is-folded' : ''}${dock && size && !folded ? ' is-sized' : ''}${dock && !active ? ' is-idle' : ''}`;
   const style = dock && size && !folded ? `width: ${size.w}px; height: ${size.h}px;` : undefined; // folded: the smallest bar, so it covers no room button
   const unreadBadge = unread ? html`<b class="clog__badge num" data-testid="room-chat-unread">${unread > 99 ? '99+' : unread}</b>` : null;
-  return html`<section ref=${section} class=${cls} style=${style} data-testid="room-chat" aria-label=${t('同盟聊天')}
+  // the docked box is out of the flow: the spacer keeps its smallest width in the footer, which the pill beside it may not take
+  return html`${dock ? html`<div class="clog-room" aria-hidden="true"></div>` : null}<section ref=${section} class=${cls} style=${style} data-testid="room-chat" aria-label=${t('同盟聊天')}
     onPointerDown=${() => { if (dock && !active) setActive(true); }} onFocusIn=${() => { if (dock && !active) setActive(true); }} onFocusOut=${onFocusOut}>
     ${dock && !folded ? html`<div class="clog__grip" data-testid="room-chat-grip" onPointerDown=${onGrip}
       title=${t('拖动调整聊天大小（双击还原）')} aria-hidden="true"></div>` : null}
