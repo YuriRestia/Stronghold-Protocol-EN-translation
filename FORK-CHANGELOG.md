@@ -5,6 +5,88 @@ on top of the upstream game ([sganggs/Stronghold-Protocol](https://github.com/sg
 own changes aren't repeated here; each upstream merge links the upstream commit it brought in, and
 [CHANGELOG.en.md](CHANGELOG.en.md) covers what that release contains. Newest first.
 
+## 2026-12-11
+
+### Grand Alliance: the AI no longer takes over when you disconnect
+
+- Your board stays exactly as you left it. Your last lineup keeps fighting every round, and it is yours again when you reconnect. Team Simulation already worked this way.
+- The AI only plays your seat if you ask it to, with "Step Away (AI Autopilot)" under "Leave Simulation". It then keeps playing through a disconnect, until you press "Return to Simulation".
+- Before: the AI took the seat the moment the connection dropped, and bought, sold and rearranged until the player was back.
+
+### Nobody waits for a disconnected player
+
+- In Team Simulation and the Grand Alliance, a disconnected player's Ready no longer counts until they return: the round starts once everyone else is Ready.
+- When it is their turn to pick a Strategy or an Improv card, they get what the timer would have given them, at once.
+
+### AI players act again on servers that record matches
+
+- AI players buy and place operators again on servers with match records on.
+- Before: with match records on and AI players run in players' browsers, every AI player did nothing all match.
+- A recorded match with AI players can be replayed; before, the replay stopped at the first AI turn.
+- A replay no longer stops where a strategy changed the shop right after a refresh.
+
+## 2026-12-10
+
+### Restore Viviana Mod V boss nuke damage counter VFX (#82)
+
+- Restored the rising damage counter, decade-milestone pulse rings, bomb drop and white charge-up over the final lock window, and detonation rings/shards/screen flash/world shake above the boss for Viviana Mod V's Glimmering Touch (`vvanaNuke` FX + `public/js/render/fx/nukeCounter.js`).
+
+## 2026-12-09
+
+### Clementia's second skill no longer leaves enemies inside walls
+
+- When Clementia stood on a tile enemies cannot walk on (for example the fence tiles of the boss field), the second skill could pick up an enemy right at the start and drop it on Clementia's own tile. The enemy then stayed inside the blocked area or walked straight through it.
+- Now enemies only board the cabin once it is over ground they can walk on, and they leave it where the cabin stops, as before.
+
+### Bosses pick their targets over their whole attack range
+
+- Several bosses could hit an operator at the very edge of their range but left that operator out when choosing a target. OpFor: Gun showed it most: it kept firing at someone whose DEF it had already corroded to 0, while an operator with higher DEF stood a step further away. It now switches to the highest DEF anywhere in its range, and its attack speed starts over as it should.
+- The same fix applies to OpFor: Armor (random attack and shell), 'Armor Cleaver' and 'Armor Crusher' (attacks that hit everyone in range), Alistair (royal decree and sword), Jesselton Williams (group stun) and the Withered Knight (blast arrows).
+
+### Release 0.3.4-13 QA fixes: news precedence, Yuri repo cutover, Mod Z UI, and matchmaking preference
+
+- Switched bug report links, issue templates, About panel, and release version (`0.3.4-13`) to `YuriRestia/Stronghold-Protocol-EN-translation`, with an `SP_SERVER_BRAND` setting (`yuri` default, `fish` for Fish Edition).
+- Added committed release update news (`shared/release-news.json`) and newer-wins selection against `logs/news.json` so fresh installs and servers without local live news never fall back to `0.3.4-2`.
+- Reworked the Mod Z lobby rules tab to show each module's formatted rich-text description inline per operator with hoverable and clickable status glossary popups, removed `(draft)` wording, and fixed Mod Z `traitOverride` markup handling in loadout records.
+- Moved the *Preference: Vanilla only / Allow mods* switch directly above the matchmaking entries on the lobby screen.
+- Fixed the co-op waiting room's wide AI seat card layout so the bot profile `<select>` and `ⓘ` info button no longer collapse or overlap (`YuriRestia#74`).
+
+## 2026-12-05
+
+### Mod Z / W: status names show their explanation, texts in paragraphs
+
+- In the descriptions of Mod Z and Mod W modules, status names (Cold, Frozen, Stun, Bind, Invisible, Lure, Tenacity, Sanctuary, Corrosion, Nervous Impairment, Burn, Fragile, Take Off) now show the game's own explanation on hover, as in Typhon's V module. The Japanese, Korean and Traditional Chinese texts use the official names for them too.
+- The older Mod Z and Mod W descriptions are split into one paragraph per effect instead of one long line, in all four languages.
+- Before: only Typhon's V module had it; the older modules showed plain words.
+
+### Eunectes Mod Z: SP without blocking
+
+- Bugfix: Eunectes Mod Z now gives SP while an enemy is in range even when she is not blocking.
+
+### Phantom and Hellagur Mod Z: Raid redeploy
+
+- Bugfix: Phantom Mod Z and Hellagur Mod Z <On deployment> effects did not trigger when Raid redeployed them.
+
+## 2026-12-03
+
+### Typhon: Mod V (Custom Lobby Modifications)
+
+- A new module for Typhon, available only in lobbies that turn on the Mod Z / W / V rule: she joins Kjerag, Takes Off while her skill is active, and combos with SilverAsh the Reignfrost, Pramanix the Prerita and Degenbrecher when they stand on the same board (in the Unite Phase and the Final Assault, on a friend's half too).
+- When she is obtained as an Elite or promoted, you get 1 special refresh: a choice of 3 Operators, SilverAsh the Reignfrost first, then Kjerag Operators, then the rest. Investor repeats it.
+- The combos give Alliance memberships that count for the battle only; they can switch on an Alliance or a higher tier during the fight. SilverAsh makes her arrows Arts and adds 3 arrows to the S3 barrage; Pramanix adds a Burn hit and SP; Degenbrecher makes her fire an assist barrage whenever a Kjerag Operator starts a skill; Sign turns each barrage into a stack for her active Alliances.
+- Rosa's Mod W now has the game's own Takes Off status (it had only the numbers).
+
+### Status effects no longer stay on defeated enemies
+
+- A status effect that arrives as a unit dies (for example the Fear a bird gives itself when the hit that kills it lands) is no longer drawn on the defeated unit until the fight ends.
+- Before: the effect started after the unit's death had already cleared its effects, so it stayed on screen until the end of combat.
+
+### Advanced item descriptions (new setting)
+
+- Settings has a new switch, "Advanced item descriptions", off by default.
+- When on, items that produce Operators get an "Advanced" block under their official text. Simple Communicator, Mimic Matter, Transmitter and Mutated Cells say whether they are limited by your Dispatch Center Level. Every random-Operator item (those four, Dispatch Module and Commercial Packaging Plan) says how the Operator is drawn from the shared deck, that your own custom Operators are in the draw, and that the new Operator's <When obtained> effects trigger. Dusk's Scroll says its copy takes nothing from the shared deck.
+- Before: the official texts do not say these things, so players could not tell which items can clone Muelsyse before Level 6 (suggested by Fish, #242).
+
 ## 2026-12-01
 
 ### Sand maps: patterned tiles sit partly under sand
