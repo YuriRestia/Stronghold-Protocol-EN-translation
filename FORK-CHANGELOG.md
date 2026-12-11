@@ -7,6 +7,53 @@ own changes aren't repeated here; each upstream merge links the upstream commit 
 
 ## 2026-12-11
 
+### Grand Alliance starts on Public
+
+- The Create Grand Alliance screen now starts on Public. Before: it started on Private, with a password.
+
+### Your lobby rules are saved, and nobody else's get mixed in
+
+- Every lobby rule you set in a room of your own is saved in your browser, cheats and Risk tags included, and the next
+  room you create starts with them.
+- A room you only joined is never saved, and your own rules are never put on it, even if its owner leaves and you become
+  the host.
+- Before: searching for teammates with "Vanilla only" could erase your saved rules, and taking over a friend's room
+  could save that friend's rules as yours or switch yours on for everyone.
+
+### Matches with cheats don't count
+
+- A match played with cheats on no longer counts toward your statistics, trophies, highest Alliance stacks, strategy
+  marks or Stronghold Certification level. It stays in your match history, you can still open its result, and the
+  Challenges you finish in it still count. Cheat matches you already played to the end stop counting too.
+- Risk tags, map and ban choices and the other rules still count as usual.
+- Before: a match with cheats counted like any other.
+
+### Lobby rules button no longer squeezes the room
+
+- The lobby rules now open from a "Lobby rules" button in the bottom bar, left of the settings gear. It lights up and
+  shows how many rules are on; hover it to see which.
+- The seat cards in team and Grand Alliance rooms are back to their full size. Before: a wide rules button took a row of
+  its own under the seats.
+- "Fill remaining seats with AI" is now a "Fill all" button next to "Add AI Teammate", out of the chat's corner. Grand
+  Alliance rooms, which take no AI, no longer show it.
+- The prompt that asks vanilla or modded is now titled "Open to Public" and fits the screen. Before: it ran off the
+  right.
+
+### A stunned enemy is no longer held by an operator it slid past
+
+- An enemy that is pushed or pulled while it is stunned or frozen now slides past your operators like any other, and is
+  blocked only where it stops.
+- Before: an operator it slid past could block it on the way. It slid on all the same, and stayed held by that operator
+  from tiles away.
+
+### Blocked enemies stand where they do in the official game
+
+- An operator deployed onto an enemy now pushes it out to the official distance, half a tile from the operator's centre,
+  straight out from where it stood. An enemy that would stand on top of another one your operator blocks steps aside by
+  the official distance. Flying enemies and leaders follow the same rule.
+- Before: the distances were estimates, the enemy went to the nearest edge of the tile instead of straight out, next to
+  a wall it was not pushed at all, and flying enemies and leaders were left out.
+
 ### Grand Alliance: the AI no longer takes over when you disconnect
 
 - Your board stays exactly as you left it. Your last lineup keeps fighting every round, and it is yours again when you reconnect. Team Simulation already worked this way.
