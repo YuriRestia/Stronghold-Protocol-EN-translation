@@ -194,7 +194,11 @@ Auto-trigger rules (`skillTrigger.rule` in data — the official 技能策略, P
 An `ALWAYS` (`SP_FULL`) skill whose own cast needs a target waits for one (§37.105): the client checks no range for
 ALWAYS, but a CastSkill whose prefab has a skill trigger and `_allowNoTarget` 0 fails its cast and spends nothing while
 that trigger finds no enemy. Their kits set `trigger` on the skill range: 异客 S3, 锏 S3 and 艾丽妮 S3 `CUSTOM_RANGE`
-(ground and air), 锏 S2 `ACTIVE_RANGE` (ground only, her own profile); 艾丽妮 S2 keeps her kit's ground guard.
+(ground and air), 锏 S2 `ACTIVE_RANGE` (ground only, her own profile). A skill's own cast condition is the SkillSpec
+`castIf(ctx)` (upstream round 108, §37.507): the prefab's SkillTrigger that a MANUAL skill flagged
+`_useTriggerInManualMode` meets before any cast — while it is false `activate()` refuses every activation (automatic
+or content's) and the SP and charges stay. 陈 S3 and 艾丽妮 S2 need a ground enemy they can select in the skill range,
+赤刃明霄陈 S2 and 艾丽妮 S3 any enemy (艾丽妮 S3 also the 铁钳号); it replaced the kit-local guards of 陈 S3 / 艾丽妮 S2.
 
 琳琅诗怀雅 S3 千金一掷 (§34.32) is a permanent toggle with double attacks and coin gains from kills / 大买家
 payments up to blackboard `sp` (10). It never automatically closes, spends coins, bursts or pushes, even at the cap
@@ -271,8 +275,9 @@ Each domain file `server/sim/content/{tokens,bonds,garrisons,items,bands,enemies
   忍冬's 追凶 adds arts damage on the first qualifying instance too; the per-enemy window starts on that instance,
   and repeated hits do not extend it. The addition keeps its own tag and re-entrancy guard (§30.3).
   克莱门莎 S2 removes dead, hidden, self-bound / teleport-immune and unreachable passengers before checking new
-  boarding in the same tick. Each released passenger returns its current weight to the cabin's remaining budget
-  and frees its slot (§28.27); neither corpses nor failed carries reserve capacity.
+  boarding in the same tick. Each released passenger gives back the load it took at boarding (not its current weight)
+  and frees its slot (§28.27; upstream §37.435); neither corpses nor failed carries reserve capacity. A 巨型单位 never
+  boards; a rider is 放逐 (flag `exile`: 无法行动 + 无敌 + 不可阻挡) and moves onto the cabin only once it is behind it.
 - bonds: 23 (battle + meta), exact per-layer formulas from research 02.
 - garrisons: 43 effect keys (IN_BATTLE via hooks; SERVER_* via meta registry).
   远牙's granted `garrison_108_a/b` additionally gains on both directions of `dollSwap`, sharing its deployment

@@ -1201,7 +1201,9 @@ flag alters movement or 失衡.
   `SP_FULL` (`ALWAYS`) — immediately (the client's ALWAYS checks no range, but a CastSkill whose prefab has a skill
   trigger and `_allowNoTarget` 0 fails its cast, nothing spent, while that trigger finds no target: those kits wait with
   full SP through their own `trigger` — 异客 S3, 锏 S3 and 艾丽妮 S3 `CUSTOM_RANGE` on the skill range, 锏 S2
-  `ACTIVE_RANGE` on its 1-4 (ground only), 艾丽妮 S2 its ground guard; DESIGN §37.105);
+  `ACTIVE_RANGE` on its 1-4 (ground only); DESIGN §37.105). Any rule: a SkillSpec `castIf(ctx)` — the prefab's
+  SkillTrigger of a MANUAL skill flagged `_useTriggerInManualMode` — refuses every activation while false, SP and
+  charges kept (陈 S3 / 艾丽妮 S2: a selectable ground enemy in the skill range; 赤刃明霄陈 S2 / 艾丽妮 S3: any);
   `CUSTOM_RANGE` — an enemy inside `trigger.customRangeGrid` (rotated by the unit direction like every grid); `SEARCH` — an
   enemy inside the INITIAL range, checked every tick (no attack needed: "不受基础策略影响，在初始攻击范围内存在敌人时释放技能");
   `GDGLOW_SKILL_2` — "全场存在可选目标时释放技能": a targetable enemy anywhere (a heal skill: an ally that needs healing),
@@ -1438,6 +1440,7 @@ Element conventions of the kits (user playtest #5 #3; official term dictionary: 
             onHit(ctx),                           // once per attack (main target; target may be null for a splash landing)
             onEachHit(ctx) },                     // per victim: main, every splash / chain victim — ctx += { dealt, kind:'main'|'splash'|'chain', isSplash, isChain, main, attackId }
                                                   // (overrides the profession profile while active; profiles may define onEachHit(b, u, victim, hctx) too)
+  castIf(ctx) /* the skill's own cast condition: false ⇒ activate() refused, SP / charges kept (§7.1) */,
   onStart(ctx), onEnd(ctx) /* mods & range still applied */, onHit(ctx), onAttack(ctx) /* ctx.noAmmo */, onTick(ctx),
 }
 ctx = { battle, unit, skill, bb, target?, dealt?, heal?, targets?, dt?, reason?, x?, y? }
