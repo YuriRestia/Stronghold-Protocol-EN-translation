@@ -42,7 +42,9 @@ export function ModsPrefButton({ class: cls = '' }) {
 /**
  * The host's choice when a room opens to strangers: vanilla (rules cleared, locked) or modded (rules stay editable).
  * `onPick('vanilla' | 'modded')`; closing it picks nothing. The kind that matches the Preference leads.
- * msgids — 开放给陌生人 en: "Open to strangers"; 仅限原版（之后无法再修改）en: "This will be vanilla only (prevents further edits)";
+ * A bit wider than a normal dialog (user, 2026-12-11: at 26rem it ran off the screen). Render it at a screen's root, not
+ * inside the room's bars: each bar is a stacking context of its own.
+ * msgids — 对外公开 en: "Open to Public"; 仅限原版（之后无法再修改）en: "This will be vanilla only (prevents further edits)";
  * 标记为改动房间（允许修改房间规则）en: "Mark this lobby as modded (allows editing lobby rules)"; 仅限原版会清除当前已选的房间规则；改动房间会保留它们。
  * en: "Vanilla only clears the lobby rules you have chosen; a modded lobby keeps them."; 有其他博士入座后无法撤销；在房间只剩你一人时停止搜寻即可解除。 en: "This cannot be undone once another Doctor is seated; stopping the search while you are alone in the lobby lifts it."; 改动房间只会匹配到允许改动的博士。 en: "A modded lobby only
  * meets Doctors who allow mods."
@@ -50,7 +52,7 @@ export function ModsPrefButton({ class: cls = '' }) {
  */
 export function OpenKindDialog({ open, hasRules, onPick, onClose }) {
   const [allow] = useAllowMods();
-  return html`<${Modal} open=${open} onClose=${onClose} title=${t('开放给陌生人')} micro="MATCHMAKING" width="26rem" class="open-kind">
+  return html`<${Modal} open=${open} onClose=${onClose} title=${t('对外公开')} micro="MATCHMAKING" width="min(max(8rem, 440px), 94vw)" class="open-kind">
     <p class="open-kind__note t-dim">${t('改动房间只会匹配到允许改动的博士。')}</p>
     <div class="open-kind__opts">
       <${Button} variant=${allow ? 'secondary' : 'primary'} data-testid="open-vanilla" onClick=${() => onPick('vanilla')}>${t('仅限原版（之后无法再修改）')}<//>

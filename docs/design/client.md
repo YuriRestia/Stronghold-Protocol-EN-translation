@@ -634,6 +634,11 @@ tags, no wash, no operator name (kept for screen readers); the name plate carrie
 ready state, the AI tag, 更换立绘 (icon only) and the host's swap / remove buttons, the chat mute last. One's own card is a
 mint ring around the whole card (read as 你), the host's a crown in a tab on its top edge (read as 创建者); one's own profile
 picture a dark quarter-circle with a pen in its corner, mint under the pointer. The solo room keeps the tall card.
+Nothing in the flow stands between the cards and the two bars but the spectator bar and the version notices: the lobby
+rules' button (`ui/lobbyRules.js RulesButton`) is in the bottom pill, left of the ⚙, lit with the count of the rules in
+force (a phone shows its icon), and 全部填满 (`room.fillBots`) is beside the empty seats' 添加 AI 队友, never in a Grand
+Alliance room (the user, 2026-12-11, after a rules row under the cards had made them smaller;
+test/ui/room-rules-button.e2e.test.js).
 On a short landscape phone (≤ 520 px tall, where 1rem is 40 px) the wide cards keep this layout at the screen's scale
 (the user, 2026-11-23: "adapt the room & grand alliance UI for mobile, I expect the current layout of PC is fine, just
 need correct scaling"; room.css): the gaps, the plate and the heading come down from the PC's px floors, the plate's text

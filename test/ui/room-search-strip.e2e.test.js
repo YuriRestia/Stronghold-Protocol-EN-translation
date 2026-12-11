@@ -218,6 +218,9 @@ describe('the room\'s 搜寻队友 switch (real server, headless Chrome)', { ski
     const { ctx, page } = await openHost('en', 'desktop');
     try {
       await page.click('.rs-foot__right .rs-go');
+      // starting asks vanilla or modded first (ui/modsPref.js OpenKindDialog)
+      await page.waitForSelector('[data-testid="open-vanilla"]', { visible: true, timeout: 8000 });
+      await page.click('[data-testid="open-vanilla"]');
       await page.waitForFunction((t) => document.querySelector('.rs-foot__right .rs-go')?.textContent.includes(t), { timeout: 8000 }, LANGS.en.stop);
       await page.waitForFunction(() => {
         const b = document.querySelector('.rs-foot__right .rs-go');

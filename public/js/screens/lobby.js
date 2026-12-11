@@ -902,8 +902,8 @@ export function LobbyScreen() {
   // (fork) a Grand Alliance room (shared/largeRoom.js): co-op, 8 seats, the default version, at the co-op difficulty shown
   // (fork) 创建大同盟 opens 选择模拟协议 first: the difficulty and 公开 / 私密 (with its password) are chosen before the room exists
   const [grandOpen, setGrandOpen] = useState(false);
-  // (fork) a Grand Alliance opens private (server/lobby.js create): 4 random letters offered, public is one more press
-  const [grandPriv, setGrandPriv] = useState(true);
+  // (fork) the create screen starts on 公开 (user, 2026-12-11); 私密 offers 4 random letters as the password
+  const [grandPriv, setGrandPriv] = useState(false);
   const [grandPw, setGrandPw] = useState(() => Array.from({ length: 4 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join(''));
   const [grandAsk, setGrandAsk] = useState(false);
   const [grandOfa, setGrandOfa] = useState(false);
