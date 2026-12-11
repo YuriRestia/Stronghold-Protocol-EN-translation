@@ -10,6 +10,8 @@
 //   * observations in the same list — `shop` (every roll of a seat's shop: round start, refresh, effects; after a refresh
 //     also the slots its effects left, `after: 'refresh'`, when they differ from the roll: GitHub #90) and `gain` (a
 //     piece a seat got outside its own action: round rewards, cards, bands, items; inside an action it is the action's `got`).
+//   * AI seats played in a browser (botExecution 'host') draw from streams of their own (match/botTasks.js): `task` in the
+//     same list where such a turn got its streams (`ph` the phase), and `st: 1` on everything that ran on them.
 //   * rounds — at each SETTLE, per seat: LP, shop level, funds, board value, units, elites, bonds and tiers, layers, items,
 //     leaks (botbench's row, tools/botbench.mjs); a round without a SETTLE gets one too: `noSettle: true` when the next
 //     round starts (the Final Assault won goes straight to the Hidden Core), `final: true` for the round the match ended in
@@ -56,7 +58,20 @@ export function installRecorder(m) {
   const rec = { actions: [], rounds: [], battles: [], setup: new Map() };
   m._record = rec;
   for (const ps of m.players.values()) rec.setup.set(ps.playerId, seatSetup(ps));
-  const base = (ps) => ({ r: m.round, s: `s${ps.seat}`, ...(ps.botControlled ? { bot: 1 } : {}) });
+  let streams = 0; // > 0 while an AI seat's own streams are in place (below)
+  const base = (ps) => ({ r: m.round, s: `s${ps.seat}`, ...(ps.botControlled ? { bot: 1 } : {}), ...(streams ? { st: 1 } : {}) });
+  if (m.seatStreams) {
+    const newBotTask = m.newBotTask;
+    m.newBotTask = function (ps) {
+      rec.actions.push({ ...base(ps), a: 'task', ph: m.phase });
+      return newBotTask.call(this, ps);
+    };
+    const withSeatStreams = m.withSeatStreams;
+    m.withSeatStreams = function (task, fn) {
+      streams++;
+      try { return withSeatStreams.call(this, task, fn); } finally { streams--; }
+    };
+  }
   // one action at a time per seat: an action's nested calls (a buy that merges, a sell that stows) are part of it
   const open = new Map();
   const act = (ps, entry, run) => {
