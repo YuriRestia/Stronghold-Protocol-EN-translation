@@ -1387,8 +1387,9 @@ The levels (`settle.js levelProgress` `season`), the lobby card and 成就统计
 第一期 = both act1autochess versions, 第二期 = both act2autochess).
 (fork, the user, 2026-12-11) A match with a lobby rule of category `cheat` on (shared/rules.js) counts in none of them
 (`ui/stats.js isCheatRecord`): it stays in the history with its replay, and only its finished Challenges still count.
-Risk tags, neutral and seeded rules count as usual. The rules a browser remembers for its next room never include a
-cheat, and come only from rooms it hosted from the start (`ui/lobbyRules.js restoreAction`).
+Risk tags, neutral and seeded rules count as usual. A browser remembers every lobby rule its player sets in a room of
+their own, cheats included, and applies them when they create the next one; a room they joined as a guest is never
+remembered and never gets them, not even once its owner leaves and they host it (`ui/lobbyRules.js restoreAction`).
 
 The guide shows 「玩法说明的图片来自第二期下半，「{version}」中部分规则不同」 for another version [ASSUMED: until the version
 notes page of M3]. Tests: `test/ui/versions.test.js`, `version-content.test.js`, `loadout-charid.test.js`,

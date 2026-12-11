@@ -1,13 +1,13 @@
 ## 2026-12-11
 
-### Cheats are no longer carried over to your next room
+### Your lobby rules are saved, and nobody else's get mixed in
 
-- A new room you create still starts with the rules you last used, but never with cheats: you turn those on yourself each
-  time.
-- If the host leaves and you become the host, your own saved rules no longer change that room, and its rules are not
-  saved as yours.
-- Before: a cheat turned on once came back in every new room you made, and taking over someone else's room could swap
-  in your saved rules.
+- Every lobby rule you set in a room of your own is saved in your browser, cheats and Risk tags included, and the next
+  room you create starts with them.
+- A room you only joined is never saved, and your own rules are never put on it, even if its owner leaves and you become
+  the host.
+- Before: searching for teammates with "Vanilla only" could erase your saved rules, and taking over a friend's room
+  could save that friend's rules as yours or switch yours on for everyone.
 
 ### Matches with cheats don't count
 
