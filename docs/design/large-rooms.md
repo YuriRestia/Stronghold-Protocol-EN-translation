@@ -61,9 +61,9 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   (2 LP a second at 8).
 - **Absent players** (user, 2026-12-11): a disconnected player's board stays exactly as they left it, and their last
   lineup fights every round. The AI plays a human's seat only after that player turned it on (暂离（AI 托管）, `g.autoplay`);
-  one turned on before a drop goes on through it. A draft turn of theirs runs its usual clock (`timeoutBand`, a random card).
-  The briefing, a One for All vote and a prep that began while they were gone do not wait for them (`_largeAbsent`,
-  `awayPrep`); a prep they drop out of, or come back to, waits for their Ready up to its timer. A player
+  one turned on before a drop goes on through it. Nobody waits for them until they are back: not for their Ready (the
+  briefing and every prep) nor a One for All vote, and a draft turn of theirs takes at once what its timer would give
+  (`match/platform.js` `_absent`, `_allReady`, `_absentPick`; the same in a 4-seat room). A player
   who leaves, is removed for idling, or does not come back before the rejoin window ends is eliminated, as in every room
   type (user, 2026-11-11): a battle they were fighting plays out to its end in a browser, and from the next round on
   nothing of theirs runs, no AI board, no prep, no battles. A dropped player's battles, and the prep of a seat under AI 托管, run in a browser — a squadmate's first (the host when the host is in that squad, else the lowest seat),

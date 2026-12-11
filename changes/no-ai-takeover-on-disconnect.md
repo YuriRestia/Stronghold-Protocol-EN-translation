@@ -2,11 +2,14 @@
 
 ### Grand Alliance: the AI no longer takes over when you disconnect
 
-- Your board, hand and funds stay exactly as you left them. Your last lineup keeps fighting every round, and everything is yours again when you reconnect. Team Simulation already worked this way.
+- Your board stays exactly as you left it. Your last lineup keeps fighting every round, and it is yours again when you reconnect. Team Simulation already worked this way.
 - The AI only plays your seat if you ask it to, with "Step Away (AI Autopilot)" under "Leave Simulation". It then keeps playing through a disconnect, until you press "Return to Simulation".
-- A Rest Phase that starts while a player is gone does not wait for them to press Ready. One they drop out of still runs its full timer, so they have time to come back.
-- When it is a disconnected player's turn to pick a Strategy or an Improv card, the usual turn timer runs instead of an instant automatic pick.
 - Before: the AI took the seat the moment the connection dropped, and bought, sold and rearranged until the player was back.
+
+### Nobody waits for a disconnected player
+
+- In Team Simulation and the Grand Alliance, a disconnected player's Ready no longer counts until they return: the round starts once everyone else is Ready.
+- When it is their turn to pick a Strategy or an Improv card, they get what the timer would have given them, at once.
 
 Kind: player
 
@@ -32,6 +35,11 @@ News:
   ja: <@sp.leaf>{term:大同盟}</>で切断しても、AIが操作を引き継がなくなりました。編成はそのまま残り、戦い続けます
   ko: <@sp.leaf>{term:大同盟}</>에서 연결이 끊겨도 AI가 자리를 대신 맡지 않습니다. 배치는 그대로 남아 계속 전투합니다
   zh-TW: 在<@sp.leaf>{term:大同盟}</>中斷線時，AI不再接管你的席位：陣容保持原樣並繼續作戰
+- point: Rounds and picks no longer wait for disconnected players
+  zh: 回合和选择不再等待断线的玩家
+  ja: ラウンドの開始や選択で、切断中のプレイヤーを待たなくなりました
+  ko: 이제 라운드 시작과 선택에서 연결이 끊긴 플레이어를 기다리지 않습니다
+  zh-TW: 回合和選擇不再等待斷線的玩家
 - point: The AI plays your seat only if you choose {term:暂离（AI 托管）}
   zh: 只有选择{term:暂离（AI 托管）}，AI才会代打
   ja: {term:暂离（AI 托管）}を選んだ時だけ、AIが代わりに操作します

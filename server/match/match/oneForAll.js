@@ -56,7 +56,7 @@ export class MatchOneForAll {
     const d = this.draft;
     return d.voters.filter((pid) => {
       const ps = this.players.get(pid);
-      return ps && ps.alive && !ps.botControlled && !this._largeAbsent(ps) && !d.locks.has(pid);
+      return ps && ps.alive && !ps.botControlled && !this._absent(ps) && !d.locks.has(pid);
     });
   }
 
@@ -113,7 +113,7 @@ export class MatchOneForAll {
       const pid = ps.playerId;
       if (!d.voters.includes(pid) || !ps.alive) continue;
       let id = d.locks.get(pid);
-      if (!id && !ps.botControlled && !this._largeAbsent(ps)) {
+      if (!id && !ps.botControlled && !this._absent(ps)) {
         const f = d.focus.get(pid);
         if (typeof f === 'string' && this.gd.bandAllowed(f)) id = f;
       }

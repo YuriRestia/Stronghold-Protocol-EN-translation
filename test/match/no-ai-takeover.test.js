@@ -113,28 +113,75 @@ function prepLength(h) {
   return { ms: h.sched.now() - t0, timer };
 }
 
-test('Grand Alliance: a prep that began while a player was gone ends once everyone else is Ready; the one they drop out of waits for its timer', () => {
-  const h = atPrep(2, ROOMS[1][1]);
-  h.m.onDisconnect('p_1');
-  const first = prepLength(h);
-  assert.equal(first.ms, first.timer, 'dropped during the prep: the full timer to come back');
-  h.runToPhase(PHASE.PREP, 3);
-  const next = prepLength(h);
-  assert.ok(next.ms < next.timer / 2, `gone before it began: not waited for (${next.ms} of ${next.timer} ms)`);
-  h.runToPhase(PHASE.PREP, 4);
-  h.m.onReconnect('p_1');
-  const back = prepLength(h);
-  assert.equal(back.ms, back.timer, 'back: the prep waits for their Ready again');
-  h.m.dispose();
-});
+for (const [name, room] of ROOMS) {
+  test(`${name}: nobody waits for a dropped player's Ready until they are back; their unspent income is not saved up`, () => {
+    const h = atPrep(2, room);
+    h.m.onDisconnect('p_1');
+    for (let r = 2; r <= 4; r++) {
+      h.runToPhase(PHASE.PREP, r);
+      const got = h.ps('p_1').funds;
+      assert.ok(got <= h.m.gd.income(r) + 5, `R${r}: only this round's income (${got})`);
+      const { ms, timer } = prepLength(h);
+      assert.ok(ms < timer / 2, `R${r}: not waited for (${ms} of ${timer} ms)`);
+      assert.equal(h.ps('p_1').funds, 0, 'what they did not spend is gone, as for everyone');
+    }
+    h.runToPhase(PHASE.PREP, 5);
+    h.m.onReconnect('p_1');
+    const back = prepLength(h);
+    assert.equal(back.ms, back.timer, 'back: the prep waits for their Ready again');
+    h.m.dispose();
+  });
 
-test('co-op: a prep waits out its timer for a dropped player, as before', () => {
-  const h = atPrep(2, ROOMS[0][1]);
-  h.m.onDisconnect('p_1');
-  h.runToPhase(PHASE.PREP, 3);
-  const { ms, timer } = prepLength(h);
-  assert.equal(ms, timer);
-  h.m.dispose();
+  test(`${name}: everyone else already Ready: a drop ends the prep`, () => {
+    const h = atPrep(2, room);
+    h.run(() => h.m.alivePlayers().every((p) => p.ready || p.playerId === 'p_1'));
+    assert.equal(h.m.phase, PHASE.PREP);
+    h.m.onDisconnect('p_1');
+    assert.equal(prepLength(h).ms, 0);
+    h.m.dispose();
+  });
+
+  test(`${name}: a dropped player's strategy and card turns take what the timer would give, at once; the briefing does not wait`, () => {
+    const h = makeMatch({ mode: 'coop', difficulty: 'FUNNY', seed: 3, fake: true, ...room });
+    const { m } = h;
+    h.start();
+    const start = m.sched.now();
+    m.onDisconnect('p_1');
+    for (const ps of m.players.values()) if (ps.playerId !== 'p_1') m.handle(ps.playerId, { t: 'g.infoReady' });
+    assert.ok(h.run(() => m.phase === PHASE.BAND_DRAFT));
+    assert.equal(m.sched.now(), start, 'the briefing ends without them');
+    const want = m.gd.bandIds().find((b) => b !== m.gd.bandDraft.timeoutBandId);
+    m.draft.focus.set('p_1', want);
+    /** the turn passes to p_1 at `at`; the pick comes in the same moment */
+    let at = null;
+    h.run(() => { if (at == null && m.draftTurn('p_1') === 'p_1') at = m.sched.now(); return !!h.ps('p_1').bandId; });
+    if (at != null) assert.equal(m.sched.now(), at, 'picked at once');
+    assert.equal(h.ps('p_1').bandId, want, 'the strategy they highlighted');
+    for (const ps of m.players.values()) if (ps.playerId !== 'p_1') ps.autoplay = true;
+    h.run(() => m.phase === PHASE.SP_DRAFT);
+    at = null;
+    h.run(() => { if (at == null && m.spTurn('p_1') === 'p_1') at = m.sched.now(); return m.sp?.picks.p_1 != null; });
+    assert.ok(m.sp.picks.p_1 != null);
+    if (at != null) assert.equal(m.sched.now(), at, 'the card too');
+    m.dispose();
+  });
+}
+
+test('a lone human: their turn and their Ready stay theirs through a drop (nobody waits for them)', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'FUNNY', humans: 1, bots: 3, seed: 3, fake: true });
+  const { m } = h;
+  h.start();
+  m.onDisconnect('p_0');
+  h.run(() => m.phase !== PHASE.INFO_CHECK, { maxSteps: 2000 });
+  assert.equal(m.phase, PHASE.INFO_CHECK, 'the briefing waits');
+  m.onReconnect('p_0');
+  h.drive(() => m.phase === PHASE.BAND_DRAFT && m.draftTurn() === 'p_0', { ready: false });
+  if (m.phase === PHASE.BAND_DRAFT) {
+    m.onDisconnect('p_0');
+    h.sched.advance(600000);
+    assert.equal(m.draft.picks.p_0, undefined, 'their strategy is not picked for them');
+  }
+  m.dispose();
 });
 
 test('Grand Alliance: with nobody here a prep runs its timer out', () => {
@@ -149,23 +196,3 @@ test('Grand Alliance: with nobody here a prep runs its timer out', () => {
   h.m.dispose();
 });
 
-test('Grand Alliance: a dropped player\'s strategy turn runs its clock and takes the strategy they highlighted; the briefing does not wait', () => {
-  const h = makeMatch({ mode: 'coop', difficulty: 'FUNNY', seed: 3, fake: true, ...ROOMS[1][1] });
-  const { m } = h;
-  h.start();
-  const start = m.sched.now();
-  for (const ps of m.players.values()) if (ps.playerId !== 'p_1') m.handle(ps.playerId, { t: 'g.infoReady' });
-  m.onDisconnect('p_1');
-  assert.ok(h.run(() => m.phase === PHASE.BAND_DRAFT));
-  assert.equal(m.sched.now(), start, 'the briefing ends without them');
-  const lane = m.draft.lanes[0];
-  h.run(() => m.draftTurn('p_1') === 'p_1');
-  const want = m.gd.bandIds().find((b) => !m.bandTaken(b, 'p_1') && b !== m.defaultBand('p_1'));
-  m.draft.focus.set('p_1', want);
-  const t0 = m.sched.now();
-  h.run(() => !!m.draft?.picks.p_1 || m.phase !== PHASE.BAND_DRAFT);
-  assert.equal(m.sched.now() - t0, m.bandTurnMs(), 'the usual turn clock: time to come back');
-  assert.equal(h.ps('p_1').bandId, want);
-  assert.ok(lane.order.includes('p_1'));
-  m.dispose();
-});
