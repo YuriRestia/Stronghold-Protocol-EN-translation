@@ -30,20 +30,21 @@ describe('#143 remembered lobby rules (real server)', { skip: !ENABLED && 'set S
       await host.enter('凯尔希');
       assert.equal(await request(host, 'room.create', { mode: 'coop', difficulty: 'NORMAL' }), 'ok');
       await host.waitFor((s) => !!s.room?.code, 'room 1');
-      assert.equal(await request(host, 'room.setRules', { rules: { extraFunds: true, ccLastLine: 1 } }), 'ok');
-      await waitRules(host, '(r) => r.extraFunds === true', 'rules set');
-      await host.page.waitForFunction(() => JSON.parse(localStorage.getItem('sp.pref.lobby.rules') || 'null')?.extraFunds === true, { timeout: 10000 });
+      assert.equal(await request(host, 'room.setRules', { rules: { blaze: true, ccLastLine: 1, extraFunds: true } }), 'ok');
+      await waitRules(host, '(r) => r.blaze === true && r.extraFunds === true', 'rules set');
+      await host.page.waitForFunction(() => JSON.parse(localStorage.getItem('sp.pref.lobby.rules') || 'null')?.blaze === true, { timeout: 10000 });
       assert.equal((await pref(host)).ccLastLine, 1);
+      assert.equal((await pref(host)).extraFunds, false, 'a cheat is never remembered');
       assert.equal(await request(host, 'room.leave', {}), 'ok');
       await host.page.evaluate(() => globalThis.__SP__.store.set({ room: null })); // as test/ui/sweep.e2e.test.js
       // room 2: the remembered rules come back by themselves
       assert.equal(await request(host, 'room.create', { mode: 'coop', difficulty: 'NORMAL' }), 'ok');
-      await waitRules(host, '(r) => r.extraFunds === true && r.ccLastLine === 1', 'room 2 restored');
+      await waitRules(host, '(r) => r.blaze === true && r.ccLastLine === 1 && r.extraFunds === false', 'room 2 restored');
       // Clear all, through the dialog
       await host.click('.rules-open');
       await host.click('.rules-clear');
-      await waitRules(host, '(r) => r.extraFunds === false && r.ccLastLine === 0', 'cleared');
-      await host.page.waitForFunction(() => JSON.parse(localStorage.getItem('sp.pref.lobby.rules') || 'null')?.extraFunds === false, { timeout: 10000 });
+      await waitRules(host, '(r) => r.blaze === false && r.ccLastLine === 0', 'cleared');
+      await host.page.waitForFunction(() => JSON.parse(localStorage.getItem('sp.pref.lobby.rules') || 'null')?.blaze === false, { timeout: 10000 });
       await host.shot('cleared');
     } finally {
       await host.close();

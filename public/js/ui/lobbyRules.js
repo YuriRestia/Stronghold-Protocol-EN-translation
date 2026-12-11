@@ -334,31 +334,51 @@ function RiskGrid({ rules, editable, onSet }) {
 
 /** This browser's last used lobby rules (`sp.pref.lobby.rules`): what the host's last room was set to. */
 export const RULES_PREF = 'lobby.rules';
-/** The remembered rules, complete and checked (an unknown key or a bad value from an older version is dropped). */
+const isCheat = (k) => ruleOf(k)?.category === 'cheat';
+const CHEATS_OFF = Object.freeze(Object.fromEntries(Object.entries(DEFAULT_RULES).filter(([k]) => isCheat(k))));
+/** Complete, checked rules with every cheat off: cheats are never remembered, a host turns them on room by room. */
+const withoutCheats = (rules) => normalizeRules({ ...rules, ...CHEATS_OFF });
+/** The remembered rules, complete and checked (an unknown key or a bad value from an older version is dropped, and so
+ *  is a cheat stored before cheats stopped being remembered). */
 export function rememberedRules() {
   const raw = loadPref(RULES_PREF, null);
-  return raw && typeof raw === 'object' ? normalizeRules(raw) : null;
+  return raw && typeof raw === 'object' ? withoutCheats(raw) : null;
 }
-/** Only the rules that differ from the original game: what a new room gets (an empty object: nothing to apply). */
+/** Remembers a room's rules, cheats left out; writes only when they differ from the remembered ones (true: written). */
+export function rememberRules(rules) {
+  const now = withoutCheats(rules);
+  if (sameRules(now, rememberedRules())) return false;
+  savePref(RULES_PREF, now);
+  return true;
+}
+/** Only the rules that differ from the original game, no cheat: what a new room gets (an empty object: nothing to apply). */
 export function rulesToRestore(remembered) {
   const out = {};
   if (!remembered) return out;
-  for (const k of rulesInForce(remembered)) out[k] = remembered[k];
+  for (const k of rulesInForce(remembered)) if (!isCheat(k)) out[k] = remembered[k];
   return out;
 }
 /** Every rule back to the original game (the dialog's "clear all"). */
 export const CLEARED_RULES = Object.freeze({ ...DEFAULT_RULES });
 // the rooms this page already decided for (applied, or found nothing to apply): a room is set up once
 const restoredRooms = new Set();
+// the rooms this page first saw as a guest: somebody else's, also once their host left and this player became host
+const guestRooms = new Set();
 
 /**
  * GitHub #143: a host's new room starts with the last used rules — once per room, only while it is a plain room
  * with none in force (not searching, no match) — and every change the host makes is remembered for the next one.
+ * A room first seen as a guest (noted in `guests`) neither gets them nor is remembered, even once this player hosts it.
  * Returns whether this render may save (false until the room was set up, so its first default state never overwrites
  * the remembered rules).
  */
-export function restoreAction(room, isHost, remembered, seen = restoredRooms) {
-  if (!room || !isHost || !room.code) return { apply: null, save: false };
+export function restoreAction(room, isHost, remembered, seen = restoredRooms, guests = guestRooms) {
+  if (!room || !room.code) return { apply: null, save: false };
+  if (!isHost) {
+    if (!seen.has(room.code)) guests.add(room.code);
+    return { apply: null, save: false };
+  }
+  if (guests.has(room.code)) return { apply: null, save: false };
   if (seen.has(room.code)) return { apply: null, save: true };
   seen.add(room.code);
   const want = rulesToRestore(remembered);
@@ -386,10 +406,7 @@ export function RulesBar({ room, isHost, busy, onSet }) {
   useEffect(() => {
     const { apply, save } = restoreAction(room, isHost, rememberedRules());
     if (apply) { onSet(apply); return; }
-    if (save && isHost && !room.searching && !room.vanillaLock) {
-      const now = normalizeRules(rules);
-      if (!sameRules(now, rememberedRules())) savePref(RULES_PREF, now);
-    }
+    if (save && isHost && !room.searching && !room.vanillaLock) rememberRules(rules);
   }, [room.code, isHost, JSON.stringify(room.rules || null), !!room.searching, !!room.vanillaLock]);
   const on = rulesInForce(rules);
   const badges = ruleBadges(rules);
