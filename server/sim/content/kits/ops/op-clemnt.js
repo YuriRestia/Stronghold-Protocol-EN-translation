@@ -3,7 +3,12 @@
 // https://prts.wiki/w/克莱门莎 . No module was released with her.
 // S2's cabin follows the PRTS 备注 as upstream read them on 2026-12-03 (§37.435): who boards (no teleport immunity, not
 // vanished, no 自缚, no 放逐 immunity, not a 巨型单位, weight ≤ the load left), 放逐 = 无法行动 + 无敌 + 不可阻挡 (PRTS 异常效果
-// ISOLATE), only a rider "behind" the cabin is moved onto it, and the stop 0.4 tiles before an impassable edge.
+// ISOLATE), only a rider "behind" the cabin is moved onto it, and the stop 0.4 tiles before an impassable edge. The
+// load and the slots are the client's (fork, 2026-12-12): buff_template_holder clemnt_s2[emit_projectile] ON_BUFF_START
+// zeroes passenger_cnt / passenger_mass, clemnt_s2[projectile_hit] boards while passenger_cnt < max_passenger_cnt and
+// passenger_mass ≤ max_passenger_mass − the rider's MASS_LEVEL (IsTargetGiantBoss, the ISOLATE-combo and TELEPORTED
+// immunities refuse it), and clemnt_s2[sync_passenger_info] adds 1 and that mass. Nothing subtracts them: a rider who
+// is released (dead, gone, no path) frees neither its slot nor its load until the next cast.
 // Still [ASSUMED]: carriage updates once per sim tick, vortex ends with the skill;
 // S3 first bombardment at 0.5 s, then twice at 1 s intervals, launched shots survive skill end.
 // These pending confirmations are listed in DESIGN §28.1; keep each assumption local to this kit.
@@ -70,7 +75,7 @@ export default {
         }
       }
       const c = unit.mem.clemntCabin = { x: col, y: r, ox: col, oy: r, dr, dc, distance, moved: 0,
-        mass: num(b2['attack@max_passenger_mass'], 8), load: new Map(), passengers: [], stopped: false, tick: 0 };
+        mass: num(b2['attack@max_passenger_mass'], 8), boarded: 0, passengers: [], stopped: false, tick: 0 };
       battle.addBuff(unit, { key: CAST, duration: 10, flags: { disarm: true }, tags: ['skill'] });
       battle.fx('anchor', { x: col + dc * distance, y: r + dr * distance, fromX: col, fromY: r, id: unit.id, dur: distance / SPEED });
       if (distance <= 1e-9) finishCabin(battle, unit, c);
@@ -81,18 +86,15 @@ export default {
       if (!c.stopped) {
         c.moved = Math.min(c.distance, c.moved + SPEED * dt);
         c.x = c.ox + c.dc * c.moved; c.y = c.oy + c.dr * c.moved;
-        // Release before either boarding limit is checked: an invalid rider occupies neither a slot nor load. PRTS: the
-        // 放逐 ends at once when the rider's path to the cabin's tile breaks. [ASSUMED] (PRTS only says each boarding
-        // lowers the load by the rider's weight): a released rider gives back the load it took — never its current
-        // weight, so a 失重 that ends mid-ride cannot raise the load above its launch value.
+        // Release: the 放逐 ends at once when the rider is gone or its path to the cabin's tile breaks
+        // (clemnt_s2[projectile_hit] ON_BUFF_TRIGGER: CheckEntityDisappeared / CheckEnemyRealReachableToTile → FinishBuff).
+        // Its slot and load stay spent (header: nothing subtracts passenger_cnt / passenger_mass).
         for (let i = c.passengers.length - 1; i >= 0; i--) {
           const e = c.passengers[i], [er, ec] = tile(e);
           if (!e.alive || e.hidden || cannotCarry(e)
             || !battle.grid.findPath(er, ec, Math.round(c.y), Math.round(c.x))) {
             battle.removeBuff(e, CARRY + unit.id);
             c.passengers.splice(i, 1);
-            c.mass += c.load.get(e) ?? 0;
-            c.load.delete(e);
           }
         }
         const cap = num(b2['attack@max_passenger_cnt'], 15);
@@ -103,13 +105,13 @@ export default {
         // that tile and be left there by the no-path release (live report 2026-12-09: an enemy inside the fence).
         const cr = Math.round(c.y), cc = Math.round(c.x);
         if (battle.grid.groundPassable(cr, cc)) for (const e of battle.enemies) {
-          if (c.passengers.length >= cap) break;
+          if (c.boarded >= cap) break;
           if (!e.alive || !e.deployed || e.hidden || e.isFlying || cannotCarry(e) || c.passengers.includes(e)
             || e.weight > c.mass + 1e-9 || !touches(e, c.x, c.y)) continue;
           const [er, ec] = tile(e);
           if (!battle.grid.findPath(er, ec, cr, cc)) continue;
           c.mass -= e.weight;
-          c.load.set(e, e.weight);
+          c.boarded++;
           c.passengers.push(e);
           battle._unblock(e);
           // 放逐 = 无法行动 + 无敌 + 不可阻挡 (PRTS 异常效果 ISOLATE): `exile` stops walking, attacks and skills (units.js derives

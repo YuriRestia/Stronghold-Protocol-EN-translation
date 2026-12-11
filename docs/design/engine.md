@@ -275,9 +275,11 @@ Each domain file `server/sim/content/{tokens,bonds,garrisons,items,bands,enemies
   忍冬's 追凶 adds arts damage on the first qualifying instance too; the per-enemy window starts on that instance,
   and repeated hits do not extend it. The addition keeps its own tag and re-entrancy guard (§30.3).
   克莱门莎 S2 removes dead, hidden, self-bound / teleport-immune and unreachable passengers before checking new
-  boarding in the same tick. Each released passenger gives back the load it took at boarding (not its current weight)
-  and frees its slot (§28.27; upstream §37.435); neither corpses nor failed carries reserve capacity. A 巨型单位 never
-  boards; a rider is 放逐 (flag `exile`: 无法行动 + 无敌 + 不可阻挡) and moves onto the cabin only once it is behind it.
+  boarding in the same tick. (fork, 2026-12-12, from the CN client's buff templates clemnt_s2[emit_projectile] /
+  [projectile_hit] / [sync_passenger_info]) The cabin's passenger count and load are zeroed at the cast and only grow:
+  a released passenger frees neither its slot nor its load until the next cast (until then §28.27 gave back its
+  current weight, upstream §37.435 its boarding weight). A 巨型单位 never boards; a rider is 放逐 (flag `exile`:
+  无法行动 + 无敌 + 不可阻挡) and moves onto the cabin only once it is behind it.
 - bonds: 23 (battle + meta), exact per-layer formulas from research 02.
 - garrisons: 43 effect keys (IN_BATTLE via hooks; SERVER_* via meta registry).
   远牙's granted `garrison_108_a/b` additionally gains on both directions of `dollSwap`, sharing its deployment
