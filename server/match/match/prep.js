@@ -180,14 +180,15 @@ export class MatchPrep {
   maybeEndPrep() {
     this._botMaybeHurry(); // (fork) match/botTasks.js
     if (this.phase !== PHASE.PREP || this._prepEndQueued) return;
-    const allReady = () => { const alive = this.alivePlayers(); return alive.length > 0 && alive.every((p) => p.ready); };
+    // (fork) a disconnected player's Ready is not waited for until they are back (match/platform.js _allReady)
+    const allReady = () => { const alive = this.alivePlayers(); return alive.length > 0 && this._allReady(alive, (p) => p.ready); };
     if (!allReady()) return;
     const round = this.round;
     this._prepEndQueued = true;
     // the prep deadline stays armed until the phase really ends: a player may un-ready before this runs
     this.later(0, () => {
       this._prepEndQueued = false;
-      if (this.phase === PHASE.PREP && this.round === round && allReady()) this.endPrep();
+      if (this.phase === PHASE.PREP && this.round === round && allReady()) this.prepDeadline(); // readies the seats not waited for, then endPrep
     });
   }
 

@@ -146,7 +146,8 @@ test('One for All: time-out counts the highlight, else a random strategy never b
 test('One for All: a dropped seat is not waited for and votes at random; a leaver\'s vote is dropped', () => {
   const { m, sched, P, bands } = vote();
   m.bandFocus(P(5), bands[8]);
-  m._largeDisconnect(P(5)); // the AI plays the seat
+  m.onDisconnect('p_5');
+  assert.equal(P(5).autoplay, false, 'no AI takeover');
   m.pickBand(P(0), bands[3]);
   m.pickBand(P(1), bands[3]);
   m._quit(P(4)); // g.leave before the reveal
