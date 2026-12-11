@@ -112,7 +112,17 @@ describe('operator-only content', () => {
       'names from [arknights.wiki.gg](https://arknights.wiki.gg/wiki/Operator/List)',
       'Lobby banner Update 0.2.4.1', 'a 4 MB pack', 'SilverAsh the Reignfrost', 'deploy tiles', 'a spacious Spartan room',
       'files under `docs/` and `public/assets`', 'the US English voice', 'the `SP_REGIONS` setting',
+      'Custom Lobby Modifications & SPA-CC: Risk tags', '支持 SPA-CC风险标签',
     ]) assert.deepEqual(operatorOnly(line), [], line);
+    for (const line of ['ssh spa, then SPA-CC', 'the spa-ccc server', 'on usspa-cc']) assert.equal(operatorOnly(line).some((h) => /a server alias/.test(h.label)), true, line);
+  });
+
+  // the next release drafts its news from this one, and a line of it that is refused stops that release
+  test('the committed update news holds none of it', () => {
+    const { langs } = JSON.parse(readFileSync(new URL('../shared/release-news.json', import.meta.url), 'utf8'));
+    const lines = Object.values(langs).flatMap((x) => [x.title, ...x.highlights, ...x.points]);
+    assert.ok(lines.length > 0);
+    assert.deepEqual(operatorOnly(lines.join('\n')).map((h) => `${h.label}: ${h.text}`), []);
   });
 
   test('FORK-CHANGELOG.md holds none of it', () => {

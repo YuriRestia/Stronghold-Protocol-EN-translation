@@ -112,7 +112,7 @@ export const OPERATOR_ONLY = Object.freeze([
     test: (l) => [...l.matchAll(DOMAIN)].some((m) => !PUBLIC_DOMAINS.some((d) => m[0].toLowerCase() === d || m[0].toLowerCase().endsWith(`.${d}`))),
   }],
   ['an IP address', /\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d?)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b(?!\.\d)/],
-  ['a server alias (spa, usspa)', /\b(?:us)?spa\b/i],
+  ['a server alias (spa, usspa)', /\b(?:usspa|spa(?!-cc(?![a-z])))\b/i], // SPA-CC is a game mode
   ['a server region name', /\b(?:Singapore|US East|Ashburn|Virginia)\b/i],
   ['a server command (ssh, sudo, systemd, systemctl, journalctl, scp)', /\b(?:ssh|sudo|scp|systemd|systemctl|journalctl)\b/i],
   ['a server path (/etc, /opt, /root, /home, /var)', /(?:^|[\s`'"(=])\/(?:etc|opt|root|home|var)\//],
