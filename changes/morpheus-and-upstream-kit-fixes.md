@@ -4,8 +4,10 @@
 
 - Morpheus, a 6★ Shaper Caster from the Chinese server, can now be picked in the tier 5 and tier 6 custom slots, with all
   three skills, both talents and her SOC-X module. Her summon, the Coretton, appears when enemies fall in her range.
-- Her kit is the one the original Stronghold Protocol project wrote; her English texts follow arknights.wiki.gg until
-  the global server releases her.
+- Her kit starts from the one the original Stronghold Protocol project wrote and follows the Chinese game client's own
+  rules: a stacked Coretton is healed to full, hits once more per stack, and loses a stack instead of falling; summons
+  and rebirths queue one at a time and stack a Coretton when the limit is reached; S1's bonus multiplies its damage. Her
+  English texts follow arknights.wiki.gg until the global server releases her.
 
 ### Fixes to custom operators from the original project
 

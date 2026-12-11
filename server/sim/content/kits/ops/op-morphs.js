@@ -7,10 +7,10 @@
 // 死芒 (op-necras.js: setExtraRange, spawnToken, a 0.1 s queue). That file is not modified.
 //
 // Sources: backups units.char_4152_morphs forms 2/1/4/0, 2/60/7/1, 2/60/7/3 (skills, talents, SOC-X 低语时光
-// uniequip_002_morphs) and tokens.token_10073_morphs_ghost (卡尔顿: melee arts, block 1, no skill). This pin has no
-// morphs prefab or buff template. Full potential is already the form blackboard (owner decision 2026-10-07).
-//
-// [ASSUMED] where the tables do not settle a choice — see the markers below. 噩梦 is a kit-local buff, not a new STATUS.
+// uniequip_002_morphs) and tokens.token_10073_morphs_ghost (卡尔顿: melee arts, block 1, no skill). Full potential is
+// already the form blackboard (owner decision 2026-10-07). (fork, 2026-12-12) Rebuilt against the live CN client (the
+// 2026-12-12 bundles): config/buff_template_holder (morphs_* templates, cited as `tpl <key>` below) and
+// charpack/char_4152_morphs (buff blackboards). 噩梦 is a kit-local buff, not a new STATUS.
 
 import { isHpLoss, reserveTransfer } from '../../../attack.js';
 import { absoluteRangeKeys } from '../../../targeting.js';
@@ -24,8 +24,14 @@ const S2 = 'skchr_morphs_2';
 const S3 = 'skchr_morphs_3';
 /** 卡尔顿. Exported so a test can name the token without a second literal. */
 export const GHOST = 'token_10073_morphs_ghost';
-/** [ASSUMED] the summon / rebirth queue steps every 0.1 s, the 死芒 client interval. This pin has no morphs prefab. */
+/**
+ * The summon queue: every summon, rebirth and S3 opening summon adds a stack to tpl morphs_t_1[spawn_token] on her
+ * (blackboard `interval` 0.1, ON_BUFF_TRIGGER): each trigger takes one stack — below the cap it casts SpawnToken, at the
+ * cap UpgradeToken (one more stack on a 卡尔顿).
+ */
 const QUEUE_EVERY = 0.1;
+/** tpl morphs_s_2[nightmare_listener] ON_BUFF_FINISH: AOEDamage `_radius` 1 around the woken enemy. */
+const WAKE_RADIUS = 1;
 const STACK_KEY = 'morphs:stack';
 const CRASH_KEY = 'morphs:crash';
 
@@ -76,8 +82,10 @@ export default {
       }
       return withEnemy.length ? withEnemy : free;
     };
-    const tileOk = (battle, unit, r, c) => Number.isInteger(r) && Number.isInteger(c) && battle.grid.inRect(r, c)
-      && ownRange(unit).has(tileKey(r, c)) && !battle.isReservedTile(r, c) && battle.grid.canStand(r, c, { ranged: false });
+    // `anyRange`: tpl morphs_s_2[nightmare] assigns the sleeper's tile with `_ignoreRangeCheck` true; the knock-out and
+    // rebirth tiles (tpl morphs_t_1[enemy] / [token_dead]) keep the range check
+    const tileOk = (battle, unit, r, c, anyRange = false) => Number.isInteger(r) && Number.isInteger(c) && battle.grid.inRect(r, c)
+      && (anyRange || ownRange(unit).has(tileKey(r, c))) && !battle.isReservedTile(r, c) && battle.grid.canStand(r, c, { ranged: false });
 
     const makeGhost = (battle, unit, r, c) => {
       const g = battle.spawnToken(unit, GHOST, r, c, { dir: unit.dir, anySource: true });
@@ -87,42 +95,50 @@ export default {
       return g;
     };
 
+    /** Write a 卡尔顿's stack count: block +block_cnt a stack (tpl morphs_t_1[self] feeds block_cnt to TryUpgradeToken). */
+    const setStacks = (battle, g, n) => {
+      g.mem.morphsStacks = Math.max(0, n);
+      if (g.mem.morphsStacks > 0) {
+        battle.addBuff(g, {
+          key: STACK_KEY, mods: { blockCnt: g.mem.morphsStacks * blockPer }, persist: true, allowDead: true, refresh: 'replace', tags: ['talent'],
+        });
+      } else if (g.findBuff(STACK_KEY)) battle.removeBuff(g, STACK_KEY);
+    };
+
     /**
-     * [ASSUMED] one stack adds block_cnt only (no HP / ATK key on the talent). The target is the summon with the
-     * fewest stacks, then the lowest HP, then the earliest deploySeq. No stack cap is in the tables.
+     * UpgradeToken: one more stack (tpl morphs_t_1[upgrade]) on a 卡尔顿 — it heals to full (HealViaMaxHpRatio, buff
+     * blackboard hp_ratio 1, charpack), blocks block_cnt more and hits once more per attack (tpl morphs_ghost_t_1[combo]).
+     * [ASSUMED] which 卡尔顿: the one with the fewest stacks, then the lowest HP, then the earliest deploySeq (the client's
+     * selector, `_necromancerUpgradeFilterType` 0, is native code not read yet). No stack cap is in the tables.
      */
     const stackOne = (battle, unit) => {
       const list = ghostsUp(unit);
-      if (!list.length || !(blockPer > 0)) return false;
+      if (!list.length) return false;
       const g = list.slice().sort((a, b) => (a.mem.morphsStacks ?? 0) - (b.mem.morphsStacks ?? 0)
         || a.hp - b.hp || a.deploySeq - b.deploySeq)[0];
-      const n = (g.mem.morphsStacks ?? 0) + 1;
-      g.mem.morphsStacks = n;
-      battle.addBuff(g, {
-        key: STACK_KEY, mods: { blockCnt: n * blockPer }, persist: true, allowDead: true, refresh: 'replace', tags: ['talent'],
-      });
+      setStacks(battle, g, (g.mem.morphsStacks ?? 0) + 1);
+      battle.heal(unit, g, g.s.maxHp, { ignoreHealFree: true, silent: true });
       return true;
     };
 
-    /** One queued summon. `kind` 'rebirth' never becomes a stack; 'extra' does not stack when the only miss is a tile. */
+    /**
+     * One queued summon (tpl morphs_t_1[spawn_token]): below the cap a 卡尔顿 on the job's tile (else a free one), at
+     * the cap a stack (UpgradeToken) — a rebirth or an S3 extra summon too. Below the cap with no free tile: nothing.
+     */
     const step = (battle, unit) => {
       const st = stateOf(unit);
       if (!up(unit)) { st.queue.length = 0; return; }
       if (!st.queue.length) return;
       const job = st.queue.shift();
-      const live = ghostsUp(unit);
-      if (live.length < capOf(unit)) {
-        const hinted = job.hint && job.avoid !== tileKey(job.hint[0], job.hint[1]) && tileOk(battle, unit, job.hint[0], job.hint[1])
-          ? job.hint : null;
-        let tile = hinted;
+      if (ghostsUp(unit).length < capOf(unit)) {
+        let tile = job.hint && tileOk(battle, unit, job.hint[0], job.hint[1], !!job.anyRange) ? job.hint : null;
         if (!tile) {
-          const opts = spawnTiles(battle, unit, job.avoid ?? null);
+          const opts = spawnTiles(battle, unit);
           tile = opts.length ? battle.rng.pick(opts) : null;
         }
-        if (tile && makeGhost(battle, unit, tile[0], tile[1])) return;
-        if (job.kind !== 'summon') return;
+        if (tile) makeGhost(battle, unit, tile[0], tile[1]);
+        return;
       }
-      if (job.kind === 'rebirth') return;
       stackOne(battle, unit);
     };
     const queue = (battle, unit, job) => {
@@ -135,19 +151,11 @@ export default {
       }, { owner: unit });
     };
 
-    /** S3 opening summons are immediate (立即). Further ones past the cap become stacks. */
-    const summonNow = (battle, unit, n) => {
-      for (let i = 0; i < n; i++) {
-        if (ghostsUp(unit).length >= capOf(unit)) { stackOne(battle, unit); continue; }
-        const opts = spawnTiles(battle, unit);
-        const tile = opts.length ? battle.rng.pick(opts) : null;
-        if (!(tile && makeGhost(battle, unit, tile[0], tile[1]))) stackOne(battle, unit);
-      }
-    };
-
     /**
-     * [ASSUMED] 碰碰撞圆舞曲 radius is also the S2 wake splash and the S3 splash (no radius key on those skills).
-     * Centre check, Euclidean. The crash does not refresh a crash already on that enemy (不可叠加).
+     * 碰碰撞圆舞曲 (tpl morphs_t_2: per layer, EmitProjectileUseAbilitySelector MorphsGhostDeadSelector → tpl
+     * morphs_t_2[damage]). [ASSUMED] the crash picks a random enemy within the talent's range_radius of the 卡尔顿, and the
+     * S3 splash uses that radius too (their selector and the S3 projectile are not read yet). Centre check, Euclidean.
+     * The crash does not refresh a crash already on that enemy (不可叠加).
      */
     const crash = (battle, unit, ghost) => {
       const scale = num(t2.damage_scale);
@@ -169,17 +177,25 @@ export default {
       });
     };
 
-    const wakeSplash = (battle, unit, enemy) => {
+    /**
+     * The wake (tpl morphs_s_2[nightmare_listener]): attack@wake_atk_scale × the ATK she had while S2 ran (wake_cached_atk,
+     * refreshed while she is in that mode), arts, radius WAKE_RADIUS around the woken enemy.
+     */
+    const wakeSplash = (battle, unit, enemy, atk) => {
       const scale = num(b2['attack@wake_atk_scale']);
-      if (!(scale > 0) || !(crashRadius > 0)) return;
-      const amount = unit.s.atk * scale;
-      for (const e of battle.foesInRadius(enemy.x, enemy.y, crashRadius, true)) {
+      if (!(scale > 0)) return;
+      const amount = num(atk, unit.s.atk) * scale;
+      for (const e of battle.foesInRadius(enemy.x, enemy.y, WAKE_RADIUS, true)) {
         if (e.alive) battle.dealDamage(unit, e, { amount, type: 'arts', isSkill: true, ignoreSleep: true, tags: ['skill', 'morphs:wake'] });
       }
-      battle.fx('aoe', { x: enemy.x, y: enemy.y, radius: crashRadius, id: unit.id, skill: 'morphs:wake' });
+      battle.fx('aoe', { x: enemy.x, y: enemy.y, radius: WAKE_RADIUS, id: unit.id, skill: 'morphs:wake' });
     };
 
-    /** Marker tracks the sleep. `entered` queues one extra 卡尔顿 on that enemy's tile. Skill end removes the marker only. */
+    /**
+     * 噩梦 (tpl morphs_s_2[nightmare], checked every 0.1 s while S2 runs — any 沉睡 enemy, whoever slept it): the marker
+     * tracks the sleep; its entry queues one extra 卡尔顿 on that enemy's tile, out of her range too (`anyRange`). Skill end
+     * removes the marker only.
+     */
     const syncNight = (battle, unit, enemy, duration, entered) => {
       if (!enemy?.alive || !(duration > 0)) return;
       const key = nightKey(unit);
@@ -190,13 +206,13 @@ export default {
         return;
       }
       battle.addBuff(enemy, {
-        key, source: unit, duration, refresh: 'keep', flags: { sleep: true, noBlock: true }, tags: ['skill'],
-        onExpire: ({ battle: btl, unit: tgt }) => {
+        key, source: unit, duration, refresh: 'keep', flags: { sleep: true, noBlock: true }, tags: ['skill'], data: { atk: unit.s.atk },
+        onExpire: ({ battle: btl, unit: tgt, buff }) => {
           if (!tgt?.alive || !up(unit)) return;
-          wakeSplash(btl, unit, tgt);
+          wakeSplash(btl, unit, tgt, buff?.data?.atk);
         },
       });
-      if (entered) queue(battle, unit, { kind: 'summon', hint: [Math.round(enemy.y), Math.round(enemy.x)] });
+      if (entered) queue(battle, unit, { kind: 'summon', hint: [Math.round(enemy.y), Math.round(enemy.x)], anyRange: true });
     };
 
     const mineGhost = (unit, src) => !!src && stateOf(unit).ghosts.includes(src);
@@ -207,11 +223,12 @@ export default {
           // Charged: data maxChargeTime 2. One charge per cast (skills.js activate).
           kind: 'charges',
           onStart({ battle, unit }) {
-            // [ASSUMED] the whole knockdown stack is spent on this cast, then deaths during the cast count for the next one.
+            // tpl morphs_s_1[atk_scale]: base_atk_scale × (1 + extra_atk_scale × stacks), then every stack of
+            // morphs_s_1_stack[atk_scale] is finished (FinishBuffsById) — later knock-outs count for the next cast
             const st = stateOf(unit);
             const stacks = st.s1;
             st.s1 = 0;
-            const scale = num(b1.base_atk_scale) + num(b1.extra_atk_scale) * stacks;
+            const scale = num(b1.base_atk_scale) * (1 + num(b1.extra_atk_scale) * stacks);
             if (!(scale > 0)) return;
             const amount = unit.s.atk * scale;
             const keys = new Set(unit.rangeKeys ?? []);
@@ -233,7 +250,8 @@ export default {
           targeting: { maxTargets: 99 },
           onStart({ battle, unit }) {
             unit.profile.hitSleep = true;
-            // [ASSUMED] sleep already on an enemy becomes 噩梦 at the cast, and that entry also summons.
+            // tpl morphs_s_2[nightmare] (0.1 s trigger): a 沉睡 enemy becomes 噩梦 at the first check, a sleep already
+            // on it at the cast included, and that entry summons
             for (const e of battle.enemies) {
               if (!e.alive) continue;
               const sl = e.findBuff('sleep');
@@ -282,8 +300,9 @@ export default {
           onStart({ battle, unit }) {
             // 「技能期间……可以攻击沉睡的敌人」: only while S3 runs (S2 does the same with its own cast)
             unit.profile.hitSleep = true;
+            // tpl morphs_s_3[spawn]: spawn_cnt_start stacks of the summon queue (one 卡尔顿 per 0.1 s, a stack at the cap)
             const n = Math.max(0, Math.floor(num(b3.spawn_cnt_start)));
-            if (n > 0) summonNow(battle, unit, n);
+            for (let i = 0; i < n; i++) queue(battle, unit, { kind: 'summon' });
           },
           onEnd({ unit }) { unit.profile.hitSleep = false; },
         },
@@ -297,28 +316,43 @@ export default {
             if (!bodyInRange(e, ownRange(unit))) return;
             queue(battle, unit, { kind: 'summon', hint: [Math.round(e.y), Math.round(e.x)] });
           }, { owner: unit });
-          // 卡尔顿 knocked out: S1 stack, rebirth, crash, S3's extra summon.
-          battle.on('death', (ctx) => {
-            const g = ctx.unit;
-            if (!g || !mineGhost(unit, g) || ctx.reason !== 'killed' || !up(unit)) return;
+          /**
+           * One fallen layer of a 卡尔顿 (its knock-out, or a stack it lost instead): tpl morphs_t_1[token_dead] — S3 running:
+           * talent@skill_spawn_prob for one more queued summon (no tile given); killed by this 莫菲丝 herself (IfTargetEqual
+           * BUFF_SOURCE / MAIN_TARGET or MODIFIER_SOURCE, so not another 莫菲丝 and not a sourceless hit): spawn_prob_morphs,
+           * else spawn_prob, for a rebirth queued on its tile; tpl morphs_s_1_token[check]: +1 S1 stack; tpl morphs_t_2: the
+           * crash.
+           */
+          const fallen = (g, killer) => {
             if (unit.skill?.id === S1) {
               const max = num(b1.max_stack_cnt, 5);
               stateOf(unit).s1 = Math.min(max, stateOf(unit).s1 + 1);
             }
-            // [ASSUMED] spawn_prob_morphs when the killer is this 莫菲丝 (or any char_4152_morphs). A transfer kill keeps the original credit.
-            const byHer = ctx.killer === unit || ctx.killer?.def?.charId === CHAR;
-            const p = byHer ? num(t0.spawn_prob_morphs, 1) : num(t0.spawn_prob);
-            if (p >= 1 || (p > 0 && battle.rng.chance(p))) {
-              queue(battle, unit, { kind: 'rebirth', hint: [g.tileR, g.tileC] });
-            }
-            crash(battle, unit, g);
             if (s3On(unit)) {
               const extra = num(b3['talent@skill_spawn_prob']);
-              if (extra >= 1 || (extra > 0 && battle.rng.chance(extra))) {
-                queue(battle, unit, { kind: 'extra', avoid: tileKey(g.tileR, g.tileC) });
-              }
+              if (extra >= 1 || (extra > 0 && battle.rng.chance(extra))) queue(battle, unit, { kind: 'extra' });
             }
+            const p = killer === unit ? num(t0.spawn_prob_morphs, 1) : num(t0.spawn_prob);
+            if (p >= 1 || (p > 0 && battle.rng.chance(p))) queue(battle, unit, { kind: 'rebirth', hint: [g.tileR, g.tileC] });
+            crash(battle, unit, g);
+          };
+          // 卡尔顿 knocked out: every layer it still had falls (tpl morphs_t_1[token_dead] loops 1 + its upgrade stacks)
+          battle.on('death', (ctx) => {
+            const g = ctx.unit;
+            if (!g || !mineGhost(unit, g) || ctx.reason !== 'killed' || !up(unit)) return;
+            const layers = 1 + (g.mem.morphsStacks ?? 0);
+            for (let i = 0; i < layers; i++) fallen(g, ctx.killer);
           }, { owner: unit });
+          // A lethal hit on a stacked 卡尔顿 (tpl morphs_ghost_t_1[guard], ON_TAKE_DAMAGE, damage ≥ its HP): cancelled, one
+          // stack goes, it heals to full; that layer falls (the same graphs run on ON_TAKE_DAMAGE)
+          battle.on('fatal', (ctx) => {
+            const g = ctx.unit;
+            if (ctx.prevented || !g || !mineGhost(unit, g) || !((g.mem.morphsStacks ?? 0) > 0) || !up(unit)) return;
+            ctx.prevented = true;
+            setStacks(battle, g, g.mem.morphsStacks - 1);
+            g.hp = g.s.maxHp;
+            fallen(g, ctx.credit ?? ctx.source ?? null);
+          }, { owner: unit, priority: 5 });
           // Summons leave with her (塑灵术师). Retreat is not a knock-out, so it does not rebirth.
           battle.on('death', (ctx) => {
             if (ctx.unit !== unit) return;
@@ -345,6 +379,26 @@ export default {
         if (unit.skill?.id === S1 || unit.skill?.id === S2) {
           unit.skill.addTriggerRange(() => [{ keys: blockedKeys(), profile: unit.profile }], { attackOnly: true });
         }
+        // tpl morphs_ghost_t_1[combo]: each attack a stacked 卡尔顿 casts on a target hits it once more per stack
+        // (AdvancedApplyDamage MAGICAL, applyWay MELEE, attackType NORMAL, atk_scale — the token carries none: 1)
+        battle.on('attack', (ctx) => {
+          const g = ctx.attacker;
+          if (!g || !mineGhost(unit, g) || !g.alive || ctx.isSkill) return;
+          const n = g.mem.morphsStacks ?? 0;
+          if (!(n > 0)) return;
+          for (const t of ctx.targets ?? []) {
+            for (let i = 0; i < n && t.alive; i++) battle.dealDamage(g, t, { amount: g.s.atk, type: 'arts', tags: ['talent', 'morphs:combo'] });
+          }
+        }, { owner: unit });
+        // tpl morphs_s_2[nightmare_listener]: wake_cached_atk follows her ATK while S2 runs
+        battle.on('tick', () => {
+          if (!s2On(unit)) return;
+          const key = nightKey(unit);
+          for (const e of battle.enemies) {
+            const mk = e.alive && e.buffs?.find((x) => x.key === key && x.source === unit);
+            if (mk) mk.data.atk = unit.s.atk;
+          }
+        }, { owner: unit });
         battle.on('tick', () => {
           if (!up(unit)) return;
           const uniq = blockedKeys();
@@ -406,10 +460,12 @@ export default {
             const list = ghostsUp(unit);
             if (!list.length) return;
             const g = list.slice().sort((a, b) => a.hp - b.hp || a.deploySeq - b.deploySeq)[0];
+            // tpl morphs_s_3[transfer_damage]: FixedValueDamage PURE, damage_ghost_scale × the damage, `_noSourceDamage`
+            // true — so no kill credit (a 卡尔顿 it knocks out rolls spawn_prob, not spawn_prob_morphs)
             reserveTransfer(ctx, share, 'morphs:transfer', (amount, tags) => {
               const dealt = ghostScale > 0 ? amount * (ghostScale / share) : amount;
               battle.dealHPLose({
-                source: ctx.source, credit: ctx.credit, target: g, amount: dealt, type: 'true', origin: ctx.dmg,
+                source: null, credit: null, target: g, amount: dealt, type: 'true', origin: ctx.dmg,
                 tags: [...tags, 'morphs:transfer'],
               });
             });

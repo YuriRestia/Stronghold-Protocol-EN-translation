@@ -129,7 +129,8 @@ test('S1 打到范围内的敌人和卡尔顿，击倒层数加上下一次', ()
   assert.equal(u.skill.charges, 1);
   const hp1 = tank.hp;
   assert.equal(u.skill.activate('test'), true);
-  approx(hp1 - tank.hp, atk * 5.15, 1, 'S1 next cast');
+  // tpl morphs_s_1[atk_scale]: base × (1 + extra × stacks) — 5 × 1.15, not 5 + 0.15 (the client, 2026-12-12)
+  approx(hp1 - tank.hp, atk * 5 * 1.15, 1, 'S1 next cast');
   assert.equal(u.mem.morphs.s1, 0);
   assert.equal(u.skill.charges, 0);
   quiet(h);
@@ -212,6 +213,9 @@ test('S3 开场召唤不超过提高后的上限，溅射，伤害转移，模�
   u.skill.gainSp(9999, 'test');
   assert.equal(u.skill.activate('test'), true);
   assert.equal(u.profile.hitSleep, true);
+  // tpl morphs_s_3[spawn]: the four opening summons go through the 0.1 s queue
+  assert.equal(ghosts(u).length, 0);
+  h.run(0.45);
   assert.equal(ghosts(u).length, 4);
   assert.equal(u.skill.active, true);
   const list = ghosts(u);
@@ -260,4 +264,47 @@ test('S3 开场召唤不超过提高后的上限，溅射，伤害转移，模�
   assert.ok(crashHits.length >= 1);
   approx(crashHits[0].amount, mu.s.atk * 0.19, 1, 'module crash');
   quiet(modBattle.h);
+});
+
+// The CN client's rules (buff_template_holder morphs_*, charpack char_4152_morphs; 2026-12-12)
+test('a stack heals the 卡尔顿 to full and adds a hit per attack; a lethal hit on a stacked one takes a stack instead', () => {
+  const { h, u } = field({ skill: 1 });
+  for (const [r, c] of [[10, 5], [10, 4], [9, 4], [11, 4]]) { killAt(h, r, c); h.run(0.2); }
+  const first = ghosts(u).slice().sort((a, b) => a.deploySeq - b.deploySeq)[0];
+  first.hp = 100;
+  killAt(h, 10, 6); h.run(0.2);   // at the cap: UpgradeToken
+  assert.equal(first.mem.morphsStacks, 1);
+  assert.equal(first.hp, first.s.maxHp, 'tpl morphs_t_1[upgrade]: HealViaMaxHpRatio hp_ratio 1');
+  // combo: one attack = the normal hit + one more per stack
+  const target = foe(h, 10, 5, { hp: 1e7, res: 0 });
+  const n0 = h.hooks.damaged.filter((c) => c.source === first && c.target === target).length;
+  first.atkCd = 99;
+  assert.equal(h.b.forceAttack(first, [target]), true);
+  h.run(0.1);
+  const hits = h.hooks.damaged.filter((c) => c.source === first && c.target === target).length - n0;
+  assert.equal(hits, 2, 'tpl morphs_ghost_t_1[combo]');
+  // guard: lethal damage → no knock-out, one stack less, full HP again
+  h.b.dealDamage(target, first, { amount: 1e9, type: 'true' });
+  assert.ok(first.alive);
+  assert.equal(first.mem.morphsStacks, 0);
+  assert.equal(first.hp, first.s.maxHp);
+  quiet(h);
+});
+
+test('a 卡尔顿 rebirth at the cap becomes a stack; only this 莫菲丝 herself is "her" kill', () => {
+  const { h, u } = field({ skill: 1 });
+  for (const [r, c] of [[10, 5], [10, 4], [9, 4], [11, 4]]) { killAt(h, r, c); h.run(0.2); }
+  assert.equal(ghosts(u).length, 4);
+  const orig = h.b.rng.chance;
+  h.b.rng.chance = () => false;   // spawn_prob 68 % misses; spawn_prob_morphs 1 needs no roll
+  const g = ghosts(u)[0];
+  h.b.kill(g, u);                  // her own kill: rebirth on its tile, below the cap again (3 + 1)
+  h.run(0.2);
+  assert.equal(ghosts(u).length, 4, 'reborn');
+  const g2 = ghosts(u)[0];
+  h.b.kill(g2, null);              // nobody's kill: spawn_prob, which misses here
+  h.run(0.2);
+  assert.equal(ghosts(u).length, 3, 'no rebirth');
+  h.b.rng.chance = orig;
+  quiet(h);
 });
