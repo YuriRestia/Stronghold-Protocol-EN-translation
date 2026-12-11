@@ -108,6 +108,7 @@ describe('the room\'s layout around the seats (real server, headless Chrome)', {
       test(`${kind} room, ${screen}: the vanilla or modded prompt is inside the screen, over the bars`, { timeout: 60000 }, async () => {
         const { ctx, page } = await open('en', size, ROOMS[kind]);
         try {
+          if (kind !== 'team') await page.click('[data-testid="room-access-menu"]');
           await page.click(press);
           await page.waitForSelector('[data-testid="open-vanilla"]', { visible: true, timeout: 5000 });
           await page.waitForFunction(() => !document.querySelector('.open-kind').getAnimations().some((a) => a.playState === 'running'), { timeout: 5000 });
@@ -128,6 +129,29 @@ describe('the room\'s layout around the seats (real server, headless Chrome)', {
         }
       });
     }
+  }
+
+  // (user, 2026-12-12: a private Grand Alliance's password and a server's name in the ping pushed the tools to a second
+  // row, which came out of the seats)
+  for (const [screen, size] of [['monitor', SCREENS.monitor], ['laptop', SCREENS.laptop]]) {
+    test(`Grand Alliance room, ${screen}: the top bar stays on one row with a private room's password and full badges`, { timeout: 60000 }, async () => {
+      const { ctx, page } = await open('en', size, { ...ROOMS['Grand Alliance'], password: 'DEGS' });
+      try {
+        const d = await page.evaluate(() => {
+          const add = (sel, html, before) => document.querySelector(sel).insertAdjacentHTML(before ? 'beforebegin' : 'beforeend', html);
+          add('.rs-clock__ping .ping__value', '<span class="ping__region">Singapore</span>', true);
+          add('.rs-loadout', '<span class="lo-entry__n num">13</span><span class="lo-entry__own">Custom <b class="num">4</b></span>');
+          const box = (sel) => document.querySelector(sel).getBoundingClientRect();
+          const mid = (r) => r.top + r.height / 2;
+          return { password: !!document.querySelector('[data-testid="room-password"]'), tools: Math.abs(mid(box('.rs-tools')) - mid(box('.rs-exit'))), chip: Math.abs(mid(box('.plugtag')) - mid(box('.rs-exit'))),
+            gap: box('.rs-loadout').left - box('.plugtag').right, key: innerWidth - box('.rs-key').right };
+        });
+        assert.equal(d.password, true);
+        assert.ok(d.tools < 8 && d.chip < 8 && d.gap > 0 && d.key >= 0, `one row: ${JSON.stringify(d)}`);
+      } finally {
+        await ctx.close();
+      }
+    });
   }
 
   test('rules in force light the button and are counted and named; 全部填满 seats the AI', { timeout: 90000 }, async () => {
