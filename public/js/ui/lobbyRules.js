@@ -13,7 +13,7 @@ import { html, Button, Modal, Icon, Tooltip, Tabs } from './components.js';
 import { BondGlyph, RichText } from './gameComponents.js';
 import { data, useData } from '../data.js';
 import { DEFAULT_RULES, RULE_EXTRA_DEPLOY, RULE_EXTRA_FUNDS, RULE_BIG_STACK_CAP, BOSS_HIT_LIMIT, modeIdFor } from '../../../shared/constants.js';
-import { rulesInForce, ruleLabels, ruleOf, RULES, ruleRisk, tagParent, normalizeRules, sameRuleValue } from '../../../shared/rules.js';
+import { rulesInForce, ruleLabels, ruleOf, RULES, ruleRisk, tagParent, normalizeRules } from '../../../shared/rules.js';
 import { loadPref, savePref } from '../store.js';
 import { VIRTUOSA, BLAZE, CC, ISO_PLUS, LATERANO_B_TEXT, LATERANO_B_LIST, VICTORIA_C_TEXT, TOXIC_WASTE_NAME } from '../../../shared/ruleData.js';
 import { t } from '../../../shared/i18n.js';
@@ -332,12 +332,22 @@ function RiskGrid({ rules, editable, onSet }) {
 
 // ---- the last used rules (GitHub #143, clientside) -----------------------------------------------------------------
 
-/** This browser's last used lobby rules (`sp.pref.lobby.rules`): what the host's last room was set to. */
+/**
+ * The lobby rules the owner of this browser's rooms last set, cheats and Risk tags included (`sp.pref.lobby.rules`): what
+ * the next room they create starts with (the user, 2026-12-11).
+ */
 export const RULES_PREF = 'lobby.rules';
+/** The last room this browser was a guest in (its code): somebody else's, after a reload too. */
+export const GUEST_ROOM_PREF = 'lobby.guestRoom';
 /** The remembered rules, complete and checked (an unknown key or a bad value from an older version is dropped). */
 export function rememberedRules() {
   const raw = loadPref(RULES_PREF, null);
   return raw && typeof raw === 'object' ? normalizeRules(raw) : null;
+}
+/** Remembers the rules of the owner's room. Only for a change they made themselves (RoomRules): what the server or another
+ *  host does to a room's rules — a vanilla search clears them — is never remembered. */
+export function rememberRules(rules) {
+  savePref(RULES_PREF, normalizeRules(rules));
 }
 /** Only the rules that differ from the original game: what a new room gets (an empty object: nothing to apply). */
 export function rulesToRestore(remembered) {
@@ -350,24 +360,33 @@ export function rulesToRestore(remembered) {
 export const CLEARED_RULES = Object.freeze({ ...DEFAULT_RULES });
 // the rooms this page already decided for (applied, or found nothing to apply): a room is set up once
 const restoredRooms = new Set();
+// the rooms this browser first saw as a guest: somebody else's, also once their host left and this player became host
+const guestCodes = new Set();
+const guestRooms = {
+  has: (code) => guestCodes.has(code) || loadPref(GUEST_ROOM_PREF, null) === code,
+  add: (code) => { if (!guestCodes.has(code)) { guestCodes.add(code); savePref(GUEST_ROOM_PREF, code); } },
+};
 
 /**
- * GitHub #143: a host's new room starts with the last used rules — once per room, only while it is a plain room
- * with none in force (not searching, no match) — and every change the host makes is remembered for the next one.
- * Returns whether this render may save (false until the room was set up, so its first default state never overwrites
- * the remembered rules).
+ * GitHub #143: a room this player created starts with the rules they last set — once per room, only while it is a plain
+ * room with none in force (not searching, no match). `apply`: those rules, or null; `own`: this player's own room, whose
+ * changes are remembered. A room first seen as a guest (noted in `guests`) is never their own, not even once they host it
+ * because its owner left: it doesn't get their rules, and nothing of it is remembered.
  */
-export function restoreAction(room, isHost, remembered, seen = restoredRooms) {
-  if (!room || !isHost || !room.code) return { apply: null, save: false };
-  if (seen.has(room.code)) return { apply: null, save: true };
+export function restoreAction(room, isHost, remembered, seen = restoredRooms, guests = guestRooms) {
+  const none = { apply: null, own: false };
+  if (!room || !room.code) return none;
+  if (!isHost) {
+    if (!seen.has(room.code)) guests.add(room.code);
+    return none;
+  }
+  if (guests.has(room.code)) return none;
+  if (seen.has(room.code)) return { apply: null, own: true };
   seen.add(room.code);
   const want = rulesToRestore(remembered);
   const plain = !room.match && !room.searching && !room.vanillaLock && rulesInForce({ ...DEFAULT_RULES, ...(room.rules || {}) }).length === 0;
-  return { apply: plain && Object.keys(want).length ? want : null, save: !(plain && Object.keys(want).length) };
+  return { apply: plain && Object.keys(want).length ? want : null, own: true };
 }
-
-/** Whether two complete rules objects are the same. */
-const sameRules = (a, b) => RULES.every((r) => sameRuleValue(a?.[r.key], b?.[r.key]));
 
 /** GitHub #139: the rules button glows until this browser has opened the dialog once (`sp.pref.lobby.rulesSeen`). */
 export const RULES_SEEN_PREF = 'lobby.rulesSeen';
@@ -376,14 +395,32 @@ export const RULES_SEEN_PREF = 'lobby.rulesSeen';
 export const roomRules = (room) => ({ ...DEFAULT_RULES, ...(room?.rules || {}) });
 
 /**
+ * A room's rules on its screen: the dialog (the host edits, everyone else reads) and the remembered rules. Rendered at
+ * the screen's root, always, apart from the footer with its button (RulesButton): the footer is under the top bar.
+ */
+export function RoomRules({ room, isHost, busy, open, onClose, onSet }) {
+  const rules = roomRules(room);
+  // GitHub #143: the last set rules into a room this player created
+  useEffect(() => {
+    const { apply } = restoreAction(room, isHost, rememberedRules());
+    if (apply) onSet(apply);
+  }, [room.code, isHost]);
+  // a change the owner makes in the dialog, once the server took it (`onSet` → true): remembered for their next room
+  const setOwn = async (patch) => {
+    const { own } = restoreAction(room, isHost, null);
+    if (await onSet(patch) === true && own) rememberRules({ ...rules, ...patch });
+  };
+  return html`<${RulesDialog} open=${open} onClose=${onClose} room=${room} rules=${rules} editable=${isHost && !busy && !room.vanillaLock} onSet=${setOwn} />`;
+}
+
+/**
  * The room's rules button, one of the bottom pill's in every room kind (user, 2026-12-11: a strip of its own under the
  * seats made every seat card smaller; beside the season's button, with its text, so it is noticed). Lit, with the number
  * of rules in force, when the room does not play the original rules; its tooltip (and its name for screen readers) lists
- * them with the result's labels. `onOpen` opens RulesDialog, which the screen renders apart from the footer (the footer
- * is under the top bar): the host's to edit, everyone else's to read.
+ * them with the result's labels. `onOpen` opens the dialog (RoomRules).
  * msgid 房间规则 — en: "Lobby rules"
  */
-export function RulesButton({ room, isHost, open, onOpen, onSet }) {
+export function RulesButton({ room, open, onOpen }) {
   const [seen, setSeen] = useState(() => loadPref(RULES_SEEN_PREF, false) === true);
   // no tooltip while the dialog is open, nor from the focus the button gets back as it closes
   const [quiet, setQuiet] = useState(false);
@@ -414,15 +451,6 @@ export function RulesButton({ room, isHost, open, onOpen, onSet }) {
   };
   useData('chess', 'bonds', 'stages', 'backups');
   const rules = roomRules(room);
-  // GitHub #143: restore the last used rules into a new room; remember the host's changes
-  useEffect(() => {
-    const { apply, save } = restoreAction(room, isHost, rememberedRules());
-    if (apply) { onSet(apply); return; }
-    if (save && isHost && !room.searching && !room.vanillaLock) {
-      const now = normalizeRules(rules);
-      if (!sameRules(now, rememberedRules())) savePref(RULES_PREF, now);
-    }
-  }, [room.code, isHost, JSON.stringify(room.rules || null), !!room.searching, !!room.vanillaLock]);
   const on = rulesInForce(rules);
   const badges = ruleBadges(rules);
   const marks = [badges.cheats, badges.seeded, badges.risk > 0 ? `+${badges.risk}` : null].filter(Boolean);

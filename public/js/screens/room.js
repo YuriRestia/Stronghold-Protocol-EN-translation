@@ -61,7 +61,7 @@ import {
   html, Button, Icon, MicroLabel, PingPill, AvatarFrame, DifficultyIcon, Tooltip, Spinner, confirmDialog, doctorNo, Modal,
   TextField, useTicker,
 } from '../ui/components.js';
-import { RulesButton, RulesDialog, roomRules } from '../ui/lobbyRules.js';
+import { RulesButton, RoomRules } from '../ui/lobbyRules.js';
 import { toast, toastError } from '../ui/toasts.js';
 import { TestMark } from '../ui/testConsole.js';
 import { copyText } from '../ui/clipboard.js';
@@ -1039,7 +1039,7 @@ export function RoomScreen() {
             disabled=${versionCtl.disabled} onClick=${versionCtl.onOpen} aria-label=${t('游戏版本：{name}', { name: versionLabel(curVersion) })}><${Icon} name="book" /><span class="rs-pill__vername">${versionLabel(curVersion)}</span></button><//>` : null}
           ${isLargeRoom(room) ? html`<${StrategySwitch} on=${room.oneForAll === true} onPick=${setOneForAll} editable=${facts.isHost && !facts.spectating && !room.inMatch}
             busy=${!!busy || !online} class="rs-pill__ofa" />` : null}
-          <${RulesButton} room=${room} isHost=${facts.isHost} open=${rulesOpen} onOpen=${() => { setOpts(false); setRulesOpen(true); }} onSet=${setRules} />
+          <${RulesButton} room=${room} open=${rulesOpen} onOpen=${() => { setOpts(false); setRulesOpen(true); }} />
           ${aiLast || soloOpt ? html`<button type="button" class=${`rs-pill__gear${opts ? ' is-on' : ''}`} onClick=${() => setOpts((v) => !v)} title=${aiLast ? t('同盟设置') : t('模拟设置')} aria-label=${aiLast ? t('同盟设置') : t('模拟设置')}
             aria-expanded=${opts ? 'true' : 'false'}><${GearGlyph} /></button>` : null}
           ${opts && (aiLast || soloOpt) ? html`<${RoomOptions} takeoverOption=${aiTakeoverOption(room, me.playerId)} onAiTakeover=${setAiTakeover} option=${aiLast} soloOption=${soloOpt} room=${room} isHost=${facts.isHost} busy=${busy} onAiLast=${setAiLast}
@@ -1064,8 +1064,7 @@ export function RoomScreen() {
     </footer>
     ${picking ? html`<${CardPicker} current=${myCard} list=${cardList} m=${data.get('assets')} localSkins=${localSkins} onPick=${pickCard} onClose=${() => setPicking(false)} />` : null}
     ${pickingAvatar ? html`<${AvatarPicker} onClose=${() => setPickingAvatar(false)} />` : null}
-    <${RulesDialog} open=${rulesOpen} onClose=${() => setRulesOpen(false)} room=${room} rules=${roomRules(room)}
-      editable=${facts.isHost && !busy && !room.vanillaLock} onSet=${setRules} />
+    <${RoomRules} room=${room} isHost=${facts.isHost} busy=${busy} open=${rulesOpen} onClose=${() => setRulesOpen(false)} onSet=${setRules} />
     <${OpenKindDialog} open=${!!kindAsked} hasRules=${rulesInForce(room.rules).length > 0} onClose=${() => setKindAsked(null)}
       onPick=${(kind) => { setKindAsked(null); kindAsked?.then(kind); }} />
     <${BotInfoModal} open=${botInfo != null} current=${botInfo} onClose=${() => setBotInfo(null)} />
