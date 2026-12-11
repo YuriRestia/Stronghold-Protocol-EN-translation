@@ -28,6 +28,20 @@
 - Wang's chess pieces no longer take damage from map terrain such as Active Originium.
 - Saga S2 no longer acts on enemies that are immune to it.
 
+### Fixes to shop operators from the original project
+
+- Skills that used a generic stand-in now work as written: Vigna, Akkord, Kjera, Beeswax, Ptilopsis and Record Keeper
+  S1, Swire's alternate S2, Civilight Eterna S1 and S2, Nymph S1 and S3, Warfarin S2, Gavial the Invincible S1, S3 and
+  her module, and more.
+- "ATK increased to X%" effects now raise the attack before DEF, as in the official game (Blemishine, Vigil, Kroos the
+  Keen Glint, Gladiia, Gavial the Invincible, Bagpipe, Pepe).
+- Passenger S3 and Degenbrecher S2 and S3 wait for an enemy they can hit before they fire.
+- Earthspirit S2 now slows enemies; Enforcer's long stun needs a high tile; Rose Salt S1 no longer sets off her S2;
+  Hoshiguma S3 cuts the tile in front once a second; Skadi the Corrupting Heart S3 can now knock her out, as officially;
+  Thorns the Lodestar S2 also cuts regeneration; Wild Mane's discount survives the free opening placement; Swire the
+  Elegant Wit's champagne bombs leave with her; Exusiai's blessing goes to one ally per deployment and is taken back
+  when she leaves; two copies of an aura keep the stronger one.
+
 Kind: player
 
 Server cost: none (battle rules and data only; battles run in the players' browsers)
