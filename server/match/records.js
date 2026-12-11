@@ -45,6 +45,11 @@ const PS_ACTIONS = {
 
 const pieceId = (ps, uid) => { try { const loc = ps.find(uid); return loc ? loc.piece.id : null; } catch { return null; } };
 const ok = (res) => !(res && typeof res === 'object' && res.error);
+/**
+ * Put a recording wrapper on one seat. Not enumerable: botWorld.js encodeSeat sends every own enumerable field of a seat
+ * to the browser that plays the AIs, and a function there cannot be sent (on 2026-12-11 no AI acted while records were on).
+ */
+const wrapSeat = (ps, name, value) => Object.defineProperty(ps, name, { value, writable: true, configurable: true, enumerable: false });
 
 /** @param {any} m the Match */
 export function installRecorder(m) {
@@ -78,7 +83,7 @@ export function installRecorder(m) {
     for (const [name, read] of Object.entries(PS_ACTIONS)) {
       const fn = ps[name];
       if (typeof fn !== 'function') continue;
-      ps[name] = function (...args) {
+      wrapSeat(ps, name, function (...args) {
         // a preview copy (preview.js: Object.create(ps)) inherits the wrapper; only the seat itself is recorded
         if (this !== ps) return fn.apply(this, args);
         let entry;
@@ -88,17 +93,17 @@ export function installRecorder(m) {
         // slots; log the shop the player then saw, when it differs
         if (name === 'refresh') logShop(ps, 'refresh');
         return res;
-      };
+      });
     }
     const roll = ps.rollShop;
-    ps.rollShop = function (...args) {
+    wrapSeat(ps, 'rollShop', function (...args) {
       const res = roll.apply(this, args);
       if (this === ps) logShop(ps, null, true);
       return res;
-    };
+    });
     for (const name of ['acquireChess', 'acquireItem']) {
       const fn = ps[name];
-      ps[name] = function (id, o = {}) {
+      wrapSeat(ps, name, function (id, o = {}) {
         const piece = fn.call(this, id, o);
         if (this !== ps || !piece) return piece;
         const got = { id: piece.id ?? id, uid: piece.uid ?? null };
@@ -106,7 +111,7 @@ export function installRecorder(m) {
         if (e) (e.got ||= []).push(got);
         else rec.actions.push({ ...base(ps), a: 'gain', ...got, src: o.source ?? null });
         return piece;
-      };
+      });
     }
   }
   const wrapM = (name, read) => {
