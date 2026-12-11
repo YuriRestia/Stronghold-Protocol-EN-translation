@@ -187,10 +187,9 @@ test('阿利斯泰尔: 【王权号令】 with full SP takes the next attack\'s 
   assert.ok(log.some((a) => a.what === 'Suicide' && a.t >= 60), '斥退 at a turn after its initial cooldown');
 });
 
-test('阿利斯泰尔: 【王权号令】 needs a target in its own range — an attack whose target only the collider reach takes keeps its turn', () => {
-  // the attack's reach adds the operator's collider (3.4 + 0.25), the decree selects within 3.4 (targetsNear): an operator
-  // √13 ≈ 3.61 tiles away is attacked, but the decree has no target, so the full SP waits and the turn stays an attack
-  // (without the target check in `cond` the turn would be spent on nothing and the SP kept)
+test('阿利斯泰尔: 【王权号令】 has the attack\'s reach (3.4 + the 0.25 collider) and waits with its SP full until a target is in it', () => {
+  // official: the `equip` Selector is the same CircleRange as the attack's (CN client battle/enm_pfb_29). Until 2026-12-09
+  // the decree selected within the bare 3.4, so an operator √13 ≈ 3.61 tiles away was attacked but never decreed
   const key = 'enemy_9032_aclionk';
   const ov = JSON.parse(JSON.stringify(W.act1autochess_h07_06.overrides));
   ov[key].skills.find((s) => s.prefabKey === 'Suicide').initCooldown = 600;
@@ -198,9 +197,14 @@ test('阿利斯泰尔: 【王权号令】 needs a target in its own range — an
   const e = put(h, key, [3, 11]);
   const decree = e.mem.ab.list.find((a) => a && a.atk && !a.sk);
   const cost = ov[key].skills.find((s) => s.prefabKey === 'equip').spCost;
+  const x = e.x;
+  e.x = x - 1;                                                       // √20 ≈ 4.47 tiles away: out of the reach
   h.run(cost + 4 * e.s.interval);
-  assert.equal(decree.casts ?? 0, 0, 'no decree without a target in its range');
-  assert.ok(e.stats.attacks >= 4, `the turns stay attacks (${e.stats.attacks})`);
+  assert.equal(decree.casts ?? 0, 0, 'no decree without a target in its reach');
+  assert.equal(e.stats.attacks, 0, 'and no attack');
+  e.x = x;
+  h.run(e.s.interval + 0.1);
+  assert.equal(decree.casts, 1, 'the kept SP is spent on the next turn');
 });
 
 test('“萨米的意志”: 【自然涌动】 takes a 冰凌 turn', () => {

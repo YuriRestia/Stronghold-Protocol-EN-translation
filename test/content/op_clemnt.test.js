@@ -203,6 +203,23 @@ test('风暴潮 stops before a blocked tile; vortex keeps its continuous stop po
   assert.ok(hits(h, 'clemnt:vortex').some((c) => c.target === fly)); done(h);
 });
 
+// Live report 2026-12-09: 假想敌：铳 ended up inside the fence. Standing on a tile ground enemies cannot walk (the boss
+// field's tile_fence_bound; an obstacle here), her cabin starts on that tile. An enemy touching it there must not board,
+// or it is put on that tile and left there by the no-path release; it boards once the cabin is on walkable ground.
+test('风暴潮 boards nobody while the cabin is on her own unwalkable tile', () => {
+  const { h, u } = field({ skill: 1 }); h.b.grid.setObstacle(10, 3, true);
+  const e = h.spawn('light', { pos: [10, 3.5] });
+  start(u); h.step();
+  const c = u.mem.clemntCabin;
+  assert.equal(Math.round(c.x), 3); assert.equal(c.passengers.length, 0, 'no rider over an unwalkable tile');
+  let boarded = false;
+  for (let i = 0; i < 60; i++) {
+    h.step(); boarded ||= c.passengers.includes(e);
+    assert.ok(h.b.grid.groundPassable(Math.round(e.y), Math.round(e.x)), `rider on an unwalkable tile at x ${e.x}`);
+  }
+  assert.ok(boarded, 'boards once the cabin reaches walkable ground'); approx(e.x, 6); done(h);
+});
+
 test('风暴潮 normal attack hits five ground enemies in total, never all neighbours or a flyer', () => {
   const { h, u } = field({ skill: 1 }); start(u); h.run(1.6);
   const es = Array.from({ length: 9 }, () => h.spawn('heavy', { pos: [10, 4] }));
