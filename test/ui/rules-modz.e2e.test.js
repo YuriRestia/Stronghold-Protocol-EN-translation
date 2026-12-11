@@ -108,7 +108,7 @@ test('rules dialog: tabs, inline Mod Z with hoverable glossary terms, Preference
     await page.waitForFunction(() => (globalThis.__SP__.store.get().room?.rules?.modZ ?? []).includes('uniequip_fishw_typhon'), { timeout: 10000 });
     assert.deepEqual(await page.evaluate(() => globalThis.__SP__.store.get().room.rules.modZ), ['uniequip_fishw_typhon', 'uniequip_fishz_weedy'], 'Typhon W replaces his Z');
     assert.match(await tabs().then((l) => l[1]), /2$/, 'the tab counts the allowed modules');
-    assert.match(await page.$eval('.room-screen .rules-summary', (e) => e.textContent), /Mod Z: Typhon W, Weedy Z/);
+    assert.match(await page.$eval('.room-screen .rules-open', (e) => e.getAttribute('aria-label')), /Mod Z: Typhon W, Weedy Z/);
     await page.click('.rules-dialog [data-modz="uniequip_fishz_weedy"]');
     await page.waitForFunction(() => (globalThis.__SP__.store.get().room?.rules?.modZ ?? []).length === 1, { timeout: 10000 });
 

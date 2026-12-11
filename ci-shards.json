@@ -1186,6 +1186,7 @@
     "test/ui/room-fit.e2e.test.js": 0,
     "test/ui/room-ready-audio.e2e.test.js": 0,
     "test/ui/room-ready-audio.test.js": 3,
+    "test/ui/room-rules-button.e2e.test.js": 0,
     "test/ui/room-search-strip.e2e.test.js": 0,
     "test/ui/room-settings.e2e.test.js": 0,
     "test/ui/round30-tools.e2e.test.js": 1,

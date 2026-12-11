@@ -15,8 +15,8 @@
 // 「AI 队友最后选择」 switch. The other doctors (and spectators) open the same screens read-only — the cards shown,
 // not chosen, 由创建者选择 / 由创建者设置 — and a toast tells them when the host changed the difficulty [ASSUMED: a
 // remake aid, since the change reset their ready state; how the event tells the others is not recorded].
-// (fork) Custom Lobby Modifications: the host's rules strip (ui/lobbyRules.js RulesBar) above the bottom bar; the others
-// see the rules read-only.
+// (fork) Custom Lobby Modifications: the rules button (ui/lobbyRules.js RulesButton) in the bottom pill, left of the ⚙;
+// the host edits, the others see the rules read-only.
 //
 // Start rule (server/lobby.js): room.start needs every *other* human connected and ready; the
 // host's start counts as the host's ready. So 开始模拟 is enabled exactly then and sends room.start
@@ -61,7 +61,7 @@ import {
   html, Button, Icon, MicroLabel, PingPill, AvatarFrame, DifficultyIcon, Tooltip, Spinner, confirmDialog, doctorNo, Modal,
   TextField, useTicker,
 } from '../ui/components.js';
-import { RulesBar } from '../ui/lobbyRules.js';
+import { RulesButton, RulesDialog, roomRules } from '../ui/lobbyRules.js';
 import { toast, toastError } from '../ui/toasts.js';
 import { TestMark } from '../ui/testConsole.js';
 import { copyText } from '../ui/clipboard.js';
@@ -189,13 +189,15 @@ export function roomFacts(room, myId) {
 }
 
 /**
- * (fork, GitHub #107) Whether this player gets 「用 AI 填满空位」: the host of a co-op room with a free seat, while it isn't
- * searching for teammates (搜寻队友 fills the seats).
+ * (fork, GitHub #107) Whether this player gets 「用 AI 填满空位」 (全部填满, beside the empty seats' 添加 AI 队友; user,
+ * 2026-12-11: out of the chat's corner): the host of a co-op room with more than one free seat, while it isn't
+ * searching for teammates (搜寻队友 fills the seats). Never in a Grand Alliance room, which takes no AI
+ * (shared/largeRoom.js).
  * @param {any} room room.state payload
  * @param {ReturnType<typeof roomFacts>} facts
  */
 export function fillAiShown(room, facts) {
-  return !!room && room.mode !== 'solo' && facts.isHost && !room.searching && facts.emptySeats > 0;
+  return !!room && room.mode !== 'solo' && !isLargeRoom(room) && facts.isHost && !room.searching && facts.emptySeats > 1;
 }
 
 /**
@@ -322,7 +324,7 @@ function CardPicker({ current, list, m, localSkins = {}, onPick, onClose }) {
  * draws, or framed on the face (dynCards.js CardArt, the user's pick of 2026-11-23); the portrait when it has no
  * placement or fails to load.
  */
-function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot, onSetBot = null, onKick, onInvite, portrait = null, portraitDefault = null, botAvatar = null, operator = null, onPickCard = null, onPickAvatar = null, fresh = false,
+function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onFillBots = null, onRemoveBot, onSetBot = null, onKick, onInvite, portrait = null, portraitDefault = null, botAvatar = null, operator = null, onPickCard = null, onPickAvatar = null, fresh = false,
   onMoveSquad = null, mySquad = null, moveWait = 0, swapFrom = null, onSwap = null, bubble = null, chatOn = false, muted = false, illust = null, fullArt = null, fullArtDefault = null, onBotInfo = null }) {
   const [badArt, setBadArt] = useState([]);
   // (fork) the profile icon (ui/avatars.js): the name plate's frame, and the card's frame without portrait art
@@ -355,7 +357,11 @@ function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot,
           ? html`<button type="button" class="rseat__invite" onClick=${onInvite} title=${t('复制同盟密钥以邀请队友')}>
               <span class="rseat__plus" aria-hidden="true"></span><b>${t('邀请')}</b><small>${t('复制同盟密钥以邀请队友')}</small></button>`
           : html`<span class="rseat__wait"><small>${t('等待博士加入')}</small></span>`}
-        ${canAdd ? html`<${Button} variant="secondary" size="sm" icon="robot" class="rseat__add" loading=${busy === 'add'} onClick=${onAddBot}>${t('添加 AI 队友')}<//>` : null}
+        ${canAdd ? html`<div class="rseat__adds">
+          <${Button} variant="secondary" size="sm" icon="robot" class="rseat__add" loading=${busy === 'add'} onClick=${onAddBot}>${t('添加 AI 队友')}<//>
+          ${onFillBots ? FILL_PRESETS.map((p) => html`<${Button} key=${p.id} variant="secondary" size="sm" class="rseat__add" data-testid="room-fill-ai" loading=${busy === 'fill'}
+            title=${t('用 AI 填满空位')} onClick=${() => onFillBots(p.id)}>${FILL_PRESETS.length > 1 ? t(p.label) : t('全部填满' /* en: "Fill all" */)}<//>`) : null}
+        </div>` : null}
         ${canSit ? html`<${Button} variant="secondary" size="sm" icon="user" class="rseat__add" data-testid="seat-sit" disabled=${waitS > 0}
           loading=${busy === `sq${squad}`} onClick=${() => onMoveSquad?.(squad)}>${waitS > 0 ? t('加入小队 {name}（{s} 秒）', { name: squadName, s: waitS }) : t('加入小队 {name}', { name: squadName })}<//>` : null}
         ${swapHere}
@@ -465,20 +471,6 @@ function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot,
       ${chatOn && !isMe && !seat.isBot ? html`<${ChatMuteButton} player=${seat} muted=${muted} class="team__mute rseat__mute" />` : null}
     </div>
   </article>`;
-}
-
-/**
- * (fork, GitHub #107) 「用 AI 填满空位」: a drop-down of the presets (shared/botProfiles.js FILL_PRESETS); choosing one
- * fills every free seat (room.fillBots) and the drop-down returns to its label.
- */
-function FillAi({ busy, onFill }) {
-  const label = t('用 AI 填满空位');
-  return html`<label class="rs-fill" data-testid="room-fill-ai"><${Icon} name="robot" />
-    <select class="rs-fill__sel" value="" disabled=${!!busy} aria-label=${label}
-      onChange=${(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v) onFill(v); }}>
-      <option value="" disabled>${label}</option>
-      ${FILL_PRESETS.map((p) => html`<option key=${p.id} value=${p.id}>${t(p.label)}</option>`)}
-    </select></label>`;
 }
 
 /** 观战席: the room's spectators (host: ✕ frees a seat), and 入座 for a spectator while a player seat is free. */
@@ -715,6 +707,7 @@ export function RoomScreen() {
   const [pickingAvatar, setPickingAvatar] = useState(false);
   // (fork, GitHub #87) the 「AI 方案」 popup: the bot id of the seat it was opened from
   const [botInfo, setBotInfo] = useState(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const avatarReady = useAvatarPickerReady();
   // the room whose seats are on screen: a seat card that mounts after its first render is new (an AI teammate added)
   const shownRoom = useRef('');
@@ -1014,7 +1007,7 @@ export function RoomScreen() {
         const dyn = op ? cardArtOf(op.chess, s.playerId) : null;
         return html`<${SeatCard} key=${s ? `p${s.playerId}` : `e${i}`} seat=${s} index=${i} room=${room} facts=${facts}
           illust=${dyn ? { art: dyn, animate: cardAnimates(dynMode, s.playerId === me.playerId) } : null}
-          myId=${me.playerId} busy=${busy} onAddBot=${addBot} onRemoveBot=${removeBot} onSetBot=${setBot} onKick=${kick} onInvite=${() => copy('code')}
+          myId=${me.playerId} busy=${busy} onAddBot=${addBot} onFillBots=${fillAiShown(room, facts) ? fillBots : null} onRemoveBot=${removeBot} onSetBot=${setBot} onKick=${kick} onInvite=${() => copy('code')}
           portrait=${art} fullArt=${full} fullArtDefault=${fullPlain} botAvatar=${chessAvatarUrl(data.get('assets'), { charId: botCharId(s) }, { outfit: null })}
           portraitDefault=${art && plain !== art ? plain : null} operator=${op?.chess} onPickCard=${() => setPicking(true)} onPickAvatar=${avatarReady ? () => setPickingAvatar(true) : null}
           fresh=${shownRoom.current === room.code} onMoveSquad=${moveSquad} mySquad=${mySquad} moveWait=${moveWait} swapFrom=${swapFrom} onSwap=${swap}
@@ -1034,10 +1027,9 @@ export function RoomScreen() {
     <${SpectatorBar} facts=${facts} myId=${me.playerId} busy=${busy} onRemove=${removeSpectator} onSit=${sit} />
     <${VersionVote} room=${room} />
     ${bannerText ? html`<p class="rs-verbanner" data-testid="version-banner"><${Icon} name="info" />${bannerText}</p>` : null}
-    <${RulesBar} room=${room} isHost=${facts.isHost} busy=${busy} onSet=${setRules} />
 
-    <footer class=${`room-bar rs-foot${fillAiShown(room, facts) ? ' rs-foot--fill' : ''}`}>
-      <div class="rs-foot__left">${fillAiShown(room, facts) ? html`<${FillAi} busy=${busy} onFill=${fillBots} />` : null}${coop && chatOn ? html`<${RoomChat} room=${room} myId=${me.playerId} seated=${!!facts.mine} online=${online} />` : null}</div>
+    <footer class="room-bar rs-foot">
+      <div class="rs-foot__left">${coop && chatOn ? html`<${RoomChat} room=${room} myId=${me.playerId} seated=${!!facts.mine} online=${online} />` : null}</div>
       <div class="rs-foot__center">
         <p class="rs-hint">${coop ? html`<span class="rs-ready num" title=${t('已就绪')}>${facts.humans.map((s) => html`<${Icon} key=${s.playerId} name="user" class=${facts.isReady(s) ? 'is-on' : ''} />`)}<b>${facts.readyHumans}</b>/${facts.humans.length}</span>` : null}<span class="room-bar__status">${statusLine}</span></p>
         <div class="rs-pill">
@@ -1047,6 +1039,7 @@ export function RoomScreen() {
             disabled=${versionCtl.disabled} onClick=${versionCtl.onOpen} aria-label=${t('游戏版本：{name}', { name: versionLabel(curVersion) })}><${Icon} name="book" /><span class="rs-pill__vername">${versionLabel(curVersion)}</span></button><//>` : null}
           ${isLargeRoom(room) ? html`<${StrategySwitch} on=${room.oneForAll === true} onPick=${setOneForAll} editable=${facts.isHost && !facts.spectating && !room.inMatch}
             busy=${!!busy || !online} class="rs-pill__ofa" />` : null}
+          <${RulesButton} room=${room} isHost=${facts.isHost} open=${rulesOpen} onOpen=${() => { setOpts(false); setRulesOpen(true); }} onSet=${setRules} />
           ${aiLast || soloOpt ? html`<button type="button" class=${`rs-pill__gear${opts ? ' is-on' : ''}`} onClick=${() => setOpts((v) => !v)} title=${aiLast ? t('同盟设置') : t('模拟设置')} aria-label=${aiLast ? t('同盟设置') : t('模拟设置')}
             aria-expanded=${opts ? 'true' : 'false'}><${GearGlyph} /></button>` : null}
           ${opts && (aiLast || soloOpt) ? html`<${RoomOptions} takeoverOption=${aiTakeoverOption(room, me.playerId)} onAiTakeover=${setAiTakeover} option=${aiLast} soloOption=${soloOpt} room=${room} isHost=${facts.isHost} busy=${busy} onAiLast=${setAiLast}
@@ -1071,6 +1064,8 @@ export function RoomScreen() {
     </footer>
     ${picking ? html`<${CardPicker} current=${myCard} list=${cardList} m=${data.get('assets')} localSkins=${localSkins} onPick=${pickCard} onClose=${() => setPicking(false)} />` : null}
     ${pickingAvatar ? html`<${AvatarPicker} onClose=${() => setPickingAvatar(false)} />` : null}
+    <${RulesDialog} open=${rulesOpen} onClose=${() => setRulesOpen(false)} room=${room} rules=${roomRules(room)}
+      editable=${facts.isHost && !busy && !room.vanillaLock} onSet=${setRules} />
     <${BotInfoModal} open=${botInfo != null} current=${botInfo} onClose=${() => setBotInfo(null)} />
     ${protoOpen ? facts.isHost
       ? html`<${ProtocolSelect} roomMode=${room.mode} difficulty=${protoPick || room.difficulty} onDifficulty=${setProtoPick} onClose=${closeProto}

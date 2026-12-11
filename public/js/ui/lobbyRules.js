@@ -1,6 +1,6 @@
-// Custom Lobby Modifications in the room (shared/rules.js): the strip under the seats lists the rules in force and how a
-// result will be labelled ("WITH CHEATS" for a cheat, "seeded" for a chosen map or chosen bans); the host's 调整 (others:
-// 查看) opens the dialog, grouped by category:
+// Custom Lobby Modifications in the room (shared/rules.js): the bottom pill's rules button counts the rules in force and its
+// tooltip lists them and how a result will be labelled ("WITH CHEATS" for a cheat, "seeded" for a chosen map or chosen
+// bans); it opens the dialog (the host edits, the others read), grouped by category:
 //   作弊 (cheats)          +2 Deployment Limit, +2 Funds, untimed (co-op only)
 //   盟约模组 (modules)      拉特兰 A / B, 维多利亚 A / C — A is the original effect
 //   盟约调整 (rebalanced)   塑心 also in 迅捷 and 助力; 煌 in 凯瑟琳's shop slot
@@ -9,7 +9,7 @@
 // language's official name). A room searching for teammates plays the original game (the server refuses rules then).
 
 import { useEffect, useState } from '../../vendor/hooks.module.js';
-import { html, Button, Modal, Icon, MicroLabel, Tooltip, Tabs } from './components.js';
+import { html, Button, Modal, Icon, Tooltip, Tabs } from './components.js';
 import { BondGlyph, RichText } from './gameComponents.js';
 import { data, useData } from '../data.js';
 import { DEFAULT_RULES, RULE_EXTRA_DEPLOY, RULE_EXTRA_FUNDS, RULE_BIG_STACK_CAP, BOSS_HIT_LIMIT, modeIdFor } from '../../../shared/constants.js';
@@ -369,19 +369,35 @@ export function restoreAction(room, isHost, remembered, seen = restoredRooms) {
 /** Whether two complete rules objects are the same. */
 const sameRules = (a, b) => RULES.every((r) => sameRuleValue(a?.[r.key], b?.[r.key]));
 
-/** The strip between the seats and the bottom bar: the rules in force, the labels, and the button to the dialog. */
 /** GitHub #139: the rules button glows until this browser has opened the dialog once (`sp.pref.lobby.rulesSeen`). */
 export const RULES_SEEN_PREF = 'lobby.rulesSeen';
 
-export function RulesBar({ room, isHost, busy, onSet }) {
-  const [open, setOpen] = useState(false);
+/** A room's complete rules: what its host changed over the original ones. */
+export const roomRules = (room) => ({ ...DEFAULT_RULES, ...(room?.rules || {}) });
+
+/**
+ * The room's rules button, one of the bottom pill's in every room kind (user, 2026-12-11: a strip of its own under the
+ * seats made every seat card smaller; beside the season's button, with its text, so it is noticed). Lit, with the number
+ * of rules in force, when the room does not play the original rules; its tooltip (and its name for screen readers) lists
+ * them with the result's labels. `onOpen` opens RulesDialog, which the screen renders apart from the footer (the footer
+ * is under the top bar): the host's to edit, everyone else's to read.
+ * msgid 房间规则 — en: "Lobby rules"
+ */
+export function RulesButton({ room, isHost, open, onOpen, onSet }) {
   const [seen, setSeen] = useState(() => loadPref(RULES_SEEN_PREF, false) === true);
+  // no tooltip while the dialog is open, nor from the focus the button gets back as it closes
+  const [quiet, setQuiet] = useState(false);
+  useEffect(() => {
+    if (open) { setQuiet(true); return undefined; }
+    const id = setTimeout(() => setQuiet(false), 400);
+    return () => clearTimeout(id);
+  }, [open]);
   const openDialog = () => {
-    setOpen(true);
+    onOpen();
     if (!seen) { setSeen(true); savePref(RULES_SEEN_PREF, true); }
   };
   useData('chess', 'bonds', 'stages', 'backups');
-  const rules = { ...DEFAULT_RULES, ...(room.rules || {}) };
+  const rules = roomRules(room);
   // GitHub #143: restore the last used rules into a new room; remember the host's changes
   useEffect(() => {
     const { apply, save } = restoreAction(room, isHost, rememberedRules());
@@ -393,10 +409,10 @@ export function RulesBar({ room, isHost, busy, onSet }) {
   }, [room.code, isHost, JSON.stringify(room.rules || null), !!room.searching, !!room.vanillaLock]);
   const on = rulesInForce(rules);
   const badges = ruleBadges(rules);
-  return html`<div class="room-rules">
-    <span class="room-bar__label">${t('自定义房间改动')}<${MicroLabel}>CUSTOM<//></span>
-    <${Button} variant="secondary" class=${cx('rules-open', !seen && 'is-new')} onClick=${openDialog}
-      title=${!seen ? t('作弊、盟约调整与风险词条：开局前由创建者设置') : undefined}>${isHost ? t('调整房间规则（SPA-CC标签、作弊、Mod Z等）') : t('查看房间规则')}<//>
+  const marks = [badges.cheats, badges.seeded, badges.risk > 0 ? `+${badges.risk}` : null].filter(Boolean);
+  const name = [t('房间规则'), ...(on.length ? on.map((k) => ruleLabel(k, rules)) : [t('原版规则')]), ...marks].join(' · ');
+  const tip = html`<div class="rules-tip">
+    <b>${t('房间规则')}</b>
     <div class="rules-summary">
       ${on.length ? on.map((k) => html`<span key=${k} class=${cx('rules-chip', `rules-chip--${ruleOf(k).category}`)}>${ruleLabel(k, rules)}</span>`)
         : html`<span class="t-dim">${t('原版规则')}</span>`}
@@ -404,8 +420,12 @@ export function RulesBar({ room, isHost, busy, onSet }) {
       ${badges.seeded ? html`<span class="rules-badge rules-badge--seeded">${badges.seeded}</span>` : null}
       ${badges.risk > 0 ? html`<span class="rules-badge rules-badge--risk num">+${badges.risk}</span>` : null}
     </div>
-    <${RulesDialog} open=${open} onClose=${() => setOpen(false)} room=${room} rules=${rules} editable=${isHost && !busy && !room.vanillaLock} onSet=${onSet} />
+    ${on.length ? null : html`<span class="t-lo">${t('作弊、盟约调整与风险词条：开局前由创建者设置')}</span>`}
   </div>`;
+  return html`<${Tooltip} text=${open || quiet ? null : tip} class="rs-pill__rulesat">
+    <button type="button" class=${cx('rs-pill__rules', 'rules-open', !seen && 'is-new', on.length > 0 && 'is-on')} data-testid="room-rules"
+      onClick=${openDialog} aria-label=${name} aria-haspopup="dialog"><${Icon} name="sliders" /><span class="rs-pill__rulesname">${t('房间规则')}</span>${on.length ? html`<b class="rs-pill__rulesn num">${on.length}</b>` : null}</button>
+  <//>`;
 }
 
 /** One rule row: an on/off switch with its explanation. */

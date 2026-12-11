@@ -444,6 +444,8 @@
 .rseat__invite small { font-size: calc(.15 * var(--t)); color: #8d9391; text-align: center; }
 .rseat__invite:hover .rseat__plus::before, .rseat__invite:hover .rseat__plus::after,
 .rseat__invite:focus-visible .rseat__plus::before, .rseat__invite:focus-visible .rseat__plus::after { background: #5df0c6; }
+/* (fork) 添加 AI 队友 and, with more than one seat free, 全部填满 beside it (room.js fillAiShown) */
+.rseat__adds { align-self: start; display: flex; flex-wrap: wrap; justify-content: center; column-gap: .08rem; max-width: 100%; }
 .rseat__add { align-self: start; max-width: calc(100% - .12rem); height: auto; min-height: .36rem; padding-block: .03rem; margin-top: .1rem; white-space: normal; line-height: 1.1; text-align: center; }
 .rseat__wait { display: flex; flex-direction: column; align-items: center; gap: .1rem; color: #b7bdbb; }
 .rseat__wait small { font-size: calc(.16 * var(--t)); text-align: center; }
@@ -571,17 +573,6 @@
   z-index: 2;
 }
 .rs-foot__left { min-width: 0; }
-/* (fork, GitHub #107) 「用 AI 填满空位」 */
-.rs-fill { display: inline-flex; align-items: center; gap: .06rem; max-width: 100%; color: #9aa19e; }
-.rs-fill .icon { flex: none; width: max(.2rem, 13px); height: max(.2rem, 13px); color: #4fe8c0; }
-.rs-fill__sel {
-  min-width: 0; max-width: 100%; min-height: max(.36rem, 28px); padding: 0 .1rem;
-  font: inherit; font-size: calc(.15 * var(--t)); color: #eef0ef;
-  background: rgba(0, 0, 0, .35); border: 1px solid rgba(255, 255, 255, .16); border-radius: 2px; cursor: pointer;
-}
-.rs-fill__sel:hover, .rs-fill__sel:focus-visible { border-color: #5df0c6; outline: none; }
-.rs-fill__sel:disabled { opacity: .6; cursor: default; }
-.rs-fill__sel option { color: #eef0ef; background: #1b1e1d; }
 .rs-foot__center { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: .08rem; }
 .rs-hint { margin: 0; font-size: calc(.18 * var(--t)); color: #d6dad8; text-align: center; }
 .room-bar__status .icon { width: 1.1em; height: 1.1em; margin-right: 4px; vertical-align: -2px; }
@@ -602,7 +593,7 @@
   border-radius: 999px;
   box-shadow: 0 .04rem .16rem rgba(0, 0, 0, .5);
 }
-.rs-pill__diff, .rs-pill__ver {
+.rs-pill__diff, .rs-pill__ver, .rs-pill__rules {
   display: inline-flex;
   align-items: center;
   gap: .08rem;
@@ -620,7 +611,7 @@
   background: rgba(255, 255, 255, .06);
   background: color-mix(in srgb, var(--d-color) 22%, #151616);
 }
-.rs-pill__diff .icon, .rs-pill__ver .icon { flex: none; width: 1.2em; height: 1.2em; }
+.rs-pill__diff .icon, .rs-pill__ver .icon, .rs-pill__rules .icon { flex: none; width: 1.2em; height: 1.2em; }
 .rs-pill__code { font-size: calc(.13 * var(--t)); color: #9aa19e; }
 .rs-pill__diff:disabled { cursor: default; }
 .rs-pill__diff:hover:not(:disabled), .rs-pill__diff:focus-visible { filter: brightness(1.2); }
@@ -727,15 +718,7 @@
 .ailast__opt .icon { opacity: .25; }
 .ailast__opt .icon.is-on { opacity: 1; }
 
-/* ---- lobby rules strip (between the seats and the bottom bar) ------------------------------------------- */
-.room-rules {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: .22rem;
-  padding: 0 .6rem .16rem;
-  font-size: calc(.14 * var(--t));
-}
+/* ---- lobby rules: the dialog's switches --------------------------------------------------------------------- */
 .rules-pick { display: flex; flex-wrap: wrap; gap: .1rem; }
 .rules-pick__opt {
   display: flex;
@@ -761,8 +744,19 @@
 }
 .rules-pick__opt.is-active .icon { opacity: 1; }
 
-/* ---- Custom Lobby Modifications (ui/lobbyRules.js): the strip's summary and the dialog ----------------------------- */
-.rules-summary { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .08rem; }
+/* ---- Custom Lobby Modifications (ui/lobbyRules.js): the pill's button, its tooltip and the dialog -------------------- */
+/* the bottom pill's button, like the season's beside it (.rs-pill__ver): mint, and with rules in force the lobby's
+   "modded" amber (.mods-pref.is-on) with their number */
+.rs-pill__rulesat { flex: none; height: 100%; align-items: center; }
+.rs-pill__rules { color: #bff5e3; background: rgba(78, 216, 175, .14); }
+.rs-pill__rules .icon { color: var(--mint-400); }
+.rs-pill__rules:hover, .rs-pill__rules:focus-visible { filter: brightness(1.2); }
+.rs-pill__rules.is-on { color: #ffe0a6; background: rgba(255, 196, 92, .16); }
+.rs-pill__rules.is-on .icon { color: #ffc45c; }
+.rs-pill__rulesn { min-width: 1.35em; padding: 0 .3em; font-size: .85em; line-height: 1.35; text-align: center; color: #1d1203; background: #ffc45c; border-radius: 999px; }
+.rules-tip { display: flex; flex-direction: column; gap: .06rem; }
+.rules-tip .rules-chip { white-space: normal; }
+.rules-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .08rem; }
 .rules-chips { display: flex; flex-wrap: wrap; gap: .06rem; margin: 0; padding: 0; list-style: none; }
 .rules-chip {
   padding: .03rem .12rem;
@@ -792,7 +786,6 @@
   background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .3) 50%, transparent 70%); animation: rules-new-shimmer 2.8s ease-in-out infinite; }
 @keyframes rules-new-shimmer { 0%, 30% { transform: translateX(-100%); } 80%, 100% { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .rules-open.is-new::after { animation: none; display: none; } }
-.room-rules .rules-summary { order: 0; }
 /* A Grand Alliance opens private: its 公开 button glows like the rules button (same keyframes) until the host presses it, which asks
    vanilla or modded (ui/modsPref.js OpenKindDialog) */
 .rs-access__opt.is-nudge { animation: rules-new-glow 2.4s var(--ease-out) infinite; position: relative; overflow: hidden; }
@@ -1137,7 +1130,14 @@
   .rs-brief ul { font-size: min(calc(.16 * var(--t)), calc(13px + var(--t-step))); line-height: calc(1.35em - max(0px, var(--t-step))); }
   /* the difficulty's name in its 40 px pill and the key's 复制 in its 26 px button: capped so the line stays inside (a
      pixel more a step above 中). [ASSUMED] the caps */
-  .rs-pill__diff, .rs-pill__ver { font-size: min(calc(.28 * var(--t)), calc(20px + var(--t-step))); }
+  .rs-pill__diff, .rs-pill__ver, .rs-pill__rules { font-size: min(calc(.28 * var(--t)), calc(20px + var(--t-step))); }
+  /* (fork) the rules button its icon and count here: with its text the pill left the status line's row, which came out of
+     the seat cards, and squeezed a Grand Alliance pill's ⚙ */
+  .rs-pill__rulesname { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .rs-pill__rules { padding: 0 8px; }
+  .rs-pill__rulesat { position: relative; }
+  .rs-pill__rulesn { position: absolute; right: -2px; top: 0; font-size: 11px; }
+  .rs-pill__code { display: none; }
   .rs-key__code { font-size: calc(.36 * var(--t)); }
   .rs-key__copy { font-size: min(calc(.26 * var(--t)), calc(18px + var(--t-step))); }
   /* English 「Copy」's descenders came within 0.1 px of the button's bottom at 特大 (its cap top 7.4 px below the top): set
@@ -1190,13 +1190,6 @@
   .rs-foot { grid-template-columns: minmax(0, 1fr) auto; }
   .rs-foot__left { display: none; }
   .rs-foot__center { justify-self: start; max-width: 100%; }
-  /* (fork, GitHub #107) 「用 AI 填满空位」 stays, as the robot only: the drop-down lies over it, invisible */
-  .rs-foot--fill { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .rs-foot--fill .rs-foot__left { display: block; }
-  .rs-fill { position: relative; justify-content: center; width: max(.5rem, 32px, calc(36px * var(--sp-ui, 1))); height: max(.5rem, 32px, calc(36px * var(--sp-ui, 1))); border: 1px solid rgba(255, 255, 255, .16); background: rgba(0, 0, 0, .35); border-radius: 2px; }
-  .rs-fill .icon { width: 55%; height: 55%; }
-  .rs-fill__sel { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; }
-  .rs-fill:focus-within { border-color: #5df0c6; }
 }
 @media (max-aspect-ratio: 1/1) {
   .rs-seats { justify-content: flex-start; }
@@ -1624,6 +1617,7 @@
   flex: 1; min-width: 0; background: rgba(0, 0, 0, .45); border: 1px solid var(--line-2); color: var(--text-hi);
   padding: .03rem .08rem; font: inherit; min-height: 24px;
 }
+.clog__box:placeholder-shown { text-overflow: ellipsis; }
 .clog__box:focus { outline: none; border-color: var(--mint-700); }
 .clog__box:disabled { opacity: .7; }
 .clog__cnt { color: var(--text-lo); min-width: 3.4em; text-align: right; }
