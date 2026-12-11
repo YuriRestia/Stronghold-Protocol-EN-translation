@@ -177,7 +177,7 @@ export class MatchPlatform {
       // (fork) match/botTasks.js: a page that reconnects reports its tab again
       this._botHostHidden.delete(ps.playerId);
       this._botTaskHostLost(ps);
-      this._largeDisconnect(ps); // (fork) a large room: the AI plays the board until the player is back (match/largeRoom.js)
+      this._largeDisconnect(ps); // (fork) match/largeRoom.js: never an AI takeover (user, 2026-12-11)
       this.markPublic();
     });
   }
@@ -188,7 +188,7 @@ export class MatchPlatform {
     this.guard(() => {
       const was = ps.connected;
       ps.connected = true;
-      this._largeReconnect(ps); // (fork) match/largeRoom.js: the board back from the AI
+      this._largeReconnect(ps); // (fork) match/largeRoom.js
       this._resync(ps);
       // (fork review) a reloaded or reconnected page lost its Workers (the page drops them when the socket goes down): the
       // host's rehearsal Worker and the first bot executor's Worker warm again, as at the briefing
@@ -249,7 +249,7 @@ export class MatchPlatform {
       }
       // (fork) every room type, Grand Alliance included: leaving eliminates (user, 2026-11-11). A running battle plays out
       // in a browser (_authorityLost above); from the next round on no AI board, no prep, no battles. The rejoin window
-      // before this (onDisconnect) keeps the AI on a Grand Alliance board.
+      // before this (onDisconnect) leaves the board as it is.
       this._quit(ps);
     });
   }

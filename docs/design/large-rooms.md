@@ -59,10 +59,14 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   on its own boss field, all fields drawing on one HP pool of base × players alive, and one team LP.
 - **Scaled rules**: the Hidden Core threshold × players ÷ 4 (rounded up); the leader fight's overtime drain × players ÷ 4
   (2 LP a second at 8).
-- **Absent players**: a disconnected player's board goes to the AI at once (`autoplay`) and back on reconnect. A player
+- **Absent players** (user, 2026-12-11): a disconnected player's board stays exactly as they left it, and their last
+  lineup fights every round. The AI plays a human's seat only after that player turned it on (暂离（AI 托管）, `g.autoplay`);
+  one turned on before a drop goes on through it. A draft turn of theirs runs its usual clock (`timeoutBand`, a random card).
+  The briefing, a One for All vote and a prep that began while they were gone do not wait for them (`_largeAbsent`,
+  `awayPrep`); a prep they drop out of, or come back to, waits for their Ready up to its timer. A player
   who leaves, is removed for idling, or does not come back before the rejoin window ends is eliminated, as in every room
   type (user, 2026-11-11): a battle they were fighting plays out to its end in a browser, and from the next round on
-  nothing of theirs runs, no AI board, no prep, no battles. While the AI plays a dropped player's board, its prep and battles run in a browser — a squadmate's first (the host when the host is in that squad, else the lowest seat),
+  nothing of theirs runs, no AI board, no prep, no battles. A dropped player's battles, and the prep of a seat under AI 托管, run in a browser — a squadmate's first (the host when the host is in that squad, else the lowest seat),
   then anyone's in the room — never on the server: the match always runs with host-side bots' browser mode
   (`botExecution: 'host'`, `botBattles: 'host'`), whatever the server's settings say. With no browser at all a battle
   gets host-side bots' synthetic result. The executor's result is checked on bounds only; the maintainer accepts that a
@@ -93,7 +97,7 @@ secret and everyone plays the winner.
   draft screen with one 50 s clock (a single human: untimed). The page shows only the player's own card and 「已锁定的博士
   n / N」. All 40 strategies are votable, with no 队友已选; 本局禁用 marks stay; no skip. 确认选择 (`g.band`) locks the
   vote for good (`ALREADY` after it, for `g.bandFocus` too). The vote ends at once when no voter is left deciding: a
-  dropped seat (the AI plays it) is not waited for.
+  dropped seat is not waited for.
 - **Secret**: `m.public.draft = { mode: 'vote', voters, locked, order, picks: {}, turnDeadline, turnSeconds, untimed }`
   carries counts only; the player's own vote is `m.private.vote { bandId, locked }` (bandId once locked).
 - **The close**: a vote not locked counts the highlighted strategy (`g.bandFocus`), else a random one; a dropped seat votes

@@ -1,5 +1,5 @@
 // server/match/match/largeRoom.js — (fork) Match methods of an 8-seat room (shared/largeRoom.js, DESIGN §91):
-// squads, the parallel per-squad drafts, the relay 联防, idle seats and an absent player's board under the AI.
+// squads, the parallel per-squad drafts, the relay 联防, idle seats and dropped players.
 //
 // [ASSUMED] A remake-only mode, the maintainer's decision of 2026-11-08 — no official source; every rule below is the
 // owner's call or the simplest reading of it:
@@ -8,15 +8,17 @@
 //   * Pool: one pool for the whole room, copies × players ÷ 4 above 4 (shared/largeRoom.js roomScaleFor), rounded up —
 //     everyone fights over it, across squads (weishuxieyi's approach; the forks' separate pools are not used).
 //   * Drafts: each squad drafts on its own, both at once — the strategy draft in turn inside a squad (队友已选 inside the
-//     squad), the 机变 draft with its own 6 cards per squad. An AI-played seat (a dropped player, or a departed one: eliminated) takes the
-//     rule's pick at once (the highlighted / default strategy, a random card): two Workers picking in two squads at once
+//     squad), the 机变 draft with its own 6 cards per squad. An AI-played seat (AI 托管, or a departed player's: eliminated) takes the
+//     rule's pick at once (the highlighted / default strategy, a random card), a dropped player's when its turn runs out: two Workers picking in two squads at once
 //     would cancel each other (match/botTasks.js runs one bot task at a time).
 //   * 联防: relay across the room. Round 1 as today; what still gets through goes to the next 2 perfect players, who have
 //     not helped yet, with the round's normal time limit; after RELAY_MAX_ROUNDS it is settled. Helpers of both rounds
 //     keep their kill bounties.
-//   * A dropped player keeps playing during the rejoin window: the AI plays the board, and its prep and battles run in a
+//   * A dropped player's board stays as they left it during the rejoin window (user, 2026-12-11: no AI takeover unless
+//     the player asked for it with 暂离, g.autoplay): the last lineup fights every round, and that battle runs in a
 //     browser — a squadmate's first, then anyone's in the room (match/botBattles.js _botExecutorFor), never on the
-//     server; with no browser at all the battle gets host-side bots' synthetic result. A reconnect hands the board back.
+//     server; with no browser at all it gets host-side bots' synthetic result. A prep does not wait for the Ready of a
+//     player who was already gone when it began. A 托管 the player turned on before the drop goes on.
 //     A departure (g.leave, the window running out, removal for idling) eliminates the player as in every room type
 //     (user, 2026-11-11): a running battle plays out in a browser; from the next round on no AI board, no prep, no battles.
 //   * Idle: a seat that the prep deadline had to ready up IDLE_PREP_ROUNDS times in a row is removed (warned one round
@@ -46,6 +48,8 @@ export class MatchLargeRoom {
     for (const ps of this.order) {
       ps.squad = squadOfSeat(ps.seat);
       ps.idlePreps = 0;
+      /** dropped before the current prep began: that prep does not wait for their Ready (MatchPrep.maybeEndPrep) */
+      ps.awayPrep = false;
       lanes[ps.squad].push(ps.playerId);
     }
     if (lanes[0].length && lanes[1].length) this.squads = lanes;
@@ -298,8 +302,8 @@ export class MatchLargeRoom {
   // ---- idle seats and absent players --------------------------------------------------------------------------------
 
   /**
-   * The prep deadline readied `ps` up: one more idle round; warned one round before the removal. A seat the AI plays —
-   * AI 托管 the player chose, a drop, a departure (botControlled) — is never counted: its board still plays.
+   * The prep deadline readied `ps` up: one more idle round; warned one round before the removal. A seat under AI 托管, a
+   * dropped player's (not connected) and a departed one's are never counted.
    */
   _noteIdlePrep(ps) {
     if (!this.largeRoom || !this.onIdle || ps.isBot || ps.botControlled || !ps.connected || !ps.alive) return;
@@ -313,16 +317,20 @@ export class MatchLargeRoom {
     }
   }
 
-  /** A large room: a dropped player's board goes to the AI at once (a reconnect hands it back). */
-  _largeDisconnect(ps) {
-    if (!this.largeRoom || ps.autoplay) return;
-    ps._autoplayByDrop = true;
-    this.setAutoplay(ps, true);
+  /** A large room: a human whose connection dropped (still in the match), not under AI 托管. The AI never plays it. */
+  _largeAbsent(ps) {
+    return this.largeRoom && !ps.isBot && !ps.left && !ps.connected && !ps.autoplay;
   }
 
+  /** A large room: a dropped player's board stays as it is; only the briefing and a One for All vote stop waiting for it. */
+  _largeDisconnect(ps) {
+    if (!this._largeAbsent(ps)) return;
+    if (this.phase === PHASE.INFO_CHECK && !ps.infoReady) { ps.infoReady = true; this.maybeEndInfo(); }
+    else if (this.phase === PHASE.BAND_DRAFT && this.draft?.vote) this._maybeCloseVote();
+  }
+
+  /** The player is back: the prep under way waits for their Ready again (`awayPrep`, MatchPrep.enterPrep). */
   _largeReconnect(ps) {
-    if (!this.largeRoom || !ps._autoplayByDrop) return;
-    ps._autoplayByDrop = false;
-    this.setAutoplay(ps, false);
+    ps.awayPrep = false;
   }
 }

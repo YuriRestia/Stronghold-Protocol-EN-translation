@@ -33,6 +33,7 @@ export class MatchPrep {
     const alive = this.alivePlayers();
     for (const ps of alive) {
       ps.ready = false;
+      ps.awayPrep = this._largeAbsent(ps); // (fork) maybeEndPrep
       // Items gained as the previous prep ended waited unmerged (acquireItem deferMerge). Merge them now, before
       // this prep's onPrepStart grants and before the player acts — not in endPrep, which runs in the same prep
       // that granted them and would take an equipped copy off for the fight about to start.
@@ -180,14 +181,19 @@ export class MatchPrep {
   maybeEndPrep() {
     this._botMaybeHurry(); // (fork) match/botTasks.js
     if (this.phase !== PHASE.PREP || this._prepEndQueued) return;
-    const allReady = () => { const alive = this.alivePlayers(); return alive.length > 0 && alive.every((p) => p.ready); };
+    // (fork) a Grand Alliance does not wait for a player who was already gone when this prep began (`awayPrep`,
+    // match/largeRoom.js), as long as somebody who is here is Ready; a 4-seat room waits out its timer, as ever
+    const allReady = () => {
+      const alive = this.alivePlayers();
+      return alive.length > 0 && alive.every((p) => p.ready || p.awayPrep) && (alive.every((p) => p.ready) || alive.some((p) => p.ready && p.connected));
+    };
     if (!allReady()) return;
     const round = this.round;
     this._prepEndQueued = true;
     // the prep deadline stays armed until the phase really ends: a player may un-ready before this runs
     this.later(0, () => {
       this._prepEndQueued = false;
-      if (this.phase === PHASE.PREP && this.round === round && allReady()) this.endPrep();
+      if (this.phase === PHASE.PREP && this.round === round && allReady()) this.prepDeadline(); // readies the seats not waited for, then endPrep
     });
   }
 
