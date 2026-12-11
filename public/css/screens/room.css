@@ -753,7 +753,7 @@
 .rs-pill__rules:hover, .rs-pill__rules:focus-visible { filter: brightness(1.2); }
 .rs-pill__rules.is-on { color: #ffe0a6; background: rgba(255, 196, 92, .16); }
 .rs-pill__rules.is-on .icon { color: #ffc45c; }
-.rs-pill__rulesn { min-width: 1.35em; padding: 0 .3em; font-size: .85em; line-height: 1.35; text-align: center; color: #1d1203; background: #ffc45c; border-radius: 999px; }
+.rs-pill__rulesn { min-width: 1.35em; padding: 0 .3em; font-size: calc(.17 * var(--t)); line-height: 1.35; text-align: center; color: #1d1203; background: #ffc45c; border-radius: 999px; }
 .rules-tip { display: flex; flex-direction: column; gap: .06rem; }
 .rules-tip .rules-chip { white-space: normal; }
 .rules-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .08rem; }
@@ -1136,7 +1136,7 @@
   .rs-pill__rulesname { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .rs-pill__rules { padding: 0 8px; }
   .rs-pill__rulesat { position: relative; }
-  .rs-pill__rulesn { position: absolute; right: -2px; top: 0; font-size: 11px; }
+  .rs-pill__rulesn { position: absolute; right: -2px; top: 0; font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   .rs-pill__code { display: none; }
   .rs-key__code { font-size: calc(.36 * var(--t)); }
   .rs-key__copy { font-size: min(calc(.26 * var(--t)), calc(18px + var(--t-step))); }
