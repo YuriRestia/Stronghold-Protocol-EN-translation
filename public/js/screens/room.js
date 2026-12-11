@@ -526,7 +526,7 @@ function AiLastToggle({ option, busy, onToggle }) {
  * the password. msgids — 公开 en: "Public"; 私密 en: "Private"; 房间权限 en: "Room access"; 密码 en: "Password";
  * 修改密码 en: "Change password".
  */
-function RoomAccess({ room, isHost, busy, onLock }) {
+function RoomAccess({ room, isHost, busy, onLock, askKind }) {
   const on = room.locked === true;
   const [pw, setPw] = useState(room.password || '');
   useEffect(() => { setPw(room.password || ''); }, [room.password]);
@@ -538,8 +538,7 @@ function RoomAccess({ room, isHost, busy, onLock }) {
   const clean = (v) => v.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 4);
   // private again: the server brings back the room's last password (room.setLock { on: true } without one)
   // public asks vanilla or modded first (server/lobby.js Room.searchKind); the button glows while the room is still private
-  const [ask, setAsk] = useState(false);
-  const pick = (priv) => { if (busy || priv === on) return; if (priv) onLock?.(true); else setAsk(true); };
+  const pick = (priv) => { if (busy || priv === on) return; if (priv) onLock?.(true); else askKind?.((kind) => onLock?.(false, undefined, kind)); };
   // 4 letters that differ: saved; anything else: the room's own back in the field
   const commit = () => {
     if (ROOM_PASSWORD_RE.test(pw) && pw !== room.password) onLock?.(true, pw);
@@ -555,8 +554,6 @@ function RoomAccess({ room, isHost, busy, onLock }) {
     <div class="rs-access__seg" role="radiogroup" aria-label=${t('房间权限')}>
       ${opt(false, 'users', t('公开'), 'room-public')}${opt(true, 'lock', t('私密'), 'room-private')}
     </div>
-    <${OpenKindDialog} open=${ask} hasRules=${rulesInForce(room.rules).length > 0} onClose=${() => setAsk(false)}
-      onPick=${(kind) => { setAsk(false); onLock?.(false, undefined, kind); }} />
     ${on ? html`<label class=${`rs-access__pw${short ? ' is-short' : ''}`} title=${t('修改密码')}>
       <span class="rs-access__pwk">${t('密码')}</span>
       <input class="num" data-testid="room-password" value=${pw} maxLength=${4} autoComplete="off" spellCheck=${false} aria-label=${t('修改密码')}
@@ -708,6 +705,9 @@ export function RoomScreen() {
   // (fork, GitHub #87) the 「AI 方案」 popup: the bot id of the seat it was opened from
   const [botInfo, setBotInfo] = useState(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  // (fork) opening the room to strangers asks vanilla or modded first (ui/modsPref.js OpenKindDialog): what to do with the answer
+  const [kindAsked, setKindAsked] = useState(null);
+  const askKind = (then) => setKindAsked({ then });
   const avatarReady = useAvatarPickerReady();
   // the room whose seats are on screen: a seat card that mounts after its first render is new (an AI teammate added)
   const shownRoom = useRef('');
@@ -979,7 +979,7 @@ export function RoomScreen() {
       </div>
       <div class="rs-top__right">
         <${LoadoutButton} from="room" size="md" class="hub-plate hub-plate--loadout rs-loadout room-loadout" label=${t('干员调配')} />
-        ${isLargeRoom(room) ? html`<${RoomAccess} room=${room} isHost=${facts.isHost && !facts.spectating} busy=${busy} onLock=${setLock} />` : null}
+        ${isLargeRoom(room) ? html`<${RoomAccess} room=${room} isHost=${facts.isHost && !facts.spectating} busy=${busy} onLock=${setLock} askKind=${askKind} />` : null}
         ${coop ? html`<div class="rs-key">
           <span class="rs-key__k">${t('同盟密钥')}</span>
           <b class="rs-key__code num selectable" aria-label=${t('同盟密钥 {code}', { code: room.code })}>${room.code}</b>
@@ -1049,7 +1049,7 @@ export function RoomScreen() {
       <div class="room-bar__right rs-foot__right">
         <${SearchBar} room=${room} facts=${facts} findMates=${findMates} setFindMates=${setFindMates} />
         ${facts.isHost && canFindMates(room, facts) && (findMates || room.searching)
-          ? html`<${SearchButton} room=${room} facts=${facts} busy=${busy} online=${online} run=${run} Go=${GoButton} />`
+          ? html`<${SearchButton} room=${room} facts=${facts} busy=${busy} online=${online} run=${run} askKind=${askKind} Go=${GoButton} />`
           : facts.isHost
           ? html`<${Tooltip} text=${facts.canStart ? null : vote ? t('切换版本投票进行中，请等投票结束') : !facts.contentReady ? (facts.versionRoom ? t('仍有博士未载入「{version}」的数据', { version: versionLabel(curVersion) }) : t('仍有博士未载入房间的插件内容')) : t('仍有博士未准备就绪')}>
               <${GoButton} label=${t('开始模拟')} loading=${busy === 'start'} disabled=${!facts.canStart || !online || busy === 'start' || !!vote} onClick=${start} />
@@ -1066,6 +1066,8 @@ export function RoomScreen() {
     ${pickingAvatar ? html`<${AvatarPicker} onClose=${() => setPickingAvatar(false)} />` : null}
     <${RulesDialog} open=${rulesOpen} onClose=${() => setRulesOpen(false)} room=${room} rules=${roomRules(room)}
       editable=${facts.isHost && !busy && !room.vanillaLock} onSet=${setRules} />
+    <${OpenKindDialog} open=${!!kindAsked} hasRules=${rulesInForce(room.rules).length > 0} onClose=${() => setKindAsked(null)}
+      onPick=${(kind) => { setKindAsked(null); kindAsked?.then(kind); }} />
     <${BotInfoModal} open=${botInfo != null} current=${botInfo} onClose=${() => setBotInfo(null)} />
     ${protoOpen ? facts.isHost
       ? html`<${ProtocolSelect} roomMode=${room.mode} difficulty=${protoPick || room.difficulty} onDifficulty=${setProtoPick} onClose=${closeProto}

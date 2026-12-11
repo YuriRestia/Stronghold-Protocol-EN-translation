@@ -8,6 +8,7 @@
   its own under the seats.
 - "Fill remaining seats with AI" is now a "Fill all" button next to "Add AI Teammate", out of the chat's corner. Grand
   Alliance rooms, which take no AI, no longer show it.
+- The "Open to strangers" prompt (vanilla or modded) is a normal dialog. Before: it ran off the right of the screen.
 
 Kind: player
 

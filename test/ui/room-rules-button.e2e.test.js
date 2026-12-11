@@ -102,6 +102,34 @@ describe('the room\'s layout around the seats (real server, headless Chrome)', {
     }
   }
 
+  // (user, 2026-12-11: the prompt was 26rem wide and ran off the screen)
+  for (const [kind, press] of [['team', '.rs-foot__right .rs-go'], ['Grand Alliance', '[data-testid="room-public"]']]) {
+    for (const [screen, size] of Object.entries(SCREENS)) {
+      test(`${kind} room, ${screen}: the vanilla or modded prompt is a normal dialog inside the screen, over the bars`, { timeout: 60000 }, async () => {
+        const { ctx, page } = await open('en', size, ROOMS[kind]);
+        try {
+          await page.click(press);
+          await page.waitForSelector('[data-testid="open-vanilla"]', { visible: true, timeout: 5000 });
+          await page.waitForFunction(() => !document.querySelector('.open-kind').getAnimations().some((a) => a.playState === 'running'), { timeout: 5000 });
+          const d = await page.evaluate(() => {
+            const b = document.querySelector('.open-kind').getBoundingClientRect();
+            const btns = [...document.querySelectorAll('.open-kind .modal__actions .btn')].map((e) => e.getBoundingClientRect());
+            const at = (sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); };
+            return { w: innerWidth, h: innerHeight, l: b.left, r: b.right, t: b.top, b: b.bottom, rows: new Set(btns.map((r) => Math.round(r.top))).size, n: btns.length,
+              inside: btns.every((r) => r.left >= b.left && r.right <= b.right), exitCovered: !!at('.rs-exit')?.closest('.modal'), goCovered: !!at('.rs-go')?.closest('.modal') };
+          });
+          assert.ok(d.l >= 0 && d.t >= 0 && d.r <= d.w && d.b <= d.h && d.r - d.l < d.w * .65, `inside the screen: ${JSON.stringify(d)}`);
+          assert.deepEqual([d.n, d.rows, d.inside, d.exitCovered, d.goCovered], [3, 1, true, true, true], `取消 and the two choices in one row, over both bars: ${JSON.stringify(d)}`);
+          await page.click('[data-testid="open-modded"]');
+          await page.waitForFunction(() => !document.querySelector('.open-kind'));
+          await page.waitForFunction((ga) => { const r = globalThis.__SP__.store.get().room; return ga ? r.locked !== true : r.searching === true; }, { timeout: 8000 }, kind !== 'team');
+        } finally {
+          await ctx.close();
+        }
+      });
+    }
+  }
+
   test('rules in force light the button and are counted and named; 全部填满 seats the AI', { timeout: 90000 }, async () => {
     const { ctx, page } = await open('en', SCREENS.laptop, ROOMS.team);
     try {
