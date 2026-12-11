@@ -46,3 +46,18 @@ test('the peak alliance leaves gameplay-plugin matches out (checklist §二.6) u
   const fitted = fitToBudget([...recent, plugin, official]);
   assert.deepEqual(fitted.find((r) => r.id === plugin.id).players[0].lineup[0].items, ['item_self']);
 });
+
+test('(fork) a match with cheats on is never the peak alliance, nor the record the storage keeps whole for it', () => {
+  const official = record(1, 400);
+  const cheat = { ...record(2, 9999), rules: { bigStacks: true } };
+  const risk = { ...record(3, 500), rules: { ccBoss: 3 } };
+  assert.equal(highestBondRecord([cheat, official]).record.id, official.id);
+  assert.equal(highestBondRecord([cheat]), null);
+  assert.equal(highestBondRecord([official, risk]).record.id, risk.id, 'risk tags are no cheats');
+  assert.deepEqual(achievementRecords([cheat, official, risk]), [official, risk]);
+  assert.deepEqual(achievementRecords([cheat, official], true), [official], '含插件对局 takes plugin matches in, not cheats');
+  const recent = Array.from({ length: FULL_KEEP }, (_, i) => record(100 - i, 100));
+  const fitted = fitToBudget([...recent, cheat, official]);
+  assert.equal(highestBondRecord(fitted).record.id, official.id, 'the peak that counts keeps its rows');
+  assert.equal(fitted.find((r) => r.id === cheat.id).compact, true);
+});
