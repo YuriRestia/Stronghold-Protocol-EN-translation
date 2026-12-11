@@ -120,19 +120,40 @@ test('a pull ends a push\'s slide; a static body and 浮空 are never slid', () 
   assert.equal(f.e.shift, null, '浮空 clears the force');
 });
 
-test('a sliding enemy is not blocked on the way: it slides past a blocker, and is blocked only where the slide ends', () => {
+// (a stunned or frozen one too: it was blocked on the way, slid on and stayed held by a guard tiles away — 2026-12-11)
+for (const status of [null, 'stun', 'freeze']) {
+  test(`a sliding enemy${status ? ` under ${status}` : ''} is not blocked on the way: it slides past a blocker, and is blocked only where the slide ends`, () => {
+    const guard = chessRec({ id: 't_guard', profession: 'TANK', stats: { atk: 0, maxHp: 1e7, blockCnt: 3 }, rangeGrid: [[0, 0]], skill: null });
+    const h = makeBattle({
+      content: 'none', autoFinish: false, timeLimit: 120,
+      defs: { enemies: { enemy_w: enemyRec({ key: 'enemy_w', hp: 1e7, speed: 0, mass: 0 }) }, chess: { t_guard: guard } },
+      units: [{ chessId: 't_guard', row: 10, col: 5 }], enemies: [{ key: 'enemy_w', pos: [10, 3] }],
+    });
+    h.step();
+    const e = h.enemy('enemy_w');
+    if (status) assert.ok(h.b.applyStatus(e, status, { duration: 10 }), status);
+    h.b.push(e, 3, { from: { x: e.x - 1, y: e.y } });
+    let blockedOnTheWay = false;
+    for (let k = 0; k < 60 && e.shift; k++) { h.step(); if (e.shift && e.blockedBy) blockedOnTheWay = true; }
+    assert.equal(blockedOnTheWay, false);
+    h.step(2);
+    assert.ok(e.x > 6, `past the guard's tile (${e.x.toFixed(2)})`);
+    assert.equal(e.blockedBy, null, 'out of its reach where it stopped');
+  });
+}
+
+test('a stunned enemy whose slide ends in a blocker\'s reach is blocked there', () => {
   const guard = chessRec({ id: 't_guard', profession: 'TANK', stats: { atk: 0, maxHp: 1e7, blockCnt: 3 }, rangeGrid: [[0, 0]], skill: null });
   const h = makeBattle({
     content: 'none', autoFinish: false, timeLimit: 120,
     defs: { enemies: { enemy_w: enemyRec({ key: 'enemy_w', hp: 1e7, speed: 0, mass: 0 }) }, chess: { t_guard: guard } },
-    units: [{ chessId: 't_guard', row: 10, col: 5 }], enemies: [{ key: 'enemy_w', pos: [10, 3] }],
+    units: [{ chessId: 't_guard', row: 10, col: 5 }], enemies: [{ key: 'enemy_w', pos: [10, 8] }],
   });
   h.step();
   const e = h.enemy('enemy_w');
-  h.b.push(e, 3, { from: { x: e.x - 1, y: e.y } });
-  let blockedOnTheWay = false;
-  for (let k = 0; k < 60 && e.shift; k++) { h.step(); if (e.shift && e.blockedBy) blockedOnTheWay = true; }
-  assert.equal(blockedOnTheWay, false);
-  assert.ok(e.x > 6, `past the guard's tile (${e.x.toFixed(2)})`);
-  assert.equal(e.blockedBy, null, 'out of its reach where it stopped');
+  h.b.applyStatus(e, 'stun', { duration: 10 });
+  h.b.pull(e, 3, { to: { x: 5.6, y: 10 }, stop: 0 });
+  h.step(60);
+  assert.equal(e.shift, null, 'the slide is over');
+  assert.equal(e.blockedBy?.defId, 't_guard');
 });
