@@ -91,12 +91,18 @@ export default {
           }
         }
         const cap = num(b2['attack@max_passenger_cnt'], 15);
-        for (const e of battle.enemies) {
+        // A ground enemy boards only a cabin it can reach on the ground. The cabin starts on her own tile, which may be a
+        // LOW buildable tile enemies cannot walk (tile_fence_bound); the official cabin tests only the tile ahead
+        // [src: CN client GameAssembly.dll ClemntS2Behaviour._CheckHitConditions RVA 0xDACCF0], so it does start there.
+        // findPath() also answers for an unwalkable goal (the field grows from the goal), which let a rider board over
+        // that tile and be left there by the no-path release (live report 2026-12-09: an enemy inside the fence).
+        const cr = Math.round(c.y), cc = Math.round(c.x);
+        if (battle.grid.groundPassable(cr, cc)) for (const e of battle.enemies) {
           if (c.passengers.length >= cap) break;
           if (!e.alive || !e.deployed || e.hidden || e.isFlying || cannotCarry(e) || c.passengers.includes(e)
             || e.weight > c.mass + 1e-9 || !touches(e, c.x, c.y)) continue;
           const [er, ec] = tile(e);
-          if (!battle.grid.findPath(er, ec, Math.round(c.y), Math.round(c.x))) continue;
+          if (!battle.grid.findPath(er, ec, cr, cc)) continue;
           c.mass -= e.weight;
           c.passengers.push(e);
           battle._unblock(e);
