@@ -42,24 +42,23 @@ export function ModsPrefButton({ class: cls = '' }) {
 /**
  * The host's choice when a room opens to strangers: vanilla (rules cleared, locked) or modded (rules stay editable).
  * `onPick('vanilla' | 'modded')`; closing it picks nothing. The kind that matches the Preference leads.
- * A normal prompt (user, 2026-12-11: at its 26rem it ran off the screen): the default dialog width, the choices as the
- * footer's buttons, 取消 first and the leading kind last. Render it at a screen's root, not inside the room's bars: each
- * bar is a stacking context of its own.
- * msgids — 开放给陌生人 en: "Open to strangers"; 仅限原版 en: "Vanilla only"; 改动房间 en: "Modded";
- * 仅限原版：清除并锁定房间规则。 en: "Vanilla only: clears and locks the lobby rules.";
- * 改动房间：可以继续修改房间规则，但只会匹配到允许改动的博士。 en: "Modded: you can still edit the lobby rules, but it only meets Doctors who allow mods.";
- * 有其他博士入座后无法撤销；在房间只剩你一人时停止搜寻即可解除。 en: "This cannot be undone once another Doctor is seated; stopping the search while you are alone in the lobby lifts it."
+ * A bit wider than a normal dialog (user, 2026-12-11: at 26rem it ran off the screen). Render it at a screen's root, not
+ * inside the room's bars: each bar is a stacking context of its own.
+ * msgids — 对外公开 en: "Open to Public"; 仅限原版（之后无法再修改）en: "This will be vanilla only (prevents further edits)";
+ * 标记为改动房间（允许修改房间规则）en: "Mark this lobby as modded (allows editing lobby rules)"; 仅限原版会清除当前已选的房间规则；改动房间会保留它们。
+ * en: "Vanilla only clears the lobby rules you have chosen; a modded lobby keeps them."; 有其他博士入座后无法撤销；在房间只剩你一人时停止搜寻即可解除。 en: "This cannot be undone once another Doctor is seated; stopping the search while you are alone in the lobby lifts it."; 改动房间只会匹配到允许改动的博士。 en: "A modded lobby only
+ * meets Doctors who allow mods."
  * @param {{ open: boolean, hasRules: boolean, onPick: (kind: 'vanilla' | 'modded') => void, onClose: () => void }} props
  */
 export function OpenKindDialog({ open, hasRules, onPick, onClose }) {
   const [allow] = useAllowMods();
-  const lead = allow ? 'modded' : 'vanilla';
-  const pick = (kind) => html`<${Button} key=${kind} variant=${kind === lead ? 'primary' : 'secondary'} data-testid=${`open-${kind}`}
-    data-autofocus=${kind === lead ? true : undefined} onClick=${() => onPick(kind)}>${kind === 'vanilla' ? t('仅限原版') : t('改动房间')}<//>`;
-  return html`<${Modal} open=${open} onClose=${onClose} title=${t('开放给陌生人')} micro="MATCHMAKING" class="open-kind"
-      actions=${html`<${Button} variant="secondary" onClick=${onClose}>${t('取消')}<//>${pick(allow ? 'vanilla' : 'modded')}${pick(lead)}`}>
-    <p class=${`modal__text${hasRules ? ' t-orange' : ''}`}>${t('仅限原版：清除并锁定房间规则。')}</p>
-    <p class="modal__text">${t('改动房间：可以继续修改房间规则，但只会匹配到允许改动的博士。')}</p>
-    <p class="modal__text t-dim">${t('有其他博士入座后无法撤销；在房间只剩你一人时停止搜寻即可解除。')}</p>
+  return html`<${Modal} open=${open} onClose=${onClose} title=${t('对外公开')} micro="MATCHMAKING" width="min(max(8rem, 440px), 94vw)" class="open-kind">
+    <p class="open-kind__note t-dim">${t('改动房间只会匹配到允许改动的博士。')}</p>
+    <div class="open-kind__opts">
+      <${Button} variant=${allow ? 'secondary' : 'primary'} data-testid="open-vanilla" onClick=${() => onPick('vanilla')}>${t('仅限原版（之后无法再修改）')}<//>
+      <${Button} variant=${allow ? 'primary' : 'secondary'} data-testid="open-modded" onClick=${() => onPick('modded')}>${t('标记为改动房间（允许修改房间规则）')}<//>
+    </div>
+    ${hasRules ? html`<p class="open-kind__note t-orange">${t('仅限原版会清除当前已选的房间规则；改动房间会保留它们。')}</p>` : null}
+    <p class="open-kind__note t-dim">${t('有其他博士入座后无法撤销；在房间只剩你一人时停止搜寻即可解除。')}</p>
   <//>`;
 }

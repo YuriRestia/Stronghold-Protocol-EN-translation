@@ -796,8 +796,9 @@
 .mods-pref { align-self: flex-start; padding: .04rem .12rem; background: transparent; color: var(--text-lo); border: 1px solid var(--line-2); font: inherit; font-size: calc(.15 * var(--t)); cursor: pointer; }
 .mods-pref:hover { color: var(--text-hi); border-color: var(--mint-500); }
 .mods-pref.is-on { color: #ffc45c; border-color: #ffc45c; }
-.open-kind .modal__text { margin: 0 0 .08rem; line-height: 1.5; }
-.open-kind .modal__actions { flex-wrap: wrap; }
+.open-kind__opts { display: flex; flex-direction: column; gap: .1rem; margin: .12rem 0; }
+.open-kind__opts .btn { height: auto; min-height: .5rem; padding-block: .06rem; white-space: normal; line-height: 1.2; }
+.open-kind__note { margin: 0 0 .06rem; font-size: calc(.15 * var(--t)); }
 
 .rules-dialog .rules-note { margin: 0 0 .12rem; color: var(--text-lo); font-size: calc(.15 * var(--t)); }
 .rules-sec { display: flex; flex-direction: column; gap: .1rem; padding: .12rem 0; border-top: 1px solid var(--line-1); }
