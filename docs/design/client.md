@@ -634,6 +634,11 @@ tags, no wash, no operator name (kept for screen readers); the name plate carrie
 ready state, the AI tag, 更换立绘 (icon only) and the host's swap / remove buttons, the chat mute last. One's own card is a
 mint ring around the whole card (read as 你), the host's a crown in a tab on its top edge (read as 创建者); one's own profile
 picture a dark quarter-circle with a pen in its corner, mint under the pointer. The solo room keeps the tall card.
+Nothing in the flow stands between the cards and the two bars but the spectator bar and the version notices: the lobby
+rules' button (`ui/lobbyRules.js RulesButton`) is in the bottom pill, left of the ⚙, lit with the count of the rules in
+force (a phone shows its icon), and 全部填满 (`room.fillBots`) is beside the empty seats' 添加 AI 队友, never in a Grand
+Alliance room (the user, 2026-12-11, after a rules row under the cards had made them smaller;
+test/ui/room-rules-button.e2e.test.js).
 On a short landscape phone (≤ 520 px tall, where 1rem is 40 px) the wide cards keep this layout at the screen's scale
 (the user, 2026-11-23: "adapt the room & grand alliance UI for mobile, I expect the current layout of PC is fine, just
 need correct scaling"; room.css): the gaps, the plate and the heading come down from the PC's px floors, the plate's text
@@ -1385,6 +1390,11 @@ to different operators and equipment. A record trimmed of its lineup needs no ve
 ids keep their meaning; names absent from the shown version's data fall back to their ids.
 The levels (`settle.js levelProgress` `season`), the lobby card and 成就统计 count one season (`recordsOfSeason`:
 第一期 = both act1autochess versions, 第二期 = both act2autochess).
+(fork, the user, 2026-12-11) A match with a lobby rule of category `cheat` on (shared/rules.js) counts in none of them
+(`ui/stats.js isCheatRecord`): it stays in the history with its replay, and only its finished Challenges still count.
+Risk tags, neutral and seeded rules count as usual. A browser remembers every lobby rule its player sets in a room of
+their own, cheats included, and applies them when they create the next one; a room they joined as a guest is never
+remembered and never gets them, not even once its owner leaves and they host it (`ui/lobbyRules.js restoreAction`).
 
 The guide shows 「玩法说明的图片来自第二期下半，「{version}」中部分规则不同」 for another version [ASSUMED: until the version
 notes page of M3]. Tests: `test/ui/versions.test.js`, `version-content.test.js`, `loadout-charid.test.js`,

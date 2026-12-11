@@ -25,7 +25,7 @@ import { store, useStore, emptyMatch } from '../store.js';
 import { audio } from '../audio.js';
 import { sentText } from '../ui/lang.js';
 import { reducedMotion } from '../ui/device.js';
-import { recordId, selfRowOf, loadStats, isModdedRecord, recordsOfSeason } from '../ui/stats.js';
+import { recordId, selfRowOf, loadStats, isModdedRecord, isCheatRecord, recordsOfSeason } from '../ui/stats.js';
 import { UnofficialMark, VersionTag, isModdedRoom } from '../ui/pluginTag.js';
 import { shownVersion, seasonOf } from '../versions.js';
 import { TestMark } from '../ui/testConsole.js';
@@ -124,7 +124,7 @@ export function dailyPointsFor(roundsPassed, table) {
  * This match's level settlement from the local records (ui/stats.js, any order; the match's own record — `id` — and
  * anything after it left out). An official settled match earns its row's `reward` (server/match/results.js rewardFor);
  * a day whose matches reached the daily goal earned the bonus once ([ASSUMED] the bonus is 卫戍认证 too, so it counts
- * toward the level; the day is the local one). `counted` false (gameplay plugins): this match earns
+ * toward the level; the day is the local one). `counted` false (gameplay plugins, (fork) cheats): this match earns
  * nothing. Returns the totals before and after this match, its gain and bonus, my trophies so far, today's daily goal.
  * `season` (DESIGN §35.23): only the records of that activity count (null: every record).
  * @param {any[]} records
@@ -145,7 +145,7 @@ export function levelProgress(records, { id = null, gain = 0, challenge = 0, rou
     if (!rec || rec.id === id || !Number.isFinite(rec.t) || rec.t > now || rec.end === 'quit' || rec.test === true) continue;
     // (fork, #192) finished Challenges count in every room, modded ones too (Fish, 2026-11-26): the local records are the only ledger
     total += int(rec.challengePts);
-    if (isModdedRecord(rec)) continue;
+    if (isModdedRecord(rec) || isCheatRecord(rec)) continue;
     const row = selfRowOf(rec);
     total += int(row?.reward);
     cups += int(row?.trophies);
@@ -716,13 +716,15 @@ export function SettleFlow({ res, pub = null, myId = null, content = null, backL
     const { records } = loadStats();
     const id = recordId(res, myId);
     const own = records.find((x) => x.id === id);
-    return { records, id, at: own?.t || Date.now(), challenge: own?.challengePts || 0 };
+    // (fork) cheats on: the match on screen's rules (m.public), else its own record's
+    const cheats = isCheatRecord({ rules: pub?.rules }) || isCheatRecord(own);
+    return { records, id, at: own?.t || Date.now(), challenge: own?.challengePts || 0, cheats };
   }, []);
   // a 测试 match earns nothing toward the level or the daily goal (its server reward is 0 and its record is not kept)
   const isTest = res?.test === true;
   const prog = useMemo(() => (self ? { ...levelProgress(ctx.records, {
     id: ctx.id, gain: self.reward, challenge: ctx.challenge, rounds: self.roundsPassed, trophies: self.trophies, at: ctx.at,
-    counted: !isTest && !isModdedRoom(content ? { content } : null), rewards: gd.config?.rewards, season: seasonOf(version),
+    counted: !isTest && !isModdedRoom(content ? { content } : null) && !ctx.cheats, rewards: gd.config?.rewards, season: seasonOf(version),
   }), test: isTest } : null), [gd.config]);
   const rootRef = useRef(null);
   useStageFit(rootRef);

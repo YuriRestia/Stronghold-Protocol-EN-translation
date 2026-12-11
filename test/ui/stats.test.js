@@ -15,12 +15,12 @@ import {
   loadStats, saveStats, migrateStats, normalizeRecord, importStats, exportStats, aggregateStats, selfRowOf, roomModeOf,
   recordToResult, compactRecord, fitToBudget, countsTowardStats, roundsOf, clearedRounds, createLiveMatch, observeMatch,
   buildQuitRecord, installStatsRecorder, liveMatch, MIGRATIONS,
-  trophyMedalOf, peekStatsRecords,
+  trophyMedalOf, peekStatsRecords, isCheatRecord,
 } from '../../public/js/ui/stats.js';
 import { createStore, emptyMatch } from '../../public/js/store.js';
 import { normalizeResult } from '../../public/js/ui/gameLogic.js';
 import { PHASE } from '../../shared/constants.js';
-import { DEFAULT_RULES, normalizeRules, ruleRisk } from '../../shared/rules.js';
+import { DEFAULT_RULES, RULES, normalizeRules, ruleRisk } from '../../shared/rules.js';
 import { ruleBadges } from '../../public/js/ui/lobbyRules.js';
 import { LARGE_ROOM_SEATS } from '../../shared/largeRoom.js';
 
@@ -281,6 +281,28 @@ describe('local stats: the counting rule (a match entered and left right away do
     assert.equal(agg.byDifficulty.HARD.games, 2);
     assert.deepEqual(agg.bands.band_amiya, { games: 2, wins: 1 });
     assert.equal(agg.byMode.solo.games, 2);
+  });
+
+  test('(fork) a match with cheats on counts in nothing (also compacted, or left early); risk tags, neutral and seeded rules count', () => {
+    const mk = (seed, rules) => buildRecord(baseResult({ seed }), { myId: 'p1', roomMode: 'coop', now: 3000 + seed, rules: rules && { ...DEFAULT_RULES, ...rules } });
+    const plain = mk(1, null);
+    const others = mk(2, { ccBoss: 3, blaze: true, stage: 'act1autochess_m01' });
+    const cheat = mk(3, { extraFunds: true, ccBoss: 3 });
+    const s = liveState({ phase: PHASE.PREP, round: 9 });
+    s.match.public.rules = { ...DEFAULT_RULES, modZ: [RULES.find((r) => r.key === 'modZ').options[0]] };
+    const quitCheat = buildQuitRecord(s, { live: watched([s]), now: 9e6 });
+    assert.deepEqual([plain, others, cheat, compactRecord(cheat), quitCheat].map(isCheatRecord), [false, false, true, true, true]);
+    assert.deepEqual([null, {}, { rules: null }, { rules: { ...DEFAULT_RULES } }].map(isCheatRecord), [false, false, false, false]);
+    const agg = aggregateStats([plain, others, cheat, compactRecord(mk(4, { doubleLp: true })), quitCheat]);
+    assert.deepEqual([agg.total, agg.count, agg.excluded, agg.modded], [5, 2, 3, 0], '"N more matches not counted"');
+    const { total, excluded, ...tallies } = agg;
+    const { total: t2, excluded: e2, ...without } = aggregateStats([plain, others]);
+    assert.deepEqual(tallies, without, 'wins, trophies, rounds, sums …: as if it had not been played');
+    // a cheat match with gameplay plugins stays out with 「含插件对局」 too
+    const both = { ...cheat, content: { cs: 'a'.repeat(64), plugins: [] } };
+    assert.equal(aggregateStats([plain, both], { modded: true }).count, 1);
+    // and it stays in the stored history, replayable
+    assert.ok(recordToResult(normalizeRecord(cheat)));
   });
 
   test('combat totals read the settled records only (a quit record has no stat block)', () => {
