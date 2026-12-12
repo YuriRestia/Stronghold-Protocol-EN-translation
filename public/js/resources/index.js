@@ -7,10 +7,12 @@
 // `started` keeps the worker registered; unless `paused`, every page load resumes the download, which after a deploy
 // fetches the changed files only. `voice` is the ticked voice packs, or null to follow the voice language settings (the
 // default language plus every per-operator pick, settings.voiceOverrides) until the player edits the list.
-// Visuals and music are always part of it. One tab downloads at a time (Web Locks); during a match one lane runs instead
-// of four, so the match's own requests keep the bandwidth.
+// Visuals and music are always part of it. One tab downloads at a time (Web Locks). (fork) Every run is the player's own
+// download (only their Start sets `started`; a page load or a return to the tab resumes that same download), so it runs
+// at full speed everywhere, matches included: store.js PRELOAD_LANES (the user, 2026-12-12: "they already clicked on
+// the button, it's clear they want it done FAST").
 
-import { createStore, loadPref, savePref, store, selectRoute } from '../store.js';
+import { createStore, loadPref, savePref } from '../store.js';
 import { settingsStore } from '../ui/settings.js';
 import { voicePrefOf } from '../ui/voiceLang.js';
 import { effectiveVoiceLang } from '../audio.js';
@@ -370,7 +372,6 @@ async function run(signal, force) {
   try {
     const outcome = await withLock(() => st.download({
       packs, signal,
-      laneLimit: () => (selectRoute(store.get()) === 'game' ? 1 : 4),
       onFlush: notifyWorker,
       onProgress: (p) => preloadState.set({ packs: p.packs, savedBytes: p.savedBytes, failed: p.failed }),
     }));

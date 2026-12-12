@@ -16,8 +16,26 @@ import { ALL_PACKS, CACHE_NAME, MAX_FILE_BYTES, PACKS_PATH } from '../../../shar
 import { mediaUrl } from '../media.js';
 import { contentTypeFor } from '../assetCache.js';
 
-/** Files above this share one lane (a 20 MB texture should not race four others for memory and bandwidth). */
-const BIG_FILE_BYTES = 4 << 20;
+/** Files above this share one lane (a 20 MB texture should not race the others for memory and bandwidth). */
+export const BIG_FILE_BYTES = 4 << 20;
+/**
+ * (fork) Small-file lanes: the files are tiny (default packs' median ~11 KB, live manifest 2026-12-12), so a run is
+ * bound by round trips, not bandwidth. Measured on 2026-12-12 through Cloudflare (live site, headless Chrome, fresh
+ * profile per run; I:/ClaudeCrew/work/dev-116 bench.mjs), 1 873 files / 60 MB, all HIT, over HTTP/3: 16 lanes 6.9–7.2 s,
+ * 32 lanes 5.3–5.5 s, 64 lanes 4.2–4.6 s, 128 lanes 4.1–4.2 s; 1 500 files / 36.7 MB: 4 lanes 17.6–18.9 s. 64 is the
+ * knee (128 adds ~5 %). Cold Cloudflare cache (every file a MISS, so the VPS sends it), 600 files / 22 MB: 4 lanes
+ * 16.7 s (1.3 MB/s), 64 lanes 1.9 s (11.7 MB/s). On the live title screen a 250 MB run took 21.1 s at 64 lanes
+ * (11.9 MB/s) and did not finish in 120 s at 4; round trips to the server meanwhile went from 84 / 88 ms (p50 / p95)
+ * to 106 / 164 ms (the player's own line is full). The player asked for the download, so it runs at this speed
+ * everywhere, matches included (the user, 2026-12-12).
+ */
+export const PRELOAD_LANES = 64;
+/**
+ * (fork) Bytes the small-file lanes may hold in flight at once: 64 lanes of up to 4 MiB each would be 256 MiB of
+ * buffers (a phone's tab can die of that); a lane waits while the next file would pass this, unless nothing is in
+ * flight. Typical files (~11 KB) never reach it.
+ */
+export const SMALL_INFLIGHT_BYTES = 8 * BIG_FILE_BYTES;
 /** The worker re-reads the manifest at most this often during a run (onFlush), so it serves what was saved. */
 const NOTIFY_MS = 4000;
 const MAX_FAILURES = 10;
@@ -50,7 +68,7 @@ export class PreloadStore {
    * @param {{ caches?: any, fetcher?: typeof fetch, origin?: string, smallLanes?: number, now?: () => number }} [opts]
    */
   constructor(manifest, { caches = globalThis.caches, fetcher = globalThis.fetch?.bind(globalThis), origin = globalThis.location?.origin,
-    smallLanes = 4, now = () => Date.now() } = {}) {
+    smallLanes = PRELOAD_LANES, now = () => Date.now() } = {}) {
     this.manifest = manifest;
     this.caches = caches;
     this.fetcher = fetcher;
@@ -133,10 +151,11 @@ export class PreloadStore {
    * within the files in flight; a failing file is counted and retried by the next run, a full disk stops the run.
    * @param {{ packs: string[], signal?: AbortSignal, onProgress?: (s: any) => void, onFlush?: () => void }} opts
    *   onFlush: every few seconds and at the end (the worker re-reads which files it may serve)
-   *   laneLimit: how many small-file lanes may run right now (the page lowers it during a match; default all)
+   *   Small files run on `smallLanes` lanes (at most SMALL_INFLIGHT_BYTES in flight), files over BIG_FILE_BYTES on one
+   *   more; (fork) no lower limit during a match: the player asked for the download (the user, 2026-12-12).
    * @returns {Promise<{ version: string, packs: any, savedBytes: number, failed: number, failures: { path: string, message: string }[], complete: boolean }>}
    */
-  async download({ packs, signal, onProgress, onFlush, laneLimit = null }) {
+  async download({ packs, signal, onProgress, onFlush }) {
     const cache = await this.caches.open(CACHE_NAME);
     const { present, stale, orphans } = await this.#scan(cache);
     // outdated bytes go first (the worker skips them anyway; this frees the space)
@@ -206,18 +225,28 @@ export class PreloadStore {
       }
       emit();
     };
-    const drain = async (list, lanes, limited) => {
+    const drain = async (list, lanes, budget = Infinity) => {
       let next = 0;
-      await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, async (_, lane) => {
+      let inflight = 0;
+      /** lanes waiting for bytes in flight to finish (woken by each finished file) */
+      let waiters = [];
+      await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, async () => {
         for (;;) {
-          // a lane above the current limit waits (it keeps its place; the others take the files meanwhile)
-          while (limited && laneLimit && lane >= Math.max(1, laneLimit()) && next < list.length) {
-            check();
-            await new Promise((r) => setTimeout(r, 500));
+          if (next >= list.length) return;
+          const f = list[next];
+          // over the byte budget: wait for a file in flight (one always is, so this never stalls)
+          if (inflight > 0 && inflight + f.size > budget) {
+            await new Promise((r) => waiters.push(r));
+            continue;
           }
-          const i = next++;
-          if (i >= list.length) return;
-          await one(list[i]);
+          next++;
+          inflight += f.size;
+          try { await one(f); } finally {
+            inflight -= f.size;
+            const wake = waiters;
+            waiters = [];
+            for (const w of wake) w();
+          }
         }
       }));
     };
@@ -226,7 +255,7 @@ export class PreloadStore {
       const big = work.filter((f) => f.size > BIG_FILE_BYTES);
       const small = work.filter((f) => f.size <= BIG_FILE_BYTES);
       // the first fatal error (an abort, a full disk) wins; the other lanes stop at their next file
-      await Promise.all([drain(small, this.smallLanes, true), drain(big, 1, false)].map((p) => p.catch((err) => { stop ??= err; })));
+      await Promise.all([drain(small, this.smallLanes, SMALL_INFLIGHT_BYTES), drain(big, 1)].map((p) => p.catch((err) => { stop ??= err; })));
       if (stop) throw stop;
     } finally {
       // the worker re-reads what it may serve, also after an abort or a full disk

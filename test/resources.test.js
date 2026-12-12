@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ALL_PACKS, LIVE2D_PACK, isPreloadFile, packOf, resourceKey, mediaKeys, parseManifest, formatBytes, CACHE_NAME, MAX_MANIFEST_FILES, PACKS_PATH, RESOURCES_FORMAT } from '../shared/resources.js';
 import { buildResourceManifest, summarize } from '../server/resources.js';
 import { createStaticHandler } from '../server/index.js';
-import { PreloadStore } from '../public/js/resources/store.js';
+import { PreloadStore, PRELOAD_LANES, BIG_FILE_BYTES, SMALL_INFLIGHT_BYTES } from '../public/js/resources/store.js';
 import { sanitizePreloadPref, voicePacksOf, missingBytes, preloadPref, tickedVoicePacks, setVoicePack, followVoiceSettings, pausePreload } from '../public/js/resources/index.js';
 import { updateSettings } from '../public/js/ui/settings.js';
 
@@ -257,6 +257,58 @@ test('store: a full disk stops the run with QuotaExceededError', async () => {
   };
   const st = new PreloadStore(fx.manifest, { caches, fetcher: fx.fetcher, origin: ORIGIN });
   await assert.rejects(st.download({ packs: ['visual'] }), { name: 'QuotaExceededError' });
+});
+
+/** A fetcher over `fx` that holds each response a few ms and records the most requests / bytes in flight at once. */
+function trackingFetcher(fx, sizeOf) {
+  const t = { now: 0, max: 0, bytes: 0, maxBytes: 0, maxSmall: 0, small: 0 };
+  t.fetcher = async (url, init) => {
+    const size = sizeOf(url);
+    const big = size > BIG_FILE_BYTES;
+    t.now++; t.bytes += size; if (!big) t.small++;
+    t.max = Math.max(t.max, t.now); t.maxBytes = Math.max(t.maxBytes, t.bytes); t.maxSmall = Math.max(t.maxSmall, t.small);
+    try {
+      await new Promise((r) => setTimeout(r, 5));
+      return await fx.fetcher(url, init);
+    } finally { t.now--; t.bytes -= size; if (!big) t.small--; }
+  };
+  return t;
+}
+
+test('(fork) store: a run uses PRELOAD_LANES small-file lanes at once plus one lane for big files', async () => {
+  assert.equal(PRELOAD_LANES, 64, 'the knee measured on 2026-12-12 (store.js comment)');
+  const small = Array.from({ length: 150 }, (_, i) => [`/assets/ui/s${i}.png`, `small ${i}`]);
+  const bigBody = 'B'.repeat(BIG_FILE_BYTES + 1);
+  const fx = fixture([...small, ['/assets/ui/big.png', bigBody]]);
+  const sizes = new Map(fx.manifest.files.map((f) => [f.path, f.size]));
+  const t = trackingFetcher(fx, (url) => sizes.get(url.split('?')[0]));
+  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher: t.fetcher, origin: ORIGIN });
+  assert.equal(st.smallLanes, PRELOAD_LANES, 'the page builds its store with the default');
+  const res = await st.download({ packs: ['visual'] });
+  assert.equal(res.complete, true);
+  assert.equal(res.packs.visual.doneFiles, 151);
+  assert.equal(t.maxSmall, PRELOAD_LANES, 'every small-file lane runs at once');
+  assert.equal(t.max, PRELOAD_LANES + 1, 'the big file runs on its own lane beside them');
+});
+
+test('(fork) store: the small-file lanes hold at most SMALL_INFLIGHT_BYTES in flight (big small files wait)', async () => {
+  const size = 3 << 20;
+  const files = Array.from({ length: 14 }, (_, i) => [`/assets/ui/m${i}.png`, String.fromCharCode(65 + i).repeat(size)]);
+  const fx = fixture(files);
+  const t = trackingFetcher(fx, () => size);
+  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher: t.fetcher, origin: ORIGIN });
+  const res = await st.download({ packs: ['visual'] });
+  assert.equal(res.complete, true, 'every file still arrives');
+  assert.ok(t.maxBytes <= SMALL_INFLIGHT_BYTES, `${t.maxBytes} bytes in flight`);
+  assert.equal(t.max, Math.floor(SMALL_INFLIGHT_BYTES / size), 'as many as fit the budget run at once');
+});
+
+test('(fork) page: the download has no lower lane limit in a match (the player asked for it; the user, 2026-12-12)', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'public/js/resources/index.js'), 'utf8');
+  const run = src.slice(src.indexOf('async function run('), src.indexOf('export function installPreload('));
+  assert.match(run, /st\.download\(\{/);
+  assert.doesNotMatch(run, /laneLimit|selectRoute|'game'/, 'no route-based limit');
+  assert.match(src, /new PreloadStore\(parseManifest\([^)]*\)\)\)/, 'the store keeps its full-speed default lanes');
 });
 
 test('store: removePacks deletes one voice pack', async () => {

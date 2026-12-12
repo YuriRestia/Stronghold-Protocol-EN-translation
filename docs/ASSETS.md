@@ -1038,8 +1038,11 @@ Settings ▸ Preload Assets keeps the assets on the player's disk, so nothing do
 - **Download** (public/js/resources/store.js): one Cache Storage cache, keyed by path; each entry carries the hash of
   its bytes in an `X-SP-Resource` header (no shared index, so the page and the worker never overwrite each other). Files are fetched as `<path>?v=<hash>` (audio through `/media/…`), which files.js marks immutable, so
   Cloudflare caches each version and the VPS sends it once per edge. `cache: 'no-store'` avoids a second copy in the HTTP
-  cache. Size and SHA-1 are checked before a file is stored; 4 lanes for small files plus 1 for files over 4 MiB (1 lane
-  in total during a match); Web Lock so only one tab downloads. Outdated entries are deleted first, and entries the
+  cache. Size and SHA-1 are checked before a file is stored; (fork) 64 lanes for small files (`PRELOAD_LANES`, at most
+  32 MiB in flight, `SMALL_INFLIGHT_BYTES`) plus 1 for files over 4 MiB, everywhere, matches included: only the
+  player's Start begins a download, and a page load only resumes it (the user, 2026-12-12). The files are tiny (median
+  ~11 KB), so a run is bound by round trips: 64 lanes was the knee of a measured curve through Cloudflare (store.js
+  comment; 4 → 64 lanes took a 1 500-file subset from ~18 s to ~3 s); Web Lock so only one tab downloads. Outdated entries are deleted first, and entries the
   manifest no longer lists only after a complete run. `navigator.storage.persist()` + `estimate()` before starting.
 - **Worker** (public/resource-sw.js, classic): answers GET `/assets/**`, `/fonts/**`, `/media/**` without a query from
   the cache, but only files whose stored hash equals the current manifest's (re-read at most once a minute, on page
