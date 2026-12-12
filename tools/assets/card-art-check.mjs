@@ -1,6 +1,8 @@
 // (fork) Card art framing check (docs/OUTFITS.md "Adding outfits"): the full arts of the asset list that
-// data/card-art-framing.json has no framing for (a new outfit: its cards show the art unplaced). fetch-assets.mjs prints
-// it at the end of a run; `node tools/card-art-framing.mjs --check [--strict]` prints it all.
+// data/card-art-framing.json has no framing for (a new outfit or operator: its cards show the art unplaced). fetch-assets.mjs
+// prints it at the end of a run, `npm run merge:generated` stops on it after a merge, test/ui/card-art-framing.test.js
+// fails on it in CI (the asset list alone, no art); `node tools/card-art-framing.mjs --check [--strict]` prints it all
+// and `--frame-new` frames them.
 //
 // Read only, Node built-ins only: it ships in the player package with fetch-assets (tools/assets/ ships whole), while
 // tools/card-art-framing.mjs (registration, capture: sharp, puppeteer) stays author-only and re-exports these.
@@ -30,11 +32,11 @@ export function artFiles(assets) {
   return m;
 }
 
-/** How a new art gets framed (docs/OUTFITS.md "Adding outfits"): `<name>` = the art's file name without .webp. */
-export const FRAME_FILL = 'frame them (docs/OUTFITS.md "Adding outfits"), per art <name>: node tools/card-art-framing.mjs '
-  + '--register <scratch> --keep-registered --keep-stills --stills --only <name>; .venv-extract/Scripts/python.exe -I -B '
-  + 'tools/local-extract/illust_framing.py . <CN AB root> --out <scratch>/frames.json --only <name>; then --official and '
-  + '--reface <scratch>/frames.json --only <name>';
+/** How a new art gets framed (docs/OUTFITS.md "Adding outfits"): one command runs every step for every art missing
+ * (the face from its official portrait, the client prefab's box for the tall cards, a wrong face searched again). */
+export const FRAME_FILL = 'frame them (docs/OUTFITS.md "Adding outfits" step 5; needs the art on disk, and the local CN '
+  + 'client for the tall cards): node tools/card-art-framing.mjs --frame-new [--game <CN client>], then commit '
+  + 'data/card-art-framing.json (test/ui/card-art-framing.test.js fails until then)';
 /**
  * The full arts of the asset list the table has no framing for (a new outfit or operator: its cards show the art
  * unplaced until it is framed): every art --stills would frame (an outfit with its portrait, an operator's default art
@@ -58,10 +60,28 @@ export function describeUnframed(rows, max = Infinity) {
   if (rows.length > max) lines.push(`  … ${rows.length - max} more (node tools/card-art-framing.mjs --check lists them all)`);
   return lines;
 }
-/** The check of this checkout (null without the asset list's files: nothing to check). */
+/** Every `/assets/…` URL the asset list names: unframedArts' `exists` for a checkout without the art (CI), so a full art
+ * counts when the list names it and its portrait. (2026-12-12: 莫菲丝's own art came in with her operator, not as an
+ * outfit, and the outfit-only test let it through; her room card showed her ear and hair bow.) */
+export function listedUrls(assets) {
+  const urls = new Set();
+  const walk = (v) => {
+    if (typeof v === 'string') { if (v.startsWith('/assets/')) urls.add(v); } else if (v && typeof v === 'object') for (const x of Object.values(v)) walk(x);
+  };
+  walk(assets?.chars);
+  walk(assets?.outfits);
+  return (u) => urls.has(u);
+}
+/** The full arts the asset list names (with a portrait to find the face in) that the table has no framing for: the
+ * check of the committed files alone, no art needed (test/ui/card-art-framing.test.js, CI). */
+export const unframedListed = (table, assets) => unframedArts(table, assets, listedUrls(assets));
+
+/** The check of this checkout: against the files on disk, else (no art here) against the asset list alone. */
 export function checkFraming(root = ROOT) {
   const read = (p) => { try { return JSON.parse(fs.readFileSync(path.join(root, p), 'utf8')); } catch { return null; } };
   const assets = read('data/assets.json');
-  if (!assets || !fs.existsSync(path.join(root, 'public/assets/outfit'))) return null;
-  return unframedArts(read('data/card-art-framing.json'), assets, (u) => fs.existsSync(path.join(root, 'public', u.replace(/^\//, ''))));
+  if (!assets) return null;
+  const table = read('data/card-art-framing.json');
+  if (!fs.existsSync(path.join(root, 'public/assets/outfit'))) return unframedListed(table, assets);
+  return unframedArts(table, assets, (u) => fs.existsSync(path.join(root, 'public', u.replace(/^\//, ''))));
 }
