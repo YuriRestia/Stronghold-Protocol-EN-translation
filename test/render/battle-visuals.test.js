@@ -224,3 +224,26 @@ test('(fork) 予愿安洁莉娜: S1 rises to 0.8 over 0.8333 s; her landing fx l
     assert.ok(Math.abs(s3.hover - 0.8) < 1e-9, 'back to 0.8 on a ground tile');
   } finally { s3.destroy(); }
 });
+
+// (fork) The 卡尔顿 (CN DeadState: `_useSpecificDeadAnim` plays its Die key, Default 0 s, and recycles after that clip —
+// no colour tween): a unit whose model gave way to its official body leaves at once and is never drawn again; any other
+// falls and fades as before.
+test('a unit whose model gave way to its official body leaves at once when it dies', () => {
+  const c = cam();
+  const ghost = view(null, { kind: 'token', defId: 'token_10073_morphs_ghost' });
+  const other = view();
+  try {
+    ghost.bodyOff = true;
+    ghost.die();
+    assert.equal(ghost.deadBodyOff, true);
+    ghost.update(1 / FPS, c, 1);
+    assert.equal(ghost.remove, true, 'gone after one frame');
+    other.die();
+    assert.equal(other.deadBodyOff, false);
+    assert.ok(other.dying >= 0.35, `the usual fall and fade (${other.dying})`);
+    other.update(1 / FPS, c, 1);
+    assert.equal(other.remove, false);
+    ghost.revive();
+    assert.equal(ghost.deadBodyOff, false, 'a revive clears it');
+  } finally { ghost.destroy(); other.destroy(); }
+});

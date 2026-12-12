@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
 import { presetCamera } from '../../public/js/render/projection.js';
 import { normalizeSnapshot, SnapshotBuffer } from '../../public/js/render/interp.js';
-import { MoteRing, moteOffsets, moteOrbitRadius, MOTE_ART, MOTE_MAX, MOTE_ORBIT, MOTE_ORBIT_TILES, MOTE_PERIOD, MOTE_SKELETON_PER_TILE } from '../../public/js/render/motes.js';
+import { MoteRing, moteOffsets, moteOrbitRadius, MOTE_ART, MOTE_MAX, MOTE_ORBIT, MOTE_ORBIT_TILES, MOTE_PERIOD, MOTE_SPEED, MOTE_SKELETON_PER_TILE } from '../../public/js/render/motes.js';
 import { attachmentTexture } from '../../public/js/render/spine.js';
 
 let fake, UnitView;
@@ -29,14 +29,15 @@ const radius = ([x, y]) => Math.round(Math.hypot(x, y));
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 describe('微尘的几何（render/motes.js）', () => {
-  test('轨道与隐藏五星同一组参数：range_radius 1.15 格、dynamic_spd 30 度/秒（12 秒一圈）、S2 outside_radius 2 格', () => {
-    assert.equal(MOTE_PERIOD, 12, '360 度 / 30 度每秒');
+  test('轨道与隐藏五星同一组参数：range_radius 1.15 格、1 弧度/秒（S2 宽半径 0.9 弧度/秒，CN 客户端）、S2 outside_radius 2 格', () => {
+    assert.deepEqual({ ...MOTE_SPEED }, { normal: 1, wide: 0.9 });
+    assert.ok(Math.abs(MOTE_PERIOD - Math.PI * 2) < 1e-12, '2π / 1 弧度每秒');
     assert.deepEqual({ ...MOTE_ORBIT_TILES }, { normal: 1.15, wide: 2 });
     assert.equal(MOTE_SKELETON_PER_TILE, 320, 'UNIT.modelScale = 1/320');
     assert.deepEqual({ ...MOTE_ORBIT }, { normal: 368, wide: 640 }, '骨架单位 = 格 × 320');
     assert.equal(moteOrbitRadius(0), 368);
     assert.equal(moteOrbitRadius(1), 640);
-    // 一秒转 30 度：第 0 枚走过的弦长 = 2 r sin(15°)
+    // 一秒转 1 弧度：第 0 枚走过的弦长 = 2 r sin(0.5)；宽半径一秒 0.9 弧度：2 R sin(0.45)
     const P = fake.P;
     const ring = new MoteRing({ PIXI: P, getTexture: () => null });
     try {
@@ -45,8 +46,14 @@ describe('微尘的几何（render/motes.js）', () => {
       const a = [ring.sprites[0].position.x, ring.sprites[0].position.y];
       ring.update(1);
       const b = [ring.sprites[0].position.x, ring.sprites[0].position.y];
-      const chord = 2 * MOTE_ORBIT_TILES.normal * MOTE_SKELETON_PER_TILE * Math.sin(Math.PI / 12);
+      const chord = 2 * MOTE_ORBIT_TILES.normal * MOTE_SKELETON_PER_TILE * Math.sin(0.5);
       assert.ok(Math.abs(dist(a, b) - chord) < 1e-6, `一秒的位移 ${dist(a, b).toFixed(2)} ≈ ${chord.toFixed(2)}`);
+      ring.setState(1, 1);
+      const c = [ring.sprites[0].position.x, ring.sprites[0].position.y];
+      ring.update(1);
+      const d = [ring.sprites[0].position.x, ring.sprites[0].position.y];
+      const wideChord = 2 * MOTE_ORBIT_TILES.wide * MOTE_SKELETON_PER_TILE * Math.sin(0.45);
+      assert.ok(Math.abs(dist(c, d) - wideChord) < 1e-6, `S2 一秒的位移 ${dist(c, d).toFixed(2)} ≈ ${wideChord.toFixed(2)}`);
     } finally { ring.destroy(); }
   });
 

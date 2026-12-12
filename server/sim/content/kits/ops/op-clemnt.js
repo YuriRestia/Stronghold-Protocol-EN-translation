@@ -1,15 +1,24 @@
 // 克莱门莎 (char_4231_clemnt), 本源近卫. Official CN tables 2026-10-08 (client 2.7.81),
 // PRTS 克莱门莎, 2026-10-09: all skills at ranks 4/7 and both potential-sensitive talents.
 // https://prts.wiki/w/克莱门莎 . No module was released with her.
-// PRTS still marks several launch-day details unknown: [ASSUMED] carriage's unresolved 放逐 combination =
-// cannot walk/attack/be blocked, but remains damageable;
-// its boundary clearance 0.4, carriage updates once per sim tick, vortex ends with the skill;
+// S2's cabin follows the PRTS 备注 as upstream read them on 2026-12-03 (§37.435): who boards (no teleport immunity, not
+// vanished, no 自缚, no 放逐 immunity, not a 巨型单位, weight ≤ the load left), 放逐 = 无法行动 + 无敌 + 不可阻挡 (PRTS 异常效果
+// ISOLATE), only a rider "behind" the cabin is moved onto it, and the stop 0.4 tiles before an impassable edge. The
+// load and the slots are the client's (fork, 2026-12-12): buff_template_holder clemnt_s2[emit_projectile] ON_BUFF_START
+// zeroes passenger_cnt / passenger_mass, clemnt_s2[projectile_hit] boards while passenger_cnt < max_passenger_cnt and
+// passenger_mass ≤ max_passenger_mass − the rider's MASS_LEVEL (IsTargetGiantBoss, the ISOLATE-combo and TELEPORTED
+// immunities refuse it), and clemnt_s2[sync_passenger_info] adds 1 and that mass. Nothing subtracts them: a rider who
+// is released (dead, gone, no path) frees neither its slot nor its load until the next cast.
+// The vortex ends with the skill: clemnt_s2[emit_projectile] ON_BUFF_FINISH runs FinishManagedProjectiles (client
+// 2026-12-12). The carriage updates once per sim tick: projectile movements run in OnTick(deltaTime) every logic frame,
+// and the client's frame is Unity's fixed timestep 1/30 s (globalgamemanagers TimeManager `Fixed Timestep` 0.0333333;
+// Consts.FIXED_DELTA_TIME_FP = Time.fixedDeltaTime; TIME_ROUGH_LOGIC_RATE 30), our TICK;
 // S3 first bombardment at 0.5 s, then twice at 1 s intervals, launched shots survive skill end.
 // These pending confirmations are listed in DESIGN §28.1; keep each assumption local to this kit.
 
 import { num, talentBb, skillRec, up } from '../shared/tier1.js';
 import { absoluteRangeKeys, canTargetEnemy } from '../../../targeting.js';
-import { bodyInKeys, hitRect } from '../../../body.js';
+import { bodyInKeys } from '../../../body.js';
 import { dirVec } from '../../../dir.js';
 import { COLS } from '../../../constants.js';
 import { hasHp } from '../../../attack.js';
@@ -24,15 +33,16 @@ const CAST = 'clemnt:cast', CARRY = 'clemnt:carry:';
 const skillBb = (raw, id) => skillRec(raw, id)?.bb ?? {};
 const tile = (u) => [Math.round(u.y), Math.round(u.x)];
 const immunity = (e) => e.def?.raw?.stats?.otherImmunities ?? [];
-// No current mode enemy has the three named teleport immunities. Also honour explicit normalized flags for custom data.
-const cannotCarry = (e) => e.s.flags.selfBound || e.def?.immune?.has('exile') || e.def?.immune?.has('teleport')
+// PRTS S2 备注: a rider has none of 免疫传送(黍) / 免疫传送(余) / 免疫传送(克莱门莎), is not vanished (the callers' `hidden`), holds
+// no 自缚 and no 放逐 immunity and is "非巨型单位" — an enemy with a hit rectangle (body.js `hitArea`). The last rule stands
+// on its own: a 失重 假想敌：械 (weight 9 − 1) fitted the 8 load and rode the cabin (upstream owner's match, 2026-12-03).
+// Explicit normalized immunity flags of custom data count too.
+const cannotCarry = (e) => !!e.hitArea || e.s.flags.selfBound || e.def?.immune?.has('exile') || e.def?.immune?.has('teleport')
   || immunity(e).some((s) => /teleport|transmit|exile/i.test(String(s)));
 
-/** Cabin's 1.1 × 1.1 collision square; huge bodies use the engine hit rectangle. */
+/** The cabin's 1.1 × 1.1 collision square (a 巨型单位 never rides, so the enemy's position decides). */
 function touches(e, x, y) {
-  const r = hitRect(e);
-  return r ? r.x1 >= x - CATCH_HALF && r.x0 <= x + CATCH_HALF && r.y1 >= y - CATCH_HALF && r.y0 <= y + CATCH_HALF
-    : Math.abs(e.x - x) <= CATCH_HALF + 1e-9 && Math.abs(e.y - y) <= CATCH_HALF + 1e-9;
+  return Math.abs(e.x - x) <= CATCH_HALF + 1e-9 && Math.abs(e.y - y) <= CATCH_HALF + 1e-9;
 }
 
 export default {
@@ -68,7 +78,7 @@ export default {
         }
       }
       const c = unit.mem.clemntCabin = { x: col, y: r, ox: col, oy: r, dr, dc, distance, moved: 0,
-        mass: num(b2['attack@max_passenger_mass'], 8), passengers: [], stopped: false, tick: 0 };
+        mass: num(b2['attack@max_passenger_mass'], 8), boarded: 0, passengers: [], stopped: false, tick: 0 };
       battle.addBuff(unit, { key: CAST, duration: 10, flags: { disarm: true }, tags: ['skill'] });
       battle.fx('anchor', { x: col + dc * distance, y: r + dr * distance, fromX: col, fromY: r, id: unit.id, dur: distance / SPEED });
       if (distance <= 1e-9) finishCabin(battle, unit, c);
@@ -79,15 +89,15 @@ export default {
       if (!c.stopped) {
         c.moved = Math.min(c.distance, c.moved + SPEED * dt);
         c.x = c.ox + c.dc * c.moved; c.y = c.oy + c.dr * c.moved;
-        // Release before either boarding limit is checked: invalid riders occupy neither a slot
-        // nor weight. Return their current weight, including modifiers applied during the ride.
+        // Release: the 放逐 ends at once when the rider is gone or its path to the cabin's tile breaks
+        // (clemnt_s2[projectile_hit] ON_BUFF_TRIGGER: CheckEntityDisappeared / CheckEnemyRealReachableToTile → FinishBuff).
+        // Its slot and load stay spent (header: nothing subtracts passenger_cnt / passenger_mass).
         for (let i = c.passengers.length - 1; i >= 0; i--) {
           const e = c.passengers[i], [er, ec] = tile(e);
           if (!e.alive || e.hidden || cannotCarry(e)
             || !battle.grid.findPath(er, ec, Math.round(c.y), Math.round(c.x))) {
             battle.removeBuff(e, CARRY + unit.id);
             c.passengers.splice(i, 1);
-            c.mass += e.weight;
           }
         }
         const cap = num(b2['attack@max_passenger_cnt'], 15);
@@ -98,19 +108,25 @@ export default {
         // that tile and be left there by the no-path release (live report 2026-12-09: an enemy inside the fence).
         const cr = Math.round(c.y), cc = Math.round(c.x);
         if (battle.grid.groundPassable(cr, cc)) for (const e of battle.enemies) {
-          if (c.passengers.length >= cap) break;
+          if (c.boarded >= cap) break;
           if (!e.alive || !e.deployed || e.hidden || e.isFlying || cannotCarry(e) || c.passengers.includes(e)
             || e.weight > c.mass + 1e-9 || !touches(e, c.x, c.y)) continue;
           const [er, ec] = tile(e);
           if (!battle.grid.findPath(er, ec, cr, cc)) continue;
           c.mass -= e.weight;
+          c.boarded++;
           c.passengers.push(e);
           battle._unblock(e);
-          // [ASSUMED] PRTS has not yet resolved every status in 放逐; no invulnerability or hide is invented.
-          battle.addBuff(e, { key: CARRY + unit.id, flags: { noMove: true, disarm: true, unblockable: true }, source: unit, tags: ['skill'] });
+          // 放逐 = 无法行动 + 无敌 + 不可阻挡 (PRTS 异常效果 ISOLATE): `exile` stops walking, attacks and skills (units.js derives
+          // `stun`, no 晕眩 icon); 无敌 is the engine's `invulnerable` + `untargetable` pair ("无法被不同阵营选中", no damage).
+          battle.addBuff(e, { key: CARRY + unit.id, flags: { exile: true, noMove: true, invulnerable: true, untargetable: true, unblockable: true },
+            source: unit, tags: ['skill'] });
         }
         for (const e of c.passengers) {
           if (!e.findBuff(CARRY + unit.id)) continue;
+          // PRTS: only a rider "behind" the cabin — its offset from the cabin projected on the flight direction < 0 — is
+          // teleported onto the cabin; one still ahead of it waits where it boarded until the cabin passes.
+          if ((e.x - c.x) * c.dc + (e.y - c.y) * c.dr >= 0) continue;
           const fromX = e.x, fromY = e.y;
           e.x = c.x; e.y = c.y;
           if (e.route) e.route.pts = null;

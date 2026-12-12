@@ -204,7 +204,9 @@ function spread(battle, unit, src, cd, scale) {
   if (own.length > before) battle.setExtraRange(unit, own);
   battle.fx('aoe', { x: src.x, y: src.y, radius: 1, id: unit.id, skill: SPREAD_TAG });
   if (!(scale > 0)) return;
-  for (const e of foesNow(battle, unit, tiles, ANY)) {
+  // buff template dminon_s_3[spread]: the burst's selector is WALK_ONLY — ground enemies only (upstream round 107 kit
+  // audit; it used to hit flyers on the five tiles too)
+  for (const e of foesNow(battle, unit, tiles, GROUND)) {
     battle.dealDamage({ source: unit, target: e, amount: unit.s.atk * scale, type: 'phys', isSkill: true, tags: ['skill', SPREAD_TAG] });
   }
 }
