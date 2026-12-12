@@ -9,10 +9,11 @@
 // default language plus every per-operator pick, settings.voiceOverrides) until the player edits the list.
 // Visuals and music are always part of it. One tab downloads at a time (Web Locks). (fork) Every run is the player's own
 // download (only their Start sets `started`; a page load or a return to the tab resumes that same download), so it runs
-// at full speed everywhere, matches included: store.js PRELOAD_LANES (the user, 2026-12-12: "they already clicked on
-// the button, it's clear they want it done FAST").
+// as fast as the device and connection allow, everywhere, matches included (the user, 2026-12-12: "they already
+// clicked on the button, it's clear they want it done FAST"): lanes.js adapts the lane count, with this page's
+// responsiveness (devicePressure) as its back-off signal, stricter during a match.
 
-import { createStore, loadPref, savePref } from '../store.js';
+import { createStore, loadPref, savePref, store, selectRoute } from '../store.js';
 import { settingsStore } from '../ui/settings.js';
 import { voicePrefOf } from '../ui/voiceLang.js';
 import { effectiveVoiceLang } from '../audio.js';
@@ -97,6 +98,12 @@ function context() {
     return new PreloadStore(parseManifest(await res.json()));
   })().catch((err) => { contextPromise = null; throw err; });
   return contextPromise;
+}
+
+/** (fork) The lane controller's decisions in this page's last download run (lanes.js history; diagnostics). */
+export async function preloadLaneHistory() {
+  const st = await (contextPromise ?? Promise.resolve(null)).catch(() => null);
+  return st?.lanes?.history ?? [];
 }
 
 /** Bytes the current selection still needs, from a status. */
@@ -325,6 +332,49 @@ export function importPreloadZip(file) {
 /** Stop a running import (what it saved stays). */
 export function cancelPreloadImport() { importAbort?.abort(); }
 
+/** (fork) How often the page checks its own timers' lateness during a download. */
+const LAG_TICK_MS = 100;
+/** (fork) At most this many lateness samples kept between two reads (a window is ~1 s: ~10). */
+const LAG_SAMPLES_MAX = 600;
+
+/**
+ * (fork) The device signals of the lane controller (lanes.js) while a download runs: `lagMs` = the 95th percentile of how
+ * late a LAG_TICK_MS timer fired since the last read (the main thread's stalls: long tasks, frames the game could not
+ * draw); null while the tab is or was hidden (background tabs delay timers on purpose); `heap` = used / limit of the
+ * JS heap where the browser tells (Chrome); `match` = a match is on screen (the stricter limit). `stop()` ends it.
+ */
+export function devicePressure(g = globalThis) {
+  let samples = [];
+  let hidden = false;
+  let timer = null;
+  let due = 0;
+  const perf = g.performance;
+  const clock = () => (perf?.now ? perf.now() : Date.now());
+  const tick = () => {
+    const t = clock();
+    if (g.document?.visibilityState === 'hidden') hidden = true;
+    else if (samples.length < LAG_SAMPLES_MAX) samples.push(Math.max(0, t - due));
+    due = t + LAG_TICK_MS;
+    timer = g.setTimeout(tick, LAG_TICK_MS);
+  };
+  due = clock() + LAG_TICK_MS;
+  timer = g.setTimeout(tick, LAG_TICK_MS);
+  return {
+    pressure() {
+      const s = samples.sort((a, b) => a - b);
+      const lagMs = hidden || !s.length ? null : s[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
+      samples = [];
+      hidden = g.document?.visibilityState === 'hidden';
+      const mem = perf?.memory;
+      const heap = mem && mem.jsHeapSizeLimit > 0 ? mem.usedJSHeapSize / mem.jsHeapSizeLimit : null;
+      let match = false;
+      try { match = selectRoute(store.get()) === 'game'; } catch { /* no route yet */ }
+      return { lagMs, heap, match };
+    },
+    stop() { if (timer != null) g.clearTimeout(timer); timer = null; },
+  };
+}
+
 async function withLock(job) {
   const locks = globalThis.navigator?.locks;
   if (!locks?.request) return job();
@@ -369,9 +419,11 @@ async function run(signal, force) {
   }
   if (signal.aborted) { preloadState.set({ phase: 'paused', message: 'paused' }); return; }
   preloadState.set({ phase: 'download', message: '' });
+  const device = devicePressure();
   try {
     const outcome = await withLock(() => st.download({
       packs, signal,
+      pressure: device.pressure,
       onFlush: notifyWorker,
       onProgress: (p) => preloadState.set({ packs: p.packs, savedBytes: p.savedBytes, failed: p.failed }),
     }));
@@ -389,6 +441,8 @@ async function run(signal, force) {
     if (err?.name === 'AbortError') preloadState.set({ ...counters, phase: 'paused', message: 'paused' });
     else if (isQuotaError(err)) preloadState.set({ ...counters, phase: 'error', message: 'quota', storage: await estimate() });
     else preloadState.set({ ...counters, phase: 'error', message: 'failed', detail: String(err?.message || err) });
+  } finally {
+    device.stop();
   }
 }
 

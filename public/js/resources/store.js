@@ -15,21 +15,22 @@
 import { ALL_PACKS, CACHE_NAME, MAX_FILE_BYTES, PACKS_PATH } from '../../../shared/resources.js';
 import { mediaUrl } from '../media.js';
 import { contentTypeFor } from '../assetCache.js';
+import { MAX_LANES, createLaneController, fixedLanes } from './lanes.js';
 
 /** Files above this share one lane (a 20 MB texture should not race the others for memory and bandwidth). */
 export const BIG_FILE_BYTES = 4 << 20;
-/**
+/*
  * (fork) Small-file lanes: the files are tiny (default packs' median ~11 KB, live manifest 2026-12-12), so a run is
- * bound by round trips, not bandwidth. Measured on 2026-12-12 through Cloudflare (live site, headless Chrome, fresh
- * profile per run; I:/ClaudeCrew/work/dev-116 bench.mjs), 1 873 files / 60 MB, all HIT, over HTTP/3: 16 lanes 6.9–7.2 s,
- * 32 lanes 5.3–5.5 s, 64 lanes 4.2–4.6 s, 128 lanes 4.1–4.2 s; 1 500 files / 36.7 MB: 4 lanes 17.6–18.9 s. 64 is the
- * knee (128 adds ~5 %). Cold Cloudflare cache (every file a MISS, so the VPS sends it), 600 files / 22 MB: 4 lanes
- * 16.7 s (1.3 MB/s), 64 lanes 1.9 s (11.7 MB/s). On the live title screen a 250 MB run took 21.1 s at 64 lanes
- * (11.9 MB/s) and did not finish in 120 s at 4; round trips to the server meanwhile went from 84 / 88 ms (p50 / p95)
- * to 106 / 164 ms (the player's own line is full). The player asked for the download, so it runs at this speed
- * everywhere, matches included (the user, 2026-12-12).
+ * bound by round trips, not bandwidth, and the count adapts while it runs (lanes.js: from 8, doubling while the rate
+ * rises, up to 64, backing off when the device struggles). Fixed counts measured on 2026-12-12 through Cloudflare (live
+ * site, headless Chrome, fresh profile per run; I:/ClaudeCrew/work/dev-116 bench.mjs), 1 873 files / 60 MB, all HIT,
+ * over HTTP/3: 16 lanes 6.9–7.2 s, 32 lanes 5.3–5.5 s, 64 lanes 4.2–4.6 s, 128 lanes 4.1–4.2 s; 1 500 files / 36.7 MB:
+ * 4 lanes 17.6–18.9 s, 8 lanes 9.3–10.8 s. Cold Cloudflare cache (every file a MISS, so the VPS sends it), 600 files /
+ * 22 MB: 4 lanes 16.7 s (1.3 MB/s), 64 lanes 1.9 s (11.7 MB/s). On the live title screen a 250 MB run took 21.1 s at
+ * 64 lanes (11.9 MB/s) and did not finish in 120 s at 4; round trips to the server meanwhile went from 84 / 88 ms
+ * (p50 / p95) to 106 / 164 ms (the player's own line is full). The player asked for the download, so it runs as fast as
+ * the device allows everywhere, matches included (the user, 2026-12-12).
  */
-export const PRELOAD_LANES = 64;
 /**
  * (fork) Bytes the small-file lanes may hold in flight at once: 64 lanes of up to 4 MiB each would be 256 MiB of
  * buffers (a phone's tab can die of that); a lane waits while the next file would pass this, unless nothing is in
@@ -65,15 +66,18 @@ function emptyPacks() {
 export class PreloadStore {
   /**
    * @param {{ version: string, files: { path: string, size: number, hash: string, pack: string }[] }} manifest parseManifest()
-   * @param {{ caches?: any, fetcher?: typeof fetch, origin?: string, smallLanes?: number, now?: () => number }} [opts]
+   * @param {{ caches?: any, fetcher?: typeof fetch, origin?: string, smallLanes?: number|'auto', now?: () => number }} [opts]
+   *   smallLanes: 'auto' (default, lanes.js adapts it) or a fixed count
    */
   constructor(manifest, { caches = globalThis.caches, fetcher = globalThis.fetch?.bind(globalThis), origin = globalThis.location?.origin,
-    smallLanes = PRELOAD_LANES, now = () => Date.now() } = {}) {
+    smallLanes = 'auto', now = () => Date.now() } = {}) {
     this.manifest = manifest;
     this.caches = caches;
     this.fetcher = fetcher;
     this.origin = origin || 'http://localhost';
-    this.smallLanes = Math.max(1, smallLanes);
+    this.smallLanes = smallLanes === 'auto' ? 'auto' : Math.max(1, Math.floor(Number(smallLanes) || 1));
+    /** (fork) the last run's lane controller (its `history` shows each decision) */
+    this.lanes = null;
     this.now = now;
     this.byPath = new Map(manifest.files.map((f) => [f.path, f]));
   }
@@ -151,19 +155,25 @@ export class PreloadStore {
    * within the files in flight; a failing file is counted and retried by the next run, a full disk stops the run.
    * @param {{ packs: string[], signal?: AbortSignal, onProgress?: (s: any) => void, onFlush?: () => void }} opts
    *   onFlush: every few seconds and at the end (the worker re-reads which files it may serve)
-   *   Small files run on `smallLanes` lanes (at most SMALL_INFLIGHT_BYTES in flight), files over BIG_FILE_BYTES on one
-   *   more; (fork) no lower limit during a match: the player asked for the download (the user, 2026-12-12).
+   *   pressure: (fork) the page's device signals for the lane controller (lanes.js): { lagMs, heap, match }
+   *   Small files run on the lanes `smallLanes` allows ('auto': lanes.js adapts it while the run goes; at most
+   *   SMALL_INFLIGHT_BYTES in flight), files over BIG_FILE_BYTES on one more; (fork) the same rule during a match, with
+   *   the game's responsiveness as a back-off signal: the player asked for the download (the user, 2026-12-12).
    * @returns {Promise<{ version: string, packs: any, savedBytes: number, failed: number, failures: { path: string, message: string }[], complete: boolean }>}
    */
-  async download({ packs, signal, onProgress, onFlush }) {
+  async download({ packs, signal, onProgress, onFlush, pressure = null }) {
     const cache = await this.caches.open(CACHE_NAME);
     const { present, stale, orphans } = await this.#scan(cache);
     // outdated bytes go first (the worker skips them anyway; this frees the space)
     for (const path of stale) await cache.delete(this.urlOf(path));
     const want = new Set(packs);
     const rank = (f) => ALL_PACKS.indexOf(f.pack);
+    // (fork) within a pack in hash order, a fixed shuffle: every second of the run sees the same mix of small and large
+    // files, so the lane controller compares rates of like with like (folder order swings 1 KB json against 60 KB art)
     const work = this.manifest.files.filter((f) => want.has(f.pack) && !present.has(f.path) && f.size <= MAX_FILE_BYTES)
-      .sort((a, b) => rank(a) - rank(b));
+      .sort((a, b) => rank(a) - rank(b) || (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0));
+    const lanes = this.smallLanes === 'auto' ? createLaneController({ now: this.now, pressure }) : fixedLanes(this.smallLanes);
+    this.lanes = lanes;
     const counters = this.#tally(present);
     let failed = 0;
     const failures = [];
@@ -198,7 +208,7 @@ export class PreloadStore {
           c.doneFiles++;
           c.doneBytes += f.size;
           emit();
-          return;
+          return true;
         }
         const res = await this.fetcher(mediaUrl(`${f.path}?v=${f.hash}`, this.origin), { cache: 'no-store', credentials: 'same-origin', signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -222,40 +232,58 @@ export class PreloadStore {
         }
         failed++;
         if (failures.length < MAX_FAILURES) failures.push({ path: f.path, message: String(err?.message || err) });
+        emit();
+        return false;
       }
       emit();
+      return true;
     };
-    const drain = async (list, lanes, budget = Infinity) => {
+    /**
+     * Run `list` on up to `ctl.limit` lanes (re-read after every file and on every change), holding at most `budget`
+     * bytes in flight; `ctl.fileDone` hears each finished file.
+     */
+    const drain = async (list, ctl, maxLanes, budget = Infinity) => {
       let next = 0;
       let inflight = 0;
-      /** lanes waiting for bytes in flight to finish (woken by each finished file) */
+      /** lanes waiting for bytes in flight or a higher limit (woken by each finished file and each limit change) */
       let waiters = [];
-      await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, async () => {
-        for (;;) {
-          if (next >= list.length) return;
-          const f = list[next];
-          // over the byte budget: wait for a file in flight (one always is, so this never stalls)
-          if (inflight > 0 && inflight + f.size > budget) {
-            await new Promise((r) => waiters.push(r));
-            continue;
+      const wakeAll = () => { const wake = waiters; waiters = []; for (const w of wake) w(); };
+      const off = ctl.onChange(wakeAll);
+      try {
+        await Promise.all(Array.from({ length: Math.min(maxLanes, list.length) }, async (_, lane) => {
+          for (;;) {
+            if (next >= list.length) return;
+            const f = list[next];
+            // a lane above the current limit, or over the byte budget, waits for a finished file or a new limit
+            // (a file is always in flight then, or the limit rises: this never stalls)
+            if (lane >= ctl.limit || (inflight > 0 && inflight + f.size > budget)) {
+              check();
+              await new Promise((r) => waiters.push(r));
+              continue;
+            }
+            next++;
+            inflight += f.size;
+            /** @type {boolean|undefined} undefined: the run stops (abort, full disk), nothing to judge */
+            let ok;
+            const t0 = this.now();
+            try { ok = await one(f); } finally {
+              inflight -= f.size;
+              // short: fewer files left than lanes (the run's tail), so this file says nothing about the lane count
+              if (ok !== undefined) ctl.fileDone(f.size, ok, this.now() - t0, list.length - next < ctl.limit);
+              wakeAll();
+            }
           }
-          next++;
-          inflight += f.size;
-          try { await one(f); } finally {
-            inflight -= f.size;
-            const wake = waiters;
-            waiters = [];
-            for (const w of wake) w();
-          }
-        }
-      }));
+        }));
+      } finally { off(); }
     };
     emit(true);
     try {
       const big = work.filter((f) => f.size > BIG_FILE_BYTES);
       const small = work.filter((f) => f.size <= BIG_FILE_BYTES);
       // the first fatal error (an abort, a full disk) wins; the other lanes stop at their next file
-      await Promise.all([drain(small, this.smallLanes, SMALL_INFLIGHT_BYTES), drain(big, 1)].map((p) => p.catch((err) => { stop ??= err; })));
+      const maxLanes = this.smallLanes === 'auto' ? MAX_LANES : this.smallLanes;
+      await Promise.all([drain(small, lanes, maxLanes, SMALL_INFLIGHT_BYTES), drain(big, fixedLanes(1), 1)]
+        .map((p) => p.catch((err) => { stop ??= err; })));
       if (stop) throw stop;
     } finally {
       // the worker re-reads what it may serve, also after an abort or a full disk

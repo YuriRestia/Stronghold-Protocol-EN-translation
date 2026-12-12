@@ -14,8 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { ALL_PACKS, LIVE2D_PACK, isPreloadFile, packOf, resourceKey, mediaKeys, parseManifest, formatBytes, CACHE_NAME, MAX_MANIFEST_FILES, PACKS_PATH, RESOURCES_FORMAT } from '../shared/resources.js';
 import { buildResourceManifest, summarize } from '../server/resources.js';
 import { createStaticHandler } from '../server/index.js';
-import { PreloadStore, PRELOAD_LANES, BIG_FILE_BYTES, SMALL_INFLIGHT_BYTES } from '../public/js/resources/store.js';
-import { sanitizePreloadPref, voicePacksOf, missingBytes, preloadPref, tickedVoicePacks, setVoicePack, followVoiceSettings, pausePreload } from '../public/js/resources/index.js';
+import { PreloadStore, BIG_FILE_BYTES, SMALL_INFLIGHT_BYTES } from '../public/js/resources/store.js';
+import { MAX_LANES, START_LANES } from '../public/js/resources/lanes.js';
+import { sanitizePreloadPref, voicePacksOf, missingBytes, preloadPref, tickedVoicePacks, setVoicePack, followVoiceSettings, pausePreload, devicePressure } from '../public/js/resources/index.js';
 import { updateSettings } from '../public/js/ui/settings.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -275,20 +276,37 @@ function trackingFetcher(fx, sizeOf) {
   return t;
 }
 
-test('(fork) store: a run uses PRELOAD_LANES small-file lanes at once plus one lane for big files', async () => {
-  assert.equal(PRELOAD_LANES, 64, 'the knee measured on 2026-12-12 (store.js comment)');
+test('(fork) store: a fixed lane count runs that many small files at once plus one lane for big files', async () => {
   const small = Array.from({ length: 150 }, (_, i) => [`/assets/ui/s${i}.png`, `small ${i}`]);
   const bigBody = 'B'.repeat(BIG_FILE_BYTES + 1);
   const fx = fixture([...small, ['/assets/ui/big.png', bigBody]]);
   const sizes = new Map(fx.manifest.files.map((f) => [f.path, f.size]));
   const t = trackingFetcher(fx, (url) => sizes.get(url.split('?')[0]));
-  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher: t.fetcher, origin: ORIGIN });
-  assert.equal(st.smallLanes, PRELOAD_LANES, 'the page builds its store with the default');
+  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher: t.fetcher, origin: ORIGIN, smallLanes: MAX_LANES });
   const res = await st.download({ packs: ['visual'] });
   assert.equal(res.complete, true);
   assert.equal(res.packs.visual.doneFiles, 151);
-  assert.equal(t.maxSmall, PRELOAD_LANES, 'every small-file lane runs at once');
-  assert.equal(t.max, PRELOAD_LANES + 1, 'the big file runs on its own lane beside them');
+  assert.equal(t.maxSmall, MAX_LANES, 'every small-file lane runs at once');
+  assert.equal(t.max, MAX_LANES + 1, 'the big file runs on its own lane beside them');
+});
+
+test('(fork) store: by default the lanes adapt: a run starts on START_LANES and grows while the rate rises', async () => {
+  const small = Array.from({ length: 400 }, (_, i) => [`/assets/ui/s${i}.png`, `small file ${i}`]);
+  const fx = fixture(small);
+  const sizes = new Map(fx.manifest.files.map((f) => [f.path, f.size]));
+  // a clock that moves 50 ms per finished file: each window (1 s) sees 20 files, and more lanes finish more per window
+  let clock = 0;
+  const t = trackingFetcher(fx, (url) => sizes.get(url.split('?')[0]));
+  const fetcher = async (url, init) => { const r = await t.fetcher(url, init); clock += 50 / Math.max(1, t.now + 1); return r; };
+  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher, origin: ORIGIN, now: () => clock });
+  assert.equal(st.smallLanes, 'auto', 'the page builds its store with the adaptive default');
+  const res = await st.download({ packs: ['visual'] });
+  assert.equal(res.complete, true);
+  const h = st.lanes.history;
+  assert.ok(h.length >= 1, 'the controller decided at least once');
+  assert.equal(h[0].from, START_LANES, 'the first window runs START_LANES lanes');
+  assert.ok(t.maxSmall > START_LANES, `it grew past the start (${t.maxSmall} at once)`);
+  assert.ok(t.maxSmall <= MAX_LANES);
 });
 
 test('(fork) store: the small-file lanes hold at most SMALL_INFLIGHT_BYTES in flight (big small files wait)', async () => {
@@ -296,19 +314,44 @@ test('(fork) store: the small-file lanes hold at most SMALL_INFLIGHT_BYTES in fl
   const files = Array.from({ length: 14 }, (_, i) => [`/assets/ui/m${i}.png`, String.fromCharCode(65 + i).repeat(size)]);
   const fx = fixture(files);
   const t = trackingFetcher(fx, () => size);
-  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher: t.fetcher, origin: ORIGIN });
+  const st = new PreloadStore(fx.manifest, { caches: memoryCaches(), fetcher: t.fetcher, origin: ORIGIN, smallLanes: MAX_LANES });
   const res = await st.download({ packs: ['visual'] });
   assert.equal(res.complete, true, 'every file still arrives');
   assert.ok(t.maxBytes <= SMALL_INFLIGHT_BYTES, `${t.maxBytes} bytes in flight`);
   assert.equal(t.max, Math.floor(SMALL_INFLIGHT_BYTES / size), 'as many as fit the budget run at once');
 });
 
-test('(fork) page: the download has no lower lane limit in a match (the player asked for it; the user, 2026-12-12)', () => {
+test('(fork) page: the download has no fixed limit in a match; it hands the controller the page\'s device signals', () => {
   const src = fs.readFileSync(path.join(ROOT, 'public/js/resources/index.js'), 'utf8');
   const run = src.slice(src.indexOf('async function run('), src.indexOf('export function installPreload('));
-  assert.match(run, /st\.download\(\{/);
-  assert.doesNotMatch(run, /laneLimit|selectRoute|'game'/, 'no route-based limit');
-  assert.match(src, /new PreloadStore\(parseManifest\([^)]*\)\)\)/, 'the store keeps its full-speed default lanes');
+  assert.match(run, /st\.download\(\{[\s\S]*pressure: device\.pressure/);
+  assert.match(run, /finally \{\s*device\.stop\(\);/, 'the sampler stops with the run');
+  assert.doesNotMatch(run, /laneLimit|'game'/, 'no route-based lane limit');
+  assert.match(src, /new PreloadStore\(parseManifest\([^)]*\)\)\)/, 'the store keeps its adaptive default');
+});
+
+test('(fork) page: devicePressure reports the timers\' lateness (p95), null once the tab was hidden, the match flag', () => {
+  let now = 0;
+  const pending = [];
+  const g = { performance: { now: () => now, memory: { usedJSHeapSize: 50, jsHeapSizeLimit: 100 } }, document: { visibilityState: 'visible' },
+    setTimeout: (fn) => { pending.push(fn); return pending.length; }, clearTimeout: () => { pending.length = 0; } };
+  const d = devicePressure(g);
+  // 19 ticks on time, one 300 ms late
+  for (let i = 0; i < 20; i++) { now += 100 + (i === 10 ? 300 : 0); pending.shift()(); }
+  let p = d.pressure();
+  assert.equal(p.lagMs, 300, 'p95 of 20 samples is the worst one here');
+  assert.equal(p.heap, 0.5);
+  assert.equal(p.match, false);
+  g.document.visibilityState = 'hidden';
+  now += 1000; pending.shift()();
+  g.document.visibilityState = 'visible';
+  now += 100; pending.shift()();
+  assert.equal(d.pressure().lagMs, null, 'a hidden tab\'s timers are slowed on purpose: no verdict');
+  now += 100; pending.shift()();
+  p = d.pressure();
+  assert.equal(p.lagMs, 0);
+  d.stop();
+  assert.equal(pending.length, 0, 'stop() ends the sampler');
 });
 
 test('store: removePacks deletes one voice pack', async () => {

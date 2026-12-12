@@ -476,6 +476,7 @@
         "public/js/assetPack.js",
         "public/js/dataUrls.js",
         "public/js/loadLater.js",
+        "public/js/resources/**",
         "public/sw.js"
       ],
       "why": "asset manifests, preload and caching",

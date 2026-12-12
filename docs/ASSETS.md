@@ -1038,12 +1038,24 @@ Settings ▸ Preload Assets keeps the assets on the player's disk, so nothing do
 - **Download** (public/js/resources/store.js): one Cache Storage cache, keyed by path; each entry carries the hash of
   its bytes in an `X-SP-Resource` header (no shared index, so the page and the worker never overwrite each other). Files are fetched as `<path>?v=<hash>` (audio through `/media/…`), which files.js marks immutable, so
   Cloudflare caches each version and the VPS sends it once per edge. `cache: 'no-store'` avoids a second copy in the HTTP
-  cache. Size and SHA-1 are checked before a file is stored; (fork) 64 lanes for small files (`PRELOAD_LANES`, at most
-  32 MiB in flight, `SMALL_INFLIGHT_BYTES`) plus 1 for files over 4 MiB, everywhere, matches included: only the
-  player's Start begins a download, and a page load only resumes it (the user, 2026-12-12). The files are tiny (median
-  ~11 KB), so a run is bound by round trips: 64 lanes was the knee of a measured curve through Cloudflare (store.js
-  comment; 4 → 64 lanes took a 1 500-file subset from ~18 s to ~3 s); Web Lock so only one tab downloads. Outdated entries are deleted first, and entries the
+  cache. Size and SHA-1 are checked before a file is stored; Web Lock so only one tab downloads. Files over 4 MiB get
+  one lane; (fork) the small files as many as the device and connection carry, decided while the run goes, everywhere,
+  matches included: only the player's Start begins a download, and a page load only resumes it (the user, 2026-12-12:
+  "determined dynamically based on how much the user device can handle"). Within a pack the files go in hash order (a
+  fixed shuffle), so every second sees the same mix of sizes. Outdated entries are deleted first, and entries the
   manifest no longer lists only after a complete run. `navigator.storage.persist()` + `estimate()` before starting.
+- **Lane controller** (fork, public/js/resources/lanes.js; the page's signals: resources/index.js `devicePressure`):
+  start at 8 lanes; every window (≥ 1 s and ≥ one file per lane) compare the small files' bytes per second with the
+  window before; double while a doubling gains ≥ 10 % (8 → 16 → 32 → 64, the ceiling); when it gains less, go back to
+  the count before it and hold; after 15 windows probe one doubling again. Back off (halve, never under 2) when the
+  device struggles: a failed file, the page's timers late by > 100 ms at p95 (> 33 ms during a match, two frames at
+  60 fps: the game's own responsiveness), the JS heap over 85 % of its limit, or, while holding, files taking over twice
+  as long with no gain in rate. Windows at the run's tail and while the tab is hidden decide nothing. At most 32 MiB of
+  small files in flight (`SMALL_INFLIGHT_BYTES`). The bounds come from fixed counts measured through Cloudflare (store.js
+  comment: 4 lanes ~18 s, 64 lanes ~3 s for the same 1 500 files; 128 only ~5 % faster than 64). Observed: a desktop on
+  a fast line reaches 64 in 3 s; a phone-sized profile on a throttled 1.2 MB/s line settles at 16 and is as fast as a
+  fixed 64; in a match against a local server it holds 16, with the game's ping 2 / 9 ms (p50 / p95) where a fixed 64
+  gave 27–34 / 63–77 ms.
 - **Worker** (public/resource-sw.js, classic): answers GET `/assets/**`, `/fonts/**`, `/media/**` without a query from
   the cache, but only files whose stored hash equals the current manifest's (re-read at most once a minute, on page
   loads), with Range support; everything else goes to the network. A file the game fetches that is not saved yet is
@@ -1055,7 +1067,8 @@ Settings ▸ Preload Assets keeps the assets on the player's disk, so nothing do
 
 `node --test test/resources.test.js` covers the path rules (and the worker's copy of them), the manifest and its HTTP
 route, the store against an in-memory Cache Storage (download, resume, changed files, bad checksum, abort, full disk,
-removing a pack), the worker's answers and its saving of fetched files, and the voice-pack default.
+removing a pack, the lanes and the in-flight budget), the worker's answers and its saving of fetched files, and the
+voice-pack default; (fork) `test/resource-lanes.test.js` the lane controller (growth, knee, re-probe, the back-offs).
 
 ## Licensing and credits
 
