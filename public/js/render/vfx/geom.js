@@ -47,9 +47,12 @@ export class FrameData {
     this.mesh = new Float32Array(MESH_STRIDE * 256); this.nm = 0;
     this.strip = new Float32Array(STRIP_STRIDE * 4096); this.ns = 0;
     this.index = new Uint32Array(8192); this.ni = 0;
+    // (fork, 2026-12-13) the GPU-expanded particles (render/vfx/gpuparticles.js): raw records, system records, the
+    // persistent curve store; `gpu` true when the frame's renderer runs the expansion pass
+    this.raw = null; this.ng = 0; this.dyn = null; this.nd = 0; this.store = null; this.gpu = false;
   }
 
-  reset() { this.nq = 0; this.nm = 0; this.ns = 0; this.ni = 0; }
+  reset() { this.nq = 0; this.nm = 0; this.ns = 0; this.ni = 0; this.ng = 0; this.nd = 0; }
 
   quads(n) {
     const need = (this.nq + n) * QUAD_STRIDE;
@@ -219,6 +222,12 @@ function sortOrder(ps, mode, cam) {
   } else if (mode === 2) _idx.sort((a, b) => ps.age[a] - ps.age[b]);   // oldest in front: youngest drawn first
   else if (mode === 3) _idx.sort((a, b) => ps.age[b] - ps.age[a]);     // youngest in front: oldest drawn first
   return n;
+}
+
+/** The draw order of system ps's particles (indices; valid until the next call). */
+export function particleOrder(ps, mode, cam) {
+  sortOrder(ps, mode, cam);
+  return _idx;
 }
 
 const _pl = [0, 0, 0];

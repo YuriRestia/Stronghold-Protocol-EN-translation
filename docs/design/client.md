@@ -222,7 +222,13 @@ history and the open points: DESIGN §32.14.25.
   mesh-instance records (`geom.js` QUAD_STRIDE 28 / MESH_STRIDE 32 floats, whole RGBA texels) go up as two float
   textures, and the vertex shader reads its record at `u_instBase` + `gl_InstanceID` (`glsl.js INST_FETCH`): a draw
   sets one uniform instead of eight or nine attribute pointers and a buffer bind ((fork, 2026-12-13, §37.120) each kind's
-  texture is a ring of four used one a frame, `gl.js INST_RING`) (the base-instance extension that
+  texture is a ring of four used one a frame, `gl.js INST_RING`). (fork, 2026-12-13, §37.121) Billboard, stretched,
+  horizontal and vertical particles without custom streams are expanded on the GPU (`gpuparticles.js`): the CPU writes
+  a raw record per particle (position, velocity, age, life, start size, roll, start colour, seeds) and a few texels per
+  system, and a fragment pass renders the quad records geom.js would build — curves from their 64-sample tables, the
+  sheet frame, `hashRand` / `unityRand` on 32-bit integers — into the instance texture after the CPU-built ones (`gquad`
+  entries, moved there by `system.js _prepare`); mesh particles, custom streams, fixed gradients and the illustrations'
+  effects keep `buildParticles`; dev `&gpufx=0` (the base-instance extension that
   would do it is a draft Chrome does not offer by default). A texture unit, a VAO or a sampler uniform is set again
   only when the draw wants another (`gl.js draw`): the same pixels, fewer GL calls for the ~550 draws of a crowded
   frame. (fork, 2026-12-13, §37.118) An effect's frame does only the work its drawn nodes need: world matrices for the

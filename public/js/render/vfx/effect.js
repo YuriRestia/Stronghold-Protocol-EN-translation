@@ -36,6 +36,7 @@ import { compileMaterial } from './materials.js';
 import { GradientLut, evalCurve } from './curves.js';
 import { quatEuler, quatMul, quatNormalize, quatAxis, mat4, mat4Trs, mat4Mul, mat4Scale } from './math.js';
 import { streamLayout, buildParticles, buildMeshInstance, buildRibbon, buildParticleTrails, buildSkinned, linePoints, skinStride } from './geom.js';
+import { gpuParticlesOk, buildParticlesGpu } from './gpuparticles.js';
 
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const on = (v) => v === true || v === 1;
@@ -942,6 +943,8 @@ export class Effect {
         const info = ris[i] || (ris[i] = Object.assign({}, r));
         info.meshData = e.meshKey && this.lib ? this.lib.mesh(e.meshKey) : null;
         info.tint = tint;
+        // (fork, 2026-12-13) expanded on the GPU when the frame's renderer can and the system allows it (gpuparticles.js)
+        if (fd.gpu && gpuParticlesOk(s, info)) return buildParticlesGpu(s, info, cam, fd);
         return buildParticles(s, info, cam, fd, frameNo);
       }
       case 'trailmod': {

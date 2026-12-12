@@ -23,6 +23,7 @@
 import { vertexSource, fragmentSource, DEPTH_VS, DEPTH_FS, LOC, INST_ROW } from './glsl.js';
 import { QUAD_STRIDE, MESH_STRIDE, STRIP_STRIDE } from './geom.js';
 import { unpackRaw } from '../spineskin.js';
+import { ParticleExpander } from './gpuparticles.js';
 import { BLEND, UNIFORM_DEFAULTS } from './materials.js';
 
 // (fork) instance textures per kind, used in turn one a frame: a GPU up to INST_RING − 1 frames behind never makes the
@@ -57,6 +58,8 @@ export class FxGL {
     // go into a texture the GPU may still read for an earlier frame, which made the upload wait for the GPU
     this.instQuad = { tex: null, ring: [], k: -1 };
     this.instMesh = { tex: null, ring: [], k: -1 };
+    // (fork, 2026-12-13) the battle's particles expanded on the GPU (gpuparticles.js); not an illustration's FxGL
+    this.expander = this.rtAlpha ? null : new ParticleExpander(gl);
     this._init();
   }
 
@@ -401,11 +404,22 @@ export class FxGL {
     return m;
   }
 
-  /** Upload a frame's geometry (geom.js FrameData). */
-  upload(fd) {
+  /**
+   * Upload a frame's geometry (geom.js FrameData); (fork, 2026-12-13) its GPU-expanded particles rendered after the
+   * CPU-built quads (gpuparticles.js; `cam` the frame's geom.js cameraBasis).
+   */
+  upload(fd, cam = null) {
     const gl = this.gl;
-    if (fd.nq || fd.nm) unpackRaw(gl);   // floats as they are (Pixi may have left UNPACK_PREMULTIPLY_ALPHA on)
-    if (fd.nq) this._instUpload(this.instQuad, fd.quad, fd.nq * QUAD_STRIDE / 4);
+    if (fd.nq || fd.nm || fd.ng) unpackRaw(gl);   // floats as they are (Pixi may have left UNPACK_PREMULTIPLY_ALPHA on)
+    const qt = fd.nq * QUAD_STRIDE / 4;
+    if (fd.nq || fd.ng) this._instUpload(this.instQuad, fd.quad, qt, qt + fd.ng * QUAD_STRIDE / 4);
+    if (fd.ng && this.expander && cam) {
+      try { this.expander.run(fd, cam, this.instQuad.tex, qt, this.instQuad.ring[this.instQuad.k].rows); } catch (err) {
+        // the CPU path from the next frame on (this frame's expanded quads are left unwritten)
+        this.expander.ok = false;
+        console.warn('[fx] GPU particles unavailable', err);
+      }
+    }
     if (fd.nm) this._instUpload(this.instMesh, fd.mesh, fd.nm * MESH_STRIDE / 4);
     if (fd.ns) { gl.bindBuffer(gl.ARRAY_BUFFER, this.stripVbo); gl.bufferData(gl.ARRAY_BUFFER, fd.strip.subarray(0, fd.ns * STRIP_STRIDE), gl.STREAM_DRAW); }
     if (fd.ni) {
@@ -418,11 +432,11 @@ export class FxGL {
 
   /**
    * (fork) A frame's records (`texels` RGBA texels of `data`) into an instance texture, INST_ROW texels a row: whole rows,
-   * then the last row's part, into the ring's next texture (`it.tex` from then on). A texture grows (doubling) and is
-   * never shrunk.
+   * then the last row's part, into the ring's next texture (`it.tex` from then on), with room for `room` texels. A
+   * texture grows (doubling) and is never shrunk.
    */
-  _instUpload(ring, data, texels) {
-    const gl = this.gl, W = INST_ROW, rows = Math.ceil(texels / W);
+  _instUpload(ring, data, texels, room = texels) {
+    const gl = this.gl, W = INST_ROW, rows = Math.ceil(Math.max(texels, room) / W);
     ring.k = (ring.k + 1) % INST_RING;
     const it = ring.ring[ring.k] || (ring.ring[ring.k] = { tex: null, rows: 0 });
     gl.activeTexture(gl.TEXTURE0 + this.instUnit);
@@ -695,6 +709,7 @@ export class FxGL {
     for (const t of Object.values(this.defaults)) gl.deleteTexture(t);
     for (const b of [this.cornerVbo, this.cornerIbo, this.stripVbo, this.stripIbo, this.hfVbo]) if (b) gl.deleteBuffer(b);
     for (const r of [this.instQuad, this.instMesh]) for (const it of r.ring) if (it.tex) gl.deleteTexture(it.tex);
+    if (this.expander) this.expander.destroy();
     for (const v of [this.quadVao, this.stripVao, this.hfVao]) if (v) gl.deleteVertexArray(v);
     if (this.depthProg) gl.deleteProgram(this.depthProg);
     if (this.grabTex) { gl.deleteTexture(this.grabTex); this.grabTex = null; this.grabVp = null; }

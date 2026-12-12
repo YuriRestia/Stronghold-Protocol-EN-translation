@@ -78,6 +78,7 @@ async function main() {
 
   await assets.ready?.();
   const ofx = new OfficialFx({ P, renderer: app.renderer, assets, cam: () => cam, heightAt: () => 0, tier: q.get('tier') === 'lite' ? 'lite' : 'full' });
+  if (q.get('gpufx') === '0') ofx.gpuParticles = false;   // (fork) &gpufx=0: every particle built on the CPU
   ofx.setGround(() => 0, 'flat');
   const markers = new P.Graphics();
   app.stage.addChild(ofx.ground, markers, ofx.over);
