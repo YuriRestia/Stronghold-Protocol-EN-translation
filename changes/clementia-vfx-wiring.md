@@ -15,6 +15,13 @@
 - Her first talent's hit effect now plays on a target when its bonus damage triggers.
 - Flying left, the pod is drawn upright instead of upside down.
 
+### Clementia's missing skill sounds
+
+- Her S2 pod launch and whirlpool, her S3 mark and the fall and impact of each of its three strikes, S3's closing
+  sound when its last bombardment is spent, and her first talent's hit now play their official sounds. Before, all of
+  them were silent.
+- Delayed parts of an operator's effect sounds now follow the battle speed, as enemy ones already did.
+
 Kind: player
 
 Server cost:

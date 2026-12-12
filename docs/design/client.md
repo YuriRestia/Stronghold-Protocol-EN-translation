@@ -1140,6 +1140,12 @@ kit decides, following the client's buff graphs): one clip drawn by its bank's w
 tracked and played on its own voices (the banks are `important` on their own mixer group: the battle limiter's
 32-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
 also holds its loop until the skill ends, she dies or the field changes (0.2 s fade, the official ctrlStopFadetime).
+(fork, 2026-12-12) An operator's kit-fx sounds (`fxSounds`, tools/assets/plan.mjs FX_SOUND_BANKS) wait their parts'
+`after` in battle seconds too (`_playParts` divides by the playback rate, as enemy moments do), and an operator's
+effect can carry its own sound (`keySounds`, plan.mjs OPERATOR_KEY_SOUND_BANKS, played by `fxKey` when the effect
+starts, as ENEMY_KEY_SOUND_BANKS for enemies): 克莱门莎's S2 pod launch and whirlpool, S3 mark and its three strikes'
+fall / impact (the projectile's PeriodicAudioSignalBehaviours, 0.5 s / 1 s then every 1 s, 3 times), S3's last-bullet
+close and talent 1's hit.
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill

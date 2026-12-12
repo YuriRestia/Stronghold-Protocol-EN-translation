@@ -1588,11 +1588,14 @@ export class AudioManager {
   }
 
   _playParts(e, gain) {
+    // (fork, 2026-12-12) a part's `after` is battle seconds (an official behaviour's `_preDelay` / `_delay`, plan.mjs
+    // FX_SOUND_BANKS), divided by the battle's playback rate as _enemyMoment does: at 2× it waits half
+    const speed = this._battleRate();
     for (const p of [e, ...(Array.isArray(e?.also) ? e.also : [])]) {
       if (typeof p?.url !== 'string') continue;
       if (!(p.after > 0)) { this._playBank(p.url, p.pool, gain); continue; }
       const token = this.poolFieldToken;
-      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain); }, p.after * 1000);
+      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain); }, p.after * 1000 / speed);
     }
   }
 
