@@ -5,21 +5,26 @@
 //   node scripts/release.mjs                 the release (asks before anything unusual)
 //   node scripts/release.mjs --dry-run       every read-only step against the real servers, then the plan: nothing is
 //                                            committed, pushed, uploaded or prepared
-//   node scripts/release.mjs --skip-ci       ship without waiting for GitHub's checks
+//   node scripts/release.mjs --skip-ci       ship without looking at GitHub's checks (the code is untested as far as it knows)
 //   node scripts/release.mjs --forget-sudo   delete the remembered sudo password(s) (scripts/release-sudo.mjs)
 //   node scripts/release.mjs --english-only h1,p3   ship those update news lines in English in every language for now
 //                                            (the lines a release stopped on for missing translations; step 1)
 //   options: --hosts spa,usspa:no-art (default; SP_DEPLOY_HOSTS) · --ci-timeout <minutes> (default 45)
 //
 // Steps, in order; the first failure stops the release with what to do, and each step prints what it changed:
-//   0. checks: on dev-0.2, no uncommitted change to tracked files, nothing on GitHub's dev-0.2 that this PC lacks
+//   0. checks: on dev-0.2, no uncommitted change to tracked files, nothing on GitHub's dev-0.2 that this PC lacks; and
+//      (fork, 2026-12-12) the full CI run of the staging commit this release contains (every staging push runs the full
+//      tier, docs/CI.md): red or missing stops here, before the changelog and the news, unless --skip-ci
 //   1. the changelog fragments folded into FORK-CHANGELOG.md (tools/changelog.mjs --write), shown and committed; and
 //      the lobby's live update news in every language, drafted from their News blocks (scripts/release-news.mjs):
 //      edited in Notepad, checked, saved in logs/; a line left without translations stops it (kept for the rerun),
 //      unless --english-only names it. It goes live only with the news command printed at the end, after you activate. Nothing to fold: goes on.
 //   2. dev-0.2 pushed to origin (only dev-0.2: the script pushes nothing else)
-//   3. GitHub's checks (CI) on the pushed commit, read with `gh`: waits up to --ci-timeout. Not green: stops, unless
-//      you answer y to "ship anyway?" or passed --skip-ci.
+//   3. GitHub's checks (CI), read with `gh`. A release that is a staging commit's code with only the changelog fold on
+//      top: that commit's full run decides; green goes on at once (the run the dev-0.2 push starts is not waited for),
+//      running waits up to --ci-timeout, red or missing stops (only --skip-ci goes past it). A release with other
+//      changes (merged into dev-0.2 another way): the checks on the pushed commit, waiting up to --ci-timeout; not
+//      green stops, unless you answer y to "ship anyway?" or passed --skip-ci.
 //   4. the art on the art server (the first host without :no-art; the US serves no art), file by file against its
 //      own list (scripts/release-art.mjs): uploads only what it lacks or has at another size, the 4 shared lists only
 //      when their content differs, re-checks and repeats (at most 3 rounds), then the gate: every file of the
@@ -144,6 +149,88 @@ export function ciShips(state, { skipCi = false, override = false } = {}) {
   return override === true;
 }
 
+// (fork, 2026-12-12) Every push to `staging` runs the full CI tier (.github/workflows/ci.yml, docs/CI.md). A release
+// whose code is exactly a staging commit's checks THAT run (step 0, again in step 3) instead of waiting for the run its
+// own dev-0.2 push starts: green ships at once, running waits, red or missing stops.
+
+/** The branch whose push runs the full tier a release checks. */
+export const STAGING = 'staging';
+/** The ci.yml job that sums up the full tier (`full CI`): green only when every job of the tier passed. */
+export const FULL_CI_JOB = 'full CI';
+
+/**
+ * The files a release brings that staging's commit does not have, the release's own changelog fold aside (step 1
+ * commits FORK-CHANGELOG.md and changes/ only). Empty: the release is that commit's tested code.
+ * @param {string[]} files `git diff --name-only <staging commit> <release commit>`
+ */
+export function untestedFiles(files) {
+  return (files || []).filter((f) => f && f !== 'FORK-CHANGELOG.md' && !f.startsWith('changes/'));
+}
+
+/**
+ * The full-tier ci.yml run of one commit, from `gh run list --workflow ci.yml --commit <sha> --json
+ * databaseId,headSha,headBranch,event,status,conclusion,url,createdAt`: the newest push run of staging or dev-0.2, or
+ * one run by hand (all three run the full tier; a feature/** push or a pull request into another branch runs the quick one).
+ * @param {any[]} runs @param {string} sha @returns {any|null}
+ */
+export function fullTierRun(runs, sha) {
+  const full = (r) => r?.headSha === sha && (r.event === 'workflow_dispatch' || (r.event === 'push' && (r.headBranch === STAGING || r.headBranch === BRANCH)));
+  return (runs || []).filter(full).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0] || null;
+}
+
+/**
+ * That run's state from its jobs (`gh run view <id> --json jobs`). green: finished and its `full CI` job passed; red:
+ * finished otherwise, with the jobs that did not pass (a skipped job is fine: the other tier's); running; none: no run.
+ * @param {any|null} run @param {{ name: string, status: string, conclusion: string }[]} [jobs]
+ * @returns {{ state: 'none'|'running'|'red'|'green', failed: string[] }}
+ */
+export function fullTierState(run, jobs = []) {
+  if (!run) return { state: 'none', failed: [] };
+  if (run.status !== 'completed') return { state: 'running', failed: [] };
+  // ci.yml's concurrency: a newer push to the same branch cancels the running one (every job then reads "cancelled")
+  if (run.conclusion === 'cancelled') return { state: 'red', failed: ['the run was cancelled (a newer push to the branch stops a running one): re-run it on GitHub, or release the newer commit'] };
+  const failed = jobs.filter((j) => j.status === 'completed' && !OK_CONCLUSIONS.has(j.conclusion)).map((j) => `${j.name} (${j.conclusion})`);
+  const sum = jobs.find((j) => j.name === FULL_CI_JOB);
+  if (sum?.conclusion === 'success' && !failed.length) return { state: 'green', failed: [] };
+  return { state: 'red', failed: failed.length ? failed : [`${FULL_CI_JOB} (${sum ? sum.conclusion || sum.status : `no ${FULL_CI_JOB} job: the run was cancelled or is not a full-tier run`})`] };
+}
+
+/**
+ * Read the full-tier CI of one commit with `gh` (read-only). Also used by the staging server's deploy (stronghold-en-
+ * private tools/staging.mjs), which only prints it. Never throws: a gh problem is `{ state: 'unknown', error }`.
+ * @param {string} repo `owner/name` @param {string} sha
+ * @param {{ run?: (args: string[]) => { status: number|null, stdout: string, stderr?: string, error?: Error } }} [io]
+ * @returns {{ state: 'none'|'running'|'red'|'green'|'unknown', failed: string[], run: any|null, error?: string }}
+ */
+export function readFullTierCi(repo, sha, io = {}) {
+  const run = io.run || ((args) => spawnSync('gh', args, { encoding: 'utf8', windowsHide: true, maxBuffer: CAPTURE_MAX, timeout: 60_000 }));
+  const json = (args) => {
+    const r = run(args);
+    if (r.error) return { error: `gh did not run (${r.error.message}); install GitHub CLI and sign in` };
+    if (r.status !== 0) return { error: String(r.stderr || '').trim().split('\n').slice(-2).join(' ') || `gh exit ${r.status}` };
+    try { return { value: JSON.parse(r.stdout) }; } catch { return { error: 'gh printed no JSON' }; }
+  };
+  const list = json(['run', 'list', '-R', repo, '--workflow', 'ci.yml', '--commit', sha, '-L', '20', '--json', 'databaseId,headSha,headBranch,event,status,conclusion,url,createdAt']);
+  if (list.error) return { state: 'unknown', failed: [], run: null, error: list.error };
+  const r = fullTierRun(list.value, sha);
+  if (!r || r.status !== 'completed') return { ...fullTierState(r), run: r };
+  const view = json(['run', 'view', String(r.databaseId), '-R', repo, '--json', 'jobs']);
+  if (view.error) return { state: 'unknown', failed: [], run: r, error: view.error };
+  return { ...fullTierState(r, view.value?.jobs || []), run: r };
+}
+
+/** One line for a full-tier CI result (the release and the staging deploy print it). @param {ReturnType<typeof readFullTierCi>} ci */
+export function fullTierLine(ci) {
+  const link = ci.run?.url ? `  ${ci.run.url}` : '';
+  switch (ci.state) {
+    case 'green': return `green: every job of the full tier passed${link}`;
+    case 'running': return `still running${link}`;
+    case 'red': return `RED: ${ci.failed.join(', ')}${link}`;
+    case 'none': return 'no full CI run for this commit (was it pushed to staging? are Actions on?)';
+    default: return `could not be read: ${ci.error}`;
+  }
+}
+
 /**
  * The fold step: fold when there are fragments, else say so and go on.
  * @param {string[]} fragments file names in changes/ (README.md excluded)
@@ -235,7 +322,45 @@ function preflight(o) {
   if (!repo) stop('origin is not a GitHub repository');
   say(`  ${BRANCH} here: ${git(o.root, ['log', '-1', '--format=%s', local])}`);
   say(`  GitHub (${repo}): ${remote === local ? 'the same commit' : remote ? `${ahead} commit(s) behind this PC` : `no ${BRANCH} yet`}`);
-  return { local, remote, ahead, repo };
+  const staging = stagingPreflight(o, repo, local);
+  return { local, remote, ahead, repo, staging };
+}
+
+/**
+ * (fork) Is this release staging's tested code? The newest staging commit it contains (merge-base with GitHub's
+ * staging), the files it brings beyond that commit (the changelog fold aside) and that commit's full-tier CI run.
+ * null: GitHub has no staging branch, or it shares nothing with this commit.
+ */
+function stagingState(o, repo, sha, { fetch = true } = {}) {
+  if (fetch && git(o.root, ['fetch', '--quiet', 'origin', `+refs/heads/${STAGING}:refs/remotes/origin/${STAGING}`], { allowFail: true }) === null) return null;
+  const base = git(o.root, ['merge-base', sha, `refs/remotes/origin/${STAGING}`], { allowFail: true });
+  if (!base) return null;
+  const untested = untestedFiles((git(o.root, ['diff', '--name-only', base, sha]) || '').split('\n'));
+  return { base, subject: git(o.root, ['log', '-1', '--format=%h %s', base]), untested, ci: readFullTierCi(repo, base) };
+}
+
+const listFiles = (files, max = 8) => `${files.slice(0, max).join(', ')}${files.length > max ? ` … ${files.length - max} more` : ''}`;
+const UNTESTED_WORDS = 'this release ships code no CI run was checked for: it is UNTESTED as far as this release knows';
+
+/** Step 0's part: staging's CI, shown; red or missing stops here, before the changelog and the news are done. */
+function stagingPreflight(o, repo, local) {
+  if (o.skipCi) { say(`  CI: --skip-ci: ${UNTESTED_WORDS}`); return null; }
+  const st = stagingState(o, repo, local);
+  if (!st) { say(`  CI: GitHub has no ${STAGING} branch in common with this commit: step 3 waits for the run of the ${BRANCH} push`); return null; }
+  say(`  ${STAGING}'s commit in this release: ${st.subject}`);
+  say(`  its full CI: ${fullTierLine(st.ci)}`);
+  if (st.untested.length) {
+    say(`  this release also has ${st.untested.length} changed file(s) that commit lacks (merged into ${BRANCH} another way): ${listFiles(st.untested)}`);
+    say(`  so step 3 waits for the CI run of the ${BRANCH} push, as before`);
+    return st;
+  }
+  if (st.ci.state === 'red' || st.ci.state === 'none') {
+    const why = st.ci.state === 'red' ? `${STAGING}'s full CI failed: ${st.ci.failed.join(', ')}${st.ci.run?.url ? ` (${st.ci.run.url})` : ''}` : `${STAGING}'s commit has no full CI run`;
+    if (o.dryRun) say(`  (dry run) a real release stops here: ${why}`);
+    else stop(`${why}. Nothing was changed. Fix it on ${STAGING} and merge again, or re-run the run on GitHub; --skip-ci releases it untested.`);
+  } else if (st.ci.state === 'running') say(`  still running: the release goes on and waits for it in step 3 (the ${BRANCH} push's own run is not waited for)`);
+  else if (st.ci.state === 'unknown') say('  step 3 reads it again');
+  return st;
 }
 
 // -- step 1 ------------------------------------------------------------------------------------------------------
@@ -301,9 +426,41 @@ function ghRuns(repo) {
 
 const showCi = (d) => d.runs.map((r) => `    ${r.workflowName}: ${r.status === 'completed' ? r.conclusion : r.status}  ${r.url}`).join('\n');
 
+/**
+ * (fork) Step 3 when the release is exactly a staging commit's code: that commit's full-tier run decides. green ships
+ * at once (the dev-0.2 push's own run is not waited for); running waits up to --ci-timeout; red, missing or still
+ * running at the end stops. @returns {Promise<string>} the CI word of the summary line
+ */
+async function stagingCiStep(o, pre, st) {
+  say(`  the code of ${STAGING}'s commit ${st.subject} (only the changelog fold on top): its full CI run decides`);
+  let ci = st.ci;
+  if (o.dryRun) { say(`  (dry run) ${fullTierLine(ci)}`); return `${STAGING} ${ci.state}`; }
+  const t0 = Date.now(), until = t0 + o.ciTimeoutMin * 60_000;
+  let last = '';
+  for (;;) {
+    const line = fullTierLine(ci);
+    if (line !== last) { say(`  [${Math.floor((Date.now() - t0) / 60_000)} min] ${line}`); last = line; }
+    if (ci.state === 'green' || ci.state === 'red' || ci.state === 'none') break;
+    if (Date.now() > until) break;
+    await sleep(CI_POLL_MS);
+    ci = readFullTierCi(pre.repo, st.base);
+  }
+  if (ci.state === 'green') { say(`  CI green (${STAGING}'s full run): not waiting for the run of the ${BRANCH} push`); return `green (${STAGING}'s run)`; }
+  const why = ci.state === 'red' ? `${STAGING}'s full CI failed: ${ci.failed.join(', ')}${ci.run?.url ? ` (${ci.run.url})` : ''}`
+    : ci.state === 'none' ? `${STAGING}'s commit has no full CI run`
+      : `${STAGING}'s full CI is not green after ${o.ciTimeoutMin} min (${fullTierLine(ci)})`;
+  stop(`${why}. Nothing was prepared (${BRANCH} is pushed; that changes nothing for players). Run the release again once it is green, or pass --skip-ci to release it untested.`);
+  return 'stopped';
+}
+
 async function ciStep(o, pre, sha) {
   head(3, "GitHub's checks (CI)");
-  if (o.skipCi) { say('  skipped (--skip-ci)'); return 'skipped'; }
+  if (o.skipCi) { say(`  skipped (--skip-ci): ${UNTESTED_WORDS}`); return 'skipped: UNTESTED'; }
+  if (pre.staging) {
+    const untested = sha === pre.local ? pre.staging.untested : untestedFiles((git(o.root, ['diff', '--name-only', pre.staging.base, sha]) || '').split('\n'));
+    if (!untested.length) return stagingCiStep(o, pre, pre.staging);
+    say(`  ${untested.length} changed file(s) that ${STAGING}'s commit lacks: waiting for the run of the ${BRANCH} push`);
+  }
   if (o.dryRun) {
     const pushed = pre.remote === sha;
     const target = pushed ? sha : pre.remote;
