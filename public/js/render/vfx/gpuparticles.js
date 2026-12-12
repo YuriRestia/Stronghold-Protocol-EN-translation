@@ -419,20 +419,49 @@ export class ParticleExpander {
     this.stat = { tex: null, rows: 0 };
     this.statSent = 0;
     this.runs = 0;
+    // the program builds from the start, off the main thread where the GL offers KHR_parallel_shader_compile: nothing
+    // asks for its status until the driver says it is done (ready()), so its link never stalls a frame — linked at its
+    // first use it cost a battle's first effects frame 427 ms (crew-docs/combat-render-gpu/data/lf-now.json slowGl)
+    this.parallel = this.ok ? gl.getExtension('KHR_parallel_shader_compile') : null;
+    this.building = null;
+    if (this.ok) {
+      try { this._start(); } catch { this.ok = false; }
+    }
+  }
+
+  _start() {
+    const gl = this.gl;
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const vs = sh(gl.VERTEX_SHADER, VS), fs = sh(gl.FRAGMENT_SHADER, FS);
+    const p = gl.createProgram();
+    gl.attachShader(p, vs); gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    this.building = { p, vs, fs };
+  }
+
+  /**
+   * True once the program is linked. While the driver still builds it (KHR_parallel_shader_compile's
+   * COMPLETION_STATUS_KHR, a query that never waits) false: the frame's particles take the CPU path.
+   */
+  ready() {
+    if (this.prog) return true;
+    if (!this.ok || !this.building) return false;
+    const gl = this.gl;
+    if (this.parallel && !gl.getProgramParameter(this.building.p, this.parallel.COMPLETION_STATUS_KHR)) return false;
+    try { this._init(); } catch (err) { this.ok = false; console.warn('[fx] GPU particles unavailable', err); return false; }
+    return true;
   }
 
   _init() {
     const gl = this.gl;
-    const sh = (type, src) => {
-      const s = gl.createShader(type);
-      gl.shaderSource(s, src); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('[gpuparticles] ' + gl.getShaderInfoLog(s));
-      return s;
-    };
-    const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('[gpuparticles] ' + gl.getProgramInfoLog(p));
+    const { p, vs, fs } = this.building;
+    this.building = null;
+    try {
+      for (const s of [vs, fs]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); gl.deleteProgram(p); throw new Error('[gpuparticles] ' + log); }
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { const log = gl.getProgramInfoLog(p); gl.deleteProgram(p); throw new Error('[gpuparticles] ' + log); }
+    } finally {
+      gl.deleteShader(vs); gl.deleteShader(fs);
+    }
     this.prog = p;
     const L = (n) => gl.getUniformLocation(p, n);
     this.u = { raw: L('uRaw'), dyn: L('uDyn'), stat: L('uStat'), base: L('uBase'), count: L('uCount'), camPos: L('uCamPos'), r: L('uR'), up: L('uU'), f: L('uF'), tanHalf: L('uTanHalf') };
@@ -447,7 +476,7 @@ export class ParticleExpander {
    */
   run(fd, cam, tex, base, rows) {
     const gl = this.gl;
-    if (!this.prog) this._init();
+    if (!this.ready()) throw new Error('[gpuparticles] the program is not built');
     this.k = (this.k + 1) % RING;
     const S = fd.store;
     // the data: new static texels (persistent), this frame's raw and system records (the rings' next textures)
@@ -506,6 +535,7 @@ export class ParticleExpander {
     if (!gl) return;
     for (const it of [...this.raw, ...this.dyn, this.stat]) if (it.tex) gl.deleteTexture(it.tex);
     if (this.prog) gl.deleteProgram(this.prog);
+    if (this.building) { gl.deleteProgram(this.building.p); gl.deleteShader(this.building.vs); gl.deleteShader(this.building.fs); }
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.fbo) gl.deleteFramebuffer(this.fbo);
   }

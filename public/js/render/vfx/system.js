@@ -443,7 +443,8 @@ export class OfficialFx {
     fd.reset();
     // (fork, 2026-12-13) billboard particles expanded on the GPU (gpuparticles.js) where the GL can; `gpuParticles`
     // false (app.js settings.gpuParticles, dev) keeps every one on the CPU
-    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ok);
+    // (the expansion program builds in the background: the CPU path until it is ready)
+    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ready());
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
