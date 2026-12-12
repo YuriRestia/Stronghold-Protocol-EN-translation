@@ -8,7 +8,27 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compileEffect } from '../../public/js/render/vfx/effect.js';
 import { TalentFx, stackVariant, stackCount } from '../../public/js/render/vfx/talentfx.js';
-import { STATE_BUFFS, FX_BINDINGS } from '../../public/js/render/vfx/skills.js';
+import { STATE_BUFFS, FX_BINDINGS, OWN_TOKEN_HITS } from '../../public/js/render/vfx/skills.js';
+import { SkillFx } from '../../public/js/render/vfx/skillfx.js';
+
+test("Morpheus's S1 hit plays on her own Corettons too (its selector takes ALLY tokens), never on other allies", () => {
+  assert.ok(OWN_TOKEN_HITS.has('skchr_morphs_1'));
+  const played = [];
+  const fake = { _play: (e, t) => { played.push([e.key, t.info.id]); return {}; }, _targetLoop: () => false, w: { ofx: {} } };
+  const own = { info: { id: 1 }, isEnemy: false };
+  const coretton = { info: { id: 5, summonerId: 1 }, isEnemy: false };
+  const otherAlly = { info: { id: 7 }, isEnemy: false };
+  const enemy = { info: { id: 9 }, isEnemy: true };
+  const a = { ability: 'MeleeAttack', aim: [], hit: [[{ key: 'morphs_skill_01_hit_01' }]], hitOpts: {}, node: null };
+  const win = (skillId) => ({ U: { v: own, skillId, tHit: [], atkN: 0 }, n: new Map() });
+  const hit = (w, t) => SkillFx.prototype._kitHit.call(fake, w, a, t);
+  const s1 = win('skchr_morphs_1');
+  assert.equal(hit(s1, enemy), true);
+  assert.equal(hit(s1, coretton), true, 'her 卡尔顿');
+  assert.equal(hit(s1, otherAlly), null, 'not another ally');
+  assert.equal(hit(win('skchr_morphs_2'), coretton), null, 'only the skill whose selector takes her tokens');
+  assert.deepEqual(played, [['morphs_skill_01_hit_01', 9], ['morphs_skill_01_hit_01', 5]]);
+});
 import { FX_KINDS } from '../../public/js/render/fx/kinds.js';
 
 test("the 卡尔顿's crash: a `fan` of projectile_chr_morphs_ghost_dead under each of Morpheus's skills, and a procedural kind", () => {

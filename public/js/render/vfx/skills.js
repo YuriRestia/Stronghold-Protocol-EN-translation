@@ -1873,6 +1873,16 @@ const LEMUEN_WANTED = binding({ owner: 'src', keys: ['lemuen_talent_buff_01'], h
 // 'talent' named extradition (id = her) is that moment.
 const LEMUEN_EXTRADITION = binding({ owner: 'id', only: Object.freeze({ name: 'extradition' }), keys: ['lemuen_talent_buff_02'], hold: 'life' });
 
+/**
+ * (fork) Skills whose attack ability also selects the caster's own summons, so its hit rows play on them as on the
+ * enemies (skillfx.js _kitHit): 莫菲丝 S1 — skchr_morphs_1's MeleeAttack selector is a group whose Selector0 takes
+ * `_targetSide` ALLY (1) with `_onlyForToken` 1 (her 卡尔顿) beside Selector1's ENEMY (2), and its UberEffectEmitter
+ * `_hitEffects` morphs_skill_01_hit_01 plays on each target [src: CN [uc]skills.9ad938.ab skchr_morphs_1; SideType in
+ * the CN dump.cs]. Its dark layers on a knocked-out 卡尔顿's tile are what the reborn one fades in under ("Morpheus is
+ * Super Cool" 0:08.5–0:09.6).
+ */
+export const OWN_TOKEN_HITS = Object.freeze(new Set(['skchr_morphs_1']));
+
 // (fork) 莫菲丝 T2 碰碰撞圆舞曲 (op-morphs.js crash): a 卡尔顿 knocked out (by an enemy or by her own S1) — tpl morphs_t_2,
 // EmitProjectileUseAbilitySelector MorphsGhostDeadSelector — fires projectile_chr_morphs_ghost_dead (main effect
 // morphs_ghost_attack_01_trail_01) from its tile at one random enemy within two steps; the kit's 'ghostCrash' names
