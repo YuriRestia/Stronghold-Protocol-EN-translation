@@ -257,16 +257,17 @@ export function bakeOf(sd, Skeleton) {
  * and the bones take the baked matrices. False (nothing done): pose it the exact way.
  */
 export function applyBaked(state, sk, bake) {
-  if (!bake || state.animationsChanged) return false;
+  if (!bake || state.animationsChanged) { poses.other++; return false; }
   const tr = state.tracks;
   const e = tr[0];
-  if (!e || e.mixingFrom || e.alpha !== 1 || e.delay > 0 || e.reverse || !(e.trackTime < e.trackEnd)) return false;
-  for (let i = 1; i < tr.length; i++) if (tr[i]) return false;
-  if (sk.x !== 0 || sk.y !== 0 || sk.scaleX !== 1 || sk.scaleY !== 1) return false;
+  if (!e || e.mixingFrom || e.alpha !== 1 || e.delay > 0 || e.reverse || !(e.trackTime < e.trackEnd)) { poses.other++; return false; }
+  for (let i = 1; i < tr.length; i++) if (tr[i]) { poses.other++; return false; }
+  if (sk.x !== 0 || sk.y !== 0 || sk.scaleX !== 1 || sk.scaleY !== 1) { poses.other++; return false; }
   const anim = e.animation;
   const c = bake.clip(anim);
   bake.used = true;
-  if (!c) return false;
+  if (!c) { poses.notReady++; return false; }
+  poses.baked++;
   const full = anim.timelines;
   anim.timelines = bake.liteOf(anim);
   try { state.apply(sk); } finally { anim.timelines = full; }
@@ -298,12 +299,18 @@ export function stepBakes(budgetMs) {
   }
 }
 
-/** (dev) What is baked: clips ready, bytes held, clips queued. */
+/**
+ * (dev) Poses since the page loaded, by how applyBaked posed them: `baked` (from a bake), `notReady` (its clip not baked
+ * yet: the exact way), `other` (a blend, a second track, a moved root, no bake: the exact way, by design).
+ */
+const poses = { baked: 0, notReady: 0, other: 0 };
+
+/** (dev) What is baked: clips ready, bytes held, clips queued, and the poses' counts (see `poses`). */
 export function bakeStats() {
   let clips = 0;
   for (const b of bakes.values()) for (const c of b.clips.values()) if (c.ready) clips++;
-  return { clips, bytes, queued: queue.length };
+  return { clips, bytes, queued: queue.length, poses: { ...poses } };
 }
 
 /** (tests) Forget every bake. */
-export function clearBakes() { bakes.clear(); queue.length = 0; bytes = 0; }
+export function clearBakes() { bakes.clear(); queue.length = 0; bytes = 0; poses.baked = poses.notReady = poses.other = 0; }

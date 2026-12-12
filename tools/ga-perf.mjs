@@ -113,7 +113,7 @@ const INJECT = `(() => {
   M.units = [];
   setInterval(() => {
     if (!M.recording || M.units.length > 900) return;
-    try { const s = globalThis.__SP_VIEW__?.raw?.stats?.(); if (s) M.units.push([performance.now(), s.units]); } catch { /* no view yet */ }
+    try { const s = globalThis.__SP_VIEW__?.raw?.stats?.(); if (s) M.units.push([performance.now(), s.units, s.bake || null]); } catch { /* no view yet */ }
   }, 1000);
   let last = '';
   setInterval(() => {
@@ -292,6 +292,25 @@ function attribute(profile, frames, gpu, markerAt) {
 }
 
 const r2 = (x) => Math.round(x * 100) / 100;
+
+/** Mean ms a frame per stage over `list` (attributed frames): { inRaf: [[stage, ms]…], between: […] }, largest first. */
+function stageMeans(list) {
+  const sum = (key) => {
+    const acc = {};
+    for (const f of list) for (const [k, v] of Object.entries(f[key])) acc[k] = (acc[k] || 0) + v;
+    return Object.entries(acc).map(([k, v]) => [k, r2(v / Math.max(1, list.length))]).sort((a, b) => b[1] - a[1]).slice(0, 14);
+  };
+  return { inRaf: sum('inRaf'), between: sum('between') };
+}
+
+/** The pose counts of a phase (its last bakeStats sample less the one before it) and the bakes held at its end. */
+function bakeIn(samples, phase, phaseAt) {
+  const idx = samples.map((s, i) => [s, i]).filter(([s]) => s[2] && phaseAt(s[0]) === phase).map(([, i]) => i);
+  if (!idx.length) return null;
+  const end = samples[idx[idx.length - 1]][2], start = idx[0] > 0 && samples[idx[0] - 1][2] ? samples[idx[0] - 1][2] : samples[idx[0]][2];
+  const d = (k) => (end.poses?.[k] ?? 0) - (start.poses?.[k] ?? 0);
+  return { baked: d('baked'), notReady: d('notReady'), other: d('other'), clips: end.clips, mb: r2((end.bytes || 0) / 1048576), queued: end.queued };
+}
 const top = (o, n) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => [k, r2(v)]);
 const pct = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : 0; };
 
@@ -446,6 +465,11 @@ try {
       gpuMean: r2(g.reduce((a, b) => a + b, 0) / Math.max(1, g.length)),
       over25: d.filter((x) => x >= 25).length, over50: d.filter((x) => x >= 50).length, over100: d.filter((x) => x >= 100).length,
       unitsMax: Math.max(0, ...(m.units || []).filter(([t]) => phaseAt(t) === phase).map(([, n]) => n)),
+      // the mean ms a frame each stage took (inside the animation frame, and between frames), over the phase's frames
+      stages: stageMeans(list),
+      // the units' poses in the phase (render/spinebake.js bakeStats: from a bake / its clip not baked yet / blend etc.)
+      // and the bakes held at its end
+      bake: bakeIn(m.units || [], phase, phaseAt),
     };
   });
   rec.long = frames.filter((f) => f.delta >= LONG).map((f) => ({
@@ -457,6 +481,10 @@ try {
   rec.view = view;
   rec.errors = errors.slice(0, 10);
   for (const s of rec.summary) console.log(`[ga-perf] ${s.phase.padEnd(16)} ${String(s.frames).padStart(5)} frames  ${String(s.fps).padStart(6)} fps  frame p50/p95/p99 ${s.frameP50}/${s.frameP95}/${s.frameP99} worst ${s.worst} ms  JS ${s.jsMean} (p95 ${s.jsP95})  GPU ${s.gpuMean}  ≥25/50/100 ms: ${s.over25}/${s.over50}/${s.over100}  units ≤ ${s.unitsMax}`);
+  for (const s of rec.summary) {
+    console.log(`[ga-perf]   ${s.phase} stages in the frame: ${s.stages.inRaf.map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    if (s.bake) console.log(`[ga-perf]   ${s.phase} poses: baked ${s.bake.baked}, clip not baked yet ${s.bake.notReady}, exact by design ${s.bake.other}; bakes ${s.bake.clips} clips ${s.bake.mb} MB, ${s.bake.queued} queued`);
+  }
   console.log(`[ga-perf] slow GL calls: ${rec.slowGl.length}, ${r2(rec.slowGl.reduce((a, x) => a + x.ms, 0))} ms; page errors: ${errors.length}`);
 } catch (e) {
   rec.error = String(e && e.stack || e).slice(0, 600);

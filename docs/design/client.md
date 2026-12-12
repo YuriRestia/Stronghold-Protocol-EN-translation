@@ -139,7 +139,9 @@ switch and its battle in the game page itself (HUD, shop, cards, field view), no
 kit; one measured Chrome (the 4K setting by default) plays beside seven socket-only Doctors, every Doctor takes its own
 draft turns (a squad lane's turn has its own timer, which the harness's `endPhase` cannot end), and each frame is tagged
 with its match phase; frames over `--long` ms are attributed from a CPU profile of the same window, with GL calls over
-1 ms and their callers (a program named by its shader's own uniforms) and the page's fetches. About 2 minutes a run;
+1 ms and their callers (a program named by its shader's own uniforms) and the page's fetches; per phase each stage's
+mean ms a frame and the units' poses by source (`spinebake.js bakeStats().poses`: baked / clip not baked yet / exact by
+design). About 2 minutes a run;
 `--headed` shows the window (vsync-paced: compare headed with headed). `--relay [--own 10]`: after `--own` s of the own
 battles the test server (`SP_FORCE_RELAY`, test/e2e/fastServer.mjs) ends them as perfect clears and opens a relay of the
 captured relay's size (80) from the leakers' own waves (this round's enemies, as a real relay's), the measured Doctor
