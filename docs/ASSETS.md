@@ -500,8 +500,10 @@ version; base/E2 avatars and half-body portraits are mandatory where the data se
     a missing clip keeps the resolved roles.
 - **Card art framing check** (fork, `tools/assets/card-art-check.mjs`; the full list: `tools/card-art-framing.mjs
   --check`): at the end of a run, the full arts on disk that `data/card-art-framing.json` has no framing for (a new
-  outfit) are listed with the commands that frame them (docs/OUTFITS.md "Adding outfits" step 5). A warning only;
-  nothing is written. The check uses Node built-ins only, so it ships in the player package; the framing tool does not.
+  outfit or operator) are listed with the command that frames them (`--frame-new`, docs/OUTFITS.md "Adding outfits"
+  step 5). A warning here, nothing is written; `npm run merge:generated` exits 1 on the same list and
+  `test/ui/card-art-framing.test.js` fails on it in CI (2026-12-12). The check uses Node built-ins only, so it ships in
+  the player package; the framing tool does not.
 - **Fonts:** OTF/TTF files are converted to WOFF2 by a built-in encoder (`tools/assets/woff2.mjs`: Brotli with null transforms).
   - Its output was verified lossless against Google's reference `woff2` decoder.
   - `fonts.css` lists WOFF2 first and falls back to the original file.
