@@ -347,6 +347,18 @@ Deployment notes:
 - The servers talk over signed HTTPS, so no firewall change is needed. While that link is down each server matches locally, and joining by key still works.
 - If the first server goes down, new visitors can't load the page. Pages already open and matches on other servers keep running.
 
+#### (fork) A socket host for one server
+
+When the page and its art come through a CDN or proxy, the game connection can skip it on a second host name that points straight at the server, as each region can with `SP_REGION_SOCKETS`. A server with `SP_REGIONS` ignores these two. The rules are in [DESIGN §8.7](design/network.md).
+
+| Variable | Example | Meaning |
+|---|---|---|
+| `SP_SOCKET_HOST` | `play.example.com` | Browsers open the game connection and the ping test there; while it can't be reached from a browser, that browser uses the page's own host (and checks the socket host again every 10 minutes). |
+| `SP_SOCKET_PASS_SECRET` | 32 characters or more | For a page behind a password: the socket host takes a connection only with a pass the page got from `/healthz` (valid 30 minutes, renewed every minute). Keep it out of git and out of world-readable files. |
+
+- The socket host's reverse proxy forwards only `/ws` and `/_build/<gen>/_/ws`, sets the header `X-SP-Socket-Gate: 1` on what it forwards (Caddy: `header_up X-SP-Socket-Gate 1`), and answers everything else itself (404). The server serves such a request only as the game connection with a valid pass, and refuses every one when `SP_SOCKET_PASS_SECRET` isn't set.
+- A pass lets whoever holds it open game connections until it expires; nothing else. Changing the secret and restarting voids every pass.
+
 ## 3. Docker
 
 ```bash

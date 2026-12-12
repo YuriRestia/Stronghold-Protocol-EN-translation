@@ -5,7 +5,8 @@
 //   * WebSocket (ws) at /ws, maxPayload 64 KB, permessage-deflate (WS_DEFLATE) → Network.handleConnection. Refused at
 //     the upgrade: any other path 404; per-network socket limit for internet clients (maxConnectionsPerAddr, see net.js
 //     clientAddress; local/LAN peers are exempt) 429; server full (maxConnections) or shutting down 503. A generation
-//     prefix is accepted (`/_build/<gen>/_/ws`, shared/gen.js).
+//     prefix is accepted (`/_build/<gen>/_/ws`, shared/gen.js). (fork) A request the socket host's proxy marked
+//     without a valid pass 403 (server/socketHost.js).
 
 import { WebSocketServer } from 'ws';
 import { Network, SessionRegistry, NET_DEFAULTS } from '../net.js';
@@ -13,6 +14,7 @@ import { Lobby } from '../lobby.js';
 import { splitGenPath } from '../../shared/gen.js';
 import { splitUrl } from './common.js';
 import { netOptionsFrom, lobbyOptionsFrom } from './config.js';
+import { socketGateRefusal } from '../socketHost.js';
 
 /** Inbound WebSocket frame limit (DESIGN §8). */
 export const WS_MAX_PAYLOAD = 64 * 1024;
@@ -131,10 +133,11 @@ function applySendThreshold(ws) {
  * @param {import('node:http').Server} server
  * @param {{ network: Network, log: object, traffic?: ReturnType<typeof import('./traffic.js').createTrafficCounter>,
  *           trafficDetail?: ReturnType<typeof import('./trafficDetail.js').createTrafficDetail> | null }} deps
- *   trafficDetail: (fork) the dev traffic meter, null when off (no socket is wrapped)
+ *   trafficDetail: (fork) the dev traffic meter, null when off (no socket is wrapped); socketHost: (fork) this server's
+ *   own socket host (server/socketHost.js), whose proxy's requests need a pass
  * @returns {WebSocketServer}
  */
-export function attachWebSocket(server, { network, log, traffic = null, trafficDetail = null }) {
+export function attachWebSocket(server, { network, log, traffic = null, trafficDetail = null, socketHost = null }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: { ...WS_DEFLATE }, clientTracking: false });
   wss.on('connection', (ws, req) => {
     applySendThreshold(ws);
@@ -151,6 +154,8 @@ export function attachWebSocket(server, { network, log, traffic = null, trafficD
       try { socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { socket.destroy(); }
     };
     if (!parts || splitGenPath(parts.rawPath).rest !== '/ws') { reject(404, 'Not Found'); return; }
+    // (fork) through the socket host's proxy only with a valid pass (server/socketHost.js)
+    if (socketGateRefusal(socketHost, req, parts.query)) { reject(403, 'Forbidden'); return; }
     const refused = network.admission(req);
     if (refused === 'per-address') { reject(429, 'Too Many Requests'); return; }
     if (refused) { reject(503, 'Service Unavailable'); return; }

@@ -1132,6 +1132,7 @@ export const regions = createRegions({
   search: globalThis.location?.search,
   socketPath: () => genUrl('/ws'),
   secure: () => globalThis.location?.protocol === 'https:',
+  pageHost: () => globalThis.location?.host || '', // (fork) one server's socket host falls back to the page's own
   makeNet: (url) => new Net({ url, p2p: { enabled: false } }),
   makeError: (code) => new NetError(code),
 });

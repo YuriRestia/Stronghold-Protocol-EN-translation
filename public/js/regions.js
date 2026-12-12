@@ -19,6 +19,12 @@
 // Meanwhile the socket host is pinged again in the background (at load, then every RECHECK_MS, never in a room or a
 // match); once it answers, the browser moves back to it at once.
 //
+// (fork) One server with a socket host of its own and no regions (`/healthz.socket`, SP_SOCKET_HOST,
+// server/socketHost.js): the same machinery runs on a one-entry list that the page never shows (no picker, no ping pill,
+// no region in a key or a token). Its socket host may need a pass (`socket.pass`, a page behind a password): the newest
+// pass /healthz gave rides on every socket to it, and without one yet (a return visit before /healthz answers) the
+// socket stays on the page's own host and moves over once a pass arrives, never in a room or a match.
+//
 // Kept free of the store and the DOM (injected), so test/ui/regions.test.js can drive it.
 
 import { ERR } from '../../shared/constants.js';
@@ -69,6 +75,26 @@ export function parseConfig(raw) {
   return { self: raw.self, list, auto: raw.auto === true };
 }
 
+/** (fork) The id of the one-entry list of a single server's socket host: never a region, never shown. */
+export const SINGLE_ID = 'page';
+const PASS_RE = /^[0-9a-z]{1,12}\.[A-Za-z0-9_-]{43}$/;
+
+/**
+ * (fork) A /healthz `socket` body (one server's socket host, server/socketHost.js) → the one-entry list, or null.
+ * `gated`: the host needs a pass. The pass itself is not part of it (it changes every minute and is never stored).
+ */
+export function parseSocketHost(raw) {
+  if (!raw || !isRegionHost(raw.host)) return null;
+  return { self: SINGLE_ID, list: [{ id: SINGLE_ID, host: '', socket: raw.host }], auto: false, single: true, gated: raw.pass !== undefined };
+}
+
+/** (fork) What `sp.regions` held at the last visit: a regions list, or a single server's socket host. */
+function restoreConfig(raw) {
+  if (raw?.single !== true) return parseConfig(raw);
+  const c = parseSocketHost({ host: raw.list?.[0]?.socket });
+  return c && { ...c, gated: raw.gated === true };
+}
+
 /**
  * The region a ping test picks: the fastest, but `previous` keeps its place unless another beats it by `gain`.
  * @param {Record<string, number>} rtts @param {string | null} previous @returns {string | null}
@@ -83,6 +109,7 @@ export function pickRegion(rtts, previous, gain = SWITCH_GAIN_MS) {
 
 /**
  * @param {{ net: any, identity: any, makeNet: (url: string) => any, socketPath: () => string, secure: () => boolean,
+ *   pageHost?: () => string,
  *   local?: any, session?: any, search?: string, WebSocket?: any, now?: () => number, setTimeout?: Function,
  *   clearTimeout?: Function, busy?: () => boolean, inMatch?: () => boolean, notify?: (what: string, region: string) => void,
  *   makeError: (code: string) => Error, [more: string]: any }} deps
@@ -98,7 +125,11 @@ export function createRegions(deps) {
   const inMatch = () => !!deps.inMatch?.();
   const notify = (what, region) => deps.notify?.(what, region);
 
-  let config = parseConfig(readJson(local, K_CONFIG, null));
+  let config = restoreConfig(readJson(local, K_CONFIG, null));
+  /** (fork) the newest pass for a single server's socket host (/healthz `socket.pass`); null: none yet */
+  let socketPass = null;
+  /** (fork) Net has asked for a URL: a socket is open or opening (a move needs one to move) */
+  let asked = false;
   /** the region the socket is on or connecting to; null: the page's own, regions unknown */
   let current = null;
   /** @type {Map<string, number>} regions given up, and when */
@@ -118,7 +149,8 @@ export function createRegions(deps) {
   const listeners = new Set();
 
   const has = (id) => !!config?.list.some((r) => r.id === id);
-  const hostOf = (id) => config?.list.find((r) => r.id === id)?.host ?? null;
+  // (fork) a single server's entry has no host of its own: it is the page's
+  const hostOf = (id) => { const r = config?.list.find((x) => x.id === id); return r ? r.host || deps.pageHost?.() || '' : null; };
   const usable = (id) => {
     if (!has(id)) return false;
     if (down.has(id) && now() - down.get(id) < DOWN_MS) return false;
@@ -128,12 +160,17 @@ export function createRegions(deps) {
   // (fork) the socket host (SP_REGION_SOCKETS) unless this browser fell back from it; proxyUrlOf: always the region's host
   const directOf = (id) => config?.list.find((r) => r.id === id)?.socket ?? null;
   const routeUntil = () => { const v = readJson(local, K_ROUTE, {}); return v && typeof v === 'object' ? v : {}; };
+  /** (fork) a socket host that needs a pass this page does not have yet cannot be used */
+  const passMissing = () => !!config?.gated && !socketPass;
   const isDirect = (id) => {
-    if (!directOf(id)) return false;
+    if (!directOf(id) || passMissing()) return false;
     const until = Number(routeUntil()[id]);
     return !(Number.isFinite(until) && until > now());
   };
-  const urlOf = (id) => regionSocketUrl(isDirect(id) ? directOf(id) : hostOf(id), deps.socketPath(), deps.secure());
+  /** (fork) the socket host's URL, with the pass when it needs one */
+  const directUrlOf = (id) => regionSocketUrl(directOf(id), deps.socketPath(), deps.secure())
+    + (config?.gated && socketPass ? `?pass=${encodeURIComponent(socketPass)}` : '');
+  const urlOf = (id) => (isDirect(id) ? directUrlOf(id) : regionSocketUrl(hostOf(id), deps.socketPath(), deps.secure()));
   const proxyUrlOf = (id) => regionSocketUrl(hostOf(id), deps.socketPath(), deps.secure());
   /** @type {Set<string>} (fork) regions whose socket host this page has reached: a later failure there is an outage */
   const reached = new Set();
@@ -153,13 +190,13 @@ export function createRegions(deps) {
   let rechecking = false;
   let recheckTimer = null;
   async function recheck() {
-    if (rechecking || !config || busy() || inMatch() || crossing > 0) return;
+    if (rechecking || !config || passMissing() || busy() || inMatch() || crossing > 0) return;
     const ids = config.list.filter((r) => r.socket && !isDirect(r.id)).map((r) => r.id);
     if (!ids.length) return;
     rechecking = true;
     try {
       for (const id of ids) {
-        const ms = await pingUrl(regionSocketUrl(directOf(id), deps.socketPath(), deps.secure()));
+        const ms = await pingUrl(directUrlOf(id));
         if (!Number.isFinite(ms) || !config || isDirect(id)) continue;
         const map = routeUntil();
         delete map[id];
@@ -217,7 +254,8 @@ export function createRegions(deps) {
 
   const tokenRegions = () => { const v = readJson(local, K_TOKENS, {}); return v && typeof v === 'object' ? v : {}; };
   function rememberToken(token, id) {
-    if (typeof token !== 'string' || !id) return;
+    // (fork) one server: a token is that server's whatever host its socket uses
+    if (typeof token !== 'string' || !id || config?.single) return;
     const map = tokenRegions();
     delete map[token];
     map[token] = id;
@@ -228,10 +266,11 @@ export function createRegions(deps) {
 
   /** Net asks this at every connect: the token's region when the token has one, else home. */
   function getUrl() {
+    asked = true;
     if (!config) { current = null; return null; }
     let token;
     try { token = identity.getToken(); } catch { token = null; }
-    const owner = token ? tokenRegions()[token] : null;
+    const owner = token && !config.single ? tokenRegions()[token] : null;
     // The list is from the last visit: the operator may have turned regions off since. One failed connect is enough to try
     // the page's own socket, unless a token says a seat may be waiting there; /healthz settles it either way.
     if (!confirmed && !owner && (net.attempt ?? 0) > 0) { current = config.self; return null; }
@@ -242,6 +281,8 @@ export function createRegions(deps) {
     lastRoute = { id: current, direct };
     if (direct) watchDirect(current);
     else if (directWatch) endDirectWatch();
+    // (fork) one server off its socket host: the page's own socket, exactly as without regions
+    if (config.single && !direct) return null;
     return urlOf(current);
   }
 
@@ -411,7 +452,7 @@ export function createRegions(deps) {
    * @param {string} type 'room.join' | 'room.spectate' @param {{ code: string }} fields
    */
   async function join(type, fields) {
-    const target = regionOfCode(fields.code, config?.list || []);
+    const target = config?.single ? null : regionOfCode(fields.code, config?.list || []);
     if (!target) return net.request(type, fields);
     const here = current ?? config.self;
     const order = [target, ...config.list.map((r) => r.id).filter((id) => id !== target)];
@@ -453,9 +494,11 @@ export function createRegions(deps) {
   /** Every /healthz body the page reads (ui/buildGuard.js). */
   function onHealth(h) {
     confirmed = true;
-    const next = parseConfig(h?.regions);
+    // (fork) regions first; else one server's own socket host
+    const next = parseConfig(h?.regions) ?? parseSocketHost(h?.socket);
     const changed = JSON.stringify(next) !== JSON.stringify(config);
     config = next;
+    socketPass = next?.gated && typeof h?.socket?.pass === 'string' && PASS_RE.test(h.socket.pass) ? h.socket.pass : null;
     if (changed) write(local, K_CONFIG, next);
     if (!next) { current = null; return; }
     if (current == null) {
@@ -464,6 +507,13 @@ export function createRegions(deps) {
       try { rememberToken(identity.getToken(), current); } catch { /* none yet */ }
     }
     if (changed) emit();
+    // (fork) one server: a socket opened on the page's host before its socket host was known (or before a pass came)
+    // moves there; the same server, so the token and any seat stay valid. Never in a room, a queue or a match.
+    if (next.single && asked && lastRoute?.direct !== true && isDirect(next.self) && !busy() && !inMatch() && crossing === 0) {
+      current = next.self;
+      net.switchServer();
+      emit();
+    }
     settle(); // a tab that asked for a region before the regions were known
     // once per page: a return visit re-measures in the background, the first visit measures at all
     if (!probedOnce) { probedOnce = true; void probe(); }
@@ -522,9 +572,10 @@ export function createRegions(deps) {
 
   function snapshot() {
     return {
-      enabled: !!config,
+      // (fork) one server's socket host is no region: nothing of it is shown (route below still tells which host)
+      enabled: !!config && !config.single,
       auto: !!config?.auto,
-      list: config ? config.list.map((r) => r.id) : [],
+      list: config && !config.single ? config.list.map((r) => r.id) : [],
       current: config ? current ?? config.self : null,
       /** (fork) which host the socket uses for `current`: 'direct' (its socket host) or 'host' (the region's host) */
       route: config ? (isDirect(current ?? config.self) ? 'direct' : 'host') : null,
@@ -552,6 +603,6 @@ export function createRegions(deps) {
     configure(more) { Object.assign(deps, more); },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     /** Regions known and not given up: the settings list. */
-    usable: () => (config ? config.list.map((r) => r.id).filter(usable) : []),
+    usable: () => (config && !config.single ? config.list.map((r) => r.id).filter(usable) : []),
   };
 }
