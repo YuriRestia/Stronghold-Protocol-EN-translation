@@ -213,6 +213,7 @@ class SpineGpu {
     this.queue = [];
     this.models = new Map();     // skeleton data → Model
     this.programs = new Map();   // page count → { prog, u }
+    this.building = new Map();   // page count → { prog, vs, fs }: a program warm() started, linked on first use
     this.clipProg = null;
     this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
     this.idx = new Uint16Array(1 << 16);   // a model has fewer than 65,536 vertices (Model: else pixi-spine draws it)
@@ -306,6 +307,33 @@ class SpineGpu {
     return true;
   }
 
+  /**
+   * (fork) Make a skeleton ready before its first unit appears (render/warm.js): its weight tables, the program of its
+   * page count (compiled in the background: the browser compiles until something asks for the result) and its atlas
+   * pages on the GPU. Holds the model until unwarm(); false when the GPU path would not draw it.
+   */
+  warm(sd) {
+    if (!sd) return false;
+    let m = this.models.get(sd);
+    if (!m) {
+      try { m = new Model(sd); } catch { return false; }
+      if (m.t.pages.length > MAX_PAGES || m.t.pages.some((bt) => !bt) || !m.idx16) return false;
+      this.models.set(sd, m);
+      this.counts.models = this.models.size;
+    }
+    m.refs++;
+    this._beginProgram(Math.max(1, m.t.pages.length));
+    const tex = this.renderer.texture, uid = this.renderer.CONTEXT_UID;
+    for (const bt of m.t.pages) if (bt.valid && !bt._glTextures?.[uid]) tex.bind(bt, 0);
+    return true;
+  }
+
+  /** Let go of a model warm() held (a unit drawing it keeps its own hold). */
+  unwarm(sd) {
+    const m = sd && this.models.get(sd);
+    if (m) this._release(m);
+  }
+
   _release(m) {
     if (--m.refs > 0) return;
     m.drop(this.gl);
@@ -358,11 +386,34 @@ class SpineGpu {
     }
   }
 
+  /** (fork) Compile and link a program without asking for the result: the browser builds it meanwhile (warm()). */
+  _beginProgram(pages) {
+    if (this.programs.has(pages) || this.building.has(pages)) return;
+    const gl = this.gl;
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const vs = sh(gl.VERTEX_SHADER, VS), fs = sh(gl.FRAGMENT_SHADER, fragmentSource(pages));
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+    for (const [name, loc] of [['aW', A_W], ['aUvP', A_UV]]) gl.bindAttribLocation(prog, loc, name);
+    gl.linkProgram(prog);
+    this.building.set(pages, { prog, vs, fs });
+  }
+
   _program(pages) {
     let p = this.programs.get(pages);
     if (p) return p;
     const gl = this.gl;
-    const prog = link(gl, VS, fragmentSource(pages), [['aW', A_W], ['aUvP', A_UV]]);
+    let prog;
+    const b = this.building.get(pages);
+    if (b) {
+      this.building.delete(pages);
+      if (!gl.getProgramParameter(b.prog, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(b.prog) || gl.getShaderInfoLog(b.vs) || gl.getShaderInfoLog(b.fs);
+        throw new Error('[spinegpu] ' + log);
+      }
+      gl.deleteShader(b.vs); gl.deleteShader(b.fs);
+      prog = b.prog;
+    } else prog = link(gl, VS, fragmentSource(pages), [['aW', A_W], ['aUvP', A_UV]]);
     const u = (n) => gl.getUniformLocation(prog, n);
     p = { prog, u: { bones: u('uBones'), weights: u('uWeights'), deform: u('uDeform'), slots: u('uSlots'), boneBase: u('uBoneBase'), slotBase: u('uSlotBase'), xform: u('uXform'), pages: u('uPages') } };
     gl.useProgram(prog);
@@ -561,6 +612,7 @@ class SpineGpu {
     this.gl = this.renderer.gl;
     for (const m of this.models.values()) { m.vao = null; m.vbo = null; m.weights = null; }
     this.programs.clear();
+    this.building.clear();
     this.clipProg = null; this.clipVao = null; this.clipBuf = null; this.ibo = null; this.iboSize = 0;
     this.bones.tex = null; this.bones.rows = 0; this.slots.tex = null; this.slots.rows = 0; this.deform.tex = null; this.deform.rows = 0;
   }
@@ -576,6 +628,8 @@ class SpineGpu {
     for (const m of this.models.values()) m.drop(gl);
     this.models.clear();
     for (const p of this.programs.values()) gl.deleteProgram(p.prog);
+    for (const b of this.building.values()) { gl.deleteProgram(b.prog); gl.deleteShader(b.vs); gl.deleteShader(b.fs); }
+    this.building.clear();
     this.programs.clear();
     if (this.clipProg) gl.deleteProgram(this.clipProg);
     if (this.clipVao) gl.deleteVertexArray(this.clipVao);

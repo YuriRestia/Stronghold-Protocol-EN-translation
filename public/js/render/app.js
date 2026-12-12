@@ -167,11 +167,12 @@ import { TILE_H, TIER_COLORS, COLORS } from './style.js';
 import { loadBoardArt } from './boardArt.js';
 import { recordError } from '../diag.js';
 import { createSpineGpu } from './spinegpu.js';
-import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs } from './spine.js';
+import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor } from './spine.js';
+import { ModelWarmer } from './warm.js';
 import { loadClipBoundsTable } from './clipBoundsTable.js';
 import { loadThree, loadBoardPack, loadScenePack, webgl2Available, boardArtListed } from './board3d/load.js';
 import { BoardScene } from './board3d/scene.js';
-import { layoutPen, penSignature } from './pen.js';
+import { layoutPen, penSignature, penEntries } from './pen.js';
 import { IDENTITY, bossPrepField, tilesToDisp, leaderStand } from './prepfield.js';
 import { pickOnTile, pickBattle, hitTiles } from './pick.js';
 import { promotionsOf } from './promote.js';
@@ -507,6 +508,16 @@ export async function createFieldView(host, options = {}) {
   const spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
   if (spineGpu) setupCleanup.push(() => spineGpu.destroy());
   ctx.spineGpu = spineGpu;
+  // (fork) the battle's enemies readied before they spawn (render/warm.js): file read, pruned timelines, GPU tables,
+  // program and pages, a spare SpineActor or two (render/units.js takes one in place of building its own);
+  // settings.warmModels false (dev) leaves every model to its first unit, for comparisons
+  const warmer = new ModelWarmer({
+    assets: settings.warmModels === false ? null : assets, spineGpu,
+    makeActor: (d, entry) => { const a = new SpineActor(d, entry); spineGpu?.adopt(a); return a; },
+    lookupModel: (key) => data.enemy(key)?.spine || key,
+  });
+  setupCleanup.push(() => warmer.clear());
+  ctx.warmer = warmer;
   tiles.setView(bandFor('prep'), camRect(), fieldRows('prep'));
   // the real board art of the local client (optional): wait briefly so the first frame already uses it; a late
   // arrival swaps the atlas in place
@@ -1146,6 +1157,7 @@ export async function createFieldView(host, options = {}) {
     held.clear();
     cancelReplay();
     clearViews();
+    warmer.clear();   // (fork) the battle's readied models go with it (render/warm.js)
     infos.clear();
     gone.clear();
     battleMeta = null;
@@ -1165,6 +1177,9 @@ export async function createFieldView(host, options = {}) {
 
   /** Show a preview list (m.private.nextEnemies shape) in the pen; null / [] empties it. Unchanged lists are kept. */
   function setPenList(list) {
+    // (fork) the coming round's enemies readied during prep, so their spawns cost nothing new (render/warm.js); kept
+    // into the battle (enterBattle adds its roster) and let go at the next prep
+    if (Array.isArray(list) && list.length) warmer.want(penEntries(list).map((e) => [e.enemyKey, e.count]));
     const sig = Array.isArray(list) && list.length ? penSignature(list) : '';
     if (sig === penSig) return;
     clearPen();
@@ -1631,11 +1646,16 @@ export async function createFieldView(host, options = {}) {
     tiles.setBattleRect(rect);
     board3d?.setBattleRect(rect);
     for (const u of Array.isArray(meta.units) ? meta.units : []) applyInfo(u);
+    // (fork) the enemies this battle will spawn (battle/runner.js `roster`): their models readied ahead of time
+    // (render/warm.js; what the prep pen readied stays), their effects loaded and compiled with the units' below
+    const roster = !battleMeta.prep && Array.isArray(meta.roster) ? meta.roster : [];
+    warmer.want(roster);
     // the official effects of this battle's units load now (the prep → battle switch), the board's heights for their
     // depth-tested materials
     if (ofx.active && !battleMeta.prep) {
       ofx.setGround(heightAt, stageRec?.id ?? null);
-      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
+      const coming = roster.map(([key]) => ({ id: `roster:${key}`, info: { id: `roster:${key}`, kind: 'enemy', side: 'enemy', defId: key } }));
+      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info })).concat(coming)).catch(() => {});
     }
     return true;
   }
@@ -2120,6 +2140,7 @@ export async function createFieldView(host, options = {}) {
   function frameBody(now) {
     frameNo++;
     ofx.frameStats();
+    warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
     if (frameNo % 30 === 1) {
       countCrowd(); clipAllowed = pickClipping();
       culledCount = 0;
@@ -2479,6 +2500,7 @@ export async function createFieldView(host, options = {}) {
         fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size,
         boardArt: !!tiles.atlas.art,
         spineGpu: spineGpu ? spineGpu.stats() : null,
+        warm: { models: warmer.models.size, pending: warmer.pending() },   // (fork) render/warm.js
         board3d: board3d ? { on: true, ...board3d.stats(), losses: recover.count } : { on: false, error: board3dError, recovering: !!recover.timer, losses: recover.count },
         pen: penViews.size, penHidden, prepField: prepXf.kind === 'bossPrep' ? prepXf.side : null, lod: loadLevel, culled: culledCount,
         ...fx.counts, officialFx: ofx.stats(), notes: noteLayer.stats(), spine: assets.spine?.stats ? assets.spine.stats() : null, renderT: interp.renderT, rate: interp.rate,

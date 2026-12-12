@@ -8,6 +8,7 @@
 //        so the figures stay comparable with earlier runs)
 //        &board=2d|3d (render/app.js reads it)
 //        (fork) &gpu=0 (the units through pixi-spine's CPU meshes instead of render/spinegpu.js: before / after runs)
+//        (fork) &prep=<s> (a prep phase first: the pen shows the battle's enemies that long, render/warm.js readies them)
 //        (fork) &spec=ga-relay-r13: a Grand Alliance relay field (80 units at its peak): /dev/perf/hard-unite-r13.json with
 //        every leak sent twice, the copy 1 s later (crew-docs/ga-lag-proposal.md's model; not in index.json, which
 //        tools/capture-specs.mjs writes)
@@ -332,7 +333,9 @@ async function main() {
   const officialFx = ['off', 'lite', 'full', 'auto'].includes(q.get('fx')) ? q.get('fx') : 'off';
   // (fork, dev) &gpu=0 draws the units through pixi-spine's CPU meshes instead of render/spinegpu.js
   const spineGpu = q.get('gpu') !== '0';
-  const view = await createFieldView($('field'), { data, assets, settings: { quality, damageNumbers: true, officialFx, spineGpu } });
+  // (fork, dev) &warm=0: no model readied ahead of its first unit (render/warm.js), for before / after runs
+  const warmModels = q.get('warm') !== '0';
+  const view = await createFieldView($('field'), { data, assets, settings: { quality, damageNumbers: true, officialFx, spineGpu, warmModels } });
   view.setStage(data.lookup('stages', msg.spec.stageId));
   // the runner needs no server here: reports go nowhere, the battle runs from its start
   const net = { on: () => () => {}, send() {}, request: async () => ({ ok: true }) };
@@ -343,6 +346,16 @@ async function main() {
   runner.on('ev', (ev) => view.pushEvents(ev));
   perf.view = view;
   perf.runner = runner;
+  // (fork, dev) &prep=<s>: a prep phase first, as in a match — the pen shows the battle's enemies (m.private.nextEnemies
+  // shape) for that long, and the field view readies their models meanwhile (render/warm.js)
+  const prepS = Math.min(60, Math.max(0, Number(q.get('prep')) || 0));
+  if (prepS > 0) {
+    view.setCamera(camKind, { rect: msg.spec.rect, side: 'L', instant: true });
+    const pen = new Map();
+    for (const s of msg.spec.spawns || []) if (s && s.enemyKey) pen.set(s.enemyKey, { enemyKey: s.enemyKey, count: (pen.get(s.enemyKey)?.count || 0) + (s.count || 1), t: s.time || 0 });
+    view.setPen([...pen.values()]);
+    await new Promise((r) => setTimeout(r, prepS * 1000));
+  }
   await runner.onStart({ ...msg, elapsed: 0, authoritative: true, watch: false, done: false });
   perf.ready = true;
   // frame times from here on: the loading hitches before the battle are not the battle's

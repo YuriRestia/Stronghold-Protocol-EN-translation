@@ -91,6 +91,21 @@ import { store as appStore } from '../store.js';
 import { contentFor as appContentFor, simContent as appSimContent, contentSet as appContentSet } from '../content.js';
 import { fxForm } from '../../../shared/protocol.js';
 import { spectateEffects } from './observe.js';
+
+/**
+ * (fork) The enemies a battle spec spawns, as [enemyKey, count] pairs in their first spawn's order, at most `max` keys
+ * (field meta `roster`: render/warm.js readies their models before they appear).
+ */
+export function rosterOf(spec, max = 64) {
+  const counts = new Map();
+  const list = Array.isArray(spec?.spawns) ? [...spec.spawns].sort((a, b) => (Number(a?.time) || 0) - (Number(b?.time) || 0)) : [];
+  for (const s of list) {
+    const k = s && typeof s.enemyKey === 'string' ? s.enemyKey : null;
+    if (!k || (!counts.has(k) && counts.size >= max)) continue;
+    counts.set(k, (counts.get(k) || 0) + Math.max(1, Number(s.count) || 1));
+  }
+  return [...counts];
+}
 import { recordError, setBattleSource } from '../diag.js';
 import { loadBrowserSim } from './simLoader.js';
 import { data as gameData } from '../data.js';
@@ -761,6 +776,9 @@ export function createBattleRunner(deps) {
       live: !e.done, battleId: e.battleId, players: e.members.slice(), local: true, speed: e.speed,
       // the watched player's effects column (user playtest #2; undefined for 联防 / boss pairs and server-run fields)
       effects: spectateEffects(e.spec, e.members),
+      // (fork) the enemies this battle will spawn, [enemyKey, count]: the view readies their models ahead of time
+      // (render/warm.js); a page-local hint, never sent
+      roster: rosterOf(e.spec),
       // which half each player holds (联防: the first helper takes the right half; boss pairs: L / R)
       sides: Object.fromEntries((e.spec.players || []).filter((p) => p && p.playerId).map((p) => [p.playerId, p.side === 'R' || Number(p.colOffset) >= 8 ? 'R' : 'L'])),
     };
