@@ -6214,8 +6214,8 @@
       ],
       "enemies": {"enemy_1381_winman":[27,27,0,1269,292253],"enemy_1381_winman_2":[48,48,0,8712,698720],"enemy_1387_winshd":[39,39,0,10086,873400]},
       "hooks": [1,211,5833,578,578,3588,5547,5,192,192,17,15,0,18536,12,129,114,0,1,192,0,58,0],
-      "events": {"atk":646,"deploy":95,"die":192,"dmg":5547,"engage":62,"fx":498,"heal":2,"rate":35,"skill":32,"spawn":211,"status":78},
-      "fx": {"aoe":7,"blast":64,"buffLayers":114,"burst":58,"displace":37,"heatwave":43,"overload":6,"shield":2,"summon":83,"zone":84},
+      "events": {"atk":646,"deploy":95,"die":192,"dmg":5547,"engage":62,"fx":573,"heal":2,"rate":35,"skill":32,"spawn":211,"status":78},
+      "fx": {"aoe":7,"blast":64,"buffLayers":114,"burst":58,"displace":37,"ghostCrash":75,"heatwave":43,"overload":6,"shield":2,"summon":83,"zone":84},
       "snaps": "d8a42063 aa567af6 b54f7054 098e9711 abef64c2 52b1ec81 0eda56fd 9c7b79d2 edc9bcba aca300cb 87cfc5ec ae2be87a f9f7cc6f dc50721d 7a82cf73 7cb2d9ee a24c87a1 65a8cb6c da3971c8 4e626434"
     },
     "diy-142": {
@@ -6524,8 +6524,8 @@
       ],
       "enemies": {"enemy_1166_dusbr_2":[39,21,18,51987,701521],"enemy_1169_duphlx_2":[57,25,31,44398,1341651],"enemy_1170_dushld_2":[51,33,18,142609,2418496]},
       "hooks": [1,442,6900,2277,2277,7721,7731,9,349,421,69,65,0,34923,508,372,147,67,1,358,0,0,0],
-      "events": {"atk":3037,"deploy":292,"die":354,"dmg":7731,"engage":241,"fx":619,"leak":67,"rate":15,"skill":134,"spawn":430,"status":517},
-      "fx": {"aoe":249,"displace":102,"summon":268},
+      "events": {"atk":3037,"deploy":292,"die":354,"dmg":7731,"engage":241,"fx":883,"leak":67,"rate":15,"skill":134,"spawn":430,"status":517},
+      "fx": {"aoe":249,"displace":102,"ghostCrash":264,"summon":268},
       "snaps": "639fcda9 43d4d0b6 192534c9 bed4dd23 2ba84aca d5a75f44 f6d4cfe2 d7f598cd 94b2a598 fe6109d8 e70d852e 3875b85b 7cff39df cfaf973b f98e7afa a48dc035 d9483b0d 6de9176e e852362a ceb334e4 1efca147 8eb234f6 98c8ede4"
     },
     "diy-143": {
