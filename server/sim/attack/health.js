@@ -56,12 +56,15 @@ export function loseHp(battle, ctx, amount, { noHitLimit = false } = {}) {
  * wiring.js): a kit sets `dmg.hitFx` — `false`: the official client creates no hit effect for this instance (its buff
  * template deals it with no CreateEffect), so the field view draws no procedural spark for it while the official
  * effects show; a client buff template key: that template's CreateEffect plays on the target, given by `by` (hint
- * `[template, by.id]`). Display only: nothing in the sim reads it, and the golden canon counts events, not their fields.
+ * `[template, by.id]`); '@attack': a splash victim of `by`'s blow, whose hit rows play there; a list: each of them
+ * (hint `[[keys…], by.id]`). Display only: nothing in the sim reads it, and the golden canon counts events, not their
+ * fields.
  */
 export function pushHitFx(ev, dmg, by) {
   if (!dmg || dmg.hitFx === undefined || dmg.hitFx === null) return;
   if (ev.length === 4) ev.push(null);
-  ev.push(dmg.hitFx === false ? 0 : [String(dmg.hitFx), by?.id ?? null]);
+  const h = dmg.hitFx;
+  ev.push(h === false ? 0 : [Array.isArray(h) ? h.map(String) : String(h), by?.id ?? null]);
 }
 
 export function applyHpDecrease(battle, ctx, amount, mark) {

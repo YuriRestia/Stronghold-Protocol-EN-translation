@@ -41,6 +41,12 @@ const DICE_TEMPLATE = 'clemnt_t1[dice_damage]';   // a 'dmg' hint, no b.snap fxs
 // (clemnt_s13[melee_element_via_damage]), the vortex's ticks (clemnt_s2[damage]), the bombardment
 // (clemnt_s3[rocket_damage]) — each an ApplyElementDamage / AdvancedApplyDamage with no CreateEffect [src: as above]
 const NO_HIT_FX = false;
+// her S2 splash victims show the attack's own hit (clemnt_skill_02_hit_01): MeleeAttackWithSplashDmg casts on each of
+// them through AbilityStandard.OnCastOnTarget, which runs every behaviour's — the UberEffectEmitter's hit list, whose
+// row sets neither `_playIfNotInputTarget` nor `_playOnlyIfInputTarget` [src: CN client 2026-11-24 dump,
+// MeleeAttackWithSplashDmg.OnCastOnTarget RVA 0xF7F2F0, AbilityStandard.OnCastOnTarget RVA 0x607020 (m_behaviours
+// loop), HitEffectOptions.OnCastOnTarget RVA 0x1086DC0; index.json char_4231_clemnt mode S2 attack hit]
+const SPLASH_HIT = '@attack';
 const skillBb = (raw, id) => skillRec(raw, id)?.bb ?? {};
 const tile = (u) => [Math.round(u.y), Math.round(u.x)];
 const immunity = (e) => e.def?.raw?.stats?.otherImmunities ?? [];
@@ -199,7 +205,7 @@ export default {
                 .slice(0, Math.max(0, num(b2['attack@max_target'], 5) - 1));
               for (const e of near) battle.dealDamage(unit, e, {
                 amount: unit.s.atk * unit.s.atkScaleMul, type: 'phys',
-                isAttack: true, isSplash: true, isSkill: true, attackId, tags: ['skill', 'clemnt:splash'],
+                isAttack: true, isSplash: true, isSkill: true, attackId, tags: ['skill', 'clemnt:splash'], hitFx: SPLASH_HIT,
               });
             } },
           onStart({ battle, unit }) { startCabin(battle, unit); },
@@ -238,7 +244,9 @@ export default {
               // (fork) display: clemnt_t1[dice_damage]'s CreateEffect on the target, except on continuous damage (its
               // FilterDamageModifer `_sharedFlag` is_continuous: the vortex's and the bombardment's, tagged 'dot' /
               // 'clemnt:bomb' here) [src: CN client 2026-12 config/buff_template_holder.ab, template clemnt_t1[dice_damage]]
-              if (!dmg.tags.includes('dot') && !dmg.tags.includes('clemnt:bomb')) dmg.hitFx = DICE_TEMPLATE;
+              if (!dmg.tags.includes('dot') && !dmg.tags.includes('clemnt:bomb')) {
+                dmg.hitFx = typeof dmg.hitFx === 'string' || Array.isArray(dmg.hitFx) ? [].concat(dmg.hitFx, DICE_TEMPLATE) : DICE_TEMPLATE;
+              }
             }
           }, { owner: unit });
         } },

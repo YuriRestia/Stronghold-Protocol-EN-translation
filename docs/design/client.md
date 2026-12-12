@@ -270,7 +270,9 @@ history and the open points: DESIGN §32.14.25.
   / deploy effect or the generic one. A drawn official hit replaces the procedural spark and slash (the numbers stay);
   (fork, 2026-12-12) so does a 'dmg' whose sim hint (`e[5]`, SIM.md §9) says the official client creates no hit effect
   for it (0: 克莱门莎's vortex ticks, bombardment and erosion rider), and a hint `[template, src]` plays that template's
-  rows of the src's talents on the target (`wiring.hitHint`, `TalentFx.buffRows`: her dice's `clemnt_talent_hit_01`);
+  rows of the src's talents on the target (`wiring.hitHint`, `TalentFx.buffRows`: her dice's `clemnt_talent_hit_01`),
+  and `['@attack', src]` the src's last blow's hit rows on a splash victim (`lastBlow`, within the melee window: her
+  S2's `clemnt_skill_02_hit_01`, which the client's emitter plays on every target MeleeAttackWithSplashDmg casts on);
   what index.json does not drive — a unit it does not list, a chain no official shot opened, an enemy skill no signal opens (Skills,
   below), a talent no signal binds (Talents) — stays procedural. `mounts.js` reads the skin's points (HitPoint, Muzzle,
   HeadPoint, Special points; front / back skeleton, mirrored for a unit facing left) at the unit's feet — a point a

@@ -10,6 +10,8 @@
   on her for the whole skill.
 - Enemies carried by the pod no longer flash a yellow teleport streak each step, and her whirlpool, S3 bombardment and
   Erosion damage no longer draw a placeholder spark on every hit: the official game shows nothing there.
+- Enemies caught in her S2 attacks' splash show the attack's own hit effect, as in the official game, instead of a
+  placeholder spark.
 - Her first talent's hit effect now plays on a target when its bonus damage triggers.
 - Flying left, the pod is drawn upright instead of upside down.
 

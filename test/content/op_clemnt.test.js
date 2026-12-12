@@ -150,6 +150,19 @@ test('风暴潮 signals its marks while the cabin flies and hints that the vorte
   done(h);
 });
 
+// (fork, 2026-12-12) Display only: the client plays her S2 hit on every splash victim (MeleeAttackWithSplashDmg casts on
+// each), so their 'dmg' carries the '@attack' hint with her id; the main target's blow is the attack's own.
+test('风暴潮 splash victims carry the attack-hit hint', () => {
+  const { h, u } = field({ skill: 1 });
+  for (let n = 0; n < 4; n++) h.spawn('heavy', { pos: [10, 4] });
+  start(u); h.run(6);
+  const splash = new Set(hits(h, 'clemnt:splash').map((c) => c.target.id));
+  assert.ok(splash.size > 0, 'her S2 attacks splashed');
+  const hinted = h.events.filter((e) => e[0] === 'dmg' && Array.isArray(e[5]) && [].concat(e[5][0]).includes('@attack'));
+  assert.ok(hinted.length > 0 && hinted.every((e) => e[5][1] === u.id && splash.has(e[1])), 'only splash victims, given by her');
+  done(h);
+});
+
 test('风暴潮 caps passengers at fifteen and cleans them on early skill end', () => {
   const { h, u } = field({ skill: 1 });
   for (let n = 0; n < 20; n++) h.spawn('zero', { pos: [10, 4] });

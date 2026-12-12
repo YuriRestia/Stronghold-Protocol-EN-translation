@@ -63,6 +63,8 @@ export const CAST_LOOP_S = 0.6;
 export const UNWOUND_LEAD = 2;
 /** Battle seconds a melee blow waits for its damage. */
 const MELEE_WINDOW = 0.4;
+/** (fork) A splash victim's hint ('@attack') takes the blow whose damage it shares, within a melee blow's window. */
+const HIT_HINT_WINDOW = MELEE_WINDOW;
 /** Battle seconds a projectile's arrival covers the damage event it stands for. */
 const ARRIVAL_WINDOW = 0.35;
 /**
@@ -365,6 +367,7 @@ export class FxWiring {
     this.forms = new Map();       // unit id → its sim form (the form fx: render/app.js → form())
     this.formMaps = new Map();    // index unit key → { form: mode } (talents.js formModes)
     this.lastTargets = new Map(); // attacker id → the view its last attack named (a talent's added attack: TalentFx.fx)
+    this.lastBlow = new Map();    // (fork) attacker id → its last attack's hit rows { hits, groups, t, src } (hitHint '@attack')
     this.picks = new Map();       // unit id → Map(group ability → its last random pick: select.diffFromLast)
     this.arrived = new Map();     // target id → battle time of an official projectile hit
     this.pendingHit = new Map();  // target id → battle time until which an official hit still to come covers its damage
@@ -1173,6 +1176,8 @@ export class FxWiring {
     const rec = { hits, src, t: time, n: 0, hitT: null, window: MELEE_WINDOW, seed: seedOf(id, nth) };
     if (a?.groups) { rec.modeGroups = a.groups.map(keysOf); rec.modeOpts = a.hitOpts; }
     if (sk && (sk.fx.hit.length || sk.buffs.length)) { rec.groups = sk.fx.hit; rec.hitOpts = sk.fx.hitOpts; rec.buffs = sk.buffs; rec.U = sk.U; }
+    // (fork) the blow's hit rows for its splash victims (hitHint '@attack')
+    if (!again && id != null) this.lastBlow.set(id, { hits, groups: rec.modeGroups || null, t: time, src });
     const grouped = !!(rec.groups || rec.modeGroups);
     // a sim-melee attack whose official ability is a ranged one with a projectile (蒂比): the projectile flies for show
     const heal = !!tgt && !tgt.isEnemy && !src.isEnemy;
@@ -1684,16 +1689,30 @@ export class FxWiring {
   }
 
   /**
-   * (fork) A 'dmg' event's hint [template, src id] (sim attack/health.js pushHitFx): the src's talent and ability rows of
-   * that client template play once on v (TalentFx.buffRows — 克莱门莎's dice: clemnt_talent_hit_01 on the target).
-   * True when one played.
+   * (fork) A 'dmg' event's hint [key | [keys], src id] (sim attack/health.js pushHitFx), each played once on v: a client
+   * buff template — the src's talent and ability rows of it (TalentFx.buffRows: 克莱门莎's dice, clemnt_talent_hit_01) —
+   * or '@attack' — a splash victim of the src's last blow (HIT_HINT_WINDOW): that blow's hit rows (its MultiHit group
+   * 0), as the client's emitter plays its hit list on every target the attack casts on (AbilityStandard.OnCastOnTarget
+   * → each behaviour's; HitEffectOptions `_playIfNotInputTarget` / `_playOnlyIfInputTarget` 0) — 克莱门莎 S2's
+   * clemnt_skill_02_hit_01. True when one played (it stands for the procedural spark).
    */
-  hitHint(v, hint) {
-    if (!this.ofx.active || !v || !this.idx || !Array.isArray(hint) || typeof hint[0] !== 'string') return false;
-    const sv = hint[1] != null ? this.view(hint[1]) : null;
+  hitHint(v, hint, time) {
+    if (!this.ofx.active || !v || !this.idx || !Array.isArray(hint) || hint[1] == null) return false;
+    const sv = this.view(hint[1]);
     if (!sv) return false;
     let drew = false;
-    for (const e of this.talents.buffRows(sv, hint[0])) if (this.playOn(e.key, v, { by: sv, important: true })) drew = true;
+    for (const key of [].concat(hint[0])) {
+      if (typeof key !== 'string') continue;
+      if (key === '@attack') {
+        const b = this.lastBlow.get(hint[1]);
+        if (!b || !(Number.isFinite(time) && time - b.t <= HIT_HINT_WINDOW)) continue;
+        for (const h of [...b.hits, ...(b.groups?.[0] || [])]) {
+          if (this.playOn(h.k, v, { flipFrom: sv, toward: h.along ? beyond(sv, v) : undefined, speed: h.speed })) drew = true;
+        }
+        continue;
+      }
+      for (const e of this.talents.buffRows(sv, key)) if (this.playOn(e.key, v, { by: sv, important: true })) drew = true;
+    }
     return drew;
   }
 
@@ -1992,6 +2011,7 @@ export class FxWiring {
     this.motes.clear();
     this.forms.clear();
     this.lastTargets.clear();
+    this.lastBlow.clear();
     this.picks.clear();
     this.ofx.timers = [];
   }

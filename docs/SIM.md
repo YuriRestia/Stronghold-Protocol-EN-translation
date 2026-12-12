@@ -1772,8 +1772,10 @@ Unknown subprofessions fall back to the profession default (test `professions.te
   amount, type, mark?, hint?]` (`phys|arts|true|burn|neural|necrosis|apoptosis`; `mark` 'r' = the official red number,
   else null when a hint follows; (fork) `hint`, display only, from a kit's `dmg.hitFx` — `attack/health.js pushHitFx`: 0 =
   the official client creates no hit effect for this instance (no procedural spark while the official effects show),
-  `[template, srcId]` = that client buff template's CreateEffect plays on the target: 克莱门莎's vortex / bombardment /
-  erosion rider and her talent's dice, kits/ops/op-clemnt.js), `['heal', tgt, amount]`, `['skill', id, 1|0]`
+  `[template, srcId]` = that client buff template's CreateEffect plays on the target, `['@attack', srcId]` = a splash
+  victim of srcId's blow, whose hit rows play there, a list of keys in place of one = each: 克莱门莎's vortex /
+  bombardment / erosion rider, her talent's dice and her S2 splash, kits/ops/op-clemnt.js), `['heal', tgt, amount]`,
+  `['skill', id, 1|0]`
   (a cast whose skill spec has a `cue` carries its object as a 4th element: (fork) 丰川祥子's `{ sting?, loop?, form? }`,
   the client's skill sting, S3's held loop and S2's timbre ('piano' | 'organ': her official mode clips) — display only),
   `['engage', id]` (an ally's first attack that hits an enemy — the client's 行动开始 voice, DESIGN §21.30), `['die', id,

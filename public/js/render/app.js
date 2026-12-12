@@ -1869,9 +1869,9 @@ export async function createFieldView(host, options = {}) {
         // (fork) the sim's display hint (attack/health.js pushHitFx): [template, src] — that template's effect on v; 0 — the
         // official client draws no hit for this damage, so neither does the spark while its effects show
         const hint = e[5];
-        if (Array.isArray(hint)) wiring.hitHint(v, hint);
+        const hinted = Array.isArray(hint) && wiring.hitHint(v, hint, now);
         const quiet = hint === 0 && ofx.active;
-        fx.damage(v, amt, e[3], src, e[4], official || quiet ? NO_SPARK : undefined);
+        fx.damage(v, amt, e[3], src, e[4], official || quiet || hinted ? NO_SPARK : undefined);
         break;
       }
       case 'heal': { const v = views.get(e[1]); if (v) fx.heal(v, Number(e[2]) || 0, wiring.heal(v, now) ? NO_SPARK : undefined); break; }
