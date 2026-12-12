@@ -1,20 +1,12 @@
-// test/render/crowd-load.test.js — (fork) when units switch to impostors (user-approved fixes of 2026-11-15, after Dev 44's
-// Grand Alliance measurement): the adaptive load level (render/crowd.js stepLoad, render/app.js adaptLoad) ignores a
-// battle's loading frames, needs 3 s of slow frames to step up and 2 s of calm frames to step down, and starts again at
-// 0 every battle; a crowd's impostors are the enemies' first and the player's / helpers' units stay drawn directly
-// (crowdIntervals, loadFloor, render/units.js UnitView.update); 设置「简化单位动画」 (spriteAnim) auto / quality /
-// unlimited. Headless fake PIXI for the unit views (test/render/fakepixi.js).
+// test/render/crowd-load.test.js — (fork) the adaptive load level (render/crowd.js stepLoad, render/app.js adaptLoad;
+// user-approved timings of 2026-11-15, after Dev 44's Grand Alliance measurement): it ignores a battle's loading frames,
+// needs 3 s of slow frames to step up and 2 s of calm frames to step down, and starts again at 0 every battle. (fork,
+// 2026-12-12) It no longer switches units to impostors (render/spinegpu.js draws them all): the procedural particles
+// read it (render/fx/particles.js).
 
-import { test, describe, before, after } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import {
-  impostorBase, impostorInterval, crowdIntervals, loadFloor, SPRITE_ANIM_MODES, ROOMY_HIGH, LOAD_MAX,
-  LOAD_GRACE_S, LOAD_UP_S, LOAD_DOWN_S, createLoadMeter, startBattleLoad, stepLoad,
-} from '../../public/js/render/crowd.js';
-import { sanitizeSettings, DEFAULT_SETTINGS, SPRITE_ANIM_MODES as STORED_MODES } from '../../public/js/ui/gameLogic/settings.js';
-import { installFakePixi, fakeViewCtx } from './fakepixi.js';
-import { presetCamera } from '../../public/js/render/projection.js';
+import { LOAD_MAX, LOAD_GRACE_S, LOAD_UP_S, LOAD_DOWN_S, createLoadMeter, startBattleLoad, stepLoad } from '../../public/js/render/crowd.js';
 
 const FPS = 60;
 /** Feed `secs` seconds of frames at `workMs` (a field with `busy` units) and return the level after each step. */
@@ -80,101 +72,12 @@ describe('load level timings (render/crowd.js stepLoad)', () => {
   });
 });
 
-describe('enemies first, and the 简化单位动画 modes (render/crowd.js)', () => {
-  test('a crowd past the base puts the enemies on impostors while the allies alone fit', () => {
-    assert.deepEqual(crowdIntervals(50, 16, { quality: 'high', loadLevel: 1, roomy: true }), { enemy: 2, ally: 0 }, 'base 44, 16 helpers');
-    assert.deepEqual(crowdIntervals(50, 46, { quality: 'high' }), { enemy: 2, ally: 2 }, 'the allies alone are past the base');
-    assert.deepEqual(crowdIntervals(40, 20, { quality: 'high' }), { enemy: 0, ally: 0 });
-    assert.deepEqual(crowdIntervals(10, 10, { force: true }), { enemy: 2, ally: 2 }, 'forced (dev): everyone');
-  });
-
-  test('the load floor: enemies from level 1 (far) / 2 (all), allies only at the top level', () => {
-    assert.equal(loadFloor(1, { enemy: true, far: true }), 2);
-    assert.equal(loadFloor(1, { enemy: true, far: false }), 0);
-    assert.equal(loadFloor(2, { enemy: true }), 2);
-    assert.equal(loadFloor(2, { enemy: false, far: true }), 0, 'a helper\'s operator stays direct at level 2');
-    assert.equal(loadFloor(LOAD_MAX, { enemy: false }), 2, 'at the top level everyone');
-    assert.equal(loadFloor(0, { enemy: true, far: true }), 0);
-  });
-
-  test('quality: the load level never matters, only a crowd past ROOMY_HIGH; unlimited: never', () => {
-    assert.deepEqual([...SPRITE_ANIM_MODES], ['auto', 'quality', 'unlimited']);
-    assert.deepEqual([...STORED_MODES], [...SPRITE_ANIM_MODES], 'the stored values match the renderer\'s');
-    assert.equal(impostorBase({ quality: 'low', loadLevel: 3, mode: 'quality' }), ROOMY_HIGH);
-    assert.equal(impostorInterval(88, { quality: 'low', loadLevel: 3, mode: 'quality' }), 0);
-    assert.equal(impostorInterval(89, { quality: 'high', loadLevel: 3, mode: 'quality' }), 2, '89 units: impostors, at the level-0 rate');
-    assert.equal(loadFloor(3, { enemy: true, far: true, mode: 'quality' }), 0);
-    assert.equal(impostorInterval(500, { loadLevel: 3, mode: 'unlimited' }), 0);
-    assert.equal(loadFloor(3, { enemy: true, far: true, mode: 'unlimited' }), 0);
-    assert.equal(impostorInterval(89, { quality: 'high', roomy: true, mode: 'auto' }), 2, 'auto: as before');
-  });
-
-  test('the setting is stored with the others; a missing or junk value is auto', () => {
-    assert.equal(DEFAULT_SETTINGS.spriteAnim, 'auto');
-    assert.equal(sanitizeSettings(null).spriteAnim, 'auto');
-    assert.equal(sanitizeSettings({ spriteAnim: 'quality' }).spriteAnim, 'quality');
-    assert.equal(sanitizeSettings({ spriteAnim: 'unlimited' }).spriteAnim, 'unlimited');
-    for (const bad of ['max', 1, null, true]) assert.equal(sanitizeSettings({ spriteAnim: bad }).spriteAnim, 'auto');
-  });
-
-  test('every option text is in every language pack', () => {
-    const src = readFileSync(new URL('../../public/js/ui/settings.js', import.meta.url), 'utf8');
-    const ids = ['简化单位动画', '画质优先', '无限制', '完整动画。帧率下降时，单位会切换为简化动画，直到帧率恢复。',
-      '即使帧率下降，单位也保持完整动画。规模极大的单位群（约 90 个以上）仍会使用简化动画。', '所有单位始终播放完整动画。手机烫得能煎蛋可别怪我。'];
-    for (const id of ids) assert.ok(src.includes(id), `settings.js uses ${id}`);
-    for (const code of ['en', 'ja', 'ko', 'zh-TW']) {
-      const pack = JSON.parse(readFileSync(new URL(`../../public/i18n/${code}.json`, import.meta.url), 'utf8'));
-      for (const id of ids) assert.ok(pack[id], `${code}: ${id}`);
-    }
-  });
-});
-
-describe('UnitView: enemies first (render/units.js)', () => {
-  let fake, UnitView;
-  before(async () => {
-    fake = installFakePixi();
-    ({ UnitView } = await import('../../public/js/render/units.js'));
-  });
-  after(() => fake.restore());
-  const tick = () => new Promise((r) => setImmediate(r));
-  const cam = () => presetCamera('normal', { width: 1280, height: 720 });
-  const ENTRY = { skel: '/s/u.skel', atlas: '/s/u.atlas', textures: ['/s/u.png'], anims: { idle: 'Idle' }, animations: { Idle: 1 } };
-  const DATA = { animations: [{ name: 'Idle' }] };
-
-  /** A unit with a Spine model in a field whose crowd intervals are { enemy, ally }, at load level `lvl`, mode `mode`. */
-  async function unit(side, { enemy = 0, ally = 0, lvl = 0, mode = 'auto' } = {}) {
-    let frame = 0;
-    const atlas = {
-      alloc: (w, h, o) => ({ w, h, tex: new fake.P.Texture(), clip: !!o?.clip }),
-      free() {}, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() {},
-    };
-    const ctx = fakeViewCtx(fake.P, {
-      cam, frameNo: () => frame, impostors: atlas, impostorInterval: (isEnemy = true) => (isEnemy ? enemy : ally),
-      loadLevel: () => lvl, spriteAnim: () => mode, clipAllowed: () => true,
-      renderer: { resolution: 1, render() {} },
-      assets: { picture: () => null, image: async () => null, spineEntry: () => ENTRY, spine: { acquire: async () => DATA, release() {} } },
-    });
-    const v = new UnitView(ctx, { id: side === 'enemy' ? 2 : 1, side, kind: side === 'enemy' ? 'enemy' : 'chess', defId: 'x', tier: 1, x: 5, y: 10, maxHp: 1000, dir: 'RIGHT' });
-    await tick(); await tick();
-    assert.ok(v.spineReady, 'spine ready');
-    for (let i = 0; i < 4; i++) { v.update(1 / 60, cam(), frame / 60); frame++; }
-    return v;
+test('the impostor rules and 设置「简化单位动画」 are gone (render/crowd.js exports the load meter only)', async () => {
+  const crowd = await import('../../public/js/render/crowd.js');
+  for (const name of ['impostorBase', 'impostorInterval', 'crowdIntervals', 'loadFloor', 'SPRITE_ANIM_MODES', 'IMPOSTOR_BASE', 'ROOMY_HIGH']) {
+    assert.equal(crowd[name], undefined, name);
   }
-
-  test('a crowd on impostors: the enemy is one, the helper\'s operator is drawn directly', async () => {
-    assert.ok((await unit('enemy', { enemy: 2, ally: 0 })).imp, 'enemy: impostor');
-    assert.ok(!(await unit('ally', { enemy: 2, ally: 0 })).imp, 'ally: drawn directly');
-  });
-
-  test('load level 2: every enemy on impostors, the allies still direct; level 3: everyone', async () => {
-    assert.ok((await unit('enemy', { lvl: 2 })).imp);
-    assert.ok(!(await unit('ally', { lvl: 2 })).imp, 'ally at level 2 (before: every unit)');
-    assert.ok((await unit('ally', { lvl: 3 })).imp, 'ally at level 3');
-  });
-
-  test('quality / unlimited: the load level turns nobody into an impostor', async () => {
-    assert.ok(!(await unit('enemy', { lvl: 3, mode: 'quality' })).imp);
-    assert.ok(!(await unit('enemy', { lvl: 3, mode: 'unlimited' })).imp);
-    assert.ok((await unit('enemy', { enemy: 2, lvl: 3, mode: 'quality' })).imp, 'quality: a crowd past 88 still is');
-  });
+  const { sanitizeSettings, DEFAULT_SETTINGS } = await import('../../public/js/ui/gameLogic/settings.js');
+  assert.equal('spriteAnim' in DEFAULT_SETTINGS, false);
+  assert.equal('spriteAnim' in sanitizeSettings({ spriteAnim: 'quality' }), false, 'a stored value from before is dropped');
 });

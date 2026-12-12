@@ -1,15 +1,9 @@
-// test/render/impostor-bounds.test.js — impostor boxes and slot clipping (GitHub #542, reported by @ImPQlc): on quality
-// 高 with many units on the field (round 7 on), 野鬃's flag while idling, 浊心斯卡蒂's head in her S3 flight and 隐现's
-// pistol were cut, offset or left stray pixels. A unit's impostor slot was sized from the pose it showed when it first
-// became an impostor (plus a margin, render/units.js _impBox); a later pose past it was cut at the slot's edge and painted
-// into the neighbouring slots, whose erasers covered only their own slot (render/impostor.js), so what fell outside every
-// slot stayed and what fell into another unit's slot showed on that unit until it was redrawn.
-// Now every clip a unit plays is measured once per skeleton (render/spine.js clipBounds; sampled within a frame budget by
-// stepClipBounds), the box covers them (units.js impostorBox — a clip too large for it is drawn directly while it plays),
-// and the atlas draws each slot's skeleton inside a box masked by the slot rectangle (a scissor rect). The setup pose is
-// never shown (a model frozen before its first update is posed at its clip's first frame), so the box leaves it out.
-// Synthetic Spine 3.8 skeletons (@pixi-spine/runtime-3.8) and the headless fake PIXI (test/render/fakepixi.js); the three
-// reported operators through the real runtime: test/render/impostor-bounds-models.test.js.
+// test/render/impostor-bounds.test.js — what a skeleton's clips draw, measured once per skeleton (render/spine.js
+// clipBounds; sampled within a frame budget by stepClipBounds; GitHub #542, reported by @ImPQlc, when these bounds sized
+// the impostor slots). The impostor atlas went on 2026-12-12 (render/spinegpu.js draws every unit); the bounds stay for
+// the crossfade guard (SpineActor._mixGuard). Also: a model frozen before its first update shows its clip's first
+// frame, never its setup pose, and the clips a view plays (render/units.js playedClips, _clipNames).
+// Synthetic Spine 3.8 skeletons (@pixi-spine/runtime-3.8) and the headless fake PIXI (test/render/fakepixi.js).
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,12 +17,11 @@ import { syntheticSkeleton } from '../helpers/syntheticSkeleton.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rt = createRequire(path.join(ROOT, 'package.json'))('@pixi-spine/runtime-3.8');
 
-let fake, spine, units, ImpostorAtlas;
+let fake, spine, units;
 before(async () => {
   fake = installFakePixi();
   spine = await import('../../public/js/render/spine.js');
   units = await import('../../public/js/render/units.js');
-  ({ ImpostorAtlas } = await import('../../public/js/render/impostor.js'));
 });
 after(() => fake.restore());
 
@@ -107,8 +100,6 @@ describe('clip bounds (render/spine.js): what a skeleton draws, measured once pe
     assert.equal(rec.rects.get('Wave'), false, 'not measurable');
     near(rec.rects.get('Still'), [-50, -200, 125, 25], 'the other clip is measured');
     assert.equal(rec.rects.get('Nope'), undefined);
-    const b = units.impostorBox([-50, -200, 125, 25], [['Wave', false, false], ['Still', rec.rects.get('Still'), false]]);
-    assert.deepEqual([...b.over], ['Wave'], 'drawn directly while it plays');
   });
 
   test('SpineActor.clipBounds: null while queued, then a Map clip → rect; false for a runtime that cannot be posed', () => {
@@ -181,7 +172,7 @@ describe('a model frozen before its first update shows its clip\'s first frame, 
   });
 });
 
-describe('impostor box (render/units.js impostorBox, playedClips)', () => {
+describe('the clips a unit plays (render/units.js playedClips)', () => {
   test('playedClips: every role of the entry and of its forms; one-off = deploy, begin / end of skills, stun, move; a shared name loops', () => {
     const anims = {
       idle: 'Idle', deploy: 'Start', die: 'Die',
@@ -202,261 +193,36 @@ describe('impostor box (render/units.js impostorBox, playedClips)', () => {
     assert.equal(units.playedClips(null).size, 0);
   });
 
-  const box = (b) => [b.x0, b.y0, b.x0 + b.w, b.y0 + b.h];
-  const inside = (outer, r) => outer[0] <= r[0] && outer[1] <= r[1] && outer[2] >= r[2] && outer[3] >= r[3];
-
-  test('the idle clip always; then each clip while the box stays within 5× (looping) / 2× (one-off) of that core', () => {
-    const idle = [-150, -380, 120, 10];                                     // the core: 270 × 390
-    const clips = [
-      ['Attack', [-150, -420, 400, 10], false],    // 550 × 430 = 2.2 × the core: looping, taken
-      ['Skill', [-300, -500, 120, 10], false],     // with the attack 700 × 510 = 3.4 ×: taken
-      ['Start', [-100, -1800, 100, 0], true],      // a drop from above: 1810 tall, one-off, 12 ×: drawn directly
-      ['Die', [-120, -200, 90, 5], false],         // inside the box anyway
-      ['Huge', [-3000, -400, 3000, 0], false],     // a screen-wide effect: past 5 ×, left out
-      ['Gone', null, true],                        // draws nothing
-    ];
-    const b = units.impostorBox(idle, clips);
-    const r = box(b);
-    assert.ok(inside(r, idle), 'never smaller than the idle clip');
-    for (const n of ['Attack', 'Skill', 'Die']) assert.ok(inside(r, clips.find((c) => c[0] === n)[1]), `${n} inside the box`);
-    assert.deepEqual([...b.over].sort(), ['Huge', 'Start'], 'the clips drawn directly while they play');
-    // padding: 3 % of the longer side (700) + 8 units on every side
-    const pad = 0.03 * 700 + 8;
-    near(r, [-300 - pad, -500 - pad, 400 + pad, 10 + pad], 'padded box');
-  });
-
-  test('a one-off clip fits under the 2× limit, a looping one up to 5×; a clip inside the box is never left out', () => {
-    const core = [-100, -100, 100, 100];                        // area 40000
-    const once = units.impostorBox(core, [['Begin', [-100, -260, 100, 100], true]]);     // 1.8 ×
-    assert.equal(once.over.size, 0);
-    const tooBig = units.impostorBox(core, [['Begin', [-100, -340, 100, 100], true]]);   // 2.2 ×
-    assert.deepEqual([...tooBig.over], ['Begin']);
-    const loop = units.impostorBox(core, [['Loop', [-100, -800, 100, 100], false]]);     // 4.5 ×
-    assert.equal(loop.over.size, 0);
-    const loopTooBig = units.impostorBox(core, [['Loop', [-100, -1000, 100, 100], false]]);   // 5.5 ×
-    assert.deepEqual([...loopTooBig.over], ['Loop']);
-    // ordered by the area they add: Begin first (left out at 3 ×), then the loop, whose box covers Begin after all
-    const both = units.impostorBox(core, [['Begin', [-100, -500, 100, 100], true], ['Loop', [-100, -660, 100, 100], false]]);
-    assert.equal(both.over.size, 0, 'Begin lies inside the box the loop made');
-  });
-
-  test('without an idle clip that draws anything the looping clips make the core; nothing drawn → null', () => {
-    const b = units.impostorBox(null, [['Attack', [-10, -50, 30, 0], false], ['Start', [-10, -900, 10, 0], true]]);
-    assert.deepEqual([...b.over], ['Start']);
-    assert.ok(b.w > 40 && b.h > 50 && b.h < 100);
-    assert.equal(units.impostorBox(null, [['Start', null, true]]), null);
-    assert.equal(units.impostorBox([NaN, 0, 1, 1], []), null);
-  });
 });
 
-describe('impostor atlas (render/impostor.js): every slot is cleared and clipped to itself', () => {
-  /** An atlas on the fake PIXI with a renderer that records what each page render contained. */
-  function atlas() {
-    const renders = [];
-    const R = { resolution: 1, render: (obj, o) => renders.push({ clear: o.clear, boxes: obj.children[1].children.filter((b) => b.visible).length }) };
-    return { imp: new ImpostorAtlas(R), renders };
-  }
-
-  test('a slot owns an eraser and a box masked by exactly its rectangle (PIXI draws a rectangle mask as a scissor rect)', () => {
-    const { imp } = atlas();
-    const drawn = [];
-    const drawRect = fake.P.Graphics.prototype.drawRect;
-    fake.P.Graphics.prototype.drawRect = function (x, y, w, h) { drawn.push(this); this.rect = [x, y, w, h]; return this; };
-    try {
-      const a = imp.alloc(100, 110), b = imp.alloc(60, 40);
-      for (const s of [a, b]) {
-        assert.deepEqual(s.mask.rect, [s.x, s.y, s.w, s.h], 'mask = the slot');
-        assert.equal(s.box.mask, s.mask);
-        assert.equal(s.mask.parent, s.box, 'the mask lives in the box (its transform follows the page)');
-        assert.deepEqual(s.eraser.rect, { x: s.x, y: s.y, w: s.w, h: s.h }, 'the eraser clears all of it');
-        assert.equal(s.box.visible, false, 'nothing drawn until queued');
-      }
-      assert.equal(drawn.length, 2);
-    } finally { fake.P.Graphics.prototype.drawRect = drawRect; }
-  });
-
-  test('a queued skeleton is drawn inside its slot box, then parked; freeing a slot never destroys a skeleton queued in it', () => {
-    const { imp, renders } = atlas();
-    const s = imp.alloc(100, 110), t = imp.alloc(100, 110);
-    const body = new fake.P.Container(), other = new fake.P.Container();
-    imp.park(body); imp.park(other);
-    imp.draw(s, body, { a: 0.3, d: 0.3, tx: 40, ty: 90 });
-    assert.equal(body.parent, s.box);
-    assert.ok(s.box.visible && s.eraser.visible && !t.box.visible);
-    assert.deepEqual([body.x, body.y], [s.x + 40, s.y + 90]);
-    imp.flush();
-    assert.deepEqual(renders, [{ clear: true, boxes: 1 }], 'one render of the page: the queued slot only');
-    assert.equal(body.parent, imp.parked);
-    assert.ok(!s.box.visible && !s.eraser.visible && !body.visible);
-    imp.draw(t, other, { a: 1, d: 1, tx: 0, ty: 0 });
-    imp.free(t);                                        // its unit left impostor mode before the flush
-    assert.ok(!other.destroyed && other.parent === imp.parked, 'the skeleton went back to the lot');
-    assert.ok(t.box.destroyed, 'the box and its mask are gone');
-    imp.flush();
-    assert.deepEqual(renders.at(-1), { clear: false, boxes: 0 }, 'later passes do not clear the page');
-  });
-
-  test('the eraser is a scissored gl.clear of exactly its slot (no blend state: a GPU restart on Android left ERASE quads erasing nothing)', () => {
-    const calls = [];
-    const gl = {
-      SCISSOR_TEST: 'S', COLOR_BUFFER_BIT: 'C',
-      enable: (c) => calls.push(['enable', c]), disable: (c) => calls.push(['disable', c]),
-      scissor: (...a) => calls.push(['scissor', ...a]), clearColor: (...a) => calls.push(['clearColor', ...a]), clear: (m) => calls.push(['clear', m]),
-    };
-    const R = { resolution: 2, gl, batch: { flush: () => calls.push(['flush']) }, scissor: { getStackLength: () => 0 }, render: () => {} };
-    const imp = new ImpostorAtlas(R);
-    const s = imp.alloc(100, 110), t = imp.alloc(60, 40);
-    s.eraser.render(R);
-    assert.deepEqual(calls, [], 'an eraser whose slot is not queued clears nothing');
-    imp.draw(s, new fake.P.Container(), { a: 1, d: 1, tx: 0, ty: 0 });
-    s.eraser.render(R); t.eraser.render(R);
-    assert.deepEqual(calls, [
-      ['flush'], ['enable', 'S'], ['scissor', s.x * 2, s.y * 2, s.w * 2, s.h * 2], ['clearColor', 0, 0, 0, 0], ['clear', 'C'], ['disable', 'S'],
-    ], 'the slot in physical px, then the scissor test off again; the neighbour untouched');
-  });
-
-  test('reset() and a failed pass clear the page whole on its next pass; a failure goes to onError', () => {
-    const renders = [], errors = [];
-    let fail = false;
-    const R = { resolution: 1, render: (obj, o) => { if (fail) throw new Error('lost'); renders.push(o.clear); } };
-    const imp = new ImpostorAtlas(R, { onError: (e) => errors.push(e.message) });
-    const s = imp.alloc(100, 110), body = new fake.P.Container();
-    const pass = () => { imp.draw(s, body, { a: 1, d: 1, tx: 0, ty: 0 }); imp.flush(); };
-    pass(); pass();
-    assert.deepEqual(renders, [true, false]);
-    imp.reset();
-    pass(); pass();
-    assert.deepEqual(renders, [true, false, true, false], 'cleared whole once after reset()');
-    fail = true; pass(); fail = false; pass();
-    assert.deepEqual(errors, ['lost']);
-    assert.deepEqual(renders.slice(4), [true], 'the pass after a failure clears the page');
-    assert.equal(body.parent, imp.parked, 'the skeleton is parked again after a failed pass');
-  });
-});
-
-describe('UnitView impostor mode (render/units.js)', () => {
+describe('the clips a view measures (render/units.js _idleClip, _clipNames)', () => {
   const tick = () => new Promise((r) => setImmediate(r));
   const cam = () => presetCamera('normal', { width: 1280, height: 720 });
   const ENTRY = { skel: '/s/op.skel', atlas: '/s/op.atlas', textures: ['/s/op.png'], anims: { idle: 'Idle', deploy: 'Start', die: 'Die', attack: { begin: null, loop: 'Attack', end: null } }, animations: { Idle: 1, Start: 1, Die: 0.8, Attack: 1 } };
   const DATA = { animations: [{ name: 'Idle' }, { name: 'Start' }, { name: 'Die' }, { name: 'Attack' }] };
-  const MEASURED = new Map([['Idle', [-70, -210, 70, 0]], ['Attack', [-70, -230, 180, 0]], ['Start', [-70, -1800, 70, 0]], ['Die', [-120, -150, 90, 0]]]);
 
-  /**
-   * An operator in a crowd (impostor interval 2) with a recording fake atlas; `bounds()` = what clipBounds answers;
-   * `flags` = its unit flags while the model loads (UF.STUNNED: the model is built for a stunned unit).
-   */
-  async function operator(bounds, flags = 0) {
+  test('built while stunned without a stun clip: posed once at its idle clip\'s first frame, then held', async () => {
     let frame = 0;
-    const log = { alloc: 0, free: 0, draw: 0 };
-    const atlas = {
-      alloc: (w, h, o) => { log.alloc++; return { w, h, tex: new fake.P.Texture(), clip: !!o?.clip }; },
-      free() { log.free++; }, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() { log.draw++; },
-    };
     const ctx = fakeViewCtx(fake.P, {
-      cam, frameNo: () => frame, impostors: atlas, impostorInterval: () => 2,
+      cam, frameNo: () => frame,
       renderer: { resolution: 1, render() {} },
       assets: { picture: () => null, image: async () => null, spineEntry: () => ENTRY, spine: { acquire: async () => DATA, release() {} } },
     });
     const v = new units.UnitView(ctx, { id: 1, side: 'ally', kind: 'chess', defId: 'char_x', tier: 3, x: 5, y: 10, maxHp: 1000, dir: 'RIGHT' });
-    v.flags = flags;
+    v.flags = 2;                                         // UF.STUNNED while the model loads
     await tick(); await tick();
-    assert.ok(v.spineReady, 'spine ready');
-    v.actor.clipBounds = (names) => {
-      const b = bounds();
-      if (b) for (const n of names) assert.ok(b.has(n), `${n} measured`);
-      return b;
-    };
-    const step = (n = 1) => { for (let i = 0; i < n; i++) { v.update(1 / 60, cam(), frame / 60); frame++; } };
-    return { v, step, log };
-  }
-
-  test('while the model\'s clips are still measured the unit is drawn directly; then an impostor sized from them', async () => {
-    let ready = null;
-    const { v, step, log } = await operator(() => ready);
-    step(4);
-    assert.ok(!v.imp, 'no impostor without a box');
-    assert.equal(log.draw, 0);
-    assert.equal(v.actor.spine.parent, v.body, 'drawn directly');
-    ready = MEASURED;
-    step(2);
-    assert.ok(v.imp && log.draw >= 1, 'an impostor once measured');
-    const b = v._box, r = [b.x0, b.y0, b.x0 + b.w, b.y0 + b.h];
-    for (const n of ['Idle', 'Attack', 'Die']) {
-      const c = MEASURED.get(n);
-      assert.ok(r[0] <= c[0] && r[1] <= c[1] && r[2] >= c[2] && r[3] >= c[3], `${n} inside the box`);
-    }
-    assert.deepEqual([...b.over], ['Start'], 'the deploy drop is drawn directly while it plays');
-  });
-
-  test('a clip too large for the box is drawn directly while it plays — the slot stays the unit\'s — and redrawn into it after', async () => {
-    const { v, step, log } = await operator(() => MEASURED);
-    step(4);
-    const sprite = v.imp.sprite;
-    assert.ok(v.imp && sprite.visible);
-    const c0 = { ...log };
-    v.onDeploy();                                       // b.ev 'deploy': the Start clip
-    step(1);
-    assert.equal(v.imp.bypass, true);
-    assert.equal(sprite.visible, false, 'the impostor sprite hides');
-    assert.equal(v.actor.spine.parent, v.body, 'the skeleton is drawn in the body');
-    assert.equal(v.actor.spine.visible, true);
-    step(30);
-    assert.equal(log.draw, c0.draw, 'no atlas redraw while it plays');
-    assert.equal(log.free, c0.free, 'its slot is kept');
-    step(40);                                           // the 1-s clip is over: back to the idle
-    assert.equal(v.imp.bypass, false);
-    assert.ok(sprite.visible && v.actor.spine.parent !== v.body, 'the impostor again');
-    assert.ok(log.draw > c0.draw, 'redrawn into its slot');
-    assert.equal(log.alloc, c0.alloc, 'the same slot');
-  });
-
-  test('a clip whose sampling threw is drawn directly while it plays — the attack, or even the idle clip —, never cut by the slot', async () => {
-    const broken = new Map(MEASURED).set('Attack', false);
-    const { v, step, log } = await operator(() => broken);
-    step(3);
-    assert.ok(v.imp && v._box.over.has('Attack'));
-    const draws = log.draw;
-    v.actor._play('Attack', false, { mix: 0 });
-    step(2);
-    assert.equal(v.imp.bypass, true, 'the attack is drawn directly');
-    assert.equal(log.draw, draws, 'not into the slot');
-    const idleBroken = new Map(MEASURED).set('Idle', false);
-    const w = (await operator(() => idleBroken)).v;
-    w.update(1 / 60, cam(), 0);
-    assert.ok(w._box.over.has('Idle'), 'an unmeasurable idle clip: drawn directly while it idles');
-    const b = w._box, c = MEASURED.get('Attack');
-    assert.ok(b.x0 <= c[0] && b.x0 + b.w >= c[2], 'the box built from the clips that were measured');
-    const none = new Map([...MEASURED.keys()].map((n) => [n, false]));
-    const z = (await operator(() => none)).v;
-    z.update(1 / 60, cam(), 0);
-    assert.deepEqual([...z._box.over].sort(), ['Attack', 'Die', 'Idle', 'Start'], 'nothing measurable: every clip drawn directly');
-  });
-
-  test('a runtime whose clips cannot be measured keeps the box from the pose shown (the pre-#542 rule)', async () => {
-    const { v, step } = await operator(() => false);
-    step(3);
-    assert.ok(v.imp, 'impostor');
-    assert.deepEqual([v._box.x0, v._box.y0, v._box.w, v._box.h], [-140, -260, 280, 290], 'fake getLocalBounds (−50, −100, 100 × 100) + the old margins');
-    assert.equal(v._box.over.size, 0);
-  });
-
-  test('built while stunned without a stun clip: posed once at its idle clip\'s first frame — the box\'s core —, then held', async () => {
-    const { v, step, log } = await operator(() => MEASURED, 2);   // UF.STUNNED
     assert.equal(v.actor.frozen, true, 'no stun clip: the pose freezes');
     const posed = [];
     v.actor.spine.update = (dt) => posed.push(dt);
-    step(6);
+    for (let i = 0; i < 6; i++) { v.update(1 / 60, cam(), frame / 60); frame++; }
     assert.deepEqual(posed, [0], 'one pose at t = 0 of the clip on its track, never the setup pose');
     assert.equal(v.actor.spine.state.tracks[0].animation.name, 'Idle');
-    assert.ok(v.imp && log.draw === 1, 'drawn into its slot once, then held');
-    const b = v._box, c = MEASURED.get('Idle');
-    assert.ok(b.x0 <= c[0] && b.y0 <= c[1] && b.x0 + b.w >= c[2] && b.y0 + b.h >= c[3], 'that frame lies inside the box');
   });
 
-  test('a skeleton without an Idle clip: the clip SpineActor idles on instead (its first) is the box\'s core', async () => {
+  test('a skeleton without an Idle clip: the clip SpineActor idles on instead (its first) is its idle clip', async () => {
     const entry = { ...ENTRY, anims: { attack: { begin: null, loop: 'Attack', end: null } }, animations: { Attack: 1, Move: 1 } };
     const ctx = fakeViewCtx(fake.P, {
-      cam, frameNo: () => 0, impostors: { alloc: (w, h) => ({ w, h, tex: new fake.P.Texture(), clip: false }), free() {}, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() {} },
+      cam, frameNo: () => 0,
       renderer: { resolution: 1, render() {} },
       assets: { picture: () => null, image: async () => null, spineEntry: () => entry, spine: { acquire: async () => ({ animations: [{ name: 'Attack' }, { name: 'Move' }] }), release() {} } },
     });
@@ -467,19 +233,15 @@ describe('UnitView impostor mode (render/units.js)', () => {
     assert.deepEqual([...v._clipNames()], [['Attack', false]]);
   });
 
-  test('a pen figure (lod idle) needs its idle clip only', async () => {
-    let asked = null;
+  test('a pen figure (lod idle) measures its idle clip only', async () => {
     const ctx = fakeViewCtx(fake.P, {
-      cam, frameNo: () => 0, impostors: { alloc: (w, h) => ({ w, h, tex: new fake.P.Texture(), clip: false }), free() {}, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() {} },
+      cam, frameNo: () => 0,
       renderer: { resolution: 1, render() {} },
       assets: { picture: () => null, image: async () => null, spineEntry: () => ENTRY, spine: { acquire: async () => DATA, release() {} } },
     });
     const v = new units.UnitView(ctx, { id: 'e:0', side: 'enemy', kind: 'enemy', defId: 'enemy_x', tier: 1, x: 9, y: 15, maxHp: 1, facing: -1 }, { prep: true, lod: 'idle' });
     await tick(); await tick();
-    v.actor.clipBounds = (names) => { asked = names; return MEASURED; };
-    v.update(1 / 60, cam(), 0);
-    assert.deepEqual(asked, ['Idle']);
-    assert.ok(v.imp && v._box.over.size === 0);
+    assert.deepEqual([...v._clipNames()], [['Idle', false]]);
   });
 });
 

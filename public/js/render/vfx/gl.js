@@ -44,6 +44,10 @@ export class FxGL {
     this.hasDepth = !!(gl.getContextAttributes && gl.getContextAttributes()?.depth);
     // (fork) KHR_parallel_shader_compile: programs build off the main thread (see program())
     this.parallel = gl.getExtension?.('KHR_parallel_shader_compile') || null;
+    // (fork, 2026-12-12) Draws with a base instance where the GL offers it: the instance attributes then point at the
+    // frame buffers once (base 0) and each draw names its first particle, instead of eight or nine vertexAttribPointer
+    // calls per draw (a Grand Alliance relay field: about 550 draws a frame, crew-docs/combat-render-gpu/report.md)
+    this.baseInst = gl.getExtension?.('WEBGL_draw_instanced_base_vertex_base_instance') || null;
     this._init();
   }
 
@@ -68,6 +72,7 @@ export class FxGL {
     gl.enableVertexAttribArray(LOC.corner);
     gl.vertexAttribPointer(LOC.corner, 2, gl.FLOAT, false, 8, 0);
     for (const l of [LOC.center, LOC.ax, LOC.ay, LOC.color, LOC.uvr, LOC.t0, LOC.t1, LOC.t2]) { gl.enableVertexAttribArray(l); gl.vertexAttribDivisor(l, 1); }
+    if (this.baseInst) { gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf); quadPointers(gl, 0); }
     // strip VAO
     this.stripVao = gl.createVertexArray();
     gl.bindVertexArray(this.stripVao);
@@ -384,6 +389,7 @@ export class FxGL {
       gl.enableVertexAttribArray(LOC_UV1); gl.vertexAttribPointer(LOC_UV1, 2, gl.FLOAT, false, SB, 64);
     }
     for (const l of [LOC.center, LOC.m0, LOC.m1, LOC.m2, LOC.color, LOC.uvr, LOC.t0, LOC.t1, LOC.t2]) { gl.enableVertexAttribArray(l); gl.vertexAttribDivisor(l, 1); }
+    if (this.baseInst) { gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf); meshPointers(gl, 0); }
     gl.bindVertexArray(null);
     m = { vao, vbo, ibo, sub, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, size: big ? 4 : 2 };
     this.meshes.set(key, m);
@@ -451,9 +457,23 @@ export class FxGL {
     gl.enable(gl.BLEND);
     gl.frontFace(gl.CW);
     let lastProg = null, lastState = null;
+    let curVao = null;                // (fork) the VAO bound now: bound again only on a change
+    const bi = this.baseInst;
     const time = frame.time;
     const tv = [time / 20, time, time * 2, time * 3];
     let lastMat = null, lastOv = null, screenVp = null;
+    // (fork, 2026-12-12) what each texture unit holds in this pass (2D / cube): a unit is bound again only when the
+    // draw wants another texture there. Anything that binds on its own — a texture or cube uploaded on first use, the
+    // GrabPass copy — empties the record (an upload binds on the active unit, then unbinds).
+    const b2 = this._bound2 || (this._bound2 = []), bc = this._boundCube || (this._boundCube = []);
+    b2.length = 0; bc.length = 0;
+    const bind = (e) => {
+      const rec = e.cube ? bc : b2;
+      if (rec[e.unit] === e.glTex) return;
+      gl.activeTexture(gl.TEXTURE0 + e.unit);
+      gl.bindTexture(e.cube ? gl.TEXTURE_CUBE_MAP : gl.TEXTURE_2D, e.glTex);
+      rec[e.unit] = e.glTex;
+    };
     // (fork) one draw of an item with a material: its own, then a second pass's (Unlit-Outline's hull) if it has one
     const drawOne = (it, mat) => {
       const kind = it.kind;
@@ -462,13 +482,20 @@ export class FxGL {
       const plan = this._plan(rec, mat);
       // textures first: a draw whose texture is still loading is skipped (no white flash)
       let ready = true;
+      const uploaded = this.stats.texBytes;
       for (const e of plan.tex) {
         e.glTex = e.key ? (e.cube ? this._cubeTexture(e.key, frame.half) : this.texture(e.key, frame.half)) : e.fallback;
         if (!e.glTex) { ready = false; break; }
       }
+      if (this.stats.texBytes !== uploaded) { b2.length = 0; bc.length = 0; }
       if (!ready) return;
       let mesh = null;
-      if (kind === 'mesh') { mesh = this.mesh(it.meshKey); if (!mesh || !mesh.sub[it.submesh]) return; }
+      if (kind === 'mesh') {
+        const known = this.meshes.size;
+        mesh = this.mesh(it.meshKey);
+        if (this.meshes.size !== known) curVao = null;   // a mesh built on first use bound its own VAO (then none)
+        if (!mesh || !mesh.sub[it.submesh]) return;
+      }
       if (rec !== lastProg) {
         gl.useProgram(rec.prog);
         lastProg = rec;
@@ -485,7 +512,9 @@ export class FxGL {
       // another frame's upload may have rebound a unit)
       const ov = it.ov;
       if (mat !== lastMat) {
-        for (const e of plan.tex) { gl.activeTexture(gl.TEXTURE0 + e.unit); gl.bindTexture(e.cube ? gl.TEXTURE_CUBE_MAP : gl.TEXTURE_2D, e.glTex); gl.uniform1i(e.loc, e.unit); }
+        // a sampler's unit is the program's own state: set once per program and unit
+        const su = rec.samplerUnits || (rec.samplerUnits = new Map());
+        for (const e of plan.tex) { bind(e); if (su.get(e.loc) !== e.unit) { gl.uniform1i(e.loc, e.unit); su.set(e.loc, e.unit); } }
         for (const e of plan.f) {
           const o = ov ? ov[e.name] : undefined;
           gl.uniform1f(e.loc, typeof o === 'number' ? o : e.value);
@@ -497,7 +526,7 @@ export class FxGL {
         }
         lastMat = mat; lastOv = ov;
       } else {
-        for (const e of plan.tex) { gl.activeTexture(gl.TEXTURE0 + e.unit); gl.bindTexture(e.cube ? gl.TEXTURE_CUBE_MAP : gl.TEXTURE_2D, e.glTex); }
+        for (const e of plan.tex) bind(e);
         if (ov !== lastOv) {
           for (const e of plan.f) {
             if (!(ov && e.name in ov) && !(lastOv && e.name in lastOv)) continue;
@@ -521,6 +550,7 @@ export class FxGL {
         if (!once || this._grabOnce !== frame.time || !this.grabVp) { this._grabFrame(rec.grab.unit); if (once) this._grabOnce = frame.time; }
         const vp = this.grabVp;
         gl.activeTexture(gl.TEXTURE0 + rec.grab.unit); gl.bindTexture(gl.TEXTURE_2D, this.grabTex); gl.uniform1i(rec.grab.loc, rec.grab.unit);
+        b2.length = 0; bc.length = 0; b2[rec.grab.unit] = this.grabTex;
         if (rec.grabParams) gl.uniform4f(rec.grabParams, vp[0], vp[1], frame.grabFlipY ?? -1, 0);
         if (rec.grabSize) gl.uniform4f(rec.grabSize, 1 / vp[2], 1 / vp[3], vp[2], vp[3]);
       }
@@ -532,37 +562,26 @@ export class FxGL {
       const st = mat.state;
       if (st !== lastState) { this._state(st, mat.family); lastState = st; }
       if (kind === 'quad') {
-        gl.bindVertexArray(this.quadVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
-        const B = QUAD_STRIDE * 4, base = it.first * B;
-        gl.vertexAttribPointer(LOC.center, 3, gl.FLOAT, false, B, base);
-        gl.vertexAttribPointer(LOC.ax, 3, gl.FLOAT, false, B, base + 12);
-        gl.vertexAttribPointer(LOC.ay, 3, gl.FLOAT, false, B, base + 24);
-        gl.vertexAttribPointer(LOC.color, 4, gl.FLOAT, false, B, base + 36);
-        gl.vertexAttribPointer(LOC.uvr, 4, gl.FLOAT, false, B, base + 52);
-        gl.vertexAttribPointer(LOC.t0, 2, gl.FLOAT, false, B, base + 68);
-        gl.vertexAttribPointer(LOC.t1, 4, gl.FLOAT, false, B, base + 76);
-        gl.vertexAttribPointer(LOC.t2, 4, gl.FLOAT, false, B, base + 92);
-        gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, it.count);
+        if (curVao !== this.quadVao) { gl.bindVertexArray(this.quadVao); curVao = this.quadVao; }
+        if (bi) bi.drawElementsInstancedBaseVertexBaseInstanceWEBGL(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, it.count, 0, it.first);
+        else {
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+          quadPointers(gl, it.first);
+          gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, it.count);
+        }
         this.stats.tris += it.count * 2;
       } else if (kind === 'mesh') {
-        gl.bindVertexArray(mesh.vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf);
-        const B = MESH_STRIDE * 4, base = it.first * B;
-        gl.vertexAttribPointer(LOC.center, 3, gl.FLOAT, false, B, base);
-        gl.vertexAttribPointer(LOC.m0, 3, gl.FLOAT, false, B, base + 12);
-        gl.vertexAttribPointer(LOC.m1, 3, gl.FLOAT, false, B, base + 24);
-        gl.vertexAttribPointer(LOC.m2, 3, gl.FLOAT, false, B, base + 36);
-        gl.vertexAttribPointer(LOC.color, 4, gl.FLOAT, false, B, base + 48);
-        gl.vertexAttribPointer(LOC.uvr, 4, gl.FLOAT, false, B, base + 64);
-        gl.vertexAttribPointer(LOC.t0, 2, gl.FLOAT, false, B, base + 80);
-        gl.vertexAttribPointer(LOC.t1, 4, gl.FLOAT, false, B, base + 88);
-        gl.vertexAttribPointer(LOC.t2, 4, gl.FLOAT, false, B, base + 104);
+        if (curVao !== mesh.vao) { gl.bindVertexArray(mesh.vao); curVao = mesh.vao; }
         const s = mesh.sub[it.submesh];
-        gl.drawElementsInstanced(gl.TRIANGLES, s.count, mesh.type, s.first * mesh.size, it.count);
+        if (bi) bi.drawElementsInstancedBaseVertexBaseInstanceWEBGL(gl.TRIANGLES, s.count, mesh.type, s.first * mesh.size, it.count, 0, it.first);
+        else {
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf);
+          meshPointers(gl, it.first);
+          gl.drawElementsInstanced(gl.TRIANGLES, s.count, mesh.type, s.first * mesh.size, it.count);
+        }
         this.stats.tris += (s.count / 3) * it.count;
       } else {
-        gl.bindVertexArray(this.stripVao);
+        if (curVao !== this.stripVao) { gl.bindVertexArray(this.stripVao); curVao = this.stripVao; }
         gl.drawElements(gl.TRIANGLES, it.count, gl.UNSIGNED_INT, it.first * 4);
         this.stats.tris += it.count / 3;
       }
@@ -667,6 +686,33 @@ export function rtAlphaFactors(srcA, dstA) {
   if (dstA === BLEND.OneMinusSrcAlpha && srcA === BLEND.One) return [false, true];   // a + T(1 − a)  → C(1 − a)
   if (dstA === BLEND.One && srcA === BLEND.Zero) return [false, false];               // T             → C
   return null;
+}
+
+/** The quad instance attributes of the bound VAO at particle `first` of the bound quad buffer (geom.js QUAD_STRIDE). */
+function quadPointers(gl, first) {
+  const B = QUAD_STRIDE * 4, base = first * B;
+  gl.vertexAttribPointer(LOC.center, 3, gl.FLOAT, false, B, base);
+  gl.vertexAttribPointer(LOC.ax, 3, gl.FLOAT, false, B, base + 12);
+  gl.vertexAttribPointer(LOC.ay, 3, gl.FLOAT, false, B, base + 24);
+  gl.vertexAttribPointer(LOC.color, 4, gl.FLOAT, false, B, base + 36);
+  gl.vertexAttribPointer(LOC.uvr, 4, gl.FLOAT, false, B, base + 52);
+  gl.vertexAttribPointer(LOC.t0, 2, gl.FLOAT, false, B, base + 68);
+  gl.vertexAttribPointer(LOC.t1, 4, gl.FLOAT, false, B, base + 76);
+  gl.vertexAttribPointer(LOC.t2, 4, gl.FLOAT, false, B, base + 92);
+}
+
+/** The mesh-particle instance attributes of the bound VAO at particle `first` of the bound mesh buffer (MESH_STRIDE). */
+function meshPointers(gl, first) {
+  const B = MESH_STRIDE * 4, base = first * B;
+  gl.vertexAttribPointer(LOC.center, 3, gl.FLOAT, false, B, base);
+  gl.vertexAttribPointer(LOC.m0, 3, gl.FLOAT, false, B, base + 12);
+  gl.vertexAttribPointer(LOC.m1, 3, gl.FLOAT, false, B, base + 24);
+  gl.vertexAttribPointer(LOC.m2, 3, gl.FLOAT, false, B, base + 36);
+  gl.vertexAttribPointer(LOC.color, 4, gl.FLOAT, false, B, base + 48);
+  gl.vertexAttribPointer(LOC.uvr, 4, gl.FLOAT, false, B, base + 64);
+  gl.vertexAttribPointer(LOC.t0, 2, gl.FLOAT, false, B, base + 80);
+  gl.vertexAttribPointer(LOC.t1, 4, gl.FLOAT, false, B, base + 88);
+  gl.vertexAttribPointer(LOC.t2, 4, gl.FLOAT, false, B, base + 104);
 }
 
 function GL_BLEND(gl, b) {

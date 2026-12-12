@@ -71,7 +71,7 @@ export const SLOW_TEST_FILES = [
   'test/plugins/script-sandbox-integration.test.js',
   'test/plugins/theme-notices.test.js',
   'test/render/cosmetic-refresh.test.js',
-  'test/render/impostor-fork-models.test.js',
+  'test/render/crossfade-guard.test.js',
   'test/sim/facing-invariance.test.js',
   'test/sim/feedback1e-healers.test.js',
   'test/sim/fuzz.test.js',

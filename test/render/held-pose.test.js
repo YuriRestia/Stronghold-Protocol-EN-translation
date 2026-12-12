@@ -1,9 +1,9 @@
 // test/render/held-pose.test.js — a model whose pose cannot change is neither re-posed nor redrawn (render/spine.js
-// SpineActor.poseHeld, render/units.js UnitView.update / _updateImpostor): a knocked-out operator lying in the held end
-// of its Die clip, a frozen model. On a slow device in a late round a dozen operators lie so, and each was re-posed and
-// redrawn into the impostor atlas every couple of frames for the same pixels. The actor's clock still runs; anything
-// that can move the pose again (a new clip, a revive, a wind-up, a form's closing clip, clipping masks switched, a zoom
-// past the impostor's rescale threshold, a tint the slots do not show yet) brings the updates back. Headless fake PIXI
+// SpineActor.poseHeld, render/units.js UnitView.update / _drawDirect): a knocked-out operator lying in the held end of
+// its Die clip, a frozen model. On a slow device in a late round a dozen operators lie so, and each was re-posed every
+// frame for the same pose. The actor's clock still runs; anything that can move the pose again (a new clip, a revive, a
+// wind-up, a form's closing clip, clipping masks switched, a tint the slots do not show yet) brings the updates back.
+// (The impostor atlas this file also covered went on 2026-12-12: render/spinegpu.js.) Headless fake PIXI
 // (test/render/fakepixi.js).
 
 import { test, describe, before, after } from 'node:test';
@@ -95,17 +95,13 @@ describe('SpineActor.poseHeld', () => {
 });
 
 describe('UnitView: a held pose is neither re-posed nor redrawn', () => {
-  /** An operator with a Spine model in a context with an impostor atlas (interval `iv`) and counters. */
-  async function operator(iv) {
+  /** An operator with a Spine model and counters (`_iv`: unused since the impostors went, 2026-12-12). */
+  async function operator(_iv) {
     let frame = 0;
-    let draws = 0;
+    const draws = 0;
     let clip = true;
-    const atlas = {
-      alloc: (w, h, o) => ({ w, h, tex: new fake.P.Texture(), clip: !!o?.clip }),
-      free() {}, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() { draws++; },
-    };
     const ctx = fakeViewCtx(fake.P, {
-      cam, frameNo: () => frame, impostors: atlas, impostorInterval: () => iv, clipAllowed: () => clip,
+      cam, frameNo: () => frame, clipAllowed: () => clip,
       renderer: { resolution: 1, render() {} },
       assets: { picture: () => null, image: async () => null, spineEntry: () => ENTRY, spine: { acquire: async () => DATA, release() {} } },
     });
@@ -121,44 +117,20 @@ describe('UnitView: a held pose is neither re-posed nor redrawn', () => {
   }
   const knockOut = (v) => { v.setDown([1, 60, 60, DOWN_STATE.COUNTING], 1); };
 
-  test('impostor mode: lying in the held Die pose, no re-pose and no atlas redraw; the clock still runs', async () => {
-    const { v, step, counts } = await operator(2);
-    step(4);
-    assert.ok(v.imp, 'impostor mode');
-    knockOut(v);
-    step(4);
-    const falling = counts();
-    assert.ok(falling.updates >= 2 && falling.draws >= 2, 'the fall is animated');
-    finish(v.actor);
-    step(1);                                            // the frame the clip ends on may still draw (dirty / turn)
-    const c0 = counts(), clock0 = v.actor.clock;
-    step(60);
-    assert.deepEqual(counts(), c0, 'one second down: nothing re-posed, nothing redrawn');
-    assert.ok(Math.abs(v.actor.clock - clock0 - 1) < 1e-6, `the actor clock ran on (${v.actor.clock - clock0})`);
-    assert.ok(v._downRing.root.visible, 'under its redeploy ring');
-  });
-
-  test('a zoom past the rescale threshold, clipping masks switched or a redeploy bring the redraws back', async () => {
-    const { v, step, counts, setClip } = await operator(2);
+  test('clipping masks switched or a redeploy bring the re-pose back', async () => {
+    const { v, step, counts, setClip } = await operator(0);
     step(4);
     knockOut(v);
     step(2);
     finish(v.actor);
     step(2);
-    let c = counts();
-    v.modelK *= 1.3;                                    // the impostor's scale is off by > 12 %
-    step(1);
-    assert.equal(counts().draws, c.draws + 1, 'redrawn once at the new scale');
-    step(10);
-    assert.equal(counts().draws, c.draws + 1, 'then held again');
     v.actor.clipped = true;                             // a skeleton with clipping masks, the masks switched off
-    c = counts();
+    let c = counts();
     setClip(false);
     step(1);
-    assert.equal(counts().draws, c.draws + 1, 'masks off: redrawn');
-    assert.equal(counts().updates, c.updates + 1, '… and re-posed (the eyelid fallback runs in the update)');
+    assert.equal(counts().updates, c.updates + 1, 'masks off: re-posed (the eyelid fallback runs in the update)');
     step(10);
-    assert.equal(counts().draws, c.draws + 1, 'then held again');
+    assert.equal(counts().updates, c.updates + 1, 'then held again');
     c = counts();
     v.onDeploy();                                       // b.ev 'deploy'
     v.setDown(null, 70);
@@ -169,7 +141,6 @@ describe('UnitView: a held pose is neither re-posed nor redrawn', () => {
   test('direct mode (no impostor): no re-pose while held, the clock still runs', async () => {
     const { v, step, counts } = await operator(0);
     step(2);
-    assert.ok(!v.imp, 'drawn directly');
     knockOut(v);
     step(3);
     finish(v.actor);
@@ -198,12 +169,12 @@ describe('UnitView: a held pose is neither re-posed nor redrawn', () => {
     assert.equal(counts().updates, c1.updates, 'held again once the tint is steady');
   });
 
-  test('a living model in the same context keeps its usual refreshes', async () => {
-    const { step, counts } = await operator(2);
+  test('a living model in the same context is posed every frame', async () => {
+    const { step, counts } = await operator(0);
     step(2);
     const c0 = counts();
     step(20);
     const c1 = counts();
-    assert.ok(c1.updates - c0.updates >= 9 && c1.draws - c0.draws >= 9, `every 2nd frame (${c1.updates - c0.updates} updates, ${c1.draws - c0.draws} draws in 20)`);
+    assert.ok(c1.updates - c0.updates >= 20, `every frame (${c1.updates - c0.updates} updates in 20)`);
   });
 });
