@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { GHOST } from '../../server/sim/content/kits/ops/op-morphs.js';
+import { GHOST, MAX_STACKS } from '../../server/sim/content/kits/ops/op-morphs.js';
 import { fxStateView } from '../../server/sim/snapshot.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 
@@ -340,5 +340,21 @@ test('at the cap a stack goes to the 卡尔顿 with the fewest stacks, the one n
   h.run(0.2);
   assert.ok(all().every((n) => n <= 1), 'fewest stacks first');
   if (free) assert.equal(stacks(11, 4), 1, 'next to the knock-out first');
+  quiet(h);
+});
+
+// morphs_t_1[upgrade]: overrideType STACK, maxStackCnt 1 (CN charpack); BuffContainer.NewBuff runs Buff.OnStart (the heal)
+// before the override group merges the new buff — so a 卡尔顿 never holds two stacks, and its body never shows _03
+test('a 卡尔顿 holds one stack at most; an upgrade on a full one still heals it', () => {
+  const { h, u } = field({ skill: 1 });
+  for (const [r, c] of [[10, 5], [10, 4], [9, 4], [11, 4]]) { killAt(h, r, c); h.run(0.2); }
+  for (let i = 0; i < 4; i++) { killAt(h, 10, 6); h.run(0.2); }   // every 卡尔顿 has its stack
+  assert.ok(ghosts(u).every((g) => g.mem.morphsStacks === MAX_STACKS), 'one stack each');
+  for (const g of ghosts(u)) g.hp = 100;
+  killAt(h, 10, 6); h.run(0.2);                                      // one more upgrade
+  assert.ok(ghosts(u).every((g) => g.mem.morphsStacks === 1), 'still one stack each');
+  assert.equal(ghosts(u).filter((g) => g.hp === g.s.maxHp).length, 1, 'the upgraded one is healed to full');
+  assert.ok(ghosts(u).every((g) => g.s.blockCnt <= 2), 'block count stays at base + one stack');
+  for (const g of ghosts(u)) assert.deepEqual(fxStateView(g), [['morphs_t_1[upgrade]', null, 1]]);
   quiet(h);
 });

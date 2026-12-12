@@ -49,6 +49,8 @@ const CRASH_RANGE = Object.freeze([[2, 0], [1, -1], [1, 0], [1, 1], [0, -2], [0,
 const S3_SPLASH_RADIUS = 1.5;
 const GHOST_COLLIDER = 0.25;
 const STACK_KEY = 'morphs:stack';
+/** A 卡尔顿's stacks of morphs_t_1[upgrade]: STACK, maxStackCnt 1 [src: CN charpack char_4152_morphs BuffData maxStackCnt]. */
+export const MAX_STACKS = 1;
 const CRASH_KEY = 'morphs:crash';
 
 const bbOf = (chess, id) => skillRec(chess, id)?.bb ?? {};
@@ -133,7 +135,13 @@ export default {
      * OnPostFilter 0xA81930, comparer 0xA82950, _GetTriggerTilePriority 0xA81DE0): the candidates are shuffled
      * (IBattleRandom.Shuffle, only when there are 2 or more), then stable-sorted by the fewest stacks of `_stackBuffKey`
      * morphs_t_1[upgrade], then by the queued job's tile (_GetTriggerTile, the tile queue): on it first, Manhattan 1 from it
-     * next, anywhere else (or no tile) last. No stack cap is in the tables.
+     * next, anywhere else (or no tile) last.
+     * (fork, 2026-12-12) At most one stack: the buff is `overrideType` STACK with `maxStackCnt` 1 (all three
+     * morphs_t_1[upgrade] BuffData in CN charpack char_4152_morphs; nothing in her templates or prefab raises it —
+     * OverrideGroup.SetMaxStackCnt has no caller in her kit), and Entity.GetBuffStackCount reads that group's count
+     * (BuffContainer.TryGetFirstBuffStackCount, GameAssembly 0x737BC0). An upgrade on a 卡尔顿 that already has its stack
+     * still heals it to full: BuffContainer.NewBuff runs Buff.OnStart (the template's ON_BUFF_START heal) before
+     * OverrideGroup._DoAddInternal merges the new buff (GameAssembly 0x6DB390). So its body effect never reaches _03.
      */
     const stackOne = (battle, unit, hint = null) => {
       const list = ghostsUp(unit);
@@ -146,7 +154,7 @@ export default {
       const order = list.length > 1 ? battle.rng.shuffle(list.slice()) : list.slice();
       // Array.prototype.sort is stable, as the client's StableBubbleSort
       const g = order.sort((a, b) => (a.mem.morphsStacks ?? 0) - (b.mem.morphsStacks ?? 0) || near(a) - near(b))[0];
-      setStacks(battle, g, (g.mem.morphsStacks ?? 0) + 1);
+      setStacks(battle, g, Math.min(MAX_STACKS, (g.mem.morphsStacks ?? 0) + 1));
       battle.heal(unit, g, g.s.maxHp, { ignoreHealFree: true, silent: true });
       return true;
     };
