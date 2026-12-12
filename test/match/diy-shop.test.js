@@ -427,6 +427,29 @@ test('a placeable 自选 summon comes to the hand like any operator\'s, places, 
   m.dispose();
 });
 
+test('a DIY 莫菲丝 sends no 卡尔顿 to the hand on any skill: it is made only in battle (HIDDEN, user playtest 2026-12-12)', REAL, () => {
+  const MORPHS = 'char_4152_morphs';
+  const GHOST = 'token_10073_morphs_ghost';
+  assert.equal(DATA.backups.tokens[GHOST].displayType, 'HIDDEN');
+  assert.equal(DATA.backups.tokens[GHOST].placeable, false);
+  for (const skillIndex of [0, 1, 2]) {
+    const h = diyMatch().start();
+    const m = h.m;
+    h.toPrep(1);
+    const p0 = h.ps('p_0');
+    assert.equal(p0.setDiy({ [T6B]: { charId: MORPHS, skillIndex, uniEquipId: null } }), true);
+    p0.initDiyStock(new Set());
+    clear(p0);
+    const mo = gain(p0, T6B);
+    const tile = legalTileFor(m, p0, T6B);
+    assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: mo.uid, to: { area: 'board', row: tile[0], col: tile[1] } }), { ok: true });
+    assert.deepEqual(p0.gd.placeableTokens(T6B, p0.loadoutFor(p0.gd.chess(T6B))), [], `S${skillIndex + 1}: no placeable summon`);
+    assert.ok(![...p0.hand, ...p0.temp].some((p) => p && p.kind === 'token'), `S${skillIndex + 1}: no 卡尔顿 card in the hand`);
+    h.invariants();
+    m.dispose();
+  }
+});
+
 test('a DIY 鸿雪 (her operator kit): her 打字机 piece comes to the hand in prep, places, fields with its kit; it leaves with her', REAL, () => {
   const SNOW = 'char_4055_bgsnow';
   const TYPEWRITER = 'token_10026_bgsnow_subbow';
