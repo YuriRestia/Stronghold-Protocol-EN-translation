@@ -14,7 +14,8 @@
 
 - Ch'en S3 and Irene S2 now wait for a ground enemy they can hit, and Ch'en the Dawnstreak S2 and Irene S3 for any enemy
   they can hit, before they fire (the official skill triggers). Before: Ch'en S3 and Irene S2 could fire on enemies they
-  could not select.
+  could not select. Stainless's Prototype of Feist's Metal Crab counts for Ch'en S3 and Irene S2 as it does in the official game: it
+  alone can set them off, and it takes their hits after every enemy.
 - Clementia S2: huge enemies never ride the cabin, and riders are banished (cannot act, cannot be hit or blocked) and
   join the cabin only once it has passed them, as the official notes say. A rider that drops out (defeated, or cut off
   from the cabin) no longer frees its seat or its weight for another enemy until the next use of the skill, as in the
@@ -38,7 +39,9 @@
   Keen Glint, Gladiia, Gavial the Invincible, Bagpipe, Pepe).
 - Passenger S3 and Degenbrecher S2 and S3 wait for an enemy they can hit before they fire.
 - Earthspirit S2 now slows enemies; Enforcer's long stun needs a high tile; Rose Salt S1 no longer sets off her S2;
-  Hoshiguma S3 cuts the tile in front once a second; Skadi the Corrupting Heart S3 can now knock her out, as officially;
+  Hoshiguma S3 cuts the tile in front 0.4 seconds after it starts and then once a second, and a Stun, Freeze or Sleep
+  ends the cutting for the rest of the skill, as in the official game; Civilight Eterna's S2 motes barely turn while
+  it lasts and turn slowly after it until she is deployed again, as the game's own values set them; Skadi the Corrupting Heart S3 can now knock her out, as officially;
   Thorns the Lodestar S2 also cuts regeneration; Wild Mane's discount survives the free opening placement; Swire the
   Elegant Wit's champagne bombs leave with her; Exusiai's blessing goes to one ally per deployment and is taken back
   when she leaves; two copies of an aura keep the stronger one.

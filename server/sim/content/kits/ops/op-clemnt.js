@@ -10,7 +10,9 @@
 // immunities refuse it), and clemnt_s2[sync_passenger_info] adds 1 and that mass. Nothing subtracts them: a rider who
 // is released (dead, gone, no path) frees neither its slot nor its load until the next cast.
 // The vortex ends with the skill: clemnt_s2[emit_projectile] ON_BUFF_FINISH runs FinishManagedProjectiles (client
-// 2026-12-12). Still [ASSUMED]: carriage updates once per sim tick;
+// 2026-12-12). The carriage updates once per sim tick: projectile movements run in OnTick(deltaTime) every logic frame,
+// and the client's frame is Unity's fixed timestep 1/30 s (globalgamemanagers TimeManager `Fixed Timestep` 0.0333333;
+// Consts.FIXED_DELTA_TIME_FP = Time.fixedDeltaTime; TIME_ROUGH_LOGIC_RATE 30), our TICK;
 // S3 first bombardment at 0.5 s, then twice at 1 s intervals, launched shots survive skill end.
 // These pending confirmations are listed in DESIGN §28.1; keep each assumption local to this kit.
 

@@ -86,20 +86,25 @@ export default {
         },
         [S2]: {
           kind: num(s2?.maxChargeTime, 1) > 1 ? 'charges' : 'instant',
-          // [ASSUMED] its strike and its cast condition take ground enemies only: 白铁's 铁钳号 alone does not open it
-          // (skills.js allyTargetsOk)
-          allyTargets: false,
-          // the prefab's SkillTrigger (`_minTargetNum` 1, ground selector): a ground enemy she can strike in the 3-12
-          castIf: ({ battle, unit }) => battle.enemiesInKeys(keysOf(unit, grid2), unit, GROUND).length > 0,
+          // Its SkillTrigger selector ([uc]skills skchr_irene_2: `_targetSide` ENEMY, `_targetMotion` WALK_ONLY,
+          // `_targetCategory` DEFAULT, `_ignoreTargetFree` 0, so its `_abnormalFlag` / `_abnormalCombo` are unused; no
+          // abnormal exclusion) takes 白铁's 铁钳号·原型机 too: the token is `_sideType` ENEMY, `_category` DEFAULT, WALK,
+          // with no TARGET_FREE among its trait flags (token_10027_ironmn_pile3; CN client 2026-12-12). It opens the skill
+          // alone and is struck after every enemy (skills.js allyTargetsOk).
+          allyTargets: true,
+          // the prefab's SkillTrigger (`_minTargetNum` 1): a ground enemy she can strike in the 3-12, or the 铁钳号
+          castIf: ({ battle, unit }) => battle.enemiesInKeys(keysOf(unit, grid2), unit, GROUND).length > 0
+            || battle.allyTargetsInKeys(keysOf(unit, grid2), unit).length > 0,
           onStart({ battle, unit }) {
             const list = battle.enemiesInKeys(keysOf(unit, grid2), unit, GROUND);
             sortEnemyTargets(battle, unit, list, null);
+            list.push(...battle.allyTargetsInKeys(keysOf(unit, grid2), unit)); // 铁钳号 after every enemy (嘲讽等级 −2)
             const v = list.slice(0, Math.max(1, Math.floor(num(b2.max_target, 1))));
             battle.fx('slash', { x: unit.x, y: unit.y, id: unit.id, n: v.length, skill: 'irene:tide' });
             for (const e of v) {
               battle.dealDamage(unit, e, { amount: unit.s.atk * num(b2.atk_scale, 1), type: 'phys', isSkill: true, tags: ['skill'] });
-              // "使其中重量小于等于3的目标浮空"
-              if (e.alive && e.weight <= num(b2.value, 3)) levitate(battle, unit, e, num(b2.levitate));
+              // "使其中重量小于等于3的目标浮空" (enemies: the 铁钳号's kit keeps it in place)
+              if (e.alive && e.side === 'enemy' && e.weight <= num(b2.value, 3)) levitate(battle, unit, e, num(b2.levitate));
             }
           },
         },

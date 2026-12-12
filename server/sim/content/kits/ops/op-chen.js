@@ -78,9 +78,10 @@ export default {
     /** S3: the slash target — the current one while it stays a ground target of the skill range, else the nearest. */
     const slashTarget = (battle, unit, m) => {
       const list = battle.enemiesInKeys(keysOf(unit, grid3), unit, GROUND);
+      sortEnemyTargets(battle, unit, list, 'nearest');
+      list.push(...battle.allyTargetsInKeys(keysOf(unit, grid3), unit)); // 铁钳号 after every enemy (嘲讽等级 −2)
       if (m.target && list.includes(m.target)) return m.target;
       if (!list.length) return null;
-      sortEnemyTargets(battle, unit, list, 'nearest');
       m.target = list[0];
       return m.target;
     };
@@ -121,11 +122,15 @@ export default {
           duration: S3_CLIP,
           flags: { invulnerable: true, noBlock: true },
           attack: { noAttack: true },
-          // [ASSUMED] its slashes and its cast condition take ground enemies only: 白铁's 铁钳号 alone does not open it
-          // (skills.js allyTargetsOk)
-          allyTargets: false,
-          // the prefab's trigger (`_minTargetNum` 1, ground selector): a ground enemy she can cut in the x-1
-          castIf: ({ battle, unit }) => battle.enemiesInKeys(keysOf(unit, grid3), unit, GROUND).length > 0,
+          // Its selector ([uc]skills skchr_chen_3: `_targetSide` ENEMY, `_targetMotion` WALK_ONLY, `_targetCategory`
+          // DEFAULT, `_ignoreTargetFree` 0, no abnormal exclusion) takes 白铁's 铁钳号·原型机 too: the token prefab
+          // (pkgrps/btl_pfb_tokens_0 token_10027_ironmn_pile3) is `_sideType` ENEMY, `_category` DEFAULT, WALK, and its
+          // trait flags (HEAL_FREE, ALLY_TARGET_FREE, UNBALANCE_IMMUNE, BLOCK_FREE, ELEMENT_FREE_ALL) hold no TARGET_FREE
+          // (CN client 2026-12-12). So it opens the skill alone and takes slashes after every enemy (skills.js allyTargetsOk).
+          allyTargets: true,
+          // the prefab's trigger (`_minTargetNum` 1, that selector): a ground enemy she can cut in the x-1, or the 铁钳号
+          castIf: ({ battle, unit }) => battle.enemiesInKeys(keysOf(unit, grid3), unit, GROUND).length > 0
+            || battle.allyTargetsInKeys(keysOf(unit, grid3), unit).length > 0,
           onStart({ battle, unit }) {
             battle.releaseBlocked(unit); // 无法阻挡
             unit.mem.chenS3 = { t: 0, n: 0, target: null };

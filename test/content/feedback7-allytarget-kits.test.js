@@ -44,8 +44,11 @@ test('蕾缪安 S3: on the device alone she locks it, spends her bullets on it a
   checkInvariants(h.b);
 });
 
-test('艾丽妮 S3 / 陈 S2: on the device alone their strikes land on it (cancelled)', () => {
-  for (const [charId, si, id] of [['char_4009_irene', 2, 'skchr_irene_3'], ['char_010_chen', 1, 'skchr_chen_2']]) {
+// 陈 S3 / 艾丽妮 S2 too: their selectors take ENEMY-side, WALK, DEFAULT-category units that are not TARGET_FREE, and the
+// 铁钳号 token is all of that (CN client prefabs, 2026-12-12)
+test('艾丽妮 S2 / S3, 陈 S2 / S3: on the device alone their strikes land on it (cancelled)', () => {
+  for (const [charId, si, id] of [['char_4009_irene', 2, 'skchr_irene_3'], ['char_010_chen', 1, 'skchr_chen_2'],
+    ['char_4009_irene', 1, 'skchr_irene_2'], ['char_010_chen', 2, 'skchr_chen_3']]) {
     const { h, u, crab } = field(diy(charId, si));
     assert.equal(u.skill.id, id);
     u.skill.gainSp(999, 'test');

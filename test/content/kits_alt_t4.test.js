@@ -810,9 +810,9 @@ test('星熊 S1 战意 (TAKE_DAMAGE: DEF/ATK up, no thorns) and S3 力之锯 (AT
     approx(u.s.atk, u.base.atk * (1 + b3.atk), 1e-6, 'S3 ATK');
     const talentDef = u.findBuff('hsguma:def') ? D(id, 2).talents[1].bb.def : 0;
     approx(u.s.def, u.base.def * (1 + b3.def + talentDef), 1e-6, 'S3 DEF');
-    h.run(0.5);
-    assert.equal(dmgBy(h, u, tagged('hsguma:s3')).length, 0, `${id}: no cut in the first half-second`);
-    h.run(0.5);
+    h.run(0.3);
+    assert.equal(dmgBy(h, u, tagged('hsguma:s3')).length, 0, `${id}: no cut before the 0.4 s pre-delay`);
+    h.run(0.2);
     const cuts = dmgBy(h, u, tagged('hsguma:s3'));
     assert.equal(cuts.length, es.length, `${id}: one cut on each enemy in front`);
     assert.ok(cuts.every((c) => es.includes(c.target) && c.dmg.type === 'phys' && Math.abs(c.dmg.amount - u.s.atk) < 1e-4), `${id}: 100% current ATK phys`);
@@ -821,7 +821,9 @@ test('星熊 S1 战意 (TAKE_DAMAGE: DEF/ATK up, no thorns) and S3 力之锯 (AT
   }
 });
 
-test('星熊 S3 力之锯: cuts once a second on the front tile, ignores flyers and her own tile, then she attacks again', () => {
+// ChannelingMeleeAttack (CN client skchr_hsguma_3 + GameAssembly, 2026-12-12): pre-delay 0.4 s once, then 1 s apart while
+// more than 0.8 s of the skill is left; ASPD changes neither
+test('星熊 S3 力之锯: first cut at 0.4 s, then once a second on the front tile, ignores flyers and her own tile, then she attacks again', () => {
   const id = 'chess_char_4_17_a';
   const h = battle([U(id, 10, 4, 2)], {
     enemies: {
@@ -839,16 +841,16 @@ test('星熊 S3 力之锯: cuts once a second on the front tile, ignores flyers 
   assert.ok(castNow(u, 'test', { free: true }));
   const t0 = h.b.time;
   const saw = () => dmgBy(h, u, tagged('hsguma:s3'));
-  h.run(0.5);
-  assert.equal(saw().length, 0, 'no cut before 1 s');
-  h.run(0.5);
+  h.run(0.3);
+  assert.equal(saw().length, 0, 'no cut before 0.4 s');
+  h.run(0.2);
   assert.equal(saw().length, 1);
   assert.equal(saw()[0].target, front);
   assert.ok(Math.abs(saw()[0].dmg.amount - u.s.atk) < 1e-4, 'pre-mitigation amount is her ATK');
   assert.ok(saw()[0].amount < saw()[0].dmg.amount - 1, 'DEF reduces the HP lost');
-  assert.ok(Math.abs(saw()[0].t - (t0 + 1)) < 0.05, `first cut at ${saw()[0].t - t0}`);
+  assert.ok(Math.abs(saw()[0].t - (t0 + 0.4)) < 0.05, `first cut at ${saw()[0].t - t0} (ASPD +400 does not shorten it)`);
   h.run(0.5);
-  assert.equal(saw().length, 1, 'not again at 1.5 s');
+  assert.equal(saw().length, 1, 'not again at 1.0 s');
   h.run(0.5);
   assert.equal(saw().length, 2);
   assert.ok(Math.abs(saw()[1].t - saw()[0].t - 1) < 0.05, 'ASPD does not change the 1 s interval');
@@ -863,7 +865,8 @@ test('星熊 S3 力之锯: cuts once a second on the front tile, ignores flyers 
   assert.equal(saw().length, n, 'cuts stop when the skill ends');
   assert.ok(h.runUntil(() => h.hooksOf('attack').some((c) => c.attacker === u && c.t > t0 + u.skill.duration), 3), 'attacks resume');
 
-  // facing LEFT: the front tile is the other way. A stun does not end the channel [ASSUMED: the text is not 维持技能状态].
+  // facing LEFT: the front tile is the other way. A stun leaves CombatState, whose OnExit interrupts the channel; its
+  // cooldown is the skill's duration, so it does not come back while S3 runs (GameAssembly, 2026-12-12).
   const h2 = battle([U(id, 10, 4, 2)]);
   h2.step();
   const u2 = h2.unit(id);
@@ -871,11 +874,14 @@ test('星熊 S3 力之锯: cuts once a second on the front tile, ignores flyers 
   const leftTile = h2.spawn('enemy_dummy', { pos: [10, 3] });
   const rightTile = h2.spawn('enemy_dummy', { pos: [10, 5] });
   assert.ok(castNow(u2, 'test', { free: true }));
-  h2.b.applyStatus(u2, 'stun', { duration: 5 });
-  h2.run(1);
+  h2.run(0.5);
   const cuts2 = dmgBy(h2, u2, tagged('hsguma:s3'));
-  assert.deepEqual(cuts2.map((c) => c.target), [leftTile], 'front tile follows facing, and stun does not cancel the tick');
+  assert.deepEqual(cuts2.map((c) => c.target), [leftTile], 'front tile follows facing');
   assert.equal(cuts2.some((c) => c.target === rightTile), false);
+  h2.b.applyStatus(u2, 'stun', { duration: 1 });
+  h2.run(4);
+  assert.equal(u2.skill.active, true, 'the skill itself keeps running');
+  assert.equal(dmgBy(h2, u2, tagged('hsguma:s3')).length, 1, 'the stun ended the channel for the rest of S3');
   checkInvariants(h.b);
   checkInvariants(h2.b);
 });
