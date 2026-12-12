@@ -85,9 +85,11 @@ test('registry: unique ids, one default with dir \'\', OS-safe unique dirs, msgi
 test('profiles: the default is today\'s build; pins pick a commit per file group', async () => {
   const { profile: def } = await loadProfile(DEFAULT_VERSION);
   // pinned since master's activity_table lost the 盟约 season (CN 2.7.91, DESIGN §37.91)
-  assert.deepEqual(Object.keys(def.pins), ['default', 'character']);
+  // (fork, 2026-12-12) + `terms`: build-data's keyword source for 噩梦 (ba.nightmare), no file group of its own
+  assert.deepEqual(Object.keys(def.pins), ['default', 'character', 'terms']);
   // (fork, 2026-12-12) the operator tables at CN 2.8.01 for 莫菲丝 (before: 08ba2aea, CN 2.7.91)
   assert.equal(pinnedShaOf(def, 'excel/character_table.json'), '9a71210244df6a1db918b9637a43418c4727a5fd');
+  assert.equal(pinnedShaOf(def, 'excel/gamedata_const.json'), '17759cc8cdf37388414145d16262a3a06f3ab25e', 'the terms pin redirects no file');
   assert.equal(pinnedShaOf(def, 'levels/activities/act2autochess/level_act2autochess_01.json'), '17759cc8cdf37388414145d16262a3a06f3ab25e');
   assert.deepEqual(def.adapters, []);
   assert.equal(def.tables, 'default');
