@@ -322,6 +322,11 @@ battle lines (CN_019–CN_032) were written from the local CN client's hot-updat
 `<set>.ab` lookup does not find) the same way `voice.py` writes them (mono, 44.1 kHz, 64 kbit/s), into
 `audio/voice/cn|jp/char_4152_morphs/`; `fetch-assets --add-only` then kept them. They exist only on that disk, like the
 lines above, and go to the server with the art upload. Her English and Korean trees stay empty until the mirror has them.
+Her battle sounds and her 卡尔顿's (`p_atk_ltfwdgmp_n|d|h|s`, `p_imp_ltfwdgmp_n|d`, `p_atk|p_imp_ltfwdgmptk_n`, the
+clips her `audio.sfx` pools name) were written the same way from the CN client's
+`StreamingAssets/AB/Windows/audio/sound_beta_2/player/p_atk_7.<hash>.ab` and `p_imp_0|2|3.<hash>.ab` into
+`audio/sfx/player/p_atk|p_imp/`; `fetch-assets --offline --add-only --refresh-units=char_4152_morphs,token_10073_morphs_ghost`
+then restored the `attack` / `hit` leaves a run without those files had dropped.
 
 ### Lobby voice lines of the animated cards (fork)
 
