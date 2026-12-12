@@ -1924,6 +1924,7 @@
     "battle.ON_PROJECTILE_BORN.projectile_chr_aglna2_s3_fly": 1,
     "battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_lr": 1,
     "battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_range": 1,
+    "battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_ud": 1,
     "battle.ON_PROJECTILE_BORN.projectile_chr_lemuen": 1,
     "battle.ON_PROJECTILE_BORN.projectile_chr_oblvns_s2_slow_t": 1,
     "battle.ON_PROJECTILE_BORN.projectile_chr_oblvns_s2_t": 1,

@@ -75,22 +75,6 @@ const FX_SOUND_BANKS = Object.freeze({
     'bombard|': 'battle.ON_PROJECTILE_REACH.projectile_chr_lemuen_s3_attack',
     'wanted|': 'battle.ON_BUFF_SHOW_EFFECT.char_lemuen_range_aim',
   }),
-  // (fork, 2026-12-12) 克莱门莎 (kits/ops/op-clemnt.js): S2's pod leaving her ('anchor': projectile_chr_clemnt_s2_lr / _ud
-  // born, the same file p_atk_wtfyswrsp) and its whirlpool ('tide': projectile_chr_clemnt_s2_range born,
-  // p_imp_wtfyswrsp); S3's mark on a burst enemy ('lock': projectile_chr_clemnt_s3 REACH, p_atk_wtrbmcn — it reaches at
-  // once, _immediatelyReach) and its strikes: the projectile's two PeriodicAudioSignalBehaviours, started on reach, fire
-  // the fall signal at 0.5 s and the impact at 1 s, then each every 1 s, audio_trigger_cnt (3) times [src: CN client
-  // audio_data soundFXBanks; fx index.json projectiles.projectile_chr_clemnt_s3 behaviours `_delay` / `_interval` /
-  // `_triggerCntKey`; skill_table skchr_clemnt_3 blackboard audio_trigger_cnt 3]
-  char_4231_clemnt: Object.freeze({
-    'anchor|': 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_lr',
-    'tide|': 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_range',
-    'lock|': Object.freeze(['battle.ON_PROJECTILE_REACH.projectile_chr_clemnt_s3',
-      ...[0, 1, 2].flatMap((n) => [
-        Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_fall_audio', after: 0.5 + n }),
-        Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_reach_audio', after: 1 + n }),
-      ])]),
-  }),
   char_4247_oxi: Object.freeze({
     'blast|oxi:retaliate': 'battle.ON_ABILITY_HIT.skchr_oxi_2',
     'zone|oxi:footprint': 'battle.ON_CUSTOM_TRIGGER.oxi_fire_field_create',
@@ -474,12 +458,33 @@ const SKILL_OFF_BANKS = Object.freeze({
 });
 /**
  * (fork, 2026-12-12) Official sounds that ring when one of an operator's effects starts (OfficialFx.onSpawn →
- * public/js/audio.js fxKey), as ENEMY_KEY_SOUND_BANKS for enemies: charId → effect key → bank. 克莱门莎's talent 1: its
- * template clemnt_t1[dice_damage] plays clemnt_talent_hit_01 and the audio signal clemnt_t1_power_attack_audio together
- * (CreateEffect + PlayAudio at ON_AFTER_OUTPUT_DAMAGE) [src: CN client config/buff_template_holder.ab, audio_data].
+ * public/js/audio.js fxKey), as ENEMY_KEY_SOUND_BANKS for enemies: charId → effect key → bank(s) (a list: each plays, a
+ * `{ bank, after }` one `after` battle seconds later). Keyed to the effect, the sound plays when the field view draws it:
+ * a kit fx's own sound (FX_SOUND_BANKS) plays as its event arrives, ahead of the view's interpolation buffer (克莱门莎
+ * S2's whirlpool sound came 0.6–0.8 s before the whirlpool).
+ * 克莱门莎 (kits/ops/op-clemnt.js): S2's pod is projectile_chr_clemnt_s2_lr / _ud, whose main effect
+ * clemnt_skill_02_bullet_01 / _02 is born with it (ON_PROJECTILE_BORN, p_atk_wtfyswrsp both), its whirlpool
+ * projectile_chr_clemnt_s2_range's main effect clemnt_skill_02_bullet_range_01 (born, p_imp_wtfyswrsp); S3's mark is
+ * projectile_chr_clemnt_s3's reached effect clemnt_skill_03_mark_all_01 (ON_PROJECTILE_REACH, p_atk_wtrbmcn — it
+ * reaches at once, _immediatelyReach), and its strikes the projectile's two PeriodicAudioSignalBehaviours, started on
+ * reach: the fall signal at 0.5 s and the impact at 1 s, then each every 1 s, audio_trigger_cnt (3) times; talent 1's
+ * template clemnt_t1[dice_damage] plays clemnt_talent_hit_01 and clemnt_t1_power_attack_audio together (CreateEffect +
+ * PlayAudio at ON_AFTER_OUTPUT_DAMAGE) [src: CN client audio_data soundFXBanks, config/buff_template_holder.ab; fx
+ * index.json projectiles projectile_chr_clemnt_s2_lr / _ud / _range `main`, projectile_chr_clemnt_s3 `onReached` and
+ * behaviours `_delay` / `_interval` / `_triggerCntKey`; skill_table skchr_clemnt_3 blackboard audio_trigger_cnt 3].
  */
+const CLEMNT_S3_STRIKES = Object.freeze([0, 1, 2].flatMap((n) => [
+  Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_fall_audio', after: 0.5 + n }),
+  Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_reach_audio', after: 1 + n }),
+]));
 const OPERATOR_KEY_SOUND_BANKS = Object.freeze({
-  char_4231_clemnt: Object.freeze({ clemnt_talent_hit_01: 'battle.ON_CUSTOM_TRIGGER.clemnt_t1_power_attack_audio' }),
+  char_4231_clemnt: Object.freeze({
+    clemnt_skill_02_bullet_01: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_lr',
+    clemnt_skill_02_bullet_02: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_ud',
+    clemnt_skill_02_bullet_range_01: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_range',
+    clemnt_skill_03_mark_all_01: Object.freeze(['battle.ON_PROJECTILE_REACH.projectile_chr_clemnt_s3', ...CLEMNT_S3_STRIKES]),
+    clemnt_talent_hit_01: 'battle.ON_CUSTOM_TRIGGER.clemnt_t1_power_attack_audio',
+  }),
 });
 /**
  * [look key (kits/ops/op-oblvns.js), projectile suffix, custom hit trigger or null]: an attack with a target
@@ -1347,7 +1352,10 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // (fork) an effect's own official sound (OPERATOR_KEY_SOUND_BANKS; public/js/audio.js fxKey reads every unit's)
     if (OPERATOR_KEY_SOUND_BANKS[id]) {
       const keySounds = {};
-      for (const [key, spec] of Object.entries(OPERATOR_KEY_SOUND_BANKS[id])) { const [lead] = soundParts(spec); if (lead) keySounds[key] = lead; }
+      for (const [key, spec] of Object.entries(OPERATOR_KEY_SOUND_BANKS[id])) {
+        const [lead, ...also] = soundParts(spec);
+        if (lead) keySounds[key] = also.length ? { ...lead, also } : lead;
+      }
       if (Object.keys(keySounds).length) u.keySounds = keySounds;
     }
     if (quietHits.length) u.quietHits = literal(quietHits);

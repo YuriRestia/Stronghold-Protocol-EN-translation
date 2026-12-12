@@ -1552,7 +1552,10 @@ export class AudioManager {
       this.castKeys = { sfx, map };
     }
     const part = this.castKeys.map.get(key.toLowerCase());
-    if (part) this._castPart(part);
+    // (fork, 2026-12-12) an operator's key sound may carry later parts (`also`, each `after` battle seconds: 克莱门莎 S3's
+    // strikes after her mark — plan.mjs OPERATOR_KEY_SOUND_BANKS)
+    if (part?.also) this._playParts(part, UNIT_BASE_GAIN);
+    else if (part) this._castPart(part);
   }
 
   /**
