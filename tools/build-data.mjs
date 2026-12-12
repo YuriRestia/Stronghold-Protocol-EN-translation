@@ -3568,10 +3568,11 @@ async function main() {
   const config = buildConfig(ctx, waves, stages, bands, chess, items);
   const files = { config, chess, bonds, garrisons, items, bands, effects, choices, enemies, factions, waves, stages, bosses, tokens, backups };
   // the keywords of the newer operator tables (pins.character) may be missing from the season's gamedata_const: only those
-  // come from the operator tables' own commit, every term the season has stays as it is
+  // come from the operator tables' own commit, every term the season has stays as it is; (fork) then from `pins.terms`, a
+  // later commit that defines a keyword the character pin's texts already tag (噩梦 ba.nightmare: CN data of 2026-12-04)
   const termDict = { ...(await loadGamedata('excel/gamedata_const.json'))?.termDescriptionDict };
-  if (PROFILE.pins?.character && PROFILE.pins.character !== PROFILE.pins.default) {
-    const sha = PROFILE.pins.character;
+  for (const sha of [PROFILE.pins?.character, PROFILE.pins?.terms]) {
+    if (!sha || sha === PROFILE.pins.default) continue;
     const abs = await ensureGamedata('excel/gamedata_const.json', { cacheDir: `${CACHE_DIR}@${sha}`, baseUrl: pinnedUrl(sha) });
     for (const [id, e] of Object.entries(JSON.parse(await readFile(abs, 'utf8'))?.termDescriptionDict || {})) if (!termDict[id]) termDict[id] = e;
   }

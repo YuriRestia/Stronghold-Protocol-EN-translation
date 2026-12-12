@@ -14,6 +14,9 @@ export default Object.freeze({
   pins: Object.freeze({
     default: '17759cc8cdf37388414145d16262a3a06f3ab25e',   // CN 2.7.81, 2026-10-08
     character: '9a71210244df6a1db918b9637a43418c4727a5fd', // CN 2.8.01, 2026-12-02: 莫菲丝 (Morpheus); 2.7.91 (08ba2aea) brought 冻河 / 国度 / 塔露拉, 4 modules
+    // (fork) keywords only: the CN data of 2026-12-04 adds the 噩梦 term (ba.nightmare) 莫菲丝's skill texts at the
+    // `character` pin already tag; build-data takes a term from here only when no earlier pin has it
+    terms: '9aeb1e8b025ba6719a299dd915161b92a989af3e',     // CN 2.8.01, data 26-12-04-09-48-45 (gamedata_const termDescriptionDict)
   }),
   // (fork) modules of the 2.8.01 operator tables this version does not offer (tools/build-data.mjs loadContext)
   excludeModules: Object.freeze(['uniequip_003_thorn2', 'uniequip_003_lemuen']),
