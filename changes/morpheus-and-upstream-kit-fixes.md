@@ -39,7 +39,8 @@
   Keen Glint, Gladiia, Gavial the Invincible, Bagpipe, Pepe).
 - Passenger S3 and Degenbrecher S2 and S3 wait for an enemy they can hit before they fire.
 - Earthspirit S2 now slows enemies; Enforcer's long stun needs a high tile; Rose Salt S1 no longer sets off her S2;
-  Hoshiguma S3 cuts the tile in front 0.4 seconds after it starts and then once a second, and a Stun, Freeze or Sleep
+  Hoshiguma S3 cuts the tile in front 0.4 seconds after it starts and then once a second
+  [src: server/sim/content/kits/ops/chess_char_4_17-hsguma.js:15], and a Stun, Freeze or Sleep
   ends the cutting for the rest of the skill, as in the official game; Civilight Eterna's S2 motes barely turn while
   it lasts and turn slowly after it until she is deployed again, as the game's own values set them; Skadi the Corrupting Heart S3 can now knock her out, as officially;
   Thorns the Lodestar S2 also cuts regeneration; Wild Mane's discount survives the free opening placement; Swire the
