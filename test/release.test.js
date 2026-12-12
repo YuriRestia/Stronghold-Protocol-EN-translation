@@ -11,7 +11,7 @@ import {
   clipInfo, clipVerdict, stripClipStamp, unpackCommand, BACKUPS_KEPT, parseDfAvail,
 } from '../scripts/release.mjs';
 import {
-  parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, urlToPath, SHARED_LISTS,
+  parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, macJunk, urlToPath, SHARED_LISTS,
 } from '../scripts/release-art.mjs';
 import { MAX_MANIFEST_FILES, isPreloadFile } from '../shared/resources.js';
 import { prepareCommand, statusCommand, sudoCheckCommand } from '../scripts/deploy-regions.mjs';
@@ -47,6 +47,16 @@ describe('art diff (release-art.mjs)', () => {
     assert.deepEqual(p.nowhere, ['public/assets/gone.png']);
     assert.deepEqual(p.kept, ['public/assets/spine/op/char_4247_oxi/front/x.skel']);
     assert.ok(!p.upload.includes('public/assets/local/fx/index.json'), 'a shared list goes by content, not by size');
+  });
+
+  test('what a Mac leaves in folders is found in an upload list, art is not', () => {
+    const junk = ['public/assets/local/.DS_Store', 'public/assets/local/._a.png', '._b.png', 'public/assets/__MACOSX/a.png', 'public/assets/._folder/a.png'];
+    const art = ['public/assets/local/a.png', 'public/assets/local/a._b.png', 'public/assets/local/_.png', 'public/assets/local/..a.png', 'data/local-fx.json'];
+    assert.deepEqual(macJunk([...art, ...junk]), junk);
+    // a file Finder left in the local art folder counts as art the server lacks, so it reaches the list
+    const needed = neededArt({ ops: {} }, ['public/assets/local/.DS_Store']);
+    assert.deepEqual(macJunk(artPlan({ needed, pc: new Map([['public/assets/local/.DS_Store', 6148]]), server: new Map() }).upload), ['public/assets/local/.DS_Store']);
+    assert.match(readFileSync(new URL('../scripts/release.mjs', import.meta.url), 'utf8'), /const junk = macJunk\(plan\.upload\);\s+if \(junk\.length\) stop\(/, 'and the release stops on it');
   });
 
   test('a kept file the server lacks altogether is uploaded', () => {

@@ -26,8 +26,8 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   so Join reaches a room on the other one, password and all), with filters for public (公开) and
   private (私密) rooms, and a button that creates one; a key joins from anywhere. (2026-11-08) 创建大同盟 first opens
   选择模拟协议, where the host picks the difficulty and 公开 / 私密 (with the 4-letter password), so no room is made only
-  to change its settings. In the room, a box beside the alliance key holds the host's 公开 | 私密 switch, which applies at
-  once: 私密 gives the room 4 random letters as its password, shown beside the switch in a field the host types into (4 letters save on Enter or leaving the field; Esc puts the old ones back).
+  to change its settings. In the room, a box beside the alliance key holds the host's access button, 公开 or 私密, which
+  opens both (the user, 2026-12-12, to keep the top bar on one row); a choice applies at once: 私密 gives the room 4 random letters as its password, shown beside the switch in a field the host types into (4 letters save on Enter or leaving the field; Esc puts the old ones back).
   Everyone else sees a read-only 公开 / 私密 label. It is not in 同盟设置, which keeps only the difficulty. The UI says private; the protocol keeps its `locked` / `room.setLock` names. Only the host gets that
   control and the password (the server puts it in the host's room.state alone; a new host gets it on migration). A private
   room still shows in the browser, marked, and joining or watching it — from the browser, by key or by invite link —

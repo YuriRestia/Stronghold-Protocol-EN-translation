@@ -34,6 +34,10 @@ export const KEEP_SERVER_COPY = Object.freeze([
  * file in the preload manifest twice). No folder of the real art is named so.
  */
 const BACKUP_FOLDER = /(^|[._ -])(old|bak|backup|orig|copy)([._ -]|\d|$)/i;
+/** What a Mac leaves in folders and archives (Finder's .DS_Store, the AppleDouble `._name` twins, __MACOSX): never art. */
+const MAC_JUNK = /(?:^|\/)(?:\._[^/]*|\.DS_Store|__MACOSX)(?:\/|$)/;
+/** The files of a list that a Mac left there. @param {Iterable<string>} files */
+export const macJunk = (files) => [...files].filter((f) => MAC_JUNK.test(f));
 /** Over this, the pack waits for a typed "y" (storage rule: over 1 GB asks first). */
 export const ASK_ABOVE_BYTES = 1e9;
 /** Never more than this in one release, whatever the answer (a bigger pack is a wrong list, not a release). */

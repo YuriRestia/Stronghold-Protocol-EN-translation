@@ -129,7 +129,119 @@ describe('sudoRunners', () => {
   });
 });
 
-describe('Linux and macOS: the password is asked on each run, never stored', () => {
+describe('macOS: the password is kept in the Keychain', () => {
+  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+
+  /**
+   * A fake Mac: a terminal that types `typed` in order, and a `security` over `items`. Every call and everything printed
+   * is recorded; `quietly` runs something and returns what it printed. `broken`: the Keychain refuses (locked).
+   */
+  function fakeMac({ typed = [], items = {}, broken = false } = {}) {
+    const calls = [];
+    const opt = (args, name) => args[args.indexOf(name) + 1];
+    const run = (cmd, args, opts) => {
+      calls.push({ cmd, args, input: opts.input });
+      if (cmd === 'sh') return typed.length ? { status: 0, stdout: typed.shift() } : { status: 3, stdout: '' };
+      assert.equal(cmd, '/usr/bin/security');
+      assert.deepEqual(opts.stdio, ['pipe', 'pipe', 'pipe'], 'nothing it says is shown');
+      assert.ok(opts.timeout > 0 && opts.timeout <= 120_000, 'it can never hang');
+      if (broken) return { status: 36, stdout: '', stderr: 'User interaction is not allowed.' };
+      const [sub] = args;
+      if (sub === '-i') {
+        assert.deepEqual(args, ['-i']);
+        const m = /^add-generic-password -U -a stronghold-release-sudo -s (\S+) -w ([A-Za-z0-9+/=]+)\n$/.exec(opts.input);
+        assert.ok(m, 'one command that needs no quoting');
+        items[m[1]] = m[2];
+        return { status: 0, stdout: 'security> ' };
+      }
+      assert.equal(opt(args, '-a'), 'stronghold-release-sudo');
+      const name = args.includes('-s') ? opt(args, '-s') : Object.keys(items)[0];
+      if (!(name in items)) return { status: 44, stdout: '', stderr: 'The specified item could not be found in the keychain.' };
+      if (sub === 'find-generic-password') { assert.equal(args.at(-1), '-w'); return { status: 0, stdout: `${items[name]}\n` }; }
+      assert.equal(sub, 'delete-generic-password');
+      delete items[name];
+      return { status: 0, stdout: `attributes:\n    "svce"<blob>="${name}"\npassword has been deleted.\n` };
+    };
+    const mac = { platform: 'darwin', run };
+    const store = {
+      remembers: true, isRemembered: (h) => sudoStore.isRemembered(h, mac), load: (h) => sudoStore.load(h, mac),
+      askAndRemember: (h) => sudoStore.askAndRemember(h, mac), forget: (h) => sudoStore.forget(h, mac),
+    };
+    return { calls, items, store };
+  }
+  /** @returns what `fn` returned or threw, and all it printed */
+  function quietly(fn) {
+    const said = [], real = {};
+    for (const k of ['log', 'error', 'warn']) { real[k] = console[k]; console[k] = (...a) => said.push(a.join(' ')); }
+    try { return { value: fn(), said: said.join('\n') }; } catch (error) { return { error, said: said.join('\n') }; } finally { Object.assign(console, real); }
+  }
+  const ITEM = 'stronghold-release-sudo-us';
+
+  test('typed once, then found again; never an argument of a program, never printed', () => {
+    for (const pw of [RIGHT, ' p\\w $x `y` "z" \' % ', 'pässwörd 密码', '-w', 'x'.repeat(200)]) {
+      const m = fakeMac({ typed: [pw] });
+      const asked = quietly(() => m.store.askAndRemember('us'));
+      assert.equal(asked.value, pw);
+      assert.match(asked.said, /the password for us is in your Mac's Keychain: stronghold-release-sudo-us/);
+      assert.equal(m.store.isRemembered('us'), true);
+      assert.equal(m.items[ITEM], b64(pw));
+      const again = quietly(() => m.store.load('us'));
+      assert.deepEqual([again.value, again.said], [pw, '']);
+      for (const c of m.calls) for (const secret of pw === '-w' ? [b64(pw)] : [pw, b64(pw)]) assert.ok(!c.args.some((a) => a.includes(secret)), `an argument of ${c.cmd}`);
+      for (const secret of pw === '-w' ? [b64(pw)] : [pw, b64(pw)]) assert.ok(!asked.said.includes(secret));
+      assert.ok(m.calls.some((c) => c.input?.includes(b64(pw))), 'it goes in on stdin');
+    }
+  });
+
+  test('a wrong one is forgotten and replaced, and the messages say it is remembered', () => {
+    const m = fakeMac({ typed: [RIGHT], items: { [ITEM]: b64('old') } });
+    const { spawn } = fakeSpawn();
+    const said = [];
+    const r = quietly(() => sudoRunners([{ host: 'us' }], { spawn, store: m.store, interactive: true, say: (s) => said.push(s) }));
+    assert.equal(r.value.get('us').hasPassword, true);
+    assert.match(said.join('\n'), /refused the remembered password[\s\S]*using the password just typed \(remembered for next time\)/);
+    assert.equal(m.items[ITEM], b64(RIGHT));
+    const next = fakeMac({ items: m.items });
+    const said2 = [];
+    assert.equal(quietly(() => sudoRunners([{ host: 'us' }], { spawn, store: next.store, interactive: false, say: (s) => said2.push(s) })).value.get('us').hasPassword, true);
+    assert.match(said2.join('\n'), /using the remembered sudo password/);
+  });
+
+  test('--forget-sudo deletes each one and says which', () => {
+    const m = fakeMac({ items: { [ITEM]: b64(RIGHT), 'stronghold-release-sudo-eu': b64('x') } });
+    assert.deepEqual(m.store.forget(), [`${ITEM} (Keychain)`, 'stronghold-release-sudo-eu (Keychain)']);
+    assert.deepEqual([m.items, m.store.forget(), m.store.forget('us')], [{}, [], []]);
+    assert.equal(m.store.isRemembered('us'), false);
+  });
+
+  test('a Keychain that is locked or missing: asked in the terminal, used for this run only', () => {
+    const m = fakeMac({ typed: [RIGHT], broken: true });
+    const { spawn } = fakeSpawn();
+    const said = [];
+    const r = quietly(() => sudoRunners([{ host: 'us' }], { spawn, store: m.store, interactive: true, say: (s) => said.push(s) }));
+    assert.equal(r.value.get('us').hasPassword, true);
+    assert.match(r.said, /Keychain did not give the password for us[\s\S]*Keychain did not keep the password for us/);
+    assert.deepEqual(said, ['[sudo] us: using the password just typed (for this run only, not stored)']);
+    const gone = quietly(() => m.store.forget('us'));
+    assert.deepEqual([gone.value, /did not delete/.test(gone.said)], [[], true]);
+    assert.throws(() => m.store.forget(), /did not delete the password/, '--forget-sudo never claims there was none');
+  });
+
+  test('something else under that name is not used, and a bad host name is refused', () => {
+    const m = fakeMac({ items: { [ITEM]: 'not base64!' } });
+    assert.equal(quietly(() => m.store.load('us')).value, null);
+    assert.throws(() => m.store.load('us; rm'), /not an ssh host name/);
+    assert.throws(() => m.store.askAndRemember('us\nx'), /not an ssh host name/);
+  });
+
+  test('nothing typed stops', () => {
+    const m = fakeMac();
+    assert.throws(() => m.store.askAndRemember('us'), /no password typed/);
+    assert.ok(m.calls.every((c) => c.cmd === 'sh'), 'the Keychain is not touched');
+  });
+});
+
+describe('Linux: the password is asked on each run, never stored', () => {
   const linux = { platform: 'linux' };
   const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
