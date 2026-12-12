@@ -260,6 +260,39 @@ function WhatsNewModal({ open, onClose, tx, info }) {
 }
 
 /**
+ * (fork, 2026-12-12) A test server's build label in the title screen's top-left corner: server-info.json `label`
+ * (`SP_BUILD_LABEL`, server/serverInfo.js; the private staging server sets it, live servers never do), the running
+ * commit as a link, its date and the newest change's subject, so a tester can say which build they saw. Nothing
+ * without a label or a commit. Every part is the server's data, not interface text.
+ */
+export function BuildLabel() {
+  const p = buildLabelParts(useServerInfo());
+  if (!p) return null;
+  return html`<a class="build-label" data-testid="build-label" href=${p.href} target="_blank" rel="noopener noreferrer"
+      title=${p.subject || null}>
+      <span class="build-label__name">${p.name}</span>
+      <code class="build-label__commit">${p.commit}</code>
+      ${p.when ? html`<span class="build-label__date">${p.when}</span>` : null}
+      ${p.subject ? html`<span class="build-label__subject">${p.subject}</span>` : null}
+    </a>`;
+}
+
+/**
+ * What BuildLabel shows, from server-info.json: null without a label or a commit (every live server).
+ * @param {*} info @returns {{ name: string, commit: string, href: string, when: string, subject: string } | null}
+ */
+export function buildLabelParts(info) {
+  if (!info?.label || !info.commit) return null;
+  return {
+    name: String(info.label).toUpperCase(),
+    commit: String(info.commit).slice(0, 7),
+    href: `${REPO}/commit/${info.commit}`,
+    when: String(info.date || '').slice(0, 16).replace('T', ' '),
+    subject: String(info.changes?.[0]?.subject || ''),
+  };
+}
+
+/**
  * The footer's version line (`v0.3.4-13 · abc1234`, or `v0.3.4-13 · FISH EDITION · abc1234` with SP_SERVER_BRAND=fish),
  * a button that opens "What's new".
  */

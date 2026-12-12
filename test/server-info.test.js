@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { collectServerInfo, serverBrandFrom, writeServerInfo } from '../server/serverInfo.js';
+import { collectServerInfo, serverBrandFrom, writeServerInfo, buildLabelFrom, BUILD_LABEL_MAX } from '../server/serverInfo.js';
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
 
@@ -36,6 +36,19 @@ test('the branch, commit and the latest first-parent commits, newest first', (t)
   assert.deepEqual(info.changes.map((c) => c.subject), ['tabs\tstay', 'Merge side (#7)', 'first']);
   assert.equal(info.changes[1].commit, git('rev-parse', 'HEAD~1'));
   assert.equal(collectServerInfo(dir, { env: {}, max: 2 }).changes.length, 2);
+});
+
+test('(fork) SP_BUILD_LABEL: a test server\'s label in server-info.json, never on a server without it', (t) => {
+  assert.equal(buildLabelFrom({}), null);
+  assert.equal(buildLabelFrom({ SP_BUILD_LABEL: '' }), null);
+  assert.equal(buildLabelFrom({ SP_BUILD_LABEL: '  staging ' }), 'staging');
+  assert.equal(buildLabelFrom({ SP_BUILD_LABEL: 'qa 2_b.c-d' }), 'qa 2_b.c-d');
+  for (const bad of ['<b>x</b>', 'a'.repeat(BUILD_LABEL_MAX + 1), 'stäging', 'a/b', 'x"y']) assert.equal(buildLabelFrom({ SP_BUILD_LABEL: bad }), null, bad);
+  assert.equal(buildLabelFrom({ SP_BUILD_LABEL: 'a'.repeat(BUILD_LABEL_MAX) }), 'a'.repeat(BUILD_LABEL_MAX));
+  const { dir, git } = repo(t);
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  assert.equal(Object.hasOwn(collectServerInfo(dir, { env: {} }), 'label'), false, 'live: no label key at all');
+  assert.equal(collectServerInfo(dir, { env: { SP_BUILD_LABEL: 'staging' } }).label, 'staging');
 });
 
 test('SP_SERVER_BRAND selects yuri (default) or fish', () => {

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { APP_VERSION } from '../../shared/constants.js';
-import { REPO, ISSUES_URL, serverBrand, versionText, newIssueUrl, linkRefs } from '../../public/js/ui/about.js';
+import { REPO, ISSUES_URL, serverBrand, versionText, newIssueUrl, linkRefs, buildLabelParts } from '../../public/js/ui/about.js';
 
 const read = (f) => fs.readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
 
@@ -33,6 +33,19 @@ test('#98: repository points to YuriRestia and versionText honours SP_SERVER_BRA
   assert.match(title, /<\$\{VersionButton\} \/>/);
   assert.doesNotMatch(title, /sganggs\/Stronghold-Protocol"/);
   assert.doesNotMatch(read('public/js/ui/about.js'), /evenifyouforget/);
+});
+
+test('(fork) a test server\'s build label: only with SP_BUILD_LABEL\'s label and a commit, in the title\'s top-left corner', () => {
+  const info = { label: 'staging', commit: '0123456789abcdef0123', date: '2026-12-12T15:20:51+07:00', changes: [{ subject: 'Merge feature/x into staging' }] };
+  assert.deepEqual(buildLabelParts(info), {
+    name: 'STAGING', commit: '0123456', href: `${REPO}/commit/0123456789abcdef0123`, when: '2026-12-12 15:20', subject: 'Merge feature/x into staging',
+  });
+  // a live server writes no label: nothing shows
+  for (const none of [null, false, {}, { commit: 'abc' }, { label: 'staging' }]) assert.equal(buildLabelParts(none), null, JSON.stringify(none));
+  assert.deepEqual(buildLabelParts({ label: 'qa', commit: 'abcdef0' }), { name: 'QA', commit: 'abcdef0', href: `${REPO}/commit/abcdef0`, when: '', subject: '' });
+  const title = read('public/js/screens/title.js');
+  assert.match(title, /<div class="title-corner title-corner--tl">[\s\S]*?<\$\{BuildLabel\} \/><\/div>\n {4}<\/div>/);
+  assert.match(read('public/css/screens/title.css'), /\n\.build-label \{/);
 });
 
 test('#100: a new issue opens its form in the player\'s language with the version filled in', () => {
