@@ -18,3 +18,8 @@ Operator notes:
 - The Coretton (`token_10073_morphs_ghost`) is missing from the mode's `shopStateTokenDict`, so the build read it as a
   hand card; `tools/build-data.mjs` `TOKEN_DISPLAY_CORRECTIONS` now marks it HIDDEN, like Necras's summon
   (`data/backups.json`: `displayType` HIDDEN, `placeable` false).
+- The three earlier versions' `enemies.json` (`data/versions/act1autochess`, `act1autochess-v1_1`, `act2autochess-v2_1`)
+  are rebuilt: they lacked Patriot (`enemy_1506_patrt`) and Degenbrecher's `level1` stats, which `tools/build-data.mjs`
+  `FORK_ENEMY_KEYS` / `LEVEL1_ENEMY_KEYS` (#17, #20) add in every version. Their offline rebuild tests skip without the
+  older CN data cached, so the gap went unseen; `test/data-versions.test.js` no longer lists Degenbrecher as a v2.1 record
+  that differs from today's.
