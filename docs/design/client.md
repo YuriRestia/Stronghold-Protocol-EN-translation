@@ -698,6 +698,12 @@ them"): only inside the official card's window and at the size an official portr
 Leonhardt's Elite 2) is centred on the portrait's whole area (`focus`), not raised to its head (the user: "his art is upside
 down, which is artist intention. and it should be framed around that area"). 28 still-only arts were framed
 again; W's chibi outfit, whose portrait is no face crop, keeps its placement.
+(fork, 2026-12-12) **Every full art is framed before it ships** (the user, after 莫菲丝's room card showed her ear and hair
+bow: "I would like any new skin or artwork to go through that pipeline"): her own art came in with her operator from
+upstream, and the check then covered outfits only. Every full art `data/assets.json` lists with its portrait — an outfit's
+or an operator's own — has a `stills` entry: `test/ui/card-art-framing.test.js` checks it from the asset list and the
+table alone (CI), `npm run merge:generated` exits 1 on a gap, fetch-assets prints it, and `node tools/card-art-framing.mjs
+--frame-new` runs every step for the new arts (docs/OUTFITS.md "Adding outfits" step 5; docs/SKINS.md "New art checklist").
 (fork, 2026-11-24) **The tall cards' 2D art** (the solo room's card and the result screen's team cards, the official 232 × 458
 window's shape; the user's report: "outfit and e2 static arts of non L2D stuffs aren't calibrated for room, grand alliances,
 solo and likely results screen"): they showed the small portrait picture cut by `object-fit: cover`, so heads, horns and ears
@@ -772,6 +778,17 @@ last frame. Behind the card, the prefab's own background `settleCard/card_bg` (g
 (0, −13) under the 234 × 486 card, borders 75 / 43 / 78 / 212 — `CARD_BG`, a CSS border-image) replaces our panel, and the
 square on the top strip is the strip sprite's own (`unfinish_bg` dark, `complete_up_bg` teal), so our teal pin gives way, as do our header's STRONGHOLD PROTOCOL text and seat number (the strip prints its own text).
 Without those sprites or WebGL2 the card keeps its CSS entrance; under reduced motion it shows the last frame.
+
+(fork) **The shop corner and the shared deck** (GitHub #132; the user's picks "B" and "3" of 2026-12-12, crew-docs
+`shop-buttons-options.md` / `deck-screen-options.md`). Above the shop bar, right-aligned, two lines (`ui/shopBar.js`,
+`css/screens/game-shop.css`): 剩余可放置角色 with the fork's 牌库 button before it — a slim button of the counter's
+height —, then 冻结 and 刷新 in one row, the official row [src: docs/research/06-multiplayer-ux.md §11.2]. 牌库 opens
+共享牌库 (`ui/deck.js`): a grid of a row per class (the game's class order) and a column per tier I–VI headed by the
+tier's copies left / in all; each operator a portrait in its cell, by name, with its copies left, ringed mint (half or
+more of its stock left), grey (under half), amber (under a quarter) or none and darkened (none left), a key under the
+grid (the four bands are the fork's reading aid, shown in the picked mock-up, not a game rule); the name and left /
+total in its tooltip and accessible name. The test browser clicks 牌库 only after the HUD's entry has stopped sliding the shop
+(`test/ui/deck.e2e.test.js`).
 
 盟约栏支持「收起／展开盟约」（GitHub #142）：收起时隐藏完整列表并关闭由列表打开的浮层，让原图标区域的指针事件到达棋盘，只保留至少 44×44 CSS px 的恢复按钮。折叠状态在本局阶段变化、观看队友时保留；展开后仍按当前观看对象显示最新盟约。按钮支持 Enter / Space，聚焦按钮时 Space 不触发准备或暂停。
 

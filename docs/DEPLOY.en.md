@@ -347,6 +347,16 @@ Deployment notes:
 - The servers talk over signed HTTPS, so no firewall change is needed. While that link is down each server matches locally, and joining by key still works.
 - If the first server goes down, new visitors can't load the page. Pages already open and matches on other servers keep running.
 
+#### (fork) Direct game connections, and a page behind a password
+
+| Variable | Example | Meaning |
+|---|---|---|
+| `SP_REGION_SOCKETS` | `sg=sg.example.com` | A second host name per region that reaches its server directly (DNS only), while the page and its art come through a CDN. Browsers open the game connection and the ping test there; a browser that can't reach it uses the region's host (and checks the direct one again every 10 minutes). The same text on every server. |
+| `SP_SOCKET_PASS_SECRET` | 32 characters or more | For a page behind a password (a private test server): the other servers' hosts and the direct hosts can't ask for it, so they take a game connection only with a pass the page got from `/healthz` (valid 30 minutes, renewed every minute). The same on every server; keep it out of git and out of world-readable files. |
+
+- A host behind a pass has a reverse proxy that forwards only `/ws`, `/_build/<gen>/_/ws` and `/_peer/`, sets the header `X-SP-Socket-Gate: 1` on what it forwards (Caddy: `header_up X-SP-Socket-Gate 1`), and answers everything else itself (404). The server serves such a request only as the game connection with a valid pass or as the link between the servers (signed with `SP_PEER_SECRET`), and refuses every connection when `SP_SOCKET_PASS_SECRET` isn't set. The page's own host keeps its password, except for `/_peer/` (the link between the servers posts there when the direct host can't be reached).
+- A pass lets whoever holds it open game connections until it expires; nothing else. Changing the secret on every server and restarting them voids every pass.
+
 ## 3. Docker
 
 ```bash

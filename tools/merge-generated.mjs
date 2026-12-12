@@ -12,7 +12,8 @@
 //                                          the pool snapshot from data/assets.json; exit 1 on a real conflict, or
 //                                          when one side changed the asset generator and the other side's units need
 //                                          a rebuild (it prints the fetch-assets command; afterwards rerun with
-//                                          --rebuilt, which skips that check)
+//                                          --rebuilt, which skips that check), or when a full art of the merged
+//                                          data/assets.json has no card framing (it prints the --frame-new command)
 //   node tools/merge-generated.mjs --driver %O %A %B %P    (what git runs; writes the result over %A)
 //
 // Every read and write is capped at MAX_BYTES (storage rule): a bigger file is refused, nothing is written.
@@ -22,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contentHash, countStats } from './assets/manifest.mjs';
 import { formatSnapshot, writeSnapshot } from './assets/pool-snapshot.mjs';
+import { checkFraming, describeUnframed } from './assets/card-art-check.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const MAX_BYTES = 64 * 1024 * 1024;
@@ -201,6 +203,13 @@ function afterMerge(rebuilt = false) {
   const after = writeSnapshot();
   console.log(`merge-generated: pool snapshot ${before === after ? 'already matches data/assets.json' : 'rewritten from data/assets.json'}`);
   if (unmerged.has('test/audio-pools-data.snapshot.json') && status === 0) git(['add', '--', 'test/audio-pools-data.snapshot.json']);
+  // (fork) a merge that brings a new outfit or operator art without its card framing (2026-12-12: 莫菲丝 from upstream,
+  // her room card cropped on her ear): stop here with the command that frames it (tools/assets/card-art-check.mjs)
+  const unframed = checkFraming(ROOT) || [];
+  if (unframed.length) {
+    for (const l of describeUnframed(unframed, 20)) console.log(`merge-generated: ${l}`);
+    status = 1;
+  }
   return status;
 }
 
