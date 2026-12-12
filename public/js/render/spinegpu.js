@@ -21,6 +21,7 @@
 //   gpu.stats() ; gpu.destroy()
 
 import { buildSkinTables, deformOffsets, unpackRaw, VERT_FLOATS } from './spineskin.js';
+import { bakeOf, applyBaked } from './spinebake.js';
 
 const ROW = 1024;            // texels per row of the data textures
 const ROW_SHIFT = 10;
@@ -214,6 +215,7 @@ class SpineGpu {
     this.models = new Map();     // skeleton data → Model
     this.programs = new Map();   // page count → { prog, u }
     this.building = new Map();   // page count → { prog, vs, fs }: a program warm() started, linked on first use
+    this.bakeOn = true;          // (fork) baked bone poses (render/spinebake.js); app.js settings.bakeAnims false turns them off
     this.clipProg = null;
     this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
     this.idx = new Uint16Array(1 << 16);   // a model has fewer than 65,536 vertices (Model: else pixi-spine draws it)
@@ -281,10 +283,14 @@ class SpineGpu {
     // spine-core's own steps (pixi-spine's Spine.update without its per-slot Sprite / Mesh work); a slot container
     // shows exactly when its slot has an attachment, as pixi-spine sets it, so the eyelid fallback and the crossfade
     // guard (render/spine.js) can hide one for the frame
+    // (fork) the bones from the clip's baked poses where that is exact (render/spinebake.js), else posed as spine-core poses
+    const bake = this.bakeOn ? bakeOf(sp.spineData, sp.skeleton && sp.skeleton.constructor) : null;
     sp.update = function update(dt) {
       this.state.update(dt);
-      this.state.apply(this.skeleton);
-      this.skeleton.updateWorldTransform();
+      if (!applyBaked(this.state, this.skeleton, bake)) {
+        this.state.apply(this.skeleton);
+        this.skeleton.updateWorldTransform();
+      }
       const slots = this.skeleton.slots;
       for (let i = 0; i < slots.length; i++) { const b = boxes[i]; if (b) b.visible = !!slots[i].attachment; }
     };

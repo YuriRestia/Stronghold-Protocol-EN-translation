@@ -15,6 +15,7 @@
 // Nothing here changes how a unit looks: it is the same SpineActor and the same GPU tables, built earlier.
 
 import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+import { bakeOf } from './spinebake.js';
 
 /** Spare SpineActors kept per model at most (a model spawning more often builds the rest as it spawns). */
 export const SPARE_MAX = 2;
@@ -62,7 +63,15 @@ export class ModelWarmer {
     // a spare actor for a model that will spawn
     for (const m of this.models.values()) {
       if (m.spares.length + m.taken >= m.want) continue;
-      try { m.spares.push(this.makeActor(m.data, m.entry)); } catch { m.want = 0; }
+      let a = null;
+      try { a = this.makeActor(m.data, m.entry); m.spares.push(a); } catch { m.want = 0; }
+      // its role clips (idle, move, attack, die …: the manifest's `anims`) queued for baking (render/spinebake.js),
+      // baked a little each frame while the prep lasts
+      if (a && !m.baked) {
+        m.baked = true;
+        const bk = this.gpu?.bakeOn ? bakeOf(m.data, a.spine?.skeleton?.constructor) : null;
+        if (bk) for (const name of new Set(Object.values(m.entry.anims || {}))) { const an = m.data.findAnimation?.(name); if (an) bk.clip(an); }
+      }
       return;
     }
     // the next file

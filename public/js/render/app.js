@@ -169,6 +169,9 @@ import { recordError } from '../diag.js';
 import { createSpineGpu } from './spinegpu.js';
 import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor } from './spine.js';
 import { ModelWarmer } from './warm.js';
+import { stepBakes, bakeStats } from './spinebake.js';
+/** (fork) ms of each frame spent baking clips (render/spinebake.js stepBakes). */
+const BAKE_FRAME_MS = 1;
 import { loadClipBoundsTable } from './clipBoundsTable.js';
 import { loadThree, loadBoardPack, loadScenePack, webgl2Available, boardArtListed } from './board3d/load.js';
 import { BoardScene } from './board3d/scene.js';
@@ -507,6 +510,7 @@ export async function createFieldView(host, options = {}) {
   // keeps pixi-spine's CPU meshes for comparisons
   const spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
   if (spineGpu) setupCleanup.push(() => spineGpu.destroy());
+  if (spineGpu && settings.bakeAnims === false) spineGpu.bakeOn = false;   // (fork, dev) exact posing only, for comparisons
   ctx.spineGpu = spineGpu;
   // (fork) the battle's enemies readied before they spawn (render/warm.js): file read, pruned timelines, GPU tables,
   // program and pages, a spare SpineActor or two (render/units.js takes one in place of building its own);
@@ -2141,6 +2145,7 @@ export async function createFieldView(host, options = {}) {
     frameNo++;
     ofx.frameStats();
     warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
+    stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
     if (frameNo % 30 === 1) {
       countCrowd(); clipAllowed = pickClipping();
       culledCount = 0;
@@ -2501,6 +2506,7 @@ export async function createFieldView(host, options = {}) {
         boardArt: !!tiles.atlas.art,
         spineGpu: spineGpu ? spineGpu.stats() : null,
         warm: { models: warmer.models.size, pending: warmer.pending() },   // (fork) render/warm.js
+        bake: bakeStats(),   // (fork) render/spinebake.js
         board3d: board3d ? { on: true, ...board3d.stats(), losses: recover.count } : { on: false, error: board3dError, recovering: !!recover.timer, losses: recover.count },
         pen: penViews.size, penHidden, prepField: prepXf.kind === 'bossPrep' ? prepXf.side : null, lod: loadLevel, culled: culledCount,
         ...fx.counts, officialFx: ofx.stats(), notes: noteLayer.stats(), spine: assets.spine?.stats ? assets.spine.stats() : null, renderT: interp.renderT, rate: interp.rate,

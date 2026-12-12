@@ -335,7 +335,9 @@ async function main() {
   const spineGpu = q.get('gpu') !== '0';
   // (fork, dev) &warm=0: no model readied ahead of its first unit (render/warm.js), for before / after runs
   const warmModels = q.get('warm') !== '0';
-  const view = await createFieldView($('field'), { data, assets, settings: { quality, damageNumbers: true, officialFx, spineGpu, warmModels } });
+  // (fork, dev) &bake=0: every unit posed the exact way, no baked bone poses (render/spinebake.js)
+  const bakeAnims = q.get('bake') !== '0';
+  const view = await createFieldView($('field'), { data, assets, settings: { quality, damageNumbers: true, officialFx, spineGpu, warmModels, bakeAnims } });
   view.setStage(data.lookup('stages', msg.spec.stageId));
   // the runner needs no server here: reports go nowhere, the battle runs from its start
   const net = { on: () => () => {}, send() {}, request: async () => ({ ok: true }) };
