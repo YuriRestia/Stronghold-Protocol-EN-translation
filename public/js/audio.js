@@ -39,8 +39,9 @@
 //   lacks falls back to the Chinese file of the same name (voiceLine).
 // - Battle SFX from `b.ev` tuples (`handleBattleEvents`): attack / hit use their official bank's maxSoundAllowed,
 //   popOldest, and the played file's minPitch / maxPitch / delay (audio_data.json, #680). Aliases share a pool; distinct
-//   banks sharing a file do not. [ASSUMED] The remake's MAX_VOICES ceiling, 160 ms per-unit cooldown and 45 ms per-URL
-//   gap remain on top to guard high game speeds; sounds without pool metadata keep the legacy two-copy cap.
+//   banks sharing a file do not. The MAX_VOICES ceiling is the official client's 32 real voices (fork).
+//   [ASSUMED] The remake's 160 ms per-unit cooldown and 45 ms per-URL gap remain on top to guard high game speeds (user OK 2026-12-12);
+//   sounds without pool metadata keep the legacy two-copy cap.
 //   A `['skill', id, 1]` that arrives before its
 //   unit is known is held and played once the unit is tracked (`pendingSkill`): a unit that casts inside its own deploy
 //   tick emits that first cue before its `['spawn', unitInfo]`, and dropping it left the one cast silent while every
@@ -107,7 +108,10 @@ const BATTLE_GROUP = 'FX_Battle_Normal';
  */
 const SONG_SKILLS = Object.freeze({ char_1012_skadi2: [0, 1, 2], char_4134_cetsyr: [0, 1, 2] });
 
-const MAX_VOICES = 8;
+// (fork) The official client's real voice count: Unity's AudioManager plays at most 32 sounds at once [src: official CN
+// client globalgamemanagers AudioManager m_RealVoiceCount 32 (m_VirtualVoiceCount 512)]. It was 8, a remake guess that
+// dropped about a quarter of the battle sounds of a busy fight.
+const MAX_VOICES = 32;
 // [ASSUMED] Remake anti-spam intervals, retained at high game speeds; not official audio pool parameters (#680).
 const UNIT_COOLDOWN_MS = 160;
 const URL_GAP_MS = 45;
@@ -1671,7 +1675,7 @@ export class AudioManager {
 
   /**
    * (fork) One sound of 丰川祥子's (a sting, a note's born / hit) on its official bank alone, outside the battle limiter
-   * (8 voices, unit / URL gaps: remake guards the official client does not have): only the bank's own cap holds (max
+   * (32 voices, unit / URL gaps: the gaps are remake guards the official client does not have): only the bank's own cap holds (max
    * `maxSoundAllowed` at once, 0 = unlimited; `popOldest` = the oldest gives way, else the new one is dropped) and the
    * played file's pitch is drawn in its minPitch–maxPitch; it starts after its official `delay`. A field change drops a
    * decode or a delay still in flight (stingField). Enemy cast parts, moments and timed impacts play here too.
