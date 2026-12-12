@@ -502,6 +502,7 @@ export class BoardScene {
     if (!this.official) this._buildBackground(board);
     this._fitShadow(board);
     this.renderer.shadowMap.needsUpdate = true;
+    this._warmDevices();
     // (fork, 2026-12-13) the first board's programs build in the background and its textures go up one a tick; it is
     // drawn once they are ready (at most 2 s later) — not in one frame of up to a second (see the constructor)
     if (!this._baseWarmed && typeof this.renderer.compileAsync === 'function') {
@@ -809,11 +810,8 @@ export class BoardScene {
   // ---- dynamic devices (battle) ------------------------------------------------------------------------------
 
   /** A crate / device box driven by render/units.js DeviceView (see header). */
-  createDevice(spec = { top: 'crateTop' }) {
-    const T = this.THREE;
-    const self = this;
-    const clientCrate = spec.top === 'crateTop' && this.clientCrateGeometry();
-    const geom = this._geometry({ ...(clientCrate || this.boxGeometry()), color: null });
+  /** A device's own material: its crate's or the board's, transparent and without vertex colours (a program of its own). */
+  _deviceMaterial(clientCrate) {
     const source = clientCrate ? this.mat.crate : this.mat.board;
     const mat = source.clone();
     mat.transparent = true;
@@ -821,6 +819,59 @@ export class BoardScene {
     // Keep focus and scene light live across stage / camera rebuilds; opacity belongs to this device alone.
     if (clientCrate) Object.assign(mat.uniforms, this.focus, { uMap: source.uniforms.uMap, uLightDir: source.uniforms.uLightDir });
     else mat.onBeforeCompile = source.onBeforeCompile;
+    return mat;
+  }
+
+  /**
+   * (fork, 2026-12-13) The device programs (a battle's crates and slabs: transparent, no vertex colours — none of them is
+   * drawn in prep) compiled in the background with the stage, so a battle's first frame does not link them: they would
+   * otherwise build synchronously when the first device shows (every battle kind on a stage with devices). The
+   * stand-ins are real device geometry (the vertex formats the D3D shader is built for: ANGLE makes it at the first
+   * DRAW, not at the link) and are drawn in one frame once compiled — at opacity 0 below the board, unculled — then
+   * removed. Their materials stay alive until the next stage, as three.js drops a program no material uses.
+   */
+  _warmDevices() {
+    // the previous stand-ins' materials go only once the new ones hold their programs (a stage rebuild — setArea, a
+    // scene pack — must not drop a program the coming battle needs: three.js deletes one no material uses)
+    const old = this._deviceWarm || [];
+    const dropOld = () => { for (const m of old) m.dispose(); old.length = 0; };
+    this._deviceWarm = [];
+    if (this._deviceWarmRoot) { this.dynamic.remove(this._deviceWarmRoot); this._deviceWarmRoot.traverse((o) => o.geometry?.dispose()); this._deviceWarmRoot = null; }
+    if (typeof this.renderer.compileAsync !== 'function') { dropOld(); return; }
+    const T = this.THREE;
+    const root = new T.Group();
+    for (const crate of [false, !!this.clientCrateGeometry()].filter((v, i) => i === 0 || v)) {
+      const mat = this._deviceMaterial(crate);
+      mat.opacity = 0;
+      if (crate) mat.uniforms.uOpacity.value = 0;
+      mat.depthWrite = false;
+      const geom = this._geometry({ ...(crate ? this.clientCrateGeometry() : this.boxGeometry()), color: null });
+      const mesh = new T.Mesh(geom, mat);
+      // a real device's programs, its shadow pass's too (50 below the board: behind it from the light, no shadow seen)
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      mesh.position.set(0, 0, -50);
+      root.add(mesh);
+      this._deviceWarm.push(mat);
+    }
+    const stageKey = this.stageKey;
+    this._compileInBackground(root).then(() => {
+      dropOld();
+      if (this.destroyed || this.stageKey !== stageKey) { root.traverse((o) => o.geometry?.dispose()); return; }
+      // drawn by the next render (render() drops it after that frame)
+      this.dynamic.add(root);
+      this._deviceWarmRoot = root;
+      this._deviceWarmFrames = 1;
+      this.renderer.shadowMap.needsUpdate = true;
+    });
+  }
+
+  createDevice(spec = { top: 'crateTop' }) {
+    const T = this.THREE;
+    const self = this;
+    const clientCrate = spec.top === 'crateTop' && this.clientCrateGeometry();
+    const geom = this._geometry({ ...(clientCrate || this.boxGeometry()), color: null });
+    const mat = this._deviceMaterial(!!clientCrate);
     const mesh = new T.Mesh(geom, mat);
     mesh.castShadow = true; mesh.receiveShadow = true;
     this.dynamic.add(mesh);
@@ -917,6 +968,12 @@ export class BoardScene {
     if (this.official) for (const m of this.sceneWater || []) m.uniforms.uTime.value = t;
     this.renderer.render(this.scene, this.camera);
     this.frames++;
+    // the device warm-up's stand-ins (_warmDevices) leave after the frame that drew them
+    if (this._deviceWarmRoot && --this._deviceWarmFrames <= 0) {
+      this.dynamic.remove(this._deviceWarmRoot);
+      this._deviceWarmRoot.traverse((o) => o.geometry?.dispose());
+      this._deviceWarmRoot = null;
+    }
     if (t0) this.lastMs = this.lastMs * 0.9 + ((typeof performance !== 'undefined' ? performance.now() : t0) - t0) * 0.1;
     return true;
   }
@@ -932,6 +989,9 @@ export class BoardScene {
     clearTimeout(this._texTimer); this._texTimer = null; this._texQueue.length = 0;
     for (const w of this._texWaiters.splice(0)) w();
     for (const d of [...this.devices]) d.destroy();
+    for (const m of this._deviceWarm || []) m.dispose();
+    this._deviceWarm = [];
+    if (this._deviceWarmRoot) { this._deviceWarmRoot.traverse((o) => o.geometry?.dispose()); this._deviceWarmRoot = null; }
     this._clear();
     for (const p of [...this.scenePacks.values()]) this._disposeScene(p);
     this.scenePacks.clear();

@@ -83,6 +83,28 @@ describe('FxGL programs', () => {
     assert.equal(r.stats.programs, 0);
   });
 
+  test('the depth pre-pass program builds in the background: made without a wait, taken once the driver is done', () => {
+    const { gl, st } = fakeGl();
+    const r = new FxGL(gl, lib);
+    assert.equal(st.blocking, 0, 'the constructor asks no COMPILE_STATUS / LINK_STATUS');
+    assert.equal(r.depthProg, null);
+    r.hfCount = 3;
+    r.depthPrepass(new Float32Array(16));
+    assert.equal(r.depthProg, null, 'still building: the heightfield waits, the depth buffer is cleared');
+    assert.equal(st.blocking, 0);
+    st.done = true;
+    r.depthPrepass(new Float32Array(16));
+    assert.ok(r.depthProg && r.depthProg.depth, 'done: the depth program, its statuses checked once');
+    assert.equal(st.blocking, 3);
+  });
+
+  test('without the extension the depth pre-pass program is linked at once', () => {
+    const { gl, st } = fakeGl({ parallel: false });
+    const r = new FxGL(gl, lib);
+    assert.ok(r.depthProg && r.depthProg.depth);
+    assert.equal(st.blocking, 3);
+  });
+
   test('destroy deletes a program still building and its shaders', () => {
     const { gl } = fakeGl();
     const del = { programs: 0, shaders: 0 };
@@ -92,7 +114,8 @@ describe('FxGL programs', () => {
     r.program('quad', mat());
     del.programs = 0; del.shaders = 0;
     r.destroy();
-    assert.equal(del.shaders, 2);
+    // (2026-12-13) the depth pre-pass builds in the background too: both builds' shaders go with their programs
+    assert.equal(del.shaders, 4, "the building one's shaders and the depth pre-pass's");
     assert.equal(del.programs, 2, 'the building one and the depth pre-pass');
   });
 });

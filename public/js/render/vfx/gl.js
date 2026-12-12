@@ -102,14 +102,32 @@ export class FxGL {
       this.defaults[name] = t;
     }
     gl.bindTexture(gl.TEXTURE_2D, null);
-    // depth heightfield program
-    this.depthProg = this._link(DEPTH_VS, DEPTH_FS);
-    this.depthVp = this.depthProg ? gl.getUniformLocation(this.depthProg, 'u_vp') : null;
+    // depth heightfield program. (fork, 2026-12-13) With KHR_parallel_shader_compile it builds in the background like the
+    // effects' own programs (_depthReady takes it once the driver is done): this object is made on the first frame that
+    // draws an official effect — a battle's start — where a blocking link stalled it ~125 ms (4K, D3D11)
+    this.depthProg = null; this.depthVp = null; this._depthBuild = null;
+    if (this.parallel) this._depthBuild = this._startLink(DEPTH_VS, DEPTH_FS);
+    else this._setDepthProg(this._link(DEPTH_VS, DEPTH_FS));
     this.hfVao = null; this.hfVbo = null; this.hfCount = 0;
   }
 
   _link(vs, fs) {
     return this._linked(this._startLink(vs, fs));
+  }
+
+  _setDepthProg(p) {
+    this.depthProg = p || null;
+    this.depthVp = p ? this.gl.getUniformLocation(p, 'u_vp') : null;
+  }
+
+  /** (fork) The depth heightfield program, once its background build is done (never waits); null meanwhile. */
+  _depthReady() {
+    const b = this._depthBuild;
+    if (b && this.gl.getProgramParameter(b.prog, this.parallel.COMPLETION_STATUS_KHR)) {
+      this._depthBuild = null;
+      try { this._setDepthProg(this._linked(b)); } catch (err) { console.warn('[fx] depth program failed', err?.message || err); }
+    }
+    return this.depthProg;
   }
 
   /**
@@ -481,11 +499,12 @@ export class FxGL {
   /** Clear the depth buffer and write the board's heightfield into it (no colour). */
   depthPrepass(vpBoard) {
     const gl = this.gl;
-    if (!this.hasDepth || !this.depthProg) return;
+    if (!this.hasDepth || (!this.depthProg && !this._depthBuild)) return;
     gl.depthMask(true);
     gl.clearDepth(1);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    if (!this.hfCount) return;
+    // (fork) the heightfield waits for its program's background build (a cleared depth buffer meanwhile)
+    if (!this.hfCount || !this._depthReady()) return;
     gl.useProgram(this.depthProg);
     gl.uniformMatrix4fv(this.depthVp, false, vpBoard);
     gl.colorMask(false, false, false, false);
@@ -713,6 +732,7 @@ export class FxGL {
     if (this.expander) this.expander.destroy();
     for (const v of [this.quadVao, this.stripVao, this.hfVao]) if (v) gl.deleteVertexArray(v);
     if (this.depthProg) gl.deleteProgram(this.depthProg);
+    if (this._depthBuild) { gl.deleteProgram(this._depthBuild.prog); gl.deleteShader(this._depthBuild.v); gl.deleteShader(this._depthBuild.f); this._depthBuild = null; }
     if (this.grabTex) { gl.deleteTexture(this.grabTex); this.grabTex = null; this.grabVp = null; }
   }
 }
