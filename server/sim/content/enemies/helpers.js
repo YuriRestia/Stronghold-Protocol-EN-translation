@@ -173,6 +173,9 @@ export const ENEMY_ATTACK_SKILL_CLIP = Object.freeze({
   enemy_1525_blkswb: { CircleAttack: 2.067, CircleAttack2: 2.067 },
   enemy_1535_wlfmster: { FearCage: 0 },
   enemy_10034_cnvsax: { fire: 0 },
+  // (fork) 爱国者 `throwspear[Rage]` RangedAttack (Skill) [src: fx/index.json units.enemy_1506_patrt.skills; data/assets.json
+  // enemies.enemy_1506_patrt.spine.animations.Skill] (DESIGN §37.112)
+  enemy_1506_patrt: { 'throwspear[Rage]': 3.433 },
 });
 
 /**
