@@ -2,7 +2,7 @@
 
 ### Smoother big fights: units drawn by the graphics card
 
-- Battle units are now drawn by the graphics card instead of the CPU, and the official effects cost less to draw. In a Grand Alliance relay with about 80 units the browser spends 15-45% less time per frame on the game [src: docs/history/0.3.4.md §37.114]. Units and effects look the same as before.
+- Battle units are now drawn by the graphics card instead of the CPU, and the official effects cost less to draw. In a Grand Alliance relay with about 80 units the browser spends 15-45% less time per frame on the game [src: docs/history/0.3.4.md §37.115]. Units and effects look the same as before.
 - The "Simplified Sprite Animation" setting is gone: every unit now animates at full rate.
 
 Kind: player

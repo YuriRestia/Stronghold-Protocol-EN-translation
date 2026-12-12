@@ -54,7 +54,10 @@ export function peerRoomRow(r, region) {
     code: r.code, host: typeof r.host === 'string' ? r.host.slice(0, 64) : '', seats: r.seats, capacity: r.capacity,
     difficulty: typeof r.difficulty === 'string' ? r.difficulty : undefined,
     squads: Array.isArray(r.squads) && r.squads.length === 2 ? r.squads.map((n) => (Number.isInteger(n) ? n : 0)) : [r.seats, 0],
-    ...(r.locked === true ? { locked: true } : {}), at: Number(r.at) || 0, region,
+    ...(r.locked === true ? { locked: true } : {}),
+    // (fork) the browser's One for All badge and filter, and its rule that a modded room shows only to who allows mods
+    ...(r.oneForAll === true ? { oneForAll: true } : {}), ...(r.modded === true ? { modded: true } : {}),
+    at: Number(r.at) || 0, region,
   };
 }
 

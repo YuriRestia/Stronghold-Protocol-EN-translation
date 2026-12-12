@@ -674,7 +674,6 @@
     "test/render/impostor-extents.test.js": 70,
     "test/render/initialization.browser.test.js": 0,
     "test/render/interp.test.js": 42,
-    "test/render/invuln.browser.test.js": 0,
     "test/render/issue25-downback.test.js": 56,
     "test/render/issue8-placeholders.test.js": 30,
     "test/render/item-icon-cache.test.js": 21,

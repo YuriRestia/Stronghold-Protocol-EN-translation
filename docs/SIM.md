@@ -691,7 +691,9 @@ non-integer count still ends on the tick that crosses 0 — ⌈30 × interval⌉
 `EasyToStartAbility` `_waitForAttackEvent` — the pre-delay waits for the clip's attack event). When the cooldown is 0
 and a target is found (`ai.js updateAlly`, after `skill.onAboutToAttack()`: a "next attack" skill arms at the cast), the
 attack **casts**: the cooldown restarts at once (`interval`), `lastCastAt` is stamped, the targets are locked
-(`u.cast`) and `['atkCast', id, windUp, targetId]` is sent; the hit (`performAttack`: damage / heal, SP, the attack
+(`u.cast`) and `['atkCast', id, windUp, targetId]` is sent (an enemy's swing appends its strike kind, `'none'` /
+`'enemy'` / a deferred shot's own, as its `'atk'` will name it; the client rings the unit's swing sound on it, client.md
+"Skill-mode sound"); the hit (`performAttack`: damage / heal, SP, the attack
 count, hooks, `'atk'`) lands **one wind-up later** (`allyCastTick`). Wind-up = `allyCastWindup`: the strike frame of the
 unit's attack clip × the official clip scale `clamp(interval / clipDur, 0.1, maxScale)` (`AbstractAnimatedAbility.
 UpdatePlaybackSpeed`, disassembled: `MIN_ANIM_SCALE` 0.1; `maxScale` = the attack ability's own `_maxAnimScale`, read
@@ -1769,7 +1771,13 @@ Unknown subprofessions fall back to the profession default (test `professions.te
   (`none|arrow|bolt|bomb|lob|orb|drone|enemy|boomerang|droneBomb|chain|chainHeal`; a boomerang's way back has no event —
   the renderer flies it back to the thrower at `BOOMERANG_RETURN_SPEED`; an enemy's `profile.shot` may name another
   kind, e.g. `mortar` for 帝国炮火先兆者, which the renderer does not draw — its fx `bombardShell` is the shell), `['dmg', tgt,
-  amount, type]` (`phys|arts|true|burn|neural|necrosis|apoptosis`), `['heal', tgt, amount]`, `['skill', id, 1|0]`
+  amount, type, mark?, hint?]` (`phys|arts|true|burn|neural|necrosis|apoptosis`; `mark` 'r' = the official red number,
+  else null when a hint follows; (fork) `hint`, display only, from a kit's `dmg.hitFx` — `attack/health.js pushHitFx`: 0 =
+  the official client creates no hit effect for this instance (no procedural spark while the official effects show),
+  `[template, srcId]` = that client buff template's CreateEffect plays on the target, `['@attack', srcId]` = a splash
+  victim of srcId's blow, whose hit rows play there, a list of keys in place of one = each: 克莱门莎's vortex /
+  bombardment / erosion rider, her talent's dice and her S2 splash, kits/ops/op-clemnt.js), `['heal', tgt, amount]`,
+  `['skill', id, 1|0]`
   (a cast whose skill spec has a `cue` carries its object as a 4th element: (fork) 丰川祥子's `{ sting?, loop?, form? }`,
   the client's skill sting, S3's held loop and S2's timbre ('piano' | 'organ': her official mode clips) — display only),
   `['engage', id]` (an ally's first attack that hits an enemy — the client's 行动开始 voice, DESIGN §21.30), `['die', id,

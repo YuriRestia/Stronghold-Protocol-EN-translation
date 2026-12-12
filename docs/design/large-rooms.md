@@ -14,7 +14,8 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   host, two seats of different squads, either may be empty; `BAD_TARGET` inside one squad),
   `room.setLock { on, password? }` (the host; 4 letters A–Z), `room.join` / `room.spectate { password? }` (`ROOM_LOCKED`
   without it or with a wrong one, `RATE` after 6 wrong ones in a minute from a session), `rooms.watch { on }` →
-  `rooms.list { rooms: [{ code, host, seats, capacity, difficulty, squads, locked?, region? }] }` while watched,
+  `rooms.list { rooms: [{ code, host, seats, capacity, difficulty, squads, locked?, oneForAll?, modded?, region? }] }` while watched
+  (`seats` and `squads` count seats held for a group from another server as taken),
   `welcome.largeRooms`, `room.closed { reason: 'idle' }`, `m.public.players[].squad`, `m.public.draft.lanes` /
   `sp.lanes`.
 - **Humans only**: `room.addBot` and 「允许观战者接替 AI」 are refused. (2026-11-08) `room.search` is allowed, locked rooms

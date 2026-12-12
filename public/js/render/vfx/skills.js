@@ -579,6 +579,16 @@ export const STATE_BUFFS = Object.freeze({
   'mlynar_tr': { looks: L({ low: ['mlynar_attack_01_buff_l_01'], mid: ['mlynar_attack_01_buff_l_02'], max: ['mlynar_attack_01_buff_l_03'] }) },
   // Carnelian S3's mark on an enemy (chess_char_4_24-billro.js): [part] below the stack cap, [full] at it
   'billro_s_3[mark_effect]': { looks: L({ part: ['billro_skill_03_buff_03_01'], full: ['billro_skill_03_buff_03_02'] }) },
+  // (fork, 2026-12-12) Clementia S2's cabin marks (op-clemnt.js): her ability buff clemnt_s2[emit_projectile] creates, on
+  // her, clemnt_s2[mass_not_full_effect] (clemnt_skill_02_mark_01) at its start; clemnt_s2[sync_passenger_info] swaps it
+  // for clemnt_s2[mass_full_effect] (clemnt_skill_02_mark_02) once the riders' passenger_mass equals max_passenger_mass;
+  // each rider's clemnt_s2[projectile_hit] creates clemnt_s2[isolate] (clemnt_skill_02_mark_enemy) on the rider; the
+  // cabin's stop (emit_projectile ON_BUFF_TRIGGER) finishes all of them [src: CN client 2026-12
+  // config/buff_template_holder.ab, templates clemnt_s2[emit_projectile], [projectile_hit], [sync_passenger_info]].
+  // index v3 writes all three uses on the owner under emit_projectile (they looped on her at once, for the whole
+  // skill): `self` makes the owner's rows state rows too (place). Looks: notFull / full (her row), rider (a rider's).
+  'clemnt_s2[emit_projectile]': { self: true, looks: L({ notFull: ['clemnt_skill_02_mark_01'], full: ['clemnt_skill_02_mark_02'],
+    rider: ['clemnt_skill_02_mark_enemy'] }) },
   // (fork) enemies, S-M rows (VFX 3): the official glow a talent's buff keeps on the enemy while its condition holds, or
   // an event starts (content/enemies/*.js fxWhile / fxProbe / fxState; display only). By enemy id:
   // Sarkaz Lancer (enemy_1072_dlancer) — its charge glow while unblocked
@@ -1298,7 +1308,9 @@ function place(plan, e, u, { attackOf, eachHit }) {
   // (fork) an enemy talent's hit on its targets with no attack to carry it (life IMMEDIATELY: OpFor: Gun's charge,
   // achunt_s_1[damage]) is such a row too, played once as it comes; operators' hit rows keep their attacks' path
   const enemyHit = role === 'hit' && u.life?.type === 'IMMEDIATELY' && /^enemy_/.test(plan.unitKey || '');
-  if (onTargets && stateRow(u.buff, e.key) && u.action !== 'CreateLineEffect' && (role === 'loop' || role === 'start' || role === 'end' || enemyHit)) {
+  // (fork) a STATE_BUFFS entry with `self`: its uses on the owner are such rows too (the sim names each carrier: 克莱门莎
+  // S2's marks, which index v3 writes on the owner whoever carries them)
+  if ((onTargets || STATE_BUFFS[u.buff]?.self) && stateRow(u.buff, e.key) && u.action !== 'CreateLineEffect' && (role === 'loop' || role === 'start' || role === 'end' || enemyHit)) {
     e.at = 'carrier';
     e.hold = 'state';
     if (!plan.state.some((x) => x.key === e.key && x.buff === e.buff && x.role === e.role)) plan.state.push(e);
@@ -1968,11 +1980,15 @@ export const FX_BINDINGS = Object.freeze({
   // (AdvancedMovement useSourceDirection); at its ON_PROJECTILE_STOP it fires projectile_chr_clemnt_s2_range there
   // (_useSourceProjectileAsStartPoint), whose main effect is the vortex, kept until the buff ends (ON_BUFF_FINISH:
   // FinishManagedProjectiles). The kit's 'anchor' is the cabin's way (from, to, dur), its 'tide' the vortex (dur: the
-  // skill's time left).
+  // skill's time left). (fork, 2026-12-12) Its 'teleport' (a rider moved onto the cabin, src = her) draws nothing: the
+  // client's clemnt_s2[projectile_hit] ON_BUFF_TRIGGER moves the rider with ForceSetToProjectilePosition and creates no
+  // effect [src: CN client 2026-12 config/buff_template_holder.ab, template clemnt_s2[projectile_hit]] — the procedural
+  // blink streak showed on every rider every tick.
   skchr_clemnt_2: Object.freeze({
     anchor: binding({ owner: 'id', flight: Object.freeze({ side: ['projectile_chr_clemnt_s2_lr'], up: ['projectile_chr_clemnt_s2_ud'],
       down: ['projectile_chr_clemnt_s2_ud'], from: 'from' }) }),
     tide: binding({ owner: 'id', at: 'point', hold: 'fx', keys: ['clemnt_skill_02_bullet_range_01'], cover: ['tide'] }),
+    teleport: binding({ owner: 'src', none: true }),
   }),
   // (fork) 机械师 S3 (op-mcnist.js chargeGraf): the token's buff mcnist_s_3_projectile_real throws it as
   // projectile_chr_mcnist_s3_token* to its stop tile — by its direction (UP → _up, DOWN → _down, else the row's way) and

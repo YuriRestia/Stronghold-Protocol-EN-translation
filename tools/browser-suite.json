@@ -47,7 +47,6 @@
     "test/render/gpu-renderer.browser.test.js": 1900,
     "test/render/held-pose.browser.test.js": 17400,
     "test/render/initialization.browser.test.js": 46300,
-    "test/render/invuln.browser.test.js": 25300,
     "test/render/models.browser.test.js": 157600,
     "test/render/originium-cell.e2e.test.js": 18100,
     "test/render/phalanx-aoe.browser.test.js": 13600,

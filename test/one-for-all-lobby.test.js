@@ -241,22 +241,27 @@ test('lobby: two One for All rooms merge and keep the mode; a Free-pick one neve
   } finally { h.close(); }
 });
 
-test('a switch while searching restarts the search in the new pool; the cross-region digest and reserve leave One for All out', () => {
+test('a switch while searching restarts the search in the new pool; (2026-12-12) the cross-region digest and reserve say One for All', () => {
   const h = harness();
   try {
     const { r: free, ps } = searchingGrand(h, 4, {}, 'A');
     assert.equal(free.searchSince, h.clock.t);
     assert.equal(h.lobby.crossDigest().rooms.length, 1);
+    assert.equal(h.lobby.crossDigest().rooms[0].oneForAll, undefined);
     h.clock.t += 30_000;
     ok(h.lobby.setOneForAll(ps[0], { on: true }));
     assert.equal(free.searching, true, 'still searching');
     assert.equal(free.searchSince, h.clock.t, 'the wait starts over');
-    assert.equal(h.lobby.crossDigest().rooms.length, 0, 'not offered to other regions');
+    // offered to the other regions as One for All, so the arbiter pools it with One for All rooms and Doctors only
+    assert.equal(h.lobby.crossDigest().rooms[0].oneForAll, true);
     h.lobby.crossTicket = (p) => JSON.stringify(p);
-    assert.equal(h.lobby.crossReserve({ difficulty: 'NORMAL', large: true, rooms: [free.code], solos: [], humans: 4, bots: 0, ttlMs: 15_000 }).ok, false);
-    // the One for All Doctor of another server's queue never comes through the digest as such
+    assert.equal(h.lobby.crossReserve({ difficulty: 'NORMAL', large: true, rooms: [free.code], solos: [], humans: 4, bots: 0, ttlMs: 15_000 }).ok, false,
+      'a Free pick plan never takes a One for All room');
+    const groups = [{ region: 'us', rooms: [{ code: 'NNNN', squads: [0, 4] }], solos: 0 }];
+    assert.equal(h.lobby.crossReserve({ difficulty: 'NORMAL', large: true, oneForAll: true, rooms: [free.code], solos: [], humans: 4, bots: 0, ttlMs: 15_000, incoming: groups }).ok, true);
+    // a One for All Doctor of this server's queue comes through the digest with the tick
     const s = h.player('Q');
     ok(h.lobby.queueJoin(s, { difficulty: 'NORMAL', large: true, oneForAll: true }));
-    assert.equal(h.lobby.crossDigest().solos[0].oneForAll, undefined);
+    assert.equal(h.lobby.crossDigest().solos[0].oneForAll, true);
   } finally { h.close(); }
 });

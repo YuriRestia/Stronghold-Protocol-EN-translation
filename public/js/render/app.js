@@ -488,7 +488,18 @@ export async function createFieldView(host, options = {}) {
   }
   // (fork) the effects' index (455 KB on the wire, 8.9 MB to parse) after the board and the operators on screen: a battle
   // that starts first waits for it itself (wiring.begin)
-  ofx.init().then((ok) => { if (!destroyed && ok) { syncOfficialFx(); loadLater(() => (destroyed ? null : wiring.ready())); } }, () => {});
+  // (fork) A field that is already in its battle when they come in (a page opened straight into a fight — the dev sandbox,
+  // a reconnect, a watched field —) missed enterBattle's preload (`ofx.active` was still false there): its units' effects
+  // load now, as that switch does, instead of each on its first use (Clementia S2's cabin and vortex came 1–2 s late, the
+  // page stalling on their first cast)
+  ofx.init().then((ok) => {
+    if (destroyed || !ok) return;
+    syncOfficialFx();
+    if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) {
+      ofx.setGround(heightAt, stageRec?.id ?? null);
+      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
+    } else loadLater(() => (destroyed ? null : wiring.ready()));
+  }, () => {});
   // battle devices (crates / turrets as sim units): the official crate mesh in the 3D scene, else a Pixi box
   ctx.createBox = (spec) => switchableBox({ board: () => board3d, pixi: () => tiles.createBox(), spec });
   // (fork) the units' Spine skinned and drawn on the GPU (render/spinegpu.js; WebGL2); settings.spineGpu false (dev)
@@ -1839,7 +1850,12 @@ export async function createFieldView(host, options = {}) {
         if (nt !== undefined) { notePending.delete(v.id); if (now - nt < 0.35) fx._noteHitAt = v.id; }
         // an official hit drawn for this damage replaces the procedural spark / slash (the numbers stay)
         const official = pluginFx.hit(src, v) || wiring.damage(v, e[3], src, now);
-        fx.damage(v, amt, e[3], src, e[4], official ? NO_SPARK : undefined);
+        // (fork) the sim's display hint (attack/health.js pushHitFx): [template, src] — that template's effect on v; 0 — the
+        // official client draws no hit for this damage, so neither does the spark while its effects show
+        const hint = e[5];
+        const hinted = Array.isArray(hint) && wiring.hitHint(v, hint, now);
+        const quiet = hint === 0 && ofx.active;
+        fx.damage(v, amt, e[3], src, e[4], official || quiet || hinted ? NO_SPARK : undefined);
         break;
       }
       case 'heal': { const v = views.get(e[1]); if (v) fx.heal(v, Number(e[2]) || 0, wiring.heal(v, now) ? NO_SPARK : undefined); break; }
