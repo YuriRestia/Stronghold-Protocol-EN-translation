@@ -651,6 +651,12 @@ export const STATE_BUFFS = Object.freeze({
   // Horn S2 / S3 (chess_char_5_08-horn.js): the overload switch keeps _front / _back by facing while the mark lasts
   'horn_s_2[overload_mark]': true,
   'horn_s_3[overload_start_effect_2]': true,
+  // (fork, 2026-12-13) Rockrock S2 (chess_char_2_10-rockr.js): the overload buff BuffToOwner gives her at half duration —
+  // its loop rockr_skill_02_buff_f_02_x while the overload lasts, its ON_BUFF_FINISH burst rockr_stun_01 / _02 as it
+  // ends. index v3 writes both on the owner as the skill's own loop / end, so the overload look ran from the cast and the
+  // stun burst played at every S2 end, overload or not [src: official fx index.json skchr_rockr_2 uses, from
+  // BuffToOwner._buffs, buff rockr_s_2[overload]]
+  'rockr_s_2[overload]': { self: true },
   // Leizi the Thunderbringer S1 (content/fxStates.js): a ring per stored charge
   'leizi2_s_1[effect_controller]': { looks: L({ 1: ['leizi2_skill_01_buff_01'], 2: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02'], 3: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02', 'leizi2_skill_01_buff_03'] }) },
   // (fork) enemies, row 90 (Gameplay 2): OpFor: Gun (enemy_9017_achunt) — enemy_achunt_skill_1_hit once on each unit its

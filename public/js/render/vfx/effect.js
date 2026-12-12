@@ -861,8 +861,12 @@ export class Effect {
       const nearGround = Math.abs(w[14] - this.groundZ) < 0.25;
       const ov = this.matOv.get(i) || null;
       const r = def.psr[i], s = this.sys[i];
-      if (r && s && r.enabled && r.mode !== 'none') {
-        const m0 = r.mats[0] != null ? def.material(r.mats[0], lite) : null;
+      // (fork) render mode None (5) draws no particles but still draws the TrailModule's trails with `materials[1]`: the
+      // trail-only systems of 440 prefabs, 洛洛's attack bolt `rockr_attack_trail_01` `shandian_tuowei` among them, drew
+      // nothing [src: Unity ScriptReference ParticleSystemRenderMode.None ("Do not render particles … useful when using
+      // the Trails … Modules"); official rockr_attack_trail_01 particleSystemRenderer renderMode none, m_Materials [3,3]]
+      if (r && s && r.enabled) {
+        const m0 = r.mode !== 'none' && r.mats[0] != null ? def.material(r.mats[0], lite) : null;
         if (m0 && s.count > 0) {
           const meshData = r.mode === 'mesh' ? (r.mesh && this.lib ? this.lib.mesh(r.mesh) : null) : null;
           if (r.mode !== 'mesh' || meshData) {
