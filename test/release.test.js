@@ -10,6 +10,7 @@ import {
   parseReleaseArgs, githubRepo, ciDecision, ciShips, foldPlan, foldMessage, sudoLine, DEFAULT_HOSTS,
   clipInfo, clipVerdict, stripClipStamp, unpackCommand, BACKUPS_KEPT, parseDfAvail, LIVE_ART, artTarget,
   pruneCommand, pruneScript, versionsCommand, PATH_BATCH,
+  STAGING, FULL_CI_JOB, untestedFiles, fullTierRun, fullTierState, readFullTierCi, fullTierLine,
 } from '../scripts/release.mjs';
 import {
   parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, macJunk, urlToPath, SHARED_LISTS,
@@ -343,6 +344,77 @@ describe('CI decision', () => {
       assert.equal(ciShips(s, { override: true }), true, `${s} overridden`);
       assert.equal(ciShips(s, { skipCi: true }), true, `${s} skipped`);
     }
+  });
+});
+
+describe("(fork) staging's full CI run decides a release of staging's code", () => {
+  const SHA = 'a'.repeat(40);
+  const run = (o) => ({ databaseId: 7, headSha: SHA, headBranch: 'staging', event: 'push', status: 'completed', conclusion: 'success', url: 'https://x/runs/7', createdAt: '2026-12-12T01:00:00Z', ...o });
+  const job = (name, conclusion = 'success') => ({ name, status: 'completed', conclusion });
+  const FULL_JOBS = [job('test (ubuntu-latest, node 22, shard 0)'), job('golden (full corpus, ubuntu, node 22)'), job('quick (ubuntu-latest, node 22)', 'skipped'), job('quick CI', 'skipped'), job('open pull request?', 'skipped'), job(FULL_CI_JOB)];
+
+  test('only the changelog fold is not code: anything else is a file staging did not test', () => {
+    assert.deepEqual(untestedFiles(['FORK-CHANGELOG.md', 'changes/a.md', '', 'changes/README.md']), []);
+    assert.deepEqual(untestedFiles(['FORK-CHANGELOG.md', 'server/index.js', 'CHANGELOG.md', 'changes-fish/1-x.md']), ['server/index.js', 'CHANGELOG.md', 'changes-fish/1-x.md']);
+    assert.deepEqual(untestedFiles(undefined), []);
+  });
+
+  test('the full-tier run: push to staging or dev-0.2, or by hand; never a feature push, a pull request or another commit', () => {
+    assert.equal(fullTierRun([], SHA), null);
+    for (const r of [run({ headSha: 'b'.repeat(40) }), run({ headBranch: 'feature/x' }), run({ event: 'pull_request', headBranch: 'feature/x' })]) assert.equal(fullTierRun([r], SHA), null, JSON.stringify(r));
+    assert.equal(fullTierRun([run({ headBranch: 'dev-0.2' })], SHA).headBranch, 'dev-0.2');
+    assert.equal(fullTierRun([run({ event: 'workflow_dispatch', headBranch: 'feature/x' })], SHA).event, 'workflow_dispatch');
+    const newest = fullTierRun([run({ databaseId: 1, createdAt: '2026-12-12T01:00:00Z' }), run({ databaseId: 2, createdAt: '2026-12-12T03:00:00Z' }), run({ databaseId: 3, headBranch: 'feature/x', createdAt: '2026-12-12T04:00:00Z' })], SHA);
+    assert.equal(newest.databaseId, 2);
+  });
+
+  test('green only when the `full CI` job passed and no job failed; skipped jobs (the quick tier) are fine', () => {
+    assert.deepEqual(fullTierState(null), { state: 'none', failed: [] });
+    assert.equal(fullTierState(run({ status: 'in_progress', conclusion: '' })).state, 'running');
+    assert.deepEqual(fullTierState(run({}), FULL_JOBS), { state: 'green', failed: [] });
+    const red = fullTierState(run({ conclusion: 'failure' }), [...FULL_JOBS.slice(1, -1), job('test (windows-latest, node 22, shard 2)', 'failure'), job(FULL_CI_JOB, 'failure')]);
+    assert.equal(red.state, 'red');
+    assert.deepEqual(red.failed, ['test (windows-latest, node 22, shard 2) (failure)', 'full CI (failure)']);
+    // a cancelled run (a newer push to staging), or a run without the summary job: never green
+    const cancelled = fullTierState(run({ conclusion: 'cancelled' }), [job('test (ubuntu-latest, node 22, shard 0)', 'cancelled'), job(FULL_CI_JOB, 'cancelled')]);
+    assert.equal(cancelled.state, 'red');
+    assert.match(cancelled.failed.join(), /^the run was cancelled/);
+    assert.match(fullTierState(run({}), []).failed[0], /no full CI job/);
+  });
+
+  test('readFullTierCi asks gh read-only (run list by commit, run view for the jobs) and never throws', () => {
+    const calls = [];
+    const io = (answers) => ({ run: (args) => { calls.push(args); return answers.shift(); } });
+    const ok = (v) => ({ status: 0, stdout: JSON.stringify(v), stderr: '' });
+    const green = readFullTierCi('o/r', SHA, io([ok([run({})]), ok({ jobs: FULL_JOBS })]));
+    assert.equal(green.state, 'green');
+    assert.equal(green.run.url, 'https://x/runs/7');
+    assert.deepEqual(calls[0].slice(0, 8), ['run', 'list', '-R', 'o/r', '--workflow', 'ci.yml', '--commit', SHA]);
+    assert.deepEqual(calls[1].slice(0, 4), ['run', 'view', '7', '-R']);
+    for (const a of calls) assert.ok(['list', 'view'].includes(a[1]), `read-only gh: ${a.join(' ')}`);
+    calls.length = 0;
+    assert.equal(readFullTierCi('o/r', SHA, io([ok([run({ status: 'queued', conclusion: '' })])])).state, 'running');
+    assert.equal(calls.length, 1, 'a running run needs no job list');
+    assert.equal(readFullTierCi('o/r', SHA, io([ok([])])).state, 'none');
+    const bad = readFullTierCi('o/r', SHA, io([{ status: 1, stdout: '', stderr: 'HTTP 502\n' }]));
+    assert.deepEqual([bad.state, bad.error], ['unknown', 'HTTP 502']);
+    assert.match(readFullTierCi('o/r', SHA, io([{ status: null, stdout: '', error: new Error('ENOENT') }])).error, /gh did not run/);
+    assert.equal(readFullTierCi('o/r', SHA, io([{ status: 0, stdout: 'not json' }])).state, 'unknown');
+  });
+
+  test('one line for each state, the run link with it', () => {
+    assert.match(fullTierLine({ state: 'green', failed: [], run: run({}) }), /^green: .*https:\/\/x\/runs\/7$/);
+    assert.equal(fullTierLine({ state: 'red', failed: ['a (failure)', 'b (cancelled)'], run: run({}) }), 'RED: a (failure), b (cancelled)  https://x/runs/7');
+    assert.match(fullTierLine({ state: 'running', failed: [], run: null }), /^still running$/);
+    assert.match(fullTierLine({ state: 'none', failed: [], run: null }), /no full CI run/);
+    assert.match(fullTierLine({ state: 'unknown', failed: [], run: null, error: 'x' }), /could not be read: x/);
+  });
+
+  test('the branch names are the ones ci.yml runs the full tier for on a push', () => {
+    assert.equal(STAGING, 'staging');
+    const yml = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    assert.match(yml, /branches: \[dev-0\.2, staging, 'feature\/\*\*'\]/);
+    assert.match(yml, /\n {4}name: full CI\n/);
   });
 });
 
