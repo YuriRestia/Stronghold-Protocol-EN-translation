@@ -30,6 +30,23 @@ const SPEED = 2, DISTANCE = 3, CATCH_HALF = 0.55, VORTEX_RADIUS = 1.5;
 const SPLASH_RADIUS = 1.1; // PRTS 2026-10-10: collision test (foesInColliderRadius); four secondary targets take 100% ATK.
 const FIRST_BOMB = 0.5; // [ASSUMED] Neither PRTS nor the edited official demo settles the first landing offset.
 const CAST = 'clemnt:cast', CARRY = 'clemnt:carry:';
+// (fork) Display only (b.snap fxs, the 'dmg' event's hint; render/vfx/skills.js STATE_BUFFS): the client buff whose
+// CreateBuffs show S2's marks — on her while the cabin flies (look 'notFull', 'full' once the riders' mass equals the
+// load), on each rider (look 'rider') —, and the talent template whose CreateEffect clemnt_talent_hit_01 plays on a
+// target its dice raised [src: CN client 2026-12 config/buff_template_holder.ab, templates clemnt_s2[emit_projectile],
+// clemnt_s2[projectile_hit], clemnt_s2[sync_passenger_info], clemnt_t1[dice_damage]]
+const CABIN_FX = 'clemnt_s2[emit_projectile]';
+const DICE_TEMPLATE = 'clemnt_t1[dice_damage]';   // a 'dmg' hint, no b.snap fxs row (not named …_FX)
+// her damage whose official template creates no hit effect (hint `hitFx: false`): the rider's erosion
+// (clemnt_s13[melee_element_via_damage]), the vortex's ticks (clemnt_s2[damage]), the bombardment
+// (clemnt_s3[rocket_damage]) — each an ApplyElementDamage / AdvancedApplyDamage with no CreateEffect [src: as above]
+const NO_HIT_FX = false;
+// her S2 splash victims show the attack's own hit (clemnt_skill_02_hit_01): MeleeAttackWithSplashDmg casts on each of
+// them through AbilityStandard.OnCastOnTarget, which runs every behaviour's — the UberEffectEmitter's hit list, whose
+// row sets neither `_playIfNotInputTarget` nor `_playOnlyIfInputTarget` [src: CN client 2026-11-24 dump,
+// MeleeAttackWithSplashDmg.OnCastOnTarget RVA 0xF7F2F0, AbilityStandard.OnCastOnTarget RVA 0x607020 (m_behaviours
+// loop), HitEffectOptions.OnCastOnTarget RVA 0x1086DC0; index.json char_4231_clemnt mode S2 attack hit]
+const SPLASH_HIT = '@attack';
 const skillBb = (raw, id) => skillRec(raw, id)?.bb ?? {};
 const tile = (u) => [Math.round(u.y), Math.round(u.x)];
 const immunity = (e) => e.def?.raw?.stats?.otherImmunities ?? [];
@@ -51,7 +68,7 @@ export default {
     const b1 = skillBb(raw, S1), b2 = skillBb(raw, S2), b3 = skillBb(raw, S3);
     const rider = ({ battle, unit, target, dealt }, ratio) => {
       if (dealt > 0 && hasHp(target)) battle.dealDamage(unit, target, {
-        amount: dealt * ratio, type: 'element', element: 'erosion', isSkill: true, tags: ['skill', 'clemnt:rider'],
+        amount: dealt * ratio, type: 'element', element: 'erosion', isSkill: true, tags: ['skill', 'clemnt:rider'], hitFx: NO_HIT_FX,
       });
     };
     const freePassengers = (battle, unit) => {
@@ -120,7 +137,7 @@ export default {
           // 放逐 = 无法行动 + 无敌 + 不可阻挡 (PRTS 异常效果 ISOLATE): `exile` stops walking, attacks and skills (units.js derives
           // `stun`, no 晕眩 icon); 无敌 is the engine's `invulnerable` + `untargetable` pair ("无法被不同阵营选中", no damage).
           battle.addBuff(e, { key: CARRY + unit.id, flags: { exile: true, noMove: true, invulnerable: true, untargetable: true, unblockable: true },
-            source: unit, tags: ['skill'] });
+            source: unit, tags: ['skill'], fx: CABIN_FX, fxSrc: unit.id, fxLook: 'rider' });
         }
         for (const e of c.passengers) {
           if (!e.findBuff(CARRY + unit.id)) continue;
@@ -143,9 +160,9 @@ export default {
       c.tick -= 1;
       for (const e of foes) {
         battle.dealDamage(unit, e, { amount: num(b2['attack@water_element'], 200), type: 'element',
-          element: 'erosion', isSkill: true, canDodge: false, tags: ['skill', 'dot', 'clemnt:vortex:erosion'] });
+          element: 'erosion', isSkill: true, canDodge: false, tags: ['skill', 'dot', 'clemnt:vortex:erosion'], hitFx: NO_HIT_FX });
         if (hasHp(e)) battle.dealDamage(unit, e, { amount: unit.s.atk * num(b2['attack@physical_atk_scale']),
-          type: 'phys', canDodge: false, isSkill: true, tags: ['skill', 'dot', 'clemnt:vortex'] });
+          type: 'phys', canDodge: false, isSkill: true, tags: ['skill', 'dot', 'clemnt:vortex'], hitFx: NO_HIT_FX });
       }
     };
     const bombard = (battle, unit, e, m, skill) => {
@@ -162,9 +179,9 @@ export default {
         for (const t of battle.enemies) {
           if (!canTargetEnemy(unit, t, GROUND) || !bodyInKeys(t, keys)) continue;
           battle.dealDamage(unit, t, { amount: atk * num(b3.s3_atk_scale), type: 'phys', canDodge: false,
-            isSkill: true, tags: ['skill', 'clemnt:bomb'] });
+            isSkill: true, tags: ['skill', 'clemnt:bomb'], hitFx: NO_HIT_FX });
           if (hasHp(t)) battle.dealDamage(unit, t, { amount: atk * num(b3.ep_damage_scale), type: 'elemental', element: 'erosion',
-            canDodge: false, isSkill: true, tags: ['skill', 'clemnt:bomb'] });
+            canDodge: false, isSkill: true, tags: ['skill', 'clemnt:bomb'], hitFx: NO_HIT_FX });
         }
       }, { owner: unit, holdsBattle: true });
       skill.ammoLeft--;
@@ -188,7 +205,7 @@ export default {
                 .slice(0, Math.max(0, num(b2['attack@max_target'], 5) - 1));
               for (const e of near) battle.dealDamage(unit, e, {
                 amount: unit.s.atk * unit.s.atkScaleMul, type: 'phys',
-                isAttack: true, isSplash: true, isSkill: true, attackId, tags: ['skill', 'clemnt:splash'],
+                isAttack: true, isSplash: true, isSkill: true, attackId, tags: ['skill', 'clemnt:splash'], hitFx: SPLASH_HIT,
               });
             } },
           onStart({ battle, unit }) { startCabin(battle, unit); },
@@ -222,7 +239,15 @@ export default {
           battle.on('hit', ({ source, target, dmg }) => {
             if (source !== unit || dmg.type !== 'phys' || !target || target.side !== 'enemy') return;
             const chance = target.s.def < target.base.def ? num(t0.prob_special) : num(t0.prob_normal);
-            if (battle.rng() < chance) dmg.amount *= num(t0.t1_atk_scale, 1);
+            if (battle.rng() < chance) {
+              dmg.amount *= num(t0.t1_atk_scale, 1);
+              // (fork) display: clemnt_t1[dice_damage]'s CreateEffect on the target, except on continuous damage (its
+              // FilterDamageModifer `_sharedFlag` is_continuous: the vortex's and the bombardment's, tagged 'dot' /
+              // 'clemnt:bomb' here) [src: CN client 2026-12 config/buff_template_holder.ab, template clemnt_t1[dice_damage]]
+              if (!dmg.tags.includes('dot') && !dmg.tags.includes('clemnt:bomb')) {
+                dmg.hitFx = typeof dmg.hitFx === 'string' || Array.isArray(dmg.hitFx) ? [].concat(dmg.hitFx, DICE_TEMPLATE) : DICE_TEMPLATE;
+              }
+            }
           }, { owner: unit });
         } },
         { install(battle, unit) { // 习得性防御: source tile in forward half-plane, plus every enemy she blocks.
@@ -236,6 +261,11 @@ export default {
         } },
       ],
       install(battle, unit) {
+        // (fork) S2's mark on her while the cabin flies (display only, read at snapshot time: CABIN_FX)
+        if (unit.skill?.id === S2) battle.fxProbe(unit, CABIN_FX, (u) => {
+          const c = u.mem.clemntCabin;
+          return c && !c.stopped ? (c.mass <= 1e-9 ? 'full' : 'notFull') : false;
+        });
         if (unit.skill?.id === S2) {
           // Maintainer 2026-10-10 (#467): follow Chen S3 automation. The vortex hits air while normal attacks do not.
           // [ASSUMED] No mode footage establishes a separate auto-cast shape for this new operator; use the expanded

@@ -26,8 +26,9 @@ test('the settings screen, the field view and the simplified board follow the sa
   assert.match(settings, /officialDamageNumbers/);
   const app = read('public/js/render/app.js');
   assert.match(app, /officialDamageNumbers/);
-  // (an official hit drawn by the official battle effects passes NO_SPARK as well: render/vfx/wiring.js damage)
-  assert.match(app, /fx\.damage\(v, amt, e\[3\], src, e\[4\](, official \? NO_SPARK : undefined)?\)/);
+  // (an official hit drawn by the official battle effects passes NO_SPARK as well: render/vfx/wiring.js damage — and so
+  // does a 'dmg' whose sim hint says the official client draws no hit: `quiet`, SIM.md §9)
+  assert.match(app, /fx\.damage\(v, amt, e\[3\], src, e\[4\](, official( \|\| quiet)?( \|\| hinted)? \? NO_SPARK : undefined)?\)/);
   assert.deepEqual(fallbackFloat(['dmg', 7, 40, 'phys'], { damageNumbers: true }), { id: 7, text: '40', type: 'phys' });
   assert.deepEqual(fallbackFloat(['heal', 7, 12], { damageNumbers: true, officialDamageNumbers: false }), { id: 7, text: '+12', type: 'heal' });
   assert.equal(fallbackFloat(['dmg', 7, 40, 'phys'], { damageNumbers: true, officialDamageNumbers: true }), null);

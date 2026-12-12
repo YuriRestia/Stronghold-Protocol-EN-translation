@@ -19,7 +19,6 @@
 //                            stands, a mode's copy while that mode is on, toggles while their checkers hold, a 重生's
 //                            无敌 window, the buffs a 重生 leaves), their one-shots as they turn on and the end rows as
 //                            they turn off
-//                            and marks each view's `officialInvuln` while its 无敌 loop plays (the ribbons give way)
 //   t.keys(views) / t.clear()
 //
 // What plays when (talents.js header for the `when` values): the loops are declared each frame from the bindings in
@@ -511,7 +510,7 @@ export class TalentFx {
     if (!active) {
       if (this.wasActive) for (const U of this.units.values()) if (U) { for (const t of [...U.loops.values(), ...U.sloops.values()]) t.h.stop(); U.loops.clear(); U.sloops.clear(); }
       this.wasActive = false;
-      for (const v of views) { v.officialInvuln = false; v.officialBody = false; }
+      for (const v of views) v.officialBody = false;
       return;
     }
     this.wasActive = true;
@@ -525,7 +524,6 @@ export class TalentFx {
       (summons.get(by) || summons.set(by, []).get(by)).push(s);
     }
     for (const v of views) {
-      v.officialInvuln = false;
       v.officialBody = false;
       const U = this.of(v);
       if (!U) continue;
@@ -570,8 +568,6 @@ export class TalentFx {
         const h = this._play(e, v, { loop: true });
         if (h) U.loops.set(k, { h, e });
       }
-      // the official 无敌 loop plays on the unit: render/units.js leaves out its invulnerability ribbons (GitHub #57)
-      v.officialInvuln = !!U.inv && U.inv.entries.some((e) => U.loops.get(`${e.key}|${e.at}`)?.h.alive !== false);
       // (fork) a talent's or ability's loop plays on it: a model whose own clips hide it (the 卡尔顿: spine.js
       // restoreFlatHiddenAlpha `flatHidden`) gives way to that effect, its body in the game (render/units.js `bodyOff`)
       for (const t of U.loops.values()) if (t.e.loop && t.h.alive !== false) { v.officialBody = true; break; }
@@ -628,6 +624,30 @@ export class TalentFx {
         if (e.buff === buff && !out.some((x) => x.key === e.key)) out.push(e);
       }
     }
+    memo.set(buff, out);
+    return out;
+  }
+
+  /**
+   * (fork) The rows of `v`'s talents and abilities whose `buff` is the client template `buff`, whatever their place in
+   * the plan: what a 'dmg' event's hint [template, src = v] plays on its target (sim attack/health.js pushHitFx — a
+   * template's CreateEffect on MODIFIER_TARGET, which index v3 writes as a use on the owner: 克莱门莎's
+   * clemnt_t1[dice_damage] → clemnt_talent_hit_01). Cached per unit and buff.
+   */
+  buffRows(v, buff) {
+    const U = this.of(v);
+    if (!U || typeof buff !== 'string') return [];
+    const memo = U.buffRows || (U.buffRows = new Map());
+    if (memo.has(buff)) return memo.get(buff);
+    const out = [];
+    const add = (e) => { if (e && e.buff === buff && e.key && !out.some((x) => x.key === e.key)) out.push(e); };
+    for (const b of U.binds0 || U.binds) {
+      const p = b.plan;
+      if (!p) continue;
+      for (const list of [p.state, p.targets, p.start, p.loop, p.end, p.trigger, p.unmapped]) for (const e of list || []) add(e);
+      for (const g of p.each?.hit || []) for (const e of g || []) add(e);
+    }
+    if (!out.length) for (const e of this._childRows(U, buff)) add(e);
     memo.set(buff, out);
     return out;
   }

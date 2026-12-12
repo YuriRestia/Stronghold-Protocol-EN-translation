@@ -149,7 +149,10 @@ history and the open points: DESIGN §32.14.25.
   `effect.js compileEffect`), meshes (`normalizeMesh`: colours written as bytes are read as 0…1) and the WebP textures
   (`tex/half/` on the light tier) as they are needed. At the prep → battle switch the battle's units' keys are loaded
   (`wiring.js begin`; a unit that joins later, at its spawn event: `more`) and their programs and textures go to the
-  GPU a few per frame (`system.js warm`, `WARM_MS` 2 ms); a texture on the GPU is not decoded again. Where the GL
+  GPU a few per frame (`system.js warm`, `WARM_MS` 2 ms); a texture on the GPU is not decoded again. (fork, 2026-12-12)
+  A field already in its battle when the effects come in (a page opened straight into a fight — the dev sandbox, a
+  reconnect, a watched field) preloads its units then (`app.js`, after `ofx.init`), as the switch does; before, each
+  effect loaded on its first use and 克莱门莎 S2's cabin and vortex came 1–2 s late on their first cast. Where the GL
   offers `KHR_parallel_shader_compile`, programs build off the main thread (`gl.js program`): the warm-up starts them
   all at once, and a draw whose program is still building is skipped like one whose texture still loads.
 - **Simulation.** `psys.js` interprets Unity's ParticleSystem: the main module, emission (rate over time and distance,
@@ -178,7 +181,8 @@ history and the open points: DESIGN §32.14.25.
   `clips.js` samples
   the prefabs' clips (transforms, active flags, material, renderer and system properties). `effect.js Effect` runs the
   hierarchy and the behaviours: ParticleEffect (delays, loop and stop fade, max lifetime, direction helpers, spawn
-  location), ProjectileEffect, FxDelay, FxUVTweener(Advance), FxUVRotation, FxLODSetting, FollowMountPoint /
+  location), ProjectileEffect, (fork) FlipViaProjectileDirection `_flipYWhenLeft` (mirrored like `_flipIfLeft` when the
+  shot flies left: 克莱门莎 S2's cabin, the only one in the set), FxDelay, FxUVTweener(Advance), FxUVRotation, FxLODSetting, FollowMountPoint /
   FollowOwner, FollowDirection, OnPlay / OnFinish emitters, the Switchable*Effect variants, (fork)
   SwitchableMultiEffectByBuffStackCnt (a held loop swapped by its owner's stack count of a buff the sim signals in
   b.snap `fxs`: talentfx.js `_stackSwap`, the 卡尔顿's body), ColorModifier and
@@ -264,6 +268,11 @@ history and the open points: DESIGN §32.14.25.
   multi attack flies its `additionalTimes` follow-up shots every `triggerDelta` s. Also the generic heal hit, the status
   loops (`generic.status` by the sim's status names) on the unit's mount point while they last, and the unit's own death
   / deploy effect or the generic one. A drawn official hit replaces the procedural spark and slash (the numbers stay);
+  (fork, 2026-12-12) so does a 'dmg' whose sim hint (`e[5]`, SIM.md §9) says the official client creates no hit effect
+  for it (0: 克莱门莎's vortex ticks, bombardment and erosion rider), and a hint `[template, src]` plays that template's
+  rows of the src's talents on the target (`wiring.hitHint`, `TalentFx.buffRows`: her dice's `clemnt_talent_hit_01`),
+  and `['@attack', src]` the src's last blow's hit rows on a splash victim (`lastBlow`, within the melee window: her
+  S2's `clemnt_skill_02_hit_01`, which the client's emitter plays on every target MeleeAttackWithSplashDmg casts on);
   what index.json does not drive — a unit it does not list, a chain no official shot opened, an enemy skill no signal opens (Skills,
   below), a talent no signal binds (Talents) — stays procedural. `mounts.js` reads the skin's points (HitPoint, Muzzle,
   HeadPoint, Special points; front / back skeleton, mirrored for a unit facing left) at the unit's feet — a point a
@@ -1109,6 +1118,15 @@ letter on the file. An unclaimed mode named exactly `S<n>` is skill n [ASSUMED];
 an unknown unit, and a late-join snapshot restores the current mode. A mode without a bank falls back to its normal
 sound. A selected mode with no mix uses its own default volume/probability, not the ordinary bank's mix.
 
+(fork, 2026-12-12) A unit's swing — its attack bank, the client's `ON_ABILITY_START` — rings when its attack cast starts
+(`['atkCast', id, windUp, targetId, kind?]`, SIM.md "Operator attacks: cast → hit"; an enemy's cast names its strike kind,
+so a melee swing picks the `melee` set), and the hit (`'atk'`, `windUp` game s later) plays only the impact, which keeps
+the mode the swing had; a cut cast (`'atkCancel'`) has swung, a targetless one does not, and an attack with no cast
+swings at its `'atk'` as before (`audio.js` 'atkCast' / 'atk'). Before, the swing rang with the hit: 克莱门莎's slash came
+~0.45 s late, on top of her impact [src: CN footage of her S3, p_atk_wtsdrvr_s ~0.45 s before p_imp_wtsdrvr_s], and an
+official START delay counted from the hit instead of the ability's start (52 operator and 38 enemy START banks carry one:
+阿米娅 0.35 s, 临光 0.47 s, 陈 0.6 s) [src: official audio_data soundFXBanks battle.ON_ABILITY_START.* sounds[].delay].
+
 Attack / hit playback follows `excel/audio_data.json soundFXBanks` (§34.25, GitHub #680):
 `audio.sfx.pools` retains each selected bank's `maxSoundAllowed` / `popOldest` and each candidate file's
 `minPitch` / `maxPitch` / `delay` (seconds). Unit `pools` and per-skill `attackPools` / `hitPools` identify the bank.
@@ -1131,6 +1149,15 @@ kit decides, following the client's buff graphs): one clip drawn by its bank's w
 tracked and played on its own voices (the banks are `important` on their own mixer group: the battle limiter's
 32-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
 also holds its loop until the skill ends, she dies or the field changes (0.2 s fade, the official ctrlStopFadetime).
+(fork, 2026-12-12) An operator's kit-fx sounds (`fxSounds`, tools/assets/plan.mjs FX_SOUND_BANKS) wait their parts'
+`after` in battle seconds too (`_playParts` divides by the playback rate, as enemy moments do). A kit-fx sound plays as
+its event arrives, ahead of the field view's interpolation buffer, so a sound tied to an effect is better keyed to
+that effect: an operator's effect can carry its own sound (`keySounds`, plan.mjs OPERATOR_KEY_SOUND_BANKS, played by
+`fxKey` when OfficialFx starts the effect — with official effects off, none —, its `also` parts `after` battle seconds
+later, as ENEMY_KEY_SOUND_BANKS for enemies): 克莱门莎's S2 pod launch and whirlpool (their projectiles' main effects,
+born with them), S3 mark (the projectile's reached effect) with its three strikes' fall / impact (its
+PeriodicAudioSignalBehaviours, 0.5 s / 1 s then every 1 s, 3 times) and talent 1's hit. Keyed to the kit fx, her
+whirlpool sound came 0.6–0.8 s before the whirlpool. S3's last-bullet close is her `skillOff`.
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill

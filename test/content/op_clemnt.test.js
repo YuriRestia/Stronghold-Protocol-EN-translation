@@ -127,6 +127,42 @@ test('风暴潮 carries at most eight total weight, excludes flyers/self-bound e
   approx(es[0].x, 6); done(h);
 });
 
+// (fork, 2026-12-12) Display only: the client's clemnt_s2[emit_projectile] marks (b.snap fxs) — hers while the cabin
+// flies, 'full' once the riders' mass equals the load, each rider's — and the 'dmg' hints of her damage whose template
+// creates no hit effect (the vortex's ticks). render/vfx/skills.js STATE_BUFFS reads the rows.
+test('风暴潮 signals its marks while the cabin flies and hints that the vortex ticks draw no hit', () => {
+  const { h, u } = field({ skill: 1 });
+  const rows = (id) => (h.b.snapshot().fxs || []).filter((r) => r[0] === id).map((r) => r.slice(1));
+  const a = h.spawn('mid', { pos: [10, 4] }), b = h.spawn('mid', { pos: [10, 4] });
+  start(u);
+  assert.deepEqual(rows(u.id), [['clemnt_s2[emit_projectile]', null, 'notFull']], 'her mark as the cabin leaves');
+  h.run(0.7);
+  assert.equal(u.mem.clemntCabin.mass, 0, 'two weight-4 riders fill the load of 8');
+  assert.deepEqual(rows(u.id), [['clemnt_s2[emit_projectile]', null, 'full']], 'the full mark once the load is full');
+  for (const e of [a, b]) assert.deepEqual(rows(e.id), [['clemnt_s2[emit_projectile]', u.id, 'rider']], 'each rider\'s mark');
+  h.run(0.9); assert.ok(u.mem.clemntCabin.stopped);
+  for (const x of [u, a, b]) assert.deepEqual(rows(x.id), [], 'every mark goes when the cabin stops');
+  const from = h.events.length; h.run(1.2);
+  // (her S2 attacks may land on them too once they are released: no hint, or her talent's dice hint)
+  const ticks = h.events.slice(from).filter((e) => e[0] === 'dmg' && (e[1] === a.id || e[1] === b.id) && e[5] === 0);
+  assert.deepEqual(ticks.map((e) => [e[3], e[4], e[5]]).sort(),
+    [['erosion', null, 0], ['erosion', null, 0], ['phys', null, 0], ['phys', null, 0]], 'one tick: phys + erosion on both, each hinted');
+  done(h);
+});
+
+// (fork, 2026-12-12) Display only: the client plays her S2 hit on every splash victim (MeleeAttackWithSplashDmg casts on
+// each), so their 'dmg' carries the '@attack' hint with her id; the main target's blow is the attack's own.
+test('风暴潮 splash victims carry the attack-hit hint', () => {
+  const { h, u } = field({ skill: 1 });
+  for (let n = 0; n < 4; n++) h.spawn('heavy', { pos: [10, 4] });
+  start(u); h.run(6);
+  const splash = new Set(hits(h, 'clemnt:splash').map((c) => c.target.id));
+  assert.ok(splash.size > 0, 'her S2 attacks splashed');
+  const hinted = h.events.filter((e) => e[0] === 'dmg' && Array.isArray(e[5]) && [].concat(e[5][0]).includes('@attack'));
+  assert.ok(hinted.length > 0 && hinted.every((e) => e[5][1] === u.id && splash.has(e[1])), 'only splash victims, given by her');
+  done(h);
+});
+
 test('风暴潮 caps passengers at fifteen and cleans them on early skill end', () => {
   const { h, u } = field({ skill: 1 });
   for (let n = 0; n < 20; n++) h.spawn('zero', { pos: [10, 4] });
