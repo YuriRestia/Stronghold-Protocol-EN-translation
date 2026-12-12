@@ -38,7 +38,7 @@ import { scriptOf } from '../../../shared/i18nPacks.js';
 import { GIcon, Img } from '../ui/gameComponents.js';
 import { SettingsModal } from '../ui/settings.js';
 import { PreloadCard } from '../ui/preload.js';
-import { AboutServerButton, VersionButton, REPO } from '../ui/about.js';
+import { AboutServerButton, BuildLabel, VersionButton, REPO } from '../ui/about.js';
 import { DiscordButton } from '../ui/discord.js';
 import { installedCount } from '../content.js';
 import { NoticesButton } from '../ui/notices.js';
@@ -251,7 +251,7 @@ export function TitleScreen() {
 
     <div class="title-corner title-corner--tl">
       <span class="title-corner__mark"></span>
-      <div><${MicroLabel} tone="mint">RHODES ISLAND // SIMULATION SERVICE<//><br /><${MicroLabel}>TACTICAL CO-OP NODE · 02<//></div>
+      <div><${MicroLabel} tone="mint">RHODES ISLAND // SIMULATION SERVICE<//><br /><${MicroLabel}>TACTICAL CO-OP NODE · 02<//><${BuildLabel} /></div>
     </div>
     <div class="title-corner title-corner--tr">
       <div>

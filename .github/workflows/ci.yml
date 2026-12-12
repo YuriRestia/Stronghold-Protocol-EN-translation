@@ -4,11 +4,17 @@ name: CI
 # the `full CI` check) runs on pushes to dev-0.2, pull requests into dev-0.2 and by hand. The quick tier (job `quick`, one
 # Ubuntu runner without the slow test files, the `quick CI` check) runs on pull requests into any other branch — a mini/*
 # branch, or the branch below in a stack: what they collect reaches dev-0.2 in a pull request of its own, which runs the
-# full tier. Pushes to other branches run nothing: a branch with a pull request already gets its run from
-# `pull_request` (a push run on top was the same checks twice); run one by hand from the Actions tab (workflow_dispatch).
+# full tier. Run one by hand from the Actions tab (workflow_dispatch): the full tier, on any branch.
+#
+# (fork, 2026-12-12) Pushes to two more kinds of branch. `staging` (what the next release collects; feature branches
+# are merged into it locally, so no pull request ever runs for it): the full tier, once per push; the release checks that
+# run instead of waiting for the dev-0.2 push run. `feature/**`: the quick tier plus the fast Golden subset (job
+# `golden-fast`), in the `quick CI` check. A feature branch with an open pull request in this repository already gets
+# its run from `pull_request` (a push run on top was the same checks twice): job `open-pr` looks it up, and the push
+# run then does nothing. Pushes to other branches still run nothing.
 on:
   push:
-    branches: [dev-0.2]
+    branches: [dev-0.2, staging, 'feature/**']
   pull_request:
   workflow_dispatch:
 
@@ -20,9 +26,31 @@ permissions:
   contents: read
 
 jobs:
+  # (fork) A push to a feature/** branch: does an open pull request from this branch (in this repository) already run
+  # CI for it? `covered=yes` → this push run does nothing; `covered=no` → the quick tier and the fast Golden subset run.
+  # A failed lookup counts as no pull request: one run too many beats none. Other events skip it.
+  open-pr:
+    name: open pull request?
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      covered: ${{ steps.pr.outputs.covered }}
+    steps:
+      - name: Look for an open pull request from this branch
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" --jq length 2>/dev/null) || n=
+          case "$n" in ''|*[!0-9]*) echo "lookup failed: running the push run"; n=0;; esac
+          if [ "$n" -gt 0 ]; then echo "covered=yes" >> "$GITHUB_OUTPUT"; echo "an open pull request runs CI for this branch: nothing to do here"; else echo "covered=no" >> "$GITHUB_OUTPUT"; fi
+
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }}, shard ${{ matrix.shard }})
-    if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'
+    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))
     runs-on: ${{ matrix.os }}
     # Weights: author-reported run 39617468541 (not independently remeasured here), fullmatch-coop median 235132 ms,
     # Windows shard 0 wall clock 397 s. docs/CI.md records provenance; 20 min leaves runner variance/hang margin.
@@ -83,11 +111,13 @@ jobs:
           node tools/doctor.mjs || true
           kill $pid || true
 
-  # The quick tier: pull requests into a branch other than dev-0.2 (mini/*, a stack). One runner, the test files without tools/test-tier.mjs
+  # The quick tier: pull requests into a branch other than dev-0.2 (mini/*, a stack), and (fork) pushes to a feature/**
+  # branch without an open pull request. One runner, the test files without tools/test-tier.mjs
   # SLOW_TEST_FILES (about a quarter of the suite's time), the setup check and the smoke test.
   quick:
     name: quick (ubuntu-latest, node 22)
-    if: github.event_name == 'pull_request' && github.base_ref != 'dev-0.2'
+    needs: [open-pr]
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.base_ref != 'dev-0.2') || (needs.open-pr.result != 'skipped' && needs.open-pr.outputs.covered != 'yes')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -138,7 +168,7 @@ jobs:
   # this file — which are also the tests that exercise node's own test runner and glob.
   node24:
     name: node 24 (CI guards)
-    if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'
+    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -157,8 +187,11 @@ jobs:
 
   # Separate from the test matrix so lint / types / import boundaries run once per run, in both tiers.
   # Lint warnings do not fail the job (npm run lint does not pass --max-warnings=0).
+  # (fork) Not on a feature/** push whose open pull request runs CI already (job open-pr).
   tooling:
     name: tooling (lint, imports, typecheck)
+    needs: [open-pr]
+    if: ${{ !cancelled() && needs.open-pr.outputs.covered != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -184,7 +217,7 @@ jobs:
   # Compare the full corpus once, independently of the OS × Node test matrix; never update expected results here.
   golden:
     name: golden (full corpus, ubuntu, node 22)
-    if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'
+    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -201,12 +234,35 @@ jobs:
       - name: Full Golden regression check
         run: npm run golden
 
+  # (fork) The fast Golden subset (the first battle of each group, tools/golden.mjs --fast) on a feature/** push without
+  # an open pull request: the quick tier has no Golden check of its own. Compares only; never updates expected results.
+  golden-fast:
+    name: golden (fast subset, ubuntu, node 22)
+    needs: [open-pr]
+    if: ${{ !cancelled() && needs.open-pr.result != 'skipped' && needs.open-pr.outputs.covered != 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Fast Golden regression check
+        run: npm run golden:fast
+
   # The two checks a ruleset requires (one per tier): green when every job of the tier passed, red otherwise (a run
   # cancelled by a newer push reports neither); on the other tier's events the tier's jobs are skipped and its check with them.
+  # (fork) A feature/** push run's `quick CI` also needs golden-fast.
   full:
     name: full CI
     needs: [test, node24, golden, tooling]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref == 'dev-0.2') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -215,10 +271,10 @@ jobs:
 
   quick-ci:
     name: quick CI
-    needs: [quick, tooling]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref != 'dev-0.2' }}
+    needs: [open-pr, quick, golden-fast, tooling]
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.base_ref != 'dev-0.2') || (needs.open-pr.result != 'skipped' && needs.open-pr.outputs.covered != 'yes')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every job of the quick tier passed
-        run: test "${{ needs.quick.result }}" = success && test "${{ needs.tooling.result }}" = success
+        run: test "${{ needs.quick.result }}" = success && test "${{ needs.tooling.result }}" = success && { test "${{ github.event_name }}" = pull_request || test "${{ needs.golden-fast.result }}" = success; }

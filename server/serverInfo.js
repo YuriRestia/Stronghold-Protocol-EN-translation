@@ -22,18 +22,37 @@ export function serverBrandFrom(env = process.env) {
   return String(env?.SP_SERVER_BRAND || '').trim().toLowerCase() === 'fish' ? 'fish' : 'yuri';
 }
 
+/** The longest build label (`SP_BUILD_LABEL`) shown. */
+export const BUILD_LABEL_MAX = 24;
+
 /**
- * The brand, branch, commit, commit date and latest changes of the git checkout at `root`. Throws without git or a
- * repository. A shallow clone lists only the commits it has.
+ * (fork, 2026-12-12) The build label of a test server (`SP_BUILD_LABEL`, e.g. `staging`, which the private staging
+ * tool sets in its service): the title screen then shows it with the running commit in a corner, so a tester can say
+ * which build they saw. Letters, digits, space, `.`, `_` and `-` only, at most BUILD_LABEL_MAX; anything else, or
+ * unset (every live server), is null and nothing shows.
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string | null}
+ */
+export function buildLabelFrom(env = process.env) {
+  const s = String(env?.SP_BUILD_LABEL ?? '').trim();
+  return s && s.length <= BUILD_LABEL_MAX && /^[A-Za-z0-9 ._-]+$/.test(s) ? s : null;
+}
+
+/**
+ * The brand, branch, commit, commit date and latest changes of the git checkout at `root`, and the build label when
+ * `SP_BUILD_LABEL` is set (buildLabelFrom). Throws without git or a repository. A shallow clone lists only the commits it
+ * has.
  * @param {string} root
  * @param {{ env?: Record<string, string | undefined>, max?: number }} [opts]
- * @returns {{ brand: 'yuri' | 'fish', branch: string, commit: string, date: string, changes: { commit: string, date: string, subject: string }[] }}
+ * @returns {{ brand: 'yuri' | 'fish', branch: string, commit: string, date: string, changes: { commit: string, date: string, subject: string }[], label?: string }}
  */
 export function collectServerInfo(root, { env = process.env, max = CHANGES_MAX } = {}) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   const head = git('rev-parse', '--abbrev-ref', 'HEAD');
   const log = git('log', '--first-parent', `-n${max}`, '--format=%H%x09%cI%x09%s');
+  const label = buildLabelFrom(env);
   return {
+    ...(label ? { label } : {}),
     brand: serverBrandFrom(env),
     // a generation's release worktree is detached ("HEAD"): its branch comes from SP_BRANCH, which
     // scripts/generations.mjs deploy writes to the generation's env file

@@ -17,6 +17,13 @@ import * as tier from '../tools/test-tier.mjs';
 const workflowText = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8').replace(/\r\n?/g, '\n');
 const workflow = parseWorkflow(workflowText);
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+/**
+ * (fork) When a job of the full tier runs: by hand, a pull request into dev-0.2, a push to anything but feature/** (the
+ * push trigger lists dev-0.2, staging and feature/**).
+ */
+const FULL_TIER = "github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))";
+/** (fork) A feature/** push whose branch has no open pull request (job open-pr), the quick tier's other trigger. */
+const FEATURE_PUSH = "needs.open-pr.result != 'skipped' && needs.open-pr.outputs.covered != 'yes'";
 /** The ci.yml jobs a local step mirrors: its own and `alsoIn`. */
 const jobsOf = (l) => [l.ci.job, ...(l.alsoIn || [])];
 
@@ -104,8 +111,8 @@ test('the full Golden check runs independently once on Ubuntu / Node 22 and cann
   assert.match(jobText, /^    timeout-minutes: 15$/m);
   assert.match(jobText, /^          node-version: 22$/m);
   assert.match(jobText, /^          cache: npm$/m);
-  // (fork) the full tier only, like the test shards (GitHub #43)
-  assert.match(jobText, /^    if: github\.event_name != 'pull_request' \|\| github\.base_ref == 'dev-0.2'$/m);
+  // (fork) the full tier only, like the test shards (GitHub #43); feature/** pushes get the fast subset instead
+  assert.ok(jobText.includes(`    if: ${FULL_TIER}\n`), jobText);
   assert.doesNotMatch(jobText, /^\s*(strategy|needs|continue-on-error|defaults|env):/m);
   assert.equal(pkg.scripts.golden, 'node tools/golden.mjs');
   assert.deepEqual(STEPS.map((s) => s.id), ['setup', 'test', 'smoke', 'quick', 'guards', 'lint', 'imports', 'typecheck']);
@@ -225,17 +232,51 @@ test("the workflow's tiers: the full suite in 4 shards on every OS, the quick ti
   const yml = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
   /** One job block of ci.yml: from `  <id>:` to the blank line before the next job (or its comment). */
   const job = (id) => { const at = yml.indexOf(`\n  ${id}:\n`); assert.ok(at >= 0, id); const m = /\n\n {2}(?=[#\w])/.exec(yml.slice(at + 1)); return yml.slice(at, m ? at + 1 + m.index : undefined); };
-  // push runs: dev-0.2 only (a pull request's branch gets its run from pull_request)
-  assert.match(yml, /\non:\n {2}push:\n {4}branches: \[dev-0.2\]\n {2}pull_request:\n {2}workflow_dispatch:\n/);
+  // (fork, 2026-12-12) push runs: dev-0.2 and staging (full tier), feature/** (quick tier + fast Golden); pull requests
+  // and runs by hand as upstream has them
+  assert.match(yml, /\non:\n {2}push:\n {4}branches: \[dev-0.2, staging, 'feature\/\*\*'\]\n {2}pull_request:\n {2}workflow_dispatch:\n/);
   const test_ = job('test');
   assert.match(test_, /shard: \[0, 1, 2, 3\]/);
   assert.match(test_, /SHARD: \$\{\{ matrix\.shard \}\}/);
-  assert.ok(test_.includes("if: github.event_name != 'pull_request' || github.base_ref == 'dev-0.2'"), test_);
-  assert.ok(job('quick').includes("if: github.event_name == 'pull_request' && github.base_ref != 'dev-0.2'"));
+  for (const id of ['test', 'node24', 'golden']) assert.ok(job(id).includes(`    if: ${FULL_TIER}\n`), `${id}: the full tier's condition`);
+  const PR_QUICK = "(github.event_name == 'pull_request' && github.base_ref != 'dev-0.2')";
+  assert.ok(job('quick').includes(`needs: [open-pr]\n    if: \${{ !cancelled() && (${PR_QUICK} || (${FEATURE_PUSH})) }}`), job('quick'));
   assert.match(job('full'), /name: full CI\n {4}needs: \[test, node24, golden, tooling\]/);
-  assert.ok(job('full').includes("!cancelled() && (github.event_name != 'pull_request' || github.base_ref == 'dev-0.2')"));
-  assert.match(job('quick-ci'), /name: quick CI\n {4}needs: \[quick, tooling\]/);
-  assert.ok(job('quick-ci').includes("!cancelled() && github.event_name == 'pull_request' && github.base_ref != 'dev-0.2'"));
+  assert.ok(job('full').includes(`if: \${{ !cancelled() && (${FULL_TIER}) }}`), job('full'));
+  assert.match(job('quick-ci'), /name: quick CI\n {4}needs: \[open-pr, quick, golden-fast, tooling\]/);
+  assert.ok(job('quick-ci').includes(`if: \${{ !cancelled() && (${PR_QUICK} || (${FEATURE_PUSH})) }}`), job('quick-ci'));
+  // a pull request's quick CI is quick + tooling, as before; a feature push's also needs the fast Golden subset
+  assert.ok(job('quick-ci').includes('test "${{ needs.quick.result }}" = success && test "${{ needs.tooling.result }}" = success && { test "${{ github.event_name }}" = pull_request || test "${{ needs.golden-fast.result }}" = success; }'));
+  // tooling runs in both tiers, except on a feature push whose pull request runs CI already
+  assert.ok(job('tooling').includes("needs: [open-pr]\n    if: ${{ !cancelled() && needs.open-pr.outputs.covered != 'yes' }}"), job('tooling'));
+});
+
+test('(fork) feature/** pushes: open-pr looks up a pull request read-only, golden-fast compares the fast subset', () => {
+  const yml = workflowText;
+  const job = (id) => { const at = yml.indexOf(`\n  ${id}:\n`); assert.ok(at >= 0, id); const m = /\n\n {2}(?=[#\w])/.exec(yml.slice(at + 1)); return yml.slice(at, m ? at + 1 + m.index : undefined); };
+  const pr = job('open-pr');
+  // only feature pushes; read-only on pull requests; a failed lookup is "no pull request" (the push run then runs)
+  assert.ok(pr.includes("if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')"), pr);
+  assert.match(pr, /permissions:\n {6}pull-requests: read\n/);
+  assert.match(pr, /covered: \$\{\{ steps\.pr\.outputs\.covered \}\}/);
+  assert.ok(pr.includes('pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME'), 'same-repository pull requests from this branch');
+  assert.match(pr, /n=0;; esac/);
+  assert.doesNotMatch(pr, /\b(gh (pr|issue|run) (create|edit|close|merge|comment|rerun)|write)\b/, 'read-only');
+  // the workflow's own token stays read-only for contents
+  assert.match(yml, /\npermissions:\n {2}contents: read\n/);
+  const gf = workflow.jobs['golden-fast'];
+  assert.deepEqual(gf.steps, [
+    { uses: workflow.jobs.test.steps[0].uses },
+    { uses: workflow.jobs.test.steps[1].uses, other: ['with'] },
+    { name: 'Install (npm ci → postinstall copies public/vendor)', run: 'npm ci --no-audit --no-fund' },
+    { name: 'Fast Golden regression check', run: 'npm run golden:fast' },
+  ]);
+  assert.equal(pkg.scripts['golden:fast'], 'node tools/golden.mjs --fast');
+  assert.ok(job('golden-fast').includes(`needs: [open-pr]\n    if: \${{ !cancelled() && ${FEATURE_PUSH} }}`));
+  // the local CI knows both steps as GitHub's own (skipped on purpose)
+  assert.equal(isSkippedCiStep({ job: 'golden-fast', name: 'Fast Golden regression check', run: 'npm run golden:fast' }), true);
+  assert.equal(isSkippedCiStep({ job: 'golden-fast', name: 'Fast Golden regression check', run: 'npm run golden:update' }), false);
+  assert.equal(isSkippedCiStep({ job: 'open-pr', name: 'Look for an open pull request from this branch', run: 'x' }), true);
 });
 
 test('test-tier: --quick leaves out the slow files (each of them a test file), --shard k/n; bad arguments throw', () => {
