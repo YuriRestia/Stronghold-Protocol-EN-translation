@@ -27,6 +27,8 @@ const ROW = 1024;            // texels per row of the data textures
 const ROW_SHIFT = 10;
 const MAX_WEIGHTS = 32;      // weight entries per vertex the shader loops over (the battle census: at most 8)
 const DATA_UNITS = 4;        // texture units 0–3: bones, weights, deform, slots; the atlas pages from 4
+// (fork) data textures per kind used in turn, one a flush (a frame has a few: other display objects between the units)
+const DATA_RING = 8;
 const MAX_PAGES = 12;        // 16 units (Pixi's own batch cap) minus the data units; more → pixi-spine draws it
 const STENCIL_BIT = 0x80;    // a bit Pixi's masks (stencil levels 1, 2, …) do not reach in a field view
 const CLIPPING = 6;          // spine-core 3.8 AttachmentType.Clipping
@@ -127,10 +129,26 @@ export function slotColor(tint, c, ac, alpha, pm, out, o) {
 /** A channel as utils.rgb2hex writes it: × 255 truncated, within a byte. */
 function byte(x) { const v = (x * 255) | 0; return v < 0 ? 0 : v > 255 ? 255 : v; }
 
-/** A growable RGBA32F texture, ROW texels wide; `buf` holds its CPU copy. */
+/**
+ * A growable RGBA32F texture, ROW texels wide; `buf` holds its CPU copy. (fork, 2026-12-13) With `ring` > 1 it is that
+ * many GL textures used in turn (`next()` before each flush's data): a flush never writes into a texture the GPU may
+ * still read for an earlier draw, which made the upload wait for the GPU.
+ */
 class DataTexture {
   /** @param {2 | 4} comps floats a texel: 4 = RGBA32F, 2 = RG32F (the deform offsets: x, y only) */
-  constructor(comps = 4) { this.comps = comps; this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * comps); }
+  constructor(comps = 4, ring = 1) {
+    this.comps = comps; this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * comps);
+    this.ring = Array.from({ length: ring }, () => ({ tex: null, rows: 0 }));
+    this.k = 0;
+  }
+  /** The ring's next texture is the current one (`tex`, `rows`). */
+  next() {
+    this.ring[this.k].tex = this.tex; this.ring[this.k].rows = this.rows;
+    this.k = (this.k + 1) % this.ring.length;
+    this.tex = this.ring[this.k].tex; this.rows = this.ring[this.k].rows;
+  }
+  /** The GL textures are gone (context lost). */
+  lost() { for (const s of this.ring) { s.tex = null; s.rows = 0; } this.tex = null; this.rows = 0; }
   /** Room for `texels` texels in `buf` (keeps the content). */
   ensure(texels) {
     const need = Math.ceil(texels / ROW) * ROW * this.comps;
@@ -162,7 +180,11 @@ class DataTexture {
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, ROW, r1 - r0 + 1, fmt, gl.FLOAT, this.buf, r0 * ROW * C);
   }
-  drop(gl) { if (this.tex && gl) gl.deleteTexture(this.tex); this.tex = null; this.rows = 0; }
+  drop(gl) {
+    this.ring[this.k].tex = this.tex;
+    for (const s of this.ring) { if (s.tex && gl) gl.deleteTexture(s.tex); s.tex = null; s.rows = 0; }
+    this.tex = null; this.rows = 0;
+  }
 }
 
 /** One skeleton data's static GPU side (shared by every unit wearing it). */
@@ -221,7 +243,7 @@ class SpineGpu {
     this.building = new Map();   // page count → { prog, vs, fs }: a program warm() started, linked on first use
     this.bakeOn = true;          // (fork) baked bone poses (render/spinebake.js); app.js settings.bakeAnims false turns them off
     this.clipProg = null;
-    this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
+    this.bones = new DataTexture(4, DATA_RING); this.slots = new DataTexture(4, DATA_RING); this.deform = new DataTexture(2, DATA_RING);
     // (fork, 2026-12-13) the index buffer keeps every draw list a unit has drawn (_list), each written and uploaded once:
     // a unit whose attachments, draw order, blend modes and clips are those of an earlier frame draws that list again,
     // only its bones, slot colours and deforms are packed. 16-bit indices (a model has fewer than 65,536 vertices: Model)
@@ -260,6 +282,11 @@ class SpineGpu {
     try {
       gl.bindVertexArray(null);   // the element-buffer binding below must not land in a VAO Pixi has bound
       this._ensureGl();
+      // this flush's data from texel 0 of the rings' next textures (DataTexture)
+      const a = this.at, s = this.sent;
+      a.bones = a.slots = a.deform = 0;
+      s.bones = s.slots = s.deform = 0;
+      this.bones.next(); this.slots.next(); this.deform.next();
       this.recs.length = 0;
       for (const sp of this.queue) { const rec = this._pack(sp); if (rec) this.recs.push(rec); }
       this._upload();
@@ -686,7 +713,7 @@ class SpineGpu {
     this.building.clear();
     this.clipProg = null; this.clipVao = null; this.clipBuf = null; this.ibo = null; this.iboSize = 0;
     this._dropLists();   // the kept lists were in the lost index buffer
-    this.bones.tex = null; this.bones.rows = 0; this.slots.tex = null; this.slots.rows = 0; this.deform.tex = null; this.deform.rows = 0;
+    this.bones.lost(); this.slots.lost(); this.deform.lost();
   }
 
   stats() {

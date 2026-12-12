@@ -25,6 +25,9 @@ import { QUAD_STRIDE, MESH_STRIDE, STRIP_STRIDE } from './geom.js';
 import { unpackRaw } from '../spineskin.js';
 import { BLEND, UNIFORM_DEFAULTS } from './materials.js';
 
+// (fork) instance textures per kind, used in turn one a frame: a GPU up to INST_RING − 1 frames behind never makes the
+// frame's upload wait
+const INST_RING = 4;
 const DEFAULT_TEX = { white: [255, 255, 255, 255], black: [0, 0, 0, 255], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255], bump: [128, 128, 255, 255], clear: [0, 0, 0, 0] };
 
 export class FxGL {
@@ -50,8 +53,10 @@ export class FxGL {
     // vertexAttribPointer calls and a buffer bind (a Grand Alliance relay field: about 550 draws a frame,
     // crew-docs/combat-render-gpu/report.md). The texture unit is the last one, out of the materials' way.
     this.instUnit = Math.min(15, (gl.getParameter?.(gl.MAX_TEXTURE_IMAGE_UNITS) || 16) - 1);
-    this.instQuad = { tex: null, rows: 0 };
-    this.instMesh = { tex: null, rows: 0 };
+    // (fork, 2026-12-13) each a ring of INST_RING textures, the next one each frame (_instUpload): a frame's records never
+    // go into a texture the GPU may still read for an earlier frame, which made the upload wait for the GPU
+    this.instQuad = { tex: null, ring: [], k: -1 };
+    this.instMesh = { tex: null, ring: [], k: -1 };
     this._init();
   }
 
@@ -413,10 +418,13 @@ export class FxGL {
 
   /**
    * (fork) A frame's records (`texels` RGBA texels of `data`) into an instance texture, INST_ROW texels a row: whole rows,
-   * then the last row's part. The texture grows (doubling) and is never shrunk.
+   * then the last row's part, into the ring's next texture (`it.tex` from then on). A texture grows (doubling) and is
+   * never shrunk.
    */
-  _instUpload(it, data, texels) {
+  _instUpload(ring, data, texels) {
     const gl = this.gl, W = INST_ROW, rows = Math.ceil(texels / W);
+    ring.k = (ring.k + 1) % INST_RING;
+    const it = ring.ring[ring.k] || (ring.ring[ring.k] = { tex: null, rows: 0 });
     gl.activeTexture(gl.TEXTURE0 + this.instUnit);
     if (!it.tex) {
       it.tex = gl.createTexture();
@@ -435,6 +443,7 @@ export class FxGL {
     const full = Math.floor(texels / W), rem = texels - full * W;
     if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, full, gl.RGBA, gl.FLOAT, data, 0);
     if (rem) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rem, 1, gl.RGBA, gl.FLOAT, data, full * W * 4);
+    ring.tex = it.tex;
   }
 
   /** The board heightfield (board-space triangles [x, y, z, …]) for the depth pre-pass. */
@@ -685,7 +694,7 @@ export class FxGL {
     this.meshes.clear();
     for (const t of Object.values(this.defaults)) gl.deleteTexture(t);
     for (const b of [this.cornerVbo, this.cornerIbo, this.stripVbo, this.stripIbo, this.hfVbo]) if (b) gl.deleteBuffer(b);
-    for (const it of [this.instQuad, this.instMesh]) if (it.tex) gl.deleteTexture(it.tex);
+    for (const r of [this.instQuad, this.instMesh]) for (const it of r.ring) if (it.tex) gl.deleteTexture(it.tex);
     for (const v of [this.quadVao, this.stripVao, this.hfVao]) if (v) gl.deleteVertexArray(v);
     if (this.depthProg) gl.deleteProgram(this.depthProg);
     if (this.grabTex) { gl.deleteTexture(this.grabTex); this.grabTex = null; this.grabVp = null; }
