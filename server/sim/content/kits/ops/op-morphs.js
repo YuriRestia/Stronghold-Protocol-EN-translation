@@ -204,7 +204,11 @@ export default {
       const foes = battle.enemiesInKeys(keys, ghost, { canHitFly: true, hitSleep: true });
       if (!foes.length) return;
       const e = battle.rng.pick(foes);
-      if (!e || e.findBuff(CRASH_KEY)) return;
+      if (!e) return;
+      // (fork) display: the client fires projectile_chr_morphs_ghost_dead from the 卡尔顿 at that enemy (EmitProjectile, the
+      // template's own action, whether or not its damage stacks) — render/vfx/skills.js FX_BINDINGS skchr_morphs_* `fan`
+      battle.fx('ghostCrash', { x: ghost.x, y: ghost.y, id: unit.id, from: ghost.id, targets: [e.id], skill: 'morphs:crash' });
+      if (e.findBuff(CRASH_KEY)) return;
       battle.addBuff(e, {
         key: CRASH_KEY, source: unit, duration: dur, interval: every, refresh: 'keep', tags: ['talent'],
         onTick: ({ battle: btl, unit: tgt }) => {

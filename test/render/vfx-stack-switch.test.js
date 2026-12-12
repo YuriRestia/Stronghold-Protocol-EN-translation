@@ -8,7 +8,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compileEffect } from '../../public/js/render/vfx/effect.js';
 import { TalentFx, stackVariant, stackCount } from '../../public/js/render/vfx/talentfx.js';
-import { STATE_BUFFS } from '../../public/js/render/vfx/skills.js';
+import { STATE_BUFFS, FX_BINDINGS } from '../../public/js/render/vfx/skills.js';
+import { FX_KINDS } from '../../public/js/render/fx/kinds.js';
+
+test("the 卡尔顿's crash: a `fan` of projectile_chr_morphs_ghost_dead under each of Morpheus's skills, and a procedural kind", () => {
+  for (const s of ['skchr_morphs_1', 'skchr_morphs_2', 'skchr_morphs_3']) {
+    const b = FX_BINDINGS[s]?.ghostCrash;
+    assert.ok(b, s);
+    assert.equal(b.owner, 'id');
+    assert.deepEqual({ ...b.fan }, { projectile: 'projectile_chr_morphs_ghost_dead', from: 'from', to: 'targets' });
+  }
+  assert.ok(FX_KINDS.ghostCrash, 'drawn procedurally with official effects off');
+});
 
 const SWITCHER = {
   class: 'SwitchableMultiEffectByBuffStackCnt', namespace: 'Torappu.Battle.Effects', enabled: true,

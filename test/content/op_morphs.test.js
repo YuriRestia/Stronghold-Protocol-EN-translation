@@ -160,6 +160,10 @@ test('S1 的技能伤害打得到沉睡的敌人，她的普通攻击打不到�
   h.run(0.25);
   const crash = h.hooks.damaged.filter((c) => c.target === sleeper && c.dmg?.tags?.includes('morphs:crash'));
   assert.ok(crash.length >= 1 && sleeper.hp < hp1, 'the crash damages the sleeper');
+  // (fork) display: the crash names her, the falling 卡尔顿 and its enemy (the client's projectile_chr_morphs_ghost_dead)
+  const shots = h.eventsOf('fx').filter((e) => e[1] === 'ghostCrash').map((e) => e[e.length - 1]);
+  assert.ok(shots.some((x) => x.id === u.id && x.from === g.id && x.targets.length === 1 && x.targets[0] === sleeper.id),
+    `a ghostCrash fx from the 卡尔顿 at the sleeper (${JSON.stringify(shots)})`);
   quiet(h);
 });
 

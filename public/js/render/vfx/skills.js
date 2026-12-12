@@ -1873,7 +1873,17 @@ const LEMUEN_WANTED = binding({ owner: 'src', keys: ['lemuen_talent_buff_01'], h
 // 'talent' named extradition (id = her) is that moment.
 const LEMUEN_EXTRADITION = binding({ owner: 'id', only: Object.freeze({ name: 'extradition' }), keys: ['lemuen_talent_buff_02'], hold: 'life' });
 
+// (fork) 莫菲丝 T2 碰碰撞圆舞曲 (op-morphs.js crash): a 卡尔顿 knocked out (by an enemy or by her own S1) — tpl morphs_t_2,
+// EmitProjectileUseAbilitySelector MorphsGhostDeadSelector — fires projectile_chr_morphs_ghost_dead (main effect
+// morphs_ghost_attack_01_trail_01) from its tile at one random enemy within two steps; the kit's 'ghostCrash' names
+// her (id), the 卡尔顿 (from) and that enemy (targets). The user's reference: "Morpheus is Super Cool" 0:08.5–0:09 (S1
+// knocks both out, two dark trails fly into the enemies). A talent: bound under each of her skills.
+const MORPHS_CRASH = Object.freeze({
+  ghostCrash: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_chr_morphs_ghost_dead', from: 'from', to: 'targets' }) }),
+});
+
 export const FX_BINDINGS = Object.freeze({
+  skchr_morphs_1: MORPHS_CRASH, skchr_morphs_2: MORPHS_CRASH, skchr_morphs_3: MORPHS_CRASH,
   // (fork) 予愿安洁莉娜 (char_1015_aglna2; op-aglna2.js): her take-off ('takeoff') has no effect of its own in the client
   // (her modes' start effects and the skills' rows show it). S2: the glide ('dash' tagged aglna2:glide) is the sweep
   // projectile's buff aglna2_s_2[flying] on her — the trail by her facing and the ground mark, for the projectile's life
