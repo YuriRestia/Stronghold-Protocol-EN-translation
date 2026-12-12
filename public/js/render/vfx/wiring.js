@@ -45,6 +45,7 @@ import { GROUND_SPAWNS } from './effect.js';
 import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
 import { FunnelFx } from './funnelfx.js';
+import { MoteFx } from './motefx.js';
 import { YuWall, YU_WALL_SOURCE } from './yuwall.js';
 import { formModes } from './talents.js';
 import { shotOf, CHAIN_RELAYS } from './skills.js';
@@ -377,6 +378,7 @@ export class FxWiring {
     this.skills = new SkillFx(this);
     this.talents = new TalentFx(this);
     this.funnels = new FunnelFx(this);
+    this.motes = new MoteFx(this);   // (fork) 魔王's orbiting 「微尘」 (render/vfx/motefx.js)
   }
 
   get index() { return this.idx; }
@@ -567,6 +569,7 @@ export class FxWiring {
     for (const k of this.skills.keys(views)) keys.add(k);
     for (const k of this.talents.keys(views)) keys.add(k);
     for (const k of this.funnels.keys(views)) keys.add(k);   // the 驭械术士's floating units (render/vfx/funnelfx.js)
+    for (const k of this.motes.keys(views)) keys.add(k);     // (fork) 魔王's orbiting motes (render/vfx/motefx.js)
     // (fork) the worn outfits' twins of those keys (skinKey)
     if (this.idx?.skinFx) {
       const worn = new Map();   // one view per outfit (_twin reads its model)
@@ -1845,6 +1848,7 @@ export class FxWiring {
     this.skills.release(v);
     this.talents.release(v);
     this.funnels.release(v);
+    this.motes.release(v);
   }
 
   /** b.ev ['skill', id, on] (SkillFx.skill): true when the official layer shows the skill (no procedural burst / aura). */
@@ -1869,6 +1873,7 @@ export class FxWiring {
     this.skills.sync(list);
     this.talents.sync(list);
     this.funnels.sync(list);
+    this.motes.sync(list);
   }
 
   /**
@@ -1969,6 +1974,7 @@ export class FxWiring {
     this.skills.clear();
     this.talents.clear();
     this.funnels.clear();
+    this.motes.clear();
     this.forms.clear();
     this.lastTargets.clear();
     this.picks.clear();

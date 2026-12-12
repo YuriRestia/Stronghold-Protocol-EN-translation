@@ -895,6 +895,7 @@ export class UnitView {
     this.barrier = 0;             // the 屏障 HP it holds (sync; b.snap `sh`): drawn over its HP bar
     this.motes = null;            // 魔王's orbiting 「微尘」: { n, wide } | null (sync; b.snap `motes`, render/motes.js)
     this.moteRing = null;
+    this.officialMotes = false;   // (fork) the official layer draws the motes (render/vfx/motefx.js): no sprite ring then
     this.layers = 0;              // hit-negating 护盾 layers (sync; b.snap `layers`: the official layer effect, vfx/talentfx.js)
     this.charges = null;          // [stored, maximum] of a charge skill (sync; b.snap `charges`: vfx/skillfx.js)
     this.fxs = null;              // (fork) [[buff, src, look]] official buffs it shows the lasting effects of (b.snap `fxs`: vfx/skillfx.js)
@@ -1674,11 +1675,13 @@ export class UnitView {
    * `outside_radius` (2 tiles) comes as `wide`. `n` drops when a mote touches an operator (it comes back 6 s later).
    * The 4★'s ring is decoration only: her collision is a whole-circle check, so the drawn positions do not decide
    * anything. The hidden 5★'s ring is not drawn yet (its kit publishes no `motes`). No state, no model or no motes:
-   * nothing is drawn (and the ring is torn down).
+   * nothing is drawn (and the ring is torn down). (fork, 2026-12-12) The client's motes are her talent's orbiting
+   * projectiles, drawn as their own flying effects: while the official layer shows those (render/vfx/motefx.js marks
+   * `officialMotes`) this ring is not drawn; it stays the look with 官方特效 off or the effects not installed.
    */
   _syncMotes(dt) {
     const st = this.motes;
-    if (!st || !(st.n > 0)) {
+    if (!st || !(st.n > 0) || this.officialMotes) {
       if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
       return;
     }
