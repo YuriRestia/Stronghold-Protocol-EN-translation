@@ -213,6 +213,15 @@ describe('微尘的接线（interp + units）', () => {
       v._syncMotes(0.02);
       assert.equal(v.moteRing.n, 6);
       assert.equal(v.moteRing.sprites.length, 6);
+      // (fork) the official layer draws the motes (render/vfx/motefx.js officialMotes): the sprite ring gives way,
+      // and comes back when it stops
+      v.officialMotes = true;
+      v._syncMotes(0.02);
+      assert.equal(v.moteRing, null, 'no sprite ring under the official motes');
+      assert.equal(spine.children.length, 0);
+      v.officialMotes = false;
+      v._syncMotes(0.02);
+      assert.ok(v.moteRing, 'the sprite ring is back without them');
       // 状态消失（她倒了 / 微尘全被撞掉）
       v.motes = null;
       v._syncMotes(0.02);
