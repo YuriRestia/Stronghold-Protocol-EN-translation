@@ -534,6 +534,9 @@ export const STATE_BUFFS = Object.freeze({
   // …and the Dockworker's ready-hit stun (nthAttackStatus; enemy_1160_hvyslr / _2 Dockworker / Dockworker Leader)
   stun: Object.freeze({ keys: Object.freeze(['zumama_skill_02_buff_02', 'enemy_hvyslr_2_buff']) }), 'halo2_s_3_link': true,
   'heyak_s_3[hit_levitate]': true, 'inside_t_1[active]': true, 'shu_s_3[enemy][enter]': true, 'necras_t_1[upgrade]': true,
+  // (fork) Morpheus's stacks on a 卡尔顿 (op-morphs.js setStacks; look = the stack count): the buff draws nothing of its own
+  // (tpl effectKey ''), the count picks the body effect's variant (talentfx.js stackVariant)
+  'morphs_t_1[upgrade]': true,
   // Necrass S3's special skeleton (op-necras.js): [ASSUMED] the _01 pair below 3 upgrades, the _02 pair from the third
   'necras_upgrade_dragon': { looks: L({ stage1: ['token_necras_skeltn2_buff_01', 'token_necras_skeltn2_buff_01_02'],
     stage2: ['token_necras_skeltn2_buff_02', 'token_necras_skeltn2_buff_02_02'] }) },
@@ -1870,7 +1873,27 @@ const LEMUEN_WANTED = binding({ owner: 'src', keys: ['lemuen_talent_buff_01'], h
 // 'talent' named extradition (id = her) is that moment.
 const LEMUEN_EXTRADITION = binding({ owner: 'id', only: Object.freeze({ name: 'extradition' }), keys: ['lemuen_talent_buff_02'], hold: 'life' });
 
+/**
+ * (fork) Skills whose attack ability also selects the caster's own summons, so its hit rows play on them as on the
+ * enemies (skillfx.js _kitHit): 莫菲丝 S1 — skchr_morphs_1's MeleeAttack selector is a group whose Selector0 takes
+ * `_targetSide` ALLY (1) with `_onlyForToken` 1 (her 卡尔顿) beside Selector1's ENEMY (2), and its UberEffectEmitter
+ * `_hitEffects` morphs_skill_01_hit_01 plays on each target [src: CN [uc]skills.9ad938.ab skchr_morphs_1; SideType in
+ * the CN dump.cs]. Its dark layers on a knocked-out 卡尔顿's tile are what the reborn one fades in under ("Morpheus is
+ * Super Cool" 0:08.5–0:09.6).
+ */
+export const OWN_TOKEN_HITS = Object.freeze(new Set(['skchr_morphs_1']));
+
+// (fork) 莫菲丝 T2 碰碰撞圆舞曲 (op-morphs.js crash): a 卡尔顿 knocked out (by an enemy or by her own S1) — tpl morphs_t_2,
+// EmitProjectileUseAbilitySelector MorphsGhostDeadSelector — fires projectile_chr_morphs_ghost_dead (main effect
+// morphs_ghost_attack_01_trail_01) from its tile at one random enemy within two steps; the kit's 'ghostCrash' names
+// her (id), the 卡尔顿 (from) and that enemy (targets). The user's reference: "Morpheus is Super Cool" 0:08.5–0:09 (S1
+// knocks both out, two dark trails fly into the enemies). A talent: bound under each of her skills.
+const MORPHS_CRASH = Object.freeze({
+  ghostCrash: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_chr_morphs_ghost_dead', from: 'from', to: 'targets' }) }),
+});
+
 export const FX_BINDINGS = Object.freeze({
+  skchr_morphs_1: MORPHS_CRASH, skchr_morphs_2: MORPHS_CRASH, skchr_morphs_3: MORPHS_CRASH,
   // (fork) 予愿安洁莉娜 (char_1015_aglna2; op-aglna2.js): her take-off ('takeoff') has no effect of its own in the client
   // (her modes' start effects and the skills' rows show it). S2: the glide ('dash' tagged aglna2:glide) is the sweep
   // projectile's buff aglna2_s_2[flying] on her — the trail by her facing and the ground mark, for the projectile's life

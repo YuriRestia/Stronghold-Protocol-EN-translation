@@ -205,11 +205,12 @@ export class Unit {
       spCostFlat: a('spCostFlat'),
       redeployMul: m('redeployMul'),
       costMul: m('costMul'),
-      hpRegen: fin(b.hpRecoveryPerSec + a('hpRegen') + a('hpRegenRatio') * maxHp, 0),
+      // hpRegenMul: a 回复 cut (引星棘刺 S2 「受到的治疗和回复效果降低50%」); *Mul mods multiply across buffs
+      hpRegen: fin((b.hpRecoveryPerSec + a('hpRegen') + a('hpRegenRatio') * maxHp) * m('hpRegenMul'), 0),
       shield,
       flags: flags || EMPTY,
     };
-    s.flags.stun = !!(flags.stun || flags.freeze || flags.sleep || flags.levitate);
+    s.flags.stun = !!(flags.stun || flags.freeze || flags.sleep || flags.levitate || flags.exile);
     // the renderer's pacing hint (server/sim/battle/events.js _emitRateChanges): this unit's own attack interval moved,
     // so a 'rate' event has to go out — set here instead of comparing every unit's stats on every tick
     if (!this._s || Math.abs(this._s.interval - s.interval) > 1e-9) this._rateDirty = true;

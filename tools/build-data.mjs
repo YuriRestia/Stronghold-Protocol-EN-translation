@@ -246,6 +246,17 @@ async function loadContext() {
   if (!act || !ac) throw new Error(`activity_table has no ${PROFILE.season} / autoChessData section`);
   // an older table into the shape this build reads (tools/versions/adapters.mjs); never for the default version
   if (!IS_DEFAULT) applyAdapters(act, PROFILE.adapters);
+  // (fork) modules a newer `character` pin brings that this version does not offer (PROFILE.excludeModules): out of
+  // every operator's module list, so no chess, stand-in or 自选 pick can take them
+  for (const id of PROFILE.excludeModules || []) {
+    let found = false;
+    for (const [charId, list] of Object.entries(uniequip.charEquip || {})) {
+      if (!Array.isArray(list) || !list.includes(id)) continue;
+      uniequip.charEquip[charId] = list.filter((x) => x !== id);
+      found = true;
+    }
+    if (!found) warn(`excludeModules: ${id} is in no operator's module list`);
+  }
 
   // Note: summons/traps live in character_table (token_table.json only lists 4 unrelated traps).
 

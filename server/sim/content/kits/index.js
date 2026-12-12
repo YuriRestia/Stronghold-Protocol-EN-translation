@@ -166,6 +166,8 @@ export const OPERATOR_KIT_FILES = Object.freeze([
   'op-tocka.js',
   'op-dminon.js',
   'op-oxi.js',
+  // (fork, 2026-12-12) 莫菲丝, upstream's kit: CN 2.8.01 operator tables (tools/versions/act2autochess.mjs)
+  'op-morphs.js',
 ]);
 
 /**

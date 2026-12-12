@@ -26,11 +26,14 @@
 //      changes (merged into dev-0.2 another way): the checks on the pushed commit, waiting up to --ci-timeout; not
 //      green stops, unless you answer y to "ship anyway?" or passed --skip-ci.
 //   4. the art on the art server (the first host without :no-art; the US serves no art), file by file against its
-//      own list (scripts/release-art.mjs): uploads only what it lacks or has at another size, the 4 shared lists only
-//      when their content differs, re-checks and repeats (at most 3 rounds), then the gate: every file of the
-//      release's data/assets.json on the server and public/ under 60,000 files. The clip bounds are rebuilt on the PC
-//      only when stale and uploaded only when they differ. Replaced lists are backed up first in
-//      /root/release-backups/<time>/ on the server. Sizes are printed before each upload; over 1 GB asks first.
+//      own list (scripts/release-art.mjs): uploads only what it lacks, has at another size, or has at the same size
+//      with other content (the art hashes: both sides' .cache/asset-hashes.json where current, else hashed), the 4
+//      shared lists only when their content differs, re-checks and repeats (at most 3 rounds), then the gate: every
+//      file of the release's data/assets.json on the server and public/ under 60,000 files. The clip bounds are
+//      rebuilt on the PC only when stale and uploaded only when they differ. Replaced lists are backed up first in
+//      /root/release-backups/<time>/ on the server. Sizes are printed before each upload; over 1 GB asks first. Last,
+//      the art no version on the server needs any more (not the new one, the running one, or a kept one) is listed
+//      and, on a typed y, moved to /root/release-backups/<time>-unused/ (public/assets/local only reported).
 //   5. scripts/deploy-regions.mjs prepare on every server: prints the generation id, the private test URLs and the
 //      activate command. Never activates.
 //
@@ -45,7 +48,8 @@ import { createInterface } from 'node:readline/promises';
 import { parseHosts, formatHosts, shQuote, statusCommand, prepare } from './deploy-regions.mjs';
 import {
   SHARED_LISTS, CLIP_BOUNDS, ASK_ABOVE_BYTES, MAX_PACK_BYTES,
-  parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, macJunk, mb,
+  parseFileStats, hashRecords, trustedHash, sameSizeFiles, prunePlan, parseVersions, SAFE_PATH, HASH_RE, MAX_PRUNE_SHARE,
+  neededArt, artPlan, differingLists, parseSha256, artGate, macJunk, mb,
 } from './release-art.mjs';
 import { MAX_MANIFEST_FILES } from '../shared/resources.js';
 import * as sudoStore from './release-sudo.mjs';
@@ -527,24 +531,194 @@ export function parseDfAvail(res, path) {
   return { error: `could not read free space on ${path}: ${why}` };
 }
 
-function serverState(r) {
-  const list = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && find public/assets public/fonts -type f -printf '%p\\t%s\\n'`)}`);
+/**
+ * Where the art step writes: live's control checkout (the default, every generation links its art), or another folder
+ * on the same server with its own art (the private staging test server: stronghold-en-private tools/staging.mjs).
+ * owner: the user that unpacks (it owns the folders); backups: where replaced lists and moved-out unused files go; ref:
+ * the commit whose data/assets.json says what art is needed (resolved in the PC's game folder); releases: the folder of
+ * the kept versions (one git worktree each, scripts/generations.mjs), whose art the pruner keeps too ('' : none; the
+ * default for any app folder but live's).
+ */
+export const LIVE_ART = Object.freeze({ app: APP, owner: 'stronghold', backups: '/root/release-backups', ref: 'HEAD', releases: '/opt/stronghold/releases' });
+
+/** A target that is safe to put into a shell line, or an error. @param {Partial<typeof LIVE_ART>} t */
+export function artTarget(t) {
+  const out = { ...LIVE_ART, ...t };
+  if (t?.releases === undefined && out.app !== LIVE_ART.app) out.releases = '';
+  const path = /^\/[A-Za-z0-9/._-]+$/;
+  if (!path.test(out.app) || out.app.includes('..')) throw new Error(`not an app folder: ${out.app}`);
+  if (!path.test(out.backups) || out.backups.includes('..')) throw new Error(`not a backup folder: ${out.backups}`);
+  if (out.releases !== '' && (!path.test(out.releases) || out.releases.includes('..'))) throw new Error(`not a releases folder: ${out.releases}`);
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(out.owner)) throw new Error(`not a user name: ${out.owner}`);
+  if (!/^[A-Za-z0-9][A-Za-z0-9/._^~-]*$/.test(out.ref)) throw new Error(`not a git ref: ${out.ref}`);
+  return Object.freeze(out);
+}
+
+function serverState(r, t = LIVE_ART) {
+  const app = t.app;
+  const list = r.capture(`sudo bash -c ${shQuote(`cd ${app} && find public/assets public/fonts -type f -printf '%p\\t%s\\t%T@\\n'`)}`);
   if (list.status !== 0) stop(`${r.host}: cannot list the art: ${list.stderr.trim()}`);
+  const stats = parseFileStats(list.stdout);
+  // the game's own hash cache of its art (about 7 MB on live, 2026-12-12): the content check trusts only the records
+  // that still match a file's size and mtime, and hashes the rest there (serverHashes)
+  const cache = r.capture(`sudo bash -c ${shQuote(`cat ${app}/.cache/asset-hashes.json 2>/dev/null; true`)}`);
   const files = [...SHARED_LISTS, CLIP_BOUNDS];
-  const sums = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && sha256sum ${files.join(' ')} 2>/dev/null; true`)}`);
+  const sums = r.capture(`sudo bash -c ${shQuote(`cd ${app} && sha256sum ${files.join(' ')} 2>/dev/null; true`)}`);
   // the login user's home, then the app folder under sudo (the login user cannot stat /opt/stronghold/app)
-  const free = [['$HOME', `df -B1 --output=avail "$HOME"`], [APP, `sudo df -B1 --output=avail ${APP}`]].map(([path, line]) => {
+  const free = [['$HOME', `df -B1 --output=avail "$HOME"`], [app, `sudo df -B1 --output=avail ${app}`]].map(([path, line]) => {
     const got = parseDfAvail(r.capture(line), path);
     if ('error' in got) stop(`${r.host}: ${got.error}`);
     return got.free;
   });
   const [homeFree, appFree] = free;
-  const clip = r.capture(`sudo bash -c ${shQuote(`cd ${APP} && [ -f ${CLIP_BOUNDS} ] && head -c 400 ${CLIP_BOUNDS} && echo && sed ${shQuote(CLIP_STAMP_SED)} ${CLIP_BOUNDS} | sha256sum; true`)}`);
+  const clip = r.capture(`sudo bash -c ${shQuote(`cd ${app} && [ -f ${CLIP_BOUNDS} ] && head -c 400 ${CLIP_BOUNDS} && echo && sed ${shQuote(CLIP_STAMP_SED)} ${CLIP_BOUNDS} | sha256sum; true`)}`);
   const [clipHead = '', clipSum = ''] = clip.stdout.split('\n');
   return {
-    files: parseFileList(list.stdout), sums: parseSha256(sums.stdout), homeFree, appFree,
+    files: new Map([...stats].map(([p, s]) => [p, s.size])), stats, hashes: hashRecords(cache.stdout),
+    sums: parseSha256(sums.stdout), homeFree, appFree,
     clip: { ...clipInfo(clipHead), sum: clipSum.split(/\s+/)[0] || undefined },
   };
+}
+
+/**
+ * Paths per ssh line of the content check and the pruner: Windows refuses a command line over 32,767 characters, and
+ * 200 art paths (about 60 characters each, quoted twice) stay near 14,000.
+ */
+export const PATH_BATCH = 200;
+
+/** The hash of a record key: the path under public/ (`assets/…`), as server/http/assetIndex.js keys its cache. */
+const recordKey = (p) => p.slice('public/'.length);
+
+/**
+ * The content hash (first 16 hex of the sha256, the game's art hash) of `paths` on the server: its own cache where the
+ * record still matches the file, else `sha256sum` there at the lowest CPU and disk priority. A file it could not read
+ * is left out (and then compared by size only, as before).
+ * @returns {Map<string, string>}
+ */
+function serverHashes(r, t, srv, paths) {
+  const out = new Map(), todo = [];
+  for (const p of paths) {
+    const h = trustedHash(srv.hashes[recordKey(p)], srv.stats.get(p));
+    if (h) out.set(p, h); else todo.push(p);
+  }
+  if (!todo.length) return out;
+  say(`  hashing ${todo.length} file(s), ${mb(todo.reduce((n, p) => n + (srv.files.get(p) ?? 0), 0))}, on ${r.host}: its cache has no current record of them`);
+  for (let i = 0; i < todo.length; i += PATH_BATCH) {
+    const batch = todo.slice(i, i + PATH_BATCH);
+    const res = r.capture(`sudo bash -c ${shQuote(`cd ${t.app} && nice -n 19 ionice -c 3 sha256sum -- ${batch.map(shQuote).join(' ')} 2>/dev/null; true`)}`);
+    for (const [p, hex] of Object.entries(parseSha256(res.stdout))) if (batch.includes(p)) out.set(p, hex.slice(0, 16));
+  }
+  return out;
+}
+
+/**
+ * The same hash on the PC: the game folder's own cache (`.cache/asset-hashes.json`, kept by its local server) where the
+ * record matches the file, else read and hashed here. `memo` keeps them across the art step's rounds.
+ * @param {string} root @param {string[]} paths @param {Map<string, string>} memo
+ */
+function pcHashes(root, paths, memo) {
+  let recs = null, hashed = 0, bytes = 0;
+  for (const p of paths) {
+    if (memo.has(p)) continue;
+    let st;
+    try { st = statSync(join(root, p)); } catch { continue; }
+    if (recs === null) { try { recs = hashRecords(readFileSync(join(root, '.cache', 'asset-hashes.json'), 'utf8')); } catch { recs = {}; } }
+    let h = trustedHash(recs[recordKey(p)], { size: st.size, mtimeMs: st.mtimeMs });
+    if (!h) {
+      try { h = createHash('sha256').update(readFileSync(join(root, p))).digest('hex').slice(0, 16); } catch { continue; }
+      hashed++; bytes += st.size;
+    }
+    memo.set(p, h);
+  }
+  if (hashed) say(`  hashed ${hashed} file(s), ${mb(bytes)}, on this PC: its game cache has no current record of them`);
+  return memo;
+}
+
+/**
+ * The needed files whose content differs at the same size (an edit that kept the size: a size check missed it before
+ * 2026-12-12). `unknown`: files one side could not hash; they stay as they are.
+ */
+function contentCheck(o, r, t, srv, needed, pc, memo) {
+  const same = sameSizeFiles({ needed, pc, server: srv.files });
+  const theirs = serverHashes(r, t, srv, same);
+  const mine = pcHashes(o.root, same, memo);
+  const differ = [];
+  let unknown = 0;
+  for (const f of same) {
+    const a = mine.get(f), b = theirs.get(f);
+    if (!a || !b || !HASH_RE.test(a) || !HASH_RE.test(b)) unknown++;
+    else if (a !== b) differ.push(f);
+  }
+  return { compared: same.length, differ, unknown };
+}
+
+/**
+ * The checkouts on the art server and their commits, one `<folder> <commit>` line each: the app folder and every kept
+ * release (read as the owner: git refuses another user's repository). parseVersions reads it.
+ * @param {typeof LIVE_ART} t
+ */
+export function versionsCommand(t) {
+  const dirs = [t.app, ...(t.releases ? [`${t.releases}/*`] : [])].join(' ');
+  return `sudo bash -c ${shQuote(`for d in ${dirs}; do [ -e "$d/.git" ] || continue; printf '%s %s\\n' "$d" "$(sudo -u ${t.owner} git -C "$d" rev-parse HEAD 2>&1 | head -c 200)"; done`)}`;
+}
+
+/**
+ * The pruner's work on the server, as root: move each file (a regular file, not a link) out of the art folder into
+ * `<backups>/<stamp>-unused/` under the same path, drop the folders that leaves empty, keep the newest BACKUPS_KEPT
+ * backup folders. A move takes the name away, never the content: a hard-linked copy elsewhere (the staging server's
+ * art, or live's under staging) keeps its file. Back: `cp -al <backups>/<stamp>-unused/public/. <app>/public/`.
+ * pruneScript is the script, pruneCommand the line that runs it as root.
+ * @param {string[]} paths SAFE_PATH only @param {string} stamp YYYYMMDD-HHMM @param {Partial<typeof LIVE_ART>} [target]
+ */
+export function pruneCommand(paths, stamp, target = LIVE_ART) {
+  return `sudo bash -c ${shQuote(pruneScript(paths, stamp, target))}`;
+}
+
+/** @param {string[]} paths @param {string} stamp @param {Partial<typeof LIVE_ART>} [target] */
+export function pruneScript(paths, stamp, target = LIVE_ART) {
+  if (!/^\d{8}-\d{4}$/.test(stamp)) throw new Error(`not a backup stamp: ${stamp}`);
+  const t = artTarget(target);
+  for (const p of paths) if (!SAFE_PATH.test(p) || p.split('/').some((s) => s === '..' || s === '.' || s === '')) throw new Error(`not a path the pruner moves: ${p}`);
+  if (!paths.length) throw new Error('nothing to move');
+  const dest = `${t.backups}/${stamp}-unused`;
+  const keepNewest = `find ${t.backups} -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | head -n -${BACKUPS_KEPT} | xargs -r rm -rf --`;
+  return `set -e; cd ${t.app}; n=0; for p in ${paths.map(shQuote).join(' ')}; do `
+    + `if [ -f "$p" ] && [ ! -L "$p" ]; then mkdir -p "${dest}/$(dirname "$p")"; mv -- "$p" "${dest}/$p"; n=$((n+1)); `
+    + `rmdir --ignore-fail-on-non-empty -- "$(dirname "$p")" 2>/dev/null || true; fi; done; `
+    + `echo "moved $n file(s) to ${dest}"; ${keepNewest}`;
+}
+
+/**
+ * The pruner, after the upload and the gate: what no version in use needs (the new one, and every checkout on the
+ * server: the running version and the ones kept to go back to), listed by folder; moved out only on a typed y.
+ * Anything it cannot be sure of (a version missing from this folder's git, an unreadable list, too large a share)
+ * moves nothing.
+ */
+async function pruneStep(o, r, t, srv, needed, stamp) {
+  const seen = parseVersions(r.capture(versionsCommand(t)).stdout);
+  if ('error' in seen) { say(`  unused art: not looked for (${seen.error})`); return null; }
+  const all = new Set(needed);
+  for (const sha of seen.commits) {
+    const text = git(o.root, ['show', `${sha}:data/assets.json`], { allowFail: true });
+    let manifest = null;
+    try { manifest = text == null ? null : JSON.parse(text); } catch { /* below */ }
+    if (!manifest) { say(`  unused art: not looked for (version ${sha.slice(0, 12)} is on ${r.host} but its data/assets.json is not in this folder's git: git fetch origin, then run again)`); return null; }
+    for (const f of neededArt(manifest, [])) all.add(f);
+  }
+  const plan = prunePlan({ server: srv.files, needed: all });
+  say(`  unused art (no version in use needs it; ${seen.commits.length} version(s) on the server): ${plan.move.length} files, ${mb(plan.bytes)}`);
+  if (plan.local.length) say(`    local/ files this PC no longer has, left in place: ${plan.local.length}, ${mb(plan.localBytes)}`);
+  if (plan.odd.length) say(`    names the pruner will not put into a shell line, left in place: ${plan.odd.length} (first: ${plan.odd.slice(0, 3).join(', ')})`);
+  if (!plan.move.length) return plan;
+  if (plan.tooMany) { say(`    that is over ${MAX_PRUNE_SHARE * 100} % of the art: a wrong list, not a clean-up. Nothing moved`); return plan; }
+  say(folderSummary(plan.move, srv.files));
+  if (o.dryRun) { say('  (dry run) nothing moved'); return plan; }
+  const dest = `${t.backups}/${stamp}-unused`;
+  say('    the version running now keeps them in its preload list until it stops (live: until you activate the new one); a player preloading then may see a few files fail, which the next preload drops');
+  if (!(await ask(`  Move them out of the art folder, into ${dest} (kept with the last ${BACKUPS_KEPT} backups)?`))) { say('  left in place'); return plan; }
+  for (let i = 0; i < plan.move.length; i += PATH_BATCH) r.stream(pruneCommand(plan.move.slice(i, i + PATH_BATCH), stamp, t));
+  say(`  to put them back: sudo cp -al ${dest}/public/. ${t.app}/public/`);
+  return plan;
 }
 
 function folderSummary(files, pc) {
@@ -594,21 +768,24 @@ function sendTar(r, root, files, expectBytes) {
 
 /** Release backup folders kept on the server (each about 17 MB: the 4 shared lists and the clip bounds); older ones go. */
 export const BACKUPS_KEPT = 5;
-const BACKUPS = '/root/release-backups';
 
 /**
  * On the server, as root: back up the files of `replace` that exist (keeping the newest BACKUPS_KEPT backup folders),
- * unpack the tar as the game's user, delete it.
+ * unpack the tar as the target's owner, delete it. GNU tar's default (no --overwrite) unlinks a file it replaces and
+ * writes a new one: a file hard-linked into another folder (the staging server's copy of live's art) keeps its old
+ * content there. Never add --overwrite: it writes into the existing file, into both folders at once.
  * @param {string} tarPath @param {string[]} replace @param {string} stamp YYYYMMDD-HHMM (sorts by time)
+ * @param {typeof LIVE_ART} [target] live's app folder by default
  */
-export function unpackCommand(tarPath, replace, stamp) {
+export function unpackCommand(tarPath, replace, stamp, target = LIVE_ART) {
   if (!/^\d{8}-\d{4}$/.test(stamp)) throw new Error(`not a backup stamp: ${stamp}`);
-  const backup = `${BACKUPS}/${stamp}`;
-  const prune = `find ${BACKUPS} -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | head -n -${BACKUPS_KEPT} | xargs -r rm -rf --`;
+  const t = artTarget(target);
+  const backup = `${t.backups}/${stamp}`;
+  const prune = `find ${t.backups} -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | head -n -${BACKUPS_KEPT} | xargs -r rm -rf --`;
   const save = replace.length
     ? `mkdir -p ${backup} && for p in ${replace.map(shQuote).join(' ')}; do if [ -f "$p" ]; then cp -p --parents "$p" ${backup}/; fi; done && echo "backups: ${backup}" && ${prune} && `
     : '';
-  return `sudo bash -c ${shQuote(`trap ${shQuote(`rm -f ${tarPath}`)} EXIT; cd ${APP} && ${save}sudo -u stronghold tar -xf - -C ${APP} < ${tarPath}`)}`;
+  return `sudo bash -c ${shQuote(`trap ${shQuote(`rm -f ${tarPath}`)} EXIT; cd ${t.app} && ${save}sudo -u ${t.owner} tar -xf - -C ${t.app} < ${tarPath}`)}`;
 }
 
 async function artStep(o, runners) {
@@ -617,7 +794,22 @@ async function artStep(o, runners) {
   if (!artHost) { say('  every server is :no-art: nothing to do'); return null; }
   const r = runners.get(artHost.host);
   if (!r) { say(`  (dry run) skipped: ${artHost.host}'s sudo password is needed to read its art`); return null; }
-  const sha = git(o.root, ['rev-parse', 'HEAD']);
+  return artSync(o, r, LIVE_ART);
+}
+
+/**
+ * The art of `target` on the server of runner `r`, file by file against the PC (the release's step 4, also used by the
+ * private staging server's deploy): uploads what it lacks, has at another size or has with other content, and the
+ * lists that differ, then the gate, the clip bounds and the pruner (pruneStep). o: { root: the PC's game folder,
+ * dryRun? }. Stops (throws) on any problem.
+ * @param {{ root: string, dryRun?: boolean }} o @param {ReturnType<import('./ssh-sudo.mjs').hostRunner>} r
+ * @param {Partial<typeof LIVE_ART>} [target]
+ * @returns {Promise<{ gate: ReturnType<typeof artGate>, plan: ReturnType<typeof artPlan>, prune: ReturnType<typeof prunePlan> | null }>}
+ */
+export async function artSync(o, r, target = LIVE_ART) {
+  const t = artTarget(target);
+  const artHost = { host: r.host };
+  const sha = git(o.root, ['rev-parse', t.ref]);
   const manifestText = git(o.root, ['show', `${sha}:data/assets.json`]);
   const manifest = JSON.parse(manifestText);
   const local = walkFiles(o.root, 'public/assets/local');
@@ -627,13 +819,16 @@ async function artStep(o, runners) {
   for (const f of SHARED_LISTS) { try { pc.set(f, statSync(join(o.root, f)).size); } catch { stop(`missing on the PC: ${f}`); } }
   const pcSums = Object.fromEntries([...SHARED_LISTS].map((f) => [f, sha256(join(o.root, f))]));
   const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 13).replace('T', '-');
-  say(`  ${artHost.host} is the art server; this release needs ${needed.size} files there`);
+  say(`  ${artHost.host} is the art server${t.app === LIVE_ART.app ? '' : ` (folder ${t.app})`}; this ${t.app === LIVE_ART.app ? 'release' : 'version'} needs ${needed.size} files there`);
 
   let srv, plan;
+  const pcMemo = new Map();
   for (let round = 1; ; round++) {
-    srv = serverState(r);
-    plan = artPlan({ needed, pc, server: srv.files, listsDiffer: differingLists(pcSums, srv.sums) });
+    srv = serverState(r, t);
+    const content = contentCheck(o, r, t, srv, needed, pc, pcMemo);
+    plan = artPlan({ needed, pc, server: srv.files, listsDiffer: differingLists(pcSums, srv.sums), contentDiffer: content.differ });
     say(`  round ${round}: the server has ${srv.files.size} art files; to upload: ${plan.upload.length} files, ${mb(plan.bytes)}`);
+    say(`    content of the ${content.compared} files at the same size on both sides: ${content.differ.length} differ${content.differ.length ? ` (first: ${content.differ.slice(0, 3).join(', ')})` : ''}${content.unknown ? `; ${content.unknown} could not be hashed, compared by size only` : ''}`);
     if (round === 1 && plan.kept.length) say(`  kept on purpose (the server's copy is the right one): ${plan.kept.length} files (release-art.mjs KEEP_SERVER_COPY)`);
     const junk = macJunk(plan.upload);
     if (junk.length) stop(`files a Mac leaves in folders must not go to the server: ${junk.length} (first: ${junk.slice(0, 5).join(', ')}). Delete them and run again; in a Mac's terminal: find public/assets \\( -name '._*' -o -name .DS_Store \\) -delete`);
@@ -651,7 +846,7 @@ async function artStep(o, runners) {
     if (!(srv.homeFree > plan.bytes * 1.2 + 1e9 && srv.appFree > plan.bytes * 1.2 + 1e9)) stop(`not enough free space on ${r.host} for ${mb(plan.bytes)} (home ${mb(srv.homeFree)}, app ${mb(srv.appFree)} free)`);
     const up = await sendTar(r, o.root, plan.upload, plan.bytes);
     say(`  sent ${mb(up.sent)}`);
-    r.stream(unpackCommand(up.path, lists, stamp));
+    r.stream(unpackCommand(up.path, lists, stamp, t));
   }
 
   const gate = artGate(manifest, srv.files);
@@ -659,11 +854,12 @@ async function artStep(o, runners) {
   if (!gate.ok && !o.dryRun) stop(`the art gate failed:\n  ${gate.problems.join('\n  ')}`);
   if (!gate.ok) say(`  (dry run) a real release would stop here unless the upload above fixes it:\n    ${gate.problems.join('\n    ')}`);
 
-  await clipBoundsStep(o, r, srv, stamp);
-  return { gate, plan };
+  await clipBoundsStep(o, r, srv, stamp, t);
+  const prune = await pruneStep(o, r, t, srv, needed, stamp);
+  return { gate, plan, prune };
 }
 
-async function clipBoundsStep(o, r, srv, stamp) {
+async function clipBoundsStep(o, r, srv, stamp, t) {
   const { checkClipBounds } = await import(pathToFileURL(join(o.root, 'tools', 'doctor.mjs')).href);
   let st = checkClipBounds(o.root);
   say(`  clip bounds on the PC: ${st.state}`);
@@ -691,7 +887,7 @@ async function clipBoundsStep(o, r, srv, stamp) {
   const size = statSync(file).size;
   if (o.dryRun) { say(`  (dry run) would upload ${CLIP_BOUNDS} (${mb(size)}), the server's copy backed up first`); return; }
   const up = await sendTar(r, o.root, [CLIP_BOUNDS], size);
-  r.stream(unpackCommand(up.path, [CLIP_BOUNDS], stamp));
+  r.stream(unpackCommand(up.path, [CLIP_BOUNDS], stamp, t));
   say(`  uploaded ${CLIP_BOUNDS} (${mb(size)})`);
 }
 

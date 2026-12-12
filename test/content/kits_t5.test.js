@@ -481,8 +481,9 @@ test('魔王 S3: inspire +65 % of her max HP to others in range, HP equalised ev
   const trait = (x) => x.findBuff(`trait:bard:${u.id}`)?.mods.hpRegen ?? 0;
   h.step();
   a.hp = 2000; b.hp = 8000; c.hp = 2000;
-  h.run(1.05);
-  // the 3 motes orbit at range_radius 1.15 (dynamic_spd 30°/s, 120° apart): none sits on the left neighbour at t = 1 s
+  h.run(0.5);
+  // the 3 motes orbit at range_radius 1.15 (1 rad/s, 120° apart — the kit's MOTE_SPD): the one from 120° is ~31° short of
+  // the left neighbour (180°) at t = 0.5 s, outside the 0.4 hit radius (≈ 20° at 1.15)
   assert.ok(!a.hasBuff('cetsyr:mote'), 'motes orbit: not on the left neighbour yet');
   approx(trait(a), aura(), 1e-6, 'plain trait before the mote arrives');
   approx(trait(b), aura(), 1e-6, 'plain trait (2 tiles away)');
@@ -510,7 +511,9 @@ test('魔王 S3: inspire +65 % of her max HP to others in range, HP equalised ev
   approx(a.hpRatio, u.hpRatio, 1e-9);
   assert.equal(u.profile.auraRatio, bb['attack@atk_to_hp_recovery_ratio']);
   h.runUntil(() => !u.skill.active, 40);
+  h.run(1); // 鼓舞 (shared inspireStat) lapses within its 0.75 s refresh once the skill stops
   approx(a.s.maxHp, 10000, 1e-6, 'inspire removed');
+  assert.equal(u.mem.noInspire, true, 'trait: 自身不受鼓舞影响');
   clean(h);
 });
 

@@ -65,18 +65,24 @@ function pasngr(bb, chess, def) {
       onStart({ unit, skill }) { skill.spec.attack.chain = chainOf(unit, { count: Math.max(1, Math.floor(num(bb['attack@max_target'], 5))) }); },
     },
   };
+  /** S3's candidates: the enemies she can select in the skill range (her own range for a record with none). */
+  const stormCands = (battle, unit) => enemiesIn(battle, unit,
+    skillGrid ? absoluteRangeKeys(skillGrid, unit.tileR, unit.tileC, unit.dir, unit.s.rangeExtend) : unit.rangeKeys);
   return {
     skills,
     skill: {
       kind: 'charges',
+      // never cast with nobody in range: the client's skill prefab (battle/prefabs/[uc]skills, skchr_pasngr_3) sets
+      // `_useTriggerInManualMode` 1 with a trigger of `_minTargetNum` 1 on a ground-or-air selector (`_targetMotion` 3), so
+      // 第三期's official charId row ALWAYS (engine SP_FULL) waits for a target as SKILL_RANGE does
+      castIf: ({ battle, unit }) => stormCands(battle, unit).length > 0,
       // The official row is ALWAYS (AutoChessBattleTrigger._TryTriggerSkill: no range check), but the cast itself needs a
       // target: CastSkill.DoCast fails, nothing spent, while the skill's SelectorTrigger (enemies, ground and air,
       // `_minTargetNum` 1, on the skill's own x-3: `_rangeIdUsageType` 7, `_extendable` 0) finds none and `_allowNoTarget`
       // is 0 (battle/prefabs/[uc]skills.ab skchr_pasngr_3). So she waits with full SP for a selectable enemy on the x-3.
       ...(skillGrid ? { trigger: { rule: 'CUSTOM_RANGE', grid: skillGrid } } : {}),
       onStart({ battle, unit }) {
-        const keys = skillGrid ? absoluteRangeKeys(skillGrid, unit.tileR, unit.tileC, unit.dir, unit.s.rangeExtend) : unit.rangeKeys;
-        const cands = enemiesIn(battle, unit, keys);
+        const cands = stormCands(battle, unit);
         if (!cands.length) return;
         const tgt = cands.reduce((a, b) => (b.hp > a.hp ? b : a));
         // 判定中心所在格: the tile of the target's centre (the rounding of body.js posKey); fixed for the storm's 4 s
