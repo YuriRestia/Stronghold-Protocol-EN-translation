@@ -177,6 +177,10 @@ class Model {
     this.vao = null; this.vbo = null; this.weights = null;
     // a page's alpha mode decides the colour packing and the blend table, as Pixi's batch does per texture
     this.pm = this.t.pages.map((bt) => !!bt && bt.alphaMode > 0);
+    // (fork) the draw lists units of this model have drawn (SpineGpu._list): hash → [{ n, codes, runs, clip }]
+    this.lists = new Map();
+    let k = 0;
+    for (const d of this.t.drawables.values()) d.gid = k++;
   }
   build(gl, ibo) {
     if (this.vao) return;
@@ -218,7 +222,18 @@ class SpineGpu {
     this.bakeOn = true;          // (fork) baked bone poses (render/spinebake.js); app.js settings.bakeAnims false turns them off
     this.clipProg = null;
     this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
-    this.idx = new Uint16Array(1 << 16);   // a model has fewer than 65,536 vertices (Model: else pixi-spine draws it)
+    // (fork, 2026-12-13) the index buffer keeps every draw list a unit has drawn (_list), each written and uploaded once:
+    // a unit whose attachments, draw order, blend modes and clips are those of an earlier frame draws that list again,
+    // only its bones, slot colours and deforms are packed. 16-bit indices (a model has fewer than 65,536 vertices: Model)
+    this.idx = new Uint16Array(1 << 16);
+    this.lcur = 0; this.lsent = 0;          // indices written / uploaded
+    this.codes = new Int32Array(512); this.cds = [];   // the unit being packed: its list's codes, their drawables,
+    this.cn = 0; this.ch = 0;                           // their count and hash (FNV-1a over the codes)
+    this._put = (c, d) => {
+      if (this.cn === this.codes.length) { const b = new Int32Array(this.cn * 2); b.set(this.codes); this.codes = b; }
+      this.codes[this.cn] = c; this.cds[this.cn++] = d;
+      this.ch = Math.imul(this.ch ^ c, 16777619);
+    };
     this.ibo = null; this.iboSize = 0;
     this.clipVao = null; this.clipBuf = null;
     this.clipPts = new Float32Array(64);
@@ -375,7 +390,14 @@ class SpineGpu {
     const a = this.at, s = this.sent;
     a.bones = a.slots = a.deform = a.idx = 0;
     s.bones = s.slots = s.deform = s.idx = 0;
+    // the kept lists past LIST_CAP indices (lists of skeletons gone, rare attachment states): written again as drawn
+    if (this.lcur > LIST_CAP) this._dropLists();
     this.counts.frames++;
+  }
+
+  _dropLists() {
+    for (const m of this.models.values()) m.lists.clear();
+    this.lcur = 0; this.lsent = 0;
   }
 
   _ensureGl() {
@@ -452,11 +474,12 @@ class SpineGpu {
     const order = sk.drawOrder, boxes = sp.slotContainers || [];
     const tint = sp.tintRgb || ONE, wa = sp.worldAlpha;
     const clipOn = g.actor ? g.actor.clipOn !== false : true;
-    const rec = { sp, m, boneBase, slotBase, runs: [] };
+    const rec = { sp, m, boneBase, slotBase, runs: null };
     let clipEnd = null;
-    if (this.idx.length < at.idx + t.indices.length) { const b = new Uint16Array(Math.max(this.idx.length * 2, at.idx + t.indices.length)); b.set(this.idx.subarray(0, at.idx)); this.idx = b; }
-    const I = this.idx;
-    let run = null;
+    // this frame's draw list as codes (a drawn slot: drawable id × 256 + blend mode; a clip's start: −2 − its slot
+    // index; a clip's end: −1) and their hash; the indices and runs come from the list kept for those codes (_list)
+    this.cn = 0; this.ch = 0x811c9dc5;
+    const put = this._put;
     for (let pos = 0; pos < order.length; pos++) {
       const slot = order[pos];
       const att = slot.attachment;
@@ -465,7 +488,7 @@ class SpineGpu {
         if (att.type === CLIPPING) {
           // a clip without an end slot, or ending at its own slot, cuts to the end of the draw order: spine-core's
           // clipEnd is never reached for it (the clip slot itself is skipped), and pixi-spine draws it so
-          if (clipOn && !clipEnd) { rec.runs.push({ clip: att, slot }); run = null; clipEnd = att.endSlot && att.endSlot !== slot.data ? att.endSlot : TO_END; continue; }
+          if (clipOn && !clipEnd) { put(-2 - slot.data.index, null); clipEnd = att.endSlot && att.endSlot !== slot.data ? att.endSlot : TO_END; continue; }
         } else {
           const d = t.drawables.get(att);
           const so = (slotBase + slot.data.index * 2) * 4;
@@ -480,18 +503,58 @@ class SpineGpu {
               deformOffsets(d, def, this.deform.buf, base, 2);
               S[so + 4] = base;
             } else S[so + 4] = -1;
-            I.set(d.iv || (d.iv = m.idx16.subarray(d.iStart, d.iStart + d.iCount)), at.idx);
-            const mode = this.blend[pm ? 1 : 0][slot.blendMode | 0];
-            if (run && run.mode === mode && run.first + run.count === at.idx) run.count += d.iCount;
-            else { run = { first: at.idx, count: d.iCount, mode }; rec.runs.push(run); }
-            at.idx += d.iCount;
+            put(d.gid * 256 + (this.blend[pm ? 1 : 0][slot.blendMode | 0] & 255), d);
           }
         }
       }
-      if (clipEnd && slot.data === clipEnd) { rec.runs.push({ clipEnd: true }); run = null; clipEnd = null; }
+      if (clipEnd && slot.data === clipEnd) { put(-1, null); clipEnd = null; }
     }
-    if (clipEnd) rec.runs.push({ clipEnd: true });
+    if (clipEnd) put(-1, null);
+    const e = this._list(m, this.codes, this.cds, this.cn, this.ch >>> 0);
+    at.idx += e.count;
+    // a clip's run names this unit's own slot and its clipping attachment
+    rec.runs = e.clip ? e.runs.map((r) => (r.clipSlot >= 0 ? { clip: sk.slots[r.clipSlot].attachment, slot: sk.slots[r.clipSlot] } : r)) : e.runs;
     return rec;
+  }
+
+  /**
+   * The kept draw list of these codes for model m, else a new one: its indices written after the kept ones (uploaded
+   * by _upload), its runs — one per stretch of drawn slots with one blend mode, a clip's start and end between — as
+   * the per-frame list made them.
+   */
+  _list(m, codes, ds, n, h) {
+    let bucket = m.lists.get(h);
+    if (bucket) {
+      for (const e of bucket) {
+        if (e.n !== n) continue;
+        const c = e.codes;
+        let k = 0;
+        while (k < n && c[k] === codes[k]) k++;
+        if (k === n) return e;
+      }
+    } else m.lists.set(h, bucket = []);
+    let total = 0;
+    for (let k = 0; k < n; k++) if (codes[k] >= 0) total += ds[k].iCount;
+    if (this.idx.length < this.lcur + total) {
+      const b = new Uint16Array(Math.max(this.idx.length * 2, this.lcur + total));
+      b.set(this.idx.subarray(0, this.lcur));
+      this.idx = b;
+    }
+    const I = this.idx, runs = [];
+    let run = null, clip = false;
+    for (let k = 0; k < n; k++) {
+      const c = codes[k];
+      if (c === -1) { runs.push(CLIP_END); run = null; continue; }
+      if (c < -1) { runs.push({ clipSlot: -2 - c }); run = null; clip = true; continue; }
+      const d = ds[k], mode = c & 255;
+      I.set(d.iv || (d.iv = m.idx16.subarray(d.iStart, d.iStart + d.iCount)), this.lcur);
+      if (run && run.mode === mode) run.count += d.iCount;
+      else { run = { first: this.lcur, count: d.iCount, mode }; runs.push(run); }
+      this.lcur += d.iCount;
+    }
+    const e = { n, codes: codes.slice(0, n), runs, clip, count: total };
+    bucket.push(e);
+    return e;
   }
 
   _upload() {
@@ -500,11 +563,13 @@ class SpineGpu {
     this.slots.upload(gl, s.slots, a.slots); s.slots = a.slots;
     if (a.deform > s.deform) { this.deform.upload(gl, s.deform, a.deform); s.deform = a.deform; }
     else if (!this.deform.tex) this.deform.upload(gl, 0, 1);
+    // only the lists new since the last upload (_list); a grown buffer goes up whole
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     if (this.iboSize < this.idx.byteLength) {
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.STATIC_DRAW);
       this.iboSize = this.idx.byteLength;
-    } else if (a.idx > s.idx) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, s.idx * 2, this.idx, s.idx, a.idx - s.idx);
+    } else if (this.lcur > this.lsent) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, this.lsent * 2, this.idx, this.lsent, this.lcur - this.lsent);
+    this.lsent = this.lcur;
     s.idx = a.idx;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -620,11 +685,12 @@ class SpineGpu {
     this.programs.clear();
     this.building.clear();
     this.clipProg = null; this.clipVao = null; this.clipBuf = null; this.ibo = null; this.iboSize = 0;
+    this._dropLists();   // the kept lists were in the lost index buffer
     this.bones.tex = null; this.bones.rows = 0; this.slots.tex = null; this.slots.rows = 0; this.deform.tex = null; this.deform.rows = 0;
   }
 
   stats() {
-    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 8 / 1024), indices: this.at.idx };
+    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 8 / 1024), indices: this.at.idx, keptIndices: this.lcur };
   }
 
   destroy() {
@@ -647,6 +713,10 @@ class SpineGpu {
 
 const ONE = new Float32Array([1, 1, 1]);
 const TO_END = Object.freeze({});   // a clip's end that no slot reaches: it cuts to the end of the draw order
+const CLIP_END = Object.freeze({ clipEnd: true });
+// (fork) kept draw lists up to this many indices (2 MB); past it they are dropped at a frame's start and written again
+// as units draw them (a battle's set: 45,507 indices drawn a frame at the Grand Alliance relay, spineGpu.stats)
+const LIST_CAP = 1 << 20;
 
 function link(gl, vs, fs, attribs) {
   const sh = (type, src) => {
