@@ -78,6 +78,8 @@ export const SKIPPED_CI_STEPS = [
   // (fork) the feature/** push run: its fast Golden subset, and the GitHub-only look-up of an open pull request
   { job: 'golden-fast', name: 'Fast Golden regression check', run: 'npm run golden:fast', why: 'run `npm run golden:fast` separately (feature pushes only)' },
   { job: 'open-pr', name: 'Look for an open pull request from this branch', why: 'GitHub only: a feature push run skips itself when a pull request runs CI' },
+  // (fork, 2026-12-13) the dev-0.2 push run: the GitHub-only look-up of a green staging run of the same code
+  { job: 'tested', name: 'Look for a green staging run of this code', why: 'GitHub only: a dev-0.2 push skips the full tier when a green staging run tested the same code (tools/ci-already-tested.mjs)' },
 ];
 
 /**
