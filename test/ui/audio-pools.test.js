@@ -87,14 +87,16 @@ test('distinct banks sharing a file have independent caps; an official cap above
 
 test('a full global budget still permits takeover inside a full pool and never steals another bank', async (t) => {
   const f = fixture(t);
-  for (let i = 0; i < 8; i++) await f.play(pool(`bank${i}`, { maxSoundAllowed: 1 }));
+  const max = f.a.limiter.maxVoices; // (fork) the official 32 (audio.js MAX_VOICES)
+  assert.equal(max, 32);
+  for (let i = 0; i < max; i++) await f.play(pool(`bank${i}`, { maxSoundAllowed: 1 }));
   await f.play(pool('unrelated'));
-  assert.equal(f.sources.length, 8);
+  assert.equal(f.sources.length, max);
   await f.play(pool('bank3', { maxSoundAllowed: 1 }));
-  assert.equal(f.sources.length, 9);
+  assert.equal(f.sources.length, max + 1);
   assert.equal(f.sources[3].stopped, 1);
   assert.equal(f.sources.filter(s => s.stopped).length, 1);
-  assert.equal(f.a.limiter.active, 8);
+  assert.equal(f.a.limiter.active, max);
 });
 
 test('pitch uses each file range, including fixed pitches and both ends of a variable range', async (t) => {
@@ -232,10 +234,12 @@ test('unit playback picks the normal/mode pool and preserves the official pool o
   assert.equal(f.a.poolVoices.get('mode').length, 2);
 });
 
-test('a zero bank cap remains bounded by the remake global voice budget', async (t) => {
+test('a zero bank cap remains bounded by the global voice budget (the official 32)', async (t) => {
   const f = fixture(t), p = pool('bank', { maxSoundAllowed: 0 });
-  for (let i = 0; i < 9; i++) await f.play(p);
-  assert.equal(f.sources.length, 8);
+  const max = f.a.limiter.maxVoices;
+  assert.equal(max, 32);
+  for (let i = 0; i < max + 1; i++) await f.play(p);
+  assert.equal(f.sources.length, max);
   assert.ok(f.sources.every(s => !s.stopped));
 });
 
