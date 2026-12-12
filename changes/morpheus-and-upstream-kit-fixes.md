@@ -11,7 +11,8 @@
   covers 1.5 tiles; S1's bonus multiplies its damage. Her English texts follow arknights.wiki.gg until the global server releases her.
 - With official effects on, the Coretton looks as it does in the game: a little white cat-eared ghost (the game draws
   its model invisible and shows this effect instead), two ghosts with one stack and three with two or more, with a puff
-  at each change. With official effects off, its model shows as before.
+  at each change; a falling Coretton vanishes at once in a puff, as in the game. With official effects off, its model
+  shows as before.
 
 ### Fixes to custom operators from the original project
 
