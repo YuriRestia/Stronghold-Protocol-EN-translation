@@ -1040,6 +1040,7 @@ export class UnitView {
     this.officialInvuln = false;         // the official 无敌 loop plays on it (render/vfx/talentfx.js): no ribbons then
     this.officialBody = false;           // (fork) a talent's / ability's official loop plays on it (talentfx.js sync)
     this.bodyOff = false;                // (fork) its model gives way to that loop: a model the client never shows (spine.js flatHidden)
+    this.deadBodyOff = false;            // (fork) it died with its model given way: it stays hidden and leaves at once (die)
     this.fallback = new P.Sprite(P.Texture.EMPTY);
     this.fallback.anchor.set(0.5, 1);
     this.body.addChild(this.fallback);
@@ -2160,6 +2161,15 @@ export class UnitView {
     const rate = this.ctx.animRate?.() || 1;
     this.dieT = 0;
     this.dying = clamp(d / rate, 0.35, DIE_CLIP_MAX) + DIE_FADE_TAIL;
+    // (fork) a model the game never shows whose official body was playing (`bodyOff`: the 卡尔顿) leaves at once, no
+    // fall and no fade: its prefab's Character `_useSpecificDeadAnim` 1 plays its animator's Die key — `Default`, 0 s —
+    // and sets the recycle delay to that clip's length, and skips the death colour tween (`_showDeadTweenColor` only
+    // without it); its `_deadEffect` morphs_ghost_start_01 (the wiring's death effect) is all that shows [src: CN
+    // GameAssembly.dll Character.States.DeadState.OnEnter RVA 0xAE12D0 (PlayAnimation "Die", the clip time → Character
+    // +0x480), _PlayAnimation RVA 0xAE1610; CN btl_pfb_tokens_6 token_10073_morphs_ghost: DefaultSkin `_animations`
+    // Die → Default, Default 0 s in the .skel]
+    this.deadBodyOff = this.bodyOff;
+    if (this.deadBodyOff) this.dying = 1e-3;
     this.dieDur = this.dying;
     if (instant) { this.dieT = 30; if (this.actor) this.actor.update(30); }
   }
@@ -2179,6 +2189,7 @@ export class UnitView {
     if (this._dieForm && this.actor && !this._formSpec()) this.actor.setForm(null);
     this._dieForm = null;
     this.dying = 0; this.remove = false; this.alpha = 1;
+    this.deadBodyOff = false;
     this.down = null;
     this.liftedOnce = false; // a redeployment rises like a first deployment (TAKEOFF `born`)
     this.hp = this.maxHp; this.ghostHp = this.hp;
@@ -2361,7 +2372,7 @@ export class UnitView {
       // (fork) a model whose own clips hide every slot (the 卡尔顿: spine.js restoreFlatHiddenAlpha, `flatHidden`) draws
       // nothing in the game; while the official layer plays its body (its passive buff's loop, talentfx.js
       // `officialBody`) it is posed but not drawn — without that layer it keeps the restored setup alpha
-      this.bodyOff = !!(this.actor.flatHidden && this.officialBody);
+      this.bodyOff = !!(this.actor.flatHidden && (this.officialBody || (!this.alive && this.deadBodyOff)));
       // (an impostor needs its box: while its model's clips are still being measured the unit is drawn directly)
       if (!this.bodyOff && interval > 0 && this.ctx.renderer && this._impBox()) {
         if (clipFlip && this.imp) this.imp.dirty = true;   // masks on / off: the slot is redrawn either way
