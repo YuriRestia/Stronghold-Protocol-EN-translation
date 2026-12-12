@@ -691,7 +691,9 @@ non-integer count still ends on the tick that crosses 0 — ⌈30 × interval⌉
 `EasyToStartAbility` `_waitForAttackEvent` — the pre-delay waits for the clip's attack event). When the cooldown is 0
 and a target is found (`ai.js updateAlly`, after `skill.onAboutToAttack()`: a "next attack" skill arms at the cast), the
 attack **casts**: the cooldown restarts at once (`interval`), `lastCastAt` is stamped, the targets are locked
-(`u.cast`) and `['atkCast', id, windUp, targetId]` is sent; the hit (`performAttack`: damage / heal, SP, the attack
+(`u.cast`) and `['atkCast', id, windUp, targetId]` is sent (an enemy's swing appends its strike kind, `'none'` /
+`'enemy'` / a deferred shot's own, as its `'atk'` will name it; the client rings the unit's swing sound on it, client.md
+"Skill-mode sound"); the hit (`performAttack`: damage / heal, SP, the attack
 count, hooks, `'atk'`) lands **one wind-up later** (`allyCastTick`). Wind-up = `allyCastWindup`: the strike frame of the
 unit's attack clip × the official clip scale `clamp(interval / clipDur, 0.1, maxScale)` (`AbstractAnimatedAbility.
 UpdatePlaybackSpeed`, disassembled: `MIN_ANIM_SCALE` 0.1; `maxScale` = the attack ability's own `_maxAnimScale`, read

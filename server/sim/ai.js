@@ -1081,10 +1081,15 @@ function enemyAttack(b, e, prevCd) {
     e.swingTargets = targets.slice();
     // ready before this tick (it walked with its cooldown over, or its swing was cut): the whole wind-up from now
     if (prevCd < wind) e.atkCd = wind;
-    // (fork) the swing's start for the renderer (display only): its strike lands on the tick the countdown crosses 0
+    // (fork) the swing's start for the renderer (display only): its strike lands on the tick the countdown crosses 0.
+    // Its last field is the strike's kind as the 'atk' below will name it ('none' melee, 'enemy' a ranged shot, a
+    // deferred shot's own), so the swing sound it starts (public/js/audio.js 'atkCast') picks the melee set as the hit would.
     if (b.recordEvents && e.atkCd > 0) {
       const dt = b.dt > 0 ? b.dt : 1 / 30;
-      b._ev(['atkCast', e.id, Math.round(Math.max(1, Math.ceil(e.atkCd / dt - 1e-6)) * dt * 1000) / 1000, targets[0] ? targets[0].id : 0]);
+      const t0 = targets[0];
+      const strike = e.profile && e.profile.deferHit ? (e.profile.shot || 'none')
+        : radius > 0 && !(e.blockedBy && t0 === e.blockedBy && radius < 1) ? 'enemy' : 'none';
+      b._ev(['atkCast', e.id, Math.round(Math.max(1, Math.ceil(e.atkCd / dt - 1e-6)) * dt * 1000) / 1000, t0 ? t0.id : 0, strike]);
     }
   }
   // the wind-up (GitHub #58): an unblocked ranged enemy stands through it (a 「不停止移动」 one walks on)

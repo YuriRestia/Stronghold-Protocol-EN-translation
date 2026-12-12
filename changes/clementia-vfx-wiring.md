@@ -28,6 +28,13 @@
   them were silent.
 - Delayed parts of an operator's effect sounds now follow the battle speed, as enemy ones already did.
 
+### Attack swing sounds at the start of the swing
+
+- Every unit's swing sound (a sword's shing, a gun's shot, an enemy's strike) now plays when its attack starts, as in
+  the official game, and the impact follows when the blow lands. Before, the swing played together with the impact and
+  was buried under it: Clementia's sword shing came about half a second late, and operators whose official swing sound
+  waits a moment (Amiya, Nearl, Ch'en) sounded later still.
+
 Kind: player
 
 Server cost:
@@ -45,6 +52,9 @@ Server cost:
 - Cap: the hints ride on events the sim already sends (no new event); the marks on at most 15 riders per cast (her
   S2 `max_passenger_cnt`) [src: official skill_table skchr_clemnt_2 attack@max_passenger_cnt].
 - Display only: golden results unchanged (the golden canon counts events, not their fields, and leaves out b.snap fxs).
+- An enemy's swing event (`atkCast`) gains its strike kind, a short string (`,"none"`, 7 B) [src: server/sim/ai.js
+  enemyAttack]: legacy `SP_COMBAT=server` only, at most 0.0004 MB/s per field (estimated: 60 enemies swinging once a
+  second × 7 B), no new event; the swing sound plays from the event the browser already receives.
 
 News:
 
@@ -53,3 +63,8 @@ News:
   ja: {name:char_4231_clemnt}のS2の放逐ポッド、マーク、渦が公式と同じ見た目になりました
   ko: {name:char_4231_clemnt}의 2스킬 추방 포드, 표식, 소용돌이가 이제 공식과 같게 보입니다
   zh-TW: {name:char_4231_clemnt}的二技能放逐艙、標記與漩渦現在與官方一致
+- point: Attack swing sounds now play as the swing starts, before the impact, as in the official game
+  zh: 攻击挥击音效现在于出手时播放，先于命中音效，与官方一致
+  ja: 攻撃の振り音が公式と同じく、命中音より先に攻撃開始時に鳴るようになりました
+  ko: 공격 휘두르는 소리가 이제 공식과 같이 공격 시작 시, 타격음보다 먼저 재생됩니다
+  zh-TW: 攻擊揮擊音效現在於出手時播放，先於命中音效，與官方一致

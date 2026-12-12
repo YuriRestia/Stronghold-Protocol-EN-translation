@@ -1118,6 +1118,15 @@ letter on the file. An unclaimed mode named exactly `S<n>` is skill n [ASSUMED];
 an unknown unit, and a late-join snapshot restores the current mode. A mode without a bank falls back to its normal
 sound. A selected mode with no mix uses its own default volume/probability, not the ordinary bank's mix.
 
+(fork, 2026-12-12) A unit's swing — its attack bank, the client's `ON_ABILITY_START` — rings when its attack cast starts
+(`['atkCast', id, windUp, targetId, kind?]`, SIM.md "Operator attacks: cast → hit"; an enemy's cast names its strike kind,
+so a melee swing picks the `melee` set), and the hit (`'atk'`, `windUp` game s later) plays only the impact, which keeps
+the mode the swing had; a cut cast (`'atkCancel'`) has swung, a targetless one does not, and an attack with no cast
+swings at its `'atk'` as before (`audio.js` 'atkCast' / 'atk'). Before, the swing rang with the hit: 克莱门莎's slash came
+~0.45 s late, on top of her impact [src: CN footage of her S3, p_atk_wtsdrvr_s ~0.45 s before p_imp_wtsdrvr_s], and an
+official START delay counted from the hit instead of the ability's start (52 operator and 38 enemy START banks carry one:
+阿米娅 0.35 s, 临光 0.47 s, 陈 0.6 s) [src: official audio_data soundFXBanks battle.ON_ABILITY_START.* sounds[].delay].
+
 Attack / hit playback follows `excel/audio_data.json soundFXBanks` (§34.25, GitHub #680):
 `audio.sfx.pools` retains each selected bank's `maxSoundAllowed` / `popOldest` and each candidate file's
 `minPitch` / `maxPitch` / `delay` (seconds). Unit `pools` and per-skill `attackPools` / `hitPools` identify the bank.

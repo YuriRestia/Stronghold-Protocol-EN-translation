@@ -46,6 +46,9 @@
 //   unit is known is held and played once the unit is tracked (`pendingSkill`): a unit that casts inside its own deploy
 //   tick emits that first cue before its `['spawn', unitInfo]`, and dropping it left the one cast silent while every
 //   later one played (GitHub PR #292 by @LimitlessHPPK).
+// - (fork, 2026-12-12) The swing (a unit's attack bank, the client's ON_ABILITY_START) rings when its attack cast starts
+//   (['atkCast', …], server/sim/ai.js), the hit ('atk') windUp later plays only the impact; an attack with no cast
+//   swings at its 'atk' as before. The official START delays (阿米娅 0.35 s, 陈 0.6 s) count from the ability's start.
 // - Impact sounds (user playtest #4 item 6): a 'dmg' plays the `hit` sound of the unit whose hostile attack ('atk' on a
 //   unit of the other side) aimed at the target — once, within IMPACT_WINDOW_MS, and only for phys / arts / true damage.
 //   A heal "attack" ('atk' of a healer on an ally, chain heals) never makes the healer the author of the next damage
@@ -2620,11 +2623,35 @@ export class AudioManager {
   }
 
   /**
+   * (fork) The attack mode of a unit's attack now: a held layer count (HELD_ATTACK_LAYERS) makes a normal attack that
+   * skill's own, as while it runs; an enemy's melee strike (the sim's kind 'none' — blocked, or no range) plays its
+   * melee set; an enemy's form picks its attack variant (ENEMY_ATTACK_VARIANTS, enemy sound leftovers job 1).
+   * @param {any} src tracked unit
+   * @param {any} strike the sim's strike kind ('atk' e[3], 'atkCast' e[4])
+   */
+  _attackState(src, strike) {
+    const held = Number.isInteger(src.heldAttack) && !src.skillActive;
+    return {
+      sIdx: held ? src.heldAttack : src.skillIndex ?? null,
+      sOn: held || !!src.skillActive,
+      melee: src.side === 'enemy' && strike === 'none',
+      form: src.side === 'enemy' ? src.form ?? null : null,
+    };
+  }
+
+  /** (fork) A unit's swing (its attack bank) in mode `st` (_attackState); an enemy without one plays the generic hit. */
+  _swing(src, id, st) {
+    if (!this.unit(src.def, 'attack', id, st.sIdx ?? undefined, st.sOn, src.outfit, st.melee, st.form) && src.side === 'enemy') this.battle('enemyHit', { unitKey: `${id}:atk` });
+  }
+
+  /**
    * React to `b.ev` tuples (DESIGN §8.2).
    * @param {any[]} ev
    */
   handleBattleEvents(ev) {
     if (!this.ctx || !Array.isArray(ev)) return;
+    // (fork) this batch's number: the 'atk' tuples of one hit arrive together ('atkCast' / 'atk' below)
+    this.evBatch = (this.evBatch ?? 0) + 1;
     try {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       // (fork) the enemies dying in this batch (an fx that names nobody, _enemyFxHit), before 'die' forgets them
@@ -2650,19 +2677,32 @@ export class AudioManager {
           if (!src) continue;
           // only a hostile attack authors the target's next impact (a heal — an ally aiming at an ally — never does)
           const tgt = this.units.get(e[2]);
-          // (fork) a held layer count (HELD_ATTACK_LAYERS) makes this normal attack that skill's own, as while it runs
-          const held = Number.isInteger(src.heldAttack) && !src.skillActive;
-          const sIdx = held ? src.heldAttack : src.skillIndex ?? null;
-          const sOn = held || !!src.skillActive;
-          // (fork) an enemy's melee strike (server/sim/ai.js: kind 'none' — blocked, or no range) plays its melee set
-          const melee = src.side === 'enemy' && e[3] === 'none';
+          // (fork, 2026-12-12) the hit of a cast whose swing already rang ('atkCast' below): no second swing, and its
+          // impact keeps the mode the swing had; every target of that one hit (one 'atk' each, same batch) likewise
+          const sw = src.swing;
+          const cast = !!sw && (sw.hit == null || sw.hit === this.evBatch);
+          if (sw) { if (cast) sw.hit = this.evBatch; else src.swing = null; }
+          const st = cast ? sw : this._attackState(src, e[3]);
           // (fork) an enemy's attack-turn skill (_enemyCast): this attack's impact is the skill's
           const turnHit = src.side === 'enemy' ? this.turnHit.get(e[1]) ?? null : null;
           if (turnHit) this.turnHit.delete(e[1]);
-          // (fork, enemy sound leftovers job 1) an enemy's form picks its attack variant (ENEMY_ATTACK_VARIANTS)
-          const form = src.side === 'enemy' ? src.form ?? null : null;
-          if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, outfit: src.outfit ?? null, at: now, skillIndex: sIdx, skillActive: sOn, melee, form, turnHit });
-          if (!this.unit(src.def, 'attack', e[1], sIdx ?? undefined, sOn, src.outfit, melee, form) && src.side === 'enemy') this.battle('enemyHit', { unitKey: `${e[1]}:atk` });
+          if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, outfit: src.outfit ?? null, at: now, skillIndex: st.sIdx, skillActive: st.sOn, melee: st.melee, form: st.form, turnHit });
+          if (!cast) this._swing(src, e[1], st);
+        } else if (kind === 'atkCast') {
+          // (fork, 2026-12-12) an attack cast starts (['atkCast', id, windUp, targetId, kind?], server/sim/ai.js): its swing
+          // rings now, as the client's ON_ABILITY_START bank does when the ability starts — the hit ('atk') comes windUp
+          // game s later and plays only the impact. Before, the swing rang with the hit: 克莱门莎's slash came 0.45 s
+          // late on her impact, and an official START delay (阿米娅 0.35 s, 临光 0.47 s, 陈 0.6 s) counted from the hit
+          // [src: official audio_data soundFXBanks battle.ON_ABILITY_START.char_*.attack sounds[].delay; CN footage of
+          // 克莱门莎 S3, p_atk_wtsdrvr_s ~0.45 s before p_imp_wtsdrvr_s]. A targetless cast has no swing (as 'atk' 'note' 0).
+          const src = e[3] ? this.units.get(e[1]) : null;
+          if (!src) continue;
+          src.swing = { ...this._attackState(src, e[4]), hit: null };
+          this._swing(src, e[1], src.swing);
+        } else if (kind === 'atkCancel') {
+          // the cast was cut: its swing has rung (the ability had started), no hit follows
+          const u = this.units.get(e[1]);
+          if (u) u.swing = null;
         } else if (kind === 'dmg') {
           const by = this.lastAttacker.get(e[1]);
           if (!by || !IMPACT_TYPES.has(e[3])) continue;
