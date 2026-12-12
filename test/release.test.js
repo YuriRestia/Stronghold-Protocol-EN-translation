@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   parseReleaseArgs, githubRepo, ciDecision, ciShips, foldPlan, foldMessage, sudoLine, DEFAULT_HOSTS,
-  clipInfo, clipVerdict, stripClipStamp, unpackCommand, BACKUPS_KEPT, parseDfAvail,
+  clipInfo, clipVerdict, stripClipStamp, unpackCommand, BACKUPS_KEPT, parseDfAvail, LIVE_ART, artTarget,
 } from '../scripts/release.mjs';
 import {
   parseFileList, neededArt, artPlan, differingLists, parseSha256, artGate, macJunk, urlToPath, SHARED_LISTS,
@@ -114,6 +114,30 @@ describe('server writes are capped', () => {
     assert.match(line, /trap .*rm -f \/home\/ubuntu\/sp-release-AbC123\.tar.* EXIT/);
     assert.doesNotMatch(unpackCommand('/home/u/sp-release-x.tar', [], '20261113-0123'), /release-backups/, 'nothing replaced: no backup');
     assert.throws(() => unpackCommand('/home/u/sp-release-x.tar', [], '../x'), /not a backup stamp/);
+  });
+
+  test('the art step can target another folder (the staging server); live stays the default', () => {
+    const live = unpackCommand('/home/u/sp-release-x.tar', ['data/local-fx.json'], '20261212-0100');
+    assert.match(live, /cd \/opt\/stronghold\/app && /);
+    assert.match(live, /sudo -u stronghold tar -xf - -C \/opt\/stronghold\/app </);
+    assert.deepEqual({ ...LIVE_ART }, { app: '/opt/stronghold/app', owner: 'stronghold', backups: '/root/release-backups', ref: 'HEAD' });
+    const staging = { app: '/opt/stronghold-staging/app', owner: 'stronghold-staging', backups: '/root/staging-art-backups', ref: 'origin/staging' };
+    const line = unpackCommand('/home/u/sp-release-x.tar', ['data/local-fx.json'], '20261212-0100', staging);
+    assert.match(line, /cd \/opt\/stronghold-staging\/app && /);
+    assert.match(line, /mkdir -p \/root\/staging-art-backups\/20261212-0100/);
+    assert.match(line, /sudo -u stronghold-staging tar -xf - -C \/opt\/stronghold-staging\/app </);
+    assert.doesNotMatch(line, /\/opt\/stronghold\/app|release-backups/, 'nothing of live in a staging line');
+    // GNU tar's default replaces a file (new inode); --overwrite would write into a file hard-linked from live's art
+    for (const l of [live, line]) assert.doesNotMatch(l, /--overwrite|--keep-directory-symlink|-U\b/);
+  });
+
+  test('an art target must be safe to put into a shell line', () => {
+    assert.equal(artTarget({}).app, '/opt/stronghold/app');
+    for (const bad of [{ app: 'opt/x' }, { app: '/opt/x; rm -rf /' }, { app: '/opt/../etc' }, { owner: 'root;id' }, { owner: '' },
+      { backups: '/root/$(id)' }, { ref: '--upload-pack=x' }, { ref: 'a b' }]) {
+      assert.throws(() => artTarget(bad), /not a/, JSON.stringify(bad));
+      assert.throws(() => unpackCommand('/home/u/sp-release-x.tar', [], '20261212-0100', bad), /not a/);
+    }
   });
 
   test('the news file has a size cap', () => {
@@ -451,6 +475,7 @@ test('free space: a number, or an error naming the path and why, never NaN', () 
     assert.ok('error' in got && /^could not read free space on \/x: /.test(got.error), JSON.stringify(res));
   }
   const src = readFileSync(new URL('../scripts/release.mjs', import.meta.url), 'utf8');
-  assert.match(src, /sudo df -B1 --output=avail \$\{APP\}/, 'the app folder is read under sudo');
-  assert.doesNotMatch(src, /df -B1 --output=avail "\$HOME" \$\{APP\}/, 'never both paths in one unprivileged df');
+  // `app`: the art target's folder (live's /opt/stronghold/app by default, LIVE_ART)
+  assert.match(src, /sudo df -B1 --output=avail \$\{app\}/, 'the app folder is read under sudo');
+  assert.doesNotMatch(src, /df -B1 --output=avail "\$HOME" \$\{app\}/, 'never both paths in one unprivileged df');
 });
