@@ -1,5 +1,5 @@
 // test/ui/deck.e2e.test.js — GitHub #132: the shop's 牌库 button opens the shared deck popup; an m.deck answer fills it,
-// by class, with each operator's copies left. Through the mock harness (public/dev/game-mock.html) in headless Chrome:
+// as a class × tier grid, with each operator's copies left. Through the mock harness (public/dev/game-mock.html) in headless Chrome:
 // the mock has no pool, so the test answers the popup's g.deck itself. Opt-in: SP_E2E=1 (CHROME_PATH overrides).
 //
 //   SP_E2E=1 node --test test/ui/deck.e2e.test.js
@@ -38,8 +38,13 @@ describe('the shared deck popup (GitHub #132, mock harness, headless Chrome)', {
       globalThis.__DECK__ = [];
       net.request = (t, body, ...rest) => (t === 'g.deck' ? (globalThis.__DECK__.push(body), Promise.resolve({})) : orig(t, body, ...rest));
     });
+    // the HUD's entry (css/screens/game.css `.gm__hud.is-enter .shopbar`) still slides the shop up for about 2 s: click
+    // the 牌库 button once it stands still, as a player would (the slim button can be missed while it moves)
+    await page.waitForFunction(() => { const s = document.querySelector('.shopbar'); return !!s && s.getAnimations().every((a) => a.playState !== 'running'); }, { timeout: 10000 });
     await page.click('[data-testid="shop-deck"]');
     await page.waitForSelector('.deck');
+    // the request goes out from the popup's effect, which Preact runs after the paint that put .deck in the page
+    await page.waitForFunction(() => globalThis.__DECK__.length > 0, { timeout: 5000 });
     const asked = await page.evaluate(() => globalThis.__DECK__);
     assert.equal(asked.length, 1);
     const n = await page.evaluate(async (seq) => {
@@ -55,12 +60,16 @@ describe('the shared deck popup (GitHub #132, mock harness, headless Chrome)', {
     await page.waitForSelector('.deck__op');
     const got = await page.evaluate(() => ({
       ops: document.querySelectorAll('.deck__op').length,
-      groups: document.querySelectorAll('.deck__group').length,
+      rows: document.querySelectorAll('.deck__grid tbody tr').length,
+      cols: document.querySelectorAll('.deck__grid thead th').length,
       out: document.querySelectorAll('.deck__op.is-out').length,
+      label: document.querySelector('.deck__op')?.getAttribute('aria-label') || '',
     }));
     assert.equal(got.ops, n);
-    assert.ok(got.groups >= 2);
+    assert.ok(got.rows >= 2, 'a row per class');
+    assert.equal(got.cols, 6, 'a column per tier');
     assert.equal(got.out, Math.ceil(n / 4));
+    assert.match(got.label, /\d+ \/ \d+/, 'the name and left / total for screen readers');
     mkdirSync(OUT, { recursive: true });
     await page.screenshot({ path: `${OUT}/deck-popup.png` });
     await page.keyboard.press('Escape');
@@ -100,5 +109,27 @@ describe('the shared deck popup (GitHub #132, mock harness, headless Chrome)', {
     await page.waitForSelector('.deck');
     await page.mouse.click(10, 10);
     await page.waitForFunction(() => !document.querySelector('.deck'));
+  });
+
+  // The user's pick "B" of 2026-12-12: 牌库 sits on the counter's line, 冻结 and 刷新 share the official row under it,
+  // all right-aligned (in one grid with them, 牌库 had pushed 冻结 aside and 刷新 to a third row).
+  test('the shop corner: 牌库 on the counter line, 冻结 and 刷新 in one row under it', async () => {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 2319, height: 1356, deviceScaleFactor: 1 });
+    await gotoMock(page, `${base}/dev/game-mock.html?shot=1&phase=PREP&render=fallback`);
+    await page.waitForSelector('[data-testid="shop-deck"]', { timeout: 20000 });
+    const r = await page.evaluate(() => {
+      const box = (s) => document.querySelector(s).getBoundingClientRect().toJSON();
+      return { deck: box('[data-testid="shop-deck"]'), remain: box('.shopbar__remain'), ice: box('.shopbar__tools .toolbtn--ice'), amber: box('.shopbar__tools .toolbtn--amber') };
+    });
+    const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 2, `${what}: ${a} vs ${b} ${JSON.stringify(r)}`);
+    near(r.deck.top, r.remain.top, '牌库 level with the counter');
+    near(r.deck.bottom, r.remain.bottom, '牌库 as tall as the counter');
+    assert.ok(r.deck.right <= r.remain.left, '牌库 left of the counter');
+    near(r.ice.top, r.amber.top, '冻结 and 刷新 in one row');
+    assert.ok(r.ice.right <= r.amber.left, '冻结 before 刷新');
+    assert.ok(r.ice.top >= r.remain.bottom, 'the row under the counter line');
+    near(r.amber.right, r.remain.right, 'right-aligned');
+    await page.close();
   });
 });
