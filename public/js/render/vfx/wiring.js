@@ -1373,7 +1373,7 @@ export class FxWiring {
       if (!back) this._arrive(proj, tgt, flight.to, hitAt > dur ? t0 + hitAt : null, rows, src);
     };
     const def = mainKey ? this.ofx.lib.def(mainKey) : null;
-    const flipIfLeft = def ? def.flipIfLeft : false;
+    const flipIfLeft = def ? def.flipIfLeft || !!def.flipYWhenLeft : false;   // (fork) FlipViaProjectileDirection too (effect.js)
     const handle = mainKey ? this.ofx.spawn(mainKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: ID_ROT }, {
       important: true,
       track: (fx) => {
@@ -1428,7 +1428,8 @@ export class FxWiring {
       track: (fx) => {
         const d = Math.min(len, speed * fx.time), cx = x + dx * d, cy = y + dy * d, z = groundAt(cx, cy);
         fx.anchor[0] = cx - 10; fx.anchor[1] = cy - 9; fx.anchor[2] = z; fx.groundZ = z;
-        if (fx.def?.flipIfLeft && dx < 0) { fx.mirror = true; fx.yaw = Math.atan2(dy, -dx); }
+        // (fork) a FlipViaProjectileDirection `_flipYWhenLeft` art (克莱门莎 S2's cabin) stays upright flying left too
+        if ((fx.def?.flipIfLeft || fx.def?.flipYWhenLeft) && dx < 0) { fx.mirror = true; fx.yaw = Math.atan2(dy, -dx); }
         else { fx.mirror = false; fx.yaw = Math.atan2(dy, dx); }
         if (fx.time >= dur) { fx.stop({ hit: true }); onEnd?.(); }
       },
@@ -1677,6 +1678,20 @@ export class FxWiring {
     const ph = this.pendingHit.get(id);
     if (ph != null && this.ofx.time <= ph) return true;
     return drawn;
+  }
+
+  /**
+   * (fork) A 'dmg' event's hint [template, src id] (sim attack/health.js pushHitFx): the src's talent and ability rows of
+   * that client template play once on v (TalentFx.buffRows — 克莱门莎's dice: clemnt_talent_hit_01 on the target).
+   * True when one played.
+   */
+  hitHint(v, hint) {
+    if (!this.ofx.active || !v || !this.idx || !Array.isArray(hint) || typeof hint[0] !== 'string') return false;
+    const sv = hint[1] != null ? this.view(hint[1]) : null;
+    if (!sv) return false;
+    let drew = false;
+    for (const e of this.talents.buffRows(sv, hint[0])) if (this.playOn(e.key, v, { by: sv, important: true })) drew = true;
+    return drew;
   }
 
   /**

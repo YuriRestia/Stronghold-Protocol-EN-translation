@@ -149,7 +149,10 @@ history and the open points: DESIGN §32.14.25.
   `effect.js compileEffect`), meshes (`normalizeMesh`: colours written as bytes are read as 0…1) and the WebP textures
   (`tex/half/` on the light tier) as they are needed. At the prep → battle switch the battle's units' keys are loaded
   (`wiring.js begin`; a unit that joins later, at its spawn event: `more`) and their programs and textures go to the
-  GPU a few per frame (`system.js warm`, `WARM_MS` 2 ms); a texture on the GPU is not decoded again. Where the GL
+  GPU a few per frame (`system.js warm`, `WARM_MS` 2 ms); a texture on the GPU is not decoded again. (fork, 2026-12-12)
+  A field already in its battle when the effects come in (a page opened straight into a fight — the dev sandbox, a
+  reconnect, a watched field) preloads its units then (`app.js`, after `ofx.init`), as the switch does; before, each
+  effect loaded on its first use and 克莱门莎 S2's cabin and vortex came 1–2 s late on their first cast. Where the GL
   offers `KHR_parallel_shader_compile`, programs build off the main thread (`gl.js program`): the warm-up starts them
   all at once, and a draw whose program is still building is skipped like one whose texture still loads.
 - **Simulation.** `psys.js` interprets Unity's ParticleSystem: the main module, emission (rate over time and distance,
@@ -178,7 +181,8 @@ history and the open points: DESIGN §32.14.25.
   `clips.js` samples
   the prefabs' clips (transforms, active flags, material, renderer and system properties). `effect.js Effect` runs the
   hierarchy and the behaviours: ParticleEffect (delays, loop and stop fade, max lifetime, direction helpers, spawn
-  location), ProjectileEffect, FxDelay, FxUVTweener(Advance), FxUVRotation, FxLODSetting, FollowMountPoint /
+  location), ProjectileEffect, (fork) FlipViaProjectileDirection `_flipYWhenLeft` (mirrored like `_flipIfLeft` when the
+  shot flies left: 克莱门莎 S2's cabin, the only one in the set), FxDelay, FxUVTweener(Advance), FxUVRotation, FxLODSetting, FollowMountPoint /
   FollowOwner, FollowDirection, OnPlay / OnFinish emitters, the Switchable*Effect variants, (fork)
   SwitchableMultiEffectByBuffStackCnt (a held loop swapped by its owner's stack count of a buff the sim signals in
   b.snap `fxs`: talentfx.js `_stackSwap`, the 卡尔顿's body), ColorModifier and
@@ -264,6 +268,9 @@ history and the open points: DESIGN §32.14.25.
   multi attack flies its `additionalTimes` follow-up shots every `triggerDelta` s. Also the generic heal hit, the status
   loops (`generic.status` by the sim's status names) on the unit's mount point while they last, and the unit's own death
   / deploy effect or the generic one. A drawn official hit replaces the procedural spark and slash (the numbers stay);
+  (fork, 2026-12-12) so does a 'dmg' whose sim hint (`e[5]`, SIM.md §9) says the official client creates no hit effect
+  for it (0: 克莱门莎's vortex ticks, bombardment and erosion rider), and a hint `[template, src]` plays that template's
+  rows of the src's talents on the target (`wiring.hitHint`, `TalentFx.buffRows`: her dice's `clemnt_talent_hit_01`);
   what index.json does not drive — a unit it does not list, a chain no official shot opened, an enemy skill no signal opens (Skills,
   below), a talent no signal binds (Talents) — stays procedural. `mounts.js` reads the skin's points (HitPoint, Muzzle,
   HeadPoint, Special points; front / back skeleton, mirrored for a unit facing left) at the unit's feet — a point a

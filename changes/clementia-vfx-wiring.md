@@ -1,0 +1,40 @@
+## 2026-12-12
+
+### Clementia's skill effects match the official game
+
+- Clementia's S2 exile pod now flies out as she casts, and her whirlpool appears as soon as the pod stops. On a page
+  opened straight into a fight (a reconnect, watching a teammate) every operator's effects are loaded up front, so no
+  first cast arrives late any more.
+- Her S2 marks show where the official game puts them: the pod's mark on her while it flies (switching to the "full"
+  mark once the pod's load is full), and a mark on each enemy riding the pod until it stops. Before, all three played
+  on her for the whole skill.
+- Enemies carried by the pod no longer flash a yellow teleport streak each step, and her whirlpool, S3 bombardment and
+  Erosion damage no longer draw a placeholder spark on every hit: the official game shows nothing there.
+- Her first talent's hit effect now plays on a target when its bonus damage triggers.
+- Flying left, the pod is drawn upright instead of upside down.
+
+Kind: player
+
+Server cost:
+
+| Measure | Typical | Worst case |
+|---|---|---|
+| Bandwidth out / in, per player | 0 / 0 MB/s [src: docs/design/network.md §14 — battles run in the players' browsers; b.ev / b.snap are not sent for combat] | 0.0002 / 0 MB/s, legacy `SP_COMBAT=server` only (estimated: 20 hinted 'dmg' events/s × 7 B + 16 rider marks × 40 B × 20 snapshots/s while the pod flies, 1.5 s per cast) |
+| Bandwidth out / in, per room | 0 / 0 MB/s [src: as above] | 0.0013 / 0 MB/s legacy only (estimated: 8 Clementias × the per-player worst case, while their pods fly) |
+| Bandwidth out / in, 300 players | 0 / 0 MB/s (0 GB/day) [src: as above] | 0.06 MB/s legacy only (estimated: 300 × the per-player worst case, every player fielding her at once; under 1 GB/day as pods fly 1.5 s per cast) |
+| Server CPU | 0 % [unverified: one array push per hinted event in server-run bot fields] | 0.01 % of one core [unverified] |
+| Memory | 0 MB [src: server/sim/attack/health.js pushHitFx keeps nothing] | 0 MB |
+| Disk | 0 MB/day [src: no file writes added] | 0 MB/day |
+| Bot budget | 0 ms/round [unverified: the hints are display fields the bots never read] | 0 ms/round [unverified] |
+
+- Cap: the hints ride on events the sim already sends (no new event); the marks on at most 15 riders per cast (her
+  S2 `max_passenger_cnt`) [src: official skill_table skchr_clemnt_2 attack@max_passenger_cnt].
+- Display only: golden results unchanged (the golden canon counts events, not their fields, and leaves out b.snap fxs).
+
+News:
+
+- point: {name:char_4231_clemnt}'s S2 pod, marks and whirlpool now look as in the official game
+  zh: {name:char_4231_clemnt}的二技能放逐舱、标记与漩涡现在与官方一致
+  ja: {name:char_4231_clemnt}のS2の放逐ポッド、マーク、渦が公式と同じ見た目になりました
+  ko: {name:char_4231_clemnt}의 2스킬 추방 포드, 표식, 소용돌이가 이제 공식과 같게 보입니다
+  zh-TW: {name:char_4231_clemnt}的二技能放逐艙、標記與漩渦現在與官方一致

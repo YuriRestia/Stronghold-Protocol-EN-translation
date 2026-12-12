@@ -51,6 +51,19 @@ export function loseHp(battle, ctx, amount, { noHitLimit = false } = {}) {
 /**
  * Remove HP (after mitigation) and run damaged/fatal/kill bookkeeping. Also used by `loseHp` (流失).
  */
+/**
+ * (fork) A 'dmg' event's display hint (b.ev ['dmg', id, amount, type, mark | null, hint]; render/app.js, render/vfx/
+ * wiring.js): a kit sets `dmg.hitFx` — `false`: the official client creates no hit effect for this instance (its buff
+ * template deals it with no CreateEffect), so the field view draws no procedural spark for it while the official
+ * effects show; a client buff template key: that template's CreateEffect plays on the target, given by `by` (hint
+ * `[template, by.id]`). Display only: nothing in the sim reads it, and the golden canon counts events, not their fields.
+ */
+export function pushHitFx(ev, dmg, by) {
+  if (!dmg || dmg.hitFx === undefined || dmg.hitFx === null) return;
+  if (ev.length === 4) ev.push(null);
+  ev.push(dmg.hitFx === false ? 0 : [String(dmg.hitFx), by?.id ?? null]);
+}
+
 export function applyHpDecrease(battle, ctx, amount, mark) {
   const { source, credit, target, dmg, kind = 'damage' } = ctx;
   if (!target.alive) return 0;
@@ -100,6 +113,7 @@ export function applyHpDecrease(battle, ctx, amount, mark) {
     // 'r' is display-only (official red number). Absent on every other hit, so the tuple stays four elements.
     const ev = ['dmg', target.id, Math.round(amount), shown];
     if (mark === 'r') ev.push('r');
+    pushHitFx(ev, dmg, credit ?? source);
     battle._ev(ev);
   }
   const result = { source, credit, target, dmg, kind, amount, hpRemoved: dealt };

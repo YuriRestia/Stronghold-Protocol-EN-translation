@@ -150,6 +150,10 @@ export function compileEffect(desc, lib = {}) {
       switch (b.class) {
         case 'ParticleEffect': case 'EmptyEffect': if (!def.pe && i === 0) def.pe = f; else if (!def.pe) def.pe = f; break;
         case 'ProjectileEffect': def.proj = f; break;
+        // (fork) FlipViaProjectileDirection `_flipYWhenLeft` (official client dump: Effect.Behaviour, FLIP_Y_ROTATION):
+        // a projectile flying left is flipped so its art stays upright, as `_flipIfLeft` mirrors it — only
+        // clemnt_skill_02_bullet_01 (克莱门莎 S2's cabin) has one in the extracted set
+        case 'FlipViaProjectileDirection': def.flipYWhenLeft = on(f._flipYWhenLeft) && !on(f._flipBySourceFace); break;
         case 'FxDelay': def.fxDelay.set(i, Math.max(0, num(f._delayTime, 0))); break;
         case 'FxUVTweener': case 'FxUVTweenerAdvance':
           def.tweeners.push({ node: i, x: num(f.xspeed, 0), y: num(f.yspeed, 0), second: on(f.useSecondMap) ? String(f.secondMapName || '') : null,

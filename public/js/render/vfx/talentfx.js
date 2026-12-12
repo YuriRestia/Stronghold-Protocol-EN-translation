@@ -632,6 +632,30 @@ export class TalentFx {
     return out;
   }
 
+  /**
+   * (fork) The rows of `v`'s talents and abilities whose `buff` is the client template `buff`, whatever their place in
+   * the plan: what a 'dmg' event's hint [template, src = v] plays on its target (sim attack/health.js pushHitFx — a
+   * template's CreateEffect on MODIFIER_TARGET, which index v3 writes as a use on the owner: 克莱门莎's
+   * clemnt_t1[dice_damage] → clemnt_talent_hit_01). Cached per unit and buff.
+   */
+  buffRows(v, buff) {
+    const U = this.of(v);
+    if (!U || typeof buff !== 'string') return [];
+    const memo = U.buffRows || (U.buffRows = new Map());
+    if (memo.has(buff)) return memo.get(buff);
+    const out = [];
+    const add = (e) => { if (e && e.buff === buff && e.key && !out.some((x) => x.key === e.key)) out.push(e); };
+    for (const b of U.binds0 || U.binds) {
+      const p = b.plan;
+      if (!p) continue;
+      for (const list of [p.state, p.targets, p.start, p.loop, p.end, p.trigger, p.unmapped]) for (const e of list || []) add(e);
+      for (const g of p.each?.hit || []) for (const e of g || []) add(e);
+    }
+    if (!out.length) for (const e of this._childRows(U, buff)) add(e);
+    memo.set(buff, out);
+    return out;
+  }
+
   /** Every key the battle's units' talents and abilities can play (preloading). */
   keys(views) {
     const out = new Set();

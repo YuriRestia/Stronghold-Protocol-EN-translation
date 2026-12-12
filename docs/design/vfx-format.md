@@ -1500,6 +1500,12 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   MaxHpSelector gives the ally with the most max HP in her range (herself when none has more) `vendla_s_2`, whose
   overrideEffectKey `vendla_skill_02_buff_01` loops there for the skill (LIMITED `duration`, finished with its parent);
   the kit tags the protégé's taunt buff (`fx`, src her). Before, the loop played on 刺玫 whoever she taunted.
+  (fork, 2026-12-12) A STATE_BUFFS entry with `self` routes the uses on the owner too: 克莱门莎 S2's
+  `clemnt_s2[emit_projectile]`, whose three CreateBuff marks index v3 writes on her — `clemnt_skill_02_mark_01` on her
+  while the cabin flies (look `notFull`), `_mark_02` once the riders' mass equals the load (`full`,
+  clemnt_s2[sync_passenger_info]), `_mark_enemy` on each rider (`rider`, clemnt_s2[projectile_hit]'s isolate) —, all
+  finished when the cabin stops (the kit's `fxProbe` on her, its rider buff's `fx`). Before, all three looped on her for
+  the whole skill.
 * **State buffs** (fork, effect gaps audit 2 item 4; `skills.js STATE_BUFFS`, `stateEntries`, plan `state`;
   `skillfx.js _states`): a buff template action at a moment the client never sees (unmapped 'conditional': a condition
   checked every tick, a would-die, a kill, a fired trigger effect) whose buff the sim signals in b.snap `fxs`
@@ -1564,8 +1570,7 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
     owner) and the talents' cues (雪猎's strikes, 风丸's 替身 burst); 泡泡 S2's and (fork, 2026-11-15) 刺玫 S2's
     counters are their bindings above (audit R17). Areas kept so in 0.3.1 (history §34.5): 圣聆初雪's snow layers (`sbell2_ground_0N` per
     tile — no event carries the tiles' layers), the 自选 picks' 珊比 S2 glue (`thumpy_skill_02_trap_01` per glued tile —
-    the fx gives their centre), 黍's farm tiles (`shu_talent_buff_01` per sown tile), 克莱门莎 S2's vortex (no prefab
-    of its own found), 霍尔海雅 S3's and 斩业星熊 S2's moving areas (projectiles that fly or orbit), 集团军重型火炮's
+    the fx gives their centre), 黍's farm tiles (`shu_talent_buff_01` per sown tile), 霍尔海雅 S3's and 斩业星熊 S2's moving areas (projectiles that fly or orbit), 集团军重型火炮's
     burning zone (its prefab is not in the extracted set — and it is no enemy of the four modes), 炎佑's flame (a lasso
     line to its target).
 * **A projectile's parts** (2026-10-15, history §32.14.36 and §32.14.38; `flight.js projectileParts`, `wiring.js
