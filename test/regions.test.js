@@ -232,6 +232,11 @@ describe('only the current generation speaks for a region', () => {
     assert.deepEqual(l.peerRooms(), []);
     assert.equal(changed.at(-1), now);
     assert.equal(peerRoomRow({ code: 'NPQR', seats: 1.5, capacity: 8 }, 'us'), null);
+    // (fork) a One for All room keeps its badge and a modded room its mark (the browser hides it from vanilla-only players)
+    const marked = peerRoomRow({ ...row, oneForAll: true, modded: true }, 'us');
+    assert.equal(marked.oneForAll, true);
+    assert.equal(marked.modded, true);
+    assert.deepEqual(Object.keys(peerRoomRow({ ...row, oneForAll: 'yes', modded: 1 }, 'us')).filter((k) => k === 'oneForAll' || k === 'modded'), [], 'only a real true');
     // this server's own rooms ride along with its state, for the other regions
     lobby.ownRoomList = () => [row];
     assert.deepEqual(l.state().rooms, [row]);
@@ -600,6 +605,131 @@ describe('two servers', () => {
       const sgWatch = await player(r.sg, 'SgWatch2');
       await ok(sgWatch, { t: 'rooms.watch', on: true });
       await sgWatch.waitFor('rooms.list', (m) => m.rooms.some((x) => x.code === usCode && x.seats === 2 && !x.locked), 3000);
+    } finally { await r.close(); }
+  });
+
+  test('a One for All Grand Alliance takes a One for All Doctor queued on the other server, and starts as One for All', async () => {
+    const r = await twoRegions({ large: true });
+    try {
+      const host = await player(r.sg, 'OfaHost');
+      await ok(host, { t: 'room.create', mode: 'coop', difficulty: 'NORMAL', capacity: 8, password: 'ABCD', oneForAll: true });
+      const { code } = await host.waitFor('room.state', (s) => s.hostId === host.id);
+      for (let i = 1; i < 7; i++) {
+        const c = await player(r.sg, `Ofa${i}`);
+        await ok(c, { t: 'room.join', code, password: 'ABCD' });
+        await ok(c, { t: 'room.ready', ready: true });
+      }
+      await ok(host, { t: 'room.search', on: true });
+      // a Doctor who opted in to Grand Alliances but not to One for All is never placed there
+      const plain = await player(r.us, 'Plain');
+      await ok(plain, { t: 'queue.join', difficulty: 'NORMAL', large: true });
+      await new Promise((done) => setTimeout(done, 300));
+      assert.equal(plain.inbox.some((m) => m.t === 'room.move'), false);
+      await plain.terminate();
+      const solo = await player(r.us, 'OfaSolo');
+      await ok(solo, { t: 'queue.join', difficulty: 'NORMAL', large: true, oneForAll: true });
+      const move = await solo.waitFor('room.move', undefined, 3000);
+      assert.equal(move.region, 'sg');
+      assert.equal(move.code, code);
+      const arrived = await player(r.sg, 'OfaSolo');
+      await ok(arrived, { t: 'room.join', code: move.code, ticket: move.ticket, ...(Number.isInteger(move.squad) ? { squad: move.squad } : {}) });
+      const state = await host.waitFor('room.state', (s) => s.inMatch === true, 3000);
+      assert.equal(state.oneForAll, true);
+      assert.equal(state.seats.filter(Boolean).length, 8);
+    } finally { await r.close(); }
+  });
+
+  test('(2026-12-12) Grand Alliances fill partly across servers: a Doctor joins one of 6, two rooms of 3 merge, and each searches on', async () => {
+    const r = await twoRegions({ large: true });
+    /** A searching Grand Alliance of n humans in squad A, password ABCD. */
+    const ga = async (server, n, tag) => {
+      const host = await player(server, `${tag}0`);
+      await ok(host, { t: 'room.create', mode: 'coop', difficulty: 'NORMAL', capacity: 8, password: 'ABCD' });
+      const { code } = await host.waitFor('room.state', (s) => s.hostId === host.id);
+      const members = [host];
+      for (let i = 1; i < n; i++) {
+        const c = await player(server, `${tag}${i}`);
+        await ok(c, { t: 'room.join', code, password: 'ABCD' });
+        await ok(c, { t: 'room.ready', ready: true });
+        members.push(c);
+      }
+      await ok(host, { t: 'room.search', on: true });
+      return { code, members };
+    };
+    const follow = async (server, mover, name) => {
+      const move = await mover.waitFor('room.move', undefined, 3000);
+      assert.equal(move.region, server === r.sg ? 'sg' : 'us');
+      const c = await player(server, name);
+      await ok(c, { t: 'room.join', code: move.code, ticket: move.ticket, ...(Number.isInteger(move.squad) ? { squad: move.squad } : {}) });
+      return move;
+    };
+    try {
+      const six = await ga(r.sg, 6, 'P');
+      const solo = await player(r.us, 'PSolo');
+      await ok(solo, { t: 'queue.join', difficulty: 'NORMAL', large: true });
+      const move = await follow(r.sg, solo, 'PSolo');
+      assert.equal(move.code, six.code);
+      const room = r.sg.lobby.rooms.get(six.code);
+      await six.members[0].waitFor('room.state', (s) => s.seats.filter(Boolean).length === 7, 3000);
+      assert.equal(room.searching, true, 'it searches on for the last seat');
+      assert.equal(room.match ?? null, null);
+      assert.equal(r.sg.lobby.crossDigest().rooms.find((x) => x.code === six.code).crossed, true, 'it holds a Doctor who crossed');
+      for (const c of six.members) await c.terminate();
+      await new Promise((done) => setTimeout(done, 100));
+      for (const rm of [...r.sg.lobby.rooms.values()]) r.sg.lobby.disposeRoom(rm, 'test');
+
+      const a = await ga(r.sg, 3, 'Q');
+      const b = await ga(r.us, 3, 'R');
+      const mv = await b.members[0].waitFor('room.move', undefined, 3000);
+      assert.equal(mv.region, 'sg', 'the longer search hosts');
+      assert.equal(mv.code, a.code);
+      for (const [i, c] of b.members.entries()) {
+        const m = i === 0 ? mv : await c.waitFor('room.move', undefined, 3000);
+        const n = await player(r.sg, `R${i}`);
+        await ok(n, { t: 'room.join', code: m.code, ticket: m.ticket, ...(Number.isInteger(m.squad) ? { squad: m.squad } : {}) });
+      }
+      const state = await a.members[0].waitFor('room.state', (s) => s.seats.filter(Boolean).length === 6, 3000);
+      assert.deepEqual([state.seats.slice(0, 4).filter(Boolean).length, state.seats.slice(4).filter(Boolean).length], [3, 3], 'each squad whole');
+      assert.equal(r.sg.lobby.rooms.get(a.code).searching, true);
+    } finally { await r.close(); }
+  });
+
+  test('the other server\'s One for All and modded Grand Alliances keep their marks in the browser', async () => {
+    const r = await twoRegions({ cross: false, large: true });
+    try {
+      const ofaHost = await player(r.sg, 'OfaMark');
+      await ok(ofaHost, { t: 'room.create', mode: 'coop', difficulty: 'NORMAL', capacity: 8, oneForAll: true });
+      const ofa = (await ofaHost.waitFor('room.state', (s) => s.hostId === ofaHost.id)).code;
+      const modHost = await player(r.sg, 'ModMark');
+      await ok(modHost, { t: 'room.create', mode: 'coop', difficulty: 'NORMAL', capacity: 8 });
+      const mod = (await modHost.waitFor('room.state', (s) => s.hostId === modHost.id)).code;
+      await ok(modHost, { t: 'room.setLock', on: false, kind: 'modded' });
+      const w = await player(r.us, 'MarkWatch');
+      await ok(w, { t: 'rooms.watch', on: true });
+      const list = await w.waitFor('rooms.list', (m) => m.rooms.some((x) => x.code === ofa) && m.rooms.some((x) => x.code === mod && x.modded), 3000);
+      assert.equal(list.rooms.find((x) => x.code === ofa).oneForAll, true);
+      assert.equal(list.rooms.find((x) => x.code === mod).region, 'sg');
+    } finally { await r.close(); }
+  });
+
+  test('seats held for a group from the other server show as taken in the Grand Alliance browser', async () => {
+    const r = await twoRegions({ cross: false, large: true });
+    try {
+      const host = await player(r.sg, 'HeldHost');
+      await ok(host, { t: 'room.create', mode: 'coop', difficulty: 'NORMAL', capacity: 8 });
+      const { code } = await host.waitFor('room.state', (s) => s.hostId === host.id);
+      const room = r.sg.lobby.rooms.get(code);
+      room.reservations = [{ id: 'held', seats: 2, total: 2, bots: [], exp: Date.now() + 60_000, squads: [1, 1] }];
+      r.sg.lobby.broadcastState(room);
+      const w = await player(r.us, 'HeldWatch');
+      await ok(w, { t: 'rooms.watch', on: true });
+      const list = await w.waitFor('rooms.list', (m) => m.rooms.some((x) => x.code === code && x.seats === 3), 3000);
+      assert.deepEqual(list.rooms.find((x) => x.code === code).squads, [2, 1]);
+      // held up to the last seat: the room leaves the list, as a full one does
+      room.reservations = [{ id: 'held', seats: 7, total: 7, bots: [], exp: Date.now() + 60_000, squads: [3, 4] }];
+      r.sg.lobby.broadcastState(room);
+      await w.waitFor('rooms.list', (m) => !m.rooms.some((x) => x.code === code), 3000);
+      room.reservations = null;
     } finally { await r.close(); }
   });
 
