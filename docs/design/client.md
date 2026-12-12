@@ -224,7 +224,11 @@ history and the open points: DESIGN §32.14.25.
   sets one uniform instead of eight or nine attribute pointers and a buffer bind (the base-instance extension that
   would do it is a draft Chrome does not offer by default). A texture unit, a VAO or a sampler uniform is set again
   only when the draw wants another (`gl.js draw`): the same pixels, fewer GL calls for the ~550 draws of a crowded
-  frame. The Pixi canvas is transparent over the three.js board, so the
+  frame. (fork, 2026-12-13, §37.118) An effect's frame does only the work its drawn nodes need: world matrices for the
+  nodes active this frame and the bones a skinned renderer reads (`effect.js alwaysWorld`, per compiled prefab; every
+  node with `_matrices(true)`), FxUVRotation's cos / sin from compile time, and its draw entries and particle renderer
+  infos refilled in place each frame (`entry`: an entry lives until the next gather, `collect` hands out copies). The
+  Pixi canvas is transparent over the three.js board, so the
   blend factors are rewritten for premultiplied compositing: a straight alpha blend becomes (One, OneMinusSrcAlpha),
   additive blends keep the destination alpha, and the Multiply family darkens through (Zero, SrcColor).
 - **Shaders.** `glsl.js` holds GLSL ES 3.0 programs written for the client's particle shader families (no official
