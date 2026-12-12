@@ -15,6 +15,12 @@
 - Her first talent's hit effect now plays on a target when its bonus damage triggers.
 - Flying left, the pod is drawn upright instead of upside down.
 
+### No more gold ribbons on invincible units
+
+- Invincible units no longer wear two spinning gold ribbons. The official game has no look for invincibility itself;
+  the units whose invincibility shows (a revived leader, some bosses' shields) keep their own official effect. Before,
+  the ribbons showed on anything invincible, Clementia's S2 riders included.
+
 ### Clementia's missing skill sounds
 
 - Her S2 pod launch and whirlpool, her S3 mark and the fall and impact of each of its three strikes, S3's closing

@@ -19,7 +19,6 @@
 //                            stands, a mode's copy while that mode is on, toggles while their checkers hold, a 重生's
 //                            无敌 window, the buffs a 重生 leaves), their one-shots as they turn on and the end rows as
 //                            they turn off
-//                            and marks each view's `officialInvuln` while its 无敌 loop plays (the ribbons give way)
 //   t.keys(views) / t.clear()
 //
 // What plays when (talents.js header for the `when` values): the loops are declared each frame from the bindings in
@@ -511,7 +510,7 @@ export class TalentFx {
     if (!active) {
       if (this.wasActive) for (const U of this.units.values()) if (U) { for (const t of [...U.loops.values(), ...U.sloops.values()]) t.h.stop(); U.loops.clear(); U.sloops.clear(); }
       this.wasActive = false;
-      for (const v of views) { v.officialInvuln = false; v.officialBody = false; }
+      for (const v of views) v.officialBody = false;
       return;
     }
     this.wasActive = true;
@@ -525,7 +524,6 @@ export class TalentFx {
       (summons.get(by) || summons.set(by, []).get(by)).push(s);
     }
     for (const v of views) {
-      v.officialInvuln = false;
       v.officialBody = false;
       const U = this.of(v);
       if (!U) continue;
@@ -570,8 +568,6 @@ export class TalentFx {
         const h = this._play(e, v, { loop: true });
         if (h) U.loops.set(k, { h, e });
       }
-      // the official 无敌 loop plays on the unit: render/units.js leaves out its invulnerability ribbons (GitHub #57)
-      v.officialInvuln = !!U.inv && U.inv.entries.some((e) => U.loops.get(`${e.key}|${e.at}`)?.h.alive !== false);
       // (fork) a talent's or ability's loop plays on it: a model whose own clips hide it (the 卡尔顿: spine.js
       // restoreFlatHiddenAlpha `flatHidden`) gives way to that effect, its body in the game (render/units.js `bodyOff`)
       for (const t of U.loops.values()) if (t.e.loop && t.h.alive !== false) { v.officialBody = true; break; }
