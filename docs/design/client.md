@@ -1129,7 +1129,7 @@ gacha pad's duck on Music. Under the Fever song the round's track fades out over
 (fork) 丰川祥子's skill stings (`stings[skillIndex]`) play on a cast whose `['skill', id, 1, cue]` carries a cue (the
 kit decides, following the client's buff graphs): one clip drawn by its bank's weights, decoded ahead when she is
 tracked and played on its own voices (the banks are `important` on their own mixer group: the battle limiter's
-8-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
+32-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
 also holds its loop until the skill ends, she dies or the field changes (0.2 s fade, the official ctrlStopFadetime).
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
@@ -1149,8 +1149,10 @@ within the played file's own range with client-only randomness ([ASSUMED] unifor
 13990 false]): at 2× Ch'en's 0.6 s attack delay [src: official audio_data soundFXBanks
 battle.ON_ABILITY_START.char_010_chen.attack sounds[].delay 0.6] waits 0.3 s, and the sandbox's pause holds it. A dropped
 request clears its pending timer as before.
-The maintainer chose 0.3.1 for this change (reply draft A). [ASSUMED] The remake retains its global 8-voice budget,
-160 ms per-unit/role cooldown and 45 ms per-URL gap at playback admission to guard high game speeds. Decoding and
+The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget is the official client's 32 real
+voices [src: official CN client globalgamemanagers AudioManager m_RealVoiceCount 32] (it was 8, history §37.113).
+[ASSUMED] The remake retains its 160 ms per-unit/role cooldown and 45 ms per-URL gap at playback admission (user OK 2026-12-12)
+to guard high game speeds. Decoding and
 delayed requests reserve no playing slots: admission and takeover happen only when the file's delay has elapsed
 after decoding, on the audio clock (a suspended context does not consume that delay). This keeps a sustained stream
 audible even when attacks arrive faster than the delay; Chen's official attack bank has cap 2, takeover and delay 0.6 s.
