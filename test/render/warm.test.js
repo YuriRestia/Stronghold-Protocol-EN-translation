@@ -95,6 +95,26 @@ test('switched off (no assets): nothing is loaded or held', async () => {
   assert.equal(w.pending(), 0);
 });
 
+test('role clips queued for baking: an unset role and the skill slots list never reach findAnimation as a non-name', async () => {
+  // pixi-spine's findAnimation throws on a null name: thrown inside frameBody it stopped every frame (GA relay, 4K)
+  const asked = [];
+  const data = { skel: '/s/model_a.skel', bones: [], findAnimation(n) { if (n == null) throw new Error('animationName cannot be null.'); asked.push(n); return null; } };
+  const anims = { idle: 'Idle', move: 'Move', skill: null, skills: ['Skill_1', null], die: 'Die' };
+  const assets = {
+    spineEntry: () => ({ skel: '/s/model_a.skel', anims }),
+    spine: { acquire: () => Promise.resolve(data), release() {} },
+  };
+  class Skel {}
+  const w = new ModelWarmer({
+    assets, spineGpu: { bakeOn: true, warm: () => true, unwarm() {} }, lookupModel: (k) => k,
+    makeActor: () => ({ spine: { skeleton: new Skel() }, destroy() {} }),
+  });
+  w.want([['enemy_a', 1]]);
+  await run(w, 4);
+  assert.deepEqual(asked.sort(), ['Die', 'Idle', 'Move', 'Skill_1']);
+  w.clear();
+});
+
 test('rosterOf: each enemy once with its count, in first-spawn order, capped', () => {
   const spec = { spawns: [
     { time: 5, enemyKey: 'enemy_b', count: 2 }, { time: 1, enemyKey: 'enemy_a' }, { time: 6, enemyKey: 'enemy_b' }, { time: 2, enemyKey: null },

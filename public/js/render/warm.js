@@ -70,7 +70,14 @@ export class ModelWarmer {
       if (a && !m.baked) {
         m.baked = true;
         const bk = this.gpu?.bakeOn ? bakeOf(m.data, a.spine?.skeleton?.constructor) : null;
-        if (bk) for (const name of new Set(Object.values(m.entry.anims || {}))) { const an = m.data.findAnimation?.(name); if (an) bk.clip(an); }
+        // a role can be unset (null) or a list (`skills`: one clip per skill slot); a bake that fails only leaves the
+        // clip to be posed the exact way, never the frame (findAnimation throws on a null name)
+        if (bk) {
+          for (const name of new Set(Object.values(m.entry.anims || {}).flat())) {
+            if (typeof name !== 'string' || !name) continue;
+            try { const an = m.data.findAnimation?.(name); if (an) bk.clip(an); } catch { /* posed exactly */ }
+          }
+        }
       }
       return;
     }
@@ -89,7 +96,7 @@ export class ModelWarmer {
   _ready({ entry, data, want }) {
     if (this.models.has(entry.skel)) { this.assets.spine.release(entry); return; }
     try { pruneConstantBoneTimelines(data); } catch { /* not a skeleton */ }
-    let gpu = false;
+    let gpu;
     try { gpu = !!this.gpu?.warm(data); } catch { gpu = false; }
     this.models.set(entry.skel, { entry, data, gpu, want, taken: 0, spares: [] });
   }
