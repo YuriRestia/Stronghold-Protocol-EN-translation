@@ -3,7 +3,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createRegions, parseConfig, parseSocketHost, DIRECT_CONNECT_MS, DIRECT_RETRY_MS, FALLBACK_ATTEMPTS_FIRST, RECHECK_MS } from '../../public/js/regions.js';
+import { createRegions, parseConfig, DIRECT_CONNECT_MS, DIRECT_RETRY_MS, FALLBACK_ATTEMPTS_FIRST, RECHECK_MS } from '../../public/js/regions.js';
 
 const CONFIG = {
   self: 'sg', auto: true,
@@ -60,11 +60,11 @@ function pingSockets(blocked = new Set()) {
 }
 const settle = () => new Promise((done) => setTimeout(done, 0));
 
-function setup({ remoteAnswer = null, WebSocket = pingSockets(new Set(['example.com'])).WS, busy = () => false, inMatch = () => false, health = { regions: CONFIG }, local = memory() } = {}) {
+function setup({ remoteAnswer = null, WebSocket = pingSockets(new Set(['example.com'])).WS, busy = () => false, inMatch = () => false, health = { regions: CONFIG }, local = memory(), token = null } = {}) {
   const c = clock();
   const net = new FakeNet();
   const probes = [];
-  const identity = { t: null, getToken() { return this.t; }, clearToken() { this.t = null; }, saveToken(x) { this.t = x; }, loadName: () => 'Doc' };
+  const identity = { t: token, getToken() { return this.t; }, clearToken() { this.t = null; }, saveToken(x) { this.t = x; }, loadName: () => 'Doc' };
   const regions = createRegions({
     net, identity, local, session: memory(), search: '',
     socketPath: () => '/ws', secure: () => true,
@@ -77,7 +77,7 @@ function setup({ remoteAnswer = null, WebSocket = pingSockets(new Set(['example.
     },
     makeError: (code) => err(code),
     now: c.now, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout,
-    WebSocket, busy, inMatch, pageHost: () => 'page.example.com',
+    WebSocket, busy, inMatch,
   });
   net.onSwitch = () => regions.getUrl();
   if (health) regions.onHealth(health);
@@ -223,97 +223,89 @@ describe('a browser that fell back tries the socket host again', () => {
   });
 });
 
-// (fork) one server with a socket host of its own and no regions (/healthz `socket`, server/socketHost.js)
-describe('one server\'s socket host', () => {
-  const PASS = `abc.${'A'.repeat(43)}`;
-  const PASS2 = `abd.${'B'.repeat(43)}`;
-  const SINGLE = { socket: { host: 'direct.example.com', pass: PASS } };
-  const directUrl = (pass) => `wss://direct.example.com/ws?pass=${pass}`;
+// (fork) regions whose page is behind a password: the other hosts take a socket only with a pass (server/socketPass.js)
+describe('hosts behind a pass', () => {
+  const NOW = 1_000_000; // clock() starts here
+  const passUntil = (ms, c = 'A') => `${ms.toString(36)}.${c.repeat(43)}`;
+  const PASS = passUntil(NOW + 30 * 60_000);
+  const PASS2 = passUntil(NOW + 31 * 60_000, 'B');
+  const GATED = { regions: { ...CONFIG, auto: false, pass: PASS } };
+  const at = (url, p = PASS) => `${url}?pass=${p}`;
 
-  test('without regions or a socket host the socket is the page\'s own, as before', () => {
-    const { regions } = setup({ health: {} });
-    assert.equal(regions.getUrl(), null);
-    assert.equal(regions.snapshot().enabled, false);
+  test('without a pass in /healthz nothing changes: no pass in any URL, nothing stored (live)', () => {
+    const { regions, local } = setup();
+    assert.equal(regions.getUrl(), DIRECT);
+    assert.equal(local.getItem('sp.regionPass'), null);
+    assert.equal('gated' in parseConfig(CONFIG), false, 'the stored list is the same as before');
   });
 
-  test('the socket goes to the socket host with the pass; nothing of it is shown, a join is a plain request', async () => {
-    const { regions, net, probes } = setup({ health: SINGLE });
-    assert.equal(regions.getUrl(), directUrl(PASS));
-    const snap = regions.snapshot();
-    assert.equal(snap.enabled, false);
-    assert.deepEqual(snap.list, []);
-    assert.equal(snap.route, 'direct');
-    assert.deepEqual(regions.usable(), []);
-    let asked = null;
-    net.request = async (t, f) => { asked = [t, f]; return { t: 'ok' }; };
-    await regions.join('room.join', { code: 'NXYZ' });
-    assert.deepEqual(asked, ['room.join', { code: 'NXYZ' }]);
-    assert.equal(probes.length, 0);
+  test('every socket to a region carries the newest pass; the stored list never holds one', () => {
+    const { regions, local } = setup({ health: GATED });
+    assert.equal(regions.getUrl(), at(DIRECT));
+    regions.onHealth({ regions: { ...GATED.regions, pass: PASS2 } });
+    assert.equal(regions.getUrl(), at(DIRECT, PASS2));
+    assert.equal(local.getItem('sp.regionPass'), PASS2, 'kept for a reload');
+    assert.equal(local.getItem('sp.regions').includes('pass'), false);
+    assert.equal(JSON.parse(local.getItem('sp.regions')).gated, true);
   });
 
-  test('a host without a pass needs none; a bad host is no socket host', () => {
-    const { regions } = setup({ health: { socket: { host: 'direct.example.com' } } });
-    assert.equal(regions.getUrl(), 'wss://direct.example.com/ws');
-    assert.equal(parseSocketHost({ host: 'not a host', pass: PASS }), null);
-    assert.equal(parseSocketHost(null), null);
-  });
-
-  test('each /healthz brings a newer pass, used at the next connect; no pass is ever stored', () => {
-    const { regions, local } = setup({ health: SINGLE });
+  test('a join on another region and the ping test carry the pass too', async () => {
+    const ping = pingSockets();
+    const { regions, probes, net } = setup({ health: { regions: { ...CONFIG, pass: PASS } }, WebSocket: ping.WS });
+    await regions.measure();
+    assert.ok(ping.asked.length && ping.asked.every((u) => u.endsWith(`?pass=${PASS}`)), ping.asked.join(' '));
     regions.getUrl();
-    const stored = local.getItem('sp.regions');
-    regions.onHealth({ socket: { host: 'direct.example.com', pass: PASS2 } });
-    assert.equal(regions.getUrl(), directUrl(PASS2));
-    assert.equal(local.getItem('sp.regions'), stored, 'the stored list does not change with the pass');
-    assert.equal(stored.includes(PASS) || stored.includes(PASS2), false);
+    net.onSwitch = () => { regions.getUrl(); net.emit('welcome', { token: 'new-token' }); };
+    await regions.join('room.join', { code: 'NXYZ' });
+    assert.equal(probes[0].url, at('wss://us.example.com/ws'));
   });
 
-  test('a first visit: the socket opened on the page\'s host moves to the socket host once /healthz answers', () => {
-    const { regions, net } = setup({ health: null });
+  test('a return visit with a kept pass connects to the socket host at once; one about to run out is not used', () => {
+    const local = memory();
+    local.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    local.setItem('sp.regionPass', PASS);
+    assert.equal(setup({ health: null, local }).regions.getUrl(), at(DIRECT));
+    const stale = memory();
+    stale.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    stale.setItem('sp.regionPass', passUntil(NOW + 30_000));
+    assert.equal(setup({ health: null, local: stale }).regions.getUrl(), null, 'the page\'s own host');
+  });
+
+  test('no pass yet: the page\'s own host, then the socket host once /healthz brings one', () => {
+    const local = memory();
+    local.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    const { regions, net } = setup({ health: null, local });
     assert.equal(regions.getUrl(), null);
-    regions.onHealth(SINGLE);
+    regions.onHealth(GATED);
     assert.equal(net.switched, 1);
-    assert.equal(regions.getUrl(), directUrl(PASS));
-    regions.onHealth(SINGLE);
+    assert.equal(regions.getUrl(), at(DIRECT));
+    regions.onHealth(GATED);
     assert.equal(net.switched, 1, 'once');
   });
 
-  test('never out from under a room or a match: it moves at a later /healthz instead', () => {
+  test('a first visit too; but never out from under a room or a match', () => {
     let room = true;
     let match = false;
     const { regions, net } = setup({ health: null, busy: () => room, inMatch: () => match });
-    regions.getUrl();
-    regions.onHealth(SINGLE);
+    assert.equal(regions.getUrl(), null);
+    regions.onHealth(GATED);
     room = false; match = true;
-    regions.onHealth(SINGLE);
+    regions.onHealth(GATED);
     assert.equal(net.switched, 0);
     match = false;
-    regions.onHealth(SINGLE);
+    regions.onHealth(GATED);
     assert.equal(net.switched, 1);
+    assert.equal(regions.getUrl(), at(DIRECT));
   });
 
-  test('a return visit has no pass until /healthz answers: the page\'s host until then', () => {
+  test('a token\'s server is still tried without a pass, so its seat is not lost', () => {
     const local = memory();
-    local.setItem('sp.regions', JSON.stringify(parseSocketHost(SINGLE.socket)));
-    const { regions, net } = setup({ health: null, local });
-    assert.equal(regions.getUrl(), null);
-    regions.onHealth(SINGLE);
-    assert.equal(net.switched, 1);
-    assert.equal(regions.getUrl(), directUrl(PASS));
-  });
-
-  test('a socket host not reached in time: the page\'s own host, for a while, and the background check brings it back', async () => {
-    const ping = pingSockets(new Set(['direct.example.com']));
-    const { regions, net, clock: c } = setup({ health: SINGLE, WebSocket: ping.WS });
-    assert.equal(regions.getUrl(), directUrl(PASS));
-    c.advance(DIRECT_CONNECT_MS);
-    assert.equal(net.switched, 1);
-    assert.equal(regions.getUrl(), null, 'the page\'s own socket');
-    assert.equal(regions.snapshot().route, 'host');
-    ping.blocked.clear();
-    c.advance(RECHECK_MS);
-    await settle();
-    assert.ok(ping.asked.some((u) => u === directUrl(PASS)), 'the check carries the pass');
-    assert.equal(regions.getUrl(), directUrl(PASS));
+    local.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    local.setItem('sp.regionTokens', JSON.stringify({ t1: 'us' }));
+    const { regions, identity } = setup({ health: null, local, token: 't1' });
+    assert.equal(regions.getUrl(), 'wss://us.example.com/ws');
+    assert.equal(identity.t, 't1');
+    regions.onHealth(GATED);
+    assert.equal(regions.getUrl(), at('wss://us.example.com/ws'));
   });
 });

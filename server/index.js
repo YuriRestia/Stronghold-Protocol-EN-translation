@@ -93,7 +93,7 @@ import { RecordStore, recordsDirFrom, recordsMaxBytesFrom } from './records.js';
 import { MaintenanceBoard } from './maintenance.js';
 import { Presence } from './presence.js';
 import { regionConfigFrom, regionConnectSources } from './regions.js';
-import { socketHostConfigFrom, socketHostConnectSources } from './socketHost.js';
+import { socketPassConfigFrom } from './socketPass.js';
 import { PeerLink, signTicket, verifyTicket } from './peerLink.js';
 import { CrossMatch } from './crossMatch.js';
 import { GenerationWatch } from './generation.js';
@@ -220,8 +220,8 @@ export async function startServer(opts = {}) {
   const simPool = createRoomWorkerPool({ data });
   // (fork) several servers, one game (server/regions.js): off unless the operator names the regions
   const regions = opts.regions === undefined ? regionConfigFrom(process.env, log) : opts.regions;
-  // (fork) one server's own socket host and its pass (server/socketHost.js): off unless the operator sets it
-  const socketHost = opts.socketHost === undefined ? socketHostConfigFrom(process.env, log, { regions }) : opts.socketHost;
+  // (fork) the pass for region hosts that skip the page's password (server/socketPass.js): off unless the operator sets it
+  const socketPass = opts.socketPass === undefined ? socketPassConfigFrom(process.env, log) : opts.socketPass;
   const { registry, lobby, network } = createSessionStack(regions ? { ...opts, codeLetters: regions.letters } : opts, { data, log, content, plugins: roomSets, hosts, versions, versionHosts, simPool });
   // Main-thread event-loop delay sampling (server/health/eventLoop.js): opt-in with SP_LOOP_SAMPLE=1, no worker pool involved, and a
   // LOCAL log line per window (`[loop] p50=… p95=… p99=… max=… cpu=… mem=… rooms=… humans=… phase=…`) — deliberately not
@@ -321,10 +321,10 @@ export async function startServer(opts = {}) {
   const loop = createLoopStats(); // (fork) /healthz?traffic=1 `loop` and `sim`: what blocks the main thread
   // (fork) the site policy hashes this generation's rewritten import map too (shared/gen.js rewriteIndexHtml), else
   // the browser refuses /g/<gen>/'s map and the page never boots
-  const csp = process.env.SP_CSP === 'off' ? null : siteCsp(publicDir, { gen, cfAnalytics: process.env.SP_CF_ANALYTICS === '1', connectSources: [...regionConnectSources(regions), ...socketHostConnectSources(socketHost)] });
-  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, socketHost, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, trustedRuntime }));
+  const csp = process.env.SP_CSP === 'off' ? null : siteCsp(publicDir, { gen, cfAnalytics: process.env.SP_CF_ANALYTICS === '1', connectSources: regionConnectSources(regions) });
+  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, socketPass, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, trustedRuntime }));
   server.on('clientError', answerClientError);
-  const wss = attachWebSocket(server, { network, log, traffic, trafficDetail, socketHost });
+  const wss = attachWebSocket(server, { network, log, traffic, trafficDetail, socketPass });
 
   // The address actually bound. The default may fall back to IPv4; the returned host and url follow that.
   let boundHost;
