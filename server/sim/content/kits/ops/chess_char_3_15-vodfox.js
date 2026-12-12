@@ -15,7 +15,8 @@ export default {
     const tokenId = chess?.skill?.overrideTokenKey ?? (d.tokens || []).find((t) => /doll/.test(String(t))) ?? 'token_10006_vodfox_doll';
     // S1 病入膏肓 (skchr_vodfox_1, selectable on 第二期上半): 「攻击力+30%，天赋的伤害加成提升至1.4倍；持续时间无限」 — once on it stays on
     // (toggle); 溃败暗示's fragile bonus (damage_scale − 1, the 「伤害加成」) is scaled by scale_delta_to_one while it runs, as the
-    // key names it (1.33 → 1 + 0.33 × 1.4). [ASSUMED] that reading over replacing the multiplier with 1.4.
+    // key names it (1.33 → 1 + 0.33 × 1.4): the client's one template reading that key, cello_e_003_t_2, works on the
+    // distance from 1 the same way (|damage_value − 1| / scale + 1), never on the multiplier itself (client 2026-12-12).
     const S1 = selectedId(chess, d) === 'skchr_vodfox_1';
     const base = num(t0.damage_scale, 1);
     const boosted = 1 + (base - 1) * num(bb.scale_delta_to_one, 1);

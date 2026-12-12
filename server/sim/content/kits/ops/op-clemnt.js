@@ -9,7 +9,8 @@
 // passenger_mass ≤ max_passenger_mass − the rider's MASS_LEVEL (IsTargetGiantBoss, the ISOLATE-combo and TELEPORTED
 // immunities refuse it), and clemnt_s2[sync_passenger_info] adds 1 and that mass. Nothing subtracts them: a rider who
 // is released (dead, gone, no path) frees neither its slot nor its load until the next cast.
-// Still [ASSUMED]: carriage updates once per sim tick, vortex ends with the skill;
+// The vortex ends with the skill: clemnt_s2[emit_projectile] ON_BUFF_FINISH runs FinishManagedProjectiles (client
+// 2026-12-12). Still [ASSUMED]: carriage updates once per sim tick;
 // S3 first bombardment at 0.5 s, then twice at 1 s intervals, launched shots survive skill end.
 // These pending confirmations are listed in DESIGN §28.1; keep each assumption local to this kit.
 

@@ -25,9 +25,13 @@ export default {
   // S2 明日渺远不及 (35 s): 「“微尘”上限+3，立刻获得6枚“微尘”，“微尘”旋转半径扩大，攻击范围内所有其他友方单位获得相当于魔王65%攻击力的
   // 鼓舞效果，“微尘”不再碰撞友方干员，“微尘”碰撞敌方单位时造成相当于魔王攻击力220%的真实伤害，并使目标束缚3秒」: cnt + 3 motes, all of
   // them out at the cast, orbit outside_radius; a mote meeting an enemy (canTargetEnemy, flyers too) vanishes, deals atk_scale
-  // × ATK true damage and binds unmoveable_duration s, then respawns after the talent cooldown [ASSUMED, as the tier-4 kit];
-  // 鼓舞 = shared/version.js inspireStat (strongest source, after the target's own multipliers). [ASSUMED] S2's
-  // dynamic_spd 0.9 scales the talent's angular speed. At its end the normal cap returns with the motes back soonest.
+  // × ATK true damage and binds unmoveable_duration s, then respawns after the talent cooldown (tpl cetsyr_s_2 ON_BUFF_START
+  // rewrites the mote ability's next_projectile_key, cnt, final_radius, default_radius, dynamic_spd and atk_scale, never its
+  // cooldown; only S1's cetsyr_s_1[trigger_talent] writes cooldown ← talent_cool_down — client 2026-12-12);
+  // 鼓舞 = shared/version.js inspireStat (strongest source, after the target's own multipliers). S2's dynamic_spd 0.9:
+  // cetsyr_s_2 writes it into the mote ability's dynamic_spd and its end writes default_rotate_spd back; how the projectile
+  // (AroundTargetRangedAttack, `_aroundSpeed` 150, S2's projectile 0.01) turns that into speed is not decoded, so
+  // [ASSUMED] it scales the talent's angular speed. At its end the normal cap returns with the motes back soonest.
   // S3's 「“微尘”不再消失」 holds while S3 runs only.
   chess_char_5_09_a: (bb, chess, def) => {
     const t0 = talent(chess, 0), t1 = talent(chess, 1), tb = traitBb(chess), tm = talent(chess, -1);

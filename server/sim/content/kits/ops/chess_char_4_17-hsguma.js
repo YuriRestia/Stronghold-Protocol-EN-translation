@@ -6,12 +6,14 @@ import { byEnemyDamage } from '../shared/tier1.js';
 import { absoluteRangeKeys } from '../../../targeting.js';
 
 // ChannelingMeleeAttack triggerDelta (fx index skills.skchr_hsguma_3 abilities[0]). The skill blackboard has no
-// atk_scale and the index stores no _preDelay: each tick is 100 % of her current ATK, the first one a second after
-// the cast [ASSUMED], the same cadence as 煌 S3 and 莫斯提马 S2.
+// atk_scale: each tick is 100 % of her current ATK. The live prefab ([uc]skills skchr_hsguma_3, ChannelingMeleeAttack)
+// has `_triggerDelta` 1.0 and `_preDelay` 0.4 (`_specifiedPredelay` off, so get_preDelay returns that 0.4); whether only
+// the first tick waits the 0.4 is in the cast loop, not decoded: the first one a second after the cast [ASSUMED], the
+// same cadence as 煌 S3 and 莫斯提马 S2.
 const S3_INTERVAL = 1;
 // 前方一格, authored facing RIGHT. Her 1-1 grid also contains her own tile; the skill text does not, and rangeId is
-// null. rangeExtend is not applied [ASSUMED]. Ground only: damageType 1 matches her physical melee, a protector
-// cannot hit flyers, and the index stores no selector.
+// null. rangeExtend is not applied: the skill's selector range is a PhysicsRange with `_extendable` 0. Ground only: its
+// selector has `_targetMotion` 1 (WALK_ONLY), enemy side, no target cap.
 const SAW_FRONT = [[0, 1]];
 
 function sawTargets(battle, unit) {

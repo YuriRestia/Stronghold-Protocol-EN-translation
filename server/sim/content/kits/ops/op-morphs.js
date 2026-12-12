@@ -32,6 +32,22 @@ export const GHOST = 'token_10073_morphs_ghost';
 const QUEUE_EVERY = 0.1;
 /** tpl morphs_s_2[nightmare_listener] ON_BUFF_FINISH: AOEDamage `_radius` 1 around the woken enemy. */
 const WAKE_RADIUS = 1;
+/**
+ * 碰碰撞圆舞曲's target: tpl morphs_t_2 emits through the 卡尔顿's own ability MorphsGhostDeadSelector (`_useAbilityFromOther`,
+ * `_abilityOwner` BUFF_OWNER; pkgrps/btl_pfb_tokens_6 token_10073_morphs_ghost): its range `_rangeId` x-1 (range_table:
+ * the 13 tiles within 2 steps), enemies ground and air (`_targetMotion` 3), `_postFilter` RANDOM, one target; the
+ * projectile hits that target alone (projectile_chr_morphs_ghost_dead `_maxHitNum` 1). The talent's `range_radius` is read
+ * by no morphs template.
+ */
+const CRASH_RANGE = Object.freeze([[2, 0], [1, -1], [1, 0], [1, 1], [0, -2], [0, -1], [0, 0], [0, 1], [0, 2], [-1, -1], [-1, 0],
+  [-1, 1], [-2, 0]]);
+/**
+ * S3's splash: projectile_chr_morphs_s3_logic hits through two CircleRange selectors on CircleCollider2D `m_Radius` 1.5
+ * ([uc]projectiles bundle), enemies (ground and air) and her allies but herself, by collider overlap: an enemy by its
+ * 0.1 collider (foesInColliderRadius), a 卡尔顿 by its own CircleCollider2D `m_Radius` 0.25 (token_10073_morphs_ghost).
+ */
+const S3_SPLASH_RADIUS = 1.5;
+const GHOST_COLLIDER = 0.25;
 const STACK_KEY = 'morphs:stack';
 const CRASH_KEY = 'morphs:crash';
 
@@ -56,7 +72,6 @@ export default {
     const s3 = skillRec(chess, S3);
     const baseCap = num(t0.max_token_cnt, 4);
     const blockPer = num(t0.block_cnt, 1);
-    const crashRadius = num(t2.range_radius, 1.5);
 
     /** Cap while a skill that raises it is running. Existing summons stay when the skill ends. */
     const capOf = (unit) => {
@@ -108,14 +123,23 @@ export default {
     /**
      * UpgradeToken: one more stack (tpl morphs_t_1[upgrade]) on a 卡尔顿 — it heals to full (HealViaMaxHpRatio, buff
      * blackboard hp_ratio 1, charpack), blocks block_cnt more and hits once more per attack (tpl morphs_ghost_t_1[combo]).
-     * [ASSUMED] which 卡尔顿: the one with the fewest stacks, then the lowest HP, then the earliest deploySeq (the client's
-     * selector, `_necromancerUpgradeFilterType` 0, is native code not read yet). No stack cap is in the tables.
+     * Which 卡尔顿 (TryUpgradeToken's NecromancerUpgradeTokenSelector, `_necromancerUpgradeFilterType` MORPHS; GameAssembly
+     * OnPostFilter 0xA81930, comparer 0xA82950, _GetTriggerTilePriority 0xA81DE0): the candidates are shuffled
+     * (IBattleRandom.Shuffle, only when there are 2 or more), then stable-sorted by the fewest stacks of `_stackBuffKey`
+     * morphs_t_1[upgrade], then by the queued job's tile (_GetTriggerTile, the tile queue): on it first, Manhattan 1 from it
+     * next, anywhere else (or no tile) last. No stack cap is in the tables.
      */
-    const stackOne = (battle, unit) => {
+    const stackOne = (battle, unit, hint = null) => {
       const list = ghostsUp(unit);
       if (!list.length) return false;
-      const g = list.slice().sort((a, b) => (a.mem.morphsStacks ?? 0) - (b.mem.morphsStacks ?? 0)
-        || a.hp - b.hp || a.deploySeq - b.deploySeq)[0];
+      const near = (g) => {
+        if (!hint) return 2;
+        const d = Math.abs(g.tileR - hint[0]) + Math.abs(g.tileC - hint[1]);
+        return d === 0 ? 0 : d === 1 ? 1 : 2;
+      };
+      const order = list.length > 1 ? battle.rng.shuffle(list.slice()) : list.slice();
+      // Array.prototype.sort is stable, as the client's StableBubbleSort
+      const g = order.sort((a, b) => (a.mem.morphsStacks ?? 0) - (b.mem.morphsStacks ?? 0) || near(a) - near(b))[0];
       setStacks(battle, g, (g.mem.morphsStacks ?? 0) + 1);
       battle.heal(unit, g, g.s.maxHp, { ignoreHealFree: true, silent: true });
       return true;
@@ -139,7 +163,7 @@ export default {
         if (tile) makeGhost(battle, unit, tile[0], tile[1]);
         return;
       }
-      stackOne(battle, unit);
+      stackOne(battle, unit, job.hint ?? null);
     };
     const queue = (battle, unit, job) => {
       const st = stateOf(unit);
@@ -153,16 +177,17 @@ export default {
 
     /**
      * 碰碰撞圆舞曲 (tpl morphs_t_2: per layer, EmitProjectileUseAbilitySelector MorphsGhostDeadSelector → tpl
-     * morphs_t_2[damage]). [ASSUMED] the crash picks a random enemy within the talent's range_radius of the 卡尔顿, and the
-     * S3 splash uses that radius too (their selector and the S3 projectile are not read yet). Centre check, Euclidean.
-     * The crash does not refresh a crash already on that enemy (不可叠加).
+     * morphs_t_2[damage]): one random enemy of CRASH_RANGE around the 卡尔顿's tile, by the engine's tile-range rule (an
+     * enemy's 0.1 collider), sleepers included (PRTS 备注 below). The crash does not refresh a crash already on that enemy
+     * (不可叠加).
      */
     const crash = (battle, unit, ghost) => {
       const scale = num(t2.damage_scale);
       const every = num(t2.interval, 0.1);
       const dur = num(t2.damage_duration, 0.5);
-      if (!(scale > 0) || !(dur > 0) || !(crashRadius > 0)) return;
-      const foes = battle.foesInRadius(ghost.x, ghost.y, crashRadius, true);
+      if (!(scale > 0) || !(dur > 0)) return;
+      const keys = absoluteRangeKeys(CRASH_RANGE, ghost.tileR, ghost.tileC, ghost.dir, 0);
+      const foes = battle.enemiesInKeys(keys, ghost, { canHitFly: true, hitSleep: true });
       if (!foes.length) return;
       const e = battle.rng.pick(foes);
       if (!e || e.findBuff(CRASH_KEY)) return;
@@ -282,8 +307,9 @@ export default {
               const scale = num(b3['attack@splash_atk_scale']);
               if (!(scale > 0) || !target) return;
               const amount = unit.s.atk * scale;
-              const r2 = crashRadius * crashRadius + 1e-9;
-              for (const e of battle.foesInRadius(target.x, target.y, crashRadius, true)) {
+              const reach = S3_SPLASH_RADIUS + GHOST_COLLIDER;
+              const r2 = reach * reach + 1e-9;
+              for (const e of battle.foesInColliderRadius(target.x, target.y, S3_SPLASH_RADIUS)) {
                 if (e !== target && e.alive) {
                   battle.dealDamage(unit, e, { amount, type: 'arts', isSkill: true, ignoreSleep: true, tags: ['skill', 'morphs:s3splash'] });
                 }

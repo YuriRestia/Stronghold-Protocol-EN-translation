@@ -258,9 +258,16 @@ test('S3 开场召唤不超过提高后的上限，溅射，伤害转移，模�
   const expected = mu.s.atk * 1.15 * (1 - penRes / 100);
   approx(before - victim.hp, expected, 1, 'trait ×1.15 and one pen stack');
   const beside = foe(modBattle.h, 11, 4, { res: 0, hp: 200000 });
+  // MorphsGhostDeadSelector: one random enemy within range x-1 (2 steps) of the 卡尔顿's tile. `victim` (2 steps) is
+  // hidden so `beside` (1 step) is the only one left; `far` (3 steps) is outside the range
+  const far = foe(modBattle.h, 10, 7, { res: 0, hp: 200000 });
+  modBattle.h.b.addBuff(victim, { key: 'test:untargetable', flags: { untargetable: true } });
+  modBattle.h.step();          // the tile index (enemiesInKeys) sees the new enemies from the next tick
   modBattle.h.b.kill(summoned, null);
   modBattle.h.run(0.25);
-  const crashHits = modBattle.h.hooks.damaged.filter((c) => c.target === beside && c.dmg?.tags?.includes('morphs:crash'));
+  const crashes = modBattle.h.hooks.damaged.filter((c) => c.dmg?.tags?.includes('morphs:crash'));
+  assert.ok(crashes.every((c) => c.target !== far), 'no crash outside x-1');
+  const crashHits = crashes.filter((c) => c.target === beside);
   assert.ok(crashHits.length >= 1);
   approx(crashHits[0].amount, mu.s.atk * 0.19, 1, 'module crash');
   quiet(modBattle.h);
@@ -306,5 +313,28 @@ test('a 卡尔顿 rebirth at the cap becomes a stack; only this 莫菲丝 hersel
   h.run(0.2);
   assert.equal(ghosts(u).length, 3, 'no rebirth');
   h.b.rng.chance = orig;
+  quiet(h);
+});
+
+// NecromancerUpgradeTokenSelector (MORPHS; GameAssembly OnPostFilter): shuffled, then the fewest stacks, then the queued
+// tile — on it, one step from it, anywhere else
+test('at the cap a stack goes to the 卡尔顿 with the fewest stacks, the one next to the knock-out first', () => {
+  const { h, u } = field({ skill: 1 });
+  for (const [r, c] of [[10, 5], [10, 4], [9, 4], [11, 4]]) { killAt(h, r, c); h.run(0.2); }
+  assert.equal(ghosts(u).length, 4);
+  const stacks = (r, c) => ghosts(u).find((g) => g.tileR === r && g.tileC === c).mem.morphsStacks ?? 0;
+  const all = () => [[10, 5], [10, 4], [9, 4], [11, 4]].map(([r, c]) => stacks(r, c));
+  killAt(h, 10, 6);            // one step from (10, 5) only
+  h.run(0.2);
+  assert.deepEqual(all(), [1, 0, 0, 0]);
+  killAt(h, 10, 6);            // (10, 5) has more stacks now: one of the other three
+  h.run(0.2);
+  assert.equal(stacks(10, 5), 1);
+  assert.equal(all().reduce((a, b) => a + b, 0), 2);
+  const free = stacks(11, 4) === 0;
+  killAt(h, 11, 5);            // one step from (11, 4) and (10, 5)
+  h.run(0.2);
+  assert.ok(all().every((n) => n <= 1), 'fewest stacks first');
+  if (free) assert.equal(stacks(11, 4), 1, 'next to the knock-out first');
   quiet(h);
 });

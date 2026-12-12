@@ -6,8 +6,9 @@
   three skills, both talents and her SOC-X module. Her summon, the Coretton, appears when enemies fall in her range.
 - Her kit starts from the one the original Stronghold Protocol project wrote and follows the Chinese game client's own
   rules: a stacked Coretton is healed to full, hits once more per stack, and loses a stack instead of falling; summons
-  and rebirths queue one at a time and stack a Coretton when the limit is reached; S1's bonus multiplies its damage. Her
-  English texts follow arknights.wiki.gg until the global server releases her.
+  and rebirths queue one at a time and stack a Coretton when the limit is reached, choosing the one with the fewest
+  stacks, nearest the knock-out first; a falling Coretton crashes into a random enemy within 2 tiles; S3's splash
+  covers 1.5 tiles; S1's bonus multiplies its damage. Her English texts follow arknights.wiki.gg until the global server releases her.
 
 ### Fixes to custom operators from the original project
 
