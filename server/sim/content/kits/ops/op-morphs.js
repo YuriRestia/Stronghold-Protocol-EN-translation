@@ -110,12 +110,18 @@ export default {
       return g;
     };
 
-    /** Write a 卡尔顿's stack count: block +block_cnt a stack (tpl morphs_t_1[self] feeds block_cnt to TryUpgradeToken). */
+    /**
+     * Write a 卡尔顿's stack count: block +block_cnt a stack (tpl morphs_t_1[self] feeds block_cnt to TryUpgradeToken).
+     * (fork) Display: the buff carries the client's key with the count as its `look` (b.snap fxs [buff, null, n]) — the
+     * 卡尔顿's body effect token_10073_morphs_ghost_01 swaps to _02 / _03 by the stack count of morphs_t_1[upgrade]
+     * (SwitchableMultiEffectByBuffStackCnt on that prefab, CN btl_pfb_fx_token_3; render/vfx/talentfx.js stackVariant).
+     */
     const setStacks = (battle, g, n) => {
       g.mem.morphsStacks = Math.max(0, n);
       if (g.mem.morphsStacks > 0) {
         battle.addBuff(g, {
           key: STACK_KEY, mods: { blockCnt: g.mem.morphsStacks * blockPer }, persist: true, allowDead: true, refresh: 'replace', tags: ['talent'],
+          fx: 'morphs_t_1[upgrade]', fxLook: g.mem.morphsStacks,
         });
       } else if (g.findBuff(STACK_KEY)) battle.removeBuff(g, STACK_KEY);
     };

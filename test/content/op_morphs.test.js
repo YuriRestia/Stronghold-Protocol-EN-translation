@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { GHOST } from '../../server/sim/content/kits/ops/op-morphs.js';
+import { fxStateView } from '../../server/sim/snapshot.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 
 const BACKUPS = JSON.parse(readFileSync(new URL('../../data/backups.json', import.meta.url), 'utf8'));
@@ -68,7 +69,7 @@ test('莫菲丝 is fielded from a 自选 pick: kit, stats, bonds, three skills, 
   assert.equal(u.profile.dmgType, 'arts');
   assert.equal(u.profile.attack, 'ranged');
   assert.equal(u.profile.canHitFly, true);
-  // S1's 「可以攻击沉睡的敌人」 is its own damage (PRTS 备注), not her normal attacks (upstream round 109, DESIGN §37.508)
+  // S1's 「可以攻击沉睡的敌人」 is its own damage (PRTS 备注), not her normal attacks (upstream round 109, its design §37.508)
   assert.ok(!u.profile.hitSleep);
   assert.deepEqual(u.def.bonds, ['victoriaShip']);
   assert.equal(u.def.profession, 'CASTER');
@@ -282,6 +283,8 @@ test('a stack heals the 卡尔顿 to full and adds a hit per attack; a lethal hi
   killAt(h, 10, 6); h.run(0.2);   // at the cap: UpgradeToken
   assert.equal(first.mem.morphsStacks, 1);
   assert.equal(first.hp, first.s.maxHp, 'tpl morphs_t_1[upgrade]: HealViaMaxHpRatio hp_ratio 1');
+  // (fork) display: the client's buff with the stack count rides on b.snap fxs (its body effect swaps by it)
+  assert.deepEqual(fxStateView(first), [['morphs_t_1[upgrade]', null, 1]]);
   // combo: one attack = the normal hit + one more per stack
   const target = foe(h, 10, 5, { hp: 1e7, res: 0 });
   const n0 = h.hooks.damaged.filter((c) => c.source === first && c.target === target).length;
@@ -295,6 +298,7 @@ test('a stack heals the 卡尔顿 to full and adds a hit per attack; a lethal hi
   assert.ok(first.alive);
   assert.equal(first.mem.morphsStacks, 0);
   assert.equal(first.hp, first.s.maxHp);
+  assert.equal(fxStateView(first), null, 'no stack left: no row');
   quiet(h);
 });
 

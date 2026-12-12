@@ -1,6 +1,7 @@
 // 卡尔顿 (token_10073_morphs_ghost) Idle / Attack / Start / Die store one white colour key at alpha 0 on every
 // slot. The setup pose and Default are opaque, and the bone curves still move. restoreFlatHiddenAlpha puts the
-// setup alpha back so the Front mesh draws; a real fade and a one-slot hide stay authored (render/spine.js).
+// setup alpha back so the Front mesh draws — the fallback for a field without the official body effect, which the game
+// shows instead (the skeleton is marked `spFlatHidden`) —; a real fade and a one-slot hide stay authored (render/spine.js).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,6 +62,8 @@ test('卡尔顿 action clips draw at setup alpha and keep their bone curves', { 
   assert.equal(visible(before), 0, 'Idle alpha 0 hides every attachment');
   assert.equal(restoreFlatHiddenAlpha(data), true);
   assert.equal(restoreFlatHiddenAlpha(data), false, 'a second pass finds no flat hide left');
+  // (fork) marked: the game never draws this model — units.js hides it while the official body effect plays
+  assert.equal(data.spFlatHidden, true, 'the restored skeleton is marked flat-hidden');
   for (const name of ['Idle', 'Attack', 'Start', 'Die']) {
     const sk = pose(data, name, 0.4);
     assert.ok(visible(sk) > 10, `${name} draws the body`);
@@ -89,6 +92,7 @@ test('a real fade and a one-slot hide are not opened', { skip: !have && 'local s
   const die = visible(pose(fly, 'Die_2', 0.5));
   assert.equal(restoreFlatHiddenAlpha(fly), false);
   assert.equal(visible(pose(fly, 'Die_2', 0.5)), die, 'Die_2 stays authored');
+  for (const d of [necras, anchor, fly]) assert.equal(d.spFlatHidden, undefined, 'a skeleton left alone is not marked');
 });
 
 test('SpineActor restores the skeleton before the mesh is built', { skip: !have && 'local spines not extracted' }, () => {

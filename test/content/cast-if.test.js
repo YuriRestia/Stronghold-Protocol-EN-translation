@@ -1,4 +1,4 @@
-// SkillSpec castIf (upstream round 108, DESIGN §37.507): a skill's own cast condition, the client prefab's SkillTrigger
+// SkillSpec castIf (upstream round 108, its design §37.507):a skill's own cast condition, the client prefab's SkillTrigger
 // that a MANUAL skill flagged `_useTriggerInManualMode` meets before any cast. The strategy's rule only says when to try;
 // these skills still wait for a target their trigger's selector accepts (陈 S3, 艾丽妮 S2: ground only; 赤刃明霄陈 S2,
 // 艾丽妮 S3: ground or air). Upstream's test (test/kits/r108-cast-if.test.js) runs on Season 3 data, which this fork

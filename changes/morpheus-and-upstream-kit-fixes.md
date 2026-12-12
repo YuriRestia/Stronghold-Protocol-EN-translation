@@ -9,6 +9,9 @@
   and rebirths queue one at a time and stack a Coretton when the limit is reached, choosing the one with the fewest
   stacks, nearest the knock-out first; a falling Coretton crashes into a random enemy within 2 tiles; S3's splash
   covers 1.5 tiles; S1's bonus multiplies its damage. Her English texts follow arknights.wiki.gg until the global server releases her.
+- With official effects on, the Coretton looks as it does in the game: a little white cat-eared ghost (the game draws
+  its model invisible and shows this effect instead), two ghosts with one stack and three with two or more, with a puff
+  at each change. With official effects off, its model shows as before.
 
 ### Fixes to custom operators from the original project
 
@@ -55,4 +58,8 @@ Server cost: none (battle rules and data only; battles run in the players' brows
 Operator notes:
 
 - The default version's operator tables moved to CN 2.8.01 (`tools/versions/act2autochess.mjs`); its two new shop-chess
-  modules stay out (`excludeModules`). Morpheus's art and voice are not in `data/assets.json` yet.
+  modules stay out (`excludeModules`).
+- The Coretton's body effects are not in the shared effects library yet. After the merge, on the server's checkout:
+  `python tools/local-extract/extract.py --only fx --fx-set used --fx-add-only --game <client AB root>` (adds 30
+  prefabs, 15.3 MB, about 3 minutes; it also adds one enemy the library lacked)
+  [src: crew-docs/coretton-fx-stage.log, the staged run of 2026-12-12].

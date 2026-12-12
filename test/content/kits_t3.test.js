@@ -256,7 +256,7 @@ test('3_07 见行者: 惊爆射击 pushes enemies forward + stun (wall / collisi
   done(h);
 
   // 「撞到高台时晕眩时间延长」 is a highland collision (ON_COLLIDE_WITH_HIGHLAND): the field's edge on low ground stops the
-  // push but keeps the short stun (round 109, DESIGN §37.508)
+  // push but keeps the short stun (upstream round 109, its design §37.508)
   const w = makeBattle({
     defs: { enemies: { enemy_a: dummy('enemy_a', { mass: 1 }) } }, timeLimit: 30, hooks: ['statusApplied'],
     units: [{ chessId: id, row: 12, col: 9 }], enemies: [{ key: 'enemy_a', pos: [12, 10] }],

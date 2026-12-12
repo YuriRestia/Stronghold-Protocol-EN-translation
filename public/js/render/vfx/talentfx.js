@@ -56,6 +56,40 @@ const uniq = (list) => { const seen = new Set(); return list.filter((e) => { con
 const isPost = (e) => /^\w*RebornTalent\._buffs\b/.test(e.from || '');
 
 /**
+ * (fork) A view's stack count of a client buff: its b.snap fxs row of that buff (sim fxState / a buff's `fx`) — the
+ * row's `look` when it is a count (op-morphs.js writes the 卡尔顿's stacks so), 1 for a row without one, 0 without a row.
+ */
+export function stackCount(v, buff) {
+  if (!Array.isArray(v?.fxs)) return 0;
+  const row = v.fxs.find((r) => Array.isArray(r) && r[0] === buff);
+  if (!row) return 0;
+  const n = Number(row[2]);
+  return row[2] != null && Number.isFinite(n) ? Math.max(0, n) : 1;
+}
+
+/** MathUtil.CompareFP by Torappu CompareType: 0 LT, 1 LE, 2 GT, 3 GE, 4 EQUALS [src: CN dump.cs enum CompareType]. */
+const compare = (a, cmp, b) => (cmp === 0 ? a < b : cmp === 1 ? a <= b : cmp === 2 ? a > b : cmp === 3 ? a >= b : a === b);
+
+/**
+ * (fork) The effect a SwitchableMultiEffectByBuffStackCnt (effect.js `stackSwitch`) shows for `count` stacks: the
+ * first row whose compare holds, else null (the effect itself). token_10073_morphs_ghost_01: 1 → _02 (EQUALS 1),
+ * 2 and more → _03 (GE 2), 0 → itself [src: CN btl_pfb_fx_token_3 token_10073_morphs_ghost_01 `_effects`].
+ */
+export function stackVariant(sw, count) {
+  for (const r of sw?.effects || []) if (compare(count, r.cmp, r.n)) return r.key;
+  return null;
+}
+
+const VARIANT_ENTRIES = new WeakMap();
+/** A wanted loop entry played as its stack variant `key` (same placement and hold). */
+const variantEntry = (e, key) => {
+  let m = VARIANT_ENTRIES.get(e);
+  if (!m) VARIANT_ENTRIES.set(e, m = new Map());
+  if (!m.has(key)) m.set(key, Object.freeze({ ...e, key, directionType: null, slots: null }));
+  return m.get(key);
+};
+
+/**
  * (fork) Talent shields the sim keeps in a kit buff of its own — no b.snap `layers` (snapshot.js layerView sums the
  * engine's shieldHits) —, by unit: the official loop that holds while the unit has a layer, counted from the kit's fx
  * ('shield' a layer gained, 'shieldBreak' one spent; the kit sends 'shield' only below its cap). 薇薇安娜's 散华
@@ -255,6 +289,36 @@ export class TalentFx {
     U.born = false;
     U.fxShield = 0;
     U.fxLayers = null;
+    U.stacks = null;
+  }
+
+  /**
+   * (fork) Wanted loops whose prefab swaps by a buff's stack count (effect.js `stackSwitch`, the client's
+   * SwitchableMultiEffectByBuffStackCnt): the variant the count picks plays in the effect's place — the client pauses
+   * the original while it shows another — and the prefab's `_switchEffect` plays on the unit at each change (at the
+   * first look only with `onInit`). The count is read every `interval` s of battle time, as the client's Update does.
+   * The client resumes the paused original when the count falls back; here it starts again.
+   */
+  _stackSwap(U, v, want, now) {
+    const lib = this.w.ofx?.lib;
+    if (!lib || !want.size) return;
+    for (const [k, e] of [...want]) {
+      const sw = lib.def(e.key)?.stackSwitch;
+      if (!sw) continue;
+      const st = U.stacks || (U.stacks = new Map());
+      let s = st.get(k);
+      if (!s || now >= s.next) {
+        const key = stackVariant(sw, stackCount(v, sw.buff)) || e.key;
+        if (sw.switchKey && (s ? key !== s.key : sw.onInit)) this._play({ key: sw.switchKey }, v);
+        s = { key, next: now + sw.interval };
+        st.set(k, s);
+      }
+      if (s.key !== e.key) {
+        want.delete(k);
+        const ve = variantEntry(e, s.key);
+        want.set(`${ve.key}|${ve.at}`, ve);
+      }
+    }
   }
 
   /** A triggered node casts: its rows once (held rows for a cast, loops for TRIGGER_HOLD_S). */
@@ -447,7 +511,7 @@ export class TalentFx {
     if (!active) {
       if (this.wasActive) for (const U of this.units.values()) if (U) { for (const t of [...U.loops.values(), ...U.sloops.values()]) t.h.stop(); U.loops.clear(); U.sloops.clear(); }
       this.wasActive = false;
-      for (const v of views) v.officialInvuln = false;
+      for (const v of views) { v.officialInvuln = false; v.officialBody = false; }
       return;
     }
     this.wasActive = true;
@@ -462,6 +526,7 @@ export class TalentFx {
     }
     for (const v of views) {
       v.officialInvuln = false;
+      v.officialBody = false;
       const U = this.of(v);
       if (!U) continue;
       const up = v.alive !== false && !v.destroyed && !v.down;
@@ -497,6 +562,7 @@ export class TalentFx {
       }
       if (U.inv && now < U.inv.until) for (const e of U.inv.entries) want.set(`${e.key}|${e.at}`, e);
       else if (U.inv) U.inv = null;
+      this._stackSwap(U, v, want, now);
       // (a prefab that does not loop plays once while it is wanted — its record stays, so it is not started again)
       for (const [k, t] of U.loops) if (!want.has(k) || (!t.h.alive && t.e.loop)) { if (!want.has(k)) t.h.stop(); U.loops.delete(k); }
       for (const [k, e] of want) {
@@ -506,6 +572,9 @@ export class TalentFx {
       }
       // the official 无敌 loop plays on the unit: render/units.js leaves out its invulnerability ribbons (GitHub #57)
       v.officialInvuln = !!U.inv && U.inv.entries.some((e) => U.loops.get(`${e.key}|${e.at}`)?.h.alive !== false);
+      // (fork) a talent's or ability's loop plays on it: a model whose own clips hide it (the 卡尔顿: spine.js
+      // restoreFlatHiddenAlpha `flatHidden`) gives way to that effect, its body in the game (render/units.js `bodyOff`)
+      for (const t of U.loops.values()) if (t.e.loop && t.h.alive !== false) { v.officialBody = true; break; }
       for (const [k, t] of U.sloops) if (!wantS.has(k) || (!t.h.alive && t.e.loop)) { if (!wantS.has(k)) t.h.stop(); U.sloops.delete(k); }
       for (const [k, { e, s }] of wantS) {
         if (U.sloops.has(k)) continue;

@@ -710,13 +710,20 @@ function flatWhiteHide(anim, slotCount) {
  * `alpha = tex.a * vertex.a` and `rgb = tex.rgb * tex.a * vertex.rgb` (fragment of the `_USEALPHATEX_OFF` +
  * `_USEBLEED_ON` variant). The Front renderer has `pmaVertexColors` on, so a vertex alpha of 0 also zeros the rgb
  * the mesh uploads: the body would draw no pixels, and a blocking summon nobody can see is no use, so (upstream round
- * 96) the model is drawn at its setup alpha. (fork, 2026-12-12) The CN client's `SpineAnimator._ResetSetAlphaInFirstFrame`
- * (MoveNext RVA 0x64E790) only writes `m_resetAlphaCache` into the whole skeleton's `Skeleton.a` one frame in; where
- * the client undoes the slots' keyed alpha was not found in the code read. A one-slot model is left alone: 战术锚点's Idle hides its only attachment and the manifest plays Default.
+ * 96) the model is drawn at its setup alpha. (fork, 2026-12-12) The client never undoes those keys: its Spine runtime
+ * reads and applies them as written (CN GameAssembly.dll SkeletonBinary.ReadAnimation RVA 0x64415F0 builds the
+ * ColorTimeline from the RGBA8888 int, ColorTimeline.Apply RVA 0x642F970 stores slot.a), and the token's SpineAnimator
+ * plays Idle (looping), Attack and Start (Born) [src: CN btl_pfb_tokens_6 token_10073_morphs_ghost DefaultSkin
+ * `_animations`], so the model draws nothing in the game. What shows there is the looping effect its passive buff holds
+ * (token_10073_morphs_ghost_01, a sprite-sheet ghost, swapped by Morpheus's stacks). So this restored alpha is only the
+ * fallback for a field without that effect (官方特效 off, effects not installed); while the official layer draws the
+ * body, units.js hides the model (`flatHidden` + `officialBody`, render/vfx/talentfx.js). A one-slot model is left
+ * alone: 战术锚点's Idle hides its only attachment and the manifest plays Default.
  * A slot that is already transparent in the setup pose is left alone, so a form that fades out (a colour curve, or
  * one slot born at alpha 0) is not opened.
  *
- * Mutates the shared skeleton data once. Returns whether any clip changed. Safe on a test double with no slots.
+ * Mutates the shared skeleton data once and marks it (`data.spFlatHidden`). Returns whether any clip changed. Safe on
+ * a test double with no slots.
  * @param {any} data pixi-spine skeleton data
  */
 export function restoreFlatHiddenAlpha(data) {
@@ -741,6 +748,7 @@ export function restoreFlatHiddenAlpha(data) {
       if ((id >> 24) === COLOR_TIMELINE) tl.frames[4] = 1;
     }
   }
+  data.spFlatHidden = true;
   return true;
 }
 
@@ -753,6 +761,8 @@ export class SpineActor {
     const P = globalThis.PIXI;
     // before the runtime copies slot colours into the mesh (see restoreFlatHiddenAlpha)
     try { restoreFlatHiddenAlpha(spineData); } catch { /* a test double is not a skeleton */ }
+    /** (fork) The client's own clips hide this whole model (restoreFlatHiddenAlpha): units.js hides it under the official body. */
+    this.flatHidden = !!(spineData && spineData.spFlatHidden);
     this.entry = entry;
     this.roles = entry.anims || {};
     this.durations = entry.animations || {};

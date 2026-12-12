@@ -96,7 +96,7 @@ export function compileEffect(desc, lib = {}) {
     trail: new Array(n).fill(null), line: new Array(n).fill(null), subNodes: new Set(), hasPsAncestor: new Uint8Array(n),
     clips: (Array.isArray(desc?.clips) ? desc.clips : []).map(compileClip), animators: [],
     pe: null, proj: null, fxDelay: new Map(), tweeners: [], uvRot: [], lod: null, follow: null, direction: null,
-    onPlay: [], onFinish: [], switchable: null, colorMod: null, pause: null, pauses: [], materials: [], lite: [],
+    onPlay: [], onFinish: [], switchable: null, stackSwitch: null, colorMod: null, pause: null, pauses: [], materials: [], lite: [],
     textures: Array.isArray(desc?.textures) ? desc.textures : [], meshes: Array.isArray(desc?.meshes) ? desc.meshes : [],
     stats: desc?.stats || {}, refs: Array.isArray(desc?.refs) ? desc.refs : [],
   };
@@ -173,6 +173,24 @@ export function compileEffect(desc, lib = {}) {
         case 'SwitchableBackEffect': def.switchable = { ...(def.switchable || {}), back: f._backEffect ? String(f._backEffect).toLowerCase() : null }; break;
         case 'SwitchableRightEffect': def.switchable = { ...(def.switchable || {}), right: f._rightEffect ? String(f._rightEffect).toLowerCase() : null, reverse: on(f._reverseLeftRight) }; break;
         case 'SwitchableEffectByFaceDirection': def.switchable = { ...(def.switchable || {}), up: f._upEffect ? String(f._upEffect).toLowerCase() : null, down: f._downEffect ? String(f._downEffect).toLowerCase() : null, left: f._leftEffect ? String(f._leftEffect).toLowerCase() : null }; break;
+        // (fork) SwitchableMultiEffectByBuffStackCnt: by the owner's stack count of `_buffKey`, the first `_effects` row
+        // whose compare holds replaces this effect (the client pauses this one, SetPausedByOthers, and creates that one;
+        // `_switchEffect` plays at each change, at the first look too with `_playSwitchEffectOnInit`; checked every
+        // `_updateInterval` s) [src: CN GameAssembly.dll SwitchableMultiEffectByBuffStackCnt._UpdateEffectWithBuffStackCnt
+        // RVA 0x12D2370 → Entity.GetBuffStackCount, MathUtil.CompareFP; _TryPlaySwitchEffect RVA 0x12D2220]. The 卡尔顿's
+        // body token_10073_morphs_ghost_01: _02 at 1 stack, _03 from 2 (render/vfx/talentfx.js stackVariant)
+        case 'SwitchableMultiEffectByBuffStackCnt':
+          if (f._buffKey) {
+            def.stackSwitch = {
+              buff: String(f._buffKey),
+              effects: (Array.isArray(f._effects) ? f._effects : []).filter((x) => x && x.effect)
+                .map((x) => ({ key: String(x.effect).toLowerCase(), n: num(x.stackCnt, 0), cmp: num(x.compareType, 4) | 0 })),
+              switchKey: f._switchEffect ? String(f._switchEffect).toLowerCase() : null,
+              onInit: on(f._playSwitchEffectOnInit),
+              interval: Math.max(0, num(f._updateInterval, 0)),
+            };
+          }
+          break;
         case 'ColorModifier': if (Array.isArray(f._color)) def.colorMod = f._color.map((x) => num(x, 1)); break;
         // PauseAnotherEffect (§33.11): while this effect plays it pauses its owner's effects of the key `_effect` (after
         // `_preDelay`): 泥岩's shield layers (mudrok_buff_01_start pauses _02 and _03), 塑心 S3's range over her talent's aura

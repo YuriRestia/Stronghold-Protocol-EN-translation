@@ -1038,6 +1038,8 @@ export class UnitView {
     this.root.addChild(this.body);
     this.ribbons = null;                 // the invulnerability ribbons (InvulnRibbons), made the first time it is invulnerable
     this.officialInvuln = false;         // the official 无敌 loop plays on it (render/vfx/talentfx.js): no ribbons then
+    this.officialBody = false;           // (fork) a talent's / ability's official loop plays on it (talentfx.js sync)
+    this.bodyOff = false;                // (fork) its model gives way to that loop: a model the client never shows (spine.js flatHidden)
     this.fallback = new P.Sprite(P.Texture.EMPTY);
     this.fallback.anchor.set(0.5, 1);
     this.body.addChild(this.fallback);
@@ -2356,8 +2358,12 @@ export class UnitView {
       // a pose that cannot change (a knocked-out operator lying in its held Die pose, a frozen model) is neither re-posed
       // nor redrawn — it would draw the same pixels again; the actor's clock still runs
       const held = !clipFlip && this.actor.poseHeld();
+      // (fork) a model whose own clips hide every slot (the 卡尔顿: spine.js restoreFlatHiddenAlpha, `flatHidden`) draws
+      // nothing in the game; while the official layer plays its body (its passive buff's loop, talentfx.js
+      // `officialBody`) it is posed but not drawn — without that layer it keeps the restored setup alpha
+      this.bodyOff = !!(this.actor.flatHidden && this.officialBody);
       // (an impostor needs its box: while its model's clips are still being measured the unit is drawn directly)
-      if (interval > 0 && this.ctx.renderer && this._impBox()) {
+      if (!this.bodyOff && interval > 0 && this.ctx.renderer && this._impBox()) {
         if (clipFlip && this.imp) this.imp.dirty = true;   // masks on / off: the slot is redrawn either way
         this._updateImpostor(sc, flip, tint, animDt, interval, held);
       } else {
@@ -3091,7 +3097,7 @@ export class UnitView {
   /** Draw the skeleton itself this frame (no impostor, or bypassing it): posed by `animDt` unless `held` / `posed`. */
   _drawDirect(sc, flip, tint, animDt, held, posed = false) {
     const sp = this.actor.spine;
-    sp.alpha = this.swapT;
+    sp.alpha = this.bodyOff ? 0 : this.swapT;
     sp.scale.set(sc * flip, sc * this.modelKY);
     if (!posed) {
       if (held) this.actor.clock += animDt;
