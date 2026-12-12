@@ -330,7 +330,8 @@ export class OfficialFx {
       };
       for (let i = 0; i < def.n; i++) {
         const r = def.psr[i];
-        if (r && r.enabled && r.mode !== 'none') { add(r.mode === 'mesh' ? 'mesh' : 'quad', r.mats[0]); if (def.ps[i]?.trail) add('strip', r.mats[1]); }
+        // render mode None: no particle program, its trails' strip still (effect.js gather)
+        if (r && r.enabled) { if (r.mode !== 'none') add(r.mode === 'mesh' ? 'mesh' : 'quad', r.mats[0]); if (def.ps[i]?.trail) add('strip', r.mats[1]); }
         for (const x of [def.mesh[i]]) if (x) for (const mi of x.mats) add('mesh', mi);
         for (const x of [def.skinned[i], def.trail[i], def.line[i]]) if (x) for (const mi of x.mats) add('strip', mi);
       }

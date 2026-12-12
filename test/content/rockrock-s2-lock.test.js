@@ -187,6 +187,19 @@ for (const id of ['chess_char_2_10_a', 'chess_char_2_10_b']) {
     assert.ok(u.s.flags.stun, 'stopping during overload keeps the existing post-overload stun');
     done(h);
   });
+
+  // (fork, 2026-12-13) Display only: the client's overload buff rockr_s_2[overload] (b.snap fxs) exists from the half of
+  // the duration to the skill's end; render/vfx/skills.js STATE_BUFFS holds its loop and plays its end burst from it.
+  test(`${id} S2: the overload buff row shows only while the overload lasts`, () => {
+    const { h, u } = setup(id, { stationaryLock: true });
+    const rows = () => (h.b.snapshot().fxs || []).filter((r) => r[0] === u.id).map((r) => r[1]);
+    assert.deepEqual(rows(), [], 'no overload row at the cast');
+    assert.ok(h.runUntil(() => u.mem.rockOver, 40));
+    assert.deepEqual(rows(), ['rockr_s_2[overload]'], 'the row from the overload on');
+    assert.ok(h.runUntil(() => !u.skill.active, 40));
+    assert.deepEqual(rows(), [], 'gone when the skill ends');
+    done(h);
+  });
 }
 
 for (const moduleId of ['none', 'uniequip_002_rockr']) {
