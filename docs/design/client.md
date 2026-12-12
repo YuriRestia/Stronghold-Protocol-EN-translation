@@ -124,6 +124,12 @@ the midpoint pose by more than `BAKE_TOL_PX` (1 skeleton px) or `BAKE_TOL_M` (0.
 (`app.js BAKE_FRAME_MS`), the warm-up queues each readied model's role clips during prep. Memory: at most
 `BAKE_MAX_BYTES` (48 MB; past it a clip poses the exact way), a skeleton data unused for 60 s let go. Crossfades, a clip
 not baked yet, pixi-spine's CPU path: the exact pose, as before. Dev: `battle-perf.html &bake=0` (`settings.bakeAnims`).
+(fork, 2026-12-13, §37.125) Such a unit's deformed slots that its clip keys are drawn from the clip's deform keyframes,
+held once in the model's weights texture (`spinegpu.js Model.deformFrames`): per slot a frame the two keyframes and the
+curve's weight (`deformKeys`, as spine-core's DeformTimeline picks them; the slot's third texel) and the shader blends
+them; the CPU still applies the deform timeline for bounds, clipping and mounts. Otherwise a slot's deform values are
+copied into the frame's deform texture (`deformValues`: an unweighted mesh's as positions). Dev:
+`spine-gpu-compare.html` `run({ bake, deformKeys })`.
 
 (fork, 2026-12-13, §37.122) The 3D board builds nothing in a frame that it can build ahead: the first board's three.js
 programs compile in the background (`compileAsync`; the board is drawn once they are, at most 2 s), an official scene

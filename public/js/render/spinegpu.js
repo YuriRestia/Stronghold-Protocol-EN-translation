@@ -20,7 +20,7 @@
 //   gpu.adopt(actor)                            // a SpineActor's Spine draws through the GPU from now on (false: kept)
 //   gpu.stats() ; gpu.destroy()
 
-import { buildSkinTables, deformOffsets, unpackRaw, VERT_FLOATS } from './spineskin.js';
+import { buildSkinTables, deformValues, unpackRaw, VERT_FLOATS } from './spineskin.js';
 import { bakeOf, applyBaked } from './spinebake.js';
 
 const ROW = 1024;            // texels per row of the data textures
@@ -32,6 +32,11 @@ const DATA_RING = 8;
 const MAX_PAGES = 12;        // 16 units (Pixi's own batch cap) minus the data units; more → pixi-spine draws it
 const STENCIL_BIT = 0x80;    // a bit Pixi's masks (stencil levels 1, 2, …) do not reach in a field view
 const CLIPPING = 6;          // spine-core 3.8 AttachmentType.Clipping
+// (fork) the deform keyframes held in the models' weights textures at most (texels, RGBA32F: 32 MB); past it a slot's
+// deform is copied each frame as before
+const DEFORM_TEXELS_MAX = 1 << 21;
+let deformTexels = 0;
+const SLOT_TEXELS = 3;       // a slot's texels a frame: colour; deform base and absolute flag; baked deform frames A, B, weight
 const A_W = 0, A_UV = 1;     // attribute locations (bound before linking: one VAO serves every page count)
 
 const VS = `#version 300 es
@@ -53,15 +58,21 @@ out float vPage;
 ivec2 at(int i) { return ivec2(i & ${ROW - 1}, i >> ${ROW_SHIFT}); }
 void main(void) {
   int start = int(aW.x), n = int(aW.y), rel = int(aW.z);
-  int s = uSlotBase + 2 * int(aW.w);
+  int s = uSlotBase + ${SLOT_TEXELS} * int(aW.w);
   vColor = texelFetch(uSlots, at(s), 0);
-  int def = int(texelFetch(uSlots, at(s + 1), 0).x);
+  vec4 sd = texelFetch(uSlots, at(s + 1), 0);   // this frame's deform base (uDeform); .y = 1: absolute (an unweighted mesh's positions)
+  vec4 sb = texelFetch(uSlots, at(s + 2), 0);   // (fork) baked deform: keyframes A and B (uWeights texels), their blend weight
+  int def = int(sd.x), ka = int(sb.x), kb = int(sb.y);
+  bool absDef = sd.y > 0.5;
   vec2 p = vec2(0.0);
   for (int k = 0; k < ${MAX_WEIGHTS}; k++) {
     if (k >= n) break;
     vec4 w = texelFetch(uWeights, at(start + k), 0);
     vec2 l = w.yz;
-    if (def >= 0) l += texelFetch(uDeform, at(def + rel + k), 0).xy;
+    if (ka >= 0) {
+      vec2 dv = mix(texelFetch(uWeights, at(ka + rel + k), 0).xy, texelFetch(uWeights, at(kb + rel + k), 0).xy, sb.z);
+      l = absDef ? dv : l + dv;
+    } else if (def >= 0) { vec2 dv = texelFetch(uDeform, at(def + rel + k), 0).xy; l = absDef ? dv : l + dv; }
     int b = uBoneBase + 2 * int(w.x);
     vec4 m = texelFetch(uBones, at(b), 0);
     vec2 t = texelFetch(uBones, at(b + 1), 0).xy;
@@ -101,6 +112,48 @@ const CLIP_FS = `#version 300 es
 precision mediump float;
 out vec4 o;
 void main() { o = vec4(0.0); }`;
+
+/** (fork) A clip's deform timelines: slot index → (attachment → timeline). */
+const deformTimelines = new WeakMap();
+function deformIndex(anim) {
+  let byClip = deformTimelines.get(anim);
+  if (byClip) return byClip;
+  byClip = new Map();
+  for (const tl of anim.timelines || []) {
+    if (!tl || !tl.frameVertices || !tl.attachment || !Number.isInteger(tl.slotIndex)) continue;
+    let bySlot = byClip.get(tl.slotIndex);
+    if (!bySlot) byClip.set(tl.slotIndex, bySlot = new Map());
+    bySlot.set(tl.attachment, tl);
+  }
+  deformTimelines.set(anim, byClip);
+  return byClip;
+}
+
+/**
+ * (fork, 2026-12-13) A deformed slot of a unit posed from clip `anim`'s bake this frame. When `anim` keys the slot's
+ * attachment (its deform attachment, as spine-core 3.8 matches it), the two keyframes around clip time `t` and their
+ * weight — what DeformTimeline.apply computes for track 0 alone at full weight, slot.deform = prev + (next − prev) × the
+ * curve's percent — go into out[o], out[o + 1] (the keyframes' first texels in the model's weights texture, held by
+ * Model.deformFrames) and out[o + 2]; the shader blends them. False: not keyed by it, or not held — copied as before.
+ */
+export function deformKeys(m, anim, slot, att, d, t, out, o) {
+  const tl = deformIndex(anim).get(slot.data.index)?.get(att.deformAttachment || att);
+  if (!tl || !slot.bone.active) return false;
+  const fr = tl.frames, F = fr ? fr.length : 0;
+  if (!F || !(t >= fr[0])) return false;
+  const E = d.unweighted ? d.vCount : d.wCount;
+  const first = m.deformFrames(tl, E);
+  if (first == null) return false;
+  if (m.framesDirty >= 0) dirtyModels.add(m);
+  if (t >= fr[F - 1]) { out[o] = out[o + 1] = first + (F - 1) * E; out[o + 2] = 0; return true; }
+  let lo = 0, hi = F - 1;   // fr[lo] <= t < fr[hi] (spine-core's binarySearch: the first frame after t)
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fr[mid] <= t) lo = mid; else hi = mid; }
+  out[o] = first + lo * E; out[o + 1] = first + hi * E;
+  out[o + 2] = tl.getCurvePercent(lo, 1 - (t - fr[hi]) / (fr[lo] - fr[hi]));
+  return true;
+}
+/** (fork) Models with deform keyframes not uploaded yet (SpineGpu._upload). */
+const dirtyModels = new Set();
 
 /** Whether a Pixi renderer can run the GPU path (WebGL2). */
 export function spineGpuSupported(renderer) {
@@ -221,12 +274,48 @@ class Model {
     this.weights.ensure(this.t.weightCount);
     this.weights.buf.set(this.t.weights);
     this.weights.upload(gl, 0, Math.max(1, this.t.weightCount));
+    this._resetFrames();
+  }
+  /** (fork) No deform keyframes held (a new weights texture). */
+  _resetFrames() {
+    deformTexels -= this.frameTexels || 0;
+    this.frames = new Map();       // deform timeline → texel of its first keyframe in `weights` (null: not held)
+    this.frameEnd = this.t.weightCount;   // the next free texel after the weights
+    this.frameTexels = 0;
+    this.framesDirty = -1;         // the first texel not uploaded yet (−1: all up)
+  }
+  /**
+   * (fork, 2026-12-13) The texel of a deform timeline's first keyframe in this model's weights texture, its keyframes
+   * appended there on first use (one texel per entry, .xy: an unweighted mesh's bone-space positions, a weighted one's
+   * offsets — spine-core 3.8 keeps them so; frame f at first + f × entries) and uploaded with the frame's data
+   * (SpineGpu._upload). Null past DEFORM_TEXELS_MAX in all or for an empty timeline.
+   */
+  deformFrames(tl, entries) {
+    let at = this.frames.get(tl);
+    if (at !== undefined) return at;
+    const F = tl.frames ? tl.frames.length : 0, fv = tl.frameVertices;
+    const need = F * entries;
+    if (!F || !fv || fv.length < F || deformTexels + need > DEFORM_TEXELS_MAX) { this.frames.set(tl, null); return null; }
+    at = this.frameEnd;
+    this.weights.ensure(at + need);
+    const B = this.weights.buf;
+    for (let f = 0; f < F; f++) {
+      const v = fv[f], o = (at + f * entries) * 4;
+      if (!v || v.length < entries * 2) { this.frames.set(tl, null); return null; }
+      for (let k = 0; k < entries; k++) { B[o + k * 4] = v[k * 2]; B[o + k * 4 + 1] = v[k * 2 + 1]; B[o + k * 4 + 2] = 0; B[o + k * 4 + 3] = 0; }
+    }
+    this.frameEnd = at + need;
+    this.frameTexels += need; deformTexels += need;
+    if (this.framesDirty < 0 || at < this.framesDirty) this.framesDirty = at;
+    this.frames.set(tl, at);
+    return at;
   }
   drop(gl) {
     if (gl && this.vao) { gl.deleteVertexArray(this.vao); gl.deleteBuffer(this.vbo); }
     this.vao = null; this.vbo = null;
     if (this.weights) this.weights.drop(gl);
     this.weights = null;
+    if (this.frames) this._resetFrames();
   }
 }
 
@@ -242,6 +331,7 @@ class SpineGpu {
     this.programs = new Map();   // page count → { prog, u }
     this.building = new Map();   // page count → { prog, vs, fs }: a program warm() started, linked on first use
     this.bakeOn = true;          // (fork) baked bone poses (render/spinebake.js); app.js settings.bakeAnims false turns them off
+    this.deformKeysOn = true;    // (fork) a baked unit's deforms drawn from its clip's keyframes (deformKeys); dev compare: off
     this.clipProg = null;
     this.bones = new DataTexture(4, DATA_RING); this.slots = new DataTexture(4, DATA_RING); this.deform = new DataTexture(2, DATA_RING);
     // (fork, 2026-12-13) the index buffer keeps every draw list a unit has drawn (_list), each written and uploaded once:
@@ -263,7 +353,7 @@ class SpineGpu {
     this.at = { bones: 0, slots: 0, deform: 0, idx: 0 };       // this frame's cursors (texels / indices)
     this.sent = { bones: 0, slots: 0, deform: 0, idx: 0 };     // what is uploaded already
     this.blend = P.utils.premultiplyBlendMode;
-    this.counts = { frames: 0, units: 0, draws: 0, flushes: 0, fallback: 0, models: 0 };
+    this.counts = { frames: 0, units: 0, draws: 0, flushes: 0, fallback: 0, models: 0, deformKeyed: 0, deformCopied: 0 };
     this._prerender = { prerender: () => this._newFrame() };
     this._ctx = { contextChange: () => this._lost() };
     renderer.runners.prerender.add(this._prerender);
@@ -327,11 +417,17 @@ class SpineGpu {
     // guard (render/spine.js) can hide one for the frame
     // (fork) the bones from the clip's baked poses where that is exact (render/spinebake.js), else posed as spine-core poses
     const bake = this.bakeOn ? bakeOf(sp.spineData, sp.skeleton && sp.skeleton.constructor) : null;
+    const g = sp.__gpu;
     sp.update = function update(dt) {
       this.state.update(dt);
       if (!applyBaked(this.state, this.skeleton, bake)) {
         this.state.apply(this.skeleton);
         this.skeleton.updateWorldTransform();
+        g.dAnim = null;
+      } else {
+        // (fork) the clip and its time this frame: the deforms it keys can be drawn from its keyframes (_pack)
+        const e = this.state.tracks[0];
+        g.dAnim = e.animation; g.dTime = e.getAnimationTime();
       }
       const slots = this.skeleton.slots;
       for (let i = 0; i < slots.length; i++) { const b = boxes[i]; if (b) b.visible = !!slots[i].attachment; }
@@ -495,7 +591,10 @@ class SpineGpu {
     at.bones += bones.length * 2;
     // slots in draw order
     const slots = sk.slots, slotBase = at.slots;
-    at.slots += slots.length * 2;
+    at.slots += slots.length * SLOT_TEXELS;
+    // (fork) a unit posed from its clip's bake this frame (sp.update): that clip's deform keys can be drawn from the
+    // weights texture (deformKeys) instead of copying the slot's deform
+    const bakedClip = this.deformKeysOn ? g.dAnim || null : null, bakedT = g.dTime;
     this.slots.ensure(at.slots);
     const S = this.slots.buf;
     const order = sk.drawOrder, boxes = sp.slotContainers || [];
@@ -518,18 +617,26 @@ class SpineGpu {
           if (clipOn && !clipEnd) { put(-2 - slot.data.index, null); clipEnd = att.endSlot && att.endSlot !== slot.data ? att.endSlot : TO_END; continue; }
         } else {
           const d = t.drawables.get(att);
-          const so = (slotBase + slot.data.index * 2) * 4;
+          const so = (slotBase + slot.data.index * SLOT_TEXELS) * 4;
           const pm = m.pm[d ? d.page : 0];
           if (d && slotColor(tint, slot.color, att.color, wa * slot.color.a * (att.color ? att.color.a : 1), pm, S, so)) {
             // deform (spine-core 3.8: slot.deform holds this attachment's values when it is deformed)
             const def = slot.deform;
+            S[so + 8] = -1;
             if (def && def.length && d.att.vertices && def.length >= (d.unweighted ? d.vCount : d.wCount) * 2) {
-              const base = at.deform;
-              at.deform += d.wCount;
-              this.deform.ensure(at.deform);
-              deformOffsets(d, def, this.deform.buf, base, 2);
-              S[so + 4] = base;
-            } else S[so + 4] = -1;
+              S[so + 5] = d.unweighted ? 1 : 0;   // .y = 1: an unweighted mesh's values are positions, not offsets
+              if (bakedClip && deformKeys(m, bakedClip, slot, att, d, bakedT, S, so + 8)) {
+                S[so + 4] = -1;
+                this.counts.deformKeyed++;
+              } else {
+                const base = at.deform;
+                at.deform += d.wCount;
+                this.deform.ensure(at.deform);
+                deformValues(d, def, this.deform.buf, base);   // (fork) the values as they are, one copy
+                S[so + 4] = base;
+                this.counts.deformCopied++;
+              }
+            } else { S[so + 4] = -1; S[so + 5] = 0; }
             put(d.gid * 256 + (this.blend[pm ? 1 : 0][slot.blendMode | 0] & 255), d);
           }
         }
@@ -586,6 +693,12 @@ class SpineGpu {
 
   _upload() {
     const gl = this.gl, a = this.at, s = this.sent;
+    // (fork) deform keyframes newly held in models' weights textures (Model.deformFrames): once each
+    for (const m of dirtyModels) {
+      if (m.weights && m.framesDirty >= 0) m.weights.upload(gl, m.framesDirty, m.frameEnd);
+      m.framesDirty = -1;
+    }
+    dirtyModels.clear();
     this.bones.upload(gl, s.bones, a.bones); s.bones = a.bones;
     this.slots.upload(gl, s.slots, a.slots); s.slots = a.slots;
     if (a.deform > s.deform) { this.deform.upload(gl, s.deform, a.deform); s.deform = a.deform; }

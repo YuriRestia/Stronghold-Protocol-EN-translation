@@ -300,7 +300,11 @@ function stageMeans(list) {
     for (const f of list) for (const [k, v] of Object.entries(f[key])) acc[k] = (acc[k] || 0) + v;
     return Object.entries(acc).map(([k, v]) => [k, r2(v / Math.max(1, list.length))]).sort((a, b) => b[1] - a[1]).slice(0, 14);
   };
-  return { inRaf: sum('inRaf'), between: sum('between') };
+  // fnIn: the leaf functions inside the frame (self time), the 24 largest
+  const fns = {};
+  for (const f of list) for (const [k, v] of Object.entries(f.fnIn)) fns[k] = (fns[k] || 0) + v;
+  const fnIn = Object.entries(fns).map(([k, v]) => [k, r2(v / Math.max(1, list.length))]).sort((a, b) => b[1] - a[1]).slice(0, 24);
+  return { inRaf: sum('inRaf'), between: sum('between'), fnIn };
 }
 
 /** The pose counts of a phase (its last bakeStats sample less the one before it) and the bakes held at its end. */
