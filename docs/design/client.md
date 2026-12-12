@@ -773,6 +773,17 @@ last frame. Behind the card, the prefab's own background `settleCard/card_bg` (g
 square on the top strip is the strip sprite's own (`unfinish_bg` dark, `complete_up_bg` teal), so our teal pin gives way, as do our header's STRONGHOLD PROTOCOL text and seat number (the strip prints its own text).
 Without those sprites or WebGL2 the card keeps its CSS entrance; under reduced motion it shows the last frame.
 
+(fork) **The shop corner and the shared deck** (GitHub #132; the user's picks "B" and "3" of 2026-12-12, crew-docs
+`shop-buttons-options.md` / `deck-screen-options.md`). Above the shop bar, right-aligned, two lines (`ui/shopBar.js`,
+`css/screens/game-shop.css`): 剩余可放置角色 with the fork's 牌库 button before it — a slim button of the counter's
+height —, then 冻结 and 刷新 in one row, the official row [src: docs/research/06-multiplayer-ux.md §11.2]. 牌库 opens
+共享牌库 (`ui/deck.js`): a grid of a row per class (the game's class order) and a column per tier I–VI headed by the
+tier's copies left / in all; each operator a portrait in its cell, by name, with its copies left, ringed mint (half or
+more of its stock left), grey (under half), amber (under a quarter) or none and darkened (none left), a key under the
+grid (the four bands are the fork's reading aid, shown in the picked mock-up, not a game rule); the name and left /
+total in its tooltip and accessible name. The test browser clicks 牌库 only after the HUD's entry has stopped sliding the shop
+(`test/ui/deck.e2e.test.js`).
+
 盟约栏支持「收起／展开盟约」（GitHub #142）：收起时隐藏完整列表并关闭由列表打开的浮层，让原图标区域的指针事件到达棋盘，只保留至少 44×44 CSS px 的恢复按钮。折叠状态在本局阶段变化、观看队友时保留；展开后仍按当前观看对象显示最新盟约。按钮支持 Enter / Space，聚焦按钮时 Space 不触发准备或暂停。
 
 A bond the mode never activates (标准: official `inactiveBondIdList`) reads 本局禁用 on shop / reward cards (struck through), detail chips and the popup — no 在场 count, no 当前效果 (§21.7); a strategy built around one carries a 本局禁用 tag and note in the strategy draft and stays selectable (bands.json `bondIds`, §21.26).
