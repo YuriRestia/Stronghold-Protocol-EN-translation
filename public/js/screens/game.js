@@ -1600,6 +1600,9 @@ function MatchScreen() {
   const [spPeek, setSpPeek] = useState(false);
   const choosing = !!sp || !!personalChoice;
   useEffect(() => { if (!choosing) setSpPeek(false); }, [choosing]);
+  // (fork, 2026-12-13) b.next: the models of the field the battle-end pause leads into (a 联防 relay), readied during
+  // the pause (render/warm.js through the view's warm) instead of in that field's first frames
+  useEffect(() => net.on('b.next', (msg) => { if (view && Array.isArray(msg?.models)) view.warm?.(msg.models.slice(0, 32)); }), [view]);
   const statsSeqRef = useRef(0);
   useEffect(() => net.on('m.unitStats', (msg) => {
     if (!msg || msg.seq !== statsSeqRef.current || !Array.isArray(msg.units)) return;

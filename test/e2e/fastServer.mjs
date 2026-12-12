@@ -108,14 +108,27 @@ if (!process.env.NODE_TEST_CONTEXT) {
       });
     }
 
+    // the forced relay is planned at the battle-end pause's start (_relayHint, the pages' b.next as a real relay's)
+    // and opened at its end (_afterCombat)
+    _relayHint() {
+      if (!forceRelay || this._relayStarted || this._forcedPlan) { super._relayHint(); return; }
+      this._forcedPlan = this._planForced();
+      super._relayHint(this._forcedPlan);
+    }
+
     _afterCombat() {
       if (!forceRelay || this._relayStarted || this.phase !== 'COMBAT') { super._afterCombat(); return; }
       this._relayStarted = true;
-      const humans = this.order.filter((ps) => !ps.isBot && ps.alive);
-      const helpers = humans.slice(0, 2), leakers = humans.slice(2, 4);
+      const plan = this._forcedPlan || this._planForced();
       // every player stands as a perfect clear with nothing carried (the relay fields the helpers' boards fresh)
       this.lastResults = new Map(this.alivePlayers().map((ps) => [ps.playerId,
         { killed: 0, total: 0, leaked: [], perfect: true, layerGains: {}, coins: 0, damageDealt: 0, unitsEnd: [], unitStats: [] }]));
+      this.startUnite(plan);
+    }
+
+    _planForced() {
+      const humans = this.order.filter((ps) => !ps.isBot && ps.alive);
+      const helpers = humans.slice(0, 2), leakers = humans.slice(2, 4);
       // the enemies: the leakers' own battles' waves (this round's enemy kinds, as a real relay's leaks are), in spawn
       // order, alternating between the leakers, up to the capture's count
       const want = forceRelay.reduce((a, s) => a + Math.max(1, s.count || 1), 0);
@@ -130,7 +143,7 @@ if (!process.env.NODE_TEST_CONTEXT) {
       });
       const leaked = [];
       for (let i = 0; leaked.length < want && queues.some((q) => i < q.length); i++) for (const q of queues) if (i < q.length && leaked.length < want) leaked.push(q[i]);
-      this.startUnite({ helpers, leakers, leaked, notReentered: new Map() });
+      return { helpers, leakers, leaked, notReentered: new Map() };
     }
 
     startRound(r) {

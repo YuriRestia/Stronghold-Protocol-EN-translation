@@ -116,7 +116,15 @@ const INJECT = `(() => {
     try {
       const s = globalThis.__SP_VIEW__?.raw?.stats?.(), o = s?.officialFx;
       // the official effects of the last frame: effects, live particles, systems drawing, draw calls, GPU / CPU quads
-      if (s) M.units.push([performance.now(), s.units, s.bake || null, o ? [o.effects, o.particles, o.systems, o.draws, o.gpuQuads, o.cpuQuads] : null]);
+      if (s) M.units.push([performance.now(), s.units, s.bake || null, o ? [o.effects, o.particles, o.systems, o.draws, o.gpuQuads, o.cpuQuads] : null, s.warm || null]);
+      // the warm-up's calls (render/warm.js via view.warm: the relay hint's b.next among them), when and with what
+      const raw = globalThis.__SP_VIEW__?.raw;
+      if (raw && raw.warm && !raw.__warmLogged) {
+        raw.__warmLogged = true;
+        const w = raw.warm;
+        M.warmCalls = [];
+        raw.warm = function (list) { if (M.warmCalls.length < 40) M.warmCalls.push([performance.now(), (list || []).length, (list || []).slice(0, 16).map((x) => (Array.isArray(x) ? x[0] : x))]); return w.call(this, list); };
+      }
     } catch { /* no view yet */ }
   }, 1000);
   let last = '';
@@ -219,6 +227,7 @@ async function lightPlayer(base, name, code) {
       if (m.t === 'error') w.reject(new Error(`${name}: ${m.code} ${m.detail || ''}`)); else w.resolve(m);
     }
     if (m.t === 'welcome') me = m.playerId;
+    if (m.t === 'b.next' && nextHints.length < 8 && name === 'Doctor1') nextHints.push({ at: Math.round(performance.now()), models: (m.models || []).length });
     if (m.t === 'b.start' && m.spec?.kind === 'normal' && ownKinds.size < 64) for (const s of m.spec.spawns || []) if (s.enemyKey) ownKinds.add(s.enemyKey);
     if (m.t === 'b.start' && m.spec?.kind === 'unite' && !relays.has(m.battleId)) {
       relays.set(m.battleId, { enemies: (m.spec.spawns || []).reduce((a, s) => a + (s.count || 1), 0), helpers: (m.spec.players || []).map((p) => p.playerId),
@@ -341,6 +350,8 @@ const kits = Array.from({ length: SEATS }, (_, i) => boards[i % boards.length]);
 const relays = new Map();
 /** --relay: the enemy kinds of the round's own battles (what a helper's page has seen before the relay) */
 const ownKinds = new Set();
+/** --relay: the b.next hints one light Doctor got (the relay's models named at the battle-end pause, unitePhase.js) */
+const nextHints = [];
 let srv = null, browser = null, userDataDir = null, page = null;
 const players = [];
 try {
@@ -440,10 +451,12 @@ try {
     step('relay');
   }
   await sleep(BATTLE_S * 1000);
-  const m = await page.evaluate(() => { __m.recording = false; return { frames: __m.frames, phases: __m.phases, units: __m.units, fetches: __m.fetches, runs: __m.runs, qErr: __m.qErr, qErrMsg: __m.qErrMsg }; });
+  const m = await page.evaluate(() => { __m.recording = false; return { frames: __m.frames, phases: __m.phases, units: __m.units, fetches: __m.fetches, warmCalls: __m.warmCalls, runs: __m.runs, qErr: __m.qErr, qErrMsg: __m.qErrMsg }; });
   if (RELAY) {
     const me = await page.evaluate(() => globalThis.__SP__.store.get().me?.playerId || null);
     rec.relays = [...relays.values()].map((r) => ({ ...r, measuredHelps: r.helpers.includes(me) }));
+    rec.nextHints = nextHints;
+    step(`b.next hints: ${nextHints.map((h) => `${h.models} models`).join(', ') || 'none'}`);
     for (const r of rec.relays) {
       r.kindsSeenBefore = r.kinds.filter((k) => ownKinds.has(k));
       step(`relay field: ${r.enemies} enemies, helpers ${r.helpers.join(', ')}${r.measuredHelps ? ' (the measured Doctor among them)' : ''}; enemy kinds ${r.kinds.length}, ${r.kindsSeenBefore.length} of them in the own battles`);
@@ -495,6 +508,9 @@ try {
   }));
   rec.slowGl = slowGl.map((x) => ({ ...x, t: Math.round(x.t - t00) }));
   rec.fetches = (m.fetches || []).map(([t, ms, url, bytes]) => ({ t: Math.round(t - t00), ms, url, bytes }));
+  rec.warmCalls = (m.warmCalls || []).map(([t, n, keys]) => ({ t: Math.round(t - t00), n, keys }));
+  // the warm-up's models held and work pending, once a second (app.js stats().warm)
+  rec.warmSamples = (m.units || []).filter((s) => s[4]).map((s) => [Math.round(s[0] - t00), s[4].models, s[4].pending]);
   rec.view = view;
   rec.errors = errors.slice(0, 10);
   for (const s of rec.summary) console.log(`[ga-perf] ${s.phase.padEnd(16)} ${String(s.frames).padStart(5)} frames  ${String(s.fps).padStart(6)} fps  frame p50/p95/p99 ${s.frameP50}/${s.frameP95}/${s.frameP99} worst ${s.worst} ms  JS ${s.jsMean} (p95 ${s.jsP95})  GPU ${s.gpuMean}  ≥25/50/100 ms: ${s.over25}/${s.over50}/${s.over100}  units ≤ ${s.unitsMax}`);
