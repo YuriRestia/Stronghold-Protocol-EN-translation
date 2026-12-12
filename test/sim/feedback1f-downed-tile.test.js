@@ -214,14 +214,16 @@ test('F5 "若干员被击倒的位置为其他干员或召唤物的初始位置�
 // on its tile (「其被击败后会在25秒后自动刷新」).
 test('F5 rule 3: a body on the home of a summon that has expired or been killed goes back to its own; the summon comes back', () => {
   const CASES = {
-    expired: { owner: 'chess_char_6_04_a', tokenId: 'token_10017_skadi2_dedant', name: '海嗣' },
+    // 浊心斯卡蒂 on S2: her default S3 drains her to 0 with no healer around (upstream round 83, #975) and the 海嗣 only
+    // comes back while she is on the field
+    expired: { owner: 'chess_char_6_04_a', skillIndex: 1, tokenId: 'token_10017_skadi2_dedant', name: '海嗣' },
     killed: { owner: 'chess_char_6_11_a', tokenId: 'token_10030_mlyss_wtrman', name: '流形' },
   };
-  for (const [how, { owner, tokenId, name }] of Object.entries(CASES)) {
+  for (const [how, { owner, skillIndex, tokenId, name }] of Object.entries(CASES)) {
     const h = makeBattle({
       stageId: 'flat', autoFinish: false, timeLimit: 400, bonds: RAID,
       units: [
-        { chessId: owner, row: 10, col: 3, uid: 1 },
+        { chessId: owner, row: 10, col: 3, uid: 1, ...(skillIndex != null ? { skillIndex } : {}) },
         { kind: 'token', tokenId, row: 10, col: 5, uid: 2, ownerUid: 1 },
         { chessId: 'chess_char_1_18_a', row: 12, col: 3, uid: 3 },
       ],

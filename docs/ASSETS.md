@@ -232,7 +232,7 @@ The research JSONs in `docs/research/` (03, 05, 07) define **which** ids are nee
 | Token Spine | fexli: the default model, or else the first skin variant (`spine/{tokenId}/{variant}/Spine/`) | `spine/token/{tokenId}/{stem}.*` |
 | Enemy Spine (PC build, premultiplied alpha) | isHarryh/Ark-Models `models_enemies/{key}/`, file names from `models_data.json` | `spine/enemy/{enemyId}/{stem}.*` |
 | Enemy Spine that no dump carries (灼热源石虫 / 炽焰源石虫) | the local client only (`tools/local-extract/extract.py ENEMY_SPINES`, optional); never downloaded and never required: an overlay of the web alias (`enemies[id].spineLocal`) | `local/spine/enemy/{enemyId}/{stem}.*` (listed in `data/local-assets.json`) |
-| Original token Spine overlays (40 summons: most 自选 summons, 凯瑟琳's 爬行号·防护单元, 凛御银灰's 风雪之眼, 香槟炸弹) | local-client extraction (`tools/local-extract/extract.py TOKEN_SPINES`, optional); the original overlay is preferred, with any listed web model retained as fallback | `local/spine/token/{tokenId}/{stem}.*` (listed in `data/local-assets.json`) |
+| Original token Spine overlays (41 summons: most 自选 summons — 莫菲丝's 卡尔顿 since 2026-12-12 —, 凯瑟琳's 爬行号·防护单元, 凛御银灰's 风雪之眼, 香槟炸弹) | local-client extraction (`tools/local-extract/extract.py TOKEN_SPINES`, optional); the original overlay is preferred, with any listed web model retained as fallback | `local/spine/token/{tokenId}/{stem}.*` (listed in `data/local-assets.json`) |
 | Official trap models: 射击台 and 阻隔工事 (`trap_1105_accrate` = renderer `crate`, #663) | `arts/maps/common/trap/trap_110.ab`, `tools/local-extract/extract.py --only mesh/trap_110`; only `trap_1106_achplat` and `trap_1105_accrate`, their materials and textures. Crate: 636 vertices / 344 triangles, own UVs, 1024² DXT1 texture; battle prefab scale 0.01, X rotation −90°. Texture copies use lossy WebP quality 95. Without the crate mesh or texture the 3D board keeps `s_common_box_01` + atlas (procedural box if that mesh is absent); 2D keeps its atlas crops | `local/mesh/trap_110/{trap_1106_achplat,trap_1105_accrate}.obj`, `TX_*.png` / `.webp`, `materials.json`, `prefab.json` (listed in `data/local-assets.json`) |
 | Official battlefield scenes (one per battlefield: meshes, lightmaps, albedo textures; DESIGN §15, DESIGN §30.21) | the scene bundles `scenes/activities/<season>/level_<stage>/…` (`tools/local-extract/extract.py --only scene`, optional). The client carries them only while the season runs; off season `tools/local-extract/fetch_scenes.py` downloads the bundles of the in-season version `26-04-13-12-31-42_e9b560` from the official CDN into `.cache/official-scenes/` (33 bundles, 22,801,308 bytes compressed on the Android list, md5-checked), and the materials / textures still come from the local client's theme bundles. The 0.2.5 full release zip includes the extracted files under `public/assets/local/scene/` when the maintainer extracted them before packaging; a lite zip and a source install may fetch and extract them (`node tools/setup.mjs --scenes`). The repository never stores the bundles or the extracted files. Normal, metallic-gloss and emission copies are lossless WebP (emission only when the material's `_EMISSION` keyword is on; lossy 4:2:0 was turning saturated lights grey); albedo and lightmaps stay lossy quality 95; `env` stays PNG. An extract whose manifest `scene` record is older than this version, including the previous lossless normal/gloss extract, is stale, and setup asks once. Answering yes on that version-only prompt runs `extract.py --only scene`, the same as a first extract; answering no is remembered. A partial set (some battlefields missing) still does not start that extract from a typed yes. Without a scene the 3D board draws its procedural metal tiles | `local/scene/{stageId}/scene.json`, `scene.bin`, `lm{i}.*`; `local/scene/tex/{texture}.*` (listed in `data/local-assets.json`) |
 | Official battle effects (特效: the particle systems, meshes and textures of hits, projectiles, casts, status loops and skills; DESIGN §33) | the local client only (`tools/local-extract/extract.py --only fx --fx-set used`, opt-in: a plain extraction leaves them out; on an install it reads the hot-update bundles under `Arknights_Data/PersistentData/Bundles` before the shipped ones, so new outfits' effect twins are found — docs/OUTFITS.md "Adding outfits"); WebP quality 90 by default, optional `--fx-texture-format png` for lossless textures (§35.96); never downloaded; inclusion in full release zips follows `tools/package.mjs FULL_ZIP_FX` (currently on) | `local/fx/index.json`, `local/fx/textures.json`, `local/fx/prefabs/{key}.json`, `local/fx/tex/{key}.webp` or `.png` (and `tex/half/`), `local/fx/mesh/{key}.json` (listed in their own `data/local-fx.json`, not in `data/local-assets.json`) |
@@ -315,6 +315,18 @@ either (an operator or outfit not out on EN yet) is listed and skipped. The writ
 they go to the server with the art upload like any other file under `public/assets/`. A fetch-assets run keeps a leaf
 whose file is on disk whether or not the mirror has it. Review the `data/assets.json` diff before committing: a run
 also adds anything else the plan wants but has never been fetched.
+
+(fork, 2026-12-12) 莫菲丝 (`char_4152_morphs`) is not on the mirror at all yet, in any dub. Her Chinese and Japanese
+battle lines (CN_019–CN_032) were written from the local CN client's hot-update bundles
+(`PersistentData/Bundles/audio/sound_beta_2/voice_cn|voice/char_4152_morphs.<hash>.ab`, hashed names that `voice.py`'s
+`<set>.ab` lookup does not find) the same way `voice.py` writes them (mono, 44.1 kHz, 64 kbit/s), into
+`audio/voice/cn|jp/char_4152_morphs/`; `fetch-assets --add-only` then kept them. They exist only on that disk, like the
+lines above, and go to the server with the art upload. Her English and Korean trees stay empty until the mirror has them.
+Her battle sounds and her 卡尔顿's (`p_atk_ltfwdgmp_n|d|h|s`, `p_imp_ltfwdgmp_n|d`, `p_atk|p_imp_ltfwdgmptk_n`, the
+clips her `audio.sfx` pools name) were written the same way from the CN client's
+`StreamingAssets/AB/Windows/audio/sound_beta_2/player/p_atk_7.<hash>.ab` and `p_imp_0|2|3.<hash>.ab` into
+`audio/sfx/player/p_atk|p_imp/`; `fetch-assets --offline --add-only --refresh-units=char_4152_morphs,token_10073_morphs_ghost`
+then restored the `attack` / `hit` leaves a run without those files had dropped.
 
 ### Lobby voice lines of the animated cards (fork)
 
@@ -403,6 +415,11 @@ It can retain legacy projectile records beside current records (`rolesVersion: 1
 role metadata); the runtime continues to read legacy behaviours. When working in a shared asset tree, stage the FX
 output with copies of the existing `fx/index.json`, `fx/textures.json` and `data/local-fx.json`, then publish absent
 files and the merged indexes. The full package and asset pack read the resulting three manifests normally.
+(fork, 2026-12-12) The CN client of 2026-12-04 ships its fixed bundles under hashed names (`[uc]shaders.c32628.ab`,
+`battle/prefabs/[uc]skills.9ad938.ab`, `config/buff_template_holder.53b453.ab`, every `charpack/<charId>.<hex>.ab`);
+`fx.py ab_path` and `scan_cabs` take a name that is missing as written in its hashed form (`hashed_twin`). Before, a run
+on that client skipped every operator ("skip (no prefab)") and exported every material without its shader (drawn with
+the basic fallback: black quad backgrounds, the floor's depth test).
 The official `character_table.skills[].overridePrefabKey` is recorded as a unit-local skill alias, so 万顷's shared
 S1 skill id selects `skchr_wanqin_1` without replacing that shared skill for another operator.
 

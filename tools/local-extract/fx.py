@@ -359,12 +359,31 @@ def hot_root(ab_root):
     return None
 
 
+def hashed_twin(root, rel):
+    """(fork) The file of bundle `rel` under `root`: `rel` itself, else its hashed name `<stem>.<hex>.ab` in the same
+    folder (the CN client of 2026-12 renamed its fixed bundles so: `[uc]shaders.c32628.ab`, `[uc]skills.9ad938.ab`,
+    `config/buff_template_holder.53b453.ab`), else None. Plain string matching: `[uc]` is no glob class here."""
+    p = Path(root) / rel
+    if p.is_file():
+        return p
+    if not rel.endswith('.ab') or not p.parent.is_dir():
+        return None
+    stem = p.name[:-3] + '.'
+    hits = sorted(c for c in p.parent.iterdir()
+                  if c.is_file() and c.name.startswith(stem) and c.name.endswith('.ab')
+                  and re.fullmatch(r'[0-9a-f]+', c.name[len(stem):-3]))
+    return hits[0] if hits else None
+
+
 def ab_path(ab_root, rel):
-    """(fork) The file of bundle `rel`: the hot update when the client has one, else the AB root's (hot_root)."""
+    """(fork) The file of bundle `rel`: the hot update when the client has one, else the AB root's (hot_root); either
+    under its hashed name when the client ships it so (hashed_twin)."""
     h = hot_root(ab_root)
-    if h is not None and (h / rel).is_file():
-        return h / rel
-    return Path(ab_root) / rel
+    if h is not None:
+        p = hashed_twin(h, rel)
+        if p is not None:
+            return p
+    return hashed_twin(ab_root, rel) or Path(ab_root) / rel
 
 
 def ab_glob(ab_root, pattern):
@@ -770,7 +789,9 @@ def scan_cabs(ab_root, dirs=CAB_DIRS, files=CAB_FILES):
             base = root / d
             if base.is_dir():
                 paths += [p for p in base.rglob('*') if p.is_file() and p.suffix in ('.ab', '.bin')]
-        paths += [root / f for f in files if (root / f).is_file()]
+        # (fork) a fixed bundle under its hashed name too ([uc]shaders.c32628.ab: without it every material of a run on
+        # the 2026-12 client lost its shader)
+        paths += [p for p in (hashed_twin(root, f) for f in files) if p is not None]
     for p in paths:
         try:
             for name in bundle_nodes(p, lz4.block, decompress_lz4ak):

@@ -10,12 +10,15 @@
 //   b.snap `motes`  [[id, 枚数, 宽半径]]   （snapshot.js moteView ← 套件 chess_char_4_25-cetsyr.js 的 unit.moteRing）
 //   MoteRing                              按枚数均分一圈、随时间旋转；S2 半径更大
 //
-// 轨道参数与隐藏五星魔王（`server/sim/content/kits/ops/chess_char_5_09-cetsyr.js` 的 T1 实现）同一组：
-// `range_radius` = 1.15 格、`dynamic_spd` = 30 度/秒（维护者 2026-10-15 的评审：这不是「单位不明」，那颗五星已经
-// 按这组值在模拟轨道），所以这里也取每秒 30 度、半径 1.15 格。四星的环**只是装饰**：四星的碰撞是 `range_radius`
-// 整圈判定，不对应每一粒的实际位置（能不能撞到、重生都由 server/sim 决定）；隐藏五星的环这次先不挂（它不发布
-// `motes`，客户端也不会给它画环）。S2 的「旋转半径扩大」取 S2 黑板 `outside_radius`（2 格，模拟端用它判定撞敌人的范围；
-// 环画到 2 格是 [ASSUMED] —— 官方数据里只有这一个数值可用）。
+// 轨道参数与隐藏五星魔王（`server/sim/content/kits/ops/chess_char_5_09-cetsyr.js` 的 T1 实现）同一组：半径
+// `range_radius` = 1.15 格，转速 MOTE_SPEED。(fork, 2026-12-12) 转速按 CN 客户端：微尘是 RotateAroundMovement
+// 投射物，角度每帧加 aroundSpeed × dt 后直接交给 cosf / sinf（弧度），aroundSpeed = 投射物黑板 `dynamic_spd`；
+// tpl cetsyr_s_2 开启时写入 S2 的 0.9、结束时写回 skchr_cetsyr_2 预制体的 `default_rotate_spd` 1.0 —— 所以是
+// S2 0.9 弧度/秒（YouTube OpOYOj4L0uo 的 S2 段约 50 度/秒）；平时 1 弧度/秒 [ASSUMED, user OK 2026-12-12]（取
+// default_rotate_spd，同 chess_char_5_09-cetsyr.js 的 MOTE_SPD）。此前按天赋 `dynamic_spd` 30 当作
+// 「度/秒」画（维护者 2026-10-15 的评审）。四星的环**只是装饰**：四星的碰撞是 `range_radius` 整圈判定，不对应每一粒的
+// 实际位置（能不能撞到、重生都由 server/sim 决定）；隐藏五星的环这次先不挂（它不发布 `motes`，客户端也不会给它画环）。
+// S2 的「旋转半径扩大」= S2 黑板 `outside_radius` 2 格（tpl cetsyr_s_2 把它写进微尘的 final_radius）。
 //
 // 一枚微尘被友方（或 S2 的敌方）撞掉时，模拟端会立刻少报一枚 —— 圈上就少一个亮点，6 秒后重生时再补回来；
 // S3 期间模拟端不再消耗（`keep`），所以圈上一直是三枚。这套只影响画面：模拟端的微尘逻辑（命中、重生、×1.5 特性）
@@ -23,11 +26,10 @@
 
 /** 最多画几枚（模拟端的自身上限：平时 3 枚，S2 立刻补到 6 枚）。 */
 export const MOTE_MAX = 9;
-/**
- * 一圈用多少秒：官方 `talents.bb.dynamic_spd` = 30 度/秒（隐藏五星的同一组参数，维护者评审确认），360 / 30 = 12 秒。
- * S2 黑板里的 `dynamic_spd: 0.9` 含义不明，这里不采用（[ASSUMED]）。
- */
-export const MOTE_PERIOD = 12;
+/** 转速（弧度/秒）：平时 1（`default_rotate_spd`），S2 宽半径时 0.9（S2 黑板 `dynamic_spd`）——见文件头。 */
+export const MOTE_SPEED = Object.freeze({ normal: 1, wide: 0.9 });
+/** 平时一圈用多少秒：2π / 1 ≈ 6.28 秒。 */
+export const MOTE_PERIOD = (Math.PI * 2) / MOTE_SPEED.normal;
 /** 一格 = 多少骨架单位（`render/style.js` UNIT.modelScale = 1 / 320，干员的模型就按它画）。 */
 export const MOTE_SKELETON_PER_TILE = 320;
 /** 环绕半径（格）：T1 的 `range_radius` 与 S2 的 `outside_radius`。 */
@@ -94,7 +96,7 @@ export class MoteRing {
   /** Advance the orbit (`dt` seconds) — the caller only draws, the phase lives here. */
   update(dt) {
     if (!(this.n > 0) || !(dt > 0)) return;
-    const turn = (Math.PI * 2) / MOTE_PERIOD;
+    const turn = this.wide ? MOTE_SPEED.wide : MOTE_SPEED.normal;
     this.phase = (this.phase + dt * turn) % (Math.PI * 2);
     this._place();
   }
