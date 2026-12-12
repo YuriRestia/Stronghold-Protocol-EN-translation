@@ -507,7 +507,12 @@ export class OfficialFx {
     }
     renderer.batch.flush();
     try {
-      if (pass === 'ground' || this.prepared !== this.frameNo) this._warmStep();
+      if (pass === 'ground' || this.prepared !== this.frameNo) {
+        this._warmStep();
+        // (fork, 2026-12-13) the depth program's background build is taken as soon as it is done (prep's warm-up frames
+        // included), not by the first battle frame that needs the depth pass
+        this.glr._depthReady?.();
+      }
       if (this.prepared !== this.frameNo) this._prepare(renderer);
       const items = selectedItems || this.items[pass];
       if (this.needDepth && this.depthDone !== this.frameNo) { this.glr.depthPrepass(this.vpB); this.depthDone = this.frameNo; }

@@ -172,6 +172,8 @@ import { ModelWarmer } from './warm.js';
 import { stepBakes, bakeStats } from './spinebake.js';
 /** (fork) ms of each frame spent baking clips (render/spinebake.js stepBakes). */
 const BAKE_FRAME_MS = 1;
+/** (fork) prefetchFx: how often prep looks for a changed list of the coming battle's effects */
+const PREFETCH_EVERY_MS = 1000;
 import { loadClipBoundsTable } from './clipBoundsTable.js';
 import { loadThree, loadBoardPack, loadScenePack, webgl2Available, boardArtListed } from './board3d/load.js';
 import { BoardScene } from './board3d/scene.js';
@@ -382,6 +384,7 @@ export async function createFieldView(host, options = {}) {
   let penHidden = true;       // the pen's figures show with the prep and pen cameras (setPenHidden, view.js penShown)
   let penList = null;
   let ownPen = null;          // the own m.private.nextEnemies (fallback composition of a scouted teammate's pen)
+  let prefetchAt = -Infinity, prefetchSig = '';   // (fork) prefetchFx: the last look, the list it last started
   let standInList = [];       // the own m.private.standIns (0.2.0 补位): pieces of these chess draw the stand-in
   let diyPicks = {};          // the own m.private.diy (0.2.0 自选编队): pieces of these DIY slots draw the operator
   let camBeforePen = null;    // { kind, opts } the camera the pen returns to
@@ -1170,6 +1173,7 @@ export async function createFieldView(host, options = {}) {
     fx.clear();
     noteLayer.clear();
     ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null;
+    prefetchSig = ''; prefetchAt = -Infinity;   // (fork) prefetchFx looks again at this prep's list
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -2142,11 +2146,34 @@ export async function createFieldView(host, options = {}) {
     const now = performance.now();
     try { frameBody(now); } finally { cpuMs = cpuMs * 0.9 + (performance.now() - now) * 0.1; }
   }
+  /**
+   * (fork, 2026-12-13) During prep, the coming battle's official effects load ahead (wiring.prefetch: the board's pieces
+   * and the pen's enemies, one file a timer tick, then warmed): a battle's start no longer fetches and decodes dozens of
+   * effect files at once (docs/history/0.3.4.md §37.124). Looked at once a second; a list that changed starts a run.
+   */
+  function prefetchFx(now) {
+    if (mode !== 'prep' || !ofx.active || now - prefetchAt < PREFETCH_EVERY_MS) return;
+    prefetchAt = now;
+    const list = [];
+    for (const p of prepPieces) {
+      const info = p.area === 'board' ? views.get(p.key)?.info : null;
+      if (info) list.push({ id: `pf:${p.key}`, info: { ...info, id: `pf:${p.key}` } });
+    }
+    for (const e of penList ? penEntries(penList) : []) {
+      if (e?.enemyKey) list.push({ id: `roster:${e.enemyKey}`, info: { id: `roster:${e.enemyKey}`, kind: 'enemy', side: 'enemy', defId: e.enemyKey } });
+    }
+    const sig = list.map((v) => `${v.id}:${v.info.defId ?? ''}:${v.info.skillIndex ?? ''}`).sort().join('|');
+    if (!list.length || sig === prefetchSig) return;
+    prefetchSig = sig;
+    wiring.prefetch(list).catch(() => {});
+  }
+
   function frameBody(now) {
     frameNo++;
     ofx.frameStats();
     warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
     stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
+    prefetchFx(now);
     if (frameNo % 30 === 1) {
       countCrowd(); clipAllowed = pickClipping();
       culledCount = 0;

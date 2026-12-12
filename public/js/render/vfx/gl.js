@@ -144,12 +144,19 @@ export class FxGL {
     return { prog: p, v, f };
   }
 
-  /** (fork) The program of a started link once it checks out (blocks until the compile is done), else an error. */
+  /**
+   * (fork) The program of a started link once it checks out (blocks until the compile is done), else an error. One
+   * status query — the link's; a failed link then names the shader that did not compile. (fork, 2026-12-13) Every query
+   * is a synchronous round trip to the GPU process, which waits behind its queue: at a battle's start a compile status
+   * asked after COMPLETION_STATUS_KHR said done still took 28–136 ms (docs/history/0.3.4.md §37.124).
+   */
   _linked({ prog: p, v, f }) {
     const gl = this.gl;
     try {
-      for (const s of [v, f]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); gl.deleteProgram(p); throw new Error(`fx shader: ${log}`); }
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { const log = gl.getProgramInfoLog(p); gl.deleteProgram(p); throw new Error(`fx program: ${log}`); }
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        for (const s of [v, f]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); gl.deleteProgram(p); throw new Error(`fx shader: ${log}`); }
+        const log = gl.getProgramInfoLog(p); gl.deleteProgram(p); throw new Error(`fx program: ${log}`);
+      }
     } finally {
       gl.deleteShader(v); gl.deleteShader(f);
     }

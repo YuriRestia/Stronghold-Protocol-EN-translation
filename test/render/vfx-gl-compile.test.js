@@ -66,7 +66,8 @@ describe('FxGL programs', () => {
     const rec = r.program('mesh', mat('mask'));
     assert.ok(rec && rec.prog);
     assert.equal(r.building('mesh', mat('mask')), false);
-    assert.equal(st.blocking, 3, 'two compile statuses and the link status');
+    // (2026-12-13) a link that succeeded is the only status asked; the shaders' are asked only when it failed
+    assert.equal(st.blocking, 1, 'the link status alone');
   });
 
   test('a build that fails to link ends as null (warned once) and is not built again', (t) => {
@@ -94,15 +95,25 @@ describe('FxGL programs', () => {
     assert.equal(st.blocking, 0);
     st.done = true;
     r.depthPrepass(new Float32Array(16));
-    assert.ok(r.depthProg && r.depthProg.depth, 'done: the depth program, its statuses checked once');
-    assert.equal(st.blocking, 3);
+    assert.ok(r.depthProg && r.depthProg.depth, 'done: the depth program, its link status checked once');
+    assert.equal(st.blocking, 1);
   });
 
   test('without the extension the depth pre-pass program is linked at once', () => {
     const { gl, st } = fakeGl({ parallel: false });
     const r = new FxGL(gl, lib);
     assert.ok(r.depthProg && r.depthProg.depth);
-    assert.equal(st.blocking, 3);
+    assert.equal(st.blocking, 1);
+  });
+
+  test('a failed link names the shader that did not compile (its status asked only then)', (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const { gl, st } = fakeGl({ parallel: false, linkOk: false });
+    const r = new FxGL(gl, lib);
+    st.blocking = 0;
+    assert.equal(r.program('mesh', mat('mask')), null);
+    assert.equal(st.blocking, 3, 'the link status, then both compile statuses');
+    assert.equal(warn.mock.callCount(), 1);
   });
 
   test('destroy deletes a program still building and its shaders', () => {
