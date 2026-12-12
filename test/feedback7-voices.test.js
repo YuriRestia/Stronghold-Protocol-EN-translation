@@ -81,7 +81,7 @@ test('plan: the picture-only operators behind the AI seat names (BOT_OPERATORS: 
   for (const id of bots) assert.ok(fielded.audio.voice[id]?.select, `${id}: voiced once the game can field it`);
 });
 
-test('data/assets.json: voiceJp gives every voiced operator the JP twin of each Chinese line (215 operators, 3647 files); stand-ins, 盟约·辅助干员 and summons have neither', () => {
+test('data/assets.json: voiceJp gives every voiced operator the JP twin of each Chinese line (216 operators, 3661 files); stand-ins, 盟约·辅助干员 and summons have neither', () => {
   const m = readJson('data/assets.json');
   const cn = m.audio.voice;
   const jp = m.audio.voiceJp;
@@ -93,14 +93,16 @@ test('data/assets.json: voiceJp gives every voiced operator the JP twin of each 
   const outfitKeys = new Set(Object.values(readJson('data/outfits.json')).map((r) => r.voice).filter(Boolean));
   assert.deepEqual(Object.keys(jp).filter((k) => k.includes('#')).sort(), [...outfitKeys].sort(), 'the outfit voice sets');
   // 192 / 2688 until the online regeneration of 2026-11-03 added the 19 第一期 operators' lines (DESIGN §37.93); (fork) + the older seasons' lines (Yuri) + 丰川祥子
-  assert.equal(Object.keys(jp).filter((k) => !k.includes('#')).length, 215);
+  // (fork, 2026-12-12) + 莫菲丝 (char_4152_morphs: CN_019–CN_032 from the local CN client, docs/ASSETS.md)
+  assert.equal(Object.keys(jp).filter((k) => !k.includes('#')).length, 216);
   // the JP tree is the Chinese one with the folder swapped: same slots, same lines in the same order, same file names
   assert.deepEqual(JSON.parse(JSON.stringify(cn).replaceAll('/assets/audio/voice/cn/', '/assets/audio/voice/jp/')), jp);
   const lines = [];
   const walk = (x) => { if (typeof x === 'string') lines.push(x); else if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === 'object') Object.values(x).forEach(walk); };
   for (const [k, v] of Object.entries(jp)) if (!k.includes('#')) walk(v);
-  // 3009 until the lobby voice lines of the animated-card operators (2026-11-23: 58 operators × 11 lines, 3647)
-  assert.equal(lines.length, 3647);
+  // 3009 until the lobby voice lines of the animated-card operators (2026-11-23: 58 operators × 11 lines, 3647); (fork,
+  // 2026-12-12) + 莫菲丝's 14
+  assert.equal(lines.length, 3661);
   for (const u of lines) assert.match(u, /^\/assets\/audio\/voice\/jp\/char_[^/]+\/cn_\d+\.mp3$/);
   // no voice: the 17 stand-ins of data/backups.json (预备干员 / 原型干员), the mode's 盟约·辅助干员, every summon
   const backups = readJson('data/backups.json');
