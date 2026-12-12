@@ -72,6 +72,26 @@ with tempfile.TemporaryDirectory() as d:
     assert.deepEqual(out[5], ['skinpack/a.ab']);
   });
 
+  test('(fork) hashed_twin / ab_path: a fixed bundle the 2026-12 client ships as <stem>.<hex>.ab is found by its plain name', () => {
+    const out = py(`import tempfile, pathlib
+with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d)
+    ab = d / 'Arknights_Data/StreamingAssets/AB/Windows'
+    hot = d / 'Arknights_Data/PersistentData/Bundles'
+    for f in [ab / '[uc]shaders.c32628.ab', ab / 'charpack/char_4152_morphs.43f207.ab', hot / 'charpack/char_4152_morphs.9a9a9a.ab',
+              ab / 'charpack/char_1_x.ab', ab / 'charpack/char_1_xy.0a0a0a.ab', ab / 'charpack/char_2_y.notes.ab']:
+        f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b'')
+    rel = lambda p: p.relative_to(d).as_posix() if p else None
+    print(json.dumps([rel(fx.hashed_twin(ab, '[uc]shaders.ab')), rel(fx.ab_path(ab, 'charpack/char_4152_morphs.ab')),
+                      rel(fx.ab_path(ab, 'charpack/char_1_x.ab')), rel(fx.hashed_twin(ab, 'charpack/char_2_y.ab')),
+                      fx.ab_path(ab, 'charpack/char_9_none.ab').exists()]))`);
+    assert.equal(out[0], 'Arknights_Data/StreamingAssets/AB/Windows/[uc]shaders.c32628.ab', '[uc] is no glob class');
+    assert.equal(out[1], 'Arknights_Data/PersistentData/Bundles/charpack/char_4152_morphs.9a9a9a.ab', 'the hot update wins, hashed too');
+    assert.equal(out[2], 'Arknights_Data/StreamingAssets/AB/Windows/charpack/char_1_x.ab', 'an exact name first, not char_1_xy\'s');
+    assert.equal(out[3], null, 'only a hex hash counts');
+    assert.equal(out[4], false, 'a bundle the client lacks stays missing');
+  });
+
   test('(fork) outfit_skin_id: a skinpack battle prefab names its outfit (index.json skins key); token looks do not', () => {
     const out = py(`print(json.dumps([fx.outfit_skin_id(p) for p in [
       'dyn/battle/prefabs/skins/character/char_1047_halo2/char_1047_halo2_striker#4.prefab',

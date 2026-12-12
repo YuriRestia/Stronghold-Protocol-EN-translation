@@ -60,7 +60,10 @@ Operator notes:
 
 - The default version's operator tables moved to CN 2.8.01 (`tools/versions/act2autochess.mjs`); its two new shop-chess
   modules stay out (`excludeModules`).
-- The Coretton's body effects are not in the shared effects library yet. After the merge, on the server's checkout:
-  `python tools/local-extract/extract.py --only fx --fx-set used --fx-add-only --game <client AB root>` (adds 30
-  prefabs, 15.3 MB, about 3 minutes; it also adds one enemy the library lacked)
+- Morpheus's and the Coretton's effects come from the local client: after the merge, on the server's checkout,
+  `python tools/local-extract/extract.py --only fx --fx-set used --fx-add-only --game <client AB root>` (adds 59
+  prefabs, 19.7 MB, about a minute; it also adds one enemy the library lacked)
   [src: crew-docs/coretton-fx-stage.log, the staged run of 2026-12-12].
+- The effects extractor now finds the CN client's hashed bundle names (since its 2026-12-04 update:
+  `[uc]shaders.<hex>.ab`, every `charpack/<charId>.<hex>.ab`); before, a run on that client skipped every operator and
+  exported its materials without shaders (black quads behind glows, effects cut by the floor).

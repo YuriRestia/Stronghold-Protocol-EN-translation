@@ -410,6 +410,11 @@ It can retain legacy projectile records beside current records (`rolesVersion: 1
 role metadata); the runtime continues to read legacy behaviours. When working in a shared asset tree, stage the FX
 output with copies of the existing `fx/index.json`, `fx/textures.json` and `data/local-fx.json`, then publish absent
 files and the merged indexes. The full package and asset pack read the resulting three manifests normally.
+(fork, 2026-12-12) The CN client of 2026-12-04 ships its fixed bundles under hashed names (`[uc]shaders.c32628.ab`,
+`battle/prefabs/[uc]skills.9ad938.ab`, `config/buff_template_holder.53b453.ab`, every `charpack/<charId>.<hex>.ab`);
+`fx.py ab_path` and `scan_cabs` take a name that is missing as written in its hashed form (`hashed_twin`). Before, a run
+on that client skipped every operator ("skip (no prefab)") and exported every material without its shader (drawn with
+the basic fallback: black quad backgrounds, the floor's depth test).
 The official `character_table.skills[].overridePrefabKey` is recorded as a unit-local skill alias, so 万顷's shared
 S1 skill id selects `skchr_wanqin_1` without replacing that shared skill for another operator.
 
