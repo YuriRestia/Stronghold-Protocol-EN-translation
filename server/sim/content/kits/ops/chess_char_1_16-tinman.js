@@ -118,7 +118,7 @@ export function tinmanAllSkills(bb, chess, def) {
   const dur = num(bb.projectile_delay_time, 8), radius = num(bb.projectile_range, 1), dmgScale = num(bb.atk_scale);
   const weak = Math.min(1, Math.max(0, -num(bb.atk)));
   const wither = num(talentBb(chess, 1)['skill@damage_scale'], 1);
-  const STEP = 0.25; // [ASSUMED] Existing weaken refresh cadence; damage every 1 s.
+  const STEP = 0.25; // [ASSUMED, user OK 2026-12-12] Existing weaken refresh cadence; damage every 1 s.
   return {
     ...k,
     skills: {
