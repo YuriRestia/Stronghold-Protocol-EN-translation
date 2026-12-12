@@ -26,14 +26,14 @@ Server cost:
 |---|---|---|
 | Bandwidth out / in, per player | under 0.0001 / 0.0001 MB/s (one move: about 5 KB out, 5 KB in) [unverified] | one move: 60 KB out, 60 KB in, the carried settings at their cap [src: shared/protocol.js:26] |
 | Bandwidth out / in, per room (8 players) | under 0.001 / 0.001 MB/s [unverified] | 8 moves: 0.5 MB out, 0.5 MB in in total [src: shared/protocol.js:26] |
-| Bandwidth out / in, 300 players | under 0.001 / 0.001 MB/s (under 0.1 / 0.1 GB/day) [unverified] | link: 0.003 / 0.003 MB/s (0.26 / 0.26 GB/day) for the new marks, estimated [src: server/peerLink.js:26]; moves: 300 × 120 KB once a match, 1.7 GB/day at one move every 30 min each, estimated [src: shared/protocol.js:26]; room browser: 0.93 MB/s with all 300 watching 50 marked rooms, estimated [src: server/lobby.js:289] |
+| Bandwidth out / in, 300 players | under 0.001 / 0.001 MB/s (under 0.1 / 0.1 GB/day) [unverified] | link: 0.003 / 0.003 MB/s (0.26 / 0.26 GB/day) for the new marks, estimated [src: server/peerLink.js:26]; moves: 300 × 120 KB once a match, 1.7 GB/day at one move every 30 min each, estimated [src: shared/protocol.js:26]; room browser: 0.006 MB/s (0.52 GB/day) more with all 300 watching 50 marked rooms and the list changing every 500 ms all day: a compressed 50-room list grows from about 70 to 80 B per resend [src: measured 2026-12-12, I:/ClaudeCrew/work/dev-123/list-size.mjs with the server's deflate settings, server/http/websocket.js:36] |
 | Server CPU | under 0.1 % of one core [unverified] | 0.25 % (one planning pass every 2 s over 150 waiting Grand Alliances) [unverified] |
 | Memory | under 1 MB [unverified] | 1 MB [unverified] |
 | Disk | 0 MB/day [src: server/crossMatch.js writes nothing] | 0 MB/day |
 | Bot budget | 0 ms/round [src: Grand Alliances take humans only, docs/design/matchmaking.md §90.4] | 0 ms/round |
 
 - Cap: a Doctor crosses at most once per room (a room holding one is never moved again) [src: server/crossMatch.js planCross]; one planning pass per link post, every 2 s [src: server/peerLink.js:26]; held seats expire after 15 s [src: server/crossMatch.js:24]; at most 50 rooms per server in the link and the browser [src: server/peerLink.js:34]; carried settings at most 60 KB [src: shared/protocol.js:26]; the browser list at most every 500 ms per page [src: server/lobby.js:289].
-- The new marks: about 31 bytes per marked room in the link posts and the browser list, 17 per One for All entry and 15 per room holding a moved Doctor in the waiting list; estimated from the field names [unverified].
+- The new marks: about 31 bytes per marked room before compression in the link posts and the browser list, 17 per One for All entry and 15 per room holding a moved Doctor in the waiting list [unverified]. The browser list is compressed with the window kept between frames, so a resend of 50 marked rooms grows from about 70 to 80 B [src: measured 2026-12-12, list-size.mjs with server/http/websocket.js:36 settings]; nothing is sent while the list does not change.
 - The moves themselves already existed for exact fills; this change makes more of them. The match is played on the room's server, as when a player joins it from the browser, so the load moves between servers rather than growing. Estimated, not measured with the traffic meter (no real two-server match was played).
 
 News:
