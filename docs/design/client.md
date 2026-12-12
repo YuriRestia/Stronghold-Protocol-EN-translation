@@ -698,6 +698,12 @@ them"): only inside the official card's window and at the size an official portr
 Leonhardt's Elite 2) is centred on the portrait's whole area (`focus`), not raised to its head (the user: "his art is upside
 down, which is artist intention. and it should be framed around that area"). 28 still-only arts were framed
 again; W's chibi outfit, whose portrait is no face crop, keeps its placement.
+(fork, 2026-12-12) **Every full art is framed before it ships** (the user, after 莫菲丝's room card showed her ear and hair
+bow: "I would like any new skin or artwork to go through that pipeline"): her own art came in with her operator from
+upstream, and the check then covered outfits only. Every full art `data/assets.json` lists with its portrait — an outfit's
+or an operator's own — has a `stills` entry: `test/ui/card-art-framing.test.js` checks it from the asset list and the
+table alone (CI), `npm run merge:generated` exits 1 on a gap, fetch-assets prints it, and `node tools/card-art-framing.mjs
+--frame-new` runs every step for the new arts (docs/OUTFITS.md "Adding outfits" step 5; docs/SKINS.md "New art checklist").
 (fork, 2026-11-24) **The tall cards' 2D art** (the solo room's card and the result screen's team cards, the official 232 × 458
 window's shape; the user's report: "outfit and e2 static arts of non L2D stuffs aren't calibrated for room, grand alliances,
 solo and likely results screen"): they showed the small portrait picture cut by `object-fit: cover`, so heads, horns and ears

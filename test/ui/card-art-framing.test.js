@@ -8,7 +8,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { toUnits, fromUnits, stillFraming, artOfKey, STILL_AR, STILL_ZOOMS, REFACE_BELOW, unframedArts, describeUnframed, artFiles } from '../../tools/card-art-framing.mjs';
+import { toUnits, fromUnits, stillFraming, artOfKey, STILL_AR, STILL_ZOOMS, REFACE_BELOW, unframedArts, unframedListed, listedUrls, describeUnframed, artFiles } from '../../tools/card-art-framing.mjs';
 import { TOP_MIN, FACE_MAX } from '../../tools/dyn-cover-framing.mjs';
 import { cardArtRect, staticPlacement } from '../../public/js/ui/dynCards.js';
 import { chessFullArtUrl } from '../../public/js/ui/assetUrls.js';
@@ -124,7 +124,26 @@ test('every outfit art is framed: the two added 2026-11-27 (official faces and p
   }, defaults: { char_y: { art: '/assets/outfit/art2k/char_y_default.webp' } } } };
   const rows = unframedArts({ stills: {} }, fake, (u) => !u.includes('nofile') && !u.includes('char_y'));
   assert.deepEqual(rows, [{ id: 'char_x@new#1', art: 'char_x_new_1.webp' }]);
-  assert.match(describeUnframed(rows).join('\n'), /1 full arts have no framing.*--only <name>[\s\S]*char_x@new#1/);
+  assert.match(describeUnframed(rows).join('\n'), /1 full arts have no framing.*--frame-new[\s\S]*char_x@new#1/);
   // the art files are read where the asset list puts them (outfit/art2k), never a fixed folder
   assert.equal(artFiles(assets).get('char_1047_halo2_striker_4.webp'), '/assets/outfit/art2k/char_1047_halo2_striker_4.webp');
+});
+
+test('every full art the asset list names is framed, operators\' own arts too (the committed files alone: CI)', () => {
+  // 2026-12-12: 莫菲丝 (char_4152_morphs) came in with her operator, not as an outfit; the outfit-only check above let her
+  // own art through unframed and her room card showed her ear and hair bow. This one reads data/assets.json and the
+  // framing table only, so it fails on GitHub too, naming the arts and the command (tools/assets/card-art-check.mjs).
+  const t = JSON.parse(readFileSync(path.join(ROOT, 'data/card-art-framing.json'), 'utf8'));
+  const missing = unframedListed(t, assets);
+  assert.deepEqual(missing, [], describeUnframed(missing).join('\n'));
+  // every outfit and default art of the list is in it (all have their portrait listed today)
+  const arts = [...Object.values(assets.outfits.chars), ...Object.values(assets.outfits.defaults)].filter((r) => r?.art);
+  assert.equal(new Set(arts.map((r) => path.basename(r.art))).size, Object.keys(t.stills).length, 'one still per full art');
+  assert.ok(t.stills['char_4152_morphs_default.webp']?.official, '莫菲丝: framed, with the client prefab\'s box for the tall cards');
+  // the check: an operator's new own art with a listed portrait is caught; one with no portrait listed is not
+  const fake = { chars: { char_z: { portraitE2: '/assets/char/portrait/char_z_2.png' }, char_w: {} }, outfits: { chars: {},
+    defaults: { char_z: { art: '/assets/outfit/art2k/char_z_default.webp' }, char_w: { art: '/assets/outfit/art2k/char_w_default.webp' } } } };
+  assert.deepEqual(unframedListed({ stills: {} }, fake), [{ id: 'char_z', art: 'char_z_default.webp' }]);
+  assert.equal(listedUrls(fake)('/assets/outfit/art2k/char_w_default.webp'), true);
+  assert.equal(listedUrls(fake)('/assets/char/portrait/char_w_2.png'), false);
 });
