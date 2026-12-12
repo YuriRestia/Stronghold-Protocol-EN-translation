@@ -46,7 +46,6 @@
     "test/render/fx-texture-format.browser.test.js": 0,
     "test/render/gpu-renderer.browser.test.js": 1900,
     "test/render/held-pose.browser.test.js": 17400,
-    "test/render/impostor-bounds.browser.test.js": 50900,
     "test/render/initialization.browser.test.js": 46300,
     "test/render/models.browser.test.js": 157600,
     "test/render/originium-cell.e2e.test.js": 18100,
@@ -274,11 +273,6 @@
     },
     "test/render/held-pose.browser.test.js": {
       "real Spine held death matches forced updates; revival and late font rasterisation remain live": 12753
-    },
-    "test/render/impostor-bounds.browser.test.js": {
-      "impostor boxes and slot clipping in headless Chrome (GitHub #542) > the three operators held in their widest poses: inside their slots; no atlas pixel outside a live slot": 3512,
-      "impostor boxes and slot clipping in headless Chrome (GitHub #542) > the scissor on a bare atlas page: a quad 9× its slot paints only the slot; a redraw clears it; a neighbour keeps its pixels": 174,
-      "impostor boxes and slot clipping in headless Chrome (GitHub #542) > a clip too large for the box (野鬃's deploy drop) is drawn directly while it plays, then the impostor is back": 1796
     },
     "test/render/initialization.browser.test.js": {
       "field initialization in headless Chrome > fallback automatically restores the real renderer after a late Pixi download, without visibility events": 6589,
@@ -592,7 +586,6 @@
     "test/render/fieldview.browser.test.js": 2666,
     "test/render/flash.browser.test.js": 2941,
     "test/render/held-pose.browser.test.js": 0,
-    "test/render/impostor-bounds.browser.test.js": 31921,
     "test/render/initialization.browser.test.js": 4497,
     "test/render/models.browser.test.js": 2741,
     "test/render/reconnect.browser.test.js": 0,

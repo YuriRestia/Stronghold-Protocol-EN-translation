@@ -314,7 +314,7 @@ describe('render engine in headless Chrome', { skip }, () => {
     t.diagnostic(`stress 1920×1080: ${costLine(cost)}`);
     assert.deepEqual(problems, []);
     assert.equal(st.units, 120);
-    assert.ok(st.impostor >= 2, 'crowded field switches to impostor rendering');
+    assert.ok(st.spineGpu && st.spineGpu.units > 0, 'the crowd is skinned and drawn on the GPU (render/spinegpu.js)');
     assert.ok(cost.cpuMs + cost.renderMs < 16, `JS per frame ${cost.cpuMs} + ${cost.renderMs} ms`);
   });
 

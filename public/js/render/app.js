@@ -68,18 +68,17 @@
 //   view.holdPiece(uid, {row,col} | null)       keep a dropped prep piece standing on a tile while its direction is
 //                                               chosen / the move is in flight (null releases; setPrep then settles it)
 //   view.setPieceDir(uid, dir)                  show a prep piece facing UP|RIGHT|DOWN|LEFT (wheel preview / stored dir)
-//   view.setSettings({ damageNumbers, officialDamageNumbers, ammoEnergyCount, officialFx, spriteAnim, quality: 'high'|'medium'|'low' }) ; view.resize() ; view.destroy()
-//                                               ((fork) spriteAnim: 设置「简化单位动画」 'auto'|'quality'|'unlimited', render/crowd.js)
+//   view.setSettings({ damageNumbers, officialDamageNumbers, ammoEnergyCount, officialFx, quality: 'high'|'medium'|'low' }) ; view.resize() ; view.destroy()
 //                                               (ammoEnergyCount: 设置「显示弹药与能量数量」, the count under an ammo skill's
 //                                                bar and a 秘术师's stored/cap — PR #552 / PR #636, one switch since 0.3.1;
 //                                                officialFx: 设置「官方特效」 'auto'|'off'|'lite'|'full', the official battle
 //                                                effects on the 3D board — render/vfx, DESIGN §9 "Official battle effects")
 //                                                noteFx (fork, sandbox): 'official' (default: her official projectile
 //                                                prefabs, render/fx/notes.js the fallback)|'ours' — 丰川祥子's notes
-//   view.stats() → { fps, frameMs, cpuMs, renderMs, units, particles, impostor, impostorAtlas, boardArt, pen, penHidden, … }
-//                                               (dev / perf; pen = the pen's figures, penHidden = the camera hides them)
-//   (dev, public/dev/sandbox: settings.forceImpostors draws every unit through the impostor atlas, as a crowd would;
-//   settings.legacyImpostorBox sizes those boxes from the rendered pose, the behaviour before the measured boxes, #542)
+//   view.stats() → { fps, frameMs, cpuMs, renderMs, units, particles, spineGpu, boardArt, pen, penHidden, … }
+//                                               (dev / perf; pen = the pen's figures, penHidden = the camera hides them;
+//                                               spineGpu: render/spinegpu.js counters, null when pixi-spine draws)
+//   (dev, public/dev/battle-perf: settings.spineGpu false draws the units through pixi-spine's CPU meshes, to compare)
 //
 // Enemy preview pen (research 09 §2.2 / 08 §4.2, render/pen.js): in prep the next round's enemies idle in the pen
 // (rows 14–18 × cols 7–13; upper-gate enemies rows 17–18, lower-gate rows 14–15; spawn-time order, ≤ 3 per tile,
@@ -133,9 +132,9 @@
 // built 3D area, the drawn 2D rows and the lit rect follow `viewKind` (a 'prep' camera on the boss rows = the Final
 // Assault prep = the boss field).
 // Battle device boxes (`ctx.createBox`) follow the board layer (switchableBox), so a 3D ⇄ 2D switch keeps crates.
-// Crowds and clipped Spine skeletons render through the shared impostor atlas (render/impostor.js), flushed once per
-// frame before the main pass; each frame also measures queued Spine clips within a small time budget
-// (spine.js stepClipBounds: the impostor boxes, GitHub #542).
+// (fork) The units' Spine skeletons are skinned and drawn on the GPU (render/spinegpu.js; pixi-spine without WebGL2);
+// each frame also measures queued Spine clips within a small time budget (spine.js stepClipBounds: the crossfade
+// guard's bounds).
 // canPlace: `(uid, target, piece) => bool` (the game UI's form: target = {area:'board',row,col}|{area:'hand',idx})
 // or `(piece, row, col, target) => bool` (functions declaring ≥ 3 parameters). Throwing ⇒ illegal.
 // Piece shape (DESIGN §8.3): { uid, kind: 'chess'|'item'|'token', id, golden, tier, items: [{uid,id}], count, ownerUid }.
@@ -159,15 +158,15 @@ import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
 import { OfficialFx } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
 import { PluginFxPlayer } from './vfx/pluginPlayer.js';
-import { resolveOfficialFx, touchDevice } from './vfx/tier.js';
-import { crowdIntervals, IMPOSTOR_BASE, SPRITE_ANIM_MODES, createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
+import { resolveOfficialFx } from './vfx/tier.js';
+import { createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
 import { NoteLayer } from './fx/notes.js';
 import { createDragController, pieceTile, dragStandTile } from './drag.js';
 import { backdropTextures, shadowTexture, refreshTierChips, refreshDownLabels, silhouetteTexture } from './textures.js';
 import { TILE_H, TIER_COLORS, COLORS } from './style.js';
 import { loadBoardArt } from './boardArt.js';
 import { recordError } from '../diag.js';
-import { ImpostorAtlas } from './impostor.js';
+import { createSpineGpu } from './spinegpu.js';
 import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs } from './spine.js';
 import { loadClipBoundsTable } from './clipBoundsTable.js';
 import { loadThree, loadBoardPack, loadScenePack, webgl2Available, boardArtListed } from './board3d/load.js';
@@ -219,15 +218,13 @@ export async function createFieldView(host, options = {}) {
   signal?.throwIfAborted();
   const P = await withTimeout(ensurePixi(), null, signal);
   signal?.throwIfAborted();
-  loadClipBoundsTable();   // (fork) the precomputed impostor clip bounds, once per page, as a later load
+  loadClipBoundsTable();   // (fork) the precomputed clip bounds (the crossfade guard's), once per page, as a later load
   const assets = resolveAssets(opts.assets);
   const data = makeData(opts.data);
   const settings = { damageNumbers: true, officialDamageNumbers: false, ammoEnergyCount: false, quality: 'high', officialFx: 'auto', ...(opts.settings || {}) };
   // 设置「显示其他玩家的皮肤」 (docs/SKINS.md), on unless the caller said off: kept out of the literal above so the shape
   // the other settings the units read every frame are pinned by stays one line (test/ui/ammo-count.test.js)
   settings.otherSkins = settings.otherSkins !== false;
-  // (fork) 设置「简化单位动画」 (render/crowd.js SPRITE_ANIM_MODES), 'auto' unless the caller named another mode
-  settings.spriteAnim = SPRITE_ANIM_MODES.includes(settings.spriteAnim) ? settings.spriteAnim : 'auto';
   // the 3D board (three.js + the official art) loads in parallel with everything else
   const boardPref = boardPreference(opts.board);
   const want3d = boardPref !== '2d' && webgl2Available(boardPref === '3d');
@@ -255,12 +252,6 @@ export async function createFieldView(host, options = {}) {
   let view = null;
   let onAbort;
   try {
-  // a vertex buffer of its own for every batch flush of a frame (PIXI's own setting on iOS) instead of uploading the one
-  // shared buffer again: the impostor atlas flushes once per redrawn slot (render/impostor.js: each slot is clipped by its
-  // own scissor rect, GitHub #542), and with those flushes the re-uploads stalled Apple GPUs — on an Apple M4 (Chrome,
-  // ANGLE Metal) a 120-unit crowd at 1920 × 1080 ran at 42–58 fps instead of 60 (DPR 1 and 2, by the machine's load);
-  // a buffer per flush costs ≈ 0.3 ms of render CPU there
-  if (P.BatchRenderer && 'canUploadSameBuffer' in P.BatchRenderer) P.BatchRenderer.canUploadSameBuffer = false;
   const app = new P.Application({
     // MSAA only where it pays: dense (DPR ≥ 1.5) screens are sharp enough without it and it would cost 4× the fill
     // transparent: the 3D board canvas shows through (the 2D board paints an opaque backdrop itself)
@@ -416,17 +407,10 @@ export async function createFieldView(host, options = {}) {
     outfitOf: typeof opts.outfitOf === 'function' ? opts.outfitOf : null,
     renderer: app.renderer,
     frameNo: () => frameNo,
-    // (fork) a unit's interval by its side (enemies first, render/crowd.js crowdIntervals)
-    impostorInterval: (enemy = true) => (enemy ? impInterval : impAllyInterval),
-    impostorSlot: () => impSlot++,
     clipAllowed: () => clipAllowed,
     viewport: () => vp,
     loadLevel: () => loadLevel,
-    // (fork) 设置「简化单位动画」 (render/crowd.js SPRITE_ANIM_MODES)
-    spriteAnim: () => settings.spriteAnim,
     surfaceLayer: (row) => tiles.surfaceLayer(row),
-    // dev (public/dev/sandbox): impostor boxes from the first rendered pose, as before the per-clip extents
-    legacyImpostorBox: () => !!settings.legacyImpostorBox,
   };
   // the prep landings' generic sounds ahead of the first round start (audio.js warmLandings: a download would bunch the
   // replay's first landings together); a wish kept until the first gesture / audible SFX
@@ -518,11 +502,11 @@ export async function createFieldView(host, options = {}) {
   }, () => {});
   // battle devices (crates / turrets as sim units): the official crate mesh in the 3D scene, else a Pixi box
   ctx.createBox = (spec) => switchableBox({ board: () => board3d, pixi: () => tiles.createBox(), spec });
-  // (fork) a desktop gets more main pages: a Grand Alliance relay field's 70–90 impostors no longer run out of slots
-  const desktop = !touchDevice();
-  const impostors = new ImpostorAtlas(app.renderer, { onError: (err) => recordError('render', err, 'impostor atlas pass failed'), mainPages: desktop ? 5 : 3 });
-  setupCleanup.push(() => impostors.destroy());
-  ctx.impostors = impostors;
+  // (fork) the units' Spine skinned and drawn on the GPU (render/spinegpu.js; WebGL2); settings.spineGpu false (dev)
+  // keeps pixi-spine's CPU meshes for comparisons
+  const spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
+  if (spineGpu) setupCleanup.push(() => spineGpu.destroy());
+  ctx.spineGpu = spineGpu;
   tiles.setView(bandFor('prep'), camRect(), fieldRows('prep'));
   // the real board art of the local client (optional): wait briefly so the first frame already uses it; a late
   // arrival swaps the atlas in place
@@ -2095,17 +2079,15 @@ export async function createFieldView(host, options = {}) {
   let clock = 0;
   let cpuMs = 0;
   let frameNo = 0;
-  let impInterval = 0;
-  // Each frame the impostor units take slots 0, 1, 2 … in update order (units.js _updateImpostor): a unit refreshes when
-  // (frame + slot) % interval === 0, so a frame refreshes ⌊n/k⌋ or ⌈n/k⌉ of n units. Random per-unit phases left the
-  // busiest frame 20–66% above that (16–48 units, intervals 2–6) and set the frame-time peaks of a crowded battle.
-  let impSlot = 0;
   let vp = { width: s0.width, height: s0.height };   // viewport (CSS px) of this frame: unit culling
   let culledCount = 0;
-  // Adaptive load level 0–3: a device that cannot hold the frame rate with the current work switches crowds to
-  // impostors earlier and animates small / far units at a lower rate (units.js); it steps back after a calm spell.
-  // (fork) The rule and its timings are render/crowd.js stepLoad: each battle starts again at 0 with a grace period for
-  // its loading frames (enterBattle → startBattleLoad), 3 s of slow frames step up, 2 s of calm frames step down.
+  // Adaptive load level 0–3: a device that cannot hold the frame rate with the current work lightens the official
+  // effects (render/vfx/system.js); it steps back after a calm spell. (fork) The rule and its timings are
+  // render/crowd.js stepLoad: each battle starts again at 0 with a grace period for its loading frames (enterBattle →
+  // startBattleLoad), 3 s of slow frames step up, 2 s of calm frames step down. (fork, 2026-12-12) The units no longer
+  // take part: they are skinned on the GPU (render/spinegpu.js) and always animate at the frame rate — the impostor
+  // atlas and its crowd intervals are gone (crew-docs/combat-render-gpu/report.md: they saved 3–4 ms by posing at half
+  // rate; GPU skinning saves more).
   const load = createLoadMeter();
   let loadLevel = 0;
   function adaptLoad(dtRaw) {
@@ -2114,13 +2096,7 @@ export async function createFieldView(host, options = {}) {
     const step = stepLoad(load, dtRaw, workMs, busy);
     if (!step) return;
     loadLevel = load.level;
-    // (fork) frames fell behind with a crowd past the usual High base: back to that base until the crowd thins out
-    if (step > 0 && crowdUnits > IMPOSTOR_BASE.high) roomy = false;
-    impInterval = pickImpostorInterval();
   }
-  // Crowded fields render skeletons through staggered RenderTexture impostors (units.js): the interval grows with
-  // the number of Spine units so the per-frame vertex work stays roughly constant (hysteresis: re-evaluated
-  // every 30 frames). Prep and ordinary fields keep full-rate direct rendering.
   // Spine clipping masks (the eyelids on the current roster) each cost a stencil render-pass break (~2–5 ms of GPU on
   // tiled GPUs): kept only for a lone clipped skeleton at high quality; without them SpineActor hides the eyeball slots a
   // closed lid would cut (GitHub #177, spine.js _eyeMaskFallback)
@@ -2130,20 +2106,11 @@ export async function createFieldView(host, options = {}) {
     for (const v of views.values()) if (v.actor && v.actor.clipped && v.alive !== false) n++;
     return settings.quality === 'high' && n <= 1;
   }
-  // (fork) the rule itself is render/crowd.js: a desktop at High draws up to ROOMY_HIGH units directly while its frames
-  // keep up (`roomy`); the official effects get the same count for their crowd budget (render/vfx/system.js setCrowd)
-  let crowdUnits = 0, roomy = true;
-  // (fork) enemies first (render/crowd.js crowdIntervals): the interval of the units not on the enemy side, often 0
-  let impAllyInterval = 0;
-  function pickImpostorInterval() {
-    let n = 0, allies = 0;
-    for (const v of views.values()) if (v.actor && v.spineReady) { n++; if (!v.isEnemy) allies++; }
-    crowdUnits = n;
-    if (n <= IMPOSTOR_BASE.high) roomy = true;
+  // the official effects' crowd budget counts the animated units (render/vfx/system.js setCrowd)
+  function countCrowd() {
+    let n = 0;
+    for (const v of views.values()) if (v.actor && v.spineReady) n++;
     ofx.setCrowd(n);
-    const iv = crowdIntervals(n, allies, { force: !!settings.forceImpostors, quality: settings.quality, loadLevel, roomy: roomy && desktop, mode: settings.spriteAnim });
-    impAllyInterval = iv.ally;
-    return iv.enemy;
   }
   function frame() {
     if (destroyed) return;
@@ -2152,10 +2119,9 @@ export async function createFieldView(host, options = {}) {
   }
   function frameBody(now) {
     frameNo++;
-    impSlot = 0;
     ofx.frameStats();
     if (frameNo % 30 === 1) {
-      impInterval = pickImpostorInterval(); clipAllowed = pickClipping();
+      countCrowd(); clipAllowed = pickClipping();
       culledCount = 0;
       for (const v of views.values()) if (v.culled) culledCount++;
       for (const v of penViews.values()) if (v.culled) culledCount++;
@@ -2239,7 +2205,6 @@ export async function createFieldView(host, options = {}) {
       world.position.set(sh.x, sh.y);
       stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
       sampledMs = clipBoundsSpentMs();
-      impostors.flush();
     } catch (err) {
       if (!frame.warned) { frame.warned = true; console.error('[render] frame failed', err); }
     }
@@ -2302,15 +2267,11 @@ export async function createFieldView(host, options = {}) {
   const offAssets = typeof assets.onChange === 'function' ? assets.onChange(onAssets) : null;
   setupCleanup.push(() => offAssets?.());
   // The GPU may have been restarted while the page was away (Android Chrome after switching apps; chrome://gpucrash
-  // reproduces it), or the WebGL context lost and restored: PIXI's cached GL state is sent again, every impostor page is
-  // cleared whole and every impostor redrawn (render/impostor.js), so nothing drawn before the restart stays on screen.
+  // reproduces it), or the WebGL context lost and restored: PIXI's cached GL state is sent again (render/spinegpu.js
+  // rebuilds its own GL objects on Pixi's contextChange), so nothing drawn before the restart stays on screen.
   function refreshGl(why) {
     if (destroyed) return;
     try { app.renderer.reset(); } catch { /* ignore */ }
-    impostors.reset();
-    for (const v of views.values()) if (v.imp) v.imp.dirty = true;
-    for (const v of penViews.values()) if (v.imp) v.imp.dirty = true;
-    if (leader?.view?.imp) leader.view.imp.dirty = true;
     if (why) recordError('render', why);
   }
   const onLost = () => recordError('render', 'WebGL context lost');
@@ -2466,7 +2427,6 @@ export async function createFieldView(host, options = {}) {
         refreshSkins();
       }
       if (s.quality === 'high' || s.quality === 'medium' || s.quality === 'low') settings.quality = s.quality;
-      if (SPRITE_ANIM_MODES.includes(s.spriteAnim) && s.spriteAnim !== settings.spriteAnim) { settings.spriteAnim = s.spriteAnim; impInterval = pickImpostorInterval(); }
       if (typeof s.officialFx === 'string' && s.officialFx !== settings.officialFx) { settings.officialFx = s.officialFx; syncOfficialFx(); }
       if (s.noteFx === 'ours' || s.noteFx === 'official') noteLayer.setMode(s.noteFx);   // (fork) sandbox comparison
       if (q !== settings.quality) { board3d?.setQuality?.(settings.quality); resize(); }
@@ -2506,7 +2466,6 @@ export async function createFieldView(host, options = {}) {
       try { ofx.destroy(); } catch { /* ignore */ }
       pluginFx.destroy();
       try { tiles.destroy(); } catch { /* ignore */ }
-      try { impostors.destroy(); } catch { /* ignore */ }
       listeners.clear();
       try { board3d?.destroy(); } catch { /* ignore */ }
       board3d = null;
@@ -2517,10 +2476,9 @@ export async function createFieldView(host, options = {}) {
     },
     stats() {
       return {
-        fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size, impostor: impInterval,
-        // (fork) the units drawn through the impostor atlas right now, by side, and 设置「简化单位动画」 (dev/battle-perf)
-        impostorUnits: (() => { let enemy = 0, ally = 0; for (const v of views.values()) if (v.imp) { if (v.isEnemy) enemy++; else ally++; } return { enemy, ally }; })(),
-        spriteAnim: settings.spriteAnim, impostorAtlas: { ...impostors.stats }, boardArt: !!tiles.atlas.art,
+        fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size,
+        boardArt: !!tiles.atlas.art,
+        spineGpu: spineGpu ? spineGpu.stats() : null,
         board3d: board3d ? { on: true, ...board3d.stats(), losses: recover.count } : { on: false, error: board3dError, recovering: !!recover.timer, losses: recover.count },
         pen: penViews.size, penHidden, prepField: prepXf.kind === 'bossPrep' ? prepXf.side : null, lod: loadLevel, culled: culledCount,
         ...fx.counts, officialFx: ofx.stats(), notes: noteLayer.stats(), spine: assets.spine?.stats ? assets.spine.stats() : null, renderT: interp.renderT, rate: interp.rate,

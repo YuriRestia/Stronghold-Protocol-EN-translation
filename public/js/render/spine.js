@@ -52,6 +52,8 @@
 // clip (those attacks go straight back to that idle). The skill's end clip closes the skill, not each spell of attacks
 // while it runs.
 
+import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+
 const clampN = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /** (fork) The clip scale cap of an attack ability (`_maxAnimScale`) when the unit's data has none: SpineActor.abilitySpeed. */
 export const ABILITY_MAX_ANIM_SCALE = 1;
@@ -761,6 +763,10 @@ export class SpineActor {
     const P = globalThis.PIXI;
     // before the runtime copies slot colours into the mesh (see restoreFlatHiddenAlpha)
     try { restoreFlatHiddenAlpha(spineData); } catch { /* a test double is not a skeleton */ }
+    // (fork, 2026-12-12) the bone timelines that never change a pose go, once per skeleton data (the animated
+    // illustrations' pruner, render/dynillust/skeleton.js): AnimationState.apply was the units' largest CPU cost left
+    // with GPU skinning (crew-docs/combat-render-gpu/report.md); every pose and crossfade stays the same
+    try { pruneConstantBoneTimelines(spineData); } catch { /* a test double is not a skeleton */ }
     /** (fork) The client's own clips hide this whole model (restoreFlatHiddenAlpha): units.js hides it under the official body. */
     this.flatHidden = !!(spineData && spineData.spFlatHidden);
     this.entry = entry;

@@ -1,57 +1,11 @@
-// test/render/crowd-budget.test.js — (fork) the crowd rules of a big field (crew-docs/ga-lag-proposal.md, fixes 1, 3, 4):
-// render/crowd.js (a desktop at High draws up to ROOMY_HIGH units directly while its frames keep up, then today's
-// 44 base), the impostor atlas's main page count (render/impostor.js mainPages) and the official effects' crowd budget
-// (render/vfx/system.js setCrowd: one-shots repeated on one unit within CROWD_MERGE_S merge, CROWD_PARTICLES cap).
+// test/render/crowd-budget.test.js — (fork) the crowd rule of a big field that stays (crew-docs/ga-lag-proposal.md,
+// fix 3): the official effects' crowd budget (render/vfx/system.js setCrowd: one-shots repeated on one unit within
+// CROWD_MERGE_S merge, CROWD_PARTICLES cap). (Fixes 1 and 4, the impostor rules, went with the impostors, 2026-12-12.)
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { impostorInterval, impostorBase, IMPOSTOR_BASE, ROOMY_HIGH } from '../../public/js/render/crowd.js';
-import { ImpostorAtlas, MAX_MAIN_PAGES } from '../../public/js/render/impostor.js';
 import { compileEffect } from '../../public/js/render/vfx/effect.js';
 import { OfficialFx, CROWD_UNITS, CROWD_PARTICLES, CROWD_MERGE_S, MAX_PARTICLES } from '../../public/js/render/vfx/system.js';
-import { installFakePixi } from './fakepixi.js';
-
-describe('impostors: when a crowd switches (render/crowd.js)', () => {
-  test('today\'s bases stay for phones, Medium and Low, and once frames fall behind', () => {
-    assert.deepEqual({ ...IMPOSTOR_BASE }, { low: 12, medium: 26, high: 44 });
-    assert.equal(impostorInterval(44, { quality: 'high' }), 0, '44 units: drawn directly');
-    assert.equal(impostorInterval(45, { quality: 'high' }), 2, '45: impostors (not roomy: a phone, or frames fell behind)');
-    assert.equal(impostorInterval(80, { quality: 'high' }), 3, '80 units at the 44 base: every 3rd frame, as before');
-    assert.equal(impostorInterval(80, { quality: 'medium', roomy: true }), 4, 'roomy changes High only');
-    assert.equal(impostorInterval(20, { quality: 'low', roomy: true }), 3);
-    assert.equal(impostorInterval(30, { quality: 'high', loadLevel: 1 }), 2, 'load level 1 halves the base (22)');
-  });
-
-  test('a desktop at High with frames to spare draws a Grand Alliance relay field directly', () => {
-    assert.equal(ROOMY_HIGH, 88);
-    assert.equal(impostorInterval(83, { quality: 'high', roomy: true }), 0, 'the 80–83 units of the measured relay field');
-    assert.equal(impostorInterval(88, { quality: 'high', roomy: true }), 0);
-    assert.equal(impostorInterval(89, { quality: 'high', roomy: true }), 2);
-    assert.equal(impostorBase({ quality: 'high', roomy: true, loadLevel: 1 }), 44, 'a load level halves the roomy base too');
-    assert.equal(impostorInterval(10, { force: true }), 2, 'forced (dev, tests): always');
-    assert.equal(impostorBase({ quality: 'bogus' }), 44, 'an unknown quality reads as High');
-  });
-});
-
-describe('impostor atlas: main pages (render/impostor.js)', () => {
-  const fill = (imp) => { let n = 0; while (imp.alloc(600, 600)) n++; return n; };
-  test('3 main pages by default, more when asked (a desktop: 5), at most MAX_MAIN_PAGES', () => {
-    const fake = installFakePixi();
-    try {
-      const renderer = { resolution: 1 };
-      const three = new ImpostorAtlas(renderer);
-      const perPage = (() => { const one = new ImpostorAtlas(renderer, { mainPages: 1 }); return fill(one); })();
-      assert.ok(perPage > 0);
-      assert.equal(fill(three), perPage * 3);
-      assert.equal(three.pages.length, 3);
-      const five = new ImpostorAtlas(renderer, { mainPages: 5 });
-      assert.equal(fill(five), perPage * 5);
-      assert.equal(five.pages.filter((p) => p.kind === 'main').length, 5);
-      assert.equal(new ImpostorAtlas(renderer, { mainPages: 99 }).maxPages.main, MAX_MAIN_PAGES);
-      assert.equal(new ImpostorAtlas(renderer, { mainPages: 5 }).maxPages.clip, 2, 'clip pages unchanged');
-    } finally { fake.restore(); }
-  });
-});
 
 // a one-shot hit spark: one burst emitter
 const MAT = {

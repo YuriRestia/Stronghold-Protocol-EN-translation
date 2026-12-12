@@ -2,7 +2,7 @@
 // in the browser (js/battle/runner.js, like the battle perf page) feeding the field view (js/render/app.js). The stage,
 // routes and enemy waves come from a captured BattleSpec of one normal round 1–13 (public/dev/sandbox/*.json, see
 // sandbox-waves.js), an empty wave filled on the page, or a saved preset; the player's units are replaced by the board
-// built here. Made to check how a model draws and fights (attacks, skills, the impostor box: docs/ASSETS.md `extents`)
+// built here. Made to check how a model draws and fights (attacks, skills, its clips' extents: docs/ASSETS.md `extents`)
 // without playing a match up to the round that has it.
 //
 // Query: &season=<versionId> (shared/versions.js: act2autochess = Season 2 · Part 2, the default; act2autochess@V2_1,
@@ -19,8 +19,8 @@
 //        &layers=<bondId>:<n>,… (the bonds' stacks) &bonus=<bondId>:<n>,… (extra members: the match's bondCountBonus)
 //        &map=<stageId> (one of the 7 HARD maps, default act2autochess_m01; a preset belongs to the map it was saved on)
 //        &enemies=hard-normal-rN | hard-boss-r14 (Final Assault) | hard-hidden-r15 (Hidden Core: both on the boss field,
-//        the own pieces on its left half, the partner's captured board on the right) | empty | preset:<name> (default hard-normal-r13) &speed=1|2|4 (also changed mid-battle: runner.setSpeed) &imp=0 (normal
-//        rendering) &legacy=1 (old box) &fight=1 (start the battle on load) &notes=ours (Sakiko's notes drawn by our
+//        the own pieces on its left half, the partner's captured board on the right) | empty | preset:<name> (default hard-normal-r13) &speed=1|2|4 (also changed mid-battle: runner.setSpeed)
+//        &fight=1 (start the battle on load) &notes=ours (Sakiko's notes drawn by our
 //        fallback renderer instead of her official effects, to compare)
 //        &variant=<enemy type> (SPECIAL, FLY, TIMES, ELEMENT, DOT, INVISIBLE, REFLECTION: data/factions.json `types`)
 //        &lead=<enemy key> (the type's entry) — a round's enemies as the match generates them for that type, any map and
@@ -309,8 +309,6 @@ async function main() {
   let speed = ['1', '2', '4'].includes(q.get('speed')) ? Number(q.get('speed')) : 2;
   const renderSpeed = () => { for (const b of $('speed').querySelectorAll('button[data-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed)); };
   renderSpeed();
-  $('impostors').checked = q.get('imp') !== '0';
-  $('legacy').checked = q.get('legacy') === '1';
   $('note-ours').checked = q.get('notes') === 'ours';
 
   const stage = data.lookup('stages', template.spec.stageId);
@@ -535,8 +533,6 @@ async function main() {
     if (variant.type && variant.entry) p.set('lead', variant.entry); else p.delete('lead');
     $('map-sum').textContent = `${t((season || versionById(DEFAULT_VERSION)).label)} · ${$('map').selectedOptions[0]?.text || ''} · ${$('enemies').selectedOptions[0]?.text || ''}${wave.pick ? ` · ${$('variant').selectedOptions[0]?.text || ''}` : ''}`;
     p.set('speed', String(speed));
-    if ($('impostors').checked) p.delete('imp'); else p.set('imp', '0');
-    if ($('legacy').checked) p.set('legacy', '1'); else p.delete('legacy');
     if ($('note-ours').checked) p.set('notes', 'ours'); else p.delete('notes');
     for (const [k, v] of [['layers', layers], ['bonus', bonus]]) { const s = countsParam(v); if (s) p.set(k, s); else p.delete(k); }
     p.delete('fight');
@@ -653,7 +649,7 @@ async function main() {
   $('bond-reset').onclick = () => { layers = {}; bonus = {}; roundLog.length = 0; gains = null; setBankable(false); sync(); renderBonds(); renderLog(); status('Stacks and +count reset.'); };
 
   // ---- the field ---------------------------------------------------------------------------------------------
-  const settings = () => ({ quality: 'high', damageNumbers: true, forceImpostors: $('impostors').checked, legacyImpostorBox: $('legacy').checked,
+  const settings = () => ({ quality: 'high', damageNumbers: true,
     noteFx: $('note-ours').checked ? 'ours' : 'official' });
   // the outfit of each unit, by board uid: prep pieces and battle units both carry it (prepState / me.units below)
   const skinByUid = new Map();
@@ -1379,16 +1375,14 @@ async function main() {
     sync();
     if (runner?.setSpeed?.(speed)) localFeed(speed);
   };
-  $('impostors').onchange = () => { sync(); view.setSettings(settings()); };
-  // the frame rate and what the crowd rules do (render/crowd.js impostors, render/vfx/system.js crowd budget), each second
+  // the frame rate, the units' renderer (render/spinegpu.js) and the effects' crowd budget (render/vfx/system.js), each second
   setInterval(() => {
     const st = view.stats?.();
     if (!st) return;
     const fx = st.officialFx;
-    $('perf').textContent = `${Math.round(st.fps)} fps · ${st.units} units · impostors ${st.impostor ? `every ${st.impostor} frames` : 'off'}`
+    $('perf').textContent = `${Math.round(st.fps)} fps · ${st.units} units · ${st.spineGpu ? 'GPU skinning' : 'pixi-spine (CPU)'}`
       + (fx ? ` · effects ${fx.effects}, particles ${fx.particles}${fx.crowded ? `, crowd budget on (${fx.merged} merged)` : ''}` : '');
   }, 1000);
-  $('legacy').onchange = () => { sync(); view.setSettings(settings()); };
   // Sakiko's notes: her official projectile prefabs or our fallback (render/fx/notes.js) — from the next note launched
   $('note-ours').onchange = () => { sync(); view.setSettings(settings()); };
 

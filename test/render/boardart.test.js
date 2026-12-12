@@ -3,7 +3,6 @@
 //     their source textures, and (when the local art is installed) cover real, non-empty pixels,
 //   * high-ground plate connectivity, textured device boxes, the backdrop ground plane,
 //   * every fx kind the sim emits has an explicit visual; junk fx / status keys never throw,
-//   * the impostor atlas shelf allocator (with a fake PIXI),
 //   * the optional local-art manifest helpers.
 
 import { test, describe } from 'node:test';
@@ -192,109 +191,6 @@ describe('sim fx coverage', () => {
     assert.equal(statusIconKey('talent:angel_bless_ally'), null);
     for (const junk of [null, 1, '', {}]) assert.equal(statusIconKey(junk), null);
     for (const k of ['ab:frost', 'reed2:scorch', 'sluggish', 'tremble', 'weaken']) assert.ok(STATUS_KEYS.includes(statusIconKey(k)), k);
-  });
-});
-
-describe('impostor atlas allocator', () => {
-  test('shelf packing, reuse of freed slots, clip pages separate, full ⇒ null', async () => {
-    class Obj { constructor() { this.children = []; this.parent = null; this.visible = true; this.position = { set: (x, y) => { this.x = x; this.y = y; } }; this.scale = { set: () => {} }; }
-      addChild(...cs) { for (const c of cs) { c.parent?.removeChild?.(c); c.parent = this; this.children.push(c); } return cs[0]; }
-      removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parent = null; }
-      destroy() {} }
-    const rendered = [];
-    globalThis.PIXI = {
-      Container: Obj,
-      Sprite: class extends Obj { constructor(t) { super(); this.texture = t; } },
-      Graphics: class extends Obj { beginFill() { return this; } drawRect(x, y, w, h) { this.rect = [x, y, w, h]; return this; } endFill() { return this; } },
-      Texture: class { constructor(b, f) { this.baseTexture = b; this.frame = f; } destroy() {} static WHITE = {} },
-      Rectangle: class { constructor(x, y, w, h) { Object.assign(this, { x, y, width: w, height: h }); } },
-      RenderTexture: { create: (o) => ({ ...o, baseTexture: { id: Math.random() }, framebuffer: { enableStencil() {} }, destroy() {} }) },
-      BLEND_MODES: { ERASE: 26 },
-    };
-    try {
-      const { ImpostorAtlas } = await import('../../public/js/render/impostor.js');
-      const atlas = new ImpostorAtlas({ resolution: 1, render: (obj, o) => rendered.push(o.clear) });
-      const a = atlas.alloc(100, 110);
-      const b = atlas.alloc(100, 110);
-      assert.ok(a && b && a.page === b.page);
-      assert.deepEqual([a.x, a.y, a.w, a.h], [0, 0, 112, 112]);
-      assert.deepEqual([b.x, b.y], [112, 0]);
-      atlas.free(a);
-      const c = atlas.alloc(90, 100);
-      assert.deepEqual([c.x, c.y], [0, 0], 'freed slot reused');
-      const k = atlas.alloc(100, 110, { clip: true });
-      assert.ok(k.clip && k.page !== a.page && k.page.kind === 'clip');
-      // queue + flush: one render per page with work, erasers hidden again, bodies parked
-      const body = new Obj();
-      atlas.park(body);
-      atlas.draw(c, body, { a: 0.3, d: 0.3, tx: 40, ty: 90 });
-      assert.equal(body.parent, c.box, 'drawn inside its slot\'s box (clipped to the slot, GitHub #542)');
-      atlas.flush();
-      assert.deepEqual(rendered, [true]);
-      assert.equal(body.parent, atlas.parked);
-      assert.equal(body.visible, false);
-      atlas.draw(c, body, { a: 0.3, d: 0.3, tx: 40, ty: 90 });
-      atlas.flush();
-      assert.deepEqual(rendered, [true, false], 'later passes only erase their slots');
-      // fill everything: eventually null, never throws
-      let n = 0;
-      while (atlas.alloc(500, 500) && n < 1000) n++;
-      assert.ok(n > 0 && n < 1000);
-      assert.equal(atlas.alloc(4000, 10), null, 'larger than a page');
-      atlas.destroy();
-    } finally {
-      delete globalThis.PIXI;
-    }
-  });
-
-  test('zoom churn (the enemy pen camera: 50 figures grow and shrink again and again) never exhausts the atlas; freeing every slot resets the pages', async () => {
-    class Obj { constructor() { this.children = []; this.parent = null; this.visible = true; this.position = { set: () => {} }; this.scale = { set: () => {} }; }
-      addChild(...cs) { for (const c of cs) { c.parent?.removeChild?.(c); c.parent = this; this.children.push(c); } return cs[0]; }
-      removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parent = null; }
-      destroy() { this.parent?.removeChild(this); } }
-    globalThis.PIXI = {
-      Container: Obj,
-      Sprite: class extends Obj { constructor(t) { super(); this.texture = t; } },
-      Graphics: class extends Obj { beginFill() { return this; } drawRect() { return this; } endFill() { return this; } },
-      Texture: class { constructor(b, f) { this.baseTexture = b; this.frame = f; } destroy() {} static WHITE = {} },
-      Rectangle: class { constructor(x, y, w, h) { Object.assign(this, { x, y, width: w, height: h }); } },
-      RenderTexture: { create: (o) => ({ ...o, baseTexture: {}, framebuffer: { enableStencil() {} }, destroy() {} }) },
-      BLEND_MODES: { ERASE: 26 },
-    };
-    try {
-      const { ImpostorAtlas } = await import('../../public/js/render/impostor.js');
-      const atlas = new ImpostorAtlas({ resolution: 2, render() {} });
-      // 50 figures, each re-allocating whenever its size leaves [0.6, 1] of its slot (render/units.js rule)
-      const figs = Array.from({ length: 50 }, (_, i) => ({ w0: 40 + (i % 5) * 4, h0: 60 + (i % 7) * 3, slot: null }));
-      let failed = 0;
-      const frame = (k) => {
-        for (const f of figs) {
-          const w = Math.ceil(f.w0 * k), h = Math.ceil(f.h0 * k);
-          const s = f.slot;
-          if (!s || w > s.w || h > s.h || w < s.w * 0.6 || h < s.h * 0.6) {
-            if (s) atlas.free(s);
-            f.slot = atlas.alloc(w, h);
-            if (!f.slot) failed++;
-          }
-        }
-      };
-      for (let cycle = 0; cycle < 8; cycle++) {
-        for (let k = 1; k <= 2.2; k += 0.05) frame(k);       // pan into the pen: figures ≈ 2.2× bigger
-        for (let k = 2.2; k >= 1; k -= 0.05) frame(k);       // and back
-      }
-      const failedChurn = failed;
-      frame(1);
-      assert.equal(figs.filter((f) => !f.slot).length, 0, `after 8 pen visits every prep-size figure has an atlas slot (${failedChurn} misses during the zooms)`);
-      // combat start: every view is destroyed → every page empties and starts over (no stale shelves for the battle)
-      for (const f of figs) { atlas.free(f.slot); f.slot = null; }
-      for (const page of atlas.pages) { assert.equal(page.nextY, 0, `${page.kind} page reset`); assert.equal(page.shelves.length, 0); }
-      const crowd = [];
-      for (let i = 0; i < 120; i++) crowd.push(atlas.alloc(40 + (i % 6) * 5, 70 + (i % 4) * 6));
-      assert.equal(crowd.filter((x) => !x).length, 0, 'a 120-unit battle crowd fits after the pen visits');
-      atlas.destroy();
-    } finally {
-      delete globalThis.PIXI;
-    }
   });
 });
 
