@@ -67,3 +67,35 @@ test('KO: a 60 s revive with the true-damage pulse, then 毁灭姿态 with its i
   assert.ok(spears.length >= 1, 'a spear');
   assert.ok(spears.every((t) => t.ground === false), 'at the unit on high ground');
 });
+
+// DESIGN §37.112: throwspear[Rage] is a RangedAttack on his Skill clip (fx/index.json; 3.433 s, data/assets.json), so it
+// takes the attack's turn like §35.52's enemies: no strike while the clip plays, its cooldown counted from the clip's end
+test('毁灭姿态: the spear throw takes the attack\'s turn with his Skill clip (DESIGN §37.112)', () => {
+  const { h, p } = field();
+  const spear = p.mem.ab.list.find((a) => a && a.id === 'spear');
+  assert.equal(spear.atk, true, 'an attack-class skill');
+  assert.equal(spear.clip, 3.433, 'his Skill clip');
+  assert.equal(spear.own, true, 'its own selector (the farthest unit on high ground)');
+  // the high-ground target and the blocker outlive the minute (a dead target leaves the throw nothing to aim at)
+  for (const id of ['chess_char_3_01_a', 'chess_char_3_08_a']) {
+    const u = h.unit(id);
+    h.b.addBuff(u, { key: 'test:wall', persist: true, mods: { hpFlat: 1e8, defFlat: 5000 } });
+    u.hp = u.s.maxHp;
+  }
+  h.b.dealDamage(null, p, { amount: p.hp + 1, type: 'true', sourceless: true });
+  h.run(62);                                                     // the 60 s revive, then 毁灭姿态
+  assert.ok(p.buffs.some((b) => b.key === 'ab:patriotRage'), '毁灭姿态');
+  const casts = [], attacks = [];
+  let n = spear.casts ?? 0, a = p.stats.attacks;
+  for (let t = 0; t < 60 * 30 && p.alive; t++) {
+    h.step();
+    if ((spear.casts ?? 0) > n) { casts.push(h.b.time); n = spear.casts; }
+    if (p.stats.attacks > a) { attacks.push(h.b.time); a = p.stats.attacks; }
+  }
+  assert.ok(casts.length >= 2, `throws: ${casts.length}`);
+  assert.ok(attacks.length >= 1, `attacks between the throws: ${attacks.length}`);
+  for (const c of casts) assert.ok(!attacks.some((x) => x > c + 1e-9 && x < c + 3.433 - 1e-9), `no strike inside the clip after the throw at ${c.toFixed(2)}`);
+  for (let i = 1; i < casts.length; i++) assert.ok(casts[i] - casts[i - 1] >= spear.sk.cd + 3.433 - 1e-6, 'its cooldown counts from the clip\'s end');
+  const ev = h.eventsOf('cast').filter((x) => x[1] === p.id);
+  assert.ok(ev.length >= casts.length && ev.every((x) => x.length === 5 && x[4] === 3.433), 'each throw sends its clip with the cast');
+});

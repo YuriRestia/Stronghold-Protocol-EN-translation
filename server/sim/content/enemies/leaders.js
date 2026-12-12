@@ -842,11 +842,22 @@ function kitWolfLord(ab) {
  *     move +…move_speed, ranged (PATRIOT_RANGE); reborn_invincible s 无敌 (untargetable too, #47); immune to stun /
  *     freeze / levitate; the same true damage pulse (Immo[Rage] atk_scale); every throwspear cd s (first after icd) a
  *     spear at the farthest unit on high ground — a PATRIOT_SPEAR_WINDUP s telegraph, then atk_scale × ATK physical (none
- *     without a unit on high ground).
+ *     without a unit on high ground). The throw takes the attack's turn (DESIGN §37.112, as §35.52's enemies): its
+ *     official ability is a RangedAttack on the `Skill` clip [src: fx/index.json units.enemy_1506_patrt.skills
+ *     throwspear[rage] abilities[0] class / animKey], 3.433 s [src: data/assets.json enemies.enemy_1506_patrt.spine
+ *     .animations.Skill] (helpers.js ENEMY_ATTACK_SKILL_CLIP).
  */
 const PATRIOT_PULSE_RADIUS = 1.75, PATRIOT_PULSE_SCALE = 0.05, PATRIOT_RANGE = 0.85, PATRIOT_SPEAR_WINDUP = 3, PATRIOT_HITS = 4;
-/** When the spear leaves his hand in his Skill clip (data/assets.json … spine hits.Skill). */
-const PATRIOT_SPEAR_CLIP_HIT = 1.7;
+/** The spear's target: the farthest selectable unit on high ground, null when there is none. */
+function patriotSpearTarget(b, e) {
+  let far = null, best = -1;
+  for (const u of b.allies()) {
+    if (u.ground !== false || !areaSelectable(e, u)) continue;            // high ground only
+    const d = hypot(u.x - e.x, u.y - e.y);
+    if (d > best) { best = d; far = u; }
+  }
+  return far;
+}
 function kitPatriot(ab) {
   const P = { form2: false, pulseAt: 0 };
   const iv = T(ab, 'immo_trigger[rage].interval') ?? 0.8;
@@ -882,27 +893,21 @@ function kitPatriot(ab) {
     },
   },
   skill(spear, (b, e) => {
-    let far = null, best = -1;
-    for (const u of b.allies()) {
-      if (u.ground !== false || !areaSelectable(e, u)) continue;            // high ground only
-      const d = hypot(u.x - e.x, u.y - e.y);
-      if (d > best) { best = d; far = u; }
-    }
-    if (!far) return;
-    const t = far;
-    // the wind-up: a reticle on the target and a ring on its tile for PATRIOT_SPEAR_WINDUP s (the wiki's red crosshair);
-    // his throw clip (Skill, its strike PATRIOT_SPEAR_CLIP_HIT s in) is timed to land with the spear
+    const t = patriotSpearTarget(b, e);
+    if (!t) return;
+    // the wind-up: a reticle on the target and a ring on its tile for PATRIOT_SPEAR_WINDUP s (the wiki's red crosshair).
+    // His throw clip (Skill) is drawn through the turn's cast event (DESIGN §35.57), not the snapshot's skill window.
     b.fx('patriotSpearMark', { x: t.x, y: t.y, id: t.id, dur: PATRIOT_SPEAR_WINDUP });
     b.fx('telegraph', { x: t.x, y: t.y, r: 0.6, dur: PATRIOT_SPEAR_WINDUP, kind: 'patriotSpear' });
     e.skillAnimUntil = -1;
-    b.after(Math.max(0, PATRIOT_SPEAR_WINDUP - PATRIOT_SPEAR_CLIP_HIT), () => { if (e.alive) e.skillAnimUntil = b.time + PATRIOT_SPEAR_CLIP_HIT + 0.3; });
     b.after(PATRIOT_SPEAR_WINDUP, () => {
       if (!e.alive || !t.alive || !t.deployed) return;
       b.fx('patriotSpear', { x: t.x, y: t.y, from: e.id, to: t.id });
       b.fx('patriotSpearHit', { x: t.x, y: t.y, id: t.id });
       hurt(b, e, t, e.s.atk * ((spear && spear.bb.atk_scale) ?? 1.35), 'phys', { tags: ['patriotSpear'] });
     });
-  }, { id: 'spear', cond: (b) => P.form2 && b.allies().some((u) => u.ground === false) }),
+    // the attack's turn; its own selector (the farthest unit on high ground), so a ready attack with no swing casts it too
+  }, { id: 'spear', cond: (b, e) => P.form2 && !!patriotSpearTarget(b, e), turn: attackSkillOf('enemy_1506_patrt', 'throwspear[Rage]') }),
   reborn({
     dur: T(ab, 'reborn.duration') ?? 0, invincible: T(ab, 'reborn.patrt_t_state_2[reborn_invincible].duration') ?? 0,
     // his 无敌 is untargetable too (#47, the owner's rule — as Xi's, #510): no unit selects him, area hits deal 0, no
