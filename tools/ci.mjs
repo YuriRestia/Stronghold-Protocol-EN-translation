@@ -26,7 +26,8 @@
 //
 // Not mirrored: actions/checkout and actions/setup-node (GitHub runner setup) and `npm ci` (the install — run it
 // yourself; replacing node_modules is not a check). The OS × Node matrix is whatever this machine has.
-// The independent `golden` job is run locally with `npm run golden`, separately from these seven steps.
+// The independent `golden` job is run locally with `npm run golden`, separately from these seven steps; `golden-fast`
+// (feature/** pushes) with `npm run golden:fast`. Job `open-pr` (does a pull request run CI for this branch?) is GitHub's.
 // Every child is `process.execPath` with a script path (eslint and tsc from node_modules/<pkg>/package.json `bin`),
 // never npm or a shell, so the run does not depend on PATH or on the shell npm uses for scripts.
 // test/ci.test.js keeps this list and ci.yml in step: a ci.yml step this file does not know fails it.
@@ -74,6 +75,9 @@ export const SKIPPED_CI_STEPS = [
   { name: 'Every job of the full tier passed', why: 'the `full CI` check: a summary of the jobs above' },
   { name: 'Every job of the quick tier passed', why: 'the `quick CI` check: a summary of the jobs above' },
   { job: 'golden', name: 'Full Golden regression check', run: 'npm run golden', why: 'run `npm run golden` separately for the full corpus' },
+  // (fork) the feature/** push run: its fast Golden subset, and the GitHub-only look-up of an open pull request
+  { job: 'golden-fast', name: 'Fast Golden regression check', run: 'npm run golden:fast', why: 'run `npm run golden:fast` separately (feature pushes only)' },
+  { job: 'open-pr', name: 'Look for an open pull request from this branch', why: 'GitHub only: a feature push run skips itself when a pull request runs CI' },
 ];
 
 /**

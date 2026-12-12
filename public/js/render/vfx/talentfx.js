@@ -19,7 +19,6 @@
 //                            stands, a mode's copy while that mode is on, toggles while their checkers hold, a 重生's
 //                            无敌 window, the buffs a 重生 leaves), their one-shots as they turn on and the end rows as
 //                            they turn off
-//                            and marks each view's `officialInvuln` while its 无敌 loop plays (the ribbons give way)
 //   t.keys(views) / t.clear()
 //
 // What plays when (talents.js header for the `when` values): the loops are declared each frame from the bindings in
@@ -54,6 +53,40 @@ const idOf = (v) => v?.info?.id ?? v?.id;
 const uniq = (list) => { const seen = new Set(); return list.filter((e) => { const k = `${e.key}|${e.at}|${e.hold}`; if (seen.has(k)) return false; seen.add(k); return true; }); };
 /** A use carried by a reborn talent's own buffs (`RebornTalent._buffs`): it plays after the stand-up. */
 const isPost = (e) => /^\w*RebornTalent\._buffs\b/.test(e.from || '');
+
+/**
+ * (fork) A view's stack count of a client buff: its b.snap fxs row of that buff (sim fxState / a buff's `fx`) — the
+ * row's `look` when it is a count (op-morphs.js writes the 卡尔顿's stacks so), 1 for a row without one, 0 without a row.
+ */
+export function stackCount(v, buff) {
+  if (!Array.isArray(v?.fxs)) return 0;
+  const row = v.fxs.find((r) => Array.isArray(r) && r[0] === buff);
+  if (!row) return 0;
+  const n = Number(row[2]);
+  return row[2] != null && Number.isFinite(n) ? Math.max(0, n) : 1;
+}
+
+/** MathUtil.CompareFP by Torappu CompareType: 0 LT, 1 LE, 2 GT, 3 GE, 4 EQUALS [src: CN dump.cs enum CompareType]. */
+const compare = (a, cmp, b) => (cmp === 0 ? a < b : cmp === 1 ? a <= b : cmp === 2 ? a > b : cmp === 3 ? a >= b : a === b);
+
+/**
+ * (fork) The effect a SwitchableMultiEffectByBuffStackCnt (effect.js `stackSwitch`) shows for `count` stacks: the
+ * first row whose compare holds, else null (the effect itself). token_10073_morphs_ghost_01: 1 → _02 (EQUALS 1),
+ * 2 and more → _03 (GE 2), 0 → itself [src: CN btl_pfb_fx_token_3 token_10073_morphs_ghost_01 `_effects`].
+ */
+export function stackVariant(sw, count) {
+  for (const r of sw?.effects || []) if (compare(count, r.cmp, r.n)) return r.key;
+  return null;
+}
+
+const VARIANT_ENTRIES = new WeakMap();
+/** A wanted loop entry played as its stack variant `key` (same placement and hold). */
+const variantEntry = (e, key) => {
+  let m = VARIANT_ENTRIES.get(e);
+  if (!m) VARIANT_ENTRIES.set(e, m = new Map());
+  if (!m.has(key)) m.set(key, Object.freeze({ ...e, key, directionType: null, slots: null }));
+  return m.get(key);
+};
 
 /**
  * (fork) Talent shields the sim keeps in a kit buff of its own — no b.snap `layers` (snapshot.js layerView sums the
@@ -255,6 +288,36 @@ export class TalentFx {
     U.born = false;
     U.fxShield = 0;
     U.fxLayers = null;
+    U.stacks = null;
+  }
+
+  /**
+   * (fork) Wanted loops whose prefab swaps by a buff's stack count (effect.js `stackSwitch`, the client's
+   * SwitchableMultiEffectByBuffStackCnt): the variant the count picks plays in the effect's place — the client pauses
+   * the original while it shows another — and the prefab's `_switchEffect` plays on the unit at each change (at the
+   * first look only with `onInit`). The count is read every `interval` s of battle time, as the client's Update does.
+   * The client resumes the paused original when the count falls back; here it starts again.
+   */
+  _stackSwap(U, v, want, now) {
+    const lib = this.w.ofx?.lib;
+    if (!lib || !want.size) return;
+    for (const [k, e] of [...want]) {
+      const sw = lib.def(e.key)?.stackSwitch;
+      if (!sw) continue;
+      const st = U.stacks || (U.stacks = new Map());
+      let s = st.get(k);
+      if (!s || now >= s.next) {
+        const key = stackVariant(sw, stackCount(v, sw.buff)) || e.key;
+        if (sw.switchKey && (s ? key !== s.key : sw.onInit)) this._play({ key: sw.switchKey }, v);
+        s = { key, next: now + sw.interval };
+        st.set(k, s);
+      }
+      if (s.key !== e.key) {
+        want.delete(k);
+        const ve = variantEntry(e, s.key);
+        want.set(`${ve.key}|${ve.at}`, ve);
+      }
+    }
   }
 
   /** A triggered node casts: its rows once (held rows for a cast, loops for TRIGGER_HOLD_S). */
@@ -447,7 +510,7 @@ export class TalentFx {
     if (!active) {
       if (this.wasActive) for (const U of this.units.values()) if (U) { for (const t of [...U.loops.values(), ...U.sloops.values()]) t.h.stop(); U.loops.clear(); U.sloops.clear(); }
       this.wasActive = false;
-      for (const v of views) v.officialInvuln = false;
+      for (const v of views) v.officialBody = false;
       return;
     }
     this.wasActive = true;
@@ -461,7 +524,7 @@ export class TalentFx {
       (summons.get(by) || summons.set(by, []).get(by)).push(s);
     }
     for (const v of views) {
-      v.officialInvuln = false;
+      v.officialBody = false;
       const U = this.of(v);
       if (!U) continue;
       const up = v.alive !== false && !v.destroyed && !v.down;
@@ -497,6 +560,7 @@ export class TalentFx {
       }
       if (U.inv && now < U.inv.until) for (const e of U.inv.entries) want.set(`${e.key}|${e.at}`, e);
       else if (U.inv) U.inv = null;
+      this._stackSwap(U, v, want, now);
       // (a prefab that does not loop plays once while it is wanted — its record stays, so it is not started again)
       for (const [k, t] of U.loops) if (!want.has(k) || (!t.h.alive && t.e.loop)) { if (!want.has(k)) t.h.stop(); U.loops.delete(k); }
       for (const [k, e] of want) {
@@ -504,8 +568,9 @@ export class TalentFx {
         const h = this._play(e, v, { loop: true });
         if (h) U.loops.set(k, { h, e });
       }
-      // the official 无敌 loop plays on the unit: render/units.js leaves out its invulnerability ribbons (GitHub #57)
-      v.officialInvuln = !!U.inv && U.inv.entries.some((e) => U.loops.get(`${e.key}|${e.at}`)?.h.alive !== false);
+      // (fork) a talent's or ability's loop plays on it: a model whose own clips hide it (the 卡尔顿: spine.js
+      // restoreFlatHiddenAlpha `flatHidden`) gives way to that effect, its body in the game (render/units.js `bodyOff`)
+      for (const t of U.loops.values()) if (t.e.loop && t.h.alive !== false) { v.officialBody = true; break; }
       for (const [k, t] of U.sloops) if (!wantS.has(k) || (!t.h.alive && t.e.loop)) { if (!wantS.has(k)) t.h.stop(); U.sloops.delete(k); }
       for (const [k, { e, s }] of wantS) {
         if (U.sloops.has(k)) continue;
@@ -559,6 +624,30 @@ export class TalentFx {
         if (e.buff === buff && !out.some((x) => x.key === e.key)) out.push(e);
       }
     }
+    memo.set(buff, out);
+    return out;
+  }
+
+  /**
+   * (fork) The rows of `v`'s talents and abilities whose `buff` is the client template `buff`, whatever their place in
+   * the plan: what a 'dmg' event's hint [template, src = v] plays on its target (sim attack/health.js pushHitFx — a
+   * template's CreateEffect on MODIFIER_TARGET, which index v3 writes as a use on the owner: 克莱门莎's
+   * clemnt_t1[dice_damage] → clemnt_talent_hit_01). Cached per unit and buff.
+   */
+  buffRows(v, buff) {
+    const U = this.of(v);
+    if (!U || typeof buff !== 'string') return [];
+    const memo = U.buffRows || (U.buffRows = new Map());
+    if (memo.has(buff)) return memo.get(buff);
+    const out = [];
+    const add = (e) => { if (e && e.buff === buff && e.key && !out.some((x) => x.key === e.key)) out.push(e); };
+    for (const b of U.binds0 || U.binds) {
+      const p = b.plan;
+      if (!p) continue;
+      for (const list of [p.state, p.targets, p.start, p.loop, p.end, p.trigger, p.unmapped]) for (const e of list || []) add(e);
+      for (const g of p.each?.hit || []) for (const e of g || []) add(e);
+    }
+    if (!out.length) for (const e of this._childRows(U, buff)) add(e);
     memo.set(buff, out);
     return out;
   }

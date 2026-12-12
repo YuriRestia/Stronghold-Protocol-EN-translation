@@ -90,6 +90,7 @@ export const EXPECTED_LOCAL_GROUPS = Object.freeze([
   "spine/token/token_10068_kalts2_mtship",
   "spine/token/token_10069_mcnist_mcgraf",
   "spine/token/token_10070_aphris_pc",
+  "spine/token/token_10073_morphs_ghost",
   "ui/battle",
   "ui/common",
   "ui/outer",

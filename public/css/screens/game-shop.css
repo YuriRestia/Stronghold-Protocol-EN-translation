@@ -17,10 +17,15 @@
    bar's parts take the pointer: its box spans the empty space left of the tools, which used to swallow drags and taps
    on bench slots 5–9. */
 .gm__hud > .shopbar { pointer-events: none; }
-.shopbar__row, .shopbar__tools > button { pointer-events: auto; }
-.shopbar__tools { display: grid; grid-template-columns: auto auto; justify-content: end; align-items: center; gap: .06rem .12rem; }
+.shopbar__row, .shopbar__tools button { pointer-events: auto; }
+/* (fork) Two lines, both right-aligned (the user's pick "B" of 2026-12-12, crew-docs shop-buttons-options.md): the
+   counter with the fork's 牌库 button before it, a slim button of the counter's height, then [冻结] [刷新] as the
+   official row. In one grid with them, 牌库 had pushed 冻结 aside and 刷新 down to a third row. */
+.shopbar__tools { display: flex; flex-direction: column; align-items: flex-end; gap: .06rem; }
+.shopbar__info, .shopbar__acts { display: flex; justify-content: flex-end; align-items: stretch; gap: .12rem; }
+.shopbar__acts { align-items: center; }
 .shopbar__remain {
-  grid-column: 1 / -1; justify-self: end; pointer-events: none;
+  pointer-events: none;
   font-size: .16rem; color: var(--text-md); padding: .04rem .14rem; background: rgba(8, 11, 10, .78);
   border-left: 3px solid var(--mint-500);
 }
@@ -38,22 +43,40 @@
 .toolbtn__img { width: .34rem; height: .34rem; object-fit: contain; }
 .toolbtn .icon { width: .24rem; height: .24rem; }
 .toolbtn--amber { --tb: var(--amber); }
-.toolbtn--deck { --tb: var(--mint-500, #4fe8c0); }
-/* (fork, GitHub #132) the shared deck popup (ui/deck.js) */
-.deck__intro { margin: 0 0 .1rem; font-size: calc(.17 * var(--t)); color: #b9bfbc; }
+.toolbtn--deck { --tb: var(--mint-500, #4fe8c0); height: auto; padding: 0 .14rem 0 .1rem; font-size: .16rem; border-width: 1px; }
+.toolbtn--deck .icon { width: .2rem; height: .2rem; }
+/* (fork, GitHub #132) the shared deck popup (ui/deck.js): a class × tier grid (the user's pick "3" of 2026-12-12) —
+   a row per class, a column per tier with its copies left / in all; each operator a portrait with its copies left,
+   ringed mint (half or more left), grey (under half), amber (under a quarter) or none and darkened (none left). */
+.deck__intro { margin: 0 0 .1rem; font-size: calc(.15 * var(--t)); color: #9fa6a3; }
 .deck__wait { font-size: calc(.17 * var(--t)); color: #9fa6a3; }
-.deck__group { margin-top: .1rem; }
-.deck__prof { margin: 0 0 .05rem; font-size: calc(.18 * var(--t)); color: #cfd4d2; }
-.deck__ops { display: grid; grid-template-columns: repeat(auto-fill, minmax(1.9rem, 1fr)); gap: .05rem; margin: 0; padding: 0; list-style: none; }
-.deck__op { display: grid; grid-template-columns: .42rem 1fr auto; align-items: center; gap: .06rem; padding: .03rem .06rem .03rem .03rem;
-  background: rgba(255, 255, 255, .04); border-left: 3px solid var(--deck-tier, #777); }
-.deck__op--t1 { --deck-tier: #9fa6a3; } .deck__op--t2 { --deck-tier: #7fd18b; } .deck__op--t3 { --deck-tier: #5aa9e6; }
-.deck__op--t4 { --deck-tier: #b48cf0; } .deck__op--t5 { --deck-tier: #f0c35a; } .deck__op--t6 { --deck-tier: #f07a4f; }
-.deck__op.is-out { opacity: .4; }
-.deck__art { width: .42rem; height: .42rem; object-fit: cover; }
-.deck__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(.16 * var(--t)); }
-.deck__n { font-size: calc(.2 * var(--t)); }
-.deck__n small { font-size: calc(.13 * var(--t)); font-weight: 400; color: #9fa6a3; }
+.deck__grid { width: 100%; table-layout: fixed; border-collapse: collapse; border-top: 1px solid rgba(255, 255, 255, .1); }
+.deck__grid th, .deck__grid td { padding: .06rem; border-bottom: 1px solid rgba(255, 255, 255, .08); vertical-align: middle; }
+.deck__grid thead td:first-child, .deck__grid tbody th { width: 1.35rem; }
+.deck__grid tbody td { border-left: 1px solid rgba(255, 255, 255, .06); vertical-align: top; }
+.deck__tier { background: rgba(255, 255, 255, .03); font-weight: 400; }
+.deck__tier > * { vertical-align: middle; }
+.deck__sum { margin-left: .06rem; font-size: calc(.15 * var(--t)); color: #cfd4d2; }
+.deck__sum small, .deck__n small { font-size: .6em; color: #7d8582; margin-left: .02rem; }
+.deck__prof { text-align: left; font-weight: 400; font-size: calc(.16 * var(--t)); color: #dfe3e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deck__glyph { width: .26rem; height: .26rem; margin-right: .07rem; vertical-align: middle; filter: invert(1); mix-blend-mode: screen; opacity: .85; }
+.deck__ops { display: flex; flex-wrap: wrap; gap: .05rem; margin: 0; padding: 0; list-style: none; }
+.deck__op { --ring: rgba(255, 255, 255, .18); position: relative; width: .56rem; height: .56rem; outline: 2px solid var(--ring); outline-offset: -2px; }
+.deck__op:focus-visible { outline-color: #fff; }
+.deck__op.is-ok { --ring: rgba(79, 232, 192, .55); }
+.deck__op.is-low { --ring: var(--amber, #ffb43c); }
+.deck__op.is-out { --ring: transparent; }
+.deck__art { display: block; width: 100%; height: 100%; object-fit: cover; }
+.deck__op.is-out .deck__art { filter: grayscale(1) brightness(.45); }
+.deck__n { position: absolute; right: 0; bottom: 0; padding: .01rem .04rem; background: rgba(6, 9, 8, .88); font-size: calc(.17 * var(--t)); line-height: 1; color: #e8ecea; }
+.deck__op.is-ok .deck__n { color: var(--mint-400, #7ff5d4); }
+.deck__op.is-low .deck__n { color: var(--amber, #ffb43c); }
+.deck__op.is-out .deck__n { color: #5c625f; }
+.deck__key { display: flex; flex-wrap: wrap; gap: .06rem .2rem; margin: .1rem 0 0; font-size: calc(.14 * var(--t)); color: #8d9592; }
+.deck__keyitem i { display: inline-block; width: .12rem; height: .12rem; margin-right: .06rem; vertical-align: middle; background: rgba(255, 255, 255, .5); }
+.deck__keyitem.is-ok i { background: var(--mint-500, #4fe8c0); }
+.deck__keyitem.is-low i { background: var(--amber, #ffb43c); }
+.deck__keyitem.is-out i { background: #4a504e; }
 .toolbtn--ice.is-on { background: var(--ice); color: #0b1822; }
 .toolbtn--ice.is-on kbd { color: #28435a; border-color: #5d88aa; }
 .toolbtn--ice.is-on:hover:not(:disabled) { background: #c2e5ff; color: #0b1822; box-shadow: 0 0 .22rem rgba(159, 212, 255, .6); }

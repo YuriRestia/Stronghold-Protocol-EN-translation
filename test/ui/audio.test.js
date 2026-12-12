@@ -151,6 +151,14 @@ describe('SfxLimiter', () => {
     l.release(); l.release(); l.release(); l.release(); l.release();
     assert.equal(l.active, 0, 'never negative');
   });
+  test('(fork) the default budget is the official 32 voices (globalgamemanagers AudioManager m_RealVoiceCount)', () => {
+    const l = new SfxLimiter({ unitCooldownMs: 0, urlGapMs: 0 });
+    assert.equal(l.maxVoices, 32);
+    for (let i = 0; i < 32; i++) assert.ok(l.tryAcquire(0, i, `s${i}`), `voice ${i + 1} plays`);
+    assert.equal(l.tryAcquire(0, 99, 'one-more'), false, 'the 33rd waits');
+    l.release('s0');
+    assert.ok(l.tryAcquire(0, 99, 'one-more'), 'a freed voice is taken');
+  });
   test('per-unit cooldown and per-url gap', () => {
     const l = new SfxLimiter({ maxVoices: 99, unitCooldownMs: 100, urlGapMs: 30 });
     assert.ok(l.tryAcquire(0, 'u1', 'x'));

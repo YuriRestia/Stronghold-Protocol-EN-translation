@@ -246,6 +246,17 @@ async function loadContext() {
   if (!act || !ac) throw new Error(`activity_table has no ${PROFILE.season} / autoChessData section`);
   // an older table into the shape this build reads (tools/versions/adapters.mjs); never for the default version
   if (!IS_DEFAULT) applyAdapters(act, PROFILE.adapters);
+  // (fork) modules a newer `character` pin brings that this version does not offer (PROFILE.excludeModules): out of
+  // every operator's module list, so no chess, stand-in or 自选 pick can take them
+  for (const id of PROFILE.excludeModules || []) {
+    let found = false;
+    for (const [charId, list] of Object.entries(uniequip.charEquip || {})) {
+      if (!Array.isArray(list) || !list.includes(id)) continue;
+      uniequip.charEquip[charId] = list.filter((x) => x !== id);
+      found = true;
+    }
+    if (!found) warn(`excludeModules: ${id} is in no operator's module list`);
+  }
 
   // Note: summons/traps live in character_table (token_table.json only lists 4 unrelated traps).
 
@@ -888,6 +899,20 @@ const TOKEN_POSITION_CORRECTIONS = Object.freeze({
 });
 
 /**
+ * The shop state's tokenDisplayType for a 自选 summon the mode's `shopStateTokenDict` does not list (its owner joined
+ * the game after that table): read as `null` it would be a hand card (summonRecord `placeable`). 莫菲丝's 卡尔顿 is made
+ * only in battle — trait "可以通过击倒敌人生成召唤物", talent 卡尔顿一箩筐 (an enemy knocked out in her range), S3 "立即召唤
+ * 4只卡尔顿" [src: CN character_table char_4152_morphs trait / talents / skchr_morphs_3 spawn_cnt_start] — and the client
+ * summons it through one action alone, SpawnToken in morphs_t_1[spawn_token] ON_BUFF_TRIGGER, fed by those three [src:
+ * CN config/buff_template_holder.a2bb13.ab morphs_* templates; her deploy-time morphs_t_1[self] ON_BUFF_START only
+ * writes block_cnt]. HIDDEN like 死芒's 悲叹的仆役, the same summon-on-knock-out kind [src: CN activity_table
+ * shopStateTokenDict.token_10043_necras_skeltn HIDDEN]. User playtest 2026-12-12: it reached the bench as a card.
+ */
+const TOKEN_DISPLAY_CORRECTIONS = Object.freeze({
+  token_10073_morphs_ghost: 'HIDDEN',   // 卡尔顿
+});
+
+/**
  * The tokens.json record of a summon (buildTokens; the 自选 picks' summons, buildDiyTokens) from its per-owner
  * `variants` (key → variant; `owners` = the keys, in order; the defaults are the first owner's variant).
  * Hand cards placed during the prep phase (`placeable`) are the MANUALLY DEPLOYABLE summons (PRTS 卫戍协议/帮助
@@ -918,7 +943,7 @@ const TOKEN_POSITION_CORRECTIONS = Object.freeze({
  * `abnormal` = TOKEN_ABNORMAL (PRTS); `position` = TOKEN_POSITION_CORRECTIONS (PRTS) or the token row's.
  */
 function summonRecord(ctx, tokenId, char, variants, produced, ownerTexts = []) {
-  const displayType = ctx.ac.shopStateTokenDict?.[tokenId]?.tokenDisplayType || null;
+  const displayType = ctx.ac.shopStateTokenDict?.[tokenId]?.tokenDisplayType || TOKEN_DISPLAY_CORRECTIONS[tokenId] || null;
   const owners = Object.keys(variants);
   const first = variants[owners[0]];
   const text = stripRich(first.trait.desc) || '';
@@ -3557,10 +3582,11 @@ async function main() {
   const config = buildConfig(ctx, waves, stages, bands, chess, items);
   const files = { config, chess, bonds, garrisons, items, bands, effects, choices, enemies, factions, waves, stages, bosses, tokens, backups };
   // the keywords of the newer operator tables (pins.character) may be missing from the season's gamedata_const: only those
-  // come from the operator tables' own commit, every term the season has stays as it is
+  // come from the operator tables' own commit, every term the season has stays as it is; (fork) then from `pins.terms`, a
+  // later commit that defines a keyword the character pin's texts already tag (噩梦 ba.nightmare: CN data of 2026-12-04)
   const termDict = { ...(await loadGamedata('excel/gamedata_const.json'))?.termDescriptionDict };
-  if (PROFILE.pins?.character && PROFILE.pins.character !== PROFILE.pins.default) {
-    const sha = PROFILE.pins.character;
+  for (const sha of [PROFILE.pins?.character, PROFILE.pins?.terms]) {
+    if (!sha || sha === PROFILE.pins.default) continue;
     const abs = await ensureGamedata('excel/gamedata_const.json', { cacheDir: `${CACHE_DIR}@${sha}`, baseUrl: pinnedUrl(sha) });
     for (const [id, e] of Object.entries(JSON.parse(await readFile(abs, 'utf8'))?.termDescriptionDict || {})) if (!termDict[id]) termDict[id] = e;
   }

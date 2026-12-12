@@ -94,7 +94,7 @@ import {
   planFor, skillPlan, attackFx as planAttack, slotKey, planKeys, chargeKeys, chargeStep, skillProjectile, targetsOf, buffDuration,
   eventNum, FX_BINDINGS, CHAIN_RELAYS, bindingEffects, bindingKeys, lifeOf, COND_BUFFS, condState, BOUND_BY_SKILL, coverOf, enemyCoverOf,
   ENEMY_FX_BINDINGS, ENEMY_FX_KINDS, OWNER_NEAR, auraTargets, enemyBindingKeys, modeLoopKeys, CHARGED_CASTS, CAST_MODES, castModePlan,
-  FX_HIT_TILES, stateEntries, TICK_SIGNALED, enemyBinds, HELD_START, LOCK_LINES,
+  FX_HIT_TILES, stateEntries, TICK_SIGNALED, enemyBinds, HELD_START, LOCK_LINES, OWN_TOKEN_HITS,
 } from './skills.js';
 import { fxSpec } from '../fx/kinds.js';
 import { layerKeysOf } from './talentfx.js';
@@ -574,7 +574,9 @@ export class SkillFx {
   _kitHit(win, a, t) {
     const U = win.U, own = U.v;
     const heal = /Heal/.test(String(a.ability || ''));
-    if (!own || !t || t === own || t.destroyed || (!!t.isEnemy === !!own.isEnemy) !== heal) return null;
+    // (fork) a skill whose attack also selects the caster's own summons (OWN_TOKEN_HITS): its damage on them is a hit too
+    const ownToken = !heal && !!t && OWN_TOKEN_HITS.has(U.skillId) && t.info?.summonerId != null && t.info.summonerId === idOf(own);
+    if (!own || !t || t === own || t.destroyed || (!ownToken && (!!t.isEnemy === !!own.isEnemy) !== heal)) return null;
     const id = idOf(t);
     const k = win.n.get(id) || 0;
     win.n.set(id, k + 1);

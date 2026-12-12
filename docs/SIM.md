@@ -691,7 +691,9 @@ non-integer count still ends on the tick that crosses 0 — ⌈30 × interval⌉
 `EasyToStartAbility` `_waitForAttackEvent` — the pre-delay waits for the clip's attack event). When the cooldown is 0
 and a target is found (`ai.js updateAlly`, after `skill.onAboutToAttack()`: a "next attack" skill arms at the cast), the
 attack **casts**: the cooldown restarts at once (`interval`), `lastCastAt` is stamped, the targets are locked
-(`u.cast`) and `['atkCast', id, windUp, targetId]` is sent; the hit (`performAttack`: damage / heal, SP, the attack
+(`u.cast`) and `['atkCast', id, windUp, targetId]` is sent (an enemy's swing appends its strike kind, `'none'` /
+`'enemy'` / a deferred shot's own, as its `'atk'` will name it; the client rings the unit's swing sound on it, client.md
+"Skill-mode sound"); the hit (`performAttack`: damage / heal, SP, the attack
 count, hooks, `'atk'`) lands **one wind-up later** (`allyCastTick`). Wind-up = `allyCastWindup`: the strike frame of the
 unit's attack clip × the official clip scale `clamp(interval / clipDur, 0.1, maxScale)` (`AbstractAnimatedAbility.
 UpdatePlaybackSpeed`, disassembled: `MIN_ANIM_SCALE` 0.1; `maxScale` = the attack ability's own `_maxAnimScale`, read
@@ -1111,7 +1113,7 @@ logged error names the open frames (`chain: hit(enemy_x→chess_y) > damaged(che
 | `allySelectable(ally, by)`, `alliesFor(by, ownerId?)` | may an ability of ally `by` select `ally` — never a 孤立 unit (炎佑, 从不混淆的方向) but `by` itself (PRTS 选择器: "若掩码中孤立为1，且选择器的阵营与目标为友好关系，则不可选中"); `allies()` without the 孤立 ones — content picks ally targets (buffs, auras, 全场 talents, heal picks) through these, `alliesInGrid` too |
 | `unitsInGrid(unit, grid, {side, extend})`, `alliesInGrid(unit)`, `enemiesInRadius(x, y, r, centre?)`, `foesInRadius(x, y, r, centre?)`, `foesInColliderRadius(x, y, r)`, `alliesInRadius(x, y, r, ownerId?)` | grid offsets are relative to facing RIGHT, rotated by `unit.dir`; enemies by their body (§2 hit areas: a regular enemy in a grid by its 0.1 collider, a huge enemy on every tile it occupies / within `r` of its rectangle; `foesInColliderRadius` = a radius effect PRTS marks 碰撞判定, a regular enemy within `r` + 0.1; `centre` = splash around a target, a 中点判定 by position; `foesInRadius` = the enemies an operator's area effect can select — no untargetable enemy, none whose 隐匿 is on (`targeting.js enemyStealthed`: not blocked, not revealed, not within 3 s of its last block), PRTS 作战机制 §AOE伤害判定 — while enemy-side auras / heals and collisions keep `enemiesInRadius`) |
 | `enemiesInKeys(keys, attacker, profile)`, `enemiesOnTiles(keys, attacker, profile)`, `blockedTargets(unit, profile)` | targetable enemies in the range of the tiles — a regular one by its 0.1 collider, each listed once (a `rangeTiles` attacker: by tile) —, or standing on them (`enemiesOnTiles`, the tile rule: the tile of the position; a huge one on its rectangle's tiles); the enemies a unit blocks — always selectable by it, a ranged operator on a melee tile included (§1.2 Blocking) |
-| `setAllyTarget(unit, on)`, `allyTargetsInKeys(keys, attacker)`, `isAllyTarget(unit)` | an **ally target**: an ally unit our attacks select like an enemy — 白铁's 铁钳号·原型机, a summon of the enemy camp ("可被我方干员攻击但不受伤害", PRTS; kits/ops/op-ironmn.js). The attack loop (ai.js `acquireTargets`) appends the registered ones standing on the attacker's range after every enemy (their 嘲讽等级 −2 puts them last: one target ⇒ an enemy first; all in range / more targets ⇒ them too) and ranged attacks fly to them; heals, skills that pick their own victims and enemies never select them (the kit gives it `untargetable` against enemies and cancels the damage it takes in its `hit` hook). A skill that acts on them counts the registered ones like enemies for its automatic start (skills.js `_allyTargetIn` / `allyTargetsOk`, every enemy condition of the trigger rules — the owner's rule of 2026-10-08): one that acts through the unit's own attacks, or whose kit flags `allyTargets: true` because its selectors take them too (`allyTargetsInKeys` / `allyTargetsInRadius`: 蕾缪安 S3's locks, 艾丽妮 S3, 陈 S2, 引星棘刺 S2); [ASSUMED] a skill that picks its victims among enemies only (or whose kit says `allyTargets: false`) is not opened by them and waits for an enemy. None registered ⇒ the loop is unchanged |
+| `setAllyTarget(unit, on)`, `allyTargetsInKeys(keys, attacker)`, `isAllyTarget(unit)` | an **ally target**: an ally unit our attacks select like an enemy — 白铁's 铁钳号·原型机, a summon of the enemy camp ("可被我方干员攻击但不受伤害", PRTS; kits/ops/op-ironmn.js). The attack loop (ai.js `acquireTargets`) appends the registered ones standing on the attacker's range after every enemy (their 嘲讽等级 −2 puts them last: one target ⇒ an enemy first; all in range / more targets ⇒ them too) and ranged attacks fly to them; heals, skills that pick their own victims and enemies never select them (the kit gives it `untargetable` against enemies and cancels the damage it takes in its `hit` hook). A skill that acts on them counts the registered ones like enemies for its automatic start (skills.js `_allyTargetIn` / `allyTargetsOk`, every enemy condition of the trigger rules — the owner's rule of 2026-10-08): one that acts through the unit's own attacks, or whose kit flags `allyTargets: true` because its selectors take them too (`allyTargetsInKeys` / `allyTargetsInRadius`: 蕾缪安 S3's locks, 艾丽妮 S2 / S3, 陈 S2 / S3, 引星棘刺 S2 — 艾丽妮 S2 and 陈 S3 by their client selectors, which take ENEMY-side WALK DEFAULT-category units that are not TARGET_FREE, as the 铁钳号 token is); [ASSUMED, user OK 2026-12-12] a skill that picks its victims among enemies only (or whose kit says `allyTargets: false`) is not opened by them and waits for an enemy. None registered ⇒ the loop is unchanged |
 | `allies(ownerId?)`, `aliveEnemies()`, `unitAt(r, c)`, `unitById(id)`, `tileInfo(r, c)`, `lowestHpAllyInRange(unit)` | |
 | `addLayers(playerId, bondId, n, reason, {source})`, `addCoins(playerId, n)` | layers are a no-op when `flags.layerGainsEnabled` is false (unite/boss); a gain adds at most the room left under `BOND_LAYER_CAP` (999, shared/constants.js `layerGainRoom`: the client's `AddBondCount` min(L + n, 999)) on the live copy — or, without one, on the battle's own gains — and returns what it added (0 at the cap: no hook, no event) |
 | `getPlayer(playerId)` | `{ playerId, seat, side, colOffset, mirror, dir (default unit direction: RIGHT, mirrored side LEFT), facing (its sign), bonds (live copy, layers updated by addLayers), bandId, playerEffects, lpForBoss, dp, units }` |
@@ -1201,7 +1203,9 @@ flag alters movement or 失衡.
   `SP_FULL` (`ALWAYS`) — immediately (the client's ALWAYS checks no range, but a CastSkill whose prefab has a skill
   trigger and `_allowNoTarget` 0 fails its cast, nothing spent, while that trigger finds no target: those kits wait with
   full SP through their own `trigger` — 异客 S3, 锏 S3 and 艾丽妮 S3 `CUSTOM_RANGE` on the skill range, 锏 S2
-  `ACTIVE_RANGE` on its 1-4 (ground only), 艾丽妮 S2 its ground guard; DESIGN §37.105);
+  `ACTIVE_RANGE` on its 1-4 (ground only); DESIGN §37.105). Any rule: a SkillSpec `castIf(ctx)` — the prefab's
+  SkillTrigger of a MANUAL skill flagged `_useTriggerInManualMode` — refuses every activation while false, SP and
+  charges kept (陈 S3 / 艾丽妮 S2: a selectable ground enemy in the skill range, or 白铁's 铁钳号; 赤刃明霄陈 S2 / 艾丽妮 S3: any);
   `CUSTOM_RANGE` — an enemy inside `trigger.customRangeGrid` (rotated by the unit direction like every grid); `SEARCH` — an
   enemy inside the INITIAL range, checked every tick (no attack needed: "不受基础策略影响，在初始攻击范围内存在敌人时释放技能");
   `GDGLOW_SKILL_2` — "全场存在可选目标时释放技能": a targetable enemy anywhere (a heal skill: an ally that needs healing),
@@ -1438,6 +1442,7 @@ Element conventions of the kits (user playtest #5 #3; official term dictionary: 
             onHit(ctx),                           // once per attack (main target; target may be null for a splash landing)
             onEachHit(ctx) },                     // per victim: main, every splash / chain victim — ctx += { dealt, kind:'main'|'splash'|'chain', isSplash, isChain, main, attackId }
                                                   // (overrides the profession profile while active; profiles may define onEachHit(b, u, victim, hctx) too)
+  castIf(ctx) /* the skill's own cast condition: false ⇒ activate() refused, SP / charges kept (§7.1) */,
   onStart(ctx), onEnd(ctx) /* mods & range still applied */, onHit(ctx), onAttack(ctx) /* ctx.noAmmo */, onTick(ctx),
 }
 ctx = { battle, unit, skill, bb, target?, dealt?, heal?, targets?, dt?, reason?, x?, y? }
@@ -1766,7 +1771,13 @@ Unknown subprofessions fall back to the profession default (test `professions.te
   (`none|arrow|bolt|bomb|lob|orb|drone|enemy|boomerang|droneBomb|chain|chainHeal`; a boomerang's way back has no event —
   the renderer flies it back to the thrower at `BOOMERANG_RETURN_SPEED`; an enemy's `profile.shot` may name another
   kind, e.g. `mortar` for 帝国炮火先兆者, which the renderer does not draw — its fx `bombardShell` is the shell), `['dmg', tgt,
-  amount, type]` (`phys|arts|true|burn|neural|necrosis|apoptosis`), `['heal', tgt, amount]`, `['skill', id, 1|0]`
+  amount, type, mark?, hint?]` (`phys|arts|true|burn|neural|necrosis|apoptosis`; `mark` 'r' = the official red number,
+  else null when a hint follows; (fork) `hint`, display only, from a kit's `dmg.hitFx` — `attack/health.js pushHitFx`: 0 =
+  the official client creates no hit effect for this instance (no procedural spark while the official effects show),
+  `[template, srcId]` = that client buff template's CreateEffect plays on the target, `['@attack', srcId]` = a splash
+  victim of srcId's blow, whose hit rows play there, a list of keys in place of one = each: 克莱门莎's vortex /
+  bombardment / erosion rider, her talent's dice and her S2 splash, kits/ops/op-clemnt.js), `['heal', tgt, amount]`,
+  `['skill', id, 1|0]`
   (a cast whose skill spec has a `cue` carries its object as a 4th element: (fork) 丰川祥子's `{ sting?, loop?, form? }`,
   the client's skill sting, S3's held loop and S2's timbre ('piano' | 'organ': her official mode clips) — display only),
   `['engage', id]` (an ally's first attack that hits an enemy — the client's 行动开始 voice, DESIGN §21.30), `['die', id,

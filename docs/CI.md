@@ -8,6 +8,19 @@
 - `golden`：独立 Ubuntu / Node 22，全量 `npm run golden`，有差异则失败，绝不更新期望。
 - `golden-refresh`（fork，`.github/workflows/golden-refresh.yml`）：只能手动运行（workflow_dispatch），在所选分支上按版本跑 `npm run golden:update`，只把变动的黄金文件和移动场景的摘要作为保留 3 天的 artifact 上传；只读权限，从不提交或推送。用法见 [test/golden/README.md](../test/golden/README.md)「Refreshing on GitHub」。
 
+## 何时跑哪一档（fork）
+
+| 事件 | 档位 | 检查名 |
+|---|---|---|
+| 推送 `dev-0.2` | 全量（上面四类任务） | `full CI` |
+| 推送 `staging`（2026-12-12 起） | 全量，每次推送一次；发布脚本读这次运行，不再等 dev-0.2 推送的运行 | `full CI` |
+| 推送 `feature/**`（2026-12-12 起） | 快速档 `quick` + `tooling` + `golden-fast`（`npm run golden:fast`，只比较不更新） | `quick CI` |
+| 拉取请求进 `dev-0.2` | 全量（未改） | `full CI` |
+| 拉取请求进其他分支 | 快速档（未改，不含 golden-fast） | `quick CI` |
+| 手动（workflow_dispatch） | 全量（未改） | `full CI` |
+
+`feature/**` 推送先跑 `open-pr` 任务：本仓库里若有从该分支发出的打开的拉取请求，那次 `pull_request` 运行已经覆盖它，推送运行就什么也不做（不重复跑同样的检查）；查询失败按「没有拉取请求」处理。并发组仍是 `ci-<ref>`，同一分支的新推送取消旧运行。其他分支的推送不跑 CI。
+
 本机 `npm run ci`（`node tools/ci.mjs`）依次复跑 setup、全量测试、冒烟、CI 守卫、lint、导入边界和类型检查。
 `--only`、`--keep-going`、`--list` 见 [CONTRIBUTING.md](../CONTRIBUTING.md)。本地测试步骤清除继承的 `SHARD` 和 `JUNIT`，保证全量且不意外写报告；全量黄金另跑 `npm run golden`。本地不复制 CI 的系统或 Node 版本矩阵。
 

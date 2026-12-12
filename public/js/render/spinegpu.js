@@ -1,0 +1,610 @@
+// render/spinegpu.js — (fork) the battle field's Spine units skinned and drawn on the GPU (WebGL2).
+//
+// pixi-spine gives every slot of every unit a Pixi Sprite or Mesh and, each frame, skins the vertices on the CPU,
+// transforms them again to the screen, packs them into a batch and uploads them: at a Grand Alliance relay field (80
+// units) that was about half of the frame's main-thread time (crew-docs/combat-render-gpu/report.md §2). Here the CPU
+// keeps only the animation (spine-core's AnimationState and the bones' world transforms); the rest is the GPU's:
+//   per skeleton data, once: render/spineskin.js's tables (every attachment's vertices as bone weights, page UVs, slot),
+//     a static vertex buffer and a weights texture;
+//   per frame, all units in shared float textures: bone matrices (2 texels a bone), each slot's colour and its deform
+//     row (2 texels a slot), the deform offsets of the slots an animation deforms, and the draw order as one index list;
+//   per unit: one draw call per run of slots with the same blend mode (a clipping attachment adds a stencil pass).
+// The look is pixi-spine's own: a slot's colour is the bytes Pixi's batch packs for its Sprite / Mesh (tint × slot ×
+// attachment colour through utils.rgb2hex, × alpha with Color.toPremultiplied when the page is premultiplied), its blend
+// state Pixi's premultiplyBlendMode of the slot's blend mode, and the fragment stage texture × colour, as Pixi's batch
+// shader. Slots the eyelid fallback or the crossfade guard hide (render/spine.js: their slot container's `visible`) stay
+// hidden; a clipping attachment cuts through the stencil buffer (bit STENCIL_BIT, even-odd, restored after its end slot)
+// while the actor's clipping is on.
+//
+//   const gpu = createSpineGpu(renderer)        // null without WebGL2 (the units then draw through pixi-spine)
+//   gpu.adopt(actor)                            // a SpineActor's Spine draws through the GPU from now on (false: kept)
+//   gpu.stats() ; gpu.destroy()
+
+import { buildSkinTables, deformOffsets, unpackRaw, VERT_FLOATS } from './spineskin.js';
+
+const ROW = 1024;            // texels per row of the data textures
+const ROW_SHIFT = 10;
+const MAX_WEIGHTS = 32;      // weight entries per vertex the shader loops over (the battle census: at most 8)
+const DATA_UNITS = 4;        // texture units 0–3: bones, weights, deform, slots; the atlas pages from 4
+const MAX_PAGES = 12;        // 16 units (Pixi's own batch cap) minus the data units; more → pixi-spine draws it
+const STENCIL_BIT = 0x80;    // a bit Pixi's masks (stencil levels 1, 2, …) do not reach in a field view
+const CLIPPING = 6;          // spine-core 3.8 AttachmentType.Clipping
+const A_W = 0, A_UV = 1;     // attribute locations (bound before linking: one VAO serves every page count)
+
+const VS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+layout(location = 0) in vec4 aW;     // weight start, count, entry offset in the attachment, slot
+layout(location = 1) in vec3 aUvP;   // page u, v, page
+uniform sampler2D uBones;
+uniform sampler2D uWeights;
+uniform sampler2D uDeform;
+uniform sampler2D uSlots;
+uniform int uBoneBase;
+uniform int uSlotBase;
+uniform mat3 uXform;                 // skeleton px → clip
+out vec2 vUv;
+out vec4 vColor;
+out float vPage;
+ivec2 at(int i) { return ivec2(i & ${ROW - 1}, i >> ${ROW_SHIFT}); }
+void main(void) {
+  int start = int(aW.x), n = int(aW.y), rel = int(aW.z);
+  int s = uSlotBase + 2 * int(aW.w);
+  vColor = texelFetch(uSlots, at(s), 0);
+  int def = int(texelFetch(uSlots, at(s + 1), 0).x);
+  vec2 p = vec2(0.0);
+  for (int k = 0; k < ${MAX_WEIGHTS}; k++) {
+    if (k >= n) break;
+    vec4 w = texelFetch(uWeights, at(start + k), 0);
+    vec2 l = w.yz;
+    if (def >= 0) l += texelFetch(uDeform, at(def + rel + k), 0).xy;
+    int b = uBoneBase + 2 * int(w.x);
+    vec4 m = texelFetch(uBones, at(b), 0);
+    vec2 t = texelFetch(uBones, at(b + 1), 0).xy;
+    p += (vec2(m.x * l.x + m.z * l.y, m.y * l.x + m.w * l.y) + t) * w.w;
+  }
+  gl_Position = vec4((uXform * vec3(p, 1.0)).xy, 0.0, 1.0);
+  vUv = aUvP.xy;
+  vPage = aUvP.z;
+}`;
+
+/** Pixi's batch fragment stage (texture × vertex colour), the page picked by vPage as BatchShaderGenerator does. */
+function fragmentSource(pages) {
+  let pick = '';
+  for (let i = 0; i < pages; i++) {
+    if (i > 0) pick += '\n  else ';
+    if (i < pages - 1) pick += `if (vPage < ${i}.5)`;
+    pick += ` { c = texture(uPages[${i}], vUv); }`;
+  }
+  return `#version 300 es
+precision mediump float;
+in vec2 vUv;
+in vec4 vColor;
+in float vPage;
+uniform sampler2D uPages[${pages}];
+out vec4 o;
+void main(void) {
+  vec4 c;
+  ${pick}
+  o = c * vColor;
+}`;
+}
+
+const CLIP_VS = `#version 300 es
+layout(location = 0) in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+const CLIP_FS = `#version 300 es
+precision mediump float;
+out vec4 o;
+void main() { o = vec4(0.0); }`;
+
+/** Whether a Pixi renderer can run the GPU path (WebGL2). */
+export function spineGpuSupported(renderer) {
+  const gl = renderer && renderer.gl;
+  return !!gl && typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+}
+
+/**
+ * A slot's colour as Pixi's batch packs it for pixi-spine's Sprite / Mesh: rgb = utils.rgb2hex(tint × slot ×
+ * attachment) (each channel truncated to a byte), then Color.toPremultiplied(alpha, premultiplied page): × alpha
+ * rounded, alpha truncated to a byte. Written as 0…1 floats into `out` at `o`. Returns false for alpha ≤ 0 (Pixi
+ * renders nothing of a container whose world alpha is 0).
+ */
+export function slotColor(tint, c, ac, alpha, pm, out, o) {
+  if (!(alpha > 0)) return false;
+  let r = byte(tint[0] * c.r * (ac ? ac.r : 1)), g = byte(tint[1] * c.g * (ac ? ac.g : 1)), b = byte(tint[2] * c.b * (ac ? ac.b : 1));
+  let a = 255;
+  if (alpha < 1) {
+    a = (alpha * 255) | 0;
+    if (pm) { r = (r * alpha + 0.5) | 0; g = (g * alpha + 0.5) | 0; b = (b * alpha + 0.5) | 0; }
+  }
+  out[o] = r / 255; out[o + 1] = g / 255; out[o + 2] = b / 255; out[o + 3] = a / 255;
+  return true;
+}
+
+/** A channel as utils.rgb2hex writes it: × 255 truncated, within a byte. */
+function byte(x) { const v = (x * 255) | 0; return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+/** A growable RGBA32F texture, ROW texels wide; `buf` holds its CPU copy. */
+class DataTexture {
+  /** @param {2 | 4} comps floats a texel: 4 = RGBA32F, 2 = RG32F (the deform offsets: x, y only) */
+  constructor(comps = 4) { this.comps = comps; this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * comps); }
+  /** Room for `texels` texels in `buf` (keeps the content). */
+  ensure(texels) {
+    const need = Math.ceil(texels / ROW) * ROW * this.comps;
+    if (need <= this.buf.length) return;
+    const b = new Float32Array(Math.max(need, this.buf.length * 2));
+    b.set(this.buf);
+    this.buf = b;
+  }
+  /** Upload texels [from, to) (whole rows), growing the GL texture first when needed. */
+  upload(gl, from, to) {
+    if (to <= from) return;
+    // Pixi leaves UNPACK_PREMULTIPLY_ALPHA on after a page with alphaMode UNPACK: the browser would multiply these floats
+    // (a bone's a, b, c by its d, …) by their fourth component
+    unpackRaw(gl);
+    const C = this.comps, fmt = C === 2 ? gl.RG : gl.RGBA, ifmt = C === 2 ? gl.RG32F : gl.RGBA32F;
+    const rowsNeeded = this.buf.length / (ROW * C);
+    if (!this.tex || this.rows < rowsNeeded) {
+      if (!this.tex) this.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, ROW, rowsNeeded, 0, fmt, gl.FLOAT, this.buf);
+      this.rows = rowsNeeded;
+      return;
+    }
+    const r0 = from >> ROW_SHIFT, r1 = (to - 1) >> ROW_SHIFT;
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, ROW, r1 - r0 + 1, fmt, gl.FLOAT, this.buf, r0 * ROW * C);
+  }
+  drop(gl) { if (this.tex && gl) gl.deleteTexture(this.tex); this.tex = null; this.rows = 0; }
+}
+
+/** One skeleton data's static GPU side (shared by every unit wearing it). */
+class Model {
+  constructor(sd) {
+    const P = globalThis.PIXI;
+    this.sd = sd;
+    this.t = buildSkinTables(P, sd);
+    // 16-bit indices (half the per-frame index upload); a model past 65,535 vertices stays on pixi-spine (adopt)
+    this.idx16 = this.t.vertCount < 65536 ? Uint16Array.from(this.t.indices) : null;
+    this.refs = 0;
+    this.vao = null; this.vbo = null; this.weights = null;
+    // a page's alpha mode decides the colour packing and the blend table, as Pixi's batch does per texture
+    this.pm = this.t.pages.map((bt) => !!bt && bt.alphaMode > 0);
+  }
+  build(gl, ibo) {
+    if (this.vao) return;
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    this.vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this.t.verts, gl.STATIC_DRAW);
+    const S = VERT_FLOATS * 4;
+    gl.enableVertexAttribArray(A_W); gl.vertexAttribPointer(A_W, 4, gl.FLOAT, false, S, 0);
+    gl.enableVertexAttribArray(A_UV); gl.vertexAttribPointer(A_UV, 3, gl.FLOAT, false, S, 16);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.weights = new DataTexture();
+    this.weights.ensure(this.t.weightCount);
+    this.weights.buf.set(this.t.weights);
+    this.weights.upload(gl, 0, Math.max(1, this.t.weightCount));
+  }
+  drop(gl) {
+    if (gl && this.vao) { gl.deleteVertexArray(this.vao); gl.deleteBuffer(this.vbo); }
+    this.vao = null; this.vbo = null;
+    if (this.weights) this.weights.drop(gl);
+    this.weights = null;
+  }
+}
+
+class SpineGpu {
+  constructor(renderer) {
+    const P = globalThis.PIXI;
+    this.renderer = renderer;
+    this.gl = renderer.gl;
+    this.P = P;
+    // Pixi's ObjectRenderer contract (BatchSystem.setObjectRenderer: stop() on the previous one, start() on this one)
+    this.queue = [];
+    this.models = new Map();     // skeleton data → Model
+    this.programs = new Map();   // page count → { prog, u }
+    this.clipProg = null;
+    this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
+    this.idx = new Uint16Array(1 << 16);   // a model has fewer than 65,536 vertices (Model: else pixi-spine draws it)
+    this.ibo = null; this.iboSize = 0;
+    this.clipVao = null; this.clipBuf = null;
+    this.clipPts = new Float32Array(64);
+    this.recs = [];
+    this.at = { bones: 0, slots: 0, deform: 0, idx: 0 };       // this frame's cursors (texels / indices)
+    this.sent = { bones: 0, slots: 0, deform: 0, idx: 0 };     // what is uploaded already
+    this.blend = P.utils.premultiplyBlendMode;
+    this.counts = { frames: 0, units: 0, draws: 0, flushes: 0, fallback: 0, models: 0 };
+    this._prerender = { prerender: () => this._newFrame() };
+    this._ctx = { contextChange: () => this._lost() };
+    renderer.runners.prerender.add(this._prerender);
+    renderer.runners.contextChange.add(this._ctx);
+  }
+
+  // ---- Pixi ObjectRenderer -------------------------------------------------------------------------------------
+
+  start() {}
+  stop() { this.flush(); }
+  render(spine) { this.queue.push(spine); }
+
+  flush() {
+    if (!this.queue.length) return;
+    const gl = this.gl, r = this.renderer;
+    try {
+      gl.bindVertexArray(null);   // the element-buffer binding below must not land in a VAO Pixi has bound
+      this._ensureGl();
+      this.recs.length = 0;
+      for (const sp of this.queue) { const rec = this._pack(sp); if (rec) this.recs.push(rec); }
+      this._upload();
+      this._draw();
+      this.counts.flushes++;
+    } catch (err) {
+      if (!this._warned) { this._warned = true; console.error('[spinegpu] draw failed', err); }
+    } finally {
+      this.queue.length = 0;
+      this._resetPixi(r);
+    }
+  }
+
+  // ---- adopting units ------------------------------------------------------------------------------------------
+
+  /**
+   * Draw this SpineActor's skeleton on the GPU from now on: its Spine keeps the skeleton and the animation state, poses
+   * on update (no per-slot meshes), and renders through this object renderer. False (and nothing changed) when the
+   * skeleton needs more atlas pages than one draw can sample.
+   */
+  adopt(actor) {
+    const sp = actor && actor.spine;
+    if (!sp || sp.__gpu || !sp.spineData) return false;
+    let m = this.models.get(sp.spineData);
+    if (!m) {
+      try { m = new Model(sp.spineData); } catch (err) { console.warn('[spinegpu] model failed', err); return false; }
+      if (m.t.pages.length > MAX_PAGES || m.t.pages.some((bt) => !bt) || !m.idx16) { this.counts.fallback++; return false; }
+      this.models.set(sp.spineData, m);
+      this.counts.models = this.models.size;
+    }
+    m.refs++;
+    sp.__gpu = { model: m, actor };
+    const self = this;
+    const boxes = sp.slotContainers || [];
+    const Container = this.P.Container;
+    // spine-core's own steps (pixi-spine's Spine.update without its per-slot Sprite / Mesh work); a slot container
+    // shows exactly when its slot has an attachment, as pixi-spine sets it, so the eyelid fallback and the crossfade
+    // guard (render/spine.js) can hide one for the frame
+    sp.update = function update(dt) {
+      this.state.update(dt);
+      this.state.apply(this.skeleton);
+      this.skeleton.updateWorldTransform();
+      const slots = this.skeleton.slots;
+      for (let i = 0; i < slots.length; i++) { const b = boxes[i]; if (b) b.visible = !!slots[i].attachment; }
+    };
+    // the slot containers leave the display list: Pixi walks, transforms and renders none of them
+    sp.removeChildren();
+    sp.interactiveChildren = false;
+    sp._render = function _render(renderer) {
+      renderer.batch.setObjectRenderer(self);
+      self.render(this);
+    };
+    sp._calculateBounds = function _calculateBounds() { self._bounds(this); };
+    const destroy = sp.destroy.bind(sp);
+    sp.destroy = function (options) {
+      const g = this.__gpu;
+      if (g) { this.__gpu = null; self._release(g.model); }
+      // the slot containers back as children, so pixi-spine's own destroy frees them (once) as it would have
+      for (const b of boxes) { if (b && !b.destroyed && !b.parent) Container.prototype.addChild.call(this, b); }
+      destroy(options);
+    };
+    return true;
+  }
+
+  _release(m) {
+    if (--m.refs > 0) return;
+    m.drop(this.gl);
+    this.models.delete(m.sd);
+    this.counts.models = this.models.size;
+  }
+
+  /** Bounds of the drawn attachments (rarely asked: getBounds / getLocalBounds). */
+  _bounds(sp) {
+    const sk = sp.skeleton;
+    if (!sk) return;
+    const boxes = sp.slotContainers || [];
+    let buf = this._bbuf || (this._bbuf = new Float32Array(256));
+    for (const slot of sk.drawOrder) {
+      const att = slot.attachment;
+      if (!att || att.type === CLIPPING || (boxes[slot.data.index] && !boxes[slot.data.index].visible)) continue;
+      let n = 0;
+      if (att.type === 0 && typeof att.computeWorldVertices === 'function') {
+        if (typeof att.updateOffset === 'function' && !att.offset?.some((v) => v)) att.updateOffset();
+        att.computeWorldVertices(slot, buf, 0, 2); n = 8;
+      } else if (att.worldVerticesLength > 0 && typeof att.computeWorldVertices === 'function') {
+        n = att.worldVerticesLength;
+        if (buf.length < n) buf = this._bbuf = new Float32Array(n);
+        att.computeWorldVertices(slot, 0, n, buf, 0, 2);
+      }
+      if (n) sp._bounds.addVerticesMatrix(sp.worldTransform, buf, 0, n);
+    }
+  }
+
+  // ---- one frame -----------------------------------------------------------------------------------------------
+
+  _newFrame() {
+    const a = this.at, s = this.sent;
+    a.bones = a.slots = a.deform = a.idx = 0;
+    s.bones = s.slots = s.deform = s.idx = 0;
+    this.counts.frames++;
+  }
+
+  _ensureGl() {
+    const gl = this.gl;
+    if (!this.ibo) { this.ibo = gl.createBuffer(); this.iboSize = 0; }
+    if (!this.clipVao) {
+      this.clipVao = gl.createVertexArray();
+      this.clipBuf = gl.createBuffer();
+      gl.bindVertexArray(this.clipVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.clipBuf);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+  }
+
+  _program(pages) {
+    let p = this.programs.get(pages);
+    if (p) return p;
+    const gl = this.gl;
+    const prog = link(gl, VS, fragmentSource(pages), [['aW', A_W], ['aUvP', A_UV]]);
+    const u = (n) => gl.getUniformLocation(prog, n);
+    p = { prog, u: { bones: u('uBones'), weights: u('uWeights'), deform: u('uDeform'), slots: u('uSlots'), boneBase: u('uBoneBase'), slotBase: u('uSlotBase'), xform: u('uXform'), pages: u('uPages') } };
+    gl.useProgram(prog);
+    gl.uniform1i(p.u.bones, 0); gl.uniform1i(p.u.weights, 1); gl.uniform1i(p.u.deform, 2); gl.uniform1i(p.u.slots, 3);
+    gl.uniform1iv(p.u.pages, Int32Array.from({ length: pages }, (_, i) => DATA_UNITS + i));
+    this.programs.set(pages, p);
+    return p;
+  }
+
+  /** This frame's data of one unit: bones, slot colours, deforms and its indices; the draw runs. */
+  _pack(sp) {
+    const g = sp.__gpu;
+    if (!g || !sp.skeleton) return null;
+    const m = g.model, sk = sp.skeleton, t = m.t, at = this.at;
+    if (!m.vao) m.build(this.gl, this.ibo);
+    // bones (pixi-spine keeps each bone's world transform in `matrix`, y-down applied)
+    const bones = sk.bones, boneBase = at.bones;
+    this.bones.ensure(boneBase + bones.length * 2);
+    const B = this.bones.buf;
+    for (let i = 0, o = boneBase * 4; i < bones.length; i++, o += 8) {
+      const x = bones[i].matrix;
+      B[o] = x.a; B[o + 1] = x.b; B[o + 2] = x.c; B[o + 3] = x.d; B[o + 4] = x.tx; B[o + 5] = x.ty;
+    }
+    at.bones += bones.length * 2;
+    // slots in draw order
+    const slots = sk.slots, slotBase = at.slots;
+    at.slots += slots.length * 2;
+    this.slots.ensure(at.slots);
+    const S = this.slots.buf;
+    const order = sk.drawOrder, boxes = sp.slotContainers || [];
+    const tint = sp.tintRgb || ONE, wa = sp.worldAlpha;
+    const clipOn = g.actor ? g.actor.clipOn !== false : true;
+    const rec = { sp, m, boneBase, slotBase, runs: [] };
+    let clipEnd = null;
+    if (this.idx.length < at.idx + t.indices.length) { const b = new Uint16Array(Math.max(this.idx.length * 2, at.idx + t.indices.length)); b.set(this.idx.subarray(0, at.idx)); this.idx = b; }
+    const I = this.idx;
+    let run = null;
+    for (let pos = 0; pos < order.length; pos++) {
+      const slot = order[pos];
+      const att = slot.attachment;
+      const box = boxes[slot.data.index];
+      if (att && slot.bone.active && (!box || box.visible)) {
+        if (att.type === CLIPPING) {
+          // a clip without an end slot, or ending at its own slot, cuts to the end of the draw order: spine-core's
+          // clipEnd is never reached for it (the clip slot itself is skipped), and pixi-spine draws it so
+          if (clipOn && !clipEnd) { rec.runs.push({ clip: att, slot }); run = null; clipEnd = att.endSlot && att.endSlot !== slot.data ? att.endSlot : TO_END; continue; }
+        } else {
+          const d = t.drawables.get(att);
+          const so = (slotBase + slot.data.index * 2) * 4;
+          const pm = m.pm[d ? d.page : 0];
+          if (d && slotColor(tint, slot.color, att.color, wa * slot.color.a * (att.color ? att.color.a : 1), pm, S, so)) {
+            // deform (spine-core 3.8: slot.deform holds this attachment's values when it is deformed)
+            const def = slot.deform;
+            if (def && def.length && d.att.vertices && def.length >= (d.unweighted ? d.vCount : d.wCount) * 2) {
+              const base = at.deform;
+              at.deform += d.wCount;
+              this.deform.ensure(at.deform);
+              deformOffsets(d, def, this.deform.buf, base, 2);
+              S[so + 4] = base;
+            } else S[so + 4] = -1;
+            I.set(d.iv || (d.iv = m.idx16.subarray(d.iStart, d.iStart + d.iCount)), at.idx);
+            const mode = this.blend[pm ? 1 : 0][slot.blendMode | 0];
+            if (run && run.mode === mode && run.first + run.count === at.idx) run.count += d.iCount;
+            else { run = { first: at.idx, count: d.iCount, mode }; rec.runs.push(run); }
+            at.idx += d.iCount;
+          }
+        }
+      }
+      if (clipEnd && slot.data === clipEnd) { rec.runs.push({ clipEnd: true }); run = null; clipEnd = null; }
+    }
+    if (clipEnd) rec.runs.push({ clipEnd: true });
+    return rec;
+  }
+
+  _upload() {
+    const gl = this.gl, a = this.at, s = this.sent;
+    this.bones.upload(gl, s.bones, a.bones); s.bones = a.bones;
+    this.slots.upload(gl, s.slots, a.slots); s.slots = a.slots;
+    if (a.deform > s.deform) { this.deform.upload(gl, s.deform, a.deform); s.deform = a.deform; }
+    else if (!this.deform.tex) this.deform.upload(gl, 0, 1);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
+    if (this.iboSize < this.idx.byteLength) {
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.DYNAMIC_DRAW);
+      this.iboSize = this.idx.byteLength;
+    } else if (a.idx > s.idx) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, s.idx * 2, this.idx, s.idx, a.idx - s.idx);
+    s.idx = a.idx;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  _draw() {
+    const gl = this.gl, r = this.renderer;
+    const tex = r.texture;
+    // the data textures on units 0–3 (Pixi is told below: its record of those units is reset after the flush)
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.bones.tex);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.deform.tex);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.slots.tex);
+    tex.currentLocation = -1;
+    r.state.setBlend(true);
+    r.state.setDepthTest(false);
+    r.state.setCullFace(false);
+    const proj = r.projection.projectionMatrix;
+    const X = this._x || (this._x = new Float32Array(9));
+    const M = this._m || (this._m = new this.P.Matrix());
+    let prog = null, weights = null;
+    for (const rec of this.recs) {
+      const m = rec.m, t = m.t;
+      const p = this._program(Math.max(1, t.pages.length));
+      if (p !== prog) { prog = p; gl.useProgram(p.prog); }
+      if (m.weights !== weights) {
+        weights = m.weights;
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, weights.tex);
+        tex.currentLocation = -1;
+      }
+      for (let i = 0; i < t.pages.length; i++) tex.bind(t.pages[i], DATA_UNITS + i);
+      gl.bindVertexArray(m.vao);
+      M.copyFrom(proj).append(rec.sp.worldTransform);
+      X[0] = M.a; X[1] = M.b; X[2] = 0; X[3] = M.c; X[4] = M.d; X[5] = 0; X[6] = M.tx; X[7] = M.ty; X[8] = 1;
+      gl.uniformMatrix3fv(p.u.xform, false, X);
+      gl.uniform1i(p.u.boneBase, rec.boneBase);
+      gl.uniform1i(p.u.slotBase, rec.slotBase);
+      let clip = null;
+      for (const run of rec.runs) {
+        if (run.clip) { clip = this._clipStart(run.clip, run.slot, M) ? run : null; gl.useProgram(p.prog); gl.bindVertexArray(m.vao); continue; }
+        if (run.clipEnd) { if (clip) { this._clipEnd(); gl.useProgram(p.prog); gl.bindVertexArray(m.vao); } clip = null; continue; }
+        r.state.setBlendMode(run.mode);
+        gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_SHORT, run.first * 2);
+        this.counts.draws++;
+      }
+      if (clip) this._clipEnd();
+      this.counts.units++;
+    }
+    gl.bindVertexArray(null);
+  }
+
+  /** Stencil bit STENCIL_BIT = inside the clipping polygon (even-odd through INVERT: concave polygons too). */
+  _clipStart(clip, slot, M) {
+    const gl = this.gl, r = this.renderer;
+    if (r.stencil && r.stencil.getStackLength && r.stencil.getStackLength() > 0) return false;   // inside a Pixi mask
+    const n = clip.worldVerticesLength | 0, pts = n >> 1;
+    if (pts < 3) return false;
+    const w = this._cw && this._cw.length >= n ? this._cw : (this._cw = new Float32Array(n));
+    clip.computeWorldVertices(slot, 0, n, w, 0, 2);
+    const need = (pts - 2) * 6;
+    if (this.clipPts.length < need) this.clipPts = new Float32Array(need);
+    const T = this.clipPts;
+    const cx = (i) => M.a * w[i * 2] + M.c * w[i * 2 + 1] + M.tx;
+    const cy = (i) => M.b * w[i * 2] + M.d * w[i * 2 + 1] + M.ty;
+    let o = 0;
+    for (let i = 1; i < pts - 1; i++) { T[o++] = cx(0); T[o++] = cy(0); T[o++] = cx(i); T[o++] = cy(i); T[o++] = cx(i + 1); T[o++] = cy(i + 1); }
+    this._clipCount = o / 2;
+    if (!this.clipProg) this.clipProg = link(gl, CLIP_VS, CLIP_FS, [['aPos', 0]]);
+    gl.useProgram(this.clipProg);
+    gl.bindVertexArray(this.clipVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.clipBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, T.subarray(0, o), gl.STREAM_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this._stencilPolygon();
+    gl.stencilFunc(gl.EQUAL, STENCIL_BIT, STENCIL_BIT);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.stencilMask(0);
+    return true;
+  }
+
+  /** The polygon's bit back to 0 (the same triangles inverted again): no stencil clear. */
+  _clipEnd() {
+    const gl = this.gl;
+    gl.useProgram(this.clipProg);
+    gl.bindVertexArray(this.clipVao);
+    this._stencilPolygon();
+    gl.disable(gl.STENCIL_TEST);
+    gl.stencilMask(0xff);
+  }
+
+  _stencilPolygon() {
+    const gl = this.gl;
+    gl.enable(gl.STENCIL_TEST);
+    gl.colorMask(false, false, false, false);
+    gl.stencilFunc(gl.ALWAYS, 0, STENCIL_BIT);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+    gl.stencilMask(STENCIL_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, this._clipCount);
+    gl.colorMask(true, true, true, true);
+  }
+
+  /** Pixi's cached GL state after our raw calls (as render/vfx/system.js resetPixi). */
+  _resetPixi(r) {
+    try { r.shader.reset(); } catch { /* ignore */ }
+    try { r.geometry.reset(); } catch { /* ignore */ }
+    try { r.texture.reset(); } catch { /* ignore */ }
+    try { r.state.reset(); } catch { /* ignore */ }
+  }
+
+  /** WebGL context restored: every GL object is gone; rebuilt on the next draw. */
+  _lost() {
+    this.gl = this.renderer.gl;
+    for (const m of this.models.values()) { m.vao = null; m.vbo = null; m.weights = null; }
+    this.programs.clear();
+    this.clipProg = null; this.clipVao = null; this.clipBuf = null; this.ibo = null; this.iboSize = 0;
+    this.bones.tex = null; this.bones.rows = 0; this.slots.tex = null; this.slots.rows = 0; this.deform.tex = null; this.deform.rows = 0;
+  }
+
+  stats() {
+    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 8 / 1024), indices: this.at.idx };
+  }
+
+  destroy() {
+    const gl = this.gl, r = this.renderer;
+    try { r.runners.prerender.remove(this._prerender); r.runners.contextChange.remove(this._ctx); } catch { /* ignore */ }
+    if (!gl || gl.isContextLost?.()) return;
+    for (const m of this.models.values()) m.drop(gl);
+    this.models.clear();
+    for (const p of this.programs.values()) gl.deleteProgram(p.prog);
+    this.programs.clear();
+    if (this.clipProg) gl.deleteProgram(this.clipProg);
+    if (this.clipVao) gl.deleteVertexArray(this.clipVao);
+    if (this.clipBuf) gl.deleteBuffer(this.clipBuf);
+    if (this.ibo) gl.deleteBuffer(this.ibo);
+    this.bones.drop(gl); this.slots.drop(gl); this.deform.drop(gl);
+  }
+}
+
+const ONE = new Float32Array([1, 1, 1]);
+const TO_END = Object.freeze({});   // a clip's end that no slot reaches: it cuts to the end of the draw order
+
+function link(gl, vs, fs, attribs) {
+  const sh = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('[spinegpu] ' + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+  for (const [name, loc] of attribs) gl.bindAttribLocation(p, loc, name);
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('[spinegpu] ' + gl.getProgramInfoLog(p));
+  return p;
+}
+
+/** The GPU renderer of a field view's Pixi renderer, or null without WebGL2. */
+export function createSpineGpu(renderer) {
+  if (!spineGpuSupported(renderer) || !globalThis.PIXI) return null;
+  return new SpineGpu(renderer);
+}

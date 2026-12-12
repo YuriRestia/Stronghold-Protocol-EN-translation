@@ -3,11 +3,32 @@
 
 import { AURA, num, tbb, whileDeployed, pulse, toggleBuff, isSel, alt, withDefaults } from '../shared/tier4.js';
 import { byEnemyDamage } from '../shared/tier1.js';
+import { absoluteRangeKeys } from '../../../targeting.js';
+
+// ChannelingMeleeAttack triggerDelta (fx index skills.skchr_hsguma_3 abilities[0]). The skill blackboard has no
+// atk_scale: each tick is 100 % of her current ATK. The live prefab ([uc]skills skchr_hsguma_3, ChannelingMeleeAttack;
+// CN client 2026-12-12) and GameAssembly: AbilityStandard._DoCast waits OnWaitForPreDelay once, then cuts, and while
+// CheckAnotherSpell holds waits OnWaitForTriggerDelta (WaitForFixedSeconds `_triggerDelta` 1.0) and cuts again, never the
+// pre-delay twice. get_preDelay = min(animScale × cooldown, animScale × `_preDelay` 0.4) with animScale capped at
+// `_maxAnimScale` 1: 0.4 s whatever her attack speed. CheckAnotherSpell: another cut only while m_duration (blackboard
+// `duration`) − (now − cast start) > `_postDelayChecker` 0.8 — cuts at 0.4, 1.4 … 24.4 s of a 25 s skill.
+const S3_PRE = 0.4;
+const S3_INTERVAL = 1;
+const S3_LAST = 0.8;
+// 前方一格, authored facing RIGHT. Her 1-1 grid also contains her own tile; the skill text does not, and rangeId is
+// null. rangeExtend is not applied: the skill's selector range is a PhysicsRange with `_extendable` 0. Ground only: its
+// selector has `_targetMotion` 1 (WALK_ONLY), enemy side, no target cap.
+const SAW_FRONT = [[0, 1]];
+
+function sawTargets(battle, unit) {
+  const keys = absoluteRangeKeys(SAW_FRONT, unit.tileR, unit.tileC, unit.dir, 0);
+  return battle.enemiesInKeys(keys, unit, { canHitFly: false });
+}
 
 export default withDefaults({
   // ===== 星熊 (protector) S2 荆棘 (passive) — DEF +13 %, answers every enemy damage instance with 65 % ATK phys on its source; talents
-  //       S1 战意 (TAKE_DAMAGE: DEF/ATK up); S3 力之锯 (ATK/DEF up, cuts every enemy on her front tile — all enemies of her
-  //       range); module PRO-X (护身符): DEF +20 % while blocking
+  //       S1 战意 (TAKE_DAMAGE: DEF/ATK up); S3 力之锯 (ATK/DEF up; every 1 s, 100 % ATK phys to ground enemies on the
+  //       one tile in front — the channel replaces her attacks); module PRO-X (护身符): DEF +20 % while blocking
   chess_char_4_17_a: (bb, chess, def) => {
     const t0 = tbb(def, 0), t1 = tbb(def, 1);
     const tb = def.traitBb || {};
@@ -18,8 +39,31 @@ export default withDefaults({
         skchr_hsguma_3: () => ({
           kind: 'duration',
           mods: { atkPct: num(bb.atk), defPct: num(bb.def) },
-          targeting: { allInRange: true },
-          onStart({ battle, unit }) { battle.fx('overclock', { x: unit.x, y: unit.y, id: unit.id }); },
+          // The channel is the attack (ChannelingMeleeAttack). attackOverride applies noAttack only while it is active.
+          attack: { noAttack: true },
+          onStart({ battle, unit }) {
+            unit.mem.hsgumaSaw = { t: 0, next: S3_PRE, dur: unit.skill.duration, broken: false };
+            battle.fx('overclock', { x: unit.x, y: unit.y, id: unit.id });
+          },
+          onTick({ battle, unit, dt }) {
+            const s = unit.mem.hsgumaSaw;
+            if (!s || s.broken) return;
+            // A stun / freeze / sleep leaves Character.States.CombatState, whose OnExit calls the combat ability's
+            // InterruptIfNot: the channel ends. Its cooldown is m_duration (the skill's 25 s, ChannelingMeleeAttack
+            // get_cooldown), restarted when the cast finishes (Ability.UpdateCooldownWhenFinish) and cleared only within
+            // half a frame of its end (EasyToStartAbility._CheckNeedResetCooldown, HALF_FRAME): no cut for the rest of S3.
+            if (!unit.canAct) { s.broken = true; return; }
+            s.t += dt;
+            while (s.t + 1e-9 >= s.next) { // loop-cap: one cut per `_triggerDelta`, at most dur / 1 of them
+              for (const e of sawTargets(battle, unit)) {
+                if (!e.alive) continue;
+                battle.dealDamage(unit, e, { amount: unit.s.atk, type: 'phys', isSkill: true, tags: ['skill', 'hsguma:s3'] });
+              }
+              if (!(s.dur - s.next > S3_LAST + 1e-9)) { s.next = Infinity; break; }
+              s.next += S3_INTERVAL;
+            }
+          },
+          onEnd({ unit }) { unit.mem.hsgumaSaw = null; },
         }),
       }),
       skill: { kind: 'passive', mods: { defPct: num(bb.def) } },

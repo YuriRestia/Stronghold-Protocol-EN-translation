@@ -519,7 +519,8 @@ function AiLastToggle({ option, busy, onToggle }) {
 
 /**
  * (fork) A Grand Alliance room's access (room.setLock, shared/largeRoom.js), its own box beside the alliance key. The host
- * gets a 公开 | 私密 switch that applies at once: 私密 brings back the room's last password, or gives it 4 random letters
+ * gets one button with the current one, 公开 or 私密, opening both (user, 2026-12-12: the switch and the labels pushed the
+ * top bar's tools onto a second row, which came out of the seats); a choice applies at once: 私密 brings back the room's last password, or gives it 4 random letters
  * the first time (the server keeps it while public and sends it in the host's room.state alone, only while private), shown beside the switch in a field the host types into directly: 4 letters
  * save on Enter or when the field loses focus, Esc or fewer letters put the old ones back. Everyone else sees which one it
  * is. A private room still shows in the room browser; joining it — from the browser, by key or by invite link — asks for
@@ -530,6 +531,17 @@ function RoomAccess({ room, isHost, busy, onLock, askKind }) {
   const on = room.locked === true;
   const [pw, setPw] = useState(room.password || '');
   useEffect(() => { setPw(room.password || ''); }, [room.password]);
+  // the choice opens under the button; a press elsewhere or Esc closes it
+  const [menu, setMenu] = useState(false);
+  const nowRef = useRef(null);
+  useEffect(() => {
+    if (!menu) return undefined;
+    const out = (e) => { if (!nowRef.current?.contains(e.target)) setMenu(false); };
+    const key = (e) => { if (e.key === 'Escape') setMenu(false); };
+    document.addEventListener('pointerdown', out);
+    document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('pointerdown', out); document.removeEventListener('keydown', key); };
+  }, [menu]);
   if (!isHost) {
     return html`<div class=${`rs-access rs-access--ro${on ? ' is-private' : ''}`} data-testid="room-access" title=${t('房间权限')}>
       <${Icon} name=${on ? 'lock' : 'users'} /><span>${on ? t('私密') : t('公开')}</span>
@@ -537,25 +549,28 @@ function RoomAccess({ room, isHost, busy, onLock, askKind }) {
   }
   const clean = (v) => v.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 4);
   // private again: the server brings back the room's last password (room.setLock { on: true } without one)
-  // public asks vanilla or modded first (server/lobby.js Room.searchKind); the button glows while the room is still private
-  const pick = (priv) => { if (busy || priv === on) return; if (priv) onLock?.(true); else askKind?.((kind) => onLock?.(false, undefined, kind)); };
+  // public asks vanilla or modded first (server/lobby.js Room.searchKind)
+  const pick = (priv) => { setMenu(false); if (busy || priv === on) return; if (priv) onLock?.(true); else askKind?.((kind) => onLock?.(false, undefined, kind)); };
   // 4 letters that differ: saved; anything else: the room's own back in the field
   const commit = () => {
     if (ROOM_PASSWORD_RE.test(pw) && pw !== room.password) onLock?.(true, pw);
     else setPw(room.password || '');
   };
   const btn = (priv, icon, label, id) => html`<button type="button" role="radio" aria-checked=${on === priv ? 'true' : 'false'} data-testid=${id}
-      class=${`rs-access__opt${on === priv ? ' is-on' : ''}${!priv && on && !busy ? ' is-nudge' : ''}`} disabled=${!!busy} onClick=${() => pick(priv)}><${Icon} name=${icon} />${label}</button>`;
+      class=${`rs-access__opt${on === priv ? ' is-on' : ''}`} disabled=${!!busy} onClick=${() => pick(priv)}><${Icon} name=${icon} />${label}</button>`;
   // (fork) Public: rerolls stay off for this room from then on (server/lobby.js rerollLock; user, 2026-11-13)
   const opt = (priv, icon, label, id) => (priv ? btn(priv, icon, label, id)
     : html`<${Tooltip} text=${t('房间公开或搜寻队友后，不能再重刷本局。' /* en: "Once a room is public or uses Find Teammates, it has no stage setup reroll." */)}>${btn(priv, icon, label, id)}<//>`);
   const short = pw.length < 4;
   return html`<div class=${`rs-access${on ? ' is-private' : ''}`} data-testid="room-access">
-    <div class="rs-access__seg" role="radiogroup" aria-label=${t('房间权限')}>
-      ${opt(false, 'users', t('公开'), 'room-public')}${opt(true, 'lock', t('私密'), 'room-private')}
+    <div class="rs-access__now" ref=${nowRef}>
+      <button type="button" class="rs-access__cur" data-testid="room-access-menu" aria-haspopup="true" aria-expanded=${menu ? 'true' : 'false'}
+        title=${t('房间权限')} disabled=${!!busy} onClick=${() => setMenu((v) => !v)}><${Icon} name=${on ? 'lock' : 'users'} />${on ? t('私密') : t('公开')}<${Icon} name="chevronDown" /></button>
+      ${menu ? html`<div class="rs-access__menu" role="radiogroup" aria-label=${t('房间权限')}>
+        ${opt(false, 'users', t('公开'), 'room-public')}${opt(true, 'lock', t('私密'), 'room-private')}
+      </div>` : null}
     </div>
     ${on ? html`<label class=${`rs-access__pw${short ? ' is-short' : ''}`} title=${t('修改密码')}>
-      <span class="rs-access__pwk">${t('密码')}</span>
       <input class="num" data-testid="room-password" value=${pw} maxLength=${4} autoComplete="off" spellCheck=${false} aria-label=${t('修改密码')}
         onFocus=${(e) => e.currentTarget.select()}
         onInput=${(e) => setPw(clean(e.currentTarget.value))}
@@ -967,7 +982,7 @@ export function RoomScreen() {
         <div class="rs-clock">
           <b>${modeName}${isLargeRoom(room) && room.oneForAll ? html`<${OneForAllTag} class="rs-clock__ofa" />` : null}${room.test ? html` <${TestMark} />` : null}<${VersionTag} room=${room} class="rs-clock__ver" />
             ${pluginMode ? html`<span class="rs-clock__sep"></span><span class="room-mode" data-testid="room-mode">${pluginMode}</span>` : null}</b>
-          <span class="rs-clock__ping">${t('当前延迟')}<${PingPill} ms=${conn.ping} online=${online} /><${OnlinePill} /></span>
+          <span class="rs-clock__ping"><span class="sr-only">${t('当前延迟')}</span><${PingPill} ms=${conn.ping} online=${online} /><${OnlinePill} /></span>
         </div>
         <div class="rs-tools">
           <${Button} variant="secondary" size="sm" square=${true} icon="chart" class="stats-entry" onClick=${openStats} title=${t('统计数据')} aria-label=${t('统计数据')} />
@@ -981,9 +996,9 @@ export function RoomScreen() {
         <${LoadoutButton} from="room" size="md" class="hub-plate hub-plate--loadout rs-loadout room-loadout" label=${t('干员调配')} />
         ${isLargeRoom(room) ? html`<${RoomAccess} room=${room} isHost=${facts.isHost && !facts.spectating} busy=${busy} onLock=${setLock} askKind=${askKind} />` : null}
         ${coop ? html`<div class="rs-key">
-          <span class="rs-key__k">${t('同盟密钥')}</span>
+          <span class="rs-key__k" title=${t('同盟密钥')}><${Icon} name="key" /></span>
           <b class="rs-key__code num selectable" aria-label=${t('同盟密钥 {code}', { code: room.code })}>${room.code}</b>
-          <button type="button" class="rs-key__copy" onClick=${() => copy('code')} title=${t('复制密钥')}>${t('复制')}</button>
+          <button type="button" class="rs-key__copy" onClick=${() => copy('code')} title=${t('复制密钥')} aria-label=${t('复制密钥')}><${Icon} name="copy" /></button>
           <button type="button" class="rs-key__link" onClick=${() => copy('link')} title=${t('复制链接')} aria-label=${t('复制链接')}><${Icon} name="link" /></button>
         </div>` : html`<div class="rs-key rs-key--solo"><${MicroLabel}>SINGLE OPERATOR<//><span>${t('仅限 1 名博士')}</span></div>`}
       </div>

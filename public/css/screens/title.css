@@ -135,6 +135,18 @@
 .title-corner { position: absolute; z-index: 2; display: flex; align-items: flex-start; gap: .12rem; line-height: 1.7; }
 .title-corner--tl { left: .44rem; top: .38rem; }
 .title-corner--tr { right: .44rem; top: .38rem; text-align: right; }
+/* (fork) a test server's build label under the corner's labels (ui/about.js BuildLabel; staging only) */
+.build-label {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .1rem; max-width: min(8rem, 44vw); margin-top: .1rem;
+  padding: .05rem .1rem; border: 1px solid var(--orange); border-left-width: 3px; background: rgba(232, 90, 26, .14);
+  color: var(--text-hi); font-family: var(--font-num); font-size: calc(.13 * var(--t)); line-height: 1.35;
+  text-decoration: none; pointer-events: auto;
+}
+.build-label:hover, .build-label:focus-visible { background: rgba(232, 90, 26, .26); }
+.build-label__name { color: var(--orange-hi); font-weight: 700; letter-spacing: .14em; }
+.build-label__commit { font-family: var(--font-mono); }
+.build-label__date { color: var(--text-dim); }
+.build-label__subject { flex-basis: 100%; overflow: hidden; color: var(--text-dim); text-overflow: ellipsis; white-space: nowrap; }
 .title-corner__mark {
   width: .32rem;
   height: .32rem;

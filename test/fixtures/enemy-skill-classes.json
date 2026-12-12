@@ -155,6 +155,7 @@
   "enemy_1501_demonk": {},
   "enemy_1502_crowns": {"blink":{"root":"ActiveBuffAbility","attack":false,"animKey":null}},
   "enemy_1504_cqbw": {"c4":{"root":"RangedAttack","attack":true,"animKey":"Skill"}},
+  "enemy_1506_patrt": {"immo[rage]":{"root":"MeleeAttack","attack":true,"animKey":null},"immo_trigger[reborning]":{"root":"ActiveBuffAbility","attack":false,"animKey":null},"throwspear[rage]":{"root":"RangedAttack","attack":true,"animKey":"Skill"}},
   "enemy_1509_mousek": {"driftsand":{"root":"RangedAttack","attack":true,"animKey":"Skill_1"},"mark":{"root":"AbilityParallelGroup","attack":false,"animKey":"Skill_1"},"sandstorm":{"root":"RangedAttack","attack":true,"animKey":"Skill_2"}},
   "enemy_1511_mdrock": {"occupy":{"root":"AnimatedActionToTargetAbility","attack":false,"animKey":"Skill_1"},"refreshshield":{"root":"AnimatedActionToTargetAbility","attack":false,"animKey":"Skill_2"}},
   "enemy_1512_mcmstr": {"bomb[reborning]":{"root":"MeleeAttack","attack":true,"animKey":null},"cuttree":{"root":"SpawnTokenOnTileAbility","attack":false,"animKey":"Skill"}},

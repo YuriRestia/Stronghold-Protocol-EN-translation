@@ -886,7 +886,9 @@ export const EV = Object.freeze({
   RESOURCE: 'resource',
   // (fork) ['atkCast', id, windUp, targetId] - an operator's attack cast starts (server/sim/ai.js startAllyCast, the
   // official cast → hit order): its hit (the 'atk') lands `windUp` game s later. The renderer starts the attack clip
-  // from its first frame now, at the speed that brings its strike frame to the hit (render/app/windup.js).
+  // from its first frame now, at the speed that brings its strike frame to the hit (render/app/windup.js), and the
+  // unit's swing sound rings (public/js/audio.js). An enemy's swing appends its strike kind as the 'atk' will name it
+  // ('none' melee, 'enemy' a ranged shot, a deferred shot's own): ['atkCast', id, windUp, targetId, kind].
   ATK_CAST: 'atkCast',
   // (fork) ['atkCancel', id] - that cast was cut (a stun, 缴械, its targets gone): no hit; the clip goes back to rest
   ATK_CANCEL: 'atkCancel',

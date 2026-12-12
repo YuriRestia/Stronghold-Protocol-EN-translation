@@ -124,23 +124,22 @@
   border: 1px solid rgba(255, 255, 255, .1);
   border-radius: .06rem;
 }
-.rs-key__k { padding-right: .14rem; font-size: calc(.17 * var(--t)); color: #b7bdbb; border-right: 1px solid rgba(255, 255, 255, .25); white-space: nowrap; }
+.rs-key__k { display: grid; place-items: center; font-size: calc(.24 * var(--t)); color: #b7bdbb; }
+.rs-key__k .icon { width: 1em; height: 1em; }
 .rs-key__code { font-size: calc(.28 * var(--t)); letter-spacing: .06em; color: #f2f4f3; white-space: nowrap; }
+/* (fork) its icon alone (user, 2026-12-12: the top bar on one row) */
 .rs-key__copy {
+  display: grid;
+  place-items: center;
+  width: max(.5rem, 30px);
   height: 78%;
-  padding: 0 .26rem;
-  font: inherit;
-  font-size: calc(.2 * var(--t));
-  font-weight: 800;
-  /* after `font` (which resets it): a 1.5 line taller than the 78% button set the label at its top and cut its lower half
-     at 大 / 特大 on a phone (§35.18 review) */
-  line-height: 1;
-  white-space: nowrap;
+  padding: 0;
   color: #1b1e1d;
   background: linear-gradient(180deg, #e9edeb, #c3cac7);
   border: 0;
   border-radius: .05rem;
 }
+.rs-key__copy .icon { width: 56%; height: 56%; }
 .rs-key__copy:hover, .rs-key__copy:focus-visible { filter: brightness(1.06); }
 .rs-key__link {
   display: grid;
@@ -788,12 +787,6 @@
   background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .3) 50%, transparent 70%); animation: rules-new-shimmer 2.8s ease-in-out infinite; }
 @keyframes rules-new-shimmer { 0%, 30% { transform: translateX(-100%); } 80%, 100% { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .rules-open.is-new::after { animation: none; display: none; } }
-/* A Grand Alliance opens private: its 公开 button glows like the rules button (same keyframes) until the host presses it, which asks
-   vanilla or modded (ui/modsPref.js OpenKindDialog) */
-.rs-access__opt.is-nudge { animation: rules-new-glow 2.4s var(--ease-out) infinite; position: relative; overflow: hidden; }
-.rs-access__opt.is-nudge::after { content: ''; position: absolute; inset: 0; pointer-events: none; transform: translateX(-100%);
-  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .3) 50%, transparent 70%); animation: rules-new-shimmer 2.8s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .rs-access__opt.is-nudge { animation: none; box-shadow: 0 0 .1rem .02rem rgba(78, 216, 175, .65); } .rs-access__opt.is-nudge::after { animation: none; display: none; } }
 /* the lobby's Preference button (ui/modsPref.js) and the vanilla / modded dialog */
 .mods-pref { align-self: flex-start; padding: .04rem .12rem; background: transparent; color: var(--text-lo); border: 1px solid var(--line-2); font: inherit; font-size: calc(.15 * var(--t)); cursor: pointer; }
 .mods-pref:hover { color: var(--text-hi); border-color: var(--mint-500); }
@@ -1144,11 +1137,6 @@
   .rs-pill__rulesn { position: absolute; right: -2px; top: 0; font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   .rs-pill__code { display: none; }
   .rs-key__code { font-size: calc(.36 * var(--t)); }
-  .rs-key__copy { font-size: min(calc(.26 * var(--t)), calc(18px + var(--t-step))); }
-  /* English 「Copy」's descenders came within 0.1 px of the button's bottom at 特大 (its cap top 7.4 px below the top): set
-     a pixel higher a step above 中, 2 px at 特大, so at 小 / 中, where it was centred, it stays put (review of 7aa59703:
-     a fixed 4 px set it 2 px high at 小). [ASSUMED] */
-  .rs-key__copy:lang(en) { padding-bottom: calc(2 * max(0px, var(--t-step))); }
   /* the button at least 46 px, taller for a second line; the label 18–20 px at 小 / 中, a pixel more a step above (as
      选择模拟协议's here: it was .46 × --t, 40 px at 特大, which cut 开始模拟 in English, Japanese and Korean, and at 特大 in
      Chinese once it wrapped). [ASSUMED] the cap */
@@ -1463,16 +1451,23 @@
   .rs-seats--large .rseat { --w: auto; height: max(3.4rem, 52vw); }
 }
 /* (fork) a Grand Alliance room's access, its own box beside the alliance key (room.js RoomAccess): the host's 公开 | 私密
-   switch and a private room's password with its pencil; everyone else a read-only label */
+   button (its two choices under it) and a private room's password with its pencil; everyone else a read-only label */
 .rs-access { position: relative; display: flex; align-items: center; gap: .1rem; height: max(.56rem, 32px, calc(34px * var(--sp-ui, 1)));
   padding: 0 .08rem; background: rgba(28, 30, 30, .9); border: 1px solid rgba(255, 255, 255, .1); border-radius: .06rem;
   font-size: calc(.16 * var(--t)); color: #c9d1ce; white-space: nowrap; }
 .rs-access .icon { width: 1em; height: 1em; }
 .rs-access--ro { gap: .06rem; padding: 0 .14rem; }
 .rs-access--ro.is-private { color: #ffc45c; }
-.rs-access__seg { display: inline-flex; height: calc(100% - .12rem); min-height: 26px; border: 1px solid rgba(255, 255, 255, .22); border-radius: .04rem; overflow: hidden; }
-.rs-access__opt { display: inline-flex; align-items: center; gap: .05rem; padding: 0 .12rem; font: inherit; color: #9aa3a0; background: none; border: 0; cursor: pointer; }
-.rs-access__opt + .rs-access__opt { border-left: 1px solid rgba(255, 255, 255, .22); }
+.rs-access__now { position: relative; display: flex; align-items: center; height: 100%; }
+.rs-access__cur { display: inline-flex; align-items: center; gap: .06rem; height: calc(100% - .12rem); min-height: 26px; padding: 0 .12rem; font: inherit; font-weight: 700;
+  color: #08221b; background: #4fe8c0; border: 0; border-radius: .04rem; cursor: pointer; }
+.rs-access.is-private .rs-access__cur { color: #2a1d02; background: #ffc45c; }
+.rs-access__cur:hover:not(:disabled), .rs-access__cur:focus-visible, .rs-access__cur[aria-expanded="true"] { filter: brightness(1.08); }
+.rs-access__cur:disabled { cursor: default; }
+.rs-access__menu { position: absolute; left: 0; top: 100%; z-index: 5; display: flex; flex-direction: column; min-width: 100%; padding: .04rem;
+  background: #171b1a; border: 1px solid rgba(255, 255, 255, .22); border-radius: .04rem; box-shadow: 0 .08rem .3rem rgba(0, 0, 0, .7); }
+.rs-access__menu .tt-anchor { display: flex; }
+.rs-access__opt { flex: 1; display: inline-flex; align-items: center; gap: .06rem; min-height: max(.44rem, 32px); padding: 0 .12rem; font: inherit; color: #c9d1ce; background: none; border: 0; border-radius: .03rem; cursor: pointer; }
 .rs-access__opt:hover:not(.is-on):not(:disabled) { color: #fff; background: rgba(255, 255, 255, .06); }
 .rs-access__opt.is-on { color: #08221b; background: #4fe8c0; font-weight: 700; cursor: default; }
 .rs-access.is-private .rs-access__opt.is-on { background: #ffc45c; color: #2a1d02; }
@@ -1482,7 +1477,6 @@
 .rs-access__pw:hover { border-color: #ffc45c; }
 .rs-access__pw:focus-within { border-style: solid; border-color: #ffc45c; background: rgba(0, 0, 0, .35); }
 .rs-access__pw.is-short:focus-within { border-color: #ff7a6b; }
-.rs-access__pwk { color: #9aa3a0; }
 .rs-access__pw input { width: 3.6em; padding: 0; font: inherit; font-size: calc(.2 * var(--t)); font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
   color: #ffc45c; background: none; border: 0; outline: none; caret-color: #ffc45c; }
 .rs-access__pw .icon { color: #9aa3a0; }
@@ -1491,7 +1485,6 @@
 @media (max-width: 720px) {
   .rs-access { font-size: min(calc(.35 * var(--t)), calc(14px + var(--t-step))); }
   .rs-access__pw input { font-size: min(calc(.44 * var(--t)), calc(17px + var(--t-step))); }
-  .rs-access__pwk { display: none; }
 }
 
 /* (fork) One for All (ui/largeRooms.js; components.css .ofa-tag / .ofa-switch): the tag beside 大同盟 and the strategy

@@ -534,6 +534,9 @@ export const STATE_BUFFS = Object.freeze({
   // …and the Dockworker's ready-hit stun (nthAttackStatus; enemy_1160_hvyslr / _2 Dockworker / Dockworker Leader)
   stun: Object.freeze({ keys: Object.freeze(['zumama_skill_02_buff_02', 'enemy_hvyslr_2_buff']) }), 'halo2_s_3_link': true,
   'heyak_s_3[hit_levitate]': true, 'inside_t_1[active]': true, 'shu_s_3[enemy][enter]': true, 'necras_t_1[upgrade]': true,
+  // (fork) Morpheus's stacks on a 卡尔顿 (op-morphs.js setStacks; look = the stack count): the buff draws nothing of its own
+  // (tpl effectKey ''), the count picks the body effect's variant (talentfx.js stackVariant)
+  'morphs_t_1[upgrade]': true,
   // Necrass S3's special skeleton (op-necras.js): [ASSUMED] the _01 pair below 3 upgrades, the _02 pair from the third
   'necras_upgrade_dragon': { looks: L({ stage1: ['token_necras_skeltn2_buff_01', 'token_necras_skeltn2_buff_01_02'],
     stage2: ['token_necras_skeltn2_buff_02', 'token_necras_skeltn2_buff_02_02'] }) },
@@ -576,6 +579,16 @@ export const STATE_BUFFS = Object.freeze({
   'mlynar_tr': { looks: L({ low: ['mlynar_attack_01_buff_l_01'], mid: ['mlynar_attack_01_buff_l_02'], max: ['mlynar_attack_01_buff_l_03'] }) },
   // Carnelian S3's mark on an enemy (chess_char_4_24-billro.js): [part] below the stack cap, [full] at it
   'billro_s_3[mark_effect]': { looks: L({ part: ['billro_skill_03_buff_03_01'], full: ['billro_skill_03_buff_03_02'] }) },
+  // (fork, 2026-12-12) Clementia S2's cabin marks (op-clemnt.js): her ability buff clemnt_s2[emit_projectile] creates, on
+  // her, clemnt_s2[mass_not_full_effect] (clemnt_skill_02_mark_01) at its start; clemnt_s2[sync_passenger_info] swaps it
+  // for clemnt_s2[mass_full_effect] (clemnt_skill_02_mark_02) once the riders' passenger_mass equals max_passenger_mass;
+  // each rider's clemnt_s2[projectile_hit] creates clemnt_s2[isolate] (clemnt_skill_02_mark_enemy) on the rider; the
+  // cabin's stop (emit_projectile ON_BUFF_TRIGGER) finishes all of them [src: CN client 2026-12
+  // config/buff_template_holder.ab, templates clemnt_s2[emit_projectile], [projectile_hit], [sync_passenger_info]].
+  // index v3 writes all three uses on the owner under emit_projectile (they looped on her at once, for the whole
+  // skill): `self` makes the owner's rows state rows too (place). Looks: notFull / full (her row), rider (a rider's).
+  'clemnt_s2[emit_projectile]': { self: true, looks: L({ notFull: ['clemnt_skill_02_mark_01'], full: ['clemnt_skill_02_mark_02'],
+    rider: ['clemnt_skill_02_mark_enemy'] }) },
   // (fork) enemies, S-M rows (VFX 3): the official glow a talent's buff keeps on the enemy while its condition holds, or
   // an event starts (content/enemies/*.js fxWhile / fxProbe / fxState; display only). By enemy id:
   // Sarkaz Lancer (enemy_1072_dlancer) — its charge glow while unblocked
@@ -1295,7 +1308,9 @@ function place(plan, e, u, { attackOf, eachHit }) {
   // (fork) an enemy talent's hit on its targets with no attack to carry it (life IMMEDIATELY: OpFor: Gun's charge,
   // achunt_s_1[damage]) is such a row too, played once as it comes; operators' hit rows keep their attacks' path
   const enemyHit = role === 'hit' && u.life?.type === 'IMMEDIATELY' && /^enemy_/.test(plan.unitKey || '');
-  if (onTargets && stateRow(u.buff, e.key) && u.action !== 'CreateLineEffect' && (role === 'loop' || role === 'start' || role === 'end' || enemyHit)) {
+  // (fork) a STATE_BUFFS entry with `self`: its uses on the owner are such rows too (the sim names each carrier: 克莱门莎
+  // S2's marks, which index v3 writes on the owner whoever carries them)
+  if ((onTargets || STATE_BUFFS[u.buff]?.self) && stateRow(u.buff, e.key) && u.action !== 'CreateLineEffect' && (role === 'loop' || role === 'start' || role === 'end' || enemyHit)) {
     e.at = 'carrier';
     e.hold = 'state';
     if (!plan.state.some((x) => x.key === e.key && x.buff === e.buff && x.role === e.role)) plan.state.push(e);
@@ -1870,7 +1885,27 @@ const LEMUEN_WANTED = binding({ owner: 'src', keys: ['lemuen_talent_buff_01'], h
 // 'talent' named extradition (id = her) is that moment.
 const LEMUEN_EXTRADITION = binding({ owner: 'id', only: Object.freeze({ name: 'extradition' }), keys: ['lemuen_talent_buff_02'], hold: 'life' });
 
+/**
+ * (fork) Skills whose attack ability also selects the caster's own summons, so its hit rows play on them as on the
+ * enemies (skillfx.js _kitHit): 莫菲丝 S1 — skchr_morphs_1's MeleeAttack selector is a group whose Selector0 takes
+ * `_targetSide` ALLY (1) with `_onlyForToken` 1 (her 卡尔顿) beside Selector1's ENEMY (2), and its UberEffectEmitter
+ * `_hitEffects` morphs_skill_01_hit_01 plays on each target [src: CN [uc]skills.9ad938.ab skchr_morphs_1; SideType in
+ * the CN dump.cs]. Its dark layers on a knocked-out 卡尔顿's tile are what the reborn one fades in under ("Morpheus is
+ * Super Cool" 0:08.5–0:09.6).
+ */
+export const OWN_TOKEN_HITS = Object.freeze(new Set(['skchr_morphs_1']));
+
+// (fork) 莫菲丝 T2 碰碰撞圆舞曲 (op-morphs.js crash): a 卡尔顿 knocked out (by an enemy or by her own S1) — tpl morphs_t_2,
+// EmitProjectileUseAbilitySelector MorphsGhostDeadSelector — fires projectile_chr_morphs_ghost_dead (main effect
+// morphs_ghost_attack_01_trail_01) from its tile at one random enemy within two steps; the kit's 'ghostCrash' names
+// her (id), the 卡尔顿 (from) and that enemy (targets). The user's reference: "Morpheus is Super Cool" 0:08.5–0:09 (S1
+// knocks both out, two dark trails fly into the enemies). A talent: bound under each of her skills.
+const MORPHS_CRASH = Object.freeze({
+  ghostCrash: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_chr_morphs_ghost_dead', from: 'from', to: 'targets' }) }),
+});
+
 export const FX_BINDINGS = Object.freeze({
+  skchr_morphs_1: MORPHS_CRASH, skchr_morphs_2: MORPHS_CRASH, skchr_morphs_3: MORPHS_CRASH,
   // (fork) 予愿安洁莉娜 (char_1015_aglna2; op-aglna2.js): her take-off ('takeoff') has no effect of its own in the client
   // (her modes' start effects and the skills' rows show it). S2: the glide ('dash' tagged aglna2:glide) is the sweep
   // projectile's buff aglna2_s_2[flying] on her — the trail by her facing and the ground mark, for the projectile's life
@@ -1945,11 +1980,15 @@ export const FX_BINDINGS = Object.freeze({
   // (AdvancedMovement useSourceDirection); at its ON_PROJECTILE_STOP it fires projectile_chr_clemnt_s2_range there
   // (_useSourceProjectileAsStartPoint), whose main effect is the vortex, kept until the buff ends (ON_BUFF_FINISH:
   // FinishManagedProjectiles). The kit's 'anchor' is the cabin's way (from, to, dur), its 'tide' the vortex (dur: the
-  // skill's time left).
+  // skill's time left). (fork, 2026-12-12) Its 'teleport' (a rider moved onto the cabin, src = her) draws nothing: the
+  // client's clemnt_s2[projectile_hit] ON_BUFF_TRIGGER moves the rider with ForceSetToProjectilePosition and creates no
+  // effect [src: CN client 2026-12 config/buff_template_holder.ab, template clemnt_s2[projectile_hit]] — the procedural
+  // blink streak showed on every rider every tick.
   skchr_clemnt_2: Object.freeze({
     anchor: binding({ owner: 'id', flight: Object.freeze({ side: ['projectile_chr_clemnt_s2_lr'], up: ['projectile_chr_clemnt_s2_ud'],
       down: ['projectile_chr_clemnt_s2_ud'], from: 'from' }) }),
     tide: binding({ owner: 'id', at: 'point', hold: 'fx', keys: ['clemnt_skill_02_bullet_range_01'], cover: ['tide'] }),
+    teleport: binding({ owner: 'src', none: true }),
   }),
   // (fork) 机械师 S3 (op-mcnist.js chargeGraf): the token's buff mcnist_s_3_projectile_real throws it as
   // projectile_chr_mcnist_s3_token* to its stop tile — by its direction (UP → _up, DOWN → _down, else the row's way) and

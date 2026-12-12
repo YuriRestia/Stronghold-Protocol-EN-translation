@@ -26,10 +26,12 @@
 //   node tools/card-art-framing.mjs --official <frames.json>   (from tools/local-extract/illust_framing.py; after any
 //     --register run, which writes new stills: where the official card puts each still-only art, for the tall cards)
 //   node tools/card-art-framing.mjs --reface <frames.json>   (after --official: the faces matched wrongly, searched again)
-//   node tools/card-art-framing.mjs --check [--strict]   (the full arts with no framing yet: a new outfit; fetch-assets
-//     prints it too)
-//   A new art only (docs/OUTFITS.md "Adding outfits"): --register <scratch> --keep-registered --keep-stills --stills,
-//   then illust_framing.py, --official and --reface, each with --only <art file name> (the others are left as they are).
+//   node tools/card-art-framing.mjs --check [--strict]   (the full arts with no framing yet: a new outfit or operator;
+//     fetch-assets prints it too, merge:generated stops on it, test/ui/card-art-framing.test.js fails on it in CI)
+//   node tools/card-art-framing.mjs --frame-new [--game <CN client>] [--python <.venv-extract python>]
+//     every new art at once (docs/OUTFITS.md "Adding outfits" step 5): --register <scratch> --keep-registered
+//     --keep-stills --stills, then illust_framing.py, --official and --reface, each with --only <art file name> (the
+//     others are left as they are).
 //   The art files are read where data/assets.json puts them (outfit/art2k since 2026-11-24).
 // Caps: 30 pages, 20 min capture, 200 MB of captures, 25 min matching, log < 200 KB.
 import fs from 'node:fs';
@@ -281,7 +283,7 @@ async function capture() {
 // The light check (artOfKey, artFiles, FRAME_FILL, unframedArts, describeUnframed, checkFraming) lives in
 // tools/assets/card-art-check.mjs, which ships in the player package with fetch-assets (Node built-ins only); it is
 // imported at the top and re-exported here for --check and test/ui/card-art-framing.test.js.
-export { artOfKey, artFiles, FRAME_FILL, unframedArts, describeUnframed, checkFraming } from './assets/card-art-check.mjs';
+export { artOfKey, artFiles, FRAME_FILL, unframedArts, unframedListed, listedUrls, describeUnframed, checkFraming } from './assets/card-art-check.mjs';
 
 async function build() {
   const { default: sharp } = await import('sharp');
@@ -526,8 +528,51 @@ function official() {
   if (none.length) console.log(none.join(' '));
 }
 
+/**
+ * --frame-new: every step of "Adding outfits" step 5 for every full art with no framing yet (checkFraming), so a new
+ * outfit or operator needs one command: --register (the face from the official portrait: the wide cards), then per
+ * art illust_framing.py (the client prefab's box), --official (the tall cards) and --reface (a face matched wrongly).
+ * Without the local CN client or the extractor's Python the wide cards are framed and the tall ones keep their room
+ * framing fallback; it says so and exits 1. Scratch in the OS temp folder, deleted at the end; each step capped.
+ */
+async function frameNew() {
+  const { execFileSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const rows = checkFraming();
+  if (!rows) { console.log('card art framing: no data/assets.json, nothing to frame'); return; }
+  if (!rows.length) { console.log('card art framing: every full art is framed'); return; }
+  if (!fs.existsSync(path.join(ROOT, 'public/assets/outfit'))) {
+    console.log(`card art framing: ${rows.length} full arts to frame, but this checkout has no art (public/assets/outfit): run it where the art is`);
+    process.exitCode = 1; return;
+  }
+  const self = fileURLToPath(import.meta.url), names = rows.map((r) => r.art.replace(/\.webp$/, ''));
+  const run = (cmd, args) => execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit', timeout: 30 * 60e3 });
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'card-art-framing-'));
+  try {
+    console.log(`card art framing: framing ${names.length}: ${names.join(' ')}`);
+    run(process.execPath, [self, '--register', scratch, '--keep-registered', '--keep-stills', '--stills']);
+    const py = arg('--python') || ['Scripts/python.exe', 'bin/python'].map((p) => path.join(ROOT, '.venv-extract', p)).find((p) => fs.existsSync(p));
+    const { findClient, clientRoots } = await import('./assets/outfit-fx-check.mjs');
+    const ab = clientRoots(await findClient(arg('--game'))).at(-1);
+    if (!py || !ab) {
+      console.log(`card art framing: the wide cards are framed; the tall cards keep their room framing until the client prefab's box is read (${!py ? 'no .venv-extract Python: --python <path>' : 'no local CN client: --game <install dir or AB root>, or SP_GAME_DIR'}), then rerun --frame-new`);
+      process.exitCode = 1; return;
+    }
+    for (const name of names) {
+      const frames = path.join(scratch, `${name}.frames.json`);
+      run(py, ['-I', '-B', path.join(ROOT, 'tools/local-extract/illust_framing.py'), ROOT, ab, '--out', frames, '--only', name]);
+      run(process.execPath, [self, '--official', frames, '--only', name]);
+      run(process.execPath, [self, '--reface', frames, '--only', name]);
+    }
+    const left = checkFraming() || [];
+    for (const l of describeUnframed(left)) console.log(l);
+    if (left.length) process.exitCode = 1;
+  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (has('--check')) {
+  if (has('--frame-new')) await frameNew();
+  else if (has('--check')) {
     const rows = checkFraming();
     for (const l of rows ? describeUnframed(rows) : ['card art framing: no local art (public/assets/outfit), nothing to check']) console.log(l);
     if (has('--strict') && rows?.length) process.exitCode = 1;
@@ -536,5 +581,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   else if (has('--reframe')) await reframe();
   else if (arg('--capture')) await capture();
   else if (arg('--register')) await build();
-  else console.log('usage: --capture <dir> --base <url> | --register <dir> [--stills] [--out file]');
+  else console.log('usage: --frame-new [--game <client>] | --check [--strict] | --capture <dir> --base <url> | --register <dir> [--stills] [--out file]');
 }
