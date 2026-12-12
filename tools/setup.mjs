@@ -146,10 +146,14 @@ function npmCommand() {
 
 function loadState() { return readJson(STATE_FILE) || {}; }
 function saveState(patch) {
+  // a new file, then rename: .cache may be a hard-linked copy of another server's (the staging server's copy of live's),
+  // and writing into the existing file would change both
+  const tmp = `${STATE_FILE}.tmp-${process.pid}`;
   try {
     fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-    fs.writeFileSync(STATE_FILE, JSON.stringify({ ...loadState(), ...patch }, null, 1) + '\n');
-  } catch { /* best effort */ }
+    fs.writeFileSync(tmp, JSON.stringify({ ...loadState(), ...patch }, null, 1) + '\n');
+    fs.renameSync(tmp, STATE_FILE);
+  } catch { fs.rmSync(tmp, { force: true }); /* best effort */ }
 }
 
 /** Ask a yes/no question on a TTY (default on Enter / timeout = `def`). Non-TTY → null (nobody to ask). */
