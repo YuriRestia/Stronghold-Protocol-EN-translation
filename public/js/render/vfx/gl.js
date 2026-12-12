@@ -20,8 +20,9 @@
 // Culling: Unity treats clockwise screen triangles as front faces; the effects reach the screen with the same winding
 // (the battle frame's flip is part of the camera equivalence), so frontFace(CW) + the material's cull mode.
 
-import { vertexSource, fragmentSource, DEPTH_VS, DEPTH_FS, LOC } from './glsl.js';
+import { vertexSource, fragmentSource, DEPTH_VS, DEPTH_FS, LOC, INST_ROW } from './glsl.js';
 import { QUAD_STRIDE, MESH_STRIDE, STRIP_STRIDE } from './geom.js';
+import { unpackRaw } from '../spineskin.js';
 import { BLEND, UNIFORM_DEFAULTS } from './materials.js';
 
 const DEFAULT_TEX = { white: [255, 255, 255, 255], black: [0, 0, 0, 255], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255], bump: [128, 128, 255, 255], clear: [0, 0, 0, 0] };
@@ -44,10 +45,13 @@ export class FxGL {
     this.hasDepth = !!(gl.getContextAttributes && gl.getContextAttributes()?.depth);
     // (fork) KHR_parallel_shader_compile: programs build off the main thread (see program())
     this.parallel = gl.getExtension?.('KHR_parallel_shader_compile') || null;
-    // (fork, 2026-12-12) Draws with a base instance where the GL offers it: the instance attributes then point at the
-    // frame buffers once (base 0) and each draw names its first particle, instead of eight or nine vertexAttribPointer
-    // calls per draw (a Grand Alliance relay field: about 550 draws a frame, crew-docs/combat-render-gpu/report.md)
-    this.baseInst = gl.getExtension?.('WEBGL_draw_instanced_base_vertex_base_instance') || null;
+    // (fork, 2026-12-12) The frame's particle records go up as float textures (instQuad / instMesh) that the vertex
+    // shader reads by instance (glsl.js INST_FETCH): a draw sets one uniform, its first record, instead of eight or nine
+    // vertexAttribPointer calls and a buffer bind (a Grand Alliance relay field: about 550 draws a frame,
+    // crew-docs/combat-render-gpu/report.md). The texture unit is the last one, out of the materials' way.
+    this.instUnit = Math.min(15, (gl.getParameter?.(gl.MAX_TEXTURE_IMAGE_UNITS) || 16) - 1);
+    this.instQuad = { tex: null, rows: 0 };
+    this.instMesh = { tex: null, rows: 0 };
     this._init();
   }
 
@@ -59,8 +63,6 @@ export class FxGL {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]), gl.STATIC_DRAW);
     this.cornerIbo = gl.createBuffer();
     // dynamic buffers
-    this.quadBuf = gl.createBuffer();
-    this.meshBuf = gl.createBuffer();
     this.stripVbo = gl.createBuffer();
     this.stripIbo = gl.createBuffer();
     // quad VAO
@@ -71,8 +73,6 @@ export class FxGL {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cornerVbo);
     gl.enableVertexAttribArray(LOC.corner);
     gl.vertexAttribPointer(LOC.corner, 2, gl.FLOAT, false, 8, 0);
-    for (const l of [LOC.center, LOC.ax, LOC.ay, LOC.color, LOC.uvr, LOC.t0, LOC.t1, LOC.t2]) { gl.enableVertexAttribArray(l); gl.vertexAttribDivisor(l, 1); }
-    if (this.baseInst) { gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf); quadPointers(gl, 0); }
     // strip VAO
     this.stripVao = gl.createVertexArray();
     gl.bindVertexArray(this.stripVao);
@@ -178,13 +178,15 @@ export class FxGL {
       for (let i = 0; i < n; i++) {
         const info = gl.getActiveUniform(prog, i);
         if (!info) continue;
+        // (fork) the instance records' sampler and base are the draw's own (instUnit), no material texture
+        if (info.name === 'u_inst' || info.name === 'u_instBase') continue;
         const loc = gl.getUniformLocation(prog, info.name);
         const name = info.name.startsWith('u') ? info.name.slice(1) : info.name;
         const u = { name, loc, type: info.type, unit: -1, cube: info.type === gl.SAMPLER_CUBE };
         if (info.type === gl.SAMPLER_2D || u.cube) u.unit = unit++;
         uniforms.push(u);
       }
-      rec = { prog, uniforms, vp: gl.getUniformLocation(prog, 'u_vp'), time: gl.getUniformLocation(prog, 'u_Time'), camPos: gl.getUniformLocation(prog, 'u_WorldSpaceCameraPos'), pass: -1, plans: new WeakMap() };
+      rec = { prog, uniforms, inst: gl.getUniformLocation(prog, 'u_inst'), instBase: gl.getUniformLocation(prog, 'u_instBase'), instSet: false, vp: gl.getUniformLocation(prog, 'u_vp'), time: gl.getUniformLocation(prog, 'u_Time'), camPos: gl.getUniformLocation(prog, 'u_WorldSpaceCameraPos'), pass: -1, plans: new WeakMap() };
       // (fork) the dynamic illustrations' families (glsl-l2d.js): frame-level uniforms set by draw(); the frame copy's
       // sampler takes the unit after the material's
       const at = (nm) => gl.getUniformLocation(prog, nm);
@@ -388,8 +390,6 @@ export class FxGL {
       gl.enableVertexAttribArray(LOC_TAN); gl.vertexAttribPointer(LOC_TAN, 4, gl.FLOAT, false, SB, 48);
       gl.enableVertexAttribArray(LOC_UV1); gl.vertexAttribPointer(LOC_UV1, 2, gl.FLOAT, false, SB, 64);
     }
-    for (const l of [LOC.center, LOC.m0, LOC.m1, LOC.m2, LOC.color, LOC.uvr, LOC.t0, LOC.t1, LOC.t2]) { gl.enableVertexAttribArray(l); gl.vertexAttribDivisor(l, 1); }
-    if (this.baseInst) { gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf); meshPointers(gl, 0); }
     gl.bindVertexArray(null);
     m = { vao, vbo, ibo, sub, type: big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, size: big ? 4 : 2 };
     this.meshes.set(key, m);
@@ -399,8 +399,9 @@ export class FxGL {
   /** Upload a frame's geometry (geom.js FrameData). */
   upload(fd) {
     const gl = this.gl;
-    if (fd.nq) { gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf); gl.bufferData(gl.ARRAY_BUFFER, fd.quad.subarray(0, fd.nq * QUAD_STRIDE), gl.STREAM_DRAW); }
-    if (fd.nm) { gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf); gl.bufferData(gl.ARRAY_BUFFER, fd.mesh.subarray(0, fd.nm * MESH_STRIDE), gl.STREAM_DRAW); }
+    if (fd.nq || fd.nm) unpackRaw(gl);   // floats as they are (Pixi may have left UNPACK_PREMULTIPLY_ALPHA on)
+    if (fd.nq) this._instUpload(this.instQuad, fd.quad, fd.nq * QUAD_STRIDE / 4);
+    if (fd.nm) this._instUpload(this.instMesh, fd.mesh, fd.nm * MESH_STRIDE / 4);
     if (fd.ns) { gl.bindBuffer(gl.ARRAY_BUFFER, this.stripVbo); gl.bufferData(gl.ARRAY_BUFFER, fd.strip.subarray(0, fd.ns * STRIP_STRIDE), gl.STREAM_DRAW); }
     if (fd.ni) {
       gl.bindVertexArray(null);
@@ -408,6 +409,32 @@ export class FxGL {
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, fd.index.subarray(0, fd.ni), gl.STREAM_DRAW);
     }
     this.stats.quads = fd.nq; this.stats.meshes = fd.nm;
+  }
+
+  /**
+   * (fork) A frame's records (`texels` RGBA texels of `data`) into an instance texture, INST_ROW texels a row: whole rows,
+   * then the last row's part. The texture grows (doubling) and is never shrunk.
+   */
+  _instUpload(it, data, texels) {
+    const gl = this.gl, W = INST_ROW, rows = Math.ceil(texels / W);
+    gl.activeTexture(gl.TEXTURE0 + this.instUnit);
+    if (!it.tex) {
+      it.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, it.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    } else gl.bindTexture(gl.TEXTURE_2D, it.tex);
+    if (it.rows < rows) {
+      const cap = Math.max(rows, it.rows * 2, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, W, cap, 0, gl.RGBA, gl.FLOAT, null);
+      this.stats.texBytes += (cap - it.rows) * W * 16;
+      it.rows = cap;
+    }
+    const full = Math.floor(texels / W), rem = texels - full * W;
+    if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, full, gl.RGBA, gl.FLOAT, data, 0);
+    if (rem) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rem, 1, gl.RGBA, gl.FLOAT, data, full * W * 4);
   }
 
   /** The board heightfield (board-space triangles [x, y, z, …]) for the depth pre-pass. */
@@ -458,7 +485,6 @@ export class FxGL {
     gl.frontFace(gl.CW);
     let lastProg = null, lastState = null;
     let curVao = null;                // (fork) the VAO bound now: bound again only on a change
-    const bi = this.baseInst;
     const time = frame.time;
     const tv = [time / 20, time, time * 2, time * 3];
     let lastMat = null, lastOv = null, screenVp = null;
@@ -500,6 +526,7 @@ export class FxGL {
         gl.useProgram(rec.prog);
         lastProg = rec;
         lastMat = null;
+        if (rec.inst && !rec.instSet) { gl.uniform1i(rec.inst, this.instUnit); rec.instSet = true; }
         if (rec.pass !== frame.pass) {
           gl.uniformMatrix4fv(rec.vp, false, frame.vp);
           rec.pass = frame.pass;
@@ -561,25 +588,21 @@ export class FxGL {
       if (rec.psPos && it.psPos) gl.uniform4f(rec.psPos, it.psPos[0], it.psPos[1], it.psPos[2], 0);
       const st = mat.state;
       if (st !== lastState) { this._state(st, mat.family); lastState = st; }
-      if (kind === 'quad') {
-        if (curVao !== this.quadVao) { gl.bindVertexArray(this.quadVao); curVao = this.quadVao; }
-        if (bi) bi.drawElementsInstancedBaseVertexBaseInstanceWEBGL(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, it.count, 0, it.first);
-        else {
-          gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
-          quadPointers(gl, it.first);
+      if (kind === 'quad' || kind === 'mesh') {
+        // the frame's records on the instance unit, the draw's first record as u_instBase (glsl.js INST_FETCH)
+        const inst = (kind === 'quad' ? this.instQuad : this.instMesh).tex;
+        if (b2[this.instUnit] !== inst) { gl.activeTexture(gl.TEXTURE0 + this.instUnit); gl.bindTexture(gl.TEXTURE_2D, inst); b2[this.instUnit] = inst; }
+        gl.uniform1i(rec.instBase, it.first);
+        if (kind === 'quad') {
+          if (curVao !== this.quadVao) { gl.bindVertexArray(this.quadVao); curVao = this.quadVao; }
           gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, it.count);
-        }
-        this.stats.tris += it.count * 2;
-      } else if (kind === 'mesh') {
-        if (curVao !== mesh.vao) { gl.bindVertexArray(mesh.vao); curVao = mesh.vao; }
-        const s = mesh.sub[it.submesh];
-        if (bi) bi.drawElementsInstancedBaseVertexBaseInstanceWEBGL(gl.TRIANGLES, s.count, mesh.type, s.first * mesh.size, it.count, 0, it.first);
-        else {
-          gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf);
-          meshPointers(gl, it.first);
+          this.stats.tris += it.count * 2;
+        } else {
+          if (curVao !== mesh.vao) { gl.bindVertexArray(mesh.vao); curVao = mesh.vao; }
+          const s = mesh.sub[it.submesh];
           gl.drawElementsInstanced(gl.TRIANGLES, s.count, mesh.type, s.first * mesh.size, it.count);
+          this.stats.tris += (s.count / 3) * it.count;
         }
-        this.stats.tris += (s.count / 3) * it.count;
       } else {
         if (curVao !== this.stripVao) { gl.bindVertexArray(this.stripVao); curVao = this.stripVao; }
         gl.drawElements(gl.TRIANGLES, it.count, gl.UNSIGNED_INT, it.first * 4);
@@ -661,7 +684,8 @@ export class FxGL {
     for (const m of this.meshes.values()) if (m) { gl.deleteVertexArray(m.vao); gl.deleteBuffer(m.vbo); gl.deleteBuffer(m.ibo); }
     this.meshes.clear();
     for (const t of Object.values(this.defaults)) gl.deleteTexture(t);
-    for (const b of [this.cornerVbo, this.cornerIbo, this.quadBuf, this.meshBuf, this.stripVbo, this.stripIbo, this.hfVbo]) if (b) gl.deleteBuffer(b);
+    for (const b of [this.cornerVbo, this.cornerIbo, this.stripVbo, this.stripIbo, this.hfVbo]) if (b) gl.deleteBuffer(b);
+    for (const it of [this.instQuad, this.instMesh]) if (it.tex) gl.deleteTexture(it.tex);
     for (const v of [this.quadVao, this.stripVao, this.hfVao]) if (v) gl.deleteVertexArray(v);
     if (this.depthProg) gl.deleteProgram(this.depthProg);
     if (this.grabTex) { gl.deleteTexture(this.grabTex); this.grabTex = null; this.grabVp = null; }
@@ -686,33 +710,6 @@ export function rtAlphaFactors(srcA, dstA) {
   if (dstA === BLEND.OneMinusSrcAlpha && srcA === BLEND.One) return [false, true];   // a + T(1 − a)  → C(1 − a)
   if (dstA === BLEND.One && srcA === BLEND.Zero) return [false, false];               // T             → C
   return null;
-}
-
-/** The quad instance attributes of the bound VAO at particle `first` of the bound quad buffer (geom.js QUAD_STRIDE). */
-function quadPointers(gl, first) {
-  const B = QUAD_STRIDE * 4, base = first * B;
-  gl.vertexAttribPointer(LOC.center, 3, gl.FLOAT, false, B, base);
-  gl.vertexAttribPointer(LOC.ax, 3, gl.FLOAT, false, B, base + 12);
-  gl.vertexAttribPointer(LOC.ay, 3, gl.FLOAT, false, B, base + 24);
-  gl.vertexAttribPointer(LOC.color, 4, gl.FLOAT, false, B, base + 36);
-  gl.vertexAttribPointer(LOC.uvr, 4, gl.FLOAT, false, B, base + 52);
-  gl.vertexAttribPointer(LOC.t0, 2, gl.FLOAT, false, B, base + 68);
-  gl.vertexAttribPointer(LOC.t1, 4, gl.FLOAT, false, B, base + 76);
-  gl.vertexAttribPointer(LOC.t2, 4, gl.FLOAT, false, B, base + 92);
-}
-
-/** The mesh-particle instance attributes of the bound VAO at particle `first` of the bound mesh buffer (MESH_STRIDE). */
-function meshPointers(gl, first) {
-  const B = MESH_STRIDE * 4, base = first * B;
-  gl.vertexAttribPointer(LOC.center, 3, gl.FLOAT, false, B, base);
-  gl.vertexAttribPointer(LOC.m0, 3, gl.FLOAT, false, B, base + 12);
-  gl.vertexAttribPointer(LOC.m1, 3, gl.FLOAT, false, B, base + 24);
-  gl.vertexAttribPointer(LOC.m2, 3, gl.FLOAT, false, B, base + 36);
-  gl.vertexAttribPointer(LOC.color, 4, gl.FLOAT, false, B, base + 48);
-  gl.vertexAttribPointer(LOC.uvr, 4, gl.FLOAT, false, B, base + 64);
-  gl.vertexAttribPointer(LOC.t0, 2, gl.FLOAT, false, B, base + 80);
-  gl.vertexAttribPointer(LOC.t1, 4, gl.FLOAT, false, B, base + 88);
-  gl.vertexAttribPointer(LOC.t2, 4, gl.FLOAT, false, B, base + 104);
 }
 
 function GL_BLEND(gl, b) {

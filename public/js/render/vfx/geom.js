@@ -35,8 +35,9 @@ import { quatEuler, mat4Point, mat4Dir } from './math.js';
 /** Sign of a billboard's roll: −1 = positive angles turn clockwise on screen (Unity, §33.5, assumed). */
 export const ROLL_SIGN = -1;
 
-export const QUAD_STRIDE = 27;   // center 3, ax 3, ay 3, color 4, uvr 4, t0 2, t1 4, t2 4
-export const MESH_STRIDE = 30;   // center 3, m0 3, m1 3, m2 3, color 4, uvr 4, t0 2, t1 4, t2 4
+// (fork, 2026-12-12) whole RGBA texels: the vertex shader reads a record from a float texture (glsl.js INST_FETCH)
+export const QUAD_STRIDE = 28;   // center 3, ax 3, ay 3, color 4, uvr 4, t0 2, t1 4, t2 4, pad 1 = 7 texels
+export const MESH_STRIDE = 32;   // center 3, m0 3, m1 3, m2 3, color 4, uvr 4, t0 2, t1 4, t2 4, pad 2 = 8 texels
 export const STRIP_STRIDE = 12;  // pos 3, uv 2, color 4, normal 3
 
 /** Growable per-frame buffers. */

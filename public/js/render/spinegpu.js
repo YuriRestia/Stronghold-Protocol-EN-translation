@@ -113,8 +113,7 @@ export function spineGpuSupported(renderer) {
  */
 export function slotColor(tint, c, ac, alpha, pm, out, o) {
   if (!(alpha > 0)) return false;
-  const ch = (x) => { const v = (x * 255) | 0; return v < 0 ? 0 : v > 255 ? 255 : v; };
-  let r = ch(tint[0] * c.r * (ac ? ac.r : 1)), g = ch(tint[1] * c.g * (ac ? ac.g : 1)), b = ch(tint[2] * c.b * (ac ? ac.b : 1));
+  let r = byte(tint[0] * c.r * (ac ? ac.r : 1)), g = byte(tint[1] * c.g * (ac ? ac.g : 1)), b = byte(tint[2] * c.b * (ac ? ac.b : 1));
   let a = 255;
   if (alpha < 1) {
     a = (alpha * 255) | 0;
@@ -124,12 +123,16 @@ export function slotColor(tint, c, ac, alpha, pm, out, o) {
   return true;
 }
 
+/** A channel as utils.rgb2hex writes it: × 255 truncated, within a byte. */
+function byte(x) { const v = (x * 255) | 0; return v < 0 ? 0 : v > 255 ? 255 : v; }
+
 /** A growable RGBA32F texture, ROW texels wide; `buf` holds its CPU copy. */
 class DataTexture {
-  constructor() { this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * 4); }
+  /** @param {2 | 4} comps floats a texel: 4 = RGBA32F, 2 = RG32F (the deform offsets: x, y only) */
+  constructor(comps = 4) { this.comps = comps; this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * comps); }
   /** Room for `texels` texels in `buf` (keeps the content). */
   ensure(texels) {
-    const need = Math.ceil(texels / ROW) * ROW * 4;
+    const need = Math.ceil(texels / ROW) * ROW * this.comps;
     if (need <= this.buf.length) return;
     const b = new Float32Array(Math.max(need, this.buf.length * 2));
     b.set(this.buf);
@@ -141,7 +144,8 @@ class DataTexture {
     // Pixi leaves UNPACK_PREMULTIPLY_ALPHA on after a page with alphaMode UNPACK: the browser would multiply these floats
     // (a bone's a, b, c by its d, …) by their fourth component
     unpackRaw(gl);
-    const rowsNeeded = this.buf.length / (ROW * 4);
+    const C = this.comps, fmt = C === 2 ? gl.RG : gl.RGBA, ifmt = C === 2 ? gl.RG32F : gl.RGBA32F;
+    const rowsNeeded = this.buf.length / (ROW * C);
     if (!this.tex || this.rows < rowsNeeded) {
       if (!this.tex) this.tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, this.tex);
@@ -149,13 +153,13 @@ class DataTexture {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, ROW, rowsNeeded, 0, gl.RGBA, gl.FLOAT, this.buf);
+      gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, ROW, rowsNeeded, 0, fmt, gl.FLOAT, this.buf);
       this.rows = rowsNeeded;
       return;
     }
     const r0 = from >> ROW_SHIFT, r1 = (to - 1) >> ROW_SHIFT;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, ROW, r1 - r0 + 1, gl.RGBA, gl.FLOAT, this.buf, r0 * ROW * 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, ROW, r1 - r0 + 1, fmt, gl.FLOAT, this.buf, r0 * ROW * C);
   }
   drop(gl) { if (this.tex && gl) gl.deleteTexture(this.tex); this.tex = null; this.rows = 0; }
 }
@@ -166,6 +170,8 @@ class Model {
     const P = globalThis.PIXI;
     this.sd = sd;
     this.t = buildSkinTables(P, sd);
+    // 16-bit indices (half the per-frame index upload); a model past 65,535 vertices stays on pixi-spine (adopt)
+    this.idx16 = this.t.vertCount < 65536 ? Uint16Array.from(this.t.indices) : null;
     this.refs = 0;
     this.vao = null; this.vbo = null; this.weights = null;
     // a page's alpha mode decides the colour packing and the blend table, as Pixi's batch does per texture
@@ -208,8 +214,8 @@ class SpineGpu {
     this.models = new Map();     // skeleton data → Model
     this.programs = new Map();   // page count → { prog, u }
     this.clipProg = null;
-    this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture();
-    this.idx = new Uint32Array(1 << 16);
+    this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
+    this.idx = new Uint16Array(1 << 16);   // a model has fewer than 65,536 vertices (Model: else pixi-spine draws it)
     this.ibo = null; this.iboSize = 0;
     this.clipVao = null; this.clipBuf = null;
     this.clipPts = new Float32Array(64);
@@ -262,7 +268,7 @@ class SpineGpu {
     let m = this.models.get(sp.spineData);
     if (!m) {
       try { m = new Model(sp.spineData); } catch (err) { console.warn('[spinegpu] model failed', err); return false; }
-      if (m.t.pages.length > MAX_PAGES || m.t.pages.some((bt) => !bt)) { this.counts.fallback++; return false; }
+      if (m.t.pages.length > MAX_PAGES || m.t.pages.some((bt) => !bt) || !m.idx16) { this.counts.fallback++; return false; }
       this.models.set(sp.spineData, m);
       this.counts.models = this.models.size;
     }
@@ -391,7 +397,7 @@ class SpineGpu {
     const clipOn = g.actor ? g.actor.clipOn !== false : true;
     const rec = { sp, m, boneBase, slotBase, runs: [] };
     let clipEnd = null;
-    if (this.idx.length < at.idx + t.indices.length) { const b = new Uint32Array(Math.max(this.idx.length * 2, at.idx + t.indices.length)); b.set(this.idx.subarray(0, at.idx)); this.idx = b; }
+    if (this.idx.length < at.idx + t.indices.length) { const b = new Uint16Array(Math.max(this.idx.length * 2, at.idx + t.indices.length)); b.set(this.idx.subarray(0, at.idx)); this.idx = b; }
     const I = this.idx;
     let run = null;
     for (let pos = 0; pos < order.length; pos++) {
@@ -414,10 +420,10 @@ class SpineGpu {
               const base = at.deform;
               at.deform += d.wCount;
               this.deform.ensure(at.deform);
-              deformOffsets(d, def, this.deform.buf, base);
+              deformOffsets(d, def, this.deform.buf, base, 2);
               S[so + 4] = base;
             } else S[so + 4] = -1;
-            I.set(t.indices.subarray(d.iStart, d.iStart + d.iCount), at.idx);
+            I.set(d.iv || (d.iv = m.idx16.subarray(d.iStart, d.iStart + d.iCount)), at.idx);
             const mode = this.blend[pm ? 1 : 0][slot.blendMode | 0];
             if (run && run.mode === mode && run.first + run.count === at.idx) run.count += d.iCount;
             else { run = { first: at.idx, count: d.iCount, mode }; rec.runs.push(run); }
@@ -441,7 +447,7 @@ class SpineGpu {
     if (this.iboSize < this.idx.byteLength) {
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.DYNAMIC_DRAW);
       this.iboSize = this.idx.byteLength;
-    } else if (a.idx > s.idx) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, s.idx * 4, this.idx, s.idx, a.idx - s.idx);
+    } else if (a.idx > s.idx) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, s.idx * 2, this.idx, s.idx, a.idx - s.idx);
     s.idx = a.idx;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -483,7 +489,7 @@ class SpineGpu {
         if (run.clip) { clip = this._clipStart(run.clip, run.slot, M) ? run : null; gl.useProgram(p.prog); gl.bindVertexArray(m.vao); continue; }
         if (run.clipEnd) { if (clip) { this._clipEnd(); gl.useProgram(p.prog); gl.bindVertexArray(m.vao); } clip = null; continue; }
         r.state.setBlendMode(run.mode);
-        gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_INT, run.first * 4);
+        gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_SHORT, run.first * 2);
         this.counts.draws++;
       }
       if (clip) this._clipEnd();
@@ -560,7 +566,7 @@ class SpineGpu {
   }
 
   stats() {
-    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 16 / 1024), indices: this.at.idx };
+    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 8 / 1024), indices: this.at.idx };
   }
 
   destroy() {

@@ -121,13 +121,18 @@ export function unpackRaw(gl) {
 
 /**
  * Write a slot's deform (spine-core 3.8 slot.deform: the attachment's bone-space vertices when unweighted, one offset
- * per weight entry when weighted) as (x, y) offsets per entry into `out` from texel `at` (4 floats a texel).
+ * per weight entry when weighted) as (x, y) offsets per entry into `out` from texel `at` (`comps` floats a texel: 4 =
+ * RGBA32F, 2 = RG32F).
  */
-export function deformOffsets(d, def, out, at) {
+export function deformOffsets(d, def, out, at, comps = 4) {
   if (d.unweighted) {
     const v = d.att.vertices;
     if (!v) return;   // a region has no deform
-    for (let k = 0; k < d.vCount; k++) { const o = (at + k) * 4; out[o] = def[k * 2] - v[k * 2]; out[o + 1] = def[k * 2 + 1] - v[k * 2 + 1]; }
+    for (let k = 0; k < d.vCount; k++) { const o = (at + k) * comps; out[o] = def[k * 2] - v[k * 2]; out[o + 1] = def[k * 2 + 1] - v[k * 2 + 1]; }
+  } else if (comps === 2 && def.length === d.wCount * 2) {
+    out.set(def, at * 2);   // the offsets as they are, one copy
+  } else if (comps === 2) {
+    for (let k = 0; k < d.wCount * 2; k++) out[at * 2 + k] = def[k];
   } else {
     for (let k = 0; k < d.wCount; k++) { const o = (at + k) * 4; out[o] = def[k * 2]; out[o + 1] = def[k * 2 + 1]; }
   }
