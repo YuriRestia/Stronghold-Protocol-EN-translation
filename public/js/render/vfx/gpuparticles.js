@@ -471,10 +471,13 @@ export class ParticleExpander {
 
   /**
    * Render fd's GPU-expanded quads (fd.ng raw records, fd.nd system records) into instance texture `tex` (`rows` rows)
-   * from texel `base`, with camera `cam` (geom.js cameraBasis). The caller's framebuffer, viewport and the state this
-   * changes are restored; texture units 0–2 are left bound to this pass's data.
+   * from texel `base`, with camera `cam` (geom.js cameraBasis). `host` is the caller's target to restore — { fb (GL
+   * framebuffer or null), vp: [x, y, w, h], stencil (a stencil mask is on) } — taken from Pixi's own state: a
+   * gl.getParameter here is a synchronous round trip to Chrome's GPU process (about 1 ms a frame, 21 ms once:
+   * crew-docs/combat-render-gpu/data/lf-after.json). Scissor, depth, cull and colour mask are left as Pixi keeps them in a
+   * field view's effect pass (off, off, off, all); blend on. Texture units 0–2 are left bound to this pass's data.
    */
-  run(fd, cam, tex, base, rows) {
+  run(fd, cam, tex, base, rows, host) {
     const gl = this.gl;
     if (!this.ready()) throw new Error('[gpuparticles] the program is not built');
     this.k = (this.k + 1) % RING;
@@ -494,11 +497,6 @@ export class ParticleExpander {
     texRows(gl, dyn, fd.dyn, fd.nd * DYN_TEXELS);
     texUpload(gl, dyn, fd.dyn, 0, fd.nd * DYN_TEXELS);
     // render into the instance texture's rows from `base`
-    const prevFb = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-    const vp = gl.getParameter(gl.VIEWPORT);
-    const scissorOn = gl.isEnabled(gl.SCISSOR_TEST), sb = gl.getParameter(gl.SCISSOR_BOX);
-    const blendOn = gl.isEnabled(gl.BLEND), depthOn = gl.isEnabled(gl.DEPTH_TEST), stencilOn = gl.isEnabled(gl.STENCIL_TEST), cullOn = gl.isEnabled(gl.CULL_FACE);
-    const cm = gl.getParameter(gl.COLOR_WRITEMASK);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     if (this.fboTex !== tex) { gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0); this.fboTex = tex; }
     const end = base + fd.ng * QUAD_TEXELS;
@@ -519,14 +517,11 @@ export class ParticleExpander {
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, prevFb);
-    gl.viewport(vp[0], vp[1], vp[2], vp[3]);
-    if (scissorOn) gl.scissor(sb[0], sb[1], sb[2], sb[3]); else gl.disable(gl.SCISSOR_TEST);
-    if (blendOn) gl.enable(gl.BLEND);
-    if (depthOn) gl.enable(gl.DEPTH_TEST);
-    if (stencilOn) gl.enable(gl.STENCIL_TEST);
-    if (cullOn) gl.enable(gl.CULL_FACE);
-    gl.colorMask(cm[0], cm[1], cm[2], cm[3]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, host.fb);
+    gl.viewport(host.vp[0], host.vp[1], host.vp[2], host.vp[3]);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.enable(gl.BLEND);
+    if (host.stencil) gl.enable(gl.STENCIL_TEST);
     this.runs++;
   }
 

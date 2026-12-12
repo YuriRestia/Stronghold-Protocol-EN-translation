@@ -358,6 +358,16 @@ async function main() {
     const pen = new Map();
     for (const s of msg.spec.spawns || []) if (s && s.enemyKey) pen.set(s.enemyKey, { enemyKey: s.enemyKey, count: (pen.get(s.enemyKey)?.count || 0) + (s.count || 1), t: s.time || 0 });
     view.setPen([...pen.values()]);
+    // (fork, 2026-12-13) what a match's prep already has: the simulation loaded (battle/runner.js warms it from the prep
+    // on) and the own board's operators loaded (they stand there as prep pieces) — without these the battle's first
+    // frames loaded them, which a match never does (crew-docs/combat-render-gpu/data/lf-now.json)
+    runner.ensureSim().catch(() => {});
+    const own = new Map();
+    for (const u of (msg.spec.players || [])[0]?.units || []) {
+      const id = data.lookup('chess', u.chessId)?.charId || null;
+      if (id) own.set(id, (own.get(id) || 0) + 1);
+    }
+    view.warm?.([...own]);
     await new Promise((r) => setTimeout(r, prepS * 1000));
   }
   await runner.onStart({ ...msg, elapsed: 0, authoritative: true, watch: false, done: false });

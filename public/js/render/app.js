@@ -2331,6 +2331,8 @@ export async function createFieldView(host, options = {}) {
     replayDeploys,
     /** Enemy preview pen: a list in m.private.nextEnemies shape, or null to empty it (setPrep does this itself). */
     setPen(list) { if (destroyed) return false; setPenList(Array.isArray(list) ? list : null); return true; },
+    // (fork, 2026-12-13) models to ready ahead of their units ([[model id, count], …], render/warm.js), held to the next prep
+    warm(list) { if (destroyed || !Array.isArray(list)) return false; warmer.want(list); return true; },
     enterBattle,
     finishBattle() { if (!destroyed && mode === 'battle') presentation.finish(); },
     pushSnapshot,

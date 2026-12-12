@@ -443,8 +443,10 @@ export class OfficialFx {
     fd.reset();
     // (fork, 2026-12-13) billboard particles expanded on the GPU (gpuparticles.js) where the GL can; `gpuParticles`
     // false (app.js settings.gpuParticles, dev) keeps every one on the CPU
-    // (the expansion program builds in the background: the CPU path until it is ready)
-    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ready());
+    // (the expansion program builds in the background: the CPU path until it is ready; also inside a Pixi scissor mask,
+    // whose box the pass could not restore without asking GL)
+    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ready())
+      && !(renderer.scissor && renderer.scissor.getStackLength && renderer.scissor.getStackLength() > 0);
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
@@ -479,7 +481,17 @@ export class OfficialFx {
       for (const list of lists) for (const e of list) if (e.kind === 'gquad') { e.first += base; e.kind = 'quad'; }
     }
     this.needDepth = depth;
-    this.glr.upload(fd, basis);
+    let host = null;
+    if (fd.ng) {
+      // the target the particle pass restores, from Pixi's own state (no gl.getParameter: gpuparticles.js run)
+      const fbs = renderer.framebuffer, cur = fbs && fbs.current, v = fbs && fbs.viewport;
+      host = {
+        fb: cur ? cur.glFramebuffers?.[renderer.CONTEXT_UID]?.framebuffer || null : null,
+        vp: v ? [v.x, v.y, v.width, v.height] : [0, 0, renderer.gl.drawingBufferWidth, renderer.gl.drawingBufferHeight],
+        stencil: !!(renderer.stencil && renderer.stencil.getStackLength && renderer.stencil.getStackLength() > 0),
+      };
+    }
+    this.glr.upload(fd, basis, host);
   }
 
   /** Draw one pass from inside Pixi's render (see the header). */

@@ -406,15 +406,16 @@ export class FxGL {
 
   /**
    * Upload a frame's geometry (geom.js FrameData); (fork, 2026-12-13) its GPU-expanded particles rendered after the
-   * CPU-built quads (gpuparticles.js; `cam` the frame's geom.js cameraBasis).
+   * CPU-built quads (gpuparticles.js; `cam` the frame's geom.js cameraBasis, `host` the target to restore after its
+   * pass: ParticleExpander.run).
    */
-  upload(fd, cam = null) {
+  upload(fd, cam = null, host = null) {
     const gl = this.gl;
     if (fd.nq || fd.nm || fd.ng) unpackRaw(gl);   // floats as they are (Pixi may have left UNPACK_PREMULTIPLY_ALPHA on)
     const qt = fd.nq * QUAD_STRIDE / 4;
     if (fd.nq || fd.ng) this._instUpload(this.instQuad, fd.quad, qt, qt + fd.ng * QUAD_STRIDE / 4);
-    if (fd.ng && this.expander && cam) {
-      try { this.expander.run(fd, cam, this.instQuad.tex, qt, this.instQuad.ring[this.instQuad.k].rows); } catch (err) {
+    if (fd.ng && this.expander && cam && host) {
+      try { this.expander.run(fd, cam, this.instQuad.tex, qt, this.instQuad.ring[this.instQuad.k].rows, host); } catch (err) {
         // the CPU path from the next frame on (this frame's expanded quads are left unwritten)
         this.expander.ok = false;
         console.warn('[fx] GPU particles unavailable', err);
