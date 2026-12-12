@@ -13,6 +13,11 @@
   only after an overload. Before, the overload glow showed from the cast and the burst played at every end of the
   skill.
 
+### Rockrock's missing sounds
+
+- Her drone's hits, her Skill 2 attacks and drone hits, and the start and end of her overload now play the game's own
+  sounds, in her outfit too. Before, the drone was silent and Skill 2 used her normal attack sounds.
+
 Kind: player
 
 Server cost:
@@ -32,8 +37,8 @@ Server cost:
 
 News:
 
-- point: {name:char_4040_rockr}'s attack bolts are visible again, and her Skill 2 overload glow starts on time
-  zh: {name:char_4040_rockr}的攻击弹道重新可见，技能2的过载特效也会在正确时机出现
-  ja: {name:char_4040_rockr}の攻撃の弾道が再び見えるようになり、スキル2のオーバーロードのエフェクトも正しいタイミングで出るようになりました
-  ko: {name:char_4040_rockr}의 공격 탄도가 다시 보이며, 스킬 2 과부하 이펙트도 제때 나타납니다
-  zh-TW: {name:char_4040_rockr}的攻擊彈道重新可見，技能2的過載特效也會在正確時機出現
+- point: {name:char_4040_rockr}'s attack bolts are visible again, her Skill 2 overload glow starts on time, and her drone and overload have their sounds
+  zh: {name:char_4040_rockr}的攻击弹道重新可见，技能2的过载特效会在正确时机出现，浮游单元与过载也有了音效
+  ja: {name:char_4040_rockr}の攻撃の弾道が再び見えるようになり、スキル2のオーバーロードのエフェクトが正しいタイミングで出て、浮遊ユニットとオーバーロードに効果音が付きました
+  ko: {name:char_4040_rockr}의 공격 탄도가 다시 보이고, 스킬 2 과부하 이펙트가 제때 나타나며, 부유 유닛과 과부하에 효과음이 생겼습니다
+  zh-TW: {name:char_4040_rockr}的攻擊彈道重新可見，技能2的過載特效會在正確時機出現，浮游單元與過載也有了音效

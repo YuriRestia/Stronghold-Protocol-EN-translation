@@ -1164,6 +1164,14 @@ later, as ENEMY_KEY_SOUND_BANKS for enemies): 克莱门莎's S2 pod launch and w
 born with them), S3 mark (the projectile's reached effect) with its three strikes' fall / impact (its
 PeriodicAudioSignalBehaviours, 0.5 s / 1 s then every 1 s, 3 times) and talent 1's hit. Keyed to the kit fx, her
 whirlpool sound came 0.6–0.8 s before the whirlpool. S3's last-bullet close is her `skillOff`.
+(fork, 2026-12-13) 洛洛: her drone's normal shot lands with its projectile's HIT (keyed to `rockr_token_hit_01`), S2's
+drone hits with the `rockr_s2_funnel_attack_hit(_overload)` buffs (keyed to the L / R hit groups and their overload
+twins), the overload's end with `rockr_overload_finish` (keyed to its burst `rockr_stun_01`), her outfit's `_lxh#1`
+twins alike; S2's own swing / impact are its `rockr_s2_common_attack_start` / `_hit` buffs (`attacks` / `hits` index 1)
+and the overload's start the kit's 'overload' (`fxSounds`) [src: official CN audio_data soundFXBanks]. Not wired yet:
+S2's overload swing / impact twins (no sound entry switches on the overload), the drone's release
+(`ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_rockr_funnel_s2`, no event marks it) and S2's
+`ON_SKILL_SPECIAL_POINT` (the moment it marks is [unverified]).
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill
