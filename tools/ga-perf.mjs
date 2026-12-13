@@ -77,6 +77,20 @@ const ENEMY_HP = Math.min(100, Math.max(0.01, Number(opt('enemy-hp', 1)) || 1));
 const INF_HP = argv.includes('--inf-hp');
 // --maximized (with --headed): the shown window fills the screen (its page area is then the screen's, rec.screen)
 const MAXIMIZED = argv.includes('--maximized');
+// --no-crowd: the official effects' crowd budget off (render/vfx/system.js setCrowd: past CROWD_UNITS a field starts no
+// new one-shot over CROWD_PARTICLES) — the normal caps (MAX_EFFECTS / MAX_PARTICLES) still hold; what drawing every
+// hit of a big relay costs (user, 2026-12-13: attack effects missing in the relay's busiest seconds)
+const NO_CROWD = argv.includes('--no-crowd');
+const NO_CROWD_PATCH = () => (async () => {
+  try {
+    const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/js\/render\/vfx\/system\.js(\?|$)/.test(n));
+    if (!url) return 'system.js not loaded';
+    const { OfficialFx } = await import(url);
+    if (!OfficialFx) return 'no OfficialFx';
+    OfficialFx.prototype.setCrowd = function () { this.crowded = false; };
+    return 'crowd budget off';
+  } catch (e) { return `error ${e && e.message}`; }
+})();
 const INF_HP_PATCH = (me) => (async () => {
   try {
     // the module the sim loaded: /sim/Battle.js under the same generation prefix as this scope's own scripts
@@ -617,6 +631,7 @@ try {
     step(`infinite HP (${when}): ${out.join(', ')}`);
   };
   await infHp('battle');
+  if (NO_CROWD) { rec.noCrowd = await page.evaluate(NO_CROWD_PATCH).catch((e) => `page: ${e.message}`); step(`effects: ${rec.noCrowd}`); }
   // the outfits the page holds for its own Doctor: its saved choice and the match's public copy the view draws from
   rec.skinsSeen = await page.evaluate(() => {
     const g = globalThis.__SP__.store.get();
