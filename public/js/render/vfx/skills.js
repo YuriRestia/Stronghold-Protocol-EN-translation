@@ -1801,7 +1801,9 @@ export function chargeKeys(plan) {
  *               delay (s before it leaves), reached (its onReached effects play where it lands): its main effect flies
  * or, instead of a projectile (history §32.14.43):
  *   attack      the node of the plan attack the fx stands for: its cast / range rows play on the owner at the fx, its hit
- *               groups and aims on the damage the fx's frame deals after it (SkillFx kit hits)
+ *               groups and aims on the damage the fx's frame deals after it (SkillFx kit hits); (fork) with `hold:
+ *               'skill'` the rows play once per activation and are held until the skill ends (one cast of many hits:
+ *               锏 S3's Damage), with `rows: false` only the hits open (that cast's later hits)
  * The R11 entries (0.3.0 official-effects audit, history §32.14.44) bind a kit area or strike to the official prefab
  * the client plays there: the areas are the skill projectiles' reached effects (the projectile stays where it lands —
  * AuraHitBehaviour — for the area's life), the strikes their hit effects.
@@ -2156,10 +2158,20 @@ export const FX_BINDINGS = Object.freeze({
   skchr_ghost2_1: Object.freeze({
     hpShare: binding({ owner: 'id', keys: ['ghost2_skill_01_hit'], at: 'target', target: 'to' }),
   }),
-  // 锏 S3 (op-blkkgt.js): each slash of the kit ('slash', id = her, every 0.3 s while the skill lasts) is the skill's
-  // Damage ability (MultiMeleeAttack: blkkgt_skill_03_start_01 / _02 on her); the finale is its EndAttack (`when: 'end'`)
+  // 锏 S3 (chess_char_6_19-blkkgt.js): the dash ('blkkgtDash', id = her, at the first slash) starts the skill's Damage
+  // ability — one MultiMeleeAttack cast of all the slashes (`additionalTimes` 9), whose cast effects
+  // blkkgt_skill_03_start_01 / _02 run from ON_CAST_START to ON_CAST_END (index.json skills.skchr_blkkgt_3 uses of node
+  // Damage) — so they play once and are held until the skill ends (`hold: 'skill'`), whether or not a slash finds an
+  // enemy. Each slash of the kit ('slash', every 0.3 s, only with victims) is a hit of that cast: its hits only
+  // (`rows: false`). Before, every slash restarted both effects and cut them after 0.6 s, and a dash with no enemy left
+  // in reach showed none. The finisher is its EndAttack (`when: 'end'`): its rows play at the skill's 0 (Skill_3_End
+  // starts), its strike ('finale', the kit's EndAttack hit 0.333 s into that clip) opens its hits
+  // (blkkgt_skill_03_hit_2 on each target); a pull is a sound only.
   skchr_blkkgt_3: Object.freeze({
-    slash: binding({ owner: 'id', attack: 'Damage' }),
+    blkkgtDash: binding({ owner: 'id', attack: 'Damage', hold: 'skill' }),
+    slash: binding({ owner: 'id', attack: 'Damage', rows: false }),
+    finale: binding({ owner: 'id', attack: 'EndAttack', rows: false }),
+    blkkgtPull: binding({ owner: 'id', none: true }),
   }),
   // 号角 S1 (chess_char_5_08-horn.js: the flare's 'zone' where her S1 shot lands, id = her, r = projectile_range, duration =
   // projectile_delay_time): the skill's RangedAttackGroup (AbilityParallelGroup) fires the shell projectile_chr_horn_s1 —

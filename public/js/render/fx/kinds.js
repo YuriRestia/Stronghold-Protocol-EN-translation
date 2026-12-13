@@ -84,6 +84,9 @@ export const FX_KINDS = Object.freeze({
   // (fork, enemy sound audit job 3) sound-only moments (public/js/audio.js _fxSound): an official sound with no effect of
   // its own here — 'sound' { kind }, and Mudrock's tier 'mode' { n } — draw nothing
   sound: { a: 'none', c: 0xffffff }, mode: { a: 'none', c: 0xffffff },
+  // (fork) 锏 S3's dash start and pulls (kits/ops/chess_char_6_19-blkkgt.js): moments for the official dash effects and
+  // sounds (render/vfx/skills.js FX_BINDINGS, tools/assets/plan.mjs FX_SOUND_BANKS); the slashes keep their own 'slash'
+  blkkgtDash: { a: 'none', c: 0xffd45a }, blkkgtPull: { a: 'none', c: 0xffd45a },
   // (fork) a kit's 'ability' (id = the unit, name = the client buff template whose action triggers one of its abilities):
   // the official talent binding it fires draws it (render/vfx/talents.js triggerKinds `ability:<template>`); nothing else
   ability: { a: 'none', c: 0xffffff },
