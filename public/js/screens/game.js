@@ -797,6 +797,7 @@ function MatchScreen() {
     // has them (a shot's flight) and the battle's playback rate (battle s → real s)
     audio.setBattleView({
       pos: (id) => { const t = snapUnitsRef.current.get(id); return t ? { x: t[1], y: t[2] } : null; },
+      pan: (x, y) => view?.raw?.panAt?.(x, y) ?? 0,
       rate: () => view?.raw?.timeScale?.() ?? 1,
     });
     if (battleRunner) offs.push(battleRunner.on('field', onFieldMeta), battleRunner.on('snap', onSnap), battleRunner.on('ev', onEv), battleRunner.on('result', onResult));

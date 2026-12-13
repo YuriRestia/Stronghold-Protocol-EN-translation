@@ -18,9 +18,10 @@ const DEG = SFX.units.char_4116_blkkgt;
 const file = (u) => String(u).split('/').pop();
 
 /** An audio manager with a context, recording unit sounds (_play), bank sounds (_playBank) and held loops. */
-function manager(rolls = []) {
+function manager(rolls = [], opts = {}) {
+  const ctx = opts.ctx ?? { currentTime: 0 };
   const a = new AudioManager({ win: null, getManifest: () => manifest, random: () => rolls.shift() ?? 0 });
-  a.ctx = {};
+  a.ctx = ctx;
   a.played = [];
   a.banks = [];
   a.loops = [];
@@ -36,8 +37,11 @@ test('the manifest carries S3\'s and S1\'s official banks', () => {
   assert.equal(file(fx['blkkgtDash|#2'].loop), 'p_atk_blkswrdphyclp_s.mp3');
   assert.equal(file(fx['slash|#2'].url), 'p_imp_blkswrdphyc_s.mp3');
   assert.equal(file(fx['blkkgtPull|#2'].url), 'p_imp_blkswrdphycdrg_s.mp3');
-  // the finisher: EndAttack's swing as the attack starts (the skill's end: she reappears), its [end] hit at the strike
+  // the finisher: EndAttack's swing fires at Skill_3_End ExecuteSpell (0.367 s, step 11), one tick before `finale` hits at 0.400 s
   assert.equal(file(DEG.skillOff[2].url), 'p_atk_blkswrdphycsl_s.mp3');
+  assert.equal(DEG.skillOff[2].after, 0.367);
+  assert.equal(DEG.skillPools[2], 'battle.ON_SKILL_START.skchr_blkkgt_3');
+  assert.equal(SFX.pools[DEG.skillPools[2]].maxSoundAllowed, 0);
   assert.equal(file(fx['finale|#2'].url), 'p_imp_blkswrdphycsl_s.mp3');
   assert.equal(fx['finale|#2'].also, undefined);
   assert.equal(file(DEG.attackOn[0][0].url), 'p_atk_blkswrdphyc_d.mp3');
@@ -45,8 +49,10 @@ test('the manifest carries S3\'s and S1\'s official banks', () => {
     [['p_atk_blkswrdphyc_n_1.mp3', 50], ['p_atk_blkswrdphyc_n_2.mp3', 50]]);
 });
 
-test('S3: the dash rings its ready swing and holds the loop; slashes, pulls and the finisher ring their banks', () => {
-  const a = manager();
+test('S3: the dash rings its ready swing and holds the loop; slashes, pulls and the finisher ring their banks', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ctx = { currentTime: 0 };
+  const a = manager([], { ctx });
   a.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4116_blkkgt', skillIndex: 2 }]);
   a.handleBattleEvents([['fx', 'blkkgtDash', 9, 4, { id: 1, dur: 3 }]]);
   assert.deepEqual(a.loops, [[1, 'p_atk_blkswrdphyclp_s.mp3']], 'the dash loop is held');
@@ -55,14 +61,33 @@ test('S3: the dash rings its ready swing and holds the loop; slashes, pulls and 
   for (const f of ['p_atk_blkswrdphycslrdy_s.mp3', 'p_imp_blkswrdphyc_s.mp3', 'p_imp_blkswrdphycdrg_s.mp3']) {
     assert.ok(names.includes(f), f);
   }
-  // the slashes end: EndAttack's swing rings as she reappears, and not its hit; the finisher's strike rings the hit only
+  // the slashes end: EndAttack's swing waits 0.367 s (step 11 ExecuteSpell), does not fire early at t = 0
   const n0 = a.banks.length;
   a.handleBattleEvents([['skill', 1, 1], ['skill', 1, 0]]);
-  assert.deepEqual(a.banks.slice(n0).map((b) => b[0]), ['p_atk_blkswrdphycsl_s.mp3']);
+  assert.deepEqual(a.banks.slice(n0), [], 'silent at t = 0 before Skill_3_End OnAttack');
+  for (let i = 0; i < 10; i++) { ctx.currentTime += 1 / 30; t.mock.timers.tick(34); }
+  assert.deepEqual(a.banks.slice(n0), [], 'still waiting before 0.367 s');
+  ctx.currentTime += 0.1; t.mock.timers.tick(100);
+  assert.deepEqual(a.banks.slice(n0).map((b) => b[0]), ['p_atk_blkswrdphycsl_s.mp3'], 'rings at 0.367 s');
   a.handleBattleEvents([['fx', 'finale', 9, 4, { id: 1 }]]);
   const fin = [...a.played, ...a.banks.slice(n0 + 1).map((b) => b[0])];
   assert.ok(fin.includes('p_imp_blkswrdphycsl_s.mp3'), 'the finisher\'s hit');
   assert.ok(!fin.includes('p_atk_blkswrdphycsl_s.mp3'), 'no second swing at the strike');
+  // 2x battle speed halves the wait; dying before 0.367 s cancels EndAttack swing cleanly
+  const speedCtx = { currentTime: 0 };
+  const s2 = manager([], { ctx: speedCtx });
+  s2.setBattleView({ rate: () => 2 });
+  s2.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4116_blkkgt', skillIndex: 2 }]);
+  s2.handleBattleEvents([['skill', 1, 1], ['skill', 1, 0]]);
+  for (let i = 0; i < 6; i++) { speedCtx.currentTime += 1 / 30; t.mock.timers.tick(34); }
+  assert.deepEqual(s2.banks.map((b) => b[0]), ['p_atk_blkswrdphycsl_s.mp3'], 'at 2x speed, EndAttack swing rings in ~0.2 s real time');
+  const dCtx = { currentTime: 0 };
+  const dead = manager([], { ctx: dCtx });
+  dead.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4116_blkkgt', skillIndex: 2 }]);
+  dead.handleBattleEvents([['skill', 1, 1], ['skill', 1, 0]]);
+  dead.handleBattleEvents([['die', 1]]);
+  dCtx.currentTime += 1; t.mock.timers.tick(1000);
+  assert.deepEqual(dead.banks, [], 'death before 0.367 s cancels EndAttack swing');
   // her S2 also sends 'slash': no S3 sound with S2 equipped
   const b = manager();
   b.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4116_blkkgt', skillIndex: 1 }]);

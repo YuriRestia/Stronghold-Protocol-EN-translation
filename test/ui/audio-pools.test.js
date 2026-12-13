@@ -138,18 +138,66 @@ test('delayed requests use no playing slots and only take over when playback is 
   assert.equal(f.a.limiter.active, 1);
 });
 
-test('the retained 160 ms unit / 45 ms URL gaps reject a request without stealing a voice', async (t) => {
-  const f = fixture(t), p = pool('bank', { maxSoundAllowed: 1 });
+test('the stream honours official pool caps at rapid (< 160 ms) cadence while unpooled cues retain 160 ms / 45 ms gaps', async (t) => {
+  const f = fixture(t), p = pool('bank', { maxSoundAllowed: 2, popOldest: false });
   f.a.limiter.unitCooldownMs = 160; f.a.limiter.urlGapMs = 45;
+  // Pool-backed requests ignore UNIT_COOLDOWN_MS and URL_GAP_MS: two 20 ms strikes both admit immediately
   await f.play(p, URL, 'one');
-  f.now(44); await f.play(p, URL, 'two');
-  f.now(45); await f.play(p, URL, 'two');
-  assert.equal(f.sources.length, 2);
-  f.now(159); await f.play(p, URL, 'one');
-  assert.equal(f.sources.length, 2);
-  assert.equal(f.sources[1].stopped, 0);
-  f.now(160); await f.play(p, URL, 'one');
-  assert.equal(f.sources.length, 3);
+  f.now(20); await f.play(p, URL, 'one');
+  assert.equal(f.sources.length, 2, 'pool-backed rapid hits bypass 160 ms / 45 ms gates');
+  // Unpooled _play(limited: true) still retains SfxLimiter gaps
+  f.a._play('/assets/audio/sfx/legacy.mp3', { limited: true, unitKey: 'legacy' });
+  await flush();
+  f.now(50);
+  f.a._play('/assets/audio/sfx/legacy.mp3', { limited: true, unitKey: 'legacy' });
+  await flush();
+  assert.equal(f.sources.length, 3, 'second unpooled cue within 45 ms / 160 ms is gated');
+  f.now(220);
+  f.a._play('/assets/audio/sfx/legacy.mp3', { limited: true, unitKey: 'legacy' });
+  await flush();
+  assert.equal(f.sources.length, 4);
+});
+
+test('per-sound minVolume/maxVolume applies cleanly without double-multiplying mix.vol and clamps >1 to 1', async () => {
+  const ctx = {
+    currentTime: 10,
+    gains: [],
+    createGain() {
+      const g = { gain: { value: 1, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {}, disconnect() {} };
+      ctx.gains.push(g);
+      return g;
+    },
+    createBufferSource() {
+      return { playbackRate: { value: 1 }, connect() {}, disconnect() {}, start() {}, stop() {} };
+    },
+  };
+  const a = new AudioManager({ win: null, random: () => 0.5 });
+  a.ctx = ctx;
+  a.sfxGain = {};
+  a._buffer = async () => ({ duration: 0.5, numberOfChannels: 1 });
+  const quietPool = {
+    id: 'quiet', maxSoundAllowed: 2, popOldest: true,
+    sounds: {
+      'player/q.mp3': { minPitch: 1, maxPitch: 1, delay: 0, minVolume: 0.7, maxVolume: 0.7 },
+      'player/loud.mp3': { minPitch: 1, maxPitch: 1, delay: 0, minVolume: 1.5, maxVolume: 1.5 },
+    },
+  };
+  a.getManifest = () => ({ audio: { sfx: {
+    pools: { quiet: quietPool },
+    units: {
+      char_q: { attack: '/assets/audio/sfx/player/q.mp3', pools: { attack: 'quiet' }, mix: { attack: { vol: 0.7 } } },
+      char_l: { attack: '/assets/audio/sfx/player/loud.mp3', pools: { attack: 'quiet' }, mix: { attack: { vol: 1.5 } } },
+    },
+  } } });
+  a.unit('char_q', 'attack', 'u1');
+  await flush();
+  assert.ok(Math.abs(ctx.gains[0].gain.value - 0.7) < 1e-9, 'not squared when both mix.vol and sound minVolume exist');
+  a.unit('char_l', 'attack', 'u2');
+  await flush();
+  assert.equal(ctx.gains[1].gain.value, 1, 'clamped to 1.0 like Unity AudioSource.volume');
+  a._playBank('/assets/audio/sfx/player/q.mp3', 'quiet', 1);
+  await flush();
+  assert.ok(Math.abs(ctx.gains[2].gain.value - 0.7) < 1e-9, '_admitBank honors per-sound minVolume');
 });
 
 test('pending downloads never steal; the oldest started instance is replaced after out-of-order decode', async (t) => {

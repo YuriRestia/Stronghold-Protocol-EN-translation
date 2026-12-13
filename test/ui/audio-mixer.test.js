@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AudioMixer, MIXER_GROUPS, MIXER_COMPRESSORS, dbToGain, duckReduction, VOICE_DUCK, MONO_3D_DB, spatialGain, SONG_DUCK, songGain } from '../../public/js/audioMixer.js';
+import { AudioMixer, MIXER_GROUPS, MIXER_COMPRESSORS, dbToGain, duckReduction, VOICE_DUCK, MONO_3D_DB, spatialGain } from '../../public/js/audioMixer.js';
 import { bankPool } from '../../tools/assets/audio.mjs';
 import { AudioManager } from '../../public/js/audio.js';
 
@@ -18,6 +18,7 @@ function fakeCtx() {
     createGain() { const n = new Node('gain'); n.gain = new Param(); return n; },
     createDynamicsCompressor() { const n = new Node('comp'); for (const k of ['threshold', 'knee', 'ratio', 'attack', 'release']) n[k] = new Param(0); return n; },
     createAnalyser() { const n = new Node('analyser'); n.fftSize = 1024; n.getFloatTimeDomainData = (b) => b.fill(n.level ?? 0); return n; },
+    createStereoPanner() { const n = new Node('panner'); n.pan = new Param(0); return n; },
     createBufferSource() { const n = new Node('src'); n.playbackRate = new Param(); n.start = () => {}; n.stop = () => {}; return n; },
   };
 }
@@ -102,16 +103,16 @@ test('AudioManager: the sliders drive the control groups; a sound connects to it
     const a = new AudioManager({ win, getManifest: () => manifest, random: () => 0.5 });
     a._unlock();
     a.setVolumes({ bgm: 0.5, sfx: 0.5, voice: 1 });
-    assert.equal(a.mixer.groups.get('Music_Control').in.gain.value, 0.25);
-    assert.equal(a.mixer.groups.get('FX_Battle_Control').in.gain.value, 0.25);
-    assert.equal(a.mixer.groups.get('FX_UI_Control').in.gain.value, 0.25);
+    assert.equal(a.mixer.groups.get('Music_Control').in.gain.value, 0.5);
+    assert.equal(a.mixer.groups.get('FX_Battle_Control').in.gain.value, 0.5);
+    assert.equal(a.mixer.groups.get('FX_UI_Control').in.gain.value, 0.5);
     assert.equal(a.mixer.groups.get('Voice_Control').in.gain.value, 1);
     const u = manifest.audio.sfx.units.char_4182_oblvns;
     a.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4182_oblvns', defId: 'char_4182_oblvns', skillIndex: 0 }]);
     a.handleBattleEvents([['fx', 'note', 0, 0, { owner: 1, look: 'attack', on: 'hit' }]]);
     a.sfx('buy');
     for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
-    const into = (g) => ctx.nodes.filter((n) => n.kind === 'gain' && n.to.includes(a.mixer.input(g)));
+    const into = (g) => ctx.nodes.filter((n) => (n.kind === 'gain' || n.kind === 'panner') && n.to.includes(a.mixer.input(g)));
     assert.equal(into('Battle_P_NImp').length, 1, 'her note hit on Battle_P_NImp');
     assert.equal(into('Battle_UI_Important').length, 1, 'the buy cue on its bank\'s Battle_UI_Important');
     assert.ok(typeof u.notes.attack.hit === 'string');
@@ -119,45 +120,60 @@ test('AudioManager: the sliders drive the control groups; a sound connects to it
   } finally { globalThis.fetch = origFetch; }
 });
 
-test('a mono clip of a 3D bank plays MONO_3D_DB lower; stereo clips and 2D banks keep their level', () => {
-  assert.equal(MONO_3D_DB, -3);
-  assert.equal(spatialGain(true, 1), dbToGain(-3));
+test('3D spatial banks route via StereoPannerNode (MONO_3D_DB = 0); 2D banks bypass StereoPannerNode', async () => {
+  assert.equal(MONO_3D_DB, 0);
+  assert.equal(spatialGain(true, 1), 1);
   assert.equal(spatialGain(true, 2), 1);
   assert.equal(spatialGain(false, 1), 1);
   assert.equal(spatialGain(undefined, 1), 1);
   const s = (is2D) => ({ asset: 'Audio/Sound_Beta_2/Player/p_atk/x', is2D, minPitch: 1, maxPitch: 1, delay: 0 });
   assert.equal(bankPool({ name: 'a', sounds: [s(false)] }).spatial, true);
   assert.equal(bankPool({ name: 'b', sounds: [s(true)] }).spatial, undefined);
-  // the manifest carries the flag: Sakiko's notes are 3D, her S3 start sting (is2D) is not
   const P = manifest.audio.sfx.pools;
   assert.equal(P['battle.ON_PROJECTILE_HIT.projectile_chr_oblvns'].spatial, true);
   assert.equal(P['battle.ON_ABILITY_ON.char_4182_oblvns.attack.0.1'].spatial, true);
   assert.equal(P['battle.ON_CUSTOM_TRIGGER.skchr_oblvns_3[start]'].spatial, undefined);
+
+  const ctx = fakeCtx();
+  const win = { AudioContext: function () { return ctx; }, document: { hidden: false, addEventListener() {} }, addEventListener() {}, removeEventListener() {} };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  ctx.decodeAudioData = (ab, ok) => ok({ duration: 0.5, numberOfChannels: 1 });
+  ctx.resume = () => Promise.resolve();
+  try {
+    const a = new AudioManager({ win, getManifest: () => manifest, random: () => 0.5 });
+    a._unlock();
+    a.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4182_oblvns', defId: 'char_4182_oblvns', skillIndex: 2 }]);
+    a.setBattleView({ pos: (id) => (id === 1 ? { x: 8, y: 10 } : null), pan: (x) => (x - 5) / 5, rate: () => 1 });
+    // Center (pan = 0) still attaches StereoPannerNode so mono gets W3C −3.01 dB center law without double trim
+    a.handleBattleEvents([['fx', 'note', 5, 10, { owner: 1, look: 'attack', on: 'hit' }]]);
+    // 2D sting bypasses StereoPannerNode
+    a.handleBattleEvents([['skill', 1, 1, { sting: true }]]);
+    // Pooled attack from unit at x = 8 -> pan = 0.6
+    a.handleBattleEvents([['atk', 1, 9, 'none']]);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    const panners = ctx.nodes.filter((n) => n.kind === 'panner');
+    assert.equal(panners.length, 2, 'spatial note + spatial attack attach StereoPannerNode; 2D sting bypasses');
+    assert.ok(panners.some((p) => p.pan.value === 0), 'center note still uses StereoPannerNode at pan = 0');
+    assert.ok(panners.some((p) => Math.abs(p.pan.value - 0.6) < 1e-9), 'attack pans to unit board coordinate');
+    a.mixer.dispose();
+  } finally { globalThis.fetch = origFetch; }
 });
 
-test('the song duck (fork): the battle groups step back while a song plays, the song and the alerts keep their level', () => {
+test('no custom song ducking: Fever keeps official MainMixer levels unchanged across battle and music groups', () => {
   const ctx = fakeCtx();
   const m = new AudioMixer(ctx, ctx.destination);
   const hit = m.input('Battle_P_NImp'), sAtk = m.input('Battle_P_SAtk'), boost = m.input('Battle_UI_Boost'), music = m.input('Music');
-  const before = [hit, sAtk, boost, music].map((n) => pathDb(n, ctx.destination));
-  m.songStart(); m.songStart();
-  const during = [hit, sAtk, boost, music].map((n) => pathDb(n, ctx.destination));
-  assert.ok(Math.abs(during[0] - before[0] - SONG_DUCK.db) < 1e-9, 'normal hits down');
-  assert.ok(Math.abs(during[1] - before[1] - SONG_DUCK.db) < 1e-9, 'skill attacks down');
-  assert.equal(during[2], before[2], 'stings (Battle_UI_Boost) keep their level');
-  assert.equal(during[3], before[3], 'music keeps its level');
-  m.songEnd();
-  assert.ok(Math.abs(pathDb(hit, ctx.destination) - during[0]) < 1e-9, 'held while another song plays');
-  m.songEnd(); m.songEnd();
-  assert.ok(Math.abs(pathDb(hit, ctx.destination) - before[0]) < 1e-9, 'back once the last one ends');
-  // a song on a ducked group (魔王 S3 on Battle_P_SAtk) bypasses the duck at the same level
-  const song = m.songInput('Battle_P_SAtk');
-  assert.ok(Math.abs(pathDb(song, ctx.destination) - before[1]) < 1e-9, 'same level as its group');
-  m.songStart();
-  assert.ok(Math.abs(pathDb(song, ctx.destination) - before[1]) < 1e-9, 'never ducks itself');
-  assert.equal(m.songInput('Independent'), m.input('Independent'), 'a group outside the duck: its own input');
-  // the split: −3 dB on the battle, +3 dB on the song = the song 6 dB over the battle
-  assert.equal(SONG_DUCK.db, -3); assert.equal(SONG_DUCK.boost, 3);
-  assert.ok(Math.abs(20 * Math.log10(songGain()) - 3) < 1e-9);
+  assert.deepEqual(
+    [hit, sAtk, boost, music].map((n) => Number(pathDb(n, ctx.destination).toFixed(2))),
+    [
+      Number((0.14 - 3.28 - 1.76 - 4.56).toFixed(2)),
+      Number((0.14 - 3.28 - 0.70 - 3.51).toFixed(2)),
+      Number((0.14 - 3.28 - 3.18 + 2.85).toFixed(2)),
+      Number((0.14 - 7.67).toFixed(2)),
+    ],
+  );
+  assert.equal(m.songInput, undefined);
+  assert.equal(m.songStart, undefined);
   m.dispose();
 });

@@ -94,22 +94,16 @@ import { PHASE } from '../../shared/constants.js';
 import { mediaUrl } from './media.js';
 import { needNow } from './loadLater.js';
 import { unhashedUrl } from '../../shared/assetPaths.js';
-import { AudioMixer, spatialGain, songGain } from './audioMixer.js';
+import { AudioMixer, spatialGain } from './audioMixer.js';
 
 /**
  * (fork) The official mixer (audioMixer.js) sets the balance between sounds: every sound plays at its bank's own volume
  * (1, or the bank's `mix.vol`) into its bank's mixer group. A sound whose bank names no group: [ASSUMED] UI sounds on
  * `UI`, battle sounds on `FX_Battle_Normal` (compressed, ducked under voice lines like the client's normal sounds).
+ * Per-sound official `minVolume..maxVolume` entries (clamped to `[0, 1]`) are honored in `_admitBank` / `_startPool`.
  */
 const UI_GROUP = 'UI';
 const BATTLE_GROUP = 'FX_Battle_Normal';
-/**
- * (fork, owner 2026-10-18) The skills whose ON_SKILL_START sound is a song (char id → 0-based skill indices): while one
- * plays, the battle sounds step back (audioMixer.js SONG_DUCK), as under the Fever song. 浊心斯卡蒂: every skill sings
- * (p_skill_samegoaldiffways / burningdarkness / tidesurging, Independent group). 魔王: S1 / S2 / S3 (tpartclhel /
- * tpartclswth on Battle_UI_Boost, tpartclotmfld on Battle_P_SAtk). The duck lasts as long as the song's own file.
- */
-const SONG_SKILLS = Object.freeze({ char_1012_skadi2: [0, 1, 2], char_4134_cetsyr: [0, 1, 2] });
 
 // (fork) The official client's real voice count: Unity's AudioManager plays at most 32 sounds at once [src: official CN
 // client globalgamemanagers AudioManager m_RealVoiceCount 32 (m_VirtualVoiceCount 512)]. It was 8, a remake guess that
@@ -363,13 +357,28 @@ export const UNIT_BASE_GAIN = 1;
 
 /**
  * Gain of a unit's own sound with its manifest mix (sfx.units[id].mix[role]: the official bank's volume): `base` × `vol`,
- * never above `base` (a bank louder than 1 plays as before — community report #30 asked for quieter, not louder).
+ * clamped to `[0, 1]` scaling (`Math.min(1, v)` matches Unity `AudioSource.set_volume` `[0.0, 1.0]`).
  * @param {number} base the role's base gain (UNIT_BASE_GAIN; the generic fallbacks their own)
  * @param {{ vol?: number }|null|undefined} mix
  */
 export function unitGain(base, mix) {
   const v = mix && Number(mix.vol);
   return Number.isFinite(v) && v >= 0 ? base * Math.min(1, v) : base;
+}
+
+/**
+ * (fork, 2026-12-14) Per-sound official volume (`audio_data.json soundFXBanks[].sounds[].minVolume..maxVolume`),
+ * clamped to `[0, 1]` to match UnityEngine.AudioSource.set_volume [src: CN dump.cs & GameAssembly.dll].
+ * @param {{ minVolume?: number, maxVolume?: number }|null|undefined} sound
+ * @param {number} [roll] uniform draw in [0, 1]
+ */
+export function soundVolume(sound, roll = 0.5) {
+  const lo = Number(sound?.minVolume);
+  const hi = Number(sound?.maxVolume);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 0 || hi < 0) return 1;
+  const t = Math.max(0, Math.min(1, roll));
+  const drawn = hi >= lo ? lo + (hi - lo) * t : lo;
+  return Math.min(1, drawn);
 }
 
 /**
@@ -603,18 +612,24 @@ export class SfxLimiter {
 
   /**
    * Whether a sound may start now; records it when allowed (call `release(url)` when it ends).
+   * Pool-backed sounds pass `{ skipGaps: true }` so only the global 32-voice cap and the bank's official
+   * `maxSoundAllowed` / `popOldest` govern admission, matching CN `SoundFX.Play`.
    * @param {number} now ms
    * @param {string|number|null} unitKey e.g. `${unitId}:atk`
    * @param {string} url
+   * @param {number} [maxPerUrl]
+   * @param {{ skipGaps?: boolean }} [opts]
    */
-  tryAcquire(now, unitKey, url, maxPerUrl = this.maxPerUrl) {
+  tryAcquire(now, unitKey, url, maxPerUrl = this.maxPerUrl, { skipGaps = false } = {}) {
     if (this.active >= this.maxVoices) return false;
     if ((this.activeByUrl.get(url) || 0) >= maxPerUrl) return false;
-    if (!this.gapsAllow(now, unitKey, url)) return false;
-    if (unitKey != null) this.lastByUnit.set(unitKey, now);
-    this.lastByUrl.set(url, now);
-    if (this.lastByUnit.size > 600) this.lastByUnit.clear();
-    if (this.lastByUrl.size > 400) this.lastByUrl.clear();
+    if (!skipGaps && !this.gapsAllow(now, unitKey, url)) return false;
+    if (!skipGaps) {
+      if (unitKey != null) this.lastByUnit.set(unitKey, now);
+      this.lastByUrl.set(url, now);
+      if (this.lastByUnit.size > 600) this.lastByUnit.clear();
+      if (this.lastByUrl.size > 400) this.lastByUrl.clear();
+    }
     this.active += 1;
     this.activeByUrl.set(url, (this.activeByUrl.get(url) || 0) + 1);
     return true;
@@ -754,7 +769,6 @@ export class AudioManager {
     this.uiGain = null;       // (fork) the UI sounds' slider (FX_UI_Control), set with sfxGain
     this.voiceGain = null;
     this.mixer = null;        // (fork) the official MainMixer (audioMixer.js): _out(group) feeds a sound into it
-    this.songNodes = new Set(); // (fork) singing skills' sounds playing (SONG_SKILLS): each holds the mixer's song duck
     // (fork) all three equal: the official client defaults them alike (SettingManager.CommonSettingData, all 1), so the
     // mixer's balance between music, SFX and voices holds; 0.8 keeps headroom under the official full volume
     this.volumes = { bgm: 0.8, sfx: 0.8, voice: 0.8, muted: false };
@@ -974,12 +988,12 @@ export class AudioManager {
     try {
       const t = this.ctx.currentTime;
       this.master.gain.setTargetAtTime(this.volumes.muted ? 0 : 1, t, 0.03);
-      // perceptual curve; (fork) the balance between the channels is the official mixer's (audioMixer.js), so the
-      // sliders scale their control groups alone (the old 0.55 music / 0.9 SFX trims are gone)
-      this.bgmGain.gain.setTargetAtTime(this.volumes.bgm ** 2, t, 0.05);
-      this.sfxGain.gain.setTargetAtTime(this.volumes.sfx ** 2, t, 0.03);
-      this.uiGain?.gain.setTargetAtTime(this.volumes.sfx ** 2, t, 0.03);
-      this.voiceGain.gain.setTargetAtTime(this.volumes.voice ** 2, t, 0.03);
+      // Official curve (CN GameAssembly.dll AudioHelper$$VolumePercentToLevel 0x6afabe0):
+      // 20 * log10(clamp(v, 0.0001, 10)) dB = linear amplitude `v` on the three ~*_VolumeControl groups.
+      this.bgmGain.gain.setTargetAtTime(this.volumes.bgm, t, 0.05);
+      this.sfxGain.gain.setTargetAtTime(this.volumes.sfx, t, 0.03);
+      this.uiGain?.gain.setTargetAtTime(this.volumes.sfx, t, 0.03);
+      this.voiceGain.gain.setTargetAtTime(this.volumes.voice, t, 0.03);
     } catch { /* ignore */ }
   }
 
@@ -1321,10 +1335,8 @@ export class AudioManager {
         src.buffer = buf;
         src.connect(gain); gain.connect(this.musicIn ?? this.bgmGain);
         const t0 = ctx.currentTime, end = t0 + buf.duration;
-        // (fork) the song's boost over the battle (audioMixer.js SONG_DUCK)
-        const lvl = this.mixer ? songGain() : 1;
-        gain.gain.setValueAtTime(lvl, t0);
-        gain.gain.setValueAtTime(lvl, Math.max(t0, end - FEVER_END_S));
+        gain.gain.setValueAtTime(1, t0);
+        gain.gain.setValueAtTime(1, Math.max(t0, end - FEVER_END_S));
         gain.gain.linearRampToValueAtTime(0, end);
         src.start(t0);
         this.fever.node = { src, gain };
@@ -1358,11 +1370,6 @@ export class AudioManager {
 
   /** The round's track under the Fever song: cut out (`down`, FEVER_DUCK_S) and faded back (FEVER_BACK_S). */
   _duckBgm(down) {
-    // (fork, owner 2026-10-18) the battle sounds step back under the Fever song too (audioMixer.js SONG_DUCK); held once
-    if (this.mixer && down !== !!this.feverSong) {
-      this.feverSong = down;
-      if (down) this.mixer.songStart(); else this.mixer.songEnd();
-    }
     const cur = this.bgm;
     if (!cur || !this.ctx) return;
     try {
@@ -1378,8 +1385,8 @@ export class AudioManager {
    * 簇火 and overload), on its bank's pool. A volley's launch sound plays once [ASSUMED: its bank allows one at a time, so
    * the client's per-shot births cut each other], with the volley rather than each shot's birth delay.
    */
-  _fxSound(kind, ex) {
-    if (kind === 'burst') { this._burstSound(ex); return; }
+  _fxSound(kind, ex, x = NaN, y = NaN) {
+    if (kind === 'burst') { this._burstSound(ex, x, y); return; }
     // (fork) the unit the fx names (`id`), else its shooter (`src`: 蕾缪安's locks and shots name the enemy); a key with
     // '#<skill index>' is that equipped skill's own (her S2 aim and S3 lock are both 'lock')
     // (fork, enemy sound audit job 3) an enemy's moments: its table (plan.mjs ENEMY_MOMENT_SOUND_BANKS) keyed by the fx's
@@ -1393,8 +1400,8 @@ export class AudioManager {
       let e = (Number.isInteger(u.skillIndex) ? table[`${tag}#${u.skillIndex}`] : null) ?? table[tag];
       if (!e && u.side === 'enemy') e = table[`${kind}|${ex.kind ?? ex.form ?? ''}`];
       // an enemy's moment, or a held loop (炎佑, an ally built from an enemy record)
-      if (e && (u.side === 'enemy' || e.loop || e.endLoop)) { this._enemyMoment(id, e); return; }
-      if (typeof e?.url === 'string') { this._playParts(e, NOTE_GAIN); return; }
+      if (e && (u.side === 'enemy' || e.loop || e.endLoop)) { this._enemyMoment(id, e, x, y); return; }
+      if (typeof e?.url === 'string') { this._playParts(e, NOTE_GAIN, this._panOf(id, x, y)); return; }
     }
   }
 
@@ -1405,19 +1412,22 @@ export class AudioManager {
    * spine event's time in the official clip (seconds of game time, plan.mjs ENEMY_MOMENT_SOUND_BANKS cites each): divided by
    * the battle's playback rate (_battleRate, setBattleView), dropped when the field changed meanwhile.
    */
-  _enemyMoment(id, e) {
+  _enemyMoment(id, e, x = NaN, y = NaN) {
     const speed = this._battleRate();
+    const pan = this._panOf(id, x, y);
     for (const p of [e, ...(Array.isArray(e.also) ? e.also : [])]) {
       if (typeof p?.url !== 'string') continue;
-      if (!(p.after > 0)) { this._playBank(p.url, p.pool, UNIT_BASE_GAIN); continue; }
+      if (!(p.after > 0)) { this._playBank(p.url, p.pool, UNIT_BASE_GAIN, pan); continue; }
       const token = this.poolFieldToken;
-      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, UNIT_BASE_GAIN); }, p.after * 1000 / speed);
+      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, UNIT_BASE_GAIN, this._panOf(id, x, y)); }, p.after * 1000 / speed);
     }
     if (e.endLoop) { this._stopStingLoop(id); return; }
     if (typeof e.loop !== 'string') return;
     const cur = this.stingLoops.get(id);
     if (!cur || cur.url !== e.loop) {
-      this._stingLoop(id, e.loop, this._unitUrlGroup?.(this.units.get(id)?.def, 'skill', e.loop, null) ?? null);
+      const pools = this.getManifest()?.audio?.sfx?.pools;
+      const spatial = !!(e.loopPool && pools?.[e.loopPool]?.spatial);
+      this._stingLoop(id, e.loop, this._unitUrlGroup?.(this.units.get(id)?.def, 'skill', e.loop, null) ?? null, { spatial, pan });
       const now = this.stingLoops.get(id);
       if (now) now.url = e.loop;
     }
@@ -1438,7 +1448,8 @@ export class AudioManager {
     if (!u || u.side !== 'enemy') return;
     const ue = unitSfx(this.getManifest()?.audio?.sfx, u.def, null);
     const c = ue?.casts?.[String(slot)];
-    for (const p of Array.isArray(c?.start) ? c.start : []) this._castPart(p);
+    const pan = this._panOf(id);
+    for (const p of Array.isArray(c?.start) ? c.start : []) this._castPart(p, pan);
     // (fork, enemy sound audit job 3) a moment that rings with this cast (fxSounds 'cast|<skill pk>', a spine event)
     const m = typeof c?.pk === 'string' ? ue?.fxSounds?.[`cast|${c.pk.toLowerCase()}`] : null;
     if (m) this._enemyMoment(id, m);
@@ -1478,7 +1489,7 @@ export class AudioManager {
         this.fxHitAt.set(k, at);
         if (last != null && at - last < (e.gap * 1000) / this._battleRate()) return;
       }
-      this._castParts(e, this._flightAfter(e, id, ex, x, y));
+      this._castParts(e, this._flightAfter(e, id, ex, x, y), this._panOf(ex.to ?? id, x, y));
       return;
     }
   }
@@ -1487,15 +1498,44 @@ export class AudioManager {
    * (fork) An fxHits entry and its `also` parts on their pools (_castPart): each `after` its own battle seconds (plus
    * `flight`: the lead part's shot in the air, _flightAfter), in real time at the battle's playback rate.
    */
-  _castParts(e, flight = 0) {
+  _castParts(e, flight = 0, pan = 0) {
     const rate = this._battleRate();
     for (const p of [e, ...(Array.isArray(e?.also) ? e.also : [])]) {
       if (typeof p?.url !== 'string') continue;
       const s = (p.after > 0 ? p.after : 0) + (p === e && flight > 0 ? flight : 0);
-      if (!(s > 0)) { this._castPart(p); continue; }
+      if (!(s > 0)) { this._castPart(p, pan); continue; }
       const token = this.poolFieldToken;
-      setTimeout(() => { if (token === this.poolFieldToken) this._castPart(p); }, (s * 1000) / rate);
+      setTimeout(() => { if (token === this.poolFieldToken) this._castPart(p, pan); }, (s * 1000) / rate);
     }
+  }
+
+  _panOf(id = null, x = NaN, y = NaN) {
+    const bv = this.battleView;
+    if (!bv || typeof bv.pan !== 'function') return 0;
+    try {
+      if (id != null && typeof bv.pos === 'function') {
+        const p = bv.pos(id);
+        if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+          return Math.max(-1, Math.min(1, Number(bv.pan(p.x, p.y)) || 0));
+        }
+      }
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        return Math.max(-1, Math.min(1, Number(bv.pan(x, y)) || 0));
+      }
+    } catch { /* ignore */ }
+    return 0;
+  }
+
+  _connectSpatial(ctx, gain, out, spatial, pan = 0) {
+    if (spatial && typeof ctx?.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, Number.isFinite(pan) ? pan : 0));
+      gain.connect(panner);
+      panner.connect(out);
+      return panner;
+    }
+    gain.connect(out);
+    return null;
   }
 
   /**
@@ -1572,7 +1612,7 @@ export class AudioManager {
     const u = typeof pk === 'string' && id != null ? this.units.get(id) : null;
     if (!u) return;
     const part = unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.projHits?.[pk];
-    if (typeof part?.url === 'string') this._castPart(part);
+    if (typeof part?.url === 'string') this._castPart(part, this._panOf(id));
   }
 
   /**
@@ -1603,19 +1643,19 @@ export class AudioManager {
    * its playing atoms (`Bank.m_activeAtoms`) and no time between plays (Il2Cpp dump.cs SoundFXBank / Bank fields;
    * audio_data soundFXBanks have no interval field).
    */
-  _castPart(p) {
-    if (typeof p?.url === 'string') this._playBank(p.url, p.pool, UNIT_BASE_GAIN);
+  _castPart(p, pan = 0) {
+    if (typeof p?.url === 'string') this._playBank(p.url, p.pool, UNIT_BASE_GAIN, pan);
   }
 
-  _playParts(e, gain) {
+  _playParts(e, gain, pan = 0) {
     // (fork, 2026-12-12) a part's `after` is battle seconds (an official behaviour's `_preDelay` / `_delay`, plan.mjs
     // FX_SOUND_BANKS), divided by the battle's playback rate as _enemyMoment does: at 2× it waits half
     const speed = this._battleRate();
     for (const p of [e, ...(Array.isArray(e?.also) ? e.also : [])]) {
       if (typeof p?.url !== 'string') continue;
-      if (!(p.after > 0)) { this._playBank(p.url, p.pool, gain); continue; }
+      if (!(p.after > 0)) { this._playBank(p.url, p.pool, gain, pan); continue; }
       const token = this.poolFieldToken;
-      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain); }, p.after * 1000 / speed);
+      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain, pan); }, p.after * 1000 / speed);
     }
   }
 
@@ -1625,39 +1665,68 @@ export class AudioManager {
    * banks). The side is the bursting unit's, as render/vfx/wiring.js burstSide decides; a side with no entry (an enemy's
    * burn / neural / erosion burst, as in the official client) stays silent.
    */
-  _burstSound(ex) {
+  _burstSound(ex, x = NaN, y = NaN) {
     const u = this.units.get(ex.id);
     if (!u || typeof ex.element !== 'string') return;
     const side = u.kind === 'enemy' || String(u.defId || '').startsWith('enemy_') ? 'enemy' : 'char';
     const list = this.getManifest()?.audio?.sfx?.burst?.[`${ex.element}.${side}`];
+    const pan = this._panOf(ex.id, x, y);
     for (const e of Array.isArray(list) ? list : []) {
-      if (typeof e?.url === 'string') this._playBank(e.url, e.pool, NOTE_GAIN * (Number(e.vol) > 0 ? Number(e.vol) : 1));
+      if (typeof e?.url === 'string') {
+        const vol = Number(e.vol) > 0 ? Number(e.vol) : 1;
+        this._playBank(e.url, e.pool, NOTE_GAIN * vol, pan, NOTE_GAIN);
+      }
     }
   }
 
   /**
    * (fork) A skill's own sound at its start beside its ON_SKILL_START sting (`skillOn[index]`; `hold`: cut when the
-   * skill ends — 莫斯提马 S2's time lock; `loop`: its bank loops until then — 伊芙利特 S3's flamethrower) or at its end (`skillOff[index]`: 蕾缪安's last bullet), on its bank's pool;
+   * skill ends — 莫斯提马 S2's time lock; `loop`: its bank loops until then — 伊芙利特 S3's flamethrower) or at its end (`skillOff[index]`: 蕾缪安's last bullet; 锏 S3's EndAttack swing `after: 0.367` s), on its bank's pool;
    * (fork) an entry's `more`: the other banks of that edge, each on its own pool (烛煌 S3's end: b_char_boostclose and its
    * ability's end p_skill_hcnsrfrfld).
    */
   _skillEdge(id, u, on) {
     const e = Number.isInteger(u?.skillIndex) ? unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.[on ? 'skillOn' : 'skillOff']?.[u.skillIndex] : null;
     if (typeof e?.url !== 'string') return;
-    if (on && e.hold) this._stingLoop(id, e.url, this.getManifest()?.audio?.sfx?.pools?.[e.pool]?.group ?? null, { loop: !!e.loop });
-    else this._playBank(e.url, e.pool, NOTE_GAIN);
-    for (const m of Array.isArray(e.more) ? e.more : []) if (typeof m?.url === 'string') this._playBank(m.url, m.pool, NOTE_GAIN);
+    const ctx = this.ctx;
+    const field = this.stingField;
+    const pools = this.getManifest()?.audio?.sfx?.pools;
+    const panNow = () => this._panOf(id);
+    if (on && e.hold) {
+      this._stingLoop(id, e.url, pools?.[e.pool]?.group ?? null, { loop: !!e.loop, spatial: !!pools?.[e.pool]?.spatial, pan: panNow() });
+    } else {
+      this._playEdgePart(ctx, field, u, e, panNow);
+    }
+    for (const m of Array.isArray(e.more) ? e.more : []) {
+      if (typeof m?.url === 'string') this._playEdgePart(ctx, field, u, m, panNow);
+    }
+  }
+
+  _playEdgePart(ctx, field, u, part, panNow) {
+    if (!(part?.after > 0)) {
+      this._playBank(part.url, part.pool, NOTE_GAIN, panNow());
+      return;
+    }
+    if (!ctx) return;
+    this._battleDelay(
+      ctx,
+      part.after,
+      false,
+      () => ctx === this.ctx && field === this.stingField && !this.volumes.muted && !u.dead,
+      () => this._playBank(part.url, part.pool, NOTE_GAIN, panNow()),
+    );
   }
 
   /** One note's born / hit sound (handleBattleEvents 'fx' 'note'): on its official bank's pool (_playBank). */
-  _noteSound(ex) {
+  _noteSound(ex, x = NaN, y = NaN) {
     const u = this.units.get(ex.owner);
     if (!u) return;
     const look = typeof ex.look === 'string' ? (ex.look.startsWith('s1_') ? 's1' : ex.look) : '';
     const e = unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.notes?.[look];
     const role = ex.on === 'hit' ? 'hit' : 'born';
     if (typeof e?.[role] !== 'string') return;
-    this._playBank(e[role], e[role + 'Pool'], NOTE_GAIN);
+    const pan = ex.on === 'hit' ? this._panOf(ex.tgt, x, y) : this._panOf(ex.owner, x, y);
+    this._playBank(e[role], e[role + 'Pool'], NOTE_GAIN, pan);
   }
 
   /**
@@ -1669,15 +1738,16 @@ export class AudioManager {
   _sting(id, u, cue) {
     const st = Number.isInteger(u.skillIndex) ? unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.stings?.[u.skillIndex] : null;
     if (!st) return;
+    const pan = this._panOf(id);
     const clips = Array.isArray(st.clips) ? st.clips.filter((c) => typeof c?.url === 'string') : [];
     if (cue.sting && clips.length) {
       const total = clips.reduce((s, c) => s + (c.w > 0 ? c.w : 1), 0);
       let r = Math.max(0, Math.min(0.999999, this.random())) * total;
       let pick = clips[clips.length - 1];
       for (const c of clips) { r -= c.w > 0 ? c.w : 1; if (r < 0) { pick = c; break; } }
-      this._playBank(pick.url, st.pool, STING_GAIN);
+      this._playBank(pick.url, st.pool, STING_GAIN, pan);
     }
-    if (cue.loop && typeof st.loop === 'string') this._stingLoop(id, st.loop, st.loopGroup);
+    if (cue.loop && typeof st.loop === 'string') this._stingLoop(id, st.loop, st.loopGroup, { pan });
   }
 
   /** Decode a unit's stings, loops and note sounds ahead (a tracked unit with them): they then play at once, never late. */
@@ -1704,7 +1774,7 @@ export class AudioManager {
    * played file's pitch is drawn in its minPitch–maxPitch; it starts after its official `delay`. A field change drops a
    * decode or a delay still in flight (stingField). Enemy cast parts, moments and timed impacts play here too.
    */
-  _playBank(url, poolId, volume) {
+  _playBank(url, poolId, volume, pan = 0, baseVolume = volume) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
     url = this._variant(url, poolId);
@@ -1716,10 +1786,10 @@ export class AudioManager {
       // (fork) the file's official `delay` (audio_data soundFXBanks[].sounds[].delay, pools[id].sounds[path].delay): it is
       // admitted to its bank that many battle seconds later (_battleDelay)
       const delay = Math.max(0, Number(sound?.delay) || 0);
-      if (!(delay > 0)) { this._admitBank(ctx, buf, url, poolId, params, sound, volume); return; }
+      if (!(delay > 0)) { this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume); return; }
       this._battleDelay(ctx, delay, sound?.ignoreTimeScale === true,
         () => ctx === this.ctx && field === this.stingField && !this.volumes.muted,
-        () => this._admitBank(ctx, buf, url, poolId, params, sound, volume));
+        () => this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume));
     }, () => {});
   }
 
@@ -1752,7 +1822,7 @@ export class AudioManager {
   }
 
   /** (fork) _playBank's admission: the bank's own cap (`maxSoundAllowed`, 0 = unlimited; `popOldest`), then playback. */
-  _admitBank(ctx, buf, url, poolId, params, sound, volume) {
+  _admitBank(ctx, buf, url, poolId, params, sound, volume, pan = 0, baseVolume = volume) {
     const key = poolId || url;
     const voices = this.stingVoices.get(key) || [];
     const limit = params?.maxSoundAllowed > 0 ? params.maxSoundAllowed : Infinity;
@@ -1760,7 +1830,7 @@ export class AudioManager {
       if (!params?.popOldest) return;
       voices[0].pop();
     }
-    let src, gain, done = false;
+    let src, gain, panner, done = false;
     const voice = {
       stop: () => { try { src?.stop(); } catch { /* already ended */ } end(); },
       pop: () => {   // (fork) as a pool voice's pop: out of the bank now, silent over POP_FADE_S
@@ -1776,16 +1846,21 @@ export class AudioManager {
       const i = voices.indexOf(voice);
       if (i >= 0) voices.splice(i, 1);
       if (!voices.length) this.stingVoices.delete(key);
-      try { src?.disconnect(); gain?.disconnect(); } catch { /* ignore */ }
+      try { src?.disconnect(); gain?.disconnect(); panner?.disconnect(); } catch { /* ignore */ }
     };
     const lo = sound?.minPitch > 0 ? sound.minPitch : 1;
     const hi = sound?.maxPitch >= lo ? sound.maxPitch : lo;
     const rate = lo + (hi - lo) * Math.max(0, Math.min(1, this.random()));
+    const hasSoundVol = sound?.minVolume != null && sound?.maxVolume != null;
+    const effVol = hasSoundVol
+      ? Math.max(0, Math.min(1, baseVolume * soundVolume(sound, this.random())))
+      : Math.max(0, Math.min(1, volume));
     try {
       src = ctx.createBufferSource(); gain = ctx.createGain();
       src.buffer = buf; src.playbackRate.value = rate;
-      gain.gain.value = volume * spatialGain(params?.spatial, buf.numberOfChannels);
-      src.connect(gain); gain.connect(this._out(params?.group));
+      gain.gain.value = effVol * spatialGain(params?.spatial, buf.numberOfChannels);
+      src.connect(gain);
+      panner = this._connectSpatial(ctx, gain, this._out(params?.group), !!params?.spatial, pan);
       src.onended = end;
       voices.push(voice); this.stingVoices.set(key, voices);
       src.start();
@@ -1794,7 +1869,7 @@ export class AudioManager {
   }
 
   /** The skill's held loop of unit `id` (one per unit: a new one replaces it), on its bank's mixer `group`. */
-  _stingLoop(id, url, group = null, { loop = true } = {}) {
+  _stingLoop(id, url, group = null, { loop = true, spatial = false, pan = 0 } = {}) {
     this._stopStingLoop(id);
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
@@ -1807,10 +1882,14 @@ export class AudioManager {
         const src = ctx.createBufferSource(), gain = ctx.createGain();
         src.buffer = buf; src.loop = loop;
         gain.gain.value = STING_GAIN;
-        if (!loop) src.onended = () => { if (this.stingLoops.get(id) === cur) this.stingLoops.delete(id); };
-        src.connect(gain); gain.connect(this._out(group));
+        src.connect(gain);
+        const panner = this._connectSpatial(ctx, gain, this._out(group), spatial, pan);
+        src.onended = () => {
+          if (this.stingLoops.get(id) === cur && !loop) this.stingLoops.delete(id);
+          try { gain.disconnect(); panner?.disconnect(); } catch { /* ignore */ }
+        };
         src.start();
-        cur.node = { src, gain };
+        cur.node = { src, gain, panner };
       } catch { this.stingLoops.delete(id); }
     }, () => { if (this.stingLoops.get(id) === cur) this.stingLoops.delete(id); });
   }
@@ -1905,11 +1984,11 @@ export class AudioManager {
    *   (fork) its official mixer group (_out); (fork) shape, all off by default: pan (-1..1, StereoPanner), lowpass (Hz),
    *   offset / len (s: a slice of the file, faded out over its last 45 %; the One for All reveal, ui/protocolBoot.js)
    */
-  _play(url, { volume = 1, rate = 1, limited = false, unitKey = null, pool = null, again = null, group = null, song = false, pan = 0, lowpass = 0, offset = 0, len = 0 } = {}) {
+  _play(url, { volume = 1, baseVolume = undefined, rate = 1, limited = false, unitKey = null, pool = null, again = null, group = null, pan = 0, lowpass = 0, offset = 0, len = 0 } = {}) {
     if (!this.ctx || !url || this.volumes.muted || this.volumes.sfx <= 0) return;
-    if (limited && pool) { this._playPool(url, { volume, unitKey, again, pool }); return; }
-    // (fork) its mixer group: the call's, else the UI / battle default (_out); a song past its own group's duck
-    const out = song && this.mixer ? this.mixer.songInput(group) : this._out(group, !limited);
+    if (limited && pool) { this._playPool(url, { volume, baseVolume, unitKey, again, pool, pan }); return; }
+    // (fork) its mixer group: the call's, else the UI / battle default (_out)
+    const out = this._out(group, !limited);
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (limited) { if (!this.limiter.tryAcquire(now, unitKey, url)) return; }
     else if (this.uiVoices >= 12) return;
@@ -1925,7 +2004,7 @@ export class AudioManager {
       if (!buf && again && this.fellBack.has(url)) {
         release();
         const next = again();
-        if (typeof next === 'string' && next !== url) this._play(next, { volume, rate, limited, unitKey, pool, group, song, pan, lowpass, offset, len });
+        if (typeof next === 'string' && next !== url) this._play(next, { volume, baseVolume, rate, limited, unitKey, group, pan, lowpass, offset, len });
         return;
       }
       if (!buf || !this.ctx) { release(); return; }
@@ -1934,8 +2013,7 @@ export class AudioManager {
         s.buffer = buf;
         s.playbackRate.value = rate;
         const g = this.ctx.createGain();
-        // (fork) a singing skill's song plays its boost over the battle (audioMixer.js SONG_DUCK)
-        g.gain.value = Math.max(0, Math.min(1.5, volume)) * (song && this.mixer ? songGain() : 1);
+        g.gain.value = Math.max(0, Math.min(1.5, volume));
         // (fork) the optional shape: high cut before the gain, the slice's fade on it, the pan after it
         const shaped = [];
         let head = s;
@@ -1955,12 +2033,9 @@ export class AudioManager {
         }
         tail.connect(out);
         let done = false;
-        const mixer = song ? this.mixer : null;
-        if (mixer) { mixer.songStart(); this.songNodes.add(s); }
         const end = () => {
           if (done) return;
           done = true; release();
-          if (mixer && this.songNodes.delete(s)) mixer.songEnd();
           try { g.disconnect(); } catch { /* ignore */ }
           for (const n of shaped) { try { n.disconnect(); } catch { /* ignore */ } }
         };
@@ -1978,14 +2053,14 @@ export class AudioManager {
    * replacing sources before any start. [ASSUMED] Pending caps/coalescing/expiry, audio-clock due admission and
    * field-owned cancellation are web-client scheduling guards (review #680).
    */
-  _playPool(url, { volume, unitKey, again, pool }) {
+  _playPool(url, { volume, baseVolume = volume, unitKey, again, pool, pan = 0 }) {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let load = this.poolLoads.get(url);
     const key = `${pool.id}:${unitKey ?? ''}`;
     const previous = load?.get(key);
     if (previous) { this._dropPoolRequest(previous); load.delete(key); }
     if (this.poolRequests.size >= POOL_PENDING_MAX || (!load && this.poolLoads.size >= POOL_PENDING_MAX)) return;
-    const req = { url, volume, unitKey, again, pool, ctx: this.ctx, token: this.poolFieldToken, at: now, timer: null };
+    const req = { url, volume, baseVolume, unitKey, again, pool, pan, ctx: this.ctx, token: this.poolFieldToken, at: now, timer: null };
     this.poolRequests.add(req);
     if (load) { load.set(key, req); return; }
     load = new Map([[key, req]]);
@@ -2013,7 +2088,7 @@ export class AudioManager {
       if (!buf) {
         this._dropPoolRequest(req);
         const next = req.again && this.fellBack.has(url) ? req.again() : null;
-        if (typeof next === 'string' && next !== url) this._play(next, { volume: req.volume, limited: true, unitKey: req.unitKey, pool: req.pool });
+        if (typeof next === 'string' && next !== url) this._play(next, { volume: req.volume, baseVolume: req.baseVolume, limited: true, unitKey: req.unitKey, pool: req.pool, pan: req.pan });
         continue;
       }
       const path = unhashedUrl(url).replace(/^\/assets\/audio\/sfx\//, '');
@@ -2030,10 +2105,9 @@ export class AudioManager {
     load.clear();
   }
 
-  /** Admit only playing instances. A zero official cap is unlimited within the remake's global budget. */
-  _startPool({ ctx, url, volume, unitKey, pool }, buf, sound) {
+  /** Admit only playing instances. Official pool limits (`maxSoundAllowed`, 0 = unlimited; `popOldest`) + global 32 budget govern admission without 160 ms / 45 ms gaps. */
+  _startPool({ ctx, url, volume, baseVolume = volume, unitKey, pool, pan = 0 }, buf, sound) {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (!this.limiter.gapsAllow(now, unitKey, url)) return;
     const voices = this.poolVoices.get(pool.id) || [];
     const limit = pool.maxSoundAllowed > 0 ? pool.maxSoundAllowed : Infinity;
     const oldest = voices.length >= limit ? voices[0] : null;
@@ -2043,7 +2117,11 @@ export class AudioManager {
     const hi = sound?.maxPitch >= lo ? sound.maxPitch : lo;
     // [ASSUMED] Uniform draw within the played file's official range; absent cosmetic files use pitch 1 / delay 0.
     const rate = lo + (hi - lo) * Math.max(0, Math.min(1, this.random()));
-    let src, gain, timer, acquired = false, done = false;
+    const hasSoundVol = sound?.minVolume != null && sound?.maxVolume != null;
+    const effVol = hasSoundVol
+      ? Math.max(0, Math.min(1, baseVolume * soundVolume(sound, this.random())))
+      : Math.max(0, Math.min(1.5, volume));
+    let src, gain, panner, timer, acquired = false, done = false;
     const end = () => {
       if (done) return;
       done = true;
@@ -2054,7 +2132,7 @@ export class AudioManager {
         if (index >= 0) voices.splice(index, 1);
         if (!voices.length) this.poolVoices.delete(pool.id);
       }
-      try { src?.disconnect(); gain?.disconnect(); } catch { /* ignore */ }
+      try { src?.disconnect(); gain?.disconnect(); panner?.disconnect(); } catch { /* ignore */ }
     };
     const voice = {
       stop: () => { try { src?.stop(); } catch { /* already ended */ } end(); },
@@ -2069,10 +2147,11 @@ export class AudioManager {
     try {
       src = ctx.createBufferSource(); gain = ctx.createGain();
       src.buffer = buf; src.playbackRate.value = rate;
-      gain.gain.value = Math.max(0, Math.min(1.5, volume)) * spatialGain(pool.spatial, buf.numberOfChannels);
-      src.connect(gain); gain.connect(this._out(pool.group));
+      gain.gain.value = effVol * spatialGain(pool.spatial, buf.numberOfChannels);
+      src.connect(gain);
+      panner = this._connectSpatial(ctx, gain, this._out(pool.group), !!pool.spatial, pan);
       if (oldest) oldest.pop();
-      acquired = this.limiter.tryAcquire(now, unitKey, url, Infinity);
+      acquired = this.limiter.tryAcquire(now, unitKey, url, Infinity, { skipGaps: true });
       if (!acquired) { end(); return; }
       voices.push(voice); this.poolVoices.set(pool.id, voices);
       src.onended = end;
@@ -2231,7 +2310,7 @@ export class AudioManager {
    *   `variants[variant]` set (tools/assets/audio.mjs ENEMY_ATTACK_VARIANTS) stands for them instead, when it has one
    * @returns {boolean} whether a unit-specific sound exists
    */
-  unit(defId, kind, unitId, skillIndex, skillActive = false, outfit = null, melee = false, variant = null) {
+  unit(defId, kind, unitId, skillIndex, skillActive = false, outfit = null, melee = false, variant = null, pan = null) {
     try {
       const pick = () => {
         const all = unitSfx(this.getManifest()?.audio?.sfx, defId, outfit);
@@ -2262,27 +2341,23 @@ export class AudioManager {
       const mix = kind === 'skill' ? null : typeof mode === 'string'
         ? (kind === 'attack' ? u?.attackMix : u?.hitMix)?.[skillIndex] : u?.mix?.[kind];
       if (!unitSoundPlays(mix, this.random())) return true;
-      const poolId = typeof mode === 'string'
-        ? (kind === 'attack' ? u?.attackPools : u?.hitPools)?.[skillIndex] : u?.pools?.[kind];
+      const poolId = kind === 'skill' && typeof own === 'string'
+        ? u?.skillPools?.[skillIndex]
+        : typeof mode === 'string'
+          ? (kind === 'attack' ? u?.attackPools : u?.hitPools)?.[skillIndex]
+          : u?.pools?.[kind];
       const params = this.getManifest()?.audio?.sfx?.pools?.[poolId];
       const pool = params ? { ...params, id: poolId } : null;
       // (fork) its mixer group: an attack / hit's is in its pool; a skill's in skillGroups, a die / born's in groups
       const group = kind === 'skill' && typeof own === 'string' ? u?.skillGroups?.[skillIndex] : u?.groups?.[kind];
-      // (fork) a singing skill (SONG_SKILLS): the battle sounds step back while its song plays
-      const song = kind === 'skill' && typeof own === 'string' && SONG_SKILLS[defId]?.includes(skillIndex);
-      this._play(this._variant(url, poolId), { volume: unitGain(UNIT_BASE_GAIN, mix), limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, song });
-      // (fork) the running skill's attack may sound again after its swing (attackAlso: 圣约送葬人's Sanrio S2 shot)
-      // — once per swing: an attack on several targets is one 'atk' per target, so it keeps the unit cooldown the swing has.
-      // (fork) An enemy's normal attack: the fire / release banks of the same attack (`attackNext`: 假想敌：铳's shot
-      // after its charge), with the swing [ASSUMED: at once — the sim's 'atk' is already the release]
-      // (fork, enemy sound leftovers job 1) …and an enemy's impact the other banks of it (`hitNext`: 潜水员's splash with
-      // its arrow, 腐败骑士's splash blade with its axe)
+      const resolvedPan = pan ?? this._panOf(unitId);
+      this._play(this._variant(url, poolId), { volume: unitGain(UNIT_BASE_GAIN, mix), baseVolume: UNIT_BASE_GAIN, limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, pan: resolvedPan });
       const also = kind === 'hit' ? (typeof mode === 'string' ? null : u?.hitNext)
         : kind !== 'attack' ? null : typeof mode === 'string' ? u?.attackAlso?.[skillIndex] : u?.attackNext;
       const alsoKey = `${unitId}:${kind === 'hit' ? 'hitAlso' : 'attackAlso'}`, at = typeof performance !== 'undefined' ? performance.now() : Date.now();
       if (Array.isArray(also) && !this.limiter.cooling(at, alsoKey)) {
         this.limiter.lastByUnit.set(alsoKey, at);
-        this._playParts({ also }, unitGain(UNIT_BASE_GAIN, mix));
+        this._playParts({ also }, unitGain(UNIT_BASE_GAIN, mix), resolvedPan);
       }
       return true;
     } catch { return false; }
@@ -2725,14 +2800,18 @@ export class AudioManager {
           const turnHit = src.side === 'enemy' ? this.turnHit.get(e[1]) ?? null : null;
           if (turnHit) this.turnHit.delete(e[1]);
           if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, outfit: src.outfit ?? null, at: now, skillIndex: st.sIdx, skillActive: st.sOn, melee: st.melee, form: st.form, turnHit });
-          if (!cast) this._swing(src, e[1], st);
+          if (!cast && src.swingBatch !== this.evBatch) {
+            src.swingBatch = this.evBatch;
+            this._swing(src, e[1], st);
+          }
           // (fork) the running skill's strike (`attackOn`, its ON_ABILITY_ON bank: 锏 S1's p_atk_blkswrdphyc_d), once per
           // strike — every target of one hit is an 'atk' of the same batch
           const on = st.sOn && Number.isInteger(st.sIdx) && src.strikeBatch !== this.evBatch
             ? unitSfx(this.getManifest()?.audio?.sfx, src.def, src.outfit)?.attackOn?.[st.sIdx] : null;
           if (Array.isArray(on)) {
             src.strikeBatch = this.evBatch;
-            for (const p of on) if (typeof p?.url === 'string') this._playBank(p.url, p.pool, NOTE_GAIN);
+            const pan = this._panOf(e[1]);
+            for (const p of on) if (typeof p?.url === 'string') this._playBank(p.url, p.pool, NOTE_GAIN, pan);
           }
         } else if (kind === 'atkCast') {
           // (fork, 2026-12-12) an attack cast starts (['atkCast', id, windUp, targetId, kind?], server/sim/ai.js): its swing
@@ -2754,8 +2833,8 @@ export class AudioManager {
           if (!by || !IMPACT_TYPES.has(e[3])) continue;
           this.lastAttacker.delete(e[1]); // one impact per attack
           if (!(now - by.at <= IMPACT_WINDOW_MS)) continue;
-          if (by.turnHit) this._castParts(by.turnHit);
-          else this.unit(by.def, 'hit', `h${e[1]}`, by.skillIndex ?? undefined, by.skillActive, by.outfit, !!by.melee, this._hitVariant(by, e[3]));
+          if (by.turnHit) this._castParts(by.turnHit, 0, this._panOf(e[1]));
+          else this.unit(by.def, 'hit', `h${e[1]}`, by.skillIndex ?? undefined, by.skillActive, by.outfit, !!by.melee, this._hitVariant(by, e[3]), this._panOf(e[1]));
         } else if (kind === 'heal') {
           this.battle('heal', { unitKey: `heal:${e[1]}`, volume: 0.8 }); // (fork) the bank's own volume 0.8, on the mixer
         } else if (kind === 'skill' && e[2]) {
@@ -2763,7 +2842,10 @@ export class AudioManager {
           if (u) {
             // the running skill's own swing / impact (`attacks` / `hits`, header) follow this flag
             u.skillActive = true;
-            this.unit(u.def, 'skill', e[1], u.skillIndex ?? undefined, false, u.outfit);
+            const hasSting = !!(e[3] && typeof e[3] === 'object'
+              && Number.isInteger(u.skillIndex)
+              && unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.stings?.[u.skillIndex]);
+            if (!hasSting) this.unit(u.def, 'skill', e[1], u.skillIndex ?? undefined, false, u.outfit);
             // (fork) a cast cue (the sim's skill `cue`, 丰川祥子): the skill's sting, and its held loop
             if (e[3] && typeof e[3] === 'object') this._sting(e[1], u, e[3]);
             this._skillEdge(e[1], u, true);
@@ -2792,7 +2874,7 @@ export class AudioManager {
           if (u) u.skillActive = false;
           this.pendingSkill.delete(e[1]);
           this._stopStingLoop(e[1]);
-          if (was) this._skillEdge(e[1], u, false);
+          if (was && !u?.dead) this._skillEdge(e[1], u, false);
         } else if (kind === 'cast') {
           // (fork, enemy sound audit) an enemy's skill cast ['cast', id, slot, dur?, clip?]: that skill's own start sounds
           this._enemyCast(e[1], e[2] | 0);
@@ -2804,6 +2886,7 @@ export class AudioManager {
           this._stopStingLoop(e[1]);
           const u = this.units.get(e[1]);
           if (!u) continue;
+          u.dead = true;
           const consumed = this.consumed.delete(e[1]);
           const m = this.getManifest();
           const url = deathSfxUrl(m, u, { consumed, reason: typeof e[2] === 'string' ? e[2] : null });
@@ -2844,7 +2927,7 @@ export class AudioManager {
           if (!unitSoundPlays(mix, this.random())) continue;
           this._playUnitUrl(url, own ? `${e[1]}:born` : 'deploy', own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', url, u.outfit));
         } else if (kind === 'fx' && e[1] === 'note') {
-          if (e[4] && typeof e[4] === 'object') this._noteSound(e[4]);
+          if (e[4] && typeof e[4] === 'object') this._noteSound(e[4], e[2], e[3]);
         } else if (kind === 'fx' && e[1] === 'fever') {
           if (e[4] && e[4].on) this.feverStart();
         } else if (kind === 'fx' && e[1] === 'buffLayers') {
@@ -2878,7 +2961,7 @@ export class AudioManager {
             // only a planned event sound replaces the rest (Yuri's moments still play for an enemy without one)
             if (url) { this._playUnitUrl(url, `${ex.from ?? uid}:${evName}`, 0.8); continue; }
           }
-          if (ex && typeof ex === 'object' && ex.id != null) this._fxSound(e[1], ex);
+          if (ex && typeof ex === 'object' && ex.id != null) this._fxSound(e[1], ex, e[2], e[3]);
           // a summon used up by its own effect (香槟炸弹 exploding: `consumed`): its impact sound now, no death sound
           if (!ex || typeof ex !== 'object' || !ex.consumed || ex.id == null) continue;
           const u = this.units.get(ex.id);

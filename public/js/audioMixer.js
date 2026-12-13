@@ -10,7 +10,7 @@
 // line pushes the normal battle sounds down). The settings sliders drive the three `~…_VolumeControl` groups.
 // Left out: the Lowpass 22000 Hz / dry reverb (no-ops in Default), the Fx_BattlenoUI underwater bus (its sends sit at
 // −80 dB outside the Underwater_noUI snapshot), the snapshots (none is used by this mode), Music's Duck Volume (its
-// sidechain is the gacha Cards_Pad group only).
+// sidechain is the gacha Cards_Pad group only). No custom song ducking: matches official Arknights Fever mix.
 
 /** dB → linear gain. */
 export const dbToGain = (db) => 10 ** (db / 20);
@@ -70,25 +70,14 @@ export const MIXER_COMPRESSORS = Object.freeze({
 const COMP_RATIO = 4;
 
 /**
- * A mono clip of a 3D bank (audio_data `is2D: false`; manifest pools[id].spatial) plays this much lower (dB). The client
- * plays those banks with spatialBlend 1 (UnityAudioPlayback._UpdateSoundProperties); its distance rolloff is negligible
- * (linear 1–500 from a listener at the camera), but Unity pans a 3D source between the speakers. [ASSUMED] constant-power
- * pan of a centred source, −3 dB per channel (the pan law sits in Unity's native engine, not in the game code); Web Audio
- * plays a mono buffer at full level on both. Stereo clips and 2D banks keep their level.
+ * A mono clip of a 3D bank (audio_data `is2D: false`; manifest pools[id].spatial) is panned in Web Audio through a
+ * StereoPannerNode (public/js/audio.js). W3C equal-power panning naturally applies cos((pan+1)/2 * pi/2) = −3.01 dB
+ * per channel at center (pan = 0) and 0 dB for stereo buffers, matching Unity/FMOD constant-power 3D panning without
+ * an extra flat gain trim here.
  */
-export const MONO_3D_DB = -3;
-/** The gain for a buffer of `channels` channels on a bank with `spatial` set (MONO_3D_DB). */
-export const spatialGain = (spatial, channels) => (spatial && channels === 1 ? dbToGain(MONO_3D_DB) : 1);
-
-/**
- * (fork, owner 2026-10-18 — a deliberate deviation, NOT in the client) While a song plays (the Fever song, a bard
- * skill's singing: AudioManager SONG_SKILLS) the song carries over the battle: these groups go down by `db` (attack /
- * release s) and the song itself plays `boost` dB louder (AudioManager songGain), split so neither moves far (owner:
- * a 6 dB duck alone made the battle drop too much). Other music, alerts, stings, UI and voices keep their level.
- */
-export const SONG_DUCK = Object.freeze({ db: -3, boost: 3, attack: 0.3, release: 1, groups: Object.freeze(['FX_Battle_Normal', 'FX_Battle_SAtk', 'FX_Battle_Boss']) });
-/** The song's own gain (SONG_DUCK.boost). */
-export const songGain = () => dbToGain(SONG_DUCK.boost);
+export const MONO_3D_DB = 0;
+/** Extra linear gain trim for spatial buffers (1: StereoPannerNode already applies the −3.01 dB center law to mono). */
+export const spatialGain = () => 1;
 
 /** FX_Battle_Normal's Duck Volume, sidechain = the Voice group (thr dB, ratio, attack / release s, knee dB, sc mix). */
 export const VOICE_DUCK = Object.freeze({ threshold: -16.5, ratio: 2.58, attack: 0.1, release: 0.3, knee: 10, mix: 0.81 });
@@ -116,10 +105,9 @@ export class AudioMixer {
    */
   constructor(ctx, destination) {
     this.ctx = ctx;
-    /** @type {Map<string, { in: GainNode, out: AudioNode, duck?: GainNode, comp?: DynamicsCompressorNode, song?: GainNode }>} */
+    /** @type {Map<string, { in: GainNode, out: AudioNode, duck?: GainNode, comp?: DynamicsCompressorNode }>} */
     this.groups = new Map();
     this.voices = 0;
-    this.songs = 0;
     this.duckTimer = null;
     this.duckDb = 0;
     // parents first: MIXER_GROUPS lists every parent before its children
@@ -139,10 +127,6 @@ export class AudioMixer {
         comp.attack.value = c.attack; comp.release.value = c.release;
         out.connect(comp); out = comp;
         node.comp = comp;
-      }
-      if (SONG_DUCK.groups.includes(name)) {
-        node.song = ctx.createGain();
-        out.connect(node.song); out = node.song;
       }
       node.out = out;
       out.connect(parent ? this.groups.get(parent).in : destination);
@@ -193,52 +177,6 @@ export class AudioMixer {
     this.duckDb = red;
     // nothing playing and back at full level: stop polling
     if (this.voices === 0 && red === 0) { clearInterval(this.duckTimer); this.duckTimer = null; }
-  }
-
-  /**
-   * Where a song plays when its bank names `group`: the group's own input, unless the group sits under a SONG_DUCK group
-   * (魔王 S3's song is on Battle_P_SAtk): then a node with the same levels down to that group, fed past its duck into
-   * its parent, so the song never ducks itself (and skips that group's compressor, if it has one).
-   */
-  songInput(group, fallback = 'FX_Battle_Normal') {
-    const name = this.groups.has(group) ? group : fallback;
-    let db = 0;
-    for (let n = name; n; n = MIXER_GROUPS[n][0]) {
-      db += MIXER_GROUPS[n][1];
-      if (!SONG_DUCK.groups.includes(n)) continue;
-      this.songBypass ??= new Map();
-      let g = this.songBypass.get(name);
-      if (!g) {
-        g = this.ctx.createGain();
-        g.gain.value = dbToGain(db);
-        g.connect(this.groups.get(MIXER_GROUPS[n][0]).in);
-        this.songBypass.set(name, g);
-      }
-      return g;
-    }
-    return this.input(name, fallback);
-  }
-
-  /** A song started / ended (SONG_DUCK): the battle groups stay down while any plays. */
-  songStart() {
-    this.songs += 1;
-    if (this.songs === 1) this._songRamp(true);
-  }
-
-  songEnd() {
-    if (this.songs === 0) return;
-    this.songs -= 1;
-    if (this.songs === 0) this._songRamp(false);
-  }
-
-  _songRamp(down) {
-    const t = this.ctx.currentTime;
-    for (const name of SONG_DUCK.groups) {
-      const p = this.groups.get(name)?.song?.gain;
-      if (!p) continue;
-      p.cancelScheduledValues(t);
-      p.setTargetAtTime(down ? dbToGain(SONG_DUCK.db) : 1, t, (down ? SONG_DUCK.attack : SONG_DUCK.release) / 3);
-    }
   }
 
   dispose() {
