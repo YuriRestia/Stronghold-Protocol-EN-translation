@@ -911,6 +911,7 @@ export class UnitView {
     this.barrier = 0;             // the 屏障 HP it holds (sync; b.snap `sh`): drawn over its HP bar
     this.motes = null;            // 魔王's orbiting 「微尘」: { n, wide } | null (sync; b.snap `motes`, render/motes.js)
     this.moteRing = null;
+    this.tiles = null;            // (fork) [[row, col, n]…] the stacks its ability keeps on tiles (sync; b.snap `tiles`: 圣聆初雪's 积雪)
     this.officialMotes = false;   // (fork) the official layer draws the motes (render/vfx/motefx.js): no sprite ring then
     this.layers = 0;              // hit-negating 护盾 layers (sync; b.snap `layers`: the official layer effect, vfx/talentfx.js)
     this.charges = null;          // [stored, maximum] of a charge skill (sync; b.snap `charges`: vfx/skillfx.js)
@@ -1452,6 +1453,7 @@ export class UnitView {
     this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
     this.fever = s.fever || null;   // [fill 0..1, active] — the Ave Mujica Fever gauge (b.snap `fever`, 丰川祥子)
     this.motes = s.motes && s.motes.n > 0 ? s.motes : null;
+    this.tiles = s.tiles || null;   // (fork) [[row, col, n]…] its ability's tile stacks (b.snap `tiles`, render/vfx/tilefx.js)
     this.coins = s.coins || null;
     this.st = s.st || null;
     this.barrier = s.sh > 0 ? s.sh : 0;

@@ -224,6 +224,27 @@ test('圣聆初雪: snow damages walking enemies (75 % ATK) and slows them; S3 l
   checkInvariants(h.b);
 });
 
+test('圣聆初雪: b.snap tiles lists her snowed tiles with their layers (display only, snapshot.js tileStackView)', () => {
+  const h = battle({ units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 5 }], enemies: [] });
+  const u = h.unit('chess_char_6_02_a');
+  const row = () => (h.b.snapshot().tiles || []).find((e) => e[0] === u.id);
+  h.step();
+  const snow = u.mem.snow;
+  assert.ok(h.runUntil(() => snow.size > 0, 15), 'a layer laid');
+  const first = row();
+  assert.ok(first, 'a snapshot row once she laid a layer');
+  assert.equal(first[1].length, snow.size, 'one entry per snowed tile');
+  for (const [r, c, n] of first[1]) {
+    assert.ok(Number.isInteger(r) && Number.isInteger(c) && n >= 1, 'whole row, col and layers');
+    assert.equal(snow.get(r * 21 + c), n, 'the layers the sim holds on that tile');
+  }
+  const L0 = Math.max(...first[1].map((x) => x[2]));
+  h.run(u.def.talents[0].bb.interval + 0.1);
+  assert.ok(Math.max(...row()[1].map((x) => x[2])) > L0, 'the next lay adds a layer');
+  snow.clear();
+  assert.equal(row(), undefined, 'no row without snow');
+});
+
 test('圣聆初雪: S3 诱导 — enemies in range become unblockable and WALK (own speed) next to her for attract_time, then resume', () => {
   const h = battle({
     units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 4, carryState: { sp: 56 } }],

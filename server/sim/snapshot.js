@@ -19,7 +19,7 @@
 // ally's = 隐匿 / 迷彩 whatever it blocks.
 
 import { UF, ANIM } from '../../shared/constants.js';
-import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME } from './constants.js';
+import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME, COLS } from './constants.js';
 import { enemyStealthed } from './targeting.js';
 import { STATUS } from './buffs.js';
 
@@ -333,6 +333,30 @@ export function moteView(u) {
 
 /** Upper bound of the mote count a snapshot may carry (the sim's own caps: 3, six while S2 runs). */
 export const MOTE_MAX = 9;
+
+/**
+ * (fork) `tileStackView(u)` = the stacks an ability of the unit keeps on field tiles: `[[row, col, n], …]` (n ≥ 1, at
+ * most TILE_STACK_MAX rows, in the unit's own order), null without any. 圣聆初雪's T1 无垠的雪景: the 积雪 layers of each
+ * snowed tile (kits/ops/chess_char_6_02-sbell2.js sets `unit.tileStacks`, a Map tile key → layers, read when the
+ * snapshot is taken). Display only: render/vfx/tilefx.js plays on each tile the official ground effect its layer count
+ * picks (the client's AttachListenerToTileAbility `_effectSettings`); no sim state reads it and the golden canon leaves
+ * it out.
+ */
+export function tileStackView(u) {
+  if (typeof u.tileStacks !== 'function') return null;
+  const m = u.tileStacks();
+  if (!m || !m.size) return null;
+  let out = null;
+  for (const [k, n] of m) {
+    if (!(n >= 1) || !Number.isInteger(k)) continue;
+    (out || (out = [])).push([(k / COLS) | 0, k % COLS, Math.floor(n)]);
+    if (out.length >= TILE_STACK_MAX) break;
+  }
+  return out;
+}
+
+/** Upper bound of the tile rows one unit's `tiles` entry carries: every tile of the 19 × 21 field. */
+export const TILE_STACK_MAX = 399;
 
 /** Units included in a snapshot: deployed & visible, plus recently dead ones (DIE animation). */
 export function snapshotUnits(units, t) {

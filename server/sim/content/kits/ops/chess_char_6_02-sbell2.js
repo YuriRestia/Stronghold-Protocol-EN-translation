@@ -74,6 +74,9 @@ function sbell2(bb, chess, def) {
       const slow = num(t0.move_speed), scale = num(t0.talent_magic_scale);
       const snow = new Map();
       unit.mem.snow = snow;
+      // (fork) display only: the layers of each snowed tile for b.snap `tiles` (snapshot.js tileStackView), where the
+      // client plays the official ground effect the layer count picks (render/vfx/tilefx.js)
+      unit.tileStacks = () => snow;
       const last = new WeakMap();
       let acc = 0, dotAcc = 0;
       const lay = () => {
