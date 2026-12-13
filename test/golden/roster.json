@@ -1131,8 +1131,8 @@
         "enemy_9007_acelem": [1,1,0,1039,34560]
       },
       "hooks": [1,191,5740,841,833,1285,1584,267,179,181,39,36,154,35516,1961,182,174,0,1,187,3,1,0],
-      "events": {"atk":862,"bounty":6,"cast":70,"deploy":17,"die":181,"dmg":1299,"engage":11,"fx":392,"heal":76,"layer":3,"rate":54,"skill":77,"spawn":188,"status":771},
-      "fx": {"airstrike":38,"beam":7,"burst":1,"cleanse":4,"displace":69,"dp":3,"drone":126,"droneLock":35,"drones":3,"emergency":5,"explode":3,"finale":2,"garrison":3,"link":14,"scorchBurst":7,"shot":43,"slash":8,"steal":4,"summon":3,"sunBurst":2,"talent":4,"teleport":7,"undying":1},
+      "events": {"atk":862,"bounty":6,"cast":70,"deploy":17,"die":181,"dmg":1299,"engage":11,"fx":394,"heal":76,"layer":3,"rate":54,"skill":77,"spawn":188,"status":771},
+      "fx": {"airstrike":38,"beam":7,"blkkgtDash":2,"burst":1,"cleanse":4,"displace":69,"dp":3,"drone":126,"droneLock":35,"drones":3,"emergency":5,"explode":3,"finale":2,"garrison":3,"link":14,"scorchBurst":7,"shot":43,"slash":8,"steal":4,"summon":3,"sunBurst":2,"talent":4,"teleport":7,"undying":1},
       "snaps": "fe2c017a 6dbfacc0 60d5a310 b4fa4cbc 5a01d20a 5fa3d98d 8b3e3397 5ab71cc6 868bd9f7 680cc888 1a2ec1e5 44ccc414 65b5edb5 284009f6 009489e0 642f43ce e3fd8027 4d1366de b2c44965 e1e21cfd"
     },
     "roster-018": {
@@ -1284,8 +1284,8 @@
         "enemy_9009_acfort": [1,1,0,2756,68797]
       },
       "hooks": [1,128,5837,761,761,2462,2846,584,111,115,33,28,94,19912,1660,67,108,0,1,111,2,6,0],
-      "events": {"atk":1097,"bounty":6,"cast":1,"deploy":20,"die":115,"dmg":2644,"engage":9,"fx":606,"heal":363,"layer":2,"rate":81,"skill":61,"spawn":123,"status":475},
-      "fx": {"airstrike":29,"aoe":9,"beam":24,"blink":2,"bombard":11,"bombardShell":11,"burst":6,"displace":34,"drone":325,"droneLock":64,"drones":3,"extraAttack":7,"finale":5,"garrison":2,"garrisonGrant":1,"link":15,"radiantSword":3,"shot":1,"slash":20,"steal":2,"summon":3,"sunBurst":2,"talent":3,"teleport":24},
+      "events": {"atk":1097,"bounty":6,"cast":1,"deploy":20,"die":115,"dmg":2644,"engage":9,"fx":614,"heal":363,"layer":2,"rate":81,"skill":61,"spawn":123,"status":475},
+      "fx": {"airstrike":29,"aoe":9,"beam":24,"blink":2,"blkkgtDash":5,"blkkgtPull":3,"bombard":11,"bombardShell":11,"burst":6,"displace":34,"drone":325,"droneLock":64,"drones":3,"extraAttack":7,"finale":5,"garrison":2,"garrisonGrant":1,"link":15,"radiantSword":3,"shot":1,"slash":20,"steal":2,"summon":3,"sunBurst":2,"talent":3,"teleport":24},
       "snaps": "af8a95ce 5372b937 88edb211 641e0e55 8a601787 23dcf50a b616b564 c3bf3fcf cd6201a9 22c48470 7d197297 d6540e48 7aeae603 41035de0 f0b7246c b7c35eec 1c42780b 15c58daf 0f6d4e22 14482250"
     },
     "roster-020": {
