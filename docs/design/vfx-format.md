@@ -511,7 +511,12 @@ stretched length; 1,754 stretched renderers have |pivot| > 0.2, and the largest 
 `chen_skill_02_start` `renwu_01` (2.77) — 1,291 renderers of 661
 prefabs set one — the remake moved the particle the other way before 0.3.1, and skipped it on a stretch, history §34.6), `m_Flip` (0…1: the share of particles mirrored per axis), `m_AllowRoll`; mesh particles:
 `m_Mesh`, `m_Mesh1…3` (`{mesh}` or null), `m_MeshDistribution` (0 uniform, 1 by `m_MeshWeighting*`), `m_MaskInteraction`;
-`materials[0]` draws the particles, `materials[1]` the TrailModule's trails.
+`materials[0]` draws the particles, `materials[1]` the TrailModule's trails. Render mode `none` (5) draws no particles
+but still draws their trails (Unity: "Do not render particles", for the Trails or Lights modules [src: Unity
+ScriptReference ParticleSystemRenderMode.None]): trail-only systems, such as the two lightning ribbons
+`shandian_tuowei` that are 洛洛's attack bolt `rockr_attack_trail_01` (440 of the 10,441 extracted prefabs have one
+[src: Dev 124's scan of public/assets/local/fx/prefabs, 2026-12-13]). (fork, 2026-12-13) Before, the runtime skipped
+the trails of such a renderer with its particles, and those bolts flew invisible.
 
 Custom vertex streams: `m_UseCustomVertexStreams` and `vertexStreams` (names; `m_VertexStreams` the ids). Only when
 `m_UseCustomVertexStreams` is true does the list apply; otherwise the shader gets Unity's default streams Position,
@@ -1518,7 +1523,10 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   S2 / S3, Leizi the Thunderbringer S1, Ascalon S2, Тоска S1–S3, Lumen S2, Mon3tr S1, Haruka (S1's bubble), Philae S2,
   Minimalist S2, Schwarz, Vulpisfoglia S3, Gnosis S2, Civilight Eterna S2, Executor the Ex Foedere S3, Muelsyse S3,
   Ch'en the Holungday S2, Ch'en the Dawnstreak S2, Angelina the Mellow Wish S3, Silence the Paradigmatic S3, Bellone,
-  Caper S1, Nearl the Radiant Knight S3, Lessing S2. Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
+  Caper S1, Nearl the Radiant Knight S3, Lessing S2. (fork, 2026-12-13) Rockrock S2's overload buff
+  `rockr_s_2[overload]` (`self`: its loop `rockr_skill_02_buff_f_02_x` from the overload at half duration, its
+  ON_BUFF_FINISH burst `rockr_stun_01` / `_02` as it ends; before, the loop ran from the cast and the burst played at
+  every S2 end). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
   lands on the card its graph names by uid — no sim counterpart). [ASSUMED]: Caper S1's ratio (the template's
   `_spRatio` is 0: the strike ready), Nearl the Radiant Knight S3's card buff (不畏苦暗's combo).
 * **The procedural looks the official layer stands for** (round 46, the official-effects audit's R10 / R11; history
