@@ -1248,6 +1248,13 @@ file) draws one file by weight at every play (`audio.js _variant`, unit sounds a
 SoundFXBank does [src: official audio_data soundFXBanks sounds[].weight]: 锏's normal swing `_n_1` / `_n_2` half and
 half, 塑心's three swings and hits, 维娜·维多利亚's two slashes and impacts, 15 pools; before, only the first file ever
 rang. A URL that is not one of its bank's files (an outfit's replacement) plays as it is.
+(fork, 2026-12-13) 流星: a projectile's own hit bank (the client's ON_PROJECTILE_HIT / _REACH of that projectile) rings
+when the official effects draw its arrival (`projHits`, plan.mjs PROJECTILE_HIT_BANKS → `audio.js projectileHit`, from
+`wiring.js _arrive`; effects off: none): her arrow `p_imp_arrow_n`, S1's and S2's `p_imp_arrow_h`. Her bow's release
+stays her attack's ON_ABILITY_HIT (`p_atk_arrow_n`, the unit `hit`: the sim lands her shot in its release tick), and S2's
+release, ON_ABILITY_HIT of skchr_shotst_2, is keyed to each S2 arrow's own art (`keySounds` projectile_shotst_s2), so it
+rings with the drawn volley [src: official CN audio_data soundFXBanks]. Before, her arrows landed silently. Her S1's
+release (`attacks` 0, ON_ABILITY_ON of skchr_shotst_1) rings with the attack cast like every swing (above): not changed.
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill

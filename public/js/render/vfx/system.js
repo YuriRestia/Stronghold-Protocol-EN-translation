@@ -135,6 +135,8 @@ export class OfficialFx {
     this.glr = null;
     /** (fork) (key) => void at every spawn of a known effect, before the caps (render/app.js: audio.js fxKey) */
     this.onSpawn = null;
+    // (fork, 2026-12-13) (projectile key, shooter id) → its hit sound (render/app.js → audio.js projectileHit)
+    this.onProjectileHit = null;
     this.unsupported = false;
     this.tier = TIERS.includes(ctx.tier) ? ctx.tier : 'off';
     this.effects = [];

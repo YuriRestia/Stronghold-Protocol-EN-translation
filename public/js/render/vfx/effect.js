@@ -125,6 +125,13 @@ export function compileEffect(desc, lib = {}) {
         // [ASSUMED] Scoped painter-order mapping, not a reconstruction of Unity's full transparent sorting.
         unitBack: def.key === 'cetsyr_skill_03_buff_01' && nd.name === 'beijing_01' };
     }
+    // (fork, 2026-12-13) a SpriteRenderer: its sprite's quad (fx.py Exporter.sprite: the FullRect mesh, the sprite's
+    // texture bound to _MainTex in its material copies) drawn as a mesh — 流星's arrow, 普罗旺斯's bolt
+    if (nd.spriteRenderer && nd.spriteRenderer.sprite && typeof nd.spriteRenderer.sprite.mesh === 'string') {
+      const r = nd.spriteRenderer;
+      def.mesh[i] = { enabled: r.m_Enabled !== false && r.m_Enabled !== 0, mesh: r.sprite.mesh,
+        order: num(r.m_SortingOrder, 0), layer: num(r.m_SortingLayer, 0), mats: Array.isArray(r.materials) ? r.materials : [] };
+    }
     if (nd.skinnedMeshRenderer) {
       const r = nd.skinnedMeshRenderer;
       def.skinned[i] = { enabled: r.m_Enabled !== false && r.m_Enabled !== 0, mesh: meshRef(r.m_Mesh),
@@ -257,6 +264,10 @@ export function compileEffect(desc, lib = {}) {
   def.delayToFinish = Math.max(0, num(pe._delayToFinish, 0));
   def.maxLifetime = num(pe._maxLifetime, -1);
   def.isLoop = on(pe._isLoop);
+  // (fork, 2026-12-13) a projectile's own prefab (index.json projectiles[k].body: its root carries the projectile class,
+  // SimpleProjectile …): its art is there for as long as the shot flies, until the wiring stops it at the hit
+  def.body = (Array.isArray(nodes[0]?.behaviours) ? nodes[0].behaviours : []).some((b) => /Projectile$/.test(String(b?.class || '')));
+  if (def.body) def.isLoop = true;
   // (fork) ParticleEffect `_usePlaybackSpeed` / `_limitedPlaybackSpeed`: it follows its ability's playback speed, capped
   // (−1 = no cap) — Effect.setPlayback
   def.usePlaybackSpeed = on(def.pe?._usePlaybackSpeed);

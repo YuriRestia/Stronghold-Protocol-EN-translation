@@ -402,6 +402,23 @@ const UNIT_SOUND_BANKS = Object.freeze({
   char_1015_aglna2: Object.freeze({ born: 'battle.ON_PLAY_ANIMATION.aglna2_born' }),
 });
 /**
+ * (fork, 2026-12-13) An operator's projectiles' own hit sounds, by projectile key (manifest `projHits`): the client rings a
+ * projectile's ON_PROJECTILE_HIT / _REACH bank when that projectile reaches its target, which public/js/audio.js
+ * projectileHit plays at the official effects' drawn arrival (render/vfx/wiring.js _arrive). 流星: her normal arrow
+ * (projectile_arrow, p_imp_arrow_n), S1's (projectile_shotst_s1) and S2's (projectile_shotst_s2, p_imp_arrow_h). Her
+ * bow's release stays her attack's ON_ABILITY_HIT (p_atk_arrow_n, the unit `hit`): the sim lands her shot in its release
+ * tick, so that moment is the release [src: official CN audio_data soundFXBanks battle.ON_PROJECTILE_HIT.projectile_arrow,
+ * battle.ON_PROJECTILE_REACH.projectile_shotst_s1 / _s2, battle.ON_ABILITY_HIT.char_126_shotst.attack; fx index.json
+ * units.char_126_shotst modes[0].attack.projectileKey, skills.skchr_shotst_1 / _2 abilities[0].projectileKey]
+ */
+const PROJECTILE_HIT_BANKS = Object.freeze({
+  char_126_shotst: Object.freeze({
+    projectile_arrow: 'battle.ON_PROJECTILE_HIT.projectile_arrow',
+    projectile_shotst_s1: 'battle.ON_PROJECTILE_REACH.projectile_shotst_s1',
+    projectile_shotst_s2: 'battle.ON_PROJECTILE_REACH.projectile_shotst_s2',
+  }),
+});
+/**
  * (fork) A skill's own swing / impact by skill index where the mode pick misses it (assignSkillModeSfx): a bank name, or
  * null — no impact at all while the skill runs (`quietHits`); an `attack` null drops the skill's own swing (the normal one
  * plays). 蕾缪安 S1 / S2: their projectiles' hits; S2's normal
@@ -513,6 +530,13 @@ const CLEMNT_S3_STRIKES = Object.freeze([0, 1, 2].flatMap((n) => [
   Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_reach_audio', after: 1 + n }),
 ]));
 const OPERATOR_KEY_SOUND_BANKS = Object.freeze({
+  // (fork, 2026-12-13) 流星 S2: the skill's RangedAttack casting on its targets is its ON_ABILITY_HIT (p_imp_arrow_h / _n),
+  // as each arrow leaves — keyed to the arrow's own art, projectile_shotst_s2 (the projectile's sprite body, born with
+  // the arrow and hers alone), so it rings with the drawn volley, not ahead of it [src: official CN audio_data
+  // soundFXBanks battle.ON_ABILITY_HIT.skchr_shotst_2; fx index.json skills.skchr_shotst_2 abilities[0].projectileKey]
+  char_126_shotst: Object.freeze({
+    projectile_shotst_s2: 'battle.ON_ABILITY_HIT.skchr_shotst_2',
+  }),
   char_4231_clemnt: Object.freeze({
     clemnt_skill_02_bullet_01: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_lr',
     clemnt_skill_02_bullet_02: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_ud',
@@ -1429,6 +1453,16 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
         if (lead) keySounds[key] = also.length ? { ...lead, also } : lead;
       }
       if (Object.keys(keySounds).length) u.keySounds = keySounds;
+    }
+    // (fork, 2026-12-13) its projectiles' own hit sounds (PROJECTILE_HIT_BANKS; public/js/audio.js projectileHit, at the
+    // drawn arrival)
+    if (PROJECTILE_HIT_BANKS[id]) {
+      const projHits = {};
+      for (const [pk, spec] of Object.entries(PROJECTILE_HIT_BANKS[id])) {
+        const [lead] = soundParts(spec);
+        if (lead) projHits[pk] = lead;
+      }
+      if (Object.keys(projHits).length) u.projHits = projHits;
     }
     if (quietHits.length) u.quietHits = literal(quietHits);
     // (fork) an entry may list several banks (all play at that edge): the first is the entry, the others its `more`
