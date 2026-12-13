@@ -33,16 +33,6 @@ export const TILE_STACK_FX = Object.freeze({
   ]),
 });
 
-/** The stage crate (阻隔工事), whose tile keeps snow. */
-const CRATE_KEY = 'trap_1105_accrate';
-
-/**
- * A crate's tile height: the crate rewrites its tile's height (not its height type), and the ground effects follow it
- * (FollowTileHeight) [src: official pkgrps/btl_pfb_tokens_4.ab trap_1105_accrate TokenMode `_rewriteTileHeight` 1,
- * `_rewriteHeight` 0.4, `_rewriteTileHeightType` 0].
- */
-export const CRATE_TILE_H = 0.4;
-
 /** The effect key of the highest row of `rows` whose threshold `n` reaches, or null (n below the first). */
 export function stackKey(rows, n) {
   let key = null;
@@ -63,26 +53,21 @@ export class TileFx {
   }
 
   /**
-   * Ground z (Unity battle frame) of tile (row, col): the board's height there, as FollowTileHeight keeps it, raised to
-   * a standing crate's tile height (`crates`: the 'row,col' slots of live crates).
+   * Ground z (Unity battle frame) of tile (row, col): the board's height there, as FollowTileHeight keeps it
+   * [src: official GameAssembly.dll FollowTileHeight._UpdateHeight 0x12b6000]. A standing crate (`trap_1105_accrate`) has
+   * `_rewriteTileHeightType` 0, so `Tile.RefreshTileOptionsViaToken` skips `_rewriteHeight` and leaves its tile at
+   * ground height (the opaque crate occludes ground snow underneath it via the depth buffer while standing).
    */
-  _ground(row, col, crates) {
+  _ground(row, col) {
     const heightAt = this.w.ofx.ctx?.heightAt;
-    let h = typeof heightAt === 'function' ? Number(heightAt(row, col)) : NaN;
-    if (!(Number.isFinite(h) && h > 0)) h = 0;
-    if (crates?.has(`${row},${col}`)) h += CRATE_TILE_H;
-    return h > 0 ? -h : 0;
+    const h = typeof heightAt === 'function' ? Number(heightAt(row, col)) : NaN;
+    return Number.isFinite(h) && h > 0 ? -h : 0;
   }
 
   sync(views) {
     const ofx = this.w.ofx;
     if (!ofx.active || !this.w.idx) { this.clear(); return; }
     const seen = new Set();
-    let crates = null;
-    for (const v of views) {
-      if (v?.info?.defId !== CRATE_KEY || v.alive === false || v.destroyed) continue;
-      (crates || (crates = new Set())).add(`${Math.round(v.y)},${Math.round(v.x)}`);
-    }
     for (const v of views) {
       const id = idOf(v);
       const list = v?.tiles;
@@ -100,7 +85,7 @@ export class TileFx {
         const key = this.w.skinKey(base, v);
         const slot = `${row},${col}`;
         here.add(slot);
-        const z = this._ground(row, col, crates);
+        const z = this._ground(row, col);
         const cur = r.tiles.get(slot);
         if (cur && cur.key === key && cur.z === z && cur.h?.alive) continue;   // the same row: not started again
         cur?.h?.stop();

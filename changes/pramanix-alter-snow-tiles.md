@@ -3,7 +3,7 @@
 ### Pramanix the Prerita's snow shows on the tiles
 
 - Pramanix the Prerita's snow now covers each snowy tile as in the game, in three looks for 1, 2 to 4 and 5 layers, and goes away when an enemy walking off the tile clears it; her Ambience Synesthesia outfit shows its own snow [src: docs/design/client.md §Official battle effects]. Before, the tiles showed no snow at all, only a brief pale circle at her feet each time she laid a layer.
-- Her snow no longer falls on shooting platforms, which count as high ground in the game; snow on a barricade crate's tile lies at the height the crate gives its tile, as in the game [src: official trap_1106_achplat and trap_1105_accrate tile settings].
+- Her snow no longer falls on shooting platforms, which count as high ground in the game; snow under a standing barricade crate stays hidden behind the crate until the crate breaks, and 3D scenery props (benches, trees, umbrellas, walls) occlude snow to the exact scene mesh without cutting into neighboring tiles [src: official trap_1106_achplat, trap_1105_accrate, Tile.RefreshTileOptionsViaToken, and docs/design/client.md §Official battle effects].
 - In her Ambience Synesthesia outfit, the frozen protection point her S2 makes now shows the outfit's own ice, as in the game [src: docs/design/client.md §Official battle effects].
 
 Kind: player

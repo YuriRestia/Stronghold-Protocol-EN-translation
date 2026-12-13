@@ -514,6 +514,30 @@ export async function createFieldView(host, options = {}) {
   function syncOfficialFx() {
     ofx.setTier(board3d ? resolveOfficialFx(settings.officialFx, ofx.available) : 'off');
   }
+  /** Keep the effects depth pre-pass synced with the opaque 3D board mesh (or 2D heightfield) and live device boxes. */
+  function syncFxGround() {
+    const boxes = [];
+    const parts = [];
+    for (const v of views.values()) {
+      if (v.info?.kind !== 'device' || v.alive === false || v.destroyed) continue;
+      const spec = v.box?.spec || v.spec;
+      if (!(spec?.size > 0 && spec?.height > 0)) continue;
+      const z = Number.isFinite(v.z) ? v.z : heightAt(Math.round(v.y), Math.round(v.x));
+      boxes.push({ x: v.x, y: v.y, z, size: spec.size, height: spec.height });
+      parts.push(
+        `${Math.round(v.x * 100)},${Math.round(v.y * 100)},${Math.round(z * 100)},${Math.round(spec.size * 1000)},${Math.round(spec.height * 1000)}`
+      );
+    }
+    const boxSig = parts.join(';');
+    const depthGeom = board3d?.depthGeometry?.();
+    if (depthGeom) {
+      ofx.setSceneDepth(depthGeom, `3d|${depthGeom.version}`);
+      ofx.setDynamicBoxes(boxes, `boxes|${boxSig}`);
+      return;
+    }
+    ofx.setSceneDepth(null, 'none');
+    ofx.setGround(heightAt, `2d|${stageRec?.id ?? ''}|${boxSig}`, boxes.length ? boxes : null);
+  }
   // (fork) the effects' index (455 KB on the wire, 8.9 MB to parse) after the board and the operators on screen: a battle
   // that starts first waits for it itself (wiring.begin)
   // (fork) A field that is already in its battle when they come in (a page opened straight into a fight — the dev sandbox,
@@ -524,7 +548,7 @@ export async function createFieldView(host, options = {}) {
     if (destroyed || !ok) return;
     syncOfficialFx();
     if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) {
-      ofx.setGround(heightAt, stageRec?.id ?? null);
+      syncFxGround();
       wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
     } else loadLater(() => (destroyed ? null : wiring.ready()));
   }, () => {});
@@ -566,7 +590,10 @@ export async function createFieldView(host, options = {}) {
     const id = st && typeof st.id === 'string' ? st.id : '';
     if (!id || !board3d) return;
     needNow(loadScenePack(assets, id)).then((scene) => {
-      if (scene && !destroyed && board3d && stageRec && stageRec.id === id) board3d.setScenePack(id, scene);
+      if (scene && !destroyed && board3d && stageRec && stageRec.id === id) {
+        board3d.setScenePack(id, scene);
+        if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) syncFxGround();
+      }
     }).catch(() => {});
   }
   function enable3d(THREE, pack) {
@@ -1682,7 +1709,7 @@ export async function createFieldView(host, options = {}) {
     // the official effects of this battle's units load now (the prep → battle switch), the board's heights for their
     // depth-tested materials
     if (ofx.active && !battleMeta.prep) {
-      ofx.setGround(heightAt, stageRec?.id ?? null);
+      syncFxGround();
       const coming = roster.map(([key]) => ({ id: `roster:${key}`, info: { id: `roster:${key}`, kind: 'enemy', side: 'enemy', defId: key } }));
       wiring.begin([...infos.values()].map((info) => ({ id: info.id, info })).concat(coming)).catch(() => {});
     }
@@ -2277,7 +2304,7 @@ export async function createFieldView(host, options = {}) {
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
-            if (!presentation.ended) wiring.tick();
+            if (!presentation.ended) { syncFxGround(); wiring.tick(); }
             ofxStep = gdt;
           }
         }

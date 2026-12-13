@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TileFx, TILE_STACK_FX, CRATE_TILE_H, stackKey } from '../../public/js/render/vfx/tilefx.js';
+import { TileFx, TILE_STACK_FX, stackKey } from '../../public/js/render/vfx/tilefx.js';
 
 const TWIN = '_ambiencesynesthesia#8';
 
@@ -66,18 +66,18 @@ test('TileFx: the same row is not started again; a new row swaps; a cleared tile
   assert.ok(w.spawned[2].stopped, 'the unit gone: every tile stops');
 });
 
-test('TileFx: snow on a crate tile lies at the crate\'s tile height 0.4, back on the ground once the crate breaks', () => {
+test('TileFx: snow on a crate tile stays at ground height while standing and after the crate breaks', () => {
   const w = fakeWiring();
   const t = new TileFx(w);
   const crate = { id: 9, info: { id: 9, defId: 'trap_1105_accrate' }, alive: true, x: 5, y: 10 };
   t.sync([view([[10, 5, 1]]), crate]);
-  assert.deepEqual(w.spawned[0].place.pos, [-5, 1, -CRATE_TILE_H]);
-  assert.equal(w.spawned[0].place.groundZ, -CRATE_TILE_H);
+  assert.deepEqual(w.spawned[0].place.pos, [-5, 1, 0]);
+  assert.equal(w.spawned[0].place.groundZ, 0);
   t.sync([view([[10, 5, 1]]), crate]);
   assert.equal(w.spawned.length, 1, 'not restarted while the crate stands');
   t.sync([view([[10, 5, 1]]), { ...crate, alive: false }]);
-  assert.ok(w.spawned[0].stopped && w.spawned.length === 2, 'the crate gone: placed again');
-  assert.deepEqual(w.spawned[1].place.pos, [-5, 1, 0]);
+  assert.equal(w.spawned.length, 1, 'ground height unchanged when the crate breaks: not restarted');
+  assert.equal(w.spawned[0].stopped, undefined);
 });
 
 test('TileFx: the outfit plays its twins; other units draw nothing', () => {
