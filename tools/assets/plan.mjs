@@ -567,6 +567,12 @@ const OPERATOR_KEY_SOUND_BANKS = Object.freeze({
     [`rockr_token_skill_02_hit_r_overload_02${twin}`, 'battle.ON_BUFF_START.rockr_s2_funnel_attack_hit_overload'],
     [`rockr_stun_01${twin}`, 'battle.ON_BUFF_START.rockr_overload_finish'],
   ]))),
+  // (fork, 2026-12-13) 泥岩 S3: her wake is SleepAura's ON_ATTACK_FINISH, which plays mudrok_skill_03_awake (its
+  // UberEffectEmitter cast row) and rings ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1 (p_skill_rockboost); keyed to that
+  // effect and its outfit twins (the kit's 'rockfall') [src: official CN audio_data soundFXBanks
+  // battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1; [uc]skills.ab skchr_mudrok_3 SleepAura `_castEffects` startEvent 6]
+  char_311_mudrok: Object.freeze(Object.fromEntries(['', '_summer#6', '_wild#10', '_ambiencesynesthesia#2'].map((twin) =>
+    [`mudrok_skill_03_awake${twin}`, 'battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1']))),
 });
 /**
  * [look key (kits/ops/op-oblvns.js), projectile suffix, custom hit trigger or null]: an attack with a target

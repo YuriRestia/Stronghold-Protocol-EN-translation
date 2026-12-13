@@ -246,6 +246,9 @@ export class FxLibrary {
   /** A compiled prefab if already loaded (else null; see load). */
   def(key) { return this.defs.get(String(key || '').toLowerCase()) || null; }
 
+  /** (fork) Whether `key` has been asked for and answered (def is then the prefab, or null for a missing one). */
+  loaded(key) { return this.defs.has(String(key || '').toLowerCase()); }
+
   /** Load and compile a prefab (with its meshes; textures load on first draw or through preload). */
   async load(key) {
     const k = String(key || '').toLowerCase();

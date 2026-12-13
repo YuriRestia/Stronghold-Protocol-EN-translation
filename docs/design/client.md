@@ -159,6 +159,26 @@ alone (§37.124).
 
 A clip that paints every slot with one colour key of white at alpha 0, on a skeleton whose setup pose is opaque and that still has another clip, is drawn at the setup alpha (`render/spine.js restoreFlatHiddenAlpha`, before the mesh is built). 卡尔顿 (`token_10073_morphs_ghost`) is the extracted case: Idle, Attack, Start and Die are that key on all 31 slots, Default (duration 0) is already opaque, and the bone curves still move. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes output alpha as texture alpha times vertex alpha, and the Front renderer has `pmaVertexColors` on, so those keys would upload a zero vertex colour and the body would draw no pixels; a blocking summon nobody can see is no use, so (upstream round 96) it is drawn at the setup alpha. (fork, 2026-12-12) In the game that model really draws nothing: the client's Spine runtime applies those keys as written (CN GameAssembly.dll `SkeletonBinary.ReadAnimation` RVA 0x64415F0, `ColorTimeline.Apply` RVA 0x642F970) and the token's SpineAnimator plays Idle, Attack and Start (CN btl_pfb_tokens_6, `DefaultSkin._animations`); `SpineAnimator._ResetSetAlphaInFirstFrame` (MoveNext RVA 0x64E790) only writes the whole skeleton's `Skeleton.a`. Its body is an effect: the token's common ability `PassiveBuffAbility` holds `morphs_ghost_t_1[guard]`, whose `overrideEffectKey` `token_10073_morphs_ghost_01` is a looping, owner-held prefab of sprite-sheet ghosts (`fx_allow_1024_object_morphs_01`); its `SwitchableMultiEffectByBuffStackCnt` swaps it for `_02` (two ghosts) at one stack of Morpheus's `morphs_t_1[upgrade]` and `_03` (three) from two — a count the game never reaches: that buff is STACK with `maxStackCnt` 1 (kits/ops/op-morphs.js `MAX_STACKS`), so `_03` stays unused —, pausing the original and playing `morphs_ghost_start_01` at each change, read every 0.2 s (CN btl_pfb_fx_token_3; GameAssembly `_UpdateEffectWithBuffStackCnt` RVA 0x12D2370). The talents runtime plays that loop (`render/vfx/talentfx.js`: `_stackSwap` by the count op-morphs.js puts on b.snap `fxs`, `morphs_t_1[upgrade]` with the count as its look), and while it plays the model is posed but not drawn (`render/units.js bodyOff`: the actor's `flatHidden` mark and the view's `officialBody`); the setup alpha stays the fallback with 官方特效 off or the effects not installed. Its death: the prefab's Character `_useSpecificDeadAnim` 1 plays the animator's Die key — `Default`, 0 s — and sets the recycle delay to that clip's length, and the death colour tween runs only without that flag (GameAssembly `DeadState.OnEnter` RVA 0xAE12D0, `_PlayAnimation` RVA 0xAE1610), so the 卡尔顿 is gone at once and only its `_deadEffect` `morphs_ghost_start_01` shows; a view that died with its model given way (`deadBodyOff`) stays hidden and leaves on the next frame. A one-slot model is left alone (战术锚点's Idle hides its only attachment and the manifest plays Default). A slot born transparent, and a real fade (two keys, or one form such as `enemy_1269_nhfly` Die_2), stay as authored.
 
+(fork, 2026-12-13) Model size (`render/style.js CLIENT_MODEL_SIZE`, one switch, **off**: units are drawn at the
+fork's 1/320 as before — the user turned it off after the preview, 2026-12-13: Mudrock's attack hammer glow looked off
+at the client size). Instead, an effect the client draws around a body at fixed offsets is played scaled to our drawn
+body (`render/vfx/wiring.js BODY_SCALED_FX`, `BODY_FX_SCALE` = UNIT.modelScale ÷ 0.0027 = 1.157; `effect.js` place
+`bodyScale`: the root's scale, and a Local-mode system's own, which ignores its parents'): 泥岩's prefabs spawned at
+the FOOT point without a FollowMountPoint (index.json `spawn` 1, no `follow`: S1's buff, S3's start shell, sleep, wake
+and buff, the talent's shield stones, her deploy) and their outfit twins — S3's sleep glow now covers her hammer head
+as in the game; her ground, hit-point and bone-followed effects keep their size. With the
+switch on, units are drawn at the client's 0.0027 tile per skeleton unit — the SkeletonDataAsset `scale` 0.01 × the
+FaceSwitcher (operators) / Graphic (enemies) scale 0.27 [src: CN chararts / skinpack char_311_mudrok.ab and five more
+operators, battle/enm_pfb_0.ab; the client's stored BoneFollower points ÷ the bones' setup-pose positions = 0.00270 for
+泥岩 Weapen_Effect, 莫斯提马 F_Weapon_Black_SP, 年 F_Weapon_24] —, not the fork's earlier estimate 1/320 (16 % larger).
+Effects that follow a bone always read the drawn bone; effects the client places at a fixed spot on a unit sat off the
+larger body (泥岩 S3 sleep's hammer glow `chuizi`, 0.1–0.2 tile off her hammer head) and now land on it. The client's
+foot-point effects and the model share their origin: the FaceSwitcher's (0, −0.16) offset is not applied to the body
+(with it the glow sat that much above the head). The fork's own layout values sized for the earlier body follow the
+size ratio (`UNIT.sizeRatio` 0.864): `UNIT.headroom` / `enemyHeadroom` (1.18 × it) and `units.js HEAD_TILES_MIN` (0.55 ×
+it); 魔王's motes keep their 1.15 / 2 tile orbits (`motes.js MOTE_SKELETON_PER_TILE` = 1 / `UNIT.modelScale`). Not
+changed: the outfit preview panel's own framing (`screens/outfits.js SKEL_TILE`).
+
 (fork, 2026-12-13) Clip crossfades come from each model's official data: the paragraph after the enemy attack cast
 below. 锏 (her default model and her outfit) is one of the models that cut (0): her Skill_3_Begin (0.267 s) plays out
 and Skill_3_Loop hides her body as the slashes start; the fork's 0.12 s blend had started the Loop 0.117 s early,
@@ -290,7 +310,16 @@ history and the open points: DESIGN §32.14.25.
   from the kit's 'stone' to its 'rockfall' (her whole dormancy), which plays `mudrok_skill_03_awake` / `_awake_02`
   (`skills.js` FX_BINDINGS `skchr_mudrok_3`, `ownRows`: no plan rows of their own; the client's SleepAura holds the loop
   from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
-  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
+  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end. (fork, 2026-12-13) Her sleep's
+  ground ring `mudrok_skill_03_range` (SleepAura's child Aura) ends with the sleep too, the Awake node's
+  `mudrok_skill_03_buff` starts at the wake for the record's `awake` s (`hold: 'awake'`), and the Aura's
+  `mudrok_s_3[slow]` (overrideEffectKey `buff_sluggish`) shows on each enemy the sleep slows (the kit's slow pulse `fx`,
+  STATE_BUFFS) [src: CN [uc]skills.ab skchr_mudrok_3: AbilitySequenceGroup SleepAura (Aura) → Stun → Awake]; before,
+  ring and buff ran from the cast and the ring through the 20 s after the wake, and no layer drew the slow. Her body
+  plays the SleepAura's clips (units.js FORMS `char_311_mudrok`: the 'stone' fx's form `sleep` Skill_2_Begin → Skill_2_Sleep,
+  the 'rockfall' fx's `awake` Skill_2_Awake → Skill_2_Idle / Skill_2_Attack; FORMS `skillEnd`: the skill's end leaves the
+  form on Skill_2_End, every skin's `_mixSettings`) [src: CN [uc]skills.ab skchr_mudrok_3/SleepAura `_default`; CN
+  charpack/char_311_mudrok.ab Modes/S3 `_replaceAnimPairs`; CN chararts / skinpack char_311_mudrok.ab `_mixSettings`].
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
   0.25 s), so the effects follow the game speed and stop with a paused or stalled battle. (fork, 2026-12-13) The
   effects step once the frame's units, the pen and the leader are posed (`frameBody` holds the step in `ofxStep` until
@@ -1333,6 +1362,9 @@ file) draws one file by weight at every play (`audio.js _variant`, unit sounds a
 SoundFXBank does [src: official audio_data soundFXBanks sounds[].weight]: 锏's normal swing `_n_1` / `_n_2` half and
 half, 塑心's three swings and hits, 维娜·维多利亚's two slashes and impacts, 15 pools; before, only the first file ever
 rang. A URL that is not one of its bank's files (an outfit's replacement) plays as it is.
+(fork, 2026-12-13) 泥岩 S3's wake rings its SleepAura's ON_ATTACK_FINISH bank `p_skill_rockboost` (`keySounds` of
+`mudrok_skill_03_awake` and its three outfit twins, plan.mjs OPERATOR_KEY_SOUND_BANKS) [src: official CN audio_data
+soundFXBanks battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1]; before, the wake was silent.
 (fork, 2026-12-13) 流星: a projectile's own hit bank (the client's ON_PROJECTILE_HIT / _REACH of that projectile) rings
 when the official effects draw its arrival (`projHits`, plan.mjs PROJECTILE_HIT_BANKS → `audio.js projectileHit`, from
 `wiring.js _arrive`; effects off: none): her arrow `p_imp_arrow_n`, S1's and S2's `p_imp_arrow_h`. Her bow's release

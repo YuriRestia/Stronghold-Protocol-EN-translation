@@ -1475,8 +1475,15 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   lowest n for the n hit-negating layers the sim reports (b.snap `layers`, sim `snapshot.js layerView`: the sum of its
   buffs' `shieldHits`) — 泥岩's talent (client `mudrok_t_1`: the first layer's buff carries `mudrok_buff_03_start`, the
   middle ones `_02`, the last `_01`) shows `_03` / `_02` / `_01` for 1 / 2 / 3 layers and nothing at 0 — and each layer
-  gained plays the binding's start one-shots again (`mudrok_buff_01_begin`, the `[recharge]` template's CreateEffect);
-  an enemy keeps the whole stack while its barrier holds — 鼠王's and the 泥岩 boss's top variant until 'shieldBreak'
+  gained plays the binding's start one-shots again (`mudrok_buff_01_begin`, the `[recharge]` template's CreateEffect).
+  (fork, 2026-12-13) The order is read once every layer prefab has loaded (`FxLibrary.loaded`; `talentfx.js
+  _layerOrder` asks for the loads), and until then none of the stack plays: `FxLibrary.def` answers null before a load
+  as for a missing prefab, so the order used to be judged on the first frame and kept as none, and 泥岩 showed all
+  three loops from her deploy whatever her layers (`_01`, the three-layer look, on top; the shield ball as the game
+  draws it only at 3 layers). An outfit's twin (`<key>_<outfit>#<n>`) is paused by its base key (`system.js
+  _pauseOthers`): the twins' PauseAnotherEffect lists name the base keys, so in every outfit (Rubble's
+  `mudrok_buff_02_start_wild#10` → `mudrok_buff_03_start`) the lower layers were never paused and all drew at once.
+  An enemy keeps the whole stack while its barrier holds — 鼠王's and the 泥岩 boss's top variant until 'shieldBreak'
   [ASSUMED: our barrier is one amount, the client's three parts of `dynamic` each, `mousek_shield[a]`–`[c]` /
   `enemy_mdrock_s_2[shield_a]`–`[c]`, which switch the variant as each part breaks]. One effect key on
   one spot plays once whichever binding wants it (a mode switch from one copy to another keeps it running); a prefab
@@ -1579,7 +1586,8 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   Caper S1, Nearl the Radiant Knight S3, Lessing S2. (fork, 2026-12-13) Rockrock S2's overload buff
   `rockr_s_2[overload]` (`self`: its loop `rockr_skill_02_buff_f_02_x` from the overload at half duration, its
   ON_BUFF_FINISH burst `rockr_stun_01` / `_02` as it ends; before, the loop ran from the cast and the burst played at
-  every S2 end). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
+  every S2 end). (fork, 2026-12-13) Mudrock S3's sleep aura `mudrok_s_3[slow]` (`buff_sluggish` on each enemy her
+  dormancy slows; the kit's slow pulse carries `fx`, src her). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
   lands on the card its graph names by uid — no sim counterpart). [ASSUMED]: Caper S1's ratio (the template's
   `_spRatio` is 0: the strike ready), Nearl the Radiant Knight S3's card buff (不畏苦暗's combo).
 * **The procedural looks the official layer stands for** (round 46, the official-effects audit's R10 / R11; history
