@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compileEffect, Effect } from '../../public/js/render/vfx/effect.js';
 import { OfficialFx } from '../../public/js/render/vfx/system.js';
+import { FX_BINDINGS, targetBound } from '../../public/js/render/vfx/skills.js';
 
 const MAT = {
   name: 'm', shader: 'Torappu/Particles/Additive', passes: [{ blend: ['SrcAlpha', 'One', 'Zero', 'OneMinusSrcAlpha'], blendOp: 'Add', zTest: 'Disabled', zWrite: false, cull: 'Off', colorMask: 15 }],
@@ -120,16 +121,60 @@ test('every battle effect is held by default; clientDelay: false keeps the whole
 test('an OnPlayEmitter of a delayed effect starts its effects as the delay ends (Effect.DoPlay → OnPlay)', () => {
   const emit = { class: 'OnPlayEmitter', enabled: true, fields: { _effects: ['kid'], _preDelay: 0 } };
   const ofx = sys([def(0.5, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]);
+  // OfficialFx.update takes at most 0.25 s a step: advance in 0.05 s steps
+  const run = (o, s) => { for (let t = 0; t < s - 1e-9; t += 0.05) o.update(0.05); };
   const p = ofx.spawn('parent', { pos: [0, 0, 0] }, {});
   assert.equal(p.children.length, 0, 'nothing chained before the delay');
-  ofx.update(0.3);
+  run(ofx, 0.45);
   assert.equal(p.children.length, 0);
-  ofx.update(0.25);
+  run(ofx, 0.1);
   assert.deepEqual(p.children.map((c) => c.key), ['kid'], 'chained at 0.5 s');
   const now = sys([def(0, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]).spawn('parent', { pos: [0, 0, 0] }, {});
   assert.equal(now.children.length, 1, 'no delay: at once, as before');
   const stopped = ofx.spawn('parent', { pos: [0, 0, 0] }, {});
   stopped.stop();
-  ofx.update(0.6);
+  run(ofx, 0.6);
   assert.equal(stopped.children.length, 0, 'stopped before its delay: never played');
+});
+
+test('an OnPlayEmitter with _preDelay emits that many battle seconds after its OnPlay', () => {
+  const emit = { class: 'OnPlayEmitter', enabled: true, fields: { _effects: ['kid'], _preDelay: 0.4 } };
+  // OfficialFx.update takes at most 0.25 s a step: advance in 0.05 s steps
+  const run = (o, s) => { for (let t = 0; t < s - 1e-9; t += 0.05) o.update(0.05); };
+  const ofx = sys([def(0, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]);
+  const p = ofx.spawn('parent', { pos: [0, 0, 0] }, {});
+  run(ofx, 0.35);
+  assert.equal(p.children.length, 0, 'still waiting at 0.35 s');
+  run(ofx, 0.1);
+  assert.deepEqual(p.children.map((c) => c.key), ['kid'], 'emitted at 0.4 s');
+  const held = sys([def(0.5, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]).spawn('parent', { pos: [0, 0, 0] }, {});
+  run(held.sys, 0.85);
+  assert.equal(held.children.length, 0, 'after the delay (0.5 s) its OnPlay starts the 0.4 s wait');
+  run(held.sys, 0.1);
+  assert.equal(held.children.length, 1, 'at 0.9 s');
+});
+
+test('_subFXDelayConfigs: the node is hidden at once and shown after delayTime, counted from the start', () => {
+  const d = def(0.5, false, { key: 'sub' });
+  const desc = d.desc;
+  const pe = desc.nodes[0].behaviours[0];
+  const withSub = compileEffect({ ...desc, nodes: desc.nodes.map((nd, i) => (i === 0
+    ? { ...nd, behaviours: [{ ...pe, fields: { ...pe.fields, _subFXDelayConfigs: [{ transform: { node: 4, component: 'Transform' }, delayTime: 0.3 }, { transform: { node: 5, component: 'Transform' }, delayTime: 0 }] } }] }
+    : nd)) });
+  assert.equal(withSub.fxDelay.get(4), 0.3);
+  assert.equal(withSub.fxDelay.has(5), false, 'a 0 s entry changes nothing');
+  const fx = new Effect(withSub).holdParticles();
+  fx.update(0.1);
+  assert.equal(fx.hier[4], 0, 'hidden at first');
+  fx.update(0.25);
+  assert.equal(fx.hier[4], 1, 'shown 0.3 s after the start, before the 0.5 s _delayToPlay');
+});
+
+test('Mudrock S3: the kit\'s stone holds the sleep loop until its rockfall, which plays the wake; none is a plan row', () => {
+  const b = FX_BINDINGS.skchr_mudrok_3;
+  assert.deepEqual(b.stone.keys, ['mudrok_skill_03_sleep']);
+  assert.equal(b.stone.hold, 'until');
+  assert.equal(b.stone.until, 'rockfall');
+  assert.deepEqual(b.rockfall.keys, ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02']);
+  assert.deepEqual([...targetBound('skchr_mudrok_3')].sort(), ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02', 'mudrok_skill_03_sleep']);
 });
