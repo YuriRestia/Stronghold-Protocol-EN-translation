@@ -817,17 +817,28 @@ export class FxWiring {
             fx.mountRot = pl.mountRot; fx.rootRot = pl.rootRot;
           }
         }
-        const G = Q.fmp ? Q : P;
+        // (fork, 2026-12-13) a chained effect without a FollowMountPoint of its own is also placed by its own spawn
+        // location and held by its own `_holdByOwner`, not on its parent's point: the client creates it on the owner
+        // unless its emitter says `_useSourceEffectPos` (system.js FxHandle._start). Before, 空弦 S3's
+        // `archet_skill_03_buff_02` (spawn FOOT_POINT) rode her bow's Special point, and swung with it
+        const own = Q !== P && !Q.fmp && !fx.handle?.opts?.srcPos;
+        if (own && !kept.has(fx)) {
+          const sp = spawnPoint(skin, Q.spawn, p);
+          fx.anchor[0] = sp[0]; fx.anchor[1] = sp[1]; fx.anchor[2] = Q.onGround ? -(v.z || 0) : sp[2];
+          fx.groundZ = -(v.z || 0);
+          kept.set(fx, [p.ux ?? p.x, p.uy ?? p.y, p.uz ?? p.z]);
+        }
+        const G = Q.fmp || own ? Q : P;
         if (G.follow) {
           mountPoint(skin, G.follow.mount, p, fx.anchor);
           if (G.onGround) fx.anchor[2] = -(v.z || 0);
           fx.groundZ = -(v.z || 0);
           if (Q.rotFollow && Q.loaded) fx.mountRot = mountRotation(skin, Q.rotKind, p, fx.mountRot || [0, 0, 0, 1]);
-        } else if (stick && v.alive !== false) {
+        } else if (stick && !own && v.alive !== false) {
           const sp = spawnPoint(skin, P.spawn, p);
           fx.anchor[0] = sp[0]; fx.anchor[1] = sp[1]; fx.anchor[2] = P.onGround ? -(v.z || 0) : sp[2];
           fx.groundZ = -(v.z || 0);
-        } else if ((P.keep || Q.keep) && v.alive !== false) {
+        } else if ((own ? Q.keep : P.keep || Q.keep) && v.alive !== false) {
           // held by the unit: it moves with the unit, its offset from the feet as it started (the client holds such an
           // effect on its owner: `_holdByOwner`) [src: GameAssembly.dll Entity.HoldEffect RVA 0x726120: the effect's
           // transform SetParent(Transform p) — world position kept, so its starting offset — to the entity's vtable slot
