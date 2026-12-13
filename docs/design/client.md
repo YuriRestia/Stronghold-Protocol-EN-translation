@@ -318,7 +318,10 @@ history and the open points: DESIGN §32.14.25.
   after the camera flight's step and before the board, the models and the effects are placed with it, and is taken
   back at the next frame's start unless the camera was set anew; it runs on the effects' clock (`fxClock`)
   [unverified: DOTween's scaled update]. (`test/render/camera-shake.test.js`)
-- **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
+- **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground — (fork,
+  2026-12-13) only at order 0 on the Default layer (`effect.js flatSortsWithUnits`): a positive order is drawn after
+  every unit whatever its shape, and the flat test also took planes in the units' own −30° skeleton plane, so 空弦 S3's
+  ring `archet_buff_01_start` (order 1) went under her —, and those
   the client sorts before the units — a lower sorting layer, or the Default layer with a negative order: DESIGN §33.6
   — under the units) and `vfxOver` (the rest, over the units and the procedural fx), drawn with raw WebGL2 in Pixi's
   context. (fork, 2026-12-13) A deviation kept for performance: the client sorts an order-0 renderer on the Default

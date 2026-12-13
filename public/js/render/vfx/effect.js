@@ -977,7 +977,7 @@ export class Effect {
         if (m0 && s.count > 0) {
           const meshData = r.mode === 'mesh' ? (r.mesh && this.lib ? this.lib.mesh(r.mesh) : null) : null;
           if (r.mode !== 'mesh' || meshData) {
-            sink(entry('ps', i, 0, m0, ov, r.order, r.layer, dist + r.fudge, behindUnits(r.layer, r.order, def.back) || (isFlatParticles(r, w, meshData) && nearGround), this, r.mode === 'mesh' ? r.mesh : null));
+            sink(entry('ps', i, 0, m0, ov, r.order, r.layer, dist + r.fudge, behindUnits(r.layer, r.order, def.back) || (flatSortsWithUnits(r.layer, r.order) && isFlatParticles(r, w, meshData) && nearGround), this, r.mode === 'mesh' ? r.mesh : null));
           }
         }
         if (s.def.trail && r.mats[1] != null && (s.count > 0 || s.orphans.length)) {
@@ -991,7 +991,7 @@ export class Effect {
         if (md && md.submeshes) {
           // (fork) upstream's owner pass (unitBack) wins over our nested-depth rule (mr.back): that rule would send
           // Civilight Eterna's S3 background to the ground pass, under raised tiles (upstream #919 / #924)
-          const flat = !mr.unitBack && (behindUnits(mr.layer, mr.order, def.back || mr.back) || (isFlatMesh(md, w) && nearGround));
+          const flat = !mr.unitBack && (behindUnits(mr.layer, mr.order, def.back || mr.back) || (flatSortsWithUnits(mr.layer, mr.order) && isFlatMesh(md, w) && nearGround));
           for (let k = 0; k < mr.mats.length; k++) {
             if (mr.mats[k] == null || !md.submeshes[k]) continue;
             const mat = def.material(mr.mats[k], lite);
@@ -1209,6 +1209,19 @@ function entry(part, node, submesh, mat, ov, order, layer, dist, ground, effect,
  */
 export function behindUnits(layer, order, back = false) {
   return layer < 0 || (layer === 0 && (order < 0 || (back && order === 0)));
+}
+
+/**
+ * (fork, 2026-12-13) Whether the flat-on-the-ground rule may send a renderer under the units: only one that sorts by
+ * distance with them, order 0 on the Default layer. A positive order (or a higher layer) is drawn after every unit
+ * whatever its shape or depth. The rule's `|normal z| > 0.82` also takes planes in the units' own skeleton plane (the
+ * Graphic's −30° tilt: |normal z| = cos 30° ≈ 0.866), so 空弦 S3's ring `archet_buff_01_start` jakill_01 / _01_02 (order 1,
+ * standing at her waist) went under her and her body hid half of it [src: official archet_buff_01_start
+ * meshRenderer m_SortingOrder 1; CN chararts/char_332_archet.ab Front / Back / Spine MeshRenderer m_SortingOrder 0,
+ * shader Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted) ZWrite Off ([uc]shaders.ab)]
+ */
+export function flatSortsWithUnits(layer, order) {
+  return layer === 0 && order === 0;
 }
 
 /**
