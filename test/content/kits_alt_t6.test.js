@@ -223,6 +223,9 @@ test('6_02 圣聆初雪 S2 霜涛覆岭: toggle; group attacks at atk_scale_s2 �
     const dot = dealt(h, u, (c) => c.target === e && c.dmg.isSkill && !c.dmg.isAttack && (c.dmg.tags || []).includes('snow'));
     assert.ok(dot.length >= 1, 'snow DoT');
     approx(dot[0].amount, u.s.atk * bb['talent@s2_magic_scale'] * u.s.dmgDealtMul, '20 % ATK per second');
+    const tickSkills = h.eventsOf('fx').filter((ev) => ev[1] === 'tick' && ev[4]?.id === u.id).map((ev) => ev[4]?.skill);
+    assert.ok(tickSkills.includes('sbell2:snow'), 'T1 snow-step damage emits sbell2:snow tickFx');
+    assert.ok(tickSkills.includes('sbell2:s2'), 'S2 snow DoT emits sbell2:s2 tickFx');
     assert.ok(h.runUntil(() => statuses(h, 'cold', (c) => c.source === u && isKey(c.target, 'w')).length > 0, 20), 'leaving snow ⇒ cold');
     approx(statuses(h, 'cold', (c) => c.source === u && isKey(c.target, 'w'))[0].duration, bb['talent@cold'], 'cold duration');
     const iceOf = () => h.b.allyUnits.find((t) => t.defId === 'token_10058_sbell2_icetgt' && t.alive);

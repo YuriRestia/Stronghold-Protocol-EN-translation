@@ -381,9 +381,14 @@ export class SkillFx {
   /** Keep a started entry by its hold: the skill's loops, the ready loops, or stopped at the cast's end. */
   _keep(U, e, h, castS = SKILL_CAST_S) {
     if (!h) return;
-    if (e.hold === 'skill') U.loops.push(h);
-    else if (e.hold === 'ready') U.ready.push(h);
-    else if (e.hold === 'cast' || e.loop) later(this.w.ofx, castS, () => h.stop());
+    if (e.hold === 'skill') {
+      U.loops.push(h);
+      if (e.lifeS > 0) later(this.w.ofx, e.lifeS, () => h.stop());
+    } else if (e.hold === 'ready') {
+      U.ready.push(h);
+    } else if (e.hold === 'cast' || e.loop) {
+      later(this.w.ofx, e.lifeS > 0 ? e.lifeS : castS, () => h.stop());
+    }
   }
 
   _stopLoops(U) {
@@ -876,7 +881,12 @@ export class SkillFx {
         const lead = phase === 'all' && first ? info.lead : 0;   // (fork) FxWiring.attack: an attack not wound up
         const speed = info.speed;                                // (fork) the attack's playback speed (FxWiring.abilitySpeed)
         const h = onTarget ? this._play(e, tgt, { toward: beyond(src, tgt), flipFrom: src, skip, lead, speed }) : this._play(e, src, { toward: tgt, skip, lead, speed, strike: phase !== 'start' });
-        if (h && (e.hold === 'cast' || e.loop)) later(this.w.ofx, phase === 'start' && info.left > 0 ? Math.min(3, info.left) : SKILL_CAST_S, () => h.stop({ cast: true }));
+        if (h && (e.hold === 'cast' || e.loop)) {
+          const stopAfter = (phase === 'start' || phase === 'strike') && info.left > 0
+            ? Math.min(3, info.left)
+            : SKILL_CAST_S;
+          later(this.w.ofx, stopAfter, () => h.stop({ cast: true }));
+        }
       }
     }
   }

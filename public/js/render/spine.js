@@ -839,6 +839,7 @@ export class SpineActor {
     // wind-up swings the skill's one clip (_skillOnceClip), so its strike frame lands with the strike
     this.skillAhead = false;
     this.windSingle = null;       // (fork) the clip windUp started to play once (that skill clip), not as the rhythm loop
+    this.windStrikeLeft = 0;      // (fork) remaining clip time (game s at clip speed) after the strike frame
     // (fork) the view's word that the coming attack is that skill's (its SP full: render/app/windup.js), the last strike's
     // time, and whether the predicted swing (skillSwingLead) has started
     this.skillNext = false;
@@ -1138,7 +1139,8 @@ export class SpineActor {
     // quicker than the clip, as the client plays it (this actor may stretch the clip over a slower rhythm)
     const tsOff = clampN(loopDur / iv, 1, 4);
     this.windSkip = plan.start / tsOff;
-    this.windCastLeft = lead + Math.max(0, loopDur - hit) / tsOff;
+    this.windStrikeLeft = Math.max(0, loopDur - hit) / tsOff;
+    this.windCastLeft = lead + this.windStrikeLeft;
     this.wound = true;
     return true;
   }
@@ -1256,7 +1258,8 @@ export class SpineActor {
     this.interval = clampN(dur / speed, 0.08, 8);
     // the official cast effects (render/vfx/wiring.js castStart): this cast from its first frame, at the clip's speed
     this.windSkip = into;
-    this.windCastLeft = (windUp - into) + Math.max(0, dur - hit) / speed;
+    this.windStrikeLeft = Math.max(0, dur - hit) / speed;
+    this.windCastLeft = (windUp - into) + this.windStrikeLeft;
     return true;
   }
 
@@ -1311,7 +1314,8 @@ export class SpineActor {
     // `hit - toHit` into its clip (0 when the loop wrapped: the coming swing starts from its top)
     const tsOff = clampN(loopDur / Math.max(0.08, interval), 1, 4);
     this.windSkip = Math.max(0, hit - toHit) / tsOff;
-    this.windCastLeft = lead + Math.max(0, loopDur - hit) / tsOff;
+    this.windStrikeLeft = Math.max(0, loopDur - hit) / tsOff;
+    this.windCastLeft = lead + this.windStrikeLeft;
     this.wound = true;
     return true;
   }

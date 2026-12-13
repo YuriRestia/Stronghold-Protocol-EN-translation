@@ -589,6 +589,9 @@ export const STATE_BUFFS = Object.freeze({
   // skill): `self` makes the owner's rows state rows too (place). Looks: notFull / full (her row), rider (a rider's).
   'clemnt_s2[emit_projectile]': { self: true, looks: L({ notFull: ['clemnt_skill_02_mark_01'], full: ['clemnt_skill_02_mark_02'],
     rider: ['clemnt_skill_02_mark_enemy'] }) },
+  // (fork) 圣聆初雪 S3 群山俯首 (chess_char_6_02-sbell2.js): Lure marker sbell2_skill_03_hint on attracted enemies'
+  // HeadPoint for attract_time (10 s) [src: official buff_template_holder.ab sbell2_s3[attract_effect]]
+  'sbell2_s3[attract_effect]': true,
   // (fork) enemies, S-M rows (VFX 3): the official glow a talent's buff keeps on the enemy while its condition holds, or
   // an event starts (content/enemies/*.js fxWhile / fxProbe / fxState; display only). By enemy id:
   // Sarkaz Lancer (enemy_1072_dlancer) — its charge glow while unblocked
@@ -1001,11 +1004,27 @@ export function skillPlan(idx, unitKey, skillId, opts = {}) {
     plan.unmapped.push({ key: 'yu_skill3_annex_01', role: 'hit', reason: 'bound', from: 'ProjectileProbElimateBehaviour._effectOnEliminatePos' });
     plan.unmapped.push({ key: 'yu_skill3_annex_02', role: 'trigger', reason: 'conditional', from: 'GlobalAuraAbility._buffs' });
   }
+  if (id === 'skchr_sbell2_3') {
+    // sbell2_s3[attract_core] creates sbell2_s3[attract_effect] on attracted enemies via AttractSelector; route it to
+    // carriers via STATE_BUFFS instead of looping on Pramanix [src: official buff_template_holder.ab sbell2_s3[attract_effect]].
+    uses = uses.map((u) => ((u.keys || []).some((k) => lc(k) === 'sbell2_skill_03_hint')
+      ? { ...u, buff: 'sbell2_s3[attract_effect]', on: 'targets' }
+      : u));
+  }
   planUses(idx, plan, [...uses, ...attach], { ...opts, abilities: skill.abilities });
   if (plan.idle.length) afterIdle(plan, unit);
   // EmptyEffect has no particles/loop flag, but FinishEffectViaOwnerBuff holds this controller for yu_s_3[effect].
   if (id === 'skchr_yu_3') for (const role of ['start', 'loop', 'range']) for (const e of plan[role]) {
     if (e.key === 'yu_skill3_range_01_source') { e.hold = 'skill'; e.loop = true; }
+  }
+  // Official sbell2_skill_03_flow clip runs 10.5 s (matching attract_time 10 s); outfit variant has 3 looping child PS
+  // that would otherwise persist for all 35 s of S3 [src: sbell2_skill_03_flow_ambiencesynesthesia#8 clip length 10.5].
+  if (id === 'skchr_sbell2_3') {
+    for (const e of plan.start) {
+      if (e.key === 'sbell2_skill_03_flow') {
+        e.lifeS = 10.5;
+      }
+    }
   }
   // a key a kit fx binding plays on the unit that fx names is no row on the owner (FX_BINDINGS `at: 'target'`), nor a
   // `trigger` of the owner's damage (刺玫 S2's counter hit)

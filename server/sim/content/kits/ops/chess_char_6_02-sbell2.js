@@ -117,7 +117,10 @@ function sbell2(bb, chess, def) {
             last.set(e, k);
             const hadSnow = prev !== undefined && !e.isFlying && snow.has(prev);
             if (hadSnow) snow.delete(prev); // first enemy leaving clears it
-            if (!e.isFlying && snow.has(k) && scale > 0) battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: 'arts', tags: ['talent', 'snow'] });
+            if (!e.isFlying && snow.has(k) && scale > 0) {
+              battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: 'arts', tags: ['talent', 'snow'] });
+              battle.tickFx(unit, e, 'sbell2:snow');
+            }
             if (S2 && hadSnow && !snow.has(k) && e.alive && S2.cold > 0) battle.applyStatus(e, 'cold', { duration: S2.cold, source: unit });
           }
           const L = snow.get(k);
@@ -128,7 +131,10 @@ function sbell2(bb, chess, def) {
         if (dotAcc + 1e-9 < 1) return;
         dotAcc -= 1;
         for (const e of battle.enemies) {
-          if (e.alive && !e.hidden && !e.isFlying && bodyInKeys(e, snow)) battle.dealDamage(unit, e, { amount: unit.s.atk * S2.dot, type: 'arts', isSkill: true, tags: ['skill', 'snow'] });
+          if (e.alive && !e.hidden && !e.isFlying && bodyInKeys(e, snow)) {
+            battle.dealDamage(unit, e, { amount: unit.s.atk * S2.dot, type: 'arts', isSkill: true, tags: ['skill', 'snow'] });
+            battle.tickFx(unit, e, 'sbell2:s2');
+          }
         }
       }, { owner: unit });
     } },
@@ -217,7 +223,10 @@ function sbell2(bb, chess, def) {
         for (const e of enemiesIn(battle, unit)) {
           if (e.isFlying || e.isBoss || !e.alive) continue;
           const goal = lureGoal(battle, unit, e);
-          if (goal && battle.applyStatus(e, 'attract', { duration: dur, source: unit, point: goal })) n++;
+          if (goal && battle.applyStatus(e, 'attract', { duration: dur, source: unit, point: goal })) {
+            n++;
+            battle.fxState(e, 'sbell2_s3[attract_effect]', true, { src: unit, dur });
+          }
         }
         battle.fx('lure', { x: unit.x, y: unit.y, id: unit.id, n });
       },

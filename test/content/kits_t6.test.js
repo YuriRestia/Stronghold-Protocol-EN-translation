@@ -296,6 +296,7 @@ test('圣聆初雪: S3 180 % group arts attacks; 圣山的祝福 prevents death 
   assert.ok(h.runUntil(() => u.skill.active, 10), 'CUSTOM_RANGE trigger');
   const e = enemyAt(h, 'enemy_dummy');
   assert.ok(e.findBuff('attract'), 'lured (immobile dummies stay where they are)');
+  assert.ok(e.fxStates?.has('sbell2_s3[attract_effect]'), 'S3 lure marker state tracked on attracted enemy');
   h.run(3);
   const hit = h.dmg.find((d) => d.src === u.id && d.attack && d.type === 'arts');
   assert.ok(hit, 'attacks while the skill runs');

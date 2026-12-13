@@ -175,6 +175,7 @@ export class OfficialFx {
     this.effects = [];
     this.pending = [];
     this.remap = null;         // (fork) (key, owner) → the key an owner's chained effects play (FxWiring: its outfit twin)
+    this.bodyScaleOf = null;   // (fork) (key) → scale factor for chained effects that inherit unit body size
     this.time = 0;
     this.frameNo = 0;
     this.prepared = -1;
@@ -628,7 +629,19 @@ export class FxHandle {
     // own spawn location (the wiring's track places it: wiring.js playOn) [src: official GameAssembly.dll (CN client of
     // 2026-11-24) OnPlayEmitter._DoEmit 0x12BECE0: `cmp byte [rbx+0x33]` (_useSourceEffectPos) → false:
     // BattleController.CreateEffect on Behaviour.get_owner; true: the source transform's localPosition, FixedPosition]
-    const emit = (e) => { for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, { ...own, srcPos: !!e.srcPos }); if (c) this.children.push(c); } };
+    const emit = (e) => {
+      for (const k of e.keys) {
+        if (k === def.key) continue;
+        const tk = twin(k);
+        let args = this.placeArgs;
+        if (args && args.bodyScale && typeof s.bodyScaleOf === 'function') {
+          const bs = s.bodyScaleOf(tk);
+          args = bs && bs !== 1 ? { ...args, bodyScale: bs } : { ...args, bodyScale: undefined };
+        }
+        const c = s.spawn(tk, args, { ...own, srcPos: !!e.srcPos });
+        if (c) this.children.push(c);
+      }
+    };
     // (a parent already stopped by then starts nothing: its loops' children would outlive it)
     const onPlay = () => { for (const e of def.onPlay) { if (e.delay > 0) fx.after(e.delay, (f) => { if (f.state === 'play') emit(e); }); else emit(e); } };
     if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();

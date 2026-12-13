@@ -269,3 +269,49 @@ describe('Rockrock S2: the overload loop and its end burst are the overload buff
     assert.ok(plan.loop.some((e) => e.key === 'rockr_skill_02_buff_f_01_x'), 'the skill\'s own loop stays');
   });
 });
+
+describe('Pramanix the Prerita S3: lure marker sits on attracted enemies (not Pramanix) and flow caps at 10.5 s', () => {
+  const prefabs = {
+    sbell2_skill_03_flow: { file: 'prefabs/sbell2_skill_03_flow.json', looping: false, duration: 10.5 },
+    sbell2_skill_03_hint: { file: 'prefabs/sbell2_skill_03_hint.json', looping: true },
+    sbell2_skill_03_buff_01: { file: 'prefabs/sbell2_skill_03_buff_01.json', looping: true },
+  };
+  const uses = [
+    { role: 'start', keys: ['sbell2_skill_03_flow'], from: 'ActiveBuffAbility._buffs → template sbell2_s3[switch_mode]', event: 'ON_BUFF_START', action: 'CreateEffect', on: 'owner', buff: 'sbell2_s3[switch_mode]', node: 'skchr_sbell2_3', life: { type: 'LIMITED', key: 'duration' } },
+    { role: 'loop', keys: ['sbell2_skill_03_hint'], from: 'ActiveBuffAbility._buffs → template sbell2_s3[switch_mode] → template sbell2_s3[attract_core]', event: 'ON_BUFF_START', action: 'CreateBuff', on: 'owner', buff: 'sbell2_s3[switch_mode]', made: { type: 'INFINITY', buff: 'sbell2_s3[attract_effect]' }, node: 'skchr_sbell2_3', life: { type: 'LIMITED', key: 'duration' } },
+    { role: 'loop', keys: ['sbell2_skill_03_buff_01'], from: 'BuffDuringSkill._buffs', node: 'skchr_sbell2_3', on: 'owner', buff: 'sbell_s3[effect_1]', template: 'empty', life: { type: 'INFINITY' } },
+  ];
+  const idx = {
+    units: {
+      char_1046_sbell2: {
+        modes: [{ name: 'Default', attack: { class: 'RangedAttack' } }, { name: 'S2', attack: { class: 'RangedAttack' } }, { name: 'S3', attack: { class: 'RangedAttack' } }],
+        skills: { skchr_sbell2_3: { rootClass: 'CastSkill', rootAbility: 'ActiveBuffAbility', mode: 2, uses, abilities: [] } },
+      },
+    },
+    skills: {},
+    projectiles: {},
+    prefabs,
+  };
+  const plan = skillPlan(idx, 'char_1046_sbell2', 'skchr_sbell2_3', { rec: { skillType: 'MANUAL', durationType: 'NONE', duration: 35 } });
+  test('sbell2_skill_03_hint moves to plan.state on attract carriers and flow carries lifeS = 10.5', () => {
+    assert.ok(!plan.loop.some((e) => e.key === 'sbell2_skill_03_hint'), 'never on Pramanix herself');
+    assert.deepEqual(
+      plan.state.map((e) => [e.key, e.buff, e.hold, e.at]),
+      [['sbell2_skill_03_hint', 'sbell2_s3[attract_effect]', 'state', 'carrier']],
+    );
+    const flow = plan.start.find((e) => e.key === 'sbell2_skill_03_flow');
+    assert.equal(flow?.lifeS, 10.5);
+  });
+  test('SkillFx._keep stops lifeS entries at 10.5 s while skill loops keep running', () => {
+    const timers = [];
+    const stopped = [];
+    const hFlow = { alive: true, stop() { this.alive = false; stopped.push('flow'); } };
+    const s = new SkillFx({ ofx: { time: 0, timers }, view: () => null, playOn: () => hFlow, _dirIndex: () => 1 });
+    const U = { loops: [], ready: [] };
+    s._keep(U, { hold: 'skill', lifeS: 10.5 }, hFlow);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].at, 10.5);
+    timers[0].fn();
+    assert.deepEqual(stopped, ['flow']);
+  });
+});

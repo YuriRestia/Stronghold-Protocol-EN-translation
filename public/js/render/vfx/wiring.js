@@ -395,8 +395,12 @@ export class FxWiring {
    */
   constructor(ofx, opts = {}) {
     this.ofx = ofx;
-    // (fork) chained effects (OnPlayEmitter / OnFinishEmitter) of an effect on a unit play that unit's outfit twins
-    if (ofx && typeof ofx === 'object') ofx.remap = (k, owner) => this.skinKey(k, owner);
+    // (fork) chained effects (OnPlayEmitter / OnFinishEmitter) of an effect on a unit play that unit's outfit twins,
+    // and only children listed in BODY_SCALED_FX inherit a unit's body scaling ratio.
+    if (ofx && typeof ofx === 'object') {
+      ofx.remap = (k, owner) => this.skinKey(k, owner);
+      ofx.bodyScaleOf = (k) => (bodyScaled(lc(k)) ? BODY_FX_SCALE : 1);
+    }
     this.opts = opts;
     this.idx = null;
     this.flights = new Set();     // projectile flights in the air
@@ -1050,7 +1054,14 @@ export class FxWiring {
           // would otherwise never end (known once loaded: decided when the time comes)
           if (h) {
             const loopRow = !e.oneshot;
-            setTimeout0(this.ofx, { stop: () => { if (loopRow || this.ofx.lib.def(h.key)?.isLoop) h.stop({ cast: true }); } }, phase === 'start' && info.left > 0 ? Math.min(3, info.left) : CAST_LOOP_S, true);
+            const stopAfter = (phase === 'start' || phase === 'strike') && info.left > 0
+              ? Math.min(3, info.left)
+              : CAST_LOOP_S;
+            setTimeout0(this.ofx, {
+              stop: () => {
+                if (loopRow || this.ofx.lib.def(h.key)?.isLoop) h.stop({ cast: true });
+              },
+            }, stopAfter, true);
           }
         }
       }
@@ -1241,9 +1252,10 @@ export class FxWiring {
     const iv = Number(src.atkInterval);
     const lead = phase === 'all' ? (Number.isFinite(sl) ? Math.max(0, sl) : Math.min(UNWOUND_LEAD, iv > 0 ? iv : UNWOUND_LEAD)) : 0;
     const speed = this.abilitySpeed(src);
-    if (a) this._casts(a, src, tgt, phase, { owner: !again, lead, speed });
+    const left = phase === 'strike' ? (src.actor?.windStrikeLeft || 0) : 0;
+    if (a) this._casts(a, src, tgt, phase, { owner: !again, lead, speed, left });
     if (sk) {
-      this.skills.casts(sk, src, tgt, phase, { owner: !again, lead, speed });
+      this.skills.casts(sk, src, tgt, phase, { owner: !again, lead, speed, left });
       if (!again) { this.skills.attacked(sk); this.skills.attackLine(sk.U, src, tgt); }
     }
     if (!again) this.attackN.set(id, nth + 1);

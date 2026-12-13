@@ -290,3 +290,24 @@ describe('kit hits of a skill without an attack event (R13)', () => {
     assert.equal(count(spawned, 'slash_cast'), 2);
   });
 });
+
+test('a strike-phase non-oneshot cast effect (ON_SPELL_ON) runs for windStrikeLeft instead of stopping at CAST_LOOP_S (0.6 s)', async () => {
+  const { w, handles, view, index, frame } = await setup();
+  index.prefabs.s2_strike_loop = { file: 'prefabs/s2_strike_loop.json', looping: false };
+  index.units.char_8_strike = {
+    kind: 'char',
+    modes: [{ name: 'Default', attack: { class: 'RangedAttack', cast: [{ effects: ['s2_strike_loop'], oneshot: 0, startEvent: 4, endEvent: 3, directionType: 0 }], hit: [] } }],
+    skills: {}, startEffect: null, deadEffect: null,
+  };
+  await w.ready();
+  const u = view(8, 'char_8_strike', 5);
+  u.actor = { windStrikeLeft: 1.3 };
+  frame();
+  w.attack(u, view(9, 'enemy_1', 6), 'arts', 0, true);
+  assert.ok(handles.some((h) => h.key === 's2_strike_loop'), 'spawned on strike');
+  // setTimeout0 stores stop deadline in ofx.timers[].at (setup frame ran at time 1/30, plus windStrikeLeft 1.3 s)
+  assert.equal(w.ofx.timers.length, 1);
+  assert.ok(Math.abs(w.ofx.timers[0].at - (w.ofx.time + 1.3)) < 1e-6, `stop scheduled at windStrikeLeft: ${JSON.stringify(w.ofx.timers[0])}`);
+  // Advancing past CAST_LOOP_S (0.6 s) keeps the effect alive because deadline is > 1.3 s
+  assert.equal(handles.find((h) => h.key === 's2_strike_loop').alive, true);
+});

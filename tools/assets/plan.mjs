@@ -168,6 +168,19 @@ const FX_SOUND_BANKS = Object.freeze({
     'revive|': 'battle.ON_CUSTOM_TRIGGER.reborn_finish',
     'meltdown|': 'battle.ON_CUSTOM_TRIGGER.fire_ep_break',
   }),
+  // (fork) 圣聆初雪 (chess_char_6_02-sbell2.js): S1 铃音吹雪 is an instant skill with no 'atk' event, so its
+  // ON_ABILITY_ON blast and ON_ABILITY_HIT ring on 'frostNova'; T1 snow refresh ('snow'), snow-step Arts hit
+  // ('tick|sbell2:snow'), S2 1 s snow DoT ('tick|sbell2:s2'), and T2 death-save revive ('blessing')
+  // [src: official .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON/HIT.skchr_sbell2_1,
+  // battle.ON_CUSTOM_TRIGGER.sbell2_snow_refresh_audio / sbell2_snow_tile_enter_damage_audio /
+  // sbell2_skill2_dot_audio / sbell2_talent_heal_audio].
+  char_1046_sbell2: Object.freeze({
+    'frostNova|#0': Object.freeze(['battle.ON_ABILITY_ON.skchr_sbell2_1', 'battle.ON_ABILITY_HIT.skchr_sbell2_1']),
+    'snow|': 'battle.ON_CUSTOM_TRIGGER.sbell2_snow_refresh_audio',
+    'tick|sbell2:snow': 'battle.ON_CUSTOM_TRIGGER.sbell2_snow_tile_enter_damage_audio',
+    'tick|sbell2:s2': 'battle.ON_CUSTOM_TRIGGER.sbell2_skill2_dot_audio',
+    'blessing|': 'battle.ON_CUSTOM_TRIGGER.sbell2_talent_heal_audio',
+  }),
   // (fork) 予愿安洁莉娜 (op-aglna2.js): S2's glide ('dash' aglna2:glide) is projectile_chr_aglna2_s2_fly's BORN, the 浮空 /
   // 缚地 it gives ('aglna2Bind') the start of buff aglna2_s_2[enemy][levitate] / [ground_bound]; each S3 flight
   // ('aglna2Fly') is projectile_chr_aglna2_s3_fly's BORN, the return home ('aglna2Restore') her restart clip's play
@@ -480,6 +493,7 @@ const SKILL_MODE_BANKS = Object.freeze({
  */
 const SKILL_STRIKE_BANKS = Object.freeze({
   char_4116_blkkgt: Object.freeze({ 0: 'battle.ON_ABILITY_ON.skchr_blkkgt_1' }),
+  char_1046_sbell2: Object.freeze({ 1: 'battle.ON_ABILITY_ON.char_1046_sbell2.attack.1' }),
 });
 /**
  * (fork) Sounds at a skill's start beside its ON_SKILL_START sting (`skillOn`, by index; `hold`: cut when the skill
@@ -516,6 +530,7 @@ const SKILL_OFF_BANKS = Object.freeze({
   // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
   // the reference footage, 2026-12-13).
   char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
+  char_1046_sbell2: Object.freeze({ 1: 'battle.ON_SKILL_SPECIAL_POINT.skchr_sbell2_2' }),
 });
 /**
  * (fork, 2026-12-12) Official sounds that ring when one of an operator's effects starts (OfficialFx.onSpawn →
