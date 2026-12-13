@@ -1,0 +1,180 @@
+// test/render/vfx-client-delay.test.js — (fork) Effect.holdParticles (render/vfx/effect.js): `_delayToPlay` as the client
+// plays a ParticleEffect or a ProjectileEffect — OnBeforePlay stops and clears its own ParticleSystem (the first one depth
+// first) at once and DoPlay plays it with its children after the delay, and runs the behaviours' OnPlay (OnPlayEmitter)
+// then [src: official GameAssembly.dll (CN client of 2026-11-24) Effect._PlayInternal 0x12A5040, ParticleEffect.OnBeforePlay
+// 0x12C95A0, ParticleEffect.DoPlay 0x12C8BB0, ProjectileEffect.OnBeforePlay 0x12EAD10, ProjectileEffect.DoPlay 0x12EABA0,
+// Effect.DoPlay 0x12A0E50]: the rest of the effect (its Animator, meshes, other systems) runs from the start. Every battle
+// effect plays so (system.js FxHandle; spawn `clientDelay: false` keeps the old whole-effect wait).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { compileEffect, Effect } from '../../public/js/render/vfx/effect.js';
+import { OfficialFx } from '../../public/js/render/vfx/system.js';
+import { FX_BINDINGS, targetBound } from '../../public/js/render/vfx/skills.js';
+
+const MAT = {
+  name: 'm', shader: 'Torappu/Particles/Additive', passes: [{ blend: ['SrcAlpha', 'One', 'Zero', 'OneMinusSrcAlpha'], blendOp: 'Add', zTest: 'Disabled', zWrite: false, cull: 'Off', colorMask: 15 }],
+  queue: 'Transparent', keywords: [], floats: {}, colors: { _TintColor: [1, 1, 1, 1] }, textures: { _MainTex: { tex: 't', st: [1, 1, 0, 0] } },
+};
+const ps = (looping) => ({
+  particleSystem: { lengthInSec: 1, looping, prewarm: false, startDelay: 0, playOnAwake: true, simulationSpeed: 1, moveWithTransform: 0, scalingMode: 1,
+    InitialModule: { startLifetime: 1, startSpeed: 0, startSize: 1, startColor: [1, 1, 1, 1], maxNumParticles: 50 },
+    EmissionModule: { rateOverTime: 10, m_Bursts: [] } },
+  particleSystemRenderer: { m_Enabled: true, renderMode: 'billboard', renderAlignment: 'view', materials: [0, null] },
+});
+const node = (id, name, parent, children, extra = {}) => ({ id, name, parent, children, active: true, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1], behaviours: [], ...extra });
+
+// root (delay 0.5) ─ static_offset ─ main (the first system) ─ child system
+//                                  └ glow (a plain node: the meshes' place)
+//                                  └ other (a system outside the main one)
+function def(delay = 0.5, looping = false, { cls = 'ParticleEffect', extra = [], key = 'held' } = {}) {
+  const fields = cls === 'ProjectileEffect'
+    ? { _delayToPlay: delay, _delayToFinish: 0, _inactiveOnFinish: [], _inactiveOnHit: [] }
+    : { _delayToPlay: delay, _delayToFinish: 0, _maxLifetime: -1, _isLoop: 0, _rotateType: 0, _spawnLocation: 2, _holdByOwner: 0, _inactiveOnFinish: [] };
+  const nodes = [
+    node(0, 'root', null, [1], { behaviours: [{ class: cls, enabled: true, fields }, ...extra] }),
+    node(1, 'static_offset', 0, [2, 4, 5]),
+    node(2, 'main', 1, [3], ps(looping)),
+    node(3, 'child', 2, [], ps(looping)),
+    node(4, 'glow', 1, []),
+    node(5, 'other', 1, [], ps(looping)),
+  ];
+  return compileEffect({ format: 'fx-prefab', version: 1, key, nodes, materials: [MAT], clips: [], textures: ['t'], meshes: [], refs: [], stats: {} });
+}
+
+test('the main system is the first one depth first, with the systems under it', () => {
+  assert.deepEqual([...def().mainPs], [0, 0, 1, 1, 0, 0]);
+});
+
+test('held: the effect runs from the start, its main system and children start after _delayToPlay', () => {
+  const fx = new Effect(def()).holdParticles();
+  fx.update(0.1);
+  assert.ok(fx.ctime >= 0, 'the content runs at once');
+  assert.equal(fx.hier[4], 1, 'the glow node is shown at once');
+  assert.equal(fx.sys[5].playing, true, 'a system outside the main one plays at once');
+  assert.equal(fx.sys[2].playing, false, 'the main system waits');
+  assert.equal(fx.sys[3].playing, false, 'its child waits with it');
+  fx.update(0.3);
+  assert.equal(fx.sys[2].playing, false, 'still waiting at 0.4 s');
+  assert.equal(fx.state, 'play', 'a one-shot is not finished while its systems still have to start');
+  fx.update(0.15);
+  assert.equal(fx.sys[2].playing, true, 'the main system plays at 0.5 s');
+  assert.equal(fx.sys[3].playing, true, 'with its child');
+});
+
+test('a ProjectileEffect holds its main system the same way', () => {
+  const fx = new Effect(def(0.5, false, { cls: 'ProjectileEffect' })).holdParticles();
+  fx.update(0.1);
+  assert.equal(fx.sys[5].playing, true);
+  assert.equal(fx.sys[2].playing, false);
+  fx.update(0.45);
+  assert.equal(fx.sys[2].playing, true);
+});
+
+test('not held (spawn clientDelay: false): the whole effect waits _delayToPlay', () => {
+  const fx = new Effect(def());
+  fx.update(0.1);
+  assert.ok(fx.ctime < 0, 'nothing runs before the delay');
+  assert.equal(fx.sys[5].playing, false);
+  fx.update(0.45);
+  assert.equal(fx.sys[2].playing, true);
+  assert.equal(fx.sys[5].playing, true);
+});
+
+test('holdParticles waits the delay at the playback speed, and does nothing with no delay', () => {
+  const fx = new Effect(def()).holdParticles();
+  fx.def.usePlaybackSpeed = false;
+  fx.setPlayback(2, 1);
+  fx.update(0.2);
+  assert.equal(fx.sys[2].playing, false);
+  fx.update(0.1);
+  assert.equal(fx.sys[2].playing, true, 'a 0.5 s delay at 2× speed is 0.25 s');
+  const none = new Effect(def(0)).holdParticles();
+  none.update(0.05);
+  assert.equal(none.sys[2].playing, true);
+});
+
+test('a held effect stopped before its delay starts no particles', () => {
+  const fx = new Effect(def(0.5, true)).holdParticles();
+  fx.update(0.1);
+  fx.stop();
+  fx.update(0.5);
+  assert.equal(fx.sys[2].playing, false);
+});
+
+function sys(defs) {
+  const m = new Map(defs.map((d) => [d.key, d]));
+  const lib = { available: true, defs: m, has: (k) => m.has(k), def: (k) => m.get(k) || null, load: async (k) => m.get(k) || null };
+  return new OfficialFx({ P: { Container: class {} }, renderer: null, cam: () => null, lib, tier: 'full' });
+}
+
+test('every battle effect is held by default; clientDelay: false keeps the whole-effect wait', () => {
+  const ofx = sys([def()]);
+  const h = ofx.spawn('held', { pos: [0, 0, 0] }, {});
+  assert.equal(h.effect.psWait, 0.5);
+  assert.equal(h.effect.delay, 0);
+  const w = ofx.spawn('held', { pos: [0, 0, 0] }, { clientDelay: false });
+  assert.equal(w.effect.psWait, 0);
+  assert.equal(w.effect.delay, 0.5);
+});
+
+test('an OnPlayEmitter of a delayed effect starts its effects as the delay ends (Effect.DoPlay → OnPlay)', () => {
+  const emit = { class: 'OnPlayEmitter', enabled: true, fields: { _effects: ['kid'], _preDelay: 0 } };
+  const ofx = sys([def(0.5, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]);
+  // OfficialFx.update takes at most 0.25 s a step: advance in 0.05 s steps
+  const run = (o, s) => { for (let t = 0; t < s - 1e-9; t += 0.05) o.update(0.05); };
+  const p = ofx.spawn('parent', { pos: [0, 0, 0] }, {});
+  assert.equal(p.children.length, 0, 'nothing chained before the delay');
+  run(ofx, 0.45);
+  assert.equal(p.children.length, 0);
+  run(ofx, 0.1);
+  assert.deepEqual(p.children.map((c) => c.key), ['kid'], 'chained at 0.5 s');
+  const now = sys([def(0, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]).spawn('parent', { pos: [0, 0, 0] }, {});
+  assert.equal(now.children.length, 1, 'no delay: at once, as before');
+  const stopped = ofx.spawn('parent', { pos: [0, 0, 0] }, {});
+  stopped.stop();
+  run(ofx, 0.6);
+  assert.equal(stopped.children.length, 0, 'stopped before its delay: never played');
+});
+
+test('an OnPlayEmitter with _preDelay emits that many battle seconds after its OnPlay', () => {
+  const emit = { class: 'OnPlayEmitter', enabled: true, fields: { _effects: ['kid'], _preDelay: 0.4 } };
+  // OfficialFx.update takes at most 0.25 s a step: advance in 0.05 s steps
+  const run = (o, s) => { for (let t = 0; t < s - 1e-9; t += 0.05) o.update(0.05); };
+  const ofx = sys([def(0, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]);
+  const p = ofx.spawn('parent', { pos: [0, 0, 0] }, {});
+  run(ofx, 0.35);
+  assert.equal(p.children.length, 0, 'still waiting at 0.35 s');
+  run(ofx, 0.1);
+  assert.deepEqual(p.children.map((c) => c.key), ['kid'], 'emitted at 0.4 s');
+  const held = sys([def(0.5, false, { extra: [emit], key: 'parent' }), def(0, false, { key: 'kid' })]).spawn('parent', { pos: [0, 0, 0] }, {});
+  run(held.sys, 0.85);
+  assert.equal(held.children.length, 0, 'after the delay (0.5 s) its OnPlay starts the 0.4 s wait');
+  run(held.sys, 0.1);
+  assert.equal(held.children.length, 1, 'at 0.9 s');
+});
+
+test('_subFXDelayConfigs: the node is hidden at once and shown after delayTime, counted from the start', () => {
+  const d = def(0.5, false, { key: 'sub' });
+  const desc = d.desc;
+  const pe = desc.nodes[0].behaviours[0];
+  const withSub = compileEffect({ ...desc, nodes: desc.nodes.map((nd, i) => (i === 0
+    ? { ...nd, behaviours: [{ ...pe, fields: { ...pe.fields, _subFXDelayConfigs: [{ transform: { node: 4, component: 'Transform' }, delayTime: 0.3 }, { transform: { node: 5, component: 'Transform' }, delayTime: 0 }] } }] }
+    : nd)) });
+  assert.equal(withSub.fxDelay.get(4), 0.3);
+  assert.equal(withSub.fxDelay.has(5), false, 'a 0 s entry changes nothing');
+  const fx = new Effect(withSub).holdParticles();
+  fx.update(0.1);
+  assert.equal(fx.hier[4], 0, 'hidden at first');
+  fx.update(0.25);
+  assert.equal(fx.hier[4], 1, 'shown 0.3 s after the start, before the 0.5 s _delayToPlay');
+});
+
+test('Mudrock S3: the kit\'s stone holds the sleep loop until its rockfall, which plays the wake; none is a plan row', () => {
+  const b = FX_BINDINGS.skchr_mudrok_3;
+  assert.deepEqual(b.stone.keys, ['mudrok_skill_03_sleep']);
+  assert.equal(b.stone.hold, 'until');
+  assert.equal(b.stone.until, 'rockfall');
+  assert.deepEqual(b.rockfall.keys, ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02']);
+  assert.deepEqual([...targetBound('skchr_mudrok_3')].sort(), ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02', 'mudrok_skill_03_sleep']);
+});

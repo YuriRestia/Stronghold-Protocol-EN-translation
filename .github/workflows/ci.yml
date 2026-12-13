@@ -12,6 +12,9 @@ name: CI
 # `golden-fast`), in the `quick CI` check. A feature branch with an open pull request in this repository already gets
 # its run from `pull_request` (a push run on top was the same checks twice): job `open-pr` looks it up, and the push
 # run then does nothing. Pushes to other branches still run nothing.
+#
+# (fork, 2026-12-13) A push to dev-0.2 whose code a green staging run already tested (a release: staging merged in, plus
+# the changelog fold commit) skips the full tier: job `tested` finds that run, and `full CI` passes with its link.
 on:
   push:
     branches: [dev-0.2, staging, 'feature/**']
@@ -48,9 +51,40 @@ jobs:
           case "$n" in ''|*[!0-9]*) echo "lookup failed: running the push run"; n=0;; esac
           if [ "$n" -gt 0 ]; then echo "covered=yes" >> "$GITHUB_OUTPUT"; echo "an open pull request runs CI for this branch: nothing to do here"; else echo "covered=no" >> "$GITHUB_OUTPUT"; fi
 
+  # (fork) A push to dev-0.2: was this exact code already tested by a green full CI run on staging? Yes when the pushed
+  # tree equals a green staging commit's tree, or differs from it only in changelog files (the release's fold commit):
+  # `tested=yes` → the full tier's jobs are skipped and `full CI` passes, naming that run. No green run, any other file,
+  # an API or git error → `tested=no`, the full tier as before. tools/ci-already-tested.mjs; other events skip it.
+  tested:
+    name: already tested on staging?
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev-0.2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # a broken look-up must not turn the run red: its output is then empty, and the full tier runs
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tested: ${{ steps.staging.outputs.tested }}
+      run_url: ${{ steps.staging.outputs.run_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Look for a green staging run of this code
+        id: staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/ci-already-tested.mjs
+
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }}, shard ${{ matrix.shard }})
-    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))
+    needs: [tested]
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'yes' && (github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))) }}
     runs-on: ${{ matrix.os }}
     # Weights: author-reported run 39617468541 (not independently remeasured here), fullmatch-coop median 235132 ms,
     # Windows shard 0 wall clock 397 s. docs/CI.md records provenance; 20 min leaves runner variance/hang margin.
@@ -168,7 +202,8 @@ jobs:
   # this file — which are also the tests that exercise node's own test runner and glob.
   node24:
     name: node 24 (CI guards)
-    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))
+    needs: [tested]
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'yes' && (github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -187,11 +222,12 @@ jobs:
 
   # Separate from the test matrix so lint / types / import boundaries run once per run, in both tiers.
   # Lint warnings do not fail the job (npm run lint does not pass --max-warnings=0).
-  # (fork) Not on a feature/** push whose open pull request runs CI already (job open-pr).
+  # (fork) Not on a feature/** push whose open pull request runs CI already (job open-pr), nor on a dev-0.2 push a green
+  # staging run already tested (job tested).
   tooling:
     name: tooling (lint, imports, typecheck)
-    needs: [open-pr]
-    if: ${{ !cancelled() && needs.open-pr.outputs.covered != 'yes' }}
+    needs: [open-pr, tested]
+    if: ${{ !cancelled() && needs.open-pr.outputs.covered != 'yes' && needs.tested.outputs.tested != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -217,7 +253,8 @@ jobs:
   # Compare the full corpus once, independently of the OS × Node test matrix; never update expected results here.
   golden:
     name: golden (full corpus, ubuntu, node 22)
-    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))
+    needs: [tested]
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'yes' && (github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -258,16 +295,22 @@ jobs:
 
   # The two checks a ruleset requires (one per tier): green when every job of the tier passed, red otherwise (a run
   # cancelled by a newer push reports neither); on the other tier's events the tier's jobs are skipped and its check with them.
-  # (fork) A feature/** push run's `quick CI` also needs golden-fast.
+  # (fork) A feature/** push run's `quick CI` also needs golden-fast. A dev-0.2 push that job `tested` found already tested
+# on staging passes `full CI` with that staging run's link, its other jobs skipped.
   full:
     name: full CI
-    needs: [test, node24, golden, tooling]
+    needs: [tested, test, node24, golden, tooling]
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.base_ref == 'dev-0.2' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/feature/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every job of the full tier passed
-        run: test "${{ needs.test.result }}" = success && test "${{ needs.node24.result }}" = success && test "${{ needs.golden.result }}" = success && test "${{ needs.tooling.result }}" = success
+        env:
+          TESTED: ${{ needs.tested.outputs.tested }}
+          STAGING_RUN: ${{ needs.tested.outputs.run_url }}
+        run: |
+          if [ "$TESTED" = yes ]; then echo "already tested on staging: $STAGING_RUN"; exit 0; fi
+          test "${{ needs.test.result }}" = success && test "${{ needs.node24.result }}" = success && test "${{ needs.golden.result }}" = success && test "${{ needs.tooling.result }}" = success
 
   quick-ci:
     name: quick CI

@@ -876,11 +876,26 @@ test('锏: S3 = 10 slashes (180 % ×1.6 talent) on ≤5 enemies + a 300 % finish
   assert.ok(h.runUntil(() => u.skill.active, 10));
   const t = h.hooksOf('skillStart').find((c) => c.unit === u).t;
   h.runUntil(() => !u.skill.active, 10);
-  const slashes = h.dmg.filter((d) => d.src === u.id && d.tags.includes('slash'));
+  const end = h.b.time;
+  const mine = (f) => h.dmg.filter((d) => d.src === u.id && f(d));
+  assert.equal(mine((d) => d.tags.includes('slash')).length, 10 * 2, 'the finisher waits for its strike in Skill_3_End');
+  // (fork) the finisher is the client's EndAttack: its projectile hits 12 client logic steps (0.4 s) into Skill_3_End —
+  // the clip's OnAttack (0.33333 s) fires on step 11, the projectile hits on its first tick, step 12 (the kit's END_HIT
+  // header) —, and her next attack waits for the clip's end, 1.567 s [src: data/assets.json chars.char_4116_blkkgt
+  // spine Skill_3_End]
+  h.runUntil(() => mine((d) => d.tags.includes('slash')).length >= 11 * 2, 1);
+  assert.ok(near(h.b.time - end, 0.4, 0.034), `the finisher 0.4 s after the slashes (${(h.b.time - end).toFixed(3)})`);
+  h.runUntil(() => mine((d) => d.attack && d.t > end).length > 0, 3);
+  assert.ok(h.b.time - end >= 1.567 - 1e-6, `no attack before Skill_3_End is over (${(h.b.time - end).toFixed(3)})`);
+  const slashes = mine((d) => d.tags.includes('slash'));
   assert.equal(slashes.length, 11 * 2, '10 slashes + finisher on 2 enemies');
   assert.ok(near(slashes[0].amount, u.s.atk * bb.d_atk_scale * t0.atk_scale, 1e-3));
   assert.ok(near(slashes.at(-1).amount, u.s.atk * bb.e_atk_scale_end * t0.atk_scale, 1e-3));
-  assert.ok(near(h.b.time - t, 10 * bb.d_hit_interval, 0.05));
+  // (fork) the dash lasts its Damage ability's clip (`_timeMode` FROM_ANIMATION: Skill_3_Loop 3.167 s → 96 client steps,
+  // 3.2 s — the kit's DASH header), not the slashes' 10 × d_hit_interval; the 10 slashes stay 0.3 s apart, the last at 2.7 s
+  assert.ok(near(end - t, 3.2, 0.05), `the dash lasts 3.2 s (${(end - t).toFixed(3)})`);
+  const firstTen = slashes.slice(0, 10 * 2).filter((d, i) => i % 2 === 0);
+  assert.ok(near(firstTen.at(-1).t - firstTen[0].t, 9 * bb.d_hit_interval, 0.05), 'slashes 0.3 s apart');
   const far = enemyAt(h, 'enemy_dummy2');
   assert.ok(far.x < 7 - 0.4, 'pulled toward her');
   assert.ok(h.hooksOf('statusApplied').some((c) => c.status === 'tremble'), '战栗');
@@ -1090,7 +1105,7 @@ test('锏: the S3 finisher (and its pull) uses the skill range, not her normal 1
   const u = h.unit('chess_char_6_19_a');
   assert.ok(h.runUntil(() => u.skill.active, 10));
   h.runUntil(() => !u.skill.active, 10);
-  h.step();
+  h.run(0.5);   // (fork) the finisher hits 0.4 s into Skill_3_End (12 client logic steps)
   const heavy = enemyAt(h, 'enemy_heavy');
   assert.ok(near(heavy.y, 12) && near(heavy.x, 5), 'too heavy to be pulled (mass 10)');
   const hits = h.dmg.filter((d) => d.src === u.id && d.tgt === heavy.id && d.tags.includes('slash'));

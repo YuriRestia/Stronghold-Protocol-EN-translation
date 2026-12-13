@@ -1511,7 +1511,21 @@ export class SkillFx {
     const v = U.v;
     if (!a || !v) return false;
     let drew = false;
-    for (const e of uniq([...a.cast, ...a.range])) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
+    const rows = uniq([...a.cast, ...a.range]);
+    if (bind.rows === false) {
+      // (fork) a later hit of a cast whose rows are held (锏 S3's slash): no rows of its own; the official layer stands
+      // for it when that attack's rows are installed
+      drew = rows.some((e) => this.w.ofx.lib.has(e.key));
+    } else if (bind.hold === 'skill') {
+      // (fork) one cast of the whole skill (锏 S3's dash): its rows once per activation, held with the skill's loops
+      // (stopped at its 0, its death or leave) — the client's ON_CAST_START → ON_CAST_END
+      if (U.heldCast !== U.startFrame) {
+        U.heldCast = U.startFrame;
+        U.heldDrew = false;
+        for (const e of rows) { const h = this._play(e, v); if (h) { U.heldDrew = true; U.loops.push(h); } }
+      }
+      drew = U.heldDrew;
+    } else for (const e of rows) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
     if (a.hit.some((g) => g.length) || (a.aim || []).length || U.tHit.length) this._open(U, a);
     return drew;
   }

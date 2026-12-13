@@ -159,6 +159,14 @@ alone (§37.124).
 
 A clip that paints every slot with one colour key of white at alpha 0, on a skeleton whose setup pose is opaque and that still has another clip, is drawn at the setup alpha (`render/spine.js restoreFlatHiddenAlpha`, before the mesh is built). 卡尔顿 (`token_10073_morphs_ghost`) is the extracted case: Idle, Attack, Start and Die are that key on all 31 slots, Default (duration 0) is already opaque, and the bone curves still move. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes output alpha as texture alpha times vertex alpha, and the Front renderer has `pmaVertexColors` on, so those keys would upload a zero vertex colour and the body would draw no pixels; a blocking summon nobody can see is no use, so (upstream round 96) it is drawn at the setup alpha. (fork, 2026-12-12) In the game that model really draws nothing: the client's Spine runtime applies those keys as written (CN GameAssembly.dll `SkeletonBinary.ReadAnimation` RVA 0x64415F0, `ColorTimeline.Apply` RVA 0x642F970) and the token's SpineAnimator plays Idle, Attack and Start (CN btl_pfb_tokens_6, `DefaultSkin._animations`); `SpineAnimator._ResetSetAlphaInFirstFrame` (MoveNext RVA 0x64E790) only writes the whole skeleton's `Skeleton.a`. Its body is an effect: the token's common ability `PassiveBuffAbility` holds `morphs_ghost_t_1[guard]`, whose `overrideEffectKey` `token_10073_morphs_ghost_01` is a looping, owner-held prefab of sprite-sheet ghosts (`fx_allow_1024_object_morphs_01`); its `SwitchableMultiEffectByBuffStackCnt` swaps it for `_02` (two ghosts) at one stack of Morpheus's `morphs_t_1[upgrade]` and `_03` (three) from two — a count the game never reaches: that buff is STACK with `maxStackCnt` 1 (kits/ops/op-morphs.js `MAX_STACKS`), so `_03` stays unused —, pausing the original and playing `morphs_ghost_start_01` at each change, read every 0.2 s (CN btl_pfb_fx_token_3; GameAssembly `_UpdateEffectWithBuffStackCnt` RVA 0x12D2370). The talents runtime plays that loop (`render/vfx/talentfx.js`: `_stackSwap` by the count op-morphs.js puts on b.snap `fxs`, `morphs_t_1[upgrade]` with the count as its look), and while it plays the model is posed but not drawn (`render/units.js bodyOff`: the actor's `flatHidden` mark and the view's `officialBody`); the setup alpha stays the fallback with 官方特效 off or the effects not installed. Its death: the prefab's Character `_useSpecificDeadAnim` 1 plays the animator's Die key — `Default`, 0 s — and sets the recycle delay to that clip's length, and the death colour tween runs only without that flag (GameAssembly `DeadState.OnEnter` RVA 0xAE12D0, `_PlayAnimation` RVA 0xAE1610), so the 卡尔顿 is gone at once and only its `_deadEffect` `morphs_ghost_start_01` shows; a view that died with its model given way (`deadBodyOff`) stays hidden and leaves on the next frame. A one-slot model is left alone (战术锚点's Idle hides its only attachment and the manifest plays Default). A slot born transparent, and a real fade (two keys, or one form such as `enemy_1269_nhfly` Die_2), stay as authored.
 
+(fork, 2026-12-13) Clip crossfades: a model whose official crossfade has been read from the client blends every clip
+change by it (`render/spine.js OFFICIAL_MODEL_MIX`, by the skeleton file's name; the client's battle SpineAnimator
+passes no mix of its own), the others by the fork's fixed blends (`defaultMix` 0.12, 0.05–0.15 per call). 锏 (her
+default model and her outfit): 0 — her Skill_3_Begin (0.267 s) plays out and Skill_3_Loop hides her body as the
+slashes start; the 0.12 s blend had started the Loop 0.117 s early, before any slash [src: official CN
+chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets: defaultMix 0, no pairs]. Reading
+every model's crossfade is the parked per-model mix task.
+
 Enemy skill clips (§35.19, §35.48): a sim ['cast', id, slot] swaps the unit's `skill` role to its slot's clip
 (`anims.skills[slot]`, `UnitView.setSkillSlot`), which the SKILL anim code right after plays. A slot marked `strike` is an
 attack-class skill the sim casts inside one of its attacks (its `before` hook, no skill window: 杰斯顿·威廉姆斯, “碎铳之簧”):
@@ -245,7 +253,25 @@ history and the open points: DESIGN §32.14.25.
   FollowOwner, FollowDirection, OnPlay / OnFinish emitters, the Switchable*Effect variants, (fork)
   SwitchableMultiEffectByBuffStackCnt (a held loop swapped by its owner's stack count of a buff the sim signals in
   b.snap `fxs`: talentfx.js `_stackSwap`, the 卡尔顿's body), ColorModifier and
-  PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep).
+  PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep). (fork, 2026-12-13)
+  `_delayToPlay` holds only the effect's own particle system — the first active one depth first, with the systems under
+  it — and its OnPlayEmitter effects, as the client's Effect._PlayInternal runs OnBeforePlay at once and DoPlay after the
+  delay; its Animator, meshes, sprites, trails, FxDelay timers and other systems run from the start (`effect.js
+  holdParticles`, called for every battle effect by `system.js FxHandle`; spawn `clientDelay: false` keeps the old
+  whole-effect wait). 81 of the 10,461 extracted prefabs have a delay (0.1–2.7 s), 39 of them parts that now show
+  earlier: Mudrock S3's sleep (1.83 s), Saileach's S2 / S3 flag buffs, Kjera's servant, Typhon S3, …
+  [src: official GameAssembly.dll (CN client of 2026-11-24) Effect._PlayInternal 0x12A5040, ParticleEffect.OnBeforePlay
+  0x12C95A0 / DoPlay 0x12C8BB0, ProjectileEffect.OnBeforePlay 0x12EAD10 / DoPlay 0x12EABA0, Effect.DoPlay 0x12A0E50].
+  (fork, 2026-12-13) An effect's `_subFXDelayConfigs` (157 entries in 71 prefabs, 0.03–3 s) hide their node at once and
+  show it after delayTime / playback speed, counted from the start like an FxDelay (`compileEffect` adds them to
+  `def.fxDelay`); an OnPlayEmitter with `_preDelay` emits that many battle seconds after its OnPlay (`Effect.after`,
+  `system.js FxHandle`; 10 prefabs) [src: official GameAssembly.dll (CN client of 2026-11-24)
+  <_DelayToActiveGameObject>d__125.MoveNext 0x12AF670, Effect.UpdatePlaybackSpeed 0x12A3440,
+  OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170]. Mudrock S3's sleep loop `mudrok_skill_03_sleep` runs
+  from the kit's 'stone' to its 'rockfall' (her whole dormancy), which plays `mudrok_skill_03_awake` / `_awake_02`
+  (`skills.js` FX_BINDINGS `skchr_mudrok_3`, `ownRows`: no plan rows of their own; the client's SleepAura holds the loop
+  from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
+  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
   0.25 s), so the effects follow the game speed and stop with a paused or stalled battle. (fork, 2026-12-13) In the dev
   sandbox (`setLocalFeed({ oneClock: true })`) and while it is frozen (pause, frame step) the units' Spine clips step by
@@ -1248,6 +1274,22 @@ and the overload's start the kit's 'overload' (`fxSounds`) [src: official CN aud
 S2's overload swing / impact twins (no sound entry switches on the overload), the drone's release
 (`ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_rockr_funnel_s2`, no event marks it) and S2's
 `ON_SKILL_SPECIAL_POINT` (the moment it marks is [unverified]).
+(fork, 2026-12-13) 锏 S3 rings its skill sequence's own banks through `fxSounds` keyed '#2': the dash ('blkkgtDash')
+ExtraAbility0's ready swing and MultiAttack's looping bank — an operator entry may now hold a `loop` (`{ play, loop }` in
+plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, each slash Damage's hit, each pull
+('blkkgtPull') the pull projectile's hit, the finisher ('finale') its EndAttack projectile's hit [src: official audio_data
+soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
+ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as
+the slashes end and the attack starts — she reappears —, 0.4 s before the strike's hit, as her normal attack's
+ON_ABILITY_ON swing rings at its wind-up [src: battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack; the hit's 12
+client logic steps: the kit's END_HIT header (chess_char_6_19-blkkgt.js)]; before, it rang with the hit and the reappearing clang was lost (the user's ear on the
+reference footage, 2026-12-13). A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
+swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
+several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
+file) draws one file by weight at every play (`audio.js _variant`, unit sounds and `_playBank`), as the client's
+SoundFXBank does [src: official audio_data soundFXBanks sounds[].weight]: 锏's normal swing `_n_1` / `_n_2` half and
+half, 塑心's three swings and hits, 维娜·维多利亚's two slashes and impacts, 15 pools; before, only the first file ever
+rang. A URL that is not one of its bank's files (an outfit's replacement) plays as it is.
 (fork, 2026-12-13) 流星: a projectile's own hit bank (the client's ON_PROJECTILE_HIT / _REACH of that projectile) rings
 when the official effects draw its arrival (`projHits`, plan.mjs PROJECTILE_HIT_BANKS → `audio.js projectileHit`, from
 `wiring.js _arrive`; effects off: none): her arrow `p_imp_arrow_n`, S1's and S2's `p_imp_arrow_h`. Her bow's release
