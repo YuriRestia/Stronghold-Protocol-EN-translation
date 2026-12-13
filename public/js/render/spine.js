@@ -1132,6 +1132,10 @@ export class SpineActor {
    * cast (no rhythm): the clip plays once at its own speed from its strike frame, then the resting state.
    */
   attack(interval, once = false) {
+    // (fork) one strike on several targets (server/sim/ai.js sends one ['atk'] per target, all in one tick): the strike
+    // just shown this frame covers them all — a clip-per-attack actor restarted its swing per target. strikeLead stays as
+    // that strike set it, for the other targets' cast effects (render/vfx/wiring.js attack)
+    if (!once && this.mode === 'attack' && this.lastStrikeAt != null && this.lastStrikeAt === this.clock) return;
     this.strikeLead = undefined;   // (fork) set below once this attack's clip is known (render/vfx/wiring.js attack)
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change') return;   // a form change plays out
     // (fork) the hit of a cast (castAttack): the clip already reached its strike frame at the cast's speed — it plays on
@@ -1206,8 +1210,8 @@ export class SpineActor {
    * (fork) An attack cast (the sim's ['atkCast'], the official cast → hit order): the attack clip from its first frame
    * (`elapsed` game s into it when the cast is rendered late), at `hit / windUp` so its strike frame lands with the hit —
    * the official AbstractAnimatedAbility scale, the clip stretched to the attack time —, then the rest of the clip at
-   * that speed; it loops on for CAST_HOLD past its end, where the next cast of a steady rhythm restarts it from frame 0,
-   * else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
+   * that speed; it loops on (a clip-per-attack actor: holds its last frame) for CAST_HOLD past its end, where the next
+   * cast of a steady rhythm restarts it from frame 0, else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
    */
   castAttack(windUp, elapsed = 0) {
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || !(windUp > 0)) return false;
@@ -1220,7 +1224,13 @@ export class SpineActor {
     const speed = clampN(hit / windUp, 0.1, 10);
     const into = clampN(elapsed, 0, windUp);
     this.mode = 'attack';
-    this._play(loop, true, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
+    // (fork) a clip-per-attack actor (every enemy) plays it once and holds its last frame through CAST_HOLD / holdCast:
+    // looped, it ran past its end back into the wind-up frames before resting or the next cast (a twitch at the end of
+    // each attack). The official enemy prefabs play their attack key once [src: CN battle/enm_pfb*.ab SpineAnimator
+    // `_animations` AnimationData.loop false on 207 enemy prefabs' attack keys, true on none; GameAssembly.dll
+    // SpineAnimator.PlayAnimation(AnimationData, …) RVA 0x645F30]. The next cast still restarts it from frame 0.
+    // Operators keep their loop
+    this._play(loop, !this.clipPerAttack, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
     this.windTs = speed;
     this.windUntil = this.clock + (windUp - into);
     this.attackUntil = this.windUntil + Math.max(0, dur - hit) / speed + CAST_HOLD;
