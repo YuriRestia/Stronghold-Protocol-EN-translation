@@ -797,7 +797,9 @@ for every Spine model of `data/assets.json` and `data/local-assets.json`. `model
 stem plus `/front` or `/back` when the file sits in such a folder (an operator's Front and Back skeletons share a
 name and may differ). `missing` names the models the client did not settle. Rerun the script after a client update
 or when the manifest gains models (new outfits); `test/render/spine-mix.test.js` fails while a manifest model is in
-neither list. Used by `public/js/render/spinemix.js` (DESIGN client §9).
+neither list. Used by `public/js/render/spinemix.js` (DESIGN client §9) only: the server never loads it
+(`server/data.js UNLOADED_DATA`) and it is presentation data, outside a content set's `cs`
+(`server/plugins/identity.js PRESENTATION_DATA`).
 
 ## Plugin compact metadata (0.3.1)
 
