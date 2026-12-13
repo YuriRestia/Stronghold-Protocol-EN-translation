@@ -25,6 +25,7 @@
 
 /* global window, document, __m, __alignMarker -- page.evaluate callbacks run in the page */
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gpuArgs, STAGES } from './perfbench.mjs';
@@ -352,7 +353,7 @@ const relays = new Map();
 const ownKinds = new Set();
 /** --relay: the b.next hints one light Doctor got (the relay's models named at the battle-end pause, unitePhase.js) */
 const nextHints = [];
-let srv = null, browser = null, userDataDir = null, page = null;
+let srv = null, browser = null, userDataDir = null, page = null, chromeProc = null;
 const players = [];
 try {
   srv = await startRealServer({
@@ -370,7 +371,20 @@ try {
   // a headed run compares only with headed runs; a hidden window is never slowed down (the two backgrounding switches)
   const args = [...gpuArgs(), `--window-size=${W},${H + (HEADED ? 88 : 0)}`,
     ...(HEADED ? ['--window-position=0,0', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'] : [])];
-  browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: !HEADED, userDataDir, args, protocolTimeout: 90000 });
+  if (HEADED) {
+    // puppeteer.launch spawns Chrome with windowsHide on Windows (@puppeteer/browsers launch.js), so its "headed"
+    // window never shows there: start Chrome ourselves, shown, and attach through its DevTools port
+    fs.mkdirSync(userDataDir, { recursive: true });
+    chromeProc = spawn(process.env.CHROME_PATH, [...args, `--user-data-dir=${userDataDir}`, '--remote-debugging-port=0',
+      '--no-first-run', '--no-default-browser-check', '--disable-search-engine-choice-screen', 'about:blank'], { stdio: 'ignore', windowsHide: false });
+    const portFile = path.join(userDataDir, 'DevToolsActivePort');
+    let port = null;
+    for (let i = 0; i < 100 && !port; i++) { await sleep(200); try { port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]) || null; } catch {} }
+    if (!port) throw new Error('the shown Chrome wrote no DevToolsActivePort in 20 s');
+    browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${port}`, defaultViewport: null, protocolTimeout: 90000 });
+  } else {
+    browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: true, userDataDir, args, protocolTimeout: 90000 });
+  }
   page = (await browser.pages())[0] || await browser.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 200)));
@@ -529,7 +543,12 @@ try {
 } finally {
   for (const p of players) p.close();
   if (browser) await browser.close().catch(() => {});
-  if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true });
+  if (chromeProc && chromeProc.exitCode == null) {
+    await Promise.race([new Promise((r) => chromeProc.once('exit', r)), sleep(5000)]);
+    if (chromeProc.exitCode == null) chromeProc.kill();
+    await sleep(500);
+  }
+  if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
   if (srv) await srv.stop().catch(() => {});
   let txt = JSON.stringify(rec);
   if (txt.length > OUT_MAX) { delete rec.long; delete rec.slowGl; rec.trimmed = true; txt = JSON.stringify(rec); }
