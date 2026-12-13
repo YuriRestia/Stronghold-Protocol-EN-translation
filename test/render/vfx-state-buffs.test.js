@@ -5,8 +5,9 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { skillPlan, stateEntries, STATE_BUFFS, UNMAPPED, SIGNALS, targetBound, FX_BINDINGS } from '../../public/js/render/vfx/skills.js';
+import { skillPlan, stateEntries, STATE_BUFFS, UNMAPPED, SIGNALS, targetBound, FX_BINDINGS, coverOf } from '../../public/js/render/vfx/skills.js';
 import { SkillFx } from '../../public/js/render/vfx/skillfx.js';
+import { TalentFx, TRIGGER_HOLD_S } from '../../public/js/render/vfx/talentfx.js';
 
 const LUMEN = 'lumen_s_2[eff_cond]';
 function index() {
@@ -313,5 +314,61 @@ describe('Pramanix the Prerita S3: lure marker sits on attracted enemies (not Pr
     assert.equal(timers[0].at, 10.5);
     timers[0].fn();
     assert.deepEqual(stopped, ['flow']);
+  });
+});
+
+describe('Pramanix the Prerita S1 frostNova cover and T2 blessing revive FX', () => {
+  test('FX_COVER covers frostNova for skchr_sbell2_1 only', () => {
+    assert.equal(coverOf('skchr_sbell2_1', 'frostNova'), true);
+    assert.equal(coverOf('skchr_gnosis_2', 'frostNova'), false);
+  });
+
+  test('TalentFx.fx plays sbell2_revive on blessing from char_1046_sbell2 talents["2"] end rows', () => {
+    const played = [];
+    const timers = [];
+    const idx = {
+      prefabs: { sbell2_revive: { file: 'prefabs/sbell2_revive.json', looping: true } },
+      units: {
+        char_1046_sbell2: {
+          kind: 'char',
+          modes: [{ name: 'Default', attack: { class: 'MeleeAttack' } }],
+          talentKeys: { base: { 1: ['2'] } },
+          talents: {
+            2: {
+              nodes: [{ node: 'Others/Direction/Talents/2', class: 'Talent', ability: 'PassiveBuffAbility', when: 'passive' }],
+              uses: [{
+                role: 'end',
+                keys: ['sbell2_revive'],
+                from: 'PassiveBuffAbility._buffs -> template sbell2_t2[escape_dead]',
+                event: 'ON_BUFF_FINISH',
+                action: 'CreateEffect',
+                on: 'owner',
+                buff: 'sbell2_t2[escape_dead]',
+                node: 'Others/Direction/Talents/2',
+                life: { type: 'INFINITY' },
+              }],
+            },
+          },
+        },
+      },
+    };
+    const her = { id: 42, info: { id: 42, kind: 'char', unitId: 'char_1046_sbell2' }, x: 4, y: 9, alive: true };
+    const t = new TalentFx({
+      idx,
+      ofx: { active: true, time: 0, timers },
+      view: (id) => (id === 42 ? her : null),
+      unitKeyOf: () => 'char_1046_sbell2',
+      opts: {},
+      playOn: (k, v, o) => {
+        const h = { k, id: v.id, o, alive: true, stop() { this.alive = false; h.stopped = true; } };
+        played.push(h);
+        return h;
+      },
+      _dirIndex: () => 1,
+    });
+    const drew = t.fx('blessing', { id: 42, x: 4, y: 9 }, 4, 9);
+    assert.equal(drew, true);
+    assert.deepEqual(played.map((h) => [h.k, h.id]), [['sbell2_revive', 42]]);
+    assert.equal(timers[0]?.at, TRIGGER_HOLD_S);
   });
 });

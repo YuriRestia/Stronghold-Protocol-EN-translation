@@ -382,6 +382,18 @@ export class TalentFx {
       }
       return drew;
     }
+    // (fork) 圣聆初雪 T2 death-save ('blessing', chess_char_6_02-sbell2.js): passive buff sbell2_t2[escape_dead]
+    // plays its ON_BUFF_FINISH effect (sbell2_revive) when the fatal blow is prevented [src: official index.json
+    // char_1046_sbell2.talents['2']].
+    if (kind === 'blessing') {
+      for (const b of U.binds) {
+        if (b.source !== 'talent' || !this._modeOk(U, b, true)) continue;
+        for (const e of uniq(b.plan?.end || [])) {
+          if (this._play(e, U.v, { holdS: TRIGGER_HOLD_S })) drew = true;
+        }
+      }
+      return drew;
+    }
     // (fork) a kit's 'ability' fx: the bindings its template triggers (talents.js triggerKinds), else a binding without a
     // trigger whose rows carry that buff (a trait's _activeBuffsWhenProjectileComeback: 娜仁图亚's narant_s_3[AOE])
     if (kind === 'ability' && typeof extra.name === 'string') {

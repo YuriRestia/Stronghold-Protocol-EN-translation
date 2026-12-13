@@ -717,7 +717,9 @@ export class PSys {
     this.cr[i] = _c4[0]; this.cg[i] = _c4[1]; this.cb[i] = _c4[2]; this.ca[i] = _c4[3];
     this.subAcc[i] = 0;
     // shape → system-local position / direction
-    _ctx.time = this.time; _ctx.tau = tau; _ctx.index = bi; _ctx.count = bc;
+    // Evaluate MultiMode shape parameters (arc, radius, m_MeshSpawn) at the particle's birth time rather than step
+    // end so multi-emission steps advance cleanly through Loop/PingPong slots.
+    _ctx.time = Math.max(0, this.time - age); _ctx.tau = tau; _ctx.index = bi; _ctx.count = bc;
     def.shape.sample(rng, _ctx, _shape);
     let px = _shape.px, py = _shape.py, pz = _shape.pz;
     let vx = _shape.dx * speed, vy = _shape.dy * speed, vz = _shape.dz * speed;

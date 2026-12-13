@@ -2350,6 +2350,9 @@ export const FX_COVER = Object.freeze({
   // slime there; the client shows no area at her (0.3.1)
   skchr_chen2_2: Object.freeze(['zone']),
   skchr_chen2_3: Object.freeze(['zone']),
+  // (fork) 圣聆初雪 S1 (chess_char_6_02-sbell2.js): 'frostNova' is covered by her official cast/hit
+  // (sbell2_skill_01_start_01, sbell2_skill_01_hit) [src: official index.json skchr_sbell2_1].
+  skchr_sbell2_1: Object.freeze(['frostNova']),
 });
 
 /** Whether a skill's official effects stand for a kit fx kind (FX_COVER). */

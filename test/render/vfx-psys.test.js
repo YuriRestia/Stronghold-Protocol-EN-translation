@@ -404,6 +404,57 @@ describe('shapes', () => {
     for (const p of many(s, 100)) { assert.ok(p.px >= -1e-9 && p.py >= -1e-9 && p.px + p.py <= 1 + 1e-9 && p.pz === 0); assert.equal(p.dz, 1); }
   });
 
+  test('mesh shapes with m_MeshSpawn Loop cycle sequentially through all 4 and 8 vertices', () => {
+    const quad = {
+      positions: [-1, -1, 0, -1, 1, 0, 1, 1, 0, 1, -1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      submeshes: [[0, 1, 2, 0, 2, 3]],
+    };
+    const sq = new Shape(
+      { typeName: 'mesh', placementMode: 0, m_MeshSpawn: { mode: 1, spread: 0, speed: 1 }, m_Mesh: { mesh: 'q' } },
+      { mesh: () => quad },
+    );
+    const seen4 = [0, 0.25, 0.5, 0.75, 0.24999999, 0.99999999].map((time) => {
+      const p = sq.sample(rng, { time, tau: 0, index: 0, count: 1 }, out);
+      return `${p.px},${p.py}`;
+    });
+    assert.deepEqual(seen4, ['-1,-1', '-1,1', '1,1', '1,-1', '-1,1', '-1,-1']);
+
+    const oct = {
+      positions: [0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 0, 7, 0, 0],
+      normals: new Array(24).fill(0).map((_, i) => (i % 3 === 2 ? 1 : 0)),
+      submeshes: [[0, 1, 2]],
+    };
+    const so = new Shape(
+      { typeName: 'mesh', placementMode: 0, m_MeshSpawn: { mode: 1, spread: 0, speed: 1 }, m_Mesh: { mesh: 'o' } },
+      { mesh: () => oct },
+    );
+    const seen8 = Array.from({ length: 8 }, (_, k) => so.sample(rng, { time: k / 8, tau: 0, index: 0, count: 1 }, out).px);
+    assert.deepEqual(seen8, [0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  test('prewarmed PSys with Loop m_MeshSpawn fills every mesh corner vertex', () => {
+    const corners = {
+      positions: [-1, -1, 0, -1, 1, 0, 1, 1, 0, 1, -1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      submeshes: [[0, 1, 2, 0, 2, 3]],
+    };
+    const ps = new PSys(
+      compileSystem(sys({
+        top: { lengthInSec: 1, looping: true, prewarm: true, simulationSpeed: 0.15 },
+        E: { rateOverTime: 4 },
+        extra: { ShapeModule: { type: 6, typeName: 'mesh', placementMode: 0, m_MeshSpawn: { mode: 1, spread: 0, speed: 1 }, m_Mesh: { mesh: 'c' } } },
+      }), null, { mesh: () => corners }),
+      {},
+    );
+    ps.play(ID);
+    ps.update(1 / 60, ID);
+    assert.equal(ps.count, 4);
+    const occupied = new Set();
+    for (let i = 0; i < ps.count; i++) occupied.add(`${ps.px[i]},${ps.py[i]}`);
+    assert.deepEqual([...occupied].sort(), ['-1,-1', '-1,1', '1,-1', '1,1']);
+  });
+
   test('the arc modes: BurstSpread spaces a burst evenly', () => {
     const s = new Shape({ typeName: 'circle', radius: { value: 1 }, radiusThickness: 0, arc: { value: 360, mode: 3 } });
     const angles = [0, 1, 2, 3].map((i) => { const p = s.sample(rng, { time: 0, tau: 0, index: i, count: 4 }, out); return Math.round(Math.atan2(p.py, p.px) * 180 / Math.PI); });
