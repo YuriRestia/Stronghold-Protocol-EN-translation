@@ -169,8 +169,8 @@ and buff, the talent's shield stones, her deploy) and their outfit twins — S3'
 as in the game; her ground, hit-point and bone-followed effects keep their size. The same rule covers 圣聆初雪's (client scale
 0.0027 too), from one quick pass on the user's "bubble shield" operators (2026-12-13). It also covers 林's and
 卡涅利安's talent shields (`lin_buff_01/02`, `billro_beidong_buff_01–03`) and, on the user's order, the shared
-defence bubble `common_ignite_defense` that 角峰 and 蛇屠箱 play (it changes every unit that plays it); their client
-scale is [unverified]. With the
+defence bubble `common_ignite_defense` that 角峰 and 蛇屠箱 play (it changes every unit that plays it), and, on the
+user's order, 空弦's S3 gold ring `archet_buff_01_start` with its outfit twins; their client scale is [unverified]. With the
 switch on, units are drawn at the client's 0.0027 tile per skeleton unit — the SkeletonDataAsset `scale` 0.01 × the
 FaceSwitcher (operators) / Graphic (enemies) scale 0.27 [src: CN chararts / skinpack char_311_mudrok.ab and five more
 operators, battle/enm_pfb_0.ab; the client's stored BoneFollower points ÷ the bones' setup-pose positions = 0.00270 for
