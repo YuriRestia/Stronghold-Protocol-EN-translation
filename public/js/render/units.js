@@ -506,6 +506,20 @@ export const oblvnsStartForm = (info, skillIndex) =>
 const VVANA = 'char_4098_vvana';
 /** (fork) 予愿安洁莉娜: her S3's blocked attack is its Combat clip (spine.js MELEE_TWIN, UnitView agent). */
 const AGLNA2 = 'char_1015_aglna2';
+
+/**
+ * (fork, 2026-12-13) A 回环射手's disc in hand (跃跃 Caper, 娜仁图亚 Narantuya, 水灯心 Brigid and their outfits): the client's loopshooter trait
+ * BoomberangTrait wears the model's skin key `_skinKey` "Bullet" while the thrower holds its projectile and the key
+ * "Default" from its first projectile of an attack until every one has come back — DoSetData and OnAttackCastStart wear
+ * "Bullet", OnCreateProjectile "Default" when it is the attack's first, _OnProjectileComeBack "Bullet" once all are back
+ * [src: CN GameAssembly.dll BoomberangTrait.DoSetData RVA 0x1012AC0, OnAttackCastStart RVA 0x1012DC0, OnCreateProjectile
+ * RVA 0x1012F30, _OnProjectileComeBack RVA 0x10132E0; CN charpack/char_4100_caper.ab, char_4138_narant.ab,
+ * char_4177_brigid.ab Trait `_skinKey`]. Their prefabs' SpineAnimator `_spineSkins` map "Bullet" to the skeleton's skin
+ * "Bullet" (the disc's attachment) and "Default" to none [src: CN chararts / skinpack of the three, DefaultSkin and every
+ * outfit]. SpineActor.wearSkins wears them.
+ */
+const DISC_HOME = Object.freeze(['Bullet']);
+const DISC_OUT = Object.freeze([]);
 const VVANA_S1 = Object.freeze({ begin: null, loop: 'Attack', end: null, idle: null, via: 'attack', keepAttack: true });
 const VVANA_STANCE = Object.freeze({ change: null, roles: Object.freeze({ idle: 'Skill_1_Idle' }) });
 const VVANA_STRIKE = Object.freeze({ begin: null, loop: 'Skill_1_Attack', end: null });
@@ -859,6 +873,9 @@ export class UnitView {
     // 予愿安洁莉娜 likewise: her S3's Combat ability (Skill_3_Combat) on the enemy she blocks, her mode's attack otherwise
     this.agent = sub === 'agent' || (!this.isEnemy && (info?.spine === AGLNA2 || info?.diy?.charId === AGLNA2));
     this.shot = this.fortress || this.lord || this.agent ? 'ranged' : null;
+    // a 回环射手 holds its disc while it is home (DISC_HOME): the discs out from its attacks, until each is caught
+    this.loopshooter = sub === 'loopshooter';
+    this.discsOut = 0;
     // the official's own model quirks (enemies.json, read from its battle prefabs — tools/local-extract/enemy_model_offsets.py,
     // PR #211): a vertical stretch (its Graphic scale's sy / sx, the two 帝国炮火先兆者 at 1.263) and a mirrored X scale
     // (the Graphic's sx is negative, so the official draws the authored model flipped: 木制瑞印)
@@ -1229,6 +1246,7 @@ export class UnitView {
       const f = this._formSpec() || (this.alive ? null : this._dieForm);
       if (f) this.actor.setForm(f.roles);
       this._castRoles(true);
+      this._wearDisc();
       // replay current state (a dead model resumes its Die clip where it would be — a knocked-down one holds its end)
       if (!this.alive) {
         const d = this.actor.die();
@@ -1769,6 +1787,32 @@ export class UnitView {
       this.actor.castStrike?.(this._takeStrike(now) || this._stanceStrike());
       this.actor.attack(this.atkInterval, once); // game seconds: the actor's clock runs in game time
     }
+    // a 回环射手's throw: the disc leaves her hand with the shot (DISC_HOME)
+    if (kind === 'boomerang') this.boomerangThrown();
+  }
+
+  /**
+   * (fork, 2026-12-13) A 回环射手 threw a disc: her 'boomerang' attack, or a follow-up shot of it that comes back
+   * (render/vfx/wiring.js: 跃跃 S2's second disc `projectile_chr_caper_s2_1`). She wears DISC_OUT until each is caught.
+   */
+  boomerangThrown() {
+    this.discsOut++;
+    this._wearDisc();
+  }
+
+  /**
+   * (fork, 2026-12-13) A 回环射手's disc back in her hand: the drawn boomerang reached her (render/fx/projectiles.js
+   * `_catch`, render/vfx/wiring.js the flight's way back). Once none is out she wears DISC_HOME again. A throw whose way
+   * back is not drawn (a plugin's shot) comes home with her next attack's wind-up, as the client's OnAttackCastStart.
+   */
+  boomerangCaught() {
+    if (this.discsOut > 0) this.discsOut--;
+    if (!this.discsOut) this._wearDisc();
+  }
+
+  /** (fork) A 回环射手's model wears DISC_HOME while no disc is out, DISC_OUT otherwise; other units: nothing. */
+  _wearDisc() {
+    if (this.loopshooter && this.actor && typeof this.actor.wearSkins === 'function') this.actor.wearSkins(this.discsOut > 0 ? DISC_OUT : DISC_HOME);
   }
 
   /**
@@ -1882,7 +1926,11 @@ export class UnitView {
     this.actor.castStrike?.(this._strikeClip(castSlot) || this._stanceStrike());
     const ok = this.actor.windUp(clampAtkInterval(interval), lead, !!PROJ[kind]?.once);
     if (!ok) this.actor.castStrike?.(null);
-    else this._faceAttack(target);
+    else {
+      this._faceAttack(target);
+      // the client's BoomberangTrait.OnAttackCastStart: the attack's cast starts with the disc in hand (DISC_HOME)
+      if (kind === 'boomerang' && this.discsOut) { this.discsOut = 0; this._wearDisc(); }
+    }
     return ok;
   }
 
@@ -2136,6 +2184,9 @@ export class UnitView {
     this.liftedOnce = false; // a redeployment rises like a first deployment (TAKEOFF `born`)
     this.hp = this.maxHp; this.ghostHp = this.hp;
     if (this.actor) this.actor.revive();
+    // a redeployed 回环射手 holds her disc again (the trait's DoSetData; her discs out were lost with her)
+    this.discsOut = 0;
+    this._wearDisc();
   }
 
   /**

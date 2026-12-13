@@ -919,6 +919,38 @@ export class SpineActor {
   _baseRoles() { return this.baseRoles || this.entry?.anims || {}; }
 
   /**
+   * (fork, 2026-12-13) Wear the skeleton's skins `names` over its default skin, as the client's SpineAnimator.SetSpineSkin
+   * does for one of its prefab's skin keys (`_spineSkins`: key → skin paths): a new Skin with each named skin added, set
+   * on the skeleton; [] wears none, only the default skin's attachments [src: CN GameAssembly.dll
+   * CharacterAnimator.SetSpineSkinInternal RVA 0x6209F0 (Skeleton.SetSkin on the Front and Back renderers),
+   * SpineAnimator.GetOrCreateSpineSkin RVA 0x643C20 (Skin.ctor, SkeletonData.FindSkin, Skin.AddSkin)]. The clips'
+   * attachment keys resolve through it from the next pose on (Skeleton.getAttachment: the skin, then the default skin):
+   * 跃跃's disc, the slot C_Weapon_03 every clip keys, has its attachment only in her "Bullet" skin. One combined skin per
+   * skeleton data and name list. Returns false (nothing changes) when the skeleton lacks a named skin.
+   * @param {string[]} names
+   */
+  wearSkins(names) {
+    const sk = this.spine?.skeleton, data = sk?.data;
+    const key = names.join('\n');
+    if (!sk || typeof sk.setSkin !== 'function' || !data) return false;
+    if (this._worn === key) return true;
+    const Skin = data.defaultSkin?.constructor;
+    let skin = data._spWorn?.get(key);
+    if (!skin) {
+      if (typeof Skin !== 'function' || typeof Skin.prototype.addSkin !== 'function') return false;
+      const parts = names.map((n) => data.findSkin(n));
+      if (parts.some((p) => !p)) return false;
+      skin = new Skin(names.join('+') || 'none');
+      for (const p of parts) skin.addSkin(p);
+      (data._spWorn ??= new Map()).set(key, skin);
+    }
+    sk.setSkin(skin);
+    this._worn = key;
+    this._applied = false;   // a held pose (poseHeld) poses once more, through the new skin
+    return true;
+  }
+
+  /**
    * Another clip set of the same skeleton — an enemy's mode (render/units.js FORMS: 掠海漂移体's 爬行模式 plays its *_02
    * clips), a 傀儡师's 替身: `roles` override the unit's own roles (null = back to them — the equipped skill's clip
    * included); `change` = a transition clip played once first (also while stunned: the pose it ends in is the one a stun
