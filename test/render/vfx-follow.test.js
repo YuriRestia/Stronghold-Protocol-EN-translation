@@ -62,6 +62,11 @@ const DEFS = new Map([
   ['aura_root', prefab('aura_root', [pe({ _isLoop: 1, _spawnLocation: 1, _holdByOwner: 0 }), b('OnPlayEmitter', { _effects: ['aura_weapon', 'aura_ring'], _preDelay: 0 })], true)],
   ['aura_weapon', prefab('aura_weapon', [pe({ _isLoop: 1, _spawnLocation: 0, _holdByOwner: 1 }), b('FollowMountPoint', { _mountPointType: 5, _keepOriginRotation: 1 })], true)],
   ['aura_ring', prefab('aura_ring', [pe({ _isLoop: 1, _spawnLocation: 1, _holdByOwner: 1 })], true)],
+  // (fork) 空弦 S3: a buff on her bow's Special point (FollowMountPoint SPECIAL_0) chains a FOOT_POINT effect her body
+  // holds (archet_skill_03_buff → _buff_02, `_useSourceEffectPos` 0); `bow_src` is the same emitter with the flag set
+  ['bow_root', prefab('bow_root', [pe({ _isLoop: 1, _spawnLocation: 8, _holdByOwner: 1 }), b('FollowMountPoint', { _mountPointType: 5, _keepOriginRotation: 0 }), b('OnPlayEmitter', { _effects: ['bow_ribbon'], _preDelay: 0, _useSourceEffectPos: 0 })], true)],
+  ['bow_src', prefab('bow_src', [pe({ _isLoop: 1, _spawnLocation: 8, _holdByOwner: 1 }), b('FollowMountPoint', { _mountPointType: 5, _keepOriginRotation: 0 }), b('OnPlayEmitter', { _effects: ['bow_ribbon'], _preDelay: 0, _useSourceEffectPos: 1 })], true)],
+  ['bow_ribbon', prefab('bow_ribbon', [pe({ _isLoop: 1, _spawnLocation: 1, _holdByOwner: 1 })], true)],
 ]);
 
 async function setup() {
@@ -195,6 +200,32 @@ describe('(fork) effects on a bone follow the pose of the frame they are drawn i
       ofx.update(1 / 30);  // then the effects (render/app.js frameBody)
       nearV(fx.anchor, onBone(v), 1e-9, `frame ${i}: on the bone`);
     }
+  });
+
+  test('a chained effect without a FollowMountPoint sits at its own spawn location, not on its parent\'s bone', async () => {
+    // OnPlayEmitter._DoEmit (CN GameAssembly.dll 0x12BECE0): `_useSourceEffectPos` 0 → BattleController.CreateEffect on
+    // the owner (its own spawn location); 1 → the source effect's position. Before, 空弦 S3's ribbons swung with her bow
+    const { ofx, w, v } = await setup();
+    swinging(v);
+    const h = w.playOn('bow_root', v, { loop: true, important: true });
+    const ribbon = h.children[0].effect;
+    for (let i = 0; i < 3; i++) {
+      v.update(); ofx.update(1 / 30);
+      nearV(h.effect.anchor, onBone(v), 1e-9, `frame ${i}: the buff rides the bone`);
+      nearV(ribbon.anchor, [v.x - 10, v.y - 9, -(v.z || 0)], 1e-9, `frame ${i}: the chained one stays at her feet`);
+    }
+    assert.ok(ribbon.rootRot && !ribbon.mountRot, 'with its own spawn rotation (the Graphic tilt), not the bone\'s');
+    walk(ofx, v, -1);
+    nearV(ribbon.anchor, [v.x - 10, v.y - 9, -(v.z || 0)], 1e-9, 'and walks with her (its own `_holdByOwner`)');
+  });
+
+  test('a chained effect of a `_useSourceEffectPos` emitter keeps to its source effect', async () => {
+    const { ofx, w, v } = await setup();
+    swinging(v);
+    const h = w.playOn('bow_src', v, { loop: true, important: true });
+    const ribbon = h.children[0].effect;
+    v.update(); ofx.update(1 / 30);
+    nearV(ribbon.anchor, onBone(v), 1e-9, 'on the source effect\'s point');
   });
 
   test('render/app.js steps the official effects after the units, the pen and the leader are posed', () => {
