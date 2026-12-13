@@ -1569,7 +1569,8 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   Caper S1, Nearl the Radiant Knight S3, Lessing S2. (fork, 2026-12-13) Rockrock S2's overload buff
   `rockr_s_2[overload]` (`self`: its loop `rockr_skill_02_buff_f_02_x` from the overload at half duration, its
   ON_BUFF_FINISH burst `rockr_stun_01` / `_02` as it ends; before, the loop ran from the cast and the burst played at
-  every S2 end). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
+  every S2 end). (fork, 2026-12-13) Mudrock S3's sleep aura `mudrok_s_3[slow]` (`buff_sluggish` on each enemy her
+  dormancy slows; the kit's slow pulse carries `fx`, src her). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
   lands on the card its graph names by uid — no sim counterpart). [ASSUMED]: Caper S1's ratio (the template's
   `_spRatio` is 0: the strike ready), Nearl the Radiant Knight S3's card buff (不畏苦暗's combo).
 * **The procedural looks the official layer stands for** (round 46, the official-effects audit's R10 / R11; history

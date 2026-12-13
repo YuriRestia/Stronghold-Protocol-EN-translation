@@ -497,7 +497,10 @@ version; base/E2 avatars and half-body portraits are mandatory where the data se
     `Skill_c`) (history §35.48). A slot whose ability names no clip keeps the resolved one, marked in the table
     ([ASSUMED] for 自在's 破桎而出). `test/enemy-skill-clips.test.js` compares every enemy slot the sim casts with the
     official animKey when the effects index is extracted. `applyRoleFix` checks every clip of a `skills` map; a fix naming
-    a missing clip keeps the resolved roles.
+    a missing clip keeps the resolved roles. (fork) Operators by charId, front and back model and every outfit, from
+    their `[uc]skills.ab` abilities and charpack modes: 宴, 莫斯提马, 水月 and (2026-12-13) 泥岩 the operator
+    (`char_311_mudrok`: S1 no clip, S2 `Skill_1`, S3 no cast clip — its sleep / awake clips are render/units.js FORMS;
+    by name S2 took her S3 `Skill_2` set, `test/render/mudrock-skill-clips.test.js`).
 - **Card art framing check** (fork, `tools/assets/card-art-check.mjs`; the full list: `tools/card-art-framing.mjs
   --check`): at the end of a run, the full arts on disk that `data/card-art-framing.json` has no framing for (a new
   outfit or operator) are listed with the command that frames them (`--frame-new`, docs/OUTFITS.md "Adding outfits"

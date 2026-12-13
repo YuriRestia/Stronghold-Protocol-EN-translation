@@ -29,19 +29,23 @@ export default withDefaults({
             unit.mem.mudS3 = { awake: false, t: 0 };
             // 闭锁: 强制缴械 + 无敌 + 不可阻挡 (her blocked enemies are released: ai.js lets go of a noBlock blocker)
             battle.addBuff(unit, { key: 'mudrok:dormant', duration: sleep + 1, flags: { invulnerable: true, disarm: true, noBlock: true }, visible: true });
-            battle.fx('stone', { x: unit.x, y: unit.y, id: unit.id });
+            // display only: `form` sleep = her SleepAura clips Skill_2_Begin → Skill_2_Sleep (render/units.js FORMS)
+            battle.fx('stone', { x: unit.x, y: unit.y, id: unit.id, form: 'sleep' });
           },
           onTick({ battle, unit, dt }) {
             const M = unit.mem.mudS3;
             if (!M || M.awake) return;
             M.t += dt;
-            for (const e of targetsInGrid(battle, unit, g)) pulse(battle, e, `mudrok:slow:${unit.id}`, { moveMul: Math.max(0, 1 + num(bb.move_speed, -0.6)) });
+            // `fx`: the client's mudrok_s_3[slow] (SleepAura/Aura, overrideEffectKey buff_sluggish) shows on each slowed
+            // enemy (b.snap fxs; display only)
+            for (const e of targetsInGrid(battle, unit, g)) pulse(battle, e, `mudrok:slow:${unit.id}`, { moveMul: Math.max(0, 1 + num(bb.move_speed, -0.6)) }, { fx: 'mudrok_s_3[slow]', fxSrc: unit.id });
             if (M.t + 1e-9 < sleep) return;
             M.awake = true;
             battle.removeBuff(unit, 'mudrok:dormant');
             for (const e of targetsInGrid(battle, unit, g)) if (!e.isFlying && e.alive) battle.applyStatus(e, 'stun', { duration: num(bb.stun, 3), source: unit });
             battle.addBuff(unit, { key: 'mudrok:awake', mods: { atkPct: num(bb.atk), defPct: num(bb.def), batPct: batFlat(def, bb.base_attack_time) } });
-            battle.fx('rockfall', { x: unit.x, y: unit.y, id: unit.id });
+            // display only: `form` awake = Skill_2_Awake, then mode S3's Skill_2_Idle / Skill_2_Attack (render/units.js FORMS)
+            battle.fx('rockfall', { x: unit.x, y: unit.y, id: unit.id, form: 'awake' });
           },
           onEnd({ battle, unit }) {
             unit.mem.mudS3 = null;

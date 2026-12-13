@@ -1,0 +1,159 @@
+// test/render/mudrock-skill-clips.test.js — 泥岩's (char_311_mudrok) skill clips, effects and wake sound (Dev 138, the
+// user's report of 2026-12-13: "her animation isn't correct"). Official (CN client, read 2026-12-13): S1 (skchr_mudrok_1)
+// an ActiveBuffAbility, no clip; S2 (skchr_mudrok_2) AnimatedActionToOwnerAbility `_animKey` Skill_1; S3
+// (skchr_mudrok_3) SleepAura Skill_2_Begin → Skill_2_Sleep → Skill_2_Awake, then mode S3's AnimatorHooker Idle →
+// Skill_2_Idle, Attack → Skill_2_Attack, and every skin's `_mixSettings` Skill_2_Idle / Skill_2_Attack → Idle through
+// Skill_2_End (tools/assets/spine.mjs PREFAB_SPINE_ROLES, render/units.js FORMS). By name alone S1 swung Skill_1, S2
+// curled up on her S3 set and S3 stood in her plain Idle. Real manifest entries, headless fake PIXI.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { installFakePixi, fakeViewCtx } from './fakepixi.js';
+import { presetCamera } from '../../public/js/render/projection.js';
+import { spineEntry, hasBackSpine } from '../../public/js/assets.js';
+import { resolveRoles } from '../../tools/assets/anim-roles.mjs';
+import { applyRoleFix, PREFAB_SPINE_ROLES } from '../../tools/assets/spine.mjs';
+import { STATE_BUFFS } from '../../public/js/render/vfx/skills.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const assets = JSON.parse(readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8'));
+const ID = 'char_311_mudrok';
+const CLIPS = ['Attack', 'Default', 'Die', 'Idle', 'Skill_1', 'Skill_2_Attack', 'Skill_2_Awake', 'Skill_2_Begin', 'Skill_2_End',
+  'Skill_2_Idle', 'Skill_2_Sleep', 'Start'];
+const durations = Object.fromEntries(CLIPS.map((n) => [n, 1]));
+const models = () => [['default', assets.chars[ID]],
+  ...Object.entries(assets.outfits.chars).filter(([k]) => k.startsWith(`${ID}@`))];
+
+let fake, SpineActor, UnitView, FORMS;
+before(async () => {
+  fake = installFakePixi();
+  ({ SpineActor } = await import('../../public/js/render/spine.js'));
+  ({ UnitView, FORMS } = await import('../../public/js/render/units.js'));
+});
+after(() => fake.restore());
+
+const cam = () => presetCamera('normal', { width: 1280, height: 720 });
+const tick = () => new Promise((r) => setImmediate(r));
+function store() {
+  return {
+    picture: () => null,
+    image: async () => null,
+    hasBack: (id) => hasBackSpine(assets, id),
+    spineEntry: (id, o) => spineEntry(assets, id, o),
+    spine: { acquire: async (entry) => ({ animations: Object.keys(entry.animations || {}).map((name) => ({ name })) }), release() {} },
+  };
+}
+async function view(skillIndex) {
+  const v = new UnitView(fakeViewCtx(fake.P, { assets: store(), cam }),
+    { id: 1, side: 'ally', kind: 'op', defId: 'chess_char_4_18_a', spine: ID, tier: 4, x: 4, y: 9, maxHp: 4000, dir: 'RIGHT', skillIndex });
+  await tick(); await tick();
+  assert.ok(v.actor, 'Spine model built');
+  return v;
+}
+const secs = (v, s, dt = 1 / 60) => { for (let i = 0; i < Math.round(s / dt); i++) v.update(dt, cam(), i * dt); };
+
+/** An actor of manifest entry `entry` on skill slot `index`, logging every clip it sets or queues. */
+function actor(entry, index) {
+  const a = new SpineActor({ animations: Object.keys(entry.animations).map((name) => ({ name })) }, entry);
+  a.setSkillIndex(index);
+  const log = [];
+  const st = a.spine.state;
+  const set = st.setAnimation, add = st.addAnimation;
+  st.setAnimation = (i, name, loop) => { log.push(['set', name, !!loop]); return set(i, name, loop); };
+  st.addAnimation = (i, name, loop) => { log.push(['queue', name, !!loop]); return add(i, name, loop); };
+  const run = (s, dt = 1 / 60) => { for (let t = 0; t < s - 1e-9; t += dt) a.update(dt); };
+  return { a, log, run };
+}
+
+test('泥岩: by name the skills take the wrong sets; the role fix gives each its official clip', () => {
+  const resolved = resolveRoles(CLIPS, { skillIndices: [1, 0, 2], durations });
+  assert.equal(resolved.skills['0'].loop, 'Skill_1', 'by name alone, S1 swings S2\'s Skill_1 (the bug)');
+  assert.equal(resolved.skills['1'].begin, 'Skill_2_Begin', 'by name alone, S2 curls up on S3\'s set (the bug)');
+  const { roles, missing } = applyRoleFix(resolved, PREFAB_SPINE_ROLES[ID], durations);
+  assert.deepEqual(missing, []);
+  assert.deepEqual(roles.skills['0'], { begin: null, loop: 'Attack', end: null, via: 'attack', index: 0, idle: null }, 'S1: no clip');
+  assert.deepEqual(roles.skills['1'], { begin: null, loop: 'Skill_1', end: null, index: 1, idle: null }, 'S2: Skill_1 once');
+  assert.deepEqual(roles.skills['2'], { begin: null, loop: 'Attack', end: null, via: 'attack', index: 2, idle: null },
+    'S3: no cast clip of its own (its clips are the forms)');
+  assert.equal(roles.skill.index, 1, 'the primary (pool default) skill is S2');
+});
+
+test('泥岩: the shipped manifest carries the fix on every model and outfit; each Front skeleton has the form clips', () => {
+  const list = models();
+  assert.equal(list.length, 4, 'the default model and three outfits');
+  const f = FORMS[ID];
+  for (const [k, m] of list) {
+    for (const side of ['front', 'back']) {
+      const an = m.spine[side].anims;
+      assert.equal(an.skills['0'].loop, 'Attack', `${k} ${side}: S1`);
+      assert.equal(an.skills['1'].loop, 'Skill_1', `${k} ${side}: S2`);
+      assert.equal(an.skills['1'].begin, null, `${k} ${side}: S2 has no begin`);
+      assert.equal(an.skill.loop, 'Skill_1', `${k} ${side}: the default skill is S2`);
+    }
+    const front = m.spine.front.animations;
+    for (const name of [f.sleep.change, f.sleep.roles.idle, f.awake.change, f.awake.leave, f.awake.roles.idle, f.awake.roles.attack.loop]) {
+      assert.ok(name in front, `${k}: Front ${name}`);
+    }
+  }
+  assert.equal(f.sleep.skillEnd, true);
+  assert.equal(f.awake.skillEnd, true);
+});
+
+test('泥岩 S1 plays no clip; S2 swings Skill_1 once (was Skill_2_Begin, her S3 curl)', () => {
+  for (const [k, m] of models()) {
+    const s1 = actor(m.spine.front, 0);
+    s1.run(0.5);
+    s1.log.length = 0;
+    s1.a.setSkill(true);
+    assert.ok(!s1.log.some(([, n]) => /^Skill_/.test(n)), `${k}: S1 plays no clip`);
+    const s2 = actor(m.spine.front, 1);
+    s2.run(0.5);
+    s2.log.length = 0;
+    s2.a.setSkill(true);
+    assert.equal(s2.a.current, 'Skill_1', `${k}: S2's slam`);
+    assert.ok(!s2.log.some(([, n]) => /^Skill_2/.test(n)), `${k}: none of S3's clips`);
+  }
+});
+
+test('泥岩 S3: Skill_2_Begin → Skill_2_Sleep through the dormancy → Skill_2_Awake → her S3 stance; Skill_2_End as it ends', async () => {
+  for (const order of ['flagFirst', 'formFirst']) {
+    const v = await view(2);
+    secs(v, 1.5);
+    assert.equal(v.actor.current, 'Idle');
+    if (order === 'flagFirst') { v.setSkill(true); v.setForm('sleep', { id: 1, form: 'sleep' }); }
+    else { v.setForm('sleep', { id: 1, form: 'sleep' }); v.setSkill(true); }
+    assert.equal(v.actor.current, 'Skill_2_Begin', `${order}: she curls into the rock`);
+    secs(v, 1.9);
+    assert.equal(v.actor.current, 'Skill_2_Sleep', `${order}: asleep`);
+    secs(v, 8);
+    assert.equal(v.actor.current, 'Skill_2_Sleep', `${order}: still asleep (was plain Idle)`);
+    v.setForm('awake', { id: 1, form: 'awake' });
+    assert.equal(v.actor.current, 'Skill_2_Awake', `${order}: wakes`);
+    secs(v, 1.05);
+    assert.equal(v.actor.current, 'Skill_2_Idle', `${order}: S3 stance`);
+    v.onAttack(null, 1.3);
+    assert.equal(v.actor.current, 'Skill_2_Attack', `${order}: S3 swing (was Attack)`);
+    secs(v, 2);
+    assert.equal(v.actor.current, 'Skill_2_Idle', `${order}: back to the stance`);
+    v.setSkill(false);
+    assert.equal(v.form, null, `${order}: the skill's end ends the form`);
+    assert.equal(v.actor.current, 'Skill_2_End', `${order}: the skins' mix clip`);
+    secs(v, 0.4);
+    assert.equal(v.actor.current, 'Idle', `${order}: her own Idle again`);
+    v.onAttack(null, 1.6);
+    assert.equal(v.actor.current, 'Attack', `${order}: her own Attack again`);
+  }
+});
+
+test('泥岩 S3: the slow aura\'s buff is a state buff (buff_sluggish on the slowed enemies); the wake rings p_skill_rockboost', () => {
+  assert.equal(STATE_BUFFS['mudrok_s_3[slow]'], true);
+  const u = assets.audio.sfx.units[ID];
+  for (const twin of ['', '_summer#6', '_wild#10', '_ambiencesynesthesia#2']) {
+    const s = u.keySounds?.[`mudrok_skill_03_awake${twin}`];
+    assert.match(s?.url || '', /p_skill_rockboost\.mp3$/, `awake${twin}`);
+    assert.equal(s.pool, 'battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1');
+  }
+  assert.ok(assets.audio.sfx.pools['battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1'], 'the bank\'s pool');
+});

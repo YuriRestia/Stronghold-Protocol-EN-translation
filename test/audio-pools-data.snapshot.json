@@ -485,6 +485,7 @@
   },
   "pools": {
     " battle.ON_ABILITY_HIT.skchr_mostma_2": 1,
+    "battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1": 1,
     "battle.ON_ABILITY_CHECK_POINT.enemy_1535_wlfmster.T.Reborn": 1,
     "battle.ON_ABILITY_END.skchr_blaze2_3": 1,
     "battle.ON_ABILITY_END.skchr_sleach_2": 1,

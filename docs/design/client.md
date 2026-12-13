@@ -271,7 +271,16 @@ history and the open points: DESIGN §32.14.25.
   from the kit's 'stone' to its 'rockfall' (her whole dormancy), which plays `mudrok_skill_03_awake` / `_awake_02`
   (`skills.js` FX_BINDINGS `skchr_mudrok_3`, `ownRows`: no plan rows of their own; the client's SleepAura holds the loop
   from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
-  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
+  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end. (fork, 2026-12-13) Her sleep's
+  ground ring `mudrok_skill_03_range` (SleepAura's child Aura) ends with the sleep too, the Awake node's
+  `mudrok_skill_03_buff` starts at the wake for the record's `awake` s (`hold: 'awake'`), and the Aura's
+  `mudrok_s_3[slow]` (overrideEffectKey `buff_sluggish`) shows on each enemy the sleep slows (the kit's slow pulse `fx`,
+  STATE_BUFFS) [src: CN [uc]skills.ab skchr_mudrok_3: AbilitySequenceGroup SleepAura (Aura) → Stun → Awake]; before,
+  ring and buff ran from the cast and the ring through the 20 s after the wake, and no layer drew the slow. Her body
+  plays the SleepAura's clips (units.js FORMS `char_311_mudrok`: the 'stone' fx's form `sleep` Skill_2_Begin → Skill_2_Sleep,
+  the 'rockfall' fx's `awake` Skill_2_Awake → Skill_2_Idle / Skill_2_Attack; FORMS `skillEnd`: the skill's end leaves the
+  form on Skill_2_End, every skin's `_mixSettings`) [src: CN [uc]skills.ab skchr_mudrok_3/SleepAura `_default`; CN
+  charpack/char_311_mudrok.ab Modes/S3 `_replaceAnimPairs`; CN chararts / skinpack char_311_mudrok.ab `_mixSettings`].
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
   0.25 s), so the effects follow the game speed and stop with a paused or stalled battle.
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
@@ -1284,6 +1293,9 @@ file) draws one file by weight at every play (`audio.js _variant`, unit sounds a
 SoundFXBank does [src: official audio_data soundFXBanks sounds[].weight]: 锏's normal swing `_n_1` / `_n_2` half and
 half, 塑心's three swings and hits, 维娜·维多利亚's two slashes and impacts, 15 pools; before, only the first file ever
 rang. A URL that is not one of its bank's files (an outfit's replacement) plays as it is.
+(fork, 2026-12-13) 泥岩 S3's wake rings its SleepAura's ON_ATTACK_FINISH bank `p_skill_rockboost` (`keySounds` of
+`mudrok_skill_03_awake` and its three outfit twins, plan.mjs OPERATOR_KEY_SOUND_BANKS) [src: official CN audio_data
+soundFXBanks battle.ON_ABILITY_ATTACK_FINISH.skchr_mudrok_3.1]; before, the wake was silent.
 (fork, 2026-12-13) 流星: a projectile's own hit bank (the client's ON_PROJECTILE_HIT / _REACH of that projectile) rings
 when the official effects draw its arrival (`projHits`, plan.mjs PROJECTILE_HIT_BANKS → `audio.js projectileHit`, from
 `wiring.js _arrive`; effects off: none): her arrow `p_imp_arrow_n`, S1's and S2's `p_imp_arrow_h`. Her bow's release

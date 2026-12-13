@@ -170,11 +170,14 @@ test('_subFXDelayConfigs: the node is hidden at once and shown after delayTime, 
   assert.equal(fx.hier[4], 1, 'shown 0.3 s after the start, before the 0.5 s _delayToPlay');
 });
 
-test('Mudrock S3: the kit\'s stone holds the sleep loop until its rockfall, which plays the wake; none is a plan row', () => {
+test('Mudrock S3: the kit\'s stone holds the sleep loop and ring until its rockfall, which plays the wake and the awake buff; none is a plan row', () => {
   const b = FX_BINDINGS.skchr_mudrok_3;
-  assert.deepEqual(b.stone.keys, ['mudrok_skill_03_sleep']);
+  // (Dev 138) the ring is the SleepAura's own Aura (the dormancy), the buff the Awake node's (from the wake, `awake` s)
+  assert.deepEqual(b.stone.keys, ['mudrok_skill_03_sleep', 'mudrok_skill_03_range']);
   assert.equal(b.stone.hold, 'until');
   assert.equal(b.stone.until, 'rockfall');
-  assert.deepEqual(b.rockfall.keys, ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02']);
-  assert.deepEqual([...targetBound('skchr_mudrok_3')].sort(), ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02', 'mudrok_skill_03_sleep']);
+  assert.deepEqual(b.rockfall.keys, ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02', 'mudrok_skill_03_buff']);
+  assert.equal(b.rockfall.hold, 'awake', 'the buff for the record\'s awake seconds');
+  assert.deepEqual([...targetBound('skchr_mudrok_3')].sort(), ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02',
+    'mudrok_skill_03_buff', 'mudrok_skill_03_range', 'mudrok_skill_03_sleep']);
 });

@@ -162,6 +162,18 @@ const MIZUKI_S1 = Object.freeze({ ...clipOf('Attack', 'attack'), index: 0, idle:
 const MIZUKI_S2 = Object.freeze({ begin: null, loop: 'Skill_1', end: null, index: 1, idle: 'Idle' });
 const MIZUKI_S3 = Object.freeze({ begin: 'Skill_2_Start', loop: 'Skill_2_Loop', end: 'Skill_2_End', index: 2, idle: 'Skill_2_Idle' });
 /**
+ * (fork) 泥岩 the operator (char_311_mudrok, every outfit): read from the CN client 2026-12-13. S1 (skchr_mudrok_1, the
+ * prefab of skcom_def_up, [uc]skills.ab) is an ActiveBuffAbility: no clip, her attack stays. S2 (skchr_mudrok_2) is an
+ * AnimatedActionToOwnerAbility whose `_animKey` is Skill_1, played once before its RollAttack. S3 (skchr_mudrok_3) plays
+ * no begin anim (`_playSkillBeginAnim` 0): its SleepAura's clips Skill_2_Begin / _Sleep / _Awake and, after the wake, mode
+ * S3's AnimatorHooker `_replaceAnimPairs` (Idle → Skill_2_Idle, Attack → Skill_2_Attack; charpack/char_311_mudrok.ab
+ * Modes/S3) are render/units.js FORMS, switched by the kit's 'stone' / 'rockfall'. Every skin's SpineAnimator has the same
+ * `_animations` table. The resolver (by name) gave S1 Skill_1, S2 the Skill_2 set (her S3 curl) and S3 the plain attack.
+ */
+const MUDROK_S1 = Object.freeze({ ...clipOf('Attack', 'attack'), index: 0, idle: null });
+const MUDROK_S2 = Object.freeze({ begin: null, loop: 'Skill_1', end: null, index: 1, idle: null });
+const MUDROK_S3 = Object.freeze({ ...clipOf('Attack', 'attack'), index: 2, idle: null });
+/**
  * An enemy's skill slots (`anims.skills`: the slot = the skill's index in data/enemies.json `skills[]`, what a sim
  * ['cast', id, slot] event names) → the clip of that skill's official ability: the prefab's EnemySkill ability
  * `_animKey` (fx/index.json `units.<key>.skills.<prefabKey>.abilities[].animKey`, read from the same battle prefab). The
@@ -218,6 +230,7 @@ export const PREFAB_SPINE_ROLES = Object.freeze({
   char_337_utage: { skill: UTAGE_S2, skills: { 0: UTAGE_S1, 1: UTAGE_S2 } },
   char_213_mostma: { skill: MOSTIMA_S3, skills: { 0: MOSTIMA_S1, 1: MOSTIMA_S2, 2: MOSTIMA_S3 } },
   char_437_mizuki: { skill: MIZUKI_S2, skills: { 0: MIZUKI_S1, 1: MIZUKI_S2, 2: MIZUKI_S3 } },
+  char_311_mudrok: { skill: MUDROK_S2, skills: { 0: MUDROK_S1, 1: MUDROK_S2, 2: MUDROK_S3 } },
 });
 
 /**
