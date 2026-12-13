@@ -437,7 +437,7 @@ teammates' progress UI do not change.
 | Case | Handling |
 |------|----------|
 | Result arrives | `validateClientResult` as for a human, then release at the natural end |
-| Timeout, or host gone | Next human, then a synthetic result (`syntheticResult`: no kills, no leaks). Never `_runOnServer`. (fork, live 2026-11-13) A normal / 联防 field is offered to at most `BOT_FIELD_MAX_EXECUTORS` (2) browsers, so it waits about 60 s at most, not 30 s per human; a boss field is not capped. |
+| Timeout, or host gone | Next human, then a synthetic result (`syntheticResult`: no kills, no leaks). (fork, player report 2026-12-09) On a normal / 联防 field that result is not perfect either, so its players are never 联防 helpers and earn no perfect payout (`_botBattleGiveUp`); before, a bot whose real board leaked everything helped in the 联防. Never `_runOnServer`. (fork, live 2026-11-13) A normal / 联防 field is offered to at most `BOT_FIELD_MAX_EXECUTORS` (2) browsers, so it waits about 60 s at most, not 30 s per human; a boss field is not capped. |
 | Layer traits (`requiresTraitLayerAuthority`, `fields.js:793`) | A field with no connected human is exempt, and gains stay capped by the existing allowance. A field with a connected human keeps upstream's rule (the server runs it). |
 | A human's field with that human disconnected, at the start or mid-battle | A browser runs it like a bot field, never the server. With no browser at all, the synthetic result. |
 | A field whose humans all left | The same: it was running when they left (leaving eliminates, so later rounds have no such field). It plays out in a browser. |
@@ -554,7 +554,7 @@ names any field a future upstream bot change starts reading.
 | 3 | Snapshot shows the host's browser its teammates' whole seats, including shop, and a takeover seat's shop. | **Accepted on the same grounds** as decision 2 (cheating is not a concern), unless the user objects. Not shown in the UI either. |
 | 4 | Gameplay-plugin rooms (see "Plugin and old-version rooms today") | **Open.** Recommendation changed after the re-check: **run them on the host like every other room** (piece 11), with no ban on AI seats. Until piece 11 lands, their bots use the no-host path. |
 | 5 | Budget numbers in B8, including 6 layouts | **Accepted by the user, 2026-11-07.** Tell the user about anything that later affects the budget: phone test results, changed numbers, overruns. |
-| 6 | Bot field with no host: synthetic result (no kills, no leaks, so no LP lost) | **Accept.** It only happens when nobody can run it. |
+| 6 | Bot field with no host: synthetic result (no kills, no leaks, so no LP lost) | **Accept.** It only happens when nobody can run it. (2026-12-09: not perfect either, so never a 联防 helper; B13 table.) |
 | 7 | Upstream's dormant delegation code: keep or delete? | **Keep upstream's lines dormant, delete only fork additions.** Fewer merge conflicts. |
 | 8 | Bot emotes (`botEmotes.js`) are a trivial cosmetic random roll with no game effect. Keep on the server? | **Keep on the server** and treat it as messaging. Say so if the rule should cover it. |
 | 9 | External AI (`decide`) waits on a network call and is off in release builds (`llmGate`). | **Leave as is,** and its fallback goes through the host queue |
