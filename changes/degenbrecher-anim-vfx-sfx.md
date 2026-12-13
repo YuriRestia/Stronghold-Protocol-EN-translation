@@ -17,6 +17,10 @@
   operators and enemies, such as Thorns the Lodestar, Ascalon, Astgenne the Lightchaser, Irene, Dusk, Lemuen and Mudrock [src: work count of
   the extracted effects, 2026-12-13].
 
+- Her Skill 3 crouch now plays in full before she vanishes, and she vanishes as the first slash lands, as in the
+  game. Before, she vanished a little early, before any slash. All her animation changes now cut without blending, as
+  her model does in the game.
+
 ### Degenbrecher's missing sounds
 
 - Skill 3 now plays the game's own sounds: the dash start and its held dash sound, every slash, every pull and the
