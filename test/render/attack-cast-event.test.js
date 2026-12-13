@@ -264,6 +264,25 @@ test('castAttack starts the clip at frame 0, its strike frame on the hit; the hi
   assert.equal(a.mode, 'base');
 });
 
+test('(fork) a clip-per-attack actor\'s cast plays its clip once (no wrap back into the wind-up before rest); an operator\'s loops', async () => {
+  // enemies (render/units.js clipPerAttack): the official prefabs play the attack key once (CN battle/enm_pfb*.ab
+  // SpineAnimator `_animations` AnimationData.loop false); looped, the clip ran past its end into its wind-up frames
+  const op = await view();
+  assert.equal(op.castAttack(0.934, 0, 'none', null), true);
+  assert.equal(op.actor.spine.state.tracks[0].loop, true, 'an operator: its rhythm loop');
+  const en = await view();
+  en.actor.clipPerAttack = true;
+  assert.equal(en.castAttack(0.934, 0, 'none', null), true);
+  const e = en.actor.spine.state.tracks[0];
+  assert.equal(e.loop, false, 'played once');
+  en.actor.update(0.934);
+  en.actor.attack(1.868);
+  assert.equal(en.actor.spine.state.tracks[0], e, 'the hit keeps the same clip');
+  assert.equal(e.loop, false);
+  assert.equal(en.castAttack(0.934, 0, 'none', null), true, 'the next cast restarts it');
+  assert.ok(Math.abs(en.actor.spine.state.tracks[0].trackTime) < 1e-9, 'from its first frame');
+});
+
 test('the next cast close ahead keeps the last swing looping (no rest pose between two casts); a resting unit stays at rest', async () => {
   const H = harness();
   const holds = [];

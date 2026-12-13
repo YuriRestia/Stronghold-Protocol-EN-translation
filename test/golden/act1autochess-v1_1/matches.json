@@ -55,14 +55,14 @@
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":1,"uid":66,"defId":"chess_char_4_03_a","kind":"op","dmg":12935,"kills":0,"heal":0,"taken":61,"attacks":26},
-                  {"id":2,"uid":30,"defId":"chess_char_1_02_b","kind":"op","dmg":10746,"kills":0,"heal":0,"taken":211,"attacks":39},
-                  {"id":3,"uid":41,"defId":"chess_char_6_02_a","kind":"op","dmg":110051,"kills":3,"heal":0,"taken":90,"attacks":35},
-                  {"id":4,"uid":39,"defId":"chess_char_2_05_b","kind":"op","dmg":0,"kills":0,"heal":347,"taken":81,"attacks":11},
-                  {"id":5,"uid":19,"defId":"chess_char_3_14_b","kind":"op","dmg":40543,"kills":1,"heal":0,"taken":72,"attacks":32},
-                  {"id":6,"uid":54,"defId":"chess_char_6_06_a","kind":"op","dmg":102104,"kills":2,"heal":0,"taken":90,"attacks":20},
-                  {"id":7,"uid":61,"defId":"chess_char_3_02_b","kind":"op","dmg":34542,"kills":0,"heal":279,"taken":279,"attacks":23},
-                  {"id":8,"uid":50,"defId":"chess_char_3_14_b","kind":"op","dmg":45780,"kills":0,"heal":0,"taken":72,"attacks":32}
+                  {"id":1,"uid":66,"defId":"chess_char_4_03_a","kind":"op","dmg":13311,"kills":0,"heal":0,"taken":61,"attacks":27},
+                  {"id":2,"uid":30,"defId":"chess_char_1_02_b","kind":"op","dmg":10779,"kills":0,"heal":0,"taken":314,"attacks":40},
+                  {"id":3,"uid":41,"defId":"chess_char_6_02_a","kind":"op","dmg":106061,"kills":3,"heal":0,"taken":332,"attacks":34},
+                  {"id":4,"uid":39,"defId":"chess_char_2_05_b","kind":"op","dmg":0,"kills":0,"heal":675,"taken":81,"attacks":13},
+                  {"id":5,"uid":19,"defId":"chess_char_3_14_b","kind":"op","dmg":42354,"kills":1,"heal":0,"taken":72,"attacks":33},
+                  {"id":6,"uid":54,"defId":"chess_char_6_06_a","kind":"op","dmg":102104,"kills":2,"heal":0,"taken":254,"attacks":20},
+                  {"id":7,"uid":61,"defId":"chess_char_3_02_b","kind":"op","dmg":34542,"kills":0,"heal":288,"taken":288,"attacks":23},
+                  {"id":8,"uid":50,"defId":"chess_char_3_14_b","kind":"op","dmg":47550,"kills":0,"heal":0,"taken":72,"attacks":33}
                 ]
               }
             ],
@@ -150,13 +150,13 @@
                 "hidden": false,
                 "units": [
                   {"id":1,"uid":30,"defId":"chess_char_2_05_b","kind":"op","dmg":0,"kills":0,"heal":1064,"taken":0,"attacks":3},
-                  {"id":2,"uid":52,"defId":"chess_char_3_14_b","kind":"op","dmg":124224,"kills":1,"heal":0,"taken":0,"attacks":77},
-                  {"id":3,"uid":17,"defId":"chess_char_1_02_b","kind":"op","dmg":5068,"kills":0,"heal":0,"taken":52,"attacks":93},
+                  {"id":2,"uid":52,"defId":"chess_char_3_14_b","kind":"op","dmg":125435,"kills":1,"heal":0,"taken":0,"attacks":78},
+                  {"id":3,"uid":17,"defId":"chess_char_1_02_b","kind":"op","dmg":5197,"kills":0,"heal":0,"taken":52,"attacks":95},
                   {"id":4,"uid":18,"defId":"chess_char_4_18_a","kind":"op","dmg":0,"kills":0,"heal":0,"taken":0,"attacks":0},
-                  {"id":5,"uid":57,"defId":"chess_char_6_16_a","kind":"op","dmg":9645,"kills":0,"heal":0,"taken":0,"attacks":62},
+                  {"id":5,"uid":57,"defId":"chess_char_6_16_a","kind":"op","dmg":9725,"kills":0,"heal":0,"taken":0,"attacks":63},
                   {"id":6,"uid":45,"defId":"chess_char_2_03_b","kind":"op","dmg":0,"kills":0,"heal":0,"taken":0,"attacks":0},
-                  {"id":7,"uid":37,"defId":"chess_char_4_03_b","kind":"op","dmg":54433,"kills":0,"heal":0,"taken":1064,"attacks":64},
-                  {"id":8,"uid":31,"defId":"chess_char_6_02_a","kind":"op","dmg":172166,"kills":4,"heal":0,"taken":979,"attacks":73}
+                  {"id":7,"uid":37,"defId":"chess_char_4_03_b","kind":"op","dmg":56660,"kills":0,"heal":0,"taken":1064,"attacks":65},
+                  {"id":8,"uid":31,"defId":"chess_char_6_02_a","kind":"op","dmg":167422,"kills":3,"heal":0,"taken":996,"attacks":72}
                 ]
               }
             ],
@@ -507,14 +507,14 @@
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":1,"uid":43,"defId":"chess_char_6_15_a","kind":"op","dmg":40783,"kills":0,"heal":597,"taken":0,"attacks":99},
-                  {"id":2,"uid":47,"defId":"chess_char_4_13_b","kind":"op","dmg":317606,"kills":1,"heal":0,"taken":0,"attacks":214},
-                  {"id":3,"uid":60,"defId":"chess_char_3_14_b","kind":"op","dmg":695888,"kills":0,"heal":0,"taken":0,"attacks":261},
-                  {"id":4,"uid":67,"defId":"chess_char_4_03_b","kind":"op","dmg":223726,"kills":0,"heal":0,"taken":0,"attacks":222},
-                  {"id":5,"uid":58,"defId":"chess_char_5_03_a","kind":"op","dmg":278053,"kills":1,"heal":0,"taken":597,"attacks":281},
-                  {"id":6,"uid":33,"defId":"chess_char_3_11_b","kind":"op","dmg":176498,"kills":0,"heal":0,"taken":0,"attacks":138},
-                  {"id":7,"uid":40,"defId":"chess_char_5_14_b","kind":"op","dmg":154993,"kills":0,"heal":0,"taken":0,"attacks":154},
-                  {"id":8,"uid":37,"defId":"chess_char_6_02_a","kind":"op","dmg":235953,"kills":3,"heal":0,"taken":14,"attacks":144}
+                  {"id":1,"uid":60,"defId":"chess_char_3_14_b","kind":"op","dmg":703832,"kills":0,"heal":0,"taken":0,"attacks":264},
+                  {"id":2,"uid":43,"defId":"chess_char_6_15_a","kind":"op","dmg":42346,"kills":0,"heal":597,"taken":0,"attacks":101},
+                  {"id":3,"uid":67,"defId":"chess_char_4_03_b","kind":"op","dmg":241662,"kills":0,"heal":0,"taken":0,"attacks":225},
+                  {"id":4,"uid":47,"defId":"chess_char_4_13_b","kind":"op","dmg":324603,"kills":0,"heal":0,"taken":0,"attacks":217},
+                  {"id":5,"uid":58,"defId":"chess_char_5_03_a","kind":"op","dmg":258176,"kills":1,"heal":0,"taken":597,"attacks":283},
+                  {"id":6,"uid":33,"defId":"chess_char_3_11_b","kind":"op","dmg":185140,"kills":0,"heal":0,"taken":0,"attacks":139},
+                  {"id":7,"uid":40,"defId":"chess_char_5_14_b","kind":"op","dmg":155474,"kills":1,"heal":0,"taken":0,"attacks":156},
+                  {"id":8,"uid":37,"defId":"chess_char_6_02_a","kind":"op","dmg":212267,"kills":3,"heal":0,"taken":14,"attacks":139}
                 ]
               }
             ],
@@ -527,7 +527,7 @@
             "perfectRounds": 13,
             "refreshes": 44
           },
-          "lineup": ["6_15_a@11,6","4_13_b@11,8","3_14_b@10,5","4_03_b@10,6","5_03_a@10,7","3_11_b@10,8","5_14_b@9,7[4_02_e_b+4_02_e_b]","6_02_a@9,9"],
+          "lineup": ["3_14_b@12,5","6_15_a@12,6","4_03_b@12,7","4_13_b@11,6","5_03_a@10,5","3_11_b@10,6","5_14_b@9,7[4_02_e_b+4_02_e_b]","6_02_a@9,9"],
           "bonds": ["deputShip 0/2","indomShip 0/10","kjeragShip 2/53","miraShip 0/18","preciShip 0/41","skillfulShip 1/66","steadShip 0/6","swiftShip 0/12","victoriaShip 0/5","visiShip 0/16","yanShip 0/3"]
         }
       }
@@ -621,21 +621,21 @@
           "reward": 400,
           "stats": {
             "activatedLayers": 144,
-            "bossDamage": 976467,
-            "dmgDealt": 2133236,
+            "bossDamage": 976821,
+            "dmgDealt": 2133591,
             "faUnitStats": [
               {
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":9,"uid":52,"defId":"chess_char_5_18_a","kind":"op","dmg":56768,"kills":1,"heal":0,"taken":0,"attacks":15},
-                  {"id":10,"uid":85,"defId":"chess_char_3_13_b","kind":"op","dmg":90959,"kills":0,"heal":0,"taken":0,"attacks":52},
+                  {"id":9,"uid":52,"defId":"chess_char_5_18_a","kind":"op","dmg":64919,"kills":1,"heal":0,"taken":0,"attacks":15},
+                  {"id":10,"uid":85,"defId":"chess_char_3_13_b","kind":"op","dmg":82889,"kills":0,"heal":0,"taken":0,"attacks":52},
                   {"id":11,"uid":45,"defId":"chess_char_2_06_b","kind":"op","dmg":0,"kills":0,"heal":2227,"taken":199,"attacks":8},
                   {"id":12,"uid":51,"defId":"chess_char_3_11_b","kind":"op","dmg":65751,"kills":0,"heal":0,"taken":439,"attacks":19},
-                  {"id":13,"uid":78,"defId":"chess_char_6_05_b","kind":"op","dmg":612388,"kills":3,"heal":0,"taken":375,"attacks":44},
+                  {"id":13,"uid":78,"defId":"chess_char_6_05_b","kind":"op","dmg":613483,"kills":3,"heal":0,"taken":375,"attacks":44},
                   {"id":14,"uid":58,"defId":"chess_char_3_06_b","kind":"op","dmg":0,"kills":0,"heal":0,"taken":225,"attacks":0},
-                  {"id":15,"uid":102,"defId":"chess_char_6_06_a","kind":"op","dmg":94949,"kills":2,"heal":0,"taken":526,"attacks":30},
-                  {"id":16,"uid":98,"defId":"chess_char_4_05_b","kind":"op","dmg":76174,"kills":0,"heal":0,"taken":463,"attacks":34}
+                  {"id":15,"uid":102,"defId":"chess_char_6_06_a","kind":"op","dmg":94952,"kills":2,"heal":0,"taken":526,"attacks":30},
+                  {"id":16,"uid":98,"defId":"chess_char_4_05_b","kind":"op","dmg":75350,"kills":0,"heal":0,"taken":463,"attacks":34}
                 ]
               }
             ],
@@ -663,16 +663,16 @@
           "reward": 400,
           "stats": {
             "activatedLayers": 114,
-            "bossDamage": 441033,
-            "dmgDealt": 1594937,
+            "bossDamage": 440679,
+            "dmgDealt": 1594577,
             "faUnitStats": [
               {
                 "round": 14,
                 "hidden": false,
                 "units": [
                   {"id":1,"uid":94,"defId":"chess_char_5_14_a","kind":"op","dmg":33623,"kills":0,"heal":0,"taken":0,"attacks":29},
-                  {"id":2,"uid":73,"defId":"chess_char_6_02_a","kind":"op","dmg":120279,"kills":0,"heal":0,"taken":408,"attacks":24},
-                  {"id":3,"uid":80,"defId":"chess_char_3_14_a","kind":"op","dmg":44593,"kills":0,"heal":0,"taken":0,"attacks":30},
+                  {"id":2,"uid":73,"defId":"chess_char_6_02_a","kind":"op","dmg":112739,"kills":0,"heal":0,"taken":408,"attacks":22},
+                  {"id":3,"uid":80,"defId":"chess_char_3_14_a","kind":"op","dmg":51773,"kills":0,"heal":0,"taken":0,"attacks":30},
                   {"id":4,"uid":68,"defId":"chess_char_4_03_b","kind":"op","dmg":33711,"kills":1,"heal":0,"taken":0,"attacks":25},
                   {"id":5,"uid":88,"defId":"chess_char_1_02_b","kind":"op","dmg":12512,"kills":0,"heal":0,"taken":0,"attacks":33},
                   {"id":6,"uid":70,"defId":"chess_char_4_14_a","kind":"op","dmg":21058,"kills":0,"heal":0,"taken":19,"attacks":11},
@@ -788,21 +788,21 @@
           "reward": 425,
           "stats": {
             "activatedLayers": 233,
-            "bossDamage": 2466818,
-            "dmgDealt": 4145081,
+            "bossDamage": 2444848,
+            "dmgDealt": 4123111,
             "faUnitStats": [
               {
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":9,"uid":94,"defId":"chess_char_5_18_a","kind":"op","dmg":315102,"kills":1,"heal":0,"taken":743,"attacks":45},
-                  {"id":10,"uid":102,"defId":"chess_char_3_14_a","kind":"op","dmg":346171,"kills":0,"heal":0,"taken":594,"attacks":102},
+                  {"id":9,"uid":94,"defId":"chess_char_5_18_a","kind":"op","dmg":327455,"kills":0,"heal":0,"taken":743,"attacks":45},
+                  {"id":10,"uid":102,"defId":"chess_char_3_14_a","kind":"op","dmg":350386,"kills":0,"heal":0,"taken":594,"attacks":103},
                   {"id":11,"uid":105,"defId":"chess_char_4_14_a","kind":"op","dmg":36573,"kills":1,"heal":0,"taken":2807,"attacks":16},
-                  {"id":12,"uid":84,"defId":"chess_char_4_03_b","kind":"op","dmg":196761,"kills":0,"heal":0,"taken":498,"attacks":86},
-                  {"id":13,"uid":57,"defId":"chess_char_4_13_b","kind":"op","dmg":270442,"kills":1,"heal":0,"taken":557,"attacks":84},
-                  {"id":14,"uid":92,"defId":"chess_char_3_02_b","kind":"op","dmg":103555,"kills":0,"heal":2700,"taken":2700,"attacks":49},
-                  {"id":15,"uid":85,"defId":"chess_char_6_02_a","kind":"op","dmg":572316,"kills":2,"heal":0,"taken":2385,"attacks":91},
-                  {"id":16,"uid":96,"defId":"chess_char_3_11_b","kind":"op","dmg":686022,"kills":0,"heal":0,"taken":1539,"attacks":59}
+                  {"id":12,"uid":84,"defId":"chess_char_4_03_b","kind":"op","dmg":197575,"kills":0,"heal":0,"taken":498,"attacks":86},
+                  {"id":13,"uid":57,"defId":"chess_char_4_13_b","kind":"op","dmg":270697,"kills":1,"heal":0,"taken":557,"attacks":84},
+                  {"id":14,"uid":92,"defId":"chess_char_3_02_b","kind":"op","dmg":103555,"kills":0,"heal":2582,"taken":2582,"attacks":49},
+                  {"id":15,"uid":85,"defId":"chess_char_6_02_a","kind":"op","dmg":485045,"kills":2,"heal":0,"taken":2385,"attacks":74},
+                  {"id":16,"uid":96,"defId":"chess_char_3_11_b","kind":"op","dmg":733686,"kills":1,"heal":0,"taken":1539,"attacks":60}
                 ]
               }
             ],
@@ -830,21 +830,21 @@
           "reward": 425,
           "stats": {
             "activatedLayers": 211,
-            "bossDamage": 1733182,
-            "dmgDealt": 3549871,
+            "bossDamage": 1755152,
+            "dmgDealt": 3571841,
             "faUnitStats": [
               {
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":1,"uid":61,"defId":"chess_char_5_18_a","kind":"op","dmg":367000,"kills":0,"heal":0,"taken":743,"attacks":67},
-                  {"id":2,"uid":76,"defId":"chess_char_6_01_a","kind":"op","dmg":428989,"kills":5,"heal":560,"taken":7962,"attacks":78},
-                  {"id":3,"uid":68,"defId":"chess_char_6_15_b","kind":"op","dmg":59068,"kills":1,"heal":10053,"taken":473,"attacks":122},
+                  {"id":1,"uid":61,"defId":"chess_char_5_18_a","kind":"op","dmg":366230,"kills":0,"heal":0,"taken":743,"attacks":67},
+                  {"id":2,"uid":76,"defId":"chess_char_6_01_a","kind":"op","dmg":428989,"kills":5,"heal":591,"taken":7962,"attacks":78},
+                  {"id":3,"uid":68,"defId":"chess_char_6_15_b","kind":"op","dmg":60329,"kills":1,"heal":10053,"taken":1218,"attacks":123},
                   {"id":4,"uid":108,"defId":"chess_char_2_01_b","kind":"op","dmg":393853,"kills":1,"heal":0,"taken":1366,"attacks":95},
                   {"id":5,"uid":60,"defId":"chess_char_1_12_b","kind":"op","dmg":72435,"kills":1,"heal":0,"taken":1640,"attacks":20},
-                  {"id":6,"uid":87,"defId":"chess_char_4_01_b","kind":"op","dmg":34763,"kills":0,"heal":0,"taken":223,"attacks":47},
-                  {"id":7,"uid":45,"defId":"chess_char_3_05_b","kind":"op","dmg":239970,"kills":0,"heal":0,"taken":4287,"attacks":132},
-                  {"id":8,"uid":75,"defId":"chess_char_3_11_b","kind":"op","dmg":248981,"kills":0,"heal":0,"taken":1338,"attacks":59}
+                  {"id":6,"uid":87,"defId":"chess_char_4_01_b","kind":"op","dmg":34763,"kills":0,"heal":0,"taken":212,"attacks":47},
+                  {"id":7,"uid":45,"defId":"chess_char_3_05_b","kind":"op","dmg":241378,"kills":0,"heal":0,"taken":4287,"attacks":133},
+                  {"id":8,"uid":75,"defId":"chess_char_3_11_b","kind":"op","dmg":269050,"kills":0,"heal":0,"taken":1338,"attacks":60}
                 ]
               }
             ],
@@ -988,13 +988,13 @@
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":1,"uid":214,"defId":"chess_char_4_06_b","kind":"op","dmg":44699,"kills":0,"heal":0,"taken":0,"attacks":41},
+                  {"id":1,"uid":214,"defId":"chess_char_4_06_b","kind":"op","dmg":43998,"kills":0,"heal":0,"taken":0,"attacks":41},
                   {"id":2,"uid":104,"defId":"chess_char_2_06_b","kind":"op","dmg":0,"kills":0,"heal":305,"taken":74,"attacks":9},
                   {"id":3,"uid":24,"defId":"chess_char_1_12_b","kind":"op","dmg":15757,"kills":1,"heal":0,"taken":0,"attacks":11},
                   {"id":4,"uid":130,"defId":"chess_char_3_11_b","kind":"op","dmg":93870,"kills":0,"heal":0,"taken":0,"attacks":19},
                   {"id":5,"uid":218,"defId":"chess_char_3_06_b","kind":"op","dmg":0,"kills":0,"heal":0,"taken":125,"attacks":0},
                   {"id":6,"uid":188,"defId":"chess_char_2_08_b","kind":"op","dmg":0,"kills":0,"heal":0,"taken":24,"attacks":0},
-                  {"id":7,"uid":131,"defId":"chess_char_6_06_a","kind":"op","dmg":71753,"kills":4,"heal":0,"taken":81,"attacks":24},
+                  {"id":7,"uid":131,"defId":"chess_char_6_06_a","kind":"op","dmg":72454,"kills":4,"heal":0,"taken":81,"attacks":24},
                   {"id":8,"uid":155,"defId":"chess_char_4_05_a","kind":"op","dmg":0,"kills":0,"heal":0,"taken":0,"attacks":0}
                 ]
               }
@@ -1089,9 +1089,9 @@
                   {"id":10,"uid":171,"defId":"chess_char_2_05_b","kind":"op","dmg":0,"kills":0,"heal":5779,"taken":2606,"attacks":19},
                   {"id":11,"uid":60,"defId":"chess_char_1_06_b","kind":"op","dmg":49324,"kills":0,"heal":336,"taken":336,"attacks":34},
                   {"id":12,"uid":142,"defId":"chess_char_2_10_b","kind":"op","dmg":22046,"kills":0,"heal":0,"taken":269,"attacks":33},
-                  {"id":13,"uid":204,"defId":"chess_char_6_02_a","kind":"op","dmg":34127,"kills":1,"heal":0,"taken":576,"attacks":24},
+                  {"id":13,"uid":204,"defId":"chess_char_6_02_a","kind":"op","dmg":35479,"kills":1,"heal":0,"taken":576,"attacks":23},
                   {"id":14,"uid":234,"defId":"chess_char_4_07_a","kind":"op","dmg":6452,"kills":0,"heal":0,"taken":336,"attacks":27},
-                  {"id":15,"uid":147,"defId":"chess_char_3_11_b","kind":"op","dmg":98605,"kills":1,"heal":0,"taken":0,"attacks":20},
+                  {"id":15,"uid":147,"defId":"chess_char_3_11_b","kind":"op","dmg":97253,"kills":1,"heal":0,"taken":0,"attacks":20},
                   {"id":16,"uid":108,"defId":"chess_char_4_17_a","kind":"op","dmg":61681,"kills":1,"heal":0,"taken":1995,"attacks":22}
                 ]
               }
@@ -2029,12 +2029,12 @@
         },
         {
           "round": 12,
-          "h_0": [1,32,12,0,0,5,8,"9527f080",118,"indomShip 0/10, kjeragShip 2/56, miraShip 1/16, preciShip 0/30, raidShip 0/147, sargonShip 0/10, skillfulShip 0/10, steadShip 0/3, swiftShip 1/46, victoriaShip 0/8, visiShip 0/8",30,30,0,123],
+          "h_0": [1,32,12,0,0,5,8,"36951495",119,"indomShip 0/10, kjeragShip 2/57, miraShip 1/16, preciShip 0/30, raidShip 0/147, sargonShip 0/10, skillfulShip 0/10, steadShip 0/3, swiftShip 1/46, victoriaShip 0/8, visiShip 0/8",30,30,0,123],
           "ai_0": [1,45,12,0,0,5,8,"c9dc4ffe",154,"indomShip 0/10, kjeragShip 0/2, miraShip 0/2, raidShip 1/16, sargonShip 2/90, skillfulShip 0/28, swiftShip 1/48, victoriaShip 0/8, visiShip 0/10",30,30,0,112]
         },
         {
           "round": 13,
-          "h_0": [1,32,12,0,0,5,8,"e3ebc3f4",178,"indomShip 0/10, kjeragShip 2/84, miraShip 1/36, preciShip 0/36, raidShip 0/147, sargonShip 0/10, skillfulShip 0/10, steadShip 0/3, swiftShip 1/46, victoriaShip 0/8, visiShip 1/12",24,24,0,140],
+          "h_0": [1,32,12,0,0,5,8,"e3ebc3f4",179,"indomShip 0/10, kjeragShip 2/85, miraShip 1/36, preciShip 0/36, raidShip 0/147, sargonShip 0/10, skillfulShip 0/10, steadShip 0/3, swiftShip 1/46, victoriaShip 0/8, visiShip 1/12",24,24,0,140],
           "ai_0": [1,45,12,0,0,5,8,"fc392954",140,"indomShip 0/10, kjeragShip 0/2, miraShip 0/2, raidShip 0/16, sargonShip 2/106, skillfulShip 1/34, swiftShip 0/48, victoriaShip 0/8, visiShip 0/10",24,24,0,124]
         }
       ],
@@ -2050,23 +2050,23 @@
           "trophies": 4,
           "reward": 400,
           "stats": {
-            "activatedLayers": 210,
-            "bossDamage": 849933,
-            "dmgDealt": 2084213,
+            "activatedLayers": 211,
+            "bossDamage": 770969,
+            "dmgDealt": 1997491,
             "faUnitStats": [
               {
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":9,"uid":53,"defId":"chess_char_2_05_b","kind":"op","dmg":0,"kills":0,"heal":7501,"taken":0,"attacks":25},
-                  {"id":10,"uid":64,"defId":"chess_char_3_11_b","kind":"op","dmg":145929,"kills":0,"heal":0,"taken":3570,"attacks":32},
-                  {"id":11,"uid":30,"defId":"chess_char_6_02_b","kind":"op","dmg":440014,"kills":0,"heal":0,"taken":0,"attacks":36},
-                  {"id":12,"uid":42,"defId":"chess_char_4_10_b","kind":"op","dmg":37775,"kills":1,"heal":253,"taken":672,"attacks":69},
-                  {"id":13,"uid":18,"defId":"chess_char_4_03_b","kind":"op","dmg":25686,"kills":0,"heal":0,"taken":3570,"attacks":40},
-                  {"id":14,"uid":70,"defId":"chess_char_5_14_b","kind":"op","dmg":90407,"kills":2,"heal":0,"taken":0,"attacks":40},
-                  {"id":15,"uid":60,"defId":"chess_char_3_02_b","kind":"op","dmg":33881,"kills":1,"heal":0,"taken":432,"attacks":32},
-                  {"id":16,"uid":73,"defId":"chess_char_6_07_b","kind":"op","dmg":81900,"kills":0,"heal":0,"taken":0,"attacks":49},
-                  {"id":32,"uid":null,"defId":"token_10040_siege2_vlion","kind":"token","dmg":479,"kills":0,"heal":0,"taken":0,"attacks":5}
+                  {"id":9,"uid":53,"defId":"chess_char_2_05_b","kind":"op","dmg":0,"kills":0,"heal":7221,"taken":0,"attacks":24},
+                  {"id":10,"uid":64,"defId":"chess_char_3_11_b","kind":"op","dmg":121631,"kills":0,"heal":0,"taken":3290,"attacks":30},
+                  {"id":11,"uid":30,"defId":"chess_char_6_02_b","kind":"op","dmg":432618,"kills":0,"heal":0,"taken":0,"attacks":30},
+                  {"id":12,"uid":42,"defId":"chess_char_4_10_b","kind":"op","dmg":26016,"kills":1,"heal":253,"taken":672,"attacks":58},
+                  {"id":13,"uid":18,"defId":"chess_char_4_03_b","kind":"op","dmg":24216,"kills":0,"heal":0,"taken":3290,"attacks":36},
+                  {"id":14,"uid":70,"defId":"chess_char_5_14_b","kind":"op","dmg":75596,"kills":0,"heal":0,"taken":0,"attacks":36},
+                  {"id":15,"uid":60,"defId":"chess_char_3_02_b","kind":"op","dmg":28620,"kills":1,"heal":0,"taken":432,"attacks":29},
+                  {"id":16,"uid":73,"defId":"chess_char_6_07_b","kind":"op","dmg":65584,"kills":0,"heal":0,"taken":0,"attacks":44},
+                  {"id":34,"uid":null,"defId":"token_10040_siege2_vlion","kind":"token","dmg":6,"kills":1,"heal":0,"taken":0,"attacks":6}
                 ]
               }
             ],
@@ -2080,7 +2080,7 @@
             "refreshes": 42
           },
           "lineup": ["2_05_b@11,5","3_11_b@11,6","6_02_b@11,7[4_02_e_b]","4_10_b@11,8","4_03_b@10,6","5_14_b@10,7","3_02_b@10,8","6_07_b@9,8"],
-          "bonds": ["indomShip 0/10","kjeragShip 2/84","miraShip 1/52","preciShip 0/36","raidShip 0/163","sargonShip 0/10","skillfulShip 0/10","steadShip 0/3","swiftShip 1/62","victoriaShip 0/8","visiShip 1/12"]
+          "bonds": ["indomShip 0/10","kjeragShip 2/85","miraShip 1/52","preciShip 0/36","raidShip 0/163","sargonShip 0/10","skillfulShip 0/10","steadShip 0/3","swiftShip 1/62","victoriaShip 0/8","visiShip 1/12"]
         },
         "ai_0": {
           "alive": true,
@@ -2094,20 +2094,20 @@
           "reward": 400,
           "stats": {
             "activatedLayers": 203,
-            "bossDamage": 567567,
-            "dmgDealt": 1892631,
+            "bossDamage": 646531,
+            "dmgDealt": 1974417,
             "faUnitStats": [
               {
                 "round": 14,
                 "hidden": false,
                 "units": [
-                  {"id":1,"uid":23,"defId":"chess_char_3_13_b","kind":"op","dmg":197559,"kills":0,"heal":0,"taken":437,"attacks":95},
-                  {"id":2,"uid":47,"defId":"chess_char_2_06_b","kind":"op","dmg":0,"kills":0,"heal":898,"taken":0,"attacks":10},
-                  {"id":3,"uid":104,"defId":"chess_char_6_10_a","kind":"op","dmg":26613,"kills":0,"heal":0,"taken":0,"attacks":29},
-                  {"id":4,"uid":21,"defId":"chess_char_1_12_b","kind":"op","dmg":67098,"kills":4,"heal":0,"taken":0,"attacks":17},
-                  {"id":5,"uid":37,"defId":"chess_char_4_05_a","kind":"op","dmg":0,"kills":0,"heal":0,"taken":437,"attacks":0},
-                  {"id":6,"uid":88,"defId":"chess_char_6_06_a","kind":"op","dmg":293922,"kills":3,"heal":0,"taken":0,"attacks":58},
-                  {"id":7,"uid":96,"defId":"chess_char_3_06_b","kind":"op","dmg":29132,"kills":1,"heal":0,"taken":24,"attacks":17},
+                  {"id":1,"uid":23,"defId":"chess_char_3_13_b","kind":"op","dmg":243540,"kills":1,"heal":0,"taken":433,"attacks":97},
+                  {"id":2,"uid":47,"defId":"chess_char_2_06_b","kind":"op","dmg":0,"kills":0,"heal":890,"taken":0,"attacks":9},
+                  {"id":3,"uid":104,"defId":"chess_char_6_10_a","kind":"op","dmg":25882,"kills":0,"heal":0,"taken":0,"attacks":28},
+                  {"id":4,"uid":21,"defId":"chess_char_1_12_b","kind":"op","dmg":78877,"kills":5,"heal":0,"taken":0,"attacks":17},
+                  {"id":5,"uid":37,"defId":"chess_char_4_05_a","kind":"op","dmg":0,"kills":0,"heal":0,"taken":433,"attacks":0},
+                  {"id":6,"uid":88,"defId":"chess_char_6_06_a","kind":"op","dmg":328233,"kills":2,"heal":0,"taken":0,"attacks":59},
+                  {"id":7,"uid":96,"defId":"chess_char_3_06_b","kind":"op","dmg":19578,"kills":1,"heal":0,"taken":24,"attacks":10},
                   {"id":8,"uid":101,"defId":"chess_char_4_10_b","kind":"op","dmg":0,"kills":0,"heal":0,"taken":0,"attacks":0},
                   {"id":27,"uid":null,"defId":"token_10043_necras_skeltn","kind":"token","dmg":0,"kills":0,"heal":0,"taken":0,"attacks":0}
                 ]
