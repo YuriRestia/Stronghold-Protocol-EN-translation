@@ -4,6 +4,7 @@
 
 - A normal attack now deals its damage one frame after the swing's strike frame, as in the official game, for operators and enemies alike; the attack rate is unchanged [src: docs/history/0.3.4.md §37.127].
 - Arrows, bolts and every other projectile start flying one frame after they are fired, so a shot lands one frame later than before, even at point-blank range [src: docs/history/0.3.4.md §37.127].
+- While a skill runs, attacks follow that skill's own attack animation, as in the official game: the hit comes at that animation's strike moment, and multi-hit attacks (Bagpipe S3, Swire the Elegant Wit S3, Texas the Omertosa S2, Młynar S2, Kroos the Keen Glint) land each hit at its own moment in the swing instead of all at once [src: docs/history/0.3.4.md §37.127].
 
 Kind: player
 
@@ -24,8 +25,8 @@ Server cost:
 
 News:
 
-- point: Attacks and projectiles now land with the official game's timing after each swing
-  zh: 攻击与弹道的命中时机现与官方一致（出手后的判定时间）
-  ja: 攻撃と弾道の命中タイミングが公式と同じ（振りの後の判定時間）になりました
-  ko: 공격과 투사체의 명중 타이밍이 공식 게임과 같아졌습니다(공격 동작 후 판정 시점)
-  zh-TW: 攻擊與彈道的命中時機現與官方一致（出手後的判定時間）
+- point: Attacks now land on the right frame of each swing, and multi-hit skills spread their hits across the swing
+  zh: 攻击现在在出手动作的正确帧命中，多段攻击技能的各段伤害会随动作依次命中
+  ja: 攻撃が振りの正しいフレームで命中し、多段攻撃スキルは各ヒットが動作に合わせて順に命中するようになりました
+  ko: 공격이 공격 동작의 올바른 프레임에 명중하고, 다단 공격 스킬은 각 타격이 동작에 맞춰 차례로 명중합니다
+  zh-TW: 攻擊現在在出手動作的正確幀命中，多段攻擊技能的各段傷害會隨動作依次命中

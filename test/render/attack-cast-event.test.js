@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, chessRec, castNow } from '../helpers/battleHarness.js';
 import { createWindUpLookahead } from '../../public/js/render/app/windup.js';
 import { allyCastWindup } from '../../server/sim/ai.js';
-import { ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from '../../server/sim/constants.js';
+import { ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { EV } from '../../shared/protocol.js';
 import { isCosmeticEvent } from '../../public/js/render/interp.js';
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
@@ -61,9 +61,11 @@ test('Surtr casts as his cooldown ends and the attack lands one wind-up later â€
   const wind = Math.ceil(allyCastWindup(u) * 30 - 1e-6) / 30;
   assert.ok(casts.length >= 4, `${casts}`);
   assert.equal(casts[0][0], 0.033, 'the first cast: the first tick with the target in range');
-  assert.equal(hits[0], +(0.033 + wind).toFixed(3), 'its hit a wind-up later, not on the same tick');
+  // (fork) the hit lands STRIKE_TO_HIT_TICKS after the strike frame the cast announces (server/sim/constants.js)
+  const late = STRIKE_TO_HIT_TICKS / 30;
+  assert.equal(hits[0], +(1 / 30 + wind + late).toFixed(3), 'its hit a wind-up later, not on the same tick');
   for (let i = 0; i < hits.length; i++) {
-    assert.ok(Math.abs(hits[i] - casts[i][0] - casts[i][1]) < 1e-6, `hit ${i} lands on the announced tick`);
+    assert.ok(Math.abs(hits[i] - casts[i][0] - casts[i][1] - late) < 2e-3, `hit ${i} lands a strike-to-hit tick after the announced frame`);
     assert.ok(Math.abs(casts[i][1] - wind) < 1e-9);
   }
   // (times printed to 3 decimals: within a millisecond)

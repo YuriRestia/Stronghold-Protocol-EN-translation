@@ -702,7 +702,10 @@ UpdatePlaybackSpeed`, disassembled: `MIN_ANIM_SCALE` 0.1; `maxScale` = the attac
 from the client into `attackAnim.maxScale` — 1.0 on most operators, 1.1 / 1.2 / 2 on a few, −1 = no cap on 62 —;
 `ALLY_ANIM_SCALE_MAX` 2.5 only for a unit the client data lacks [ASSUMED]; the client's extra cap under an animation
 slow-down, 2.5 / `animSlowDown`, is not modelled), at most the interval, rounded up to whole ticks; the clip is the data's `attackAnim`
-(DATA.md; the default model's clip — outfits never change it). No `attackAnim` (summons the manifest lacks, the older
+(DATA.md; the default model's clip — outfits never change it) — while the skill runs, the skill's own `attackAnim` when
+its mode has one (`allyCastClip`; DATA.md `skills[].attackAnim`, 183 skills): its first attack event is the strike, and a
+multi-hit attack (`hits` > 1) lands each further hit at the clip's further event, scaled like the strike, when the clip
+has one for each (a caster stunned, frozen, asleep or gone by then lands no more; DESIGN §37.127). No `attackAnim` (summons the manifest lacks, the older
 versions' data, test stand-ins) = wind-up 0: the old rule, the hit as the cooldown ends. During the wind-up the cast is
 cut — no hit, `['atkCancel', id]`, the cooldown freed to 0 [ASSUMED: ResetCooldownStrategy not read] — by a stun /
 freeze / sleep (`canAct`), 缴械, death or retreat, or the attack switched off (`noAttack`). At the hit the locked

@@ -240,8 +240,9 @@ test('寒芒克洛丝 S2: 2-shot, 4-shot after 40 hits; 中的 crits ×1.5 + 0.2
   const n0 = dmgBy(h, u).length;
   h.runUntil(() => !u.skill.active, 40);
   const hits = dmgBy(h, u).slice(n0);
+  // per attack (fork: a 2-shot's second shot lands at its clip's second event, ai.js allyCastClip — not the same tick)
   const groups = new Map();
-  for (const c of hits) groups.set(c.t, (groups.get(c.t) ?? 0) + 1);
+  for (const c of hits) groups.set(c.dmg.attackId, (groups.get(c.dmg.attackId) ?? 0) + 1);
   const sizes = [...groups.values()];
   assert.equal(sizes[0], 2, 'double shot');
   assert.ok(sizes.includes(4), 'quad shot after 40 hits');

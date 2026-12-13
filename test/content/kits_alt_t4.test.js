@@ -394,8 +394,13 @@ test('风笛 S1 迅捷打击·γ型 (ATK/ASPD) and S3 闭膛连发 (BAT +0.7 s, 
     assert.equal(u.s.blockCnt, u.base.blockCnt + b3.block_cnt);
     approx(u.s.interval, (u.base.bat + b3.base_attack_time) * 100 / u.s.aspd, 1e-6, 'BAT +0.7 s');
     h.run(4);
+    // (fork) its three hits land at the Skill_2_Loop clip's three events (ai.js allyCastClip): an attack started in the
+    // last second may still have hits to come, so only the attacks begun before then are counted
+    const skillHits = dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill);
+    const firstAt = new Map();
+    for (const c of skillHits) if (!firstAt.has(c.dmg.attackId)) firstAt.set(c.dmg.attackId, c.t);
     const per = new Map();
-    for (const c of dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill)) per.set(`${c.dmg.attackId}:${c.target.id}`, (per.get(`${c.dmg.attackId}:${c.target.id}`) ?? 0) + 1);
+    for (const c of skillHits) if (firstAt.get(c.dmg.attackId) < h.b.time - 1) per.set(`${c.dmg.attackId}:${c.target.id}`, (per.get(`${c.dmg.attackId}:${c.target.id}`) ?? 0) + 1);
     assert.ok(per.size >= 2 && [...per.values()].every((n) => n === 3), `${id}: three hits per target per attack`);
   }
 });

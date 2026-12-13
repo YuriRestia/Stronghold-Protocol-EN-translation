@@ -146,8 +146,9 @@ export function updateAlly(b, u, dt) {
   // `lastCastAt`: when the attack landing next (or now) was cast — a kit's fixed cadence counts from it (op-logos.js)
   u.atkCd = Math.max(u.atkCd, u.s.interval);
   u.lastCastAt = b.time;
-  const wind = allyCastWindup(u);
-  if (wind > 0) { startAllyCast(b, u, prof, targets, wind, dt); return; }
+  const clip = allyCastClip(u);
+  const wind = clip.wind;
+  if (wind > 0) { startAllyCast(b, u, prof, targets, wind, dt, clip.events); return; }
   performAttack(b, u, prof, targets);
   u.atkCd = Math.max(u.atkCd, u.s.interval);
 }
@@ -165,14 +166,30 @@ export function updateAlly(b, u, dt) {
  * old rule: the attack lands as its cooldown ends) — the older versions' data, summons the manifest lacks.
  */
 export function allyCastWindup(u) {
-  const a = u.def?.attackAnim;
+  return allyCastClip(u).wind;
+}
+
+/**
+ * (fork) The attack clip an operator's next attack plays: while its skill runs and the skill's mode has an attack clip
+ * of its own (the skill's data `attackAnim` { clip, dur, hits, maxScale }: tools/build-data.mjs operatorSkillAttackAnims,
+ * from the client's `Modes/S<n>/Body` attack ability), that one, its first attack event the strike; else the unit's
+ * `attackAnim`. Returns { a, scale, wind, events }: the clip, its scale (clamp(interval / clip, MIN_ANIM_SCALE, its
+ * `_maxAnimScale`)), the wind-up (first event × scale, at most the interval) and the later events' delays after the
+ * first, scaled (a multi-hit attack's further hits: resolveHit). 0 / [] with no clip known.
+ */
+export function allyCastClip(u) {
+  const sk = u.skill;
+  const a = sk && sk.active && sk.attackAnim ? sk.attackAnim : u.def?.attackAnim;
   const iv = u.s?.interval;
-  if (!a || !(a.dur > 0) || !(iv > 0)) return 0;
+  if (!a || !(a.dur > 0) || !(iv > 0)) return { a: null, scale: 1, wind: 0, events: [] };
   // the clip stretches up to the ability's own `_maxAnimScale` (attackAnim.maxScale, from the client; −1 = no cap);
   // ALLY_ANIM_SCALE_MAX for a unit the client data does not cover
   const max = Number.isFinite(a.maxScale) ? (a.maxScale < 0 ? Infinity : a.maxScale) : ALLY_ANIM_SCALE_MAX;
   const scale = Math.min(max, Math.max(ALLY_ANIM_SCALE_MIN, iv / a.dur));
-  return Math.min(iv, clipHit(a) * scale);
+  const hits = Array.isArray(a.hits) && a.hits.length ? a.hits : null;
+  const first = hits ? Math.min(a.dur, Math.max(0, hits[0])) : clipHit(a);
+  const events = hits ? hits.slice(1).map((t) => Math.max(0, (Math.min(a.dur, t) - first) * scale)) : [];
+  return { a, scale, wind: Math.min(iv, first * scale), events };
 }
 
 /**
@@ -181,11 +198,12 @@ export function allyCastWindup(u) {
  * countdown crosses 0 (allyCastTick). ['atkCast', id, windUp, targetId]: the renderer starts the attack clip from its
  * first frame now, at the speed that brings its strike frame to the hit (render/app/windup.js).
  */
-function startAllyCast(b, u, prof, targets, wind, dt) {
+function startAllyCast(b, u, prof, targets, wind, dt, events = []) {
   const ticks = dt > 0 ? Math.max(1, Math.ceil(wind / dt - 1e-6)) : 1;
   // (fork) the hit lands STRIKE_TO_HIT_TICKS after the strike frame (constants.js): the clip's attack event reaches
   // the ability at the end of its step and the spell runs the next one. The event below keeps the strike frame.
-  u.cast = { left: (ticks + STRIKE_TO_HIT_TICKS) * dt, targets: targets.slice(), mode: castMode(u, prof) };
+  // `events`: the clip's later attack events after the first (allyCastClip), a multi-hit attack's further hits
+  u.cast = { left: (ticks + STRIKE_TO_HIT_TICKS) * dt, targets: targets.slice(), mode: castMode(u, prof), events };
   if (b.recordEvents) b._ev(['atkCast', u.id, Math.round(ticks * dt * 1000) / 1000, targets[0] ? targets[0].id : 0]);
 }
 
@@ -214,7 +232,7 @@ function allyCastTick(b, u, dt) {
     && (t.side === 'enemy' ? canTargetEnemy(u, t, prof) : true));
   if (!targets.length) targets = acquireTargets(b, u, prof);
   if (!targets.length) { cancelAllyCast(b, u); return true; }
-  performAttack(b, u, prof, targets);
+  performAttack(b, u, prof, targets, c.events && c.events.length ? { spread: c.events } : null);
   return true;
 }
 
@@ -417,7 +435,8 @@ export function performAttack(b, u, prof, targets, opts = null) {
     b._ev(['atk', u.id, t.id, vis]);
     if (isHeal) { doHeal(b, u, prof, t); continue; }
     // Target acquisition mutates the fortress profile. Keep this shot's mode while its shell is in flight.
-    const info = { isSkill, index: i, attackId, fortressMelee: !!prof._fortressMelee, energy: i === 0 ? energy : 0 };
+    const info = { isSkill, index: i, attackId, fortressMelee: !!prof._fortressMelee, energy: i === 0 ? energy : 0,
+      spread: opts && Array.isArray(opts.spread) ? opts.spread : null };
     const foe = t.side === 'enemy' || b.isAllyTarget(t);
     if (ranged && foe && prof.projectile === 'boomerang') {
       throwBoomerang(b, u, prof, t, info);
@@ -521,10 +540,23 @@ export function resolveHit(b, u, prof, target, info, x, y) {
           isAttack: true, isSkill: info.isSkill, tags: prof.tags || [], attackId });
       }
     }
+    // (fork) a multi-hit attack whose clip has an attack event for each hit (allyCastClip `events`): the client spells
+    // each hit at its own event (AbilityStandard._DoCast's spell loop), so the later ones land that much after the
+    // first; the caster stunned, frozen, asleep or gone by then spells no more (the ability is interrupted)
+    const spread = !attachedFunnel && info.spread && info.spread.length >= hits - 1 ? info.spread : null;
     for (let h = 0; h < hits && target.alive; h++) { // loop-cap: hits ≤ PLUGIN_TIMES_MAX
       const d = { amount: atk * scale * mulT * (attachedFunnel ? funnelMul : 1), type: baseType,
         isAttack: !attachedFunnel, isSkill: info.isSkill, tags: attachedFunnel ? [...(prof.tags || []), 'addition', 'funnel'] : (prof.tags || []), attackId };
       if (split != null) { d.mul = split; if (h > 0) d.noSp = true; }
+      const delay = h > 0 && spread ? spread[h - 1] : 0;
+      if (delay > 1e-9) {
+        const seq = u.deploySeq;
+        b.after(delay, () => {
+          if (!u.alive || !u.deployed || u.deploySeq !== seq || !u.canAct || !target.alive) return;
+          b.dealDamage(u, target, d);
+        });
+        continue;
+      }
       dealtMain += b.dealDamage(u, target, d);
     }
     dealtTotal += dealtMain;
