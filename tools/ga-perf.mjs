@@ -77,6 +77,37 @@ const ENEMY_HP = Math.min(100, Math.max(0.01, Number(opt('enemy-hp', 1)) || 1));
 const INF_HP = argv.includes('--inf-hp');
 // --maximized (with --headed): the shown window fills the screen (its page area is then the screen's, rec.screen)
 const MAXIMIZED = argv.includes('--maximized');
+// --fx-uncapped: the official effects' tier caps lifted (render/vfx/system.js MAX_EFFECTS / MAX_PARTICLES, frozen at
+// load: kept unfrozen from the page's start, then raised) and every frame's effects and live particles tracked, so a
+// run shows the real peak (user, 2026-12-13: "measure the uncapped peak first", to size the safety cap)
+const FX_UNCAPPED = argv.includes('--fx-uncapped');
+const FX_UNFREEZE = `(() => {
+  const f = Object.freeze;
+  Object.freeze = function (o) {
+    if (o && typeof o === 'object' && Object.keys(o).join() === 'lite,full' && typeof o.lite === 'number') return o;
+    return f.call(Object, o);
+  };
+})();`;
+const FX_LIFT = () => (async () => {
+  try {
+    const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/js\/render\/vfx\/system\.js(\?|$)/.test(n));
+    if (!url) return 'system.js not loaded';
+    const m = await import(url);
+    if (Object.isFrozen(m.MAX_EFFECTS) || Object.isFrozen(m.MAX_PARTICLES)) return 'caps frozen';
+    m.MAX_EFFECTS.full = m.MAX_EFFECTS.lite = 1e6;
+    m.MAX_PARTICLES.full = m.MAX_PARTICLES.lite = 1e8;
+    const peak = window.__fxPeak = { effects: 0, particles: 0, at: 0 };
+    const up = m.OfficialFx.prototype.update;
+    m.OfficialFx.prototype.update = function (...a) {
+      const r = up.apply(this, a);
+      const e = this.effects.length;
+      if (e > peak.effects) { peak.effects = e; peak.at = performance.now(); }
+      if (this.particles > peak.particles) peak.particles = this.particles;
+      return r;
+    };
+    return 'caps lifted';
+  } catch (e) { return `error ${e && e.message}`; }
+})();
 const INF_HP_PATCH = (me) => (async () => {
   try {
     // the module the sim loaded: /sim/Battle.js under the same generation prefix as this scope's own scripts
@@ -533,6 +564,7 @@ try {
     if (LABEL) await page.evaluateOnNewDocument((l) => { window.__perfLabel = l; }, LABEL);
   }
   await page.bringToFront();   // a background tab gets no animation frames
+  if (FX_UNCAPPED) await page.evaluateOnNewDocument(FX_UNFREEZE);
   await page.evaluateOnNewDocument(INJECT);
   await page.evaluateOnNewDocument(TRACE);
   await page.evaluateOnNewDocument(() => {
@@ -616,7 +648,8 @@ try {
     (rec.infHp ||= []).push([when, ...out]);
     step(`infinite HP (${when}): ${out.join(', ')}`);
   };
-  await infHp('battle');  // the outfits the page holds for its own Doctor: its saved choice and the match's public copy the view draws from
+  await infHp('battle');
+  if (FX_UNCAPPED) { rec.fxUncapped = await page.evaluate(FX_LIFT).catch((e) => `page: ${e.message}`); step(`effects: ${rec.fxUncapped}`); }  // the outfits the page holds for its own Doctor: its saved choice and the match's public copy the view draws from
   rec.skinsSeen = await page.evaluate(() => {
     const g = globalThis.__SP__.store.get();
     let saved = null; try { saved = JSON.parse(localStorage.getItem('sp.pref.outfits') || 'null'); } catch { /* ignore */ }
@@ -637,6 +670,7 @@ try {
   }
   await sleep(BATTLE_S * 1000);
   await shot('end');
+  if (FX_UNCAPPED) rec.fxPeak = await page.evaluate(() => window.__fxPeak || null).catch(() => null);
   const m = await page.evaluate(() => { __m.recording = false; return { frames: __m.frames, phases: __m.phases, units: __m.units, fetches: __m.fetches, warmCalls: __m.warmCalls, runs: __m.runs, qErr: __m.qErr, qErrMsg: __m.qErrMsg }; });
   if (RELAY) {
     const me = await page.evaluate(() => globalThis.__SP__.store.get().me?.playerId || null);
