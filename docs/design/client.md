@@ -515,7 +515,10 @@ history and the open points: DESIGN §32.14.25.
   `unclassified` effects, so `TILE_STACK_FX` transcribes the table. 圣聆初雪's T1 无垠的雪景 (node SnowAccumulation): 1 积雪
   layer → `sbell2_ground_01`, 2–4 → `sbell2_ground_02`, 5 → `sbell2_ground_03`, looping on the tile's centre at the board's
   height, her outfit's twins through skinKey [src: official CN charpack/char_1046_sbell2.ab SnowAccumulation
-  `_effectSettings`]. The counts come from b.snap `tiles` (sim `snapshot.js tileStackView`: the kit's per-tile layers), so
+  `_effectSettings`]. A standing crate (`trap_1105_accrate`) raises its tile's height by `CRATE_TILE_H` 0.4 and the
+  effect follows it (FollowTileHeight), back to the ground when the crate breaks [src: official
+  pkgrps/btl_pfb_tokens_4.ab trap_1105_accrate TokenMode `_rewriteHeight` 0.4]. The sim lays no snow on a 射击台, which
+  rewrites its tile to high ground, outside the ability's low-ground `_tileOptions` (kit `snowable`). The counts come from b.snap `tiles` (sim `snapshot.js tileStackView`: the kit's per-tile layers), so
   a tile's effect goes when an enemy leaving it clears the snow, S2's spread and the frozen gate take theirs, and all go
   with her. Her kit's 'snow' fx (a layer laid) gives way to them (`claims`): before, no layer drew the snow on the tiles,
   only the procedural 3 s pale zone at her feet. With 官方特效 off: that zone, as before. A summon with no look of its

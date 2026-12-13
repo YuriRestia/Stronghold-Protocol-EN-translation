@@ -21,9 +21,10 @@ const idOf = (v) => v?.info?.id ?? v?.id;
 /**
  * Unit key → the AttachListenerToTileAbility `_effectSettings` rows [castedTimeThreshold, effectKey], ascending.
  * 圣聆初雪 (char_1046_sbell2) T1 无垠的雪景, node Others/Direction/Talents/1/SnowAccumulation: one cast per 积雪 layer, 1 →
- * sbell2_ground_01, 2 / 3 / 4 → sbell2_ground_02, 5 → sbell2_ground_03; no audioSignal on any row (no sound)
+ * sbell2_ground_01, 2 / 3 / 4 → sbell2_ground_02, 5 → sbell2_ground_03; no audioSignal on any row
  * [src: official CN charpack/char_1046_sbell2.ab SnowAccumulation AttachListenerToTileAbility `_effectSettings`,
- * `_dontCreateNewEffectWhenCastedTimesSame` 1, read 2026-12-13; layers cap at the talent's max_cast_cnt 5]. Her outfit's
+ * `_dontCreateNewEffectWhenCastedTimesSame` 1, read 2026-12-13; layers cap at the talent's max_cast_cnt 5]. Not played
+ * yet: the ability's own `_audioSignal` sbell2_snow_refresh_audio (`_playAudioWhenEffectChanged` 1). Her outfit's
  * twins (`…_ambiencesynesthesia#8`) come through FxWiring.skinKey (index.json skinFx).
  */
 export const TILE_STACK_FX = Object.freeze({
@@ -31,6 +32,16 @@ export const TILE_STACK_FX = Object.freeze({
     [1, 'sbell2_ground_01'], [2, 'sbell2_ground_02'], [3, 'sbell2_ground_02'], [4, 'sbell2_ground_02'], [5, 'sbell2_ground_03'],
   ]),
 });
+
+/** The stage crate (阻隔工事), whose tile keeps snow. */
+const CRATE_KEY = 'trap_1105_accrate';
+
+/**
+ * A crate's tile height: the crate rewrites its tile's height (not its height type), and the ground effects follow it
+ * (FollowTileHeight) [src: official pkgrps/btl_pfb_tokens_4.ab trap_1105_accrate TokenMode `_rewriteTileHeight` 1,
+ * `_rewriteHeight` 0.4, `_rewriteTileHeightType` 0].
+ */
+export const CRATE_TILE_H = 0.4;
 
 /** The effect key of the highest row of `rows` whose threshold `n` reaches, or null (n below the first). */
 export function stackKey(rows, n) {
@@ -51,17 +62,27 @@ export class TileFx {
     return (k && TILE_STACK_FX[k]) || null;
   }
 
-  /** Ground z (Unity battle frame) of tile (row, col): the board's height there, as FollowTileHeight keeps it. */
-  _ground(row, col) {
+  /**
+   * Ground z (Unity battle frame) of tile (row, col): the board's height there, as FollowTileHeight keeps it, raised to
+   * a standing crate's tile height (`crates`: the 'row,col' slots of live crates).
+   */
+  _ground(row, col, crates) {
     const heightAt = this.w.ofx.ctx?.heightAt;
-    const h = typeof heightAt === 'function' ? Number(heightAt(row, col)) : NaN;
-    return Number.isFinite(h) && h > 0 ? -h : 0;
+    let h = typeof heightAt === 'function' ? Number(heightAt(row, col)) : NaN;
+    if (!(Number.isFinite(h) && h > 0)) h = 0;
+    if (crates?.has(`${row},${col}`)) h += CRATE_TILE_H;
+    return h > 0 ? -h : 0;
   }
 
   sync(views) {
     const ofx = this.w.ofx;
     if (!ofx.active || !this.w.idx) { this.clear(); return; }
     const seen = new Set();
+    let crates = null;
+    for (const v of views) {
+      if (v?.info?.defId !== CRATE_KEY || v.alive === false || v.destroyed) continue;
+      (crates || (crates = new Set())).add(`${Math.round(v.y)},${Math.round(v.x)}`);
+    }
     for (const v of views) {
       const id = idOf(v);
       const list = v?.tiles;
@@ -79,19 +100,19 @@ export class TileFx {
         const key = this.w.skinKey(base, v);
         const slot = `${row},${col}`;
         here.add(slot);
+        const z = this._ground(row, col, crates);
         const cur = r.tiles.get(slot);
-        if (cur && cur.key === key && cur.h?.alive) continue;   // the same row: not started again
+        if (cur && cur.key === key && cur.z === z && cur.h?.alive) continue;   // the same row: not started again
         cur?.h?.stop();
-        r.tiles.set(slot, { key, h: this._spawn(key, row, col, id) });
+        r.tiles.set(slot, { key, z, h: this._spawn(key, row, col, z, id) });
       }
       for (const [slot, cur] of r.tiles) if (!here.has(slot)) { cur.h?.stop(); r.tiles.delete(slot); }
     }
     for (const [id, r] of this.units) if (!seen.has(id)) { this._stop(r); this.units.delete(id); }
   }
 
-  /** A tile's looping ground effect, on the tile's centre at the board's height there. */
-  _spawn(key, row, col, owner) {
-    const z = this._ground(row, col);
+  /** A tile's looping ground effect, on the tile's centre at ground z `z` (_ground). */
+  _spawn(key, row, col, z, owner) {
     return this.w.ofx.spawn(key, { pos: [col - 10, row - 9, z], groundZ: z, rootRot: ID_ROT }, { loop: true, important: true, owner });
   }
 
