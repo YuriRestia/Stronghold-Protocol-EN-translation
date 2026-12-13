@@ -43,10 +43,15 @@ function blkkgt(bb, chess, def) {
   };
   // "持续将敌人中等力度地拖拽至自身中心，之后…较大力地拖拽至自身": the official 力度 − 重量 pulls (PRTS 推与拉: the last one
   // aims at her own tile centre, the others at the usual 拉力起点 half a tile ahead; 急停 0.6708 around her)
+  // (fork) each pull is the client's Pull ability (MultiRangedAttack, projectile_chr_blkkgt_s3 on every enemy it drags:
+  // battle/prefabs/[uc]skills.ab skchr_blkkgt_3); its 'blkkgtPull' fx (display only) rings that projectile's hit sound
+  // (official audio_data battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3); the finisher's pull is the 'finale'
   const pull = (battle, unit, force, last = false) => {
-    for (const e of enemiesIn(battle, unit, skillKeys(unit))) {
+    const list = enemiesIn(battle, unit, skillKeys(unit));
+    for (const e of list) {
       if (last) pullToward(battle, unit, e, force); else battle.pullToFront(e, unit, force);
     }
+    if (!last && list.length) battle.fx('blkkgtPull', { x: unit.x, y: unit.y, id: unit.id, n: list.length });
   };
   const skills = {
     // S1 纯粹的武力 (attack SP): the next attack hits up to max_target ground enemies of the 3×3 around her, each twice
@@ -118,6 +123,11 @@ function blkkgt(bb, chess, def) {
       onStart({ battle, unit }) {
         unit.mem.dgb = { n: 1, acc: 0, pacc: 0 };
         battle.addBuff(unit, { key: 'blkkgt:slashes', duration: slashes * iv + 1, flags: { invulnerable: true }, visible: true, source: unit });
+        // (fork) the dash starts (display only): the client's MultiAttack group — Damage (MultiMeleeAttack, additionalTimes 9:
+        // all the slashes are ONE cast, its cast effects blkkgt_skill_03_start_01 / _02 from ON_CAST_START to ON_CAST_END)
+        // and Pull — begins here whether or not an enemy is left to slash (battle/prefabs/[uc]skills.ab skchr_blkkgt_3;
+        // the effects index's uses of node Damage); `dur` = the slashes' time
+        battle.fx('blkkgtDash', { x: unit.x, y: unit.y, id: unit.id, dur: slashes * iv });
         slash(battle, unit, num(bb.d_atk_scale, 1));
       },
       onTick({ battle, unit, dt }) {

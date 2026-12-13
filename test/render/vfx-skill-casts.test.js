@@ -258,19 +258,32 @@ describe('kit hits of a skill without an attack event (R13)', () => {
   });
 
   test('a kit fx bound to a plan attack (锏 S3\'s slash): its rows on the owner, the finale at the 0', async () => {
-    const { w, spawned, view, frame } = await setup();
+    const { w, spawned, handles, view, frame } = await setup();
     const u = view(1, 'char_4116_blkkgt', 5);
     const a = view(2, 'enemy_1', 6);
     frame();
     w.skill(u, true);
     frame();
+    // the dash: the Damage cast's rows once, held for the skill (one MultiMeleeAttack cast of every slash)
+    assert.equal(w.simFx('blkkgtDash', 5, 10, { id: 1, dur: 3 }), true, 'the dash draws the official cast');
     assert.equal(w.simFx('slash', 5, 10, { id: 1, n: 1 }), true, 'the procedural slash is skipped');
     w.damage(a, 'phys', null, 1);
     frame();
-    assert.equal(count(spawned, 'slash_cast'), 1);
+    for (let i = 0; i < 9; i++) { w.simFx('slash', 5, 10, { id: 1, n: 1 }); frame(0.3); }
+    assert.equal(count(spawned, 'slash_cast'), 1, 'not restarted by each slash');
+    const held = handles.filter((h) => h.key === 'slash_cast');
+    assert.equal(held.every((h) => h.alive), true, 'held past the 0.6 s cast stop while the skill lasts');
+    assert.equal(w.simFx('finale', 5, 10, { id: 1 }), true, 'the finisher is the skill\'s EndAttack (FX_COVER)');
     w.damage(a, 'phys', null, 2);
     w.skill(u, false);
+    assert.equal(held.every((h) => !h.alive), true, 'stopped at the skill\'s end');
     assert.equal(count(spawned, 'end_cast'), 1);
     assert.equal(count(spawned, 'end_hit'), 1);
+    // a dash with nobody left to slash still shows the cast; a second activation plays it once more
+    frame();
+    w.skill(u, true);
+    frame();
+    assert.equal(w.simFx('blkkgtDash', 5, 10, { id: 1, dur: 3 }), true);
+    assert.equal(count(spawned, 'slash_cast'), 2);
   });
 });
