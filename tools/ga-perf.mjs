@@ -114,7 +114,7 @@ const INF_HP_PATCH = (me) => (async () => {
     // (js/battle/simLoader.js: genUrl('/sim/')); a worker's own URL, or the page's module scripts
     // (the page: a /sim/ file it fetched — the INJECT keeps the resource list from overflowing — the prefix included)
     const simSeen = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/sim\/[^?#]+\.js/.test(n));
-    const scriptUrl = typeof document === 'undefined' ? String(self.location.href) : simSeen;
+    const scriptUrl = typeof document === 'undefined' ? String(globalThis.location.href) : simSeen;
     if (!scriptUrl) return 'no sim loaded here';
     const url = scriptUrl.replace(/\/(js|sim)\/.*$/, '/sim/Battle.js');
     const { Battle } = await import(url);
@@ -554,7 +554,7 @@ try {
     // window is sized so its page area is W×H where the screen has room, and rec.screen records what it really was
     const cw = await page.createCDPSession();
     const { windowId } = await cw.send('Browser.getWindowForTarget');
-    const [dw, dh] = await page.evaluate(() => [outerWidth - innerWidth, outerHeight - innerHeight]);
+    const [dw, dh] = await page.evaluate(() => [window.outerWidth - window.innerWidth, window.outerHeight - window.innerHeight]);
     if (MAXIMIZED) await cw.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } }).catch(() => {});
     else {
       await cw.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } }).catch(() => {});
@@ -615,7 +615,7 @@ try {
   const shot = (name) => page.screenshot({ path: path.join(OUT, `${TAG}-${name}.jpg`), type: 'jpeg', quality: 60 }).catch(() => {});
   await shot('prep');
   // the field view the page mounted: 'engine' (the renderer measured here), 'fallback' (the simplified view) or none yet
-  rec.screen = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio }));
+  rec.screen = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio }));
   const fieldView = () => page.evaluate(() => { const v = globalThis.__SP_VIEW__; return { kind: v?.kind ?? null, fallbackReason: v?.fallbackReason ?? null, canvases: document.querySelectorAll('canvas').length, visibility: document.visibilityState }; });
   // the 3D board (its own three.js canvas beside the field's): a page without it draws the 2D board, another game
   for (const t0 = Date.now(); Date.now() - t0 < 15000 && (await fieldView()).canvases < 2;) await sleep(250);
