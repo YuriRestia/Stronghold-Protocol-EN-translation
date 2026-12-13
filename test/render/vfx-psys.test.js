@@ -100,15 +100,29 @@ describe('emission', () => {
     ps.play(ID);
     ps.update(0.1, ID);   // one engine Update: one emission call of 6 particles (lanes 0–3, then 0–1 of the next draw)
     assert.equal(ps.count, 6);
-    assert.deepEqual([0, 1, 2, 3, 4, 5].map((i) => cell(def, ps, i)), [[0, 1], [3, 0], [0, 0], [3, 0], [1, 1], [2, 0]]);
+    // (fork, 2026-12-13) a group of four advances every lane 4 times (seed, lifetime, size, rotation: rng.js
+    // UnitySeeds), so the second group's seeds are the lanes' 5th draws, not their 2nd: particle 5 moved from [2, 0]
+    assert.deepEqual([0, 1, 2, 3, 4, 5].map((i) => cell(def, ps, i)), [[0, 1], [3, 0], [0, 0], [3, 0], [1, 1], [0, 1]]);
+  });
+
+  test('(fork) a fixed-seed start rotation is the engine\'s, the same on every play (空弦 Publicity Strategy S3 swooshes)', () => {
+    // archet_skill_03_start_shining#1 `moxing (1)`: seed 751454431, one particle, start rotation 0…2π (radians); the
+    // engine's random is lane 0's 4th draw (seed, lifetime, size, rotation: rng.js UnitySeeds) = 0.3404 → 2.1388 rad
+    const def = compileSystem(sys({ top: { randomSeed: 751454431 }, I: { startRotation: { min: 0, max: 6.283185 } },
+      E: { m_Bursts: [{ time: 0, countCurve: 1, cycleCount: 1, repeatInterval: 0.01, probability: 1 }] } }));
+    const angles = [];
+    for (let k = 0; k < 2; k++) { const ps = new PSys(def, {}); ps.play(ID); ps.update(1 / 30, ID); assert.equal(ps.count, 1); angles.push(ps.rz[0]); }
+    assert.ok(Math.abs(angles[0] - 2.1388) < 1e-3, `rotation ${angles[0]}`);
+    assert.equal(angles[1], angles[0], 'every play draws the same angle (before: our own hash, a new way each shot)');
   });
 
   test('a fixed-seed texture sheet: each emission call starts a new draw of the seed lanes', () => {
     const def = balloons(8), ps = new PSys(def, {});
     ps.play(ID);
-    for (let k = 0; k < 3; k++) ps.update(0.125, ID);   // three Updates of one particle each: lane 0 of draws 1, 2, 3
+    for (let k = 0; k < 3; k++) ps.update(0.125, ID);   // three Updates of one particle each: lane 0's seed draws 1, 5, 9
     assert.equal(ps.count, 3);
-    assert.deepEqual([0, 1, 2].map((i) => cell(def, ps, i)), [[0, 1], [1, 1], [3, 1]]);
+    // (fork, 2026-12-13) every group advances the lanes 4 times (rng.js UnitySeeds): the third particle moved from [3, 1]
+    assert.deepEqual([0, 1, 2].map((i) => cell(def, ps, i)), [[0, 1], [1, 1], [3, 0]]);
   });
 
   test('a looping system keeps emitting; stopEmitting lets the particles finish', () => {

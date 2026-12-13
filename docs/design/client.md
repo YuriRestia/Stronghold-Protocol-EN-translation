@@ -286,7 +286,14 @@ history and the open points: DESIGN §32.14.25.
   UpdateSingleRow2Tpl / UpdateWholeSheet2Tpl, ParticleSystem::Play / Simulate]. So a system with a fixed seed shows
   the sprites the game shows (Texas the Omertosa's Il Segreto Della Notte balloons, a 2 × 4 sheet of blue, purple and
   orange balloons: 810 such systems in 67 of the 98 illustrations); one with an automatic seed stays random, as in the
-  game. Not reproduced: the engine's prewarm is a single step that emits once per loop at its end, ours steps through
+  game. (fork, 2026-12-13) Those four lanes are drawn not once but 4–8 times per four particles: after the seeds come
+  each group's start lifetime, start size, (3D size: Y, Z,) start rotation and (3D rotation: X, Y) randoms, and the
+  start rotation's random is the lane's own draw (low 23 bits / 2^23; `UnitySeeds.rot`) [src: official
+  UnityPlayer.dll (CN client of 2026-11-24) InitialModule::Start RVA 0xb11010: lane draws at 0xb11420, 0xb115bd,
+  0xb11862, 0xb11921 / 0xb119f6, 0xb11b0f, 0xb11be4 / 0xb11cbb; fields from InitialModule::Transfer<GenerateTypeTreeTransfer>
+  RVA 0xb08580]. So a fixed-seed system turns its particles as the game does on every play: 空弦 Publicity Strategy S3's
+  swooshes (`moxing (1)` / `(2)`, seed 751454431, 0–360°) trail back from her bow, where our hash turned them a new way
+  each shot. Not reproduced: the engine's prewarm is a single step that emits once per loop at its end, ours steps through
   it, so which prewarmed particles are alive at the start may differ; the other fields keep our own per-field hash.
   `clips.js` samples
   the prefabs' clips (transforms, active flags, material, renderer and system properties). `effect.js Effect` runs the
