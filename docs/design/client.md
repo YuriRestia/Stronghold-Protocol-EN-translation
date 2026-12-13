@@ -234,6 +234,22 @@ crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) runs only fo
 client has none, and the models it was written for (伊内丝 and both her outfits) cut between clips officially
 (defaultMix 0) [src: data/spine-mix.json char_4087_ines*] (user, 2026-12-13: "ok, do it").
 
+(fork, 2026-12-13) A 回环射手's disc in hand (`render/units.js` DISC_HOME, `render/spine.js SpineActor.wearSkins`). The
+disc of 跃跃 Caper, 娜仁图亚 Narantuya and 水灯心 Brigid (every outfit) is a skeleton slot whose attachment only the
+model's "Bullet" skin holds (跃跃: C_Weapon_03, keyed in every clip); the default skin draws an empty hand. The client's
+loopshooter trait BoomberangTrait wears its `_skinKey` "Bullet" at its setup and at each attack's cast start, the key
+"Default" (no skin over the default one) at the attack's first projectile, and "Bullet" again once every projectile
+has come back; the prefab's SpineAnimator `_spineSkins` map the keys to the skins, and SetSpineSkin builds a Skin of
+them and sets it on the Front and Back skeletons [src: CN GameAssembly.dll BoomberangTrait.DoSetData RVA 0x1012AC0,
+OnAttackCastStart RVA 0x1012DC0, OnCreateProjectile RVA 0x1012F30, _OnProjectileComeBack RVA 0x10132E0,
+CharacterAnimator.SetSpineSkinInternal RVA 0x6209F0, SpineAnimator.GetOrCreateSpineSkin RVA 0x643C20; CN charpack /
+chararts / skinpack of the three]. The view of a unit whose record is a loopshooter wears "Bullet" when its model is
+built and on a redeploy, none from its 'boomerang' 'atk' (and each follow-up disc the official wiring flies back) until
+the drawn boomerang reaches her (`render/fx/projectiles.js _catch`, `render/vfx/wiring.js` the flight's way back:
+`UnitView.boomerangCaught`), and "Bullet" again at an attack's wind-up. Before (dev-0.2 too) no skin was ever worn, so
+she never held the disc. The prep board's pieces wear it too [unverified: whether the client sets the trait's skin on a
+prep piece].
+
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
 (≤ 520 px tall), the briefing's step name may wrap, its header grows, and the 机变 timing line sits below its title.
@@ -286,7 +302,14 @@ history and the open points: DESIGN §32.14.25.
   UpdateSingleRow2Tpl / UpdateWholeSheet2Tpl, ParticleSystem::Play / Simulate]. So a system with a fixed seed shows
   the sprites the game shows (Texas the Omertosa's Il Segreto Della Notte balloons, a 2 × 4 sheet of blue, purple and
   orange balloons: 810 such systems in 67 of the 98 illustrations); one with an automatic seed stays random, as in the
-  game. Not reproduced: the engine's prewarm is a single step that emits once per loop at its end, ours steps through
+  game. (fork, 2026-12-13) Those four lanes are drawn not once but 4–8 times per four particles: after the seeds come
+  each group's start lifetime, start size, (3D size: Y, Z,) start rotation and (3D rotation: X, Y) randoms, and the
+  start rotation's random is the lane's own draw (low 23 bits / 2^23; `UnitySeeds.rot`) [src: official
+  UnityPlayer.dll (CN client of 2026-11-24) InitialModule::Start RVA 0xb11010: lane draws at 0xb11420, 0xb115bd,
+  0xb11862, 0xb11921 / 0xb119f6, 0xb11b0f, 0xb11be4 / 0xb11cbb; fields from InitialModule::Transfer<GenerateTypeTreeTransfer>
+  RVA 0xb08580]. So a fixed-seed system turns its particles as the game does on every play: 空弦 Publicity Strategy S3's
+  swooshes (`moxing (1)` / `(2)`, seed 751454431, 0–360°) trail back from her bow, where our hash turned them a new way
+  each shot. Not reproduced: the engine's prewarm is a single step that emits once per loop at its end, ours steps through
   it, so which prewarmed particles are alive at the start may differ; the other fields keep our own per-field hash.
   `clips.js` samples
   the prefabs' clips (transforms, active flags, material, renderer and system properties). `effect.js Effect` runs the

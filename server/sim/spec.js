@@ -206,12 +206,13 @@ export function createBattleFromSpec(spec, dataSource, opts = {}) {
  */
 export class LocalBossPool {
   /** @param {object|null} [risk] the boss-pool Risk view the field starts from (server/sim/bossRisk.js; b.pool `risk`) */
-  constructor(maxHp, hp = maxHp, risk = null) {
+  constructor(maxHp, hp = maxHp, risk = null, replica = false) {
     this.maxHp = Math.max(1, Number(maxHp) || 1);
     const h = Number(hp);
     this.serverHp = Number.isFinite(h) ? Math.max(0, Math.min(this.maxHp, h)) : this.maxHp;
     this.cum = 0;
     this.acked = 0;
+    this.replica = !!replica;
     /** @type {Record<string, number>} */
     this.byPlayer = {};
     /** SPA-CC boss-pool Risk tags: the server's view, this field's Arts / Physical damage, its own hold (bossRisk.js) */
@@ -238,9 +239,12 @@ export class LocalBossPool {
   }
 
   get hp() {
+    if (this.replica) return this.serverHp < BOSS_POOL_MIN_HP ? 0 : this.serverHp;
     const h = this.serverHp - Math.max(0, this.cum - this.acked);
     return h < BOSS_POOL_MIN_HP ? 0 : h;
   }
+
+  setReplica(on) { this.replica = !!on; }
 
   /** Only used by the sim's fallback path when damage() throws. */
   set hp(v) {
@@ -266,12 +270,13 @@ export class LocalBossPool {
     return dealt;
   }
 
-  sync(serverHp, ackedCum, risk) {
+  sync(serverHp, ackedCum, risk, replica) {
     const h = Number(serverHp);
     if (Number.isFinite(h)) this.serverHp = Math.max(0, Math.min(this.maxHp, h));
     const a = Number(ackedCum);
     if (Number.isFinite(a) && a >= 0) this.acked = a;
     if (risk && typeof risk === 'object') this.risk = { ...risk };
+    if (typeof replica === 'boolean') this.replica = replica;
   }
 }
 
