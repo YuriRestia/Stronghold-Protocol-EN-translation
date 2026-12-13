@@ -1475,8 +1475,12 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   lowest n for the n hit-negating layers the sim reports (b.snap `layers`, sim `snapshot.js layerView`: the sum of its
   buffs' `shieldHits`) — 泥岩's talent (client `mudrok_t_1`: the first layer's buff carries `mudrok_buff_03_start`, the
   middle ones `_02`, the last `_01`) shows `_03` / `_02` / `_01` for 1 / 2 / 3 layers and nothing at 0 — and each layer
-  gained plays the binding's start one-shots again (`mudrok_buff_01_begin`, the `[recharge]` template's CreateEffect);
-  an enemy keeps the whole stack while its barrier holds — 鼠王's and the 泥岩 boss's top variant until 'shieldBreak'
+  gained plays the binding's start one-shots again (`mudrok_buff_01_begin`, the `[recharge]` template's CreateEffect).
+  (fork, 2026-12-13) The order is read once every layer prefab has loaded (`FxLibrary.loaded`; `talentfx.js
+  _layerOrder` asks for the loads), and until then none of the stack plays: `FxLibrary.def` answers null before a load
+  as for a missing prefab, so the order used to be judged on the first frame and kept as none, and 泥岩 showed all
+  three loops from her deploy whatever her layers (`_01`, the three-layer look, on top; the shield ball as the game
+  draws it only at 3 layers). An enemy keeps the whole stack while its barrier holds — 鼠王's and the 泥岩 boss's top variant until 'shieldBreak'
   [ASSUMED: our barrier is one amount, the client's three parts of `dynamic` each, `mousek_shield[a]`–`[c]` /
   `enemy_mdrock_s_2[shield_a]`–`[c]`, which switch the variant as each part breaks]. One effect key on
   one spot plays once whichever binding wants it (a mode switch from one copy to another keeps it running); a prefab

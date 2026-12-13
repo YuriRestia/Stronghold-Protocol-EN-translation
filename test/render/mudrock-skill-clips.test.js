@@ -10,6 +10,37 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TalentFx } from '../../public/js/render/vfx/talentfx.js';
+
+// (2026-12-13) Her talent's shield layers: the order waits for the three loops' prefabs to load (FxLibrary.def is null
+// both before a load and for a missing prefab), then shows one loop per layer count — before, it was judged on the first
+// frame, cached as none, and all three played from her deploy (_01, the three-layer look, on top) whatever her layers.
+test('Mudrock talent: the shield layer order waits for its prefabs, then 1/2/3 layers keep _03 / _02 / _01', () => {
+  const defs = new Map();
+  const loads = [];
+  const lib = { defs, def: (k) => defs.get(k) || null, loaded: (k) => defs.has(k), load: (k) => { loads.push(k); return Promise.resolve(); } };
+  const t = new TalentFx({ idx: { prefabs: {} }, ofx: { lib } });
+  const row = (key, action = 'CreateBuff') => ({ key, action, event: 'ON_BUFF_START', hold: 'skill', at: 'owner' });
+  const loops = [row('mudrok_buff_01_start'), row('mudrok_buff_03_start'), row('mudrok_buff_02_start', 'CreateBuffs')];
+  const b = { id: 't:1#0', plan: { start: [] } };
+  assert.equal(t._layerOrder(b, loops), undefined, 'not loaded yet: no answer, and not cached');
+  assert.deepEqual(loads.sort(), ['mudrok_buff_01_start', 'mudrok_buff_02_start', 'mudrok_buff_03_start']);
+  t._shots = () => {};
+  assert.deepEqual(t._layerLoops({}, b, { layers: 1, info: { side: 'ally' } }, loops), [], 'while loading no layer look plays');
+  defs.set('mudrok_buff_01_start', { pauses: [{ key: 'mudrok_buff_02_start' }, { key: 'mudrok_buff_03_start' }] });
+  defs.set('mudrok_buff_02_start', { pauses: [{ key: 'mudrok_buff_03_start' }] });
+  assert.equal(t._layerOrder(b, loops), undefined, 'one still loading');
+  defs.set('mudrok_buff_03_start', { pauses: [] });
+  assert.deepEqual(t._layerOrder(b, loops), ['mudrok_buff_03_start', 'mudrok_buff_02_start', 'mudrok_buff_01_start']);
+  const U = {};
+  const v = { layers: 1, info: { side: 'ally' } };
+  t._shots = () => {};
+  const keys = (n) => { v.layers = n; return [...new Set(t._layerLoops(U, b, v, loops).map((e) => e.key))].sort(); };
+  assert.deepEqual(keys(0), []);
+  assert.deepEqual(keys(1), ['mudrok_buff_03_start']);
+  assert.deepEqual(keys(2), ['mudrok_buff_02_start', 'mudrok_buff_03_start']);
+  assert.deepEqual(keys(3), ['mudrok_buff_01_start', 'mudrok_buff_02_start', 'mudrok_buff_03_start']);
+});
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
 import { presetCamera } from '../../public/js/render/projection.js';
 import { spineEntry, hasBackSpine } from '../../public/js/assets.js';
