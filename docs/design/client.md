@@ -273,17 +273,41 @@ history and the open points: DESIGN §32.14.25.
   from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
   loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
-  0.25 s), so the effects follow the game speed and stop with a paused or stalled battle. (fork, 2026-12-13) In the dev
+  0.25 s), so the effects follow the game speed and stop with a paused or stalled battle. (fork, 2026-12-13) The
+  effects step once the frame's units, the pen and the leader are posed (`frameBody` holds the step in `ofxStep` until
+  after their `update`): an effect on a bone or a mount point is placed where the model draws that bone in the same
+  frame, as the client's FollowMountPoint follows in LateUpdate [src: CN dump.cs FollowMountPoint.LateUpdate RVA
+  0x12B49A0]. Stepped first, as before, it read the bones of the frame before and trailed a fast-moving bone by one
+  frame. The same single step, moved: no work added (`test/render/vfx-follow.test.js`). (fork, 2026-12-13) In the dev
   sandbox (`setLocalFeed({ oneClock: true })`) and while it is frozen (pause, frame step) the units' Spine clips step by
   that same advance, at every speed: before, they stepped by frame time × the estimated rate, and at 0.1× they drifted
   from the effects (up to 0.113 game s against a frame step of the same ticks [src: crew-docs/sandbox-slowmo-clock/report.md]). A frame step shows a new tick in two frames
   (`frozenStepT`: `STEP_EDGE` 1 ms short of it, then on it), and a cast rendered late is placed at its age at the last
   frame (`windup.js windCasts` `prevT`), so what the tick starts is not aged by the whole step: a step and 0.1× play show
   the same clip time within 0.0004 game s [src: crew-docs/sandbox-slowmo-clock/report.md]. Matches keep frame time × rate.
+- **Camera shake** (fork, 2026-12-13, `render/app/shake.js`). The client shakes the battle camera from a buff
+  template's `ShakeCamera` action: CameraController.ShakeCamera completes the running tween and starts DOTween's
+  DOShakePosition on the camera (duration, strength along the camera's own axes, vibrato, randomness, fade out)
+  [src: CN dump.cs Nodes.ShakeCamera; CN GameAssembly.dll CameraController.ShakeCamera RVA 0x6F61C0]. `shakePath` is
+  that tween's path read from the client's DOTween (vibrato × duration waypoints, each turned back about 180°,
+  shrinking to the start, later segments longer, linear) [src: CN GameAssembly.dll DOTween.Shake RVA 0x44EB870,
+  SpecialPluginsUtils.SetShake / SetCameraShakePosition RVA 0x451CB40 / 0x451C530]. Of the client's nine templates
+  with that action only Bishop Quintus's (`enemy_1521_dslily`) are cast by a unit of ours: Rockfall and its forms
+  shake 1 s at (0.05, 0.15), Doom 5 s at (0.1, 0.1), vibrato 25, randomness 0.15 (`SKILL_SHAKES`; their BuffToOwner
+  buffs at ON_SPELL_ON) [src: CN battle/enm_pfb_18.ab, config/buff_template_holder.ab]; the shake starts with the
+  skill's 'cast' event. Each frame the offset moves `cam`'s eye and target along its right / up / forward axes right
+  after the camera flight's step and before the board, the models and the effects are placed with it, and is taken
+  back at the next frame's start unless the camera was set anew; it runs on the effects' clock (`fxClock`)
+  [unverified: DOTween's scaled update]. (`test/render/camera-shake.test.js`)
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
   the client sorts before the units — a lower sorting layer, or the Default layer with a negative order: DESIGN §33.6
   — under the units) and `vfxOver` (the rest, over the units and the procedural fx), drawn with raw WebGL2 in Pixi's
-  context
+  context. (fork, 2026-12-13) A deviation kept for performance: the client sorts an order-0 renderer on the Default
+  layer at the units' `Transparent` queue by distance with them (the units' Spine renderers: Default layer, order 0,
+  Skeleton-AlphaSplit's QUEUE=Transparent [src: CN chararts/char_1040_blaze2.ab; battle/enm_pfb_18.ab: the huge
+  bosses' renderers alike]), so such an effect on a back-row unit is covered by the units in front of it; here it
+  draws over every unit. Drawing it among the units would take an effect pass per depth, and each pass flushes the
+  GPU-drawn units' batch (`render/spinegpu.js` DATA_RING 8: one ring texture a flush)
   (`gl.js FxGL`; Pixi's state is reset after the pass) and the board's camera: `system.js unityViewProj` maps the
   Unity battle frame (board frame through C = diag(1, 1, −1) about the centre (10, 9)) through `projection.js`'s
   camera, pixel for pixel. The entries of every live effect are sorted as Unity sorts them (sorting layer, order,

@@ -6,6 +6,9 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { compileEffect, Effect } from '../../public/js/render/vfx/effect.js';
 import { OfficialFx } from '../../public/js/render/vfx/system.js';
 import { FxWiring } from '../../public/js/render/vfx/wiring.js';
@@ -40,8 +43,10 @@ function prefab(key, behaviours, loop) {
 /** A walking enemy's skin: static points (HitPoint, HeadPoint, SpecialPoint0), offsets in the Unity root frame. */
 const SKIN = { points: { HitPoint: { all: { pos: [0.1, 0.25, -0.3] } }, HeadPoint: { all: { pos: [0, 0.6, -0.5] } }, SpecialPoint0: { all: { pos: [0.3, 0.4, -0.2] } } } };
 const INDEX = {
-  version: 3, units: { enemy_w: { kind: 'enemy', skin: 'enemy_w', modes: [{ name: 'Default', attack: null }], skills: {} } }, skills: {}, projectiles: {},
-  skins: { enemy_w: SKIN }, generic: { hit: {}, die: {}, birth: {}, status: { burn: 'burn_loop', stealth: 'stealth_loop' } }, prefabs: {},
+  version: 3, units: { enemy_w: { kind: 'enemy', skin: 'enemy_w', modes: [{ name: 'Default', attack: null }], skills: {} },
+    // (fork) its SpecialPoint0 is kept on a Spine bone (a BoneFollower: index.json skins points `bone`)
+    enemy_b: { kind: 'enemy', skin: 'enemy_b', modes: [{ name: 'Default', attack: null }], skills: {} } }, skills: {}, projectiles: {},
+  skins: { enemy_w: SKIN, enemy_b: { points: { SpecialPoint0: { all: { pos: [0.3, 0.4, -0.2], bone: 'Weapon' } } } } }, generic: { hit: {}, die: {}, birth: {}, status: { burn: 'burn_loop', stealth: 'stealth_loop' } }, prefabs: {},
 };
 const DEFS = new Map([
   // buff_burn: HIT_POINT, held by its owner, no FollowMountPoint
@@ -167,5 +172,43 @@ describe('a projectile\'s body at the hit (R5)', () => {
     assert.ok(fx.sys[2].count > 0, 'with its particles');
     for (let i = 0; i < 60 && !fx.done; i++) fx.update(1 / 30);
     assert.ok(fx.done, 'and ends');
+  });
+});
+
+describe('(fork) effects on a bone follow the pose of the frame they are drawn in', () => {
+  /** A unit whose model swings its weapon bone: each update() poses it further (render/units.js UnitView.update). */
+  function swinging(v) {
+    return Object.assign(v, {
+      info: { ...v.info, spine: 'enemy_b', defId: 'enemy_b' }, bx: -0.2, bu: 0.5,
+      update() { this.bx -= 0.3; this.bu += 0.1; },
+      boneOffset(names, out) { if (names[0] !== 'Weapon') return null; out.x = this.bx; out.up = this.bu; out.angle = 0; out.flip = -1; return out; },
+    });
+  }
+  const onBone = (v) => [v.x - 10 + v.bx, v.y - 9 + v.bu * Math.cos(Math.PI / 6), -(v.z || 0) - v.bu * Math.sin(Math.PI / 6)];
+
+  test('stepped after the model is posed, a FollowMountPoint effect sits on the bone as drawn in that frame', async () => {
+    const { ofx, w, v } = await setup();
+    swinging(v);
+    const fx = w.playOn('aura_weapon', v, { follow: true, loop: true }).effect;
+    for (let i = 0; i < 3; i++) {
+      v.update();          // the frame's pose (the units' update)
+      ofx.update(1 / 30);  // then the effects (render/app.js frameBody)
+      nearV(fx.anchor, onBone(v), 1e-9, `frame ${i}: on the bone`);
+    }
+  });
+
+  test('render/app.js steps the official effects after the units, the pen and the leader are posed', () => {
+    const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../public/js/render/app.js'), 'utf8');
+    const body = src.slice(src.indexOf('function frameBody(now)'));
+    const end = body.indexOf('\n  }\n');
+    const fb = body.slice(0, end);
+    const step = fb.indexOf('ofx.update(ofxStep)');
+    assert.ok(step > 0, 'the effects step in frameBody');
+    for (const posed of ['v.update(udt, cam, clock)', 'leader.view.update(udt, cam, clock)', 'penViews.values()) v.update(udt, cam, clock)']) {
+      const at = fb.indexOf(posed);
+      assert.ok(at > 0 && at < step, `${posed} comes before the effects' step`);
+    }
+    assert.ok(fb.indexOf('advanceEffectClock(ofx, ofxStep)') > fb.indexOf('leader.view.update(udt, cam, clock)'), 'the studio clock too');
+    assert.equal(/ofx\.update\(gdt\)/.test(fb), false, 'no second step before the posing');
   });
 });
