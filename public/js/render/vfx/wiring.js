@@ -536,8 +536,16 @@ export class FxWiring {
    */
   _twin(k, v) {
     const suf = this.outfitOf(v);
-    if (!suf) return null;
     const pairs = this.idx.skinPairs;
+    if (!suf) {
+      // (fork, 2026-12-13) a summon with no look of its own plays the pairs of its summoner's outfit: the outfit's
+      // skinpack pairs its summons' effects too — 圣聆初雪's 曙光祝颂 pairs her frozen gate's (token_10058_sbell2_icetgt)
+      // sbell2_tile_frozen / _defrost [src: index.json skinPairs char_1046_sbell2@ambiencesynesthesia#8]; only those
+      // explicit pairs, never the suffix rule
+      const s = pairs && v?.info?.summonerId != null ? this.view(v.info.summonerId) : null;
+      const m = s?.info?.model;
+      return typeof m === 'string' && m.includes('@') ? pairs[m.toLowerCase()]?.[k] || null : null;
+    }
     if (pairs) {
       const m = v?.info?.model;
       const own = typeof m === 'string' && m.includes('@') ? pairs[m.toLowerCase()]?.[k] : null;
