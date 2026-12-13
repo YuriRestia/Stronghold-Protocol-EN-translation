@@ -332,7 +332,7 @@
         "tide": 3,
         "wanted": 1
       },
-      "snaps": "63557801 e9ff0c86 a8aaee39 f8cca72a 57655ff5 586050ec e2fd5ecf 1e0cff2d 15c5657f 0104b52a c4dfa477 79d79d88 42f7f698 a10cb85c 8f64242e 3e46d28d d5252d16"
+      "snaps": "63557801 e9ff0c86 a8aaee39 f8cca72a 57655ff5 586050ec bc84d568 34435380 9efab397 1f94cef2 ea9e1e2f 95c2c540 5b709490 ae299ca4 4032b356 f56a7005 82d8e50e"
     },
     "boss-boss_3-solo": {
       "about": "假想敌：管 solo pool 2000000: chess_char_5_08_b chess_char_5_11_b chess_char_5_05_b chess_char_5_06_b chess_char_5_13_b chess_char_5_07_b chess_char_5_02_b chess_char_5_03_b chess_char_5_10_b chess_char_5_12_b",
@@ -571,7 +571,7 @@
         "enemy_2016_csphtm": [2,2,0,40103,1560000],
         "enemy_2017_csphts": [10,9,0,695,416514]
       },
-      "hooks": [1,55,2871,626,619,1685,1902,1169,23,37,58,52,53,24565,1083,27,20,0,1,21,0,15,87],
+      "hooks": [1,55,2871,626,619,1685,1902,1169,23,37,58,52,53,24567,1083,27,20,0,1,21,0,15,87],
       "events": {"atk":770,"cast":26,"deploy":35,"die":37,"dmg":1765,"engage":21,"fx":549,"heal":179,"rate":140,"skill":110,"spawn":47,"status":563},
       "fx": {
         "airstrike": 13,
@@ -614,7 +614,7 @@
         "tide": 2,
         "wanted": 10
       },
-      "snaps": "2f2a34e3 a9455c45 7a2001de d7c74c9c 95bcf3ea 155e65a1 0efe042d 4732516b 16e2f486 c453024f"
+      "snaps": "2f2a34e3 a9455c45 7a2001de d7c74c9c 95bcf3ea 155e65a1 0efe042d 1346085d 8380850d 5271166e"
     },
     "boss-boss_5-solo": {
       "about": "卢西恩，“猩红血钻” solo pool 780000: chess_char_5_08_b chess_char_5_11_b chess_char_5_05_b chess_char_5_06_b chess_char_5_13_b chess_char_5_07_b chess_char_5_02_b chess_char_5_03_b chess_char_5_10_b chess_char_5_12_b",

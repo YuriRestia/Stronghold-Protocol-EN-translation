@@ -860,7 +860,7 @@
       "hooks": [1,207,5416,548,548,1154,1226,2592,169,190,36,33,21,34362,307,81,169,0,1,170,2,0,1],
       "events": {"atk":584,"bounty":6,"cast":1,"deploy":36,"die":190,"dmg":1166,"engage":25,"fx":666,"heal":125,"layer":2,"rate":57,"skill":69,"spawn":207,"status":330},
       "fx": {"ability":32,"aoe":110,"arrowRain":15,"blkkgtDash":1,"blkkgtPull":3,"bombard":6,"bombardShell":6,"displace":42,"dodge":3,"drone":164,"droneLock":107,"drones":3,"explode":13,"finale":1,"garrison":2,"grow":92,"lock":6,"mark":2,"palsy":2,"revive":1,"saltWard":3,"slash":10,"sp":13,"summon":22,"talent":1,"telegraph":1,"tide":3,"zone":2},
-      "snaps": "48d0f730 596ff889 9d2b4890 9dadf3a8 75174c26 335840c2 231c9aab 36113ee3 ac1edb6e d9d78d31 bfd55843 98bb1f21 02428236 3503e2b8 11358a98 0d3a0b7c 468aec02 c06c78ec"
+      "snaps": "48d0f730 596ff889 9d2b4890 9dadf3a8 1601e86b 997b0c7b 1df484de e807500e d761fb1f 19e760fc 9fcb82ea 2609f138 2887d6f7 8dfa4421 cc4ca0dd 0a369dc1 d91b0b7b bbe3c439"
     },
     "roster-015": {
       "about": "pass 0 band 7: chess_char_6_16_a chess_char_6_03_b chess_char_6_02_b chess_char_6_06_b chess_char_6_11_a chess_char_6_12_a chess_char_6_13_a chess_char_6_14_a chess_char_6_15_a chess_char_6_01_b chess_char_6_04_b chess_char_6_05_b token_10017_skadi2_dedant",
