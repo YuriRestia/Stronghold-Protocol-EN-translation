@@ -185,7 +185,8 @@ export class OfficialFx {
   /**
    * Start an effect. place: { pos (Unity), yaw, pitch, mirror, groundZ }; opts: { loop?: boolean (keep pending until
    * it loads), important?: boolean, seed?: number, track?: fn, onFinish?: fn, data?: any, skip?: s to start it in,
-   * owner?: the unit it plays on (PauseAnotherEffect pauses by it) }.
+   * owner?: the unit it plays on (PauseAnotherEffect pauses by it), clientDelay?: false (the whole effect waits its
+   * `_delayToPlay`; by default only its own particle system does, as the client's: Effect.holdParticles) }.
    * Returns a handle (its `effect` is null until the prefab is loaded) or null when off / absent / over the caps.
    */
   spawn(key, place, opts = {}) {
@@ -553,7 +554,14 @@ export class FxHandle {
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);
-    for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); }
+    // (fork) `_delayToPlay` holds only the effect's own particle system, as the client's (Effect.holdParticles); every
+    // battle effect plays so unless `clientDelay: false` (the whole effect waits, as before 2026-12-13)
+    if (this.opts.clientDelay !== false) fx.holdParticles();
+    // the client plays an OnPlayEmitter's effects in its OnPlay, which Effect.DoPlay calls after the delay [src: official
+    // GameAssembly.dll (CN client of 2026-11-24) Effect.DoPlay 0x12A0E50: each m_behaviours entry's vtable slot 6 =
+    // Effect.Behaviour.OnPlay, at 0x12A0F01]
+    const onPlay = () => { for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); } };
+    if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();
     const prev = fx.onFinish;
     fx.onFinish = (f) => {
       prev?.(f);
