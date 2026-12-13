@@ -1450,6 +1450,8 @@ export class FxWiring {
     };
     // a 回环射手's boomerang (the movement's `comeBack`): the hit, then the way back to the thrower (comeBack())
     const back = this._comeBack(proj, kind);
+    // (fork, 2026-12-13) a follow-up disc of a 回环射手's attack leaves her hand too (the attack's 'atk' counted the first)
+    if (back && o.followUp) src?.boomerangThrown?.();
     const finish = (fx) => {
       if (back && !flight.back) {
         // the end of its way out: its hit, then (a flying effect, the thrower still there) the way back
@@ -1457,6 +1459,8 @@ export class FxWiring {
         if (flight.rope !== fx && this._turnBack(flight, fx, back, src, sSkin, mv, seed)) return;
       }
       flight.done = true;
+      // (fork, 2026-12-13) caught: the disc is back in a 回环射手's hand (render/units.js boomerangCaught)
+      if (flight.back?.done) src?.boomerangCaught?.();
       // caught: the client clears a projectile's main effect as it stops (Projectile.ClearMainEffectIfNot → Effect.FinishMe),
       // and one without a `_delayToFinish` is recycled there and then — the boomerang does not fade on in the thrower's hands
       // (fork, 2026-12-13) the projectile's own art goes with the projectile, at once
