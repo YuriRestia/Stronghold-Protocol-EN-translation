@@ -36,9 +36,11 @@
 //                                               user playtest #5 item 2) goes straight to the held pose, no burst; an
 //                                               fx with a `form` (shared/protocol.js fxForm) switches the enemy's
 //                                               model to that clip set (render/units.js FORMS)
-//   view.setLocalFeed({ on, speed })            frames come from the local sim every frame (client-side combat):
+//   view.setLocalFeed({ on, speed, oneClock })  frames come from the local sim every frame (client-side combat):
 //                                               the render clock trails them by LOCAL_LOOKAHEAD game s (at least
-//                                               ~2 frames), at the battle's game speed
+//                                               ~2 frames), at the battle's game speed; (fork) oneClock (the dev
+//                                               sandbox): the units step by the render clock's own advance, as the
+//                                               official effects do, at every speed
 //   view.setFrozen(on)                          (fork) hold the battle on its newest frame (the dev sandbox's pause and
 //                                               frame step: a step's frame shows exactly, the units move only by it)
 //   view.highlightTiles(tiles, style)           [[r,c]] | [{row,col}]; style 'legal'|'illegal'|'range'|'rangeStand'|
@@ -202,6 +204,11 @@ const NO_SPARK = Object.freeze({ noSpark: true });
  * at 2.5× (spine.js RHYTHM_DROP_MARGIN 0.08 game s): a visible twitch on every attack at 1× and most at 2×.
  */
 export const LOCAL_LOOKAHEAD = 0.2;
+/**
+ * (fork) Game s short of a new tick that a frozen frame step shows first (frozenStepT): more than the half millisecond
+ * a snapshot's time is rounded by (6.767 for the tick at 6.76667), so that tick's events wait for the second frame.
+ */
+const STEP_EDGE = 1e-3;
 export { PEN_CAMERA_MS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, DEPLOY_REPLAY_MS } from './app/tune.js';
 export { viewKind, boardArea, bandFor, fieldRows, penShown, showsPen, leaderShown, restView, flightView, boardPreference, switchableBox } from './app/view.js';
 export { FORCED_EXIT, showsDeathFx, renderInfo } from './app/info.js';
@@ -357,6 +364,9 @@ export async function createFieldView(host, options = {}) {
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
   let frozen = false;
+  // (fork) setLocalFeed({ oneClock }) (the dev sandbox): while it plays too, units step by the battle time the effects
+  // stepped, not frame time × the estimated rate (which drifted from it at 0.1×: Dev 129's finding 6)
+  let oneClock = false;
   const presentation = new BattlePresentation();
   const sample = new Map();
   const meleePending = new Map(); // target id → { src, t }
@@ -1818,7 +1828,9 @@ export async function createFieldView(host, options = {}) {
       const c = (i.standInFor && data.standIn(i.defId)) || (i.diy && data.diy(i.defId, i.diy)) || data.chess(i.defId);
       return c?.rangeGrid ? { grid: c.rangeGrid, hitsFly: !!c.canHitFly } : null;
     } });   // (fork) 丰川祥子's targetless 持续攻击: no clip to wind up
-  function windUpAttacks(renderT) { lookahead.run(interp, renderT); }
+  // (fork) on one clock (frozen / oneClock) the units then age by exactly renderT − the last frame's: a cast rendered
+  // late is placed at its age at that last frame, so the frame's own step is not counted twice (windup.js windCasts)
+  function windUpAttacks(renderT) { lookahead.run(interp, renderT, frozen || oneClock ? ofxPrevT : null); }
 
   const EVS = [];
   /** State events handed out more than 1.5 game s late (a stall, a hidden tab, a field entered late) → how late. */
@@ -2169,6 +2181,19 @@ export async function createFieldView(host, options = {}) {
     wiring.prefetch(list).catch(() => {});
   }
 
+  /**
+   * (fork) The frozen render time (the dev sandbox's pause and frame step): a new tick is shown in two frames, first
+   * STEP_EDGE short of it (what runs ages by the step; its events wait), then on it (its events start their clips and
+   * effects at age 0). In one frame, a clip or effect started by the tick's events also aged by the whole step: one tick
+   * ahead of the same moment played (Dev 137, measured 0.0336 s on every compared tick).
+   */
+  function frozenStepT() {
+    const n = interp.newestT;
+    if (!Number.isFinite(n)) return interp.renderT;
+    interp.renderT = Number.isFinite(interp.renderT) && interp.renderT < n - STEP_EDGE ? n - STEP_EDGE : n;
+    return interp.renderT;
+  }
+
   function frameBody(now) {
     frameNo++;
     ofx.frameStats();
@@ -2209,7 +2234,7 @@ export async function createFieldView(host, options = {}) {
       tiles.project(cam);
       updateBackdrop(clock);
       if (mode === 'battle') {
-        const renderT = frozen ? interp.snapToNewest() : interp.update(now / 1000);
+        const renderT = frozen ? frozenStepT() : interp.update(now / 1000);
         if (Number.isFinite(renderT)) {
           processEvents(renderT);
           const justEnded = presentation.update(renderT, interp.newestT, dt);
@@ -2222,7 +2247,9 @@ export async function createFieldView(host, options = {}) {
           ofxPrevT = renderT;
           fxClock += gdt;
           if (justEnded) { wiring.clear(); ofx.finish(); pluginFx.finish(); }
-          if (frozen) udt = gdt / Math.max(0.25, interp.rate || 1);
+          // the units' frame time × animRate (interp.rate) = exactly the effects' gdt; the floor only guards a zero rate (a
+          // 0.25 floor made a step at 0.1× move the clips 0.4 of the step)
+          if (frozen || (oneClock && !presentation.ended)) udt = gdt / Math.max(0.01, interp.rate || 1);
           pluginFx.update(gdt);
           if (!presentation.ended) { pluginFx.sync(views.values()); wiring.sync(views.values()); }
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
@@ -2389,6 +2416,7 @@ export async function createFieldView(host, options = {}) {
       // behaving weirdly when i switch between speed in the middle of combat")
       interp.minRate = on ? Math.min(0.25, speed * 0.5) : 0.25;
       if (on && interp.rate !== speed) { interp.rate = speed; interp.arrivals.length = 0; }
+      oneClock = on && !!o.oneClock;
       return true;
     },
     highlightTiles(tilesList, style) {

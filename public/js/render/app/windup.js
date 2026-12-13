@@ -179,7 +179,11 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
    * cast effects (castStart); a cast cut by the sim (['atkCancel']) drops to rest when that is rendered. The kind of the
    * attack is its hit's when that is in sight (the cast does not name it), else the unit's last one; its target, the cast's.
    */
-  function windCasts(renderT) {
+  function windCasts(renderT, prevT) {
+    // (fork) `prevT` (the last frame's render time, when the units age by exactly the render clock's step this frame):
+    // a cast is placed at its age then, and the frame's update brings it to its age now. Without it, at its age now and
+    // the update aged it once more: a frame step of one tick showed every cast it started one tick ahead (Dev 137)
+    const from = Number.isFinite(prevT) ? Math.min(renderT, prevT) : renderT;
     for (const [id, p] of casts) {
       const v = views.get(id);
       if (!v || v.alive === false) { casts.delete(id); continue; }
@@ -202,14 +206,14 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
       const a = v.actor;
       if (attackClip && a) a.attackVariant = attackClip(v, target, kind, undefined);
       if (a) a.skillAhead = upSkill.get(id) === true;
-      if (v.castAttack(p.due - p.start, renderT - p.start, kind, target)) {
+      if (v.castAttack(p.due - p.start, Math.max(0, from - p.start), kind, target)) {
         p.wound = true;
         castStart(v, target, kind, a ? { skip: a.windSkip || 0, left: a.windCastLeft || 0 } : {});
       } else casts.delete(id);   // no clip to cast with: the 'atk' plays as it comes (the look-ahead)
     }
   }
   return {
-    run(interp, renderT) {
+    run(interp, renderT, prevT = null) {
       const snaps = interp.snaps || [];
       upcomingT = renderT;
       upSkill.clear();
@@ -222,7 +226,7 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
         rates.get(e[1]).push({ t, value: e[2] });
       });
       interp.forEachUpcoming(renderT, renderT + 1.5, onUpcoming);
-      windCasts(renderT);
+      windCasts(renderT, prevT);
       // (fork) a skill that replaces the coming attack, its SP full (skillNext: 维娜·维多利亚 S1): its clip starts from frame
       // 0 a whole wind-up before the predicted strike, its cast effects with it (SpineActor.skillSwingLead)
       if (skillNext) for (const [id, v] of views) {

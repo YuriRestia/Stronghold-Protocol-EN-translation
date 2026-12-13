@@ -247,7 +247,13 @@ history and the open points: DESIGN §32.14.25.
   b.snap `fxs`: talentfx.js `_stackSwap`, the 卡尔顿's body), ColorModifier and
   PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep).
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
-  0.25 s), so the effects follow the game speed and stop with a paused or stalled battle.
+  0.25 s), so the effects follow the game speed and stop with a paused or stalled battle. (fork, 2026-12-13) In the dev
+  sandbox (`setLocalFeed({ oneClock: true })`) and while it is frozen (pause, frame step) the units' Spine clips step by
+  that same advance, at every speed: before, they stepped by frame time × the estimated rate, and at 0.1× they drifted
+  from the effects (up to 0.113 game s against a frame step of the same ticks [src: crew-docs/sandbox-slowmo-clock/report.md]). A frame step shows a new tick in two frames
+  (`frozenStepT`: `STEP_EDGE` 1 ms short of it, then on it), and a cast rendered late is placed at its age at the last
+  frame (`windup.js windCasts` `prevT`), so what the tick starts is not aged by the whole step: a step and 0.1× play show
+  the same clip time within 0.0004 game s [src: crew-docs/sandbox-slowmo-clock/report.md]. Matches keep frame time × rate.
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
   the client sorts before the units — a lower sorting layer, or the Default layer with a negative order: DESIGN §33.6
   — under the units) and `vfxOver` (the rest, over the units and the procedural fx), drawn with raw WebGL2 in Pixi's
