@@ -98,7 +98,13 @@ test('projectiles created by flight hooks wait for the next update, and cancelli
     ctx.cancel = true;
   } };
   const system = new ProjectileSystem(battle);
-  system.add({ from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, speed: 1, onHit() { impacts++; } });
+  const first = system.add({ from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, speed: 1, onHit() { impacts++; } });
+  // (fork) fired outside update: no move in this step's update, its first move is the next one (official
+  // ObjectManager.OnFixedUpdate ticks only the objects alive when it starts)
+  system.update(1);
+  assert.deepEqual(system.list, [first]);
+  assert.equal(first.x, 0, 'a projectile fired this step does not move in its update');
+  assert.equal(born, null, 'no flight hook for it yet');
   system.update(1);
   assert.equal(impacts, 0);
   assert.deepEqual(system.list, [born]);

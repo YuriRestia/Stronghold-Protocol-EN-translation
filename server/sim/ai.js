@@ -37,7 +37,7 @@
 // moveFeared; a self-inflicted fear flutters inside its own tile); an `attract` (诱导) status walks it to the status
 // point instead (moveAttracted); both re-plan the route when released (恐惧 outranks 诱导).
 
-import { ATTACK_PAUSE, ALLY_COLLIDER_RADIUS, MOVE_SCALE, PROJECTILE_SPEEDS, PROJECTILE_SPEED, BOOMERANG_RETURN_SPEED, COLS, CHAIN_RADIUS, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from './constants.js';
+import { ATTACK_PAUSE, STRIKE_TO_HIT_TICKS, ALLY_COLLIDER_RADIUS, MOVE_SCALE, PROJECTILE_SPEEDS, PROJECTILE_SPEED, BOOMERANG_RETURN_SPEED, COLS, CHAIN_RADIUS, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from './constants.js';
 import { sortEnemyTargets, sortAllyTargets, canTargetEnemy, canTargetAlly, tileKeyOf } from './targeting.js';
 import { straightClear } from './grid.js';
 import { moveFeared, endFear } from './fear.js';
@@ -183,7 +183,9 @@ export function allyCastWindup(u) {
  */
 function startAllyCast(b, u, prof, targets, wind, dt) {
   const ticks = dt > 0 ? Math.max(1, Math.ceil(wind / dt - 1e-6)) : 1;
-  u.cast = { left: ticks * dt, targets: targets.slice(), mode: castMode(u, prof) };
+  // (fork) the hit lands STRIKE_TO_HIT_TICKS after the strike frame (constants.js): the clip's attack event reaches
+  // the ability at the end of its step and the spell runs the next one. The event below keeps the strike frame.
+  u.cast = { left: (ticks + STRIKE_TO_HIT_TICKS) * dt, targets: targets.slice(), mode: castMode(u, prof) };
   if (b.recordEvents) b._ev(['atkCast', u.id, Math.round(ticks * dt * 1000) / 1000, targets[0] ? targets[0].id : 0]);
 }
 
@@ -776,7 +778,11 @@ export function updateEnemy(b, e, dt) {
   // damage frame does not land, and the attack starts again from its wind-up afterwards (enemyAttack)
   if (e.swing && (stunned || e.hidden || unbalanced)) { e.swing = false; e.swingTargets = null; }
   // true: an unblocked ranged enemy in the wind-up of its next attack with a target in range (it stands)
+  // (fork) a strike due this tick (the step after its frame, enemyAttack): whatever cooldown it restarts — the strike's,
+  // a 麻痹 interruption's, an attack-class skill's — has already run this tick, so the attack cadence stays the interval
+  const due = !!(e.swing && e.strikeDue);
   const winding = !e.hidden && !stunned && !unbalanced && enemyAttack(b, e, prevCd);
+  if (due && !e.strikeDue && e.atkCd > 0) e.atkCd = attackCountdown(e.atkCd, dt);
   if (!e.alive) return;
   // a stun / freeze / sleep cuts the attack clip short: no stand left once it ends [ASSUMED]. 沉睡 also holds 不可阻挡
   // (PRTS 异常效果 SLEEPING = 无法行动+无敌+不可阻挡): a sleeper's blocker lets go — its swing was cut above; Battle.applyStatus
@@ -1079,6 +1085,7 @@ function enemyAttack(b, e, prevCd) {
     if (!targets.length) { e.swing = false; e.swingTargets = null; return false; }
     e.swing = true;
     e.swingTargets = targets.slice();
+    e.strikeDue = false;
     // ready before this tick (it walked with its cooldown over, or its swing was cut): the whole wind-up from now
     if (prevCd < wind) e.atkCd = wind;
     // (fork) the swing's start for the renderer (display only): its strike lands on the tick the countdown crosses 0.
@@ -1094,6 +1101,15 @@ function enemyAttack(b, e, prevCd) {
   }
   // the wind-up (GitHub #58): an unblocked ranged enemy stands through it (a 「不停止移动」 one walks on)
   if (e.atkCd > 0) return !e.blockedBy && radius > 0 && !(e.profile?.attackMoves ?? def.attackMoves);
+  // (fork) the strike frame: the strike itself (targets, 麻痹, hooks, damage or shot) comes STRIKE_TO_HIT_TICKS later —
+  // the client's spell runs the step after the clip's attack event (constants.js). A clip-less enemy strikes now. The
+  // swing goes on meanwhile (a stun then cuts it), and updateEnemy counts that tick into the next cooldown.
+  if (wind > 0 && STRIKE_TO_HIT_TICKS > 0 && !e.strikeDue) {
+    e.strikeDue = true;
+    return !e.blockedBy && radius > 0 && !(e.profile?.attackMoves ?? def.attackMoves);
+  }
+  const delayed = !!e.strikeDue;
+  e.strikeDue = false;
   e.swing = false;
   const locked = targets.slice();
   e.swingTargets = null;
@@ -1173,7 +1189,8 @@ function enemyAttack(b, e, prevCd) {
   // before it walks on (until 0.2.0 it walked on at once; community report of 2026-10-07 「哭狗瞬间隐匿没有后摇」). A
   // blocked enemy never walks, so the stand matters only once it is free; a stun / freeze / sleep / 浮空, hiding or a
   // displacement (失衡) ends it (updateEnemy, advanceRoute, Battle.displace)
-  e.atkStandUntil = b.time + attackStand(e, STAND).rest;
+  // (the stand counts from the strike frame, a delayed strike's tick already spent)
+  e.atkStandUntil = b.time - (delayed ? STRIKE_TO_HIT_TICKS * (b.dt > 0 ? b.dt : 1 / 30) : 0) + attackStand(e, STAND).rest;
   return false;
 }
 

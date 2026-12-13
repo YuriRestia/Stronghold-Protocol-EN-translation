@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, chessRec, checkInvariants } from '../helpers/battleHarness.js';
 import * as enemiesMod from '../../server/sim/content/enemies.js';
-import { TICK } from '../../server/sim/constants.js';
+import { TICK, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { attackStand, attackWindup } from '../../server/sim/ai.js';
 import { enemyStealthed } from '../../server/sim/targeting.js';
 
@@ -62,8 +62,8 @@ test('流泪小子: its strike stuns the blocker, which lets it go at once (晕�
   assert.equal(enemyStealthed(e), false, 'revealed while blocked');
   const t0 = h.b.time;
   const ts = untilStrike(h, e);
-  // its cooldown was ready: the swing starts on contact and strikes after the 0.767 s wind-up
-  assert.ok(Math.abs(ts - t0 - attackWindup(e)) < 2 * TICK + 1e-9, `strike ${ts - t0} s after the contact`);
+  // its cooldown was ready: the swing starts on contact and strikes STRIKE_TO_HIT_TICKS after the 0.767 s wind-up's frame
+  assert.ok(Math.abs(ts - t0 - attackWindup(e) - STRIKE_TO_HIT_TICKS * TICK) < 2 * TICK + 1e-9, `strike ${ts - t0} s after the contact`);
   const stun = h.hooksOf('statusApplied').find((c) => c.status === 'stun' && c.target === wall);
   assert.ok(stun && Math.abs(stun.duration - 3.5) < 1e-9, 'the wall is stunned for 3.5 s');
   assert.equal(e.blockedBy, null, 'a stunned operator blocks nothing');
@@ -89,7 +89,7 @@ test('流泪小子 down a lane of two operators: the second one is reached a sta
   // 0.8 s stand + 1 tile at 0.4 tiles/s (moveSpeed 0.8 × the level's 0.5) between the two contacts
   assert.ok(tb2 - ts1 > attackStand(e).rest + 2.4, `${(tb2 - ts1).toFixed(3)} s from the first strike to the second contact`);
   assert.ok(h.runUntil(() => e.stats.attacks >= 2, 5));
-  assert.ok(Math.abs(h.b.time - tb2 - attackWindup(e)) < 2 * TICK + 1e-9, 'its cooldown ran on the walk: struck after the wind-up');
+  assert.ok(Math.abs(h.b.time - tb2 - attackWindup(e) - STRIKE_TO_HIT_TICKS * TICK) < 2 * TICK + 1e-9, 'its cooldown ran on the walk: struck after the wind-up');
   assert.ok(w2.s.flags.stun);
   // it stands 0.8 s inside w1's block radius (0.7071): w1, whose 3.5 s stun is over by then, blocks it again
   assert.ok(h.runUntil(() => e.blockedBy === w1, 2), 'the first operator takes it over again');

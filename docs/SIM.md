@@ -694,7 +694,9 @@ attack **casts**: the cooldown restarts at once (`interval`), `lastCastAt` is st
 (`u.cast`) and `['atkCast', id, windUp, targetId]` is sent (an enemy's swing appends its strike kind, `'none'` /
 `'enemy'` / a deferred shot's own, as its `'atk'` will name it; the client rings the unit's swing sound on it, client.md
 "Skill-mode sound"); the hit (`performAttack`: damage / heal, SP, the attack
-count, hooks, `'atk'`) lands **one wind-up later** (`allyCastTick`). Wind-up = `allyCastWindup`: the strike frame of the
+count, hooks, `'atk'`) lands **one wind-up later** and `STRIKE_TO_HIT_TICKS` (1) after that strike frame (`allyCastTick`;
+the client's spell runs the step after the clip's attack event, DESIGN §37.127; an enemy's strike likewise, `enemyAttack`
+`strikeDue`). Wind-up = `allyCastWindup`: the strike frame of the
 unit's attack clip × the official clip scale `clamp(interval / clipDur, 0.1, maxScale)` (`AbstractAnimatedAbility.
 UpdatePlaybackSpeed`, disassembled: `MIN_ANIM_SCALE` 0.1; `maxScale` = the attack ability's own `_maxAnimScale`, read
 from the client into `attackAnim.maxScale` — 1.0 on most operators, 1.1 / 1.2 / 2 on a few, −1 = no cap on 62 —;
@@ -1639,7 +1641,8 @@ PRTS 选择器, is not in the data): "地面敌人" / "不可对空" ⇒ `!e.isF
 沙之碑, 迷迭香的战术装备's stun, 纸偶). A melee skill whose attacks PRTS marks "可对空" sets `targeting.canHitFly` (玛恩纳
 S3 未照耀的荣光 — its CUSTOM_RANGE trigger also counts flyers). A stun / freeze / sleep from any of them drops a hovering 掠海漂移体 for good. Ranged attacks fly as projectiles
 (`constants.js PROJECTILE_SPEEDS`: arrow 14, bolt 11, bomb/lob 8, orb 10, drone 16, enemy 10 tiles/s; boomerang 15 out,
-3.75 back = `BOOMERANG_RETURN_SPEED`, PRTS 跃跃; droneBomb 5 = 暴鸰's bomb, the official projectile_bombd); melee/`none` hits are
+3.75 back = `BOOMERANG_RETURN_SPEED`, PRTS 跃跃; droneBomb 5 = 暴鸰's bomb, the official projectile_bombd); a projectile
+fired during a step makes its first move the next step (`projectiles.js` `fresh`, DESIGN §37.127); melee/`none` hits are
 instant, and so are `'beam'` hits (a 锁定攻击范围 AoE without a projectile — `rangeAoe` profiles: "在攻击前摇结束时选取范围内的全体目标，同时造成伤害", PRTS 作战机制). Kit-settable profile flags beyond the
 table: `hitSleep` (targets and damages sleeping enemies — "可以攻击沉睡的敌人"), `onEachHit(b, u, victim, hctx)`, `dmgMul`,
 `afterHit`, `afterAttack`, `canAttack`, `hitsFn(b, u, info)`, `hitDmgMul` (the 伤害倍率 of each of the `hits` instances on the
