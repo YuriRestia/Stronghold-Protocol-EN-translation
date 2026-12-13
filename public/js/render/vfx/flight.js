@@ -23,10 +23,10 @@ const lc = (k) => (typeof k === 'string' && k ? k.toLowerCase() : null);
  * `main` and `lifeTime` from the last behaviour with a `_mainEffect`: 29 projectiles of the used set named their chain or
  * rope line there — a world-space LineRenderer flown as the shot, drawn where it was authored — and lost the flying
  * effect; a later index names the line `link` (either kind: the behaviours say which). Cached on the entry.
- * @returns {{ main: string|null, rope: string|null, chain: string|null, life: number|null }}
+ * @returns {{ main: string|null, rope: string|null, chain: string|null, life: number|null, body?: string|null }}
  */
 export function projectileParts(proj) {
-  if (!proj || typeof proj !== 'object') return { main: null, rope: null, chain: null, life: null };
+  if (!proj || typeof proj !== 'object') return { main: null, rope: null, chain: null, life: null, body: null };
   if (proj.__parts) return proj.__parts;
   let own = null, rope = null, chain = null;
   for (const b of Array.isArray(proj.behaviours) ? proj.behaviours : []) {
@@ -41,9 +41,54 @@ export function projectileParts(proj) {
   const main = own ? lc(own.fields._mainEffect) : idxMain && idxMain !== rope && idxMain !== chain ? idxMain : null;
   const ownLife = own && Number(own.fields._lifeTimeType) === 1 ? Number(own.fields._lifeTime) : NaN;
   const life = Number.isFinite(ownLife) ? ownLife : proj.lifeTime != null && Number.isFinite(Number(proj.lifeTime)) ? Number(proj.lifeTime) : null;
-  const parts = Object.freeze({ main, rope, chain, life });
+  // (fork, 2026-12-13) the projectile's own art (index.json `body`: its prefab's SpriteRenderer, exported as a descriptor
+  // under the projectile's key) — 流星's arrow, beside or without a flying effect
+  const body = lc(proj.body);
+  const parts = Object.freeze({ main, rope, chain, life, body });
   try { Object.defineProperty(proj, '__parts', { value: parts, enumerable: false }); } catch { /* a frozen index */ }
   return parts;
+}
+
+/**
+ * (fork, 2026-12-13) A projectile's rotation as the client sets it while it flies: ProjectileMovement
+ * .RotateToCertainDirection → MapUtil.FaceToWithCameraForward(transform, direction), which is
+ * Quaternion.LookRotation(the camera's forward, direction) [src: official CN GameAssembly.dll RVA 0x947270 →
+ * MapUtil.FaceToWithCameraForward RVA 0xB79730: CameraController.get_camera → Transform.get_forward →
+ * Quaternion.LookRotation] — local +z the camera's forward, local +y the direction made square to it (its sprite faces
+ * the camera, its +y along the flight). Unity's LookRotation: z = f / |f|, x = (u × z) / |u × z|, y = z × x. A direction
+ * along the camera's forward (no square part) keeps `out`. Returns `out` ([x, y, z, w]).
+ * @param {number[]} f the camera's forward (Unity frame)
+ * @param {number[]} u the direction of flight (Unity frame)
+ * @param {number[]} out
+ */
+export function faceCameraRotation(f, u, out) {
+  const fl = Math.hypot(f[0], f[1], f[2]);
+  if (!(fl > 1e-9)) return out;
+  const zx = f[0] / fl, zy = f[1] / fl, zz = f[2] / fl;
+  let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx;
+  const xl = Math.hypot(xx, xy, xz);
+  if (!(xl > 1e-9)) return out;
+  xx /= xl; xy /= xl; xz /= xl;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  // the rotation matrix's columns x, y, z → a quaternion (Shepperd)
+  const m00 = xx, m01 = yx, m02 = zx, m10 = xy, m11 = yy, m12 = zy, m20 = xz, m21 = yz, m22 = zz;
+  const tr = m00 + m11 + m22;
+  let qx, qy, qz, qw;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    qw = 0.25 * s; qx = (m21 - m12) / s; qy = (m02 - m20) / s; qz = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    qw = (m21 - m12) / s; qx = 0.25 * s; qy = (m01 + m10) / s; qz = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    qw = (m02 - m20) / s; qx = (m01 + m10) / s; qy = 0.25 * s; qz = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    qw = (m10 - m01) / s; qx = (m02 + m20) / s; qy = (m12 + m21) / s; qz = 0.25 * s;
+  }
+  out[0] = qx; out[1] = qy; out[2] = qz; out[3] = qw;
+  return out;
 }
 
 /** A deterministic 0…1 of a seed (the random height / inverse coin of a ParacurveMovement: replayable). */
