@@ -1126,6 +1126,7 @@ async function main() {
   };
   // ---- pause and frame step: the runner's clock stands still, the view holds its newest frame --------------------------
   let paused = false;
+  let manualCapture = false;
   const inBattle = () => !!runner && !!runner.state?.() && !runner.state().done;
   const battleTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
   const renderControls = () => {
@@ -1411,7 +1412,7 @@ async function main() {
   $('note-ours').onchange = () => { sync(); view.setSettings(settings()); };
 
   /** Start the battle — `at` (a tick): already at that moment, paused there (Go to / &at=, see the header). */
-  const fight = async ({ at = null, lead = 30, stopWhen = null } = {}) => {
+  const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false } = {}) => {
     if (facing) return;
     if (!(Number.isInteger(at) && at > 0)) at = null;
     if (!board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
@@ -1491,7 +1492,15 @@ async function main() {
     // Resume. The lead-in also draws what starts in that last second.
     // (`lead`: a longer lead-in, `stopWhen`: it ends early — a marker found to the tick, jumpTo)
     const land = at != null ? Math.max(1, at - Math.max(30, Math.round(lead) || 0)) : null;
-    if (at != null) { runner.setPaused(true); paused = true; view.setFrozen?.(true); }
+    if (at != null) {
+      runner.setPaused(true);
+      paused = true;
+      view.setFrozen?.(true);
+    } else if (startPaused) {
+      runner.setPaused(true);
+      paused = true;
+      view.setFrozen?.(false);
+    }
     tlSetup(spec);
     tl.snapTick = null;
     try {
@@ -1800,7 +1809,7 @@ async function main() {
   setInterval(() => {
     if (!runner) return;
     const st = runner.state?.();
-    if (paused && st?.done) setPause(false);
+    if (paused && st?.done && !manualCapture) setPause(false);
     renderControls();
     if (meterShown() && runner) { readMeter(); renderUi(); }
     const now = st?.bondLayers?.[myId] || null;
@@ -1867,6 +1876,30 @@ async function main() {
   sb.step = stepFrames;
   sb.tick = battleTick;
   sb.goTo = goTo;
+  /** (fork, dev) Toggle deterministic manual rendering for fixed-timestep capture. */
+  sb.setManualRender = (on) => {
+    manualCapture = !!on;
+    return view.setManualRender?.(manualCapture) ?? false;
+  };
+  /** (fork, dev) Advance and draw one deterministic render frame. */
+  sb.stepRender = (realDtSec, targetRenderT = null) => view.stepRender?.(realDtSec, targetRenderT) ?? null;
+  /** (fork, dev) Step the paused simulation tick-by-tick until `targetTick` (awaiting async Worker hosts if used). */
+  sb.stepSimTo = async (targetTick) => {
+    const target = Math.max(0, Math.floor(Number(targetTick) || 0));
+    while (runner && paused && !runner.state?.()?.done && (battleTick() ?? 0) < target) {
+      const before = battleTick() ?? 0;
+      if (!runner.stepPaused?.(1)) break;
+      if ((battleTick() ?? 0) === before) {
+        for (let i = 0; i < 200 && runner && !runner.state?.()?.done && (battleTick() ?? 0) === before; i++) {
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      }
+    }
+    return {
+      tick: battleTick(),
+      done: !!runner?.state?.()?.done,
+    };
+  };
   sync();
   renderBonds();
   refreshPicker();
