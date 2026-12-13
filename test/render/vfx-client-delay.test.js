@@ -171,9 +171,13 @@ test('_subFXDelayConfigs: the node is hidden at once and shown after delayTime, 
 });
 
 test('Mudrock S3 sleep: played scaled to the drawn body (BODY_SCALED_FX), the root and a Local-mode system alike', async () => {
-  const { BODY_SCALED_FX, BODY_FX_SCALE } = await import('../../public/js/render/vfx/wiring.js');
+  const { BODY_SCALED_FX, BODY_FX_SCALE, bodyScaled } = await import('../../public/js/render/vfx/wiring.js');
   const { UNIT } = await import('../../public/js/render/style.js');
   assert.ok(BODY_SCALED_FX.has('mudrok_skill_03_sleep'));
+  // outfit twins count; a bone-followed sibling whose name extends a listed key does not
+  assert.ok(bodyScaled('mudrok_skill_03_sleep_ambiencesynesthesia#2') && bodyScaled('mudrok_skill_03_buff_summer#6'));
+  assert.ok(!bodyScaled('mudrok_skill_03_buff_02') && !bodyScaled('mudrok_skill_03_buff_02_wild#10'));
+  assert.ok(!bodyScaled('mudrok_skill_03_range') && !bodyScaled('mudrok_attack_01_hit'), 'ground and hit-point effects keep their size');
   assert.ok(Math.abs(BODY_FX_SCALE - UNIT.modelScale / 0.0027) < 1e-12, 'our body ÷ the client\'s (1/320 ÷ 0.0027 = 1.157)');
   const nodes = [
     node(0, 'root', null, [1], { behaviours: [{ class: 'ParticleEffect', enabled: true, fields: { _delayToPlay: 0, _delayToFinish: 0, _maxLifetime: -1, _isLoop: 1, _rotateType: 0, _spawnLocation: 1, _holdByOwner: 1, _inactiveOnFinish: [] } }] }),
