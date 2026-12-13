@@ -241,7 +241,8 @@ export function statusIconKey(key) {
  * foot point and the model share their origin (with the FaceSwitcher's −0.16 applied to the body alone, the glow sat
  * that much above the head).
  */
-export const CLIENT_MODEL_SIZE = true;
+// OFF (the user, 2026-12-13, after the preview: Mudrock's attack hammer glow looked off at the client size)
+export const CLIENT_MODEL_SIZE = false;
 const FORK_MODEL_SCALE = 1 / 320;
 const MODEL_SCALE = CLIENT_MODEL_SIZE ? 0.01 * 0.27 : FORK_MODEL_SCALE;
 /** The drawn body's size against the fork's earlier one (1 with the switch off). */
