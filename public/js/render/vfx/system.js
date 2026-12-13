@@ -17,10 +17,9 @@
 // capped per tier (MAX_EFFECTS) and so is the sum of live particles (MAX_PARTICLES): past it, new one-shot effects are
 // skipped (loops and projectiles still start). A prefab not loaded yet starts when it arrives if that is within
 // LATE_START s (else a one-shot is dropped); the battle's units preload their effects at the prep → battle switch.
-// (fork) Crowd budget: the field view reports its animated units (setCrowd, render/app.js). Past CROWD_UNITS — a
-// Grand Alliance relay field, a big boss fight — a one-shot that repeats on the same unit within CROWD_MERGE_S plays
-// once (the first one stands for both: an Agile stack's fast hits on one target), and new one-shots stop at
-// CROWD_PARTICLES live particles instead of MAX_PARTICLES. Loops, projectiles and other important effects never wait.
+// (fork, 2026-12-13) No crowd budget: a crowded field (an 80-enemy relay) plays every hit up to the tier caps — the
+// budget that skipped one-shots past 60 units and 1,200 particles cost 0.1–0.2 ms a frame to lift once particles drew
+// on the GPU (docs/history/0.3.4.md §37.127).
 // Effects never touch the sim: they only read the views (render/vfx/wiring.js).
 
 import { FxLibrary } from './library.js';
@@ -32,12 +31,6 @@ import { mat4, mat4Mul } from './math.js';
 export const TIERS = Object.freeze(['off', 'lite', 'full']);
 export const MAX_EFFECTS = Object.freeze({ lite: 90, full: 220 });
 export const MAX_PARTICLES = Object.freeze({ lite: 2500, full: 6000 });
-/** (fork) Animated units on the field from which the crowd budget applies. */
-export const CROWD_UNITS = 60;
-/** (fork) Live particles past which a crowded field starts no new one-shot. */
-export const CROWD_PARTICLES = Object.freeze({ lite: 800, full: 1200 });
-/** (fork) Battle seconds in which a crowded field plays a one-shot only once per unit it lands on. */
-export const CROWD_MERGE_S = 0.1;
 /** Battle seconds a pending one-shot may start late (its prefab still loading) before it is dropped. */
 export const LATE_START = 0.6;
 /** Finished instances kept per prefab for reuse (at most; `_preloadCnt` sets the share of each). */
@@ -152,9 +145,6 @@ export class OfficialFx {
     this.needDepth = false;
     this.particles = 0;
     this.dropped = 0;
-    this.crowded = false;
-    this.merged = 0;
-    this.recent = new Map();   // (fork) key → [{ owner, t, handle }] of a crowded field's latest one-shots (CROWD_MERGE_S)
     this.hfSig = null;
     this.paused = false;
     this.vpB = mat4(); this.vpU = mat4();
@@ -182,27 +172,6 @@ export class OfficialFx {
 
   get lite() { return this.tier === 'lite'; }
 
-  /** (fork) The field's animated units (render/app.js, every 30 frames): the crowd budget applies past CROWD_UNITS. */
-  setCrowd(n) {
-    const on = n > CROWD_UNITS;
-    if (on === this.crowded) return;
-    this.crowded = on;
-    this.recent.clear();
-  }
-
-  /** (fork) A crowded field's one-shot `k` on `owner` already started within CROWD_MERGE_S: its handle, else null. */
-  _merge(k, owner, handle) {
-    const now = this.time;
-    let list = this.recent.get(k);
-    if (list) {
-      for (let i = list.length - 1; i >= 0; i--) if (now - list[i].t > CROWD_MERGE_S || now < list[i].t) list.splice(i, 1);
-      const hit = list.find((e) => e.owner === owner && !e.handle.cancelled);
-      if (hit) return hit.handle;
-    } else this.recent.set(k, list = []);
-    if (handle) list.push({ owner, t: now, handle });
-    return null;
-  }
-
   setTier(t) {
     const tier = TIERS.includes(t) ? t : 'off';
     if (tier === this.tier) return;
@@ -216,7 +185,8 @@ export class OfficialFx {
   /**
    * Start an effect. place: { pos (Unity), yaw, pitch, mirror, groundZ }; opts: { loop?: boolean (keep pending until
    * it loads), important?: boolean, seed?: number, track?: fn, onFinish?: fn, data?: any, skip?: s to start it in,
-   * owner?: the unit it plays on (PauseAnotherEffect pauses by it) }.
+   * owner?: the unit it plays on (PauseAnotherEffect pauses by it), clientDelay?: false (the whole effect waits its
+   * `_delayToPlay`; by default only its own particle system does, as the client's: Effect.holdParticles) }.
    * Returns a handle (its `effect` is null until the prefab is loaded) or null when off / absent / over the caps.
    */
   spawn(key, place, opts = {}) {
@@ -230,15 +200,8 @@ export class OfficialFx {
     const important = !!opts.loop || !!opts.important;
     // [ASSUMED] Author loops never bypass tier budgets; pending plugin loads also count toward 128 instances.
     if (k.startsWith('plugin:') && (this.effects.length + this.pending.length >= Math.min(128, lim) || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
-    const crowd = this.crowded && !important && opts.owner != null;
-    if (crowd) {
-      const same = this._merge(k, opts.owner, null);
-      if (same) { this.merged++; return same; }
-    }
-    const maxParts = this.crowded ? CROWD_PARTICLES[this.tier] || 1200 : MAX_PARTICLES[this.tier] || 5000;
-    if (!important && (this.effects.length >= lim || this.particles >= maxParts)) { this.dropped++; return null; }
+    if (!important && (this.effects.length >= lim || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
     const handle = new FxHandle(this, k, place, opts);
-    if (crowd) this._merge(k, opts.owner, handle);
     const def = this.lib.def(k);
     if (def) handle._start(def);
     else if (def === null && this.lib.defs.has(k)) return null; // known absent
@@ -402,7 +365,6 @@ export class OfficialFx {
     this.effects.length = 0;
     for (const h of this.pending) h.cancelled = true;
     this.pending.length = 0;
-    this.recent.clear();
     for (const bucket of this.unitBack.values()) if (!bucket.container.destroyed) bucket.container.destroy();
     this.unitBack.clear();
     this.items.ground.length = 0;
@@ -532,7 +494,7 @@ export class OfficialFx {
     for (const fx of this.effects) for (const s of fx.sys) if (s && s.count) systems++;
     return {
       tier: this.tier, available: this.available, effects: this.effects.length, pending: this.pending.length, particles: this.particles, reused: this.pooled,
-      systems, dropped: this.dropped, crowded: this.crowded, merged: this.merged, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
+      systems, dropped: this.dropped, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
       textures: this.glr ? this.glr.stats.textures : 0, texMB: this.glr ? Math.round(this.glr.stats.texBytes / 1048576) : 0,
       gpuQuads: this.fd.ng, cpuQuads: this.fd.nq,   // (fork) this frame's particle quads expanded on the GPU / built on the CPU
     };
@@ -592,7 +554,18 @@ export class FxHandle {
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);
-    for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); }
+    // (fork) `_delayToPlay` holds only the effect's own particle system, as the client's (Effect.holdParticles); every
+    // battle effect plays so unless `clientDelay: false` (the whole effect waits, as before 2026-12-13)
+    if (this.opts.clientDelay !== false) fx.holdParticles();
+    // the client plays an OnPlayEmitter's effects in its OnPlay, which Effect.DoPlay calls after the delay [src: official
+    // GameAssembly.dll (CN client of 2026-11-24) Effect.DoPlay 0x12A0E50: each m_behaviours entry's vtable slot 6 =
+    // Effect.Behaviour.OnPlay, at 0x12A0F01]; (fork) an emitter with `_preDelay` > 0 emits that many battle seconds later
+    // [src: official GameAssembly.dll (CN client of 2026-11-24) OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170:
+    // MathUtil.GT(_preDelay, 0) at 0x12C61EB, WaitForSeconds(_preDelay) 0x12C6216, then _DoEmit 0x12C625A]
+    const emit = (e) => { for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); } };
+    // (a parent already stopped by then starts nothing: its loops' children would outlive it)
+    const onPlay = () => { for (const e of def.onPlay) { if (e.delay > 0) fx.after(e.delay, (f) => { if (f.state === 'play') emit(e); }); else emit(e); } };
+    if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();
     const prev = fx.onFinish;
     fx.onFinish = (f) => {
       prev?.(f);

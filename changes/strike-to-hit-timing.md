@@ -2,9 +2,9 @@
 
 ### Attacks land with the official timing after the swing
 
-- A normal attack now deals its damage one frame after the swing's strike frame, as in the official game, for operators and enemies alike; the attack rate is unchanged [src: docs/history/0.3.4.md §37.127].
-- Arrows, bolts and every other projectile start flying one frame after they are fired, so a shot lands one frame later than before, even at point-blank range [src: docs/history/0.3.4.md §37.127].
-- While a skill runs, attacks follow that skill's own attack animation, as in the official game: the hit comes at that animation's strike moment, and multi-hit attacks (Bagpipe S3, Swire the Elegant Wit S3, Texas the Omertosa S2, Młynar S2, Kroos the Keen Glint) land each hit at its own moment in the swing instead of all at once [src: docs/history/0.3.4.md §37.127].
+- A normal attack now deals its damage one frame after the swing's strike frame, as in the official game, for operators and enemies alike; the attack rate is unchanged [src: docs/history/0.3.4.md §37.128].
+- Arrows, bolts and every other projectile start flying one frame after they are fired, so a shot lands one frame later than before, even at point-blank range [src: docs/history/0.3.4.md §37.128].
+- While a skill runs, attacks follow that skill's own attack animation, as in the official game: the hit comes at that animation's strike moment, and multi-hit attacks (Bagpipe S3, Swire the Elegant Wit S3, Texas the Omertosa S2, Młynar S2, Kroos the Keen Glint) land each hit at its own moment in the swing instead of all at once [src: docs/history/0.3.4.md §37.128].
 
 Kind: player
 
