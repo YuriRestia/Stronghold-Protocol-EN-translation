@@ -12,6 +12,7 @@ import { DataSource } from '../../server/sim/simdata.js';
 import { attachFakeBattleHost, wire } from './fakeBotHost.js';
 import { FakeBattle } from './fakeBattle.js';
 import { DATA, makeMatch } from './harness.js';
+import { planUnite } from '../../server/match/unite.js';
 
 const human = (seat, connected = true) => ({ seat, playerId: `p_${seat}`, name: `P${seat}`, isBot: false, connected });
 const bot = (seat) => ({ seat, playerId: `ai_${seat}`, name: `A${seat}`, isBot: true, connected: true });
@@ -113,6 +114,28 @@ test('silence: told to stop, the next human asked; after enough timeouts a human
   assert.ok(fields.every((f) => f.result && f.result.synthetic));
   assert.equal(h.serverRuns.length, 0);
   h.m.dispose();
+});
+
+// Player report 2026-12-09: a co-op room of one human and 3 AI seats. A bot's field showed as finished while its own board
+// still had enemies, and the bot then helped in the 联防. The only browser did not answer, so the bot got the synthetic
+// result, which said "perfect": planUnite made a bot whose real board leaked everything a 联防 helper.
+test('a bot field nobody could run costs no LP but is not a perfect round: never a 联防 helper', () => {
+  const h = atCombat({ seats: [human(0), bot(1), bot(2), bot(3)] });
+  const m = h.m;
+  const fields = botFields(h);
+  assert.equal(fields.length, 3);
+  h.sched.advance(1001); // the only browser stays silent; nobody else to ask
+  assert.ok(fields.every((f) => f.result && f.result.synthetic && f.resultSource === 'none'));
+  const enemyKey = Object.keys(DATA.enemies).find((k) => DATA.enemies[k].stats?.maxHp > 0 && !DATA.enemies[k].tokenOnly);
+  const results = new Map([['p_0', { killed: 0, total: 1, leaked: [{ enemyKey, counted: true }], perfect: false }]]);
+  for (const f of fields) for (const pid of f.players) {
+    const pp = f.result.perPlayer[pid];
+    assert.deepEqual(pp.leaked, [], 'no leaks: no LP lost');
+    assert.equal(pp.perfect, false, 'not a perfect round');
+    results.set(pid, pp);
+  }
+  assert.equal(planUnite(m, results), null, 'the human leaked, but no bot without a real result helps');
+  m.dispose();
 });
 
 test('an executor who disconnects or leaves loses the field at once', () => {
