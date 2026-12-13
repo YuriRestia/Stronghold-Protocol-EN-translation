@@ -1690,7 +1690,8 @@ export class AudioManager {
     }
     for (const e of Object.values(sfx?.notes || {})) for (const r of ['born', 'hit']) if (typeof e?.[r] === 'string') this._buffer(e[r]);
     for (const e of Object.values(sfx?.fxSounds || {})) for (const x of [e, ...(Array.isArray(e?.also) ? e.also : [])]) if (typeof x?.url === 'string') this._buffer(x.url);
-    for (const list of Object.values(sfx?.attackAlso || {})) for (const x of Array.isArray(list) ? list : []) if (typeof x?.url === 'string') this._buffer(x.url);
+    for (const list of [...Object.values(sfx?.attackAlso || {}), ...Object.values(sfx?.attackOn || {})]) for (const x of Array.isArray(list) ? list : []) if (typeof x?.url === 'string') this._buffer(x.url);
+    for (const e of Object.values(sfx?.fxSounds || {})) if (typeof e?.loop === 'string') this._buffer(e.loop);
     for (const t of [sfx?.skillOn, sfx?.skillOff]) {
       for (const e of Object.values(t || {})) for (const x of [e, ...(Array.isArray(e?.more) ? e.more : [])]) if (typeof x?.url === 'string') this._buffer(x.url);
     }
@@ -1706,6 +1707,7 @@ export class AudioManager {
   _playBank(url, poolId, volume) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
+    url = this._variant(url, poolId);
     const params = this.getManifest()?.audio?.sfx?.pools?.[poolId] ?? null;
     const field = this.stingField;
     this._buffer(url).then((buf) => {
@@ -2268,7 +2270,7 @@ export class AudioManager {
       const group = kind === 'skill' && typeof own === 'string' ? u?.skillGroups?.[skillIndex] : u?.groups?.[kind];
       // (fork) a singing skill (SONG_SKILLS): the battle sounds step back while its song plays
       const song = kind === 'skill' && typeof own === 'string' && SONG_SKILLS[defId]?.includes(skillIndex);
-      this._play(url, { volume: unitGain(UNIT_BASE_GAIN, mix), limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, song });
+      this._play(this._variant(url, poolId), { volume: unitGain(UNIT_BASE_GAIN, mix), limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, song });
       // (fork) the running skill's attack may sound again after its swing (attackAlso: 圣约送葬人's Sanrio S2 shot)
       // — once per swing: an attack on several targets is one 'atk' per target, so it keeps the unit cooldown the swing has.
       // (fork) An enemy's normal attack: the fire / release banks of the same attack (`attackNext`: 假想敌：铳's shot
@@ -2647,6 +2649,24 @@ export class AudioManager {
    * @param {any} src tracked unit
    * @param {any} strike the sim's strike kind ('atk' e[3], 'atkCast' e[4])
    */
+  /**
+   * (fork) The file a bank plays this time: a bank of several files (manifest sfx.variants[poolId]: each file's URL and
+   * official weight, audio_data soundFXBanks sounds[].weight) draws one by weight, as the client's SoundFXBank does —
+   * 锏's normal swing is p_atk_blkswrdphyc_n_1 or _n_2, half and half; before, only the first file ever rang. A URL that
+   * is not one of the bank's files (an outfit's replacement) stays as it is.
+   */
+  _variant(url, poolId) {
+    const list = poolId ? this.getManifest()?.audio?.sfx?.variants?.[poolId] : null;
+    if (!Array.isArray(list) || typeof url !== 'string') return url;
+    const files = list.filter((x) => typeof x?.url === 'string');
+    const own = unhashedUrl(url);
+    if (files.length < 2 || !files.some((x) => unhashedUrl(x.url) === own)) return url;
+    const total = files.reduce((s, x) => s + (x.w > 0 ? x.w : 1), 0);
+    let r = Math.max(0, Math.min(0.999999, this.random())) * total;
+    for (const x of files) { r -= x.w > 0 ? x.w : 1; if (r < 0) return x.url; }
+    return files[files.length - 1].url;
+  }
+
   _attackState(src, strike) {
     const held = Number.isInteger(src.heldAttack) && !src.skillActive;
     return {
@@ -2706,6 +2726,14 @@ export class AudioManager {
           if (turnHit) this.turnHit.delete(e[1]);
           if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, outfit: src.outfit ?? null, at: now, skillIndex: st.sIdx, skillActive: st.sOn, melee: st.melee, form: st.form, turnHit });
           if (!cast) this._swing(src, e[1], st);
+          // (fork) the running skill's strike (`attackOn`, its ON_ABILITY_ON bank: 锏 S1's p_atk_blkswrdphyc_d), once per
+          // strike — every target of one hit is an 'atk' of the same batch
+          const on = st.sOn && Number.isInteger(st.sIdx) && src.strikeBatch !== this.evBatch
+            ? unitSfx(this.getManifest()?.audio?.sfx, src.def, src.outfit)?.attackOn?.[st.sIdx] : null;
+          if (Array.isArray(on)) {
+            src.strikeBatch = this.evBatch;
+            for (const p of on) if (typeof p?.url === 'string') this._playBank(p.url, p.pool, NOTE_GAIN);
+          }
         } else if (kind === 'atkCast') {
           // (fork, 2026-12-12) an attack cast starts (['atkCast', id, windUp, targetId, kind?], server/sim/ai.js): its swing
           // rings now, as the client's ON_ABILITY_START bank does when the ability starts — the hit ('atk') comes windUp

@@ -61,11 +61,13 @@ test('a dog barks only on its chance and never falls back to the generic enemy s
   assert.equal(unitSoundPlays({ p: 0.2 }, 0.19), true);
   assert.equal(unitSoundPlays({ p: 0.2 }, 0.2), false);
   assert.equal(unitSoundPlays(null, 0.99), true);
-  const a = manager([0.5, 0.9, 0.1, 0.3, 0.05]);
+  // (fork) a bark that plays also draws its file (its bank has e_atk_gopro_1 and _2, sfx.variants): the roll after a
+  // passing chance roll is that draw (0 → the first file)
+  const a = manager([0.5, 0.9, 0.1, 0, 0.3, 0.05, 0]);
   a.setFieldUnits([{ id: 1, side: 'enemy', kind: 'enemy', spine: 'enemy_1000_gopro_2' }, { id: 2, side: 'ally', kind: 'op', spine: 'char_002_amiya' }]);
   for (let i = 0; i < 5; i++) { a.limiter = new a.limiter.constructor(); a.handleBattleEvents([['atk', 1, 2, 'none']]); }
   const barks = a.played.filter((p) => p.url === UNITS.enemy_1000_gopro_2.attack);
-  assert.equal(barks.length, 2, 'rolls 0.1 and 0.05 of 0.5 / 0.9 / 0.1 / 0.3 / 0.05');
+  assert.equal(barks.length, 2, 'chance rolls 0.1 and 0.05 of 0.5 / 0.9 / 0.1 / 0.3 / 0.05');
   // (fork) the official mixer sets the level (audioMixer.js): a unit sound plays at its bank volume, 1 here
   for (const b of barks) assert.equal(b.volume, UNIT_BASE_GAIN, 'official volume 1');
   assert.equal(a.played.length, 2, 'the silent rolls play nothing — not the generic enemyHit either');
