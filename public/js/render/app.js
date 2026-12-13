@@ -481,6 +481,7 @@ export async function createFieldView(host, options = {}) {
   ctx.ofx = ofx;
   // (fork, enemy sound audit) an enemy skill's impact effect starting: that skill's official impact sound
   ofx.onSpawn = (k) => ctx.audio?.fxKey?.(k);
+  ofx.onProjectileHit = (pk, id) => ctx.audio?.projectileHit?.(pk, id);   // (fork, 2026-12-13) audio.js projectileHit
   // (fork) a unit's official skin (index.json skins) for its sort depth (units.js skinPlaneDepth); undefined until the index is in
   ctx.skinOfView = (v) => (wiring.idx ? wiring.skinOfView(v) : undefined);
   // Read the index only after the existing effects path loads it; role selection never calls ready()/index().
@@ -2376,6 +2377,12 @@ export async function createFieldView(host, options = {}) {
       interp.delay = on ? Math.max(0.034, LOCAL_LOOKAHEAD / speed) : 0.1;
       interp.defaultRate = on ? Math.min(20, speed) : 2;
       interp.maxRate = on ? Math.max(8, speed * 1.5) : 8;
+      // (fork) a local feed knows its speed: the clock takes it at once — estimated from the frames' arrivals (a 1.5 s
+      // window, smoothed) it ran at the old pace for seconds after the sandbox's speed switch and then jumped to catch
+      // up, and its 0.25 floor never let it settle at 0.1× (ahead, frozen, ahead: the user, 2026-11-28, "the preview is
+      // behaving weirdly when i switch between speed in the middle of combat")
+      interp.minRate = on ? Math.min(0.25, speed * 0.5) : 0.25;
+      if (on && interp.rate !== speed) { interp.rate = speed; interp.arrivals.length = 0; }
       return true;
     },
     highlightTiles(tilesList, style) {

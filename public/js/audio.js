@@ -1562,6 +1562,20 @@ export class AudioManager {
   }
 
   /**
+   * (fork, 2026-12-13) A projectile of unit `id` reached its target as the official effects draw it (render/vfx/wiring.js
+   * _arrive → OfficialFx onProjectileHit): the unit's own sound for that projectile's hit, manifest
+   * sfx.units[charId].projHits[projectileKey] (plan.mjs PROJECTILE_HIT_BANKS: the client's ON_PROJECTILE_HIT / _REACH
+   * bank of that projectile — 流星's arrow lands with p_imp_arrow_n), on its bank's pool. Effects off: no drawn arrival,
+   * no such sound.
+   */
+  projectileHit(pk, id) {
+    const u = typeof pk === 'string' && id != null ? this.units.get(id) : null;
+    if (!u) return;
+    const part = unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.projHits?.[pk];
+    if (typeof part?.url === 'string') this._castPart(part);
+  }
+
+  /**
    * (fork, enemy sound leftovers job 1) A unit's sim form from a form fx: its `form` (shared/protocol.js fxForm — setForm,
    * a 重生's 'revive'), else a 'phase' fx's kind (“余音”'s setEchoForm: 'echo_gold' / 'echo_dark').
    */
@@ -2473,8 +2487,12 @@ export class AudioManager {
       voiceKey: u.side === 'enemy' ? null : outfitVoiceKey(u), outfit: u.side === 'enemy' ? null : outfitSfxKey(u),
       skillIndex: Number.isInteger(u.skillIndex) ? u.skillIndex : null, skillActive: !!u.skillActive });
     // (fork) its skill stings and note sounds decode now, so its first cast / note is not late (or dropped)
-    if (u.side !== 'enemy') this._warmStings(u.spine || u.defId, this.units.get(u.id)?.outfit);
-    else {
+    if (u.side !== 'enemy') {
+      this._warmStings(u.spine || u.defId, this.units.get(u.id)?.outfit);
+      // (fork, 2026-12-13) its projectiles' hit sounds (projectileHit) decode now, so its first arrival is on time
+      const uo = unitSfx(this.getManifest()?.audio?.sfx, u.spine || u.defId, this.units.get(u.id)?.outfit);
+      for (const p of Object.values(uo?.projHits || {})) if (typeof p?.url === 'string') this._buffer(p.url);
+    } else {
       // (fork) an enemy's skill-cast sounds decode now, so its first cast is not late
       const ue = unitSfx(this.getManifest()?.audio?.sfx, u.spine || u.defId, null);
       for (const c of Object.values(ue?.casts || {})) for (const p of [...(Array.isArray(c?.start) ? c.start : []), c?.hit]) if (typeof p?.url === 'string') this._buffer(p.url);

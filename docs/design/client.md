@@ -177,6 +177,12 @@ A normal attack's wind-up (`UnitView.windUp`, started by `app/windup.js` ahead o
 that attack's target with the same rule as `onAttack` (|dx| > 0.1) the moment the clip starts (#869, DESIGN §37.54).
 Operators keep their deploy direction. The clip's start time is unchanged.
 
+(fork, 2026-12-13) An enemy's attack cast (['atkCast'], `SpineActor.castAttack`) plays its clip once and holds the last
+frame until rest or the next cast, as the official enemy prefabs play their attack key (CN battle/enm_pfb*.ab
+SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into its wind-up frames at the end of each
+attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
+`SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
+
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
 (≤ 520 px tall), the briefing's step name may wrap, its header grows, and the 机变 timing line sits below its title.
@@ -1236,6 +1242,13 @@ and the overload's start the kit's 'overload' (`fxSounds`) [src: official CN aud
 S2's overload swing / impact twins (no sound entry switches on the overload), the drone's release
 (`ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_rockr_funnel_s2`, no event marks it) and S2's
 `ON_SKILL_SPECIAL_POINT` (the moment it marks is [unverified]).
+(fork, 2026-12-13) 流星: a projectile's own hit bank (the client's ON_PROJECTILE_HIT / _REACH of that projectile) rings
+when the official effects draw its arrival (`projHits`, plan.mjs PROJECTILE_HIT_BANKS → `audio.js projectileHit`, from
+`wiring.js _arrive`; effects off: none): her arrow `p_imp_arrow_n`, S1's and S2's `p_imp_arrow_h`. Her bow's release
+stays her attack's ON_ABILITY_HIT (`p_atk_arrow_n`, the unit `hit`: the sim lands her shot in its release tick), and S2's
+release, ON_ABILITY_HIT of skchr_shotst_2, is keyed to each S2 arrow's own art (`keySounds` projectile_shotst_s2), so it
+rings with the drawn volley [src: official CN audio_data soundFXBanks]. Before, her arrows landed silently. Her S1's
+release (`attacks` 0, ON_ABILITY_ON of skchr_shotst_1) rings with the attack cast like every swing (above): not changed.
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill

@@ -40,7 +40,7 @@
 // ability shoots flies its projectile for show (蒂比: `attack`); a chain's line stays CHAIN_LINE_S (`chain`).
 
 import { spawnPoint, mountPoint, unitPoint, skinPoint, spawnKind, mountKind, spawnRotation, mountRotation, graphicRotation } from './mounts.js';
-import { projectileParts, paracurve, arcHeight, wobble } from './flight.js';
+import { projectileParts, paracurve, arcHeight, wobble, faceCameraRotation } from './flight.js';
 import { GROUND_SPAWNS } from './effect.js';
 import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
@@ -553,6 +553,7 @@ export class FxWiring {
       for (const pk of [a.projectileKey, ...(a.extraProjectileKeys || [])]) {
         const p = pk && this.idx.projectiles[lc(pk)];
         if (p) for (const k of p.effects || []) keys.add(k);
+        if (p?.body) keys.add(lc(p.body));   // (fork, 2026-12-13) the projectile's own art (流星's arrow)
       }
       for (const sub of a.abilities || []) walk(sub, depth + 1);
     };
@@ -761,7 +762,7 @@ export class FxWiring {
       if (alt === 'common_empty') return null;
       if (alt && alt !== k && this.ofx.lib.has(alt)) { k = alt; def = this.ofx.lib.def(k); }
     }
-    const skin = this.skinOfView(v);
+    let skin = this.skinOfView(v);
     const pose = this.pose(v);
     pose.strike = !!o.strike;
     let P = this._placing(def, def ? null : this.idx?.prefabs?.[k] || null, o);
@@ -785,6 +786,9 @@ export class FxWiring {
       const at0 = [pose.ux ?? pose.x, pose.uy ?? pose.y, pose.uz ?? pose.z], kept = new WeakMap(), chained = new Map();
       opts.track = (fx) => {
         if (!v || v.destroyed) return;
+        // (fork) an effect started before the index had loaded had no skin: its point stayed the fallback over the feet,
+        // unturned, for its whole life (an effect spawned in a battle's first moments)
+        if (!skin) skin = this.skinOfView(v);
         if (!d) {
           d = this.ofx.lib.def(k);
           if (d) {
@@ -1371,9 +1375,11 @@ export class FxWiring {
     const placed = this._startOnTarget(proj, src, tgt);
     const mainKey = parts.main && this.ofx.lib.has(parts.main) ? this.skinKey(parts.main, src) : null;
     const ropeKey = parts.rope && this.ofx.lib.has(parts.rope) ? this.skinKey(parts.rope, src) : null;
+    // (fork, 2026-12-13) the projectile's own art (index.json `body`: 流星's arrow, her S2's beside its trail)
+    const bodyKey = parts.body && this.ofx.lib.has(parts.body) ? this.skinKey(parts.body, src) : null;
     // a timer (no flying effect: 溯光星源 S3): its hit when the effect it put on its target lands, at the end of its life
     let hitAt = dur;
-    if (!mainKey) {
+    if (!mainKey && !bodyKey) {
       const life = Number(parts.life);
       if (placed && life > dur && life <= TIMER_HIT_MAX) hitAt = life;
       if (hitAt > dur && tgt) this.pendingHit.set(tgt.id ?? tgt.info?.id, this.ofx.time + hitAt);
@@ -1382,8 +1388,8 @@ export class FxWiring {
     const t0 = this.ofx.time;
     const rows = Array.isArray(o.hits) && o.hits.length ? o.hits : null;
     if (tgt && !o.followUp) this._expect(tgt, hitAt);
-    if (!mainKey && !ropeKey) { this._arrive(proj, tgt, to0, t0 + hitAt, rows, src); return hitAt; }
-    const flight = { t: -1, dur, from, to: to0.slice(), pos: from.slice(), next: from.slice(), done: false, rope: null };
+    if (!mainKey && !ropeKey && !bodyKey) { this._arrive(proj, tgt, to0, t0 + hitAt, rows, src); return hitAt; }
+    const flight = { t: -1, dur, from, to: to0.slice(), pos: from.slice(), next: from.slice(), done: false, rope: null, body: null };
     // the flight at t battle s: the head and a point a little further on (its direction), homing on the target's point
     const step = (t) => {
       if (t === flight.t) return;
@@ -1404,9 +1410,12 @@ export class FxWiring {
       flight.done = true;
       // caught: the client clears a projectile's main effect as it stops (Projectile.ClearMainEffectIfNot → Effect.FinishMe),
       // and one without a `_delayToFinish` is recycled there and then — the boomerang does not fade on in the thrower's hands
-      if (flight.back && !(fx.def?.delayToFinish > 0) && typeof fx.kill === 'function') fx.kill();
+      // (fork, 2026-12-13) the projectile's own art goes with the projectile, at once
+      if (fx === flight.body && typeof fx.kill === 'function') fx.kill();
+      else if (flight.back && !(fx.def?.delayToFinish > 0) && typeof fx.kill === 'function') fx.kill();
       else fx.stop(back ? {} : { hit: true });
       if (flight.rope && flight.rope !== fx) flight.rope.stop();
+      if (flight.body && flight.body !== fx) { if (typeof flight.body.kill === 'function') flight.body.kill(); else flight.body.stop({ hit: true }); }
       this.flights.delete(flight);
       if (!back) this._arrive(proj, tgt, flight.to, hitAt > dur ? t0 + hitAt : null, rows, src);
     };
@@ -1428,10 +1437,31 @@ export class FxWiring {
         if (flight.back ? flight.back.done : fx.time >= flight.dur) finish(fx);
       },
     }) : null;
+    if (bodyKey) {
+      // (fork, 2026-12-13) the projectile's own art: on the head of the flight, turned as the client turns the projectile
+      // (ProjectileMovement.RotateToCertainDirection → MapUtil.FaceToWithCameraForward: Quaternion.LookRotation(the
+      // camera's forward, the direction) — its local +y along the flight, its face to the camera; flight.js
+      // faceCameraRotation); without a flying effect it flies the shot itself
+      const drive = !handle;
+      const camF = [0, 0, 1], dir = [0, 0, 0];
+      flight.body = this.ofx.spawn(bodyKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: [0, 0, 0, 1] }, {
+        important: true,
+        track: (fx) => {
+          if (flight.done) return;
+          if (flight.back) { if (drive && !this._stepBack(flight, fx.time, src, sSkin)) { finish(fx); return; } } else step(Math.min(flight.dur, fx.time));
+          fx.anchor[0] = flight.pos[0]; fx.anchor[1] = flight.pos[1]; fx.anchor[2] = flight.pos[2];
+          dir[0] = flight.next[0] - flight.pos[0]; dir[1] = flight.next[1] - flight.pos[1]; dir[2] = flight.next[2] - flight.pos[2];
+          const tl = (this._camTilt() ?? 30) * Math.PI / 180;
+          camF[0] = 0; camF[1] = Math.sin(tl); camF[2] = Math.cos(tl);   // the camera's forward in the Unity frame (_flightPoint)
+          if (fx.rootRot) faceCameraRotation(camF, dir, fx.rootRot);
+          if (drive && (flight.back ? flight.back.done : fx.time >= flight.dur)) finish(fx);
+        },
+      });
+    }
     if (ropeKey) {
       // the rope: its LineRenderers from the shooter's mount point now to the head (effect.js linkLines; a world-space
       // line draws nothing before); without a head it flies the shot itself
-      const drive = !handle;
+      const drive = !handle && !flight.body;
       flight.rope = this.ofx.spawn(ropeKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: ID_ROT }, {
         important: true,
         track: (fx) => {
@@ -1442,7 +1472,7 @@ export class FxWiring {
         },
       });
     }
-    if (handle || flight.rope) this.flights.add(flight);
+    if (handle || flight.rope || flight.body) this.flights.add(flight);
     else this._arrive(proj, tgt, to0, t0 + hitAt, rows, src);
     return hitAt;
   }
@@ -1608,6 +1638,13 @@ export class FxWiring {
     return n > 0;
   }
 
+  /** (fork, 2026-12-13) The index key of a projectile record (a reverse map of index.json `projectiles`, built once). */
+  _projKeyOf(proj) {
+    if (!proj || !this.idx?.projectiles) return null;
+    if (this._projKeys?.idx !== this.idx) this._projKeys = { idx: this.idx, map: new Map(Object.entries(this.idx.projectiles).map(([k, v]) => [v, k])) };
+    return this._projKeys.map.get(proj) ?? null;
+  }
+
   /**
    * A projectile reached its target (at `laterAt` on the effects' clock, else now): onHit at the target's HitPoint with
    * the attack's own hit rows (`rows` { k, along }: turned along the shot from `src` when the row says; a key the onHit
@@ -1625,6 +1662,10 @@ export class FxWiring {
         const id = tgt.id ?? tgt.info?.id;
         this.arrived.set(id, now);
         if ((proj.onHit || []).some((k) => /heal/.test(k))) this.healed.set(id, now);
+        // (fork, 2026-12-13) the projectile's hit as the client's sound sees it (ON_PROJECTILE_HIT / _REACH of that
+        // projectile, rung by its shooter's table: audio.js projectileHit) — at the drawn arrival, not the sim's damage
+        const pk = src && this.ofx.onProjectileHit ? this._projKeyOf(proj) : null;
+        if (pk) { try { this.ofx.onProjectileHit(pk, src.id ?? src.info?.id); } catch { /* sound is optional */ } }
       }
       // a skill binding places these where the kit's area fx says, for the area's time (SkillFx.bindsReached: 锡人's
       // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1)
