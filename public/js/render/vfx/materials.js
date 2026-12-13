@@ -27,6 +27,8 @@ const BY_NAME = {
   'Torappu/Particles/Common': 'basic',
   'Legacy Shaders/Particles/Alpha Blended Premultiply': 'legacyPremul', 'Legacy Shaders/Particles/Alpha Blended': 'legacyAlpha',
   'Particles/Standard Unlit': 'stdUnlit',
+  // (fork, 2026-12-13) a SpriteRenderer's material (the projectiles' own sprites: glsl.js `sprite`)
+  'Torappu/UI/Sprites/Default': 'sprite', 'Sprites/Default': 'sprite',
   'Torappu/Particles/Dissolve/Dissolve AB': 'dissolve', 'Torappu/Particles/Dissolve/Dissolve Add': 'dissolve',
   'Torappu/Particles-L2D/Dissolve/Dissolve AB': 'dissolve', 'Torappu/Particles-L2D/Dissolve/Dissolve Add': 'dissolve',
   'Torappu/Particles/Bloom/Dissolve/Dissolve Add': 'dissolve', 'Torappu/Particles/Bloom/Dissolve/Dissolve AlphaBlend': 'dissolve',
@@ -114,7 +116,8 @@ export const UNIFORM_DEFAULTS = Object.freeze({
   _PremultiplyAlpha: 5, _Opacity: 1, _DisturbScale: 1, _MainColorACtrl: 1, _AlphaIntensity: 1, _RimPower: 3, _AddFactor: 0.5,
   _BorderWidth: 0.1, _Amount: 0.5,
 });
-const DEFAULT_VEC = Object.freeze({ _Rotation0: [1, 0, 0, 1], _Rotation1: [1, 0, 0, 1], _Rotation2: [1, 0, 0, 1], _Rotation3: [1, 0, 0, 1], _Color: [1, 1, 1, 1] });
+const DEFAULT_VEC = Object.freeze({ _Rotation0: [1, 0, 0, 1], _Rotation1: [1, 0, 0, 1], _Rotation2: [1, 0, 0, 1], _Rotation3: [1, 0, 0, 1], _Color: [1, 1, 1, 1],
+  _RendererColor: [1, 1, 1, 1] });
 
 /**
  * Compile a descriptor material.
