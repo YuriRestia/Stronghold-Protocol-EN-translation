@@ -103,6 +103,8 @@ test('信仰搅拌机 S1 铳骑主考官 (自动触发 ⇒ DEFAULT: hurt SP, fir
     h.spawn('enemy_hitter', { pos: [9, 5] });
     assert.ok(h.runUntil(() => h.hooksOf('skillStart').some((c) => c.unit === u), 10), `${id} S1 cast with the next attack`);
     assert.ok(h.runUntil(() => h.hooksOf('skillEnd').some((c) => c.unit === u), 10), 'the armed attack happened');
+    // (fork) its shot is in flight from the next step even at point blank (server/sim/projectiles.js `fresh`)
+    h.runUntil(() => dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill).length > 0, 1);
     const skillHits = dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill);
     assert.equal(skillHits.length, 3, `${id}: triple hit`);
     assert.equal(new Set(skillHits.map((c) => c.dmg.attackId)).size, 1, 'one attack');
@@ -392,8 +394,13 @@ test('风笛 S1 迅捷打击·γ型 (ATK/ASPD) and S3 闭膛连发 (BAT +0.7 s, 
     assert.equal(u.s.blockCnt, u.base.blockCnt + b3.block_cnt);
     approx(u.s.interval, (u.base.bat + b3.base_attack_time) * 100 / u.s.aspd, 1e-6, 'BAT +0.7 s');
     h.run(4);
+    // (fork) its three hits land at the Skill_2_Loop clip's three events (ai.js allyCastClip): an attack started in the
+    // last second may still have hits to come, so only the attacks begun before then are counted
+    const skillHits = dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill);
+    const firstAt = new Map();
+    for (const c of skillHits) if (!firstAt.has(c.dmg.attackId)) firstAt.set(c.dmg.attackId, c.t);
     const per = new Map();
-    for (const c of dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill)) per.set(`${c.dmg.attackId}:${c.target.id}`, (per.get(`${c.dmg.attackId}:${c.target.id}`) ?? 0) + 1);
+    for (const c of skillHits) if (firstAt.get(c.dmg.attackId) < h.b.time - 1) per.set(`${c.dmg.attackId}:${c.target.id}`, (per.get(`${c.dmg.attackId}:${c.target.id}`) ?? 0) + 1);
     assert.ok(per.size >= 2 && [...per.values()].every((n) => n === 3), `${id}: three hits per target per attack`);
   }
 });
@@ -616,11 +623,18 @@ test('灵知 S3 失温症: ASPD up, 2 targets (unfrozen first), freezes held unt
     assert.ok(frozenOne.findBuff('freeze'), `${id}: freeze held past its own 1 s`);
     approx(frozenOne.findBuff('freeze').timeLeft, u.skill.timeLeft, 0.1, 'until the skill ends');
     const atkEnd = u.s.atk;
-    assert.ok(h.runUntil(() => !u.skill.active, 20));
+    // the freezes the skill holds, as they stand the tick before it ends
+    const held = new Map();
+    assert.ok(h.runUntil(() => {
+      if (u.skill.active) for (const e of h.enemies()) { const f = e.findBuff('freeze'); if (f) held.set(e, f); else held.delete(e); }
+      return !u.skill.active;
+    }, 20));
     const shatter = dmgBy(h, u, tagged('shatter'));
     assert.ok(shatter.some((c) => c.target === frozenOne), 'end burst on the frozen enemy');
     for (const c of shatter) assert.ok(c.amount >= atkEnd * bb.atk_scale - 1e-6, 'atk_scale arts (× fragile)');
-    for (const c of shatter) assert.ok(!c.target.findBuff('freeze'), 'thawed');
+    // (fork) a bolt fired before the end may land after the shatter in the same step (its first move is the step after
+    // it is fired: server/sim/projectiles.js) and freeze anew through his talent: only the held freeze must be gone
+    for (const c of shatter) assert.ok(!held.has(c.target) || c.target.findBuff('freeze') !== held.get(c.target), 'thawed');
   }
 });
 

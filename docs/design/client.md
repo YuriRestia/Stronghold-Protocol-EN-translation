@@ -172,13 +172,11 @@ size ratio (`UNIT.sizeRatio` 0.864): `UNIT.headroom` / `enemyHeadroom` (1.18 × 
 it); 魔王's motes keep their 1.15 / 2 tile orbits (`motes.js MOTE_SKELETON_PER_TILE` = 1 / `UNIT.modelScale`). Not
 changed: the outfit preview panel's own framing (`screens/outfits.js SKEL_TILE`).
 
-(fork, 2026-12-13) Clip crossfades: a model whose official crossfade has been read from the client blends every clip
-change by it (`render/spine.js OFFICIAL_MODEL_MIX`, by the skeleton file's name; the client's battle SpineAnimator
-passes no mix of its own), the others by the fork's fixed blends (`defaultMix` 0.12, 0.05–0.15 per call). 锏 (her
-default model and her outfit): 0 — her Skill_3_Begin (0.267 s) plays out and Skill_3_Loop hides her body as the
-slashes start; the 0.12 s blend had started the Loop 0.117 s early, before any slash [src: official CN
-chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets: defaultMix 0, no pairs]. Reading
-every model's crossfade is the parked per-model mix task.
+(fork, 2026-12-13) Clip crossfades come from each model's official data: the paragraph after the enemy attack cast
+below. 锏 (her default model and her outfit) is one of the models that cut (0): her Skill_3_Begin (0.267 s) plays out
+and Skill_3_Loop hides her body as the slashes start; the fork's 0.12 s blend had started the Loop 0.117 s early,
+before any slash [src: official CN chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets:
+defaultMix 0, no pairs; data/spine-mix.json].
 
 Enemy skill clips (§35.19, §35.48): a sim ['cast', id, slot] swaps the unit's `skill` role to its slot's clip
 (`anims.skills[slot]`, `UnitView.setSkillSlot`), which the SKILL anim code right after plays. A slot marked `strike` is an
@@ -203,6 +201,27 @@ frame until rest or the next cast, as the official enemy prefabs play their atta
 SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into its wind-up frames at the end of each
 attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
 `SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
+
+(fork, 2026-12-13) Clip crossfades are the model's own (`render/spinemix.js`, `data/spine-mix.json`). The client blends
+two clips of a model by its SkeletonDataAsset: `defaultMix` and the pair table (`fromAnimation` / `toAnimation` /
+`duration`); its battle SpineAnimator passes no time of its own — PlayAnimation sets clips through
+SkeletonAnimation.AnimationName / AnimationState.SetAnimation, and AnimationState.NewTrackEntry takes the pair's time,
+else defaultMix [src: CN GameAssembly.dll 2026-11-24 RVA 0x645F30, 0x642A8A0]. Most models cut (defaultMix 0), some
+blend 0.1 or 0.2 s, a few have pairs (陈's Front Skill_3 → Skill_End_3 at 0; her Back has none: a face's model is read
+from the battle prefab's Front / Back renderer). `tools/local-extract/spine_mix.py` writes every manifest model's
+values from the local client, keyed by the skeleton's stem plus `/front` / `/back` (`mixKey`); the field view loads the
+table with the manifests (`loadSpineMix`), and `SpineActor` puts it into its AnimationStateData (`applyMix`) and drops
+the fork's fixed blends (0.12 default, 0.05–0.15 per call) for that model; `mix: 0` stays a cut (the deploy clip, the
+re-pose of `syncFormPose`). A model the table does not list (a plugin's, one added after the last run, or a load that
+failed) keeps the fork's blends. Not reproduced: a prefab's `CustomMixAnimSetting` (SpineAnimator `_mixSettings`) plays
+an in-between clip between two named clips (SetAnimation of the mix clip, then AddAnimation of the target:
+TryApplyCustomMixAnimSettings RVA 0x647830): 314 battle prefab objects carry such settings — operators' DefaultSkin
+(Nearl the Radiant Knight's Idle → Attack_Loop through Attack_Begin), outfits, summons, enemies (take-off / land) —
+[src: `spine_mix.py --report`, CN client 2026-11-24]; the fork's own begin / end roles play many of those clips
+[unverified]. The
+crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) runs only for a model on the fork's blends: the
+client has none, and the models it was written for (伊内丝 and both her outfits) cut between clips officially
+(defaultMix 0) [src: data/spine-mix.json char_4087_ines*] (user, 2026-12-13: "ok, do it").
 
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens

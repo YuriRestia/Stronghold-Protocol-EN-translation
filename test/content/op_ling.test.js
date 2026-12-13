@@ -6,6 +6,7 @@
 // Run: node --test test/content/op_ling.test.js
 
 import { allyCastWindup } from '../../server/sim/ai.js';
+import { STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -208,7 +209,9 @@ test('S2 笑鸣瑟 (2 charges): her cast-attack strikes 2 enemies for 310 % / 37
     const sp0 = u.skill.sp;
     assert.ok(h.runUntil(() => u.skill.activations === 1, 3), 'cast on her attack');
     const castAt = h.b.time;
-    h.run(allyCastWindup(u) + 0.3); // her cast-attack hits one wind-up after the cast (its bolts land a little later) (official cast → hit, ai.js allyCastWindup)
+    // her cast-attack hits one wind-up after the cast (its bolts land a little later) (official cast → hit, ai.js allyCastWindup),
+    // a strike-to-hit tick after its strike frame, the bolts moving from the next step (constants.js, projectiles.js)
+    h.run(allyCastWindup(u) + 0.3 + (STRIKE_TO_HIT_TICKS + 1) / 30);
     const mine = from(h, u).filter((x) => x.dmg.isSkill);
     assert.equal(mine.length, 2, 'her two targets');
     for (const x of mine) approx(x.amount, u.s.atk * sk.bb.atk_scale, 'her scale');

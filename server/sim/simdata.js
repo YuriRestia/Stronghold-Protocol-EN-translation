@@ -154,6 +154,12 @@ export function normalizeSkill(rec) {
     bb,
     // (fork) the begin clip the client plays before the skill starts (tools/build-data.mjs operatorBeginAnims; skills.js)
     ...(s.beginAnim && num(s.beginAnim.dur, 0) > 0 ? { beginAnim: { clip: String(s.beginAnim.clip ?? ''), dur: num(s.beginAnim.dur, 0) } } : null),
+    // (fork) the attack clip of the skill's mode, its attack events (tools/build-data.mjs operatorSkillAttackAnims; ai.js)
+    ...(s.attackAnim && num(s.attackAnim.dur, 0) > 0 && Array.isArray(s.attackAnim.hits) && s.attackAnim.hits.length ? { attackAnim: {
+      clip: String(s.attackAnim.clip ?? ''), dur: num(s.attackAnim.dur, 0),
+      hits: s.attackAnim.hits.map((t) => num(t, 0)).filter((t) => t >= 0).sort((a, b) => a - b),
+      ...(Number.isFinite(+s.attackAnim.maxScale) ? { maxScale: +s.attackAnim.maxScale } : null),
+    } } : null),
     description: s.description ?? s.desc ?? '',
   };
 }

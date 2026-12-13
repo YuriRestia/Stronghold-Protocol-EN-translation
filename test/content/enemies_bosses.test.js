@@ -1305,7 +1305,9 @@ test(`${nm('enemy_1269_nhfly')}: entering its 2-tile self-destruct range turns i
   assert.equal(shot.target, h.unit('t_wall'));
   assert.ok(seed.s.flags.untargetable, 'operators cannot target the seed after launch');
   const x = seed.x;
-  h.run(0.1);
+  // (fork) launched this step: its first move is the next step's (server/sim/projectiles.js `fresh`), so 0.1 s of
+  // flight takes one tick more
+  h.run(0.1 + h.TICK);
   assert.ok(x - seed.x > 0.8, 'the diving seed travels at projectile speed');
   assert.equal(seed.x, shot.x, 'the seed model follows the projectile');
   assert.equal(seed.stats.taken, 0, 'the seed cannot be hit in flight');
