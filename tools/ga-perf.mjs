@@ -43,6 +43,66 @@ const DPR = Number(opt('dpr', 1.5)) || 1.5, W = Number(opt('width', 2319)) || 23
 const LONG = Number(opt('long', 25)) || 25;
 // --label "<text>": with --headed, a box in the window's corner says which run this is, the phase and the live frame rate
 const LABEL = opt('label', '').slice(0, 120);
+// --board "<sandbox link>" (public/dev/sandbox.html): the measured Doctor's exact board — operators on their tiles and
+// facings with their skills, items and outfits — its bond stacks (&layers), its map (&map, every match's stage) and its
+// enemies (&enemies: every normal battle fields that capture's wave, the forced relay its leaks)
+const BOARD = (() => {
+  const raw = opt('board', '');
+  if (!raw) return null;
+  const q = new URL(raw).searchParams;
+  const units = String(q.get('units') || '').split(';').filter(Boolean).map((s) => {
+    const [head, ...flags] = s.split('|');
+    const [core, items = ''] = head.split('!');
+    const [chess, tile, skill, dir, ...skin] = core.split(':');
+    const [row, col] = tile.split(',').map(Number);
+    return { chessId: chess.split('~')[0], row, col, dir: dir || 'RIGHT', skill: skill === undefined || skill === '' ? null : Number(skill),
+      items: items ? items.split(',') : [], skin: skin.length ? skin.join(':') : null, flags };
+  });
+  const layers = Object.fromEntries(String(q.get('layers') || '').split(',').filter(Boolean).map((x) => x.split(':')).map(([k, v]) => [k, Number(v)]));
+  return { map: q.get('map') || 'act2autochess_m01', enemies: q.get('enemies') || 'hard-normal-r13', units, layers };
+})();
+// --difficulty FUNNY|NORMAL|HARD|ABYSS (shared/constants.js DIFFICULTIES; default ABYSS, 终极模拟, user 2026-12-13)
+const DIFFICULTY = opt('difficulty', 'ABYSS');
+// --wave <file>: the own battles' enemies — the file's wave when it exists, else this run's drawn wave is saved there
+// (test/e2e/fastServer.mjs SP_FORCE_WAVE / SP_SAVE_WAVE), so the runs after it, either build, fight the same enemies
+const WAVE = opt('wave', '');
+// --wave-mods <file>: the --wave's enemies take that wave's multipliers per slot (e.g. a saved Abyss round-13 wave: the
+// difficulty's real HP / ATK / speed for the same enemies); --enemy-hp <x>: their HP × x on top (user, 2026-12-13:
+// "abyss stat, with x5 enemy HP" — a strong board otherwise empties the field early)
+const WAVE_MODS = opt('wave-mods', '');
+const ENEMY_HP = Math.min(100, Math.max(0.01, Number(opt('enemy-hp', 1)) || 1));
+// --inf-hp: the measured Doctor's operators never die (user, 2026-12-13: "since we are testing perf, I think operators
+// should have infinite HP") — the sandbox's ∞ HP (public/dev/sandbox.js: Battle kill skipped, HP refilled each step),
+// patched into the page's and its battle workers' own Battle module (the one /sim/Battle.js URL they loaded)
+const INF_HP = argv.includes('--inf-hp');
+// --maximized (with --headed): the shown window fills the screen (its page area is then the screen's, rec.screen)
+const MAXIMIZED = argv.includes('--maximized');
+const INF_HP_PATCH = (me) => (async () => {
+  try {
+    // the module the sim loaded: /sim/Battle.js under the same generation prefix as this scope's own scripts
+    // (js/battle/simLoader.js: genUrl('/sim/')); a worker's own URL, or the page's module scripts
+    // (the page: a /sim/ file it fetched — the INJECT keeps the resource list from overflowing — the prefix included)
+    const simSeen = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\/sim\/[^?#]+\.js/.test(n));
+    const scriptUrl = typeof document === 'undefined' ? String(self.location.href) : simSeen;
+    if (!scriptUrl) return 'no sim loaded here';
+    const url = scriptUrl.replace(/\/(js|sim)\/.*$/, '/sim/Battle.js');
+    const { Battle } = await import(url);
+    if (!Battle) return 'no Battle export';
+    if (Battle.prototype.kill.__infHp) return 'already';
+    const own = (u) => u && u.kind === 'op' && u.ownerId === me && u.s;
+    const k = Battle.prototype.kill;
+    const kill = function (unit, killer) { if (own(unit)) { unit.hp = unit.s.maxHp; return undefined; } return k.call(this, unit, killer); };
+    kill.__infHp = true;
+    Battle.prototype.kill = kill;
+    const st = Battle.prototype.step;
+    Battle.prototype.step = function (...a) {
+      const r = st.apply(this, a);
+      for (const u of this.allyUnits || []) if (own(u) && u.alive && u.hp < u.s.maxHp) u.hp = u.s.maxHp;
+      return r;
+    };
+    return 'patched';
+  } catch (e) { return `error ${e && e.message}`; }
+})();
 const HEADED = argv.includes('--headed');
 const RELAY = argv.includes('--relay');
 const TAG = opt('tag', `ga-r${ROUND}${RELAY ? '-relay' : ''}${HEADED ? '-headed' : ''}`);
@@ -70,6 +130,7 @@ const INJECT = `(() => {
   // runs: frames seen (recording or not); qErr: GPU timer query failures (a context lost, or one the game destroyed) —
   // a failing query never costs the frame its callbacks
   const M = window.__m = { frames: [], gpu: [], phases: [], recording: false, runs: 0, qErr: 0, qErrMsg: '' };
+  try { performance.setResourceTimingBufferSize(20000); } catch { /* ignore */ }
   // the watch box's counts (--headed --label): frames this second, its slowest, long frames while recording
   const HUD = { n: 0, worst: 0, prev: 0, l17: 0, l33: 0, l50: 0 };
   setInterval(() => {
@@ -370,6 +431,46 @@ const step = (what) => { rec.steps.push([Math.round(performance.now()), what]); 
 const capture = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/dev/perf/ga-relay-r13.json'), 'utf8'));
 const boards = (capture.spec || capture).players.map((p) => p.units.map((u) => u.chessId)).filter((b) => b.length);
 const kits = Array.from({ length: SEATS }, (_, i) => boards[i % boards.length]);
+if (BOARD) kits[0] = BOARD.units.map((u) => u.chessId);
+let waveFile = WAVE && fs.existsSync(WAVE) ? path.resolve(WAVE) : null;
+if (waveFile && (WAVE_MODS || ENEMY_HP !== 1)) {
+  const w = JSON.parse(fs.readFileSync(waveFile, 'utf8'));
+  const spec = w.spec || w;
+  const bySlot = new Map();
+  if (WAVE_MODS) for (const s of JSON.parse(fs.readFileSync(WAVE_MODS, 'utf8')).spawns || []) if (s.mods) bySlot.set(s.mods.slot, s.mods);
+  for (const s of spec.spawns || []) {
+    const base = bySlot.get(s.mods?.slot) || s.mods || {};
+    s.mods = { ...base, hpMul: (Number(base.hpMul) || 1) * ENEMY_HP };
+  }
+  waveFile = path.join(OUT, `${TAG}-wave.json`);
+  fs.mkdirSync(OUT, { recursive: true });
+  fs.writeFileSync(waveFile, JSON.stringify(spec));
+  rec.waveMods = { from: WAVE_MODS || null, enemyHp: ENEMY_HP, sample: spec.spawns?.[0]?.mods || null };
+}
+const boardEnv = {
+  ...(BOARD ? { SP_START_BOARDS: JSON.stringify([BOARD.units]), SP_START_LAYERS: JSON.stringify([BOARD.layers]), SP_STAGE: BOARD.map } : {}),
+  ...(waveFile ? { SP_FORCE_WAVE: waveFile } : WAVE ? { SP_SAVE_WAVE: path.resolve(WAVE) } : {}),
+};
+rec.difficulty = DIFFICULTY;
+rec.wave = WAVE ? { file: WAVE, forced: !!boardEnv.SP_FORCE_WAVE } : null;
+// the alliances the match bans: chosen (the room's `bans` rule, shared/rules.js) among those the board does not use, so
+// the draw never takes one of the board's (pool.js drawDisabledBonds fills its count from the chosen first, id order)
+let bansRule = null;
+if (BOARD) {
+  rec.board = BOARD;
+  const chess = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/chess.json'), 'utf8'));
+  const bondsRaw = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/bonds.json'), 'utf8'));
+  const all = bondsRaw.bonds || bondsRaw;
+  const ids = Array.isArray(all) ? all.map((b) => b.bondId || b.id) : Object.keys(all);
+  const used = new Set(BOARD.units.flatMap((u) => chess[u.chessId]?.bonds || []));
+  bansRule = ids.filter((id) => !used.has(id)).slice(0, 12);
+  rec.bansRule = bansRule;
+  // the outfits: the page's own saved choice (sp.pref.skins, ui/skins.js), which it sends on joining as a player's does
+  rec.skinsPref = Object.fromEntries(BOARD.units.filter((u) => u.skin && chess[u.chessId]?.charId).map((u) => [chess[u.chessId].charId, u.skin]));
+}
+// the local art (data/local-assets.json, from the local extraction, not in git): without it the page draws the 2D
+// board and no official effects — a run like that measures another game, so it stops here
+if (!fs.existsSync(path.join(ROOT, 'data/local-assets.json'))) throw new Error('no data/local-assets.json in this checkout: copy the local art lists first');
 /** --relay: each relay field's enemy count and helpers, as its b.start spec lists them (seen by the light players) */
 const relays = new Map();
 /** --relay: the enemy kinds of the round's own battles (what a helper's page has seen before the relay) */
@@ -384,7 +485,7 @@ try {
     fast: { timerScale: 1, combatSpeed: 2, startRound: ROUND, kits, autoPlace: true, level: 6, log: true },
     // --relay: the test server's SP_FORCE_RELAY (test/e2e/fastServer.mjs): the prep goes straight to the captured relay,
     // the measured Doctor and the next one helping with their captured boards against its 80 enemies
-    env: { SP_LARGE_ROOMS: '1', ...(RELAY ? { SP_FORCE_RELAY: path.join(ROOT, 'public/dev/perf/ga-relay-r13.json'), SP_FORCE_RELAY_AFTER: String(RELAY_OWN_S) } : {}) },
+    env: { SP_LARGE_ROOMS: '1', ...boardEnv, ...(RELAY ? { SP_FORCE_RELAY: path.join(ROOT, 'public/dev/perf/ga-relay-r13.json'), SP_FORCE_RELAY_AFTER: String(RELAY_OWN_S) } : {}) },
   });
   step(`server ${srv.base}`);
   const puppeteer = (await import('puppeteer-core')).default;
@@ -423,8 +524,11 @@ try {
     const cw = await page.createCDPSession();
     const { windowId } = await cw.send('Browser.getWindowForTarget');
     const [dw, dh] = await page.evaluate(() => [outerWidth - innerWidth, outerHeight - innerHeight]);
-    await cw.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } }).catch(() => {});
-    await cw.send('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width: W + dw, height: H + dh } }).catch(() => {});
+    if (MAXIMIZED) await cw.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } }).catch(() => {});
+    else {
+      await cw.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } }).catch(() => {});
+      await cw.send('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width: W + dw, height: H + dh } }).catch(() => {});
+    }
     await cw.detach().catch(() => {});
     if (LABEL) await page.evaluateOnNewDocument((l) => { window.__perfLabel = l; }, LABEL);
   }
@@ -435,6 +539,11 @@ try {
     try { localStorage.setItem('sp.pref.room.findMates', 'false'); } catch { /* ignore */ }
     try { localStorage.setItem('sp.pref.settings', JSON.stringify({ ...(JSON.parse(localStorage.getItem('sp.pref.settings') || '{}')), officialFx: 'full', quality: 'high' })); } catch { /* ignore */ }
   });
+  if (rec.skinsPref && Object.keys(rec.skinsPref).length) {
+    // 时装 / outfits (docs/OUTFITS.md, ui/outfits.js: sp.pref.outfits = { outfits: { charId: outfitId } }) — the sandbox
+    // link's outfit ids; not the official skins (sp.pref.skins), a different choice
+    await page.evaluateOnNewDocument((s) => { try { localStorage.setItem('sp.pref.outfits', JSON.stringify({ outfits: s })); } catch { /* ignore */ } }, rec.skinsPref);
+  }
   await seedReleaseRead(page);
   await page.goto(srv.base + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!globalThis.__SP__ && !!document.querySelector('.title-login input'), { timeout: 30000 });
@@ -444,7 +553,8 @@ try {
   step('measured player in the lobby');
   const req = (t, f = {}) => page.evaluate((type, fields) => globalThis.__SP__.net.request(type, fields, { timeout: 30000 }).then(() => true), t, f);
   // a Grand Alliance room is created locked (私密) unless public: its 4 letters for the light players' joins
-  await req('room.create', { mode: 'coop', capacity: SEATS, password: ROOM_PASSWORD });
+  await req('room.create', { mode: 'coop', capacity: SEATS, password: ROOM_PASSWORD, difficulty: DIFFICULTY });
+  if (bansRule) await req('room.setRules', { rules: { bans: bansRule } });
   const code = await page.waitForFunction(() => globalThis.__SP__.store.get().room?.code || null, { timeout: 15000 }).then((h) => h.jsonValue());
   step(`room ${code}`);
   for (let i = 1; i < SEATS; i++) players.push(await lightPlayer(srv.base, `Doctor${i}`, code));
@@ -474,7 +584,12 @@ try {
   await shot('prep');
   // the field view the page mounted: 'engine' (the renderer measured here), 'fallback' (the simplified view) or none yet
   rec.screen = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio }));
-  rec.fieldView = await page.evaluate(() => { const v = globalThis.__SP_VIEW__; return { kind: v?.kind ?? null, fallbackReason: v?.fallbackReason ?? null, canvases: document.querySelectorAll('canvas').length, visibility: document.visibilityState }; });
+  const fieldView = () => page.evaluate(() => { const v = globalThis.__SP_VIEW__; return { kind: v?.kind ?? null, fallbackReason: v?.fallbackReason ?? null, canvases: document.querySelectorAll('canvas').length, visibility: document.visibilityState }; });
+  // the 3D board (its own three.js canvas beside the field's): a page without it draws the 2D board, another game
+  for (const t0 = Date.now(); Date.now() - t0 < 15000 && (await fieldView()).canvases < 2;) await sleep(250);
+  rec.fieldView = await fieldView();
+  if (rec.fieldView.canvases < 2) throw new Error(`no 3D board on the page after 15 s (${JSON.stringify(rec.fieldView)}): the local art did not load`);
+  if (BOARD) rec.exactBoard = srv.logs.filter((l) => /\[fast\] exact board/.test(l)).slice(-12);
   // record: the prep, the switch and the battle
   const cdp = await page.createCDPSession();
   await cdp.send('Profiler.enable');
@@ -492,6 +607,24 @@ try {
     await sleep(250);
   }
   step('battle');
+  // --inf-hp: the page and every battle worker it has (a parked one is reused for the relay)
+  const infHp = async (when) => {
+    if (!INF_HP) return;
+    const myId = await page.evaluate(() => globalThis.__SP__.store.get().me?.playerId || null);
+    const out = [await page.evaluate(INF_HP_PATCH, myId).catch((e) => `page: ${e.message}`)];
+    for (const w of page.workers()) out.push(await w.evaluate(INF_HP_PATCH, myId).catch((e) => `worker: ${e.message}`));
+    (rec.infHp ||= []).push([when, ...out]);
+    step(`infinite HP (${when}): ${out.join(', ')}`);
+  };
+  await infHp('battle');
+  // the outfits the page holds for its own Doctor: its saved choice and the match's public copy the view draws from
+  rec.skinsSeen = await page.evaluate(() => {
+    const g = globalThis.__SP__.store.get();
+    let saved = null; try { saved = JSON.parse(localStorage.getItem('sp.pref.outfits') || 'null'); } catch { /* ignore */ }
+    const mine = (g.match?.public?.players || []).find((p) => p.playerId === g.me?.playerId) || {};
+    return { saved, public: mine.outfits || null };
+  }).catch((e) => ({ error: e.message }));
+  step(`outfits: saved ${JSON.stringify(rec.skinsSeen.saved)}, match ${JSON.stringify(rec.skinsSeen.public)}`);
   if (RELAY) {
     // the own battles run on (the leakers' until their wave has walked through), then the relay: --battle s of it
     let s = null;
@@ -501,8 +634,10 @@ try {
     }
     if (!s || s.phase !== 'UNITE') throw new Error(`no relay after the prep: ${JSON.stringify(s)}`);
     step('relay');
+    await infHp('relay');
   }
   await sleep(BATTLE_S * 1000);
+  await shot('end');
   const m = await page.evaluate(() => { __m.recording = false; return { frames: __m.frames, phases: __m.phases, units: __m.units, fetches: __m.fetches, warmCalls: __m.warmCalls, runs: __m.runs, qErr: __m.qErr, qErrMsg: __m.qErrMsg }; });
   if (RELAY) {
     const me = await page.evaluate(() => globalThis.__SP__.store.get().me?.playerId || null);
@@ -563,6 +698,8 @@ try {
   rec.warmCalls = (m.warmCalls || []).map(([t, n, keys]) => ({ t: Math.round(t - t00), n, keys }));
   // the warm-up's models held and work pending, once a second (app.js stats().warm)
   rec.warmSamples = (m.units || []).filter((s) => s[4]).map((s) => [Math.round(s[0] - t00), s[4].models, s[4].pending]);
+  // the units drawn, once a second (operators and enemies): when a battle fills and when it empties
+  rec.unitsTimeline = (m.units || []).map((s) => [Math.round((s[0] - t00) / 100) / 10, s[1]]);
   rec.view = view;
   rec.errors = errors.slice(0, 10);
   for (const s of rec.summary) console.log(`[ga-perf] ${s.phase.padEnd(16)} ${String(s.frames).padStart(5)} frames  ${String(s.fps).padStart(6)} fps  frame p50/p95/p99 ${s.frameP50}/${s.frameP95}/${s.frameP99} worst ${s.worst} ms  JS ${s.jsMean} (p95 ${s.jsP95})  GPU ${s.gpuMean}  ≥25/50/100 ms: ${s.over25}/${s.over50}/${s.over100}  units ≤ ${s.unitsMax}`);
