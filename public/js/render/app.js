@@ -2169,8 +2169,10 @@ export async function createFieldView(host, options = {}) {
     wiring.prefetch(list).catch(() => {});
   }
 
+  let ofxStep = null;   // (fork) this frame's official-effects step (battle seconds), run after the models are posed
   function frameBody(now) {
     frameNo++;
+    ofxStep = null;
     ofx.frameStats();
     warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
     stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
@@ -2229,7 +2231,7 @@ export async function createFieldView(host, options = {}) {
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
             if (!presentation.ended) wiring.tick();
-            if (opts.playbackTime) advanceEffectClock(ofx, gdt); else ofx.update(gdt);
+            ofxStep = gdt;
           }
         }
       } else if (mode === 'prep') {
@@ -2254,6 +2256,15 @@ export async function createFieldView(host, options = {}) {
       }
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
+      // (fork) the official effects step once the frame's models are posed: an effect on a bone or a mount point
+      // (FollowMountPoint, a held loop, a shot leaving the muzzle) is placed where the model draws that bone in this
+      // frame. Stepped before the units (as it was), it read the bones of the frame before and trailed a fast-moving
+      // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
+      // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
+      if (ofxStep != null) {
+        if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
+        ofxStep = null;
+      }
       tiles.update(dt);
       fx.update(udt);
       const sh = fx.worldShakeOffset();
