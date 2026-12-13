@@ -239,7 +239,15 @@ history and the open points: DESIGN §32.14.25.
   FollowOwner, FollowDirection, OnPlay / OnFinish emitters, the Switchable*Effect variants, (fork)
   SwitchableMultiEffectByBuffStackCnt (a held loop swapped by its owner's stack count of a buff the sim signals in
   b.snap `fxs`: talentfx.js `_stackSwap`, the 卡尔顿's body), ColorModifier and
-  PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep).
+  PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep). (fork, 2026-12-13)
+  `_delayToPlay` holds only the effect's own particle system — the first active one depth first, with the systems under
+  it — and its OnPlayEmitter effects, as the client's Effect._PlayInternal runs OnBeforePlay at once and DoPlay after the
+  delay; its Animator, meshes, sprites, trails, FxDelay timers and other systems run from the start (`effect.js
+  holdParticles`, called for every battle effect by `system.js FxHandle`; spawn `clientDelay: false` keeps the old
+  whole-effect wait). 81 of the 10,461 extracted prefabs have a delay (0.1–2.7 s), 39 of them parts that now show
+  earlier: Mudrock S3's sleep (1.83 s), Saileach's S2 / S3 flag buffs, Kjera's servant, Typhon S3, …
+  [src: official GameAssembly.dll (CN client of 2026-11-24) Effect._PlayInternal 0x12A5040, ParticleEffect.OnBeforePlay
+  0x12C95A0 / DoPlay 0x12C8BB0, ProjectileEffect.OnBeforePlay 0x12EAD10 / DoPlay 0x12EABA0, Effect.DoPlay 0x12A0E50].
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
   0.25 s), so the effects follow the game speed and stop with a paused or stalled battle.
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
