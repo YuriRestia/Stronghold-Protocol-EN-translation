@@ -891,7 +891,11 @@ test('锏: S3 = 10 slashes (180 % ×1.6 talent) on ≤5 enemies + a 300 % finish
   assert.equal(slashes.length, 11 * 2, '10 slashes + finisher on 2 enemies');
   assert.ok(near(slashes[0].amount, u.s.atk * bb.d_atk_scale * t0.atk_scale, 1e-3));
   assert.ok(near(slashes.at(-1).amount, u.s.atk * bb.e_atk_scale_end * t0.atk_scale, 1e-3));
-  assert.ok(near(end - t, 10 * bb.d_hit_interval, 0.05));
+  // (fork) the dash lasts its Damage ability's clip (`_timeMode` FROM_ANIMATION: Skill_3_Loop 3.167 s → 96 client steps,
+  // 3.2 s — the kit's DASH header), not the slashes' 10 × d_hit_interval; the 10 slashes stay 0.3 s apart, the last at 2.7 s
+  assert.ok(near(end - t, 3.2, 0.05), `the dash lasts 3.2 s (${(end - t).toFixed(3)})`);
+  const firstTen = slashes.slice(0, 10 * 2).filter((d, i) => i % 2 === 0);
+  assert.ok(near(firstTen.at(-1).t - firstTen[0].t, 9 * bb.d_hit_interval, 0.05), 'slashes 0.3 s apart');
   const far = enemyAt(h, 'enemy_dummy2');
   assert.ok(far.x < 7 - 0.4, 'pulled toward her');
   assert.ok(h.hooksOf('statusApplied').some((c) => c.status === 'tremble'), '战栗');

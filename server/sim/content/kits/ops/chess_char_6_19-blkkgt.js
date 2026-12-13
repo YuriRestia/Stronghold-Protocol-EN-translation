@@ -24,6 +24,17 @@ import { num, tbb, textCount, live, ANY, enemiesIn, instantKind, pullToward } fr
 // / DoCheckReachedInternal RVA 0xE33550, BattleController.OnTick RVA 0x662D60]. 12 × 0.0333333 = 0.4 s: the user's
 // reference footage shows the hit 24 frames (60 fps) after she reappears; at 0.333 it struck before her swing.
 const STEP = 0.0333333, END_HIT = 12 * STEP, END_CLIP = 1.567;
+// (fork, 2026-12-13) S3's dash lasts its Damage ability, a MultiMeleeAttack whose `_timeMode` is FROM_ANIMATION: it runs
+// the whole Skill_3_Loop clip, 3.167 s (frame 95 of 30, 3.16666667 s), which 95 client steps (3.1666635 s) fall short of,
+// so it ends on step 96 — 3.2 s, as the user's reference footage shows (192 frames at 60 fps from her vanishing to her
+// reappearing). The blackboard's `d_hit_interval` is only the gap between its slashes (MultiMeleeAttack.DoSetData reads
+// `hit_interval` into m_triggerDelta, `times` into m_additionalTimes), so the 10 slashes 0.3 s apart end at 2.7 s and the
+// dash runs on to the clip's end [src: CN battle/prefabs/[uc]skills.ab skchr_blkkgt_3 Damage: _timeMode 1,
+// _animKey Skill_3_Loop, _waitForAttackEvent 0, _triggerDelta 0, _additionalTimes 9; CN GameAssembly.dll
+// AbstractAnimatedAbility.TimeMode (FROM_ANIMATION = 1), MultiMeleeAttack.DoSetData RVA 0xF83610 with its string
+// literals `times` / `hit_interval`; data/assets.json chars.char_4116_blkkgt spine animations.Skill_3_Loop 3.167].
+// Before, the dash lasted the slashes' 10 × 0.3 s = 3 s and she came back 0.2 s early.
+const DASH = 96 * STEP;
 
 function blkkgt(bb, chess, def) {
   const t0 = tbb(def, 0), t1 = tbb(def, 1), tb = def?.traitBb || {};
@@ -124,7 +135,7 @@ function blkkgt(bb, chess, def) {
     },
     skill: {
       kind: 'duration',
-      duration: slashes * iv,
+      duration: DASH,
       ...(skillGrid ? { targeting: { rangeGrid: skillGrid } } : {}),
       // Official row ALWAYS, but the cast needs a target (CastSkill `_checkHasTargetBeforeDoCast` 1, `_allowNoTarget` 0;
       // its SkillTrigger takes ground and air enemies on the x-1, not extended — battle/prefabs/[uc]skills.ab
@@ -136,12 +147,12 @@ function blkkgt(bb, chess, def) {
       // before the finisher); stun / freeze refused by her `beforeStatus` hook (install) while `mem.dgb` is set
       onStart({ battle, unit }) {
         unit.mem.dgb = { n: 1, acc: 0, pacc: 0 };
-        battle.addBuff(unit, { key: 'blkkgt:slashes', duration: slashes * iv + 1, flags: { invulnerable: true }, visible: true, source: unit });
+        battle.addBuff(unit, { key: 'blkkgt:slashes', duration: DASH + 1, flags: { invulnerable: true }, visible: true, source: unit });
         // (fork) the dash starts (display only): the client's MultiAttack group — Damage (MultiMeleeAttack, additionalTimes 9:
         // all the slashes are ONE cast, its cast effects blkkgt_skill_03_start_01 / _02 from ON_CAST_START to ON_CAST_END)
         // and Pull — begins here whether or not an enemy is left to slash (battle/prefabs/[uc]skills.ab skchr_blkkgt_3;
-        // the effects index's uses of node Damage); `dur` = the slashes' time
-        battle.fx('blkkgtDash', { x: unit.x, y: unit.y, id: unit.id, dur: slashes * iv });
+        // the effects index's uses of node Damage); `dur` = the dash's time (DASH, the Loop clip)
+        battle.fx('blkkgtDash', { x: unit.x, y: unit.y, id: unit.id, dur: DASH });
         slash(battle, unit, num(bb.d_atk_scale, 1));
       },
       onTick({ battle, unit, dt }) {

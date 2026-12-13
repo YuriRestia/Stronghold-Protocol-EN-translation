@@ -22,6 +22,8 @@
   game. Before, she vanished a little early, before any slash. All her animation changes now cut without blending, as
   her model does in the game.
 
+- Her Skill 3 dash now lasts 3.2 s, the length of its animation, as in the game: the 10 slashes stay 0.3 s apart and she
+  reappears when the dash animation ends. Before, she came back after 3 s, 0.2 s early [src: the kit's DASH header].
 - Some of her Skill 3 afterimages showed the wrong pose (one tile before the game's on her sprite sheet). Every
   effect that picks a sprite-sheet frame now lands on the frame the game picks.
 
