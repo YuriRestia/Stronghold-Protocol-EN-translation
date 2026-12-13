@@ -2164,10 +2164,13 @@ export const FX_BINDINGS = Object.freeze({
   // Damage) — so they play once and are held until the skill ends (`hold: 'skill'`), whether or not a slash finds an
   // enemy. Each slash of the kit ('slash', every 0.3 s, only with victims) is a hit of that cast: its hits only
   // (`rows: false`). Before, every slash restarted both effects and cut them after 0.6 s, and a dash with no enemy left
-  // in reach showed none. The finale is its EndAttack (`when: 'end'`, FX_COVER 'finale'); a pull is a sound only.
+  // in reach showed none. The finisher is its EndAttack (`when: 'end'`): its rows play at the skill's 0 (Skill_3_End
+  // starts), its strike ('finale', the kit's EndAttack hit 0.333 s into that clip) opens its hits
+  // (blkkgt_skill_03_hit_2 on each target); a pull is a sound only.
   skchr_blkkgt_3: Object.freeze({
     blkkgtDash: binding({ owner: 'id', attack: 'Damage', hold: 'skill' }),
     slash: binding({ owner: 'id', attack: 'Damage', rows: false }),
+    finale: binding({ owner: 'id', attack: 'EndAttack', rows: false }),
     blkkgtPull: binding({ owner: 'id', none: true }),
   }),
   // 号角 S1 (chess_char_5_08-horn.js: the flare's 'zone' where her S1 shot lands, id = her, r = projectile_range, duration =
@@ -2301,9 +2304,6 @@ export const FX_COVER = Object.freeze({
   // slime there; the client shows no area at her (0.3.1)
   skchr_chen2_2: Object.freeze(['zone']),
   skchr_chen2_3: Object.freeze(['zone']),
-  // (fork) 锏 S3: the finisher ('finale' as the slashes end) — the skill's EndAttack rows (blkkgt_skill_03_end, _start_03 /
-  // _04 on her, _hit_2 on each target) play at its 0; the procedural gold blast drew on top of them
-  skchr_blkkgt_3: Object.freeze(['finale']),
 });
 
 /** Whether a skill's official effects stand for a kit fx kind (FX_COVER). */

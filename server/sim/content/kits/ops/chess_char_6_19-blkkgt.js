@@ -11,6 +11,10 @@ import { num, tbb, textCount, live, ANY, enemiesIn, instantKind, pullToward } fr
 // of `_minTargetNum` 1 — on a ground selector for S2 (`_targetMotion` 1), a ground-or-air one for S3 (3) — so 第三期's
 // official charId rows ALWAYS (engine SP_FULL) wait for a target as 第二期's SKILL_RANGE does.
 
+// (fork) S3's End clip: its strike and its length in s [src: data/assets.json chars.char_4116_blkkgt spine
+// hits.Skill_3_End [0.333], animations.Skill_3_End 1.567 — the same in her outfit's skeleton]
+const END_HIT = 0.333, END_CLIP = 1.567;
+
 function blkkgt(bb, chess, def) {
   const t0 = tbb(def, 0), t1 = tbb(def, 1), tb = def?.traitBb || {};
   const slashes = Math.max(1, textCount(def?.skill?.description, /总计(\d+)次/, 10, 'total-times'));
@@ -22,8 +26,8 @@ function blkkgt(bb, chess, def) {
   const skillKeys = (unit) => unit.rangeKeys || [];
   // S3 hits and pulls air units too — PRTS 锏 S3 备注 "※可对空。不会拖拽自身中心半径0.6708范围内的敌人" (her attacks and S1 /
   // S2 stay ground-only: "地面敌人"); the air units of the mode are 静态刚体, so the pull leaves them in place (Battle.pull)
-  const victims = (battle, unit) => {
-    const c = battle.enemiesInKeys(skillKeys(unit), unit, { ...unit.profile, canHitFly: true, groundOnly: false });
+  const victims = (battle, unit, keys = skillKeys(unit)) => {
+    const c = battle.enemiesInKeys(keys, unit, { ...unit.profile, canHitFly: true, groundOnly: false });
     sortEnemyTargets(battle, unit, c, null);
     return c.slice(0, maxT);
   };
@@ -36,9 +40,9 @@ function blkkgt(bb, chess, def) {
   /** S2's targets: the ground enemies of its front skill range she can select (its cast condition: one of them). */
   const s2Targets = (battle, unit) => battle.unitsInGrid(unit, skillGrid || [[0, 0], [0, 1]], { side: 'enemy' })
     .filter((e) => !e.isFlying && canTargetEnemy(unit, e, unit.profile));
-  const slash = (battle, unit, scale) => {
-    const v = victims(battle, unit);
-    if (v.length) battle.fx('slash', { x: unit.x, y: unit.y, id: unit.id, n: v.length });
+  const slash = (battle, unit, scale, keys = skillKeys(unit), kind = 'slash') => {
+    const v = victims(battle, unit, keys);
+    if (v.length || kind === 'finale') battle.fx(kind, { x: unit.x, y: unit.y, id: unit.id, n: v.length });
     for (const e of v) battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: 'phys', isSkill: true, tags: ['skill', 'slash'] });
   };
   // "持续将敌人中等力度地拖拽至自身中心，之后…较大力地拖拽至自身": the official 力度 − 重量 pulls (PRTS 推与拉: the last one
@@ -46,8 +50,8 @@ function blkkgt(bb, chess, def) {
   // (fork) each pull is the client's Pull ability (MultiRangedAttack, projectile_chr_blkkgt_s3 on every enemy it drags:
   // battle/prefabs/[uc]skills.ab skchr_blkkgt_3); its 'blkkgtPull' fx (display only) rings that projectile's hit sound
   // (official audio_data battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3); the finisher's pull is the 'finale'
-  const pull = (battle, unit, force, last = false) => {
-    const list = enemiesIn(battle, unit, skillKeys(unit));
+  const pull = (battle, unit, force, last = false, keys = skillKeys(unit)) => {
+    const list = enemiesIn(battle, unit, keys);
     for (const e of list) {
       if (last) pullToward(battle, unit, e, force); else battle.pullToFront(e, unit, force);
     }
@@ -142,10 +146,21 @@ function blkkgt(bb, chess, def) {
         unit.mem.dgb = null;
         battle.removeBuff(unit, 'blkkgt:slashes');
         if (reason === 'death' || !unit.alive) return;
-        battle.fx('finale', { x: unit.x, y: unit.y, id: unit.id });
-        unit.mem.dgbFinale = true; // the finisher is part of the skill (talent at 100 %, module +10 %)
-        try { slash(battle, unit, num(bb.e_atk_scale_end, 1)); } finally { unit.mem.dgbFinale = false; }
-        pull(battle, unit, num(bb.e_force), true);
+        // (fork, 2026-12-13) the finisher is the client's EndAttack, the last step of the skill's sequence (a RangedAttack
+        // playing Skill_3_End: battle/prefabs/[uc]skills.ab skchr_blkkgt_3): it strikes at the clip's OnAttack and she
+        // attacks again only once the clip is over [src: data/assets.json chars.char_4116_blkkgt spine
+        // hits.Skill_3_End 0.333, animations.Skill_3_End 1.567; the clip at its own speed: unverified]. Before, the
+        // finisher struck as the slashes ended and her next attack cut the End clip at once (the user's reference
+        // footage: she reappears, sweeps, and the finisher's damage follows). It hits in the skill range she had (keys
+        // kept: the engine takes the skill's range off after onEnd).
+        const keys = [...skillKeys(unit)];
+        unit.atkCd = Math.max(unit.atkCd || 0, END_CLIP);
+        battle.after(END_HIT, () => {
+          if (!live(unit)) return;
+          unit.mem.dgbFinale = true; // the finisher is part of the skill (talent at 100 %, module +10 %)
+          try { slash(battle, unit, num(bb.e_atk_scale_end, 1), keys, 'finale'); } finally { unit.mem.dgbFinale = false; }
+          pull(battle, unit, num(bb.e_force), true, keys);
+        }, { owner: unit });
       },
     },
     talents: [

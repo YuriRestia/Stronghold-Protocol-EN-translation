@@ -6,6 +6,16 @@
   default look and her outfit. Before, every slash restarted it and cut it after a moment, so only its first slash
   ever showed, and once no enemy was left in reach she kept dashing with no effect at all.
 - The finisher no longer draws an extra gold burst on top of the game's own finisher effect.
+- Her dark afterimages during the dash now stand upright as in the game. Before, they lay sideways on the ground.
+- After the dash she now plays her finisher animation: she reappears, sweeps, and the finisher hits a third of a second
+  in. Her next attack waits until the animation ends, as in the game. Before, the finisher hit as the dash ended and her
+  next attack cut the animation off, so it never showed [src: data/assets.json Skill_3_End 0.333 / 1.567 s].
+
+### Particle effects that turn in 3D
+
+- Official effects whose particles are turned in 3D now show at the game's angle. This touches 494 effects across many
+  operators and enemies, such as Thorns the Lodestar, Ascalon, Astgenne the Lightchaser, Irene, Dusk, Lemuen and Mudrock [src: work count of
+  the extracted effects, 2026-12-13].
 
 ### Degenbrecher's missing sounds
 

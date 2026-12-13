@@ -273,12 +273,15 @@ describe('kit hits of a skill without an attack event (R13)', () => {
     assert.equal(count(spawned, 'slash_cast'), 1, 'not restarted by each slash');
     const held = handles.filter((h) => h.key === 'slash_cast');
     assert.equal(held.every((h) => h.alive), true, 'held past the 0.6 s cast stop while the skill lasts');
-    assert.equal(w.simFx('finale', 5, 10, { id: 1 }), true, 'the finisher is the skill\'s EndAttack (FX_COVER)');
-    w.damage(a, 'phys', null, 2);
     w.skill(u, false);
     assert.equal(held.every((h) => !h.alive), true, 'stopped at the skill\'s end');
-    assert.equal(count(spawned, 'end_cast'), 1);
-    assert.equal(count(spawned, 'end_hit'), 1);
+    assert.equal(count(spawned, 'end_cast'), 1, 'the EndAttack\'s rows as Skill_3_End starts');
+    assert.equal(count(spawned, 'end_hit'), 0, 'no hit before its strike');
+    frame(0.333);
+    assert.equal(w.simFx('finale', 5, 10, { id: 1, n: 1 }), true, 'the finisher\'s strike is the EndAttack\'s (no procedural blast)');
+    w.damage(a, 'phys', null, 2);
+    frame();
+    assert.equal(count(spawned, 'end_hit'), 1, 'its hit on the damage of the strike');
     // a dash with nobody left to slash still shows the cast; a second activation plays it once more
     frame();
     w.skill(u, true);

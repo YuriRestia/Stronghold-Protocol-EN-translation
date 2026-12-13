@@ -35,6 +35,9 @@ const colorFixed = (c) => !!c && ((c.a && c.a.fixed) || (c.b && c.b.fixed));
 export function gpuParticlesOk(ps, r) {
   if (!r || r.mode === 'mesh' || r.streams) return false;
   const def = ps.def;
+  // (fork) a billboard turned in 3D (X / Y rotation: 3D start rotation, or rotation over lifetime per axis) is built on
+  // the CPU (geom.js), which turns the quad in its alignment frame
+  if (def.rot3D || def.rotation?.sep || def.rotBySpeed?.sep) return false;
   return !colorFixed(def.color) && !(def.colorBySpeed && colorFixed(def.colorBySpeed.c));
 }
 

@@ -876,11 +876,20 @@ test('锏: S3 = 10 slashes (180 % ×1.6 talent) on ≤5 enemies + a 300 % finish
   assert.ok(h.runUntil(() => u.skill.active, 10));
   const t = h.hooksOf('skillStart').find((c) => c.unit === u).t;
   h.runUntil(() => !u.skill.active, 10);
-  const slashes = h.dmg.filter((d) => d.src === u.id && d.tags.includes('slash'));
+  const end = h.b.time;
+  const mine = (f) => h.dmg.filter((d) => d.src === u.id && f(d));
+  assert.equal(mine((d) => d.tags.includes('slash')).length, 10 * 2, 'the finisher waits for its strike in Skill_3_End');
+  // (fork) the finisher is the client's EndAttack: it strikes at Skill_3_End's OnAttack, 0.333 s in, and her next
+  // attack waits for the clip's end, 1.567 s [src: data/assets.json chars.char_4116_blkkgt spine Skill_3_End]
+  h.runUntil(() => mine((d) => d.tags.includes('slash')).length >= 11 * 2, 1);
+  assert.ok(near(h.b.time - end, 0.333, 0.05), `the finisher 0.333 s after the slashes (${(h.b.time - end).toFixed(3)})`);
+  h.runUntil(() => mine((d) => d.attack && d.t > end).length > 0, 3);
+  assert.ok(h.b.time - end >= 1.567 - 1e-6, `no attack before Skill_3_End is over (${(h.b.time - end).toFixed(3)})`);
+  const slashes = mine((d) => d.tags.includes('slash'));
   assert.equal(slashes.length, 11 * 2, '10 slashes + finisher on 2 enemies');
   assert.ok(near(slashes[0].amount, u.s.atk * bb.d_atk_scale * t0.atk_scale, 1e-3));
   assert.ok(near(slashes.at(-1).amount, u.s.atk * bb.e_atk_scale_end * t0.atk_scale, 1e-3));
-  assert.ok(near(h.b.time - t, 10 * bb.d_hit_interval, 0.05));
+  assert.ok(near(end - t, 10 * bb.d_hit_interval, 0.05));
   const far = enemyAt(h, 'enemy_dummy2');
   assert.ok(far.x < 7 - 0.4, 'pulled toward her');
   assert.ok(h.hooksOf('statusApplied').some((c) => c.status === 'tremble'), '战栗');
@@ -1090,7 +1099,7 @@ test('锏: the S3 finisher (and its pull) uses the skill range, not her normal 1
   const u = h.unit('chess_char_6_19_a');
   assert.ok(h.runUntil(() => u.skill.active, 10));
   h.runUntil(() => !u.skill.active, 10);
-  h.step();
+  h.run(0.4);   // (fork) the finisher strikes 0.333 s into Skill_3_End
   const heavy = enemyAt(h, 'enemy_heavy');
   assert.ok(near(heavy.y, 12) && near(heavy.x, 5), 'too heavy to be pulled (mass 10)');
   const hits = h.dmg.filter((d) => d.src === u.id && d.tgt === heavy.id && d.tags.includes('slash'));

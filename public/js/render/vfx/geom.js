@@ -93,6 +93,7 @@ const _c4 = [1, 1, 1, 1], _d4 = [1, 1, 1, 1], _e4 = [1, 1, 1, 1];
 const c01 = (v) => (v > 1 ? 1 : v < 0 ? 0 : v);
 const _p = [0, 0, 0], _q = [0, 0, 0, 1], _v = [0, 0, 0], _w = [0, 0, 0];
 const _ax = [0, 0, 0], _ay = [0, 0, 0], _az = [0, 0, 0];
+const DEG_R = 180 / Math.PI;
 const _s = new Float32Array(16);
 const _idx = [];
 
@@ -338,9 +339,29 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
         } else { X0 = R[0]; X1 = R[1]; X2 = R[2]; Y0 = U[0]; Y1 = U[1]; Y2 = U[2]; }
         // roll
         const a = ROLL_SIGN * ps.rz[i] * mirror;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        const rx0 = ca * X0 + sa * Y0, rx1 = ca * X1 + sa * Y1, rx2 = ca * X2 + sa * Y2;
-        const ry0 = -sa * X0 + ca * Y0, ry1 = -sa * X1 + ca * Y1, ry2 = -sa * X2 + ca * Y2;
+        let rx0, rx1, rx2, ry0, ry1, ry2;
+        const tx = ps.rx[i], ty = ps.ry[i];
+        if ((tx || ty) && align !== 'horizontal' && align !== 'vertical') {
+          // (fork, 2026-12-13) a particle turned in 3D (3D start rotation, rotation over lifetime per axis): Unity turns a
+          // billboard by all three angles, not by its roll alone [src: Unity 2021.3 Scripting API
+          // ParticleSystem.MainModule.startRotation3D — its example turns a billboard by X / Y / Z]. The quad turns in
+          // its alignment frame (X, Y, N = X × Y) by the Euler rotation of the negated angles, the roll's sign above
+          // (ROLL_SIGN) for all three; a mirrored effect reflects Y and Z. With the X / Y rotation dropped, 锏 S3's
+          // afterimages (blkkgt_skill_03_start_01 `shadow`: Y 90°, Z 90°) lay sideways on the ground where the client
+          // stands them upright (the user's reference footage, 2026-12-13); the negated set is the one of the
+          // conventions tried that stands them head up.
+          const NX = X1 * Y2 - X2 * Y1, NY = X2 * Y0 - X0 * Y2, NZ = X0 * Y1 - X1 * Y0;
+          quatEuler(ROLL_SIGN * tx * DEG_R, ROLL_SIGN * ty * mirror * DEG_R, a * DEG_R, _q);
+          const qx = _q[0], qy = _q[1], qz = _q[2], qw = _q[3];
+          const c00 = 1 - 2 * (qy * qy + qz * qz), c10 = 2 * (qx * qy + qw * qz), c20 = 2 * (qx * qz - qw * qy);
+          const c01 = 2 * (qx * qy - qw * qz), c11 = 1 - 2 * (qx * qx + qz * qz), c21 = 2 * (qy * qz + qw * qx);
+          rx0 = X0 * c00 + Y0 * c10 + NX * c20; rx1 = X1 * c00 + Y1 * c10 + NY * c20; rx2 = X2 * c00 + Y2 * c10 + NZ * c20;
+          ry0 = X0 * c01 + Y0 * c11 + NX * c21; ry1 = X1 * c01 + Y1 * c11 + NY * c21; ry2 = X2 * c01 + Y2 * c11 + NZ * c21;
+        } else {
+          const ca = Math.cos(a), sa = Math.sin(a);
+          rx0 = ca * X0 + sa * Y0; rx1 = ca * X1 + sa * Y1; rx2 = ca * X2 + sa * Y2;
+          ry0 = -sa * X0 + ca * Y0; ry1 = -sa * X1 + ca * Y1; ry2 = -sa * X2 + ca * Y2;
+        }
         const kx = sx * fx * mirror, ky = sy * fy;
         ax0 = rx0 * kx; ax1 = rx1 * kx; ax2 = rx2 * kx;
         ay0 = ry0 * ky; ay1 = ry1 * ky; ay2 = ry2 * ky;
