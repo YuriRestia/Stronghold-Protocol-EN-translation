@@ -159,13 +159,11 @@ alone (§37.124).
 
 A clip that paints every slot with one colour key of white at alpha 0, on a skeleton whose setup pose is opaque and that still has another clip, is drawn at the setup alpha (`render/spine.js restoreFlatHiddenAlpha`, before the mesh is built). 卡尔顿 (`token_10073_morphs_ghost`) is the extracted case: Idle, Attack, Start and Die are that key on all 31 slots, Default (duration 0) is already opaque, and the bone curves still move. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes output alpha as texture alpha times vertex alpha, and the Front renderer has `pmaVertexColors` on, so those keys would upload a zero vertex colour and the body would draw no pixels; a blocking summon nobody can see is no use, so (upstream round 96) it is drawn at the setup alpha. (fork, 2026-12-12) In the game that model really draws nothing: the client's Spine runtime applies those keys as written (CN GameAssembly.dll `SkeletonBinary.ReadAnimation` RVA 0x64415F0, `ColorTimeline.Apply` RVA 0x642F970) and the token's SpineAnimator plays Idle, Attack and Start (CN btl_pfb_tokens_6, `DefaultSkin._animations`); `SpineAnimator._ResetSetAlphaInFirstFrame` (MoveNext RVA 0x64E790) only writes the whole skeleton's `Skeleton.a`. Its body is an effect: the token's common ability `PassiveBuffAbility` holds `morphs_ghost_t_1[guard]`, whose `overrideEffectKey` `token_10073_morphs_ghost_01` is a looping, owner-held prefab of sprite-sheet ghosts (`fx_allow_1024_object_morphs_01`); its `SwitchableMultiEffectByBuffStackCnt` swaps it for `_02` (two ghosts) at one stack of Morpheus's `morphs_t_1[upgrade]` and `_03` (three) from two — a count the game never reaches: that buff is STACK with `maxStackCnt` 1 (kits/ops/op-morphs.js `MAX_STACKS`), so `_03` stays unused —, pausing the original and playing `morphs_ghost_start_01` at each change, read every 0.2 s (CN btl_pfb_fx_token_3; GameAssembly `_UpdateEffectWithBuffStackCnt` RVA 0x12D2370). The talents runtime plays that loop (`render/vfx/talentfx.js`: `_stackSwap` by the count op-morphs.js puts on b.snap `fxs`, `morphs_t_1[upgrade]` with the count as its look), and while it plays the model is posed but not drawn (`render/units.js bodyOff`: the actor's `flatHidden` mark and the view's `officialBody`); the setup alpha stays the fallback with 官方特效 off or the effects not installed. Its death: the prefab's Character `_useSpecificDeadAnim` 1 plays the animator's Die key — `Default`, 0 s — and sets the recycle delay to that clip's length, and the death colour tween runs only without that flag (GameAssembly `DeadState.OnEnter` RVA 0xAE12D0, `_PlayAnimation` RVA 0xAE1610), so the 卡尔顿 is gone at once and only its `_deadEffect` `morphs_ghost_start_01` shows; a view that died with its model given way (`deadBodyOff`) stays hidden and leaves on the next frame. A one-slot model is left alone (战术锚点's Idle hides its only attachment and the manifest plays Default). A slot born transparent, and a real fade (two keys, or one form such as `enemy_1269_nhfly` Die_2), stay as authored.
 
-(fork, 2026-12-13) Clip crossfades: a model whose official crossfade has been read from the client blends every clip
-change by it (`render/spine.js OFFICIAL_MODEL_MIX`, by the skeleton file's name; the client's battle SpineAnimator
-passes no mix of its own), the others by the fork's fixed blends (`defaultMix` 0.12, 0.05–0.15 per call). 锏 (her
-default model and her outfit): 0 — her Skill_3_Begin (0.267 s) plays out and Skill_3_Loop hides her body as the
-slashes start; the 0.12 s blend had started the Loop 0.117 s early, before any slash [src: official CN
-chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets: defaultMix 0, no pairs]. Reading
-every model's crossfade is the parked per-model mix task.
+(fork, 2026-12-13) Clip crossfades come from each model's official data: the paragraph after the enemy attack cast
+below. 锏 (her default model and her outfit) is one of the models that cut (0): her Skill_3_Begin (0.267 s) plays out
+and Skill_3_Loop hides her body as the slashes start; the fork's 0.12 s blend had started the Loop 0.117 s early,
+before any slash [src: official CN chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets:
+defaultMix 0, no pairs; data/spine-mix.json].
 
 Enemy skill clips (§35.19, §35.48): a sim ['cast', id, slot] swaps the unit's `skill` role to its slot's clip
 (`anims.skills[slot]`, `UnitView.setSkillSlot`), which the SKILL anim code right after plays. A slot marked `strike` is an
@@ -190,6 +188,27 @@ frame until rest or the next cast, as the official enemy prefabs play their atta
 SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into its wind-up frames at the end of each
 attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
 `SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
+
+(fork, 2026-12-13) Clip crossfades are the model's own (`render/spinemix.js`, `data/spine-mix.json`). The client blends
+two clips of a model by its SkeletonDataAsset: `defaultMix` and the pair table (`fromAnimation` / `toAnimation` /
+`duration`); its battle SpineAnimator passes no time of its own — PlayAnimation sets clips through
+SkeletonAnimation.AnimationName / AnimationState.SetAnimation, and AnimationState.NewTrackEntry takes the pair's time,
+else defaultMix [src: CN GameAssembly.dll 2026-11-24 RVA 0x645F30, 0x642A8A0]. Most models cut (defaultMix 0), some
+blend 0.1 or 0.2 s, a few have pairs (陈's Front Skill_3 → Skill_End_3 at 0; her Back has none: a face's model is read
+from the battle prefab's Front / Back renderer). `tools/local-extract/spine_mix.py` writes every manifest model's
+values from the local client, keyed by the skeleton's stem plus `/front` / `/back` (`mixKey`); the field view loads the
+table with the manifests (`loadSpineMix`), and `SpineActor` puts it into its AnimationStateData (`applyMix`) and drops
+the fork's fixed blends (0.12 default, 0.05–0.15 per call) for that model; `mix: 0` stays a cut (the deploy clip, the
+re-pose of `syncFormPose`). A model the table does not list (a plugin's, one added after the last run, or a load that
+failed) keeps the fork's blends. Not reproduced: a prefab's `CustomMixAnimSetting` (SpineAnimator `_mixSettings`) plays
+an in-between clip between two named clips (SetAnimation of the mix clip, then AddAnimation of the target:
+TryApplyCustomMixAnimSettings RVA 0x647830): 314 battle prefab objects carry such settings — operators' DefaultSkin
+(Nearl the Radiant Knight's Idle → Attack_Loop through Attack_Begin), outfits, summons, enemies (take-off / land) —
+[src: `spine_mix.py --report`, CN client 2026-11-24]; the fork's own begin / end roles play many of those clips
+[unverified]. The
+crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) runs only for a model on the fork's blends: the
+client has none, and the models it was written for (伊内丝 and both her outfits) cut between clips officially
+(defaultMix 0) [src: data/spine-mix.json char_4087_ines*] (user, 2026-12-13: "ok, do it").
 
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens

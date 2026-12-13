@@ -8,7 +8,8 @@
 //              assets — the art manifest —, local-assets / local-fx — this machine's extracted art and official
 //              effects —, emotes, avatars — the profile icons —, (fork) clip-bounds — the impostor boxes of the art on disk —,
 //              (fork) dyn-card-framing / card-art-framing / dyn-card-background — the wide room cards' framing of their
-//              art and their home backgrounds, read only by the room cards, ui/dynCards.js)
+//              art and their home backgrounds, read only by the room cards, ui/dynCards.js), (fork) spine-mix — the
+//              models' official clip crossfades, read only by the battle renderer, render/spinemix.js)
 //
 // Until rooms can choose gameplay plugins (P1c) it is the identity of every room — a room's cosmetic plugins change no
 // battle, so they leave it (DESIGN §32.3): welcome.content, room.state.content, /healthz
@@ -29,7 +30,7 @@ import { CONTENT_HASH_VERSION, contentHashOf, simHashOf } from '../../shared/plu
 
 /** data/*.json files that only the browser's presentation reads (never part of `cs`). */
 export const PRESENTATION_DATA = Object.freeze(['assets', 'local-assets', 'local-fx', 'emotes', 'avatars', 'clip-bounds',
-  'dyn-card-framing', 'card-art-framing', 'dyn-card-background']);
+  'dyn-card-framing', 'card-art-framing', 'dyn-card-background', 'spine-mix']);
 /** server/sim files that are never served (lower-case; static.js SIM_PRIVATE). */
 const SIM_PRIVATE = new Set(['nodedata.js']);
 const noopLog = { info() {}, warn() {}, error() {}, debug() {} };

@@ -53,6 +53,7 @@
 // while it runs.
 
 import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+import { officialMix, applyMix } from './spinemix.js';
 
 const clampN = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /** (fork) The clip scale cap of an attack ability (`_maxAnimScale`) when the unit's data has none: SpineActor.abilitySpeed. */
@@ -398,23 +399,6 @@ function slotTimelines(anim) {
  *  clip draws now swaps one body for another (伊内丝's 'boc' outfit) and is cut. [ASSUMED] the values. */
 export const MIX_GUARD_PAD = Object.freeze({ min: 40, share: 0.08, swapMin: 12, swapShare: 0.4 });
 
-/**
- * (fork, 2026-12-13) Official clip crossfades read from the client, by the model's skeleton file name (the stem of its
- * manifest entry's `skel`): its SkeletonDataAsset's `defaultMix` (seconds), a model with no pair mixes. The other models
- * keep the fork's fixed blends: reading every model's is the parked per-model mix task (2026-11-28). 锏: her Skill_3_Begin
- * (0.267 s) plays out before Skill_3_Loop hides her body, as the slashes start; the fork's 0.12 s blend started the
- * Loop 0.117 s early, before any slash [src: official CN chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab
- * SkeletonDataAssets (char_4116_blkkgt_SkeletonData, char_4116_blkkgt_witch#5_SkeletonData): defaultMix 0, no
- * fromAnimation / toAnimation pairs; the user's reference footage, 2026-12-13].
- */
-export const OFFICIAL_MODEL_MIX = Object.freeze({ char_4116_blkkgt: 0, char_4116_blkkgt_witch_5: 0 });
-
-/** The official crossfade of a manifest Spine entry's model (OFFICIAL_MODEL_MIX), else null. */
-export function officialModelMix(entry) {
-  const m = /([^/]+)\.skel$/.exec(String(entry?.skel || ''));
-  const v = m ? OFFICIAL_MODEL_MIX[m[1]] : undefined;
-  return Number.isFinite(v) ? v : null;
-}
 
 /** The scratch skeleton of a bounds record (made on demand, dropped once its queued clips are sampled). */
 function scratchSkeleton(rec) {
@@ -809,12 +793,17 @@ export class SpineActor {
       if (orig) sp.createGraphics = (slot, att) => { const g = orig(slot, att); if (!this.clipOn && slot.clippingContainer) { slot.clippingContainer.mask = null; g.renderable = false; } return g; };
     }
     /**
-     * (fork, 2026-12-13) A model whose official crossfade has been read from the client (OFFICIAL_MODEL_MIX, by its
-     * skeleton file's name) blends every clip change by that time — the client's battle SpineAnimator passes none of
-     * its own — instead of the fork's fixed blends (0.12 here, 0.06–0.15 per call below).
+     * (fork, 2026-12-13) The model's official crossfade (render/spinemix.js, data/spine-mix.json): its SkeletonDataAsset's
+     * defaultMix and pair mixes, which every clip change takes in the client — its battle SpineAnimator passes no time
+     * of its own [src: CN GameAssembly.dll SpineAnimator.PlayAnimation RVA 0x645F30, AnimationState.NewTrackEntry
+     * RVA 0x642A8A0]. Such a model drops the fork's fixed blends (0.12 here, 0.05–0.15 per call: `_play`); a model the
+     * table does not list keeps them.
      */
-    this.officialMix = officialModelMix(entry);
-    try { this.spine.stateData.defaultMix = this.officialMix ?? 0.12; } catch { /* ignore */ }
+    this.officialMix = officialMix(entry);
+    try {
+      if (this.officialMix) applyMix(this.spine.stateData, this.officialMix);
+      else this.spine.stateData.defaultMix = 0.12;
+    } catch { /* ignore */ }
     this.base = 'idle';
     this.mode = 'base';           // base | attack | skillBegin | deploy | die | stun | change
     this.endClip = null;          // setForm's closing clip, played as a change clip once the clock reaches endAt,
@@ -1035,8 +1024,10 @@ export class SpineActor {
     const e = st.setAnimation(track, name, loop);
     if (e) {
       e.timeScale = timeScale;
-      if (this.officialMix != null) e.mixDuration = this.officialMix;
-      else if (mix != null) e.mixDuration = mix;
+      // with the official crossfade (officialMix) the entry keeps what AnimationStateData gave it, as in the client;
+      // `mix: 0` stays: the deploy clip (a fresh model's first clip, which the client starts with no mix either) and
+      // the re-pose of an immediate form switch (syncFormPose), which the client has no clip change for
+      if (mix != null && !(this.officialMix && mix > 0)) e.mixDuration = mix;
       if (start) e.trackTime = start;
     }
     this.current = name;
@@ -1854,7 +1845,9 @@ export class SpineActor {
     }
     if (this.clipped && !this.clipOn) this._eyeMaskFallback();
     this.mixRect = null;
-    if (!this.frozen) this._mixGuard();
+    // (fork, 2026-12-13) only for a model on the fork's own blends: a model with its official crossfade
+    // (officialMix) blends as the client does, which has no such guard
+    if (!this.frozen && !this.officialMix) this._mixGuard();
     this._applied = true;
     this._appliedTint = this.spine.tint;
   }
@@ -1925,6 +1918,9 @@ export class SpineActor {
    * A crossfade that mostly draws slots no outgoing clip draws (MIX_GUARD_PAD.swap*) is cut too: the 'boc' outfit's
    * attack swaps to a second body rig whose bones wait 900 units up and to her left while hidden, so the attack's
    * crossfade drew that body dashing in from there.
+   * (fork, 2026-12-13) Only a model on the fork's own blends runs it (no `officialMix`: a plugin's, one the crossfade
+   * table does not list yet): the client has no such guard, and the models it was written for cut between clips
+   * officially (伊内丝 and both outfits: defaultMix 0, data/spine-mix.json), so they never crossfade now.
    * `mixRect` is then what the crossfade draws ([x0, y0, x1, y1], null without one): render/units.js draws the model
    * directly while it leaves the impostor box (a blend of two poses can pass outside both). No guard while a mixed clip
    * is not measured.

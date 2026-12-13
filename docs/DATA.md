@@ -789,6 +789,18 @@ may tag other keywords — 元素损伤 lists the five 损伤). Keys sorted. A t
 each client's `termDescriptionDict`; keywords a client lacks fall back to `tools/i18n/fallback-remake[.<code>].json`
 (docs/I18N.md §2), else to the Chinese.
 
+## 20. `spine-mix.json` — official clip crossfades per model (fork) — `{ models, missing }`
+
+Not built by `tools/build-data.mjs`: `tools/local-extract/spine_mix.py` writes it from a local client (CN install),
+for every Spine model of `data/assets.json` and `data/local-assets.json`. `models[key]` is the model's SkeletonDataAsset
+`defaultMix` in seconds, or `[defaultMix, [[from, to, seconds], …]]` with its pair mixes; `key` is the skeleton file's
+stem plus `/front` or `/back` when the file sits in such a folder (an operator's Front and Back skeletons share a
+name and may differ). `missing` names the models the client did not settle. Rerun the script after a client update
+or when the manifest gains models (new outfits); `test/render/spine-mix.test.js` fails while a manifest model is in
+neither list. Used by `public/js/render/spinemix.js` (DESIGN client §9) only: the server never loads it
+(`server/data.js UNLOADED_DATA`) and it is presentation data, outside a content set's `cs`
+(`server/plugins/identity.js PRESENTATION_DATA`).
+
 ## Plugin compact metadata (0.3.1)
 
 Plugin records may carry optional `origin` (official charId/chessId provenance) and `assets.voice` (voice bank ID).
