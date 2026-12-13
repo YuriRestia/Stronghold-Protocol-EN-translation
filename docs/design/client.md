@@ -206,8 +206,9 @@ TryApplyCustomMixAnimSettings RVA 0x647830): 314 battle prefab objects carry suc
 (Nearl the Radiant Knight's Idle → Attack_Loop through Attack_Begin), outfits, summons, enemies (take-off / land) —
 [src: `spine_mix.py --report`, CN client 2026-11-24]; the fork's own begin / end roles play many of those clips
 [unverified]. The
-crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) still acts during a crossfade; with official
-times it meets fewer of them.
+crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) runs only for a model on the fork's blends: the
+client has none, and the models it was written for (伊内丝 and both her outfits) cut between clips officially
+(defaultMix 0) [src: data/spine-mix.json char_4087_ines*] (user, 2026-12-13: "ok, do it").
 
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens

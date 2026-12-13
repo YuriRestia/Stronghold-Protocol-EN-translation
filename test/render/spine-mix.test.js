@@ -89,6 +89,20 @@ describe('SpineActor with the official crossfade', () => {
     assert.equal(a.spine.state.tracks[0].mixDuration, 0);
   });
 
+  test('the crossfade guard runs only for a model on the fork blends (the client has none)', () => {
+    const runs = (models, skel) => {
+      setSpineMix({ models });
+      const a = actor(skel);
+      let n = 0;
+      a._mixGuard = () => { n++; };
+      a.update(1 / 60);
+      return n;
+    };
+    assert.equal(runs({ 'm/front': 0.2 }, '/assets/spine/op/m/front/m.skel'), 0, 'official mix: no guard');
+    assert.equal(runs({ 'm/front': 0 }, '/assets/spine/op/m/front/m.skel'), 0, 'official cut: no guard');
+    assert.equal(runs({}, '/assets/spine/op/n/front/n.skel'), 1, 'fork blends: the guard');
+  });
+
   test('a model the table does not list keeps the fork blends (0.12 default, the per-call times)', () => {
     setSpineMix({ models: {} });
     const a = actor('/assets/spine/op/n/front/n.skel');

@@ -1845,7 +1845,9 @@ export class SpineActor {
     }
     if (this.clipped && !this.clipOn) this._eyeMaskFallback();
     this.mixRect = null;
-    if (!this.frozen) this._mixGuard();
+    // (fork, 2026-12-13) only for a model on the fork's own blends: a model with its official crossfade
+    // (officialMix) blends as the client does, which has no such guard
+    if (!this.frozen && !this.officialMix) this._mixGuard();
     this._applied = true;
     this._appliedTint = this.spine.tint;
   }
@@ -1916,6 +1918,9 @@ export class SpineActor {
    * A crossfade that mostly draws slots no outgoing clip draws (MIX_GUARD_PAD.swap*) is cut too: the 'boc' outfit's
    * attack swaps to a second body rig whose bones wait 900 units up and to her left while hidden, so the attack's
    * crossfade drew that body dashing in from there.
+   * (fork, 2026-12-13) Only a model on the fork's own blends runs it (no `officialMix`: a plugin's, one the crossfade
+   * table does not list yet): the client has no such guard, and the models it was written for cut between clips
+   * officially (伊内丝 and both outfits: defaultMix 0, data/spine-mix.json), so they never crossfade now.
    * `mixRect` is then what the crossfade draws ([x0, y0, x1, y1], null without one): render/units.js draws the model
    * directly while it leaves the impostor box (a blend of two poses can pass outside both). No guard while a mixed clip
    * is not measured.

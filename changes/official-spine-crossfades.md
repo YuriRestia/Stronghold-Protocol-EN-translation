@@ -3,6 +3,7 @@
 ### Animation blends as in the game
 
 - Every operator, outfit, summon and enemy now blends from one animation into the next exactly as long as the game does, read from each model's own data: most models switch at once (1396 of 1431), some blend for 0.1 or 0.2 seconds, and a few blend only between certain animations (Exusiai's idle and attack, Texas's attack loop and idle) [src: data/spine-mix.json, from the CN client's SkeletonDataAssets]. Before, every unit blended a fixed 0.05 to 0.15 seconds, which softened hits and let some bodies drift into their next pose early.
+- Models that blend in the game (0.1 or 0.2 seconds) now play the whole blend: the fork no longer hides parts of the body or cuts the blend short during it, a fix it only needed for its own fixed blends [src: data/spine-mix.json; public/js/render/spine.js _mixGuard].
 
 Kind: player
 
