@@ -183,6 +183,26 @@ SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into 
 attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
 `SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
 
+(fork, 2026-12-13) Clip crossfades are the model's own (`render/spinemix.js`, `data/spine-mix.json`). The client blends
+two clips of a model by its SkeletonDataAsset: `defaultMix` and the pair table (`fromAnimation` / `toAnimation` /
+`duration`); its battle SpineAnimator passes no time of its own — PlayAnimation sets clips through
+SkeletonAnimation.AnimationName / AnimationState.SetAnimation, and AnimationState.NewTrackEntry takes the pair's time,
+else defaultMix [src: CN GameAssembly.dll 2026-11-24 RVA 0x645F30, 0x642A8A0]. Most models cut (defaultMix 0), some
+blend 0.1 or 0.2 s, a few have pairs (陈's Front Skill_3 → Skill_End_3 at 0; her Back has none: a face's model is read
+from the battle prefab's Front / Back renderer). `tools/local-extract/spine_mix.py` writes every manifest model's
+values from the local client, keyed by the skeleton's stem plus `/front` / `/back` (`mixKey`); the field view loads the
+table with the manifests (`loadSpineMix`), and `SpineActor` puts it into its AnimationStateData (`applyMix`) and drops
+the fork's fixed blends (0.12 default, 0.05–0.15 per call) for that model; `mix: 0` stays a cut (the deploy clip, the
+re-pose of `syncFormPose`). A model the table does not list (a plugin's, one added after the last run, or a load that
+failed) keeps the fork's blends. Not reproduced: a prefab's `CustomMixAnimSetting` (SpineAnimator `_mixSettings`) plays
+an in-between clip between two named clips (SetAnimation of the mix clip, then AddAnimation of the target:
+TryApplyCustomMixAnimSettings RVA 0x647830): 314 battle prefab objects carry such settings — operators' DefaultSkin
+(Nearl the Radiant Knight's Idle → Attack_Loop through Attack_Begin), outfits, summons, enemies (take-off / land) —
+[src: `spine_mix.py --report`, CN client 2026-11-24]; the fork's own begin / end roles play many of those clips
+[unverified]. The
+crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) still acts during a crossfade; with official
+times it meets fewer of them.
+
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
 (≤ 520 px tall), the briefing's step name may wrap, its header grows, and the 机变 timing line sits below its title.

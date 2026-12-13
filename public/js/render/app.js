@@ -168,6 +168,7 @@ import { loadBoardArt } from './boardArt.js';
 import { recordError } from '../diag.js';
 import { createSpineGpu } from './spinegpu.js';
 import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor } from './spine.js';
+import { loadSpineMix } from './spinemix.js';
 import { ModelWarmer } from './warm.js';
 import { stepBakes, bakeStats } from './spinebake.js';
 /** (fork) ms of each frame spent baking clips (render/spinebake.js stepBakes). */
@@ -240,7 +241,8 @@ export async function createFieldView(host, options = {}) {
   const packPromise = needNow(artListed.then((ok) => (ok ? Promise.resolve(assets.ready ? assets.ready() : null).catch(() => null).then(() => loadBoardPack(assets)) : null)).catch(() => null));
   // the manifest, and the optional local-art manifest in parallel: unit views pick an enemy's local-client model by it
   // (assets.js spineEntry, DESIGN §13 — 灼热源石虫 / 炽焰源石虫); absent or slow, they draw the web models
-  await withTimeout(Promise.all([assets.ready ? assets.ready() : null, assets.local ? assets.local() : null]
+  // (fork) and the models' official crossfades (render/spinemix.js): a model built without them keeps the fork's blends
+  await withTimeout(Promise.all([assets.ready ? assets.ready() : null, assets.local ? assets.local() : null, loadSpineMix()]
     .map((p) => Promise.resolve(p).catch(() => {}))), 4000, signal);
   signal?.throwIfAborted();
   // web fonts for the bitmap damage numbers / tier chips (never block long)

@@ -53,6 +53,7 @@
 // while it runs.
 
 import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+import { officialMix, applyMix } from './spinemix.js';
 
 const clampN = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /** (fork) The clip scale cap of an attack ability (`_maxAnimScale`) when the unit's data has none: SpineActor.abilitySpeed. */
@@ -790,7 +791,18 @@ export class SpineActor {
       const orig = typeof sp.createGraphics === 'function' ? sp.createGraphics.bind(sp) : null;
       if (orig) sp.createGraphics = (slot, att) => { const g = orig(slot, att); if (!this.clipOn && slot.clippingContainer) { slot.clippingContainer.mask = null; g.renderable = false; } return g; };
     }
-    try { this.spine.stateData.defaultMix = 0.12; } catch { /* ignore */ }
+    /**
+     * (fork, 2026-12-13) The model's official crossfade (render/spinemix.js, data/spine-mix.json): its SkeletonDataAsset's
+     * defaultMix and pair mixes, which every clip change takes in the client — its battle SpineAnimator passes no time
+     * of its own [src: CN GameAssembly.dll SpineAnimator.PlayAnimation RVA 0x645F30, AnimationState.NewTrackEntry
+     * RVA 0x642A8A0]. Such a model drops the fork's fixed blends (0.12 here, 0.05–0.15 per call: `_play`); a model the
+     * table does not list keeps them.
+     */
+    this.officialMix = officialMix(entry);
+    try {
+      if (this.officialMix) applyMix(this.spine.stateData, this.officialMix);
+      else this.spine.stateData.defaultMix = 0.12;
+    } catch { /* ignore */ }
     this.base = 'idle';
     this.mode = 'base';           // base | attack | skillBegin | deploy | die | stun | change
     this.endClip = null;          // setForm's closing clip, played as a change clip once the clock reaches endAt,
@@ -1011,7 +1023,10 @@ export class SpineActor {
     const e = st.setAnimation(track, name, loop);
     if (e) {
       e.timeScale = timeScale;
-      if (mix != null) e.mixDuration = mix;
+      // with the official crossfade (officialMix) the entry keeps what AnimationStateData gave it, as in the client;
+      // `mix: 0` stays: the deploy clip (a fresh model's first clip, which the client starts with no mix either) and
+      // the re-pose of an immediate form switch (syncFormPose), which the client has no clip change for
+      if (mix != null && !(this.officialMix && mix > 0)) e.mixDuration = mix;
       if (start) e.trackTime = start;
     }
     this.current = name;
