@@ -181,6 +181,9 @@ test('Mudrock S3 sleep: played scaled to the drawn body (BODY_SCALED_FX), the ro
   // Pramanix the Prerita's body effects, Lin's and Carnelian's talent shields, the shared defence bubble; bone-followed,
   // ground and skill-shield ones keep their size
   for (const k of ['sbell2_skill_03_buff_01', 'sbell2_idle', 'lin_buff_01', 'billro_beidong_buff_03', 'common_ignite_defense']) assert.ok(bodyScaled(k), k);
+  // (fork) 空弦's S3 gold ring, every look of hers; her bone-followed S3 aura keeps its size
+  for (const k of ['archet_buff_01_start', 'archet_buff_01_start_sale#14', 'archet_buff_01_start_shining#1']) assert.ok(bodyScaled(k), k);
+  assert.ok(!bodyScaled('archet_skill_03_buff') && !bodyScaled('archet_skill_03_start'));
   assert.ok(!bodyScaled('sbell2_skill_03_buff_02') && !bodyScaled('sbell2_skill_03_range') && !bodyScaled('lin_skill_03_buff_01') && !bodyScaled('billro_skill_02_buff_01'));
   assert.ok(Math.abs(BODY_FX_SCALE - UNIT.modelScale / 0.0027) < 1e-12, 'our body ÷ the client\'s (1/320 ÷ 0.0027 = 1.157)');
   const nodes = [

@@ -361,6 +361,29 @@ describe('an effect authored behind its unit is drawn under the units at order 0
     return out.map((e) => e.ground);
   };
 
+  test('(fork) a flat mesh near the feet goes under the units only at order 0: 空弦 S3\'s ring (order 1) stays over her', () => {
+    // archet_buff_01_start jakill_01: a flat Plane002 in the skeleton plane (the root's Graphic tilt, |normal z| ≈ 0.866)
+    // 0.42 up from her feet, m_SortingOrder 1; the units sort at 0, so the client draws it over her body
+    const PLANE = { positions: [-0.3, -0.2, 0, 0.3, -0.2, 0, -0.3, 0.25, 0, 0.3, 0.25, 0], uv0: [0, 0, 1, 0, 0, 1, 1, 1], submeshes: [[0, 1, 2, 1, 3, 2]] };
+    const ring = (order) => {
+      const nodes = [
+        { id: 0, name: 'root', parent: null, children: [1], active: true, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1],
+          behaviours: [{ class: 'ParticleEffect', enabled: true, fields: { _delayToPlay: 0, _delayToFinish: 0, _maxLifetime: -1, _isLoop: 1, _rotateType: 0, _spawnLocation: 1 } }] },
+        { id: 1, name: 'jakill_01', parent: 0, children: [], active: true, pos: [0, 0.42, 0], rot: [0, -1, 0, 0], scale: [2.33, 1.44, 2.33],
+          meshFilter: 'plane', meshRenderer: { m_Enabled: true, materials: [0], m_SortingOrder: order, m_SortingLayer: 0 } },
+      ];
+      const d = { format: 'fx-prefab', version: 1, key: 'ring', nodes, materials: [MAT], clips: [], textures: ['t'], meshes: [], refs: [], stats: {} };
+      const fx = new Effect(compileEffect(d), { seed: 1, lib: { mesh: (k) => (k === 'plane' ? PLANE : null) } });
+      fx.place({ pos: [0, 0, 0], groundZ: 0, rootRot: [-0.258819, 0, 0, 0.965926] });
+      fx.update(1 / 30);
+      const out = [];
+      fx.gather(cameraBasis(30, [0, -5, -8], 720, 0.7), (e) => out.push(e));
+      return out.map((e) => e.ground);
+    };
+    assert.deepEqual(ring(0), [true], 'order 0: sorts with the units, the flat rule puts it under them');
+    assert.deepEqual(ring(1), [false], 'order 1: drawn after every unit (before: under her, her body hid half the ring)');
+  });
+
   test('behindUnits: order 0 on the Default layer is behind only for an effect authored so', () => {
     assert.equal(behindUnits(0, 0, true), true);
     assert.equal(behindUnits(0, 0), false);

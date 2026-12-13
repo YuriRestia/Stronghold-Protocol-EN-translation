@@ -78,6 +78,10 @@ export const BODY_SCALED_FX = Object.freeze(new Set([
   // common_ignite_defense spawn 1]; their client scale [unverified]
   'lin_buff_01', 'lin_buff_02', 'billro_beidong_buff_01', 'billro_beidong_buff_02', 'billro_beidong_buff_03',
   'common_ignite_defense',
+  // (fork, 2026-12-13, the user: "scale that buff effect size up … For all outfits of hers") 空弦's S3 gold ring, FOOT, no
+  // FollowMountPoint [src: index.json prefabs archet_buff_01_start spawn 1]; the twins archet_buff_01_start_sale#14 /
+  // _shining#1 match through bodyScaled; her client scale [unverified]
+  'archet_buff_01_start',
 ]));
 /** The drawn body's size against the client's (1 with CLIENT_MODEL_SIZE on). */
 export const BODY_FX_SCALE = UNIT.modelScale / (0.01 * 0.27);
