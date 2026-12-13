@@ -367,6 +367,9 @@ export async function createFieldView(host, options = {}) {
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
   let frozen = false;
+  let manualRender = false;
+  let manualNow = 0;
+  let manualTargetT = null;
   // (fork) setLocalFeed({ oneClock }) (the dev sandbox): while it plays too, units step by the battle time the effects
   // stepped, not frame time × the estimated rate (which drifted from it at 0.1×: Dev 129's finding 6)
   let oneClock = false;
@@ -2259,7 +2262,7 @@ export async function createFieldView(host, options = {}) {
     sampledMs = 0;   // set again by this frame's stepClipBounds (a frame that skips it subtracts nothing next time)
     if (dtRaw < 0.25) { frameMs = frameMs * 0.9 + dtRaw * 1000 * 0.1; workMs = workMs * 0.9 + workRaw * 0.1; }
     fps = 1000 / Math.max(1, frameMs);
-    adaptLoad(dtRaw);
+    if (!manualRender) adaptLoad(dtRaw);
     vp.width = Math.max(1, host.clientWidth || 1); vp.height = Math.max(1, host.clientHeight || 1);
     clock += dt;
     if ((globalThis.devicePixelRatio || 1) !== lastDpr) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
@@ -2283,7 +2286,14 @@ export async function createFieldView(host, options = {}) {
       tiles.project(cam);
       updateBackdrop(clock);
       if (mode === 'battle') {
-        const renderT = frozen ? frozenStepT() : interp.update(now / 1000);
+        let renderT;
+        if (manualRender && Number.isFinite(manualTargetT)) {
+          const clamped = Number.isFinite(interp.newestT) ? Math.min(manualTargetT, interp.newestT) : manualTargetT;
+          interp.renderT = clamped;
+          renderT = clamped;
+        } else {
+          renderT = frozen ? frozenStepT() : interp.update(now / 1000);
+        }
         if (Number.isFinite(renderT)) {
           processEvents(renderT);
           const justEnded = presentation.update(renderT, interp.newestT, dt);
@@ -2461,6 +2471,43 @@ export async function createFieldView(host, options = {}) {
       frozen = !!on;
       if (!frozen) interp.lastNow = NaN;
       return true;
+    },
+    /** (fork, dev) Take over the render loop for deterministic fixed-timestep capture (stops Pixi's rAF ticker). */
+    setManualRender(on) {
+      if (destroyed) return false;
+      const next = !!on;
+      if (next === manualRender) return true;
+      manualRender = next;
+      manualTargetT = null;
+      if (manualRender) {
+        app.ticker.stop();
+        manualNow = performance.now();
+        lastNow = manualNow;
+      } else {
+        lastNow = performance.now();
+        interp.lastNow = NaN;
+        app.ticker.start();
+      }
+      return true;
+    },
+    /** (fork, dev) Advance one deterministic render frame by `realDtSec` (optionally pinning battle renderT) and draw it. */
+    stepRender(realDtSec, targetRenderT = null) {
+      if (destroyed || !manualRender) return null;
+      const stepSec = Math.max(0, Number(realDtSec) || 0);
+      manualNow += stepSec * 1000;
+      manualTargetT = Number.isFinite(targetRenderT) ? targetRenderT : null;
+      try {
+        frameBody(manualNow);
+      } finally {
+        manualTargetT = null;
+      }
+      if (typeof app.render === 'function') app.render();
+      else app.renderer?.render?.(app.stage);
+      return {
+        renderT: interp.renderT,
+        newestT: interp.newestT,
+        clock,
+      };
     },
     setLocalFeed(o) {
       const on = !!(o && o.on);
