@@ -43,6 +43,8 @@ export const LOOP_TTL = 8;
 export const WARM_MS = 2;
 
 /** Unity battle frame → board frame (x + 10, y + 9, −z) as a column-major matrix. */
+/** (fork) An outfit twin's base key (`mudrok_buff_03_start_wild#10` → `mudrok_buff_03_start`), else the key. */
+const twinBase = (k) => String(k || '').replace(/_[a-z0-9]+#\d+$/, '');
 const U2B = (() => { const m = mat4(); m[10] = -1; m[12] = 10; m[13] = 9; return m; })();
 
 /**
@@ -270,7 +272,10 @@ export class OfficialFx {
     for (const p of pausers) {
       for (const q of p.def.pauses) {
         if (p.time < q.delay) continue;
-        for (const fx of this.effects) if (fx !== p && fx.owner === p.owner && fx.def.key === q.key) fx.pausedBy = true;
+        // (fork, 2026-12-13) an outfit's twin (`<key>_<outfit>#<n>`) answers to its base key: the twins' pause lists name
+        // the base keys (泥岩's mudrok_buff_01_start_wild#10 → mudrok_buff_02_start / _03_start [src: index.json prefabs,
+        // PauseAnotherEffect `_effect`]), so an outfit drew every shield layer at once
+        for (const fx of this.effects) if (fx !== p && fx.owner === p.owner && (fx.def.key === q.key || twinBase(fx.def.key) === q.key)) fx.pausedBy = true;
       }
     }
   }

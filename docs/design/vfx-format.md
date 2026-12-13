@@ -1480,7 +1480,10 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   _layerOrder` asks for the loads), and until then none of the stack plays: `FxLibrary.def` answers null before a load
   as for a missing prefab, so the order used to be judged on the first frame and kept as none, and 泥岩 showed all
   three loops from her deploy whatever her layers (`_01`, the three-layer look, on top; the shield ball as the game
-  draws it only at 3 layers). An enemy keeps the whole stack while its barrier holds — 鼠王's and the 泥岩 boss's top variant until 'shieldBreak'
+  draws it only at 3 layers). An outfit's twin (`<key>_<outfit>#<n>`) is paused by its base key (`system.js
+  _pauseOthers`): the twins' PauseAnotherEffect lists name the base keys, so in every outfit (Rubble's
+  `mudrok_buff_02_start_wild#10` → `mudrok_buff_03_start`) the lower layers were never paused and all drew at once.
+  An enemy keeps the whole stack while its barrier holds — 鼠王's and the 泥岩 boss's top variant until 'shieldBreak'
   [ASSUMED: our barrier is one amount, the client's three parts of `dynamic` each, `mousek_shield[a]`–`[c]` /
   `enemy_mdrock_s_2[shield_a]`–`[c]`, which switch the variant as each part breaks]. One effect key on
   one spot plays once whichever binding wants it (a mode switch from one copy to another keeps it running); a prefab
