@@ -40,7 +40,8 @@ export class MatchPhases {
 
   maybeEndInfo() {
     if (this.phase !== PHASE.INFO_CHECK || this.setupVote || this._infoAdvanceTimer) return;
-    if (this.order.every((p) => p.isBot || p.left || p.infoReady)) {
+    // (fork) a disconnected player's Ready is not waited for (match/platform.js _allReady)
+    if (this._allReady(this.order, (p) => p.isBot || p.left || p.infoReady)) {
       this.setDeadline(0);
       this._infoAdvanceTimer = this.later(0, () => {
         this._infoAdvanceTimer = null;
@@ -142,6 +143,12 @@ export class MatchPhases {
     }
     const cur = this.players.get(this.draftTurn());
     if (cur && cur.botControlled) this.scheduleBandBot();
+    // (fork) a disconnected player: the timeout's strategy at once (match/platform.js _absentPick)
+    else if (cur && this._absentPick(cur)) {
+      this.later(0, () => {
+        if (this.phase === PHASE.BAND_DRAFT && token === this._turnToken && this._absentPick(cur)) this._applyBand(cur, this.timeoutBand(cur.playerId));
+      });
+    }
     this.markPublic();
   }
 

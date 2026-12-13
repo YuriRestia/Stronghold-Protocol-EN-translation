@@ -7,11 +7,12 @@ import { layerAllowanceOf } from '../../server/match/fields.js';
 const gd = { garrison: () => null, chess: () => ({ bonds: ['steadShip'], garrisonIds: [] }), bond: () => true };
 const player = (uniEquipId) => ({ units: [{ kind: 'chess', chessId: 'chess_diy_x', diy: { charId: 'c', skillIndex: 0, uniEquipId } }], bonds: { steadShip: {}, kjeragShip: {} } });
 
-test('Eunectes Z (+3 x 20), Phantom Z (+3 x 10), Siege W (50 Marvel) and Saileach W (no limit) add to the allowance', () => {
+test('Eunectes Z (+3 x 20), Phantom Z (+3 x 10), Siege W (50 Marvel), Saileach W (no limit) and Typhon V (8 Sign) add to the allowance', () => {
   assert.equal(layerAllowanceOf(player('uniequip_fishz_zumama'), gd).get('kjeragShip'), 60);
   assert.equal(layerAllowanceOf(player('uniequip_fishz_phatom'), gd).get('steadShip'), 30);
   assert.equal(layerAllowanceOf(player('uniequip_fishw_siege'), gd).get('miraShip'), 50);
   assert.equal(layerAllowanceOf(player('uniequip_fishw_sleach'), gd).get('kjeragShip'), Infinity);
+  assert.equal(layerAllowanceOf(player('uniequip_fishv_typhon'), gd).get('kjeragShip'), 8);
 });
 
 test('a module without stack gains, an official module and no module add nothing', () => {

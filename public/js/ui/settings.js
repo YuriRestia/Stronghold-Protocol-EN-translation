@@ -147,18 +147,6 @@ const QUALITY = [['low', N_('低')], ['medium', N_('中')], ['high', N_('高')]]
  */
 const OFFICIAL_FX = [['off', N_('关')], ['lite', N_('精简')], ['full', N_('完整')]];
 /**
- * (fork) 简化单位动画 (en: "Simplified Sprite Animation"; `spriteAnim`, render/crowd.js SPRITE_ANIM_MODES): when units switch to the simplified (impostor)
- * animation. The option texts are the user's own (2026-11-15); the hint under the row explains the selected one.
- */
-const SPRITE_ANIM = [
-  ['auto', N_('自动'), N_('完整动画。帧率下降时，单位会切换为简化动画，直到帧率恢复。')],
-  // en: "Quality" · "Units keep full animation even if the frame rate drops. Very large crowds (about 90+ units) still use simplified animation."
-  ['quality', N_('画质优先'), N_('即使帧率下降，单位也保持完整动画。规模极大的单位群（约 90 个以上）仍会使用简化动画。')],
-  // en: "Unlimited" · "Every unit is always fully animated. Don't blame me if your phone cooks itself."
-  ['unlimited', N_('无限制'), N_('所有单位始终播放完整动画。手机烫得能煎蛋可别怪我。')],
-];
-// en (auto): "Auto" · "Full animation. If the frame rate drops, units switch to simplified animation until it recovers."
-/**
  * (fork) 动态立绘 (`dynIllust`, ui/dynCards.js; the user's decision D7 of 2026-11-22): which result / room / Grand Alliance
  * cards play the official dynamic illustrations. The stored default 'auto' shows as the mode it resolves to (仅自己 on a
  * phone, 所有人 elsewhere), like 官方特效.
@@ -603,6 +591,8 @@ export function SettingsModal({ open, onClose }) {
       <${Toggle} label=${t('显示弹药与能量数量')} micro="AMMO & ENERGY" value=${s.ammoEnergyCount} onChange=${(v) => updateSettings({ ammoEnergyCount: v })} />
       <p class="set-hint">${t('弹药类技能开启时，在弹药条下方显示剩余弹药 / 总弹药数（如 13/14）；秘术师的血条下方显示储存的攻击能量 / 上限（如 2/3）。官方界面没有这些数字。')}</p>
       <${Toggle} label=${t('盟约效果剩余时间')} micro="BOND TIMERS" value=${s.bondTimers} onChange=${(v) => updateSettings({ bondTimers: v })} />
+      <${Toggle} label=${t('进阶道具说明')} micro="ADVANCED ITEM TEXT" value=${s.advancedItemText} onChange=${(v) => updateSettings({ advancedItemText: v })} />
+      <p class="set-hint">${t('在会产出干员的道具的官方说明下，补充更精确的规则（例如是否受调度中心等级限制、随机如何抽取）。默认关闭。')}</p>
       <p class="set-hint">${t('在选中单位的详情中显示叙拉古、萨尔贡效果的剩余时间；萨尔贡显示层数与下一层到期时间。官方界面没有这些数字。')}</p>
       <div class="set-row">
         <span class="set-row__label">${t('部署时收起商店')}<${MicroLabel}>DEPLOY FOLD<//></span>
@@ -628,14 +618,6 @@ export function SettingsModal({ open, onClose }) {
             class=${s.quality === id ? 'is-on' : ''} onClick=${() => updateSettings({ quality: id })}>${t(label)}</button>`)}
         </div>
       </div>
-      <div class="set-row" data-testid="sprite-anim">
-        <span class="set-row__label">${t('简化单位动画')}<${MicroLabel}>SPRITE ANIMATION<//></span>
-        <div class="set-seg" role="radiogroup" aria-label=${t('简化单位动画')}>
-          ${SPRITE_ANIM.map(([id, label, hint]) => html`<button key=${id} type="button" role="radio" aria-checked=${s.spriteAnim === id ? 'true' : 'false'}
-            class=${s.spriteAnim === id ? 'is-on' : ''} title=${t(hint)} onClick=${() => updateSettings({ spriteAnim: id })}>${t(label)}</button>`)}
-        </div>
-      </div>
-      <p class="set-hint" data-testid="sprite-anim-hint">${t((SPRITE_ANIM.find(([id]) => id === s.spriteAnim) || SPRITE_ANIM[0])[2])}</p>
       ${fxOk ? html`<div class="set-row" data-testid="official-fx">
         <span class="set-row__label">${t('官方特效')}<${MicroLabel}>OFFICIAL FX<//></span>
         <div class="set-seg" role="radiogroup" aria-label=${t('官方特效')}>

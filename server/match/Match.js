@@ -249,6 +249,7 @@ import { PlayerState } from './PlayerState.js';
 import { EffectDispatcher, getDefaultRegistry } from './effectsMeta.js';
 import { setupMatchWaves } from './waves.js';
 import { getBotStrategy, getBotStrategySeats } from './botStrategies.js';
+import { profileOf } from './botTactics.js';
 import { GAME_SPEED, HEADLESS_SLICE_MS } from './fields.js';
 import { MatchPlatform } from './match/platform.js';
 import { MatchInfra } from './match/infra.js';
@@ -567,6 +568,12 @@ export class Match {
     this.bannedChess = bans.banned;
     this.pool = new SharedPool(this.gd, { banned: bans.banned, scale: this.roomScale });
     this.itemPool = new SharedItemPool(this.gd, () => this.order, this.roomScale);
+    // rlbot #197 I1: a bot seat's own picks (its profile's diyPicks tactic, botTactics.js), before the stock below is
+    // built from them; none for legacy or a profile without one
+    for (const ps of this.order) {
+      const picks = ps.isBot ? profileOf(this.botFor(ps))?.diyPicks : null;
+      if (picks) ps.setDiy(picks, { bot: true, ...(this.diyKitted ? { kitted: this.diyKitted } : {}) });
+    }
     // 自选编队 (0.2.0): each human's slotted DIY pieces get their own stock — none for one whose bonds are all off this
     // match (player/diy.js initDiyStock); no randomness is drawn here
     const off = new Set([...bans.drawn, ...bans.staticOff]);

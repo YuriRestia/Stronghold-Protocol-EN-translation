@@ -4,6 +4,11 @@ Part of [DESIGN.md](../DESIGN.md) (the index; section numbers are global).
 
 **Changelog** (for runtimes reading the files; newest first)
 
+* **2026-12-13 (fork) — the projectiles' own art (§33.12 Projectile `body`, §33.6 `spriteRenderer`)**; no version
+  change, fields added only: a projectile whose prefab draws a sprite (`Body`) gets `body` (its key) and that prefab is
+  exported as a descriptor under the projectile's key, with its sprite as a texture and a quad mesh. The extractor now
+  also scans `battle/[pack]common.ab` and `arts/[pack]common.ab` for CABs (the sprites and their material). An index
+  without `body` plays as before. A relink run (`--fx-relink`) adds both to an earlier set.
 * **2026-11-22 (fork) — dynamic illustrations (§33.19)**: a new file set `dynillust/<dir>/` (`illust.json` version 1,
   the Spine files, and the effect layer as one §33.4 descriptor) and the screens' mount API. The battle effects' files
   do not change. Same day: the Spine shader inputs (`spine.look`), the skeleton renderers' sorting, node paths, camera
@@ -407,7 +412,15 @@ rate-over-distance), `useUnscaledTime`, `autoRandomSeed`, `randomSeed`.
 `size3D`, `startSize` / `startSizeY` / `startSizeZ` per axis), `startRotation` (radians; with `rotation3D`
 `startRotationX` / `startRotationY` / `startRotation` (Z)) — a billboard's roll about the view axis; Unity turns
 particles clockwise on screen for positive angles, the opposite of a Transform's Z rotation (**assumed**: Unity's
-behaviour, which no data of the client confirms; the transform-driven spins such as `buff_stun`'s are clips, §33.10) —,
+behaviour, which no data of the client confirms; the transform-driven spins such as `buff_stun`'s are clips, §33.10) —;
+(fork, 2026-12-13) with an X or Y rotation (3D start rotation, rotation over lifetime per axis) a billboard turns by all
+three angles, as the client's engine turns one [src: official UnityPlayer.dll 2021.3.39 game build with its
+UnityPlayer.pdb: ParticleGeomBillboard<1>, RVA 0xeb2750 — the three angles negated, R = Ry · Rx · Rz, the quad's axes
+the alignment frame times R's first two columns]: geom.js turns the quad in its alignment frame (X, Y, X × Y) by the
+Euler rotation of the negated angles (the roll's sign for all three; a mirrored effect reflects Y and Z), built on the CPU
+(gpuparticles.js leaves such systems out). Before, X / Y were dropped: 锏 S3's afterimages lay sideways on the ground
+where the user's reference footage shows them upright. 1,066 systems of 494 prefabs of the used set turn so [src:
+work count of the extracted prefabs, 2026-12-13] —,
 `randomizeRotationDirection` (0…1: the share of particles whose rotation and spin are mirrored), `startColor` (MinMaxGradient), `gravityModifier` (MinMaxCurve × Physics.gravity,
 §33.2), `maxNumParticles` (emission stops at this many live particles), `customEmitterVelocity`.
 
@@ -453,7 +466,10 @@ repeatInterval, probability }]` (`m_BurstCount` is their number).
 `animationType` (0 whole sheet, 1 single row: `rowMode` / `rowIndex`), `timeMode` (0 lifetime, 1 speed (`speedRange`),
 2 fps (`fps`)), `frameOverTime` and `startFrame` (MinMaxCurves **normalized**: 0…1 of the frame count — the client's
 values run to 0.9999), `cycles` (sheet loops per lifetime), `flipU` / `flipV` (probabilities), `uvChannelMask`. Frame
-index = floor(frac(startFrame + frameOverTime(frac(t · cycles))) · frames); frames run left to right, top to bottom
+index = floor(frac(startFrame + frameOverTime(frac(t · cycles))) · frames) — (fork, 2026-12-13) plus frames × 5e-7
+(`geom.js SHEET_EPS`, the GPU path alike): the extraction writes floats at 6 significant digits (fx.py `f6`), so a value
+authored as a whole tile, the client's float ⅓ = 0.33333334, is stored 0.333333 and floored one tile short (锏 S3's
+afterimages 2, 6, 12 showed the wrong pose; the user's reference footage) —; frames run left to right, top to bottom
 (frame 0 is the top-left tile). **Resolved** by the data: the authored curves end at 0.9999, not 1, exactly so that
 floor(v · frames) stays on the last frame instead of wrapping to the first; the `cycles` repetition is Unity's
 documented meaning (assumed).
@@ -511,7 +527,12 @@ stretched length; 1,754 stretched renderers have |pivot| > 0.2, and the largest 
 `chen_skill_02_start` `renwu_01` (2.77) — 1,291 renderers of 661
 prefabs set one — the remake moved the particle the other way before 0.3.1, and skipped it on a stretch, history §34.6), `m_Flip` (0…1: the share of particles mirrored per axis), `m_AllowRoll`; mesh particles:
 `m_Mesh`, `m_Mesh1…3` (`{mesh}` or null), `m_MeshDistribution` (0 uniform, 1 by `m_MeshWeighting*`), `m_MaskInteraction`;
-`materials[0]` draws the particles, `materials[1]` the TrailModule's trails.
+`materials[0]` draws the particles, `materials[1]` the TrailModule's trails. Render mode `none` (5) draws no particles
+but still draws their trails (Unity: "Do not render particles", for the Trails or Lights modules [src: Unity
+ScriptReference ParticleSystemRenderMode.None]): trail-only systems, such as the two lightning ribbons
+`shandian_tuowei` that are 洛洛's attack bolt `rockr_attack_trail_01` (440 of the 10,441 extracted prefabs have one
+[src: Dev 124's scan of public/assets/local/fx/prefabs, 2026-12-13]). (fork, 2026-12-13) Before, the runtime skipped
+the trails of such a renderer with its particles, and those bolts flew invisible.
 
 Custom vertex streams: `m_UseCustomVertexStreams` and `vertexStreams` (names; `m_VertexStreams` the ids). Only when
 `m_UseCustomVertexStreams` is true does the list apply; otherwise the shader gets Unity's default streams Position,
@@ -552,7 +573,15 @@ fixed spots of the authoring scene (溯光星源 S1's chain at world (5, 4) → 
 the web runtime draws such a line only once it set its end points (a harpoon's rope, §33.12: from the shooter's point
 to the head).
 
-**`spriteRenderer`**: not used by the effects of this mode (written with its materials only).
+**`spriteRenderer`**: not used by the effects of this mode; (fork, 2026-12-13) the projectiles' own descriptors (§33.12
+Projectile `body`) have one. Beside the renderer's fields: `m_Color`, `m_FlipX`, `m_FlipY`, `m_DrawMode`, `m_Size`,
+`m_MaskInteraction`, and `sprite` = `{ name, texture (the sprite's whole Texture2D, §33.8), mesh (§33.9: the sprite's
+FullRect quad — m_Rect / m_PixelsToUnits around m_Pivot, UVs of that rect in the texture, textureRect −
+textureRectOffset, vertex colour m_Color), pixelsToUnits, pivot, size }`, or null for a sprite the extractor does not
+decode (packed in an atlas, rotated, a tight mesh: none in the used set). Its `materials` are copies of the renderer's
+with `_MainTex` the sprite's texture, as Unity binds it. The runtime draws it as a mesh (effect.js) with the `sprite`
+shader family (glsl.js: texture × `_Color` × `_RendererColor` × vertex colour, premultiplied for its blend One,
+OneMinusSrcAlpha).
 
 **Sorting and depth.** Transparent renderers sort by sorting layer, then `m_SortingOrder`, then the material's queue,
 then camera distance (with `m_SortingFudge`). 71 % of the effect materials have ZTest `Disabled` (§33.7): they ignore
@@ -1060,6 +1089,8 @@ says.
 { main (the flying effect key: the projectile class's _mainEffect; before 2026-10-15 the last `_mainEffect` of its
   behaviours), lifeTime (s: its _lifeTime),
   link? (the line a ChainLightningEffectBehaviour or a HarpoonRenderer draws: a chain's lightning, a harpoon's rope),
+  body? ((fork, 2026-12-13) the projectile's own art: its key, the same as the projectile's — the prefab carries an
+         enabled SpriteRenderer with a sprite on an active node, and is exported as that key's §33.4 descriptor),
   movement: { class, … every field },
   onStart?, onReached?, onHit?, onStop?, toTargetOnStart?, toTileOnStart?, onTrigger?, onSelect?: [key…],
   effects: [every key], projectiles: [nested projectile keys], behaviours: [{ class, node, fields }] }
@@ -1075,6 +1106,18 @@ space. An index written before 2026-10-15 kept as `main` whichever `_mainEffect`
 full set (惊蛰's `projectile_leizi`, 异客, 莎草, 歌蕾蒂娅, 溯光星源, Mon3tr …) a line, and `lifeTime` was lost; the fixed
 extractor writes the projectile class's own and names the line `link`. A reader takes the parts from `behaviours`
 (the runtime's `render/vfx/flight.js projectileParts`: `main`, `rope`, `chain`, the LIMITED `life`).
+(fork, 2026-12-13) **`body`**: the older projectiles draw themselves — a `Body` child with a SpriteRenderer of a sprite
+from `battle/[pack]common.ab` (material `sprites_default`, shader Torappu/UI/Sprites/Default, from `arts/[pack]common.ab`),
+turned 90° about z and scaled 0.4 — instead of, or beside, a flying effect [src: official CN [uc]projectiles.ab]. Six
+of the used set: 流星's `projectile_arrow` (no `_mainEffect`: the arrow is all there is) and `projectile_shotst_s2` (the
+arrow beside its trail), 普罗旺斯's `projectile_prove`, `projectile_crossbow_big`, `projectile_lslime` and
+`projectile_spear`. The runtime flies that descriptor with the shot (`wiring.js _fly`: kept until the hit, a
+projectile-class root being a loop, effect.js `def.body`) and turns it as the client turns the projectile —
+ProjectileMovement.RotateToCertainDirection → MapUtil.FaceToWithCameraForward, `Quaternion.LookRotation(the camera's
+forward, the direction)`: its local +y along the flight, its face to the camera (`flight.js faceCameraRotation`)
+[src: official CN GameAssembly.dll RVA 0x947270, 0xB79730]. The sprite's picture points along its +x (the head on the
+right), the Body's 90° puts it on the flight. Before, these projectiles flew invisible (流星's arrows) or as their trail
+only.
 `toTargetOnStart` / `toTileOnStart` (EffectBehaviour `_effectsToTargetWhenStart` / `_effectsToTileWhenStart`) play on
 the target and on its tile when the projectile starts — 溯光星源 S3's lightning, whose projectile has no flying effect
 (a SimpleProjectile with a 0.517 s LIMITED life: a timer whose hit comes at its end); `onHit` at each target hit.
@@ -1310,7 +1353,12 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   activation its attack is the skill's whatever kind the sim made it (阿罗玛 S1's 'beam', 夕 S1's 'bolt'; a heal stays
   a heal), and a ReplacementSkill's replaced attack may follow its 0 in that frame (华法琳 S1): the no-attack fallback
   waits for the frame's end. A kit fx may stand for a plan attack (`FX_BINDINGS` `attack`: 锏 S3's 'slash' is her
-  Damage ability).
+  Damage ability). (fork, 2026-12-13) One cast of many hits holds its rows (`hold: 'skill'`): 锏 S3's Damage is a single
+  MultiMeleeAttack cast of every slash (`additionalTimes` 9), its `blkkgt_skill_03_start_01` / `_02` from ON_CAST_START
+  to ON_CAST_END [src: official fx index skills.skchr_blkkgt_3 uses of node Damage], so the kit's 'blkkgtDash' (the
+  slashes' start) plays them once, held until the skill ends, and each 'slash' opens only its hits (`rows: false`).
+  Before, every slash restarted both and the 0.6 s cast stop cut them, so only the prefab's first 0.6 s (one of its
+  many slashes) ever showed, and a dash with no enemy left in reach (no 'slash' fx) showed nothing.
 * **Facing variants of a buff template** (history §32.14.43): the uses of one template action (same `from`, event,
   action, buff, node, carrier, role) whose keys are one effect's variants by name — `<base>_up` / `_down` / `_left` /
   `_right`, `_back` (facing up), `_front`, the plain `<base>` — are one entry with `slots` picked by the owner's deploy
@@ -1500,6 +1548,12 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   MaxHpSelector gives the ally with the most max HP in her range (herself when none has more) `vendla_s_2`, whose
   overrideEffectKey `vendla_skill_02_buff_01` loops there for the skill (LIMITED `duration`, finished with its parent);
   the kit tags the protégé's taunt buff (`fx`, src her). Before, the loop played on 刺玫 whoever she taunted.
+  (fork, 2026-12-12) A STATE_BUFFS entry with `self` routes the uses on the owner too: 克莱门莎 S2's
+  `clemnt_s2[emit_projectile]`, whose three CreateBuff marks index v3 writes on her — `clemnt_skill_02_mark_01` on her
+  while the cabin flies (look `notFull`), `_mark_02` once the riders' mass equals the load (`full`,
+  clemnt_s2[sync_passenger_info]), `_mark_enemy` on each rider (`rider`, clemnt_s2[projectile_hit]'s isolate) —, all
+  finished when the cabin stops (the kit's `fxProbe` on her, its rider buff's `fx`). Before, all three looped on her for
+  the whole skill.
 * **State buffs** (fork, effect gaps audit 2 item 4; `skills.js STATE_BUFFS`, `stateEntries`, plan `state`;
   `skillfx.js _states`): a buff template action at a moment the client never sees (unmapped 'conditional': a condition
   checked every tick, a would-die, a kill, a fired trigger effect) whose buff the sim signals in b.snap `fxs`
@@ -1512,7 +1566,10 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   S2 / S3, Leizi the Thunderbringer S1, Ascalon S2, Тоска S1–S3, Lumen S2, Mon3tr S1, Haruka (S1's bubble), Philae S2,
   Minimalist S2, Schwarz, Vulpisfoglia S3, Gnosis S2, Civilight Eterna S2, Executor the Ex Foedere S3, Muelsyse S3,
   Ch'en the Holungday S2, Ch'en the Dawnstreak S2, Angelina the Mellow Wish S3, Silence the Paradigmatic S3, Bellone,
-  Caper S1, Nearl the Radiant Knight S3, Lessing S2. Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
+  Caper S1, Nearl the Radiant Knight S3, Lessing S2. (fork, 2026-12-13) Rockrock S2's overload buff
+  `rockr_s_2[overload]` (`self`: its loop `rockr_skill_02_buff_f_02_x` from the overload at half duration, its
+  ON_BUFF_FINISH burst `rockr_stun_01` / `_02` as it ends; before, the loop ran from the cast and the burst played at
+  every S2 end). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
   lands on the card its graph names by uid — no sim counterpart). [ASSUMED]: Caper S1's ratio (the template's
   `_spRatio` is 0: the strike ready), Nearl the Radiant Knight S3's card buff (不畏苦暗's combo).
 * **The procedural looks the official layer stands for** (round 46, the official-effects audit's R10 / R11; history
@@ -1564,8 +1621,7 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
     owner) and the talents' cues (雪猎's strikes, 风丸's 替身 burst); 泡泡 S2's and (fork, 2026-11-15) 刺玫 S2's
     counters are their bindings above (audit R17). Areas kept so in 0.3.1 (history §34.5): 圣聆初雪's snow layers (`sbell2_ground_0N` per
     tile — no event carries the tiles' layers), the 自选 picks' 珊比 S2 glue (`thumpy_skill_02_trap_01` per glued tile —
-    the fx gives their centre), 黍's farm tiles (`shu_talent_buff_01` per sown tile), 克莱门莎 S2's vortex (no prefab
-    of its own found), 霍尔海雅 S3's and 斩业星熊 S2's moving areas (projectiles that fly or orbit), 集团军重型火炮's
+    the fx gives their centre), 黍's farm tiles (`shu_talent_buff_01` per sown tile), 霍尔海雅 S3's and 斩业星熊 S2's moving areas (projectiles that fly or orbit), 集团军重型火炮's
     burning zone (its prefab is not in the extracted set — and it is no enemy of the four modes), 炎佑's flame (a lasso
     line to its target).
 * **A projectile's parts** (2026-10-15, history §32.14.36 and §32.14.38; `flight.js projectileParts`, `wiring.js

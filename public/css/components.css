@@ -441,6 +441,7 @@
   display: grid;
   place-items: center;
   padding: .3rem;
+  pointer-events: auto;
   background: rgba(3, 5, 4, .72);
   -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);

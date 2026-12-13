@@ -124,23 +124,22 @@
   border: 1px solid rgba(255, 255, 255, .1);
   border-radius: .06rem;
 }
-.rs-key__k { padding-right: .14rem; font-size: calc(.17 * var(--t)); color: #b7bdbb; border-right: 1px solid rgba(255, 255, 255, .25); white-space: nowrap; }
+.rs-key__k { display: grid; place-items: center; font-size: calc(.24 * var(--t)); color: #b7bdbb; }
+.rs-key__k .icon { width: 1em; height: 1em; }
 .rs-key__code { font-size: calc(.28 * var(--t)); letter-spacing: .06em; color: #f2f4f3; white-space: nowrap; }
+/* (fork) its icon alone (user, 2026-12-12: the top bar on one row) */
 .rs-key__copy {
+  display: grid;
+  place-items: center;
+  width: max(.5rem, 30px);
   height: 78%;
-  padding: 0 .26rem;
-  font: inherit;
-  font-size: calc(.2 * var(--t));
-  font-weight: 800;
-  /* after `font` (which resets it): a 1.5 line taller than the 78% button set the label at its top and cut its lower half
-     at 大 / 特大 on a phone (§35.18 review) */
-  line-height: 1;
-  white-space: nowrap;
+  padding: 0;
   color: #1b1e1d;
   background: linear-gradient(180deg, #e9edeb, #c3cac7);
   border: 0;
   border-radius: .05rem;
 }
+.rs-key__copy .icon { width: 56%; height: 56%; }
 .rs-key__copy:hover, .rs-key__copy:focus-visible { filter: brightness(1.06); }
 .rs-key__link {
   display: grid;
@@ -398,6 +397,27 @@
 }
 .rseat__botinfo:hover, .rseat__botinfo:focus-visible { color: #5df0c6; border-color: #5df0c6; outline: none; }
 .rseat__botinfo .icon { width: 70%; height: 70%; }
+/* (fork, YuriRestia#74) wide co-op AI card places the bot profile picker and ⓘ inside the art box below the avatar
+   so the single-row plate keeps the bot name readable and the picker never collapses or overlaps ⓘ */
+.rseat__botbar {
+  position: relative; z-index: 2; display: flex; align-items: center; justify-content: center;
+  gap: max(.06rem, calc(4px * var(--sp-ui, 1))); max-width: 100%; min-width: 0;
+}
+.rseat__botbar .rseat__botpick {
+  flex: 0 1 auto; min-width: 0; max-width: calc(100% - 26px);
+  padding: .03rem .08rem; font-size: min(calc(.22 * var(--t)), calc(14px + var(--t-step) / 2));
+  color: #eef0ef; background: rgba(12, 16, 15, .82); border: 1px solid rgba(255, 255, 255, .28); border-radius: 3px;
+}
+.rseat__botbar .rseat__botlabel {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: .02rem .08rem; font-size: min(calc(.20 * var(--t)), calc(13px + var(--t-step) / 2)); color: #cfd4d2;
+  background: rgba(12, 16, 15, .72); border: 1px solid rgba(255, 255, 255, .16); border-radius: 3px;
+}
+.rseat__botbar .rseat__botinfo {
+  position: static; right: auto; bottom: auto; flex: none;
+  width: max(.28rem, 20px); height: max(.28rem, 20px);
+  color: #cfd4d2; background: rgba(12, 16, 15, .82); border-color: rgba(255, 255, 255, .28);
+}
 .botinfo__intro { margin: 0 0 .12rem; font-size: calc(.14 * var(--t)); color: #b9bfbc; }
 .botinfo__bot { padding: .1rem .12rem; margin-top: .08rem; border-left: 2px solid rgba(255, 255, 255, .12); background: rgba(255, 255, 255, .03); }
 .botinfo__bot.is-current { border-left-color: #5df0c6; background: rgba(93, 240, 198, .06); }
@@ -423,6 +443,8 @@
 .rseat__invite small { font-size: calc(.15 * var(--t)); color: #8d9391; text-align: center; }
 .rseat__invite:hover .rseat__plus::before, .rseat__invite:hover .rseat__plus::after,
 .rseat__invite:focus-visible .rseat__plus::before, .rseat__invite:focus-visible .rseat__plus::after { background: #5df0c6; }
+/* (fork) 添加 AI 队友 and, with more than one seat free, 全部填满 beside it (room.js fillAiShown) */
+.rseat__adds { align-self: start; display: flex; flex-wrap: wrap; justify-content: center; column-gap: .08rem; max-width: 100%; }
 .rseat__add { align-self: start; max-width: calc(100% - .12rem); height: auto; min-height: .36rem; padding-block: .03rem; margin-top: .1rem; white-space: normal; line-height: 1.1; text-align: center; }
 .rseat__wait { display: flex; flex-direction: column; align-items: center; gap: .1rem; color: #b7bdbb; }
 .rseat__wait small { font-size: calc(.16 * var(--t)); text-align: center; }
@@ -550,17 +572,6 @@
   z-index: 2;
 }
 .rs-foot__left { min-width: 0; }
-/* (fork, GitHub #107) 「用 AI 填满空位」 */
-.rs-fill { display: inline-flex; align-items: center; gap: .06rem; max-width: 100%; color: #9aa19e; }
-.rs-fill .icon { flex: none; width: max(.2rem, 13px); height: max(.2rem, 13px); color: #4fe8c0; }
-.rs-fill__sel {
-  min-width: 0; max-width: 100%; min-height: max(.36rem, 28px); padding: 0 .1rem;
-  font: inherit; font-size: calc(.15 * var(--t)); color: #eef0ef;
-  background: rgba(0, 0, 0, .35); border: 1px solid rgba(255, 255, 255, .16); border-radius: 2px; cursor: pointer;
-}
-.rs-fill__sel:hover, .rs-fill__sel:focus-visible { border-color: #5df0c6; outline: none; }
-.rs-fill__sel:disabled { opacity: .6; cursor: default; }
-.rs-fill__sel option { color: #eef0ef; background: #1b1e1d; }
 .rs-foot__center { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: .08rem; }
 .rs-hint { margin: 0; font-size: calc(.18 * var(--t)); color: #d6dad8; text-align: center; }
 .room-bar__status .icon { width: 1.1em; height: 1.1em; margin-right: 4px; vertical-align: -2px; }
@@ -581,7 +592,7 @@
   border-radius: 999px;
   box-shadow: 0 .04rem .16rem rgba(0, 0, 0, .5);
 }
-.rs-pill__diff, .rs-pill__ver {
+.rs-pill__diff, .rs-pill__ver, .rs-pill__rules {
   display: inline-flex;
   align-items: center;
   gap: .08rem;
@@ -599,7 +610,7 @@
   background: rgba(255, 255, 255, .06);
   background: color-mix(in srgb, var(--d-color) 22%, #151616);
 }
-.rs-pill__diff .icon, .rs-pill__ver .icon { flex: none; width: 1.2em; height: 1.2em; }
+.rs-pill__diff .icon, .rs-pill__ver .icon, .rs-pill__rules .icon { flex: none; width: 1.2em; height: 1.2em; }
 .rs-pill__code { font-size: calc(.13 * var(--t)); color: #9aa19e; }
 .rs-pill__diff:disabled { cursor: default; }
 .rs-pill__diff:hover:not(:disabled), .rs-pill__diff:focus-visible { filter: brightness(1.2); }
@@ -706,15 +717,7 @@
 .ailast__opt .icon { opacity: .25; }
 .ailast__opt .icon.is-on { opacity: 1; }
 
-/* ---- lobby rules strip (between the seats and the bottom bar) ------------------------------------------- */
-.room-rules {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: .22rem;
-  padding: 0 .6rem .16rem;
-  font-size: calc(.14 * var(--t));
-}
+/* ---- lobby rules: the dialog's switches --------------------------------------------------------------------- */
 .rules-pick { display: flex; flex-wrap: wrap; gap: .1rem; }
 .rules-pick__opt {
   display: flex;
@@ -740,8 +743,21 @@
 }
 .rules-pick__opt.is-active .icon { opacity: 1; }
 
-/* ---- Custom Lobby Modifications (ui/lobbyRules.js): the strip's summary and the dialog ----------------------------- */
-.rules-summary { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .08rem; }
+/* ---- Custom Lobby Modifications (ui/lobbyRules.js): the pill's button, its tooltip and the dialog -------------------- */
+/* the bottom pill's button, like the season's beside it (.rs-pill__ver): mint, and with rules in force the lobby's
+   "modded" amber (.mods-pref.is-on) with their number */
+.rs-pill__rulesat { flex: none; height: 100%; align-items: center; }
+.rs-pill__rules { color: #bff5e3; background: rgba(78, 216, 175, .14); }
+.rs-pill__rules .icon { color: var(--mint-400); }
+.rs-pill__rules:hover, .rs-pill__rules:focus-visible { filter: brightness(1.2); }
+.rs-pill__rules.is-on { color: #ffe0a6; background: rgba(255, 196, 92, .16); }
+.rs-pill__rules.is-on .icon { color: #ffc45c; }
+.rs-pill__rules[data-compact] .rs-pill__rulesname { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-height: 521px) { .rs-pill__version { min-width: 1.4rem; } }
+.rs-pill__rulesn { min-width: 1.35em; padding: 0 .3em; font-size: calc(.17 * var(--t)); line-height: 1.35; text-align: center; color: #1d1203; background: #ffc45c; border-radius: 999px; }
+.rules-tip { display: flex; flex-direction: column; gap: .06rem; }
+.rules-tip .rules-chip { white-space: normal; }
+.rules-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .08rem; }
 .rules-chips { display: flex; flex-wrap: wrap; gap: .06rem; margin: 0; padding: 0; list-style: none; }
 .rules-chip {
   padding: .03rem .12rem;
@@ -771,18 +787,12 @@
   background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .3) 50%, transparent 70%); animation: rules-new-shimmer 2.8s ease-in-out infinite; }
 @keyframes rules-new-shimmer { 0%, 30% { transform: translateX(-100%); } 80%, 100% { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .rules-open.is-new::after { animation: none; display: none; } }
-.room-rules .rules-summary { order: 0; }
-/* A Grand Alliance opens private: its 公开 button glows like the rules button (same keyframes) until the host presses it, which asks
-   vanilla or modded (ui/modsPref.js OpenKindDialog) */
-.rs-access__opt.is-nudge { animation: rules-new-glow 2.4s var(--ease-out) infinite; position: relative; overflow: hidden; }
-.rs-access__opt.is-nudge::after { content: ''; position: absolute; inset: 0; pointer-events: none; transform: translateX(-100%);
-  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .3) 50%, transparent 70%); animation: rules-new-shimmer 2.8s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .rs-access__opt.is-nudge { animation: none; box-shadow: 0 0 .1rem .02rem rgba(78, 216, 175, .65); } .rs-access__opt.is-nudge::after { animation: none; display: none; } }
 /* the lobby's Preference button (ui/modsPref.js) and the vanilla / modded dialog */
 .mods-pref { align-self: flex-start; padding: .04rem .12rem; background: transparent; color: var(--text-lo); border: 1px solid var(--line-2); font: inherit; font-size: calc(.15 * var(--t)); cursor: pointer; }
 .mods-pref:hover { color: var(--text-hi); border-color: var(--mint-500); }
 .mods-pref.is-on { color: #ffc45c; border-color: #ffc45c; }
 .open-kind__opts { display: flex; flex-direction: column; gap: .1rem; margin: .12rem 0; }
+.open-kind__opts .btn { height: auto; min-height: .5rem; padding-block: .06rem; white-space: normal; line-height: 1.2; }
 .open-kind__note { margin: 0 0 .06rem; font-size: calc(.15 * var(--t)); }
 
 .rules-dialog .rules-note { margin: 0 0 .12rem; color: var(--text-lo); font-size: calc(.15 * var(--t)); }
@@ -826,9 +836,77 @@
 .rules-ban .bglyph { flex: none; width: .3rem; height: .3rem; }
 .rules-ban:disabled { cursor: default; opacity: .55; }
 .rules-ban.is-active { opacity: 1; color: #ff9a86; border-color: rgba(231, 49, 24, .7); background: rgba(231, 49, 24, .12); }
-/* (Fish Edition) the Mod Z / W picker (ModZPicker): a pressed button ALLOWS the module, so it lights up like a chosen option */
+/* (Fish Edition) the Mod Z picker (ModZPicker): vertical per-operator cards with inline formatted descriptions (#253, #254) */
 .rules-ban--allow.is-active { color: var(--mint-400); border-color: var(--mint-600); background: rgba(78, 216, 175, .1); }
 .rules-ban.rules-ban--allow.is-active span { text-decoration: none; }
+.modz-list { display: flex; flex-direction: column; gap: .12rem; }
+.modz-op {
+  display: flex;
+  flex-direction: column;
+  gap: .08rem;
+  padding: .1rem .12rem;
+  border: 1px solid var(--line-2);
+  background: rgba(0, 0, 0, .28);
+}
+.modz-op.is-active { border-color: var(--mint-600); background: rgba(78, 216, 175, .05); }
+.modz-op__head { display: flex; align-items: center; gap: .08rem; }
+.modz-op__name { font-size: calc(.16 * var(--t)); color: var(--text-hi); }
+.modz-op__badge {
+  padding: 0 .06rem;
+  border: 1px solid var(--mint-600);
+  background: rgba(78, 216, 175, .12);
+  color: var(--mint-400);
+  font-size: calc(.12 * var(--t));
+  font-weight: 700;
+}
+.modz-op__mods { display: flex; flex-direction: column; gap: .08rem; }
+.modz-row {
+  display: flex;
+  align-items: flex-start;
+  gap: .1rem;
+  padding: .08rem .1rem;
+  border: 1px solid var(--line-1);
+  background: rgba(0, 0, 0, .25);
+}
+.modz-row.is-active { border-color: var(--mint-600); background: rgba(78, 216, 175, .1); }
+.modz-pick {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .05rem;
+  min-width: .96rem;
+  min-height: .34rem;
+  padding: .04rem .08rem;
+  border: 1px solid var(--line-2);
+  background: rgba(0, 0, 0, .35);
+  color: var(--text-md);
+  font-size: calc(.14 * var(--t));
+  font-weight: 700;
+  cursor: pointer;
+}
+.modz-pick:hover:not(:disabled) { color: var(--text-hi); border-color: var(--mint-500); }
+.modz-pick:disabled { cursor: default; opacity: .55; }
+.modz-pick.is-active { opacity: 1; color: var(--mint-400); border-color: var(--mint-600); background: rgba(78, 216, 175, .14); }
+.modz-row__body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .03rem; }
+.modz-row__name { font-size: calc(.14 * var(--t)); font-weight: 700; color: var(--text-hi); }
+.modz-row__attrs { display: flex; flex-wrap: wrap; gap: .06rem; }
+.modz-attr {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .04rem;
+  padding: 0 .06rem;
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, .04);
+  font-size: calc(.13 * var(--t));
+  color: var(--text-lo);
+}
+.modz-attr b { font-weight: 700; }
+.modz-attr.is-up b { color: var(--mint-400); }
+.modz-attr.is-down b { color: #ff8a80; }
+.modz-row__desc { font-size: calc(.135 * var(--t)); line-height: 1.5; color: var(--text-md); overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .modz-row { flex-direction: column; gap: .06rem; }
+}
 
 
 /* ---- 搜寻队友 switch (ui/matchSearch.js SearchBar), right above the big button ------------------------------------ */
@@ -1048,13 +1126,17 @@
   .rs-brief ul { font-size: min(calc(.16 * var(--t)), calc(13px + var(--t-step))); line-height: calc(1.35em - max(0px, var(--t-step))); }
   /* the difficulty's name in its 40 px pill and the key's 复制 in its 26 px button: capped so the line stays inside (a
      pixel more a step above 中). [ASSUMED] the caps */
-  .rs-pill__diff, .rs-pill__ver { font-size: min(calc(.28 * var(--t)), calc(20px + var(--t-step))); }
+  .rs-pill__diff, .rs-pill__ver, .rs-pill__rules { font-size: min(calc(.28 * var(--t)), calc(20px + var(--t-step))); }
+  /* (fork) the rules button its icon and count here: with its text the pill left the status line's row, which came out of
+     the seat cards, and squeezed a Grand Alliance pill's ⚙ */
+  .rs-pill__rulesname { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .rs-pill { gap: 4px; padding: 0 3px; }
+  .rs-pill__diff, .rs-pill__ver { padding: 0 6px; }
+  .rs-pill__rules { padding: 0 6px; }
+  .rs-pill__rulesat { position: relative; }
+  .rs-pill__rulesn { position: absolute; right: -2px; top: 0; font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
+  .rs-pill__code { display: none; }
   .rs-key__code { font-size: calc(.36 * var(--t)); }
-  .rs-key__copy { font-size: min(calc(.26 * var(--t)), calc(18px + var(--t-step))); }
-  /* English 「Copy」's descenders came within 0.1 px of the button's bottom at 特大 (its cap top 7.4 px below the top): set
-     a pixel higher a step above 中, 2 px at 特大, so at 小 / 中, where it was centred, it stays put (review of 7aa59703:
-     a fixed 4 px set it 2 px high at 小). [ASSUMED] */
-  .rs-key__copy:lang(en) { padding-bottom: calc(2 * max(0px, var(--t-step))); }
   /* the button at least 46 px, taller for a second line; the label 18–20 px at 小 / 中, a pixel more a step above (as
      选择模拟协议's here: it was .46 × --t, 40 px at 特大, which cut 开始模拟 in English, Japanese and Korean, and at 特大 in
      Chinese once it wrapped). [ASSUMED] the cap */
@@ -1101,13 +1183,6 @@
   .rs-foot { grid-template-columns: minmax(0, 1fr) auto; }
   .rs-foot__left { display: none; }
   .rs-foot__center { justify-self: start; max-width: 100%; }
-  /* (fork, GitHub #107) 「用 AI 填满空位」 stays, as the robot only: the drop-down lies over it, invisible */
-  .rs-foot--fill { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .rs-foot--fill .rs-foot__left { display: block; }
-  .rs-fill { position: relative; justify-content: center; width: max(.5rem, 32px, calc(36px * var(--sp-ui, 1))); height: max(.5rem, 32px, calc(36px * var(--sp-ui, 1))); border: 1px solid rgba(255, 255, 255, .16); background: rgba(0, 0, 0, .35); border-radius: 2px; }
-  .rs-fill .icon { width: 55%; height: 55%; }
-  .rs-fill__sel { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; }
-  .rs-fill:focus-within { border-color: #5df0c6; }
 }
 @media (max-aspect-ratio: 1/1) {
   .rs-seats { justify-content: flex-start; }
@@ -1281,6 +1356,8 @@
   .rs-seats--wide .rseat__plus::before { width: 4px; }
   .rs-seats--wide .rseat__plus::after { height: 4px; }
   .rs-seats--wide .rseat__add { margin-top: .03rem; min-height: 0; padding-block: .02rem; }
+  .rseat__adds { flex-wrap: nowrap; align-items: stretch; }
+  .rseat__adds .rseat__add { padding-inline: .08rem; }
 }
 /* a small window 521–600 px tall: the plate drops the ready word, as on phones (the user, 2026-11-24, "for your questions, as recommended":
    Dev 62's proposal; the ✓ box and the lit card say it, screen readers still read it) — at 特大 it ran past the plate on 1100 × 530, 960 × 540,
@@ -1308,6 +1385,8 @@
   .rs-seats--wide .rseat__acts, .rs-seats--wide .rseat__acts .rseat__state, .rs-seats--wide .rseat:not(.is-lit) .rseat__acts .rseat__state,
   .rs-seats--wide .rseat__acts .rseat__bot { font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   .rs-seats--wide .rseat__acts .rseat__pick, .rs-seats--wide .rseat__acts .rseat__swap, .rs-seats--wide .rseat__acts .rseat__kick { min-width: 20px; height: 20px; }
+  .rs-seats--wide .rseat__botbar .rseat__botpick, .rs-seats--wide .rseat__botbar .rseat__botlabel { font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); padding: 1px 4px; }
+  .rs-seats--wide .rseat__botbar .rseat__botinfo { width: 18px; height: 18px; }
   .rs-seats--wide .rseat__crown { width: 22px; height: 18px; }
   .rs-squad__k, .rs-squad__ready { font-size: min(calc(.28 * var(--t)), calc(11px + var(--t-step) / 2)); }
   /* what the plate drops to keep the name readable: the ready word (the ✓ box and the lit card say it; screen readers
@@ -1372,16 +1451,23 @@
   .rs-seats--large .rseat { --w: auto; height: max(3.4rem, 52vw); }
 }
 /* (fork) a Grand Alliance room's access, its own box beside the alliance key (room.js RoomAccess): the host's 公开 | 私密
-   switch and a private room's password with its pencil; everyone else a read-only label */
+   button (its two choices under it) and a private room's password with its pencil; everyone else a read-only label */
 .rs-access { position: relative; display: flex; align-items: center; gap: .1rem; height: max(.56rem, 32px, calc(34px * var(--sp-ui, 1)));
   padding: 0 .08rem; background: rgba(28, 30, 30, .9); border: 1px solid rgba(255, 255, 255, .1); border-radius: .06rem;
   font-size: calc(.16 * var(--t)); color: #c9d1ce; white-space: nowrap; }
 .rs-access .icon { width: 1em; height: 1em; }
 .rs-access--ro { gap: .06rem; padding: 0 .14rem; }
 .rs-access--ro.is-private { color: #ffc45c; }
-.rs-access__seg { display: inline-flex; height: calc(100% - .12rem); min-height: 26px; border: 1px solid rgba(255, 255, 255, .22); border-radius: .04rem; overflow: hidden; }
-.rs-access__opt { display: inline-flex; align-items: center; gap: .05rem; padding: 0 .12rem; font: inherit; color: #9aa3a0; background: none; border: 0; cursor: pointer; }
-.rs-access__opt + .rs-access__opt { border-left: 1px solid rgba(255, 255, 255, .22); }
+.rs-access__now { position: relative; display: flex; align-items: center; height: 100%; }
+.rs-access__cur { display: inline-flex; align-items: center; gap: .06rem; height: calc(100% - .12rem); min-height: 26px; padding: 0 .12rem; font: inherit; font-weight: 700;
+  color: #08221b; background: #4fe8c0; border: 0; border-radius: .04rem; cursor: pointer; }
+.rs-access.is-private .rs-access__cur { color: #2a1d02; background: #ffc45c; }
+.rs-access__cur:hover:not(:disabled), .rs-access__cur:focus-visible, .rs-access__cur[aria-expanded="true"] { filter: brightness(1.08); }
+.rs-access__cur:disabled { cursor: default; }
+.rs-access__menu { position: absolute; left: 0; top: 100%; z-index: 5; display: flex; flex-direction: column; min-width: 100%; padding: .04rem;
+  background: #171b1a; border: 1px solid rgba(255, 255, 255, .22); border-radius: .04rem; box-shadow: 0 .08rem .3rem rgba(0, 0, 0, .7); }
+.rs-access__menu .tt-anchor { display: flex; }
+.rs-access__opt { flex: 1; display: inline-flex; align-items: center; gap: .06rem; min-height: max(.44rem, 32px); padding: 0 .12rem; font: inherit; color: #c9d1ce; background: none; border: 0; border-radius: .03rem; cursor: pointer; }
 .rs-access__opt:hover:not(.is-on):not(:disabled) { color: #fff; background: rgba(255, 255, 255, .06); }
 .rs-access__opt.is-on { color: #08221b; background: #4fe8c0; font-weight: 700; cursor: default; }
 .rs-access.is-private .rs-access__opt.is-on { background: #ffc45c; color: #2a1d02; }
@@ -1391,7 +1477,6 @@
 .rs-access__pw:hover { border-color: #ffc45c; }
 .rs-access__pw:focus-within { border-style: solid; border-color: #ffc45c; background: rgba(0, 0, 0, .35); }
 .rs-access__pw.is-short:focus-within { border-color: #ff7a6b; }
-.rs-access__pwk { color: #9aa3a0; }
 .rs-access__pw input { width: 3.6em; padding: 0; font: inherit; font-size: calc(.2 * var(--t)); font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
   color: #ffc45c; background: none; border: 0; outline: none; caret-color: #ffc45c; }
 .rs-access__pw .icon { color: #9aa3a0; }
@@ -1400,7 +1485,6 @@
 @media (max-width: 720px) {
   .rs-access { font-size: min(calc(.35 * var(--t)), calc(14px + var(--t-step))); }
   .rs-access__pw input { font-size: min(calc(.44 * var(--t)), calc(17px + var(--t-step))); }
-  .rs-access__pwk { display: none; }
 }
 
 /* (fork) One for All (ui/largeRooms.js; components.css .ofa-tag / .ofa-switch): the tag beside 大同盟 and the strategy
@@ -1441,6 +1525,7 @@
   min-width: 21em; min-height: 6.6em; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px);
   transition: background-color .3s var(--ease-out), border-color .3s var(--ease-out), box-shadow .3s var(--ease-out);
 }
+.clog-room { width: 21em; height: 0; font-size: calc(.18 * var(--t)); }
 .clog.is-sized .clog__list { height: auto; }
 .clog.is-folded { min-height: 0; right: auto; width: 21em; }
 .clog.is-folded .clog__list, .clog.is-folded .clog__new { display: none; }
@@ -1533,6 +1618,7 @@
   flex: 1; min-width: 0; background: rgba(0, 0, 0, .45); border: 1px solid var(--line-2); color: var(--text-hi);
   padding: .03rem .08rem; font: inherit; min-height: 24px;
 }
+.clog__box:placeholder-shown { text-overflow: ellipsis; }
 .clog__box:focus { outline: none; border-color: var(--mint-700); }
 .clog__box:disabled { opacity: .7; }
 .clog__cnt { color: var(--text-lo); min-width: 3.4em; text-align: right; }

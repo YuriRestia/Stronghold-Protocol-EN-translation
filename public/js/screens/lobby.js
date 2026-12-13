@@ -902,8 +902,8 @@ export function LobbyScreen() {
   // (fork) a Grand Alliance room (shared/largeRoom.js): co-op, 8 seats, the default version, at the co-op difficulty shown
   // (fork) 创建大同盟 opens 选择模拟协议 first: the difficulty and 公开 / 私密 (with its password) are chosen before the room exists
   const [grandOpen, setGrandOpen] = useState(false);
-  // (fork) a Grand Alliance opens private (server/lobby.js create): 4 random letters offered, public is one more press
-  const [grandPriv, setGrandPriv] = useState(true);
+  // (fork) the create screen starts on 公开 (user, 2026-12-11); 私密 offers 4 random letters as the password
+  const [grandPriv, setGrandPriv] = useState(false);
   const [grandPw, setGrandPw] = useState(() => Array.from({ length: 4 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join(''));
   const [grandAsk, setGrandAsk] = useState(false);
   const [grandOfa, setGrandOfa] = useState(false);
@@ -998,7 +998,6 @@ export function LobbyScreen() {
         <${UpdateNews} />
         <${AchievementCard} onOpen=${() => setAchOpen(true)} />
         <${HubTile} icon="key" label=${t('密钥加入')} en="JOIN WITH KEY" class="hub-tile--key" disabled=${queue.queued} onClick=${() => setAllyOpen(true)} />
-        <${ModsPrefButton} />
         <${TipsPanel} />
       </aside>
       <aside class="hub-right">
@@ -1007,15 +1006,18 @@ export function LobbyScreen() {
         <${AchievementPlate} onOpen=${() => setAchOpen(true)} />
         <${ChallengesPlate} />
       </aside>
-      <section class=${`hub-entries${queue.queued ? ' is-queued' : ''}`} aria-label=${t('模拟方式')}>
-        ${queue.queued ? html`<div class="create-box hub-queue"><${QueuePanel} busy=${busy} online=${online} run=${run} /></div>`
-          : MODE_CARDS.filter((c) => c.id !== 'grand' || (largeRooms && version === DEFAULT_VERSION)).map((c) => {
-          const timedCard = c.id === 'solo';
-          const timePoint = timedCard ? soloTimeMsgid('card', { timed: soloTimed, unlimited: soloFree }) : '';
-          const timeShort = timedCard ? soloTimeMsgid('short', { timed: soloTimed, unlimited: soloFree }) : '';
-          return html`<${HubEntry} key=${c.id} card=${c} onOpen=${openMode} timePoint=${timePoint || null} timeShort=${timeShort || null} />`;
-        })}
-      </section>
+      <div class="hub-entries-area">
+        <${ModsPrefButton} class="hub-mods-pref" />
+        <section class=${`hub-entries${queue.queued ? ' is-queued' : ''}`} aria-label=${t('模拟方式')}>
+          ${queue.queued ? html`<div class="create-box hub-queue"><${QueuePanel} busy=${busy} online=${online} run=${run} /></div>`
+            : MODE_CARDS.filter((c) => c.id !== 'grand' || (largeRooms && version === DEFAULT_VERSION)).map((c) => {
+            const timedCard = c.id === 'solo';
+            const timePoint = timedCard ? soloTimeMsgid('card', { timed: soloTimed, unlimited: soloFree }) : '';
+            const timeShort = timedCard ? soloTimeMsgid('short', { timed: soloTimed, unlimited: soloFree }) : '';
+            return html`<${HubEntry} key=${c.id} card=${c} onOpen=${openMode} timePoint=${timePoint || null} timeShort=${timeShort || null} />`;
+          })}
+        </section>
+      </div>
     </main>
 
     ${allyOpen ? html`<${AllianceSelect} onClose=${() => setAllyOpen(false)} onCreate=${() => create('coop')} difficulty=${shownCoop}

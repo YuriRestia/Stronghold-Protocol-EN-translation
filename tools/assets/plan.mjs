@@ -75,6 +75,20 @@ const FX_SOUND_BANKS = Object.freeze({
     'bombard|': 'battle.ON_PROJECTILE_REACH.projectile_chr_lemuen_s3_attack',
     'wanted|': 'battle.ON_BUFF_SHOW_EFFECT.char_lemuen_range_aim',
   }),
+  // (fork) 锏 S3 (chess_char_6_19-blkkgt.js; '#2' = S3, her S2 also sends 'slash'): the skill's sequence
+  // (battle/prefabs/[uc]skills.ab skchr_blkkgt_3: ExtraAbility0, then MultiAttack = Pull + Damage, then EndAttack) —
+  // the dash ('blkkgtDash') starts ExtraAbility0's p_atk_blkswrdphycslrdy_s and MultiAttack's looping
+  // p_atk_blkswrdphyclp_s (`loop`: held until the skill ends), each slash is Damage's hit p_imp_blkswrdphyc_s, each pull
+  // its projectile's hit p_imp_blkswrdphycdrg_s, the finisher its EndAttack projectile's hit p_imp_blkswrdphycsl_s
+  // (EndAttack's own swing p_atk_blkswrdphycsl_s rings earlier, as the attack starts: SKILL_OFF_BANKS)
+  // [src: official audio_data soundFXBanks battle.*.skchr_blkkgt_3*,
+  // battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]. Before, S3 rang only its ON_SKILL_START sting
+  char_4116_blkkgt: Object.freeze({
+    'blkkgtDash|#2': Object.freeze({ play: 'battle.ON_ABILITY_START.skchr_blkkgt_3.extra.0', loop: 'battle.ON_ABILITY_START.skchr_blkkgt_3.1' }),
+    'slash|#2': 'battle.ON_ABILITY_HIT.skchr_blkkgt_3.1.1',
+    'blkkgtPull|#2': 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3',
+    'finale|#2': 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3[end]',
+  }),
   char_4247_oxi: Object.freeze({
     'blast|oxi:retaliate': 'battle.ON_ABILITY_HIT.skchr_oxi_2',
     'zone|oxi:footprint': 'battle.ON_CUSTOM_TRIGGER.oxi_fire_field_create',
@@ -122,6 +136,12 @@ const FX_SOUND_BANKS = Object.freeze({
     'droneLock|#1': Object.freeze(['battle.ON_PROJECTILE_HIT.projectile_chr_gdglow_s2',
       Object.freeze({ bank: 'battle.ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_gdglow_funnel_s2', after: 0.6 })]),
     'droneLock|#2': Object.freeze([Object.freeze({ bank: 'battle.ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_gdglow_funnel_s3', after: 0.6 })]),
+  }),
+  // (fork, 2026-12-13) 洛洛 S2 (chess_char_2_10-rockr.js): the overload ('overload', half of the duration) is the start of
+  // her rockr_overload_start buff (p_skill_elecwandoverload) [src: official CN audio_data soundFXBanks
+  // battle.ON_BUFF_START.rockr_overload_start]
+  char_4040_rockr: Object.freeze({
+    'overload|': 'battle.ON_BUFF_START.rockr_overload_start',
   }),
   // (fork) 艾雅法拉 S2 (op-amgoat.js 'explosion' on the ignited impact): her S2 projectile's REACH — only her Sanrio outfit
   // has that bank (p_imp_firemag_h), so the default look stays silent there [ASSUMED: beside the attack's own impact]
@@ -383,6 +403,23 @@ const UNIT_SOUND_BANKS = Object.freeze({
   char_1015_aglna2: Object.freeze({ born: 'battle.ON_PLAY_ANIMATION.aglna2_born' }),
 });
 /**
+ * (fork, 2026-12-13) An operator's projectiles' own hit sounds, by projectile key (manifest `projHits`): the client rings a
+ * projectile's ON_PROJECTILE_HIT / _REACH bank when that projectile reaches its target, which public/js/audio.js
+ * projectileHit plays at the official effects' drawn arrival (render/vfx/wiring.js _arrive). 流星: her normal arrow
+ * (projectile_arrow, p_imp_arrow_n), S1's (projectile_shotst_s1) and S2's (projectile_shotst_s2, p_imp_arrow_h). Her
+ * bow's release stays her attack's ON_ABILITY_HIT (p_atk_arrow_n, the unit `hit`): the sim lands her shot in its release
+ * tick, so that moment is the release [src: official CN audio_data soundFXBanks battle.ON_PROJECTILE_HIT.projectile_arrow,
+ * battle.ON_PROJECTILE_REACH.projectile_shotst_s1 / _s2, battle.ON_ABILITY_HIT.char_126_shotst.attack; fx index.json
+ * units.char_126_shotst modes[0].attack.projectileKey, skills.skchr_shotst_1 / _2 abilities[0].projectileKey]
+ */
+const PROJECTILE_HIT_BANKS = Object.freeze({
+  char_126_shotst: Object.freeze({
+    projectile_arrow: 'battle.ON_PROJECTILE_HIT.projectile_arrow',
+    projectile_shotst_s1: 'battle.ON_PROJECTILE_REACH.projectile_shotst_s1',
+    projectile_shotst_s2: 'battle.ON_PROJECTILE_REACH.projectile_shotst_s2',
+  }),
+});
+/**
  * (fork) A skill's own swing / impact by skill index where the mode pick misses it (assignSkillModeSfx): a bank name, or
  * null — no impact at all while the skill runs (`quietHits`); an `attack` null drops the skill's own swing (the normal one
  * plays). 蕾缪安 S1 / S2: their projectiles' hits; S2's normal
@@ -418,6 +455,13 @@ const SKILL_MODE_BANKS = Object.freeze({
     1: Object.freeze({ attack: null, hit: 'battle.ON_ABILITY_ON.char_437_mizuki.attack.2' }),
     2: Object.freeze({ attack: null, hit: 'battle.ON_ABILITY_ON.char_437_mizuki.attack.3' }),
   }),
+  // (fork, 2026-12-13) 洛洛 S2 (skill index 1, skchr_rockr_2): her S2 attack's start and hit buffs (p_atk_elecwand_h /
+  // p_imp_elecwand_h), not her normal _n pair [src: official CN audio_data soundFXBanks
+  // battle.ON_BUFF_START.rockr_s2_common_attack_start / _hit]. Their overload twins (…_overload, the _s files) are not
+  // wired: no sound entry switches on the overload yet
+  char_4040_rockr: Object.freeze({
+    1: Object.freeze({ attack: 'battle.ON_BUFF_START.rockr_s2_common_attack_start', hit: 'battle.ON_BUFF_START.rockr_s2_common_attack_hit' }),
+  }),
   // (fork) 予愿安洁莉娜: each skill's shot lands with its own projectile's HIT (p_imp_arstrnstf_d / _h / _s), not her
   // normal one; S2's attack also rings its ability ON (p_atk_arstrnstfr_h) — the ON is the attack's release, the sim's
   // 'atk', so it plays with the swing
@@ -427,6 +471,15 @@ const SKILL_MODE_BANKS = Object.freeze({
       attackAlso: Object.freeze(['battle.ON_ABILITY_ON.char_1015_aglna2.attack.2']) }),
     2: Object.freeze({ hit: 'battle.ON_PROJECTILE_HIT.projectile_chr_aglna2_s3' }),
   }),
+});
+/**
+ * (fork) A skill attack's strike sound by skill index (`attackOn`): its ON_ABILITY_ON bank, which the client rings when
+ * the ability's attack lands (the 'atk'), after the ON_ABILITY_START bank the cast rang (`attacks`). 锏 S1 (a
+ * ReplacementSkillFixed MultiMeleeAttack): START p_atk_blkswrdphycrdy_d, ON p_atk_blkswrdphyc_d [src: official audio_data
+ * soundFXBanks battle.ON_ABILITY_START / ON_ABILITY_ON.skchr_blkkgt_1]; before, only the START rang.
+ */
+const SKILL_STRIKE_BANKS = Object.freeze({
+  char_4116_blkkgt: Object.freeze({ 0: 'battle.ON_ABILITY_ON.skchr_blkkgt_1' }),
 });
 /**
  * (fork) Sounds at a skill's start beside its ON_SKILL_START sting (`skillOn`, by index; `hold`: cut when the skill
@@ -453,6 +506,67 @@ const SKILL_OFF_BANKS = Object.freeze({
   }),  // (fork) 烛煌 S3 (ammo): its last bolt closes the skill (b_char_boostclose) and its ability ends at the same moment
   // (ON_ABILITY_END p_skill_hcnsrfrfld): a list — every bank plays (the manifest's `more`)
   char_1040_blaze2: Object.freeze({ 2: Object.freeze(['battle.ON_SKILL_SPECIAL_POINT.skchr_blaze2_3', 'battle.ON_ABILITY_END.skchr_blaze2_3']) }),
+  // (fork, 2026-12-12) 克莱门莎 S3 (ammo): its last bombardment closes the skill (b_char_boostclose)
+  char_4231_clemnt: Object.freeze({ 2: 'battle.ON_SKILL_SPECIAL_POINT.skchr_clemnt_3' }),
+  // (fork, 2026-12-13) 锏 S3: the slashes end as her EndAttack (a RangedAttack playing Skill_3_End) starts, and its
+  // ON_ABILITY_ON bank rings then — the attack's start, as her normal attack's ON_ABILITY_ON swing rings at its
+  // wind-up and its ON_ABILITY_HIT at the strike —, before the finisher's [end] hit at the clip's strike ('finale|#2')
+  // [src: .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON.skchr_blkkgt_3.2
+  // (p_atk_blkswrdphycsl_s), battle.ON_ABILITY_ON.char_4116_blkkgt.attack.0; battle/prefabs/[uc]skills.ab
+  // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
+  // the reference footage, 2026-12-13).
+  char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
+});
+/**
+ * (fork, 2026-12-12) Official sounds that ring when one of an operator's effects starts (OfficialFx.onSpawn →
+ * public/js/audio.js fxKey), as ENEMY_KEY_SOUND_BANKS for enemies: charId → effect key → bank(s) (a list: each plays, a
+ * `{ bank, after }` one `after` battle seconds later). Keyed to the effect, the sound plays when the field view draws it:
+ * a kit fx's own sound (FX_SOUND_BANKS) plays as its event arrives, ahead of the view's interpolation buffer (克莱门莎
+ * S2's whirlpool sound came 0.6–0.8 s before the whirlpool).
+ * 克莱门莎 (kits/ops/op-clemnt.js): S2's pod is projectile_chr_clemnt_s2_lr / _ud, whose main effect
+ * clemnt_skill_02_bullet_01 / _02 is born with it (ON_PROJECTILE_BORN, p_atk_wtfyswrsp both), its whirlpool
+ * projectile_chr_clemnt_s2_range's main effect clemnt_skill_02_bullet_range_01 (born, p_imp_wtfyswrsp); S3's mark is
+ * projectile_chr_clemnt_s3's reached effect clemnt_skill_03_mark_all_01 (ON_PROJECTILE_REACH, p_atk_wtrbmcn — it
+ * reaches at once, _immediatelyReach), and its strikes the projectile's two PeriodicAudioSignalBehaviours, started on
+ * reach: the fall signal at 0.5 s and the impact at 1 s, then each every 1 s, audio_trigger_cnt (3) times; talent 1's
+ * template clemnt_t1[dice_damage] plays clemnt_talent_hit_01 and clemnt_t1_power_attack_audio together (CreateEffect +
+ * PlayAudio at ON_AFTER_OUTPUT_DAMAGE) [src: CN client audio_data soundFXBanks, config/buff_template_holder.ab; fx
+ * index.json projectiles projectile_chr_clemnt_s2_lr / _ud / _range `main`, projectile_chr_clemnt_s3 `onReached` and
+ * behaviours `_delay` / `_interval` / `_triggerCntKey`; skill_table skchr_clemnt_3 blackboard audio_trigger_cnt 3].
+ */
+const CLEMNT_S3_STRIKES = Object.freeze([0, 1, 2].flatMap((n) => [
+  Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_fall_audio', after: 0.5 + n }),
+  Object.freeze({ bank: 'battle.ON_CUSTOM_TRIGGER.clemnt_s3_projectile_tick_reach_audio', after: 1 + n }),
+]));
+const OPERATOR_KEY_SOUND_BANKS = Object.freeze({
+  // (fork, 2026-12-13) 流星 S2: the skill's RangedAttack casting on its targets is its ON_ABILITY_HIT (p_imp_arrow_h / _n),
+  // as each arrow leaves — keyed to the arrow's own art, projectile_shotst_s2 (the projectile's sprite body, born with
+  // the arrow and hers alone), so it rings with the drawn volley, not ahead of it [src: official CN audio_data
+  // soundFXBanks battle.ON_ABILITY_HIT.skchr_shotst_2; fx index.json skills.skchr_shotst_2 abilities[0].projectileKey]
+  char_126_shotst: Object.freeze({
+    projectile_shotst_s2: 'battle.ON_ABILITY_HIT.skchr_shotst_2',
+  }),
+  char_4231_clemnt: Object.freeze({
+    clemnt_skill_02_bullet_01: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_lr',
+    clemnt_skill_02_bullet_02: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_ud',
+    clemnt_skill_02_bullet_range_01: 'battle.ON_PROJECTILE_BORN.projectile_chr_clemnt_s2_range',
+    clemnt_skill_03_mark_all_01: Object.freeze(['battle.ON_PROJECTILE_REACH.projectile_chr_clemnt_s3', ...CLEMNT_S3_STRIKES]),
+    clemnt_talent_hit_01: 'battle.ON_CUSTOM_TRIGGER.clemnt_t1_power_attack_audio',
+  }),
+  // (fork, 2026-12-13) 洛洛: her drone's normal shot lands with projectile_chr_rockr_funnel's HIT (its onHit
+  // rockr_token_hit_01); S2's drone hits are the SequenceEffectBehaviour groups of projectile_chr_rockr_funnel_s2 (L / R,
+  // their overload twins) with the rockr_s2_funnel_attack_hit(_overload) buffs' sounds; the overload's end burst
+  // (rockr_stun_01, ON_BUFF_FINISH of rockr_s_2[overload]) with rockr_overload_finish. Her outfit's twins (_lxh#1) the
+  // same [src: official CN audio_data soundFXBanks; fx index.json projectiles projectile_chr_rockr_funnel /
+  // _funnel_s2, skills.skchr_rockr_2 uses]
+  char_4040_rockr: Object.freeze(Object.fromEntries(['', '_lxh#1'].flatMap((twin) => [
+    [`rockr_token_hit_01${twin}`, 'battle.ON_PROJECTILE_HIT.projectile_chr_rockr_funnel'],
+    [`rockr_token_skill_02_hit_l_01${twin}`, 'battle.ON_BUFF_START.rockr_s2_funnel_attack_hit'],
+    [`rockr_token_skill_02_hit_r_01${twin}`, 'battle.ON_BUFF_START.rockr_s2_funnel_attack_hit'],
+    [`rockr_token_skill_02_hit_l_overload_01${twin}`, 'battle.ON_BUFF_START.rockr_s2_funnel_attack_hit_overload'],
+    [`rockr_token_skill_02_hit_r_overload_02${twin}`, 'battle.ON_BUFF_START.rockr_s2_funnel_attack_hit_overload'],
+    [`rockr_stun_01${twin}`, 'battle.ON_BUFF_START.rockr_overload_finish'],
+  ]))),
 });
 /**
  * [look key (kits/ops/op-oblvns.js), projectile suffix, custom hit trigger or null]: an attack with a target
@@ -1129,8 +1243,17 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // public/js/audio.js reads its pitch / delay by
     if (params.sounds) params.sounds = Object.fromEntries(Object.entries(params.sounds).map(([p, s]) => [p.split('/').map(safeName).join('/'), s]));
     sfxPools[id] = literal(params);
+    // (fork) a bank of several files draws one by its weights at every play (the client's SoundFXBank; audio_data
+    // soundFXBanks sounds[].weight): `sfx.variants[id]` lists each file's URL (a leaf: downloaded like any sound) and
+    // weight (public/js/audio.js _variant). Before, only the bank's first file ever rang (锏's normal swing
+    // p_atk_blkswrdphyc_n_1, never _n_2)
+    if (paths.length > 1) {
+      const w = audio.weightsOf?.(paths) || [];
+      sfxVariants[id] = paths.map((p, i) => ({ url: soundLeaf([p], 'sfx', 1), w: w[i] > 0 ? w[i] : 1 }));
+    }
     return id;
   };
+  const sfxVariants = {};
   // the operators behind the AI seats' names that the mode's roster does not have (阿米娅, 杜宾): their pictures only, for
   // the room's seat cards. No model, voice or sounds: they never fight
   const pictureOnly = Object.values(BOT_OPERATORS);
@@ -1293,6 +1416,14 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
       if (parts.length) attackAlso[i] = parts;
     }
     if (Object.keys(attackAlso).length) u.attackAlso = attackAlso;
+    // (fork) a skill attack's ON_ABILITY_ON bank, rung at the strike ('atk') of the running skill's attack, after the
+    // ON_ABILITY_START swing its cast rang (SKILL_STRIKE_BANKS, public/js/audio.js 'atk')
+    const attackOn = {};
+    for (const [i, spec] of Object.entries(SKILL_STRIKE_BANKS[id] || {})) {
+      const parts = soundParts(spec);
+      if (parts.length) attackOn[i] = parts;
+    }
+    if (Object.keys(attackOn).length) u.attackOn = attackOn;
     // (fork) a mode impact that only replays the normal one carries no entry (#679: 艾雅法拉's S3 projectile plays her
     // normal impact file); an outfit's twin of it can differ, and then it stays (her Sanrio outfit's p_imp_firemag_s)
     for (const i of Object.keys(hits)) {
@@ -1311,11 +1442,36 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // (fork) the kit fx's own sounds (public/js/audio.js _fxSound), each on its bank's official pool
     if (FX_SOUND_BANKS[id]) {
       const fxSounds = {};
-      for (const [key, spec] of Object.entries(FX_SOUND_BANKS[id])) {
-        const [lead, ...also] = soundParts(spec);
-        if (lead) fxSounds[key] = also.length ? { ...lead, also } : lead;
+      for (const [key, raw] of Object.entries(FX_SOUND_BANKS[id])) {
+        // (fork) { play, loop }: `loop` a looping bank held until the unit's skill ends (public/js/audio.js _fxSound →
+        // _enemyMoment, as an enemy moment's: 锏 S3's dash)
+        const spec = raw && typeof raw === 'object' && !Array.isArray(raw) && !raw.bank ? raw : { play: raw };
+        const [lead, ...also] = soundParts(spec.play);
+        const e = lead ? (also.length ? { ...lead, also } : lead) : {};
+        const [loop] = spec.loop ? soundParts(spec.loop) : [];
+        if (loop) { e.loop = loop.url; if (loop.pool) e.loopPool = loop.pool; }
+        if (e.url || e.loop) fxSounds[key] = e;
       }
       if (Object.keys(fxSounds).length) u.fxSounds = fxSounds;
+    }
+    // (fork) an effect's own official sound (OPERATOR_KEY_SOUND_BANKS; public/js/audio.js fxKey reads every unit's)
+    if (OPERATOR_KEY_SOUND_BANKS[id]) {
+      const keySounds = {};
+      for (const [key, spec] of Object.entries(OPERATOR_KEY_SOUND_BANKS[id])) {
+        const [lead, ...also] = soundParts(spec);
+        if (lead) keySounds[key] = also.length ? { ...lead, also } : lead;
+      }
+      if (Object.keys(keySounds).length) u.keySounds = keySounds;
+    }
+    // (fork, 2026-12-13) its projectiles' own hit sounds (PROJECTILE_HIT_BANKS; public/js/audio.js projectileHit, at the
+    // drawn arrival)
+    if (PROJECTILE_HIT_BANKS[id]) {
+      const projHits = {};
+      for (const [pk, spec] of Object.entries(PROJECTILE_HIT_BANKS[id])) {
+        const [lead] = soundParts(spec);
+        if (lead) projHits[pk] = lead;
+      }
+      if (Object.keys(projHits).length) u.projHits = projHits;
     }
     if (quietHits.length) u.quietHits = literal(quietHits);
     // (fork) an entry may list several banks (all play at that edge): the first is the entry, the others its `more`
@@ -1348,7 +1504,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     if (NOTE_SFX_CHARS.has(id)) {
       // the pool references (#680) follow the swapped banks below; the generic picks' own pools are dropped FIRST: one
       // of them (projectile_chr_<short>'s hit) is also the plain note's hit bank, re-registered by the loop
-      for (const p of [...Object.values(u.pools || {}), ...Object.values(u.attackPools || {}), ...Object.values(u.hitPools || {})]) delete sfxPools[p];
+      for (const p of [...Object.values(u.pools || {}), ...Object.values(u.attackPools || {}), ...Object.values(u.hitPools || {})]) { delete sfxPools[p]; delete sfxVariants[p]; }
       const notesSfx = {};
       for (const [look, pid, hitBank] of NOTE_SFX_LOOKS) {
         const born = audio.bank(`battle.ON_PROJECTILE_BORN.projectile_chr_${short}${pid}`);
@@ -1818,7 +1974,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
       ...(voiceJp ? { voiceJp: voiceTree(VOICE_JP_LANG) } : {}),
       ...optionalTrees,
       ...(Object.keys(voiceWords).length ? { voiceWords: literal(voiceWords) } : {}),
-      sfx: { ui: sfxUi, battle: sfxBattle, units: unitsSfx, ...(Object.keys(outfitSfx).length ? { outfits: outfitSfx } : {}), ...(Object.keys(sfxBurst).length ? { burst: sfxBurst } : {}), pools: sfxPools, groups: literal(sfxGroups) },
+      sfx: { ui: sfxUi, battle: sfxBattle, units: unitsSfx, ...(Object.keys(outfitSfx).length ? { outfits: outfitSfx } : {}), ...(Object.keys(sfxBurst).length ? { burst: sfxBurst } : {}), pools: sfxPools, ...(Object.keys(sfxVariants).length ? { variants: sfxVariants } : {}), groups: literal(sfxGroups) },
     },
   };
   return { template, models, notes };

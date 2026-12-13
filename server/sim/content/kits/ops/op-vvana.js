@@ -281,13 +281,18 @@ export default {
             if (unit.skill?.id === S3) skillRangeTo(unit.skill, null);   // the first cast of a deployment: the data's range
           }, { owner: unit });
         }
-        // AFT-D: 元素伤害 at the output of every damage of hers on an enemy in its 灼燃 爆发冷却 (not on this rider's own)
+        // AFT-D: 元素伤害 at the output of every damage of hers on an enemy in its 灼燃 爆发冷却 (not on this rider's own).
+        // vvana_e_002_trait's AdvancedApplyDamage: _attackType ADDITION, _applyWay NONE, no IS_CONTINUOUS flag — so an
+        // ADDITION hit, not a 持续伤害 ('dot'); riders that skip ADDITION do not answer it.
         const er = num(tb.ep_damage_ratio);
         if (er > 0) {
           battle.on('hit', (c) => {
             const t = c.target;
             if (c.source !== unit || !t || t.side !== 'enemy' || tagged(c.dmg, AFTD_TAG) || !hasHp(t) || !t.findBuff('burnBurst')) return;
-            battle.dealDamage(unit, t, { amount: unit.s.atk * er, type: 'elemental', element: 'burn', canDodge: false, tags: [AFTD_TAG, 'dot'] });
+            battle.dealDamage(unit, t, {
+              amount: unit.s.atk * er, type: 'elemental', element: 'burn', canDodge: false,
+              attackType: 'ADDITION', applyWay: 'NONE', tags: [AFTD_TAG, 'addition'],
+            });
           }, { owner: unit, priority: OUTPUT_PRIORITY });
         }
         // AFT-Y: 自身阻挡的敌人受到10%的法术脆弱效果

@@ -1,6 +1,6 @@
 // (fork) 8-seat rooms (shared/largeRoom.js, DESIGN §91): the lobby side (capacity, humans only, no
 // matchmaking, seat moves, the Large rooms list, the match options) and the match side (squads, the scaled pool, the
-// per-squad drafts, the relay 联防 plan, idle seats, squad-first executors, an absent player's board under the AI).
+// per-squad drafts, the relay 联防 plan, idle seats, squad-first executors, dropped players).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -402,11 +402,12 @@ test('match: the prep deadline warns an idle seat on its 2nd round and removes i
   assert.equal(ps.idlePreps, 3);
 });
 
-test('match: a dropped player\'s board goes to the AI and comes back on reconnect; a departure eliminates the player', () => {
+test('match: a drop never hands the seat to the AI (test/match/no-ai-takeover.test.js); a departure eliminates the player', () => {
   const { m } = largeMatch([0, 1, 4]);
   const ps = m.players.get('p_1');
   m.onDisconnect('p_1');
-  assert.equal(ps.autoplay, true);
+  assert.equal(ps.autoplay, false);
+  assert.equal(ps.botControlled, false);
   m.onReconnect('p_1');
   assert.equal(ps.autoplay, false);
   // (user, 2026-11-11) leaving eliminates in every room type: no AI board, no battles (test/match/eliminated-leavers.test.js)

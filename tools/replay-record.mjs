@@ -24,7 +24,9 @@
 // Limits (#104: "a future update breaks the behaviour of that match, in which case the future version will not be able
 // to replay it"): a record replays exactly only on the app version that made it (`app` in the record). An older record
 // usually diverges within a few rounds: the waves of a seed, prices or a kit changed. A gameplay plugin room (`cs`)
-// needs that content set; this tool runs the built-in content only.
+// needs that content set; this tool runs the built-in content only. A match whose AI seats played in a browser replays
+// from its `task` / `st` marks (records.js); a record from before them diverges at the first AI turn. A player who left
+// mid-match, a 机变 or 教鞭 pick the clock made, and an AI battle no browser ran (`synthetic`) are not replayed as they went.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -143,27 +145,39 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
   const toRound = (r) => { readyBefore = r; return drive(() => m.round > r || inRound(r)) && m.round === r; };
   const toPrep = (r) => { readyBefore = r; return drive(() => m.round > r || (m.round === r && m.phase === 'PREP')) && m.phase === 'PREP' && m.round === r; };
 
+  // an AI seat that played in a browser drew from streams of its own (match/botTasks.js): the seat's latest `task`
+  const tasks = new Map();
+  const onStreams = (a, ps, fn) => (a.st && tasks.has(ps.playerId) ? m.withSeatStreams(tasks.get(ps.playerId), fn) : fn());
+
   m.start();
   let n = 0;
   let diverged = null;
   const actions = rec.actions || [];
   const stopAt = Number.isFinite(until) ? until : Infinity;
-  for (const a of actions) {
+  for (const [i, a] of actions.entries()) {
     if (a.r >= stopAt) break;
     const ps = P(a.s);
     let why = null;
     if (!ps) why = `unknown seat ${a.s}`;
-    else if (a.a === 'band') {
+    else if (a.a === 'task') {
+      // the turn's own streams and uid block start here, so every later piece has the recorded uid
+      readyBefore = a.r;
+      if (!drive(() => m.round > a.r || (m.round === a.r && m.phase === a.ph)) || m.round !== a.r) why = `no ${a.ph} in R${a.r}`;
+      else tasks.set(ps.playerId, m.newBotTask(ps));
+    } else if (a.a === 'band') {
       if (!drive(() => m.phase === 'BAND_DRAFT' && m.draftTurn() === ps.playerId)) why = 'no band draft turn';
-      else if (refused(m.handle(ps.playerId, { t: 'g.band', bandId: a.id })) || m.draft?.picks?.[ps.playerId] !== a.id) why = `band ${a.id} not taken`;
+      else if (refused(onStreams(a, ps, () => m.handle(ps.playerId, { t: 'g.band', bandId: a.id }))) || m.draft?.picks?.[ps.playerId] !== a.id) why = `band ${a.id} not taken`;
     } else if (a.a === 'card') {
       readyBefore = a.r;
       if (!drive(() => m.round > a.r || (m.phase === 'SP_DRAFT' && m.round === a.r && m.spTurn() === ps.playerId)) || m.phase !== 'SP_DRAFT') why = `no 机变 turn in R${a.r}`;
       else if (a.id && m.sp?.cards?.[a.idx]?.id !== a.id) why = `机变 card ${a.idx} is ${m.sp?.cards?.[a.idx]?.id}, record ${a.id}`;
-      else if (refused(m.handle(ps.playerId, { t: 'g.choice', idx: a.idx }))) why = `机变 card ${a.idx} refused`;
+      else if (refused(onStreams(a, ps, () => m.handle(ps.playerId, { t: 'g.choice', idx: a.idx })))) why = `机变 card ${a.idx} refused`;
     } else if (a.a === 'shop') {
+      // the refresh's own effects changed this roll (records.js `after`): the refresh is replayed whole, so only the shop
+      // it left, the next entry, can be compared
+      const next = actions[i + 1];
       if (!toRound(a.r)) why = `no round ${a.r}`;
-      else {
+      else if (!(next?.a === 'shop' && next.s === a.s && next.after)) {
         const ids = ps.shop.slots.map((x) => (x ? x.id : null));
         if (JSON.stringify(ids) !== JSON.stringify(a.ids)) why = `R${a.r} ${a.s} shop ${JSON.stringify(ids)}, record ${JSON.stringify(a.ids)}`;
         else checks.shops++;
@@ -175,7 +189,7 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
       else if (refused(m.setLoadout(ps.playerId, a.loadout, a.ops))) why = 'loadout refused';
     } else if (a.a === 'choice') {
       if (!toPrep(a.r)) why = `no PREP R${a.r}`;
-      else if (refused(m.pickPersonalChoice(ps, a.idx, ps.personalChoice?.id))) why = 'personal choice refused';
+      else if (refused(onStreams(a, ps, () => m.pickPersonalChoice(ps, a.idx, ps.personalChoice?.id)))) why = 'personal choice refused';
     } else if (a.a === 'offer' || a.a === 'offerRefresh') {
       if (!toPrep(a.r)) why = `no PREP R${a.r}`;
       else if (refused(a.a === 'offer' ? m.requestOffer(ps, a.offerId, a.idx) : m.requestOfferRefresh(ps, a.offerId, a.idx))) why = `${a.a} refused`;
@@ -183,7 +197,7 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
       if (!toPrep(a.r)) why = `no PREP R${a.r}`;
       else {
         const [name, args] = PS_CALLS[a.a](a);
-        const res = ps[name](...args);
+        const res = onStreams(a, ps, () => ps[name](...args));
         if (refused(res)) why = `${a.a} refused: ${res.error}${res.detail ? ` (${res.detail})` : ''}`;
       }
     } else why = `unknown action ${a.a}`;

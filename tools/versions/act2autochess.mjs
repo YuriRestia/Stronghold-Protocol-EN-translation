@@ -4,15 +4,22 @@
 // tools/build-data.mjs, and no config.version (test/versions-default-guard.test.js).
 // Pinned since 2026-11-02 (DESIGN §37.91): master's activity_table lost the 盟约 season (CN 2.7.91, 卫戍协议·规程), so
 // every file stays at CN 2.7.81 (the commit data/*.json was built from since 0.2.3) except the operator tables, which
-// bring in the 2.7.91 operators and modules.
+// bring in the 2.7.91 operators and modules. (fork, 2026-12-12) The operator tables moved to CN 2.8.01 for 莫菲丝
+// (Morpheus, a 自选 pick, the owner's request); the two modules that commit adds for shop chess (引星棘刺 ALC-Y,
+// 蕾缪安 DEA-X) stay out (excludeModules), and the only other change it brings is 塔露拉 S3's reworded text.
 
 export default Object.freeze({
   id: 'act2autochess',
   season: 'act2autochess',
   pins: Object.freeze({
     default: '17759cc8cdf37388414145d16262a3a06f3ab25e',   // CN 2.7.81, 2026-10-08
-    character: '08ba2aea0e8dba88eff0ec0d2c87e24b4db626f8', // CN 2.7.91, 2026-11-01: 冻河 / 国度 / 塔露拉, 4 modules
+    character: '9a71210244df6a1db918b9637a43418c4727a5fd', // CN 2.8.01, 2026-12-02: 莫菲丝 (Morpheus); 2.7.91 (08ba2aea) brought 冻河 / 国度 / 塔露拉, 4 modules
+    // (fork) keywords only: the CN data of 2026-12-04 adds the 噩梦 term (ba.nightmare) 莫菲丝's skill texts at the
+    // `character` pin already tag; build-data takes a term from here only when no earlier pin has it
+    terms: '9aeb1e8b025ba6719a299dd915161b92a989af3e',     // CN 2.8.01, data 26-12-04-09-48-45 (gamedata_const termDescriptionDict)
   }),
+  // (fork) modules of the 2.8.01 operator tables this version does not offer (tools/build-data.mjs loadContext)
+  excludeModules: Object.freeze(['uniequip_003_thorn2', 'uniequip_003_lemuen']),
   adapters: Object.freeze([]),
   research: null,                // docs/research/
   tables: 'default',             // stock / shopDraft / tacticDraft / bountyDrafts as measured on 下半

@@ -94,7 +94,7 @@ import {
   planFor, skillPlan, attackFx as planAttack, slotKey, planKeys, chargeKeys, chargeStep, skillProjectile, targetsOf, buffDuration,
   eventNum, FX_BINDINGS, CHAIN_RELAYS, bindingEffects, bindingKeys, lifeOf, COND_BUFFS, condState, BOUND_BY_SKILL, coverOf, enemyCoverOf,
   ENEMY_FX_BINDINGS, ENEMY_FX_KINDS, OWNER_NEAR, auraTargets, enemyBindingKeys, modeLoopKeys, CHARGED_CASTS, CAST_MODES, castModePlan,
-  FX_HIT_TILES, stateEntries, TICK_SIGNALED, enemyBinds, HELD_START, LOCK_LINES,
+  FX_HIT_TILES, stateEntries, TICK_SIGNALED, enemyBinds, HELD_START, LOCK_LINES, OWN_TOKEN_HITS,
 } from './skills.js';
 import { fxSpec } from '../fx/kinds.js';
 import { layerKeysOf } from './talentfx.js';
@@ -143,7 +143,7 @@ const lc = (k) => (typeof k === 'string' && k ? k.toLowerCase() : null);
  */
 const flyDraws = (p, lib) => {
   const parts = projectileParts(p);
-  return [parts.main, parts.rope, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || [])].some((k) => k && lib.has(lc(k)));
+  return [parts.main, parts.body, parts.rope, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || [])].some((k) => k && lib.has(lc(k)));
 };
 /** (fork) Plan kinds whose skill lasts (its loops are held for it); another's buff loops with a life run their own time. */
 const SKILL_LASTS = new Set(['lasting', 'ammo', 'passive']);
@@ -574,7 +574,9 @@ export class SkillFx {
   _kitHit(win, a, t) {
     const U = win.U, own = U.v;
     const heal = /Heal/.test(String(a.ability || ''));
-    if (!own || !t || t === own || t.destroyed || (!!t.isEnemy === !!own.isEnemy) !== heal) return null;
+    // (fork) a skill whose attack also selects the caster's own summons (OWN_TOKEN_HITS): its damage on them is a hit too
+    const ownToken = !heal && !!t && OWN_TOKEN_HITS.has(U.skillId) && t.info?.summonerId != null && t.info.summonerId === idOf(own);
+    if (!own || !t || t === own || t.destroyed || (!ownToken && (!!t.isEnemy === !!own.isEnemy) !== heal)) return null;
     const id = idOf(t);
     const k = win.n.get(id) || 0;
     win.n.set(id, k + 1);
@@ -1509,7 +1511,21 @@ export class SkillFx {
     const v = U.v;
     if (!a || !v) return false;
     let drew = false;
-    for (const e of uniq([...a.cast, ...a.range])) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
+    const rows = uniq([...a.cast, ...a.range]);
+    if (bind.rows === false) {
+      // (fork) a later hit of a cast whose rows are held (锏 S3's slash): no rows of its own; the official layer stands
+      // for it when that attack's rows are installed
+      drew = rows.some((e) => this.w.ofx.lib.has(e.key));
+    } else if (bind.hold === 'skill') {
+      // (fork) one cast of the whole skill (锏 S3's dash): its rows once per activation, held with the skill's loops
+      // (stopped at its 0, its death or leave) — the client's ON_CAST_START → ON_CAST_END
+      if (U.heldCast !== U.startFrame) {
+        U.heldCast = U.startFrame;
+        U.heldDrew = false;
+        for (const e of rows) { const h = this._play(e, v); if (h) { U.heldDrew = true; U.loops.push(h); } }
+      }
+      drew = U.heldDrew;
+    } else for (const e of rows) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
     if (a.hit.some((g) => g.length) || (a.aim || []).length || U.tHit.length) this._open(U, a);
     return drew;
   }
@@ -1761,7 +1777,8 @@ export class SkillFx {
     const p = this.w.idx?.projectiles?.[lc(bind.fan.projectile)];
     const from = this.w.view(extra[bind.fan.from]);
     const to = Array.isArray(extra[bind.fan.to]) ? extra[bind.fan.to] : [];
-    if (!p || !from || !to.length || !this.w.ofx.lib.has(lc(p.main))) return false;
+    // (fork, 2026-12-13) a projectile drawn by its own art (`body`) flies too
+    if (!p || !from || !to.length || !(this.w.ofx.lib.has(lc(p.main)) || this.w.ofx.lib.has(lc(p.body)))) return false;
     let drew = false;
     for (const id of to) {
       const tv = this.w.view(id);
@@ -2089,7 +2106,8 @@ export class SkillFx {
   keys(views) {
     const idx = this.w.idx;
     const out = new Set();
-    const proj = (pk) => { const p = pk && idx.projectiles?.[pk]; if (p) for (const k of p.effects || []) out.add(String(k).toLowerCase()); };
+    // (fork, 2026-12-13) with the projectile's own art (`body`: 流星 S2's arrows)
+    const proj = (pk) => { const p = pk && idx.projectiles?.[pk]; if (p) for (const k of [...(p.effects || []), ...(p.body ? [p.body] : [])]) out.add(String(k).toLowerCase()); };
     for (const v of views) {
       // an enemy's areas (ENEMY_FX_BINDINGS: its zones' prefabs, its aura's buff effects on the units in it)
       for (const k of enemyBindingKeys(idx, this.w.unitKeyOf(v))) out.add(k);

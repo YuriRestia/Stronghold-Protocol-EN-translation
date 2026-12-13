@@ -52,6 +52,8 @@
 // clip (those attacks go straight back to that idle). The skill's end clip closes the skill, not each spell of attacks
 // while it runs.
 
+import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+
 const clampN = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /** (fork) The clip scale cap of an attack ability (`_maxAnimScale`) when the unit's data has none: SpineActor.abilitySpeed. */
 export const ABILITY_MAX_ANIM_SCALE = 1;
@@ -396,6 +398,24 @@ function slotTimelines(anim) {
  *  clip draws now swaps one body for another (伊内丝's 'boc' outfit) and is cut. [ASSUMED] the values. */
 export const MIX_GUARD_PAD = Object.freeze({ min: 40, share: 0.08, swapMin: 12, swapShare: 0.4 });
 
+/**
+ * (fork, 2026-12-13) Official clip crossfades read from the client, by the model's skeleton file name (the stem of its
+ * manifest entry's `skel`): its SkeletonDataAsset's `defaultMix` (seconds), a model with no pair mixes. The other models
+ * keep the fork's fixed blends: reading every model's is the parked per-model mix task (2026-11-28). 锏: her Skill_3_Begin
+ * (0.267 s) plays out before Skill_3_Loop hides her body, as the slashes start; the fork's 0.12 s blend started the
+ * Loop 0.117 s early, before any slash [src: official CN chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab
+ * SkeletonDataAssets (char_4116_blkkgt_SkeletonData, char_4116_blkkgt_witch#5_SkeletonData): defaultMix 0, no
+ * fromAnimation / toAnimation pairs; the user's reference footage, 2026-12-13].
+ */
+export const OFFICIAL_MODEL_MIX = Object.freeze({ char_4116_blkkgt: 0, char_4116_blkkgt_witch_5: 0 });
+
+/** The official crossfade of a manifest Spine entry's model (OFFICIAL_MODEL_MIX), else null. */
+export function officialModelMix(entry) {
+  const m = /([^/]+)\.skel$/.exec(String(entry?.skel || ''));
+  const v = m ? OFFICIAL_MODEL_MIX[m[1]] : undefined;
+  return Number.isFinite(v) ? v : null;
+}
+
 /** The scratch skeleton of a bounds record (made on demand, dropped once its queued clips are sampled). */
 function scratchSkeleton(rec) {
   if (rec.skel) return rec.skel;
@@ -671,6 +691,87 @@ function sampleClipBounds(budgetMs, start) {
 /** Clips still waiting to be sampled, the one in progress included (dev / tests). */
 export function pendingClipBounds() { return boundsQueue.reduce((s, r) => s + r.todo.length + (r.job ? 1 : 0), 0); }
 
+// Spine 3.8 colour timeline (pixi-spine `_ColorTimeline`): property id high byte 5, frames [time, r, g, b, a].
+const COLOR_TIMELINE = 5;
+const COLOR_ENTRIES = 5;
+
+/**
+ * True when `anim` paints every slot with one colour key, white at alpha 0. False when it does not: a real fade has
+ * two keys, a partly hidden pose does not cover every slot.
+ * @param {any} anim
+ * @param {number} slotCount
+ */
+function flatWhiteHide(anim, slotCount) {
+  const timelines = anim && anim.timelines;
+  if (!timelines || typeof timelines.length !== 'number') return false;
+  let n = 0;
+  const seen = new Set();
+  for (const tl of timelines) {
+    const id = tl && typeof tl.getPropertyId === 'function' ? tl.getPropertyId() : -1;
+    if ((id >> 24) !== COLOR_TIMELINE) continue;
+    n += 1;
+    const slot = tl.slotIndex | 0;
+    if (slot < 0 || slot >= slotCount || seen.has(slot)) return false;
+    seen.add(slot);
+    const frames = tl.frames;
+    if (!frames || frames.length !== COLOR_ENTRIES) return false;
+    if (Math.abs(frames[1] - 1) > 1e-3 || Math.abs(frames[2] - 1) > 1e-3 || Math.abs(frames[3] - 1) > 1e-3) return false;
+    if (!(frames[4] <= 0.004)) return false;
+  }
+  return n === slotCount && seen.size === slotCount;
+}
+
+/**
+ * Put setup alpha back on a clip that hides the whole skeleton with one white key at alpha 0.
+ *
+ * 卡尔顿 (`token_10073_morphs_ghost`) is the one skeleton in the extracted roster whose Idle, Attack, Start and Die
+ * do this on all 31 slots, while the setup pose and the zero-length Default clip stay opaque and the bone curves
+ * still differ between Idle and Attack. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes
+ * `alpha = tex.a * vertex.a` and `rgb = tex.rgb * tex.a * vertex.rgb` (fragment of the `_USEALPHATEX_OFF` +
+ * `_USEBLEED_ON` variant). The Front renderer has `pmaVertexColors` on, so a vertex alpha of 0 also zeros the rgb
+ * the mesh uploads: the body would draw no pixels, and a blocking summon nobody can see is no use, so (upstream round
+ * 96) the model is drawn at its setup alpha. (fork, 2026-12-12) The client never undoes those keys: its Spine runtime
+ * reads and applies them as written (CN GameAssembly.dll SkeletonBinary.ReadAnimation RVA 0x64415F0 builds the
+ * ColorTimeline from the RGBA8888 int, ColorTimeline.Apply RVA 0x642F970 stores slot.a), and the token's SpineAnimator
+ * plays Idle (looping), Attack and Start (Born) [src: CN btl_pfb_tokens_6 token_10073_morphs_ghost DefaultSkin
+ * `_animations`], so the model draws nothing in the game. What shows there is the looping effect its passive buff holds
+ * (token_10073_morphs_ghost_01, a sprite-sheet ghost, swapped by Morpheus's stacks). So this restored alpha is only the
+ * fallback for a field without that effect (官方特效 off, effects not installed); while the official layer draws the
+ * body, units.js hides the model (`flatHidden` + `officialBody`, render/vfx/talentfx.js). A one-slot model is left
+ * alone: 战术锚点's Idle hides its only attachment and the manifest plays Default.
+ * A slot that is already transparent in the setup pose is left alone, so a form that fades out (a colour curve, or
+ * one slot born at alpha 0) is not opened.
+ *
+ * Mutates the shared skeleton data once and marks it (`data.spFlatHidden`). Returns whether any clip changed. Safe on
+ * a test double with no slots.
+ * @param {any} data pixi-spine skeleton data
+ */
+export function restoreFlatHiddenAlpha(data) {
+  const slots = data && data.slots;
+  const anims = data && data.animations;
+  if (!Array.isArray(slots) || slots.length < 2 || !Array.isArray(anims)) return false;
+  for (const slot of slots) {
+    const a = slot && slot.color ? slot.color.a : 1;
+    if (!(a > 0.9)) return false;
+  }
+  const hidden = [];
+  let visible = false;
+  for (const anim of anims) {
+    if (flatWhiteHide(anim, slots.length)) hidden.push(anim);
+    else visible = true;
+  }
+  // A skeleton whose every clip is hidden has no pose that shows it was meant to be seen.
+  if (!visible || hidden.length === 0) return false;
+  for (const anim of hidden) {
+    for (const tl of anim.timelines) {
+      const id = tl && typeof tl.getPropertyId === 'function' ? tl.getPropertyId() : -1;
+      if ((id >> 24) === COLOR_TIMELINE) tl.frames[4] = 1;
+    }
+  }
+  data.spFlatHidden = true;
+  return true;
+}
+
 export class SpineActor {
   /**
    * @param {any} spineData PIXI.spine skeleton data
@@ -678,6 +779,14 @@ export class SpineActor {
    */
   constructor(spineData, entry) {
     const P = globalThis.PIXI;
+    // before the runtime copies slot colours into the mesh (see restoreFlatHiddenAlpha)
+    try { restoreFlatHiddenAlpha(spineData); } catch { /* a test double is not a skeleton */ }
+    // (fork, 2026-12-12) the bone timelines that never change a pose go, once per skeleton data (the animated
+    // illustrations' pruner, render/dynillust/skeleton.js): AnimationState.apply was the units' largest CPU cost left
+    // with GPU skinning (crew-docs/combat-render-gpu/report.md); every pose and crossfade stays the same
+    try { pruneConstantBoneTimelines(spineData); } catch { /* a test double is not a skeleton */ }
+    /** (fork) The client's own clips hide this whole model (restoreFlatHiddenAlpha): units.js hides it under the official body. */
+    this.flatHidden = !!(spineData && spineData.spFlatHidden);
     this.entry = entry;
     this.roles = entry.anims || {};
     this.durations = entry.animations || {};
@@ -699,7 +808,13 @@ export class SpineActor {
       const orig = typeof sp.createGraphics === 'function' ? sp.createGraphics.bind(sp) : null;
       if (orig) sp.createGraphics = (slot, att) => { const g = orig(slot, att); if (!this.clipOn && slot.clippingContainer) { slot.clippingContainer.mask = null; g.renderable = false; } return g; };
     }
-    try { this.spine.stateData.defaultMix = 0.12; } catch { /* ignore */ }
+    /**
+     * (fork, 2026-12-13) A model whose official crossfade has been read from the client (OFFICIAL_MODEL_MIX, by its
+     * skeleton file's name) blends every clip change by that time — the client's battle SpineAnimator passes none of
+     * its own — instead of the fork's fixed blends (0.12 here, 0.06–0.15 per call below).
+     */
+    this.officialMix = officialModelMix(entry);
+    try { this.spine.stateData.defaultMix = this.officialMix ?? 0.12; } catch { /* ignore */ }
     this.base = 'idle';
     this.mode = 'base';           // base | attack | skillBegin | deploy | die | stun | change
     this.endClip = null;          // setForm's closing clip, played as a change clip once the clock reaches endAt,
@@ -920,7 +1035,8 @@ export class SpineActor {
     const e = st.setAnimation(track, name, loop);
     if (e) {
       e.timeScale = timeScale;
-      if (mix != null) e.mixDuration = mix;
+      if (this.officialMix != null) e.mixDuration = this.officialMix;
+      else if (mix != null) e.mixDuration = mix;
       if (start) e.trackTime = start;
     }
     this.current = name;
@@ -1041,6 +1157,10 @@ export class SpineActor {
    * cast (no rhythm): the clip plays once at its own speed from its strike frame, then the resting state.
    */
   attack(interval, once = false) {
+    // (fork) one strike on several targets (server/sim/ai.js sends one ['atk'] per target, all in one tick): the strike
+    // just shown this frame covers them all — a clip-per-attack actor restarted its swing per target. strikeLead stays as
+    // that strike set it, for the other targets' cast effects (render/vfx/wiring.js attack)
+    if (!once && this.mode === 'attack' && this.lastStrikeAt != null && this.lastStrikeAt === this.clock) return;
     this.strikeLead = undefined;   // (fork) set below once this attack's clip is known (render/vfx/wiring.js attack)
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change') return;   // a form change plays out
     // (fork) the hit of a cast (castAttack): the clip already reached its strike frame at the cast's speed — it plays on
@@ -1115,8 +1235,8 @@ export class SpineActor {
    * (fork) An attack cast (the sim's ['atkCast'], the official cast → hit order): the attack clip from its first frame
    * (`elapsed` game s into it when the cast is rendered late), at `hit / windUp` so its strike frame lands with the hit —
    * the official AbstractAnimatedAbility scale, the clip stretched to the attack time —, then the rest of the clip at
-   * that speed; it loops on for CAST_HOLD past its end, where the next cast of a steady rhythm restarts it from frame 0,
-   * else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
+   * that speed; it loops on (a clip-per-attack actor: holds its last frame) for CAST_HOLD past its end, where the next
+   * cast of a steady rhythm restarts it from frame 0, else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
    */
   castAttack(windUp, elapsed = 0) {
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || !(windUp > 0)) return false;
@@ -1129,7 +1249,13 @@ export class SpineActor {
     const speed = clampN(hit / windUp, 0.1, 10);
     const into = clampN(elapsed, 0, windUp);
     this.mode = 'attack';
-    this._play(loop, true, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
+    // (fork) a clip-per-attack actor (every enemy) plays it once and holds its last frame through CAST_HOLD / holdCast:
+    // looped, it ran past its end back into the wind-up frames before resting or the next cast (a twitch at the end of
+    // each attack). The official enemy prefabs play their attack key once [src: CN battle/enm_pfb*.ab SpineAnimator
+    // `_animations` AnimationData.loop false on 207 enemy prefabs' attack keys, true on none; GameAssembly.dll
+    // SpineAnimator.PlayAnimation(AnimationData, …) RVA 0x645F30]. The next cast still restarts it from frame 0.
+    // Operators keep their loop
+    this._play(loop, !this.clipPerAttack, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
     this.windTs = speed;
     this.windUntil = this.clock + (windUp - into);
     this.attackUntil = this.windUntil + Math.max(0, dur - hit) / speed + CAST_HOLD;

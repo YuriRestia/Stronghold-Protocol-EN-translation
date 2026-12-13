@@ -17,6 +17,7 @@ import { describeCard } from '../challenges/texts.js';
 import { ability } from '../challenges/model.js';
 import { useLang } from './lang.js';
 import { data, loadData } from '../data.js';
+import { loadAllowMods } from './modsPref.js';
 
 let state = null;
 let prior = null;
@@ -28,7 +29,9 @@ async function loadPrior() {
   if (!prior) { const r = await fetch(new URL('../challenges/prior.json', import.meta.url)); prior = await r.json(); }
   // the custom operators this game version lets a player pick (backups.diy.ownedPool), for the "field one of …" condition
   try { await loadData('backups'); prior = { ...prior, customPool: data.get('backups')?.diy?.ownedPool ?? [] }; } catch { /* no pool: no such condition */ }
-  return prior;
+  // the Commanders of this game version ("playing as one of …"), and this browser's Preference (modded rooms): read each time, it can change
+  try { await loadData('bands'); prior = { ...prior, bandPool: Object.keys(data.get('bands') ?? {}).filter((k) => /^band_[0-9a-z_]+$/.test(k)) }; } catch { /* none: no such condition */ }
+  return { ...prior, allowMods: loadAllowMods() };
 }
 /** The local history, read once per opening of the panel (a match played meanwhile is read the next time it opens). */
 const freshHistory = () => (history = localHistory());

@@ -23,14 +23,17 @@ test('fillAiShown: the host of a co-op room with a free seat, not while searchin
   assert.equal(shown(room(), 'g'), false, 'not the host');
   assert.equal(shown(room({ searching: true }), 'h'), false, '搜寻队友 fills the seats');
   assert.equal(shown(room({ mode: 'solo', seats: [room().seats[0]] }), 'h'), false);
+  assert.equal(shown(room({ capacity: 8 }), 'h'), false, 'a Grand Alliance room takes no AI');
   const full = room().seats.map((s, i) => s || { seat: i, playerId: `ai_${i}`, name: 'AI', isBot: true, ready: true, connected: true });
   assert.equal(shown(room({ seats: full }), 'h'), false, 'no free seat');
+  assert.equal(shown(room({ seats: [...full.slice(0, 3), null] }), 'h'), false, 'one free seat: 添加 AI 队友 does the same');
 });
 
 test('room.js sends room.setBot / room.fillBots, lists the shared profiles and presets through t()', () => {
   assert.match(SRC, /net\.request\('room\.setBot', \{ seat, bot \}\)/);
   assert.match(SRC, /net\.request\('room\.fillBots', \{ preset, lang: getLang\(\) \}\)/);
   assert.match(SRC, /ROOM_BOTS\.map\(\(b\) => html`<option key=\$\{b\.id\} value=\$\{b\.id\}>\$\{t\(b\.label\)\}/);
-  assert.match(SRC, /FILL_PRESETS\.map\(\(p\) => html`<option key=\$\{p\.id\} value=\$\{p\.id\}>\$\{t\(p\.label\)\}/);
-  for (const zh of ['用 AI 填满空位', 'AI 方案']) assert.ok(SRC.includes(`t('${zh}')`), zh);
+  // beside the empty seats' 添加 AI 队友 (user, 2026-12-11): the one preset's button reads 全部填满, several read their names
+  assert.match(SRC, /FILL_PRESETS\.map\(\(p\) => html`<\$\{Button\} key=\$\{p\.id\}[^`]*onFillBots\(p\.id\)\}>\$\{FILL_PRESETS\.length > 1 \? t\(p\.label\) : t\('全部填满'/);
+  for (const zh of ['用 AI 填满空位', 'AI 方案'])assert.ok(SRC.includes(`t('${zh}')`), zh);
 });

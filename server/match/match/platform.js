@@ -162,6 +162,31 @@ export class MatchPlatform {
     return { phase: key, humans };
   }
 
+  /**
+   * (fork; user, 2026-12-11) A human whose connection dropped and who did not ask for AI 托管: the AI never plays the seat,
+   * its board stays as it is, and its Ready is not waited for until the player is back.
+   */
+  _absent(ps) {
+    return !ps.isBot && !ps.left && !ps.connected && !ps.autoplay;
+  }
+
+  /**
+   * (fork; user, 2026-12-11) An absent player's strategy or 机变 turn takes at once what its timer would give (the highlighted
+   * or default strategy, a random card), so nobody waits. With no other human here nobody does: the turn stays theirs.
+   */
+  _absentPick(ps) {
+    return this._absent(ps) && this.order.some((p) => p !== ps && !p.isBot && !p.left && p.connected);
+  }
+
+  /**
+   * (fork) Whether everyone who counts is ready: all of `seats`, or all but the absent ones (_absent) while a human who is
+   * here is ready. With no human here the phase runs its timer out (or, untimed, waits for one to come back).
+   */
+  _allReady(seats, ready) {
+    if (seats.every(ready)) return true;
+    return seats.every((p) => ready(p) || this._absent(p)) && seats.some((p) => !p.isBot && !p.left && p.connected && ready(p));
+  }
+
   onDisconnect(playerId) {
     const ps = this.players.get(playerId);
     if (!ps || ps.isBot || this.disposed) return;
@@ -177,7 +202,13 @@ export class MatchPlatform {
       // (fork) match/botTasks.js: a page that reconnects reports its tab again
       this._botHostHidden.delete(ps.playerId);
       this._botTaskHostLost(ps);
-      this._largeDisconnect(ps); // (fork) a large room: the AI plays the board until the player is back (match/largeRoom.js)
+      // (fork; user, 2026-12-11) never an AI takeover: the seat stays as it is, and nobody waits for it meanwhile
+      if (this.phase === PHASE.INFO_CHECK) this.maybeEndInfo();
+      else if (this.phase === PHASE.PREP) this.maybeEndPrep();
+      else if (this.phase === PHASE.BAND_DRAFT && this.draft?.vote) this._maybeCloseVote();
+      // their own draft turn: what its timer would give, at once (_absentPick)
+      else if (this.phase === PHASE.BAND_DRAFT && this.draft && this.draftTurn(playerId) === playerId && this._absentPick(ps)) this.startDraftTurn(playerId);
+      else if (this.phase === PHASE.SP_DRAFT && this.sp && this.spTurn(playerId) === playerId && this._absentPick(ps)) this.startSpTurn(playerId);
       this.markPublic();
     });
   }
@@ -188,7 +219,6 @@ export class MatchPlatform {
     this.guard(() => {
       const was = ps.connected;
       ps.connected = true;
-      this._largeReconnect(ps); // (fork) match/largeRoom.js: the board back from the AI
       this._resync(ps);
       // (fork review) a reloaded or reconnected page lost its Workers (the page drops them when the socket goes down): the
       // host's rehearsal Worker and the first bot executor's Worker warm again, as at the briefing
@@ -249,7 +279,7 @@ export class MatchPlatform {
       }
       // (fork) every room type, Grand Alliance included: leaving eliminates (user, 2026-11-11). A running battle plays out
       // in a browser (_authorityLost above); from the next round on no AI board, no prep, no battles. The rejoin window
-      // before this (onDisconnect) keeps the AI on a Grand Alliance board.
+      // before this (onDisconnect) leaves the board as it is.
       this._quit(ps);
     });
   }

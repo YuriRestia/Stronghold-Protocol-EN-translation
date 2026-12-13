@@ -40,11 +40,12 @@
 // ability shoots flies its projectile for show (蒂比: `attack`); a chain's line stays CHAIN_LINE_S (`chain`).
 
 import { spawnPoint, mountPoint, unitPoint, skinPoint, spawnKind, mountKind, spawnRotation, mountRotation, graphicRotation } from './mounts.js';
-import { projectileParts, paracurve, arcHeight, wobble } from './flight.js';
+import { projectileParts, paracurve, arcHeight, wobble, faceCameraRotation } from './flight.js';
 import { GROUND_SPAWNS } from './effect.js';
 import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
 import { FunnelFx } from './funnelfx.js';
+import { MoteFx } from './motefx.js';
 import { YuWall, YU_WALL_SOURCE } from './yuwall.js';
 import { formModes } from './talents.js';
 import { shotOf, CHAIN_RELAYS } from './skills.js';
@@ -62,6 +63,8 @@ export const CAST_LOOP_S = 0.6;
 export const UNWOUND_LEAD = 2;
 /** Battle seconds a melee blow waits for its damage. */
 const MELEE_WINDOW = 0.4;
+/** (fork) A splash victim's hint ('@attack') takes the blow whose damage it shares, within a melee blow's window. */
+const HIT_HINT_WINDOW = MELEE_WINDOW;
 /** Battle seconds a projectile's arrival covers the damage event it stands for. */
 const ARRIVAL_WINDOW = 0.35;
 /**
@@ -77,6 +80,8 @@ export const TIMER_HIT_MAX = 1.5;
 const CLAIM_LEAD = 0.2;
 /** Battle seconds a chain's lightning line shows between two of its targets (its prefab loops) [ASSUMED]. */
 export const CHAIN_LINE_S = 0.2;
+/** (fork) prefetch: the gap before each effect file it loads during prep (one a frame at 60 Hz) */
+export const PREFETCH_GAP_MS = 16;
 /** Battle seconds after its shot's hit a chain stays open for the sim's bounces (it bounces in the hit's tick). */
 const CHAIN_WINDOW = 0.5;
 /** Tiles from a blocker's centre a blocked enemy stands within (the sim's block radius: ground 0.7071, air 0.8944). */
@@ -364,6 +369,7 @@ export class FxWiring {
     this.forms = new Map();       // unit id → its sim form (the form fx: render/app.js → form())
     this.formMaps = new Map();    // index unit key → { form: mode } (talents.js formModes)
     this.lastTargets = new Map(); // attacker id → the view its last attack named (a talent's added attack: TalentFx.fx)
+    this.lastBlow = new Map();    // (fork) attacker id → its last attack's hit rows { hits, groups, t, src } (hitHint '@attack')
     this.picks = new Map();       // unit id → Map(group ability → its last random pick: select.diffFromLast)
     this.arrived = new Map();     // target id → battle time of an official projectile hit
     this.pendingHit = new Map();  // target id → battle time until which an official hit still to come covers its damage
@@ -377,6 +383,7 @@ export class FxWiring {
     this.skills = new SkillFx(this);
     this.talents = new TalentFx(this);
     this.funnels = new FunnelFx(this);
+    this.motes = new MoteFx(this);   // (fork) 魔王's orbiting 「微尘」 (render/vfx/motefx.js)
   }
 
   get index() { return this.idx; }
@@ -546,6 +553,7 @@ export class FxWiring {
       for (const pk of [a.projectileKey, ...(a.extraProjectileKeys || [])]) {
         const p = pk && this.idx.projectiles[lc(pk)];
         if (p) for (const k of p.effects || []) keys.add(k);
+        if (p?.body) keys.add(lc(p.body));   // (fork, 2026-12-13) the projectile's own art (流星's arrow)
       }
       for (const sub of a.abilities || []) walk(sub, depth + 1);
     };
@@ -567,6 +575,7 @@ export class FxWiring {
     for (const k of this.skills.keys(views)) keys.add(k);
     for (const k of this.talents.keys(views)) keys.add(k);
     for (const k of this.funnels.keys(views)) keys.add(k);   // the 驭械术士's floating units (render/vfx/funnelfx.js)
+    for (const k of this.motes.keys(views)) keys.add(k);     // (fork) 魔王's orbiting motes (render/vfx/motefx.js)
     // (fork) the worn outfits' twins of those keys (skinKey)
     if (this.idx?.skinFx) {
       const worn = new Map();   // one view per outfit (_twin reads its model)
@@ -584,6 +593,34 @@ export class FxWiring {
     const keys = this.keysFor(views);
     const n = await this.ofx.lib.preload(keys, { half: this.ofx.lite });
     this.ofx.warm?.(keys);
+    return n;
+  }
+
+  /**
+   * (fork, 2026-12-13) The coming battle's effects, loaded during prep: begin's keys for the prep board's pieces and the
+   * pen's enemies, one file a timer tick (library.preload `paced`), then warmed (their programs built, textures up, in
+   * the warm-up's per-frame budget). The battle switch's begin then finds them loaded. One run at a time; a newer list
+   * waits for it. Returns the number of keys asked for.
+   */
+  async prefetch(views) {
+    if (!this.ofx.active) return 0;
+    if (this._prefetching) { this._prefetchNext = views; return 0; }
+    this._prefetching = true;
+    let n = 0;
+    try {
+      await this.ready();
+      if (!this.idx) return 0;
+      const keys = this.keysFor(views).filter((k) => !this.ofx.lib.defs?.has(k));
+      if (keys.length) {
+        n = await this.ofx.lib.preload(keys, { half: this.ofx.lite, paced: () => new Promise((r) => setTimeout(r, PREFETCH_GAP_MS)) });
+        if (this.ofx.active) this.ofx.warm?.(keys);
+      }
+    } finally {
+      this._prefetching = false;
+      const next = this._prefetchNext;
+      this._prefetchNext = null;
+      if (next) this.prefetch(next).catch(() => {});
+    }
     return n;
   }
 
@@ -725,7 +762,7 @@ export class FxWiring {
       if (alt === 'common_empty') return null;
       if (alt && alt !== k && this.ofx.lib.has(alt)) { k = alt; def = this.ofx.lib.def(k); }
     }
-    const skin = this.skinOfView(v);
+    let skin = this.skinOfView(v);
     const pose = this.pose(v);
     pose.strike = !!o.strike;
     let P = this._placing(def, def ? null : this.idx?.prefabs?.[k] || null, o);
@@ -749,6 +786,9 @@ export class FxWiring {
       const at0 = [pose.ux ?? pose.x, pose.uy ?? pose.y, pose.uz ?? pose.z], kept = new WeakMap(), chained = new Map();
       opts.track = (fx) => {
         if (!v || v.destroyed) return;
+        // (fork) an effect started before the index had loaded had no skin: its point stayed the fallback over the feet,
+        // unturned, for its whole life (an effect spawned in a battle's first moments)
+        if (!skin) skin = this.skinOfView(v);
         if (!d) {
           d = this.ofx.lib.def(k);
           if (d) {
@@ -1170,6 +1210,8 @@ export class FxWiring {
     const rec = { hits, src, t: time, n: 0, hitT: null, window: MELEE_WINDOW, seed: seedOf(id, nth) };
     if (a?.groups) { rec.modeGroups = a.groups.map(keysOf); rec.modeOpts = a.hitOpts; }
     if (sk && (sk.fx.hit.length || sk.buffs.length)) { rec.groups = sk.fx.hit; rec.hitOpts = sk.fx.hitOpts; rec.buffs = sk.buffs; rec.U = sk.U; }
+    // (fork) the blow's hit rows for its splash victims (hitHint '@attack')
+    if (!again && id != null) this.lastBlow.set(id, { hits, groups: rec.modeGroups || null, t: time, src });
     const grouped = !!(rec.groups || rec.modeGroups);
     // a sim-melee attack whose official ability is a ranged one with a projectile (蒂比): the projectile flies for show
     const heal = !!tgt && !tgt.isEnemy && !src.isEnemy;
@@ -1333,9 +1375,11 @@ export class FxWiring {
     const placed = this._startOnTarget(proj, src, tgt);
     const mainKey = parts.main && this.ofx.lib.has(parts.main) ? this.skinKey(parts.main, src) : null;
     const ropeKey = parts.rope && this.ofx.lib.has(parts.rope) ? this.skinKey(parts.rope, src) : null;
+    // (fork, 2026-12-13) the projectile's own art (index.json `body`: 流星's arrow, her S2's beside its trail)
+    const bodyKey = parts.body && this.ofx.lib.has(parts.body) ? this.skinKey(parts.body, src) : null;
     // a timer (no flying effect: 溯光星源 S3): its hit when the effect it put on its target lands, at the end of its life
     let hitAt = dur;
-    if (!mainKey) {
+    if (!mainKey && !bodyKey) {
       const life = Number(parts.life);
       if (placed && life > dur && life <= TIMER_HIT_MAX) hitAt = life;
       if (hitAt > dur && tgt) this.pendingHit.set(tgt.id ?? tgt.info?.id, this.ofx.time + hitAt);
@@ -1344,8 +1388,8 @@ export class FxWiring {
     const t0 = this.ofx.time;
     const rows = Array.isArray(o.hits) && o.hits.length ? o.hits : null;
     if (tgt && !o.followUp) this._expect(tgt, hitAt);
-    if (!mainKey && !ropeKey) { this._arrive(proj, tgt, to0, t0 + hitAt, rows, src); return hitAt; }
-    const flight = { t: -1, dur, from, to: to0.slice(), pos: from.slice(), next: from.slice(), done: false, rope: null };
+    if (!mainKey && !ropeKey && !bodyKey) { this._arrive(proj, tgt, to0, t0 + hitAt, rows, src); return hitAt; }
+    const flight = { t: -1, dur, from, to: to0.slice(), pos: from.slice(), next: from.slice(), done: false, rope: null, body: null };
     // the flight at t battle s: the head and a point a little further on (its direction), homing on the target's point
     const step = (t) => {
       if (t === flight.t) return;
@@ -1366,14 +1410,17 @@ export class FxWiring {
       flight.done = true;
       // caught: the client clears a projectile's main effect as it stops (Projectile.ClearMainEffectIfNot → Effect.FinishMe),
       // and one without a `_delayToFinish` is recycled there and then — the boomerang does not fade on in the thrower's hands
-      if (flight.back && !(fx.def?.delayToFinish > 0) && typeof fx.kill === 'function') fx.kill();
+      // (fork, 2026-12-13) the projectile's own art goes with the projectile, at once
+      if (fx === flight.body && typeof fx.kill === 'function') fx.kill();
+      else if (flight.back && !(fx.def?.delayToFinish > 0) && typeof fx.kill === 'function') fx.kill();
       else fx.stop(back ? {} : { hit: true });
       if (flight.rope && flight.rope !== fx) flight.rope.stop();
+      if (flight.body && flight.body !== fx) { if (typeof flight.body.kill === 'function') flight.body.kill(); else flight.body.stop({ hit: true }); }
       this.flights.delete(flight);
       if (!back) this._arrive(proj, tgt, flight.to, hitAt > dur ? t0 + hitAt : null, rows, src);
     };
     const def = mainKey ? this.ofx.lib.def(mainKey) : null;
-    const flipIfLeft = def ? def.flipIfLeft : false;
+    const flipIfLeft = def ? def.flipIfLeft || !!def.flipYWhenLeft : false;   // (fork) FlipViaProjectileDirection too (effect.js)
     const handle = mainKey ? this.ofx.spawn(mainKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: ID_ROT }, {
       important: true,
       track: (fx) => {
@@ -1390,10 +1437,31 @@ export class FxWiring {
         if (flight.back ? flight.back.done : fx.time >= flight.dur) finish(fx);
       },
     }) : null;
+    if (bodyKey) {
+      // (fork, 2026-12-13) the projectile's own art: on the head of the flight, turned as the client turns the projectile
+      // (ProjectileMovement.RotateToCertainDirection → MapUtil.FaceToWithCameraForward: Quaternion.LookRotation(the
+      // camera's forward, the direction) — its local +y along the flight, its face to the camera; flight.js
+      // faceCameraRotation); without a flying effect it flies the shot itself
+      const drive = !handle;
+      const camF = [0, 0, 1], dir = [0, 0, 0];
+      flight.body = this.ofx.spawn(bodyKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: [0, 0, 0, 1] }, {
+        important: true,
+        track: (fx) => {
+          if (flight.done) return;
+          if (flight.back) { if (drive && !this._stepBack(flight, fx.time, src, sSkin)) { finish(fx); return; } } else step(Math.min(flight.dur, fx.time));
+          fx.anchor[0] = flight.pos[0]; fx.anchor[1] = flight.pos[1]; fx.anchor[2] = flight.pos[2];
+          dir[0] = flight.next[0] - flight.pos[0]; dir[1] = flight.next[1] - flight.pos[1]; dir[2] = flight.next[2] - flight.pos[2];
+          const tl = (this._camTilt() ?? 30) * Math.PI / 180;
+          camF[0] = 0; camF[1] = Math.sin(tl); camF[2] = Math.cos(tl);   // the camera's forward in the Unity frame (_flightPoint)
+          if (fx.rootRot) faceCameraRotation(camF, dir, fx.rootRot);
+          if (drive && (flight.back ? flight.back.done : fx.time >= flight.dur)) finish(fx);
+        },
+      });
+    }
     if (ropeKey) {
       // the rope: its LineRenderers from the shooter's mount point now to the head (effect.js linkLines; a world-space
       // line draws nothing before); without a head it flies the shot itself
-      const drive = !handle;
+      const drive = !handle && !flight.body;
       flight.rope = this.ofx.spawn(ropeKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: ID_ROT }, {
         important: true,
         track: (fx) => {
@@ -1404,7 +1472,7 @@ export class FxWiring {
         },
       });
     }
-    if (handle || flight.rope) this.flights.add(flight);
+    if (handle || flight.rope || flight.body) this.flights.add(flight);
     else this._arrive(proj, tgt, to0, t0 + hitAt, rows, src);
     return hitAt;
   }
@@ -1428,7 +1496,8 @@ export class FxWiring {
       track: (fx) => {
         const d = Math.min(len, speed * fx.time), cx = x + dx * d, cy = y + dy * d, z = groundAt(cx, cy);
         fx.anchor[0] = cx - 10; fx.anchor[1] = cy - 9; fx.anchor[2] = z; fx.groundZ = z;
-        if (fx.def?.flipIfLeft && dx < 0) { fx.mirror = true; fx.yaw = Math.atan2(dy, -dx); }
+        // (fork) a FlipViaProjectileDirection `_flipYWhenLeft` art (克莱门莎 S2's cabin) stays upright flying left too
+        if ((fx.def?.flipIfLeft || fx.def?.flipYWhenLeft) && dx < 0) { fx.mirror = true; fx.yaw = Math.atan2(dy, -dx); }
         else { fx.mirror = false; fx.yaw = Math.atan2(dy, dx); }
         if (fx.time >= dur) { fx.stop({ hit: true }); onEnd?.(); }
       },
@@ -1569,6 +1638,13 @@ export class FxWiring {
     return n > 0;
   }
 
+  /** (fork, 2026-12-13) The index key of a projectile record (a reverse map of index.json `projectiles`, built once). */
+  _projKeyOf(proj) {
+    if (!proj || !this.idx?.projectiles) return null;
+    if (this._projKeys?.idx !== this.idx) this._projKeys = { idx: this.idx, map: new Map(Object.entries(this.idx.projectiles).map(([k, v]) => [v, k])) };
+    return this._projKeys.map.get(proj) ?? null;
+  }
+
   /**
    * A projectile reached its target (at `laterAt` on the effects' clock, else now): onHit at the target's HitPoint with
    * the attack's own hit rows (`rows` { k, along }: turned along the shot from `src` when the row says; a key the onHit
@@ -1586,6 +1662,10 @@ export class FxWiring {
         const id = tgt.id ?? tgt.info?.id;
         this.arrived.set(id, now);
         if ((proj.onHit || []).some((k) => /heal/.test(k))) this.healed.set(id, now);
+        // (fork, 2026-12-13) the projectile's hit as the client's sound sees it (ON_PROJECTILE_HIT / _REACH of that
+        // projectile, rung by its shooter's table: audio.js projectileHit) — at the drawn arrival, not the sim's damage
+        const pk = src && this.ofx.onProjectileHit ? this._projKeyOf(proj) : null;
+        if (pk) { try { this.ofx.onProjectileHit(pk, src.id ?? src.info?.id); } catch { /* sound is optional */ } }
       }
       // a skill binding places these where the kit's area fx says, for the area's time (SkillFx.bindsReached: 锡人's
       // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1)
@@ -1677,6 +1757,34 @@ export class FxWiring {
     const ph = this.pendingHit.get(id);
     if (ph != null && this.ofx.time <= ph) return true;
     return drawn;
+  }
+
+  /**
+   * (fork) A 'dmg' event's hint [key | [keys], src id] (sim attack/health.js pushHitFx), each played once on v: a client
+   * buff template — the src's talent and ability rows of it (TalentFx.buffRows: 克莱门莎's dice, clemnt_talent_hit_01) —
+   * or '@attack' — a splash victim of the src's last blow (HIT_HINT_WINDOW): that blow's hit rows (its MultiHit group
+   * 0), as the client's emitter plays its hit list on every target the attack casts on (AbilityStandard.OnCastOnTarget
+   * → each behaviour's; HitEffectOptions `_playIfNotInputTarget` / `_playOnlyIfInputTarget` 0) — 克莱门莎 S2's
+   * clemnt_skill_02_hit_01. True when one played (it stands for the procedural spark).
+   */
+  hitHint(v, hint, time) {
+    if (!this.ofx.active || !v || !this.idx || !Array.isArray(hint) || hint[1] == null) return false;
+    const sv = this.view(hint[1]);
+    if (!sv) return false;
+    let drew = false;
+    for (const key of [].concat(hint[0])) {
+      if (typeof key !== 'string') continue;
+      if (key === '@attack') {
+        const b = this.lastBlow.get(hint[1]);
+        if (!b || !(Number.isFinite(time) && time - b.t <= HIT_HINT_WINDOW)) continue;
+        for (const h of [...b.hits, ...(b.groups?.[0] || [])]) {
+          if (this.playOn(h.k, v, { flipFrom: sv, toward: h.along ? beyond(sv, v) : undefined, speed: h.speed })) drew = true;
+        }
+        continue;
+      }
+      for (const e of this.talents.buffRows(sv, key)) if (this.playOn(e.key, v, { by: sv, important: true })) drew = true;
+    }
+    return drew;
   }
 
   /**
@@ -1784,6 +1892,9 @@ export class FxWiring {
     const slot = `${id}|${name}`;
     const prev = this.loops.get(slot);
     if (!on) { if (prev) { prev.stop(); this.loops.delete(slot); } return !!prev; }
+    // (fork) A status that arrives after the unit died (the Fear a bird gives itself as the hit that kills it lands, GitHub
+    // #247) would start a loop nothing stops: release() ran at the 'die' event. A dead or downed view shows no status loops.
+    if (v.alive === false) return false;
     if (!this.ofx.active) return false;
     if (prev && prev.alive) return true;
     const key = this.idx.generic?.status?.[name] || this._burstLoop(v, name);
@@ -1842,6 +1953,7 @@ export class FxWiring {
     this.skills.release(v);
     this.talents.release(v);
     this.funnels.release(v);
+    this.motes.release(v);
   }
 
   /** b.ev ['skill', id, on] (SkillFx.skill): true when the official layer shows the skill (no procedural burst / aura). */
@@ -1866,6 +1978,7 @@ export class FxWiring {
     this.skills.sync(list);
     this.talents.sync(list);
     this.funnels.sync(list);
+    this.motes.sync(list);
   }
 
   /**
@@ -1966,8 +2079,10 @@ export class FxWiring {
     this.skills.clear();
     this.talents.clear();
     this.funnels.clear();
+    this.motes.clear();
     this.forms.clear();
     this.lastTargets.clear();
+    this.lastBlow.clear();
     this.picks.clear();
     this.ofx.timers = [];
   }

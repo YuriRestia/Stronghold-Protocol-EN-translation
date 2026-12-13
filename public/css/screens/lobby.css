@@ -421,7 +421,9 @@
    apart (on one line it spread them over the whole row). Where subgrid exists the descriptions share one row and the
    cards the next, so the tops line up whichever description is longest; without it the cards still share a height, their
    tops following their descriptions. The queue panel takes the entries' place at its own width (.hub-queue) */
-.hub-entries { grid-area: entries; position: relative; z-index: 1; display: flex; align-items: stretch; justify-content: flex-end; gap: var(--hub-gap); min-width: 0; }
+.hub-entries-area { grid-area: entries; position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-end; gap: .08rem; min-width: 0; }
+.hub-mods-pref { align-self: flex-end; background: rgba(10, 14, 13, .82); }
+.hub-entries { position: relative; z-index: 1; width: 100%; display: flex; align-items: stretch; justify-content: flex-end; gap: var(--hub-gap); min-width: 0; }
 .hub-entry-wrap { flex: 0 1 var(--hub-card-w); display: flex; flex-direction: column; gap: .06rem; min-width: 0; animation: card-in var(--t-slow) var(--ease-out) backwards; }
 .hub-entry-wrap:nth-child(2) { animation-delay: 60ms; }
 @supports (grid-template-rows: subgrid) {

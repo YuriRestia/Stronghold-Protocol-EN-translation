@@ -50,6 +50,7 @@
 //   mods, flags, targeting {maxTargets, rangeGrid, priority, allInRange, rangeExtend, noRangeExtend (the range ignores
 //   the unit's 攻击距离), showOwnRange (rangeGrid only selects targets: the detail card keeps the unit's own range)},
 //   attack {dmgType, atkScale, splashRadius, splashScale, hits, projectile, maxTargets, dmgMul, onHit, heal…},
+//   castIf(ctx) (the skill's own cast condition, the prefab's SkillTrigger: see `activate`),
 //   heal (bool: heal-type skill for the trigger rule), allyTargets (bool: the skill acts on a registered ally target — see
 //   `allyTargetsOk`), onStart(ctx), onEnd(ctx), onHit(ctx), onAttack(ctx), onTick(ctx), cue(ctx) (a cast's display
 //   payload: an object returned here rides on the cast's client event as `['skill', id, 1, cue]` — read before onStart,
@@ -628,6 +629,12 @@ export class SkillRuntime {
     if (this.starting && !began) return false;
     const u = this.unit;
     if (!u.alive || !u.deployed) return false;
+    // SkillSpec castIf: the skill's own cast condition, the client prefab's SkillTrigger that a MANUAL skill flagged
+    // `_useTriggerInManualMode` must meet before any cast (陈 S3: `_minTargetNum` 1 on a ground selector, so a ground
+    // enemy in its x-1). The strategy's rule (SP_FULL / SKILL_RANGE / …) only says when to try: while castIf is false
+    // every activation is refused, an automatic cast and content's alike, and the SP and charges stay. Checked once,
+    // when the cast is asked for (not again when a begin clip ends: `began`).
+    if (!began && typeof this.spec.castIf === 'function' && !this._call('castIf', { reason })) return false;
     if (this.beginDur > 0 && !began) {
       const b = this.battle;
       this.starting = { left: this.beginDur, reason, free };

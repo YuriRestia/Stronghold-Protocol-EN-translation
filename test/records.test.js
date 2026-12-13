@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { RecordStore, recordsDirFrom, RECORDS_DEFAULT_DIR } from '../server/records.js';
+import { RecordStore, diskBytes, recordsDirFrom, recordsMaxBytesFrom, RECORDS_DEFAULT_DIR, RECORDS_DEFAULT_MAX_MB } from '../server/records.js';
 import { readRecords, summarize, tables, verify } from '../tools/records.mjs';
 import { wireOptions, MatchProxy } from '../server/match/host/proxy.js';
 import { validHostMessage } from '../server/match/host/ipc.js';
@@ -23,6 +23,8 @@ import { hasGeneratedData } from '../server/sim/simdata.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sp-records-'));
 const files = (dir) => { const out = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out.push(path.relative(dir, p)); } }; if (fs.existsSync(dir)) walk(dir); return out; };
+/** Mirrors server/records.js's own disk-usage accounting, for a test to set a cap that means the same thing. */
+const diskBytesOf = (file) => diskBytes(fs.statSync(file));
 
 test('SP_RECORDS: off unless set; 1/on = logs/records; anything else names the folder', () => {
   // platform paths (Windows: a drive letter and backslashes)
@@ -32,6 +34,96 @@ test('SP_RECORDS: off unless set; 1/on = logs/records; anything else names the f
   assert.equal(recordsDirFrom('data-out', root), path.join(root, 'data-out'));
   const elsewhere = path.resolve(os.tmpdir(), 'sp-records-elsewhere');
   assert.equal(recordsDirFrom(elsewhere, root), elsewhere, 'an absolute path is kept');
+});
+
+test('SP_RECORDS_MAX_MB: unset/blank/non-numeric/zero/negative all mean the 100 MB default (never an accidental wipe)', () => {
+  const mb = 1024 * 1024;
+  for (const v of [undefined, '', '  ', 'nonsense', '0', '-5']) assert.equal(recordsMaxBytesFrom(v), RECORDS_DEFAULT_MAX_MB * mb, String(v));
+  assert.equal(recordsMaxBytesFrom('5'), 5 * mb);
+});
+
+test('diskBytes: uses 512-byte blocks when positive, falls back to 4 KiB rounding when blocks is missing or 0 (Windows NTFS resident files)', () => {
+  assert.equal(diskBytes({ blocks: 8, size: 70 }), 4096);
+  assert.equal(diskBytes({ blocks: 16, size: 5000 }), 8192);
+  assert.equal(diskBytes({ blocks: 0, size: 70 }), 4096);
+  assert.equal(diskBytes({ blocks: undefined, size: 70 }), 4096);
+  assert.equal(diskBytes({ blocks: 0, size: 4097 }), 8192);
+  assert.equal(diskBytes({ blocks: 0, size: 0 }), 0);
+});
+
+test('RecordStore.prune: deletes oldest-first by day, then by age within a day, until under the cap; empty day folders go with it; never touches a file outside its own naming', async (t) => {
+  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new RecordStore({ dir, maxBytes: Infinity });
+  // 2 records on day 1 (oldest day), 1 on day 2 (newest day); write() itself calls prune(), so build the fixture
+  // through RecordStore.write at an unbounded cap, then re-check at a real cap afterward.
+  store.now = () => Date.parse('2026-01-01T00:00:00Z');
+  const d1a = await store.write({ v: 1, pad: 'x'.repeat(50) });
+  await new Promise((r) => setTimeout(r, 25));
+  const d1b = await store.write({ v: 1, pad: 'x'.repeat(50) });
+  store.now = () => Date.parse('2026-01-02T00:00:00Z');
+  const d2a = await store.write({ v: 1, pad: 'x'.repeat(50) });
+  assert.deepEqual(files(dir).sort(), [d1a, d1b, d2a].map((f) => path.relative(dir, f)).sort());
+
+  // a file and a folder that don't match write()'s own naming: never read as size, never deleted, however
+  // SP_RECORDS is set (even pointed at a folder with unrelated content)
+  fs.writeFileSync(path.join(dir, 'unrelated.txt'), 'x');
+  fs.mkdirSync(path.join(dir, 'other'));
+  fs.writeFileSync(path.join(dir, 'other', 'x.json'), '{}');
+  fs.writeFileSync(path.join(path.dirname(d1a), 'not-a-record.txt'), 'x');
+
+  // the cap reads prune()'s own accounting (disk usage, not logical size): all 3 records are the same tiny size,
+  // so 2.5x one of them sits strictly between "keep 2" (delete the single oldest) and "keep all 3"
+  const perFileBytes = (await store._entries()).find((e) => e.file === d1b).bytes;
+  store.maxBytes = Math.ceil(perFileBytes * 2.5);
+  await store.prune();
+  // d1a (oldest) is gone; d1b (same day, written later) and d2a (newer day) survive -- within-day age order, not
+  // just day order; not-a-record.txt is untouched throughout
+  assert.deepEqual(files(dir).sort(), [path.relative(dir, d1b), path.relative(dir, d2a), 'unrelated.txt', path.join('other', 'x.json'), path.join(path.dirname(path.relative(dir, d1a)), 'not-a-record.txt')].sort());
+
+  // room for exactly 1 record: day 1 (now just d1b) goes entirely and its folder (now empty of records, but for
+  // not-a-record.txt) is kept since it isn't empty; day 2 stays
+  store.maxBytes = Math.ceil(perFileBytes * 1.5);
+  fs.writeFileSync(path.join(path.dirname(d1b), 'still-here.txt'), 'x'); // re-added: the first prune's folder check already ran
+  await store.prune();
+  const day1Rel = path.dirname(path.relative(dir, d1b));
+  assert.deepEqual(files(dir).sort(), [path.relative(dir, d2a), 'unrelated.txt', path.join('other', 'x.json'), path.join(day1Rel, 'still-here.txt'), path.join(day1Rel, 'not-a-record.txt')].sort());
+  assert.ok(fs.existsSync(path.dirname(d1a)), 'day 1\'s folder is kept: it still holds not-a-record.txt / still-here.txt');
+});
+
+test('RecordStore.prune: at maxBytes 0, every record is deleted but nothing outside its own naming is touched', async (t) => {
+  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new RecordStore({ dir, maxBytes: 0, now: () => Date.parse('2026-01-01T00:00:00Z') });
+  const rec = await store.write({ v: 1 });
+  fs.writeFileSync(path.join(dir, 'unrelated.txt'), 'x');
+  await store.prune();
+  assert.equal(fs.existsSync(rec), false);
+  assert.deepEqual(files(dir), ['unrelated.txt']);
+});
+
+test('RecordStore.prune: concurrent writes never over-delete (prune calls queue, ENOENT from a raced delete is not an error)', async (t) => {
+  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new RecordStore({ dir, now: () => Date.parse('2026-01-01T00:00:00Z') });
+  const perFileBytes = diskBytesOf(await store.write({ v: 1, pad: 'x'.repeat(50) }));
+  store.maxBytes = Math.ceil(perFileBytes * 3.5); // room for ~3 of the next 10
+  await Promise.all(Array.from({ length: 10 }, () => store.write({ v: 1, pad: 'x'.repeat(50) }))); // not awaited between calls
+  const remaining = files(dir).length;
+  assert.ok(remaining >= 3 && remaining <= 5, `surviving count should sit near the cap (3-ish), not far under it (got ${remaining})`);
+});
+
+test('RecordStore.prune: usage is disk blocks (du-equivalent), not the logical byte count', { skip: process.platform !== 'linux' }, async (t) => {
+  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new RecordStore({ dir, maxBytes: Infinity, now: () => Date.parse('2026-01-01T00:00:00Z') });
+  for (let i = 0; i < 5; i++) await store.write({ v: 1 }); // several small gzips: each rounds up to at least one block
+  const entries = await store._entries();
+  const logicalTotal = entries.reduce((s, e) => s + fs.statSync(e.file).size, 0);
+  const diskTotal = entries.reduce((s, e) => s + e.bytes, 0);
+  assert.ok(diskTotal >= logicalTotal, 'disk usage rounds up to whole blocks, never under the logical size');
+  const { execFileSync } = await import('node:child_process');
+  const du = Number(execFileSync('du', ['-s', '--block-size=1', dir]).toString().split('\t')[0]);
+  store.maxBytes = diskTotal - 1; // just under our own accounting: prune should remove at least the oldest record
+  await store.prune();
+  const duAfter = Number(execFileSync('du', ['-s', '--block-size=1', dir]).toString().split('\t')[0]);
+  assert.ok(duAfter <= du, 'du-reported usage dropped (or stayed, if rounding already matched) after pruning over our own cap');
 });
 
 test('RecordStore: one gzipped JSON per match in a folder per day, with the app version and the date only', async (t) => {

@@ -91,18 +91,81 @@ Asset URLs (0.2.6, host bandwidth layer 1): the client takes every art, model an
 
 Enemy preview pen (`render/pen.js`, `render/app/view.js`; research 09 §2): in prep the next round's enemies (`m.private.nextEnemies`; a scouted teammate's from their `m.field`) idle in the pen, rows 14–18 × cols 7–13, no bars, facing left. The pen shows with the prep camera — the own board, its shop-folded framing (the deploy fold included), a scouted teammate's board (their pen), back from the pen view (返回战场) — and with the pen camera (🔍▶▶, `setCamera('pen')`): the 3D board builds the pen block (`boardArea` → `AREAS.normal`: rows 13–18 × cols 6–14, the pen's two red gates (15, 7) / (18, 7) also present), the 2D board draws its rows (`bandFor` / `fieldRows` 6–18: the same pen in both, only the lit rect moves) and its figures show (`showsPen` / `penShown`; `view.stats().penHidden`). At the official prep framing its front rows stand at the top right of the view, beyond the board behind the upper gate, as in the official 休整期 (research 09 §2.1; the maintainer's recording, decision of 2026-10-15), so 🔍▶▶ pans to what is already in view. The battle, 联防, boss and hidden cameras never show it, nor does the Final Assault / Hidden Core prep (its frame ends far below the pen; the round's leader stands on the boss field instead, `leaderShown`). A camera flight keeps both ends' areas and rows and shows the pen when either end does (`restView` / `flightView`), except a flight from the prep camera into a battle camera: the pen goes with the battle start (`enterBattle` also empties its figures) and comes back as the next prep's flight begins. Superseded: user playtest #2 item 6 (2026-09-29) kept the pen to the pen camera ("the battlefield with the waiting enemies above it looked wrong — after 返回战场 and in every battle"); the maintainer's decision of 2026-10-15 reversed that for the prep camera, battles stay as they were (DESIGN §32.14.30). The DOM fallback (simplified view) still shows its pen only behind 🔍▶▶. Gate collection is independent of the pen block and figures: the 3D board keeps S/E gates from the whole grid across ordinary battle cameras (PR #595, §35.69 / §35.110); only `AREAS.boss` limits gates to its own arena. The 2D fallback keeps collecting its wire boxes from drawn rows.
 
-Visuals: oblique perspective board (tilted ~30°, trapezoid tiles), raised highland blocks with side faces, road/floor/forbidden styles per research 07 §7, pulsing red gates, blue objective (3D board: `materials.js gateMaterial` after the client's `Torappu/Particles/Additive` / `AlphaBlend` — 2 · _TintColor · texture on the texture's stored values, alpha clamped; the start box tinted red (1, 0, 0) with alpha 0.134 → 0.229, the objective's additive part blue (0, 0.0897, 1) with 0.16 → 0.097, its alpha-blended part (1, 1, 1, 1), from the client's 2 s clip, `scene.js GATE_TINT` — the clip's keys are cubic segments with flat ends, a smoothstep between the two values (`gatePulse`); before, an untinted texture × a gain tuned by eye left the red box's dashes and glyph white, GitHub PR #571 comments; **[ASSUMED]** which of the clip's two renderers is which box, and white vertex colours), dashed hand pads. Units: Spine (Front/Back rule, feet anchored — flying units hover their official height — an enemy flyer its prefab's `Enemy._height` (enemies.json `flyHeight`: 1.2 for most, 1.0 / 0.8 / 1.5 for a few, spawned at it; `render/units.js flyHeightOf`, `FLY_HOVER` 1.3 only for a flyer without one), an operator in 起飞 its `ModifyGraphicHolderHeight` height on a linear tween (`render/units.js TAKEOFF`: 蒂比 0.8 over 0.8333 s, 司霆惊蛰 0.4, 凯尔希·残光 0), research 12 §7 — an enemy flyer from the road whatever tile it crosses (GitHub #277) —, shadow sprite on the ground), elite gold outline glow, tier chip, HP bar (green ally / red enemy), SP bar (skill ready glow; while an ammo skill runs it is the magazine instead — a yellow cell per round, emptying from the right, `b.snap ammo`, and the skill draws no standing aura, UnitInfo `ammoSkill`; with 设置「弹药数量」 on, its count `left/magazine` under it, §31.9), 斩业星熊's 我执 pool as a red bar over her drained HP bar (`b.snap neg`), 伺夜's 狼群 count as a row of diamonds under the bars, the lit ones the 狼影 left (`b.snap wolves`; 0.2.2, GitHub PR #303 / #378 / #383), 魔王's 「微尘」 as that many sprites of her own `C_Eff_Moire_B` region circling her at 1.15 tiles and 30°/s (the hidden 5★'s own orbit; S2's `outside_radius` widens it to 2 tiles, `b.snap motes`: 3, six while S2 runs, one less for six seconds after a mote touches an operator — a decoration only: the 4★'s collision is a whole-circle check, and the hidden 5★'s ring is not drawn yet), status icons (each with a ring for the time it has left and its strength — 脆弱 30 %, 减速 50 % … — under it, `b.snap st`), the element gauge under the feet — the client's own ring (prefabs enemy_ep_slider / char_ep_slider, art battleUi/slider_ep_* / sprite_ep_*, `render/units.js EP_GAUGE`, where the client's HUD root sits: `Unit.hudOffset` zero, no UI mount point): a white arc of the remaining 元素值 running clockwise from 12 o'clock in a ring of the element's colour, operators with the element's icon and a pulse on every hit, an enemy's burst flashing a ring, the arc refilling at half opacity during a 爆发冷却 (§18.3, §20.8); enemies drawn × their official prefab factor (enemies.json `modelScale`, §20.4); an enemy's mode — the `form` of a sim fx (`shared/protocol.js fxForm`), or UnitInfo `form` for a view built later through `render/app/info.js renderInfo` — switches clip sets (`render/units.js FORMS`: 掠海漂移体 crawl, 暴鸰 bombed, 转译基底's forms, the 逐火 embers, the leaders' 重生, 守墓石像, the 孤岛风云 prisoners' warning and 解放, the Hidden Core 铳's 'call' cast (Skill_2_Begin / Loop / End, §37.110); closing clips timed from the fx `dur`), a one-off cast (`PROJ[kind].once`) plays once, and a local-only model's web alias is tinted (`ALIAS_TINT`: 灼热 / 炽焰源石虫, §21.14); damage numbers (phys orange-white, arts purple, true white, heal green); projectiles drawn per kind, hit sparks and melee slashes, skill activation bursts and auras (§17.3); death fade for enemies, summons and devices — a knocked-out operator stays on its tile in its held Die pose under a redeploy ring (§18.3); leak flash at the objective. Fallback when Spine missing/failed: avatar in a rarity-coloured diamond with bob/lunge tweens — a failed or timed-out model is loaded again (bounded), and a view re-resolves its model and avatar when the asset manifest arrives late or the tab is shown again (§21.27). 60 fps target with ≤ 120 units (a crowd draws its Spine units through the cached atlas, `render/impostor.js`, each refreshed every k-th frame: the refresh turns follow this frame's update order — `ctx.impostorSlot()`, a counter reset at the start of every frame — so a frame refreshes ⌊n/k⌋ or ⌈n/k⌉ of n units instead of whatever random per-unit phases gave, and a unit not refreshed for 2k frames is refreshed regardless; GitHub PR #334 by @Cloudnyco, issue #327 step 1 — its step 2, a time budget by priority, is not done; a model whose pose cannot change — `SpineActor.poseHeld()`: a knocked-out operator in the held end of its Die clip, a frozen model — is neither re-posed nor redrawn, only its clock runs, until a new clip, a revive, a wind-up, a form's closing clip, a clipping switch or a zoom past the impostor's rescale threshold; an impostor's slot is sized from every clip the unit can play — measured once per skeleton, a few frames after the model loads (`render/spine.js clipBounds`, sampled within a 2.5 ms frame budget; until then the unit is drawn directly); no model shows its setup pose (one frozen before its first update — built while stunned without a stun clip — shows its clip's first frame) —, a clip too large for that box (`render/units.js impostorBox`: mostly a deploy drop from above) is drawn directly while it plays, and the atlas draws every slot clipped to its own rectangle (a scissor rect; every batch flush gets its own vertex buffer, which Apple GPUs need), so no pose is cut and nothing is left in another unit's slot (GitHub #542, §31.6); (fork) the impostor sprite sits on whole screen pixels while its copy is 1:1 (`render/units.js _snapImpostor`: moved by under a pixel, never at another scale or texture resolution), so the slot is not sampled a second time between texels — a model with a clip that is not an eyelid (`spine.js needsClipping`, char_1026_gvial2's F_F) is always an impostor and looked blurry beside the units drawn directly; the redeploy rings draw one shared rasterised label per number, `render/textures.js downLabel`, the same pixels as a Text of their own). Picking (which unit a press / hover / dropped item is on) and the drag target follow one rule, `render/pick.js` — the tile under the pointer (§18.1); the Spine store never hands out a skeleton whose unload is in flight (§17.1).
+Visuals: oblique perspective board (tilted ~30°, trapezoid tiles), raised highland blocks with side faces, road/floor/forbidden styles per research 07 §7, pulsing red gates, blue objective (3D board: `materials.js gateMaterial` after the client's `Torappu/Particles/Additive` / `AlphaBlend` — 2 · _TintColor · texture on the texture's stored values, alpha clamped; the start box tinted red (1, 0, 0) with alpha 0.134 → 0.229, the objective's additive part blue (0, 0.0897, 1) with 0.16 → 0.097, its alpha-blended part (1, 1, 1, 1), from the client's 2 s clip, `scene.js GATE_TINT` — the clip's keys are cubic segments with flat ends, a smoothstep between the two values (`gatePulse`); before, an untinted texture × a gain tuned by eye left the red box's dashes and glyph white, GitHub PR #571 comments; **[ASSUMED]** which of the clip's two renderers is which box, and white vertex colours), dashed hand pads. Units: Spine (Front/Back rule, feet anchored — flying units hover their official height — an enemy flyer its prefab's `Enemy._height` (enemies.json `flyHeight`: 1.2 for most, 1.0 / 0.8 / 1.5 for a few, spawned at it; `render/units.js flyHeightOf`, `FLY_HOVER` 1.3 only for a flyer without one), an operator in 起飞 its `ModifyGraphicHolderHeight` height on a linear tween (`render/units.js TAKEOFF`: 蒂比 0.8 over 0.8333 s, 司霆惊蛰 0.4, 凯尔希·残光 0), research 12 §7 — an enemy flyer from the road whatever tile it crosses (GitHub #277) —, shadow sprite on the ground), elite gold outline glow, tier chip, HP bar (green ally / red enemy), SP bar (skill ready glow; while an ammo skill runs it is the magazine instead — a yellow cell per round, emptying from the right, `b.snap ammo`, and the skill draws no standing aura, UnitInfo `ammoSkill`; with 设置「弹药数量」 on, its count `left/magazine` under it, §31.9), 斩业星熊's 我执 pool as a red bar over her drained HP bar (`b.snap neg`), 伺夜's 狼群 count as a row of diamonds under the bars, the lit ones the 狼影 left (`b.snap wolves`; 0.2.2, GitHub PR #303 / #378 / #383), 魔王's 「微尘」 as that many sprites of her own `C_Eff_Moire_B` region circling her at 1.15 tiles and 1 rad/s, 0.9 rad/s on S2's wide ring (the CN client's RotateAroundMovement turns `dynamic_spd` radians a second, `render/motes.js MOTE_SPEED`; the hidden 5★'s own orbit; S2's `outside_radius` widens it to 2 tiles, `b.snap motes`: 3, six while S2 runs, one less for six seconds after a mote touches an operator — a decoration only: the 4★'s collision is a whole-circle check, and the hidden 5★'s ring is not drawn yet; (fork, 2026-12-12) with 官方特效 on and the effects installed the sprites give way to the client's own motes, `render/vfx/motefx.js MoteFx`: each one her talent's RotateAroundMovement projectile drawn as its flying effect — `cetsyr_trail_01`, S2's `cetsyr_skill_02_trail_01`, S3's `cetsyr_skill_03_trail_01`, the outfit's twin when she wears one (Condolence: `…_epoque#50`) — on a flat circle around her at the battle frame's z 0, turned toward her [src: CN config/buff_template_holder.ab cetsyr_s_1[trigger_talent] / cetsyr_s_2 / cetsyr_s_3 `next_projectile_key`; CN GameAssembly.dll RotateAroundMovement._CalculateProjectileRadiusAndRotate RVA 0xE54AE0]), status icons (each with a ring for the time it has left and its strength — 脆弱 30 %, 减速 50 % … — under it, `b.snap st`), the element gauge under the feet — the client's own ring (prefabs enemy_ep_slider / char_ep_slider, art battleUi/slider_ep_* / sprite_ep_*, `render/units.js EP_GAUGE`, where the client's HUD root sits: `Unit.hudOffset` zero, no UI mount point): a white arc of the remaining 元素值 running clockwise from 12 o'clock in a ring of the element's colour, operators with the element's icon and a pulse on every hit, an enemy's burst flashing a ring, the arc refilling at half opacity during a 爆发冷却 (§18.3, §20.8); enemies drawn × their official prefab factor (enemies.json `modelScale`, §20.4); an enemy's mode — the `form` of a sim fx (`shared/protocol.js fxForm`), or UnitInfo `form` for a view built later through `render/app/info.js renderInfo` — switches clip sets (`render/units.js FORMS`: 掠海漂移体 crawl, 暴鸰 bombed, 转译基底's forms, the 逐火 embers, the leaders' 重生, 守墓石像, the 孤岛风云 prisoners' warning and 解放, the Hidden Core 铳's 'call' cast (Skill_2_Begin / Loop / End, §37.110); closing clips timed from the fx `dur`), a one-off cast (`PROJ[kind].once`) plays once, and a local-only model's web alias is tinted (`ALIAS_TINT`: 灼热 / 炽焰源石虫, §21.14); damage numbers (phys orange-white, arts purple, true white, heal green); projectiles drawn per kind, hit sparks and melee slashes, skill activation bursts and auras (§17.3); death fade for enemies, summons and devices — a knocked-out operator stays on its tile in its held Die pose under a redeploy ring (§18.3); leak flash at the objective. Fallback when Spine missing/failed: avatar in a rarity-coloured diamond with bob/lunge tweens — a failed or timed-out model is loaded again (bounded), and a view re-resolves its model and avatar when the asset manifest arrives late or the tab is shown again (§21.27). 60 fps target with ≤ 120 units ((fork, 2026-12-12, §37.115) every unit's Spine skeleton is skinned and drawn on the GPU, `render/spinegpu.js` on WebGL2 — pixi-spine's CPU meshes without it —, posed every frame: the CPU keeps only the animation (AnimationState and the bones' world transforms; the bone
+timelines that never change a pose are dropped once per skeleton data, `dynillust/skeleton.js
+pruneConstantBoneTimelines` — half the timelines of a battle model, every pose and crossfade unchanged,
+`test/render/spine-prune.test.js`); per skeleton data a static table of every attachment's bone weights (`render/spineskin.js`, shared with the animated illustrations' `dynillust/gpuskin.js`), per frame the bone matrices, slot colours, deforms and draw order of all units in shared float textures, and one draw call per run of slots with one blend mode ((fork, 2026-12-13, §37.119) a unit's draw list — its drawn attachments in draw order, blend modes and clips — is kept per skeleton data in the index buffer and written once, `spinegpu.js _list`; the kept lists are dropped past 1,048,576 indices and written again as drawn; (§37.120) the bone, slot and deform textures are a ring of 8 used one a flush, so a flush never writes into a texture the GPU may still read); a slot's colour and blend are the bytes and blend state Pixi's batch gives pixi-spine's Sprite / Mesh, so the look is pixi-spine's — every model's poses compared pixel for pixel against it, `public/dev/spine-gpu-compare.html` —, a clipping attachment cuts through the stencil buffer, and a slot the eyelid fallback or the crossfade guard hides stays hidden. The impostor atlas that drew crowds as cached images refreshed every k-th frame (GitHub PR #334, #542, §31.6, §37.108) is gone: it saved 3–4 ms of CPU at 80 units by posing half as often, GPU skinning saves more at the full rate [src: crew-docs/combat-render-gpu/report.md]. A model whose pose cannot change — `SpineActor.poseHeld()`: a knocked-out operator in the held end of its Die clip, a frozen model — is not re-posed, only its clock runs, until a new clip, a revive, a wind-up, a form's closing clip or a clipping switch; every clip a unit can play is still measured once per skeleton, a few frames after the model loads (`render/spine.js clipBounds`, sampled within a 2.5 ms frame budget), for the crossfade guard (`SpineActor._mixGuard`); no model shows its setup pose (one frozen before its first update — built while stunned without a stun clip — shows its clip's first frame); the redeploy rings draw one shared rasterised label per number, `render/textures.js downLabel`, the same pixels as a Text of their own). Picking (which unit a press / hover / dropped item is on) and the drag target follow one rule, `render/pick.js` — the tile under the pointer (§18.1); the Spine store never hands out a skeleton whose unload is in flight (§17.1).
 
-(fork) When units become impostors (§37.108, `render/crowd.js`). A field draws its animated units directly up to a
-base (12 / 26 / 44 by 画面质量, 88 on a desktop at High while its frames keep up), divided by 1 + the adaptive load
-level. The load level (0–3, `stepLoad`, driven by `app.js adaptLoad`) steps up after 3 s of continuous slow frames
-(work > 19.5 ms with more than 8 units), never on the first 3 s of drawn frames after `enterBattle` (loading), steps
-down after 2 s of continuous calm frames (< 17.6 ms) per level, and goes back to 0 at every `enterBattle`. Enemies go
-first: past the base only the enemies become impostors while the units not on the enemy side alone fit under it
-(`crowdIntervals`); the level's own floor (`loadFloor`: a far unit every 2nd frame from level 1, every unit from 2)
-spares those units until level 3. 设置「简化单位动画」 (`spriteAnim`): 自动 (auto, the above), 画质优先 (quality: the
-level never turns a unit into an impostor; only a crowd past 88 does, on any device), 无限制 (unlimited: never,
-the pen's idle figures included). The official effects keep using the load level in every mode.
+(fork) The adaptive load level (§37.108, `render/crowd.js`). The load level (0–3, `stepLoad`, driven by
+`app.js adaptLoad`) steps up after 3 s of continuous slow frames (work > 19.5 ms with more than 8 units), never on the
+first 3 s of drawn frames after `enterBattle` (loading), steps down after 2 s of continuous calm frames (< 17.6 ms)
+per level, and goes back to 0 at every `enterBattle`; the procedural particles read it (`render/fx/particles.js`).
+(fork, 2026-12-12, §37.115) It no longer touches the units: the impostors, their crowd bases and intervals, the load
+floor and 设置「简化单位动画」 (`spriteAnim`) went with the GPU skinning above; a stored `spriteAnim` is dropped
+(`ui/gameLogic/settings.js sanitizeSettings`).
+
+(fork, 2026-12-12, §37.116) Models readied before they appear (`render/warm.js ModelWarmer`). The enemies of the
+coming round (the prep pen's list, `setPenList`) and of the running battle (field meta `roster`, the spec's spawns as
+[enemyKey, count]: `battle/runner.js rosterOf`) are made ready one piece per frame (`frameBody` → `warmer.step()`):
+the skeleton file read (one load at a time), its constant bone timelines pruned, its GPU tables, the program of its page
+count compiled in the background and its atlas pages uploaded (`spinegpu.js warm`), then up to `SPARE_MAX` (2) spare
+SpineActors, which `units.js` takes in place of building its own; the roster's units also load and compile their
+official effects with the battle's (`wiring.begin`). Held until the next prep (`enterPrepMode`). A spawn mid-fight then
+costs no file read, pruning, table build, compile or upload; the look is the same objects built earlier. Dev:
+`battle-perf.html &prep=<s>` (a prep phase with the pen first) and `&warm=0` (`settings.warmModels` false).
+
+(fork, 2026-12-12, §37.117) Baked bone poses (`render/spinebake.js`). A GPU-drawn unit on track 0 alone, at full weight,
+with no crossfade running and no clip set this frame, takes its bones' skeleton-space matrices from its clip's baked
+samples (linear between the two around its clip time) instead of applying its bone and constraint timelines and computing
+every world transform; its AnimationState still applies the clip's other timelines (attachments, colours, deforms, draw
+order, events), so slots and events are the exact ones. A clip is baked on a private skeleton (setup pose + the clip
+alone) at `BAKE_HZ` (15), at each stepped key and the instant before it, and wherever two samples' straight blend misses
+the midpoint pose by more than `BAKE_TOL_PX` (1 skeleton px) or `BAKE_TOL_M` (0.02); `stepBakes` bakes 1 ms a frame
+(`app.js BAKE_FRAME_MS`), the warm-up queues each readied model's role clips during prep. Memory: at most
+`BAKE_MAX_BYTES` (48 MB; past it a clip poses the exact way), a skeleton data unused for 60 s let go. Crossfades, a clip
+not baked yet, pixi-spine's CPU path: the exact pose, as before. Dev: `battle-perf.html &bake=0` (`settings.bakeAnims`).
+(fork, 2026-12-13, §37.125) Such a unit's deformed slots that its clip keys are drawn from the clip's deform keyframes,
+held once in the model's weights texture (`spinegpu.js Model.deformFrames`): per slot a frame the two keyframes and the
+curve's weight (`deformKeys`, as spine-core's DeformTimeline picks them; the slot's third texel) and the shader blends
+them; the CPU still applies the deform timeline for bounds, clipping and mounts. Otherwise a slot's deform values are
+copied into the frame's deform texture (`deformValues`: an unweighted mesh's as positions). Dev:
+`spine-gpu-compare.html` `run({ bake, deformKeys })`.
+
+(fork, 2026-12-13, §37.122) The 3D board builds nothing in a frame that it can build ahead: the first board's three.js
+programs compile in the background (`compileAsync`; the board is drawn once they are, at most 2 s), an official scene
+pack is applied once all its materials (every area's) are compiled and its textures are up, and textures go up one a
+timer tick as ImageBitmaps decoded and flipped off the main thread from the file's bytes (`board3d/scene.js
+_compileInBackground`, `_queueTexture`); a stub renderer without `compileAsync` applies a pack at once. `view.warm([[model
+id, count], …])` readies models ahead of their units (render/warm.js); `battle-perf.html &prep` uses it for the own
+board's operators and loads the simulation then, as a match's prep does.
+
+(fork, 2026-12-13) Frame times where a player sees them: `tools/ga-perf.mjs` records a Grand Alliance round's prep, the
+switch and its battle in the game page itself (HUD, shop, cards, field view), not battle-perf.html. The e2e fast server
+(8-seat rooms, battles at the game's own 2×) jumps the match to `--round` with captured relay boards as every Doctor's
+kit; one measured Chrome (the 4K setting by default) plays beside seven socket-only Doctors, every Doctor takes its own
+draft turns (a squad lane's turn has its own timer, which the harness's `endPhase` cannot end), and each frame is tagged
+with its match phase; frames over `--long` ms are attributed from a CPU profile of the same window, with GL calls over
+1 ms and their callers (a program named by its shader's own uniforms) and the page's fetches; per phase each stage's
+mean ms a frame and the units' poses by source (`spinebake.js bakeStats().poses`: baked / clip not baked yet / exact by
+design). About 2 minutes a run;
+`--headed` shows the window (vsync-paced: compare headed with headed). `--relay [--own 10]`: after `--own` s of the own
+battles the test server (`SP_FORCE_RELAY`, test/e2e/fastServer.mjs) ends them as perfect clears and opens a relay of the
+captured relay's size (80) from the leakers' own waves (this round's enemies, as a real relay's), the measured Doctor
+helping. Battle-start programs: the devices' materials compile and draw once with each stage (`scene.js _warmDevices`);
+the effects' depth program builds in the background (`vfx/gl.js _depthReady`) (§37.123). During prep the coming
+battle's official effects (the board's pieces, the pen's enemies) load one file a timer tick and are warmed
+(`app.js prefetchFx` → `wiring.prefetch`, `library.preload` `paced`); an effect program's build asks its link status
+alone (§37.124).
+
+A clip that paints every slot with one colour key of white at alpha 0, on a skeleton whose setup pose is opaque and that still has another clip, is drawn at the setup alpha (`render/spine.js restoreFlatHiddenAlpha`, before the mesh is built). 卡尔顿 (`token_10073_morphs_ghost`) is the extracted case: Idle, Attack, Start and Die are that key on all 31 slots, Default (duration 0) is already opaque, and the bone curves still move. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes output alpha as texture alpha times vertex alpha, and the Front renderer has `pmaVertexColors` on, so those keys would upload a zero vertex colour and the body would draw no pixels; a blocking summon nobody can see is no use, so (upstream round 96) it is drawn at the setup alpha. (fork, 2026-12-12) In the game that model really draws nothing: the client's Spine runtime applies those keys as written (CN GameAssembly.dll `SkeletonBinary.ReadAnimation` RVA 0x64415F0, `ColorTimeline.Apply` RVA 0x642F970) and the token's SpineAnimator plays Idle, Attack and Start (CN btl_pfb_tokens_6, `DefaultSkin._animations`); `SpineAnimator._ResetSetAlphaInFirstFrame` (MoveNext RVA 0x64E790) only writes the whole skeleton's `Skeleton.a`. Its body is an effect: the token's common ability `PassiveBuffAbility` holds `morphs_ghost_t_1[guard]`, whose `overrideEffectKey` `token_10073_morphs_ghost_01` is a looping, owner-held prefab of sprite-sheet ghosts (`fx_allow_1024_object_morphs_01`); its `SwitchableMultiEffectByBuffStackCnt` swaps it for `_02` (two ghosts) at one stack of Morpheus's `morphs_t_1[upgrade]` and `_03` (three) from two — a count the game never reaches: that buff is STACK with `maxStackCnt` 1 (kits/ops/op-morphs.js `MAX_STACKS`), so `_03` stays unused —, pausing the original and playing `morphs_ghost_start_01` at each change, read every 0.2 s (CN btl_pfb_fx_token_3; GameAssembly `_UpdateEffectWithBuffStackCnt` RVA 0x12D2370). The talents runtime plays that loop (`render/vfx/talentfx.js`: `_stackSwap` by the count op-morphs.js puts on b.snap `fxs`, `morphs_t_1[upgrade]` with the count as its look), and while it plays the model is posed but not drawn (`render/units.js bodyOff`: the actor's `flatHidden` mark and the view's `officialBody`); the setup alpha stays the fallback with 官方特效 off or the effects not installed. Its death: the prefab's Character `_useSpecificDeadAnim` 1 plays the animator's Die key — `Default`, 0 s — and sets the recycle delay to that clip's length, and the death colour tween runs only without that flag (GameAssembly `DeadState.OnEnter` RVA 0xAE12D0, `_PlayAnimation` RVA 0xAE1610), so the 卡尔顿 is gone at once and only its `_deadEffect` `morphs_ghost_start_01` shows; a view that died with its model given way (`deadBodyOff`) stays hidden and leaves on the next frame. A one-slot model is left alone (战术锚点's Idle hides its only attachment and the manifest plays Default). A slot born transparent, and a real fade (two keys, or one form such as `enemy_1269_nhfly` Die_2), stay as authored.
+
+(fork, 2026-12-13) Clip crossfades: a model whose official crossfade has been read from the client blends every clip
+change by it (`render/spine.js OFFICIAL_MODEL_MIX`, by the skeleton file's name; the client's battle SpineAnimator
+passes no mix of its own), the others by the fork's fixed blends (`defaultMix` 0.12, 0.05–0.15 per call). 锏 (her
+default model and her outfit): 0 — her Skill_3_Begin (0.267 s) plays out and Skill_3_Loop hides her body as the
+slashes start; the 0.12 s blend had started the Loop 0.117 s early, before any slash [src: official CN
+chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets: defaultMix 0, no pairs]. Reading
+every model's crossfade is the parked per-model mix task.
 
 Enemy skill clips (§35.19, §35.48): a sim ['cast', id, slot] swaps the unit's `skill` role to its slot's clip
 (`anims.skills[slot]`, `UnitView.setSkillSlot`), which the SKILL anim code right after plays. A slot marked `strike` is an
@@ -121,6 +184,12 @@ their attack clip.
 A normal attack's wind-up (`UnitView.windUp`, started by `app/windup.js` ahead of the 'atk') turns an enemy toward
 that attack's target with the same rule as `onAttack` (|dx| > 0.1) the moment the clip starts (#869, DESIGN §37.54).
 Operators keep their deploy direction. The clip's start time is unchanged.
+
+(fork, 2026-12-13) An enemy's attack cast (['atkCast'], `SpineActor.castAttack`) plays its clip once and holds the last
+frame until rest or the next cast, as the official enemy prefabs play their attack key (CN battle/enm_pfb*.ab
+SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into its wind-up frames at the end of each
+attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
+`SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
 
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
@@ -147,7 +216,10 @@ history and the open points: DESIGN §32.14.25.
   `effect.js compileEffect`), meshes (`normalizeMesh`: colours written as bytes are read as 0…1) and the WebP textures
   (`tex/half/` on the light tier) as they are needed. At the prep → battle switch the battle's units' keys are loaded
   (`wiring.js begin`; a unit that joins later, at its spawn event: `more`) and their programs and textures go to the
-  GPU a few per frame (`system.js warm`, `WARM_MS` 2 ms); a texture on the GPU is not decoded again. Where the GL
+  GPU a few per frame (`system.js warm`, `WARM_MS` 2 ms); a texture on the GPU is not decoded again. (fork, 2026-12-12)
+  A field already in its battle when the effects come in (a page opened straight into a fight — the dev sandbox, a
+  reconnect, a watched field) preloads its units then (`app.js`, after `ofx.init`), as the switch does; before, each
+  effect loaded on its first use and 克莱门莎 S2's cabin and vortex came 1–2 s late on their first cast. Where the GL
   offers `KHR_parallel_shader_compile`, programs build off the main thread (`gl.js program`): the warm-up starts them
   all at once, and a draw whose program is still building is skipped like one whose texture still loads.
 - **Simulation.** `psys.js` interprets Unity's ParticleSystem: the main module, emission (rate over time and distance,
@@ -176,9 +248,30 @@ history and the open points: DESIGN §32.14.25.
   `clips.js` samples
   the prefabs' clips (transforms, active flags, material, renderer and system properties). `effect.js Effect` runs the
   hierarchy and the behaviours: ParticleEffect (delays, loop and stop fade, max lifetime, direction helpers, spawn
-  location), ProjectileEffect, FxDelay, FxUVTweener(Advance), FxUVRotation, FxLODSetting, FollowMountPoint /
-  FollowOwner, FollowDirection, OnPlay / OnFinish emitters, the Switchable*Effect variants, ColorModifier and
-  PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep).
+  location), ProjectileEffect, (fork) FlipViaProjectileDirection `_flipYWhenLeft` (mirrored like `_flipIfLeft` when the
+  shot flies left: 克莱门莎 S2's cabin, the only one in the set), FxDelay, FxUVTweener(Advance), FxUVRotation, FxLODSetting, FollowMountPoint /
+  FollowOwner, FollowDirection, OnPlay / OnFinish emitters, the Switchable*Effect variants, (fork)
+  SwitchableMultiEffectByBuffStackCnt (a held loop swapped by its owner's stack count of a buff the sim signals in
+  b.snap `fxs`: talentfx.js `_stackSwap`, the 卡尔顿's body), ColorModifier and
+  PauseEffectIf (its CheckType conditions that a view can answer: facing, abnormal flags, sleep). (fork, 2026-12-13)
+  `_delayToPlay` holds only the effect's own particle system — the first active one depth first, with the systems under
+  it — and its OnPlayEmitter effects, as the client's Effect._PlayInternal runs OnBeforePlay at once and DoPlay after the
+  delay; its Animator, meshes, sprites, trails, FxDelay timers and other systems run from the start (`effect.js
+  holdParticles`, called for every battle effect by `system.js FxHandle`; spawn `clientDelay: false` keeps the old
+  whole-effect wait). 81 of the 10,461 extracted prefabs have a delay (0.1–2.7 s), 39 of them parts that now show
+  earlier: Mudrock S3's sleep (1.83 s), Saileach's S2 / S3 flag buffs, Kjera's servant, Typhon S3, …
+  [src: official GameAssembly.dll (CN client of 2026-11-24) Effect._PlayInternal 0x12A5040, ParticleEffect.OnBeforePlay
+  0x12C95A0 / DoPlay 0x12C8BB0, ProjectileEffect.OnBeforePlay 0x12EAD10 / DoPlay 0x12EABA0, Effect.DoPlay 0x12A0E50].
+  (fork, 2026-12-13) An effect's `_subFXDelayConfigs` (157 entries in 71 prefabs, 0.03–3 s) hide their node at once and
+  show it after delayTime / playback speed, counted from the start like an FxDelay (`compileEffect` adds them to
+  `def.fxDelay`); an OnPlayEmitter with `_preDelay` emits that many battle seconds after its OnPlay (`Effect.after`,
+  `system.js FxHandle`; 10 prefabs) [src: official GameAssembly.dll (CN client of 2026-11-24)
+  <_DelayToActiveGameObject>d__125.MoveNext 0x12AF670, Effect.UpdatePlaybackSpeed 0x12A3440,
+  OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170]. Mudrock S3's sleep loop `mudrok_skill_03_sleep` runs
+  from the kit's 'stone' to its 'rockfall' (her whole dormancy), which plays `mudrok_skill_03_awake` / `_awake_02`
+  (`skills.js` FX_BINDINGS `skchr_mudrok_3`, `ownRows`: no plan rows of their own; the client's SleepAura holds the loop
+  from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
+  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
   0.25 s), so the effects follow the game speed and stop with a paused or stalled battle.
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
@@ -189,7 +282,24 @@ history and the open points: DESIGN §32.14.25.
   Unity battle frame (board frame through C = diag(1, 1, −1) about the centre (10, 9)) through `projection.js`'s
   camera, pixel for pixel. The entries of every live effect are sorted as Unity sorts them (sorting layer, order,
   render queue, distance back to front) and contiguous draws of one material are merged; a ZTest material tests
-  against a depth pre-pass of the board's tile heights. The Pixi canvas is transparent over the three.js board, so the
+  against a depth pre-pass of the board's tile heights. (fork, 2026-12-12, §37.115) The frame's particle and
+  mesh-instance records (`geom.js` QUAD_STRIDE 28 / MESH_STRIDE 32 floats, whole RGBA texels) go up as two float
+  textures, and the vertex shader reads its record at `u_instBase` + `gl_InstanceID` (`glsl.js INST_FETCH`): a draw
+  sets one uniform instead of eight or nine attribute pointers and a buffer bind ((fork, 2026-12-13, §37.120) each kind's
+  texture is a ring of four used one a frame, `gl.js INST_RING`). (fork, 2026-12-13, §37.121) Billboard, stretched,
+  horizontal and vertical particles without custom streams are expanded on the GPU (`gpuparticles.js`): the CPU writes
+  a raw record per particle (position, velocity, age, life, start size, roll, start colour, seeds) and a few texels per
+  system, and a fragment pass renders the quad records geom.js would build — curves from their 64-sample tables, the
+  sheet frame, `hashRand` / `unityRand` on 32-bit integers — into the instance texture after the CPU-built ones (`gquad`
+  entries, moved there by `system.js _prepare`); mesh particles, custom streams, fixed gradients and the illustrations'
+  effects keep `buildParticles`; dev `&gpufx=0` (the base-instance extension that
+  would do it is a draft Chrome does not offer by default). A texture unit, a VAO or a sampler uniform is set again
+  only when the draw wants another (`gl.js draw`): the same pixels, fewer GL calls for the ~550 draws of a crowded
+  frame. (fork, 2026-12-13, §37.118) An effect's frame does only the work its drawn nodes need: world matrices for the
+  nodes active this frame and the bones a skinned renderer reads (`effect.js alwaysWorld`, per compiled prefab; every
+  node with `_matrices(true)`), FxUVRotation's cos / sin from compile time, and its draw entries and particle renderer
+  infos refilled in place each frame (`entry`: an entry lives until the next gather, `collect` hands out copies). The
+  Pixi canvas is transparent over the three.js board, so the
   blend factors are rewritten for premultiplied compositing: a straight alpha blend becomes (One, OneMinusSrcAlpha),
   additive blends keep the destination alpha, and the Multiply family darkens through (Zero, SrcColor).
 - **Shaders.** `glsl.js` holds GLSL ES 3.0 programs written for the client's particle shader families (no official
@@ -260,6 +370,11 @@ history and the open points: DESIGN §32.14.25.
   multi attack flies its `additionalTimes` follow-up shots every `triggerDelta` s. Also the generic heal hit, the status
   loops (`generic.status` by the sim's status names) on the unit's mount point while they last, and the unit's own death
   / deploy effect or the generic one. A drawn official hit replaces the procedural spark and slash (the numbers stay);
+  (fork, 2026-12-12) so does a 'dmg' whose sim hint (`e[5]`, SIM.md §9) says the official client creates no hit effect
+  for it (0: 克莱门莎's vortex ticks, bombardment and erosion rider), and a hint `[template, src]` plays that template's
+  rows of the src's talents on the target (`wiring.hitHint`, `TalentFx.buffRows`: her dice's `clemnt_talent_hit_01`),
+  and `['@attack', src]` the src's last blow's hit rows on a splash victim (`lastBlow`, within the melee window: her
+  S2's `clemnt_skill_02_hit_01`, which the client's emitter plays on every target MeleeAttackWithSplashDmg casts on);
   what index.json does not drive — a unit it does not list, a chain no official shot opened, an enemy skill no signal opens (Skills,
   below), a talent no signal binds (Talents) — stays procedural. `mounts.js` reads the skin's points (HitPoint, Muzzle,
   HeadPoint, Special points; front / back skeleton, mirrored for a unit facing left) at the unit's feet — a point a
@@ -634,6 +749,11 @@ tags, no wash, no operator name (kept for screen readers); the name plate carrie
 ready state, the AI tag, 更换立绘 (icon only) and the host's swap / remove buttons, the chat mute last. One's own card is a
 mint ring around the whole card (read as 你), the host's a crown in a tab on its top edge (read as 创建者); one's own profile
 picture a dark quarter-circle with a pen in its corner, mint under the pointer. The solo room keeps the tall card.
+Nothing in the flow stands between the cards and the two bars but the spectator bar and the version notices: the lobby
+rules' button (`ui/lobbyRules.js RulesButton`) is in the bottom pill, left of the ⚙, lit with the count of the rules in
+force (a phone shows its icon), and 全部填满 (`room.fillBots`) is beside the empty seats' 添加 AI 队友, never in a Grand
+Alliance room (the user, 2026-12-11, after a rules row under the cards had made them smaller;
+test/ui/room-rules-button.e2e.test.js).
 On a short landscape phone (≤ 520 px tall, where 1rem is 40 px) the wide cards keep this layout at the screen's scale
 (the user, 2026-11-23: "adapt the room & grand alliance UI for mobile, I expect the current layout of PC is fine, just
 need correct scaling"; room.css): the gaps, the plate and the heading come down from the PC's px floors, the plate's text
@@ -689,6 +809,12 @@ them"): only inside the official card's window and at the size an official portr
 Leonhardt's Elite 2) is centred on the portrait's whole area (`focus`), not raised to its head (the user: "his art is upside
 down, which is artist intention. and it should be framed around that area"). 28 still-only arts were framed
 again; W's chibi outfit, whose portrait is no face crop, keeps its placement.
+(fork, 2026-12-12) **Every full art is framed before it ships** (the user, after 莫菲丝's room card showed her ear and hair
+bow: "I would like any new skin or artwork to go through that pipeline"): her own art came in with her operator from
+upstream, and the check then covered outfits only. Every full art `data/assets.json` lists with its portrait — an outfit's
+or an operator's own — has a `stills` entry: `test/ui/card-art-framing.test.js` checks it from the asset list and the
+table alone (CI), `npm run merge:generated` exits 1 on a gap, fetch-assets prints it, and `node tools/card-art-framing.mjs
+--frame-new` runs every step for the new arts (docs/OUTFITS.md "Adding outfits" step 5; docs/SKINS.md "New art checklist").
 (fork, 2026-11-24) **The tall cards' 2D art** (the solo room's card and the result screen's team cards, the official 232 × 458
 window's shape; the user's report: "outfit and e2 static arts of non L2D stuffs aren't calibrated for room, grand alliances,
 solo and likely results screen"): they showed the small portrait picture cut by `object-fit: cover`, so heads, horns and ears
@@ -763,6 +889,17 @@ last frame. Behind the card, the prefab's own background `settleCard/card_bg` (g
 (0, −13) under the 234 × 486 card, borders 75 / 43 / 78 / 212 — `CARD_BG`, a CSS border-image) replaces our panel, and the
 square on the top strip is the strip sprite's own (`unfinish_bg` dark, `complete_up_bg` teal), so our teal pin gives way, as do our header's STRONGHOLD PROTOCOL text and seat number (the strip prints its own text).
 Without those sprites or WebGL2 the card keeps its CSS entrance; under reduced motion it shows the last frame.
+
+(fork) **The shop corner and the shared deck** (GitHub #132; the user's picks "B" and "3" of 2026-12-12, crew-docs
+`shop-buttons-options.md` / `deck-screen-options.md`). Above the shop bar, right-aligned, two lines (`ui/shopBar.js`,
+`css/screens/game-shop.css`): 剩余可放置角色 with the fork's 牌库 button before it — a slim button of the counter's
+height —, then 冻结 and 刷新 in one row, the official row [src: docs/research/06-multiplayer-ux.md §11.2]. 牌库 opens
+共享牌库 (`ui/deck.js`): a grid of a row per class (the game's class order) and a column per tier I–VI headed by the
+tier's copies left / in all; each operator a portrait in its cell, by name, with its copies left, ringed mint (half or
+more of its stock left), grey (under half), amber (under a quarter) or none and darkened (none left), a key under the
+grid (the four bands are the fork's reading aid, shown in the picked mock-up, not a game rule); the name and left /
+total in its tooltip and accessible name. The test browser clicks 牌库 only after the HUD's entry has stopped sliding the shop
+(`test/ui/deck.e2e.test.js`).
 
 盟约栏支持「收起／展开盟约」（GitHub #142）：收起时隐藏完整列表并关闭由列表打开的浮层，让原图标区域的指针事件到达棋盘，只保留至少 44×44 CSS px 的恢复按钮。折叠状态在本局阶段变化、观看队友时保留；展开后仍按当前观看对象显示最新盟约。按钮支持 Enter / Space，聚焦按钮时 Space 不触发准备或暂停。
 
@@ -1083,6 +1220,15 @@ letter on the file. An unclaimed mode named exactly `S<n>` is skill n [ASSUMED];
 an unknown unit, and a late-join snapshot restores the current mode. A mode without a bank falls back to its normal
 sound. A selected mode with no mix uses its own default volume/probability, not the ordinary bank's mix.
 
+(fork, 2026-12-12) A unit's swing — its attack bank, the client's `ON_ABILITY_START` — rings when its attack cast starts
+(`['atkCast', id, windUp, targetId, kind?]`, SIM.md "Operator attacks: cast → hit"; an enemy's cast names its strike kind,
+so a melee swing picks the `melee` set), and the hit (`'atk'`, `windUp` game s later) plays only the impact, which keeps
+the mode the swing had; a cut cast (`'atkCancel'`) has swung, a targetless one does not, and an attack with no cast
+swings at its `'atk'` as before (`audio.js` 'atkCast' / 'atk'). Before, the swing rang with the hit: 克莱门莎's slash came
+~0.45 s late, on top of her impact [src: CN footage of her S3, p_atk_wtsdrvr_s ~0.45 s before p_imp_wtsdrvr_s], and an
+official START delay counted from the hit instead of the ability's start (52 operator and 38 enemy START banks carry one:
+阿米娅 0.35 s, 临光 0.47 s, 陈 0.6 s) [src: official audio_data soundFXBanks battle.ON_ABILITY_START.* sounds[].delay].
+
 Attack / hit playback follows `excel/audio_data.json soundFXBanks` (§34.25, GitHub #680):
 `audio.sfx.pools` retains each selected bank's `maxSoundAllowed` / `popOldest` and each candidate file's
 `minPitch` / `maxPitch` / `delay` (seconds). Unit `pools` and per-skill `attackPools` / `hitPools` identify the bank.
@@ -1103,8 +1249,48 @@ gacha pad's duck on Music. Under the Fever song the round's track fades out over
 (fork) 丰川祥子's skill stings (`stings[skillIndex]`) play on a cast whose `['skill', id, 1, cue]` carries a cue (the
 kit decides, following the client's buff graphs): one clip drawn by its bank's weights, decoded ahead when she is
 tracked and played on its own voices (the banks are `important` on their own mixer group: the battle limiter's
-8-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
+32-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
 also holds its loop until the skill ends, she dies or the field changes (0.2 s fade, the official ctrlStopFadetime).
+(fork, 2026-12-12) An operator's kit-fx sounds (`fxSounds`, tools/assets/plan.mjs FX_SOUND_BANKS) wait their parts'
+`after` in battle seconds too (`_playParts` divides by the playback rate, as enemy moments do). A kit-fx sound plays as
+its event arrives, ahead of the field view's interpolation buffer, so a sound tied to an effect is better keyed to
+that effect: an operator's effect can carry its own sound (`keySounds`, plan.mjs OPERATOR_KEY_SOUND_BANKS, played by
+`fxKey` when OfficialFx starts the effect — with official effects off, none —, its `also` parts `after` battle seconds
+later, as ENEMY_KEY_SOUND_BANKS for enemies): 克莱门莎's S2 pod launch and whirlpool (their projectiles' main effects,
+born with them), S3 mark (the projectile's reached effect) with its three strikes' fall / impact (its
+PeriodicAudioSignalBehaviours, 0.5 s / 1 s then every 1 s, 3 times) and talent 1's hit. Keyed to the kit fx, her
+whirlpool sound came 0.6–0.8 s before the whirlpool. S3's last-bullet close is her `skillOff`.
+(fork, 2026-12-13) 洛洛: her drone's normal shot lands with its projectile's HIT (keyed to `rockr_token_hit_01`), S2's
+drone hits with the `rockr_s2_funnel_attack_hit(_overload)` buffs (keyed to the L / R hit groups and their overload
+twins), the overload's end with `rockr_overload_finish` (keyed to its burst `rockr_stun_01`), her outfit's `_lxh#1`
+twins alike; S2's own swing / impact are its `rockr_s2_common_attack_start` / `_hit` buffs (`attacks` / `hits` index 1)
+and the overload's start the kit's 'overload' (`fxSounds`) [src: official CN audio_data soundFXBanks]. Not wired yet:
+S2's overload swing / impact twins (no sound entry switches on the overload), the drone's release
+(`ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_rockr_funnel_s2`, no event marks it) and S2's
+`ON_SKILL_SPECIAL_POINT` (the moment it marks is [unverified]).
+(fork, 2026-12-13) 锏 S3 rings its skill sequence's own banks through `fxSounds` keyed '#2': the dash ('blkkgtDash')
+ExtraAbility0's ready swing and MultiAttack's looping bank — an operator entry may now hold a `loop` (`{ play, loop }` in
+plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, each slash Damage's hit, each pull
+('blkkgtPull') the pull projectile's hit, the finisher ('finale') its EndAttack projectile's hit [src: official audio_data
+soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
+ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as
+the slashes end and the attack starts — she reappears —, 0.4 s before the strike's hit, as her normal attack's
+ON_ABILITY_ON swing rings at its wind-up [src: battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack; the hit's 12
+client logic steps: the kit's END_HIT header (chess_char_6_19-blkkgt.js)]; before, it rang with the hit and the reappearing clang was lost (the user's ear on the
+reference footage, 2026-12-13). A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
+swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
+several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
+file) draws one file by weight at every play (`audio.js _variant`, unit sounds and `_playBank`), as the client's
+SoundFXBank does [src: official audio_data soundFXBanks sounds[].weight]: 锏's normal swing `_n_1` / `_n_2` half and
+half, 塑心's three swings and hits, 维娜·维多利亚's two slashes and impacts, 15 pools; before, only the first file ever
+rang. A URL that is not one of its bank's files (an outfit's replacement) plays as it is.
+(fork, 2026-12-13) 流星: a projectile's own hit bank (the client's ON_PROJECTILE_HIT / _REACH of that projectile) rings
+when the official effects draw its arrival (`projHits`, plan.mjs PROJECTILE_HIT_BANKS → `audio.js projectileHit`, from
+`wiring.js _arrive`; effects off: none): her arrow `p_imp_arrow_n`, S1's and S2's `p_imp_arrow_h`. Her bow's release
+stays her attack's ON_ABILITY_HIT (`p_atk_arrow_n`, the unit `hit`: the sim lands her shot in its release tick), and S2's
+release, ON_ABILITY_HIT of skchr_shotst_2, is keyed to each S2 arrow's own art (`keySounds` projectile_shotst_s2), so it
+rings with the drawn volley [src: official CN audio_data soundFXBanks]. Before, her arrows landed silently. Her S1's
+release (`attacks` 0, ON_ABILITY_ON of skchr_shotst_1) rings with the attack cast like every swing (above): not changed.
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill
@@ -1123,8 +1309,10 @@ within the played file's own range with client-only randomness ([ASSUMED] unifor
 13990 false]): at 2× Ch'en's 0.6 s attack delay [src: official audio_data soundFXBanks
 battle.ON_ABILITY_START.char_010_chen.attack sounds[].delay 0.6] waits 0.3 s, and the sandbox's pause holds it. A dropped
 request clears its pending timer as before.
-The maintainer chose 0.3.1 for this change (reply draft A). [ASSUMED] The remake retains its global 8-voice budget,
-160 ms per-unit/role cooldown and 45 ms per-URL gap at playback admission to guard high game speeds. Decoding and
+The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget is the official client's 32 real
+voices [src: official CN client globalgamemanagers AudioManager m_RealVoiceCount 32] (it was 8, history §37.113).
+[ASSUMED] The remake retains its 160 ms per-unit/role cooldown and 45 ms per-URL gap at playback admission (user OK 2026-12-12)
+to guard high game speeds. Decoding and
 delayed requests reserve no playing slots: admission and takeover happen only when the file's delay has elapsed
 after decoding, on the audio clock (a suspended context does not consume that delay). This keeps a sustained stream
 audible even when attacks arrive faster than the delay; Chen's official attack bank has cap 2, takeover and delay 0.6 s.
@@ -1385,6 +1573,11 @@ to different operators and equipment. A record trimmed of its lineup needs no ve
 ids keep their meaning; names absent from the shown version's data fall back to their ids.
 The levels (`settle.js levelProgress` `season`), the lobby card and 成就统计 count one season (`recordsOfSeason`:
 第一期 = both act1autochess versions, 第二期 = both act2autochess).
+(fork, the user, 2026-12-11) A match with a lobby rule of category `cheat` on (shared/rules.js) counts in none of them
+(`ui/stats.js isCheatRecord`): it stays in the history with its replay, and only its finished Challenges still count.
+Risk tags, neutral and seeded rules count as usual. A browser remembers every lobby rule its player sets in a room of
+their own, cheats included, and applies them when they create the next one; a room they joined as a guest is never
+remembered and never gets them, not even once its owner leaves and they host it (`ui/lobbyRules.js restoreAction`).
 
 The guide shows 「玩法说明的图片来自第二期下半，「{version}」中部分规则不同」 for another version [ASSUMED: until the version
 notes page of M3]. Tests: `test/ui/versions.test.js`, `version-content.test.js`, `loadout-charid.test.js`,

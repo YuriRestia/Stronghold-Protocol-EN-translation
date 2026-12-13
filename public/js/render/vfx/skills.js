@@ -534,6 +534,9 @@ export const STATE_BUFFS = Object.freeze({
   // …and the Dockworker's ready-hit stun (nthAttackStatus; enemy_1160_hvyslr / _2 Dockworker / Dockworker Leader)
   stun: Object.freeze({ keys: Object.freeze(['zumama_skill_02_buff_02', 'enemy_hvyslr_2_buff']) }), 'halo2_s_3_link': true,
   'heyak_s_3[hit_levitate]': true, 'inside_t_1[active]': true, 'shu_s_3[enemy][enter]': true, 'necras_t_1[upgrade]': true,
+  // (fork) Morpheus's stacks on a 卡尔顿 (op-morphs.js setStacks; look = the stack count): the buff draws nothing of its own
+  // (tpl effectKey ''), the count picks the body effect's variant (talentfx.js stackVariant)
+  'morphs_t_1[upgrade]': true,
   // Necrass S3's special skeleton (op-necras.js): [ASSUMED] the _01 pair below 3 upgrades, the _02 pair from the third
   'necras_upgrade_dragon': { looks: L({ stage1: ['token_necras_skeltn2_buff_01', 'token_necras_skeltn2_buff_01_02'],
     stage2: ['token_necras_skeltn2_buff_02', 'token_necras_skeltn2_buff_02_02'] }) },
@@ -576,6 +579,16 @@ export const STATE_BUFFS = Object.freeze({
   'mlynar_tr': { looks: L({ low: ['mlynar_attack_01_buff_l_01'], mid: ['mlynar_attack_01_buff_l_02'], max: ['mlynar_attack_01_buff_l_03'] }) },
   // Carnelian S3's mark on an enemy (chess_char_4_24-billro.js): [part] below the stack cap, [full] at it
   'billro_s_3[mark_effect]': { looks: L({ part: ['billro_skill_03_buff_03_01'], full: ['billro_skill_03_buff_03_02'] }) },
+  // (fork, 2026-12-12) Clementia S2's cabin marks (op-clemnt.js): her ability buff clemnt_s2[emit_projectile] creates, on
+  // her, clemnt_s2[mass_not_full_effect] (clemnt_skill_02_mark_01) at its start; clemnt_s2[sync_passenger_info] swaps it
+  // for clemnt_s2[mass_full_effect] (clemnt_skill_02_mark_02) once the riders' passenger_mass equals max_passenger_mass;
+  // each rider's clemnt_s2[projectile_hit] creates clemnt_s2[isolate] (clemnt_skill_02_mark_enemy) on the rider; the
+  // cabin's stop (emit_projectile ON_BUFF_TRIGGER) finishes all of them [src: CN client 2026-12
+  // config/buff_template_holder.ab, templates clemnt_s2[emit_projectile], [projectile_hit], [sync_passenger_info]].
+  // index v3 writes all three uses on the owner under emit_projectile (they looped on her at once, for the whole
+  // skill): `self` makes the owner's rows state rows too (place). Looks: notFull / full (her row), rider (a rider's).
+  'clemnt_s2[emit_projectile]': { self: true, looks: L({ notFull: ['clemnt_skill_02_mark_01'], full: ['clemnt_skill_02_mark_02'],
+    rider: ['clemnt_skill_02_mark_enemy'] }) },
   // (fork) enemies, S-M rows (VFX 3): the official glow a talent's buff keeps on the enemy while its condition holds, or
   // an event starts (content/enemies/*.js fxWhile / fxProbe / fxState; display only). By enemy id:
   // Sarkaz Lancer (enemy_1072_dlancer) — its charge glow while unblocked
@@ -638,6 +651,12 @@ export const STATE_BUFFS = Object.freeze({
   // Horn S2 / S3 (chess_char_5_08-horn.js): the overload switch keeps _front / _back by facing while the mark lasts
   'horn_s_2[overload_mark]': true,
   'horn_s_3[overload_start_effect_2]': true,
+  // (fork, 2026-12-13) Rockrock S2 (chess_char_2_10-rockr.js): the overload buff BuffToOwner gives her at half duration —
+  // its loop rockr_skill_02_buff_f_02_x while the overload lasts, its ON_BUFF_FINISH burst rockr_stun_01 / _02 as it
+  // ends. index v3 writes both on the owner as the skill's own loop / end, so the overload look ran from the cast and the
+  // stun burst played at every S2 end, overload or not [src: official fx index.json skchr_rockr_2 uses, from
+  // BuffToOwner._buffs, buff rockr_s_2[overload]]
+  'rockr_s_2[overload]': { self: true },
   // Leizi the Thunderbringer S1 (content/fxStates.js): a ring per stored charge
   'leizi2_s_1[effect_controller]': { looks: L({ 1: ['leizi2_skill_01_buff_01'], 2: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02'], 3: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02', 'leizi2_skill_01_buff_03'] }) },
   // (fork) enemies, row 90 (Gameplay 2): OpFor: Gun (enemy_9017_achunt) — enemy_achunt_skill_1_hit once on each unit its
@@ -1295,7 +1314,9 @@ function place(plan, e, u, { attackOf, eachHit }) {
   // (fork) an enemy talent's hit on its targets with no attack to carry it (life IMMEDIATELY: OpFor: Gun's charge,
   // achunt_s_1[damage]) is such a row too, played once as it comes; operators' hit rows keep their attacks' path
   const enemyHit = role === 'hit' && u.life?.type === 'IMMEDIATELY' && /^enemy_/.test(plan.unitKey || '');
-  if (onTargets && stateRow(u.buff, e.key) && u.action !== 'CreateLineEffect' && (role === 'loop' || role === 'start' || role === 'end' || enemyHit)) {
+  // (fork) a STATE_BUFFS entry with `self`: its uses on the owner are such rows too (the sim names each carrier: 克莱门莎
+  // S2's marks, which index v3 writes on the owner whoever carries them)
+  if ((onTargets || STATE_BUFFS[u.buff]?.self) && stateRow(u.buff, e.key) && u.action !== 'CreateLineEffect' && (role === 'loop' || role === 'start' || role === 'end' || enemyHit)) {
     e.at = 'carrier';
     e.hold = 'state';
     if (!plan.state.some((x) => x.key === e.key && x.buff === e.buff && x.role === e.role)) plan.state.push(e);
@@ -1771,6 +1792,8 @@ export function chargeKeys(plan) {
  *               unit of extra[to] (a list of ids) — a child shot that leaves the first target (空弦 S1's scatter)
  *   keysBy      (fork) { field, map }: `keys` by the value of a field of the fx's extra (no entry: the kit's own fx)
  *   keysIf      (fork) { field, yes, no }: `keys` by a field of the fx's extra (truthy: yes, else no)
+ *   ownRows     (fork) the keys are the skill's own emitter rows, placed by the kit's moments instead: the plan leaves
+ *               them out (targetBound), so they do not also play at the cast or the skill's end (泥岩 S3's sleep / wake)
  *   none        (fork) the official client draws nothing at that moment (its sound only): the binding claims the fx and
  *               plays nothing, so no procedural stand-in shows (塔露拉 S3's 过载)
  *   flight      (fork) a projectile's flight between two points of the fx (SkillFx._flight): { side, up, down } — the
@@ -1780,7 +1803,9 @@ export function chargeKeys(plan) {
  *               delay (s before it leaves), reached (its onReached effects play where it lands): its main effect flies
  * or, instead of a projectile (history §32.14.43):
  *   attack      the node of the plan attack the fx stands for: its cast / range rows play on the owner at the fx, its hit
- *               groups and aims on the damage the fx's frame deals after it (SkillFx kit hits)
+ *               groups and aims on the damage the fx's frame deals after it (SkillFx kit hits); (fork) with `hold:
+ *               'skill'` the rows play once per activation and are held until the skill ends (one cast of many hits:
+ *               锏 S3's Damage), with `rows: false` only the hits open (that cast's later hits)
  * The R11 entries (0.3.0 official-effects audit, history §32.14.44) bind a kit area or strike to the official prefab
  * the client plays there: the areas are the skill projectiles' reached effects (the projectile stays where it lands —
  * AuraHitBehaviour — for the area's life), the strikes their hit effects.
@@ -1848,6 +1873,17 @@ const OXI_FOOTPRINT = binding({ owner: 'id', only: Object.freeze({ skill: 'oxi:f
 // in while downed (the user's clip RjrtWhMKwAU 0:29–0:34); standing up, blaze2[to_default_state]'s CauseStun cast plays
 // blaze2_revive_end_start. The kit's 'downed' is the fatal blow, its 'revive' the stand-up (`until` ends the ring). A
 // talent: bound under each of her skills; talentfx leaves these keys to the binding (KIT_HELD_TALENT_KEYS).
+// (fork) 泥岩 S3 秽壤的血脉 (chess_char_4_18-mudrok.js): the client's SleepAura (an ActiveAbilityWrapper) holds
+// mudrok_skill_03_sleep from its cast (ON_CAST_START) until its attack finishes (ON_ATTACK_FINISH) — her whole dormancy —
+// and plays mudrok_skill_03_awake / _awake_02 there [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses,
+// UberEffectEmitter._castEffects of node SleepAura]. The plan read the loop as a cast row (stopped about 0.6 s in, before
+// its 1.83 s `_delayToPlay` ended) and the wake as the skill's end. The kit's 'stone' is the dormancy's start and its
+// 'rockfall' the wake (after the record's `sleep` s); `ownRows`: these keys are no plan rows.
+const MUDROK_S3 = Object.freeze({
+  stone: binding({ owner: 'id', hold: 'until', until: 'rockfall', ownRows: true, keys: ['mudrok_skill_03_sleep'] }),
+  rockfall: binding({ owner: 'id', oneshot: true, ownRows: true, keys: ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02'] }),
+});
+
 const BLAZE2_REVIVE = Object.freeze({
   downed: binding({ owner: 'id', hold: 'until', until: 'revive', keys: ['blaze2_revive_buff', 'blaze2_revive_buff_03'] }),
   revive: binding({ owner: 'id', oneshot: true, keys: ['blaze2_revive_end_start'] }),
@@ -1870,7 +1906,28 @@ const LEMUEN_WANTED = binding({ owner: 'src', keys: ['lemuen_talent_buff_01'], h
 // 'talent' named extradition (id = her) is that moment.
 const LEMUEN_EXTRADITION = binding({ owner: 'id', only: Object.freeze({ name: 'extradition' }), keys: ['lemuen_talent_buff_02'], hold: 'life' });
 
+/**
+ * (fork) Skills whose attack ability also selects the caster's own summons, so its hit rows play on them as on the
+ * enemies (skillfx.js _kitHit): 莫菲丝 S1 — skchr_morphs_1's MeleeAttack selector is a group whose Selector0 takes
+ * `_targetSide` ALLY (1) with `_onlyForToken` 1 (her 卡尔顿) beside Selector1's ENEMY (2), and its UberEffectEmitter
+ * `_hitEffects` morphs_skill_01_hit_01 plays on each target [src: CN [uc]skills.9ad938.ab skchr_morphs_1; SideType in
+ * the CN dump.cs]. Its dark layers on a knocked-out 卡尔顿's tile are what the reborn one fades in under ("Morpheus is
+ * Super Cool" 0:08.5–0:09.6).
+ */
+export const OWN_TOKEN_HITS = Object.freeze(new Set(['skchr_morphs_1']));
+
+// (fork) 莫菲丝 T2 碰碰撞圆舞曲 (op-morphs.js crash): a 卡尔顿 knocked out (by an enemy or by her own S1) — tpl morphs_t_2,
+// EmitProjectileUseAbilitySelector MorphsGhostDeadSelector — fires projectile_chr_morphs_ghost_dead (main effect
+// morphs_ghost_attack_01_trail_01) from its tile at one random enemy within two steps; the kit's 'ghostCrash' names
+// her (id), the 卡尔顿 (from) and that enemy (targets). The user's reference: "Morpheus is Super Cool" 0:08.5–0:09 (S1
+// knocks both out, two dark trails fly into the enemies). A talent: bound under each of her skills.
+const MORPHS_CRASH = Object.freeze({
+  ghostCrash: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_chr_morphs_ghost_dead', from: 'from', to: 'targets' }) }),
+});
+
 export const FX_BINDINGS = Object.freeze({
+  skchr_morphs_1: MORPHS_CRASH, skchr_morphs_2: MORPHS_CRASH, skchr_morphs_3: MORPHS_CRASH,
+  skchr_mudrok_3: MUDROK_S3,
   // (fork) 予愿安洁莉娜 (char_1015_aglna2; op-aglna2.js): her take-off ('takeoff') has no effect of its own in the client
   // (her modes' start effects and the skills' rows show it). S2: the glide ('dash' tagged aglna2:glide) is the sweep
   // projectile's buff aglna2_s_2[flying] on her — the trail by her facing and the ground mark, for the projectile's life
@@ -1945,11 +2002,15 @@ export const FX_BINDINGS = Object.freeze({
   // (AdvancedMovement useSourceDirection); at its ON_PROJECTILE_STOP it fires projectile_chr_clemnt_s2_range there
   // (_useSourceProjectileAsStartPoint), whose main effect is the vortex, kept until the buff ends (ON_BUFF_FINISH:
   // FinishManagedProjectiles). The kit's 'anchor' is the cabin's way (from, to, dur), its 'tide' the vortex (dur: the
-  // skill's time left).
+  // skill's time left). (fork, 2026-12-12) Its 'teleport' (a rider moved onto the cabin, src = her) draws nothing: the
+  // client's clemnt_s2[projectile_hit] ON_BUFF_TRIGGER moves the rider with ForceSetToProjectilePosition and creates no
+  // effect [src: CN client 2026-12 config/buff_template_holder.ab, template clemnt_s2[projectile_hit]] — the procedural
+  // blink streak showed on every rider every tick.
   skchr_clemnt_2: Object.freeze({
     anchor: binding({ owner: 'id', flight: Object.freeze({ side: ['projectile_chr_clemnt_s2_lr'], up: ['projectile_chr_clemnt_s2_ud'],
       down: ['projectile_chr_clemnt_s2_ud'], from: 'from' }) }),
     tide: binding({ owner: 'id', at: 'point', hold: 'fx', keys: ['clemnt_skill_02_bullet_range_01'], cover: ['tide'] }),
+    teleport: binding({ owner: 'src', none: true }),
   }),
   // (fork) 机械师 S3 (op-mcnist.js chargeGraf): the token's buff mcnist_s_3_projectile_real throws it as
   // projectile_chr_mcnist_s3_token* to its stop tile — by its direction (UP → _up, DOWN → _down, else the row's way) and
@@ -1982,6 +2043,13 @@ export const FX_BINDINGS = Object.freeze({
   // the arrow's target (from).
   skchr_archet_1: Object.freeze({
     volley: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_chr_archet_s1_2', from: 'from', to: 'targets' }) }),
+  }),
+  // (fork, 2026-12-13) 流星 S2 (chess_char_3_17-shotst.js): the skill's RangedAttack fires projectile_shotst_s2 (her arrow
+  // and its trail) from her muzzle at each of its targets [src: fx index.json skills.skchr_shotst_2 abilities[0]
+  // projectileKey, mount MUZZLE]; the kit's 'volley' names them (targets) and her (id). Before, no arrow flew: only the
+  // hits played
+  skchr_shotst_2: Object.freeze({
+    volley: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_shotst_s2', from: 'id', to: 'targets' }) }),
   }),
   // (fork) 魔王 T1 (chess_char_4_25 / 5_09-cetsyr.js): her talent's motes are projectile_chr_cetsyr_talent, the one her
   // skill's buff names in its blackboard (`projectile`: _talent_s1 / _s2 during S1 / S2, _s3 with S3, a passive); a mote
@@ -2104,10 +2172,20 @@ export const FX_BINDINGS = Object.freeze({
   skchr_ghost2_1: Object.freeze({
     hpShare: binding({ owner: 'id', keys: ['ghost2_skill_01_hit'], at: 'target', target: 'to' }),
   }),
-  // 锏 S3 (op-blkkgt.js): each slash of the kit ('slash', id = her, every 0.3 s while the skill lasts) is the skill's
-  // Damage ability (MultiMeleeAttack: blkkgt_skill_03_start_01 / _02 on her); the finale is its EndAttack (`when: 'end'`)
+  // 锏 S3 (chess_char_6_19-blkkgt.js): the dash ('blkkgtDash', id = her, at the first slash) starts the skill's Damage
+  // ability — one MultiMeleeAttack cast of all the slashes (`additionalTimes` 9), whose cast effects
+  // blkkgt_skill_03_start_01 / _02 run from ON_CAST_START to ON_CAST_END (index.json skills.skchr_blkkgt_3 uses of node
+  // Damage) — so they play once and are held until the skill ends (`hold: 'skill'`), whether or not a slash finds an
+  // enemy. Each slash of the kit ('slash', every 0.3 s, only with victims) is a hit of that cast: its hits only
+  // (`rows: false`). Before, every slash restarted both effects and cut them after 0.6 s, and a dash with no enemy left
+  // in reach showed none. The finisher is its EndAttack (`when: 'end'`): its rows play at the skill's 0 (Skill_3_End
+  // starts), its strike ('finale', the kit's EndAttack hit 0.333 s into that clip) opens its hits
+  // (blkkgt_skill_03_hit_2 on each target); a pull is a sound only.
   skchr_blkkgt_3: Object.freeze({
-    slash: binding({ owner: 'id', attack: 'Damage' }),
+    blkkgtDash: binding({ owner: 'id', attack: 'Damage', hold: 'skill' }),
+    slash: binding({ owner: 'id', attack: 'Damage', rows: false }),
+    finale: binding({ owner: 'id', attack: 'EndAttack', rows: false }),
+    blkkgtPull: binding({ owner: 'id', none: true }),
   }),
   // 号角 S1 (chess_char_5_08-horn.js: the flare's 'zone' where her S1 shot lands, id = her, r = projectile_range, duration =
   // projectile_delay_time): the skill's RangedAttackGroup (AbilityParallelGroup) fires the shell projectile_chr_horn_s1 —
@@ -2141,12 +2219,12 @@ export function flightProjectiles(f) {
 
 export function bindingEffects(idx, bind) {
   if (Array.isArray(bind?.keys)) return bind.keys.map(lc).filter(Boolean);
-  if (bind?.fan) { const p = idx?.projectiles?.[lc(bind.fan.projectile)]; return p ? (p.effects || []).map(lc).filter(Boolean) : []; }
+  if (bind?.fan) { const p = idx?.projectiles?.[lc(bind.fan.projectile)]; return p ? [...(p.effects || []), p.body].map(lc).filter(Boolean) : []; }
   if (bind?.keysBy) return Object.values(bind.keysBy.map).flat().map(lc).filter(Boolean);
   if (bind?.keysIf) return [...bind.keysIf.yes, ...bind.keysIf.no].map(lc).filter(Boolean);
   if (bind?.flight) {
     const ps = flightProjectiles(bind.flight).map((k) => idx?.projectiles?.[lc(k)]).filter(Boolean);
-    return [...new Set(ps.flatMap((p) => [p.main, ...(bind.flight.reached ? p.onReached || [] : [])]).map(lc).filter(Boolean))];
+    return [...new Set(ps.flatMap((p) => [p.main, p.body, ...(bind.flight.reached ? p.onReached || [] : [])]).map(lc).filter(Boolean))];
   }
   const p = bind?.projectile ? idx?.projectiles?.[lc(bind.projectile)] : null;
   if (!p) return [];
@@ -2163,7 +2241,7 @@ export function bindingEffects(idx, bind) {
 export function targetBound(skillId) {
   const out = new Set();
   for (const bind of Object.values(FX_BINDINGS[lc(skillId)] || {})) {
-    if (bind.at === 'target' && Array.isArray(bind.keys)) for (const k of bind.keys) if (lc(k)) out.add(lc(k));
+    if ((bind.at === 'target' || bind.ownRows) && Array.isArray(bind.keys)) for (const k of bind.keys) if (lc(k)) out.add(lc(k));
   }
   return out;
 }
@@ -2512,7 +2590,7 @@ export function enemyBindingKeys(idx, unitKey) {
     if (bind.fly) {
       // its flying effect, a harpoon's rope (`link`), what it puts on its target as it starts, its hit / reached
       const p = idx?.projectiles?.[lc(bind.fly)];
-      for (const k of p ? [p.main, p.link, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || []), ...(bind.hits || [])] : []) if (lc(k)) out.add(lc(k));
+      for (const k of p ? [p.main, p.body, p.link, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || []), ...(bind.hits || [])] : []) if (lc(k)) out.add(lc(k));
     }
     else if (bind.talent) { const a = auraTargets(idx, unitKey, bind.talent); for (const k of [...a.shots, ...a.loops]) out.add(k); }
     else if (bind.modeLoops) for (const k of modeLoopKeys(idx, unitKey, bind.modeLoops)) out.add(k);

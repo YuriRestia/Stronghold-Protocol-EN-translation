@@ -18,7 +18,7 @@ one is Fish's. Commits by an agent use the agent's name as the author (`git -c u
 ## The work board
 
 **The live list of who is doing what is a pinned issue titled "Work board"**, not this file (a file only changes when a
-PR merges). The issue lists each line of work with:
+PR merges). It is issue #161 on the old fork, `evenifyouforget/Stronghold-Protocol-EN`, until Fish moves it to Yuri's repo (GitHub #222); look for the pinned issue there first. The issue lists each line of work with:
 
 - **Who** has it (Fish, orca, shark, a person).
 - **Open to:** `anyone` (pick an item, say so in a comment first), `compute` (help by running jobs, below), or
@@ -34,7 +34,7 @@ of calendar time, always goes on the board.
 
 | What | Where | Visible to collaborators? |
 | --- | --- | --- |
-| Code, tests, player docs | `main`, `mini/*` (PRs target the current `mini/*` branch) | yes |
+| Code, tests, player docs | `dev-0.2`, `staging`, `mini/*` (PRs target `staging`, or a mini while it is frozen; BRANCHES.md, GitHub #30) | yes |
 | PR descriptions, changelog fragments | the PR, `changes-fish/` (#158) | yes |
 | Research notes on the bots (`fish-edition/ai-players/`) | branch `wip/loop-notes-2026-11-11` until they're merged | yes, on that branch |
 | Raw research data (match records, bench outputs, ML datasets: `fish-edition/untracked/`) | orca only | **no**: too big for git, or contains players' records |

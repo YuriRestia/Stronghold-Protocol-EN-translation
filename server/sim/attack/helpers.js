@@ -78,6 +78,8 @@ export function makeDamageInfo(d = {}) {
     // in range. null = the ordinary target of the trait.
     traitAlly: d.traitAlly ?? null,
     ...(d.origin != null ? { origin: d.origin } : {}),
+    // (fork) the 'dmg' event's display hint (health.js pushHitFx): false = no official hit effect; a buff template key
+    ...(d.hitFx !== undefined && d.hitFx !== null ? { hitFx: d.hitFx } : {}),
     ...(d.dodgeMode != null ? { dodgeMode: d.dodgeMode } : {}),
     ...(d.calculation != null ? { calculation: d.calculation } : {}),
     ...(d.ignoreCancelReasons != null ? { ignoreCancelReasons: [...d.ignoreCancelReasons] } : {}),

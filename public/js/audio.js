@@ -39,12 +39,16 @@
 //   lacks falls back to the Chinese file of the same name (voiceLine).
 // - Battle SFX from `b.ev` tuples (`handleBattleEvents`): attack / hit use their official bank's maxSoundAllowed,
 //   popOldest, and the played file's minPitch / maxPitch / delay (audio_data.json, #680). Aliases share a pool; distinct
-//   banks sharing a file do not. [ASSUMED] The remake's MAX_VOICES ceiling, 160 ms per-unit cooldown and 45 ms per-URL
-//   gap remain on top to guard high game speeds; sounds without pool metadata keep the legacy two-copy cap.
+//   banks sharing a file do not. The MAX_VOICES ceiling is the official client's 32 real voices (fork).
+//   [ASSUMED] The remake's 160 ms per-unit cooldown and 45 ms per-URL gap remain on top to guard high game speeds (user OK 2026-12-12);
+//   sounds without pool metadata keep the legacy two-copy cap.
 //   A `['skill', id, 1]` that arrives before its
 //   unit is known is held and played once the unit is tracked (`pendingSkill`): a unit that casts inside its own deploy
 //   tick emits that first cue before its `['spawn', unitInfo]`, and dropping it left the one cast silent while every
 //   later one played (GitHub PR #292 by @LimitlessHPPK).
+// - (fork, 2026-12-12) The swing (a unit's attack bank, the client's ON_ABILITY_START) rings when its attack cast starts
+//   (['atkCast', …], server/sim/ai.js), the hit ('atk') windUp later plays only the impact; an attack with no cast
+//   swings at its 'atk' as before. The official START delays (阿米娅 0.35 s, 陈 0.6 s) count from the ability's start.
 // - Impact sounds (user playtest #4 item 6): a 'dmg' plays the `hit` sound of the unit whose hostile attack ('atk' on a
 //   unit of the other side) aimed at the target — once, within IMPACT_WINDOW_MS, and only for phys / arts / true damage.
 //   A heal "attack" ('atk' of a healer on an ally, chain heals) never makes the healer the author of the next damage
@@ -107,7 +111,10 @@ const BATTLE_GROUP = 'FX_Battle_Normal';
  */
 const SONG_SKILLS = Object.freeze({ char_1012_skadi2: [0, 1, 2], char_4134_cetsyr: [0, 1, 2] });
 
-const MAX_VOICES = 8;
+// (fork) The official client's real voice count: Unity's AudioManager plays at most 32 sounds at once [src: official CN
+// client globalgamemanagers AudioManager m_RealVoiceCount 32 (m_VirtualVoiceCount 512)]. It was 8, a remake guess that
+// dropped about a quarter of the battle sounds of a busy fight.
+const MAX_VOICES = 32;
 // [ASSUMED] Remake anti-spam intervals, retained at high game speeds; not official audio pool parameters (#680).
 const UNIT_COOLDOWN_MS = 160;
 const URL_GAP_MS = 45;
@@ -1548,7 +1555,24 @@ export class AudioManager {
       this.castKeys = { sfx, map };
     }
     const part = this.castKeys.map.get(key.toLowerCase());
-    if (part) this._castPart(part);
+    // (fork, 2026-12-12) an operator's key sound may carry later parts (`also`, each `after` battle seconds: 克莱门莎 S3's
+    // strikes after her mark — plan.mjs OPERATOR_KEY_SOUND_BANKS)
+    if (part?.also) this._playParts(part, UNIT_BASE_GAIN);
+    else if (part) this._castPart(part);
+  }
+
+  /**
+   * (fork, 2026-12-13) A projectile of unit `id` reached its target as the official effects draw it (render/vfx/wiring.js
+   * _arrive → OfficialFx onProjectileHit): the unit's own sound for that projectile's hit, manifest
+   * sfx.units[charId].projHits[projectileKey] (plan.mjs PROJECTILE_HIT_BANKS: the client's ON_PROJECTILE_HIT / _REACH
+   * bank of that projectile — 流星's arrow lands with p_imp_arrow_n), on its bank's pool. Effects off: no drawn arrival,
+   * no such sound.
+   */
+  projectileHit(pk, id) {
+    const u = typeof pk === 'string' && id != null ? this.units.get(id) : null;
+    if (!u) return;
+    const part = unitSfx(this.getManifest()?.audio?.sfx, u.def, u.outfit)?.projHits?.[pk];
+    if (typeof part?.url === 'string') this._castPart(part);
   }
 
   /**
@@ -1584,11 +1608,14 @@ export class AudioManager {
   }
 
   _playParts(e, gain) {
+    // (fork, 2026-12-12) a part's `after` is battle seconds (an official behaviour's `_preDelay` / `_delay`, plan.mjs
+    // FX_SOUND_BANKS), divided by the battle's playback rate as _enemyMoment does: at 2× it waits half
+    const speed = this._battleRate();
     for (const p of [e, ...(Array.isArray(e?.also) ? e.also : [])]) {
       if (typeof p?.url !== 'string') continue;
       if (!(p.after > 0)) { this._playBank(p.url, p.pool, gain); continue; }
       const token = this.poolFieldToken;
-      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain); }, p.after * 1000);
+      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain); }, p.after * 1000 / speed);
     }
   }
 
@@ -1663,7 +1690,8 @@ export class AudioManager {
     }
     for (const e of Object.values(sfx?.notes || {})) for (const r of ['born', 'hit']) if (typeof e?.[r] === 'string') this._buffer(e[r]);
     for (const e of Object.values(sfx?.fxSounds || {})) for (const x of [e, ...(Array.isArray(e?.also) ? e.also : [])]) if (typeof x?.url === 'string') this._buffer(x.url);
-    for (const list of Object.values(sfx?.attackAlso || {})) for (const x of Array.isArray(list) ? list : []) if (typeof x?.url === 'string') this._buffer(x.url);
+    for (const list of [...Object.values(sfx?.attackAlso || {}), ...Object.values(sfx?.attackOn || {})]) for (const x of Array.isArray(list) ? list : []) if (typeof x?.url === 'string') this._buffer(x.url);
+    for (const e of Object.values(sfx?.fxSounds || {})) if (typeof e?.loop === 'string') this._buffer(e.loop);
     for (const t of [sfx?.skillOn, sfx?.skillOff]) {
       for (const e of Object.values(t || {})) for (const x of [e, ...(Array.isArray(e?.more) ? e.more : [])]) if (typeof x?.url === 'string') this._buffer(x.url);
     }
@@ -1671,7 +1699,7 @@ export class AudioManager {
 
   /**
    * (fork) One sound of 丰川祥子's (a sting, a note's born / hit) on its official bank alone, outside the battle limiter
-   * (8 voices, unit / URL gaps: remake guards the official client does not have): only the bank's own cap holds (max
+   * (32 voices, unit / URL gaps: the gaps are remake guards the official client does not have): only the bank's own cap holds (max
    * `maxSoundAllowed` at once, 0 = unlimited; `popOldest` = the oldest gives way, else the new one is dropped) and the
    * played file's pitch is drawn in its minPitch–maxPitch; it starts after its official `delay`. A field change drops a
    * decode or a delay still in flight (stingField). Enemy cast parts, moments and timed impacts play here too.
@@ -1679,6 +1707,7 @@ export class AudioManager {
   _playBank(url, poolId, volume) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
+    url = this._variant(url, poolId);
     const params = this.getManifest()?.audio?.sfx?.pools?.[poolId] ?? null;
     const field = this.stingField;
     this._buffer(url).then((buf) => {
@@ -2241,7 +2270,7 @@ export class AudioManager {
       const group = kind === 'skill' && typeof own === 'string' ? u?.skillGroups?.[skillIndex] : u?.groups?.[kind];
       // (fork) a singing skill (SONG_SKILLS): the battle sounds step back while its song plays
       const song = kind === 'skill' && typeof own === 'string' && SONG_SKILLS[defId]?.includes(skillIndex);
-      this._play(url, { volume: unitGain(UNIT_BASE_GAIN, mix), limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, song });
+      this._play(this._variant(url, poolId), { volume: unitGain(UNIT_BASE_GAIN, mix), limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, song });
       // (fork) the running skill's attack may sound again after its swing (attackAlso: 圣约送葬人's Sanrio S2 shot)
       // — once per swing: an attack on several targets is one 'atk' per target, so it keeps the unit cooldown the swing has.
       // (fork) An enemy's normal attack: the fire / release banks of the same attack (`attackNext`: 假想敌：铳's shot
@@ -2460,8 +2489,12 @@ export class AudioManager {
       voiceKey: u.side === 'enemy' ? null : outfitVoiceKey(u), outfit: u.side === 'enemy' ? null : outfitSfxKey(u),
       skillIndex: Number.isInteger(u.skillIndex) ? u.skillIndex : null, skillActive: !!u.skillActive });
     // (fork) its skill stings and note sounds decode now, so its first cast / note is not late (or dropped)
-    if (u.side !== 'enemy') this._warmStings(u.spine || u.defId, this.units.get(u.id)?.outfit);
-    else {
+    if (u.side !== 'enemy') {
+      this._warmStings(u.spine || u.defId, this.units.get(u.id)?.outfit);
+      // (fork, 2026-12-13) its projectiles' hit sounds (projectileHit) decode now, so its first arrival is on time
+      const uo = unitSfx(this.getManifest()?.audio?.sfx, u.spine || u.defId, this.units.get(u.id)?.outfit);
+      for (const p of Object.values(uo?.projHits || {})) if (typeof p?.url === 'string') this._buffer(p.url);
+    } else {
       // (fork) an enemy's skill-cast sounds decode now, so its first cast is not late
       const ue = unitSfx(this.getManifest()?.audio?.sfx, u.spine || u.defId, null);
       for (const c of Object.values(ue?.casts || {})) for (const p of [...(Array.isArray(c?.start) ? c.start : []), c?.hit]) if (typeof p?.url === 'string') this._buffer(p.url);
@@ -2610,11 +2643,53 @@ export class AudioManager {
   }
 
   /**
+   * (fork) The attack mode of a unit's attack now: a held layer count (HELD_ATTACK_LAYERS) makes a normal attack that
+   * skill's own, as while it runs; an enemy's melee strike (the sim's kind 'none' — blocked, or no range) plays its
+   * melee set; an enemy's form picks its attack variant (ENEMY_ATTACK_VARIANTS, enemy sound leftovers job 1).
+   * @param {any} src tracked unit
+   * @param {any} strike the sim's strike kind ('atk' e[3], 'atkCast' e[4])
+   */
+  /**
+   * (fork) The file a bank plays this time: a bank of several files (manifest sfx.variants[poolId]: each file's URL and
+   * official weight, audio_data soundFXBanks sounds[].weight) draws one by weight, as the client's SoundFXBank does —
+   * 锏's normal swing is p_atk_blkswrdphyc_n_1 or _n_2, half and half; before, only the first file ever rang. A URL that
+   * is not one of the bank's files (an outfit's replacement) stays as it is.
+   */
+  _variant(url, poolId) {
+    const list = poolId ? this.getManifest()?.audio?.sfx?.variants?.[poolId] : null;
+    if (!Array.isArray(list) || typeof url !== 'string') return url;
+    const files = list.filter((x) => typeof x?.url === 'string');
+    const own = unhashedUrl(url);
+    if (files.length < 2 || !files.some((x) => unhashedUrl(x.url) === own)) return url;
+    const total = files.reduce((s, x) => s + (x.w > 0 ? x.w : 1), 0);
+    let r = Math.max(0, Math.min(0.999999, this.random())) * total;
+    for (const x of files) { r -= x.w > 0 ? x.w : 1; if (r < 0) return x.url; }
+    return files[files.length - 1].url;
+  }
+
+  _attackState(src, strike) {
+    const held = Number.isInteger(src.heldAttack) && !src.skillActive;
+    return {
+      sIdx: held ? src.heldAttack : src.skillIndex ?? null,
+      sOn: held || !!src.skillActive,
+      melee: src.side === 'enemy' && strike === 'none',
+      form: src.side === 'enemy' ? src.form ?? null : null,
+    };
+  }
+
+  /** (fork) A unit's swing (its attack bank) in mode `st` (_attackState); an enemy without one plays the generic hit. */
+  _swing(src, id, st) {
+    if (!this.unit(src.def, 'attack', id, st.sIdx ?? undefined, st.sOn, src.outfit, st.melee, st.form) && src.side === 'enemy') this.battle('enemyHit', { unitKey: `${id}:atk` });
+  }
+
+  /**
    * React to `b.ev` tuples (DESIGN §8.2).
    * @param {any[]} ev
    */
   handleBattleEvents(ev) {
     if (!this.ctx || !Array.isArray(ev)) return;
+    // (fork) this batch's number: the 'atk' tuples of one hit arrive together ('atkCast' / 'atk' below)
+    this.evBatch = (this.evBatch ?? 0) + 1;
     try {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       // (fork) the enemies dying in this batch (an fx that names nobody, _enemyFxHit), before 'die' forgets them
@@ -2640,19 +2715,40 @@ export class AudioManager {
           if (!src) continue;
           // only a hostile attack authors the target's next impact (a heal — an ally aiming at an ally — never does)
           const tgt = this.units.get(e[2]);
-          // (fork) a held layer count (HELD_ATTACK_LAYERS) makes this normal attack that skill's own, as while it runs
-          const held = Number.isInteger(src.heldAttack) && !src.skillActive;
-          const sIdx = held ? src.heldAttack : src.skillIndex ?? null;
-          const sOn = held || !!src.skillActive;
-          // (fork) an enemy's melee strike (server/sim/ai.js: kind 'none' — blocked, or no range) plays its melee set
-          const melee = src.side === 'enemy' && e[3] === 'none';
+          // (fork, 2026-12-12) the hit of a cast whose swing already rang ('atkCast' below): no second swing, and its
+          // impact keeps the mode the swing had; every target of that one hit (one 'atk' each, same batch) likewise
+          const sw = src.swing;
+          const cast = !!sw && (sw.hit == null || sw.hit === this.evBatch);
+          if (sw) { if (cast) sw.hit = this.evBatch; else src.swing = null; }
+          const st = cast ? sw : this._attackState(src, e[3]);
           // (fork) an enemy's attack-turn skill (_enemyCast): this attack's impact is the skill's
           const turnHit = src.side === 'enemy' ? this.turnHit.get(e[1]) ?? null : null;
           if (turnHit) this.turnHit.delete(e[1]);
-          // (fork, enemy sound leftovers job 1) an enemy's form picks its attack variant (ENEMY_ATTACK_VARIANTS)
-          const form = src.side === 'enemy' ? src.form ?? null : null;
-          if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, outfit: src.outfit ?? null, at: now, skillIndex: sIdx, skillActive: sOn, melee, form, turnHit });
-          if (!this.unit(src.def, 'attack', e[1], sIdx ?? undefined, sOn, src.outfit, melee, form) && src.side === 'enemy') this.battle('enemyHit', { unitKey: `${e[1]}:atk` });
+          if (tgt && tgt.side !== src.side) this.lastAttacker.set(e[2], { def: src.def, outfit: src.outfit ?? null, at: now, skillIndex: st.sIdx, skillActive: st.sOn, melee: st.melee, form: st.form, turnHit });
+          if (!cast) this._swing(src, e[1], st);
+          // (fork) the running skill's strike (`attackOn`, its ON_ABILITY_ON bank: 锏 S1's p_atk_blkswrdphyc_d), once per
+          // strike — every target of one hit is an 'atk' of the same batch
+          const on = st.sOn && Number.isInteger(st.sIdx) && src.strikeBatch !== this.evBatch
+            ? unitSfx(this.getManifest()?.audio?.sfx, src.def, src.outfit)?.attackOn?.[st.sIdx] : null;
+          if (Array.isArray(on)) {
+            src.strikeBatch = this.evBatch;
+            for (const p of on) if (typeof p?.url === 'string') this._playBank(p.url, p.pool, NOTE_GAIN);
+          }
+        } else if (kind === 'atkCast') {
+          // (fork, 2026-12-12) an attack cast starts (['atkCast', id, windUp, targetId, kind?], server/sim/ai.js): its swing
+          // rings now, as the client's ON_ABILITY_START bank does when the ability starts — the hit ('atk') comes windUp
+          // game s later and plays only the impact. Before, the swing rang with the hit: 克莱门莎's slash came 0.45 s
+          // late on her impact, and an official START delay (阿米娅 0.35 s, 临光 0.47 s, 陈 0.6 s) counted from the hit
+          // [src: official audio_data soundFXBanks battle.ON_ABILITY_START.char_*.attack sounds[].delay; CN footage of
+          // 克莱门莎 S3, p_atk_wtsdrvr_s ~0.45 s before p_imp_wtsdrvr_s]. A targetless cast has no swing (as 'atk' 'note' 0).
+          const src = e[3] ? this.units.get(e[1]) : null;
+          if (!src) continue;
+          src.swing = { ...this._attackState(src, e[4]), hit: null };
+          this._swing(src, e[1], src.swing);
+        } else if (kind === 'atkCancel') {
+          // the cast was cut: its swing has rung (the ability had started), no hit follows
+          const u = this.units.get(e[1]);
+          if (u) u.swing = null;
         } else if (kind === 'dmg') {
           const by = this.lastAttacker.get(e[1]);
           if (!by || !IMPACT_TYPES.has(e[3])) continue;

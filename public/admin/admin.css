@@ -1,0 +1,37 @@
+/* public/admin/admin.css — the admin dashboard (GitHub #249). Standalone colors matching the game's own palette
+   (public/css/theme.css: near-black green-grey, mint accents), but plain px -- this page skips theme.css's
+   root-scale system on purpose (that needs the title screen's own JS). */
+
+:root {
+  --bg-0: #0c0f0e; --bg-1: #141816; --bg-2: #1e2421; --bg-3: #252c29;
+  --line: #2f3a35; --line-2: #3e4b45;
+  --mint: #4ed8af; --mint-glow: #17f9b7; --mint-dim: #2a9e7f;
+  --text: #d8e3de; --text-dim: #8a9b94;
+  --red: #e2574c; --gold: #ffc600;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100vh; background: var(--bg-0); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+#app { max-width: 920px; margin: 0 auto; padding: 32px 20px 80px; }
+h1 { font-size: 22px; letter-spacing: .02em; color: var(--mint); margin: 0 0 20px; }
+h2 { font-size: 15px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; margin: 28px 0 10px; }
+button { font: inherit; background: var(--bg-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--mint-dim); color: var(--mint); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--mint-dim); border-color: var(--mint); color: #06140f; font-weight: 600; }
+button.primary:hover:not(:disabled) { color: #06140f; background: var(--mint); }
+button.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+input { font: inherit; background: var(--bg-1); color: var(--text); border: 1px solid var(--line-2); border-radius: 6px; padding: 8px 10px; width: 100%; }
+label { display: block; font-size: 13px; color: var(--text-dim); margin: 14px 0 4px; }
+form { max-width: 320px; margin: 60px auto; padding: 24px; background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.panel { background: var(--bg-1); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+.msg { font-size: 13px; margin: 10px 0 0; }
+.msg.error { color: var(--red); }
+.msg.ok { color: var(--mint); }
+.toggle-group { display: inline-flex; border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden; }
+.toggle-group button { border: none; border-radius: 0; }
+.toggle-group button.active { background: var(--mint-dim); color: #06140f; }
+canvas { display: block; width: 100%; height: 220px; background: var(--bg-0); border-radius: 6px; cursor: crosshair; }
+.selection-info { font-size: 13px; color: var(--text-dim); margin-top: 8px; }
+.selection-info strong { color: var(--mint); }
+footer { color: var(--text-dim); font-size: 12px; text-align: center; margin-top: 40px; }

@@ -80,7 +80,7 @@ import { aggroCmp, areaSelectable } from '../targeting.js';
 import { compileRoute, attackWindup } from '../ai.js';
 import { normalizeRoute } from '../simdata.js';
 import {
-  ensureInstalled, abOf, attach, T, elem, hurt, targetsNear, allTargets, byPriority, areaAllies, areaAlliesInTiles, fieldAllies,
+  ensureInstalled, abOf, attach, T, elem, hurt, targetsNear, targetsInReach, allTargets, byPriority, areaAllies, areaAlliesInTiles, fieldAllies,
   remainingRoute, stayRoute, stepToward, setHits, hitCount, lpLoss, blinkForward, canCast, unbalancedNow, nthOf,
   castSlot, attackTurnSkill, setForm,
 } from './enemies.js';
@@ -486,13 +486,12 @@ function kitHelm(ab, e, b, tpl) {
   const s1 = ab.sk['1'], s2 = ab.sk['2'];
   const lowRatio = T(ab, '1.hp_ratio') ?? 0, lowScale = T(ab, '1.damage_scale') ?? 1;
   const P = { low: false };
-  const range = () => e.base.rangeRadius || 8;
   // 灭顶之灾 "触发索敌和普通攻击相同：选择攻击范围内攻击力最高的1名我方干员" (PRTS 技能, both copies)
-  const shellTargets = (b2) => opsOnly(targetsNear(b2, e, range()));
+  const shellTargets = (b2) => opsOnly(targetsInReach(b2, e, 8));
   return [
     {
       spawn(b2, e2, a, ab2) { ab2.atkType = 'arts'; },
-      before(c, b2, e2) { const l = targetsNear(b2, e2, range()); if (l.length) c.targets = [b2.rng.pick(l)]; }, // 随机选择目标
+      before(c, b2, e2) { const l = targetsInReach(b2, e2, 8); if (l.length) c.targets = [b2.rng.pick(l)]; }, // 随机选择目标
       attack(c, b2, e2) { const t = c.targets[0]; if (t) b2.fx('beam', { x: e2.x, y: e2.y, from: e2.id, to: t.id, kind: 'helmRay' }); },
       iv: 0.25,
       tick(b2, e2) {
@@ -634,7 +633,7 @@ function kitBlade(ab, e, b, tpl) {
       // 范围物理伤害 — "普通攻击对攻击范围内的所有我方单位造成…物理普通伤害，不可对空": a normal attack on every operator it can target
       // (canTargetAlly: no 隐匿 or 迷彩 one — it is never blocked —, PRTS 选择器: a normal attack does not ignore 迷彩; until
       // 0.1.2 it took them all, `ranged: false`), never a flying ally (the 炎佑 dragon — until 0.2.1 it was hit)
-      before(c, b2, e2) { const l = targetsNear(b2, e2, e2.base.rangeRadius || 1.6).filter((u) => !u.isFlying); if (l.length) c.targets = l; },
+      before(c, b2, e2) { const l = targetsInReach(b2, e2, 1.6).filter((u) => !u.isFlying); if (l.length) c.targets = l; },
       taken(c, b2, e2) {
         if (c.amount > 0) { // 受到伤害时令假想敌：胄受到等量的无来源生命流失 (【瘫痪】; 出击模式 [ASSUMED], see PART_TRANSFER)
           const L = leader(b2);
@@ -698,7 +697,6 @@ function kitGun(ab, e, b) {
   const step = T(ab, '2.attack_speed') ?? 0, maxN = T(ab, '2.max_stack_cnt') ?? 0;
   const maxValid = T(ab, '2.max_valid_stack_cnt') ?? -1;
   const P = { last: null, n: 0, charge: null, R: 0, p: 0, castEnd: -Infinity, swAt: null, struck: false };
-  const range = () => e.base.rangeRadius || 2;
   const setAspd = (b2) => b2.addBuff(e, { key: 'boss:aspd', persist: true, mods: { aspd: step * (maxValid >= 0 ? Math.min(P.n, maxValid) : P.n) } });
   const s1 = ab.sk['1'], s2 = ab.sk['2'], s3 = ab.sk['3'];
   const groundTargets = (b2) => allTargets(b2, e).filter((u) => u.ground);
@@ -761,7 +759,7 @@ function kitGun(ab, e, b) {
       },
       before(c, b2, e2) {
         P.struck = true;
-        const l = targetsNear(b2, e2, range()); if (l.length) c.targets = [l.sort((p, q) => q.s.def - p.s.def || aggroCmp(p, q))[0]]; // 优先攻击防御力最高的单位
+        const l = targetsInReach(b2, e2, 2); if (l.length) c.targets = [l.sort((p, q) => q.s.def - p.s.def || aggroCmp(p, q))[0]]; // 优先攻击防御力最高的单位
       },
       attack(c, b2, e2) {
         const t = c.targets[0];
@@ -1354,13 +1352,14 @@ function kitLion(ab, e, b) {
   const P = { sp: 0, adv: false, nextAnim: null, wand: false };
   const wandDef = b.data.getEnemy('enemy_10030_vtwand');
   const disarm = wandDef && wandDef.talent ? wandDef.talent['1.disarmed_duration'] ?? 0 : 0;
-  const range = () => e.base.rangeRadius || 3.4;
+  // 王权号令 (equip / equipA) and the sword of 莫非王土 (hasSword) select on the attack's own circle (the prefab's Selectors)
+  const inReach = (b2, e2) => targetsInReach(b2, e2, 3.4);
   const cost = eq ? (eq.sp > 0 ? eq.sp : 25) : Infinity;
   /** Equipment lying on this field, oldest first. */
   const equipment = (b2) => b2.enemies.filter((q) => q.alive && EQUIP_KEYS.includes(q.defId)).sort((p, q) => p.spawnSeq - q.spawnSeq);
   const decree = (b2, e2) => { // 【王权号令】 plus-shaped strike + random equipment
     const sk = P.adv && eqA ? eqA : eq;
-    const t = b2.rng.pick(targetsNear(b2, e2, range()));
+    const t = b2.rng.pick(inReach(b2, e2));
     if (!t) return false;
     castSlot(b2, e2, sk, ATTACK_SKILL_CLIP[e2.defId]?.equip ?? 0);   // 【王权号令】: equip / equipA, an attack-turn clip (§35.57)
     const r0 = t.tileR, c0 = t.tileC;
@@ -1384,7 +1383,7 @@ function kitLion(ab, e, b) {
     castSlot(b2, e2, sk);   // store / storeA (display only)
     for (const q of equipment(b2).slice(-n)) {
       if (q.defId === 'enemy_10028_vtswd') {
-        const t = b2.rng.pick(targetsNear(b2, e2, range()));
+        const t = b2.rng.pick(inReach(b2, e2));
         if (t) { b2.fx('sword', { x: q.x, y: q.y, from: q.id, to: t.id }); hurt(b2, e2, t, e2.s.atk * ((sk && sk.bb.atk_scale) || 0), 'phys'); }
       } else if (q.defId === 'enemy_10029_vtshld') {
         const side = Math.sign(q.x - e2.x) || -1;
@@ -1424,7 +1423,7 @@ function kitLion(ab, e, b) {
     // until 0.3.2 at once, on top of the attacks); the SP restarts at the cast
     eq && {
       cd: 0, icd: 0, pr: eq.pr ?? 0, atk: true, clip: ATTACK_SKILL_CLIP[e.defId]?.equip ?? 0,
-      cond: (b2, e2) => P.sp >= cost && targetsNear(b2, e2, range()).length > 0,
+      cond: (b2, e2) => P.sp >= cost && inReach(b2, e2).length > 0,
       fire(b2, e2) { if (decree(b2, e2)) P.sp = 0; },
     },
     su && {

@@ -12,6 +12,7 @@ import { riskText } from '../ui/lobbyRules.js';
 
 const DIFF_NAME = ['', N_('标准模拟'), N_('险境模拟'), N_('绝境模拟'), N_('终极模拟')];
 const opName = (id) => data.get('backups')?.diy?.operators?.[id]?.name || id;
+const bandName = (id) => data.lookup('bands', id)?.name || id;
 const bondName = (id) => data.lookup('bonds', id)?.name || id;
 /** A count as a person reads it: 5 000 000 → "5M" / "500万" (the browser's own compact form for the page's language). */
 export function fmtCount(n, lang) {
@@ -33,6 +34,10 @@ export function describe(id, lang) {
   if (id === 'solo') return t('单人游玩');
   if (c.group === 'players') return t('至少 {n} 名真人玩家', { n });
   if (id === 'noCheats') return t('不使用作弊规则');
+  if (id === 'cheatsOnly:mods') return t('不使用作弊规则（干员的 Z/W/V 型模组除外）');
+  if (id === 'cheatsOnly:items') return t('不使用作弊规则（信标+、变形同构体+/++ 除外）');
+  if (c.key === 'tag:any') return t('启用其中一个标签（或其更高等级）：{tags}', { tags: c.param.map(([k, lv]) => riskText(k, lv).short).join(' / ') });
+  if (c.key === 'band') return t('以其中一位指挥官出战：{names}', { names: c.param.map(bandName).join(' / ') });
   if (c.group === 'risk') return t('风险值至少 {n}', { n });
   if (c.group === 'tag') { const key = c.key.slice(4); return t('启用标签：{tag}', { tag: riskText(key, n).short }); }
   if (id === 'nobodyOut') return t('没有人被淘汰');

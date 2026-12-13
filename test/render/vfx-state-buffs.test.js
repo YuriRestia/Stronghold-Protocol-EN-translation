@@ -237,3 +237,35 @@ describe('(fork) a state row\'s src and a LockTargetAbility\'s line (溯光星�
     assert.ok(line.stopped, 'down to one lock: the line goes');
   });
 });
+
+// (fork, 2026-12-13) Rockrock S2: the uses of index.json skills.skchr_rockr_2 as the extractor writes them (client of
+// 2026-12-12). The overload buff rockr_s_2[overload] (BuffToOwner) carries the overload loop and, at its
+// ON_BUFF_FINISH, the stun burst; before, the loop ran from the cast and the burst played at every S2 end.
+describe('Rockrock S2: the overload loop and its end burst are the overload buff\'s state rows', () => {
+  const O = 'rockr_s_2[overload]';
+  const plan = (() => {
+    const prefabs = {
+      rockr_skill_02_buff_f_01_x: { file: 'prefabs/rockr_skill_02_buff_f_01_x.json', looping: true, spawn: 1 },
+      rockr_skill_02_buff_f_02_x: { file: 'prefabs/rockr_skill_02_buff_f_02_x.json', looping: true, spawn: 1 },
+      rockr_stun_01: { file: 'prefabs/rockr_stun_01.json', looping: false, duration: 7.5, spawn: 1 },
+      rockr_stun_02: { file: 'prefabs/rockr_stun_02.json', looping: false, duration: 7.5, spawn: 0, follow: 5 },
+    };
+    const uses = [
+      { role: 'loop', keys: ['rockr_skill_02_buff_f_01_x'], from: 'ActiveBuffAbility._buffs', node: 'skchr_rockr_2', on: 'owner', buff: 'rockr_s_2', template: 'rockr_s_2[switch_mode]', life: { type: 'LIMITED', key: 'duration' } },
+      { role: 'loop', keys: ['rockr_skill_02_buff_f_02_x'], from: 'BuffToOwner._buffs', node: 'skchr_rockr_2', on: 'owner', buff: O, template: O, life: { type: 'INFINITY' } },
+      { role: 'end', keys: ['rockr_stun_01'], from: `BuffToOwner._buffs → template ${O}`, event: 'ON_BUFF_FINISH', action: 'CreateEffect', on: 'owner', buff: O, node: 'skchr_rockr_2', life: { type: 'INFINITY' } },
+      { role: 'end', keys: ['rockr_stun_02'], from: `BuffToOwner._buffs → template ${O}`, event: 'ON_BUFF_FINISH', action: 'CreateEffect', on: 'owner', buff: O, node: 'skchr_rockr_2', life: { type: 'INFINITY' } },
+    ];
+    const idx = { units: { char_4040_rockr: { modes: [{ name: 'Default', attack: { class: 'RangedAttack' } }, { name: 'S2', attack: { class: 'MultiFunnelRemoteAttack' } }],
+      skills: { skchr_rockr_2: { rootClass: 'CastSkillWithSuspendable', rootAbility: 'ActiveBuffAbility', mode: 1, modeBy: 'name', uses, abilities: [] } } } },
+    skills: {}, projectiles: {}, prefabs };
+    return skillPlan(idx, 'char_4040_rockr', 'skchr_rockr_2', { rec: { skillType: 'MANUAL', durationType: 'NONE', duration: 40 } });
+  })();
+  test('the overload loop and the stun burst are held by the row, not by the skill', () => {
+    assert.deepEqual(plan.state.map((e) => [e.key, e.role, e.at, e.hold]).sort(),
+      [['rockr_skill_02_buff_f_02_x', 'loop', 'carrier', 'state'], ['rockr_stun_01', 'end', 'carrier', 'state'], ['rockr_stun_02', 'end', 'carrier', 'state']]);
+    assert.ok(!plan.loop.some((e) => e.key === 'rockr_skill_02_buff_f_02_x'), 'no loop from the cast');
+    assert.ok(!plan.end.some((e) => /^rockr_stun_/.test(e.key)), 'no burst at every skill end');
+    assert.ok(plan.loop.some((e) => e.key === 'rockr_skill_02_buff_f_01_x'), 'the skill\'s own loop stays');
+  });
+});

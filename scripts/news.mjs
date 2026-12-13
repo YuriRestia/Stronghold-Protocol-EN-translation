@@ -101,7 +101,9 @@ if (opt.help || !cmd) {
   let raw = null;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none */ }
   const news = raw ? parseNews(raw) : null;
-  if (!raw) console.log('No live news: players see the news built into the release.');
+  let committed = null;
+  try { committed = parseNews(JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'release-news.json'), 'utf8'))); } catch { /* none */ }
+  if (!raw) console.log(`No live news: players see ${committed ? `the committed release news "${committed.id}"` : 'the news built into the release'}.`);
   else if (!news) console.log(`${file} is not valid, so players see the last good news (or the release's): ${newsProblems(raw).join('; ')}`);
   else console.log(summary(news));
 } else if (cmd === 'clear') {

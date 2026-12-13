@@ -7,9 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PHASE } from '../../shared/constants.js';
-import { botPickBand, botPickCard, bountyKillChance, itemTarget, arrange, botPrepBegin, botPrepEnd, bondPlan, rangeTiles, effDps, rangeRec, buyScoreOf, engineFor } from '../../server/match/bot.js';
-import { parseKey, tileKey } from '../../server/match/board.js';
-import { makeMatch, checkInvariants, give, giveItem, legalTileFor, DATA } from './harness.js';
+import { botPickBand, botPickCard, bountyKillChance, itemTarget, arrange, botPrepBegin, botPrepEnd, bondPlan, rangeTiles, effDps, rangeRec, buyScoreOf, engineFor, fieldModel, routeExposureTiles, LAYOUT_PARAMS } from '../../server/match/bot.js';
+import { parseKey, tileKey, canPlace, placeClass } from '../../server/match/board.js';
+import { makeMatch, checkInvariants, give, giveItem, legalTileFor, chessOfTier, DATA } from './harness.js';
 import { PERF } from '../helpers/perf.js';
 
 const soloBot = (o = {}) => makeMatch({ mode: 'solo', difficulty: 'NORMAL', seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }], ...o });
@@ -325,6 +325,57 @@ test('bounty pick in real drafts (绝境 R3 悬赏决策): a card the board like
     m.dispose();
   }
   assert.ok(drafts >= 4, `${drafts} bounty drafts seen`);
+});
+
+test('rlbot #29: routeExposureTiles scales hold by blockCnt, and a chained second blocker gets secondHold, not 0', () => {
+  const p = LAYOUT_PARAMS;
+  const route = { tiles: ['a', 'b', 'c'], tileTime: 1, fly: false, dwell: 0 };
+  const cover = new Map([['a', { g: 10, a: 0 }], ['b', { g: 10, a: 0 }], ['c', { g: 10, a: 0 }]]);
+
+  const bare = routeExposureTiles(route, cover, new Map(), new Map(), p);
+  assert.equal(bare, 30, 'no blocker: 3 tiles × tileTime(1) × dps(10)');
+
+  const oneBlock = routeExposureTiles(route, cover, new Map(), new Map([['a', 1]]), p);
+  assert.equal(oneBlock, bare + p.hold * 10, 'the first blocker gets the full hold multiplier');
+
+  // same cover (no extra DPS anywhere) -- a second, chained blocker on 'c' only changes blockAt, isolating the hold term
+  // #29's bug: the old bountyKillChance held one flat bonus for the whole route and nothing for a later blocker, i.e.
+  // this would equal oneBlock (no change) instead of rising by hold * secondHold * dps.
+  const twoBlocks = routeExposureTiles(route, cover, new Map(), new Map([['a', 1], ['c', 1]]), p);
+  assert.equal(twoBlocks, oneBlock + p.hold * p.secondHold * 10, 'a chained blocker adds secondHold (0.5×), not the full hold again and not 0');
+  assert.ok(twoBlocks > oneBlock, 'a chained second blocker must raise exposure');
+
+  // a healer covering the same chained blocker's tile extends its hold further still
+  const healed = routeExposureTiles(route, cover, new Map([['c', 1]]), new Map([['a', 1], ['c', 1]]), p);
+  assert.equal(healed, oneBlock + p.hold * p.secondHold * (1 + p.healHold) * 10, 'healHold scales the secondHold-weighted hold, not the base hold');
+  assert.ok(healed > twoBlocks, 'a healer behind the chained blocker should extend its hold further');
+});
+
+test('rlbot #29: bountyKillChance uses the same exposure model, sanity-checked on a real board', () => {
+  const h = soloBot({ seed: 5, difficulty: 'HARD' }).start();
+  const m = h.m;
+  const ps = m.order[0];
+  h.run(() => m.phase === PHASE.PREP && m.round === 2);
+  for (const p of [...ps.board.values(), ...ps.hand.filter(Boolean)]) if (p.kind === 'chess') ps.returnCopies(p);
+  ps.board.clear();
+  ps.hand.fill(null);
+  ps.recompute();
+  const model = fieldModel(m, ps);
+  const route = model.routes.filter((r) => !r.fly).reduce((a, b) => (!a || b.tiles.length > a.tiles.length ? b : a), null);
+  assert.ok(route && route.tiles.length >= 2, 'a ground route to stand a blocker on');
+  const [BLOCKER] = chessOfTier(1, (c) => c.position === 'MELEE' && c.attackKind !== 'none');
+  assert.ok(BLOCKER, 'a tier-1 blocker exists');
+  const pos = placeClass(ps, DATA.chess[BLOCKER]);
+  const legal = route.tiles.filter((k) => { const [r, c] = parseKey(k); return canPlace(ps.deployMap(), pos, r, c); });
+  assert.ok(legal.length >= 1, 'at least one legally placeable route tile');
+  const easy = bountyCard('源石虫');
+  const pNone = bountyKillChance(m, ps, easy);
+  give(m, ps, BLOCKER, 'board', parseKey(legal[0]));
+  ps.recompute();
+  const pOne = bountyKillChance(m, ps, easy);
+  assert.ok(pOne > pNone, `deploying a blocker should raise the estimate (${pNone.toFixed(3)} → ${pOne.toFixed(3)})`);
+  checkInvariants(m);
+  m.dispose();
 });
 
 test('items: 信标 on a bench single; both 博士投影 on a normal operator even when an elite is the best one; 突变细胞 never on an elite or a pair member; 拟态物质 on a pair', () => {

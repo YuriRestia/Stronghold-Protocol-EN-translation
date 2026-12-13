@@ -40,21 +40,34 @@ export function vertexSource(kind, defs = {}) {
   return src.replace(VARY_OUT, VARY_OUT + x.decl).slice(0, end + x.decl.length) + x.body + '}';
 }
 
+/**
+ * (fork, 2026-12-12) The per-particle (per-instance) values come from a float texture of the frame's records (render/vfx/
+ * geom.js QUAD_STRIDE / MESH_STRIDE floats, whole RGBA texels, INST_ROW texels a row), at record u_instBase +
+ * gl_InstanceID: one uniform per draw instead of eight or nine attribute pointers (render/vfx/gl.js). The values and
+ * their names (a_center, a_ax …) are those the attributes had, so every family and vertex extra reads them unchanged.
+ */
+export const INST_ROW = 1024;
+const INST_FETCH = (texels) => `uniform highp sampler2D u_inst;
+uniform int u_instBase;
+vec4 instTexel(int k) {
+  int i = (u_instBase + gl_InstanceID) * ${texels} + k;
+  return texelFetch(u_inst, ivec2(i % ${INST_ROW}, i / ${INST_ROW}), 0);
+}
+`;
+
 function kindVertexSource(kind) {
   if (kind === 'quad') {
+    // record (QUAD_STRIDE 28): center 3, ax 3, ay 3, color 4, uvr 4, t0 2, t1 4, t2 4, pad 1 = 7 texels
     return `${HEAD}
 layout(location=0) in vec2 a_corner;
-layout(location=1) in vec3 a_center;
-layout(location=2) in vec3 a_ax;
-layout(location=3) in vec3 a_ay;
-layout(location=4) in vec4 a_color;
-layout(location=5) in vec4 a_uvr;
-layout(location=6) in vec2 a_t0;
-layout(location=7) in vec4 a_t1;
-layout(location=8) in vec4 a_t2;
+vec3 a_center; vec3 a_ax; vec3 a_ay; vec4 a_color; vec4 a_uvr; vec2 a_t0; vec4 a_t1; vec4 a_t2;
+${INST_FETCH(7)}
 uniform mat4 u_vp;
 ${VARY_OUT}
 void main() {
+  vec4 q0 = instTexel(0), q1 = instTexel(1), q2 = instTexel(2), q3 = instTexel(3), q4 = instTexel(4), q5 = instTexel(5), q6 = instTexel(6);
+  a_center = q0.xyz; a_ax = vec3(q0.w, q1.xy); a_ay = vec3(q1.zw, q2.x); a_color = vec4(q2.yzw, q3.x);
+  a_uvr = vec4(q3.yzw, q4.x); a_t0 = q4.yz; a_t1 = vec4(q4.w, q5.xyz); a_t2 = vec4(q5.w, q6.xyz);
   vec3 p = a_center + a_ax * a_corner.x + a_ay * a_corner.y;
   vec3 n = cross(a_ax, a_ay);
   float l = length(n);
@@ -71,18 +84,15 @@ layout(location=0) in vec3 a_pos;
 layout(location=9) in vec3 a_nrm;
 layout(location=10) in vec2 a_uv;
 layout(location=11) in vec4 a_vcol;
-layout(location=1) in vec3 a_center;
-layout(location=2) in vec3 a_m0;
-layout(location=3) in vec3 a_m1;
-layout(location=12) in vec3 a_m2;
-layout(location=4) in vec4 a_color;
-layout(location=5) in vec4 a_uvr;
-layout(location=6) in vec2 a_t0;
-layout(location=7) in vec4 a_t1;
-layout(location=8) in vec4 a_t2;
+vec3 a_center; vec3 a_m0; vec3 a_m1; vec3 a_m2; vec4 a_color; vec4 a_uvr; vec2 a_t0; vec4 a_t1; vec4 a_t2;
+${INST_FETCH(8)}
 uniform mat4 u_vp;
 ${VARY_OUT}
 void main() {
+  // record (MESH_STRIDE 32): center 3, m0 3, m1 3, m2 3, color 4, uvr 4, t0 2, t1 4, t2 4, pad 2 = 8 texels
+  vec4 q0 = instTexel(0), q1 = instTexel(1), q2 = instTexel(2), q3 = instTexel(3), q4 = instTexel(4), q5 = instTexel(5), q6 = instTexel(6), q7 = instTexel(7);
+  a_center = q0.xyz; a_m0 = vec3(q0.w, q1.xy); a_m1 = vec3(q1.zw, q2.x); a_m2 = q2.yzw; a_color = q3; a_uvr = q4;
+  a_t0 = q5.xy; a_t1 = vec4(q5.zw, q6.xy); a_t2 = vec4(q6.zw, q7.xy);
   vec3 p = a_center + a_m0 * a_pos.x + a_m1 * a_pos.y + a_m2 * a_pos.z;
   vec3 n = mat3(a_m0, a_m1, a_m2) * a_nrm;
   float l = length(n);
@@ -165,6 +175,20 @@ void main() {
     src: () => `${S(['_MainTex'])}
 ${U4(['_MainTex_ST'])}
 void main() { o_col = v_col * texture(u_MainTex, st(v_uv, u_MainTex_ST)) * v_col.a; }`,
+  },
+  // (fork, 2026-12-13) 'Torappu/UI/Sprites/Default' (Unity's Sprites-Default): texture × _Color × _RendererColor × the
+  // vertex colour (a SpriteRenderer's m_Color), premultiplied for its blend One, OneMinusSrcAlpha [src: official CN
+  // [uc]projectiles.ab projectile_arrow Body material sprites_default: shader Torappu/UI/Sprites/Default, pass blend
+  // One OneMinusSrcAlpha, cull Off]: the older projectiles' own sprites (流星's arrow, 普罗旺斯's bolt)
+  sprite: {
+    tex: ['_MainTex'],
+    src: () => `${S(['_MainTex'])}
+${U4(['_MainTex_ST', '_Color', '_RendererColor'])}
+void main() {
+  vec4 c = texture(u_MainTex, st(v_uv, u_MainTex_ST)) * u_Color * u_RendererColor * v_col;
+  float a = clamp(c.a, 0.0, 1.0);
+  o_col = vec4(c.rgb * a, a);
+}`,
   },
   // 'Legacy Shaders/Particles/Alpha Blended'
   legacyAlpha: {

@@ -5,6 +5,305 @@ on top of the upstream game ([sganggs/Stronghold-Protocol](https://github.com/sg
 own changes aren't repeated here; each upstream merge links the upstream commit it brought in, and
 [CHANGELOG.en.md](CHANGELOG.en.md) covers what that release contains. Newest first.
 
+## 2026-12-12
+
+### Smoother big fights: units drawn by the graphics card
+
+- Battle units are now drawn by the graphics card instead of the CPU, and the official effects cost less to draw. In a Grand Alliance relay with about 80 units the browser spends 15-45% less time per frame on the game. Units and effects look the same as before.
+- The "Simplified Sprite Animation" setting is gone: every unit now animates at full rate.
+
+### Grand Alliance matchmaking across servers
+
+- A Grand Alliance that searches for teammates now takes Doctors queued on the other server even when they don't fill it,
+  and two Grand Alliances on two servers merge when their squads fit, as they already did on one server. The room then
+  keeps searching for the rest. Before: across servers a Grand Alliance only filled when the numbers came to exactly 8,
+  which almost never happened.
+- A Doctor moves to another server at most once: a Grand Alliance holding someone who already moved never moves again.
+- One for All Grand Alliances now match across servers too, with other One for All rooms and with Doctors who ticked One
+  for All. Before: they only matched on their own server.
+
+### Grand Alliance browser: rooms on the other server
+
+- A One for All room on the other server now shows its One for All badge and appears under the One for All filter, and
+  a modded room there shows its Modded tag and is hidden from players who don't allow mods, as rooms on your own server
+  are. Before: both marks were lost on the way.
+- Seats held for players on their way from the other server now count as taken, so a room that is about to fill no
+  longer shows a free seat that Join can't get.
+
+### Clementia's skill effects match the official game
+
+- Clementia's S2 exile pod now flies out as she casts, and her whirlpool appears as soon as the pod stops. On a page
+  opened straight into a fight (a reconnect, watching a teammate) every operator's effects are loaded up front, so no
+  first cast arrives late any more.
+- Her S2 marks show where the official game puts them: the pod's mark on her while it flies (switching to the "full"
+  mark once the pod's load is full), and a mark on each enemy riding the pod until it stops. Before, all three played
+  on her for the whole skill.
+- Enemies carried by the pod no longer flash a yellow teleport streak each step, and her whirlpool, S3 bombardment and
+  Erosion damage no longer draw a placeholder spark on every hit: the official game shows nothing there.
+- Enemies caught in her S2 attacks' splash show the attack's own hit effect, as in the official game, instead of a
+  placeholder spark.
+- Her first talent's hit effect now plays on a target when its bonus damage triggers.
+- Flying left, the pod is drawn upright instead of upside down.
+
+### No more gold ribbons on invincible units
+
+- Invincible units no longer wear two spinning gold ribbons. The official game has no look for invincibility itself;
+  the units whose invincibility shows (a revived leader, some bosses' shields) keep their own official effect. Before,
+  the ribbons showed on anything invincible, Clementia's S2 riders included.
+
+### Clementia's missing skill sounds
+
+- Her S2 pod launch and whirlpool, her S3 mark and the fall and impact of each of its three strikes, S3's closing
+  sound when its last bombardment is spent, and her first talent's hit now play their official sounds. Before, all of
+  them were silent.
+- Delayed parts of an operator's effect sounds now follow the battle speed, as enemy ones already did.
+
+### Attack swing sounds at the start of the swing
+
+- Every unit's swing sound (a sword's shing, a gun's shot, an enemy's strike) now plays when its attack starts, as in
+  the official game, and the impact follows when the blow lands. Before, the swing played together with the impact and
+  was buried under it: Clementia's sword shing came about half a second late, and operators whose official swing sound
+  waits a moment (Amiya, Nearl, Ch'en) sounded later still.
+
+### Civilight Eterna's motes look like the game's
+
+- With official effects on, the motes circling Civilight Eterna are now the game's own glowing orbs instead of faint
+  striped patches: flat around her, with their trails, the Skill 2 and Skill 3 versions while those skills run, and the
+  flower versions of her Condolence outfit when she wears it.
+- With official effects off, the motes keep their old look.
+
+### More battle sounds in busy fights
+
+- Up to 32 sounds now play at once, as in the official game. In a busy fight with eight operators, about a quarter of the attack and hit sounds were skipped before; now nearly all of them play.
+- Before: at most 8 sounds at once.
+
+### Preloading assets is much faster
+
+- Once you start Preload Assets, it downloads as many files at once as your device and connection handle, up to 64,
+  everywhere, matches included. It measures as it goes: it adds downloads while that makes it faster, and slows down
+  when it stops helping or when your device struggles (during a match, as soon as the game itself would stutter).
+  The art files are small, so the old download spent most of its time waiting on each file; a 1 500-file sample
+  takes about 3 s instead of 18 s on a fast connection.
+- Before: 4 files at a time in the menus and only 1 during a match.
+
+### Patriot's spear throw uses his attack
+
+- In his second form, Patriot's spear throw now takes the place of one of his attacks, as enemy skills of this kind do
+  in the game: he plays his throwing animation once, makes no attack while it plays, and the throw's cooldown starts
+  when the animation ends. He also no longer starts a throw when no operator on high ground can be targeted.
+- Before: the throw came on its own timer on top of his normal attacks.
+
+### A tidier shop corner and a new Shared Deck screen
+
+- The shop's Deck button now sits on the "Deployable units left" line, and Freeze and Refresh share one row under it,
+  as in the official game. Before, Deck pushed Freeze aside and Refresh down to a row of its own.
+- The Shared Deck screen is now a grid: a row per class, a column per tier with the tier's copies left. Each operator
+  is a portrait with the copies left on it, ringed mint, grey or amber by how much of its stock is left and darkened
+  when none is. Hover a portrait for its name and copies left out of the total.
+
+### Morpheus's art framed on her face on the lobby cards
+
+- Morpheus's art on the room, Grand Alliance, solo room and result cards is framed on her face like every other
+  operator's, instead of showing her ear and hair bow with her eyes at the card's bottom edge.
+- Every new operator or outfit art now goes through the same framing before it can ship, so a new card no longer
+  shows an unframed picture.
+
+### Morpheus follow-up fixes
+
+- Morpheus's attacks now follow the length of her own attack animation, as every other operator's do.
+- The Nightmare keyword in Morpheus's skill texts now shows its official explanation when you hover or tap it.
+- Placing Morpheus no longer puts a Coretton card on your bench. As in the base game, Corettons appear only in battle,
+  when enemies are knocked out in her range or when her third skill summons them.
+
+### Morpheus joins the custom operators
+
+- Morpheus, a 6★ Shaper Caster from the Chinese server, can now be picked in the tier 5 and tier 6 custom slots, with all
+  three skills, both talents and her SOC-X module. Her summon, the Coretton, appears when enemies fall in her range.
+- Her kit starts from the one the original Stronghold Protocol project wrote and follows the Chinese game client's own
+  rules: a Coretton holds at most one stack (a further stack only heals it), a stacked Coretton is healed to full,
+  blocks more, hits once more per attack, and loses its stack instead of falling; summons
+  and rebirths queue one at a time and stack a Coretton when the limit is reached, choosing the one with the fewest
+  stacks, nearest the knock-out first; a falling Coretton crashes into a random enemy within 2 tiles; S3's splash
+  covers 1.5 tiles; S1's bonus multiplies its damage. Her English texts follow arknights.wiki.gg until the global server releases her.
+- With official effects on, the Coretton looks as it does in the game: a little white cat-eared ghost (the game draws
+  its model invisible and shows this effect instead), two ghosts with its stack, with a puff
+  at each change; a falling Coretton vanishes at once in a puff, as in the game, and its crash into an enemy now shows
+  as the game's ghost trail; Morpheus's attacks, skills and her Corettons have their official sounds. With official effects off, its model
+  shows as before.
+
+### Fixes to custom operators from the original project
+
+- Ch'en S3 and Irene S2 now wait for a ground enemy they can hit, and Ch'en the Dawnstreak S2 and Irene S3 for any enemy
+  they can hit, before they fire (the official skill triggers). Before: Ch'en S3 and Irene S2 could fire on enemies they
+  could not select. Stainless's Prototype of Feist's Metal Crab counts for Ch'en S3 and Irene S2 as it does in the official game: it
+  alone can set them off, and it takes their hits after every enemy.
+- Clementia S2: huge enemies never ride the cabin, and riders are banished (cannot act, cannot be hit or blocked) and
+  join the cabin only once it has passed them, as the official notes say. A rider that drops out (defeated, or cut off
+  from the cabin) no longer frees its seat or its weight for another enemy until the next use of the skill, as in the
+  official game. Before: its weight and seat were freed at once.
+- Bellone: two Bellones on one enemy now keep their own Means stacks, and only the stronger DEF reduction counts.
+- Toska: her talent's damage over time keeps the higher value when it is applied again.
+- Territoriya S3: the burst on his Kingdom hits ground enemies only.
+- Silence the Paradigmatic: her module's barrier mark is given again to an operator who is redeployed.
+- Rosa S2 and Necrass S2 are interrupted only by a real Stun, not by Sleep or being Levitated.
+- Viviana's module damage counts as additional damage, not damage over time, so effects that skip additional damage
+  skip it too. Angelina the Mellow Wish's extra hit no longer reacts to additional damage.
+- Wang's chess pieces no longer take damage from map terrain such as Active Originium.
+- Saga S2 no longer acts on enemies that are immune to it.
+
+### Fixes to shop operators from the original project
+
+- Skills that used a generic stand-in now work as written: Vigna, Akkord, Kjera, Beeswax, Ptilopsis and Record Keeper
+  S1, Swire's alternate S2, Civilight Eterna S1 and S2, Nymph S1 and S3, Warfarin S2, Gavial the Invincible S1, S3 and
+  her module, and more.
+- "ATK increased to X%" effects now raise the attack before DEF, as in the official game (Blemishine, Vigil, Kroos the
+  Keen Glint, Gladiia, Gavial the Invincible, Bagpipe, Pepe).
+- Passenger S3 and Degenbrecher S2 and S3 wait for an enemy they can hit before they fire.
+- Earthspirit S2 now slows enemies; Enforcer's long stun needs a high tile; Rose Salt S1 no longer sets off her S2;
+  Hoshiguma S3 cuts the tile in front 0.4 seconds after it starts and then once a second
+, and a Stun, Freeze or Sleep
+  ends the cutting for the rest of the skill, as in the official game; Civilight Eterna's motes circle at the game's own
+  speeds, about 57 degrees a second and 52 on S2's wider ring
+; Skadi the Corrupting Heart S3 can now knock her out, as officially;
+  Thorns the Lodestar S2 also cuts regeneration; Wild Mane's discount survives the free opening placement; Swire the
+  Elegant Wit's champagne bombs leave with her; Exusiai's blessing goes to one ally per deployment and is taken back
+  when she leaves; two copies of an aura keep the stronger one.
+
+### The room's top bar stays on one row
+
+- A Grand Alliance's Public / Private switch is now one button that shows the current choice; press it for both. Copy is
+  an icon, a key icon stands for "Alliance Key", and the "Current Ping" and "Password" labels are gone.
+- Before: a private Grand Alliance pushed the settings buttons onto a second row and made the seat cards smaller.
+
+## 2026-12-11
+
+### Grand Alliance starts on Public
+
+- The Create Grand Alliance screen now starts on Public. Before: it started on Private, with a password.
+
+### Your lobby rules are saved, and nobody else's get mixed in
+
+- Every lobby rule you set in a room of your own is saved in your browser, cheats and Risk tags included, and the next
+  room you create starts with them.
+- A room you only joined is never saved, and your own rules are never put on it, even if its owner leaves and you become
+  the host.
+- Before: searching for teammates with "Vanilla only" could erase your saved rules, and taking over a friend's room
+  could save that friend's rules as yours or switch yours on for everyone.
+
+### Matches with cheats don't count
+
+- A match played with cheats on no longer counts toward your statistics, trophies, highest Alliance stacks, strategy
+  marks or Stronghold Certification level. It stays in your match history, you can still open its result, and the
+  Challenges you finish in it still count. Cheat matches you already played to the end stop counting too.
+- Risk tags, map and ban choices and the other rules still count as usual.
+- Before: a match with cheats counted like any other.
+
+### Lobby rules button no longer squeezes the room
+
+- The lobby rules now open from a "Lobby rules" button in the bottom bar, left of the settings gear. It lights up and
+  shows how many rules are on; hover it to see which.
+- The seat cards in team and Grand Alliance rooms are back to their full size. Before: a wide rules button took a row of
+  its own under the seats.
+- "Fill remaining seats with AI" is now a "Fill all" button next to "Add AI Teammate", out of the chat's corner. Grand
+  Alliance rooms, which take no AI, no longer show it.
+- The prompt that asks vanilla or modded is now titled "Open to Public" and fits the screen. Before: it ran off the
+  right.
+
+### A stunned enemy is no longer held by an operator it slid past
+
+- An enemy that is pushed or pulled while it is stunned or frozen now slides past your operators like any other, and is
+  blocked only where it stops.
+- Before: an operator it slid past could block it on the way. It slid on all the same, and stayed held by that operator
+  from tiles away.
+
+### Blocked enemies stand where they do in the official game
+
+- An operator deployed onto an enemy now pushes it out to the official distance, half a tile from the operator's centre,
+  straight out from where it stood. An enemy that would stand on top of another one your operator blocks steps aside by
+  the official distance. Flying enemies and leaders follow the same rule.
+- Before: the distances were estimates, the enemy went to the nearest edge of the tile instead of straight out, next to
+  a wall it was not pushed at all, and flying enemies and leaders were left out.
+
+### Grand Alliance: the AI no longer takes over when you disconnect
+
+- Your board stays exactly as you left it. Your last lineup keeps fighting every round, and it is yours again when you reconnect. Team Simulation already worked this way.
+- The AI only plays your seat if you ask it to, with "Step Away (AI Autopilot)" under "Leave Simulation". It then keeps playing through a disconnect, until you press "Return to Simulation".
+- Before: the AI took the seat the moment the connection dropped, and bought, sold and rearranged until the player was back.
+
+### Nobody waits for a disconnected player
+
+- In Team Simulation and the Grand Alliance, a disconnected player's Ready no longer counts until they return: the round starts once everyone else is Ready.
+- When it is their turn to pick a Strategy or an Improv card, they get what the timer would have given them, at once.
+
+### AI players act again on servers that record matches
+
+- AI players buy and place operators again on servers with match records on.
+- Before: with match records on and AI players run in players' browsers, every AI player did nothing all match.
+- A recorded match with AI players can be replayed; before, the replay stopped at the first AI turn.
+- A replay no longer stops where a strategy changed the shop right after a refresh.
+
+## 2026-12-10
+
+### Restore Viviana Mod V boss nuke damage counter VFX (#82)
+
+- Restored the rising damage counter, decade-milestone pulse rings, bomb drop and white charge-up over the final lock window, and detonation rings/shards/screen flash/world shake above the boss for Viviana Mod V's Glimmering Touch (`vvanaNuke` FX + `public/js/render/fx/nukeCounter.js`).
+
+## 2026-12-09
+
+### Clementia's second skill no longer leaves enemies inside walls
+
+- When Clementia stood on a tile enemies cannot walk on (for example the fence tiles of the boss field), the second skill could pick up an enemy right at the start and drop it on Clementia's own tile. The enemy then stayed inside the blocked area or walked straight through it.
+- Now enemies only board the cabin once it is over ground they can walk on, and they leave it where the cabin stops, as before.
+
+### Bosses pick their targets over their whole attack range
+
+- Several bosses could hit an operator at the very edge of their range but left that operator out when choosing a target. OpFor: Gun showed it most: it kept firing at someone whose DEF it had already corroded to 0, while an operator with higher DEF stood a step further away. It now switches to the highest DEF anywhere in its range, and its attack speed starts over as it should.
+- The same fix applies to OpFor: Armor (random attack and shell), 'Armor Cleaver' and 'Armor Crusher' (attacks that hit everyone in range), Alistair (royal decree and sword), Jesselton Williams (group stun) and the Withered Knight (blast arrows).
+
+### Release 0.3.4-13 QA fixes: news precedence, Yuri repo cutover, Mod Z UI, and matchmaking preference
+
+- Switched bug report links, issue templates, About panel, and release version (`0.3.4-13`) to `YuriRestia/Stronghold-Protocol-EN-translation`, with an `SP_SERVER_BRAND` setting (`yuri` default, `fish` for Fish Edition).
+- Added committed release update news (`shared/release-news.json`) and newer-wins selection against `logs/news.json` so fresh installs and servers without local live news never fall back to `0.3.4-2`.
+- Reworked the Mod Z lobby rules tab to show each module's formatted rich-text description inline per operator with hoverable and clickable status glossary popups, removed `(draft)` wording, and fixed Mod Z `traitOverride` markup handling in loadout records.
+- Moved the *Preference: Vanilla only / Allow mods* switch directly above the matchmaking entries on the lobby screen.
+- Fixed the co-op waiting room's wide AI seat card layout so the bot profile `<select>` and `ⓘ` info button no longer collapse or overlap (`YuriRestia#74`).
+
+## 2026-12-05
+
+### Mod Z / W: status names show their explanation, texts in paragraphs
+
+- In the descriptions of Mod Z and Mod W modules, status names (Cold, Frozen, Stun, Bind, Invisible, Lure, Tenacity, Sanctuary, Corrosion, Nervous Impairment, Burn, Fragile, Take Off) now show the game's own explanation on hover, as in Typhon's V module. The Japanese, Korean and Traditional Chinese texts use the official names for them too.
+- The older Mod Z and Mod W descriptions are split into one paragraph per effect instead of one long line, in all four languages.
+- Before: only Typhon's V module had it; the older modules showed plain words.
+
+### Eunectes Mod Z: SP without blocking
+
+- Bugfix: Eunectes Mod Z now gives SP while an enemy is in range even when she is not blocking.
+
+### Phantom and Hellagur Mod Z: Raid redeploy
+
+- Bugfix: Phantom Mod Z and Hellagur Mod Z <On deployment> effects did not trigger when Raid redeployed them.
+
+## 2026-12-03
+
+### Typhon: Mod V (Custom Lobby Modifications)
+
+- A new module for Typhon, available only in lobbies that turn on the Mod Z / W / V rule: she joins Kjerag, Takes Off while her skill is active, and combos with SilverAsh the Reignfrost, Pramanix the Prerita and Degenbrecher when they stand on the same board (in the Unite Phase and the Final Assault, on a friend's half too).
+- When she is obtained as an Elite or promoted, you get 1 special refresh: a choice of 3 Operators, SilverAsh the Reignfrost first, then Kjerag Operators, then the rest. Investor repeats it.
+- The combos give Alliance memberships that count for the battle only; they can switch on an Alliance or a higher tier during the fight. SilverAsh makes her arrows Arts and adds 3 arrows to the S3 barrage; Pramanix adds a Burn hit and SP; Degenbrecher makes her fire an assist barrage whenever a Kjerag Operator starts a skill; Sign turns each barrage into a stack for her active Alliances.
+- Rosa's Mod W now has the game's own Takes Off status (it had only the numbers).
+
+### Status effects no longer stay on defeated enemies
+
+- A status effect that arrives as a unit dies (for example the Fear a bird gives itself when the hit that kills it lands) is no longer drawn on the defeated unit until the fight ends.
+- Before: the effect started after the unit's death had already cleared its effects, so it stayed on screen until the end of combat.
+
+### Advanced item descriptions (new setting)
+
+- Settings has a new switch, "Advanced item descriptions", off by default.
+- When on, items that produce Operators get an "Advanced" block under their official text. Simple Communicator, Mimic Matter, Transmitter and Mutated Cells say whether they are limited by your Dispatch Center Level. Every random-Operator item (those four, Dispatch Module and Commercial Packaging Plan) says how the Operator is drawn from the shared deck, that your own custom Operators are in the draw, and that the new Operator's <When obtained> effects trigger. Dusk's Scroll says its copy takes nothing from the shared deck.
+- Before: the official texts do not say these things, so players could not tell which items can clone Muelsyse before Level 6 (suggested by Fish, #242).
+
 ## 2026-12-01
 
 ### Sand maps: patterned tiles sit partly under sand

@@ -229,3 +229,9 @@ Solo vs 4-clone... I suppose there can be separate Solo and 4-clone entries. It 
 orca (2026-11-19): drafted in §6 above. I recommend separate lists sharing four sets, 50/50 between them. — Claude (orca)
 
 Fish (2026-11-19): approved the separate co-op list (§6).
+
+**Decided (Fish, 2026-12-01): elov3 is the one score that tells players how strong a bot is.** It is the plain Ultimate win rate solo × 100, plus the
+plain Ultimate win rate of a team of 4 × 100, plus the tag sets: the 800 that §4 gives the sets is split 50/50 between the solo list and the co-op list
+(§6), 8 sets each, so a set is worth 50. Maximum 1,000. Evobot (rates of #197 and §6) ≈ 249: 44 + 73 + 50 × (0.33 + 0.13 + 0.19 + 0.16 + 0.63 + 0.30 + 0.55 + 0.15 + 0.15 + 0.05). `tools/elov3.mjs` computes it. #197's "about 200" was the §4 draft (solo sets only).
+
+— Claude (orca)

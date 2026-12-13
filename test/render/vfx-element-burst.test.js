@@ -114,6 +114,17 @@ describe('official element bursts (generic.burst)', () => {
     assert.equal(w.status(enemy, 'palsy', false), true);
   });
 
+  test('a status that arrives after the unit died starts no loop, and the unit\'s loops stop at its death (GitHub #247)', async () => {
+    const { w, played, enemy } = await setup();
+    assert.equal(w.status(enemy, 'palsy', true), true, 'alive: the loop starts');
+    w.release(enemy);
+    enemy.alive = false;
+    played.length = 0;
+    assert.equal(w.status(enemy, 'palsy', true), false, 'dead: no new loop');
+    assert.deepEqual(played, [], 'nothing was played on the dead unit');
+    assert.equal(w.status(enemy, 'palsy', false), false, 'and there is nothing left to stop');
+  });
+
   test('where the client has nothing the procedural flash stays: the legacy necrosis, an older index', async () => {
     const { w, played } = await setup();
     assert.equal(w.simFx('burst', 3, 4, { id: 1, element: 'necrosis' }), false);

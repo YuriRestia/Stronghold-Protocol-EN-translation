@@ -260,6 +260,115 @@ export class BoardScene {
     this._crateGeom = undefined;
     this._boxGeom = null;
     this._platformGeom = undefined;
+    // (fork, 2026-12-13) shaders built and textures uploaded ahead of their first draw (_compileInBackground, _queueTexture):
+    // three.js links a program and uploads a texture when a mesh first draws it, which cost the 4K Grand Alliance page
+    // frames of 0.4–1 s when the board and its official scene appeared (crew-docs/combat-render-gpu/data/lf-now.json)
+    this._texQueue = [];
+    this._texTimer = null;
+    this._texWaiters = [];
+    this._holdUntil = 0;          // performance.now() until which the first board is not drawn (its programs build)
+    this._baseWarmed = false;
+    this._wantPack = new Map();   // stage id → the scene pack last asked for (applied once warmed)
+    this._warmedPacks = new WeakSet();
+    this._warmingPacks = new WeakSet();
+  }
+
+  // ---- warm-up -----------------------------------------------------------------------------------------------
+
+  /**
+   * Compile `root`'s materials with this scene's lights and fog, on the driver's threads where the GL offers
+   * KHR_parallel_shader_compile (three.js compileAsync never asks a program's status before it is done). Resolves when
+   * every program is ready, or after `capMs`. Without compileAsync (a stub renderer) at once.
+   */
+  _compileInBackground(root, capMs = 3000) {
+    const R = this.renderer;
+    if (typeof R.compileAsync !== 'function') return Promise.resolve();
+    let done;
+    const cap = new Promise((r) => { done = setTimeout(r, capMs); });
+    return Promise.race([R.compileAsync(root, this.camera, this.scene).catch(() => {}), cap]).finally(() => clearTimeout(done));
+  }
+
+  /** Upload a texture before its first draw: one a timer tick (renderer.initTexture), off the frames' own work. */
+  _queueTexture(t) {
+    if (!t || !t.isTexture || !t.image || typeof this.renderer.initTexture !== 'function') return;
+    this._texQueue.push(t);
+    if (!this._texTimer) this._texTimer = setTimeout(() => this._texStep(), 0);
+  }
+
+  async _texStep() {
+    this._texTimer = null;
+    if (this.destroyed || this.lost) { this._texQueue.length = 0; }
+    const t = this._texQueue.shift();
+    if (t && !this._uploaded(t)) {
+      // decoded and flipped off the main thread first: an <img> uploaded with flipY is decoded and flipped inside
+      // texImage2D, 3–160 ms a texture on the main thread (crew-docs/combat-render-gpu/data/lf-after.json slowGl). The
+      // bitmap takes three.js's own unpack settings for these textures: flipped, straight alpha, no colour conversion
+      // (NoColorSpace, or sRGB whose primaries are the working space's: texImage2D's unpackConversion is NONE either way)
+      if (typeof createImageBitmap === 'function' && t.flipY && t.image && !(typeof ImageBitmap !== 'undefined' && t.image instanceof ImageBitmap) && !t.premultiplyAlpha) {
+        try {
+          // from the file's bytes (the browser's cache: the art URLs are content-hashed): a Blob is decoded off the main
+          // thread, an <img> inside createImageBitmap on it (41–161 ms a texture, crew-docs/combat-render-gpu/data/lf-after2.json)
+          let src = t.image;
+          if (typeof src.src === 'string' && src.src && typeof fetch === 'function') {
+            try { const r = await fetch(src.src); if (r.ok) src = await r.blob(); } catch { /* the element as it is */ }
+          }
+          if (this.destroyed || this._uploaded(t)) throw new Error('not needed');
+          const bm = await createImageBitmap(src, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+          if (this.destroyed || this._uploaded(t)) bm.close?.();
+          else { t.image = bm; t.flipY = false; t.needsUpdate = true; }
+        } catch { /* uploaded from the image as it is */ }
+      }
+      if (!this.destroyed && !this.lost && !this._uploaded(t)) {
+        try { this.renderer.initTexture(t); } catch { /* drawn (and uploaded) on first use instead */ }
+      }
+    }
+    if (this.destroyed) return;
+    if (this._texQueue.length) this._texTimer = setTimeout(() => this._texStep(), 16);
+    else for (const w of this._texWaiters.splice(0)) w();
+  }
+
+  /** Whether texture t's current version is on the GPU already. */
+  _uploaded(t) {
+    const p = this.renderer.properties?.get?.(t);
+    return !!p && p.__version === t.version && !!p.__webglTexture;
+  }
+
+  /** Resolves once the texture queue is empty. */
+  _texturesDone() {
+    if (!this._texQueue.length) return Promise.resolve();
+    return new Promise((r) => this._texWaiters.push(r));
+  }
+
+  /**
+   * A scene pack's every material (all areas' parts, not only the built ones: a camera flight to another area must not
+   * build its programs mid-battle) compiled on stand-in meshes with the scene meshes' attributes, and its textures
+   * uploaded.
+   */
+  async _warmPack(pack) {
+    const T = this.THREE;
+    const res = this._sceneResources(pack);
+    const infos = pack.doc?.materials || {};
+    const g = new T.Group();
+    const geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.BufferAttribute(new Float32Array(9), 3));
+    geo.setAttribute('normal', new T.BufferAttribute(new Int8Array(12), 4, true));
+    geo.setAttribute('uv', new T.BufferAttribute(new Float32Array(6), 2));
+    geo.setAttribute('aLm', new T.BufferAttribute(new Float32Array(6), 2));
+    geo.setAttribute('aColor', new T.BufferAttribute(new Uint8Array(12), 4, true));
+    const seen = new Set();
+    for (const c of pack.chunks || []) {
+      const info = infos[c.material] || null;
+      const mat = this._sceneMat(pack, res, c, info);
+      if (seen.has(mat)) continue;
+      seen.add(mat);
+      const m = new T.Mesh(geo, mat);
+      m.frustumCulled = false;
+      g.add(m);
+    }
+    for (const t of [...Object.values(res.tex), ...Object.values(res.data), ...res.lm]) this._queueTexture(t);
+    await this._compileInBackground(g);
+    geo.dispose();
+    await this._texturesDone();
   }
 
   // ---- geometry ----------------------------------------------------------------------------------------------
@@ -393,11 +502,40 @@ export class BoardScene {
     if (!this.official) this._buildBackground(board);
     this._fitShadow(board);
     this.renderer.shadowMap.needsUpdate = true;
+    this._warmDevices();
+    // (fork, 2026-12-13) the first board's programs build in the background and its textures go up one a tick; it is
+    // drawn once they are ready (at most 2 s later) — not in one frame of up to a second (see the constructor)
+    if (!this._baseWarmed && typeof this.renderer.compileAsync === 'function') {
+      this._baseWarmed = true;
+      this._holdUntil = performance.now() + 2000;
+      for (const t of Object.values(this.tex)) this._queueTexture(t);
+      this._compileInBackground(this.scene).then(() => this._texturesDone()).then(() => { this._holdUntil = 0; });
+    }
   }
 
-  /** Use (or drop, with null) the official scene of stage `id`; rebuilds when that stage is the current one. */
+  /**
+   * Use (or drop, with null) the official scene of stage `id`; rebuilds when that stage is the current one. (fork,
+   * 2026-12-13) A pack not seen yet is first warmed (_warmPack: its shaders and textures ready) and applied after; the
+   * procedural board shows meanwhile. A stub renderer (no compileAsync) applies it at once.
+   */
   setScenePack(id, pack) {
     if (this.destroyed || typeof id !== 'string' || !id) return false;
+    this._wantPack.set(id, pack || null);
+    if (pack && typeof this.renderer.compileAsync === 'function' && !this._warmedPacks.has(pack)) {
+      if (!this._warmingPacks.has(pack)) {
+        this._warmingPacks.add(pack);
+        this._warmPack(pack).catch(() => {}).then(() => {
+          this._warmingPacks.delete(pack);
+          this._warmedPacks.add(pack);
+          if (!this.destroyed && this._wantPack.get(id) === pack) this._applyScenePack(id, pack);
+        });
+      }
+      return true;
+    }
+    return this._applyScenePack(id, pack);
+  }
+
+  _applyScenePack(id, pack) {
     const prev = this.scenePacks.get(id) || null;
     if (prev === (pack || null)) return false;
     if (prev) this._disposeScene(prev);
@@ -434,6 +572,28 @@ export class BoardScene {
    * page (`mergeSceneChunks`). A switched-off HIDDEN part, and a group the client saved disabled
    * (`inactive`), are left out before the merge.
    */
+  /** The material of a scene chunk (made once per pack and material key, kept across rebuilds: res.mats). */
+  _sceneMat(pack, res, c, info, mk = sceneMaterialKey(c, info)) {
+    let mat = res.mats.get(mk);
+    if (mat) return mat;
+    const T = this.THREE;
+    const surface = isSceneWater(info, c.material);
+    const water = surface || info?.kind === 'water';
+    mat = surface
+      ? waterMaterial(T, this.tex, this.focus, info, { env: res.env, envRange: pack.doc?.env?.range, envMips: pack.doc?.env?.mips })
+      : water ? sceneWaterDecalMaterial(T, this.tex, this.focus, info)
+      : sceneMaterial(T, {
+        map: res.tex[info?.map] || null, lightMap: c.lightmap >= 0 ? (res.lm[c.lightmap] || null) : null, info,
+        light: pack.doc?.light || null, lightRange: pack.doc?.lightRange, lightEncoding: pack.doc?.lightEncoding,
+        normalMap: res.data[info?.normalMap] || null, glossMap: res.data[info?.glossMap] || null,
+        // sRGB. sceneMaterial samples it only when _EMISSION is on, so a map without the keyword stays unlit.
+        emissionMap: res.tex[info?.emissionMap] || null,
+        env: res.env, envRange: pack.doc?.env?.range,
+      }, this.focus);
+    res.mats.set(mk, mat);
+    return mat;
+  }
+
   _buildScene(pack) {
     const T = this.THREE;
     const res = this._sceneResources(pack);
@@ -454,21 +614,7 @@ export class BoardScene {
       const info = bucket.info;
       const surface = isSceneWater(info, c.material);
       const water = surface || info?.kind === 'water';
-      let mat = res.mats.get(mk);
-      if (!mat) {
-        mat = surface
-          ? waterMaterial(T, this.tex, this.focus, info, { env: res.env, envRange: pack.doc?.env?.range, envMips: pack.doc?.env?.mips })
-          : water ? sceneWaterDecalMaterial(T, this.tex, this.focus, info)
-          : sceneMaterial(T, {
-            map: res.tex[info?.map] || null, lightMap: c.lightmap >= 0 ? (res.lm[c.lightmap] || null) : null, info,
-            light: pack.doc?.light || null, lightRange: pack.doc?.lightRange, lightEncoding: pack.doc?.lightEncoding,
-            normalMap: res.data[info?.normalMap] || null, glossMap: res.data[info?.glossMap] || null,
-            // sRGB. sceneMaterial samples it only when _EMISSION is on, so a map without the keyword stays unlit.
-            emissionMap: res.tex[info?.emissionMap] || null,
-            env: res.env, envRange: pack.doc?.env?.range,
-          }, this.focus);
-        res.mats.set(mk, mat);
-      }
+      const mat = this._sceneMat(pack, res, c, info, mk);
       if (water) this.sceneWater.push(mat);
       const g = new T.BufferGeometry();
       g.setAttribute('position', new T.BufferAttribute(c.position, 3));
@@ -664,11 +810,8 @@ export class BoardScene {
   // ---- dynamic devices (battle) ------------------------------------------------------------------------------
 
   /** A crate / device box driven by render/units.js DeviceView (see header). */
-  createDevice(spec = { top: 'crateTop' }) {
-    const T = this.THREE;
-    const self = this;
-    const clientCrate = spec.top === 'crateTop' && this.clientCrateGeometry();
-    const geom = this._geometry({ ...(clientCrate || this.boxGeometry()), color: null });
+  /** A device's own material: its crate's or the board's, transparent and without vertex colours (a program of its own). */
+  _deviceMaterial(clientCrate) {
     const source = clientCrate ? this.mat.crate : this.mat.board;
     const mat = source.clone();
     mat.transparent = true;
@@ -676,6 +819,59 @@ export class BoardScene {
     // Keep focus and scene light live across stage / camera rebuilds; opacity belongs to this device alone.
     if (clientCrate) Object.assign(mat.uniforms, this.focus, { uMap: source.uniforms.uMap, uLightDir: source.uniforms.uLightDir });
     else mat.onBeforeCompile = source.onBeforeCompile;
+    return mat;
+  }
+
+  /**
+   * (fork, 2026-12-13) The device programs (a battle's crates and slabs: transparent, no vertex colours — none of them is
+   * drawn in prep) compiled in the background with the stage, so a battle's first frame does not link them: they would
+   * otherwise build synchronously when the first device shows (every battle kind on a stage with devices). The
+   * stand-ins are real device geometry (the vertex formats the D3D shader is built for: ANGLE makes it at the first
+   * DRAW, not at the link) and are drawn in one frame once compiled — at opacity 0 below the board, unculled — then
+   * removed. Their materials stay alive until the next stage, as three.js drops a program no material uses.
+   */
+  _warmDevices() {
+    // the previous stand-ins' materials go only once the new ones hold their programs (a stage rebuild — setArea, a
+    // scene pack — must not drop a program the coming battle needs: three.js deletes one no material uses)
+    const old = this._deviceWarm || [];
+    const dropOld = () => { for (const m of old) m.dispose(); old.length = 0; };
+    this._deviceWarm = [];
+    if (this._deviceWarmRoot) { this.dynamic.remove(this._deviceWarmRoot); this._deviceWarmRoot.traverse((o) => o.geometry?.dispose()); this._deviceWarmRoot = null; }
+    if (typeof this.renderer.compileAsync !== 'function') { dropOld(); return; }
+    const T = this.THREE;
+    const root = new T.Group();
+    for (const crate of [false, !!this.clientCrateGeometry()].filter((v, i) => i === 0 || v)) {
+      const mat = this._deviceMaterial(crate);
+      mat.opacity = 0;
+      if (crate) mat.uniforms.uOpacity.value = 0;
+      mat.depthWrite = false;
+      const geom = this._geometry({ ...(crate ? this.clientCrateGeometry() : this.boxGeometry()), color: null });
+      const mesh = new T.Mesh(geom, mat);
+      // a real device's programs, its shadow pass's too (50 below the board: behind it from the light, no shadow seen)
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      mesh.position.set(0, 0, -50);
+      root.add(mesh);
+      this._deviceWarm.push(mat);
+    }
+    const stageKey = this.stageKey;
+    this._compileInBackground(root).then(() => {
+      dropOld();
+      if (this.destroyed || this.stageKey !== stageKey) { root.traverse((o) => o.geometry?.dispose()); return; }
+      // drawn by the next render (render() drops it after that frame)
+      this.dynamic.add(root);
+      this._deviceWarmRoot = root;
+      this._deviceWarmFrames = 1;
+      this.renderer.shadowMap.needsUpdate = true;
+    });
+  }
+
+  createDevice(spec = { top: 'crateTop' }) {
+    const T = this.THREE;
+    const self = this;
+    const clientCrate = spec.top === 'crateTop' && this.clientCrateGeometry();
+    const geom = this._geometry({ ...(clientCrate || this.boxGeometry()), color: null });
+    const mat = this._deviceMaterial(!!clientCrate);
     const mesh = new T.Mesh(geom, mat);
     mesh.castShadow = true; mesh.receiveShadow = true;
     this.dynamic.add(mesh);
@@ -745,6 +941,7 @@ export class BoardScene {
   /** Draw a frame with projection camera `cam` at time `t` (seconds). */
   render(cam, t = 0) {
     if (this.destroyed || this.lost || !cam) return false;
+    if (this._holdUntil && performance.now() < this._holdUntil) return false;   // the first board's programs still build
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const dt = Math.max(0, Math.min(0.1, t - this.time));
     this.time = t;
@@ -771,6 +968,12 @@ export class BoardScene {
     if (this.official) for (const m of this.sceneWater || []) m.uniforms.uTime.value = t;
     this.renderer.render(this.scene, this.camera);
     this.frames++;
+    // the device warm-up's stand-ins (_warmDevices) leave after the frame that drew them
+    if (this._deviceWarmRoot && --this._deviceWarmFrames <= 0) {
+      this.dynamic.remove(this._deviceWarmRoot);
+      this._deviceWarmRoot.traverse((o) => o.geometry?.dispose());
+      this._deviceWarmRoot = null;
+    }
     if (t0) this.lastMs = this.lastMs * 0.9 + ((typeof performance !== 'undefined' ? performance.now() : t0) - t0) * 0.1;
     return true;
   }
@@ -783,7 +986,12 @@ export class BoardScene {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    clearTimeout(this._texTimer); this._texTimer = null; this._texQueue.length = 0;
+    for (const w of this._texWaiters.splice(0)) w();
     for (const d of [...this.devices]) d.destroy();
+    for (const m of this._deviceWarm || []) m.dispose();
+    this._deviceWarm = [];
+    if (this._deviceWarmRoot) { this._deviceWarmRoot.traverse((o) => o.geometry?.dispose()); this._deviceWarmRoot = null; }
     this._clear();
     for (const p of [...this.scenePacks.values()]) this._disposeScene(p);
     this.scenePacks.clear();

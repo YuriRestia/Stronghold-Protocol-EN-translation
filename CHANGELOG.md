@@ -1,3 +1,26 @@
+## 0.3.4-13 — 2026-12-09
+
+### Fish Edition
+
+本版本在 0.3.4-4 之上继续更新并与 0.3.4-4 一同发布（`spa.jtai.dev` 自 `0.3.4-3` 直接升级至本版本，`stronghold-en.dev` 也将首次同步下方 `0.3.4-3` 与 `0.3.4-4` 的全部 Fish Edition 特性；PR 编号来自 [YuriRestia/Stronghold-Protocol-EN-translation](https://github.com/YuriRestia/Stronghold-Protocol-EN-translation) 或 [Fish Edition](https://github.com/evenifyouforget/Stronghold-Protocol-EN)）。
+
+- 修复同盟等待室宽版 AI 席位卡上 AI 方案下拉框被挤压并与 `ⓘ` 按钮重叠的问题，其他博士也能直接在席位卡内看到当前 AI 方案名与强度分（YuriRestia/Stronghold-Protocol-EN-translation#74）。
+- 问题反馈链接与版本信息迁移至 `YuriRestia/Stronghold-Protocol-EN-translation`，新增 `SP_SERVER_BRAND` 环境变量（默认 `yuri`，设为 `fish` 时显示 Fish Edition 说明与版本标识）（evenifyouforget/Stronghold-Protocol-EN#257）。
+- 大厅「更新公告」随版本提交固定条目并在 `logs/news.json` 较旧或缺失时自动回退显示（evenifyouforget/Stronghold-Protocol-EN#256、YuriRestia/Stronghold-Protocol-EN-translation#40）。
+- 自定义房间「Z型模组」界面改为按干员内联展示完整富文本说明（移除「草案」标签），关键词条支持直接悬停与点击查看，并修复 `traitOverride` 富文本漏网与位置问题（evenifyouforget/Stronghold-Protocol-EN#253、#254、#255）。
+- 大厅「偏好：仅限原版 / 允许改动」按钮移至模拟模式入口上方（evenifyouforget/Stronghold-Protocol-EN#252）。
+
+- 挑战：生成器更常抽取推荐条件；面板里会留一张卡给教学任务（逐步学习晋升干员），完成前一直保留；新增「其中一个标签」和「以其中一位指挥官出战」两种卡。选择「偏好：仅限原版」时，不再抽到需要改动房间才能完成的条件（#220、#233）。
+- 挑战：条件列表重做（#220、#230）。新增：「不使用作弊规则（干员的 Z/W/V 型模组除外）」「不使用作弊规则（信标+、变形同构体+/++ 除外）」「至少 2 至 4 名真人玩家」，以及晋升 2、4 或 6 次。移除：击倒数、消耗资金、刷新商店、总伤害与对领袖伤害、漏过敌人、完美作战回合和风险值。已保存的含这些条件的挑战会被替换，已获得的点数保留。
+- 新增管理面板 `/admin/`（供服务器所有者使用），可以在浏览器里下载和删除对局记录，不用再登服务器后台（evenifyouforget/Stronghold-Protocol-EN#249，#39）。
+- 对局记录（供服务器所有者分析）新增磁盘用量上限 `SP_RECORDS_MAX_MB`（默认 100 MB），超出时自动删除最旧的记录；以前这个文件夹没有上限（evenifyouforget/Stronghold-Protocol-EN#248，#37）。
+- 机变赏金：AI 的命中率估算现在与实际布阵模型（Layout）共享「阻挡时长」逻辑，修正链式第二阻挡位或奶妈覆盖阻挡位时命中率被严重低估的问题（evenifyouforget/Stronghold-Protocol-EN#29, #36）。
+- 进阶道具说明开关（设置中默认关闭）：开启后，随机获取干员的道具与「夕的画卷」会补充说明是否受调度中心等级限制、是否从公共卡池抽取、是否包含自选干员及是否触发获得时效果（#38、#44）。
+- 提丰新增 V 型模组（自定义房间模组规则开启时可用）：加入【谢拉格】、技能期间起飞，并与凛御银灰、圣聆初雪、锏同场时获得战斗内联动盟约与效果（联防与最终攻势可与友方半场联动），晋升或获得精锐时触发 3 选 1 特殊刷新；早露 W 型模组改用官方起飞状态（#47、#63）。
+- 旧的 Z/W 型模组文本补齐官方状态词条悬停说明（寒冷、冻结、晕眩、束缚、隐匿、诱导、坚忍、庇护、侵蚀损伤、神经损伤、灼燃损伤、脆弱、起飞），并按效果拆分为多段，四语种统一使用官方术语（#56）。
+- 修复森蚺 Z 型模组在未阻挡但攻击范围内有敌人时不回技力的问题；修复傀影 Z 与赫拉格 Z 经【突袭】再部署时不触发部署效果的问题（#55）。
+- 修复敌人在被击倒的瞬间挂上的状态效果（例如恐惧）一直残留在倒下单位上直到战斗结束的问题（#41）。
+
 ## 0.3.4-4 — 2026-11-28
 
 ### Fish Edition

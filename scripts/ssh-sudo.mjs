@@ -1,5 +1,6 @@
 // scripts/ssh-sudo.mjs — (fork) ssh to a server with its remembered sudo password, shared by scripts/release.mjs and
-// scripts/deploy-regions.mjs. The password is stored by scripts/release-sudo.mjs (Windows DPAPI, per Windows user).
+// scripts/deploy-regions.mjs. The password is stored by scripts/release-sudo.mjs (Windows: DPAPI, per
+// Windows user; macOS: the login Keychain; on Linux nothing is stored and each run asks).
 //
 // How a command runs: a host whose `sudo -n true` works gets every leading `sudo` as `sudo -n` (never prompts). A host
 // that asks for a password gets `sudo -S -p ''`, and the password goes to ssh's stdin, which sudo reads: never on a
@@ -61,7 +62,7 @@ export function hostRunner(host, password, { spawn = spawnSync, say = (s) => con
  * again once. Without a terminal and without a remembered password: null for that host when `allowMissing` (a dry
  * run's reads are skipped), else a stop.
  * @param {{ host: string }[]} hosts
- * @param {{ allowMissing?: boolean, interactive?: boolean, store?: { load: (h: string) => string|null, askAndRemember: (h: string) => string, forget: (h?: string) => string[] },
+ * @param {{ allowMissing?: boolean, interactive?: boolean, store?: { load: (h: string) => string|null, askAndRemember: (h: string) => string, forget: (h?: string) => string[], remembers?: boolean, isRemembered?: (h: string) => boolean },
  *   spawn?: typeof spawnSync, say?: (s: string) => void, stop?: (msg: string) => never }} [o]
  * @returns {Map<string, ReturnType<typeof hostRunner> | null>}
  */
@@ -70,6 +71,8 @@ export function sudoRunners(hosts, o = {}) {
     allowMissing = false, interactive = !!process.stdin.isTTY, store = defaultStore, spawn = spawnSync,
     say = (s) => console.log(s), stop = (msg) => { throw new Error(msg); },
   } = o;
+  const keeps = store.remembers !== false; // Linux: a typed password is for this run only
+  const kept = (host) => (store.isRemembered ? store.isRemembered(host) : keeps); // a Mac's Keychain may have refused it
   const io = { spawn, say };
   const out = new Map();
   for (const { host } of hosts) {
@@ -82,7 +85,7 @@ export function sudoRunners(hosts, o = {}) {
     if (pw == null) {
       if (!interactive) {
         if (allowMissing) { say(`[sudo] ${host} asks for a sudo password and none is remembered; its sudo reads are skipped`); out.set(host, null); continue; }
-        stop(`${host} asks for a sudo password: run this in a terminal once to type it (it is then remembered)`);
+        stop(`${host} asks for a sudo password: run this in a terminal ${keeps ? 'once to type it (it is then remembered)' : 'to type it'}`);
       }
       pw = store.askAndRemember(host);
       typed = true;
@@ -91,7 +94,8 @@ export function sudoRunners(hosts, o = {}) {
       const r = hostRunner(host, pw, io);
       const check = r.capture('sudo true');
       if (check.status === 0) {
-        say(`[sudo] ${host}: using the ${typed ? 'password just typed (remembered for next time)' : 'remembered sudo password'} (forget it: ${FORGET_HINT})`);
+        if (kept(host)) say(`[sudo] ${host}: using the ${typed ? 'password just typed (remembered for next time)' : 'remembered sudo password'} (forget it: ${FORGET_HINT})`);
+        else say(`[sudo] ${host}: using the password just typed (for this run only, not stored)`);
         out.set(host, r);
         break;
       }

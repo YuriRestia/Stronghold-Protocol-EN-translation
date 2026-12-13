@@ -2142,10 +2142,13 @@ export class Lobby {
     const out = [];
     for (const room of this.rooms.values()) {
       if (!room.large || room.match || room.disposed || room.test) continue;
-      const seats = room.seats.filter(Boolean).length;
+      // (fork) seats held for a group on its way from another server (DESIGN §90.2) count as taken: a key join cannot have them
+      const held = room.reservations || [];
+      const seats = room.seats.filter(Boolean).length + held.reduce((n, r) => n + (r.seats || 0), 0);
       if (seats >= room.capacity) continue;
       const host = room.seatOf(room.hostId);
-      const squads = [0, 1].map((sq) => room.seats.slice(sq * SQUAD_SEATS, (sq + 1) * SQUAD_SEATS).filter(Boolean).length);
+      const heldIn = (sq) => held.reduce((n, r) => n + (r.squads?.[sq] || 0), 0);
+      const squads = [0, 1].map((sq) => room.seats.slice(sq * SQUAD_SEATS, (sq + 1) * SQUAD_SEATS).filter(Boolean).length + heldIn(sq));
       out.push({ code: room.code, host: host ? host.name : '', seats, capacity: room.capacity, difficulty: room.difficulty, squads,
         ...(room.locked ? { locked: true } : {}), ...(room.oneForAll ? { oneForAll: true } : {}), ...(room.searchKind === 'modded' ? { modded: true } : {}), at: room.createdAt });
     }
@@ -2768,8 +2771,8 @@ export class Lobby {
         // (fork) bots run in a human's browser (docs/host-browser-bots.md); `SP_BOT_BATTLES=server` keeps their battles here
         ...(String(process.env.SP_BOT_EXECUTION ?? '').trim().toLowerCase() === 'host'
           ? { botExecution: 'host', botBattles: String(process.env.SP_BOT_BATTLES ?? '').trim().toLowerCase() === 'server' ? 'server' : 'host' } : {}),
-        // (fork) a large room (shared/largeRoom.js): squads, one scaled pool, relay 联防; an absent player's board is played
-        // by the AI in a browser, never here, whatever SP_BOT_EXECUTION / SP_BOT_BATTLES say (the owner's rule, 2026-11-08)
+        // (fork) a large room (shared/largeRoom.js): squads, one scaled pool, relay 联防; a seat under AI 托管 and a
+        // dropped player's battles run in a browser, never here, whatever SP_BOT_EXECUTION / SP_BOT_BATTLES say (the owner's rule, 2026-11-08)
         ...(room.large ? { largeRoom: true, botExecution: 'host', botBattles: 'host', onIdle: (playerId) => this.idleKick(room, ctx, playerId) } : {}),
         // (fork) the One for All strategy vote (server/match/match/oneForAll.js); a Grand Alliance only
         ...(room.large && room.oneForAll ? { oneForAll: true } : {}),
@@ -3278,17 +3281,21 @@ export class Lobby {
     const now = this.now();
     const rooms = [];
     for (const r of this.rooms.values()) {
-      // (fork) a One for All room matches on its own server only [ASSUMED: the digest and the arbiter carry no mode]
-      // (fork) nor does a room that searches as 'modded': other servers only ever see vanilla rooms
-      if (!isMatchable(r) || r.test || r.oneForAll || r.searchKind === 'modded' || !this.matchAllowed(r)) continue;
+      // (fork) a room that searches as 'modded' matches on its own server only: other servers only ever see vanilla rooms
+      if (!isMatchable(r) || r.test || r.searchKind === 'modded' || !this.matchAllowed(r)) continue;
       const humans = r.seats.filter((s) => s && !s.left && !s.isBot).length;
+      // (fork) a One for All Grand Alliance says so (`oneForAll`): the arbiter pools it with One for All rooms and Doctors only
       rooms.push({ code: r.code, humans, bots: roomSize(r) - humans, difficulty: r.difficulty, wait: now - (r.searchSince ?? now),
-        ...(r.version !== DEFAULT_VERSION ? { version: r.version } : {}), ...(r.large ? { cap: r.capacity, squads: squadCounts(r) } : {}) });
+        ...(r.version !== DEFAULT_VERSION ? { version: r.version } : {}),
+        ...(r.large ? { cap: r.capacity, squads: squadCounts(r), ...(r.oneForAll ? { oneForAll: true } : {}),
+          // (fork) holds a Doctor who already crossed servers: planCross never moves this room (nobody crosses twice)
+          ...(r.seats.some((s) => s && !s.left && s.crossed) ? { crossed: true } : {}) } : {}) });
     }
     const solos = [];
     for (const e of this.soloQueue.list()) {
       const s = this.registry.byId(e.playerId);
-      if (s?.connected && !this.roomOf(s)) solos.push({ id: e.playerId, difficulty: e.difficulty, wait: now - e.since, versions: [...e.versions], ...(e.large ? { large: true } : {}), ...(e.at ? { at: { ...e.at } } : {}) });
+      if (s?.connected && !this.roomOf(s)) solos.push({ id: e.playerId, difficulty: e.difficulty, wait: now - e.since, versions: [...e.versions], ...(e.large ? { large: true } : {}),
+        ...(e.large && e.oneForAll ? { oneForAll: true } : {}), ...(e.at ? { at: { ...e.at } } : {}) });
     }
     return { rooms, solos, versions: this.versions ? [...this.versions.ids] : [DEFAULT_VERSION] };
   }
@@ -3297,14 +3304,15 @@ export class Lobby {
   presenceCounts() { return countPresence({ connectionCount: 0 }, this); }
 
   /**
-   * Queued sessions still placeable, or null if any is not. (fork) `version`: each queued for it; `large`: each opted in.
-   * @param {string[]} ids @param {string} difficulty @param {string} [version] @param {boolean} [large]
+   * Queued sessions still placeable, or null if any is not. (fork) `version`: each queued for it; `large`: each opted in;
+   * `oneForAll`: each also ticked One for All rooms.
+   * @param {string[]} ids @param {string} difficulty @param {string} [version] @param {boolean} [large] @param {boolean} [oneForAll]
    */
-  crossSolos(ids, difficulty, version = DEFAULT_VERSION, large = false) {
+  crossSolos(ids, difficulty, version = DEFAULT_VERSION, large = false, oneForAll = false) {
     const out = [];
     for (const id of ids || []) {
       const e = this.soloQueue.get(id);
-      const fits = e && e.versions.includes(version) && entryDifficulty(e, version) === difficulty && (!large || e.large);
+      const fits = e && e.versions.includes(version) && entryDifficulty(e, version) === difficulty && (!large || e.large) && (!oneForAll || e.oneForAll);
       const s = fits ? this.registry.byId(id) : null;
       if (!s?.connected || this.roomOf(s)) return null;
       out.push(s);
@@ -3318,20 +3326,24 @@ export class Lobby {
    * (fork) `version`: the plan's official version, every room and queued Doctor of it; `large`: a Grand Alliance plan,
    * whose target is `rooms[0]` here (no AI seats) and whose `incoming` groups — `{ region, rooms: [{ code, squads }],
    * solos }` — get held seats per squad, every squad whole (fitSquads): the answer's `assign` names the target squad of each
-   * incoming room's squads and `soloSquads` each incoming region's queued Doctors' squads, in their order.
-   * @param {{ difficulty: string, version?: string, large?: boolean, rooms: string[], solos: string[], humans: number, bots: number,
+   * incoming room's squads and `soloSquads` each incoming region's queued Doctors' squads, in their order. `oneForAll`: a
+   * One for All plan, every room One for All and every queued Doctor ticked it (a Free pick plan takes no One for All room).
+   * @param {{ difficulty: string, version?: string, large?: boolean, oneForAll?: boolean, rooms: string[], solos: string[], humans: number, bots: number,
    *   ttlMs: number, incoming?: { region: string, rooms: { code: string, squads: number[] }[], solos: number }[] }} cmd
    */
-  crossReserve({ difficulty, version = DEFAULT_VERSION, large = false, rooms: codes = [], solos: ids = [], humans, bots, ttlMs, incoming = [] }) {
+  crossReserve({ difficulty, version = DEFAULT_VERSION, large = false, oneForAll = false, rooms: codes = [], solos: ids = [], humans, bots, ttlMs, incoming = [] }) {
     if (this.retiring || this.closedForMaintenance() || !this.crossTicket) return { ok: false };
     if (!this.versionEnabled(version) || !this.versionAvailable(version)) return { ok: false };
+    if (oneForAll && !large) return { ok: false };
     const rooms = codes.map((c) => this.rooms.get(c));
-    if (!rooms.every((r) => isMatchable(r) && r.difficulty === difficulty && r.version === version && !!r.large === large && !r.oneForAll && !r.test && this.matchAllowed(r))) return { ok: false };
-    const sessions = this.crossSolos(ids, difficulty, version, large);
+    if (!rooms.every((r) => isMatchable(r) && r.difficulty === difficulty && r.version === version && !!r.large === large && !!r.oneForAll === oneForAll && !r.test && this.matchAllowed(r))) return { ok: false };
+    const sessions = this.crossSolos(ids, difficulty, version, large, oneForAll);
     if (!sessions) return { ok: false };
     const cap = large ? LARGE_ROOM_SEATS : MAX_SEATS;
     const here = rooms.reduce((n, r) => n + roomSize(r), 0) + sessions.length;
-    if (here + humans + bots !== cap || humans < 1) return { ok: false };
+    // a 4-seat plan fills the room exactly; (fork, 2026-12-12) a Grand Alliance plan may leave seats free (planCross partial)
+    const total = here + humans + bots;
+    if (humans < 1 || total > cap || (!large && total !== cap)) return { ok: false };
     if (large && (!rooms.length || bots > 0)) return { ok: false };
     let target = rooms[0] || null;
     if (target) {
@@ -3391,18 +3403,18 @@ export class Lobby {
   /**
    * A source of a cross-region match: everyone in these rooms and this queue goes to the target. A spectator stays behind,
    * as one that does not fit a local merge does. All or nothing.
-   * (fork) `version` / `large` as crossReserve; `assign` / `soloSquads`: its answer, so each moved Doctor's room.move names
-   * the Grand Alliance squad to sit in (`squad`).
+   * (fork) `version` / `large` / `oneForAll` as crossReserve; `assign` / `soloSquads`: its answer, so each moved Doctor's
+   * room.move names the Grand Alliance squad to sit in (`squad`).
    * @param {{ member?: string, region: string, code: string, ticket: string, rooms: string[], solos: string[], humans?: number, bots?: number,
-   *   version?: string, large?: boolean, assign?: Record<string, number[]> | null, soloSquads?: number[] | null,
+   *   version?: string, large?: boolean, oneForAll?: boolean, assign?: Record<string, number[]> | null, soloSquads?: number[] | null,
    *   squads?: Record<string, number[]> | null }} cmd (`squads`: each room's squad counts in the plan)
    */
-  crossMove({ member, region, code, ticket, rooms: codes = [], solos: ids = [], humans = null, bots = null, version = DEFAULT_VERSION, large = false, assign = null, soloSquads = null, squads = null }) {
+  crossMove({ member, region, code, ticket, rooms: codes = [], solos: ids = [], humans = null, bots = null, version = DEFAULT_VERSION, large = false, oneForAll = false, assign = null, soloSquads = null, squads = null }) {
     const rooms = codes.map((c) => this.rooms.get(c));
-    if (this.retiring || !rooms.every((r) => isMatchable(r) && r.version === version && !!r.large === large && !r.oneForAll)) return { ok: false, member };
+    if (this.retiring || !rooms.every((r) => isMatchable(r) && r.version === version && !!r.large === large && !!r.oneForAll === oneForAll)) return { ok: false, member };
     const first = this.soloQueue.get(ids[0]);
     const difficulty = rooms[0]?.difficulty ?? (first ? entryDifficulty(first, version) : undefined);
-    const sessions = this.crossSolos(ids, difficulty, version, large);
+    const sessions = this.crossSolos(ids, difficulty, version, large, oneForAll);
     if (!sessions) return { ok: false, member };
     // the target holds exactly the seats this plan counted: a Doctor who joined since would find no seat and no room
     const humansHere = rooms.reduce((n, r) => n + r.seats.filter((s) => s && !s.left && !s.isBot).length, 0) + sessions.length;
@@ -3522,6 +3534,8 @@ export class Lobby {
   seatHeld(room, seat, held) {
     seat.ready = true;
     seat.matched = true;
+    // (fork) this Doctor already crossed servers once: a Grand Alliance holding one is only ever a target (planCross)
+    seat.crossed = true;
     held.seats--;
     // (fork) a Grand Alliance's held seat of that squad (else of the other: a moved player who changed squad meanwhile)
     if (held.squads) {

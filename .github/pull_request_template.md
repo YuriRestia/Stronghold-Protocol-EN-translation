@@ -1,4 +1,4 @@
-<!-- English: add `?template=en.md` to this page's URL for the English template (.github/PULL_REQUEST_TEMPLATE/en.md). -->
+<!-- English: add `?template=en.md` to this page's URL for the English template (.github/PULL_REQUEST_TEMPLATE/en.md), or `?template=release.md` for release PRs (.github/PULL_REQUEST_TEMPLATE/release.md). -->
 
 > [!IMPORTANT]
 > 选择一种改动类型，并填写以下内容。没有相关内容填“无”，不适用填“不适用”。
@@ -55,3 +55,5 @@
 - [ ] 已运行相关测试、npm run ci 和 npm run golden，并如实填写结果
 - [ ] 涉及规则时，已同步文档并运行文档检查
 - [ ] 涉及干员 kit 时，仅一名干员，并附上逐项勾选的 Fidelity checklist
+- [ ] 涉及界面或玩家可见文本时，已检查实际渲染组件（无 `<$` / `<@` 原始标记泄漏，已通过浏览器或 `test/ui/no-raw-markup.test.js` 验证），并按适用情况遵循 `fish-edition/PLAYER_TEXT.md`
+- [ ] 新增或修改菜单 / 弹窗时，满足退出方式要求（非全屏菜单至少 2 种退出方式，全屏弹窗至少 3 种；仅主菜单及已明确列出的强制对局决策弹窗可豁免）

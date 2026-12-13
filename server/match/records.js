@@ -10,6 +10,8 @@
 //   * observations in the same list — `shop` (every roll of a seat's shop: round start, refresh, effects; after a refresh
 //     also the slots its effects left, `after: 'refresh'`, when they differ from the roll: GitHub #90) and `gain` (a
 //     piece a seat got outside its own action: round rewards, cards, bands, items; inside an action it is the action's `got`).
+//   * AI seats played in a browser (botExecution 'host') draw from streams of their own (match/botTasks.js): `task` in the
+//     same list where such a turn got its streams (`ph` the phase), and `st: 1` on everything that ran on them.
 //   * rounds — at each SETTLE, per seat: LP, shop level, funds, board value, units, elites, bonds and tiers, layers, items,
 //     leaks (botbench's row, tools/botbench.mjs); a round without a SETTLE gets one too: `noSettle: true` when the next
 //     round starts (the Final Assault won goes straight to the Hidden Core), `final: true` for the round the match ended in
@@ -30,9 +32,10 @@ export const RECORD_VERSION = 1;
 /** PlayerState actions: name → (ps, args) → fields to record, read BEFORE the call (ids that the action may consume). */
 const PS_ACTIONS = {
   buy: (ps, [slot]) => { const s = ps.shop.slots[slot]; return { a: 'buy', slot, id: s ? s.id : null, price: s ? ps.priceOf(s) : null }; },
-  refresh: (ps) => ({ a: 'refresh', free: ps.shop.freeRefreshes > 0 }),
+  // rlbot #197: price, so a per-round/per-game Funds total (buy + non-free refresh + levelUp) can be read from a record
+  refresh: (ps) => { const free = ps.shop.freeRefreshes > 0; return { a: 'refresh', free, price: free ? 0 : ps.gd.refreshPrice }; },
   freeze: (ps) => ({ a: 'freeze', on: !ps.shop.frozen }),
-  levelUp: (ps) => ({ a: 'levelUp', to: ps.shop.level + 1 }),
+  levelUp: (ps) => ({ a: 'levelUp', to: ps.shop.level + 1, price: Math.max(0, ps.shop.upgradePrice) }),
   sell: (ps, [uid]) => ({ a: 'sell', uid, id: pieceId(ps, uid) }),
   move: (ps, [uid, to, dir]) => ({ a: 'move', uid, id: pieceId(ps, uid), to: to ?? null, ...(dir != null ? { dir } : {}) }),
   equip: (ps, [itemUid, targetUid, replaceUid]) => ({ a: 'equip', item: pieceId(ps, itemUid), itemUid, uid: targetUid, id: pieceId(ps, targetUid), ...(replaceUid != null ? { replace: replaceUid } : {}) }),
@@ -44,13 +47,31 @@ const PS_ACTIONS = {
 
 const pieceId = (ps, uid) => { try { const loc = ps.find(uid); return loc ? loc.piece.id : null; } catch { return null; } };
 const ok = (res) => !(res && typeof res === 'object' && res.error);
+/**
+ * Put a recording wrapper on one seat. Not enumerable: botWorld.js encodeSeat sends every own enumerable field of a seat
+ * to the browser that plays the AIs, and a function there cannot be sent (on 2026-12-11 no AI acted while records were on).
+ */
+const wrapSeat = (ps, name, value) => Object.defineProperty(ps, name, { value, writable: true, configurable: true, enumerable: false });
 
 /** @param {any} m the Match */
 export function installRecorder(m) {
   const rec = { actions: [], rounds: [], battles: [], setup: new Map() };
   m._record = rec;
   for (const ps of m.players.values()) rec.setup.set(ps.playerId, seatSetup(ps));
-  const base = (ps) => ({ r: m.round, s: `s${ps.seat}`, ...(ps.botControlled ? { bot: 1 } : {}) });
+  let streams = 0; // > 0 while an AI seat's own streams are in place (below)
+  const base = (ps) => ({ r: m.round, s: `s${ps.seat}`, ...(ps.botControlled ? { bot: 1 } : {}), ...(streams ? { st: 1 } : {}) });
+  if (m.seatStreams) {
+    const newBotTask = m.newBotTask;
+    m.newBotTask = function (ps) {
+      rec.actions.push({ ...base(ps), a: 'task', ph: m.phase });
+      return newBotTask.call(this, ps);
+    };
+    const withSeatStreams = m.withSeatStreams;
+    m.withSeatStreams = function (task, fn) {
+      streams++;
+      try { return withSeatStreams.call(this, task, fn); } finally { streams--; }
+    };
+  }
   // one action at a time per seat: an action's nested calls (a buy that merges, a sell that stows) are part of it
   const open = new Map();
   const act = (ps, entry, run) => {
@@ -77,7 +98,7 @@ export function installRecorder(m) {
     for (const [name, read] of Object.entries(PS_ACTIONS)) {
       const fn = ps[name];
       if (typeof fn !== 'function') continue;
-      ps[name] = function (...args) {
+      wrapSeat(ps, name, function (...args) {
         // a preview copy (preview.js: Object.create(ps)) inherits the wrapper; only the seat itself is recorded
         if (this !== ps) return fn.apply(this, args);
         let entry;
@@ -87,17 +108,17 @@ export function installRecorder(m) {
         // slots; log the shop the player then saw, when it differs
         if (name === 'refresh') logShop(ps, 'refresh');
         return res;
-      };
+      });
     }
     const roll = ps.rollShop;
-    ps.rollShop = function (...args) {
+    wrapSeat(ps, 'rollShop', function (...args) {
       const res = roll.apply(this, args);
       if (this === ps) logShop(ps, null, true);
       return res;
-    };
+    });
     for (const name of ['acquireChess', 'acquireItem']) {
       const fn = ps[name];
-      ps[name] = function (id, o = {}) {
+      wrapSeat(ps, name, function (id, o = {}) {
         const piece = fn.call(this, id, o);
         if (this !== ps || !piece) return piece;
         const got = { id: piece.id ?? id, uid: piece.uid ?? null };
@@ -105,7 +126,7 @@ export function installRecorder(m) {
         if (e) (e.got ||= []).push(got);
         else rec.actions.push({ ...base(ps), a: 'gain', ...got, src: o.source ?? null });
         return piece;
-      };
+      });
     }
   }
   const wrapM = (name, read) => {

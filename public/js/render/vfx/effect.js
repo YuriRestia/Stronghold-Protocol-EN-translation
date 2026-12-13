@@ -20,7 +20,8 @@
 //                                                       a world-space line draws nothing before (placeholders)
 //   fx.done                                             finished and its linger (`_delayToFinish`) over: recycle it
 //
-// Lifecycle (ParticleEffect / ProjectileEffect): the content starts after `_delayToPlay`; a system plays when its node
+// Lifecycle (ParticleEffect / ProjectileEffect): the content starts after `_delayToPlay` — (fork) unless holdParticles()
+// was called (every battle effect: system.js FxHandle), when only its own particle system waits it; a system plays when its node
 // becomes active (FxDelay, an m_IsActive clip curve, or the start) and it has playOnAwake (or a playing parent system at
 // the start: Unity plays child systems with their parent); sub-emitter systems only play for their parent. The effect
 // is finished when every non-looping system has ended with no live particle, the non-looping clips have ended and the
@@ -36,6 +37,7 @@ import { compileMaterial } from './materials.js';
 import { GradientLut, evalCurve } from './curves.js';
 import { quatEuler, quatMul, quatNormalize, quatAxis, mat4, mat4Trs, mat4Mul, mat4Scale } from './math.js';
 import { streamLayout, buildParticles, buildMeshInstance, buildRibbon, buildParticleTrails, buildSkinned, linePoints, skinStride } from './geom.js';
+import { gpuParticlesOk, buildParticlesGpu } from './gpuparticles.js';
 
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const on = (v) => v === true || v === 1;
@@ -96,7 +98,7 @@ export function compileEffect(desc, lib = {}) {
     trail: new Array(n).fill(null), line: new Array(n).fill(null), subNodes: new Set(), hasPsAncestor: new Uint8Array(n),
     clips: (Array.isArray(desc?.clips) ? desc.clips : []).map(compileClip), animators: [],
     pe: null, proj: null, fxDelay: new Map(), tweeners: [], uvRot: [], lod: null, follow: null, direction: null,
-    onPlay: [], onFinish: [], switchable: null, colorMod: null, pause: null, pauses: [], materials: [], lite: [],
+    onPlay: [], onFinish: [], switchable: null, stackSwitch: null, colorMod: null, pause: null, pauses: [], materials: [], lite: [],
     textures: Array.isArray(desc?.textures) ? desc.textures : [], meshes: Array.isArray(desc?.meshes) ? desc.meshes : [],
     stats: desc?.stats || {}, refs: Array.isArray(desc?.refs) ? desc.refs : [],
   };
@@ -124,6 +126,13 @@ export function compileEffect(desc, lib = {}) {
         // [ASSUMED] Scoped painter-order mapping, not a reconstruction of Unity's full transparent sorting.
         unitBack: def.key === 'cetsyr_skill_03_buff_01' && nd.name === 'beijing_01' };
     }
+    // (fork, 2026-12-13) a SpriteRenderer: its sprite's quad (fx.py Exporter.sprite: the FullRect mesh, the sprite's
+    // texture bound to _MainTex in its material copies) drawn as a mesh — 流星's arrow, 普罗旺斯's bolt
+    if (nd.spriteRenderer && nd.spriteRenderer.sprite && typeof nd.spriteRenderer.sprite.mesh === 'string') {
+      const r = nd.spriteRenderer;
+      def.mesh[i] = { enabled: r.m_Enabled !== false && r.m_Enabled !== 0, mesh: r.sprite.mesh,
+        order: num(r.m_SortingOrder, 0), layer: num(r.m_SortingLayer, 0), mats: Array.isArray(r.materials) ? r.materials : [] };
+    }
     if (nd.skinnedMeshRenderer) {
       const r = nd.skinnedMeshRenderer;
       def.skinned[i] = { enabled: r.m_Enabled !== false && r.m_Enabled !== 0, mesh: meshRef(r.m_Mesh),
@@ -150,6 +159,10 @@ export function compileEffect(desc, lib = {}) {
       switch (b.class) {
         case 'ParticleEffect': case 'EmptyEffect': if (!def.pe && i === 0) def.pe = f; else if (!def.pe) def.pe = f; break;
         case 'ProjectileEffect': def.proj = f; break;
+        // (fork) FlipViaProjectileDirection `_flipYWhenLeft` (official client dump: Effect.Behaviour, FLIP_Y_ROTATION):
+        // a projectile flying left is flipped so its art stays upright, as `_flipIfLeft` mirrors it — only
+        // clemnt_skill_02_bullet_01 (克莱门莎 S2's cabin) has one in the extracted set
+        case 'FlipViaProjectileDirection': def.flipYWhenLeft = on(f._flipYWhenLeft) && !on(f._flipBySourceFace); break;
         case 'FxDelay': def.fxDelay.set(i, Math.max(0, num(f._delayTime, 0))); break;
         case 'FxUVTweener': case 'FxUVTweenerAdvance':
           def.tweeners.push({ node: i, x: num(f.xspeed, 0), y: num(f.yspeed, 0), second: on(f.useSecondMap) ? String(f.secondMapName || '') : null,
@@ -157,7 +170,15 @@ export function compileEffect(desc, lib = {}) {
             period: b.class === 'FxUVTweenerAdvance' && on(f.tweenRepeat) ? Math.max(0, num(f.tweenAnmTime, 0)) : 0,
             extra: Array.isArray(f.extraMapSettings) ? f.extraMapSettings : [] });
           break;
-        case 'FxUVRotation': def.uvRot.push({ node: i, flags: [f._rotateTex1, f._rotateTex2, f._rotateTex3, f._rotateTex4].map(on), angles: [num(f.angle1 ?? f._angle1, 0), num(f._angle2, 0), num(f._angle3, 0), num(f._angle4, 0)] }); break;
+        case 'FxUVRotation': {
+          const flags = [f._rotateTex1, f._rotateTex2, f._rotateTex3, f._rotateTex4].map(on);
+          const angles = [num(f.angle1 ?? f._angle1, 0), num(f._angle2, 0), num(f._angle3, 0), num(f._angle4, 0)];
+          // (fork) the uniforms it sets, once: [cos, sin, −sin, cos] of each enabled angle (update() used to rebuild them
+          // every frame)
+          const rot = angles.map((deg, k) => { const a = flags[k] ? deg * Math.PI / 180 : 0, c = Math.cos(a), s = Math.sin(a); return [c, s, -s, c]; });
+          def.uvRot.push({ node: i, flags, angles, on: flags.some(Boolean) ? 1 : 0, rot });
+          break;
+        }
         case 'FxLODSetting':
           def.lod = { disable: new Set((Array.isArray(f._disableObjects) ? f._disableObjects : []).map((o) => o && o.node).filter((x) => x != null)),
             hook: new Map((Array.isArray(f._particleDetailsHookers) ? f._particleDetailsHookers : []).filter((h) => h && h._particle && h._particle.node != null).map((h) => [h._particle.node, Math.max(0, Math.min(1, num(h._detailPercentage, 1)))])) };
@@ -173,6 +194,24 @@ export function compileEffect(desc, lib = {}) {
         case 'SwitchableBackEffect': def.switchable = { ...(def.switchable || {}), back: f._backEffect ? String(f._backEffect).toLowerCase() : null }; break;
         case 'SwitchableRightEffect': def.switchable = { ...(def.switchable || {}), right: f._rightEffect ? String(f._rightEffect).toLowerCase() : null, reverse: on(f._reverseLeftRight) }; break;
         case 'SwitchableEffectByFaceDirection': def.switchable = { ...(def.switchable || {}), up: f._upEffect ? String(f._upEffect).toLowerCase() : null, down: f._downEffect ? String(f._downEffect).toLowerCase() : null, left: f._leftEffect ? String(f._leftEffect).toLowerCase() : null }; break;
+        // (fork) SwitchableMultiEffectByBuffStackCnt: by the owner's stack count of `_buffKey`, the first `_effects` row
+        // whose compare holds replaces this effect (the client pauses this one, SetPausedByOthers, and creates that one;
+        // `_switchEffect` plays at each change, at the first look too with `_playSwitchEffectOnInit`; checked every
+        // `_updateInterval` s) [src: CN GameAssembly.dll SwitchableMultiEffectByBuffStackCnt._UpdateEffectWithBuffStackCnt
+        // RVA 0x12D2370 → Entity.GetBuffStackCount, MathUtil.CompareFP; _TryPlaySwitchEffect RVA 0x12D2220]. The 卡尔顿's
+        // body token_10073_morphs_ghost_01: _02 at 1 stack, _03 from 2 (render/vfx/talentfx.js stackVariant)
+        case 'SwitchableMultiEffectByBuffStackCnt':
+          if (f._buffKey) {
+            def.stackSwitch = {
+              buff: String(f._buffKey),
+              effects: (Array.isArray(f._effects) ? f._effects : []).filter((x) => x && x.effect)
+                .map((x) => ({ key: String(x.effect).toLowerCase(), n: num(x.stackCnt, 0), cmp: num(x.compareType, 4) | 0 })),
+              switchKey: f._switchEffect ? String(f._switchEffect).toLowerCase() : null,
+              onInit: on(f._playSwitchEffectOnInit),
+              interval: Math.max(0, num(f._updateInterval, 0)),
+            };
+          }
+          break;
         case 'ColorModifier': if (Array.isArray(f._color)) def.colorMod = f._color.map((x) => num(x, 1)); break;
         // PauseAnotherEffect (§33.11): while this effect plays it pauses its owner's effects of the key `_effect` (after
         // `_preDelay`): 泥岩's shield layers (mudrok_buff_01_start pauses _02 and _03), 塑心 S3's range over her talent's aura
@@ -220,12 +259,45 @@ export function compileEffect(desc, lib = {}) {
     let p = def.parent[i];
     while (p >= 0) { if (def.ps[p]) { def.hasPsAncestor[i] = 1; break; } p = def.parent[p]; }
   }
+  // (fork) Effect._subFXDelayConfigs ({ transform, delayTime }): OnBeforePlay starts, at once (not after `_delayToPlay`),
+  // one _DelayToActiveGameObject per entry, which deactivates that node, waits delayTime / playbackSpeed battle seconds
+  // and activates it again — an FxDelay on that node, as FxDelay counts (157 entries in 71 extracted prefabs, none on a
+  // node with an FxDelay of its own) [src: official GameAssembly.dll (CN client of 2026-11-24) Effect.OnBeforePlay
+  // 0x12A1CE0 (StartCoroutine 0x12A1EAC), <_DelayToActiveGameObject>d__125.MoveNext 0x12AF670 (SetActiveIfNecessary
+  // false 0x12AF6E7, WaitForSeconds(delayRuntime) 0x12AF71F, true 0x12AF783), Effect.UpdatePlaybackSpeed 0x12A3440
+  // (delayRuntime = delayTime / playbackSpeed, divss 0x12A359D)]
+  for (const c of Array.isArray((def.pe || def.proj)?._subFXDelayConfigs) ? (def.pe || def.proj)._subFXDelayConfigs : []) {
+    const nd = c?.transform?.node, d = num(c?.delayTime, 0);
+    if (Number.isInteger(nd) && nd >= 0 && nd < n && d > 0 && !def.fxDelay.has(nd)) def.fxDelay.set(nd, d);
+  }
+  // (fork) the effect's own ParticleSystem — ParticleEffect.Awake and ProjectileEffect.Awake take
+  // GetComponentInChildren<ParticleSystem>: the first active system depth first — and the systems under it: the ones
+  // its `_delayToPlay` holds (Effect.holdParticles) [src: official GameAssembly.dll (CN client of 2026-11-24)
+  // ParticleEffect.Awake 0x12C8AD0 (GetComponentInChildren at 0x12C8B55), ProjectileEffect.Awake 0x12EAB10 (at 0x12EAB6F)]
+  def.mainPs = new Uint8Array(n);
+  if (n) {
+    const kids = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i++) if (def.parent[i] >= 0) kids[def.parent[i]].push(i);
+    const stack = [rootIdx];
+    let first = -1;
+    while (stack.length && first < 0) {
+      const i = stack.pop();
+      if (!def.activeBase[i]) continue;
+      if (def.ps[i]) first = i;
+      else for (let k = kids[i].length - 1; k >= 0; k--) stack.push(kids[i][k]);
+    }
+    if (first >= 0) for (let i = 0; i < n; i++) for (let j = i, g = 0; j >= 0 && g < 64; j = def.parent[j], g++) if (j === first) { def.mainPs[i] = 1; break; }
+  }
   const pe = def.pe || def.proj || {};
   def.delayToPlay = Math.max(0, num(pe._delayToPlay, 0));
   def.randomDelay = Math.max(0, num(pe._randomPlayDelay, 0));
   def.delayToFinish = Math.max(0, num(pe._delayToFinish, 0));
   def.maxLifetime = num(pe._maxLifetime, -1);
   def.isLoop = on(pe._isLoop);
+  // (fork, 2026-12-13) a projectile's own prefab (index.json projectiles[k].body: its root carries the projectile class,
+  // SimpleProjectile …): its art is there for as long as the shot flies, until the wiring stops it at the hit
+  def.body = (Array.isArray(nodes[0]?.behaviours) ? nodes[0].behaviours : []).some((b) => /Projectile$/.test(String(b?.class || '')));
+  if (def.body) def.isLoop = true;
   // (fork) ParticleEffect `_usePlaybackSpeed` / `_limitedPlaybackSpeed`: it follows its ability's playback speed, capped
   // (−1 = no cap) — Effect.setPlayback
   def.usePlaybackSpeed = on(def.pe?._usePlaybackSpeed);
@@ -303,6 +375,10 @@ export class Effect {
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.lateWake = false;      // 'play' | 'stopping' | 'linger' | 'done'
     this.delayLead = 0;                              // (fork) s its FxDelay nodes already waited (a cast begun earlier)
+    this.psWait = 0; this.psGo = false;              // (fork) holdParticles: `time` its main system starts at / started
+    this.onGo = null;                                  // (fork) holdParticles: called once as the delay ends (DoPlay)
+    this.timers = null;                                // (fork) after(): [{ at (age), fn }] — a behaviour's coroutine wait
+    this.clockAge = null;                              // (fork) the age after() counts from while not null
     this.linger = 0;
     this.started = false;
     this.track = null;
@@ -357,7 +433,7 @@ export class Effect {
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
     this.tint = def.colorMod || null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
-    this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0;
+    this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0; this.psWait = 0; this.psGo = false; this.onGo = null; this.timers = null;
     this.persist = false; this.relDelay = false; this.want = null; this.enAt = null; this.worldOv = null; this.animOv = null;
     const seed0 = (num(seed, 0) >>> 0) || ((Math.random() * 4294967296) >>> 0);
     for (let i = 0; i < n; i++) {
@@ -463,6 +539,33 @@ export class Effect {
   get ctime() { return this.time - this.delay; }
 
   /**
+   * (fork) Run `fn(this)` after `s` battle seconds (a behaviour's WaitForSeconds: scaled time, not the playback speed),
+   * unless the effect is done by then — its GameObject recycled, the coroutine gone.
+   */
+  after(s, fn) {
+    (this.timers || (this.timers = [])).push({ at: (this.clockAge ?? this.age) + Math.max(0, s), fn });
+    return this;
+  }
+
+  /**
+   * (fork) `_delayToPlay` as the client plays a ParticleEffect or a ProjectileEffect (CN GameAssembly.dll of 2026-11-24,
+   * disassembled): Effect._PlayInternal calls OnBeforePlay at once and DoPlay after the delay (GameObjectUtil.InvokeAsync);
+   * OnBeforePlay activates the effect and its own ParticleSystem's GameObject, then stops and clears that system; DoPlay
+   * plays it with its children. So only that system and the systems under it wait (def.mainPs): the Animator, the meshes,
+   * the sprites, the trails and every other system run from the start [src: official GameAssembly.dll
+   * Effect._PlayInternal 0x12A5040 (InvokeAsync 0x12A547D); ParticleEffect.OnBeforePlay 0x12C95A0 (Stop 0x12C967F, Clear
+   * 0x12C969F), ParticleEffect.DoPlay 0x12C8BB0; ProjectileEffect.OnBeforePlay 0x12EAD10 (Stop 0x12EB2C5, Clear
+   * 0x12EB2DB), ProjectileEffect.DoPlay 0x12EABA0 (ParticleSystem.Play withChildren at 0x12EAC3F)]. Every battle effect
+   * plays so (system.js FxHandle; the user, 2026-12-13: "expand it to the whole system"; before, the Steam Knight's only),
+   * an illustration's (illustMode) does not. Call it before setPlayback, as the effect starts.
+   */
+  holdParticles() {
+    if (!(this.delay > 0) || this.started) return this;
+    this.psWait = this.delay; this.delay = 0; this.psGo = false;
+    return this;
+  }
+
+  /**
    * (fork) Play at an ability's playback speed, as the client does (GameAssembly of 2026-09-13, disassembled):
    * Effect._PlayInternal caps `speed` at `_limitedPlaybackSpeed` / Time.timeScale (_LimitedPlaybackSpeed: −1 = no cap; the
    * cap counts in real time, so at 2× battle speed a 2× cap allows 1× of the battle clock) and waits `_delayToPlay` /
@@ -479,6 +582,7 @@ export class Effect {
     const c = this.def.usePlaybackSpeed ? s : 1;
     // `time` runs at `c`, so a delay of d / s battle s is d · c / s of it
     this.delay = this.delay * c / s;
+    this.psWait = this.psWait * c / s;
     this.speed = c;
     return this;
   }
@@ -583,6 +687,14 @@ export class Effect {
     // on the battle clock (`bdt`)
     const bdt = dt;
     this.age += bdt;
+    if (this.timers) {
+      const due = this.timers.filter((t) => this.age >= t.at - 1e-9);
+      if (due.length) {
+        this.timers = this.timers.filter((t) => !due.includes(t));
+        if (!this.timers.length) this.timers = null;
+        for (const t of due) { try { t.fn(this); } catch { /* a chained effect that could not start */ } }
+      }
+    }
     dt *= this.speed;
     this.time += dt;
     const def = this.def;
@@ -635,21 +747,32 @@ export class Effect {
     for (const r of def.uvRot) {
       let ov = this.matOv.get(r.node);
       if (!ov) { ov = {}; this.matOv.set(r.node, ov); }
-      ov._HG_UV_ROTATION = r.flags.some(Boolean) ? 1 : 0;
-      for (let k = 0; k < 4; k++) {
-        const a = r.flags[k] ? r.angles[k] * Math.PI / 180 : 0, c = Math.cos(a), s = Math.sin(a);
-        ov['_Rotation' + k] = [c, s, -s, c];
-      }
+      ov._HG_UV_ROTATION = r.on;
+      for (let k = 0; k < 4; k++) ov[ROT_UNIFORMS[k]] = r.rot[k];
     }
     // world matrices
     this._matrices();
     // systems
+    const hold = this.psWait > 0 && !this.psGo, go = hold && this.time >= this.psWait;
+    if (go) {
+      this.psGo = true;
+      const g = this.onGo; this.onGo = null;
+      // after() inside it counts from the moment the delay ended, not from the end of this frame
+      this.clockAge = this.age - Math.max(0, this.time - this.psWait) / (this.speed > 0 ? this.speed : 1);
+      if (g && this.state === 'play') { try { g(this); } catch { /* a child that could not start */ } }
+      this.clockAge = null;
+    }
     for (let i = 0; i < n; i++) {
       const s = this.sys[i];
       if (!s) continue;
       const h = this.hier[i];
       if (!h) { if (s.playing && this.prevHier[i]) { s.clear(); s.playing = false; } continue; }
       const frame = this._frame(i);
+      // (fork) holdParticles: the main system and the systems under it wait, then play together (Play with children)
+      if (hold && def.mainPs[i] && !s.isSub) {
+        if (go && !s.playing && this.state === 'play') { s.play(frame); s.update(Math.min(dt, this.time - this.psWait), frame); }
+        continue;
+      }
       if (!s.playing && !s.isSub) {
         const becameActive = !this.prevHier[i] || first;
         if (becameActive && (s.def.playOnAwake || (first && def.hasPsAncestor[i])) && (this.state === 'play' || this.lateWake)) {
@@ -699,9 +822,13 @@ export class Effect {
   }
 
   /** World matrices of every node: anchor · direction · local TRS down the hierarchy, then the mirror. */
-  _matrices() {
+  _matrices(all = false) {
     const def = this.def, L = this.loc, n = def.n;
+    // (fork) only the nodes that are read this frame: the active ones (and skinned bones, alwaysWorld); a node that becomes
+    // active is computed in the frame it does, its parents being active too. `all` (tests): every node.
+    const need = all ? ALL_NODES(n) : alwaysWorld(def), hier = this.hier;
     for (let i = 0; i < n; i++) {
+      if (!hier[i] && !need[i]) continue;
       const o = i * 10;
       _p3[0] = L[o]; _p3[1] = L[o + 1]; _p3[2] = L[o + 2];
       _q[0] = L[o + 3]; _q[1] = L[o + 4]; _q[2] = L[o + 5]; _q[3] = L[o + 6];
@@ -742,7 +869,7 @@ export class Effect {
     if (this.mirror) {
       // reflect x about the anchor: S = T(a) · diag(−1, 1, 1) · T(−a)
       MIRROR.fill(0); MIRROR[0] = -1; MIRROR[5] = 1; MIRROR[10] = 1; MIRROR[15] = 1; MIRROR[12] = 2 * this.anchor[0];
-      for (let i = 0; i < n; i++) mat4Mul(MIRROR, this.world[i], this.world[i]);
+      for (let i = 0; i < n; i++) if (hier[i] || need[i]) mat4Mul(MIRROR, this.world[i], this.world[i]);
     }
   }
 
@@ -794,6 +921,7 @@ export class Effect {
     // fades during the `_delayToFinish` linger — a standing trail holds one point for ever)
     if (!busy && this.state === 'stopping') for (const t of this.trails.values()) if (t.n > 1) { busy = true; break; }
     if (!busy) for (const [nd, d] of def.fxDelay) if (!this.forcedOff[nd] && ct + this.delayLead < d) { busy = true; break; }
+    if (!busy && this.state === 'play' && this.psWait > 0 && !this.psGo) busy = true; // holdParticles: still to start
     if (!busy && this.state === 'play') {
       for (const a of def.animators) {
         const c = def.clips[a.clip];
@@ -828,6 +956,7 @@ export class Effect {
    * neighbours of one material share a draw.
    */
   gather(cam, sink) {
+    this.__ne = 0; // last frame's entries are drawn: refill them (entry)
     if (this.state === 'done' || this.ctime < 0 || this.hidden || this.pausedBy) return;
     const def = this.def, n = def.n, lite = this.lite;
     const camPos = cam.pos;
@@ -839,8 +968,12 @@ export class Effect {
       const nearGround = Math.abs(w[14] - this.groundZ) < 0.25;
       const ov = this.matOv.get(i) || null;
       const r = def.psr[i], s = this.sys[i];
-      if (r && s && r.enabled && r.mode !== 'none') {
-        const m0 = r.mats[0] != null ? def.material(r.mats[0], lite) : null;
+      // (fork) render mode None (5) draws no particles but still draws the TrailModule's trails with `materials[1]`: the
+      // trail-only systems of 440 prefabs, 洛洛's attack bolt `rockr_attack_trail_01` `shandian_tuowei` among them, drew
+      // nothing [src: Unity ScriptReference ParticleSystemRenderMode.None ("Do not render particles … useful when using
+      // the Trails … Modules"); official rockr_attack_trail_01 particleSystemRenderer renderMode none, m_Materials [3,3]]
+      if (r && s && r.enabled) {
+        const m0 = r.mode !== 'none' && r.mats[0] != null ? def.material(r.mats[0], lite) : null;
         if (m0 && s.count > 0) {
           const meshData = r.mode === 'mesh' ? (r.mesh && this.lib ? this.lib.mesh(r.mesh) : null) : null;
           if (r.mode !== 'mesh' || meshData) {
@@ -905,8 +1038,13 @@ export class Effect {
     switch (e.part) {
       case 'ps': {
         const r = def.psr[i], s = this.sys[i];
-        const info = this.__ri || (this.__ri = {});
-        Object.assign(info, r, { meshData: e.meshKey && this.lib ? this.lib.mesh(e.meshKey) : null, tint });
+        // (fork) the renderer's fields copied once per node, not once per draw
+        const ris = this.__ri || (this.__ri = []);
+        const info = ris[i] || (ris[i] = Object.assign({}, r));
+        info.meshData = e.meshKey && this.lib ? this.lib.mesh(e.meshKey) : null;
+        info.tint = tint;
+        // (fork, 2026-12-13) expanded on the GPU when the frame's renderer can and the system allows it (gpuparticles.js)
+        if (fd.gpu && gpuParticlesOk(s, info)) return buildParticlesGpu(s, info, cam, fd);
         return buildParticles(s, info, cam, fd, frameNo);
       }
       case 'trailmod': {
@@ -945,7 +1083,7 @@ export class Effect {
   collect(cam, fd, sink, frameNo) {
     this.gather(cam, (e) => {
       const g = this.build(e, cam, fd, frameNo);
-      if (g) { e.kind = g.kind; e.first = g.first; e.count = g.count; sink(e); }
+      if (g) sink({ ...e, kind: g.kind, first: g.first, count: g.count }); // a copy: the entry is refilled next gather
     });
   }
 
@@ -1024,8 +1162,36 @@ export const DIR_YAW = Object.freeze([Math.PI / 2, 0, -Math.PI / 2, Math.PI]);
 /** Battle seconds a stopped effect takes at most to fade out (see _lifecycle). */
 export const STOP_FADE = 0.6;
 
+const ROT_UNIFORMS = ['_Rotation0', '_Rotation1', '_Rotation2', '_Rotation3'];
+const ALL_NODES = (n) => new Uint8Array(n).fill(1);
+
+/**
+ * (fork) The nodes whose world matrix is needed even while inactive: the bones of a skinned mesh renderer (Unity moves an
+ * inactive bone's transform all the same) and their ancestors. Every other node's matrix is read only while it is active
+ * (Effect._matrices skips the rest), so it is computed only then. Cached on the def.
+ */
+function alwaysWorld(def) {
+  if (def.__alwaysWorld) return def.__alwaysWorld;
+  const need = new Uint8Array(def.n);
+  for (let i = 0; i < def.n; i++) {
+    const sk = def.skinned[i];
+    if (!sk) continue;
+    for (const b of sk.bones) for (let j = b; j >= 0 && j < def.n && !need[j]; j = def.parent[j]) need[j] = 1;
+  }
+  def.__alwaysWorld = need;
+  return need;
+}
+
+// (fork, 2026-12-12) An effect's draw entries are its own and live one frame: the system sorts, builds and draws them
+// before the next gather, so the next gather fills the same objects (`effect.__ents`) instead of ~550 new ones a frame.
 function entry(part, node, submesh, mat, ov, order, layer, dist, ground, effect, meshKey) {
-  return { part, node, submesh, mat, ov, order, layer, queue: mat.queue, dist, ground, effect, meshKey, kind: null, first: 0, count: 0, seq: 0 };
+  const ents = effect.__ents || (effect.__ents = []);
+  const e = ents[effect.__ne] || (ents[effect.__ne] = {});
+  effect.__ne++;
+  e.part = part; e.node = node; e.submesh = submesh; e.mat = mat; e.ov = ov; e.order = order; e.layer = layer;
+  e.queue = mat.queue; e.dist = dist; e.ground = ground; e.effect = effect; e.meshKey = meshKey;
+  e.kind = null; e.first = 0; e.count = 0; e.seq = 0; e.unitBack = false;
+  return e;
 }
 
 /**

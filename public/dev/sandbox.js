@@ -2,7 +2,7 @@
 // in the browser (js/battle/runner.js, like the battle perf page) feeding the field view (js/render/app.js). The stage,
 // routes and enemy waves come from a captured BattleSpec of one normal round 1–13 (public/dev/sandbox/*.json, see
 // sandbox-waves.js), an empty wave filled on the page, or a saved preset; the player's units are replaced by the board
-// built here. Made to check how a model draws and fights (attacks, skills, the impostor box: docs/ASSETS.md `extents`)
+// built here. Made to check how a model draws and fights (attacks, skills, its clips' extents: docs/ASSETS.md `extents`)
 // without playing a match up to the round that has it.
 //
 // Query: &season=<versionId> (shared/versions.js: act2autochess = Season 2 · Part 2, the default; act2autochess@V2_1,
@@ -19,8 +19,8 @@
 //        &layers=<bondId>:<n>,… (the bonds' stacks) &bonus=<bondId>:<n>,… (extra members: the match's bondCountBonus)
 //        &map=<stageId> (one of the 7 HARD maps, default act2autochess_m01; a preset belongs to the map it was saved on)
 //        &enemies=hard-normal-rN | hard-boss-r14 (Final Assault) | hard-hidden-r15 (Hidden Core: both on the boss field,
-//        the own pieces on its left half, the partner's captured board on the right) | empty | preset:<name> (default hard-normal-r13) &speed=1|2|4 (also changed mid-battle: runner.setSpeed) &imp=0 (normal
-//        rendering) &legacy=1 (old box) &fight=1 (start the battle on load) &notes=ours (Sakiko's notes drawn by our
+//        the own pieces on its left half, the partner's captured board on the right) | empty | preset:<name> (default hard-normal-r13) &speed=0.1|1|2|4 (also changed mid-battle: runner.setSpeed)
+//        &fight=1 (start the battle on load) &notes=ours (Sakiko's notes drawn by our
 //        fallback renderer instead of her official effects, to compare)
 //        &variant=<enemy type> (SPECIAL, FLY, TIMES, ELEMENT, DOT, INVISIBLE, REFLECTION: data/factions.json `types`)
 //        &lead=<enemy key> (the type's entry) — a round's enemies as the match generates them for that type, any map and
@@ -43,11 +43,20 @@
 // and the bench stay, so stacks grow round after round. PREP-side gains (shop / garrison effects) are not simulated: the
 // stack inputs stand in for them. Items: per unit, the ids go into the battle input as in a match. In battle, Pause
 // stops the runner's clock (setPaused) and holds the view on its newest frame (view.setFrozen); "+1 frame" / "+10 frames"
-// step the sim exactly that many 1/30 s ticks (runner.stepPaused) and Resume goes on from there. Outfits are the sandbox's own per unit (the field view's
+// step the sim exactly that many 1/30 s ticks (runner.stepPaused) and Resume goes on from there. "Jump to" (a moment in
+// seconds or ticks, back / ahead 5 s · 1 s or 10 · 1 ticks, a click or drag on the timeline, a marker; and &at=<s> |
+// &at=t<tick> in the link, set by "Start here next time", which starts the battle on load) steps the battle on screen
+// when the moment is at most 240 ticks ahead, else starts the same battle again already at that moment: the
+// runner's own silent catch-up of a reconnect (onStart's `elapsed`, run while paused so it lands on an exact tick) to a
+// second before it, then that last second frame-stepped on screen (+1 a frame), paused on the tick. The battle is the
+// same every time: its seed is the template's; skill holds changed mid-battle (sb.hold, the drawer) are not replayed.
+// Effects already started before that last second (a long projectile flight) are not drawn — the catch-up drops the
+// events; units, forms and the snapshot's lasting fxs are there. The timeline's markers (the "Markers" list picks whose:
+// the own operators' skills, summons appearing) come from the events of every run of the same setup. Outfits are the sandbox's own per unit (the field view's
 // `outfitOf` by uid), not the player's saved choice (ui/outfits.js), which this page neither reads nor changes. Sound:
 // the game's audio manager (js/audio.js) with the player's volume settings — prep / combat BGM, battle SFX and voices.
 // Puppeteer hook: window.__sandbox = { ready, error, view, runner, units(), bench(), wave(), fight(), prep(), facing,
-// bonds(), layers(), gains(), bank(next), setWave(id), pause(on), step(n), tick(), lastResult, addBond(bondId, elite),
+// bonds(), layers(), gains(), bank(next), setWave(id), pause(on), step(n), tick(), goTo('41.5' | 't1245'), lastResult, addBond(bondId, elite),
 // ui, click(pieceClick event), camLayer('L' | 'ALL' | 'R'), boardUids(), open(uid) (a unit's drawer), speed(),
 // hold(i, { cast?, infSp?, infDur?, infHp?, retreat? }) (board unit i's skill hold mid-battle, as its link's |cast= / |isp= …;
 // retreat: true withdraws it on the next tick, once), variants() (the round's variants), variant() (the chosen one and the
@@ -305,12 +314,22 @@ async function main() {
   $('enemies').value = waveId;
   if (preset) $('preset-name').value = preset.name;
   if (waveId === W.EMPTY) $('wave-edit').open = true;
-  // the battle speed: 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does not)
-  let speed = ['1', '2', '4'].includes(q.get('speed')) ? Number(q.get('speed')) : 2;
+  // the battle speed: 0.1× / 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does
+  // not); 0.1× is slow motion for looking at effects (the user, 2026-11-28: "the sandbox needs an option for 0.1x speed")
+  let speed = ['0.1', '1', '2', '4'].includes(q.get('speed')) ? Number(q.get('speed')) : 2;
   const renderSpeed = () => { for (const b of $('speed').querySelectorAll('button[data-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed)); };
   renderSpeed();
-  $('impostors').checked = q.get('imp') !== '0';
-  $('legacy').checked = q.get('legacy') === '1';
+  // "Go to" / &at=: a battle time in seconds ("41.5") or a tick ("t1245"), as a tick (30 a second); null when not one
+  const parseAt = (s) => {
+    const m = /^\s*(?:t\s*(\d+)|(\d+(?:\.\d+)?)\s*s?)\s*$/i.exec(String(s ?? ''));
+    if (!m) return null;
+    const tick = m[1] != null ? Number(m[1]) : Math.round(Number(m[2]) * 30);
+    return Number.isFinite(tick) && tick > 0 ? tick : null;
+  };
+  // (seconds when they have one decimal: a tick a multiple of 3)
+  const atText = (tick) => (tick % 3 === 0 ? String(tick / 30) : `t${tick}`);
+  // the moment the page opens at ("Start here next time", &at=); null: the start
+  let goAt = parseAt(q.get('at'));
   $('note-ours').checked = q.get('notes') === 'ours';
 
   const stage = data.lookup('stages', template.spec.stageId);
@@ -535,8 +554,7 @@ async function main() {
     if (variant.type && variant.entry) p.set('lead', variant.entry); else p.delete('lead');
     $('map-sum').textContent = `${t((season || versionById(DEFAULT_VERSION)).label)} · ${$('map').selectedOptions[0]?.text || ''} · ${$('enemies').selectedOptions[0]?.text || ''}${wave.pick ? ` · ${$('variant').selectedOptions[0]?.text || ''}` : ''}`;
     p.set('speed', String(speed));
-    if ($('impostors').checked) p.delete('imp'); else p.set('imp', '0');
-    if ($('legacy').checked) p.set('legacy', '1'); else p.delete('legacy');
+    if (goAt != null) p.set('at', atText(goAt)); else p.delete('at');
     if ($('note-ours').checked) p.set('notes', 'ours'); else p.delete('notes');
     for (const [k, v] of [['layers', layers], ['bonus', bonus]]) { const s = countsParam(v); if (s) p.set(k, s); else p.delete(k); }
     p.delete('fight');
@@ -653,7 +671,7 @@ async function main() {
   $('bond-reset').onclick = () => { layers = {}; bonus = {}; roundLog.length = 0; gains = null; setBankable(false); sync(); renderBonds(); renderLog(); status('Stacks and +count reset.'); };
 
   // ---- the field ---------------------------------------------------------------------------------------------
-  const settings = () => ({ quality: 'high', damageNumbers: true, forceImpostors: $('impostors').checked, legacyImpostorBox: $('legacy').checked,
+  const settings = () => ({ quality: 'high', damageNumbers: true,
     noteFx: $('note-ours').checked ? 'ours' : 'official' });
   // the outfit of each unit, by board uid: prep pieces and battle units both carry it (prepState / me.units below)
   const skinByUid = new Map();
@@ -1379,21 +1397,21 @@ async function main() {
     sync();
     if (runner?.setSpeed?.(speed)) localFeed(speed);
   };
-  $('impostors').onchange = () => { sync(); view.setSettings(settings()); };
-  // the frame rate and what the crowd rules do (render/crowd.js impostors, render/vfx/system.js crowd budget), each second
+  // the frame rate, the units' renderer (render/spinegpu.js) and the effects' crowd budget (render/vfx/system.js), each second
   setInterval(() => {
     const st = view.stats?.();
     if (!st) return;
     const fx = st.officialFx;
-    $('perf').textContent = `${Math.round(st.fps)} fps · ${st.units} units · impostors ${st.impostor ? `every ${st.impostor} frames` : 'off'}`
-      + (fx ? ` · effects ${fx.effects}, particles ${fx.particles}${fx.crowded ? `, crowd budget on (${fx.merged} merged)` : ''}` : '');
+    $('perf').textContent = `${Math.round(st.fps)} fps · ${st.units} units · ${st.spineGpu ? 'GPU skinning' : 'pixi-spine (CPU)'}`
+      + (fx ? ` · effects ${fx.effects}, particles ${fx.particles}` : '');
   }, 1000);
-  $('legacy').onchange = () => { sync(); view.setSettings(settings()); };
   // Sakiko's notes: her official projectile prefabs or our fallback (render/fx/notes.js) — from the next note launched
   $('note-ours').onchange = () => { sync(); view.setSettings(settings()); };
 
-  const fight = async () => {
+  /** Start the battle — `at` (a tick): already at that moment, paused there (Go to / &at=, see the header). */
+  const fight = async ({ at = null, lead = 30, stopWhen = null } = {}) => {
     if (facing) return;
+    if (!(Number.isInteger(at) && at > 0)) at = null;
     if (!board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
     if (!wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; return; }
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } }
@@ -1436,11 +1454,13 @@ async function main() {
       view.enterBattle(field);
       view.setCamera(onBoss(template) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true });
       audio.setFieldUnits(field.units);
+      tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
       setCamLayer('ALL', false);
     });
     runner.on('snap', (snap) => {
       view.pushSnapshot(snap);
+      tlSnap(snap);
       if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
       if (ui.target && ui.target.kind === 'unit') renderUi();
     });
@@ -1452,21 +1472,322 @@ async function main() {
       setBankable(true);
       renderBonds();
     });
-    runner.on('ev', (ev) => { view.pushEvents(ev); audio.handleBattleEvents(ev?.ev); });
+    runner.on('ev', (ev) => { view.pushEvents(ev); audio.handleBattleEvents(ev?.ev); tlEv(ev); });
     sb.runner = runner;
     paused = false;
     view.setFrozen?.(false);
     battleOver = false;
     setFightButton();
     $('fight').disabled = true;   // (until the battle has started)
-    status('Fighting…');
+    status(at != null ? `Running ahead to ${(at / 30).toFixed(2)} s…` : 'Fighting…');
     audio.sfx('battleStart');
     bgm(true);
+    // Go to: the runner's clock stands still at `at` (half a tick past it: targetTick's floor lands on it), so its silent
+    // catch-up stops there and the view gets the field paused on that tick
+    // — LEAD ticks short of it; the last LEAD are frame-stepped on screen (runner.stepPaused, one a frame), because the
+    // frozen view's units and effects only move with battle time: a field shown frozen kept its units invisible until
+    // Resume. The lead-in also draws what starts in that last second.
+    // (`lead`: a longer lead-in, `stopWhen`: it ends early — a marker found to the tick, jumpTo)
+    const land = at != null ? Math.max(1, at - Math.max(30, Math.round(lead) || 0)) : null;
+    if (at != null) { runner.setPaused(true); paused = true; view.setFrozen?.(true); }
+    tlSetup(spec);
+    tl.snapTick = null;
     try {
-      await runner.onStart({ ...template, spec, battleId: spec.battleId, elapsed: 0, authoritative: true, watch: false, done: false, speed });
+      await runner.onStart({ ...template, spec, battleId: spec.battleId, elapsed: land != null ? (land + 0.5) / 30 : 0, authoritative: true, watch: false, done: false, speed });
+      const mine = runner;
+      if (at != null) await stepTo(mine, at, stopWhen);
+      if (at != null && sb.runner === mine) {
+        renderControls();
+        const st = runner.state?.();
+        const now = battleTick() ?? at;
+        status(st?.done ? `The battle ended before ${(at / 30).toFixed(2)} s.` : `At ${(now / 30).toFixed(2)} s (tick ${now}), paused: Resume plays on.`, !!st?.done);
+      }
     } catch (e) { status(`The battle did not start: ${e?.message || e}`, true); }
     $('fight').disabled = false;
   };
+  // ---- Jump to (the user, 2026-11-28): the row — a moment in seconds or ticks, back / ahead from the moment on screen,
+  // "Start here next time" (the only writer of &at=) — and the timeline: click or drag to jump, markers of the units the
+  // "Markers" list ticks (operators' skills, summons appearing), gathered from the runs of this setup
+  const TPS = 30;
+  const UNIT_KEY = 'sb.jumpUnit';
+  const OFF_KEY = 'sb.markOff';
+  let jtUnit = (() => { try { return localStorage.getItem(UNIT_KEY) === 't' ? 't' : 's'; } catch { return 's'; } })();
+  const secText = (tick) => String(+(tick / TPS).toFixed(2));
+  const tickText = (tick) => (jtUnit === 't' ? String(tick) : secText(tick));
+  const bothText = (tick) => `${(tick / TPS).toFixed(2)} s · tick ${tick}`;
+  const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  /** The box's text as a tick, in the chosen unit; "t1245" is always a tick and "41.5s" always seconds. */
+  const parseBox = (s) => {
+    const txt = String(s ?? '').trim();
+    if (jtUnit === 's' || /^t/i.test(txt) || /s$/i.test(txt)) return parseAt(txt);
+    const m = /^(\d+)$/.exec(txt);
+    return m && Number(m[1]) > 0 ? Number(m[1]) : null;
+  };
+  // back / ahead: 5 s and 1 s, or 10 and 1 ticks
+  const REL = { s: [[-150, '« 5 s'], [-30, '‹ 1 s'], [30, '1 s ›'], [150, '5 s »']], t: [[-10, '« 10'], [-1, '‹ 1'], [1, '1 ›'], [10, '10 »']] };
+  const renderJump = () => {
+    for (const b of $('goto-unit').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.unit === jtUnit));
+    $('goto').placeholder = jtUnit === 't' ? 'e.g. 885' : 'e.g. 29.5';
+    REL[jtUnit].forEach(([d, label], i) => {
+      const b = $('goto-rel').children[i];
+      b.textContent = label;
+      b.title = `${d < 0 ? 'Back' : 'Ahead'} ${jtUnit === 't' ? `${Math.abs(d)} tick${Math.abs(d) > 1 ? 's' : ''}` : `${Math.abs(d) / TPS} s`} from the moment on screen`;
+    });
+    $('goto-pinned').hidden = goAt == null;
+    if (goAt != null) $('goto-pinned-at').textContent = jtUnit === 't' ? `tick ${goAt}` : `${secText(goAt)} s`;
+  };
+  /** The paused battle on screen, one tick a frame up to `target` (each step's events carry their exact tick); it stops
+   *  early once `stopWhen()` is true. */
+  const stepTo = async (mine, target, stopWhen) => {
+    for (let i = 0; i < 1200 && sb.runner === mine && paused && !mine.state?.()?.done && (battleTick() ?? 0) < target; i++) {
+      if (stopWhen?.()) break;
+      mine.stepPaused?.(1);
+      renderControls();
+      await new Promise((r) => setTimeout(r, 33));
+    }
+  };
+  let jumping = false;
+  let jumpNext = null;   // a jump asked for while one runs: the newest goes next
+  /** Show the battle at `tick`, paused: a step of the battle on screen when it is up to 240 ticks ahead, else the same battle
+   *  again from its settings (fight's `at`). `o.lead` / `o.stopWhen`: the last `lead` ticks one a frame, ending early when
+   *  stopWhen() — a marker still to be found to the tick (jumpToMark). */
+  const jumpTo = async (tick, o = {}) => {
+    tick = Math.max(1, Math.round(Number(tick)));
+    if (!Number.isFinite(tick)) return false;
+    if (jumping) { jumpNext = [tick, o]; return true; }
+    jumping = true;
+    try { await jumpOnce(tick, o); } finally { jumping = false; }
+    if (jumpNext != null) { const [t, n] = jumpNext; jumpNext = null; return jumpTo(t, n); }
+    return true;
+  };
+  const jumpOnce = async (tick, { lead = 0, stopWhen = null } = {}) => {
+    $('goto').value = tickText(tick);
+    const cur = runner && inBattle() ? battleTick() : null;
+    if (cur != null && tick === cur) { if (!paused) setPause(true); return; }
+    if (cur != null && tick > cur && tick - cur <= 240) {
+      if (!paused) setPause(true);
+      const mine = runner;
+      const fast = tick - Math.max(0, lead) - cur;
+      if (fast > 0) {
+        mine.stepPaused?.(fast);
+        // (a Worker host steps asynchronously, a frame's share at a time: the runner's clock already stands there)
+        for (let i = 0; i < 200 && inBattle() && (battleTick() ?? 0) < cur + fast; i++) await new Promise((r) => setTimeout(r, 25));
+      }
+      await stepTo(mine, tick, stopWhen);
+      renderControls();
+      status(`At ${bothText(battleTick() ?? tick)}, paused: Resume plays on.`);
+      return;
+    }
+    await fight({ at: tick, lead, stopWhen });
+  };
+  /** A marker: straight there when its tick is exact; else to the end of its window, the window one tick a frame, stopping
+   *  on the tick the event comes (that run's events make the marker exact: tlMark). */
+  const jumpToMark = (m) => {
+    if (m.lo >= m.tick) return jumpTo(m.tick);
+    return jumpTo(m.tick, { lead: m.tick - m.lo + 2, stopWhen: () => m.lo >= m.tick && (battleTick() ?? 0) >= m.tick });
+  };
+  const goBox = () => {
+    const tick = parseBox($('goto').value);
+    if (tick == null) { status(jtUnit === 't' ? 'Jump to takes a tick (885: 30 a second).' : 'Jump to takes a battle time in seconds (29.5).', true); return; }
+    jumpTo(tick);
+  };
+  $('goto-go').onclick = goBox;
+  $('goto').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goBox(); } });
+  // a click into the box selects its moment, so typing replaces it (the click's mouseup would undo the selection)
+  let gotoFocused = false;
+  $('goto').addEventListener('focus', (e) => { e.target.select(); gotoFocused = true; });
+  $('goto').addEventListener('mouseup', (e) => { if (gotoFocused) { e.preventDefault(); gotoFocused = false; } });
+  $('goto-unit').onclick = (e) => {
+    const b = e.target.closest?.('button[data-unit]');
+    if (!b || b.dataset.unit === jtUnit) return;
+    const t = parseBox($('goto').value);
+    jtUnit = b.dataset.unit;
+    try { localStorage.setItem(UNIT_KEY, jtUnit); } catch { /* private mode */ }
+    if (t != null) $('goto').value = tickText(t);
+    renderJump();
+  };
+  $('goto-rel').onclick = (e) => {
+    const b = e.target.closest?.('button[data-rel]');
+    if (!b) return;
+    const base = runner ? battleTick() : parseBox($('goto').value);
+    jumpTo((base ?? 0) + REL[jtUnit][[-2, -1, 1, 2].indexOf(Number(b.dataset.rel))][0]);
+  };
+  $('goto-pin').onclick = () => {
+    const t = runner ? battleTick() : parseBox($('goto').value);
+    if (!(t > 0)) { status('Start a battle, or type a moment, first.', true); return; }
+    goAt = t;
+    sync();
+    renderJump();
+    status(`From now on this page opens at ${bothText(t)} (&at= in the link).`);
+  };
+  $('goto-unpin').onclick = () => { goAt = null; sync(); renderJump(); status('The page opens at the start again.'); };
+  /** sb.goTo('29.5' | 't885'): a jump, whatever the box's unit. */
+  const goTo = (s) => { const t = parseAt(s); return t == null ? false : jumpTo(t); };
+
+  // the timeline's markers: units by id (the own operators and summons), marks by unit + label + tick; a new setup (the
+  // spec without its battleId) starts them again — the same setup replays the same battle
+  const tl = { sig: null, units: new Map(), marks: new Map(), seq: 0, snapTick: null, far: 0, whoKeys: '', html: '', ax: '' };
+  const allMarks = () => [...tl.marks.values()].flat();
+  tl.off = new Set((() => { try { return JSON.parse(localStorage.getItem(OFF_KEY) || '[]'); } catch { return []; } })());
+  const tlSetup = (spec) => {
+    const sig = JSON.stringify({ ...spec, battleId: null });
+    if (sig === tl.sig) return;
+    tl.sig = sig;
+    tl.units.clear(); tl.marks.clear(); tl.far = 0;
+  };
+  const tlUnit = (info) => {
+    if (!info || info.id == null || tl.units.has(info.id)) return;
+    let cat = null, name = null;
+    if (info.ownerId === myId && info.kind === 'op') {
+      const e = board.find((b) => uidOf(b) === info.uid);
+      cat = 'op'; name = nameOf(e ? recordOf(e) : data.lookup('chess', info.defId));
+    } else if (info.ownerId === myId && info.kind === 'token') {
+      const own = tl.units.get(info.summonerId);
+      cat = 'token'; name = `${nameOf(data.lookup('tokens', info.defId))}${own ? ` (${own.name})` : ''}`;
+    }
+    if (cat) tl.units.set(info.id, { id: info.id, cat, name, key: `${cat}:${info.defId}` });
+  };
+  // A batch of events carries the game time of the step that drained it, and a step at 2× / 4× runs several ticks: an
+  // event is somewhere in (the previous snapshot's tick, this batch's tick]. A mark keeps that window as lo..tick; windows
+  // of the same event from other runs narrow it (their intersection), a run stepped one tick at a time makes it exact.
+  const tlMark = (u, label, lo, hi) => {
+    const lk = `${u.id}|${label}`;
+    let list = tl.marks.get(lk);
+    if (!list) tl.marks.set(lk, (list = []));
+    const same = list.find((m) => lo <= m.tick && hi >= m.lo);
+    if (same) { same.lo = Math.max(same.lo, lo); same.tick = Math.min(same.tick, hi); return; }
+    if (list.some((m) => Math.abs(hi - m.tick) < 45)) return;   // a skill toggled again within 1.5 s
+    list.push({ id: ++tl.seq, u, label, lo, tick: hi });
+  };
+  const tlField = (field) => { for (const u of Array.isArray(field?.units) ? field.units : []) tlUnit(u); };
+  const tlSnap = (snap) => { const t = Math.round((Number(snap?.gt) || 0) * TPS); tl.snapTick = t; if (t > tl.far) tl.far = t; };
+  const tlEv = (ev) => {
+    const hi = Math.round((Number(ev?.gt) || 0) * TPS);
+    // (no snapshot yet on this field: a window as wide as a fast-forward frame)
+    const lo = Math.min(hi, tl.snapTick != null && tl.snapTick < hi ? tl.snapTick + 1 : hi - 16);
+    if (hi > tl.far) tl.far = hi;
+    for (const e of Array.isArray(ev?.ev) ? ev.ev : []) {
+      if (!Array.isArray(e)) continue;
+      if (e[0] === 'spawn') {
+        tlUnit(e[1]);
+        const u = tl.units.get(e[1]?.id);
+        if (u?.cat === 'token') tlMark(u, 'appears', lo, hi);
+      } else if (e[0] === 'skill' && e[2]) {
+        const u = tl.units.get(e[1]);
+        if (u) tlMark(u, 'skill', lo, hi);
+      }
+    }
+  };
+  const shortName = (n) => (n.length <= 12 ? n : n.split(/[\s(]/)[0]);
+  let measureCtx = null;
+  const textWidth = (s) => {
+    if (!measureCtx) {
+      measureCtx = document.createElement('canvas').getContext('2d');
+      measureCtx.font = `11px ${getComputedStyle($('tl')).fontFamily || 'sans-serif'}`;
+    }
+    return measureCtx.measureText(s).width;
+  };
+  const tlSpan = () => Math.max(60, Math.ceil((Math.max(tl.far, (runner && battleTick()) || 0, goAt ?? 0) / TPS + 5) / 15) * 15);
+  const renderWho = () => {
+    const byKey = new Map();
+    for (const u of tl.units.values()) if (!byKey.has(u.key)) byKey.set(u.key, u);
+    const keys = `${[...byKey.keys()].join(',')}|${[...tl.off].join(',')}`;
+    if (keys === tl.whoKeys) return;
+    tl.whoKeys = keys;
+    const all = [...byKey.values()];
+    $('tl-who-sum').textContent = all.length ? `${all.filter((u) => !tl.off.has(u.key)).length} of ${all.length} shown` : '(start a battle to fill the list)';
+    $('tl-units').innerHTML = [['op', 'Operators'], ['token', 'Summons']].map(([cat, title]) => {
+      const list = all.filter((u) => u.cat === cat);
+      return list.length ? `<fieldset class="is-${cat}"><legend>${title}</legend>${list.map((u) => `<label><input type="checkbox" data-key="${escHtml(u.key)}"${tl.off.has(u.key) ? '' : ' checked'}><span class="sw"></span>${escHtml(u.name)}</label>`).join('')}</fieldset>` : '';
+    }).join('');
+  };
+  $('tl-units').onchange = (e) => {
+    const k = e.target?.dataset?.key;
+    if (!k) return;
+    if (e.target.checked) tl.off.delete(k); else tl.off.add(k);
+    try { localStorage.setItem(OFF_KEY, JSON.stringify([...tl.off])); } catch { /* private mode */ }
+    renderWho();
+  };
+  const renderTl = () => {
+    const line = $('tl');
+    const W = line.clientWidth || 1;
+    const span = tlSpan() * TPS;
+    const x = (tick) => Math.round((Math.min(span, Math.max(0, tick)) / span) * W * 10) / 10;
+    const cur = runner ? battleTick() : null;
+    $('tl-done').style.width = `${cur != null ? x(cur) : 0}px`;
+    $('tl-head').hidden = cur == null;
+    if (cur != null) $('tl-head').style.left = `${x(cur)}px`;
+    const step = tlSpan() > 120 ? 30 : 15;
+    let ax = '';
+    for (let s = 0; s <= tlSpan(); s += step) ax += `<span style="left:${x(s * TPS)}px">${s} s</span>`;
+    if (ax !== tl.ax) { tl.ax = ax; $('tl-ax').innerHTML = ax; }
+    // LANES label rows, operators' marks placed first; a marker with no room on any row shows as a bare stem on the
+    // lowest (its name in the tooltip); labels measured in the line's font
+    const LANES = 4, ROW = 14, TRACK = 64;   // (TRACK: the track's top in the line, sandbox.html .jt__line / .jt__track)
+    const busy = Array.from({ length: LANES }, () => []);
+    const PRI = { op: 0, token: 1 };
+    const placed = allMarks().filter((m) => !tl.off.has(m.u.key)).sort((a, b) => PRI[a.u.cat] - PRI[b.u.cat] || a.tick - b.tick).map((m) => {
+      const text = `${shortName(m.u.name)} ${m.label}`;
+      const px = x(m.tick);
+      const half = textWidth(text) / 2 + 6;
+      // a label near either end stays inside the line (its stem still at the moment)
+      const shift = Math.max(half - px, 0) - Math.max(px + half - W, 0);
+      const lo = px + shift - half, hi = px + shift + half;
+      let lane = busy.findIndex((spans) => spans.every(([a, b]) => hi < a || lo > b));
+      const dot = lane < 0;
+      if (dot) lane = LANES - 1; else busy[lane].push([lo, hi]);
+      return { m, text, px, lane, dot, shift: dot ? 0 : shift };
+    });
+    const html = placed.sort((a, b) => b.lane - a.lane || a.px - b.px).map(({ m, text, px, lane, dot, shift }) => {
+      const top = lane * ROW;
+      return `<span class="jt__mk is-${m.u.cat}${dot ? ' is-dot' : ''}" data-id="${m.id}" data-tick="${m.tick}" style="left:${px + shift}px;top:${top}px;--stem:${TRACK - top - ROW}px;--off:${-shift}px" title="${escHtml(`${m.u.name}: ${m.label} · ${m.lo >= m.tick ? bothText(m.tick) : `between tick ${m.lo} and ${m.tick} (${(m.lo / TPS).toFixed(2)}–${(m.tick / TPS).toFixed(2)} s): a click finds the tick`} — click to jump there`)}">${dot ? '' : escHtml(text)}</span>`;
+    }).join('');
+    if (html !== tl.html) { tl.html = html; $('tl-marks').innerHTML = html; }
+    renderWho();
+  };
+  // click or drag on the line: a jump where it is let go (in seconds mode to the tenth of a second)
+  const tickAtX = (clientX) => {
+    const r = $('tl').getBoundingClientRect();
+    const t = Math.min(1, Math.max(0, (clientX - r.left) / (r.width || 1))) * tlSpan() * TPS;
+    return Math.max(1, jtUnit === 't' ? Math.round(t) : Math.round(t / 3) * 3);
+  };
+  const ghost = (clientX) => {
+    const g = $('tl-ghost');
+    if (clientX == null) { g.hidden = true; return; }
+    const t = tickAtX(clientX);
+    g.hidden = false;
+    // in the line's own CSS px (clientWidth), as the markers and the head are (renderTl): the panel is zoomed
+    // (sandbox.html .sb-body `zoom: var(--sb-zoom)`), so the on-screen width getBoundingClientRect gives is zoom × that,
+    // and a left set from it drifted right of the mouse by (zoom − 1) × the distance (the user, 2026-11-28: "why is the
+    // timeline slider offset from my mouse?")
+    g.style.left = `${(t / (tlSpan() * TPS)) * ($('tl').clientWidth || 1)}px`;
+    g.dataset.at = jtUnit === 't' ? `tick ${t}` : `${secText(t)} s`;
+  };
+  let tlDrag = null;
+  $('tl').addEventListener('pointerdown', (e) => {
+    const mk = e.target.closest?.('.jt__mk');
+    if (mk) {
+      e.preventDefault();
+      const m = allMarks().find((x) => x.id === Number(mk.dataset.id));
+      if (m) jumpToMark(m);
+      return;
+    }
+    tlDrag = e.pointerId;
+    try { $('tl').setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    ghost(e.clientX);
+  });
+  $('tl').addEventListener('pointermove', (e) => { if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null); });
+  $('tl').addEventListener('pointerup', (e) => {
+    if (tlDrag == null) return;
+    tlDrag = null;
+    ghost(null);
+    jumpTo(tickAtX(e.clientX));
+  });
+  $('tl').addEventListener('pointercancel', () => { tlDrag = null; ghost(null); });
+  $('tl').addEventListener('pointerleave', () => { if (tlDrag == null) ghost(null); });
+  const tlLoop = () => { if (!$('bar').hidden) renderTl(); requestAnimationFrame(tlLoop); };
+  renderJump();
+  requestAnimationFrame(tlLoop);
   // one button: Start combat in prep, Back to prep once a battle runs (or is over)
   let battleOver = false;
   function setFightButton() {
@@ -1543,6 +1864,7 @@ async function main() {
   sb.pause = setPause;
   sb.step = stepFrames;
   sb.tick = battleTick;
+  sb.goTo = goTo;
   sync();
   renderBonds();
   refreshPicker();
@@ -1552,7 +1874,8 @@ async function main() {
   sb.leftOut = leftOut;
   sb.season = () => (season ? season.id : DEFAULT_VERSION);
   sb.ready = true;
-  if (q.get('fight') === '1') await fight();
+  if (goAt != null) await jumpTo(goAt);
+  else if (q.get('fight') === '1') await fight();
 }
 
 main().catch((e) => { sb.error = String(e?.stack || e); status(String(e?.message || e), true); console.error(e); });
