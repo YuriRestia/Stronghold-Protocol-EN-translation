@@ -1781,7 +1781,15 @@ export class UnitView {
    * @param {{ atkInterval?: number } | null | undefined} info the spawn's UnitInfo
    */
   respawn(info) {
-    if (info) this.info = info;
+    if (info) {
+      // (fork) the sim's UnitInfo carries no outfit: keep the one the view was built with (its drawn model and the
+      // effects' outfit twins and mount points, render/vfx/wiring.js skinOfView / skinKey). Without this a spawn that
+      // came after the view was built left the body in the outfit and every later effect in the default look, at the
+      // default skin's points (泥岩 in 黑曜石: her S3 hammer blast 1.3 tiles left, at her feet)
+      const model = this.info?.model;
+      this.info = info;
+      if (this.info.model == null && model != null && info.side !== 'enemy') this.info.model = model;
+    }
     this.rateSeen = false;
     this.atkSeen = false;
     this.atkKnown = Number.isFinite(Number(this.info && this.info.atkInterval)) && Number(this.info.atkInterval) > 0;

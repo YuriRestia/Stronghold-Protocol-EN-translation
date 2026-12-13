@@ -147,6 +147,18 @@ test('泥岩 S3: Skill_2_Begin → Skill_2_Sleep through the dormancy → Skill_
   }
 });
 
+test('a spawn after the view was built keeps its outfit (黑曜石: her effects stay her outfit\'s, at its own points)', async () => {
+  const v = new UnitView(fakeViewCtx(fake.P, { assets: store(), cam, outfitOf: () => `${ID}@ambienceSynesthesia#2` }),
+    { id: 1, uid: 1, side: 'ally', kind: 'op', defId: 'chess_char_4_18_a', spine: ID, tier: 4, x: 4, y: 9, maxHp: 4000, dir: 'RIGHT', skillIndex: 2 });
+  assert.equal(v.info.model, `${ID}@ambienceSynesthesia#2`);
+  // the sim's UnitInfo of the spawn names no outfit
+  v.respawn({ id: 1, uid: 1, side: 'ally', kind: 'op', defId: 'chess_char_4_18_a', spine: ID, x: 4, y: 9, maxHp: 4000, atkInterval: 1.6 });
+  assert.equal(v.info.model, `${ID}@ambienceSynesthesia#2`, 'the outfit stays (was dropped: default effects at the default skin\'s points)');
+  const e = new UnitView(fakeViewCtx(fake.P, { assets: store(), cam }), { id: 2, side: 'enemy', kind: 'enemy', defId: 'enemy_1007_slime', x: 1, y: 1, maxHp: 10 });
+  e.respawn({ id: 2, side: 'enemy', kind: 'enemy', defId: 'enemy_1007_slime', x: 1, y: 1, maxHp: 10 });
+  assert.equal(e.info.model, undefined, 'an enemy gains none');
+});
+
 test('泥岩 S3: the slow aura\'s buff is a state buff (buff_sluggish on the slowed enemies); the wake rings p_skill_rockboost', () => {
   assert.equal(STATE_BUFFS['mudrok_s_3[slow]'], true);
   const u = assets.audio.sfx.units[ID];

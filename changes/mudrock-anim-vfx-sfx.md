@@ -6,6 +6,7 @@
 - Skill 2 now plays its hammer slam. Before, it played the start of her Skill 3 curl. Skill 1 plays no animation of its own, as in the game. Before, it played the Skill 2 slam.
 - Skill 3's glow now appears when she wakes and lasts the rest of the skill. Her ground ring shows only while she sleeps. Enemies slowed by her sleep now show the slow effect. Before, the glow and ring started at the cast, the ring stayed after she woke, and the slow showed nothing.
 - Her wake-up now has its sound [src: docs/design/client.md §Skill-mode sound and delayed models].
+- An operator in an outfit could lose the outfit's effects partway into a battle: her body kept the outfit, but her effects switched to the default look and appeared in the wrong places. Mudrock in Obsidian, for example, had her Skill 3 hammer blast land at her feet, 1.3 tiles to her left. Her effects now stay in her outfit's look, at her outfit's own points.
 
 Kind: player
 
