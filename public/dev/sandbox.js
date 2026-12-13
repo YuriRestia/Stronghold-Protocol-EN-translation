@@ -1403,7 +1403,7 @@ async function main() {
     if (!st) return;
     const fx = st.officialFx;
     $('perf').textContent = `${Math.round(st.fps)} fps · ${st.units} units · ${st.spineGpu ? 'GPU skinning' : 'pixi-spine (CPU)'}`
-      + (fx ? ` · effects ${fx.effects}, particles ${fx.particles}${fx.crowded ? `, crowd budget on (${fx.merged} merged)` : ''}` : '');
+      + (fx ? ` · effects ${fx.effects}, particles ${fx.particles}` : '');
   }, 1000);
   // Sakiko's notes: her official projectile prefabs or our fallback (render/fx/notes.js) — from the next note launched
   $('note-ours').onchange = () => { sync(); view.setSettings(settings()); };

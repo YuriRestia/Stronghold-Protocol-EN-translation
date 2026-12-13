@@ -2138,12 +2138,6 @@ export async function createFieldView(host, options = {}) {
     for (const v of views.values()) if (v.actor && v.actor.clipped && v.alive !== false) n++;
     return settings.quality === 'high' && n <= 1;
   }
-  // the official effects' crowd budget counts the animated units (render/vfx/system.js setCrowd)
-  function countCrowd() {
-    let n = 0;
-    for (const v of views.values()) if (v.actor && v.spineReady) n++;
-    ofx.setCrowd(n);
-  }
   function frame() {
     if (destroyed) return;
     const now = performance.now();
@@ -2178,7 +2172,7 @@ export async function createFieldView(host, options = {}) {
     stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
     prefetchFx(now);
     if (frameNo % 30 === 1) {
-      countCrowd(); clipAllowed = pickClipping();
+      clipAllowed = pickClipping();
       culledCount = 0;
       for (const v of views.values()) if (v.culled) culledCount++;
       for (const v of penViews.values()) if (v.culled) culledCount++;
