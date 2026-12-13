@@ -172,6 +172,27 @@ test('a cast plays the clip from its first frame when it is rendered, toward its
   assert.deepEqual(H.calls.at(-1), ['cast', 0.4, 0.02, 'arrow', 9], 'rendered 0.02 s late: that far into the clip');
 });
 
+test('(fork) on one clock (prevT: the sandbox) a cast rendered late is placed at its age at the last frame, not counted twice', () => {
+  // the frame's unit update then ages it by renderT − prevT: a frame step of one tick (1.0 → 1.0333) shows the cast at
+  // 1/30 s, as 0.1× play does — before, it was placed at 1/30 and aged again: one tick ahead (Dev 137)
+  const H = harness();
+  H.queue.push([1.0167, ['atkCast', 1, 0.4, 9]]);
+  H.look.run(H.interp, 1.0, 0.9667);
+  H.look.run(H.interp, 1.0333, 1.0);
+  assert.deepEqual(H.calls, [['cast', 0.4, 0, 'none', 9]], 'started within the step: from frame 0, the step ages it');
+  H.actor.wound = false;
+  H.queue.push([2.0, ['atkCast', 1, 0.4, 9]]);
+  H.look.run(H.interp, 1.99, 1.98);   // seen ahead in the buffer
+  H.look.run(H.interp, 2.05, 2.03);
+  assert.deepEqual(H.calls.at(-1), ['cast', 0.4, 0.03, 'none', 9], 'its age at the last frame (2.03), the update adds the rest');
+  // without prevT (the match): its age now, as before
+  H.actor.wound = false;
+  H.queue.push([3.0, ['atkCast', 1, 0.4, 9]]);
+  H.look.run(H.interp, 2.99);
+  H.look.run(H.interp, 3.05);
+  assert.deepEqual(H.calls.at(-1), ['cast', 0.4, 0.05, 'none', 9]);
+});
+
 test('a hit in sight before its cast start is rendered (the 0.2 s local look-ahead) winds nothing up: the cast plays it', () => {
   const H = harness();
   H.queue.push([1.0, ['atkCast', 1, 0.15, 9]], [1.15, ['atk', 1, 9, 'arrow']]);

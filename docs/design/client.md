@@ -159,13 +159,11 @@ alone (§37.124).
 
 A clip that paints every slot with one colour key of white at alpha 0, on a skeleton whose setup pose is opaque and that still has another clip, is drawn at the setup alpha (`render/spine.js restoreFlatHiddenAlpha`, before the mesh is built). 卡尔顿 (`token_10073_morphs_ghost`) is the extracted case: Idle, Attack, Start and Die are that key on all 31 slots, Default (duration 0) is already opaque, and the bone curves still move. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes output alpha as texture alpha times vertex alpha, and the Front renderer has `pmaVertexColors` on, so those keys would upload a zero vertex colour and the body would draw no pixels; a blocking summon nobody can see is no use, so (upstream round 96) it is drawn at the setup alpha. (fork, 2026-12-12) In the game that model really draws nothing: the client's Spine runtime applies those keys as written (CN GameAssembly.dll `SkeletonBinary.ReadAnimation` RVA 0x64415F0, `ColorTimeline.Apply` RVA 0x642F970) and the token's SpineAnimator plays Idle, Attack and Start (CN btl_pfb_tokens_6, `DefaultSkin._animations`); `SpineAnimator._ResetSetAlphaInFirstFrame` (MoveNext RVA 0x64E790) only writes the whole skeleton's `Skeleton.a`. Its body is an effect: the token's common ability `PassiveBuffAbility` holds `morphs_ghost_t_1[guard]`, whose `overrideEffectKey` `token_10073_morphs_ghost_01` is a looping, owner-held prefab of sprite-sheet ghosts (`fx_allow_1024_object_morphs_01`); its `SwitchableMultiEffectByBuffStackCnt` swaps it for `_02` (two ghosts) at one stack of Morpheus's `morphs_t_1[upgrade]` and `_03` (three) from two — a count the game never reaches: that buff is STACK with `maxStackCnt` 1 (kits/ops/op-morphs.js `MAX_STACKS`), so `_03` stays unused —, pausing the original and playing `morphs_ghost_start_01` at each change, read every 0.2 s (CN btl_pfb_fx_token_3; GameAssembly `_UpdateEffectWithBuffStackCnt` RVA 0x12D2370). The talents runtime plays that loop (`render/vfx/talentfx.js`: `_stackSwap` by the count op-morphs.js puts on b.snap `fxs`, `morphs_t_1[upgrade]` with the count as its look), and while it plays the model is posed but not drawn (`render/units.js bodyOff`: the actor's `flatHidden` mark and the view's `officialBody`); the setup alpha stays the fallback with 官方特效 off or the effects not installed. Its death: the prefab's Character `_useSpecificDeadAnim` 1 plays the animator's Die key — `Default`, 0 s — and sets the recycle delay to that clip's length, and the death colour tween runs only without that flag (GameAssembly `DeadState.OnEnter` RVA 0xAE12D0, `_PlayAnimation` RVA 0xAE1610), so the 卡尔顿 is gone at once and only its `_deadEffect` `morphs_ghost_start_01` shows; a view that died with its model given way (`deadBodyOff`) stays hidden and leaves on the next frame. A one-slot model is left alone (战术锚点's Idle hides its only attachment and the manifest plays Default). A slot born transparent, and a real fade (two keys, or one form such as `enemy_1269_nhfly` Die_2), stay as authored.
 
-(fork, 2026-12-13) Clip crossfades: a model whose official crossfade has been read from the client blends every clip
-change by it (`render/spine.js OFFICIAL_MODEL_MIX`, by the skeleton file's name; the client's battle SpineAnimator
-passes no mix of its own), the others by the fork's fixed blends (`defaultMix` 0.12, 0.05–0.15 per call). 锏 (her
-default model and her outfit): 0 — her Skill_3_Begin (0.267 s) plays out and Skill_3_Loop hides her body as the
-slashes start; the 0.12 s blend had started the Loop 0.117 s early, before any slash [src: official CN
-chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets: defaultMix 0, no pairs]. Reading
-every model's crossfade is the parked per-model mix task.
+(fork, 2026-12-13) Clip crossfades come from each model's official data: the paragraph after the enemy attack cast
+below. 锏 (her default model and her outfit) is one of the models that cut (0): her Skill_3_Begin (0.267 s) plays out
+and Skill_3_Loop hides her body as the slashes start; the fork's 0.12 s blend had started the Loop 0.117 s early,
+before any slash [src: official CN chararts/char_4116_blkkgt.ab and skinpack/char_4116_blkkgt.ab SkeletonDataAssets:
+defaultMix 0, no pairs; data/spine-mix.json].
 
 Enemy skill clips (§35.19, §35.48): a sim ['cast', id, slot] swaps the unit's `skill` role to its slot's clip
 (`anims.skills[slot]`, `UnitView.setSkillSlot`), which the SKILL anim code right after plays. A slot marked `strike` is an
@@ -190,6 +188,27 @@ frame until rest or the next cast, as the official enemy prefabs play their atta
 SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into its wind-up frames at the end of each
 attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
 `SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
+
+(fork, 2026-12-13) Clip crossfades are the model's own (`render/spinemix.js`, `data/spine-mix.json`). The client blends
+two clips of a model by its SkeletonDataAsset: `defaultMix` and the pair table (`fromAnimation` / `toAnimation` /
+`duration`); its battle SpineAnimator passes no time of its own — PlayAnimation sets clips through
+SkeletonAnimation.AnimationName / AnimationState.SetAnimation, and AnimationState.NewTrackEntry takes the pair's time,
+else defaultMix [src: CN GameAssembly.dll 2026-11-24 RVA 0x645F30, 0x642A8A0]. Most models cut (defaultMix 0), some
+blend 0.1 or 0.2 s, a few have pairs (陈's Front Skill_3 → Skill_End_3 at 0; her Back has none: a face's model is read
+from the battle prefab's Front / Back renderer). `tools/local-extract/spine_mix.py` writes every manifest model's
+values from the local client, keyed by the skeleton's stem plus `/front` / `/back` (`mixKey`); the field view loads the
+table with the manifests (`loadSpineMix`), and `SpineActor` puts it into its AnimationStateData (`applyMix`) and drops
+the fork's fixed blends (0.12 default, 0.05–0.15 per call) for that model; `mix: 0` stays a cut (the deploy clip, the
+re-pose of `syncFormPose`). A model the table does not list (a plugin's, one added after the last run, or a load that
+failed) keeps the fork's blends. Not reproduced: a prefab's `CustomMixAnimSetting` (SpineAnimator `_mixSettings`) plays
+an in-between clip between two named clips (SetAnimation of the mix clip, then AddAnimation of the target:
+TryApplyCustomMixAnimSettings RVA 0x647830): 314 battle prefab objects carry such settings — operators' DefaultSkin
+(Nearl the Radiant Knight's Idle → Attack_Loop through Attack_Begin), outfits, summons, enemies (take-off / land) —
+[src: `spine_mix.py --report`, CN client 2026-11-24]; the fork's own begin / end roles play many of those clips
+[unverified]. The
+crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) runs only for a model on the fork's blends: the
+client has none, and the models it was written for (伊内丝 and both her outfits) cut between clips officially
+(defaultMix 0) [src: data/spine-mix.json char_4087_ines*] (user, 2026-12-13: "ok, do it").
 
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
@@ -273,11 +292,41 @@ history and the open points: DESIGN §32.14.25.
   from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
   loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
-  0.25 s), so the effects follow the game speed and stop with a paused or stalled battle.
+  0.25 s), so the effects follow the game speed and stop with a paused or stalled battle. (fork, 2026-12-13) The
+  effects step once the frame's units, the pen and the leader are posed (`frameBody` holds the step in `ofxStep` until
+  after their `update`): an effect on a bone or a mount point is placed where the model draws that bone in the same
+  frame, as the client's FollowMountPoint follows in LateUpdate [src: CN dump.cs FollowMountPoint.LateUpdate RVA
+  0x12B49A0]. Stepped first, as before, it read the bones of the frame before and trailed a fast-moving bone by one
+  frame. The same single step, moved: no work added (`test/render/vfx-follow.test.js`). (fork, 2026-12-13) In the dev
+  sandbox (`setLocalFeed({ oneClock: true })`) and while it is frozen (pause, frame step) the units' Spine clips step by
+  that same advance, at every speed: before, they stepped by frame time × the estimated rate, and at 0.1× they drifted
+  from the effects (up to 0.113 game s against a frame step of the same ticks [src: crew-docs/sandbox-slowmo-clock/report.md]). A frame step shows a new tick in two frames
+  (`frozenStepT`: `STEP_EDGE` 1 ms short of it, then on it), and a cast rendered late is placed at its age at the last
+  frame (`windup.js windCasts` `prevT`), so what the tick starts is not aged by the whole step: a step and 0.1× play show
+  the same clip time within 0.0004 game s [src: crew-docs/sandbox-slowmo-clock/report.md]. Matches keep frame time × rate.
+- **Camera shake** (fork, 2026-12-13, `render/app/shake.js`). The client shakes the battle camera from a buff
+  template's `ShakeCamera` action: CameraController.ShakeCamera completes the running tween and starts DOTween's
+  DOShakePosition on the camera (duration, strength along the camera's own axes, vibrato, randomness, fade out)
+  [src: CN dump.cs Nodes.ShakeCamera; CN GameAssembly.dll CameraController.ShakeCamera RVA 0x6F61C0]. `shakePath` is
+  that tween's path read from the client's DOTween (vibrato × duration waypoints, each turned back about 180°,
+  shrinking to the start, later segments longer, linear) [src: CN GameAssembly.dll DOTween.Shake RVA 0x44EB870,
+  SpecialPluginsUtils.SetShake / SetCameraShakePosition RVA 0x451CB40 / 0x451C530]. Of the client's nine templates
+  with that action only Bishop Quintus's (`enemy_1521_dslily`) are cast by a unit of ours: Rockfall and its forms
+  shake 1 s at (0.05, 0.15), Doom 5 s at (0.1, 0.1), vibrato 25, randomness 0.15 (`SKILL_SHAKES`; their BuffToOwner
+  buffs at ON_SPELL_ON) [src: CN battle/enm_pfb_18.ab, config/buff_template_holder.ab]; the shake starts with the
+  skill's 'cast' event. Each frame the offset moves `cam`'s eye and target along its right / up / forward axes right
+  after the camera flight's step and before the board, the models and the effects are placed with it, and is taken
+  back at the next frame's start unless the camera was set anew; it runs on the effects' clock (`fxClock`)
+  [unverified: DOTween's scaled update]. (`test/render/camera-shake.test.js`)
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those
   the client sorts before the units — a lower sorting layer, or the Default layer with a negative order: DESIGN §33.6
   — under the units) and `vfxOver` (the rest, over the units and the procedural fx), drawn with raw WebGL2 in Pixi's
-  context
+  context. (fork, 2026-12-13) A deviation kept for performance: the client sorts an order-0 renderer on the Default
+  layer at the units' `Transparent` queue by distance with them (the units' Spine renderers: Default layer, order 0,
+  Skeleton-AlphaSplit's QUEUE=Transparent [src: CN chararts/char_1040_blaze2.ab; battle/enm_pfb_18.ab: the huge
+  bosses' renderers alike]), so such an effect on a back-row unit is covered by the units in front of it; here it
+  draws over every unit. Drawing it among the units would take an effect pass per depth, and each pass flushes the
+  GPU-drawn units' batch (`render/spinegpu.js` DATA_RING 8: one ring texture a flush)
   (`gl.js FxGL`; Pixi's state is reset after the pass) and the board's camera: `system.js unityViewProj` maps the
   Unity battle frame (board frame through C = diag(1, 1, −1) about the centre (10, 9)) through `projection.js`'s
   camera, pixel for pixel. The entries of every live effect are sorted as Unity sorts them (sorting layer, order,

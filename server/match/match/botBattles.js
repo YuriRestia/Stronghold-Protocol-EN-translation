@@ -71,7 +71,7 @@ export class MatchBotBattles {
     return strikes;
   }
 
-  /** Send the field to the next executor; with nobody left it gets a synthetic result (no kills, no leaks). */
+  /** Send the field to the next executor; with nobody left it gets a synthetic result (no kills, no leaks, not perfect). */
   _assignBotHost(f) {
     const bossLike = f.kind === 'boss' || f.kind === 'hidden';
     if (!bossLike && f.botTried && f.botTried.size >= BOT_FIELD_MAX_EXECUTORS) { this._botBattleGiveUp(f, `${f.botTried.size} browsers tried`); return; }
@@ -140,6 +140,10 @@ export class MatchBotBattles {
     f.mode = 'server';
     f.executor = null;
     f.result = syntheticResult(f.players, { ...(bossLike ? { bossBy: f.bossBy } : {}), time: this._fieldElapsed(f) });
+    // (fork, player report 2026-12-09) nobody ran it: no leaks, so no LP lost (Part F decision 6), but no perfect round either.
+    // Marked perfect, a bot whose real board leaked everything became a 联防 helper (unite.js planUnite) and earned perfect
+    // payouts. A boss field's synthetic result is already never perfect (bossRounds.js `!res.synthetic`).
+    if (!bossLike) for (const pp of Object.values(f.result.perPlayer)) pp.perfect = false;
     f.resultSource = 'none';
     // in a callback of its own: this can run inside _launch, with the fields after this one still to start
     this.later(0, () => { this._fieldDone(f); if (bossLike) this._checkFinalEnd(); });

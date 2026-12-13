@@ -481,8 +481,16 @@ def skin_replace_pairs(ab_root, cabs, log=lambda _m: None):
     return out
 
 
-def f6(v):
-    """JSON-safe number: 6 significant digits, -0 → 0; NaN / ±inf → None."""
+_F32 = struct.Struct('<f')
+
+
+def f32(v):
+    """JSON-safe number, exact at the client's precision: the shortest decimal that reads back as the same float32
+    (6 to 9 significant digits), -0 → 0, |x| < 1e-12 → 0; NaN / ±inf → None. Unity serializes its floats as float32,
+    so a value read from a bundle comes out exactly (Math.fround(json) is the client's float); a value the extractor
+    computes (a gradient time ÷ 65535, a baked transform) is rounded to float32 first, the precision the client
+    computes it at. (fork, 2026-12-13) Until then 6 significant digits: the client's ⅓ (0.33333334) came out 0.333333,
+    so a texture-sheet frame the client puts on a whole tile (⅓ × 6 = 2) floored one tile short."""
     if isinstance(v, bool):
         return v
     if isinstance(v, int):
@@ -495,8 +503,21 @@ def f6(v):
         return None
     if abs(x) < 1e-12:
         return 0
-    y = float(f'{x:.6g}')
+    try:
+        x32 = _F32.unpack(_F32.pack(x))[0]
+    except OverflowError:  # past float32's range: no client float; keep the double as it is
+        return int(x) if x.is_integer() and abs(x) < 1e15 else x
+    # 6 digits first: below that %g already drops the trailing zeros, so a shorter decimal that round-trips is found
+    # here too (float32 has ~7.2 digits, so its 6-digit rounding is that shorter decimal); 9 always round-trips
+    for p in (6, 7, 8, 9):
+        y = float(f'{x32:.{p}g}')
+        if _F32.unpack(_F32.pack(y))[0] == x32:
+            break
     return int(y) if y.is_integer() and abs(y) < 1e15 else y
+
+
+# the old name, kept for the many call sites (and open branches that add more)
+f6 = f32
 
 
 def enc_keys(curve):
