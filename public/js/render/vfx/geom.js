@@ -342,14 +342,16 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
         let rx0, rx1, rx2, ry0, ry1, ry2;
         const tx = ps.rx[i], ty = ps.ry[i];
         if ((tx || ty) && align !== 'horizontal' && align !== 'vertical') {
-          // (fork, 2026-12-13) a particle turned in 3D (3D start rotation, rotation over lifetime per axis): Unity turns a
-          // billboard by all three angles, not by its roll alone [src: Unity 2021.3 Scripting API
-          // ParticleSystem.MainModule.startRotation3D — its example turns a billboard by X / Y / Z]. The quad turns in
-          // its alignment frame (X, Y, N = X × Y) by the Euler rotation of the negated angles, the roll's sign above
-          // (ROLL_SIGN) for all three; a mirrored effect reflects Y and Z. With the X / Y rotation dropped, 锏 S3's
-          // afterimages (blkkgt_skill_03_start_01 `shadow`: Y 90°, Z 90°) lay sideways on the ground where the client
-          // stands them upright (the user's reference footage, 2026-12-13); the negated set is the one of the
-          // conventions tried that stands them head up.
+          // (fork, 2026-12-13) a particle turned in 3D (3D start rotation, rotation over lifetime per axis): the client's
+          // engine turns a billboard by all three angles, not by its roll alone. It negates the three angles and builds
+          // R = Ry · Rx · Rz (Unity's Euler order), and the quad's axes are the alignment frame times R's first two
+          // columns [src: official UnityPlayer.dll 2021.3.39 game build with its UnityPlayer.pdb:
+          // GenerateParticleGeometry<0,0,1,*> → ParticleGeomBillboard<1> (RVA 0xeb2750): xorps −0 on rx / ry / rz, the
+          // sin / cos products m00 = cy·cz + sx·sy·sz … m22 = cx·cy, then frame · (m00, m10, m20) / (m01, m11, m21)].
+          // Here the quad turns in its alignment frame (X, Y, N = X × Y, built in the Unity frame) by quatEuler of the
+          // negated angles (ROLL_SIGN), the same matrix; a mirrored effect reflects Y and Z. With the X / Y rotation
+          // dropped, 锏 S3's afterimages (blkkgt_skill_03_start_01 `shadow`: Y 90°, Z 90°) lay sideways where the
+          // client draws them head first along each slash (the user's reference footage, 2026-12-13).
           const NX = X1 * Y2 - X2 * Y1, NY = X2 * Y0 - X0 * Y2, NZ = X0 * Y1 - X1 * Y0;
           quatEuler(ROLL_SIGN * tx * DEG_R, ROLL_SIGN * ty * mirror * DEG_R, a * DEG_R, _q);
           const qx = _q[0], qy = _q[1], qz = _q[2], qw = _q[3];

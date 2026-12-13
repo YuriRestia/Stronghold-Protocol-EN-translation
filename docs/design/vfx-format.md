@@ -414,9 +414,10 @@ rate-over-distance), `useUnscaledTime`, `autoRandomSeed`, `randomSeed`.
 particles clockwise on screen for positive angles, the opposite of a Transform's Z rotation (**assumed**: Unity's
 behaviour, which no data of the client confirms; the transform-driven spins such as `buff_stun`'s are clips, §33.10) —;
 (fork, 2026-12-13) with an X or Y rotation (3D start rotation, rotation over lifetime per axis) a billboard turns by all
-three angles, as Unity turns one [src: Unity 2021.3 Scripting API ParticleSystem.MainModule.startRotation3D, whose
-example turns a billboard by X / Y / Z]: geom.js turns the quad in its alignment frame (X, Y, X × Y) by the Euler
-rotation of the negated angles (the roll's sign for all three; a mirrored effect reflects Y and Z), built on the CPU
+three angles, as the client's engine turns one [src: official UnityPlayer.dll 2021.3.39 game build with its
+UnityPlayer.pdb: ParticleGeomBillboard<1>, RVA 0xeb2750 — the three angles negated, R = Ry · Rx · Rz, the quad's axes
+the alignment frame times R's first two columns]: geom.js turns the quad in its alignment frame (X, Y, X × Y) by the
+Euler rotation of the negated angles (the roll's sign for all three; a mirrored effect reflects Y and Z), built on the CPU
 (gpuparticles.js leaves such systems out). Before, X / Y were dropped: 锏 S3's afterimages lay sideways on the ground
 where the user's reference footage shows them upright. 1,066 systems of 494 prefabs of the used set turn so [src:
 work count of the extracted prefabs, 2026-12-13] —,
