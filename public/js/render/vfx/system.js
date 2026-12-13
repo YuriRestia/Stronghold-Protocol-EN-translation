@@ -17,10 +17,9 @@
 // capped per tier (MAX_EFFECTS) and so is the sum of live particles (MAX_PARTICLES): past it, new one-shot effects are
 // skipped (loops and projectiles still start). A prefab not loaded yet starts when it arrives if that is within
 // LATE_START s (else a one-shot is dropped); the battle's units preload their effects at the prep → battle switch.
-// (fork) Crowd budget: the field view reports its animated units (setCrowd, render/app.js). Past CROWD_UNITS — a
-// Grand Alliance relay field, a big boss fight — a one-shot that repeats on the same unit within CROWD_MERGE_S plays
-// once (the first one stands for both: an Agile stack's fast hits on one target), and new one-shots stop at
-// CROWD_PARTICLES live particles instead of MAX_PARTICLES. Loops, projectiles and other important effects never wait.
+// (fork, 2026-12-13) No crowd budget: a crowded field (an 80-enemy relay) plays every hit up to the tier caps — the
+// budget that skipped one-shots past 60 units and 1,200 particles cost 0.1–0.2 ms a frame to lift once particles drew
+// on the GPU (docs/history/0.3.4.md §37.127).
 // Effects never touch the sim: they only read the views (render/vfx/wiring.js).
 
 import { FxLibrary } from './library.js';
@@ -32,12 +31,6 @@ import { mat4, mat4Mul } from './math.js';
 export const TIERS = Object.freeze(['off', 'lite', 'full']);
 export const MAX_EFFECTS = Object.freeze({ lite: 90, full: 220 });
 export const MAX_PARTICLES = Object.freeze({ lite: 2500, full: 6000 });
-/** (fork) Animated units on the field from which the crowd budget applies. */
-export const CROWD_UNITS = 60;
-/** (fork) Live particles past which a crowded field starts no new one-shot. */
-export const CROWD_PARTICLES = Object.freeze({ lite: 800, full: 1200 });
-/** (fork) Battle seconds in which a crowded field plays a one-shot only once per unit it lands on. */
-export const CROWD_MERGE_S = 0.1;
 /** Battle seconds a pending one-shot may start late (its prefab still loading) before it is dropped. */
 export const LATE_START = 0.6;
 /** Finished instances kept per prefab for reuse (at most; `_preloadCnt` sets the share of each). */
@@ -50,6 +43,8 @@ export const LOOP_TTL = 8;
 export const WARM_MS = 2;
 
 /** Unity battle frame → board frame (x + 10, y + 9, −z) as a column-major matrix. */
+/** (fork) An outfit twin's base key (`mudrok_buff_03_start_wild#10` → `mudrok_buff_03_start`), else the key. */
+const twinBase = (k) => String(k || '').replace(/_[a-z0-9]+#\d+$/, '');
 const U2B = (() => { const m = mat4(); m[10] = -1; m[12] = 10; m[13] = 9; return m; })();
 
 /**
@@ -135,6 +130,8 @@ export class OfficialFx {
     this.glr = null;
     /** (fork) (key) => void at every spawn of a known effect, before the caps (render/app.js: audio.js fxKey) */
     this.onSpawn = null;
+    // (fork, 2026-12-13) (projectile key, shooter id) → its hit sound (render/app.js → audio.js projectileHit)
+    this.onProjectileHit = null;
     this.unsupported = false;
     this.tier = TIERS.includes(ctx.tier) ? ctx.tier : 'off';
     this.effects = [];
@@ -150,9 +147,6 @@ export class OfficialFx {
     this.needDepth = false;
     this.particles = 0;
     this.dropped = 0;
-    this.crowded = false;
-    this.merged = 0;
-    this.recent = new Map();   // (fork) key → [{ owner, t, handle }] of a crowded field's latest one-shots (CROWD_MERGE_S)
     this.hfSig = null;
     this.paused = false;
     this.vpB = mat4(); this.vpU = mat4();
@@ -180,27 +174,6 @@ export class OfficialFx {
 
   get lite() { return this.tier === 'lite'; }
 
-  /** (fork) The field's animated units (render/app.js, every 30 frames): the crowd budget applies past CROWD_UNITS. */
-  setCrowd(n) {
-    const on = n > CROWD_UNITS;
-    if (on === this.crowded) return;
-    this.crowded = on;
-    this.recent.clear();
-  }
-
-  /** (fork) A crowded field's one-shot `k` on `owner` already started within CROWD_MERGE_S: its handle, else null. */
-  _merge(k, owner, handle) {
-    const now = this.time;
-    let list = this.recent.get(k);
-    if (list) {
-      for (let i = list.length - 1; i >= 0; i--) if (now - list[i].t > CROWD_MERGE_S || now < list[i].t) list.splice(i, 1);
-      const hit = list.find((e) => e.owner === owner && !e.handle.cancelled);
-      if (hit) return hit.handle;
-    } else this.recent.set(k, list = []);
-    if (handle) list.push({ owner, t: now, handle });
-    return null;
-  }
-
   setTier(t) {
     const tier = TIERS.includes(t) ? t : 'off';
     if (tier === this.tier) return;
@@ -214,7 +187,8 @@ export class OfficialFx {
   /**
    * Start an effect. place: { pos (Unity), yaw, pitch, mirror, groundZ }; opts: { loop?: boolean (keep pending until
    * it loads), important?: boolean, seed?: number, track?: fn, onFinish?: fn, data?: any, skip?: s to start it in,
-   * owner?: the unit it plays on (PauseAnotherEffect pauses by it) }.
+   * owner?: the unit it plays on (PauseAnotherEffect pauses by it), clientDelay?: false (the whole effect waits its
+   * `_delayToPlay`; by default only its own particle system does, as the client's: Effect.holdParticles) }.
    * Returns a handle (its `effect` is null until the prefab is loaded) or null when off / absent / over the caps.
    */
   spawn(key, place, opts = {}) {
@@ -228,15 +202,8 @@ export class OfficialFx {
     const important = !!opts.loop || !!opts.important;
     // [ASSUMED] Author loops never bypass tier budgets; pending plugin loads also count toward 128 instances.
     if (k.startsWith('plugin:') && (this.effects.length + this.pending.length >= Math.min(128, lim) || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
-    const crowd = this.crowded && !important && opts.owner != null;
-    if (crowd) {
-      const same = this._merge(k, opts.owner, null);
-      if (same) { this.merged++; return same; }
-    }
-    const maxParts = this.crowded ? CROWD_PARTICLES[this.tier] || 1200 : MAX_PARTICLES[this.tier] || 5000;
-    if (!important && (this.effects.length >= lim || this.particles >= maxParts)) { this.dropped++; return null; }
+    if (!important && (this.effects.length >= lim || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
     const handle = new FxHandle(this, k, place, opts);
-    if (crowd) this._merge(k, opts.owner, handle);
     const def = this.lib.def(k);
     if (def) handle._start(def);
     else if (def === null && this.lib.defs.has(k)) return null; // known absent
@@ -305,7 +272,10 @@ export class OfficialFx {
     for (const p of pausers) {
       for (const q of p.def.pauses) {
         if (p.time < q.delay) continue;
-        for (const fx of this.effects) if (fx !== p && fx.owner === p.owner && fx.def.key === q.key) fx.pausedBy = true;
+        // (fork, 2026-12-13) an outfit's twin (`<key>_<outfit>#<n>`) answers to its base key: the twins' pause lists name
+        // the base keys (泥岩's mudrok_buff_01_start_wild#10 → mudrok_buff_02_start / _03_start [src: index.json prefabs,
+        // PauseAnotherEffect `_effect`]), so an outfit drew every shield layer at once
+        for (const fx of this.effects) if (fx !== p && fx.owner === p.owner && (fx.def.key === q.key || twinBase(fx.def.key) === q.key)) fx.pausedBy = true;
       }
     }
   }
@@ -330,7 +300,8 @@ export class OfficialFx {
       };
       for (let i = 0; i < def.n; i++) {
         const r = def.psr[i];
-        if (r && r.enabled && r.mode !== 'none') { add(r.mode === 'mesh' ? 'mesh' : 'quad', r.mats[0]); if (def.ps[i]?.trail) add('strip', r.mats[1]); }
+        // render mode None: no particle program, its trails' strip still (effect.js gather)
+        if (r && r.enabled) { if (r.mode !== 'none') add(r.mode === 'mesh' ? 'mesh' : 'quad', r.mats[0]); if (def.ps[i]?.trail) add('strip', r.mats[1]); }
         for (const x of [def.mesh[i]]) if (x) for (const mi of x.mats) add('mesh', mi);
         for (const x of [def.skinned[i], def.trail[i], def.line[i]]) if (x) for (const mi of x.mats) add('strip', mi);
       }
@@ -399,7 +370,6 @@ export class OfficialFx {
     this.effects.length = 0;
     for (const h of this.pending) h.cancelled = true;
     this.pending.length = 0;
-    this.recent.clear();
     for (const bucket of this.unitBack.values()) if (!bucket.container.destroyed) bucket.container.destroy();
     this.unitBack.clear();
     this.items.ground.length = 0;
@@ -441,6 +411,12 @@ export class OfficialFx {
     const basis = cameraBasis(cam.tilt, this.camU, H, 2 * Math.atan(H / 2 / Math.max(1e-6, cam.scale * cam.dist)));
     const fd = this.fd;
     fd.reset();
+    // (fork, 2026-12-13) billboard particles expanded on the GPU (gpuparticles.js) where the GL can; `gpuParticles`
+    // false (app.js settings.gpuParticles, dev) keeps every one on the CPU
+    // (the expansion program builds in the background: the CPU path until it is ready; also inside a Pixi scissor mask,
+    // whose box the pass could not restore without asking GL)
+    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ready())
+      && !(renderer.scissor && renderer.scissor.getStackLength && renderer.scissor.getStackLength() > 0);
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
@@ -468,8 +444,24 @@ export class OfficialFx {
       }
       list.length = w;
     }
+    // the GPU-expanded quads ('gquad', never merged with CPU-built ones) follow the CPU-built quads in the instance
+    // texture: their records are rendered there (gl.js upload)
+    if (fd.ng) {
+      const base = fd.nq;
+      for (const list of lists) for (const e of list) if (e.kind === 'gquad') { e.first += base; e.kind = 'quad'; }
+    }
     this.needDepth = depth;
-    this.glr.upload(fd);
+    let host = null;
+    if (fd.ng) {
+      // the target the particle pass restores, from Pixi's own state (no gl.getParameter: gpuparticles.js run)
+      const fbs = renderer.framebuffer, cur = fbs && fbs.current, v = fbs && fbs.viewport;
+      host = {
+        fb: cur ? cur.glFramebuffers?.[renderer.CONTEXT_UID]?.framebuffer || null : null,
+        vp: v ? [v.x, v.y, v.width, v.height] : [0, 0, renderer.gl.drawingBufferWidth, renderer.gl.drawingBufferHeight],
+        stencil: !!(renderer.stencil && renderer.stencil.getStackLength && renderer.stencil.getStackLength() > 0),
+      };
+    }
+    this.glr.upload(fd, basis, host);
   }
 
   /** Draw one pass from inside Pixi's render (see the header). */
@@ -485,7 +477,12 @@ export class OfficialFx {
     }
     renderer.batch.flush();
     try {
-      if (pass === 'ground' || this.prepared !== this.frameNo) this._warmStep();
+      if (pass === 'ground' || this.prepared !== this.frameNo) {
+        this._warmStep();
+        // (fork, 2026-12-13) the depth program's background build is taken as soon as it is done (prep's warm-up frames
+        // included), not by the first battle frame that needs the depth pass
+        this.glr._depthReady?.();
+      }
       if (this.prepared !== this.frameNo) this._prepare(renderer);
       const items = selectedItems || this.items[pass];
       if (this.needDepth && this.depthDone !== this.frameNo) { this.glr.depthPrepass(this.vpB); this.depthDone = this.frameNo; }
@@ -502,8 +499,9 @@ export class OfficialFx {
     for (const fx of this.effects) for (const s of fx.sys) if (s && s.count) systems++;
     return {
       tier: this.tier, available: this.available, effects: this.effects.length, pending: this.pending.length, particles: this.particles, reused: this.pooled,
-      systems, dropped: this.dropped, crowded: this.crowded, merged: this.merged, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
+      systems, dropped: this.dropped, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
       textures: this.glr ? this.glr.stats.textures : 0, texMB: this.glr ? Math.round(this.glr.stats.texBytes / 1048576) : 0,
+      gpuQuads: this.fd.ng, cpuQuads: this.fd.nq,   // (fork) this frame's particle quads expanded on the GPU / built on the CPU
     };
   }
 
@@ -561,7 +559,22 @@ export class FxHandle {
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);
-    for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); }
+    // (fork) `_delayToPlay` holds only the effect's own particle system, as the client's (Effect.holdParticles); every
+    // battle effect plays so unless `clientDelay: false` (the whole effect waits, as before 2026-12-13)
+    if (this.opts.clientDelay !== false) fx.holdParticles();
+    // the client plays an OnPlayEmitter's effects in its OnPlay, which Effect.DoPlay calls after the delay [src: official
+    // GameAssembly.dll (CN client of 2026-11-24) Effect.DoPlay 0x12A0E50: each m_behaviours entry's vtable slot 6 =
+    // Effect.Behaviour.OnPlay, at 0x12A0F01]; (fork) an emitter with `_preDelay` > 0 emits that many battle seconds later
+    // [src: official GameAssembly.dll (CN client of 2026-11-24) OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170:
+    // MathUtil.GT(_preDelay, 0) at 0x12C61EB, WaitForSeconds(_preDelay) 0x12C6216, then _DoEmit 0x12C625A]
+    // (fork) `srcPos`: the emitter's `_useSourceEffectPos`; without it the client creates the child on the owner at its
+    // own spawn location (the wiring's track places it: wiring.js playOn) [src: official GameAssembly.dll (CN client of
+    // 2026-11-24) OnPlayEmitter._DoEmit 0x12BECE0: `cmp byte [rbx+0x33]` (_useSourceEffectPos) → false:
+    // BattleController.CreateEffect on Behaviour.get_owner; true: the source transform's localPosition, FixedPosition]
+    const emit = (e) => { for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, { ...own, srcPos: !!e.srcPos }); if (c) this.children.push(c); } };
+    // (a parent already stopped by then starts nothing: its loops' children would outlive it)
+    const onPlay = () => { for (const e of def.onPlay) { if (e.delay > 0) fx.after(e.delay, (f) => { if (f.state === 'play') emit(e); }); else emit(e); } };
+    if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();
     const prev = fx.onFinish;
     fx.onFinish = (f) => {
       prev?.(f);

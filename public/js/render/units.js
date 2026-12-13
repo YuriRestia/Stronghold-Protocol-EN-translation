@@ -333,6 +333,9 @@ export const EP_GAUGE = Object.freeze({
 
 /** The share of a model's height a bar is placed above (the head is not the very top of the silhouette). */
 export const HEAD_TOP_K = 0.92;
+/** (fork) The lowest an enemy's bar sits, tiles: 0.55 over the fork's earlier body, × the size ratio (style.js
+ *  CLIENT_MODEL_SIZE; 0.55 with the switch off). */
+export const HEAD_TILES_MIN = 0.55 * UNIT.sizeRatio;
 /** Enemies whose model is taller than this many tiles keep their bar at the cap — a bar must stay on screen. */
 export const HEAD_TILES_CAP = 2.2;
 export const HEAD_TILES_CAP_BOSS = 3.2;
@@ -356,11 +359,11 @@ export function headTilesForUnit(o) {
     // how far the box reaches *above the origin*: 猎狗pro −3.7, 大鲍勃 −2.6 (feet-anchored, ≈ height), 逐腐兽 −404.7 of
     // 722.6 and 锏 −798 of 1183 (origin mid-body). Using the raw height there put the bar about a tile too high.
     const top = Number.isFinite(b.y) ? b.y + b.height : b.height;
-    return clamp(Math.min(Math.max(top, 20), 900) * UNIT.modelScale * k * HEAD_TOP_K, 0.55, cap);
+    return clamp(Math.min(Math.max(top, 20), 900) * UNIT.modelScale * k * HEAD_TOP_K, HEAD_TILES_MIN, cap);
   }
   if (o.isBoss) return HEAD_TILES_CAP;
-  if (o.spineShown) return clamp(UNIT.headroom * k, 0.55, HEAD_TILES_CAP);
-  return UNIT.headroom;
+  if (o.spineShown) return clamp(UNIT.enemyHeadroom * k, HEAD_TILES_MIN, HEAD_TILES_CAP);
+  return UNIT.enemyHeadroom;
 }
 /**
  * The HP-bar readouts under the bars (b.snap `ammo`, `wolves`, `neg`; render/interp.js header):
@@ -558,6 +561,22 @@ export const FORMS = Object.freeze({
     doll: Object.freeze({ change: 'Start_B', end: 'Die_B', leave: 'Start_2', roles: dollRoles('Idle_B', 'Die_B_2') }),
   }),
   char_4182_oblvns: OBLVNS_S2,
+  // (fork) 泥岩 S3 秽壤的血脉 (chess_char_4_18-mudrok.js: the 'stone' fx's form `sleep`, the 'rockfall' fx's `awake`; both
+  // `skillEnd`: the skill's end takes her back). Her SleepAura's ActiveAbilityWrapper animation `_default` Skill_2_Begin →
+  // Skill_2_Sleep (looped, her whole dormancy) → Skill_2_Awake at its ON_ATTACK_FINISH [src: CN [uc]skills.ab
+  // skchr_mudrok_3/SleepAura beginAnim / loopAnim / endAnim]; then mode S3's AnimatorHooker `_replaceAnimPairs` Idle →
+  // Skill_2_Idle, Attack → Skill_2_Attack [src: CN charpack/char_311_mudrok.ab Modes/S3]; back to Default at the skill's
+  // end, which every skin's SpineAnimator `_mixSettings` bridges with Skill_2_End (from Skill_2_Idle or Skill_2_Attack to
+  // Idle) [src: CN chararts/char_311_mudrok.ab DefaultSkin, skinpack/char_311_mudrok.ab summer#6 / wild#10 /
+  // ambienceSynesthesia#2]. The outfits' skeletons have the same clips.
+  char_311_mudrok: Object.freeze({
+    sleep: Object.freeze({ change: 'Skill_2_Begin', skillEnd: true, roles: Object.freeze({
+      idle: 'Skill_2_Sleep', deploy: 'Skill_2_Sleep', stun: loop('Skill_2_Sleep'), attack: null, attackDown: null,
+      skill: Object.freeze({ begin: null, loop: 'Skill_2_Sleep', end: null, idle: 'Skill_2_Sleep', via: 'attack' }) }) }),
+    awake: Object.freeze({ change: 'Skill_2_Awake', leave: 'Skill_2_End', skillEnd: true, roles: Object.freeze({
+      idle: 'Skill_2_Idle', attack: loop('Skill_2_Attack'), attackDown: null,
+      skill: Object.freeze({ begin: null, loop: 'Skill_2_Attack', end: null, idle: 'Skill_2_Idle', via: 'attack' }) }) }),
+  }),
   // (fork) 烛煌 T2 绝处重燃 (sim chess_char_5_03-blaze2.js: the 'downed' fx's form 'downed', the 'revive' fx's null): her
   // charpack's Reborn mode — knocked down on Revive_Begin, kneeling on Revive_Idle (no attack, no skill: the kit disarms
   // her), standing up on Revive_End (the user's clip RjrtWhMKwAU 0:29–0:34). Her outfits share the clip names.
@@ -1158,9 +1177,13 @@ export class UnitView {
       this._retryAt = 0;
       let actor = null;
       try {
-        actor = new SpineActor(data, entry);
-        // (fork) skinned and drawn on the GPU (render/spinegpu.js) where the field view has it
-        if (this.ctx.spineGpu) this.ctx.spineGpu.adopt(actor);
+        // (fork) a spare actor the field view built ahead of this spawn (render/warm.js), else a new one; skinned and
+        // drawn on the GPU (render/spinegpu.js) where the field view has it
+        actor = this.ctx.warmer?.take(data) || null;
+        if (!actor) {
+          actor = new SpineActor(data, entry);
+          if (this.ctx.spineGpu) this.ctx.spineGpu.adopt(actor);
+        }
         actor.setSkillIndex(this.skillIndex ?? undefined);
         // Query at attack time: late index loads, skill slots and facing changes need no new model or request.
         actor.skillAttackMode = () => {
@@ -1761,7 +1784,15 @@ export class UnitView {
    * @param {{ atkInterval?: number } | null | undefined} info the spawn's UnitInfo
    */
   respawn(info) {
-    if (info) this.info = info;
+    if (info) {
+      // (fork) the sim's UnitInfo carries no outfit: keep the one the view was built with (its drawn model and the
+      // effects' outfit twins and mount points, render/vfx/wiring.js skinOfView / skinKey). Without this a spawn that
+      // came after the view was built left the body in the outfit and every later effect in the default look, at the
+      // default skin's points (泥岩 in 黑曜石: her S3 hammer blast 1.3 tiles left, at her feet)
+      const model = this.info?.model;
+      this.info = info;
+      if (this.info.model == null && model != null && info.side !== 'enemy') this.info.model = model;
+    }
     this.rateSeen = false;
     this.atkSeen = false;
     this.atkKnown = Number.isFinite(Number(this.info && this.info.atkInterval)) && Number(this.info.atkInterval) > 0;
@@ -1887,6 +1918,9 @@ export class UnitView {
     if (on) this.statuses.add('skill'); else this.statuses.delete('skill');
     if (on) this._castRoles();
     if (this.actor) this.actor.setSkill(on);
+    // (fork) a form the skill holds (FORMS `skillEnd`: 泥岩 S3's sleep / awake) ends with it, after the actor left the
+    // skill, so its leaving clip (Skill_2_End) is the one that plays
+    if (!on && this._formSpec()?.skillEnd) this.setForm(null);
     // a cast whose animation only the Front model has: turn that model round now, the Back one after the clip (or its
     // End) played out — _skillFacesFront / _faceHold
     if (this._skillFacesFront()) {

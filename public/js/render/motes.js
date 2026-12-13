@@ -24,14 +24,16 @@
 // S3 期间模拟端不再消耗（`keep`），所以圈上一直是三枚。这套只影响画面：模拟端的微尘逻辑（命中、重生、×1.5 特性）
 // 一如既往由 `server/sim` 决定。
 
+import { UNIT } from './style.js';
+
 /** 最多画几枚（模拟端的自身上限：平时 3 枚，S2 立刻补到 6 枚）。 */
 export const MOTE_MAX = 9;
 /** 转速（弧度/秒）：平时 1（`default_rotate_spd`），S2 宽半径时 0.9（S2 黑板 `dynamic_spd`）——见文件头。 */
 export const MOTE_SPEED = Object.freeze({ normal: 1, wide: 0.9 });
 /** 平时一圈用多少秒：2π / 1 ≈ 6.28 秒。 */
 export const MOTE_PERIOD = (Math.PI * 2) / MOTE_SPEED.normal;
-/** 一格 = 多少骨架单位（`render/style.js` UNIT.modelScale = 1 / 320，干员的模型就按它画）。 */
-export const MOTE_SKELETON_PER_TILE = 320;
+/** 一格 = 多少骨架单位（`render/style.js` UNIT.modelScale 的倒数，干员的模型就按它画；CLIENT_MODEL_SIZE 开时 ≈ 370.4，关时 320）。 */
+export const MOTE_SKELETON_PER_TILE = 1 / UNIT.modelScale;
 /** 环绕半径（格）：T1 的 `range_radius` 与 S2 的 `outside_radius`。 */
 export const MOTE_ORBIT_TILES = Object.freeze({ normal: 1.15, wide: 2 });
 /** 环绕半径（骨架单位：环挂在她的 spine 容器里，坐标与模型同一套）。 */

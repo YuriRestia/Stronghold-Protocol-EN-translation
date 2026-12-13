@@ -143,7 +143,7 @@ const lc = (k) => (typeof k === 'string' && k ? k.toLowerCase() : null);
  */
 const flyDraws = (p, lib) => {
   const parts = projectileParts(p);
-  return [parts.main, parts.rope, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || [])].some((k) => k && lib.has(lc(k)));
+  return [parts.main, parts.body, parts.rope, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || [])].some((k) => k && lib.has(lc(k)));
 };
 /** (fork) Plan kinds whose skill lasts (its loops are held for it); another's buff loops with a life run their own time. */
 const SKILL_LASTS = new Set(['lasting', 'ammo', 'passive']);
@@ -1511,7 +1511,21 @@ export class SkillFx {
     const v = U.v;
     if (!a || !v) return false;
     let drew = false;
-    for (const e of uniq([...a.cast, ...a.range])) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
+    const rows = uniq([...a.cast, ...a.range]);
+    if (bind.rows === false) {
+      // (fork) a later hit of a cast whose rows are held (锏 S3's slash): no rows of its own; the official layer stands
+      // for it when that attack's rows are installed
+      drew = rows.some((e) => this.w.ofx.lib.has(e.key));
+    } else if (bind.hold === 'skill') {
+      // (fork) one cast of the whole skill (锏 S3's dash): its rows once per activation, held with the skill's loops
+      // (stopped at its 0, its death or leave) — the client's ON_CAST_START → ON_CAST_END
+      if (U.heldCast !== U.startFrame) {
+        U.heldCast = U.startFrame;
+        U.heldDrew = false;
+        for (const e of rows) { const h = this._play(e, v); if (h) { U.heldDrew = true; U.loops.push(h); } }
+      }
+      drew = U.heldDrew;
+    } else for (const e of rows) { const h = this._play(e, v); if (h) { drew = true; this._keep(U, e, h); } }
     if (a.hit.some((g) => g.length) || (a.aim || []).length || U.tHit.length) this._open(U, a);
     return drew;
   }
@@ -1763,7 +1777,8 @@ export class SkillFx {
     const p = this.w.idx?.projectiles?.[lc(bind.fan.projectile)];
     const from = this.w.view(extra[bind.fan.from]);
     const to = Array.isArray(extra[bind.fan.to]) ? extra[bind.fan.to] : [];
-    if (!p || !from || !to.length || !this.w.ofx.lib.has(lc(p.main))) return false;
+    // (fork, 2026-12-13) a projectile drawn by its own art (`body`) flies too
+    if (!p || !from || !to.length || !(this.w.ofx.lib.has(lc(p.main)) || this.w.ofx.lib.has(lc(p.body)))) return false;
     let drew = false;
     for (const id of to) {
       const tv = this.w.view(id);
@@ -2091,7 +2106,8 @@ export class SkillFx {
   keys(views) {
     const idx = this.w.idx;
     const out = new Set();
-    const proj = (pk) => { const p = pk && idx.projectiles?.[pk]; if (p) for (const k of p.effects || []) out.add(String(k).toLowerCase()); };
+    // (fork, 2026-12-13) with the projectile's own art (`body`: 流星 S2's arrows)
+    const proj = (pk) => { const p = pk && idx.projectiles?.[pk]; if (p) for (const k of [...(p.effects || []), ...(p.body ? [p.body] : [])]) out.add(String(k).toLowerCase()); };
     for (const v of views) {
       // an enemy's areas (ENEMY_FX_BINDINGS: its zones' prefabs, its aura's buff effects on the units in it)
       for (const k of enemyBindingKeys(idx, this.w.unitKeyOf(v))) out.add(k);

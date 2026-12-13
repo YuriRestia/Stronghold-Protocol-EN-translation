@@ -20,6 +20,16 @@ export const MOVE_SCALE = 0.5;
  */
 export const ATTACK_PAUSE = 0.35;
 /**
+ * (fork) Steps from a normal attack's strike frame to its spell (the damage, or the projectile fired): the client drains
+ * the clip's attack event after the step's coroutines (BattleController.OnTick RVA 0x662D60 → CoroutineSimulator.
+ * SimulateTick, then SpineAnimatorBatchUpdater.FlushPose → _ApplyPendingPose 0x6401B0 DrainSpineEventQueue), and the
+ * attack's pre-delay wait (EasyToStartAbility OnWaitForPreDelay 0xFCDE30, WaitWhileForFixedSeconds) resumes on the next
+ * step's SimulateTick. That is the batched-pose path the server's RemoteConfig `enableSpineAnimatorBatchUpdater` turns
+ * on (its live value is not readable here; user OK 2026-12-13 to take it as on). Attacks with no clip known keep 0.
+ * The engine reads it as 0 or 1 (ai.js startAllyCast; enemyAttack's `strikeDue` holds one tick).
+ */
+export const STRIKE_TO_HIT_TICKS = 1;
+/**
  * Collider radius of an allied unit (PRTS 作战机制 §碰撞体积与位置识别: "我方干员碰撞体积基本均为以0.25格为半径的圆形" —
  * "关于碰撞体积与远程索敌，碰撞箱碰撞是为最常用的方式，索敌抬手等均使用碰撞箱"; the Ifrit 0.1 collider example). A ranged enemy's
  * normal attack takes an ally whose collider touches its range circle: centre distance ≤ rangeRadius + this

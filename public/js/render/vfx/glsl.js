@@ -176,6 +176,20 @@ void main() {
 ${U4(['_MainTex_ST'])}
 void main() { o_col = v_col * texture(u_MainTex, st(v_uv, u_MainTex_ST)) * v_col.a; }`,
   },
+  // (fork, 2026-12-13) 'Torappu/UI/Sprites/Default' (Unity's Sprites-Default): texture × _Color × _RendererColor × the
+  // vertex colour (a SpriteRenderer's m_Color), premultiplied for its blend One, OneMinusSrcAlpha [src: official CN
+  // [uc]projectiles.ab projectile_arrow Body material sprites_default: shader Torappu/UI/Sprites/Default, pass blend
+  // One OneMinusSrcAlpha, cull Off]: the older projectiles' own sprites (流星's arrow, 普罗旺斯's bolt)
+  sprite: {
+    tex: ['_MainTex'],
+    src: () => `${S(['_MainTex'])}
+${U4(['_MainTex_ST', '_Color', '_RendererColor'])}
+void main() {
+  vec4 c = texture(u_MainTex, st(v_uv, u_MainTex_ST)) * u_Color * u_RendererColor * v_col;
+  float a = clamp(c.a, 0.0, 1.0);
+  o_col = vec4(c.rgb * a, a);
+}`,
+  },
   // 'Legacy Shaders/Particles/Alpha Blended'
   legacyAlpha: {
     tex: ['_MainTex'],

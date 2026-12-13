@@ -36,9 +36,11 @@
 //                                               user playtest #5 item 2) goes straight to the held pose, no burst; an
 //                                               fx with a `form` (shared/protocol.js fxForm) switches the enemy's
 //                                               model to that clip set (render/units.js FORMS)
-//   view.setLocalFeed({ on, speed })            frames come from the local sim every frame (client-side combat):
+//   view.setLocalFeed({ on, speed, oneClock })  frames come from the local sim every frame (client-side combat):
 //                                               the render clock trails them by LOCAL_LOOKAHEAD game s (at least
-//                                               ~2 frames), at the battle's game speed
+//                                               ~2 frames), at the battle's game speed; (fork) oneClock (the dev
+//                                               sandbox): the units step by the render clock's own advance, as the
+//                                               official effects do, at every speed
 //   view.setFrozen(on)                          (fork) hold the battle on its newest frame (the dev sandbox's pause and
 //                                               frame step: a step's frame shows exactly, the units move only by it)
 //   view.highlightTiles(tiles, style)           [[r,c]] | [{row,col}]; style 'legal'|'illegal'|'range'|'rangeStand'|
@@ -167,16 +169,24 @@ import { TILE_H, TIER_COLORS, COLORS } from './style.js';
 import { loadBoardArt } from './boardArt.js';
 import { recordError } from '../diag.js';
 import { createSpineGpu } from './spinegpu.js';
-import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs } from './spine.js';
+import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor } from './spine.js';
+import { loadSpineMix } from './spinemix.js';
+import { ModelWarmer } from './warm.js';
+import { stepBakes, bakeStats } from './spinebake.js';
+/** (fork) ms of each frame spent baking clips (render/spinebake.js stepBakes). */
+const BAKE_FRAME_MS = 1;
+/** (fork) prefetchFx: how often prep looks for a changed list of the coming battle's effects */
+const PREFETCH_EVERY_MS = 1000;
 import { loadClipBoundsTable } from './clipBoundsTable.js';
 import { loadThree, loadBoardPack, loadScenePack, webgl2Available, boardArtListed } from './board3d/load.js';
 import { BoardScene } from './board3d/scene.js';
-import { layoutPen, penSignature } from './pen.js';
+import { layoutPen, penSignature, penEntries } from './pen.js';
 import { IDENTITY, bossPrepField, tilesToDisp, leaderStand } from './prepfield.js';
 import { pickOnTile, pickBattle, hitTiles } from './pick.js';
 import { promotionsOf } from './promote.js';
 import { ensurePixi } from './app/pixi.js';
 import { advanceEffectClock } from './app/playback.js';
+import { CameraShake, shakeOf, moveCamera } from './app/shake.js';
 import { createWindUpLookahead } from './app/windup.js';
 import { pieceDirOf, pickUnitOf } from './app/pick.js';
 import { CAMERA_MS, BOARD3D_STABLE_MS, BOARD3D_RETRY_MS, PEN_CAMERA_MS, RANGE_GROUPS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, CHAIN_KINDS, DROP_PENDING_MS, DEPLOY_REPLAY_MS } from './app/tune.js';
@@ -196,6 +206,11 @@ const NO_SPARK = Object.freeze({ noSpark: true });
  * at 2.5× (spine.js RHYTHM_DROP_MARGIN 0.08 game s): a visible twitch on every attack at 1× and most at 2×.
  */
 export const LOCAL_LOOKAHEAD = 0.2;
+/**
+ * (fork) Game s short of a new tick that a frozen frame step shows first (frozenStepT): more than the half millisecond
+ * a snapshot's time is rounded by (6.767 for the tick at 6.76667), so that tick's events wait for the second frame.
+ */
+const STEP_EDGE = 1e-3;
 export { PEN_CAMERA_MS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, DEPLOY_REPLAY_MS } from './app/tune.js';
 export { viewKind, boardArea, bandFor, fieldRows, penShown, showsPen, leaderShown, restView, flightView, boardPreference, switchableBox } from './app/view.js';
 export { FORCED_EXIT, showsDeathFx, renderInfo } from './app/info.js';
@@ -234,7 +249,8 @@ export async function createFieldView(host, options = {}) {
   const packPromise = needNow(artListed.then((ok) => (ok ? Promise.resolve(assets.ready ? assets.ready() : null).catch(() => null).then(() => loadBoardPack(assets)) : null)).catch(() => null));
   // the manifest, and the optional local-art manifest in parallel: unit views pick an enemy's local-client model by it
   // (assets.js spineEntry, DESIGN §13 — 灼热源石虫 / 炽焰源石虫); absent or slow, they draw the web models
-  await withTimeout(Promise.all([assets.ready ? assets.ready() : null, assets.local ? assets.local() : null]
+  // (fork) and the models' official crossfades (render/spinemix.js): a model built without them keeps the fork's blends
+  await withTimeout(Promise.all([assets.ready ? assets.ready() : null, assets.local ? assets.local() : null, loadSpineMix()]
     .map((p) => Promise.resolve(p).catch(() => {}))), 4000, signal);
   signal?.throwIfAborted();
   // web fonts for the bitmap damage numbers / tier chips (never block long)
@@ -351,6 +367,9 @@ export async function createFieldView(host, options = {}) {
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
   let frozen = false;
+  // (fork) setLocalFeed({ oneClock }) (the dev sandbox): while it plays too, units step by the battle time the effects
+  // stepped, not frame time × the estimated rate (which drifted from it at 0.1×: Dev 129's finding 6)
+  let oneClock = false;
   const presentation = new BattlePresentation();
   const sample = new Map();
   const meleePending = new Map(); // target id → { src, t }
@@ -378,6 +397,7 @@ export async function createFieldView(host, options = {}) {
   let penHidden = true;       // the pen's figures show with the prep and pen cameras (setPenHidden, view.js penShown)
   let penList = null;
   let ownPen = null;          // the own m.private.nextEnemies (fallback composition of a scouted teammate's pen)
+  let prefetchAt = -Infinity, prefetchSig = '';   // (fork) prefetchFx: the last look, the list it last started
   let standInList = [];       // the own m.private.standIns (0.2.0 补位): pieces of these chess draw the stand-in
   let diyPicks = {};          // the own m.private.diy (0.2.0 自选编队): pieces of these DIY slots draw the operator
   let camBeforePen = null;    // { kind, opts } the camera the pen returns to
@@ -454,6 +474,7 @@ export async function createFieldView(host, options = {}) {
   // the official battle effects (设置「官方特效」, render/vfx): drawn on the 3D board only (the 2D board fallback keeps the
   // procedural fx), on the battle clock; their files load on demand (data/local-fx.json)
   const ofx = new OfficialFx({ P, renderer: app.renderer, assets, cam: () => cam, heightAt, fieldRect: fx.ctx.fieldRect, rate: () => ctx.timeScale() });
+  if (settings.gpuParticles === false) ofx.gpuParticles = false;   // (fork, dev) every particle built on the CPU, for comparisons
   setupCleanup.push(() => ofx.destroy());
   layers.vfxGround.addChild(ofx.ground);
   layers.vfxOver.addChild(ofx.over);
@@ -473,6 +494,7 @@ export async function createFieldView(host, options = {}) {
   ctx.ofx = ofx;
   // (fork, enemy sound audit) an enemy skill's impact effect starting: that skill's official impact sound
   ofx.onSpawn = (k) => ctx.audio?.fxKey?.(k);
+  ofx.onProjectileHit = (pk, id) => ctx.audio?.projectileHit?.(pk, id);   // (fork, 2026-12-13) audio.js projectileHit
   // (fork) a unit's official skin (index.json skins) for its sort depth (units.js skinPlaneDepth); undefined until the index is in
   ctx.skinOfView = (v) => (wiring.idx ? wiring.skinOfView(v) : undefined);
   // Read the index only after the existing effects path loads it; role selection never calls ready()/index().
@@ -482,6 +504,12 @@ export async function createFieldView(host, options = {}) {
   setupCleanup.push(() => pluginFx.destroy());
   let ofxPrevT = null;        // renderT of the last effects step (the battle clock)
   let fxClock = 0;            // (fork) the effects' own clock: the sum of their steps (gdt), never going back
+  // (fork) the official camera shake (render/app/shake.js), on the effects' clock — the client's tween runs on the game's
+  // time, so it follows the battle speed and a pause [unverified: DOTween's default scaled update, no SetUpdate in
+  // CameraController.ShakeCamera]. `shakeOn`: the offset this frame put on `cam` (taken back at the next frame's start)
+  const camShake = new CameraShake();
+  let shakeOn = null;
+  const shakeOut = [0, 0, 0];
   /** The tier the effects run at now: the setting (auto: 精简 on touch devices) while the 3D board draws. */
   function syncOfficialFx() {
     ofx.setTier(board3d ? resolveOfficialFx(settings.officialFx, ofx.available) : 'off');
@@ -506,7 +534,18 @@ export async function createFieldView(host, options = {}) {
   // keeps pixi-spine's CPU meshes for comparisons
   const spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
   if (spineGpu) setupCleanup.push(() => spineGpu.destroy());
+  if (spineGpu && settings.bakeAnims === false) spineGpu.bakeOn = false;   // (fork, dev) exact posing only, for comparisons
   ctx.spineGpu = spineGpu;
+  // (fork) the battle's enemies readied before they spawn (render/warm.js): file read, pruned timelines, GPU tables,
+  // program and pages, a spare SpineActor or two (render/units.js takes one in place of building its own);
+  // settings.warmModels false (dev) leaves every model to its first unit, for comparisons
+  const warmer = new ModelWarmer({
+    assets: settings.warmModels === false ? null : assets, spineGpu,
+    makeActor: (d, entry) => { const a = new SpineActor(d, entry); spineGpu?.adopt(a); return a; },
+    lookupModel: (key) => data.enemy(key)?.spine || key,
+  });
+  setupCleanup.push(() => warmer.clear());
+  ctx.warmer = warmer;
   tiles.setView(bandFor('prep'), camRect(), fieldRows('prep'));
   // the real board art of the local client (optional): wait briefly so the first frame already uses it; a late
   // arrival swaps the atlas in place
@@ -1146,13 +1185,15 @@ export async function createFieldView(host, options = {}) {
     held.clear();
     cancelReplay();
     clearViews();
+    warmer.clear();   // (fork) the battle's readied models go with it (render/warm.js)
     infos.clear();
     gone.clear();
     battleMeta = null;
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null;
+    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null; camShake.stop();
+    prefetchSig = ''; prefetchAt = -Infinity;   // (fork) prefetchFx looks again at this prep's list
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -1165,6 +1206,9 @@ export async function createFieldView(host, options = {}) {
 
   /** Show a preview list (m.private.nextEnemies shape) in the pen; null / [] empties it. Unchanged lists are kept. */
   function setPenList(list) {
+    // (fork) the coming round's enemies readied during prep, so their spawns cost nothing new (render/warm.js); kept
+    // into the battle (enterBattle adds its roster) and let go at the next prep
+    if (Array.isArray(list) && list.length) warmer.want(penEntries(list).map((e) => [e.enemyKey, e.count]));
     const sig = Array.isArray(list) && list.length ? penSignature(list) : '';
     if (sig === penSig) return;
     clearPen();
@@ -1608,7 +1652,7 @@ export async function createFieldView(host, options = {}) {
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null;
+    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null; camShake.stop();
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -1631,11 +1675,16 @@ export async function createFieldView(host, options = {}) {
     tiles.setBattleRect(rect);
     board3d?.setBattleRect(rect);
     for (const u of Array.isArray(meta.units) ? meta.units : []) applyInfo(u);
+    // (fork) the enemies this battle will spawn (battle/runner.js `roster`): their models readied ahead of time
+    // (render/warm.js; what the prep pen readied stays), their effects loaded and compiled with the units' below
+    const roster = !battleMeta.prep && Array.isArray(meta.roster) ? meta.roster : [];
+    warmer.want(roster);
     // the official effects of this battle's units load now (the prep → battle switch), the board's heights for their
     // depth-tested materials
     if (ofx.active && !battleMeta.prep) {
       ofx.setGround(heightAt, stageRec?.id ?? null);
-      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
+      const coming = roster.map(([key]) => ({ id: `roster:${key}`, info: { id: `roster:${key}`, kind: 'enemy', side: 'enemy', defId: key } }));
+      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info })).concat(coming)).catch(() => {});
     }
     return true;
   }
@@ -1788,7 +1837,9 @@ export async function createFieldView(host, options = {}) {
       const c = (i.standInFor && data.standIn(i.defId)) || (i.diy && data.diy(i.defId, i.diy)) || data.chess(i.defId);
       return c?.rangeGrid ? { grid: c.rangeGrid, hitsFly: !!c.canHitFly } : null;
     } });   // (fork) 丰川祥子's targetless 持续攻击: no clip to wind up
-  function windUpAttacks(renderT) { lookahead.run(interp, renderT); }
+  // (fork) on one clock (frozen / oneClock) the units then age by exactly renderT − the last frame's: a cast rendered
+  // late is placed at its age at that last frame, so the frame's own step is not counted twice (windup.js windCasts)
+  function windUpAttacks(renderT) { lookahead.run(interp, renderT, frozen || oneClock ? ofxPrevT : null); }
 
   const EVS = [];
   /** State events handed out more than 1.5 game s late (a stall, a hidden tab, a field entered late) → how late. */
@@ -1878,7 +1929,17 @@ export async function createFieldView(host, options = {}) {
       // (and its official skill effects: render/vfx/skillfx.js cast — index v2 has the enemies' skills)
       // an attack-class skill cast in the attack's turn ['cast', id, slot, dur, clip] plays its clip in place of the attack
       // (UnitView.onCast; DESIGN §35.57)
-      case 'cast': { const v = views.get(e[1]); if (v) { v.setSkillSlot?.(e[2] | 0); v.onCast?.(e[2] | 0, now, e.length > 4 ? Number(e[4]) || 0 : null); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0); } break; }
+      case 'cast': {
+        const v = views.get(e[1]);
+        if (v) {
+          v.setSkillSlot?.(e[2] | 0); v.onCast?.(e[2] | 0, now, e.length > 4 ? Number(e[4]) || 0 : null); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0);
+          // (fork) a skill whose official ability shakes the camera at its strike (render/app/shake.js SKILL_SHAKES): the
+          // cast's event is that moment (the wind-up lines the clip's strike frame up with it)
+          const sh = shakeOf(ctx.lookupDef(v.info), e[2] | 0);
+          if (sh) camShake.start(sh, fxClock);
+        }
+        break;
+      }
       case 'die': {
         const v = views.get(e[1]);
         const used = consumedIds.delete(e[1]);
@@ -2106,22 +2167,56 @@ export async function createFieldView(host, options = {}) {
     for (const v of views.values()) if (v.actor && v.actor.clipped && v.alive !== false) n++;
     return settings.quality === 'high' && n <= 1;
   }
-  // the official effects' crowd budget counts the animated units (render/vfx/system.js setCrowd)
-  function countCrowd() {
-    let n = 0;
-    for (const v of views.values()) if (v.actor && v.spineReady) n++;
-    ofx.setCrowd(n);
-  }
   function frame() {
     if (destroyed) return;
     const now = performance.now();
     try { frameBody(now); } finally { cpuMs = cpuMs * 0.9 + (performance.now() - now) * 0.1; }
   }
+  /**
+   * (fork, 2026-12-13) During prep, the coming battle's official effects load ahead (wiring.prefetch: the board's pieces
+   * and the pen's enemies, one file a timer tick, then warmed): a battle's start no longer fetches and decodes dozens of
+   * effect files at once (docs/history/0.3.4.md §37.124). Looked at once a second; a list that changed starts a run.
+   */
+  function prefetchFx(now) {
+    if (mode !== 'prep' || !ofx.active || now - prefetchAt < PREFETCH_EVERY_MS) return;
+    prefetchAt = now;
+    const list = [];
+    for (const p of prepPieces) {
+      const info = p.area === 'board' ? views.get(p.key)?.info : null;
+      if (info) list.push({ id: `pf:${p.key}`, info: { ...info, id: `pf:${p.key}` } });
+    }
+    for (const e of penList ? penEntries(penList) : []) {
+      if (e?.enemyKey) list.push({ id: `roster:${e.enemyKey}`, info: { id: `roster:${e.enemyKey}`, kind: 'enemy', side: 'enemy', defId: e.enemyKey } });
+    }
+    const sig = list.map((v) => `${v.id}:${v.info.defId ?? ''}:${v.info.skillIndex ?? ''}`).sort().join('|');
+    if (!list.length || sig === prefetchSig) return;
+    prefetchSig = sig;
+    wiring.prefetch(list).catch(() => {});
+  }
+
+  /**
+   * (fork) The frozen render time (the dev sandbox's pause and frame step): a new tick is shown in two frames, first
+   * STEP_EDGE short of it (what runs ages by the step; its events wait), then on it (its events start their clips and
+   * effects at age 0). In one frame, a clip or effect started by the tick's events also aged by the whole step: one tick
+   * ahead of the same moment played (Dev 137, measured 0.0336 s on every compared tick).
+   */
+  function frozenStepT() {
+    const n = interp.newestT;
+    if (!Number.isFinite(n)) return interp.renderT;
+    interp.renderT = Number.isFinite(interp.renderT) && interp.renderT < n - STEP_EDGE ? n - STEP_EDGE : n;
+    return interp.renderT;
+  }
+
+  let ofxStep = null;   // (fork) this frame's official-effects step (battle seconds), run after the models are posed
   function frameBody(now) {
     frameNo++;
+    ofxStep = null;
     ofx.frameStats();
+    warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
+    stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
+    prefetchFx(now);
     if (frameNo % 30 === 1) {
-      countCrowd(); clipAllowed = pickClipping();
+      clipAllowed = pickClipping();
       culledCount = 0;
       for (const v of views.values()) if (v.culled) culledCount++;
       for (const v of penViews.values()) if (v.culled) culledCount++;
@@ -2142,11 +2237,18 @@ export async function createFieldView(host, options = {}) {
     clock += dt;
     if ((globalThis.devicePixelRatio || 1) !== lastDpr) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
     try {
+      // (fork) the shake: last frame's offset off (unless the camera was set anew since); this frame's goes on below,
+      // before the board, the models and the effects are placed with the camera — all of them move together
+      if (shakeOn) { if (shakeOn.cam === cam && shakeOn.version === cam.version) moveCamera(cam, shakeOn.o, -1); shakeOn = null; }
       const flying = !!camTo;
       stepCamera(now);
       // a drag under a still pointer follows a camera flight — the shop-collapsed zoom of a deploy (GitHub #602) starts
       // as the piece is picked up: the target tile and the dragged piece are judged again at the pointer
       if (flying && mode === 'prep' && drag.dragging) drag.refresh();
+      if (camShake.active && cam) {
+        const o = camShake.offset(fxClock, shakeOut);
+        if (o) { moveCamera(cam, o); shakeOn = { cam, version: cam.version, o }; }
+      }
       if (board3d) {
         if (board3d.lost) onBoard3dLost();
         else board3d.render(cam, clock);
@@ -2154,7 +2256,7 @@ export async function createFieldView(host, options = {}) {
       tiles.project(cam);
       updateBackdrop(clock);
       if (mode === 'battle') {
-        const renderT = frozen ? interp.snapToNewest() : interp.update(now / 1000);
+        const renderT = frozen ? frozenStepT() : interp.update(now / 1000);
         if (Number.isFinite(renderT)) {
           processEvents(renderT);
           const justEnded = presentation.update(renderT, interp.newestT, dt);
@@ -2167,14 +2269,16 @@ export async function createFieldView(host, options = {}) {
           ofxPrevT = renderT;
           fxClock += gdt;
           if (justEnded) { wiring.clear(); ofx.finish(); pluginFx.finish(); }
-          if (frozen) udt = gdt / Math.max(0.25, interp.rate || 1);
+          // the units' frame time × animRate (interp.rate) = exactly the effects' gdt; the floor only guards a zero rate (a
+          // 0.25 floor made a step at 0.1× move the clips 0.4 of the step)
+          if (frozen || (oneClock && !presentation.ended)) udt = gdt / Math.max(0.01, interp.rate || 1);
           pluginFx.update(gdt);
           if (!presentation.ended) { pluginFx.sync(views.values()); wiring.sync(views.values()); }
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
             if (!presentation.ended) wiring.tick();
-            if (opts.playbackTime) advanceEffectClock(ofx, gdt); else ofx.update(gdt);
+            ofxStep = gdt;
           }
         }
       } else if (mode === 'prep') {
@@ -2199,6 +2303,15 @@ export async function createFieldView(host, options = {}) {
       }
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
+      // (fork) the official effects step once the frame's models are posed: an effect on a bone or a mount point
+      // (FollowMountPoint, a held loop, a shot leaving the muzzle) is placed where the model draws that bone in this
+      // frame. Stepped before the units (as it was), it read the bones of the frame before and trailed a fast-moving
+      // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
+      // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
+      if (ofxStep != null) {
+        if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
+        ofxStep = null;
+      }
       tiles.update(dt);
       fx.update(udt);
       const sh = fx.worldShakeOffset();
@@ -2304,6 +2417,8 @@ export async function createFieldView(host, options = {}) {
     replayDeploys,
     /** Enemy preview pen: a list in m.private.nextEnemies shape, or null to empty it (setPrep does this itself). */
     setPen(list) { if (destroyed) return false; setPenList(Array.isArray(list) ? list : null); return true; },
+    // (fork, 2026-12-13) models to ready ahead of their units ([[model id, count], …], render/warm.js), held to the next prep
+    warm(list) { if (destroyed || !Array.isArray(list)) return false; warmer.want(list); return true; },
     enterBattle,
     finishBattle() { if (!destroyed && mode === 'battle') presentation.finish(); },
     pushSnapshot,
@@ -2326,6 +2441,13 @@ export async function createFieldView(host, options = {}) {
       interp.delay = on ? Math.max(0.034, LOCAL_LOOKAHEAD / speed) : 0.1;
       interp.defaultRate = on ? Math.min(20, speed) : 2;
       interp.maxRate = on ? Math.max(8, speed * 1.5) : 8;
+      // (fork) a local feed knows its speed: the clock takes it at once — estimated from the frames' arrivals (a 1.5 s
+      // window, smoothed) it ran at the old pace for seconds after the sandbox's speed switch and then jumped to catch
+      // up, and its 0.25 floor never let it settle at 0.1× (ahead, frozen, ahead: the user, 2026-11-28, "the preview is
+      // behaving weirdly when i switch between speed in the middle of combat")
+      interp.minRate = on ? Math.min(0.25, speed * 0.5) : 0.25;
+      if (on && interp.rate !== speed) { interp.rate = speed; interp.arrivals.length = 0; }
+      oneClock = on && !!o.oneClock;
       return true;
     },
     highlightTiles(tilesList, style) {
@@ -2479,6 +2601,8 @@ export async function createFieldView(host, options = {}) {
         fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size,
         boardArt: !!tiles.atlas.art,
         spineGpu: spineGpu ? spineGpu.stats() : null,
+        warm: { models: warmer.models.size, pending: warmer.pending() },   // (fork) render/warm.js
+        bake: bakeStats(),   // (fork) render/spinebake.js
         board3d: board3d ? { on: true, ...board3d.stats(), losses: recover.count } : { on: false, error: board3dError, recovering: !!recover.timer, losses: recover.count },
         pen: penViews.size, penHidden, prepField: prepXf.kind === 'bossPrep' ? prepXf.side : null, lod: loadLevel, culled: culledCount,
         ...fx.counts, officialFx: ofx.stats(), notes: noteLayer.stats(), spine: assets.spine?.stats ? assets.spine.stats() : null, renderT: interp.renderT, rate: interp.rate,

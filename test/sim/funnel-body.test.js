@@ -5,10 +5,14 @@ import assert from 'node:assert/strict';
 import { makeBattle, chessRec, enemyRec, checkInvariants, castNow, throughBegin } from '../helpers/battleHarness.js';
 import { hitCount } from '../../server/sim/content/enemies/helpers.js';
 import { allyCastWindup } from '../../server/sim/ai.js';
+import { TICK, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { bodyInKeys } from '../../server/sim/body.js';
 import { DRONE_TAG } from '../../server/sim/content/kits/ops/chess_char_3_20-kjera.js';
 
 const near = (a, b, label) => assert.ok(Math.abs(a - b) < 1e-6, `${label}: ${a} vs ${b}`);
+// (fork) Lolo's first bolt: the hit a STRIKE_TO_HIT_TICKS after its strike frame, the bolt's first move the step after
+// it is fired (server/sim/constants.js, projectiles.js) — 0.7 s plus those ticks covers its first impact
+const FIRST_BOLT = 0.7 + (STRIKE_TO_HIT_TICKS + 1) * TICK;
 const ordinary = ['2_10', '3_13', '3_20', '4_03', '6_18'].flatMap((id) => ['a', 'b'].map((f) => ({ chessId: `chess_char_${id}_${f}` })));
 const glow = [5, 6].flatMap((slot) => [false, true].flatMap((elite) => (elite ? [null, 'uniequip_002_gdglow', 'uniequip_003_gdglow'] : [null]).map((uniEquipId) => ({
   diy: { slot, charId: 'char_377_gdglow', skillIndex: 2, uniEquipId }, elite,
@@ -60,7 +64,7 @@ test('Lolo ATK 283: each component passes through RES, hit-count HP and a one-hi
     near(u.s.atk, 283, 'unbuffed Lolo');
     if (mode === 'times') hitCount(h.b, e, true);
     if (mode === 'barrier') h.b.addBuff(e, { key: 'test:barrier', shieldHits: 1 });
-    h.run(0.7);
+    h.run(FIRST_BOLT);
     const loss = (mode === 'times' ? 100 : 1e8) - e.hp;
     near(loss, { plain: 339.6, res: 169.8, times: 2, barrier: 56.6 }[mode], mode);
     assert.equal(h.hooksOf('attack').filter((c) => c.attacker === u).length, 1, 'one attack action');
@@ -255,7 +259,7 @@ test('one attached volley: attack-SP, attack equipment and afterHit fire once wh
 test('damage equipment: Pegasus riders stay bounded and burn sees both arts components without recursive attack events', () => {
   for (const items of [['chess_item_6_01_e_a', 'chess_item_5_09_e_a'], ['chess_item_4_09_e_a']]) {
     const { h, u, e } = field({ chessId: 'chess_char_2_10_a', items });
-    h.run(0.7);
+    h.run(FIRST_BOLT);
     const main = mine(h, u).filter((c) => c.dmg.attackId > 0);
     assert.equal(main.length, 2, 'body plus drone');
     assert.equal(main[0].type, 'arts'); assert.equal(main[1].type, 'arts');
@@ -276,7 +280,7 @@ test('lethal body or addition: one death and no remaining instances redirected t
   for (const hp of [200, 320]) {
     const { h, u, e } = field({ chessId: 'chess_char_2_10_a' }, { hp }, { hooks: ['damaged', 'attack', 'death', 'kill'] });
     const other = h.spawn('enemy_dummy', { pos: [11, 6] });
-    h.run(0.7);
+    h.run(FIRST_BOLT);
     assert.equal(e.alive, false);
     const hits = mine(h, u);
     assert.equal(hits.length, hp === 200 ? 1 : 2);

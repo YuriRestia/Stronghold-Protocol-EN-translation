@@ -53,6 +53,7 @@
 // while it runs.
 
 import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+import { officialMix, applyMix } from './spinemix.js';
 
 const clampN = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /** (fork) The clip scale cap of an attack ability (`_maxAnimScale`) when the unit's data has none: SpineActor.abilitySpeed. */
@@ -397,6 +398,7 @@ function slotTimelines(anim) {
  *  samples). A crossfade whose visible slots include more than `swapMin` and `swapShare` × of them that no outgoing
  *  clip draws now swaps one body for another (伊内丝's 'boc' outfit) and is cut. [ASSUMED] the values. */
 export const MIX_GUARD_PAD = Object.freeze({ min: 40, share: 0.08, swapMin: 12, swapShare: 0.4 });
+
 
 /** The scratch skeleton of a bounds record (made on demand, dropped once its queued clips are sampled). */
 function scratchSkeleton(rec) {
@@ -790,7 +792,18 @@ export class SpineActor {
       const orig = typeof sp.createGraphics === 'function' ? sp.createGraphics.bind(sp) : null;
       if (orig) sp.createGraphics = (slot, att) => { const g = orig(slot, att); if (!this.clipOn && slot.clippingContainer) { slot.clippingContainer.mask = null; g.renderable = false; } return g; };
     }
-    try { this.spine.stateData.defaultMix = 0.12; } catch { /* ignore */ }
+    /**
+     * (fork, 2026-12-13) The model's official crossfade (render/spinemix.js, data/spine-mix.json): its SkeletonDataAsset's
+     * defaultMix and pair mixes, which every clip change takes in the client — its battle SpineAnimator passes no time
+     * of its own [src: CN GameAssembly.dll SpineAnimator.PlayAnimation RVA 0x645F30, AnimationState.NewTrackEntry
+     * RVA 0x642A8A0]. Such a model drops the fork's fixed blends (0.12 here, 0.05–0.15 per call: `_play`); a model the
+     * table does not list keeps them.
+     */
+    this.officialMix = officialMix(entry);
+    try {
+      if (this.officialMix) applyMix(this.spine.stateData, this.officialMix);
+      else this.spine.stateData.defaultMix = 0.12;
+    } catch { /* ignore */ }
     this.base = 'idle';
     this.mode = 'base';           // base | attack | skillBegin | deploy | die | stun | change
     this.endClip = null;          // setForm's closing clip, played as a change clip once the clock reaches endAt,
@@ -1011,7 +1024,10 @@ export class SpineActor {
     const e = st.setAnimation(track, name, loop);
     if (e) {
       e.timeScale = timeScale;
-      if (mix != null) e.mixDuration = mix;
+      // with the official crossfade (officialMix) the entry keeps what AnimationStateData gave it, as in the client;
+      // `mix: 0` stays: the deploy clip (a fresh model's first clip, which the client starts with no mix either) and
+      // the re-pose of an immediate form switch (syncFormPose), which the client has no clip change for
+      if (mix != null && !(this.officialMix && mix > 0)) e.mixDuration = mix;
       if (start) e.trackTime = start;
     }
     this.current = name;
@@ -1132,6 +1148,10 @@ export class SpineActor {
    * cast (no rhythm): the clip plays once at its own speed from its strike frame, then the resting state.
    */
   attack(interval, once = false) {
+    // (fork) one strike on several targets (server/sim/ai.js sends one ['atk'] per target, all in one tick): the strike
+    // just shown this frame covers them all — a clip-per-attack actor restarted its swing per target. strikeLead stays as
+    // that strike set it, for the other targets' cast effects (render/vfx/wiring.js attack)
+    if (!once && this.mode === 'attack' && this.lastStrikeAt != null && this.lastStrikeAt === this.clock) return;
     this.strikeLead = undefined;   // (fork) set below once this attack's clip is known (render/vfx/wiring.js attack)
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change') return;   // a form change plays out
     // (fork) the hit of a cast (castAttack): the clip already reached its strike frame at the cast's speed — it plays on
@@ -1206,8 +1226,8 @@ export class SpineActor {
    * (fork) An attack cast (the sim's ['atkCast'], the official cast → hit order): the attack clip from its first frame
    * (`elapsed` game s into it when the cast is rendered late), at `hit / windUp` so its strike frame lands with the hit —
    * the official AbstractAnimatedAbility scale, the clip stretched to the attack time —, then the rest of the clip at
-   * that speed; it loops on for CAST_HOLD past its end, where the next cast of a steady rhythm restarts it from frame 0,
-   * else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
+   * that speed; it loops on (a clip-per-attack actor: holds its last frame) for CAST_HOLD past its end, where the next
+   * cast of a steady rhythm restarts it from frame 0, else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
    */
   castAttack(windUp, elapsed = 0) {
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || !(windUp > 0)) return false;
@@ -1220,7 +1240,13 @@ export class SpineActor {
     const speed = clampN(hit / windUp, 0.1, 10);
     const into = clampN(elapsed, 0, windUp);
     this.mode = 'attack';
-    this._play(loop, true, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
+    // (fork) a clip-per-attack actor (every enemy) plays it once and holds its last frame through CAST_HOLD / holdCast:
+    // looped, it ran past its end back into the wind-up frames before resting or the next cast (a twitch at the end of
+    // each attack). The official enemy prefabs play their attack key once [src: CN battle/enm_pfb*.ab SpineAnimator
+    // `_animations` AnimationData.loop false on 207 enemy prefabs' attack keys, true on none; GameAssembly.dll
+    // SpineAnimator.PlayAnimation(AnimationData, …) RVA 0x645F30]. The next cast still restarts it from frame 0.
+    // Operators keep their loop
+    this._play(loop, !this.clipPerAttack, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
     this.windTs = speed;
     this.windUntil = this.clock + (windUp - into);
     this.attackUntil = this.windUntil + Math.max(0, dur - hit) / speed + CAST_HOLD;
@@ -1819,7 +1845,9 @@ export class SpineActor {
     }
     if (this.clipped && !this.clipOn) this._eyeMaskFallback();
     this.mixRect = null;
-    if (!this.frozen) this._mixGuard();
+    // (fork, 2026-12-13) only for a model on the fork's own blends: a model with its official crossfade
+    // (officialMix) blends as the client does, which has no such guard
+    if (!this.frozen && !this.officialMix) this._mixGuard();
     this._applied = true;
     this._appliedTint = this.spine.tint;
   }
@@ -1890,6 +1918,9 @@ export class SpineActor {
    * A crossfade that mostly draws slots no outgoing clip draws (MIX_GUARD_PAD.swap*) is cut too: the 'boc' outfit's
    * attack swaps to a second body rig whose bones wait 900 units up and to her left while hidden, so the attack's
    * crossfade drew that body dashing in from there.
+   * (fork, 2026-12-13) Only a model on the fork's own blends runs it (no `officialMix`: a plugin's, one the crossfade
+   * table does not list yet): the client has no such guard, and the models it was written for cut between clips
+   * officially (伊内丝 and both outfits: defaultMix 0, data/spine-mix.json), so they never crossfade now.
    * `mixRect` is then what the crossfade draws ([x0, y0, x1, y1], null without one): render/units.js draws the model
    * directly while it leaves the impostor box (a blend of two poses can pass outside both). No guard while a mixed clip
    * is not measured.

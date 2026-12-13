@@ -246,6 +246,9 @@ export class FxLibrary {
   /** A compiled prefab if already loaded (else null; see load). */
   def(key) { return this.defs.get(String(key || '').toLowerCase()) || null; }
 
+  /** (fork) Whether `key` has been asked for and answered (def is then the prefab, or null for a missing one). */
+  loaded(key) { return this.defs.has(String(key || '').toLowerCase()); }
+
   /** Load and compile a prefab (with its meshes; textures load on first draw or through preload). */
   async load(key) {
     const k = String(key || '').toLowerCase();
@@ -345,20 +348,33 @@ export class FxLibrary {
     return { image, flipped: false };
   }
 
-  /** Load prefabs (and the effects they chain), their meshes and textures. */
+  /**
+   * Load prefabs (and the effects they chain), their meshes and textures. (fork, 2026-12-13) `o.paced`: an async gap
+   * (wiring.prefetch: a timer tick) awaited before each prefab and each texture, which then load one after the other —
+   * each file's parse and decode set-up in a frame of its own instead of a battle's dozens finishing together (~100 ms of
+   * main-thread work about 0.8 s into a 4K battle, docs/history/0.3.4.md §37.123).
+   */
   async preload(keys, o = {}) {
     const seen = new Set();
+    const paced = typeof o.paced === 'function' ? o.paced : null;
     const loadKey = async (k) => {
       const key = String(k || '').toLowerCase();
       if (!key || seen.has(key)) return;
       seen.add(key);
+      if (paced && !this.defs.has(key)) await paced();
       const def = await this.load(key);
       if (!def) return;
+      if (paced) {
+        for (const t of def.textures) { if (!this.images.has(`${t}|${o.half ? 1 : 0}`)) { await paced(); await this.loadTexture(t, !!o.half); } }
+        if (o.refs !== false) for (const r of def.refs) await loadKey(r);
+        return;
+      }
       const jobs = def.textures.map((t) => this.loadTexture(t, !!o.half));
       if (o.refs !== false) for (const r of def.refs) jobs.push(loadKey(r));
       await Promise.all(jobs);
     };
-    await Promise.all([...new Set(keys)].map(loadKey));
+    if (paced) for (const k of [...new Set(keys)]) await loadKey(k);
+    else await Promise.all([...new Set(keys)].map(loadKey));
     return seen.size;
   }
 

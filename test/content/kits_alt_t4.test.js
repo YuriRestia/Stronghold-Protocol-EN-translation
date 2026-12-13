@@ -103,6 +103,8 @@ test('信仰搅拌机 S1 铳骑主考官 (自动触发 ⇒ DEFAULT: hurt SP, fir
     h.spawn('enemy_hitter', { pos: [9, 5] });
     assert.ok(h.runUntil(() => h.hooksOf('skillStart').some((c) => c.unit === u), 10), `${id} S1 cast with the next attack`);
     assert.ok(h.runUntil(() => h.hooksOf('skillEnd').some((c) => c.unit === u), 10), 'the armed attack happened');
+    // (fork) its shot is in flight from the next step even at point blank (server/sim/projectiles.js `fresh`)
+    h.runUntil(() => dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill).length > 0, 1);
     const skillHits = dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill);
     assert.equal(skillHits.length, 3, `${id}: triple hit`);
     assert.equal(new Set(skillHits.map((c) => c.dmg.attackId)).size, 1, 'one attack');
@@ -392,8 +394,13 @@ test('风笛 S1 迅捷打击·γ型 (ATK/ASPD) and S3 闭膛连发 (BAT +0.7 s, 
     assert.equal(u.s.blockCnt, u.base.blockCnt + b3.block_cnt);
     approx(u.s.interval, (u.base.bat + b3.base_attack_time) * 100 / u.s.aspd, 1e-6, 'BAT +0.7 s');
     h.run(4);
+    // (fork) its three hits land at the Skill_2_Loop clip's three events (ai.js allyCastClip): an attack started in the
+    // last second may still have hits to come, so only the attacks begun before then are counted
+    const skillHits = dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill);
+    const firstAt = new Map();
+    for (const c of skillHits) if (!firstAt.has(c.dmg.attackId)) firstAt.set(c.dmg.attackId, c.t);
     const per = new Map();
-    for (const c of dmgBy(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill)) per.set(`${c.dmg.attackId}:${c.target.id}`, (per.get(`${c.dmg.attackId}:${c.target.id}`) ?? 0) + 1);
+    for (const c of skillHits) if (firstAt.get(c.dmg.attackId) < h.b.time - 1) per.set(`${c.dmg.attackId}:${c.target.id}`, (per.get(`${c.dmg.attackId}:${c.target.id}`) ?? 0) + 1);
     assert.ok(per.size >= 2 && [...per.values()].every((n) => n === 3), `${id}: three hits per target per attack`);
   }
 });
@@ -616,11 +623,18 @@ test('灵知 S3 失温症: ASPD up, 2 targets (unfrozen first), freezes held unt
     assert.ok(frozenOne.findBuff('freeze'), `${id}: freeze held past its own 1 s`);
     approx(frozenOne.findBuff('freeze').timeLeft, u.skill.timeLeft, 0.1, 'until the skill ends');
     const atkEnd = u.s.atk;
-    assert.ok(h.runUntil(() => !u.skill.active, 20));
+    // the freezes the skill holds, as they stand the tick before it ends
+    const held = new Map();
+    assert.ok(h.runUntil(() => {
+      if (u.skill.active) for (const e of h.enemies()) { const f = e.findBuff('freeze'); if (f) held.set(e, f); else held.delete(e); }
+      return !u.skill.active;
+    }, 20));
     const shatter = dmgBy(h, u, tagged('shatter'));
     assert.ok(shatter.some((c) => c.target === frozenOne), 'end burst on the frozen enemy');
     for (const c of shatter) assert.ok(c.amount >= atkEnd * bb.atk_scale - 1e-6, 'atk_scale arts (× fragile)');
-    for (const c of shatter) assert.ok(!c.target.findBuff('freeze'), 'thawed');
+    // (fork) a bolt fired before the end may land after the shatter in the same step (its first move is the step after
+    // it is fired: server/sim/projectiles.js) and freeze anew through his talent: only the held freeze must be gone
+    for (const c of shatter) assert.ok(!held.has(c.target) || c.target.findBuff('freeze') !== held.get(c.target), 'thawed');
   }
 });
 
@@ -923,6 +937,11 @@ test('泥岩 S1 防御力强化·γ型 (TAKE_DAMAGE) and S3 秽壤的血脉 (闭
     // 闭锁 (PRTS 备注 "实际将会进入闭锁状态"; PRTS 异常效果 闭锁 = 强制缴械 + 无敌 + 不可阻挡, 不可阻挡 "无法阻挡/被阻挡，自动解除阻挡")
     assert.ok(u.blocking.length === 0 && walkers.every((e) => e.blockedBy !== u), `${id}: 闭锁 lets go of the enemies she held`);
     assert.ok(walkers.every((e) => e.findBuff(`mudrok:slow:${u.id}`)), 'enemies around slowed');
+    // (fork, display only) the slow carries the client's mudrok_s_3[slow] (buff_sluggish on them, b.snap fxs) and the
+    // sleep's fx her SleepAura clip set (render/units.js FORMS char_311_mudrok)
+    assert.ok(walkers.every((e) => { const b = e.findBuff(`mudrok:slow:${u.id}`); return b.fx === 'mudrok_s_3[slow]' && b.fxSrc === u.id; }),
+      `${id}: the slow is the client's mudrok_s_3[slow], src her`);
+    assert.ok(h.eventsOf('fx').some((f) => f[1] === 'stone' && f[4]?.id === u.id && f[4]?.form === 'sleep'), `${id}: 'stone' names the sleep form`);
     const x0 = walkers.map((e) => e.x);
     h.run(1);
     assert.ok(walkers.every((e, i) => e.removed || e.x < x0[i] - 0.05), `${id}: they walk on`);
@@ -934,6 +953,7 @@ test('泥岩 S1 防御力强化·γ型 (TAKE_DAMAGE) and S3 秽壤的血脉 (闭
     h.step();
     assert.equal(u.blocking.length, 0, `${id}: not blocked before she wakes`);
     assert.ok(h.runUntil(() => !!u.findBuff('mudrok:awake'), 2), 'awake');
+    assert.ok(h.eventsOf('fx').some((f) => f[1] === 'rockfall' && f[4]?.id === u.id && f[4]?.form === 'awake'), `${id}: 'rockfall' names the awake form`);
     h.run(0.2);
     for (const e of near) assert.ok(e.s.flags.stun, 'ground enemies around stunned');
     approx(u.s.atk, u.base.atk * (1 + b3.atk) * (u.findBuff('mudrok:module') ? 1 + (u.def.traitBb.atk ?? 0) : 1), 1e-6, 'ATK');

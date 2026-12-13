@@ -37,7 +37,7 @@
 // moveFeared; a self-inflicted fear flutters inside its own tile); an `attract` (诱导) status walks it to the status
 // point instead (moveAttracted); both re-plan the route when released (恐惧 outranks 诱导).
 
-import { ATTACK_PAUSE, ALLY_COLLIDER_RADIUS, MOVE_SCALE, PROJECTILE_SPEEDS, PROJECTILE_SPEED, BOOMERANG_RETURN_SPEED, COLS, CHAIN_RADIUS, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from './constants.js';
+import { ATTACK_PAUSE, STRIKE_TO_HIT_TICKS, ALLY_COLLIDER_RADIUS, MOVE_SCALE, PROJECTILE_SPEEDS, PROJECTILE_SPEED, BOOMERANG_RETURN_SPEED, COLS, CHAIN_RADIUS, ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from './constants.js';
 import { sortEnemyTargets, sortAllyTargets, canTargetEnemy, canTargetAlly, tileKeyOf } from './targeting.js';
 import { straightClear } from './grid.js';
 import { moveFeared, endFear } from './fear.js';
@@ -146,8 +146,9 @@ export function updateAlly(b, u, dt) {
   // `lastCastAt`: when the attack landing next (or now) was cast — a kit's fixed cadence counts from it (op-logos.js)
   u.atkCd = Math.max(u.atkCd, u.s.interval);
   u.lastCastAt = b.time;
-  const wind = allyCastWindup(u);
-  if (wind > 0) { startAllyCast(b, u, prof, targets, wind, dt); return; }
+  const clip = allyCastClip(u);
+  const wind = clip.wind;
+  if (wind > 0) { startAllyCast(b, u, prof, targets, wind, dt, clip.events); return; }
   performAttack(b, u, prof, targets);
   u.atkCd = Math.max(u.atkCd, u.s.interval);
 }
@@ -165,14 +166,30 @@ export function updateAlly(b, u, dt) {
  * old rule: the attack lands as its cooldown ends) — the older versions' data, summons the manifest lacks.
  */
 export function allyCastWindup(u) {
-  const a = u.def?.attackAnim;
+  return allyCastClip(u).wind;
+}
+
+/**
+ * (fork) The attack clip an operator's next attack plays: while its skill runs and the skill's mode has an attack clip
+ * of its own (the skill's data `attackAnim` { clip, dur, hits, maxScale }: tools/build-data.mjs operatorSkillAttackAnims,
+ * from the client's `Modes/S<n>/Body` attack ability), that one, its first attack event the strike; else the unit's
+ * `attackAnim`. Returns { a, scale, wind, events }: the clip, its scale (clamp(interval / clip, MIN_ANIM_SCALE, its
+ * `_maxAnimScale`)), the wind-up (first event × scale, at most the interval) and the later events' delays after the
+ * first, scaled (a multi-hit attack's further hits: resolveHit). 0 / [] with no clip known.
+ */
+export function allyCastClip(u) {
+  const sk = u.skill;
+  const a = sk && sk.active && sk.attackAnim ? sk.attackAnim : u.def?.attackAnim;
   const iv = u.s?.interval;
-  if (!a || !(a.dur > 0) || !(iv > 0)) return 0;
+  if (!a || !(a.dur > 0) || !(iv > 0)) return { a: null, scale: 1, wind: 0, events: [] };
   // the clip stretches up to the ability's own `_maxAnimScale` (attackAnim.maxScale, from the client; −1 = no cap);
   // ALLY_ANIM_SCALE_MAX for a unit the client data does not cover
   const max = Number.isFinite(a.maxScale) ? (a.maxScale < 0 ? Infinity : a.maxScale) : ALLY_ANIM_SCALE_MAX;
   const scale = Math.min(max, Math.max(ALLY_ANIM_SCALE_MIN, iv / a.dur));
-  return Math.min(iv, clipHit(a) * scale);
+  const hits = Array.isArray(a.hits) && a.hits.length ? a.hits : null;
+  const first = hits ? Math.min(a.dur, Math.max(0, hits[0])) : clipHit(a);
+  const events = hits ? hits.slice(1).map((t) => Math.max(0, (Math.min(a.dur, t) - first) * scale)) : [];
+  return { a, scale, wind: Math.min(iv, first * scale), events };
 }
 
 /**
@@ -181,9 +198,12 @@ export function allyCastWindup(u) {
  * countdown crosses 0 (allyCastTick). ['atkCast', id, windUp, targetId]: the renderer starts the attack clip from its
  * first frame now, at the speed that brings its strike frame to the hit (render/app/windup.js).
  */
-function startAllyCast(b, u, prof, targets, wind, dt) {
+function startAllyCast(b, u, prof, targets, wind, dt, events = []) {
   const ticks = dt > 0 ? Math.max(1, Math.ceil(wind / dt - 1e-6)) : 1;
-  u.cast = { left: ticks * dt, targets: targets.slice(), mode: castMode(u, prof) };
+  // (fork) the hit lands STRIKE_TO_HIT_TICKS after the strike frame (constants.js): the clip's attack event reaches
+  // the ability at the end of its step and the spell runs the next one. The event below keeps the strike frame.
+  // `events`: the clip's later attack events after the first (allyCastClip), a multi-hit attack's further hits
+  u.cast = { left: (ticks + STRIKE_TO_HIT_TICKS) * dt, targets: targets.slice(), mode: castMode(u, prof), events };
   if (b.recordEvents) b._ev(['atkCast', u.id, Math.round(ticks * dt * 1000) / 1000, targets[0] ? targets[0].id : 0]);
 }
 
@@ -212,7 +232,7 @@ function allyCastTick(b, u, dt) {
     && (t.side === 'enemy' ? canTargetEnemy(u, t, prof) : true));
   if (!targets.length) targets = acquireTargets(b, u, prof);
   if (!targets.length) { cancelAllyCast(b, u); return true; }
-  performAttack(b, u, prof, targets);
+  performAttack(b, u, prof, targets, c.events && c.events.length ? { spread: c.events } : null);
   return true;
 }
 
@@ -415,7 +435,8 @@ export function performAttack(b, u, prof, targets, opts = null) {
     b._ev(['atk', u.id, t.id, vis]);
     if (isHeal) { doHeal(b, u, prof, t); continue; }
     // Target acquisition mutates the fortress profile. Keep this shot's mode while its shell is in flight.
-    const info = { isSkill, index: i, attackId, fortressMelee: !!prof._fortressMelee, energy: i === 0 ? energy : 0 };
+    const info = { isSkill, index: i, attackId, fortressMelee: !!prof._fortressMelee, energy: i === 0 ? energy : 0,
+      spread: opts && Array.isArray(opts.spread) ? opts.spread : null };
     const foe = t.side === 'enemy' || b.isAllyTarget(t);
     if (ranged && foe && prof.projectile === 'boomerang') {
       throwBoomerang(b, u, prof, t, info);
@@ -519,10 +540,23 @@ export function resolveHit(b, u, prof, target, info, x, y) {
           isAttack: true, isSkill: info.isSkill, tags: prof.tags || [], attackId });
       }
     }
+    // (fork) a multi-hit attack whose clip has an attack event for each hit (allyCastClip `events`): the client spells
+    // each hit at its own event (AbilityStandard._DoCast's spell loop), so the later ones land that much after the
+    // first; the caster stunned, frozen, asleep or gone by then spells no more (the ability is interrupted)
+    const spread = !attachedFunnel && info.spread && info.spread.length >= hits - 1 ? info.spread : null;
     for (let h = 0; h < hits && target.alive; h++) { // loop-cap: hits ≤ PLUGIN_TIMES_MAX
       const d = { amount: atk * scale * mulT * (attachedFunnel ? funnelMul : 1), type: baseType,
         isAttack: !attachedFunnel, isSkill: info.isSkill, tags: attachedFunnel ? [...(prof.tags || []), 'addition', 'funnel'] : (prof.tags || []), attackId };
       if (split != null) { d.mul = split; if (h > 0) d.noSp = true; }
+      const delay = h > 0 && spread ? spread[h - 1] : 0;
+      if (delay > 1e-9) {
+        const seq = u.deploySeq;
+        b.after(delay, () => {
+          if (!u.alive || !u.deployed || u.deploySeq !== seq || !u.canAct || !target.alive) return;
+          b.dealDamage(u, target, d);
+        });
+        continue;
+      }
       dealtMain += b.dealDamage(u, target, d);
     }
     dealtTotal += dealtMain;
@@ -776,7 +810,11 @@ export function updateEnemy(b, e, dt) {
   // damage frame does not land, and the attack starts again from its wind-up afterwards (enemyAttack)
   if (e.swing && (stunned || e.hidden || unbalanced)) { e.swing = false; e.swingTargets = null; }
   // true: an unblocked ranged enemy in the wind-up of its next attack with a target in range (it stands)
+  // (fork) a strike due this tick (the step after its frame, enemyAttack): whatever cooldown it restarts — the strike's,
+  // a 麻痹 interruption's, an attack-class skill's — has already run this tick, so the attack cadence stays the interval
+  const due = !!(e.swing && e.strikeDue);
   const winding = !e.hidden && !stunned && !unbalanced && enemyAttack(b, e, prevCd);
+  if (due && !e.strikeDue && e.atkCd > 0) e.atkCd = attackCountdown(e.atkCd, dt);
   if (!e.alive) return;
   // a stun / freeze / sleep cuts the attack clip short: no stand left once it ends [ASSUMED]. 沉睡 also holds 不可阻挡
   // (PRTS 异常效果 SLEEPING = 无法行动+无敌+不可阻挡): a sleeper's blocker lets go — its swing was cut above; Battle.applyStatus
@@ -1079,6 +1117,7 @@ function enemyAttack(b, e, prevCd) {
     if (!targets.length) { e.swing = false; e.swingTargets = null; return false; }
     e.swing = true;
     e.swingTargets = targets.slice();
+    e.strikeDue = false;
     // ready before this tick (it walked with its cooldown over, or its swing was cut): the whole wind-up from now
     if (prevCd < wind) e.atkCd = wind;
     // (fork) the swing's start for the renderer (display only): its strike lands on the tick the countdown crosses 0.
@@ -1094,6 +1133,15 @@ function enemyAttack(b, e, prevCd) {
   }
   // the wind-up (GitHub #58): an unblocked ranged enemy stands through it (a 「不停止移动」 one walks on)
   if (e.atkCd > 0) return !e.blockedBy && radius > 0 && !(e.profile?.attackMoves ?? def.attackMoves);
+  // (fork) the strike frame: the strike itself (targets, 麻痹, hooks, damage or shot) comes STRIKE_TO_HIT_TICKS later —
+  // the client's spell runs the step after the clip's attack event (constants.js). A clip-less enemy strikes now. The
+  // swing goes on meanwhile (a stun then cuts it), and updateEnemy counts that tick into the next cooldown.
+  if (wind > 0 && STRIKE_TO_HIT_TICKS > 0 && !e.strikeDue) {
+    e.strikeDue = true;
+    return !e.blockedBy && radius > 0 && !(e.profile?.attackMoves ?? def.attackMoves);
+  }
+  const delayed = !!e.strikeDue;
+  e.strikeDue = false;
   e.swing = false;
   const locked = targets.slice();
   e.swingTargets = null;
@@ -1173,7 +1221,8 @@ function enemyAttack(b, e, prevCd) {
   // before it walks on (until 0.2.0 it walked on at once; community report of 2026-10-07 「哭狗瞬间隐匿没有后摇」). A
   // blocked enemy never walks, so the stand matters only once it is free; a stun / freeze / sleep / 浮空, hiding or a
   // displacement (失衡) ends it (updateEnemy, advanceRoute, Battle.displace)
-  e.atkStandUntil = b.time + attackStand(e, STAND).rest;
+  // (the stand counts from the strike frame, a delayed strike's tick already spent)
+  e.atkStandUntil = b.time - (delayed ? STRIKE_TO_HIT_TICKS * (b.dt > 0 ? b.dt : 1 / 30) : 0) + attackStand(e, STAND).rest;
   return false;
 }
 
