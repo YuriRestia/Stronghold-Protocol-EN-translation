@@ -844,9 +844,9 @@
         "enemy_9006_actoxi": [1,1,0,1800,15000]
       },
       "hooks": [1,207,5416,548,548,1154,1226,2592,169,190,36,33,21,34362,307,81,169,0,1,170,2,0,1],
-      "events": {"atk":584,"bounty":6,"cast":1,"deploy":36,"die":190,"dmg":1166,"engage":25,"fx":666,"heal":125,"layer":2,"rate":57,"skill":69,"spawn":207,"status":330},
+      "events": {"atk":584,"bounty":6,"cast":1,"deploy":36,"die":190,"dmg":1166,"engage":25,"fx":666,"heal":125,"layer":2,"rate":57,"skill":69,"spawn":207,"status":331},
       "fx": {"ability":32,"aoe":110,"arrowRain":15,"blkkgtDash":1,"blkkgtPull":3,"bombard":6,"bombardShell":6,"displace":42,"dodge":3,"drone":164,"droneLock":107,"drones":3,"explode":13,"finale":1,"garrison":2,"grow":92,"lock":6,"mark":2,"palsy":2,"revive":1,"saltWard":3,"slash":10,"sp":13,"summon":22,"talent":1,"telegraph":1,"tide":3,"zone":2},
-      "snaps": "48d0f730 596ff889 9d2b4890 9dadf3a8 1601e86b 997b0c7b 1df484de e807500e d761fb1f 19e760fc 9fcb82ea 2609f138 2887d6f7 8dfa4421 cc4ca0dd 0a369dc1 d91b0b7b bbe3c439"
+      "snaps": "48d0f730 596ff889 9d2b4890 b2f3b8d7 81a0ae0a 73fbaab9 20af030c f5d5cfd8 dd71c015 34ed44f6 23c89d34 c7d41646 ab50e525 b54a21bf 917f53c3 9c4965cb ae0b3fb9 02faa9b7"
     },
     "roster-015": {
       "about": "pass 0 band 7: chess_char_6_16_a chess_char_6_03_b chess_char_6_02_b chess_char_6_06_b chess_char_6_11_a chess_char_6_12_a chess_char_6_13_a chess_char_6_14_a chess_char_6_15_a chess_char_6_01_b chess_char_6_04_b chess_char_6_05_b token_10017_skadi2_dedant",
@@ -909,7 +909,7 @@
       "hooks": [1,136,5857,315,314,739,1153,5191,117,121,29,28,72,22219,76,10,117,0,1,114,0,22,0],
       "events": {"atk":501,"bounty":6,"cast":4,"deploy":16,"die":121,"dmg":898,"engage":3,"fx":321,"heal":478,"rate":15,"skill":57,"spawn":136,"status":174},
       "fx": {"airstrike":18,"aoe":17,"blkkgtDash":2,"blkkgtPull":1,"bombard":71,"bombardShell":71,"burst":22,"cleanse":1,"displace":1,"emergency":1,"explode":4,"finale":2,"lock":71,"revive":1,"slash":8,"summon":3,"talent":1,"telegraph":3,"tide":3,"wanted":19,"zone":1},
-      "snaps": "a258f443 70197254 b3a83208 cc104be6 81c637c9 76873de5 b872b68f b806392d 4c8bd114 45206f49 375ce496 f895de4c b0399c45 908e144f 688dae1f cfd68db7 3eabdaec fba29c6b fcc2ba49 ab795b90"
+      "snaps": "a258f443 70197254 b3a83208 cc104be6 0f0e97a1 008f5758 898c991c 0d7675ee e174aab4 444697e9 d8acf936 cf85406c c83ee365 9461efb7 d4fde644 fae11a78 c1f971f6 08a44b0f 326340d5 4956c834"
     },
     "roster-016": {
       "about": "pass 0 band 7: chess_char_6_16_b chess_char_5_01_b chess_char_6_07_b chess_char_6_08_b chess_char_6_09_b chess_char_6_10_b chess_char_6_11_b chess_char_6_12_b chess_char_6_13_b chess_char_6_14_b chess_char_6_15_b chess_char_5_02_b token_10030_mlyss_wtrman",
