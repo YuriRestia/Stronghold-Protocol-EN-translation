@@ -166,10 +166,10 @@ body (`render/vfx/wiring.js BODY_SCALED_FX`, `BODY_FX_SCALE` = UNIT.modelScale �
 `bodyScale`: the root's scale, and a Local-mode system's own, which ignores its parents'): 泥岩's prefabs spawned at
 the FOOT point without a FollowMountPoint (index.json `spawn` 1, no `follow`: S1's buff, S3's start shell, sleep, wake
 and buff, the talent's shield stones, her deploy) and their outfit twins — S3's sleep glow now covers her hammer head
-as in the game; her ground, hit-point and bone-followed effects keep their size. The same rule, in one quick pass on the
-user's "bubble shield" operators (2026-12-13), covers 角峰's, 蛇屠箱's, 卡涅利安's, 圣聆初雪's and 林's (圣聆初雪's
-client scale is 0.0027 too; the other four's [unverified]). The shared `common_*` prefabs (such as
-`common_ignite_defense`) are not in the list. With the
+as in the game; her ground, hit-point and bone-followed effects keep their size. The same rule covers 圣聆初雪's (client scale
+0.0027 too), from one quick pass on the user's "bubble shield" operators (2026-12-13). Left for later: 角峰's and
+蛇屠箱's bubble is the shared `common_ignite_defense` (not in the list: scaling it changes every unit that plays it),
+and 卡涅利安's and 林's shields were not on screen in that pass's one capture each. With the
 switch on, units are drawn at the client's 0.0027 tile per skeleton unit — the SkeletonDataAsset `scale` 0.01 × the
 FaceSwitcher (operators) / Graphic (enemies) scale 0.27 [src: CN chararts / skinpack char_311_mudrok.ab and five more
 operators, battle/enm_pfb_0.ab; the client's stored BoneFollower points ÷ the bones' setup-pose positions = 0.00270 for

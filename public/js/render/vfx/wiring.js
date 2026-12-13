@@ -68,18 +68,12 @@ export const BODY_SCALED_FX = Object.freeze(new Set([
   'mudrok_attack_01_start_02', 'mudrok_birth_01_start', 'mudrok_buff_01_begin', 'mudrok_buff_01_end',
   'mudrok_buff_01_hit', 'mudrok_buff_01_start', 'mudrok_buff_02_start', 'mudrok_buff_03_start', 'mudrok_skill_01_buff',
   'mudrok_skill_03_awake', 'mudrok_skill_03_buff', 'mudrok_skill_03_sleep', 'mudrok_skill_03_start_02',
-  // (fork, 2026-12-13, the user's "bubble shield" operators, one quick pass) 角峰 / 蛇屠箱 / 卡涅利安 / 圣聆初雪 / 林:
-  // their FOOT-spawned prefabs without a FollowMountPoint, the same rule [src: index.json prefabs yak_* snakek_*
-  // billro_* sbell2_* lin_*]; 圣聆初雪's client scale is 0.0027 like 泥岩's [src: index.json skins char_1046_sbell2
-  // points vs its skeleton's setup bones], the other four's [unverified] (checked by the user on the preview)
-  'yak_attack_start', 'yak_skill_02_buff', 'snakek_skill_02_buff_01',
-  'billro_beidong_buff_01', 'billro_beidong_buff_02', 'billro_beidong_buff_03', 'billro_skill_01_buff_01',
-  'billro_skill_01_buff_01_02', 'billro_skill_01_buff_02', 'billro_skill_02_buff_01', 'billro_skill_02_buff_01_02',
-  'billro_skill_02_buff_02', 'billro_skill_02_buff_03', 'billro_skill_03_buff_01_01', 'billro_skill_03_buff_01_01_02',
-  'billro_skill_03_buff_01_02', 'billro_skill_03_start', 'billro_skill_start',
+  // (fork, 2026-12-13, one quick pass on the user's "bubble shield" operators) 圣聆初雪: her FOOT-spawned prefabs
+  // without a FollowMountPoint, the same rule [src: index.json prefabs sbell2_*]; her client scale is 0.0027 like 泥岩's
+  // [src: index.json skins char_1046_sbell2 points vs her skeleton's setup bones]. Left for later: 角峰's and 蛇屠箱's
+  // bubble is the shared `common_ignite_defense` (scaling it changes every unit that plays it); 卡涅利安's and 林's
+  // shields were not on screen in the one capture taken.
   'sbell2_birth_01', 'sbell2_idle', 'sbell2_revive', 'sbell2_skill_02_buff_01', 'sbell2_skill_03_buff_01',
-  'lin_block_01', 'lin_buff_01', 'lin_buff_02', 'lin_skill_01_buff_01', 'lin_skill_02_buff_03', 'lin_skill_03_buff_02',
-  'lin_skill_03_start_a_01', 'lin_skill_03_start_c_01',
 ]));
 /** The drawn body's size against the client's (1 with CLIENT_MODEL_SIZE on). */
 export const BODY_FX_SCALE = UNIT.modelScale / (0.01 * 0.27);
