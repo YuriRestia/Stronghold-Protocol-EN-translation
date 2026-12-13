@@ -48,8 +48,8 @@ export class MatchBotBattles {
    * leader (the host when the host is in it, else the lowest seat), then the other squadmates —, then anyone as above.
    * @param {Set<string>} [tried] @param {string[]} [forPlayerIds]
    */
-  _botExecutorFor(tried, forPlayerIds = null) {
-    const usable = (ps) => ps && !ps.isBot && !ps.left && ps.connected && !this._botHostDemoted.has(ps.playerId) && !this._botHostHidden.has(ps.playerId) && !tried?.has(ps.playerId);
+  _botExecutorFor(tried, forPlayerIds = null, { allowHidden = false } = {}) {
+    const usable = (ps) => ps && !ps.isBot && !ps.left && ps.connected && !this._botHostDemoted.has(ps.playerId) && (allowHidden || !this._botHostHidden.has(ps.playerId)) && !tried?.has(ps.playerId);
     const host = this.hostId ? this.players.get(this.hostId) : null;
     const squad = this.squads && forPlayerIds?.length ? this.squadOf(forPlayerIds[0]) : null;
     if (squad != null) {
@@ -72,10 +72,15 @@ export class MatchBotBattles {
   }
 
   /** Send the field to the next executor; with nobody left it gets a synthetic result (no kills, no leaks, not perfect). */
-  _assignBotHost(f) {
+  _assignBotHost(f, { retryOnSilent = null } = {}) {
     const bossLike = f.kind === 'boss' || f.kind === 'hidden';
     if (!bossLike && f.botTried && f.botTried.size >= BOT_FIELD_MAX_EXECUTORS) { this._botBattleGiveUp(f, `${f.botTried.size} browsers tried`); return; }
-    const pid = this._botExecutorFor(f.botTried, f.players);
+    let pid = this._botExecutorFor(f.botTried, f.players);
+    if (!pid && bossLike) pid = this._botExecutorFor(f.botTried, f.players, { allowHidden: true });
+    if (!pid && bossLike && retryOnSilent) {
+      const ps = this.players.get(retryOnSilent);
+      if (ps && !ps.isBot && !ps.left && ps.connected && !this._botHostDemoted.has(retryOnSilent)) pid = retryOnSilent;
+    }
     if (!pid) { this._botBattleGiveUp(f); return; }
     if (bossLike) { this._assignBotBoss(f, pid); return; }
     f.mode = 'host';
@@ -110,14 +115,14 @@ export class MatchBotBattles {
     if (!this.sendTo(pid, { t: 'b.botBattle', battleId: f.battleId, spec, live: { elapsed: this._fieldElapsed(f), speed: this.gameSpeed }, ...this._botContent() })) this._assignBotHost(f);
   }
 
-  /** A boss field's executor left, went silent or sent an implausible result: the next human, else what the field has so far. */
+  /** A boss field's executor left, went silent or sent an implausible result: the next human, else re-offer once on first silence if still eligible, else what the field has so far. */
   _botBossHandover(f, why) {
     const prev = f.authority;
     if (why === 'silent' && prev) { this.botBattleStats.timeouts++; this._botHostStrike(prev); }
     if (why === 'invalid') this.botBattleStats.rejected++;
     if (prev) this.sendTo(prev, { t: 'b.end', battleId: f.battleId, fieldId: f.fieldId, reason: 'takeover' });
     f.authority = null;
-    this._assignBotHost(f);
+    this._assignBotHost(f, why === 'silent' && prev ? { retryOnSilent: prev } : undefined);
   }
 
   /** Forget the running executor without telling it. */
@@ -172,11 +177,15 @@ export class MatchBotBattles {
     this._armProgressTicker();
   }
 
-  /** An executor disconnected or left: its fields go to the next human at once. */
-  _botBattleHostLost(ps) {
+  /** An executor disconnected, left, or went hidden: its fields go to the next human at once (hidden keeps live boss fields). */
+  _botBattleHostLost(ps, { hidden = false } = {}) {
     for (const f of this.fields) {
       if (!f.cc || f.done) continue;
-      if (f.botHost && f.mode === 'client' && f.authority === ps.playerId) { this._botBossHandover(f, 'lost'); continue; }
+      if (f.botHost && f.mode === 'client' && f.authority === ps.playerId) {
+        if (hidden) continue;
+        this._botBossHandover(f, 'lost');
+        continue;
+      }
       if (f.mode !== 'host' || f.executor !== ps.playerId) continue;
       this._botBattleDrop(f);
       this._assignBotHost(f);

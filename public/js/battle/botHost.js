@@ -208,7 +208,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
     if (!msg || typeof msg.battleId !== 'string' || !msg.spec || typeof msg.spec !== 'object') return;
     const { battleId, spec, cs = null } = msg;
     asked = true;
-    if (isHidden()) { reportTab(); return; }
+    if (isHidden()) { reportTab(); if (!msg.live) return; }
     if (broken) { answerBattle(battleId, { error: true }); return; }
     if (msg.live) { startLive(battleId, spec, msg.live, cs); return; }
     jobs.set(battleId, {
@@ -265,7 +265,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
     // the Worker this task runs on is not up yet (or holds another content set): the server waits for b.botLoaded
     const starting = !isHidden() && !broken && !(w && w.isLoaded && w.cs === cs);
     net.send('b.botReceived', { taskId, ...(starting ? { starting: true } : {}) });
-    if (isHidden()) { reportTab(); return; }
+    if (isHidden()) { reportTab(); if (!msg.live) return; }
     if (broken) { net.send('b.botMoves', { taskId, error: true }); return; }
     startTask(taskId, msg.world, {
       budgetMs: msg.budgetMs,
@@ -306,7 +306,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
   // task waits for the screen the same way; a battle builds it at once.
   const offWarm = net.on('b.botWarm', (msg) => {
     asked = true;
-    if (isHidden()) { reportTab(); return; }
+    if (isHidden()) { reportTab(); if (!msg.live) return; }
     const at = epoch;
     // (fork review) only for the match that asked: clear() in between means another match, maybe of another content set
     const start = () => { if (asked && at === epoch) worker(msg?.cs ?? null)?.loaded?.catch(() => {}); };
