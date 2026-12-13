@@ -1236,6 +1236,18 @@ and the overload's start the kit's 'overload' (`fxSounds`) [src: official CN aud
 S2's overload swing / impact twins (no sound entry switches on the overload), the drone's release
 (`ON_PROJECTILE_BEHAVIOUR_TRIGGER.projectile_chr_rockr_funnel_s2`, no event marks it) and S2's
 `ON_SKILL_SPECIAL_POINT` (the moment it marks is [unverified]).
+(fork, 2026-12-13) 锏 S3 rings its skill sequence's own banks through `fxSounds` keyed '#2': the dash ('blkkgtDash')
+ExtraAbility0's ready swing and MultiAttack's looping bank — an operator entry may now hold a `loop` (`{ play, loop }` in
+plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, each slash Damage's hit, each pull
+('blkkgtPull') the pull projectile's hit, the finisher EndAttack's swing and its projectile's hit [src: official audio_data
+soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
+ON_SKILL_START sting rang. A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
+swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
+several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
+file) draws one file by weight at every play (`audio.js _variant`, unit sounds and `_playBank`), as the client's
+SoundFXBank does [src: official audio_data soundFXBanks sounds[].weight]: 锏's normal swing `_n_1` / `_n_2` half and
+half, 塑心's three swings and hits, 维娜·维多利亚's two slashes and impacts, 15 pools; before, only the first file ever
+rang. A URL that is not one of its bank's files (an outfit's replacement) plays as it is.
 (fork) Enemy skill-cast parts, enemy moments and timed enemy impacts play the same way (`_playBank`): each one that
 comes, held only by its bank's own cap, as the official client's SoundFXBank keeps its playing atoms and no time between
 plays (Il2Cpp `SoundFXBank` / `Bank` fields; no interval field in `soundFXBanks`). A crowd of 10 casting one skill

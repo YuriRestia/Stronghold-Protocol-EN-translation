@@ -1315,7 +1315,12 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   activation its attack is the skill's whatever kind the sim made it (阿罗玛 S1's 'beam', 夕 S1's 'bolt'; a heal stays
   a heal), and a ReplacementSkill's replaced attack may follow its 0 in that frame (华法琳 S1): the no-attack fallback
   waits for the frame's end. A kit fx may stand for a plan attack (`FX_BINDINGS` `attack`: 锏 S3's 'slash' is her
-  Damage ability).
+  Damage ability). (fork, 2026-12-13) One cast of many hits holds its rows (`hold: 'skill'`): 锏 S3's Damage is a single
+  MultiMeleeAttack cast of every slash (`additionalTimes` 9), its `blkkgt_skill_03_start_01` / `_02` from ON_CAST_START
+  to ON_CAST_END [src: official fx index skills.skchr_blkkgt_3 uses of node Damage], so the kit's 'blkkgtDash' (the
+  slashes' start) plays them once, held until the skill ends, and each 'slash' opens only its hits (`rows: false`).
+  Before, every slash restarted both and the 0.6 s cast stop cut them, so only the prefab's first 0.6 s (one of its
+  many slashes) ever showed, and a dash with no enemy left in reach (no 'slash' fx) showed nothing.
 * **Facing variants of a buff template** (history §32.14.43): the uses of one template action (same `from`, event,
   action, buff, node, carrier, role) whose keys are one effect's variants by name — `<base>_up` / `_down` / `_left` /
   `_right`, `_back` (facing up), `_front`, the plain `<base>` — are one entry with `slots` picked by the owner's deploy
