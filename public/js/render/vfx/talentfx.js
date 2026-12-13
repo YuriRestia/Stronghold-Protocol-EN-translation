@@ -42,6 +42,8 @@ const UP_FORMS = new Set(['form2', 'fly']);
 const DIRS = ['UP', 'RIGHT', 'DOWN', 'LEFT'];
 /** Buff events at which a template creates a per-layer buff (talentfx _layerOrder). */
 const LAYER_EVENTS = new Set(['ON_BUFF_START', 'ON_BUFF_TRIGGER']);
+/** A loop a buff creates with CreateBuff(s) at a layer event: a candidate of a per-layer stack (TalentFx._layerOrder). */
+const layerCandidate = (e) => /^CreateBuffs?$/.test(e.action || '') && LAYER_EVENTS.has(e.event);
 
 /** (fork) A FX_SHIELDS loop as a held entry on the owner. */
 const SHIELD_ENTRIES = new Map();
@@ -219,10 +221,16 @@ export class TalentFx {
    */
   _layerOrder(b, loops) {
     if (b.layerOrder !== undefined) return b.layerOrder;
-    const keys = [...new Set(loops.filter((e) => /^CreateBuffs?$/.test(e.action || '') && LAYER_EVENTS.has(e.event)).map((e) => e.key))];
+    const keys = [...new Set(loops.filter(layerCandidate).map((e) => e.key))];
     if (keys.length < 2) return (b.layerOrder = null);
-    const defs = keys.map((k) => this.w.ofx.lib.def(k));
-    if (defs.some((d) => d === undefined)) return undefined;
+    // (fork, 2026-12-13) FxLibrary.def answers null both for a prefab not loaded yet and for a missing one: wait (and
+    // ask for the load) until each key has an answer — judged on the first frame, before the loops had loaded, the
+    // order was cached as none and 泥岩 showed all three layer loops (_01, the three-layer look, on top) from her deploy
+    // whatever her layers, none included
+    const lib = this.w.ofx.lib;
+    const pending = typeof lib.loaded === 'function' ? keys.filter((k) => !lib.loaded(k)) : [];
+    if (pending.length) { for (const k of pending) lib.load?.(k)?.catch?.(() => {}); return undefined; }
+    const defs = keys.map((k) => lib.def(k));
     const pauses = defs.map((d) => new Set((d?.pauses || []).map((q) => q.key).filter((k) => keys.includes(k))));
     if (!pauses.some((p) => p.size)) return (b.layerOrder = null);
     return (b.layerOrder = keys.map((k, i) => ({ k, n: pauses[i].size })).sort((x, y) => x.n - y.n).map((x) => x.k));
@@ -237,6 +245,9 @@ export class TalentFx {
    */
   _layerLoops(U, b, v, loops) {
     const order = this._layerOrder(b, loops);
+    // (fork, 2026-12-13) while the layer prefabs still load, none of the per-layer candidates plays: before, all of them
+    // did for those frames, the three-layer look on top at any layer count
+    if (order === undefined) return loops.filter((e) => !layerCandidate(e));
     if (!order || v.isEnemy || v.info?.side === 'enemy') return loops;
     const n = Math.max(0, Number(v.layers) | 0);
     const mem = U.layerN || (U.layerN = new Map());

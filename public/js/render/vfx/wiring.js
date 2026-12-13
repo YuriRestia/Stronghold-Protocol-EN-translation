@@ -51,6 +51,38 @@ import { formModes } from './talents.js';
 import { shotOf, CHAIN_RELAYS } from './skills.js';
 import { DUO_PROJECTILES, DEAD_EFFECTS, indexGapKeys } from './indexGaps.js';
 import { UF } from '../../../../shared/constants.js';
+import { UNIT } from '../style.js';
+
+/**
+ * (fork, 2026-12-13) Effects the client draws around a unit's body at fixed offsets (no FollowMountPoint), sized for
+ * its model at 0.0027 tile per skeleton unit — SkeletonDataAsset scale 0.01 × FaceSwitcher 0.27 [src: CN chararts
+ * char_311_mudrok.ab] — while the field view draws the body at UNIT.modelScale (1/320: 16 % larger; render/style.js
+ * CLIENT_MODEL_SIZE, off). Played scaled by that ratio about their anchor, they sit on the drawn body as in the game:
+ * 泥岩: every prefab of hers spawned at the FOOT point without a FollowMountPoint (index.json prefabs[key].spawn 1, no
+ * `follow` [src: index.json prefabs mudrok_*]) — S3's sleep, whose hammer glow `chuizi` at (0.519, 0.861) covered only
+ * part of her hammer head (the user's check against the official footage, 2026-12-13), and the shell / ball effects
+ * around her body (the user, 2026-12-13). Her ground (spawn 5), hit-point (2) and bone-followed (8, 9) ones keep their
+ * size. Base keys; an outfit's twin (`<key>_<outfit>#<n>`) counts too.
+ */
+export const BODY_SCALED_FX = Object.freeze(new Set([
+  'mudrok_attack_01_start_02', 'mudrok_birth_01_start', 'mudrok_buff_01_begin', 'mudrok_buff_01_end',
+  'mudrok_buff_01_hit', 'mudrok_buff_01_start', 'mudrok_buff_02_start', 'mudrok_buff_03_start', 'mudrok_skill_01_buff',
+  'mudrok_skill_03_awake', 'mudrok_skill_03_buff', 'mudrok_skill_03_sleep', 'mudrok_skill_03_start_02',
+  // (fork, 2026-12-13, one quick pass on the user's "bubble shield" operators) 圣聆初雪: her FOOT-spawned prefabs
+  // without a FollowMountPoint, the same rule [src: index.json prefabs sbell2_*]; her client scale is 0.0027 like 泥岩's
+  // [src: index.json skins char_1046_sbell2 points vs her skeleton's setup bones].
+  'sbell2_birth_01', 'sbell2_idle', 'sbell2_revive', 'sbell2_skill_02_buff_01', 'sbell2_skill_03_buff_01',
+  // 林's and 卡涅利安's talent shields (the user, 2026-12-13: "Lin and carnelian shield comes from their talent"; FOOT,
+  // no FollowMountPoint [src: index.json prefabs lin_buff_*, billro_beidong_buff_*]), and the shared defence bubble
+  // 角峰 and 蛇屠箱 play (the user's order, 2026-12-13: it changes every unit that plays it) [src: index.json prefabs
+  // common_ignite_defense spawn 1]; their client scale [unverified]
+  'lin_buff_01', 'lin_buff_02', 'billro_beidong_buff_01', 'billro_beidong_buff_02', 'billro_beidong_buff_03',
+  'common_ignite_defense',
+]));
+/** The drawn body's size against the client's (1 with CLIENT_MODEL_SIZE on). */
+export const BODY_FX_SCALE = UNIT.modelScale / (0.01 * 0.27);
+/** A key or its outfit twin (`_<outfit>#<n>` dropped) in BODY_SCALED_FX. */
+export const bodyScaled = (k) => !!k && BODY_SCALED_FX.has(k.replace(/_[a-z0-9]+#\d+$/, ''));
 
 /** Battle seconds a non-oneshot cast effect lasts without its end event. */
 export const CAST_LOOP_S = 0.6;
@@ -773,6 +805,8 @@ export class FxWiring {
     const ground = (v.z || 0);
     if (P.onGround) pos[2] = -ground;
     const place = { pos, groundZ: -ground, yaw: 0, mirror: false, flipY: false, mountRot: null, rootRot: null };
+    // (fork) an effect drawn around the body at fixed offsets, scaled to our drawn body (BODY_SCALED_FX)
+    if (bodyScaled(lc(key))) place.bodyScale = BODY_FX_SCALE;
     this._rotate(P, place, skin, pose);
     this._orient(def, place, pose, o, v);
     const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v };

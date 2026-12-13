@@ -14,6 +14,7 @@ import { presetCamera } from '../../public/js/render/projection.js';
 import { normalizeSnapshot, SnapshotBuffer } from '../../public/js/render/interp.js';
 import { MoteRing, moteOffsets, moteOrbitRadius, MOTE_ART, MOTE_MAX, MOTE_ORBIT, MOTE_ORBIT_TILES, MOTE_PERIOD, MOTE_SPEED, MOTE_SKELETON_PER_TILE } from '../../public/js/render/motes.js';
 import { attachmentTexture } from '../../public/js/render/spine.js';
+import { UNIT } from '../../public/js/render/style.js';
 
 let fake, UnitView;
 before(async () => {
@@ -33,10 +34,11 @@ describe('微尘的几何（render/motes.js）', () => {
     assert.deepEqual({ ...MOTE_SPEED }, { normal: 1, wide: 0.9 });
     assert.ok(Math.abs(MOTE_PERIOD - Math.PI * 2) < 1e-12, '2π / 1 弧度每秒');
     assert.deepEqual({ ...MOTE_ORBIT_TILES }, { normal: 1.15, wide: 2 });
-    assert.equal(MOTE_SKELETON_PER_TILE, 320, 'UNIT.modelScale = 1/320');
-    assert.deepEqual({ ...MOTE_ORBIT }, { normal: 368, wide: 640 }, '骨架单位 = 格 × 320');
-    assert.equal(moteOrbitRadius(0), 368);
-    assert.equal(moteOrbitRadius(1), 640);
+    // (Dev 138) 一格的骨架单位 = 1 / UNIT.modelScale（style.js CLIENT_MODEL_SIZE：开 1/0.0027，关 320）
+    assert.ok(Math.abs(MOTE_SKELETON_PER_TILE - 1 / UNIT.modelScale) < 1e-9, '1 / UNIT.modelScale');
+    assert.deepEqual({ ...MOTE_ORBIT }, { normal: 1.15 * MOTE_SKELETON_PER_TILE, wide: 2 * MOTE_SKELETON_PER_TILE }, '骨架单位 = 格 × 一格的骨架单位');
+    assert.equal(moteOrbitRadius(0), MOTE_ORBIT.normal);
+    assert.equal(moteOrbitRadius(1), MOTE_ORBIT.wide);
     // 一秒转 1 弧度：第 0 枚走过的弦长 = 2 r sin(0.5)；宽半径一秒 0.9 弧度：2 R sin(0.45)
     const P = fake.P;
     const ring = new MoteRing({ PIXI: P, getTexture: () => null });
@@ -61,7 +63,7 @@ describe('微尘的几何（render/motes.js）', () => {
     for (const n of [1, 2, 3, 6]) {
       const pts = moteOffsets(n, 0, 0);
       assert.equal(pts.length, n);
-      for (const p of pts) assert.equal(radius(p), MOTE_ORBIT.normal, `${n} 枚都在普通半径上`);
+      for (const p of pts) assert.equal(radius(p), Math.round(MOTE_ORBIT.normal), `${n} 枚都在普通半径上`);
       if (n > 1) {
         // 相邻两枚的间距 = 正 n 边形的边长
         const side = 2 * MOTE_ORBIT.normal * Math.sin(Math.PI / n);
@@ -71,7 +73,7 @@ describe('微尘的几何（render/motes.js）', () => {
         }
       }
     }
-    for (const p of moteOffsets(3, 0, 1)) assert.equal(radius(p), MOTE_ORBIT.wide, 'S2 半径更大');
+    for (const p of moteOffsets(3, 0, 1)) assert.equal(radius(p), Math.round(MOTE_ORBIT.wide), 'S2 半径更大');
     assert.deepEqual(moteOffsets(0, 1, 1), []);
     assert.deepEqual(moteOffsets(-2, 0, 0), []);
     assert.equal(moteOffsets(MOTE_MAX + 5, 0, 0).length, MOTE_MAX);
@@ -95,7 +97,7 @@ describe('微尘的几何（render/motes.js）', () => {
       for (const s of ring.sprites) {
         assert.equal(s.width, MOTE_ART.w);
         assert.equal(s.height, MOTE_ART.h);
-        assert.equal(Math.round(Math.hypot(s.position.x, s.position.y + MOTE_ART.y)), MOTE_ORBIT.normal);
+        assert.equal(Math.round(Math.hypot(s.position.x, s.position.y + MOTE_ART.y)), Math.round(MOTE_ORBIT.normal));
       }
       // 半圈之后第 0 枚跑到对面
       const before0 = [ring.sprites[0].position.x, ring.sprites[0].position.y];
@@ -107,7 +109,7 @@ describe('微尘的几何（render/motes.js）', () => {
       // S2：六枚 + 更大半径
       ring.setState(6, 1);
       assert.equal(ring.sprites.length, 6);
-      for (const s of ring.sprites) assert.equal(Math.round(Math.hypot(s.position.x, s.position.y + MOTE_ART.y)), MOTE_ORBIT.wide);
+      for (const s of ring.sprites) assert.equal(Math.round(Math.hypot(s.position.x, s.position.y + MOTE_ART.y)), Math.round(MOTE_ORBIT.wide));
 
       // 撞掉两枚 → 少两个亮点
       ring.setState(4, 1);

@@ -77,8 +77,8 @@ describe('#9 enemy models at their official prefab scale', () => {
     assert.equal(U.enemyModelScale({ modelScale: 'x' }), 1);
     // the HP bar sits on its (smaller) model, on however far the setup-pose box reaches *above the origin*
     // (bounds.y + bounds.height — feet-anchored models have y ≈ 0, 逐腐兽's origin is mid-body), × 1/320 × 0.5926 × 0.92,
-    // clamped at 0.55
-    assert.ok(Math.abs(drone._headTiles - Math.max(0.55, topUnits(drone) * UNIT.modelScale * 0.5926 * 0.92)) < 1e-9, `bar ${drone._headTiles}`);
+    // clamped at HEAD_TILES_MIN (0.55 × the size ratio of style.js CLIENT_MODEL_SIZE; 0.55 with the switch off)
+    assert.ok(Math.abs(drone._headTiles - Math.max(U.HEAD_TILES_MIN, topUnits(drone) * UNIT.modelScale * 0.5926 * 0.92)) < 1e-9, `bar ${drone._headTiles}`);
     assert.ok(bird._headTiles > drone._headTiles);
   });
 
@@ -89,8 +89,9 @@ describe('#9 enemy models at their official prefab scale', () => {
     await tick(); await tick();
     for (const v of [sailor, bird, boss]) { assert.ok(v.spineReady); v.update(1 / 60, cam(), 0); }
     assert.equal(E.enemy_1160_hvyslr.modelScale, 0.8889);
-    assert.ok(Math.abs(sailor._headTiles - UNIT.headroom * 0.8889) < 1e-9, `码头水手 ${sailor._headTiles}`);
-    assert.equal(bird._headTiles, UNIT.headroom, 'a standard-size model keeps the chibi headroom');
+    // (Dev 138) an enemy chibi's headroom: UNIT.enemyHeadroom (style.js CLIENT_MODEL_SIZE; 1.18 with the switch off)
+    assert.ok(Math.abs(sailor._headTiles - UNIT.enemyHeadroom * 0.8889) < 1e-9, `码头水手 ${sailor._headTiles}`);
+    assert.equal(bird._headTiles, UNIT.enemyHeadroom, 'a standard-size model keeps the chibi headroom');
     assert.equal(boss._headTiles, 2.2);
   });
 });

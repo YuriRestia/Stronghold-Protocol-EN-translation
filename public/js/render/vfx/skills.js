@@ -657,6 +657,11 @@ export const STATE_BUFFS = Object.freeze({
   // stun burst played at every S2 end, overload or not [src: official fx index.json skchr_rockr_2 uses, from
   // BuffToOwner._buffs, buff rockr_s_2[overload]]
   'rockr_s_2[overload]': { self: true },
+  // (fork, 2026-12-13) Mudrock S3 (chess_char_4_18-mudrok.js: the slow pulse's `fx`, src her): her sleep's AuraAbility
+  // gives each enemy in it mudrok_s_3[slow], overrideEffectKey buff_sluggish, life INFINITY while it stays in the aura
+  // [src: CN [uc]skills.ab skchr_mudrok_3/SleepAura/Aura _buffs; index.json skchr_mudrok_3 uses on 'targets'].
+  // Before, no layer drew it
+  'mudrok_s_3[slow]': true,
   // Leizi the Thunderbringer S1 (content/fxStates.js): a ring per stored charge
   'leizi2_s_1[effect_controller]': { looks: L({ 1: ['leizi2_skill_01_buff_01'], 2: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02'], 3: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02', 'leizi2_skill_01_buff_03'] }) },
   // (fork) enemies, row 90 (Gameplay 2): OpFor: Gun (enemy_9017_achunt) — enemy_achunt_skill_1_hit once on each unit its
@@ -1879,9 +1884,17 @@ const OXI_FOOTPRINT = binding({ owner: 'id', only: Object.freeze({ skill: 'oxi:f
 // UberEffectEmitter._castEffects of node SleepAura]. The plan read the loop as a cast row (stopped about 0.6 s in, before
 // its 1.83 s `_delayToPlay` ended) and the wake as the skill's end. The kit's 'stone' is the dormancy's start and its
 // 'rockfall' the wake (after the record's `sleep` s); `ownRows`: these keys are no plan rows.
+// (fork, 2026-12-13) The sleep's AuraAbility (node SleepAura/Aura) is a child of SleepAura: its ground ring
+// mudrok_skill_03_range lasts the dormancy too; the Awake node's ActiveBuffAbility (buff mudrok_s_3, life LIMITED by the
+// blackboard's `awake`) starts mudrok_skill_03_buff (with its OnPlay child _buff_02) at the wake [src: index.json
+// units.char_311_mudrok skills.skchr_mudrok_3 uses of nodes Aura / Awake; CN [uc]skills.ab skchr_mudrok_3, an
+// AbilitySequenceGroup SleepAura → Stun → Awake]. Before, the plan started both at the cast and kept the ring through the
+// 20 s after the wake. The awake one-shots end by themselves; `hold: 'awake'` stops the buff loop after the record's
+// `awake` s.
 const MUDROK_S3 = Object.freeze({
-  stone: binding({ owner: 'id', hold: 'until', until: 'rockfall', ownRows: true, keys: ['mudrok_skill_03_sleep'] }),
-  rockfall: binding({ owner: 'id', oneshot: true, ownRows: true, keys: ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02'] }),
+  stone: binding({ owner: 'id', hold: 'until', until: 'rockfall', ownRows: true, keys: ['mudrok_skill_03_sleep', 'mudrok_skill_03_range'] }),
+  rockfall: binding({ owner: 'id', hold: 'awake', ownRows: true,
+    keys: ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02', 'mudrok_skill_03_buff'] }),
 });
 
 const BLAZE2_REVIVE = Object.freeze({

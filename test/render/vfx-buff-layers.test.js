@@ -44,6 +44,17 @@ describe('PauseAnotherEffect (effect.js, system.js)', () => {
     assert.deepEqual(sys.effects.map((f) => f.pausedBy), [false, false, true, false, true, false], 'the stopped top no longer pauses: the middle shows');
   });
 
+  test("an outfit's twins pause by base key: the twin's list names the base keys (Mudrock's Rubble shield layers)", () => {
+    const fx = (key, owner, pauses = []) => ({ def: { key, pauses }, owner, state: 'play', time: 1, pausedBy: false });
+    const A = {};
+    const top = fx('mudrok_buff_02_start_wild#10', A, [{ key: 'mudrok_buff_03_start', delay: 0 }]);
+    const low = fx('mudrok_buff_03_start_wild#10', A);
+    const near = fx('mudrok_buff_03_start_extra', A);   // a longer key with no outfit suffix is not the base key
+    const sys = { effects: [top, low, near] };
+    OfficialFx.prototype._pauseOthers.call(sys);
+    assert.deepEqual(sys.effects.map((f) => f.pausedBy), [false, true, false]);
+  });
+
   test('a paused effect draws nothing (Effect.gather returns before reading its nodes)', () => {
     const fx = new Effect(compileEffect(desc('plain')), {});
     const trap = new Proxy({}, { get() { throw new Error('read'); } });
