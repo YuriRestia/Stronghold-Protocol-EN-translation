@@ -1524,7 +1524,13 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   projectile's target tile), the point's rotation (`mountRotation`, above) for MUZZLE_POINT and the Special points; a
   FollowMountPoint without `_keepOriginRotation` takes its point's, on FOOT the skeleton root's (the tilt and the facing
   turn), and with it keeps the spawn location's; a chained effect (OnPlayEmitter) takes its own spawn location's; an
-  effect played before its descriptor arrived takes up its rotation once loaded, as above.
+  effect played before its descriptor arrived takes up its rotation once loaded, as above. (fork, 2026-12-13) A
+  chained effect without a FollowMountPoint of its own is also *placed* at its own spawn location on the owner and held
+  by its own `_holdByOwner`, unless its emitter says `_useSourceEffectPos` (2 prefabs of the set): the client's
+  OnPlayEmitter._DoEmit creates it with BattleController.CreateEffect on the owner [src: official GameAssembly.dll (CN
+  client of 2026-11-24) OnPlayEmitter._DoEmit 0x12BECE0, field 0x33]. Before, it sat on its parent's mount point and
+  followed it: 空弦 S3's `archet_skill_03_buff_02` (FOOT) rode her bow's Special point and swung with every shot; 113
+  chained effects of 42 prefab families moved so (Lin, Gladiia, Surtr S3, …).
 * **Projectile reached effects**: a skill projectile's `onReached` (else `onHit`) is what `skills.js FX_BINDINGS` plays
   where a kit's fx stands for that projectile (克莱门莎 S3's `projectile_chr_clemnt_s3`). A binding may name its own
   `keys` instead, played once `at: 'target'` on the unit the fx names (round 46: 泡泡 S2's 'counter' →
