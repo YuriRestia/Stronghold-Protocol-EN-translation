@@ -41,6 +41,8 @@ const PREP_S = Math.min(60, Math.max(3, Number(opt('prep', 15)) || 15));
 const BATTLE_S = Math.min(120, Math.max(5, Number(opt('battle', 45)) || 45));
 const DPR = Number(opt('dpr', 1.5)) || 1.5, W = Number(opt('width', 2319)) || 2319, H = Number(opt('height', 1356)) || 1356;
 const LONG = Number(opt('long', 25)) || 25;
+// --label "<text>": with --headed, a box in the window's corner says which run this is, the phase and the live frame rate
+const LABEL = opt('label', '').slice(0, 120);
 const HEADED = argv.includes('--headed');
 const RELAY = argv.includes('--relay');
 const TAG = opt('tag', `ga-r${ROUND}${RELAY ? '-relay' : ''}${HEADED ? '-headed' : ''}`);
@@ -68,6 +70,24 @@ const INJECT = `(() => {
   // runs: frames seen (recording or not); qErr: GPU timer query failures (a context lost, or one the game destroyed) —
   // a failing query never costs the frame its callbacks
   const M = window.__m = { frames: [], gpu: [], phases: [], recording: false, runs: 0, qErr: 0, qErrMsg: '' };
+  // the watch box's counts (--headed --label): frames this second, its slowest, long frames while recording
+  const HUD = { n: 0, worst: 0, prev: 0, l17: 0, l33: 0, l50: 0 };
+  setInterval(() => {
+    const label = window.__perfLabel;
+    if (!label || !document.body) return;
+    let el = document.getElementById('__perfHud');
+    if (!el) {
+      el = document.createElement('div'); el.id = '__perfHud';
+      el.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:2147483647;pointer-events:none;white-space:pre;font:600 14px/1.4 Consolas,monospace;color:#e8f6ff;background:rgba(0,0,0,.75);padding:8px 12px;border-radius:6px';
+      document.body.appendChild(el);
+    }
+    const ph = M.phases.length ? M.phases[M.phases.length - 1] : null;
+    el.textContent = 'PERF RUN  ' + label + '\\n'
+      + 'phase ' + (ph && ph[1] ? ph[1] + (ph[2] != null ? ' r' + ph[2] : '') : 'lobby') + '  ·  ' + (M.recording ? 'recording' : 'not recording yet') + '\\n'
+      + 'last second: ' + HUD.n + ' fps  ·  slowest frame ' + HUD.worst.toFixed(1) + ' ms\\n'
+      + 'long frames while recording: ' + HUD.l17 + ' over 16.7 ms  ·  ' + HUD.l33 + ' over 33  ·  ' + HUD.l50 + ' over 50';
+    HUD.n = 0; HUD.worst = 0;
+  }, 1000);
   const rq = window.requestAnimationFrame.bind(window);
   const guard = (f) => { try { return f(); } catch (e) { M.qErr++; if (!M.qErrMsg) M.qErrMsg = String(e && e.message || e).slice(0, 160); return null; } };
   // the page's callbacks keep ids of their own: a cancelAnimationFrame(id) of the page's never reaches the browser's
@@ -80,6 +100,9 @@ const INJECT = `(() => {
     const live = ctxs.filter((c) => c.ext && c.canvas.isConnected && !c.gl.isContextLost());
     const qs = M.recording ? live.map((c) => guard(() => { const q = c.gl.createQuery(); c.gl.beginQuery(c.ext.TIME_ELAPSED_EXT, q); return [c, q]; })).filter(Boolean) : [];
     const t0 = performance.now();
+    const dtH = HUD.prev ? t0 - HUD.prev : 0;
+    HUD.prev = t0; HUD.n++; if (dtH > HUD.worst) HUD.worst = dtH;
+    if (M.recording) { if (dtH >= 16.7) HUD.l17++; if (dtH >= 33) HUD.l33++; if (dtH >= 50) HUD.l50++; }
     for (const cb of cbs) { try { cb(t); } catch (e) { setTimeout(() => { throw e; }); } }
     const js = performance.now() - t0;
     for (const [c, q] of qs) guard(() => { c.gl.endQuery(c.ext.TIME_ELAPSED_EXT); c.pending.push({ q, f: M.frames.length }); });
@@ -375,8 +398,11 @@ try {
     // puppeteer.launch spawns Chrome with windowsHide on Windows (@puppeteer/browsers launch.js), so its "headed"
     // window never shows there: start Chrome ourselves, shown, and attach through its DevTools port
     fs.mkdirSync(userDataDir, { recursive: true });
-    chromeProc = spawn(process.env.CHROME_PATH, [...args, `--user-data-dir=${userDataDir}`, '--remote-debugging-port=0',
-      '--no-first-run', '--no-default-browser-check', '--disable-search-engine-choice-screen', 'about:blank'], { stdio: 'ignore', windowsHide: false });
+    // an app window (no tab strip or toolbar), so the game's area can reach the target size on the screen; the
+    // watched window has sound (user, 2026-12-13: "why is there no audio? ... that doesnt sound very realistic");
+    // --mute-audio only silences the output, the game's audio work runs either way
+    chromeProc = spawn(process.env.CHROME_PATH, [...args.filter((a) => a !== '--mute-audio'), `--user-data-dir=${userDataDir}`, '--remote-debugging-port=0',
+      '--no-first-run', '--no-default-browser-check', '--disable-search-engine-choice-screen', '--app=about:blank'], { stdio: 'ignore', windowsHide: false });
     const portFile = path.join(userDataDir, 'DevToolsActivePort');
     let port = null;
     for (let i = 0; i < 100 && !port; i++) { await sleep(200); try { port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]) || null; } catch {} }
@@ -390,7 +416,18 @@ try {
   page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 200)));
   page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warn' && /\[field\]/.test(m.text()))) errors.push(m.text().slice(0, 200)); });
   page.on('dialog', (d) => d.dismiss().catch(() => {}));
-  await page.setViewport({ width: W, height: H, deviceScaleFactor: DPR });
+  if (!HEADED) await page.setViewport({ width: W, height: H, deviceScaleFactor: DPR });
+  else {
+    // a shown window draws at the screen's own scale: no emulated size (it left an empty band beside the game); the
+    // window is sized so its page area is W×H where the screen has room, and rec.screen records what it really was
+    const cw = await page.createCDPSession();
+    const { windowId } = await cw.send('Browser.getWindowForTarget');
+    const [dw, dh] = await page.evaluate(() => [outerWidth - innerWidth, outerHeight - innerHeight]);
+    await cw.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } }).catch(() => {});
+    await cw.send('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width: W + dw, height: H + dh } }).catch(() => {});
+    await cw.detach().catch(() => {});
+    if (LABEL) await page.evaluateOnNewDocument((l) => { window.__perfLabel = l; }, LABEL);
+  }
   await page.bringToFront();   // a background tab gets no animation frames
   await page.evaluateOnNewDocument(INJECT);
   await page.evaluateOnNewDocument(TRACE);
@@ -436,6 +473,7 @@ try {
   const shot = (name) => page.screenshot({ path: path.join(OUT, `${TAG}-${name}.jpg`), type: 'jpeg', quality: 60 }).catch(() => {});
   await shot('prep');
   // the field view the page mounted: 'engine' (the renderer measured here), 'fallback' (the simplified view) or none yet
+  rec.screen = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio }));
   rec.fieldView = await page.evaluate(() => { const v = globalThis.__SP_VIEW__; return { kind: v?.kind ?? null, fallbackReason: v?.fallbackReason ?? null, canvases: document.querySelectorAll('canvas').length, visibility: document.visibilityState }; });
   // record: the prep, the switch and the battle
   const cdp = await page.createCDPSession();
