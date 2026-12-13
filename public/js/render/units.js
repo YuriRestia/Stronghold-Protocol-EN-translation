@@ -333,6 +333,9 @@ export const EP_GAUGE = Object.freeze({
 
 /** The share of a model's height a bar is placed above (the head is not the very top of the silhouette). */
 export const HEAD_TOP_K = 0.92;
+/** (fork) The lowest an enemy's bar sits, tiles: 0.55 over the fork's earlier body, × the size ratio (style.js
+ *  CLIENT_MODEL_SIZE; 0.55 with the switch off). */
+export const HEAD_TILES_MIN = 0.55 * UNIT.sizeRatio;
 /** Enemies whose model is taller than this many tiles keep their bar at the cap — a bar must stay on screen. */
 export const HEAD_TILES_CAP = 2.2;
 export const HEAD_TILES_CAP_BOSS = 3.2;
@@ -356,11 +359,11 @@ export function headTilesForUnit(o) {
     // how far the box reaches *above the origin*: 猎狗pro −3.7, 大鲍勃 −2.6 (feet-anchored, ≈ height), 逐腐兽 −404.7 of
     // 722.6 and 锏 −798 of 1183 (origin mid-body). Using the raw height there put the bar about a tile too high.
     const top = Number.isFinite(b.y) ? b.y + b.height : b.height;
-    return clamp(Math.min(Math.max(top, 20), 900) * UNIT.modelScale * k * HEAD_TOP_K, 0.55, cap);
+    return clamp(Math.min(Math.max(top, 20), 900) * UNIT.modelScale * k * HEAD_TOP_K, HEAD_TILES_MIN, cap);
   }
   if (o.isBoss) return HEAD_TILES_CAP;
-  if (o.spineShown) return clamp(UNIT.headroom * k, 0.55, HEAD_TILES_CAP);
-  return UNIT.headroom;
+  if (o.spineShown) return clamp(UNIT.enemyHeadroom * k, HEAD_TILES_MIN, HEAD_TILES_CAP);
+  return UNIT.enemyHeadroom;
 }
 /**
  * The HP-bar readouts under the bars (b.snap `ammo`, `wolves`, `neg`; render/interp.js header):

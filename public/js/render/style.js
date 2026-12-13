@@ -227,12 +227,39 @@ export function statusIconKey(key) {
   return null;
 }
 
+/**
+ * (fork, 2026-12-13) THE SWITCH: draw unit models at the official client's size (true) or at the fork's earlier
+ * estimate (false: 1 / 320 tile per skeleton unit from the feet, every number as before). Revert = set it to false.
+ * Client: a model is SkeletonDataAsset `scale` 0.01 × its FaceSwitcher (operators) / Graphic (enemies) scale 0.27 =
+ * 0.0027 tile per skeleton unit [src: CN chararts / skinpack char_311_mudrok.ab, char_4116_blkkgt.ab,
+ * char_4040_rockr.ab, char_126_shotst.ab, char_213_mostma.ab, char_017_huang.ab: FaceSwitcher m_LocalScale 0.27,
+ * SkeletonDataAsset scale 0.01; enemies battle/enm_pfb_0.ab Graphic m_LocalScale 0.27; check: the client's stored
+ * BoneFollower point ÷ the bone's setup-pose position = 0.00270 for 泥岩 Weapen_Effect, 莫斯提马 F_Weapon_Black_SP, 年
+ * F_Weapon_24]. The fork's larger body put every effect the client places at a fixed spot on a unit off the drawn body
+ * (泥岩 S3 sleep's hammer glow `chuizi` at (0.519, 0.861) sat 0.1–0.2 tile off her hammer head; at this scale it covers
+ * it, as in the game); bone-followed points never were (they read the drawn bones). Only the scale changes: the effects'
+ * foot point and the model share their origin (with the FaceSwitcher's −0.16 applied to the body alone, the glow sat
+ * that much above the head).
+ */
+export const CLIENT_MODEL_SIZE = true;
+const FORK_MODEL_SCALE = 1 / 320;
+const MODEL_SCALE = CLIENT_MODEL_SIZE ? 0.01 * 0.27 : FORK_MODEL_SCALE;
+/** The drawn body's size against the fork's earlier one (1 with the switch off). */
+const MODEL_RATIO = MODEL_SCALE / FORK_MODEL_SCALE;
+
 export const UNIT = Object.freeze({
-  /** Spine skeleton units → world tiles (skeletons are ~360–450 units tall ⇒ ~1.2 tiles). */
-  modelScale: 1 / 320,
+  /** Spine skeleton units → world tiles (see CLIENT_MODEL_SIZE). */
+  modelScale: MODEL_SCALE,
   /** Fallback diamond size in tiles. */
   diamond: 0.78,
-  headroom: 1.18, // tiles above the feet where bars sit (operators; enemies use their bounds)
+  // tiles above the feet where bars sit (operators; enemies use their bounds): the fork's 1.18 over its body, × the
+  // size ratio so it stays at the same place on the head (1.18 with the switch off)
+  headroom: 1.18 * MODEL_RATIO,
+  /** An enemy chibi's head height without bounds (no origin offset): 1.18 × the size ratio. */
+  enemyHeadroom: 1.18 * MODEL_RATIO,
+  /** The drawn body's size against the fork's earlier one (CLIENT_MODEL_SIZE: 0.864; off: 1) — the fork's own layout
+   *  limits sized for the earlier body follow it (units.js HEAD_TILES_MIN). */
+  sizeRatio: MODEL_RATIO,
   barWidth: 0.64,
   bossBarWidth: 2.2,
 });

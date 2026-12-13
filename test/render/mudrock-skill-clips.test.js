@@ -147,6 +147,23 @@ test('泥岩 S3: Skill_2_Begin → Skill_2_Sleep through the dormancy → Skill_
   }
 });
 
+test('CLIENT_MODEL_SIZE: the client\'s 0.01 × 0.27 tile per skeleton unit, one switch (off: the fork\'s 1/320)', async () => {
+  const S = await import('../../public/js/render/style.js');
+  if (S.CLIENT_MODEL_SIZE) {
+    assert.ok(Math.abs(S.UNIT.modelScale - 0.0027) < 1e-12, 'SkeletonDataAsset scale 0.01 × FaceSwitcher 0.27');
+    assert.ok(Math.abs(S.UNIT.sizeRatio - 0.0027 * 320) < 1e-12);
+    assert.ok(Math.abs(S.UNIT.headroom - 1.18 * 0.0027 * 320) < 1e-12, 'the bar keeps its place on the head');
+  } else {
+    assert.equal(S.UNIT.modelScale, 1 / 320, 'switch off: the fork\'s earlier size');
+    assert.equal(S.UNIT.headroom, 1.18);
+    assert.equal(S.UNIT.sizeRatio, 1);
+  }
+  const v = await view(2);
+  v.update(1 / 60, cam(), 0);
+  assert.equal(v.actor.spine.position.y, 0, 'drawn from the feet');
+  assert.ok(Math.abs(Math.abs(v.actor.spine.scale.y) / v.screen.s - S.UNIT.modelScale) < 1e-12, 'at UNIT.modelScale');
+});
+
 test('a spawn after the view was built keeps its outfit (黑曜石: her effects stay her outfit\'s, at its own points)', async () => {
   const v = new UnitView(fakeViewCtx(fake.P, { assets: store(), cam, outfitOf: () => `${ID}@ambienceSynesthesia#2` }),
     { id: 1, uid: 1, side: 'ally', kind: 'op', defId: 'chess_char_4_18_a', spine: ID, tier: 4, x: 4, y: 9, maxHp: 4000, dir: 'RIGHT', skillIndex: 2 });

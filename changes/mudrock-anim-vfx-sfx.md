@@ -8,6 +8,10 @@
 - Her wake-up now has its sound [src: docs/design/client.md §Skill-mode sound and delayed models].
 - An operator in an outfit could lose the outfit's effects partway into a battle: her body kept the outfit, but her effects switched to the default look and appeared in the wrong places. Mudrock in Obsidian, for example, had her Skill 3 hammer blast land at her feet, 1.3 tiles to her left. Her effects now stay in her outfit's look, at her outfit's own points.
 
+### Units at the game's own size
+
+- Operators and enemies are now drawn at the same size the game uses, about 14% smaller than before [src: docs/design/client.md §9. Client rendering contract]. Effects the game places at a fixed spot on a character now land where they should, such as the glow on Mudrock's hammer while she sleeps in Skill 3. Before, those effects sat slightly off the larger body.
+
 Kind: player
 
 Server cost:
