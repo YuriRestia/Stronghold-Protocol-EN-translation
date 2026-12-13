@@ -7,9 +7,10 @@
   ever showed, and once no enemy was left in reach she kept dashing with no effect at all.
 - The finisher no longer draws an extra gold burst on top of the game's own finisher effect.
 - Her dark afterimages during the dash now stand upright as in the game. Before, they lay sideways on the ground.
-- After the dash she now plays her finisher animation: she reappears, sweeps, and the finisher hits a third of a second
-  in. Her next attack waits until the animation ends, as in the game. Before, the finisher hit as the dash ended and her
-  next attack cut the animation off, so it never showed [src: data/assets.json Skill_3_End 0.333 / 1.567 s].
+- After the dash she now plays her finisher animation: she reappears, swings, and the finisher hits just after the
+  swing, 0.4 s in, as in the game. Her next attack waits until the animation ends. Before, the finisher hit as the dash
+  ended and her next attack cut the animation off, so it never showed [src: data/assets.json Skill_3_End 1.567 s; the
+  hit 12 client logic steps of 0.0333333 s in: CN TimeManager Fixed Timestep, the kit's END_HIT header].
 
 ### Particle effects that turn in 3D
 

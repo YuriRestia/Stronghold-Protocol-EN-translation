@@ -11,9 +11,19 @@ import { num, tbb, textCount, live, ANY, enemiesIn, instantKind, pullToward } fr
 // of `_minTargetNum` 1 — on a ground selector for S2 (`_targetMotion` 1), a ground-or-air one for S3 (3) — so 第三期's
 // official charId rows ALWAYS (engine SP_FULL) wait for a target as 第二期's SKILL_RANGE does.
 
-// (fork) S3's End clip: its strike and its length in s [src: data/assets.json chars.char_4116_blkkgt spine
-// hits.Skill_3_End [0.333], animations.Skill_3_End 1.567 — the same in her outfit's skeleton]
-const END_HIT = 0.333, END_CLIP = 1.567;
+// (fork) S3's End clip: its length in s [src: data/assets.json chars.char_4116_blkkgt spine animations.Skill_3_End
+// 1.567 — the same in her outfit's skeleton], and when its finisher hits: 12 of the client's logic steps after the
+// attack starts. The client steps its battle by Unity's fixed timestep, 0.0333333 s (CN globalgamemanagers
+// TimeManager `Fixed Timestep`; Torappu FIXED_DELTA_TIME_FP from Time.fixedDeltaTime); the clip's OnAttack sits at
+// frame 10 of 30, 0.33333334 s (spine hits.Skill_3_End, rounded there to 0.333), which 10 steps (0.333333 s) fall short
+// of, so it fires on step 11, handed out after that step's objects ticked (BattleController.OnTick →
+// SpineAnimatorBatchUpdater.FlushPose → SpineAnimator.DrainSpineEventQueue, after ObjectManager.OnFixedUpdate); the
+// EndAttack projectile it creates (projectile_chr_blkkgt_s3[end], AttachToTarget `_immediatelyReach` 1) reaches and
+// hits in its first tick, the next step, as ObjectManager.OnFixedUpdate ticks only the objects that existed when the
+// step began [src: CN GameAssembly.dll ObjectManager.OnFixedUpdate RVA 0x95B5B0, AttachToTarget.OnTick RVA 0xE33B30
+// / DoCheckReachedInternal RVA 0xE33550, BattleController.OnTick RVA 0x662D60]. 12 × 0.0333333 = 0.4 s: the user's
+// reference footage shows the hit 24 frames (60 fps) after she reappears; at 0.333 it struck before her swing.
+const STEP = 0.0333333, END_HIT = 12 * STEP, END_CLIP = 1.567;
 
 function blkkgt(bb, chess, def) {
   const t0 = tbb(def, 0), t1 = tbb(def, 1), tb = def?.traitBb || {};

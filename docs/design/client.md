@@ -1250,9 +1250,9 @@ plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, ea
 ('blkkgtPull') the pull projectile's hit, the finisher ('finale') its EndAttack projectile's hit [src: official audio_data
 soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
 ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as
-the slashes end and the attack starts — she reappears —, 0.333 s before the strike's hit, as her normal attack's
-ON_ABILITY_ON swing rings at its wind-up [src: battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack; chars.char_4116_blkkgt
-spine hits.Skill_3_End 0.333]; before, it rang with the hit and the reappearing clang was lost (the user's ear on the
+the slashes end and the attack starts — she reappears —, 0.4 s before the strike's hit, as her normal attack's
+ON_ABILITY_ON swing rings at its wind-up [src: battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack; the hit's 12
+client logic steps: the kit's END_HIT header (chess_char_6_19-blkkgt.js)]; before, it rang with the hit and the reappearing clang was lost (the user's ear on the
 reference footage, 2026-12-13). A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
 swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
 several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
