@@ -9,6 +9,19 @@ import { hypot } from '../../../detmath.js';
 // ------------------------------------------------------------------------------------------------------------------
 // 圣聆初雪 chess_char_6_02 (阵法术师) — S3 群山俯首; 无垠的雪景; 圣山的祝福; module 千分之一的心
 
+/**
+ * Whether snow may lie on tile (r, c): low ground that ground units can walk (a crate's tile too), never a 射击台 /
+ * mound tile. The client's snow takes only low walkable tiles [src: official char_1046_sbell2.ab SnowAccumulation
+ * AttachListenerToTileAbility `_tileOptions` checkHeightType 1, heightType 0 (LOWLAND), passableMask 1], and a 射击台
+ * rewrites its tile to high ground [src: official pkgrps/btl_pfb_tokens_4.ab trap_1106_achplat TokenMode
+ * `_rewriteTileHeightType` 1, `_tileOptions.heightType` 1], while a crate keeps it low [src: same bundle,
+ * trap_1105_accrate TokenMode `_rewriteTileHeightType` 0]. The stage's own platforms are `battle._elevated`
+ * (summons.js _spawnStageDevices).
+ */
+function snowable(battle, r, c) {
+  return battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c, true) && !battle._elevated?.has(r * COLS + c);
+}
+
 function sbell2(bb, chess, def) {
   const t0 = tbb(def, 0), t1 = tbb(def, 1), mod = moduleBb(chess);
   const skillGrid = def?.skill?.rangeGrid?.length ? def.skill.rangeGrid : null;
@@ -24,7 +37,7 @@ function sbell2(bb, chess, def) {
     const snow = unit.mem.snow;
     if (!snow) return false;
     const r = (k / COLS) | 0, c = k % COLS;
-    if (!battle.grid.inRect(r, c) || !battle.grid.groundPassable(r, c, true)) return false;
+    if (!snowable(battle, r, c)) return false;
     // PRTS 备注 "存在自身的该召唤物的地块不会积雪"
     if (battle.allyUnits.some((t) => isTok(t, iceId, unit) && t.alive && t.tileR === r && t.tileC === c)) return false;
     const S2 = unit.mem.sbellS2;
@@ -37,7 +50,7 @@ function sbell2(bb, chess, def) {
       let best = null, bl = Infinity;
       for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
         const nr = r + dr, nc = c + dc;
-        if (!battle.grid.inRect(nr, nc) || !battle.grid.groundPassable(nr, nc, true)) continue;
+        if (!snowable(battle, nr, nc)) continue;
         const L = snow.get(nr * COLS + nc) ?? 0;
         if (L < maxL && L < bl) { bl = L; best = nr * COLS + nc; }
       }

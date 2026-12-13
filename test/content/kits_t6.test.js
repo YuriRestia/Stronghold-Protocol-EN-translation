@@ -245,6 +245,19 @@ test('圣聆初雪: b.snap tiles lists her snowed tiles with their layers (displ
   assert.equal(row(), undefined, 'no row without snow');
 });
 
+test('圣聆初雪: no snow on a 射击台 (high ground in the client), snow on the low ground around it', () => {
+  // act1 m03: 射击台 on (10, 3) and (10, 4) next to her, the road (10, 5) beside them (data/stages.json devices)
+  const h = battle({ stageId: 'act1autochess_m03', units: [{ chessId: 'chess_char_6_02_b', row: 9, col: 4 }], enemies: [] });
+  const u = h.unit('chess_char_6_02_b');
+  h.step();
+  assert.ok(h.b._elevated?.has(10 * 21 + 3) && h.b._elevated?.has(10 * 21 + 4), 'the stage platforms stand there');
+  assert.ok((u.rangeKeys || []).includes(10 * 21 + 3), 'a platform tile lies in her range');
+  const snow = u.mem.snow;
+  assert.ok(h.runUntil(() => snow.size > 0, 15), 'a layer laid');
+  assert.ok(!snow.has(10 * 21 + 3) && !snow.has(10 * 21 + 4), 'none on the platforms');
+  assert.ok(snow.has(10 * 21 + 5) && snow.has(9 * 21 + 5), 'the low ground around them snows');
+});
+
 test('圣聆初雪: S3 诱导 — enemies in range become unblockable and WALK (own speed) next to her for attract_time, then resume', () => {
   const h = battle({
     units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 4, carryState: { sp: 56 } }],
