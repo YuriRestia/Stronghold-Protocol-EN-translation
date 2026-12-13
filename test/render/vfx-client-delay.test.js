@@ -178,9 +178,10 @@ test('Mudrock S3 sleep: played scaled to the drawn body (BODY_SCALED_FX), the ro
   assert.ok(bodyScaled('mudrok_skill_03_sleep_ambiencesynesthesia#2') && bodyScaled('mudrok_skill_03_buff_summer#6'));
   assert.ok(!bodyScaled('mudrok_skill_03_buff_02') && !bodyScaled('mudrok_skill_03_buff_02_wild#10'));
   assert.ok(!bodyScaled('mudrok_skill_03_range') && !bodyScaled('mudrok_attack_01_hit'), 'ground and hit-point effects keep their size');
-  // Pramanix the Prerita's body effects; her bone-followed ones and the shared common_* ones keep their size
-  for (const k of ['sbell2_skill_03_buff_01', 'sbell2_idle', 'sbell2_skill_02_buff_01']) assert.ok(bodyScaled(k), k);
-  assert.ok(!bodyScaled('sbell2_skill_03_buff_02') && !bodyScaled('sbell2_skill_03_range') && !bodyScaled('common_ignite_defense'));
+  // Pramanix the Prerita's body effects, Lin's and Carnelian's talent shields, the shared defence bubble; bone-followed,
+  // ground and skill-shield ones keep their size
+  for (const k of ['sbell2_skill_03_buff_01', 'sbell2_idle', 'lin_buff_01', 'billro_beidong_buff_03', 'common_ignite_defense']) assert.ok(bodyScaled(k), k);
+  assert.ok(!bodyScaled('sbell2_skill_03_buff_02') && !bodyScaled('sbell2_skill_03_range') && !bodyScaled('lin_skill_03_buff_01') && !bodyScaled('billro_skill_02_buff_01'));
   assert.ok(Math.abs(BODY_FX_SCALE - UNIT.modelScale / 0.0027) < 1e-12, 'our body ÷ the client\'s (1/320 ÷ 0.0027 = 1.157)');
   const nodes = [
     node(0, 'root', null, [1], { behaviours: [{ class: 'ParticleEffect', enabled: true, fields: { _delayToPlay: 0, _delayToFinish: 0, _maxLifetime: -1, _isLoop: 1, _rotateType: 0, _spawnLocation: 1, _holdByOwner: 1, _inactiveOnFinish: [] } }] }),
