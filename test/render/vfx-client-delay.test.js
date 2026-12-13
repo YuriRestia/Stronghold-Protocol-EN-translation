@@ -170,6 +170,28 @@ test('_subFXDelayConfigs: the node is hidden at once and shown after delayTime, 
   assert.equal(fx.hier[4], 1, 'shown 0.3 s after the start, before the 0.5 s _delayToPlay');
 });
 
+test('Mudrock S3 sleep: played scaled to the drawn body (BODY_SCALED_FX), the root and a Local-mode system alike', async () => {
+  const { BODY_SCALED_FX, BODY_FX_SCALE } = await import('../../public/js/render/vfx/wiring.js');
+  const { UNIT } = await import('../../public/js/render/style.js');
+  assert.ok(BODY_SCALED_FX.has('mudrok_skill_03_sleep'));
+  assert.ok(Math.abs(BODY_FX_SCALE - UNIT.modelScale / 0.0027) < 1e-12, 'our body ÷ the client\'s (1/320 ÷ 0.0027 = 1.157)');
+  const nodes = [
+    node(0, 'root', null, [1], { behaviours: [{ class: 'ParticleEffect', enabled: true, fields: { _delayToPlay: 0, _delayToFinish: 0, _maxLifetime: -1, _isLoop: 1, _rotateType: 0, _spawnLocation: 1, _holdByOwner: 1, _inactiveOnFinish: [] } }] }),
+    node(1, 'glow', 0, [], { pos: [0.5, 0.8, 0], ...ps(true) }),   // a Local-mode (scalingMode 1) system off the root
+  ];
+  const fx = new Effect(compileEffect({ format: 'fx-prefab', version: 1, key: 'body_test', nodes, materials: [MAT], clips: [], textures: ['t'], meshes: [], refs: [], stats: {} }));
+  fx.place({ pos: [0, 0, 0], bodyScale: 2 });
+  fx._matrices(true);
+  const w = fx.world[1];
+  // (the node data is float32: 1e-6)
+  assert.ok(Math.abs(w[12] - 1) < 1e-6 && Math.abs(w[13] - 1.6) < 1e-6, `a child's offset doubles about the anchor: ${w[12]}, ${w[13]}`);
+  assert.deepEqual(fx._frame(1).scale.map((v) => +v.toFixed(6)), [2, 2, 2], 'a Local-mode system\'s size takes the body scale too');
+  fx.place({ pos: [0, 0, 0], bodyScale: 1 });
+  fx._matrices(true);
+  assert.ok(Math.abs(fx.world[1][12] - 0.5) < 1e-6, 'scale 1: as authored');
+  assert.deepEqual(fx._frame(1).scale.map((v) => +v.toFixed(6)), [1, 1, 1]);
+});
+
 test('Mudrock S3: the kit\'s stone holds the sleep loop and ring until its rockfall, which plays the wake and the awake buff; none is a plan row', () => {
   const b = FX_BINDINGS.skchr_mudrok_3;
   // (Dev 138) the ring is the SleepAura's own Aura (the dormancy), the buff the Awake node's (from the wake, `awake` s)

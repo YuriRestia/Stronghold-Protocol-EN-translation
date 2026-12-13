@@ -370,6 +370,7 @@ export class Effect {
     this.flipY = false;                                // FLIP_TWO_SIDE with a `_rotationY` helper
     this.mountRot = null;                              // the mount point's world rotation on the root ([x,y,z,w]) or null
     this.rootRot = null;                               // the rotation the game sets on the root as it plays it, or null
+    this.bodyScale = 1;                                // (fork) scale about the anchor to the drawn body (place)
     this.groundZ = 0;
     this.time = 0;                                     // s since spawn (battle clock)
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
@@ -428,7 +429,7 @@ export class Effect {
     this.hier.fill(0); this.prevHier.fill(0); this.actAt.fill(-1); this.forcedOff.fill(0);
     this.matOv.clear(); this.rendOv.clear(); this.trails.clear(); this.linePts.clear();
     this.anchor[0] = this.anchor[1] = this.anchor[2] = 0;
-    this.yaw = 0; this.pitch = 0; this.roll = 0; this.mirror = false; this.flipY = false; this.groundZ = 0; this.mountRot = null; this.rootRot = null;
+    this.yaw = 0; this.pitch = 0; this.roll = 0; this.mirror = false; this.flipY = false; this.groundZ = 0; this.mountRot = null; this.rootRot = null; this.bodyScale = 1;
     this.time = 0;
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
@@ -493,6 +494,8 @@ export class Effect {
       const q = this.rootRot || (this.rootRot = [0, 0, 0, 1]);
       q[0] = o.rootRot[0]; q[1] = o.rootRot[1]; q[2] = o.rootRot[2]; q[3] = o.rootRot[3];
     } else if (o.rootRot === null) this.rootRot = null;
+    // (fork) `bodyScale`: the effect scaled about its anchor to the drawn body (render/vfx/wiring.js BODY_SCALED_FX)
+    if (typeof o.bodyScale === 'number' && o.bodyScale > 0) this.bodyScale = o.bodyScale;
     return this;
   }
 
@@ -856,6 +859,8 @@ export class Effect {
       // the root takes its mount point's world rotation: the client sets the effect's transform.rotation to it (the
       // unit's Graphic tilt, its facing turn and a BoneFollower's bone angle — weapon effects are authored along it)
       if (i === 0 && this.mountRot) { const r = this.mountRot; _q[0] = r[0]; _q[1] = r[1]; _q[2] = r[2]; _q[3] = r[3]; }
+      // (fork) `bodyScale` on the root: the whole effect about its anchor (a Local-mode system's own scale: _frame)
+      if (i === 0 && this.bodyScale !== 1) { _s3[0] *= this.bodyScale; _s3[1] *= this.bodyScale; _s3[2] *= this.bodyScale; }
       mat4Trs(_p3, _q, _s3, _m);
       const p = def.parent[i];
       if (p < 0) {
@@ -885,7 +890,9 @@ export class Effect {
     // cross product, turned by the mirror), as Unity's Local mode takes the world rotation without the parents' scale —
     // an empty column made the frame singular and a world-space system's limit-velocity round trip blew up.
     const o = i * 10, L = this.loc;
-    const sx = mode === 1 ? L[o + 7] : 1, sy = mode === 1 ? L[o + 8] : 1, sz = mode === 1 ? L[o + 9] : 1;
+    // (fork) Local mode ignores the parents' scale, so the effect's `bodyScale` (on the root) is applied here too
+    const bk = mode === 1 ? this.bodyScale || 1 : 1;
+    const sx = mode === 1 ? L[o + 7] * bk : 1, sy = mode === 1 ? L[o + 8] * bk : 1, sz = mode === 1 ? L[o + 9] * bk : 1;
     const B = this.__basis || (this.__basis = new Float64Array(9));
     basisOf(w, this.mirror ? -1 : 1, B);
     const m = f.m;

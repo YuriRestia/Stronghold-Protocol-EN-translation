@@ -51,6 +51,21 @@ import { formModes } from './talents.js';
 import { shotOf, CHAIN_RELAYS } from './skills.js';
 import { DUO_PROJECTILES, DEAD_EFFECTS, indexGapKeys } from './indexGaps.js';
 import { UF } from '../../../../shared/constants.js';
+import { UNIT } from '../style.js';
+
+/**
+ * (fork, 2026-12-13) Effects the client draws around a unit's body at fixed offsets (no FollowMountPoint), sized for
+ * its model at 0.0027 tile per skeleton unit — SkeletonDataAsset scale 0.01 × FaceSwitcher 0.27 [src: CN chararts
+ * char_311_mudrok.ab] — while the field view draws the body at UNIT.modelScale (1/320: 16 % larger; render/style.js
+ * CLIENT_MODEL_SIZE, off). Played scaled by that ratio about their anchor, they sit on the drawn body as in the game:
+ * 泥岩 S3's sleep `mudrok_skill_03_sleep` (and its outfit twins) — its hammer glow `chuizi` at (0.519, 0.861) covered
+ * only part of her hammer head, the rest sat beside it (the user's check against the official footage, 2026-12-13).
+ * Base keys; an outfit's twin (`<key>_<outfit>`) counts too.
+ */
+export const BODY_SCALED_FX = Object.freeze(new Set(['mudrok_skill_03_sleep']));
+/** The drawn body's size against the client's (1 with CLIENT_MODEL_SIZE on). */
+export const BODY_FX_SCALE = UNIT.modelScale / (0.01 * 0.27);
+const bodyScaled = (k) => !!k && (BODY_SCALED_FX.has(k) || [...BODY_SCALED_FX].some((b) => k.startsWith(`${b}_`) && k.includes('#')));
 
 /** Battle seconds a non-oneshot cast effect lasts without its end event. */
 export const CAST_LOOP_S = 0.6;
@@ -773,6 +788,8 @@ export class FxWiring {
     const ground = (v.z || 0);
     if (P.onGround) pos[2] = -ground;
     const place = { pos, groundZ: -ground, yaw: 0, mirror: false, flipY: false, mountRot: null, rootRot: null };
+    // (fork) an effect drawn around the body at fixed offsets, scaled to our drawn body (BODY_SCALED_FX)
+    if (bodyScaled(lc(key))) place.bodyScale = BODY_FX_SCALE;
     this._rotate(P, place, skin, pose);
     this._orient(def, place, pose, o, v);
     const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v };

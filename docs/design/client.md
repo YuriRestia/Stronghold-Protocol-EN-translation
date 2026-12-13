@@ -161,7 +161,11 @@ A clip that paints every slot with one colour key of white at alpha 0, on a skel
 
 (fork, 2026-12-13) Model size (`render/style.js CLIENT_MODEL_SIZE`, one switch, **off**: units are drawn at the
 fork's 1/320 as before — the user turned it off after the preview, 2026-12-13: Mudrock's attack hammer glow looked off
-at the client size). With it on, units are drawn at the client's 0.0027 tile per skeleton unit — the SkeletonDataAsset `scale` 0.01 × the
+at the client size). Instead, an effect the client draws around a body at fixed offsets is played scaled to our drawn
+body (`render/vfx/wiring.js BODY_SCALED_FX`, `BODY_FX_SCALE` = UNIT.modelScale ÷ 0.0027 = 1.157; `effect.js` place
+`bodyScale`: the root's scale, and a Local-mode system's own, which ignores its parents'): 泥岩 S3's sleep
+`mudrok_skill_03_sleep` and its outfit twins, whose hammer glow now covers her hammer head as in the game. With the
+switch on, units are drawn at the client's 0.0027 tile per skeleton unit — the SkeletonDataAsset `scale` 0.01 × the
 FaceSwitcher (operators) / Graphic (enemies) scale 0.27 [src: CN chararts / skinpack char_311_mudrok.ab and five more
 operators, battle/enm_pfb_0.ab; the client's stored BoneFollower points ÷ the bones' setup-pose positions = 0.00270 for
 泥岩 Weapen_Effect, 莫斯提马 F_Weapon_Black_SP, 年 F_Weapon_24] —, not the fork's earlier estimate 1/320 (16 % larger).
