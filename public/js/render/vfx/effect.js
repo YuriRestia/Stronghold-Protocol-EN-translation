@@ -259,6 +259,17 @@ export function compileEffect(desc, lib = {}) {
     let p = def.parent[i];
     while (p >= 0) { if (def.ps[p]) { def.hasPsAncestor[i] = 1; break; } p = def.parent[p]; }
   }
+  // (fork) Effect._subFXDelayConfigs ({ transform, delayTime }): OnBeforePlay starts, at once (not after `_delayToPlay`),
+  // one _DelayToActiveGameObject per entry, which deactivates that node, waits delayTime / playbackSpeed battle seconds
+  // and activates it again — an FxDelay on that node, as FxDelay counts (157 entries in 71 extracted prefabs, none on a
+  // node with an FxDelay of its own) [src: official GameAssembly.dll (CN client of 2026-11-24) Effect.OnBeforePlay
+  // 0x12A1CE0 (StartCoroutine 0x12A1EAC), <_DelayToActiveGameObject>d__125.MoveNext 0x12AF670 (SetActiveIfNecessary
+  // false 0x12AF6E7, WaitForSeconds(delayRuntime) 0x12AF71F, true 0x12AF783), Effect.UpdatePlaybackSpeed 0x12A3440
+  // (delayRuntime = delayTime / playbackSpeed, divss 0x12A359D)]
+  for (const c of Array.isArray((def.pe || def.proj)?._subFXDelayConfigs) ? (def.pe || def.proj)._subFXDelayConfigs : []) {
+    const nd = c?.transform?.node, d = num(c?.delayTime, 0);
+    if (Number.isInteger(nd) && nd >= 0 && nd < n && d > 0 && !def.fxDelay.has(nd)) def.fxDelay.set(nd, d);
+  }
   // (fork) the effect's own ParticleSystem — ParticleEffect.Awake and ProjectileEffect.Awake take
   // GetComponentInChildren<ParticleSystem>: the first active system depth first — and the systems under it: the ones
   // its `_delayToPlay` holds (Effect.holdParticles) [src: official GameAssembly.dll (CN client of 2026-11-24)
@@ -366,6 +377,8 @@ export class Effect {
     this.delayLead = 0;                              // (fork) s its FxDelay nodes already waited (a cast begun earlier)
     this.psWait = 0; this.psGo = false;              // (fork) holdParticles: `time` its main system starts at / started
     this.onGo = null;                                  // (fork) holdParticles: called once as the delay ends (DoPlay)
+    this.timers = null;                                // (fork) after(): [{ at (age), fn }] — a behaviour's coroutine wait
+    this.clockAge = null;                              // (fork) the age after() counts from while not null
     this.linger = 0;
     this.started = false;
     this.track = null;
@@ -420,7 +433,7 @@ export class Effect {
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
     this.tint = def.colorMod || null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
-    this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0; this.psWait = 0; this.psGo = false; this.onGo = null;
+    this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0; this.psWait = 0; this.psGo = false; this.onGo = null; this.timers = null;
     this.persist = false; this.relDelay = false; this.want = null; this.enAt = null; this.worldOv = null; this.animOv = null;
     const seed0 = (num(seed, 0) >>> 0) || ((Math.random() * 4294967296) >>> 0);
     for (let i = 0; i < n; i++) {
@@ -524,6 +537,15 @@ export class Effect {
 
   /** Content time (after `_delayToPlay`). */
   get ctime() { return this.time - this.delay; }
+
+  /**
+   * (fork) Run `fn(this)` after `s` battle seconds (a behaviour's WaitForSeconds: scaled time, not the playback speed),
+   * unless the effect is done by then — its GameObject recycled, the coroutine gone.
+   */
+  after(s, fn) {
+    (this.timers || (this.timers = [])).push({ at: (this.clockAge ?? this.age) + Math.max(0, s), fn });
+    return this;
+  }
 
   /**
    * (fork) `_delayToPlay` as the client plays a ParticleEffect or a ProjectileEffect (CN GameAssembly.dll of 2026-11-24,
@@ -665,6 +687,14 @@ export class Effect {
     // on the battle clock (`bdt`)
     const bdt = dt;
     this.age += bdt;
+    if (this.timers) {
+      const due = this.timers.filter((t) => this.age >= t.at - 1e-9);
+      if (due.length) {
+        this.timers = this.timers.filter((t) => !due.includes(t));
+        if (!this.timers.length) this.timers = null;
+        for (const t of due) { try { t.fn(this); } catch { /* a chained effect that could not start */ } }
+      }
+    }
     dt *= this.speed;
     this.time += dt;
     const def = this.def;
@@ -727,7 +757,10 @@ export class Effect {
     if (go) {
       this.psGo = true;
       const g = this.onGo; this.onGo = null;
+      // after() inside it counts from the moment the delay ended, not from the end of this frame
+      this.clockAge = this.age - Math.max(0, this.time - this.psWait) / (this.speed > 0 ? this.speed : 1);
       if (g && this.state === 'play') { try { g(this); } catch { /* a child that could not start */ } }
+      this.clockAge = null;
     }
     for (let i = 0; i < n; i++) {
       const s = this.sys[i];
