@@ -23,8 +23,12 @@
 import { vertexSource, fragmentSource, DEPTH_VS, DEPTH_FS, LOC, INST_ROW } from './glsl.js';
 import { QUAD_STRIDE, MESH_STRIDE, STRIP_STRIDE } from './geom.js';
 import { unpackRaw } from '../spineskin.js';
+import { ParticleExpander } from './gpuparticles.js';
 import { BLEND, UNIFORM_DEFAULTS } from './materials.js';
 
+// (fork) instance textures per kind, used in turn one a frame: a GPU up to INST_RING − 1 frames behind never makes the
+// frame's upload wait
+const INST_RING = 4;
 const DEFAULT_TEX = { white: [255, 255, 255, 255], black: [0, 0, 0, 255], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255], bump: [128, 128, 255, 255], clear: [0, 0, 0, 0] };
 
 export class FxGL {
@@ -50,8 +54,12 @@ export class FxGL {
     // vertexAttribPointer calls and a buffer bind (a Grand Alliance relay field: about 550 draws a frame,
     // crew-docs/combat-render-gpu/report.md). The texture unit is the last one, out of the materials' way.
     this.instUnit = Math.min(15, (gl.getParameter?.(gl.MAX_TEXTURE_IMAGE_UNITS) || 16) - 1);
-    this.instQuad = { tex: null, rows: 0 };
-    this.instMesh = { tex: null, rows: 0 };
+    // (fork, 2026-12-13) each a ring of INST_RING textures, the next one each frame (_instUpload): a frame's records never
+    // go into a texture the GPU may still read for an earlier frame, which made the upload wait for the GPU
+    this.instQuad = { tex: null, ring: [], k: -1 };
+    this.instMesh = { tex: null, ring: [], k: -1 };
+    // (fork, 2026-12-13) the battle's particles expanded on the GPU (gpuparticles.js); not an illustration's FxGL
+    this.expander = this.rtAlpha ? null : new ParticleExpander(gl);
     this._init();
   }
 
@@ -94,14 +102,32 @@ export class FxGL {
       this.defaults[name] = t;
     }
     gl.bindTexture(gl.TEXTURE_2D, null);
-    // depth heightfield program
-    this.depthProg = this._link(DEPTH_VS, DEPTH_FS);
-    this.depthVp = this.depthProg ? gl.getUniformLocation(this.depthProg, 'u_vp') : null;
+    // depth heightfield program. (fork, 2026-12-13) With KHR_parallel_shader_compile it builds in the background like the
+    // effects' own programs (_depthReady takes it once the driver is done): this object is made on the first frame that
+    // draws an official effect — a battle's start — where a blocking link stalled it ~125 ms (4K, D3D11)
+    this.depthProg = null; this.depthVp = null; this._depthBuild = null;
+    if (this.parallel) this._depthBuild = this._startLink(DEPTH_VS, DEPTH_FS);
+    else this._setDepthProg(this._link(DEPTH_VS, DEPTH_FS));
     this.hfVao = null; this.hfVbo = null; this.hfCount = 0;
   }
 
   _link(vs, fs) {
     return this._linked(this._startLink(vs, fs));
+  }
+
+  _setDepthProg(p) {
+    this.depthProg = p || null;
+    this.depthVp = p ? this.gl.getUniformLocation(p, 'u_vp') : null;
+  }
+
+  /** (fork) The depth heightfield program, once its background build is done (never waits); null meanwhile. */
+  _depthReady() {
+    const b = this._depthBuild;
+    if (b && this.gl.getProgramParameter(b.prog, this.parallel.COMPLETION_STATUS_KHR)) {
+      this._depthBuild = null;
+      try { this._setDepthProg(this._linked(b)); } catch (err) { console.warn('[fx] depth program failed', err?.message || err); }
+    }
+    return this.depthProg;
   }
 
   /**
@@ -118,12 +144,19 @@ export class FxGL {
     return { prog: p, v, f };
   }
 
-  /** (fork) The program of a started link once it checks out (blocks until the compile is done), else an error. */
+  /**
+   * (fork) The program of a started link once it checks out (blocks until the compile is done), else an error. One
+   * status query — the link's; a failed link then names the shader that did not compile. (fork, 2026-12-13) Every query
+   * is a synchronous round trip to the GPU process, which waits behind its queue: at a battle's start a compile status
+   * asked after COMPLETION_STATUS_KHR said done still took 28–136 ms (docs/history/0.3.4.md §37.124).
+   */
   _linked({ prog: p, v, f }) {
     const gl = this.gl;
     try {
-      for (const s of [v, f]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); gl.deleteProgram(p); throw new Error(`fx shader: ${log}`); }
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { const log = gl.getProgramInfoLog(p); gl.deleteProgram(p); throw new Error(`fx program: ${log}`); }
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        for (const s of [v, f]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); gl.deleteProgram(p); throw new Error(`fx shader: ${log}`); }
+        const log = gl.getProgramInfoLog(p); gl.deleteProgram(p); throw new Error(`fx program: ${log}`);
+      }
     } finally {
       gl.deleteShader(v); gl.deleteShader(f);
     }
@@ -396,11 +429,23 @@ export class FxGL {
     return m;
   }
 
-  /** Upload a frame's geometry (geom.js FrameData). */
-  upload(fd) {
+  /**
+   * Upload a frame's geometry (geom.js FrameData); (fork, 2026-12-13) its GPU-expanded particles rendered after the
+   * CPU-built quads (gpuparticles.js; `cam` the frame's geom.js cameraBasis, `host` the target to restore after its
+   * pass: ParticleExpander.run).
+   */
+  upload(fd, cam = null, host = null) {
     const gl = this.gl;
-    if (fd.nq || fd.nm) unpackRaw(gl);   // floats as they are (Pixi may have left UNPACK_PREMULTIPLY_ALPHA on)
-    if (fd.nq) this._instUpload(this.instQuad, fd.quad, fd.nq * QUAD_STRIDE / 4);
+    if (fd.nq || fd.nm || fd.ng) unpackRaw(gl);   // floats as they are (Pixi may have left UNPACK_PREMULTIPLY_ALPHA on)
+    const qt = fd.nq * QUAD_STRIDE / 4;
+    if (fd.nq || fd.ng) this._instUpload(this.instQuad, fd.quad, qt, qt + fd.ng * QUAD_STRIDE / 4);
+    if (fd.ng && this.expander && cam && host) {
+      try { this.expander.run(fd, cam, this.instQuad.tex, qt, this.instQuad.ring[this.instQuad.k].rows, host); } catch (err) {
+        // the CPU path from the next frame on (this frame's expanded quads are left unwritten)
+        this.expander.ok = false;
+        console.warn('[fx] GPU particles unavailable', err);
+      }
+    }
     if (fd.nm) this._instUpload(this.instMesh, fd.mesh, fd.nm * MESH_STRIDE / 4);
     if (fd.ns) { gl.bindBuffer(gl.ARRAY_BUFFER, this.stripVbo); gl.bufferData(gl.ARRAY_BUFFER, fd.strip.subarray(0, fd.ns * STRIP_STRIDE), gl.STREAM_DRAW); }
     if (fd.ni) {
@@ -413,10 +458,13 @@ export class FxGL {
 
   /**
    * (fork) A frame's records (`texels` RGBA texels of `data`) into an instance texture, INST_ROW texels a row: whole rows,
-   * then the last row's part. The texture grows (doubling) and is never shrunk.
+   * then the last row's part, into the ring's next texture (`it.tex` from then on), with room for `room` texels. A
+   * texture grows (doubling) and is never shrunk.
    */
-  _instUpload(it, data, texels) {
-    const gl = this.gl, W = INST_ROW, rows = Math.ceil(texels / W);
+  _instUpload(ring, data, texels, room = texels) {
+    const gl = this.gl, W = INST_ROW, rows = Math.ceil(Math.max(texels, room) / W);
+    ring.k = (ring.k + 1) % INST_RING;
+    const it = ring.ring[ring.k] || (ring.ring[ring.k] = { tex: null, rows: 0 });
     gl.activeTexture(gl.TEXTURE0 + this.instUnit);
     if (!it.tex) {
       it.tex = gl.createTexture();
@@ -435,6 +483,7 @@ export class FxGL {
     const full = Math.floor(texels / W), rem = texels - full * W;
     if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, full, gl.RGBA, gl.FLOAT, data, 0);
     if (rem) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rem, 1, gl.RGBA, gl.FLOAT, data, full * W * 4);
+    ring.tex = it.tex;
   }
 
   /** The board heightfield (board-space triangles [x, y, z, …]) for the depth pre-pass. */
@@ -457,11 +506,12 @@ export class FxGL {
   /** Clear the depth buffer and write the board's heightfield into it (no colour). */
   depthPrepass(vpBoard) {
     const gl = this.gl;
-    if (!this.hasDepth || !this.depthProg) return;
+    if (!this.hasDepth || (!this.depthProg && !this._depthBuild)) return;
     gl.depthMask(true);
     gl.clearDepth(1);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    if (!this.hfCount) return;
+    // (fork) the heightfield waits for its program's background build (a cleared depth buffer meanwhile)
+    if (!this.hfCount || !this._depthReady()) return;
     gl.useProgram(this.depthProg);
     gl.uniformMatrix4fv(this.depthVp, false, vpBoard);
     gl.colorMask(false, false, false, false);
@@ -685,9 +735,11 @@ export class FxGL {
     this.meshes.clear();
     for (const t of Object.values(this.defaults)) gl.deleteTexture(t);
     for (const b of [this.cornerVbo, this.cornerIbo, this.stripVbo, this.stripIbo, this.hfVbo]) if (b) gl.deleteBuffer(b);
-    for (const it of [this.instQuad, this.instMesh]) if (it.tex) gl.deleteTexture(it.tex);
+    for (const r of [this.instQuad, this.instMesh]) for (const it of r.ring) if (it.tex) gl.deleteTexture(it.tex);
+    if (this.expander) this.expander.destroy();
     for (const v of [this.quadVao, this.stripVao, this.hfVao]) if (v) gl.deleteVertexArray(v);
     if (this.depthProg) gl.deleteProgram(this.depthProg);
+    if (this._depthBuild) { gl.deleteProgram(this._depthBuild.prog); gl.deleteShader(this._depthBuild.v); gl.deleteShader(this._depthBuild.f); this._depthBuild = null; }
     if (this.grabTex) { gl.deleteTexture(this.grabTex); this.grabTex = null; this.grabVp = null; }
   }
 }

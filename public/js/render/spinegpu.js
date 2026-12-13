@@ -20,15 +20,23 @@
 //   gpu.adopt(actor)                            // a SpineActor's Spine draws through the GPU from now on (false: kept)
 //   gpu.stats() ; gpu.destroy()
 
-import { buildSkinTables, deformOffsets, unpackRaw, VERT_FLOATS } from './spineskin.js';
+import { buildSkinTables, deformValues, unpackRaw, VERT_FLOATS } from './spineskin.js';
+import { bakeOf, applyBaked } from './spinebake.js';
 
 const ROW = 1024;            // texels per row of the data textures
 const ROW_SHIFT = 10;
 const MAX_WEIGHTS = 32;      // weight entries per vertex the shader loops over (the battle census: at most 8)
 const DATA_UNITS = 4;        // texture units 0–3: bones, weights, deform, slots; the atlas pages from 4
+// (fork) data textures per kind used in turn, one a flush (a frame has a few: other display objects between the units)
+const DATA_RING = 8;
 const MAX_PAGES = 12;        // 16 units (Pixi's own batch cap) minus the data units; more → pixi-spine draws it
 const STENCIL_BIT = 0x80;    // a bit Pixi's masks (stencil levels 1, 2, …) do not reach in a field view
 const CLIPPING = 6;          // spine-core 3.8 AttachmentType.Clipping
+// (fork) the deform keyframes held in the models' weights textures at most (texels, RGBA32F: 32 MB); past it a slot's
+// deform is copied each frame as before
+const DEFORM_TEXELS_MAX = 1 << 21;
+let deformTexels = 0;
+const SLOT_TEXELS = 3;       // a slot's texels a frame: colour; deform base and absolute flag; baked deform frames A, B, weight
 const A_W = 0, A_UV = 1;     // attribute locations (bound before linking: one VAO serves every page count)
 
 const VS = `#version 300 es
@@ -50,15 +58,21 @@ out float vPage;
 ivec2 at(int i) { return ivec2(i & ${ROW - 1}, i >> ${ROW_SHIFT}); }
 void main(void) {
   int start = int(aW.x), n = int(aW.y), rel = int(aW.z);
-  int s = uSlotBase + 2 * int(aW.w);
+  int s = uSlotBase + ${SLOT_TEXELS} * int(aW.w);
   vColor = texelFetch(uSlots, at(s), 0);
-  int def = int(texelFetch(uSlots, at(s + 1), 0).x);
+  vec4 sd = texelFetch(uSlots, at(s + 1), 0);   // this frame's deform base (uDeform); .y = 1: absolute (an unweighted mesh's positions)
+  vec4 sb = texelFetch(uSlots, at(s + 2), 0);   // (fork) baked deform: keyframes A and B (uWeights texels), their blend weight
+  int def = int(sd.x), ka = int(sb.x), kb = int(sb.y);
+  bool absDef = sd.y > 0.5;
   vec2 p = vec2(0.0);
   for (int k = 0; k < ${MAX_WEIGHTS}; k++) {
     if (k >= n) break;
     vec4 w = texelFetch(uWeights, at(start + k), 0);
     vec2 l = w.yz;
-    if (def >= 0) l += texelFetch(uDeform, at(def + rel + k), 0).xy;
+    if (ka >= 0) {
+      vec2 dv = mix(texelFetch(uWeights, at(ka + rel + k), 0).xy, texelFetch(uWeights, at(kb + rel + k), 0).xy, sb.z);
+      l = absDef ? dv : l + dv;
+    } else if (def >= 0) { vec2 dv = texelFetch(uDeform, at(def + rel + k), 0).xy; l = absDef ? dv : l + dv; }
     int b = uBoneBase + 2 * int(w.x);
     vec4 m = texelFetch(uBones, at(b), 0);
     vec2 t = texelFetch(uBones, at(b + 1), 0).xy;
@@ -99,6 +113,48 @@ precision mediump float;
 out vec4 o;
 void main() { o = vec4(0.0); }`;
 
+/** (fork) A clip's deform timelines: slot index → (attachment → timeline). */
+const deformTimelines = new WeakMap();
+function deformIndex(anim) {
+  let byClip = deformTimelines.get(anim);
+  if (byClip) return byClip;
+  byClip = new Map();
+  for (const tl of anim.timelines || []) {
+    if (!tl || !tl.frameVertices || !tl.attachment || !Number.isInteger(tl.slotIndex)) continue;
+    let bySlot = byClip.get(tl.slotIndex);
+    if (!bySlot) byClip.set(tl.slotIndex, bySlot = new Map());
+    bySlot.set(tl.attachment, tl);
+  }
+  deformTimelines.set(anim, byClip);
+  return byClip;
+}
+
+/**
+ * (fork, 2026-12-13) A deformed slot of a unit posed from clip `anim`'s bake this frame. When `anim` keys the slot's
+ * attachment (its deform attachment, as spine-core 3.8 matches it), the two keyframes around clip time `t` and their
+ * weight — what DeformTimeline.apply computes for track 0 alone at full weight, slot.deform = prev + (next − prev) × the
+ * curve's percent — go into out[o], out[o + 1] (the keyframes' first texels in the model's weights texture, held by
+ * Model.deformFrames) and out[o + 2]; the shader blends them. False: not keyed by it, or not held — copied as before.
+ */
+export function deformKeys(m, anim, slot, att, d, t, out, o) {
+  const tl = deformIndex(anim).get(slot.data.index)?.get(att.deformAttachment || att);
+  if (!tl || !slot.bone.active) return false;
+  const fr = tl.frames, F = fr ? fr.length : 0;
+  if (!F || !(t >= fr[0])) return false;
+  const E = d.unweighted ? d.vCount : d.wCount;
+  const first = m.deformFrames(tl, E);
+  if (first == null) return false;
+  if (m.framesDirty >= 0) dirtyModels.add(m);
+  if (t >= fr[F - 1]) { out[o] = out[o + 1] = first + (F - 1) * E; out[o + 2] = 0; return true; }
+  let lo = 0, hi = F - 1;   // fr[lo] <= t < fr[hi] (spine-core's binarySearch: the first frame after t)
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fr[mid] <= t) lo = mid; else hi = mid; }
+  out[o] = first + lo * E; out[o + 1] = first + hi * E;
+  out[o + 2] = tl.getCurvePercent(lo, 1 - (t - fr[hi]) / (fr[lo] - fr[hi]));
+  return true;
+}
+/** (fork) Models with deform keyframes not uploaded yet (SpineGpu._upload). */
+const dirtyModels = new Set();
+
 /** Whether a Pixi renderer can run the GPU path (WebGL2). */
 export function spineGpuSupported(renderer) {
   const gl = renderer && renderer.gl;
@@ -126,10 +182,26 @@ export function slotColor(tint, c, ac, alpha, pm, out, o) {
 /** A channel as utils.rgb2hex writes it: × 255 truncated, within a byte. */
 function byte(x) { const v = (x * 255) | 0; return v < 0 ? 0 : v > 255 ? 255 : v; }
 
-/** A growable RGBA32F texture, ROW texels wide; `buf` holds its CPU copy. */
+/**
+ * A growable RGBA32F texture, ROW texels wide; `buf` holds its CPU copy. (fork, 2026-12-13) With `ring` > 1 it is that
+ * many GL textures used in turn (`next()` before each flush's data): a flush never writes into a texture the GPU may
+ * still read for an earlier draw, which made the upload wait for the GPU.
+ */
 class DataTexture {
   /** @param {2 | 4} comps floats a texel: 4 = RGBA32F, 2 = RG32F (the deform offsets: x, y only) */
-  constructor(comps = 4) { this.comps = comps; this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * comps); }
+  constructor(comps = 4, ring = 1) {
+    this.comps = comps; this.tex = null; this.rows = 0; this.buf = new Float32Array(ROW * comps);
+    this.ring = Array.from({ length: ring }, () => ({ tex: null, rows: 0 }));
+    this.k = 0;
+  }
+  /** The ring's next texture is the current one (`tex`, `rows`). */
+  next() {
+    this.ring[this.k].tex = this.tex; this.ring[this.k].rows = this.rows;
+    this.k = (this.k + 1) % this.ring.length;
+    this.tex = this.ring[this.k].tex; this.rows = this.ring[this.k].rows;
+  }
+  /** The GL textures are gone (context lost). */
+  lost() { for (const s of this.ring) { s.tex = null; s.rows = 0; } this.tex = null; this.rows = 0; }
   /** Room for `texels` texels in `buf` (keeps the content). */
   ensure(texels) {
     const need = Math.ceil(texels / ROW) * ROW * this.comps;
@@ -161,7 +233,11 @@ class DataTexture {
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, ROW, r1 - r0 + 1, fmt, gl.FLOAT, this.buf, r0 * ROW * C);
   }
-  drop(gl) { if (this.tex && gl) gl.deleteTexture(this.tex); this.tex = null; this.rows = 0; }
+  drop(gl) {
+    this.ring[this.k].tex = this.tex;
+    for (const s of this.ring) { if (s.tex && gl) gl.deleteTexture(s.tex); s.tex = null; s.rows = 0; }
+    this.tex = null; this.rows = 0;
+  }
 }
 
 /** One skeleton data's static GPU side (shared by every unit wearing it). */
@@ -176,6 +252,10 @@ class Model {
     this.vao = null; this.vbo = null; this.weights = null;
     // a page's alpha mode decides the colour packing and the blend table, as Pixi's batch does per texture
     this.pm = this.t.pages.map((bt) => !!bt && bt.alphaMode > 0);
+    // (fork) the draw lists units of this model have drawn (SpineGpu._list): hash → [{ n, codes, runs, clip }]
+    this.lists = new Map();
+    let k = 0;
+    for (const d of this.t.drawables.values()) d.gid = k++;
   }
   build(gl, ibo) {
     if (this.vao) return;
@@ -194,12 +274,48 @@ class Model {
     this.weights.ensure(this.t.weightCount);
     this.weights.buf.set(this.t.weights);
     this.weights.upload(gl, 0, Math.max(1, this.t.weightCount));
+    this._resetFrames();
+  }
+  /** (fork) No deform keyframes held (a new weights texture). */
+  _resetFrames() {
+    deformTexels -= this.frameTexels || 0;
+    this.frames = new Map();       // deform timeline → texel of its first keyframe in `weights` (null: not held)
+    this.frameEnd = this.t.weightCount;   // the next free texel after the weights
+    this.frameTexels = 0;
+    this.framesDirty = -1;         // the first texel not uploaded yet (−1: all up)
+  }
+  /**
+   * (fork, 2026-12-13) The texel of a deform timeline's first keyframe in this model's weights texture, its keyframes
+   * appended there on first use (one texel per entry, .xy: an unweighted mesh's bone-space positions, a weighted one's
+   * offsets — spine-core 3.8 keeps them so; frame f at first + f × entries) and uploaded with the frame's data
+   * (SpineGpu._upload). Null past DEFORM_TEXELS_MAX in all or for an empty timeline.
+   */
+  deformFrames(tl, entries) {
+    let at = this.frames.get(tl);
+    if (at !== undefined) return at;
+    const F = tl.frames ? tl.frames.length : 0, fv = tl.frameVertices;
+    const need = F * entries;
+    if (!F || !fv || fv.length < F || deformTexels + need > DEFORM_TEXELS_MAX) { this.frames.set(tl, null); return null; }
+    at = this.frameEnd;
+    this.weights.ensure(at + need);
+    const B = this.weights.buf;
+    for (let f = 0; f < F; f++) {
+      const v = fv[f], o = (at + f * entries) * 4;
+      if (!v || v.length < entries * 2) { this.frames.set(tl, null); return null; }
+      for (let k = 0; k < entries; k++) { B[o + k * 4] = v[k * 2]; B[o + k * 4 + 1] = v[k * 2 + 1]; B[o + k * 4 + 2] = 0; B[o + k * 4 + 3] = 0; }
+    }
+    this.frameEnd = at + need;
+    this.frameTexels += need; deformTexels += need;
+    if (this.framesDirty < 0 || at < this.framesDirty) this.framesDirty = at;
+    this.frames.set(tl, at);
+    return at;
   }
   drop(gl) {
     if (gl && this.vao) { gl.deleteVertexArray(this.vao); gl.deleteBuffer(this.vbo); }
     this.vao = null; this.vbo = null;
     if (this.weights) this.weights.drop(gl);
     this.weights = null;
+    if (this.frames) this._resetFrames();
   }
 }
 
@@ -213,9 +329,23 @@ class SpineGpu {
     this.queue = [];
     this.models = new Map();     // skeleton data → Model
     this.programs = new Map();   // page count → { prog, u }
+    this.building = new Map();   // page count → { prog, vs, fs }: a program warm() started, linked on first use
+    this.bakeOn = true;          // (fork) baked bone poses (render/spinebake.js); app.js settings.bakeAnims false turns them off
+    this.deformKeysOn = true;    // (fork) a baked unit's deforms drawn from its clip's keyframes (deformKeys); dev compare: off
     this.clipProg = null;
-    this.bones = new DataTexture(); this.slots = new DataTexture(); this.deform = new DataTexture(2);
-    this.idx = new Uint16Array(1 << 16);   // a model has fewer than 65,536 vertices (Model: else pixi-spine draws it)
+    this.bones = new DataTexture(4, DATA_RING); this.slots = new DataTexture(4, DATA_RING); this.deform = new DataTexture(2, DATA_RING);
+    // (fork, 2026-12-13) the index buffer keeps every draw list a unit has drawn (_list), each written and uploaded once:
+    // a unit whose attachments, draw order, blend modes and clips are those of an earlier frame draws that list again,
+    // only its bones, slot colours and deforms are packed. 16-bit indices (a model has fewer than 65,536 vertices: Model)
+    this.idx = new Uint16Array(1 << 16);
+    this.lcur = 0; this.lsent = 0;          // indices written / uploaded
+    this.codes = new Int32Array(512); this.cds = [];   // the unit being packed: its list's codes, their drawables,
+    this.cn = 0; this.ch = 0;                           // their count and hash (FNV-1a over the codes)
+    this._put = (c, d) => {
+      if (this.cn === this.codes.length) { const b = new Int32Array(this.cn * 2); b.set(this.codes); this.codes = b; }
+      this.codes[this.cn] = c; this.cds[this.cn++] = d;
+      this.ch = Math.imul(this.ch ^ c, 16777619);
+    };
     this.ibo = null; this.iboSize = 0;
     this.clipVao = null; this.clipBuf = null;
     this.clipPts = new Float32Array(64);
@@ -223,7 +353,7 @@ class SpineGpu {
     this.at = { bones: 0, slots: 0, deform: 0, idx: 0 };       // this frame's cursors (texels / indices)
     this.sent = { bones: 0, slots: 0, deform: 0, idx: 0 };     // what is uploaded already
     this.blend = P.utils.premultiplyBlendMode;
-    this.counts = { frames: 0, units: 0, draws: 0, flushes: 0, fallback: 0, models: 0 };
+    this.counts = { frames: 0, units: 0, draws: 0, flushes: 0, fallback: 0, models: 0, deformKeyed: 0, deformCopied: 0 };
     this._prerender = { prerender: () => this._newFrame() };
     this._ctx = { contextChange: () => this._lost() };
     renderer.runners.prerender.add(this._prerender);
@@ -242,6 +372,11 @@ class SpineGpu {
     try {
       gl.bindVertexArray(null);   // the element-buffer binding below must not land in a VAO Pixi has bound
       this._ensureGl();
+      // this flush's data from texel 0 of the rings' next textures (DataTexture)
+      const a = this.at, s = this.sent;
+      a.bones = a.slots = a.deform = 0;
+      s.bones = s.slots = s.deform = 0;
+      this.bones.next(); this.slots.next(); this.deform.next();
       this.recs.length = 0;
       for (const sp of this.queue) { const rec = this._pack(sp); if (rec) this.recs.push(rec); }
       this._upload();
@@ -280,10 +415,20 @@ class SpineGpu {
     // spine-core's own steps (pixi-spine's Spine.update without its per-slot Sprite / Mesh work); a slot container
     // shows exactly when its slot has an attachment, as pixi-spine sets it, so the eyelid fallback and the crossfade
     // guard (render/spine.js) can hide one for the frame
+    // (fork) the bones from the clip's baked poses where that is exact (render/spinebake.js), else posed as spine-core poses
+    const bake = this.bakeOn ? bakeOf(sp.spineData, sp.skeleton && sp.skeleton.constructor) : null;
+    const g = sp.__gpu;
     sp.update = function update(dt) {
       this.state.update(dt);
-      this.state.apply(this.skeleton);
-      this.skeleton.updateWorldTransform();
+      if (!applyBaked(this.state, this.skeleton, bake)) {
+        this.state.apply(this.skeleton);
+        this.skeleton.updateWorldTransform();
+        g.dAnim = null;
+      } else {
+        // (fork) the clip and its time this frame: the deforms it keys can be drawn from its keyframes (_pack)
+        const e = this.state.tracks[0];
+        g.dAnim = e.animation; g.dTime = e.getAnimationTime();
+      }
       const slots = this.skeleton.slots;
       for (let i = 0; i < slots.length; i++) { const b = boxes[i]; if (b) b.visible = !!slots[i].attachment; }
     };
@@ -304,6 +449,33 @@ class SpineGpu {
       destroy(options);
     };
     return true;
+  }
+
+  /**
+   * (fork) Make a skeleton ready before its first unit appears (render/warm.js): its weight tables, the program of its
+   * page count (compiled in the background: the browser compiles until something asks for the result) and its atlas
+   * pages on the GPU. Holds the model until unwarm(); false when the GPU path would not draw it.
+   */
+  warm(sd) {
+    if (!sd) return false;
+    let m = this.models.get(sd);
+    if (!m) {
+      try { m = new Model(sd); } catch { return false; }
+      if (m.t.pages.length > MAX_PAGES || m.t.pages.some((bt) => !bt) || !m.idx16) return false;
+      this.models.set(sd, m);
+      this.counts.models = this.models.size;
+    }
+    m.refs++;
+    this._beginProgram(Math.max(1, m.t.pages.length));
+    const tex = this.renderer.texture, uid = this.renderer.CONTEXT_UID;
+    for (const bt of m.t.pages) if (bt.valid && !bt._glTextures?.[uid]) tex.bind(bt, 0);
+    return true;
+  }
+
+  /** Let go of a model warm() held (a unit drawing it keeps its own hold). */
+  unwarm(sd) {
+    const m = sd && this.models.get(sd);
+    if (m) this._release(m);
   }
 
   _release(m) {
@@ -341,7 +513,14 @@ class SpineGpu {
     const a = this.at, s = this.sent;
     a.bones = a.slots = a.deform = a.idx = 0;
     s.bones = s.slots = s.deform = s.idx = 0;
+    // the kept lists past LIST_CAP indices (lists of skeletons gone, rare attachment states): written again as drawn
+    if (this.lcur > LIST_CAP) this._dropLists();
     this.counts.frames++;
+  }
+
+  _dropLists() {
+    for (const m of this.models.values()) m.lists.clear();
+    this.lcur = 0; this.lsent = 0;
   }
 
   _ensureGl() {
@@ -358,11 +537,34 @@ class SpineGpu {
     }
   }
 
+  /** (fork) Compile and link a program without asking for the result: the browser builds it meanwhile (warm()). */
+  _beginProgram(pages) {
+    if (this.programs.has(pages) || this.building.has(pages)) return;
+    const gl = this.gl;
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const vs = sh(gl.VERTEX_SHADER, VS), fs = sh(gl.FRAGMENT_SHADER, fragmentSource(pages));
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+    for (const [name, loc] of [['aW', A_W], ['aUvP', A_UV]]) gl.bindAttribLocation(prog, loc, name);
+    gl.linkProgram(prog);
+    this.building.set(pages, { prog, vs, fs });
+  }
+
   _program(pages) {
     let p = this.programs.get(pages);
     if (p) return p;
     const gl = this.gl;
-    const prog = link(gl, VS, fragmentSource(pages), [['aW', A_W], ['aUvP', A_UV]]);
+    let prog;
+    const b = this.building.get(pages);
+    if (b) {
+      this.building.delete(pages);
+      if (!gl.getProgramParameter(b.prog, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(b.prog) || gl.getShaderInfoLog(b.vs) || gl.getShaderInfoLog(b.fs);
+        throw new Error('[spinegpu] ' + log);
+      }
+      gl.deleteShader(b.vs); gl.deleteShader(b.fs);
+      prog = b.prog;
+    } else prog = link(gl, VS, fragmentSource(pages), [['aW', A_W], ['aUvP', A_UV]]);
     const u = (n) => gl.getUniformLocation(prog, n);
     p = { prog, u: { bones: u('uBones'), weights: u('uWeights'), deform: u('uDeform'), slots: u('uSlots'), boneBase: u('uBoneBase'), slotBase: u('uSlotBase'), xform: u('uXform'), pages: u('uPages') } };
     gl.useProgram(prog);
@@ -389,17 +591,21 @@ class SpineGpu {
     at.bones += bones.length * 2;
     // slots in draw order
     const slots = sk.slots, slotBase = at.slots;
-    at.slots += slots.length * 2;
+    at.slots += slots.length * SLOT_TEXELS;
+    // (fork) a unit posed from its clip's bake this frame (sp.update): that clip's deform keys can be drawn from the
+    // weights texture (deformKeys) instead of copying the slot's deform
+    const bakedClip = this.deformKeysOn ? g.dAnim || null : null, bakedT = g.dTime;
     this.slots.ensure(at.slots);
     const S = this.slots.buf;
     const order = sk.drawOrder, boxes = sp.slotContainers || [];
     const tint = sp.tintRgb || ONE, wa = sp.worldAlpha;
     const clipOn = g.actor ? g.actor.clipOn !== false : true;
-    const rec = { sp, m, boneBase, slotBase, runs: [] };
+    const rec = { sp, m, boneBase, slotBase, runs: null };
     let clipEnd = null;
-    if (this.idx.length < at.idx + t.indices.length) { const b = new Uint16Array(Math.max(this.idx.length * 2, at.idx + t.indices.length)); b.set(this.idx.subarray(0, at.idx)); this.idx = b; }
-    const I = this.idx;
-    let run = null;
+    // this frame's draw list as codes (a drawn slot: drawable id × 256 + blend mode; a clip's start: −2 − its slot
+    // index; a clip's end: −1) and their hash; the indices and runs come from the list kept for those codes (_list)
+    this.cn = 0; this.ch = 0x811c9dc5;
+    const put = this._put;
     for (let pos = 0; pos < order.length; pos++) {
       const slot = order[pos];
       const att = slot.attachment;
@@ -408,46 +614,102 @@ class SpineGpu {
         if (att.type === CLIPPING) {
           // a clip without an end slot, or ending at its own slot, cuts to the end of the draw order: spine-core's
           // clipEnd is never reached for it (the clip slot itself is skipped), and pixi-spine draws it so
-          if (clipOn && !clipEnd) { rec.runs.push({ clip: att, slot }); run = null; clipEnd = att.endSlot && att.endSlot !== slot.data ? att.endSlot : TO_END; continue; }
+          if (clipOn && !clipEnd) { put(-2 - slot.data.index, null); clipEnd = att.endSlot && att.endSlot !== slot.data ? att.endSlot : TO_END; continue; }
         } else {
           const d = t.drawables.get(att);
-          const so = (slotBase + slot.data.index * 2) * 4;
+          const so = (slotBase + slot.data.index * SLOT_TEXELS) * 4;
           const pm = m.pm[d ? d.page : 0];
           if (d && slotColor(tint, slot.color, att.color, wa * slot.color.a * (att.color ? att.color.a : 1), pm, S, so)) {
             // deform (spine-core 3.8: slot.deform holds this attachment's values when it is deformed)
             const def = slot.deform;
+            S[so + 8] = -1;
             if (def && def.length && d.att.vertices && def.length >= (d.unweighted ? d.vCount : d.wCount) * 2) {
-              const base = at.deform;
-              at.deform += d.wCount;
-              this.deform.ensure(at.deform);
-              deformOffsets(d, def, this.deform.buf, base, 2);
-              S[so + 4] = base;
-            } else S[so + 4] = -1;
-            I.set(d.iv || (d.iv = m.idx16.subarray(d.iStart, d.iStart + d.iCount)), at.idx);
-            const mode = this.blend[pm ? 1 : 0][slot.blendMode | 0];
-            if (run && run.mode === mode && run.first + run.count === at.idx) run.count += d.iCount;
-            else { run = { first: at.idx, count: d.iCount, mode }; rec.runs.push(run); }
-            at.idx += d.iCount;
+              S[so + 5] = d.unweighted ? 1 : 0;   // .y = 1: an unweighted mesh's values are positions, not offsets
+              if (bakedClip && deformKeys(m, bakedClip, slot, att, d, bakedT, S, so + 8)) {
+                S[so + 4] = -1;
+                this.counts.deformKeyed++;
+              } else {
+                const base = at.deform;
+                at.deform += d.wCount;
+                this.deform.ensure(at.deform);
+                deformValues(d, def, this.deform.buf, base);   // (fork) the values as they are, one copy
+                S[so + 4] = base;
+                this.counts.deformCopied++;
+              }
+            } else { S[so + 4] = -1; S[so + 5] = 0; }
+            put(d.gid * 256 + (this.blend[pm ? 1 : 0][slot.blendMode | 0] & 255), d);
           }
         }
       }
-      if (clipEnd && slot.data === clipEnd) { rec.runs.push({ clipEnd: true }); run = null; clipEnd = null; }
+      if (clipEnd && slot.data === clipEnd) { put(-1, null); clipEnd = null; }
     }
-    if (clipEnd) rec.runs.push({ clipEnd: true });
+    if (clipEnd) put(-1, null);
+    const e = this._list(m, this.codes, this.cds, this.cn, this.ch >>> 0);
+    at.idx += e.count;
+    // a clip's run names this unit's own slot and its clipping attachment
+    rec.runs = e.clip ? e.runs.map((r) => (r.clipSlot >= 0 ? { clip: sk.slots[r.clipSlot].attachment, slot: sk.slots[r.clipSlot] } : r)) : e.runs;
     return rec;
+  }
+
+  /**
+   * The kept draw list of these codes for model m, else a new one: its indices written after the kept ones (uploaded
+   * by _upload), its runs — one per stretch of drawn slots with one blend mode, a clip's start and end between — as
+   * the per-frame list made them.
+   */
+  _list(m, codes, ds, n, h) {
+    let bucket = m.lists.get(h);
+    if (bucket) {
+      for (const e of bucket) {
+        if (e.n !== n) continue;
+        const c = e.codes;
+        let k = 0;
+        while (k < n && c[k] === codes[k]) k++;
+        if (k === n) return e;
+      }
+    } else m.lists.set(h, bucket = []);
+    let total = 0;
+    for (let k = 0; k < n; k++) if (codes[k] >= 0) total += ds[k].iCount;
+    if (this.idx.length < this.lcur + total) {
+      const b = new Uint16Array(Math.max(this.idx.length * 2, this.lcur + total));
+      b.set(this.idx.subarray(0, this.lcur));
+      this.idx = b;
+    }
+    const I = this.idx, runs = [];
+    let run = null, clip = false;
+    for (let k = 0; k < n; k++) {
+      const c = codes[k];
+      if (c === -1) { runs.push(CLIP_END); run = null; continue; }
+      if (c < -1) { runs.push({ clipSlot: -2 - c }); run = null; clip = true; continue; }
+      const d = ds[k], mode = c & 255;
+      I.set(d.iv || (d.iv = m.idx16.subarray(d.iStart, d.iStart + d.iCount)), this.lcur);
+      if (run && run.mode === mode) run.count += d.iCount;
+      else { run = { first: this.lcur, count: d.iCount, mode }; runs.push(run); }
+      this.lcur += d.iCount;
+    }
+    const e = { n, codes: codes.slice(0, n), runs, clip, count: total };
+    bucket.push(e);
+    return e;
   }
 
   _upload() {
     const gl = this.gl, a = this.at, s = this.sent;
+    // (fork) deform keyframes newly held in models' weights textures (Model.deformFrames): once each
+    for (const m of dirtyModels) {
+      if (m.weights && m.framesDirty >= 0) m.weights.upload(gl, m.framesDirty, m.frameEnd);
+      m.framesDirty = -1;
+    }
+    dirtyModels.clear();
     this.bones.upload(gl, s.bones, a.bones); s.bones = a.bones;
     this.slots.upload(gl, s.slots, a.slots); s.slots = a.slots;
     if (a.deform > s.deform) { this.deform.upload(gl, s.deform, a.deform); s.deform = a.deform; }
     else if (!this.deform.tex) this.deform.upload(gl, 0, 1);
+    // only the lists new since the last upload (_list); a grown buffer goes up whole
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     if (this.iboSize < this.idx.byteLength) {
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.idx, gl.STATIC_DRAW);
       this.iboSize = this.idx.byteLength;
-    } else if (a.idx > s.idx) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, s.idx * 2, this.idx, s.idx, a.idx - s.idx);
+    } else if (this.lcur > this.lsent) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, this.lsent * 2, this.idx, this.lsent, this.lcur - this.lsent);
+    this.lsent = this.lcur;
     s.idx = a.idx;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -561,12 +823,14 @@ class SpineGpu {
     this.gl = this.renderer.gl;
     for (const m of this.models.values()) { m.vao = null; m.vbo = null; m.weights = null; }
     this.programs.clear();
+    this.building.clear();
     this.clipProg = null; this.clipVao = null; this.clipBuf = null; this.ibo = null; this.iboSize = 0;
-    this.bones.tex = null; this.bones.rows = 0; this.slots.tex = null; this.slots.rows = 0; this.deform.tex = null; this.deform.rows = 0;
+    this._dropLists();   // the kept lists were in the lost index buffer
+    this.bones.lost(); this.slots.lost(); this.deform.lost();
   }
 
   stats() {
-    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 8 / 1024), indices: this.at.idx };
+    return { ...this.counts, bonesKB: Math.round(this.at.bones * 16 / 1024), slotsKB: Math.round(this.at.slots * 16 / 1024), deformKB: Math.round(this.at.deform * 8 / 1024), indices: this.at.idx, keptIndices: this.lcur };
   }
 
   destroy() {
@@ -576,6 +840,8 @@ class SpineGpu {
     for (const m of this.models.values()) m.drop(gl);
     this.models.clear();
     for (const p of this.programs.values()) gl.deleteProgram(p.prog);
+    for (const b of this.building.values()) { gl.deleteProgram(b.prog); gl.deleteShader(b.vs); gl.deleteShader(b.fs); }
+    this.building.clear();
     this.programs.clear();
     if (this.clipProg) gl.deleteProgram(this.clipProg);
     if (this.clipVao) gl.deleteVertexArray(this.clipVao);
@@ -587,6 +853,10 @@ class SpineGpu {
 
 const ONE = new Float32Array([1, 1, 1]);
 const TO_END = Object.freeze({});   // a clip's end that no slot reaches: it cuts to the end of the draw order
+const CLIP_END = Object.freeze({ clipEnd: true });
+// (fork) kept draw lists up to this many indices (2 MB); past it they are dropped at a frame's start and written again
+// as units draw them (a battle's set: 45,507 indices drawn a frame at the Grand Alliance relay, spineGpu.stats)
+const LIST_CAP = 1 << 20;
 
 function link(gl, vs, fs, attribs) {
   const sh = (type, src) => {

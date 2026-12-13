@@ -4,6 +4,11 @@ Part of [DESIGN.md](../DESIGN.md) (the index; section numbers are global).
 
 **Changelog** (for runtimes reading the files; newest first)
 
+* **2026-12-13 (fork) — the projectiles' own art (§33.12 Projectile `body`, §33.6 `spriteRenderer`)**; no version
+  change, fields added only: a projectile whose prefab draws a sprite (`Body`) gets `body` (its key) and that prefab is
+  exported as a descriptor under the projectile's key, with its sprite as a texture and a quad mesh. The extractor now
+  also scans `battle/[pack]common.ab` and `arts/[pack]common.ab` for CABs (the sprites and their material). An index
+  without `body` plays as before. A relink run (`--fx-relink`) adds both to an earlier set.
 * **2026-11-22 (fork) — dynamic illustrations (§33.19)**: a new file set `dynillust/<dir>/` (`illust.json` version 1,
   the Spine files, and the effect layer as one §33.4 descriptor) and the screens' mount API. The battle effects' files
   do not change. Same day: the Spine shader inputs (`spine.look`), the skeleton renderers' sorting, node paths, camera
@@ -511,7 +516,12 @@ stretched length; 1,754 stretched renderers have |pivot| > 0.2, and the largest 
 `chen_skill_02_start` `renwu_01` (2.77) — 1,291 renderers of 661
 prefabs set one — the remake moved the particle the other way before 0.3.1, and skipped it on a stretch, history §34.6), `m_Flip` (0…1: the share of particles mirrored per axis), `m_AllowRoll`; mesh particles:
 `m_Mesh`, `m_Mesh1…3` (`{mesh}` or null), `m_MeshDistribution` (0 uniform, 1 by `m_MeshWeighting*`), `m_MaskInteraction`;
-`materials[0]` draws the particles, `materials[1]` the TrailModule's trails.
+`materials[0]` draws the particles, `materials[1]` the TrailModule's trails. Render mode `none` (5) draws no particles
+but still draws their trails (Unity: "Do not render particles", for the Trails or Lights modules [src: Unity
+ScriptReference ParticleSystemRenderMode.None]): trail-only systems, such as the two lightning ribbons
+`shandian_tuowei` that are 洛洛's attack bolt `rockr_attack_trail_01` (440 of the 10,441 extracted prefabs have one
+[src: Dev 124's scan of public/assets/local/fx/prefabs, 2026-12-13]). (fork, 2026-12-13) Before, the runtime skipped
+the trails of such a renderer with its particles, and those bolts flew invisible.
 
 Custom vertex streams: `m_UseCustomVertexStreams` and `vertexStreams` (names; `m_VertexStreams` the ids). Only when
 `m_UseCustomVertexStreams` is true does the list apply; otherwise the shader gets Unity's default streams Position,
@@ -552,7 +562,15 @@ fixed spots of the authoring scene (溯光星源 S1's chain at world (5, 4) → 
 the web runtime draws such a line only once it set its end points (a harpoon's rope, §33.12: from the shooter's point
 to the head).
 
-**`spriteRenderer`**: not used by the effects of this mode (written with its materials only).
+**`spriteRenderer`**: not used by the effects of this mode; (fork, 2026-12-13) the projectiles' own descriptors (§33.12
+Projectile `body`) have one. Beside the renderer's fields: `m_Color`, `m_FlipX`, `m_FlipY`, `m_DrawMode`, `m_Size`,
+`m_MaskInteraction`, and `sprite` = `{ name, texture (the sprite's whole Texture2D, §33.8), mesh (§33.9: the sprite's
+FullRect quad — m_Rect / m_PixelsToUnits around m_Pivot, UVs of that rect in the texture, textureRect −
+textureRectOffset, vertex colour m_Color), pixelsToUnits, pivot, size }`, or null for a sprite the extractor does not
+decode (packed in an atlas, rotated, a tight mesh: none in the used set). Its `materials` are copies of the renderer's
+with `_MainTex` the sprite's texture, as Unity binds it. The runtime draws it as a mesh (effect.js) with the `sprite`
+shader family (glsl.js: texture × `_Color` × `_RendererColor` × vertex colour, premultiplied for its blend One,
+OneMinusSrcAlpha).
 
 **Sorting and depth.** Transparent renderers sort by sorting layer, then `m_SortingOrder`, then the material's queue,
 then camera distance (with `m_SortingFudge`). 71 % of the effect materials have ZTest `Disabled` (§33.7): they ignore
@@ -1060,6 +1078,8 @@ says.
 { main (the flying effect key: the projectile class's _mainEffect; before 2026-10-15 the last `_mainEffect` of its
   behaviours), lifeTime (s: its _lifeTime),
   link? (the line a ChainLightningEffectBehaviour or a HarpoonRenderer draws: a chain's lightning, a harpoon's rope),
+  body? ((fork, 2026-12-13) the projectile's own art: its key, the same as the projectile's — the prefab carries an
+         enabled SpriteRenderer with a sprite on an active node, and is exported as that key's §33.4 descriptor),
   movement: { class, … every field },
   onStart?, onReached?, onHit?, onStop?, toTargetOnStart?, toTileOnStart?, onTrigger?, onSelect?: [key…],
   effects: [every key], projectiles: [nested projectile keys], behaviours: [{ class, node, fields }] }
@@ -1075,6 +1095,18 @@ space. An index written before 2026-10-15 kept as `main` whichever `_mainEffect`
 full set (惊蛰's `projectile_leizi`, 异客, 莎草, 歌蕾蒂娅, 溯光星源, Mon3tr …) a line, and `lifeTime` was lost; the fixed
 extractor writes the projectile class's own and names the line `link`. A reader takes the parts from `behaviours`
 (the runtime's `render/vfx/flight.js projectileParts`: `main`, `rope`, `chain`, the LIMITED `life`).
+(fork, 2026-12-13) **`body`**: the older projectiles draw themselves — a `Body` child with a SpriteRenderer of a sprite
+from `battle/[pack]common.ab` (material `sprites_default`, shader Torappu/UI/Sprites/Default, from `arts/[pack]common.ab`),
+turned 90° about z and scaled 0.4 — instead of, or beside, a flying effect [src: official CN [uc]projectiles.ab]. Six
+of the used set: 流星's `projectile_arrow` (no `_mainEffect`: the arrow is all there is) and `projectile_shotst_s2` (the
+arrow beside its trail), 普罗旺斯's `projectile_prove`, `projectile_crossbow_big`, `projectile_lslime` and
+`projectile_spear`. The runtime flies that descriptor with the shot (`wiring.js _fly`: kept until the hit, a
+projectile-class root being a loop, effect.js `def.body`) and turns it as the client turns the projectile —
+ProjectileMovement.RotateToCertainDirection → MapUtil.FaceToWithCameraForward, `Quaternion.LookRotation(the camera's
+forward, the direction)`: its local +y along the flight, its face to the camera (`flight.js faceCameraRotation`)
+[src: official CN GameAssembly.dll RVA 0x947270, 0xB79730]. The sprite's picture points along its +x (the head on the
+right), the Body's 90° puts it on the flight. Before, these projectiles flew invisible (流星's arrows) or as their trail
+only.
 `toTargetOnStart` / `toTileOnStart` (EffectBehaviour `_effectsToTargetWhenStart` / `_effectsToTileWhenStart`) play on
 the target and on its tile when the projectile starts — 溯光星源 S3's lightning, whose projectile has no flying effect
 (a SimpleProjectile with a 0.517 s LIMITED life: a timer whose hit comes at its end); `onHit` at each target hit.
@@ -1518,7 +1550,10 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   S2 / S3, Leizi the Thunderbringer S1, Ascalon S2, Тоска S1–S3, Lumen S2, Mon3tr S1, Haruka (S1's bubble), Philae S2,
   Minimalist S2, Schwarz, Vulpisfoglia S3, Gnosis S2, Civilight Eterna S2, Executor the Ex Foedere S3, Muelsyse S3,
   Ch'en the Holungday S2, Ch'en the Dawnstreak S2, Angelina the Mellow Wish S3, Silence the Paradigmatic S3, Bellone,
-  Caper S1, Nearl the Radiant Knight S3, Lessing S2. Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
+  Caper S1, Nearl the Radiant Knight S3, Lessing S2. (fork, 2026-12-13) Rockrock S2's overload buff
+  `rockr_s_2[overload]` (`self`: its loop `rockr_skill_02_buff_f_02_x` from the overload at half duration, its
+  ON_BUFF_FINISH burst `rockr_stun_01` / `_02` as it ends; before, the loop ran from the cast and the burst played at
+  every S2 end). Open: SilverAsh the Reignfrost S3's eagle (`svash2_eagle_fly_01`
   lands on the card its graph names by uid — no sim counterpart). [ASSUMED]: Caper S1's ratio (the template's
   `_spRatio` is 0: the strike ready), Nearl the Radiant Knight S3's card buff (不畏苦暗's combo).
 * **The procedural looks the official layer stands for** (round 46, the official-effects audit's R10 / R11; history

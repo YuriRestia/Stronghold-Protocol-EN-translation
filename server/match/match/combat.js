@@ -167,6 +167,7 @@ export class MatchCombat {
     for (const f of this.fields) f.live = false;
     this.deadline = 0;
     this.markPublic();
+    this._relayHint();   // (fork) the relay's models named now, readied by the pages during the pause (unitePhase.js)
     this.later(this.scaled(DELAYS.COMBAT_END), () => this._afterCombat());
   }
 

@@ -267,7 +267,8 @@ export class DynIllustStage {
       for (let i = 0; i < def.n; i++) {
         if (groups.never.has(groups.node(i))) continue;
         const pr = def.psr[i];
-        if (pr && pr.enabled && pr.mode !== 'none') { add(pr.mode === 'mesh' ? 'mesh' : 'quad', pr.mats[0]); if (def.ps[i]?.trail) add('strip', pr.mats[1]); }
+        // render mode None: no particle program, its trails' strip still (vfx/effect.js gather)
+        if (pr && pr.enabled) { if (pr.mode !== 'none') add(pr.mode === 'mesh' ? 'mesh' : 'quad', pr.mats[0]); if (def.ps[i]?.trail) add('strip', pr.mats[1]); }
         if (def.mesh[i]) for (const mi of def.mesh[i].mats) add('mesh', mi);
         for (const x of [def.skinned[i], def.trail[i], def.line[i]]) if (x) for (const mi of x.mats) add('strip', mi);
       }

@@ -66,7 +66,8 @@ describe('FxGL programs', () => {
     const rec = r.program('mesh', mat('mask'));
     assert.ok(rec && rec.prog);
     assert.equal(r.building('mesh', mat('mask')), false);
-    assert.equal(st.blocking, 3, 'two compile statuses and the link status');
+    // (2026-12-13) a link that succeeded is the only status asked; the shaders' are asked only when it failed
+    assert.equal(st.blocking, 1, 'the link status alone');
   });
 
   test('a build that fails to link ends as null (warned once) and is not built again', (t) => {
@@ -83,6 +84,38 @@ describe('FxGL programs', () => {
     assert.equal(r.stats.programs, 0);
   });
 
+  test('the depth pre-pass program builds in the background: made without a wait, taken once the driver is done', () => {
+    const { gl, st } = fakeGl();
+    const r = new FxGL(gl, lib);
+    assert.equal(st.blocking, 0, 'the constructor asks no COMPILE_STATUS / LINK_STATUS');
+    assert.equal(r.depthProg, null);
+    r.hfCount = 3;
+    r.depthPrepass(new Float32Array(16));
+    assert.equal(r.depthProg, null, 'still building: the heightfield waits, the depth buffer is cleared');
+    assert.equal(st.blocking, 0);
+    st.done = true;
+    r.depthPrepass(new Float32Array(16));
+    assert.ok(r.depthProg && r.depthProg.depth, 'done: the depth program, its link status checked once');
+    assert.equal(st.blocking, 1);
+  });
+
+  test('without the extension the depth pre-pass program is linked at once', () => {
+    const { gl, st } = fakeGl({ parallel: false });
+    const r = new FxGL(gl, lib);
+    assert.ok(r.depthProg && r.depthProg.depth);
+    assert.equal(st.blocking, 1);
+  });
+
+  test('a failed link names the shader that did not compile (its status asked only then)', (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const { gl, st } = fakeGl({ parallel: false, linkOk: false });
+    const r = new FxGL(gl, lib);
+    st.blocking = 0;
+    assert.equal(r.program('mesh', mat('mask')), null);
+    assert.equal(st.blocking, 3, 'the link status, then both compile statuses');
+    assert.equal(warn.mock.callCount(), 1);
+  });
+
   test('destroy deletes a program still building and its shaders', () => {
     const { gl } = fakeGl();
     const del = { programs: 0, shaders: 0 };
@@ -92,7 +125,8 @@ describe('FxGL programs', () => {
     r.program('quad', mat());
     del.programs = 0; del.shaders = 0;
     r.destroy();
-    assert.equal(del.shaders, 2);
+    // (2026-12-13) the depth pre-pass builds in the background too: both builds' shaders go with their programs
+    assert.equal(del.shaders, 4, "the building one's shaders and the depth pre-pass's");
     assert.equal(del.programs, 2, 'the building one and the depth pre-pass');
   });
 });

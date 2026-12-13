@@ -5,6 +5,8 @@ import { canTargetEnemy, sortEnemyTargets } from '../../../targeting.js';
 import { num, talentBb, up } from '../shared/tier1.js';
 
 export const DRONE_TAG = 'rockr:drone';
+/** The client's S2 overload buff (BuffToOwner of skchr_rockr_2; its loop rockr_skill_02_buff_f_02_x, its end rockr_stun_01 / _02). */
+const OVERLOAD_FX = 'rockr_s_2[overload]';
 
 const firstTarget = (battle, unit) => {
   const prof = unit.profile;
@@ -50,7 +52,9 @@ export default {
             unit.mem.rockOver = true;
             const f = unit.profile.funnel;
             if (f) { unit.mem.rockFunnel = f; unit.profile.funnel = { ...f, max: f.max * num(bb.scale, 1) }; }
-            battle.addBuff(unit, { key: 'rockr:overload', mods: { atkPct: num(bb.atk) }, visible: true, tags: ['skill'] });
+            // `fx`: the client's overload buff, whose loop and end burst the field view holds while it lasts (display
+            // only; render/vfx/skills.js STATE_BUFFS) [src: official fx index.json skchr_rockr_2 uses, buff rockr_s_2[overload]]
+            battle.addBuff(unit, { key: 'rockr:overload', mods: { atkPct: num(bb.atk) }, visible: true, tags: ['skill'], fx: OVERLOAD_FX });
             battle.fx('overload', { x: unit.x, y: unit.y, id: unit.id });
           }
           const d = unit.mem.rockDrone;

@@ -651,6 +651,12 @@ export const STATE_BUFFS = Object.freeze({
   // Horn S2 / S3 (chess_char_5_08-horn.js): the overload switch keeps _front / _back by facing while the mark lasts
   'horn_s_2[overload_mark]': true,
   'horn_s_3[overload_start_effect_2]': true,
+  // (fork, 2026-12-13) Rockrock S2 (chess_char_2_10-rockr.js): the overload buff BuffToOwner gives her at half duration —
+  // its loop rockr_skill_02_buff_f_02_x while the overload lasts, its ON_BUFF_FINISH burst rockr_stun_01 / _02 as it
+  // ends. index v3 writes both on the owner as the skill's own loop / end, so the overload look ran from the cast and the
+  // stun burst played at every S2 end, overload or not [src: official fx index.json skchr_rockr_2 uses, from
+  // BuffToOwner._buffs, buff rockr_s_2[overload]]
+  'rockr_s_2[overload]': { self: true },
   // Leizi the Thunderbringer S1 (content/fxStates.js): a ring per stored charge
   'leizi2_s_1[effect_controller]': { looks: L({ 1: ['leizi2_skill_01_buff_01'], 2: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02'], 3: ['leizi2_skill_01_buff_01', 'leizi2_skill_01_buff_02', 'leizi2_skill_01_buff_03'] }) },
   // (fork) enemies, row 90 (Gameplay 2): OpFor: Gun (enemy_9017_achunt) — enemy_achunt_skill_1_hit once on each unit its
@@ -2022,6 +2028,13 @@ export const FX_BINDINGS = Object.freeze({
   skchr_archet_1: Object.freeze({
     volley: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_chr_archet_s1_2', from: 'from', to: 'targets' }) }),
   }),
+  // (fork, 2026-12-13) 流星 S2 (chess_char_3_17-shotst.js): the skill's RangedAttack fires projectile_shotst_s2 (her arrow
+  // and its trail) from her muzzle at each of its targets [src: fx index.json skills.skchr_shotst_2 abilities[0]
+  // projectileKey, mount MUZZLE]; the kit's 'volley' names them (targets) and her (id). Before, no arrow flew: only the
+  // hits played
+  skchr_shotst_2: Object.freeze({
+    volley: binding({ owner: 'id', fan: Object.freeze({ projectile: 'projectile_shotst_s2', from: 'id', to: 'targets' }) }),
+  }),
   // (fork) 魔王 T1 (chess_char_4_25 / 5_09-cetsyr.js): her talent's motes are projectile_chr_cetsyr_talent, the one her
   // skill's buff names in its blackboard (`projectile`: _talent_s1 / _s2 during S1 / S2, _s3 with S3, a passive); a mote
   // reaching a unit plays its hit there. The kit's 'mote' names that unit (id) and her (src). The motes' orbit is not
@@ -2180,12 +2193,12 @@ export function flightProjectiles(f) {
 
 export function bindingEffects(idx, bind) {
   if (Array.isArray(bind?.keys)) return bind.keys.map(lc).filter(Boolean);
-  if (bind?.fan) { const p = idx?.projectiles?.[lc(bind.fan.projectile)]; return p ? (p.effects || []).map(lc).filter(Boolean) : []; }
+  if (bind?.fan) { const p = idx?.projectiles?.[lc(bind.fan.projectile)]; return p ? [...(p.effects || []), p.body].map(lc).filter(Boolean) : []; }
   if (bind?.keysBy) return Object.values(bind.keysBy.map).flat().map(lc).filter(Boolean);
   if (bind?.keysIf) return [...bind.keysIf.yes, ...bind.keysIf.no].map(lc).filter(Boolean);
   if (bind?.flight) {
     const ps = flightProjectiles(bind.flight).map((k) => idx?.projectiles?.[lc(k)]).filter(Boolean);
-    return [...new Set(ps.flatMap((p) => [p.main, ...(bind.flight.reached ? p.onReached || [] : [])]).map(lc).filter(Boolean))];
+    return [...new Set(ps.flatMap((p) => [p.main, p.body, ...(bind.flight.reached ? p.onReached || [] : [])]).map(lc).filter(Boolean))];
   }
   const p = bind?.projectile ? idx?.projectiles?.[lc(bind.projectile)] : null;
   if (!p) return [];
@@ -2551,7 +2564,7 @@ export function enemyBindingKeys(idx, unitKey) {
     if (bind.fly) {
       // its flying effect, a harpoon's rope (`link`), what it puts on its target as it starts, its hit / reached
       const p = idx?.projectiles?.[lc(bind.fly)];
-      for (const k of p ? [p.main, p.link, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || []), ...(bind.hits || [])] : []) if (lc(k)) out.add(lc(k));
+      for (const k of p ? [p.main, p.body, p.link, ...(p.toTargetOnStart || []), ...(p.onHit || []), ...(p.onReached || []), ...(bind.hits || [])] : []) if (lc(k)) out.add(lc(k));
     }
     else if (bind.talent) { const a = auraTargets(idx, unitKey, bind.talent); for (const k of [...a.shots, ...a.loops]) out.add(k); }
     else if (bind.modeLoops) for (const k of modeLoopKeys(idx, unitKey, bind.modeLoops)) out.add(k);

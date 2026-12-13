@@ -211,6 +211,63 @@ test('dev sandbox: the card range buttons light the skill range on the field, �
   assert.deepEqual(errors, []);
 });
 
+// (fork) Jump to (public/dev/sandbox.js "Jump to"): a moment ahead is stepped on screen, one behind starts the same
+// battle again already there, both land paused on the exact tick; a skill cast puts its operator's marker on the
+// timeline; "Start here next time" writes &at=, which opens the page there; the 0.1× speed button and &speed=0.1
+test('dev sandbox: jump to a time or tick, the timeline markers, &at= and the 0.1× speed', { skip: !enabled, timeout: 120000 }, async (t) => {
+  const srv = await startServer({ port: 0, host: '127.0.0.1', quiet: true });
+  t.after(() => srv.close());
+  const puppeteer = (await import('puppeteer-core')).default;
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: [...gpuArgs(), '--no-sandbox'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const units = 'chess_char_5_03_a:10,4:1:RIGHT|sp=full;chess_char_1_02_a:9,3:0:RIGHT';
+  const q = new URLSearchParams({ map: 'act2autochess_m01', enemies: 'hard-normal-r1', speed: '0.1', units });
+  await page.goto(`${srv.url}/dev/sandbox.html?${q}`);
+  await page.waitForFunction(() => window.__sandbox?.ready || window.__sandbox?.error, { timeout: 60000 });
+  assert.equal(await page.evaluate(() => window.__sandbox.error), null);
+  assert.equal(await page.evaluate(() => document.querySelector('#speed button[aria-pressed="true"]')?.dataset.speed), '0.1', '&speed=0.1 picks 0.1×');
+  assert.equal(new URL(page.url()).searchParams.get('speed'), '0.1', '0.1× stays in the link');
+  await page.evaluate(() => document.querySelector('#speed button[data-speed="4"]').click());
+  const tick = () => page.evaluate(() => window.__sandbox.tick());
+  const paused = () => page.evaluate(() => document.getElementById('pause').textContent === 'Resume');
+
+  // ahead (≤ 240 ticks): stepped on screen to the exact tick, paused
+  await page.evaluate(() => window.__sandbox.fight());
+  await page.waitForFunction(() => window.__sandbox.tick() > 90, { timeout: 30000, polling: 50 });
+  await page.evaluate(() => window.__sandbox.pause(true));
+  await new Promise((r) => setTimeout(r, 200));
+  const t0 = await tick();
+  await page.evaluate((s) => window.__sandbox.goTo(s), `t${t0 + 45}`);
+  assert.equal(await tick(), t0 + 45, 'stepped ahead to the tick');
+  assert.ok(await paused(), 'paused there');
+  // the cast at full SP (once an enemy is in reach) is on the timeline, under the operator's name
+  await page.evaluate(() => window.__sandbox.pause(false));
+  await page.waitForFunction(() => document.querySelectorAll('#tl-marks .jt__mk.is-op').length > 0, { timeout: 40000, polling: 100 });
+  assert.match(await page.evaluate(() => document.querySelector('#tl-marks .jt__mk.is-op').title), /skill/);
+  assert.ok(await page.evaluate(() => document.querySelectorAll('#tl-units input[type="checkbox"]').length >= 2), 'both operators in the Markers list');
+
+  // behind: the same battle again, landed on the tick (seconds: 2 s = tick 60), paused
+  await page.evaluate(() => window.__sandbox.goTo('2'));
+  assert.equal(await tick(), 60, 'back to 2 s');
+  assert.ok(await paused(), 'paused there');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(await tick(), 60, 'still on the tick');
+
+  // "Start here next time": &at= in the link, and the page opens there
+  await page.evaluate(() => document.getElementById('goto-pin').click());
+  const at = new URL(page.url()).searchParams.get('at');
+  assert.equal(at, '2');
+  await page.goto(page.url());
+  await page.waitForFunction(() => window.__sandbox?.ready || window.__sandbox?.error, { timeout: 60000 });
+  await page.waitForFunction(() => window.__sandbox.tick() === 60, { timeout: 60000, polling: 100 });
+  assert.ok(await paused(), 'opened paused at &at=');
+  assert.equal(await page.evaluate(() => document.getElementById('goto-pinned').hidden), false, 'the pinned moment shows');
+  assert.deepEqual(errors, []);
+});
+
 test('dev sandbox: &season= runs another game version — Season 1\'s Arene on a Season 1 map, fighting on its data', { skip: !enabled, timeout: 120000 }, async (t) => {
   const srv = await startServer({ port: 0, host: '127.0.0.1', quiet: true });
   t.after(() => srv.close());

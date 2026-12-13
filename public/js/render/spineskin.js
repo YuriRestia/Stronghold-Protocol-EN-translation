@@ -124,6 +124,19 @@ export function unpackRaw(gl) {
  * per weight entry when weighted) as (x, y) offsets per entry into `out` from texel `at` (`comps` floats a texel: 4 =
  * RGBA32F, 2 = RG32F).
  */
+/**
+ * (fork, 2026-12-13) A slot's deform as its own values, one copy, into an RG32F `out` from texel `at`: an unweighted
+ * mesh's bone-space vertices (the shader takes them in place of the setup ones — spinegpu.js's slot flag), a weighted
+ * one's offsets. Returns whether the values are absolute (unweighted). deformOffsets' per-vertex subtraction cost a 4K
+ * relay frame 0.77 ms (docs/history/0.3.4.md §37.125).
+ */
+export function deformValues(d, def, out, at) {
+  const n = (d.unweighted ? d.vCount : d.wCount) * 2;
+  if (def.length === n) out.set(def, at * 2);
+  else for (let k = 0; k < n; k++) out[at * 2 + k] = def[k];
+  return d.unweighted;
+}
+
 export function deformOffsets(d, def, out, at, comps = 4) {
   if (d.unweighted) {
     const v = d.att.vertices;

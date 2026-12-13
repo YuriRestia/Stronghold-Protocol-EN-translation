@@ -809,8 +809,10 @@ export const S2C = [
   // client-side combat (DESIGN §14): b.start { battleId, fieldId, kind, spec, authoritative, startAt, serverNow, elapsed,
   // speed, watch? } · b.pool { hp, max, teamLp, acked: { [fieldId]: cumulative boss damage counted }, risk? (the SPA-CC
   // boss-pool view, server/sim/bossRisk.js) } ·
-  // b.end { battleId, fieldId, reason }
-  'b.start', 'b.pool', 'b.end',
+  // b.end { battleId, fieldId, reason } ·
+  // (fork, 2026-12-13) b.next { kind: 'unite', models: [[modelKey, count], …] (≤ 16) } — at the start of the battle-end
+  // pause, the models of the 联防 relay it leads into (its helpers' pieces, its enemies): the page readies them meanwhile
+  'b.start', 'b.pool', 'b.end', 'b.next',
   // a delegated bot layout rehearsal (DESIGN §14): b.rehearsal { taskId, playerId, cap, specs } — the host's browser
   // runs the candidate BattleSpecs off the page's main thread and answers with a C2S b.rehearsalResult ·
   // b.rehearsalCancel { taskId } — the server dropped that task (it timed out, the host changed, the prep ended):
