@@ -170,13 +170,16 @@ test('S2 虔修对决 (PASSIVE, 部署后): for 18 / 21 s from every deployment 
     const t0 = h.b.time;
     h.runUntil(() => !u.findBuff(DUEL_KEY), 30);
     approx(h.b.time, sk.duration, `T${tier}: the window ends ${sk.duration} s after the deployment`, 0.05);
-    const inWin = new Map();
-    for (const c of atkHits(h, u).filter((x) => x.t > t0)) inWin.set(c.dmg.attackId, (inWin.get(c.dmg.attackId) ?? 0) + 1);
-    assert.ok(inWin.size >= 2 && [...inWin.values()].every((n) => n === 2), `T${tier}: two strikes per attack (${[...inWin.values()]})`);
+    // (fork) the second strike lands at his Skill_2_Loop clip's second event (server/sim/ai.js allyCastClip): an attack
+    // struck just before the window ends lands it a moment after, so its hits are counted once the 5 s below have run
+    const ids = new Set(atkHits(h, u).filter((x) => x.t > t0).map((c) => c.dmg.attackId));
     const t1 = h.b.time;
     h.run(5);
+    const inWin = new Map();
+    for (const c of atkHits(h, u).filter((x) => x.t > t0 && ids.has(x.dmg.attackId))) inWin.set(c.dmg.attackId, (inWin.get(c.dmg.attackId) ?? 0) + 1);
+    assert.ok(inWin.size >= 2 && [...inWin.values()].every((n) => n === 2), `T${tier}: two strikes per attack (${[...inWin.values()]})`);
     const after = new Map();
-    for (const c of atkHits(h, u).filter((x) => x.t > t1)) after.set(c.dmg.attackId, (after.get(c.dmg.attackId) ?? 0) + 1);
+    for (const c of atkHits(h, u).filter((x) => x.t > t1 && !ids.has(x.dmg.attackId))) after.set(c.dmg.attackId, (after.get(c.dmg.attackId) ?? 0) + 1);
     assert.ok(after.size >= 2 && [...after.values()].every((n) => n === 1), `T${tier}: single strikes after`);
     approx(u.s.atk, u.base.atk * (1 + (u.findBuff(PAIN_KEY) ? talentOf(u, 1).atk : 0)), `T${tier}: ATK back`);
     approx(h.b.dealDamage(other, u, { amount: 1000, type: 'arts' }), 1000 * (1 - cut), `T${tier}: 苦痛专注 ×1`);

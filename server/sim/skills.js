@@ -131,6 +131,9 @@ export class SkillRuntime {
     // skills: tools/build-data.mjs operatorBeginAnims) and the cast waiting for it (`starting`, activate / tick)
     this.beginDur = this.kind !== 'passive' && d.beginAnim?.dur > 0 ? +d.beginAnim.dur : 0;
     this.starting = null;
+    // (fork) the attack clip of the skill's mode, played by the attacks while it runs (data `attackAnim`: { clip, dur,
+    // hits, maxScale }, tools/build-data.mjs operatorSkillAttackAnims; ai.js unitAttackAnim)
+    this.attackAnim = d.attackAnim?.dur > 0 && d.attackAnim.hits?.length ? d.attackAnim : null;
     if (this.kind === 'passive') this.baseSpCost = 0;
     this._spCostMul = 1;          // content may set spCostMul (e.g. 绝技 ×0.7) — see the accessor below
     this.sp = 0;

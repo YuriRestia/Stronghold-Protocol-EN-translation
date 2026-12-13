@@ -742,6 +742,8 @@ function checkUnitFormParity(ctx, chess) {
     const form = buildUnitForm(ctx, c.charId, c.status, { chessId: c.baseId, skillIndex: c.skill.index });
     // (fork) and its skills' begin clips (operatorBeginAnims, the default version only)
     if (IS_DEFAULT && ctx.manifest && c.skills?.some((k) => k.beginAnim)) markBeginAnims(ctx.manifest, c.charId, [form.skill, ...(form.skills || [])]);
+    // (fork) and their own attack clips (operatorSkillAttackAnims, the default version only)
+    if (IS_DEFAULT && ctx.manifest && c.skills?.some((k) => k.attackAnim)) markSkillAttackAnims(ctx.manifest, attackScaleTable(), c.charId, [form.skill, ...(form.skills || [])]);
     // (fork) the unit's attack clip is set after the build (operatorAttackAnims, from the same manifest entry as the
     // chess record's): composeUnitRecord must carry it through
     const head = { ...buildUnitHead(ctx, c.charId), ...(c.attackAnim ? { attackAnim: c.attackAnim } : {}) };
@@ -1849,6 +1851,46 @@ function markBeginAnims(manifest, charId, skills) {
     const row = SKILL_BEGIN_ANIMS[String(s.prefabId || s.skillId || '').toLowerCase().replace(/\[\d+\]$/, '')];
     const dur = row ? sp?.animations?.[row.begin] : null;
     if (typeof dur === 'number' && dur > 0) s.beginAnim = { clip: row.begin, dur }; else delete s.beginAnim;
+  }
+}
+
+/**
+ * (fork) A skill's own attack clip → `attackAnim` { clip, dur, hits, maxScale } on each skill record of its operator
+ * (data/chess.json `skill` / `skills`, backups.json forms' `skills`): while the skill runs, the client's attack ability is
+ * the one of the skill's mode, `Modes/S<n>/Body/…` (n = the skill index + 1), which plays its `_animKey` clip, scaled
+ * up to its own `_maxAnimScale`, and spells at each of that clip's attack events [src: docs/research/
+ * 15-attack-anim-scale.json, tools/anim_scale.py; AbstractAnimatedAbility.UpdatePlaybackSpeed]. Taken only when the mode
+ * has exactly one attack ability with a clip key (not an Empty one), the model has that clip and it has attack events
+ * (data/assets.json `hits`); otherwise none, and the sim keeps the normal attack's clip. The `_Down` modes (a unit facing
+ * down) are not read. Not covered: an AnimatorHooker replace pair on an empty key (not exported by anim_scale.py).
+ */
+function operatorSkillAttackAnims(manifest, chess, backups) {
+  if (!manifest) return;
+  const scales = attackScaleTable();
+  for (const c of Object.values(chess)) if (c.charId) markSkillAttackAnims(manifest, scales, c.charId, [c.skill, ...(c.skills || [])]);
+  for (const u of Object.values(backups?.units || {})) {
+    for (const f of Object.values(u.forms || {})) markSkillAttackAnims(manifest, scales, u.charId, [f.skill, ...(f.skills || [])]);
+  }
+}
+
+/** (fork) Set (or clear) `attackAnim` on each of an operator's skill records (operatorSkillAttackAnims). */
+function markSkillAttackAnims(manifest, scales, charId, skills) {
+  const sp = manifest?.chars?.[charId]?.spine?.front ?? manifest?.chars?.[charId]?.spine?.back;
+  const abilities = scales[charId] || {};
+  for (const s of skills) {
+    if (!s || typeof s !== 'object') continue;
+    delete s.attackAnim;
+    if (!Number.isInteger(s.index) || !sp) continue;
+    const mode = `Modes/S${s.index + 1}/Body/`;
+    const rows = Object.entries(abilities).filter(([p, r]) => p.startsWith(mode) && typeof r[1] === 'string' && r[1]
+      && /Attack/.test(String(r[2])) && !/^Empty/.test(String(r[2])));
+    if (rows.length !== 1) continue;
+    const [, [max, clip]] = rows[0];
+    const dur = sp.animations?.[clip];
+    const hits = Array.isArray(sp.hits?.[clip]) ? sp.hits[clip].filter((t) => Number.isFinite(t) && t >= 0 && t <= dur) : [];
+    if (!(typeof dur === 'number' && dur > 0) || !hits.length) continue;
+    const m = Number(max);
+    s.attackAnim = { clip, dur, hits, ...(Number.isFinite(m) ? { maxScale: m < 0 ? -1 : m } : {}) };
   }
 }
 
@@ -3571,6 +3613,8 @@ async function main() {
   if (IS_DEFAULT) for (const p of passes) operatorAttackAnims(ctx.manifest, p.chess, p.backups, p.tokens);
   // (fork) the skills' begin clips (the official cast → start order, server/sim/skills.js activate): the default version only
   if (IS_DEFAULT) for (const p of passes) operatorBeginAnims(ctx.manifest, p.chess, p.backups);
+  // (fork) the skills' own attack clips (each hit at its clip event, server/sim/ai.js): the default version only
+  if (IS_DEFAULT) for (const p of passes) operatorSkillAttackAnims(ctx.manifest, p.chess, p.backups);
   const waves = buildWaves(ctx, enemies);
   const stages = buildStages(ctx, ctx.act.modeDataDict);
   const factions = buildFactions(ctx, enemies);

@@ -13,7 +13,7 @@ import { makeBattle, enemyRec, checkInvariants, throughBegin } from '../helpers/
 import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
 import { diyPool, validateDiyPicks } from '../../shared/diy.js';
 import { SANDBEAST, SPECIAL_TAG } from '../../server/sim/content/kits/ops/op-ray.js';
-import { PUSH_TILES } from '../../server/sim/constants.js';
+import { PUSH_TILES, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
@@ -275,7 +275,8 @@ test('S3 “得见光芒” (MANUAL, 16 s, data SEARCH + SKILL_RANGE on 3-8): an
     const fills = log.filter((x) => x[0] > tCast - 1e-9);
     assert.deepEqual(fills.map((x) => x[1]), [3, 4, 5, 6, 7, 8, 7], `T${tier}: one at a time`);
     for (let i = 1; i < fills.length - 1; i++) approx(fills[i][0] - fills[i - 1][0], 0.4, `T${tier}: a reload every 0.4 s`, 0.05);
-    approx(attacksAfter()[0].t - fills[fills.length - 2][0], allyCastWindup(u), `T${tier}: the 8th bullet, then the shot one wind-up later`, 0.05);
+    // (fork) and STRIKE_TO_HIT_TICKS after its strike frame (server/sim/constants.js)
+    approx(attacksAfter()[0].t - fills[fills.length - 2][0], allyCastWindup(u) + STRIKE_TO_HIT_TICKS / 30, `T${tier}: the 8th bullet, then the shot one wind-up later`, 0.05);
     assert.equal(u.trait.ammo, 7, `T${tier}: full when it shot`);
     const atkAt = [];
     h.b.on('damaged', (c) => { if (c.source === u && c.dmg.isAttack) atkAt.push([c, u.s.atk]); }, { priority: -100 });

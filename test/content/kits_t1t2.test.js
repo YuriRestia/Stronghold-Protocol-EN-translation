@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, chessRec, checkInvariants, castNow, throughBegin } from '../helpers/battleHarness.js';
 import { getDefaultSource } from '../../server/sim/simdata.js';
-import { ELEMENT_GAUGE_MAX, PROJECTILE_SPEEDS, BOOMERANG_RETURN_SPEED, BLOCK_SPREAD } from '../../server/sim/constants.js';
+import { ELEMENT_GAUGE_MAX, PROJECTILE_SPEEDS, BOOMERANG_RETURN_SPEED, BLOCK_SPREAD, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { sortEnemyTargets, canTargetEnemy } from '../../server/sim/targeting.js';
 import { DRONE_TAG as ROCKROCK_DRONE } from '../../server/sim/content/kits/ops/chess_char_2_10-rockr.js';
 import { allyCastWindup } from '../../server/sim/ai.js';
@@ -343,7 +343,8 @@ test('1_09 跃跃 回环射手: each attack is a boomerang (out 15, back 3.75 ti
   const at = h.hooksOf('attack').filter((c) => c.attacker === u).map((c) => c.t);
   assert.ok(at.length >= 4 && at.length <= 7, `${at.length} attacks in 6 s`);
   // the next cast waits for the catch, and its hit lands one wind-up after that cast (official cast → hit, ai.js allyCastWindup)
-  const pace = flight(3) + allyCastWindup(u);
+  // and STRIKE_TO_HIT_TICKS after the strike frame; the thrown boomerang's first move is the next step (projectiles.js)
+  const pace = flight(3) + allyCastWindup(u) + (STRIKE_TO_HIT_TICKS + 1) * h.TICK;
   for (let i = 1; i < at.length; i++) assert.ok(Math.abs(at[i] - at[i - 1] - pace) <= 2 * h.TICK, `gap ${(at[i] - at[i - 1]).toFixed(3)} ≈ ${pace}`);
   assert.ok(h.eventsOf('atk').filter((e) => e[1] === u.id).every((e) => e[3] === 'boomerang'));
   done(h);
@@ -700,9 +701,12 @@ test('2_01 送葬人: 最终旅程 double hits and shorter interval; 终结改�
   h.run(3);
   assert.ok(u.skill.active);
   approx(u.s.interval, (u.base.bat + bb.base_attack_time) * 100 / u.s.aspd, 'base attack time −0.5 s (flat seconds)');
-  const atks = h.hooksOf('attack').filter((c) => c.attacker === u && c.t < 2.5).length;
+  // every attack's two hits land together with its bolt (counted per attack: a bolt fired before a cut-off may land after it)
   const hits = dealt(h, u, (c) => c.t < 2.5);
-  assert.equal(hits.length, 2 * atks);
+  const per = new Map();
+  for (const c of hits) per.set(c.dmg.attackId, (per.get(c.dmg.attackId) ?? 0) + 1);
+  assert.ok(per.size >= 1, 'attacks landed');
+  for (const n of per.values()) assert.equal(n, 2, 'double hits');
   for (const c of hits) approx(c.amount, u.s.atk * tb.atk_scale - Math.max(0, 100 - t.def_penetrate_fixed), 'front column ×1.5, DEF ignored');
   done(h);
 });

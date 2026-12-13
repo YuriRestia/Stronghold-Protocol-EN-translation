@@ -240,8 +240,9 @@ test('寒芒克洛丝 S2: 2-shot, 4-shot after 40 hits; 中的 crits ×1.5 + 0.2
   const n0 = dmgBy(h, u).length;
   h.runUntil(() => !u.skill.active, 40);
   const hits = dmgBy(h, u).slice(n0);
+  // per attack (fork: a 2-shot's second shot lands at its clip's second event, ai.js allyCastClip — not the same tick)
   const groups = new Map();
-  for (const c of hits) groups.set(c.t, (groups.get(c.t) ?? 0) + 1);
+  for (const c of hits) groups.set(c.dmg.attackId, (groups.get(c.dmg.attackId) ?? 0) + 1);
   const sizes = [...groups.values()];
   assert.equal(sizes[0], 2, 'double shot');
   assert.ok(sizes.includes(4), 'quad shot after 40 hits');
@@ -602,13 +603,18 @@ test('同名效果取最高: two 灵知 never compound 坚冰, two 莱恩哈特 
   assert.equal(both.length, 2, 'two 灵知 on the board');
   const e = g.spawn('enemy_dummy', { pos: [10, 4] });
   let seen = 0;
+  let frozenSince = null;
   for (let i = 0; i < 120; i++) { // 4 s: chilled / frozen by both
     g.step();
+    frozenSince = e.s.flags.freeze ? (frozenSince ?? g.b.time) : null;
     const fr = e.buffs.filter((b) => String(b.key).startsWith('gnosis:fragile'));
     assert.ok(fr.length <= 1, `one 坚冰 instance (${fr.map((b) => b.key)})`);
     if (!fr.length) continue;
     seen++;
-    const want = e.s.flags.freeze ? t0.damage_scale_freeze : t0.damage_scale_cold;
+    // the talent re-reads the enemy every 0.1 s (kit whileDeployed): a freeze landing between two reads keeps the cold
+    // level until the next one (fork: since the strike-to-hit tick, a bolt's freeze can fall between them)
+    const fresh = frozenSince != null && g.b.time - frozenSince < 0.1 + 1e-9;
+    const want = e.s.flags.freeze && !fresh ? t0.damage_scale_freeze : t0.damage_scale_cold;
     approx(e.s.dmgTakenMul, fr[0].mods.dmgTakenMul, 1e-9, 'the only damage-taken modifier');
     assert.ok(e.s.dmgTakenMul <= t0.damage_scale_freeze + 1e-9 && fr[0].mods.dmgTakenMul >= want - 1e-9, `never ${t0.damage_scale_cold}² / ${t0.damage_scale_freeze}² (${e.s.dmgTakenMul})`);
   }

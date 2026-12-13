@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeBattle, enemyRec, chessRec } from '../helpers/battleHarness.js';
-import { TICK, ATTACK_PAUSE } from '../../server/sim/constants.js';
+import { TICK, ATTACK_PAUSE, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { attackStand } from '../../server/sim/ai.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -126,7 +126,8 @@ test('no attack clip known: ATTACK_PAUSE after the strike and no wind-up stand; 
   h.runUntil(() => e.lastAttackAt >= 0, 2);
   assert.ok(Math.abs(e.lastAttackAt - (TICK + 0.5)) < TICK + 1e-6, `struck at the damage frame (${e.lastAttackAt.toFixed(3)})`);
   h.step();
-  assert.ok(Math.abs(e.atkStandUntil - (e.lastAttackAt + 2.5)) < 1e-6, 'stands the 2.5 s after the strike');
+  // (fork) the strike lands STRIKE_TO_HIT_TICKS after its 0.5 s frame; the stand is the clip's rest after that frame
+  assert.ok(Math.abs(e.atkStandUntil - (e.lastAttackAt - STRIKE_TO_HIT_TICKS * TICK + 2.5)) < 1e-6, 'stands the 2.5 s after the strike frame');
   h.run(0.5);
   const x0 = e.x;
   h.b.applyStatus(e, 'stun', { duration: 0.5 });
