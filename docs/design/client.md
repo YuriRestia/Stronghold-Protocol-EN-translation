@@ -185,6 +185,12 @@ A normal attack's wind-up (`UnitView.windUp`, started by `app/windup.js` ahead o
 that attack's target with the same rule as `onAttack` (|dx| > 0.1) the moment the clip starts (#869, DESIGN §37.54).
 Operators keep their deploy direction. The clip's start time is unchanged.
 
+(fork, 2026-12-13) An enemy's attack cast (['atkCast'], `SpineActor.castAttack`) plays its clip once and holds the last
+frame until rest or the next cast, as the official enemy prefabs play their attack key (CN battle/enm_pfb*.ab
+SpineAnimator `_animations` AnimationData.loop false); looped, it ran back into its wind-up frames at the end of each
+attack. Operators keep their rhythm loop. One strike on several targets (an 'atk' per target in one tick) is one swing:
+`SpineActor.attack` ignores a further 'atk' in the frame of the strike it just showed (`lastStrikeAt`).
+
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
 (≤ 520 px tall), the briefing's step name may wrap, its header grows, and the 机变 timing line sits below its title.
