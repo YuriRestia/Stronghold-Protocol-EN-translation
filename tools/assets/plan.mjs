@@ -75,6 +75,20 @@ const FX_SOUND_BANKS = Object.freeze({
     'bombard|': 'battle.ON_PROJECTILE_REACH.projectile_chr_lemuen_s3_attack',
     'wanted|': 'battle.ON_BUFF_SHOW_EFFECT.char_lemuen_range_aim',
   }),
+  // (fork) 锏 S3 (chess_char_6_19-blkkgt.js; '#2' = S3, her S2 also sends 'slash'): the skill's sequence
+  // (battle/prefabs/[uc]skills.ab skchr_blkkgt_3: ExtraAbility0, then MultiAttack = Pull + Damage, then EndAttack) —
+  // the dash ('blkkgtDash') starts ExtraAbility0's p_atk_blkswrdphycslrdy_s and MultiAttack's looping
+  // p_atk_blkswrdphyclp_s (`loop`: held until the skill ends), each slash is Damage's hit p_imp_blkswrdphyc_s, each pull
+  // its projectile's hit p_imp_blkswrdphycdrg_s, the finisher its EndAttack projectile's hit p_imp_blkswrdphycsl_s
+  // (EndAttack's own swing p_atk_blkswrdphycsl_s rings earlier, as the attack starts: SKILL_OFF_BANKS)
+  // [src: official audio_data soundFXBanks battle.*.skchr_blkkgt_3*,
+  // battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]. Before, S3 rang only its ON_SKILL_START sting
+  char_4116_blkkgt: Object.freeze({
+    'blkkgtDash|#2': Object.freeze({ play: 'battle.ON_ABILITY_START.skchr_blkkgt_3.extra.0', loop: 'battle.ON_ABILITY_START.skchr_blkkgt_3.1' }),
+    'slash|#2': 'battle.ON_ABILITY_HIT.skchr_blkkgt_3.1.1',
+    'blkkgtPull|#2': 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3',
+    'finale|#2': 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3[end]',
+  }),
   char_4247_oxi: Object.freeze({
     'blast|oxi:retaliate': 'battle.ON_ABILITY_HIT.skchr_oxi_2',
     'zone|oxi:footprint': 'battle.ON_CUSTOM_TRIGGER.oxi_fire_field_create',
@@ -459,6 +473,15 @@ const SKILL_MODE_BANKS = Object.freeze({
   }),
 });
 /**
+ * (fork) A skill attack's strike sound by skill index (`attackOn`): its ON_ABILITY_ON bank, which the client rings when
+ * the ability's attack lands (the 'atk'), after the ON_ABILITY_START bank the cast rang (`attacks`). 锏 S1 (a
+ * ReplacementSkillFixed MultiMeleeAttack): START p_atk_blkswrdphycrdy_d, ON p_atk_blkswrdphyc_d [src: official audio_data
+ * soundFXBanks battle.ON_ABILITY_START / ON_ABILITY_ON.skchr_blkkgt_1]; before, only the START rang.
+ */
+const SKILL_STRIKE_BANKS = Object.freeze({
+  char_4116_blkkgt: Object.freeze({ 0: 'battle.ON_ABILITY_ON.skchr_blkkgt_1' }),
+});
+/**
  * (fork) Sounds at a skill's start beside its ON_SKILL_START sting (`skillOn`, by index; `hold`: cut when the skill
  * ends — the official ctrl bank ON_SKILL_FINISH stops it; a one-shot that fades out on its own, 5.4 s, never looped) and at its end (`skillOff`). 莫斯提马 S2's time lock
  * (p_skill_blacktimewand_layer) and S3's activation (p_skill_whitetimewand); 蕾缪安's ammo skills close with
@@ -485,6 +508,14 @@ const SKILL_OFF_BANKS = Object.freeze({
   char_1040_blaze2: Object.freeze({ 2: Object.freeze(['battle.ON_SKILL_SPECIAL_POINT.skchr_blaze2_3', 'battle.ON_ABILITY_END.skchr_blaze2_3']) }),
   // (fork, 2026-12-12) 克莱门莎 S3 (ammo): its last bombardment closes the skill (b_char_boostclose)
   char_4231_clemnt: Object.freeze({ 2: 'battle.ON_SKILL_SPECIAL_POINT.skchr_clemnt_3' }),
+  // (fork, 2026-12-13) 锏 S3: the slashes end as her EndAttack (a RangedAttack playing Skill_3_End) starts, and its
+  // ON_ABILITY_ON bank rings then — the attack's start, as her normal attack's ON_ABILITY_ON swing rings at its
+  // wind-up and its ON_ABILITY_HIT at the strike —, before the finisher's [end] hit at the clip's strike ('finale|#2')
+  // [src: .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON.skchr_blkkgt_3.2
+  // (p_atk_blkswrdphycsl_s), battle.ON_ABILITY_ON.char_4116_blkkgt.attack.0; battle/prefabs/[uc]skills.ab
+  // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
+  // the reference footage, 2026-12-13).
+  char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
 });
 /**
  * (fork, 2026-12-12) Official sounds that ring when one of an operator's effects starts (OfficialFx.onSpawn →
@@ -1212,8 +1243,17 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // public/js/audio.js reads its pitch / delay by
     if (params.sounds) params.sounds = Object.fromEntries(Object.entries(params.sounds).map(([p, s]) => [p.split('/').map(safeName).join('/'), s]));
     sfxPools[id] = literal(params);
+    // (fork) a bank of several files draws one by its weights at every play (the client's SoundFXBank; audio_data
+    // soundFXBanks sounds[].weight): `sfx.variants[id]` lists each file's URL (a leaf: downloaded like any sound) and
+    // weight (public/js/audio.js _variant). Before, only the bank's first file ever rang (锏's normal swing
+    // p_atk_blkswrdphyc_n_1, never _n_2)
+    if (paths.length > 1) {
+      const w = audio.weightsOf?.(paths) || [];
+      sfxVariants[id] = paths.map((p, i) => ({ url: soundLeaf([p], 'sfx', 1), w: w[i] > 0 ? w[i] : 1 }));
+    }
     return id;
   };
+  const sfxVariants = {};
   // the operators behind the AI seats' names that the mode's roster does not have (阿米娅, 杜宾): their pictures only, for
   // the room's seat cards. No model, voice or sounds: they never fight
   const pictureOnly = Object.values(BOT_OPERATORS);
@@ -1376,6 +1416,14 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
       if (parts.length) attackAlso[i] = parts;
     }
     if (Object.keys(attackAlso).length) u.attackAlso = attackAlso;
+    // (fork) a skill attack's ON_ABILITY_ON bank, rung at the strike ('atk') of the running skill's attack, after the
+    // ON_ABILITY_START swing its cast rang (SKILL_STRIKE_BANKS, public/js/audio.js 'atk')
+    const attackOn = {};
+    for (const [i, spec] of Object.entries(SKILL_STRIKE_BANKS[id] || {})) {
+      const parts = soundParts(spec);
+      if (parts.length) attackOn[i] = parts;
+    }
+    if (Object.keys(attackOn).length) u.attackOn = attackOn;
     // (fork) a mode impact that only replays the normal one carries no entry (#679: 艾雅法拉's S3 projectile plays her
     // normal impact file); an outfit's twin of it can differ, and then it stays (her Sanrio outfit's p_imp_firemag_s)
     for (const i of Object.keys(hits)) {
@@ -1394,9 +1442,15 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // (fork) the kit fx's own sounds (public/js/audio.js _fxSound), each on its bank's official pool
     if (FX_SOUND_BANKS[id]) {
       const fxSounds = {};
-      for (const [key, spec] of Object.entries(FX_SOUND_BANKS[id])) {
-        const [lead, ...also] = soundParts(spec);
-        if (lead) fxSounds[key] = also.length ? { ...lead, also } : lead;
+      for (const [key, raw] of Object.entries(FX_SOUND_BANKS[id])) {
+        // (fork) { play, loop }: `loop` a looping bank held until the unit's skill ends (public/js/audio.js _fxSound →
+        // _enemyMoment, as an enemy moment's: 锏 S3's dash)
+        const spec = raw && typeof raw === 'object' && !Array.isArray(raw) && !raw.bank ? raw : { play: raw };
+        const [lead, ...also] = soundParts(spec.play);
+        const e = lead ? (also.length ? { ...lead, also } : lead) : {};
+        const [loop] = spec.loop ? soundParts(spec.loop) : [];
+        if (loop) { e.loop = loop.url; if (loop.pool) e.loopPool = loop.pool; }
+        if (e.url || e.loop) fxSounds[key] = e;
       }
       if (Object.keys(fxSounds).length) u.fxSounds = fxSounds;
     }
@@ -1450,7 +1504,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     if (NOTE_SFX_CHARS.has(id)) {
       // the pool references (#680) follow the swapped banks below; the generic picks' own pools are dropped FIRST: one
       // of them (projectile_chr_<short>'s hit) is also the plain note's hit bank, re-registered by the loop
-      for (const p of [...Object.values(u.pools || {}), ...Object.values(u.attackPools || {}), ...Object.values(u.hitPools || {})]) delete sfxPools[p];
+      for (const p of [...Object.values(u.pools || {}), ...Object.values(u.attackPools || {}), ...Object.values(u.hitPools || {})]) { delete sfxPools[p]; delete sfxVariants[p]; }
       const notesSfx = {};
       for (const [look, pid, hitBank] of NOTE_SFX_LOOKS) {
         const born = audio.bank(`battle.ON_PROJECTILE_BORN.projectile_chr_${short}${pid}`);
@@ -1920,7 +1974,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
       ...(voiceJp ? { voiceJp: voiceTree(VOICE_JP_LANG) } : {}),
       ...optionalTrees,
       ...(Object.keys(voiceWords).length ? { voiceWords: literal(voiceWords) } : {}),
-      sfx: { ui: sfxUi, battle: sfxBattle, units: unitsSfx, ...(Object.keys(outfitSfx).length ? { outfits: outfitSfx } : {}), ...(Object.keys(sfxBurst).length ? { burst: sfxBurst } : {}), pools: sfxPools, groups: literal(sfxGroups) },
+      sfx: { ui: sfxUi, battle: sfxBattle, units: unitsSfx, ...(Object.keys(outfitSfx).length ? { outfits: outfitSfx } : {}), ...(Object.keys(sfxBurst).length ? { burst: sfxBurst } : {}), pools: sfxPools, ...(Object.keys(sfxVariants).length ? { variants: sfxVariants } : {}), groups: literal(sfxGroups) },
     },
   };
   return { template, models, notes };

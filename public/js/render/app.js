@@ -183,6 +183,7 @@ import { pickOnTile, pickBattle, hitTiles } from './pick.js';
 import { promotionsOf } from './promote.js';
 import { ensurePixi } from './app/pixi.js';
 import { advanceEffectClock } from './app/playback.js';
+import { CameraShake, shakeOf, moveCamera } from './app/shake.js';
 import { createWindUpLookahead } from './app/windup.js';
 import { pieceDirOf, pickUnitOf } from './app/pick.js';
 import { CAMERA_MS, BOARD3D_STABLE_MS, BOARD3D_RETRY_MS, PEN_CAMERA_MS, RANGE_GROUPS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, CHAIN_KINDS, DROP_PENDING_MS, DEPLOY_REPLAY_MS } from './app/tune.js';
@@ -491,6 +492,12 @@ export async function createFieldView(host, options = {}) {
   setupCleanup.push(() => pluginFx.destroy());
   let ofxPrevT = null;        // renderT of the last effects step (the battle clock)
   let fxClock = 0;            // (fork) the effects' own clock: the sum of their steps (gdt), never going back
+  // (fork) the official camera shake (render/app/shake.js), on the effects' clock — the client's tween runs on the game's
+  // time, so it follows the battle speed and a pause [unverified: DOTween's default scaled update, no SetUpdate in
+  // CameraController.ShakeCamera]. `shakeOn`: the offset this frame put on `cam` (taken back at the next frame's start)
+  const camShake = new CameraShake();
+  let shakeOn = null;
+  const shakeOut = [0, 0, 0];
   /** The tier the effects run at now: the setting (auto: 精简 on touch devices) while the 3D board draws. */
   function syncOfficialFx() {
     ofx.setTier(board3d ? resolveOfficialFx(settings.officialFx, ofx.available) : 'off');
@@ -1173,7 +1180,7 @@ export async function createFieldView(host, options = {}) {
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null;
+    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null; camShake.stop();
     prefetchSig = ''; prefetchAt = -Infinity;   // (fork) prefetchFx looks again at this prep's list
     meleePending.clear();
     notePending.clear();
@@ -1633,7 +1640,7 @@ export async function createFieldView(host, options = {}) {
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null;
+    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null; camShake.stop();
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -1908,7 +1915,17 @@ export async function createFieldView(host, options = {}) {
       // (and its official skill effects: render/vfx/skillfx.js cast — index v2 has the enemies' skills)
       // an attack-class skill cast in the attack's turn ['cast', id, slot, dur, clip] plays its clip in place of the attack
       // (UnitView.onCast; DESIGN §35.57)
-      case 'cast': { const v = views.get(e[1]); if (v) { v.setSkillSlot?.(e[2] | 0); v.onCast?.(e[2] | 0, now, e.length > 4 ? Number(e[4]) || 0 : null); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0); } break; }
+      case 'cast': {
+        const v = views.get(e[1]);
+        if (v) {
+          v.setSkillSlot?.(e[2] | 0); v.onCast?.(e[2] | 0, now, e.length > 4 ? Number(e[4]) || 0 : null); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0);
+          // (fork) a skill whose official ability shakes the camera at its strike (render/app/shake.js SKILL_SHAKES): the
+          // cast's event is that moment (the wind-up lines the clip's strike frame up with it)
+          const sh = shakeOf(ctx.lookupDef(v.info), e[2] | 0);
+          if (sh) camShake.start(sh, fxClock);
+        }
+        break;
+      }
       case 'die': {
         const v = views.get(e[1]);
         const used = consumedIds.delete(e[1]);
@@ -2136,12 +2153,6 @@ export async function createFieldView(host, options = {}) {
     for (const v of views.values()) if (v.actor && v.actor.clipped && v.alive !== false) n++;
     return settings.quality === 'high' && n <= 1;
   }
-  // the official effects' crowd budget counts the animated units (render/vfx/system.js setCrowd)
-  function countCrowd() {
-    let n = 0;
-    for (const v of views.values()) if (v.actor && v.spineReady) n++;
-    ofx.setCrowd(n);
-  }
   function frame() {
     if (destroyed) return;
     const now = performance.now();
@@ -2169,14 +2180,16 @@ export async function createFieldView(host, options = {}) {
     wiring.prefetch(list).catch(() => {});
   }
 
+  let ofxStep = null;   // (fork) this frame's official-effects step (battle seconds), run after the models are posed
   function frameBody(now) {
     frameNo++;
+    ofxStep = null;
     ofx.frameStats();
     warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
     stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
     prefetchFx(now);
     if (frameNo % 30 === 1) {
-      countCrowd(); clipAllowed = pickClipping();
+      clipAllowed = pickClipping();
       culledCount = 0;
       for (const v of views.values()) if (v.culled) culledCount++;
       for (const v of penViews.values()) if (v.culled) culledCount++;
@@ -2197,11 +2210,18 @@ export async function createFieldView(host, options = {}) {
     clock += dt;
     if ((globalThis.devicePixelRatio || 1) !== lastDpr) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
     try {
+      // (fork) the shake: last frame's offset off (unless the camera was set anew since); this frame's goes on below,
+      // before the board, the models and the effects are placed with the camera — all of them move together
+      if (shakeOn) { if (shakeOn.cam === cam && shakeOn.version === cam.version) moveCamera(cam, shakeOn.o, -1); shakeOn = null; }
       const flying = !!camTo;
       stepCamera(now);
       // a drag under a still pointer follows a camera flight — the shop-collapsed zoom of a deploy (GitHub #602) starts
       // as the piece is picked up: the target tile and the dragged piece are judged again at the pointer
       if (flying && mode === 'prep' && drag.dragging) drag.refresh();
+      if (camShake.active && cam) {
+        const o = camShake.offset(fxClock, shakeOut);
+        if (o) { moveCamera(cam, o); shakeOn = { cam, version: cam.version, o }; }
+      }
       if (board3d) {
         if (board3d.lost) onBoard3dLost();
         else board3d.render(cam, clock);
@@ -2229,7 +2249,7 @@ export async function createFieldView(host, options = {}) {
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
             if (!presentation.ended) wiring.tick();
-            if (opts.playbackTime) advanceEffectClock(ofx, gdt); else ofx.update(gdt);
+            ofxStep = gdt;
           }
         }
       } else if (mode === 'prep') {
@@ -2254,6 +2274,15 @@ export async function createFieldView(host, options = {}) {
       }
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
+      // (fork) the official effects step once the frame's models are posed: an effect on a bone or a mount point
+      // (FollowMountPoint, a held loop, a shot leaving the muzzle) is placed where the model draws that bone in this
+      // frame. Stepped before the units (as it was), it read the bones of the frame before and trailed a fast-moving
+      // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
+      // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
+      if (ofxStep != null) {
+        if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
+        ofxStep = null;
+      }
       tiles.update(dt);
       fx.update(udt);
       const sh = fx.worldShakeOffset();

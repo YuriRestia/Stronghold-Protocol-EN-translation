@@ -416,7 +416,15 @@ rate-over-distance), `useUnscaledTime`, `autoRandomSeed`, `randomSeed`.
 `size3D`, `startSize` / `startSizeY` / `startSizeZ` per axis), `startRotation` (radians; with `rotation3D`
 `startRotationX` / `startRotationY` / `startRotation` (Z)) — a billboard's roll about the view axis; Unity turns
 particles clockwise on screen for positive angles, the opposite of a Transform's Z rotation (**assumed**: Unity's
-behaviour, which no data of the client confirms; the transform-driven spins such as `buff_stun`'s are clips, §33.10) —,
+behaviour, which no data of the client confirms; the transform-driven spins such as `buff_stun`'s are clips, §33.10) —;
+(fork, 2026-12-13) with an X or Y rotation (3D start rotation, rotation over lifetime per axis) a billboard turns by all
+three angles, as the client's engine turns one [src: official UnityPlayer.dll 2021.3.39 game build with its
+UnityPlayer.pdb: ParticleGeomBillboard<1>, RVA 0xeb2750 — the three angles negated, R = Ry · Rx · Rz, the quad's axes
+the alignment frame times R's first two columns]: geom.js turns the quad in its alignment frame (X, Y, X × Y) by the
+Euler rotation of the negated angles (the roll's sign for all three; a mirrored effect reflects Y and Z), built on the CPU
+(gpuparticles.js leaves such systems out). Before, X / Y were dropped: 锏 S3's afterimages lay sideways on the ground
+where the user's reference footage shows them upright. 1,066 systems of 494 prefabs of the used set turn so [src:
+work count of the extracted prefabs, 2026-12-13] —,
 `randomizeRotationDirection` (0…1: the share of particles whose rotation and spin are mirrored), `startColor` (MinMaxGradient), `gravityModifier` (MinMaxCurve × Physics.gravity,
 §33.2), `maxNumParticles` (emission stops at this many live particles), `customEmitterVelocity`.
 
@@ -462,7 +470,10 @@ repeatInterval, probability }]` (`m_BurstCount` is their number).
 `animationType` (0 whole sheet, 1 single row: `rowMode` / `rowIndex`), `timeMode` (0 lifetime, 1 speed (`speedRange`),
 2 fps (`fps`)), `frameOverTime` and `startFrame` (MinMaxCurves **normalized**: 0…1 of the frame count — the client's
 values run to 0.9999), `cycles` (sheet loops per lifetime), `flipU` / `flipV` (probabilities), `uvChannelMask`. Frame
-index = floor(frac(startFrame + frameOverTime(frac(t · cycles))) · frames); frames run left to right, top to bottom
+index = floor(frac(startFrame + frameOverTime(frac(t · cycles))) · frames) — (fork, 2026-12-13) plus frames × 5e-7
+(`geom.js SHEET_EPS`, the GPU path alike): the extraction writes floats at 6 significant digits (fx.py `f6`), so a value
+authored as a whole tile, the client's float ⅓ = 0.33333334, is stored 0.333333 and floored one tile short (锏 S3's
+afterimages 2, 6, 12 showed the wrong pose; the user's reference footage) —; frames run left to right, top to bottom
 (frame 0 is the top-left tile). **Resolved** by the data: the authored curves end at 0.9999, not 1, exactly so that
 floor(v · frames) stays on the last frame instead of wrapping to the first; the `cycles` repetition is Unity's
 documented meaning (assumed).
@@ -1346,7 +1357,12 @@ index.json — version 1 and the version 2 fields (§33.12, §33.15; Phase 3c) �
   activation its attack is the skill's whatever kind the sim made it (阿罗玛 S1's 'beam', 夕 S1's 'bolt'; a heal stays
   a heal), and a ReplacementSkill's replaced attack may follow its 0 in that frame (华法琳 S1): the no-attack fallback
   waits for the frame's end. A kit fx may stand for a plan attack (`FX_BINDINGS` `attack`: 锏 S3's 'slash' is her
-  Damage ability).
+  Damage ability). (fork, 2026-12-13) One cast of many hits holds its rows (`hold: 'skill'`): 锏 S3's Damage is a single
+  MultiMeleeAttack cast of every slash (`additionalTimes` 9), its `blkkgt_skill_03_start_01` / `_02` from ON_CAST_START
+  to ON_CAST_END [src: official fx index skills.skchr_blkkgt_3 uses of node Damage], so the kit's 'blkkgtDash' (the
+  slashes' start) plays them once, held until the skill ends, and each 'slash' opens only its hits (`rows: false`).
+  Before, every slash restarted both and the 0.6 s cast stop cut them, so only the prefab's first 0.6 s (one of its
+  many slashes) ever showed, and a dash with no enemy left in reach (no 'slash' fx) showed nothing.
 * **Facing variants of a buff template** (history §32.14.43): the uses of one template action (same `from`, event,
   action, buff, node, carrier, role) whose keys are one effect's variants by name — `<base>_up` / `_down` / `_left` /
   `_right`, `_back` (facing up), `_front`, the plain `<base>` — are one entry with `slots` picked by the owner's deploy
