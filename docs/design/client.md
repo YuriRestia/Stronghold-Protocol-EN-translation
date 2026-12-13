@@ -278,7 +278,13 @@ history and the open points: DESIGN §32.14.25.
   after their `update`): an effect on a bone or a mount point is placed where the model draws that bone in the same
   frame, as the client's FollowMountPoint follows in LateUpdate [src: CN dump.cs FollowMountPoint.LateUpdate RVA
   0x12B49A0]. Stepped first, as before, it read the bones of the frame before and trailed a fast-moving bone by one
-  frame. The same single step, moved: no work added (`test/render/vfx-follow.test.js`).
+  frame. The same single step, moved: no work added (`test/render/vfx-follow.test.js`). (fork, 2026-12-13) In the dev
+  sandbox (`setLocalFeed({ oneClock: true })`) and while it is frozen (pause, frame step) the units' Spine clips step by
+  that same advance, at every speed: before, they stepped by frame time × the estimated rate, and at 0.1× they drifted
+  from the effects (up to 0.113 game s against a frame step of the same ticks [src: crew-docs/sandbox-slowmo-clock/report.md]). A frame step shows a new tick in two frames
+  (`frozenStepT`: `STEP_EDGE` 1 ms short of it, then on it), and a cast rendered late is placed at its age at the last
+  frame (`windup.js windCasts` `prevT`), so what the tick starts is not aged by the whole step: a step and 0.1× play show
+  the same clip time within 0.0004 game s [src: crew-docs/sandbox-slowmo-clock/report.md]. Matches keep frame time × rate.
 - **Camera shake** (fork, 2026-12-13, `render/app/shake.js`). The client shakes the battle camera from a buff
   template's `ShakeCamera` action: CameraController.ShakeCamera completes the running tween and starts DOTween's
   DOShakePosition on the camera (duration, strength along the camera's own axes, vibrato, randomness, fade out)
