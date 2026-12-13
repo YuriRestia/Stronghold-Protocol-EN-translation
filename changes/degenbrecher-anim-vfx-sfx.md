@@ -21,6 +21,8 @@
 
 - Skill 3 now plays the game's own sounds: the dash start and its held dash sound, every slash, every pull and the
   finisher, in her outfit too. Before, only the skill's start sound played.
+- The finisher's two sounds now come apart as in the game: its blade clang as she reappears, then its hit as the
+  finisher strikes. Before, both played at the strike and the clang was lost under the hit.
 - Skill 1 now also plays its strike sound, not only its wind-up.
 
 ### Attack sounds with several takes

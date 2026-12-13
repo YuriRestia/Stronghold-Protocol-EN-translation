@@ -36,8 +36,10 @@ test('the manifest carries S3\'s and S1\'s official banks', () => {
   assert.equal(file(fx['blkkgtDash|#2'].loop), 'p_atk_blkswrdphyclp_s.mp3');
   assert.equal(file(fx['slash|#2'].url), 'p_imp_blkswrdphyc_s.mp3');
   assert.equal(file(fx['blkkgtPull|#2'].url), 'p_imp_blkswrdphycdrg_s.mp3');
-  assert.equal(file(fx['finale|#2'].url), 'p_atk_blkswrdphycsl_s.mp3');
-  assert.equal(file(fx['finale|#2'].also[0].url), 'p_imp_blkswrdphycsl_s.mp3');
+  // the finisher: EndAttack's swing as the attack starts (the skill's end: she reappears), its [end] hit at the strike
+  assert.equal(file(DEG.skillOff[2].url), 'p_atk_blkswrdphycsl_s.mp3');
+  assert.equal(file(fx['finale|#2'].url), 'p_imp_blkswrdphycsl_s.mp3');
+  assert.equal(fx['finale|#2'].also, undefined);
   assert.equal(file(DEG.attackOn[0][0].url), 'p_atk_blkswrdphyc_d.mp3');
   assert.deepEqual(SFX.variants[DEG.pools.attack].map((x) => [file(x.url), x.w]),
     [['p_atk_blkswrdphyc_n_1.mp3', 50], ['p_atk_blkswrdphyc_n_2.mp3', 50]]);
@@ -48,11 +50,19 @@ test('S3: the dash rings its ready swing and holds the loop; slashes, pulls and 
   a.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4116_blkkgt', skillIndex: 2 }]);
   a.handleBattleEvents([['fx', 'blkkgtDash', 9, 4, { id: 1, dur: 3 }]]);
   assert.deepEqual(a.loops, [[1, 'p_atk_blkswrdphyclp_s.mp3']], 'the dash loop is held');
-  a.handleBattleEvents([['fx', 'slash', 9, 4, { id: 1, n: 2 }], ['fx', 'blkkgtPull', 9, 4, { id: 1, n: 2 }], ['fx', 'finale', 9, 4, { id: 1 }]]);
+  a.handleBattleEvents([['fx', 'slash', 9, 4, { id: 1, n: 2 }], ['fx', 'blkkgtPull', 9, 4, { id: 1, n: 2 }]]);
   const names = [...a.played, ...a.banks.map((b) => b[0])];
-  for (const f of ['p_atk_blkswrdphycslrdy_s.mp3', 'p_imp_blkswrdphyc_s.mp3', 'p_imp_blkswrdphycdrg_s.mp3', 'p_atk_blkswrdphycsl_s.mp3', 'p_imp_blkswrdphycsl_s.mp3']) {
+  for (const f of ['p_atk_blkswrdphycslrdy_s.mp3', 'p_imp_blkswrdphyc_s.mp3', 'p_imp_blkswrdphycdrg_s.mp3']) {
     assert.ok(names.includes(f), f);
   }
+  // the slashes end: EndAttack's swing rings as she reappears, and not its hit; the finisher's strike rings the hit only
+  const n0 = a.banks.length;
+  a.handleBattleEvents([['skill', 1, 1], ['skill', 1, 0]]);
+  assert.deepEqual(a.banks.slice(n0).map((b) => b[0]), ['p_atk_blkswrdphycsl_s.mp3']);
+  a.handleBattleEvents([['fx', 'finale', 9, 4, { id: 1 }]]);
+  const fin = [...a.played, ...a.banks.slice(n0 + 1).map((b) => b[0])];
+  assert.ok(fin.includes('p_imp_blkswrdphycsl_s.mp3'), 'the finisher\'s hit');
+  assert.ok(!fin.includes('p_atk_blkswrdphycsl_s.mp3'), 'no second swing at the strike');
   // her S2 also sends 'slash': no S3 sound with S2 equipped
   const b = manager();
   b.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_4116_blkkgt', skillIndex: 1 }]);

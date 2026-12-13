@@ -79,14 +79,15 @@ const FX_SOUND_BANKS = Object.freeze({
   // (battle/prefabs/[uc]skills.ab skchr_blkkgt_3: ExtraAbility0, then MultiAttack = Pull + Damage, then EndAttack) —
   // the dash ('blkkgtDash') starts ExtraAbility0's p_atk_blkswrdphycslrdy_s and MultiAttack's looping
   // p_atk_blkswrdphyclp_s (`loop`: held until the skill ends), each slash is Damage's hit p_imp_blkswrdphyc_s, each pull
-  // its projectile's hit p_imp_blkswrdphycdrg_s, the finisher EndAttack's swing p_atk_blkswrdphycsl_s with its
-  // projectile's hit p_imp_blkswrdphycsl_s [src: official audio_data soundFXBanks battle.*.skchr_blkkgt_3*,
+  // its projectile's hit p_imp_blkswrdphycdrg_s, the finisher its EndAttack projectile's hit p_imp_blkswrdphycsl_s
+  // (EndAttack's own swing p_atk_blkswrdphycsl_s rings earlier, as the attack starts: SKILL_OFF_BANKS)
+  // [src: official audio_data soundFXBanks battle.*.skchr_blkkgt_3*,
   // battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]. Before, S3 rang only its ON_SKILL_START sting
   char_4116_blkkgt: Object.freeze({
     'blkkgtDash|#2': Object.freeze({ play: 'battle.ON_ABILITY_START.skchr_blkkgt_3.extra.0', loop: 'battle.ON_ABILITY_START.skchr_blkkgt_3.1' }),
     'slash|#2': 'battle.ON_ABILITY_HIT.skchr_blkkgt_3.1.1',
     'blkkgtPull|#2': 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3',
-    'finale|#2': Object.freeze(['battle.ON_ABILITY_ON.skchr_blkkgt_3.2', 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3[end]']),
+    'finale|#2': 'battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3[end]',
   }),
   char_4247_oxi: Object.freeze({
     'blast|oxi:retaliate': 'battle.ON_ABILITY_HIT.skchr_oxi_2',
@@ -507,6 +508,14 @@ const SKILL_OFF_BANKS = Object.freeze({
   char_1040_blaze2: Object.freeze({ 2: Object.freeze(['battle.ON_SKILL_SPECIAL_POINT.skchr_blaze2_3', 'battle.ON_ABILITY_END.skchr_blaze2_3']) }),
   // (fork, 2026-12-12) 克莱门莎 S3 (ammo): its last bombardment closes the skill (b_char_boostclose)
   char_4231_clemnt: Object.freeze({ 2: 'battle.ON_SKILL_SPECIAL_POINT.skchr_clemnt_3' }),
+  // (fork, 2026-12-13) 锏 S3: the slashes end as her EndAttack (a RangedAttack playing Skill_3_End) starts, and its
+  // ON_ABILITY_ON bank rings then — the attack's start, as her normal attack's ON_ABILITY_ON swing rings at its
+  // wind-up and its ON_ABILITY_HIT at the strike —, before the finisher's [end] hit at the clip's strike ('finale|#2')
+  // [src: .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON.skchr_blkkgt_3.2
+  // (p_atk_blkswrdphycsl_s), battle.ON_ABILITY_ON.char_4116_blkkgt.attack.0; battle/prefabs/[uc]skills.ab
+  // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
+  // the reference footage, 2026-12-13).
+  char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
 });
 /**
  * (fork, 2026-12-12) Official sounds that ring when one of an operator's effects starts (OfficialFx.onSpawn →
