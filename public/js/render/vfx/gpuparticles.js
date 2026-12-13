@@ -22,7 +22,7 @@
 
 import { LUT_N, MM, MG } from './curves.js';
 import { RF, UR } from './rng.js';
-import { ROLL_SIGN, particleOrder } from './geom.js';
+import { ROLL_SIGN, particleOrder, SHEET_EPS } from './geom.js';
 
 export const RAW_TEXELS = 5;   // pos 3, age | velocity 3, life | size x, size y, roll, system | colour 4 | seeds
 export const DYN_TEXELS = 7;   // static block, mirror | local x | local y | tint | matrix columns 0–2 (w: local space)
@@ -360,7 +360,7 @@ void main() {
     else if (mode == 1) xx = unit01(sp, u1.z, u1.w);
     else xx = fract(t * u1.y);
     float f = mm(B + 23, t, unityRand(us, ${u(UR.START_FRAME)})) + mm(B + 25, xx, unityRand(us, ${u(UR.FRAME)}));
-    float frame = min(frames - 1.0, floor((f - floor(f)) * frames));
+    float frame = min(frames - 1.0, floor((f - floor(f)) * frames + frames * ${SHEET_EPS.toExponential()}));  // geom.js SHEET_EPS
     float col, row;
     if (u2.x > 0.5) {
       col = frame;

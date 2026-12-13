@@ -145,6 +145,16 @@ function packStreams(ps, i, t, layout, out, o, frame) {
 }
 
 /** Texture-sheet frame of particle i into out = [u0, v0, du, dv] (flips applied). */
+/**
+ * (fork, 2026-12-13) The texture sheet's frame values come from the extraction at 6 significant digits
+ * (tools/local-extract/fx.py f6: `f'{x:.6g}'`), so a frame the client authored as a whole tile lands a hair
+ * below it: the client's float ⅓ (0.33333334) × 6 tiles is exactly frame 2, the stored 0.333333 × 6 = 1.999998 floored
+ * frame 1. A frame position within that rounding (5e-7 a unit, × the frame count) of the next whole frame is that frame.
+ * 锏 S3's afterimages 2, 6, 12 … (blkkgt_skill_03_start_01 `shadow` frameOverTime / startFrame 0.333333 and 0.833333)
+ * showed the pose before the one the client shows (the user's reference footage, 2026-12-13).
+ */
+export const SHEET_EPS = 5e-7;
+
 export function sheetRect(def, ps, i, t, out) {
   const U = def.uv;
   const s = ps.seed[i];
@@ -161,7 +171,7 @@ export function sheetRect(def, ps, i, t, out) {
     // Omertosa's Il Segreto Della Notte balloons: one 2 × 4 sheet of blue, purple and orange balloons)
     const us = ps.useed ? ps.useed[i] : s;
     const f = U.start.at(t, unityRand(us, UR.START_FRAME)) + U.over.at(x, unityRand(us, UR.FRAME));
-    const frame = Math.min(U.frames - 1, Math.floor((((f % 1) + 1) % 1) * U.frames));
+    const frame = Math.min(U.frames - 1, Math.floor((((f % 1) + 1) % 1) * U.frames + U.frames * SHEET_EPS));
     let col, row;
     if (U.row) {
       col = frame;

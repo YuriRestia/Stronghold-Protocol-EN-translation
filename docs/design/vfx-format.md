@@ -466,7 +466,10 @@ repeatInterval, probability }]` (`m_BurstCount` is their number).
 `animationType` (0 whole sheet, 1 single row: `rowMode` / `rowIndex`), `timeMode` (0 lifetime, 1 speed (`speedRange`),
 2 fps (`fps`)), `frameOverTime` and `startFrame` (MinMaxCurves **normalized**: 0…1 of the frame count — the client's
 values run to 0.9999), `cycles` (sheet loops per lifetime), `flipU` / `flipV` (probabilities), `uvChannelMask`. Frame
-index = floor(frac(startFrame + frameOverTime(frac(t · cycles))) · frames); frames run left to right, top to bottom
+index = floor(frac(startFrame + frameOverTime(frac(t · cycles))) · frames) — (fork, 2026-12-13) plus frames × 5e-7
+(`geom.js SHEET_EPS`, the GPU path alike): the extraction writes floats at 6 significant digits (fx.py `f6`), so a value
+authored as a whole tile, the client's float ⅓ = 0.33333334, is stored 0.333333 and floored one tile short (锏 S3's
+afterimages 2, 6, 12 showed the wrong pose; the user's reference footage) —; frames run left to right, top to bottom
 (frame 0 is the top-left tile). **Resolved** by the data: the authored curves end at 0.9999, not 1, exactly so that
 floor(v · frames) stays on the last frame instead of wrapping to the first; the `cycles` repetition is Unity's
 documented meaning (assumed).

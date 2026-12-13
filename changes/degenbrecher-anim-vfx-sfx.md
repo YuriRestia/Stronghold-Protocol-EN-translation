@@ -21,6 +21,9 @@
   game. Before, she vanished a little early, before any slash. All her animation changes now cut without blending, as
   her model does in the game.
 
+- Some of her Skill 3 afterimages showed the wrong pose (one tile before the game's on her sprite sheet). Every
+  effect that picks a sprite-sheet frame now lands on the frame the game picks.
+
 ### Degenbrecher's missing sounds
 
 - Skill 3 now plays the game's own sounds: the dash start and its held dash sound, every slash, every pull and the
