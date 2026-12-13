@@ -304,13 +304,13 @@ export class MatchBotTasks {
     return OK;
   }
 
-  /** b.botHidden: a hidden tab may be frozen (phones freeze them), so it is not asked while hidden and loses what it holds at once. */
+  /** b.botHidden: a hidden tab may be frozen (phones freeze them), so it is not asked while hidden and loses what it holds at once, except live boss fields (Workers keep running in background tabs and BOSS_SILENCE_MS covers a frozen tab). */
   _onBotHidden(ps, msg) {
     if (!msg.hidden) { this._botHostHidden.delete(ps.playerId); return OK; }
     this._botHostHidden.add(ps.playerId);
     this.botTaskStats.hidden++;
     this._botTaskHostLost(ps);
-    if (this.clientCombat) this._botBattleHostLost(ps);
+    if (this.clientCombat) this._botBattleHostLost(ps, { hidden: true });
     return OK;
   }
 

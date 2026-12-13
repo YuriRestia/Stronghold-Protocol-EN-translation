@@ -210,7 +210,10 @@ export class CreditPool {
     this.onCredit = onCredit;
   }
 
-  get hp() { return this.pool.hp; }
+  get hp() {
+    const h = this.pool.hp;
+    return h <= 0 ? 0 : Math.min(this.pool.maxHp, h + Math.max(0, this.acked - this.cum));
+  }
   set hp(v) { /* the sim's fallback path writes hp only when damage() threw; the real pool is never written here */ void v; }
   get maxHp() { return this.pool.maxHp; }
   riskView() { return this.pool.riskView ? this.pool.riskView() : null; }

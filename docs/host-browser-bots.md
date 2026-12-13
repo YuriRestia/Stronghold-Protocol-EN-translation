@@ -358,7 +358,7 @@ are cancelled with the prep.
 | 3 | Nobody | Keep the board and ready up |
 
 - A human is demoted for the rest of the match after 2 timeouts.
-- `botHost.js` reports a hidden tab, because phones freeze hidden pages. The server fails over at once instead of waiting.
+- `botHost.js` reports a hidden tab, because phones freeze hidden pages. The server fails over prep tasks and normal bot battles at once instead of waiting — live boss fields (`botHost`) stay on a hidden tab (their Web Worker keeps running, and `BOSS_SILENCE_MS` guards a truly frozen tab) and may fall back to a hidden human.
 - A failover restarts the seat's task from fresh state with the budget left. Moves already applied stay.
 - Host change, disconnect and leave follow the hooks that already exist (`setHost`, `_rehearsalHostChanged`, `onLeave`).
 
@@ -441,7 +441,7 @@ teammates' progress UI do not change.
 | Layer traits (`requiresTraitLayerAuthority`, `fields.js:793`) | A field with no connected human is exempt, and gains stay capped by the existing allowance. A field with a connected human keeps upstream's rule (the server runs it). |
 | A human's field with that human disconnected, at the start or mid-battle | A browser runs it like a bot field, never the server. With no browser at all, the synthetic result. |
 | A field whose humans all left | The same: it was running when they left (leaving eliminates, so later rounds have no such field). It plays out in a browser. |
-| Bot-only boss field | Runs live in the Worker on the field's clock and reports at 4 Hz through `b.progress` and `b.result`, so the existing boss rules apply. A silent or lost executor hands it to the next human; with nobody left, a synthetic result stands (piece 9) |
+| Bot-only boss field | Runs live in the Worker on the field's clock and reports at 4 Hz through `b.progress` and `b.result`, so the existing boss rules apply. A hidden tab keeps its live boss field; disconnect/leave hands over (falling back to a hidden human if needed). On a 1st silence, if no other human is available, the sole connected non-demoted human (`< BOT_HOST_STRIKES`) is re-offered the field live; after 2 strikes or with nobody left, a synthetic result stands (piece 9) |
 | Bot-only joint field (seen in the run: `ai_2+ai_1:server`) | Same burst path as a normal field |
 
 Battle work and prep work never overlap, because they belong to different phases.
