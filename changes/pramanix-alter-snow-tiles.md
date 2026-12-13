@@ -3,6 +3,7 @@
 ### Pramanix the Prerita's snow shows on the tiles
 
 - Pramanix the Prerita's snow now covers each snowy tile as in the game, in three looks for 1, 2 to 4 and 5 layers, and goes away when an enemy walking off the tile clears it; her Ambience Synesthesia outfit shows its own snow [src: docs/design/client.md §Official battle effects]. Before, the tiles showed no snow at all, only a brief pale circle at her feet each time she laid a layer.
+- In her Ambience Synesthesia outfit, the frozen protection point her S2 makes now shows the outfit's own ice, as in the game [src: docs/design/client.md §Official battle effects].
 
 Kind: player
 
