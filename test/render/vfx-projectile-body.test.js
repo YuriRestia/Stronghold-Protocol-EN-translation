@@ -77,7 +77,7 @@ describe('official effects: a projectile\'s own sprite body', () => {
     assert.equal(p.body, 'projectile_arrow');
     const s2 = { main: 'shotst_skill_02_trail', body: 'projectile_shotst_s2', behaviours: [{ class: 'SimpleProjectile', fields: { _mainEffect: 'shotst_skill_02_trail' } }] };
     assert.deepEqual([projectileParts(s2).main, projectileParts(s2).body], ['shotst_skill_02_trail', 'projectile_shotst_s2']);
-    assert.equal(projectileParts({ main: 'x', behaviours: [] }).body, null);
+    assert.equal('body' in projectileParts({ main: 'x', behaviours: [] }), false, 'no body: the parts keep their old shape');
   });
   test('流星 S2\'s volley flies her skill\'s projectile from her to each target, its art preloaded', () => {
     const b = FX_BINDINGS.skchr_shotst_2?.volley;

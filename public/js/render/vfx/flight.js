@@ -26,7 +26,7 @@ const lc = (k) => (typeof k === 'string' && k ? k.toLowerCase() : null);
  * @returns {{ main: string|null, rope: string|null, chain: string|null, life: number|null, body?: string|null }}
  */
 export function projectileParts(proj) {
-  if (!proj || typeof proj !== 'object') return { main: null, rope: null, chain: null, life: null, body: null };
+  if (!proj || typeof proj !== 'object') return { main: null, rope: null, chain: null, life: null };
   if (proj.__parts) return proj.__parts;
   let own = null, rope = null, chain = null;
   for (const b of Array.isArray(proj.behaviours) ? proj.behaviours : []) {
@@ -42,9 +42,9 @@ export function projectileParts(proj) {
   const ownLife = own && Number(own.fields._lifeTimeType) === 1 ? Number(own.fields._lifeTime) : NaN;
   const life = Number.isFinite(ownLife) ? ownLife : proj.lifeTime != null && Number.isFinite(Number(proj.lifeTime)) ? Number(proj.lifeTime) : null;
   // (fork, 2026-12-13) the projectile's own art (index.json `body`: its prefab's SpriteRenderer, exported as a descriptor
-  // under the projectile's key) — 流星's arrow, beside or without a flying effect
+  // under the projectile's key) — 流星's arrow, beside or without a flying effect; only a projectile with one has the field
   const body = lc(proj.body);
-  const parts = Object.freeze({ main, rope, chain, life, body });
+  const parts = Object.freeze(body ? { main, rope, chain, life, body } : { main, rope, chain, life });
   try { Object.defineProperty(proj, '__parts', { value: parts, enumerable: false }); } catch { /* a frozen index */ }
   return parts;
 }
