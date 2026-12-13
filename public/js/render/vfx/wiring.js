@@ -68,6 +68,16 @@ export const BODY_SCALED_FX = Object.freeze(new Set([
   'mudrok_attack_01_start_02', 'mudrok_birth_01_start', 'mudrok_buff_01_begin', 'mudrok_buff_01_end',
   'mudrok_buff_01_hit', 'mudrok_buff_01_start', 'mudrok_buff_02_start', 'mudrok_buff_03_start', 'mudrok_skill_01_buff',
   'mudrok_skill_03_awake', 'mudrok_skill_03_buff', 'mudrok_skill_03_sleep', 'mudrok_skill_03_start_02',
+  // (fork, 2026-12-13, one quick pass on the user's "bubble shield" operators) 圣聆初雪: her FOOT-spawned prefabs
+  // without a FollowMountPoint, the same rule [src: index.json prefabs sbell2_*]; her client scale is 0.0027 like 泥岩's
+  // [src: index.json skins char_1046_sbell2 points vs her skeleton's setup bones].
+  'sbell2_birth_01', 'sbell2_idle', 'sbell2_revive', 'sbell2_skill_02_buff_01', 'sbell2_skill_03_buff_01',
+  // 林's and 卡涅利安's talent shields (the user, 2026-12-13: "Lin and carnelian shield comes from their talent"; FOOT,
+  // no FollowMountPoint [src: index.json prefabs lin_buff_*, billro_beidong_buff_*]), and the shared defence bubble
+  // 角峰 and 蛇屠箱 play (the user's order, 2026-12-13: it changes every unit that plays it) [src: index.json prefabs
+  // common_ignite_defense spawn 1]; their client scale [unverified]
+  'lin_buff_01', 'lin_buff_02', 'billro_beidong_buff_01', 'billro_beidong_buff_02', 'billro_beidong_buff_03',
+  'common_ignite_defense',
 ]));
 /** The drawn body's size against the client's (1 with CLIENT_MODEL_SIZE on). */
 export const BODY_FX_SCALE = UNIT.modelScale / (0.01 * 0.27);
