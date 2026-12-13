@@ -1681,7 +1681,7 @@ export class AudioManager {
 
   /**
    * (fork) A skill's own sound at its start beside its ON_SKILL_START sting (`skillOn[index]`; `hold`: cut when the
-   * skill ends — 莫斯提马 S2's time lock; `loop`: its bank loops until then — 伊芙利特 S3's flamethrower) or at its end (`skillOff[index]`: 蕾缪安's last bullet; 锏 S3's EndAttack swing `after: 0.367` s), on its bank's pool;
+   * skill ends — 莫斯提马 S2's time lock; `loop`: its bank loops until then — 伊芙利特 S3's flamethrower) or at its end (`skillOff[index]`: 蕾缪安's last bullet; 锏 S3's EndAttack swing as she reappears), on its bank's pool;
    * (fork) an entry's `more`: the other banks of that edge, each on its own pool (烛煌 S3's end: b_char_boostclose and its
    * ability's end p_skill_hcnsrfrfld).
    */

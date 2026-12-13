@@ -1377,10 +1377,9 @@ ExtraAbility0's ready swing and MultiAttack's looping bank — an operator entry
 plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, each slash Damage's hit, each pull
 ('blkkgtPull') the pull projectile's hit, the finisher ('finale') its EndAttack projectile's hit [src: official audio_data
 soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
-ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings 0.367 s (11 client logic steps,
-after `Skill_3_End` Spine `OnAttack` at 0.333333 s → `AbilityStandard.ExecuteSpell` 0x606093 Slot 98) after the slashes end
-and she reappears, one tick before the finisher's [end] hit at step 12 (0.400 s) [src: battle/prefabs/[uc]skills.ab
-skchr_blkkgt_3 EndAttack; CN GameAssembly.dll; the kit's END_HIT header (chess_char_6_19-blkkgt.js)]. A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
+ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as the
+slashes end and she reappears (`skillOff`, no delay), before the finisher's [end] hit (`finale`, `0.400 s` later) [src: battle/prefabs/[uc]skills.ab
+skchr_blkkgt_3 EndAttack; official audio_data soundFXBanks]. A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
 swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
 several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
 file) draws one file by weight at every play (`audio.js _variant`, unit sounds and `_playBank`), as the client's

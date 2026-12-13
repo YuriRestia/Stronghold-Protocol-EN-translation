@@ -522,14 +522,14 @@ const SKILL_OFF_BANKS = Object.freeze({
   char_1040_blaze2: Object.freeze({ 2: Object.freeze(['battle.ON_SKILL_SPECIAL_POINT.skchr_blaze2_3', 'battle.ON_ABILITY_END.skchr_blaze2_3']) }),
   // (fork, 2026-12-12) 克莱门莎 S3 (ammo): its last bombardment closes the skill (b_char_boostclose)
   char_4231_clemnt: Object.freeze({ 2: 'battle.ON_SKILL_SPECIAL_POINT.skchr_clemnt_3' }),
-  // (fork, 2026-12-14) 锏 S3: EndAttack (a RangedAttack playing Skill_3_End) emits ON_ABILITY_ON.skchr_blkkgt_3.2 in
-  // AbilityStandard$$ExecuteSpell (CN GameAssembly.dll 0x606093, Slot 98 DoEmitAudioSignalForSpellOn) AFTER Spine
-  // OnAttack (0.333333 s → logic step 11 = 11 × 1/30 = 0.367 s), one tick before `finale` hits at step 12 (0.400 s)
+  // (fork, 2026-12-13) 锏 S3: the slashes end as her EndAttack (a RangedAttack playing Skill_3_End) starts, and its
+  // ON_ABILITY_ON bank rings then — the attack's start, as her normal attack's ON_ABILITY_ON swing rings at its
+  // wind-up and its ON_ABILITY_HIT at the strike —, before the finisher's [end] hit at the clip's strike ('finale|#2')
   // [src: .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON.skchr_blkkgt_3.2
-  // (p_atk_blkswrdphycsl_s); battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack].
-  char_4116_blkkgt: Object.freeze({
-    2: Object.freeze({ bank: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2', after: 0.367 }),
-  }),
+  // (p_atk_blkswrdphycsl_s), battle.ON_ABILITY_ON.char_4116_blkkgt.attack.0; battle/prefabs/[uc]skills.ab
+  // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
+  // the reference footage, 2026-12-13; re-verified 2026-12-14).
+  char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
   char_1046_sbell2: Object.freeze({ 1: 'battle.ON_SKILL_SPECIAL_POINT.skchr_sbell2_2' }),
 });
 /**
