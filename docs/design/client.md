@@ -262,6 +262,16 @@ history and the open points: DESIGN §32.14.25.
   earlier: Mudrock S3's sleep (1.83 s), Saileach's S2 / S3 flag buffs, Kjera's servant, Typhon S3, …
   [src: official GameAssembly.dll (CN client of 2026-11-24) Effect._PlayInternal 0x12A5040, ParticleEffect.OnBeforePlay
   0x12C95A0 / DoPlay 0x12C8BB0, ProjectileEffect.OnBeforePlay 0x12EAD10 / DoPlay 0x12EABA0, Effect.DoPlay 0x12A0E50].
+  (fork, 2026-12-13) An effect's `_subFXDelayConfigs` (157 entries in 71 prefabs, 0.03–3 s) hide their node at once and
+  show it after delayTime / playback speed, counted from the start like an FxDelay (`compileEffect` adds them to
+  `def.fxDelay`); an OnPlayEmitter with `_preDelay` emits that many battle seconds after its OnPlay (`Effect.after`,
+  `system.js FxHandle`; 10 prefabs) [src: official GameAssembly.dll (CN client of 2026-11-24)
+  <_DelayToActiveGameObject>d__125.MoveNext 0x12AF670, Effect.UpdatePlaybackSpeed 0x12A3440,
+  OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170]. Mudrock S3's sleep loop `mudrok_skill_03_sleep` runs
+  from the kit's 'stone' to its 'rockfall' (her whole dormancy), which plays `mudrok_skill_03_awake` / `_awake_02`
+  (`skills.js` FX_BINDINGS `skchr_mudrok_3`, `ownRows`: no plan rows of their own; the client's SleepAura holds the loop
+  from ON_CAST_START to ON_ATTACK_FINISH [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses]); before, the
+  loop stopped with the cast, about 0.6 s in, and the wake played at the skill's end.
 - **Clock.** The battle clock: the advance of the interpolated render time each frame (`app.js frameBody`, at most
   0.25 s), so the effects follow the game speed and stop with a paused or stalled battle.
 - **Drawing.** Two passes in the Pixi stage, `vfxGround` (renderers lying flat within 0.25 of the ground, and those

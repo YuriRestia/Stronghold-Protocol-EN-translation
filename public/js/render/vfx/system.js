@@ -559,8 +559,12 @@ export class FxHandle {
     if (this.opts.clientDelay !== false) fx.holdParticles();
     // the client plays an OnPlayEmitter's effects in its OnPlay, which Effect.DoPlay calls after the delay [src: official
     // GameAssembly.dll (CN client of 2026-11-24) Effect.DoPlay 0x12A0E50: each m_behaviours entry's vtable slot 6 =
-    // Effect.Behaviour.OnPlay, at 0x12A0F01]
-    const onPlay = () => { for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); } };
+    // Effect.Behaviour.OnPlay, at 0x12A0F01]; (fork) an emitter with `_preDelay` > 0 emits that many battle seconds later
+    // [src: official GameAssembly.dll (CN client of 2026-11-24) OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170:
+    // MathUtil.GT(_preDelay, 0) at 0x12C61EB, WaitForSeconds(_preDelay) 0x12C6216, then _DoEmit 0x12C625A]
+    const emit = (e) => { for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); } };
+    // (a parent already stopped by then starts nothing: its loops' children would outlive it)
+    const onPlay = () => { for (const e of def.onPlay) { if (e.delay > 0) fx.after(e.delay, (f) => { if (f.state === 'play') emit(e); }); else emit(e); } };
     if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();
     const prev = fx.onFinish;
     fx.onFinish = (f) => {

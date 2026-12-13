@@ -1792,6 +1792,8 @@ export function chargeKeys(plan) {
  *               unit of extra[to] (a list of ids) — a child shot that leaves the first target (空弦 S1's scatter)
  *   keysBy      (fork) { field, map }: `keys` by the value of a field of the fx's extra (no entry: the kit's own fx)
  *   keysIf      (fork) { field, yes, no }: `keys` by a field of the fx's extra (truthy: yes, else no)
+ *   ownRows     (fork) the keys are the skill's own emitter rows, placed by the kit's moments instead: the plan leaves
+ *               them out (targetBound), so they do not also play at the cast or the skill's end (泥岩 S3's sleep / wake)
  *   none        (fork) the official client draws nothing at that moment (its sound only): the binding claims the fx and
  *               plays nothing, so no procedural stand-in shows (塔露拉 S3's 过载)
  *   flight      (fork) a projectile's flight between two points of the fx (SkillFx._flight): { side, up, down } — the
@@ -1871,6 +1873,17 @@ const OXI_FOOTPRINT = binding({ owner: 'id', only: Object.freeze({ skill: 'oxi:f
 // in while downed (the user's clip RjrtWhMKwAU 0:29–0:34); standing up, blaze2[to_default_state]'s CauseStun cast plays
 // blaze2_revive_end_start. The kit's 'downed' is the fatal blow, its 'revive' the stand-up (`until` ends the ring). A
 // talent: bound under each of her skills; talentfx leaves these keys to the binding (KIT_HELD_TALENT_KEYS).
+// (fork) 泥岩 S3 秽壤的血脉 (chess_char_4_18-mudrok.js): the client's SleepAura (an ActiveAbilityWrapper) holds
+// mudrok_skill_03_sleep from its cast (ON_CAST_START) until its attack finishes (ON_ATTACK_FINISH) — her whole dormancy —
+// and plays mudrok_skill_03_awake / _awake_02 there [src: index.json units.char_311_mudrok skills.skchr_mudrok_3 uses,
+// UberEffectEmitter._castEffects of node SleepAura]. The plan read the loop as a cast row (stopped about 0.6 s in, before
+// its 1.83 s `_delayToPlay` ended) and the wake as the skill's end. The kit's 'stone' is the dormancy's start and its
+// 'rockfall' the wake (after the record's `sleep` s); `ownRows`: these keys are no plan rows.
+const MUDROK_S3 = Object.freeze({
+  stone: binding({ owner: 'id', hold: 'until', until: 'rockfall', ownRows: true, keys: ['mudrok_skill_03_sleep'] }),
+  rockfall: binding({ owner: 'id', oneshot: true, ownRows: true, keys: ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02'] }),
+});
+
 const BLAZE2_REVIVE = Object.freeze({
   downed: binding({ owner: 'id', hold: 'until', until: 'revive', keys: ['blaze2_revive_buff', 'blaze2_revive_buff_03'] }),
   revive: binding({ owner: 'id', oneshot: true, keys: ['blaze2_revive_end_start'] }),
@@ -1914,6 +1927,7 @@ const MORPHS_CRASH = Object.freeze({
 
 export const FX_BINDINGS = Object.freeze({
   skchr_morphs_1: MORPHS_CRASH, skchr_morphs_2: MORPHS_CRASH, skchr_morphs_3: MORPHS_CRASH,
+  skchr_mudrok_3: MUDROK_S3,
   // (fork) 予愿安洁莉娜 (char_1015_aglna2; op-aglna2.js): her take-off ('takeoff') has no effect of its own in the client
   // (her modes' start effects and the skills' rows show it). S2: the glide ('dash' tagged aglna2:glide) is the sweep
   // projectile's buff aglna2_s_2[flying] on her — the trail by her facing and the ground mark, for the projectile's life
@@ -2227,7 +2241,7 @@ export function bindingEffects(idx, bind) {
 export function targetBound(skillId) {
   const out = new Set();
   for (const bind of Object.values(FX_BINDINGS[lc(skillId)] || {})) {
-    if (bind.at === 'target' && Array.isArray(bind.keys)) for (const k of bind.keys) if (lc(k)) out.add(lc(k));
+    if ((bind.at === 'target' || bind.ownRows) && Array.isArray(bind.keys)) for (const k of bind.keys) if (lc(k)) out.add(lc(k));
   }
   return out;
 }
