@@ -245,7 +245,11 @@ prefab; libwebp effort 4 (`WEBP_METHOD`; effort 6 is ~90× slower here for 4.5 %
 
 ### 33.2 Conventions
 
-**Numbers.** Floats have 6 significant digits; `-0` is `0`; NaN and ±∞ are `null` (in curve keys, `null` slopes mean
+**Numbers.** Floats are exact at the client's precision: each is the shortest decimal (6 to 9 significant digits) that
+reads back as the same float32, so `Math.fround(value)` is the client's float (fx.py `f32`; a value the extractor
+computes, such as a gradient time ÷ 65535 or a baked transform, is rounded to float32 first). Until 2026-12-13 they had
+6 significant digits, which put values the client keeps on a whole number a hair off it (the client's ⅓, 0.33333334,
+came out 0.333333). `-0` is `0`, magnitudes below 1e-12 are `0`; NaN and ±∞ are `null` (in curve keys, `null` slopes mean
 stepped, §33.3). Integers stay integers. Booleans are JSON booleans where Unity serializes a bool, else Unity's 0 / 1
 integers are kept (most script fields: `_isLoop: 0`).
 
