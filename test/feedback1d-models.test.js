@@ -271,7 +271,8 @@ describe('D3 client: the official model only when data/local-assets.json lists i
 
   test('render/app.js waits for the local manifest with the asset manifest before building unit views', () => {
     const src = readFileSync(path.join(ROOT, 'public/js/render/app.js'), 'utf8');
-    assert.match(src, /await withTimeout\(Promise\.all\(\[assets\.ready \? assets\.ready\(\) : null, assets\.local \? assets\.local\(\) : null\]/);
+    // (fork, 2026-12-13) the same wait may hold more (the official crossfade table: render/spinemix.js loadSpineMix)
+    assert.match(src, /await withTimeout\(Promise\.all\(\[assets\.ready \? assets\.ready\(\) : null, assets\.local \? assets\.local\(\) : null[,\]]/);
   });
 
   describe('UnitView', () => {
