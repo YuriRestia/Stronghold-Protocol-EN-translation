@@ -442,6 +442,12 @@ export class OfficialFx {
     const basis = cameraBasis(cam.tilt, this.camU, H, 2 * Math.atan(H / 2 / Math.max(1e-6, cam.scale * cam.dist)));
     const fd = this.fd;
     fd.reset();
+    // (fork, 2026-12-13) billboard particles expanded on the GPU (gpuparticles.js) where the GL can; `gpuParticles`
+    // false (app.js settings.gpuParticles, dev) keeps every one on the CPU
+    // (the expansion program builds in the background: the CPU path until it is ready; also inside a Pixi scissor mask,
+    // whose box the pass could not restore without asking GL)
+    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ready())
+      && !(renderer.scissor && renderer.scissor.getStackLength && renderer.scissor.getStackLength() > 0);
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
@@ -469,8 +475,24 @@ export class OfficialFx {
       }
       list.length = w;
     }
+    // the GPU-expanded quads ('gquad', never merged with CPU-built ones) follow the CPU-built quads in the instance
+    // texture: their records are rendered there (gl.js upload)
+    if (fd.ng) {
+      const base = fd.nq;
+      for (const list of lists) for (const e of list) if (e.kind === 'gquad') { e.first += base; e.kind = 'quad'; }
+    }
     this.needDepth = depth;
-    this.glr.upload(fd);
+    let host = null;
+    if (fd.ng) {
+      // the target the particle pass restores, from Pixi's own state (no gl.getParameter: gpuparticles.js run)
+      const fbs = renderer.framebuffer, cur = fbs && fbs.current, v = fbs && fbs.viewport;
+      host = {
+        fb: cur ? cur.glFramebuffers?.[renderer.CONTEXT_UID]?.framebuffer || null : null,
+        vp: v ? [v.x, v.y, v.width, v.height] : [0, 0, renderer.gl.drawingBufferWidth, renderer.gl.drawingBufferHeight],
+        stencil: !!(renderer.stencil && renderer.stencil.getStackLength && renderer.stencil.getStackLength() > 0),
+      };
+    }
+    this.glr.upload(fd, basis, host);
   }
 
   /** Draw one pass from inside Pixi's render (see the header). */
@@ -486,7 +508,12 @@ export class OfficialFx {
     }
     renderer.batch.flush();
     try {
-      if (pass === 'ground' || this.prepared !== this.frameNo) this._warmStep();
+      if (pass === 'ground' || this.prepared !== this.frameNo) {
+        this._warmStep();
+        // (fork, 2026-12-13) the depth program's background build is taken as soon as it is done (prep's warm-up frames
+        // included), not by the first battle frame that needs the depth pass
+        this.glr._depthReady?.();
+      }
       if (this.prepared !== this.frameNo) this._prepare(renderer);
       const items = selectedItems || this.items[pass];
       if (this.needDepth && this.depthDone !== this.frameNo) { this.glr.depthPrepass(this.vpB); this.depthDone = this.frameNo; }
@@ -505,6 +532,7 @@ export class OfficialFx {
       tier: this.tier, available: this.available, effects: this.effects.length, pending: this.pending.length, particles: this.particles, reused: this.pooled,
       systems, dropped: this.dropped, crowded: this.crowded, merged: this.merged, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
       textures: this.glr ? this.glr.stats.textures : 0, texMB: this.glr ? Math.round(this.glr.stats.texBytes / 1048576) : 0,
+      gpuQuads: this.fd.ng, cpuQuads: this.fd.nq,   // (fork) this frame's particle quads expanded on the GPU / built on the CPU
     };
   }
 

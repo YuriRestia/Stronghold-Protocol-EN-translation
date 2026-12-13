@@ -1158,9 +1158,13 @@ export class UnitView {
       this._retryAt = 0;
       let actor = null;
       try {
-        actor = new SpineActor(data, entry);
-        // (fork) skinned and drawn on the GPU (render/spinegpu.js) where the field view has it
-        if (this.ctx.spineGpu) this.ctx.spineGpu.adopt(actor);
+        // (fork) a spare actor the field view built ahead of this spawn (render/warm.js), else a new one; skinned and
+        // drawn on the GPU (render/spinegpu.js) where the field view has it
+        actor = this.ctx.warmer?.take(data) || null;
+        if (!actor) {
+          actor = new SpineActor(data, entry);
+          if (this.ctx.spineGpu) this.ctx.spineGpu.adopt(actor);
+        }
         actor.setSkillIndex(this.skillIndex ?? undefined);
         // Query at attack time: late index loads, skill slots and facing changes need no new model or request.
         actor.skillAttackMode = () => {

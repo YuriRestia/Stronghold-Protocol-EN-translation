@@ -10,6 +10,7 @@
 
 import { assets } from '../js/assets.js';
 import { createSpineGpu } from '../js/render/spinegpu.js';
+import { stepBakes, bakeStats } from '../js/render/spinebake.js';
 import { ensurePixi } from '../js/render/app/pixi.js';
 
 const out = document.getElementById('out');
@@ -37,9 +38,14 @@ async function main() {
     return t;
   };
   const read = (tex) => r.extract.pixels(tex);
+  cmp.gpuStats = () => gpu.stats();   // (fork) its counts: deformKeyed / deformCopied tell which deform path ran
 
-  cmp.run = async ({ ids, times = [0, 0.33, 0.66], tint = true, alpha = true, size = 384, keepWorst = 0, clips = null } = {}) => {
+  // (fork, 2026-12-13) bake: the GPU side posed from its clips' bakes (render/spinebake.js), baked here first, as a battle
+  // unit is after its first frames; deformKeys false: its deforms copied each frame instead of drawn from the clip's
+  // keyframes (spinegpu.js deformKeys) — two runs with bake on, keys on and off, isolate the keyframe path
+  cmp.run = async ({ ids, times = [0, 0.33, 0.66], tint = true, alpha = true, size = 384, keepWorst = 0, clips = null, bake = false, deformKeys = true } = {}) => {
     const rows = [];
+    gpu.deformKeysOn = deformKeys !== false;
     const tA = rt(size), tB = rt(size);
     for (const id of ids) {
       const entry = assets.spineEntry(id, { back: false });
@@ -59,6 +65,11 @@ async function main() {
         const bb = a.getLocalBounds();
         const k = Math.min(1, (size * 0.8) / Math.max(1, bb.width, bb.height));
         for (const sp of [a, b]) { sp.scale.set(k); sp.position.set(size / 2 - (bb.x + bb.width / 2) * k, size / 2 - (bb.y + bb.height / 2) * k); }
+        if (bake) {
+          // each clip asked for once (its bake queued: applyBaked), then baked to the end
+          for (const clip of want) { b.state.clearTracks(); b.skeleton.setToSetupPose(); b.state.setAnimation(0, clip, true); b.update(0); b.update(0); }
+          for (let n = 0; n < 2000 && bakeStats().queued > 0; n++) stepBakes(50);
+        }
         const looks = [{ look: 'plain', tint: 0xffffff, alpha: 1 }];
         if (tint) looks.push({ look: 'tint', tint: 0xff7060, alpha: 1 });
         if (alpha) looks.push({ look: 'alpha', tint: 0xffffff, alpha: 0.5 });

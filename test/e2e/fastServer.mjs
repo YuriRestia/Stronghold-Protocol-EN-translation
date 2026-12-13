@@ -40,6 +40,7 @@
 // SP_FAST_LOG=1: the server logs like the production entry (a test that reads srv.logs, e.g. a takeover line).
 // Not a test file (node --test runs it as a no-op module when NODE_TEST_CONTEXT is set).
 
+import fs from 'node:fs';
 import { startServer } from '../../server/index.js';
 import { Match } from '../../server/match/Match.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
@@ -68,6 +69,15 @@ if (!process.env.NODE_TEST_CONTEXT) {
   const finishAfter = Math.max(0, Number(process.env.SP_FINISH_AFTER) || 0);
   const [slowIdx, slowFactor] = String(process.env.SP_SLOW_SPAWNS || '').split(':').map(Number);
   const slowSpawns = Number.isInteger(slowIdx) && slowIdx >= 0 && slowFactor > 0 ? { idx: slowIdx, factor: slowFactor } : null;
+  // SP_FORCE_RELAY=<a captured 联防 b.start, e.g. public/dev/perf/ga-relay-r13.json>: the jumped round's battles run
+  // SP_FORCE_RELAY_AFTER seconds (default 0), then a relay of the capture's size follows: humans 1-2 (seat order) help,
+  // humans 3-4 are the leakers whose own waves it fields (this round's enemies, as a real relay's leaks; tools/ga-perf.mjs --relay)
+  const forceRelayAfterMs = Math.max(0, Number(process.env.SP_FORCE_RELAY_AFTER) || 0) * 1000;
+  let forceRelay = null;
+  if (process.env.SP_FORCE_RELAY) {
+    const cap = JSON.parse(fs.readFileSync(process.env.SP_FORCE_RELAY, 'utf8'));
+    forceRelay = (cap.spec || cap).spawns || [];
+  }
 
   // the harness controls (test/e2e/harnessControl.mjs): end the timed phase now, hold / release a battle — IPC only
   class FastMatch extends harnessMatchClass(Match) {
@@ -80,6 +90,60 @@ if (!process.env.NODE_TEST_CONTEXT) {
         this.stage = this.gd.stage(forcedStage);
         for (const ps of this.players.values()) ps.invalidateDeployMap();
       }
+    }
+
+    startCombat() {
+      super.startCombat();
+      if (!forceRelay || this._relayForced) return;
+      this._relayForced = true;
+      // the own battles run SP_FORCE_RELAY_AFTER seconds (what a helper's page has built and seen by then, as in a real
+      // round), then every field ends as a server-forced end would (b.end 'forced') and _afterCombat opens the relay
+      this.later(forceRelayAfterMs, () => {
+        if (this.phase !== 'COMBAT') return;
+        for (const f of this.fields) {
+          if (!f.cc || f.done) continue;
+          for (const pid of f.players) this.sendTo(pid, { t: 'b.end', battleId: f.battleId, fieldId: f.fieldId, reason: 'forced' });
+          this._fieldDone(f);
+        }
+      });
+    }
+
+    // the forced relay is planned at the battle-end pause's start (_relayHint, the pages' b.next as a real relay's)
+    // and opened at its end (_afterCombat)
+    _relayHint() {
+      if (!forceRelay || this._relayStarted || this._forcedPlan) { super._relayHint(); return; }
+      this._forcedPlan = this._planForced();
+      super._relayHint(this._forcedPlan);
+    }
+
+    _afterCombat() {
+      if (!forceRelay || this._relayStarted || this.phase !== 'COMBAT') { super._afterCombat(); return; }
+      this._relayStarted = true;
+      const plan = this._forcedPlan || this._planForced();
+      // every player stands as a perfect clear with nothing carried (the relay fields the helpers' boards fresh)
+      this.lastResults = new Map(this.alivePlayers().map((ps) => [ps.playerId,
+        { killed: 0, total: 0, leaked: [], perfect: true, layerGains: {}, coins: 0, damageDealt: 0, unitsEnd: [], unitStats: [] }]));
+      this.startUnite(plan);
+    }
+
+    _planForced() {
+      const humans = this.order.filter((ps) => !ps.isBot && ps.alive);
+      const helpers = humans.slice(0, 2), leakers = humans.slice(2, 4);
+      // the enemies: the leakers' own battles' waves (this round's enemy kinds, as a real relay's leaks are), in spawn
+      // order, alternating between the leakers, up to the capture's count
+      const want = forceRelay.reduce((a, s) => a + Math.max(1, s.count || 1), 0);
+      const queues = leakers.map((ps) => {
+        const f = this.fields.find((x) => x.kind === 'normal' && x.players.includes(ps.playerId));
+        const out = [];
+        for (const s of [...(f?.spec?.spawns || [])].sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0))) {
+          if (!s || !this.gd.enemy(s.enemyKey)) continue;
+          for (let k = 0; k < Math.max(1, s.count || 1); k++) out.push({ enemyKey: s.enemyKey, mods: s.mods ? { ...s.mods } : null, lpr: 1, sourcePlayerId: ps.playerId, tag: null, bounty: null });
+        }
+        return out;
+      });
+      const leaked = [];
+      for (let i = 0; leaked.length < want && queues.some((q) => i < q.length); i++) for (const q of queues) if (i < q.length && leaked.length < want) leaked.push(q[i]);
+      return { helpers, leakers, leaked, notReentered: new Map() };
     }
 
     startRound(r) {

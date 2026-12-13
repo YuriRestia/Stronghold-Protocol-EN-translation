@@ -896,7 +896,7 @@ describe("a bound area's place", () => {
     const at = (cls, spawn) => {
       const fx = new Effect(compileEffect(desc(cls, spawn)), { seed: 1 });
       fx.place({ pos: [1, 2, 0], groundZ: 0 });
-      fx._matrices();
+      fx._matrices(true);   // every node: no frame has activated any yet
       return Array.from(fx.world[0].slice(12, 15)).map((x) => Math.round(x * 100) / 100);
     };
     assert.deepEqual(at('ParticleEffect', 5), [1, 2, 0], 'GROUND_CENTER: at the anchor (萨卡兹枯朽战士\'s pool is saved 10 tiles under the board)');

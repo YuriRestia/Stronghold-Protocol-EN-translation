@@ -80,6 +80,8 @@ export const TIMER_HIT_MAX = 1.5;
 const CLAIM_LEAD = 0.2;
 /** Battle seconds a chain's lightning line shows between two of its targets (its prefab loops) [ASSUMED]. */
 export const CHAIN_LINE_S = 0.2;
+/** (fork) prefetch: the gap before each effect file it loads during prep (one a frame at 60 Hz) */
+export const PREFETCH_GAP_MS = 16;
 /** Battle seconds after its shot's hit a chain stays open for the sim's bounces (it bounces in the hit's tick). */
 const CHAIN_WINDOW = 0.5;
 /** Tiles from a blocker's centre a blocked enemy stands within (the sim's block radius: ground 0.7071, air 0.8944). */
@@ -590,6 +592,34 @@ export class FxWiring {
     const keys = this.keysFor(views);
     const n = await this.ofx.lib.preload(keys, { half: this.ofx.lite });
     this.ofx.warm?.(keys);
+    return n;
+  }
+
+  /**
+   * (fork, 2026-12-13) The coming battle's effects, loaded during prep: begin's keys for the prep board's pieces and the
+   * pen's enemies, one file a timer tick (library.preload `paced`), then warmed (their programs built, textures up, in
+   * the warm-up's per-frame budget). The battle switch's begin then finds them loaded. One run at a time; a newer list
+   * waits for it. Returns the number of keys asked for.
+   */
+  async prefetch(views) {
+    if (!this.ofx.active) return 0;
+    if (this._prefetching) { this._prefetchNext = views; return 0; }
+    this._prefetching = true;
+    let n = 0;
+    try {
+      await this.ready();
+      if (!this.idx) return 0;
+      const keys = this.keysFor(views).filter((k) => !this.ofx.lib.defs?.has(k));
+      if (keys.length) {
+        n = await this.ofx.lib.preload(keys, { half: this.ofx.lite, paced: () => new Promise((r) => setTimeout(r, PREFETCH_GAP_MS)) });
+        if (this.ofx.active) this.ofx.warm?.(keys);
+      }
+    } finally {
+      this._prefetching = false;
+      const next = this._prefetchNext;
+      this._prefetchNext = null;
+      if (next) this.prefetch(next).catch(() => {});
+    }
     return n;
   }
 

@@ -36,6 +36,7 @@ import { compileMaterial } from './materials.js';
 import { GradientLut, evalCurve } from './curves.js';
 import { quatEuler, quatMul, quatNormalize, quatAxis, mat4, mat4Trs, mat4Mul, mat4Scale } from './math.js';
 import { streamLayout, buildParticles, buildMeshInstance, buildRibbon, buildParticleTrails, buildSkinned, linePoints, skinStride } from './geom.js';
+import { gpuParticlesOk, buildParticlesGpu } from './gpuparticles.js';
 
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const on = (v) => v === true || v === 1;
@@ -161,7 +162,15 @@ export function compileEffect(desc, lib = {}) {
             period: b.class === 'FxUVTweenerAdvance' && on(f.tweenRepeat) ? Math.max(0, num(f.tweenAnmTime, 0)) : 0,
             extra: Array.isArray(f.extraMapSettings) ? f.extraMapSettings : [] });
           break;
-        case 'FxUVRotation': def.uvRot.push({ node: i, flags: [f._rotateTex1, f._rotateTex2, f._rotateTex3, f._rotateTex4].map(on), angles: [num(f.angle1 ?? f._angle1, 0), num(f._angle2, 0), num(f._angle3, 0), num(f._angle4, 0)] }); break;
+        case 'FxUVRotation': {
+          const flags = [f._rotateTex1, f._rotateTex2, f._rotateTex3, f._rotateTex4].map(on);
+          const angles = [num(f.angle1 ?? f._angle1, 0), num(f._angle2, 0), num(f._angle3, 0), num(f._angle4, 0)];
+          // (fork) the uniforms it sets, once: [cos, sin, −sin, cos] of each enabled angle (update() used to rebuild them
+          // every frame)
+          const rot = angles.map((deg, k) => { const a = flags[k] ? deg * Math.PI / 180 : 0, c = Math.cos(a), s = Math.sin(a); return [c, s, -s, c]; });
+          def.uvRot.push({ node: i, flags, angles, on: flags.some(Boolean) ? 1 : 0, rot });
+          break;
+        }
         case 'FxLODSetting':
           def.lod = { disable: new Set((Array.isArray(f._disableObjects) ? f._disableObjects : []).map((o) => o && o.node).filter((x) => x != null)),
             hook: new Map((Array.isArray(f._particleDetailsHookers) ? f._particleDetailsHookers : []).filter((h) => h && h._particle && h._particle.node != null).map((h) => [h._particle.node, Math.max(0, Math.min(1, num(h._detailPercentage, 1)))])) };
@@ -657,11 +666,8 @@ export class Effect {
     for (const r of def.uvRot) {
       let ov = this.matOv.get(r.node);
       if (!ov) { ov = {}; this.matOv.set(r.node, ov); }
-      ov._HG_UV_ROTATION = r.flags.some(Boolean) ? 1 : 0;
-      for (let k = 0; k < 4; k++) {
-        const a = r.flags[k] ? r.angles[k] * Math.PI / 180 : 0, c = Math.cos(a), s = Math.sin(a);
-        ov['_Rotation' + k] = [c, s, -s, c];
-      }
+      ov._HG_UV_ROTATION = r.on;
+      for (let k = 0; k < 4; k++) ov[ROT_UNIFORMS[k]] = r.rot[k];
     }
     // world matrices
     this._matrices();
@@ -721,9 +727,13 @@ export class Effect {
   }
 
   /** World matrices of every node: anchor · direction · local TRS down the hierarchy, then the mirror. */
-  _matrices() {
+  _matrices(all = false) {
     const def = this.def, L = this.loc, n = def.n;
+    // (fork) only the nodes that are read this frame: the active ones (and skinned bones, alwaysWorld); a node that becomes
+    // active is computed in the frame it does, its parents being active too. `all` (tests): every node.
+    const need = all ? ALL_NODES(n) : alwaysWorld(def), hier = this.hier;
     for (let i = 0; i < n; i++) {
+      if (!hier[i] && !need[i]) continue;
       const o = i * 10;
       _p3[0] = L[o]; _p3[1] = L[o + 1]; _p3[2] = L[o + 2];
       _q[0] = L[o + 3]; _q[1] = L[o + 4]; _q[2] = L[o + 5]; _q[3] = L[o + 6];
@@ -764,7 +774,7 @@ export class Effect {
     if (this.mirror) {
       // reflect x about the anchor: S = T(a) · diag(−1, 1, 1) · T(−a)
       MIRROR.fill(0); MIRROR[0] = -1; MIRROR[5] = 1; MIRROR[10] = 1; MIRROR[15] = 1; MIRROR[12] = 2 * this.anchor[0];
-      for (let i = 0; i < n; i++) mat4Mul(MIRROR, this.world[i], this.world[i]);
+      for (let i = 0; i < n; i++) if (hier[i] || need[i]) mat4Mul(MIRROR, this.world[i], this.world[i]);
     }
   }
 
@@ -850,6 +860,7 @@ export class Effect {
    * neighbours of one material share a draw.
    */
   gather(cam, sink) {
+    this.__ne = 0; // last frame's entries are drawn: refill them (entry)
     if (this.state === 'done' || this.ctime < 0 || this.hidden || this.pausedBy) return;
     const def = this.def, n = def.n, lite = this.lite;
     const camPos = cam.pos;
@@ -931,8 +942,13 @@ export class Effect {
     switch (e.part) {
       case 'ps': {
         const r = def.psr[i], s = this.sys[i];
-        const info = this.__ri || (this.__ri = {});
-        Object.assign(info, r, { meshData: e.meshKey && this.lib ? this.lib.mesh(e.meshKey) : null, tint });
+        // (fork) the renderer's fields copied once per node, not once per draw
+        const ris = this.__ri || (this.__ri = []);
+        const info = ris[i] || (ris[i] = Object.assign({}, r));
+        info.meshData = e.meshKey && this.lib ? this.lib.mesh(e.meshKey) : null;
+        info.tint = tint;
+        // (fork, 2026-12-13) expanded on the GPU when the frame's renderer can and the system allows it (gpuparticles.js)
+        if (fd.gpu && gpuParticlesOk(s, info)) return buildParticlesGpu(s, info, cam, fd);
         return buildParticles(s, info, cam, fd, frameNo);
       }
       case 'trailmod': {
@@ -971,7 +987,7 @@ export class Effect {
   collect(cam, fd, sink, frameNo) {
     this.gather(cam, (e) => {
       const g = this.build(e, cam, fd, frameNo);
-      if (g) { e.kind = g.kind; e.first = g.first; e.count = g.count; sink(e); }
+      if (g) sink({ ...e, kind: g.kind, first: g.first, count: g.count }); // a copy: the entry is refilled next gather
     });
   }
 
@@ -1050,8 +1066,36 @@ export const DIR_YAW = Object.freeze([Math.PI / 2, 0, -Math.PI / 2, Math.PI]);
 /** Battle seconds a stopped effect takes at most to fade out (see _lifecycle). */
 export const STOP_FADE = 0.6;
 
+const ROT_UNIFORMS = ['_Rotation0', '_Rotation1', '_Rotation2', '_Rotation3'];
+const ALL_NODES = (n) => new Uint8Array(n).fill(1);
+
+/**
+ * (fork) The nodes whose world matrix is needed even while inactive: the bones of a skinned mesh renderer (Unity moves an
+ * inactive bone's transform all the same) and their ancestors. Every other node's matrix is read only while it is active
+ * (Effect._matrices skips the rest), so it is computed only then. Cached on the def.
+ */
+function alwaysWorld(def) {
+  if (def.__alwaysWorld) return def.__alwaysWorld;
+  const need = new Uint8Array(def.n);
+  for (let i = 0; i < def.n; i++) {
+    const sk = def.skinned[i];
+    if (!sk) continue;
+    for (const b of sk.bones) for (let j = b; j >= 0 && j < def.n && !need[j]; j = def.parent[j]) need[j] = 1;
+  }
+  def.__alwaysWorld = need;
+  return need;
+}
+
+// (fork, 2026-12-12) An effect's draw entries are its own and live one frame: the system sorts, builds and draws them
+// before the next gather, so the next gather fills the same objects (`effect.__ents`) instead of ~550 new ones a frame.
 function entry(part, node, submesh, mat, ov, order, layer, dist, ground, effect, meshKey) {
-  return { part, node, submesh, mat, ov, order, layer, queue: mat.queue, dist, ground, effect, meshKey, kind: null, first: 0, count: 0, seq: 0 };
+  const ents = effect.__ents || (effect.__ents = []);
+  const e = ents[effect.__ne] || (ents[effect.__ne] = {});
+  effect.__ne++;
+  e.part = part; e.node = node; e.submesh = submesh; e.mat = mat; e.ov = ov; e.order = order; e.layer = layer;
+  e.queue = mat.queue; e.dist = dist; e.ground = ground; e.effect = effect; e.meshKey = meshKey;
+  e.kind = null; e.first = 0; e.count = 0; e.seq = 0; e.unitBack = false;
+  return e;
 }
 
 /**

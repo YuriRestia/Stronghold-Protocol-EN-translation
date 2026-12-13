@@ -5,7 +5,7 @@
 
 import { PHASE, GEO } from '../../../shared/constants.js';
 import { deriveSeed } from '../../sim/rng.js';
-import { uniteBattleOpts, uniteSurvivors } from '../unite.js';
+import { uniteBattleOpts, uniteSurvivors, planUnite } from '../unite.js';
 import { FieldRunner, timelineAt, uniteBillBounds, syntheticResult, RESULT_GRACE_MS } from '../fields.js';
 import { uniteLeft } from '../../sim/spec.js';
 import { FLOW_TICKER_PRIORITY, DELAYS } from './common.js';
@@ -17,7 +17,31 @@ import { noteBattle, noteDowns } from '../autoAward.js';
 /** (fork) The watchdog's second stage: how long after the field closed `_afterUnite` gets to move the phase on. */
 const UNITE_SETTLE_GRACE_MS = 10_000;
 
+/** (fork) b.next: the models named at most (the helpers' pieces first, then the enemies). */
+export const RELAY_HINT_MAX = 16;
+
 export class MatchUnite {
+  /**
+   * (fork, 2026-12-13) b.next at the start of the battle-end pause (DELAYS.COMBAT_END): the 联防 relay the pause will
+   * lead into, as planUnite plans it from the results now — its helpers' board pieces' models and the leaked enemies' —
+   * so every page readies them during the pause (render/warm.js) instead of in the relay's first frames (4K Grand
+   * Alliance: 130–190 ms frames, the partner's skeletons read and posed there; docs/history/0.3.4.md §37.126). Only a
+   * hint: _afterCombat plans the relay again after the pause, from the players still in. Client combat only; one
+   * broadcast, ≤ RELAY_HINT_MAX models. `planned`: a plan made already (the e2e server's forced relay).
+   */
+  _relayHint(planned = null) {
+    if (!this.clientCombat || this.isSolo) return;
+    let plan = planned;
+    if (!plan) try { plan = planUnite(this, this.lastResults); } catch { return; }
+    if (!plan || !plan.helpers.length) return;
+    const counts = new Map();
+    const add = (k) => { if (typeof k === 'string' && k && (counts.has(k) || counts.size < RELAY_HINT_MAX)) counts.set(k, (counts.get(k) || 0) + 1); };
+    for (const ps of plan.helpers) for (const u of this._prepBoardUnits(ps)) if (u.kind === 'op' || u.kind === 'token') add(u.spine);
+    for (const l of plan.leaked) add(l.enemyKey);
+    if (!counts.size) return;
+    this.broadcast({ t: 'b.next', kind: 'unite', models: [...counts].map(([k, n]) => [k, Math.min(2, n)]) });
+  }
+
   startUnite(plan) {
     this._armUniteWatchdog(plan, this.wave ? this.wave.timeLimit : 60);
     if (this.clientCombat) { this._startUniteClient(plan); return; }
