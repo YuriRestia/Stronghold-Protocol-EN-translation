@@ -118,7 +118,12 @@ function sbell2(bb, chess, def) {
             const hadSnow = prev !== undefined && !e.isFlying && snow.has(prev);
             if (hadSnow) snow.delete(prev); // first enemy leaving clears it
             if (!e.isFlying && snow.has(k) && scale > 0) {
-              battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: 'arts', tags: ['talent', 'snow'] });
+              battle.dealDamage(unit, e, {
+                amount: unit.s.atk * scale,
+                type: 'arts',
+                tags: ['talent', 'snow'],
+                hitFx: 'sbell2_t1[enemy_enter]',
+              });
               battle.tickFx(unit, e, 'sbell2:snow');
             }
             if (S2 && hadSnow && !snow.has(k) && e.alive && S2.cold > 0) battle.applyStatus(e, 'cold', { duration: S2.cold, source: unit });
@@ -132,7 +137,13 @@ function sbell2(bb, chess, def) {
         dotAcc -= 1;
         for (const e of battle.enemies) {
           if (e.alive && !e.hidden && !e.isFlying && bodyInKeys(e, snow)) {
-            battle.dealDamage(unit, e, { amount: unit.s.atk * S2.dot, type: 'arts', isSkill: true, tags: ['skill', 'snow'] });
+            battle.dealDamage(unit, e, {
+              amount: unit.s.atk * S2.dot,
+              type: 'arts',
+              isSkill: true,
+              tags: ['skill', 'snow'],
+              hitFx: 'sbell2_t1[s2_dot]',
+            });
             battle.tickFx(unit, e, 'sbell2:s2');
           }
         }
