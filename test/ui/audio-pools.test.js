@@ -1,7 +1,7 @@
 // #680: official bank limits, takeover, pitch, delay and field sound cleanup; no real audio, network or clocks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AudioManager, POP_FADE_S, MAX_VIRTUAL_VOICES, ENVELOPE_STEP_S, bufferEnvelope, envelopeAt } from '../../public/js/audio.js';
+import { AudioManager, POP_FADE_S, MAX_VIRTUAL_VOICES, ENVELOPE_STEP_S, SKILL_LOOP_BANKS, bufferEnvelope, envelopeAt } from '../../public/js/audio.js';
 
 const PATH = 'player/p_atk/test_n.mp3';
 const URL = `/assets/audio/sfx/${PATH}`;
@@ -815,4 +815,94 @@ test('unified _admitBank + _startPool budget: _admitBank consumes real slots and
   f.a.stopFieldSounds();
   assert.equal(f.a.limiter.active, 0);
   assert.equal(f.a.stingVoices.size, 0);
+});
+
+test('looping ON_SKILL_START skills start with src.loop = true and fade out on skill end or death with official ctrlStop fades', async (t) => {
+  const f = fixture(t);
+  assert.equal(SKILL_LOOP_BANKS['battle.ON_SKILL_START.skchr_cetsyr_3'], 0.2);
+  assert.equal(SKILL_LOOP_BANKS['battle.ON_SKILL_START.skchr_amgoat_3'], 0.4);
+  f.a.getManifest = () => ({
+    audio: {
+      sfx: {
+        pools: {
+          'battle.ON_SKILL_START.skchr_cetsyr_3': {
+            id: 'battle.ON_SKILL_START.skchr_cetsyr_3',
+            maxSoundAllowed: 1,
+            popOldest: true,
+            group: 'Battle_P_SAtk',
+            sounds: { 'player/p_skill/cetsyr_loop.mp3': { minPitch: 1, maxPitch: 1, delay: 0 } },
+          },
+          'battle.ON_SKILL_START.skchr_amgoat_3': {
+            id: 'battle.ON_SKILL_START.skchr_amgoat_3',
+            maxSoundAllowed: 1,
+            popOldest: false,
+            group: 'Battle_UI_Boost',
+            spatial: true,
+            sounds: { 'player/p_skill/amgoat_loop.mp3': { minPitch: 1, maxPitch: 1, delay: 0, minVolume: 0.6, maxVolume: 0.6 } },
+          },
+        },
+        units: {
+          char_4134_cetsyr: {
+            skills: { 2: '/assets/audio/sfx/player/p_skill/cetsyr_loop.mp3' },
+            skillPools: { 2: 'battle.ON_SKILL_START.skchr_cetsyr_3' },
+            skillGroups: { 2: 'Battle_P_SAtk' },
+          },
+          char_180_amgoat: {
+            skills: { 2: '/assets/audio/sfx/player/p_skill/amgoat_loop.mp3' },
+            skillPools: { 2: 'battle.ON_SKILL_START.skchr_amgoat_3' },
+            skillGroups: { 2: 'Battle_UI_Boost' },
+          },
+        },
+      },
+    },
+  });
+  f.a.setFieldUnits([
+    { id: 1, side: 'ally', kind: 'op', spine: 'char_4134_cetsyr', defId: 'char_4134_cetsyr', skillIndex: 2 },
+    { id: 2, side: 'ally', kind: 'op', spine: 'char_180_amgoat', defId: 'char_180_amgoat', skillIndex: 2 },
+  ]);
+  f.a.handleBattleEvents([['skill', 1, 1], ['skill', 2, 1]]);
+  await flush();
+  assert.equal(f.a.limiter.active, 2, 'held skill loops count in the 32-voice limiter');
+  assert.equal(f.sources[0].loop, true, 'Civilight Eterna S3 loops');
+  assert.equal(f.sources[1].loop, true, 'Eyjafjalla S3 loops');
+  assert.ok(Math.abs(f.gains[1].gain.value - 0.6) < 1e-9, 'Eyjafjalla S3 honors per-sound 0.6 volume');
+
+  // Skill end fades out over official 0.2 s and releases the slot
+  f.a.handleBattleEvents([['skill', 1, 0]]);
+  assert.deepEqual(f.gains[0].ramps.at(-1), [0, 10.2]);
+  assert.equal(f.a.stingLoops.has(1), false);
+  assert.equal(f.a.limiter.active, 1);
+
+  // Unit death fades out over official 0.4 s and releases the remaining slot
+  f.a.handleBattleEvents([['die', 2]]);
+  assert.deepEqual(f.gains[1].ramps.at(-1), [0, 10.4]);
+  assert.equal(f.a.stingLoops.has(2), false);
+  assert.equal(f.a.limiter.active, 0);
+});
+
+test('held skill loops virtualize inside the 32/512 pool without expiring and resume wrapped modulo duration', async (t) => {
+  const f = fixture(t); // mock buffer duration = 2 s
+  // Start a quieter Battle_P_Field loop on unit 99 (busGain -11.46 dB * 0.5 = 0.134)
+  f.a._stingLoop(99, '/assets/audio/sfx/loop.mp3', 'Battle_P_Field', { loop: true, poolId: 'field_loop', volume: 0.5 });
+  await flush();
+  assert.equal(f.a.limiter.active, 1);
+  assert.equal(f.sources[0].loop, true);
+
+  // Flood 32 louder 10 s Battle_UI_Boost voices (busGain -3.47 dB * 0.55 = 0.369) -> quiet loop demotes to virtual
+  f.a._buffer = async () => ({ duration: 10 });
+  for (let i = 0; i < 32; i++) {
+    await f.play(pool(`imp${i}`, { maxSoundAllowed: 1, group: 'Battle_UI_Boost' }));
+  }
+  assert.equal(f.a.realVoices.size, 32);
+  assert.equal(f.a.virtualVoices.size, 1);
+  assert.equal(f.sources[0].stopped, 1, 'quiet held loop demoted to virtual');
+
+  // Advance 5.3 s (> 2 * 2 s buffer duration): loop must NOT expire, and wraps offset to 1.3 s on promote
+  f.advance(5300);
+  assert.equal(f.a.virtualVoices.size, 1, 'loop never expires while virtual');
+  f.sources[1].onended();
+  assert.equal(f.a.virtualVoices.size, 0);
+  const resumed = f.sources.at(-1);
+  assert.equal(resumed.loop, true);
+  assert.ok(Math.abs(resumed.offset - 1.3) < 1e-6, `loop promoted at wrapped modulo offset: ${resumed.offset}`);
 });

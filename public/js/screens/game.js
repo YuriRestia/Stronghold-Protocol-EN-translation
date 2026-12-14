@@ -1418,6 +1418,10 @@ function MatchScreen() {
   }, []);
   const togglePauseRef = useRef(togglePause);
   togglePauseRef.current = togglePause;
+  useEffect(() => {
+    audio.setBattlePaused(paused);
+    return () => audio.setBattlePaused(false);
+  }, [paused]);
 
   // a press on the field deselects (a tap on a piece selects it again at release — see pieceClick)
   useEffect(() => {

@@ -88,7 +88,8 @@ export function bankPool(bank) {
   // (fork) a 3D bank (its sounds `is2D: false`; no official bank mixes 2D and 3D sounds): the client pans it via
   // StereoPannerNode (audioMixer.js MONO_3D_DB = 0, native equal-power −3.01 dB center law for mono)
   const spatial = (bank.sounds || []).some((s) => s?.is2D === false) ? { spatial: true } : {};
-  return { id: bank.name, maxSoundAllowed: bank.maxSoundAllowed ?? 2, popOldest: bank.popOldest ?? false, ...group, ...spatial, sounds };
+  const loop = bank.loop === true ? { loop: true } : {};
+  return { id: bank.name, maxSoundAllowed: bank.maxSoundAllowed ?? 2, popOldest: bank.popOldest ?? false, ...group, ...spatial, ...loop, sounds };
 }
 
 /**

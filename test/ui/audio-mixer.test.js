@@ -294,3 +294,47 @@ test('SnapshotBank stack: Skadi Alter deploy and S3 hold AllLowpass_Reverb until
     a.mixer.dispose();
   } finally { globalThis.fetch = origFetch; }
 });
+
+test('AllLowpass pause snapshot: transitions cleanly on pause/unpause, yields to active Skadi Alter stack, and resets on field exit', async () => {
+  const ctx = fakeCtx();
+  const win = { AudioContext: function () { return ctx; }, document: { hidden: false, addEventListener() {} }, addEventListener() {}, removeEventListener() {} };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  ctx.decodeAudioData = (ab, ok) => ok({ duration: 5, numberOfChannels: 2 });
+  ctx.resume = () => Promise.resolve();
+  try {
+    const a = new AudioManager({ win, getManifest: () => manifest, random: () => 0.5 });
+    a._unlock();
+    a.controls = a.mixer.controls('bgm');
+    a.mixer.controls('bgm')[0].gain.value = 0.7;
+
+    // Pause transitions to AllLowpass (556 Hz / 5000 Hz, Music -12.35 dB, dry 1, wet 0) without touching sliders
+    a.setBattlePaused(true);
+    assert.equal(a.mixer.snapshot, 'AllLowpass');
+    assert.equal(a.mixer.groups.get('BattleGameSound').lowpass.frequency.value, 556);
+    assert.equal(a.mixer.groups.get('Music').lowpass.frequency.value, 5000);
+    assert.ok(Math.abs(a.mixer.groups.get('Music').in.gain.value - dbToGain(-12.35)) < 1e-6);
+    assert.equal(a.mixer.groups.get('BattleGameSound').reverbDry.gain.value, 1);
+    assert.equal(a.mixer.controls('bgm')[0].gain.value, 0.7);
+
+    // Pausing while Skadi Alter sings holds AllLowpass; unpausing restores AllLowpass_Reverb while S3 still runs
+    a.setFieldUnits([{ id: 1, side: 'ally', kind: 'op', spine: 'char_1012_skadi2', defId: 'char_1012_skadi2', skillIndex: 2 }]);
+    a.setBattlePaused(false);
+    a.handleBattleEvents([['skill', 1, 1]]);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(a.mixer.snapshot, 'AllLowpass_Reverb');
+    a.setBattlePaused(true);
+    assert.equal(a.mixer.snapshot, 'AllLowpass');
+    assert.equal(a.mixer.reverbBranch.wet.gain.value, 0);
+    a.setBattlePaused(false);
+    assert.equal(a.mixer.snapshot, 'AllLowpass_Reverb');
+
+    // stopFieldSounds clears battlePaused back to Default
+    a.setBattlePaused(true);
+    assert.equal(a.mixer.snapshot, 'AllLowpass');
+    a.stopFieldSounds();
+    assert.equal(a.battlePaused, false);
+    assert.equal(a.mixer.snapshot, 'Default');
+    a.mixer.dispose();
+  } finally { globalThis.fetch = origFetch; }
+});

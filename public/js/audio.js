@@ -128,6 +128,23 @@ export const SNAPSHOT_HOOKS = Object.freeze({
   'battle.ON_SKILL_START.skchr_skadi2_3.iteration#2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
   'battle.ON_BUFF_START.ghost2_switch2stand': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 5.0 }),
 });
+
+/**
+ * Official ON_SKILL_START banks with `loop: true` and their `soundFXCtrlBanks` stop fade times (s)
+ * [src: official CN audio_data.json soundFXBanks (loop: true) & soundFXCtrlBanks].
+ */
+export const SKILL_LOOP_BANKS = Object.freeze({
+  'battle.ON_SKILL_START.skchr_cetsyr_3': 0.2,
+  'battle.ON_SKILL_START.skchr_cello_3': 0.2,
+  'battle.ON_SKILL_START.skchr_amgoat_3': 0.4,
+  'battle.ON_SKILL_START.skchr_amgoat_3_sanrio#2': 0.4,
+  'battle.ON_SKILL_START.skchr_cgbird_3': 0.2,
+  'battle.ON_SKILL_START.skchr_slbell_1': 0.4,
+  'battle.ON_SKILL_START.skchr_slbell_2': 0.4,
+  'battle.ON_SKILL_START.skchr_sntlla_2': 0.2,
+  'battle.ON_SKILL_START.skchr_skgoat_2': 0.2,
+  'battle.ON_SKILL_START.skchr_phatm2_3': 0.2,
+});
 // [ASSUMED] Remake anti-spam intervals, retained at high game speeds; not official audio pool parameters (#680).
 const UNIT_COOLDOWN_MS = 160;
 const URL_GAP_MS = 45;
@@ -602,15 +619,16 @@ const UNLOCK_EVENTS = ['pointerdown', 'touchend', 'click', 'keydown'];
 
 /** (fork) Seconds a sound cut by a newer one of its bank (popOldest) takes to fall silent: a hard stop clicks. */
 export const POP_FADE_S = 0.015;
-/** (fork) Fade a playing source out over POP_FADE_S and stop it then (its onended does the rest). False when it cannot. */
-function fadeOut(ctx, src, gain) {
+/** (fork) Fade a playing source out over `fadeS` (default POP_FADE_S) and stop it then (its onended does the rest). False when it cannot. */
+function fadeOut(ctx, src, gain, fadeS = POP_FADE_S) {
   if (!ctx || !src || !gain) return false;
   try {
     const t = ctx.currentTime;
+    const dur = fadeS > 0 ? fadeS : POP_FADE_S;
     gain.gain.cancelScheduledValues(t);
     gain.gain.setValueAtTime(gain.gain.value, t);
-    gain.gain.linearRampToValueAtTime(0, t + POP_FADE_S);
-    src.stop(t + POP_FADE_S + 0.005);
+    gain.gain.linearRampToValueAtTime(0, t + dur);
+    src.stop(t + dur + 0.005);
     return true;
   } catch { return false; }
 }
@@ -864,6 +882,7 @@ export class AudioManager {
     this.snapshotStack = [];        // active snapshot bankIds (top = last), matching SnapshotBank.s_activeSnapshotBank
     this.snapshotCounts = new Map(); // bankId -> active playing instance count
     this.snapshotGen = 0;           // field-cleanup generation guard against stale onended callbacks
+    this.battlePaused = false;      // true while solo battle or dev sandbox is paused (AllLowpass snapshot)
     this.poolVoices = new Map(); // official bank id → playing/virtual instances in start order
     this.poolRequests = new Set(); // decoding / delayed requests; no playing slots reserved
     this.poolLoads = new Map(); // url → coalesced decode requests (one subscriber per URL, even across fields)
@@ -1941,47 +1960,63 @@ export class AudioManager {
     });
   }
 
-  /** The skill's held loop of unit `id` (one per unit: a new one replaces it), on its bank's mixer `group`. */
-  _stingLoop(id, url, group = null, { loop = true, spatial = false, pan = 0 } = {}) {
+  /** The skill's held loop of unit `id` (one per unit: a new one replaces it), inside the unified 32/512 pool. */
+  _stingLoop(id, url, group = null, { loop = true, spatial = false, pan = 0, fadeS = STING_LOOP_FADE_S, pool = null, poolId = null, volume = STING_GAIN, baseVolume = STING_GAIN } = {}) {
     this._stopStingLoop(id);
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
     const token = ++this.stingToken;
-    const cur = { token, node: null };
+    const resolvedPoolId = poolId || pool?.id || null;
+    const cur = { token, node: null, voice: null, fadeS: fadeS > 0 ? fadeS : STING_LOOP_FADE_S };
     this.stingLoops.set(id, cur);
     this._buffer(url).then((buf) => {
       if (!buf || ctx !== this.ctx || this.stingLoops.get(id) !== cur) return;
-      try {
-        const src = ctx.createBufferSource(), gain = ctx.createGain();
-        src.buffer = buf; src.loop = loop;
-        gain.gain.value = STING_GAIN;
-        src.connect(gain);
-        const panner = this._connectSpatial(ctx, gain, this._out(group), spatial, pan);
-        src.onended = () => {
-          if (this.stingLoops.get(id) === cur && !loop) this.stingLoops.delete(id);
-          try { gain.disconnect(); panner?.disconnect(); } catch { /* ignore */ }
-        };
-        src.start();
-        cur.node = { src, gain, panner };
-      } catch { this.stingLoops.delete(id); }
+      const bankKey = resolvedPoolId || `loop:${id}`;
+      const existing = this.stingVoices.get(bankKey) || [];
+      const limit = pool?.maxSoundAllowed > 0 ? pool.maxSoundAllowed : Infinity;
+      if (existing.length >= limit) {
+        if (!pool?.popOldest) {
+          if (this.stingLoops.get(id) === cur) this.stingLoops.delete(id);
+          return;
+        }
+        existing[0].pop();
+      }
+      const path = unhashedUrl(url).replace(/^\/assets\/audio\/sfx\//, '');
+      const sound = pool?.sounds?.[path];
+      const lo = sound?.minPitch > 0 ? sound.minPitch : 1;
+      const hi = sound?.maxPitch >= lo ? sound.maxPitch : lo;
+      const rate = lo + (hi - lo) * Math.max(0, Math.min(1, this.random()));
+      const hasSoundVol = sound?.minVolume != null && sound?.maxVolume != null;
+      const effVol = hasSoundVol
+        ? Math.max(0, Math.min(1, baseVolume * soundVolume(sound, this.random())))
+        : Math.max(0, Math.min(1, volume));
+      cur.voice = this._admitBattleVoice({
+        ctx,
+        url,
+        buf,
+        rate,
+        effVol,
+        group: pool?.group ?? group ?? null,
+        spatial: !!(pool?.spatial ?? spatial),
+        pan,
+        bankMap: this.stingVoices,
+        bankKey,
+        loop,
+        onHandle: (h) => { cur.node = h; },
+        onDead: () => { if (this.stingLoops.get(id) === cur) this.stingLoops.delete(id); },
+      });
     }, () => { if (this.stingLoops.get(id) === cur) this.stingLoops.delete(id); });
   }
 
-  /** Stop unit `id`'s held loop (null: every unit's) over STING_LOOP_FADE_S. */
-  _stopStingLoop(id) {
+  /** Stop unit `id`'s held loop (null: every unit's) over its official stop fade (default STING_LOOP_FADE_S). */
+  _stopStingLoop(id, { promote = true } = {}) {
     const all = id == null;
     for (const [k, cur] of [...this.stingLoops]) {
       if (!all && k !== id) continue;
       this.stingLoops.delete(k);
-      const n = cur.node;
-      if (!n || !this.ctx) continue;
-      try {
-        const t = this.ctx.currentTime;
-        n.gain.gain.cancelScheduledValues(t);
-        n.gain.gain.setValueAtTime(n.gain.gain.value, t);
-        n.gain.gain.linearRampToValueAtTime(0, t + STING_LOOP_FADE_S);
-        n.src.stop(t + STING_LOOP_FADE_S + 0.02);
-      } catch { /* ignore */ }
+      if (cur.voice) {
+        this._killVoice(cur.voice, { fade: true, fadeS: cur.fadeS, promote });
+      }
     }
   }
 
@@ -2049,6 +2084,24 @@ export class AudioManager {
     if (typeof bondId === 'string' && bondId && Number.isFinite(add) && add > 0) this.sfx('bondUp', { volume: 0.7, scope });
   }
 
+  /** Apply the active MainMixer snapshot (battle pause `AllLowpass` overrides stack; else top of `snapshotStack` or `Default`). */
+  _applyActiveSnapshot(duration = 0.1) {
+    if (this.battlePaused) {
+      this.mixer?.transitionToSnapshot?.('AllLowpass', duration);
+      return;
+    }
+    const top = this.snapshotStack.length > 0 ? SNAPSHOT_HOOKS[this.snapshotStack.at(-1)] : null;
+    this.mixer?.transitionToSnapshot?.(top ? top.snapshot : 'Default', duration);
+  }
+
+  /** Transition between `AllLowpass` (battle paused) and active gameplay snapshot (`AllLowpass_Reverb` / `Default`). */
+  setBattlePaused(paused) {
+    const next = !!paused;
+    if (next === this.battlePaused) return;
+    this.battlePaused = next;
+    this._applyActiveSnapshot(0.1);
+  }
+
   /** Push `bankId` onto the active SnapshotBank stack and transition MainMixer to its target snapshot. */
   _snapshotEnter(bankId) {
     const hook = bankId ? SNAPSHOT_HOOKS[bankId] : null;
@@ -2057,7 +2110,7 @@ export class AudioManager {
     const idx = this.snapshotStack.indexOf(bankId);
     if (idx >= 0) this.snapshotStack.splice(idx, 1);
     this.snapshotStack.push(bankId);
-    this.mixer?.transitionToSnapshot?.(hook.snapshot, hook.duration);
+    this._applyActiveSnapshot(hook.duration);
     return { bankId, gen: this.snapshotGen };
   }
 
@@ -2075,17 +2128,16 @@ export class AudioManager {
     this.snapshotCounts.delete(bankId);
     const idx = this.snapshotStack.indexOf(bankId);
     if (idx >= 0) this.snapshotStack.splice(idx, 1);
-    const top = this.snapshotStack.length > 0 ? SNAPSHOT_HOOKS[this.snapshotStack.at(-1)] : null;
-    this.mixer?.transitionToSnapshot?.(top ? top.snapshot : 'Default', hook.duration);
+    this._applyActiveSnapshot(hook.duration);
   }
 
-  /** Clear all active SnapshotBank hooks (field exit / stopPoolSounds) and smoothly revert to Default. */
+  /** Clear all active SnapshotBank hooks (field exit / stopPoolSounds) and smoothly revert unless paused. */
   _snapshotReset() {
     this.snapshotGen += 1;
     const hadActive = this.snapshotStack.length > 0;
     this.snapshotStack.length = 0;
     this.snapshotCounts.clear();
-    if (hadActive) this.mixer?.transitionToSnapshot?.('Default', 0.1);
+    if (hadActive) this._applyActiveSnapshot(0.1);
   }
 
   /**
@@ -2221,13 +2273,15 @@ export class AudioManager {
     load.clear();
   }
 
-  /** Current playback offset (audio buffer seconds) of a BattleVoice. */
+  /** Current playback offset (audio buffer seconds) of a BattleVoice, wrapping modulo duration for loops. */
   _voiceOffset(v, t = v.ctx?.currentTime ?? 0) {
-    return Math.max(0, (t - v.startedAt) * v.rate);
+    const elapsed = Math.max(0, (t - v.startedAt) * v.rate);
+    return v.loop && v.duration > 0 ? elapsed % v.duration : elapsed;
   }
 
-  /** Remaining playback duration (real seconds) of a BattleVoice. */
+  /** Remaining playback duration (real seconds) of a BattleVoice (Infinity for loops). */
   _voiceRemainingRealS(v, t = v.ctx?.currentTime ?? 0) {
+    if (v.loop) return Infinity;
     return (v.duration - this._voiceOffset(v, t)) / v.rate;
   }
 
@@ -2246,10 +2300,10 @@ export class AudioManager {
   }
 
   /**
-   * Release a BattleVoice's real Web Audio node and limiter slot immediately, optionally fading out over POP_FADE_S.
+   * Release a BattleVoice's real Web Audio node and limiter slot immediately, optionally fading out over `fadeS`.
    * Assigns a disconnect-only `onended` handler before stopping so mock synchronous `onended` never re-enters `_killVoice`.
    */
-  _detachVoiceNode(v, fade = false) {
+  _detachVoiceNode(v, fade = false, fadeS = POP_FADE_S) {
     const handle = v.handle;
     v.handle = null;
     if (handle?.timer != null) clearTimeout(handle.timer);
@@ -2267,7 +2321,7 @@ export class AudioManager {
     };
     if (handle.src) handle.src.onended = disconnectHandle;
     if (fade) {
-      if (!fadeOut(v.ctx, handle.src, handle.gain)) {
+      if (!fadeOut(v.ctx, handle.src, handle.gain, fadeS)) {
         try { handle.src?.stop(); } catch { /* already ended */ }
         disconnectHandle();
       }
@@ -2278,7 +2332,7 @@ export class AudioManager {
   }
 
   /** Terminate a BattleVoice cleanly whether real or virtual; promotes a waiting virtual voice unless suppressed. */
-  _killVoice(v, { fade = false, promote = true } = {}) {
+  _killVoice(v, { fade = false, fadeS = POP_FADE_S, promote = true } = {}) {
     if (v.dead) return;
     v.dead = true;
     if (v.virtualTimer != null) {
@@ -2286,6 +2340,7 @@ export class AudioManager {
       v.virtualTimer = null;
     }
     this._removeFromBank(v);
+    try { v.onDead?.(); } catch { /* ignore */ }
     if (v.snapshotToken) {
       const tok = v.snapshotToken;
       v.snapshotToken = null;
@@ -2297,7 +2352,7 @@ export class AudioManager {
       this.virtualVoices.delete(v);
     }
     if (v.handle || wasReal) {
-      this._detachVoiceNode(v, fade);
+      this._detachVoiceNode(v, fade, fadeS);
     }
     if (wasReal && promote) {
       this._promoteVirtual();
@@ -2314,13 +2369,15 @@ export class AudioManager {
   /** Track a voice in the silent virtual voice pool until it expires or a real slot frees up. */
   _parkVirtual(v) {
     const rem = this._voiceRemainingRealS(v);
-    if (v.dead || !(rem > POP_FADE_S)) {
+    if (v.dead || (!v.loop && !(rem > POP_FADE_S))) {
       this._killVoice(v, { fade: false, promote: false });
       return;
     }
     v.isVirtual = true;
     this.virtualVoices.add(v);
-    v.virtualTimer = setTimeout(() => this._killVoice(v, { fade: false, promote: false }), rem * 1000 + 250);
+    if (!v.loop && Number.isFinite(rem)) {
+      v.virtualTimer = setTimeout(() => this._killVoice(v, { fade: false, promote: false }), rem * 1000 + 250);
+    }
     if (this.virtualVoices.size > MAX_VIRTUAL_VOICES) {
       const t = v.ctx?.currentTime ?? 0;
       let worst = null;
@@ -2345,6 +2402,7 @@ export class AudioManager {
       const src = ctx.createBufferSource();
       const gain = ctx.createGain();
       src.buffer = v.buf;
+      if (v.loop) src.loop = true;
       src.playbackRate.value = v.rate;
       const targetGain = v.effVol * spatialGain(v.spatial, v.buf.numberOfChannels);
       if (fadeIn && gain.gain.setValueAtTime && gain.gain.linearRampToValueAtTime) {
@@ -2360,6 +2418,7 @@ export class AudioManager {
       v.handle = handle;
       v.isReal = true;
       this.realVoices.add(v);
+      v.onHandle?.(handle);
       const onNaturalEnd = () => {
         if (v.handle !== handle) return;
         this._killVoice(v, { fade: false, promote: true });
@@ -2367,8 +2426,10 @@ export class AudioManager {
       src.onended = onNaturalEnd;
       if (offset > 0) src.start(ctx.currentTime, offset);
       else src.start(ctx.currentTime);
-      const remMs = Math.max(0, (v.duration - offset) / v.rate * 1000) + 250;
-      handle.timer = setTimeout(onNaturalEnd, remMs);
+      if (!v.loop) {
+        const remMs = Math.max(0, (v.duration - offset) / v.rate * 1000) + 250;
+        handle.timer = setTimeout(onNaturalEnd, remMs);
+      }
       return true;
     } catch {
       if (!v.isReal) {
@@ -2387,7 +2448,7 @@ export class AudioManager {
       let best = null;
       let bestScore = -Infinity;
       for (const v of [...this.virtualVoices]) {
-        if (v.dead || v.ctx !== this.ctx || !(this._voiceRemainingRealS(v, t) > POP_FADE_S)) {
+        if (v.dead || v.ctx !== this.ctx || (!v.loop && !(this._voiceRemainingRealS(v, t) > POP_FADE_S))) {
           this._killVoice(v, { fade: false, promote: false });
           continue;
         }
@@ -2413,11 +2474,11 @@ export class AudioManager {
   }
 
   /**
-   * Admit a pool-backed or bank-backed battle SFX into the unified 32-real / 512-virtual voice pool.
+   * Admit a pool-backed, bank-backed, or looping battle SFX into the unified 32-real / 512-virtual voice pool.
    * When all 32 hardware slots are full, compares audibility (envelope * busGain * effVol): louder/newer
    * incoming voices demote the quietest/oldest real voice to virtual; quieter ones start virtual directly.
    */
-  _admitBattleVoice({ ctx, url, buf, rate, effVol, group, spatial, pan, bankMap, bankKey, unitKey = null }) {
+  _admitBattleVoice({ ctx, url, buf, rate, effVol, group, spatial, pan, bankMap, bankKey, unitKey = null, loop = false, onHandle = null, onDead = null }) {
     const v = {
       ctx,
       url,
@@ -2429,6 +2490,9 @@ export class AudioManager {
       pan,
       bankMap,
       bankKey,
+      loop: !!loop,
+      onHandle,
+      onDead,
       startedAt: ctx.currentTime ?? 0,
       seq: ++this.voiceSeq,
       duration: buf.duration || 0,
@@ -2453,7 +2517,7 @@ export class AudioManager {
       } else {
         this._killVoice(v, { fade: false, promote: false });
       }
-      return;
+      return v;
     }
 
     const t = v.startedAt;
@@ -2476,13 +2540,14 @@ export class AudioManager {
         this._killVoice(v, { fade: false, promote: false });
         this._promoteVirtual();
       }
-      return;
+      return v;
     }
 
     this._parkVirtual(v);
     if (v.isVirtual && !v.dead) {
       v.snapshotToken = this._snapshotEnter(bankKey);
     }
+    return v;
   }
 
   /** Admit only playing instances. Official pool limits (`maxSoundAllowed`, 0 = unlimited; `popOldest`) + unified 32/512 virtualization govern admission without 160 ms / 45 ms gaps. */
@@ -2522,16 +2587,17 @@ export class AudioManager {
     // Keep empty loads subscribed: clearing this map would attach more handlers to the same stalled promise next field.
     for (const load of this.poolLoads.values()) load.clear();
     for (const v of [...this.virtualVoices]) this._killVoice(v, { fade: false, promote: false });
+    this._stopStingLoop(null, { promote: false });
     for (const voices of this.poolVoices.values()) for (const voice of [...voices]) voice.stop();
     // (fork) the skills' stings and held loops belong to the same battle
     this.stingField++;
     for (const voices of this.stingVoices.values()) for (const voice of [...voices]) voice.stop();
-    this._stopStingLoop(null);
     this._snapshotReset();
   }
 
   /** End the field's sounds, including operator lines and prep landings still loading. UI/BGM/bond cues are separate. */
   stopFieldSounds() {
+    this.setBattlePaused(false);
     this.stopPoolSounds();
     this._stopVoice();
     for (const voice of [...this.landVoices]) this._stopLanding(voice);
@@ -2708,7 +2774,23 @@ export class AudioManager {
       // (fork) its mixer group: an attack / hit's is in its pool; a skill's in skillGroups, a die / born's in groups
       const group = kind === 'skill' && typeof own === 'string' ? u?.skillGroups?.[skillIndex] : u?.groups?.[kind];
       const resolvedPan = pan ?? this._panOf(unitId);
-      this._play(this._variant(url, poolId), { volume: unitGain(UNIT_BASE_GAIN, mix), baseVolume: UNIT_BASE_GAIN, limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, pan: resolvedPan });
+      const baseVol = unitGain(UNIT_BASE_GAIN, mix);
+      const playUrl = this._variant(url, poolId);
+      if (kind === 'skill' && (pool?.loop === true || (poolId && SKILL_LOOP_BANKS[poolId] != null))) {
+        const fadeS = pool?.stopFade ?? SKILL_LOOP_BANKS[poolId] ?? STING_LOOP_FADE_S;
+        this._stingLoop(unitId, playUrl, group ?? pool?.group ?? null, {
+          loop: true,
+          spatial: !!pool?.spatial,
+          pan: resolvedPan,
+          fadeS,
+          pool,
+          poolId,
+          volume: baseVol,
+          baseVolume: UNIT_BASE_GAIN,
+        });
+        return true;
+      }
+      this._play(playUrl, { volume: baseVol, baseVolume: UNIT_BASE_GAIN, limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, pan: resolvedPan });
       const also = kind === 'hit' ? (typeof mode === 'string' ? null : u?.hitNext)
         : kind !== 'attack' ? null : typeof mode === 'string' ? u?.attackAlso?.[skillIndex] : u?.attackNext;
       const alsoKey = `${unitId}:${kind === 'hit' ? 'hitAlso' : 'attackAlso'}`, at = typeof performance !== 'undefined' ? performance.now() : Date.now();

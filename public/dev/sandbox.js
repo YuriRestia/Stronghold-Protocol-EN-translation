@@ -1146,6 +1146,7 @@ async function main() {
     paused = !!on && inBattle();
     if (runner) runner.setPaused(paused);
     view.setFrozen?.(paused);
+    audio.setBattlePaused?.(paused);
     renderControls();
   };
   // ---- the boss field's camera (the match's ‹ › pill, battle/observe.js layerCamera): own half / whole field / partner's
@@ -1485,6 +1486,7 @@ async function main() {
     sb.runner = runner;
     paused = false;
     view.setFrozen?.(false);
+    audio.setBattlePaused?.(false);
     battleOver = false;
     setFightButton();
     $('fight').disabled = true;   // (until the battle has started)
@@ -1498,7 +1500,7 @@ async function main() {
     // Resume. The lead-in also draws what starts in that last second.
     // (`lead`: a longer lead-in, `stopWhen`: it ends early — a marker found to the tick, jumpTo)
     const land = at != null ? Math.max(1, at - Math.max(30, Math.round(lead) || 0)) : null;
-    if (at != null) { runner.setPaused(true); paused = true; view.setFrozen?.(true); }
+    if (at != null) { runner.setPaused(true); paused = true; view.setFrozen?.(true); audio.setBattlePaused?.(true); }
     tlSetup(spec);
     tl.snapTick = null;
     try {
