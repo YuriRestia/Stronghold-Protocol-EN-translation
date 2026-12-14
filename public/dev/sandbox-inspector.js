@@ -483,7 +483,8 @@ function el(tag, attrs = null, ...children) {
 function svgEl(tag, attrs = {}) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+    if (v === undefined || v === null) continue;
+    node.setAttribute(k === 'className' ? 'class' : k, String(v));
   }
   return node;
 }
@@ -597,6 +598,8 @@ export function createSandboxInspector({
     pickMenuOpen: false,
     pickMenuItems: [],
     pickMenuPos: { x: 0, y: 0 },
+    rightDownPos: null,
+    labelHoverItem: null,
     cursorX: 0,
     cursorY: 0,
     traceMode: 'all',          // 'all' | 'sim' | 'audio' | 'dropped' | 'unit'
@@ -670,7 +673,7 @@ export function createSandboxInspector({
   pickBarEl.append(
     el('label', null, pickScopeChk, 'Selected Unit'),
     pickPauseBtn,
-    el('span', { className: 'sbi-pick-hint' }, 'Click: Layers · Ctrl+Wheel/Tab: Cycle · Wheel: Zoom · M: Mute · Esc: Done'),
+    el('span', { className: 'sbi-pick-hint' }, 'Click: Select · Right/Ctrl+Click: Layers · Ctrl+Wheel/Tab: Cycle · Wheel: Zoom · M: Mute · Esc: Done'),
   );
 
   const pickMenuEl = el('div', { className: 'sbi-pick-menu', hidden: true });
@@ -848,11 +851,11 @@ export function createSandboxInspector({
   const onHierPointerMove = () => { state.suppressHoverUntil = 0; };
   const onCardLeave = () => {
     cancelHoverClear();
-    if (!state.pickerActive && state.hoveredNode) clearHoverPreview();
+    if (!state.pickerActive && !state.labelHoverItem && state.hoveredNode) clearHoverPreview();
   };
   const onHierScroll = () => {
     cancelHoverClear();
-    if (!state.pickerActive && state.hoveredNode) clearHoverPreview();
+    if (!state.pickerActive && !state.labelHoverItem && state.hoveredNode) clearHoverPreview();
   };
   const onPickMenuLeave = () => {
     cancelHoverClear();
@@ -945,9 +948,15 @@ export function createSandboxInspector({
 
   function onGlobalKeyDown(e) {
     if (state.destroyed || !state.open || state.pickerActive) return;
-    if (e.key === 'Escape' && (state.selectedNode || state.dimNonSelected)) {
-      if (document.body.classList?.contains?.('sb-hud-hidden')) return;
-      deselectNode();
+    if (e.key === 'Escape') {
+      if (state.pickMenuOpen) {
+        closePickMenu();
+        return;
+      }
+      if (state.selectedNode || state.dimNonSelected) {
+        if (document.body.classList?.contains?.('sb-hud-hidden')) return;
+        deselectNode();
+      }
     }
   }
   window.addEventListener('keydown', onGlobalKeyDown);
@@ -969,10 +978,10 @@ export function createSandboxInspector({
         svgEl('polygon', {
           points: pts.join(' '),
           fill: color,
-          'fill-opacity': '0.09',
+          'fill-opacity': '0.14',
           stroke: color,
-          'stroke-width': '1.25',
-          'stroke-opacity': '0.9',
+          'stroke-width': '2',
+          'stroke-opacity': '0.96',
         }),
       );
     } else if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
@@ -985,8 +994,8 @@ export function createSandboxInspector({
           points: pts.join(' '),
           fill: 'none',
           stroke: color,
-          'stroke-width': '1.75',
-          'stroke-opacity': '0.9',
+          'stroke-width': '2.2',
+          'stroke-opacity': '0.96',
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
         }),
@@ -1001,10 +1010,10 @@ export function createSandboxInspector({
             cy: pt.y.toFixed(1),
             r: rad.toFixed(1),
             fill: color,
-            'fill-opacity': '0.16',
+            'fill-opacity': '0.2',
             stroke: color,
-            'stroke-width': '1.2',
-            'stroke-opacity': '0.9',
+            'stroke-width': '1.6',
+            'stroke-opacity': '0.96',
           }),
         );
       }
@@ -1146,16 +1155,16 @@ export function createSandboxInspector({
     cancelHoverClear();
     state.hoverClearTimer = setTimeout(() => {
       state.hoverClearTimer = 0;
-      clearHoverPreview();
+      if (!state.labelHoverItem) clearHoverPreview();
     }, 28);
   }
 
   function clearHoverPreview() {
     cancelHoverClear();
     state.hoveredNode = null;
-    if (!state.pickerActive) {
+    if (!state.pickerActive && !state.labelHoverItem) {
       svgOverlay.replaceChildren();
-      overlayEl.hidden = true;
+      overlayEl.hidden = !state.pickMenuOpen;
     }
     applySpotlight();
   }
@@ -1182,6 +1191,11 @@ export function createSandboxInspector({
     state.pickMenuItems = [];
     pickMenuEl.hidden = true;
     pickMenuEl.replaceChildren();
+    if (!state.pickerActive && !state.labelHoverItem) {
+      state.hoveredNode = null;
+      svgOverlay.replaceChildren();
+      applySpotlight();
+    }
     renderOverlay();
   }
 
@@ -1301,6 +1315,7 @@ export function createSandboxInspector({
 
   function onPickerMove(e) {
     if (!state.pickerActive || state.destroyed || state.pickMenuOpen) return;
+    cancelHoverClear();
     state.cursorX = e.clientX;
     state.cursorY = e.clientY;
     const api = inspect();
@@ -1469,8 +1484,13 @@ export function createSandboxInspector({
   }
 
   function onPickerPointerDown(e) {
-    if (!state.pickerActive || state.destroyed || e.button !== 0) return;
+    if (!state.pickerActive || state.destroyed) return;
     if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) return;
+    if (e.button === 2) {
+      state.rightDownPos = { x: e.clientX, y: e.clientY };
+      return;
+    }
+    if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
   }
@@ -1490,13 +1510,29 @@ export function createSandboxInspector({
       togglePicker(false);
       return;
     }
-    if (stack.length > 1 && !state.pickCycled) {
+    if (e.ctrlKey || e.metaKey) {
       openPickMenu(stack, e.clientX, e.clientY);
       return;
     }
     const chosen = stack[state.pickIndex] || stack[0] || null;
     togglePicker(false);
     if (chosen) commitPickedItem(chosen);
+  }
+
+  function onPickerContextMenu(e) {
+    if (!state.pickerActive || state.destroyed) return;
+    if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) return;
+    const dragged = state.rightDownPos && Math.hypot(e.clientX - state.rightDownPos.x, e.clientY - state.rightDownPos.y) >= 5;
+    state.rightDownPos = null;
+    if (dragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const api = inspect();
+    const stack = api?.pickAt?.(e.clientX, e.clientY, currentPickOpts()) || state.pickStack;
+    if (!stack.length) return;
+    state.pickStack = stack;
+    state.pickIndex = clamp(state.pickIndex, 0, stack.length - 1);
+    openPickMenu(stack, e.clientX, e.clientY);
   }
 
   function bindPickerListeners(on) {
@@ -1506,6 +1542,98 @@ export function createSandboxInspector({
     window[fn]('keydown', onPickerKeyDown, true);
     window[fn]('pointerdown', onPickerPointerDown, true);
     window[fn]('click', onPickerClick, true);
+    window[fn]('contextmenu', onPickerContextMenu, true);
+  }
+
+  // ---- Interactive Wireframe Name Tag Hover & Click (outside Pick mode) -------------------
+
+  function clearLabelHover() {
+    if (!state.labelHoverItem) return;
+    state.labelHoverItem = null;
+    document.body.classList?.remove?.('sbi-label-hover');
+    if (!state.pickerActive) {
+      state.hoveredNode = null;
+      svgOverlay.replaceChildren();
+      overlayEl.hidden = !state.pickMenuOpen;
+      applySpotlight();
+    }
+  }
+
+  function onLabelPointerMove(e) {
+    if (!state.open || state.pickerActive || state.pickMenuOpen || state.destroyed) return;
+    if (e.target && e.target.closest?.('.sbi-card, .sbi-pick-bar, .sbi-pick-menu, .sb, #sb-ui, .sbp-back')) {
+      clearLabelHover();
+      return;
+    }
+    const api = inspect();
+    if (!api?.getOverlays?.()?.wireframe || !api?.labelAt) {
+      clearLabelHover();
+      return;
+    }
+    const hit = api.labelAt(e.clientX, e.clientY);
+    if (!hit) {
+      clearLabelHover();
+      return;
+    }
+    cancelHoverClear();
+    state.cursorX = e.clientX;
+    state.cursorY = e.clientY;
+    const targetKeyOf = (it) => (it ? (it.id || nodeKeyForTarget(targetFromPickItem(it)) || '') : '');
+    const prevKey = targetKeyOf(state.labelHoverItem);
+    const nextKey = targetKeyOf(hit);
+    state.labelHoverItem = hit;
+    state.hoveredNode = targetFromPickItem(hit);
+    document.body.classList?.add?.('sbi-label-hover');
+    overlayEl.hidden = Boolean(isHudHidden?.());
+    drawReticleForItem(hit);
+    if (prevKey !== nextKey) applySpotlight();
+  }
+
+  function onLabelPointerDown(e) {
+    if (!state.open || state.pickerActive || state.destroyed || e.button !== 0) return;
+    if (e.target && e.target.closest?.('.sbi-card, .sbi-pick-bar, .sbi-pick-menu, .sb, #sb-ui, .sbp-back')) return;
+    if (state.pickMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const api = inspect();
+    if (!api?.getOverlays?.()?.wireframe || !api?.labelAt) return;
+    const hit = api.labelAt(e.clientX, e.clientY);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function onLabelClick(e) {
+    if (!state.open || state.pickerActive || state.destroyed || e.button !== 0) return;
+    if (e.target && e.target.closest?.('.sbi-card, .sbi-pick-bar, .sbi-pick-menu, .sb, #sb-ui, .sbp-back')) return;
+    if (state.pickMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closePickMenu();
+      return;
+    }
+    const api = inspect();
+    if (!api?.getOverlays?.()?.wireframe || !api?.labelAt) return;
+    const hit = api.labelAt(e.clientX, e.clientY);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearLabelHover();
+    if (e.ctrlKey || e.metaKey) {
+      const stack = api.pickAt?.(e.clientX, e.clientY) || [hit];
+      openPickMenu(stack.length ? stack : [hit], e.clientX, e.clientY);
+      return;
+    }
+    commitPickedItem(hit);
+  }
+
+  function bindLabelListeners(on) {
+    const fn = on ? 'addEventListener' : 'removeEventListener';
+    window[fn]('pointermove', onLabelPointerMove, true);
+    window[fn]('pointerdown', onLabelPointerDown, true);
+    window[fn]('click', onLabelClick, true);
   }
 
   // ---- Render Helpers: Scene Bar & Telemetry -----------------------------------------------
@@ -2905,6 +3033,7 @@ export function createSandboxInspector({
     const api = inspect();
     api?.setEnabled?.(true);
     attachTraceSubscription();
+    bindLabelListeners(true);
     startRefreshTimer();
     onOpenChange?.(true);
     refresh({ force: true });
@@ -2916,6 +3045,8 @@ export function createSandboxInspector({
     cardEl.hidden = true;
     stopRefreshTimer();
     if (state.pickerActive) togglePicker(false);
+    bindLabelListeners(false);
+    clearLabelHover();
     closePickMenu();
     clearHoverPreview();
     if (state.dimNonSelected || state.isolatedSaved) {
@@ -2945,15 +3076,18 @@ export function createSandboxInspector({
 
     const api = inspect();
     if (next) {
+      clearLabelHover();
       api?.setEnabled?.(true);
       api?.setPicker?.(true);
       state.pickStack = [];
       state.pickIndex = 0;
       state.pickCycled = false;
+      state.rightDownPos = null;
       closePickMenu();
       bindPickerListeners(true);
     } else {
       bindPickerListeners(false);
+      state.rightDownPos = null;
       closePickMenu();
       api?.setPicker?.(false);
       state.pickStack = [];
@@ -3026,6 +3160,8 @@ export function createSandboxInspector({
     window.removeEventListener('pointerup', onWindowPointerUp, true);
     window.removeEventListener('pointercancel', onWindowPointerUp, true);
     window.removeEventListener('keydown', onGlobalKeyDown);
+    bindLabelListeners(false);
+    clearLabelHover();
     bindPickerListeners(false);
     detachTraceSubscription();
     const api = inspect();

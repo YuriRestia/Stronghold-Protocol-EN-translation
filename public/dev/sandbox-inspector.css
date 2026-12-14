@@ -12,6 +12,10 @@
   display: none !important;
 }
 
+.sbi-label-hover #field {
+  cursor: pointer;
+}
+
 /* ---- Full-bleed Hover Picker & Reticle Overlay ----------------------------------------- */
 .sbi-overlay {
   position: fixed;

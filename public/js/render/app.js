@@ -416,6 +416,33 @@ export function vfxHitArea(item) {
   return Math.max(1, (item.rect?.width || 0) * (item.rect?.height || 0));
 }
 
+const INTERACTIVE_LABEL_KINDS = new Set(['spine', 'vfx', 'vfx-node']);
+
+/**
+ * Hit-test interactive placed wireframe overlay labels (canvas-local px).
+ * Skips non-interactive tile/mount labels and respects optional `kindFilter` / `unitKey`.
+ */
+export function findOverlayLabelAt(labels, lx, ly, opts = {}) {
+  if (!Array.isArray(labels) || !labels.length || !Number.isFinite(lx) || !Number.isFinite(ly)) {
+    return null;
+  }
+  const kindFilter = opts?.kindFilter === 'vfx' || opts?.kindFilter === 'spine' ? opts.kindFilter : 'all';
+  const unitKey = opts?.unitKey != null ? String(opts.unitKey) : null;
+  for (let i = 0; i < labels.length; i++) {
+    const p = labels[i];
+    if (!p || !p.meta || !INTERACTIVE_LABEL_KINDS.has(p.kind)) continue;
+    if (lx < p.left - 2 || lx > p.right + 2 || ly < p.top - 2 || ly > p.bottom + 2) continue;
+    if (kindFilter !== 'all' && p.meta.kind !== kindFilter) continue;
+    if (unitKey != null) {
+      const mKey = p.meta.unitKey != null ? String(p.meta.unitKey) : null;
+      const mId = p.meta.unitId != null ? String(p.meta.unitId) : null;
+      if (mKey !== unitKey && mId !== unitKey) continue;
+    }
+    return p;
+  }
+  return null;
+}
+
 /**
  * Create the battlefield view inside `host` (an element sized by CSS; the canvas fills it).
  * @param {HTMLElement} host
@@ -2845,6 +2872,14 @@ export async function createFieldView(host, options = {}) {
     return null;
   };
 
+  /** Target whose wireframe outline & name pill should highlight regardless of canvas alpha dimming. */
+  const activeOverlayHighlight = () => {
+    if (!inspectSpotlight) return null;
+    if (inspectSpotlight.hovered) return inspectSpotlight.hovered;
+    if (inspectSpotlight.selected) return inspectSpotlight.selected;
+    return null;
+  };
+
   const unitSpotlightFactor = (key, v, target = activeSpotlightTarget()) => {
     if (!target) return 1;
     const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
@@ -3093,31 +3128,46 @@ export async function createFieldView(host, options = {}) {
 
     if (inspectOverlays.wireframe) {
       if (ofx.effects.length) ofx.ensurePickItems(app.renderer);
-      const spotTarget = activeSpotlightTarget();
-      const spotSpineView = spotTarget?.kind === 'spine' && spotTarget.unitKey != null
-        ? resolveUnit(spotTarget.unitKey)?.view || null
+      const wireSpot = activeOverlayHighlight();
+      const spotSpineView = wireSpot?.kind === 'spine' && wireSpot.unitKey != null
+        ? resolveUnit(wireSpot.unitKey)?.view || null
         : null;
-      const spineTargets = scopeResolved ? [scopeResolved.view] : [...views.values()];
-      for (const v of spineTargets) {
+      const spineTargets = scopeResolved ? [[scopeResolved.key, scopeResolved.view]] : [...views.entries()];
+      const spotDraws = [];
+      const normalSpineAlpha = wireSpot ? 0.30 : 0.55;
+      const normalVfxAlpha = wireSpot ? 0.34 : 0.55;
+
+      for (const [unitKey, v] of spineTargets) {
         if (!v?.actor?.spine || v.root?.visible === false) continue;
+        const unitName = displayNameOf(v.info) || String(unitKey);
         for (const s of v.actor.slotScreenPolys(rect)) {
           const poly = s.poly;
           if (!poly || poly.length < 6) continue;
           const isSpot = !!(
-            spotTarget?.kind === 'spine'
-            && Number.isInteger(spotTarget.slotIndex)
-            && spotTarget.slotIndex === s.slotIndex
+            wireSpot?.kind === 'spine'
+            && Number.isInteger(wireSpot.slotIndex)
+            && wireSpot.slotIndex === s.slotIndex
             && (!spotSpineView || spotSpineView === v)
           );
-          g.lineStyle(isSpot ? 1.6 : 1, isSpot ? 0xe0f2ff : 0x9fd4ff, isSpot ? 0.95 : 0.55);
-          g.moveTo(poly[0] - rect.left, poly[1] - rect.top);
-          for (let i = 2; i < poly.length; i += 2) {
-            g.lineTo(poly[i] - rect.left, poly[i + 1] - rect.top);
+          const drawPoly = (strokeW, color, alpha, fillAlpha = 0) => {
+            g.lineStyle(strokeW, color, alpha);
+            if (fillAlpha > 0) g.beginFill(0x9fd4ff, fillAlpha);
+            g.moveTo(poly[0] - rect.left, poly[1] - rect.top);
+            for (let i = 2; i < poly.length; i += 2) {
+              g.lineTo(poly[i] - rect.left, poly[i + 1] - rect.top);
+            }
+            g.lineTo(poly[0] - rect.left, poly[1] - rect.top);
+            if (fillAlpha > 0) g.endFill();
+          };
+          if (isSpot) {
+            spotDraws.push(() => drawPoly(2.2, 0xe6f4ff, 1.0, 0.14));
+          } else {
+            drawPoly(1, 0x9fd4ff, normalSpineAlpha, 0);
           }
-          g.lineTo(poly[0] - rect.left, poly[1] - rect.top);
           const sw = s.rect?.width || 0;
           const sh = s.rect?.height || 0;
-          if (isSpot || (sw >= 22 && sh >= 14)) {
+          const spineVisibleNorm = sw >= 22 && sh >= 14;
+          if (isSpot || spineVisibleNorm) {
             const cx = Number.isFinite(s.rect?.left) ? (s.rect.left + sw * 0.5 - rect.left) : ((s.pivot?.x || 0) - rect.left);
             const cy = Number.isFinite(s.rect?.top) ? (s.rect.top + sh * 0.5 - rect.top) : ((s.pivot?.y || 0) - rect.top);
             const text = shortOverlayLabel(s.slotName || `slot#${s.slotIndex}`, 20);
@@ -3126,13 +3176,35 @@ export async function createFieldView(host, options = {}) {
                 text,
                 ax: cx,
                 ay: cy,
-                color: isSpot ? 0xe0f2ff : 0x9fd4ff,
-                priority: isSpot ? 105 : 30 + Math.min(25, Math.sqrt(sw * sh) * 0.25),
-                maxNudge: isSpot ? 54 : 26,
+                color: isSpot ? 0xe6f4ff : 0x9fd4ff,
+                // Keep layout priority & nudge invariant for already-visible tags so hovering them never teleports the pill away.
+                priority: spineVisibleNorm ? (30 + Math.min(25, Math.sqrt(sw * sh) * 0.25)) : 108,
+                maxNudge: spineVisibleNorm ? 26 : 54,
                 pillBg: true,
                 drawLeader: true,
                 preferCenter: true,
                 kind: 'spine',
+                meta: {
+                  kind: 'spine',
+                  id: `spine:${unitKey}:${s.slotIndex}`,
+                  label: `${unitName}/${s.slotName}`,
+                  role: 'spine',
+                  part: null,
+                  particles: 0,
+                  unitKey,
+                  unitId: v.id ?? null,
+                  unitName,
+                  slotIndex: s.slotIndex,
+                  slotName: s.slotName,
+                  layer: 0,
+                  order: s.drawIndex,
+                  queue: null,
+                  rect: s.rect,
+                  pivot: s.pivot,
+                  poly: s.poly,
+                  coordsAreClient: true,
+                  isHighlight: isSpot,
+                },
               });
             }
           }
@@ -3144,50 +3216,105 @@ export async function createFieldView(host, options = {}) {
       const scopeId = scopeResolved ? (scopeResolved.view?.id ?? scopeResolved.key) : null;
       const seenFx = new Set();
       const vfxGroups = [];
+      const seenVfxNodeLabels = [];
       for (const item of ofx.pickItems) {
         const owns = scopeResolved == null
           || item.effect?.owner === scopeResolved.view
           || (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId)));
         if (!owns) continue;
-        const isSpot = spotTarget?.kind === 'vfx' && spotTarget.effectId === item.effectId
-          && (spotTarget.nodeIndex == null || spotTarget.nodeIndex === item.nodeIndex);
+        const isSpot = wireSpot?.kind === 'vfx' && wireSpot.effectId === item.effectId
+          && (wireSpot.nodeIndex == null || wireSpot.nodeIndex === item.nodeIndex);
         const col = (item.role === 'projectile' || item.role === 'hit') ? 0xf6a329 : 0x4ed8af;
-        let drewGeom = false;
-        if (Array.isArray(item.poly) && item.poly.length >= 6) {
-          drewGeom = true;
-          g.lineStyle(isSpot ? 1.8 : 1.0, col, isSpot ? 0.96 : 0.55);
-          g.moveTo(item.poly[0], item.poly[1]);
-          for (let i = 2; i < item.poly.length; i += 2) g.lineTo(item.poly[i], item.poly[i + 1]);
-          g.lineTo(item.poly[0], item.poly[1]);
-        } else if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
-          drewGeom = true;
-          g.lineStyle(isSpot ? 1.8 : 1.1, col, isSpot ? 0.96 : 0.6);
-          g.moveTo(item.linePts[0], item.linePts[1]);
-          for (let i = 2; i < item.linePts.length; i += 2) g.lineTo(item.linePts[i], item.linePts[i + 1]);
-        } else if (Array.isArray(item.points) && item.points.length) {
-          drewGeom = true;
-          g.lineStyle(isSpot ? 1.5 : 0.9, col, isSpot ? 0.92 : 0.45);
-          for (const p of item.points) g.drawCircle(p.x, p.y, Math.max(3, Math.min(12, p.r || 4)));
-        }
+        const hiCol = (item.role === 'projectile' || item.role === 'hit') ? 0xffd166 : 0x7affd8;
         const ir = item.rect;
-        if (!drewGeom && ir && ir.width > 0 && ir.height > 0 && ir.width <= 180 && ir.height <= 180) {
-          g.lineStyle(isSpot ? 1.6 : 1.0, col, isSpot ? 0.9 : 0.45);
-          g.drawRect(ir.left, ir.top, ir.width, ir.height);
+        const ownerKey = item.ownerKey ?? null;
+        const unitId = item.sourceId ?? ownerKey ?? null;
+        const unitName = unitLabelOf(unitId ?? ownerKey);
+        const drawVfxGeom = (spot) => {
+          const strokeCol = spot ? hiCol : col;
+          if (Array.isArray(item.poly) && item.poly.length >= 6) {
+            g.lineStyle(spot ? 2.2 : 1.0, strokeCol, spot ? 1.0 : normalVfxAlpha);
+            if (spot) g.beginFill(col, 0.12);
+            g.moveTo(item.poly[0], item.poly[1]);
+            for (let i = 2; i < item.poly.length; i += 2) g.lineTo(item.poly[i], item.poly[i + 1]);
+            g.lineTo(item.poly[0], item.poly[1]);
+            if (spot) g.endFill();
+            return true;
+          }
+          if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+            g.lineStyle(spot ? 2.2 : 1.1, strokeCol, spot ? 1.0 : Math.min(0.65, normalVfxAlpha + 0.05));
+            g.moveTo(item.linePts[0], item.linePts[1]);
+            for (let i = 2; i < item.linePts.length; i += 2) g.lineTo(item.linePts[i], item.linePts[i + 1]);
+            return true;
+          }
+          if (Array.isArray(item.points) && item.points.length) {
+            g.lineStyle(spot ? 1.8 : 0.9, strokeCol, spot ? 0.98 : normalVfxAlpha * 0.85);
+            if (spot) g.beginFill(col, 0.18);
+            for (const pt of item.points) g.drawCircle(pt.x, pt.y, Math.max(3, Math.min(12, pt.r || 4)));
+            if (spot) g.endFill();
+            return true;
+          }
+          if (ir && ir.width > 0 && ir.height > 0 && (spot || (ir.width <= 180 && ir.height <= 180))) {
+            g.lineStyle(spot ? 2.0 : 1.0, strokeCol, spot ? 0.96 : normalVfxAlpha * 0.85);
+            if (spot) g.beginFill(col, 0.08);
+            g.drawRect(ir.left, ir.top, ir.width, ir.height);
+            if (spot) g.endFill();
+          }
+          return false;
+        };
+        if (isSpot) {
+          spotDraws.push(() => drawVfxGeom(true));
+        } else {
+          drawVfxGeom(false);
         }
-        if (item.nodeName && item.nodeName !== item.effectKey && ir && (isSpot || (ir.width >= 28 && ir.height >= 18))) {
-          const nText = shortOverlayLabel(item.nodeName, 18);
-          if (nText) {
+        const rawNodeName = item.nodeName ? String(item.nodeName).trim() : '';
+        const isGenericNodeNum = /^\d+(\s*\(\d+\))?$/.test(rawNodeName);
+        const isSpotNode = isSpot && wireSpot?.nodeIndex != null;
+        const vfxNodeVisibleNorm = !isGenericNodeNum && !!ir && ir.width >= 48 && ir.height >= 32;
+        if (rawNodeName && rawNodeName !== item.effectKey && ir && (isSpotNode || vfxNodeVisibleNorm)) {
+          const nText = shortOverlayLabel(rawNodeName, 18);
+          const nCx = ir.left + ir.width * 0.5;
+          const nCy = ir.top + ir.height * 0.5;
+          const dupNode = !isSpotNode && seenVfxNodeLabels.some((it) => it.text === nText && Math.hypot(it.x - nCx, it.y - nCy) <= 64);
+          if (nText && !dupNode) {
+            if (!isSpotNode) seenVfxNodeLabels.push({ text: nText, x: nCx, y: nCy });
             labelCandidates.push({
               text: nText,
-              ax: ir.left + ir.width * 0.5,
-              ay: ir.top + ir.height * 0.5,
-              color: col,
-              priority: isSpot ? 108 : 44,
-              maxNudge: isSpot ? 48 : 28,
+              ax: nCx,
+              ay: nCy,
+              color: isSpotNode ? hiCol : col,
+              priority: vfxNodeVisibleNorm ? 44 : 112,
+              maxNudge: vfxNodeVisibleNorm ? 28 : 48,
               pillBg: true,
               drawLeader: true,
               preferCenter: true,
               kind: 'vfx-node',
+              meta: {
+                kind: 'vfx',
+                id: `vfx:${item.effectId}:${item.nodeIndex}`,
+                label: `${item.effectKey || 'fx'}/${item.nodeName}`,
+                role: item.role,
+                part: item.part || null,
+                particles: item.particles || 0,
+                effectId: item.effectId,
+                effectKey: item.effectKey,
+                nodeIndex: item.nodeIndex,
+                nodeName: item.nodeName,
+                unitKey: ownerKey,
+                unitId,
+                unitName,
+                layer: item.layer,
+                order: item.order,
+                queue: item.queue,
+                fallbackShader: item.fallbackShader || null,
+                rect: ir,
+                pivot: item.pivot,
+                poly: item.poly,
+                points: item.points,
+                linePts: item.linePts,
+                coordsAreClient: false,
+                isHighlight: isSpotNode,
+              },
             });
           }
         }
@@ -3196,37 +3323,69 @@ export async function createFieldView(host, options = {}) {
         if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
         if (!seenFx.has(item.effectId)) {
           seenFx.add(item.effectId);
-          g.lineStyle(1.5, col, 0.9);
+          g.lineStyle(isSpot ? 1.8 : 1.4, isSpot ? hiCol : col, isSpot ? 1.0 : 0.85);
           g.moveTo(px - 6, py); g.lineTo(px + 6, py);
           g.moveTo(px, py - 6); g.lineTo(px, py + 6);
           g.drawCircle(px, py, 3.5);
         }
         const shortKey = shortOverlayLabel(item.effectKey || `fx#${item.effectId}`, 24);
         if (!shortKey) continue;
-        let grp = vfxGroups.find((it) => it.shortKey === shortKey && Math.hypot(it.px - px, it.py - py) <= 10);
+        let grp = vfxGroups.find((it) => it.shortKey === shortKey && Math.hypot(it.px - px, it.py - py) <= 48);
         if (!grp) {
-          grp = { shortKey, px, py, col, isSpot, effectIds: new Set([item.effectId]) };
+          grp = { shortKey, px, py, col, isSpot, effectIds: new Set([item.effectId]), primaryItem: item, unitName };
           vfxGroups.push(grp);
         } else {
           grp.effectIds.add(item.effectId);
           if (isSpot) {
             grp.isSpot = true;
-            grp.col = col;
+            grp.col = hiCol;
+            grp.primaryItem = item;
+            grp.unitName = unitName;
           }
         }
       }
+      for (const drawFn of spotDraws) drawFn();
       for (const grp of vfxGroups) {
         const count = grp.effectIds.size;
+        const prim = grp.primaryItem;
+        const ownerKey = prim.ownerKey ?? null;
+        const unitId = prim.sourceId ?? ownerKey ?? null;
         labelCandidates.push({
           text: count > 1 ? `${grp.shortKey} ×${count}` : grp.shortKey,
           ax: grp.px,
           ay: grp.py,
           color: grp.col,
-          priority: grp.isSpot ? 105 : 62,
+          priority: 62,
           maxNudge: 58,
           pillBg: true,
           drawLeader: true,
           kind: 'vfx',
+          meta: {
+            kind: 'vfx',
+            id: `vfx:${prim.effectId}:pivot`,
+            label: prim.effectKey || `fx#${prim.effectId}`,
+            role: prim.role,
+            part: null,
+            particles: prim.particles || 0,
+            effectId: prim.effectId,
+            effectKey: prim.effectKey,
+            nodeIndex: null,
+            nodeName: null,
+            unitKey: ownerKey,
+            unitId,
+            unitName: grp.unitName,
+            layer: prim.layer,
+            order: prim.order,
+            queue: prim.queue,
+            fallbackShader: prim.fallbackShader || null,
+            rect: prim.rect,
+            pivot: { x: grp.px, y: grp.py },
+            poly: prim.poly,
+            points: prim.points,
+            linePts: prim.linePts,
+            coordsAreClient: false,
+            isHighlight: grp.isSpot,
+          },
         });
       }
     }
@@ -3238,14 +3397,15 @@ export async function createFieldView(host, options = {}) {
     inspectLastOverlayLabels = placed;
     let labelIdx = 0;
     for (const p of placed) {
+      const hi = !!p.meta?.isHighlight;
       if (p.drawLeader && p.nudged) {
-        g.lineStyle(1, p.color, 0.55);
+        g.lineStyle(hi ? 1.5 : 1, p.color, hi ? 0.9 : 0.55);
         g.moveTo(p.ax, p.ay);
         g.lineTo(p.x, p.y);
       }
       if (p.pillBg) {
-        g.lineStyle(1, p.color, 0.5);
-        g.beginFill(0x0b0f0e, 0.84);
+        g.lineStyle(hi ? 1.8 : 1, p.color, hi ? 1.0 : 0.5);
+        g.beginFill(hi ? 0x162824 : 0x0b0f0e, hi ? 0.96 : 0.84);
         g.drawRoundedRect(p.left, p.top, p.w, p.h, 3);
         g.endFill();
       }
@@ -3840,6 +4000,71 @@ export async function createFieldView(host, options = {}) {
       return next;
     },
     isPickerActive() { return !!ofx.pickActive; },
+    labelAt(clientX, clientY, opts = {}) {
+      if (!inspectOverlays.wireframe || !inspectLastOverlayLabels.length) return null;
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+      const rect = canvasRectOf();
+      const lx = clientX - rect.left;
+      const ly = clientY - rect.top;
+      const unitScope = opts?.unitKey != null ? resolveUnit(opts.unitKey) : null;
+      const hit = findOverlayLabelAt(inspectLastOverlayLabels, lx, ly, {
+        kindFilter: opts?.kindFilter || 'all',
+        unitKey: unitScope ? (unitScope.view?.id ?? unitScope.key) : null,
+      });
+      if (!hit || !hit.meta) return null;
+      const m = hit.meta;
+      const ox = m.coordsAreClient ? 0 : rect.left;
+      const oy = m.coordsAreClient ? 0 : rect.top;
+      const shiftArr = (arr) => {
+        if (!Array.isArray(arr) || !arr.length) return null;
+        if (!ox && !oy) return arr.slice();
+        const outArr = new Array(arr.length);
+        for (let i = 0; i < arr.length; i += 2) {
+          outArr[i] = arr[i] + ox;
+          outArr[i + 1] = arr[i + 1] + oy;
+        }
+        return outArr;
+      };
+      const shiftPts = (pts) => (
+        Array.isArray(pts) && pts.length
+          ? pts.map((pt) => ({ x: pt.x + ox, y: pt.y + oy, r: pt.r }))
+          : null
+      );
+      const r = m.rect ? {
+        left: m.rect.left + ox,
+        top: m.rect.top + oy,
+        right: (m.rect.right ?? (m.rect.left + m.rect.width)) + ox,
+        bottom: (m.rect.bottom ?? (m.rect.top + m.rect.height)) + oy,
+        width: m.rect.width || 0,
+        height: m.rect.height || 0,
+      } : {
+        left: hit.left + rect.left,
+        top: hit.top + rect.top,
+        right: hit.right + rect.left,
+        bottom: hit.bottom + rect.top,
+        width: hit.w,
+        height: hit.h,
+      };
+      return {
+        ...m,
+        area: 1,
+        pivotDist: 0,
+        fromLabel: true,
+        rect: r,
+        labelRect: {
+          left: hit.left + rect.left,
+          top: hit.top + rect.top,
+          right: hit.right + rect.left,
+          bottom: hit.bottom + rect.top,
+          width: hit.w,
+          height: hit.h,
+        },
+        pivot: m.pivot ? { x: m.pivot.x + ox, y: m.pivot.y + oy } : { x: hit.x + rect.left, y: hit.y + rect.top },
+        poly: shiftArr(m.poly),
+        points: shiftPts(m.points),
+        linePts: shiftArr(m.linePts),
+      };
+    },
     pickAt(clientX, clientY, opts = {}) {
       if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return [];
       const rect = canvasRectOf();
@@ -3960,6 +4185,18 @@ export async function createFieldView(host, options = {}) {
         if (Math.abs(aScore - bScore) > 400) return aScore - bScore;
         return (a.pivotDist || 0) - (b.pivotDist || 0);
       });
+      const labelHit = inspect.labelAt(clientX, clientY, opts);
+      if (labelHit) {
+        const deduped = out.filter((x) => {
+          if (x.id === labelHit.id) return false;
+          if (labelHit.kind === 'vfx' && labelHit.nodeIndex == null && x.kind === 'vfx' && x.effectId === labelHit.effectId) {
+            return true;
+          }
+          return true;
+        });
+        deduped.unshift(labelHit);
+        return deduped;
+      }
       return out;
     },
     nodeScreenTarget(target) {

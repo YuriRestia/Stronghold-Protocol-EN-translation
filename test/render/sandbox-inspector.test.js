@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compileEffect, Effect } from '../../public/js/render/vfx/effect.js';
 import { OfficialFx } from '../../public/js/render/vfx/system.js';
 import { presetCamera } from '../../public/js/render/projection.js';
-import { shortOverlayLabel, layoutOverlayLabels, hitTestVfxItem } from '../../public/js/render/app.js';
+import { shortOverlayLabel, layoutOverlayLabels, hitTestVfxItem, findOverlayLabelAt } from '../../public/js/render/app.js';
 import {
   roleColor,
   cycleStackIndex,
@@ -447,10 +447,13 @@ describe('createSandboxInspector lifecycle & picker', () => {
         },
         setSpotlight(o) { calls.spotlight.push(o); },
         getBackdrop() { return 'default'; },
-        getOverlays() { return { mounts: false, tileCoords: false, wireframe: false }; },
+        getOverlays() { return { mounts: false, tileCoords: false, wireframe: true }; },
         camera: { isModified: () => false, focusUnit() {}, focusEffect() {}, reset() {} },
         setPicker(on) { calls.picker.push(on); return on; },
         pickAt() { return pickStack; },
+        labelAt(x, y) {
+          return x >= 200 && x <= 260 && y >= 200 && y <= 216 ? pickStack[1] : null;
+        },
         setTrace(on) { calls.trace.push(on); return on; },
         getTrace() {
           return [
@@ -515,19 +518,52 @@ describe('createSandboxInspector lifecycle & picker', () => {
       deselectBtns[0].click();
       assert.equal(deselectBtns[0].disabled, true);
 
-      // Multi-hit canvas click without cycling opens cursor layer picker menu
+      // Plain left-click commits top hovered item directly (no layer popup)
+      const collectPickRows = () => {
+        const rows = [];
+        (function collect(node) {
+          if (!node || typeof node === 'string') return;
+          if (node.classList?.contains?.('sbi-pick-row')) rows.push(node);
+          for (const c of node.children || []) collect(c);
+        })(host);
+        return rows;
+      };
       api.togglePicker(true);
       fakeWindow.dispatch('pointermove', { clientX: 130, clientY: 130, target: null });
       fakeWindow.dispatch('click', { button: 0, clientX: 130, clientY: 130, target: null, preventDefault() {}, stopPropagation() {} });
-      const pickRows = [];
-      (function collect(node) {
-        if (!node || typeof node === 'string') return;
-        if (node.classList?.contains?.('sbi-pick-row')) pickRows.push(node);
-        for (const c of node.children || []) collect(c);
-      })(host);
+      assert.equal(collectPickRows().length, 0);
+      assert.equal(api.isPickerActive(), false);
+
+      // Ctrl+Click in Pick mode opens cursor layer picker menu
+      api.togglePicker(true);
+      fakeWindow.dispatch('pointermove', { clientX: 130, clientY: 130, target: null });
+      fakeWindow.dispatch('click', { button: 0, ctrlKey: true, clientX: 130, clientY: 130, target: null, preventDefault() {}, stopPropagation() {} });
+      let pickRows = collectPickRows();
       assert.equal(pickRows.length, 2);
       pickRows[0].click();
       assert.equal(api.isPickerActive(), false);
+
+      // Right-click (tap without drag) in Pick mode opens layer menu, while right-drag ignores menu
+      api.togglePicker(true);
+      fakeWindow.dispatch('pointermove', { clientX: 130, clientY: 130, target: null });
+      fakeWindow.dispatch('pointerdown', { button: 2, clientX: 130, clientY: 130, target: null });
+      fakeWindow.dispatch('contextmenu', { button: 2, clientX: 160, clientY: 130, target: null, preventDefault() {}, stopPropagation() {} });
+      assert.equal(collectPickRows().length, 0, 'right-drag pan should not open layer menu');
+      fakeWindow.dispatch('pointerdown', { button: 2, clientX: 130, clientY: 130, target: null });
+      fakeWindow.dispatch('contextmenu', { button: 2, clientX: 131, clientY: 131, target: null, preventDefault() {}, stopPropagation() {} });
+      pickRows = collectPickRows();
+      assert.equal(pickRows.length, 2);
+      pickRows[1].click();
+      assert.equal(api.isPickerActive(), false);
+
+      // Interactive wireframe name tag outside Pick mode: hover highlights, click selects directly
+      fakeWindow.dispatch('pointermove', { clientX: 220, clientY: 208, target: null });
+      assert.equal(calls.spotlight.at(-1).hovered?.slotIndex, 2);
+      let labelDefaultPrevented = false;
+      fakeWindow.dispatch('click', { button: 0, clientX: 220, clientY: 208, target: null, preventDefault() { labelDefaultPrevented = true; }, stopPropagation() {} });
+      assert.equal(labelDefaultPrevented, true);
+      assert.deepEqual(calls.selectedUnits, ['u7'], 'clicking tag should not open unit card');
+      assert.equal(calls.spotlight.at(-1).selected?.slotIndex, 2);
 
       // Hovering a hierarchy row and leaving the scroll container clears hovered spotlight
       const rowEls = [];
@@ -1149,5 +1185,51 @@ describe('Inspector hierarchy, EN labels, and per-node/per-slot spotlight hooks'
     };
     assert.equal(hitTestVfxItem(lineItem, 150, 24), true);
     assert.equal(hitTestVfxItem(lineItem, 150, 150), false); // far from horizontal trail
+  });
+
+  test('findOverlayLabelAt matches interactive wireframe pills, ignores tile/mount, and filters cleanly', () => {
+    const labels = [
+      { kind: 'tile', text: '10,4', left: 10, top: 10, right: 40, bottom: 24, meta: null },
+      { kind: 'mount', text: 'Foot', left: 50, top: 10, right: 80, bottom: 25, meta: null },
+      { kind: 'spine', text: 'F_Wand', left: 100, top: 100, right: 160, bottom: 115, meta: { kind: 'spine', unitKey: 'u1', unitId: 1, slotIndex: 2 } },
+      { kind: 'vfx', text: 'mostma_s3', left: 200, top: 100, right: 280, bottom: 115, meta: { kind: 'vfx', unitKey: 'u2', unitId: 2, effectId: 9 } },
+    ];
+    assert.equal(findOverlayLabelAt(labels, 25, 16), null);
+    assert.equal(findOverlayLabelAt(labels, 65, 16), null);
+    assert.equal(findOverlayLabelAt(labels, 99, 108)?.text, 'F_Wand'); // 2px forgiving pad
+    assert.equal(findOverlayLabelAt(labels, 120, 108, { kindFilter: 'vfx' }), null);
+    assert.equal(findOverlayLabelAt(labels, 240, 108, { kindFilter: 'vfx', unitKey: 'u2' })?.text, 'mostma_s3');
+    assert.equal(findOverlayLabelAt(labels, 240, 108, { unitKey: 'u1' }), null);
+  });
+
+  test('OfficialFx.ensurePickItems resets Pixi GL caches so custom backdrops never sample stale VFX textures', () => {
+    const def = compileEffect(buildDesc([
+      rootNode([peBehaviour()]),
+      psNode(1, 0, { name: 'glow' }),
+    ]));
+    const cam = presetCamera('normal', { width: 800, height: 600 });
+    const ofx = new OfficialFx({
+      P: { Container: class { addChild() {} destroy() {} } },
+      renderer: null,
+      cam: () => cam,
+      lib: { available: true, has: () => false, def: () => null, mesh: () => null },
+      tier: 'full',
+    });
+    ofx.wireframeActive = true;
+    const fx = new Effect(def, { seed: 1 });
+    fx.update(1 / 30);
+    ofx.effects.push(fx);
+    const resets = [];
+    ofx.glr = { upload() {} };
+    const fakeRenderer = {
+      screen: { width: 800, height: 600 },
+      shader: { reset() { resets.push('shader'); } },
+      batch: { reset() { resets.push('batch'); } },
+      geometry: { reset() { resets.push('geometry'); } },
+      texture: { reset() { resets.push('texture'); } },
+      state: { reset() { resets.push('state'); } },
+    };
+    ofx.ensurePickItems(fakeRenderer);
+    assert.deepEqual(resets.sort(), ['batch', 'geometry', 'shader', 'state', 'texture']);
   });
 });

@@ -599,8 +599,14 @@ export class OfficialFx {
       if (this.pickItems.length) this.pickItems.length = 0;
       return;
     }
-    if ((this.pickActive || this.wireframeActive) && (this.prepared !== this.frameNo || !this.pickItems.length) && renderer) {
-      this._prepare(renderer);
+    if ((this.pickActive || this.wireframeActive) && (this.prepared !== this.frameNo || !this.pickItems.length) && renderer && this.glr) {
+      try {
+        this._prepare(renderer);
+      } finally {
+        // `_prepare()` uploads the raw GPU-particle texture on TEXTURE0 and mutates GL state;
+        // reset Pixi's caches so subsequent Pixi draws (like the Checker backdrop) rebind cleanly.
+        resetPixi(renderer);
+      }
     }
   }
 
