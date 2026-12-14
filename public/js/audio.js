@@ -115,18 +115,45 @@ export const ENVELOPE_STEP_S = 0.02;
 
 /**
  * Official audio_data.json snapshotBanks hooks [src: official CN audio_data.json snapshotBanks].
- * Skadi the Corrupting Heart (born + S1–S3) and Specter the Unchained (dollkeeper switch) trigger AllLowpass_Reverb.
+ * Skadi the Corrupting Heart (born + S1–S3, base + iteration#2, all voice-language variants) and
+ * Specter the Unchained (dollkeeper switch) trigger AllLowpass_Reverb.
  */
+const SKADI2_SNAPSHOT_BANKS = [
+  'battle.ON_UNIT_BORN.char_1012_skadi2',
+  'battle.ON_UNIT_BORN.char_1012_skadi2.iteration#2',
+  'battle.ON_SKILL_START.skchr_skadi2_1',
+  'battle.ON_SKILL_START.skchr_skadi2_2',
+  'battle.ON_SKILL_START.skchr_skadi2_3',
+  'battle.ON_SKILL_START.skchr_skadi2_1.iteration#2',
+  'battle.ON_SKILL_START.skchr_skadi2_2.iteration#2',
+  'battle.ON_SKILL_START.skchr_skadi2_3.iteration#2',
+];
+const SKADI2_SNAPSHOT_LANGS = ['', '@JP', '@CN_MANDARIN', '@EN', '@KR'];
+
 export const SNAPSHOT_HOOKS = Object.freeze({
-  'battle.ON_UNIT_BORN.char_1012_skadi2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_UNIT_BORN.char_1012_skadi2.iteration#2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_SKILL_START.skchr_skadi2_1': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_SKILL_START.skchr_skadi2_2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_SKILL_START.skchr_skadi2_3': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_SKILL_START.skchr_skadi2_1.iteration#2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_SKILL_START.skchr_skadi2_2.iteration#2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
-  'battle.ON_SKILL_START.skchr_skadi2_3.iteration#2': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 }),
+  ...Object.fromEntries(
+    SKADI2_SNAPSHOT_BANKS.flatMap((bank) =>
+      SKADI2_SNAPSHOT_LANGS.map((suffix) => [`${bank}${suffix}`, Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 0.1 })]),
+    ),
+  ),
   'battle.ON_BUFF_START.ghost2_switch2stand': Object.freeze({ snapshot: 'AllLowpass_Reverb', duration: 5.0 }),
+});
+
+/**
+ * Official soundFXCtrlBanks stop hooks for buff-driven SFX [src: official CN audio_data.json soundFXCtrlBanks].
+ */
+export const FX_CTRL_STOP = Object.freeze({
+  swap: Object.freeze([
+    Object.freeze({ bank: 'battle.ON_BUFF_SHOW_EFFECT.ghost2_standin[switch]', fadeS: 0.8 }),
+  ]),
+  dollEnd: Object.freeze([
+    Object.freeze({ bank: 'battle.ON_BUFF_SHOW_EFFECT.ghost2_standin[switch]', fadeS: 0.8 }),
+    Object.freeze({ bank: 'battle.ON_BUFF_START.ghost2_switch2stand', fadeS: 0.2 }),
+  ]),
+  die: Object.freeze([
+    Object.freeze({ bank: 'battle.ON_BUFF_SHOW_EFFECT.ghost2_standin[switch]', fadeS: 0.8 }),
+    Object.freeze({ bank: 'battle.ON_BUFF_START.ghost2_switch2stand', fadeS: 0.2 }),
+  ]),
 });
 
 /**
@@ -864,6 +891,7 @@ export class AudioManager {
     this.stingToken = 0;
     this.stingVoices = new Map(); // bank id → its playing stings / note sounds in start order (_playBank)
     this.stingField = 0;          // bumped by stopPoolSounds: a sting decoded after it belongs to the old battle
+    this.fxCtrlGen = new Map();   // '<unitId>|<bankId>' → generation bumped by FX_CTRL_STOP to cancel in-flight decodes
     this.sfxGain = null;      // (fork) the battle sounds' slider (the mixer's FX_Battle_Control)
     this.uiGain = null;       // (fork) the UI sounds' slider (FX_UI_Control), set with sfxGain
     this.voiceGain = null;
@@ -1087,6 +1115,23 @@ export class AudioManager {
   /** The dub `charId` speaks now (voiceLangFor), given the manifest this manager reads. */
   _voiceLangOf(charId) {
     return voiceLangFor(charId, this.voiceLang, this.voiceOverrides, { native: this.voiceNative, audio: this.getManifest()?.audio });
+  }
+
+  /**
+   * Resolve the dub language (`cn` | `jp` | `en` | `kr`) for per-language SFX banks (`bornLangs` / `skillLangs`).
+   * Uses the operator/outfit voice tree when present in the manifest, or falls back directly to override/global dub
+   * when testing with an SFX-only manifest.
+   */
+  _sfxVoiceLang(charId, voiceKey = null) {
+    const audio = this.getManifest()?.audio;
+    if (audio?.voice?.[charId]) {
+      if (typeof voiceKey === 'string' && voiceKey && audio.voice?.[voiceKey]) {
+        return outfitLangOf(this, charId, voiceKey, audio);
+      }
+      return this._voiceLangOf(charId);
+    }
+    const own = this.voiceOverrides?.[charId];
+    return VOICE_LANGS.includes(own) ? own : this.voiceLang;
   }
 
   _applyVolumes() {
@@ -1493,6 +1538,9 @@ export class AudioManager {
    */
   _fxSound(kind, ex, x = NaN, y = NaN) {
     if (kind === 'burst') { this._burstSound(ex, x, y); return; }
+    if (ex?.id != null && FX_CTRL_STOP[kind]) {
+      this._ctrlStopFx(kind, ex.id);
+    }
     // (fork) the unit the fx names (`id`), else its shooter (`src`: 蕾缪安's locks and shots name the enemy); a key with
     // '#<skill index>' is that equipped skill's own (her S2 aim and S3 lock are both 'lock')
     // (fork, enemy sound audit job 3) an enemy's moments: its table (plan.mjs ENEMY_MOMENT_SOUND_BANKS) keyed by the fx's
@@ -1507,7 +1555,26 @@ export class AudioManager {
       if (!e && u.side === 'enemy') e = table[`${kind}|${ex.kind ?? ex.form ?? ''}`];
       // an enemy's moment, or a held loop (炎佑, an ally built from an enemy record)
       if (e && (u.side === 'enemy' || e.loop || e.endLoop)) { this._enemyMoment(id, e, x, y); return; }
-      if (typeof e?.url === 'string') { this._playParts(e, NOTE_GAIN, this._panOf(id, x, y)); return; }
+      if (typeof e?.url === 'string') { this._playParts(e, NOTE_GAIN, this._panOf(id, x, y), id); return; }
+    }
+  }
+
+  /**
+   * Apply official `soundFXCtrlBanks` stop rules for an fx/death event (`swap`, `dollEnd`, `die`) on `unitId`.
+   */
+  _ctrlStopFx(event, unitId) {
+    const rules = FX_CTRL_STOP[event];
+    if (!rules || unitId == null) return;
+    for (const { bank, fadeS } of rules) {
+      const ctrlKey = `${unitId}|${bank}`;
+      this.fxCtrlGen.set(ctrlKey, (this.fxCtrlGen.get(ctrlKey) || 0) + 1);
+      const voices = this.stingVoices.get(bank);
+      if (!voices?.length) continue;
+      for (const v of [...voices]) {
+        if (v.unitId === unitId) {
+          this._killVoice(v, { fade: true, fadeS, promote: true });
+        }
+      }
     }
   }
 
@@ -1753,15 +1820,15 @@ export class AudioManager {
     if (typeof p?.url === 'string') this._playBank(p.url, p.pool, UNIT_BASE_GAIN, pan);
   }
 
-  _playParts(e, gain, pan = 0) {
+  _playParts(e, gain, pan = 0, unitId = null) {
     // (fork, 2026-12-12) a part's `after` is battle seconds (an official behaviour's `_preDelay` / `_delay`, plan.mjs
     // FX_SOUND_BANKS), divided by the battle's playback rate as _enemyMoment does: at 2× it waits half
     const speed = this._battleRate();
     for (const p of [e, ...(Array.isArray(e?.also) ? e.also : [])]) {
       if (typeof p?.url !== 'string') continue;
-      if (!(p.after > 0)) { this._playBank(p.url, p.pool, gain, pan); continue; }
+      if (!(p.after > 0)) { this._playBank(p.url, p.pool, gain, pan, gain, unitId); continue; }
       const token = this.poolFieldToken;
-      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain, pan); }, p.after * 1000 / speed);
+      setTimeout(() => { if (token === this.poolFieldToken) this._playBank(p.url, p.pool, gain, pan, gain, unitId); }, p.after * 1000 / speed);
     }
   }
 
@@ -1880,22 +1947,29 @@ export class AudioManager {
    * played file's pitch is drawn in its minPitch–maxPitch; it starts after its official `delay`. A field change drops a
    * decode or a delay still in flight (stingField). Enemy cast parts, moments and timed impacts play here too.
    */
-  _playBank(url, poolId, volume, pan = 0, baseVolume = volume) {
+  _playBank(url, poolId, volume, pan = 0, baseVolume = volume, unitId = null) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
     url = this._variant(url, poolId);
     const params = this.getManifest()?.audio?.sfx?.pools?.[poolId] ?? null;
     const field = this.stingField;
+    const ctrlKey = unitId != null && poolId ? `${unitId}|${poolId}` : null;
+    const ctrlGen = ctrlKey ? (this.fxCtrlGen.get(ctrlKey) || 0) : 0;
+    const alive = () => (
+      ctx === this.ctx
+      && field === this.stingField
+      && !this.volumes.muted
+      && (!ctrlKey || (this.fxCtrlGen.get(ctrlKey) || 0) === ctrlGen)
+    );
     this._buffer(url).then((buf) => {
-      if (!buf || ctx !== this.ctx || field !== this.stingField || this.volumes.muted) return;
+      if (!buf || !alive()) return;
       const sound = params?.sounds?.[unhashedUrl(url).replace(/^\/assets\/audio\/sfx\//, '')];
       // (fork) the file's official `delay` (audio_data soundFXBanks[].sounds[].delay, pools[id].sounds[path].delay): it is
       // admitted to its bank that many battle seconds later (_battleDelay)
       const delay = Math.max(0, Number(sound?.delay) || 0);
-      if (!(delay > 0)) { this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume); return; }
-      this._battleDelay(ctx, delay, sound?.ignoreTimeScale === true,
-        () => ctx === this.ctx && field === this.stingField && !this.volumes.muted,
-        () => this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume));
+      if (!(delay > 0)) { this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume, unitId); return; }
+      this._battleDelay(ctx, delay, sound?.ignoreTimeScale === true, alive,
+        () => this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume, unitId));
     }, () => {});
   }
 
@@ -1931,7 +2005,7 @@ export class AudioManager {
    * (fork) _playBank's admission: the bank's own cap (`maxSoundAllowed`, 0 = unlimited; `popOldest`), then unified
    * 32-real / 512-virtual audibility pool playback.
    */
-  _admitBank(ctx, buf, url, poolId, params, sound, volume, pan = 0, baseVolume = volume) {
+  _admitBank(ctx, buf, url, poolId, params, sound, volume, pan = 0, baseVolume = volume, unitId = null) {
     const key = poolId || url;
     const voices = this.stingVoices.get(key) || [];
     const limit = params?.maxSoundAllowed > 0 ? params.maxSoundAllowed : Infinity;
@@ -1957,6 +2031,7 @@ export class AudioManager {
       pan,
       bankMap: this.stingVoices,
       bankKey: key,
+      unitId,
     });
   }
 
@@ -2148,9 +2223,9 @@ export class AudioManager {
    *   (fork) its official mixer group (_out); snapshotBank: (fork) audio_data snapshotBanks hook name; (fork) shape, all off by default: pan (-1..1, StereoPanner), lowpass (Hz),
    *   offset / len (s: a slice of the file, faded out over its last 45 %; the One for All reveal, ui/protocolBoot.js)
    */
-  _play(url, { volume = 1, baseVolume = undefined, rate = 1, limited = false, unitKey = null, pool = null, again = null, group = null, snapshotBank = null, pan = 0, lowpass = 0, offset = 0, len = 0 } = {}) {
+  _play(url, { volume = 1, baseVolume = undefined, rate = 1, limited = false, unitKey = null, pool = null, again = null, onMissing = null, group = null, snapshotBank = null, pan = 0, lowpass = 0, offset = 0, len = 0 } = {}) {
     if (!this.ctx || !url || this.volumes.muted || this.volumes.sfx <= 0) return;
-    if (limited && pool) { this._playPool(url, { volume, baseVolume, unitKey, again, pool, pan }); return; }
+    if (limited && pool) { this._playPool(url, { volume, baseVolume, unitKey, again, onMissing, pool, pan }); return; }
     // (fork) its mixer group: the call's, else the UI / battle default (_out)
     const out = this._out(group, !limited);
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2168,7 +2243,13 @@ export class AudioManager {
       if (!buf && again && this.fellBack.has(url)) {
         release();
         const next = again();
-        if (typeof next === 'string' && next !== url) this._play(next, { volume, baseVolume, rate, limited, unitKey, group, pan, lowpass, offset, len });
+        if (typeof next === 'string' && next !== url) this._play(next, { volume, baseVolume, rate, limited, unitKey, group, snapshotBank, pan, lowpass, offset, len });
+        return;
+      }
+      if (!buf && typeof onMissing === 'function') {
+        release();
+        if (limited && unitKey != null) this.limiter.lastByUnit.delete(unitKey);
+        onMissing();
         return;
       }
       if (!buf || !this.ctx) { release(); return; }
@@ -2221,14 +2302,14 @@ export class AudioManager {
    * replacing sources before any start. [ASSUMED] Pending caps/coalescing/expiry, audio-clock due admission and
    * field-owned cancellation are web-client scheduling guards (review #680).
    */
-  _playPool(url, { volume, baseVolume = volume, unitKey, again, pool, pan = 0 }) {
+  _playPool(url, { volume, baseVolume = volume, unitKey, again, onMissing = null, pool, pan = 0 }) {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let load = this.poolLoads.get(url);
     const key = `${pool.id}:${unitKey ?? ''}`;
     const previous = load?.get(key);
     if (previous) { this._dropPoolRequest(previous); load.delete(key); }
     if (this.poolRequests.size >= POOL_PENDING_MAX || (!load && this.poolLoads.size >= POOL_PENDING_MAX)) return;
-    const req = { url, volume, baseVolume, unitKey, again, pool, pan, ctx: this.ctx, token: this.poolFieldToken, at: now, timer: null };
+    const req = { url, volume, baseVolume, unitKey, again, onMissing, pool, pan, ctx: this.ctx, token: this.poolFieldToken, at: now, timer: null };
     this.poolRequests.add(req);
     if (load) { load.set(key, req); return; }
     load = new Map([[key, req]]);
@@ -2257,6 +2338,7 @@ export class AudioManager {
         this._dropPoolRequest(req);
         const next = req.again && this.fellBack.has(url) ? req.again() : null;
         if (typeof next === 'string' && next !== url) this._play(next, { volume: req.volume, baseVolume: req.baseVolume, limited: true, unitKey: req.unitKey, pool: req.pool, pan: req.pan });
+        else if (typeof req.onMissing === 'function') req.onMissing();
         continue;
       }
       const path = unhashedUrl(url).replace(/^\/assets\/audio\/sfx\//, '');
@@ -2478,7 +2560,7 @@ export class AudioManager {
    * When all 32 hardware slots are full, compares audibility (envelope * busGain * effVol): louder/newer
    * incoming voices demote the quietest/oldest real voice to virtual; quieter ones start virtual directly.
    */
-  _admitBattleVoice({ ctx, url, buf, rate, effVol, group, spatial, pan, bankMap, bankKey, unitKey = null, loop = false, onHandle = null, onDead = null }) {
+  _admitBattleVoice({ ctx, url, buf, rate, effVol, group, spatial, pan, bankMap, bankKey, unitKey = null, unitId = null, loop = false, onHandle = null, onDead = null }) {
     const v = {
       ctx,
       url,
@@ -2490,6 +2572,7 @@ export class AudioManager {
       pan,
       bankMap,
       bankKey,
+      unitId,
       loop: !!loop,
       onHandle,
       onDead,
@@ -2591,6 +2674,7 @@ export class AudioManager {
     for (const voices of this.poolVoices.values()) for (const voice of [...voices]) voice.stop();
     // (fork) the skills' stings and held loops belong to the same battle
     this.stingField++;
+    this.fxCtrlGen.clear();
     for (const voices of this.stingVoices.values()) for (const voice of [...voices]) voice.stop();
     this._snapshotReset();
   }
@@ -2735,6 +2819,8 @@ export class AudioManager {
    */
   unit(defId, kind, unitId, skillIndex, skillActive = false, outfit = null, melee = false, variant = null, pan = null) {
     try {
+      const tracked = this.units.get(unitId);
+      const voiceKey = tracked?.voiceKey ?? null;
       const pick = () => {
         const all = unitSfx(this.getManifest()?.audio?.sfx, defId, outfit);
         const strike = kind === 'attack' || kind === 'hit';
@@ -2751,9 +2837,16 @@ export class AudioManager {
         // swing, `hits[2]` = the S3 slash's impact.
         const table = kind === 'attack' ? u?.attacks : kind === 'hit' ? u?.hits : null;
         const mode = skillActive && Number.isInteger(skillIndex) && table ? table[skillIndex] : null;
-        return { u, mode, own, url: byIndex ? own : typeof mode === 'string' ? mode : u?.[kind] };
+        const defaultUrl = byIndex ? own : typeof mode === 'string' ? mode : u?.[kind];
+        let langEntry = null;
+        if (kind === 'skill' && Number.isInteger(skillIndex) && u?.skillLangs?.[skillIndex]) {
+          const lang = this._sfxVoiceLang(defId, voiceKey);
+          const cand = u.skillLangs[skillIndex][lang];
+          if (typeof cand?.url === 'string') langEntry = cand;
+        }
+        return { u, mode, own, defaultUrl, langEntry, url: langEntry ? langEntry.url : defaultUrl };
       };
-      const { u, mode, url, own } = pick();
+      const { u, mode, url, own, defaultUrl, langEntry } = pick();
       // (fork) a skill whose attacks land no impact of their own (`quietHits`: 莫斯提马 S3's ripple has its swing only)
       if (kind === 'hit' && skillActive && Number.isInteger(skillIndex) && Array.isArray(u?.quietHits) && u.quietHits.includes(skillIndex)) return true;
       if (typeof url !== 'string') return false;
@@ -2764,18 +2857,39 @@ export class AudioManager {
       const mix = kind === 'skill' ? null : typeof mode === 'string'
         ? (kind === 'attack' ? u?.attackMix : u?.hitMix)?.[skillIndex] : u?.mix?.[kind];
       if (!unitSoundPlays(mix, this.random())) return true;
-      const poolId = kind === 'skill' && typeof own === 'string'
+      const defaultPoolId = kind === 'skill' && typeof own === 'string'
         ? u?.skillPools?.[skillIndex]
         : typeof mode === 'string'
           ? (kind === 'attack' ? u?.attackPools : u?.hitPools)?.[skillIndex]
           : u?.pools?.[kind];
-      const params = this.getManifest()?.audio?.sfx?.pools?.[poolId];
+      const poolId = langEntry?.pool ?? defaultPoolId;
+      const pools = this.getManifest()?.audio?.sfx?.pools;
+      const params = pools?.[poolId];
       const pool = params ? { ...params, id: poolId } : null;
       // (fork) its mixer group: an attack / hit's is in its pool; a skill's in skillGroups, a die / born's in groups
-      const group = kind === 'skill' && typeof own === 'string' ? u?.skillGroups?.[skillIndex] : u?.groups?.[kind];
+      const defaultGroup = kind === 'skill' && typeof own === 'string' ? u?.skillGroups?.[skillIndex] : u?.groups?.[kind];
+      const group = langEntry ? (pool?.group ?? defaultGroup) : defaultGroup;
       const resolvedPan = pan ?? this._panOf(unitId);
       const baseVol = unitGain(UNIT_BASE_GAIN, mix);
       const playUrl = this._variant(url, poolId);
+      let onMissing = null;
+      if (langEntry && typeof defaultUrl === 'string' && defaultUrl !== url) {
+        const fbParams = defaultPoolId ? pools?.[defaultPoolId] : null;
+        const fbPool = fbParams ? { ...fbParams, id: defaultPoolId } : null;
+        const fbUrl = this._variant(defaultUrl, defaultPoolId);
+        onMissing = () => {
+          this._play(fbUrl, {
+            volume: baseVol,
+            baseVolume: UNIT_BASE_GAIN,
+            limited: true,
+            unitKey: `${unitId}:${kind}`,
+            pool: fbPool,
+            group: defaultGroup,
+            snapshotBank: defaultPoolId ?? null,
+            pan: resolvedPan,
+          });
+        };
+      }
       if (kind === 'skill' && (pool?.loop === true || (poolId && SKILL_LOOP_BANKS[poolId] != null))) {
         const fadeS = pool?.stopFade ?? SKILL_LOOP_BANKS[poolId] ?? STING_LOOP_FADE_S;
         this._stingLoop(unitId, playUrl, group ?? pool?.group ?? null, {
@@ -2790,7 +2904,7 @@ export class AudioManager {
         });
         return true;
       }
-      this._play(playUrl, { volume: baseVol, baseVolume: UNIT_BASE_GAIN, limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, pool, group, pan: resolvedPan });
+      this._play(playUrl, { volume: baseVol, baseVolume: UNIT_BASE_GAIN, limited: true, unitKey: `${unitId}:${kind}`, again: () => pick().url, onMissing, pool, group, snapshotBank: poolId ?? null, pan: resolvedPan });
       const also = kind === 'hit' ? (typeof mode === 'string' ? null : u?.hitNext)
         : kind !== 'attack' ? null : typeof mode === 'string' ? u?.attackAlso?.[skillIndex] : u?.attackNext;
       const alsoKey = `${unitId}:${kind === 'hit' ? 'hitAlso' : 'attackAlso'}`, at = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -3059,12 +3173,28 @@ export class AudioManager {
       const m = this.getManifest();
       const u = { def: info?.def ?? null, defId: info?.defId ?? null, kind: info?.kind ?? null, side: 'ally' };
       u.outfit = outfitSfxKey({ ...u, spine: u.def, ownerId: info?.ownerId ?? null });
-      const url = deploySfxUrl(m, u);
-      if (!url) return false;
+      const voiceKey = outfitVoiceKey({ ...u, spine: u.def, ownerId: info?.ownerId ?? null });
       const e = unitSfx(m?.audio?.sfx, u.def, u.outfit);
-      const own = url === e?.born;
+      const bornLang = e?.bornLangs ? e.bornLangs[this._sfxVoiceLang(u.def, voiceKey)] : null;
+      const defaultUrl = deploySfxUrl(m, u);
+      if (typeof bornLang?.url === 'string') {
+        const playUrl = this._variant(bornLang.url, bornLang.pool);
+        const poolGroup = bornLang.pool ? m?.audio?.sfx?.pools?.[bornLang.pool]?.group : null;
+        const group = poolGroup ?? e?.groups?.born ?? null;
+        const onMissing = defaultUrl ? () => {
+          const own = defaultUrl === e?.born;
+          const mix = own ? e.mix?.born : null;
+          if (unitSoundPlays(mix, this.random())) {
+            this._playLanding(defaultUrl, `land:${key}`, own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', defaultUrl, u.outfit));
+          }
+        } : null;
+        this._playLanding(playUrl, `land:${key}`, UNIT_BASE_GAIN, group, onMissing);
+        return true;
+      }
+      if (!defaultUrl) return false;
+      const own = defaultUrl === e?.born;
       const mix = own ? e.mix?.born : null;
-      if (unitSoundPlays(mix, this.random())) this._playLanding(url, `land:${key}`, own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', url, u.outfit));
+      if (unitSoundPlays(mix, this.random())) this._playLanding(defaultUrl, `land:${key}`, own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', defaultUrl, u.outfit));
       return true;
     } catch { return false; }
   }
@@ -3078,8 +3208,9 @@ export class AudioManager {
    * @param {string} unitKey the piece's cooldown key (`land:<view id>`)
    * @param {number} volume gain of this sound under the SFX channel
    * @param {string|null} [group] (fork) its mixer group (_out)
+   * @param {(() => void)|null} [onMissing] fallback if the file fails to fetch/decode
    */
-  _playLanding(url, unitKey, volume, group = null) {
+  _playLanding(url, unitKey, volume, group = null, onMissing = null) {
     if (!this.ctx || typeof url !== 'string' || !url || this.volumes.muted || this.volumes.sfx <= 0) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const pool = this.landLimiter;
@@ -3099,7 +3230,15 @@ export class AudioManager {
     };
     this.landVoices.push(v);
     this._buffer(url).then((buf) => {
-      if (v.over || !buf || !this.ctx) { v.release(); return; }   // taken over while it loaded: it never starts
+      if (v.over || !buf || !this.ctx) {
+        const wasOver = v.over;
+        v.release();
+        if (!wasOver && !buf && this.ctx && typeof onMissing === 'function') {
+          if (unitKey != null) pool.lastByUnit.delete(unitKey);
+          onMissing();
+        }
+        return;
+      }   // taken over while it loaded: it never starts
       try {
         const s = this.ctx.createBufferSource();
         s.buffer = buf;
@@ -3323,6 +3462,7 @@ export class AudioManager {
           if (u && unitSoundClass(u) === 'char') this.voice(u.voice, 'faceEnemy', { unitKey: e[1], voiceKey: u.voiceKey });
         } else if (kind === 'die') {
           this._stopStingLoop(e[1]);
+          this._ctrlStopFx('die', e[1]);
           const u = this.units.get(e[1]);
           if (!u) continue;
           u.dead = true;
@@ -3359,13 +3499,35 @@ export class AudioManager {
               if (!this.voice(u.voice, 'start', { voiceKey: u.voiceKey })) this.voice(u.voice, 'place', { unitKey: e[1], voiceKey: u.voiceKey });
             } else this.voice(u.voice, 'place', { unitKey: e[1], voiceKey: u.voiceKey });
           }
-          if (!url) continue;
           const ue = unitSfx(m?.audio?.sfx, u.def, u.outfit);
-          const own = url === ue?.born;
-          const mix = own ? ue.mix?.born : null;
-          if (!unitSoundPlays(mix, this.random())) continue;
-          const bornSnap = own ? (ue?.pools?.born || `battle.ON_UNIT_BORN.${u.def}`) : null;
-          this._playUnitUrl(url, own ? `${e[1]}:born` : 'deploy', own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', url, u.outfit), bornSnap);
+          const bornLang = ue?.bornLangs ? ue.bornLangs[this._sfxVoiceLang(u.def, u.voiceKey)] : null;
+          const playDefaultBorn = () => {
+            if (!url) return;
+            const own = url === ue?.born;
+            const mix = own ? ue.mix?.born : null;
+            if (!unitSoundPlays(mix, this.random())) return;
+            const bornSnap = own ? (ue?.pools?.born || `battle.ON_UNIT_BORN.${u.def}`) : null;
+            this._playUnitUrl(url, own ? `${e[1]}:born` : 'deploy', own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', url, u.outfit), bornSnap);
+          };
+          if (typeof bornLang?.url === 'string') {
+            const poolId = bornLang.pool ?? ue?.pools?.born ?? null;
+            const params = poolId ? m?.audio?.sfx?.pools?.[poolId] : null;
+            const pool = params ? { ...params, id: poolId } : null;
+            const playUrl = this._variant(bornLang.url, poolId);
+            const group = pool?.group ?? ue?.groups?.born ?? null;
+            this._play(playUrl, {
+              volume: UNIT_BASE_GAIN,
+              baseVolume: UNIT_BASE_GAIN,
+              limited: true,
+              unitKey: `${e[1]}:born`,
+              pool,
+              group,
+              snapshotBank: poolId || `battle.ON_UNIT_BORN.${u.def}`,
+              onMissing: url ? playDefaultBorn : null,
+            });
+          } else {
+            playDefaultBorn();
+          }
         } else if (kind === 'fx' && e[1] === 'note') {
           if (e[4] && typeof e[4] === 'object') this._noteSound(e[4], e[2], e[3]);
         } else if (kind === 'fx' && e[1] === 'fever') {

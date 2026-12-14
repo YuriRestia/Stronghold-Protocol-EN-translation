@@ -311,14 +311,79 @@ async function listFiles(dir, base = dir, out = []) {
   return out;
 }
 
+/** Drop empty SFX sub-entries whose leaf URLs were omitted for missing files on disk. */
+function tidySfxUnit(u) {
+  if (!u || typeof u !== 'object') return;
+  if (u.bornLangs && typeof u.bornLangs === 'object') {
+    for (const [lang, e] of Object.entries(u.bornLangs)) {
+      if (typeof e?.url !== 'string') delete u.bornLangs[lang];
+    }
+    if (!Object.keys(u.bornLangs).length) delete u.bornLangs;
+  }
+  if (u.skillLangs && typeof u.skillLangs === 'object') {
+    for (const [slot, langs] of Object.entries(u.skillLangs)) {
+      if (langs && typeof langs === 'object') {
+        for (const [lang, e] of Object.entries(langs)) {
+          if (typeof e?.url !== 'string') delete langs[lang];
+        }
+      }
+      if (!langs || !Object.keys(langs).length) delete u.skillLangs[slot];
+    }
+    if (!Object.keys(u.skillLangs).length) delete u.skillLangs;
+  }
+  if (u.fxSounds && typeof u.fxSounds === 'object') {
+    for (const [tag, e] of Object.entries(u.fxSounds)) {
+      if (!e || typeof e !== 'object') {
+        delete u.fxSounds[tag];
+        continue;
+      }
+      if (Array.isArray(e.also)) {
+        const also = e.also.filter((x) => typeof x?.url === 'string');
+        if (also.length) e.also = also;
+        else delete e.also;
+      }
+      if (typeof e.url !== 'string') {
+        if (Array.isArray(e.also) && e.also.length) {
+          const [lead, ...rest] = e.also;
+          e.url = lead.url;
+          if (lead.pool) e.pool = lead.pool;
+          else delete e.pool;
+          if (lead.after > 0) e.after = lead.after;
+          else delete e.after;
+          if (rest.length) e.also = rest;
+          else delete e.also;
+        } else if (typeof e.loop !== 'string' && !e.endLoop) {
+          delete u.fxSounds[tag];
+        }
+      }
+    }
+    if (!Object.keys(u.fxSounds).length) delete u.fxSounds;
+  }
+}
+
 /** Remove fields that only make sense next to a resolved spine. */
-function tidyManifest(m) {
+export function tidyManifest(m) {
   for (const e of Object.values(m.enemies || {})) if (!e.spine) delete e.spineAliasOf;
   for (const t of Object.values(m.tokens || {})) if (!t.spine) delete t.spineVariant;
   if (m.skillsById) {
     for (const [sid, iconId] of Object.entries(m.skillsById)) if (!m.skills?.[iconId]) delete m.skillsById[sid];
   }
   for (const c of Object.values(m.chars || {})) if (c.spine && !Object.keys(c.spine).length) delete c.spine;
+  for (const map of [m.audio?.sfx?.units, m.audio?.sfx?.outfits]) {
+    if (!map || typeof map !== 'object') continue;
+    for (const [id, u] of Object.entries(map)) {
+      tidySfxUnit(u);
+      if (u && typeof u === 'object' && !Object.keys(u).length) delete map[id];
+    }
+  }
+  if (m.audio?.sfx?.variants && typeof m.audio.sfx.variants === 'object') {
+    for (const [id, list] of Object.entries(m.audio.sfx.variants)) {
+      const kept = Array.isArray(list) ? list.filter((x) => typeof x?.url === 'string') : [];
+      if (kept.length) m.audio.sfx.variants[id] = kept;
+      else delete m.audio.sfx.variants[id];
+    }
+    if (!Object.keys(m.audio.sfx.variants).length) delete m.audio.sfx.variants;
+  }
   // (fork) an outfit or summon look none of whose art landed is no entry (the client then draws the default look)
   for (const group of ['chars', 'tokens']) {
     const g = m.outfits?.[group] || {};
