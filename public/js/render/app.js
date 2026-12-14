@@ -601,7 +601,6 @@ export async function createFieldView(host, options = {}) {
   const interp = new SnapshotBuffer({ delay: 0.1, rate: 2 });
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
-  let frozen = false;
   let inspectEnabled = false;
   let inspectBackdropMode = 'default';
   let inspectBgSprite = null;
