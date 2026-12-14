@@ -392,6 +392,14 @@ export class Effect {
     this.ttl = Infinity;                               // battle s after which a still-playing effect is stopped (a cap)
     this.onFinish = null;                              // callback (chained effects)
     this.data = null;                                  // the caller's own record (wiring)
+    // Dev inspector overrides (inert during normal matches: empty sets, alpha 1, hidden false).
+    this.mutedNodes = new Set();
+    this.soloNodes = new Set();
+    this.inspectHidden = false;
+    this.inspectAlpha = 1;
+    this.inspectMeta = null;
+    this.spawnedAt = 0;
+    this.spawnTick = null;
     // (fork) dynamic illustrations (render/dynillust): all off for battle effects, set by illustMode()
     this.persist = false;                              // never finishes: an illustration's effect layer lives with it
     this.relDelay = false;                             // FxDelay waits from the node's own enable, not the start
@@ -434,7 +442,15 @@ export class Effect {
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
     this.tint = def.colorMod || null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
+    this.id = ++seq;
     this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0; this.psWait = 0; this.psGo = false; this.onGo = null; this.timers = null;
+    this.mutedNodes.clear();
+    this.soloNodes.clear();
+    this.inspectHidden = false;
+    this.inspectAlpha = 1;
+    this.inspectMeta = null;
+    this.spawnedAt = 0;
+    this.spawnTick = null;
     this.persist = false; this.relDelay = false; this.want = null; this.enAt = null; this.worldOv = null; this.animOv = null;
     const seed0 = (num(seed, 0) >>> 0) || ((Math.random() * 4294967296) >>> 0);
     for (let i = 0; i < n; i++) {
@@ -956,6 +972,17 @@ export class Effect {
     else this.state = 'done';
   }
 
+  /** Whether node `i` is visible under inspector mute/solo overrides (ancestor mute hides descendants). */
+  _nodeInspectVisible(i) {
+    const parent = this.def.parent;
+    let soloOk = this.soloNodes.size === 0;
+    for (let j = i, guard = 0; j >= 0 && guard < 64; j = parent[j], guard++) {
+      if (this.mutedNodes.has(j)) return false;
+      if (!soloOk && this.soloNodes.has(j)) soloOk = true;
+    }
+    return soloOk;
+  }
+
   /**
    * The visible renderers of this frame as draw entries (no geometry yet): sink(entry) with entry = { part ('ps' |
    * 'trailmod' | 'mesh' | 'skinned' | 'trail' | 'line'), node, submesh, mat, ov, order, layer, queue, dist, ground,
@@ -964,11 +991,13 @@ export class Effect {
    */
   gather(cam, sink) {
     this.__ne = 0; // last frame's entries are drawn: refill them (entry)
-    if (this.state === 'done' || this.ctime < 0 || this.hidden || this.pausedBy) return;
+    if (this.state === 'done' || this.ctime < 0 || this.hidden || this.pausedBy || this.inspectHidden) return;
     const def = this.def, n = def.n, lite = this.lite;
     const camPos = cam.pos;
+    const checkInspect = this.mutedNodes.size > 0 || this.soloNodes.size > 0;
     for (let i = 0; i < n; i++) {
       if (!this.hier[i]) continue;
+      if (checkInspect && !this._nodeInspectVisible(i)) continue;
       const w = this.world[i];
       const dx = w[12] - camPos[0], dy = w[13] - camPos[1], dz = w[14] - camPos[2];
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -1094,13 +1123,15 @@ export class Effect {
     });
   }
 
-  /** The colour multiplier of this frame: ColorModifier × the stop fade. */
+  /** The colour multiplier of this frame: ColorModifier × the stop fade × inspectAlpha. */
   _tint() {
     const f = this.fade ?? 1;
-    if (f >= 1) return this.tint;
+    const ia = this.inspectAlpha < 1 ? Math.max(0, this.inspectAlpha) : 1;
+    const a = f * ia;
+    if (a >= 1) return this.tint;
     const t = this.__t4 || (this.__t4 = [1, 1, 1, 1]);
     const b = this.tint || [1, 1, 1, 1];
-    t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * f;
+    t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * a;
     return t;
   }
 

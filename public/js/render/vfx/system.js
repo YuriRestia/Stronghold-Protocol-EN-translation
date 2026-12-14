@@ -25,7 +25,7 @@
 import { FxLibrary } from './library.js';
 import { FxGL } from './gl.js';
 import { Effect } from './effect.js';
-import { FrameData, cameraBasis } from './geom.js';
+import { FrameData, cameraBasis, QUAD_STRIDE, MESH_STRIDE, STRIP_STRIDE } from './geom.js';
 import { mat4, mat4Mul } from './math.js';
 
 export const TIERS = Object.freeze(['off', 'lite', 'full']);
@@ -153,6 +153,218 @@ function byUnityOrder(a, b) {
   return (a.layer - b.layer) || (a.order - b.order) || (a.queue - b.queue) || (b.dist - a.dist) || (a.seq - b.seq);
 }
 
+const RAW_FLOATS = 20;
+const RECENT_FX_WINDOW_S = 2.5;
+const RECENT_FX_CAP = 96;
+
+/** Project a Unity battle-frame point `(ux, uy, uz)` to canvas CSS px `{ x, y, s }`. */
+export function projectUnity(cam, ux, uy, uz, out = { x: 0, y: 0, s: 1, depth: 1 }) {
+  const bx = ux + 10;
+  const by = uy + 9;
+  const bz = -uz;
+  if (typeof cam.project === 'function') return cam.project(bx, by, bz, out);
+  const t = (cam.tilt || 30) * Math.PI / 180;
+  const sn = Math.sin(t);
+  const cs = Math.cos(t);
+  const P = cam.position();
+  const vx = bx - P.x;
+  const vy = by - P.y;
+  const vz = bz - P.z;
+  let depth = vy * sn - vz * cs;
+  if (!(depth > 0.05)) depth = 0.05;
+  const up = vy * cs + vz * sn;
+  const k = (cam.scale || 1) * (cam.dist || 1) / depth;
+  out.x = (cam.cx || 0) + vx * k;
+  out.y = (cam.cy || 0) - up * k;
+  out.s = k;
+  out.depth = depth;
+  return out;
+}
+
+/** Readable blend mode label from a compiled material pass state. */
+export function describeBlend(state) {
+  if (!state) return null;
+  if (state.dst === 1) return 'Additive';
+  if (state.src === 5 && state.dst === 10) return 'AlphaBlend';
+  if (state.src === 1 && state.dst === 10) return 'PremulAlpha';
+  if (state.src === 2) return 'Multiply';
+  return `${state.src}/${state.dst}`;
+}
+
+/** Infer semantic role when spawn metadata did not specify one. */
+export function inferFxRole(key, def, owner, fallback = 'cast') {
+  const k = String(key || '').toLowerCase();
+  if (owner && !owner.info && owner.id === 'fx:point') return 'tile';
+  if (/_hit|_burst|_explode|_impact|_slash|_dmg|_boom/.test(k)) return 'hit';
+  if (/_bullet|_arrow|_trail|_proj|_missile|_line|_beam/.test(k) || def?.proj || def?.body) return 'projectile';
+  if (/_buff|_shield|_status/.test(k)) return 'buff';
+  if (/_aura|_range|_halo|_ring/.test(k)) return 'aura';
+  if (/_tile_|_area|_zone|_ground|_floor/.test(k)) return 'tile';
+  return fallback || 'cast';
+}
+
+/** Build inspector node summaries for an Effect instance. */
+export function describeEffectNodes(fx, lib) {
+  const def = fx.def;
+  const nodes = [];
+  for (let i = 0; i < def.n; i++) {
+    const r = def.psr[i] || def.mesh[i] || def.skinned[i] || def.trail[i] || def.line[i] || null;
+    let part = null;
+    if (def.psr[i]) {
+      part = def.psr[i].mode === 'none' && def.ps[i]?.trail ? 'trailmod' : 'ps';
+    } else if (def.mesh[i]) {
+      part = 'mesh';
+    } else if (def.skinned[i]) {
+      part = 'skinned';
+    } else if (def.trail[i]) {
+      part = 'trail';
+    } else if (def.line[i]) {
+      part = 'line';
+    }
+    let mi = null;
+    if (r && Array.isArray(r.mats)) {
+      if (part === 'trailmod') mi = r.mats[1] ?? r.mats.find((x) => x != null) ?? null;
+      else mi = r.mats.find((x) => x != null) ?? null;
+    }
+    const mat = mi != null ? def.material(mi, fx.lite) : null;
+    const mt = mat?.textures?.find((t) => t.name === '_MainTex') || mat?.textures?.[0] || null;
+    const mainTexKey = mt?.key || null;
+    let mainTexUrl = null;
+    if (mainTexKey && lib) {
+      const entry = lib.groups?.['fx/tex']?.[mainTexKey];
+      if (entry && typeof entry === 'object') {
+        mainTexUrl = (fx.lite && typeof entry.half === 'string' ? entry.half : entry.path) || null;
+      } else if (typeof lib.url === 'function') {
+        mainTexUrl = lib.url('fx/tex', mainTexKey);
+      }
+    }
+    nodes.push({
+      index: i,
+      parent: def.parent[i],
+      name: def.nodes[i]?.name || `node_${i}`,
+      active: fx.started ? !!fx.hier[i] : !!fx.act[i],
+      muted: fx.mutedNodes.has(i),
+      solo: fx.soloNodes.has(i),
+      part,
+      layer: r ? r.layer : 0,
+      order: r ? r.order : 0,
+      queue: mat ? mat.queue : null,
+      blend: describeBlend(mat?.state),
+      shader: mat ? mat.shader : null,
+      shaderFamily: mat ? mat.family : null,
+      fallbackShader: mat ? !!mat.fallback : false,
+      particles: fx.sys[i] ? fx.sys[i].count : 0,
+      mainTexKey,
+      mainTexUrl,
+    });
+  }
+  return nodes;
+}
+
+/** Local bounding box [minX, minY, minZ, maxX, maxY, maxZ] cached on a loaded mesh record. */
+function meshLocalBounds(md) {
+  if (!md || !Array.isArray(md.positions) || !md.positions.length) return [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5];
+  if (md.__bbox) return md.__bbox;
+  const P = md.positions;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < P.length; i += 3) {
+    const x = P[i], y = P[i + 1], z = P[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  md.__bbox = [x0, y0, z0, x1, y1, z1];
+  return md.__bbox;
+}
+
+const _projTmp = { x: 0, y: 0, s: 1, depth: 1 };
+
+/** Compute canvas-space AABB and pivot for an unmerged draw entry (picker mode only). */
+function computeEntryPickRect(e, fd, cam, lib) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const grow = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < left) left = x;
+    if (x > right) right = x;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  };
+  const projGrow = (ux, uy, uz) => {
+    projectUnity(cam, ux, uy, uz, _projTmp);
+    grow(_projTmp.x, _projTmp.y);
+  };
+  const first = e.first, count = e.count;
+  if (e.kind === 'quad') {
+    const b = fd.quad;
+    for (let k = 0; k < count; k++) {
+      const o = (first + k) * QUAD_STRIDE;
+      const cx = b[o], cy = b[o + 1], cz = b[o + 2];
+      const ax0 = b[o + 3] * 0.5, ax1 = b[o + 4] * 0.5, ax2 = b[o + 5] * 0.5;
+      const ay0 = b[o + 6] * 0.5, ay1 = b[o + 7] * 0.5, ay2 = b[o + 8] * 0.5;
+      projGrow(cx - ax0 - ay0, cy - ax1 - ay1, cz - ax2 - ay2);
+      projGrow(cx + ax0 - ay0, cy + ax1 - ay1, cz + ax2 - ay2);
+      projGrow(cx + ax0 + ay0, cy + ax1 + ay1, cz + ax2 + ay2);
+      projGrow(cx - ax0 + ay0, cy - ax1 + ay1, cz - ax2 + ay2);
+    }
+  } else if (e.kind === 'gquad') {
+    const b = fd.raw;
+    const ps = e.effect.sys[e.node];
+    for (let k = 0; k < count; k++) {
+      const o = (first + k) * RAW_FLOATS;
+      const px = b[o], py = b[o + 1], pz = b[o + 2], age = b[o + 3], life = b[o + 7] || 1;
+      const t = Math.max(0, Math.min(1, age / life));
+      const mul = ps?.sizeX ? ps.sizeX.at(t, 0.5) : 1;
+      const hx = Math.abs(b[o + 8] * mul) * 0.5;
+      const hy = Math.abs(b[o + 9] * mul) * 0.5;
+      projectUnity(cam, px, py, pz, _projTmp);
+      const sx = Math.max(2, hx * _projTmp.s);
+      const sy = Math.max(2, hy * _projTmp.s);
+      grow(_projTmp.x - sx, _projTmp.y - sy);
+      grow(_projTmp.x + sx, _projTmp.y + sy);
+    }
+  } else if (e.kind === 'mesh') {
+    const b = fd.mesh;
+    const md = e.meshKey && lib ? lib.mesh(e.meshKey) : null;
+    const bb = meshLocalBounds(md);
+    for (let k = 0; k < count; k++) {
+      const o = (first + k) * MESH_STRIDE;
+      const cx = b[o], cy = b[o + 1], cz = b[o + 2];
+      const m0x = b[o + 3], m0y = b[o + 4], m0z = b[o + 5];
+      const m1x = b[o + 6], m1y = b[o + 7], m1z = b[o + 8];
+      const m2x = b[o + 9], m2y = b[o + 10], m2z = b[o + 11];
+      for (let ix = 0; ix < 2; ix++) {
+        const lx = ix ? bb[3] : bb[0];
+        for (let iy = 0; iy < 2; iy++) {
+          const ly = iy ? bb[4] : bb[1];
+          for (let iz = 0; iz < 2; iz++) {
+            const lz = iz ? bb[5] : bb[2];
+            projGrow(cx + m0x * lx + m1x * ly + m2x * lz, cy + m0y * lx + m1y * ly + m2y * lz, cz + m0z * lx + m1z * ly + m2z * lz);
+          }
+        }
+      }
+    }
+  } else if (e.kind === 'strip') {
+    const idx = fd.index, sb = fd.strip;
+    const step = count > 240 ? Math.max(1, Math.floor(count / 120)) : 1;
+    for (let k = 0; k < count; k += step) {
+      const vo = idx[first + k] * STRIP_STRIDE;
+      projGrow(sb[vo], sb[vo + 1], sb[vo + 2]);
+    }
+  }
+  const w = e.effect.world[e.node];
+  const px = w ? w[12] : e.effect.anchor[0];
+  const py = w ? w[13] : e.effect.anchor[1];
+  const pz = w ? w[14] : e.effect.anchor[2];
+  const pv = projectUnity(cam, px, py, pz, { x: 0, y: 0, s: 1, depth: 1 });
+  if (!Number.isFinite(left) || !Number.isFinite(top)) {
+    left = pv.x - 4; right = pv.x + 4; top = pv.y - 4; bottom = pv.y + 4;
+  }
+  return {
+    rect: { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
+    pivot: { x: pv.x, y: pv.y },
+  };
+}
+
 export class OfficialFx {
   /**
    * @param {{ P: any, renderer: any, assets?: any, cam: () => any, heightAt?: (r: number, c: number) => number,
@@ -196,6 +408,14 @@ export class OfficialFx {
     this.warmQueue = [];       // { kind, mat } programs / { tex } textures to put on the GPU ahead of their first draw
     this.pool = new Map();     // compiled prefab → finished instances to reuse (this tier's)
     this.pooled = 0;
+    // Dev inspector state (inert during normal matches).
+    this.pickActive = false;
+    this.pickItems = [];
+    this.mutedIds = new Set();
+    this.soloIds = new Set();
+    this.trackRecent = false;
+    this.recentEffects = [];
+    this.tickOf = typeof ctx.tick === 'function' ? ctx.tick : null;
     const mk = (pass) => {
       const c = new this.P.Container();
       c._render = (renderer) => this.renderPass(pass, renderer);
@@ -270,7 +490,52 @@ export class OfficialFx {
       const i = this.effects.findIndex((e) => !e.def.loops);
       if (i >= 0) this.effects.splice(i, 1)[0].kill();
     }
+    if (this.mutedIds.size || this.soloIds.size) {
+      fx.inspectHidden = this.mutedIds.has(fx.id) || (this.soloIds.size > 0 && !this.soloIds.has(fx.id));
+    }
     this.effects.push(fx);
+  }
+
+  /** Force geometry re-prepare on the next draw without advancing battle time. */
+  invalidate() {
+    this.prepared = -1;
+    this.frameNo++;
+  }
+
+  /** Snapshot an ended effect into the ~2.5s battle-time recent buffer (only while inspector enabled). */
+  _recordRecent(fx) {
+    const def = fx.def;
+    const owner = fx.owner;
+    const ownerKey = owner?.info ? (owner.id ?? owner.info.id ?? null) : null;
+    const meta = fx.inspectMeta;
+    const nodes = describeEffectNodes(fx, this.lib);
+    for (const n of nodes) n.particles = 0;
+    this.recentEffects.push({
+      id: fx.id,
+      key: def.key,
+      alive: false,
+      state: fx.state,
+      age: fx.age,
+      time: fx.time,
+      spawnedAt: fx.spawnedAt ?? 0,
+      endedAt: this.time,
+      tick: fx.spawnTick ?? null,
+      sourceId: meta?.sourceId ?? (owner?.info ? (owner.id ?? owner.info.id ?? null) : null),
+      targetId: meta?.targetId ?? null,
+      role: meta?.role ?? inferFxRole(def.key, def, owner),
+      ownerKey,
+      muted: this.mutedIds.has(fx.id),
+      solo: this.soloIds.has(fx.id),
+      pausedBy: false,
+      hidden: !!fx.inspectHidden,
+      anchor: [fx.anchor[0], fx.anchor[1], fx.anchor[2]],
+      screenPivot: null,
+      particles: 0,
+      nodes,
+    });
+    if (this.recentEffects.length > RECENT_FX_CAP) {
+      this.recentEffects.splice(0, this.recentEffects.length - RECENT_FX_CAP);
+    }
   }
 
   /** Advance every effect by dt battle seconds. */
@@ -281,11 +546,24 @@ export class OfficialFx {
     let w = 0, parts = 0;
     for (const fx of this.effects) {
       if (d > 0) fx.update(d);
-      if (fx.done) { if (fx.handle) { fx.handle.effect = null; fx.handle.done = true; } this._recycle(fx); continue; }
+      if (fx.done) {
+        if (fx.handle) { fx.handle.effect = null; fx.handle.done = true; }
+        if (this.trackRecent) this._recordRecent(fx);
+        this._recycle(fx);
+        continue;
+      }
       for (const s of fx.sys) if (s) parts += s.count;
       this.effects[w++] = fx;
     }
     this.effects.length = w;
+    if (this.trackRecent && this.recentEffects.length && d > 0) {
+      let rw = 0;
+      for (const item of this.recentEffects) {
+        if (this.time - item.endedAt <= RECENT_FX_WINDOW_S) this.recentEffects[rw++] = item;
+      }
+      this.recentEffects.length = rw;
+    }
+    if (this.pickActive && !this.effects.length) this.pickItems.length = 0;
     for (const [owner, bucket] of this.unitBack) {
       if (owner.root?.destroyed || !this.effects.some(fx => fx.owner === owner)) {
         if (!bucket.container.destroyed) bucket.container.destroy();
@@ -415,6 +693,10 @@ export class OfficialFx {
     this.unitBack.clear();
     this.items.ground.length = 0;
     this.items.over.length = 0;
+    this.pickItems.length = 0;
+    this.recentEffects.length = 0;
+    this.mutedIds.clear();
+    this.soloIds.clear();
     this.prepared = -1;
   }
 
@@ -484,22 +766,64 @@ export class OfficialFx {
       (e.unitBack ? this._unitBackground(e.effect.owner) || g : e.ground ? g : o).push(e);
     };
     for (const fx of this.effects) fx.gather(basis, sink);
-    const lists = [g, ...[...this.unitBack.values()].map(bucket => bucket.items), o];
+    const unitBuckets = [...this.unitBack.values()].map(bucket => bucket.items);
+    const lists = [g, ...unitBuckets, o];
+    const passNames = ['ground', ...unitBuckets.map(() => 'unitBack'), 'over'];
     for (const list of lists) list.sort(byUnityOrder);
     // geometry in draw order: neighbours of one material and kind become one draw (their ranges are contiguous)
     const frameNo = this.frameNo;
-    for (const list of lists) {
+    const capturePick = this.pickActive;
+    const pickBuckets = capturePick ? lists.map(() => []) : null;
+    for (let li = 0; li < lists.length; li++) {
+      const list = lists[li];
+      const passName = passNames[li];
+      const pb = pickBuckets ? pickBuckets[li] : null;
       let w = 0, prev = null;
       for (const e of list) {
         const r = e.effect.build(e, basis, fd, frameNo);
         if (!r || !r.count) continue;
         e.kind = r.kind; e.first = r.first; e.count = r.count;
+        if (pb) {
+          const fx = e.effect;
+          const { rect, pivot } = computeEntryPickRect(e, fd, cam, this.lib);
+          const meta = fx.inspectMeta;
+          pb.push({
+            kind: 'vfx',
+            pass: passName,
+            effect: fx,
+            effectId: fx.id,
+            effectKey: fx.def.key,
+            nodeIndex: e.node,
+            nodeName: fx.def.nodes[e.node]?.name || `node_${e.node}`,
+            role: meta?.role ?? inferFxRole(fx.def.key, fx.def, fx.owner),
+            part: e.part,
+            particles: e.part === 'ps' ? (fx.sys[e.node]?.count || 0) : 0,
+            sourceId: meta?.sourceId ?? (fx.owner?.info ? (fx.owner.id ?? fx.owner.info.id ?? null) : null),
+            targetId: meta?.targetId ?? null,
+            ownerKey: fx.owner?.info ? (fx.owner.id ?? fx.owner.info.id ?? null) : null,
+            layer: e.layer,
+            order: e.order,
+            queue: e.queue,
+            fallbackShader: !!e.mat?.fallback,
+            rect,
+            pivot,
+          });
+        }
         if (prev && prev.mat === e.mat && prev.kind === e.kind && !prev.ov && !e.ov && prev.meshKey === e.meshKey && prev.submesh === e.submesh
           && prev.first + prev.count === e.first) { prev.count += e.count; continue; }
         list[w++] = e;
         prev = e;
       }
       list.length = w;
+    }
+    if (pickBuckets) {
+      this.pickItems.length = 0;
+      for (let li = pickBuckets.length - 1; li >= 0; li--) {
+        const pb = pickBuckets[li];
+        for (let j = pb.length - 1; j >= 0; j--) this.pickItems.push(pb[j]);
+      }
+    } else if (this.pickItems.length) {
+      this.pickItems.length = 0;
     }
     // the GPU-expanded quads ('gquad', never merged with CPU-built ones) follow the CPU-built quads in the instance
     // texture: their records are rendered there (gl.js upload)
@@ -602,6 +926,10 @@ export class FxHandle {
     fx.track = this.opts.track || null;
     fx.owner = this.opts.owner ?? null;
     fx.handle = this;
+    const rawMeta = this.opts.meta || s._activeMeta || null;
+    fx.inspectMeta = rawMeta ? { ...rawMeta } : null;
+    fx.spawnedAt = s.time;
+    fx.spawnTick = typeof s.tickOf === 'function' ? s.tickOf() : null;
     // a one-shot nobody stops is capped: its authored duration (plus its linger), else ONE_SHOT_TTL; a looping prefab
     // nobody owns (the wiring stops it at its end event) ends after LOOP_TTL at the latest
     if (!this.opts.loop && !this.opts.important) {
@@ -613,7 +941,7 @@ export class FxHandle {
     // a chained effect of the prefab itself (OnPlayEmitter) starts with the same placement and owner; a looping one
     // stops with it (OnFinishEmitter's start where it finished)
     this.children = [];
-    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner };
+    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner, meta: this.opts.meta || null };
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);
@@ -649,7 +977,7 @@ export class FxHandle {
     fx.onFinish = (f) => {
       prev?.(f);
       this._stopChildren();
-      for (const k of def.onFinish) if (k !== def.key) s.spawn(twin(k), { pos: f.anchor.slice(), yaw: f.yaw, mirror: f.mirror, groundZ: f.groundZ }, { track: this.opts.track, owner: this.opts.owner });
+      for (const k of def.onFinish) if (k !== def.key) s.spawn(twin(k), { pos: f.anchor.slice(), yaw: f.yaw, mirror: f.mirror, groundZ: f.groundZ }, { track: this.opts.track, owner: this.opts.owner, meta: this.opts.meta || null });
     };
     this.effect = fx;
     // started late (a cast whose wind-up began past the clip's start): advanced to where it would be

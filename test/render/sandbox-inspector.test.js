@@ -1,0 +1,780 @@
+// test/render/sandbox-inspector.test.js — unit tests for the Sandbox Inspector helpers,
+// Effect/OfficialFx/SpineActor inspect hooks, and facing-aware cardPlace compatibility.
+
+import { test, describe, before } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { compileEffect, Effect } from '../../public/js/render/vfx/effect.js';
+import { OfficialFx } from '../../public/js/render/vfx/system.js';
+import { presetCamera } from '../../public/js/render/projection.js';
+import {
+  roleColor,
+  cycleStackIndex,
+  formatPickerBreadcrumb,
+  fxViewerUrl,
+  basenameOf,
+  buildNodeTree,
+  groupEffectsForUnit,
+  filterTraceEntries,
+  createSandboxInspector,
+} from '../../public/dev/sandbox-inspector.js';
+import { cardPlace } from '../../public/dev/sandbox-units.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const require = createRequire(path.join(ROOT, 'package.json'));
+
+const TEST_MAT = {
+  name: 'm',
+  shader: 'Torappu/Particles/Additive',
+  passes: [{ blend: ['SrcAlpha', 'One', 'Zero', 'OneMinusSrcAlpha'], blendOp: 'Add', zTest: 'Disabled', zWrite: false, cull: 'Off', colorMask: 15 }],
+  queue: 'Transparent',
+  keywords: [],
+  floats: { _MainTexChannel: 0 },
+  colors: { _TintColor: [1, 1, 1, 1] },
+  textures: { _MainTex: { tex: 't', st: [1, 1, 0, 0] } },
+};
+
+const rootNode = (behaviours = []) => ({
+  id: 0,
+  name: 'root',
+  parent: null,
+  children: [],
+  active: true,
+  pos: [0, 0, 0],
+  rot: [0, 0, 0, 1],
+  scale: [1, 1, 1],
+  behaviours,
+});
+
+const peBehaviour = (fields = {}) => ({
+  class: 'ParticleEffect',
+  enabled: true,
+  fields: { _delayToPlay: 0, _delayToFinish: 0, _maxLifetime: -1, _isLoop: 0, _rotateType: 0, _spawnLocation: 2, _inactiveOnFinish: [], ...fields },
+});
+
+const psNode = (id, parent, o = {}) => ({
+  id,
+  name: o.name || `ps${id}`,
+  parent,
+  children: [],
+  active: o.active ?? true,
+  pos: [0, 0, 0],
+  rot: [0, 0, 0, 1],
+  scale: [1, 1, 1],
+  particleSystem: {
+    lengthInSec: o.len ?? 0.5,
+    looping: !!o.loop,
+    prewarm: false,
+    startDelay: 0,
+    playOnAwake: true,
+    simulationSpeed: 1,
+    moveWithTransform: 0,
+    scalingMode: 1,
+    InitialModule: { startLifetime: o.life ?? 0.3, startSpeed: 0, startSize: 1, startColor: [1, 1, 1, 1], maxNumParticles: 100 },
+    EmissionModule: { rateOverTime: o.rate ?? 0, m_Bursts: o.rate ? [] : [{ time: 0, countCurve: 2, cycleCount: 1, repeatInterval: 0.01, probability: 1 }] },
+  },
+  particleSystemRenderer: { m_Enabled: true, renderMode: 'billboard', renderAlignment: 'view', materials: [0, null], m_SortingOrder: o.order ?? 0 },
+  behaviours: o.behaviours || [],
+});
+
+function buildDesc(nodes, extra = {}) {
+  for (const n of nodes) if (n.parent != null) nodes[n.parent].children.push(n.id);
+  return { format: 'fx-prefab', version: 1, key: 'test_fx', nodes, materials: [TEST_MAT], clips: [], textures: ['t'], meshes: [], refs: [], stats: {}, ...extra };
+}
+
+function createMockDom() {
+  class FakeClassList {
+    constructor(el) {
+      this.el = el;
+      this.set = new Set();
+    }
+    add(...names) {
+      for (const n of names) this.set.add(n);
+    }
+    remove(...names) {
+      for (const n of names) this.set.delete(n);
+    }
+    toggle(name, force) {
+      if (force === undefined) {
+        if (this.set.has(name)) {
+          this.set.delete(name);
+          return false;
+        }
+        this.set.add(name);
+        return true;
+      }
+      if (force) this.set.add(name);
+      else this.set.delete(name);
+      return Boolean(force);
+    }
+    contains(name) {
+      return this.set.has(name);
+    }
+  }
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.style = {};
+      this.dataset = {};
+      this.classList = new FakeClassList(this);
+      this.hidden = false;
+      this.disabled = false;
+      this.checked = false;
+      this.value = '';
+      this._textContent = '';
+      this.scrollTop = 0;
+      this.scrollHeight = 100;
+      this.clientHeight = 100;
+      this.offsetWidth = 220;
+      this.offsetHeight = 28;
+      this.parentNode = null;
+    }
+    set className(v) {
+      this.classList.set = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return [...this.classList.set].join(' ');
+    }
+    set textContent(v) {
+      this._textContent = String(v ?? '');
+      this.children = [];
+    }
+    get textContent() {
+      if (this.children.length) {
+        return this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+      }
+      return this._textContent;
+    }
+    get childElementCount() {
+      return this.children.filter((c) => typeof c !== 'string').length;
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'hidden') this.hidden = true;
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+      if (k === 'hidden') this.hidden = false;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n == null) continue;
+        if (typeof n !== 'string') n.parentNode = this;
+        this.children.push(n);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      }
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(ev) {
+      const set = this.listeners.get(ev.type);
+      if (set) for (const fn of set) fn(ev);
+    }
+    click() {
+      this.dispatchEvent({ type: 'click', target: this, currentTarget: this, stopPropagation() {}, preventDefault() {} });
+    }
+    closest() {
+      return null;
+    }
+  }
+
+  const winListeners = new Map();
+  const fakeWindow = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatch(type, ev) {
+      const set = winListeners.get(type);
+      if (set) for (const fn of [...set]) fn(ev);
+    },
+    listenerCount(type) {
+      return winListeners.get(type)?.size || 0;
+    },
+  };
+
+  const body = new FakeElement('body');
+  const fakeDocument = {
+    body,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+  };
+
+  return { fakeWindow, fakeDocument, FakeElement };
+}
+
+function findButtons(root, predicate) {
+  const out = [];
+  const walk = (node) => {
+    if (!node || typeof node === 'string') return;
+    if (node.tagName === 'BUTTON' && predicate(node)) out.push(node);
+    for (const c of node.children || []) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
+describe('sandbox-inspector pure helpers', () => {
+  test('roleColor returns mint for VFX, ice for Spine, and amber for projectiles/hits', () => {
+    assert.equal(roleColor(null), '#4ed8af');
+    assert.equal(roleColor({ kind: 'vfx', role: 'cast' }), '#4ed8af');
+    assert.equal(roleColor({ kind: 'vfx', role: 'tile' }), '#4ed8af');
+    assert.equal(roleColor({ kind: 'spine', role: 'cast' }), '#9fd4ff');
+    assert.equal(roleColor({ kind: 'vfx', role: 'projectile' }), '#f6a329');
+    assert.equal(roleColor({ kind: 'vfx', role: 'hit' }), '#f6a329');
+  });
+
+  test('cycleStackIndex wraps forward and backward across depth stack bounds', () => {
+    assert.equal(cycleStackIndex(0, 1, 3), 1);
+    assert.equal(cycleStackIndex(2, 1, 3), 0);
+    assert.equal(cycleStackIndex(0, -1, 3), 2);
+    assert.equal(cycleStackIndex(1, -2, 3), 2);
+    assert.equal(cycleStackIndex(5, 1, 0), 0);
+    assert.equal(cycleStackIndex(0, 1, -4), 0);
+  });
+
+  test('formatPickerBreadcrumb formats VFX and Spine stack chips cleanly', () => {
+    assert.equal(formatPickerBreadcrumb(null, 0, 1), '');
+    assert.equal(
+      formatPickerBreadcrumb({
+        kind: 'vfx',
+        effectKey: 'fx_char_402_cast',
+        nodeName: 'glow_ring',
+        part: 'PS',
+        particles: 28,
+      }, 0, 3),
+      '[VFX] fx_char_402_cast / glow_ring · PS · 28 pts · 1/3 Scroll/Tab',
+    );
+    assert.equal(
+      formatPickerBreadcrumb({
+        kind: 'spine',
+        unitId: 'Ashlock',
+        slotName: 'weapon_01',
+      }, 1, 4),
+      '[SPINE] Ashlock / weapon_01 · Slot · 2/4 Scroll/Tab',
+    );
+  });
+
+  test('fxViewerUrl builds expected query parameters', () => {
+    assert.equal(fxViewerUrl(''), '');
+    assert.equal(
+      fxViewerUrl('fx_test_01', 'char_431_ashlok', 'lite'),
+      '/dev/fx-viewer.html?key=fx_test_01&unit=char_431_ashlok&tier=lite',
+    );
+    assert.equal(
+      fxViewerUrl('fx_test_02'),
+      '/dev/fx-viewer.html?key=fx_test_02&tier=full',
+    );
+  });
+
+  test('basenameOf strips POSIX and Windows directory prefixes', () => {
+    assert.equal(basenameOf(''), '');
+    assert.equal(basenameOf('/assets/audio/sfx/b_char_attack.mp3'), 'b_char_attack.mp3');
+    assert.equal(basenameOf('C:\\audio\\voice\\cn_001.mp3'), 'cn_001.mp3');
+    assert.equal(basenameOf('hit_01.mp3'), 'hit_01.mp3');
+  });
+
+  test('buildNodeTree produces depth-first hierarchy and respects collapsed parents', () => {
+    const nodes = [
+      { index: 0, parent: null, name: 'root' },
+      { index: 1, parent: 0, name: 'emitter_a' },
+      { index: 2, parent: 1, name: 'child_trail' },
+      { index: 3, parent: 0, name: 'mesh_ring' },
+    ];
+    const full = buildNodeTree(nodes);
+    assert.deepEqual(
+      full.map((r) => [r.node.name, r.depth, r.hasChildren]),
+      [
+        ['root', 0, true],
+        ['emitter_a', 1, true],
+        ['child_trail', 2, false],
+        ['mesh_ring', 1, false],
+      ],
+    );
+    const collapsed = buildNodeTree(nodes, new Set([1]));
+    assert.deepEqual(
+      collapsed.map((r) => r.node.name),
+      ['root', 'emitter_a', 'mesh_ring'],
+    );
+  });
+
+  test('groupEffectsForUnit separates live roles and ended recent FX for the selected unit', () => {
+    const unit = { id: 7, uid: 7, key: 'u7' };
+    const effects = [
+      { id: 1, sourceId: 7, alive: true, role: 'cast' },
+      { id: 2, sourceId: 7, alive: true, role: 'projectile' },
+      { id: 3, targetId: 7, alive: true, role: 'hit' },
+      { id: 4, ownerKey: 'u7', alive: true, role: 'tile' },
+      { id: 5, sourceId: 7, alive: false, role: 'cast' },
+      { id: 6, sourceId: 99, alive: true, role: 'cast' },
+    ];
+    const g = groupEffectsForUnit(effects, unit);
+    assert.deepEqual(g.cast.map((f) => f.id), [1]);
+    assert.deepEqual(g.projectile.map((f) => f.id), [2]);
+    assert.deepEqual(g.hit.map((f) => f.id), [3]);
+    assert.deepEqual(g.tile.map((f) => f.id), [4]);
+    assert.deepEqual(g.recent.map((f) => f.id), [5]);
+  });
+
+  test('filterTraceEntries supports All, Sim, Audio, Dropped, Selected Unit, and search', () => {
+    const entries = [
+      { tick: 10, kind: 'sim', unitId: 1, unitName: 'Ashlock', eventType: 'attack', summary: 'basic' },
+      { tick: 11, kind: 'audio', unitId: 1, unitName: 'Ashlock', voiceMode: 'real', bank: 'sfx', mp3: '/a/hit.mp3', group: 'SFX' },
+      { tick: 12, kind: 'audio', unitId: 2, unitName: 'Slug', voiceMode: 'dropped', dropReason: 'cooldown', bank: 'sfx', mp3: '/a/slug.mp3', group: 'SFX' },
+      { tick: 13, kind: 'audio', unitId: 2, unitName: 'Slug', voiceMode: 'demoted', dropReason: 'polyphony', bank: 'sfx', mp3: '/a/slug2.mp3', group: 'SFX' },
+    ];
+    assert.equal(filterTraceEntries(entries, { mode: 'all' }).length, 4);
+    assert.equal(filterTraceEntries(entries, { mode: 'sim' }).length, 1);
+    assert.equal(filterTraceEntries(entries, { mode: 'audio' }).length, 3);
+    assert.equal(filterTraceEntries(entries, { mode: 'dropped' }).length, 2);
+    assert.equal(filterTraceEntries(entries, { mode: 'unit', selectedUnit: { id: 1, name: 'Ashlock' } }).length, 2);
+    assert.equal(filterTraceEntries(entries, { mode: 'all', search: 'slug2.mp3' }).length, 1);
+    assert.equal(filterTraceEntries(entries, { mode: 'all', search: 'cooldown' }).length, 1);
+  });
+});
+
+describe('createSandboxInspector lifecycle & picker', () => {
+  test('open/close/toggle, picker stack cycling, and trace jump-to-tick work against Contract A/B', async () => {
+    const { fakeWindow, fakeDocument } = createMockDom();
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancel = globalThis.cancelAnimationFrame;
+    globalThis.window = fakeWindow;
+    globalThis.document = fakeDocument;
+    globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+    globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+
+    try {
+      const calls = {
+        enabled: [],
+        picker: [],
+        spotlight: [],
+        trace: [],
+        jumped: [],
+        openEvents: [],
+        selectedUnits: [],
+      };
+      let traceCb = null;
+      const pickStack = [
+        {
+          kind: 'vfx',
+          effectId: 10,
+          effectKey: 'fx_cast_01',
+          nodeIndex: 1,
+          nodeName: 'glow',
+          part: 'PS',
+          particles: 12,
+          unitId: 7,
+          rect: { left: 100, top: 100, right: 160, bottom: 160, width: 60, height: 60 },
+          pivot: { x: 130, y: 130 },
+        },
+        {
+          kind: 'spine',
+          unitKey: 'u7',
+          unitId: 'Ashlock',
+          slotIndex: 2,
+          slotName: 'shield',
+          rect: { left: 100, top: 100, right: 180, bottom: 180, width: 80, height: 80 },
+          pivot: { x: 140, y: 140 },
+          poly: [100, 100, 180, 100, 180, 180, 100, 180],
+        },
+      ];
+
+      const mockInspect = {
+        setEnabled(on) { calls.enabled.push(on); return on; },
+        redraw() {},
+        listUnits() {
+          return [{ key: 'u7', id: 7, uid: 7, name: 'Ashlock', charId: 'char_431_ashlok', side: 'ally', hasSpine: true, x: 10, y: 4 }];
+        },
+        spineInfo() {
+          return {
+            unitKey: 'u7',
+            mode: 'gpu',
+            hasClipping: false,
+            tracks: [{ trackIndex: 0, animation: 'Idle', trackTime: 0.4, duration: 1.2, loop: true }],
+            slots: [{ index: 2, drawIndex: 2, name: 'shield', boneName: 'root', attachment: 'shield_a', visible: true, muted: false, solo: false }],
+            bones: [{ name: 'root', worldX: 0, worldY: 0, rotation: 0, active: true }],
+          };
+        },
+        unitMounts() { return []; },
+        listEffects() {
+          return [{
+            id: 10,
+            key: 'fx_cast_01',
+            alive: true,
+            role: 'cast',
+            sourceId: 7,
+            particles: 12,
+            screenPivot: { x: 130, y: 130 },
+            nodes: [{ index: 1, parent: null, name: 'glow', active: true, muted: false, solo: false, part: 'PS', layer: 'over', order: 5, queue: 'Transparent', particles: 12, fallbackShader: true }],
+          }];
+        },
+        setSpotlight(o) { calls.spotlight.push(o); },
+        getBackdrop() { return 'default'; },
+        getOverlays() { return { mounts: false, tileCoords: false, wireframe: false }; },
+        camera: { isModified: () => false, focusUnit() {}, focusEffect() {}, reset() {} },
+        setPicker(on) { calls.picker.push(on); return on; },
+        pickAt() { return pickStack; },
+        setTrace(on) { calls.trace.push(on); return on; },
+        getTrace() {
+          return [
+            { seq: 1, tick: 42, gt: 1.4, kind: 'audio', unitId: 7, unitName: 'Ashlock', voiceMode: 'dropped', dropReason: 'cooldown', bank: 'sfx', mp3: '/sfx/hit_01.mp3', group: 'SFX', pan: -0.25 },
+          ];
+        },
+        clearTrace() {},
+        onTrace(fn) { traceCb = fn; return () => { traceCb = null; }; },
+      };
+
+      const host = fakeDocument.createElement('div');
+      const api = createSandboxInspector({
+        view: { debug: { inspect: mockInspect } },
+        sb: {},
+        floatPanel: null,
+        host,
+        getSelectedUnit: () => ({ unitId: 7, uid: 7, name: 'Ashlock', charId: 'char_431_ashlok', viewKey: 'u7' }),
+        onSelectUnit: (k) => calls.selectedUnits.push(k),
+        onJumpToTick: async (tick) => { calls.jumped.push(tick); },
+        onOpenChange: (on) => calls.openEvents.push(on),
+        isHudHidden: () => false,
+        getRenderState: () => ({ officialFx: 'full', spineMode: 'gpu', boardMode: '3d' }),
+      });
+
+      assert.equal(api.isOpen(), false);
+      api.open();
+      assert.equal(api.isOpen(), true);
+      assert.deepEqual(calls.openEvents, [true]);
+      assert.equal(calls.enabled.at(-1), true);
+      assert.equal(calls.trace.at(-1), true);
+
+      // Toggle picker on, hover, cycle with Tab, click to commit second item (Spine slot)
+      assert.equal(api.togglePicker(), true);
+      assert.equal(api.isPickerActive(), true);
+      fakeWindow.dispatch('pointermove', { clientX: 130, clientY: 130, target: null });
+      fakeWindow.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault() {}, stopPropagation() {} });
+      fakeWindow.dispatch('click', { button: 0, clientX: 130, clientY: 130, target: null, preventDefault() {}, stopPropagation() {} });
+
+      assert.equal(api.isPickerActive(), false);
+      assert.equal(calls.selectedUnits.includes('u7'), true);
+
+      // Switch to Event & Audio Trace tab and click row to jump to tick 42
+      const traceTabBtns = findButtons(host, (b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Trace'));
+      assert.equal(traceTabBtns.length, 1);
+      traceTabBtns[0].click();
+      const rowBtns = findButtons(host, (b) => b.classList.contains('sbi-trace-row'));
+      assert.equal(rowBtns.length, 1);
+      rowBtns[0].click();
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(calls.jumped, [42]);
+
+      assert.equal(typeof traceCb, 'function');
+      api.close();
+      assert.equal(api.isOpen(), false);
+      assert.equal(traceCb, null);
+      api.destroy();
+      assert.equal(fakeWindow.listenerCount('pointermove'), 0);
+    } finally {
+      globalThis.window = prevWin;
+      globalThis.document = prevDoc;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancel;
+    }
+  });
+});
+
+describe('cardPlace facing-aware placement and 5-arg compat', () => {
+  test('preserves exact 5-arg right-first placement when dir is omitted or null', () => {
+    const g = { x: 600, y: 400, s: 60 };
+    const p5 = cardPlace(g, 320, 420, 1280, 720);
+    const pNull = cardPlace(g, 320, 420, 1280, 720, 10, null);
+    assert.deepEqual(p5, { left: 669, top: 280 });
+    assert.deepEqual(pNull, p5);
+  });
+
+  test('places card away from RIGHT and LEFT facing, and picks wider side for UP/DOWN', () => {
+    const gMid = { x: 640, y: 360, s: 60 };
+    const rightFacing = cardPlace(gMid, 300, 300, 1280, 720, 10, 'RIGHT');
+    assert.ok(rightFacing.left + 300 < gMid.x, 'RIGHT facing places card to the left of unit');
+
+    const leftFacing = cardPlace(gMid, 300, 300, 1280, 720, 10, 'LEFT');
+    assert.ok(leftFacing.left > gMid.x, 'LEFT facing places card to the right of unit');
+
+    // Clamp fallback when LEFT edge has no room for RIGHT facing
+    const gLeftEdge = { x: 100, y: 360, s: 60 };
+    const clampedRight = cardPlace(gLeftEdge, 300, 300, 1280, 720, 10, 'RIGHT');
+    assert.ok(clampedRight.left > gLeftEdge.x, 'falls back right when left side would clip');
+
+    // UP/DOWN picks side with more horizontal room
+    const gNearLeft = { x: 400, y: 360, s: 60 };
+    const upLeft = cardPlace(gNearLeft, 280, 300, 1280, 720, 10, 'UP');
+    assert.ok(upLeft.left > gNearLeft.x, 'UP picks right side when right has more room');
+
+    const gNearRight = { x: 960, y: 360, s: 60 };
+    const downRight = cardPlace(gNearRight, 280, 300, 1280, 720, 10, 'DOWN');
+    assert.ok(downRight.left + 280 < gNearRight.x, 'DOWN picks left side when left has more room');
+  });
+});
+
+describe('Effect inspect hooks (mute, solo, ancestor mute, inspectAlpha, reset)', () => {
+  const camStub = { pos: [0, 0, 10], right: [1, 0, 0], up: [0, 1, 0], fwd: [0, 0, -1] };
+
+  function gatheredNodes(fx) {
+    const out = [];
+    fx.gather(camStub, (e) => out.push(e.node));
+    return out;
+  }
+
+  test('mutedNodes (including ancestor mute), soloNodes, inspectHidden, inspectAlpha, and reset()', () => {
+    const d = buildDesc([
+      rootNode([peBehaviour()]),
+      { id: 1, name: 'groupA', parent: 0, children: [], active: true, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1], behaviours: [] },
+      psNode(2, 1, { name: 'childA' }),
+      psNode(3, 0, { name: 'siblingB' }),
+    ]);
+    const fx = new Effect(compileEffect(d), { seed: 1 });
+    fx.update(1 / 30);
+    assert.deepEqual(gatheredNodes(fx), [2, 3]);
+
+    // Ancestor mute on node 1 hides child node 2
+    fx.mutedNodes.add(1);
+    assert.deepEqual(gatheredNodes(fx), [3]);
+    fx.mutedNodes.clear();
+
+    // Solo node 2 hides sibling 3; ancestor mute still beats solo
+    fx.soloNodes.add(2);
+    assert.deepEqual(gatheredNodes(fx), [2]);
+    fx.mutedNodes.add(1);
+    assert.deepEqual(gatheredNodes(fx), []);
+
+    // inspectHidden suppresses gather completely
+    fx.mutedNodes.clear();
+    fx.soloNodes.clear();
+    fx.inspectHidden = true;
+    assert.deepEqual(gatheredNodes(fx), []);
+    fx.inspectHidden = false;
+
+    // inspectAlpha scales tint alpha only when < 1
+    assert.equal(fx._tint(), null);
+    fx.inspectAlpha = 0.16;
+    assert.ok(Math.abs(fx._tint()[3] - 0.16) < 1e-6);
+
+    // reset() clears all inspect overrides and metadata
+    fx.inspectMeta = { sourceId: 9, targetId: 12, role: 'hit' };
+    fx.reset(2);
+    assert.equal(fx.mutedNodes.size, 0);
+    assert.equal(fx.soloNodes.size, 0);
+    assert.equal(fx.inspectHidden, false);
+    assert.equal(fx.inspectAlpha, 1);
+    assert.equal(fx.inspectMeta, null);
+  });
+});
+
+describe('OfficialFx meta tagging, PauseAnotherEffect, recentFx ring buffer, and pickItems', () => {
+  test('opts.meta tags spawned & chained effects while preserving fx.owner and PauseAnotherEffect', () => {
+    const childDef = compileEffect(buildDesc([rootNode([peBehaviour({ _isLoop: 1 })]), psNode(1, 0, { loop: true, rate: 10 })], { key: 'child_fx' }));
+    const parentDef = compileEffect(buildDesc([
+      rootNode([
+        peBehaviour(),
+        { class: 'OnPlayEmitter', enabled: true, fields: { _effects: ['child_fx'], _preDelay: 0 } },
+      ]),
+      psNode(1, 0),
+    ], { key: 'parent_fx' }));
+    const pauserDef = compileEffect(buildDesc([
+      rootNode([
+        peBehaviour({ _isLoop: 1 }),
+        { class: 'PauseAnotherEffect', enabled: true, fields: { _effect: 'child_fx', _preDelay: 0 } },
+      ]),
+      psNode(1, 0, { loop: true, rate: 10 }),
+    ], { key: 'pauser_fx' }));
+
+    const defs = new Map([['child_fx', childDef], ['parent_fx', parentDef], ['pauser_fx', pauserDef]]);
+    const lib = { available: true, defs, has: (k) => defs.has(k), def: (k) => defs.get(k) || null, load: async (k) => defs.get(k) || null };
+    const ofx = new OfficialFx({ P: { Container: class {} }, renderer: null, cam: () => null, lib, tier: 'full' });
+
+    const owner = { id: 7, info: { id: 7 } };
+    const h = ofx.spawn('parent_fx', { pos: [0, 0, 0] }, { owner, meta: { sourceId: 7, targetId: 19, role: 'cast' } });
+    assert.equal(h.effect.owner, owner);
+    assert.deepEqual(h.effect.inspectMeta, { sourceId: 7, targetId: 19, role: 'cast' });
+    const child = h.children[0];
+    assert.equal(child.effect.owner, owner, 'chained child preserves fx.owner');
+    assert.deepEqual(child.effect.inspectMeta, { sourceId: 7, targetId: 19, role: 'cast' });
+
+    // PauseAnotherEffect still matches via fx.owner
+    ofx.spawn('pauser_fx', { pos: [0, 0, 0] }, { owner, loop: true });
+    ofx.update(1 / 30);
+    assert.equal(child.effect.pausedBy, true, 'PauseAnotherEffect still pauses owner-matched target');
+  });
+
+  test('recentFx ring buffer records ended effects when trackRecent=true, holds on pause, and expires after ~2.5s', () => {
+    const shortDef = compileEffect(buildDesc([rootNode([peBehaviour()]), psNode(1, 0, { len: 0.2, life: 0.1 })], { key: 'short_hit' }));
+    const defs = new Map([['short_hit', shortDef]]);
+    const lib = { available: true, defs, has: (k) => defs.has(k), def: (k) => defs.get(k) || null, load: async (k) => defs.get(k) || null };
+    const ofx = new OfficialFx({ P: { Container: class {} }, renderer: null, cam: () => null, lib, tier: 'full' });
+    ofx.tickOf = () => 88;
+
+    // Off by default (inert)
+    ofx.spawn('short_hit', { pos: [0, 0, 0] }, { meta: { sourceId: 3, targetId: 9, role: 'hit' } });
+    for (let i = 0; i < 12; i++) ofx.update(0.1);
+    assert.equal(ofx.recentEffects.length, 0);
+
+    // Enabled: records ended effects and holds while paused (dt = 0)
+    ofx.trackRecent = true;
+    ofx.spawn('short_hit', { pos: [1, 0, 0] }, { meta: { sourceId: 3, targetId: 9, role: 'hit' } });
+    for (let i = 0; i < 12; i++) ofx.update(0.1);
+    assert.equal(ofx.recentEffects.length, 1);
+    assert.equal(ofx.recentEffects[0].key, 'short_hit');
+    assert.equal(ofx.recentEffects[0].role, 'hit');
+    assert.equal(ofx.recentEffects[0].sourceId, 3);
+    assert.equal(ofx.recentEffects[0].targetId, 9);
+    assert.equal(ofx.recentEffects[0].tick, 88);
+
+    // Paused updates keep recentEffects intact
+    for (let i = 0; i < 20; i++) ofx.update(0);
+    assert.equal(ofx.recentEffects.length, 1);
+
+    // Advancing battle time past 2.5 s expires the ring entry
+    for (let i = 0; i < 15; i++) ofx.update(0.2);
+    assert.equal(ofx.recentEffects.length, 0);
+  });
+
+  test('pickItems is inert when pickActive=false and ordered front-to-back when pickActive=true', () => {
+    const cam = presetCamera('normal', { width: 1280, height: 720 }, { side: 'L' });
+    const d = buildDesc([
+      rootNode([peBehaviour()]),
+      psNode(1, 0, { name: 'back_node', order: 1 }),
+      psNode(2, 0, { name: 'front_node', order: 10 }),
+    ], { key: 'layered_fx' });
+    const defs = new Map([['layered_fx', compileEffect(d)]]);
+    const lib = { available: true, defs, has: (k) => defs.has(k), def: (k) => defs.get(k) || null, load: async (k) => defs.get(k) || null };
+    const ofx = new OfficialFx({ P: { Container: class {} }, renderer: null, cam: () => cam, lib, tier: 'full' });
+    ofx.glr = { upload() {}, stats: {} };
+    ofx.spawn('layered_fx', { pos: [5, 9, 0] }, { meta: { sourceId: 1, role: 'cast' } });
+    ofx.update(1 / 30);
+
+    const renderer = { screen: { width: 1280, height: 720 } };
+    ofx.pickActive = false;
+    ofx._prepare(renderer);
+    assert.equal(ofx.pickItems.length, 0, 'inert when pickActive is false');
+
+    ofx.pickActive = true;
+    ofx.invalidate();
+    ofx._prepare(renderer);
+    assert.equal(ofx.pickItems.length, 2);
+    assert.equal(ofx.pickItems[0].nodeName, 'front_node', 'higher sorting order is frontmost (index 0)');
+    assert.equal(ofx.pickItems[1].nodeName, 'back_node');
+    assert.ok(ofx.pickItems[0].rect.width > 0 && ofx.pickItems[0].rect.height > 0);
+  });
+});
+
+describe('SpineActor slot mute/solo and inspectTracks/inspectSlots/applyInspectSlots', () => {
+  let SpineActor, rt, base, core;
+
+  before(async () => {
+    class HeadlessCanvas {
+      constructor() {
+        this.width = 16;
+        this.height = 16;
+      }
+      getContext(kind) {
+        return kind === '2d' ? { fillStyle: '', fillRect() {}, clearRect() {}, drawImage() {} } : null;
+      }
+    }
+    globalThis.HTMLCanvasElement ??= HeadlessCanvas;
+    globalThis.document ??= { createElement: () => new HeadlessCanvas() };
+    rt = require('@pixi-spine/runtime-3.8');
+    base = require('@pixi-spine/base');
+    core = require('@pixi/core');
+    globalThis.PIXI = { spine: { Spine: rt.Spine } };
+    ({ SpineActor } = await import('../../public/js/render/spine.js'));
+  });
+
+  function makeActor() {
+    const atlasText = 'page.png\nsize: 64,64\nformat: RGBA8888\nfilter: Linear,Linear\nrepeat: none\nslotA\n  rotate: false\n  xy: 0, 0\n  size: 16, 16\n  orig: 16, 16\n  offset: 0, 0\n  index: -1\nslotB\n  rotate: false\n  xy: 16, 0\n  size: 16, 16\n  orig: 16, 16\n  offset: 0, 0\n  index: -1\n';
+    const atlas = new base.TextureAtlas(atlasText, (_line, cb) => cb(new core.BaseTexture(null, { width: 64, height: 64 })));
+    const json = {
+      skeleton: { spine: '3.8.99' },
+      bones: [{ name: 'root' }],
+      slots: [
+        { name: 'slotA', bone: 'root', attachment: 'slotA' },
+        { name: 'slotB', bone: 'root', attachment: 'slotB' },
+      ],
+      skins: [{
+        name: 'default',
+        attachments: {
+          slotA: { slotA: { width: 16, height: 16 } },
+          slotB: { slotB: { width: 16, height: 16 } },
+        },
+      }],
+      animations: {
+        Idle: { bones: { root: { translate: [{ time: 0 }, { time: 1 }] } } },
+      },
+    };
+    const data = new rt.SkeletonJson(new rt.AtlasAttachmentLoader(atlas)).readSkeletonData(json);
+    const actor = new SpineActor(data, { anims: { idle: 'Idle' }, animations: { Idle: 1 } });
+    actor.update(0.25);
+    return actor;
+  }
+
+  test('slot mute/solo hides and restores slotContainers and inspectTracks/inspectSlots report state', () => {
+    const actor = makeActor();
+    const tracks = actor.inspectTracks();
+    assert.equal(tracks.length, 1);
+    assert.equal(tracks[0].animation, 'Idle');
+
+    let slots = actor.inspectSlots();
+    assert.equal(slots.length, 2);
+    assert.equal(slots[0].name, 'slotA');
+    assert.equal(slots[1].name, 'slotB');
+
+    // Mute slot 0
+    actor.inspectMutedSlots.add(0);
+    actor.applyInspectSlots();
+    assert.equal(actor.spine.slotContainers[0].visible, false);
+    assert.equal(actor.spine.slotContainers[1].visible, true);
+
+    // Unmute slot 0, solo slot 1
+    actor.inspectMutedSlots.clear();
+    actor.inspectSoloSlots.add(1);
+    actor.applyInspectSlots();
+    assert.equal(actor.spine.slotContainers[0].visible, false);
+    assert.equal(actor.spine.slotContainers[1].visible, true);
+
+    slots = actor.inspectSlots();
+    assert.equal(slots[0].solo, false);
+    assert.equal(slots[1].solo, true);
+
+    // Clear overrides restores both
+    actor.inspectSoloSlots.clear();
+    actor.applyInspectSlots();
+    assert.equal(actor.spine.slotContainers[0].visible, true);
+    assert.equal(actor.spine.slotContainers[1].visible, true);
+  });
+});

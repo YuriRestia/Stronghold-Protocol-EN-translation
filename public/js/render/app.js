@@ -157,8 +157,9 @@ import { BattlePresentation } from './battlePresentation.js';
 import { TileField } from './tiles.js';
 import { UnitView, ItemView, DeviceView, FORMS, syncView } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
-import { OfficialFx } from './vfx/system.js';
+import { OfficialFx, describeEffectNodes, inferFxRole } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
+import { unitPoint, skinPoint } from './vfx/mounts.js';
 import { PluginFxPlayer } from './vfx/pluginPlayer.js';
 import { resolveOfficialFx } from './vfx/tier.js';
 import { createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
@@ -169,7 +170,7 @@ import { TILE_H, TIER_COLORS, COLORS } from './style.js';
 import { loadBoardArt } from './boardArt.js';
 import { recordError } from '../diag.js';
 import { createSpineGpu } from './spinegpu.js';
-import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor } from './spine.js';
+import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor, pointInPolygon } from './spine.js';
 import { loadSpineMix } from './spinemix.js';
 import { ModelWarmer } from './warm.js';
 import { stepBakes, bakeStats } from './spinebake.js';
@@ -367,6 +368,23 @@ export async function createFieldView(host, options = {}) {
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
   let frozen = false;
+  let inspectEnabled = false;
+  let inspectBackdropMode = 'default';
+  let inspectBgSprite = null;
+  let inspectCheckerTex = null;
+  let inspectDarkTex = null;
+  const inspectOverlays = { mounts: false, tileCoords: false, wireframe: false };
+  let inspectOverlayGfx = null;
+  let inspectOverlayLabels = null;
+  const inspectLabelPool = [];
+  let inspectSpotlight = null;
+  let inspectCamModified = false;
+  let inspectCamBase = null;
+  let inspectTraceOn = false;
+  let inspectTraceSeq = 0;
+  const inspectTrace = [];
+  const inspectTraceListeners = new Set();
+  let inspectAudioRestore = null;
   let manualRender = false;
   let manualNow = 0;
   let manualTargetT = null;
@@ -476,7 +494,16 @@ export async function createFieldView(host, options = {}) {
   let noteFrame = 0;
   // the official battle effects (设置「官方特效」, render/vfx): drawn on the 3D board only (the 2D board fallback keeps the
   // procedural fx), on the battle clock; their files load on demand (data/local-fx.json)
-  const ofx = new OfficialFx({ P, renderer: app.renderer, assets, cam: () => cam, heightAt, fieldRect: fx.ctx.fieldRect, rate: () => ctx.timeScale() });
+  const ofx = new OfficialFx({
+    P,
+    renderer: app.renderer,
+    assets,
+    cam: () => cam,
+    heightAt,
+    fieldRect: fx.ctx.fieldRect,
+    rate: () => ctx.timeScale(),
+    tick: () => (Number.isFinite(interp.renderT) ? Math.round(interp.renderT * 30) : null),
+  });
   if (settings.gpuParticles === false) ofx.gpuParticles = false;   // (fork, dev) every particle built on the CPU, for comparisons
   setupCleanup.push(() => ofx.destroy());
   layers.vfxGround.addChild(ofx.ground);
@@ -559,8 +586,9 @@ export async function createFieldView(host, options = {}) {
   ctx.createBox = (spec) => switchableBox({ board: () => board3d, pixi: () => tiles.createBox(), spec });
   // (fork) the units' Spine skinned and drawn on the GPU (render/spinegpu.js; WebGL2); settings.spineGpu false (dev)
   // keeps pixi-spine's CPU meshes for comparisons
-  const spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
-  if (spineGpu) setupCleanup.push(() => spineGpu.destroy());
+  let spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
+  let ownSpineGpu = spineGpu;
+  setupCleanup.push(() => ownSpineGpu?.destroy());
   if (spineGpu && settings.bakeAnims === false) spineGpu.bakeOn = false;   // (fork, dev) exact posing only, for comparisons
   ctx.spineGpu = spineGpu;
   // (fork) the battle's enemies readied before they spawn (render/warm.js): file read, pruned timelines, GPU tables,
@@ -568,7 +596,7 @@ export async function createFieldView(host, options = {}) {
   // settings.warmModels false (dev) leaves every model to its first unit, for comparisons
   const warmer = new ModelWarmer({
     assets: settings.warmModels === false ? null : assets, spineGpu,
-    makeActor: (d, entry) => { const a = new SpineActor(d, entry); spineGpu?.adopt(a); return a; },
+    makeActor: (d, entry) => { const a = new SpineActor(d, entry); ctx.spineGpu?.adopt(a); return a; },
     lookupModel: (key) => data.enemy(key)?.spine || key,
   });
   setupCleanup.push(() => warmer.clear());
@@ -616,7 +644,11 @@ export async function createFieldView(host, options = {}) {
       b.resize(sz.width, sz.height, boardDpr());
       board3d = b;
       tiles.setExternal(true);
-      backdrop.visible = false;
+      if (inspectBackdropMode === 'default') {
+        backdrop.visible = false;
+      } else if (board3dCanvas) {
+        board3dCanvas.style.visibility = 'hidden';
+      }
       b.setArea(boardArea(viewKind(camKind, camOpts)));
       if (stageRec) { b.setStage(stageRec); useOfficialScene(stageRec); }
       b.setFocus(camRect());
@@ -765,6 +797,8 @@ export async function createFieldView(host, options = {}) {
 
   function setCamera(kind, options) {
     if (destroyed) return false;
+    inspectCamModified = false;
+    inspectCamBase = null;
     let o = options && typeof options === 'object' ? options : {};
     const prevView = viewKind(camKind, camOpts);
     const nextKind = typeof kind === 'string' ? kind : 'normal';
@@ -856,6 +890,10 @@ export async function createFieldView(host, options = {}) {
     bgVignette.width = width; bgVignette.height = height;
     bgGrid.width = width; bgGrid.height = height;
     bgMountains.width = width; bgMountains2.width = width;
+    if (inspectBgSprite) {
+      inspectBgSprite.width = width;
+      inspectBgSprite.height = height;
+    }
   }
 
   function updateBackdrop(t) {
@@ -1878,6 +1916,9 @@ export async function createFieldView(host, options = {}) {
     EVS.length = 0;
     LATE.clear();
     interp.takeEvents(renderT, EVS, renderT - 1.5, LATE);
+    if (inspectTraceOn && EVS.length) {
+      for (const e of EVS) recordSimTrace(e, renderT);
+    }
     for (const e of EVS) {
       try { handleEvent(e, renderT); } catch (err) { if (!handleEvent.warned) { handleEvent.warned = true; console.warn('[render] event failed', e, err); } }
     }
@@ -2336,6 +2377,10 @@ export async function createFieldView(host, options = {}) {
           if (tw.t >= 1) v._tween = null;
         }
         v.update(udt, cam, clock);
+        v._inspectBaseAlpha = v.root.alpha;
+        if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
+          v.root.alpha = v._inspectBaseAlpha * unitSpotlightFactor(key, v);
+        }
         if (v.remove) { dropView(key); if (mode === 'battle') gone.add(key); }
       }
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
@@ -2346,6 +2391,9 @@ export async function createFieldView(host, options = {}) {
       // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
       // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
       if (ofxStep != null) {
+        if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
+          applyInspectVfxSpotlight();
+        }
         if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
         ofxStep = null;
       }
@@ -2355,6 +2403,11 @@ export async function createFieldView(host, options = {}) {
       world.position.set(sh.x, sh.y);
       stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
       sampledMs = clipBoundsSpentMs();
+      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe || inspectSpotlight?.hovered) {
+        drawInspectOverlays();
+      } else if (inspectOverlayGfx && inspectOverlayGfx.visible) {
+        clearInspectOverlays();
+      }
     } catch (err) {
       if (!frame.warned) { frame.warned = true; console.error('[render] frame failed', err); }
     }
@@ -2378,7 +2431,15 @@ export async function createFieldView(host, options = {}) {
     board3d?.resize(sz.width, sz.height, boardDpr());
     layoutBackdrop();
     const target = targetCamera(camKind, camOpts);
-    if (camTo) camTo = target; else cam = target;
+    if (inspectCamModified) {
+      cam.cx = target.cx;
+      cam.cy = target.cy;
+      cam.update();
+    } else if (camTo) {
+      camTo = target;
+    } else {
+      cam = target;
+    }
     tiles.project(cam, true);
   }
   let ro = null;
@@ -2440,6 +2501,1062 @@ export async function createFieldView(host, options = {}) {
   };
   globalThis.document?.addEventListener?.('visibilitychange', onVisible);
   setupCleanup.push(() => globalThis.document?.removeEventListener?.('visibilitychange', onVisible));
+
+  // ---- inspector debug hooks (zero-cost unless enabled/toggled) -------------------------------------------------
+  const MAX_TRACE = 800;
+
+  const canvasRectOf = () => {
+    try {
+      const r = canvas.getBoundingClientRect?.();
+      if (r && Number.isFinite(r.left) && Number.isFinite(r.top)) return r;
+    } catch { /* ignore */ }
+    const sz = size();
+    return { left: 0, top: 0, width: sz.width, height: sz.height };
+  };
+
+  const resolveUnit = (unitKey) => {
+    if (unitKey == null) return null;
+    if (views.has(unitKey)) return { key: unitKey, view: views.get(unitKey) };
+    if (typeof unitKey === 'string' && unitKey !== '' && !Number.isNaN(Number(unitKey))) {
+      const num = Number(unitKey);
+      if (views.has(num)) return { key: num, view: views.get(num) };
+    }
+    const target = String(unitKey);
+    for (const [k, v] of views) {
+      if (String(k) === target || String(v.id ?? '') === target || String(v.uid ?? '') === target) {
+        return { key: k, view: v };
+      }
+    }
+    return null;
+  };
+
+  const unitCharId = (v) => {
+    const i = v?.info;
+    if (!i) return null;
+    if (i.diy?.charId) return i.diy.charId;
+    if (i.standInFor) return data.standIn(i.defId)?.charId || null;
+    if (i.side === 'enemy') return data.enemy(i.defId)?.charId || i.defId || null;
+    return data.chess(i.defId)?.charId || data.token(i.defId)?.charId || i.charId || i.defId || null;
+  };
+
+  const unitLabelOf = (unitId) => {
+    if (unitId == null) return null;
+    const found = resolveUnit(unitId);
+    const info = found?.view?.info || infos.get(unitId) || null;
+    return info?.name || info?.defId || null;
+  };
+
+  const formatEffectSummary = (fx, muted = false, solo = false) => {
+    const a = fx.anchor || [0, 0, 0];
+    const z = Number.isFinite(a[2]) ? -a[2] : (Number.isFinite(fx.groundZ) ? -fx.groundZ : 0);
+    const wx = (a[0] || 0) + 10;
+    const wy = (a[1] || 0) + 9;
+    const rect = canvasRectOf();
+    let screenPivot = null;
+    if (cam) {
+      const p = cam.project(wx, wy, z);
+      if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) {
+        screenPivot = { x: p.x + rect.left, y: p.y + rect.top };
+      }
+    }
+    const meta = fx.inspectMeta || null;
+    const ownerKey = fx.owner ? (fx.owner.id ?? fx.owner.uid ?? null) : null;
+    const nodes = describeEffectNodes(fx);
+    let particles = 0;
+    for (const n of nodes) particles += n.particles;
+    return {
+      id: fx.id,
+      key: fx.key || null,
+      alive: !!fx.alive,
+      state: fx.state || (fx.alive ? 'play' : 'done'),
+      age: Number(fx.age) || 0,
+      time: Number(fx.time) || 0,
+      spawnedAt: Number.isFinite(fx.spawnedAt) ? fx.spawnedAt : 0,
+      endedAt: Number.isFinite(fx.endedAt) ? fx.endedAt : null,
+      tick: fx.spawnTick ?? null,
+      sourceId: meta?.sourceId ?? ownerKey ?? null,
+      targetId: meta?.targetId ?? null,
+      role: inferFxRole(fx),
+      ownerKey,
+      muted,
+      solo,
+      pausedBy: fx.pausedBy || null,
+      hidden: !!fx.inspectHidden,
+      anchor: [wx, wy, z],
+      screenPivot,
+      particles,
+      nodes,
+    };
+  };
+
+  const syncInspectEffectVisibility = () => {
+    const hasSolo = ofx.soloIds.size > 0;
+    for (const fx of ofx.effects) {
+      fx.inspectHidden = ofx.mutedIds.has(fx.id) || (hasSolo && !ofx.soloIds.has(fx.id));
+    }
+    ofx.invalidate();
+  };
+
+  const unitSpotlightFactor = (key, v) => {
+    const sel = inspectSpotlight?.selected;
+    if (!inspectSpotlight?.dimNonSelected || !sel) return 1;
+    const dim = Number.isFinite(inspectSpotlight.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.16;
+    if (sel.kind === 'unit' || sel.kind === 'spine') {
+      const target = resolveUnit(sel.unitKey);
+      if (target && (target.key === key || target.view === v || String(target.key) === String(key))) return 1;
+      return dim;
+    }
+    if (sel.kind === 'vfx') return dim;
+    return 1;
+  };
+
+  const applyInspectVfxSpotlight = () => {
+    const sel = inspectSpotlight?.selected;
+    if (!inspectSpotlight?.dimNonSelected || !sel) {
+      for (const fx of ofx.effects) fx.inspectAlpha = 1;
+      return;
+    }
+    const dim = Number.isFinite(inspectSpotlight.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.16;
+    if (sel.kind === 'vfx') {
+      for (const fx of ofx.effects) fx.inspectAlpha = fx.id === sel.effectId ? 1 : dim;
+      return;
+    }
+    if (sel.kind === 'unit') {
+      const target = resolveUnit(sel.unitKey);
+      const uId = target?.view?.id ?? target?.key ?? sel.unitKey;
+      for (const fx of ofx.effects) {
+        const own = fx.owner === target?.view || (uId != null && (fx.inspectMeta?.sourceId === uId || String(fx.inspectMeta?.sourceId) === String(uId)));
+        fx.inspectAlpha = own ? 1 : dim;
+      }
+      return;
+    }
+    for (const fx of ofx.effects) fx.inspectAlpha = dim;
+  };
+
+  const applyInspectSpotlight = () => {
+    for (const [key, v] of views) {
+      const base = Number.isFinite(v._inspectBaseAlpha) ? v._inspectBaseAlpha : (Number.isFinite(v.alpha) ? v.alpha : 1);
+      v.root.alpha = base * unitSpotlightFactor(key, v);
+    }
+    applyInspectVfxSpotlight();
+    ofx.invalidate();
+  };
+
+  const ensureInspectOverlayLayer = () => {
+    if (!inspectOverlayGfx) {
+      inspectOverlayGfx = new P.Graphics();
+      inspectOverlayLabels = new P.Container();
+      layers.screen.addChild(inspectOverlayGfx, inspectOverlayLabels);
+    }
+    inspectOverlayGfx.visible = true;
+    inspectOverlayLabels.visible = true;
+  };
+
+  const clearInspectOverlays = () => {
+    if (inspectOverlayGfx) {
+      inspectOverlayGfx.clear();
+      inspectOverlayGfx.visible = false;
+    }
+    if (inspectOverlayLabels) {
+      for (const child of inspectLabelPool) child.visible = false;
+      inspectOverlayLabels.visible = false;
+    }
+  };
+
+  const placeOverlayLabel = (idx, text, x, y, color = 0xdbe7f3) => {
+    let lbl = inspectLabelPool[idx];
+    if (!lbl) {
+      lbl = new P.Text(text, { fontFamily: 'monospace', fontSize: 10, fill: color, stroke: 0x0b0f14, strokeThickness: 2 });
+      lbl.anchor.set(0.5);
+      inspectLabelPool.push(lbl);
+      inspectOverlayLabels.addChild(lbl);
+    }
+    lbl.text = text;
+    lbl.style.fill = color;
+    lbl.position.set(x, y);
+    lbl.visible = true;
+  };
+
+  const mountPositionsOf = (v) => {
+    const skin = wiring.idx ? wiring.skinOfView(v) : null;
+    const pose = wiring.pose(v);
+    const rect = canvasRectOf();
+    const names = new Set(['hit', 'cast', 'muzzle', 'head', 'foot', 'ground']);
+    if (skin?.mounts) {
+      for (const n of Object.keys(skin.mounts)) names.add(n);
+    }
+    const out = [];
+    for (const name of names) {
+      let ux = v.x - 10;
+      let uy = v.y - 9;
+      let uz = -(v.z || 0);
+      if (skin) {
+        const pt = skinPoint(skin, name, pose) || unitPoint(skin, name, pose);
+        if (pt) {
+          ux = pt[0]; uy = pt[1]; uz = pt[2];
+        }
+      } else if (name === 'hit') {
+        uz -= 0.45;
+      } else if (name === 'head') {
+        uz -= 0.9;
+      }
+      const wx = ux + 10;
+      const wy = uy + 9;
+      const wz = -uz;
+      const p = cam ? cam.project(wx, wy, wz) : null;
+      out.push({
+        name,
+        world: [wx, wy, wz],
+        unity: [ux, uy, uz],
+        screen: p && Number.isFinite(p.x) && Number.isFinite(p.y)
+          ? { x: p.x + rect.left, y: p.y + rect.top }
+          : null,
+      });
+    }
+    return out;
+  };
+
+  const drawInspectOverlays = () => {
+    ensureInspectOverlayLayer();
+    const g = inspectOverlayGfx;
+    g.clear();
+    let labelIdx = 0;
+    const rect = canvasRectOf();
+    if (inspectOverlays.tileCoords && cam) {
+      const rows = stageRec?.tiles?.length || 13;
+      const cols = stageRec?.tiles?.[0]?.length || 21;
+      g.lineStyle(1, 0x62a8ea, 0.28);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const tInfo = stageRec?.tiles?.[r]?.[c];
+          if (stageRec?.tiles && (!tInfo || tInfo.tileKey === 'tile_empty')) continue;
+          const z = heightAt(r, c) || 0;
+          const p0 = cam.project(c - 0.5, r - 0.5, z);
+          const p1 = cam.project(c + 0.5, r - 0.5, z);
+          const p2 = cam.project(c + 0.5, r + 0.5, z);
+          const p3 = cam.project(c - 0.5, r + 0.5, z);
+          g.moveTo(p0.x, p0.y);
+          g.lineTo(p1.x, p1.y);
+          g.lineTo(p2.x, p2.y);
+          g.lineTo(p3.x, p3.y);
+          g.lineTo(p0.x, p0.y);
+          const pc = cam.project(c, r, z);
+          placeOverlayLabel(labelIdx++, `${c},${r}`, pc.x, pc.y, 0x9fc7ee);
+        }
+      }
+    }
+    if (inspectOverlays.mounts && cam) {
+      const mountColor = { hit: 0xff5a67, cast: 0xffc857, muzzle: 0xff9f43, head: 0x56d8ff, foot: 0x5ee085, ground: 0x98b4c8 };
+      for (const v of views.values()) {
+        for (const m of mountPositionsOf(v)) {
+          if (!m.screen) continue;
+          const lx = m.screen.x - rect.left;
+          const ly = m.screen.y - rect.top;
+          const col = mountColor[m.name] || 0xdbe7f3;
+          g.lineStyle(1.5, col, 0.9);
+          g.moveTo(lx - 5, ly); g.lineTo(lx + 5, ly);
+          g.moveTo(lx, ly - 5); g.lineTo(lx, ly + 5);
+          g.beginFill(col, 0.85);
+          g.drawCircle(lx, ly, 2.5);
+          g.endFill();
+          placeOverlayLabel(labelIdx++, m.name, lx + 12, ly - 8, col);
+        }
+      }
+    }
+    if (inspectOverlays.wireframe) {
+      g.lineStyle(1, 0x56d8ff, 0.65);
+      for (const v of views.values()) {
+        const b = v.bounds?.();
+        if (!b || !(b.width > 0) || !(b.height > 0)) continue;
+        g.drawRect(b.left, b.top, b.width, b.height);
+      }
+      g.lineStyle(1, 0xffc857, 0.7);
+      for (const item of ofx.pickItems) {
+        const r = item.rect;
+        if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+        g.drawRect(r.left, r.top, r.width, r.height);
+      }
+    }
+    const hov = inspectSpotlight?.hovered;
+    if (hov) {
+      g.lineStyle(2, 0xffd166, 0.95);
+      if (hov.kind === 'vfx') {
+        const match = ofx.pickItems.find((x) => x.effectId === hov.effectId && (hov.nodeIndex == null || x.nodeIndex === hov.nodeIndex));
+        if (match?.rect) {
+          g.drawRect(match.rect.left, match.rect.top, match.rect.width, match.rect.height);
+        }
+      } else if (hov.kind === 'unit' || hov.kind === 'spine') {
+        const found = resolveUnit(hov.unitKey);
+        const v = found?.view;
+        if (v) {
+          if (hov.kind === 'spine' && Number.isInteger(hov.slotIndex) && v.actor?.spine) {
+            const poly = v.actor.slotScreenPolys({ left: 0, top: 0 }).find((s) => s.slotIndex === hov.slotIndex);
+            if (poly?.rect) g.drawRect(poly.rect.left, poly.rect.top, poly.rect.width, poly.rect.height);
+          } else {
+            const b = v.bounds?.();
+            if (b) g.drawRect(b.left, b.top, b.width, b.height);
+          }
+        }
+      }
+    }
+    for (let i = labelIdx; i < inspectLabelPool.length; i++) {
+      inspectLabelPool[i].visible = false;
+    }
+  };
+
+  const makeBackdropTexture = (kind) => {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    if (kind === 'checker') {
+      c.width = 32; c.height = 32;
+      const g2 = c.getContext('2d');
+      if (!g2) return null;
+      g2.fillStyle = '#252a33';
+      g2.fillRect(0, 0, 32, 32);
+      g2.fillStyle = '#1b1f26';
+      g2.fillRect(0, 0, 16, 16);
+      g2.fillRect(16, 16, 16, 16);
+    } else {
+      c.width = 4; c.height = 4;
+      const g2 = c.getContext('2d');
+      if (!g2) return null;
+      g2.fillStyle = '#0f1217';
+      g2.fillRect(0, 0, 4, 4);
+    }
+    return P.Texture.from(c);
+  };
+
+  const unadoptGpuActor = (actor) => {
+    const sp = actor?.spine;
+    const gpu = sp?.__gpu;
+    if (!gpu) return false;
+    sp.__gpu = null;
+    const activeGpu = ctx.spineGpu || ownSpineGpu;
+    if (activeGpu && gpu.model) activeGpu._release(gpu.model);
+    delete sp.update;
+    delete sp._render;
+    delete sp._calculateBounds;
+    delete sp.destroy;
+    const boxes = sp.slotContainers || [];
+    for (const b of boxes) {
+      if (!b || b.destroyed || b.parent) continue;
+      if (actor.moteRing && actor.moteRing.parent === sp) {
+        const idx = sp.getChildIndex(actor.moteRing);
+        P.Container.prototype.addChildAt.call(sp, b, idx);
+      } else {
+        P.Container.prototype.addChild.call(sp, b);
+      }
+    }
+    sp.interactiveChildren = false;
+    try { sp.update(0); } catch { /* ignore */ }
+    if (actor.clipped && !actor.clipOn) actor._eyeMaskFallback();
+    actor.applyInspectSlots();
+    return true;
+  };
+
+  const pushTraceEntry = (entry) => {
+    if (!inspectTraceOn) return;
+    const item = {
+      seq: ++inspectTraceSeq,
+      tick: Number.isFinite(interp.renderT) ? Math.round(interp.renderT * 30) : null,
+      gt: Number.isFinite(interp.renderT) ? interp.renderT : null,
+      ...entry,
+    };
+    inspectTrace.push(item);
+    if (inspectTrace.length > MAX_TRACE) {
+      inspectTrace.splice(0, inspectTrace.length - MAX_TRACE);
+    }
+    for (const fn of [...inspectTraceListeners]) {
+      try { fn(item); } catch { /* ignore listener errors */ }
+    }
+  };
+
+  const recordSimTrace = (e, renderT) => {
+    if (!Array.isArray(e)) return;
+    const eventType = String(e[0] || 'unknown');
+    const unitId = e[1] != null && typeof e[1] === 'object' ? (e[1].id ?? null) : (e[1] ?? null);
+    let summary = eventType;
+    if (eventType === 'atk') summary = `atk -> ${e[2] ?? '?'} (${e[3] || 'melee'})`;
+    else if (eventType === 'dmg') summary = `dmg ${e[2] ?? ''} ${e[3] || 'phys'} from ${e[4] ?? '?'}`;
+    else if (eventType === 'heal') summary = `heal +${e[2] ?? ''}`;
+    else if (eventType === 'skill') summary = `skill ${e[2] ? 'on' : 'off'}`;
+    else if (eventType === 'status') summary = `status ${e[2] || ''} ${e[3] ? 'on' : 'off'}`;
+    else if (eventType === 'fx') summary = `fx ${e[1] || ''}`;
+    else if (eventType === 'cast') summary = `cast slot ${e[2] ?? 0}`;
+    else if (eventType === 'spawn' || eventType === 'deploy' || eventType === 'die') summary = `${eventType} #${unitId ?? '?'}`;
+    pushTraceEntry({
+      tick: Number.isFinite(renderT) ? Math.round(renderT * 30) : null,
+      gt: Number.isFinite(renderT) ? renderT : null,
+      kind: 'sim',
+      unitId,
+      unitName: unitLabelOf(unitId),
+      eventType,
+      summary,
+    });
+  };
+
+  const installAudioTraceWrap = () => {
+    const audio = ctx.audio;
+    if (!audio || inspectAudioRestore) return;
+    const saved = [];
+    const activeMeta = { unitId: null, unitName: null, eventType: null };
+    const wrapMethod = (name, wrapper) => {
+      const hadOwn = Object.prototype.hasOwnProperty.call(audio, name);
+      const orig = audio[name];
+      if (typeof orig !== 'function') return;
+      saved.push({ name, hadOwn, orig });
+      audio[name] = function (...args) {
+        return wrapper.call(this, orig, args);
+      };
+    };
+    const withAudioMeta = (meta, orig, args, ctxObj) => {
+      const prev = { ...activeMeta };
+      if (meta.unitId !== undefined) activeMeta.unitId = meta.unitId;
+      if (meta.unitName !== undefined) activeMeta.unitName = meta.unitName;
+      if (meta.eventType !== undefined) activeMeta.eventType = meta.eventType;
+      try {
+        return orig.apply(ctxObj, args);
+      } finally {
+        activeMeta.unitId = prev.unitId;
+        activeMeta.unitName = prev.unitName;
+        activeMeta.eventType = prev.eventType;
+      }
+    };
+
+    wrapMethod('fxKey', function (orig, args) {
+      return withAudioMeta({ unitId: null, unitName: null, eventType: `fxKey:${args[0]}` }, orig, args, this);
+    });
+    wrapMethod('projectileHit', function (orig, args) {
+      const uid = args[1] ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid), eventType: `projHit:${args[0]}` }, orig, args, this);
+    });
+    wrapMethod('deployCue', function (orig, args) {
+      const uid = args[0]?.id ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid) || args[0]?.name || null, eventType: 'deployCue' }, orig, args, this);
+    });
+    wrapMethod('voice', function (orig, args) {
+      return withAudioMeta({ unitId: null, unitName: null, eventType: `voice:${args[1] || ''}` }, orig, args, this);
+    });
+    wrapMethod('_sting', function (orig, args) {
+      const uid = args[0] ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid), eventType: 'sting' }, orig, args, this);
+    });
+    wrapMethod('_noteSound', function (orig, args) {
+      const ex = args[0];
+      const uid = ex?.on === 'hit' ? ex?.tgt : ex?.owner;
+      return withAudioMeta({ unitId: uid ?? null, unitName: unitLabelOf(uid), eventType: `note:${ex?.on || 'born'}` }, orig, args, this);
+    });
+    wrapMethod('_skillEdge', function (orig, args) {
+      const uid = args[0] ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid), eventType: args[2] ? 'skillOn' : 'skillOff' }, orig, args, this);
+    });
+    wrapMethod('_admitBank', function (orig, args) {
+      const [, , url, poolId, params, , volume, pan = 0] = args;
+      const voices = this.stingVoices?.get(poolId || url) || [];
+      const limit = params?.maxSoundAllowed > 0 ? params.maxSoundAllowed : Infinity;
+      if (voices.length >= limit && !params?.popOldest) {
+        pushTraceEntry({
+          kind: 'audio',
+          unitId: activeMeta.unitId,
+          unitName: activeMeta.unitName,
+          eventType: activeMeta.eventType || 'bank',
+          summary: `dropped ${poolId || url} (bank_cap)`,
+          bank: poolId || null,
+          mp3: url || null,
+          group: params?.group ?? null,
+          pan,
+          voiceMode: 'dropped',
+          dropReason: 'bank_cap',
+          volume,
+        });
+      }
+      return orig.apply(this, args);
+    });
+    wrapMethod('_startPool', function (orig, args) {
+      const [req] = args;
+      const pool = req?.pool;
+      const voices = pool ? (this.poolVoices?.get(pool.id) || []) : [];
+      const limit = pool?.maxSoundAllowed > 0 ? pool.maxSoundAllowed : Infinity;
+      if (voices.length >= limit && !pool?.popOldest) {
+        pushTraceEntry({
+          kind: 'audio',
+          unitId: req?.unitId ?? activeMeta.unitId,
+          unitName: activeMeta.unitName || req?.unitKey || null,
+          eventType: activeMeta.eventType || 'pool',
+          summary: `dropped ${pool.id} (pool_cap)`,
+          bank: pool.id,
+          mp3: req?.url || null,
+          group: pool.group ?? null,
+          pan: req?.pan ?? 0,
+          voiceMode: 'dropped',
+          dropReason: 'pool_cap',
+          volume: req?.volume ?? null,
+        });
+      }
+      return orig.apply(this, args);
+    });
+    wrapMethod('_admitBattleVoice', function (orig, args) {
+      const o = args[0] || {};
+      const v = orig.apply(this, args);
+      const voiceMode = v?.isReal ? 'real' : v?.isVirtual ? 'virtual' : 'dropped';
+      const dropReason = voiceMode === 'dropped' ? 'limiter_or_expired' : undefined;
+      pushTraceEntry({
+        kind: 'audio',
+        unitId: activeMeta.unitId,
+        unitName: activeMeta.unitName || o.unitKey || null,
+        eventType: activeMeta.eventType || 'battleVoice',
+        summary: `${voiceMode} ${o.bankKey || o.url || ''}`,
+        bank: o.bankKey || null,
+        mp3: o.url || null,
+        group: o.group ?? null,
+        pan: o.pan ?? 0,
+        voiceMode,
+        dropReason,
+        volume: v?.effVol ?? o.effVol ?? null,
+        rate: v?.rate ?? o.rate ?? null,
+      });
+      return v;
+    });
+    wrapMethod('_demoteVoice', function (orig, args) {
+      const v = args[0];
+      const res = orig.apply(this, args);
+      if (v) {
+        pushTraceEntry({
+          kind: 'audio',
+          unitId: activeMeta.unitId,
+          unitName: activeMeta.unitName,
+          eventType: 'demote',
+          summary: `demoted ${v.bankKey || v.url || ''}`,
+          bank: v.bankKey || null,
+          mp3: v.url || null,
+          group: v.group ?? null,
+          pan: v.pan ?? 0,
+          voiceMode: 'demoted',
+          dropReason: 'voice_limit',
+          volume: v.effVol ?? null,
+          rate: v.rate ?? null,
+        });
+      }
+      return res;
+    });
+    wrapMethod('_play', function (orig, args) {
+      const [url, o = {}] = args;
+      pushTraceEntry({
+        kind: 'audio',
+        unitId: activeMeta.unitId,
+        unitName: activeMeta.unitName,
+        eventType: activeMeta.eventType || o.scope || 'sfx',
+        summary: `${o.scope || 'sfx'} ${url || ''}`,
+        bank: null,
+        mp3: url || null,
+        group: o.group ?? null,
+        pan: o.pan ?? 0,
+        voiceMode: 'real',
+        volume: o.volume ?? null,
+        rate: 1,
+      });
+      return orig.apply(this, args);
+    });
+
+    inspectAudioRestore = () => {
+      for (const s of saved.reverse()) {
+        if (s.hadOwn) audio[s.name] = s.orig;
+        else delete audio[s.name];
+      }
+      saved.length = 0;
+      inspectAudioRestore = null;
+    };
+  };
+
+  const inspect = {
+    get enabled() { return inspectEnabled; },
+    setEnabled(on) {
+      inspectEnabled = !!on;
+      ofx.trackRecent = inspectEnabled;
+      if (!inspectEnabled) {
+        ofx.recentEffects.length = 0;
+        inspectSpotlight = null;
+        applyInspectSpotlight();
+        this.setPicker(false);
+        this.setOverlays({ mounts: false, tileCoords: false, wireframe: false });
+        this.setBackdrop('default');
+        this.setTrace(false);
+      }
+      return inspectEnabled;
+    },
+    redraw() {
+      if (destroyed) return;
+      ofx.invalidate();
+      tiles.project(cam, true);
+      for (const [key, v] of views) {
+        if (v.actor) v.actor._inspectDirty = true;
+        v.update(0, cam, clock);
+        v._inspectBaseAlpha = v.root.alpha;
+        if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
+          v.root.alpha = v._inspectBaseAlpha * unitSpotlightFactor(key, v);
+        }
+      }
+      if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
+        applyInspectVfxSpotlight();
+      }
+      if (board3d && inspectBackdropMode === 'default') {
+        board3d.setFocus(camRect());
+        board3d.render(cam, clock);
+      }
+      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe || inspectSpotlight?.hovered) {
+        drawInspectOverlays();
+      } else {
+        clearInspectOverlays();
+      }
+      try { app.renderer.render(app.stage); } catch { /* ignore in headless stubs */ }
+    },
+    listUnits() {
+      const out = [];
+      for (const [key, v] of views) {
+        out.push({
+          key,
+          id: v.id ?? null,
+          uid: v.uid ?? null,
+          name: v.info?.name || v.info?.defId || String(key),
+          defId: v.info?.defId || null,
+          charId: unitCharId(v),
+          side: v.info?.side || (v.isEnemy ? 'enemy' : 'ally'),
+          kind: v.info?.kind || 'op',
+          x: v.x,
+          y: v.y,
+          z: v.z,
+          dir: v.dir ?? null,
+          alive: v.alive !== false,
+          hasSpine: !!(v.actor?.spine),
+        });
+      }
+      return out;
+    },
+    spineInfo(unitKey) {
+      const found = resolveUnit(unitKey);
+      const actor = found?.view?.actor;
+      if (!actor?.spine) return null;
+      return {
+        unitKey: found.key,
+        skel: found.view.info?.spine || unitCharId(found.view) || null,
+        gpu: !!actor.spine.__gpu,
+        mode: actor.spine.__gpu ? 'gpu' : 'cpu',
+        current: actor.current || null,
+        skillOn: !!actor.skillOn,
+        frozen: !!actor.frozen,
+        clipOn: !!actor.clipOn,
+        hasClipping: !!actor.clipped,
+        tracks: actor.inspectTracks(),
+        slots: actor.inspectSlots(),
+        bones: actor.inspectBones(),
+      };
+    },
+    setSlotMute(unitKey, slotIndex, muted) {
+      const actor = resolveUnit(unitKey)?.view?.actor;
+      if (!actor?.spine) return false;
+      if (muted) actor.inspectMutedSlots.add(slotIndex);
+      else actor.inspectMutedSlots.delete(slotIndex);
+      actor._inspectDirty = true;
+      actor.applyInspectSlots();
+      this.redraw();
+      return true;
+    },
+    setSlotSolo(unitKey, slotIndex, solo) {
+      const actor = resolveUnit(unitKey)?.view?.actor;
+      if (!actor?.spine) return false;
+      if (solo) actor.inspectSoloSlots.add(slotIndex);
+      else actor.inspectSoloSlots.delete(slotIndex);
+      actor._inspectDirty = true;
+      actor.applyInspectSlots();
+      this.redraw();
+      return true;
+    },
+    clearSlotOverrides(unitKey) {
+      const list = unitKey != null ? [resolveUnit(unitKey)?.view].filter(Boolean) : [...views.values()];
+      for (const v of list) {
+        const actor = v.actor;
+        if (!actor) continue;
+        actor.inspectMutedSlots.clear();
+        actor.inspectSoloSlots.clear();
+        actor._inspectDirty = true;
+        actor.applyInspectSlots();
+      }
+      this.redraw();
+    },
+    setSpineClipping(unitKey, enabled) {
+      const actor = resolveUnit(unitKey)?.view?.actor;
+      if (!actor || !actor.clipped) return false;
+      actor.setClipping(!!enabled, true);
+      this.redraw();
+      return true;
+    },
+    setSpineMode(modeName) {
+      const want = modeName === 'cpu' ? 'cpu' : modeName === 'gpu' ? 'gpu' : null;
+      if (!want) return false;
+      if (want === 'gpu') {
+        if (!ctx.spineGpu) {
+          ctx.spineGpu = ownSpineGpu || (ownSpineGpu = createSpineGpu(app.renderer));
+        }
+        spineGpu = ctx.spineGpu;
+        if (ctx.spineGpu) {
+          for (const v of views.values()) {
+            if (v.actor?.spine && !v.actor.spine.__gpu) ctx.spineGpu.adopt(v.actor);
+          }
+          for (const v of penViews.values()) {
+            if (v.actor?.spine && !v.actor.spine.__gpu) ctx.spineGpu.adopt(v.actor);
+          }
+        }
+      } else {
+        for (const v of views.values()) {
+          if (v.actor?.spine?.__gpu) unadoptGpuActor(v.actor);
+        }
+        for (const v of penViews.values()) {
+          if (v.actor?.spine?.__gpu) unadoptGpuActor(v.actor);
+        }
+        ctx.spineGpu = null;
+        spineGpu = null;
+      }
+      this.redraw();
+      return true;
+    },
+    unitMounts(unitKey) {
+      const v = resolveUnit(unitKey)?.view;
+      if (!v) return [];
+      return mountPositionsOf(v);
+    },
+    listEffects(optsArg = {}) {
+      const unitId = optsArg?.unitId ?? null;
+      const includeRecent = !!optsArg?.includeRecent;
+      const matchesUnit = (fx) => {
+        if (unitId == null) return true;
+        const target = String(unitId);
+        const m = fx.inspectMeta;
+        if (m && (String(m.sourceId ?? '') === target || String(m.targetId ?? '') === target)) return true;
+        if (fx.owner && (String(fx.owner.id ?? '') === target || String(fx.owner.uid ?? '') === target)) return true;
+        return false;
+      };
+      const out = [];
+      const seen = new Set();
+      for (const fx of ofx.effects) {
+        if (!matchesUnit(fx)) continue;
+        seen.add(fx.id);
+        out.push(formatEffectSummary(fx, ofx.mutedIds.has(fx.id), ofx.soloIds.has(fx.id)));
+      }
+      if (includeRecent) {
+        for (const rec of ofx.recentEffects) {
+          if (seen.has(rec.id)) continue;
+          if (unitId != null) {
+            const t = String(unitId);
+            if (String(rec.sourceId ?? '') !== t && String(rec.targetId ?? '') !== t && String(rec.ownerKey ?? '') !== t) continue;
+          }
+          out.push(rec);
+        }
+      }
+      return out;
+    },
+    setEffectMute(effectId, muted) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (muted) ofx.mutedIds.add(effectId);
+      else ofx.mutedIds.delete(effectId);
+      syncInspectEffectVisibility();
+      this.redraw();
+      return true;
+    },
+    setEffectSolo(effectId, solo) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (solo) ofx.soloIds.add(effectId);
+      else ofx.soloIds.delete(effectId);
+      syncInspectEffectVisibility();
+      this.redraw();
+      return true;
+    },
+    setNodeMute(effectId, nodeIndex, muted) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (muted) fx.mutedNodes.add(nodeIndex);
+      else fx.mutedNodes.delete(nodeIndex);
+      ofx.invalidate();
+      this.redraw();
+      return true;
+    },
+    setNodeSolo(effectId, nodeIndex, solo) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (solo) fx.soloNodes.add(nodeIndex);
+      else fx.soloNodes.delete(nodeIndex);
+      ofx.invalidate();
+      this.redraw();
+      return true;
+    },
+    clearEffectOverrides(effectId) {
+      if (effectId != null) {
+        ofx.mutedIds.delete(effectId);
+        ofx.soloIds.delete(effectId);
+        const fx = ofx.effects.find((x) => x.id === effectId);
+        if (fx) {
+          fx.mutedNodes.clear();
+          fx.soloNodes.clear();
+        }
+      } else {
+        ofx.mutedIds.clear();
+        ofx.soloIds.clear();
+        for (const fx of ofx.effects) {
+          fx.mutedNodes.clear();
+          fx.soloNodes.clear();
+        }
+      }
+      syncInspectEffectVisibility();
+      this.redraw();
+    },
+    setSpotlight(patch = {}) {
+      const p = patch && typeof patch === 'object' ? patch : {};
+      inspectSpotlight = {
+        dimNonSelected: !!p.dimNonSelected,
+        dimAlpha: Number.isFinite(p.dimAlpha) ? p.dimAlpha : 0.16,
+        selected: p.selected || null,
+        hovered: p.hovered || null,
+      };
+      applyInspectSpotlight();
+      this.redraw();
+    },
+    setBackdrop(modeName) {
+      const next = modeName === 'checker' || modeName === 'dark' ? modeName : 'default';
+      inspectBackdropMode = next;
+      if (next === 'default') {
+        if (inspectBgSprite) inspectBgSprite.visible = false;
+        if (board3dCanvas) board3dCanvas.style.visibility = '';
+        backdrop.visible = !board3d;
+      } else {
+        if (!inspectBgSprite) {
+          const { width, height } = size();
+          inspectCheckerTex = makeBackdropTexture('checker');
+          inspectDarkTex = makeBackdropTexture('dark');
+          inspectBgSprite = new P.TilingSprite(next === 'checker' ? (inspectCheckerTex || P.Texture.WHITE) : (inspectDarkTex || P.Texture.WHITE), width, height);
+          backdrop.addChild(inspectBgSprite);
+        }
+        const tex = next === 'checker' ? inspectCheckerTex : inspectDarkTex;
+        if (tex) inspectBgSprite.texture = tex;
+        inspectBgSprite.tint = tex ? 0xffffff : (next === 'checker' ? 0x252a33 : 0x0f1217);
+        const { width, height } = size();
+        inspectBgSprite.width = width;
+        inspectBgSprite.height = height;
+        inspectBgSprite.visible = true;
+        backdrop.visible = true;
+        if (board3dCanvas) board3dCanvas.style.visibility = 'hidden';
+      }
+      this.redraw();
+    },
+    getBackdrop() { return inspectBackdropMode; },
+    setOverlays(patch = {}) {
+      if (patch && typeof patch === 'object') {
+        if ('mounts' in patch) inspectOverlays.mounts = !!patch.mounts;
+        if ('tileCoords' in patch) inspectOverlays.tileCoords = !!patch.tileCoords;
+        if ('wireframe' in patch) inspectOverlays.wireframe = !!patch.wireframe;
+      }
+      this.redraw();
+    },
+    getOverlays() { return { ...inspectOverlays }; },
+    setPicker(active) {
+      const next = !!active;
+      ofx.pickActive = next;
+      if (!next) ofx.pickItems.length = 0;
+      else this.redraw();
+      return next;
+    },
+    isPickerActive() { return !!ofx.pickActive; },
+    pickAt(clientX, clientY) {
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return [];
+      const rect = canvasRectOf();
+      const lx = clientX - rect.left;
+      const ly = clientY - rect.top;
+      if (ofx.pickActive && !ofx.pickItems.length && ofx.effects.length) {
+        this.redraw();
+      }
+      const makeVfxPick = (item) => ({
+        kind: 'vfx',
+        id: `vfx:${item.effectId}:${item.nodeIndex}`,
+        label: item.nodeName ? `${item.effectKey || 'fx'}/${item.nodeName}` : (item.effectKey || `fx#${item.effectId}`),
+        role: item.role,
+        part: item.part || null,
+        particles: item.particles || 0,
+        effectId: item.effectId,
+        effectKey: item.effectKey,
+        nodeIndex: item.nodeIndex,
+        nodeName: item.nodeName,
+        layer: item.layer,
+        order: item.order,
+        queue: item.queue,
+        fallbackShader: item.fallbackShader || null,
+        rect: {
+          left: item.rect.left + rect.left,
+          top: item.rect.top + rect.top,
+          right: item.rect.right + rect.left,
+          bottom: item.rect.bottom + rect.top,
+          width: item.rect.width,
+          height: item.rect.height,
+        },
+        pivot: {
+          x: item.pivot.x + rect.left,
+          y: item.pivot.y + rect.top,
+        },
+      });
+      const out = [];
+      for (const item of ofx.pickItems) {
+        if (item.pass !== 'over') continue;
+        const r = item.rect;
+        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
+      }
+      const sortedViews = [...views.entries()].sort((a, b) => (b[1].root?.zIndex || 0) - (a[1].root?.zIndex || 0));
+      for (const [key, v] of sortedViews) {
+        if (!v.actor?.spine || v.root?.visible === false) continue;
+        const unitName = v.info?.name || v.info?.defId || String(key);
+        for (const s of v.actor.slotScreenPolys(rect)) {
+          const r = s.rect;
+          if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
+          if (!pointInPolygon(clientX, clientY, s.poly, s.poly.length)) continue;
+          out.push({
+            kind: 'spine',
+            id: `spine:${key}:${s.slotIndex}`,
+            label: `${unitName}/${s.slotName}`,
+            role: 'spine',
+            part: null,
+            particles: 0,
+            unitKey: key,
+            unitId: v.id ?? null,
+            slotIndex: s.slotIndex,
+            slotName: s.slotName,
+            layer: 0,
+            order: s.drawIndex,
+            queue: null,
+            rect: r,
+            pivot: s.pivot,
+            poly: s.poly,
+          });
+        }
+      }
+      for (const item of ofx.pickItems) {
+        if (item.pass !== 'unitBack') continue;
+        const r = item.rect;
+        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
+      }
+      for (const item of ofx.pickItems) {
+        if (item.pass !== 'ground') continue;
+        const r = item.rect;
+        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
+      }
+      return out;
+    },
+    camera: {
+      panBy(dxPx, dyPx) {
+        if (destroyed || !cam || !Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return;
+        if (!inspectCamBase) inspectCamBase = cam.params();
+        camFrom = camTo = null;
+        cam.tx -= dxPx / cam.scale;
+        cam.ty += dyPx / (cam.scale * Math.max(0.15, cam._c || 0.85));
+        cam.update();
+        inspectCamModified = true;
+        inspect.redraw();
+      },
+      zoomAt(factor, clientX, clientY) {
+        if (destroyed || !cam || !(factor > 0)) return;
+        if (!inspectCamBase) inspectCamBase = cam.params();
+        camFrom = camTo = null;
+        const rect = canvasRectOf();
+        const sx = Number.isFinite(clientX) ? clientX - rect.left : cam.cx;
+        const sy = Number.isFinite(clientY) ? clientY - rect.top : cam.cy;
+        const before = cam.unproject(sx, sy, cam.tz);
+        const baseScale = inspectCamBase.scale || cam.scale;
+        cam.scale = Math.max(baseScale * 0.25, Math.min(baseScale * 12, cam.scale * factor));
+        cam.update();
+        if (before) {
+          const after = cam.unproject(sx, sy, cam.tz);
+          if (after) {
+            cam.tx += before.x - after.x;
+            cam.ty += before.y - after.y;
+            cam.update();
+          }
+        }
+        inspectCamModified = true;
+        inspect.redraw();
+      },
+      focusWorld(x, y, z = 0, zoomFactor = null) {
+        if (destroyed || !cam || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        if (!inspectCamBase) inspectCamBase = cam.params();
+        camFrom = camTo = null;
+        cam.tx = x;
+        cam.ty = y;
+        cam.tz = Number.isFinite(z) ? z : 0;
+        if (Number.isFinite(zoomFactor) && zoomFactor > 0) {
+          const baseScale = inspectCamBase.scale || cam.scale;
+          cam.scale = Math.max(baseScale * 0.25, Math.min(baseScale * 12, baseScale * zoomFactor));
+        }
+        cam.update();
+        inspectCamModified = true;
+        inspect.redraw();
+      },
+      focusUnit(unitKey, zoomFactor = 1.6) {
+        const v = resolveUnit(unitKey)?.view;
+        if (!v) return false;
+        this.focusWorld(v.x, v.y, v.z || 0, zoomFactor);
+        return true;
+      },
+      focusEffect(effectId, zoomFactor = 1.6) {
+        const fx = ofx.effects.find((x) => x.id === effectId);
+        if (!fx) return false;
+        const a = fx.anchor || [0, 0, 0];
+        this.focusWorld((a[0] || 0) + 10, (a[1] || 0) + 9, -(a[2] || 0), zoomFactor);
+        return true;
+      },
+      reset() {
+        if (destroyed) return;
+        camFrom = camTo = null;
+        if (inspectCamBase) {
+          cam.copy(inspectCamBase);
+        } else {
+          cam.copy(targetCamera(camKind, camOpts));
+        }
+        inspectCamModified = false;
+        inspectCamBase = null;
+        inspect.redraw();
+      },
+      isModified() { return inspectCamModified; },
+    },
+    setTrace(on) {
+      const next = !!on;
+      if (next === inspectTraceOn) return inspectTraceOn;
+      inspectTraceOn = next;
+      if (next) installAudioTraceWrap();
+      else inspectAudioRestore?.();
+      return inspectTraceOn;
+    },
+    isTraceEnabled() { return inspectTraceOn; },
+    getTrace() { return inspectTrace.slice(); },
+    clearTrace() { inspectTrace.length = 0; },
+    onTrace(fn) {
+      if (typeof fn !== 'function') return () => {};
+      inspectTraceListeners.add(fn);
+      return () => { inspectTraceListeners.delete(fn); };
+    },
+  };
+
+  const cleanupInspect = () => {
+    inspectAudioRestore?.();
+    inspectTraceListeners.clear();
+    inspectTrace.length = 0;
+    inspectLabelPool.length = 0;
+    try { inspectOverlayGfx?.destroy(); } catch { /* ignore */ }
+    try { inspectOverlayLabels?.destroy({ children: true }); } catch { /* ignore */ }
+    inspectOverlayGfx = null;
+    inspectOverlayLabels = null;
+    try { inspectBgSprite?.destroy(); } catch { /* ignore */ }
+    try { inspectCheckerTex?.destroy(true); } catch { /* ignore */ }
+    try { inspectDarkTex?.destroy(true); } catch { /* ignore */ }
+    inspectBgSprite = null;
+    inspectCheckerTex = null;
+    inspectDarkTex = null;
+  };
 
   // ---- public API ---------------------------------------------------------------------------------------------
 
@@ -2663,6 +3780,7 @@ export async function createFieldView(host, options = {}) {
       pluginFx.destroy();
       try { tiles.destroy(); } catch { /* ignore */ }
       listeners.clear();
+      cleanupInspect();
       try { board3d?.destroy(); } catch { /* ignore */ }
       board3d = null;
       try { board3dCanvas?.remove(); } catch { /* ignore */ }
@@ -2701,6 +3819,7 @@ export async function createFieldView(host, options = {}) {
       promotions, landings, get replaying() { return !!replayTimer; },
       // picking (render/pick.js) at canvas px: the prep piece / battle view / pen view there, the ground tile under it
       pick: { pieceAt, mapCharAt, battleUnitAt, penUnitAt, groundTile },
+      inspect,
     },
   };
   // All teardown dependencies now exist. Aborting during either asset wait immediately releases

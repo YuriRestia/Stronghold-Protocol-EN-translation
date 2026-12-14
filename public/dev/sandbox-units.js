@@ -20,6 +20,14 @@ export const EQUIP_SLOTS = 2;
 export const SP_FULL = 'full';
 /** What "full" sends: more than any skill's SP cap (spCost × charges); skill.setSpTotal caps it. */
 export const SP_FULL_VALUE = 10000;
+export const SANDBOX_SPEEDS = Object.freeze([0.1, 0.25, 0.5, 1, 2, 4]);
+
+/** Parse a battle playback speed value against supported sandbox speeds. */
+export function parseSpeed(raw, fallback = 2) {
+  if (raw == null || raw === '') return fallback;
+  const n = Number(raw);
+  return SANDBOX_SPEEDS.includes(n) ? n : fallback;
+}
 
 const MODULE_RE = /^(?:none|[A-Za-z0-9_]+)$/;
 
@@ -104,12 +112,36 @@ export function battleUnit(u, uid, { golden = false } = {}) {
   return out;
 }
 
-/** Where the unit card sits: beside its piece (right of it, else left), its top near the piece, inside the window. Pure. */
-export function cardPlace(g, w, h, vw, vh, pad = 10) {
+/**
+ * Where the unit card sits: beside its piece, inside the window. Pure.
+ * When `dir` is omitted/null, preserves legacy right-first placement; when given, avoids covering the unit's facing range.
+ */
+export function cardPlace(g, w, h, vw, vh, pad = 10, dir = null) {
   if (!g) return { left: vw - w - pad, top: pad };
   const gap = (g.s > 0 ? g.s : 60) * 1.15;
-  let left = g.x + gap;
-  if (left + w > vw - pad) left = g.x - gap - w;
+  const tryRight = g.x + gap;
+  const tryLeft = g.x - gap - w;
+  let left;
+  if (dir === 'RIGHT') {
+    left = tryLeft;
+    if (left < pad) left = tryRight;
+  } else if (dir === 'LEFT') {
+    left = tryRight;
+    if (left + w > vw - pad) left = tryLeft;
+  } else if (dir === 'UP' || dir === 'DOWN') {
+    const rightRoom = vw - pad - tryRight;
+    const leftRoom = g.x - gap - pad;
+    if (rightRoom >= leftRoom) {
+      left = tryRight;
+      if (left + w > vw - pad && leftRoom > rightRoom) left = tryLeft;
+    } else {
+      left = tryLeft;
+      if (left < pad && rightRoom > leftRoom) left = tryRight;
+    }
+  } else {
+    left = tryRight;
+    if (left + w > vw - pad) left = tryLeft;
+  }
   left = Math.max(pad, Math.min(vw - w - pad, left));
   const top = Math.max(pad, Math.min(vh - h - pad, g.y - Math.min(h / 2, 120)));
   return { left: Math.round(left), top: Math.round(top) };

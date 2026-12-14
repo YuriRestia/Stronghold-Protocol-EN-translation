@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/css/screens/game-panels.css" />
   <!-- the 干员调配 skill / module cards and the 时装 cards of the unit drawer (sandbox-loadout.js) -->
   <link rel="stylesheet" href="/css/screens/loadout.css" />
+  <link rel="stylesheet" href="/dev/sandbox-inspector.css" />
   <script type="importmap">
     { "imports": { "preact": "/vendor/preact.module.js", "preact/hooks": "/vendor/hooks.module.js", "htm": "/vendor/htm.module.js" } }
   </script>
@@ -31,8 +32,9 @@
     :root { --sb-zoom: 1; }
     .sb-body, .sbp > *, .sb-meter > * { zoom: var(--sb-zoom); }
     .sb { position: fixed; top: 10px; left: 10px; z-index: 5; width: calc(300px * var(--sb-zoom)); max-width: calc(100vw - 20px); max-height: calc(100vh - 20px);
-      overflow: auto; background: var(--bg-glass); border: 1px solid var(--line); color: var(--text-md);
-      font: 13px/1.45 var(--font-cjk); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); --bk-l: 10px; }
+      overflow: auto; background: rgba(11, 15, 13, .88); border: 1px solid var(--line-2); color: var(--text-md);
+      font: 13px/1.45 var(--font-cjk); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); --bk-l: 10px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
     .sb-body { display: grid; gap: 10px; padding: 10px 12px 12px; }
     .sb.is-collapsed .sb-body > :not(.sb-head) { display: none; }
     .sb-head { display: flex; align-items: center; gap: 8px; }
@@ -219,6 +221,71 @@
     .sb details > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sb details > summary small { color: var(--text-lo); font-weight: 400; margin-left: 4px; }
     .sb details > .sb-sec { display: grid; gap: 6px; }
+    /* HUD-hidden presentation mode (H / Esc) */
+    body.sb-hud-hidden #panel,
+    body.sb-hud-hidden #bar,
+    body.sb-hud-hidden #sb-ui,
+    body.sb-hud-hidden #sb-inspector-host {
+      opacity: 0 !important;
+      pointer-events: none !important;
+      visibility: hidden !important;
+    }
+    .sb-toast {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 40;
+      padding: 6px 14px; background: rgba(11, 15, 13, .92); border: 1px solid var(--mint-500);
+      color: var(--text-hi); font: 12.5px/1.3 var(--font-cjk); pointer-events: none;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    }
+    /* Draggable detail & unit cards */
+    .sb-dpanel-grip {
+      display: flex; align-items: center; gap: 6px; padding: 5px 40px 5px 10px;
+      border-bottom: 1px solid var(--line); background: rgba(18, 25, 22, .88);
+      color: var(--text-hi); font-size: 12px; font-weight: 600; flex: none;
+    }
+    .sb-dpanel-grip small { color: var(--text-lo); font-weight: 400; font-size: 11px; margin-left: auto; }
+    .sb-detail-wrap .dpanel .dhead { cursor: move; }
+    .sb-detail-wrap.is-dragged .dpanel {
+      left: var(--sb-dp-left); top: var(--sb-dp-top); right: auto; bottom: auto; animation: none;
+    }
+    #sb-ui .sb-ucard.is-dragged { animation: none; }
+    /* Quick Equip brush banner */
+    .sb-brush {
+      position: fixed; top: 54px; left: 50%; transform: translateX(-50%); z-index: 15;
+      display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      background: rgba(11, 15, 13, .94); border: 1px solid var(--mint-500); color: var(--text-md);
+      font: 12px/1.3 var(--font-cjk); --bk-l: 8px; zoom: var(--sb-zoom);
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    }
+    .sb-brush__txt { display: grid; gap: 1px; }
+    .sb-brush__txt b { color: var(--mint-400); }
+    .sb-brush__txt small { color: var(--text-lo); font-size: 11px; }
+    .sb-brush button {
+      font: 12px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2);
+      border: 1px solid var(--line-2); padding: 4px 8px; cursor: pointer;
+    }
+    .sb-brush button:hover { border-color: var(--mint-500); }
+    .sb-brush button:disabled { opacity: .45; cursor: default; }
+    /* Battle bar head utilities, Render & Overlay strip, and Timeline A-B loop */
+    .sb-bar__head-acts { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+    .sb-bar__head-acts button { min-height: 24px; padding: 2px 8px; font-size: 11.5px; }
+    .sb-render-strip {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+      padding-top: 4px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--text-lo);
+    }
+    .sb-rgrp { display: inline-flex; align-items: center; gap: 3px; }
+    .sb-rgrp__lbl { font-size: 11px; color: var(--text-lo); margin-right: 2px; }
+    .sb-rgrp button { min-height: 22px; padding: 1px 6px; font-size: 11px; }
+    .jt__loop {
+      position: absolute; bottom: 5px; height: 6px; border-radius: 2px;
+      background: rgba(78, 216, 175, .36); border: 1px solid var(--mint-400); pointer-events: none; z-index: 1;
+    }
+    .jt__loop-pin {
+      position: absolute; top: -15px; transform: translateX(-50%);
+      font: 700 10px/1 var(--font-cjk); color: var(--mint-400);
+      background: rgba(11, 15, 13, .9); padding: 1px 3px; border: 1px solid var(--mint-500);
+    }
+    .jt__loop-a { left: 0; }
+    .jt__loop-b { left: 100%; }
   </style>
 </head>
 <body>
@@ -255,6 +322,7 @@
           <div class="sb-seasons" id="season" role="group" aria-label="Game version"></div>
           <label>Map <select id="map"></select></label>
           <label>Enemies <select id="enemies"></select></label>
+          <button id="wave-dummy" type="button" title="Load a single high-HP punching bag enemy on the first ground route">Quick Dummy</button>
           <label title="The round's enemy type (Tactical Training), as the match generates it">Variant <select id="variant"></select></label>
           <label title="The type's special enemy; Random = the official weighted draw">Training enemy <select id="variant-entry"></select></label>
         </div>
@@ -296,6 +364,28 @@
           <button id="bond-reset" type="button">Reset stacks and +count</button>
         </div>
       </details>
+      <details id="equip-box">
+        <summary>Quick Equip Brush <small id="brush-sum"></small></summary>
+        <div class="sb-sec">
+          <div class="sb-row">
+            <button id="brush-pick" type="button">Pick brush item…</button>
+            <button id="brush-clear" type="button" disabled>Clear brush</button>
+          </div>
+          <button id="brush-fill" type="button" disabled>Fill empty slots on board</button>
+          <p class="sb-hint">Pick an item once, then click board units in prep to stamp it onto them (up to 2 items per unit).</p>
+        </div>
+      </details>
+      <details id="bookmark-box">
+        <summary>Scenario bookmarks (<span id="bm-count">0</span>)</summary>
+        <div class="sb-sec">
+          <div class="sb-pick">
+            <label>Name <input id="bm-name" placeholder="e.g. Wisadel S3 test" maxlength="48" autocomplete="off" /></label>
+            <button id="bm-save" type="button">Save</button>
+          </div>
+          <button id="bm-copy" type="button" title="Copy current clean shareable URL to clipboard">Copy Clean Link</button>
+          <ul class="sb-list" id="bm-list" aria-label="Scenario bookmarks"></ul>
+        </div>
+      </details>
       <details id="view-box">
         <summary>View options</summary>
         <div class="sb-sec">
@@ -307,7 +397,8 @@
         <summary>Help</summary>
         <div class="sb-sec">
           <p class="sb-hint">Drag it from the bench onto a highlighted tile and pick its facing, like in a match. Click a unit for its skill, module, outfit, items and starting SP, and to retreat or remove it. Drop a unit on its own tile to turn it, onto another to swap.</p>
-          <p class="sb-hint">In battle: Space pauses / resumes, "." steps one frame (1/30 s of battle), "&gt;" ten.</p>
+          <p class="sb-hint">In battle: Space pauses / resumes, "." steps one frame (1/30 s of battle), "&gt;" ten. Wheel zooms and middle/right-drag pans while paused; "R" resets the camera.</p>
+          <p class="sb-hint">"H" hides all HUD ("H" or Esc restores). "Ctrl+Shift+I" toggles the Inspector card; "I" toggles the Hover Picker.</p>
           <p class="sb-hint">The board and options stay in the URL, so a reload or a shared link reopens the same setup.</p>
         </div>
       </details>
@@ -316,15 +407,28 @@
   <!-- the battle controls: a bar of their own at the bottom (sandbox.js floatPanel: drag the grip to move it, the corner to resize) -->
   <section class="sb sb-bar brackets" id="bar" aria-label="Battle controls">
     <div class="sb-body">
-      <div class="sb-head sb-grip" title="Drag to move"><span class="sb-grip__dots" aria-hidden="true">⠿</span><h1>Battle</h1><span class="sb-hint" id="tick" aria-live="off"></span><span class="sb-hint" id="perf" aria-live="off"></span></div>
+      <div class="sb-head sb-grip" title="Drag to move"><span class="sb-grip__dots" aria-hidden="true">⠿</span><h1>Battle</h1><span class="sb-hint" id="tick" aria-live="off"></span><span class="sb-hint" id="perf" aria-live="off"></span>
+        <div class="sb-bar__head-acts">
+          <button id="jt-toggle" type="button" aria-pressed="false" aria-controls="jt" title="Expand or collapse timeline">Timeline</button>
+          <button id="inspect-toggle" type="button" aria-pressed="false" title="Toggle Inspector (Ctrl+Shift+I / I for Hover Picker)">Inspect</button>
+          <button id="snap-btn" type="button" title="Save clean PNG snapshot without HUD">Snapshot</button>
+        </div>
+      </div>
       <div class="sb-bar__unit" id="bar-unit"></div>
       <div class="sb-bar__row">
         <button class="sb-go" id="fight" type="button">Start combat</button>
-        <div class="sb-ctl" id="speed" role="group" aria-label="Battle speed and frame step"><button type="button" data-speed="0.1" aria-pressed="false" title="Slow motion: a tenth of normal speed">0.1×</button><button type="button" data-speed="1" aria-pressed="false">1×</button><button type="button" data-speed="2" aria-pressed="true">2×</button><button type="button" data-speed="4" aria-pressed="false">4×</button><span class="sb-sep"></span><button id="pause" type="button" disabled>Pause</button><button id="step1" type="button" disabled title="One frame (1/30 s of battle)">+1</button><button id="step10" type="button" disabled title="Ten frames">+10</button></div>
-        <div class="sb-bar__grp"><button id="clear" type="button">Clear board</button></div>
+        <div class="sb-ctl" id="speed" role="group" aria-label="Battle speed and frame step"><button type="button" data-speed="0.1" aria-pressed="false" title="Slow motion: a tenth of normal speed">0.1×</button><button type="button" data-speed="0.25" aria-pressed="false" title="Quarter speed">0.25×</button><button type="button" data-speed="0.5" aria-pressed="false" title="Half speed">0.5×</button><button type="button" data-speed="1" aria-pressed="false">1×</button><button type="button" data-speed="2" aria-pressed="true">2×</button><button type="button" data-speed="4" aria-pressed="false">4×</button><span class="sb-sep"></span><button id="pause" type="button" disabled>Pause</button><button id="step1" type="button" disabled title="One frame (1/30 s of battle)">+1</button><button id="step10" type="button" disabled title="Ten frames">+10</button></div>
+        <div class="sb-bar__grp"><button id="cast-all" type="button" disabled title="Activate all inactive ally skills in battle">Cast All</button><button id="clear" type="button">Clear board</button></div>
         <div class="sb-bar__grp" id="bank-row" hidden><button id="bank" type="button" disabled>Bank stacks</button><button id="bank-next" type="button" disabled>Bank + next round</button></div>
       </div>
-      <div class="jt" id="jt" role="group" aria-label="Jump to a moment of the battle">
+      <div class="sb-render-strip" aria-label="Render and overlay controls">
+        <div class="sb-rgrp" id="fx-mode" role="group" aria-label="Official FX tier"><span class="sb-rgrp__lbl">FX</span><button type="button" data-fx="full" aria-pressed="true">Full</button><button type="button" data-fx="lite" aria-pressed="false">Lite</button><button type="button" data-fx="off" aria-pressed="false">Off</button></div>
+        <div class="sb-rgrp" id="spine-mode" role="group" aria-label="Spine renderer"><span class="sb-rgrp__lbl">Spine</span><button type="button" data-spine="gpu" aria-pressed="true">GPU</button><button type="button" data-spine="cpu" aria-pressed="false">CPU</button></div>
+        <div class="sb-rgrp" id="board-mode" role="group" aria-label="Board renderer"><span class="sb-rgrp__lbl">Board</span><button type="button" data-board="3d" aria-pressed="true">3D</button><button type="button" data-board="2d" aria-pressed="false">2D</button></div>
+        <div class="sb-rgrp" role="group" aria-label="Debug overlays"><button id="ov-mounts" type="button" aria-pressed="false">Mounts</button><button id="ov-coords" type="button" aria-pressed="false">Tile Coords (r,c)</button></div>
+        <div class="sb-rgrp"><button id="reset-layout" type="button" title="Reset all floating panel positions and sizes">Reset Layout</button><button id="hud-hide-btn" type="button" title="Hide all HUD (H)">Hide HUD</button></div>
+      </div>
+      <div class="jt" id="jt" role="group" aria-label="Jump to a moment of the battle" hidden>
         <div class="jt__row">
           <label class="jt__lbl" for="goto">Jump to</label>
           <input id="goto" type="text" inputmode="decimal" size="7" autocomplete="off" title="The same battle runs ahead silently to a second before this moment, steps that last second on screen and stops on it, paused; Resume plays on. Effects that started earlier than that second are not drawn: go a bit earlier to see one whole.">
@@ -336,13 +440,23 @@
           <button id="goto-pin" type="button" title="Open this page at this moment next time (&amp;at= in the link)">Start here next time</button>
           <span class="jt__pinned" id="goto-pinned" hidden>Opens at <b id="goto-pinned-at"></b><button id="goto-unpin" type="button" title="Open at the start again (removes &amp;at= from the link)" aria-label="Clear">×</button></span>
         </div>
-        <div class="jt__line" id="tl" title="Click or drag to jump there"><div class="jt__track"></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
+        <div class="jt__row">
+          <span class="jt__lbl">A–B Loop</span>
+          <button id="loop-a" type="button" title="Set loop start A to current moment">Set A</button>
+          <button id="loop-b" type="button" title="Set loop end B to current moment">Set B</button>
+          <button id="loop-toggle" type="button" aria-pressed="false" disabled title="Loop playback between A and B">Loop A–B</button>
+          <button id="loop-clear" type="button" disabled title="Clear A–B loop points">Clear</button>
+          <span class="jt__lbl" id="loop-readout"></span>
+        </div>
+        <div class="jt__line" id="tl" title="Click or drag to jump there"><div class="jt__track"></div><div class="jt__loop" id="tl-loop" hidden><span class="jt__loop-pin jt__loop-a" id="tl-loop-a">A</span><span class="jt__loop-pin jt__loop-b" id="tl-loop-b">B</span></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
         <div class="jt__ax" id="tl-ax"></div>
         <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small></summary><div class="jt__units" id="tl-units"></div></details>
       </div>
       <div class="sb-row3" id="cam-row" hidden><button id="cam-L" type="button">My side</button><button id="cam-ALL" type="button" aria-pressed="true">Whole field</button><button id="cam-R" type="button">Partner's side</button></div>
     </div>
   </section>
+  <div id="sb-inspector-host"></div>
+  <div id="sb-toast" class="sb-toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/dev/sandbox.js"></script>
 </body>
 </html>
