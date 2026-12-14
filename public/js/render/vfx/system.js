@@ -279,7 +279,37 @@ function meshLocalBounds(md) {
 
 const _projTmp = { x: 0, y: 0, s: 1, depth: 1 };
 
-/** Compute canvas-space AABB and pivot for an unmerged draw entry (picker mode only). */
+/** Compute 2D convex hull polygon `[x0, y0, ...]` from `{ x, y }` points, or null if < 3 points. */
+function convexHull2D(pts) {
+  if (!Array.isArray(pts) || pts.length < 3) return null;
+  const sorted = pts.filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+    .sort((a, b) => (a.x - b.x) || (a.y - b.y));
+  if (sorted.length < 3) return null;
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  const hull = lower.concat(upper);
+  if (hull.length < 3) return null;
+  const out = new Array(hull.length * 2);
+  for (let i = 0; i < hull.length; i++) {
+    out[i * 2] = hull[i].x;
+    out[i * 2 + 1] = hull[i].y;
+  }
+  return out;
+}
+
+/** Compute canvas-space AABB, pivot, and fitted geometry (poly / particle points / linePts) for a draw entry. */
 function computeEntryPickRect(e, fd, cam, lib) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   const grow = (x, y) => {
@@ -292,23 +322,52 @@ function computeEntryPickRect(e, fd, cam, lib) {
   const projGrow = (ux, uy, uz) => {
     projectUnity(cam, ux, uy, uz, _projTmp);
     grow(_projTmp.x, _projTmp.y);
+    return { x: _projTmp.x, y: _projTmp.y };
   };
+  let poly = null;
+  let points = null;
+  let linePts = null;
   const first = e.first, count = e.count;
   if (e.kind === 'quad') {
     const b = fd.quad;
-    for (let k = 0; k < count; k++) {
-      const o = (first + k) * QUAD_STRIDE;
+    if (count === 1) {
+      const o = first * QUAD_STRIDE;
       const cx = b[o], cy = b[o + 1], cz = b[o + 2];
       const ax0 = b[o + 3] * 0.5, ax1 = b[o + 4] * 0.5, ax2 = b[o + 5] * 0.5;
       const ay0 = b[o + 6] * 0.5, ay1 = b[o + 7] * 0.5, ay2 = b[o + 8] * 0.5;
-      projGrow(cx - ax0 - ay0, cy - ax1 - ay1, cz - ax2 - ay2);
-      projGrow(cx + ax0 - ay0, cy + ax1 - ay1, cz + ax2 - ay2);
-      projGrow(cx + ax0 + ay0, cy + ax1 + ay1, cz + ax2 + ay2);
-      projGrow(cx - ax0 + ay0, cy - ax1 + ay1, cz - ax2 + ay2);
+      const p0 = projGrow(cx - ax0 - ay0, cy - ax1 - ay1, cz - ax2 - ay2);
+      const p1 = projGrow(cx + ax0 - ay0, cy + ax1 - ay1, cz + ax2 - ay2);
+      const p2 = projGrow(cx + ax0 + ay0, cy + ax1 + ay1, cz + ax2 + ay2);
+      const p3 = projGrow(cx - ax0 + ay0, cy - ax1 + ay1, cz - ax2 + ay2);
+      if (Number.isFinite(p0.x) && Number.isFinite(p1.x) && Number.isFinite(p2.x) && Number.isFinite(p3.x)) {
+        poly = [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y];
+      }
+    } else {
+      const sampleStep = Math.max(1, Math.floor(count / 24));
+      points = [];
+      for (let k = 0; k < count; k++) {
+        const o = (first + k) * QUAD_STRIDE;
+        const cx = b[o], cy = b[o + 1], cz = b[o + 2];
+        const ax0 = b[o + 3] * 0.5, ax1 = b[o + 4] * 0.5, ax2 = b[o + 5] * 0.5;
+        const ay0 = b[o + 6] * 0.5, ay1 = b[o + 7] * 0.5, ay2 = b[o + 8] * 0.5;
+        projGrow(cx - ax0 - ay0, cy - ax1 - ay1, cz - ax2 - ay2);
+        projGrow(cx + ax0 - ay0, cy + ax1 - ay1, cz + ax2 - ay2);
+        projGrow(cx + ax0 + ay0, cy + ax1 + ay1, cz + ax2 + ay2);
+        projGrow(cx - ax0 + ay0, cy - ax1 + ay1, cz - ax2 + ay2);
+        if (k % sampleStep === 0 && points.length < 24) {
+          projectUnity(cam, cx, cy, cz, _projTmp);
+          if (Number.isFinite(_projTmp.x) && Number.isFinite(_projTmp.y)) {
+            const rad = Math.hypot(ax0 + ay0, ax1 + ay1, ax2 + ay2) * _projTmp.s;
+            points.push({ x: _projTmp.x, y: _projTmp.y, r: Math.max(3, Math.min(18, Number.isFinite(rad) ? rad : 5)) });
+          }
+        }
+      }
     }
   } else if (e.kind === 'gquad') {
     const b = fd.raw;
     const ps = e.effect.sys[e.node];
+    const sampleStep = Math.max(1, Math.floor(count / 24));
+    points = [];
     for (let k = 0; k < count; k++) {
       const o = (first + k) * RAW_FLOATS;
       const px = b[o], py = b[o + 1], pz = b[o + 2], age = b[o + 3], life = b[o + 7] || 1;
@@ -321,34 +380,62 @@ function computeEntryPickRect(e, fd, cam, lib) {
       const sy = Math.max(2, hy * _projTmp.s);
       grow(_projTmp.x - sx, _projTmp.y - sy);
       grow(_projTmp.x + sx, _projTmp.y + sy);
+      if (count === 1 && Number.isFinite(_projTmp.x) && Number.isFinite(_projTmp.y)) {
+        poly = [
+          _projTmp.x - sx, _projTmp.y - sy,
+          _projTmp.x + sx, _projTmp.y - sy,
+          _projTmp.x + sx, _projTmp.y + sy,
+          _projTmp.x - sx, _projTmp.y + sy,
+        ];
+      } else if (k % sampleStep === 0 && points.length < 24 && Number.isFinite(_projTmp.x) && Number.isFinite(_projTmp.y)) {
+        points.push({ x: _projTmp.x, y: _projTmp.y, r: Math.max(3, Math.min(18, Math.max(sx, sy))) });
+      }
     }
+    if (count === 1) points = null;
   } else if (e.kind === 'mesh') {
     const b = fd.mesh;
     const md = e.meshKey && lib ? lib.mesh(e.meshKey) : null;
     const bb = meshLocalBounds(md);
+    const hullInput = [];
+    const sampleStep = Math.max(1, Math.floor(count / 4));
     for (let k = 0; k < count; k++) {
       const o = (first + k) * MESH_STRIDE;
       const cx = b[o], cy = b[o + 1], cz = b[o + 2];
       const m0x = b[o + 3], m0y = b[o + 4], m0z = b[o + 5];
       const m1x = b[o + 6], m1y = b[o + 7], m1z = b[o + 8];
       const m2x = b[o + 9], m2y = b[o + 10], m2z = b[o + 11];
+      const collect = k % sampleStep === 0 && hullInput.length < 64;
       for (let ix = 0; ix < 2; ix++) {
         const lx = ix ? bb[3] : bb[0];
         for (let iy = 0; iy < 2; iy++) {
           const ly = iy ? bb[4] : bb[1];
           for (let iz = 0; iz < 2; iz++) {
             const lz = iz ? bb[5] : bb[2];
-            projGrow(cx + m0x * lx + m1x * ly + m2x * lz, cy + m0y * lx + m1y * ly + m2y * lz, cz + m0z * lx + m1z * ly + m2z * lz);
+            const p = projGrow(cx + m0x * lx + m1x * ly + m2x * lz, cy + m0y * lx + m1y * ly + m2y * lz, cz + m0z * lx + m1z * ly + m2z * lz);
+            if (collect) hullInput.push(p);
           }
         }
       }
     }
+    poly = convexHull2D(hullInput);
   } else if (e.kind === 'strip') {
     const idx = fd.index, sb = fd.strip;
     const step = count > 240 ? Math.max(1, Math.floor(count / 120)) : 1;
+    const verts = [];
     for (let k = 0; k < count; k += step) {
       const vo = idx[first + k] * STRIP_STRIDE;
-      projGrow(sb[vo], sb[vo + 1], sb[vo + 2]);
+      verts.push(projGrow(sb[vo], sb[vo + 1], sb[vo + 2]));
+    }
+    if (e.part === 'skinned') {
+      poly = convexHull2D(verts);
+    } else if (verts.length >= 2) {
+      const lineStep = Math.max(1, Math.floor(verts.length / 32));
+      linePts = [];
+      for (let i = 0; i < verts.length; i += lineStep) {
+        const p = verts[i];
+        if (Number.isFinite(p.x) && Number.isFinite(p.y)) linePts.push(p.x, p.y);
+      }
+      if (linePts.length < 4) linePts = null;
     }
   }
   const w = e.effect.world[e.node];
@@ -362,6 +449,9 @@ function computeEntryPickRect(e, fd, cam, lib) {
   return {
     rect: { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
     pivot: { x: pv.x, y: pv.y },
+    poly,
+    points,
+    linePts,
   };
 }
 
@@ -797,7 +887,7 @@ export class OfficialFx {
         e.kind = r.kind; e.first = r.first; e.count = r.count;
         if (pb) {
           const fx = e.effect;
-          const { rect, pivot } = computeEntryPickRect(e, fd, cam, this.lib);
+          const { rect, pivot, poly, points, linePts } = computeEntryPickRect(e, fd, cam, this.lib);
           const meta = fx.inspectMeta;
           pb.push({
             kind: 'vfx',
@@ -819,6 +909,9 @@ export class OfficialFx {
             fallbackShader: !!e.mat?.fallback,
             rect,
             pivot,
+            poly,
+            points,
+            linePts,
           });
         }
         if (prev && prev.mat === e.mat && prev.kind === e.kind && !prev.ov && !e.ov && prev.meshKey === e.meshKey && prev.submesh === e.submesh

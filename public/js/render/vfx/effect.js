@@ -1142,14 +1142,13 @@ export class Effect {
     const f = this.fade ?? 1;
     let ia = this.inspectAlpha < 1 ? Math.max(0, this.inspectAlpha) : 1;
     if (nodeIdx >= 0 && this.inspectSpotlightNode != null && !this._isNodeSpotlighted(nodeIdx)) {
-      ia *= Math.max(0.02, Math.min(1, this.inspectDimAlpha ?? 0.12));
+      ia *= Math.max(0.04, Math.min(1, this.inspectDimAlpha ?? 0.22));
     }
     const a = f * ia;
-    if (a >= 1 && ia >= 1) return this.tint;
+    if (a >= 1) return this.tint;
     const t = this.__t4 || (this.__t4 = [1, 1, 1, 1]);
     const b = this.tint || [1, 1, 1, 1];
-    // Additive materials read RGB intensity directly, so scale RGB by spotlight factor too.
-    t[0] = b[0] * ia; t[1] = b[1] * ia; t[2] = b[2] * ia; t[3] = b[3] * a;
+    t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * a;
     return t;
   }
 

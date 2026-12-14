@@ -21,6 +21,7 @@ import {
   buildNodeTree,
   buildSpineHierarchy,
   groupEffectsForUnit,
+  groupEffectsByKey,
   filterTraceEntries,
   createSandboxInspector,
 } from '../../public/dev/sandbox-inspector.js';
@@ -527,6 +528,41 @@ describe('createSandboxInspector lifecycle & picker', () => {
       pickRows[0].click();
       assert.equal(api.isPickerActive(), false);
 
+      // Hovering a hierarchy row and leaving the scroll container clears hovered spotlight
+      const rowEls = [];
+      (function collectRows(node) {
+        if (!node || typeof node === 'string') return;
+        if (node.classList?.contains?.('sbi-row') && node.dataset?.nodeKey) rowEls.push(node);
+        for (const c of node.children || []) collectRows(c);
+      })(host);
+      assert.ok(rowEls.length > 1);
+      rowEls[0].dispatchEvent({ type: 'mouseenter' });
+      assert.ok(calls.spotlight.at(-1).hovered != null);
+
+      // Moving directly to another row does NOT emit a null hovered spotlight flash
+      const beforeHop = calls.spotlight.length;
+      rowEls[0].dispatchEvent({ type: 'mouseleave', relatedTarget: rowEls[1] });
+      rowEls[1].dispatchEvent({ type: 'mouseenter' });
+      const hops = calls.spotlight.slice(beforeHop);
+      assert.ok(hops.every((s) => s.hovered != null), 'row-to-row hover should never flash hovered: null');
+
+      const scrollEl = host.children[0].children[1].children[3].children[0].children[1]; // root -> card -> body -> hierPane -> hierScrollEl
+      scrollEl.dispatchEvent({ type: 'mouseleave' });
+      assert.equal(calls.spotlight.at(-1).hovered, null);
+
+      // Pick mode wheel: plain wheel allows zoom (no preventDefault), Ctrl+Wheel cycles stack
+      api.togglePicker(true);
+      fakeWindow.dispatch('pointermove', { clientX: 130, clientY: 130, target: null });
+      let plainPrevented = false;
+      fakeWindow.dispatch('wheel', { deltaY: 120, ctrlKey: false, preventDefault() { plainPrevented = true; }, stopPropagation() {} });
+      assert.equal(plainPrevented, false);
+      let ctrlPrevented = false;
+      const beforeCtrl = calls.spotlight.at(-1).hovered;
+      fakeWindow.dispatch('wheel', { deltaY: 120, ctrlKey: true, preventDefault() { ctrlPrevented = true; }, stopPropagation() {} });
+      assert.equal(ctrlPrevented, true);
+      assert.notDeepEqual(calls.spotlight.at(-1).hovered, beforeCtrl);
+      api.togglePicker(false);
+
       assert.equal(typeof traceCb, 'function');
       api.close();
       assert.equal(api.isOpen(), false);
@@ -725,6 +761,7 @@ describe('OfficialFx meta tagging, PauseAnotherEffect, recentFx ring buffer, and
     assert.equal(ofx.pickItems[0].nodeName, 'front_node', 'higher sorting order is frontmost (index 0)');
     assert.equal(ofx.pickItems[1].nodeName, 'back_node');
     assert.ok(ofx.pickItems[0].rect.width > 0 && ofx.pickItems[0].rect.height > 0);
+    assert.ok(Array.isArray(ofx.pickItems[0].points) && ofx.pickItems[0].points.length > 0, 'multi-particle emitter emits fitted point samples');
   });
 });
 
@@ -916,6 +953,20 @@ describe('Inspector hierarchy, EN labels, and per-node/per-slot spotlight hooks'
     assert.equal(map.get('u3'), 'Dublinn Scout Leader #2');
   });
 
+  test('groupEffectsByKey collapses repeated AOE VFX instances by prefab key', () => {
+    const groups = groupEffectsByKey([
+      { id: 1, key: 'mostma_s3_cast', role: 'cast', alive: true, particles: 10 },
+      { id: 2, key: 'mostma_s3_hit', role: 'hit', alive: true, particles: 5 },
+      { id: 3, key: 'mostma_s3_hit', role: 'hit', alive: true, particles: 7 },
+      { id: 4, key: 'mostma_s3_hit', role: 'hit', alive: true, particles: 8 },
+    ]);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].items.length, 1);
+    assert.equal(groups[1].key, 'mostma_s3_hit');
+    assert.equal(groups[1].items.length, 3);
+    assert.equal(groups[1].totalParticles, 20);
+  });
+
   test('buildSpineHierarchy nests bones -> slots, prunes empty branches, and respects collapsedBones', () => {
     const bones = [
       { name: 'root', parent: null },
@@ -955,7 +1006,7 @@ describe('Inspector hierarchy, EN labels, and per-node/per-slot spotlight hooks'
     const spotChildTint = fx._tint(2);
     const dimSiblingTint = fx._tint(3);
     assert.equal(spotChildTint, null);
-    assert.ok(Math.abs(dimSiblingTint[0] - 0.12) < 1e-6);
+    assert.equal(dimSiblingTint[0], 1);
     assert.ok(Math.abs(dimSiblingTint[3] - 0.12) < 1e-6);
 
     fx.reset(2);

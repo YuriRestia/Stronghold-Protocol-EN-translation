@@ -1447,19 +1447,18 @@ async function main() {
   // ---- canvas wheel zoom & middle/right-drag pan while paused/prep ---------------------------------------------------
   const fieldEl = $('field');
   fieldEl.addEventListener('wheel', (e) => {
-    if (facing || inspector?.isPickerActive?.()) return;
+    if (facing || (inspector?.isPickerActive?.() && (e.ctrlKey || e.metaKey))) return;
     if (!paused && runner) return;
     const camApi = view.debug?.inspect?.camera;
     if (!camApi?.zoomAt) return;
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
     camApi.zoomAt(factor, e.clientX, e.clientY);
-    view.debug?.inspect?.redraw?.();
     e.preventDefault();
   }, { passive: false });
 
   let camPan = null;
   fieldEl.addEventListener('pointerdown', (e) => {
-    if ((e.button !== 1 && e.button !== 2) || facing || inspector?.isPickerActive?.()) return;
+    if ((e.button !== 1 && e.button !== 2) || facing) return;
     if (!paused && runner) return;
     const camApi = view.debug?.inspect?.camera;
     if (!camApi?.panBy) return;

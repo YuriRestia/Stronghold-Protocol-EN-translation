@@ -2634,7 +2634,7 @@ export async function createFieldView(host, options = {}) {
 
   const unitSpotlightFactor = (key, v, target = activeSpotlightTarget()) => {
     if (!target) return 1;
-    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.14;
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
     if (target.kind === 'unit' || target.kind === 'spine') {
       const resolved = resolveUnit(target.unitKey);
       if (resolved && (resolved.key === key || resolved.view === v || String(resolved.key) === String(key))) return 1;
@@ -2646,7 +2646,7 @@ export async function createFieldView(host, options = {}) {
 
   const applyInspectVfxSpotlight = () => {
     const sel = activeSpotlightTarget();
-    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.14;
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
     if (!sel) {
       for (const fx of ofx.effects) {
         fx.inspectAlpha = 1;
@@ -2656,8 +2656,10 @@ export async function createFieldView(host, options = {}) {
     }
     if (sel.kind === 'vfx') {
       const hasNode = Number.isInteger(sel.nodeIndex);
+      const ids = Array.isArray(sel.effectIds) ? sel.effectIds : null;
       for (const fx of ofx.effects) {
-        if (fx.id === sel.effectId) {
+        const hit = fx.id === sel.effectId || (ids !== null && ids.includes(fx.id));
+        if (hit) {
           fx.inspectAlpha = 1;
           fx.inspectSpotlightNode = hasNode ? sel.nodeIndex : null;
           fx.inspectDimAlpha = dim;
@@ -2686,7 +2688,7 @@ export async function createFieldView(host, options = {}) {
 
   const applyInspectSpotlight = () => {
     const target = activeSpotlightTarget();
-    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.14;
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
     const spineTarget = target?.kind === 'spine' ? resolveUnit(target.unitKey) : null;
     for (const [key, v] of views) {
       const base = Number.isFinite(v._inspectBaseAlpha) ? v._inspectBaseAlpha : (Number.isFinite(v.alpha) ? v.alpha : 1);
@@ -2888,9 +2890,18 @@ export async function createFieldView(host, options = {}) {
         if (!owns) continue;
         const isSpot = spotTarget?.kind === 'vfx' && spotTarget.effectId === item.effectId &&
           (spotTarget.nodeIndex == null || spotTarget.nodeIndex === item.nodeIndex);
-        if (isSpot && item.rect && item.rect.width > 0 && item.rect.height > 0) {
-          g.lineStyle(1.25, 0x4ed8af, 0.85);
-          g.drawRect(item.rect.left, item.rect.top, item.rect.width, item.rect.height);
+        if (isSpot) {
+          g.lineStyle(1.3, 0x4ed8af, 0.9);
+          if (Array.isArray(item.poly) && item.poly.length >= 6) {
+            g.moveTo(item.poly[0], item.poly[1]);
+            for (let i = 2; i < item.poly.length; i += 2) g.lineTo(item.poly[i], item.poly[i + 1]);
+            g.lineTo(item.poly[0], item.poly[1]);
+          } else if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+            g.moveTo(item.linePts[0], item.linePts[1]);
+            for (let i = 2; i < item.linePts.length; i += 2) g.lineTo(item.linePts[i], item.linePts[i + 1]);
+          } else if (Array.isArray(item.points) && item.points.length) {
+            for (const p of item.points) g.drawCircle(p.x, p.y, Math.max(3, Math.min(10, p.r || 4)));
+          }
         }
         if (seenFx.has(item.effectId)) continue;
         seenFx.add(item.effectId);
@@ -3429,7 +3440,7 @@ export async function createFieldView(host, options = {}) {
       inspectSpotlight = {
         dimNonSelected: !!p.dimNonSelected,
         hoverSpotlight: p.hoverSpotlight !== false,
-        dimAlpha: Number.isFinite(p.dimAlpha) ? p.dimAlpha : 0.14,
+        dimAlpha: Number.isFinite(p.dimAlpha) ? p.dimAlpha : 0.22,
         selected: p.selected || null,
         hovered: p.hovered || null,
         scopeUnitKey: p.scopeUnitKey ?? null,
@@ -3498,6 +3509,20 @@ export async function createFieldView(host, options = {}) {
       if (ofx.pickActive && !ofx.pickItems.length && ofx.effects.length) {
         this.redraw();
       }
+      const shiftCoords = (arr) => {
+        if (!Array.isArray(arr) || !arr.length) return null;
+        const shifted = new Array(arr.length);
+        for (let i = 0; i < arr.length; i += 2) {
+          shifted[i] = arr[i] + rect.left;
+          shifted[i + 1] = arr[i + 1] + rect.top;
+        }
+        return shifted;
+      };
+      const shiftPoints = (pts) => (
+        Array.isArray(pts) && pts.length
+          ? pts.map((p) => ({ x: p.x + rect.left, y: p.y + rect.top, r: p.r }))
+          : null
+      );
       const makeVfxPick = (item) => {
         const w = item.rect?.width || 0;
         const h = item.rect?.height || 0;
@@ -3534,6 +3559,9 @@ export async function createFieldView(host, options = {}) {
             height: h,
           },
           pivot: { x: px, y: py },
+          poly: shiftCoords(item.poly),
+          points: shiftPoints(item.points),
+          linePts: shiftCoords(item.linePts),
         };
       };
       const matchesVfxScope = (item) => {
@@ -3618,12 +3646,20 @@ export async function createFieldView(host, options = {}) {
         const wasPick = ofx.pickActive;
         if (!wasPick && !ofx.wireframeActive && ofx.effects.length) {
           ofx.pickActive = true;
-          ofx.invalidate();
-          try { app.renderer.render(app.stage); } catch { /* ignore */ }
-          ofx.pickActive = false;
+          ofx.ensurePickItems(app.renderer);
+          ofx.pickActive = wasPick;
         }
         const match = ofx.pickItems.find((x) => x.effectId === target.effectId && (target.nodeIndex == null || x.nodeIndex === target.nodeIndex));
         if (!match) return null;
+        const shiftCoords = (arr) => {
+          if (!Array.isArray(arr) || !arr.length) return null;
+          const out = new Array(arr.length);
+          for (let i = 0; i < arr.length; i += 2) {
+            out[i] = arr[i] + rect.left;
+            out[i + 1] = arr[i + 1] + rect.top;
+          }
+          return out;
+        };
         return {
           kind: 'vfx',
           role: match.role,
@@ -3636,6 +3672,11 @@ export async function createFieldView(host, options = {}) {
             height: match.rect.height,
           },
           pivot: { x: match.pivot.x + rect.left, y: match.pivot.y + rect.top },
+          poly: shiftCoords(match.poly),
+          points: Array.isArray(match.points) && match.points.length
+            ? match.points.map((p) => ({ x: p.x + rect.left, y: p.y + rect.top, r: p.r }))
+            : null,
+          linePts: shiftCoords(match.linePts),
         };
       }
       return null;

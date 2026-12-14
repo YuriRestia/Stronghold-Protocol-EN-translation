@@ -994,3 +994,28 @@
   background: var(--mint-400);
   transform: translateX(-50%);
 }
+
+/* ---- AOE Grouped VFX Badges & Instance Selector ------------------------------------------ */
+.sbi-stack-badge {
+  flex: none;
+  padding: 1px 5px;
+  font: 700 10px/1.1 var(--font-mono);
+  color: #1d1203;
+  background: var(--amber);
+  border-radius: 2px;
+}
+
+.sbi-inst-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--line);
+  background: rgba(10, 14, 13, 0.55);
+}
+
+.sbi-inst-chip {
+  min-height: 18px !important;
+  padding: 1px 6px !important;
+  font: 600 10px/1.2 var(--font-mono) !important;
+}

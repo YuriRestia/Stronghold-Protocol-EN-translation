@@ -379,6 +379,37 @@ export function groupEffectsForUnit(effects, unit) {
 }
 
 /**
+ * Groups an already-filtered list of VFX objects by prefab `key` (preserving first-seen order)
+ * so repeated AOE hit effects collapse cleanly into a single stack.
+ * @param {Array<object>} list
+ * @returns {Array<{ key: string, role: string, alive: boolean, items: object[], totalParticles: number }>}
+ */
+export function groupEffectsByKey(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const groups = [];
+  const byKey = new Map();
+  for (const fx of list) {
+    if (!fx) continue;
+    const k = fx.key || String(fx.id);
+    let g = byKey.get(k);
+    if (!g) {
+      g = {
+        key: k,
+        role: fx.role || 'vfx',
+        alive: Boolean(fx.alive),
+        items: [],
+        totalParticles: 0,
+      };
+      byKey.set(k, g);
+      groups.push(g);
+    }
+    g.items.push(fx);
+    g.totalParticles += Number(fx.particles) || 0;
+  }
+  return groups;
+}
+
+/**
  * Filters Event & Audio Trace entries by chip mode, unit, and search query.
  * @param {Array<object>} entries
  * @param {{ mode?: string, search?: string, selectedUnit?: object | null }} opts
@@ -551,6 +582,8 @@ export function createSandboxInspector({
     openSections: new Set(['spine', 'vfx-cast', 'vfx-proj', 'vfx-hit', 'vfx-tile', 'vfx-board-active']),
     collapsedBones: new Set(),
     collapsedFx: new Set(),
+    expandedFxGroups: new Set(),
+    selectedGroupInstance: new Map(), // groupId -> effectId | 'all'
     collapsedNodes: new Map(), // effectId -> Set<nodeIndex>
     pickerActive: false,
     pickerFilterKind: 'all',   // 'all' | 'vfx' | 'spine'
@@ -571,6 +604,8 @@ export function createSandboxInspector({
     traceFlushRaf: 0,
     lastTraceCountAt: 0,
     lastTraceRenderAt: 0,
+    hoverClearTimer: 0,
+    suppressHoverUntil: 0,
     pointerDownInCard: false,
     selectFocused: false,
     lastUnitsSig: '',
@@ -619,7 +654,7 @@ export function createSandboxInspector({
   });
   pickBarEl.append(
     el('label', null, pickScopeChk, 'Selected Unit'),
-    el('span', { className: 'sbi-pick-hint' }, 'Click: Layers · M: Mute · Esc: Done'),
+    el('span', { className: 'sbi-pick-hint' }, 'Click: Layers · Ctrl+Wheel/Tab: Cycle · Wheel: Zoom · M: Mute · Esc: Done'),
   );
 
   const pickMenuEl = el('div', { className: 'sbi-pick-menu', hidden: true });
@@ -793,7 +828,28 @@ export function createSandboxInspector({
   // Track pointer-down and select focus inside card so background polls never interrupt active clicks
   const onCardPointerDown = () => { state.pointerDownInCard = true; };
   const onWindowPointerUp = () => { state.pointerDownInCard = false; };
+  const onHierPointerMove = () => { state.suppressHoverUntil = 0; };
+  const onCardLeave = () => {
+    cancelHoverClear();
+    if (!state.pickerActive && state.hoveredNode) clearHoverPreview();
+  };
+  const onHierScroll = () => {
+    cancelHoverClear();
+    if (!state.pickerActive && state.hoveredNode) clearHoverPreview();
+  };
+  const onPickMenuLeave = () => {
+    cancelHoverClear();
+    if (state.pickMenuOpen && state.hoveredNode) {
+      state.hoveredNode = null;
+      applySpotlight();
+    }
+  };
   cardEl.addEventListener('pointerdown', onCardPointerDown, true);
+  cardEl.addEventListener('mouseleave', onCardLeave);
+  hierScrollEl.addEventListener('pointermove', onHierPointerMove);
+  hierScrollEl.addEventListener('mouseleave', onCardLeave);
+  hierScrollEl.addEventListener('scroll', onHierScroll, { passive: true });
+  pickMenuEl.addEventListener('mouseleave', onPickMenuLeave);
   window.addEventListener('pointerup', onWindowPointerUp, true);
   window.addEventListener('pointercancel', onWindowPointerUp, true);
   unitSelect.addEventListener('focus', () => { state.selectFocused = true; });
@@ -836,12 +892,11 @@ export function createSandboxInspector({
     api.setSpotlight({
       dimNonSelected: state.dimNonSelected,
       hoverSpotlight: state.hoverSpotlight,
-      dimAlpha: 0.14,
+      dimAlpha: 0.22,
       selected: selected || null,
       hovered: state.hoveredNode || null,
       scopeUnitKey: state.hierarchyMode === 'unit' ? state.selectedUnitKey : null,
     });
-    api.redraw?.();
   }
 
   function redrawSafe() {
@@ -892,46 +947,70 @@ export function createSandboxInspector({
           'stroke-opacity': '0.9',
         }),
       );
-    }
-
-    const r = item.rect;
-    if (r && r.width > 0 && r.height > 0 && (!Array.isArray(item.poly) || item.poly.length < 6)) {
-      const x1 = r.left;
-      const y1 = r.top;
-      const x2 = r.right ?? r.left + r.width;
-      const y2 = r.bottom ?? r.top + r.height;
-      const arm = Math.min(12, Math.max(5, Math.min(r.width, r.height) * 0.25));
-
+    } else if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+      const pts = [];
+      for (let i = 0; i < item.linePts.length; i += 2) {
+        pts.push(`${item.linePts[i].toFixed(1)},${item.linePts[i + 1].toFixed(1)}`);
+      }
       svgOverlay.append(
-        svgEl('rect', {
-          x: x1.toFixed(1),
-          y: y1.toFixed(1),
-          width: r.width.toFixed(1),
-          height: r.height.toFixed(1),
+        svgEl('polyline', {
+          points: pts.join(' '),
           fill: 'none',
           stroke: color,
-          'stroke-width': '1',
-          'stroke-opacity': '0.5',
-          'stroke-dasharray': '4 3',
+          'stroke-width': '1.75',
+          'stroke-opacity': '0.9',
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
         }),
       );
-
-      const bracketPath = [
-        `M ${x1} ${y1 + arm} L ${x1} ${y1} L ${x1 + arm} ${y1}`,
-        `M ${x2 - arm} ${y1} L ${x2} ${y1} L ${x2} ${y1 + arm}`,
-        `M ${x1} ${y2 - arm} L ${x1} ${y2} L ${x1 + arm} ${y2}`,
-        `M ${x2 - arm} ${y2} L ${x2} ${y2} L ${x2} ${y2 - arm}`,
-      ].join(' ');
-
-      svgOverlay.append(
-        svgEl('path', {
-          d: bracketPath,
-          fill: 'none',
-          stroke: color,
-          'stroke-width': '2',
-          'stroke-linecap': 'square',
-        }),
-      );
+    } else if (Array.isArray(item.points) && item.points.length > 0) {
+      for (const pt of item.points) {
+        if (!Number.isFinite(pt?.x) || !Number.isFinite(pt?.y)) continue;
+        const rad = Math.max(3, Math.min(12, pt.r || 4));
+        svgOverlay.append(
+          svgEl('circle', {
+            cx: pt.x.toFixed(1),
+            cy: pt.y.toFixed(1),
+            r: rad.toFixed(1),
+            fill: color,
+            'fill-opacity': '0.16',
+            stroke: color,
+            'stroke-width': '1.2',
+            'stroke-opacity': '0.9',
+          }),
+        );
+      }
+    } else {
+      // Fall back to a compact local reticle around pivot/small rect (never a giant full-screen AABB)
+      const r = item.rect;
+      const smallRect = r && r.width > 0 && r.height > 0 && r.width <= 120 && r.height <= 120;
+      const box = smallRect
+        ? r
+        : (item.pivot && Number.isFinite(item.pivot.x) && Number.isFinite(item.pivot.y))
+          ? { left: item.pivot.x - 18, top: item.pivot.y - 18, right: item.pivot.x + 18, bottom: item.pivot.y + 18, width: 36, height: 36 }
+          : null;
+      if (box) {
+        const x1 = box.left;
+        const y1 = box.top;
+        const x2 = box.right ?? box.left + box.width;
+        const y2 = box.bottom ?? box.top + box.height;
+        const arm = Math.min(12, Math.max(5, Math.min(box.width, box.height) * 0.25));
+        const bracketPath = [
+          `M ${x1} ${y1 + arm} L ${x1} ${y1} L ${x1 + arm} ${y1}`,
+          `M ${x2 - arm} ${y1} L ${x2} ${y1} L ${x2} ${y1 + arm}`,
+          `M ${x1} ${y2 - arm} L ${x1} ${y2} L ${x1 + arm} ${y2}`,
+          `M ${x2 - arm} ${y2} L ${x2} ${y2} L ${x2} ${y2 - arm}`,
+        ].join(' ');
+        svgOverlay.append(
+          svgEl('path', {
+            d: bracketPath,
+            fill: 'none',
+            stroke: color,
+            'stroke-width': '2',
+            'stroke-linecap': 'square',
+          }),
+        );
+      }
     }
 
     if (item.pivot && Number.isFinite(item.pivot.x) && Number.isFinite(item.pivot.y)) {
@@ -1017,7 +1096,29 @@ export function createSandboxInspector({
     showPivotReticle(fallbackPivot, fallbackKind, fallbackRole);
   }
 
+  function cancelHoverClear() {
+    if (state.hoverClearTimer) {
+      clearTimeout(state.hoverClearTimer);
+      state.hoverClearTimer = 0;
+    }
+  }
+
+  function canAcceptRowHover(e) {
+    if (e && (e.isTrusted === false || e.clientX == null)) return true;
+    return Date.now() >= state.suppressHoverUntil;
+  }
+
+  function scheduleClearHoverPreview(e) {
+    if (e?.relatedTarget?.closest?.('[data-node-key], [data-fx-group], .sbi-pick-row')) return;
+    cancelHoverClear();
+    state.hoverClearTimer = setTimeout(() => {
+      state.hoverClearTimer = 0;
+      clearHoverPreview();
+    }, 28);
+  }
+
   function clearHoverPreview() {
+    cancelHoverClear();
     state.hoveredNode = null;
     if (!state.pickerActive) {
       svgOverlay.replaceChildren();
@@ -1187,13 +1288,22 @@ export function createSandboxInspector({
   function onPickerWheel(e) {
     if (!state.pickerActive || state.destroyed || state.pickMenuOpen) return;
     if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) return;
-    if (!state.pickStack.length) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const delta = e.deltaY > 0 ? 1 : -1;
-    state.pickIndex = cycleStackIndex(state.pickIndex, delta, state.pickStack.length);
-    state.pickCycled = true;
-    syncPickerHover();
+    if (e.ctrlKey || e.metaKey) {
+      if (!state.pickStack.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.deltaY > 0 ? 1 : -1;
+      state.pickIndex = cycleStackIndex(state.pickIndex, delta, state.pickStack.length);
+      state.pickCycled = true;
+      syncPickerHover();
+      return;
+    }
+    // Let plain wheel pass through to sandbox camera zoom, then refresh hover stack at cursor
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (state.pickerActive && !state.destroyed && !state.pickMenuOpen) rePickAtCursor();
+      });
+    }
   }
 
   function onPickerKeyDown(e) {
@@ -1254,18 +1364,26 @@ export function createSandboxInspector({
       }
       return;
     }
-    state.openSections.add(state.hierarchyMode === 'board' ? 'vfx-board-active' : sectionKeyForRole(item.role, true));
+    const sectionKey = state.hierarchyMode === 'board' ? 'vfx-board-active' : sectionKeyForRole(item.role, true);
+    state.openSections.add(sectionKey);
+    const effects = inspect()?.listEffects?.({ includeRecent: true }) || [];
+    const fx = effects.find((f) => f.id === item.effectId);
+    if (fx?.key) {
+      const sameKey = effects.filter((f) => Boolean(f.alive) && f.key === fx.key);
+      if (sameKey.length >= 2) {
+        const groupId = `${sectionKey}:${fx.key}`;
+        state.expandedFxGroups.add(groupId);
+        state.selectedGroupInstance.set(groupId, fx.id);
+      }
+    }
     state.collapsedFx.delete(item.effectId);
-    if (item.nodeIndex != null) {
-      const fx = inspect()?.listEffects?.({ includeRecent: true })?.find((f) => f.id === item.effectId);
-      if (fx?.nodes) {
-        const collapsedSet = state.collapsedNodes.get(item.effectId);
-        if (collapsedSet) {
-          const byIdx = new Map(fx.nodes.map((n) => [n.index, n]));
-          for (let cur = byIdx.get(item.nodeIndex)?.parent, guard = 0; cur != null && guard < 64; guard++) {
-            collapsedSet.delete(cur);
-            cur = byIdx.get(cur)?.parent ?? null;
-          }
+    if (item.nodeIndex != null && fx?.nodes) {
+      const collapsedSet = state.collapsedNodes.get(item.effectId);
+      if (collapsedSet) {
+        const byIdx = new Map(fx.nodes.map((n) => [n.index, n]));
+        for (let cur = byIdx.get(item.nodeIndex)?.parent, guard = 0; cur != null && guard < 64; guard++) {
+          collapsedSet.delete(cur);
+          cur = byIdx.get(cur)?.parent ?? null;
         }
       }
     }
@@ -1545,6 +1663,7 @@ export function createSandboxInspector({
       onChange: (e) => {
         if (isEnded) return;
         const on = e.currentTarget.checked;
+        state.suppressHoverUntil = Date.now() + 120;
         headRow.classList.toggle('is-muted', !on);
         api?.setEffectMute?.(fx.id, !on);
         redrawSafe();
@@ -1563,6 +1682,7 @@ export function createSandboxInspector({
         onClick: (e) => {
           e.stopPropagation();
           if (isEnded) return;
+          state.suppressHoverUntil = Date.now() + 120;
           api?.setEffectSolo?.(fx.id, !fx.solo);
           redrawSafe();
           refresh({ force: true });
@@ -1581,13 +1701,18 @@ export function createSandboxInspector({
       {
         className: `sbi-row${fx.muted || fx.hidden ? ' is-muted' : ''}${isEffectSelected ? ' is-selected' : ''}`,
         dataset: { nodeKey: `vfx:${fx.id}` },
-        onMouseenter: () => {
+        onMouseenter: (e) => {
+          if (!canAcceptRowHover(e)) return;
+          cancelHoverClear();
           state.hoveredNode = { kind: 'vfx', effectId: fx.id };
           applySpotlight();
           showHierarchyReticle({ kind: 'vfx', effectId: fx.id }, fx.screenPivot, 'vfx', fx.role);
         },
-        onMouseleave: clearHoverPreview,
+        onMouseleave: (e) => scheduleClearHoverPreview(e),
         onClick: () => {
+          cancelHoverClear();
+          state.suppressHoverUntil = Date.now() + 120;
+          state.hoveredNode = null;
           state.selectedNode = isEffectSelected ? null : { kind: 'vfx', effectId: fx.id };
           if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
           applySpotlight();
@@ -1647,6 +1772,7 @@ export function createSandboxInspector({
           onChange: (e) => {
             if (isEnded) return;
             const on = e.currentTarget.checked;
+            state.suppressHoverUntil = Date.now() + 120;
             row.classList.toggle('is-muted', !on);
             api?.setNodeMute?.(fx.id, node.index, !on);
             redrawSafe();
@@ -1665,6 +1791,7 @@ export function createSandboxInspector({
             onClick: (e) => {
               e.stopPropagation();
               if (isEnded) return;
+              state.suppressHoverUntil = Date.now() + 120;
               api?.setNodeSolo?.(fx.id, node.index, !node.solo);
               redrawSafe();
               refresh({ force: true });
@@ -1684,13 +1811,18 @@ export function createSandboxInspector({
           {
             className: `sbi-row${isMuted ? ' is-muted' : ''}${isNodeSel ? ' is-selected' : ''}`,
             dataset: { nodeKey: `vfx:${fx.id}:${node.index}` },
-            onMouseenter: () => {
+            onMouseenter: (e) => {
+              if (!canAcceptRowHover(e)) return;
+              cancelHoverClear();
               state.hoveredNode = { kind: 'vfx', effectId: fx.id, nodeIndex: node.index };
               applySpotlight();
               showHierarchyReticle({ kind: 'vfx', effectId: fx.id, nodeIndex: node.index }, fx.screenPivot, 'vfx', fx.role);
             },
-            onMouseleave: clearHoverPreview,
+            onMouseleave: (e) => scheduleClearHoverPreview(e),
             onClick: () => {
+              cancelHoverClear();
+              state.suppressHoverUntil = Date.now() + 120;
+              state.hoveredNode = null;
               state.selectedNode = isNodeSel ? null : { kind: 'vfx', effectId: fx.id, nodeIndex: node.index };
               if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
               applySpotlight();
@@ -1731,6 +1863,7 @@ export function createSandboxInspector({
       onClick: (e) => e.stopPropagation(),
       onChange: (e) => {
         const on = e.currentTarget.checked;
+        state.suppressHoverUntil = Date.now() + 120;
         row.classList.toggle('is-muted', !on);
         api?.setSlotMute?.(unit.key, slot.index, !on);
         redrawSafe();
@@ -1747,6 +1880,7 @@ export function createSandboxInspector({
         title: 'Solo Spine slot',
         onClick: (e) => {
           e.stopPropagation();
+          state.suppressHoverUntil = Date.now() + 120;
           api?.setSlotSolo?.(unit.key, slot.index, !slot.solo);
           redrawSafe();
           refresh({ force: true });
@@ -1761,13 +1895,18 @@ export function createSandboxInspector({
       {
         className: `sbi-row${isMuted ? ' is-muted' : ''}${isSel ? ' is-selected' : ''}`,
         dataset: { nodeKey: `spine:${unit.key}:${slot.index}` },
-        onMouseenter: () => {
+        onMouseenter: (e) => {
+          if (!canAcceptRowHover(e)) return;
+          cancelHoverClear();
           state.hoveredNode = { kind: 'spine', unitKey: unit.key, slotIndex: slot.index };
           applySpotlight();
           showHierarchyReticle({ kind: 'spine', unitKey: unit.key, slotIndex: slot.index }, null, 'spine', 'spine');
         },
-        onMouseleave: clearHoverPreview,
+        onMouseleave: (e) => scheduleClearHoverPreview(e),
         onClick: () => {
+          cancelHoverClear();
+          state.suppressHoverUntil = Date.now() + 120;
+          state.hoveredNode = null;
           state.selectedNode = isSel ? null : { kind: 'spine', unitKey: unit.key, slotIndex: slot.index };
           if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
           applySpotlight();
@@ -1957,16 +2096,273 @@ export function createSandboxInspector({
     );
   }
 
+  function renderEffectGroupCard(group, isRecent, sectionKey) {
+    const api = inspect();
+    const groupId = `${sectionKey}:${group.key}`;
+    const isExpanded = state.expandedFxGroups.has(groupId);
+    const items = group.items;
+    const allIds = items.map((x) => x.id);
+    const rep = items[0];
+    const isEnded = isRecent || items.every((x) => !x.alive);
+    const allMuted = items.every((x) => x.muted);
+    const allSolo = items.every((x) => x.solo);
+    const isGroupSel =
+      state.selectedNode?.kind === 'vfx' &&
+      Array.isArray(state.selectedNode.effectIds) &&
+      state.selectedNode.effectId === rep.id &&
+      state.selectedNode.nodeIndex == null;
+
+    const card = el('div', {
+      className: `sbi-fx-card${isGroupSel ? ' is-selected' : ''}${isRecent ? ' is-recent' : ''}`,
+    });
+
+    const expBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'sbi-exp',
+        title: isExpanded ? 'Collapse grouped effects' : 'Expand grouped effects',
+        onClick: (e) => {
+          e.stopPropagation();
+          state.suppressHoverUntil = Date.now() + 120;
+          if (state.expandedFxGroups.has(groupId)) state.expandedFxGroups.delete(groupId);
+          else state.expandedFxGroups.add(groupId);
+          refresh({ force: true });
+        },
+      },
+      isExpanded ? '▾' : '▸',
+    );
+
+    const activeChk = el('input', {
+      type: 'checkbox',
+      className: 'sbi-chk',
+      checked: !allMuted,
+      disabled: isEnded,
+      title: isEnded ? 'Effects already ended' : `Toggle all ${items.length} instances`,
+      onClick: (e) => e.stopPropagation(),
+      onChange: (e) => {
+        if (isEnded) return;
+        const on = e.currentTarget.checked;
+        state.suppressHoverUntil = Date.now() + 120;
+        for (const fx of items) api?.setEffectMute?.(fx.id, !on);
+        redrawSafe();
+        refresh({ force: true });
+      },
+    });
+
+    const soloBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'sbi-solo',
+        disabled: isEnded,
+        'aria-pressed': String(allSolo),
+        title: isEnded ? 'Effects already ended' : `Solo all ${items.length} instances`,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (isEnded) return;
+          state.suppressHoverUntil = Date.now() + 120;
+          const next = !allSolo;
+          for (const fx of items) api?.setEffectSolo?.(fx.id, next);
+          redrawSafe();
+          refresh({ force: true });
+        },
+      },
+      'S',
+    );
+
+    const headRow = el(
+      'div',
+      {
+        className: `sbi-row${allMuted ? ' is-muted' : ''}${isGroupSel ? ' is-selected' : ''}`,
+        dataset: { fxGroup: groupId },
+        onMouseenter: (e) => {
+          if (!canAcceptRowHover(e)) return;
+          cancelHoverClear();
+          state.hoveredNode = { kind: 'vfx', effectId: rep.id, effectIds: allIds };
+          applySpotlight();
+          showHierarchyReticle({ kind: 'vfx', effectId: rep.id }, rep.screenPivot, 'vfx', rep.role);
+        },
+        onMouseleave: (e) => scheduleClearHoverPreview(e),
+        onClick: () => {
+          cancelHoverClear();
+          state.suppressHoverUntil = Date.now() + 120;
+          state.hoveredNode = null;
+          state.selectedNode = isGroupSel ? null : { kind: 'vfx', effectId: rep.id, effectIds: allIds };
+          if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
+          applySpotlight();
+          refresh({ force: true });
+        },
+      },
+      expBtn,
+      activeChk,
+      soloBtn,
+      el('span', { className: 'sbi-name', title: group.key }, isRecent ? `${group.key} (ended)` : group.key),
+      el('span', { className: 'sbi-stack-badge', title: `${items.length} simultaneous instances` }, `×${items.length}`),
+      el('span', { className: `sbi-role ${roleClass({ kind: 'vfx', role: group.role })}` }, friendlyRoleLabel(group.role)),
+      el('span', { className: 'sbi-pts' }, `${group.totalParticles}p`),
+    );
+
+    card.append(headRow);
+
+    if (isExpanded) {
+      const pickedInst = state.selectedGroupInstance.get(groupId) ?? 'all';
+      const chosenFx = pickedInst === 'all' ? null : (items.find((x) => x.id === pickedInst) || items[0]);
+      const instBar = el('div', { className: 'sbi-inst-chips' });
+      instBar.append(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'sbi-inst-chip',
+            'aria-pressed': String(pickedInst === 'all'),
+            onClick: (e) => {
+              e.stopPropagation();
+              state.suppressHoverUntil = Date.now() + 120;
+              state.selectedGroupInstance.set(groupId, 'all');
+              refresh({ force: true });
+            },
+          },
+          `All (${items.length})`,
+        ),
+      );
+      items.slice(0, 12).forEach((fx, i) => {
+        instBar.append(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sbi-inst-chip',
+              'aria-pressed': String(chosenFx?.id === fx.id),
+              title: `Instance #${i + 1} (id=${fx.id})`,
+              onClick: (e) => {
+                e.stopPropagation();
+                state.suppressHoverUntil = Date.now() + 120;
+                state.selectedGroupInstance.set(groupId, fx.id);
+                refresh({ force: true });
+              },
+            },
+            `#${i + 1}`,
+          ),
+        );
+      });
+      card.append(instBar);
+
+      if (chosenFx) {
+        card.append(renderEffectCard(chosenFx, isRecent));
+      } else if (Array.isArray(rep.nodes) && rep.nodes.length) {
+        let collapsedSet = state.collapsedNodes.get(rep.id);
+        if (!collapsedSet) {
+          collapsedSet = new Set();
+          state.collapsedNodes.set(rep.id, collapsedSet);
+        }
+        const nodesBox = el('div', { className: 'sbi-nodes' });
+        for (const { node, depth, hasChildren } of buildNodeTree(rep.nodes, collapsedSet)) {
+          const batchMuted = items.every((fx) => fx.muted || fx.nodes?.find((n) => n.index === node.index)?.muted);
+          const batchSolo = items.every((fx) => fx.nodes?.find((n) => n.index === node.index)?.solo);
+          const isBatchNodeSel =
+            state.selectedNode?.kind === 'vfx' &&
+            Array.isArray(state.selectedNode.effectIds) &&
+            state.selectedNode.nodeIndex === node.index;
+          const nodeExp = hasChildren
+            ? el('button', {
+                type: 'button',
+                className: 'sbi-exp',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  state.suppressHoverUntil = Date.now() + 120;
+                  if (collapsedSet.has(node.index)) collapsedSet.delete(node.index);
+                  else collapsedSet.add(node.index);
+                  refresh({ force: true });
+                },
+              }, collapsedSet.has(node.index) ? '▸' : '▾')
+            : el('span', { className: 'sbi-exp' });
+
+          const batchChk = el('input', {
+            type: 'checkbox',
+            className: 'sbi-chk',
+            checked: !batchMuted,
+            disabled: isEnded,
+            onClick: (e) => e.stopPropagation(),
+            onChange: (e) => {
+              if (isEnded) return;
+              const on = e.currentTarget.checked;
+              state.suppressHoverUntil = Date.now() + 120;
+              for (const fx of items) api?.setNodeMute?.(fx.id, node.index, !on);
+              redrawSafe();
+              refresh({ force: true });
+            },
+          });
+
+          const batchSoloBtn = el('button', {
+            type: 'button',
+            className: 'sbi-solo',
+            disabled: isEnded,
+            'aria-pressed': String(batchSolo),
+            onClick: (e) => {
+              e.stopPropagation();
+              if (isEnded) return;
+              state.suppressHoverUntil = Date.now() + 120;
+              const next = !batchSolo;
+              for (const fx of items) api?.setNodeSolo?.(fx.id, node.index, next);
+              redrawSafe();
+              refresh({ force: true });
+            },
+          }, 'S');
+
+          const row = el(
+            'div',
+            {
+              className: `sbi-row${batchMuted ? ' is-muted' : ''}${isBatchNodeSel ? ' is-selected' : ''}`,
+              dataset: { fxGroup: `${groupId}:${node.index}` },
+              onMouseenter: (e) => {
+                if (!canAcceptRowHover(e)) return;
+                cancelHoverClear();
+                state.hoveredNode = { kind: 'vfx', effectId: rep.id, effectIds: allIds, nodeIndex: node.index };
+                applySpotlight();
+                showHierarchyReticle({ kind: 'vfx', effectId: rep.id, nodeIndex: node.index }, rep.screenPivot, 'vfx', rep.role);
+              },
+              onMouseleave: (e) => scheduleClearHoverPreview(e),
+              onClick: () => {
+                cancelHoverClear();
+                state.suppressHoverUntil = Date.now() + 120;
+                state.hoveredNode = null;
+                state.selectedNode = isBatchNodeSel ? null : { kind: 'vfx', effectId: rep.id, effectIds: allIds, nodeIndex: node.index };
+                if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
+                applySpotlight();
+                refresh({ force: true });
+              },
+            },
+            depth > 0 ? el('span', { className: 'sbi-indent' }, `${'· '.repeat(depth)}`) : null,
+            nodeExp,
+            batchChk,
+            batchSoloBtn,
+            el('span', { className: 'sbi-name', title: node.name }, node.name),
+            node.part ? el('span', { className: 'sbi-role' }, friendlyPartLabel(node.part)) : null,
+          );
+          nodesBox.append(row);
+        }
+        card.append(nodesBox);
+      }
+    }
+    return card;
+  }
+
   function renderVfxSection(sectionKey, title, list, isRecent = false, openByDefault = true) {
+    const groups = groupEffectsByKey(list);
+    const metaLabel = groups.length !== list.length ? `${groups.length} (${list.length})` : String(list.length);
     return makeGroupDetails(
       sectionKey,
       title,
-      String(list.length),
+      metaLabel,
       (body) => {
-        if (!list.length) {
+        if (!groups.length) {
           body.append(el('div', { className: 'sbi-empty' }, 'None'));
         } else {
-          for (const fx of list) body.append(renderEffectCard(fx, isRecent));
+          for (const grp of groups) {
+            if (grp.items.length >= 2) body.append(renderEffectGroupCard(grp, isRecent, sectionKey));
+            else body.append(renderEffectCard(grp.items[0], isRecent));
+          }
         }
       },
       { defaultOpen: openByDefault || list.length > 0 },
@@ -2010,6 +2406,8 @@ export function createSandboxInspector({
     const openSig = [...state.openSections].sort().join(',');
     const colBoneSig = [...state.collapsedBones].sort().join(',');
     const colFxSig = [...state.collapsedFx].sort((a, b) => a - b).join(',');
+    const expGrpSig = [...state.expandedFxGroups].sort().join(',');
+    const selInstSig = [...state.selectedGroupInstance.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k}=${v}`).join(',');
     let colNodeSig = '';
     for (const [fid, set] of state.collapsedNodes) {
       if (set.size) colNodeSig += `${fid}:${[...set].sort((a, b) => a - b).join(',')};`;
@@ -2023,6 +2421,8 @@ export function createSandboxInspector({
       openSig,
       colBoneSig,
       colFxSig,
+      expGrpSig,
+      selInstSig,
       colNodeSig,
       fxSig,
       spSig,
@@ -2124,6 +2524,9 @@ export function createSandboxInspector({
       nodes.push(renderVfxSection('vfx-recent', 'Recent FX (~2.5 s)', grouped.recent, true, grouped.recent.length > 0));
     }
 
+    if (!state.pickerActive && state.hoveredNode) {
+      clearHoverPreview();
+    }
     hierScrollEl.replaceChildren(...nodes);
     hierScrollEl.scrollTop = prevScroll;
   }
@@ -2548,8 +2951,14 @@ export function createSandboxInspector({
     if (state.destroyed) return;
     state.destroyed = true;
     stopRefreshTimer();
+    cancelHoverClear();
     if (state.flashTimer) clearTimeout(state.flashTimer);
     cardEl.removeEventListener('pointerdown', onCardPointerDown, true);
+    cardEl.removeEventListener('mouseleave', onCardLeave);
+    hierScrollEl.removeEventListener('pointermove', onHierPointerMove);
+    hierScrollEl.removeEventListener('mouseleave', onCardLeave);
+    hierScrollEl.removeEventListener('scroll', onHierScroll);
+    pickMenuEl.removeEventListener('mouseleave', onPickMenuLeave);
     window.removeEventListener('pointerup', onWindowPointerUp, true);
     window.removeEventListener('pointercancel', onWindowPointerUp, true);
     window.removeEventListener('keydown', onGlobalKeyDown);
