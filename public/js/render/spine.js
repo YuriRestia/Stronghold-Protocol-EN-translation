@@ -1931,13 +1931,13 @@ export class SpineActor {
    * and holds the first frame of its idle clip (frozen when it has none either) [ASSUMED look]: a dead unit never goes on attacking. A
    * knocked-out operator shows its fall with the Front model instead (render/units.js _wantsBack).
    */
-  die() {
+  die(clip = null) {
     if (this.dead) return 0;
     this.dead = true;
     this.frozen = false;
     this.skillBeginPending = false;
     this.mode = 'die';
-    const d = this.dieClip();
+    const d = typeof clip === 'string' && this.has(clip) ? clip : this.dieClip();
     if (d) { this._play(d, false, { mix: 0.05 }); return this.dur(d); }
     const idle = this.has(this.roles.idle) ? this.roles.idle : this.has('Idle') ? 'Idle' : null;
     if (idle) this._play(idle, false, { mix: 0.1, timeScale: 0 });

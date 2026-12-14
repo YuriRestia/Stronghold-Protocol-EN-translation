@@ -762,9 +762,12 @@ async function main() {
   $('bond-reset').onclick = () => { layers = {}; bonus = {}; roundLog.length = 0; gains = null; setBankable(false); sync(); renderBonds(); renderLog(); status('Stacks and +count reset.'); };
 
   // ---- the field ---------------------------------------------------------------------------------------------
+  const fpsRaw = q.get('fps');
+  const fpsCap = ['30', '60', '120', '0'].includes(fpsRaw) ? Number(fpsRaw) : 60;
   const renderOpts = { officialFx: 'full', spineMode: 'gpu', boardMode: '3d', mounts: false, tileCoords: false };
   const settings = () => ({
     quality: 'high',
+    fpsCap,
     damageNumbers: true,
     noteFx: $('note-ours').checked ? 'ours' : 'official',
     officialFx: renderOpts.officialFx,

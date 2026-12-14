@@ -73,7 +73,7 @@ describe('createFieldView manual render stepping (render/app.js)', () => {
     fake?.restore();
   });
 
-  async function makeView(t) {
+  async function makeView(t, extraSettings = {}) {
     const host = {
       clientWidth: 1280,
       clientHeight: 720,
@@ -81,7 +81,7 @@ describe('createFieldView manual render stepping (render/app.js)', () => {
     };
     const view = await createFieldView(host, {
       board: '2d',
-      settings: { spineGpu: false, officialFx: 'off', quality: 'high' },
+      settings: { spineGpu: false, officialFx: 'off', quality: 'high', ...extraSettings },
       data: {
         stage: () => ({ id: 'stage_1', width: 14, height: 10, tiles: [] }),
         chess: () => null,
@@ -143,5 +143,48 @@ describe('createFieldView manual render stepping (render/app.js)', () => {
       view.stepRender(0.05, 0.5);
     }
     assert.equal(view.stats().lod, 0, 'adaptLoad is skipped during manual render');
+  });
+
+  test('fpsCap and setFrozen update app.ticker.maxFPS without restarting manualRender ticker', async (t) => {
+    const view = await makeView(t);
+    const ticker = view.debug.app.ticker;
+    assert.equal(ticker.maxFPS, 60, 'defaults to 60 fps');
+
+    view.setSettings({ fpsCap: 120 });
+    assert.equal(ticker.maxFPS, 120, 'setSettings updates ticker.maxFPS to 120');
+
+    view.setSettings({ fpsCap: 0 });
+    assert.equal(ticker.maxFPS, 0, '0 = uncapped');
+
+    view.setFrozen(true);
+    assert.equal(ticker.maxFPS, 15, 'paused view throttles ticker.maxFPS to 15');
+
+    view.setFrozen(false);
+    assert.equal(ticker.maxFPS, 0, 'unfreezing restores configured fpsCap');
+
+    view.setManualRender(true);
+    assert.equal(ticker.started, false);
+    view.setSettings({ fpsCap: 30 });
+    assert.equal(ticker.started, false, 'setSettings never restarts ticker in manual mode');
+    assert.equal(ticker.maxFPS, 30);
+
+    view.setFrozen(true);
+    assert.equal(ticker.started, false, 'setFrozen never restarts ticker in manual mode');
+    assert.equal(ticker.maxFPS, 15);
+
+    view.setManualRender(false);
+    assert.equal(ticker.started, true);
+    assert.equal(ticker.maxFPS, 15, 'still frozen after leaving manual mode');
+
+    view.setFrozen(false);
+    assert.equal(ticker.maxFPS, 30, 'restores 30 fps after unfreezing');
+  });
+
+  test('createFieldView respects initial opts.settings.fpsCap', async (t) => {
+    const uncapped = await makeView(t, { fpsCap: 0 });
+    assert.equal(uncapped.debug.app.ticker.maxFPS, 0);
+
+    const capped = await makeView(t, { fpsCap: 30 });
+    assert.equal(capped.debug.app.ticker.maxFPS, 30);
   });
 });

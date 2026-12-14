@@ -1909,7 +1909,11 @@ export class FxWiring {
         const b = this.lastBlow.get(hint[1]);
         if (!b || !(Number.isFinite(time) && time - b.t <= HIT_HINT_WINDOW)) continue;
         for (const h of [...b.hits, ...(b.groups?.[0] || [])]) {
-          if (this.playOn(h.k, v, { flipFrom: sv, toward: h.along ? beyond(sv, v) : undefined, speed: h.speed, meta: hitMeta })) drew = true;
+          const fx = this.playOn(h.k, v, { flipFrom: sv, toward: h.along ? beyond(sv, v) : undefined, speed: h.speed, meta: hitMeta });
+          if (fx) {
+            this._capLoopingOneShot(fx);
+            drew = true;
+          }
         }
         continue;
       }
@@ -1931,7 +1935,19 @@ export class FxWiring {
     // (fork) only the ground mark of a shot whose own hit plays with its projectile (attack(): FX_HIT_TILES)
     if (m.tileU) return k === 0 && !!this.skills.hitTile(m.tileU, v);
     let drawn = false;
-    const play = (list) => { for (const h of list) if (this.playOn(h.k, v, { flipFrom: m.src, toward: h.along && m.src ? beyond(m.src, v) : undefined, speed: h.speed })) drawn = true; };
+    const play = (list) => {
+      for (const h of list) {
+        const fx = this.playOn(h.k, v, {
+          flipFrom: m.src,
+          toward: h.along && m.src ? beyond(m.src, v) : undefined,
+          speed: h.speed,
+        });
+        if (fx) {
+          this._capLoopingOneShot(fx);
+          drawn = true;
+        }
+      }
+    };
     play(m.hits);
     if (m.modeGroups) play(pickGroup(m.modeGroups, k, m.modeOpts, m.seed));
     if (m.groups && this.skills.landed(m, v, k)) drawn = true;
@@ -1942,6 +1958,41 @@ export class FxWiring {
       if (key) play([{ k: key, along: false }]);
     }
     return drawn;
+  }
+
+  /**
+   * Stop a one-shot effect whose compiled prefab has `_isLoop: true` after its longest non-looping particle system
+   * finishes (or CAST_LOOP_S when none exists) so looping one-shots never leak indefinitely.
+   */
+  _capLoopingOneShot(h) {
+    if (!h || typeof h.stop !== 'function') return;
+    const durOf = (def) => {
+      let max = 0;
+      for (const p of def?.ps || []) {
+        if (p && !p.looping && Number.isFinite(p.duration) && p.duration > max) {
+          max = p.duration;
+        }
+      }
+      return max > 0 ? max : CAST_LOOP_S;
+    };
+    const def = this.ofx.lib.def(h.key);
+    if (def) {
+      if (!def.isLoop) return;
+      setTimeout0(this.ofx, { stop: () => h.stop() }, durOf(def), true);
+      return;
+    }
+    setTimeout0(this.ofx, {
+      stop: () => {
+        const loaded = this.ofx.lib.def(h.key);
+        if (!loaded?.isLoop) return;
+        const d = durOf(loaded);
+        if (d <= CAST_LOOP_S) {
+          h.stop();
+        } else {
+          setTimeout0(this.ofx, { stop: () => h.stop() }, d - CAST_LOOP_S, true);
+        }
+      },
+    }, CAST_LOOP_S, true);
   }
 
   /**
@@ -2201,12 +2252,19 @@ export class FxWiring {
     // (`cache: false`) has no deploy, so it plays here
     // a prep piece's birth is never dropped by the crowd budget (a whole bond added at once: the client plays each)
     const po = o.cache === false ? { important: true, meta } : { meta };
-    if (b && b.drawn) return b.empty || (b.own && o.cache !== false) ? true : !!this.playOn(b.key, v, po);
+    if (b && b.drawn) {
+      if (b.empty || (b.own && o.cache !== false)) return true;
+      const h = this.playOn(b.key, v, po);
+      this._capLoopingOneShot(h);
+      return !!h;
+    }
     const u = this.unitOf(v);
     // a prep piece has no skill on: its default mode (mode() would ask SkillFx.state, which keeps a record)
     const m = !u ? null : o.cache === false ? (u.modes || []).find((x) => x?.name === 'Default') || (u.modes || [])[0] || null : this.mode(u, v);
     const key = lc(m?.overrideStartEffect) || lc(u?.startEffect) || this.idx.generic?.birth?.char;
-    return !!(key && this.playOn(key, v, po));
+    const h = key ? this.playOn(key, v, po) : null;
+    this._capLoopingOneShot(h);
+    return !!h;
   }
 
   /**

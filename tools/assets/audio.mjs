@@ -92,6 +92,14 @@ export function bankPool(bank) {
   return { id: bank.name, maxSoundAllowed: bank.maxSoundAllowed ?? 2, popOldest: bank.popOldest ?? false, ...group, ...spatial, ...loop, sounds };
 }
 
+/** Official `soundFxVoiceLang` language keys mapped to client dub codes. */
+export const VOICE_SFX_LANGS = Object.freeze({
+  CN_MANDARIN: 'cn',
+  JP: 'jp',
+  EN: 'en',
+  KR: 'kr',
+});
+
 /**
  * Index an audio_data.json object.
  * @param {any} audioData parsed excel/audio_data.json
@@ -101,6 +109,7 @@ export function bankPool(bank) {
  *   poolOf: (paths: string[]|null|undefined) => (ReturnType<typeof bankPool>|null),
  *   weightsOf: (paths: string[]|null|undefined) => (number[]|null),
  *   groupOf: (paths: string[]|null|undefined) => (string|null), loopOf: (paths: string[]|null|undefined) => boolean,
+ *   voiceLangOf: (bankName: string, wordKey?: string|null) => (Record<string, string[]>|null),
  *   namesWith: (prefix: string) => string[] }}
  */
 export function indexAudio(audioData) {
@@ -165,9 +174,37 @@ export function indexAudio(audioData) {
   const groupOf = (paths) => poolOf(paths)?.group ?? null;
   // (fork) whether a bank loops until it is stopped (its official `loop`)
   const loopOf = (paths) => !!(paths && typeof paths === 'object' && loops.has(paths));
+  // Per-voice-language SFX overrides (audio_data.json soundFxVoiceLang: Skadi the Corrupting Heart singing, etc.).
+  const voiceLangs = new Map();
+  for (const [baseBank, byKey] of Object.entries(audioData?.soundFxVoiceLang || {})) {
+    if (!byKey || typeof byKey !== 'object') continue;
+    const keyMap = new Map();
+    for (const [wordKey, langs] of Object.entries(byKey)) {
+      if (!langs || typeof langs !== 'object') continue;
+      const mapped = {};
+      for (const [officialLang, targetBank] of Object.entries(langs)) {
+        const code = VOICE_SFX_LANGS[officialLang];
+        if (!code || typeof targetBank !== 'string') continue;
+        const paths = bank(targetBank);
+        if (paths.length) mapped[code] = paths;
+      }
+      if (Object.keys(mapped).length) keyMap.set(wordKey, mapped);
+    }
+    if (keyMap.size) voiceLangs.set(baseBank, keyMap);
+  }
+  const voiceLangOf = (bankName, wordKey = null) => {
+    const keyMap = voiceLangs.get(bankName);
+    if (!keyMap || typeof wordKey !== 'string' || !wordKey) return null;
+    if (keyMap.has(wordKey)) return keyMap.get(wordKey);
+    const lc = wordKey.toLowerCase();
+    for (const [k, v] of keyMap) {
+      if (k.toLowerCase() === lc) return v;
+    }
+    return null;
+  };
   // (fork) every bank name (trimmed) that starts with a prefix, sorted (a skill's sub-abilities: skchr_texas2_3.2)
   const namesWith = (prefix) => [...banks.keys()].filter((n) => n.trim().startsWith(prefix) && banks.get(n).length).sort();
-  return { bank, bgm, unitBanks, skillBanks, skinBanks, mixOf, poolOf, weightsOf, groupOf, loopOf, namesWith };
+  return { bank, bgm, unitBanks, skillBanks, skinBanks, mixOf, poolOf, weightsOf, groupOf, loopOf, voiceLangOf, namesWith };
 }
 
 /** An outfit's token in a bank name: '_sanrio#2' / '.iteration#2' (then '.', '_', '[', '@' or the end). */
@@ -233,6 +270,10 @@ export function outfitAudioView(audio, charId, token) {
     weightsOf: (paths) => audio.weightsOf(tr(paths)),
     groupOf: (paths) => audio.groupOf(tr(paths)),
     loopOf: (paths) => audio.loopOf(tr(paths)),
+    voiceLangOf: (bankName, key = charId) => {
+      const outfitKey = key === charId ? `${charId}_${tok}` : key;
+      return audio.voiceLangOf?.(bankName, outfitKey) ?? audio.voiceLangOf?.(bankName, key) ?? null;
+    },
   };
   return { audio: view, tr, replaced: twin.size, added: [...added.keys()] };
 }

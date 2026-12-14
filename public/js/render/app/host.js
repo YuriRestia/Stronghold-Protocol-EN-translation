@@ -3,6 +3,7 @@
 import { createAssets, assets as defaultAssets } from '../../assets.js';
 import { standInRecord } from '../../../../shared/standIn.js';
 import { diyRecordOf } from '../../../../shared/diy.js';
+import { FPS_CAPS } from '../../ui/gameLogic/settings.js';
 
 /** Wait for optional assets, or stop waiting when this view is cancelled. Shared loads keep running. */
 function withTimeout(p, ms, signal) {
@@ -87,6 +88,19 @@ const QUALITY_RES = { high: 2, medium: 1.5, low: 1 };
 
 /** Pixel-ratio cap of the 3D board canvas per quality (its fill cost is the PBR board, not the sprites). */
 const BOARD_RES = { high: 2, medium: 1.25, low: 1 };
+
+/**
+ * Resolve Pixi ticker `maxFPS` for the current frame-rate cap and pause state.
+ * Paused frames (`frozen === true`) throttle down to 15 fps (or lower if the cap is below 15).
+ * @param {{ fpsCap?: number, frozen?: boolean }} [opts]
+ * @returns {number}
+ */
+export function resolveMaxFps({ fpsCap, frozen } = {}) {
+  if (frozen === true) {
+    return Number.isFinite(fpsCap) && fpsCap > 0 && fpsCap < 15 ? fpsCap : 15;
+  }
+  return FPS_CAPS.includes(fpsCap) ? fpsCap : 60;
+}
 
 /**
  * Before a renderer is destroyed: free its GL copies of every texture / buffer / geometry / framebuffer it
