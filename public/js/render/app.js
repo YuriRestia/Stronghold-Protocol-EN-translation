@@ -1974,7 +1974,7 @@ export async function createFieldView(host, options = {}) {
         const v = views.get(e[1]);
         const used = consumedIds.delete(e[1]);
         if (v && v.alive) {
-          v.die(e[2] === FORCED_EXIT);
+          v.die(e[2] === FORCED_EXIT, e[2]);
           if (showsDeathFx(v.info, used, e[2])) { if (!wiring.death(v)) fx.death(v); } else wiring.release(v);
         }
         break;

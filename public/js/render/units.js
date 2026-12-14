@@ -121,13 +121,20 @@ export function enemyModelScaleY(rec) {
   return Number.isFinite(k) && k > 0.2 && k < 5 ? k : 1;
 }
 /**
+ * Expiration-specific death clips played when a unit leaves via `reason === 'expired'`
+ * [src: CN btl_pfb_tokens_0 token_10040_siege2_vlion; siege2_s_3[die] Die_2].
+ */
+export const EXPIRE_DIE_CLIPS = Object.freeze({ token_10040_siege2_vlion: 'Die_2' });
+
+/**
  * Seconds of the death clip of a manifest Spine entry (`anims.die`, else a 'Die' clip, as SpineActor.dieClip; its
  * `animations` duration), 0 when it has none — 131 of the 135 operator Back models (GitHub issue #25).
  */
-export function dieClipDur(entry) {
+export function dieClipDur(entry, clip = null) {
   const durs = entry && entry.animations && typeof entry.animations === 'object' ? entry.animations : null;
   if (!durs) return 0;
-  const name = (entry.anims && typeof entry.anims.die === 'string' && entry.anims.die) || 'Die';
+  const fallback = (entry.anims && typeof entry.anims.die === 'string' && entry.anims.die) || 'Die';
+  const name = typeof clip === 'string' && Object.hasOwn(durs, clip) ? clip : fallback;
   const d = Object.hasOwn(durs, name) ? Number(durs[name]) : NaN;
   return Number.isFinite(d) && d > 0 ? d : 0;
 }
@@ -1250,7 +1257,7 @@ export class UnitView {
       this._wearDisc();
       // replay current state (a dead model resumes its Die clip where it would be — a knocked-down one holds its end)
       if (!this.alive) {
-        const d = this.actor.die();
+        const d = this.actor.die(this._dieClip ?? null);
         const at = Math.min(d, this.dieT * (this.ctx.animRate?.() || 1));
         if (at > 0) this.actor.update(at);
       } else {
@@ -2142,14 +2149,18 @@ export class UnitView {
    * (`_dieForm`: a 傀儡师's 替身, which the sim resets right after the 'die' event) gives that model — and any built while
    * it lies down — its death clip, until it stands up again.
    */
-  die(instant = false) {
+  die(instant = false, reason = null) {
     if (!this.alive) return;
     this._pendingDeployElapsed = null;
     this.alive = false;
     this._modelDirty = true;
     this._dieForm = this._formSpec();
-    let d = this.actor ? this.actor.die() : 0;
-    if (this.actor && !d) d = this._fallDur();
+    const clip = reason === 'expired'
+      ? (EXPIRE_DIE_CLIPS[this.info?.defId] || EXPIRE_DIE_CLIPS[this.info?.spine] || null)
+      : null;
+    this._dieClip = clip;
+    let d = this.actor ? this.actor.die(clip) : 0;
+    if (this.actor && !d) d = this._fallDur(clip);
     const rate = this.ctx.animRate?.() || 1;
     this.dieT = 0;
     this.dying = clamp(d / rate, 0.35, DIE_CLIP_MAX) + DIE_FADE_TAIL;
@@ -2167,10 +2178,10 @@ export class UnitView {
   }
 
   /** Seconds of the fall of the model the unit wants now (its manifest entry's Die clip), 0 without one. */
-  _fallDur() {
+  _fallDur(clip = this._dieClip ?? null) {
     const a = this.ctx.assets;
     const id = this._modelId();
-    return a && typeof a.spineEntry === 'function' && id ? dieClipDur(a.spineEntry(id, { back: this._wantsBack() })) : 0;
+    return a && typeof a.spineEntry === 'function' && id ? dieClipDur(a.spineEntry(id, { back: this._wantsBack() }), clip) : 0;
   }
 
   /** Standing again (a redeploy, a revive): an operator facing UP gets its Back model back (this frame's update). */
@@ -2180,6 +2191,7 @@ export class UnitView {
     // a model built while it lay in a form's death pose (_dieForm) stands up on the unit's own clips
     if (this._dieForm && this.actor && !this._formSpec()) this.actor.setForm(null);
     this._dieForm = null;
+    this._dieClip = null;
     this.dying = 0; this.remove = false; this.alpha = 1;
     this.deadBodyOff = false;
     this.down = null;

@@ -2353,6 +2353,9 @@ export const FX_COVER = Object.freeze({
   // (fork) 圣聆初雪 S1 (chess_char_6_02-sbell2.js): 'frostNova' is covered by her official cast/hit
   // (sbell2_skill_01_start_01, sbell2_skill_01_hit) [src: official index.json skchr_sbell2_1].
   skchr_sbell2_1: Object.freeze(['frostNova']),
+  // 维娜·维多利亚 S1 (chess_char_6_07-siege2.js): 'aoe' shockwave is covered by her official S1 cast/range effects
+  // (siege2_skill_01_start_01, siege2_skill_01_range_01) [src: official index.json skchr_siege2_1].
+  skchr_siege2_1: Object.freeze(['aoe']),
 });
 
 /** Whether a skill's official effects stand for a kit fx kind (FX_COVER). */

@@ -3026,9 +3026,27 @@ export class AudioManager {
     }
   }
 
-  /** Play a resolved battle sound for a unit event, limited like unit sounds. */
-  _playUnitUrl(url, unitKey, volume = UNIT_BASE_GAIN, group = null, snapshotBank = null) {
-    if (typeof url === 'string') this._play(url, { volume, limited: true, unitKey, group, snapshotBank });
+  /** Play a resolved battle sound for a unit event, on its bank pool when present, else through the limiter. */
+  _playUnitUrl(url, unitKey, volume = UNIT_BASE_GAIN, group = null, snapshotBank = null, opts = {}) {
+    if (typeof url !== 'string') return;
+    this._play(url, {
+      volume,
+      baseVolume: opts.baseVolume ?? UNIT_BASE_GAIN,
+      limited: true,
+      unitKey,
+      group,
+      snapshotBank,
+      pool: opts.pool ?? null,
+      pan: opts.pan ?? 0,
+    });
+  }
+
+  /** Resolve a unit role's (`die` / `born`) bank pool metadata from the manifest, preserving an explicit unit group. */
+  _unitRolePool(m, u, role, group = null) {
+    const poolId = unitSfx(m?.audio?.sfx, u.def, u.outfit)?.pools?.[role];
+    const params = poolId ? m?.audio?.sfx?.pools?.[poolId] : null;
+    if (!params) return null;
+    return params.group == null && group ? { ...params, id: poolId, group } : { ...params, id: poolId };
   }
 
   /**
@@ -3334,7 +3352,16 @@ export class AudioManager {
           const own = url === ue?.die;
           const mix = own ? ue.mix?.die : null;
           if (!unitSoundPlays(mix, this.random())) continue;
-          this._playUnitUrl(url, own ? `${e[1]}:die` : `die:${e[1]}`, own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'die', url, u.outfit));
+          const grp = this._unitUrlGroup(u.def, 'die', url, u.outfit);
+          const pool = own ? this._unitRolePool(m, u, 'die', grp) : null;
+          this._playUnitUrl(
+            url,
+            own ? `${e[1]}:die` : `die:${e[1]}`,
+            own ? unitGain(UNIT_BASE_GAIN, mix) : 1,
+            grp,
+            null,
+            { pool, pan: this._panOf(e[1]) },
+          );
         } else if (kind === 'leak') {
           // 漏怪: an enemy reached its goal (Battle.leak emits the sim's own EV.LEAK — it is NOT a `die`, so until now a
           // leak was completely silent, for the player's own field and for a 联防 the helpers could not hold alike).
@@ -3364,8 +3391,17 @@ export class AudioManager {
           const own = url === ue?.born;
           const mix = own ? ue.mix?.born : null;
           if (!unitSoundPlays(mix, this.random())) continue;
-          const bornSnap = own ? (ue?.pools?.born || `battle.ON_UNIT_BORN.${u.def}`) : null;
-          this._playUnitUrl(url, own ? `${e[1]}:born` : 'deploy', own ? unitGain(UNIT_BASE_GAIN, mix) : 1, this._unitUrlGroup(u.def, 'born', url, u.outfit), bornSnap);
+          const grp = this._unitUrlGroup(u.def, 'born', url, u.outfit);
+          const pool = own ? this._unitRolePool(m, u, 'born', grp) : null;
+          const bornSnap = own ? (pool?.id || ue?.pools?.born || `battle.ON_UNIT_BORN.${u.def}`) : null;
+          this._playUnitUrl(
+            url,
+            own ? `${e[1]}:born` : 'deploy',
+            own ? unitGain(UNIT_BASE_GAIN, mix) : 1,
+            grp,
+            bornSnap,
+            { pool, pan: this._panOf(e[1]) },
+          );
         } else if (kind === 'fx' && e[1] === 'note') {
           if (e[4] && typeof e[4] === 'object') this._noteSound(e[4], e[2], e[3]);
         } else if (kind === 'fx' && e[1] === 'fever') {
