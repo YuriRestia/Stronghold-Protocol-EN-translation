@@ -600,6 +600,8 @@ class SpineGpu {
     const order = sk.drawOrder, boxes = sp.slotContainers || [];
     const tint = sp.tintRgb || ONE, wa = sp.worldAlpha;
     const clipOn = g.actor ? g.actor.clipOn !== false : true;
+    const spotSlot = g.actor?.inspectSpotlightSlot;
+    const spotDim = spotSlot != null ? Math.max(0.02, Math.min(1, g.actor?.inspectDimAlpha ?? 0.12)) : 1;
     const rec = { sp, m, boneBase, slotBase, runs: null };
     let clipEnd = null;
     // this frame's draw list as codes (a drawn slot: drawable id × 256 + blend mode; a clip's start: −2 − its slot
@@ -619,7 +621,8 @@ class SpineGpu {
           const d = t.drawables.get(att);
           const so = (slotBase + slot.data.index * SLOT_TEXELS) * 4;
           const pm = m.pm[d ? d.page : 0];
-          if (d && slotColor(tint, slot.color, att.color, wa * slot.color.a * (att.color ? att.color.a : 1), pm, S, so)) {
+          const spotMul = (spotSlot != null && slot.data.index !== spotSlot) ? spotDim : 1;
+          if (d && slotColor(tint, slot.color, att.color, wa * slot.color.a * (att.color ? att.color.a : 1) * spotMul, pm, S, so)) {
             // deform (spine-core 3.8: slot.deform holds this attachment's values when it is deformed)
             const def = slot.deform;
             S[so + 8] = -1;

@@ -28,6 +28,66 @@ import { SP_FULL, cardPlace } from './sandbox-units.js';
 
 const matches = (q, ...texts) => !q || texts.some((s) => String(s || '').toLowerCase().includes(q));
 
+/**
+ * Make a floating detail panel draggable by `.sb-dpanel-grip`, `.dpanel__head`, or `.dhead`, with double-click to reset.
+ * Returns `[dragPos, resetDragPos]`.
+ */
+function useDraggablePanel(containerRef, { resetKey = null, resetToken = 0 } = {}) {
+  const [dragPos, setDragPos] = useState(null);
+  useEffect(() => { setDragPos(null); }, [resetKey, resetToken]);
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return undefined;
+    const onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      const handle = e.target.closest?.('.sb-dpanel-grip, .dpanel__head, .dhead');
+      if (!handle || e.target.closest?.('button, input, select, a')) return;
+      const panel = root.classList?.contains('dpanel') ? root : root.querySelector?.('.dpanel');
+      if (!panel) return;
+      const rect = panel.getBoundingClientRect();
+      const dx = e.clientX - rect.left;
+      const dy = e.clientY - rect.top;
+      const maxW = Math.min(rect.width, window.innerWidth);
+      const clampPos = (cx, cy) => ({
+        left: Math.round(Math.max(0, Math.min(window.innerWidth - maxW, cx - dx))),
+        top: Math.round(Math.max(0, Math.min(window.innerHeight - 40, cy - dy))),
+      });
+      try { handle.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+      const onMove = (ev) => setDragPos(clampPos(ev.clientX, ev.clientY));
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      e.preventDefault();
+    };
+    const onDblClick = (e) => {
+      const handle = e.target.closest?.('.sb-dpanel-grip, .dpanel__head, .dhead');
+      if (!handle || e.target.closest?.('button, input, select, a')) return;
+      setDragPos(null);
+    };
+    root.addEventListener('pointerdown', onPointerDown);
+    root.addEventListener('dblclick', onDblClick);
+    return () => {
+      root.removeEventListener('pointerdown', onPointerDown);
+      root.removeEventListener('dblclick', onDblClick);
+    };
+  }, [containerRef, resetKey, resetToken]);
+  return [dragPos, () => setDragPos(null)];
+}
+
+/** Draggable wrapper around the in-match DetailPanel (avoids touching Preact-managed `.dpanel` styles directly). */
+function DraggableDetail({ resetKey, resetToken, children }) {
+  const wrapRef = useRef(null);
+  const [dragPos] = useDraggablePanel(wrapRef, { resetKey, resetToken });
+  const cls = dragPos ? 'sb-detail-wrap is-dragged' : 'sb-detail-wrap';
+  const style = dragPos ? `--sb-dp-left:${dragPos.left}px;--sb-dp-top:${dragPos.top}px` : undefined;
+  return html`<div ref=${wrapRef} class=${cls} style=${style}>${children}</div>`;
+}
+
 /** Icon groups filtered by `q`: `groups` [{ key, title, icon?, entries: [{ key, label, sub?, thumb }] }]. */
 function IconGroups({ groups, q, onPick }) {
   const needle = q.trim().toLowerCase();
@@ -191,12 +251,16 @@ export function HoldControls({ hold, onHold, name = '', btn = '' }) {
  * `card` = { detail, loadout, bonds, offBonds } for ChessDetail; `on` = { form, skill, module, outfit, sp, addItem,
  * unequip, close }.
  */
-export function UnitCard({ d, card, on }) {
+export function UnitCard({ d, card, on, resetToken = 0 }) {
   const g = useTileScreen(d.anchor?.view, d.anchor?.row, d.anchor?.col);
   const ref = useRef(null);
   const [w, setW] = useState(0);
   useLayoutEffect(() => { const nw = ref.current?.offsetWidth || 0; if (nw && nw !== w) setW(nw); });
-  const left = cardPlace(g, w || 400, 0, window.innerWidth, window.innerHeight).left;
+  const [dragPos] = useDraggablePanel(ref, { resetKey: d.key, resetToken });
+  const placed = cardPlace(g, w || 400, 0, window.innerWidth, window.innerHeight, 10, d.dir || null);
+  const posStyle = dragPos
+    ? `left:${dragPos.left}px;top:${dragPos.top}px;bottom:auto;right:auto`
+    : `left:${placed.left}px`;
   // another operator: the card starts at its top (the game's card does the same); a new outfit or form keeps the place
   const scrollRef = useRef(null);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [d.key]);
@@ -210,8 +274,13 @@ export function UnitCard({ d, card, on }) {
   const put = (key, node, after = false) => { const i = at(key); if (i >= 0) blocks.splice(after ? i + 1 : i, 0, node); else blocks.push(node); };
   const form = html`<div key="sb-form" class="sbc__row sbc__row--form">
     <span class="dstat__k">${d.where}</span>
-    <div class="sbc__seg" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
-      aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
+    <div class="sbc__row">
+      ${d.canPinRange ? html`<button type="button" class=${`sbc__btn${d.rangePinned ? ' is-on' : ''}`} aria-pressed=${String(!!d.rangePinned)}
+        data-testid="sb-pin-range" title="Keep this operator's skill range highlighted after closing or switching panels"
+        onClick=${on.pinRange}>${d.rangePinned ? 'Range Pinned' : 'Pin Range'}</button>` : null}
+      <div class="sbc__seg" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
+        aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
+    </div>
   </div>`;
   const skill = html`<${SbSection} key="sb-skill" title="Skill choice" testid="sb-skill">
     <${SkillPick} m=${d.m} options=${d.skill.options} skill=${d.skill.on} form=${d.form} locked=${d.skill.locked} onPick=${on.skill} />
@@ -235,8 +304,9 @@ export function UnitCard({ d, card, on }) {
   if (at('module') >= 0) put('module', module); else put('equip', module);
   put('equip', items, true);
   if (outfit) put('talents', outfit, true);
-  return html`<aside ref=${ref} class="dpanel brackets dpanel--chess sb-ucard" role="dialog" aria-label=${`${d.name} setup`} data-testid="sb-drawer"
-      data-uid=${d.uid} style=${`left:${left}px`}>
+  return html`<aside ref=${ref} class=${`dpanel brackets dpanel--chess sb-ucard${dragPos ? ' is-dragged' : ''}`} role="dialog" aria-label=${`${d.name} setup`} data-testid="sb-drawer"
+      data-uid=${d.uid} style=${posStyle}>
+    <div class="sb-dpanel-grip sb-grip" title="Drag to move · Double-click to reset"><span class="sb-grip__dots" aria-hidden="true">⠿</span><span>${d.name}</span><small>${d.sub}</small></div>
     <button type="button" class="dpanel__close" aria-label="Close" onClick=${on.close}><${Icon} name="close" /></button>
     <div class="dpanel__scroll" ref=${scrollRef}>${blocks}</div>
   </aside>`;
@@ -250,23 +320,32 @@ export function UnitCard({ d, card, on }) {
  */
 export function renderOverlay(host, s) {
   const entry = s.bondOpen ? s.bonds.find((b) => b.bondId === s.bondOpen) || null : null;
+  const detailKey = s.detail ? `${s.detail.type}:${s.detail.unitId ?? s.detail.chess?.chessId ?? s.detail.enemy?.key ?? s.detail.item?.id ?? ''}` : null;
   render(html`
     <div class="sb-strip">
       <${BondStrip} bonds=${s.bonds} layersDisabled=${s.layersDisabled} openId=${s.bondOpen} onOpen=${s.on.openBond} />
     </div>
+    ${s.equipBrush ? html`<div class="sb-brush brackets" role="status" data-testid="sb-brush-pill">
+      <${UnitThumb} kind="item" id=${s.equipBrush.id} size="xs" showTier=${false} />
+      <span class="sb-brush__txt"><b>Equip Brush:</b> ${s.equipBrush.name}<small>Click board units to stamp · Esc to exit</small></span>
+      <button type="button" onClick=${s.on.fillEmptyEquip} disabled=${!s.equipBrush.canFill} title="Stamp onto every board unit that has an empty item slot">Fill empty slots</button>
+      <button type="button" onClick=${s.on.clearBrush} aria-label="Exit equip brush">Done</button>
+    </div>` : null}
     ${s.bondOpen ? html`<${BondPopup} bondId=${s.bondOpen} entry=${entry} priv=${s.priv} off=${!!entry?.off} place="right"
       onClose=${s.on.closeBond} onMember=${s.on.member} />` : null}
-    ${s.detail ? html`<${DetailPanel} detail=${s.detail} snapHp=${s.snapHp} editable=${false} onClose=${s.on.closeDetail} onSell=${() => {}}
-      onDestroy=${() => {}} bonds=${s.bonds} offBonds=${s.offBonds} side="right" live=${s.live} loadout=${s.loadout || null} voice=${true} onBond=${s.on.openBond} />` : null}
+    ${s.detail ? html`<${DraggableDetail} resetKey=${detailKey} resetToken=${s.panelResetToken || 0}>
+      <${DetailPanel} detail=${s.detail} snapHp=${s.snapHp} editable=${false} onClose=${s.on.closeDetail} onSell=${() => {}}
+        onDestroy=${() => {}} bonds=${s.bonds} offBonds=${s.offBonds} side="right" live=${s.live} loadout=${s.loadout || null} voice=${true} onBond=${s.on.openBond} />
+    <//>` : null}
     ${s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
       bondName=${(id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id} />` : null}
     ${s.picker?.kind === 'op' ? html`<${IconGrid} title="Pick an operator" placeholder="Filter by name or bond" groups=${s.picker.groups}
       hint="Grouped by bond: an operator with two bonds is in both. The pick goes into the operator picker (choose its form, skill and outfit there)."
       onPick=${s.on.pick} onClose=${s.on.closePicker} />` : null}
-    ${s.picker?.kind === 'item' ? html`<${IconGrid} title=${`Equip an item on ${s.picker.unitName}`} placeholder="Filter by item name"
-      groups=${s.picker.groups} hint="A unit carries two items: a third replaces the oldest."
+    ${s.picker?.kind === 'item' ? html`<${IconGrid} title=${s.picker.title || `Equip an item on ${s.picker.unitName}`} placeholder="Filter by item name"
+      groups=${s.picker.groups} hint=${s.picker.hint || 'A unit carries two items: a third replaces the oldest.'}
       onPick=${s.on.pick} onClose=${s.on.closePicker} />` : null}
-    ${s.drawer ? html`<${UnitCard} d=${s.drawer} card=${{ detail: s.unitDetail, loadout: s.loadout || null, bonds: s.bonds, offBonds: s.offBonds }} on=${s.drawerOn} />` : null}
+    ${s.drawer ? html`<${UnitCard} d=${s.drawer} card=${{ detail: s.unitDetail, loadout: s.loadout || null, bonds: s.bonds, offBonds: s.offBonds }} on=${s.drawerOn} resetToken=${s.panelResetToken || 0} />` : null}
     ${s.plates ? html`<${PiecePlates} ...${s.plates} onRetreat=${s.on.retreat} onRemove=${s.on.remove} />` : null}
     ${s.settings ? html`<${SettingsModal} open=${true} onClose=${s.on.closeSettings} />` : null}
   `, host);

@@ -786,6 +786,13 @@ export class SpineActor {
     this.clipNeeded = this.clipped && needsClipping(spineData); // non-eyelid clips: the masks stay on (setClipping)
     this.clipOn = true;
     this._clipHidden = new Set(); // slot indexes the eyelid fallback hid in its last pass (_eyeMaskFallback)
+    this.inspectMutedSlots = new Set();
+    this.inspectSoloSlots = new Set();
+    this._inspectHiddenSlots = new Set();
+    this.inspectSpotlightSlot = null;
+    this.inspectDimAlpha = 0.12;
+    this._inspectClip = undefined;
+    this._inspectDirty = false;
     this.mixRect = null;          // (fork) what a crossfade drew in the last update, [x0, y0, x1, y1] (_mixGuard)
     if (this.clipped) {
       const sp = this.spine;
@@ -861,9 +868,14 @@ export class SpineActor {
   }
 
   /** Enable / disable the skeleton's clipping masks (always on when a clip is not an eyelid: needsClipping). */
-  setClipping(on) {
-    on = !!on || this.clipNeeded;
-    if (!this.clipped || on === this.clipOn) return;
+  setClipping(on, force = false) {
+    if (force) {
+      this._inspectClip = !!on;
+      on = !!on;
+    } else {
+      on = this._inspectClip !== undefined ? !!this._inspectClip : (!!on || this.clipNeeded);
+    }
+    if (!this.clipped || on === this.clipOn) return false;
     this.clipOn = on;
     if (on) this._showClipHidden();   // the stencil takes over from the eyelid fallback
     for (const slot of this.spine?.skeleton?.slots || []) {
@@ -872,6 +884,201 @@ export class SpineActor {
       // PIXI makes a released mask renderable again: the clip polygon must never draw as a white shape
       if (slot.currentGraphics) slot.currentGraphics.renderable = false;
     }
+    return true;
+  }
+
+  _isSlotInspectHidden(index) {
+    if (this.inspectMutedSlots.has(index)) return true;
+    return this.inspectSoloSlots.size > 0 && !this.inspectSoloSlots.has(index);
+  }
+
+  applyInspectSlots() {
+    this._inspectDirty = false;
+    const slots = this.spine?.skeleton?.slots;
+    const boxes = this.spine?.slotContainers;
+    if (!slots || !boxes) return;
+    for (const idx of [...this._inspectHiddenSlots]) {
+      if (!this._isSlotInspectHidden(idx)) {
+        this._inspectHiddenSlots.delete(idx);
+        const slot = slots[idx];
+        const att = slot ? (typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment) : null;
+        if (boxes[idx] && att && !this._clipHidden.has(idx)) boxes[idx].visible = true;
+      }
+    }
+    if (this.inspectMutedSlots.size || this.inspectSoloSlots.size) {
+      for (let i = 0; i < slots.length; i++) {
+        if (!this._isSlotInspectHidden(i)) continue;
+        if (boxes[i]) boxes[i].visible = false;
+        this._inspectHiddenSlots.add(i);
+      }
+    }
+    if (!this.spine?.__gpu) {
+      const spot = this.inspectSpotlightSlot;
+      const dim = Math.max(0.02, Math.min(1, this.inspectDimAlpha ?? 0.12));
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i]) boxes[i].alpha = (spot == null || i === spot) ? 1 : dim;
+      }
+    }
+  }
+
+  inspectTracks() {
+    const tracks = this.spine?.state?.tracks;
+    if (!Array.isArray(tracks)) return [];
+    const out = [];
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i];
+      if (!tr) continue;
+      const anim = tr.animation;
+      const dur = Number(anim?.duration) || 0;
+      const mix = tr.mixingFrom;
+      out.push({
+        trackIndex: tr.trackIndex ?? i,
+        animation: anim?.name || null,
+        trackTime: Number(tr.trackTime) || 0,
+        duration: dur,
+        loop: !!tr.loop,
+        timeScale: Number.isFinite(tr.timeScale) ? tr.timeScale : 1,
+        alpha: Number.isFinite(tr.alpha) ? tr.alpha : 1,
+        mixingFrom: mix ? {
+          animation: mix.animation?.name || null,
+          trackTime: Number(mix.trackTime) || 0,
+          mixTime: Number(tr.mixTime) || 0,
+          mixDuration: Number(tr.mixDuration) || 0,
+        } : null,
+      });
+    }
+    return out;
+  }
+
+  inspectSlots() {
+    const skel = this.spine?.skeleton;
+    const slots = skel?.slots;
+    const boxes = this.spine?.slotContainers;
+    if (!slots) return [];
+    const drawMap = new Map();
+    const drawOrder = skel.drawOrder || slots;
+    for (let d = 0; d < drawOrder.length; d++) {
+      const idx = drawOrder[d]?.data?.index;
+      if (idx != null) drawMap.set(idx, d);
+    }
+    const blendNames = ['normal', 'additive', 'multiply', 'screen'];
+    const out = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const data = slot?.data;
+      const idx = data?.index ?? i;
+      const att = typeof slot?.getAttachment === 'function' ? slot.getAttachment() : slot?.attachment;
+      let attachmentType = null;
+      if (att) {
+        if (att.endSlot !== undefined) attachmentType = 'clipping';
+        else if (att.hullLength !== undefined) attachmentType = 'mesh';
+        else if (att.offset !== undefined && att.uvs !== undefined) attachmentType = 'region';
+        else if (att.lengths !== undefined) attachmentType = 'path';
+        else if (att.vertices !== undefined) attachmentType = 'boundingbox';
+        else attachmentType = att.constructor?.name || 'attachment';
+      }
+      const box = boxes?.[idx];
+      const visible = box ? !!box.visible : !!att;
+      out.push({
+        index: idx,
+        drawIndex: drawMap.has(idx) ? drawMap.get(idx) : idx,
+        name: data?.name || `slot_${idx}`,
+        boneName: slot?.bone?.data?.name || data?.boneData?.name || null,
+        attachment: att?.name || null,
+        hasAttachment: !!att,
+        attachmentType,
+        isClip: attachmentType === 'clipping',
+        visible,
+        alpha: Number.isFinite(slot?.color?.a) ? slot.color.a : 1,
+        blendMode: blendNames[data?.blendMode] || 'normal',
+        muted: this.inspectMutedSlots.has(idx),
+        solo: this.inspectSoloSlots.has(idx),
+      });
+    }
+    return out;
+  }
+
+  inspectBones() {
+    const bones = this.spine?.skeleton?.bones;
+    if (!bones) return [];
+    const out = [];
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      const d = b?.data;
+      out.push({
+        index: d?.index ?? i,
+        name: d?.name || `bone_${i}`,
+        parent: b?.parent?.data?.name || d?.parent?.name || null,
+        worldX: Number(b?.worldX) || 0,
+        worldY: Number(b?.worldY) || 0,
+        scaleX: Number.isFinite(b?.scaleX) ? b.scaleX : 1,
+        scaleY: Number.isFinite(b?.scaleY) ? b.scaleY : 1,
+        rotation: Number(b?.rotation) || 0,
+        active: b?.active !== false,
+      });
+    }
+    return out;
+  }
+
+  slotScreenPolys(canvasRect = null) {
+    const sp = this.spine;
+    const skel = sp?.skeleton;
+    const drawOrder = skel?.drawOrder;
+    const boxes = sp?.slotContainers;
+    const wt = sp?.worldTransform;
+    if (!drawOrder || !wt) return [];
+    const ox = Number(canvasRect?.left) || 0;
+    const oy = Number(canvasRect?.top) || 0;
+    const buf = { v: new Float32Array(128) };
+    const { a, b, c, d, tx, ty } = wt;
+    const out = [];
+    for (let di = drawOrder.length - 1; di >= 0; di--) {
+      const slot = drawOrder[di];
+      const idx = slot?.data?.index;
+      if (idx == null) continue;
+      if (boxes && boxes[idx] && !boxes[idx].visible) continue;
+      if (slot.color && slot.color.a <= 0.001) continue;
+      const att = typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment;
+      if (!att || att.endSlot !== undefined) continue;
+      const n = drawnVerts(slot, att, buf);
+      if (n < 6) continue;
+      const useN = att.hullLength >= 6 ? Math.min(n, att.hullLength) : n;
+      const raw = buf.v;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const poly = new Array(useN);
+      for (let i = 0; i < useN; i += 2) {
+        const lx = raw[i], ly = raw[i + 1];
+        const sx = a * lx + c * ly + tx + ox;
+        const sy = b * lx + d * ly + ty + oy;
+        poly[i] = sx;
+        poly[i + 1] = sy;
+        if (sx < minX) minX = sx;
+        if (sy < minY) minY = sy;
+        if (sx > maxX) maxX = sx;
+        if (sy > maxY) maxY = sy;
+      }
+      if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) continue;
+      const bx = Number(slot.bone?.worldX) || 0;
+      const by = Number(slot.bone?.worldY) || 0;
+      const px = a * bx + c * by + tx + ox;
+      const py = b * bx + d * by + ty + oy;
+      out.push({
+        slotIndex: idx,
+        drawIndex: di,
+        slotName: slot.data?.name || `slot_${idx}`,
+        poly,
+        rect: {
+          left: minX,
+          top: minY,
+          right: maxX,
+          bottom: maxY,
+          width: maxX - minX,
+          height: maxY - minY,
+        },
+        pivot: { x: px, y: py },
+      });
+    }
+    return out;
   }
 
   /**
@@ -1746,7 +1953,7 @@ export class SpineActor {
    * pending: those act on the clock.
    */
   poseHeld() {
-    if (!this._applied || this.spine.tint !== this._appliedTint || this.endClip || this.windUntil != null) return false;
+    if (this._inspectDirty || !this._applied || this.spine.tint !== this._appliedTint || this.endClip || this.windUntil != null) return false;
     if (this.frozen) return true;
     if (this.mode !== 'die') return false;
     const tracks = this.spine.state.tracks;
@@ -1880,6 +2087,9 @@ export class SpineActor {
       } catch { /* a broken skeleton must not stop the frame */ }
     }
     if (this.clipped && !this.clipOn) this._eyeMaskFallback();
+    if (this._inspectDirty || this.inspectMutedSlots.size || this.inspectSoloSlots.size || this._inspectHiddenSlots.size || this.inspectSpotlightSlot != null) {
+      this.applyInspectSlots();
+    }
     this.mixRect = null;
     // (fork, 2026-12-13) only for a model on the fork's own blends: a model with its official crossfade
     // (officialMix) blends as the client does, which has no such guard
@@ -1933,6 +2143,7 @@ export class SpineActor {
     if (!this._clipHidden.size) return;
     const slots = this.spine?.skeleton?.slots, boxes = this.spine?.slotContainers;
     for (const i of this._clipHidden) {
+      if (this._isSlotInspectHidden(i)) continue;
       const slot = slots && slots[i];
       if (boxes && boxes[i] && slot && (typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment)) boxes[i].visible = true;
     }

@@ -77,7 +77,7 @@ import { createBattleRunner } from '../js/battle/runner.js';
 import { deployMap, indexPieces } from '../js/ui/gameLogic/placement.js';
 import { resolveDetail } from '../js/ui/detailPanel.js';
 import { layerCamera } from '../js/battle/observe.js';
-import { previewGrid } from '../js/ui/facing.js';
+import { previewGrid, rangeTiles } from '../js/ui/facing.js';
 import { FacingWheel, holdPiece, setPieceDir, showRange } from '../js/ui/facingWheel.js';
 import { inspectRange } from '../js/screens/game/range.js';
 import { SEL_RANGE } from '../js/screens/game/marks.js';
@@ -97,8 +97,9 @@ import { diySlotIds, diySlot, diyPool, diyRecord, isPrototypePick, lockedSelecti
 import * as W from './sandbox-waves.js';
 import * as V from './sandbox-variants.js';
 import { renderOverlay, operatorGroups, itemGroups, HoldControls } from './sandbox-ui.js';
-import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill } from './sandbox-units.js';
+import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
+import { createSandboxInspector } from './sandbox-inspector.js';
 import { bondIconUrl } from '../js/ui/assetUrls.js';
 
 const $ = (id) => document.getElementById(id);
@@ -163,13 +164,22 @@ const fitZoom = () => document.documentElement.style.setProperty('--sb-zoom', St
 
 /** Where the floating panels were put / how big (per browser): { [key]: { x, y, w, h } }. */
 const PANELS_KEY = 'sp.dev.sandbox.panels';
+const panelResetters = new Set();
+
 /**
  * A floating panel the user moves (drag its grip) and resizes (the CSS corner, .sb `resize`); both are remembered in
  * this browser. A double-click on the grip puts it back where it starts. Kept inside the window.
  */
 function floatPanel(el, grip, key) {
+  if (!el) return;
+  const handle = grip || el;
   const all = () => loadJson(PANELS_KEY, {});
-  const keep = (v) => { const a = all(); if (v) a[key] = v; else delete a[key]; try { localStorage.setItem(PANELS_KEY, JSON.stringify(a)); } catch { /* private mode */ } };
+  const keep = (v) => {
+    const a = all();
+    if (v) a[key] = v;
+    else delete a[key];
+    try { localStorage.setItem(PANELS_KEY, JSON.stringify(a)); } catch { /* private mode */ }
+  };
   const place = (x, y) => {
     const r = el.getBoundingClientRect();
     el.style.left = `${Math.round(Math.max(0, Math.min(window.innerWidth - Math.min(r.width, window.innerWidth), x)))}px`;
@@ -178,40 +188,70 @@ function floatPanel(el, grip, key) {
     el.style.bottom = 'auto';
     el.classList.add('is-placed');
   };
+  const reset = () => {
+    for (const k of ['left', 'top', 'right', 'bottom', 'width', 'height']) el.style[k] = '';
+    el.classList.remove('is-placed');
+    keep(null);
+  };
   const save = () => {
     const r = el.getBoundingClientRect();
-    keep({ x: el.classList.contains('is-placed') ? r.left : null, y: el.classList.contains('is-placed') ? r.top : null,
-      w: el.style.width ? r.width : null, h: el.style.height ? r.height : null });
+    keep({
+      x: el.classList.contains('is-placed') ? r.left : null,
+      y: el.classList.contains('is-placed') ? r.top : null,
+      w: el.style.width ? r.width : null,
+      h: el.style.height ? r.height : null,
+    });
   };
+  panelResetters.add(reset);
   const saved = all()[key];
   if (saved) {
     if (saved.w) el.style.width = `${saved.w}px`;
     if (saved.h) el.style.height = `${saved.h}px`;
     if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) place(saved.x, saved.y);
   }
-  grip.addEventListener('pointerdown', (e) => {
+  handle.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.target.closest('button, input, select, a')) return;
     const r = el.getBoundingClientRect();
     const dx = e.clientX - r.left;
     const dy = e.clientY - r.top;
-    try { grip.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     const move = (ev) => place(ev.clientX - dx, ev.clientY - dy);
-    const up = () => { grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up); save(); };
-    grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', up);
-    grip.addEventListener('pointercancel', up);
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      save();
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
     e.preventDefault();
   });
-  grip.addEventListener('dblclick', (e) => {
+  handle.addEventListener('dblclick', (e) => {
     if (e.target.closest('button, input, select, a')) return;
-    for (const k of ['left', 'top', 'right', 'bottom', 'width', 'height']) el.style[k] = '';
-    el.classList.remove('is-placed');
-    keep(null);
+    reset();
   });
   // a resize with the corner: remembered when it ends (the corner writes width / height)
   let t = 0;
   new ResizeObserver(() => { if (el.style.width || el.style.height) { clearTimeout(t); t = setTimeout(save, 300); } }).observe(el);
-  window.addEventListener('resize', () => { if (el.classList.contains('is-placed')) { const r = el.getBoundingClientRect(); place(r.left, r.top); } });
+  window.addEventListener('resize', () => {
+    if (el.classList.contains('is-placed')) {
+      const r = el.getBoundingClientRect();
+      place(r.left, r.top);
+    }
+  });
+}
+
+let toastTimer = 0;
+function showToast(msg, ms = 1500) {
+  const el = $('sb-toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+  }, ms);
 }
 
 async function main() {
@@ -275,10 +315,15 @@ async function main() {
   const rounds = allRounds.filter((s) => s.stageId === mapId);
   const templates = new Map(await Promise.all(rounds.map(async (s) => [s.name, await fetch(s.url).then((r) => (r.ok ? r.json() : null), () => null)])));
   // presets are drawn on one map (their routes are its own); one saved before maps existed is of LEGACY_STAGE
+  const DUMMY_WAVE = '__dummy__';
   const mapPresets = () => presets.filter((p) => (p.stageId || W.LEGACY_STAGE) === mapId);
   const fillWaveSelect = () => {
-    $('enemies').replaceChildren(...rounds.filter((s) => templates.get(s.name)).map((s) => new Option(W.waveTitle(s), s.name)),
-      new Option('Empty wave (add enemies below)', W.EMPTY), ...mapPresets().map((p) => new Option(`Preset: ${p.name}`, W.PRESET_PREFIX + p.name)));
+    $('enemies').replaceChildren(
+      ...rounds.filter((s) => templates.get(s.name)).map((s) => new Option(W.waveTitle(s), s.name)),
+      new Option('Empty wave (add enemies below)', W.EMPTY),
+      new Option('Quick Dummy (punching bag)', DUMMY_WAVE),
+      ...mapPresets().map((p) => new Option(`Preset: ${p.name}`, W.PRESET_PREFIX + p.name)),
+    );
   };
   fillWaveSelect();
   // the wave variants (sandbox-variants.js): a round's enemies for one enemy type, built by the match's own generator
@@ -296,16 +341,54 @@ async function main() {
   /** The variants the captured round `template` can draw (none for a preset or the empty wave, or without the generator). */
   const variantsOf = (template, isRound) => (isRound && variantKit ? V.variantList(variantKit.waves, variantKit.gd, template.spec.round) : []);
   const firstRound = templates.get(W.DEFAULT_WAVE) ? W.DEFAULT_WAVE : rounds.find((s) => templates.get(s.name))?.name;
-  /** The wave `id` names on this map (a round, the empty wave or a preset; else the default round) and its template; a
+  const onBoss = (t) => W.BOSS_KINDS.has(t?.kind);
+  const catalogueOf = (t) => W.routeCatalogue([...templates.values()].filter((x) => onBoss(x) === onBoss(t)), t.spec.stageId);
+  const modeIdForFoes = templates.get(firstRound)?.spec?.modeId;
+  const foes = W.enemyPool(data.list('enemies'), modeIdForFoes);
+  const findDummyEnemy = () => {
+    const ground = foes.filter((e) => !e.isFlyEnemy && e.rank !== 'BOSS');
+    for (const key of ['enemy_1006_shield_3', 'enemy_1006_shield_2', 'enemy_1006_shield', 'enemy_1007_slime']) {
+      const hit = ground.find((e) => e.key === key);
+      if (hit) return hit;
+    }
+    return ground.sort((a, b) => (Number(b.stats?.maxHp) || 0) - (Number(a.stats?.maxHp) || 0))[0] || foes[0] || null;
+  };
+  const buildDummyWave = (baseName, tpl) => {
+    const w = W.emptyWave(baseName, tpl);
+    const cat = catalogueOf(tpl);
+    const entry = cat.find((e) => e.route?.motion !== 'FLY') || cat[0];
+    const enemy = findDummyEnemy();
+    const ownerId = tpl.spec.players?.[0]?.playerId ?? null;
+    if (entry && enemy) {
+      W.addSpawn(w, {
+        enemy,
+        entry,
+        time: 1,
+        count: 1,
+        interval: 0,
+        hpMul: 50,
+        atkMul: 0.1,
+        ownerPlayerId: ownerId,
+      });
+    }
+    return w;
+  };
+  /** The wave `id` names on this map (a round, the empty wave, quick dummy, or a preset; else the default round) and its template; a
    *  round in the chosen variant when it can draw it (`wave.pick`: the match's pick it spawns). */
   const waveOf = (id) => {
     const preset = mapPresets().find((p) => W.PRESET_PREFIX + p.name === id) || null;
-    const waveId = templates.get(id) || id === W.EMPTY || preset ? id : firstRound;
+    const waveId = templates.get(id) || id === W.EMPTY || id === DUMMY_WAVE || preset ? id : firstRound;
     const baseName = preset && templates.get(preset.base) ? preset.base : templates.get(waveId) ? waveId : firstRound;
     const template = templates.get(baseName);
     if (!template) throw new Error('The enemy waves failed to load.');
-    let wave = preset ? JSON.parse(JSON.stringify({ ...preset, base: baseName })) : waveId === W.EMPTY ? W.emptyWave(baseName, template) : W.waveOfTemplate(baseName, template);
-    const v = variant.type ? variantsOf(template, !preset && waveId !== W.EMPTY).find((x) => x.type === variant.type) : null;
+    let wave = preset
+      ? JSON.parse(JSON.stringify({ ...preset, base: baseName }))
+      : waveId === DUMMY_WAVE
+        ? buildDummyWave(baseName, template)
+        : waveId === W.EMPTY
+          ? W.emptyWave(baseName, template)
+          : W.waveOfTemplate(baseName, template);
+    const v = variant.type ? variantsOf(template, !preset && waveId !== W.EMPTY && waveId !== DUMMY_WAVE).find((x) => x.type === variant.type) : null;
     if (v) {
       const s = template.spec;
       // the official weighted draw with a seed of the capture and the type, so the same choice gives the same wave again
@@ -323,9 +406,8 @@ async function main() {
   $('enemies').value = waveId;
   if (preset) $('preset-name').value = preset.name;
   if (waveId === W.EMPTY) $('wave-edit').open = true;
-  // the battle speed: 0.1× / 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does
-  // not); 0.1× is slow motion for looking at effects (the user, 2026-11-28: "the sandbox needs an option for 0.1x speed")
-  let speed = ['0.1', '1', '2', '4'].includes(q.get('speed')) ? Number(q.get('speed')) : 2;
+  // the battle speed: 0.1× / 0.25× / 0.5× / 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does not)
+  let speed = parseSpeed(q.get('speed'), 2);
   const renderSpeed = () => { for (const b of $('speed').querySelectorAll('button[data-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed)); };
   renderSpeed();
   // "Go to" / &at=: a battle time in seconds ("41.5") or a tick ("t1245"), as a tick (30 a second); null when not one
@@ -343,16 +425,13 @@ async function main() {
 
   const stage = data.lookup('stages', template.spec.stageId);
   // the deploy field of a wave: the normal board, or the own (left) half of the boss field (Final Assault / Hidden Core)
-  const onBoss = (t) => W.BOSS_KINDS.has(t?.kind);
   const fieldOf = (t) => (onBoss(t) ? 'bossL' : 'normal');
   let tiles = deployMap(stage, { field: fieldOf(template) });   // 'r,c' (board) → 'melee' | 'ranged'
   const myId = template.spec.players[0]?.playerId ?? null;
 
   // the wave editor
   // (the routes of the waves fought on the same field: the boss field's routes are not the normal one's)
-  const catalogueOf = (t) => W.routeCatalogue([...templates.values()].filter((x) => onBoss(x) === onBoss(t)), t.spec.stageId);
   let catalogue = catalogueOf(template);
-  const foes = W.enemyPool(data.list('enemies'), template.spec.modeId);
   const foeLabel = (e) => `${e.name || e.key} · ${String(e.rank || 'NORMAL').toLowerCase()}${foes.filter((x) => x.name === e.name).length > 1 ? ` · ${e.key}` : ''}`;
   const foeByLabel = new Map(foes.map((e) => [foeLabel(e), e]));
   for (const e of foes) $('en-list').append(new Option(foeLabel(e)));
@@ -479,10 +558,13 @@ async function main() {
     $('op-elite').replaceChildren(...opts.map(([v, l]) => new Option(l, v)));
     $('op-elite').value = (opts.find(([v]) => /(^1$|:1$)/.test(v) === keepElite) || opts[0])[0];
   };
+  let equipBrush = null;
   const refreshPicker = () => {
     const p = pick();
     const full = !bench.includes(null);
     $('op-add').disabled = !p || full;
+    const brushFillBtn = $('brush-fill');
+    if (brushFillBtn) brushFillBtn.disabled = !equipBrush || !board.length;
     if (p && full) status('The bench is full: drag someone onto the board first.');
   };
   const rememberSkill = (charId, i) => {
@@ -672,7 +754,7 @@ async function main() {
       textContent: `${e.title}: ${Object.entries(e.got).map(([id, n]) => `${bondName(id)} +${n} (→ ${e.after[id]})`).join(', ') || 'no stacks gained'}`,
     })));
   };
-  const waveTitle = () => (preset ? `Preset ${preset.name}` : waveId === W.EMPTY ? 'Custom wave' : onBoss(template) ? W.waveTitle({ kind: template.kind, round: template.spec.round }) : `Round ${template.spec.round}`);
+  const waveTitle = () => (preset ? `Preset ${preset.name}` : waveId === DUMMY_WAVE ? 'Quick Dummy' : waveId === W.EMPTY ? 'Custom wave' : onBoss(template) ? W.waveTitle({ kind: template.kind, round: template.spec.round }) : `Round ${template.spec.round}`);
   /** The next round's waves on this map, if the current wave is a round and there is one. */
   const nextRound = () => (templates.get(waveId) ? rounds.find((s) => s.round === template.spec.round + 1 && templates.get(s.name))?.name ?? null : null);
   const setBankable = (on) => { $('bank').disabled = !on; $('bank-next').disabled = !on || !nextRound(); $('bank-row').hidden = !on; };
@@ -682,8 +764,14 @@ async function main() {
   // ---- the field ---------------------------------------------------------------------------------------------
   const fpsRaw = q.get('fps');
   const fpsCap = ['30', '60', '120', '0'].includes(fpsRaw) ? Number(fpsRaw) : 60;
-  const settings = () => ({ quality: 'high', fpsCap, damageNumbers: true,
-    noteFx: $('note-ours').checked ? 'ours' : 'official' });
+  const renderOpts = { officialFx: 'full', spineMode: 'gpu', boardMode: '3d', mounts: false, tileCoords: false };
+  const settings = () => ({
+    quality: 'high',
+    fpsCap,
+    damageNumbers: true,
+    noteFx: $('note-ours').checked ? 'ours' : 'official',
+    officialFx: renderOpts.officialFx,
+  });
   // the outfit of each unit, by board uid: prep pieces and battle units both carry it (prepState / me.units below)
   const skinByUid = new Map();
   // a summon wears its owner's outfit look (data/outfits.json `tokens`), as in a match (ui/outfits.js outfitModelOf: the
@@ -734,6 +822,10 @@ async function main() {
   const ui = { bondOpen: null, target: null, picker: null, unit: null, tab: 'skill' };
   const uiHost = document.body.appendChild(document.createElement('div'));
   uiHost.id = 'sb-ui';
+  let inspector = null;
+  let panelResetToken = 0;
+  const PIN_RANGE = Object.freeze({ group: 'pinRange', color: 0x4ed8af, fill: 0.24, line: 0.9 });
+  const pinnedUids = new Set();
   /** The player's side as m.private shows it (the bond popup's member list, the detail card's own pieces). */
   const privOf = () => ({ playerId: myId, hand: bench.map((u) => (u ? piece(u) : null)), temp: [], board: board.map((u) => piece(u, { row: u.row, col: u.col, dir: u.dir })) });
   // the battle's newest snapshot tuples by unit id ([id, …, hp, max, …]: the detail card's HP bar)
@@ -770,6 +862,69 @@ async function main() {
     sb.cardRange = r; // (the e2e test reads the drawn range)
     showRange(view, r?.grid, r?.row, r?.col, r?.dir, SEL_RANGE);
   };
+  const drawPinnedRanges = (priv) => {
+    const seen = new Map();
+    const pieces = indexPieces(priv);
+    for (const uid of [...pinnedUids]) {
+      const loc = locate(uid);
+      if (!loc || loc.area !== 'board') {
+        pinnedUids.delete(uid);
+        continue;
+      }
+      const u = loc.u;
+      const target = u.diy
+        ? { kind: 'chess', id: u.chessId, diy: u.diy, foreign: true, items: u.items || null, uid }
+        : { kind: 'piece', uid };
+      let detail = null;
+      try {
+        detail = resolveDetail(target, pieces, { priv });
+      } catch {
+        detail = null;
+      }
+      if (!detail) continue;
+      const loadout = cardLoadout(detail, target);
+      const r = inspectRange({
+        target: { kind: 'piece', uid },
+        detail,
+        pieces,
+        showPrep: true,
+        loadout,
+        getChess: (id) => data.lookup('chess', id),
+        backups: data.get('backups'),
+        skill: rangePreviewStore.get().skill,
+      });
+      if (!r?.grid?.length) continue;
+      for (const [tr, tc] of rangeTiles(r.grid, r.row, r.col, r.dir)) {
+        seen.set(`${tr},${tc}`, [tr, tc]);
+      }
+    }
+    try {
+      view.highlightTiles([...seen.values()], PIN_RANGE);
+    } catch {
+      /* cosmetic */
+    }
+  };
+  const getSelectedUnitInfo = () => {
+    if (runner && ui.target?.kind === 'unit') {
+      const unit = ui.target.unit;
+      const unitId = ui.target.unitId ?? unit?.id ?? null;
+      const uid = ui.target.uid ?? unit?.uid ?? null;
+      const defId = unit?.defId || null;
+      const entry = Number.isInteger(uid) ? locate(uid)?.u : null;
+      const charId = entry?.diy?.charId || (defId ? data.lookup('chess', defId)?.charId : null) || null;
+      const rec = entry ? recordOf(entry) : unit?.side === 'enemy' ? data.lookup('enemies', defId) : (data.lookup('chess', defId) || data.lookup('tokens', defId));
+      const name = (rec ? nameOf(rec) : null) || String(unitId ?? '');
+      const viewKey = unitId != null ? unitId : (Number.isInteger(uid) ? `p:${uid}` : null);
+      return { unitId, uid, name, charId, defId, viewKey };
+    }
+    if (!runner && Number.isInteger(ui.unit)) {
+      const at = locate(ui.unit);
+      if (!at) return null;
+      const rec = recordOf(at.u);
+      return { unitId: null, uid: ui.unit, name: nameOf(rec), charId: rec?.charId || null, defId: at.u.chessId, viewKey: `p:${ui.unit}` };
+    }
+    return null;
+  };
   rangePreviewStore.subscribe(() => renderUi());
   const renderUi = (st = bondState()) => {
     // in battle the strip shows the stacks as they grow (runner state().bondLayers), like the match's strip
@@ -786,6 +941,7 @@ async function main() {
     const loadout = cardLoadout(detail, shownTarget);
     const liveOf = unitId != null && runner ? () => { const e = runner?.unitStats?.(unitId); return e ? { ...e, src: 'battle' } : null; } : null;
     drawCardRange(detail, priv, tuple, liveOf, loadout, shownTarget);
+    drawPinnedRanges(priv);
     // the battle bar's hold controls: the own operator clicked in battle (its board entry), changed live
     const barEntry = runner && ui.target?.kind === 'unit' && Number.isInteger(ui.target.uid) ? board.find((b) => b.uid === ui.target.uid) : null;
     render(barEntry ? html`<${HoldControls} name=${nameOf(recordOf(barEntry))} hold=${{ cast: barEntry.cast || null, infSp: !!barEntry.infSp, infDur: !!barEntry.infDur, infHp: !!barEntry.infHp }}
@@ -800,6 +956,8 @@ async function main() {
       live: liveOf, loadout,
       picker: ui.picker,
       settings: ui.settings,
+      panelResetToken,
+      equipBrush: !runner && equipBrush ? { ...equipBrush, canFill: board.length > 0 } : null,
       // (hidden while a unit's card is open — also while it is only hidden for a drag or the wheel: no flicker)
       meter: meterShown() && ui.unit == null ? meter || { title: 'no battle yet', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
       meterTab: ui.meterTab,
@@ -815,8 +973,11 @@ async function main() {
         closeSettings: () => { ui.settings = false; renderUi(); },
         retreat: () => retreatUnit(ui.unit),
         remove: () => removeUnit(ui.unit),
+        clearBrush: () => setEquipBrush(null),
+        fillEmptyEquip: () => fillEmptyEquipSlots(),
       },
     });
+    inspector?.setSelectedUnit?.(getSelectedUnitInfo());
   };
   const openPicker = (p) => { ui.picker = p; renderUi(); };
 
@@ -858,6 +1019,9 @@ async function main() {
     const sk = skillsOf(u, rec).list.find((x) => x.index === u.skillIndex) || rec?.skill || null;
     return {
       m, uid: ui.unit, key: entryKey(u), rec, charId: rec?.charId, outfit: u.skin || null, name: nameOf(rec), tab: ui.tab, form: c?.isGolden ? 'elite' : 'normal',
+      dir: area === 'board' ? (u.dir || 'RIGHT') : null,
+      canPinRange: area === 'board',
+      rangePinned: area === 'board' && pinnedUids.has(u.uid),
       sub: `T${c?.tier ?? '?'} · ${formLabel(c)}${u.diy ? ' · Custom Squad pick' : ''}`,
       where: area === 'board' ? `Board · row ${u.row}, col ${u.col}` : 'On the bench',
       bonds: (rec?.bonds || []).map((id) => ({ id, name: bondName(id), icon: bondIconUrl(m, id) })),
@@ -889,8 +1053,13 @@ async function main() {
     if (at?.area === 'board' && !allows(rec, `${u.row},${u.col}`)) { status(`${nameOf(rec)} cannot stand on this tile.`, true); return; }
     Object.assign(u, next);
     if (!skillsOf(u, rec).list.some((x) => x.index === u.skillIndex)) u.skillIndex = rec.skill?.index ?? 0;
+    const oldUid = u.uid;
     delete u.uid;   // rebuilt as the other form
     ui.unit = uidOf(u);
+    if (pinnedUids.has(oldUid)) {
+      pinnedUids.delete(oldUid);
+      pinnedUids.add(ui.unit);
+    }
     changed();
     status(`${nameOf(rec)}: ${formLabel(data.lookup('chess', id))} form.`);
   };
@@ -923,9 +1092,19 @@ async function main() {
     outfit: (id) => {
       if ((id || null) === (u.skin || null)) return;
       u.skin = id || null;
+      const oldUid = u.uid;
       delete u.uid;   // the field view dresses a piece when it builds it: built again in the new look
       ui.unit = uidOf(u);
+      if (pinnedUids.has(oldUid)) {
+        pinnedUids.delete(oldUid);
+        pinnedUids.add(ui.unit);
+      }
       changed();
+    },
+    pinRange: () => {
+      if (pinnedUids.has(u.uid)) pinnedUids.delete(u.uid);
+      else pinnedUids.add(u.uid);
+      renderUi();
     },
     sp: (v) => { u.sp = v; sync(); renderUi(); },
     hold: (patch) => { Object.assign(u, patch); sync(); renderUi(); },
@@ -941,7 +1120,8 @@ async function main() {
     board = board.filter((u) => u !== at.u);
     delete at.u.row; delete at.u.col; at.u.dir = 'RIGHT';
     bench[idx] = at.u;
-    ui.unit = null;   // the card closes (the user, 2026-11-08)
+    ui.unit = null;
+    try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }   // the card closes (the user, 2026-11-08)
     try { audio.sfx('back', { volume: 0.5 }); } catch { /* ignore */ }
     changed();
   };
@@ -951,6 +1131,7 @@ async function main() {
     if (!at) return;
     if (at.area === 'board') board = board.filter((u) => u !== at.u); else bench[at.idx] = null;
     ui.unit = null;
+    try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
     changed();
     status(`${nameOf(recordOf(at.u))} removed.`);
   };
@@ -1063,9 +1244,55 @@ async function main() {
     $('op-search').oninput();
     status(`${p.name} picked: choose its form, then "Add to bench".`);
   } });
+  const setEquipBrush = (item) => {
+    equipBrush = item ? { id: item.id, name: nameOf(item) } : null;
+    $('brush-sum').textContent = equipBrush ? `· ${equipBrush.name}` : '';
+    $('brush-clear').disabled = !equipBrush;
+    $('brush-fill').disabled = !equipBrush || !board.length;
+    renderUi();
+  };
+  const fillEmptyEquipSlots = () => {
+    if (!equipBrush) return 0;
+    let filled = 0;
+    for (const u of board) {
+      if (!Array.isArray(u.items)) u.items = [];
+      if (u.items.length < EQUIP_SLOTS) {
+        u.items.push(equipBrush.id);
+        filled++;
+      }
+    }
+    if (filled > 0) {
+      changed();
+      status(`Equipped ${equipBrush.name} into empty slots on ${filled} unit${filled === 1 ? '' : 's'}.`);
+    } else {
+      status('All board units already have full item slots.');
+    }
+    return filled;
+  };
+  $('brush-pick').onclick = () => openPicker({
+    kind: 'item',
+    title: 'Pick Quick Equip Brush item',
+    hint: 'Pick an item once, then click board units in prep to stamp it onto them (max 2 items per unit).',
+    groups: itemGroupList,
+    onPick: (r) => {
+      setEquipBrush(r);
+      status(`Equip Brush active: ${nameOf(r)} — click board units in prep to stamp.`);
+    },
+  });
+  $('brush-clear').onclick = () => { setEquipBrush(null); status('Equip Brush cleared.'); };
+  $('brush-fill').onclick = fillEmptyEquipSlots;
+
   // a click on a piece / unit opens its card (an own 自选 piece as its pick); on the ground closes it
   const onPieceClick = (e) => {
-    if (!e) return;
+    if (!e || e.button === 1 || inspector?.isPickerActive?.()) return;
+    if (equipBrush && !runner && Number.isInteger(e.uid)) {
+      const at = locate(e.uid);
+      if (at?.area === 'board') {
+        equip(at.u, recordOf(at.u), equipBrush.id);
+        try { audio.sfx('click', { volume: 0.4 }); } catch { /* ignore */ }
+        return;
+      }
+    }
     if (e.unitId != null || e.unit) ui.target = { kind: 'unit', unit: e.unit || null, unitId: e.unitId, uid: e.uid };
     else if (Number.isInteger(e.uid) && !runner && locate(e.uid)) { ui.unit = e.uid; ui.target = null; ui.bondOpen = null; }
     else return;
@@ -1117,21 +1344,49 @@ async function main() {
     if (occ) put(occ, from);
   };
   const bgm = (combat) => { try { audio.playBgm(combat ? `combat:${combatTrackFor(template.spec.round) ? 1 : 0}` : 'prep'); } catch { /* ignore */ } };
+  let jtOpen = false;
+  const setJtOpen = (on) => {
+    jtOpen = !!on;
+    $('jt').hidden = !jtOpen;
+    $('jt-toggle')?.setAttribute('aria-pressed', String(jtOpen));
+  };
+  $('jt-toggle').onclick = () => setJtOpen(!jtOpen);
+
+  const setHudHidden = (on) => {
+    const hide = !!on;
+    document.body.classList.toggle('sb-hud-hidden', hide);
+    if (hide) showToast('HUD hidden · Press H or Esc to restore', 1500);
+  };
+  $('hud-hide-btn').onclick = () => setHudHidden(!document.body.classList.contains('sb-hud-hidden'));
+
+  const resetAllPanels = () => {
+    try { localStorage.removeItem(PANELS_KEY); } catch { /* private mode */ }
+    for (const reset of panelResetters) reset();
+    panelResetToken++;
+    renderUi();
+    showToast('Panel layout reset', 1200);
+  };
+  $('reset-layout').onclick = resetAllPanels;
+
   const prep = () => {
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; }
     paused = false;
     view.setFrozen?.(false);
+    audio.setBattlePaused?.(false);
     renderControls();
     battleField = null;
     $('cam-row').hidden = true;
+    setJtOpen(false);
     if (ui.target?.kind === 'unit') { ui.target = null; renderUi(); }
     if (live) { live = null; renderBonds(); }
     view.setLocalFeed({ on: false });
     view.setPrep(prepState(), { editable: true, canPlace });
-    view.setCamera('prep', { rect: { ...template.spec.rect }, side: 'L', instant: true });
+    view.setCamera('prep', { rect: { ...template.spec.rect }, side: 'L', instant: true, preserveTransform: true });
+    drawPinnedRanges(privOf());
     $('fight').disabled = false;
     setFightButton();
     bgm(false);
+    inspector?.onPrepEnter?.();
   };
   // ---- pause and frame step: the runner's clock stands still, the view holds its newest frame --------------------------
   let paused = false;
@@ -1142,6 +1397,7 @@ async function main() {
     $('pause').disabled = !inBattle();
     $('pause').textContent = paused ? 'Resume' : 'Pause';
     $('step1').disabled = $('step10').disabled = !inBattle() || !paused;
+    $('cast-all').disabled = !inBattle();
     const tick = runner ? battleTick() : null;
     $('tick').textContent = tick != null ? `Battle time ${(tick / 30).toFixed(2)} s · tick ${tick}${paused ? ' · paused' : ''}` : '';
   };
@@ -1151,7 +1407,24 @@ async function main() {
     view.setFrozen?.(paused);
     audio.setBattlePaused?.(paused);
     renderControls();
+    inspector?.refresh?.();
   };
+  const castAllSkills = () => {
+    if (!inBattle()) return 0;
+    const battle = runner?._entries?.get(runner.state?.()?.battleId)?.battle;
+    if (!battle) return 0;
+    let count = 0;
+    for (const u of Array.isArray(battle.allyUnits) ? battle.allyUnits : []) {
+      if (!u || u.kind !== 'op' || u.ownerId !== myId || !u.alive || !u.deployed) continue;
+      const sk = u.skill;
+      if (!sk || sk.noSkill || sk.kind === 'passive' || sk.active) continue;
+      if (sk.activate?.('sandbox', { free: true })) count++;
+    }
+    if (paused) view.debug?.inspect?.redraw?.();
+    status(count ? `Activated ${count} skill${count === 1 ? '' : 's'}.` : 'No inactive ally skills to activate.');
+    return count;
+  };
+  $('cast-all').onclick = castAllSkills;
   // ---- the boss field's camera (the match's ‹ › pill, battle/observe.js layerCamera): own half / whole field / partner's
   let battleField = null;
   let camLayer = 'ALL';
@@ -1164,12 +1437,96 @@ async function main() {
   $('cam-L').onclick = () => setCamLayer('L');
   $('cam-ALL').onclick = () => setCamLayer('ALL');
   $('cam-R').onclick = () => setCamLayer('R');
-  const stepFrames = (n) => { if (paused && runner?.stepPaused?.(n)) renderControls(); };
+  const stepFrames = (n) => {
+    if (paused && runner?.stepPaused?.(n)) {
+      renderControls();
+      inspector?.refresh?.();
+    }
+  };
   $('pause').onclick = () => setPause(!paused);
   $('step1').onclick = () => stepFrames(1);
   $('step10').onclick = () => stepFrames(10);
+
+  // ---- canvas wheel zoom & middle/right-drag pan (prep, live combat, & paused) -------------------------
+  const fieldEl = $('field');
+  fieldEl.addEventListener('wheel', (e) => {
+    if (facing || (inspector?.isPickerActive?.() && (e.ctrlKey || e.metaKey))) return;
+    const camApi = view.debug?.inspect?.camera;
+    if (!camApi?.zoomAt) return;
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    camApi.zoomAt(factor, e.clientX, e.clientY);
+    e.preventDefault();
+  }, { passive: false });
+
+  let camPan = null;
+  fieldEl.addEventListener('pointerdown', (e) => {
+    if ((e.button !== 1 && e.button !== 2) || facing) return;
+    const camApi = view.debug?.inspect?.camera;
+    if (!camApi?.panBy) return;
+    camPan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    try { fieldEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.stopPropagation();
+    e.preventDefault();
+  }, { capture: true });
+  fieldEl.addEventListener('pointermove', (e) => {
+    if (!camPan || camPan.id !== e.pointerId) return;
+    const dx = e.clientX - camPan.x;
+    const dy = e.clientY - camPan.y;
+    if (!camPan.moved && Math.hypot(dx, dy) < 3) return;
+    camPan.moved = true;
+    camPan.x = e.clientX;
+    camPan.y = e.clientY;
+    view.debug?.inspect?.camera?.panBy?.(dx, dy);
+  });
+  const endCamPan = (e) => {
+    if (!camPan || (e && camPan.id !== e.pointerId)) return;
+    const wasMoved = camPan.moved;
+    camPan = null;
+    if (wasMoved) {
+      const suppress = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+      fieldEl.addEventListener('contextmenu', suppress, { capture: true, once: true });
+      setTimeout(() => fieldEl.removeEventListener('contextmenu', suppress, { capture: true }), 120);
+    }
+  };
+  fieldEl.addEventListener('pointerup', endCamPan);
+  fieldEl.addEventListener('pointercancel', endCamPan);
+
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || '') || !inBattle()) return;
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || '') || e.target?.isContentEditable;
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'i' || e.key === 'I')) {
+      if (typing) return;
+      e.preventDefault();
+      inspector?.toggle?.();
+      return;
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'i' || e.key === 'I') {
+      e.preventDefault();
+      inspector?.togglePicker?.();
+      return;
+    }
+    if (e.key === 'h' || e.key === 'H') {
+      e.preventDefault();
+      setHudHidden(!document.body.classList.contains('sb-hud-hidden'));
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (document.body.classList.contains('sb-hud-hidden')) {
+        setHudHidden(false);
+        return;
+      }
+      if (equipBrush) {
+        setEquipBrush(null);
+        return;
+      }
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      view.debug?.inspect?.camera?.reset?.();
+      view.debug?.inspect?.redraw?.();
+      showToast('Camera reset', 1200);
+      return;
+    }
+    if (!inBattle()) return;
     if (e.code === 'Space') { e.preventDefault(); setPause(!paused); } else if (e.key === '.') stepFrames(1); else if (e.key === '>') stepFrames(10);
   });
   const changed = () => { sync(); refreshPicker(); prep(); renderBonds(); status(summary()); };
@@ -1346,12 +1703,16 @@ async function main() {
     setWave($('enemies').value);
     status(`${waveTitle()} loaded.${sb.benched ? ` ${sb.benched} unit${sb.benched === 1 ? '' : 's'} had no tile on this field: back to the bench.` : ''}${onBoss(template) ? ' Boss fields gain no stacks in battle (the official rule).' : ''}`);
   };
+  $('wave-dummy').onclick = () => {
+    setWave(DUMMY_WAVE);
+    status('Quick Dummy wave loaded (high-HP punching bag on first ground route).');
+  };
   // the variant picker: the enemy types this round can draw (official EN names, data/i18n factions), then the type's
   // entries (its special enemy; "Random" = the official weighted draw); "Official pick" keeps the captured round
   const variantName = (type) => data.get('factions')?.types?.[type]?.name || type;
   const enemyName = (key) => nameOf(data.lookup('enemies', key)) || key;
   function fillVariants() {
-    const list = variantsOf(template, !preset && waveId !== W.EMPTY);
+    const list = variantsOf(template, !preset && waveId !== W.EMPTY && waveId !== DUMMY_WAVE);
     const cap = list.length ? V.capturedVariant(variantKit.waves, variantKit.gd, template.spec.round, template.spec.spawns) : null;
     $('variant').replaceChildren(new Option(cap ? `Official pick (${variantName(cap.type)})` : 'Official pick', V.OFFICIAL), ...list.map((v) => new Option(variantName(v.type), v.type)));
     const v = wave.pick ? list.find((x) => x.type === wave.pick.type) : null;
@@ -1449,6 +1810,7 @@ async function main() {
       if (owner) me.units.push({ uid: 900000 + i, kind: 'token', tokenId: t.tokenId, ownerUid: uidOf(owner), row: t.row, col: t.col, dir: t.dir });
     }
     ui.unit = null;
+    try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
     // the match's PlayerBattleInput.bonds (bondSnapshot); without the rules every bond is inactive
     const st = bondState();
     if (st) me.bonds = BM.bondSnapshot(st.bonds);
@@ -1465,7 +1827,7 @@ async function main() {
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
       view.enterBattle(field);
-      view.setCamera(onBoss(template) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true });
+      view.setCamera(onBoss(template) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
       audio.setFieldUnits(field.units);
       tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
@@ -1493,9 +1855,11 @@ async function main() {
     battleOver = false;
     setFightButton();
     $('fight').disabled = true;   // (until the battle has started)
+    setJtOpen(true);
     status(at != null ? `Running ahead to ${(at / 30).toFixed(2)} s…` : 'Fighting…');
     audio.sfx('battleStart');
     bgm(true);
+    inspector?.onBattleStart?.();
     // Go to: the runner's clock stands still at `at` (half a tick past it: targetTick's floor lands on it), so its silent
     // catch-up stops there and the view gets the field paused on that tick
     // — LEAD ticks short of it; the last LEAD are frame-stepped on screen (runner.stepPaused, one a frame), because the
@@ -1528,6 +1892,7 @@ async function main() {
       }
     } catch (e) { status(`The battle did not start: ${e?.message || e}`, true); }
     $('fight').disabled = false;
+    inspector?.refresh?.();
   };
   // ---- Jump to (the user, 2026-11-28): the row — a moment in seconds or ticks, back / ahead from the moment on screen,
   // "Start here next time" (the only writer of &at=) — and the timeline: click or drag to jump, markers of the units the
@@ -1580,7 +1945,10 @@ async function main() {
     if (!Number.isFinite(tick)) return false;
     if (jumping) { jumpNext = [tick, o]; return true; }
     jumping = true;
-    try { await jumpOnce(tick, o); } finally { jumping = false; }
+    try { await jumpOnce(tick, o); } finally {
+      jumping = false;
+      inspector?.refresh?.();
+    }
     if (jumpNext != null) { const [t, n] = jumpNext; jumpNext = null; return jumpTo(t, n); }
     return true;
   };
@@ -1741,6 +2109,17 @@ async function main() {
     $('tl-done').style.width = `${cur != null ? x(cur) : 0}px`;
     $('tl-head').hidden = cur == null;
     if (cur != null) $('tl-head').style.left = `${x(cur)}px`;
+    const loopEl = $('tl-loop');
+    if (loopEl) {
+      const showLoop = loopA != null && loopB != null && loopB > loopA;
+      loopEl.hidden = !showLoop;
+      if (showLoop) {
+        const ax = x(loopA);
+        const bx = x(loopB);
+        loopEl.style.left = `${ax}px`;
+        loopEl.style.width = `${Math.max(2, bx - ax)}px`;
+      }
+    }
     const step = tlSpan() > 120 ? 30 : 15;
     let ax = '';
     for (let s = 0; s <= tlSpan(); s += step) ax += `<span style="left:${x(s * TPS)}px">${s} s</span>`;
@@ -1809,8 +2188,61 @@ async function main() {
   });
   $('tl').addEventListener('pointercancel', () => { tlDrag = null; ghost(null); });
   $('tl').addEventListener('pointerleave', () => { if (tlDrag == null) ghost(null); });
-  const tlLoop = () => { if (!$('bar').hidden) renderTl(); requestAnimationFrame(tlLoop); };
+  // ---- A-B timeline loop --------------------------------------------------------------------------------------------
+  let loopA = null;
+  let loopB = null;
+  let loopOn = false;
+  let loopingBack = false;
+  const renderLoop = () => {
+    const valid = loopA != null && loopB != null && loopB > loopA;
+    if (!valid && loopOn) loopOn = false;
+    $('loop-toggle').disabled = !valid;
+    $('loop-toggle').setAttribute('aria-pressed', String(loopOn));
+    $('loop-clear').disabled = loopA == null && loopB == null;
+    const fmt = (t) => (t == null ? '—' : jtUnit === 't' ? `t${t}` : `${secText(t)}s`);
+    $('loop-readout').textContent = loopA != null || loopB != null ? `[${fmt(loopA)} … ${fmt(loopB)}]` : '';
+  };
+  const currentLoopTick = () => {
+    const t = runner ? battleTick() : parseBox($('goto').value);
+    return Number.isFinite(t) && t > 0 ? Math.round(t) : null;
+  };
+  $('loop-a').onclick = () => {
+    const t = currentLoopTick();
+    if (t == null) { status('Start a battle or enter a moment first to set A.', true); return; }
+    loopA = t;
+    if (loopB != null && loopA >= loopB) loopB = null;
+    renderLoop();
+  };
+  $('loop-b').onclick = () => {
+    const t = currentLoopTick();
+    if (t == null) { status('Start a battle or enter a moment first to set B.', true); return; }
+    loopB = t;
+    if (loopA == null) loopA = 1;
+    if (loopB <= loopA) [loopA, loopB] = [loopB, loopA];
+    renderLoop();
+  };
+  $('loop-toggle').onclick = () => {
+    if (loopA == null || loopB == null || loopB <= loopA) return;
+    loopOn = !loopOn;
+    renderLoop();
+  };
+  $('loop-clear').onclick = () => { loopA = null; loopB = null; loopOn = false; renderLoop(); };
+
+  const tlLoop = () => {
+    if (!$('bar').hidden && !$('jt').hidden) renderTl();
+    if (loopOn && !paused && !jumping && !loopingBack && inBattle() && loopA != null && loopB != null && loopB > loopA) {
+      const curTick = battleTick();
+      if (curTick != null && curTick >= loopB) {
+        loopingBack = true;
+        jumpTo(loopA)
+          .then(() => { if (inBattle()) setPause(false); })
+          .finally(() => { loopingBack = false; });
+      }
+    }
+    requestAnimationFrame(tlLoop);
+  };
   renderJump();
+  renderLoop();
   requestAnimationFrame(tlLoop);
   // one button: Start combat in prep, Back to prep once a battle runs (or is over)
   let battleOver = false;
@@ -1872,7 +2304,7 @@ async function main() {
   sb.bench = () => bench.map((u) => (u ? u.chessId : null));
   sb.wave = () => JSON.parse(JSON.stringify(wave));
   // (tests: the variant picker — the round's variants, the chosen one and the pick the wave spawns)
-  sb.variants = () => variantsOf(template, !preset && waveId !== W.EMPTY).map((v) => ({ type: v.type, name: variantName(v.type), entries: v.entries.map((e) => e.key) }));
+  sb.variants = () => variantsOf(template, !preset && waveId !== W.EMPTY && waveId !== DUMMY_WAVE).map((v) => ({ type: v.type, name: variantName(v.type), entries: v.entries.map((e) => e.key) }));
   sb.variant = () => ({ ...variant, pick: wave.pick ? { type: wave.pick.type, key: wave.pick.key } : null });
   sb.setVariant = pickVariant;
   sb.stageId = mapId;
@@ -1913,6 +2345,278 @@ async function main() {
       done: !!runner?.state?.()?.done,
     };
   };
+  // ---- Render & Overlay strip ---------------------------------------------------------------------------------------
+  const syncRenderControls = () => {
+    for (const b of $('fx-mode').querySelectorAll('button[data-fx]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.fx === renderOpts.officialFx));
+    }
+    for (const b of $('spine-mode').querySelectorAll('button[data-spine]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.spine === renderOpts.spineMode));
+    }
+    for (const b of $('board-mode').querySelectorAll('button[data-board]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.board === renderOpts.boardMode));
+    }
+    $('ov-mounts').setAttribute('aria-pressed', String(renderOpts.mounts));
+    $('ov-coords').setAttribute('aria-pressed', String(renderOpts.tileCoords));
+  };
+  {
+    const st = view.stats?.();
+    if (st) {
+      renderOpts.spineMode = st.spineGpu ? 'gpu' : 'cpu';
+      renderOpts.boardMode = st.board3d?.on ? '3d' : '2d';
+      if (st.officialFx?.available && st.officialFx?.tier) renderOpts.officialFx = st.officialFx.tier;
+    }
+    syncRenderControls();
+  }
+  const refreshRenderStateFromView = () => {
+    const st = view.stats?.();
+    if (st) {
+      renderOpts.spineMode = st.spineGpu ? 'gpu' : 'cpu';
+      renderOpts.boardMode = st.board3d?.on ? '3d' : '2d';
+      if (st.officialFx?.available && st.officialFx?.tier) renderOpts.officialFx = st.officialFx.tier;
+    }
+    const ov = view.debug?.inspect?.getOverlays?.();
+    if (ov) {
+      renderOpts.mounts = !!ov.mounts;
+      renderOpts.tileCoords = !!ov.tileCoords;
+    }
+    syncRenderControls();
+  };
+  $('cam-reset-btn').onclick = () => {
+    view.debug?.inspect?.camera?.reset?.();
+    view.debug?.inspect?.redraw?.();
+    inspector?.refresh?.();
+    showToast('Camera reset', 1200);
+  };
+  $('fx-mode').onclick = (e) => {
+    const b = e.target.closest?.('button[data-fx]');
+    if (!b) return;
+    renderOpts.officialFx = b.dataset.fx;
+    view.setSettings(settings());
+    view.debug?.inspect?.redraw?.();
+    syncRenderControls();
+    inspector?.refresh?.();
+  };
+  $('spine-mode').onclick = (e) => {
+    const b = e.target.closest?.('button[data-spine]');
+    if (!b) return;
+    const mode = b.dataset.spine === 'cpu' ? 'cpu' : 'gpu';
+    const ok = view.debug?.inspect?.setSpineMode?.(mode);
+    if (ok === false) {
+      status(`Spine ${mode.toUpperCase()} mode unavailable.`, true);
+    } else {
+      renderOpts.spineMode = mode;
+      view.debug?.inspect?.redraw?.();
+    }
+    syncRenderControls();
+    inspector?.refresh?.();
+  };
+  $('board-mode').onclick = async (e) => {
+    const b = e.target.closest?.('button[data-board]');
+    if (!b) return;
+    const want = b.dataset.board === '2d' ? '2d' : '3d';
+    const is3d = await view.setBoardMode?.(want);
+    renderOpts.boardMode = is3d ? '3d' : '2d';
+    view.debug?.inspect?.redraw?.();
+    syncRenderControls();
+    inspector?.refresh?.();
+  };
+  $('ov-mounts').onclick = () => {
+    renderOpts.mounts = !renderOpts.mounts;
+    view.debug?.inspect?.setOverlays?.({ mounts: renderOpts.mounts });
+    view.debug?.inspect?.redraw?.();
+    syncRenderControls();
+  };
+  $('ov-coords').onclick = () => {
+    renderOpts.tileCoords = !renderOpts.tileCoords;
+    view.debug?.inspect?.setOverlays?.({ tileCoords: renderOpts.tileCoords });
+    view.debug?.inspect?.redraw?.();
+    syncRenderControls();
+  };
+
+  // ---- 1-click Clean PNG Snapshot -----------------------------------------------------------------------------------
+  const takeCleanSnapshot = async () => {
+    const wasHidden = document.body.classList.contains('sb-hud-hidden');
+    if (!wasHidden) document.body.classList.add('sb-hud-hidden');
+    try {
+      await new Promise((r) => requestAnimationFrame(r));
+      view.debug?.inspect?.redraw?.();
+      if (!view.debug?.inspect?.redraw) {
+        if (view.debug?.board3d) view.debug.board3d.render(view.debug.cam, performance.now() / 1000);
+        view.debug?.app?.renderer?.render(view.debug.app.stage);
+      }
+      const canvases = [...$('field').querySelectorAll('canvas')];
+      const topCanvas = canvases[canvases.length - 1];
+      if (!topCanvas || !topCanvas.width || !topCanvas.height) {
+        status('Snapshot failed: no canvas available.', true);
+        return;
+      }
+      const out = document.createElement('canvas');
+      out.width = topCanvas.width;
+      out.height = topCanvas.height;
+      const ctx2d = out.getContext('2d');
+      ctx2d.fillStyle = getComputedStyle(document.body).backgroundColor || '#0c0f0e';
+      ctx2d.fillRect(0, 0, out.width, out.height);
+      for (const c of canvases) {
+        if (c.width > 0 && c.height > 0) ctx2d.drawImage(c, 0, 0, out.width, out.height);
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = `sandbox-snapshot-${stamp}.png`;
+      const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
+      const url = blob ? URL.createObjectURL(blob) : out.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      if (blob) setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`Saved ${filename}`, 1500);
+    } finally {
+      if (!wasHidden) document.body.classList.remove('sb-hud-hidden');
+    }
+  };
+  $('snap-btn').onclick = () => {
+    takeCleanSnapshot().catch((err) => status(`Snapshot error: ${err?.message || err}`, true));
+  };
+
+  // ---- Scenario Bookmarks (localStorage) & Copy Clean Link ----------------------------------------------------------
+  const BOOKMARKS_KEY = 'sp.dev.sandbox.bookmarks';
+  const loadBookmarks = () => {
+    const list = loadJson(BOOKMARKS_KEY, []);
+    return Array.isArray(list) ? list.filter((b) => b && typeof b.name === 'string' && typeof b.search === 'string') : [];
+  };
+  const saveBookmarks = (list) => {
+    try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(list)); } catch { /* private mode */ }
+  };
+  const renderBookmarks = () => {
+    const list = loadBookmarks();
+    $('bm-count').textContent = String(list.length);
+    $('bm-list').replaceChildren(...list.map((bm) => {
+      const li = document.createElement('li');
+      const info = document.createElement('span');
+      const b = document.createElement('b');
+      b.textContent = bm.name;
+      const sm = document.createElement('small');
+      sm.textContent = bm.summary || bm.search;
+      info.append(b, sm);
+      const acts = document.createElement('span');
+      acts.className = 'sb-nums';
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.textContent = 'Load';
+      loadBtn.onclick = () => { location.search = bm.search; };
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.textContent = 'Del';
+      delBtn.setAttribute('aria-label', `Delete bookmark ${bm.name}`);
+      delBtn.onclick = () => {
+        saveBookmarks(loadBookmarks().filter((x) => x.name !== bm.name));
+        renderBookmarks();
+        status(`Deleted bookmark "${bm.name}".`);
+      };
+      acts.append(loadBtn, delBtn);
+      li.append(info, acts);
+      return li;
+    }));
+    if (!list.length) {
+      const li = document.createElement('li');
+      li.className = 'sb-empty';
+      li.textContent = 'No bookmarks saved yet.';
+      $('bm-list').append(li);
+    }
+  };
+  $('bm-save').onclick = () => {
+    const name = $('bm-name').value.trim();
+    if (!name) {
+      status('Enter a bookmark name first.', true);
+      $('bm-name').focus();
+      return;
+    }
+    sync();
+    const list = loadBookmarks().filter((x) => x.name !== name);
+    list.unshift({
+      name,
+      search: location.search || `?map=${encodeURIComponent(mapId)}`,
+      summary: `${board.length} units · ${waveTitle()}`,
+      savedAt: Date.now(),
+    });
+    saveBookmarks(list);
+    $('bm-name').value = '';
+    renderBookmarks();
+    status(`Bookmark "${name}" saved.`);
+  };
+  $('bm-copy').onclick = async () => {
+    sync();
+    const url = new URL(location.href);
+    url.searchParams.delete('fight');
+    const text = url.toString();
+    try {
+      await navigator.clipboard.writeText(text);
+      status('Clean link copied to clipboard.');
+      showToast('Clean link copied', 1200);
+    } catch {
+      status(`Copy link: ${text}`);
+    }
+  };
+  renderBookmarks();
+
+  // ---- Sandbox Inspector (Contract B <-> sandbox-inspector.js) ------------------------------------------------------
+  const selectUnitByKey = (unitKey) => {
+    if (unitKey == null) return;
+    const str = String(unitKey);
+    if (!runner && str.startsWith('p:')) {
+      const uid = Number(str.slice(2));
+      if (Number.isInteger(uid) && locate(uid)) {
+        ui.unit = uid;
+        ui.target = null;
+        ui.bondOpen = null;
+        renderUi();
+      }
+      return;
+    }
+    const hit = view.debug?.inspect?.listUnits?.()?.find((u) => String(u.key) === str || String(u.id) === str);
+    const v = view.debug?.views?.get?.(unitKey) || view.debug?.views?.get?.(Number(unitKey));
+    const unitInfo = v?.info || (hit ? { id: hit.id, uid: hit.uid, defId: hit.defId, side: hit.side, kind: hit.kind, dir: hit.dir } : null);
+    if (unitInfo) {
+      ui.target = { kind: 'unit', unit: unitInfo, unitId: unitInfo.id ?? hit?.id ?? null, uid: unitInfo.uid ?? hit?.uid ?? null };
+      renderUi();
+    }
+  };
+  try {
+    inspector = createSandboxInspector({
+      view,
+      sb,
+      audio,
+      floatPanel,
+      host: $('sb-inspector-host'),
+      getSelectedUnit: getSelectedUnitInfo,
+      onSelectUnit: selectUnitByKey,
+      onJumpToTick: (tick) => jumpTo(tick),
+      onOpenChange: (open) => {
+        $('inspect-toggle')?.setAttribute('aria-pressed', String(!!open));
+      },
+      onRenderStateChange: refreshRenderStateFromView,
+      isHudHidden: () => document.body.classList.contains('sb-hud-hidden'),
+      isLiveCombat: () => inBattle() && !paused,
+      isPaused: () => paused,
+      onTogglePause: () => {
+        if (inBattle()) setPause(!paused);
+      },
+      getRenderState: () => {
+        const st = view.stats?.();
+        return {
+          officialFx: st?.officialFx?.available && st.officialFx.tier ? st.officialFx.tier : renderOpts.officialFx,
+          spineMode: st ? (st.spineGpu ? 'gpu' : 'cpu') : renderOpts.spineMode,
+          boardMode: st ? (st.board3d?.on ? '3d' : '2d') : renderOpts.boardMode,
+        };
+      },
+    });
+  } catch (e) {
+    console.warn('[sandbox] inspector init failed', e);
+  }
+  $('inspect-toggle').onclick = () => inspector?.toggle?.();
+
   sync();
   renderBonds();
   refreshPicker();
