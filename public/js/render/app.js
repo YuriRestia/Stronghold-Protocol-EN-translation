@@ -2561,14 +2561,15 @@ export async function createFieldView(host, options = {}) {
     }
     const meta = fx.inspectMeta || null;
     const ownerKey = fx.owner ? (fx.owner.id ?? fx.owner.uid ?? null) : null;
-    const nodes = describeEffectNodes(fx);
+    const nodes = describeEffectNodes(fx, ofx.lib);
     let particles = 0;
     for (const n of nodes) particles += n.particles;
+    const alive = !fx.done && fx.state !== 'done';
     return {
       id: fx.id,
-      key: fx.key || null,
-      alive: !!fx.alive,
-      state: fx.state || (fx.alive ? 'play' : 'done'),
+      key: fx.def?.key || fx.handle?.key || fx.key || null,
+      alive,
+      state: fx.state || (alive ? 'play' : 'done'),
       age: Number(fx.age) || 0,
       time: Number(fx.time) || 0,
       spawnedAt: Number.isFinite(fx.spawnedAt) ? fx.spawnedAt : 0,

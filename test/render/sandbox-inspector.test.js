@@ -778,3 +778,89 @@ describe('SpineActor slot mute/solo and inspectTracks/inspectSlots/applyInspectS
     assert.equal(actor.spine.slotContainers[1].visible, true);
   });
 });
+
+describe('view.debug.inspect.listEffects live summary', () => {
+  test('reports def.key, alive state, and state on active Effect instances', async (t) => {
+    const { installFakePixi } = await import('./fakepixi.js');
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const prevPixi = globalThis.PIXI;
+    const fake = installFakePixi();
+    globalThis.document.body = { appendChild() {}, removeChild() {} };
+    globalThis.document.head = { appendChild() {} };
+    globalThis.document.addEventListener = () => {};
+    globalThis.document.removeEventListener = () => {};
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {},
+      devicePixelRatio: 1,
+    };
+    const { P } = fake;
+    P.ShaderSystem = class {};
+    const BaseTiling = P.TilingSprite;
+    P.TilingSprite = class extends BaseTiling {
+      constructor(...a) {
+        super(...a);
+        this.tilePosition = { x: 0, y: 0, set(x = 0, y = x) { this.x = x; this.y = y; } };
+        this.tileScale = { x: 1, y: 1, set(x = 1, y = x) { this.x = x; this.y = y; } };
+      }
+    };
+    class Application {
+      constructor() {
+        const c = globalThis.document.createElement('canvas');
+        c.width = 1280;
+        c.height = 720;
+        c.setAttribute = () => {};
+        c.addEventListener = () => {};
+        c.removeEventListener = () => {};
+        c.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720 });
+        c.remove = () => {};
+        this.view = c;
+        this.stage = new P.Container();
+        this.renderer = { resolution: 1, plugins: {}, resize() {}, reset() {}, render() {} };
+        this.ticker = { started: true, callbacks: [], add(fn) { this.callbacks.push(fn); }, remove() {}, stop() {}, start() {} };
+      }
+      render() {}
+      destroy() {}
+    }
+    P.Application = Application;
+
+    t.after(() => {
+      fake.restore();
+      globalThis.window = prevWin;
+      globalThis.document = prevDoc;
+      globalThis.PIXI = prevPixi;
+    });
+
+    const { createFieldView } = await import('../../public/js/render/app.js');
+    const host = { clientWidth: 1280, clientHeight: 720, appendChild() {} };
+    const view = await createFieldView(host, {
+      board: '2d',
+      settings: { spineGpu: false, officialFx: 'off', quality: 'high' },
+      data: {
+        stage: () => ({ id: 'stage_1', width: 14, height: 10, tiles: [] }),
+        chess: () => null, enemy: () => null, token: () => null, item: () => null, diy: () => null, standIn: () => null, trap: () => null,
+      },
+      assets: {
+        ready: async () => ({ chars: {}, enemies: {}, tokens: {}, items: {}, ui: {} }),
+        local: async () => ({}),
+        onChange: () => () => {},
+        manifest: { chars: {}, enemies: {}, tokens: {}, items: {}, ui: {} },
+        board: () => null, boardShadow: () => null, mountains: () => null,
+      },
+    });
+    t.after(() => view.destroy());
+
+    const def = compileEffect(buildDesc([rootNode([peBehaviour({ _isLoop: 1 })]), psNode(1, 0, { loop: true, rate: 5 })], { key: 'live_cast_fx' }));
+    const fx = new Effect(def, { lite: false });
+    fx.inspectMeta = { sourceId: 1, targetId: 2, role: 'cast' };
+    view.debug.ofx.effects.push(fx);
+
+    const list = view.debug.inspect.listEffects();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].key, 'live_cast_fx');
+    assert.equal(list[0].alive, true);
+    assert.equal(list[0].state, 'play');
+    assert.equal(list[0].role, 'cast');
+  });
+});
