@@ -333,3 +333,23 @@ test('the next cast close ahead keeps the last swing looping (no rest pose betwe
   a.update(1 / 60);
   assert.equal(a.mode, 'base', 'a resting unit is not revived');
 });
+
+test('16-tick atkCast (0.533 s rounded down by 0.33 ms) still matches the hit 17 ticks later without double-play or cancelWindUp', () => {
+  const H = harness();
+  // ai.js startAllyCast: Math.round((16 / 30) * 1000) / 1000 = 0.533, while 'atk' lands at (16 + 1) / 30 = 0.566667
+  const t0 = 1.0;
+  const durRounded = Math.round((16 / 30) * 1000) / 1000;
+  H.queue.push([t0, ['atkCast', 1, durRounded, 9]]);
+  H.queue.push([t0 + 17 / 30, ['atk', 1, 9, 'arts']]);
+  // Prime casts from the upcoming buffer before t0, then render at t0 to trigger windCasts
+  H.look.run(H.interp, t0 - 0.03);
+  H.look.run(H.interp, t0);
+  assert.equal(H.calls.length, 1);
+  assert.equal(H.effects.length, 1, 'castStart plays once at wind-up start');
+  // At strike time, the queued 'atk' has already been matched via cast0.seen & woundUp
+  H.look.run(H.interp, t0 + 17 / 30);
+  assert.equal(H.effects.length, 1, 'no duplicate castStart on the hit');
+  // Past due + CAST_MISS (0.15 s): must NOT call cancelWindUp() because cast0.seen was set
+  H.look.run(H.interp, t0 + durRounded + 0.2);
+  assert.ok(!H.calls.some((c) => c[0] === 'cancel'), 'no premature cancelWindUp()');
+});

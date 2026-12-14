@@ -46,6 +46,7 @@ import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
 import { FunnelFx } from './funnelfx.js';
 import { MoteFx } from './motefx.js';
+import { TileFx } from './tilefx.js';
 import { YuWall, YU_WALL_SOURCE } from './yuwall.js';
 import { formModes } from './talents.js';
 import { shotOf, CHAIN_RELAYS } from './skills.js';
@@ -394,8 +395,12 @@ export class FxWiring {
    */
   constructor(ofx, opts = {}) {
     this.ofx = ofx;
-    // (fork) chained effects (OnPlayEmitter / OnFinishEmitter) of an effect on a unit play that unit's outfit twins
-    if (ofx && typeof ofx === 'object') ofx.remap = (k, owner) => this.skinKey(k, owner);
+    // (fork) chained effects (OnPlayEmitter / OnFinishEmitter) of an effect on a unit play that unit's outfit twins,
+    // and only children listed in BODY_SCALED_FX inherit a unit's body scaling ratio.
+    if (ofx && typeof ofx === 'object') {
+      ofx.remap = (k, owner) => this.skinKey(k, owner);
+      ofx.bodyScaleOf = (k) => (bodyScaled(lc(k)) ? BODY_FX_SCALE : 1);
+    }
     this.opts = opts;
     this.idx = null;
     this.flights = new Set();     // projectile flights in the air
@@ -420,6 +425,7 @@ export class FxWiring {
     this.talents = new TalentFx(this);
     this.funnels = new FunnelFx(this);
     this.motes = new MoteFx(this);   // (fork) 魔王's orbiting 「微尘」 (render/vfx/motefx.js)
+    this.tiles = new TileFx(this);   // (fork) an ability's effects on field tiles: 圣聆初雪's snow (render/vfx/tilefx.js)
   }
 
   get index() { return this.idx; }
@@ -534,8 +540,16 @@ export class FxWiring {
    */
   _twin(k, v) {
     const suf = this.outfitOf(v);
-    if (!suf) return null;
     const pairs = this.idx.skinPairs;
+    if (!suf) {
+      // (fork, 2026-12-13) a summon with no look of its own plays the pairs of its summoner's outfit: the outfit's
+      // skinpack pairs its summons' effects too — 圣聆初雪's 曙光祝颂 pairs her frozen gate's (token_10058_sbell2_icetgt)
+      // sbell2_tile_frozen / _defrost [src: index.json skinPairs char_1046_sbell2@ambiencesynesthesia#8]; only those
+      // explicit pairs, never the suffix rule
+      const s = pairs && v?.info?.summonerId != null ? this.view(v.info.summonerId) : null;
+      const m = s?.info?.model;
+      return typeof m === 'string' && m.includes('@') ? pairs[m.toLowerCase()]?.[k] || null : null;
+    }
     if (pairs) {
       const m = v?.info?.model;
       const own = typeof m === 'string' && m.includes('@') ? pairs[m.toLowerCase()]?.[k] : null;
@@ -612,6 +626,7 @@ export class FxWiring {
     for (const k of this.talents.keys(views)) keys.add(k);
     for (const k of this.funnels.keys(views)) keys.add(k);   // the 驭械术士's floating units (render/vfx/funnelfx.js)
     for (const k of this.motes.keys(views)) keys.add(k);     // (fork) 魔王's orbiting motes (render/vfx/motefx.js)
+    for (const k of this.tiles.keys(views)) keys.add(k);     // (fork) the tile effects (render/vfx/tilefx.js)
     // (fork) the worn outfits' twins of those keys (skinKey)
     if (this.idx?.skinFx) {
       const worn = new Map();   // one view per outfit (_twin reads its model)
@@ -1039,7 +1054,14 @@ export class FxWiring {
           // would otherwise never end (known once loaded: decided when the time comes)
           if (h) {
             const loopRow = !e.oneshot;
-            setTimeout0(this.ofx, { stop: () => { if (loopRow || this.ofx.lib.def(h.key)?.isLoop) h.stop({ cast: true }); } }, phase === 'start' && info.left > 0 ? Math.min(3, info.left) : CAST_LOOP_S, true);
+            const stopAfter = (phase === 'start' || phase === 'strike') && info.left > 0
+              ? Math.min(3, info.left)
+              : CAST_LOOP_S;
+            setTimeout0(this.ofx, {
+              stop: () => {
+                if (loopRow || this.ofx.lib.def(h.key)?.isLoop) h.stop({ cast: true });
+              },
+            }, stopAfter, true);
           }
         }
       }
@@ -1230,9 +1252,10 @@ export class FxWiring {
     const iv = Number(src.atkInterval);
     const lead = phase === 'all' ? (Number.isFinite(sl) ? Math.max(0, sl) : Math.min(UNWOUND_LEAD, iv > 0 ? iv : UNWOUND_LEAD)) : 0;
     const speed = this.abilitySpeed(src);
-    if (a) this._casts(a, src, tgt, phase, { owner: !again, lead, speed });
+    const left = phase === 'strike' ? (src.actor?.windStrikeLeft || 0) : 0;
+    if (a) this._casts(a, src, tgt, phase, { owner: !again, lead, speed, left });
     if (sk) {
-      this.skills.casts(sk, src, tgt, phase, { owner: !again, lead, speed });
+      this.skills.casts(sk, src, tgt, phase, { owner: !again, lead, speed, left });
       if (!again) { this.skills.attacked(sk); this.skills.attackLine(sk.U, src, tgt); }
     }
     if (!again) this.attackN.set(id, nth + 1);
@@ -2007,6 +2030,7 @@ export class FxWiring {
     this.talents.release(v);
     this.funnels.release(v);
     this.motes.release(v);
+    this.tiles.release(v);
   }
 
   /** b.ev ['skill', id, on] (SkillFx.skill): true when the official layer shows the skill (no procedural burst / aura). */
@@ -2032,6 +2056,7 @@ export class FxWiring {
     this.talents.sync(list);
     this.funnels.sync(list);
     this.motes.sync(list);
+    this.tiles.sync(list);
   }
 
   /**
@@ -2046,7 +2071,9 @@ export class FxWiring {
     const f = this.funnels.simFx(kind, x, y, extra);
     const burst = kind === 'burst' && this.burst(extra);
     const once = this.genericFx(kind, extra);
-    return this.skills.simFx(kind, x, y, extra) || t || f || burst || once;
+    // (fork) 圣聆初雪's 'snow' (a layer laid): the tiles' own ground effects show it (render/vfx/tilefx.js)
+    const snow = kind === 'snow' && this.tiles.claims(extra);
+    return this.skills.simFx(kind, x, y, extra) || t || f || burst || once || snow;
   }
 
   /** b.ev 'die': the unit's own death effect or the generic one. */
@@ -2133,6 +2160,7 @@ export class FxWiring {
     this.talents.clear();
     this.funnels.clear();
     this.motes.clear();
+    this.tiles.clear();
     this.forms.clear();
     this.lastTargets.clear();
     this.lastBlow.clear();

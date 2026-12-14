@@ -531,6 +531,21 @@ history and the open points: DESIGN §32.14.25.
   over, or on the enemy's death or leak. An enemy in a form whose name is one of its modes' attacks in that
   mode and plays that mode's copies of its skills. A summon's skill — its record's, else the only one its unit has —
   plays like an operator's.
+- **Tile effects** (fork, 2026-12-13, `tilefx.js TileFx`, owned by the wiring): an AttachListenerToTileAbility puts a
+  listener on each tile it casts on and plays there the effect of the highest `_effectSettings` row whose
+  `castedTimeThreshold` the tile's cast count reached, replacing the previous row's (`_dontCreateNewEffectWhenCastedTimesSame`:
+  the same key is not started again), until the listener goes. index.json lists those keys only as the talent's
+  `unclassified` effects, so `TILE_STACK_FX` transcribes the table. 圣聆初雪's T1 无垠的雪景 (node SnowAccumulation): 1 积雪
+  layer → `sbell2_ground_01`, 2–4 → `sbell2_ground_02`, 5 → `sbell2_ground_03`, looping on the tile's centre at the board's
+  height, her outfit's twins through skinKey [src: official CN charpack/char_1046_sbell2.ab SnowAccumulation
+  `_effectSettings`]. A standing crate (`trap_1105_accrate`) has `_rewriteTileHeightType` 0, so `Tile.RefreshTileOptionsViaToken` skips `_rewriteHeight` (`0.4`) and snow stays at ground height (`0`, FollowTileHeight) [src: official GameAssembly.dll Tile.RefreshTileOptionsViaToken 0x91ba22, FollowTileHeight._UpdateHeight 0x12b6000, pkgrps/btl_pfb_tokens_4.ab trap_1105_accrate TokenMode]. Live opaque `DeviceView` boxes (including crates) are written into `OfficialFx`'s depth pre-pass (`deviceBoxTriangles` alongside the 3D scene depth, or `heightfield(..., boxes)` in 2D), so `ZTest LessEqual` occludes ground snow behind standing crates and reveals it when a crate breaks; when the 3D board is active, `OfficialFx.setSceneDepth` uploads `BoardScene.depthGeometry()` (all visible static opaque `scene*`, `board`, `raised`, `platforms`, `blowers`, `props`, and `crates` meshes, excluding `blend`, `cutout`, water, and decals) and `FxGL.depthPrepass` draws it with `POLYGON_OFFSET_FILL` so props (umbrellas, cypress trees, raised bench bevels) occlude ground effects pixel-exact against Three.js without per-tile box artifacts or shifting prep-piece heights (`TILE_H.bench`). The sim lays no snow on a 射击台, which
+  rewrites its tile to high ground, outside the ability's low-ground `_tileOptions` (kit `snowable`). The counts come from b.snap `tiles` (sim `snapshot.js tileStackView`: the kit's per-tile layers), so
+  a tile's effect goes when an enemy leaving it clears the snow, S2's spread and the frozen gate take theirs, and all go
+  with her. Her kit's 'snow' fx (a layer laid) gives way to them (`claims`): before, no layer drew the snow on the tiles,
+  only the procedural 3 s pale zone at her feet. With 官方特效 off: that zone, as before. A summon with no look of its
+  own plays its summoner's outfit pairs (`wiring.js _twin` by UnitInfo `summonerId`; index.json `skinPairs` only, never
+  the suffix rule): her frozen gate (`token_10058_sbell2_icetgt`) shows `sbell2_tile_frozen_ambiencesynesthesia#8` in her
+  outfit [src: index.json skinPairs char_1046_sbell2@ambiencesynesthesia#8]; before, it showed the default ice.
 - **Lock lines** (fork, 2026-11-27, `skills.js LOCK_LINES`, `skillfx.js _lockLines`): a LockTargetAbility's
   `_lineEffect` (official client dump: LockTargetAbility `_buff`, `_lineEffect`, `m_lineRenderers`; index.json lists it
   as the ability's `unclassified` effect) is drawn through the HitPoints of the units one src has locked — the carriers

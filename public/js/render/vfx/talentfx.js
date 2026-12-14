@@ -157,7 +157,9 @@ export class TalentFx {
         // (rows a b.snap fxs row holds — on other units, a state the sim signals, an unmapped row of such a buff: targetRows)
         const hasTargets = all.some((b) => b.plan?.targets?.length || b.plan?.state?.length
           || b.plan?.unmapped?.some((e) => e.buff && stateRow(e.buff, e.key)));
-        if (binds.length || FX_LAYERS[key] || hasTargets) {
+        const hasBuffHits = key ? Object.values(this.w.idx?.units?.[key]?.talents || {})
+          .some((t) => Array.isArray(t?.uses) && t.uses.some((u) => u && (u.role === 'hit' || u.role === 'trigger'))) : false;
+        if (binds.length || FX_LAYERS[key] || hasTargets || hasBuffHits) {
           U = {
             id, key, v, binds, binds0: all, rec, standing: false, born: false,
             loops: new Map(),   // `${key}|${at}` → { h, e }
@@ -376,6 +378,18 @@ export class TalentFx {
         for (const a of b.plan.attacks) {
           for (const e of uniq([...a.cast, ...a.range])) if (this._play(e, U.v, { toward: tgt || undefined })) drew = true;
           if (tgt) for (const e of uniq(a.hit[0] || [])) if (this._play(e, tgt, { flipFrom: U.v })) drew = true;
+        }
+      }
+      return drew;
+    }
+    // (fork) 圣聆初雪 T2 death-save ('blessing', chess_char_6_02-sbell2.js): passive buff sbell2_t2[escape_dead]
+    // plays its ON_BUFF_FINISH effect (sbell2_revive) when the fatal blow is prevented [src: official index.json
+    // char_1046_sbell2.talents['2']].
+    if (kind === 'blessing') {
+      for (const b of U.binds) {
+        if (b.source !== 'talent' || !this._modeOk(U, b, true)) continue;
+        for (const e of uniq(b.plan?.end || [])) {
+          if (this._play(e, U.v, { holdS: TRIGGER_HOLD_S })) drew = true;
         }
       }
       return drew;
@@ -640,10 +654,10 @@ export class TalentFx {
   }
 
   /**
-   * (fork) The rows of `v`'s talents and abilities whose `buff` is the client template `buff`, whatever their place in
-   * the plan: what a 'dmg' event's hint [template, src = v] plays on its target (sim attack/health.js pushHitFx — a
-   * template's CreateEffect on MODIFIER_TARGET, which index v3 writes as a use on the owner: 克莱门莎's
-   * clemnt_t1[dice_damage] → clemnt_talent_hit_01). Cached per unit and buff.
+   * (fork) The rows of `v`'s talents and abilities whose template matches `buff` (checking the innermost `→ template`
+   * step in `from`, else the outer `buff`), whatever their place in the plan: what a 'dmg' event's hint [template, src = v]
+   * plays on its target (sim attack/health.js pushHitFx — e.g. clemnt_t1[dice_damage] → clemnt_talent_hit_01, or
+   * child-node tile listeners like sbell2_t1[enemy_enter] → sbell2_t1[s2_dot]). Cached per unit and buff.
    */
   buffRows(v, buff) {
     const U = this.of(v);
@@ -651,14 +665,25 @@ export class TalentFx {
     const memo = U.buffRows || (U.buffRows = new Map());
     if (memo.has(buff)) return memo.get(buff);
     const out = [];
-    const add = (e) => { if (e && e.buff === buff && e.key && !out.some((x) => x.key === e.key)) out.push(e); };
+    const add = (e) => {
+      if (e && innerTemplate(e) === buff && e.key && !out.some((x) => x.key === e.key)) out.push(e);
+    };
     for (const b of U.binds0 || U.binds) {
       const p = b.plan;
       if (!p) continue;
       for (const list of [p.state, p.targets, p.start, p.loop, p.end, p.trigger, p.unmapped]) for (const e of list || []) add(e);
       for (const g of p.each?.hit || []) for (const e of g || []) add(e);
     }
-    if (!out.length) for (const e of this._childRows(U, buff)) add(e);
+    if (!out.length) {
+      for (const [name, t] of Object.entries(this.w.idx?.units?.[U.key]?.talents || {})) {
+        const uses = (Array.isArray(t?.uses) ? t.uses : []).filter((u) => u && innerTemplate(u) === buff);
+        if (!uses.length) continue;
+        const p = planUses(this.w.idx, emptyPlan(U.key, name), uses, { mode: null, abilities: t.abilities });
+        for (const e of [...p.state, ...p.targets, ...p.start, ...p.loop, ...p.unmapped, ...p.trigger, ...(p.each?.hit || []).flat()]) {
+          add(e);
+        }
+      }
+    }
     memo.set(buff, out);
     return out;
   }
@@ -673,11 +698,25 @@ export class TalentFx {
       // (fork) and the rows a b.snap fxs row can hold (targetRows: an unbindable binding's state rows — OpFor: BlackCloud's
       // ammo glow): unloaded, their first particles drew untextured (black shards)
       for (const b of U.binds0 || []) for (const e of [...(b.plan?.state || []), ...(b.plan?.unmapped || [])]) if (e?.buff && e.key && stateRow(e.buff, e.key)) out.add(e.key);
+      // Child-node talent hit/trigger uses (e.g. SnowAccumulation sbell2_buff_01_hit_01/02) are resolved via buffRows
+      for (const t of Object.values(this.w.idx?.units?.[U.key]?.talents || {})) {
+        for (const u of t?.uses || []) {
+          if ((u?.role === 'hit' || u?.role === 'trigger') && Array.isArray(u.keys)) {
+            for (const k of u.keys) if (typeof k === 'string') out.add(k);
+          }
+        }
+      }
       if (FX_SHIELDS[U.key]) out.add(FX_SHIELDS[U.key]);
       for (const k of layerKeysOf(U.key)) out.add(k);
     }
     return [...out];
   }
+}
+
+/** Innermost template key in a use's `from` chain (`'A → template B → template C'` → `'C'`), else its outer `buff`. */
+function innerTemplate(e) {
+  const m = /→\s*template\s+([^\s→]+)\s*$/.exec(String(e?.from || ''));
+  return m ? m[1] : (e?.buff ?? null);
 }
 
 export { nodeUses };

@@ -76,8 +76,41 @@ export function unityViewProj(cam, W, H, near, far, out = mat4()) {
 }
 const _vpb = mat4();
 
-/** Board heightfield triangles (tile tops + the walls of raised tiles) for the depth pre-pass. */
-export function heightfield(heightAt, rows = 19, cols = 21, bias = 0.02) {
+/**
+ * 5-face (top + 4 sides) board-space triangles for live opaque device boxes (crates) in the OfficialFx depth pre-pass.
+ * Opaque dynamic devices render on the 3D board canvas below Pixi, so adding their volumes lets ZTest LessEqual effects
+ * (such as ground snow) occlude cleanly behind standing crates until destroyed.
+ */
+export function deviceBoxTriangles(boxes, bias = 0) {
+  if (!Array.isArray(boxes) || !boxes.length) return new Float32Array(0);
+  const out = [];
+  const quad = (a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (const box of boxes) {
+    if (!box) continue;
+    const x = Number(box.x);
+    const y = Number(box.y);
+    const zBase = Number.isFinite(Number(box.z)) ? Number(box.z) : 0;
+    const size = Number(box.size);
+    const height = Number(box.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(size > 0) || !(height > 0)) continue;
+    const a = size / 2;
+    const z0 = zBase - bias;
+    const z1 = zBase + height - bias;
+    if (z1 <= z0) continue;
+    quad([x - a, y - a, z1], [x + a, y - a, z1], [x + a, y + a, z1], [x - a, y + a, z1]);
+    quad([x - a, y - a, z0], [x + a, y - a, z0], [x + a, y - a, z1], [x - a, y - a, z1]);
+    quad([x - a, y + a, z0], [x + a, y + a, z0], [x + a, y + a, z1], [x - a, y + a, z1]);
+    quad([x - a, y - a, z0], [x - a, y + a, z0], [x - a, y + a, z1], [x - a, y - a, z1]);
+    quad([x + a, y - a, z0], [x + a, y + a, z0], [x + a, y + a, z1], [x + a, y - a, z1]);
+  }
+  return new Float32Array(out);
+}
+
+/**
+ * Board heightfield triangles (tile tops, raised-tile walls, and optional live opaque device boxes)
+ * for the OfficialFx depth pre-pass fallback when no 3D board scene mesh is active.
+ */
+export function heightfield(heightAt, rows = 19, cols = 21, bias = 0.02, boxes = null) {
   const out = [];
   const h = (r, c) => (r < 0 || c < 0 || r >= rows || c >= cols ? 0 : Math.max(0, Number(heightAt(r, c)) || 0));
   const quad = (a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
@@ -94,7 +127,12 @@ export function heightfield(heightAt, rows = 19, cols = 21, bias = 0.02) {
       else quad([c + 0.5, r - 0.5, zn], [c + 0.5, r + 0.5, zn], [c + 0.5, r + 0.5, z], [c + 0.5, r - 0.5, z]);
     }
   }
-  return new Float32Array(out);
+  const boxTris = deviceBoxTriangles(boxes, bias);
+  if (!boxTris.length) return new Float32Array(out);
+  const merged = new Float32Array(out.length + boxTris.length);
+  merged.set(out, 0);
+  merged.set(boxTris, out.length);
+  return merged;
 }
 
 /**
@@ -137,6 +175,7 @@ export class OfficialFx {
     this.effects = [];
     this.pending = [];
     this.remap = null;         // (fork) (key, owner) → the key an owner's chained effects play (FxWiring: its outfit twin)
+    this.bodyScaleOf = null;   // (fork) (key) → scale factor for chained effects that inherit unit body size
     this.time = 0;
     this.frameNo = 0;
     this.prepared = -1;
@@ -148,6 +187,8 @@ export class OfficialFx {
     this.particles = 0;
     this.dropped = 0;
     this.hfSig = null;
+    this.sceneDepthSig = null;
+    this._sceneDepth = null;
     this.paused = false;
     this.vpB = mat4(); this.vpU = mat4();
     this.camU = [0, 0, 0];
@@ -391,11 +432,27 @@ export class OfficialFx {
     return bucket.items;
   }
 
-  /** The board's heights for the ZTest materials' depth pre-pass (rebuilt when they change). */
-  setGround(heightAt, sig) {
+  /** Indexed opaque 3D board/scene mesh for the ZTest materials' depth pre-pass (rebuilt when sig changes). */
+  setSceneDepth(geom, sig) {
+    if (sig !== undefined && sig === this.sceneDepthSig) return;
+    this.sceneDepthSig = sig;
+    this._sceneDepth = geom && geom.position && geom.index?.length ? geom : null;
+    if (this.glr) this.glr.setSceneDepth(this._sceneDepth?.position || null, this._sceneDepth?.index || null);
+  }
+
+  /** Dynamic opaque device boxes (crates) drawn in addition to the static 3D scene depth mesh. */
+  setDynamicBoxes(boxes, sig) {
     if (sig !== undefined && sig === this.hfSig) return;
     this.hfSig = sig;
-    this._hf = heightfield(heightAt);
+    this._hf = boxes && boxes.length ? deviceBoxTriangles(boxes, 0) : new Float32Array(0);
+    if (this.glr) this.glr.setHeightfield(this._hf);
+  }
+
+  /** Procedural board heightfield and live device boxes for the 2D fallback depth pre-pass (rebuilt when sig changes). */
+  setGround(heightAt, sig, boxes = null) {
+    if (sig !== undefined && sig === this.hfSig) return;
+    this.hfSig = sig;
+    this._hf = heightfield(heightAt, 19, 21, 0.02, boxes);
     if (this.glr) this.glr.setHeightfield(this._hf);
   }
 
@@ -472,6 +529,7 @@ export class OfficialFx {
       if (!gl || renderer.context?.webGLVersion !== 2) { this.unsupported = true; return; }
       try {
         this.glr = new FxGL(gl, this.lib);
+        if (this._sceneDepth) this.glr.setSceneDepth(this._sceneDepth.position, this._sceneDepth.index);
         if (this._hf) this.glr.setHeightfield(this._hf);
       } catch (err) { console.warn('[fx] renderer unavailable', err); this.unsupported = true; return; }
     }
@@ -571,7 +629,19 @@ export class FxHandle {
     // own spawn location (the wiring's track places it: wiring.js playOn) [src: official GameAssembly.dll (CN client of
     // 2026-11-24) OnPlayEmitter._DoEmit 0x12BECE0: `cmp byte [rbx+0x33]` (_useSourceEffectPos) → false:
     // BattleController.CreateEffect on Behaviour.get_owner; true: the source transform's localPosition, FixedPosition]
-    const emit = (e) => { for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, { ...own, srcPos: !!e.srcPos }); if (c) this.children.push(c); } };
+    const emit = (e) => {
+      for (const k of e.keys) {
+        if (k === def.key) continue;
+        const tk = twin(k);
+        let args = this.placeArgs;
+        if (args && args.bodyScale && typeof s.bodyScaleOf === 'function') {
+          const bs = s.bodyScaleOf(tk);
+          args = bs && bs !== 1 ? { ...args, bodyScale: bs } : { ...args, bodyScale: undefined };
+        }
+        const c = s.spawn(tk, args, { ...own, srcPos: !!e.srcPos });
+        if (c) this.children.push(c);
+      }
+    };
     // (a parent already stopped by then starts nothing: its loops' children would outlive it)
     const onPlay = () => { for (const e of def.onPlay) { if (e.delay > 0) fx.after(e.delay, (f) => { if (f.state === 'play') emit(e); }); else emit(e); } };
     if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();

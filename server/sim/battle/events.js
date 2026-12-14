@@ -5,7 +5,7 @@
 import { bondTimerView } from '../content/bonds/timers.js';
 import { EVENT_BUFFER_CAP } from '../constants.js';
 import { elementView } from '../attack.js';
-import { unitInfo, snapshotUnits, ammoView, wolfView, negView, moteView, coinView, statusView, shieldView, mysticView, layerView, chargeView, fxStateView } from '../snapshot.js';
+import { unitInfo, snapshotUnits, ammoView, wolfView, negView, moteView, tileStackView, coinView, statusView, shieldView, mysticView, layerView, chargeView, fxStateView } from '../snapshot.js';
 
 export class BattleEvents {
   fx(kind, params = {}) {
@@ -139,6 +139,9 @@ export class BattleEvents {
    *         count + next expiry in simulation seconds; omitted when no declared effect is active.
    *   motes: [[id, count, wide]] — the orbiting 「微尘」 of a unit (snapshot.js moteView; 魔王's T1 过往尘埃): how many
    *         still circle her and whether S2's wider radius is up (display only: render/motes.js draws them);
+   *   tiles: [[id, [[row, col, n], …]]] — (fork) the stacks a unit's ability keeps on field tiles (snapshot.js
+   *         tileStackView; 圣聆初雪's 积雪 layers per tile): render/vfx/tilefx.js plays the official ground effect of
+   *         each tile's layer count (display only);
    *   stand: [[id, until]] — when each enemy's attack recovery ends (atkStandUntil; alive, deployed, visible, not
    *         feared or stunned) — display metadata (render/interp.js holds the position until then);
    *   standCut: [[id, at]] — the latest time each listed enemy's recovery was cut or ignored (_cutAttackStand), the
@@ -150,7 +153,7 @@ export class BattleEvents {
    *         fill 0..1 of the 450 points, active 1 while Fever runs;
    *   face: [[id, ±1]] — a scripted horizontal sign (心虚设计师, mem.publishFacing): the model turns with the front
    *         cut while it stands. Display only; the nine-field tuples and the golden canon omit it.
-   * ammo / wolves / neg / motes / st / sh / energy / layers / charges / stand / standCut / notes / fever / face are display
+   * ammo / wolves / neg / motes / tiles / st / sh / energy / layers / charges / stand / standCut / notes / fever / face are display
    * only: no sim state reads them, and the nine-field unit tuples are unchanged. bondTimers is also display only (golden
    * canon excludes it).
    */
@@ -209,6 +212,8 @@ export class BattleEvents {
       if (sv) for (const row of sv) (st || (st = [])).push([u.id, ...row]);
       const mo = moteView(u);
       if (mo) (motes || (motes = [])).push([u.id, mo[0], mo[1]]);
+      const ts = tileStackView(u);
+      if (ts) (snap.tiles || (snap.tiles = [])).push([u.id, ts]);
       const purse = coinView(u);
       if (purse) (snap.coins || (snap.coins = [])).push([u.id, ...purse]);
       const en = mysticView(u);

@@ -367,6 +367,9 @@ export async function createFieldView(host, options = {}) {
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
   let frozen = false;
+  let manualRender = false;
+  let manualNow = 0;
+  let manualTargetT = null;
   // (fork) setLocalFeed({ oneClock }) (the dev sandbox): while it plays too, units step by the battle time the effects
   // stepped, not frame time × the estimated rate (which drifted from it at 0.1×: Dev 129's finding 6)
   let oneClock = false;
@@ -514,6 +517,30 @@ export async function createFieldView(host, options = {}) {
   function syncOfficialFx() {
     ofx.setTier(board3d ? resolveOfficialFx(settings.officialFx, ofx.available) : 'off');
   }
+  /** Keep the effects depth pre-pass synced with the opaque 3D board mesh (or 2D heightfield) and live device boxes. */
+  function syncFxGround() {
+    const boxes = [];
+    const parts = [];
+    for (const v of views.values()) {
+      if (v.info?.kind !== 'device' || v.alive === false || v.destroyed) continue;
+      const spec = v.box?.spec || v.spec;
+      if (!(spec?.size > 0 && spec?.height > 0)) continue;
+      const z = Number.isFinite(v.z) ? v.z : heightAt(Math.round(v.y), Math.round(v.x));
+      boxes.push({ x: v.x, y: v.y, z, size: spec.size, height: spec.height });
+      parts.push(
+        `${Math.round(v.x * 100)},${Math.round(v.y * 100)},${Math.round(z * 100)},${Math.round(spec.size * 1000)},${Math.round(spec.height * 1000)}`
+      );
+    }
+    const boxSig = parts.join(';');
+    const depthGeom = board3d?.depthGeometry?.();
+    if (depthGeom) {
+      ofx.setSceneDepth(depthGeom, `3d|${depthGeom.version}`);
+      ofx.setDynamicBoxes(boxes, `boxes|${boxSig}`);
+      return;
+    }
+    ofx.setSceneDepth(null, 'none');
+    ofx.setGround(heightAt, `2d|${stageRec?.id ?? ''}|${boxSig}`, boxes.length ? boxes : null);
+  }
   // (fork) the effects' index (455 KB on the wire, 8.9 MB to parse) after the board and the operators on screen: a battle
   // that starts first waits for it itself (wiring.begin)
   // (fork) A field that is already in its battle when they come in (a page opened straight into a fight — the dev sandbox,
@@ -524,7 +551,7 @@ export async function createFieldView(host, options = {}) {
     if (destroyed || !ok) return;
     syncOfficialFx();
     if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) {
-      ofx.setGround(heightAt, stageRec?.id ?? null);
+      syncFxGround();
       wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
     } else loadLater(() => (destroyed ? null : wiring.ready()));
   }, () => {});
@@ -566,7 +593,10 @@ export async function createFieldView(host, options = {}) {
     const id = st && typeof st.id === 'string' ? st.id : '';
     if (!id || !board3d) return;
     needNow(loadScenePack(assets, id)).then((scene) => {
-      if (scene && !destroyed && board3d && stageRec && stageRec.id === id) board3d.setScenePack(id, scene);
+      if (scene && !destroyed && board3d && stageRec && stageRec.id === id) {
+        board3d.setScenePack(id, scene);
+        if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) syncFxGround();
+      }
     }).catch(() => {});
   }
   function enable3d(THREE, pack) {
@@ -1682,7 +1712,7 @@ export async function createFieldView(host, options = {}) {
     // the official effects of this battle's units load now (the prep → battle switch), the board's heights for their
     // depth-tested materials
     if (ofx.active && !battleMeta.prep) {
-      ofx.setGround(heightAt, stageRec?.id ?? null);
+      syncFxGround();
       const coming = roster.map(([key]) => ({ id: `roster:${key}`, info: { id: `roster:${key}`, kind: 'enemy', side: 'enemy', defId: key } }));
       wiring.begin([...infos.values()].map((info) => ({ id: info.id, info })).concat(coming)).catch(() => {});
     }
@@ -2232,7 +2262,7 @@ export async function createFieldView(host, options = {}) {
     sampledMs = 0;   // set again by this frame's stepClipBounds (a frame that skips it subtracts nothing next time)
     if (dtRaw < 0.25) { frameMs = frameMs * 0.9 + dtRaw * 1000 * 0.1; workMs = workMs * 0.9 + workRaw * 0.1; }
     fps = 1000 / Math.max(1, frameMs);
-    adaptLoad(dtRaw);
+    if (!manualRender) adaptLoad(dtRaw);
     vp.width = Math.max(1, host.clientWidth || 1); vp.height = Math.max(1, host.clientHeight || 1);
     clock += dt;
     if ((globalThis.devicePixelRatio || 1) !== lastDpr) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
@@ -2256,7 +2286,14 @@ export async function createFieldView(host, options = {}) {
       tiles.project(cam);
       updateBackdrop(clock);
       if (mode === 'battle') {
-        const renderT = frozen ? frozenStepT() : interp.update(now / 1000);
+        let renderT;
+        if (manualRender && Number.isFinite(manualTargetT)) {
+          const clamped = Number.isFinite(interp.newestT) ? Math.min(manualTargetT, interp.newestT) : manualTargetT;
+          interp.renderT = clamped;
+          renderT = clamped;
+        } else {
+          renderT = frozen ? frozenStepT() : interp.update(now / 1000);
+        }
         if (Number.isFinite(renderT)) {
           processEvents(renderT);
           const justEnded = presentation.update(renderT, interp.newestT, dt);
@@ -2277,7 +2314,7 @@ export async function createFieldView(host, options = {}) {
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
-            if (!presentation.ended) wiring.tick();
+            if (!presentation.ended) { syncFxGround(); wiring.tick(); }
             ofxStep = gdt;
           }
         }
@@ -2434,6 +2471,43 @@ export async function createFieldView(host, options = {}) {
       frozen = !!on;
       if (!frozen) interp.lastNow = NaN;
       return true;
+    },
+    /** (fork, dev) Take over the render loop for deterministic fixed-timestep capture (stops Pixi's rAF ticker). */
+    setManualRender(on) {
+      if (destroyed) return false;
+      const next = !!on;
+      if (next === manualRender) return true;
+      manualRender = next;
+      manualTargetT = null;
+      if (manualRender) {
+        app.ticker.stop();
+        manualNow = performance.now();
+        lastNow = manualNow;
+      } else {
+        lastNow = performance.now();
+        interp.lastNow = NaN;
+        app.ticker.start();
+      }
+      return true;
+    },
+    /** (fork, dev) Advance one deterministic render frame by `realDtSec` (optionally pinning battle renderT) and draw it. */
+    stepRender(realDtSec, targetRenderT = null) {
+      if (destroyed || !manualRender) return null;
+      const stepSec = Math.max(0, Number(realDtSec) || 0);
+      manualNow += stepSec * 1000;
+      manualTargetT = Number.isFinite(targetRenderT) ? targetRenderT : null;
+      try {
+        frameBody(manualNow);
+      } finally {
+        manualTargetT = null;
+      }
+      if (typeof app.render === 'function') app.render();
+      else app.renderer?.render?.(app.stage);
+      return {
+        renderT: interp.renderT,
+        newestT: interp.newestT,
+        clock,
+      };
     },
     setLocalFeed(o) {
       const on = !!(o && o.on);
