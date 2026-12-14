@@ -45,6 +45,9 @@ const VOICE_ID_LANG = 'CN';
  */
 export const VOICE_JP_LANG = 'jp';
 
+/** Operators whose `soundFxVoiceLang` singing variants are planned per dub (CN / JP / EN / KR). */
+const SOUND_FX_VOICE_LANG_UNITS = new Set(['char_1012_skadi2']);
+
 /** Operators whose notes (sim notes.js) carry sounds of their own (the per-note banks of the projectile prefabs). */
 const NOTE_SFX_CHARS = new Set(['char_4182_oblvns']);
 /**
@@ -195,6 +198,17 @@ const FX_SOUND_BANKS = Object.freeze({
     'aglna2Landing|#0': 'battle.ON_ABILITY_START.char_1015_aglna2.attack.6',
     'aglna2Landing|#1': 'battle.ON_ABILITY_START.char_1015_aglna2.attack.7',
     'aglna2Landing|#2': 'battle.ON_ABILITY_START.char_1015_aglna2.attack.9',
+  }),
+  // (fork) 归溟幽灵鲨 (chess_char_5_13-ghost2.js / professions.js installDollkeeper): switching to <替身> ('substitute')
+  // starts ghost2_switch2stand (p_skill_sharpstandborn, AllLowpass_Reverb 5.0 s snapshot hook) and ghost2_standin[switch]
+  // (p_skill_sharpstandspell); returning to <本体> ('swap') starts ghost2_switch2normal (p_skill_sharpborn)
+  // [src: official .cache/gamedata/excel/audio_data.json soundFXBanks & snapshotBanks].
+  char_1023_ghost2: Object.freeze({
+    'substitute|': Object.freeze([
+      'battle.ON_BUFF_START.ghost2_switch2stand',
+      'battle.ON_BUFF_SHOW_EFFECT.ghost2_standin[switch]',
+    ]),
+    'swap|': 'battle.ON_BUFF_START.ghost2_switch2normal',
   }),
 });
 
@@ -1319,7 +1333,24 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
       born: audio.bank(`battle.ON_PROJECTILE_BORN.projectile_chr_${short}`), hit: audio.bank(`battle.ON_PROJECTILE_HIT.projectile_chr_${short}`) } });
     for (const [r, name] of Object.entries(UNIT_SOUND_BANKS[id] || {})) { const p = audio.bank(name); if (p.length) sfx[r] = p; }
     const { roles: u, mix } = unitSounds(audio, sfx, poolRef, soundLeaf);
+    const voiceLangEntries = (bankName) => {
+      if (!SOUND_FX_VOICE_LANG_UNITS.has(id) || typeof audio.voiceLangOf !== 'function') return null;
+      const byLang = audio.voiceLangOf(bankName, id);
+      if (!byLang) return null;
+      const out = {};
+      for (const lang of Object.keys(byLang).sort()) {
+        const paths = byLang[lang];
+        if (!Array.isArray(paths) || !paths.length) continue;
+        const url = soundLeaf(paths);
+        const pool = poolRef(paths);
+        if (url) out[lang] = pool ? { url, pool } : { url };
+      }
+      return Object.keys(out).length ? out : null;
+    };
+    const bornLangs = voiceLangEntries(`battle.ON_UNIT_BORN.${id}`);
+    if (bornLangs) u.bornLangs = bornLangs;
     const skillSfx = {};
+    const skillLangs = {};
     // Per-skill ATTACK / IMPACT sound (audio.mjs assignSkillModeSfx): a skill mode has its own swing and its own hit
     // sound, and neither may play as the unit's normal attack / impact (银灰, 纯烬艾雅法拉). An operator whose every
     // attack belongs to a skill mode has no normal bank at all (司霆惊蛰 — 解放者, she only attacks while a skill runs).
@@ -1392,6 +1423,8 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
         const pool = poolRef(ss);
         if (pool) skillPools[String(i)] = pool;
       }
+      const sLangs = s.skillId ? voiceLangEntries(`battle.ON_SKILL_START.${s.skillId}`) : null;
+      if (sLangs) skillLangs[String(i)] = sLangs;
       const ak = assigned.attacks[String(i)];
       if (ak) {
         attacks[String(i)] = soundLeaf(ak);
@@ -1419,6 +1452,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     if (u.skills && Object.keys(skillGroups).length) u.skillGroups = skillGroups;
     if (primarySkill && skillPools[String(idx[0])]) u.pools = { ...(u.pools || {}), skill: skillPools[String(idx[0])] };
     if (u.skills && Object.keys(skillPools).length) u.skillPools = skillPools;
+    if (Object.keys(skillLangs).length) u.skillLangs = skillLangs;
     if (Object.keys(attacks).length) u.attacks = attacks;
     // (fork) several banks of one moment (FX_SOUND_BANKS, SKILL_MODE_BANKS attackAlso): [{ url, pool?, after? }] of those
     // that exist, each on its bank's pool
