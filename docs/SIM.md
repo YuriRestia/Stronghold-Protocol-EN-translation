@@ -1733,6 +1733,10 @@ Unknown subprofessions fall back to the profession default (test `professions.te
   `wolfView` (伺夜's 狼群: `mem.shadows` of `mem.wolfCapacity`), `negView` (`unit.negFill()`, set by 斩业星熊's T1 业火: the 我执 pool as a
   share of its cap) and `moteView` (`unit.moteRing()`, set by 魔王's T1 过往尘埃: the 「微尘」 still circling her and whether S2's
   旋转半径扩大 is up — `render/motes.js` draws that many sprites of her model's own `C_Eff_Moire_B` region, §client);
+  (fork, 2026-12-13) `tiles: [[id, [[row, col, n], …]]]` (only when non-empty; display only, golden canon excluded) =
+  `tileStackView` (`unit.tileStacks()`, a Map tile key → stacks, set by 圣聆初雪's T1 无垠的雪景: the 积雪 layers of each
+  snowed tile, at most `TILE_STACK_MAX` rows) — `render/vfx/tilefx.js` plays each tile's official ground effect (DESIGN §9
+  "Official battle effects", Tile effects);
   UnitInfo `ammoSkill` marks an ally whose skill is an ammo magazine (DESIGN §8.2).
   `layers: [[id, n]]` and `charges: [[id, stored, max]]` (each only when non-empty; display only, 0.3.0 round 46) =
   `snapshot.js` `layerView` (the sum of a unit's buffs' `shieldHits`: 泥岩's 护盾 layers) and `chargeView` (an ally skill

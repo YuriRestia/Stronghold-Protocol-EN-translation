@@ -129,6 +129,36 @@ describe('FxGL programs', () => {
     assert.equal(del.shaders, 4, "the building one's shaders and the depth pre-pass's");
     assert.equal(del.programs, 2, 'the building one and the depth pre-pass');
   });
+
+  test('depthPrepass draws indexed scene depth + dynamic boxes with POLYGON_OFFSET_FILL and destroy frees scene buffers', () => {
+    const { gl } = fakeGl({ parallel: false });
+    const ops = [];
+    const spying = new Proxy({}, {
+      get: (t, k) => {
+        if (k === 'enable') return (cap) => ops.push(`enable:${cap}`);
+        if (k === 'disable') return (cap) => ops.push(`disable:${cap}`);
+        if (k === 'polygonOffset') return (f, u) => ops.push(`offset:${f},${u}`);
+        if (k === 'drawElements') return (m, c, type) => ops.push(`drawElements:${c}:${type}`);
+        if (k === 'drawArrays') return (m, first, c) => ops.push(`drawArrays:${c}`);
+        if (k === 'deleteBuffer') return () => ops.push('delBuf');
+        if (k === 'deleteVertexArray') return () => ops.push('delVao');
+        return gl[k];
+      },
+    });
+    const r = new FxGL(spying, lib);
+    r.setSceneDepth(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), new Uint16Array([0, 1, 2]));
+    r.setHeightfield(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]));
+    r.depthPrepass(new Float32Array(16));
+    assert.ok(ops.includes('enable:POLYGON_OFFSET_FILL'));
+    assert.ok(ops.includes('offset:1,2'));
+    assert.ok(ops.includes('drawElements:3:UNSIGNED_SHORT'));
+    assert.ok(ops.includes('drawArrays:3'));
+    assert.ok(ops.includes('disable:POLYGON_OFFSET_FILL'));
+    ops.length = 0;
+    r.destroy();
+    assert.equal(ops.filter((x) => x === 'delBuf').length, 7, 'corner/strip/hf/scene VBOs+IBOs');
+    assert.equal(ops.filter((x) => x === 'delVao').length, 4, 'quad/strip/hf/scene VAOs');
+  });
 });
 
 describe('warm-up', () => {

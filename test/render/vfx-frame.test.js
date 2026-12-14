@@ -6,7 +6,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { unityToBoard, boardToUnity, quatEuler, quatRotate, mat4, mat4Point } from '../../public/js/render/vfx/math.js';
-import { boardViewProj, unityViewProj, heightfield } from '../../public/js/render/vfx/system.js';
+import { boardViewProj, unityViewProj, heightfield, deviceBoxTriangles, OfficialFx } from '../../public/js/render/vfx/system.js';
+import { collectDepthGeometry } from '../../public/js/render/board3d/scene.js';
 import { compileClip, sampleClip, clipTime, quatToEuler } from '../../public/js/render/vfx/clips.js';
 import { spawnPoint, mountPoint, spawnKind, mountKind, skinShift } from '../../public/js/render/vfx/mounts.js';
 import { presetCamera, OFFICIAL } from '../../public/js/render/projection.js';
@@ -65,6 +66,71 @@ describe('frames', () => {
     let top = 0;
     for (let i = 2; i < tri.length; i += 3) top = Math.max(top, tri[i]);
     near(top, 0.4, 1e-6);
+  });
+
+  test('heightfield: includes live opaque device boxes for depth occlusion', () => {
+    const tri = heightfield(() => 0, 3, 3, 0.02, [{ x: 1, y: 1, z: 0, size: 1, height: 0.84 }]);
+    // 9 ground tops (2 triangles each) + 5 faces of the standing box (2 triangles each)
+    assert.equal(tri.length / 9, 9 * 2 + 5 * 2);
+    let top = -Infinity;
+    for (let i = 2; i < tri.length; i += 3) top = Math.max(top, tri[i]);
+    near(top, 0.82, 1e-6);
+  });
+
+  test('deviceBoxTriangles: builds 5-face boxes for live opaque devices cleanly', () => {
+    const tri = deviceBoxTriangles([{ x: 2, y: 3, z: 0, size: 1, height: 0.84 }], 0);
+    assert.equal(tri.length / 9, 5 * 2);
+    let top = -Infinity;
+    for (let i = 2; i < tri.length; i += 3) top = Math.max(top, tri[i]);
+    near(top, 0.84, 1e-6);
+    assert.equal(deviceBoxTriangles([]).length, 0);
+  });
+
+  test('collectDepthGeometry: includes opaque scene chunks and static board meshes, skips blend/cutout/water/gates and upgrades past 65535 verts', () => {
+    const attr = (arr) => ({ count: arr.length / 3, array: arr });
+    const idx = (arr) => ({ count: arr.length, array: arr });
+    const mesh = (pos, indices, blend = 'opaque') => ({
+      geometry: { getAttribute: (n) => (n === 'position' ? attr(pos) : null), getIndex: () => (indices ? idx(indices) : null) },
+      material: { userData: { blend } },
+    });
+    const out = collectDepthGeometry({
+      scene0: mesh(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), new Uint16Array([0, 1, 2]), 'opaque'),
+      scene1: mesh(new Float32Array([0, 0, 1, 1, 0, 1, 0, 1, 1]), new Uint16Array([0, 1, 2]), 'cutout'),
+      scene2: mesh(new Float32Array([0, 0, 2, 1, 0, 2, 0, 1, 2]), new Uint16Array([0, 1, 2]), 'blend'),
+      water: mesh(new Float32Array([0, 0, 3, 1, 0, 3, 0, 1, 3]), new Uint16Array([0, 1, 2])),
+      gateStart: mesh(new Float32Array([0, 0, 4, 1, 0, 4, 0, 1, 4]), new Uint16Array([0, 1, 2])),
+      raised: mesh(new Float32Array([2, 2, 0.4, 3, 2, 0.4, 2, 3, 0.4]), null),
+    });
+    assert.ok(out && out.index instanceof Uint16Array);
+    assert.equal(out.position.length, 18, 'only scene0 + raised positions merged');
+    assert.deepEqual([...out.index], [0, 1, 2, 3, 4, 5]);
+
+    const hugePos = new Float32Array(65536 * 3);
+    const hugeOut = collectDepthGeometry({
+      scene0: mesh(hugePos, new Uint32Array([0, 1, 2]), 'opaque'),
+      crates: mesh(new Float32Array([1, 2, 0, 2, 2, 0, 1, 3, 0]), new Uint16Array([0, 1, 2])),
+    });
+    assert.ok(hugeOut.index instanceof Uint32Array, 'upgrades index buffer to Uint32Array when nv > 65535');
+    assert.deepEqual([...hugeOut.index], [0, 1, 2, 65536, 65537, 65538]);
+  });
+
+  test('OfficialFx: setSceneDepth and setDynamicBoxes cache by signature and forward to glr', () => {
+    const calls = [];
+    const fx = new OfficialFx({
+      P: { Container: class {} },
+      renderer: {},
+      cam: () => ({}),
+    });
+    fx.glr = {
+      setSceneDepth: (p, i) => calls.push(['scene', p?.length ?? 0, i?.length ?? 0]),
+      setHeightfield: (t) => calls.push(['hf', t?.length ?? 0]),
+    };
+    const geom = { position: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), index: new Uint16Array([0, 1, 2]) };
+    fx.setSceneDepth(geom, '3d|1');
+    fx.setSceneDepth(geom, '3d|1');
+    fx.setDynamicBoxes([{ x: 1, y: 2, z: 0, size: 1, height: 0.8 }], 'b1');
+    fx.setDynamicBoxes([{ x: 1, y: 2, z: 0, size: 1, height: 0.8 }], 'b1');
+    assert.deepEqual(calls, [['scene', 9, 3], ['hf', 90]]);
   });
 });
 
