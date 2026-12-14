@@ -856,11 +856,10 @@ function unitSounds(audio, sfx, poolRef, leafOf = soundLeaf) {
     roles[r] = leafOf(sfx[r]);
     const m = typeof audio.mixOf === 'function' ? audio.mixOf(sfx[r]) : null;
     if (m) (mix || (mix = {}))[r] = m;
-    if (r === 'attack' || r === 'hit') {
-      const id = poolRef(sfx[r]);
-      if (id) pools[r] = id;
-    } else {
-      // (fork) die / born have no pool reference: their bank's mixer group on its own (attack / hit: in the pool)
+    const id = poolRef(sfx[r]);
+    if (id) pools[r] = id;
+    if (r === 'die' || r === 'born') {
+      // Retain standalone mixer group alongside the pool ref for unpooled fallbacks and prep deployCue.
       const g = audio.groupOf?.(sfx[r]);
       if (g) groups[r] = g;
     }

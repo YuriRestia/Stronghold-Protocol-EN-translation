@@ -207,11 +207,16 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
       const kind = p.kind ?? v.castKind?.(target) ?? (last ? last.kind : 'none');
       if (skip && skip(['atk', id, p.target, kind])) { casts.delete(id); continue; }
       const a = v.actor;
+      const skillOn = upSkill.get(id) === true;
       if (attackClip && a) a.attackVariant = attackClip(v, target, kind, undefined);
-      if (a) a.skillAhead = upSkill.get(id) === true;
+      if (a) a.skillAhead = skillOn;
       if (v.castAttack(p.due - p.start, Math.max(0, from - p.start), kind, target)) {
         p.wound = true;
-        castStart(v, target, kind, a ? { skip: a.windSkip || 0, left: a.windCastLeft || 0 } : {});
+        castStart(v, target, kind, {
+          skip: a?.windSkip || 0,
+          left: a?.windCastLeft || 0,
+          ...(skillOn ? { skillOn: true } : {}),
+        });
       } else casts.delete(id);   // no clip to cast with: the 'atk' plays as it comes (the look-ahead)
     }
   }
