@@ -11,6 +11,8 @@
 // limit's floor), `routes` the BattleSpec routes the spawns index (a captured round's own, then the catalogue routes
 // added spawns picked), `spawns` BattleSpec spawn entries ({ time, enemyKey, routeIndex, count, interval, mods, … }).
 
+import { GEO } from '../../shared/constants.js';
+
 export const PRESETS_KEY = 'sp.dev.sandbox.waves';
 /** The wave a page without `&enemies=` opens (the last normal round). */
 export const DEFAULT_WAVE = 'hard-normal-r13';
@@ -233,6 +235,11 @@ export function generateLiveWave(waves, gd, rng, {
 
   const enemyScale = typeof gd.enemyScale === 'function' ? gd.enemyScale(safeRound) : null;
   const effTime = timeLimit ?? wave.timeLimit ?? (gd.combatTimeLimit?.(safeRound) ?? 180);
+  const rect = effKind === 'unite'
+    ? { ...GEO.UNITE_RECT }
+    : BOSS_KINDS.has(effKind)
+      ? { ...GEO.BOSS_RECT }
+      : { ...GEO.NORMAL_RECT };
   return {
     live: true,
     modeId,
@@ -253,6 +260,7 @@ export function generateLiveWave(waves, gd, rng, {
       stageId: chosenStage,
       bossId: chosenBoss,
       waveId: wave.templateId ?? null,
+      rect,
       timeLimit: effKind === 'boss' || effKind === 'hidden' ? null : effTime,
       spawns,
       routes: wave.routes || [],

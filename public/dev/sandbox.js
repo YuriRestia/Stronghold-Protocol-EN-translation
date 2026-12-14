@@ -442,6 +442,15 @@ async function main() {
   const variantsOf = (template, isRound) => (isRound && template?.kind !== 'unite' && variantKit ? V.variantList(variantKit.waves, variantKit.gd, template.spec.round) : []);
   const firstRound = templates.get(W.DEFAULT_WAVE) ? W.DEFAULT_WAVE : (rounds.find((s) => templates.get(s.name))?.name || [...templates.keys()][0]);
   const onBoss = (t) => W.BOSS_KINDS.has(t?.kind);
+  const onUnite = (t) => t?.kind === 'unite';
+  const camKindOf = (kind) => (W.BOSS_KINDS.has(kind) ? 'boss' : kind === 'unite' ? 'unite' : 'normal');
+  const rectOf = (t) => (t?.spec?.rect && Number.isFinite(t.spec.rect.c1)
+    ? { ...t.spec.rect }
+    : onUnite(t)
+      ? { ...GEO.UNITE_RECT }
+      : onBoss(t)
+        ? { ...GEO.BOSS_RECT }
+        : { ...GEO.NORMAL_RECT });
   const catalogueOf = (t) => {
     const base = [...templates.values(), ...(t ? [t] : [])].filter((x) => x && onBoss(x) === onBoss(t) && (x.kind === 'unite') === (t?.kind === 'unite'));
     const list = W.routeCatalogue(base, t.spec.stageId);
@@ -1543,7 +1552,18 @@ async function main() {
     if (live) { live = null; renderBonds(); }
     view.setLocalFeed({ on: false });
     view.setPrep(prepState(), { editable: true, canPlace });
-    view.setCamera('prep', { rect: { ...template.spec.rect }, side: 'L', instant: true, preserveTransform: true });
+    const r = rectOf(template);
+    if (onUnite(template)) {
+      view.setCamera('unite', {
+        rect: { ...r, r0: Math.min(r.r0, GEO.HAND_ROW) },
+        side: 'L',
+        fit: true,
+        instant: true,
+        preserveTransform: true,
+      });
+    } else {
+      view.setCamera('prep', { rect: r, side: 'L', instant: true, preserveTransform: true });
+    }
     drawPinnedRanges(privOf());
     $('fight').disabled = false;
     setFightButton();
@@ -1592,8 +1612,9 @@ async function main() {
   let camLayer = 'ALL';
   const setCamLayer = (k, move = true) => {
     camLayer = k;
-    if (move && battleField && onBoss(template)) view.setCamera('boss', layerCamera(battleField, k, 'L'));
-    $('cam-row').hidden = !(runner && battleField && onBoss(template));
+    const split = !!(battleField && (W.BOSS_KINDS.has(battleField.kind) || battleField.kind === 'unite'));
+    if (move && split) view.setCamera(camKindOf(battleField.kind), layerCamera(battleField, k, 'L'));
+    $('cam-row').hidden = !(runner && split);
     for (const [id, key] of [['cam-L', 'L'], ['cam-ALL', 'ALL'], ['cam-R', 'R']]) $(id).setAttribute('aria-pressed', String(camLayer === key));
   };
   $('cam-L').onclick = () => setCamLayer('L');
@@ -2098,7 +2119,7 @@ async function main() {
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
       view.enterBattle(field);
-      view.setCamera(W.BOSS_KINDS.has(spec.kind) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
+      view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
       audio.setFieldUnits(field.units);
       tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;

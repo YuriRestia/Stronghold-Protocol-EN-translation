@@ -17,6 +17,7 @@ import { effectiveStage } from '../../public/js/ui/gameLogic/placement.js';
 import * as W from '../../public/dev/sandbox-waves.js';
 import * as U from '../../public/dev/sandbox-units.js';
 import * as SM from '../../public/dev/sandbox-match.js';
+import { GEO } from '../../shared/constants.js';
 
 const QUIET = { info() {}, debug() {}, warn() {}, error() {} };
 const HAS_DATA = hasGeneratedData();
@@ -32,11 +33,19 @@ test('live Abyss wave generator produces R3+ 1.15x speed scaling, boss/hidden wa
   assert.equal(r5a.spec.flags.enemyScale.speedMul, 1.15);
   assert.ok(r5a.spec.flags.enemyScale.hpMul > 1.4);
   assert.deepEqual(r5a.spec.spawns, r5b.spec.spawns, 'same seed yields deterministic wave spawns');
+  assert.deepEqual(r5a.spec.rect, GEO.NORMAL_RECT);
+
+  const uniteW = W.generateLiveWave(waves, gd, createRng(779), { modeId: 'mode_multi_abyss', round: 8, kind: 'unite', stageId: 'act1autochess_m03', helperCount: 2 });
+  assert.deepEqual(uniteW.spec.rect, GEO.UNITE_RECT);
 
   const bossW = W.generateLiveWave(waves, gd, createRng(888), { modeId: 'mode_multi_abyss', round: 14, kind: 'boss', stageId: 'act1autochess_m03', bossId: 'boss_6' });
   assert.equal(bossW.kind, 'boss');
   assert.equal(bossW.bossId, 'boss_6');
+  assert.deepEqual(bossW.spec.rect, GEO.BOSS_RECT);
   assert.ok(bossW.spec.spawns.length > 0);
+
+  const hiddenW = W.generateLiveWave(waves, gd, createRng(889), { modeId: 'mode_multi_abyss', round: 15, kind: 'hidden', stageId: 'act1autochess_m03', bossId: 'boss_8' });
+  assert.deepEqual(hiddenW.spec.rect, GEO.BOSS_RECT);
 });
 
 test('cultivation defaults (P6 / C3), per-unit overrides, standIn, grantedBonds, and Victoria quick-equip affect real Battle units', { skip: !HAS_DATA }, () => {
