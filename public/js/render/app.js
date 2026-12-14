@@ -218,6 +218,205 @@ export { FORCED_EXIT, showsDeathFx, renderInfo } from './app/info.js';
 export { releaseGl } from './app/host.js';
 
 /**
+ * Compact an internal VFX prefab key or slot name for canvas overlay badges.
+ * Strips outfit-twin suffixes like `_ambiencesynesthesia#6` and instance `#N` tags.
+ */
+export function shortOverlayLabel(key, maxLen = 24) {
+  if (!key) return '';
+  let s = String(key).trim();
+  if (!s) return '';
+  s = s.replace(/_[a-z0-9]+#\d+$/i, '');
+  if (maxLen > 1 && s.length > maxLen) {
+    return `${s.slice(0, maxLen - 1)}…`;
+  }
+  return s;
+}
+
+function buildOverlayOffsets(w, { maxNudge, preferSide, preferCenter }) {
+  if (!(maxNudge > 0)) return [[0, 0]];
+  if (preferSide === 1 || preferSide === -1) {
+    const sx = preferSide * (w * 0.5 + 16);
+    const raw = [
+      [sx, 0], [sx, -18], [sx, 18], [sx, -36], [sx, 36],
+      [-sx, 0], [-sx, -18], [-sx, 18],
+      [0, -18], [0, 18], [0, -36], [0, 36],
+      [sx, -54], [sx, 54], [-sx, -36], [-sx, 36],
+    ];
+    return raw.filter(([, dy]) => Math.abs(dy) <= maxNudge);
+  }
+  const hx = w * 0.5 + 12;
+  const raw = preferCenter
+    ? [
+      [0, 0], [0, -16], [0, 16], [hx, 0], [-hx, 0],
+      [0, -32], [0, 32], [hx, -18], [-hx, -18], [hx, 18], [-hx, 18],
+    ]
+    : [
+      [0, -15], [0, 15], [hx, 0], [-hx, 0],
+      [0, -32], [0, 32], [hx, -18], [-hx, -18], [hx, 18], [-hx, 18],
+      [0, -48], [0, 48],
+    ];
+  return raw.filter(([dx, dy]) => (
+    Math.abs(dy) <= maxNudge
+    && Math.hypot(dx, dy) <= maxNudge + (Math.abs(dx) > 0 ? w * 0.5 : 0)
+  ));
+}
+
+/**
+ * Pure screen-space greedy collision-free label placer.
+ * Sorts candidates by descending priority, searches nudged offsets, and drops
+ * labels that cannot fit without overlapping (revealing more as the user zooms in).
+ */
+export function layoutOverlayLabels(candidates, opts = {}) {
+  if (!Array.isArray(candidates) || !candidates.length) return [];
+  const gap = Number.isFinite(opts?.gap) ? opts.gap : 3;
+  const bounds = opts?.bounds && opts.bounds.width > 0 && opts.bounds.height > 0 ? opts.bounds : null;
+  const ordered = candidates
+    .map((c, idx) => ({ c, idx }))
+    .filter(({ c }) => c && c.text && Number.isFinite(c.ax) && Number.isFinite(c.ay))
+    .sort((a, b) => ((b.c.priority ?? 0) - (a.c.priority ?? 0)) || (a.idx - b.idx));
+
+  const placed = [];
+  for (const { c } of ordered) {
+    const text = String(c.text);
+    const pillBg = c.pillBg !== false;
+    const drawLeader = c.drawLeader !== false;
+    const maxNudge = Number.isFinite(c.maxNudge) ? c.maxNudge : 48;
+    const w = Math.max(22, Math.ceil(text.length * 6.2) + (pillBg ? 10 : 4));
+    const h = pillBg ? 15 : 12;
+    const offsets = buildOverlayOffsets(w, {
+      maxNudge,
+      preferSide: c.preferSide || 0,
+      preferCenter: !!c.preferCenter,
+    });
+    for (const [dx, dy] of offsets) {
+      const cx = c.ax + dx;
+      const cy = c.ay + dy;
+      const left = cx - w * 0.5;
+      const right = cx + w * 0.5;
+      const top = cy - h * 0.5;
+      const bottom = cy + h * 0.5;
+      if (bounds && (left < 2 || right > bounds.width - 2 || top < 2 || bottom > bounds.height - 2)) {
+        continue;
+      }
+      let overlaps = false;
+      for (const r of placed) {
+        const separate = r.right + gap <= left || r.left - gap >= right || r.bottom + gap <= top || r.top - gap >= bottom;
+        if (!separate) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) {
+        placed.push({
+          text,
+          ax: c.ax,
+          ay: c.ay,
+          x: cx,
+          y: cy,
+          w,
+          h,
+          left,
+          top,
+          right,
+          bottom,
+          color: c.color ?? 0xdbe7f3,
+          pillBg,
+          drawLeader,
+          nudged: Math.hypot(dx, dy) > 6,
+          kind: c.kind || '',
+          meta: c.meta ?? null,
+        });
+        break;
+      }
+    }
+  }
+  return placed;
+}
+
+function distToSegmentSq(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (!(lenSq > 1e-6)) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  const cx = ax + vx * t;
+  const cy = ay + vy * t;
+  const dx = px - cx;
+  const dy = py - cy;
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Pure geometry hit-test for an OfficialFx pick item in canvas-local px.
+ * Avoids empty background corners inside huge particle/billboard AABBs hijacking hover.
+ */
+export function hitTestVfxItem(item, lx, ly) {
+  if (!item || !Number.isFinite(lx) || !Number.isFinite(ly)) return false;
+  const r = item.rect;
+  if (r && (lx < r.left - 12 || lx > r.right + 12 || ly < r.top - 12 || ly > r.bottom + 12)) {
+    return false;
+  }
+  if (Array.isArray(item.poly) && item.poly.length >= 6) {
+    if (pointInPolygon(lx, ly, item.poly, item.poly.length >> 1)) return true;
+    const n = item.poly.length;
+    for (let i = 0; i < n; i += 2) {
+      const ni = (i + 2) % n;
+      if (distToSegmentSq(lx, ly, item.poly[i], item.poly[i + 1], item.poly[ni], item.poly[ni + 1]) <= 64) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+    for (let i = 0; i <= item.linePts.length - 4; i += 2) {
+      if (distToSegmentSq(lx, ly, item.linePts[i], item.linePts[i + 1], item.linePts[i + 2], item.linePts[i + 3]) <= 100) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (Array.isArray(item.points) && item.points.length) {
+    for (const p of item.points) {
+      const rad = Math.max(12, (p.r || 4) + 6);
+      if (Math.hypot(lx - p.x, ly - p.y) <= rad) return true;
+    }
+    if (item.pivot && Math.hypot(lx - item.pivot.x, ly - item.pivot.y) <= 14) return true;
+    return false;
+  }
+  if (item.pivot && Math.hypot(lx - item.pivot.x, ly - item.pivot.y) <= 14) return true;
+  return !!(r && r.width <= 120 && r.height <= 120 && lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom);
+}
+
+/** Estimate effective screen-space area of a VFX pick item for tightest-target depth sorting. */
+export function vfxHitArea(item) {
+  if (!item) return 1;
+  if (Array.isArray(item.poly) && item.poly.length >= 6) {
+    let sum = 0;
+    const n = item.poly.length;
+    for (let i = 0; i < n; i += 2) {
+      const ni = (i + 2) % n;
+      sum += item.poly[i] * item.poly[ni + 1] - item.poly[ni] * item.poly[i + 1];
+    }
+    return Math.max(1, Math.abs(sum) * 0.5);
+  }
+  if (Array.isArray(item.points) && item.points.length) {
+    return Math.max(64, item.points.length * 160);
+  }
+  if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+    let len = 0;
+    for (let i = 0; i <= item.linePts.length - 4; i += 2) {
+      len += Math.hypot(item.linePts[i + 2] - item.linePts[i], item.linePts[i + 3] - item.linePts[i + 1]);
+    }
+    return Math.max(64, len * 16);
+  }
+  return Math.max(1, (item.rect?.width || 0) * (item.rect?.height || 0));
+}
+
+/**
  * Create the battlefield view inside `host` (an element sized by CSS; the canvas fills it).
  * @param {HTMLElement} host
  * @param {{ data?: any, assets?: any, audio?: any, settings?: { damageNumbers?: boolean, officialDamageNumbers?: boolean, ammoEnergyCount?: boolean, otherSkins?: boolean, quality?: string }, signal?: AbortSignal,
@@ -377,6 +576,7 @@ export async function createFieldView(host, options = {}) {
   let inspectOverlayGfx = null;
   let inspectOverlayLabels = null;
   const inspectLabelPool = [];
+  let inspectLastOverlayLabels = [];
   let inspectSpotlight = null;
   let inspectCamModified = false;
   let inspectCamBase = null;
@@ -797,14 +997,17 @@ export async function createFieldView(host, options = {}) {
 
   function setCamera(kind, options) {
     if (destroyed) return false;
-    inspectCamModified = false;
-    inspectCamBase = null;
     let o = options && typeof options === 'object' ? options : {};
+    const keepCam = !!o.preserveTransform && inspectCamModified && !!cam;
+    if (!keepCam) {
+      inspectCamModified = false;
+      inspectCamBase = null;
+    }
     const prevView = viewKind(camKind, camOpts);
     const nextKind = typeof kind === 'string' ? kind : 'normal';
     // the enemy pen is a detour of the prep camera: remember where it came from; the same kind asked again without
     // framing options goes back to exactly that camera (Final Assault half, shop state…)
-    const framing = (x) => Object.keys(x).some((k) => k !== 'instant' && k !== 'ms' && x[k] !== undefined);
+    const framing = (x) => Object.keys(x).some((k) => k !== 'instant' && k !== 'ms' && k !== 'preserveTransform' && x[k] !== undefined);
     if (viewKind(nextKind, o) === 'pen') {
       if (prevView !== 'pen') camBeforePen = { kind: camKind, opts: { ...camOpts, instant: undefined, ms: undefined } };
     } else if (prevView === 'pen' && camBeforePen && nextKind === camBeforePen.kind && !framing(o)) {
@@ -820,6 +1023,16 @@ export async function createFieldView(host, options = {}) {
     const rest = restView(vk);
     const focus = camRect();
     board3d?.setFocus(focus);
+    if (keepCam) {
+      inspectCamBase = target.params();
+      camFrom = camTo = null;
+      board3d?.setArea(rest.area);
+      tiles.setView(rest.band, focus, rest.field);
+      setPenHidden(!rest.pen);
+      setLeaderHidden(!rest.leader);
+      pendingView = null;
+      return true;
+    }
     camMs = Number.isFinite(o.ms) && o.ms >= 0 ? o.ms : (vk === 'pen' || prevView === 'pen' ? PEN_CAMERA_MS : CAMERA_MS);
     if (o.instant || camMs === 0 || mode === 'idle' && !camTo) {
       board3d?.setArea(rest.area);
@@ -2726,6 +2939,7 @@ export async function createFieldView(host, options = {}) {
   };
 
   const clearInspectOverlays = () => {
+    inspectLastOverlayLabels = [];
     if (inspectOverlayGfx) {
       inspectOverlayGfx.clear();
       inspectOverlayGfx.visible = false;
@@ -2739,7 +2953,7 @@ export async function createFieldView(host, options = {}) {
   const placeOverlayLabel = (idx, text, x, y, color = 0xdbe7f3) => {
     let lbl = inspectLabelPool[idx];
     if (!lbl) {
-      lbl = new P.Text(text, { fontFamily: 'monospace', fontSize: 10, fill: color, stroke: 0x0b0f14, strokeThickness: 2 });
+      lbl = new P.Text(text, { fontFamily: 'monospace', fontSize: 10, fill: color, stroke: 0x0b0f14, strokeThickness: 1.5 });
       lbl.anchor.set(0.5);
       inspectLabelPool.push(lbl);
       inspectOverlayLabels.addChild(lbl);
@@ -2805,9 +3019,10 @@ export async function createFieldView(host, options = {}) {
     ensureInspectOverlayLayer();
     const g = inspectOverlayGfx;
     g.clear();
-    let labelIdx = 0;
     const rect = canvasRectOf();
     const scopeResolved = inspectSpotlight?.scopeUnitKey != null ? resolveUnit(inspectSpotlight.scopeUnitKey) : null;
+    const labelCandidates = [];
+
     if (inspectOverlays.tileCoords && cam) {
       const grid = Array.isArray(tiles?.grid) ? tiles.grid : [];
       g.lineStyle(1, 0x62a8ea, 0.28);
@@ -2828,10 +3043,21 @@ export async function createFieldView(host, options = {}) {
           g.lineTo(p3.x, p3.y);
           g.lineTo(p0.x, p0.y);
           const pc = cam.project(c, r, z);
-          placeOverlayLabel(labelIdx++, `${r},${c}`, pc.x, pc.y, 0x9fc7ee);
+          labelCandidates.push({
+            text: `${r},${c}`,
+            ax: pc.x,
+            ay: pc.y,
+            color: 0x9fc7ee,
+            priority: 10,
+            maxNudge: 0,
+            pillBg: false,
+            drawLeader: false,
+            kind: 'tile',
+          });
         }
       }
     }
+
     if (inspectOverlays.mounts && cam) {
       const mountColor = { hit: 0xff5a67, muzzle: 0xff9f43, head: 0x56d8ff, foot: 0x5ee085 };
       const targetViews = scopeResolved ? [scopeResolved.view] : [...views.values()];
@@ -2840,7 +3066,6 @@ export async function createFieldView(host, options = {}) {
           .filter((m) => m.screen)
           .map((m) => ({ ...m, lx: m.screen.x - rect.left, ly: m.screen.y - rect.top }))
           .sort((a, b) => a.ly - b.ly);
-        let prevY = -Infinity;
         for (let idx = 0; idx < anchors.length; idx++) {
           const m = anchors[idx];
           const col = m.name.startsWith('s') ? 0xd99bff : (mountColor[m.name] || 0xdbe7f3);
@@ -2850,71 +3075,181 @@ export async function createFieldView(host, options = {}) {
           g.beginFill(col, 0.95);
           g.drawCircle(m.lx, m.ly, 2.5);
           g.endFill();
-          const side = idx % 2 === 0 ? 1 : -1;
-          let tx = m.lx + side * 34;
-          let ty = m.ly - 8;
-          if (Math.abs(ty - prevY) < 13) ty = prevY + 13;
-          prevY = ty;
-          g.lineStyle(1, col, 0.45);
-          g.moveTo(m.lx, m.ly);
-          g.lineTo(tx, ty);
-          placeOverlayLabel(labelIdx++, m.label || m.name, tx, ty, col);
+          labelCandidates.push({
+            text: m.label || m.name,
+            ax: m.lx,
+            ay: m.ly,
+            color: col,
+            priority: 80,
+            maxNudge: 64,
+            pillBg: true,
+            drawLeader: true,
+            preferSide: idx % 2 === 0 ? 1 : -1,
+            kind: 'mount',
+          });
         }
       }
     }
+
     if (inspectOverlays.wireframe) {
       if (ofx.effects.length) ofx.ensurePickItems(app.renderer);
-      // Draw fitted Spine slot polygons scoped to the selected unit (or all units if none scoped).
+      const spotTarget = activeSpotlightTarget();
+      const spotSpineView = spotTarget?.kind === 'spine' && spotTarget.unitKey != null
+        ? resolveUnit(spotTarget.unitKey)?.view || null
+        : null;
       const spineTargets = scopeResolved ? [scopeResolved.view] : [...views.values()];
-      g.lineStyle(1, 0x9fd4ff, 0.55);
       for (const v of spineTargets) {
         if (!v?.actor?.spine || v.root?.visible === false) continue;
         for (const s of v.actor.slotScreenPolys(rect)) {
           const poly = s.poly;
           if (!poly || poly.length < 6) continue;
+          const isSpot = !!(
+            spotTarget?.kind === 'spine'
+            && Number.isInteger(spotTarget.slotIndex)
+            && spotTarget.slotIndex === s.slotIndex
+            && (!spotSpineView || spotSpineView === v)
+          );
+          g.lineStyle(isSpot ? 1.6 : 1, isSpot ? 0xe0f2ff : 0x9fd4ff, isSpot ? 0.95 : 0.55);
           g.moveTo(poly[0] - rect.left, poly[1] - rect.top);
           for (let i = 2; i < poly.length; i += 2) {
             g.lineTo(poly[i] - rect.left, poly[i + 1] - rect.top);
           }
           g.lineTo(poly[0] - rect.left, poly[1] - rect.top);
-        }
-      }
-      // For VFX, avoid AABB soup: draw emitter pivot crosshairs (+ box only for hovered/selected VFX node).
-      const scopeId = scopeResolved ? (scopeResolved.view?.id ?? scopeResolved.key) : null;
-      const seenFx = new Set();
-      const spotTarget = activeSpotlightTarget();
-      for (const item of ofx.pickItems) {
-        const owns = scopeResolved == null ||
-          item.effect?.owner === scopeResolved.view ||
-          (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId)));
-        if (!owns) continue;
-        const isSpot = spotTarget?.kind === 'vfx' && spotTarget.effectId === item.effectId &&
-          (spotTarget.nodeIndex == null || spotTarget.nodeIndex === item.nodeIndex);
-        if (isSpot) {
-          g.lineStyle(1.3, 0x4ed8af, 0.9);
-          if (Array.isArray(item.poly) && item.poly.length >= 6) {
-            g.moveTo(item.poly[0], item.poly[1]);
-            for (let i = 2; i < item.poly.length; i += 2) g.lineTo(item.poly[i], item.poly[i + 1]);
-            g.lineTo(item.poly[0], item.poly[1]);
-          } else if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
-            g.moveTo(item.linePts[0], item.linePts[1]);
-            for (let i = 2; i < item.linePts.length; i += 2) g.lineTo(item.linePts[i], item.linePts[i + 1]);
-          } else if (Array.isArray(item.points) && item.points.length) {
-            for (const p of item.points) g.drawCircle(p.x, p.y, Math.max(3, Math.min(10, p.r || 4)));
+          const sw = s.rect?.width || 0;
+          const sh = s.rect?.height || 0;
+          if (isSpot || (sw >= 22 && sh >= 14)) {
+            const cx = Number.isFinite(s.rect?.left) ? (s.rect.left + sw * 0.5 - rect.left) : ((s.pivot?.x || 0) - rect.left);
+            const cy = Number.isFinite(s.rect?.top) ? (s.rect.top + sh * 0.5 - rect.top) : ((s.pivot?.y || 0) - rect.top);
+            const text = shortOverlayLabel(s.slotName || `slot#${s.slotIndex}`, 20);
+            if (text) {
+              labelCandidates.push({
+                text,
+                ax: cx,
+                ay: cy,
+                color: isSpot ? 0xe0f2ff : 0x9fd4ff,
+                priority: isSpot ? 105 : 30 + Math.min(25, Math.sqrt(sw * sh) * 0.25),
+                maxNudge: isSpot ? 54 : 26,
+                pillBg: true,
+                drawLeader: true,
+                preferCenter: true,
+                kind: 'spine',
+              });
+            }
           }
         }
-        if (seenFx.has(item.effectId)) continue;
-        seenFx.add(item.effectId);
+      }
+
+      // Draw fitted wireframe for all owned VFX nodes + pivot crosshairs per effect,
+      // and group identical/co-located VFX pivot labels cleanly (`shortKey ×N`) + zoom-LOD sub-node labels.
+      const scopeId = scopeResolved ? (scopeResolved.view?.id ?? scopeResolved.key) : null;
+      const seenFx = new Set();
+      const vfxGroups = [];
+      for (const item of ofx.pickItems) {
+        const owns = scopeResolved == null
+          || item.effect?.owner === scopeResolved.view
+          || (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId)));
+        if (!owns) continue;
+        const isSpot = spotTarget?.kind === 'vfx' && spotTarget.effectId === item.effectId
+          && (spotTarget.nodeIndex == null || spotTarget.nodeIndex === item.nodeIndex);
+        const col = (item.role === 'projectile' || item.role === 'hit') ? 0xf6a329 : 0x4ed8af;
+        let drewGeom = false;
+        if (Array.isArray(item.poly) && item.poly.length >= 6) {
+          drewGeom = true;
+          g.lineStyle(isSpot ? 1.8 : 1.0, col, isSpot ? 0.96 : 0.55);
+          g.moveTo(item.poly[0], item.poly[1]);
+          for (let i = 2; i < item.poly.length; i += 2) g.lineTo(item.poly[i], item.poly[i + 1]);
+          g.lineTo(item.poly[0], item.poly[1]);
+        } else if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+          drewGeom = true;
+          g.lineStyle(isSpot ? 1.8 : 1.1, col, isSpot ? 0.96 : 0.6);
+          g.moveTo(item.linePts[0], item.linePts[1]);
+          for (let i = 2; i < item.linePts.length; i += 2) g.lineTo(item.linePts[i], item.linePts[i + 1]);
+        } else if (Array.isArray(item.points) && item.points.length) {
+          drewGeom = true;
+          g.lineStyle(isSpot ? 1.5 : 0.9, col, isSpot ? 0.92 : 0.45);
+          for (const p of item.points) g.drawCircle(p.x, p.y, Math.max(3, Math.min(12, p.r || 4)));
+        }
+        const ir = item.rect;
+        if (!drewGeom && ir && ir.width > 0 && ir.height > 0 && ir.width <= 180 && ir.height <= 180) {
+          g.lineStyle(isSpot ? 1.6 : 1.0, col, isSpot ? 0.9 : 0.45);
+          g.drawRect(ir.left, ir.top, ir.width, ir.height);
+        }
+        if (item.nodeName && item.nodeName !== item.effectKey && ir && (isSpot || (ir.width >= 28 && ir.height >= 18))) {
+          const nText = shortOverlayLabel(item.nodeName, 18);
+          if (nText) {
+            labelCandidates.push({
+              text: nText,
+              ax: ir.left + ir.width * 0.5,
+              ay: ir.top + ir.height * 0.5,
+              color: col,
+              priority: isSpot ? 108 : 44,
+              maxNudge: isSpot ? 48 : 28,
+              pillBg: true,
+              drawLeader: true,
+              preferCenter: true,
+              kind: 'vfx-node',
+            });
+          }
+        }
         const px = item.pivot?.x;
         const py = item.pivot?.y;
         if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-        const col = (item.role === 'projectile' || item.role === 'hit') ? 0xf6a329 : 0x4ed8af;
-        g.lineStyle(1.5, col, 0.9);
-        g.moveTo(px - 6, py); g.lineTo(px + 6, py);
-        g.moveTo(px, py - 6); g.lineTo(px, py + 6);
-        g.drawCircle(px, py, 3.5);
-        placeOverlayLabel(labelIdx++, item.effectKey || `fx#${item.effectId}`, px + 8, py - 11, col);
+        if (!seenFx.has(item.effectId)) {
+          seenFx.add(item.effectId);
+          g.lineStyle(1.5, col, 0.9);
+          g.moveTo(px - 6, py); g.lineTo(px + 6, py);
+          g.moveTo(px, py - 6); g.lineTo(px, py + 6);
+          g.drawCircle(px, py, 3.5);
+        }
+        const shortKey = shortOverlayLabel(item.effectKey || `fx#${item.effectId}`, 24);
+        if (!shortKey) continue;
+        let grp = vfxGroups.find((it) => it.shortKey === shortKey && Math.hypot(it.px - px, it.py - py) <= 10);
+        if (!grp) {
+          grp = { shortKey, px, py, col, isSpot, effectIds: new Set([item.effectId]) };
+          vfxGroups.push(grp);
+        } else {
+          grp.effectIds.add(item.effectId);
+          if (isSpot) {
+            grp.isSpot = true;
+            grp.col = col;
+          }
+        }
       }
+      for (const grp of vfxGroups) {
+        const count = grp.effectIds.size;
+        labelCandidates.push({
+          text: count > 1 ? `${grp.shortKey} ×${count}` : grp.shortKey,
+          ax: grp.px,
+          ay: grp.py,
+          color: grp.col,
+          priority: grp.isSpot ? 105 : 62,
+          maxNudge: 58,
+          pillBg: true,
+          drawLeader: true,
+          kind: 'vfx',
+        });
+      }
+    }
+
+    const placed = layoutOverlayLabels(labelCandidates, {
+      gap: 3,
+      bounds: rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null,
+    });
+    inspectLastOverlayLabels = placed;
+    let labelIdx = 0;
+    for (const p of placed) {
+      if (p.drawLeader && p.nudged) {
+        g.lineStyle(1, p.color, 0.55);
+        g.moveTo(p.ax, p.ay);
+        g.lineTo(p.x, p.y);
+      }
+      if (p.pillBg) {
+        g.lineStyle(1, p.color, 0.5);
+        g.beginFill(0x0b0f0e, 0.84);
+        g.drawRoundedRect(p.left, p.top, p.w, p.h, 3);
+        g.endFill();
+      }
+      placeOverlayLabel(labelIdx++, p.text, p.x, p.y, p.color);
     }
     for (let i = labelIdx; i < inspectLabelPool.length; i++) {
       inspectLabelPool[i].visible = false;
@@ -3212,7 +3547,9 @@ export async function createFieldView(host, options = {}) {
           v._inspectDimApplied = false;
         }
         if (v.actor) v.actor._inspectDirty = true;
-        v.update(0, cam, clock);
+        if (frozen || mode !== 'battle') {
+          v.update(0, cam, clock);
+        }
         v._inspectBaseAlpha = v.root.alpha;
         if (activeSpot) {
           const sk = unitSpotlightFactor(key, v, activeSpot);
@@ -3223,11 +3560,15 @@ export async function createFieldView(host, options = {}) {
         }
       }
       applyInspectVfxSpotlight();
+      // While live combat is running at 60fps, let the active frame() ticker paint the update on next vsync
+      // instead of synchronously double-rendering both WebGL contexts on every mousemove/zoom event.
+      if (!frozen && mode === 'battle') return;
       if (board3d && inspectBackdropMode === 'default') {
         board3d.setFocus(camRect());
         board3d.render(cam, clock);
       }
       if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
+        try { app.stage.updateTransform(); } catch { /* ignore in headless stubs */ }
         drawInspectOverlays();
       } else {
         clearInspectOverlays();
@@ -3490,6 +3831,7 @@ export async function createFieldView(host, options = {}) {
       this.redraw();
     },
     getOverlays() { return { ...inspectOverlays }; },
+    overlayLabels() { return inspectLastOverlayLabels.slice(); },
     setPicker(active) {
       const next = !!active;
       ofx.pickActive = next;
@@ -3548,7 +3890,7 @@ export async function createFieldView(host, options = {}) {
           order: item.order,
           queue: item.queue,
           fallbackShader: item.fallbackShader || null,
-          area: Math.max(1, w * h),
+          area: vfxHitArea(item),
           pivotDist: Math.hypot(clientX - px, clientY - py),
           rect: {
             left: item.rect.left + rect.left,
@@ -3574,8 +3916,7 @@ export async function createFieldView(host, options = {}) {
       if (kindFilter !== 'spine') {
         for (const item of ofx.pickItems) {
           if (!matchesVfxScope(item)) continue;
-          const r = item.rect;
-          if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
+          if (hitTestVfxItem(item, lx, ly)) out.push(makeVfxPick(item));
         }
       }
       if (kindFilter !== 'vfx') {
@@ -3586,7 +3927,7 @@ export async function createFieldView(host, options = {}) {
           for (const s of v.actor.slotScreenPolys(rect)) {
             const r = s.rect;
             if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
-            if (!pointInPolygon(clientX, clientY, s.poly, s.poly.length)) continue;
+            if (!pointInPolygon(clientX, clientY, s.poly, s.poly.length >> 1)) continue;
             const area = Math.max(1, (r.width || 0) * (r.height || 0));
             out.push({
               kind: 'spine',
@@ -3775,6 +4116,7 @@ export async function createFieldView(host, options = {}) {
     inspectTraceListeners.clear();
     inspectTrace.length = 0;
     inspectLabelPool.length = 0;
+    inspectLastOverlayLabels = [];
     try { inspectOverlayGfx?.destroy(); } catch { /* ignore */ }
     try { inspectOverlayLabels?.destroy({ children: true }); } catch { /* ignore */ }
     inspectOverlayGfx = null;

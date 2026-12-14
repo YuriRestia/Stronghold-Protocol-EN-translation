@@ -3,7 +3,7 @@
 // Consumes `view.debug.inspect` (Contract A) and exposes `createSandboxInspector` (Contract B).
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const LIVE_REFRESH_MS = 600;
+const LIVE_REFRESH_MS = 350;
 const TRACE_RENDER_LIMIT = 500;
 const TRACE_COUNT_MIN_MS = 200;
 const TRACE_RENDER_MIN_MS = 140;
@@ -562,6 +562,8 @@ export function createSandboxInspector({
   onRenderStateChange,
   isHudHidden,
   isLiveCombat,
+  isPaused,
+  onTogglePause,
   getRenderState,
 }) {
   const mountHost = host || document.body;
@@ -577,6 +579,7 @@ export function createSandboxInspector({
     hoveredNode: null,
     dimNonSelected: false,
     hoverSpotlight: true,
+    isolatedSaved: null,
     spineViewMode: 'tree',     // 'tree' | 'draw'
     hideEmptySlots: true,
     openSections: new Set(['spine', 'vfx-cast', 'vfx-proj', 'vfx-hit', 'vfx-tile', 'vfx-board-active']),
@@ -652,8 +655,21 @@ export function createSandboxInspector({
       rePickAtCursor();
     },
   });
+  const pickPauseBtn = typeof onTogglePause === 'function'
+    ? el('button', {
+        type: 'button',
+        className: 'sbi-pick-pause',
+        title: 'Pause / Resume battle simulation',
+        onClick: (e) => {
+          e.stopPropagation();
+          onTogglePause();
+          renderOverlay();
+        },
+      }, 'Pause')
+    : null;
   pickBarEl.append(
     el('label', null, pickScopeChk, 'Selected Unit'),
+    pickPauseBtn,
     el('span', { className: 'sbi-pick-hint' }, 'Click: Layers · Ctrl+Wheel/Tab: Cycle · Wheel: Zoom · M: Mute · Esc: Done'),
   );
 
@@ -671,7 +687,7 @@ export function createSandboxInspector({
   const gripEl = el('header', { className: 'sbi-head sb-grip', title: 'Drag to move · Double-click to reset' });
   const chipLabel = el('span', { className: 'sbi-chip-label', hidden: true });
   const headMeta = el('span', { className: 'sbi-head__meta' });
-  const pickBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Hover Picker (I)' }, 'Pick');
+  const pickBtn = el('button', { type: 'button', className: 'sbi-pick-cta', 'aria-pressed': 'false', title: 'Pick Element on Canvas (I)' }, 'Pick Element · I');
   const refreshBtn = el('button', { type: 'button', title: 'Refresh inspector snapshot' }, '↻');
   const clearOvBtn = el('button', { type: 'button', title: 'Clear all mute/solo/spotlight overrides' }, 'Reset');
   const collapseBtn = el('button', { type: 'button', title: 'Collapse to chip' }, '—');
@@ -683,7 +699,6 @@ export function createSandboxInspector({
     chipLabel,
     el('span', { className: 'sbi-head__spacer' }),
     headMeta,
-    pickBtn,
     refreshBtn,
     clearOvBtn,
     collapseBtn,
@@ -696,27 +711,29 @@ export function createSandboxInspector({
   const tabTraceBtn = el('button', { type: 'button', className: 'sbi-tab', role: 'tab', 'aria-selected': 'false' }, 'Event & Audio Trace ', traceCountEl);
   const tabsEl = el('div', { className: 'sbi-tabs', role: 'tablist' }, tabHierBtn, tabTraceBtn);
 
-  // Shared Scene Controls Strip (scene-wide controls only, deduplicated from telemetry bar)
+  // Primary Action Row + Shared Scene Controls Strip inside `sceneEl`
   const sceneCamResetBtn = el('button', { type: 'button', title: 'Reset camera to default (R)' }, 'Reset Cam');
   const sceneBackdropBtn = el('button', { type: 'button', title: 'Cycle backdrop: Default / Checkerboard / Dark' }, 'Bg: Default');
   const sceneHoverSoloBtn = el('button', { type: 'button', 'aria-pressed': 'true', title: 'Spotlight hovered item on canvas while scrubbing rows' }, 'Hover Solo');
-  const sceneWireBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Show fitted Spine polygons & VFX pivots for selected unit' }, 'Wire');
+  const sceneWireBtn = el('button', { type: 'button', className: 'sbi-wire-cta', 'aria-pressed': 'false', title: 'Show fitted Spine polygons & VFX wireframes/pivots' }, 'Wireframe');
+  const isolateBtn = el('button', { type: 'button', className: 'sbi-isolate-cta', 'aria-pressed': 'false', title: 'Isolate selected unit/node over checkerboard (Dim Others + Checker)' }, 'Isolate');
   const sceneMountsBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Show VFX spawn & hit anchors (Foot, Hit, Muzzle, Head)' }, 'FX Anchors');
   const sceneCoordsBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Toggle tile coordinates (r,c)' }, 'Coords');
   const sceneSpineBtn = el('button', { type: 'button', title: 'Switch Spine renderer GPU / CPU' }, 'Spine: GPU');
   const sceneClipBtn = el('button', { type: 'button', 'aria-pressed': 'true', title: 'Toggle Spine slot clipping for selected unit', hidden: true }, 'Clip');
-  const sceneEl = el(
+  const primaryBarEl = el('div', { className: 'sbi-primary-bar' }, pickBtn, sceneWireBtn, isolateBtn);
+  const sceneToolsEl = el(
     'div',
-    { className: 'sbi-scene' },
+    { className: 'sbi-scene-tools' },
     sceneCamResetBtn,
     sceneBackdropBtn,
     sceneHoverSoloBtn,
-    sceneWireBtn,
     sceneMountsBtn,
     sceneCoordsBtn,
     sceneSpineBtn,
     sceneClipBtn,
   );
+  const sceneEl = el('div', { className: 'sbi-scene' }, primaryBarEl, sceneToolsEl);
 
   // Body Container
   const bodyEl = el('div', { className: 'sbi-body' });
@@ -889,9 +906,14 @@ export function createSandboxInspector({
     if (!selected && state.dimNonSelected && state.selectedUnitKey) {
       selected = { kind: 'unit', unitKey: state.selectedUnitKey };
     }
+    // During active canvas sweep (before opening the layer menu), let the crisp SVG reticle highlight
+    // hovered VFX/Spine items cleanly without flashing/dimming the rest of the effect unless Dim is on.
+    const hoverSpot = state.pickerActive && !state.pickMenuOpen && !state.dimNonSelected
+      ? false
+      : state.hoverSpotlight;
     api.setSpotlight({
       dimNonSelected: state.dimNonSelected,
-      hoverSpotlight: state.hoverSpotlight,
+      hoverSpotlight: hoverSpot,
       dimAlpha: 0.22,
       selected: selected || null,
       hovered: state.hoveredNode || null,
@@ -904,12 +926,18 @@ export function createSandboxInspector({
   }
 
   function deselectNode() {
-    const hadAnything = Boolean(state.selectedNode || state.dimNonSelected || state.hoveredNode);
+    const hadAnything = Boolean(state.selectedNode || state.dimNonSelected || state.hoveredNode || state.isolatedSaved);
     state.selectedNode = null;
     state.hoveredNode = null;
     state.dimNonSelected = false;
+    if (state.isolatedSaved) {
+      const saved = state.isolatedSaved;
+      state.isolatedSaved = null;
+      inspect()?.setBackdrop?.(saved.prevBackdrop || 'default');
+    }
     telDeselectBtn.disabled = true;
     telDimBtn.setAttribute('aria-pressed', 'false');
+    isolateBtn.setAttribute('aria-pressed', 'false');
     if (hadAnything) applySpotlight();
     clearHoverPreview();
     refresh({ force: true });
@@ -1035,6 +1063,11 @@ export function createSandboxInspector({
     overlayEl.hidden = !showOverlay;
     pickBarEl.hidden = hudHidden || !state.pickerActive;
     pickMenuEl.hidden = hudHidden || !state.pickMenuOpen;
+    if (pickPauseBtn) {
+      const pNow = Boolean(isPaused?.());
+      pickPauseBtn.textContent = pNow ? 'Resume' : 'Pause';
+      pickPauseBtn.setAttribute('aria-pressed', String(pNow));
+    }
 
     if (hudHidden) {
       crumbEl.hidden = true;
@@ -1488,6 +1521,7 @@ export function createSandboxInspector({
     sceneBackdropBtn.setAttribute('aria-pressed', String(backdrop !== 'default'));
     sceneHoverSoloBtn.setAttribute('aria-pressed', String(state.hoverSpotlight));
     sceneWireBtn.setAttribute('aria-pressed', String(Boolean(overlays.wireframe)));
+    isolateBtn.setAttribute('aria-pressed', String(Boolean(state.isolatedSaved)));
     sceneMountsBtn.setAttribute('aria-pressed', String(Boolean(overlays.mounts)));
     sceneCoordsBtn.setAttribute('aria-pressed', String(Boolean(overlays.tileCoords)));
     sceneSpineBtn.textContent = `Spine: ${String(spineMode).toUpperCase()}`;
@@ -2667,6 +2701,7 @@ export function createSandboxInspector({
     api?.clearSlotOverrides?.();
     api?.clearEffectOverrides?.();
     state.dimNonSelected = false;
+    state.isolatedSaved = null;
     state.selectedNode = null;
     state.hoveredNode = null;
     api?.setSpotlight?.({ dimNonSelected: false, hoverSpotlight: state.hoverSpotlight, selected: null, hovered: null });
@@ -2752,7 +2787,28 @@ export function createSandboxInspector({
 
   function toggleDimOthers() {
     state.dimNonSelected = !state.dimNonSelected;
+    if (!state.dimNonSelected) state.isolatedSaved = null;
     applySpotlight();
+    refresh({ force: true });
+  }
+
+  function toggleIsolate() {
+    const api = inspect();
+    if (!api) return;
+    if (state.isolatedSaved) {
+      const saved = state.isolatedSaved;
+      state.isolatedSaved = null;
+      state.dimNonSelected = Boolean(saved.prevDim);
+      api.setBackdrop?.(saved.prevBackdrop || 'default');
+    } else {
+      const curBackdrop = api.getBackdrop?.() || 'default';
+      state.isolatedSaved = { prevBackdrop: curBackdrop, prevDim: state.dimNonSelected };
+      state.dimNonSelected = true;
+      if (curBackdrop === 'default') api.setBackdrop?.('checker');
+    }
+    applySpotlight();
+    api.redraw?.();
+    onRenderStateChange?.();
     refresh({ force: true });
   }
 
@@ -2778,6 +2834,7 @@ export function createSandboxInspector({
     refresh({ force: true });
   });
   sceneWireBtn.addEventListener('click', () => toggleOverlayKey('wireframe'));
+  isolateBtn.addEventListener('click', toggleIsolate);
   sceneMountsBtn.addEventListener('click', () => toggleOverlayKey('mounts'));
   sceneCoordsBtn.addEventListener('click', () => toggleOverlayKey('tileCoords'));
   sceneSpineBtn.addEventListener('click', () => {
@@ -2861,8 +2918,10 @@ export function createSandboxInspector({
     if (state.pickerActive) togglePicker(false);
     closePickMenu();
     clearHoverPreview();
-    if (state.dimNonSelected) {
+    if (state.dimNonSelected || state.isolatedSaved) {
       state.dimNonSelected = false;
+      state.isolatedSaved = null;
+      inspect()?.setBackdrop?.('default');
       inspect()?.setSpotlight?.({ dimNonSelected: false, hoverSpotlight: state.hoverSpotlight, selected: null, hovered: null });
     }
     detachTraceSubscription();
@@ -2943,6 +3002,11 @@ export function createSandboxInspector({
 
   function refresh(opts = {}) {
     if (state.destroyed || !state.open) return;
+    if (state.pickerActive && pickPauseBtn) {
+      const pNow = Boolean(isPaused?.());
+      pickPauseBtn.textContent = pNow ? 'Resume' : 'Pause';
+      pickPauseBtn.setAttribute('aria-pressed', String(pNow));
+    }
     if (state.tab === 'hierarchy') renderHierarchy(opts);
     else renderTraceList();
   }

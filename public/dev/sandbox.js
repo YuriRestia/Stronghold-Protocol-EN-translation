@@ -1378,7 +1378,7 @@ async function main() {
     if (live) { live = null; renderBonds(); }
     view.setLocalFeed({ on: false });
     view.setPrep(prepState(), { editable: true, canPlace });
-    view.setCamera('prep', { rect: { ...template.spec.rect }, side: 'L', instant: true });
+    view.setCamera('prep', { rect: { ...template.spec.rect }, side: 'L', instant: true, preserveTransform: true });
     drawPinnedRanges(privOf());
     $('fight').disabled = false;
     setFightButton();
@@ -1444,11 +1444,10 @@ async function main() {
   $('step1').onclick = () => stepFrames(1);
   $('step10').onclick = () => stepFrames(10);
 
-  // ---- canvas wheel zoom & middle/right-drag pan while paused/prep ---------------------------------------------------
+  // ---- canvas wheel zoom & middle/right-drag pan (prep, live combat, & paused) -------------------------
   const fieldEl = $('field');
   fieldEl.addEventListener('wheel', (e) => {
     if (facing || (inspector?.isPickerActive?.() && (e.ctrlKey || e.metaKey))) return;
-    if (!paused && runner) return;
     const camApi = view.debug?.inspect?.camera;
     if (!camApi?.zoomAt) return;
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -1459,7 +1458,6 @@ async function main() {
   let camPan = null;
   fieldEl.addEventListener('pointerdown', (e) => {
     if ((e.button !== 1 && e.button !== 2) || facing) return;
-    if (!paused && runner) return;
     const camApi = view.debug?.inspect?.camera;
     if (!camApi?.panBy) return;
     camPan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
@@ -1476,7 +1474,6 @@ async function main() {
     camPan.x = e.clientX;
     camPan.y = e.clientY;
     view.debug?.inspect?.camera?.panBy?.(dx, dy);
-    view.debug?.inspect?.redraw?.();
   });
   const endCamPan = (e) => {
     if (!camPan || (e && camPan.id !== e.pointerId)) return;
@@ -1827,7 +1824,7 @@ async function main() {
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
       view.enterBattle(field);
-      view.setCamera(onBoss(template) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true });
+      view.setCamera(onBoss(template) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
       audio.setFieldUnits(field.units);
       tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
@@ -2599,6 +2596,10 @@ async function main() {
       onRenderStateChange: refreshRenderStateFromView,
       isHudHidden: () => document.body.classList.contains('sb-hud-hidden'),
       isLiveCombat: () => inBattle() && !paused,
+      isPaused: () => paused,
+      onTogglePause: () => {
+        if (inBattle()) setPause(!paused);
+      },
       getRenderState: () => {
         const st = view.stats?.();
         return {

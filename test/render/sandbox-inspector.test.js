@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compileEffect, Effect } from '../../public/js/render/vfx/effect.js';
 import { OfficialFx } from '../../public/js/render/vfx/system.js';
 import { presetCamera } from '../../public/js/render/projection.js';
+import { shortOverlayLabel, layoutOverlayLabels, hitTestVfxItem } from '../../public/js/render/app.js';
 import {
   roleColor,
   cycleStackIndex,
@@ -1049,5 +1050,104 @@ describe('Inspector hierarchy, EN labels, and per-node/per-slot spotlight hooks'
       assert.equal(actor.spine.slotContainers[0].visible, true);
       assert.equal(actor.spine.slotContainers[1].alpha, 1);
     });
+  });
+
+  test('shortOverlayLabel strips outfit-twin suffixes and truncates long keys cleanly', () => {
+    assert.equal(shortOverlayLabel('mostma_skill_03_range_02_ambiencesynesthesia#6'), 'mostma_skill_03_range_02');
+    assert.equal(shortOverlayLabel('fx_hit_spark_wild#12'), 'fx_hit_spark');
+    assert.equal(shortOverlayLabel('fx#12'), 'fx#12');
+    assert.equal(shortOverlayLabel('F_Wand', 20), 'F_Wand');
+    assert.equal(shortOverlayLabel('very_long_prefab_name_that_exceeds_limit', 16), 'very_long_prefa…');
+    assert.equal(shortOverlayLabel(''), '');
+  });
+
+  test('layoutOverlayLabels avoids colliding labels at the same pixel and drops overwhelmed low-priority tile labels', () => {
+    const candidates = [
+      { text: '10,4', ax: 300, ay: 200, priority: 10, maxNudge: 0, pillBg: false, drawLeader: false, kind: 'tile' },
+      { text: 'Foot (Origin)', ax: 300, ay: 200, priority: 80, maxNudge: 64, pillBg: true, drawLeader: true, preferSide: 1, kind: 'mount' },
+      { text: 'mostma_skill_03_range_02', ax: 300, ay: 200, priority: 60, maxNudge: 58, pillBg: true, drawLeader: true, kind: 'vfx' },
+      { text: 'mostma_skill_03_buff', ax: 300, ay: 200, priority: 60, maxNudge: 58, pillBg: true, drawLeader: true, kind: 'vfx' },
+    ];
+    const placed = layoutOverlayLabels(candidates, { gap: 3, bounds: { width: 1200, height: 800 } });
+    assert.ok(placed.length >= 3, `expected >= 3 placed labels, got ${placed.length}`);
+    assert.ok(placed.some((p) => p.text === 'Foot (Origin)'));
+    assert.ok(placed.some((p) => p.text === 'mostma_skill_03_range_02'));
+    assert.ok(placed.some((p) => p.text === 'mostma_skill_03_buff'));
+
+    // Assert zero pairwise AABB overlaps across every placed label.
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const a = placed[i];
+        const b = placed[j];
+        const overlaps = !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+        assert.equal(overlaps, false, `labels "${a.text}" and "${b.text}" overlapped`);
+      }
+    }
+  });
+
+  test('layoutOverlayLabels reveals more Spine wireframe slot names as zoom expands coordinates', () => {
+    const rawSlots = [
+      { name: 'F_Head', dx: 0, dy: -8, area: 400 },
+      { name: 'F_Hair', dx: 2, dy: -7, area: 350 },
+      { name: 'F_Body', dx: 0, dy: 0, area: 380 },
+      { name: 'F_Wand', dx: 5, dy: -2, area: 300 },
+      { name: 'F_R_Hand', dx: 4, dy: 2, area: 180 },
+      { name: 'F_L_Wing', dx: -6, dy: -3, area: 260 },
+      { name: 'F_R_Wing', dx: -4, dy: 4, area: 250 },
+      { name: 'F_Bag', dx: -2, dy: 5, area: 210 },
+    ];
+    const runAtZoom = (zoom) => layoutOverlayLabels(
+      rawSlots.map((s) => ({
+        text: s.name,
+        ax: 500 + s.dx * zoom * 6,
+        ay: 400 + s.dy * zoom * 6,
+        priority: 30 + Math.sqrt(s.area) * 0.25,
+        maxNudge: 24,
+        pillBg: true,
+        drawLeader: true,
+        preferCenter: true,
+        kind: 'spine',
+      })),
+      { gap: 3, bounds: { width: 1280, height: 720 } },
+    );
+    const zoomedOut = runAtZoom(0.35);
+    const zoomedIn = runAtZoom(3.0);
+    assert.ok(zoomedIn.length > zoomedOut.length, `expected zoom-in (${zoomedIn.length}) > zoom-out (${zoomedOut.length})`);
+    for (const set of [zoomedOut, zoomedIn]) {
+      for (let i = 0; i < set.length; i++) {
+        for (let j = i + 1; j < set.length; j++) {
+          const a = set[i];
+          const b = set[j];
+          const overlaps = !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+          assert.equal(overlaps, false);
+        }
+      }
+    }
+  });
+
+  test('hitTestVfxItem tests fitted poly, particle points, and trail linePts rather than giant AABB corners', () => {
+    const polyItem = {
+      rect: { left: 100, top: 100, right: 300, bottom: 300, width: 200, height: 200 },
+      poly: [200, 100, 300, 200, 200, 300, 100, 200],
+      pivot: { x: 200, y: 200 },
+    };
+    assert.equal(hitTestVfxItem(polyItem, 200, 200), true);
+    assert.equal(hitTestVfxItem(polyItem, 105, 105), false); // empty AABB corner misses diamond poly
+
+    const ptsItem = {
+      rect: { left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400 },
+      points: [{ x: 50, y: 50, r: 6 }, { x: 350, y: 350, r: 6 }],
+      pivot: { x: 200, y: 200 },
+    };
+    assert.equal(hitTestVfxItem(ptsItem, 55, 52), true);
+    assert.equal(hitTestVfxItem(ptsItem, 120, 300), false); // empty space between particles
+
+    const lineItem = {
+      rect: { left: 0, top: 0, right: 300, bottom: 300, width: 300, height: 300 },
+      linePts: [20, 20, 280, 20],
+      pivot: { x: 20, y: 20 },
+    };
+    assert.equal(hitTestVfxItem(lineItem, 150, 24), true);
+    assert.equal(hitTestVfxItem(lineItem, 150, 150), false); // far from horizontal trail
   });
 });
