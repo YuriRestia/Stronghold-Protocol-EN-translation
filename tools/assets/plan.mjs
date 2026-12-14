@@ -528,7 +528,7 @@ const SKILL_OFF_BANKS = Object.freeze({
   // [src: .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON.skchr_blkkgt_3.2
   // (p_atk_blkswrdphycsl_s), battle.ON_ABILITY_ON.char_4116_blkkgt.attack.0; battle/prefabs/[uc]skills.ab
   // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
-  // the reference footage, 2026-12-13).
+  // the reference footage, 2026-12-13; re-verified 2026-12-14).
   char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
   char_1046_sbell2: Object.freeze({ 1: 'battle.ON_SKILL_SPECIAL_POINT.skchr_sbell2_2' }),
 });
@@ -1356,6 +1356,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     const attackMix = {}, hitMix = {};
     const attackPools = {}, hitPools = {};
     const skillGroups = {};
+    const skillPools = {};
     // (fork) files a per-operator table below already plays: the general skill banks never take them twice
     const tableFiles = new Set();
     for (const t of [FX_SOUND_BANKS[id], SKILL_ON_BANKS[id], SKILL_OFF_BANKS[id], SKILL_MODE_BANKS[id], UNIT_SOUND_BANKS[id]]) {
@@ -1388,6 +1389,8 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
         skillSfx[String(i)] = soundLeaf(ss);
         const g = audio.groupOf?.(ss);
         if (g) skillGroups[String(i)] = g;
+        const pool = poolRef(ss);
+        if (pool) skillPools[String(i)] = pool;
       }
       const ak = assigned.attacks[String(i)];
       if (ak) {
@@ -1414,6 +1417,8 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // (fork) each skill sound's mixer group (public/js/audioMixer.js): `skill`'s in groups.skill, by index like `skills`
     if (primarySkill && skillGroups[String(idx[0])]) u.groups = { ...(u.groups || {}), skill: skillGroups[String(idx[0])] };
     if (u.skills && Object.keys(skillGroups).length) u.skillGroups = skillGroups;
+    if (primarySkill && skillPools[String(idx[0])]) u.pools = { ...(u.pools || {}), skill: skillPools[String(idx[0])] };
+    if (u.skills && Object.keys(skillPools).length) u.skillPools = skillPools;
     if (Object.keys(attacks).length) u.attacks = attacks;
     // (fork) several banks of one moment (FX_SOUND_BANKS, SKILL_MODE_BANKS attackAlso): [{ url, pool?, after? }] of those
     // that exist, each on its bank's pool
@@ -1506,6 +1511,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
           const one = { url: soundLeaf(paths, 'sfx', 1) };
           const p = poolRef(paths);
           if (p) one.pool = p;
+          if (e.after > 0) one.after = e.after;
           if (e.hold) one.hold = true;
           if (e.loop) one.loop = true;
           list.push(one);
@@ -1572,7 +1578,26 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
         }
         stings[i] = e;
       }
-      if (Object.keys(stings).length) u.stings = stings;
+      if (Object.keys(stings).length) {
+        u.stings = stings;
+        // (fork, 2026-12-14) Stings own those skill slots completely (official maxSoundAllowed / weighted draw via
+        // _playBank): drop any colliding generic `skills` / `skill` entry so S1 never plays d1 + sting simultaneously.
+        for (const k of Object.keys(stings)) {
+          if (u.skills) delete u.skills[k];
+          if (u.skillGroups) delete u.skillGroups[k];
+          if (u.skillPools) delete u.skillPools[k];
+          if (k === String(idx[0])) {
+            delete u.skill;
+            if (u.groups) delete u.groups.skill;
+            if (u.pools) delete u.pools.skill;
+          }
+        }
+        if (u.skills && !Object.keys(u.skills).length) delete u.skills;
+        if (u.skillGroups && !Object.keys(u.skillGroups).length) delete u.skillGroups;
+        if (u.skillPools && !Object.keys(u.skillPools).length) delete u.skillPools;
+        if (u.groups && !Object.keys(u.groups).length) delete u.groups;
+        if (u.pools && !Object.keys(u.pools).length) delete u.pools;
+      }
     }
     if (Object.keys(u).length) unitsSfx[id] = u;
   };

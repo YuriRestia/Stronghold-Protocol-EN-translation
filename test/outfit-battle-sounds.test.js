@@ -125,7 +125,7 @@ test('data/assets.json: the three Sanrio outfits carry their own files; Goldengl
   assert.deepEqual([go.born, f(goo.born)], [undefined, 'b_char_set.mp3']);
   assert.equal(f(goo.skills[2]), 'p_skill_volcano_loop_sanrio_2.mp3');
   for (const o of Object.values(m.outfits)) for (const p of Object.values(o.pools || {})) assert.ok(m.pools[p], p);
-  assert.deepEqual(Object.keys(m.outfits).sort(), ['char_1032_excu2@sanrio#2', 'char_180_amgoat@sanrio#2', 'char_377_gdglow@sanrio#1']);
+  assert.deepEqual(Object.keys(m.outfits).sort(), ['char_1012_skadi2@iteration#2', 'char_1032_excu2@sanrio#2', 'char_180_amgoat@sanrio#2', 'char_377_gdglow@sanrio#1']);
 });
 
 test('unitSfx: the outfit\'s entry when it has one, else the operator\'s', () => {

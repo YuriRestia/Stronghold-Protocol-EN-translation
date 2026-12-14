@@ -12,13 +12,21 @@ const official = new URL('../.cache/gamedata/excel/audio_data.json', import.meta
 const sound = (asset, extra = {}) => ({ asset: `Audio/Sound_Beta_2/Player/${asset}`, minPitch: 0.8, maxPitch: 1.2, delay: 0, ...extra });
 
 test('bank indexing preserves per-file parameters and canonical pool identity through aliases', () => {
-  const bank = { name: 'first', maxSoundAllowed: 3, popOldest: true, sounds: [sound('a'), sound('b', { minPitch: 1, maxPitch: 1, delay: 0.1 })] };
+  const bank = {
+    name: 'first', maxSoundAllowed: 3, popOldest: true,
+    sounds: [
+      sound('a'),
+      sound('b', { minPitch: 1, maxPitch: 1, delay: 0.1, minVolume: 0.7, maxVolume: 0.7 }),
+      sound('c', { minVolume: 1, maxVolume: 1 }),
+    ],
+  };
   const idx = indexAudio({ soundFXBanks: [bank, { ...bank, name: 'second', maxSoundAllowed: 1, popOldest: false }], bankAlias: { alias: 'first' } });
   assert.deepEqual(idx.poolOf(idx.bank('alias')), bankPool(bank));
   assert.equal(idx.poolOf(idx.bank('alias')).id, 'first');
   assert.equal(idx.poolOf(idx.bank('second')).maxSoundAllowed, 1);
   assert.equal(idx.poolOf(idx.bank('second')).popOldest, false);
-  assert.deepEqual(idx.poolOf(idx.bank('first')).sounds['player/b.mp3'], { minPitch: 1, maxPitch: 1, delay: 0.1 });
+  assert.deepEqual(idx.poolOf(idx.bank('first')).sounds['player/b.mp3'], { minPitch: 1, maxPitch: 1, delay: 0.1, minVolume: 0.7, maxVolume: 0.7 });
+  assert.deepEqual(idx.poolOf(idx.bank('first')).sounds['player/c.mp3'], { minPitch: 0.8, maxPitch: 1.2, delay: 0 });
 });
 
 test('the asset plan emits ordinary and mode pool references and literal metadata without extra downloads', () => {
@@ -128,7 +136,13 @@ test('all exported pools match the cached official bank limits, pitches and dela
       const played = (asset) => (asset.toLowerCase().replace('audio/sound_beta_2/', '') + '.mp3').split('/').map((c) => c.replace(/[^A-Za-z0-9._-]/g, '_')).join('/');
       const original = bank.sounds.find(v => v.asset && played(v.asset) === path);
       assert.ok(original, `${id}: ${path}`);
-      assert.deepEqual(s, { minPitch: original.minPitch, maxPitch: original.maxPitch, delay: original.delay }, id);
+      const expected = { minPitch: original.minPitch, maxPitch: original.maxPitch, delay: original.delay };
+      const lo = Number(original.minVolume), hi = Number(original.maxVolume);
+      if (Number.isFinite(lo) && Number.isFinite(hi) && lo >= 0 && hi >= 0 && (lo !== 1 || hi !== 1)) {
+        expected.minVolume = Math.round(lo * 1000) / 1000;
+        expected.maxVolume = Math.round(hi * 1000) / 1000;
+      }
+      assert.deepEqual(s, expected, id);
     }
   }
 });

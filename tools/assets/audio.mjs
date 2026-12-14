@@ -70,14 +70,26 @@ export function bankPool(bank) {
   for (const s of bank.sounds || []) {
     const path = assetToPath(s?.asset);
     if (!path || sounds[path]) continue;
-    sounds[path] = { minPitch: s.minPitch ?? 1, maxPitch: s.maxPitch ?? 1, delay: s.delay ?? 0 };
+    const entry = {
+      minPitch: s.minPitch ?? 1,
+      maxPitch: s.maxPitch ?? 1,
+      delay: s.delay ?? 0,
+    };
+    const lo = Number(s.minVolume);
+    const hi = Number(s.maxVolume);
+    if (Number.isFinite(lo) && Number.isFinite(hi) && lo >= 0 && hi >= 0 && (lo !== 1 || hi !== 1)) {
+      entry.minVolume = round3(lo);
+      entry.maxVolume = round3(hi);
+    }
+    sounds[path] = entry;
   }
   // (fork) the bank's official mixer group (public/js/audioMixer.js), when it names one
   const group = typeof bank.customMixerGroup === 'string' && bank.customMixerGroup ? { group: bank.customMixerGroup } : {};
-  // (fork) a 3D bank (its sounds `is2D: false`; no official bank mixes 2D and 3D sounds): the client pans it in the
-  // field, so a mono clip plays below a 2D one (audioMixer.js MONO_3D_DB)
+  // (fork) a 3D bank (its sounds `is2D: false`; no official bank mixes 2D and 3D sounds): the client pans it via
+  // StereoPannerNode (audioMixer.js MONO_3D_DB = 0, native equal-power −3.01 dB center law for mono)
   const spatial = (bank.sounds || []).some((s) => s?.is2D === false) ? { spatial: true } : {};
-  return { id: bank.name, maxSoundAllowed: bank.maxSoundAllowed ?? 2, popOldest: bank.popOldest ?? false, ...group, ...spatial, sounds };
+  const loop = bank.loop === true ? { loop: true } : {};
+  return { id: bank.name, maxSoundAllowed: bank.maxSoundAllowed ?? 2, popOldest: bank.popOldest ?? false, ...group, ...spatial, ...loop, sounds };
 }
 
 /**
