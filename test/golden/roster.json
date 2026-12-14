@@ -1090,8 +1090,8 @@
         "enemy_9006_actoxi": [1,0,1,0,2169]
       },
       "hooks": [1,147,6724,1117,1192,7765,7997,68626,103,134,43,38,29,41438,957,49,127,27,1,104,2,9,5],
-      "events": {"atk":2562,"bounty":5,"cast":6,"deploy":20,"die":107,"dmg":7917,"engage":10,"fx":598,"heal":125,"layer":2,"leak":27,"rate":544,"skill":81,"spawn":144,"status":2391},
-      "fx": {"aoe":7,"bombard":29,"bombardShell":29,"burst":9,"crit":65,"displace":27,"dodge":5,"explode":10,"firewall":3,"garrison":2,"iceSpike":99,"lightning":133,"lock":29,"lure":3,"revive":1,"snow":75,"sp":1,"storm":5,"summon":1,"talent":1,"telegraph":7,"tide":4,"wanted":48,"weightless":5},
+      "events": {"atk":2562,"bounty":5,"cast":6,"deploy":20,"die":107,"dmg":7917,"engage":10,"fx":812,"heal":125,"layer":2,"leak":27,"rate":544,"skill":81,"spawn":144,"status":2391},
+      "fx": {"aoe":7,"bombard":29,"bombardShell":29,"burst":9,"crit":65,"displace":27,"dodge":5,"explode":10,"firewall":3,"garrison":2,"iceSpike":99,"lightning":133,"lock":29,"lure":3,"revive":1,"snow":75,"sp":1,"storm":5,"summon":1,"talent":1,"telegraph":7,"tick":214,"tide":4,"wanted":48,"weightless":5},
       "snaps": "1cdd70ad cf407096 8fb5b407 2c6d0d37 3dc2b3b2 65fd7542 647122e8 57ceae89 63eee8a6 beffc17d 0e4e79f3 5758fe78 ee09cefa a65a2389 701ab1df 7007fbfb ea4195ca df1500d8 6f9c13eb b4f461a7 a37bab6f a8f78111 f323b8b8"
     },
     "roster-017": {
@@ -1245,8 +1245,8 @@
         "enemy_9008_acbunn": [1,1,0,2771,19907]
       },
       "hooks": [1,146,5859,502,501,1134,1291,3011,125,132,36,32,31,24983,277,6,122,0,1,125,10,2,0],
-      "events": {"atk":573,"bounty":6,"cast":1,"deploy":22,"die":132,"dmg":1210,"engage":13,"fx":225,"heal":146,"layer":10,"rate":92,"skill":69,"spawn":146,"status":352},
-      "fx": {"beam":2,"bombard":31,"bombardShell":31,"burst":2,"camouflage":2,"copy":1,"dp":5,"garrison":7,"lightning":81,"link":1,"lock":31,"lure":2,"snow":7,"sound":1,"split":5,"storm":7,"summon":2,"talent":1,"tide":5,"wanted":1},
+      "events": {"atk":573,"bounty":6,"cast":1,"deploy":22,"die":132,"dmg":1210,"engage":13,"fx":241,"heal":146,"layer":10,"rate":92,"skill":69,"spawn":146,"status":352},
+      "fx": {"beam":2,"bombard":31,"bombardShell":31,"burst":2,"camouflage":2,"copy":1,"dp":5,"garrison":7,"lightning":81,"link":1,"lock":31,"lure":2,"snow":7,"sound":1,"split":5,"storm":7,"summon":2,"talent":1,"tick":16,"tide":5,"wanted":1},
       "snaps": "5197ebc4 88dae72e 3db51af6 13f8e022 a30af0c5 e0ce2922 eea925e8 59c7e30c 7a38dbfd 82fb2c65 4d23c424 b3e4671b 9c1d0c8a b2ef655d 23c1bb66 39ecb03c ecc2ee5f 0331da1e b0477ed6 1ad87bbe"
     },
     "roster-019": {
@@ -2214,8 +2214,8 @@
         "enemy_9007_acelem": [1,1,0,0,34560]
       },
       "hooks": [1,142,5564,329,329,492,846,1078,125,128,63,59,3,14556,420,3,125,0,1,125,2,26,0],
-      "events": {"atk":489,"bounty":4,"deploy":17,"die":128,"dmg":845,"engage":4,"fx":225,"heal":9,"layer":2,"rate":277,"skill":122,"spawn":142,"status":638},
-      "fx": {"bombard":2,"bombardShell":2,"burst":26,"copy":1,"expose":107,"frostNova":1,"garrison":2,"heal":3,"phase":1,"pulse":3,"shieldBreak":1,"snow":14,"sp":50,"talent":1,"wanted":11},
+      "events": {"atk":489,"bounty":4,"deploy":17,"die":128,"dmg":845,"engage":4,"fx":230,"heal":9,"layer":2,"rate":277,"skill":122,"spawn":142,"status":638},
+      "fx": {"bombard":2,"bombardShell":2,"burst":26,"copy":1,"expose":107,"frostNova":1,"garrison":2,"heal":3,"phase":1,"pulse":3,"shieldBreak":1,"snow":14,"sp":50,"talent":1,"tick":5,"wanted":11},
       "snaps": "4c240f47 61b8a11b 29807736 c12eebb7 3aeefd9c 6c6f214e 71681a03 7d312f3b de803374 97b54cd0 0ed9fa7d e4870416 3a81b9cc cd67e16b 981fc852 c1e5112d 446b68fd 841f64a1 15ee9c0f"
     },
     "roster-036": {
@@ -2281,8 +2281,8 @@
         "enemy_2003_rockman": [1,0,1,800,9837]
       },
       "hooks": [1,158,6339,702,701,1651,1922,5357,94,146,64,63,60,24530,3796,28,130,52,1,94,2,5,0],
-      "events": {"atk":739,"bounty":2,"cast":4,"deploy":25,"die":94,"dmg":1711,"engage":9,"fx":907,"heal":513,"layer":2,"leak":52,"rate":126,"skill":127,"spawn":145,"status":872},
-      "fx": {"airstrike":16,"aoe":3,"burst":5,"displace":18,"explode":11,"expose":630,"frostNova":17,"garrison":2,"healField":15,"link":1,"phase":1,"shot":2,"snow":38,"sunBurst":3,"talent":7,"telegraph":1,"tick":77,"wanted":60},
+      "events": {"atk":739,"bounty":2,"cast":4,"deploy":25,"die":94,"dmg":1711,"engage":9,"fx":1044,"heal":513,"layer":2,"leak":52,"rate":126,"skill":127,"spawn":145,"status":872},
+      "fx": {"airstrike":16,"aoe":3,"burst":5,"displace":18,"explode":11,"expose":630,"frostNova":17,"garrison":2,"healField":15,"link":1,"phase":1,"shot":2,"snow":38,"sunBurst":3,"talent":7,"telegraph":1,"tick":214,"wanted":60},
       "snaps": "6433a946 cd599bdd 05b8034f 67623343 69a56754 ff1064e9 e1f7675e dcb9a889 68e142f8 40920414 2f6e99c8 8c8b9c1d 5c5e7afc adebb082 5d97121b c8a19529 f54c0a0c 828f8ba6 64700f2a 1a2c6a68 5dd319e1 a336bd95"
     },
     "roster-037": {
@@ -2900,8 +2900,8 @@
         "enemy_2034_sythef_2": [1,0,1,0,0]
       },
       "hooks": [1,167,6688,241,241,536,544,1352,26,164,8,8,5,4828,437,17,134,133,1,27,1,2,0],
-      "events": {"atk":307,"bounty":1,"cast":2,"deploy":33,"die":31,"dmg":535,"engage":8,"fx":197,"heal":24,"layer":1,"leak":133,"rate":99,"skill":16,"spawn":150,"status":469},
-      "fx": {"blessing":1,"blink":2,"burst":2,"camouflage":2,"displace":7,"explode":82,"garrison":1,"garrisonGrant":2,"link":1,"snow":8,"sunBurst":3,"talent":2,"telegraph":2,"zone":82},
+      "events": {"atk":307,"bounty":1,"cast":2,"deploy":33,"die":31,"dmg":535,"engage":8,"fx":243,"heal":24,"layer":1,"leak":133,"rate":99,"skill":16,"spawn":150,"status":469},
+      "fx": {"blessing":1,"blink":2,"burst":2,"camouflage":2,"displace":7,"explode":82,"garrison":1,"garrisonGrant":2,"link":1,"snow":8,"sunBurst":3,"talent":2,"telegraph":2,"tick":46,"zone":82},
       "snaps": "9dccf4a5 d8ca5a93 18884e4e 8b11f5c1 eedccca3 4ab45967 2aed8f65 31ec3724 2e979b94 d624f72c c6e5ec7a 34aadda3 b6b0b017 4d163130 44c0fca9 d6306167 4a125369 f1f09ec5 de0c0399 62e22964 3cc59641 0eb1c63d eaa35c31"
     },
     "roster-047": {
