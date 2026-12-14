@@ -329,6 +329,7 @@ export function useFieldView(hostRef) {
       // Preserve the upstream skin/identity initialization before the first board arrives.
       view.setMe?.(store.get().me?.playerId || null);
       view.setSkins?.(store.get().match?.public?.players);
+      view.setSettings?.(settingsStore.get());
       globalThis.__SP_VIEW__ = view; // dev / E2E introspection (view.raw.stats?.())
       setState({ view, kind: view.kind });
       // A page reopened directly into a match has no pre-game time to warm its renderer. The shared imports/Pixi
