@@ -339,7 +339,7 @@ async function main() {
   const bakeAnims = q.get('bake') !== '0';
   // (fork, dev) &gpufx=0: every official particle built on the CPU (render/vfx/gpuparticles.js off)
   const gpuParticles = q.get('gpufx') !== '0';
-  const view = await createFieldView($('field'), { data, assets, settings: { quality, damageNumbers: true, officialFx, spineGpu, warmModels, bakeAnims, gpuParticles } });
+  const view = await createFieldView($('field'), { data, assets, settings: { quality, fpsCap: 0, damageNumbers: true, officialFx, spineGpu, warmModels, bakeAnims, gpuParticles } });
   view.setStage(data.lookup('stages', msg.spec.stageId));
   // the runner needs no server here: reports go nowhere, the battle runs from its start
   const net = { on: () => () => {}, send() {}, request: async () => ({ ok: true }) };

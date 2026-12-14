@@ -80,6 +80,8 @@ view.setPieceDir(uid, dir)                   // show a prep piece facing UP|RIGH
 view.resize() ; view.destroy()
 ```
 
+Frame rate cap (`fpsCap`: `30 | 60 | 120 | 0`, default `60`, `0` = uncapped) is applied via Pixi `app.ticker.maxFPS` (`render/app/host.js resolveMaxFps`); paused frames (`setFrozen(true)`) throttle down to `15 fps` (or lower if `fpsCap` is below `15`) without restarting the ticker during `setManualRender(true)` captures.
+
 `SnapshotBuffer` uses only the `teleport` fx with `kind: 'parasite'` and a unit id as an attachment position cut,
 including moves shorter than the usual 2.5-tile snap threshold (假想敌：淤困). The cut survives cosmetic event
 consumption and prevents the new position from being extrapolated as walking until the next snapshot confirms
