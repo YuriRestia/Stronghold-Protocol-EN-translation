@@ -23,7 +23,8 @@ const ALLOWED_FETCH_SITES = new Set(['same-origin', 'same-site', 'none']);
  */
 export function devReplayEnabled(env = process.env, root = REPO_ROOT) {
   if (env.NODE_ENV === 'production' || env.SP_GEN) return false;
-  return !existsSync(join(root, LLM_RELEASE_MARKER));
+  if (existsSync(join(root, LLM_RELEASE_MARKER))) return false;
+  return existsSync(join(root, 'tools', 'replay-record.mjs'));
 }
 
 function readJsonBody(req, maxBytes = MAX_REPLAY_BODY_BYTES) {
