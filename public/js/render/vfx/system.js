@@ -410,6 +410,7 @@ export class OfficialFx {
     this.pooled = 0;
     // Dev inspector state (inert during normal matches).
     this.pickActive = false;
+    this.wireframeActive = false;
     this.pickItems = [];
     this.mutedIds = new Set();
     this.soloIds = new Set();
@@ -500,6 +501,17 @@ export class OfficialFx {
   invalidate() {
     this.prepared = -1;
     this.frameNo++;
+  }
+
+  /** Populate pickItems on demand when paused/rewound so overlays stay fresh without advancing simulation. */
+  ensurePickItems(renderer) {
+    if (!this.effects.length) {
+      if (this.pickItems.length) this.pickItems.length = 0;
+      return;
+    }
+    if ((this.pickActive || this.wireframeActive) && (this.prepared !== this.frameNo || !this.pickItems.length) && renderer) {
+      this._prepare(renderer);
+    }
   }
 
   /** Snapshot an ended effect into the ~2.5s battle-time recent buffer (only while inspector enabled). */
@@ -772,7 +784,7 @@ export class OfficialFx {
     for (const list of lists) list.sort(byUnityOrder);
     // geometry in draw order: neighbours of one material and kind become one draw (their ranges are contiguous)
     const frameNo = this.frameNo;
-    const capturePick = this.pickActive;
+    const capturePick = this.pickActive || this.wireframeActive;
     const pickBuckets = capturePick ? lists.map(() => []) : null;
     for (let li = 0; li < lists.length; li++) {
       const list = lists[li];

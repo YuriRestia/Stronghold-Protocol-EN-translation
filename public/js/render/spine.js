@@ -789,6 +789,8 @@ export class SpineActor {
     this.inspectMutedSlots = new Set();
     this.inspectSoloSlots = new Set();
     this._inspectHiddenSlots = new Set();
+    this.inspectSpotlightSlot = null;
+    this.inspectDimAlpha = 0.12;
     this._inspectClip = undefined;
     this._inspectDirty = false;
     this.mixRect = null;          // (fork) what a crossfade drew in the last update, [x0, y0, x1, y1] (_mixGuard)
@@ -903,11 +905,19 @@ export class SpineActor {
         if (boxes[idx] && att && !this._clipHidden.has(idx)) boxes[idx].visible = true;
       }
     }
-    if (!this.inspectMutedSlots.size && !this.inspectSoloSlots.size) return;
-    for (let i = 0; i < slots.length; i++) {
-      if (!this._isSlotInspectHidden(i)) continue;
-      if (boxes[i]) boxes[i].visible = false;
-      this._inspectHiddenSlots.add(i);
+    if (this.inspectMutedSlots.size || this.inspectSoloSlots.size) {
+      for (let i = 0; i < slots.length; i++) {
+        if (!this._isSlotInspectHidden(i)) continue;
+        if (boxes[i]) boxes[i].visible = false;
+        this._inspectHiddenSlots.add(i);
+      }
+    }
+    if (!this.spine?.__gpu) {
+      const spot = this.inspectSpotlightSlot;
+      const dim = Math.max(0.02, Math.min(1, this.inspectDimAlpha ?? 0.12));
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i]) boxes[i].alpha = (spot == null || i === spot) ? 1 : dim;
+      }
     }
   }
 
@@ -975,6 +985,7 @@ export class SpineActor {
         name: data?.name || `slot_${idx}`,
         boneName: slot?.bone?.data?.name || data?.boneData?.name || null,
         attachment: att?.name || null,
+        hasAttachment: !!att,
         attachmentType,
         isClip: attachmentType === 'clipping',
         visible,
@@ -2076,7 +2087,7 @@ export class SpineActor {
       } catch { /* a broken skeleton must not stop the frame */ }
     }
     if (this.clipped && !this.clipOn) this._eyeMaskFallback();
-    if (this._inspectDirty || this.inspectMutedSlots.size || this.inspectSoloSlots.size || this._inspectHiddenSlots.size) {
+    if (this._inspectDirty || this.inspectMutedSlots.size || this.inspectSoloSlots.size || this._inspectHiddenSlots.size || this.inspectSpotlightSlot != null) {
       this.applyInspectSlots();
     }
     this.mixRect = null;

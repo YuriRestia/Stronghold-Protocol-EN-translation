@@ -1117,7 +1117,8 @@ async function main() {
     board = board.filter((u) => u !== at.u);
     delete at.u.row; delete at.u.col; at.u.dir = 'RIGHT';
     bench[idx] = at.u;
-    ui.unit = null;   // the card closes (the user, 2026-11-08)
+    ui.unit = null;
+    try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }   // the card closes (the user, 2026-11-08)
     try { audio.sfx('back', { volume: 0.5 }); } catch { /* ignore */ }
     changed();
   };
@@ -1127,6 +1128,7 @@ async function main() {
     if (!at) return;
     if (at.area === 'board') board = board.filter((u) => u !== at.u); else bench[at.idx] = null;
     ui.unit = null;
+    try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
     changed();
     status(`${nameOf(recordOf(at.u))} removed.`);
   };
@@ -1279,7 +1281,7 @@ async function main() {
 
   // a click on a piece / unit opens its card (an own 自选 piece as its pick); on the ground closes it
   const onPieceClick = (e) => {
-    if (!e || inspector?.isPickerActive?.()) return;
+    if (!e || e.button === 1 || inspector?.isPickerActive?.()) return;
     if (equipBrush && !runner && Number.isInteger(e.uid)) {
       const at = locate(e.uid);
       if (at?.area === 'board') {
@@ -1367,6 +1369,7 @@ async function main() {
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; }
     paused = false;
     view.setFrozen?.(false);
+    audio.setBattlePaused?.(false);
     renderControls();
     battleField = null;
     $('cam-row').hidden = true;
@@ -1376,6 +1379,7 @@ async function main() {
     view.setLocalFeed({ on: false });
     view.setPrep(prepState(), { editable: true, canPlace });
     view.setCamera('prep', { rect: { ...template.spec.rect }, side: 'L', instant: true });
+    drawPinnedRanges(privOf());
     $('fight').disabled = false;
     setFightButton();
     bgm(false);
@@ -1400,6 +1404,7 @@ async function main() {
     view.setFrozen?.(paused);
     audio.setBattlePaused?.(paused);
     renderControls();
+    inspector?.refresh?.();
   };
   const castAllSkills = () => {
     if (!inBattle()) return 0;
@@ -1429,7 +1434,12 @@ async function main() {
   $('cam-L').onclick = () => setCamLayer('L');
   $('cam-ALL').onclick = () => setCamLayer('ALL');
   $('cam-R').onclick = () => setCamLayer('R');
-  const stepFrames = (n) => { if (paused && runner?.stepPaused?.(n)) renderControls(); };
+  const stepFrames = (n) => {
+    if (paused && runner?.stepPaused?.(n)) {
+      renderControls();
+      inspector?.refresh?.();
+    }
+  };
   $('pause').onclick = () => setPause(!paused);
   $('step1').onclick = () => stepFrames(1);
   $('step10').onclick = () => stepFrames(10);
@@ -1455,7 +1465,9 @@ async function main() {
     if (!camApi?.panBy) return;
     camPan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
     try { fieldEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-  });
+    e.stopPropagation();
+    e.preventDefault();
+  }, { capture: true });
   fieldEl.addEventListener('pointermove', (e) => {
     if (!camPan || camPan.id !== e.pointerId) return;
     const dx = e.clientX - camPan.x;
@@ -1472,9 +1484,9 @@ async function main() {
     const wasMoved = camPan.moved;
     camPan = null;
     if (wasMoved) {
-      const suppress = (ev) => { ev.preventDefault(); };
-      fieldEl.addEventListener('contextmenu', suppress, { once: true });
-      setTimeout(() => fieldEl.removeEventListener('contextmenu', suppress), 100);
+      const suppress = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+      fieldEl.addEventListener('contextmenu', suppress, { capture: true, once: true });
+      setTimeout(() => fieldEl.removeEventListener('contextmenu', suppress, { capture: true }), 120);
     }
   };
   fieldEl.addEventListener('pointerup', endCamPan);
@@ -1799,6 +1811,7 @@ async function main() {
       if (owner) me.units.push({ uid: 900000 + i, kind: 'token', tokenId: t.tokenId, ownerUid: uidOf(owner), row: t.row, col: t.col, dir: t.dir });
     }
     ui.unit = null;
+    try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
     // the match's PlayerBattleInput.bonds (bondSnapshot); without the rules every bond is inactive
     const st = bondState();
     if (st) me.bonds = BM.bondSnapshot(st.bonds);
@@ -1880,6 +1893,7 @@ async function main() {
       }
     } catch (e) { status(`The battle did not start: ${e?.message || e}`, true); }
     $('fight').disabled = false;
+    inspector?.refresh?.();
   };
   // ---- Jump to (the user, 2026-11-28): the row — a moment in seconds or ticks, back / ahead from the moment on screen,
   // "Start here next time" (the only writer of &at=) — and the timeline: click or drag to jump, markers of the units the
@@ -1932,7 +1946,10 @@ async function main() {
     if (!Number.isFinite(tick)) return false;
     if (jumping) { jumpNext = [tick, o]; return true; }
     jumping = true;
-    try { await jumpOnce(tick, o); } finally { jumping = false; }
+    try { await jumpOnce(tick, o); } finally {
+      jumping = false;
+      inspector?.refresh?.();
+    }
     if (jumpNext != null) { const [t, n] = jumpNext; jumpNext = null; return jumpTo(t, n); }
     return true;
   };
@@ -2348,10 +2365,30 @@ async function main() {
     if (st) {
       renderOpts.spineMode = st.spineGpu ? 'gpu' : 'cpu';
       renderOpts.boardMode = st.board3d?.on ? '3d' : '2d';
-      if (st.officialFx?.tier) renderOpts.officialFx = st.officialFx.tier;
+      if (st.officialFx?.available && st.officialFx?.tier) renderOpts.officialFx = st.officialFx.tier;
     }
     syncRenderControls();
   }
+  const refreshRenderStateFromView = () => {
+    const st = view.stats?.();
+    if (st) {
+      renderOpts.spineMode = st.spineGpu ? 'gpu' : 'cpu';
+      renderOpts.boardMode = st.board3d?.on ? '3d' : '2d';
+      if (st.officialFx?.available && st.officialFx?.tier) renderOpts.officialFx = st.officialFx.tier;
+    }
+    const ov = view.debug?.inspect?.getOverlays?.();
+    if (ov) {
+      renderOpts.mounts = !!ov.mounts;
+      renderOpts.tileCoords = !!ov.tileCoords;
+    }
+    syncRenderControls();
+  };
+  $('cam-reset-btn').onclick = () => {
+    view.debug?.inspect?.camera?.reset?.();
+    view.debug?.inspect?.redraw?.();
+    inspector?.refresh?.();
+    showToast('Camera reset', 1200);
+  };
   $('fx-mode').onclick = (e) => {
     const b = e.target.closest?.('button[data-fx]');
     if (!b) return;
@@ -2560,12 +2597,17 @@ async function main() {
       onOpenChange: (open) => {
         $('inspect-toggle')?.setAttribute('aria-pressed', String(!!open));
       },
+      onRenderStateChange: refreshRenderStateFromView,
       isHudHidden: () => document.body.classList.contains('sb-hud-hidden'),
-      getRenderState: () => ({
-        officialFx: renderOpts.officialFx,
-        spineMode: renderOpts.spineMode,
-        boardMode: renderOpts.boardMode,
-      }),
+      isLiveCombat: () => inBattle() && !paused,
+      getRenderState: () => {
+        const st = view.stats?.();
+        return {
+          officialFx: st?.officialFx?.available && st.officialFx.tier ? st.officialFx.tier : renderOpts.officialFx,
+          spineMode: st ? (st.spineGpu ? 'gpu' : 'cpu') : renderOpts.spineMode,
+          boardMode: st ? (st.board3d?.on ? '3d' : '2d') : renderOpts.boardMode,
+        };
+      },
     });
   } catch (e) {
     console.warn('[sandbox] inspector init failed', e);

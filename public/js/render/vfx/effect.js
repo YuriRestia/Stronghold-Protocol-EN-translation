@@ -397,6 +397,8 @@ export class Effect {
     this.soloNodes = new Set();
     this.inspectHidden = false;
     this.inspectAlpha = 1;
+    this.inspectSpotlightNode = null;
+    this.inspectDimAlpha = 0.12;
     this.inspectMeta = null;
     this.spawnedAt = 0;
     this.spawnTick = null;
@@ -448,6 +450,8 @@ export class Effect {
     this.soloNodes.clear();
     this.inspectHidden = false;
     this.inspectAlpha = 1;
+    this.inspectSpotlightNode = null;
+    this.inspectDimAlpha = 0.12;
     this.inspectMeta = null;
     this.spawnedAt = 0;
     this.spawnTick = null;
@@ -983,6 +987,16 @@ export class Effect {
     return soloOk;
   }
 
+  /** Whether node `i` is spotlighted (or part of a spotlighted subtree). */
+  _isNodeSpotlighted(i) {
+    if (this.inspectSpotlightNode == null) return true;
+    const parent = this.def.parent;
+    for (let j = i, guard = 0; j >= 0 && guard < 64; j = parent[j], guard++) {
+      if (j === this.inspectSpotlightNode) return true;
+    }
+    return false;
+  }
+
   /**
    * The visible renderers of this frame as draw entries (no geometry yet): sink(entry) with entry = { part ('ps' |
    * 'trailmod' | 'mesh' | 'skinned' | 'trail' | 'line'), node, submesh, mat, ov, order, layer, queue, dist, ground,
@@ -1070,7 +1084,7 @@ export class Effect {
   /** Write a gathered entry's geometry into the frame buffers: { kind, first, count } or null. */
   build(e, cam, fd, frameNo) {
     const def = this.def, i = e.node, w = this.world[i];
-    const tint = this._tint();
+    const tint = this._tint(i);
     switch (e.part) {
       case 'ps': {
         const r = def.psr[i], s = this.sys[i];
@@ -1123,15 +1137,19 @@ export class Effect {
     });
   }
 
-  /** The colour multiplier of this frame: ColorModifier × the stop fade × inspectAlpha. */
-  _tint() {
+  /** The colour multiplier of this frame: ColorModifier × the stop fade × inspectAlpha (and node spotlight). */
+  _tint(nodeIdx = -1) {
     const f = this.fade ?? 1;
-    const ia = this.inspectAlpha < 1 ? Math.max(0, this.inspectAlpha) : 1;
+    let ia = this.inspectAlpha < 1 ? Math.max(0, this.inspectAlpha) : 1;
+    if (nodeIdx >= 0 && this.inspectSpotlightNode != null && !this._isNodeSpotlighted(nodeIdx)) {
+      ia *= Math.max(0.02, Math.min(1, this.inspectDimAlpha ?? 0.12));
+    }
     const a = f * ia;
-    if (a >= 1) return this.tint;
+    if (a >= 1 && ia >= 1) return this.tint;
     const t = this.__t4 || (this.__t4 = [1, 1, 1, 1]);
     const b = this.tint || [1, 1, 1, 1];
-    t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * a;
+    // Additive materials read RGB intensity directly, so scale RGB by spotlight factor too.
+    t[0] = b[0] * ia; t[1] = b[1] * ia; t[2] = b[2] * ia; t[3] = b[3] * a;
     return t;
   }
 

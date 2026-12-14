@@ -2368,7 +2368,14 @@ export async function createFieldView(host, options = {}) {
           }
         }
       }
+      const activeSpot = (inspectSpotlight?.hoverSpotlight && inspectSpotlight?.hovered)
+        ? inspectSpotlight.hovered
+        : (inspectSpotlight?.dimNonSelected ? inspectSpotlight.selected : null);
       for (const [key, v] of views) {
+        if (v._inspectDimApplied && Number.isFinite(v._inspectBaseAlpha)) {
+          v.root.alpha = v._inspectBaseAlpha;
+          v._inspectDimApplied = false;
+        }
         if (v._tween) {
           const tw = v._tween;
           tw.t = Math.min(1, tw.t + udt / 0.22);
@@ -2378,8 +2385,12 @@ export async function createFieldView(host, options = {}) {
         }
         v.update(udt, cam, clock);
         v._inspectBaseAlpha = v.root.alpha;
-        if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
-          v.root.alpha = v._inspectBaseAlpha * unitSpotlightFactor(key, v);
+        if (activeSpot) {
+          const sk = unitSpotlightFactor(key, v, activeSpot);
+          if (sk < 1) {
+            v.root.alpha = v._inspectBaseAlpha * sk;
+            v._inspectDimApplied = true;
+          }
         }
         if (v.remove) { dropView(key); if (mode === 'battle') gone.add(key); }
       }
@@ -2391,9 +2402,7 @@ export async function createFieldView(host, options = {}) {
       // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
       // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
       if (ofxStep != null) {
-        if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
-          applyInspectVfxSpotlight();
-        }
+        applyInspectVfxSpotlight();
         if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
         ofxStep = null;
       }
@@ -2403,7 +2412,7 @@ export async function createFieldView(host, options = {}) {
       world.position.set(sh.x, sh.y);
       stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
       sampledMs = clipBoundsSpentMs();
-      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe || inspectSpotlight?.hovered) {
+      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
         drawInspectOverlays();
       } else if (inspectOverlayGfx && inspectOverlayGfx.visible) {
         clearInspectOverlays();
@@ -2539,11 +2548,29 @@ export async function createFieldView(host, options = {}) {
     return data.chess(i.defId)?.charId || data.token(i.defId)?.charId || i.charId || i.defId || null;
   };
 
+  const displayNameOf = (info) => {
+    if (!info) return null;
+    if (info.diy?.charId) {
+      const pickRec = data.diy(info.defId, info.diy);
+      if (pickRec?.name) return pickRec.name;
+    }
+    if (info.standInFor) {
+      const si = data.standIn(info.defId);
+      if (si?.name) return si.name;
+    }
+    const defRec = ctx.lookupDef(info);
+    if (defRec?.name) return defRec.name;
+    if (typeof opts.data?.localeName === 'function' && info.name) {
+      return opts.data.localeName(info.name);
+    }
+    return info.name || info.defId || null;
+  };
+
   const unitLabelOf = (unitId) => {
     if (unitId == null) return null;
     const found = resolveUnit(unitId);
     const info = found?.view?.info || infos.get(unitId) || null;
-    return info?.name || info?.defId || null;
+    return displayNameOf(info);
   };
 
   const formatEffectSummary = (fx, muted = false, solo = false) => {
@@ -2598,28 +2625,47 @@ export async function createFieldView(host, options = {}) {
     ofx.invalidate();
   };
 
-  const unitSpotlightFactor = (key, v) => {
-    const sel = inspectSpotlight?.selected;
-    if (!inspectSpotlight?.dimNonSelected || !sel) return 1;
-    const dim = Number.isFinite(inspectSpotlight.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.16;
-    if (sel.kind === 'unit' || sel.kind === 'spine') {
-      const target = resolveUnit(sel.unitKey);
-      if (target && (target.key === key || target.view === v || String(target.key) === String(key))) return 1;
+  const activeSpotlightTarget = () => {
+    if (!inspectSpotlight) return null;
+    if (inspectSpotlight.hoverSpotlight && inspectSpotlight.hovered) return inspectSpotlight.hovered;
+    if (inspectSpotlight.dimNonSelected && inspectSpotlight.selected) return inspectSpotlight.selected;
+    return null;
+  };
+
+  const unitSpotlightFactor = (key, v, target = activeSpotlightTarget()) => {
+    if (!target) return 1;
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.14;
+    if (target.kind === 'unit' || target.kind === 'spine') {
+      const resolved = resolveUnit(target.unitKey);
+      if (resolved && (resolved.key === key || resolved.view === v || String(resolved.key) === String(key))) return 1;
       return dim;
     }
-    if (sel.kind === 'vfx') return dim;
+    if (target.kind === 'vfx') return dim;
     return 1;
   };
 
   const applyInspectVfxSpotlight = () => {
-    const sel = inspectSpotlight?.selected;
-    if (!inspectSpotlight?.dimNonSelected || !sel) {
-      for (const fx of ofx.effects) fx.inspectAlpha = 1;
+    const sel = activeSpotlightTarget();
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.14;
+    if (!sel) {
+      for (const fx of ofx.effects) {
+        fx.inspectAlpha = 1;
+        fx.inspectSpotlightNode = null;
+      }
       return;
     }
-    const dim = Number.isFinite(inspectSpotlight.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.16;
     if (sel.kind === 'vfx') {
-      for (const fx of ofx.effects) fx.inspectAlpha = fx.id === sel.effectId ? 1 : dim;
+      const hasNode = Number.isInteger(sel.nodeIndex);
+      for (const fx of ofx.effects) {
+        if (fx.id === sel.effectId) {
+          fx.inspectAlpha = 1;
+          fx.inspectSpotlightNode = hasNode ? sel.nodeIndex : null;
+          fx.inspectDimAlpha = dim;
+        } else {
+          fx.inspectAlpha = dim;
+          fx.inspectSpotlightNode = null;
+        }
+      }
       return;
     }
     if (sel.kind === 'unit') {
@@ -2628,16 +2674,40 @@ export async function createFieldView(host, options = {}) {
       for (const fx of ofx.effects) {
         const own = fx.owner === target?.view || (uId != null && (fx.inspectMeta?.sourceId === uId || String(fx.inspectMeta?.sourceId) === String(uId)));
         fx.inspectAlpha = own ? 1 : dim;
+        fx.inspectSpotlightNode = null;
       }
       return;
     }
-    for (const fx of ofx.effects) fx.inspectAlpha = dim;
+    for (const fx of ofx.effects) {
+      fx.inspectAlpha = dim;
+      fx.inspectSpotlightNode = null;
+    }
   };
 
   const applyInspectSpotlight = () => {
+    const target = activeSpotlightTarget();
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.02, Math.min(1, inspectSpotlight.dimAlpha)) : 0.14;
+    const spineTarget = target?.kind === 'spine' ? resolveUnit(target.unitKey) : null;
     for (const [key, v] of views) {
       const base = Number.isFinite(v._inspectBaseAlpha) ? v._inspectBaseAlpha : (Number.isFinite(v.alpha) ? v.alpha : 1);
-      v.root.alpha = base * unitSpotlightFactor(key, v);
+      const factor = unitSpotlightFactor(key, v, target);
+      if (factor < 1) {
+        v.root.alpha = base * factor;
+        v._inspectDimApplied = true;
+      } else {
+        v.root.alpha = base;
+        v._inspectDimApplied = false;
+      }
+      if (v.actor) {
+        const isSpotSpine = !!(spineTarget && spineTarget.view === v && Number.isInteger(target.slotIndex));
+        const nextSlot = isSpotSpine ? target.slotIndex : null;
+        if (v.actor.inspectSpotlightSlot !== nextSlot || (isSpotSpine && v.actor.inspectDimAlpha !== dim)) {
+          v.actor.inspectSpotlightSlot = nextSlot;
+          v.actor.inspectDimAlpha = dim;
+          v.actor._inspectDirty = true;
+          v.actor.applyInspectSlots();
+        }
+      }
     }
     applyInspectVfxSpotlight();
     ofx.invalidate();
@@ -2682,33 +2752,45 @@ export async function createFieldView(host, options = {}) {
     const skin = wiring.idx ? wiring.skinOfView(v) : null;
     const pose = wiring.pose(v);
     const rect = canvasRectOf();
-    const names = new Set(['hit', 'cast', 'muzzle', 'head', 'foot', 'ground']);
-    if (skin?.mounts) {
-      for (const n of Object.keys(skin.mounts)) names.add(n);
+    const list = [{ kind: 'foot', label: 'Foot (Origin)' }];
+    if (skin?.points) {
+      list.push(
+        { kind: 'hit', label: 'Hit Point' },
+        { kind: 'muzzle', label: 'Muzzle / Cast' },
+        { kind: 'head', label: 'Head' },
+      );
+      for (const k of Object.keys(skin.points)) {
+        const m = /^Special(?:Point|_)?(\d+)$/i.exec(k);
+        if (m) list.push({ kind: `s${m[1]}`, label: `Special ${m[1]}` });
+      }
+    } else {
+      list.push(
+        { kind: 'hit', label: 'Hit (est.)' },
+        { kind: 'head', label: 'Head (est.)' },
+      );
     }
     const out = [];
-    for (const name of names) {
-      let ux = v.x - 10;
-      let uy = v.y - 9;
-      let uz = -(v.z || 0);
-      if (skin) {
-        const pt = skinPoint(skin, name, pose) || unitPoint(skin, name, pose);
-        if (pt) {
-          ux = pt[0]; uy = pt[1]; uz = pt[2];
-        }
-      } else if (name === 'hit') {
-        uz -= 0.45;
-      } else if (name === 'head') {
-        uz -= 0.9;
+    for (const entry of list) {
+      let pt;
+      if (entry.kind === 'foot') {
+        pt = [v.x - 10, v.y - 9, -(v.z || 0)];
+      } else if (skin) {
+        if (!skinPoint(skin, entry.kind, !!pose.back)) continue;
+        pt = unitPoint(skin, entry.kind, pose);
+      } else {
+        const h = entry.kind === 'head' ? 0.75 : 0.3;
+        pt = [v.x - 10, v.y - 9 + h * 0.866, -(v.z || 0) - h * 0.5];
       }
-      const wx = ux + 10;
-      const wy = uy + 9;
-      const wz = -uz;
+      if (!pt) continue;
+      const wx = pt[0] + 10;
+      const wy = pt[1] + 9;
+      const wz = -pt[2];
       const p = cam ? cam.project(wx, wy, wz) : null;
       out.push({
-        name,
+        name: entry.kind,
+        label: entry.label,
         world: [wx, wy, wz],
-        unity: [ux, uy, uz],
+        unity: [pt[0], pt[1], pt[2]],
         screen: p && Number.isFinite(p.x) && Number.isFinite(p.y)
           ? { x: p.x + rect.left, y: p.y + rect.top }
           : null,
@@ -2723,14 +2805,16 @@ export async function createFieldView(host, options = {}) {
     g.clear();
     let labelIdx = 0;
     const rect = canvasRectOf();
+    const scopeResolved = inspectSpotlight?.scopeUnitKey != null ? resolveUnit(inspectSpotlight.scopeUnitKey) : null;
     if (inspectOverlays.tileCoords && cam) {
-      const rows = stageRec?.tiles?.length || 13;
-      const cols = stageRec?.tiles?.[0]?.length || 21;
+      const grid = Array.isArray(tiles?.grid) ? tiles.grid : [];
       g.lineStyle(1, 0x62a8ea, 0.28);
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const tInfo = stageRec?.tiles?.[r]?.[c];
-          if (stageRec?.tiles && (!tInfo || tInfo.tileKey === 'tile_empty')) continue;
+      for (let r = 0; r < grid.length; r++) {
+        const row = grid[r];
+        if (!Array.isArray(row)) continue;
+        for (let c = 0; c < row.length; c++) {
+          const tile = row[c];
+          if (!tile || !tile.drawn || tile.mat === 'margin') continue;
           const z = heightAt(r, c) || 0;
           const p0 = cam.project(c - 0.5, r - 0.5, z);
           const p1 = cam.project(c + 0.5, r - 0.5, z);
@@ -2742,62 +2826,83 @@ export async function createFieldView(host, options = {}) {
           g.lineTo(p3.x, p3.y);
           g.lineTo(p0.x, p0.y);
           const pc = cam.project(c, r, z);
-          placeOverlayLabel(labelIdx++, `${c},${r}`, pc.x, pc.y, 0x9fc7ee);
+          placeOverlayLabel(labelIdx++, `${r},${c}`, pc.x, pc.y, 0x9fc7ee);
         }
       }
     }
     if (inspectOverlays.mounts && cam) {
-      const mountColor = { hit: 0xff5a67, cast: 0xffc857, muzzle: 0xff9f43, head: 0x56d8ff, foot: 0x5ee085, ground: 0x98b4c8 };
-      for (const v of views.values()) {
-        for (const m of mountPositionsOf(v)) {
-          if (!m.screen) continue;
-          const lx = m.screen.x - rect.left;
-          const ly = m.screen.y - rect.top;
-          const col = mountColor[m.name] || 0xdbe7f3;
-          g.lineStyle(1.5, col, 0.9);
-          g.moveTo(lx - 5, ly); g.lineTo(lx + 5, ly);
-          g.moveTo(lx, ly - 5); g.lineTo(lx, ly + 5);
-          g.beginFill(col, 0.85);
-          g.drawCircle(lx, ly, 2.5);
+      const mountColor = { hit: 0xff5a67, muzzle: 0xff9f43, head: 0x56d8ff, foot: 0x5ee085 };
+      const targetViews = scopeResolved ? [scopeResolved.view] : [...views.values()];
+      for (const v of targetViews) {
+        const anchors = mountPositionsOf(v)
+          .filter((m) => m.screen)
+          .map((m) => ({ ...m, lx: m.screen.x - rect.left, ly: m.screen.y - rect.top }))
+          .sort((a, b) => a.ly - b.ly);
+        let prevY = -Infinity;
+        for (let idx = 0; idx < anchors.length; idx++) {
+          const m = anchors[idx];
+          const col = m.name.startsWith('s') ? 0xd99bff : (mountColor[m.name] || 0xdbe7f3);
+          g.lineStyle(1.5, col, 0.95);
+          g.moveTo(m.lx - 5, m.ly); g.lineTo(m.lx + 5, m.ly);
+          g.moveTo(m.lx, m.ly - 5); g.lineTo(m.lx, m.ly + 5);
+          g.beginFill(col, 0.95);
+          g.drawCircle(m.lx, m.ly, 2.5);
           g.endFill();
-          placeOverlayLabel(labelIdx++, m.name, lx + 12, ly - 8, col);
+          const side = idx % 2 === 0 ? 1 : -1;
+          let tx = m.lx + side * 34;
+          let ty = m.ly - 8;
+          if (Math.abs(ty - prevY) < 13) ty = prevY + 13;
+          prevY = ty;
+          g.lineStyle(1, col, 0.45);
+          g.moveTo(m.lx, m.ly);
+          g.lineTo(tx, ty);
+          placeOverlayLabel(labelIdx++, m.label || m.name, tx, ty, col);
         }
       }
     }
     if (inspectOverlays.wireframe) {
-      g.lineStyle(1, 0x56d8ff, 0.65);
-      for (const v of views.values()) {
-        const b = v.bounds?.();
-        if (!b || !(b.width > 0) || !(b.height > 0)) continue;
-        g.drawRect(b.left, b.top, b.width, b.height);
-      }
-      g.lineStyle(1, 0xffc857, 0.7);
-      for (const item of ofx.pickItems) {
-        const r = item.rect;
-        if (!r || !(r.width > 0) || !(r.height > 0)) continue;
-        g.drawRect(r.left, r.top, r.width, r.height);
-      }
-    }
-    const hov = inspectSpotlight?.hovered;
-    if (hov) {
-      g.lineStyle(2, 0xffd166, 0.95);
-      if (hov.kind === 'vfx') {
-        const match = ofx.pickItems.find((x) => x.effectId === hov.effectId && (hov.nodeIndex == null || x.nodeIndex === hov.nodeIndex));
-        if (match?.rect) {
-          g.drawRect(match.rect.left, match.rect.top, match.rect.width, match.rect.height);
-        }
-      } else if (hov.kind === 'unit' || hov.kind === 'spine') {
-        const found = resolveUnit(hov.unitKey);
-        const v = found?.view;
-        if (v) {
-          if (hov.kind === 'spine' && Number.isInteger(hov.slotIndex) && v.actor?.spine) {
-            const poly = v.actor.slotScreenPolys({ left: 0, top: 0 }).find((s) => s.slotIndex === hov.slotIndex);
-            if (poly?.rect) g.drawRect(poly.rect.left, poly.rect.top, poly.rect.width, poly.rect.height);
-          } else {
-            const b = v.bounds?.();
-            if (b) g.drawRect(b.left, b.top, b.width, b.height);
+      if (ofx.effects.length) ofx.ensurePickItems(app.renderer);
+      // Draw fitted Spine slot polygons scoped to the selected unit (or all units if none scoped).
+      const spineTargets = scopeResolved ? [scopeResolved.view] : [...views.values()];
+      g.lineStyle(1, 0x9fd4ff, 0.55);
+      for (const v of spineTargets) {
+        if (!v?.actor?.spine || v.root?.visible === false) continue;
+        for (const s of v.actor.slotScreenPolys(rect)) {
+          const poly = s.poly;
+          if (!poly || poly.length < 6) continue;
+          g.moveTo(poly[0] - rect.left, poly[1] - rect.top);
+          for (let i = 2; i < poly.length; i += 2) {
+            g.lineTo(poly[i] - rect.left, poly[i + 1] - rect.top);
           }
+          g.lineTo(poly[0] - rect.left, poly[1] - rect.top);
         }
+      }
+      // For VFX, avoid AABB soup: draw emitter pivot crosshairs (+ box only for hovered/selected VFX node).
+      const scopeId = scopeResolved ? (scopeResolved.view?.id ?? scopeResolved.key) : null;
+      const seenFx = new Set();
+      const spotTarget = activeSpotlightTarget();
+      for (const item of ofx.pickItems) {
+        const owns = scopeResolved == null ||
+          item.effect?.owner === scopeResolved.view ||
+          (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId)));
+        if (!owns) continue;
+        const isSpot = spotTarget?.kind === 'vfx' && spotTarget.effectId === item.effectId &&
+          (spotTarget.nodeIndex == null || spotTarget.nodeIndex === item.nodeIndex);
+        if (isSpot && item.rect && item.rect.width > 0 && item.rect.height > 0) {
+          g.lineStyle(1.25, 0x4ed8af, 0.85);
+          g.drawRect(item.rect.left, item.rect.top, item.rect.width, item.rect.height);
+        }
+        if (seenFx.has(item.effectId)) continue;
+        seenFx.add(item.effectId);
+        const px = item.pivot?.x;
+        const py = item.pivot?.y;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+        const col = (item.role === 'projectile' || item.role === 'hit') ? 0xf6a329 : 0x4ed8af;
+        g.lineStyle(1.5, col, 0.9);
+        g.moveTo(px - 6, py); g.lineTo(px + 6, py);
+        g.moveTo(px, py - 6); g.lineTo(px, py + 6);
+        g.drawCircle(px, py, 3.5);
+        placeOverlayLabel(labelIdx++, item.effectKey || `fx#${item.effectId}`, px + 8, py - 11, col);
       }
     }
     for (let i = labelIdx; i < inspectLabelPool.length; i++) {
@@ -3089,22 +3194,29 @@ export async function createFieldView(host, options = {}) {
       if (destroyed) return;
       ofx.invalidate();
       tiles.project(cam, true);
+      const activeSpot = activeSpotlightTarget();
       for (const [key, v] of views) {
+        if (v._inspectDimApplied && Number.isFinite(v._inspectBaseAlpha)) {
+          v.root.alpha = v._inspectBaseAlpha;
+          v._inspectDimApplied = false;
+        }
         if (v.actor) v.actor._inspectDirty = true;
         v.update(0, cam, clock);
         v._inspectBaseAlpha = v.root.alpha;
-        if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
-          v.root.alpha = v._inspectBaseAlpha * unitSpotlightFactor(key, v);
+        if (activeSpot) {
+          const sk = unitSpotlightFactor(key, v, activeSpot);
+          if (sk < 1) {
+            v.root.alpha = v._inspectBaseAlpha * sk;
+            v._inspectDimApplied = true;
+          }
         }
       }
-      if (inspectSpotlight?.dimNonSelected && inspectSpotlight?.selected) {
-        applyInspectVfxSpotlight();
-      }
+      applyInspectVfxSpotlight();
       if (board3d && inspectBackdropMode === 'default') {
         board3d.setFocus(camRect());
         board3d.render(cam, clock);
       }
-      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe || inspectSpotlight?.hovered) {
+      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
         drawInspectOverlays();
       } else {
         clearInspectOverlays();
@@ -3118,7 +3230,8 @@ export async function createFieldView(host, options = {}) {
           key,
           id: v.id ?? null,
           uid: v.uid ?? null,
-          name: v.info?.name || v.info?.defId || String(key),
+          name: displayNameOf(v.info) || String(key),
+          rawName: v.info?.name || null,
           defId: v.info?.defId || null,
           charId: unitCharId(v),
           side: v.info?.side || (v.isEnemy ? 'enemy' : 'ally'),
@@ -3315,9 +3428,11 @@ export async function createFieldView(host, options = {}) {
       const p = patch && typeof patch === 'object' ? patch : {};
       inspectSpotlight = {
         dimNonSelected: !!p.dimNonSelected,
-        dimAlpha: Number.isFinite(p.dimAlpha) ? p.dimAlpha : 0.16,
+        hoverSpotlight: p.hoverSpotlight !== false,
+        dimAlpha: Number.isFinite(p.dimAlpha) ? p.dimAlpha : 0.14,
         selected: p.selected || null,
         hovered: p.hovered || null,
+        scopeUnitKey: p.scopeUnitKey ?? null,
       };
       applyInspectSpotlight();
       this.redraw();
@@ -3354,7 +3469,12 @@ export async function createFieldView(host, options = {}) {
       if (patch && typeof patch === 'object') {
         if ('mounts' in patch) inspectOverlays.mounts = !!patch.mounts;
         if ('tileCoords' in patch) inspectOverlays.tileCoords = !!patch.tileCoords;
-        if ('wireframe' in patch) inspectOverlays.wireframe = !!patch.wireframe;
+        if ('wireframe' in patch) {
+          inspectOverlays.wireframe = !!patch.wireframe;
+          ofx.wireframeActive = inspectOverlays.wireframe;
+          if (!ofx.pickActive && !ofx.wireframeActive) ofx.pickItems.length = 0;
+          else ofx.invalidate();
+        }
       }
       this.redraw();
     },
@@ -3367,87 +3487,158 @@ export async function createFieldView(host, options = {}) {
       return next;
     },
     isPickerActive() { return !!ofx.pickActive; },
-    pickAt(clientX, clientY) {
+    pickAt(clientX, clientY, opts = {}) {
       if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return [];
       const rect = canvasRectOf();
       const lx = clientX - rect.left;
       const ly = clientY - rect.top;
+      const kindFilter = opts?.kindFilter === 'vfx' || opts?.kindFilter === 'spine' ? opts.kindFilter : 'all';
+      const unitScope = opts?.unitKey != null ? resolveUnit(opts.unitKey) : null;
+      const scopeId = unitScope ? (unitScope.view?.id ?? unitScope.key) : null;
       if (ofx.pickActive && !ofx.pickItems.length && ofx.effects.length) {
         this.redraw();
       }
-      const makeVfxPick = (item) => ({
-        kind: 'vfx',
-        id: `vfx:${item.effectId}:${item.nodeIndex}`,
-        label: item.nodeName ? `${item.effectKey || 'fx'}/${item.nodeName}` : (item.effectKey || `fx#${item.effectId}`),
-        role: item.role,
-        part: item.part || null,
-        particles: item.particles || 0,
-        effectId: item.effectId,
-        effectKey: item.effectKey,
-        nodeIndex: item.nodeIndex,
-        nodeName: item.nodeName,
-        layer: item.layer,
-        order: item.order,
-        queue: item.queue,
-        fallbackShader: item.fallbackShader || null,
-        rect: {
-          left: item.rect.left + rect.left,
-          top: item.rect.top + rect.top,
-          right: item.rect.right + rect.left,
-          bottom: item.rect.bottom + rect.top,
-          width: item.rect.width,
-          height: item.rect.height,
-        },
-        pivot: {
-          x: item.pivot.x + rect.left,
-          y: item.pivot.y + rect.top,
-        },
-      });
+      const makeVfxPick = (item) => {
+        const w = item.rect?.width || 0;
+        const h = item.rect?.height || 0;
+        const px = item.pivot.x + rect.left;
+        const py = item.pivot.y + rect.top;
+        const ownerKey = item.ownerKey ?? null;
+        const unitId = item.sourceId ?? ownerKey ?? null;
+        return {
+          kind: 'vfx',
+          id: `vfx:${item.effectId}:${item.nodeIndex}`,
+          label: item.nodeName ? `${item.effectKey || 'fx'}/${item.nodeName}` : (item.effectKey || `fx#${item.effectId}`),
+          role: item.role,
+          part: item.part || null,
+          particles: item.particles || 0,
+          effectId: item.effectId,
+          effectKey: item.effectKey,
+          nodeIndex: item.nodeIndex,
+          nodeName: item.nodeName,
+          unitKey: ownerKey,
+          unitId,
+          unitName: unitLabelOf(unitId ?? ownerKey),
+          layer: item.layer,
+          order: item.order,
+          queue: item.queue,
+          fallbackShader: item.fallbackShader || null,
+          area: Math.max(1, w * h),
+          pivotDist: Math.hypot(clientX - px, clientY - py),
+          rect: {
+            left: item.rect.left + rect.left,
+            top: item.rect.top + rect.top,
+            right: item.rect.right + rect.left,
+            bottom: item.rect.bottom + rect.top,
+            width: w,
+            height: h,
+          },
+          pivot: { x: px, y: py },
+        };
+      };
+      const matchesVfxScope = (item) => {
+        if (!unitScope) return true;
+        if (item.effect?.owner === unitScope.view) return true;
+        if (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId))) return true;
+        return false;
+      };
       const out = [];
-      for (const item of ofx.pickItems) {
-        if (item.pass !== 'over') continue;
-        const r = item.rect;
-        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
-      }
-      const sortedViews = [...views.entries()].sort((a, b) => (b[1].root?.zIndex || 0) - (a[1].root?.zIndex || 0));
-      for (const [key, v] of sortedViews) {
-        if (!v.actor?.spine || v.root?.visible === false) continue;
-        const unitName = v.info?.name || v.info?.defId || String(key);
-        for (const s of v.actor.slotScreenPolys(rect)) {
-          const r = s.rect;
-          if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
-          if (!pointInPolygon(clientX, clientY, s.poly, s.poly.length)) continue;
-          out.push({
-            kind: 'spine',
-            id: `spine:${key}:${s.slotIndex}`,
-            label: `${unitName}/${s.slotName}`,
-            role: 'spine',
-            part: null,
-            particles: 0,
-            unitKey: key,
-            unitId: v.id ?? null,
-            slotIndex: s.slotIndex,
-            slotName: s.slotName,
-            layer: 0,
-            order: s.drawIndex,
-            queue: null,
-            rect: r,
-            pivot: s.pivot,
-            poly: s.poly,
-          });
+      if (kindFilter !== 'spine') {
+        for (const item of ofx.pickItems) {
+          if (!matchesVfxScope(item)) continue;
+          const r = item.rect;
+          if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
         }
       }
-      for (const item of ofx.pickItems) {
-        if (item.pass !== 'unitBack') continue;
-        const r = item.rect;
-        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
+      if (kindFilter !== 'vfx') {
+        const sortedViews = unitScope ? [[unitScope.key, unitScope.view]] : [...views.entries()].sort((a, b) => (b[1].root?.zIndex || 0) - (a[1].root?.zIndex || 0));
+        for (const [key, v] of sortedViews) {
+          if (!v?.actor?.spine || v.root?.visible === false) continue;
+          const unitName = displayNameOf(v.info) || String(key);
+          for (const s of v.actor.slotScreenPolys(rect)) {
+            const r = s.rect;
+            if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
+            if (!pointInPolygon(clientX, clientY, s.poly, s.poly.length)) continue;
+            const area = Math.max(1, (r.width || 0) * (r.height || 0));
+            out.push({
+              kind: 'spine',
+              id: `spine:${key}:${s.slotIndex}`,
+              label: `${unitName}/${s.slotName}`,
+              role: 'spine',
+              part: null,
+              particles: 0,
+              unitKey: key,
+              unitId: v.id ?? null,
+              unitName,
+              slotIndex: s.slotIndex,
+              slotName: s.slotName,
+              layer: 0,
+              order: s.drawIndex,
+              queue: null,
+              area,
+              pivotDist: Math.hypot(clientX - s.pivot.x, clientY - s.pivot.y),
+              rect: r,
+              pivot: s.pivot,
+              poly: s.poly,
+            });
+          }
+        }
       }
-      for (const item of ofx.pickItems) {
-        if (item.pass !== 'ground') continue;
-        const r = item.rect;
-        if (lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom) out.push(makeVfxPick(item));
-      }
+      // Prioritize tightest/smallest screen hitboxes over screen-wide auras so small elements are effortless to click.
+      out.sort((a, b) => {
+        const aScore = (a.area || 1e9) * (a.kind === 'spine' ? 0.85 : 1);
+        const bScore = (b.area || 1e9) * (b.kind === 'spine' ? 0.85 : 1);
+        if (Math.abs(aScore - bScore) > 400) return aScore - bScore;
+        return (a.pivotDist || 0) - (b.pivotDist || 0);
+      });
       return out;
+    },
+    nodeScreenTarget(target) {
+      if (!target || typeof target !== 'object') return null;
+      const rect = canvasRectOf();
+      if (target.kind === 'spine' && target.unitKey != null) {
+        const v = resolveUnit(target.unitKey)?.view;
+        if (!v) return null;
+        if (Number.isInteger(target.slotIndex) && v.actor?.spine) {
+          const hit = v.actor.slotScreenPolys(rect).find((s) => s.slotIndex === target.slotIndex);
+          if (hit) return { kind: 'spine', role: 'spine', rect: hit.rect, pivot: hit.pivot, poly: hit.poly };
+        }
+        const b = v.bounds?.();
+        if (!b) return null;
+        const left = (b.x ?? b.left ?? 0) + rect.left;
+        const top = (b.y ?? b.top ?? 0) + rect.top;
+        return {
+          kind: 'spine',
+          role: 'spine',
+          rect: { left, top, right: left + b.width, bottom: top + b.height, width: b.width, height: b.height },
+          pivot: { x: left + b.width / 2, y: top + b.height / 2 },
+        };
+      }
+      if (target.kind === 'vfx' && target.effectId != null) {
+        const wasPick = ofx.pickActive;
+        if (!wasPick && !ofx.wireframeActive && ofx.effects.length) {
+          ofx.pickActive = true;
+          ofx.invalidate();
+          try { app.renderer.render(app.stage); } catch { /* ignore */ }
+          ofx.pickActive = false;
+        }
+        const match = ofx.pickItems.find((x) => x.effectId === target.effectId && (target.nodeIndex == null || x.nodeIndex === target.nodeIndex));
+        if (!match) return null;
+        return {
+          kind: 'vfx',
+          role: match.role,
+          rect: {
+            left: match.rect.left + rect.left,
+            top: match.rect.top + rect.top,
+            right: match.rect.right + rect.left,
+            bottom: match.rect.bottom + rect.top,
+            width: match.rect.width,
+            height: match.rect.height,
+          },
+          pivot: { x: match.pivot.x + rect.left, y: match.pivot.y + rect.top },
+        };
+      }
+      return null;
     },
     camera: {
       panBy(dxPx, dyPx) {
@@ -3513,11 +3704,7 @@ export async function createFieldView(host, options = {}) {
       reset() {
         if (destroyed) return;
         camFrom = camTo = null;
-        if (inspectCamBase) {
-          cam.copy(inspectCamBase);
-        } else {
-          cam.copy(targetCamera(camKind, camOpts));
-        }
+        cam.copy(targetCamera(camKind, camOpts));
         inspectCamModified = false;
         inspectCamBase = null;
         inspect.redraw();

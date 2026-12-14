@@ -3,8 +3,30 @@
 // Consumes `view.debug.inspect` (Contract A) and exposes `createSandboxInspector` (Contract B).
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const REFRESH_MS = 220;
+const LIVE_REFRESH_MS = 600;
 const TRACE_RENDER_LIMIT = 500;
+const TRACE_COUNT_MIN_MS = 200;
+const TRACE_RENDER_MIN_MS = 140;
+
+const ROLE_LABELS = Object.freeze({
+  cast: 'Cast',
+  projectile: 'Proj',
+  hit: 'Hit',
+  buff: 'Buff',
+  aura: 'Aura',
+  tile: 'Tile',
+  spine: 'Spine',
+});
+
+const PART_LABELS = Object.freeze({
+  ps: 'Particles',
+  trailmod: 'Trails',
+  mesh: 'Mesh',
+  skinned: 'Skinned',
+  trail: 'Trail',
+  line: 'Line',
+  go: 'Group',
+});
 
 // ---- Pure Testable Helpers -----------------------------------------------------------------
 
@@ -18,6 +40,56 @@ export function roleColor(item) {
   if (item.kind === 'spine') return '#9fd4ff';
   if (item.role === 'projectile' || item.role === 'hit') return '#f6a329';
   return '#4ed8af';
+}
+
+/**
+ * Maps an internal VFX/Spine role id to a compact user-friendly badge label.
+ * @param {string | null | undefined} role
+ * @returns {string}
+ */
+export function friendlyRoleLabel(role) {
+  if (!role) return 'VFX';
+  return ROLE_LABELS[String(role).toLowerCase()] || String(role);
+}
+
+/**
+ * Maps an internal VFX node part id to a user-friendly component label.
+ * @param {string | null | undefined} part
+ * @returns {string}
+ */
+export function friendlyPartLabel(part) {
+  if (!part) return '';
+  return PART_LABELS[String(part).toLowerCase()] || String(part).toUpperCase();
+}
+
+/**
+ * Builds distinct display labels for board units by numbering duplicates (`Name #1`, `Name #2`).
+ * @param {Array<{ key?: any, name?: string, defId?: string }>} units
+ * @returns {Map<any, string>}
+ */
+export function numberDuplicateUnits(units) {
+  const labels = new Map();
+  if (!Array.isArray(units) || !units.length) return labels;
+  const counts = new Map();
+  const baseOf = (u) => u?.name || u?.defId || String(u?.key ?? 'Unit');
+  for (const u of units) {
+    if (!u) continue;
+    const base = baseOf(u);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
+  const seen = new Map();
+  for (const u of units) {
+    if (!u) continue;
+    const base = baseOf(u);
+    if ((counts.get(base) || 0) > 1) {
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      labels.set(u.key, `${base} #${n}`);
+    } else {
+      labels.set(u.key, base);
+    }
+  }
+  return labels;
 }
 
 /**
@@ -135,6 +207,136 @@ export function buildNodeTree(nodes, collapsedParents = null) {
 
   for (const root of roots) {
     walk(root, 0);
+  }
+  return flat;
+}
+
+/**
+ * Builds a collapsible Spine Bone -> Slot hierarchy tree from `bones` (`parent`) and `slots` (`boneName`).
+ * When `opts.hideEmpty` is true, empty slots and bone subtrees containing zero active slots are pruned.
+ * @param {Array<object>} bones
+ * @param {Array<object>} slots
+ * @param {{ hideEmpty?: boolean, collapsedBones?: Set<string> | null }} [opts]
+ * @returns {Array<{ kind: 'bone' | 'slot', key: string, depth: number, hasChildren: boolean, activeSlots?: number, totalSlots?: number, bone?: object, slot?: object }>}
+ */
+export function buildSpineHierarchy(bones, slots, opts = {}) {
+  const hideEmpty = opts?.hideEmpty !== false;
+  const collapsedBones = opts?.collapsedBones || null;
+  const boneList = Array.isArray(bones) ? bones : [];
+  const slotList = Array.isArray(slots) ? slots : [];
+  const isSlotActive = (s) => Boolean(s && (s.hasAttachment ?? (s.attachment != null && s.attachment !== '')));
+
+  if (!boneList.length) {
+    const out = [];
+    for (const slot of slotList) {
+      if (hideEmpty && !isSlotActive(slot)) continue;
+      out.push({ kind: 'slot', key: `slot:${slot.index}`, depth: 0, hasChildren: false, slot });
+    }
+    return out;
+  }
+
+  const byName = new Map();
+  const childBones = new Map();
+  const boneSlots = new Map();
+  for (const b of boneList) {
+    if (!b || !b.name || byName.has(b.name)) continue;
+    byName.set(b.name, b);
+    childBones.set(b.name, []);
+    boneSlots.set(b.name, []);
+  }
+
+  const roots = [];
+  for (const b of boneList) {
+    if (!b || !b.name || byName.get(b.name) !== b) continue;
+    if (b.parent && b.parent !== b.name && byName.has(b.parent)) {
+      childBones.get(b.parent).push(b);
+    } else {
+      roots.push(b);
+    }
+  }
+
+  const orphanSlots = [];
+  for (const s of slotList) {
+    if (!s) continue;
+    if (s.boneName && boneSlots.has(s.boneName)) {
+      boneSlots.get(s.boneName).push(s);
+    } else {
+      orphanSlots.push(s);
+    }
+  }
+
+  const countsCache = new Map();
+  const visiting = new Set();
+  function countSubtree(boneName) {
+    if (countsCache.has(boneName)) return countsCache.get(boneName);
+    if (visiting.has(boneName)) return { total: 0, active: 0 };
+    visiting.add(boneName);
+    const ownSlots = boneSlots.get(boneName) || [];
+    let total = ownSlots.length;
+    let active = 0;
+    for (const s of ownSlots) {
+      if (isSlotActive(s)) active++;
+    }
+    for (const cb of childBones.get(boneName) || []) {
+      const sub = countSubtree(cb.name);
+      total += sub.total;
+      active += sub.active;
+    }
+    visiting.delete(boneName);
+    const res = { total, active };
+    countsCache.set(boneName, res);
+    return res;
+  }
+  for (const b of boneList) {
+    if (b?.name) countSubtree(b.name);
+  }
+
+  const flat = [];
+  const walked = new Set();
+
+  function walkBone(b, depth) {
+    if (walked.has(b.name)) return;
+    walked.add(b.name);
+    const counts = countsCache.get(b.name) || { total: 0, active: 0 };
+    if (hideEmpty && counts.active === 0) return;
+
+    const kids = (childBones.get(b.name) || []).filter((cb) => !hideEmpty || (countsCache.get(cb.name)?.active || 0) > 0);
+    const ownSlots = (boneSlots.get(b.name) || []).filter((s) => !hideEmpty || isSlotActive(s));
+    const hasChildren = kids.length > 0 || ownSlots.length > 0;
+    const boneKey = `bone:${b.name}`;
+
+    flat.push({
+      kind: 'bone',
+      key: boneKey,
+      depth,
+      hasChildren,
+      activeSlots: counts.active,
+      totalSlots: counts.total,
+      bone: b,
+    });
+
+    if (collapsedBones && (collapsedBones.has(b.name) || collapsedBones.has(boneKey))) return;
+
+    for (const s of ownSlots) {
+      flat.push({
+        kind: 'slot',
+        key: `slot:${s.index}`,
+        depth: depth + 1,
+        hasChildren: false,
+        slot: s,
+      });
+    }
+    for (const cb of kids) {
+      walkBone(cb, depth + 1);
+    }
+  }
+
+  for (const r of roots) {
+    walkBone(r, 0);
+  }
+  for (const s of orphanSlots) {
+    if (hideEmpty && !isSlotActive(s)) continue;
+    flat.push({ kind: 'slot', key: `slot:${s.index}`, depth: 0, hasChildren: false, slot: s });
   }
   return flat;
 }
@@ -271,6 +473,47 @@ function roleClass(item) {
   return 'is-vfx';
 }
 
+function findRowByNodeKey(root, nodeKey) {
+  if (!root || !nodeKey) return null;
+  if (typeof root.querySelector === 'function') {
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(nodeKey)
+      : String(nodeKey).replace(/"/g, '\\"');
+    const hit = root.querySelector(`[data-node-key="${escaped}"]`);
+    if (hit) return hit;
+  }
+  const queue = [root];
+  while (queue.length) {
+    const cur = queue.shift();
+    if (!cur || typeof cur === 'string') continue;
+    if (cur.dataset?.nodeKey === nodeKey || cur.attrs?.get?.('data-node-key') === nodeKey) return cur;
+    const kids = cur.children;
+    if (kids?.length) {
+      for (let i = 0; i < kids.length; i++) queue.push(kids[i]);
+    }
+  }
+  return null;
+}
+
+function sectionKeyForRole(role, alive = true) {
+  if (!alive) return 'vfx-recent';
+  if (role === 'projectile') return 'vfx-proj';
+  if (role === 'hit') return 'vfx-hit';
+  if (role === 'tile') return 'vfx-tile';
+  return 'vfx-cast';
+}
+
+function nodeKeyForTarget(target) {
+  if (!target) return null;
+  if (target.kind === 'spine' && target.unitKey != null && Number.isInteger(target.slotIndex)) {
+    return `spine:${target.unitKey}:${target.slotIndex}`;
+  }
+  if (target.kind === 'vfx' && target.effectId != null) {
+    return Number.isInteger(target.nodeIndex) ? `vfx:${target.effectId}:${target.nodeIndex}` : `vfx:${target.effectId}`;
+  }
+  return null;
+}
+
 // ---- Inspector Controller ------------------------------------------------------------------
 
 /**
@@ -285,7 +528,9 @@ export function createSandboxInspector({
   onSelectUnit,
   onJumpToTick,
   onOpenChange,
+  onRenderStateChange,
   isHudHidden,
+  isLiveCombat,
   getRenderState,
 }) {
   const mountHost = host || document.body;
@@ -300,20 +545,38 @@ export function createSandboxInspector({
     selectedNode: null,        // { kind: 'vfx', effectId, nodeIndex? } | { kind: 'spine', unitKey, slotIndex? }
     hoveredNode: null,
     dimNonSelected: false,
-    pickerActive: false,
-    pickStack: [],
-    pickIndex: 0,
-    cursorX: 0,
-    cursorY: 0,
+    hoverSpotlight: true,
+    spineViewMode: 'tree',     // 'tree' | 'draw'
+    hideEmptySlots: true,
+    openSections: new Set(['spine', 'vfx-cast', 'vfx-proj', 'vfx-hit', 'vfx-tile', 'vfx-board-active']),
+    collapsedBones: new Set(),
     collapsedFx: new Set(),
     collapsedNodes: new Map(), // effectId -> Set<nodeIndex>
+    pickerActive: false,
+    pickerFilterKind: 'all',   // 'all' | 'vfx' | 'spine'
+    pickerSelectedUnitOnly: false,
+    pickStack: [],
+    pickIndex: 0,
+    pickCycled: false,
+    pickMenuOpen: false,
+    pickMenuItems: [],
+    pickMenuPos: { x: 0, y: 0 },
+    cursorX: 0,
+    cursorY: 0,
     traceMode: 'all',          // 'all' | 'sim' | 'audio' | 'dropped' | 'unit'
     traceSearch: '',
     traceAutoScroll: true,
     traceEntries: [],
     refreshTimer: 0,
     traceFlushRaf: 0,
-    unsubTrace: null,
+    lastTraceCountAt: 0,
+    lastTraceRenderAt: 0,
+    pointerDownInCard: false,
+    selectFocused: false,
+    lastUnitsSig: '',
+    lastChipsSig: '',
+    lastHierarchySig: '',
+    flashTimer: 0,
     destroyed: false,
   };
 
@@ -321,13 +584,47 @@ export function createSandboxInspector({
   const rootEl = el('div', { className: 'sbi-root' });
 
   const overlayEl = el('div', { className: 'sbi-overlay', hidden: true });
-  const svgOverlay = svgEl('svg', { class: 'sbi-svg', 'aria-hidden': 'true' });
+  const svgOverlay = svgEl('svg', { className: 'sbi-svg', 'aria-hidden': 'true' });
   const crumbEl = el('div', { className: 'sbi-crumb', hidden: true });
   const crumbDot = el('span', { className: 'sbi-crumb__dot' });
   const crumbText = el('span', { className: 'sbi-crumb__text' });
   const crumbWarn = el('span', { className: 'sbi-crumb__warn', hidden: true }, 'FALLBACK');
   crumbEl.append(crumbDot, crumbText, crumbWarn);
-  overlayEl.append(svgOverlay, crumbEl);
+
+  // Floating Pick Filter Bar + Layer Menu
+  const pickFilterBtns = new Map();
+  const pickBarEl = el('div', { className: 'sbi-pick-bar', hidden: true });
+  for (const [fk, flabel] of [['all', 'All'], ['vfx', 'VFX'], ['spine', 'Spine']]) {
+    const b = el('button', {
+      type: 'button',
+      'aria-pressed': String(fk === state.pickerFilterKind),
+      onClick: (e) => {
+        e.stopPropagation();
+        state.pickerFilterKind = fk;
+        for (const [k, btn] of pickFilterBtns) btn.setAttribute('aria-pressed', String(k === fk));
+        rePickAtCursor();
+      },
+    }, flabel);
+    pickFilterBtns.set(fk, b);
+    pickBarEl.append(b);
+  }
+  const pickScopeChk = el('input', {
+    type: 'checkbox',
+    checked: state.pickerSelectedUnitOnly,
+    onChange: (e) => {
+      e.stopPropagation();
+      state.pickerSelectedUnitOnly = Boolean(e.currentTarget.checked);
+      rePickAtCursor();
+    },
+  });
+  pickBarEl.append(
+    el('label', null, pickScopeChk, 'Selected Unit'),
+    el('span', { className: 'sbi-pick-hint' }, 'Click: Layers · M: Mute · Esc: Done'),
+  );
+
+  const pickMenuEl = el('div', { className: 'sbi-pick-menu', hidden: true });
+
+  overlayEl.append(svgOverlay, crumbEl, pickBarEl, pickMenuEl);
 
   const cardEl = el('section', {
     className: 'sbi-card brackets',
@@ -364,23 +661,21 @@ export function createSandboxInspector({
   const tabTraceBtn = el('button', { type: 'button', className: 'sbi-tab', role: 'tab', 'aria-selected': 'false' }, 'Event & Audio Trace ', traceCountEl);
   const tabsEl = el('div', { className: 'sbi-tabs', role: 'tablist' }, tabHierBtn, tabTraceBtn);
 
-  // Shared Scene Controls Strip
-  const sceneCamFocusBtn = el('button', { type: 'button', title: 'Focus camera on selected unit or effect' }, 'Zoom');
-  const sceneCamResetBtn = el('button', { type: 'button', title: 'Reset camera (R)' }, 'Reset Cam');
-  const sceneBackdropBtn = el('button', { type: 'button', title: 'Cycle backdrop: Default / Checkerboard / Dark' }, 'Checker');
-  const sceneDimBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Dim non-selected units and VFX' }, 'Dim');
-  const sceneWireBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Toggle wireframe overlay' }, 'Wire');
-  const sceneMountsBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Toggle unit mount markers' }, 'Mounts');
+  // Shared Scene Controls Strip (scene-wide controls only, deduplicated from telemetry bar)
+  const sceneCamResetBtn = el('button', { type: 'button', title: 'Reset camera to default (R)' }, 'Reset Cam');
+  const sceneBackdropBtn = el('button', { type: 'button', title: 'Cycle backdrop: Default / Checkerboard / Dark' }, 'Bg: Default');
+  const sceneHoverSoloBtn = el('button', { type: 'button', 'aria-pressed': 'true', title: 'Spotlight hovered item on canvas while scrubbing rows' }, 'Hover Solo');
+  const sceneWireBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Show fitted Spine polygons & VFX pivots for selected unit' }, 'Wire');
+  const sceneMountsBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Show VFX spawn & hit anchors (Foot, Hit, Muzzle, Head)' }, 'FX Anchors');
   const sceneCoordsBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Toggle tile coordinates (r,c)' }, 'Coords');
   const sceneSpineBtn = el('button', { type: 'button', title: 'Switch Spine renderer GPU / CPU' }, 'Spine: GPU');
   const sceneClipBtn = el('button', { type: 'button', 'aria-pressed': 'true', title: 'Toggle Spine slot clipping for selected unit', hidden: true }, 'Clip');
   const sceneEl = el(
     'div',
     { className: 'sbi-scene' },
-    sceneCamFocusBtn,
     sceneCamResetBtn,
     sceneBackdropBtn,
-    sceneDimBtn,
+    sceneHoverSoloBtn,
     sceneWireBtn,
     sceneMountsBtn,
     sceneCoordsBtn,
@@ -396,24 +691,31 @@ export function createSandboxInspector({
   const modeUnitBtn = el('button', { type: 'button', 'aria-pressed': 'true' }, 'Selected Unit');
   const modeBoardBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'All Board FX');
   const unitSelect = el('select', { className: 'sbi-unit-select', 'aria-label': 'Inspect unit' });
+  const unitCardBtn = el('button', {
+    type: 'button',
+    className: 'sbi-card-btn',
+    title: 'Open unit info / setup card on the board',
+    onClick: () => {
+      if (state.selectedUnitKey) onSelectUnit?.(state.selectedUnitKey);
+    },
+  }, 'Card');
   const unitChipsEl = el('div', { className: 'sbi-unit-chips' });
   const hToolEl = el(
     'div',
     { className: 'sbi-htool' },
-    el('div', { className: 'sbi-hrow' }, el('div', { className: 'sbi-seg' }, modeUnitBtn, modeBoardBtn), unitSelect),
+    el('div', { className: 'sbi-hrow' }, el('div', { className: 'sbi-seg' }, modeUnitBtn, modeBoardBtn), unitSelect, unitCardBtn),
     unitChipsEl,
   );
   const hierScrollEl = el('div', { className: 'sbi-scroll' });
 
-  // Selected-Node Telemetry Bar
+  // Selected-Node Telemetry Bar (node-scoped actions only)
   const telTexImg = el('img', { className: 'sbi-tex', hidden: true, alt: '_MainTex' });
   const telTitle = el('div', { className: 'sbi-tel__title' }, 'No node selected');
   const telStats = el('div', { className: 'sbi-tel__stats' });
   const telFallback = el('span', { className: 'sbi-badge is-warn', hidden: true }, 'FALLBACK SHADER');
-  const telZoomBtn = el('button', { type: 'button' }, 'Zoom-to-Target');
-  const telCheckerBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'Checkerboard');
-  const telDimBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'Dim Others');
-  const telWireBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'Wireframe');
+  const telZoomBtn = el('button', { type: 'button', title: 'Focus camera on selected node or unit' }, 'Focus');
+  const telDimBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Lock spotlight on selected node/unit' }, 'Dim Others');
+  const telDeselectBtn = el('button', { type: 'button', className: 'sbi-deselect-btn', title: 'Clear node selection and spotlight (Esc)' }, 'Deselect');
   const telFxViewerLink = el(
     'a',
     { className: 'sbi-link-btn', target: '_blank', rel: 'noopener', 'aria-disabled': 'true', href: '#' },
@@ -429,7 +731,7 @@ export function createSandboxInspector({
       el('div', { className: 'sbi-tel__info' }, telTitle, telStats),
       telFallback,
     ),
-    el('div', { className: 'sbi-tel__actions' }, telZoomBtn, telCheckerBtn, telDimBtn, telWireBtn, telFxViewerLink),
+    el('div', { className: 'sbi-tel__actions' }, telZoomBtn, telDimBtn, telDeselectBtn, telFxViewerLink),
   );
   hierPane.append(hToolEl, hierScrollEl, telBar);
 
@@ -488,6 +790,15 @@ export function createSandboxInspector({
     floatPanel(cardEl, gripEl, 'inspector');
   }
 
+  // Track pointer-down and select focus inside card so background polls never interrupt active clicks
+  const onCardPointerDown = () => { state.pointerDownInCard = true; };
+  const onWindowPointerUp = () => { state.pointerDownInCard = false; };
+  cardEl.addEventListener('pointerdown', onCardPointerDown, true);
+  window.addEventListener('pointerup', onWindowPointerUp, true);
+  window.addEventListener('pointercancel', onWindowPointerUp, true);
+  unitSelect.addEventListener('focus', () => { state.selectFocused = true; });
+  unitSelect.addEventListener('blur', () => { state.selectFocused = false; });
+
   // ---- Selection & Spotlight Helpers ---------------------------------------------------------
 
   function resolveUnitKey(unitOrKey) {
@@ -524,9 +835,11 @@ export function createSandboxInspector({
     }
     api.setSpotlight({
       dimNonSelected: state.dimNonSelected,
-      dimAlpha: 0.16,
+      hoverSpotlight: state.hoverSpotlight,
+      dimAlpha: 0.14,
       selected: selected || null,
       hovered: state.hoveredNode || null,
+      scopeUnitKey: state.hierarchyMode === 'unit' ? state.selectedUnitKey : null,
     });
     api.redraw?.();
   }
@@ -534,6 +847,27 @@ export function createSandboxInspector({
   function redrawSafe() {
     inspect()?.redraw?.();
   }
+
+  function deselectNode() {
+    const hadAnything = Boolean(state.selectedNode || state.dimNonSelected || state.hoveredNode);
+    state.selectedNode = null;
+    state.hoveredNode = null;
+    state.dimNonSelected = false;
+    telDeselectBtn.disabled = true;
+    telDimBtn.setAttribute('aria-pressed', 'false');
+    if (hadAnything) applySpotlight();
+    clearHoverPreview();
+    refresh({ force: true });
+  }
+
+  function onGlobalKeyDown(e) {
+    if (state.destroyed || !state.open || state.pickerActive) return;
+    if (e.key === 'Escape' && (state.selectedNode || state.dimNonSelected)) {
+      if (document.body.classList?.contains?.('sb-hud-hidden')) return;
+      deselectNode();
+    }
+  }
+  window.addEventListener('keydown', onGlobalKeyDown);
 
   // ---- SVG Reticle & Breadcrumb Rendering --------------------------------------------------
 
@@ -552,16 +886,16 @@ export function createSandboxInspector({
         svgEl('polygon', {
           points: pts.join(' '),
           fill: color,
-          'fill-opacity': '0.07',
+          'fill-opacity': '0.09',
           stroke: color,
-          'stroke-width': '1',
-          'stroke-opacity': '0.85',
+          'stroke-width': '1.25',
+          'stroke-opacity': '0.9',
         }),
       );
     }
 
     const r = item.rect;
-    if (r && r.width > 0 && r.height > 0) {
+    if (r && r.width > 0 && r.height > 0 && (!Array.isArray(item.poly) || item.poly.length < 6)) {
       const x1 = r.left;
       const y1 = r.top;
       const x2 = r.right ?? r.left + r.width;
@@ -577,7 +911,7 @@ export function createSandboxInspector({
           fill: 'none',
           stroke: color,
           'stroke-width': '1',
-          'stroke-opacity': '0.55',
+          'stroke-opacity': '0.5',
           'stroke-dasharray': '4 3',
         }),
       );
@@ -618,8 +952,10 @@ export function createSandboxInspector({
     const hudHidden = Boolean(isHudHidden?.());
     const hasHoverItem = state.pickerActive && state.pickStack.length > 0;
     const activeItem = hasHoverItem ? state.pickStack[state.pickIndex] : null;
-    const showOverlay = !hudHidden && (state.pickerActive || svgOverlay.childElementCount > 0);
+    const showOverlay = !hudHidden && (state.pickerActive || state.pickMenuOpen || svgOverlay.childElementCount > 0);
     overlayEl.hidden = !showOverlay;
+    pickBarEl.hidden = hudHidden || !state.pickerActive;
+    pickMenuEl.hidden = hudHidden || !state.pickMenuOpen;
 
     if (hudHidden) {
       crumbEl.hidden = true;
@@ -633,7 +969,7 @@ export function createSandboxInspector({
     }
 
     drawReticleForItem(activeItem);
-    if (!activeItem) {
+    if (!activeItem || state.pickMenuOpen) {
       crumbEl.hidden = true;
       return;
     }
@@ -670,6 +1006,17 @@ export function createSandboxInspector({
     });
   }
 
+  function showHierarchyReticle(target, fallbackPivot = null, fallbackKind = 'vfx', fallbackRole = 'cast') {
+    const api = inspect();
+    const hit = api?.nodeScreenTarget?.(target);
+    if (hit?.rect) {
+      overlayEl.hidden = Boolean(isHudHidden?.());
+      drawReticleForItem(hit);
+      return;
+    }
+    showPivotReticle(fallbackPivot, fallbackKind, fallbackRole);
+  }
+
   function clearHoverPreview() {
     state.hoveredNode = null;
     if (!state.pickerActive) {
@@ -679,47 +1026,173 @@ export function createSandboxInspector({
     applySpotlight();
   }
 
-  // ---- Picker Input Handlers ---------------------------------------------------------------
+  // ---- Picker Input & Layer Menu Handlers --------------------------------------------------
+
+  function targetFromPickItem(item) {
+    if (!item) return null;
+    if (item.kind === 'spine') {
+      return { kind: 'spine', unitKey: item.unitKey, slotIndex: item.slotIndex };
+    }
+    return { kind: 'vfx', effectId: item.effectId, nodeIndex: item.nodeIndex };
+  }
 
   function syncPickerHover() {
     const item = state.pickStack[state.pickIndex] || null;
-    if (!item) {
-      state.hoveredNode = null;
-    } else if (item.kind === 'spine') {
-      state.hoveredNode = { kind: 'spine', unitKey: item.unitKey, slotIndex: item.slotIndex };
-    } else {
-      state.hoveredNode = { kind: 'vfx', effectId: item.effectId, nodeIndex: item.nodeIndex };
-    }
+    state.hoveredNode = targetFromPickItem(item);
     applySpotlight();
     renderOverlay();
   }
 
+  function closePickMenu() {
+    state.pickMenuOpen = false;
+    state.pickMenuItems = [];
+    pickMenuEl.hidden = true;
+    pickMenuEl.replaceChildren();
+    renderOverlay();
+  }
+
+  function mutePickItem(item) {
+    const api = inspect();
+    if (!api || !item) return;
+    if (item.kind === 'spine') {
+      api.setSlotMute?.(item.unitKey, item.slotIndex, true);
+    } else if (item.nodeIndex != null) {
+      api.setNodeMute?.(item.effectId, item.nodeIndex, true);
+    } else {
+      api.setEffectMute?.(item.effectId, true);
+    }
+    redrawSafe();
+    refresh({ force: true });
+  }
+
+  function openPickMenu(items, clientX, clientY) {
+    const shown = items.slice(0, 12);
+    state.pickMenuOpen = true;
+    state.pickMenuItems = shown;
+    state.pickMenuPos = { x: clientX, y: clientY };
+    pickMenuEl.replaceChildren();
+
+    const closeMenuBtn = el('button', {
+      type: 'button',
+      className: 'sbi-inline-btn',
+      onClick: (e) => {
+        e.stopPropagation();
+        closePickMenu();
+      },
+    }, '×');
+    pickMenuEl.append(
+      el('div', { className: 'sbi-pick-menu__head' }, el('span', null, `Pick Layer (${items.length} under cursor)`), closeMenuBtn),
+    );
+
+    const buildRow = (item, numIdx) => {
+      const target = targetFromPickItem(item);
+      const isSpine = item.kind === 'spine';
+      const titleText = isSpine
+        ? `${item.slotName} (${item.unitName || item.unitKey})`
+        : `${item.nodeName || item.effectKey} — ${item.effectKey || 'fx'}`;
+      const badgeText = isSpine ? 'Spine' : friendlyPartLabel(item.part || 'go');
+      const numLabel = numIdx < 9 ? String(numIdx + 1) : '·';
+
+      const muteBtn = el('button', {
+        type: 'button',
+        className: 'sbi-pick-mute',
+        title: 'Mute this layer (M)',
+        onClick: (e) => {
+          e.stopPropagation();
+          mutePickItem(item);
+          const next = state.pickMenuItems.filter((x) => x.id !== item.id);
+          if (!next.length) closePickMenu();
+          else openPickMenu(next, state.pickMenuPos.x, state.pickMenuPos.y);
+        },
+      }, 'M');
+
+      return el('div', {
+        className: 'sbi-pick-row',
+        role: 'button',
+        tabIndex: 0,
+        onMouseenter: () => {
+          state.hoveredNode = target;
+          applySpotlight();
+          drawReticleForItem(item);
+        },
+        onClick: (e) => {
+          e.stopPropagation();
+          closePickMenu();
+          togglePicker(false);
+          commitPickedItem(item);
+        },
+      },
+      el('span', { className: 'sbi-pick-num' }, numLabel),
+      el('span', { className: `sbi-role ${roleClass(item)}` }, badgeText),
+      el('span', { className: 'sbi-pick-row__name', title: titleText }, titleText),
+      muteBtn);
+    };
+
+    const spineHits = shown.filter((x) => x.kind === 'spine');
+    const vfxHits = shown.filter((x) => x.kind !== 'spine');
+    let idxCounter = 0;
+    if (spineHits.length) {
+      pickMenuEl.append(el('div', { className: 'sbi-pick-menu__sec' }, 'Spine Slots'));
+      for (const s of spineHits) pickMenuEl.append(buildRow(s, idxCounter++));
+    }
+    if (vfxHits.length) {
+      pickMenuEl.append(el('div', { className: 'sbi-pick-menu__sec' }, 'VFX Nodes'));
+      for (const v of vfxHits) pickMenuEl.append(buildRow(v, idxCounter++));
+    }
+
+    pickMenuEl.hidden = false;
+    const w = pickMenuEl.offsetWidth || 300;
+    const h = pickMenuEl.offsetHeight || 220;
+    pickMenuEl.style.left = `${Math.round(clamp(clientX + 10, 8, Math.max(8, window.innerWidth - w - 8)))}px`;
+    pickMenuEl.style.top = `${Math.round(clamp(clientY + 10, 8, Math.max(8, window.innerHeight - h - 8)))}px`;
+    renderOverlay();
+  }
+
+  function currentPickOpts() {
+    return {
+      unitKey: state.pickerSelectedUnitOnly ? state.selectedUnitKey : null,
+      kindFilter: state.pickerFilterKind,
+    };
+  }
+
+  function rePickAtCursor() {
+    const api = inspect();
+    if (!api?.pickAt || !state.pickerActive) return;
+    const stack = api.pickAt(state.cursorX, state.cursorY, currentPickOpts()) || [];
+    state.pickStack = stack;
+    state.pickIndex = stack.length ? clamp(state.pickIndex, 0, stack.length - 1) : 0;
+    state.pickCycled = false;
+    syncPickerHover();
+  }
+
   function onPickerMove(e) {
-    if (!state.pickerActive || state.destroyed) return;
+    if (!state.pickerActive || state.destroyed || state.pickMenuOpen) return;
     state.cursorX = e.clientX;
     state.cursorY = e.clientY;
     const api = inspect();
     if (!api?.pickAt) return;
-    if (e.target && e.target.closest?.('.sbi-card, .sb, #sb-ui, .sbp-back')) {
+    if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) {
       state.pickStack = [];
       state.pickIndex = 0;
       syncPickerHover();
       return;
     }
-    const stack = api.pickAt(e.clientX, e.clientY) || [];
+    const stack = api.pickAt(e.clientX, e.clientY, currentPickOpts()) || [];
     state.pickStack = stack;
     state.pickIndex = stack.length ? clamp(state.pickIndex, 0, stack.length - 1) : 0;
+    state.pickCycled = false;
     syncPickerHover();
   }
 
   function onPickerWheel(e) {
-    if (!state.pickerActive || state.destroyed) return;
-    if (e.target && e.target.closest?.('.sbi-card, .sb, #sb-ui, .sbp-back')) return;
+    if (!state.pickerActive || state.destroyed || state.pickMenuOpen) return;
+    if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) return;
     if (!state.pickStack.length) return;
     e.preventDefault();
     e.stopPropagation();
     const delta = e.deltaY > 0 ? 1 : -1;
     state.pickIndex = cycleStackIndex(state.pickIndex, delta, state.pickStack.length);
+    state.pickCycled = true;
     syncPickerHover();
   }
 
@@ -728,7 +1201,20 @@ export function createSandboxInspector({
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      togglePicker(false);
+      if (state.pickMenuOpen) closePickMenu();
+      else togglePicker(false);
+      return;
+    }
+    if (state.pickMenuOpen && /^[1-9]$/.test(e.key)) {
+      const idx = Number(e.key) - 1;
+      const chosen = state.pickMenuItems[idx] || null;
+      if (chosen) {
+        e.preventDefault();
+        e.stopPropagation();
+        closePickMenu();
+        togglePicker(false);
+        commitPickedItem(chosen);
+      }
       return;
     }
     if (e.key === 'Tab' && state.pickStack.length > 0) {
@@ -736,8 +1222,67 @@ export function createSandboxInspector({
       e.stopPropagation();
       const delta = e.shiftKey ? -1 : 1;
       state.pickIndex = cycleStackIndex(state.pickIndex, delta, state.pickStack.length);
+      state.pickCycled = true;
       syncPickerHover();
+      return;
     }
+    if ((e.key === 'm' || e.key === 'M') && state.pickStack.length > 0 && !state.pickMenuOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetItem = state.pickStack[state.pickIndex] || state.pickStack[0];
+      mutePickItem(targetItem);
+      rePickAtCursor();
+    }
+  }
+
+  function expandHierarchyForPick(item) {
+    if (!item) return;
+    if (item.kind === 'spine') {
+      state.openSections.add('spine');
+      const spineInfo = inspect()?.spineInfo?.(state.selectedUnitKey);
+      const slot = spineInfo?.slots?.find((s) => s.index === item.slotIndex);
+      if (slot && !slot.hasAttachment && !slot.attachment) {
+        state.hideEmptySlots = false;
+      }
+      if (slot?.boneName && spineInfo?.bones) {
+        const byName = new Map(spineInfo.bones.map((b) => [b.name, b]));
+        for (let cur = slot.boneName, guard = 0; cur && guard < 64; guard++) {
+          state.collapsedBones.delete(cur);
+          state.collapsedBones.delete(`bone:${cur}`);
+          cur = byName.get(cur)?.parent || null;
+        }
+      }
+      return;
+    }
+    state.openSections.add(state.hierarchyMode === 'board' ? 'vfx-board-active' : sectionKeyForRole(item.role, true));
+    state.collapsedFx.delete(item.effectId);
+    if (item.nodeIndex != null) {
+      const fx = inspect()?.listEffects?.({ includeRecent: true })?.find((f) => f.id === item.effectId);
+      if (fx?.nodes) {
+        const collapsedSet = state.collapsedNodes.get(item.effectId);
+        if (collapsedSet) {
+          const byIdx = new Map(fx.nodes.map((n) => [n.index, n]));
+          for (let cur = byIdx.get(item.nodeIndex)?.parent, guard = 0; cur != null && guard < 64; guard++) {
+            collapsedSet.delete(cur);
+            cur = byIdx.get(cur)?.parent ?? null;
+          }
+        }
+      }
+    }
+  }
+
+  function focusSelectedRow() {
+    const key = nodeKeyForTarget(state.selectedNode);
+    if (!key) return;
+    const row = findRowByNodeKey(hierScrollEl, key);
+    if (!row) return;
+    row.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    row.classList?.add?.('is-flash');
+    if (state.flashTimer) clearTimeout(state.flashTimer);
+    state.flashTimer = setTimeout(() => {
+      state.flashTimer = 0;
+      row.classList?.remove?.('is-flash');
+    }, 900);
   }
 
   function commitPickedItem(item) {
@@ -746,41 +1291,58 @@ export function createSandboxInspector({
       state.selectedUnitKey = item.unitKey || state.selectedUnitKey;
       state.selectedNode = { kind: 'spine', unitKey: item.unitKey, slotIndex: item.slotIndex };
       state.hierarchyMode = 'unit';
-      if (item.unitKey) onSelectUnit?.(item.unitKey);
     } else {
       state.selectedNode = { kind: 'vfx', effectId: item.effectId, nodeIndex: item.nodeIndex };
       if (item.unitKey) {
         state.selectedUnitKey = item.unitKey;
-        onSelectUnit?.(item.unitKey);
+        state.hierarchyMode = 'unit';
       } else if (item.unitId != null) {
         const units = inspect()?.listUnits?.() || [];
         const owner = units.find((u) => String(u.id) === String(item.unitId) || String(u.uid) === String(item.unitId));
         if (owner) {
           state.selectedUnitKey = owner.key;
-          onSelectUnit?.(owner.key);
+          state.hierarchyMode = 'unit';
+        } else {
+          state.hierarchyMode = 'board';
         }
+      } else {
+        state.hierarchyMode = 'board';
       }
     }
     state.tab = 'hierarchy';
+    expandHierarchyForPick(item);
     open();
     applySpotlight();
-    refresh();
+    refresh({ force: true });
+    focusSelectedRow();
   }
 
   function onPickerPointerDown(e) {
     if (!state.pickerActive || state.destroyed || e.button !== 0) return;
-    if (e.target && e.target.closest?.('.sbi-card, .sb, #sb-ui, .sbp-back')) return;
+    if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) return;
     e.preventDefault();
     e.stopPropagation();
   }
 
   function onPickerClick(e) {
     if (!state.pickerActive || state.destroyed || e.button !== 0) return;
-    if (e.target && e.target.closest?.('.sbi-card, .sb, #sb-ui, .sbp-back')) return;
+    if (e.target && e.target.closest?.('.sbi-pick-bar, .sbi-pick-menu, .sbi-card, .sb, #sb-ui, .sbp-back')) return;
     e.preventDefault();
     e.stopPropagation();
+    if (state.pickMenuOpen) {
+      closePickMenu();
+      return;
+    }
     const api = inspect();
-    const stack = state.pickStack.length ? state.pickStack : api?.pickAt?.(e.clientX, e.clientY) || [];
+    const stack = state.pickStack.length ? state.pickStack : api?.pickAt?.(e.clientX, e.clientY, currentPickOpts()) || [];
+    if (!stack.length) {
+      togglePicker(false);
+      return;
+    }
+    if (stack.length > 1 && !state.pickCycled) {
+      openPickMenu(stack, e.clientX, e.clientY);
+      return;
+    }
     const chosen = stack[state.pickIndex] || stack[0] || null;
     togglePicker(false);
     if (chosen) commitPickedItem(chosen);
@@ -806,7 +1368,7 @@ export function createSandboxInspector({
 
     sceneBackdropBtn.textContent = backdrop === 'checker' ? 'Bg: Checker' : backdrop === 'dark' ? 'Bg: Dark' : 'Bg: Default';
     sceneBackdropBtn.setAttribute('aria-pressed', String(backdrop !== 'default'));
-    sceneDimBtn.setAttribute('aria-pressed', String(state.dimNonSelected));
+    sceneHoverSoloBtn.setAttribute('aria-pressed', String(state.hoverSpotlight));
     sceneWireBtn.setAttribute('aria-pressed', String(Boolean(overlays.wireframe)));
     sceneMountsBtn.setAttribute('aria-pressed', String(Boolean(overlays.mounts)));
     sceneCoordsBtn.setAttribute('aria-pressed', String(Boolean(overlays.tileCoords)));
@@ -814,7 +1376,7 @@ export function createSandboxInspector({
     sceneSpineBtn.setAttribute('aria-pressed', String(spineMode === 'cpu'));
 
     const camMod = Boolean(api?.camera?.isModified?.());
-    sceneCamResetBtn.disabled = !camMod;
+    sceneCamResetBtn.disabled = false;
     sceneCamResetBtn.setAttribute('aria-pressed', String(camMod));
 
     if (spineInfo && spineInfo.hasClipping) {
@@ -831,16 +1393,13 @@ export function createSandboxInspector({
     headMeta.textContent = parts.join(' · ');
   }
 
-  function renderTelemetry(units, effects, spineInfo) {
+  function renderTelemetry(units, effects, spineInfo, displayNames) {
     const api = inspect();
-    const backdrop = api?.getBackdrop?.() || 'default';
-    const overlays = api?.getOverlays?.() || {};
     const rs = getRenderState?.() || {};
     const selUnit = findUnitRecord(units);
 
-    telCheckerBtn.setAttribute('aria-pressed', String(backdrop === 'checker'));
     telDimBtn.setAttribute('aria-pressed', String(state.dimNonSelected));
-    telWireBtn.setAttribute('aria-pressed', String(Boolean(overlays.wireframe)));
+    telDeselectBtn.disabled = !state.selectedNode && !state.dimNonSelected;
 
     let title = 'No node selected';
     const stats = [];
@@ -858,7 +1417,7 @@ export function createSandboxInspector({
         viewerHref = fxViewerUrl(fx.key, srcUnit?.charId || selUnit?.charId || '', rs.officialFx || 'full');
         if (node) {
           title = `${fx.key} / ${node.name}`;
-          stats.push(`Layer: ${node.layer ?? '—'}`);
+          stats.push(`Type: ${friendlyPartLabel(node.part) || 'Node'}`);
           stats.push(`Order: ${node.order ?? '—'}`);
           stats.push(`Queue: ${node.queue ?? '—'}`);
           stats.push(`Blend: ${node.blend || node.shaderFamily || '—'}`);
@@ -866,7 +1425,7 @@ export function createSandboxInspector({
           if (node.mainTexUrl) texUrl = node.mainTexUrl;
           fallback = Boolean(node.fallbackShader);
         } else {
-          title = `${fx.key} (${fx.role || 'vfx'})`;
+          title = `${fx.key} (${friendlyRoleLabel(fx.role)})`;
           stats.push(`State: ${fx.state || '—'}`);
           stats.push(`Nodes: ${fx.nodes?.length ?? 0}`);
           stats.push(`Pts: ${fx.particles ?? 0}`);
@@ -874,17 +1433,19 @@ export function createSandboxInspector({
       }
     } else if (state.selectedNode?.kind === 'spine') {
       const sUnit = units.find((u) => u.key === state.selectedNode.unitKey) || selUnit;
+      const uLabel = displayNames.get(sUnit?.key) || sUnit?.name || state.selectedNode.unitKey;
       const info = sUnit?.key === spineInfo?.unitKey ? spineInfo : api?.spineInfo?.(state.selectedNode.unitKey);
       const slot = info?.slots?.find((s) => s.index === state.selectedNode.slotIndex) || null;
       if (slot) {
-        title = `${sUnit?.name || state.selectedNode.unitKey} / ${slot.name}`;
+        title = `${uLabel} / ${slot.name}`;
         stats.push(`Draw: #${slot.drawIndex ?? slot.index}`);
         stats.push(`Bone: ${slot.boneName || '—'}`);
         stats.push(`Blend: ${slot.blendMode ?? 'normal'}`);
         stats.push(`Attach: ${slot.attachment || 'none'}`);
       }
     } else if (selUnit) {
-      title = `${selUnit.name || selUnit.key} (${selUnit.side || 'unit'})`;
+      const uLabel = displayNames.get(selUnit.key) || selUnit.name || selUnit.key;
+      title = `${uLabel} (${selUnit.side || 'unit'})`;
       stats.push(`Tile: (${Math.round(selUnit.y ?? 0)}, ${Math.round(selUnit.x ?? 0)})`);
       stats.push(`Dir: ${selUnit.dir || '—'}`);
       if (spineInfo) stats.push(`Slots: ${spineInfo.slots?.length ?? 0}`);
@@ -910,6 +1471,43 @@ export function createSandboxInspector({
     }
   }
 
+  // ---- Persistent Collapsible Group Builder ------------------------------------------------
+
+  function makeGroupDetails(sectionKey, title, metaText, contentBuilder, options = {}) {
+    const { defaultOpen = false, lazy = false, controls = null, metaKey = null } = options;
+    const isOpen = state.openSections.has(sectionKey) || (defaultOpen && !state.openSections.has(`!${sectionKey}`));
+    const details = el('details', { className: 'sbi-group', open: isOpen, dataset: { section: sectionKey } });
+    details.open = isOpen;
+
+    const metaEl = el('span', { className: 'sbi-group__meta', dataset: metaKey ? { liveStat: metaKey } : undefined }, metaText);
+    const summaryEl = el('summary', null, title, controls, metaEl);
+    const body = el('div', { className: 'sbi-group__body' });
+    let built = false;
+
+    if (!lazy || isOpen) {
+      contentBuilder(body);
+      built = true;
+    }
+
+    details.addEventListener('toggle', () => {
+      const nowOpen = details.open !== undefined ? Boolean(details.open) : details.getAttribute('open') != null;
+      if (nowOpen) {
+        state.openSections.add(sectionKey);
+        state.openSections.delete(`!${sectionKey}`);
+        if (!built) {
+          contentBuilder(body);
+          built = true;
+        }
+      } else {
+        state.openSections.delete(sectionKey);
+        state.openSections.add(`!${sectionKey}`);
+      }
+    });
+
+    details.append(summaryEl, body);
+    return details;
+  }
+
   // ---- Render Helpers: Hierarchy Tree ------------------------------------------------------
 
   function renderEffectCard(fx, isRecent = false) {
@@ -930,22 +1528,27 @@ export function createSandboxInspector({
           e.stopPropagation();
           if (state.collapsedFx.has(fx.id)) state.collapsedFx.delete(fx.id);
           else state.collapsedFx.add(fx.id);
-          refresh();
+          refresh({ force: true });
         },
       },
       isExpanded ? '▾' : '▸',
     );
 
+    const isEnded = isRecent || !fx.alive;
     const activeChk = el('input', {
       type: 'checkbox',
       className: 'sbi-chk',
       checked: !fx.muted,
-      title: 'Toggle effect active (mute)',
+      disabled: isEnded,
+      title: isEnded ? 'Effect already ended' : 'Toggle effect active (mute)',
       onClick: (e) => e.stopPropagation(),
       onChange: (e) => {
-        api?.setEffectMute?.(fx.id, !e.currentTarget.checked);
+        if (isEnded) return;
+        const on = e.currentTarget.checked;
+        headRow.classList.toggle('is-muted', !on);
+        api?.setEffectMute?.(fx.id, !on);
         redrawSafe();
-        refresh();
+        refresh({ force: true });
       },
     });
 
@@ -954,36 +1557,41 @@ export function createSandboxInspector({
       {
         type: 'button',
         className: 'sbi-solo',
+        disabled: isEnded,
         'aria-pressed': String(Boolean(fx.solo)),
-        title: 'Solo effect',
+        title: isEnded ? 'Effect already ended' : 'Solo effect',
         onClick: (e) => {
           e.stopPropagation();
+          if (isEnded) return;
           api?.setEffectSolo?.(fx.id, !fx.solo);
           redrawSafe();
-          refresh();
+          refresh({ force: true });
         },
       },
       'S',
     );
 
-    const roleTag = el('span', { className: `sbi-role ${roleClass({ kind: 'vfx', role: fx.role })}` }, fx.role || 'vfx');
-    const ptsTag = el('span', { className: 'sbi-pts' }, `${fx.particles ?? 0}p`);
+    const friendlyRole = friendlyRoleLabel(fx.role);
+    const roleTag = el('span', { className: `sbi-role ${roleClass({ kind: 'vfx', role: fx.role })}`, title: fx.role || 'vfx' }, friendlyRole);
+    const ptsTag = el('span', { className: 'sbi-pts', dataset: { liveStat: `fx-pts:${fx.id}` } }, `${fx.particles ?? 0}p`);
     const labelText = isRecent ? `${fx.key} (ended)` : fx.key;
 
     const headRow = el(
       'div',
       {
         className: `sbi-row${fx.muted || fx.hidden ? ' is-muted' : ''}${isEffectSelected ? ' is-selected' : ''}`,
+        dataset: { nodeKey: `vfx:${fx.id}` },
         onMouseenter: () => {
           state.hoveredNode = { kind: 'vfx', effectId: fx.id };
           applySpotlight();
-          showPivotReticle(fx.screenPivot, 'vfx', fx.role);
+          showHierarchyReticle({ kind: 'vfx', effectId: fx.id }, fx.screenPivot, 'vfx', fx.role);
         },
         onMouseleave: clearHoverPreview,
         onClick: () => {
-          state.selectedNode = { kind: 'vfx', effectId: fx.id };
+          state.selectedNode = isEffectSelected ? null : { kind: 'vfx', effectId: fx.id };
+          if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
           applySpotlight();
-          refresh();
+          refresh({ force: true });
         },
       },
       expBtn,
@@ -1022,7 +1630,7 @@ export function createSandboxInspector({
                   e.stopPropagation();
                   if (collapsedSet.has(node.index)) collapsedSet.delete(node.index);
                   else collapsedSet.add(node.index);
-                  refresh();
+                  refresh({ force: true });
                 },
               },
               collapsedSet.has(node.index) ? '▸' : '▾',
@@ -1033,12 +1641,16 @@ export function createSandboxInspector({
           type: 'checkbox',
           className: 'sbi-chk',
           checked: !node.muted,
-          title: 'Toggle GameObject active (mute)',
+          disabled: isEnded,
+          title: isEnded ? 'Effect already ended' : 'Toggle GameObject active (mute)',
           onClick: (e) => e.stopPropagation(),
           onChange: (e) => {
-            api?.setNodeMute?.(fx.id, node.index, !e.currentTarget.checked);
+            if (isEnded) return;
+            const on = e.currentTarget.checked;
+            row.classList.toggle('is-muted', !on);
+            api?.setNodeMute?.(fx.id, node.index, !on);
             redrawSafe();
-            refresh();
+            refresh({ force: true });
           },
         });
 
@@ -1047,37 +1659,42 @@ export function createSandboxInspector({
           {
             type: 'button',
             className: 'sbi-solo',
+            disabled: isEnded,
             'aria-pressed': String(Boolean(node.solo)),
-            title: 'Solo node',
+            title: isEnded ? 'Effect already ended' : 'Solo node',
             onClick: (e) => {
               e.stopPropagation();
+              if (isEnded) return;
               api?.setNodeSolo?.(fx.id, node.index, !node.solo);
               redrawSafe();
-              refresh();
+              refresh({ force: true });
             },
           },
           'S',
         );
 
         const indent = depth > 0 ? el('span', { className: 'sbi-indent' }, `${'· '.repeat(depth)}`) : null;
-        const partTag = node.part ? el('span', { className: 'sbi-role' }, node.part) : null;
+        const friendlyPart = friendlyPartLabel(node.part);
+        const partTag = friendlyPart ? el('span', { className: 'sbi-role', title: `Component: ${node.part}` }, friendlyPart) : null;
         const warnTag = node.fallbackShader ? el('span', { className: 'sbi-warn-dot', title: 'Fallback shader' }, '!') : null;
-        const nodePts = node.particles != null ? el('span', { className: 'sbi-pts' }, `${node.particles}p`) : null;
+        const nodePts = node.particles != null ? el('span', { className: 'sbi-pts', dataset: { liveStat: `node-pts:${fx.id}:${node.index}` } }, `${node.particles}p`) : null;
 
         const row = el(
           'div',
           {
             className: `sbi-row${isMuted ? ' is-muted' : ''}${isNodeSel ? ' is-selected' : ''}`,
+            dataset: { nodeKey: `vfx:${fx.id}:${node.index}` },
             onMouseenter: () => {
               state.hoveredNode = { kind: 'vfx', effectId: fx.id, nodeIndex: node.index };
               applySpotlight();
-              showPivotReticle(fx.screenPivot, 'vfx', fx.role);
+              showHierarchyReticle({ kind: 'vfx', effectId: fx.id, nodeIndex: node.index }, fx.screenPivot, 'vfx', fx.role);
             },
             onMouseleave: clearHoverPreview,
             onClick: () => {
-              state.selectedNode = { kind: 'vfx', effectId: fx.id, nodeIndex: node.index };
+              state.selectedNode = isNodeSel ? null : { kind: 'vfx', effectId: fx.id, nodeIndex: node.index };
+              if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
               applySpotlight();
-              refresh();
+              refresh({ force: true });
             },
           },
           indent,
@@ -1097,190 +1714,361 @@ export function createSandboxInspector({
     return card;
   }
 
-  function renderSpineSection(unit, spineInfo, mounts) {
+  function renderSpineSlotRow(unit, slot, depth = 0) {
     const api = inspect();
-    const details = el('details', { className: 'sbi-group', open: true });
-    const slotCount = spineInfo?.slots?.length ?? 0;
+    const isSel =
+      state.selectedNode?.kind === 'spine' &&
+      state.selectedNode.unitKey === unit.key &&
+      state.selectedNode.slotIndex === slot.index;
+    const hasAttach = Boolean(slot.hasAttachment ?? (slot.attachment != null && slot.attachment !== ''));
+    const isMuted = Boolean(slot.muted || (!slot.visible && !hasAttach));
+
+    const chk = el('input', {
+      type: 'checkbox',
+      className: 'sbi-chk',
+      checked: !slot.muted,
+      title: 'Toggle slot visibility (mute)',
+      onClick: (e) => e.stopPropagation(),
+      onChange: (e) => {
+        const on = e.currentTarget.checked;
+        row.classList.toggle('is-muted', !on);
+        api?.setSlotMute?.(unit.key, slot.index, !on);
+        redrawSafe();
+        refresh({ force: true });
+      },
+    });
+
+    const soloBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'sbi-solo',
+        'aria-pressed': String(Boolean(slot.solo)),
+        title: 'Solo Spine slot',
+        onClick: (e) => {
+          e.stopPropagation();
+          api?.setSlotSolo?.(unit.key, slot.index, !slot.solo);
+          redrawSafe();
+          refresh({ force: true });
+        },
+      },
+      'S',
+    );
+
+    const indent = depth > 0 ? el('span', { className: 'sbi-indent' }, `${'· '.repeat(depth)}`) : null;
+    const row = el(
+      'div',
+      {
+        className: `sbi-row${isMuted ? ' is-muted' : ''}${isSel ? ' is-selected' : ''}`,
+        dataset: { nodeKey: `spine:${unit.key}:${slot.index}` },
+        onMouseenter: () => {
+          state.hoveredNode = { kind: 'spine', unitKey: unit.key, slotIndex: slot.index };
+          applySpotlight();
+          showHierarchyReticle({ kind: 'spine', unitKey: unit.key, slotIndex: slot.index }, null, 'spine', 'spine');
+        },
+        onMouseleave: clearHoverPreview,
+        onClick: () => {
+          state.selectedNode = isSel ? null : { kind: 'spine', unitKey: unit.key, slotIndex: slot.index };
+          if (!state.selectedNode && state.dimNonSelected) state.dimNonSelected = false;
+          applySpotlight();
+          refresh({ force: true });
+        },
+      },
+      indent,
+      chk,
+      soloBtn,
+      el('span', { className: 'sbi-name', title: `${slot.name} · Bone: ${slot.boneName || '—'} · Attachment: ${slot.attachment || 'empty'}` }, slot.name),
+      slot.isClip ? el('span', { className: 'sbi-role is-proj' }, 'CLIP') : null,
+      el('span', { className: 'sbi-role is-spine' }, slot.attachment || 'EMPTY'),
+    );
+    return row;
+  }
+
+  function renderSpineSection(unit, spineInfo, mounts) {
+    const slots = spineInfo?.slots || [];
+    const activeSlotCount = slots.filter((s) => s && (s.hasAttachment ?? (s.attachment != null && s.attachment !== ''))).length;
     const trackCount = spineInfo?.tracks?.length ?? 0;
     const boneCount = spineInfo?.bones?.length ?? 0;
 
-    details.append(
-      el(
-        'summary',
-        null,
-        'Spine Tracks / Slots / Bones',
-        el('span', { className: 'sbi-group__meta' }, `${trackCount}T · ${slotCount}S · ${boneCount}B`),
-      ),
+    const treeBtn = el('button', {
+      type: 'button',
+      className: 'sbi-inline-btn',
+      'aria-pressed': String(state.spineViewMode === 'tree'),
+      title: 'Bone Tree vs Draw Order',
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.spineViewMode = state.spineViewMode === 'tree' ? 'draw' : 'tree';
+        refresh({ force: true });
+      },
+    }, state.spineViewMode === 'tree' ? 'Bone Tree' : 'Draw Order');
+
+    const emptyBtn = el('button', {
+      type: 'button',
+      className: 'sbi-inline-btn',
+      'aria-pressed': String(state.hideEmptySlots),
+      title: 'Hide slots with no active attachment',
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.hideEmptySlots = !state.hideEmptySlots;
+        refresh({ force: true });
+      },
+    }, 'Hide Empty');
+
+    const ctrl = el('span', { className: 'sbi-group__ctrl' }, treeBtn, emptyBtn);
+
+    return makeGroupDetails(
+      'spine',
+      'Spine',
+      `${trackCount}T · ${activeSlotCount}/${slots.length}S · ${boneCount}B`,
+      (body) => {
+        if (!spineInfo) {
+          body.append(el('div', { className: 'sbi-empty' }, 'No Spine skeleton on this unit.'));
+          return;
+        }
+
+        if (Array.isArray(spineInfo.tracks) && spineInfo.tracks.length) {
+          const tracksWrap = el('div', { className: 'sbi-tracks' });
+          for (const tr of spineInfo.tracks) {
+            const dur = Number.isFinite(tr.duration) ? tr.duration.toFixed(2) : '0.00';
+            const tt = Number.isFinite(tr.trackTime) ? tr.trackTime.toFixed(2) : '0.00';
+            const mixName = typeof tr.mixingFrom === 'string' ? tr.mixingFrom : tr.mixingFrom?.animation;
+            tracksWrap.append(
+              el(
+                'div',
+                { className: 'sbi-track-pill' },
+                el('b', null, `T${tr.trackIndex}`),
+                el('span', null, tr.animation || '—'),
+                el('span', { dataset: { liveStat: `track:${tr.trackIndex}` } }, `${tt}/${dur}s`),
+                tr.loop ? el('span', null, 'loop') : null,
+                mixName ? el('span', null, `mix:${mixName}`) : null,
+              ),
+            );
+          }
+          body.append(tracksWrap);
+        }
+
+        if (state.spineViewMode === 'tree') {
+          const rows = buildSpineHierarchy(spineInfo.bones, slots, {
+            hideEmpty: state.hideEmptySlots,
+            collapsedBones: state.collapsedBones,
+          });
+          if (!rows.length) {
+            body.append(el('div', { className: 'sbi-empty' }, 'No visible Spine slots match current filter.'));
+          } else {
+            for (const entry of rows) {
+              if (entry.kind === 'slot') {
+                body.append(renderSpineSlotRow(unit, entry.slot, entry.depth));
+                continue;
+              }
+              const b = entry.bone;
+              const isCollapsed = state.collapsedBones.has(b.name) || state.collapsedBones.has(entry.key);
+              const expBtn = entry.hasChildren
+                ? el('button', {
+                    type: 'button',
+                    className: 'sbi-exp',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      if (isCollapsed) {
+                        state.collapsedBones.delete(b.name);
+                        state.collapsedBones.delete(entry.key);
+                      } else {
+                        state.collapsedBones.add(b.name);
+                      }
+                      refresh({ force: true });
+                    },
+                  }, isCollapsed ? '▸' : '▾')
+                : el('span', { className: 'sbi-exp' });
+              const indent = entry.depth > 0 ? el('span', { className: 'sbi-indent' }, `${'· '.repeat(entry.depth)}`) : null;
+              body.append(
+                el(
+                  'div',
+                  {
+                    className: `sbi-row sbi-bone-row${b.active === false ? ' is-muted' : ''}`,
+                    onClick: () => {
+                      if (!entry.hasChildren) return;
+                      if (isCollapsed) {
+                        state.collapsedBones.delete(b.name);
+                        state.collapsedBones.delete(entry.key);
+                      } else {
+                        state.collapsedBones.add(b.name);
+                      }
+                      refresh({ force: true });
+                    },
+                  },
+                  indent,
+                  expBtn,
+                  el('span', { className: 'sbi-role is-bone' }, 'Bone'),
+                  el('span', { className: 'sbi-name', title: b.parent ? `Parent: ${b.parent}` : 'Root bone' }, b.name),
+                  el('span', { className: 'sbi-pts' }, `${entry.activeSlots}/${entry.totalSlots}`),
+                ),
+              );
+            }
+          }
+        } else {
+          const ordered = [...slots].sort((a, b) => (a.drawIndex ?? a.index) - (b.drawIndex ?? b.index));
+          for (const slot of ordered) {
+            if (state.hideEmptySlots && !(slot.hasAttachment ?? (slot.attachment != null && slot.attachment !== ''))) continue;
+            body.append(renderSpineSlotRow(unit, slot, 0));
+          }
+        }
+
+        if (Array.isArray(mounts) && mounts.length) {
+          body.append(
+            makeGroupDetails('mounts', 'FX Anchors', String(mounts.length), (mBody) => {
+              for (const m of mounts) {
+                const w = Array.isArray(m.world) ? m.world.map((n) => Number(n).toFixed(2)).join(', ') : '—';
+                mBody.append(
+                  el(
+                    'div',
+                    {
+                      className: 'sbi-row',
+                      onMouseenter: () => showPivotReticle(m.screen, 'spine', 'cast'),
+                      onMouseleave: clearHoverPreview,
+                    },
+                    el('span', { className: 'sbi-name', title: `Anchor key: ${m.name}` }, m.label || m.name),
+                    el('span', { className: 'sbi-pts' }, `[${w}]`),
+                  ),
+                );
+              }
+            }, { defaultOpen: false, lazy: true }),
+          );
+        }
+
+        if (boneCount > 0) {
+          body.append(
+            makeGroupDetails('bones', 'All Bones', String(boneCount), (bBody) => {
+              for (const b of spineInfo.bones) {
+                bBody.append(
+                  el(
+                    'div',
+                    { className: `sbi-row${b.active === false ? ' is-muted' : ''}` },
+                    el('span', { className: 'sbi-name', title: b.parent ? `Parent: ${b.parent}` : '' }, b.name),
+                    el('span', { className: 'sbi-pts' }, `${Number(b.worldX ?? 0).toFixed(1)}, ${Number(b.worldY ?? 0).toFixed(1)} · ${Math.round(b.rotation ?? 0)}°`),
+                  ),
+                );
+              }
+            }, { defaultOpen: false, lazy: true }),
+          );
+        }
+      },
+      { defaultOpen: true, controls: ctrl },
     );
+  }
 
-    const body = el('div', { className: 'sbi-group__body' });
+  function renderVfxSection(sectionKey, title, list, isRecent = false, openByDefault = true) {
+    return makeGroupDetails(
+      sectionKey,
+      title,
+      String(list.length),
+      (body) => {
+        if (!list.length) {
+          body.append(el('div', { className: 'sbi-empty' }, 'None'));
+        } else {
+          for (const fx of list) body.append(renderEffectCard(fx, isRecent));
+        }
+      },
+      { defaultOpen: openByDefault || list.length > 0 },
+    );
+  }
 
-    if (!spineInfo) {
-      body.append(el('div', { className: 'sbi-empty' }, 'No Spine skeleton on this unit.'));
-      details.append(body);
-      return details;
-    }
-
-    if (Array.isArray(spineInfo.tracks) && spineInfo.tracks.length) {
-      const tracksWrap = el('div', { className: 'sbi-tracks' });
-      for (const tr of spineInfo.tracks) {
+  function patchLiveHierarchyStats(effects, spineInfo) {
+    for (const tr of spineInfo?.tracks || []) {
+      const statEl = typeof hierScrollEl.querySelector === 'function'
+        ? hierScrollEl.querySelector(`[data-live-stat="track:${tr.trackIndex}"]`)
+        : null;
+      if (statEl) {
         const dur = Number.isFinite(tr.duration) ? tr.duration.toFixed(2) : '0.00';
         const tt = Number.isFinite(tr.trackTime) ? tr.trackTime.toFixed(2) : '0.00';
-        const mixName = typeof tr.mixingFrom === 'string' ? tr.mixingFrom : tr.mixingFrom?.animation;
-        tracksWrap.append(
-          el(
-            'div',
-            { className: 'sbi-track-pill' },
-            el('b', null, `T${tr.trackIndex}`),
-            el('span', null, tr.animation || '—'),
-            el('span', null, `${tt}/${dur}s`),
-            tr.loop ? el('span', null, 'loop') : null,
-            mixName ? el('span', null, `mix:${mixName}`) : null,
-          ),
-        );
+        statEl.textContent = `${tt}/${dur}s`;
       }
-      body.append(tracksWrap);
     }
-
-    for (const slot of spineInfo.slots || []) {
-      const isSel =
-        state.selectedNode?.kind === 'spine' &&
-        state.selectedNode.unitKey === unit.key &&
-        state.selectedNode.slotIndex === slot.index;
-      const isMuted = Boolean(slot.muted || !slot.visible);
-
-      const chk = el('input', {
-        type: 'checkbox',
-        className: 'sbi-chk',
-        checked: !slot.muted,
-        title: 'Toggle slot visibility (mute)',
-        onClick: (e) => e.stopPropagation(),
-        onChange: (e) => {
-          api?.setSlotMute?.(unit.key, slot.index, !e.currentTarget.checked);
-          redrawSafe();
-          refresh();
-        },
-      });
-
-      const soloBtn = el(
-        'button',
-        {
-          type: 'button',
-          className: 'sbi-solo',
-          'aria-pressed': String(Boolean(slot.solo)),
-          title: 'Solo Spine slot',
-          onClick: (e) => {
-            e.stopPropagation();
-            api?.setSlotSolo?.(unit.key, slot.index, !slot.solo);
-            redrawSafe();
-            refresh();
-          },
-        },
-        'S',
-      );
-
-      const row = el(
-        'div',
-        {
-          className: `sbi-row${isMuted ? ' is-muted' : ''}${isSel ? ' is-selected' : ''}`,
-          onMouseenter: () => {
-            state.hoveredNode = { kind: 'spine', unitKey: unit.key, slotIndex: slot.index };
-            applySpotlight();
-          },
-          onMouseleave: clearHoverPreview,
-          onClick: () => {
-            state.selectedNode = { kind: 'spine', unitKey: unit.key, slotIndex: slot.index };
-            applySpotlight();
-            refresh();
-          },
-        },
-        chk,
-        soloBtn,
-        el('span', { className: 'sbi-name', title: `${slot.name} (${slot.attachment || 'empty'})` }, slot.name),
-        slot.isClip ? el('span', { className: 'sbi-role is-proj' }, 'CLIP') : null,
-        el('span', { className: 'sbi-role is-spine' }, slot.attachment || 'empty'),
-      );
-      body.append(row);
-    }
-
-    if (Array.isArray(mounts) && mounts.length) {
-      const mountGroup = el('details', { className: 'sbi-group' });
-      mountGroup.append(el('summary', null, 'Mounts', el('span', { className: 'sbi-group__meta' }, String(mounts.length))));
-      const mBody = el('div', { className: 'sbi-group__body' });
-      for (const m of mounts) {
-        const w = Array.isArray(m.world) ? m.world.map((n) => Number(n).toFixed(2)).join(', ') : '—';
-        mBody.append(
-          el(
-            'div',
-            {
-              className: 'sbi-row',
-              onMouseenter: () => showPivotReticle(m.screen, 'spine', 'cast'),
-              onMouseleave: clearHoverPreview,
-            },
-            el('span', { className: 'sbi-name' }, m.name),
-            el('span', { className: 'sbi-pts' }, `[${w}]`),
-          ),
-        );
+    for (const fx of effects) {
+      const fxEl = typeof hierScrollEl.querySelector === 'function'
+        ? hierScrollEl.querySelector(`[data-live-stat="fx-pts:${fx.id}"]`)
+        : null;
+      if (fxEl) fxEl.textContent = `${fx.particles ?? 0}p`;
+      for (const n of fx.nodes || []) {
+        const nEl = typeof hierScrollEl.querySelector === 'function'
+          ? hierScrollEl.querySelector(`[data-live-stat="node-pts:${fx.id}:${n.index}"]`)
+          : null;
+        if (nEl) nEl.textContent = `${n.particles ?? 0}p`;
       }
-      mountGroup.append(mBody);
-      body.append(mountGroup);
     }
-
-    if (Array.isArray(spineInfo.bones) && spineInfo.bones.length) {
-      const boneGroup = el('details', { className: 'sbi-group' });
-      boneGroup.append(el('summary', null, 'Bones', el('span', { className: 'sbi-group__meta' }, String(spineInfo.bones.length))));
-      const bBody = el('div', { className: 'sbi-group__body' });
-      for (const b of spineInfo.bones) {
-        bBody.append(
-          el(
-            'div',
-            { className: `sbi-row${b.active === false ? ' is-muted' : ''}` },
-            el('span', { className: 'sbi-name', title: b.parent || '' }, b.name),
-            el('span', { className: 'sbi-pts' }, `${Number(b.worldX ?? 0).toFixed(1)}, ${Number(b.worldY ?? 0).toFixed(1)} · ${Math.round(b.rotation ?? 0)}°`),
-          ),
-        );
-      }
-      boneGroup.append(bBody);
-      body.append(boneGroup);
-    }
-
-    details.append(body);
-    return details;
   }
 
-  function renderVfxSection(title, list, isRecent = false, openByDefault = true) {
-    const details = el('details', { className: 'sbi-group', open: openByDefault || list.length > 0 });
-    details.append(el('summary', null, title, el('span', { className: 'sbi-group__meta' }, String(list.length))));
-    const body = el('div', { className: 'sbi-group__body' });
-    if (!list.length) {
-      body.append(el('div', { className: 'sbi-empty' }, 'None'));
-    } else {
-      for (const fx of list) body.append(renderEffectCard(fx, isRecent));
+  function buildHierarchySignature(selUnit, effects, spineInfo) {
+    const fxSig = effects.map((f) => {
+      const nSig = (f.nodes || []).map((n) => `${n.index}:${n.muted ? 1 : 0}${n.solo ? 1 : 0}${n.active ? 1 : 0}`).join(',');
+      return `${f.id}:${f.alive ? 1 : 0}${f.muted ? 1 : 0}${f.solo ? 1 : 0}[${nSig}]`;
+    }).join('|');
+    const spSig = spineInfo
+      ? `${spineInfo.clipOn ? 1 : 0}:${(spineInfo.tracks || []).map((t) => `${t.trackIndex}=${t.animation || ''}`).join(',')}:${(spineInfo.slots || []).map((s) => `${s.index}:${s.muted ? 1 : 0}${s.solo ? 1 : 0}${(s.hasAttachment ?? !!s.attachment) ? 1 : 0}`).join(',')}`
+      : 'no-spine';
+    const selKey = nodeKeyForTarget(state.selectedNode) || '';
+    const openSig = [...state.openSections].sort().join(',');
+    const colBoneSig = [...state.collapsedBones].sort().join(',');
+    const colFxSig = [...state.collapsedFx].sort((a, b) => a - b).join(',');
+    let colNodeSig = '';
+    for (const [fid, set] of state.collapsedNodes) {
+      if (set.size) colNodeSig += `${fid}:${[...set].sort((a, b) => a - b).join(',')};`;
     }
-    details.append(body);
-    return details;
+    return [
+      state.hierarchyMode,
+      selUnit?.key ?? '',
+      state.spineViewMode,
+      state.hideEmptySlots ? 1 : 0,
+      selKey,
+      openSig,
+      colBoneSig,
+      colFxSig,
+      colNodeSig,
+      fxSig,
+      spSig,
+    ].join('#');
   }
 
-  function renderHierarchy() {
+  function renderHierarchy(opts = {}) {
+    const force = Boolean(opts?.force);
     const api = inspect();
     const units = api?.listUnits?.() || [];
+    const displayNames = numberDuplicateUnits(units);
     const selUnit = findUnitRecord(units);
     if (selUnit && !state.selectedUnitKey) state.selectedUnitKey = selUnit.key;
 
-    chipLabel.textContent = selUnit ? selUnit.name || selUnit.key : 'Board FX';
+    const selLabel = selUnit ? (displayNames.get(selUnit.key) || selUnit.name || selUnit.key) : 'Board FX';
+    chipLabel.textContent = selLabel;
 
     modeUnitBtn.setAttribute('aria-pressed', String(state.hierarchyMode === 'unit'));
     modeBoardBtn.setAttribute('aria-pressed', String(state.hierarchyMode === 'board'));
 
-    // Unit selector dropdown & chips
-    unitSelect.replaceChildren();
-    unitChipsEl.replaceChildren();
-    if (!units.length) {
-      unitSelect.append(el('option', { value: '' }, 'No active units'));
-    } else {
+    const unitsSig = units.map((u) => `${u.key}:${displayNames.get(u.key) || u.name}:${u.side}`).join('|');
+    if (force || unitsSig !== state.lastUnitsSig) {
+      state.lastUnitsSig = unitsSig;
+      unitSelect.replaceChildren();
+      if (!units.length) {
+        unitSelect.append(el('option', { value: '' }, 'No active units'));
+        unitCardBtn.disabled = true;
+      } else {
+        unitCardBtn.disabled = !selUnit;
+        for (const u of units) {
+          const uLabel = displayNames.get(u.key) || u.name || u.key;
+          const label = `${uLabel} (${u.side || u.kind || 'unit'})`;
+          unitSelect.append(el('option', { value: u.key, selected: u.key === selUnit?.key }, label));
+        }
+      }
+    } else if (selUnit && unitSelect.value !== String(selUnit.key)) {
+      unitSelect.value = String(selUnit.key);
+    }
+    unitCardBtn.disabled = !units.length || !selUnit;
+
+    const chipsSig = `${unitsSig}::${selUnit?.key ?? ''}`;
+    if (force || chipsSig !== state.lastChipsSig) {
+      state.lastChipsSig = chipsSig;
+      unitChipsEl.replaceChildren();
       for (const u of units) {
-        const label = `${u.name || u.key} (${u.side || u.kind || 'unit'})`;
-        unitSelect.append(el('option', { value: u.key, selected: u.key === selUnit?.key }, label));
+        const uLabel = displayNames.get(u.key) || u.name || u.key;
         unitChipsEl.append(
           el(
             'button',
@@ -1291,13 +2079,12 @@ export function createSandboxInspector({
               onClick: () => {
                 state.selectedUnitKey = u.key;
                 state.hierarchyMode = 'unit';
-                onSelectUnit?.(u.key);
                 applySpotlight();
-                refresh();
+                refresh({ force: true });
               },
             },
             el('span', { className: `sbi-uchip__dot${u.side === 'enemy' ? ' is-enemy' : ''}` }),
-            u.name || u.key,
+            uLabel,
           ),
         );
       }
@@ -1305,38 +2092,46 @@ export function createSandboxInspector({
 
     const effects = api?.listEffects?.({ includeRecent: true }) || [];
     const spineInfo = selUnit?.hasSpine ? api?.spineInfo?.(selUnit.key) : null;
-    const mounts = selUnit ? api?.unitMounts?.(selUnit.key) : [];
 
     renderSceneBar(spineInfo);
+    renderTelemetry(units, effects, spineInfo, displayNames);
 
+    const hierSig = buildHierarchySignature(selUnit, effects, spineInfo);
+    if (!force && hierSig === state.lastHierarchySig) {
+      patchLiveHierarchyStats(effects, spineInfo);
+      return;
+    }
+    state.lastHierarchySig = hierSig;
+
+    const mounts = selUnit ? api?.unitMounts?.(selUnit.key) : [];
     const prevScroll = hierScrollEl.scrollTop;
     const nodes = [];
 
     if (state.hierarchyMode === 'board') {
       const active = effects.filter((f) => f.alive);
       const recent = effects.filter((f) => !f.alive);
-      nodes.push(renderVfxSection('Active Board FX', active, false, true));
-      nodes.push(renderVfxSection('Recent FX (~2.5 s)', recent, true, recent.length > 0));
+      nodes.push(renderVfxSection('vfx-board-active', 'Active Board FX', active, false, true));
+      nodes.push(renderVfxSection('vfx-recent', 'Recent FX (~2.5 s)', recent, true, recent.length > 0));
     } else if (!selUnit) {
       nodes.push(el('div', { className: 'sbi-empty' }, 'Select a unit on the board or switch to All Board FX.'));
     } else {
       nodes.push(renderSpineSection(selUnit, spineInfo, mounts));
       const grouped = groupEffectsForUnit(effects, selUnit);
-      nodes.push(renderVfxSection('Cast / Skill VFX', grouped.cast, false, true));
-      nodes.push(renderVfxSection('Projectiles', grouped.projectile, false, grouped.projectile.length > 0));
-      nodes.push(renderVfxSection('Hit Effects', grouped.hit, false, grouped.hit.length > 0));
-      nodes.push(renderVfxSection('Tile / Ground FX', grouped.tile, false, grouped.tile.length > 0));
-      nodes.push(renderVfxSection('Recent FX (~2.5 s)', grouped.recent, true, grouped.recent.length > 0));
+      nodes.push(renderVfxSection('vfx-cast', 'Cast / Skill VFX', grouped.cast, false, true));
+      nodes.push(renderVfxSection('vfx-proj', 'Projectiles', grouped.projectile, false, grouped.projectile.length > 0));
+      nodes.push(renderVfxSection('vfx-hit', 'Hit Effects', grouped.hit, false, grouped.hit.length > 0));
+      nodes.push(renderVfxSection('vfx-tile', 'Tile / Ground FX', grouped.tile, false, grouped.tile.length > 0));
+      nodes.push(renderVfxSection('vfx-recent', 'Recent FX (~2.5 s)', grouped.recent, true, grouped.recent.length > 0));
     }
 
     hierScrollEl.replaceChildren(...nodes);
     hierScrollEl.scrollTop = prevScroll;
-    renderTelemetry(units, effects, spineInfo);
   }
 
   // ---- Render Helpers: Event & Audio Trace -------------------------------------------------
 
   function renderTraceList() {
+    state.lastTraceRenderAt = Date.now();
     const units = inspect()?.listUnits?.() || [];
     const selUnit = findUnitRecord(units);
     const filtered = filterTraceEntries(state.traceEntries, {
@@ -1393,7 +2188,7 @@ export function createSandboxInspector({
           title: `Jump to tick ${entry.tick ?? 0}`,
           onClick: () => {
             if (entry.tick == null || !onJumpToTick) return;
-            Promise.resolve(onJumpToTick(entry.tick)).then(() => refresh());
+            Promise.resolve(onJumpToTick(entry.tick)).then(() => refresh({ force: true }));
           },
         },
         el('span', { className: 'sbi-t-time' }, `${tick} ${gt}`.trim()),
@@ -1428,11 +2223,15 @@ export function createSandboxInspector({
     state.unsubTrace = api.onTrace((entry) => {
       state.traceEntries.push(entry);
       if (state.traceEntries.length > 800) state.traceEntries.shift();
+      const now = Date.now();
       if (!state.open || state.collapsed || state.tab !== 'trace') {
-        traceCountEl.textContent = String(state.traceEntries.length);
+        if (now - state.lastTraceCountAt >= TRACE_COUNT_MIN_MS) {
+          state.lastTraceCountAt = now;
+          traceCountEl.textContent = String(state.traceEntries.length);
+        }
         return;
       }
-      if (!state.traceFlushRaf) {
+      if (!state.traceFlushRaf && now - state.lastTraceRenderAt >= TRACE_RENDER_MIN_MS) {
         state.traceFlushRaf = requestAnimationFrame(() => {
           state.traceFlushRaf = 0;
           renderTraceList();
@@ -1458,7 +2257,7 @@ export function createSandboxInspector({
   // ---- Wire UI Events ----------------------------------------------------------------------
 
   pickBtn.addEventListener('click', () => togglePicker());
-  refreshBtn.addEventListener('click', () => refresh());
+  refreshBtn.addEventListener('click', () => refresh({ force: true }));
 
   clearOvBtn.addEventListener('click', () => {
     const api = inspect();
@@ -1467,11 +2266,12 @@ export function createSandboxInspector({
     state.dimNonSelected = false;
     state.selectedNode = null;
     state.hoveredNode = null;
-    api?.setSpotlight?.({ dimNonSelected: false, selected: null, hovered: null });
+    api?.setSpotlight?.({ dimNonSelected: false, hoverSpotlight: state.hoverSpotlight, selected: null, hovered: null });
     api?.setBackdrop?.('default');
     api?.setOverlays?.({ mounts: false, tileCoords: false, wireframe: false });
     api?.redraw?.();
-    refresh();
+    onRenderStateChange?.();
+    refresh({ force: true });
   });
 
   collapseBtn.addEventListener('click', () => {
@@ -1480,7 +2280,7 @@ export function createSandboxInspector({
     chipLabel.hidden = !state.collapsed;
     collapseBtn.textContent = state.collapsed ? '+' : '—';
     collapseBtn.title = state.collapsed ? 'Expand Inspector' : 'Collapse to chip';
-    if (!state.collapsed) refresh();
+    if (!state.collapsed) refresh({ force: true });
   });
 
   closeBtn.addEventListener('click', () => close());
@@ -1491,7 +2291,7 @@ export function createSandboxInspector({
     tabTraceBtn.setAttribute('aria-selected', 'false');
     hierPane.hidden = false;
     tracePane.hidden = true;
-    refresh();
+    refresh({ force: true });
   });
 
   tabTraceBtn.addEventListener('click', () => {
@@ -1507,21 +2307,22 @@ export function createSandboxInspector({
 
   modeUnitBtn.addEventListener('click', () => {
     state.hierarchyMode = 'unit';
-    refresh();
+    applySpotlight();
+    refresh({ force: true });
   });
 
   modeBoardBtn.addEventListener('click', () => {
     state.hierarchyMode = 'board';
-    refresh();
+    applySpotlight();
+    refresh({ force: true });
   });
 
   unitSelect.addEventListener('change', () => {
     const key = unitSelect.value || null;
     state.selectedUnitKey = key;
     state.hierarchyMode = 'unit';
-    if (key) onSelectUnit?.(key);
     applySpotlight();
-    refresh();
+    refresh({ force: true });
   });
 
   function focusSelectedTarget() {
@@ -1533,16 +2334,7 @@ export function createSandboxInspector({
       api.camera.focusUnit?.(state.selectedUnitKey, 1.85);
     }
     api.redraw?.();
-    refresh();
-  }
-
-  function toggleCheckerBackdrop() {
-    const api = inspect();
-    if (!api?.setBackdrop) return;
-    const cur = api.getBackdrop?.() || 'default';
-    api.setBackdrop(cur === 'checker' ? 'default' : 'checker');
-    api.redraw?.();
-    refresh();
+    refresh({ force: true });
   }
 
   function cycleBackdrop() {
@@ -1552,13 +2344,13 @@ export function createSandboxInspector({
     const next = cur === 'default' ? 'checker' : cur === 'checker' ? 'dark' : 'default';
     api.setBackdrop(next);
     api.redraw?.();
-    refresh();
+    refresh({ force: true });
   }
 
   function toggleDimOthers() {
     state.dimNonSelected = !state.dimNonSelected;
     applySpotlight();
-    refresh();
+    refresh({ force: true });
   }
 
   function toggleOverlayKey(key) {
@@ -1567,27 +2359,33 @@ export function createSandboxInspector({
     const cur = api.getOverlays?.() || {};
     api.setOverlays({ [key]: !cur[key] });
     api.redraw?.();
-    refresh();
+    onRenderStateChange?.();
+    refresh({ force: true });
   }
 
-  sceneCamFocusBtn.addEventListener('click', focusSelectedTarget);
   sceneCamResetBtn.addEventListener('click', () => {
     inspect()?.camera?.reset?.();
     redrawSafe();
-    refresh();
+    refresh({ force: true });
   });
   sceneBackdropBtn.addEventListener('click', cycleBackdrop);
-  sceneDimBtn.addEventListener('click', toggleDimOthers);
+  sceneHoverSoloBtn.addEventListener('click', () => {
+    state.hoverSpotlight = !state.hoverSpotlight;
+    applySpotlight();
+    refresh({ force: true });
+  });
   sceneWireBtn.addEventListener('click', () => toggleOverlayKey('wireframe'));
   sceneMountsBtn.addEventListener('click', () => toggleOverlayKey('mounts'));
   sceneCoordsBtn.addEventListener('click', () => toggleOverlayKey('tileCoords'));
   sceneSpineBtn.addEventListener('click', () => {
     const api = inspect();
     if (!api?.setSpineMode) return;
-    const cur = getRenderState?.()?.spineMode || api.spineInfo?.(state.selectedUnitKey || '')?.mode || 'gpu';
+    const liveGpu = view?.stats?.()?.spineGpu;
+    const cur = liveGpu !== undefined ? (liveGpu ? 'gpu' : 'cpu') : (api.spineInfo?.(state.selectedUnitKey || '')?.mode || getRenderState?.()?.spineMode || 'gpu');
     api.setSpineMode(cur === 'cpu' ? 'gpu' : 'cpu');
     redrawSafe();
-    refresh();
+    onRenderStateChange?.();
+    refresh({ force: true });
   });
   sceneClipBtn.addEventListener('click', () => {
     const api = inspect();
@@ -1595,13 +2393,12 @@ export function createSandboxInspector({
     const cur = api.spineInfo?.(state.selectedUnitKey)?.clipOn !== false;
     api.setSpineClipping(state.selectedUnitKey, !cur);
     redrawSafe();
-    refresh();
+    refresh({ force: true });
   });
 
   telZoomBtn.addEventListener('click', focusSelectedTarget);
-  telCheckerBtn.addEventListener('click', toggleCheckerBackdrop);
   telDimBtn.addEventListener('click', toggleDimOthers);
-  telWireBtn.addEventListener('click', () => toggleOverlayKey('wireframe'));
+  telDeselectBtn.addEventListener('click', deselectNode);
 
   traceSearchInput.addEventListener('input', () => {
     state.traceSearch = traceSearchInput.value;
@@ -1616,14 +2413,16 @@ export function createSandboxInspector({
     renderTraceList();
   });
 
-  // ---- Polling Loop while Open -------------------------------------------------------------
+  // ---- Polling Loop while Live Combat is Open ---------------------------------------------
 
   function startRefreshTimer() {
     if (state.refreshTimer) return;
     state.refreshTimer = setInterval(() => {
       if (!state.open || state.collapsed || state.destroyed) return;
+      if (state.pointerDownInCard || state.selectFocused || state.pickMenuOpen) return;
+      if (typeof isLiveCombat === 'function' && !isLiveCombat()) return;
       if (state.tab === 'hierarchy') renderHierarchy();
-    }, REFRESH_MS);
+    }, LIVE_REFRESH_MS);
   }
 
   function stopRefreshTimer() {
@@ -1648,7 +2447,7 @@ export function createSandboxInspector({
     attachTraceSubscription();
     startRefreshTimer();
     onOpenChange?.(true);
-    refresh();
+    refresh({ force: true });
   }
 
   function close() {
@@ -1657,10 +2456,11 @@ export function createSandboxInspector({
     cardEl.hidden = true;
     stopRefreshTimer();
     if (state.pickerActive) togglePicker(false);
+    closePickMenu();
     clearHoverPreview();
     if (state.dimNonSelected) {
       state.dimNonSelected = false;
-      inspect()?.setSpotlight?.({ dimNonSelected: false, selected: null, hovered: null });
+      inspect()?.setSpotlight?.({ dimNonSelected: false, hoverSpotlight: state.hoverSpotlight, selected: null, hovered: null });
     }
     detachTraceSubscription();
     onOpenChange?.(false);
@@ -1687,12 +2487,16 @@ export function createSandboxInspector({
       api?.setPicker?.(true);
       state.pickStack = [];
       state.pickIndex = 0;
+      state.pickCycled = false;
+      closePickMenu();
       bindPickerListeners(true);
     } else {
       bindPickerListeners(false);
+      closePickMenu();
       api?.setPicker?.(false);
       state.pickStack = [];
       state.pickIndex = 0;
+      state.pickCycled = false;
       state.hoveredNode = null;
       applySpotlight();
     }
@@ -1707,20 +2511,22 @@ export function createSandboxInspector({
   }
 
   function setSelectedUnit(unitOrKey) {
-    state.selectedUnitKey = resolveUnitKey(unitOrKey);
+    const nextKey = resolveUnitKey(unitOrKey);
+    if (!nextKey) return;
+    state.selectedUnitKey = nextKey;
     if (state.selectedNode?.kind === 'spine' && state.selectedNode.unitKey !== state.selectedUnitKey) {
       state.selectedNode = null;
     }
     if (state.open) {
       applySpotlight();
-      refresh();
+      refresh({ force: true });
     }
   }
 
   function onBattleStart() {
     if (state.open) {
       attachTraceSubscription();
-      refresh();
+      refresh({ force: true });
     }
   }
 
@@ -1728,13 +2534,13 @@ export function createSandboxInspector({
     if (state.selectedNode?.kind === 'vfx') state.selectedNode = null;
     if (state.open) {
       applySpotlight();
-      refresh();
+      refresh({ force: true });
     }
   }
 
-  function refresh() {
+  function refresh(opts = {}) {
     if (state.destroyed || !state.open) return;
-    if (state.tab === 'hierarchy') renderHierarchy();
+    if (state.tab === 'hierarchy') renderHierarchy(opts);
     else renderTraceList();
   }
 
@@ -1742,11 +2548,16 @@ export function createSandboxInspector({
     if (state.destroyed) return;
     state.destroyed = true;
     stopRefreshTimer();
+    if (state.flashTimer) clearTimeout(state.flashTimer);
+    cardEl.removeEventListener('pointerdown', onCardPointerDown, true);
+    window.removeEventListener('pointerup', onWindowPointerUp, true);
+    window.removeEventListener('pointercancel', onWindowPointerUp, true);
+    window.removeEventListener('keydown', onGlobalKeyDown);
     bindPickerListeners(false);
     detachTraceSubscription();
     const api = inspect();
     api?.setPicker?.(false);
-    api?.setSpotlight?.({ dimNonSelected: false, selected: null, hovered: null });
+    api?.setSpotlight?.({ dimNonSelected: false, hoverSpotlight: false, selected: null, hovered: null });
     rootEl.remove();
   }
 

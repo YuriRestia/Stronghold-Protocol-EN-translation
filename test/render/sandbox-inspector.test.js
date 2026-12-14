@@ -15,7 +15,11 @@ import {
   formatPickerBreadcrumb,
   fxViewerUrl,
   basenameOf,
+  friendlyRoleLabel,
+  friendlyPartLabel,
+  numberDuplicateUnits,
   buildNodeTree,
+  buildSpineHierarchy,
   groupEffectsForUnit,
   filterTraceEntries,
   createSandboxInspector,
@@ -373,6 +377,7 @@ describe('createSandboxInspector lifecycle & picker', () => {
     globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
     globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
+    let api = null;
     try {
       const calls = {
         enabled: [],
@@ -455,7 +460,7 @@ describe('createSandboxInspector lifecycle & picker', () => {
       };
 
       const host = fakeDocument.createElement('div');
-      const api = createSandboxInspector({
+      api = createSandboxInspector({
         view: { debug: { inspect: mockInspect } },
         sb: {},
         floatPanel: null,
@@ -483,7 +488,14 @@ describe('createSandboxInspector lifecycle & picker', () => {
       fakeWindow.dispatch('click', { button: 0, clientX: 130, clientY: 130, target: null, preventDefault() {}, stopPropagation() {} });
 
       assert.equal(api.isPickerActive(), false);
-      assert.equal(calls.selectedUnits.includes('u7'), true);
+      assert.deepEqual(calls.selectedUnits, []);
+      api.setSelectedUnit(null);
+
+      // Clicking the explicit Card button opens the game's info panel for the inspected unit
+      const cardBtns = findButtons(host, (b) => b.classList.contains('sbi-card-btn'));
+      assert.equal(cardBtns.length, 1);
+      cardBtns[0].click();
+      assert.deepEqual(calls.selectedUnits, ['u7']);
 
       // Switch to Event & Audio Trace tab and click row to jump to tick 42
       const traceTabBtns = findButtons(host, (b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Trace'));
@@ -495,13 +507,35 @@ describe('createSandboxInspector lifecycle & picker', () => {
       await new Promise((r) => setTimeout(r, 0));
       assert.deepEqual(calls.jumped, [42]);
 
+      // Clicking Deselect clears selection and spotlight cleanly
+      const deselectBtns = findButtons(host, (b) => b.classList.contains('sbi-deselect-btn'));
+      assert.equal(deselectBtns.length, 1);
+      deselectBtns[0].click();
+      assert.equal(deselectBtns[0].disabled, true);
+
+      // Multi-hit canvas click without cycling opens cursor layer picker menu
+      api.togglePicker(true);
+      fakeWindow.dispatch('pointermove', { clientX: 130, clientY: 130, target: null });
+      fakeWindow.dispatch('click', { button: 0, clientX: 130, clientY: 130, target: null, preventDefault() {}, stopPropagation() {} });
+      const pickRows = [];
+      (function collect(node) {
+        if (!node || typeof node === 'string') return;
+        if (node.classList?.contains?.('sbi-pick-row')) pickRows.push(node);
+        for (const c of node.children || []) collect(c);
+      })(host);
+      assert.equal(pickRows.length, 2);
+      pickRows[0].click();
+      assert.equal(api.isPickerActive(), false);
+
       assert.equal(typeof traceCb, 'function');
       api.close();
       assert.equal(api.isOpen(), false);
       assert.equal(traceCb, null);
       api.destroy();
       assert.equal(fakeWindow.listenerCount('pointermove'), 0);
+      assert.equal(fakeWindow.listenerCount('keydown'), 0);
     } finally {
+      try { api?.destroy?.(); } catch { /* ignore */ }
       globalThis.window = prevWin;
       globalThis.document = prevDoc;
       globalThis.requestAnimationFrame = prevRaf;
@@ -862,5 +896,107 @@ describe('view.debug.inspect.listEffects live summary', () => {
     assert.equal(list[0].alive, true);
     assert.equal(list[0].state, 'play');
     assert.equal(list[0].role, 'cast');
+  });
+});
+
+describe('Inspector hierarchy, EN labels, and per-node/per-slot spotlight hooks', () => {
+  test('friendlyRoleLabel, friendlyPartLabel, and numberDuplicateUnits format readable labels', () => {
+    assert.equal(friendlyRoleLabel('projectile'), 'Proj');
+    assert.equal(friendlyRoleLabel('cast'), 'Cast');
+    assert.equal(friendlyPartLabel('ps'), 'Particles');
+    assert.equal(friendlyPartLabel('trailmod'), 'Trails');
+
+    const map = numberDuplicateUnits([
+      { key: 'u1', name: 'Mostima' },
+      { key: 'u2', name: 'Dublinn Scout Leader' },
+      { key: 'u3', name: 'Dublinn Scout Leader' },
+    ]);
+    assert.equal(map.get('u1'), 'Mostima');
+    assert.equal(map.get('u2'), 'Dublinn Scout Leader #1');
+    assert.equal(map.get('u3'), 'Dublinn Scout Leader #2');
+  });
+
+  test('buildSpineHierarchy nests bones -> slots, prunes empty branches, and respects collapsedBones', () => {
+    const bones = [
+      { name: 'root', parent: null },
+      { name: 'arm', parent: 'root' },
+      { name: 'empty_branch', parent: 'root' },
+    ];
+    const slots = [
+      { index: 0, name: 'F_Wand', boneName: 'arm', attachment: 'WAND', hasAttachment: true },
+      { index: 1, name: 'F_Empty', boneName: 'empty_branch', attachment: null, hasAttachment: false },
+    ];
+
+    const activeTree = buildSpineHierarchy(bones, slots, { hideEmpty: true });
+    assert.deepEqual(
+      activeTree.map((r) => `${r.kind}:${r.bone?.name || r.slot?.name}@${r.depth}`),
+      ['bone:root@0', 'bone:arm@1', 'slot:F_Wand@2'],
+    );
+
+    const collapsed = buildSpineHierarchy(bones, slots, { hideEmpty: false, collapsedBones: new Set(['arm']) });
+    assert.deepEqual(
+      collapsed.map((r) => `${r.kind}:${r.bone?.name || r.slot?.name}@${r.depth}`),
+      ['bone:root@0', 'bone:arm@1', 'bone:empty_branch@1', 'slot:F_Empty@2'],
+    );
+  });
+
+  test('Effect per-node spotlight scales RGB + alpha on non-spotlighted siblings and resets cleanly', () => {
+    const def = compileEffect(buildDesc([
+      rootNode([peBehaviour()]),
+      { id: 1, name: 'groupA', parent: 0, children: [], active: true, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1], behaviours: [] },
+      psNode(2, 1, { name: 'childA' }),
+      psNode(3, 0, { name: 'siblingB' }),
+    ]));
+    const fx = new Effect(def, { seed: 1 });
+    fx.update(1 / 30);
+    fx.inspectSpotlightNode = 1;
+    fx.inspectDimAlpha = 0.12;
+
+    const spotChildTint = fx._tint(2);
+    const dimSiblingTint = fx._tint(3);
+    assert.equal(spotChildTint, null);
+    assert.ok(Math.abs(dimSiblingTint[0] - 0.12) < 1e-6);
+    assert.ok(Math.abs(dimSiblingTint[3] - 0.12) < 1e-6);
+
+    fx.reset(2);
+    assert.equal(fx.inspectSpotlightNode, null);
+  });
+
+  test('SpineActor mute -> unmute restores visibility and inspectSpotlightSlot dims CPU slot containers', () => {
+    const slot0 = { data: { index: 0, name: 'wand', boneData: { name: 'root' }, blendMode: 0 }, bone: { data: { name: 'root' }, active: true }, attachment: { name: 'W' }, color: { a: 1 }, getAttachment() { return this.attachment; } };
+    const slot1 = { data: { index: 1, name: 'cape', boneData: { name: 'root' }, blendMode: 0 }, bone: { data: { name: 'root' }, active: true }, attachment: { name: 'C' }, color: { a: 1 }, getAttachment() { return this.attachment; } };
+    const actor = {
+      spine: {
+        skeleton: { slots: [slot0, slot1] },
+        slotContainers: [{ visible: true, alpha: 1 }, { visible: true, alpha: 1 }],
+      },
+      inspectMutedSlots: new Set(),
+      inspectSoloSlots: new Set(),
+      _inspectHiddenSlots: new Set(),
+      _clipHidden: new Set(),
+      inspectSpotlightSlot: 0,
+      inspectDimAlpha: 0.15,
+    };
+    const proto = {
+      _isSlotInspectHidden(idx) { return this.inspectMutedSlots.has(idx) || (this.inspectSoloSlots.size > 0 && !this.inspectSoloSlots.has(idx)); },
+    };
+    Object.setPrototypeOf(actor, proto);
+
+    // Import and bind real SpineActor methods without needing a full Pixi spine skeleton
+    return import('../../public/js/render/spine.js').then(({ SpineActor }) => {
+      SpineActor.prototype.applyInspectSlots.call(actor);
+      assert.equal(actor.spine.slotContainers[0].alpha, 1);
+      assert.ok(Math.abs(actor.spine.slotContainers[1].alpha - 0.15) < 1e-6);
+
+      actor.inspectMutedSlots.add(0);
+      SpineActor.prototype.applyInspectSlots.call(actor);
+      assert.equal(actor.spine.slotContainers[0].visible, false);
+
+      actor.inspectMutedSlots.clear();
+      actor.inspectSpotlightSlot = null;
+      SpineActor.prototype.applyInspectSlots.call(actor);
+      assert.equal(actor.spine.slotContainers[0].visible, true);
+      assert.equal(actor.spine.slotContainers[1].alpha, 1);
+    });
   });
 });
