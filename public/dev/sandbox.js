@@ -86,6 +86,7 @@ import { settingsStore } from '../js/ui/settings.js';
 import { loadLangIndex, loadLangChain } from '../js/ui/lang.js';
 import { audio, installAudio, setOutfitVoiceResolver, setOutfitSfxResolver, combatTrackFor } from '../js/audio.js';
 import { setOutfitPicker } from '../js/ui/assetUrls.js';
+import { ruleLabel, riskText } from '../js/ui/lobbyRules.js';
 import { setLang, t } from '../../shared/i18n.js';
 import { VERSIONS, DEFAULT_VERSION, versionById } from '../../shared/versions.js';
 import { officialBoundsOf } from '../../shared/plugins/officialBounds.js';
@@ -134,6 +135,9 @@ function localFeed(speed) {
 
 /** The skill last picked per operator: { [charId]: skillIndex }. */
 const SKILL_KEY = 'sp.dev.sandbox.skills';
+/** The active left-panel workbench tab. */
+const TAB_KEY = 'sp.dev.sandbox.tab';
+const VALID_TABS = new Set(['squad', 'wave', 'match', 'coop', 'replay']);
 /** The operators the last season switch left behind (named after the reload). */
 const SWITCH_KEY = 'sp.dev.sandbox.seasonSwitch';
 
@@ -266,6 +270,36 @@ async function main() {
     $('collapse').textContent = c ? 'Show' : 'Hide';
     $('collapse').setAttribute('aria-expanded', String(!c));
   };
+
+  let activeTab = 'squad';
+  const setTab = (tabId, persist = true) => {
+    const next = VALID_TABS.has(tabId) ? tabId : 'squad';
+    activeTab = next;
+    for (const btn of document.querySelectorAll('#panel [data-sb-tab]')) {
+      const on = btn.dataset.sbTab === next;
+      btn.setAttribute('aria-selected', String(on));
+    }
+    for (const pane of document.querySelectorAll('#panel [data-sb-pane]')) {
+      pane.hidden = pane.dataset.sbPane !== next;
+    }
+    if (persist) {
+      try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
+    }
+    return next;
+  };
+  for (const btn of document.querySelectorAll('#panel [data-sb-tab]')) {
+    btn.onclick = () => setTab(btn.dataset.sbTab);
+  }
+  try {
+    const savedTab = localStorage.getItem(TAB_KEY);
+    if (savedTab && VALID_TABS.has(savedTab)) setTab(savedTab, false);
+    else setTab('squad', false);
+  } catch {
+    setTab('squad', false);
+  }
+  sb.setTab = setTab;
+  sb.tab = () => activeTab;
+  let refreshBadges = () => {};
 
   // ---- the game version (&season=): another version's files replace the default data on this page --------------
   const season = q.get('season') && q.get('season') !== DEFAULT_VERSION ? versionById(q.get('season')) : null;
@@ -476,7 +510,7 @@ async function main() {
   let { waveId, preset, template, wave } = waveOf(want);
   $('enemies').value = waveId;
   if (preset) $('preset-name').value = preset.name;
-  if (waveId === W.EMPTY) $('wave-edit').open = true;
+  if (waveId === W.EMPTY) { $('wave-edit').open = true; setTab('wave', false); }
   // the battle speed: 0.1× / 0.25× / 0.5× / 1× / 2× / 4×, also while a battle runs (runner.setSpeed: the pace changes, the battle does not)
   let speed = parseSpeed(q.get('speed'), 2);
   const renderSpeed = () => { for (const b of $('speed').querySelectorAll('button[data-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed)); };
@@ -548,6 +582,7 @@ async function main() {
       $('wave-list').append(li);
     }
     $('preset-del').disabled = !$('enemies').value.startsWith(W.PRESET_PREFIX);
+    refreshBadges();
   };
   $('en-add').onclick = () => {
     const entry = catalogue[Number($('en-route').value)];
@@ -832,6 +867,7 @@ async function main() {
     }));
     if (!rows.length) $('bond-list').append(Object.assign(document.createElement('li'), { className: 'sb-empty', textContent: 'No bonds yet: place operators, or tick "Show every bond".' }));
     renderUi(st);
+    refreshBadges();
   };
   const renderLog = () => {
     $('round-log').replaceChildren(...roundLog.map((e) => Object.assign(document.createElement('li'), {
@@ -1838,7 +1874,7 @@ async function main() {
     sb.benched = benched;
     $('enemies').value = waveId;
     $('preset-name').value = preset ? preset.name : '';
-    if (waveId === W.EMPTY) $('wave-edit').open = true;
+    if (waveId === W.EMPTY) { $('wave-edit').open = true; setTab('wave', false); }
     gains = null;
     setBankable(false);
     fillVariants();
@@ -1938,7 +1974,7 @@ async function main() {
     if (!(Number.isInteger(at) && at > 0)) at = null;
     const useReplayVerbatim = !!(rmState.replay?.spec && !rmState.replay.dirty);
     if (!useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
-    if (!useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; return; }
+    if (!useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; setTab('wave', false); return; }
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } }
     const goldenSet = new Set(data.list('chess').filter((c) => c?.isGolden).map((c) => c.chessId));
     const st = bondState();
@@ -2864,6 +2900,55 @@ async function main() {
   status(leftOut.length ? `Left out of the link: ${leftOut.join('; ')}.` : summary(), leftOut.length > 0);
   if (leftOut.length) console.warn('[sandbox] units left out of the link', leftOut);
   // ---- Phase 2: Real-Match Fidelity, Strategies, CC Risks, Devices, Unite/GA/OFA & Replay Hydration ---------------
+  const updatePanelBadges = () => {
+    const squadEl = $('tab-badge-squad');
+    if (squadEl) {
+      squadEl.textContent = board.length ? String(board.length) : '';
+      squadEl.classList.toggle('is-mint', board.length > 0);
+    }
+    const waveEl = $('tab-badge-wave');
+    const roundNum = template?.round || template?.spec?.round || rmState.round;
+    const kindCode = template?.kind === 'boss' ? 'B' : template?.kind === 'hidden' ? 'H' : template?.kind === 'unite' ? 'U' : '';
+    const diffShort = template?.live ? (W.difficultyOfMode(template.modeId || rmState.modeId) || '') : '';
+    if (waveEl) {
+      waveEl.textContent = waveId === DUMMY_WAVE ? 'DMY' : waveId === W.EMPTY ? 'CST' : `R${roundNum}${kindCode}`;
+    }
+    const riskVal = SM.totalRuleRisk(rmState.rules);
+    const activeRules = SM.rulesInForce(rmState.rules).length;
+    const matchExtras = activeRules + rmState.playerEffects.length + Object.keys(activeDevOverrides()).length;
+    const matchEl = $('tab-badge-match');
+    if (matchEl) {
+      if (riskVal > 0) {
+        matchEl.textContent = `R${riskVal}`;
+        matchEl.classList.add('is-amber');
+      } else {
+        matchEl.textContent = matchExtras > 0 ? String(matchExtras) : '';
+        matchEl.classList.remove('is-amber');
+      }
+    }
+    const coopEl = $('tab-badge-coop');
+    if (coopEl) {
+      coopEl.textContent = rmState.grandAlliance ? '8P' : (template?.kind === 'unite' || rmState.bossPartnerOn) ? 'ON' : '';
+      coopEl.classList.toggle('is-mint', !!coopEl.textContent);
+    }
+    const repEl = $('tab-badge-replay');
+    if (repEl) {
+      const liveRep = !!(rmState.replay && !rmState.replay.dirty);
+      const readyRep = $('replay-load') && !$('replay-load').disabled;
+      repEl.textContent = liveRep ? 'LIVE' : readyRep ? 'RDY' : '';
+      repEl.classList.toggle('is-mint', liveRep);
+    }
+    const chip = $('panel-chip');
+    if (chip) {
+      const rPart = rmState.replay && !rmState.replay.dirty
+        ? `Replay R${roundNum}`
+        : `${diffShort ? `${diffShort} ` : ''}R${roundNum}`;
+      const rskPart = riskVal > 0 ? ` · Risk ${riskVal}` : '';
+      chip.textContent = `${rPart} · ${board.length} ops${rskPart}`;
+    }
+  };
+  refreshBadges = updatePanelBadges;
+
   function applyStageOverrides() {
     if (!baseStage) baseStage = data.lookup('stages', $('map').value || template.spec.stageId);
     stage = effectiveStage(baseStage, { deviceOverrides: activeDevOverrides() });
@@ -2900,6 +2985,7 @@ async function main() {
     });
     $('dev-ovr-count').textContent = String(Object.keys(activeOvr).length || changedCount);
     $('dev-ovr-list').replaceChildren(...(rows.length ? rows : [Object.assign(document.createElement('li'), { className: 'sb-empty', textContent: 'No named devices on this stage.' })]));
+    updatePanelBadges();
   }
 
   function updateBossPoolReadout() {
@@ -2925,8 +3011,8 @@ async function main() {
   function renderMatchSummary() {
     const bandTxt = rmState.bandId ? ` · ${(data.lookup('bands', rmState.bandId)?.name || rmState.bandId)}` : '';
     const ofaTxt = rmState.oneForAll ? ' · OFA' : '';
-    const el = $('match-sum');
-    if (el) el.textContent = `Pot ${rmState.defPotential} · Cult ${rmState.defCultivate}${bandTxt}${ofaTxt}`;
+    $('match-sum').textContent = `Pot ${rmState.defPotential} · Cult ${rmState.defCultivate}${bandTxt}${ofaTxt}`;
+    updatePanelBadges();
   }
 
   function renderEffectsList() {
@@ -2950,33 +3036,99 @@ async function main() {
       return li;
     });
     $('fx-list').replaceChildren(...(rows.length ? rows : [Object.assign(document.createElement('li'), { className: 'sb-empty', textContent: 'No playerEffects active.' })]));
+    updatePanelBadges();
+  }
+
+  function friendlyRuleName(r, cur) {
+    if (r.type === 'level') {
+      const refLv = Number(cur) > 0 ? Number(cur) : 1;
+      try {
+        const txt = riskText(r.key, refLv);
+        return (Number(cur) > 0 ? txt.short : txt.short.replace(/\s+\d+(?:\s+α)?$/, '')) || r.key;
+      } catch {
+        return r.key;
+      }
+    }
+    if (r.key === 'isoPlus') {
+      try { return ruleLabel('isoPlus', { isoPlus: 'plus' }).replace(/\+$/, ''); } catch { return 'Damazti Isomorph+'; }
+    }
+    if (r.type === 'choice') {
+      try { return ruleLabel(r.key, { [r.key]: '' }).trim() || r.key; } catch { return r.key; }
+    }
+    if (r.type === 'modules') {
+      try { return ruleLabel(r.key, { [r.key]: [] }).replace(/[:：]\s*$/, '') || 'Mod Z'; } catch { return 'Mod Z'; }
+    }
+    try { return ruleLabel(r.key, { [r.key]: true }) || r.key; } catch { return r.key; }
   }
 
   function renderRulesDrawer() {
     const riskVal = SM.totalRuleRisk(rmState.rules);
     $('risk-score').textContent = String(riskVal);
-    $('risk-sum').textContent = `Risk ${riskVal}${SM.rulesInForce(rmState.rules).length ? ` · ${SM.rulesInForce(rmState.rules).length} rules` : ''}`;
+    if ($('risk-sum')) $('risk-sum').textContent = `Risk ${riskVal}${SM.rulesInForce(rmState.rules).length ? ` · ${SM.rulesInForce(rmState.rules).length} rules` : ''}`;
     const body = $('risks-body');
+    const openFolds = new Set(
+      [...body.querySelectorAll('details[data-rule-fold][open]')].map((el) => el.dataset.ruleFold),
+    );
     const frag = document.createDocumentFragment();
-    const categories = ['risk', 'modules', 'rebalanced', 'cheats'];
-    const labels = { risk: 'CC Risk Tags', modules: 'Alliance Modules', rebalanced: 'Rebalanced Rules', cheats: 'Cheats & Modifiers' };
-    for (const cat of categories) {
-      const defs = SM.RULES.filter((r) => r.category === cat);
+    const groups = [
+      { cat: 'risk', title: 'CC Risk Tags', fold: false },
+      { cat: 'neutral', title: 'Alliance Modules & Rebalance', fold: true },
+      { cat: 'cheat', title: 'Cheats & Mod Z', fold: true },
+    ];
+    for (const grp of groups) {
+      const defs = SM.RULES.filter((r) => r.category === grp.cat);
       if (!defs.length) continue;
-      const h = document.createElement('div');
-      h.className = 'sb-subttl';
-      h.textContent = labels[cat] || cat;
-      frag.append(h);
+      let container = frag;
+      if (grp.fold) {
+        const activeCount = defs.filter((r) => {
+          const v = rmState.rules[r.key];
+          if (r.type === 'bool') return !!v;
+          if (r.type === 'level') return Number(v) > 0;
+          if (r.type === 'choice') return v != null && v !== r.options?.[0];
+          if (r.type === 'modules') return Array.isArray(v) && v.length > 0;
+          return false;
+        }).length;
+        const det = document.createElement('details');
+        det.className = 'sb-mini-fold sb-subfold';
+        det.dataset.ruleFold = grp.cat;
+        det.open = openFolds.has(grp.cat);
+        const sum = document.createElement('summary');
+        const sl = document.createElement('span');
+        sl.className = 'sb-mini-fold__lbl';
+        sl.textContent = grp.title;
+        const sm = document.createElement('span');
+        sm.className = 'sb-mini-fold__meta';
+        sm.textContent = activeCount ? `${activeCount} on` : `${defs.length}`;
+        sum.append(sl, sm);
+        const inner = document.createElement('div');
+        inner.className = 'sb-mini-fold__body';
+        det.append(sum, inner);
+        frag.append(det);
+        container = inner;
+      } else {
+        const h = document.createElement('div');
+        h.className = 'sb-subttl';
+        h.textContent = grp.title;
+        container.append(h);
+      }
+
       for (const r of defs) {
         const row = document.createElement('div');
         row.className = 'sb-risk-row';
+        const cur = rmState.rules[r.key];
         const lbl = document.createElement('span');
         lbl.className = 'sb-risk-row__lbl';
-        lbl.title = r.key;
-        lbl.textContent = r.key;
+        lbl.textContent = friendlyRuleName(r, cur);
+        if (r.type === 'level') {
+          try {
+            const tipLv = Number(cur) > 0 ? Number(cur) : 1;
+            lbl.title = `${riskText(r.key, tipLv).full} (${r.key})`;
+          } catch { lbl.title = r.key; }
+        } else {
+          lbl.title = `${lbl.textContent} (${r.key})`;
+        }
         const btns = document.createElement('div');
         btns.className = 'sb-risk-btns';
-        const cur = rmState.rules[r.key];
         const applyVal = (v) => {
           rmState.rules = SM.updateRuleValue(rmState.rules, r.key, v);
           if (rmState.replay) rmState.replay.dirty = true;
@@ -3001,28 +3153,35 @@ async function main() {
             b.type = 'button';
             b.dataset.ruleKey = r.key;
             b.dataset.ruleLv = String(lv);
-            b.textContent = r.nodes?.[lv] ? `${lv}:${r.nodes[lv]}` : String(lv);
-            b.setAttribute('aria-pressed', String((Number(cur) || 0) === lv));
+            b.textContent = lv === 0 ? 'Off' : (r.nodes?.[lv] ? `${lv}:${r.nodes[lv]}` : String(lv));
+            if (lv > 0) {
+              try { b.title = riskText(r.key, lv).full; } catch { /* ignore */ }
+            }
+            const pressed = (Number(cur) || 0) === lv;
+            b.setAttribute('aria-pressed', String(pressed));
+            if (lv > 0 && pressed) b.classList.add('is-risk-on');
             b.onclick = () => applyVal(lv);
             btns.append(b);
           }
-        } else if (Array.isArray(r.values)) {
-          for (const optVal of r.values) {
+        } else if (r.type === 'choice' && Array.isArray(r.options)) {
+          const curOpt = cur ?? r.options[0];
+          for (const optVal of r.options) {
             const b = document.createElement('button');
             b.type = 'button';
             b.dataset.ruleKey = r.key;
-            b.textContent = String(optVal);
-            b.setAttribute('aria-pressed', String(cur === optVal));
+            b.dataset.ruleVal = String(optVal);
+            b.textContent = optVal === 'off' ? 'Off' : optVal === 'plus' ? '+' : optVal === 'plusplus' ? '++' : String(optVal);
+            b.setAttribute('aria-pressed', String(curOpt === optVal));
             b.onclick = () => applyVal(optVal);
             btns.append(b);
           }
-        } else if (r.key === 'modZ') {
+        } else if (r.type === 'modules') {
           for (const mz of SM.MODZ) {
             const on = Array.isArray(cur) && cur.includes(mz.id);
             const b = document.createElement('button');
             b.type = 'button';
             b.dataset.ruleKey = 'modZ';
-            b.textContent = mz.id.replace('mod_', '');
+            b.textContent = data.get('backups')?.units?.[mz.charId]?.name ? `${data.get('backups').units[mz.charId].name} ${mz.kind}` : mz.id.replace('mod_', '');
             b.setAttribute('aria-pressed', String(on));
             b.onclick = () => {
               const list = Array.isArray(cur) ? [...cur] : [];
@@ -3033,10 +3192,11 @@ async function main() {
           }
         }
         row.append(lbl, btns);
-        frag.append(row);
+        container.append(row);
       }
     }
     body.replaceChildren(frag);
+    updatePanelBadges();
   }
 
   function renderLeaksUi() {
@@ -3249,6 +3409,7 @@ async function main() {
     renderDevicesUi();
     renderLeaksUi();
     updateBossPoolReadout();
+    updatePanelBadges();
 
     $('live-reroll').onclick = () => {
       $('live-seed').value = String(Math.floor(Math.random() * 0x7fffffff) + 1);
@@ -3323,9 +3484,9 @@ async function main() {
 
     $('unite-helper-count').onchange = () => { rmState.uniteHelperCount = Number($('unite-helper-count').value) || 2; };
     $('unite-fever').onchange = () => { rmState.uniteFeverCarry = Math.max(0, Math.min(450, Number($('unite-fever').value) || 0)); };
-    $('ga-on').onchange = () => { rmState.grandAlliance = $('ga-on').checked; updateBossPoolReadout(); sync(); };
+    $('ga-on').onchange = () => { rmState.grandAlliance = $('ga-on').checked; updateBossPoolReadout(); updatePanelBadges(); sync(); };
     $('ga-relay').onchange = () => { rmState.grandAllianceRelay = Math.max(1, Math.min(6, Math.trunc(Number($('ga-relay').value) || 1))); };
-    $('boss-partner-on').onchange = () => { rmState.bossPartnerOn = $('boss-partner-on').checked; };
+    $('boss-partner-on').onchange = () => { rmState.bossPartnerOn = $('boss-partner-on').checked; updatePanelBadges(); };
     $('unite-edit-side').onchange = () => {
       const next = $('unite-edit-side').value;
       const prev = rmState.editBoardTarget;
@@ -3393,6 +3554,7 @@ async function main() {
       }
       $('replay-load').disabled = !roundsList.length;
       $('replay-status').textContent = `Ready: ${json.summary.mode} ${json.summary.difficulty} · seed ${json.summary.seed} · ${roundsList.length} rounds`;
+      updatePanelBadges();
     };
     const extractAndLoadReplay = async () => {
       if (!pendingReplayPayload) return;
@@ -3412,6 +3574,7 @@ async function main() {
       if (!resp.ok || !ext.ok) throw new Error(ext.error || `Extract failed (${resp.status})`);
       hydrateFromReplayResult(ext);
       $('replay-status').textContent = `Hydrated R${ext.round} ${ext.field} (${ext.kind})${ext.poolFrames?.length ? ` · ${ext.poolFrames.length} Boss Pool frames` : ''}.`;
+      updatePanelBadges();
     };
     $('replay-load').onclick = () => extractAndLoadReplay().catch((e) => { $('replay-status').textContent = String(e?.message || e); status(String(e?.message || e), true); });
     $('replay-file').onchange = (e) => {
