@@ -94,7 +94,7 @@ import { PHASE } from '../../shared/constants.js';
 import { mediaUrl } from './media.js';
 import { needNow } from './loadLater.js';
 import { unhashedUrl } from '../../shared/assetPaths.js';
-import { AudioMixer, spatialGain } from './audioMixer.js';
+import { AudioMixer, groupGain, spatialGain } from './audioMixer.js';
 
 /**
  * (fork) The official mixer (audioMixer.js) sets the balance between sounds: every sound plays at its bank's own volume
@@ -109,6 +109,9 @@ const BATTLE_GROUP = 'FX_Battle_Normal';
 // client globalgamemanagers AudioManager m_RealVoiceCount 32 (m_VirtualVoiceCount 512)]. It was 8, a remake guess that
 // dropped about a quarter of the battle sounds of a busy fight.
 const MAX_VOICES = 32;
+export const MAX_VIRTUAL_VOICES = 512; // [src: official CN client globalgamemanagers AudioManager m_VirtualVoiceCount 512]
+// [ASSUMED] 20 ms RMS frame size for precomputed AudioBuffer audibility envelopes (user OK 2026-12-14).
+export const ENVELOPE_STEP_S = 0.02;
 // [ASSUMED] Remake anti-spam intervals, retained at high game speeds; not official audio pool parameters (#680).
 const UNIT_COOLDOWN_MS = 160;
 const URL_GAP_MS = 45;
@@ -596,6 +599,68 @@ function fadeOut(ctx, src, gain) {
   } catch { return false; }
 }
 
+const bufferEnvelopes = new WeakMap();
+
+/**
+ * (fork) Compute (and cache) per-ENVELOPE_STEP_S RMS envelope across all channels of `buf`.
+ * Returns null for minimal test stubs that omit PCM sample data (`getChannelData` / `sampleRate` / `length`).
+ * @param {AudioBuffer | { duration?: number, sampleRate?: number, length?: number, numberOfChannels?: number, getChannelData?: (ch: number) => Float32Array }} buf
+ * @returns {Float32Array | null}
+ */
+export function bufferEnvelope(buf) {
+  if (!buf || typeof buf !== 'object') return null;
+  if (bufferEnvelopes.has(buf)) return bufferEnvelopes.get(buf);
+  const sampleRate = buf.sampleRate;
+  const length = buf.length;
+  const channels = buf.numberOfChannels || 1;
+  if (
+    typeof buf.getChannelData !== 'function'
+    || !(sampleRate > 0)
+    || !(length > 0)
+    || !(channels > 0)
+  ) {
+    bufferEnvelopes.set(buf, null);
+    return null;
+  }
+  const hop = Math.max(1, Math.round(sampleRate * ENVELOPE_STEP_S));
+  const frameCount = Math.ceil(length / hop);
+  const env = new Float32Array(frameCount);
+  const chData = [];
+  for (let c = 0; c < channels; c++) {
+    chData.push(buf.getChannelData(c));
+  }
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * hop;
+    const end = Math.min(length, start + hop);
+    let sumSq = 0;
+    let count = 0;
+    for (let c = 0; c < chData.length; c++) {
+      const data = chData[c];
+      for (let i = start; i < end; i++) {
+        const s = data[i];
+        sumSq += s * s;
+      }
+      count += end - start;
+    }
+    env[f] = count > 0 ? Math.sqrt(sumSq / count) : 0;
+  }
+  bufferEnvelopes.set(buf, env);
+  return env;
+}
+
+/**
+ * Sample a precomputed RMS envelope at `offsetS` seconds.
+ * Missing envelopes (synthetic test buffers) default to 1 so ranking reduces to bus gain * effVol.
+ * @param {Float32Array | null | undefined} env
+ * @param {number} offsetS
+ * @returns {number}
+ */
+export function envelopeAt(env, offsetS) {
+  if (!env || !env.length) return 1;
+  const idx = Math.floor(Math.max(0, offsetS) / ENVELOPE_STEP_S);
+  return idx < env.length ? env[idx] : 0;
+}
+
 export class SfxLimiter {
   /** @param {{ maxVoices?: number, unitCooldownMs?: number, urlGapMs?: number, maxPerUrl?: number }} [o] */
   constructor(o = {}) {
@@ -777,7 +842,10 @@ export class AudioManager {
     this.prefetched = new Map(); // (fork) url → Promise<ArrayBuffer|null> downloaded ahead, until _buffer takes it (prefetch)
     this.warned = new Set();
     this.limiter = new SfxLimiter();
-    this.poolVoices = new Map(); // official bank id → playing instances in start order
+    this.realVoices = new Set();    // active real battle voices holding a limiter slot (<= MAX_VOICES)
+    this.virtualVoices = new Set(); // demoted/virtual battle voices advancing silently (<= MAX_VIRTUAL_VOICES)
+    this.voiceSeq = 0;              // monotonic tie-breaker for audibility ordering
+    this.poolVoices = new Map(); // official bank id → playing/virtual instances in start order
     this.poolRequests = new Set(); // decoding / delayed requests; no playing slots reserved
     this.poolLoads = new Map(); // url → coalesced decode requests (one subscriber per URL, even across fields)
     this.poolFieldToken = 0;
@@ -1821,7 +1889,10 @@ export class AudioManager {
     step();
   }
 
-  /** (fork) _playBank's admission: the bank's own cap (`maxSoundAllowed`, 0 = unlimited; `popOldest`), then playback. */
+  /**
+   * (fork) _playBank's admission: the bank's own cap (`maxSoundAllowed`, 0 = unlimited; `popOldest`), then unified
+   * 32-real / 512-virtual audibility pool playback.
+   */
   _admitBank(ctx, buf, url, poolId, params, sound, volume, pan = 0, baseVolume = volume) {
     const key = poolId || url;
     const voices = this.stingVoices.get(key) || [];
@@ -1830,24 +1901,6 @@ export class AudioManager {
       if (!params?.popOldest) return;
       voices[0].pop();
     }
-    let src, gain, panner, done = false;
-    const voice = {
-      stop: () => { try { src?.stop(); } catch { /* already ended */ } end(); },
-      pop: () => {   // (fork) as a pool voice's pop: out of the bank now, silent over POP_FADE_S
-        const i = voices.indexOf(voice);
-        if (i >= 0) voices.splice(i, 1);
-        if (!voices.length) this.stingVoices.delete(key);
-        if (!fadeOut(ctx, src, gain)) voice.stop();
-      },
-    };
-    const end = () => {
-      if (done) return;
-      done = true;
-      const i = voices.indexOf(voice);
-      if (i >= 0) voices.splice(i, 1);
-      if (!voices.length) this.stingVoices.delete(key);
-      try { src?.disconnect(); gain?.disconnect(); panner?.disconnect(); } catch { /* ignore */ }
-    };
     const lo = sound?.minPitch > 0 ? sound.minPitch : 1;
     const hi = sound?.maxPitch >= lo ? sound.maxPitch : lo;
     const rate = lo + (hi - lo) * Math.max(0, Math.min(1, this.random()));
@@ -1855,17 +1908,18 @@ export class AudioManager {
     const effVol = hasSoundVol
       ? Math.max(0, Math.min(1, baseVolume * soundVolume(sound, this.random())))
       : Math.max(0, Math.min(1, volume));
-    try {
-      src = ctx.createBufferSource(); gain = ctx.createGain();
-      src.buffer = buf; src.playbackRate.value = rate;
-      gain.gain.value = effVol * spatialGain(params?.spatial, buf.numberOfChannels);
-      src.connect(gain);
-      panner = this._connectSpatial(ctx, gain, this._out(params?.group), !!params?.spatial, pan);
-      src.onended = end;
-      voices.push(voice); this.stingVoices.set(key, voices);
-      src.start();
-      setTimeout(end, buf.duration / rate * 1000 + 250); // safety if onended never fires
-    } catch { end(); }
+    this._admitBattleVoice({
+      ctx,
+      url,
+      buf,
+      rate,
+      effVol,
+      group: params?.group ?? null,
+      spatial: !!params?.spatial,
+      pan,
+      bankMap: this.stingVoices,
+      bankKey: key,
+    });
   }
 
   /** The skill's held loop of unit `id` (one per unit: a new one replaces it), on its bank's mixer `group`. */
@@ -2036,6 +2090,7 @@ export class AudioManager {
         const end = () => {
           if (done) return;
           done = true; release();
+          if (limited) this._promoteVirtual();
           try { g.disconnect(); } catch { /* ignore */ }
           for (const n of shaped) { try { n.disconnect(); } catch { /* ignore */ } }
         };
@@ -2105,14 +2160,264 @@ export class AudioManager {
     load.clear();
   }
 
-  /** Admit only playing instances. Official pool limits (`maxSoundAllowed`, 0 = unlimited; `popOldest`) + global 32 budget govern admission without 160 ms / 45 ms gaps. */
-  _startPool({ ctx, url, volume, baseVolume = volume, unitKey, pool, pan = 0 }, buf, sound) {
+  /** Current playback offset (audio buffer seconds) of a BattleVoice. */
+  _voiceOffset(v, t = v.ctx?.currentTime ?? 0) {
+    return Math.max(0, (t - v.startedAt) * v.rate);
+  }
+
+  /** Remaining playback duration (real seconds) of a BattleVoice. */
+  _voiceRemainingRealS(v, t = v.ctx?.currentTime ?? 0) {
+    return (v.duration - this._voiceOffset(v, t)) / v.rate;
+  }
+
+  /** Current FMOD-style audibility score: precomputed 20 ms RMS envelope * bus gain * clip volume. */
+  _voiceScore(v, t = v.ctx?.currentTime ?? 0) {
+    return envelopeAt(v.env, this._voiceOffset(v, t)) * v.busGain * v.effVol;
+  }
+
+  /** Remove a BattleVoice from its per-bank active/virtual tracking array. */
+  _removeFromBank(v) {
+    const voices = v.bankMap.get(v.bankKey);
+    if (!voices) return;
+    const index = voices.indexOf(v);
+    if (index >= 0) voices.splice(index, 1);
+    if (!voices.length) v.bankMap.delete(v.bankKey);
+  }
+
+  /**
+   * Release a BattleVoice's real Web Audio node and limiter slot immediately, optionally fading out over POP_FADE_S.
+   * Assigns a disconnect-only `onended` handler before stopping so mock synchronous `onended` never re-enters `_killVoice`.
+   */
+  _detachVoiceNode(v, fade = false) {
+    const handle = v.handle;
+    v.handle = null;
+    if (handle?.timer != null) clearTimeout(handle.timer);
+    if (v.isReal) {
+      v.isReal = false;
+      this.realVoices.delete(v);
+      this.limiter.release(v.url);
+    }
+    if (!handle) return;
+    let disconnected = false;
+    const disconnectHandle = () => {
+      if (disconnected) return;
+      disconnected = true;
+      try { handle.src?.disconnect(); handle.gain?.disconnect(); handle.panner?.disconnect(); } catch { /* ignore */ }
+    };
+    if (handle.src) handle.src.onended = disconnectHandle;
+    if (fade) {
+      if (!fadeOut(v.ctx, handle.src, handle.gain)) {
+        try { handle.src?.stop(); } catch { /* already ended */ }
+        disconnectHandle();
+      }
+      return;
+    }
+    try { handle.src?.stop(); } catch { /* already ended */ }
+    disconnectHandle();
+  }
+
+  /** Terminate a BattleVoice cleanly whether real or virtual; promotes a waiting virtual voice unless suppressed. */
+  _killVoice(v, { fade = false, promote = true } = {}) {
+    if (v.dead) return;
+    v.dead = true;
+    if (v.virtualTimer != null) {
+      clearTimeout(v.virtualTimer);
+      v.virtualTimer = null;
+    }
+    this._removeFromBank(v);
+    const wasReal = v.isReal;
+    if (v.isVirtual) {
+      v.isVirtual = false;
+      this.virtualVoices.delete(v);
+    }
+    if (v.handle || wasReal) {
+      this._detachVoiceNode(v, fade);
+    }
+    if (wasReal && promote) {
+      this._promoteVirtual();
+    }
+  }
+
+  /** Demote a playing real BattleVoice to virtual status, freeing its 32-voice hardware slot immediately. */
+  _demoteVoice(v) {
+    if (v.dead || !v.isReal) return;
+    this._detachVoiceNode(v, true);
+    this._parkVirtual(v);
+  }
+
+  /** Track a voice in the silent virtual voice pool until it expires or a real slot frees up. */
+  _parkVirtual(v) {
+    const rem = this._voiceRemainingRealS(v);
+    if (v.dead || !(rem > POP_FADE_S)) {
+      this._killVoice(v, { fade: false, promote: false });
+      return;
+    }
+    v.isVirtual = true;
+    this.virtualVoices.add(v);
+    v.virtualTimer = setTimeout(() => this._killVoice(v, { fade: false, promote: false }), rem * 1000 + 250);
+    if (this.virtualVoices.size > MAX_VIRTUAL_VOICES) {
+      const t = v.ctx?.currentTime ?? 0;
+      let worst = null;
+      let worstScore = Infinity;
+      for (const cand of this.virtualVoices) {
+        const s = this._voiceScore(cand, t);
+        if (!worst || s < worstScore || (s === worstScore && cand.seq < worst.seq)) {
+          worst = cand;
+          worstScore = s;
+        }
+      }
+      if (worst) this._killVoice(worst, { fade: false, promote: false });
+    }
+  }
+
+  /** Allocate a Web Audio BufferSource + GainNode (+ StereoPannerNode if spatial) and start playback at `offset`. */
+  _startVoiceReal(v, { offset = 0, fadeIn = false, unitKey = null } = {}) {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!this.limiter.tryAcquire(now, unitKey, v.url, Infinity, { skipGaps: true })) return false;
+    try {
+      const ctx = v.ctx;
+      const src = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      src.buffer = v.buf;
+      src.playbackRate.value = v.rate;
+      const targetGain = v.effVol * spatialGain(v.spatial, v.buf.numberOfChannels);
+      if (fadeIn && gain.gain.setValueAtTime && gain.gain.linearRampToValueAtTime) {
+        const t0 = ctx.currentTime;
+        gain.gain.setValueAtTime(0, t0);
+        gain.gain.linearRampToValueAtTime(targetGain, t0 + POP_FADE_S);
+      } else {
+        gain.gain.value = targetGain;
+      }
+      src.connect(gain);
+      const panner = this._connectSpatial(ctx, gain, this._out(v.group), v.spatial, v.pan);
+      const handle = { src, gain, panner, timer: null };
+      v.handle = handle;
+      v.isReal = true;
+      this.realVoices.add(v);
+      const onNaturalEnd = () => {
+        if (v.handle !== handle) return;
+        this._killVoice(v, { fade: false, promote: true });
+      };
+      src.onended = onNaturalEnd;
+      if (offset > 0) src.start(ctx.currentTime, offset);
+      else src.start(ctx.currentTime);
+      const remMs = Math.max(0, (v.duration - offset) / v.rate * 1000) + 250;
+      handle.timer = setTimeout(onNaturalEnd, remMs);
+      return true;
+    } catch {
+      if (!v.isReal) {
+        this.limiter.release(v.url);
+      } else {
+        this._detachVoiceNode(v, false);
+      }
+      return false;
+    }
+  }
+
+  /** Promote the highest-audibility non-expired virtual voice whenever real slots (< 32) open up. */
+  _promoteVirtual() {
+    while (this.limiter.active < this.limiter.maxVoices && this.virtualVoices.size > 0) {
+      const t = this.ctx?.currentTime ?? 0;
+      let best = null;
+      let bestScore = -Infinity;
+      for (const v of [...this.virtualVoices]) {
+        if (v.dead || v.ctx !== this.ctx || !(this._voiceRemainingRealS(v, t) > POP_FADE_S)) {
+          this._killVoice(v, { fade: false, promote: false });
+          continue;
+        }
+        const s = this._voiceScore(v, t);
+        if (!best || s > bestScore || (s === bestScore && v.seq > best.seq)) {
+          best = v;
+          bestScore = s;
+        }
+      }
+      if (!best) break;
+      best.isVirtual = false;
+      this.virtualVoices.delete(best);
+      if (best.virtualTimer != null) {
+        clearTimeout(best.virtualTimer);
+        best.virtualTimer = null;
+      }
+      const offset = this._voiceOffset(best, t);
+      if (!this._startVoiceReal(best, { offset, fadeIn: true })) {
+        this._killVoice(best, { fade: false, promote: false });
+        break;
+      }
+    }
+  }
+
+  /**
+   * Admit a pool-backed or bank-backed battle SFX into the unified 32-real / 512-virtual voice pool.
+   * When all 32 hardware slots are full, compares audibility (envelope * busGain * effVol): louder/newer
+   * incoming voices demote the quietest/oldest real voice to virtual; quieter ones start virtual directly.
+   */
+  _admitBattleVoice({ ctx, url, buf, rate, effVol, group, spatial, pan, bankMap, bankKey, unitKey = null }) {
+    const v = {
+      ctx,
+      url,
+      buf,
+      rate,
+      effVol,
+      group,
+      spatial,
+      pan,
+      bankMap,
+      bankKey,
+      startedAt: ctx.currentTime ?? 0,
+      seq: ++this.voiceSeq,
+      duration: buf.duration || 0,
+      env: bufferEnvelope(buf),
+      busGain: groupGain(group, BATTLE_GROUP),
+      isReal: false,
+      isVirtual: false,
+      dead: false,
+      handle: null,
+      virtualTimer: null,
+      stop: () => this._killVoice(v, { fade: false, promote: false }),
+      pop: () => this._killVoice(v, { fade: true, promote: false }),
+    };
+    const voices = bankMap.get(bankKey) || [];
+    voices.push(v);
+    bankMap.set(bankKey, voices);
+
+    if (this.limiter.active < this.limiter.maxVoices) {
+      if (!this._startVoiceReal(v, { offset: 0, fadeIn: false, unitKey })) {
+        this._killVoice(v, { fade: false, promote: false });
+      }
+      return;
+    }
+
+    const t = v.startedAt;
+    const inScore = this._voiceScore(v, t);
+    let victim = null;
+    let victimScore = Infinity;
+    for (const cand of this.realVoices) {
+      const s = this._voiceScore(cand, t);
+      if (!victim || s < victimScore || (s === victimScore && cand.seq < victim.seq)) {
+        victim = cand;
+        victimScore = s;
+      }
+    }
+
+    if (victim && (inScore > victimScore || (inScore === victimScore && v.seq > victim.seq))) {
+      this._demoteVoice(victim);
+      if (!this._startVoiceReal(v, { offset: 0, fadeIn: false, unitKey })) {
+        this._killVoice(v, { fade: false, promote: false });
+        this._promoteVirtual();
+      }
+      return;
+    }
+
+    this._parkVirtual(v);
+  }
+
+  /** Admit only playing instances. Official pool limits (`maxSoundAllowed`, 0 = unlimited; `popOldest`) + unified 32/512 virtualization govern admission without 160 ms / 45 ms gaps. */
+  _startPool({ ctx, url, volume, baseVolume = volume, unitKey, pool, pan = 0 }, buf, sound) {
     const voices = this.poolVoices.get(pool.id) || [];
     const limit = pool.maxSoundAllowed > 0 ? pool.maxSoundAllowed : Infinity;
     const oldest = voices.length >= limit ? voices[0] : null;
     if (oldest && !pool.popOldest) return;
-    if (!oldest && this.limiter.active >= this.limiter.maxVoices) return;
+    if (oldest) oldest.pop();
     const lo = sound?.minPitch > 0 ? sound.minPitch : 1;
     const hi = sound?.maxPitch >= lo ? sound.maxPitch : lo;
     // [ASSUMED] Uniform draw within the played file's official range; absent cosmetic files use pitch 1 / delay 0.
@@ -2121,51 +2426,28 @@ export class AudioManager {
     const effVol = hasSoundVol
       ? Math.max(0, Math.min(1, baseVolume * soundVolume(sound, this.random())))
       : Math.max(0, Math.min(1.5, volume));
-    let src, gain, panner, timer, acquired = false, done = false;
-    const end = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      if (acquired) {
-        this.limiter.release(url);
-        const index = voices.indexOf(voice);
-        if (index >= 0) voices.splice(index, 1);
-        if (!voices.length) this.poolVoices.delete(pool.id);
-      }
-      try { src?.disconnect(); gain?.disconnect(); panner?.disconnect(); } catch { /* ignore */ }
-    };
-    const voice = {
-      stop: () => { try { src?.stop(); } catch { /* already ended */ } end(); },
-      // (fork) popped by a newer sound of its bank (popOldest): out of the pool now, silent over POP_FADE_S — a hard cut
-      // clicked (莫斯提马's 5.6 s S3 ripple was cut on every attack: "static")
-      pop: () => {
-        const index = voices.indexOf(voice);
-        if (index >= 0) voices.splice(index, 1);
-        if (!fadeOut(ctx, src, gain)) voice.stop();
-      },
-    };
-    try {
-      src = ctx.createBufferSource(); gain = ctx.createGain();
-      src.buffer = buf; src.playbackRate.value = rate;
-      gain.gain.value = effVol * spatialGain(pool.spatial, buf.numberOfChannels);
-      src.connect(gain);
-      panner = this._connectSpatial(ctx, gain, this._out(pool.group), !!pool.spatial, pan);
-      if (oldest) oldest.pop();
-      acquired = this.limiter.tryAcquire(now, unitKey, url, Infinity, { skipGaps: true });
-      if (!acquired) { end(); return; }
-      voices.push(voice); this.poolVoices.set(pool.id, voices);
-      src.onended = end;
-      src.start(ctx.currentTime);
-      timer = setTimeout(end, buf.duration / rate * 1000 + 250);
-    } catch { end(); }
+    this._admitBattleVoice({
+      ctx,
+      url,
+      buf,
+      rate,
+      effVol,
+      group: pool.group ?? null,
+      spatial: !!pool.spatial,
+      pan,
+      bankMap: this.poolVoices,
+      bankKey: pool.id,
+      unitKey,
+    });
   }
 
-  /** Field replacement, battle exit and screen cleanup invalidate downloads/delays and stop every playing pool source (and every sting loop). */
+  /** Field replacement, battle exit and screen cleanup invalidate downloads/delays and stop every playing/virtual pool source (and every sting loop). */
   stopPoolSounds() {
     this.poolFieldToken++;
     for (const req of this.poolRequests) this._dropPoolRequest(req);
     // Keep empty loads subscribed: clearing this map would attach more handlers to the same stalled promise next field.
     for (const load of this.poolLoads.values()) load.clear();
+    for (const v of [...this.virtualVoices]) this._killVoice(v, { fade: false, promote: false });
     for (const voices of this.poolVoices.values()) for (const voice of [...voices]) voice.stop();
     // (fork) the skills' stings and held loops belong to the same battle
     this.stingField++;

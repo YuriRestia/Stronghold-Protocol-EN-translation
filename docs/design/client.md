@@ -1347,9 +1347,9 @@ FX_Battle_Normal (−10.1 dB) and Battle_Skill_Important (−1.1 dB), and FX_Bat
 (threshold −16.5 dB, ratio 2.58). Every sound plays at its bank's volume (`minVolume..maxVolume`, clamped to `[0, 1]` like Unity `AudioSource.volume`) into the group its bank names
 (`customMixerGroup`: `pools[id].group`, `units[id].groups` / `skillGroups`, `sfx.groups`); a bank without one plays on
 UI (an interface sound) or FX_Battle_Normal (a battle sound) [ASSUMED]. The settings sliders drive the three
-`~…_VolumeControl` groups. [ASSUMED] The compressors' ratio (4, hard knee: Unity exposes none) and the duck's sidechain
-mix applied as a scale of its reduction (sliders use the official linear `20*log10(v)` dB curve, `AudioHelper.VolumePercentToLevel`). A 3D bank (its sounds `is2D: false`, `pools[id].spatial`) plays at the client's
-spatialBlend 1, whose distance rolloff (linear 1–500 from the camera) is negligible; Web Audio routes 3D banks through a `StereoPannerNode` mapped from board world coordinates (`MONO_3D_DB = 0`: W3C equal-power panning natively applies −3.01 dB per channel at center to mono clips while stereo keeps 0 dB, matching Unity/FMOD constant-power panning). Left out: the snapshots (none is used by this mode), the underwater bus and the
+`~…_VolumeControl` groups. Unity's built-in `Compressor` (FMOD Ex 4.44 `FMOD_DSP_TYPE_COMPRESSOR`) exposes no ratio and acts as a hard limiter (`50:1`, hard knee); Web Audio uses max `COMP_RATIO = 20` with `knee = 0` [src: official sharedassets1.assets MainMixer], and the duck's sidechain
+mix scales its reduction (`duckReduction` in `public/js/audioMixer.js`; sliders use the official linear `20*log10(v)` dB curve, `AudioHelper.VolumePercentToLevel`). A 3D bank (its sounds `is2D: false`, `pools[id].spatial`) plays at the client's
+spatialBlend 1, whose distance rolloff (linear 1–500 from the camera) is negligible; Web Audio routes 3D banks through a `StereoPannerNode` using the 3D camera `AudioListener` azimuth (`Camera.audioPan` = `(x − C.x) / |P − C|`; `MONO_3D_DB = 0`: W3C equal-power panning natively applies −3.01 dB per channel at center to mono clips while stereo keeps 0 dB, matching Unity/FMOD constant-power panning). Left out: the snapshots (none is used by this mode), the underwater bus and the
 gacha pad's duck on Music. Under the Fever song the round's track fades out over 2 s (`duckings` fever_full, fadeTime 2), with no artificial song ducking on SFX (`SONG_DUCK` removed to match official Arknights balance).
 (fork) 丰川祥子's skill stings (`stings[skillIndex]`) play on a cast whose `['skill', id, 1, cue]` carries a cue (the
 kit decides, following the client's buff graphs): one clip drawn by its bank's weights, decoded ahead when she is
@@ -1414,10 +1414,9 @@ within the played file's own range with client-only randomness ([ASSUMED] unifor
 13990 false]): at 2× Ch'en's 0.6 s attack delay [src: official audio_data soundFXBanks
 battle.ON_ABILITY_START.char_010_chen.attack sounds[].delay 0.6] waits 0.3 s, and the sandbox's pause holds it. A dropped
 request clears its pending timer as before.
-The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget is the official client's 32 real
-voices [src: official CN client globalgamemanagers AudioManager m_RealVoiceCount 32] (it was 8, history §37.113).
+The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget matches the official client's 32 real / 512 virtual voices (`m_RealVoiceCount = 32`, `m_VirtualVoiceCount = 512`) [src: official CN client globalgamemanagers AudioManager] across both pooled attacks/hits (`_startPool`) and skill/note banks (`_admitBank`). When all 32 hardware slots are full, active and incoming voices are ranked by audibility (`envelopeAt * groupGain * effVol`, breaking ties by start order) using a precomputed `AudioBuffer` RMS envelope frame (`ENVELOPE_STEP_S = 0.02`: [ASSUMED] 20 ms envelope frame size, user OK 2026-12-14); louder/newer incoming SFX demote the quietest/oldest real voice over `POP_FADE_S` into `virtualVoices`, and natural endings promote the loudest non-expired virtual voice back at its elapsed offset with a `POP_FADE_S` fade-in.
 [ASSUMED] Legacy unpooled sounds and landings retain the 160 ms unit / 45 ms URL cooldowns (user OK 2026-12-12);
-pool-backed unit and skill sounds bypass them, leaving only the global 32-voice budget and each bank's official
+pool-backed unit and skill sounds bypass them, leaving only the unified 32/512 voice pool and each bank's official
 `maxSoundAllowed` / `popOldest`. Decoding and
 delayed requests reserve no playing slots: admission and takeover happen only when the file's delay has elapsed
 after decoding, on the audio clock (a suspended context does not consume that delay). This keeps a sustained stream

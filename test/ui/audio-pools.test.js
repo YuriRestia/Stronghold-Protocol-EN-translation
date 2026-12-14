@@ -1,7 +1,7 @@
 // #680: official bank limits, takeover, pitch, delay and field sound cleanup; no real audio, network or clocks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AudioManager } from '../../public/js/audio.js';
+import { AudioManager, POP_FADE_S, MAX_VIRTUAL_VOICES, ENVELOPE_STEP_S, bufferEnvelope, envelopeAt } from '../../public/js/audio.js';
 
 const PATH = 'player/p_atk/test_n.mp3';
 const URL = `/assets/audio/sfx/${PATH}`;
@@ -16,18 +16,32 @@ function fixture(t) {
   let now = 0;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   t.mock.method(performance, 'now', () => now);
+  const gains = [];
   const a = new AudioManager({ win: null, random: () => 0.5 });
   a.ctx = {
     currentTime: 10,
-    createGain: () => ({
-      gain: { value: 1, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} },
-      connect() {}, disconnect() {},
-    }),
+    createGain: () => {
+      const g = {
+        ramps: [],
+        sets: [],
+        gain: {
+          value: 1,
+          cancelScheduledValues() {},
+          setValueAtTime(v, at) { g.sets.push([v, at]); },
+          linearRampToValueAtTime(v, at) { g.ramps.push([v, at]); },
+        },
+        connect() {},
+        disconnect() {},
+      };
+      gains.push(g);
+      return g;
+    },
     createBufferSource() {
       const src = {
         playbackRate: { value: 1 }, stopped: 0, disconnected: 0,
         connect() {}, disconnect() { this.disconnected++; },
-        start(at) { this.at = at; }, stop() { this.stopped++; this.onended?.(); },
+        start(at, offset = 0) { this.at = at; this.offset = offset; },
+        stop() { this.stopped++; this.onended?.(); },
       };
       sources.push(src);
       return src;
@@ -40,7 +54,7 @@ function fixture(t) {
   a.limiter.urlGapMs = 0;
   t.after(() => { a.stopFieldSounds(); a.stopBondCue(); for (const src of sources) src.onended?.(); });
   return {
-    a, sources, now: (ms) => { now = ms; },
+    a, sources, gains, now: (ms) => { now = ms; },
     advance(ms) { a.ctx.currentTime += ms / 1000; now += ms; t.mock.timers.tick(ms); },
     async play(p = pool(), url = URL, unitKey = 'u') {
       a._play(url, { volume: 0.55, limited: true, unitKey, pool: p });
@@ -85,18 +99,24 @@ test('distinct banks sharing a file have independent caps; an official cap above
   assert.ok(f.sources.every(s => s.stopped === 0));
 });
 
-test('a full global budget still permits takeover inside a full pool and never steals another bank', async (t) => {
+test('a full global budget still permits takeover inside a full pool while virtualizing global overflow', async (t) => {
   const f = fixture(t);
   const max = f.a.limiter.maxVoices; // (fork) the official 32 (audio.js MAX_VOICES)
   assert.equal(max, 32);
   for (let i = 0; i < max; i++) await f.play(pool(`bank${i}`, { maxSoundAllowed: 1 }));
+  // Same bus + fresher sequence demotes the oldest real voice (bank0) to virtual
   await f.play(pool('unrelated'));
-  assert.equal(f.sources.length, max);
-  await f.play(pool('bank3', { maxSoundAllowed: 1 }));
   assert.equal(f.sources.length, max + 1);
-  assert.equal(f.sources[3].stopped, 1);
-  assert.equal(f.sources.filter(s => s.stopped).length, 1);
+  assert.equal(f.sources[0].stopped, 1);
+  assert.equal(f.a.virtualVoices.size, 1);
   assert.equal(f.a.limiter.active, max);
+  // Per-bank popOldest still replaces only its own bank without touching another bank
+  await f.play(pool('bank3', { maxSoundAllowed: 1 }));
+  assert.equal(f.sources.length, max + 2);
+  assert.equal(f.sources[3].stopped, 1);
+  assert.equal(f.sources.filter(s => s.stopped).length, 2);
+  assert.equal(f.a.limiter.active, max);
+  assert.equal(f.a.virtualVoices.size, 1);
 });
 
 test('pitch uses each file range, including fixed pitches and both ends of a variable range', async (t) => {
@@ -282,13 +302,15 @@ test('unit playback picks the normal/mode pool and preserves the official pool o
   assert.equal(f.a.poolVoices.get('mode').length, 2);
 });
 
-test('a zero bank cap remains bounded by the global voice budget (the official 32)', async (t) => {
+test('a zero bank cap stays bounded by 32 real voices while virtualizing overflow up to 512', async (t) => {
   const f = fixture(t), p = pool('bank', { maxSoundAllowed: 0 });
   const max = f.a.limiter.maxVoices;
   assert.equal(max, 32);
   for (let i = 0; i < max + 1; i++) await f.play(p);
-  assert.equal(f.sources.length, max);
-  assert.ok(f.sources.every(s => !s.stopped));
+  assert.equal(f.a.limiter.active, max);
+  assert.equal(f.a.realVoices.size, max);
+  assert.equal(f.a.virtualVoices.size, 1);
+  assert.equal(f.sources[0].stopped, 1);
 });
 
 // Separate wall/audio clocks: timers can fire while Web Audio is suspended. No real timers or game files.
@@ -659,4 +681,138 @@ test('a request dropped during the attack delay (field change, mute) never plays
   f.advance(1000);
   assert.equal(f.a.poolRequests.size, 0);
   assert.equal(f.sources.length, 0, 'muted mid-wait: dropped');
+});
+
+test('precomputed 20 ms RMS envelope tracks decaying waveform energy and defaults missing PCM to 1', () => {
+  assert.equal(ENVELOPE_STEP_S, 0.02);
+  assert.equal(bufferEnvelope({ duration: 1 }), null);
+  assert.equal(envelopeAt(null, 0.5), 1);
+  const sampleRate = 1000;
+  const pcm = new Float32Array(100); // 100 ms total = 5 frames of 20 ms
+  for (let i = 0; i < 20; i++) pcm[i] = 0.8;
+  for (let i = 20; i < 100; i++) pcm[i] = 0.05;
+  const buf = { duration: 0.1, sampleRate, length: pcm.length, numberOfChannels: 1, getChannelData: () => pcm };
+  const env = bufferEnvelope(buf);
+  assert.equal(env.length, 5);
+  assert.equal(bufferEnvelope(buf), env, 'WeakMap caches per AudioBuffer');
+  assert.ok(Math.abs(envelopeAt(env, 0.005) - 0.8) < 1e-6);
+  assert.ok(Math.abs(envelopeAt(env, 0.05) - 0.05) < 1e-6);
+  assert.equal(envelopeAt(env, 0.2), 0);
+});
+
+test('virtual voice pool: louder bus demotes quietest real voice', async (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 32; i++) {
+    await f.play(pool(`e${i}`, { maxSoundAllowed: 1, group: 'Battle_E_NAtk' }));
+  }
+  assert.equal(f.a.realVoices.size, 32);
+  await f.play(pool('s3', { maxSoundAllowed: 1, group: 'Battle_P_SAtk' }));
+  assert.equal(f.a.limiter.active, 32);
+  assert.equal(f.a.realVoices.size, 32);
+  assert.equal(f.a.virtualVoices.size, 1);
+  assert.equal(f.sources[0].stopped, 1, 'quietest enemy attack demoted to virtual');
+});
+
+test('virtual voice pool: quieter incoming voice starts virtual directly without stopping louder real voices', async (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 32; i++) {
+    await f.play(pool(`imp${i}`, { maxSoundAllowed: 1, group: 'Battle_Skill_Important' }));
+  }
+  const beforeLen = f.sources.length;
+  await f.play(pool('quietE', { maxSoundAllowed: 1, group: 'Battle_E_NAtk' }));
+  assert.equal(f.sources.length, beforeLen, 'quieter incoming never stops a louder real voice');
+  assert.ok(f.sources.every(s => s.stopped === 0));
+  assert.equal(f.a.virtualVoices.size, 1);
+  assert.equal(f.a.poolVoices.get('quietE').length, 1);
+});
+
+test('virtual voice pool: decayed reverb tail yields before equal-bus louder sustained sound', async (t) => {
+  const f = fixture(t);
+  const sampleRate = 1000;
+  const pcmDecay = new Float32Array(2000);
+  for (let i = 0; i < 40; i++) pcmDecay[i] = 1.0;
+  for (let i = 40; i < 2000; i++) pcmDecay[i] = 0.01;
+  const pcmSteady = new Float32Array(2000).fill(0.5);
+  const bufDecay = { duration: 2, sampleRate, length: 2000, numberOfChannels: 1, getChannelData: () => pcmDecay };
+  const bufSteady = { duration: 2, sampleRate, length: 2000, numberOfChannels: 1, getChannelData: () => pcmSteady };
+  f.a._buffer = async (u) => (u.includes('decay') ? bufDecay : bufSteady);
+  await f.play(pool('steady0', { maxSoundAllowed: 1, group: 'Battle_P_NAtk' }), '/assets/audio/sfx/steady.mp3');
+  await f.play(pool('decay1', { maxSoundAllowed: 1, group: 'Battle_P_NAtk' }), '/assets/audio/sfx/decay.mp3');
+  for (let i = 2; i < 32; i++) {
+    await f.play(pool(`other${i}`, { maxSoundAllowed: 1, group: 'Battle_P_NAtk' }), '/assets/audio/sfx/steady.mp3');
+  }
+  f.advance(500); // decay1 is now at 0.5 s -> RMS 0.01; steady0 stays at RMS 0.5
+  await f.play(pool('fresh', { maxSoundAllowed: 1, group: 'Battle_P_NAtk' }), '/assets/audio/sfx/steady.mp3');
+  assert.equal(f.sources[0].stopped, 0, 'louder sustained sound stays real');
+  assert.equal(f.sources[1].stopped, 1, 'quiet decaying tail demotes instead of oldest sequence');
+});
+
+test('virtual voice pool: promotion seeks to elapsed offset and fades in over POP_FADE_S', async (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 32; i++) {
+    await f.play(pool(`base${i}`, { maxSoundAllowed: 1, group: 'Battle_P_NAtk' }));
+  }
+  await f.play(pool('enemy', { maxSoundAllowed: 1, group: 'Battle_E_NAtk' }));
+  assert.equal(f.a.virtualVoices.size, 1);
+  f.advance(500); // virtual enemy now at offset 0.5 s, remaining 1.5 s
+  f.sources[0].onended();
+  assert.equal(f.a.virtualVoices.size, 0);
+  assert.equal(f.a.limiter.active, 32);
+  const promotedSrc = f.sources[32];
+  const promotedGain = f.gains[32];
+  assert.ok(Math.abs(promotedSrc.offset - 0.5) < 1e-6, `resumed at elapsed offset: ${promotedSrc.offset}`);
+  assert.deepEqual(promotedGain.sets[0], [0, 10.5]);
+  assert.deepEqual(promotedGain.ramps[0], [0.55, 10.5 + POP_FADE_S]);
+});
+
+test('virtual voice pool: expired virtual voices are pruned instead of promoted', async (t) => {
+  const fExp = fixture(t);
+  for (let i = 0; i < 32; i++) {
+    await fExp.play(pool(`k${i}`, { maxSoundAllowed: 1, group: 'Battle_Skill_Important' }));
+  }
+  await fExp.play(pool('shortV', { maxSoundAllowed: 1, group: 'Battle_E_NAtk' }));
+  assert.equal(fExp.a.virtualVoices.size, 1);
+  fExp.a.ctx.currentTime += 1.99; // remaining = 0.01 <= POP_FADE_S (0.015), before timer fires
+  const nBefore = fExp.sources.length;
+  fExp.sources[0].onended();
+  assert.equal(fExp.sources.length, nBefore, 'expired virtual voice is pruned, not promoted');
+  assert.equal(fExp.a.virtualVoices.size, 0);
+});
+
+test('virtual voice pool: MAX_VIRTUAL_VOICES = 512 cap evicts excess and stopPoolSounds clears all state', async (t) => {
+  const f = fixture(t);
+  assert.equal(MAX_VIRTUAL_VOICES, 512);
+  for (let i = 0; i < 32; i++) {
+    await f.play(pool(`r${i}`, { maxSoundAllowed: 1, group: 'Battle_Skill_Important' }));
+  }
+  for (let i = 0; i < MAX_VIRTUAL_VOICES + 5; i++) {
+    await f.play(pool(`v${i}`, { maxSoundAllowed: 0, group: 'Battle_E_NAtk' }));
+  }
+  assert.equal(f.a.realVoices.size, 32);
+  assert.equal(f.a.virtualVoices.size, MAX_VIRTUAL_VOICES);
+  f.a.stopPoolSounds();
+  assert.equal(f.a.realVoices.size, 0);
+  assert.equal(f.a.virtualVoices.size, 0);
+  assert.equal(f.a.limiter.active, 0);
+  assert.equal(f.a.poolVoices.size, 0);
+  assert.equal(f.a.stingVoices.size, 0);
+});
+
+test('unified _admitBank + _startPool budget: _admitBank consumes real slots and demotes quieter pool voices', async (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 32; i++) {
+    await f.play(pool(`p${i}`, { maxSoundAllowed: 1, group: 'Battle_E_NAtk' }));
+  }
+  f.a.getManifest = () => ({
+    audio: { sfx: { pools: { sting: { id: 'sting', maxSoundAllowed: 2, popOldest: true, group: 'Battle_UI_Boost' } } } },
+  });
+  f.a._playBank('/assets/audio/sfx/sting.mp3', 'sting', 1);
+  await flush();
+  assert.equal(f.a.limiter.active, 32);
+  assert.equal(f.a.virtualVoices.size, 1);
+  assert.equal(f.sources[0].stopped, 1, '_admitBank demotes quiet pool voice when 32 slots full');
+  assert.equal(f.a.stingVoices.get('sting').length, 1);
+  f.a.stopFieldSounds();
+  assert.equal(f.a.limiter.active, 0);
+  assert.equal(f.a.stingVoices.size, 0);
 });

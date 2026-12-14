@@ -60,14 +60,45 @@ export const MIXER_GROUPS = Object.freeze({
 });
 
 /**
- * The client's Compressor effects (threshold dB, attack / release ms, make-up 0). [ASSUMED] Unity's Compressor exposes
- * no ratio or knee: ratio 4, hard knee.
+ * Cumulative linear gains from each mixer group up to Master (MIXER_GROUPS lists parents before children).
+ * Used for FMOD-style equal-priority audibility ranking [src: official sharedassets1.assets MainMixer Default snapshot].
+ */
+const GROUP_GAINS = (() => {
+  const dbMap = new Map();
+  for (const [name, [parent, db]] of Object.entries(MIXER_GROUPS)) {
+    const parentDb = parent ? dbMap.get(parent) : 0;
+    dbMap.set(name, parentDb + db);
+  }
+  const linear = new Map();
+  for (const [name, totalDb] of dbMap) {
+    linear.set(name, dbToGain(totalDb));
+  }
+  return linear;
+})();
+
+/**
+ * Cumulative linear gain of a mixer group up to Master (for audibility scoring).
+ * @param {string|null|undefined} group
+ * @param {string} [fallback]
+ * @returns {number}
+ */
+export function groupGain(group, fallback = 'FX_Battle_Normal') {
+  if (group && GROUP_GAINS.has(group)) {
+    return GROUP_GAINS.get(group);
+  }
+  return GROUP_GAINS.get(fallback) ?? GROUP_GAINS.get('Master') ?? 1;
+}
+
+/**
+ * The client's Compressor effects (threshold dB, attack / release s, make-up 0). Unity's built-in AudioMixer
+ * Compressor (FMOD Ex 4.44 FMOD_DSP_TYPE_COMPRESSOR) has no ratio control and behaves as a hard limiter (50:1)
+ * with hard knee; Web Audio DynamicsCompressorNode.ratio maxes at 20 [src: official sharedassets1.assets MainMixer].
  */
 export const MIXER_COMPRESSORS = Object.freeze({
   FX_Battle_Normal: { threshold: -10.1, attack: 0.05, release: 0.05 },
   Battle_Skill_Important: { threshold: -1.1, attack: 0.017, release: 0.043 },
 });
-const COMP_RATIO = 4;
+export const COMP_RATIO = 20;
 
 /**
  * A mono clip of a 3D bank (audio_data `is2D: false`; manifest pools[id].spatial) is panned in Web Audio through a

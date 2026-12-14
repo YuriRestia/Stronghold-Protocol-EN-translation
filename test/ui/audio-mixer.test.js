@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AudioMixer, MIXER_GROUPS, MIXER_COMPRESSORS, dbToGain, duckReduction, VOICE_DUCK, MONO_3D_DB, spatialGain } from '../../public/js/audioMixer.js';
+import { AudioMixer, COMP_RATIO, MIXER_GROUPS, MIXER_COMPRESSORS, dbToGain, duckReduction, groupGain, VOICE_DUCK, MONO_3D_DB, spatialGain } from '../../public/js/audioMixer.js';
 import { bankPool } from '../../tools/assets/audio.mjs';
 import { AudioManager } from '../../public/js/audio.js';
 
@@ -47,12 +47,23 @@ test('the tree: every parent before its children, the official Default levels on
   near(pathDb(m.input('Battle_UI_Boost'), ctx.destination), 0.14 - 3.28 - 3.18 + 2.85);
   near(pathDb(m.input('Battle_P_SAtk'), ctx.destination), 0.14 - 3.28 - 0.70 - 3.51);
   near(pathDb(m.input('UI'), ctx.destination), 0.14 - 3.85);
-  // the compressors sit on their groups with the client's thresholds
+  // the compressors sit on their groups with the client's thresholds and near-brickwall ratio (20:1, hard knee)
+  assert.equal(COMP_RATIO, 20);
   for (const [g, c] of Object.entries(MIXER_COMPRESSORS)) {
     const comp = m.groups.get(g).comp;
     assert.equal(comp.kind, 'comp', g);
     assert.equal(comp.threshold.value, c.threshold);
+    assert.equal(comp.ratio.value, 20, `${g} hard-clamp ratio`);
+    assert.equal(comp.knee.value, 0, `${g} hard knee`);
   }
+  // cumulative bus gains match pathDb and rank Battle_E_NAtk < ... < Battle_UI_Boost
+  assert.ok(Math.abs(20 * Math.log10(groupGain('Battle_P_NImp')) - (0.14 - 3.28 - 1.76 - 4.56)) < 1e-9);
+  assert.ok(groupGain('Battle_E_NAtk') < groupGain('Battle_E_NImp'));
+  assert.ok(groupGain('Battle_E_NImp') < groupGain('Battle_P_NAtk'));
+  assert.ok(groupGain('Battle_P_NAtk') < groupGain('Battle_P_SAtk'));
+  assert.ok(groupGain('Battle_P_SAtk') < groupGain('Battle_Skill_Important'));
+  assert.ok(groupGain('Battle_Skill_Important') < groupGain('Battle_UI_Boost'));
+  assert.equal(groupGain('MissingGroup'), groupGain('FX_Battle_Normal'));
   // an unknown / missing group falls back (battle: FX_Battle_Normal)
   assert.equal(m.input('Nope'), m.input('FX_Battle_Normal'));
   assert.equal(m.input(null, 'UI'), m.input('UI'));

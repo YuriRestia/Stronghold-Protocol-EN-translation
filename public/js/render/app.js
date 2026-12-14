@@ -2614,15 +2614,12 @@ export async function createFieldView(host, options = {}) {
      *  dev sandbox's pause): audio.js setBattleView. */
     timeScale() { return frozen ? 0 : ctx.timeScale(); },
     /**
-     * (fork) Stereo pan (−1 left … +1 right) of a board coordinate `(x, y)` on the active camera: audio.js setBattleView.
+     * (fork) Stereo pan (−1 left … +1 right) of a board coordinate `(x, y)` from the active 3D camera's listener position:
+     * audio.js setBattleView.
      */
     panAt(x, y) {
       if (destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
-      const w = size().width;
-      if (!(w > 0)) return 0;
-      const p = cam.project(x, y, 0);
-      if (!p || !Number.isFinite(p.x)) return 0;
-      return Math.max(-1, Math.min(1, (p.x / w) * 2 - 1));
+      return cam.audioPan(x, y, 0);
     },
     /** Dev hooks (demo / tests). */
     debug: {

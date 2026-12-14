@@ -170,6 +170,20 @@ export class Camera {
   /** World position of the camera (the pinhole). */
   position() { return { x: this._px, y: this._py, z: this._pz }; }
 
+  /**
+   * (fork) 3D listener stereo pan (−1 left … +1 right) for a world point `(x, y, z)`:
+   * dot(normalize(P − C), r) = (x − C.x) / |P − C|, matching Unity's elevated camera AudioListener azimuth.
+   */
+  audioPan(x, y, z = 0) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return 0;
+    const dx = x - this._px;
+    const dy = y - this._py;
+    const dz = z - this._pz;
+    const d = Math.hypot(dx, dy, dz);
+    if (!(d > 0)) return 0;
+    return clamp(dx / d, -1, 1);
+  }
+
   /** Focal length in CSS px (screen distance of the image plane). */
   focal() { return this._k; }
 

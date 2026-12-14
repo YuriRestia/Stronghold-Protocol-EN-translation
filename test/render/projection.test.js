@@ -428,4 +428,15 @@ describe('three.js PerspectiveCamera equivalence (the 3D board layer)', () => {
     assert.deepEqual(p.position.map((x) => Math.round(x * 1e9) / 1e9), [pos.x, pos.y, pos.z].map((x) => Math.round(x * 1e9) / 1e9));
     assert.ok(p.near > 0 && p.far > p.near);
   });
+
+  test('Camera.audioPan computes elevated 3D listener azimuth without harsh ±1 edge panning', () => {
+    const cam = presetCamera('normal', { width: 1920, height: 1080 });
+    const pos = cam.position();
+    assert.ok(Math.abs(cam.audioPan(pos.x, 10, 0)) < 1e-9, 'center column pans to 0');
+    const leftEdge = cam.audioPan(0, 10, 0);
+    const rightEdge = cam.audioPan(10, 10, 0);
+    assert.ok(leftEdge < 0 && leftEdge > -0.7, `left edge azimuth stays naturally bounded: ${leftEdge}`);
+    assert.ok(rightEdge > 0 && rightEdge < 0.7, `right edge azimuth stays naturally bounded: ${rightEdge}`);
+    assert.equal(cam.audioPan(NaN, 10, 0), 0);
+  });
 });
