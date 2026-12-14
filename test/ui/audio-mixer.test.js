@@ -3,20 +3,34 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AudioMixer, COMP_RATIO, MIXER_GROUPS, MIXER_COMPRESSORS, dbToGain, duckReduction, groupGain, VOICE_DUCK, MONO_3D_DB, spatialGain } from '../../public/js/audioMixer.js';
+import { AudioMixer, COMP_RATIO, MIXER_GROUPS, MIXER_COMPRESSORS, MIXER_SNAPSHOTS, createReverbImpulse, dbToGain, duckReduction, groupGain, VOICE_DUCK, MONO_3D_DB, spatialGain } from '../../public/js/audioMixer.js';
 import { bankPool } from '../../tools/assets/audio.mjs';
-import { AudioManager } from '../../public/js/audio.js';
+import { AudioManager, SNAPSHOT_HOOKS } from '../../public/js/audio.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../../data/assets.json', import.meta.url), 'utf8'));
 
 function fakeCtx() {
   const nodes = [];
-  class Param { constructor(v = 1) { this.value = v; } setTargetAtTime(v) { this.value = v; } setValueAtTime(v) { this.value = v; } linearRampToValueAtTime(v) { this.value = v; } cancelScheduledValues() {} }
+  class Param {
+    constructor(v = 1) { this.value = v; }
+    setTargetAtTime(v) { this.value = v; }
+    setValueAtTime(v) { this.value = v; }
+    linearRampToValueAtTime(v) { this.value = v; }
+    exponentialRampToValueAtTime(v) { this.value = v; }
+    cancelScheduledValues() {}
+  }
   class Node { constructor(kind) { this.kind = kind; this.to = []; nodes.push(this); } connect(n) { this.to.push(n); } disconnect() { this.to = []; } }
   return {
-    nodes, currentTime: 0, state: 'running', destination: new Node('dest'),
+    nodes, currentTime: 0, sampleRate: 48000, state: 'running', destination: new Node('dest'),
     createGain() { const n = new Node('gain'); n.gain = new Param(); return n; },
     createDynamicsCompressor() { const n = new Node('comp'); for (const k of ['threshold', 'knee', 'ratio', 'attack', 'release']) n[k] = new Param(0); return n; },
+    createBiquadFilter() { const n = new Node('biquad'); n.type = 'lowpass'; n.frequency = new Param(22000); n.Q = new Param(1); return n; },
+    createConvolver() { const n = new Node('convolver'); n.normalize = true; n.buffer = null; return n; },
+    createDelay() { const n = new Node('delay'); n.delayTime = new Param(0); return n; },
+    createBuffer(channels, length, sampleRate) {
+      const data = Array.from({ length: channels }, () => new Float32Array(length));
+      return { duration: length / sampleRate, sampleRate, length, numberOfChannels: channels, getChannelData: (c) => data[c] };
+    },
     createAnalyser() { const n = new Node('analyser'); n.fftSize = 1024; n.getFloatTimeDomainData = (b) => b.fill(n.level ?? 0); return n; },
     createStereoPanner() { const n = new Node('panner'); n.pan = new Param(0); return n; },
     createBufferSource() { const n = new Node('src'); n.playbackRate = new Param(); n.start = () => {}; n.stop = () => {}; return n; },
@@ -187,4 +201,96 @@ test('no custom song ducking: Fever keeps official MainMixer levels unchanged ac
   assert.equal(m.songInput, undefined);
   assert.equal(m.songStart, undefined);
   m.dispose();
+});
+
+test('AllLowpass_Reverb snapshot ramps lowpasses, unit-energy 5.7 s stereo reverb, gains and compressor thresholds without touching sliders', () => {
+  const ctx = fakeCtx();
+  const m = new AudioMixer(ctx, ctx.destination);
+  m.controls('bgm')[0].gain.value = 0.5;
+  m.controls('voice')[0].gain.value = 0.6;
+  for (const g of m.controls('sfx')) g.gain.value = 0.4;
+
+  const ir = createReverbImpulse(ctx, MIXER_SNAPSHOTS.AllLowpass_Reverb);
+  assert.equal(ir.numberOfChannels, 2);
+  assert.equal(ir.length, Math.ceil(48000 * 5.7));
+  let energy0 = 0;
+  for (const s of ir.getChannelData(0)) energy0 += s * s;
+  assert.ok(Math.abs(energy0 - 1) < 1e-4, `deterministic IR normalized to unit energy: ${energy0}`);
+
+  m.transitionToSnapshot('AllLowpass_Reverb', 0.1);
+  assert.equal(m.snapshot, 'AllLowpass_Reverb');
+  const battle = m.groups.get('BattleGameSound');
+  const music = m.groups.get('Music');
+  assert.equal(battle.lowpass.frequency.value, 556);
+  assert.equal(music.lowpass.frequency.value, 5000);
+  assert.ok(Math.abs(battle.reverbDry.gain.value - dbToGain(-66.96)) < 1e-6);
+  assert.ok(Math.abs(m.reverbBranch.wet.gain.value - dbToGain(-2.19)) < 1e-6);
+  assert.equal(m.reverbBranch.convolver.normalize, false);
+  assert.equal(m.reverbBranch.convolver.buffer.length, ir.length);
+  assert.equal(m.reverbBranch.preDelay.delayTime.value, 0.046);
+  assert.equal(m.groups.get('FX_Battle_Normal').comp.threshold.value, 0);
+  assert.equal(m.groups.get('Battle_Skill_Important').comp.threshold.value, 0);
+  assert.ok(Math.abs(m.groups.get('Voice').in.gain.value - dbToGain(-5.72)) < 1e-6);
+  // Sliders remain untouched
+  assert.equal(m.controls('bgm')[0].gain.value, 0.5);
+  assert.equal(m.controls('voice')[0].gain.value, 0.6);
+  assert.deepEqual(m.controls('sfx').map((g) => g.gain.value), [0.4, 0.4]);
+
+  m.transitionToSnapshot('Default', 0.1);
+  assert.equal(m.snapshot, 'Default');
+  assert.equal(battle.lowpass.frequency.value, 22000);
+  assert.equal(music.lowpass.frequency.value, 22000);
+  assert.equal(battle.reverbDry.gain.value, 1);
+  assert.equal(m.reverbBranch.wet.gain.value, 0);
+  assert.equal(m.groups.get('FX_Battle_Normal').comp.threshold.value, -10.1);
+  assert.equal(m.groups.get('Battle_Skill_Important').comp.threshold.value, -1.1);
+  m.dispose();
+});
+
+test('SnapshotBank stack: Skadi Alter deploy and S3 hold AllLowpass_Reverb until both end; Civilight Eterna stays Default', async () => {
+  assert.equal(SNAPSHOT_HOOKS['battle.ON_UNIT_BORN.char_1012_skadi2'].snapshot, 'AllLowpass_Reverb');
+  assert.equal(SNAPSHOT_HOOKS['battle.ON_SKILL_START.skchr_skadi2_3'].snapshot, 'AllLowpass_Reverb');
+  const ctx = fakeCtx();
+  const win = { AudioContext: function () { return ctx; }, document: { hidden: false, addEventListener() {} }, addEventListener() {}, removeEventListener() {} };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  ctx.decodeAudioData = (ab, ok) => ok({ duration: 5, numberOfChannels: 2 });
+  ctx.resume = () => Promise.resolve();
+  const sources = [];
+  const origCreateSrc = ctx.createBufferSource.bind(ctx);
+  ctx.createBufferSource = () => { const s = origCreateSrc(); sources.push(s); return s; };
+  try {
+    const a = new AudioManager({ win, getManifest: () => manifest, random: () => 0.5 });
+    a._unlock();
+    a.setFieldUnits([
+      { id: 1, side: 'ally', kind: 'op', spine: 'char_1012_skadi2', defId: 'char_1012_skadi2', skillIndex: 2 },
+      { id: 2, side: 'ally', kind: 'op', spine: 'char_4134_cetsyr', defId: 'char_4134_cetsyr', skillIndex: 2 },
+    ]);
+    // Civilight Eterna deploy & S3 do not trigger a snapshot in official audio_data.json
+    a.handleBattleEvents([['deploy', 2], ['skill', 2, 1]]);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(a.mixer.snapshot, 'Default');
+
+    // Skadi Alter deploy + S3 push two entries onto the SnapshotBank stack
+    const before = sources.length;
+    a.handleBattleEvents([['deploy', 1], ['skill', 1, 1]]);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(a.mixer.snapshot, 'AllLowpass_Reverb');
+    assert.equal(a.snapshotStack.length, 2);
+
+    // Ending deploy leaves S3 holding AllLowpass_Reverb; ending S3 reverts to Default
+    sources[before].onended();
+    assert.equal(a.mixer.snapshot, 'AllLowpass_Reverb', 'still held by S3');
+    sources[before + 1].onended();
+    assert.equal(a.mixer.snapshot, 'Default', 'reverted once last snapshot sound ended');
+
+    // stopPoolSounds immediately clears stack and reverts to Default
+    a.handleBattleEvents([['skill', 1, 1]]);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(a.mixer.snapshot, 'AllLowpass_Reverb');
+    a.stopPoolSounds();
+    assert.equal(a.snapshotStack.length, 0);
+    assert.equal(a.mixer.snapshot, 'Default');
+    a.mixer.dispose();
+  } finally { globalThis.fetch = origFetch; }
 });

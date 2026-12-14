@@ -128,6 +128,104 @@ export function duckReduction(level, d = VOICE_DUCK) {
 
 /** Groups the sliders drive: settings key → control group. */
 export const CONTROL_GROUPS = Object.freeze({ bgm: ['Music_Control'], voice: ['Voice_Control'], sfx: ['FX_Battle_Control', 'FX_UI_Control'] });
+const CONTROL_SET = new Set(Object.values(CONTROL_GROUPS).flat());
+
+/**
+ * Official MainMixer snapshot parameters (`Default` vs `AllLowpass_Reverb`)
+ * [src: official sharedassets1.assets MainMixer].
+ */
+export const MIXER_SNAPSHOTS = Object.freeze({
+  Default: Object.freeze({
+    groups: Object.freeze({}),
+    battleLowpassHz: 22000,
+    musicLowpassHz: 22000,
+    reverbDryDb: 0,
+    reverbWetDb: -Infinity,
+    compressors: Object.freeze({ FX_Battle_Normal: -10.1, Battle_Skill_Important: -1.1 }),
+    voiceDuck: VOICE_DUCK,
+  }),
+  AllLowpass_Reverb: Object.freeze({
+    groups: Object.freeze({
+      Master: 0,
+      Independent: -6.13,
+      Independent_2: -6.13,
+      Cards_Pad: 0,
+      Music: -8.24,
+      Voice: -5.72,
+      SFX_Battle: -2.57,
+      FX_Battle_Normal: -5.32,
+      Battle_P_NAtk: -5.00,
+      Battle_P_NImp: -6.56,
+      Battle_E_NAtk: -14.22,
+      Battle_E_NImp: -7.44,
+      Battle_P_Field: -4.56,
+      FX_Battle_Important: -1.08,
+      Battle_UI_Important: 0,
+      Battle_Skill_Important: 0,
+      Battle_UI_Boost: 0,
+      Battle_BE_NImp: 0,
+      Battle_BE_NAtk: 0,
+      FX_Battle_SAtk: 0,
+      Battle_P_SAtk: 0,
+      Battle_P_SImp: 0,
+      Battle_E_SAtk: 0,
+      Battle_E_SImp: 0,
+    }),
+    battleLowpassHz: 556,
+    musicLowpassHz: 5000,
+    reverbDryDb: -66.96,
+    reverbWetDb: -2.19,
+    reverbPreDelayS: 0.046,
+    reverbDecayS: 5.7,
+    reverbRoomHfDb: -15.94,
+    reverbHfRefHz: 6092,
+    reverbDiffusion: 0.77,
+    compressors: Object.freeze({ FX_Battle_Normal: 0, Battle_Skill_Important: 0 }),
+    voiceDuck: Object.freeze({ threshold: -10, ratio: 2, attack: 0.1, release: 0.3, knee: 10, mix: 1 }),
+  }),
+});
+
+/**
+ * Build a deterministic, unit-energy stereo impulse response matching the FMOD SFX Reverb decay curve
+ * (`T60 = reverbDecayS`, pre-shaped HF damping). Returns null if `ctx.createBuffer` is unavailable.
+ * @param {AudioContext} ctx
+ * @param {{ reverbDecayS?: number, reverbHfRefHz?: number, reverbRoomHfDb?: number }} cfg
+ * @returns {AudioBuffer | null}
+ */
+export function createReverbImpulse(ctx, cfg = MIXER_SNAPSHOTS.AllLowpass_Reverb) {
+  if (!ctx || typeof ctx.createBuffer !== 'function') return null;
+  const sampleRate = ctx.sampleRate || 48000;
+  const decayS = Math.max(0.1, cfg?.reverbDecayS || 5.7);
+  const length = Math.max(1, Math.ceil(sampleRate * decayS));
+  const buf = ctx.createBuffer(2, length, sampleRate);
+  const hfCut = Math.max(500, cfg?.reverbHfRefHz || 6092);
+  // 1-pole HF damping coefficient derived from hfRef and roomHF attenuation (-15.94 dB)
+  const hfScale = cfg?.reverbRoomHfDb < 0 ? Math.max(0.15, Math.min(1, dbToGain(cfg.reverbRoomHfDb / 4))) : 1;
+  const lpAlpha = Math.min(1, (2 * Math.PI * hfCut * hfScale) / sampleRate);
+  const attackSamples = Math.max(1, Math.round(sampleRate * 0.005));
+  let seed = 0x51a07d1b;
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    let lpState = 0;
+    let energy = 0;
+    for (let i = 0; i < length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const white = (seed / 0x80000000) - 1;
+      lpState += lpAlpha * (white - lpState);
+      const t = i / sampleRate;
+      const decay = Math.pow(10, (-3 * t) / decayS);
+      const onset = i < attackSamples ? i / attackSamples : 1;
+      const s = lpState * decay * onset;
+      data[i] = s;
+      energy += s * s;
+    }
+    if (energy > 0) {
+      const norm = 1 / Math.sqrt(energy);
+      for (let i = 0; i < length; i++) data[i] *= norm;
+    }
+  }
+  return buf;
+}
 
 export class AudioMixer {
   /**
@@ -136,11 +234,14 @@ export class AudioMixer {
    */
   constructor(ctx, destination) {
     this.ctx = ctx;
-    /** @type {Map<string, { in: GainNode, out: AudioNode, duck?: GainNode, comp?: DynamicsCompressorNode }>} */
+    /** @type {Map<string, { in: GainNode, out: AudioNode, duck?: GainNode, comp?: DynamicsCompressorNode, lowpass?: BiquadFilterNode, reverbDry?: GainNode }>} */
     this.groups = new Map();
     this.voices = 0;
     this.duckTimer = null;
     this.duckDb = 0;
+    this.snapshot = 'Default';
+    this.activeDuck = VOICE_DUCK;
+    this.reverbBranch = null;
     // parents first: MIXER_GROUPS lists every parent before its children
     for (const [name, [parent, db]] of Object.entries(MIXER_GROUPS)) {
       const g = ctx.createGain();
@@ -159,6 +260,20 @@ export class AudioMixer {
         out.connect(comp); out = comp;
         node.comp = comp;
       }
+      if ((name === 'BattleGameSound' || name === 'Music') && typeof ctx.createBiquadFilter === 'function') {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 22000;
+        lp.Q.value = 1;
+        out.connect(lp); out = lp;
+        node.lowpass = lp;
+      }
+      if (name === 'BattleGameSound') {
+        const dry = ctx.createGain();
+        dry.gain.value = 1;
+        out.connect(dry); out = dry;
+        node.reverbDry = dry;
+      }
       node.out = out;
       out.connect(parent ? this.groups.get(parent).in : destination);
       this.groups.set(name, node);
@@ -169,6 +284,103 @@ export class AudioMixer {
       this.analyser.fftSize = 1024;
       this.groups.get('Voice').out.connect(this.analyser);
       this.buf = new Float32Array(this.analyser.fftSize);
+    }
+  }
+
+  /** Lazily construct and connect the BattleGameSound wet reverb branch when needed. */
+  _ensureReverbBranch() {
+    if (this.reverbBranch) return this.reverbBranch;
+    const battle = this.groups.get('BattleGameSound');
+    const master = this.groups.get('Master');
+    if (!battle || !master || typeof this.ctx.createConvolver !== 'function') return null;
+    const tap = battle.lowpass || battle.in;
+    const preDelay = typeof this.ctx.createDelay === 'function' ? this.ctx.createDelay(0.2) : null;
+    if (preDelay) preDelay.delayTime.value = MIXER_SNAPSHOTS.AllLowpass_Reverb.reverbPreDelayS;
+    const convolver = this.ctx.createConvolver();
+    convolver.normalize = false;
+    convolver.buffer = createReverbImpulse(this.ctx, MIXER_SNAPSHOTS.AllLowpass_Reverb);
+    const wet = this.ctx.createGain();
+    wet.gain.value = 0;
+    if (preDelay) {
+      tap.connect(preDelay);
+      preDelay.connect(convolver);
+    } else {
+      tap.connect(convolver);
+    }
+    convolver.connect(wet);
+    wet.connect(master.in);
+    this.reverbBranch = { preDelay, convolver, wet };
+    return this.reverbBranch;
+  }
+
+  /** Smoothly ramp an AudioParam over `duration` s (or set immediately if 0 / unsupported). */
+  _rampParam(param, target, duration, exp = false) {
+    if (!param) return;
+    const t = this.ctx.currentTime ?? 0;
+    try { param.cancelScheduledValues?.(t); } catch { /* ignore */ }
+    if (!(duration > 0) || typeof param.linearRampToValueAtTime !== 'function') {
+      param.value = target;
+      return;
+    }
+    const startVal = exp ? Math.max(1e-4, param.value || 1e-4) : param.value;
+    param.setValueAtTime?.(startVal, t);
+    if (exp && typeof param.exponentialRampToValueAtTime === 'function') {
+      param.exponentialRampToValueAtTime(Math.max(1e-4, target), t + duration);
+    } else {
+      param.linearRampToValueAtTime(target, t + duration);
+    }
+  }
+
+  /**
+   * Transition the mixer smoothly to a named official snapshot (e.g. `AllLowpass_Reverb` or `Default`).
+   * Control slider groups (`~*_VolumeControl`) are left untouched.
+   * @param {string} name
+   * @param {number} [duration] seconds
+   */
+  transitionToSnapshot(name, duration = 0.1) {
+    const targetName = MIXER_SNAPSHOTS[name] ? name : 'Default';
+    const snap = MIXER_SNAPSHOTS[targetName];
+    this.snapshot = targetName;
+    this.activeDuck = snap.voiceDuck || VOICE_DUCK;
+    const dur = Math.max(0, duration || 0);
+
+    for (const [groupName, [, defaultDb]] of Object.entries(MIXER_GROUPS)) {
+      if (CONTROL_SET.has(groupName)) continue;
+      const node = this.groups.get(groupName);
+      if (!node) continue;
+      const db = snap.groups?.[groupName] ?? defaultDb;
+      this._rampParam(node.in.gain, dbToGain(db), dur);
+    }
+
+    const battle = this.groups.get('BattleGameSound');
+    if (battle?.lowpass) {
+      this._rampParam(battle.lowpass.frequency, snap.battleLowpassHz ?? 22000, dur, true);
+    }
+    if (battle?.reverbDry) {
+      this._rampParam(battle.reverbDry.gain, dbToGain(snap.reverbDryDb ?? 0), dur);
+    }
+
+    const music = this.groups.get('Music');
+    if (music?.lowpass) {
+      this._rampParam(music.lowpass.frequency, snap.musicLowpassHz ?? 22000, dur, true);
+    }
+
+    if (Number.isFinite(snap.reverbWetDb)) {
+      const rev = this._ensureReverbBranch();
+      if (rev) {
+        if (rev.preDelay && snap.reverbPreDelayS != null) {
+          rev.preDelay.delayTime.value = snap.reverbPreDelayS;
+        }
+        this._rampParam(rev.wet.gain, dbToGain(snap.reverbWetDb), dur);
+      }
+    } else if (this.reverbBranch) {
+      this._rampParam(this.reverbBranch.wet.gain, 0, dur);
+    }
+
+    for (const [compGroup, compCfg] of Object.entries(MIXER_COMPRESSORS)) {
+      const comp = this.groups.get(compGroup)?.comp;
+      const thr = snap.compressors?.[compGroup] ?? compCfg.threshold;
+      this._rampParam(comp?.threshold, thr, dur);
     }
   }
 
@@ -195,6 +407,7 @@ export class AudioMixer {
 
   _duckTick() {
     const duck = this.groups.get('FX_Battle_Normal').duck;
+    const cfg = this.activeDuck || VOICE_DUCK;
     let level = -Infinity;
     if (this.voices > 0) {
       this.analyser.getFloatTimeDomainData(this.buf);
@@ -202,9 +415,9 @@ export class AudioMixer {
       for (const v of this.buf) s += v * v;
       level = 10 * Math.log10(s / this.buf.length || 1e-12);
     }
-    const red = duckReduction(level);
+    const red = duckReduction(level, cfg);
     const t = this.ctx.currentTime;
-    duck.gain.setTargetAtTime(dbToGain(-red), t, red > this.duckDb ? VOICE_DUCK.attack / 3 : VOICE_DUCK.release / 3);
+    duck.gain.setTargetAtTime(dbToGain(-red), t, red > this.duckDb ? cfg.attack / 3 : cfg.release / 3);
     this.duckDb = red;
     // nothing playing and back at full level: stop polling
     if (this.voices === 0 && red === 0) { clearInterval(this.duckTimer); this.duckTimer = null; }

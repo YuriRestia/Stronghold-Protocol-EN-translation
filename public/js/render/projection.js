@@ -40,6 +40,12 @@
 
 export const DEG = Math.PI / 180;
 
+/**
+ * (fork) Forward world-unit offset from the camera to the Unity AudioListener:
+ * C + AUDIO_LISTENER_FORWARD * forward [src: official GameAssembly.dll CameraController$$UpdateAudioListener 0x6f6550].
+ */
+export const AUDIO_LISTENER_FORWARD = 4;
+
 /** Arknights' standard battle camera (see header). */
 export const OFFICIAL = Object.freeze({
   base: Object.freeze([0, -4.81, -7.76]), // standard view position in the centred Unity frame
@@ -172,13 +178,17 @@ export class Camera {
 
   /**
    * (fork) 3D listener stereo pan (−1 left … +1 right) for a world point `(x, y, z)`:
-   * dot(normalize(P − C), r) = (x − C.x) / |P − C|, matching Unity's elevated camera AudioListener azimuth.
+   * listener L = C + AUDIO_LISTENER_FORWARD * forward, dot(normalize(P − L), r) = (x − L.x) / |P − L|,
+   * matching Unity CameraController.UpdateAudioListener [src: official GameAssembly.dll 0x6f6550].
    */
   audioPan(x, y, z = 0) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return 0;
-    const dx = x - this._px;
-    const dy = y - this._py;
-    const dz = z - this._pz;
+    const lx = this._px;
+    const ly = this._py + AUDIO_LISTENER_FORWARD * this._s;
+    const lz = this._pz - AUDIO_LISTENER_FORWARD * this._c;
+    const dx = x - lx;
+    const dy = y - ly;
+    const dz = z - lz;
     const d = Math.hypot(dx, dy, dz);
     if (!(d > 0)) return 0;
     return clamp(dx / d, -1, 1);
