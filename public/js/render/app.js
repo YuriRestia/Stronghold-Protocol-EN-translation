@@ -70,7 +70,7 @@
 //   view.holdPiece(uid, {row,col} | null)       keep a dropped prep piece standing on a tile while its direction is
 //                                               chosen / the move is in flight (null releases; setPrep then settles it)
 //   view.setPieceDir(uid, dir)                  show a prep piece facing UP|RIGHT|DOWN|LEFT (wheel preview / stored dir)
-//   view.setSettings({ damageNumbers, officialDamageNumbers, ammoEnergyCount, officialFx, quality: 'high'|'medium'|'low' }) ; view.resize() ; view.destroy()
+//   view.setSettings({ damageNumbers, officialDamageNumbers, ammoEnergyCount, officialFx, quality: 'high'|'medium'|'low', fpsCap: 30|60|120|0 }) ; view.resize() ; view.destroy()
 //                                               (ammoEnergyCount: 设置「显示弹药与能量数量」, the count under an ammo skill's
 //                                                bar and a 秘术师's stored/cap — PR #552 / PR #636, one switch since 0.3.1;
 //                                                officialFx: 设置「官方特效」 'auto'|'off'|'lite'|'full', the official battle
@@ -192,7 +192,7 @@ import { pieceDirOf, pickUnitOf } from './app/pick.js';
 import { CAMERA_MS, BOARD3D_STABLE_MS, BOARD3D_RETRY_MS, PEN_CAMERA_MS, RANGE_GROUPS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, CHAIN_KINDS, DROP_PENDING_MS, DEPLOY_REPLAY_MS } from './app/tune.js';
 import { boardPreference, switchableBox, bandFor, fieldRows, boardArea, viewKind, restView, flightView } from './app/view.js';
 import { renderInfo, FORCED_EXIT, showsDeathFx } from './app/info.js';
-import { resolveAssets, makeData, withTimeout, QUALITY_RES, BOARD_RES, releaseGl } from './app/host.js';
+import { resolveAssets, makeData, withTimeout, QUALITY_RES, BOARD_RES, releaseGl, resolveMaxFps } from './app/host.js';
 import { t } from '../../../shared/i18n.js';
 
 export { ensurePixi } from './app/pixi.js';
@@ -214,12 +214,12 @@ const STEP_EDGE = 1e-3;
 export { PEN_CAMERA_MS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, DEPLOY_REPLAY_MS } from './app/tune.js';
 export { viewKind, boardArea, bandFor, fieldRows, penShown, showsPen, leaderShown, restView, flightView, boardPreference, switchableBox } from './app/view.js';
 export { FORCED_EXIT, showsDeathFx, renderInfo } from './app/info.js';
-export { releaseGl } from './app/host.js';
+export { releaseGl, resolveMaxFps } from './app/host.js';
 
 /**
  * Create the battlefield view inside `host` (an element sized by CSS; the canvas fills it).
  * @param {HTMLElement} host
- * @param {{ data?: any, assets?: any, audio?: any, settings?: { damageNumbers?: boolean, officialDamageNumbers?: boolean, ammoEnergyCount?: boolean, otherSkins?: boolean, quality?: string }, signal?: AbortSignal,
+ * @param {{ data?: any, assets?: any, audio?: any, settings?: { damageNumbers?: boolean, officialDamageNumbers?: boolean, ammoEnergyCount?: boolean, otherSkins?: boolean, quality?: string, fpsCap?: number }, signal?: AbortSignal,
  *           padding?: object|((kind:string, size:{width:number,height:number}) => object),
  *           hud?: {top:number,bottom:number}|((kind:'prep'|'bossPrep', size:{width:number,height:number}, o:{shop:boolean|'partial'}) => {top:number,bottom:number}|null) }} [opts]
  *   settings.otherSkins (docs/SKINS.md, default on): draw the appearance another player chose. The player the view
@@ -240,6 +240,7 @@ export async function createFieldView(host, options = {}) {
   // 设置「显示其他玩家的皮肤」 (docs/SKINS.md), on unless the caller said off: kept out of the literal above so the shape
   // the other settings the units read every frame are pinned by stays one line (test/ui/ammo-count.test.js)
   settings.otherSkins = settings.otherSkins !== false;
+  settings.fpsCap = resolveMaxFps({ fpsCap: settings.fpsCap, frozen: false });
   // the 3D board (three.js + the official art) loads in parallel with everything else
   const boardPref = boardPreference(opts.board);
   const want3d = boardPref !== '2d' && webgl2Available(boardPref === '3d');
@@ -274,6 +275,13 @@ export async function createFieldView(host, options = {}) {
     width: s0.width, height: s0.height, antialias: opts.antialias ?? (settings.quality === 'high' && (globalThis.devicePixelRatio || 1) < 1.5), backgroundColor: 0x0a0e0d, backgroundAlpha: 0,
     resolution: dpr(), autoDensity: true, powerPreference: 'high-performance',
   });
+  let frozen = false;
+  function syncFpsCap() {
+    if (app?.ticker) {
+      app.ticker.maxFPS = resolveMaxFps({ fpsCap: settings.fpsCap, frozen });
+    }
+  }
+  syncFpsCap();
   const canvas = app.view;
   setupCleanup.push(() => {
     releaseGl(app.renderer);
@@ -366,7 +374,6 @@ export async function createFieldView(host, options = {}) {
   const interp = new SnapshotBuffer({ delay: 0.1, rate: 2 });
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
-  let frozen = false;
   let manualRender = false;
   let manualNow = 0;
   let manualTargetT = null;
@@ -2470,6 +2477,7 @@ export async function createFieldView(host, options = {}) {
     setFrozen(on) {
       frozen = !!on;
       if (!frozen) interp.lastNow = NaN;
+      syncFpsCap();
       return true;
     },
     /** (fork, dev) Take over the render loop for deterministic fixed-timestep capture (stops Pixi's rAF ticker). */
@@ -2486,6 +2494,7 @@ export async function createFieldView(host, options = {}) {
       } else {
         lastNow = performance.now();
         interp.lastNow = NaN;
+        syncFpsCap();
         app.ticker.start();
       }
       return true;
@@ -2623,6 +2632,11 @@ export async function createFieldView(host, options = {}) {
         refreshSkins();
       }
       if (s.quality === 'high' || s.quality === 'medium' || s.quality === 'low') settings.quality = s.quality;
+      const nextFps = s.fpsCap === undefined ? settings.fpsCap : resolveMaxFps({ fpsCap: s.fpsCap, frozen: false });
+      if (nextFps !== settings.fpsCap) {
+        settings.fpsCap = nextFps;
+        syncFpsCap();
+      }
       if (typeof s.officialFx === 'string' && s.officialFx !== settings.officialFx) { settings.officialFx = s.officialFx; syncOfficialFx(); }
       if (s.noteFx === 'ours' || s.noteFx === 'official') noteLayer.setMode(s.noteFx);   // (fork) sandbox comparison
       if (q !== settings.quality) { board3d?.setQuality?.(settings.quality); resize(); }

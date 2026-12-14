@@ -673,7 +673,9 @@ async function main() {
   $('bond-reset').onclick = () => { layers = {}; bonus = {}; roundLog.length = 0; gains = null; setBankable(false); sync(); renderBonds(); renderLog(); status('Stacks and +count reset.'); };
 
   // ---- the field ---------------------------------------------------------------------------------------------
-  const settings = () => ({ quality: 'high', damageNumbers: true,
+  const fpsRaw = q.get('fps');
+  const fpsCap = ['30', '60', '120', '0'].includes(fpsRaw) ? Number(fpsRaw) : 60;
+  const settings = () => ({ quality: 'high', fpsCap, damageNumbers: true,
     noteFx: $('note-ours').checked ? 'ours' : 'official' });
   // the outfit of each unit, by board uid: prep pieces and battle units both carry it (prepState / me.units below)
   const skinByUid = new Map();
