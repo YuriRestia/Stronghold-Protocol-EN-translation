@@ -1359,20 +1359,16 @@ A full pool with `popOldest: true` stops its oldest instance for the new one; ot
 (fork) The mix is the client's own MainMixer (`public/js/audioMixer.js`, read from the CN client's
 `sharedassets1.assets`, Default snapshot): its group tree with each group's volume, the compressors on
 FX_Battle_Normal (−10.1 dB) and Battle_Skill_Important (−1.1 dB), and FX_Battle_Normal's duck under the Voice group
-(threshold −16.5 dB, ratio 2.58). Every sound plays at its bank's volume into the group its bank names
+(threshold −16.5 dB, ratio 2.58). Every sound plays at its bank's volume (`minVolume..maxVolume`, clamped to `[0, 1]` like Unity `AudioSource.volume`) into the group its bank names
 (`customMixerGroup`: `pools[id].group`, `units[id].groups` / `skillGroups`, `sfx.groups`); a bank without one plays on
 UI (an interface sound) or FX_Battle_Normal (a battle sound) [ASSUMED]. The settings sliders drive the three
-`~…_VolumeControl` groups. [ASSUMED] The compressors' ratio (4, hard knee: Unity exposes none) and the duck's sidechain
-mix applied as a scale of its reduction. A 3D bank (its sounds `is2D: false`, `pools[id].spatial`) plays at the client's
-spatialBlend 1, whose distance rolloff (linear 1–500 from the camera) is negligible; [ASSUMED] Unity's pan of a centred
-3D source costs a mono clip 3 dB (constant-power law), so those clips play 3 dB lower (`MONO_3D_DB`). (fork, a
-deliberate deviation) While a song plays (the Fever song; a singing skill, `SONG_SKILLS` in audio.js: 浊心斯卡蒂, 魔王) the
-song plays 3 dB louder and FX_Battle_Normal / FX_Battle_SAtk / FX_Battle_Boss 3 dB lower (`SONG_DUCK`). Left out: the snapshots (none is used by this mode), the underwater bus and the
-gacha pad's duck on Music. Under the Fever song the round's track fades out over 2 s (`duckings` fever_full, fadeTime 2).
+`~…_VolumeControl` groups. Unity's built-in `Compressor` (FMOD Ex 4.44 `FMOD_DSP_TYPE_COMPRESSOR`) exposes no ratio and acts as a hard limiter (`50:1`, hard knee); Web Audio uses max `COMP_RATIO = 20` with `knee = 0` [src: official sharedassets1.assets MainMixer], and the duck's sidechain
+mix scales its reduction (`duckReduction` in `public/js/audioMixer.js`; sliders use the official linear `20*log10(v)` dB curve, `AudioHelper.VolumePercentToLevel`). A 3D bank (its sounds `is2D: false`, `pools[id].spatial`) plays at the client's
+spatialBlend 1, whose distance rolloff (linear 1–500 from the camera) is negligible; Web Audio routes 3D banks through a `StereoPannerNode` using the 3D camera `AudioListener` azimuth with Unity's `+4` forward listener offset (`Camera.audioPan`, `AUDIO_LISTENER_FORWARD = 4` [src: official GameAssembly.dll CameraController.UpdateAudioListener]; `MONO_3D_DB = 0`: W3C equal-power panning natively applies −3.01 dB per channel at center to mono clips while stereo keeps 0 dB, matching Unity/FMOD constant-power panning). `AllLowpass_Reverb` is wired via `AudioMixer.transitionToSnapshot` + `SNAPSHOT_HOOKS` (`BattleGameSound` 556 Hz lowpass, `Music` 5000 Hz lowpass, 5.7 s stereo `ConvolverNode` reverb wet `-2.19 dB`, dry `-66.96 dB`, compressors relaxed to `0 dB`, control sliders untouched) for `char_1012_skadi2` deploy + S1–S3 (`0.1 s` transition) and `char_1023_ghost2` dollkeeper switch (`5.0 s`), and `AllLowpass` (`BattleGameSound` 556 Hz / `Music` 5000 Hz without reverb) is wired via `audio.setBattlePaused(paused)` from solo pause (`screens/game.js`) and sandbox pause (`dev/sandbox.js`) [src: official sharedassets1.assets MainMixer; official audio_data.json snapshotBanks] (`char_4134_cetsyr` has no snapshot hook in official `audio_data.json`). Looping `ON_SKILL_START` skills (`SKILL_LOOP_BANKS`: `char_4134_cetsyr` S3, `char_245_cello` S3, `char_180_amgoat` S3, `char_179_cgbird` S3, `char_174_slbell` S1–S2, `char_341_sntlla` S2, `char_183_skgoat` S2, `char_1042_phatm2` S3) and held skill loops (`_stingLoop`) run inside the unified 32-real / 512-virtual voice pool and fade out on skill end or death over their official `ctrlStopFadetime` (`0.2 s` / `0.4 s`) [src: official audio_data.json soundFXBanks (loop: true) & soundFXCtrlBanks]. Left out: `Underwater_noUI` (stage-specific mainline token only) and the
+gacha pad's duck on Music. Under the Fever song the round's track fades out over 2 s (`duckings` fever_full, fadeTime 2), with no artificial song ducking on SFX (`SONG_DUCK` removed to match official Arknights balance).
 (fork) 丰川祥子's skill stings (`stings[skillIndex]`) play on a cast whose `['skill', id, 1, cue]` carries a cue (the
 kit decides, following the client's buff graphs): one clip drawn by its bank's weights, decoded ahead when she is
-tracked and played on its own voices (the banks are `important` on their own mixer group: the battle limiter's
-32-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
+tracked and played on its own voices (without duplicate S1 playback from `skills['0']`, using `_playBank` so only the bank's own cap holds — S1 max 2, the oldest giving way); S3's cue
 also holds its loop until the skill ends, she dies or the field changes (0.2 s fade, the official ctrlStopFadetime).
 (fork, 2026-12-12) An operator's kit-fx sounds (`fxSounds`, tools/assets/plan.mjs FX_SOUND_BANKS) wait their parts'
 `after` in battle seconds too (`_playParts` divides by the playback rate, as enemy moments do). A kit-fx sound plays as
@@ -1396,11 +1392,9 @@ ExtraAbility0's ready swing and MultiAttack's looping bank — an operator entry
 plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, each slash Damage's hit, each pull
 ('blkkgtPull') the pull projectile's hit, the finisher ('finale') its EndAttack projectile's hit [src: official audio_data
 soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
-ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as
-the slashes end and the attack starts — she reappears —, 0.4 s before the strike's hit, as her normal attack's
-ON_ABILITY_ON swing rings at its wind-up [src: battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack; the hit's 12
-client logic steps: the kit's END_HIT header (chess_char_6_19-blkkgt.js)]; before, it rang with the hit and the reappearing clang was lost (the user's ear on the
-reference footage, 2026-12-13). A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
+ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as the
+slashes end and she reappears (`skillOff`, no delay), before the finisher's [end] hit (`finale`, `0.400 s` later) [src: battle/prefabs/[uc]skills.ab
+skchr_blkkgt_3 EndAttack; official audio_data soundFXBanks]. A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
 swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
 several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
 file) draws one file by weight at every play (`audio.js _variant`, unit sounds and `_playBank`), as the client's
@@ -1435,10 +1429,10 @@ within the played file's own range with client-only randomness ([ASSUMED] unifor
 13990 false]): at 2× Ch'en's 0.6 s attack delay [src: official audio_data soundFXBanks
 battle.ON_ABILITY_START.char_010_chen.attack sounds[].delay 0.6] waits 0.3 s, and the sandbox's pause holds it. A dropped
 request clears its pending timer as before.
-The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget is the official client's 32 real
-voices [src: official CN client globalgamemanagers AudioManager m_RealVoiceCount 32] (it was 8, history §37.113).
-[ASSUMED] The remake retains its 160 ms per-unit/role cooldown and 45 ms per-URL gap at playback admission (user OK 2026-12-12)
-to guard high game speeds. Decoding and
+The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget matches the official client's 32 real / 512 virtual voices (`m_RealVoiceCount = 32`, `m_VirtualVoiceCount = 512`) [src: official CN client globalgamemanagers AudioManager] across both pooled attacks/hits (`_startPool`) and skill/note banks (`_admitBank`). When all 32 hardware slots are full, active and incoming voices are ranked by audibility (`envelopeAt * groupGain * effVol`, breaking ties by start order) using a precomputed `AudioBuffer` RMS envelope frame (`ENVELOPE_STEP_S = 0.02`: [ASSUMED] 20 ms envelope frame size, user OK 2026-12-14); louder/newer incoming SFX demote the quietest/oldest real voice over `POP_FADE_S` into `virtualVoices`, and natural endings promote the loudest non-expired virtual voice back at its elapsed offset with a `POP_FADE_S` fade-in.
+[ASSUMED] Legacy unpooled sounds and landings retain the 160 ms unit / 45 ms URL cooldowns (user OK 2026-12-12);
+pool-backed unit and skill sounds bypass them, leaving only the unified 32/512 voice pool and each bank's official
+`maxSoundAllowed` / `popOldest`. Decoding and
 delayed requests reserve no playing slots: admission and takeover happen only when the file's delay has elapsed
 after decoding, on the audio clock (a suspended context does not consume that delay). This keeps a sustained stream
 audible even when attacks arrive faster than the delay; Chen's official attack bank has cap 2, takeover and delay 0.6 s.

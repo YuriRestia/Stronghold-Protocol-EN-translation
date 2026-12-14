@@ -117,7 +117,14 @@ function localFeed(speed) {
   // motion shows the same poses and effect frames as a step through the same ticks (Dev 129's finding 6)
   sb.view?.setLocalFeed({ on: true, speed, oneClock: true });
   // timed sounds (audio.js _battleRate) follow the battle's playback rate, as the match screen (game.js setBattleView)
-  audio.setBattleView?.({ rate: () => sb.view?.timeScale?.() ?? 1 });
+  audio.setBattleView?.({
+    pos: (id) => {
+      const t = snapUnits.get(id);
+      return t ? { x: t[1], y: t[2] } : null;
+    },
+    pan: (x, y) => sb.view?.panAt?.(x, y) ?? 0,
+    rate: () => sb.view?.timeScale?.() ?? 1,
+  });
   const interp = sb.view?.debug?.interp;
   if (!LOOKAHEAD || !interp) return;
   interp.delay = LOOKAHEAD === 'off' ? 0.034 : Math.max(0.034, LOOKAHEAD / (Number(speed) > 0 ? Number(speed) : 2));
@@ -1140,6 +1147,7 @@ async function main() {
     paused = !!on && inBattle();
     if (runner) runner.setPaused(paused);
     view.setFrozen?.(paused);
+    audio.setBattlePaused?.(paused);
     renderControls();
   };
   // ---- the boss field's camera (the match's ‹ › pill, battle/observe.js layerCamera): own half / whole field / partner's
@@ -1479,6 +1487,7 @@ async function main() {
     sb.runner = runner;
     paused = false;
     view.setFrozen?.(false);
+    audio.setBattlePaused?.(false);
     battleOver = false;
     setFightButton();
     $('fight').disabled = true;   // (until the battle has started)
@@ -1496,10 +1505,12 @@ async function main() {
       runner.setPaused(true);
       paused = true;
       view.setFrozen?.(true);
+      audio.setBattlePaused?.(true);
     } else if (startPaused) {
       runner.setPaused(true);
       paused = true;
       view.setFrozen?.(false);
+      audio.setBattlePaused?.(true);
     }
     tlSetup(spec);
     tl.snapTick = null;
