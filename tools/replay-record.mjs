@@ -36,8 +36,16 @@ import { Match } from '../server/match/Match.js';
 import { VirtualScheduler } from '../server/match/scheduler.js';
 import { getData } from '../server/data.js';
 import { createRng, deriveSeed } from '../server/sim/rng.js';
+import { buildBattleSpec, createBattleFromSpec } from '../server/sim/spec.js';
+import { TICK } from '../server/sim/constants.js';
+import { DataSource } from '../server/sim/simdata.js';
+import { SharedBossPool, CreditPool } from '../server/match/finalAssault.js';
+import { bossRiskConfig } from '../server/sim/bossRisk.js';
+import { CC } from '../shared/ruleData.js';
+import { morphBattleOpt } from '../shared/plugins/rules.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
 
 /** A record file (`.json` or `.json.gz`). */
 export function readRecord(file) {
@@ -72,7 +80,7 @@ const refused = (res) => res && typeof res === 'object' && res.error;
  * @param {any} rec a record (readRecord)
  * @param {{ until?: number, bot?: string|null, botNative?: boolean, data?: any, maxSteps?: number }} [opts]
  */
-export function replayRecord(rec, { until = Infinity, bot = null, botNative = false, reseed = null, data = null, maxSteps = 5e6 } = {}) {
+export function replayRecord(rec, { until = Infinity, bot = null, botNative = false, reseed = null, data = null, maxSteps = 5e6, onBattle = null } = {}) {
   const sched = new VirtualScheduler();
   const pid = (s) => `p_${Number(String(s).slice(1))}`;
   const seats = rec.seats.map((s) => ({
@@ -89,6 +97,13 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
     clientCombat: false, botStrategy: bot || 'legacy', botStrategySeats: {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
+  if (typeof onBattle === 'function') {
+    const origNewBattle = m.newBattle.bind(m);
+    m.newBattle = (opts, meta) => {
+      if (!meta?.preview && opts) onBattle(opts, m);
+      return origNewBattle(opts, meta);
+    };
+  }
   const P = (s) => m.players.get(pid(s));
   // the round's normal battles: checked against the record once the round has settled
   const recBattles = new Map();
@@ -257,6 +272,347 @@ export function reseedMatch(m, seed) {
   m.seed = (Number(seed) >>> 0) || 1;
   for (const k of ['Shop', 'Waves', 'Draft', 'Bots', 'Meta']) m[`rng${k}`] = createRng(deriveSeed(m.seed, `reseed:${k.toLowerCase()}`));
   m.reseeded = m.seed;
+}
+
+const isGzipBuf = (b) => b && b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b;
+
+/**
+ * Parse a match record payload supplied as an object, JSON string, Buffer/Uint8Array (raw JSON or `.json.gz`),
+ * or `{ content, contentBase64, gzip }`. Caps decoded size at MAX_PAYLOAD_BYTES.
+ */
+export function parseRecordPayload(input, { maxBytes = MAX_PAYLOAD_BYTES } = {}) {
+  let rec = input;
+  if (rec == null) throw new TypeError('Record payload is required');
+  if (typeof Buffer !== 'undefined' && (Buffer.isBuffer(rec) || rec instanceof Uint8Array)) {
+    if (rec.byteLength > maxBytes) throw new RangeError(`Record exceeds ${Math.round(maxBytes / 1024 / 1024)} MB limit`);
+    const buf = isGzipBuf(rec) ? zlib.gunzipSync(rec, { maxOutputLength: maxBytes }) : Buffer.from(rec);
+    rec = JSON.parse(buf.toString('utf8'));
+  } else if (typeof rec === 'string') {
+    if (Buffer.byteLength(rec, 'utf8') > maxBytes) throw new RangeError(`Record exceeds ${Math.round(maxBytes / 1024 / 1024)} MB limit`);
+    rec = JSON.parse(rec);
+  } else if (typeof rec === 'object' && !Array.isArray(rec)) {
+    if (typeof rec.contentBase64 === 'string') {
+      const raw = Buffer.from(rec.contentBase64, 'base64');
+      if (raw.byteLength > maxBytes) throw new RangeError(`Record exceeds ${Math.round(maxBytes / 1024 / 1024)} MB limit`);
+      const buf = rec.gzip || isGzipBuf(raw) ? zlib.gunzipSync(raw, { maxOutputLength: maxBytes }) : raw;
+      rec = JSON.parse(buf.toString('utf8'));
+    } else if (typeof rec.content === 'string') {
+      if (Buffer.byteLength(rec.content, 'utf8') > maxBytes) throw new RangeError(`Record exceeds ${Math.round(maxBytes / 1024 / 1024)} MB limit`);
+      rec = JSON.parse(rec.content);
+    }
+  }
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) throw new TypeError('Invalid match record JSON object');
+  if (!Array.isArray(rec.seats) && !Array.isArray(rec.battles)) throw new TypeError('Match record missing seats/battles');
+  return rec;
+}
+
+/** Map synthetic replay IDs `p_0` -> `s0` cleanly so reconstructed specs match finished records. */
+function anonymizeSpecPlayerIds(spec) {
+  const mapPid = (id) => {
+    if (typeof id !== 'string') return id;
+    const m = /^p_(\d+)$/.exec(id);
+    return m ? `s${m[1]}` : id;
+  };
+  const copy = structuredClone(spec);
+  for (const p of copy.players || []) {
+    if (p.playerId) p.playerId = mapPid(p.playerId);
+    if (typeof p.name === 'string') p.name = mapPid(p.name);
+  }
+  for (const sp of copy.spawns || []) {
+    if (sp.ownerPlayerId) sp.ownerPlayerId = mapPid(sp.ownerPlayerId);
+    if (sp.sourcePlayerId) sp.sourcePlayerId = mapPid(sp.sourcePlayerId);
+  }
+  return copy;
+}
+
+/**
+ * Reconstruct battle specs up through `untilRound` for compact action-only records lacking `rec.battles[].spec`.
+ */
+export function captureRecordBattles(rec, { untilRound = Infinity, data = null } = {}) {
+  const quiet = { info() {}, debug() {}, warn() {}, error() {} };
+  const raw = data ?? getData({ log: quiet });
+  const captured = [];
+  const roundStop = Number.isFinite(untilRound) ? untilRound + 1 : Infinity;
+  replayRecord(rec, {
+    until: roundStop,
+    data: raw,
+    onBattle(opts, m) {
+      const boss = opts.kind === 'boss' || opts.kind === 'hidden'
+        ? (opts.sharedBoss ? { poolHp: opts.sharedBoss.hp, poolMax: opts.sharedBoss.maxHp } : opts.boss ?? null)
+        : null;
+      const spec = buildBattleSpec({
+        ...opts,
+        ...morphBattleOpt(m.rules),
+        battleId: `rec_${opts.round}_${opts.fieldId || captured.length}`,
+        fieldId: opts.fieldId || `f${captured.length}`,
+        content: m.battleContent || 'full',
+        boss,
+        cs: m.cs ?? null,
+        vs: m.vs ?? null,
+        version: raw.config?.version?.id ?? null,
+      });
+      if (opts.sharedBoss && typeof opts.sharedBoss.riskView === 'function' && spec.boss) {
+        const rv = opts.sharedBoss.riskView();
+        if (rv) spec.boss.risk = rv;
+      }
+      captured.push({
+        r: opts.round,
+        kind: opts.kind,
+        field: spec.fieldId,
+        spec: anonymizeSpecPlayerIds(spec),
+        synthetic: false,
+      });
+    },
+  });
+  return captured;
+}
+
+/**
+ * Summarize rounds, fields, seats, rules, and modes inside a match record for the Sandbox replay picker.
+ */
+export function inspectRecord(rec) {
+  const parsed = parseRecordPayload(rec);
+  const battles = Array.isArray(parsed.battles) ? parsed.battles : [];
+  const byRound = new Map();
+  const ensureRound = (r) => {
+    let row = byRound.get(r);
+    if (!row) {
+      row = { r, kinds: new Set(), stageId: null, bossId: null, fields: [], reconstructable: false };
+      byRound.set(r, row);
+    }
+    return row;
+  };
+  for (const b of battles) {
+    if (!b || !Number.isInteger(b.r)) continue;
+    const row = ensureRound(b.r);
+    if (b.kind) row.kinds.add(b.kind);
+    const sp = b.spec;
+    if (sp && !row.stageId && sp.stageId) row.stageId = sp.stageId;
+    if (sp && !row.bossId && sp.bossId) row.bossId = sp.bossId;
+    row.fields.push({
+      field: b.field ?? sp?.fieldId ?? `f${row.fields.length}`,
+      kind: b.kind ?? sp?.kind ?? 'normal',
+      stageId: sp?.stageId ?? null,
+      bossId: sp?.bossId ?? null,
+      players: (sp?.players || []).map((p) => p.playerId),
+      unitCount: (sp?.players || []).reduce((n, p) => n + (Array.isArray(p.units) ? p.units.length : 0), 0),
+      boss: sp?.boss ? { poolHp: sp.boss.poolHp, poolMax: sp.boss.poolMax } : null,
+      digest: b.digest ?? null,
+      hasSpec: !!(sp && typeof sp === 'object'),
+      synthetic: !!b.synthetic,
+    });
+  }
+  if (byRound.size === 0 && Array.isArray(parsed.rounds)) {
+    for (const r of parsed.rounds) {
+      if (!r || !Number.isInteger(r.r)) continue;
+      const row = ensureRound(r.r);
+      row.reconstructable = true;
+      const kind = r.r === parsed.bossRound ? 'boss' : r.r === parsed.hiddenRound ? 'hidden' : 'normal';
+      row.kinds.add(kind);
+      const seatIds = Object.keys(r.seats || {});
+      for (const s of seatIds) {
+        row.fields.push({
+          field: kind === 'boss' || kind === 'hidden' ? 'b1' : `p_${s}`,
+          kind,
+          stageId: null,
+          bossId: null,
+          players: [s],
+          unitCount: Array.isArray(r.seats[s]?.units) ? r.seats[s].units.length : 0,
+          boss: null,
+          digest: null,
+          hasSpec: false,
+          synthetic: false,
+          reconstructable: true,
+        });
+      }
+    }
+  }
+  const rounds = [...byRound.values()]
+    .sort((a, b) => a.r - b.r)
+    .map((row) => ({ ...row, kinds: [...row.kinds] }));
+  return {
+    v: parsed.v ?? 1,
+    mode: parsed.mode ?? null,
+    difficulty: parsed.difficulty ?? null,
+    modeId: parsed.modeId ?? null,
+    seed: parsed.seed ?? null,
+    bossRound: parsed.bossRound ?? null,
+    hiddenRound: parsed.hiddenRound ?? null,
+    rules: parsed.rules ?? null,
+    lobbyRules: parsed.lobbyRules ?? null,
+    seats: (parsed.seats || []).map((s) => ({
+      seat: s.seat,
+      human: !!s.human,
+      band: s.band ?? null,
+      roundsPassed: s.roundsPassed ?? 0,
+      left: !!s.left,
+    })),
+    result: parsed.result ?? null,
+    rounds,
+    battleCount: battles.length,
+    needsReconstruction: battles.every((b) => !b?.spec),
+  };
+}
+
+/**
+ * Headlessly simulate all boss/hidden fields of one round sharing one SharedBossPool so the target field receives
+ * exact tick-by-tick cross-field damage deltas and CC Risk state transitions for LocalBossPool playback.
+ */
+export function simulateMultiFieldBossPool(entries, targetField, { data = null, maxSeconds = 420 } = {}) {
+  const list = (entries || []).filter((e) => e && e.spec);
+  if (!list.length) return [];
+  const target = list.find((e) => e.field === targetField) || list[0];
+  const bossMeta = target.spec.boss;
+  if (!bossMeta || !(Number(bossMeta.poolMax) > 0)) return [];
+  const quiet = { info() {}, debug() {}, warn() {}, error() {} };
+  const ds = data instanceof DataSource ? data : new DataSource(data ?? getData({ log: quiet }), null);
+  const rules = target.spec.flags?.rules || {};
+  let simTime = 0;
+  let lockReleaseAt = null;
+  const pool = new SharedBossPool(Number(bossMeta.poolMax), {
+    risk: bossRiskConfig(rules),
+    onRisk(changes) {
+      if (Array.isArray(changes) && changes.includes('inv') && lockReleaseAt == null) {
+        lockReleaseAt = simTime + CC.lockout.seconds;
+      }
+    },
+  });
+  if (Number.isFinite(bossMeta.poolHp) && bossMeta.poolHp >= 0 && bossMeta.poolHp < pool.maxHp) {
+    const preDmg = pool.maxHp - bossMeta.poolHp;
+    if (preDmg > 0) pool.damage('_pre', preDmg, 'true');
+  }
+  const fields = list.map((e) => {
+    const credit = new CreditPool(pool);
+    const battle = createBattleFromSpec(e.spec, ds, { sharedBoss: credit });
+    return { field: e.field, spec: e.spec, credit, battle };
+  });
+  const targetEntry = fields.find((f) => f.field === target.field) || fields[0];
+  const frames = [];
+  let prevKey = '';
+  const pushFrame = (tick) => {
+    const hp = Math.max(0, Math.round(pool.hp));
+    const targetAcked = Math.round(targetEntry.credit.cum);
+    let siblingCum = 0;
+    for (const f of fields) if (f !== targetEntry) siblingCum += f.credit.cum;
+    siblingCum = Math.round(siblingCum);
+    const risk = pool.risk ? pool.riskView() : null;
+    const key = `${hp}|${targetAcked}|${siblingCum}|${risk ? `${risk.res}:${risk.def}:${risk.inv}:${risk.hold}:${risk.floor}` : ''}`;
+    if (tick > 0 && key === prevKey) return;
+    prevKey = key;
+    frames.push({
+      tick,
+      t: Number(simTime.toFixed(4)),
+      hp,
+      max: Math.round(pool.maxHp),
+      targetAcked,
+      siblingCum,
+      ...(risk ? { risk } : {}),
+    });
+  };
+  pushFrame(0);
+  const maxTicks = Math.max(1, Math.ceil(maxSeconds / TICK));
+  for (let tick = 1; tick <= maxTicks; tick++) {
+    let anyAlive = false;
+    for (const f of fields) {
+      if (!f.battle.finished) {
+        f.battle.step();
+        if (!f.battle.finished) anyAlive = true;
+      }
+    }
+    simTime = tick * TICK;
+    if (lockReleaseAt != null && simTime >= lockReleaseAt) {
+      lockReleaseAt = null;
+      pool.releaseLock();
+    }
+    pushFrame(tick);
+    if (!anyAlive || pool.hp <= 0) break;
+  }
+  return frames;
+}
+
+/** Convert an extracted BattleSpec into Sandbox manual UI hydration state. */
+export function buildReplayHydrateState(spec, rec = null, targetField = null) {
+  const s = spec || {};
+  const players = (s.players || []).map((p) => ({
+    playerId: p.playerId,
+    name: p.name ?? p.playerId,
+    side: p.side ?? 'L',
+    colOffset: Number(p.colOffset) || 0,
+    rowOffset: Number(p.rowOffset) || 0,
+    coords: p.coords ?? 'board',
+    bandId: p.bandId ?? null,
+    bandProgress: p.bandProgress ?? null,
+    feverCarry: Number(p.feverCarry) || 0,
+    lpForBoss: Number.isFinite(p.lpForBoss) ? p.lpForBoss : null,
+    playerEffects: Array.isArray(p.playerEffects) ? structuredClone(p.playerEffects) : [],
+    deviceOverrides: p.deviceOverrides && typeof p.deviceOverrides === 'object' ? { ...p.deviceOverrides } : {},
+    bonds: p.bonds && typeof p.bonds === 'object' ? structuredClone(p.bonds) : {},
+    units: (p.units || []).map((u) => ({ ...u })),
+  }));
+  return {
+    modeId: s.modeId ?? rec?.modeId ?? null,
+    difficulty: rec?.difficulty ?? null,
+    round: s.round ?? null,
+    kind: s.kind ?? 'normal',
+    seed: s.seed ?? rec?.seed ?? 1,
+    stageId: s.stageId ?? null,
+    bossId: s.bossId ?? null,
+    waveId: s.waveId ?? null,
+    rect: s.rect ? { ...s.rect } : null,
+    fieldId: targetField ?? s.fieldId ?? null,
+    morphPairing: s.morphPairing ?? null,
+    rules: structuredClone(s.flags?.rules || rec?.lobbyRules || rec?.rules || {}),
+    lobbyRules: structuredClone(rec?.lobbyRules || {}),
+    flags: structuredClone(s.flags || {}),
+    boss: s.boss ? { ...s.boss } : null,
+    players,
+  };
+}
+
+/**
+ * Extract one battle's verbatim BattleSpec (reconstructing from actions when `rec.battles` lacks specs) and, for
+ * multiplayer boss/hidden rounds with sibling fields, simulate all fields together for exact LocalBossPool playback.
+ */
+export function extractRecordBattle(rec, { round = null, field = null, seat = null, simulateSiblings = true, data = null } = {}) {
+  const parsed = parseRecordPayload(rec);
+  const quiet = { info() {}, debug() {}, warn() {}, error() {} };
+  const gd = data ?? getData({ log: quiet });
+  let battles = (Array.isArray(parsed.battles) ? parsed.battles : []).filter((b) => b && b.spec);
+  if (!battles.length) {
+    battles = captureRecordBattles(parsed, { untilRound: round != null ? Number(round) : Infinity, data: gd });
+  }
+  if (!battles.length) throw new Error('Match record contains no battles to extract');
+  const wantedRound = round != null ? Number(round) : battles[battles.length - 1].r;
+  const inRound = battles.filter((b) => b.r === wantedRound);
+  if (!inRound.length) throw new Error(`Round ${wantedRound} not found in match record`);
+  let target = null;
+  if (field != null) target = inRound.find((b) => (b.field ?? b.spec?.fieldId) === field) || null;
+  if (!target && seat != null) {
+    target = inRound.find((b) => (b.spec?.players || []).some((p) => p.playerId === seat)) || null;
+  }
+  if (!target) target = inRound[0];
+  const targetField = target.field ?? target.spec?.fieldId ?? 'f0';
+  const siblings = inRound.filter((b) => b !== target && b.kind === target.kind);
+  let poolFrames = [];
+  if (simulateSiblings && (target.kind === 'boss' || target.kind === 'hidden') && siblings.length > 0) {
+    const entries = [target, ...siblings].map((b) => ({ field: b.field ?? b.spec?.fieldId, spec: b.spec }));
+    poolFrames = simulateMultiFieldBossPool(entries, targetField, { data: gd });
+  }
+  return {
+    ok: true,
+    round: target.r,
+    field: targetField,
+    kind: target.kind ?? target.spec?.kind ?? 'normal',
+    digest: target.digest ?? null,
+    spec: structuredClone(target.spec),
+    siblings: siblings.map((b) => ({
+      field: b.field ?? b.spec?.fieldId,
+      players: (b.spec?.players || []).map((p) => p.playerId),
+      digest: b.digest ?? null,
+    })),
+    poolFrames,
+    hydrate: buildReplayHydrateState(target.spec, parsed, targetField),
+  };
 }
 
 async function main() {

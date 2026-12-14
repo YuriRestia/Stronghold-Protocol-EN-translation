@@ -74,7 +74,7 @@ import { data } from '../js/data.js';
 import { assets } from '../js/assets.js';
 import { genUrl } from '../js/gen.js';
 import { createBattleRunner } from '../js/battle/runner.js';
-import { deployMap, indexPieces } from '../js/ui/gameLogic/placement.js';
+import { deployMap, effectiveStage, indexPieces } from '../js/ui/gameLogic/placement.js';
 import { resolveDetail } from '../js/ui/detailPanel.js';
 import { layerCamera } from '../js/battle/observe.js';
 import { previewGrid, rangeTiles } from '../js/ui/facing.js';
@@ -96,6 +96,7 @@ import { isOutfitOf } from '../../shared/outfits.js';
 import { diySlotIds, diySlot, diyPool, diyRecord, isPrototypePick, lockedSelection } from '../../shared/diy.js';
 import * as W from './sandbox-waves.js';
 import * as V from './sandbox-variants.js';
+import * as SM from './sandbox-match.js';
 import { renderOverlay, operatorGroups, itemGroups, HoldControls } from './sandbox-ui.js';
 import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
@@ -304,8 +305,12 @@ async function main() {
   if (!allRounds.length) throw new Error('No enemy waves found: public/dev/sandbox/index.json lists no normal battle (node tools/capture-specs.mjs --stages --out public/dev/sandbox).');
   // the map: &map=, else the one of a preset named by &enemies=, else the default wave's
   let presets = W.loadPresets();
-  // (the maps of the game version in effect: a capture of a map it does not have is not offered)
-  const maps = W.mapsOf(allRounds, (data.list('stages') || []).map((s) => s.id)).filter((id) => data.lookup('stages', id));
+  // (the maps of the game version in effect: captured maps first, then remaining battle stages for Live Wave Generator)
+  const capMaps = W.mapsOf(allRounds, (data.list('stages') || []).map((s) => s.id)).filter((id) => data.lookup('stages', id));
+  const extraMaps = (data.list('stages') || [])
+    .map((s) => s?.id)
+    .filter((id) => id && !capMaps.includes(id) && !/escaped/.test(id) && data.lookup('stages', id));
+  const maps = [...capMaps, ...extraMaps];
   const presetOf = (id) => (String(id || '').startsWith(W.PRESET_PREFIX) ? presets.find((p) => W.PRESET_PREFIX + p.name === id) : null);
   const want = q.get('enemies') || W.DEFAULT_WAVE;
   const mapId = [q.get('map'), presetOf(want)?.stageId ?? (presetOf(want) ? W.LEGACY_STAGE : null), W.DEFAULT_MAP].find((m) => m && maps.includes(m)) || maps[0];
@@ -318,31 +323,97 @@ async function main() {
   const DUMMY_WAVE = '__dummy__';
   const mapPresets = () => presets.filter((p) => (p.stageId || W.LEGACY_STAGE) === mapId);
   const fillWaveSelect = () => {
+    const liveOpts = [...templates.entries()].filter(([k]) => k.startsWith('live:') || k.startsWith('replay:'))
+      .map(([k, tpl]) => new Option(tpl?.title || k, k));
     $('enemies').replaceChildren(
       ...rounds.filter((s) => templates.get(s.name)).map((s) => new Option(W.waveTitle(s), s.name)),
+      ...liveOpts,
       new Option('Empty wave (add enemies below)', W.EMPTY),
       new Option('Quick Dummy (punching bag)', DUMMY_WAVE),
       ...mapPresets().map((p) => new Option(`Preset: ${p.name}`, W.PRESET_PREFIX + p.name)),
     );
   };
   fillWaveSelect();
-  // the wave variants (sandbox-variants.js): a round's enemies for one enemy type, built by the match's own generator
-  // (server/match/waves.js and gamedata.js, served at /match/ for the host's bot Worker) on the version's data
+  // the wave variants (sandbox-variants.js) + real-match spec/boss/risk kits
   const VARIANT_FILES = ['config', 'chess', 'tokens', 'items', 'enemies', 'stages', 'bonds', 'backups', 'garrisons', 'effects', 'bands', 'waves', 'bosses', 'choices', 'factions'];
-  const variantKit = await Promise.all([import(genUrl('/match/waves.js')), import(genUrl('/match/gamedata.js')), import(genUrl('/sim/rng.js'))])
-    .then(([waves, { GameData }, rng]) => {
-      const raw = seasonSim ? seasonSim.data : Object.fromEntries(VARIANT_FILES.map((n) => [n, data.getRaw(n)]));
-      const modeId = [...templates.values()].find(Boolean)?.spec?.modeId;
-      return { waves, rng, gd: new GameData(raw, modeId) };
-    })
-    .catch((e) => { console.warn('[sandbox] no wave variants: rounds keep their captured enemies', e); return null; });
+  const [variantKit, simExtras] = await Promise.all([
+    Promise.all([import(genUrl('/match/waves.js')), import(genUrl('/match/gamedata.js')), import(genUrl('/sim/rng.js'))])
+      .then(([waves, { GameData }, rng]) => {
+        const raw = seasonSim ? seasonSim.data : Object.fromEntries(VARIANT_FILES.map((n) => [n, data.getRaw(n)]));
+        const modeId = [...templates.values()].find(Boolean)?.spec?.modeId || 'mode_multi_hard';
+        return { waves, rng, GameData, raw, gd: new GameData(raw, modeId) };
+      })
+      .catch((e) => { console.warn('[sandbox] no wave variants: rounds keep their captured enemies', e); return null; }),
+    Promise.all([import(genUrl('/sim/spec.js')), import(genUrl('/sim/bossRisk.js')), import(genUrl('/match/finalAssault.js'))])
+      .then(([specMod, bossRiskMod, faMod]) => ({
+        buildBattleSpec: specMod.buildBattleSpec,
+        bossRiskConfig: bossRiskMod.bossRiskConfig,
+        initialRiskView: bossRiskMod.initialRiskView,
+        bossPoolHp: faMod.bossPoolHp,
+      }))
+      .catch((e) => { console.warn('[sandbox] real-match spec helpers failed to load', e); return null; }),
+  ]);
+  // Ensure every playable stage (including maps without captured index entries) has at least one fallback live template
+  if (![...templates.values()].some(Boolean) && variantKit) {
+    const defLive = W.generateLiveWave(variantKit.waves, variantKit.gd, variantKit.rng.createRng(12345), {
+      modeId: q.get('mode') || 'mode_multi_abyss', round: Number(q.get('round')) || 5, kind: q.get('kind') || 'normal', stageId: mapId,
+    });
+    const key = `live:${defLive.modeId}:r${defLive.round}:${defLive.kind}:12345`;
+    templates.set(key, defLive);
+    fillWaveSelect();
+  }
+  const intRange = (v, lo, hi, fb) => {
+    if (v == null || v === '') return fb;
+    const n = Math.trunc(Number(v));
+    return Number.isFinite(n) && n >= lo && n <= hi ? n : fb;
+  };
+  const rmState = {
+    modeId: q.get('mode') || 'mode_multi_abyss',
+    round: intRange(q.get('round'), 1, 16, 5),
+    kind: W.WAVE_KINDS.has(q.get('kind')) ? q.get('kind') : 'normal',
+    seed: (Number(q.get('seed')) >>> 0) || 12345,
+    bossId: q.get('boss') || 'boss_1',
+    defPotential: intRange(q.get('dpot'), 1, 6, SM.SANDBOX_POTENTIAL_DEFAULT),
+    defCultivate: intRange(q.get('dcult'), 0, 3, SM.SANDBOX_CULTIVATE_DEFAULT),
+    bandId: q.get('band') || '',
+    bandProgressCfg: { current: 0, total: 0, roundCurrent: 0, roundTotal: 0 },
+    oneForAll: q.get('ofa') === '1',
+    playerEffects: [],
+    manualDeviceOverrides: {},
+    rules: SM.normalizeRules({}),
+    morphPlus: q.get('morph') === '1',
+    bossAlive: intRange(q.get('alive'), 1, 8, 4),
+    bossLp: intRange(q.get('lp'), 1, 999, 40),
+    bossPatriotSkipped: false,
+    uniteHelperCount: 2,
+    uniteFeverCarry: 0,
+    leftHelperBoard: [],
+    partnerBoard: [],
+    editBoardTarget: 'main',
+    leakedEnemies: [],
+    grandAlliance: q.get('ga') === '1',
+    grandAllianceRelay: 1,
+    bossPartnerOn: false,
+    replay: null,
+  };
+  const liveGameData = (modeId = rmState.modeId, rules = rmState.rules) => {
+    if (!variantKit) return null;
+    const baseRaw = variantKit.raw;
+    const patched = SM.rulesChangeData(rules) ? { ...baseRaw, ...SM.ruleDataPatch(baseRaw, rules) } : baseRaw;
+    return new variantKit.GameData(patched, modeId);
+  };
   /** The chosen variant (&variant=<enemy type>, &lead=<its entry's enemy key>; '' = the captured round's own pick). */
   let variant = { type: q.get('variant') || V.OFFICIAL, entry: q.get('lead') || '' };
-  /** The variants the captured round `template` can draw (none for a preset or the empty wave, or without the generator). */
-  const variantsOf = (template, isRound) => (isRound && variantKit ? V.variantList(variantKit.waves, variantKit.gd, template.spec.round) : []);
-  const firstRound = templates.get(W.DEFAULT_WAVE) ? W.DEFAULT_WAVE : rounds.find((s) => templates.get(s.name))?.name;
+  /** The variants the captured round `template` can draw (none for a preset, unite, or without the generator). */
+  const variantsOf = (template, isRound) => (isRound && template?.kind !== 'unite' && variantKit ? V.variantList(variantKit.waves, variantKit.gd, template.spec.round) : []);
+  const firstRound = templates.get(W.DEFAULT_WAVE) ? W.DEFAULT_WAVE : (rounds.find((s) => templates.get(s.name))?.name || [...templates.keys()][0]);
   const onBoss = (t) => W.BOSS_KINDS.has(t?.kind);
-  const catalogueOf = (t) => W.routeCatalogue([...templates.values()].filter((x) => onBoss(x) === onBoss(t)), t.spec.stageId);
+  const catalogueOf = (t) => {
+    const base = [...templates.values(), ...(t ? [t] : [])].filter((x) => x && onBoss(x) === onBoss(t) && (x.kind === 'unite') === (t?.kind === 'unite'));
+    const list = W.routeCatalogue(base, t.spec.stageId);
+    if (list.length) return list;
+    return (t?.spec?.routes || []).map((route, i) => ({ route, gate: route.start || [0, 0], index: i }));
+  };
   const modeIdForFoes = templates.get(firstRound)?.spec?.modeId;
   const foes = W.enemyPool(data.list('enemies'), modeIdForFoes);
   const findDummyEnemy = () => {
@@ -423,11 +494,13 @@ async function main() {
   let goAt = parseAt(q.get('at'));
   $('note-ours').checked = q.get('notes') === 'ours';
 
-  const stage = data.lookup('stages', template.spec.stageId);
-  // the deploy field of a wave: the normal board, or the own (left) half of the boss field (Final Assault / Hidden Core)
+  const activeDevOverrides = () => SM.mergedDeviceOverrides(rmState.manualDeviceOverrides, rmState.playerEffects, data.getRaw('effects'));
+  let baseStage = data.lookup('stages', template.spec.stageId);
+  let stage = effectiveStage(baseStage, { deviceOverrides: activeDevOverrides() });
+  // the deploy field of a wave: the normal/unite board, or the own (left) half of the boss field (Final Assault / Hidden Core)
   const fieldOf = (t) => (onBoss(t) ? 'bossL' : 'normal');
-  let tiles = deployMap(stage, { field: fieldOf(template) });   // 'r,c' (board) → 'melee' | 'ranged'
-  const myId = template.spec.players[0]?.playerId ?? null;
+  let tiles = deployMap(stage, { field: fieldOf(template), deviceOverrides: activeDevOverrides() });   // 'r,c' (board) → 'melee' | 'ranged'
+  let myId = template.spec.players?.[0]?.playerId ?? 'sandbox';
 
   // the wave editor
   // (the routes of the waves fought on the same field: the boss field's routes are not the normal one's)
@@ -643,6 +716,12 @@ async function main() {
     p.set('enemies', $('enemies').value);
     if (variant.type) p.set('variant', variant.type); else p.delete('variant');
     if (variant.type && variant.entry) p.set('lead', variant.entry); else p.delete('lead');
+    if (rmState.defPotential !== SM.SANDBOX_POTENTIAL_DEFAULT) p.set('dpot', String(rmState.defPotential)); else p.delete('dpot');
+    if (rmState.defCultivate !== SM.SANDBOX_CULTIVATE_DEFAULT) p.set('dcult', String(rmState.defCultivate)); else p.delete('dcult');
+    if (rmState.bandId) p.set('band', rmState.bandId); else p.delete('band');
+    if (rmState.morphPlus) p.set('morph', '1'); else p.delete('morph');
+    if (rmState.grandAlliance) p.set('ga', '1'); else p.delete('ga');
+    if (rmState.oneForAll) p.set('ofa', '1'); else p.delete('ofa');
     $('map-sum').textContent = `${t((season || versionById(DEFAULT_VERSION)).label)} · ${$('map').selectedOptions[0]?.text || ''} · ${$('enemies').selectedOptions[0]?.text || ''}${wave.pick ? ` · ${$('variant').selectedOptions[0]?.text || ''}` : ''}`;
     p.set('speed', String(speed));
     if (goAt != null) p.set('at', atText(goAt)); else p.delete('at');
@@ -692,7 +771,12 @@ async function main() {
     const pieceOf = (u) => {
       const id = u.diy ? `${u.chessId}~${u.diy.charId}` : u.chessId;
       if (u.diy) picks.set(id, recordOf(u));
-      return { kind: 'chess', id, items: (u.items || []).map((x) => ({ id: x })) };
+      return {
+        kind: 'chess',
+        id,
+        items: (u.items || []).map((x) => ({ id: x })),
+        ...(Array.isArray(u.grantedBonds) && u.grantedBonds.length ? { grantedBonds: u.grantedBonds } : null),
+      };
     };
     const slotOf = (id) => String(id).split('~');
     const gd = {
@@ -708,7 +792,7 @@ async function main() {
       bondIds,
       modeInactiveBonds: new Set(data.get('config')?.modes?.[template.spec.modeId]?.inactiveBondIds || []),
     };
-    const ps = { board: new Map(board.map((u) => [`${u.row},${u.col}`, pieceOf(u)])), hand: bench.map((u) => (u ? pieceOf(u) : null)), layers, bondCountBonus: bonus };
+    const ps = { board: new Map(board.map((u) => [`${u.row},${u.col}`, pieceOf(u)])), hand: bench.map((u) => (u ? pieceOf(u) : null)), layers, bondCountBonus: bonus, m: { rules: rmState.rules } };
     const bonds = BM.computeBonds(gd, ps);
     const off = BM.offBondCounts(gd, ps);
     // (the strip's list: m.private.bonds' shape — thresholds / countsHand, the mode-off bonds last)
@@ -1017,12 +1101,21 @@ async function main() {
       forms = [{ key: '0', label: 'Normal', level: 'normal', on: !c?.isGolden, disabled: false }, { key: '1', label: 'Elite', level: 'elite', on: !!c?.isGolden, disabled: !golden }];
     }
     const sk = skillsOf(u, rec).list.find((x) => x.index === u.skillIndex) || rec?.skill || null;
+    const bondOptions = bondIds.map((id) => ({ id, name: bondName(id) }));
+    const stackItems = (u.items || []).flatMap((itemId) => {
+      const r = data.lookup('items', itemId);
+      const buff = r?.buffs?.find((b) => b.key === 'sell_char_count_gain_equip_owner_bond' || b.key === 'sell_char_count_gain_equip_owner_original');
+      if (!buff) return [];
+      const total = Math.max(1, Math.trunc(Number(r?.params?.count) || 8));
+      const existing = Array.isArray(u.itemProgress) ? u.itemProgress.find((p) => p.id === itemId) : null;
+      return [{ id: itemId, name: nameOf(r), current: existing ? existing.current : 0, total: existing ? existing.total : total }];
+    });
     return {
       m, uid: ui.unit, key: entryKey(u), rec, charId: rec?.charId, outfit: u.skin || null, name: nameOf(rec), tab: ui.tab, form: c?.isGolden ? 'elite' : 'normal',
       dir: area === 'board' ? (u.dir || 'RIGHT') : null,
       canPinRange: area === 'board',
       rangePinned: area === 'board' && pinnedUids.has(u.uid),
-      sub: `T${c?.tier ?? '?'} · ${formLabel(c)}${u.diy ? ' · Custom Squad pick' : ''}`,
+      sub: `T${c?.tier ?? '?'} · ${formLabel(c)} · P${u.potential ?? rmState.defPotential} C${u.cultivate ?? rmState.defCultivate}${u.standIn ? ' · Stand-In' : ''}${u.diy ? ' · Custom Squad pick' : ''}`,
       where: area === 'board' ? `Board · row ${u.row}, col ${u.col}` : 'On the bench',
       bonds: (rec?.bonds || []).map((id) => ({ id, name: bondName(id), icon: bondIconUrl(m, id) })),
       forms, skill, module, outfits: outfitsOf(rec?.charId),
@@ -1030,6 +1123,14 @@ async function main() {
       slots: EQUIP_SLOTS, itemGroups: itemGroupList,
       sp: { value: u.sp, ...skillSpOf(sk) },
       hold: { cast: u.cast || null, infSp: !!u.infSp, infDur: !!u.infDur, infHp: !!u.infHp },
+      potential: u.potential ?? rmState.defPotential,
+      cultivate: u.cultivate ?? rmState.defCultivate,
+      standIn: !!u.standIn,
+      down: !!u.down,
+      hpPct: u.hpPct ?? 1,
+      grantedBonds: Array.isArray(u.grantedBonds) ? [...u.grantedBonds] : [],
+      bondOptions,
+      stackItems,
       anchor: { view, ...(area === 'board' ? { row: u.row, col: u.col } : { row: GEO.HAND_ROW, col: bench.indexOf(u) }) },
     };
   };
@@ -1108,6 +1209,31 @@ async function main() {
     },
     sp: (v) => { u.sp = v; sync(); renderUi(); },
     hold: (patch) => { Object.assign(u, patch); sync(); renderUi(); },
+    potential: (p) => { u.potential = p; if (rmState.replay) rmState.replay.dirty = true; changed(); },
+    cultivate: (c) => { u.cultivate = c; if (rmState.replay) rmState.replay.dirty = true; changed(); },
+    standIn: () => { u.standIn = !u.standIn; if (!u.standIn) delete u.standIn; if (rmState.replay) rmState.replay.dirty = true; changed(); },
+    down: () => { u.down = !u.down; if (!u.down) delete u.down; if (rmState.replay) rmState.replay.dirty = true; changed(); },
+    hpPct: (pct) => { u.hpPct = pct >= 1 ? undefined : pct; if (u.hpPct === undefined) delete u.hpPct; if (rmState.replay) rmState.replay.dirty = true; changed(); },
+    addGrantedBond: (bid) => {
+      if (!bid) return;
+      u.grantedBonds = Array.isArray(u.grantedBonds) ? [...new Set([...u.grantedBonds, bid])] : [bid];
+      if (rmState.replay) rmState.replay.dirty = true;
+      changed();
+    },
+    removeGrantedBond: (bid) => {
+      if (!Array.isArray(u.grantedBonds)) return;
+      u.grantedBonds = u.grantedBonds.filter((x) => x !== bid);
+      if (!u.grantedBonds.length) delete u.grantedBonds;
+      if (rmState.replay) rmState.replay.dirty = true;
+      changed();
+    },
+    itemProgress: (itemId, current, total) => {
+      const list = Array.isArray(u.itemProgress) ? u.itemProgress.filter((p) => p.id !== itemId) : [];
+      list.push({ id: itemId, current, total });
+      u.itemProgress = list;
+      if (rmState.replay) rmState.replay.dirty = true;
+      changed();
+    },
     addItem: () => openPicker({ kind: 'item', groups: itemGroupList, unitName: nameOf(recordOf(u)), onPick: (r) => equip(u, recordOf(u), r.id) }),
     unequip: (k) => { if (Number.isInteger(k)) { u.items.splice(k, 1); changed(); } },
   });
@@ -1369,7 +1495,7 @@ async function main() {
   $('reset-layout').onclick = resetAllPanels;
 
   const prep = () => {
-    if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; }
+    if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; sb.runner = null; }
     paused = false;
     view.setFrozen?.(false);
     audio.setBattlePaused?.(false);
@@ -1662,7 +1788,22 @@ async function main() {
   };
   view.on('pieceDrop', onDrop);
   view.on('pieceClick', onPieceClick);
-  view.on('tileClick', () => { if (ui.target || ui.unit != null) { ui.target = null; ui.unit = null; renderUi(); } });
+  view.on('tileClick', (ev) => {
+    if (!runner && !facing && $('dev-click-toggle')?.checked && ev && Number.isInteger(ev.row) && Number.isInteger(ev.col)) {
+      const stageRow = onBoss(template) ? ev.row - 7 : ev.row;
+      const hitDev = SM.stageDeviceCatalog(baseStage).find((d) => d.row === stageRow && d.col === ev.col);
+      if (hitDev) {
+        const curActive = Object.hasOwn(rmState.manualDeviceOverrides, hitDev.alias)
+          ? rmState.manualDeviceOverrides[hitDev.alias]
+          : hitDev.defaultActive;
+        rmState.manualDeviceOverrides[hitDev.alias] = !curActive;
+        applyStageOverrides();
+        status(`${hitDev.alias}: ${rmState.manualDeviceOverrides[hitDev.alias] ? 'ON' : 'OFF'}.`);
+        return;
+      }
+    }
+    if (ui.target || ui.unit != null) { ui.target = null; ui.unit = null; renderUi(); }
+  });
   // the plates hide while a piece is dragged (the match's underframe does)
   view.on('pieceDragStart', () => { dragging = true; renderUi(); });
   view.on('pieceDragEnd', () => { dragging = false; renderUi(); });
@@ -1675,9 +1816,16 @@ async function main() {
     if (facing) return;
     const was = fieldOf(template);
     ({ waveId, preset, template, wave } = waveOf(id));
+    myId = template.spec.players?.[0]?.playerId ?? 'sandbox';
+    if (template.spec.stageId && data.lookup('stages', template.spec.stageId)) {
+      baseStage = data.lookup('stages', template.spec.stageId);
+      if ($('map').value !== template.spec.stageId && maps.includes(template.spec.stageId)) $('map').value = template.spec.stageId;
+    }
+    stage = effectiveStage(baseStage, { deviceOverrides: activeDevOverrides() });
+    view.setStage(stage);
     let benched = 0;
-    if (fieldOf(template) !== was) {
-      tiles = deployMap(stage, { field: fieldOf(template) });
+    if (fieldOf(template) !== was || template.live || String(waveId).startsWith('replay:')) {
+      tiles = deployMap(stage, { field: fieldOf(template), deviceOverrides: activeDevOverrides() });
       catalogue = catalogueOf(template);
       fillRoutes();
       for (const u of board.filter((x) => !allows(recordOf(x), `${x.row},${x.col}`))) {
@@ -1696,6 +1844,8 @@ async function main() {
     fillVariants();
     sync();
     renderWave();
+    renderDevicesUi();
+    updateBossPoolReadout();
     prep();
     renderBonds();
   };
@@ -1786,54 +1936,144 @@ async function main() {
   const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false } = {}) => {
     if (facing) return;
     if (!(Number.isInteger(at) && at > 0)) at = null;
-    if (!board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
-    if (!wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; return; }
+    const useReplayVerbatim = !!(rmState.replay?.spec && !rmState.replay.dirty);
+    if (!useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
+    if (!useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; return; }
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } }
-    const spec = JSON.parse(JSON.stringify(template.spec));
-    spec.battleId = `sandbox.${Date.now()}`;
-    spec.routes = JSON.parse(JSON.stringify(wave.routes));
-    // a variant wave: its template and the template's enemy overrides (the version's own round template)
-    if (wave.pick) { spec.waveId = wave.waveId ?? spec.waveId; spec.enemyOverrides = JSON.parse(JSON.stringify(wave.overrides ?? {})); }
-    // (a boss field's spawns keep their owner: the partner's half has its own; added ones are ours)
-    const owners = new Set(spec.players.map((p) => p.playerId));
-    spec.spawns = wave.spawns.map((s) => ({ ...JSON.parse(JSON.stringify(s)), ownerPlayerId: owners.has(s.ownerPlayerId) ? s.ownerPlayerId : myId }));
-    // a boss field has no time limit (the leader's pool decides); a normal one ends a minute after the last spawn
-    spec.timeLimit = onBoss(template) ? template.spec.timeLimit : W.waveTimeLimit(wave);
-    const me = spec.players[0];
-    skinByUid.clear();
-    for (const u of board) if (u.skin) skinByUid.set(uidOf(u), u.skin);
-    // (sandbox-units.js: the module as the match sends it, the starting SP as the sim's carryState)
-    me.units = board.map((u) => battleUnit(u, uidOf(u), { golden: !!data.lookup('chess', u.chessId)?.isGolden }));
-    // (fork) &tokens: the placed summon pieces, owned by the board unit they name
-    for (const [i, t] of parseTokens(q.get('tokens')).entries()) {
-      const owner = board[t.owner];
-      if (owner) me.units.push({ uid: 900000 + i, kind: 'token', tokenId: t.tokenId, ownerUid: uidOf(owner), row: t.row, col: t.col, dir: t.dir });
+    const goldenSet = new Set(data.list('chess').filter((c) => c?.isGolden).map((c) => c.chessId));
+    const st = bondState();
+    const curBonds = st ? BM.bondSnapshot(st.bonds) : (template.spec.players?.[0]?.bonds || {});
+    const bandRec = rmState.bandId ? data.lookup('bands', rmState.bandId) : null;
+    const bandProgress = SM.buildBandProgress(rmState.bandId, rmState.bandProgressCfg, bandRec);
+    const devOverrides = activeDevOverrides();
+    const curEffects = rmState.playerEffects.map((e) => ({ ...e }));
+
+    let spec;
+    if (useReplayVerbatim) {
+      spec = JSON.parse(JSON.stringify(rmState.replay.spec));
+      spec.battleId = `sandbox.${Date.now()}`;
+      myId = spec.players?.[0]?.playerId ?? myId;
+      skinByUid.clear();
+      for (const u of board) if (u.skin) skinByUid.set(uidOf(u), u.skin);
+    } else if (simExtras?.buildBattleSpec && (template.live || template.kind === 'unite' || onBoss(template) || rmState.grandAlliance || rmState.oneForAll || rmState.bossPartnerOn || rmState.morphPlus || Object.keys(SM.rulesInForce(rmState.rules)).length || rmState.bandId || curEffects.length || Object.keys(devOverrides).length)) {
+      const battleGd = liveGameData(template.modeId || rmState.modeId, rmState.rules) || variantKit?.gd || null;
+      const specSpawns = wave.spawns.map((s) => ({ ...JSON.parse(JSON.stringify(s)), ownerPlayerId: s.ownerPlayerId || myId }));
+      const partnerUnits = rmState.bossPartnerOn && rmState.partnerBoard.length
+        ? rmState.partnerBoard
+        : (!template.live && onBoss(template) && template.spec.players?.[1]?.units?.length ? template.spec.players[1].units : null);
+      spec = SM.assembleRealMatchSpec({
+        buildBattleSpecFn: simExtras.buildBattleSpec,
+        gd: battleGd,
+        computeBondsFn: BM?.computeBonds || null,
+        bossPoolHpFn: simExtras.bossPoolHp,
+        bossRiskConfigFn: simExtras.bossRiskConfig,
+        initialRiskViewFn: simExtras.initialRiskView,
+        battleId: `sandbox.${Date.now()}`,
+        fieldId: template.spec.fieldId || 'sandbox',
+        kind: template.kind || 'normal',
+        modeId: template.modeId || template.spec.modeId || rmState.modeId,
+        round: template.round || template.spec.round || rmState.round,
+        seed: rmState.seed || template.spec.seed || 1,
+        stageId: stage?.id || template.spec.stageId,
+        bossId: template.bossId || template.spec.bossId || rmState.bossId,
+        waveId: wave.waveId ?? template.spec.waveId ?? null,
+        spawns: specSpawns,
+        routes: JSON.parse(JSON.stringify(wave.routes)),
+        enemyOverrides: JSON.parse(JSON.stringify(wave.pick ? (wave.overrides ?? {}) : (template.spec.enemyOverrides ?? {}))),
+        timeLimit: onBoss(template) ? null : W.waveTimeLimit(wave),
+        rules: rmState.rules,
+        me: {
+          playerId: myId,
+          name: 'Sandbox',
+          units: board,
+          bonds: curBonds,
+          bandId: rmState.bandId || null,
+          bandProgress,
+          playerEffects: curEffects,
+          deviceOverrides: devOverrides,
+          feverCarry: rmState.uniteFeverCarry,
+          lpForBoss: rmState.bossLp,
+        },
+        unite: {
+          helperCount: rmState.uniteHelperCount,
+          leftUnits: rmState.leftHelperBoard,
+          rightUnits: board,
+          feverCarry: rmState.uniteFeverCarry,
+        },
+        bossOpts: {
+          aliveCount: rmState.bossAlive,
+          lpForBoss: rmState.bossLp,
+          ccPatriotSkipped: rmState.bossPatriotSkipped,
+          partnerUnits,
+        },
+        grandAlliance: { enabled: rmState.grandAlliance, seats: rmState.grandAlliance ? 8 : 4, relayRound: rmState.grandAllianceRelay, helpers: rmState.grandAlliance ? Math.max(5, rmState.uniteHelperCount + 3) : rmState.uniteHelperCount },
+        oneForAll: { enabled: rmState.oneForAll, bandId: rmState.bandId },
+        morphPairing: rmState.morphPlus ? 'plus' : null,
+        defaultPotential: rmState.defPotential,
+        defaultCultivate: rmState.defCultivate,
+        goldenSet,
+      });
+      skinByUid.clear();
+      for (const u of board) if (u.skin) skinByUid.set(uidOf(u), u.skin);
+      for (const [i, t] of parseTokens(q.get('tokens')).entries()) {
+        const owner = board[t.owner];
+        if (owner) spec.players[0].units.push({ uid: 900000 + i, kind: 'token', tokenId: t.tokenId, ownerUid: uidOf(owner), row: t.row, col: t.col, dir: t.dir });
+      }
+      myId = spec.players?.[0]?.playerId ?? myId;
+    } else {
+      spec = JSON.parse(JSON.stringify(template.spec));
+      spec.battleId = `sandbox.${Date.now()}`;
+      spec.routes = JSON.parse(JSON.stringify(wave.routes));
+      if (wave.pick) { spec.waveId = wave.waveId ?? spec.waveId; spec.enemyOverrides = JSON.parse(JSON.stringify(wave.overrides ?? {})); }
+      const owners = new Set(spec.players.map((p) => p.playerId));
+      spec.spawns = wave.spawns.map((s) => ({ ...JSON.parse(JSON.stringify(s)), ownerPlayerId: owners.has(s.ownerPlayerId) ? s.ownerPlayerId : myId }));
+      spec.timeLimit = onBoss(template) ? template.spec.timeLimit : W.waveTimeLimit(wave);
+      const me = spec.players[0];
+      skinByUid.clear();
+      for (const u of board) if (u.skin) skinByUid.set(uidOf(u), u.skin);
+      me.units = board.map((u) => battleUnit(u, uidOf(u), { golden: !!data.lookup('chess', u.chessId)?.isGolden, defaultPotential: rmState.defPotential, defaultCultivate: rmState.defCultivate }));
+      for (const [i, t] of parseTokens(q.get('tokens')).entries()) {
+        const owner = board[t.owner];
+        if (owner) me.units.push({ uid: 900000 + i, kind: 'token', tokenId: t.tokenId, ownerUid: uidOf(owner), row: t.row, col: t.col, dir: t.dir });
+      }
+      if (st) me.bonds = BM.bondSnapshot(st.bonds);
+      else for (const b of Object.values(me.bonds || {})) { b.count = 0; b.active = false; b.tier = 0; b.layers = 0; }
+      me.bandId = rmState.bandId || me.bandId || null;
+      if (bandProgress) me.bandProgress = bandProgress;
+      me.playerEffects = curEffects;
+      if (Object.keys(devOverrides).length) me.deviceOverrides = devOverrides;
+      if (rmState.uniteFeverCarry > 0) me.feverCarry = rmState.uniteFeverCarry;
+      if (rmState.morphPlus || rmState.rules.isoPlus === 'plusplus') spec.morphPairing = 'plus';
+      spec.flags = { ...(spec.flags || {}), rules: rmState.rules };
     }
     ui.unit = null;
     try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
-    // the match's PlayerBattleInput.bonds (bondSnapshot); without the rules every bond is inactive
-    const st = bondState();
-    if (st) me.bonds = BM.bondSnapshot(st.bonds);
-    else for (const b of Object.values(me.bonds || {})) { b.count = 0; b.active = false; b.tier = 0; b.layers = 0; }
     gains = null;
     live = null;
     setBankable(false);
     sb.lastResult = null;
     stackLog = [];
     meter = null;
-    me.playerEffects = [];
     // (another version: the battles run on its data and bounds, like a room of that version — runner.js loadSim)
     runner = createBattleRunner({ net, store: null, ...(seasonSim ? { loadSim: () => loadBrowserSim(seasonSim) } : null) });
+    const poolDriver = rmState.replay?.poolFrames?.length && (spec.kind === 'boss' || spec.kind === 'hidden')
+      ? SM.createSiblingPoolDriver(rmState.replay.poolFrames, spec.fieldId || 'sandbox', (msg) => runner?.onPool?.(msg))
+      : null;
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
       view.enterBattle(field);
-      view.setCamera(onBoss(template) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
+      view.setCamera(W.BOSS_KINDS.has(spec.kind) ? 'boss' : 'normal', { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
       audio.setFieldUnits(field.units);
       tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
       setCamLayer('ALL', false);
     });
     runner.on('snap', (snap) => {
+      if (poolDriver) {
+        const entry = [...(runner?._entries?.values?.() || [])][0];
+        const localCum = entry?.battle?.bossPool?.cum;
+        poolDriver.syncAt(snap?.gt ?? 0, Number.isFinite(localCum) ? localCum : undefined);
+      }
       view.pushSnapshot(snap);
       tlSnap(snap);
       if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
@@ -2623,8 +2863,615 @@ async function main() {
   prep();
   status(leftOut.length ? `Left out of the link: ${leftOut.join('; ')}.` : summary(), leftOut.length > 0);
   if (leftOut.length) console.warn('[sandbox] units left out of the link', leftOut);
+  // ---- Phase 2: Real-Match Fidelity, Strategies, CC Risks, Devices, Unite/GA/OFA & Replay Hydration ---------------
+  function applyStageOverrides() {
+    if (!baseStage) baseStage = data.lookup('stages', $('map').value || template.spec.stageId);
+    stage = effectiveStage(baseStage, { deviceOverrides: activeDevOverrides() });
+    view.setStage(stage);
+    tiles = deployMap(stage, { field: fieldOf(template), deviceOverrides: activeDevOverrides() });
+    renderDevicesUi();
+    prep();
+    renderUi();
+    sync();
+  }
+
+  function renderDevicesUi() {
+    const devs = SM.stageDeviceCatalog(baseStage);
+    const activeOvr = activeDevOverrides();
+    let changedCount = 0;
+    const rows = devs.map((d) => {
+      const hasOvr = Object.hasOwn(activeOvr, d.alias);
+      const isOn = hasOvr ? activeOvr[d.alias] : d.defaultActive;
+      if (hasOvr && isOn !== d.defaultActive) changedCount++;
+      const li = document.createElement('li');
+      const lbl = document.createElement('span');
+      lbl.textContent = `${d.shortType} (${d.alias}) ${d.row != null ? `[${d.row},${d.col}]` : ''}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = isOn ? 'ON' : 'OFF';
+      btn.setAttribute('aria-pressed', String(isOn));
+      btn.onclick = () => {
+        rmState.manualDeviceOverrides[d.alias] = !isOn;
+        if (rmState.replay) rmState.replay.dirty = true;
+        applyStageOverrides();
+      };
+      li.append(lbl, btn);
+      return li;
+    });
+    $('dev-ovr-count').textContent = String(Object.keys(activeOvr).length || changedCount);
+    $('dev-ovr-list').replaceChildren(...(rows.length ? rows : [Object.assign(document.createElement('li'), { className: 'sb-empty', textContent: 'No named devices on this stage.' })]));
+  }
+
+  function updateBossPoolReadout() {
+    const gdCur = liveGameData(template.modeId || rmState.modeId, rmState.rules) || variantKit?.gd;
+    const bossId = $('live-boss')?.value || rmState.bossId || 'boss_1';
+    const seats = rmState.grandAlliance ? 8 : 4;
+    const pool = SM.computeSandboxBossPool({
+      bossId,
+      modeId: template.modeId || rmState.modeId,
+      aliveCount: rmState.bossAlive,
+      seats,
+      rules: rmState.rules,
+      ccPatriotSkipped: rmState.bossPatriotSkipped,
+      gd: gdCur,
+      bossPoolHpFn: simExtras?.bossPoolHp || null,
+      bossRiskConfigFn: simExtras?.bossRiskConfig || null,
+      initialRiskViewFn: simExtras?.initialRiskView || null,
+    });
+    const el = $('boss-pool-readout');
+    if (el) el.textContent = `Boss Pool (${bossId}, ${seats}p, ${rmState.bossAlive} alive): ${pool.poolMax.toLocaleString()} HP${pool.risk ? ` · Floor ${(pool.risk.floor || 0).toLocaleString()}` : ''}`;
+  }
+
+  function renderMatchSummary() {
+    const bandTxt = rmState.bandId ? ` · ${(data.lookup('bands', rmState.bandId)?.name || rmState.bandId)}` : '';
+    const ofaTxt = rmState.oneForAll ? ' · OFA' : '';
+    const el = $('match-sum');
+    if (el) el.textContent = `Pot ${rmState.defPotential} · Cult ${rmState.defCultivate}${bandTxt}${ofaTxt}`;
+  }
+
+  function renderEffectsList() {
+    const catalogMap = new Map(SM.playerEffectsCatalog(data.getRaw('choices'), data.getRaw('effects')).map((c) => [c.effectId, c]));
+    const rows = rmState.playerEffects.map((ef, i) => {
+      const li = document.createElement('li');
+      const eid = ef.data?.effectId || ef.key;
+      const meta = catalogMap.get(eid);
+      const lbl = document.createElement('span');
+      lbl.textContent = `${meta?.name || eid} (${ef.source})${ef.params?.prepOk === false ? ' [gate off]' : ''}`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = 'Remove';
+      del.onclick = () => {
+        rmState.playerEffects.splice(i, 1);
+        if (rmState.replay) rmState.replay.dirty = true;
+        renderEffectsList();
+        applyStageOverrides();
+      };
+      li.append(lbl, del);
+      return li;
+    });
+    $('fx-list').replaceChildren(...(rows.length ? rows : [Object.assign(document.createElement('li'), { className: 'sb-empty', textContent: 'No playerEffects active.' })]));
+  }
+
+  function renderRulesDrawer() {
+    const riskVal = SM.totalRuleRisk(rmState.rules);
+    $('risk-score').textContent = String(riskVal);
+    $('risk-sum').textContent = `Risk ${riskVal}${SM.rulesInForce(rmState.rules).length ? ` · ${SM.rulesInForce(rmState.rules).length} rules` : ''}`;
+    const body = $('risks-body');
+    const frag = document.createDocumentFragment();
+    const categories = ['risk', 'modules', 'rebalanced', 'cheats'];
+    const labels = { risk: 'CC Risk Tags', modules: 'Alliance Modules', rebalanced: 'Rebalanced Rules', cheats: 'Cheats & Modifiers' };
+    for (const cat of categories) {
+      const defs = SM.RULES.filter((r) => r.category === cat);
+      if (!defs.length) continue;
+      const h = document.createElement('div');
+      h.className = 'sb-subttl';
+      h.textContent = labels[cat] || cat;
+      frag.append(h);
+      for (const r of defs) {
+        const row = document.createElement('div');
+        row.className = 'sb-risk-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'sb-risk-row__lbl';
+        lbl.title = r.key;
+        lbl.textContent = r.key;
+        const btns = document.createElement('div');
+        btns.className = 'sb-risk-btns';
+        const cur = rmState.rules[r.key];
+        const applyVal = (v) => {
+          rmState.rules = SM.updateRuleValue(rmState.rules, r.key, v);
+          if (rmState.replay) rmState.replay.dirty = true;
+          try { data.setRules?.(rmState.rules); } catch { /* ignore */ }
+          renderRulesDrawer();
+          renderBonds();
+          updateBossPoolReadout();
+          sync();
+        };
+        if (r.type === 'bool') {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.dataset.ruleKey = r.key;
+          b.textContent = cur ? 'ON' : 'OFF';
+          b.setAttribute('aria-pressed', String(!!cur));
+          b.onclick = () => applyVal(!cur);
+          btns.append(b);
+        } else if (r.type === 'level') {
+          const maxLv = Array.isArray(r.risk) ? r.risk.length - 1 : 3;
+          for (let lv = 0; lv <= maxLv; lv++) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.dataset.ruleKey = r.key;
+            b.dataset.ruleLv = String(lv);
+            b.textContent = r.nodes?.[lv] ? `${lv}:${r.nodes[lv]}` : String(lv);
+            b.setAttribute('aria-pressed', String((Number(cur) || 0) === lv));
+            b.onclick = () => applyVal(lv);
+            btns.append(b);
+          }
+        } else if (Array.isArray(r.values)) {
+          for (const optVal of r.values) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.dataset.ruleKey = r.key;
+            b.textContent = String(optVal);
+            b.setAttribute('aria-pressed', String(cur === optVal));
+            b.onclick = () => applyVal(optVal);
+            btns.append(b);
+          }
+        } else if (r.key === 'modZ') {
+          for (const mz of SM.MODZ) {
+            const on = Array.isArray(cur) && cur.includes(mz.id);
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.dataset.ruleKey = 'modZ';
+            b.textContent = mz.id.replace('mod_', '');
+            b.setAttribute('aria-pressed', String(on));
+            b.onclick = () => {
+              const list = Array.isArray(cur) ? [...cur] : [];
+              const next = on ? list.filter((x) => x !== mz.id) : [...list, mz.id];
+              applyVal(next);
+            };
+            btns.append(b);
+          }
+        }
+        row.append(lbl, btns);
+        frag.append(row);
+      }
+    }
+    body.replaceChildren(frag);
+  }
+
+  function renderLeaksUi() {
+    const rows = rmState.leakedEnemies.map((lk, i) => {
+      const li = document.createElement('li');
+      const lbl = document.createElement('span');
+      lbl.textContent = `${enemyName(lk.enemyKey)} ×${lk.count} · owner:${lk.sourcePlayerId}`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = 'Remove';
+      del.onclick = () => { rmState.leakedEnemies.splice(i, 1); renderLeaksUi(); };
+      li.append(lbl, del);
+      return li;
+    });
+    $('leak-list').replaceChildren(...(rows.length ? rows : [Object.assign(document.createElement('li'), { className: 'sb-empty', textContent: 'Default leaked enemies when Unite starts.' })]));
+  }
+
+  function generateLiveWaveAndApply({
+    modeId = $('live-mode')?.value || rmState.modeId,
+    round = Number($('live-round')?.value) || rmState.round,
+    kind = $('live-kind')?.value || rmState.kind,
+    bossId = $('live-boss')?.value || rmState.bossId,
+    seed = Number($('live-seed')?.value) || rmState.seed,
+    stageId = $('map').value,
+    variantType = variant.type || null,
+    entryKey = variant.entry || null,
+  } = {}) {
+    if (!variantKit) { status('Wave generator module failed to load.', true); return null; }
+    rmState.modeId = modeId;
+    rmState.round = intRange(round, 1, 16, 5);
+    rmState.kind = W.WAVE_KINDS.has(kind) ? kind : 'normal';
+    rmState.bossId = bossId;
+    rmState.seed = (Number(seed) >>> 0) || 1;
+    rmState.replay = null;
+    if ($('live-mode')) $('live-mode').value = rmState.modeId;
+    if ($('live-round')) $('live-round').value = String(rmState.round);
+    if ($('live-kind')) $('live-kind').value = rmState.kind;
+    if ($('live-boss')) $('live-boss').value = rmState.bossId;
+    if ($('live-seed')) $('live-seed').value = String(rmState.seed);
+
+    const liveGd = liveGameData(rmState.modeId, rmState.rules);
+    const rng = variantKit.rng.createRng(rmState.seed);
+    const bounties = SM.extractBountiesFromEffects(rmState.playerEffects, data.getRaw('choices'));
+    const built = W.generateLiveWave(variantKit.waves, liveGd, rng, {
+      modeId: rmState.modeId,
+      round: rmState.round,
+      kind: rmState.kind,
+      stageId,
+      bossId: rmState.bossId,
+      variantType,
+      entryKey,
+      leaked: rmState.leakedEnemies,
+      helperCount: rmState.uniteHelperCount,
+      bounties,
+      ownerPlayerId: myId,
+    });
+    const liveKey = `live:${rmState.modeId}:r${rmState.round}:${rmState.kind}:${rmState.seed}`;
+    templates.set(liveKey, built);
+    fillWaveSelect();
+    setWave(liveKey);
+    const sc = built.spec.flags?.enemyScale;
+    const sum = sc ? `${built.difficulty} R${built.round} · HP ×${sc.hpMul} · ATK ×${sc.atkMul} · SPD ×${sc.speedMul}` : `${built.difficulty} R${built.round}`;
+    if ($('live-scale-sum')) $('live-scale-sum').textContent = sum;
+    status(`Live wave ready: ${sum} (${built.spec.spawns.length} spawn groups).`);
+    return built;
+  }
+
+  function hydrateFromReplayResult(ext) {
+    if (!ext || !ext.spec) throw new Error('Replay payload missing BattleSpec');
+    const h = ext.hydrate || {};
+    rmState.replay = {
+      spec: ext.spec,
+      poolFrames: ext.poolFrames || [],
+      siblings: ext.siblings || [],
+      dirty: false,
+    };
+    rmState.modeId = h.modeId || rmState.modeId;
+    rmState.round = h.round || rmState.round;
+    rmState.kind = h.kind || rmState.kind;
+    rmState.seed = (Number(h.seed) >>> 0) || rmState.seed;
+    rmState.bossId = h.bossId || rmState.bossId;
+    rmState.rules = SM.normalizeRules(h.rules || h.lobbyRules || {});
+    try { data.setRules?.(rmState.rules); } catch { /* ignore */ }
+    rmState.morphPlus = h.morphPairing === 'plus';
+
+    if ($('live-mode') && [...$('live-mode').options].some((o) => o.value === rmState.modeId)) $('live-mode').value = rmState.modeId;
+    if ($('live-round')) $('live-round').value = String(rmState.round);
+    if ($('live-kind')) $('live-kind').value = rmState.kind;
+    if ($('live-seed')) $('live-seed').value = String(rmState.seed);
+    if ($('live-boss') && h.bossId) $('live-boss').value = h.bossId;
+    if ($('morph-plus')) $('morph-plus').checked = rmState.morphPlus;
+
+    const targetStageId = h.stageId || template.spec.stageId;
+    if (targetStageId && data.lookup('stages', targetStageId)) {
+      baseStage = data.lookup('stages', targetStageId);
+      if ($('map') && maps.includes(targetStageId)) $('map').value = targetStageId;
+    }
+
+    const p0 = h.players?.[0] || {};
+    rmState.bandId = p0.bandId || '';
+    if ($('band-id')) $('band-id').value = rmState.bandId;
+    rmState.bandProgressCfg = {
+      current: p0.bandProgress?.progress?.current || 0,
+      total: p0.bandProgress?.progress?.total || 0,
+      roundCurrent: p0.bandProgress?.roundProgress?.current || 0,
+      roundTotal: p0.bandProgress?.roundProgress?.total || 0,
+    };
+    $('band-prog-cur').value = String(rmState.bandProgressCfg.current);
+    $('band-prog-tot').value = String(rmState.bandProgressCfg.total);
+    $('band-prog-rcur').value = String(rmState.bandProgressCfg.roundCurrent);
+    $('band-prog-rtot').value = String(rmState.bandProgressCfg.roundTotal);
+    rmState.playerEffects = Array.isArray(p0.playerEffects) ? JSON.parse(JSON.stringify(p0.playerEffects)) : [];
+    rmState.manualDeviceOverrides = p0.deviceOverrides ? { ...p0.deviceOverrides } : {};
+    rmState.uniteFeverCarry = Number(p0.feverCarry) || 0;
+    if ($('unite-fever')) $('unite-fever').value = String(rmState.uniteFeverCarry);
+    if (Number.isFinite(p0.lpForBoss)) { rmState.bossLp = p0.lpForBoss; $('boss-lp').value = String(p0.lpForBoss); }
+
+    // Hydrate layers & units onto main board
+    layers = {};
+    for (const [bid, bObj] of Object.entries(p0.bonds || {})) {
+      if (bObj && Number(bObj.layers) > 0) layers[bid] = Number(bObj.layers);
+    }
+    const toSandboxUnit = (u) => ({
+      chessId: u.chessId,
+      ...(u.diy ? { diy: { ...u.diy } } : null),
+      row: u.row,
+      col: u.col,
+      skillIndex: Number.isInteger(u.skillIndex) ? u.skillIndex : 0,
+      dir: u.dir || 'RIGHT',
+      skin: u.skin || null,
+      items: Array.isArray(u.items) ? [...u.items] : [],
+      module: u.moduleId || null,
+      sp: u.carryState?.sp ?? null,
+      potential: u.potential ?? rmState.defPotential,
+      cultivate: u.cultivate ?? rmState.defCultivate,
+      ...(u.standIn ? { standIn: true } : null),
+      ...(Array.isArray(u.grantedBonds) && u.grantedBonds.length ? { grantedBonds: [...u.grantedBonds] } : null),
+      ...(Number.isFinite(u.carryState?.hpPct) ? { hpPct: u.carryState.hpPct } : null),
+      ...(u.carryState?.down ? { down: true } : null),
+      ...(Array.isArray(u.itemProgress) ? { itemProgress: u.itemProgress.map((ip) => ({ ...ip })) } : null),
+    });
+    board = (p0.units || []).filter((u) => u && u.kind !== 'token').map(toSandboxUnit);
+    bench.fill(null);
+
+    if (ext.kind === 'unite' && h.players?.length > 1) {
+      rmState.uniteHelperCount = 2;
+      $('unite-helper-count').value = '2';
+      rmState.leftHelperBoard = (h.players[1].units || []).filter((u) => u && u.kind !== 'token').map(toSandboxUnit);
+    } else if (W.BOSS_KINDS.has(ext.kind) && h.players?.length > 1) {
+      rmState.bossPartnerOn = true;
+      $('boss-partner-on').checked = true;
+      rmState.partnerBoard = (h.players[1].units || []).filter((u) => u && u.kind !== 'token').map(toSandboxUnit);
+    } else {
+      rmState.bossPartnerOn = false;
+      $('boss-partner-on').checked = false;
+    }
+
+    const rKey = `replay:r${ext.round}:${ext.field}`;
+    const tpl = {
+      live: true,
+      replay: true,
+      kind: ext.kind,
+      round: ext.round,
+      modeId: rmState.modeId,
+      stageId: targetStageId,
+      bossId: h.bossId || null,
+      title: `Replay R${ext.round} · ${ext.field} (${ext.kind})`,
+      spec: ext.spec,
+    };
+    templates.set(rKey, tpl);
+    fillWaveSelect();
+    setWave(rKey);
+    rmState.replay = { spec: ext.spec, poolFrames: ext.poolFrames || [], siblings: ext.siblings || [], dirty: false };
+    renderMatchSummary();
+    renderEffectsList();
+    renderRulesDrawer();
+    applyStageOverrides();
+    status(`Replay R${ext.round} (${ext.field}) loaded${ext.siblings?.length ? ` · ${ext.siblings.length} sibling field(s) · ${ext.poolFrames?.length || 0} pool keyframes` : ''}.`);
+  }
+
+  // Populate Phase 2 selectors & attach UI events
+  {
+    const bossesList = (data.list('bosses') || []).map((b) => [b.id || b.bossId, b.name || b.id]);
+    if ($('live-boss')) {
+      $('live-boss').replaceChildren(...bossesList.map(([id, name]) => new Option(`${name} (${id})`, id)));
+      $('live-boss').value = rmState.bossId;
+    }
+    const bands = SM.bandsCatalog(data.getRaw('bands'));
+    if ($('band-id')) {
+      $('band-id').replaceChildren(new Option('None', ''), ...bands.map((b) => new Option(`${b.name} (${b.id})`, b.id)));
+      $('band-id').value = rmState.bandId;
+    }
+    const fxCat = SM.playerEffectsCatalog(data.getRaw('choices'), data.getRaw('effects'));
+    if ($('fx-pick')) {
+      $('fx-pick').replaceChildren(...fxCat.map((f) => new Option(`[${f.kind}] ${f.name} (${f.effectId})`, f.effectId)));
+    }
+    if ($('leak-enemy')) {
+      $('leak-enemy').replaceChildren(...foes.slice(0, 120).map((e) => new Option(foeLabel(e), e.key)));
+    }
+    if ($('def-pot')) $('def-pot').value = String(rmState.defPotential);
+    if ($('def-cult')) $('def-cult').value = String(rmState.defCultivate);
+    if ($('boss-alive')) $('boss-alive').value = String(rmState.bossAlive);
+    if ($('boss-lp')) $('boss-lp').value = String(rmState.bossLp);
+    if ($('morph-plus')) $('morph-plus').checked = rmState.morphPlus;
+    if ($('ga-on')) $('ga-on').checked = rmState.grandAlliance;
+    if ($('ofa-on')) $('ofa-on').checked = rmState.oneForAll;
+    renderMatchSummary();
+    renderEffectsList();
+    renderRulesDrawer();
+    renderDevicesUi();
+    renderLeaksUi();
+    updateBossPoolReadout();
+
+    $('live-reroll').onclick = () => {
+      $('live-seed').value = String(Math.floor(Math.random() * 0x7fffffff) + 1);
+      generateLiveWaveAndApply();
+    };
+    $('live-apply').onclick = () => generateLiveWaveAndApply();
+    $('def-pot').onchange = () => { rmState.defPotential = intRange($('def-pot').value, 1, 6, 6); renderMatchSummary(); changed(); };
+    $('def-cult').onchange = () => { rmState.defCultivate = intRange($('def-cult').value, 0, 3, 3); renderMatchSummary(); changed(); };
+    $('apply-cult-all').onclick = () => {
+      for (const u of [...board, ...bench.filter(Boolean)]) {
+        u.potential = rmState.defPotential;
+        u.cultivate = rmState.defCultivate;
+      }
+      if (rmState.replay) rmState.replay.dirty = true;
+      changed();
+      status(`Applied P${rmState.defPotential} / Cultivate ${rmState.defCultivate} to all units.`);
+    };
+    $('band-id').onchange = () => {
+      rmState.bandId = $('band-id').value;
+      if (rmState.replay) rmState.replay.dirty = true;
+      renderMatchSummary();
+      sync();
+    };
+    $('ofa-on').onchange = () => { rmState.oneForAll = $('ofa-on').checked; renderMatchSummary(); sync(); };
+    for (const bid of ['band-prog-cur', 'band-prog-tot', 'band-prog-rcur', 'band-prog-rtot']) {
+      $(bid).onchange = () => {
+        rmState.bandProgressCfg = {
+          current: Number($('band-prog-cur').value) || 0,
+          total: Number($('band-prog-tot').value) || 0,
+          roundCurrent: Number($('band-prog-rcur').value) || 0,
+          roundTotal: Number($('band-prog-rtot').value) || 0,
+        };
+        if (rmState.replay) rmState.replay.dirty = true;
+      };
+    }
+    $('qequip-row').onclick = (e) => {
+      const btn = e.target.closest?.('[data-qequip]');
+      if (!btn) return;
+      if (!board.length) { status('Place at least one operator on the board first.', true); return; }
+      const selIdx = ui.unit != null ? board.findIndex((u) => u.uid === ui.unit) : 0;
+      board = SM.applyQuickEquipPreset(board, btn.dataset.qequip, { selectedIndex: selIdx >= 0 ? selIdx : 0 });
+      if (rmState.replay) rmState.replay.dirty = true;
+      changed();
+      status(`Applied quick-equip preset: ${btn.textContent}.`);
+    };
+    $('fx-add').onclick = () => {
+      const eid = $('fx-pick').value;
+      if (!eid) return;
+      const meta = fxCat.find((f) => f.effectId === eid);
+      const entry = SM.makePlayerEffectEntry(meta || eid, {
+        index: rmState.playerEffects.length + 1,
+        prepOk: $('fx-prep-ok').checked,
+      });
+      rmState.playerEffects.push(entry);
+      if (rmState.replay) rmState.replay.dirty = true;
+      renderEffectsList();
+      applyStageOverrides();
+      status(`Added playerEffect ${meta?.name || eid}.`);
+    };
+    $('risks-reset').onclick = () => {
+      rmState.rules = SM.normalizeRules({});
+      try { data.setRules?.(rmState.rules); } catch { /* ignore */ }
+      renderRulesDrawer();
+      renderBonds();
+      updateBossPoolReadout();
+    };
+    $('boss-alive').onchange = () => { rmState.bossAlive = intRange($('boss-alive').value, 1, 8, 4); updateBossPoolReadout(); };
+    $('boss-lp').onchange = () => { rmState.bossLp = intRange($('boss-lp').value, 1, 999, 40); };
+    $('morph-plus').onchange = () => { rmState.morphPlus = $('morph-plus').checked; sync(); };
+    $('boss-patriot-skip').onchange = () => { rmState.bossPatriotSkipped = $('boss-patriot-skip').checked; updateBossPoolReadout(); };
+    $('dev-ovr-reset').onclick = () => { rmState.manualDeviceOverrides = {}; if (rmState.replay) rmState.replay.dirty = true; applyStageOverrides(); };
+
+    $('unite-helper-count').onchange = () => { rmState.uniteHelperCount = Number($('unite-helper-count').value) || 2; };
+    $('unite-fever').onchange = () => { rmState.uniteFeverCarry = Math.max(0, Math.min(450, Number($('unite-fever').value) || 0)); };
+    $('ga-on').onchange = () => { rmState.grandAlliance = $('ga-on').checked; updateBossPoolReadout(); sync(); };
+    $('ga-relay').onchange = () => { rmState.grandAllianceRelay = Math.max(1, Math.min(6, Math.trunc(Number($('ga-relay').value) || 1))); };
+    $('boss-partner-on').onchange = () => { rmState.bossPartnerOn = $('boss-partner-on').checked; };
+    $('unite-edit-side').onchange = () => {
+      const next = $('unite-edit-side').value;
+      const prev = rmState.editBoardTarget;
+      if (next === prev) return;
+      const cloneBoard = (arr) => arr.map((u) => ({ ...u, items: [...(u.items || [])], ...(u.grantedBonds ? { grantedBonds: [...u.grantedBonds] } : null), ...(u.itemProgress ? { itemProgress: u.itemProgress.map((p) => ({ ...p })) } : null) }));
+      if (prev === 'left') rmState.leftHelperBoard = cloneBoard(board);
+      else if (prev === 'partner') rmState.partnerBoard = cloneBoard(board);
+      else rmState._mainBoardBackup = cloneBoard(board);
+      if (next === 'left') board = cloneBoard(rmState.leftHelperBoard || []);
+      else if (next === 'partner') board = cloneBoard(rmState.partnerBoard || []);
+      else if (rmState._mainBoardBackup) board = cloneBoard(rmState._mainBoardBackup);
+      rmState.editBoardTarget = next;
+      changed();
+      status(`Editing ${next} board.`);
+    };
+    $('unite-copy-helper').onclick = () => {
+      const target = $('unite-edit-side').value === 'main' ? 'left' : $('unite-edit-side').value;
+      const clone = board.map((u) => ({ ...u, items: [...(u.items || [])] }));
+      if (target === 'partner') rmState.partnerBoard = clone;
+      else rmState.leftHelperBoard = clone;
+      status(`Copied ${clone.length} operator(s) to ${target} helper board.`);
+    };
+    $('leak-add').onclick = () => {
+      const key = $('leak-enemy').value;
+      if (!key) return;
+      rmState.leakedEnemies.push({
+        enemyKey: key,
+        sourcePlayerId: $('leak-owner').value.trim() || 's1',
+        count: Math.max(1, Math.min(20, Math.trunc(Number($('leak-count').value) || 1))),
+      });
+      renderLeaksUi();
+    };
+
+    // Match Record Replay Upload / Drag & Drop (/dev/replay-record)
+    let pendingReplayPayload = null;
+    const inspectRecordBuf = async (fileName, buf) => {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const b64 = btoa(bin);
+      const isGz = fileName.endsWith('.gz');
+      $('replay-status').textContent = `Inspecting ${fileName}…`;
+      const resp = await fetch(genUrl('/dev/replay-record'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'inspect', contentBase64: b64, gzip: isGz }),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+      pendingReplayPayload = { contentBase64: b64, gzip: isGz };
+      const roundsList = json.summary.rounds || [];
+      $('replay-round').replaceChildren(...roundsList.map((r) => new Option(`R${r.r} (${r.kinds.join('/')})`, String(r.r))));
+      const fillReplayFields = () => {
+        const rNum = Number($('replay-round').value);
+        const rObj = roundsList.find((x) => x.r === rNum);
+        const fOpts = (rObj?.fields || []).map((f) => new Option(`${f.field} [${f.kind}] · ${f.players.join(',') || 'solo'} (${f.unitCount} units)`, f.field));
+        $('replay-field').replaceChildren(...fOpts);
+      };
+      $('replay-round').onchange = fillReplayFields;
+      if (roundsList.length) {
+        $('replay-round').value = String(roundsList[roundsList.length - 1].r);
+        fillReplayFields();
+      }
+      $('replay-load').disabled = !roundsList.length;
+      $('replay-status').textContent = `Ready: ${json.summary.mode} ${json.summary.difficulty} · seed ${json.summary.seed} · ${roundsList.length} rounds`;
+    };
+    const extractAndLoadReplay = async () => {
+      if (!pendingReplayPayload) return;
+      $('replay-status').textContent = 'Extracting BattleSpec & simulating sibling fields…';
+      const resp = await fetch(genUrl('/dev/replay-record'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'extract',
+          ...pendingReplayPayload,
+          round: Number($('replay-round').value) || null,
+          field: $('replay-field').value || null,
+          simulateSiblings: $('replay-sim-siblings').checked,
+        }),
+      });
+      const ext = await resp.json();
+      if (!resp.ok || !ext.ok) throw new Error(ext.error || `Extract failed (${resp.status})`);
+      hydrateFromReplayResult(ext);
+      $('replay-status').textContent = `Hydrated R${ext.round} ${ext.field} (${ext.kind})${ext.poolFrames?.length ? ` · ${ext.poolFrames.length} Boss Pool frames` : ''}.`;
+    };
+    $('replay-load').onclick = () => extractAndLoadReplay().catch((e) => { $('replay-status').textContent = String(e?.message || e); status(String(e?.message || e), true); });
+    $('replay-file').onchange = (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      f.arrayBuffer().then((buf) => inspectRecordBuf(f.name, buf)).catch((err) => { $('replay-status').textContent = String(err?.message || err); });
+    };
+    const dz = $('replay-drop');
+    dz.onclick = () => $('replay-file').click();
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('is-over'); };
+    dz.ondragleave = () => dz.classList.remove('is-over');
+    dz.ondrop = (e) => {
+      e.preventDefault();
+      dz.classList.remove('is-over');
+      const f = e.dataTransfer?.files?.[0];
+      if (f) f.arrayBuffer().then((buf) => inspectRecordBuf(f.name, buf)).catch((err) => { $('replay-status').textContent = String(err?.message || err); });
+    };
+  }
+
   sb.leftOut = leftOut;
   sb.season = () => (season ? season.id : DEFAULT_VERSION);
+  sb.generateWave = generateLiveWaveAndApply;
+  sb.applyRules = (partial) => {
+    rmState.rules = SM.normalizeRules({ ...rmState.rules, ...partial });
+    try { data.setRules?.(rmState.rules); } catch { /* ignore */ }
+    renderRulesDrawer();
+    renderBonds();
+    updateBossPoolReadout();
+    sync();
+    return rmState.rules;
+  };
+  sb.setBand = (bandId, prog = null) => {
+    rmState.bandId = bandId || '';
+    if ($('band-id')) $('band-id').value = rmState.bandId;
+    if (prog) rmState.bandProgressCfg = { ...rmState.bandProgressCfg, ...prog };
+    renderMatchSummary();
+    sync();
+  };
+  sb.setQuickEquip = (presetId) => {
+    board = SM.applyQuickEquipPreset(board, presetId);
+    changed();
+  };
+  sb.toggleDevice = (alias, active = null) => {
+    const cur = rmState.manualDeviceOverrides[alias];
+    rmState.manualDeviceOverrides[alias] = active != null ? !!active : !cur;
+    applyStageOverrides();
+    return rmState.manualDeviceOverrides[alias];
+  };
+  sb.loadReplayRecord = async (recordObj, { round = null, field = null, seat = null, simulateSiblings = true } = {}) => {
+    const resp = await fetch(genUrl('/dev/replay-record'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'extract', record: recordObj, round, field, seat, simulateSiblings }),
+    });
+    const ext = await resp.json();
+    if (!resp.ok || !ext.ok) throw new Error(ext.error || 'Replay extract failed');
+    hydrateFromReplayResult(ext);
+    return ext;
+  };
+  sb.realMatchState = () => ({ ...rmState, devOverrides: activeDevOverrides() });
   sb.ready = true;
   if (goAt != null) await jumpTo(goAt);
   else if (q.get('fight') === '1') await fight();
