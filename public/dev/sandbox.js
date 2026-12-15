@@ -107,6 +107,7 @@ import { renderOverlay, operatorGroups, itemGroups } from './sandbox-ui.js';
 import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed, pickAutoPlaceTile } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
 import { createSandboxInspector } from './sandbox-inspector.js';
+import { createRewindTape } from './sandbox-rewind.js';
 
 const $ = (id) => document.getElementById(id);
 const PROMO_SHORT = ['E0', 'E1', 'E2', 'E2 60'];
@@ -1710,11 +1711,13 @@ async function main() {
   // each call added (with its source unit and reason) and changes nothing, so the battle stays bit-identical.
   const SimBattle = await import(genUrl('/sim/Battle.js')).then((m) => m.Battle, () => null);
   let stackLog = [];   // the current battle's gains of the own player: { source: unit|null, reason, bondId, n }
-  if (SimBattle?.prototype?.addLayers && !SimBattle.prototype.addLayers.sandboxMeter) {
-    const base = SimBattle.prototype.addLayers;
+  const addLayerBase = SimBattle?.prototype?.addLayers;
+  let scanningMarkers = false;
+  if (addLayerBase && !addLayerBase.sandboxMeter) {
+    const base = addLayerBase;
     const wrapped = function (playerId, bondId, n, reason = '', opts = {}) {
       const got = base.call(this, playerId, bondId, n, reason, opts);
-      if (got > 0 && playerId === myId) stackLog.push({ source: opts?.source ?? null, reason: String(reason || ''), bondId, n: got });
+      if (!scanningMarkers && got > 0 && playerId === myId) stackLog.push({ source: opts?.source ?? null, reason: String(reason || ''), bondId, n: got });
       return got;
     };
     wrapped.sandboxMeter = true;
@@ -1756,7 +1759,18 @@ async function main() {
   const REASON_LABEL = { bond: 'Bond effects', item: 'Items', band: 'Strategy', choice: 'Choices', garrison: 'Traits' };
   ui.meterTab = 'dmg';
   let meter = null;     // the last reading (kept after the battle until the next one starts)
+  let rewoundMeter = null;
+  let scrubTick = null;
+  const cloneMeter = (m) => (m ? {
+    title: m.title,
+    rows: m.rows.map((r) => ({ ...r, bonds: { ...r.bonds } })),
+    other: m.other.map((o) => ({ ...o, bonds: { ...o.bonds } })),
+    byBond: m.byBond.map((b) => ({ ...b })),
+    totals: { ...m.totals },
+    noGains: m.noGains,
+  } : null);
   const readMeter = () => {
+    if (scrubTick != null && rewoundMeter) return rewoundMeter;
     const e = runner?._entries?.get(runner.state?.()?.battleId);
     const battle = e?.battle;
     if (!battle) return meter;
@@ -2147,6 +2161,10 @@ async function main() {
   let flushEditedBoard = () => {};
   const prep = () => {
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; sb.runner = null; }
+    markerScanToken++;
+    scrubTick = null;
+    rewoundFlag = false;
+    rewoundMeter = null;
     stopBattleAudio();
     paused = false;
     view.setFrozen?.(false);
@@ -2177,11 +2195,18 @@ async function main() {
     bgm(false);
     inspector?.onPrepEnter?.();
   };
-  // ---- pause and frame step: the runner's clock stands still, the view holds its newest frame --------------------------
+  // ---- pause, instant rewind tape & frame step -------------------------------------------------------------------
   let paused = false;
   let manualCapture = false;
-  const inBattle = () => !!runner && !!runner.state?.() && !runner.state().done;
-  const battleTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
+  const rewindTape = createRewindTape({ maxFrames: 5400 });
+  let lastBattleSpec = null;
+  let resyncing = false;
+  let markerScanToken = 0;
+  let rewoundFlag = false;
+  const hasBattle = () => !!runner && !!runner.state?.();
+  const inBattle = () => hasBattle() && (!runner.state().done || scrubTick != null);
+  const liveTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
+  const battleTick = () => (scrubTick != null ? scrubTick : liveTick());
   const renderControls = () => {
     const activeBattle = !!runner;
     for (const el of document.querySelectorAll('.sb-battle-only')) el.hidden = !activeBattle;
@@ -2190,12 +2215,83 @@ async function main() {
     $('pause').disabled = !inBattle();
     $('pause').textContent = paused ? 'Resume' : 'Pause';
     $('step1').disabled = $('step10').disabled = !inBattle() || !paused;
-    $('cast-all').disabled = !inBattle();
+    const bounds = rewindTape.bounds();
+    const cur = battleTick();
+    const canBack = hasBattle() && bounds.count > 0 && cur != null && cur > Math.max(1, bounds.minTick);
+    if ($('step-1')) $('step-1').disabled = !canBack;
+    if ($('step-10')) $('step-10').disabled = !canBack;
+    $('cast-all').disabled = !inBattle() || scrubTick != null;
     const tick = runner ? battleTick() : null;
-    $('tick').textContent = tick != null ? `Battle time ${(tick / 30).toFixed(2)} s · tick ${tick}${paused ? ' · paused' : ''}` : '';
+    const isRewound = (scrubTick != null && (liveTick() == null || scrubTick < liveTick())) || (paused && rewoundFlag);
+    if ($('tick')) {
+      $('tick').textContent = tick != null ? `Battle time ${(tick / 30).toFixed(2)} s · tick ${tick}${isRewound ? ' · rewound' : paused ? ' · paused' : ''}` : '';
+      $('tick').classList.toggle('is-rewound', isRewound);
+    }
   };
-  const setPause = (on) => {
-    paused = !!on && inBattle();
+  const scrubTo = (tick) => {
+    if (!hasBattle()) return false;
+    const hit = rewindTape.at(tick);
+    if (!hit?.frame?.snap) return false;
+    const curLive = liveTick();
+    paused = true;
+    runner?.setPaused?.(true);
+    view.setFrozen?.(true);
+    audio.setBattlePaused?.(true);
+    scrubTick = curLive != null && hit.frame.tick >= curLive && !runner?.state?.()?.done ? null : hit.frame.tick;
+    rewoundFlag = scrubTick != null;
+    rewoundMeter = hit.frame.meter ? { ...hit.frame.meter, title: `${waveTitle()} · ${(hit.frame.tick / 30).toFixed(1)} s (rewound)` } : null;
+    view.seekSnapshot?.(hit.frame.snap, { prevSnap: hit.prevFrame?.snap || null, spawns: hit.spawns, clearFx: true });
+    if (Array.isArray(hit.frame.snap.units)) {
+      snapUnits = new Map(hit.frame.snap.units.filter(Array.isArray).map((t) => [t[0], t]));
+    }
+    tl.snapTick = hit.frame.tick;
+    if ($('goto')) $('goto').value = tickText(hit.frame.tick);
+    renderControls();
+    renderTl();
+    renderUi();
+    inspector?.refresh?.();
+    return true;
+  };
+  const resyncLiveTo = async (targetTick, { keepPaused = false, markRewound = false } = {}) => {
+    if (resyncing || !lastBattleSpec) return false;
+    resyncing = true;
+    try {
+      const keepTick = Math.max(0, Math.round(targetTick));
+      rewindTape.truncateAfter(keepTick);
+      scrubTick = null;
+      rewoundMeter = null;
+      await fight({ at: keepTick, silentResync: true, startPaused: true });
+      const rem = keepTick - (liveTick() ?? keepTick);
+      if (rem > 0 && runner?.stepPaused) {
+        runner.stepPaused(rem);
+        for (let i = 0; i < 60 && runner && !runner.state?.()?.done && (liveTick() ?? keepTick) < keepTick; i++) {
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      }
+      rewoundFlag = !!(keepPaused && markRewound);
+      if (!keepPaused && inBattle()) {
+        rewoundFlag = false;
+        paused = false;
+        runner.setPaused(false);
+        view.setFrozen?.(false);
+        audio.setBattlePaused?.(false);
+      }
+      renderControls();
+      renderTl();
+      inspector?.refresh?.();
+      return true;
+    } finally {
+      resyncing = false;
+    }
+  };
+  const setPause = async (on) => {
+    const wantPause = !!on;
+    if (!wantPause && scrubTick != null) {
+      await resyncLiveTo(scrubTick, { keepPaused: false });
+      return;
+    }
+    if (!wantPause) rewoundFlag = false;
+    paused = wantPause && inBattle();
     if (runner) runner.setPaused(paused);
     view.setFrozen?.(paused);
     audio.setBattlePaused?.(paused);
@@ -2203,7 +2299,7 @@ async function main() {
     inspector?.refresh?.();
   };
   const castAllSkills = () => {
-    if (!inBattle()) return 0;
+    if (!inBattle() || scrubTick != null) return 0;
     const battle = runner?._entries?.get(runner.state?.()?.battleId)?.battle;
     if (!battle) return 0;
     let count = 0;
@@ -2231,8 +2327,34 @@ async function main() {
   $('cam-L').onclick = () => setCamLayer('L');
   $('cam-ALL').onclick = () => setCamLayer('ALL');
   $('cam-R').onclick = () => setCamLayer('R');
-  const stepFrames = (n) => {
-    if (paused && runner?.stepPaused?.(n)) {
+  const stepFrames = async (n) => {
+    const delta = Math.trunc(Number(n) || 0);
+    if (!delta || !hasBattle()) return;
+    if (delta < 0) {
+      const cur = battleTick();
+      const b = rewindTape.bounds();
+      if (cur == null || b.minTick == null) return;
+      const targetTick = Math.max(Math.max(1, b.minTick), cur + delta);
+      const hit = rewindTape.at(targetTick);
+      if (hit?.frame?.tick === targetTick) {
+        scrubTo(targetTick);
+        return;
+      }
+      await resyncLiveTo(targetTick, { keepPaused: true, markRewound: true });
+      return;
+    }
+    if (!paused) return;
+    rewoundFlag = false;
+    if (scrubTick != null) {
+      const next = scrubTick + delta;
+      const hit = rewindTape.at(next);
+      if (hit?.frame?.tick === next) {
+        scrubTo(next);
+        return;
+      }
+      await resyncLiveTo(scrubTick, { keepPaused: true });
+    }
+    if (runner?.stepPaused?.(delta)) {
       renderControls();
       inspector?.refresh?.();
     }
@@ -2240,6 +2362,8 @@ async function main() {
   $('pause').onclick = () => setPause(!paused);
   $('step1').onclick = () => stepFrames(1);
   $('step10').onclick = () => stepFrames(10);
+  if ($('step-1')) $('step-1').onclick = () => stepFrames(-1);
+  if ($('step-10')) $('step-10').onclick = () => stepFrames(-10);
 
   // ---- canvas wheel zoom & middle/right-drag pan (prep, live combat, & paused) -------------------------
   const fieldEl = $('field');
@@ -2333,7 +2457,11 @@ async function main() {
       return;
     }
     if (!inBattle()) return;
-    if (e.code === 'Space') { e.preventDefault(); setPause(!paused); } else if (e.key === '.') stepFrames(1); else if (e.key === '>') stepFrames(10);
+    if (e.code === 'Space') { e.preventDefault(); setPause(!paused); }
+    else if (e.key === '.') stepFrames(1);
+    else if (e.key === '>') stepFrames(10);
+    else if (e.key === ',') stepFrames(-1);
+    else if (e.key === '<') stepFrames(-10);
   });
   const changed = () => { sync(); refreshPicker(); syncBoardSwitcherUi?.(); prep(); renderBonds(); status(summary()); };
 
@@ -2736,13 +2864,17 @@ async function main() {
   }, 1000);
 
   /** Start the battle — `at` (a tick): already at that moment, paused there (Go to / &at=, see the header). */
-  const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false } = {}) => {
+  const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false, silentResync = false } = {}) => {
     if (facing) return;
-    flushEditedBoard();
-    if (!(Number.isInteger(at) && at > 0)) at = null;
+    if (!silentResync) {
+      markerScanToken++;
+      flushEditedBoard();
+    }
+    if (!(Number.isInteger(at) && at >= 0)) at = null;
+    if (at === 0 && !silentResync) at = null;
     const useReplayVerbatim = !!(rmState.replay?.spec && !rmState.replay.dirty);
-    if (!useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
-    if (!useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; setTab('wave', false); return; }
+    if (!silentResync && !useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
+    if (!silentResync && !useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; setTab('wave', false); return; }
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } }
     stopBattleAudio();
     const goldenSet = new Set(data.list('chess').filter((c) => c?.isGolden).map((c) => c.chessId));
@@ -2754,7 +2886,10 @@ async function main() {
     const curEffects = rmState.playerEffects.map((e) => ({ ...e }));
 
     let spec;
-    if (useReplayVerbatim) {
+    if (silentResync && lastBattleSpec) {
+      spec = JSON.parse(JSON.stringify(lastBattleSpec));
+      spec.battleId = `sandbox.${Date.now()}`;
+    } else if (useReplayVerbatim) {
       spec = JSON.parse(JSON.stringify(rmState.replay.spec));
       spec.battleId = `sandbox.${Date.now()}`;
       myId = spec.players?.[0]?.playerId ?? myId;
@@ -2859,6 +2994,10 @@ async function main() {
     sb.lastResult = null;
     stackLog = [];
     meter = null;
+    scrubTick = null;
+    rewoundFlag = false;
+    rewoundMeter = null;
+    lastBattleSpec = spec;
     // (another version: the battles run on its data and bounds, like a room of that version — runner.js loadSim)
     runner = createBattleRunner({ net, store: null, ...(seasonSim ? { loadSim: () => loadBrowserSim(seasonSim) } : null) });
     const poolDriver = rmState.replay?.poolFrames?.length && (spec.kind === 'boss' || spec.kind === 'hidden')
@@ -2869,6 +3008,7 @@ async function main() {
       view.enterBattle(field);
       view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
       audio.setFieldUnits(field.units);
+      if (!silentResync) rewindTape.reset(field);
       tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
       setCamLayer('ALL', false);
@@ -2879,10 +3019,16 @@ async function main() {
         const localCum = entry?.battle?.bossPool?.cum;
         poolDriver.syncAt(snap?.gt ?? 0, Number.isFinite(localCum) ? localCum : undefined);
       }
-      view.pushSnapshot(snap);
-      tlSnap(snap);
-      if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
-      if (ui.target && ui.target.kind === 'unit') renderUi();
+      if (!silentResync || rewindTape.bounds().count === 0 || Math.round((snap?.gt || 0) * 30) >= (rewindTape.bounds().maxTick ?? 0)) {
+        const mSnap = !silentResync || Math.round((snap?.gt || 0) * 30) > (rewindTape.bounds().maxTick ?? -1) ? cloneMeter(readMeter()) : null;
+        rewindTape.recordSnap(snap, mSnap || meter);
+      }
+      if (scrubTick == null) {
+        view.pushSnapshot(snap);
+        tlSnap(snap);
+        if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
+        if (ui.target && ui.target.kind === 'unit') renderUi();
+      }
     });
     // the own player's in-battle stacks (Battle.addLayers), banked by "Bank stacks"
     runner.on('result', (r) => {
@@ -2892,26 +3038,29 @@ async function main() {
       setBankable(true);
       renderBonds();
     });
-    runner.on('ev', (ev) => { view.pushEvents(ev); audio.handleBattleEvents(ev?.ev); tlEv(ev); });
+    runner.on('ev', (ev) => {
+      rewindTape.recordEvents(ev);
+      if (scrubTick == null) {
+        view.pushEvents(ev);
+        audio.handleBattleEvents(ev?.ev);
+        tlEv(ev);
+      }
+    });
     sb.runner = runner;
     paused = false;
     view.setFrozen?.(false);
     audio.setBattlePaused?.(false);
     battleOver = false;
     setFightButton();
-    $('fight').disabled = true;   // (until the battle has started)
-    setJtOpen(true);
-    status(at != null ? `Running ahead to ${(at / 30).toFixed(2)} s…` : 'Fighting…');
-    audio.sfx('battleStart');
-    bgm(true);
-    inspector?.onBattleStart?.();
-    // Go to: the runner's clock stands still at `at` (half a tick past it: targetTick's floor lands on it), so its silent
-    // catch-up stops there and the view gets the field paused on that tick
-    // — LEAD ticks short of it; the last LEAD are frame-stepped on screen (runner.stepPaused, one a frame), because the
-    // frozen view's units and effects only move with battle time: a field shown frozen kept its units invisible until
-    // Resume. The lead-in also draws what starts in that last second.
-    // (`lead`: a longer lead-in, `stopWhen`: it ends early — a marker found to the tick, jumpTo)
-    const land = at != null ? Math.max(1, at - Math.max(30, Math.round(lead) || 0)) : null;
+    if (!silentResync) {
+      $('fight').disabled = true;   // (until the battle has started)
+      setJtOpen(true);
+      status(at != null ? `Running ahead to ${(at / 30).toFixed(2)} s…` : 'Fighting…');
+      audio.sfx('battleStart');
+      bgm(true);
+      inspector?.onBattleStart?.();
+    }
+    const land = at != null ? (silentResync ? at : Math.max(1, at - Math.max(30, Math.round(lead) || 0))) : null;
     if (at != null) {
       runner.setPaused(true);
       paused = true;
@@ -2923,13 +3072,15 @@ async function main() {
       view.setFrozen?.(false);
       audio.setBattlePaused?.(true);
     }
-    tlSetup(spec);
-    tl.snapTick = null;
+    if (!silentResync) {
+      tlSetup(spec);
+      tl.snapTick = null;
+    }
     try {
       await runner.onStart({ ...template, spec, battleId: spec.battleId, elapsed: land != null ? (land + 0.5) / 30 : 0, authoritative: true, watch: false, done: false, speed });
       const mine = runner;
-      if (at != null) await stepTo(mine, at, stopWhen);
-      if (at != null && sb.runner === mine) {
+      if (at != null && !silentResync) await stepTo(mine, at, stopWhen);
+      if (at != null && !silentResync && sb.runner === mine) {
         renderControls();
         const st = runner.state?.();
         const now = battleTick() ?? at;
@@ -2999,9 +3150,21 @@ async function main() {
   };
   const jumpOnce = async (tick, { lead = 0, stopWhen = null } = {}) => {
     $('goto').value = tickText(tick);
-    const cur = runner && inBattle() ? battleTick() : null;
+    const cur = hasBattle() ? battleTick() : null;
     if (cur != null && tick === cur) { if (!paused) setPause(true); return; }
-    if (cur != null && tick > cur && tick - cur <= 240) {
+    if (hasBattle() && !stopWhen && cur != null && tick < cur) {
+      const hit = rewindTape.at(tick);
+      if (hit?.frame?.tick === tick && scrubTo(tick)) {
+        status(`Scrubbed to ${bothText(tick)} · instant rewind`);
+        return;
+      }
+      if (rewindTape.has(tick)) {
+        await resyncLiveTo(tick, { keepPaused: true, markRewound: true });
+        status(`At ${bothText(battleTick() ?? tick)}, paused: Resume plays on.`);
+        return;
+      }
+    }
+    if (cur != null && tick > cur && tick - cur <= 240 && scrubTick == null) {
       if (!paused) setPause(true);
       const mine = runner;
       const fast = tick - Math.max(0, lead) - cur;
@@ -3212,6 +3375,8 @@ async function main() {
     g.dataset.at = jtUnit === 't' ? `tick ${t}` : `${secText(t)} s`;
   };
   let tlDrag = null;
+  let dragScrubRaf = 0;
+  let dragScrubTick = null;
   $('tl').addEventListener('pointerdown', (e) => {
     const mk = e.target.closest?.('.jt__mk');
     if (mk) {
@@ -3223,16 +3388,89 @@ async function main() {
     tlDrag = e.pointerId;
     try { $('tl').setPointerCapture(e.pointerId); } catch { /* ignore */ }
     ghost(e.clientX);
+    const dragT = tickAtX(e.clientX);
+    if (hasBattle() && rewindTape.has(dragT)) scrubTo(dragT);
   });
-  $('tl').addEventListener('pointermove', (e) => { if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null); });
+  $('tl').addEventListener('pointermove', (e) => {
+    if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null);
+    if (tlDrag != null && hasBattle()) {
+      const dragT = tickAtX(e.clientX);
+      if (rewindTape.has(dragT)) {
+        dragScrubTick = dragT;
+        if (!dragScrubRaf) {
+          dragScrubRaf = requestAnimationFrame(() => {
+            dragScrubRaf = 0;
+            if (dragScrubTick != null) scrubTo(dragScrubTick);
+          });
+        }
+      }
+    }
+  });
   $('tl').addEventListener('pointerup', (e) => {
     if (tlDrag == null) return;
     tlDrag = null;
+    dragScrubTick = null;
     ghost(null);
     jumpTo(tickAtX(e.clientX));
   });
-  $('tl').addEventListener('pointercancel', () => { tlDrag = null; ghost(null); });
+  $('tl').addEventListener('pointercancel', () => { tlDrag = null; dragScrubTick = null; ghost(null); });
   $('tl').addEventListener('pointerleave', () => { if (tlDrag == null) ghost(null); });
+  const scanTimelineMarkers = async () => {
+    const scanBtn = $('tl-scan');
+    if (!lastBattleSpec) { status('Start a battle once before scanning markers.', true); return; }
+    const token = ++markerScanToken;
+    if (scanBtn) { scanBtn.disabled = true; scanBtn.textContent = 'Scanning…'; }
+    try {
+      const loaded = await loadBrowserSim(seasonSim || undefined);
+      if (token !== markerScanToken) return;
+      const b = loaded.spec.createBattleFromSpec(lastBattleSpec, loaded.ds);
+      const maxScanTicks = Math.min(1800, Math.max(900, Math.ceil((lastBattleSpec.timeLimit || 60) * 30)));
+      scanningMarkers = true;
+      try {
+        for (const u of Array.isArray(b.allyUnits) ? b.allyUnits : []) {
+          tlUnit({ id: u.id, kind: u.kind, defId: u.defId, uid: u.uid, ownerId: u.ownerId, summonerId: u.summonerId });
+        }
+        while (!b.finished && (b.tickCount || 0) < maxScanTicks) {
+          if (token !== markerScanToken) return;
+          for (let step = 0; step < 20 && !b.finished && (b.tickCount || 0) < maxScanTicks; step++) {
+            b.step();
+            const tick = b.tickCount || 0;
+            if (tick > tl.far) tl.far = tick;
+            for (const ev of b.drainEvents?.() || []) {
+              if (!Array.isArray(ev)) continue;
+              if (ev[0] === 'spawn') {
+                tlUnit(ev[1]);
+                const u = tl.units.get(ev[1]?.id);
+                if (u?.cat === 'token') tlMark(u, 'appears', tick, tick);
+              } else if (ev[0] === 'skill' && ev[2]) {
+                const u = tl.units.get(ev[1]);
+                if (u) tlMark(u, 'skill', tick, tick);
+              }
+            }
+          }
+          renderTl();
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      } finally {
+        scanningMarkers = false;
+      }
+      if (token === markerScanToken) {
+        renderTl();
+        status(`Scanned markers deterministically (${allMarks().length} events up to ${(tl.far / 30).toFixed(1)} s).`);
+      }
+    } catch (err) {
+      status(`Marker scan failed: ${err?.message || err}`, true);
+    } finally {
+      if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = 'Scan Markers'; }
+    }
+  };
+  if ($('tl-scan')) {
+    $('tl-scan').onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      scanTimelineMarkers();
+    };
+  }
   // ---- A-B timeline loop --------------------------------------------------------------------------------------------
   let loopA = null;
   let loopB = null;
@@ -3366,6 +3604,9 @@ async function main() {
   sb.step = stepFrames;
   sb.tick = battleTick;
   sb.goTo = goTo;
+  sb.rewind = (t) => scrubTo(Math.max(0, Math.round(Number(t) || 0)));
+  sb.rewindBounds = () => rewindTape.bounds();
+  sb.scanMarkers = scanTimelineMarkers;
   /** (fork, dev) Toggle deterministic manual rendering for fixed-timestep capture. */
   sb.setManualRender = (on) => {
     manualCapture = !!on;
@@ -4618,8 +4859,10 @@ async function main() {
       };
     }
 
-    // Match Record Replay Local Picker & Upload / Drag & Drop (/dev/replay-record, /dev/replay-records)
+    // Match Record Replay Local + Remote Server Picker & Drag & Drop (/dev/replay-record, /dev/replay-records, /dev/remote-*)
     let pendingReplayPayload = null;
+    let replaySource = 'local';
+    let remoteServers = [];
     const populateReplaySummary = (summary, payload, label) => {
       pendingReplayPayload = payload;
       const roundsList = summary?.rounds || [];
@@ -4639,6 +4882,92 @@ async function main() {
       $('replay-status').textContent = `Ready (${label}): ${summary.mode} ${summary.difficulty} · seed ${summary.seed} · ${roundsList.length} rounds`;
       updatePanelBadges();
     };
+    const renderRecordOptions = (recs, emptyLabel) => {
+      const sel = $('replay-records-list');
+      if (!sel) return;
+      if (!recs.length) {
+        sel.replaceChildren(new Option(emptyLabel, ''));
+        return;
+      }
+      sel.replaceChildren(
+        new Option(`Pick a match record (${recs.length})…`, ''),
+        ...recs.map((r) => {
+          const p = r.relPath || r.recordPath || '';
+          const day = r.day || r.date || '';
+          const name = r.name || r.id || p;
+          const desc = r.mode ? `${r.mode} ${r.difficulty || ''} · R${r.rounds ?? '?'}` : `${Math.max(1, Math.round((r.bytes || 0) / 1024))} KB`;
+          return new Option(`${day} · ${desc} (${name})`, p);
+        }),
+      );
+    };
+    const fillManageForm = (srv) => {
+      if ($('rm-srv-label')) $('rm-srv-label').value = srv?.label || '';
+      if ($('rm-srv-url')) $('rm-srv-url').value = srv?.baseUrl || '';
+      if ($('rm-srv-user')) $('rm-srv-user').value = srv?.adminName || '';
+      if ($('rm-srv-tok')) {
+        $('rm-srv-tok').value = '';
+        $('rm-srv-tok').placeholder = srv?.hasToken ? 'Saved (leave blank to keep)' : 'Admin token (stored only in .cache)';
+      }
+      if ($('rm-srv-del')) $('rm-srv-del').disabled = !srv;
+    };
+    const loadRemoteRecords = async (dayOverride = '') => {
+      const serverId = $('remote-server-sel')?.value || '';
+      const sel = $('replay-records-list');
+      const daySel = $('remote-day-sel');
+      if (!serverId) {
+        if (daySel) daySel.replaceChildren(new Option('Add a server under Manage…', ''));
+        if (sel) sel.replaceChildren(new Option('No server selected', ''));
+        return;
+      }
+      try {
+        $('replay-status').textContent = `Connecting to ${serverId}…`;
+        const qs = new URLSearchParams({ server: serverId, ...(dayOverride ? { day: dayOverride } : null) });
+        const resp = await fetch(genUrl(`/dev/remote-records?${qs}`));
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+        const days = Array.isArray(json.days) ? json.days : [];
+        if (daySel) {
+          daySel.replaceChildren(...(days.length
+            ? days.map((d) => new Option(`${d.day} · ${d.files} rec (${Math.max(1, Math.round((d.bytes || 0) / 1024))} KB)`, d.day))
+            : [new Option('No dates recorded on server', '')]));
+          if (json.activeDay && days.some((d) => d.day === json.activeDay)) daySel.value = json.activeDay;
+        }
+        const recs = Array.isArray(json.records) ? json.records : [];
+        renderRecordOptions(recs, 'No records for selected date');
+        $('replay-status').textContent = `${serverId} (${json.activeDay || 'empty'}): ${recs.length} record(s)${json.source === 'zip-fallback' ? ' · cached via ZIP' : ''}`;
+      } catch (err) {
+        if (sel) sel.replaceChildren(new Option('Failed to list remote records', ''));
+        $('replay-status').textContent = String(err?.message || err);
+      }
+    };
+    const loadRemoteServers = async (preferId = null) => {
+      const srvSel = $('remote-server-sel');
+      if (!srvSel) return;
+      try {
+        const resp = await fetch(genUrl('/dev/remote-servers'));
+        if (!resp.ok) {
+          if ($('replay-host-note')) $('replay-host-note').hidden = false;
+          srvSel.replaceChildren(new Option('Localhost dev server only', ''));
+          return;
+        }
+        const json = await resp.json();
+        remoteServers = Array.isArray(json.servers) ? json.servers : [];
+        const prev = preferId || srvSel.value;
+        srvSel.replaceChildren(...(remoteServers.length
+          ? remoteServers.map((s) => new Option(`${s.label} (${s.baseUrl})`, s.id))
+          : [new Option('No servers saved — click Manage', '')]));
+        if (prev && remoteServers.some((s) => s.id === prev)) srvSel.value = prev;
+        const active = remoteServers.find((s) => s.id === srvSel.value) || null;
+        fillManageForm(active);
+        if (!remoteServers.length && $('remote-manage-box')) {
+          $('remote-manage-box').hidden = false;
+          if ($('remote-manage-toggle')) $('remote-manage-toggle').setAttribute('aria-expanded', 'true');
+        }
+        await loadRemoteRecords();
+      } catch {
+        srvSel.replaceChildren(new Option('Localhost dev server only', ''));
+      }
+    };
     const loadLocalRecords = async () => {
       const sel = $('replay-records-list');
       if (!sel) return;
@@ -4654,41 +4983,123 @@ async function main() {
         if ($('replay-host-note')) $('replay-host-note').hidden = true;
         if ($('replay-records-refresh')) $('replay-records-refresh').disabled = false;
         const recs = Array.isArray(json.records) ? json.records : [];
-        if (!recs.length) {
-          sel.replaceChildren(new Option('No local records found', ''));
-          return;
-        }
-        sel.replaceChildren(
-          new Option(`Pick a local match record (${recs.length})…`, ''),
-          ...recs.map((r) => {
-            const p = r.relPath || r.recordPath || '';
-            const day = r.day || r.date || '';
-            const name = r.name || r.id || p;
-            return new Option(`${day} · ${r.mode || '?'} ${r.difficulty || ''} · R${r.rounds ?? '?'} (${name})`, p);
-          }),
-        );
+        renderRecordOptions(recs, 'No local records found');
       } catch {
         if ($('replay-host-note')) $('replay-host-note').hidden = false;
         sel.replaceChildren(new Option('Localhost dev server only', ''));
       }
     };
-    onReplayTabOpen = () => { loadLocalRecords(); };
+    const setReplaySource = (next) => {
+      replaySource = next === 'remote' ? 'remote' : 'local';
+      for (const b of document.querySelectorAll('#replay-source button[data-rsrc]')) {
+        b.setAttribute('aria-pressed', String(b.dataset.rsrc === replaySource));
+      }
+      if ($('replay-remote-pane')) $('replay-remote-pane').hidden = replaySource !== 'remote';
+      if ($('replay-list-lbl')) {
+        $('replay-list-lbl').textContent = replaySource === 'remote' ? 'Remote Records' : 'Local Records (logs/records/)';
+      }
+      if (replaySource === 'remote') loadRemoteServers();
+      else loadLocalRecords();
+    };
+    if ($('replay-source')) {
+      $('replay-source').onclick = (e) => {
+        const btn = e.target.closest?.('button[data-rsrc]');
+        if (btn) setReplaySource(btn.dataset.rsrc);
+      };
+    }
+    if ($('remote-manage-toggle')) {
+      $('remote-manage-toggle').onclick = () => {
+        const box = $('remote-manage-box');
+        if (!box) return;
+        box.hidden = !box.hidden;
+        $('remote-manage-toggle').setAttribute('aria-expanded', String(!box.hidden));
+        if (!box.hidden) {
+          const cur = remoteServers.find((s) => s.id === $('remote-server-sel')?.value) || null;
+          fillManageForm(cur);
+        }
+      };
+    }
+    if ($('remote-server-sel')) {
+      $('remote-server-sel').onchange = () => {
+        const cur = remoteServers.find((s) => s.id === $('remote-server-sel').value) || null;
+        fillManageForm(cur);
+        loadRemoteRecords();
+      };
+    }
+    if ($('remote-day-sel')) $('remote-day-sel').onchange = () => loadRemoteRecords($('remote-day-sel').value);
+    if ($('rm-srv-save')) {
+      $('rm-srv-save').onclick = async () => {
+        const curId = $('remote-server-sel')?.value || '';
+        const existing = remoteServers.find((s) => s.id === curId) || null;
+        const label = $('rm-srv-label')?.value?.trim() || '';
+        const baseUrl = $('rm-srv-url')?.value?.trim() || '';
+        const adminName = $('rm-srv-user')?.value?.trim() || '';
+        const adminToken = $('rm-srv-tok')?.value?.trim() || '';
+        try {
+          const payload = {
+            action: 'save',
+            server: {
+              ...(existing && existing.label === label ? { id: existing.id } : null),
+              label,
+              baseUrl,
+              adminName,
+              adminToken,
+            },
+          };
+          const resp = await fetch(genUrl('/dev/remote-servers'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const json = await resp.json();
+          if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+          if ($('remote-manage-box')) $('remote-manage-box').hidden = true;
+          if ($('remote-manage-toggle')) $('remote-manage-toggle').setAttribute('aria-expanded', 'false');
+          await loadRemoteServers(json.serverId);
+        } catch (err) {
+          $('replay-status').textContent = String(err?.message || err);
+        }
+      };
+    }
+    if ($('rm-srv-del')) {
+      $('rm-srv-del').onclick = async () => {
+        const id = $('remote-server-sel')?.value || '';
+        if (!id) return;
+        try {
+          const resp = await fetch(genUrl('/dev/remote-servers'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', id }),
+          });
+          const json = await resp.json();
+          if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+          await loadRemoteServers();
+        } catch (err) {
+          $('replay-status').textContent = String(err?.message || err);
+        }
+      };
+    }
+    onReplayTabOpen = () => { if (replaySource === 'remote') loadRemoteServers(); else loadLocalRecords(); };
     if (activeTab === 'replay') loadLocalRecords();
-    if ($('replay-records-refresh')) $('replay-records-refresh').onclick = () => loadLocalRecords();
+    if ($('replay-records-refresh')) {
+      $('replay-records-refresh').onclick = () => (replaySource === 'remote' ? loadRemoteRecords($('remote-day-sel')?.value || '') : loadLocalRecords());
+    }
     if ($('replay-records-list')) {
       $('replay-records-list').onchange = async () => {
         const recordPath = $('replay-records-list').value;
         if (!recordPath) return;
+        const remoteServer = replaySource === 'remote' ? ($('remote-server-sel')?.value || '') : null;
         try {
           $('replay-status').textContent = `Inspecting ${recordPath}…`;
+          const body = { action: 'inspect', recordPath, ...(remoteServer ? { remoteServer } : null) };
           const resp = await fetch(genUrl('/dev/replay-record'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'inspect', recordPath }),
+            body: JSON.stringify(body),
           });
           const json = await resp.json();
           if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
-          populateReplaySummary(json.summary, { recordPath }, recordPath);
+          populateReplaySummary(json.summary, remoteServer ? { remoteServer, recordPath } : { recordPath }, recordPath);
         } catch (err) {
           $('replay-status').textContent = String(err?.message || err);
         }

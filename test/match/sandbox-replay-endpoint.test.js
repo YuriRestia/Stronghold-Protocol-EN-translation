@@ -14,8 +14,10 @@ import { DataSource, hasGeneratedData } from '../../server/sim/simdata.js';
 import { createBattleFromSpec, LocalBossPool, resultDigest } from '../../server/sim/spec.js';
 import {
   devReplayEnabled, createDevReplayHandler,
-  DEV_RECORDS_PATH, DEV_LOADOUT_PATH, MAX_LOADOUT_BODY_BYTES,
+  DEV_RECORDS_PATH, DEV_LOADOUT_PATH, DEV_REMOTE_SERVERS_PATH, DEV_REMOTE_RECORDS_PATH, MAX_LOADOUT_BODY_BYTES,
 } from '../../server/http/devReplay.js';
+import { createAdmin } from '../../server/admin/index.js';
+import { RecordStore } from '../../server/records.js';
 import { inspectRecord, extractRecordBattle, parseRecordPayload, simulateMultiFieldBossPool } from '../../tools/replay-record.mjs';
 import { createSiblingPoolDriver } from '../../public/dev/sandbox-match.js';
 import { makeMatch } from './harness.js';
@@ -242,6 +244,119 @@ test('/dev/replay-records lists local records safely, rejects traversal, and /de
     assert.equal(nonLocalStatus, 403);
   } finally {
     await new Promise((r) => srv.close(r));
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('remote server profiles (/dev/remote-servers), remote records listing + single fetch + legacy 404 ZIP fallback', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sp-remote-replay-'));
+  const remoteRecordsDir = join(tmp, 'remote-records-store');
+  const store = new RecordStore({ dir: remoteRecordsDir, app: '0.3.4-13', now: () => Date.parse('2026-12-15T12:00:00Z') });
+  const sampleBattle = {
+    seed: 777,
+    mode: 'coop',
+    difficulty: 'HARD',
+    seats: [{ seat: 's0', playerId: 'p1', name: 'Tester' }],
+    battles: [],
+  };
+  const writtenPath = await store.write(sampleBattle);
+  assert.ok(writtenPath);
+  const relPath = `2026-12-15/${writtenPath.split(/[/\\]/).pop()}`;
+
+  const ADMIN_TOK = 'r'.repeat(24);
+  const admin = createAdmin({
+    lobby: { records: store },
+    publicDir: 'public',
+    tokensEnv: `yuri:${ADMIN_TOK}`,
+  });
+  let simulateLegacyServer = false;
+  const adminSrv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (simulateLegacyServer && (u.pathname === '/admin/api/records' || u.pathname === '/admin/api/record')) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not found' }));
+      return;
+    }
+    admin.handle(req, res, u.pathname, u.search.slice(1));
+  });
+  await new Promise((r) => adminSrv.listen(0, '127.0.0.1', r));
+  const remoteBaseUrl = `http://127.0.0.1:${adminSrv.address().port}`;
+
+  const devHandler = createDevReplayHandler({
+    recordsDir: join(tmp, 'local-records'),
+    loadoutFile: join(tmp, '.cache', 'loadout.json'),
+    remotesFile: join(tmp, '.cache', 'remotes.json'),
+    remoteCacheDir: join(tmp, '.cache', 'remote-cache'),
+    env: { NODE_ENV: 'development' },
+  });
+  const devSrv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    devHandler.handle(req, res, u.pathname, u.search.slice(1));
+  });
+  await new Promise((r) => devSrv.listen(0, '127.0.0.1', r));
+
+  try {
+    const devBase = `http://127.0.0.1:${devSrv.address().port}`;
+
+    // 1. Save server profile & confirm adminToken is never leaked back
+    const saveRes = await requestLocal(`${devBase}${DEV_REMOTE_SERVERS_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save',
+        server: { id: 'staging', label: 'Staging', baseUrl: remoteBaseUrl, adminName: 'yuri', adminToken: ADMIN_TOK },
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.servers.length, 1);
+    assert.equal(saveRes.json.servers[0].hasToken, true);
+    assert.equal(saveRes.json.servers[0].adminToken, undefined);
+
+    // 2. Direct /admin/api/records path + POST /dev/replay-record inspect
+    const listApi = await requestLocal(`${devBase}${DEV_REMOTE_RECORDS_PATH}?server=staging`, { method: 'GET' });
+    assert.equal(listApi.status, 200);
+    assert.equal(listApi.json.source, 'api');
+    assert.equal(listApi.json.activeDay, '2026-12-15');
+    assert.equal(listApi.json.records.length, 1);
+    assert.equal(listApi.json.records[0].relPath, relPath);
+
+    const inspectApi = await requestLocal(`${devBase}/dev/replay-record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'inspect', remoteServer: 'staging', recordPath: relPath }),
+    });
+    assert.equal(inspectApi.status, 200);
+    assert.equal(inspectApi.json.ok, true);
+    assert.equal(inspectApi.json.summary.seed, 777);
+
+    // 3. Legacy server (404 on /admin/api/records) falls back seamlessly to /admin/api/download ZIP + cache
+    rmSync(join(tmp, '.cache', 'remote-cache'), { recursive: true, force: true });
+    simulateLegacyServer = true;
+    const listZip = await requestLocal(`${devBase}${DEV_REMOTE_RECORDS_PATH}?server=staging`, { method: 'GET' });
+    assert.equal(listZip.status, 200);
+    assert.equal(listZip.json.source, 'zip-fallback');
+    assert.equal(listZip.json.records.length, 1);
+    assert.equal(listZip.json.records[0].relPath, relPath);
+
+    const inspectCached = await requestLocal(`${devBase}/dev/replay-record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'inspect', remoteServer: 'staging', recordPath: relPath }),
+    });
+    assert.equal(inspectCached.status, 200);
+    assert.equal(inspectCached.json.summary.seed, 777);
+
+    // 4. Delete server profile
+    const delRes = await requestLocal(`${devBase}${DEV_REMOTE_SERVERS_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', id: 'staging' }),
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.servers.length, 0);
+  } finally {
+    await new Promise((r) => devSrv.close(r));
+    await new Promise((r) => adminSrv.close(r));
     rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -2575,7 +2575,7 @@ export async function createFieldView(host, options = {}) {
       updateBackdrop(clock);
       if (mode === 'battle') {
         let renderT;
-        if (manualRender && Number.isFinite(manualTargetT)) {
+        if (Number.isFinite(manualTargetT)) {
           const clamped = Number.isFinite(interp.newestT) ? Math.min(manualTargetT, interp.newestT) : manualTargetT;
           interp.renderT = clamped;
           renderT = clamped;
@@ -4410,6 +4410,56 @@ export async function createFieldView(host, options = {}) {
      * by LOCAL_LOOKAHEAD game s (at least ~2 frames) and runs at the battle's game speed. `{ on: false }` restores the
      * network settings.
      */
+    /**
+     * (fork, dev) Jump immediately to a previously recorded snapshot (used by the sandbox timeline scrubber / rewind
+     * controls): clears transient FX, restores dead/unspawned units to match `snap`, and renders one pinned frame.
+     */
+    seekSnapshot(snap, { prevSnap = null, spawns = null, clearFx = true } = {}) {
+      if (destroyed || mode !== 'battle' || !snap || !Number.isFinite(snap.gt)) return false;
+      presentation.reset();
+      gone.clear();
+      consumedIds.clear();
+      meleePending.clear();
+      notePending.clear();
+      interp.reset();
+      if (clearFx) {
+        fx.clear();
+        noteLayer.clear();
+        ofx.clear();
+        pluginFx.clear();
+        camShake.stop();
+      }
+      if (Array.isArray(spawns)) {
+        for (const info of spawns) {
+          if (info && info.id != null && !infos.has(info.id)) applyInfo(info);
+        }
+      }
+      const keepIds = new Set();
+      if (Array.isArray(snap.units)) for (const u of snap.units) if (Array.isArray(u) && u[0] != null) keepIds.add(u[0]);
+      if (Array.isArray(snap.down)) for (const d of snap.down) if (Array.isArray(d) && d[0] != null) keepIds.add(d[0]);
+      for (const [id, v] of [...views]) {
+        if (!keepIds.has(id) || v.alive === false || v.remove) dropView(id);
+      }
+      const nowSec = performance.now() / 1000;
+      if (prevSnap && Number.isFinite(prevSnap.gt) && prevSnap.gt < snap.gt) {
+        interp.push(prevSnap, nowSec - 0.05);
+      }
+      if (!interp.push(snap, nowSec)) return false;
+      interp.renderT = snap.gt;
+      interp.lastNow = nowSec;
+      ofxPrevT = snap.gt;
+      slideAt = NaN;
+      lastNow = performance.now();
+      manualTargetT = snap.gt;
+      try {
+        frameBody(lastNow);
+      } finally {
+        manualTargetT = null;
+      }
+      if (typeof app.render === 'function') app.render();
+      else app.renderer?.render?.(app.stage);
+      return true;
+    },
     /** (fork) Hold the battle still (the dev sandbox's pause and frame step); false resumes the normal render clock. */
     setFrozen(on) {
       frozen = !!on;

@@ -1636,3 +1636,45 @@ button.sb-hchip:disabled { opacity: 0.55; cursor: default; }
   z-index: 35;
   background: rgba(11, 16, 14, 0.98);
 }
+
+/* ---- Timeline Rewind & Scan Controls ---------------------------------------------------- */
+.sb-bar__meta-strip #tick.is-rewound {
+  color: var(--mint-400);
+  font-weight: 600;
+}
+.jt__who > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.jt__scan {
+  margin-left: auto;
+  min-height: 20px;
+  padding: 1px 8px;
+  font: 600 10.5px/1.2 var(--font-cjk);
+  color: var(--mint-400);
+  background: rgba(15, 22, 19, 0.92);
+  border: 1px solid var(--line-2);
+  cursor: pointer;
+}
+.jt__scan:hover:not(:disabled) {
+  border-color: var(--mint-500);
+  background: var(--mint-a20);
+}
+.jt__scan:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ---- Remote Server Replay Pull & Manager ----------------------------------------------- */
+.sb-src-seg--2col {
+  grid-template-columns: 1fr 1.6fr;
+}
+.sb-remote-mgr {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: rgba(10, 16, 14, 0.88);
+}
