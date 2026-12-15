@@ -61,15 +61,18 @@ test('dev sandbox: real bonds, item bonds, stacks, items in the URL, rounds in p
   await page.evaluate(() => document.querySelector('.sb-ucard .dpanel__close').click());
 
   // the game's widgets: the bond strip (a disc per bond with members), its popup
+  await page.waitForFunction(() => document.querySelectorAll('.sb-strip .bslot').length >= 3, { timeout: 5000 });
   assert.ok(await page.evaluate(() => document.querySelectorAll('.sb-strip .bslot').length) >= 3, 'bond strip discs');
   await page.evaluate(() => document.querySelector('.sb-strip [data-bond="kjeragShip"] button.bond').click());
   assert.ok(await page.evaluate(() => !!document.querySelector('.bpop')), 'bond popup');
   await page.evaluate(() => { document.querySelector('.bpop__close')?.click(); });
-  // icon pickers: operators by bond (the pick fills the operator picker); items by name in the drawer (a click equips)
+  // icon pickers: operators by bond (1-click auto-places onto board/bench); items in Unit dock (a click equips)
   await page.evaluate(() => document.getElementById('op-browse').click());
   assert.match(await page.evaluate(() => document.querySelector('.sbp__group h3 span').textContent), /\S/);
   await page.evaluate(() => document.querySelector('.sbp__cell').click());
   assert.ok(await page.evaluate(() => document.getElementById('op-search').value.length > 0) && !(await page.evaluate(() => !!document.querySelector('.sbp'))));
+  assert.equal(await page.evaluate(() => window.__sandbox.units().length), 4, 'clicking operator palette 1-clicks onto board');
+  await page.evaluate(() => document.querySelector('#right-dock .sbc__qhead button[title="Remove unit"]')?.click());
   await page.evaluate((uid) => window.__sandbox.click({ uid }), await uidOfChess('chess_char_3_11_a'));
   await page.evaluate(() => document.querySelector('[data-testid="sb-add-item"]').click());
   await page.evaluate(() => document.querySelector('.sbp__cell').click());

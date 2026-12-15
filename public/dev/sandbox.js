@@ -98,8 +98,8 @@ import { diySlotIds, diySlot, diyPool, diyRecord, isPrototypePick, lockedSelecti
 import * as W from './sandbox-waves.js';
 import * as V from './sandbox-variants.js';
 import * as SM from './sandbox-match.js';
-import { renderOverlay, operatorGroups, itemGroups, HoldControls } from './sandbox-ui.js';
-import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed } from './sandbox-units.js';
+import { renderOverlay, operatorGroups, itemGroups } from './sandbox-ui.js';
+import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed, pickAutoPlaceTile } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
 import { createSandboxInspector } from './sandbox-inspector.js';
 import { bondIconUrl } from '../js/ui/assetUrls.js';
@@ -137,7 +137,7 @@ function localFeed(speed) {
 const SKILL_KEY = 'sp.dev.sandbox.skills';
 /** The active left-panel workbench tab. */
 const TAB_KEY = 'sp.dev.sandbox.tab';
-const VALID_TABS = new Set(['squad', 'wave', 'match', 'coop', 'replay']);
+const VALID_TABS = new Set(['squad', 'wave', 'match', 'replay']);
 /** The operators the last season switch left behind (named after the reload). */
 const SWITCH_KEY = 'sp.dev.sandbox.seasonSwitch';
 
@@ -172,11 +172,13 @@ const PANELS_KEY = 'sp.dev.sandbox.panels';
 const panelResetters = new Set();
 
 /**
- * A floating panel the user moves (drag its grip) and resizes (the CSS corner, .sb `resize`); both are remembered in
- * this browser. A double-click on the grip puts it back where it starts. Kept inside the window.
+ * Floating-panel helper: when floating (`.is-floating`), dragging the grip moves the panel and corner-resizing saves
+ * size in localStorage. Dragging a docked panel grip (>4 px) detaches it automatically (`onUndock`), and
+ * double-clicking a floating grip (or calling reset) snaps it back into its dock (`onReset`).
  */
-function floatPanel(el, grip, key) {
+function floatPanel(el, grip, key, opts = {}) {
   if (!el) return;
+  const { dockable = false, onUndock = null, onReset = null } = opts;
   const handle = grip || el;
   const all = () => loadJson(PANELS_KEY, {});
   const keep = (v) => {
@@ -197,6 +199,7 @@ function floatPanel(el, grip, key) {
     for (const k of ['left', 'top', 'right', 'bottom', 'width', 'height']) el.style[k] = '';
     el.classList.remove('is-placed');
     keep(null);
+    onReset?.();
   };
   const save = () => {
     const r = el.getBoundingClientRect();
@@ -209,23 +212,39 @@ function floatPanel(el, grip, key) {
   };
   panelResetters.add(reset);
   const saved = all()[key];
-  if (saved) {
+  if (saved && !dockable) {
     if (saved.w) el.style.width = `${saved.w}px`;
     if (saved.h) el.style.height = `${saved.h}px`;
     if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) place(saved.x, saved.y);
   }
   handle.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.target.closest('button, input, select, a')) return;
-    const r = el.getBoundingClientRect();
-    const dx = e.clientX - r.left;
-    const dy = e.clientY - r.top;
+    const startRect = el.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dx = startX - startRect.left;
+    let dy = startY - startRect.top;
+    let dragged = el.classList.contains('is-floating');
+    if (dockable && !dragged && !onUndock) return;
     try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    const move = (ev) => place(ev.clientX - dx, ev.clientY - dy);
+    const move = (ev) => {
+      if (!dragged) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+        dragged = true;
+        if (dockable && !el.classList.contains('is-floating')) {
+          onUndock?.();
+          const detached = el.getBoundingClientRect();
+          dx = Math.min(detached.width - 24, Math.max(12, ev.clientX - detached.left));
+          dy = Math.min(36, Math.max(8, ev.clientY - detached.top));
+        }
+      }
+      place(ev.clientX - dx, ev.clientY - dy);
+    };
     const up = () => {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
       handle.removeEventListener('pointercancel', up);
-      save();
+      if (dragged) save();
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
@@ -260,16 +279,125 @@ function showToast(msg, ms = 1500) {
 }
 
 async function main() {
-  floatPanel($('panel'), $('panel').querySelector('.sb-grip'), 'setup');
-  floatPanel($('bar'), $('bar').querySelector('.sb-grip'), 'bar');
+  let rightTab = 'unit';
+  let rightDismissed = false;
+  let inspectorOpen = false;
+  let getRightContext = () => ({ hasUnit: false, hasMeter: false, chip: '' });
+  const setFloatUi = (el, btn, on) => {
+    if (!el) return;
+    el.classList.toggle('is-floating', !!on);
+    if (!on) {
+      for (const k of ['left', 'top', 'right', 'bottom', 'width', 'height']) el.style[k] = '';
+      el.classList.remove('is-placed');
+    }
+    if (btn) {
+      btn.textContent = on ? 'Dock' : 'Float';
+      btn.setAttribute('aria-pressed', String(!!on));
+    }
+  };
+  const syncStudioLayout = () => {
+    const panelEl = $('panel');
+    const rightEl = $('right-dock');
+    const { hasUnit, hasMeter, chip } = getRightContext();
+    const hasRightAny = hasUnit || hasMeter || inspectorOpen;
+    if (rightTab === 'inspector' && !inspectorOpen && (hasUnit || hasMeter)) rightTab = 'unit';
+    const showRight = !rightDismissed && hasRightAny;
+    if (rightEl) rightEl.hidden = !showRight;
+    $('right-tab-unit')?.setAttribute('aria-selected', String(rightTab === 'unit'));
+    $('right-tab-insp')?.setAttribute('aria-selected', String(rightTab === 'inspector'));
+    if ($('sb-right-unit')) $('sb-right-unit').hidden = rightTab !== 'unit';
+    if ($('sb-inspector-host')) $('sb-inspector-host').hidden = rightTab !== 'inspector';
+    if ($('sb-right-meter')) $('sb-right-meter').hidden = !hasMeter;
+    if ($('right-chip')) $('right-chip').textContent = rightTab === 'inspector' ? 'Inspector' : (chip || (hasMeter ? 'Meter' : ''));
+    const leftCollapsed = !!panelEl?.classList.contains('is-collapsed');
+    if ($('panel-restore')) $('panel-restore').hidden = !leftCollapsed;
+    if ($('right-restore')) $('right-restore').hidden = showRight || !hasRightAny;
+    const hudHidden = document.body.classList.contains('sb-hud-hidden');
+    const leftFloating = !!panelEl?.classList.contains('is-floating');
+    const rightFloating = !!rightEl?.classList.contains('is-floating');
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--sb-left-w', (hudHidden || leftCollapsed || leftFloating) ? '0px' : 'calc(336px * var(--sb-zoom))');
+    rootStyle.setProperty('--sb-right-w', (hudHidden || !showRight || rightFloating) ? '0px' : 'calc(372px * var(--sb-zoom))');
+  };
+
+  floatPanel($('panel'), $('panel')?.querySelector('.sb-grip'), 'setup', {
+    dockable: true,
+    onUndock: () => { setFloatUi($('panel'), $('panel-float'), true); syncStudioLayout(); },
+    onReset: () => { setFloatUi($('panel'), $('panel-float'), false); syncStudioLayout(); },
+  });
+  floatPanel($('right-dock'), $('right-dock')?.querySelector('.sb-grip'), 'right', {
+    dockable: true,
+    onUndock: () => { setFloatUi($('right-dock'), $('right-float'), true); syncStudioLayout(); },
+    onReset: () => { setFloatUi($('right-dock'), $('right-float'), false); syncStudioLayout(); },
+  });
+  floatPanel($('bar'), $('bar')?.querySelector('.sb-grip'), 'bar', {
+    dockable: true,
+    onUndock: () => { setFloatUi($('bar'), $('bar-float'), true); },
+    onReset: () => { setFloatUi($('bar'), $('bar-float'), false); },
+  });
   fitZoom();
   window.addEventListener('resize', fitZoom);
+
+  $('panel-float').onclick = () => {
+    const on = !$('panel').classList.contains('is-floating');
+    if (on && $('panel').classList.contains('is-collapsed')) {
+      $('panel').classList.remove('is-collapsed');
+      $('collapse').textContent = 'Hide';
+      $('collapse').setAttribute('aria-expanded', 'true');
+    }
+    setFloatUi($('panel'), $('panel-float'), on);
+    syncStudioLayout();
+  };
   $('collapse').onclick = () => {
     const c = $('panel').classList.toggle('is-collapsed');
-    if (c) $('panel').style.height = '';   // (a resized height would keep the hidden panel's size)
+    if (c) {
+      $('panel').style.height = '';
+      setFloatUi($('panel'), $('panel-float'), false);
+    }
     $('collapse').textContent = c ? 'Show' : 'Hide';
     $('collapse').setAttribute('aria-expanded', String(!c));
+    syncStudioLayout();
   };
+  $('panel-restore').onclick = () => {
+    $('panel').classList.remove('is-collapsed');
+    $('collapse').textContent = 'Hide';
+    $('collapse').setAttribute('aria-expanded', 'true');
+    syncStudioLayout();
+  };
+  $('right-float').onclick = () => {
+    const on = !$('right-dock').classList.contains('is-floating');
+    setFloatUi($('right-dock'), $('right-float'), on);
+    syncStudioLayout();
+  };
+  $('right-close').onclick = () => {
+    rightDismissed = true;
+    syncStudioLayout();
+  };
+  $('right-restore').onclick = () => {
+    rightDismissed = false;
+    syncStudioLayout();
+  };
+  $('bar-float').onclick = () => {
+    const on = !$('bar').classList.contains('is-floating');
+    setFloatUi($('bar'), $('bar-float'), on);
+  };
+  const setViewMenuOpen = (open) => {
+    const pop = $('view-popover');
+    if (!pop) return;
+    pop.hidden = !open;
+    $('view-menu-btn')?.setAttribute('aria-pressed', String(!!open));
+  };
+  $('view-menu-btn').onclick = (e) => {
+    e.stopPropagation();
+    setViewMenuOpen($('view-popover').hidden);
+  };
+  $('view-popover-close').onclick = () => setViewMenuOpen(false);
+  document.addEventListener('pointerdown', (e) => {
+    const pop = $('view-popover');
+    if (!pop || pop.hidden) return;
+    if (!pop.contains(e.target) && e.target !== $('view-menu-btn')) setViewMenuOpen(false);
+  });
+  syncStudioLayout();
 
   let activeTab = 'squad';
   const setTab = (tabId, persist = true) => {
@@ -535,7 +663,7 @@ async function main() {
   const atText = (tick) => (tick % 3 === 0 ? String(tick / 30) : `t${tick}`);
   // the moment the page opens at ("Start here next time", &at=); null: the start
   let goAt = parseAt(q.get('at'));
-  $('note-ours').checked = q.get('notes') === 'ours';
+  const noteOurs = q.get('notes') === 'ours';
 
   const activeDevOverrides = () => SM.mergedDeviceOverrides(rmState.manualDeviceOverrides, rmState.playerEffects, data.getRaw('effects'));
   let baseStage = data.lookup('stages', template.spec.stageId);
@@ -676,13 +804,20 @@ async function main() {
     $('op-elite').value = (opts.find(([v]) => /(^1$|:1$)/.test(v) === keepElite) || opts[0])[0];
   };
   let equipBrush = null;
+  const hasFreeBoardTileFor = (rec) => {
+    if (!rec) return false;
+    const taken = new Set(board.map((u) => `${u.row},${u.col}`));
+    return !!pickAutoPlaceTile(rec, tiles, taken, allows);
+  };
   const refreshPicker = () => {
     const p = pick();
-    const full = !bench.includes(null);
-    $('op-add').disabled = !p || full;
+    const benchFull = !bench.includes(null);
+    const boardHasRoom = !!p && hasFreeBoardTileFor(p.rec);
+    $('op-add').disabled = !p || benchFull;
+    if ($('op-place')) $('op-place').disabled = !p || (!boardHasRoom && benchFull);
     const brushFillBtn = $('brush-fill');
     if (brushFillBtn) brushFillBtn.disabled = !equipBrush || !board.length;
-    if (p && full) status('The bench is full: drag someone onto the board first.');
+    if (p && benchFull && !boardHasRoom) status('Board and bench are full: remove someone first.');
   };
   const rememberSkill = (charId, i) => {
     if (!charId || !Number.isInteger(i)) return;
@@ -769,7 +904,7 @@ async function main() {
     $('map-sum').textContent = `${t((season || versionById(DEFAULT_VERSION)).label)} · ${$('map').selectedOptions[0]?.text || ''} · ${$('enemies').selectedOptions[0]?.text || ''}${wave.pick ? ` · ${$('variant').selectedOptions[0]?.text || ''}` : ''}`;
     p.set('speed', String(speed));
     if (goAt != null) p.set('at', atText(goAt)); else p.delete('at');
-    if ($('note-ours').checked) p.set('notes', 'ours'); else p.delete('notes');
+    if (noteOurs) p.set('notes', 'ours'); else p.delete('notes');
     for (const [k, v] of [['layers', layers], ['bonus', bonus]]) { const s = countsParam(v); if (s) p.set(k, s); else p.delete(k); }
     p.delete('fight');
     history.replaceState(null, '', `${location.pathname}?${p}`);
@@ -785,13 +920,28 @@ async function main() {
   // every equipment, for the drawer's Items tab (a third item replaces the oldest)
   const equipList = (data.list('items') || []).filter((r) => r && r.itemType === 'EQUIP')
     .sort((a, b) => (a.tier - b.tier) || nameOf(a).localeCompare(nameOf(b)) || Number(!!a.isGolden) - Number(!!b.isGolden));
-  /** Equip item `id` on unit `u` (a third item replaces the oldest). */
-  const equip = (u, rec, id) => {
+  /** Equip item `id` on unit `u` (at `slotIndex` if given cleanly, otherwise pushing and keeping at most EQUIP_SLOTS). */
+  const equip = (u, rec, id, slotIndex = null) => {
     const r = data.lookup('items', id);
-    u.items = [...(u.items || []), id].slice(-EQUIP_SLOTS);
+    const items = [...(u.items || [])];
+    if (Number.isInteger(slotIndex) && slotIndex >= 0 && slotIndex < items.length) {
+      items[slotIndex] = id;
+    } else {
+      items.push(id);
+    }
+    u.items = items.slice(-EQUIP_SLOTS);
     changed();
     status(`${r ? nameOf(r) : id} equipped on ${nameOf(rec)}.`);
   };
+  const openDenseItemPicker = ({ title, hint, unitName, onPick }) => openPicker({
+    kind: 'item',
+    title,
+    hint,
+    unitName,
+    groups: itemGroupList,
+    rawItems: equipList,
+    onPick,
+  });
   const itemGroupList = itemGroups(equipList);
   const summary = () => {
     const n = bench.filter(Boolean).length;
@@ -898,7 +1048,7 @@ async function main() {
     quality: 'high',
     fpsCap,
     damageNumbers: true,
-    noteFx: $('note-ours').checked ? 'ours' : 'official',
+    noteFx: noteOurs ? 'ours' : 'official',
     officialFx: renderOpts.officialFx,
   });
   // the outfit of each unit, by board uid: prep pieces and battle units both carry it (prepState / me.units below)
@@ -1071,33 +1221,51 @@ async function main() {
     const liveOf = unitId != null && runner ? () => { const e = runner?.unitStats?.(unitId); return e ? { ...e, src: 'battle' } : null; } : null;
     drawCardRange(detail, priv, tuple, liveOf, loadout, shownTarget);
     drawPinnedRanges(priv);
-    // the battle bar's hold controls: the own operator clicked in battle (its board entry), changed live
+    // Right Dock context & battle unit hold controls (rendered cleanly inside #right-dock)
     const barEntry = runner && ui.target?.kind === 'unit' && Number.isInteger(ui.target.uid) ? board.find((b) => b.uid === ui.target.uid) : null;
-    render(barEntry ? html`<${HoldControls} name=${nameOf(recordOf(barEntry))} hold=${{ cast: barEntry.cast || null, infSp: !!barEntry.infSp, infDur: !!barEntry.infDur, infHp: !!barEntry.infHp }}
-      onHold=${(patch) => { Object.assign(barEntry, patch); sync(); renderUi(); }} />` : null, $('bar-unit'));
+    const hasUnit = !!(at && !facing && !dragging) || !!(runner && ui.target);
+    const hasMeter = !!(runner && meterShown());
+    const chipLabel = at ? nameOf(recordOf(at.u)) : ui.target ? nameOf(recordOf(barEntry) || data.lookup(ui.target.unit?.side === 'enemy' ? 'enemies' : 'chess', ui.target.unit?.defId) || {}) : '';
+    getRightContext = () => ({ hasUnit, hasMeter, chip: chipLabel });
     renderOverlay(uiHost, {
       bonds: list, layersDisabled: onBoss(template), bondOpen: ui.bondOpen, priv, offBonds: st?.offIds || new Set(), detail: ui.target ? detail : null,
+      hideEmptyStrip: true,
       // (the card hides while a piece is dragged and while the direction wheel is open: it comes back at the new tile)
       drawer: at && !facing && !dragging ? drawerModel(at) : null, drawerOn: at ? drawerOn(at.u) : null, unitDetail: at && !facing && !dragging ? detail : null,
       plates: at && !facing && !dragging ? { view, uid: ui.unit, ...(at.area === 'board' ? { row: at.u.row, col: at.u.col } : { row: GEO.HAND_ROW, col: at.idx }),
         retreat: at.area === 'board', name: nameOf(recordOf(at.u)) } : null,
       snapHp: tuple ? { hp: tuple[3], max: tuple[4] } : null,
       live: liveOf, loadout,
+      battleHold: barEntry ? { name: nameOf(recordOf(barEntry)), cast: barEntry.cast || null, infSp: !!barEntry.infSp, infDur: !!barEntry.infDur, infHp: !!barEntry.infHp } : null,
       picker: ui.picker,
       settings: ui.settings,
       panelResetToken,
       equipBrush: !runner && equipBrush ? { ...equipBrush, canFill: board.length > 0 } : null,
-      // (hidden while a unit's card is open — also while it is only hidden for a drag or the wheel: no flicker)
-      meter: meterShown() && ui.unit == null ? meter || { title: 'no battle yet', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
+      meter: hasMeter ? meter || { title: 'battle starting', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
       meterTab: ui.meterTab,
       on: {
         meterTab: (k) => { ui.meterTab = k; renderUi(); },
         closeMeter: () => { $('meter').checked = false; renderUi(); },
+        battleHold: (patch) => { if (!barEntry) return; Object.assign(barEntry, patch); sync(); renderUi(); },
         openBond: (id) => { ui.bondOpen = ui.bondOpen === id ? null : id; renderUi(); },
         closeBond: () => { ui.bondOpen = null; renderUi(); },
-        member: (id, items, _standInFor, diy) => { ui.target = { kind: 'chess', id, items: items || null, ...(diy ? { diy, foreign: true } : null) }; renderUi(); },
+        member: (id, items, _standInFor, diy) => { ui.target = { kind: 'chess', id, items: items || null, ...(diy ? { diy, foreign: true } : null) }; rightDismissed = false; rightTab = 'unit'; renderUi(); },
         closeDetail: () => { ui.target = null; renderUi(); },
-        pick: (e) => { const p = ui.picker; ui.picker = null; renderUi(); p?.onPick?.(e.pick); },
+        pick: (e) => {
+          const p = ui.picker;
+          if (!p) return;
+          if (p.keepOpen) {
+            p.onPick?.(e.pick);
+            if (ui.picker && ui.picker.kind === 'op') {
+              ui.picker = { ...ui.picker, placedMap: buildPlacedMap() };
+            }
+            renderUi();
+            return;
+          }
+          ui.picker = null;
+          renderUi();
+          p.onPick?.(e.pick);
+        },
         closePicker: () => { ui.picker = null; renderUi(); },
         closeSettings: () => { ui.settings = false; renderUi(); },
         retreat: () => retreatUnit(ui.unit),
@@ -1105,7 +1273,8 @@ async function main() {
         clearBrush: () => setEquipBrush(null),
         fillEmptyEquip: () => fillEmptyEquipSlots(),
       },
-    });
+    }, { rightUnitHost: $('sb-right-unit'), rightMeterHost: $('sb-right-meter') });
+    syncStudioLayout();
     inspector?.setSelectedUnit?.(getSelectedUnitInfo());
   };
   const openPicker = (p) => { ui.picker = p; renderUi(); };
@@ -1155,8 +1324,10 @@ async function main() {
       const existing = Array.isArray(u.itemProgress) ? u.itemProgress.find((p) => p.id === itemId) : null;
       return [{ id: itemId, name: nameOf(r), current: existing ? existing.current : 0, total: existing ? existing.total : total }];
     });
+    const itemInfos = (u.items || []).map((id) => { const r = data.lookup('items', id); return { id, name: r ? nameOf(r) : id, form: formLabel(r) }; });
     return {
       m, uid: ui.unit, key: entryKey(u), rec, charId: rec?.charId, outfit: u.skin || null, name: nameOf(rec), tab: ui.tab, form: c?.isGolden ? 'elite' : 'normal',
+      onBoard: area === 'board',
       dir: area === 'board' ? (u.dir || 'RIGHT') : null,
       canPinRange: area === 'board',
       rangePinned: area === 'board' && pinnedUids.has(u.uid),
@@ -1164,7 +1335,7 @@ async function main() {
       where: area === 'board' ? `Board · row ${u.row}, col ${u.col}` : 'On the bench',
       bonds: (rec?.bonds || []).map((id) => ({ id, name: bondName(id), icon: bondIconUrl(m, id) })),
       forms, skill, module, outfits: outfitsOf(rec?.charId),
-      items: (u.items || []).map((id) => { const r = data.lookup('items', id); return { id, name: r ? nameOf(r) : id, form: formLabel(r) }; }),
+      items: itemInfos, itemInfos,
       slots: EQUIP_SLOTS, itemGroups: itemGroupList,
       sp: { value: u.sp, ...skillSpOf(sk) },
       hold: { cast: u.cast || null, infSp: !!u.infSp, infDur: !!u.infDur, infHp: !!u.infHp },
@@ -1279,7 +1450,18 @@ async function main() {
       if (rmState.replay) rmState.replay.dirty = true;
       changed();
     },
-    addItem: () => openPicker({ kind: 'item', groups: itemGroupList, unitName: nameOf(recordOf(u)), onPick: (r) => equip(u, recordOf(u), r.id) }),
+    dir: (nextDir) => {
+      if (!DIRS.includes(nextDir) || u.dir === nextDir) return;
+      u.dir = nextDir;
+      setPieceDir(view, u.uid, nextDir);
+      changed();
+    },
+    retreat: () => retreatUnit(ui.unit),
+    remove: () => removeUnit(ui.unit),
+    addItem: (slotIndex = null) => openDenseItemPicker({
+      unitName: nameOf(recordOf(u)),
+      onPick: (r) => equip(u, recordOf(u), r.id, slotIndex),
+    }),
     unequip: (k) => { if (Number.isInteger(k)) { u.items.splice(k, 1); changed(); } },
   });
   /** 撤退: a board unit back to the first free bench slot. */
@@ -1410,11 +1592,59 @@ async function main() {
   };
   const meterShown = () => $('meter').checked;
   const opGroups = operatorGroups(pool, bondIds);
-  $('op-browse').onclick = () => openPicker({ kind: 'op', groups: opGroups, onPick: (p) => {
-    $('op-search').value = p.label;
-    $('op-search').oninput();
-    status(`${p.name} picked: choose its form, then "Add to bench".`);
-  } });
+  const buildPlacedMap = () => {
+    const map = new Map();
+    const put = (u, area) => {
+      if (!u) return;
+      const rec = recordOf(u);
+      const chess = data.lookup('chess', u.chessId);
+      const baseKey = u.diy?.charId || chess?.baseId || u.chessId;
+      if (baseKey && !map.has(baseKey)) map.set(baseKey, area);
+      if (rec?.charId && !map.has(rec.charId)) map.set(rec.charId, area);
+    };
+    for (const u of board) put(u, 'board');
+    for (const u of bench) put(u, 'bench');
+    return map;
+  };
+  let paletteForm = '0';
+  let paletteMode = 'board';
+  let paletteKeepOpen = false;
+  const syncOpPalette = () => {
+    if (!ui.picker || ui.picker.kind !== 'op') return;
+    ui.picker = {
+      ...ui.picker,
+      opForm: paletteForm,
+      opMode: paletteMode,
+      keepOpen: paletteKeepOpen,
+      placedMap: buildPlacedMap(),
+    };
+    renderUi();
+  };
+  $('op-browse').onclick = () => openPicker({
+    kind: 'op',
+    groups: opGroups,
+    opForm: paletteForm,
+    opMode: paletteMode,
+    keepOpen: paletteKeepOpen,
+    placedMap: buildPlacedMap(),
+    onFormChange: (v) => { paletteForm = v === '1' ? '1' : '0'; syncOpPalette(); },
+    onModeChange: (v) => { paletteMode = v === 'bench' ? 'bench' : 'board'; syncOpPalette(); },
+    onKeepChange: (on) => { paletteKeepOpen = !!on; syncOpPalette(); },
+    onDeployBond: (bondId) => {
+      addBond(bondId, paletteForm === '1');
+      syncOpPalette();
+    },
+    onPick: (p) => {
+      const formPick = p.chess?.isGolden ? '1' : (p.tiers ? `${p.tiers[p.tiers.length - 1]}:${paletteForm}` : paletteForm);
+      $('op-search').value = p.label;
+      $('op-search').oninput();
+      if ($('op-elite') && [...$('op-elite').options].some((o) => o.value === formPick)) {
+        $('op-elite').value = formPick;
+      }
+      refreshPicker();
+      autoPlaceOperator(paletteMode === 'bench' ? 'bench' : 'board');
+    },
+  });
   const setEquipBrush = (item) => {
     equipBrush = item ? { id: item.id, name: nameOf(item) } : null;
     $('brush-sum').textContent = equipBrush ? `· ${equipBrush.name}` : '';
@@ -1440,11 +1670,9 @@ async function main() {
     }
     return filled;
   };
-  $('brush-pick').onclick = () => openPicker({
-    kind: 'item',
+  $('brush-pick').onclick = () => openDenseItemPicker({
     title: 'Pick Quick Equip Brush item',
     hint: 'Pick an item once, then click board units in prep to stamp it onto them (max 2 items per unit).',
-    groups: itemGroupList,
     onPick: (r) => {
       setEquipBrush(r);
       status(`Equip Brush active: ${nameOf(r)} — click board units in prep to stamp.`);
@@ -1467,6 +1695,8 @@ async function main() {
     if (e.unitId != null || e.unit) ui.target = { kind: 'unit', unit: e.unit || null, unitId: e.unitId, uid: e.uid };
     else if (Number.isInteger(e.uid) && !runner && locate(e.uid)) { ui.unit = e.uid; ui.target = null; ui.bondOpen = null; }
     else return;
+    rightDismissed = false;
+    rightTab = 'unit';
     try { audio.sfx('click', { volume: 0.4 }); } catch { /* ignore */ }
     renderUi();
   };
@@ -1526,6 +1756,7 @@ async function main() {
   const setHudHidden = (on) => {
     const hide = !!on;
     document.body.classList.toggle('sb-hud-hidden', hide);
+    syncStudioLayout();
     if (hide) showToast('HUD hidden · Press H or Esc to restore', 1500);
   };
   $('hud-hide-btn').onclick = () => setHudHidden(!document.body.classList.contains('sb-hud-hidden'));
@@ -1533,7 +1764,17 @@ async function main() {
   const resetAllPanels = () => {
     try { localStorage.removeItem(PANELS_KEY); } catch { /* private mode */ }
     for (const reset of panelResetters) reset();
+    for (const [el, btn] of [[$('panel'), $('panel-float')], [$('right-dock'), $('right-float')], [$('bar'), $('bar-float')]]) {
+      setFloatUi(el, btn, false);
+    }
+    if ($('panel').classList.contains('is-collapsed')) {
+      $('panel').classList.remove('is-collapsed');
+      $('collapse').textContent = 'Hide';
+      $('collapse').setAttribute('aria-expanded', 'true');
+    }
+    rightDismissed = false;
     panelResetToken++;
+    syncStudioLayout();
     renderUi();
     showToast('Panel layout reset', 1200);
   };
@@ -1576,6 +1817,10 @@ async function main() {
   const inBattle = () => !!runner && !!runner.state?.() && !runner.state().done;
   const battleTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
   const renderControls = () => {
+    const activeBattle = !!runner;
+    for (const el of document.querySelectorAll('.sb-battle-only')) el.hidden = !activeBattle;
+    if ($('clear')) $('clear').hidden = activeBattle;
+    if ($('jt-toggle')) $('jt-toggle').hidden = !activeBattle;
     $('pause').disabled = !inBattle();
     $('pause').textContent = paused ? 'Resume' : 'Pause';
     $('step1').disabled = $('step10').disabled = !inBattle() || !paused;
@@ -1694,6 +1939,10 @@ async function main() {
       return;
     }
     if (e.key === 'Escape') {
+      if ($('view-popover') && !$('view-popover').hidden) {
+        setViewMenuOpen(false);
+        return;
+      }
       if (document.body.classList.contains('sb-hud-hidden')) {
         setHudHidden(false);
         return;
@@ -1755,35 +2004,65 @@ async function main() {
     renderUi();
   }
 
-  $('op-add').onclick = () => {
-    const p = pick();
-    if (!p) return;
-    const idx = bench.indexOf(null);
-    if (idx < 0) return;
+  const createUnitFromPick = (p, isDiy) => {
     const has = (i) => Number.isInteger(i) && p.skills.some((s, k) => (s.index ?? k) === i);
     const remembered = skillMemory[p.charId];
-    const def = current.chess ? p.rec.skill?.index : defaultPick(p.charId, p.chessId, dd).skillIndex;
+    const def = isDiy ? defaultPick(p.charId, p.chessId, dd).skillIndex : p.rec.skill?.index;
     const skillIndex = p.locked ? p.locked.skillIndex : has(remembered) ? remembered : has(def) ? def : (p.skills[0]?.index ?? 0);
-    const u = { chessId: p.chessId, ...(current.chess ? null : { diy: { charId: p.charId, skillIndex, uniEquipId: null } }), skillIndex, dir: 'RIGHT',
-      skin: null, items: [], module: null, sp: null };
+    const u = {
+      chessId: p.chessId,
+      ...(isDiy ? { diy: { charId: p.charId, skillIndex, uniEquipId: null } } : null),
+      skillIndex,
+      dir: 'RIGHT',
+      skin: null,
+      items: [],
+      module: null,
+      sp: null,
+    };
     fixModule(u);
-    bench[idx] = u;
-    ui.unit = uidOf(u);
-    changed();
-    status(`${nameOf(p.rec)} is on the bench: drag it onto a highlighted tile. Its setup is open on the right.`);
+    return u;
   };
+  const autoPlaceOperator = (mode = 'board') => {
+    const p = pick();
+    if (!p) return null;
+    const u = createUnitFromPick(p, !current?.chess);
+    let placedOnBoard = false;
+    if (mode === 'board') {
+      const taken = new Set(board.map((x) => `${x.row},${x.col}`));
+      const pos = pickAutoPlaceTile(p.rec, tiles, taken, allows);
+      if (pos) {
+        [u.row, u.col] = pos;
+        board.push(u);
+        placedOnBoard = true;
+      }
+    }
+    if (!placedOnBoard) {
+      const idx = bench.indexOf(null);
+      if (idx < 0) {
+        status('Board and bench are full: remove an operator first.', true);
+        return null;
+      }
+      bench[idx] = u;
+    }
+    ui.unit = uidOf(u);
+    rightDismissed = false;
+    rightTab = 'unit';
+    changed();
+    status(placedOnBoard
+      ? `${nameOf(p.rec)} placed on row ${u.row}, col ${u.col}. Adjust facing or loadout on the right.`
+      : `${nameOf(p.rec)} placed on the bench. Drag onto a highlighted tile.`);
+    return u;
+  };
+  if ($('op-place')) $('op-place').onclick = () => autoPlaceOperator('board');
+  $('op-add').onclick = () => autoPlaceOperator('bench');
   // ---- core bond presets: every operator of a core bond at once (the pool's chess carrying it; Custom Squad picks are
   // not added) — free board tiles first, melee operators before ranged ones so they keep the melee tiles, ranged ones on
   // ranged tiles while there are any; the rest on the bench. An operator already on the board or the bench is skipped.
   const membersOf = (bondId) => data.list('chess').filter((c) => c && c.visible && !c.isGolden && !c.isDiy && c.charId && c.bonds?.includes(bondId))
     .sort((a, b) => Number(a.position !== 'MELEE') - Number(b.position !== 'MELEE') || a.tier - b.tier || nameOf(a).localeCompare(nameOf(b)));
-  const coreBonds = bondIds.filter((id) => data.lookup('bonds', id)?.isCore);
-  $('bond-preset').replaceChildren(...coreBonds.map((id) => new Option(`${bondName(id)} · ${membersOf(id).length} operators`, id)));
-  $('bond-add').disabled = !coreBonds.length;
   const addBond = (bondId, elite = false) => {
     const baseOf = (u) => data.lookup('chess', u.chessId)?.baseId || u.chessId;
     const have = new Set([...board, ...bench.filter(Boolean)].filter((u) => !u.diy).map(baseOf));
-    const tileOrder = [...tiles.keys()].map((k) => k.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]).map(([r, c]) => `${r},${c}`);
     const taken = new Set(board.map((u) => `${u.row},${u.col}`));
     let onBoard = 0, onBench = 0, left = 0;
     for (const c of membersOf(bondId)) {
@@ -1793,9 +2072,8 @@ async function main() {
       const remembered = skillMemory[rec.charId];
       const skillIndex = skills.some((s, i) => (s.index ?? i) === remembered) ? remembered : (skills[0]?.index ?? 0);
       const u = { chessId: rec.chessId, skillIndex, dir: 'RIGHT', skin: null, items: [], module: null, sp: null };
-      const fits = tileOrder.filter((k) => !taken.has(k) && allows(rec, k));
-      const key = (rec.position !== 'MELEE' && fits.find((k) => tiles.get(k) === 'ranged')) || fits[0];
-      if (key) { [u.row, u.col] = key.split(',').map(Number); taken.add(key); board.push(u); onBoard++; continue; }
+      const pos = pickAutoPlaceTile(rec, tiles, taken, allows);
+      if (pos) { [u.row, u.col] = pos; taken.add(`${pos[0]},${pos[1]}`); board.push(u); onBoard++; continue; }
       const idx = bench.indexOf(null);
       if (idx >= 0) { bench[idx] = u; onBench++; } else left++;
     }
@@ -1805,7 +2083,6 @@ async function main() {
       : left ? `${bondName(bondId)}: no room left (board and bench are full).` : `${bondName(bondId)}: everyone is already placed.`);
     return { onBoard, onBench, left };
   };
-  $('bond-add').onclick = () => addBond($('bond-preset').value, $('bond-form').value === '1');
   sb.addBond = addBond;
   sb.ui = ui;
   sb.click = onPieceClick;
@@ -1869,6 +2146,7 @@ async function main() {
   $('clear').onclick = () => { board = []; bench.fill(null); changed(); };
   /** Another wave of this map, in place (the board, the bench and the stacks stay; between the normal and the boss field,
    *  the units standing where the other field has no tile for them go back to the bench, or off it when it is full). */
+  let syncWaveContext = () => {};
   const setWave = (id) => {
     if (facing) return;
     const was = fieldOf(template);
@@ -1903,6 +2181,7 @@ async function main() {
     renderWave();
     renderDevicesUi();
     updateBossPoolReadout();
+    syncWaveContext(waveId);
     prep();
     renderBonds();
   };
@@ -1986,8 +2265,6 @@ async function main() {
     $('perf').textContent = `${Math.round(st.fps)} fps · ${st.units} units · ${st.spineGpu ? 'GPU skinning' : 'pixi-spine (CPU)'}`
       + (fx ? ` · effects ${fx.effects}, particles ${fx.particles}` : '');
   }, 1000);
-  // Sakiko's notes: her official projectile prefabs or our fallback (render/fx/notes.js) — from the next note launched
-  $('note-ours').onchange = () => { sync(); view.setSettings(settings()); };
 
   /** Start the battle — `at` (a tick): already at that moment, paused there (Go to / &at=, see the header). */
   const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false } = {}) => {
@@ -2868,6 +3145,8 @@ async function main() {
         ui.unit = uid;
         ui.target = null;
         ui.bondOpen = null;
+        rightDismissed = false;
+        rightTab = 'unit';
         renderUi();
       }
       return;
@@ -2877,6 +3156,8 @@ async function main() {
     const unitInfo = v?.info || (hit ? { id: hit.id, uid: hit.uid, defId: hit.defId, side: hit.side, kind: hit.kind, dir: hit.dir } : null);
     if (unitInfo) {
       ui.target = { kind: 'unit', unit: unitInfo, unitId: unitInfo.id ?? hit?.id ?? null, uid: unitInfo.uid ?? hit?.uid ?? null };
+      rightDismissed = false;
+      rightTab = 'unit';
       renderUi();
     }
   };
@@ -2891,7 +3172,13 @@ async function main() {
       onSelectUnit: selectUnitByKey,
       onJumpToTick: (tick) => jumpTo(tick),
       onOpenChange: (open) => {
+        inspectorOpen = !!open;
+        if (open) {
+          rightDismissed = false;
+          rightTab = 'inspector';
+        }
         $('inspect-toggle')?.setAttribute('aria-pressed', String(!!open));
+        syncStudioLayout();
       },
       onRenderStateChange: refreshRenderStateFromView,
       isHudHidden: () => document.body.classList.contains('sb-hud-hidden'),
@@ -2912,7 +3199,26 @@ async function main() {
   } catch (e) {
     console.warn('[sandbox] inspector init failed', e);
   }
-  $('inspect-toggle').onclick = () => inspector?.toggle?.();
+  $('inspect-toggle').onclick = () => {
+    if (rightDismissed && inspectorOpen) {
+      rightDismissed = false;
+      rightTab = 'inspector';
+      syncStudioLayout();
+      return;
+    }
+    inspector?.toggle?.();
+  };
+  $('right-tab-unit').onclick = () => {
+    rightTab = 'unit';
+    rightDismissed = false;
+    syncStudioLayout();
+  };
+  $('right-tab-insp').onclick = () => {
+    rightTab = 'inspector';
+    rightDismissed = false;
+    if (!inspectorOpen) inspector?.toggle?.();
+    else syncStudioLayout();
+  };
 
   sync();
   renderBonds();
@@ -2946,11 +3252,6 @@ async function main() {
         matchEl.textContent = matchExtras > 0 ? String(matchExtras) : '';
         matchEl.classList.remove('is-amber');
       }
-    }
-    const coopEl = $('tab-badge-coop');
-    if (coopEl) {
-      coopEl.textContent = rmState.grandAlliance ? '8P' : (template?.kind === 'unite' || rmState.bossPartnerOn) ? 'ON' : '';
-      coopEl.classList.toggle('is-mint', !!coopEl.textContent);
     }
     const repEl = $('tab-badge-replay');
     if (repEl) {
@@ -3412,7 +3713,11 @@ async function main() {
     }
     const fxCat = SM.playerEffectsCatalog(data.getRaw('choices'), data.getRaw('effects'));
     if ($('fx-pick')) {
-      $('fx-pick').replaceChildren(...fxCat.map((f) => new Option(`[${f.kind}] ${f.name} (${f.effectId})`, f.effectId)));
+      $('fx-pick').replaceChildren(...fxCat.map((f) => {
+        const opt = new Option(`[${f.kind}] ${f.name}`, f.effectId);
+        opt.title = f.effectId;
+        return opt;
+      }));
     }
     if ($('leak-enemy')) {
       $('leak-enemy').replaceChildren(...foes.slice(0, 120).map((e) => new Option(foeLabel(e), e.key)));
@@ -3432,6 +3737,40 @@ async function main() {
     updateBossPoolReadout();
     updatePanelBadges();
 
+    let waveSource = waveId === DUMMY_WAVE ? 'dummy' : (preset || waveId === W.EMPTY || !template?.live) ? 'preset' : 'live';
+    const updateContextualWaveUi = () => {
+      const liveKind = $('live-kind')?.value || rmState.kind;
+      for (const b of document.querySelectorAll('#wave-source button[data-src]')) {
+        b.setAttribute('aria-pressed', String(b.dataset.src === waveSource));
+      }
+      if ($('live-wave-fields')) $('live-wave-fields').hidden = waveSource !== 'live';
+      if ($('preset-wave-wrap')) $('preset-wave-wrap').hidden = waveSource !== 'preset';
+      if ($('live-boss-wrap')) $('live-boss-wrap').hidden = waveSource !== 'live' || !['boss', 'hidden'].includes(liveKind);
+      if ($('unite-wave-wrap')) $('unite-wave-wrap').hidden = !(liveKind === 'unite' || onUnite(template));
+    };
+    syncWaveContext = (nextId) => {
+      if (nextId === DUMMY_WAVE) waveSource = 'dummy';
+      else if (String(nextId || '').startsWith('live:')) waveSource = 'live';
+      else if (nextId != null) waveSource = 'preset';
+      updateContextualWaveUi();
+    };
+    if ($('wave-source')) {
+      $('wave-source').onclick = (e) => {
+        const btn = e.target.closest?.('button[data-src]');
+        if (!btn) return;
+        const src = btn.dataset.src;
+        if (src === 'dummy') {
+          waveSource = 'dummy';
+          setWave(DUMMY_WAVE);
+          status('Quick Dummy wave loaded (high-HP punching bag on first ground route).');
+        } else {
+          waveSource = src === 'preset' ? 'preset' : 'live';
+          updateContextualWaveUi();
+        }
+      };
+    }
+    if ($('live-kind')) $('live-kind').onchange = () => updateContextualWaveUi();
+    updateContextualWaveUi();
     $('live-reroll').onclick = () => {
       $('live-seed').value = String(Math.floor(Math.random() * 0x7fffffff) + 1);
       generateLiveWaveAndApply();
@@ -3466,15 +3805,17 @@ async function main() {
         if (rmState.replay) rmState.replay.dirty = true;
       };
     }
-    $('qequip-row').onclick = (e) => {
-      const btn = e.target.closest?.('[data-qequip]');
-      if (!btn) return;
+    $('qequip-apply').onclick = () => {
+      const sel = $('qequip-select');
+      const presetKey = sel?.value;
+      if (!presetKey) return;
       if (!board.length) { status('Place at least one operator on the board first.', true); return; }
       const selIdx = ui.unit != null ? board.findIndex((u) => u.uid === ui.unit) : 0;
-      board = SM.applyQuickEquipPreset(board, btn.dataset.qequip, { selectedIndex: selIdx >= 0 ? selIdx : 0 });
+      board = SM.applyQuickEquipPreset(board, presetKey, { selectedIndex: selIdx >= 0 ? selIdx : 0 });
       if (rmState.replay) rmState.replay.dirty = true;
       changed();
-      status(`Applied quick-equip preset: ${btn.textContent}.`);
+      const label = sel.selectedOptions?.[0]?.textContent || presetKey;
+      status(`Applied quick-equip preset: ${label}.`);
     };
     $('fx-add').onclick = () => {
       const eid = $('fx-pick').value;

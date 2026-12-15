@@ -27,9 +27,81 @@ import { SP_FULL, cardPlace } from './sandbox-units.js';
 
 const POT_VALUES = [1, 2, 3, 4, 5, 6];
 const CULT_VALUES = [0, 1, 2, 3];
+const TIER_FILTERS = ['all', 6, 5, 4, 3, 2, 1];
+const FACING_BTNS = Object.freeze([
+  ['LEFT', '←', 'Face left'],
+  ['UP', '↑', 'Face up'],
+  ['DOWN', '↓', 'Face down'],
+  ['RIGHT', '→', 'Face right'],
+]);
 
 
 const matches = (q, ...texts) => !q || texts.some((s) => String(s || '').toLowerCase().includes(q));
+
+/**
+ * Filter operator picker groups by search text, tier (`1..6`), Custom Squad only, or flattened deduplicated view.
+ * Preserves `{ key, title, bondId, isCore, icon, entries }` structure.
+ * @param {any[]} groups
+ * @param {{ q?: string, tier?: string|number, customOnly?: boolean, flat?: boolean }} [opts]
+ */
+export function filterOperatorGroups(groups, { q = '', tier = 'all', customOnly = false, flat = false } = {}) {
+  const needle = String(q || '').trim().toLowerCase();
+  const tierNum = tier === 'all' || tier == null ? null : Number(tier);
+  const keepEntry = (e, groupTitle = '') => {
+    const p = e?.pick;
+    if (customOnly && p?.chess) return false;
+    if (tierNum != null && Number.isFinite(tierNum)) {
+      if (p?.chess) { if (Number(p.chess.tier) !== tierNum) return false; }
+      else if (!Array.isArray(p?.tiers) || !p.tiers.includes(tierNum)) return false;
+    }
+    if (!needle) return true;
+    return matches(needle, e.label, e.sub, groupTitle);
+  };
+
+  if (flat) {
+    const seen = new Set();
+    const out = [];
+    for (const g of groups || []) {
+      for (const e of g.entries || []) {
+        if (seen.has(e.key) || !keepEntry(e, g.title)) continue;
+        seen.add(e.key);
+        out.push(e);
+      }
+    }
+    return out.length ? [{ key: 'flat', title: customOnly ? 'Custom Squad picks' : 'All Matching Operators', entries: out }] : [];
+  }
+
+  return (groups || [])
+    .map((g) => ({ ...g, entries: (g.entries || []).filter((e) => keepEntry(e, g.title)) }))
+    .filter((g) => g.entries.length);
+}
+
+/**
+ * Flat, dense item list for ItemPicker grid, filtered by query, form (`all`|`normal`|`elite`), and tier (`all`|`1..6`).
+ * @param {any[]} items
+ * @param {{ q?: string, form?: string, tier?: string|number }} [opts]
+ */
+export function denseItemEntries(items, { q = '', form = 'all', tier = 'all' } = {}) {
+  const needle = String(q || '').trim().toLowerCase();
+  const tierNum = tier === 'all' || tier == null ? null : Number(tier);
+  return (items || [])
+    .filter((r) => {
+      if (!r || !r.id) return false;
+      if (form === 'normal' && r.isGolden) return false;
+      if (form === 'elite' && !r.isGolden) return false;
+      if (tierNum != null && Number.isFinite(tierNum) && Number(r.tier) !== tierNum) return false;
+      if (needle && !matches(needle, r.name || r.id, r.desc || '', r.id)) return false;
+      return true;
+    })
+    .sort((a, b) => Number(b.tier || 0) - Number(a.tier || 0) || Number(!!a.isGolden) - Number(!!b.isGolden) || String(a.name || a.id).localeCompare(String(b.name || b.id)))
+    .map((r) => ({
+      key: r.id,
+      label: r.name || r.id,
+      sub: `${r.isGolden ? 'Elite' : 'Normal'} · T${r.tier ?? '?'}`,
+      pick: r,
+      thumb: html`<${UnitThumb} kind="item" id=${r.id} size="sm" />`,
+    }));
+}
 
 /**
  * Make a floating detail panel draggable by `.sb-dpanel-grip`, `.dpanel__head`, or `.dhead`, with double-click to reset.
@@ -91,32 +163,94 @@ function DraggableDetail({ resetKey, resetToken, children }) {
   return html`<div ref=${wrapRef} class=${cls} style=${style}>${children}</div>`;
 }
 
-/** Icon groups filtered by `q`: `groups` [{ key, title, icon?, entries: [{ key, label, sub?, thumb }] }]. */
-function IconGroups({ groups, q, onPick }) {
-  const needle = q.trim().toLowerCase();
-  const shown = groups.map((g) => ({ ...g, entries: matches(needle, g.title) ? g.entries : g.entries.filter((e) => matches(needle, e.label, e.sub)) }))
-    .filter((g) => g.entries.length);
-  return shown.length ? shown.map((g) => html`<div class="sbp__group" key=${g.key}>
-    <h3>${g.icon ? html`<img src=${g.icon} alt="" />` : null}<span>${g.title}</span><small>${g.entries.length}</small></h3>
-    <div class="sbp__grid">${g.entries.map((e) => html`<button type="button" class="sbp__cell" key=${e.key} title=${e.sub ? `${e.label} · ${e.sub}` : e.label}
-        aria-label=${e.sub ? `${e.label} · ${e.sub}` : e.label} onClick=${() => onPick(e)}>
-      ${e.thumb}<span>${e.label}</span>${e.sub ? html`<small>${e.sub}</small>` : null}
-    </button>`)}</div>
+/** Icon groups filtered by `q`: `groups` [{ key, title, icon?, bondId?, isCore?, entries: [{ key, label, sub?, thumb }] }]. */
+function IconGroups({ groups, q, onPick, onDeployBond = null, placedMap = null }) {
+  return groups.length ? groups.map((g) => html`<div class="sbp__group" key=${g.key}>
+    <h3>
+      ${g.icon ? html`<img src=${g.icon} alt="" />` : null}
+      <span>${g.title}</span>
+      <small>${g.entries.length}</small>
+      ${g.bondId && g.isCore && onDeployBond ? html`<button type="button" class="sbp__deploy-bond"
+        onClick=${(ev) => { ev.stopPropagation(); onDeployBond(g.bondId); }}>+ Deploy Bond</button>` : null}
+    </h3>
+    <div class="sbp__grid">${g.entries.map((e) => {
+      const status = placedMap?.get?.(e.pick?.charId || e.pick?.chess?.baseId || e.pick?.id || '') || null;
+      return html`<button type="button" class=${`sbp__cell${status ? ' is-placed' : ''}`} key=${e.key}
+          title=${e.sub ? `${e.label} · ${e.sub}` : e.label}
+          aria-label=${e.sub ? `${e.label} · ${e.sub}` : e.label} onClick=${() => onPick(e)}>
+        ${status ? html`<span class="sbp__cell-badge">${status}</span>` : null}
+        ${e.thumb}<span>${e.label}</span>${e.sub ? html`<small>${e.sub}</small>` : null}
+      </button>`;
+    })}</div>
   </div>`) : html`<p class="sbp__hint">Nothing matches "${q}".</p>`;
 }
 
-/** A modal list of icon groups with a search box (IconGroups). */
-function IconGrid({ title, hint, groups, onPick, onClose, placeholder }) {
+/** Upgraded modal picker supporting dense multi-column Operator Palette and Item Grid with filters & multi-pick. */
+function IconGrid({ picker, onPick, onClose }) {
+  const { title, hint, groups, placeholder, kind, opForm, opMode, keepOpen, onFormChange, onModeChange, onKeepChange, onDeployBond, placedMap, rawItems } = picker;
   const [q, setQ] = useState('');
+  const [tier, setTier] = useState('all');
+  const [customOnly, setCustomOnly] = useState(false);
+  const [flat, setFlat] = useState(false);
+  const [itemForm, setItemForm] = useState('all');
+
+  const isOp = kind === 'op';
+  const shownGroups = isOp
+    ? filterOperatorGroups(groups, { q, tier, customOnly, flat })
+    : (() => {
+      if (Array.isArray(rawItems) && rawItems.length) {
+        const list = denseItemEntries(rawItems, { q, form: itemForm, tier });
+        return list.length ? [{ key: 'items-dense', title: `All Items (${list.length})`, entries: list }] : [];
+      }
+      const needle = q.trim().toLowerCase();
+      return (groups || [])
+        .map((g) => ({ ...g, entries: matches(needle, g.title) ? g.entries : g.entries.filter((e) => matches(needle, e.label, e.sub)) }))
+        .filter((g) => g.entries.length);
+    })();
+
   return html`<div class="sbp-back" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section class="sbp brackets" role="dialog" aria-label=${title}>
       <header class="sbp__head">
         <h2>${title}</h2>
         <input type="search" placeholder=${placeholder} value=${q} onInput=${(e) => setQ(e.currentTarget.value)} aria-label="Filter" autofocus />
-        <button type="button" onClick=${onClose}>Close</button>
+        ${isOp ? html`
+          <div class="sbp__seg" role="group" aria-label="Operator form">
+            <button type="button" aria-pressed=${String(opForm !== '1')} onClick=${() => onFormChange?.('0')}>Normal</button>
+            <button type="button" aria-pressed=${String(opForm === '1')} onClick=${() => onFormChange?.('1')}>Elite</button>
+          </div>
+          <div class="sbp__seg" role="group" aria-label="Click action">
+            <button type="button" aria-pressed=${String(opMode !== 'bench')} onClick=${() => onModeChange?.('board')}>Auto-Place</button>
+            <button type="button" aria-pressed=${String(opMode === 'bench')} onClick=${() => onModeChange?.('bench')}>To Bench</button>
+          </div>
+        ` : html`
+          <div class="sbp__seg" role="group" aria-label="Item form">
+            ${[['all', 'All'], ['normal', 'Normal'], ['elite', 'Elite']].map(([k, l]) =>
+              html`<button type="button" key=${k} aria-pressed=${String(itemForm === k)} onClick=${() => setItemForm(k)}>${l}</button>`)}
+          </div>
+        `}
+        <label class="sbp__keep">
+          <input type="checkbox" checked=${!!keepOpen} onChange=${(e) => onKeepChange?.(e.currentTarget.checked)} />
+          <span>${isOp ? 'Keep open (Multi-Pick)' : 'Keep open'}</span>
+        </label>
+        <button type="button" onClick=${onClose}>${keepOpen ? 'Done' : 'Close'}</button>
       </header>
+      <div class="sbp__ctrl-bar">
+        ${TIER_FILTERS.map((tf) => html`<button type="button" key=${String(tf)} class="sbp__chip"
+          aria-pressed=${String(tier === tf && !customOnly)}
+          onClick=${() => { setCustomOnly(false); setTier(tf); }}>${tf === 'all' ? 'All Tiers' : `T${tf}`}</button>`)}
+        ${isOp ? html`
+          <button type="button" class="sbp__chip" aria-pressed=${String(customOnly)}
+            onClick=${() => setCustomOnly((v) => !v)}>Custom Squad</button>
+          <div class="sbp__seg" style="margin-left:auto" role="group" aria-label="Grouping">
+            <button type="button" aria-pressed=${String(!flat)} onClick=${() => setFlat(false)}>By Bond</button>
+            <button type="button" aria-pressed=${String(flat)} onClick=${() => setFlat(true)}>Flat Grid</button>
+          </div>
+        ` : null}
+      </div>
       ${hint ? html`<p class="sbp__hint">${hint}</p>` : null}
-      <div class="sbp__body"><${IconGroups} groups=${groups} q=${q} onPick=${onPick} /></div>
+      <div class="sbp__body">
+        <${IconGroups} groups=${shownGroups} q=${q} onPick=${onPick} onDeployBond=${onDeployBond} placedMap=${placedMap} />
+      </div>
     </section>
   </div>`;
 }
@@ -133,8 +267,11 @@ export function operatorGroups(pool, bondIds) {
   const entry = (p) => ({ key: p.label, label: p.name, sub: p.chess ? `T${p.chess.tier}` : `Custom T${p.tiers.join('/')}`, pick: p,
     thumb: html`<${UnitThumb} kind="chess" id=${p.chess?.chessId} rec=${p.chess ? null : p.rec} size="sm" />` });
   const normal = pool.filter((p) => p.chess && !p.chess.isGolden).sort((a, b) => a.chess.tier - b.chess.tier || a.name.localeCompare(b.name));
-  const groups = order.map((id) => ({ key: id, title: `${name(id)}${core.includes(id) ? '' : ' (bond)'}`, icon: bondIconUrl(m, id),
-    entries: normal.filter((p) => p.chess.bonds?.includes(id)).map(entry) })).filter((g) => g.entries.length);
+  const groups = order.map((id) => ({
+    key: id, bondId: id, isCore: core.includes(id),
+    title: `${name(id)}${core.includes(id) ? '' : ' (bond)'}`, icon: bondIconUrl(m, id),
+    entries: normal.filter((p) => p.chess.bonds?.includes(id)).map(entry),
+  })).filter((g) => g.entries.length);
   const diy = pool.filter((p) => !p.chess);
   if (diy.length) groups.push({ key: 'diy', title: 'Custom Squad picks', entries: diy.map(entry) });
   return groups;
@@ -163,9 +300,7 @@ const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
 
 /**
  * The battle meter: per unit of the own side, the sim's own counters (unit.stats dmg / heal / taken; a summon counts for
- * its operator) and the stacks it gained, bars most first, the match's .dmg__ bar styles. `m` = { title, rows: [{ key,
- * kind, defId, rec, name, dmg, heal, taken, stacks, bonds: { [bondId]: n } }], other: [{ key, label, stacks, bonds }]
- * (gains without a unit: bond effects, items, strategies …), byBond: [{ bondId, n }], totals }.
+ * its operator) and the stacks it gained, bars most first, the match's .dmg__ bar styles.
  */
 function Meter({ m, tab, onTab, onClose, bondName }) {
   const [, label, totalLabel] = METER_TABS.find(([k]) => k === tab) || METER_TABS[0];
@@ -222,11 +357,7 @@ function SpField({ sp, onSp }) {
   </div>`;
 }
 
-/**
- * The skill hold of a unit (sandbox-units.js holdSkill): its skill forced on / off / left to the game, infinite SP,
- * infinite duration — and infinite HP (sandbox.js). `btn` = the button class (the card's .sbc__btn; the battle bar's own buttons: '').
- * @param {{ hold: { cast: 'on'|'off'|null, infSp: boolean, infDur: boolean, infHp: boolean }, onHold: (patch: object) => void, name?: string, btn?: string }} p
- */
+/** In-battle skill hold & cheat toggles (shared between Prep cheat fold and Battle Unit View). */
 export function HoldControls({ hold, onHold, name = '', btn = '' }) {
   const b = (on, label, title, patch) => html`<button type="button" class=${`${btn}${on && btn ? ' is-on' : ''}`} aria-pressed=${String(on)} title=${title}
     onClick=${() => onHold(patch)}>${label}</button>`;
@@ -247,24 +378,20 @@ export function HoldControls({ hold, onHold, name = '', btn = '' }) {
 }
 
 /**
- * The own unit's card in prep: the in-match operator card (ui/detailPanel.js ChessDetail, its sizes and sections:
- * header, garrison trait, stats and range, skill, module, equipment, talents) beside the unit's piece, with the sandbox's
- * choices slotted in where they belong — the form under the header, the skill icons and starting SP above the skill, the
- * module badges above the module, an Add item button under the equipment, the outfits last. `d` = sandbox.js drawerModel;
- * `card` = { detail, loadout, bonds, offBonds } for ChessDetail; `on` = { form, skill, module, outfit, sp, addItem,
- * unequip, close }.
+ * The own unit's card in the Right Dock: interactive loadout controls first (form, direct ← ↑ ↓ → facing arrows,
+ * Pin Range, Skill/SP, Module, 2 clickable Equipment Slots, Outfit), followed by collapsed `Overrides & Match Cheats`
+ * and `Stats, Range & Kit Details` drawers so read-only prose never buries setup actions.
  */
-export function UnitCard({ d, card, on, resetToken = 0 }) {
+export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
   const g = useTileScreen(d.anchor?.view, d.anchor?.row, d.anchor?.col);
   const ref = useRef(null);
   const [w, setW] = useState(0);
-  useLayoutEffect(() => { const nw = ref.current?.offsetWidth || 0; if (nw && nw !== w) setW(nw); });
+  useLayoutEffect(() => { if (!docked) { const nw = ref.current?.offsetWidth || 0; if (nw && nw !== w) setW(nw); } });
   const [dragPos] = useDraggablePanel(ref, { resetKey: d.key, resetToken });
-  const placed = cardPlace(g, w || 400, 0, window.innerWidth, window.innerHeight, 10, d.dir || null);
-  const posStyle = dragPos
+  const placed = docked ? null : cardPlace(g, w || 400, 0, window.innerWidth, window.innerHeight, 10, d.dir || null);
+  const posStyle = docked ? undefined : dragPos
     ? `left:${dragPos.left}px;top:${dragPos.top}px;bottom:auto;right:auto`
     : `left:${placed.left}px`;
-  // another operator: the card starts at its top (the game's card does the same); a new outfit or form keeps the place
   const scrollRef = useRef(null);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [d.key]);
   const det = card.detail;
@@ -273,110 +400,158 @@ export function UnitCard({ d, card, on, resetToken = 0 }) {
     blocks = det?.type === 'chess' ? ChessDetail({ chess: det.chess, piece: det.piece, editable: false, bonds: card.bonds, offBonds: card.offBonds,
       loadout: card.loadout, diy: det.diy || null, ownerId: det.ownerId, onUnequip: on.unequip, onSell: () => {} }) || [] : [];
   } catch (e) { console.warn('[sandbox] card', e); }
-  const at = (key) => blocks.findIndex((b) => b && b.key === key);
-  const put = (key, node, after = false) => { const i = at(key); if (i >= 0) blocks.splice(after ? i + 1 : i, 0, node); else blocks.push(node); };
-  const form = html`<div key="sb-form" class="sbc__row sbc__row--form">
-    <span class="dstat__k">${d.where}</span>
+
+  const headBlock = blocks.find((b) => b?.key === 'head') || null;
+  const infoBlocks = blocks.filter((b) => b && b.key !== 'head');
+
+  const quickBar = html`<div key="sb-qhead" class="sbc__qhead">
+    <div class="sbc__seg" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
+      aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
+    ${d.onBoard ? html`<div class="sbc__dirs" role="group" aria-label="Facing direction">
+      ${FACING_BTNS.map(([dirKey, glyph, tip]) => html`<button type="button" key=${dirKey}
+        class=${`sbc__dir${d.dir === dirKey ? ' is-on' : ''}`}
+        aria-pressed=${String(d.dir === dirKey)} title=${tip} onClick=${() => on.dir?.(dirKey)}>${glyph}</button>`)}
+    </div>` : html`<span class="dstat__k">${d.where}</span>`}
     <div class="sbc__row">
       ${d.canPinRange ? html`<button type="button" class=${`sbc__btn${d.rangePinned ? ' is-on' : ''}`} aria-pressed=${String(!!d.rangePinned)}
-        data-testid="sb-pin-range" title="Keep this operator's skill range highlighted after closing or switching panels"
-        onClick=${on.pinRange}>${d.rangePinned ? 'Range Pinned' : 'Pin Range'}</button>` : null}
-      <div class="sbc__seg" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
-        aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
+        data-testid="sb-pin-range" title="Pin skill range overlay" onClick=${on.pinRange}>${d.rangePinned ? 'Pinned' : 'Range'}</button>` : null}
+      ${d.onBoard && on.retreat ? html`<button type="button" class="sbc__btn" title="Return to bench" onClick=${on.retreat}>Retreat</button>` : null}
+      ${on.remove ? html`<button type="button" class="sbc__btn" title="Remove unit" onClick=${on.remove}>Remove</button>` : null}
     </div>
   </div>`;
-  const skill = html`<${SbSection} key="sb-skill" title="Skill choice" testid="sb-skill">
+
+  const skillSec = html`<${SbSection} key="sb-skill" title="Skill & Starting SP" testid="sb-skill">
     <${SkillPick} m=${d.m} options=${d.skill.options} skill=${d.skill.on} form=${d.form} locked=${d.skill.locked} onPick=${on.skill} />
-    ${d.skill.locked ? html`<p class="sbc__note">A prototype pick fights with its fixed skill (the Custom Squad rule).</p>` : null}
+    ${d.skill.locked ? html`<p class="sbc__note">Prototype pick uses a fixed skill.</p>` : null}
     <${SpField} sp=${d.sp} onSp=${on.sp} />
-    <div class="sbc__row"><span class="dstat__k">In battle</span><${HoldControls} hold=${d.hold} onHold=${on.hold} btn="sbc__btn" /></div>
   <//>`;
-  const module = html`<${SbSection} key="sb-module" title="Module choice" testid="sb-module">
+
+  const itemSlots = Array.from({ length: d.slots || 2 }, (_, idx) => d.itemInfos?.[idx] || null);
+  const fullEquip = d.items.length >= (d.slots || 2);
+  const modEquipSec = html`<${SbSection} key="sb-mod-equip" title="Module & Equipment" testid="sb-module">
     ${d.module.golden && d.module.options.length ? html`<${ModulePick} m=${d.m} options=${d.module.options} module=${d.module.on} locked=${d.module.locked} onPick=${on.module} />`
       : html`<p class="sbc__note">${d.module.empty}</p>`}
     ${d.module.note ? html`<p class="sbc__note">${d.module.note}</p>` : null}
+    <div class="sbc__slots" data-testid="sb-equip-slots">
+      ${itemSlots.map((it, idx) => it ? html`<div key=${`slot-${idx}`} class="sbc__slot is-filled" title=${`Slot ${idx + 1}: ${it.name} (click to swap)`}
+          onClick=${() => on.addItem(idx)}>
+        <${UnitThumb} kind="item" id=${it.id} size="xs" showTier=${false} />
+        <span class="sbc__slot-name">${it.name}</span>
+        <button type="button" class="sbc__slot-x" aria-label=${`Unequip ${it.name}`} onClick=${(ev) => { ev.stopPropagation(); on.unequip(idx); }}>×</button>
+      </div>` : html`<button type="button" key=${`slot-${idx}`} class="sbc__slot"
+          data-testid=${!fullEquip && idx === d.items.length ? 'sb-add-item' : undefined}
+          onClick=${() => on.addItem(idx)}>
+        <span>+ Slot ${idx + 1}</span>
+      </button>`)}
+    </div>
+    ${fullEquip ? html`<div class="sbc__row"><button type="button" class="sbc__add" data-testid="sb-add-item" onClick=${() => on.addItem()}>+ Replace oldest item</button></div>` : null}
   <//>`;
-  const items = html`<div key="sb-items" class="sbc__row"><button type="button" class="sbc__add" data-testid="sb-add-item" onClick=${on.addItem}>
-    ${d.items.length >= d.slots ? '+ Item (replaces the oldest)' : '+ Add item'}</button></div>`;
-  const outfit = d.outfits.length ? html`<${SbSection} key="sb-outfit" title="Outfit" testid="sb-outfit">
+
+  const outfitSec = d.outfits.length ? html`<${SbSection} key="sb-outfit" title="Outfit" testid="sb-outfit">
     <${OutfitPane} m=${d.m} charId=${d.charId} name=${d.name} list=${d.outfits} worn=${d.outfit} onPick=${on.outfit} />
   <//>` : null;
+
   const potVal = d.potential ?? 6;
   const cultVal = d.cultivate ?? 3;
-  const matchSec = html`<${SbSection} key="sb-match" title="Real-Match Params" testid="sb-unit-match">
-    <div class="sbc__row">
-      <span class="dstat__k">Potential</span>
-      <div class="sbc__seg" role="group" aria-label="Potential">${POT_VALUES.map((p) => html`<button type="button" key=${p}
-        class=${`sbc__btn${potVal === p ? ' is-on' : ''}`} aria-pressed=${String(potVal === p)}
-        data-pot=${p} onClick=${() => on.potential?.(p)}>P${p}</button>`)}</div>
-    </div>
-    <div class="sbc__row">
-      <span class="dstat__k">Cultivate</span>
-      <div class="sbc__seg" role="group" aria-label="Cultivate">${CULT_VALUES.map((c) => html`<button type="button" key=${c}
-        class=${`sbc__btn${cultVal === c ? ' is-on' : ''}`} aria-pressed=${String(cultVal === c)}
-        data-cult=${c} onClick=${() => on.cultivate?.(c)}>${c}</button>`)}</div>
-    </div>
-    <div class="sbc__row">
-      <span class="dstat__k">Flags</span>
-      <div class="sbc__seg">
-        <button type="button" class=${`sbc__btn${d.standIn ? ' is-on' : ''}`} aria-pressed=${String(!!d.standIn)}
-          data-testid="sb-standin" onClick=${() => on.standIn?.()} title="Stand-in (补位) character">Stand-In</button>
-        <button type="button" class=${`sbc__btn${d.down ? ' is-on' : ''}`} aria-pressed=${String(!!d.down)}
-          data-testid="sb-down" onClick=${() => on.down?.()} title="Carry knocked-out state into battle">Down</button>
+  const cheatChip = `P${potVal} · C${cultVal}${d.hold.cast ? ` · ${d.hold.cast.toUpperCase()}` : ''}${d.hold.infSp || d.hold.infDur || d.hold.infHp ? ' · ∞' : ''}`;
+  const overridesFold = html`<details key="sb-cheats" class="sbc__fold">
+    <summary><span>Overrides & Match Cheats</span><small>${cheatChip}</small></summary>
+    <div class="sbc__fold-body">
+      <div class="sbc__row"><span class="dstat__k">Skill Hold</span><${HoldControls} hold=${d.hold} onHold=${on.hold} btn="sbc__btn" /></div>
+      <div class="sbc__row">
+        <span class="dstat__k">Potential</span>
+        <div class="sbc__seg" role="group" aria-label="Potential">${POT_VALUES.map((p) => html`<button type="button" key=${p}
+          class=${`sbc__btn${potVal === p ? ' is-on' : ''}`} aria-pressed=${String(potVal === p)}
+          data-pot=${p} onClick=${() => on.potential?.(p)}>P${p}</button>`)}</div>
       </div>
+      <div class="sbc__row">
+        <span class="dstat__k">Cultivate</span>
+        <div class="sbc__seg" role="group" aria-label="Cultivate">${CULT_VALUES.map((c) => html`<button type="button" key=${c}
+          class=${`sbc__btn${cultVal === c ? ' is-on' : ''}`} aria-pressed=${String(cultVal === c)}
+          data-cult=${c} onClick=${() => on.cultivate?.(c)}>${c}</button>`)}</div>
+      </div>
+      <div class="sbc__row">
+        <span class="dstat__k">Flags</span>
+        <div class="sbc__seg">
+          <button type="button" class=${`sbc__btn${d.standIn ? ' is-on' : ''}`} aria-pressed=${String(!!d.standIn)}
+            data-testid="sb-standin" onClick=${() => on.standIn?.()} title="Stand-in (补位) character">Stand-In</button>
+          <button type="button" class=${`sbc__btn${d.down ? ' is-on' : ''}`} aria-pressed=${String(!!d.down)}
+            data-testid="sb-down" onClick=${() => on.down?.()} title="Carry knocked-out state into battle">Down</button>
+        </div>
+        <span class="dstat__k">HP %</span>
+        <input type="number" class="sbc__num" min="1" max="100" step="5" value=${Math.round((d.hpPct ?? 1) * 100)}
+          aria-label="Carry HP percent" onChange=${(e) => on.hpPct?.(Math.max(1, Math.min(100, Number(e.target.value) || 100)) / 100)} />
+      </div>
+      ${Array.isArray(d.bondOptions) && d.bondOptions.length ? html`<div class="sbc__row">
+        <span class="dstat__k">Grant Bond</span>
+        <select class="sbc__sel" aria-label="Grant bond" value="" onChange=${(e) => { const v = e.target.value; if (v) { on.addGrantedBond?.(v); e.target.value = ''; } }}>
+          <option value="">+ Grant bond…</option>
+          ${d.bondOptions.map((b) => html`<option key=${b.id} value=${b.id}>${b.name}</option>`)}
+        </select>
+      </div>` : null}
+      ${Array.isArray(d.grantedBonds) && d.grantedBonds.length ? html`<div class="sbc__chips">
+        ${d.grantedBonds.map((bid) => html`<button type="button" key=${bid} class="sbc__btn is-on" title="Click to remove granted bond"
+          onClick=${() => on.removeGrantedBond?.(bid)}>${d.bondOptions?.find((x) => x.id === bid)?.name || bid} ×</button>`)}
+      </div>` : null}
+      ${Array.isArray(d.stackItems) && d.stackItems.length ? d.stackItems.map((it) => html`<div key=${it.id} class="sbc__row">
+        <span class="dstat__k">${it.name}</span>
+        <input type="number" class="sbc__num" min="0" max=${it.total} step="1" value=${it.current}
+          aria-label=${`${it.name} stack counter`}
+          onChange=${(e) => on.itemProgress?.(it.id, Math.max(0, Math.min(it.total, Math.trunc(Number(e.target.value) || 0))), it.total)} />
+        <span class="sbc__unit">/ ${it.total}</span>
+      </div>`) : null}
     </div>
-    <div class="sbc__row">
-      <span class="dstat__k">HP %</span>
-      <input type="number" class="sbc__num" min="1" max="100" step="5" value=${Math.round((d.hpPct ?? 1) * 100)}
-        aria-label="Carry HP percent" onChange=${(e) => on.hpPct?.(Math.max(1, Math.min(100, Number(e.target.value) || 100)) / 100)} />
-    </div>
-    ${Array.isArray(d.bondOptions) && d.bondOptions.length ? html`<div class="sbc__row">
-      <span class="dstat__k">Grant Bond</span>
-      <select class="sbc__sel" aria-label="Grant bond" value="" onChange=${(e) => { const v = e.target.value; if (v) { on.addGrantedBond?.(v); e.target.value = ''; } }}>
-        <option value="">+ Grant bond…</option>
-        ${d.bondOptions.map((b) => html`<option key=${b.id} value=${b.id}>${b.name}</option>`)}
-      </select>
-    </div>` : null}
-    ${Array.isArray(d.grantedBonds) && d.grantedBonds.length ? html`<div class="sbc__chips">
-      ${d.grantedBonds.map((bid) => html`<button type="button" key=${bid} class="sbc__btn is-on" title="Click to remove granted bond"
-        onClick=${() => on.removeGrantedBond?.(bid)}>${d.bondOptions?.find((x) => x.id === bid)?.name || bid} ×</button>`)}
-    </div>` : null}
-    ${Array.isArray(d.stackItems) && d.stackItems.length ? d.stackItems.map((it) => html`<div key=${it.id} class="sbc__row">
-      <span class="dstat__k">${it.name}</span>
-      <input type="number" class="sbc__num" min="0" max=${it.total} step="1" value=${it.current}
-        aria-label=${`${it.name} stack counter`}
-        onChange=${(e) => on.itemProgress?.(it.id, Math.max(0, Math.min(it.total, Math.trunc(Number(e.target.value) || 0))), it.total)} />
-      <span class="sbc__unit">/ ${it.total}</span>
-    </div>`) : null}
-  <//>`;
-  put('head', form, true);
-  put('skill', skill);
-  // (no module section — a normal form, an operator without modules: the choice sits before the equipment)
-  if (at('module') >= 0) put('module', module); else put('equip', module);
-  put('equip', matchSec);
-  put('equip', items, true);
-  if (outfit) put('talents', outfit, true);
+  </details>`;
+
+  const detailsFold = infoBlocks.length ? html`<details key="sb-info" class="sbc__fold">
+    <summary><span>Stats, Range & Kit Details</span><small>Reference</small></summary>
+    <div class="sbc__fold-body">${infoBlocks}</div>
+  </details>` : null;
+
   return html`<aside ref=${ref} class=${`dpanel brackets dpanel--chess sb-ucard${dragPos ? ' is-dragged' : ''}`} role="dialog" aria-label=${`${d.name} setup`} data-testid="sb-drawer"
       data-uid=${d.uid} style=${posStyle}>
-    <div class="sb-dpanel-grip sb-grip" title="Drag to move · Double-click to reset"><span class="sb-grip__dots" aria-hidden="true">⠿</span><span>${d.name}</span><small>${d.sub}</small></div>
     <button type="button" class="dpanel__close" aria-label="Close" onClick=${on.close}><${Icon} name="close" /></button>
-    <div class="dpanel__scroll" ref=${scrollRef}>${blocks}</div>
+    <div class="dpanel__scroll" ref=${scrollRef}>
+      ${headBlock}
+      ${quickBar}
+      ${skillSec}
+      ${modEquipSec}
+      ${outfitSec}
+      ${overridesFold}
+      ${detailsFold}
+    </div>
   </aside>`;
 }
 
 /**
- * Render the overlay into `host`. `s` = { bonds: bondList entries, layersDisabled, bondOpen, priv, offBonds, detail,
- * snapHp, live, loadout (the card's { [baseId]: { skill, module } }: the unit's picks), picker: { kind: 'op', groups } |
- * { kind: 'item', groups, unitName } | null, drawer (UnitCard's `d`) with drawerOn, plates ({ view, uid, row, col,
- * retreat, name }: PiecePlates), on: { openBond, closeBond, member, closeDetail, pick, closePicker, retreat, remove } }.
+ * Live Battle unit view mounted in the Right Dock: promotes Skill Hold controls cleanly above DetailPanel
+ * (replacing the old #bar-unit row on the bottom transport bar).
  */
-export function renderOverlay(host, s) {
+function BattleUnitView({ detail, snapHp, live, loadout, bonds, offBonds, holdEntry, onHold, onClose, onBond }) {
+  return html`<div class="sb-battle-unit">
+    ${holdEntry ? html`<section class="dsec sbc" style="margin:6px 10px 0">
+      <h4 class="dsec__title">Skill Hold & Cheats<${MicroLabel}>LIVE<//></h4>
+      <${HoldControls} hold=${{ cast: holdEntry.cast || null, infSp: !!holdEntry.infSp, infDur: !!holdEntry.infDur, infHp: !!holdEntry.infHp }}
+        onHold=${onHold} btn="sbc__btn" />
+    </section>` : null}
+    <${DetailPanel} detail=${detail} snapHp=${snapHp} editable=${false} onClose=${onClose} onSell=${() => {}}
+      onDestroy=${() => {}} bonds=${bonds} offBonds=${offBonds} side="right" live=${live} loadout=${loadout || null} voice=${true} onBond=${onBond} />
+  </div>`;
+}
+
+/**
+ * Render all Sandbox overlays across `#sb-ui` (strip, plates, modals), `#sb-right-unit` (Prep UnitCard or Battle
+ * live view), and `#sb-right-meter` (docked Battle Meter).
+ */
+export function renderOverlay(host, s, extraHosts = {}) {
+  const { rightUnitHost = null, rightMeterHost = null } = extraHosts;
   const entry = s.bondOpen ? s.bonds.find((b) => b.bondId === s.bondOpen) || null : null;
-  const detailKey = s.detail ? `${s.detail.type}:${s.detail.unitId ?? s.detail.chess?.chessId ?? s.detail.enemy?.key ?? s.detail.item?.id ?? ''}` : null;
+  const showStrip = !s.hideEmptyStrip || s.bonds.length > 0;
+
   render(html`
-    <div class="sb-strip">
+    ${showStrip ? html`<div class="sb-strip">
       <${BondStrip} bonds=${s.bonds} layersDisabled=${s.layersDisabled} openId=${s.bondOpen} onOpen=${s.on.openBond} />
-    </div>
+    </div>` : null}
     ${s.equipBrush ? html`<div class="sb-brush brackets" role="status" data-testid="sb-brush-pill">
       <${UnitThumb} kind="item" id=${s.equipBrush.id} size="xs" showTier=${false} />
       <span class="sb-brush__txt"><b>Equip Brush:</b> ${s.equipBrush.name}<small>Click board units to stamp · Esc to exit</small></span>
@@ -385,20 +560,28 @@ export function renderOverlay(host, s) {
     </div>` : null}
     ${s.bondOpen ? html`<${BondPopup} bondId=${s.bondOpen} entry=${entry} priv=${s.priv} off=${!!entry?.off} place="right"
       onClose=${s.on.closeBond} onMember=${s.on.member} />` : null}
-    ${s.detail ? html`<${DraggableDetail} resetKey=${detailKey} resetToken=${s.panelResetToken || 0}>
-      <${DetailPanel} detail=${s.detail} snapHp=${s.snapHp} editable=${false} onClose=${s.on.closeDetail} onSell=${() => {}}
-        onDestroy=${() => {}} bonds=${s.bonds} offBonds=${s.offBonds} side="right" live=${s.live} loadout=${s.loadout || null} voice=${true} onBond=${s.on.openBond} />
+    ${!rightUnitHost && s.detail ? html`<${DraggableDetail} resetKey=${String(s.detail?.unitId ?? '')} resetToken=${s.panelResetToken || 0}>
+      <${BattleUnitView} detail=${s.detail} snapHp=${s.snapHp} live=${s.live} loadout=${s.loadout} bonds=${s.bonds} offBonds=${s.offBonds}
+        holdEntry=${s.battleHold} onHold=${s.on.battleHold} onClose=${s.on.closeDetail} onBond=${s.on.openBond} />
     <//>` : null}
-    ${s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
+    ${!rightMeterHost && s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
       bondName=${(id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id} />` : null}
-    ${s.picker?.kind === 'op' ? html`<${IconGrid} title="Pick an operator" placeholder="Filter by name or bond" groups=${s.picker.groups}
-      hint="Grouped by bond: an operator with two bonds is in both. The pick goes into the operator picker (choose its form, skill and outfit there)."
-      onPick=${s.on.pick} onClose=${s.on.closePicker} />` : null}
-    ${s.picker?.kind === 'item' ? html`<${IconGrid} title=${s.picker.title || `Equip an item on ${s.picker.unitName}`} placeholder="Filter by item name"
-      groups=${s.picker.groups} hint=${s.picker.hint || 'A unit carries two items: a third replaces the oldest.'}
-      onPick=${s.on.pick} onClose=${s.on.closePicker} />` : null}
-    ${s.drawer ? html`<${UnitCard} d=${s.drawer} card=${{ detail: s.unitDetail, loadout: s.loadout || null, bonds: s.bonds, offBonds: s.offBonds }} on=${s.drawerOn} resetToken=${s.panelResetToken || 0} />` : null}
+    ${s.picker ? html`<${IconGrid} picker=${s.picker} onPick=${s.on.pick} onClose=${s.on.closePicker} />` : null}
+    ${!rightUnitHost && s.drawer ? html`<${UnitCard} d=${s.drawer} docked=${false} card=${{ detail: s.unitDetail, loadout: s.loadout || null, bonds: s.bonds, offBonds: s.offBonds }} on=${s.drawerOn} resetToken=${s.panelResetToken || 0} />` : null}
     ${s.plates ? html`<${PiecePlates} ...${s.plates} onRetreat=${s.on.retreat} onRemove=${s.on.remove} />` : null}
     ${s.settings ? html`<${SettingsModal} open=${true} onClose=${s.on.closeSettings} />` : null}
   `, host);
+
+  if (rightUnitHost) {
+    render(html`
+      ${s.drawer ? html`<${UnitCard} d=${s.drawer} docked=${true} card=${{ detail: s.unitDetail, loadout: s.loadout || null, bonds: s.bonds, offBonds: s.offBonds }} on=${s.drawerOn} resetToken=${s.panelResetToken || 0} />`
+        : s.detail ? html`<${BattleUnitView} detail=${s.detail} snapHp=${s.snapHp} live=${s.live} loadout=${s.loadout} bonds=${s.bonds} offBonds=${s.offBonds}
+            holdEntry=${s.battleHold} onHold=${s.on.battleHold} onClose=${s.on.closeDetail} onBond=${s.on.openBond} />` : null}
+    `, rightUnitHost);
+  }
+
+  if (rightMeterHost) {
+    render(s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
+      bondName=${(id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id} />` : null, rightMeterHost);
+  }
 }

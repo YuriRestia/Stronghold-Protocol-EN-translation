@@ -728,12 +728,8 @@ export function createSandboxInspector({
   const sceneToolsEl = el(
     'div',
     { className: 'sbi-scene-tools' },
-    sceneCamResetBtn,
     sceneBackdropBtn,
     sceneHoverSoloBtn,
-    sceneMountsBtn,
-    sceneCoordsBtn,
-    sceneSpineBtn,
     sceneClipBtn,
   );
   const sceneEl = el('div', { className: 'sbi-scene' }, primaryBarEl, sceneToolsEl);

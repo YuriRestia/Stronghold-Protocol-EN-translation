@@ -289,3 +289,24 @@ export function holdSkill(sk, { cast = null, infSp = false, infDur = false } = {
   }
   return did;
 }
+
+/**
+ * Pick the first free legal board tile for operator record `rec`, preferring ranged high-ground for non-MELEE units.
+ * Shared by both Core Bond bulk placement and 1-click Operator Palette auto-placement.
+ * @param {any} rec
+ * @param {Map<string, string>} tiles map of "r,c" -> tile class ('melee'|'ranged')
+ * @param {Set<string>} taken occupied "r,c" keys
+ * @param {(rec: any, key: string) => boolean} allows
+ * @returns {[number, number] | null}
+ */
+export function pickAutoPlaceTile(rec, tiles, taken, allows) {
+  if (!rec || !tiles || typeof tiles.keys !== 'function' || typeof allows !== 'function') return null;
+  const order = [...tiles.keys()]
+    .map((k) => k.split(',').map(Number))
+    .sort((a, b) => a[1] - b[1] || a[0] - b[0])
+    .map(([r, c]) => `${r},${c}`);
+  const fits = order.filter((k) => !taken?.has?.(k) && allows(rec, k));
+  if (!fits.length) return null;
+  const key = (rec.position !== 'MELEE' && fits.find((k) => tiles.get(k) === 'ranged')) || fits[0];
+  return key.split(',').map(Number);
+}

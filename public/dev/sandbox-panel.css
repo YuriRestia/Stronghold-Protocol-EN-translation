@@ -5,16 +5,31 @@
    ========================================================================================== */
 
 #panel.sb {
-  width: calc(372px * var(--sb-zoom));
-  min-width: 316px;
-  max-width: min(640px, calc(100vw - 20px));
-  max-height: calc(100vh - 20px);
+  grid-area: left;
+  width: calc(336px * var(--sb-zoom));
+  height: 100vh;
+  max-height: 100vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: rgba(11, 16, 14, 0.93);
-  border: 1px solid var(--line-2);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.58);
+  background: rgba(11, 16, 14, 0.96);
+  border: 0;
+  border-right: 1px solid var(--line-2);
+  box-shadow: none;
+  transition: none !important;
+}
+
+#panel.sb.is-floating {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  width: calc(356px * var(--sb-zoom));
+  height: calc(100vh - 96px);
+  max-height: calc(100vh - 24px);
+  border: 1px solid var(--mint-500);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72);
+  resize: both;
+  z-index: 22;
 }
 
 #panel .sb-body {
@@ -28,34 +43,36 @@
 }
 
 #panel.is-collapsed {
-  width: auto !important;
-  height: auto !important;
-  min-width: 0 !important;
-  min-height: 0 !important;
-  resize: none !important;
-}
-
-#panel.is-collapsed .sb-body > :not(.sb-head) {
   display: none !important;
 }
 
-#panel.is-collapsed .sb-head {
-  border-bottom: 0;
+/* Restore button inside .sb-center when Left or Right dock is hidden */
+.sb-restore {
+  position: absolute;
+  top: 10px;
+  z-index: 12;
+  padding: 5px 10px;
+  font: 700 11.5px/1.2 var(--font-mono);
+  color: var(--mint-400);
+  background: rgba(11, 16, 14, 0.92);
+  border: 1px solid var(--mint-500);
+  cursor: pointer;
 }
-
-/* Clear of wider floating setup panel */
-body:has(#panel:not(.is-collapsed)) .sb-strip {
-  max-width: calc(100vw - 760px * var(--sb-zoom) - 60px);
+.sb-restore:hover {
+  background: rgba(78, 216, 175, 0.16);
 }
+.sb-restore--left { left: 10px; }
+.sb-restore--right { right: 10px; }
 
 /* ---- Sticky Header --------------------------------------------------------------------- */
-#panel .sb-head {
+#panel .sb-head,
+#right-dock .sb-head {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 8px 11px;
-  background: rgba(10, 14, 13, 0.78);
+  gap: 6px;
+  padding: 7px 10px;
+  background: rgba(10, 14, 13, 0.85);
   border-bottom: 1px solid var(--line);
 }
 
@@ -82,7 +99,7 @@ body:has(#panel:not(.is-collapsed)) .sb-strip {
 .sb-head__chip {
   flex: 1;
   min-width: 0;
-  font: 500 11px/1.2 var(--font-mono);
+  font: 500 10.5px/1.2 var(--font-mono);
   color: var(--text-lo);
   white-space: nowrap;
   overflow: hidden;
@@ -91,20 +108,21 @@ body:has(#panel:not(.is-collapsed)) .sb-strip {
   padding-right: 2px;
 }
 
-#panel .sb-head button {
+#panel .sb-head button,
+#right-dock .sb-head button {
   flex: none;
-  min-height: 26px;
-  padding: 3px 8px;
-  font-size: 11.5px;
+  min-height: 25px;
+  padding: 2px 7px;
+  font-size: 11px;
   border-radius: 3px;
   background: rgba(24, 31, 28, 0.85);
 }
 
-/* ---- Segmented Workbench Tabs ---------------------------------------------------------- */
+/* ---- Segmented Workbench Tabs (4 clean tabs) ------------------------------------------- */
 .sb-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   background: rgba(14, 19, 17, 0.86);
   border-bottom: 1px solid var(--line);
 }
@@ -636,4 +654,381 @@ body:has(#panel:not(.is-collapsed)) .sb-strip {
   display: flex;
   align-items: baseline;
   gap: 7px;
+}
+
+/* ---- Wave Source Segmented Switch & Contextual Blocks ---------------------------------- */
+.sb-src-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.sb-src-seg button {
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: rgba(12, 18, 16, 0.8);
+  color: var(--text-lo);
+  font: 600 11px/1.1 var(--font-cjk);
+  min-height: 27px;
+  padding: 4px 5px;
+}
+.sb-src-seg button:last-child { border-right: 0; }
+.sb-src-seg button[aria-pressed="true"] {
+  background: var(--mint-a20);
+  color: var(--mint-400);
+}
+.sb-subblock { display: grid; gap: 6px; }
+
+/* ---- Right Dock (Unit + Inspector + Battle Meter) -------------------------------------- */
+.sb-right-dock {
+  grid-area: right;
+  width: calc(372px * var(--sb-zoom));
+  height: 100vh;
+  max-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  background: rgba(11, 16, 14, 0.96);
+  box-shadow: none;
+  transition: none !important;
+}
+.sb-right-dock.is-floating {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  width: calc(388px * var(--sb-zoom));
+  height: calc(100vh - 96px);
+  max-height: calc(100vh - 24px);
+  border: 1px solid var(--mint-500);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.74);
+  resize: both;
+  z-index: 22;
+}
+.sb-right-tabs {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  overflow: hidden;
+  flex: none;
+}
+#right-dock .sb-right-tabs button {
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--text-lo);
+  background: var(--bg-1);
+}
+#right-dock .sb-right-tabs button:last-child { border-right: 0; }
+#right-dock .sb-right-tabs button[aria-selected="true"] {
+  background: var(--mint-500);
+  color: var(--text-on-mint);
+  font-weight: 700;
+}
+.sb-right-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sb-right-unit {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.sb-right-insp {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sb-right-insp .sbi-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Make DetailPanel / UnitCard / Inspector flow cleanly inside Right Dock */
+#sb-right-unit .sb-ucard,
+#sb-right-unit .dpanel {
+  position: static;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+#sb-right-unit .sb-ucard > .dpanel__close { display: none; }
+#sb-right-unit .dpanel__scroll {
+  max-height: none;
+  overflow: visible;
+  padding: 8px 10px 12px;
+}
+#sb-inspector-host .sbi-card {
+  position: static;
+  width: 100%;
+  height: auto;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  resize: none;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+#sb-inspector-host .sbi-head { display: none; }
+
+/* Docked Battle Meter at bottom of Right Dock */
+.sb-right-meter {
+  flex: none;
+}
+#sb-right-meter .sb-meter {
+  position: static;
+  width: 100%;
+  max-height: 34vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 0;
+  border-top: 1px solid var(--line-2);
+  background: rgba(9, 13, 12, 0.96);
+  box-shadow: none;
+}
+.sb-meter__head { display: flex; align-items: baseline; gap: 8px; }
+.sb-meter__head b { color: var(--text-hi); }
+.sb-meter__head small { flex: 1; color: var(--text-lo); }
+.sb-meter button { font: 12px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 7px; cursor: pointer; }
+.sb-meter__tabs { display: flex; gap: 4px; margin: 6px 0; }
+.sb-meter__tabs button[aria-selected="true"] { border-color: var(--mint-500); color: var(--mint-400); }
+.sb-meter__total { display: flex; justify-content: space-between; color: var(--text-lo); margin-bottom: 4px; }
+.sb-meter__total b { color: var(--text-hi); }
+.sb-meter .dmg__row { font-size: 12px; grid-template-columns: auto 110px 1fr auto; }
+.sb-meter .dmg__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-meter__glyph { width: .34rem; text-align: center; color: var(--mint-400); }
+.sb-meter__empty, .sb-meter__bonds { margin: 6px 0 0; color: var(--text-lo); font-size: 11.5px; }
+
+/* ---- Unit Panel Quick Bar, Facing Buttons, Clickable Equip Slots & Folds ------------- */
+.sbc__qhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: rgba(16, 24, 21, 0.82);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.sbc__dirs {
+  display: inline-flex;
+  gap: 2px;
+}
+.sbc__dir {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 5px;
+  font: 700 12px/1 var(--font-mono);
+  background: var(--bg-1);
+  border: 1px solid var(--line-2);
+  color: var(--text-lo);
+  cursor: pointer;
+}
+.sbc__dir.is-on {
+  background: var(--mint-500);
+  border-color: var(--mint-500);
+  color: var(--text-on-mint);
+}
+.sbc__slots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.sbc__slot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  background: var(--bg-1);
+  border: 1px dashed var(--line-2);
+  color: var(--text-lo);
+  font-size: 11px;
+  cursor: pointer;
+  min-width: 0;
+  text-align: left;
+}
+.sbc__slot:hover { border-color: var(--mint-500); color: var(--text-hi); }
+.sbc__slot.is-filled {
+  border-style: solid;
+  border-color: rgba(246, 163, 41, 0.55);
+  color: var(--text-hi);
+}
+.sbc__slot-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sbc__slot-x {
+  flex: none;
+  padding: 1px 5px;
+  font-size: 11px;
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--text-lo);
+  cursor: pointer;
+}
+.sbc__slot-x:hover { border-color: var(--red); color: var(--red); }
+.sbc__fold {
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  background: rgba(12, 18, 16, 0.72);
+  border-radius: 3px;
+}
+#right-dock .sbc__btn.is-on,
+#right-dock .sbc__btn[aria-pressed="true"],
+#right-dock .sbc__dir.is-on {
+  background: var(--mint-500);
+  border-color: var(--mint-500);
+  color: #08110e;
+  font-weight: 700;
+}
+.sbc__fold > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-hi);
+  cursor: pointer;
+}
+.sbc__fold-body {
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 6px;
+}
+
+/* ---- View ▾ Popover on #bar ------------------------------------------------------------ */
+.sb-view-pop {
+  position: absolute;
+  right: 78px;
+  bottom: calc(100% + 6px);
+  width: 332px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  background: rgba(11, 16, 14, 0.98);
+  border: 1px solid var(--mint-500);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.78);
+  display: grid;
+  gap: 8px;
+  z-index: 32;
+}
+.sb-view-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 700 11.5px/1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mint-400);
+}
+.sb-view-pop__head button { min-height: 22px; padding: 1px 7px; font-size: 11px; }
+.sb-view-pop__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-md);
+}
+.sb-rgrp { display: inline-flex; gap: 3px; flex-wrap: wrap; }
+.sb-rgrp button { min-height: 24px; padding: 2px 7px; font-size: 11px; }
+
+/* ---- Enhanced Picker Modals (Operator Palette & Dense Item Grid) ----------------------- */
+.sbp__ctrl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(15, 21, 19, 0.92);
+}
+.sbp__seg {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+}
+.sbp__seg button {
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg-1);
+  color: var(--text-lo);
+  padding: 4px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.sbp__seg button:last-child { border-right: 0; }
+.sbp__seg button[aria-pressed="true"] {
+  background: var(--mint-500);
+  color: var(--text-on-mint);
+  font-weight: 700;
+}
+.sbp__chip {
+  padding: 3px 8px;
+  font: 600 11px/1.2 var(--font-mono);
+  background: var(--bg-1);
+  border: 1px solid var(--line-2);
+  color: var(--text-md);
+  cursor: pointer;
+}
+.sbp__chip[aria-pressed="true"] {
+  background: var(--mint-500);
+  border-color: var(--mint-500);
+  color: var(--text-on-mint);
+}
+.sbp__deploy-bond {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--mint-a20);
+  border: 1px solid var(--mint-500);
+  color: var(--mint-400);
+  cursor: pointer;
+}
+.sbp__deploy-bond:hover { background: var(--mint-500); color: var(--text-on-mint); }
+.sbp__cell.is-placed {
+  border-color: var(--mint-500);
+  background: rgba(78, 216, 175, 0.11);
+}
+.sbp__cell .sbp__cell-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 4;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font: 700 9.5px/1.2 var(--font-mono);
+  background: var(--mint-500);
+  color: #08110e;
+  pointer-events: none;
+}
+.sbp__keep {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-hi);
+  margin-left: auto;
+  cursor: pointer;
 }

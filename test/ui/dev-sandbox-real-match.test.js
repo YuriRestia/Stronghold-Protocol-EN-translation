@@ -16,6 +16,7 @@ import { DataSource, hasGeneratedData } from '../../server/sim/simdata.js';
 import { effectiveStage } from '../../public/js/ui/gameLogic/placement.js';
 import * as W from '../../public/dev/sandbox-waves.js';
 import * as U from '../../public/dev/sandbox-units.js';
+import { filterOperatorGroups, denseItemEntries } from '../../public/dev/sandbox-ui.js';
 import * as SM from '../../public/dev/sandbox-match.js';
 import { GEO } from '../../shared/constants.js';
 
@@ -242,4 +243,58 @@ test('Unite (L/R helper boards), 8-player Grand Alliance boss scaling, and One F
   const pool4 = SM.computeSandboxBossPool({ bossId: 'boss_1', modeId: 'mode_multi_abyss', aliveCount: 4, seats: 4, gd, bossPoolHpFn: bossPoolHp });
   const pool8 = SM.computeSandboxBossPool({ bossId: 'boss_1', modeId: 'mode_multi_abyss', aliveCount: 8, seats: 8, gd, bossPoolHpFn: bossPoolHp });
   assert.equal(pool8.poolMax, pool4.poolMax * 2);
+});
+
+test('UX overhaul helpers: pickAutoPlaceTile, filterOperatorGroups, and denseItemEntries behave deterministically', () => {
+  const tiles = new Map([
+    ['9,2', 'melee'],
+    ['9,3', 'ranged'],
+    ['10,2', 'melee'],
+    ['10,3', 'ranged'],
+  ]);
+  const allows = (rec, key) => {
+    const cls = tiles.get(key);
+    return cls === 'melee' || rec.position !== 'MELEE';
+  };
+  const taken = new Set(['9,2']);
+  assert.deepEqual(U.pickAutoPlaceTile({ position: 'MELEE' }, tiles, taken, allows), [10, 2], 'melee op skips taken melee tile and picks next legal melee');
+  assert.deepEqual(U.pickAutoPlaceTile({ position: 'RANGED' }, tiles, taken, allows), [9, 3], 'ranged op prefers ranged tile first');
+
+  const opGroups = [
+    {
+      key: 'kjerag',
+      title: 'Kjerag',
+      bondId: 'kjeragShip',
+      isCore: true,
+      entries: [
+        { key: 'a', label: 'Ashlock', sub: 'T5', pick: { chess: { tier: 5 }, name: 'Ashlock', bonds: ['kjeragShip'] } },
+        { key: 'b', label: 'Gnosis', sub: 'Custom T6', pick: { charId: 'char_206_gnosis', tiers: [6], name: 'Gnosis' } },
+      ],
+    },
+    {
+      key: 'diy',
+      title: 'Custom Squad picks',
+      bondId: null,
+      isCore: false,
+      entries: [
+        { key: 'c', label: 'Sakiko', sub: 'Custom T6', pick: { charId: 'char_4182_oblvns', tiers: [6], name: 'Sakiko' } },
+      ],
+    },
+  ];
+  const t6 = filterOperatorGroups(opGroups, { tier: 6 });
+  assert.equal(t6.length, 2);
+  assert.deepEqual(t6[0].entries.map((e) => e.label), ['Gnosis']);
+  const customFlat = filterOperatorGroups(opGroups, { customOnly: true, flat: true });
+  assert.equal(customFlat.length, 1);
+  assert.equal(customFlat[0].entries.length, 2);
+
+  const items = [
+    { id: 'i1', name: 'Vickers Blade', tier: 6, isGolden: false },
+    { id: 'i2', name: 'Vickers Blade', tier: 6, isGolden: true },
+    { id: 'i3', name: 'Aegis Shield', tier: 3, isGolden: false },
+  ];
+  const eliteOnly = denseItemEntries(items, { form: 'elite', tier: 6 });
+  assert.equal(eliteOnly.length, 1);
+  assert.equal(eliteOnly[0].key, 'i2');
+  assert.equal(denseItemEntries(items, { q: 'shield' }).length, 1);
 });
