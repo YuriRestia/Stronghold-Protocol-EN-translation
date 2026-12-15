@@ -1,0 +1,639 @@
+/* ==========================================================================================
+   sandbox-panel.css — Tabbed Rhodes Tactical Workbench styling for the left Sandbox panel
+   (#panel in public/dev/sandbox.html). Shares css/theme.css tokens with sandbox-inspector.css
+   while leaving the bottom battle bar (.sb-bar) and in-match HUD widgets untouched.
+   ========================================================================================== */
+
+#panel.sb {
+  width: calc(372px * var(--sb-zoom));
+  min-width: 316px;
+  max-width: min(640px, calc(100vw - 20px));
+  max-height: calc(100vh - 20px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgba(11, 16, 14, 0.93);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.58);
+}
+
+#panel .sb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+#panel.is-collapsed {
+  width: auto !important;
+  height: auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  resize: none !important;
+}
+
+#panel.is-collapsed .sb-body > :not(.sb-head) {
+  display: none !important;
+}
+
+#panel.is-collapsed .sb-head {
+  border-bottom: 0;
+}
+
+/* Clear of wider floating setup panel */
+body:has(#panel:not(.is-collapsed)) .sb-strip {
+  max-width: calc(100vw - 760px * var(--sb-zoom) - 60px);
+}
+
+/* ---- Sticky Header --------------------------------------------------------------------- */
+#panel .sb-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  background: rgba(10, 14, 13, 0.78);
+  border-bottom: 1px solid var(--line);
+}
+
+#panel .sb-head h1 {
+  flex: none;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 700 12.5px/1 var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--mint-400);
+}
+
+#panel .sb-head h1::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: var(--mint-500);
+  box-shadow: 0 0 8px var(--mint-500);
+}
+
+.sb-head__chip {
+  flex: 1;
+  min-width: 0;
+  font: 500 11px/1.2 var(--font-mono);
+  color: var(--text-lo);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  padding-right: 2px;
+}
+
+#panel .sb-head button {
+  flex: none;
+  min-height: 26px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  border-radius: 3px;
+  background: rgba(24, 31, 28, 0.85);
+}
+
+/* ---- Segmented Workbench Tabs ---------------------------------------------------------- */
+.sb-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  background: rgba(14, 19, 17, 0.86);
+  border-bottom: 1px solid var(--line);
+}
+
+#panel .sb-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 33px;
+  padding: 4px 4px;
+  border: 0;
+  border-right: 1px solid rgba(47, 58, 53, 0.45);
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-lo);
+  font: 600 11.5px/1.1 var(--font-cjk);
+  border-radius: 0;
+  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+#panel .sb-tab:last-child {
+  border-right: 0;
+}
+
+#panel .sb-tab:hover {
+  color: var(--text-hi);
+  background: rgba(78, 216, 175, 0.06);
+}
+
+#panel .sb-tab[aria-selected="true"] {
+  color: var(--mint-400);
+  background: rgba(78, 216, 175, 0.11);
+  border-bottom-color: var(--mint-500);
+}
+
+.sb-tab__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 2px;
+  font: 700 9.5px/1 var(--font-mono);
+  background: rgba(37, 44, 41, 0.9);
+  border: 1px solid var(--line);
+  color: var(--text-md);
+}
+
+.sb-tab[aria-selected="true"] .sb-tab__badge {
+  border-color: var(--mint-a35);
+  background: var(--mint-a10);
+  color: var(--mint-400);
+}
+
+.sb-tab__badge:empty {
+  display: none;
+}
+
+.sb-tab__badge.is-amber {
+  background: var(--amber-a20);
+  border-color: rgba(246, 163, 41, 0.55);
+  color: var(--amber);
+}
+
+.sb-tab__badge.is-mint {
+  background: var(--mint-a20);
+  border-color: var(--mint-500);
+  color: var(--mint-400);
+}
+
+/* ---- Sticky Status Strip --------------------------------------------------------------- */
+.sb-status-bar {
+  flex: none;
+  padding: 5px 11px;
+  background: rgba(13, 18, 16, 0.92);
+  border-bottom: 1px solid rgba(47, 58, 53, 0.7);
+}
+
+#panel .sb-status {
+  min-height: 1.35em;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-md);
+}
+
+#panel .sb-status.is-error {
+  color: var(--red-premium);
+}
+
+/* ---- Internal Scroll Body & Panes ------------------------------------------------------ */
+.sb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 11px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+.sb-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sb-scroll::-webkit-scrollbar-thumb {
+  background: rgba(88, 103, 95, 0.55);
+  border-radius: 3px;
+}
+
+.sb-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(78, 216, 175, 0.5);
+}
+
+.sb-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  align-content: start;
+  min-width: 0;
+}
+
+/* ---- Tactical Cards & Collapsible Folds ------------------------------------------------ */
+.sb-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 10px;
+  background: rgba(17, 23, 20, 0.84);
+  border: 1px solid rgba(47, 58, 53, 0.9);
+  border-radius: 3px;
+}
+
+.sb-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 7px;
+  border-left: 2px solid var(--mint-500);
+}
+
+.sb-card__head--amber {
+  border-left-color: var(--amber);
+}
+
+.sb-card__title {
+  flex: none;
+  white-space: nowrap;
+  font: 700 10.5px/1.1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-hi);
+}
+
+.sb-card__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 11px/1.1 var(--font-mono);
+  color: var(--text-lo);
+}
+
+#map-sum {
+  display: block;
+}
+
+#panel .sb-card__action {
+  min-height: 22px;
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 3px;
+}
+
+#panel .sb-mini-fold {
+  border: 1px solid rgba(47, 58, 53, 0.85);
+  border-radius: 3px;
+  background: rgba(15, 20, 18, 0.72);
+  padding: 0;
+  overflow: hidden;
+}
+
+#panel .sb-mini-fold > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-hi);
+  background: rgba(20, 27, 24, 0.72);
+  user-select: none;
+}
+
+#panel .sb-mini-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+#panel .sb-mini-fold > summary::before {
+  content: '▸';
+  color: var(--mint-500);
+  font-size: 11px;
+  margin-right: 4px;
+  flex: none;
+}
+
+#panel .sb-mini-fold[open] > summary::before {
+  content: '▾';
+}
+
+#panel .sb-mini-fold[open] > summary {
+  margin-bottom: 0;
+  border-bottom: 1px solid rgba(47, 58, 53, 0.75);
+}
+
+#panel .sb-mini-fold > summary:hover {
+  background: rgba(30, 38, 34, 0.85);
+}
+
+.sb-mini-fold__lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-mini-fold__meta {
+  font: 500 11px/1 var(--font-mono);
+  color: var(--text-lo);
+  flex: none;
+}
+
+#panel .sb-mini-fold__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+  padding: 9px 10px;
+}
+
+/* Nested sub-fold inside a card */
+#panel .sb-subfold {
+  border: 1px solid rgba(47, 58, 53, 0.65);
+  border-radius: 3px;
+  background: rgba(11, 15, 13, 0.55);
+}
+
+#panel .sb-subfold > summary {
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+#panel .sb-subfold > .sb-mini-fold__body {
+  padding: 8px;
+}
+
+/* ---- Recessed Controls, Inputs, Grid Helpers ------------------------------------------- */
+#panel input,
+#panel select,
+#panel button {
+  border-radius: 3px;
+}
+
+#panel input:not([type="checkbox"]),
+#panel select {
+  background: rgba(8, 12, 10, 0.85);
+  border: 1px solid var(--line);
+  padding: 5px 8px;
+  min-height: 29px;
+  font-size: 12.5px;
+}
+
+#panel input:not([type="checkbox"]):focus,
+#panel select:focus {
+  border-color: var(--mint-500);
+}
+
+#panel button {
+  background: rgba(27, 34, 31, 0.9);
+  border: 1px solid var(--line-2);
+  padding: 5px 9px;
+  min-height: 29px;
+  font-size: 12px;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+#panel button:hover:not(:disabled) {
+  border-color: var(--mint-500);
+  background: rgba(33, 44, 39, 0.95);
+}
+
+#panel button.sb-btn--primary {
+  font-weight: 700;
+  color: var(--text-on-mint);
+  background: var(--mint-500);
+  border-color: var(--mint-500);
+}
+
+#panel button.sb-btn--primary:hover:not(:disabled) {
+  background: var(--mint-400);
+  border-color: var(--mint-400);
+}
+
+#panel button.sb-btn--ghost {
+  background: transparent;
+  border-color: rgba(62, 75, 69, 0.7);
+  color: var(--text-md);
+}
+
+#panel .sb-pick,
+#panel .sb-row-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: end;
+}
+
+#panel .sb-grid2 > *,
+#panel .sb-row3 > *,
+#panel .sb-row-action > *,
+#panel .sb-pick > *,
+#panel .sb-risk-cat > * {
+  min-width: 0;
+}
+
+#panel .sb-grid2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+#panel .sb-row3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+#panel label {
+  font-size: 11px;
+  color: var(--text-lo);
+  gap: 3px;
+}
+
+#panel .sb-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 4px;
+  border-radius: 3px;
+  font-size: 12px;
+  color: var(--text-md);
+  cursor: pointer;
+}
+
+#panel .sb-check:hover {
+  background: rgba(78, 216, 175, 0.05);
+  color: var(--text-hi);
+}
+
+#panel .sb-check input {
+  accent-color: var(--mint-500);
+}
+
+#panel .sb-scale-pill {
+  padding: 5px 8px;
+  border-radius: 3px;
+  background: rgba(10, 15, 13, 0.8);
+  border: 1px solid rgba(47, 58, 53, 0.75);
+  font: 500 11px/1.35 var(--font-mono);
+  color: var(--mint-400);
+}
+
+#panel .sb-seasons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+#panel .sb-seasons button[aria-pressed="true"] {
+  background: var(--mint-a10);
+  border-color: var(--mint-500);
+  color: var(--mint-400);
+}
+
+/* ---- Rules / Risks Rows ---------------------------------------------------------------- */
+#panel .sb-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font: 700 11px/1.2 var(--font-mono);
+  background: var(--amber-a20);
+  border: 1px solid rgba(246, 163, 41, 0.45);
+  color: var(--amber);
+}
+
+#panel .sb-risk-cat {
+  display: grid;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+#panel .sb-risk-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  min-width: 0;
+  padding: 4px 2px;
+  border-bottom: 1px solid rgba(47, 58, 53, 0.4);
+}
+
+#panel .sb-risk-row:last-child {
+  border-bottom: 0;
+}
+
+#panel .sb-risk-row__lbl {
+  flex: 1 1 115px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#panel .sb-risk-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 3px;
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+#panel .sb-risk-btns button {
+  min-width: 24px;
+  min-height: 22px;
+  padding: 2px 6px;
+  font: 600 10.5px/1 var(--font-mono);
+}
+
+#panel .sb-risk-btns button[aria-pressed="true"] {
+  background: var(--mint-a20);
+  border-color: var(--mint-500);
+  color: var(--mint-400);
+}
+
+#panel .sb-risk-btns button.is-risk-on[aria-pressed="true"] {
+  background: var(--amber-a20);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+/* ---- Lists, Dropzone & Keycap Hints ---------------------------------------------------- */
+#panel .sb-list {
+  gap: 4px;
+}
+
+#panel .sb-list li {
+  border-radius: 3px;
+  background: rgba(11, 15, 13, 0.75);
+  border: 1px solid rgba(47, 58, 53, 0.8);
+  padding: 5px 6px 5px 8px;
+}
+
+#panel .sb-list li button {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+#panel .sb-dropzone {
+  border: 1px dashed rgba(78, 216, 175, 0.45);
+  border-radius: 3px;
+  background: rgba(10, 16, 14, 0.72);
+  padding: 12px 10px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-md);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+#panel .sb-dropzone:hover,
+#panel .sb-dropzone.is-over {
+  border-color: var(--mint-400);
+  background: rgba(78, 216, 175, 0.12);
+  color: var(--text-hi);
+}
+
+#panel .sb-file-input {
+  padding: 4px 6px;
+  font-size: 11.5px;
+  min-height: 28px;
+}
+
+.sb-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font: 600 10.5px/1.2 var(--font-mono);
+  color: var(--mint-400);
+  background: rgba(18, 25, 22, 0.95);
+  border: 1px solid var(--line-2);
+}
+
+.sb-help-grid {
+  display: grid;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-lo);
+}
+
+.sb-help-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}

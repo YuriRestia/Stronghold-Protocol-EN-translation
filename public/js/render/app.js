@@ -2619,8 +2619,10 @@ export async function createFieldView(host, options = {}) {
         ? inspectSpotlight.hovered
         : (inspectSpotlight?.dimNonSelected ? inspectSpotlight.selected : null);
       for (const [key, v] of views) {
-        if (v._inspectDimApplied && Number.isFinite(v._inspectBaseAlpha)) {
-          v.root.alpha = v._inspectBaseAlpha;
+        if (v._inspectDimApplied) {
+          if (v.root && Number.isFinite(v._inspectBaseAlpha)) {
+            v.root.alpha = v._inspectBaseAlpha;
+          }
           v._inspectDimApplied = false;
         }
         if (v._tween) {
@@ -2631,12 +2633,14 @@ export async function createFieldView(host, options = {}) {
           if (tw.t >= 1) v._tween = null;
         }
         v.update(udt, cam, clock);
-        v._inspectBaseAlpha = v.root.alpha;
-        if (activeSpot) {
-          const sk = unitSpotlightFactor(key, v, activeSpot);
-          if (sk < 1) {
-            v.root.alpha = v._inspectBaseAlpha * sk;
-            v._inspectDimApplied = true;
+        if (v.root) {
+          v._inspectBaseAlpha = v.root.alpha;
+          if (activeSpot) {
+            const sk = unitSpotlightFactor(key, v, activeSpot);
+            if (sk < 1) {
+              v.root.alpha = v._inspectBaseAlpha * sk;
+              v._inspectDimApplied = true;
+            }
           }
         }
         if (v.remove) { dropView(key); if (mode === 'battle') gone.add(key); }
@@ -2946,6 +2950,10 @@ export async function createFieldView(host, options = {}) {
     const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
     const spineTarget = target?.kind === 'spine' ? resolveUnit(target.unitKey) : null;
     for (const [key, v] of views) {
+      if (!v.root) {
+        v._inspectDimApplied = false;
+        continue;
+      }
       const base = Number.isFinite(v._inspectBaseAlpha) ? v._inspectBaseAlpha : (Number.isFinite(v.alpha) ? v.alpha : 1);
       const factor = unitSpotlightFactor(key, v, target);
       if (factor < 1) {
@@ -3709,20 +3717,24 @@ export async function createFieldView(host, options = {}) {
       tiles.project(cam, true);
       const activeSpot = activeSpotlightTarget();
       for (const [key, v] of views) {
-        if (v._inspectDimApplied && Number.isFinite(v._inspectBaseAlpha)) {
-          v.root.alpha = v._inspectBaseAlpha;
+        if (v._inspectDimApplied) {
+          if (v.root && Number.isFinite(v._inspectBaseAlpha)) {
+            v.root.alpha = v._inspectBaseAlpha;
+          }
           v._inspectDimApplied = false;
         }
         if (v.actor) v.actor._inspectDirty = true;
         if (frozen || mode !== 'battle') {
           v.update(0, cam, clock);
         }
-        v._inspectBaseAlpha = v.root.alpha;
-        if (activeSpot) {
-          const sk = unitSpotlightFactor(key, v, activeSpot);
-          if (sk < 1) {
-            v.root.alpha = v._inspectBaseAlpha * sk;
-            v._inspectDimApplied = true;
+        if (v.root) {
+          v._inspectBaseAlpha = v.root.alpha;
+          if (activeSpot) {
+            const sk = unitSpotlightFactor(key, v, activeSpot);
+            if (sk < 1) {
+              v.root.alpha = v._inspectBaseAlpha * sk;
+              v._inspectDimApplied = true;
+            }
           }
         }
       }

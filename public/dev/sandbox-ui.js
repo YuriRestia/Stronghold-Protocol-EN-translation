@@ -25,6 +25,9 @@ import { SettingsModal } from '../js/ui/settings.js';
 import { ChessDetail, Icon, MicroLabel, SkillPick, ModulePick, OutfitPane, PiecePlates, useTileScreen } from './sandbox-loadout.js';
 import { SP_FULL, cardPlace } from './sandbox-units.js';
 
+const POT_VALUES = [1, 2, 3, 4, 5, 6];
+const CULT_VALUES = [0, 1, 2, 3];
+
 
 const matches = (q, ...texts) => !q || texts.some((s) => String(s || '').toLowerCase().includes(q));
 
@@ -298,10 +301,59 @@ export function UnitCard({ d, card, on, resetToken = 0 }) {
   const outfit = d.outfits.length ? html`<${SbSection} key="sb-outfit" title="Outfit" testid="sb-outfit">
     <${OutfitPane} m=${d.m} charId=${d.charId} name=${d.name} list=${d.outfits} worn=${d.outfit} onPick=${on.outfit} />
   <//>` : null;
+  const potVal = d.potential ?? 6;
+  const cultVal = d.cultivate ?? 3;
+  const matchSec = html`<${SbSection} key="sb-match" title="Real-Match Params" testid="sb-unit-match">
+    <div class="sbc__row">
+      <span class="dstat__k">Potential</span>
+      <div class="sbc__seg" role="group" aria-label="Potential">${POT_VALUES.map((p) => html`<button type="button" key=${p}
+        class=${`sbc__btn${potVal === p ? ' is-on' : ''}`} aria-pressed=${String(potVal === p)}
+        data-pot=${p} onClick=${() => on.potential?.(p)}>P${p}</button>`)}</div>
+    </div>
+    <div class="sbc__row">
+      <span class="dstat__k">Cultivate</span>
+      <div class="sbc__seg" role="group" aria-label="Cultivate">${CULT_VALUES.map((c) => html`<button type="button" key=${c}
+        class=${`sbc__btn${cultVal === c ? ' is-on' : ''}`} aria-pressed=${String(cultVal === c)}
+        data-cult=${c} onClick=${() => on.cultivate?.(c)}>${c}</button>`)}</div>
+    </div>
+    <div class="sbc__row">
+      <span class="dstat__k">Flags</span>
+      <div class="sbc__seg">
+        <button type="button" class=${`sbc__btn${d.standIn ? ' is-on' : ''}`} aria-pressed=${String(!!d.standIn)}
+          data-testid="sb-standin" onClick=${() => on.standIn?.()} title="Stand-in (补位) character">Stand-In</button>
+        <button type="button" class=${`sbc__btn${d.down ? ' is-on' : ''}`} aria-pressed=${String(!!d.down)}
+          data-testid="sb-down" onClick=${() => on.down?.()} title="Carry knocked-out state into battle">Down</button>
+      </div>
+    </div>
+    <div class="sbc__row">
+      <span class="dstat__k">HP %</span>
+      <input type="number" class="sbc__num" min="1" max="100" step="5" value=${Math.round((d.hpPct ?? 1) * 100)}
+        aria-label="Carry HP percent" onChange=${(e) => on.hpPct?.(Math.max(1, Math.min(100, Number(e.target.value) || 100)) / 100)} />
+    </div>
+    ${Array.isArray(d.bondOptions) && d.bondOptions.length ? html`<div class="sbc__row">
+      <span class="dstat__k">Grant Bond</span>
+      <select class="sbc__sel" aria-label="Grant bond" value="" onChange=${(e) => { const v = e.target.value; if (v) { on.addGrantedBond?.(v); e.target.value = ''; } }}>
+        <option value="">+ Grant bond…</option>
+        ${d.bondOptions.map((b) => html`<option key=${b.id} value=${b.id}>${b.name}</option>`)}
+      </select>
+    </div>` : null}
+    ${Array.isArray(d.grantedBonds) && d.grantedBonds.length ? html`<div class="sbc__chips">
+      ${d.grantedBonds.map((bid) => html`<button type="button" key=${bid} class="sbc__btn is-on" title="Click to remove granted bond"
+        onClick=${() => on.removeGrantedBond?.(bid)}>${d.bondOptions?.find((x) => x.id === bid)?.name || bid} ×</button>`)}
+    </div>` : null}
+    ${Array.isArray(d.stackItems) && d.stackItems.length ? d.stackItems.map((it) => html`<div key=${it.id} class="sbc__row">
+      <span class="dstat__k">${it.name}</span>
+      <input type="number" class="sbc__num" min="0" max=${it.total} step="1" value=${it.current}
+        aria-label=${`${it.name} stack counter`}
+        onChange=${(e) => on.itemProgress?.(it.id, Math.max(0, Math.min(it.total, Math.trunc(Number(e.target.value) || 0))), it.total)} />
+      <span class="sbc__unit">/ ${it.total}</span>
+    </div>`) : null}
+  <//>`;
   put('head', form, true);
   put('skill', skill);
   // (no module section — a normal form, an operator without modules: the choice sits before the equipment)
   if (at('module') >= 0) put('module', module); else put('equip', module);
+  put('equip', matchSec);
   put('equip', items, true);
   if (outfit) put('talents', outfit, true);
   return html`<aside ref=${ref} class=${`dpanel brackets dpanel--chess sb-ucard${dragPos ? ' is-dragged' : ''}`} role="dialog" aria-label=${`${d.name} setup`} data-testid="sb-drawer"
