@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>Typhon Mod V · &lt;Sign&gt; UI Mock Editor</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' fill='%230c1012'/%3E%3Ccircle cx='8' cy='16' r='3.5' fill='%23ffffff'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23737880'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='%23737880'/%3E%3Ccircle cx='16' cy='8' r='3.5' fill='%23737880'/%3E%3C/svg%3E" />
+  <script src="../vendor/pixi.min.js"></script>
+  <script src="../vendor/pixi-spine.js"></script>
+  <style>
+    :root {
+      --bg: #0c1012;
+      --panel: #13191c;
+      --panel-2: #192125;
+      --border: #2a363c;
+      --border-hi: #3f525b;
+      --text: #e6ecef;
+      --muted: #8b99a1;
+      --accent: #4ed8af;
+      --accent-dim: rgba(78, 216, 175, 0.16);
+      --warn: #f2b84b;
+      --danger: #eb5e55;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.4 var(--sans);
+      overflow: hidden;
+    }
+
+    .app {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 410px;
+      grid-template-rows: auto minmax(0, 1fr);
+      height: 100vh;
+      width: 100vw;
+    }
+
+    /* Top bar */
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-tag {
+      font: 600 10px/1 var(--mono);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-dim);
+      border: 1px solid rgba(78, 216, 175, 0.35);
+      padding: 3px 6px;
+      border-radius: 3px;
+    }
+    .mode-pill {
+      font: 500 11px/1.2 var(--mono);
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-hi);
+      color: var(--muted);
+      background: var(--panel-2);
+    }
+    .mode-pill.is-live {
+      color: var(--accent);
+      border-color: rgba(78, 216, 175, 0.45);
+    }
+    .mode-pill.is-file {
+      color: var(--warn);
+      border-color: rgba(242, 184, 75, 0.45);
+    }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Buttons & inputs */
+    button, select, input[type="text"], input[type="number"], textarea {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border-hi);
+      border-radius: 4px;
+      font: inherit;
+      padding: 4px 9px;
+    }
+    button {
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.12s, background 0.12s, color 0.12s;
+    }
+    button:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.is-primary {
+      background: rgba(78, 216, 175, 0.18);
+      border-color: var(--accent);
+      color: #dffcf3;
+      font-weight: 600;
+    }
+    button.is-active {
+      background: rgba(78, 216, 175, 0.18);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    button.is-danger {
+      border-color: rgba(235, 94, 85, 0.55);
+      color: #ffc5c0;
+    }
+    input[type="range"] {
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    input[type="color"] {
+      width: 30px;
+      height: 24px;
+      padding: 1px;
+      background: var(--panel-2);
+      border: 1px solid var(--border-hi);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    input[type="checkbox"] {
+      accent-color: var(--accent);
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    /* Main stage column */
+    .stage-col {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      min-width: 0;
+      min-height: 0;
+      background: #0a0d0f;
+    }
+
+    .simbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      background: #101518;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .sim-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-right: 10px;
+      border-right: 1px solid var(--border);
+    }
+    .sim-group:last-child { border-right: none; padding-right: 0; }
+    .sim-label {
+      font: 600 11px/1 var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .sim-val {
+      font: 700 13px/1 var(--mono);
+      color: var(--accent);
+      min-width: 38px;
+      text-align: center;
+    }
+    .ctx-tabs {
+      display: flex;
+      gap: 4px;
+    }
+
+    /* Stage viewport */
+    .stage-wrap {
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .stage-bg-battle {
+      background:
+        radial-gradient(circle at 50% 45%, rgba(44, 66, 86, 0.42), rgba(11, 15, 19, 0.96) 72%),
+        linear-gradient(180deg, #10171d 0%, #090c0f 100%);
+    }
+    .stage-bg-kjerag {
+      background:
+        radial-gradient(circle at 35% 30%, rgba(165, 212, 240, 0.28), rgba(22, 34, 48, 0.92) 65%),
+        linear-gradient(180deg, #24384a 0%, #101923 100%);
+    }
+    .stage-bg-vfx {
+      background:
+        radial-gradient(circle at 52% 48%, rgba(116, 232, 255, 0.42), rgba(20, 44, 62, 0.9) 55%, #0c1318 100%);
+    }
+    .stage-bg-dark { background: #111417; }
+    .stage-bg-light { background: #c8d2dc; }
+    .stage-bg-checker {
+      background-color: #1c2228;
+      background-image:
+        linear-gradient(45deg, #273038 25%, transparent 25%),
+        linear-gradient(-45deg, #273038 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #273038 75%),
+        linear-gradient(-45deg, transparent 75%, #273038 75%);
+      background-size: 24px 24px;
+      background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+    }
+
+    #sceneCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    #pixiMount {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    #pixiMount canvas {
+      width: 100% !important;
+      height: 100% !important;
+      display: block;
+    }
+
+    /* Mock HUD overlays for portrait / bond contexts */
+    .hud-context-layer {
+      position: relative;
+      z-index: 3;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Team panel mock (matching public/js/ui/teamPanel.js) */
+    .mock-team-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      background: rgba(12, 16, 18, 0.84);
+      border: 1px solid rgba(78, 216, 175, 0.25);
+      border-radius: 6px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+    .mock-player-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 8px;
+      background: rgba(25, 33, 37, 0.88);
+      border: 1px solid rgba(78, 216, 175, 0.55);
+      border-radius: 4px;
+      min-width: 240px;
+    }
+    .mock-player-row.is-dim {
+      opacity: 0.52;
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .mock-avatar-box {
+      position: relative;
+      width: 46px;
+      height: 46px;
+      border-radius: 4px;
+      border: 1px solid #4ed8af;
+      background: #1a2328;
+      overflow: hidden;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mock-avatar-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .mock-player-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      flex: 1;
+      min-width: 0;
+    }
+    .mock-player-name {
+      font-weight: 700;
+      font-size: 13px;
+      color: #f0f5f7;
+    }
+    .mock-player-sub {
+      font: 600 11px/1.2 var(--mono);
+      color: #4ed8af;
+    }
+    .mock-lp-tower {
+      font: 700 15px/1 var(--mono);
+      color: #f4f7f9;
+      padding: 4px 7px;
+      background: rgba(0, 0, 0, 0.38);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 3px;
+    }
+
+    /* Bond strip mock (matching public/js/ui/bondStrip.js) */
+    .mock-bond-strip {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 10px 16px;
+      background: rgba(12, 16, 18, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 6px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+    .mock-bslot {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      width: 58px;
+      position: relative;
+    }
+    .mock-bdisc {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #2b443e, #121c1a);
+      border: 2px solid #4ed8af;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 12px rgba(78, 216, 175, 0.25);
+    }
+    .mock-bdisc.is-off {
+      border-color: #536068;
+      background: #1b2226;
+      box-shadow: none;
+      opacity: 0.68;
+    }
+    .mock-bdisc img {
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+    }
+    .mock-bdisc-fallback {
+      font: 700 12px/1 var(--mono);
+      color: #e6f7f2;
+    }
+    .mock-bcount {
+      position: absolute;
+      top: -4px;
+      right: -5px;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 4px;
+      border-radius: 9px;
+      background: #0d1315;
+      border: 1px solid #4ed8af;
+      color: #4ed8af;
+      font: 700 11px/16px var(--mono);
+      text-align: center;
+    }
+    .mock-bname {
+      font-size: 11px;
+      color: #d7e2e6;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    /* Interactive overlay where the Sign widget canvas lives and can be dragged */
+    #widgetAnchor {
+      position: absolute;
+      z-index: 6;
+      cursor: grab;
+      touch-action: none;
+    }
+    #widgetAnchor:active {
+      cursor: grabbing;
+    }
+    #signCanvas {
+      display: block;
+    }
+
+    .stage-hint {
+      position: absolute;
+      left: 12px;
+      bottom: 10px;
+      z-index: 4;
+      font: 11px/1.4 var(--mono);
+      color: rgba(230, 236, 239, 0.72);
+      background: rgba(10, 14, 17, 0.74);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 4px;
+      padding: 5px 8px;
+      pointer-events: none;
+    }
+    .stage-hint-right {
+      position: absolute;
+      right: 12px;
+      bottom: 10px;
+      z-index: 4;
+      font: 11px/1.4 var(--mono);
+      color: rgba(230, 236, 239, 0.72);
+      background: rgba(10, 14, 17, 0.74);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 4px;
+      padding: 5px 8px;
+      pointer-events: none;
+    }
+
+    /* Presets bar */
+    .presets-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    /* Right inspector sidebar */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+    }
+    .sidebar-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-head input[type="text"] {
+      flex: 1;
+      min-width: 0;
+    }
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    details.sec {
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.015);
+    }
+    details.sec summary {
+      cursor: pointer;
+      padding: 7px 10px;
+      font: 700 12px/1.2 var(--mono);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: rgba(78, 216, 175, 0.05);
+      border-bottom: 1px solid transparent;
+      user-select: none;
+    }
+    details.sec[open] summary {
+      border-bottom-color: var(--border);
+    }
+    .sec-body {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .ctrl {
+      display: grid;
+      grid-template-columns: 126px minmax(0, 1fr) 52px;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .ctrl.is-two {
+      grid-template-columns: 126px minmax(0, 1fr);
+    }
+    .ctrl-label {
+      color: #c8d2d7;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ctrl-val {
+      font: 600 11px/1 var(--mono);
+      color: var(--muted);
+      text-align: right;
+    }
+    .ctrl-inline {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .swatch-btn {
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+    }
+
+    /* Export / Import modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(4, 7, 9, 0.78);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.is-open { display: flex; }
+    .modal {
+      width: min(680px, 100%);
+      max-height: 85vh;
+      background: var(--panel);
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      font-weight: 700;
+    }
+    .modal-body {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow: auto;
+    }
+    .modal-body textarea {
+      width: 100%;
+      min-height: 280px;
+      font: 12px/1.45 var(--mono);
+      resize: vertical;
+    }
+    .modal-err {
+      color: var(--danger);
+      font: 12px/1.3 var(--mono);
+      min-height: 16px;
+    }
+    .modal-foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 58px;
+      transform: translateX(-50%);
+      z-index: 60;
+      background: rgba(15, 24, 24, 0.95);
+      border: 1px solid var(--accent);
+      color: #e8fff8;
+      padding: 6px 14px;
+      border-radius: 4px;
+      font: 600 12px/1.3 var(--mono);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.16s;
+    }
+    .toast.is-shown { opacity: 1; }
+
+    @media (max-width: 980px) {
+      .app {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto 46vh minmax(0, 1fr);
+      }
+      .sidebar {
+        border-left: none;
+        border-top: 1px solid var(--border);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span>Typhon Mod V · &lt;Sign&gt; UI</span>
+          <span class="brand-tag">Mock Editor · #48</span>
+        </div>
+        <span class="mode-pill" id="modePill">Checking environment…</span>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="btnUndo" title="Ctrl+Z">Undo</button>
+        <button type="button" id="btnRedo" title="Ctrl+Y">Redo</button>
+        <button type="button" id="btnCopyUrl">Copy Share URL</button>
+        <button type="button" id="btnImportJson">Import JSON</button>
+        <button type="button" id="btnDownloadJson">Download JSON</button>
+        <button type="button" class="is-primary" id="btnCopyJson">Copy JSON</button>
+      </div>
+    </header>
+
+    <main class="stage-col">
+      <div class="simbar">
+        <div class="sim-group">
+          <span class="sim-label">Context</span>
+          <div class="ctx-tabs" id="ctxTabs">
+            <button type="button" data-ctx="sprite">Sprite BL</button>
+            <button type="button" data-ctx="portrait">Portrait Right</button>
+            <button type="button" data-ctx="bond">Below Kjerag</button>
+            <button type="button" data-ctx="isolated">Isolated Zoom</button>
+          </div>
+        </div>
+
+        <div class="sim-group">
+          <span class="sim-label">Sign</span>
+          <input type="range" id="simCurrent" min="0" max="8" step="1" value="4" style="width:92px" />
+          <span class="sim-val" id="simVal">4 / 8</span>
+          <span class="sim-label">Max</span>
+          <div class="ctx-tabs" id="maxButtons">
+            <button type="button" data-max="2">2</button>
+            <button type="button" data-max="4">4</button>
+            <button type="button" data-max="6">6</button>
+            <button type="button" data-max="8">8</button>
+          </div>
+        </div>
+
+        <div class="sim-group">
+          <button type="button" class="is-primary" id="btnSpend1" title="Space">Spend 1</button>
+          <button type="button" id="btnSpend2">Spend 2</button>
+          <button type="button" id="btnGain1">Gain 1</button>
+          <button type="button" id="btnRefill" title="R">Refill</button>
+          <button type="button" id="btnEmpty">Empty</button>
+        </div>
+
+        <div class="sim-group">
+          <button type="button" id="btnAutoCycle">Auto-Cycle S3</button>
+          <select id="simSpeed" title="Animation playback speed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="stage-wrap stage-bg-battle" id="stageWrap">
+        <canvas id="sceneCanvas"></canvas>
+        <div id="pixiMount"></div>
+        <div class="hud-context-layer" id="hudContextLayer"></div>
+        <div id="widgetAnchor" title="Drag to reposition Sign UI (updates offsetX / offsetY)">
+          <canvas id="signCanvas"></canvas>
+        </div>
+        <div class="stage-hint" id="stageHintLeft">Drag Sign UI to adjust offset · Space = Spend 1 · R = Refill</div>
+        <div class="stage-hint-right" id="stageHintRight">2×4 · BL → TR</div>
+      </div>
+
+      <div class="presets-bar">
+        <span class="sim-label">Presets</span>
+        <button type="button" data-preset="reference">Reference Default (2×4 Sprite BL)</button>
+        <button type="button" data-preset="compact">Compact Sprite</button>
+        <button type="button" data-preset="kjeragIce">Kjerag Ice Glow</button>
+        <button type="button" data-preset="portraitRight">Right of Portrait</button>
+        <button type="button" data-preset="belowKjerag">Below Kjerag Bond</button>
+        <button type="button" data-preset="wide4x2">Wide 4×2</button>
+        <button type="button" class="is-danger" id="btnReset" style="margin-left:auto">Reset Defaults</button>
+      </div>
+    </main>
+
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <input type="text" id="filterInput" placeholder="Filter settings (e.g. flash, outline, gap)…" />
+        <button type="button" id="btnExpandAll">Expand</button>
+        <button type="button" id="btnCollapseAll">Collapse</button>
+      </div>
+      <div class="sidebar-scroll" id="sidebarControls"></div>
+    </aside>
+  </div>
+
+  <div class="modal-backdrop" id="jsonModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span id="jsonModalTitle">JSON Configuration</span>
+        <button type="button" id="btnCloseModal">Close</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="jsonTextarea" spellcheck="false"></textarea>
+        <div class="modal-err" id="jsonError"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btnModalCopy">Copy to Clipboard</button>
+        <button type="button" class="is-primary" id="btnModalApply">Apply JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="./typhon-sign-mock.js"></script>
+</body>
+</html>
