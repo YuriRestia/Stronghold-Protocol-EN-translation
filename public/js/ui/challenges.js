@@ -16,7 +16,7 @@ import { toast } from './toasts.js';
 import { describeCard } from '../challenges/texts.js';
 import { ability } from '../challenges/model.js';
 import { useLang } from './lang.js';
-import { data, loadData } from '../data.js';
+import { data, loadData, useData } from '../data.js';
 import { loadAllowMods } from './modsPref.js';
 
 let state = null;
@@ -31,6 +31,8 @@ async function loadPrior() {
   try { await loadData('backups'); prior = { ...prior, customPool: data.get('backups')?.diy?.ownedPool ?? [] }; } catch { /* no pool: no such condition */ }
   // the Commanders of this game version ("playing as one of …"), and this browser's Preference (modded rooms): read each time, it can change
   try { await loadData('bands'); prior = { ...prior, bandPool: Object.keys(data.get('bands') ?? {}).filter((k) => /^band_[0-9a-z_]+$/.test(k)) }; } catch { /* none: no such condition */ }
+  // Alliance names shown by challenges/texts.js bondName() (data.lookup('bonds', id))
+  try { await loadData('bonds'); } catch { /* bond names fall back to ids */ }
   return { ...prior, allowMods: loadAllowMods() };
 }
 /** The local history, read once per opening of the panel (a match played meanwhile is read the next time it opens). */
@@ -121,6 +123,28 @@ function Info({ s, onBack, lang }) {
   </div>`;
 }
 
+function ChallengesBody({ s, lang, info, setInfo, list, setList, busy, run, onClose }) {
+  useData('bonds', 'bands', 'backups');
+  return html`<div class="chal" data-testid="challenges">
+    ${info ? html`<${Info} s=${s} lang=${lang} onBack=${() => setInfo(false)} />` : list ? html`<div class="chal-done">
+        ${s.done.length ? html`<ul>${[...s.done].reverse().map((d, i) => html`<li key=${i}><span class="num">${new Date(d.at).toLocaleDateString()}</span> ${doneText(d, lang)} <b class="num">+${d.pts}</b></li>`)}</ul>`
+          : html`<p>${t('还没有完成过挑战。')}</p>`}
+        <${Button} variant="ghost" size="sm" onClick=${() => setList(false)}>${t('返回')}<//>
+      </div>` : html`
+      <div class="chal-bar">
+        <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.reroll)}>${t('全部重抽')}<//>
+        <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.easier)}>${t('想要更简单')}<//>
+        <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.harder)}>${t('想要更难')}<//>
+        <button type="button" class="chal-i" aria-label=${t('说明')} title=${t('说明')} onClick=${() => setInfo(true)}><${Icon} name="info" /></button>
+      </div>
+      <ol class="chal-cards">${s.open.map((c, i) => (c ? html`<${Card} key=${c.id} card=${c} index=${i} lang=${lang} />` : null))}</ol>
+      <div class="chal-foot">
+        <${Button} variant="ghost" size="sm" onClick=${() => setList(true)}>${t('已完成（{n}）', { n: s.done.length })}<//>
+        <${Button} variant="ghost" size="sm" onClick=${() => { challengeActions.enable(false); onClose?.(); }}>${t('关闭挑战')}<//>
+      </div>`}
+  </div>`;
+}
+
 export function ChallengesModal({ open, onClose }) {
   const s = useChallenges();
   const lang = useLang();
@@ -130,24 +154,7 @@ export function ChallengesModal({ open, onClose }) {
   useEffect(() => { if (open) { setInfo(false); setList(false); challengeActions.open().catch(() => {}); } }, [open]);
   const run = (fn) => async () => { setBusy(true); try { await fn(); } catch { /* the panel just keeps what it had */ } finally { setBusy(false); } };
   return html`<${Modal} open=${open} onClose=${onClose} title=${t('挑战')} micro="CHALLENGES" width="9rem">
-    <div class="chal" data-testid="challenges">
-      ${info ? html`<${Info} s=${s} lang=${lang} onBack=${() => setInfo(false)} />` : list ? html`<div class="chal-done">
-          ${s.done.length ? html`<ul>${[...s.done].reverse().map((d, i) => html`<li key=${i}><span class="num">${new Date(d.at).toLocaleDateString()}</span> ${doneText(d, lang)} <b class="num">+${d.pts}</b></li>`)}</ul>`
-            : html`<p>${t('还没有完成过挑战。')}</p>`}
-          <${Button} variant="ghost" size="sm" onClick=${() => setList(false)}>${t('返回')}<//>
-        </div>` : html`
-        <div class="chal-bar">
-          <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.reroll)}>${t('全部重抽')}<//>
-          <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.easier)}>${t('想要更简单')}<//>
-          <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.harder)}>${t('想要更难')}<//>
-          <button type="button" class="chal-i" aria-label=${t('说明')} title=${t('说明')} onClick=${() => setInfo(true)}><${Icon} name="info" /></button>
-        </div>
-        <ol class="chal-cards">${s.open.map((c, i) => (c ? html`<${Card} key=${c.id} card=${c} index=${i} lang=${lang} />` : null))}</ol>
-        <div class="chal-foot">
-          <${Button} variant="ghost" size="sm" onClick=${() => setList(true)}>${t('已完成（{n}）', { n: s.done.length })}<//>
-          <${Button} variant="ghost" size="sm" onClick=${() => { challengeActions.enable(false); onClose?.(); }}>${t('关闭挑战')}<//>
-        </div>`}
-    </div>
+    ${open ? html`<${ChallengesBody} s=${s} lang=${lang} info=${info} setInfo=${setInfo} list=${list} setList=${setList} busy=${busy} run=${run} onClose=${onClose} />` : null}
   <//>`;
 }
 
