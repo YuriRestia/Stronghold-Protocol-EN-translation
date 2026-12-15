@@ -500,7 +500,10 @@
     const speed = Math.max(0.1, Number(preview.speed) || 1);
 
     if (animate && next < prevVal) {
-      const dur = (config.flash.flashDurationMs + config.flash.fadeToGreyMs) / speed;
+      const totalSpendMs = config.flash.flashStyle === 'ring-only'
+        ? config.flash.flashDurationMs
+        : config.flash.flashDurationMs + config.flash.fadeToGreyMs;
+      const dur = totalSpendMs / speed;
       for (let i = next; i < prevVal; i++) {
         pipAnims[i].spendAt = now;
         pipAnims[i].spendDur = dur;
@@ -750,12 +753,14 @@
       if (!isUnused && !isFull && anim.spendAt > 0) {
         const elapsed = (now - anim.spendAt) * speed;
         const flashMs = fl.flashDurationMs;
-        const fadeMs = fl.fadeToGreyMs;
+        const fadeMs = fl.flashStyle === 'ring-only' ? 0 : fl.fadeToGreyMs;
         if (elapsed >= 0 && elapsed < flashMs + fadeMs && fl.flashStyle !== 'none') {
           if (elapsed < flashMs) {
             const p = elapsed / Math.max(1, flashMs);
             const ep = applyEasing(p, fl.flashEasing);
-            if (fl.flashStyle === 'blink') {
+            if (fl.flashStyle === 'ring-only') {
+              ringProgress = ep;
+            } else if (fl.flashStyle === 'blink') {
               const wave = Math.cos(p * fl.flashBlinks * Math.PI * 2);
               flashMix = wave > 0 ? 1 : 0.15;
               pipScale = lerp(1, fl.flashScalePunch, 1 - ep);
@@ -1301,6 +1306,7 @@
             ['blink', 'Blink (White Flash → Grey)'],
             ['solid-hold', 'Solid White Hold → Grey'],
             ['burst-ring', 'Burst Ring + Flash'],
+            ['ring-only', 'Ring Only (No Flash)'],
             ['pop-fade', 'Pop & Fade to Grey'],
             ['shrink-out', 'Shrink & Fade'],
             ['none', 'None (Instant Grey)'],
