@@ -13,7 +13,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { adminTokensFrom, whoIs, createAdminState, MIN_TOKEN_LEN, MAX_SESSIONS, MAX_DOWNLOADS, MAX_FAIL_KEYS } from '../server/admin/auth.js';
-import { adminMode, createAdmin, DOWNLOAD_MAX_FILES } from '../server/admin/index.js';
+import { adminMode, createAdmin, downloadFilename, DOWNLOAD_MAX_FILES } from '../server/admin/index.js';
 import { streamZip } from '../server/admin/zip.js';
 import { unzipFiles } from '../server/plugins/zip.js';
 import { startServer } from '../server/index.js';
@@ -41,6 +41,19 @@ test("whoIs: the right name only for its own token, never another admin's, never
   assert.equal(whoIs(tokens, 'yuri', TOK_A), null);
   assert.equal(whoIs(tokens, 'ghost', TOK_A), null);
   assert.equal(whoIs(tokens, 'fish', TOK_A.slice(0, -1)), null, 'one character short');
+});
+
+test('downloadFilename: includes sorted date range, UTC timestamp, and unique tag (#98)', () => {
+  const fixed = new Date('2026-12-16T05:30:00.123Z');
+  assert.equal(downloadFilename('all', fixed, 'deadbeef'), 'records-all-time-20261216T053000Z-deadbeef.zip');
+  assert.equal(downloadFilename(['2026-01-01'], fixed, 'cafebabe'), 'records-2026-01-01-20261216T053000Z-cafebabe.zip');
+  assert.equal(
+    downloadFilename(['2026-01-05', '2026-01-01', '2026-01-03'], fixed, '01234567'),
+    'records-2026-01-01_to_2026-01-05-20261216T053000Z-01234567.zip',
+  );
+  const a = downloadFilename('all', fixed);
+  const b = downloadFilename('all', fixed);
+  assert.notEqual(a, b, 'distinct random suffixes avoid filename conflicts within the same second');
 });
 
 test('adminMode: off/0/false/no (any case) mean off; anything else, including unset, means on', () => {
@@ -214,6 +227,16 @@ describe('the admin dashboard over HTTP', () => {
     assert.equal(dl.status, 200);
     const downloadId = dl.headers['x-sp-download-id'];
     assert.ok(downloadId);
+    const cd = dl.headers['content-disposition'] || '';
+    const match = cd.match(/^attachment; filename="(records-2026-01-01-\d{8}T\d{6}Z-[0-9a-f]{8}\.zip)"$/);
+    assert.ok(match, `unexpected Content-Disposition: ${cd}`);
+    assert.ok(!match[1].includes(downloadId.slice(0, 8)), 'filename tag does not leak downloadId');
+    const all1 = await raw('GET', '/admin/api/download?days=all', { cookie });
+    const all2 = await raw('GET', '/admin/api/download?days=all', { cookie });
+    assert.equal(all1.status, 200);
+    assert.equal(all2.status, 200);
+    assert.match(all1.headers['content-disposition'] || '', /^attachment; filename="records-all-time-\d{8}T\d{6}Z-[0-9a-f]{8}\.zip"$/);
+    assert.notEqual(all1.headers['content-disposition'], all2.headers['content-disposition'], 'repeated ?days=all downloads get distinct filenames');
     const entries = unzipFiles(dl.body);
     assert.equal(entries.length, 1);
     assert.ok(entries[0].data.equals(zlib.gzipSync('one')), 'the day-1 file, byte for byte');

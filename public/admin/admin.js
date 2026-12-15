@@ -120,10 +120,14 @@ async function doDownload(days, label) {
     const r = await fetch(`/admin/api/download?days=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
     if (!r.ok) { status = { text: (await r.json().catch(() => ({}))).error || 'download failed', error: true }; return; }
     const id = r.headers.get('X-SP-Download-Id');
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    const fallback = `records-${label}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}.zip`;
+    const filename = m && /^records-[A-Za-z0-9._-]+\.zip$/.test(m[1]) ? m[1] : fallback;
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = `records-${label}.zip`; document.body.appendChild(a); a.click(); a.remove();
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     pendingDownload = id ? { id, label } : null;
     status = { text: `Downloaded ${label}.`, error: false };
