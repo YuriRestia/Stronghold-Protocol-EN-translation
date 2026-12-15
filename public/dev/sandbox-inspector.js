@@ -617,6 +617,7 @@ export function createSandboxInspector({
     lastUnitsSig: '',
     lastChipsSig: '',
     lastHierarchySig: '',
+    unitSideFilter: 'all',     // 'all' | 'ally' | 'enemy'
     flashTimer: 0,
     destroyed: false,
   };
@@ -728,12 +729,8 @@ export function createSandboxInspector({
   const sceneToolsEl = el(
     'div',
     { className: 'sbi-scene-tools' },
-    sceneCamResetBtn,
     sceneBackdropBtn,
     sceneHoverSoloBtn,
-    sceneMountsBtn,
-    sceneCoordsBtn,
-    sceneSpineBtn,
     sceneClipBtn,
   );
   const sceneEl = el('div', { className: 'sbi-scene' }, primaryBarEl, sceneToolsEl);
@@ -744,7 +741,7 @@ export function createSandboxInspector({
   // Pane A: Hierarchy
   const hierPane = el('div', { className: 'sbi-pane' });
   const modeUnitBtn = el('button', { type: 'button', 'aria-pressed': 'true' }, 'Selected Unit');
-  const modeBoardBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'All Board FX');
+  const modeBoardBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'Board FX');
   const unitSelect = el('select', { className: 'sbi-unit-select', 'aria-label': 'Inspect unit' });
   const unitCardBtn = el('button', {
     type: 'button',
@@ -754,12 +751,26 @@ export function createSandboxInspector({
       if (state.selectedUnitKey) onSelectUnit?.(state.selectedUnitKey);
     },
   }, 'Card');
-  const unitChipsEl = el('div', { className: 'sbi-unit-chips' });
+  const sideFilterBtns = new Map();
+  const sideFilterEl = el('div', { className: 'sbi-seg sbi-side-seg', role: 'group', 'aria-label': 'Filter units by side' });
+  for (const [fk, fl] of [['all', 'All'], ['ally', 'Ally'], ['enemy', 'Enemy']]) {
+    const b = el('button', {
+      type: 'button',
+      'aria-pressed': String(fk === state.unitSideFilter),
+      onClick: () => {
+        state.unitSideFilter = fk;
+        for (const [k, btn] of sideFilterBtns) btn.setAttribute('aria-pressed', String(k === fk));
+        refresh({ force: true });
+      },
+    }, fl);
+    sideFilterBtns.set(fk, b);
+    sideFilterEl.append(b);
+  }
   const hToolEl = el(
     'div',
     { className: 'sbi-htool' },
-    el('div', { className: 'sbi-hrow' }, el('div', { className: 'sbi-seg' }, modeUnitBtn, modeBoardBtn), unitSelect, unitCardBtn),
-    unitChipsEl,
+    el('div', { className: 'sbi-hrow sbi-hrow--modes' }, el('div', { className: 'sbi-seg' }, modeUnitBtn, modeBoardBtn), sideFilterEl, unitCardBtn),
+    el('div', { className: 'sbi-hrow sbi-hrow--pick' }, unitSelect),
   );
   const hierScrollEl = el('div', { className: 'sbi-scroll' });
 
@@ -769,12 +780,12 @@ export function createSandboxInspector({
   const telStats = el('div', { className: 'sbi-tel__stats' });
   const telFallback = el('span', { className: 'sbi-badge is-warn', hidden: true }, 'FALLBACK SHADER');
   const telZoomBtn = el('button', { type: 'button', title: 'Focus camera on selected node or unit' }, 'Focus');
-  const telDimBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Lock spotlight on selected node/unit' }, 'Dim Others');
+  const telDimBtn = el('button', { type: 'button', 'aria-pressed': 'false', title: 'Lock spotlight on selected node/unit' }, 'Dim');
   const telDeselectBtn = el('button', { type: 'button', className: 'sbi-deselect-btn', title: 'Clear node selection and spotlight (Esc)' }, 'Deselect');
   const telFxViewerLink = el(
     'a',
-    { className: 'sbi-link-btn', target: '_blank', rel: 'noopener', 'aria-disabled': 'true', href: '#' },
-    'Open in FX Viewer ↗',
+    { className: 'sbi-link-btn', target: '_blank', rel: 'noopener', 'aria-disabled': 'true', href: '#', title: 'Open in FX Viewer' },
+    'FX ↗',
   );
   const telBar = el(
     'div',
@@ -2605,18 +2616,25 @@ export function createSandboxInspector({
     modeUnitBtn.setAttribute('aria-pressed', String(state.hierarchyMode === 'unit'));
     modeBoardBtn.setAttribute('aria-pressed', String(state.hierarchyMode === 'board'));
 
-    const unitsSig = units.map((u) => `${u.key}:${displayNames.get(u.key) || u.name}:${u.side}`).join('|');
+    const filteredUnits = state.unitSideFilter === 'all'
+      ? units
+      : units.filter((u) => {
+        const isEnemy = u.side === 'enemy';
+        return state.unitSideFilter === 'enemy' ? isEnemy : !isEnemy;
+      });
+    const shownUnits = (selUnit && !filteredUnits.includes(selUnit)) ? [selUnit, ...filteredUnits] : filteredUnits;
+    const unitsSig = `${state.unitSideFilter}::${shownUnits.map((u) => `${u.key}:${displayNames.get(u.key) || u.name}:${u.side}`).join('|')}`;
     if (force || unitsSig !== state.lastUnitsSig) {
       state.lastUnitsSig = unitsSig;
       unitSelect.replaceChildren();
-      if (!units.length) {
-        unitSelect.append(el('option', { value: '' }, 'No active units'));
+      if (!shownUnits.length) {
+        unitSelect.append(el('option', { value: '' }, 'No matching units'));
         unitCardBtn.disabled = true;
       } else {
         unitCardBtn.disabled = !selUnit;
-        for (const u of units) {
+        for (const u of shownUnits) {
           const uLabel = displayNames.get(u.key) || u.name || u.key;
-          const label = `${uLabel} (${u.side || u.kind || 'unit'})`;
+          const label = `${uLabel} · ${u.side === 'enemy' ? 'Enemy' : 'Ally'}`;
           unitSelect.append(el('option', { value: u.key, selected: u.key === selUnit?.key }, label));
         }
       }
@@ -2624,33 +2642,6 @@ export function createSandboxInspector({
       unitSelect.value = String(selUnit.key);
     }
     unitCardBtn.disabled = !units.length || !selUnit;
-
-    const chipsSig = `${unitsSig}::${selUnit?.key ?? ''}`;
-    if (force || chipsSig !== state.lastChipsSig) {
-      state.lastChipsSig = chipsSig;
-      unitChipsEl.replaceChildren();
-      for (const u of units) {
-        const uLabel = displayNames.get(u.key) || u.name || u.key;
-        unitChipsEl.append(
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'sbi-uchip',
-              'aria-pressed': String(u.key === selUnit?.key),
-              onClick: () => {
-                state.selectedUnitKey = u.key;
-                state.hierarchyMode = 'unit';
-                applySpotlight();
-                refresh({ force: true });
-              },
-            },
-            el('span', { className: `sbi-uchip__dot${u.side === 'enemy' ? ' is-enemy' : ''}` }),
-            uLabel,
-          ),
-        );
-      }
-    }
 
     const effects = api?.listEffects?.({ includeRecent: true }) || [];
     const spineInfo = selUnit?.hasSpine ? api?.spineInfo?.(selUnit.key) : null;
