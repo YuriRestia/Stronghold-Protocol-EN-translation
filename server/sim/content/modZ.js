@@ -137,6 +137,8 @@ const INSTALL = {
       armed = true;
       const sv = mates(SVASH).length > 0, pr = mates(PRAM).length > 0, dg = mates(DEG).length > 0;
       sign = (sv ? 4 : 0) + (pr ? 2 : 0) + (dg ? 2 : 0);
+      u.mem.typhonSign = sign;
+      u.mem.typhonSignMax = sign;
       if (sv) { if (u.profile) u.profile.dmgType = 'arts'; u.fishRainExtra = 3; }
       u.fishPram = pr;
       u.fishDeg = dg;
@@ -145,6 +147,7 @@ const INSTALL = {
     battle.on('typhonRain', (c) => {
       if (c.unit !== u || sign <= 0) return;
       sign--;
+      u.mem.typhonSign = sign;
       stackOwn(battle, u, 1);
     }, { owner: u });
     // Pramanix combo: 5 % ATK Burn on every one of her damage hits (a normal hit, each arrow of a barrage); 3 SP to Pramanix per attack

@@ -5,7 +5,7 @@
 import { bondTimerView } from '../content/bonds/timers.js';
 import { EVENT_BUFFER_CAP } from '../constants.js';
 import { elementView } from '../attack.js';
-import { unitInfo, snapshotUnits, ammoView, wolfView, negView, moteView, tileStackView, coinView, statusView, shieldView, mysticView, layerView, chargeView, fxStateView } from '../snapshot.js';
+import { unitInfo, snapshotUnits, ammoView, wolfView, signView, negView, moteView, tileStackView, coinView, statusView, shieldView, mysticView, layerView, chargeView, fxStateView } from '../snapshot.js';
 
 export class BattleEvents {
   fx(kind, params = {}) {
@@ -122,6 +122,7 @@ export class BattleEvents {
    *   elem: [[id, element, fill, cooldownEnd, cooldown]] — the element gauge each unit shows (attack/element.js elementView);
    *   ammo: [[id, rounds left, rounds in the magazine]] — a running ammo skill, whole rounds (snapshot.js ammoView): the segmented bar;
    *   wolves: [[id, 狼影 left, the talent's maximum]] — 伺夜's 狼群 (snapshot.js wolfView): the pips under the HP bar;
+   *   sign: [[id, Sign left, max Sign]] — Typhon Mod V's Sign pips (snapshot.js signView): bottom-left of her sprite;
    *   neg: [[id, fill]] — the share of its cap a negative-HP pool holds (snapshot.js negView; 斩业星熊's 我执): the red bar;
    *   st: [[id, status, endsAt, duration, value]] — the time left and the strength of each status icon (snapshot.js
    *       statusView): the ring around the icon and its number;
@@ -153,7 +154,7 @@ export class BattleEvents {
    *         fill 0..1 of the 450 points, active 1 while Fever runs;
    *   face: [[id, ±1]] — a scripted horizontal sign (心虚设计师, mem.publishFacing): the model turns with the front
    *         cut while it stands. Display only; the nine-field tuples and the golden canon omit it.
-   * ammo / wolves / neg / motes / tiles / st / sh / energy / layers / charges / stand / standCut / notes / fever / face are display
+   * ammo / wolves / sign / neg / motes / tiles / st / sh / energy / layers / charges / stand / standCut / notes / fever / face are display
    * only: no sim state reads them, and the nine-field unit tuples are unchanged. bondTimers is also display only (golden
    * canon excludes it).
    */
@@ -204,6 +205,8 @@ export class BattleEvents {
       if (am) (ammo || (ammo = [])).push([u.id, am[0], am[1]]);
       const wv = wolfView(u);
       if (wv) (wolves || (wolves = [])).push([u.id, wv[0], wv[1]]);
+      const sg = signView(u);
+      if (sg) (snap.sign || (snap.sign = [])).push([u.id, sg[0], sg[1]]);
       const ng = negView(u);
       if (ng) (neg || (neg = [])).push([u.id, ng]);
       const bar = shieldView(u);
