@@ -284,7 +284,7 @@
         <div class="sb-match-launch">
           <button type="button" id="match-open-btn" class="sb-match-btn" aria-haspopup="dialog">
             <span class="sb-match-btn__title">Match Rules</span>
-            <span class="sb-match-btn__sum" id="match-bar-sum">Pot 6 · Cult 3</span>
+            <span class="sb-match-btn__sum" id="match-bar-sum">Pot 6 · E2 60</span>
             <span class="sb-tab__badge" id="tab-badge-match"></span>
           </button>
         </div>
@@ -360,7 +360,7 @@
               <div class="sb-src-seg" id="wave-source" role="group" aria-label="Wave source">
                 <button type="button" data-src="live" aria-pressed="true">Live Match</button>
                 <button type="button" data-src="dummy" aria-pressed="false" title="Single high-HP punching bag enemy">Dummy</button>
-                <button type="button" data-src="preset" aria-pressed="false">Saved Preset</button>
+                <button type="button" data-src="preset" aria-pressed="false">Preset</button>
               </div>
               <div class="sb-seasons" id="season" role="group" aria-label="Game version"></div>
               <label>Map <select id="map"></select></label>
@@ -522,7 +522,7 @@
         <header class="sb-modal__head">
           <div class="sb-modal__title">
             <h2>Match Rules, Strategies &amp; Co-op</h2>
-            <span class="sb-head__chip" id="match-sum">Pot 6 · Cult 3</span>
+            <span class="sb-head__chip" id="match-sum">Pot 6 · E2 60</span>
           </div>
           <nav class="sb-modal__tabs" id="match-modal-tabs" role="tablist">
             <button type="button" role="tab" data-mtab="strategies" aria-selected="true">Strategies</button>
@@ -540,8 +540,8 @@
                 <option value="1">P1</option><option value="2">P2</option><option value="3">P3</option>
                 <option value="4">P4</option><option value="5">P5</option><option value="6" selected>P6 (Max)</option>
               </select></label>
-              <label>Default Cultivate <select id="def-cult">
-                <option value="0">0 (Raw)</option><option value="1">1</option><option value="2">2</option><option value="3" selected>3 (Max)</option>
+              <label>Default Promotion <select id="def-cult">
+                <option value="0">E0 (Non-Elite)</option><option value="1">E1 (+5% ATK/DEF)</option><option value="2">E2 (+10% ATK, +5% DEF/HP)</option><option value="3" selected>E2 Lv.60 (+10% All)</option>
               </select></label>
               <button id="apply-cult-all" type="button">Apply to Board</button>
               <label class="sb-check"><input type="checkbox" id="ofa-on" /> One For All (share strategy)</label>
@@ -707,10 +707,6 @@
             <button id="bank" type="button" disabled>Bank stacks</button>
             <button id="bank-next" type="button" disabled>Bank + next round</button>
           </div>
-          <div class="sb-bar__meta">
-            <span class="sb-hint" id="tick" aria-live="off"></span>
-            <span class="sb-hint" id="perf" aria-live="off"></span>
-          </div>
           <div class="sb-bar__head-acts">
             <button id="jt-toggle" class="sb-battle-only" type="button" aria-pressed="false" aria-controls="jt" hidden title="Expand or collapse timeline">Timeline</button>
             <button id="meter-toggle" class="sb-battle-only" type="button" aria-pressed="true" hidden title="Show or hide floating Battle Meter">Meter</button>
@@ -720,6 +716,10 @@
             <button id="snap-btn" type="button" title="Save clean PNG snapshot without HUD">Snapshot</button>
             <button id="bar-float" type="button" title="Detach battle bar">Float</button>
           </div>
+        </div>
+        <div class="sb-bar__meta-strip" id="bar-meta-strip">
+          <span class="sb-hint" id="tick" aria-live="off"></span>
+          <span class="sb-hint" id="perf" aria-live="off"></span>
         </div>
 
         <div class="jt" id="jt" role="group" aria-label="Jump to a moment of the battle" hidden>

@@ -19,14 +19,20 @@ import { html } from '../js/ui/components.js';
 import { UnitThumb } from '../js/ui/gameComponents.js';
 import { BondStrip, BondPopup } from '../js/ui/bondStrip.js';
 import { DetailPanel } from '../js/ui/detailPanel.js';
-import { bondIconUrl, profIconUrl } from '../js/ui/assetUrls.js';
+import { bondIconUrl, profGlyphUrl } from '../js/ui/assetUrls.js';
 import { data } from '../js/data.js';
 import { SettingsModal } from '../js/ui/settings.js';
 import { ChessDetail, Icon, MicroLabel, SkillPick, ModulePick, OutfitPane, PiecePlates, useTileScreen } from './sandbox-loadout.js';
 import { SP_FULL, cardPlace } from './sandbox-units.js';
 
 const POT_VALUES = [1, 2, 3, 4, 5, 6];
-const CULT_VALUES = [0, 1, 2, 3];
+const PROMO_TIERS = Object.freeze([
+  { v: 0, label: 'E0', tip: 'Non-Elite — No bonus' },
+  { v: 1, label: 'E1', tip: 'Elite 1 — ATK & DEF +5%' },
+  { v: 2, label: 'E2', tip: 'Elite 2 — ATK +10%, DEF & Max HP +5%' },
+  { v: 3, label: 'E2 60', tip: 'Elite 2 Lv.60 — ATK, DEF & Max HP +10%' },
+]);
+const promoLabel = (c) => PROMO_TIERS.find((x) => x.v === c)?.label ?? 'E2 60';
 const TIER_FILTERS = ['all', 6, 5, 4, 3, 2, 1];
 const PAL_WIDTH_KEY = 'sp.dev.sandbox.palW';
 const CUSTOM_CLASS_GROUPS = Object.freeze([
@@ -39,17 +45,6 @@ const CUSTOM_CLASS_GROUPS = Object.freeze([
   ['SUPPORT', 'Supporter'],
   ['SPECIAL', 'Specialist'],
 ]);
-const DPAD_CELLS = Object.freeze([
-  [null, 'UP', null],
-  ['LEFT', 'CENTER', 'RIGHT'],
-  [null, 'DOWN', null],
-]);
-const FACING_META = Object.freeze({
-  UP: ['↑', 'Face up'],
-  LEFT: ['←', 'Face left'],
-  RIGHT: ['→', 'Face right'],
-  DOWN: ['↓', 'Face down'],
-});
 
 
 const matches = (q, ...texts) => !q || texts.some((s) => String(s || '').toLowerCase().includes(q));
@@ -245,8 +240,8 @@ function IconGroups({ groups, q, onPick, onRemovePick = null, onDragStart = null
 /** Non-modal resizable drawer picker supporting Operator Palette (left, drag-to-board, LIFO right-click) & Item Grid. */
 function IconGrid({ picker, onPick, onClose }) {
   const {
-    title, hint, groups, placeholder, kind, opForm, opMode, keepOpen,
-    onFormChange, onModeChange, onKeepChange, onDeployBond, onRemovePick, onDragStart,
+    title, hint, groups, placeholder, kind, opForm, opMode, keepOpen, customTier = 6,
+    onFormChange, onCustomTierChange, onModeChange, onKeepChange, onDeployBond, onRemovePick, onDragStart,
     placedMap, rawItems,
   } = picker;
   const [q, setQ] = useState('');
@@ -304,28 +299,32 @@ function IconGrid({ picker, onPick, onClose }) {
   return html`<div class="sbp-back sbp-back--nonmodal">
     <section class=${drawerCls} style=${drawerStyle} role="dialog" aria-label=${title}>
       <header class="sbp__head">
-        <h2>${title}</h2>
-        <input type="search" placeholder=${placeholder} value=${q} onInput=${(e) => setQ(e.currentTarget.value)} aria-label="Filter" autofocus />
-        ${isOp ? html`
-          <div class="sbp__seg" role="group" aria-label="Operator form">
-            <button type="button" aria-pressed=${String(opForm !== '1')} onClick=${() => onFormChange?.('0')}>Normal</button>
-            <button type="button" aria-pressed=${String(opForm === '1')} onClick=${() => onFormChange?.('1')}>Elite</button>
-          </div>
-          <div class="sbp__seg" role="group" aria-label="Click action">
-            <button type="button" aria-pressed=${String(opMode !== 'bench')} onClick=${() => onModeChange?.('board')}>Auto-Place</button>
-            <button type="button" aria-pressed=${String(opMode === 'bench')} onClick=${() => onModeChange?.('bench')}>To Bench</button>
-          </div>
-        ` : html`
-          <div class="sbp__seg" role="group" aria-label="Item form">
-            ${[['all', 'All'], ['normal', 'Normal'], ['elite', 'Elite']].map(([k, l]) =>
-              html`<button type="button" key=${k} aria-pressed=${String(itemForm === k)} onClick=${() => setItemForm(k)}>${l}</button>`)}
-          </div>
-        `}
-        <label class="sbp__keep">
-          <input type="checkbox" checked=${!!keepOpen} onChange=${(e) => onKeepChange?.(e.currentTarget.checked)} />
-          <span>${isOp ? 'Keep open (Multi-Pick)' : 'Keep open'}</span>
-        </label>
-        <button type="button" class="sbp__close" onClick=${onClose}>${keepOpen ? 'Done' : 'Close'}</button>
+        <div class="sbp__head-top">
+          <h2>${title}</h2>
+          <input type="search" placeholder=${placeholder} value=${q} onInput=${(e) => setQ(e.currentTarget.value)} aria-label="Filter" autofocus />
+          <button type="button" class="sbp__close" onClick=${onClose}>${keepOpen ? 'Done' : 'Close'}</button>
+        </div>
+        <div class="sbp__head-opts">
+          ${isOp ? html`
+            <div class="sbp__seg" role="group" aria-label="Operator form">
+              <button type="button" aria-pressed=${String(opForm !== '1')} onClick=${() => onFormChange?.('0')}>Normal</button>
+              <button type="button" aria-pressed=${String(opForm === '1')} onClick=${() => onFormChange?.('1')}>Elite</button>
+            </div>
+            <div class="sbp__seg" role="group" aria-label="Click action">
+              <button type="button" aria-pressed=${String(opMode !== 'bench')} onClick=${() => onModeChange?.('board')}>Auto-Place</button>
+              <button type="button" aria-pressed=${String(opMode === 'bench')} onClick=${() => onModeChange?.('bench')}>To Bench</button>
+            </div>
+          ` : html`
+            <div class="sbp__seg" role="group" aria-label="Item form">
+              ${[['all', 'All'], ['normal', 'Normal'], ['elite', 'Elite']].map(([k, l]) =>
+                html`<button type="button" key=${k} aria-pressed=${String(itemForm === k)} onClick=${() => setItemForm(k)}>${l}</button>`)}
+            </div>
+          `}
+          <label class="sbp__keep">
+            <input type="checkbox" checked=${!!keepOpen} onChange=${(e) => onKeepChange?.(e.currentTarget.checked)} />
+            <span>${isOp ? 'Keep open (Multi-Pick)' : 'Keep open'}</span>
+          </label>
+        </div>
       </header>
       <div class="sbp__ctrl-bar">
         ${TIER_FILTERS.map((tf) => html`<button type="button" key=${String(tf)} class="sbp__chip"
@@ -334,6 +333,10 @@ function IconGrid({ picker, onPick, onClose }) {
         ${isOp ? html`
           <button type="button" class="sbp__chip" aria-pressed=${String(customOnly)}
             onClick=${() => setCustomOnly((v) => !v)}>Custom Squad</button>
+          ${customOnly ? html`<div class="sbp__seg" role="group" aria-label="Custom Squad tier">
+            <button type="button" aria-pressed=${String(customTier === 5)} onClick=${() => onCustomTierChange?.(5)}>T5</button>
+            <button type="button" aria-pressed=${String(customTier !== 5)} onClick=${() => onCustomTierChange?.(6)}>T6</button>
+          </div>` : null}
           <div class="sbp__seg" style="margin-left:auto" role="group" aria-label="Grouping">
             <button type="button" aria-pressed=${String(!flat)} onClick=${() => setFlat(false)}>${customOnly ? 'By Class' : 'By Bond'}</button>
             <button type="button" aria-pressed=${String(flat)} onClick=${() => setFlat(true)}>Flat Grid</button>
@@ -393,7 +396,7 @@ export function operatorGroups(pool, bondIds) {
         isCore: false,
         isCustom: true,
         title: `Custom · ${title}`,
-        icon: profIconUrl(m, prof) || null,
+        icon: profGlyphUrl(m, prof) || null,
         entries: list.map(entry),
       });
       byProf.delete(prof);
@@ -567,30 +570,31 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
   const headBlock = blocks.find((b) => b?.key === 'head') || null;
   const infoBlocks = blocks.filter((b) => b && b.key !== 'head' && b.key !== 'equip');
 
-  const dpadCell = (dirKey, idx) => {
-    if (!dirKey) return html`<span key=${`pad-${idx}`} class="sbc__dpad-gap" aria-hidden="true"></span>`;
-    if (dirKey === 'CENTER') return html`<span key="pad-c" class="sbc__dpad-dot" aria-hidden="true">●</span>`;
-    const [glyph, tip] = FACING_META[dirKey];
-    return html`<button type="button" key=${dirKey}
-      class=${`sbc__dir${d.dir === dirKey ? ' is-on' : ''}`}
-      aria-pressed=${String(d.dir === dirKey)} title=${tip} onClick=${() => on.dir?.(dirKey)}>${glyph}</button>`;
-  };
+  const curForm = d.forms.find((f) => f.on) || d.forms[0];
+  const diyTiers = d.isDiy ? [...new Set(d.forms.map((f) => Number(String(f.key).split(':')[0])).filter(Number.isFinite))] : [];
+  const nextTier = d.isDiy && diyTiers.length > 1 ? diyTiers.find((t) => t !== d.tier) : null;
+  const curEliteBit = d.form === 'elite' ? '1' : '0';
+  const nextTierForm = nextTier != null ? d.forms.find((f) => f.key === `${nextTier}:${curEliteBit}`) : null;
+  const altForm = d.isDiy
+    ? d.forms.find((f) => f.key === `${d.tier}:${curEliteBit === '1' ? '0' : '1'}`)
+    : d.forms.find((f) => f.key === (curForm?.key === '1' ? '0' : '1'));
 
-  const quickBar = html`<div key="sb-qhead" class="sbc__qhead">
-    <div class="sbc__qleft">
-      <div class="sbc__seg sbc__seg--fill" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
-        aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
-      <div class="sbc__qacts">
-        ${d.canPinRange ? html`<button type="button" class=${`sbc__btn${d.rangePinned ? ' is-on' : ''}`} aria-pressed=${String(!!d.rangePinned)}
-          data-testid="sb-pin-range" title="Pin skill range overlay" onClick=${on.pinRange}>${d.rangePinned ? 'Pinned' : 'Range'}</button>` : null}
-        ${d.onBoard && on.retreat ? html`<button type="button" class="sbc__btn" title="Return to bench" onClick=${on.retreat}>Retreat</button>` : null}
-        ${!d.onBoard ? html`<span class="dstat__k">${d.where}</span>` : null}
-        ${on.remove ? html`<button type="button" class="sbc__btn sbc__btn--danger" title="Remove unit" onClick=${on.remove}>Remove</button>` : null}
-      </div>
-    </div>
-    ${d.onBoard ? html`<div class="sbc__dpad" role="group" aria-label="Facing direction">
-      ${DPAD_CELLS.flat().map((cell, i) => dpadCell(cell, i))}
-    </div>` : null}
+  const headerChips = html`<div key="sb-uchips" class="sb-ucard__chips">
+    ${nextTierForm ? html`<button type="button" class=${`sb-hchip sb-hchip--tier sb-hchip--t${d.tier || 6}`} data-testid="sb-tier-toggle"
+        title=${`Switch Custom Squad tier to T${nextTier}`} onClick=${() => on.form(nextTierForm.key)}>T${d.tier} ⇄</button>`
+      : html`<span class=${`sb-hchip sb-hchip--tier sb-hchip--t${d.tier || 1}`}>T${d.tier ?? '?'}</span>`}
+    <button type="button" class=${`sb-hchip sb-hchip--form${d.form === 'elite' ? ' is-elite' : ''}`} data-testid="sb-form-toggle"
+        aria-pressed=${String(d.form === 'elite')} disabled=${!altForm || altForm.disabled}
+        title=${altForm && !altForm.disabled ? `Switch to ${d.form === 'elite' ? 'Normal' : 'Elite'} form` : 'Only one form available'}
+        onClick=${() => altForm && !altForm.disabled && on.form(altForm.key)}>
+      ${d.form === 'elite' ? 'Elite' : 'Normal'}${altForm && !altForm.disabled ? ' ⇄' : ''}
+    </button>
+    ${d.isDiy ? html`<span class="sb-hchip sb-hchip--tag">Custom</span>` : null}
+    ${d.standIn ? html`<span class="sb-hchip sb-hchip--tag">Stand-In</span>` : null}
+    ${d.canPinRange ? html`<button type="button" class=${`sb-hchip sb-hchip--pin${d.rangePinned ? ' is-on' : ''}`}
+        aria-pressed=${String(!!d.rangePinned)} data-testid="sb-pin-range" title="Pin skill range overlay on board"
+        onClick=${on.pinRange}>${d.rangePinned ? 'Range Pinned' : 'Pin Range'}</button>`
+      : html`<span class="sb-hchip sb-hchip--where">Bench</span>`}
   </div>`;
 
   const skillSec = html`<${SbSection} key="sb-skill" title="Skill & Starting SP" testid="sb-skill">
@@ -626,7 +630,7 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
 
   const potVal = d.potential ?? 6;
   const cultVal = d.cultivate ?? 3;
-  const cheatChip = `P${potVal} · C${cultVal}${d.hold.cast ? ` · ${d.hold.cast.toUpperCase()}` : ''}${d.hold.infSp || d.hold.infDur || d.hold.infHp ? ' · ∞' : ''}`;
+  const cheatChip = `P${potVal} · ${promoLabel(cultVal)}${d.hold.cast ? ` · ${d.hold.cast.toUpperCase()}` : ''}${d.hold.infSp || d.hold.infDur || d.hold.infHp ? ' · ∞' : ''}`;
   const overridesFold = html`<details key="sb-cheats" class="sbc__fold">
     <summary><span>Overrides & Match Cheats</span><small>${cheatChip}</small></summary>
     <div class="sbc__fold-body">
@@ -638,10 +642,10 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
           data-pot=${p} onClick=${() => on.potential?.(p)}>P${p}</button>`)}</div>
       </div>
       <div class="sbc__row">
-        <span class="dstat__k">Cultivate</span>
-        <div class="sbc__seg" role="group" aria-label="Cultivate">${CULT_VALUES.map((c) => html`<button type="button" key=${c}
-          class=${`sbc__btn${cultVal === c ? ' is-on' : ''}`} aria-pressed=${String(cultVal === c)}
-          data-cult=${c} onClick=${() => on.cultivate?.(c)}>${c}</button>`)}</div>
+        <span class="dstat__k">Promotion</span>
+        <div class="sbc__seg" role="group" aria-label="Promotion">${PROMO_TIERS.map((c) => html`<button type="button" key=${c.v}
+          class=${`sbc__btn${cultVal === c.v ? ' is-on' : ''}`} aria-pressed=${String(cultVal === c.v)}
+          data-cult=${c.v} title=${c.tip} onClick=${() => on.cultivate?.(c.v)}>${c.label}</button>`)}</div>
       </div>
       <div class="sbc__row">
         <span class="dstat__k">Flags</span>
@@ -685,8 +689,8 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
       data-uid=${d.uid} style=${posStyle}>
     <button type="button" class="dpanel__close" aria-label="Close" onClick=${on.close}><${Icon} name="close" /></button>
     <div class="dpanel__scroll" ref=${scrollRef}>
+      ${headerChips}
       ${headBlock}
-      ${quickBar}
       ${skillSec}
       ${modEquipSec}
       ${outfitSec}

@@ -109,6 +109,7 @@ import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-l
 import { createSandboxInspector } from './sandbox-inspector.js';
 
 const $ = (id) => document.getElementById(id);
+const PROMO_SHORT = ['E0', 'E1', 'E2', 'E2 60'];
 const q = new URLSearchParams(location.search);
 const sb = { ready: false, error: null, facing: null };
 globalThis.__sandbox = sb;
@@ -316,7 +317,10 @@ async function main() {
     if ($('right-chip')) $('right-chip').textContent = rightTab === 'inspector' ? 'Inspector' : chip;
     const leftCollapsed = !!panelEl?.classList.contains('is-collapsed');
     if ($('panel-restore')) $('panel-restore').hidden = !leftCollapsed;
-    if ($('right-restore')) $('right-restore').hidden = showRight || !hasRightAny;
+    if ($('right-restore')) {
+      const rightRecoverable = (rightTab === 'unit' && hasUnit) || (rightTab === 'inspector' && inspectorOpen);
+      $('right-restore').hidden = showRight || !rightDismissed || !rightRecoverable;
+    }
     const hudHidden = document.body.classList.contains('sb-hud-hidden');
     const leftFloating = !!panelEl?.classList.contains('is-floating');
     const rightFloating = !!rightEl?.classList.contains('is-floating');
@@ -1539,7 +1543,9 @@ async function main() {
       dir: area === 'board' ? (u.dir || 'RIGHT') : null,
       canPinRange: area === 'board',
       rangePinned: area === 'board' && pinnedUids.has(u.uid),
-      sub: `T${c?.tier ?? '?'} · ${formLabel(c)} · P${u.potential ?? rmState.defPotential} C${u.cultivate ?? rmState.defCultivate}${u.standIn ? ' · Stand-In' : ''}${u.diy ? ' · Custom Squad pick' : ''}`,
+      tier: c?.tier ?? null,
+      isDiy: !!u.diy,
+      sub: `T${c?.tier ?? '?'} · ${formLabel(c)} · P${u.potential ?? rmState.defPotential} ${PROMO_SHORT[u.cultivate ?? rmState.defCultivate] ?? 'E2 60'}${u.standIn ? ' · Stand-In' : ''}${u.diy ? ' · Custom Squad pick' : ''}`,
       where: area === 'board' ? `Board · row ${u.row}, col ${u.col}` : 'On the bench',
       bonds: (rec?.bonds || []).map((id) => ({ id, name: bondName(id), icon: bondIconUrl(m, id) })),
       forms, skill, module, outfits: outfitsOf(rec?.charId),
@@ -1824,6 +1830,7 @@ async function main() {
     return map;
   };
   let paletteForm = '0';
+  let paletteCustomTier = 6;
   let paletteMode = 'board';
   let paletteKeepOpen = false;
   const syncOpPalette = () => {
@@ -1831,6 +1838,7 @@ async function main() {
     ui.picker = {
       ...ui.picker,
       opForm: paletteForm,
+      customTier: paletteCustomTier,
       opMode: paletteMode,
       keepOpen: paletteKeepOpen,
       placedMap: buildPlacedMap(),
@@ -1848,7 +1856,7 @@ async function main() {
         pick: { chessId: rec.chessId, rec, charId: rec.charId, skills: rec.skills?.length ? rec.skills : [rec.skill].filter(Boolean), locked: null },
       };
     }
-    const tier = p.tiers?.[p.tiers.length - 1] ?? 6;
+    const tier = p.tiers?.includes(paletteCustomTier) ? paletteCustomTier : (p.tiers?.[p.tiers.length - 1] ?? 6);
     const slot = diySlot(slotOfTier[tier], dd);
     if (!slot) return null;
     const chessId = paletteForm === '1' ? slot.goldenId : slot.baseId;
@@ -1910,7 +1918,7 @@ async function main() {
     try { view.highlightTiles(legalList, { group: 'palDrag', color: 0x4ed8af, fill: 0.28, line: 0.9 }); } catch { /* ignore */ }
     const ghost = document.createElement('div');
     ghost.className = 'sb-pal-ghost';
-    ghost.textContent = `${nameOf(p.rec)}${paletteForm === '1' ? ' (Elite)' : ''}`;
+    ghost.textContent = `${nameOf(p.rec)}${isDiy ? ` · T${p.rec?.tier ?? paletteCustomTier}` : ''}${paletteForm === '1' ? ' (Elite)' : ''}`;
     ghost.style.left = `${startEv.clientX}px`;
     ghost.style.top = `${startEv.clientY}px`;
     document.body.append(ghost);
@@ -1969,10 +1977,12 @@ async function main() {
     hint: 'Left-click: place · Drag to board: exact tile · Right-click: remove',
     groups: opGroups,
     opForm: paletteForm,
+    customTier: paletteCustomTier,
     opMode: paletteMode,
     keepOpen: paletteKeepOpen,
     placedMap: buildPlacedMap(),
     onFormChange: (v) => { paletteForm = v === '1' ? '1' : '0'; syncOpPalette(); },
+    onCustomTierChange: (t) => { paletteCustomTier = Number(t) === 5 ? 5 : 6; syncOpPalette(); },
     onModeChange: (v) => { paletteMode = v === 'bench' ? 'bench' : 'board'; syncOpPalette(); },
     onKeepChange: (on) => { paletteKeepOpen = !!on; syncOpPalette(); },
     onDeployBond: (bondId) => {
@@ -1982,7 +1992,8 @@ async function main() {
     onRemovePick: (e) => removeLatestOperator(e?.pick),
     onDragStart: startPaletteDrag,
     onPick: (p) => {
-      const formPick = p.chess?.isGolden ? '1' : (p.tiers ? `${p.tiers[p.tiers.length - 1]}:${paletteForm}` : paletteForm);
+      const customTier = p.tiers?.includes(paletteCustomTier) ? paletteCustomTier : p.tiers?.[p.tiers.length - 1];
+      const formPick = p.chess?.isGolden ? '1' : (p.tiers ? `${customTier}:${paletteForm}` : paletteForm);
       $('op-search').value = p.label;
       $('op-search').oninput();
       if ($('op-elite') && [...$('op-elite').options].some((o) => o.value === formPick)) {
@@ -3671,7 +3682,8 @@ async function main() {
   $('right-tab-unit').onclick = () => {
     rightTab = 'unit';
     rightDismissed = false;
-    syncStudioLayout();
+    if (inspectorOpen) inspector?.close?.();
+    else syncStudioLayout();
   };
   $('right-tab-insp').onclick = () => {
     rightTab = 'inspector';
@@ -3794,7 +3806,7 @@ async function main() {
     const bandRec = rmState.bandId ? data.lookup('bands', rmState.bandId) : null;
     const bandTxt = rmState.bandId ? ` · ${(bandRec?.name || rmState.bandId)}` : '';
     const ofaTxt = rmState.oneForAll ? ' · OFA' : '';
-    const summaryText = `Pot ${rmState.defPotential} · Cult ${rmState.defCultivate}${bandTxt}${ofaTxt}`;
+    const summaryText = `Pot ${rmState.defPotential} · ${PROMO_SHORT[rmState.defCultivate] ?? 'E2 60'}${bandTxt}${ofaTxt}`;
     if ($('match-sum')) $('match-sum').textContent = summaryText;
     if ($('match-bar-sum')) $('match-bar-sum').textContent = summaryText;
     updatePanelBadges();
@@ -4416,7 +4428,7 @@ async function main() {
       }
       if (rmState.replay) rmState.replay.dirty = true;
       changed();
-      status(`Applied P${rmState.defPotential} / Cultivate ${rmState.defCultivate} to all units.`);
+      status(`Applied P${rmState.defPotential} / ${PROMO_SHORT[rmState.defCultivate] ?? 'E2 60'} to all units.`);
     };
     $('band-id').onchange = () => {
       rmState.bandId = $('band-id').value;
@@ -4643,7 +4655,7 @@ async function main() {
         if ($('replay-records-refresh')) $('replay-records-refresh').disabled = false;
         const recs = Array.isArray(json.records) ? json.records : [];
         if (!recs.length) {
-          sel.replaceChildren(new Option('No match records in logs/records/', ''));
+          sel.replaceChildren(new Option('No local records found', ''));
           return;
         }
         sel.replaceChildren(
