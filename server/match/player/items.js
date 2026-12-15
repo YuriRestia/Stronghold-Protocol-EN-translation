@@ -156,13 +156,18 @@ export class PlayerItems {
   /**
    * The Booster Pack on `target` (the boosterPack cheat, shared/ruleData.js BOOSTER): a free pick-one offer of
    * BOOSTER.choices operators of the target's tier, the next ones of that tier's fixed order (its base chess ids sorted,
-   * 自选 slots left out) after this player's place in it, which then moves on, round the end of the order. The operators
-   * are listed whatever copies the shared pool has left (a displayed reward survives stock exhaustion, prep.js
-   * pickReward). The pack itself stays where it was.
+   * including this player's non-banned slotted 自选 slots and leaving unslotted ones out) after this player's place in
+   * it, which then moves on, round the end of the order. The operators are listed whatever copies the shared pool or
+   * player stock has left (a displayed reward survives stock exhaustion, prep.js pickReward). The pack itself stays
+   * where it was.
    */
   openBooster(target) {
     const tier = this.gd.tierOf(target.id);
-    const order = [...this.m.pool.entries.keys()].filter((b) => this.gd.tierOf(b) === tier && !this.gd.chess(b)?.isDiy).sort();
+    const bases = [...this.m.pool.entries.keys(), ...(this.diyStock ? this.diyStock.entries.keys() : [])];
+    const order = [...new Set(bases)].filter((b) => {
+      const rec = this.gd.chess(b);
+      return !!rec && this.gd.tierOf(b) === tier && (!rec.isDiy || (!!rec.diyFor && !!this.diyStock?.has(b)));
+    }).sort();
     if (!order.length) return fail(ERR.BAD_TARGET, 'no operator of that tier');
     this.boosterAt = this.boosterAt || {};
     const at = (this.boosterAt[tier] || 0) % order.length;

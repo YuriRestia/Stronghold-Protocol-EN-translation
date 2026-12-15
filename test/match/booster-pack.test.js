@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { makeMatch, give } from './harness.js';
 import { BOOSTER } from '../../shared/ruleData.js';
 import { rulesInForce, ruleOf } from '../../shared/rules.js';
+import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
+import { hasGeneratedData } from '../../server/sim/simdata.js';
 
 const packsOf = (ps) => [...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item' && p.id === BOOSTER.itemId);
 const normalOf = (gd, tier) => gd.visibleChess.filter((id) => gd.tierOf(id) === tier && !gd.chess(id).isGolden).sort();
@@ -98,5 +100,75 @@ test('AI players keep the pack: never used, never dropped', () => {
         assert.ok(!ps.offers.some((o) => o.source === 'booster'), 'the bot never opened it');
       }
     }
+  } finally { h.m.dispose(); }
+});
+
+test('Booster Pack includes the player\'s slotted custom operators (only their tier, never unslotted or another player\'s) (#101)', { skip: !hasGeneratedData() }, () => {
+  const T5A = 'chess_char_5_diy1_a';
+  const T5B = 'chess_char_5_diy2_a';
+  const T6A = 'chess_char_6_diy1_a';
+  const SIEGE = 'char_112_siege';
+  const SHARP = 'char_609_acguad';
+  assert.ok(KITTED_CHARS.includes(SIEGE) && KITTED_CHARS.includes(SHARP));
+  const h = makeMatch({
+    mode: 'coop',
+    seats: [
+      { seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: { [T5A]: { charId: SIEGE, skillIndex: 2, uniEquipId: 'uniequip_002_siege' }, [T6A]: { charId: SHARP } } },
+      { seat: 1, playerId: 'p_1', name: 'P1', isBot: false, connected: true, diy: {} },
+    ],
+    seed: 11,
+    lobbyRules: { boosterPack: true },
+  }).start();
+  try {
+    h.toPrep(1);
+    const p0 = h.ps('p_0');
+    assert.ok(p0.diyStock.has(T5A), 'slot is not banned on seed 11');
+    const p1 = h.ps('p_1');
+    const [pack0] = packsOf(p0);
+    const [pack1] = packsOf(p1);
+    const t5Host = give(h.m, p0, normalOf(h.m.gd, 5)[0]);
+    const t5Other = give(h.m, p1, normalOf(h.m.gd, 5)[0]);
+    const expectedOrder = [...tierOrder(h.m, 5), T5A].sort();
+    assert.ok(expectedOrder.includes(T5A) && !expectedOrder.includes(T5B) && !expectedOrder.includes(T6A));
+
+    p0.offers.length = 0;
+    const seen0 = [];
+    let t5aSlot = null;
+    for (let i = 0; i < Math.ceil(expectedOrder.length / BOOSTER.choices) + 1; i++) {
+      assert.deepEqual(p0.equip(pack0.uid, t5Host.uid), { ok: true });
+      const offer = p0.offers.at(-1);
+      for (const s of offer.slots) seen0.push(s.id);
+      const hit = offer.slots.findIndex((s) => s.id === T5A);
+      if (hit >= 0 && t5aSlot == null) t5aSlot = { offerIdx: i, slotIdx: hit };
+    }
+    assert.ok(seen0.includes(T5A), 'slotted tier-5 custom operator appears in tier-5 booster offers');
+    assert.ok(!seen0.includes(T5B), 'unslotted tier-5 custom slot is excluded');
+    assert.ok(!seen0.includes(T6A), 'slotted tier-6 custom slot is excluded from tier-5 offers');
+
+    // Picking the offered custom operator works, decrements diyStock, and preserves invariants
+    p0.offers.splice(0, t5aSlot.offerIdx);
+    p0.offers.length = 1;
+    const leftBefore = p0.diyStock.left(T5A);
+    assert.deepEqual(p0.pickReward(t5aSlot.slotIdx), { ok: true });
+    assert.equal(p0.diyStock.left(T5A), leftBefore - 1);
+    const customPiece = p0.allChess().find((p) => p.id === T5A);
+    assert.ok(customPiece, 'picked custom operator joins player pieces');
+
+    // Using the pack on a custom operator itself opens its tier's offer, even if its diyStock reaches 0
+    p0.diyStock.entries.get(T5A).left = 0;
+    p0.offers.length = 0;
+    assert.deepEqual(p0.equip(pack0.uid, customPiece.uid), { ok: true });
+    assert.equal(p0.offers[0].tier, 5);
+    p0.diyStock.entries.get(T5A).left = leftBefore - 1;
+
+    // A player without DIY picks never sees p0's custom operator
+    p1.offers.length = 0;
+    const seen1 = [];
+    for (let i = 0; i < Math.ceil(tierOrder(h.m, 5).length / BOOSTER.choices) + 1; i++) {
+      assert.deepEqual(p1.equip(pack1.uid, t5Other.uid), { ok: true });
+      for (const s of p1.offers.at(-1).slots) seen1.push(s.id);
+    }
+    assert.ok(!seen1.includes(T5A));
+    h.invariants();
   } finally { h.m.dispose(); }
 });
