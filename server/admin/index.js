@@ -41,6 +41,7 @@
 // Login throttling, session TTL and the scoped-download bookkeeping all live in server/admin/auth.js. Every login,
 // download and delete is logged with the admin's name (GitHub #249's audit-trail ask).
 
+import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { sendError, sendJson } from '../http/common.js';
@@ -58,6 +59,23 @@ const COOKIE_PATH = '/admin';
 export const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
 /** Classic ZIP EOCD holds entry counts in 16 bits (65,535): refuse more files up front rather than crash mid-stream. */
 export const DOWNLOAD_MAX_FILES = ZIP_MAX_ENTRIES;
+
+/**
+ * Unique zip filename for a download: `records-<range>-<YYYYMMDDTHHMMSSZ>-<8hex>.zip`. Uses an independent random
+ * suffix (never derived from `downloadId`) and already-validated `YYYY-MM-DD` days so repeated downloads never collide.
+ * @param {'all' | string[]} days
+ * @param {Date} [now]
+ * @param {string} [tag]
+ */
+export function downloadFilename(days, now = new Date(), tag = crypto.randomBytes(4).toString('hex')) {
+  let range = 'all-time';
+  if (Array.isArray(days) && days.length) {
+    const sorted = [...days].sort();
+    range = sorted.length === 1 ? sorted[0] : `${sorted[0]}_to_${sorted[sorted.length - 1]}`;
+  }
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `records-${range}-${stamp}-${tag}.zip`;
+}
 
 const noopLog = { info() {}, warn() {}, error() {} };
 
@@ -239,9 +257,10 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     const label = days === 'all' ? 'all-time' : days.length === 1 ? days[0] : `${days.length}-days`;
     if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' }); res.end(); return; }
     const downloadId = state.createDownload(session.id, entries.map((e) => e.file));
+    const filename = downloadFilename(days);
     res.writeHead(200, {
       'Content-Type': 'application/zip', 'Cache-Control': 'no-store',
-      'Content-Disposition': `attachment; filename="records-${label}.zip"`, 'X-SP-Download-Id': downloadId,
+      'Content-Disposition': `attachment; filename="${filename}"`, 'X-SP-Download-Id': downloadId,
     });
     const completed = await streamZip(res, entries.map((e) => ({ name: `${e.day}/${path.basename(e.file)}`, file: e.file })));
     if (!completed) {
