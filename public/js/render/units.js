@@ -1235,6 +1235,7 @@ export class UnitView {
       // no fallback diamond in between; a deploy clip it was playing goes on on the new model (an operator facing UP
       // redeployed: its Back model takes over from the Front model it lay down with)
       const swap = !!this.actor;
+      const instantSwap = swap || this._seekPhase != null || !!this.ctx.isFrozen?.();
       const deployed = swap && this.alive ? this.actor.deployElapsed() : this._pendingDeployElapsed;
       this._pendingDeployElapsed = null;
       if (swap) this._dropActor();
@@ -1243,8 +1244,12 @@ export class UnitView {
       this.baseTint = (!entry.local && ALIAS_TINT[id]) || 0xffffff;   // the web alias of a local-only model
       this.body.addChild(this.actor.spine);
       this.spineReady = true;
-      this.swapT = swap ? 1 : 0;
-      this.actor.spine.alpha = swap ? 1 : 0;
+      this.swapT = instantSwap ? 1 : 0;
+      this.actor.spine.alpha = instantSwap ? 1 : 0;
+      if (instantSwap) {
+        this.fallback.alpha = 0;
+        this.fallback.visible = false;
+      }
       // measure the clips it can play now (sampled over the next frames, render/app.js stepClipBounds): the crossfade
       // guard's bounds (spine.js _mixGuard)
       try { this.actor.clipBounds([...this._clipNames().keys()]); } catch { /* unmeasured: no guard for those clips */ }
@@ -1271,11 +1276,18 @@ export class UnitView {
           const d = this._skillFaceDur(false) + this._skillFaceDur(true);
           if (d > 0) this._faceHold = Math.max(this._faceHold, d);
         }
-        this.actor.setBase(this._baseFromAnim());
-        if (deployed != null) { this.actor.deploy(); if (deployed > 0) this.actor.update(deployed); }
+        if (this._seekPhase != null && deployed == null) {
+          this.actor.resetForSeek(this._seekPhase, this._seekBase || this._baseFromAnim());
+          this._seekPhase = null;
+          this._seekBase = null;
+        } else {
+          this.actor.setBase(this._baseFromAnim());
+          if (deployed != null) { this.actor.deploy(); if (deployed > 0) this.actor.update(deployed); }
+        }
         // a stealth-driven form (STEALTH_FORMS): the pose of the clip set in force now, even under a frozen stun
         if (STEALTH_FORMS[id]) this.actor.syncFormPose();
       }
+      if (instantSwap && this.ctx.isFrozen?.()) this.ctx.onSeekSpineReady?.();
     }, () => {
       if (req === this._spineReq) { this._spineBusy = false; this._stuckAt = 0; }
       this._releaseEntry(entry);
@@ -2204,6 +2216,46 @@ export class UnitView {
   }
 
   /**
+   * (dev seek/rewind) Reset transient view state and phase-lock the Spine loop before replaying a rewind preroll.
+   */
+  resetForSeek(phaseSec = 0, initialBase = 'idle') {
+    this.alive = true;
+    this.down = null;
+    this.slide = null;
+    this.dying = 0;
+    this.dieT = 0;
+    this.dieDur = 0;
+    this.deadBodyOff = false;
+    this.remove = false;
+    this.alpha = 1;
+    this.fadeIn = 1;
+    this.lunge = 0;
+    this.flash = 0;
+    this.follow = null;
+    this.gx = 0;
+    this.gy = 0;
+    this.flags = 0;
+    this.dimmed = false;
+    this._faceHold = 0;
+    this._strikeHeld = 0;
+    this._lastAttackAt = -Infinity;
+    this.form = null;
+    if (this.info) this.info.form = null;
+    this._dieForm = null;
+    this._dieClip = null;
+    this._manifoldCombat = false;
+    this.baseTint = 0xffffff;
+    if (this.actor) {
+      this._seekPhase = null;
+      this._seekBase = null;
+      this.actor.resetForSeek?.(phaseSec, initialBase);
+    } else {
+      this._seekPhase = phaseSec;
+      this._seekBase = initialBase;
+    }
+  }
+
+  /**
    * Knocked-out state (b.snap `down` entry `[id, respawnAt, respawnTime, state, row?, col?]`, render/interp.js downAt)
    * or null; `t` = the render clock's game time. A living view is knocked down first (its Die clip plays; `instant`: a
    * view made for a unit that is already down — a field joined mid-battle — starts on the held end of the clip). While
@@ -2325,6 +2377,12 @@ export class UnitView {
     this.root.position.set(bx, by);
     this.root.alpha = alpha;
     this.root.zIndex = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, this._planeDepth());
+    const spineGpuRec = this.actor?.spine?.__gpu;
+    if (spineGpuRec) {
+      spineGpuRec.depthZ = (this.ctx.unitDepthZ && this.lift <= 0)
+        ? this.ctx.unitDepthZ(this.x + this.gx, this.y + this.gy, this.z + this.hover, this._planeDepth())
+        : null;
+    }
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
     if (this._cull(bx, by, s, dt)) return;
     const flip = this.modelFlip();
@@ -3248,6 +3306,18 @@ export function unitDepthKey(cam, x, y, lift = 0, plane = PLANE_DEPTH.ally) {
   const edge = Math.floor(y - 0.5) + 0.5;   // the back edge of the row in front of it
   if (y - edge > 0.06) k = Math.min(k, -cam.depthOf(x, edge + 0.06, 0) * 100); else k = -d * 100;
   return k + (lift > 0 ? 40 : 0) + x * 0.001;
+}
+
+/**
+ * NDC Z depth [-1, 1] of a unit's billboard plane in the shared boardViewProj(cam, W, H, near, far) depth buffer.
+ * Matches boardViewProj row 2 / row 3 so GPU-skinned Spine units depth-test against static 3D board geometry.
+ */
+export function unitPlaneNdcZ(cam, x, y, z = 0, plane = PLANE_DEPTH.ally, near = 0.5, far = null) {
+  const f = Number.isFinite(far) ? far : (cam.dist + 60);
+  const d = Math.max(near + 1e-4, cam.depthOf(x, y, z) + plane);
+  const A = (f + near) / (f - near);
+  const B = (-2 * f * near) / (f - near);
+  return A + B / d;
 }
 
 function mixTint(a, b, k) {

@@ -1067,7 +1067,7 @@ function bushData() {
   return { ...b, uv: new Float32Array(b.uv.length).fill(0.02), color: new Float32Array((b.position.length / 3) * 3).fill(0).map((_, i) => [0.25, 0.48, 0.22][i % 3]) };
 }
 
-const STATIC_DEPTH_KEYS = new Set(['board', 'raised', 'platforms', 'blowers', 'props', 'crates']);
+const STATIC_DEPTH_KEYS = new Set(['board', 'raised', 'platforms', 'blowers', 'props', 'crates', 'pipe']);
 
 /**
  * Collect and merge board-space positions and triangle indices from BoardScene's static opaque meshes.

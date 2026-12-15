@@ -2,8 +2,9 @@
 
 ### Sandbox Instant Timeline Rewind & Remote Server Replay Pull
 
-- Added `public/dev/sandbox-rewind.js` (`createRewindTape`, bounded 5,400-tick ring buffer of simulation snapshots, events, spawn metadata, and Battle Meter readings) and `view.seekSnapshot` in `public/js/render/app.js` for instant frame/time scrubbing without restarting from tick 0.
-- Added `-10` / `-1` rewind buttons (`,` / `<` keyboard shortcuts), live drag scrubbing on the `#tl` timeline bar, deterministic forward re-sync on `Resume`, and a `Scan Markers` button (`#tl-scan`) that deterministically pre-scans ally skill/summon timeline markers upfront.
+- Added `public/dev/sandbox-rewind.js` (`createRewindTape`, bounded 5,400-tick ring buffer of simulation snapshots, events, spawn metadata, spawn timestamps, and Battle Meter readings) and upgraded `view.seekSnapshot` (`public/js/render/app.js`, `public/js/render/spine.js`, `public/js/render/units.js`) for instant frame/time scrubbing with deterministic VFX/particle preroll, phase-locked reverse animation, and parked-view reuse so scrubbing/resuming never flashes diamonds or fades units out and in.
+- Added shared 3D board hardware depth pre-pass and `ZTest LEqual` Spine plane testing (`public/js/render/board3d/scene.js`, `public/js/render/spinegpu.js`, `public/js/render/units.js`, `public/js/render/app.js`) so pen enemies and board units occlude cleanly behind foreground pipes and raised 3D stage geometry.
+- Added `-10` / `-1` rewind buttons (`,` / `<` keyboard shortcuts), live drag scrubbing on the `#tl` timeline bar, seamless forward re-sync on `Resume`, and a `Scan Markers` button (`#tl-scan`) that deterministically pre-scans ally skill/summon timeline markers upfront.
 - Added authenticated read-only `GET /admin/api/records` and `GET /admin/api/record` endpoints to `server/admin/index.js`, loopback-only `/dev/remote-servers` & `/dev/remote-records` (with automatic ZIP download fallback on servers without `/admin/api/records`) to `server/http/devReplay.js`, and a Local vs. Server (US / SGP / Staging) selector + inline Server Manager in the Replay tab.
 
 Kind: internal

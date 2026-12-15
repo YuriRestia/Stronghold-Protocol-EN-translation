@@ -1283,6 +1283,51 @@ export class SpineActor {
     return true;
   }
 
+  /**
+   * (dev seek/rewind) Reset transient playback state and phase-lock the resting loop to `phaseSec` without blending.
+   */
+  resetForSeek(phaseSec = 0, initialBase = 'idle') {
+    const phase = Math.max(0, Number(phaseSec) || 0);
+    this.dead = false;
+    this.mode = 'base';
+    this.base = initialBase === 'move' ? 'move' : 'idle';
+    this.skillOn = false;
+    this.skillClipOnce = false;
+    this.skillEndPending = false;
+    this.skillEndAfterAttack = false;
+    this.skillBeginPending = false;
+    this.frozen = false;
+    this.wound = false;
+    this.windUntil = null;
+    this.windCast = false;
+    this.windSingle = null;
+    this.attackUntil = 0;
+    this.changeUntil = 0;
+    this.endClip = null;
+    this.endRoles = null;
+    this.formRoles = null;
+    this.roles = this._baseRoles();
+    this.strike = null;
+    this.attackVariant = null;
+    this.skillVariant = null;
+    this.shot = null;
+    this.skillSwung = false;
+    this.skillConfirmed = false;
+    this.skillGaveUp = false;
+    this.skillHoldAt = null;
+    this.stunWanted = false;
+    this.clock = phase;
+    this.spine.state.clearTracks?.();
+    const clip = this._baseName();
+    const d = Math.max(0.05, this.dur(clip));
+    const start = ((phase % d) + d) % d;
+    this._play(clip, true, { mix: 0, start });
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    return true;
+  }
+
   /** Resting state from the snapshot. */
   setBase(base) {
     if (this.dead) return;

@@ -52,6 +52,7 @@ uniform sampler2D uSlots;
 uniform int uBoneBase;
 uniform int uSlotBase;
 uniform mat3 uXform;                 // skeleton px → clip
+uniform float uDepthZ;               // unit plane NDC Z against board depth buffer
 out vec2 vUv;
 out vec4 vColor;
 out float vPage;
@@ -78,7 +79,7 @@ void main(void) {
     vec2 t = texelFetch(uBones, at(b + 1), 0).xy;
     p += (vec2(m.x * l.x + m.z * l.y, m.y * l.x + m.w * l.y) + t) * w.w;
   }
-  gl_Position = vec4((uXform * vec3(p, 1.0)).xy, 0.0, 1.0);
+  gl_Position = vec4((uXform * vec3(p, 1.0)).xy, uDepthZ, 1.0);
   vUv = aUvP.xy;
   vPage = aUvP.z;
 }`;
@@ -109,6 +110,15 @@ const CLIP_VS = `#version 300 es
 layout(location = 0) in vec2 aPos;
 void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
 const CLIP_FS = `#version 300 es
+precision mediump float;
+out vec4 o;
+void main() { o = vec4(0.0); }`;
+
+const BOARD_DEPTH_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform mat4 uVp;
+void main() { gl_Position = uVp * vec4(aPos, 1.0); }`;
+const BOARD_DEPTH_FS = `#version 300 es
 precision mediump float;
 out vec4 o;
 void main() { o = vec4(0.0); }`;
@@ -353,6 +363,11 @@ class SpineGpu {
     this.at = { bones: 0, slots: 0, deform: 0, idx: 0 };       // this frame's cursors (texels / indices)
     this.sent = { bones: 0, slots: 0, deform: 0, idx: 0 };     // what is uploaded already
     this.blend = P.utils.premultiplyBlendMode;
+    this.hasDepth = !!(renderer.gl.getContextAttributes && renderer.gl.getContextAttributes()?.depth);
+    this._depthProg = null; this._depthVpLoc = null;
+    this._depthVao = null; this._depthVbo = null; this._depthIbo = null;
+    this._depthVersion = -1; this._depthIdxCount = 0; this._depthIdxType = 0;
+    this._depthVp = null; this._depthFrame = -1; this._depthDrawnFrame = -1;
     this.counts = { frames: 0, units: 0, draws: 0, flushes: 0, fallback: 0, models: 0, deformKeyed: 0, deformCopied: 0 };
     this._prerender = { prerender: () => this._newFrame() };
     this._ctx = { contextChange: () => this._lost() };
@@ -566,7 +581,7 @@ class SpineGpu {
       prog = b.prog;
     } else prog = link(gl, VS, fragmentSource(pages), [['aW', A_W], ['aUvP', A_UV]]);
     const u = (n) => gl.getUniformLocation(prog, n);
-    p = { prog, u: { bones: u('uBones'), weights: u('uWeights'), deform: u('uDeform'), slots: u('uSlots'), boneBase: u('uBoneBase'), slotBase: u('uSlotBase'), xform: u('uXform'), pages: u('uPages') } };
+    p = { prog, u: { bones: u('uBones'), weights: u('uWeights'), deform: u('uDeform'), slots: u('uSlots'), boneBase: u('uBoneBase'), slotBase: u('uSlotBase'), xform: u('uXform'), depthZ: u('uDepthZ'), pages: u('uPages') } };
     gl.useProgram(prog);
     gl.uniform1i(p.u.bones, 0); gl.uniform1i(p.u.weights, 1); gl.uniform1i(p.u.deform, 2); gl.uniform1i(p.u.slots, 3);
     gl.uniform1iv(p.u.pages, Int32Array.from({ length: pages }, (_, i) => DATA_UNITS + i));
@@ -602,7 +617,7 @@ class SpineGpu {
     const clipOn = g.actor ? g.actor.clipOn !== false : true;
     const spotSlot = g.actor?.inspectSpotlightSlot;
     const spotDim = spotSlot != null ? Math.max(0.02, Math.min(1, g.actor?.inspectDimAlpha ?? 0.12)) : 1;
-    const rec = { sp, m, boneBase, slotBase, runs: null };
+    const rec = { sp, m, boneBase, slotBase, depthZ: Number.isFinite(g.depthZ) ? g.depthZ : null, runs: null };
     let clipEnd = null;
     // this frame's draw list as codes (a drawn slot: drawable id × 256 + blend mode; a clip's start: −2 − its slot
     // index; a clip's end: −1) and their hash; the indices and runs come from the list kept for those codes (_list)
@@ -718,8 +733,77 @@ class SpineGpu {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  setSceneDepth(geom) {
+    if (!this.hasDepth) return;
+    if (!geom || !geom.position || !geom.index || !geom.index.length) {
+      this._depthIdxCount = 0;
+      this._depthVersion = -1;
+      return;
+    }
+    const ver = geom.version ?? 0;
+    if (ver === this._depthVersion && this._depthIdxCount > 0) return;
+    const gl = this.gl;
+    if (!this._depthProg) {
+      this._depthProg = link(gl, BOARD_DEPTH_VS, BOARD_DEPTH_FS, [['aPos', 0]]);
+      this._depthVpLoc = gl.getUniformLocation(this._depthProg, 'uVp');
+    }
+    if (!this._depthVao) {
+      this._depthVao = gl.createVertexArray();
+      this._depthVbo = gl.createBuffer();
+      this._depthIbo = gl.createBuffer();
+      gl.bindVertexArray(this._depthVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._depthVbo);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._depthIbo);
+      gl.bindVertexArray(null);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._depthVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, geom.position, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._depthIbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.index, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this._depthIdxCount = geom.index.length | 0;
+    this._depthIdxType = geom.index instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+    this._depthVersion = ver;
+    this._depthDrawnFrame = -1;
+  }
+
+  setFrameDepth(vpBoard, frameNo) {
+    this._depthVp = vpBoard || null;
+    this._depthFrame = frameNo | 0;
+  }
+
+  _runDepthPrepass() {
+    if (!this.hasDepth || !this._depthProg || !this._depthIdxCount || !this._depthVp) return;
+    if (this._depthDrawnFrame === this._depthFrame) return;
+    const gl = this.gl;
+    gl.depthMask(true);
+    gl.clearDepth(1);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(this._depthProg);
+    gl.uniformMatrix4fv(this._depthVpLoc, false, this._depthVp);
+    gl.colorMask(false, false, false, false);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1, 2);
+    gl.bindVertexArray(this._depthVao);
+    gl.drawElements(gl.TRIANGLES, this._depthIdxCount, this._depthIdxType, 0);
+    gl.bindVertexArray(null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(false);
+    gl.disable(gl.DEPTH_TEST);
+    this._depthDrawnFrame = this._depthFrame;
+  }
+
   _draw() {
     const gl = this.gl, r = this.renderer;
+    const anyDepth = this.hasDepth && this._depthIdxCount > 0 && !!this._depthVp && this.recs.some((rec) => rec.depthZ != null);
+    if (anyDepth) this._runDepthPrepass();
     const tex = r.texture;
     // the data textures on units 0–3 (Pixi is told below: its record of those units is reset after the flush)
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.bones.tex);
@@ -749,17 +833,48 @@ class SpineGpu {
       gl.uniformMatrix3fv(p.u.xform, false, X);
       gl.uniform1i(p.u.boneBase, rec.boneBase);
       gl.uniform1i(p.u.slotBase, rec.slotBase);
+      const useDepth = anyDepth && rec.depthZ != null;
+      if (useDepth) {
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        gl.depthMask(false);
+        gl.uniform1f(p.u.depthZ, rec.depthZ);
+      } else {
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.uniform1f(p.u.depthZ, 0.0);
+      }
       let clip = null;
       for (const run of rec.runs) {
-        if (run.clip) { clip = this._clipStart(run.clip, run.slot, M) ? run : null; gl.useProgram(p.prog); gl.bindVertexArray(m.vao); continue; }
-        if (run.clipEnd) { if (clip) { this._clipEnd(); gl.useProgram(p.prog); gl.bindVertexArray(m.vao); } clip = null; continue; }
+        if (run.clip) {
+          if (useDepth) gl.disable(gl.DEPTH_TEST);
+          clip = this._clipStart(run.clip, run.slot, M) ? run : null;
+          gl.useProgram(p.prog); gl.bindVertexArray(m.vao);
+          if (useDepth) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); }
+          continue;
+        }
+        if (run.clipEnd) {
+          if (clip) {
+            if (useDepth) gl.disable(gl.DEPTH_TEST);
+            this._clipEnd();
+            gl.useProgram(p.prog); gl.bindVertexArray(m.vao);
+            if (useDepth) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); }
+          }
+          clip = null; continue;
+        }
         r.state.setBlendMode(run.mode);
         gl.drawElements(gl.TRIANGLES, run.count, gl.UNSIGNED_SHORT, run.first * 2);
         this.counts.draws++;
       }
-      if (clip) this._clipEnd();
+      if (clip) {
+        if (useDepth) gl.disable(gl.DEPTH_TEST);
+        this._clipEnd();
+      }
       this.counts.units++;
     }
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    r.state.setDepthTest(false);
     gl.bindVertexArray(null);
   }
 
@@ -828,6 +943,8 @@ class SpineGpu {
     this.programs.clear();
     this.building.clear();
     this.clipProg = null; this.clipVao = null; this.clipBuf = null; this.ibo = null; this.iboSize = 0;
+    this._depthProg = null; this._depthVpLoc = null; this._depthVao = null; this._depthVbo = null; this._depthIbo = null;
+    this._depthVersion = -1; this._depthIdxCount = 0; this._depthDrawnFrame = -1;
     this._dropLists();   // the kept lists were in the lost index buffer
     this.bones.lost(); this.slots.lost(); this.deform.lost();
   }
@@ -850,6 +967,10 @@ class SpineGpu {
     if (this.clipVao) gl.deleteVertexArray(this.clipVao);
     if (this.clipBuf) gl.deleteBuffer(this.clipBuf);
     if (this.ibo) gl.deleteBuffer(this.ibo);
+    if (this._depthProg) gl.deleteProgram(this._depthProg);
+    if (this._depthVao) gl.deleteVertexArray(this._depthVao);
+    if (this._depthVbo) gl.deleteBuffer(this._depthVbo);
+    if (this._depthIbo) gl.deleteBuffer(this._depthIbo);
     this.bones.drop(gl); this.slots.drop(gl); this.deform.drop(gl);
   }
 }

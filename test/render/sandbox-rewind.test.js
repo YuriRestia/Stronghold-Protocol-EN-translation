@@ -40,3 +40,30 @@ test('createRewindTape: records snapshots, retrieves spawns across death, and tr
   assert.equal(dropped, 2);
   assert.deepEqual(tape.bounds(), { minTick: 4, maxTick: 6, count: 3 });
 });
+
+test('createRewindTape.window: preserves preroll frames, coarse-stepped events, spawnTimes, and sustained skill seedEvents', () => {
+  const tape = createRewindTape({ maxFrames: 500 });
+  tape.reset({
+    units: [{ id: 1, kind: 'op', side: 'ally', defId: 'chess_char_5_03_b', ownerId: 's1' }],
+  });
+  // Snapshots spaced 4 ticks apart (4x playback), with intermediate events in between
+  tape.recordSnap({ gt: 0, units: [[1, 10, 4, 1000, 1000, 0, 30, 0, 0]] });
+  tape.recordEvents({ gt: 1 / 30, ev: [['skill', 1, 'skchr_blaze2_3', 10]] });
+  tape.recordEvents({ gt: 1.0, ev: [['spawn', { id: 9, kind: 'enemy', side: 'enemy', defId: 'enemy_1007_slime' }]] });
+  for (let t = 4; t <= 180; t += 4) {
+    const gt = t / 30;
+    const units = [[1, 10, 4, 1000, 1000, 10, 30, 0, 4]]; // bit 4 (UF.SKILL) remains active
+    if (t >= 30) units.push([9, 8 - (t - 30) * 0.02, 4, 500, 500, 0, 0, 0, 0]);
+    tape.recordSnap({ gt, units });
+    if (t === 152) tape.recordEvents({ gt: 153 / 30, ev: [['atk', 1, 9, 'blaze2_3', 120]] });
+  }
+
+  // Rewind to tick 160 (~5.33 s) with a 2 s preroll -> window starts near ~3.33 s, long after the t=1/30 s skill event
+  const win = tape.window(160, { prerollSec: 2 });
+  assert.equal(win.frame.tick, 160);
+  assert.ok(win.prerollFrames.length >= 10);
+  assert.equal(win.spawnTimes[1], 0);
+  assert.equal(win.spawnTimes[9], 1.0);
+  assert.ok(win.prerollEvents.some((r) => r.ev.some((e) => e[0] === 'atk' && e[1] === 1)));
+  assert.ok(win.seedEvents.some((e) => e[0] === 'skill' && e[1] === 1), 'should seed active skill started before preroll window');
+});

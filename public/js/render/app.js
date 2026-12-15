@@ -155,9 +155,9 @@ import { Camera, presetCamera, lerpCamera, easeInOutCubic, pickTile, normRect } 
 import { SnapshotBuffer, frameTime } from './interp.js';
 import { BattlePresentation } from './battlePresentation.js';
 import { TileField } from './tiles.js';
-import { UnitView, ItemView, DeviceView, FORMS, syncView } from './units.js';
+import { UnitView, ItemView, DeviceView, FORMS, syncView, unitPlaneNdcZ } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
-import { OfficialFx, describeEffectNodes, inferFxRole } from './vfx/system.js';
+import { OfficialFx, describeEffectNodes, inferFxRole, boardViewProj } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
 import { unitPoint, skinPoint } from './vfx/mounts.js';
 import { PluginFxPlayer } from './vfx/pluginPlayer.js';
@@ -658,6 +658,11 @@ export async function createFieldView(host, options = {}) {
   let camBeforePen = null;    // { kind, opts } the camera the pen returns to
   let leader = null;          // { key, view, stand, area } the round leader standing on the boss field in the prep (setLeader)
   let leaderHidden = true;    // shown only by the boss-field prep camera (leaderShown)
+  const spineDepthVp = new Float32Array(16);
+  let seeking = false;
+  let seekSkipDraw = false;
+  let seekParked = null;
+  let seekRenderQueued = false;
 
   const heightAt = (r, c) => (tiles ? tiles.heightAt(r, c) : 0);
   const ctx = {
@@ -686,6 +691,25 @@ export async function createFieldView(host, options = {}) {
     viewport: () => vp,
     loadLevel: () => loadLevel,
     surfaceLayer: (row) => tiles.surfaceLayer(row),
+    unitDepthZ: (x, y, z, plane) => (board3d && !board3d.lost && spineGpu ? unitPlaneNdcZ(cam, x, y, z, plane, 0.5, cam.dist + 60) : null),
+    isFrozen: () => frozen,
+    onSeekSpineReady: () => {
+      if (destroyed || mode !== 'battle' || !frozen || seekRenderQueued) return;
+      seekRenderQueued = true;
+      requestAnimationFrame(() => {
+        seekRenderQueued = false;
+        if (destroyed || mode !== 'battle' || !frozen) return;
+        const t = interp.renderT;
+        manualTargetT = Number.isFinite(t) ? t : null;
+        try {
+          frameBody(performance.now());
+        } finally {
+          manualTargetT = null;
+        }
+        if (typeof app.render === 'function') app.render();
+        else app.renderer?.render?.(app.stage);
+      });
+    },
   };
   // the prep landings' generic sounds ahead of the first round start (audio.js warmLandings: a download would bunch the
   // replay's first landings together); a wish kept until the first gesture / audible SFX
@@ -757,8 +781,8 @@ export async function createFieldView(host, options = {}) {
   });
   ctx.ofx = ofx;
   // (fork, enemy sound audit) an enemy skill's impact effect starting: that skill's official impact sound
-  ofx.onSpawn = (k) => ctx.audio?.fxKey?.(k);
-  ofx.onProjectileHit = (pk, id) => ctx.audio?.projectileHit?.(pk, id);   // (fork, 2026-12-13) audio.js projectileHit
+  ofx.onSpawn = (k) => { if (!seeking) ctx.audio?.fxKey?.(k); };
+  ofx.onProjectileHit = (pk, id) => { if (!seeking) ctx.audio?.projectileHit?.(pk, id); };   // (fork, 2026-12-13) audio.js projectileHit
   // (fork) a unit's official skin (index.json skins) for its sort depth (units.js skinPlaneDepth); undefined until the index is in
   ctx.skinOfView = (v) => (wiring.idx ? wiring.skinOfView(v) : undefined);
   // Read the index only after the existing effects path loads it; role selection never calls ready()/index().
@@ -2092,6 +2116,21 @@ export async function createFieldView(host, options = {}) {
     if (v) return v;
     const info = infos.get(id);
     if (!info || gone.has(id)) return null;
+    if (seekParked && seekParked.has(id)) {
+      v = seekParked.get(id);
+      seekParked.delete(id);
+      if (v && !v.destroyed) {
+        if (v.info) Object.assign(v.info, info);
+        if (v.root) v.root.visible = true;
+        if (v.hud) v.hud.visible = true;
+        if (v.shadow) v.shadow.visible = true;
+        v.resetForSeek?.(0, 'idle');
+        v.setWorld(info.x, info.y, 0);
+        v._seen = false;
+        views.set(id, v);
+        return v;
+      }
+    }
     v = info.kind === 'device' ? new DeviceView(ctx, info)
       : info.kind === 'item' ? new ItemView(ctx, scoutItemInfo(info))
       : new UnitView(ctx, info, { prep: !!battleMeta?.prep && info.side === 'ally' });
@@ -2530,9 +2569,11 @@ export async function createFieldView(host, options = {}) {
     frameNo++;
     ofxStep = null;
     ofx.frameStats();
-    warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
-    stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
-    prefetchFx(now);
+    if (!seekSkipDraw) {
+      warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
+      stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
+      prefetchFx(now);
+    }
     if (frameNo % 30 === 1) {
       clipAllowed = pickClipping();
       culledCount = 0;
@@ -2550,16 +2591,16 @@ export async function createFieldView(host, options = {}) {
     sampledMs = 0;   // set again by this frame's stepClipBounds (a frame that skips it subtracts nothing next time)
     if (dtRaw < 0.25) { frameMs = frameMs * 0.9 + dtRaw * 1000 * 0.1; workMs = workMs * 0.9 + workRaw * 0.1; }
     fps = 1000 / Math.max(1, frameMs);
-    if (!manualRender) adaptLoad(dtRaw);
+    if (!manualRender && !seekSkipDraw) adaptLoad(dtRaw);
     vp.width = Math.max(1, host.clientWidth || 1); vp.height = Math.max(1, host.clientHeight || 1);
     clock += dt;
-    if ((globalThis.devicePixelRatio || 1) !== lastDpr) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
+    if ((globalThis.devicePixelRatio || 1) !== lastDpr && !seekSkipDraw) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
     try {
       // (fork) the shake: last frame's offset off (unless the camera was set anew since); this frame's goes on below,
       // before the board, the models and the effects are placed with the camera — all of them move together
       if (shakeOn) { if (shakeOn.cam === cam && shakeOn.version === cam.version) moveCamera(cam, shakeOn.o, -1); shakeOn = null; }
       const flying = !!camTo;
-      stepCamera(now);
+      if (!seekSkipDraw) stepCamera(now);
       // a drag under a still pointer follows a camera flight — the shop-collapsed zoom of a deploy (GitHub #602) starts
       // as the piece is picked up: the target tile and the dragged piece are judged again at the pointer
       if (flying && mode === 'prep' && drag.dragging) drag.refresh();
@@ -2567,12 +2608,25 @@ export async function createFieldView(host, options = {}) {
         const o = camShake.offset(fxClock, shakeOut);
         if (o) { moveCamera(cam, o); shakeOn = { cam, version: cam.version, o }; }
       }
-      if (board3d) {
-        if (board3d.lost) onBoard3dLost();
-        else board3d.render(cam, clock);
+      if (!seekSkipDraw) {
+        if (board3d) {
+          if (board3d.lost) onBoard3dLost();
+          else board3d.render(cam, clock);
+        }
+        if (spineGpu) {
+          if (board3d && !board3d.lost) {
+            spineGpu.setSceneDepth(board3d.depthGeometry?.() || null);
+            const scr = app.renderer?.screen;
+            boardViewProj(cam, scr?.width || vp.width, scr?.height || vp.height, 0.5, cam.dist + 60, spineDepthVp);
+            spineGpu.setFrameDepth(spineDepthVp, frameNo);
+          } else {
+            spineGpu.setSceneDepth(null);
+            spineGpu.setFrameDepth(null, frameNo);
+          }
+        }
+        tiles.project(cam);
+        updateBackdrop(clock);
       }
-      tiles.project(cam);
-      updateBackdrop(clock);
       if (mode === 'battle') {
         let renderT;
         if (Number.isFinite(manualTargetT)) {
@@ -2602,7 +2656,8 @@ export async function createFieldView(host, options = {}) {
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
-            if (!presentation.ended) { syncFxGround(); wiring.tick(); }
+            if (!presentation.ended && !seekSkipDraw) { syncFxGround(); }
+            if (!presentation.ended) wiring.tick();
             ofxStep = gdt;
           }
         }
@@ -2653,20 +2708,22 @@ export async function createFieldView(host, options = {}) {
       // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
       // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
       if (ofxStep != null) {
-        applyInspectVfxSpotlight();
+        if (!seekSkipDraw) applyInspectVfxSpotlight();
         if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
         ofxStep = null;
       }
-      tiles.update(dt);
+      if (!seekSkipDraw) tiles.update(dt);
       fx.update(udt);
       const sh = fx.worldShakeOffset();
       world.position.set(sh.x, sh.y);
-      stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
-      sampledMs = clipBoundsSpentMs();
-      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
-        drawInspectOverlays();
-      } else if (inspectOverlayGfx && inspectOverlayGfx.visible) {
-        clearInspectOverlays();
+      if (!seekSkipDraw) {
+        stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
+        sampledMs = clipBoundsSpentMs();
+        if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
+          drawInspectOverlays();
+        } else if (inspectOverlayGfx && inspectOverlayGfx.visible) {
+          clearInspectOverlays();
+        }
       }
     } catch (err) {
       if (!frame.warned) { frame.warned = true; console.error('[render] frame failed', err); }
@@ -4414,7 +4471,9 @@ export async function createFieldView(host, options = {}) {
      * (fork, dev) Jump immediately to a previously recorded snapshot (used by the sandbox timeline scrubber / rewind
      * controls): clears transient FX, restores dead/unspawned units to match `snap`, and renders one pinned frame.
      */
-    seekSnapshot(snap, { prevSnap = null, spawns = null, clearFx = true } = {}) {
+    seekSnapshot(snap, {
+      prevSnap = null, spawns = null, spawnTimes = null, prerollFrames = null, prerollEvents = null, seedEvents = null, clearFx = true,
+    } = {}) {
       if (destroyed || mode !== 'battle' || !snap || !Number.isFinite(snap.gt)) return false;
       presentation.reset();
       gone.clear();
@@ -4427,6 +4486,7 @@ export async function createFieldView(host, options = {}) {
         noteLayer.clear();
         ofx.clear();
         pluginFx.clear();
+        wiring.clear();
         camShake.stop();
       }
       if (Array.isArray(spawns)) {
@@ -4434,27 +4494,122 @@ export async function createFieldView(host, options = {}) {
           if (info && info.id != null && !infos.has(info.id)) applyInfo(info);
         }
       }
-      const keepIds = new Set();
-      if (Array.isArray(snap.units)) for (const u of snap.units) if (Array.isArray(u) && u[0] != null) keepIds.add(u[0]);
-      if (Array.isArray(snap.down)) for (const d of snap.down) if (Array.isArray(d) && d[0] != null) keepIds.add(d[0]);
+      const steps = Array.isArray(prerollFrames) && prerollFrames.length
+        ? prerollFrames.map((f) => (f?.snap ? f.snap : f)).filter((s) => s && Number.isFinite(s.gt))
+        : [snap];
+      if (!steps.length) return false;
+      const startSnap = steps[0];
+      const nextSnap = steps.length > 1 ? steps[1] : null;
+      const movingAtStart = new Set();
+      const mapPos = (s) => {
+        const m = new Map();
+        if (Array.isArray(s?.units)) for (const u of s.units) if (Array.isArray(u) && u[0] != null) m.set(u[0], u);
+        return m;
+      };
+      const startPos = mapPos(startSnap);
+      const cmpSnap = nextSnap || prevSnap;
+      if (cmpSnap) {
+        const cmpPos = mapPos(cmpSnap);
+        for (const [id, u] of startPos) {
+          const other = cmpPos.get(id);
+          if (other && Math.hypot(other[1] - u[1], other[2] - u[2]) > 1e-4) movingAtStart.add(id);
+        }
+      }
+      const startIds = new Set(startPos.keys());
+      if (Array.isArray(startSnap.down)) for (const d of startSnap.down) if (Array.isArray(d) && d[0] != null) startIds.add(d[0]);
+      const windowIds = new Set(startIds);
+      for (const s of steps) {
+        if (Array.isArray(s?.units)) for (const u of s.units) if (Array.isArray(u) && u[0] != null) windowIds.add(u[0]);
+        if (Array.isArray(s?.down)) for (const d of s.down) if (Array.isArray(d) && d[0] != null) windowIds.add(d[0]);
+      }
+      seekParked = new Map();
       for (const [id, v] of [...views]) {
-        if (!keepIds.has(id) || v.alive === false || v.remove) dropView(id);
+        if (!windowIds.has(id) || v.destroyed) {
+          dropView(id);
+        } else if (!startIds.has(id)) {
+          if (v instanceof UnitView && v.actor && !v.destroyed) {
+            views.delete(id);
+            if (v.root) v.root.visible = false;
+            if (v.hud) v.hud.visible = false;
+            if (v.shadow) v.shadow.visible = false;
+            seekParked.set(id, v);
+          } else {
+            dropView(id);
+          }
+        } else if ((v.alive === false || v.remove) && !(v instanceof UnitView && v.actor)) {
+          dropView(id);
+        }
       }
-      const nowSec = performance.now() / 1000;
-      if (prevSnap && Number.isFinite(prevSnap.gt) && prevSnap.gt < snap.gt) {
-        interp.push(prevSnap, nowSec - 0.05);
+      const timeOf = (id) => {
+        if (spawnTimes instanceof Map) return spawnTimes.get(id) ?? 0;
+        if (spawnTimes && typeof spawnTimes === 'object') return spawnTimes[id] ?? 0;
+        return 0;
+      };
+      for (const [id, v] of views) {
+        const phase = Math.max(0, startSnap.gt - timeOf(id));
+        v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
       }
-      if (!interp.push(snap, nowSec)) return false;
-      interp.renderT = snap.gt;
-      interp.lastNow = nowSec;
-      ofxPrevT = snap.gt;
-      slideAt = NaN;
-      lastNow = performance.now();
-      manualTargetT = snap.gt;
+      const evList = Array.isArray(prerollEvents) ? prerollEvents : [];
+      let evIdx = 0;
+      let simNow = performance.now();
+      let prevGt = startSnap.gt;
+      lastNow = simNow;
+      interp.rate = Math.max(0.1, interp.rate || 1);
+      seeking = true;
       try {
-        frameBody(lastNow);
+        if (!interp.push(startSnap, simNow / 1000)) return false;
+        interp.renderT = startSnap.gt;
+        interp.lastNow = simNow / 1000;
+        ofxPrevT = startSnap.gt;
+        slideAt = NaN;
+        if (Array.isArray(seedEvents) && seedEvents.length) {
+          interp.pushEvents(attackRateEvents(seedEvents), simNow / 1000, startSnap.gt);
+        }
+        const seededNew = new Set(views.keys());
+        for (let i = 0; i < steps.length; i++) {
+          const curSnap = steps[i];
+          if (i > 0) {
+            const gdt = Math.max(1e-4, curSnap.gt - prevGt);
+            const rdtMs = Math.max(1, (gdt / Math.max(0.1, interp.rate || 1)) * 1000);
+            simNow += rdtMs;
+            interp.push(curSnap, simNow / 1000);
+          }
+          prevGt = curSnap.gt;
+          while (evIdx < evList.length && (evList[evIdx]?.gt ?? 0) <= curSnap.gt + 1e-6) {
+            const rec = evList[evIdx++];
+            const list = Array.isArray(rec?.ev) ? rec.ev : null;
+            if (!list || !list.length) continue;
+            for (const e of list) {
+              if (Array.isArray(e) && e[0] === 'spawn' && e[1]?.id != null) {
+                const info = applyInfo(e[1]);
+                if (info && views.get(info.id)?._unknown) dropView(info.id);
+              }
+            }
+            interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
+          }
+          seekSkipDraw = (i < steps.length - 1);
+          manualTargetT = curSnap.gt;
+          frameBody(simNow);
+          if (i === 0) {
+            for (const [id, v] of views) {
+              if (seededNew.has(id)) continue;
+              const phase = Math.max(0, curSnap.gt - timeOf(id));
+              v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+              seededNew.add(id);
+            }
+          }
+        }
       } finally {
+        seeking = false;
+        seekSkipDraw = false;
         manualTargetT = null;
+        if (seekParked) {
+          for (const v of seekParked.values()) {
+            try { v.destroy(); } catch { /* ignore */ }
+          }
+          seekParked = null;
+        }
+        lastNow = performance.now();
       }
       if (typeof app.render === 'function') app.render();
       else app.renderer?.render?.(app.stage);

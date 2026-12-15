@@ -2201,6 +2201,7 @@ async function main() {
   const rewindTape = createRewindTape({ maxFrames: 5400 });
   let lastBattleSpec = null;
   let resyncing = false;
+  let resyncMuteView = false;
   let markerScanToken = 0;
   let rewoundFlag = false;
   const hasBattle = () => !!runner && !!runner.state?.();
@@ -2228,9 +2229,9 @@ async function main() {
       $('tick').classList.toggle('is-rewound', isRewound);
     }
   };
-  const scrubTo = (tick) => {
+  const scrubTo = (tick, { dragging = false } = {}) => {
     if (!hasBattle()) return false;
-    const hit = rewindTape.at(tick);
+    const hit = rewindTape.window(tick, { prerollSec: dragging ? 1.8 : 4.5 });
     if (!hit?.frame?.snap) return false;
     const curLive = liveTick();
     paused = true;
@@ -2240,7 +2241,15 @@ async function main() {
     scrubTick = curLive != null && hit.frame.tick >= curLive && !runner?.state?.()?.done ? null : hit.frame.tick;
     rewoundFlag = scrubTick != null;
     rewoundMeter = hit.frame.meter ? { ...hit.frame.meter, title: `${waveTitle()} · ${(hit.frame.tick / 30).toFixed(1)} s (rewound)` } : null;
-    view.seekSnapshot?.(hit.frame.snap, { prevSnap: hit.prevFrame?.snap || null, spawns: hit.spawns, clearFx: true });
+    view.seekSnapshot?.(hit.frame.snap, {
+      prevSnap: hit.prevFrame?.snap || null,
+      spawns: hit.spawns,
+      spawnTimes: hit.spawnTimes,
+      prerollFrames: hit.prerollFrames,
+      prerollEvents: hit.prerollEvents,
+      seedEvents: hit.seedEvents,
+      clearFx: true,
+    });
     if (Array.isArray(hit.frame.snap.units)) {
       snapUnits = new Map(hit.frame.snap.units.filter(Array.isArray).map((t) => [t[0], t]));
     }
@@ -2255,8 +2264,11 @@ async function main() {
   const resyncLiveTo = async (targetTick, { keepPaused = false, markRewound = false } = {}) => {
     if (resyncing || !lastBattleSpec) return false;
     resyncing = true;
+    resyncMuteView = true;
     try {
       const keepTick = Math.max(0, Math.round(targetTick));
+      const alreadyAtTick = scrubTick != null && scrubTick === keepTick;
+      const preWin = rewindTape.has(keepTick) ? rewindTape.window(keepTick, { prerollSec: 4.5 }) : null;
       rewindTape.truncateAfter(keepTick);
       scrubTick = null;
       rewoundMeter = null;
@@ -2267,6 +2279,27 @@ async function main() {
         for (let i = 0; i < 60 && runner && !runner.state?.()?.done && (liveTick() ?? keepTick) < keepTick; i++) {
           await new Promise((r) => setTimeout(r, 2));
         }
+      }
+      const exactHit = rewindTape.at(keepTick);
+      const restoreSnap = exactHit?.frame?.snap || preWin?.frame?.snap || null;
+      resyncMuteView = false;
+      if (alreadyAtTick && restoreSnap) {
+        view.pushSnapshot?.(restoreSnap);
+        tlSnap(restoreSnap);
+      } else if (preWin && restoreSnap) {
+        const frames = [...preWin.prerollFrames];
+        if (exactHit?.frame?.snap && (!frames.length || exactHit.frame.tick > frames[frames.length - 1].tick)) {
+          frames.push(exactHit.frame);
+        }
+        view.seekSnapshot?.(restoreSnap, {
+          prevSnap: preWin.prevFrame?.snap || null,
+          spawns: exactHit?.spawns?.length ? exactHit.spawns : preWin.spawns,
+          spawnTimes: { ...preWin.spawnTimes, ...(exactHit?.spawnTimes || {}) },
+          prerollFrames: frames,
+          prerollEvents: preWin.prerollEvents,
+          seedEvents: preWin.seedEvents,
+          clearFx: true,
+        });
       }
       rewoundFlag = !!(keepPaused && markRewound);
       if (!keepPaused && inBattle()) {
@@ -2281,6 +2314,7 @@ async function main() {
       inspector?.refresh?.();
       return true;
     } finally {
+      resyncMuteView = false;
       resyncing = false;
     }
   };
@@ -3005,13 +3039,15 @@ async function main() {
       : null;
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
-      view.enterBattle(field);
-      view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
+      if (!silentResync) {
+        view.enterBattle(field);
+        view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
+        rewindTape.reset(field);
+        tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
+      }
       audio.setFieldUnits(field.units);
-      if (!silentResync) rewindTape.reset(field);
-      tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
-      setCamLayer('ALL', false);
+      if (!silentResync) setCamLayer('ALL', false);
     });
     runner.on('snap', (snap) => {
       if (poolDriver) {
@@ -3023,7 +3059,7 @@ async function main() {
         const mSnap = !silentResync || Math.round((snap?.gt || 0) * 30) > (rewindTape.bounds().maxTick ?? -1) ? cloneMeter(readMeter()) : null;
         rewindTape.recordSnap(snap, mSnap || meter);
       }
-      if (scrubTick == null) {
+      if (scrubTick == null && !resyncMuteView) {
         view.pushSnapshot(snap);
         tlSnap(snap);
         if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
@@ -3040,18 +3076,20 @@ async function main() {
     });
     runner.on('ev', (ev) => {
       rewindTape.recordEvents(ev);
-      if (scrubTick == null) {
+      if (scrubTick == null && !resyncMuteView) {
         view.pushEvents(ev);
         audio.handleBattleEvents(ev?.ev);
         tlEv(ev);
       }
     });
     sb.runner = runner;
-    paused = false;
-    view.setFrozen?.(false);
-    audio.setBattlePaused?.(false);
-    battleOver = false;
-    setFightButton();
+    if (!silentResync) {
+      paused = false;
+      view.setFrozen?.(false);
+      audio.setBattlePaused?.(false);
+      battleOver = false;
+      setFightButton();
+    }
     if (!silentResync) {
       $('fight').disabled = true;   // (until the battle has started)
       setJtOpen(true);
@@ -3389,7 +3427,7 @@ async function main() {
     try { $('tl').setPointerCapture(e.pointerId); } catch { /* ignore */ }
     ghost(e.clientX);
     const dragT = tickAtX(e.clientX);
-    if (hasBattle() && rewindTape.has(dragT)) scrubTo(dragT);
+    if (hasBattle() && rewindTape.has(dragT)) scrubTo(dragT, { dragging: true });
   });
   $('tl').addEventListener('pointermove', (e) => {
     if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null);
@@ -3400,7 +3438,7 @@ async function main() {
         if (!dragScrubRaf) {
           dragScrubRaf = requestAnimationFrame(() => {
             dragScrubRaf = 0;
-            if (dragScrubTick != null) scrubTo(dragScrubTick);
+            if (dragScrubTick != null) scrubTo(dragScrubTick, { dragging: true });
           });
         }
       }
