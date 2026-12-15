@@ -19,7 +19,7 @@ import { html } from '../js/ui/components.js';
 import { UnitThumb } from '../js/ui/gameComponents.js';
 import { BondStrip, BondPopup } from '../js/ui/bondStrip.js';
 import { DetailPanel } from '../js/ui/detailPanel.js';
-import { bondIconUrl } from '../js/ui/assetUrls.js';
+import { bondIconUrl, profIconUrl } from '../js/ui/assetUrls.js';
 import { data } from '../js/data.js';
 import { SettingsModal } from '../js/ui/settings.js';
 import { ChessDetail, Icon, MicroLabel, SkillPick, ModulePick, OutfitPane, PiecePlates, useTileScreen } from './sandbox-loadout.js';
@@ -28,12 +28,28 @@ import { SP_FULL, cardPlace } from './sandbox-units.js';
 const POT_VALUES = [1, 2, 3, 4, 5, 6];
 const CULT_VALUES = [0, 1, 2, 3];
 const TIER_FILTERS = ['all', 6, 5, 4, 3, 2, 1];
-const FACING_BTNS = Object.freeze([
-  ['LEFT', '←', 'Face left'],
-  ['UP', '↑', 'Face up'],
-  ['DOWN', '↓', 'Face down'],
-  ['RIGHT', '→', 'Face right'],
+const PAL_WIDTH_KEY = 'sp.dev.sandbox.palW';
+const CUSTOM_CLASS_GROUPS = Object.freeze([
+  ['PIONEER', 'Vanguard'],
+  ['WARRIOR', 'Guard'],
+  ['TANK', 'Defender'],
+  ['SNIPER', 'Sniper'],
+  ['CASTER', 'Caster'],
+  ['MEDIC', 'Medic'],
+  ['SUPPORT', 'Supporter'],
+  ['SPECIAL', 'Specialist'],
 ]);
+const DPAD_CELLS = Object.freeze([
+  [null, 'UP', null],
+  ['LEFT', 'CENTER', 'RIGHT'],
+  [null, 'DOWN', null],
+]);
+const FACING_META = Object.freeze({
+  UP: ['↑', 'Face up'],
+  LEFT: ['←', 'Face left'],
+  RIGHT: ['→', 'Face right'],
+  DOWN: ['↓', 'Face down'],
+});
 
 
 const matches = (q, ...texts) => !q || texts.some((s) => String(s || '').toLowerCase().includes(q));
@@ -163,36 +179,87 @@ function DraggableDetail({ resetKey, resetToken, children }) {
   return html`<div ref=${wrapRef} class=${cls} style=${style}>${children}</div>`;
 }
 
-/** Icon groups filtered by `q`: `groups` [{ key, title, icon?, bondId?, isCore?, entries: [{ key, label, sub?, thumb }] }]. */
-function IconGroups({ groups, q, onPick, onDeployBond = null, placedMap = null }) {
+/** Icon groups filtered by `q`: `groups` [{ key, title, icon?, bondId?, isCore?, isCustom?, entries: [{ key, label, sub?, thumb }] }]. */
+function IconGroups({ groups, q, onPick, onRemovePick = null, onDragStart = null, onDeployBond = null, placedMap = null, isOp = false }) {
+  const suppressedRef = useRef(false);
+
+  const handlePointerDown = (e, ev) => {
+    if (!isOp || !onDragStart || ev.button !== 0) return;
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    let started = false;
+    let ctrl = null;
+    const move = (mv) => {
+      if (!started) {
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 7) return;
+        started = true;
+        suppressedRef.current = true;
+        ctrl = onDragStart(e, mv) || null;
+      }
+      ctrl?.move?.(mv);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      if (started) setTimeout(() => { suppressedRef.current = false; }, 50);
+    };
+    const up = (upEv) => {
+      cleanup();
+      if (started) ctrl?.end?.(upEv, false);
+    };
+    const cancel = (cEv) => {
+      cleanup();
+      if (started) ctrl?.end?.(cEv, true);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+  };
+
   return groups.length ? groups.map((g) => html`<div class="sbp__group" key=${g.key}>
     <h3>
-      ${g.icon ? html`<img src=${g.icon} alt="" />` : null}
+      ${g.icon ? html`<img src=${g.icon} alt="" class=${g.isCustom ? 'sbp__group-prof' : ''} />` : null}
       <span>${g.title}</span>
       <small>${g.entries.length}</small>
       ${g.bondId && g.isCore && onDeployBond ? html`<button type="button" class="sbp__deploy-bond"
         onClick=${(ev) => { ev.stopPropagation(); onDeployBond(g.bondId); }}>+ Deploy Bond</button>` : null}
     </h3>
     <div class="sbp__grid">${g.entries.map((e) => {
-      const status = placedMap?.get?.(e.pick?.charId || e.pick?.chess?.baseId || e.pick?.id || '') || null;
-      return html`<button type="button" class=${`sbp__cell${status ? ' is-placed' : ''}`} key=${e.key}
-          title=${e.sub ? `${e.label} · ${e.sub}` : e.label}
-          aria-label=${e.sub ? `${e.label} · ${e.sub}` : e.label} onClick=${() => onPick(e)}>
-        ${status ? html`<span class="sbp__cell-badge">${status}</span>` : null}
+      const st = placedMap?.get?.(e.pick?.charId || e.pick?.chess?.baseId || e.pick?.id || '') || null;
+      const badgeText = typeof st === 'string' ? st : st?.label || null;
+      const tip = `${e.sub ? `${e.label} · ${e.sub}` : e.label}${isOp ? ' · Click: place · Drag: board tile · Right-click: remove' : ''}`;
+      return html`<button type="button" class=${`sbp__cell${badgeText ? ' is-placed' : ''}`} key=${e.key}
+          title=${tip}
+          aria-label=${e.sub ? `${e.label} · ${e.sub}` : e.label}
+          onPointerDown=${(ev) => handlePointerDown(e, ev)}
+          onContextMenu=${onRemovePick ? (ev) => { ev.preventDefault(); onRemovePick(e); } : undefined}
+          onClick=${() => { if (suppressedRef.current) return; onPick(e); }}>
+        ${badgeText ? html`<span class="sbp__cell-badge">${badgeText}</span>` : null}
         ${e.thumb}<span>${e.label}</span>${e.sub ? html`<small>${e.sub}</small>` : null}
       </button>`;
     })}</div>
   </div>`) : html`<p class="sbp__hint">Nothing matches "${q}".</p>`;
 }
 
-/** Upgraded modal picker supporting dense multi-column Operator Palette and Item Grid with filters & multi-pick. */
+/** Non-modal resizable drawer picker supporting Operator Palette (left, drag-to-board, LIFO right-click) & Item Grid. */
 function IconGrid({ picker, onPick, onClose }) {
-  const { title, hint, groups, placeholder, kind, opForm, opMode, keepOpen, onFormChange, onModeChange, onKeepChange, onDeployBond, placedMap, rawItems } = picker;
+  const {
+    title, hint, groups, placeholder, kind, opForm, opMode, keepOpen,
+    onFormChange, onModeChange, onKeepChange, onDeployBond, onRemovePick, onDragStart,
+    placedMap, rawItems,
+  } = picker;
   const [q, setQ] = useState('');
   const [tier, setTier] = useState('all');
   const [customOnly, setCustomOnly] = useState(false);
   const [flat, setFlat] = useState(false);
   const [itemForm, setItemForm] = useState('all');
+  const [palW, setPalW] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(PAL_WIDTH_KEY));
+      return Number.isFinite(saved) && saved >= 380 ? saved : null;
+    } catch { return null; }
+  });
 
   const isOp = kind === 'op';
   const shownGroups = isOp
@@ -208,8 +275,34 @@ function IconGrid({ picker, onPick, onClose }) {
         .filter((g) => g.entries.length);
     })();
 
-  return html`<div class="sbp-back" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <section class="sbp brackets" role="dialog" aria-label=${title}>
+  const startResize = (ev) => {
+    if (ev.button !== 0) return;
+    const panel = ev.currentTarget.closest('.sbp');
+    if (!panel) return;
+    const startX = ev.clientX;
+    const startW = panel.getBoundingClientRect().width;
+    let latestW = startW;
+    const onMove = (mv) => {
+      latestW = Math.round(Math.max(380, Math.min(window.innerWidth * 0.72, startW + (mv.clientX - startX))));
+      setPalW(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try { localStorage.setItem(PAL_WIDTH_KEY, String(latestW)); } catch { /* ignore */ }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    ev.preventDefault();
+  };
+
+  const drawerCls = `sbp brackets ${isOp ? 'sbp--op' : 'sbp--item'}`;
+  const drawerStyle = isOp && palW ? `width:${palW}px` : undefined;
+
+  return html`<div class="sbp-back sbp-back--nonmodal">
+    <section class=${drawerCls} style=${drawerStyle} role="dialog" aria-label=${title}>
       <header class="sbp__head">
         <h2>${title}</h2>
         <input type="search" placeholder=${placeholder} value=${q} onInput=${(e) => setQ(e.currentTarget.value)} aria-label="Filter" autofocus />
@@ -232,7 +325,7 @@ function IconGrid({ picker, onPick, onClose }) {
           <input type="checkbox" checked=${!!keepOpen} onChange=${(e) => onKeepChange?.(e.currentTarget.checked)} />
           <span>${isOp ? 'Keep open (Multi-Pick)' : 'Keep open'}</span>
         </label>
-        <button type="button" onClick=${onClose}>${keepOpen ? 'Done' : 'Close'}</button>
+        <button type="button" class="sbp__close" onClick=${onClose}>${keepOpen ? 'Done' : 'Close'}</button>
       </header>
       <div class="sbp__ctrl-bar">
         ${TIER_FILTERS.map((tf) => html`<button type="button" key=${String(tf)} class="sbp__chip"
@@ -242,38 +335,80 @@ function IconGrid({ picker, onPick, onClose }) {
           <button type="button" class="sbp__chip" aria-pressed=${String(customOnly)}
             onClick=${() => setCustomOnly((v) => !v)}>Custom Squad</button>
           <div class="sbp__seg" style="margin-left:auto" role="group" aria-label="Grouping">
-            <button type="button" aria-pressed=${String(!flat)} onClick=${() => setFlat(false)}>By Bond</button>
+            <button type="button" aria-pressed=${String(!flat)} onClick=${() => setFlat(false)}>${customOnly ? 'By Class' : 'By Bond'}</button>
             <button type="button" aria-pressed=${String(flat)} onClick=${() => setFlat(true)}>Flat Grid</button>
           </div>
         ` : null}
       </div>
       ${hint ? html`<p class="sbp__hint">${hint}</p>` : null}
       <div class="sbp__body">
-        <${IconGroups} groups=${shownGroups} q=${q} onPick=${onPick} onDeployBond=${onDeployBond} placedMap=${placedMap} />
+        <${IconGroups} groups=${shownGroups} q=${q} onPick=${onPick} onRemovePick=${onRemovePick} onDragStart=${onDragStart} onDeployBond=${onDeployBond} placedMap=${placedMap} isOp=${isOp} />
       </div>
+      ${isOp ? html`<div class="sbp__resizer" title="Drag to resize palette width" onPointerDown=${startResize}></div>` : null}
     </section>
   </div>`;
 }
 
 /**
  * Operator groups by bond for OpPicker. `pool` = the sandbox picker's entries ({ chess } | { charId, tiers, rec }), each
- * with its `label`; a chess sits in every bond it carries; Custom Squad picks get their own group.
+ * with its `label`; a chess sits in every bond it carries; Custom Squad picks are grouped by Arknights class.
  */
 export function operatorGroups(pool, bondIds) {
   const m = data.get('assets');
   const name = (id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id;
   const core = bondIds.filter((id) => data.lookup('bonds', id)?.isCore);
   const order = [...core, ...bondIds.filter((id) => !core.includes(id))];
-  const entry = (p) => ({ key: p.label, label: p.name, sub: p.chess ? `T${p.chess.tier}` : `Custom T${p.tiers.join('/')}`, pick: p,
-    thumb: html`<${UnitThumb} kind="chess" id=${p.chess?.chessId} rec=${p.chess ? null : p.rec} size="sm" />` });
+  const entry = (p) => ({
+    key: p.label,
+    label: p.name,
+    sub: p.chess ? `T${p.chess.tier}` : `Custom T${p.tiers.join('/')}`,
+    pick: p,
+    thumb: html`<${UnitThumb} kind="chess" id=${p.chess?.chessId} rec=${p.chess ? null : p.rec} size="sm" />`,
+  });
   const normal = pool.filter((p) => p.chess && !p.chess.isGolden).sort((a, b) => a.chess.tier - b.chess.tier || a.name.localeCompare(b.name));
   const groups = order.map((id) => ({
-    key: id, bondId: id, isCore: core.includes(id),
-    title: `${name(id)}${core.includes(id) ? '' : ' (bond)'}`, icon: bondIconUrl(m, id),
+    key: id,
+    bondId: id,
+    isCore: core.includes(id),
+    title: `${name(id)}${core.includes(id) ? '' : ' (bond)'}`,
+    icon: bondIconUrl(m, id),
     entries: normal.filter((p) => p.chess.bonds?.includes(id)).map(entry),
   })).filter((g) => g.entries.length);
+
   const diy = pool.filter((p) => !p.chess);
-  if (diy.length) groups.push({ key: 'diy', title: 'Custom Squad picks', entries: diy.map(entry) });
+  if (diy.length) {
+    const byProf = new Map();
+    for (const p of diy) {
+      const prof = String(p.rec?.profession || 'OTHER').toUpperCase();
+      if (!byProf.has(prof)) byProf.set(prof, []);
+      byProf.get(prof).push(p);
+    }
+    for (const [prof, title] of CUSTOM_CLASS_GROUPS) {
+      const list = byProf.get(prof);
+      if (!list?.length) continue;
+      list.sort((a, b) => (b.tiers?.[b.tiers.length - 1] || 0) - (a.tiers?.[a.tiers.length - 1] || 0) || a.name.localeCompare(b.name));
+      groups.push({
+        key: `diy_${prof.toLowerCase()}`,
+        bondId: null,
+        isCore: false,
+        isCustom: true,
+        title: `Custom · ${title}`,
+        icon: profIconUrl(m, prof) || null,
+        entries: list.map(entry),
+      });
+      byProf.delete(prof);
+    }
+    for (const [prof, list] of byProf) {
+      groups.push({
+        key: `diy_${prof.toLowerCase()}`,
+        bondId: null,
+        isCore: false,
+        isCustom: true,
+        title: `Custom · ${prof}`,
+        entries: list.map(entry),
+      });
+    }
+  }
   return groups;
 }
 
@@ -299,18 +434,46 @@ export const METER_TABS = Object.freeze([['dmg', 'Damage', 'damage dealt'], ['he
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
 
 /**
- * The battle meter: per unit of the own side, the sim's own counters (unit.stats dmg / heal / taken; a summon counts for
- * its operator) and the stacks it gained, bars most first, the match's .dmg__ bar styles.
+ * Floating draggable battle meter: per own unit damage, healing, taken and stacks gained,
+ * detached from #right-dock so combat inspection stays clean.
  */
-function Meter({ m, tab, onTab, onClose, bondName }) {
+function Meter({ m, tab, onTab, onClose, bondName, resetToken = 0 }) {
+  const ref = useRef(null);
+  const [dragPos, setDragPos] = useState(null);
+  useEffect(() => { setDragPos(null); }, [resetToken]);
+
+  const onHeadDown = (e) => {
+    if (e.button !== 0 || e.target.closest?.('button, input, select, a')) return;
+    const box = ref.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    const dx = e.clientX - rect.left;
+    const dy = e.clientY - rect.top;
+    const move = (ev) => setDragPos({
+      left: Math.round(Math.max(0, Math.min(window.innerWidth - Math.min(rect.width, window.innerWidth), ev.clientX - dx))),
+      top: Math.round(Math.max(0, Math.min(window.innerHeight - 40, ev.clientY - dy))),
+    });
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    e.preventDefault();
+  };
+
   const [, label, totalLabel] = METER_TABS.find(([k]) => k === tab) || METER_TABS[0];
   const bondsText = (b) => Object.entries(b || {}).map(([id, n]) => `${bondName(id)} +${n}`).join(', ');
   const rows = m.rows.filter((r) => r[tab] > 0).sort((a, b) => b[tab] - a[tab] || (a.key < b.key ? -1 : 1));
   const other = tab === 'stacks' ? m.other.filter((r) => r.stacks > 0).sort((a, b) => b.stacks - a.stacks) : [];
   const max = [...rows, ...other].reduce((x, r) => Math.max(x, r[tab]), 0);
   const bar = (v) => html`<span class="dmg__track" aria-hidden="true"><span class="dmg__bar" style=${`width:${max > 0 ? (v / max) * 100 : 0}%`}></span></span>`;
-  return html`<section class="sb-meter brackets" aria-label="Battle meter">
-    <header class="sb-meter__head">
+  const style = dragPos ? `left:${dragPos.left}px;top:${dragPos.top}px;right:auto` : undefined;
+  return html`<section ref=${ref} class=${`sb-meter sb-meter--float brackets${dragPos ? ' is-dragged' : ''}`} style=${style} aria-label="Battle meter">
+    <header class="sb-meter__head sb-grip" title="Drag to move · double-click to reset position" onPointerDown=${onHeadDown} onDblClick=${() => setDragPos(null)}>
+      <span class="sb-grip__dots" aria-hidden="true">⠿</span>
       <b>Battle meter</b><small>${m.title}</small>
       <button type="button" class="sb-meter__x" aria-label="Hide the battle meter" onClick=${onClose}>✕</button>
     </header>
@@ -402,22 +565,32 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
   } catch (e) { console.warn('[sandbox] card', e); }
 
   const headBlock = blocks.find((b) => b?.key === 'head') || null;
-  const infoBlocks = blocks.filter((b) => b && b.key !== 'head');
+  const infoBlocks = blocks.filter((b) => b && b.key !== 'head' && b.key !== 'equip');
+
+  const dpadCell = (dirKey, idx) => {
+    if (!dirKey) return html`<span key=${`pad-${idx}`} class="sbc__dpad-gap" aria-hidden="true"></span>`;
+    if (dirKey === 'CENTER') return html`<span key="pad-c" class="sbc__dpad-dot" aria-hidden="true">●</span>`;
+    const [glyph, tip] = FACING_META[dirKey];
+    return html`<button type="button" key=${dirKey}
+      class=${`sbc__dir${d.dir === dirKey ? ' is-on' : ''}`}
+      aria-pressed=${String(d.dir === dirKey)} title=${tip} onClick=${() => on.dir?.(dirKey)}>${glyph}</button>`;
+  };
 
   const quickBar = html`<div key="sb-qhead" class="sbc__qhead">
-    <div class="sbc__seg" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
-      aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
-    ${d.onBoard ? html`<div class="sbc__dirs" role="group" aria-label="Facing direction">
-      ${FACING_BTNS.map(([dirKey, glyph, tip]) => html`<button type="button" key=${dirKey}
-        class=${`sbc__dir${d.dir === dirKey ? ' is-on' : ''}`}
-        aria-pressed=${String(d.dir === dirKey)} title=${tip} onClick=${() => on.dir?.(dirKey)}>${glyph}</button>`)}
-    </div>` : html`<span class="dstat__k">${d.where}</span>`}
-    <div class="sbc__row">
-      ${d.canPinRange ? html`<button type="button" class=${`sbc__btn${d.rangePinned ? ' is-on' : ''}`} aria-pressed=${String(!!d.rangePinned)}
-        data-testid="sb-pin-range" title="Pin skill range overlay" onClick=${on.pinRange}>${d.rangePinned ? 'Pinned' : 'Range'}</button>` : null}
-      ${d.onBoard && on.retreat ? html`<button type="button" class="sbc__btn" title="Return to bench" onClick=${on.retreat}>Retreat</button>` : null}
-      ${on.remove ? html`<button type="button" class="sbc__btn" title="Remove unit" onClick=${on.remove}>Remove</button>` : null}
+    <div class="sbc__qleft">
+      <div class="sbc__seg sbc__seg--fill" role="group" aria-label="Form">${d.forms.map((f) => html`<button type="button" key=${f.key} class=${`sbc__btn${f.on ? ' is-on' : ''}`}
+        aria-pressed=${String(f.on)} disabled=${f.disabled} onClick=${() => on.form(f.key)}>${f.label}</button>`)}</div>
+      <div class="sbc__qacts">
+        ${d.canPinRange ? html`<button type="button" class=${`sbc__btn${d.rangePinned ? ' is-on' : ''}`} aria-pressed=${String(!!d.rangePinned)}
+          data-testid="sb-pin-range" title="Pin skill range overlay" onClick=${on.pinRange}>${d.rangePinned ? 'Pinned' : 'Range'}</button>` : null}
+        ${d.onBoard && on.retreat ? html`<button type="button" class="sbc__btn" title="Return to bench" onClick=${on.retreat}>Retreat</button>` : null}
+        ${!d.onBoard ? html`<span class="dstat__k">${d.where}</span>` : null}
+        ${on.remove ? html`<button type="button" class="sbc__btn sbc__btn--danger" title="Remove unit" onClick=${on.remove}>Remove</button>` : null}
+      </div>
     </div>
+    ${d.onBoard ? html`<div class="sbc__dpad" role="group" aria-label="Facing direction">
+      ${DPAD_CELLS.flat().map((cell, i) => dpadCell(cell, i))}
+    </div>` : null}
   </div>`;
 
   const skillSec = html`<${SbSection} key="sb-skill" title="Skill & Starting SP" testid="sb-skill">
@@ -457,7 +630,7 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
   const overridesFold = html`<details key="sb-cheats" class="sbc__fold">
     <summary><span>Overrides & Match Cheats</span><small>${cheatChip}</small></summary>
     <div class="sbc__fold-body">
-      <div class="sbc__row"><span class="dstat__k">Skill Hold</span><${HoldControls} hold=${d.hold} onHold=${on.hold} btn="sbc__btn" /></div>
+      <div class="sbc__row"><${HoldControls} hold=${d.hold} onHold=${on.hold} btn="sbc__btn" /></div>
       <div class="sbc__row">
         <span class="dstat__k">Potential</span>
         <div class="sbc__seg" role="group" aria-label="Potential">${POT_VALUES.map((p) => html`<button type="button" key=${p}
@@ -524,27 +697,26 @@ export function UnitCard({ d, card, on, docked = true, resetToken = 0 }) {
 }
 
 /**
- * Live Battle unit view mounted in the Right Dock: promotes Skill Hold controls cleanly above DetailPanel
- * (replacing the old #bar-unit row on the bottom transport bar).
+ * Live Battle unit view mounted in the Right Dock: keeps unit header/stats cleanly at top and
+ * docks live skill/cheat overrides as a sleek sticky bottom footer bar.
  */
 function BattleUnitView({ detail, snapHp, live, loadout, bonds, offBonds, holdEntry, onHold, onClose, onBond }) {
   return html`<div class="sb-battle-unit">
-    ${holdEntry ? html`<section class="dsec sbc" style="margin:6px 10px 0">
-      <h4 class="dsec__title">Skill Hold & Cheats<${MicroLabel}>LIVE<//></h4>
-      <${HoldControls} hold=${{ cast: holdEntry.cast || null, infSp: !!holdEntry.infSp, infDur: !!holdEntry.infDur, infHp: !!holdEntry.infHp }}
-        onHold=${onHold} btn="sbc__btn" />
-    </section>` : null}
     <${DetailPanel} detail=${detail} snapHp=${snapHp} editable=${false} onClose=${onClose} onSell=${() => {}}
       onDestroy=${() => {}} bonds=${bonds} offBonds=${offBonds} side="right" live=${live} loadout=${loadout || null} voice=${true} onBond=${onBond} />
+    ${holdEntry ? html`<footer class="sb-battle-hold" aria-label="Combat Overrides">
+      <${HoldControls} hold=${{ cast: holdEntry.cast || null, infSp: !!holdEntry.infSp, infDur: !!holdEntry.infDur, infHp: !!holdEntry.infHp }}
+        onHold=${onHold} btn="sbc__btn" />
+    </footer>` : null}
   </div>`;
 }
 
 /**
- * Render all Sandbox overlays across `#sb-ui` (strip, plates, modals), `#sb-right-unit` (Prep UnitCard or Battle
- * live view), and `#sb-right-meter` (docked Battle Meter).
+ * Render all Sandbox overlays across `#sb-ui` (strip, plates, modals, floating Battle Meter)
+ * and `#sb-right-unit` (Prep UnitCard or Battle live view).
  */
 export function renderOverlay(host, s, extraHosts = {}) {
-  const { rightUnitHost = null, rightMeterHost = null } = extraHosts;
+  const { rightUnitHost = null } = extraHosts;
   const entry = s.bondOpen ? s.bonds.find((b) => b.bondId === s.bondOpen) || null : null;
   const showStrip = !s.hideEmptyStrip || s.bonds.length > 0;
 
@@ -564,8 +736,9 @@ export function renderOverlay(host, s, extraHosts = {}) {
       <${BattleUnitView} detail=${s.detail} snapHp=${s.snapHp} live=${s.live} loadout=${s.loadout} bonds=${s.bonds} offBonds=${s.offBonds}
         holdEntry=${s.battleHold} onHold=${s.on.battleHold} onClose=${s.on.closeDetail} onBond=${s.on.openBond} />
     <//>` : null}
-    ${!rightMeterHost && s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
-      bondName=${(id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id} />` : null}
+    ${s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
+      bondName=${(id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id}
+      resetToken=${s.panelResetToken || 0} />` : null}
     ${s.picker ? html`<${IconGrid} picker=${s.picker} onPick=${s.on.pick} onClose=${s.on.closePicker} />` : null}
     ${!rightUnitHost && s.drawer ? html`<${UnitCard} d=${s.drawer} docked=${false} card=${{ detail: s.unitDetail, loadout: s.loadout || null, bonds: s.bonds, offBonds: s.offBonds }} on=${s.drawerOn} resetToken=${s.panelResetToken || 0} />` : null}
     ${s.plates ? html`<${PiecePlates} ...${s.plates} onRetreat=${s.on.retreat} onRemove=${s.on.remove} />` : null}
@@ -578,10 +751,5 @@ export function renderOverlay(host, s, extraHosts = {}) {
         : s.detail ? html`<${BattleUnitView} detail=${s.detail} snapHp=${s.snapHp} live=${s.live} loadout=${s.loadout} bonds=${s.bonds} offBonds=${s.offBonds}
             holdEntry=${s.battleHold} onHold=${s.on.battleHold} onClose=${s.on.closeDetail} onBond=${s.on.openBond} />` : null}
     `, rightUnitHost);
-  }
-
-  if (rightMeterHost) {
-    render(s.meter ? html`<${Meter} m=${s.meter} tab=${s.meterTab} onTab=${s.on.meterTab} onClose=${s.on.closeMeter}
-      bondName=${(id) => data.lookup('bonds', id)?.appellation || data.lookup('bonds', id)?.name || id} />` : null, rightMeterHost);
   }
 }

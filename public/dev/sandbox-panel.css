@@ -5,7 +5,11 @@
    ========================================================================================== */
 
 #panel.sb {
-  grid-area: left;
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 16;
   width: calc(336px * var(--sb-zoom));
   height: 100vh;
   max-height: 100vh;
@@ -48,9 +52,9 @@
 
 /* Restore button inside .sb-center when Left or Right dock is hidden */
 .sb-restore {
-  position: absolute;
+  position: fixed;
   top: 10px;
-  z-index: 12;
+  z-index: 17;
   padding: 5px 10px;
   font: 700 11.5px/1.2 var(--font-mono);
   color: var(--mint-400);
@@ -118,13 +122,53 @@
   background: rgba(24, 31, 28, 0.85);
 }
 
-/* ---- Segmented Workbench Tabs (4 clean tabs) ------------------------------------------- */
+/* ---- Segmented Workbench Tabs (3 clean tabs) + Match Launcher ------------------------- */
 .sb-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   background: rgba(14, 19, 17, 0.86);
   border-bottom: 1px solid var(--line);
+}
+
+.sb-match-launch {
+  flex: none;
+  padding: 6px 10px;
+  background: rgba(12, 18, 16, 0.94);
+  border-bottom: 1px solid var(--line);
+}
+#panel .sb-match-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 4px 8px;
+  background: rgba(20, 29, 25, 0.9);
+  border: 1px solid rgba(78, 216, 175, 0.35);
+  border-radius: 3px;
+  text-align: left;
+}
+#panel .sb-match-btn:hover {
+  border-color: var(--mint-500);
+  background: rgba(78, 216, 175, 0.1);
+}
+.sb-match-btn__title {
+  font: 700 11px/1 var(--font-mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--mint-400);
+  flex: none;
+}
+.sb-match-btn__sum {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-lo);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
 }
 
 #panel .sb-tab {
@@ -680,9 +724,13 @@
 }
 .sb-subblock { display: grid; gap: 6px; }
 
-/* ---- Right Dock (Unit + Inspector + Battle Meter) -------------------------------------- */
+/* ---- Right Dock (Unit + Inspector overlay rail) ---------------------------------------- */
 .sb-right-dock {
-  grid-area: right;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 16;
   width: calc(372px * var(--sb-zoom));
   height: 100vh;
   max-height: 100vh;
@@ -699,6 +747,7 @@
   position: fixed;
   top: 12px;
   right: 12px;
+  bottom: auto;
   width: calc(388px * var(--sb-zoom));
   height: calc(100vh - 96px);
   max-height: calc(100vh - 24px);
@@ -737,7 +786,10 @@
 .sb-right-unit {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
 }
 .sb-right-insp {
   flex: 1;
@@ -765,12 +817,123 @@
   box-shadow: none;
   animation: none;
 }
-#sb-right-unit .sb-ucard > .dpanel__close { display: none; }
+#right-dock .dpanel__close,
+#sb-right-unit .sb-ucard > .dpanel__close {
+  display: none !important;
+}
 #sb-right-unit .dpanel__scroll {
   max-height: none;
   overflow: visible;
   padding: 8px 10px 12px;
 }
+/* Compact Right Dock Unit Header (#4) — eliminates portrait dead space & dark-on-dark icons */
+#right-dock .dhead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+#right-dock .dhead__art {
+  width: 68px;
+  height: 92px;
+  flex: none;
+}
+#right-dock .dhead__icon {
+  width: 64px;
+  height: 64px;
+  flex: none;
+}
+#right-dock .dhead__en {
+  display: none;
+}
+#right-dock .dhead__name {
+  font-size: 16px;
+  line-height: 1.2;
+  margin: 1px 0;
+}
+#right-dock .dhead__class {
+  font-size: 11.5px;
+  gap: 5px;
+}
+#right-dock .dhead__prof {
+  width: 15px;
+  height: 15px;
+  filter: brightness(0) invert(1) opacity(0.86);
+}
+#right-dock .dhead__sub {
+  width: 15px;
+  height: 15px;
+}
+#right-dock .dbonds--top {
+  margin-top: 3px;
+  gap: 4px;
+}
+#right-dock .dbonds--top .dbond {
+  font-size: 11px;
+  padding: 2px 6px 2px 3px;
+}
+#right-dock .dbond__icon {
+  width: 15px;
+  height: 15px;
+}
+/* Stack 4x2 Stats above horizontal Attack Range in Right Dock (#6) */
+#right-dock .dstats-wrap {
+  flex-direction: column;
+  gap: 6px;
+}
+#right-dock .dstat {
+  padding: 4px 6px;
+}
+#right-dock .dstat__k {
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#right-dock .dstat__v {
+  font-size: 14px;
+}
+#right-dock .drange {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  gap: 8px;
+}
+#right-dock .drange__btn.is-on {
+  color: #08110e !important;
+  font-weight: 700;
+}
+#right-dock .dsec__title {
+  font-size: 13px;
+  margin-top: 8px;
+}
+#right-dock .dtext {
+  font-size: 12px;
+  line-height: 1.45;
+}
+#right-dock .dskill__name {
+  font-size: 13.5px;
+}
+/* Battle Unit View & sticky bottom Combat Overrides toolbar (#21) */
+.sb-battle-unit {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.sb-battle-unit > .dpanel {
+  flex: 1 0 auto;
+}
+.sb-battle-hold {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  padding: 7px 10px;
+  background: rgba(11, 16, 14, 0.97);
+  border-top: 1px solid var(--line-2);
+}
+
 #sb-inspector-host .sbi-card {
   position: static;
   width: 100%;
@@ -787,54 +950,88 @@
 }
 #sb-inspector-host .sbi-head { display: none; }
 
-/* Docked Battle Meter at bottom of Right Dock */
-.sb-right-meter {
-  flex: none;
-}
-#sb-right-meter .sb-meter {
-  position: static;
-  width: 100%;
-  max-height: 34vh;
+/* Floating Draggable Battle Meter (#23) */
+.sb-meter--float {
+  position: fixed;
+  top: 56px;
+  right: calc(var(--sb-right-w, 0px) + 14px);
+  width: 320px;
+  max-height: calc(100vh - 140px);
   overflow: auto;
-  padding: 8px 10px;
-  border: 0;
-  border-top: 1px solid var(--line-2);
-  background: rgba(9, 13, 12, 0.96);
-  box-shadow: none;
+  z-index: 15;
+  padding: 9px 11px;
+  border: 1px solid var(--line-2);
+  background: rgba(9, 13, 12, 0.95);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  color: var(--text-md);
+  font: 12px/1.35 var(--font-cjk);
+  --bk-l: 9px;
 }
-.sb-meter__head { display: flex; align-items: baseline; gap: 8px; }
-.sb-meter__head b { color: var(--text-hi); }
-.sb-meter__head small { flex: 1; color: var(--text-lo); }
-.sb-meter button { font: 12px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 7px; cursor: pointer; }
+.sb-meter__head { display: flex; align-items: center; gap: 6px; }
+.sb-meter__head b { color: var(--text-hi); font-size: 12.5px; }
+.sb-meter__head small { flex: 1; min-width: 0; color: var(--text-lo); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-meter button { font: 11.5px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 7px; cursor: pointer; }
 .sb-meter__tabs { display: flex; gap: 4px; margin: 6px 0; }
 .sb-meter__tabs button[aria-selected="true"] { border-color: var(--mint-500); color: var(--mint-400); }
 .sb-meter__total { display: flex; justify-content: space-between; color: var(--text-lo); margin-bottom: 4px; }
 .sb-meter__total b { color: var(--text-hi); }
-.sb-meter .dmg__row { font-size: 12px; grid-template-columns: auto 110px 1fr auto; }
+.sb-meter .dmg__row { font-size: 11.5px; grid-template-columns: auto 105px 1fr auto; }
 .sb-meter .dmg__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-meter__glyph { width: .34rem; text-align: center; color: var(--mint-400); }
-.sb-meter__empty, .sb-meter__bonds { margin: 6px 0 0; color: var(--text-lo); font-size: 11.5px; }
+.sb-meter__empty, .sb-meter__bonds { margin: 6px 0 0; color: var(--text-lo); font-size: 11px; }
 
-/* ---- Unit Panel Quick Bar, Facing Buttons, Clickable Equip Slots & Folds ------------- */
+/* ---- Unit Panel 2-Zone Quick Bar, 3x3 D-Pad, Equip Slots & Folds --------------------- */
 .sbc__qhead {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   padding: 6px 8px;
   margin-bottom: 6px;
   background: rgba(16, 24, 21, 0.82);
   border: 1px solid var(--line);
   border-radius: 3px;
 }
-.sbc__dirs {
-  display: inline-flex;
+.sbc__qleft {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.sbc__seg--fill {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.sbc__qacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 4px;
+}
+.sbc__qacts .sbc__btn {
+  text-align: center;
+  border-left: 1px solid var(--line);
+  padding: 3px 4px;
+}
+.sbc__btn--danger:hover {
+  border-color: var(--red);
+  color: var(--red);
+}
+.sbc__dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 24px);
+  grid-template-rows: repeat(3, 22px);
   gap: 2px;
+  align-items: center;
+  justify-items: center;
+}
+.sbc__dpad-dot {
+  font-size: 7px;
+  color: var(--line-3);
+  line-height: 1;
 }
 .sbc__dir {
-  min-width: 24px;
-  min-height: 24px;
-  padding: 2px 5px;
+  width: 24px;
+  height: 22px;
+  padding: 0;
   font: 700 12px/1 var(--font-mono);
   background: var(--bg-1);
   border: 1px solid var(--line-2);
@@ -844,7 +1041,7 @@
 .sbc__dir.is-on {
   background: var(--mint-500);
   border-color: var(--mint-500);
-  color: var(--text-on-mint);
+  color: #08110e;
 }
 .sbc__slots {
   display: grid;
@@ -1031,4 +1228,343 @@
   color: var(--text-hi);
   margin-left: auto;
   cursor: pointer;
+}
+
+/* ---- Non-Modal Resizable Operator Palette & Item Drawer (#14) ------------------------- */
+.sbp-back.sbp-back--nonmodal {
+  position: fixed;
+  inset: 0;
+  z-index: 26;
+  background: transparent;
+  pointer-events: none;
+  display: block;
+}
+.sbp.sbp--op {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  bottom: 58px;
+  width: clamp(480px, 34vw, 640px);
+  max-width: calc(100vw - 24px);
+  height: auto;
+  pointer-events: auto;
+}
+.sbp.sbp--item {
+  position: fixed;
+  top: 8px;
+  right: calc(var(--sb-right-w, 0px) + 12px);
+  bottom: 58px;
+  width: clamp(420px, 30vw, 560px);
+  max-width: calc(100vw - 24px);
+  height: auto;
+  pointer-events: auto;
+}
+.sbp__resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 4;
+}
+.sbp__resizer:hover {
+  background: rgba(78, 216, 175, 0.25);
+}
+.sbp__group h3 img.sbp__group-prof {
+  opacity: 0.92;
+}
+.sb-pal-ghost {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  z-index: 60;
+  pointer-events: none;
+  padding: 4px;
+  background: rgba(11, 16, 14, 0.92);
+  border: 1px solid var(--mint-500);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+}
+
+/* ---- Deploy 1-Line Row, Wave Spawn Thumbnails, Unite Switcher & Banner --------------- */
+.sb-row3--deploy,
+.sb-row3--leak {
+  grid-template-columns: 1fr auto auto !important;
+  align-items: end;
+}
+.sb-row3--deploy button,
+.sb-row3--leak button {
+  white-space: nowrap;
+}
+.sb-wave-list li {
+  grid-template-columns: 34px 1fr auto !important;
+  gap: 8px !important;
+}
+.sb-wave-list li img.sb-en-thumb {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+}
+.sb-board-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+#panel .sb-board-tabs button {
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bg-1);
+  color: var(--text-lo);
+  font-size: 11px;
+  padding: 4px 5px;
+  min-height: 27px;
+  white-space: nowrap;
+}
+#panel .sb-board-tabs button:last-child { border-right: 0; }
+#panel .sb-board-tabs button[aria-selected="true"] {
+  background: var(--mint-500);
+  color: #08110e;
+  font-weight: 700;
+}
+.sb-board-banner {
+  position: fixed;
+  top: 52px;
+  left: calc(var(--sb-left-w, 0px) + (100vw - var(--sb-left-w, 0px) - var(--sb-right-w, 0px)) / 2);
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  background: rgba(11, 16, 14, 0.94);
+  border: 1px solid var(--amber);
+  color: var(--text-hi);
+  font: 12px/1.2 var(--font-cjk);
+  --bk-l: 8px;
+}
+.sb-board-banner button {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--mint-500);
+  color: var(--mint-400);
+  cursor: pointer;
+}
+.sb-note-pill {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  background: rgba(246, 163, 41, 0.12);
+  border: 1px solid rgba(246, 163, 41, 0.45);
+  color: var(--amber);
+}
+.sb-keys-pop {
+  right: 14px;
+  width: 300px;
+}
+
+/* ---- Dedicated Tabbed Match Rules Window (#18) --------------------------------------- */
+.sb-modal-back {
+  position: fixed;
+  inset: 0;
+  z-index: 34;
+  background: rgba(0, 0, 0, 0.65);
+  display: grid;
+  place-items: center;
+}
+.sb-modal {
+  width: min(calc(920px * var(--sb-zoom)), calc(100vw - 40px));
+  height: min(calc(720px * var(--sb-zoom)), calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgba(11, 16, 14, 0.98);
+  border: 1px solid var(--mint-500);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
+}
+.sb-modal__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(14, 20, 18, 0.92);
+}
+.sb-modal__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-right: auto;
+  min-width: 0;
+}
+.sb-modal__title h2 {
+  margin: 0;
+  font: 700 13.5px/1.2 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mint-400);
+}
+.sb-modal__tabs {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.sb-modal__tabs button {
+  border: 0;
+  border-right: 1px solid var(--line);
+  min-height: 28px;
+  padding: 4px 10px;
+  background: var(--bg-1);
+  color: var(--text-lo);
+  font-size: 12px;
+}
+.sb-modal__tabs button:last-child { border-right: 0; }
+.sb-modal__tabs button[aria-selected="true"] {
+  background: var(--mint-500);
+  color: #08110e;
+  font-weight: 700;
+}
+.sb-modal__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+}
+.sb-mpane {
+  display: grid;
+  gap: 10px;
+}
+.sb-modal__strip,
+.sb-modal__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: rgba(16, 23, 20, 0.84);
+  border: 1px solid var(--line);
+}
+.sb-modal__filter input[type="search"] {
+  flex: 1;
+  min-width: 220px;
+}
+.sb-grid4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.sb-modal__two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.sb-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 8px;
+}
+.sb-mcard {
+  display: grid;
+  gap: 4px;
+  padding: 9px 10px;
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  text-align: left;
+  align-content: start;
+}
+.sb-mcard:hover { border-color: var(--mint-400); background: var(--bg-2); }
+.sb-mcard.is-on {
+  border-color: var(--mint-500);
+  background: rgba(78, 216, 175, 0.12);
+}
+.sb-mcard__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sb-mcard__head b {
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--text-hi);
+}
+.sb-mcard__tag {
+  font: 700 10px/1 var(--font-mono);
+  padding: 2px 5px;
+  border: 1px solid var(--line-2);
+  color: var(--mint-400);
+  text-transform: uppercase;
+}
+.sb-mcard p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-lo);
+}
+.sb-fx-active {
+  max-height: 140px;
+  overflow: auto;
+}
+.sb-risk-cat--wide {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 8px 16px;
+}
+/* Compact Bottom Bar spacing so Snapshot & Float never clip with both docks open */
+#bar .sb-body {
+  padding: 5px 8px;
+}
+#bar .sb-bar__row {
+  gap: 5px;
+}
+#bar .sb-bar__row .sb-go {
+  min-width: 102px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+#bar .sb-ctl button {
+  min-width: 28px;
+  padding: 3px 5px;
+  min-height: 26px;
+  font-size: 11.5px;
+}
+#bar .sb-bar__head-acts button {
+  padding: 3px 6px;
+  min-height: 26px;
+  font-size: 11.5px;
+}
+#bar .sb-bar__meta {
+  flex: 1 1 60px;
+  gap: 6px;
+}
+#bar #tick,
+#bar #perf {
+  font-size: 11px;
+}
+#right-dock.sb-right-dock {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 16;
+  background: rgba(11, 16, 14, 0.97);
+}
+#right-dock.sb-right-dock.is-floating {
+  right: 12px;
+  top: 12px;
+  bottom: auto;
+  z-index: 22;
+}
+#match-backdrop.sb-modal-back {
+  z-index: 34;
+}
+#match-modal.sb-modal {
+  z-index: 35;
+  background: rgba(11, 16, 14, 0.98);
 }

@@ -85,7 +85,7 @@ import { rangePreviewStore } from '../js/ui/rangePreview.js';
 import { settingsStore } from '../js/ui/settings.js';
 import { loadLangIndex, loadLangChain } from '../js/ui/lang.js';
 import { audio, installAudio, setOutfitVoiceResolver, setOutfitSfxResolver, combatTrackFor } from '../js/audio.js';
-import { setOutfitPicker } from '../js/ui/assetUrls.js';
+import { bondIconUrl, enemyIconUrl, bandIconUrl, setOutfitPicker } from '../js/ui/assetUrls.js';
 import { ruleLabel, riskText } from '../js/ui/lobbyRules.js';
 import { setLang, t } from '../../shared/i18n.js';
 import { VERSIONS, DEFAULT_VERSION, versionById } from '../../shared/versions.js';
@@ -93,8 +93,13 @@ import { officialBoundsOf } from '../../shared/plugins/officialBounds.js';
 import { loadBrowserSim } from '../js/battle/simLoader.js';
 import { meleeOnHighGround } from '../../shared/highGround.js';
 import { BOND_LAYER_CAP, GEO } from '../../shared/constants.js';
-import { isOutfitOf } from '../../shared/outfits.js';
+import { isOutfitOf, OUTFITS_PREF, cleanOutfits } from '../../shared/outfits.js';
 import { diySlotIds, diySlot, diyPool, diyRecord, isPrototypePick, lockedSelection } from '../../shared/diy.js';
+import { resolveLoadout } from '../../shared/protocol.js';
+import { LOADOUT_PREF, parseStored, parseStoredOps, parseStoredByChar, toStored, charKeyMap } from '../js/ui/loadoutModel.js';
+import { SKINS_PREF, parseStoredSkins } from '../js/ui/skins.js';
+import { readBackup } from '../js/ui/backupModel.js';
+import { loadPref, savePref } from '../js/store.js';
 import * as W from './sandbox-waves.js';
 import * as V from './sandbox-variants.js';
 import * as SM from './sandbox-match.js';
@@ -102,7 +107,6 @@ import { renderOverlay, operatorGroups, itemGroups } from './sandbox-ui.js';
 import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed, pickAutoPlaceTile } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
 import { createSandboxInspector } from './sandbox-inspector.js';
-import { bondIconUrl } from '../js/ui/assetUrls.js';
 
 const $ = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
@@ -137,7 +141,9 @@ function localFeed(speed) {
 const SKILL_KEY = 'sp.dev.sandbox.skills';
 /** The active left-panel workbench tab. */
 const TAB_KEY = 'sp.dev.sandbox.tab';
-const VALID_TABS = new Set(['squad', 'wave', 'match', 'replay']);
+const VALID_TABS = new Set(['squad', 'wave', 'replay']);
+/** Toggle key for auto-applying saved game loadouts/skins on placed operators. */
+const USE_LOADOUT_KEY = 'sp.dev.sandbox.useGameLoadout';
 /** The operators the last season switch left behind (named after the reload). */
 const SWITCH_KEY = 'sp.dev.sandbox.seasonSwitch';
 
@@ -298,17 +304,16 @@ async function main() {
   const syncStudioLayout = () => {
     const panelEl = $('panel');
     const rightEl = $('right-dock');
-    const { hasUnit, hasMeter, chip } = getRightContext();
-    const hasRightAny = hasUnit || hasMeter || inspectorOpen;
-    if (rightTab === 'inspector' && !inspectorOpen && (hasUnit || hasMeter)) rightTab = 'unit';
-    const showRight = !rightDismissed && hasRightAny;
+    const { hasUnit, chip } = getRightContext();
+    if (rightTab === 'inspector' && !inspectorOpen && hasUnit) rightTab = 'unit';
+    const hasRightAny = hasUnit || inspectorOpen;
+    const showRight = !rightDismissed && ((rightTab === 'unit' && hasUnit) || (rightTab === 'inspector' && inspectorOpen));
     if (rightEl) rightEl.hidden = !showRight;
     $('right-tab-unit')?.setAttribute('aria-selected', String(rightTab === 'unit'));
     $('right-tab-insp')?.setAttribute('aria-selected', String(rightTab === 'inspector'));
     if ($('sb-right-unit')) $('sb-right-unit').hidden = rightTab !== 'unit';
     if ($('sb-inspector-host')) $('sb-inspector-host').hidden = rightTab !== 'inspector';
-    if ($('sb-right-meter')) $('sb-right-meter').hidden = !hasMeter;
-    if ($('right-chip')) $('right-chip').textContent = rightTab === 'inspector' ? 'Inspector' : (chip || (hasMeter ? 'Meter' : ''));
+    if ($('right-chip')) $('right-chip').textContent = rightTab === 'inspector' ? 'Inspector' : chip;
     const leftCollapsed = !!panelEl?.classList.contains('is-collapsed');
     if ($('panel-restore')) $('panel-restore').hidden = !leftCollapsed;
     if ($('right-restore')) $('right-restore').hidden = showRight || !hasRightAny;
@@ -370,6 +375,10 @@ async function main() {
     syncStudioLayout();
   };
   $('right-close').onclick = () => {
+    if (rightTab === 'inspector' && inspectorOpen) {
+      inspector?.toggle?.();
+      return;
+    }
     rightDismissed = true;
     syncStudioLayout();
   };
@@ -381,24 +390,44 @@ async function main() {
     const on = !$('bar').classList.contains('is-floating');
     setFloatUi($('bar'), $('bar-float'), on);
   };
+  const setKeysMenuOpen = (open) => {
+    const pop = $('keys-popover');
+    if (!pop) return;
+    pop.hidden = !open;
+    $('keys-menu-btn')?.setAttribute('aria-pressed', String(!!open));
+    if (open) setViewMenuOpen(false);
+  };
   const setViewMenuOpen = (open) => {
     const pop = $('view-popover');
     if (!pop) return;
     pop.hidden = !open;
     $('view-menu-btn')?.setAttribute('aria-pressed', String(!!open));
+    if (open && $('keys-popover')) {
+      $('keys-popover').hidden = true;
+      $('keys-menu-btn')?.setAttribute('aria-pressed', 'false');
+    }
   };
   $('view-menu-btn').onclick = (e) => {
     e.stopPropagation();
     setViewMenuOpen($('view-popover').hidden);
   };
   $('view-popover-close').onclick = () => setViewMenuOpen(false);
+  if ($('keys-menu-btn')) {
+    $('keys-menu-btn').onclick = (e) => {
+      e.stopPropagation();
+      setKeysMenuOpen($('keys-popover')?.hidden ?? false);
+    };
+  }
+  if ($('keys-popover-close')) $('keys-popover-close').onclick = () => setKeysMenuOpen(false);
   document.addEventListener('pointerdown', (e) => {
     const pop = $('view-popover');
-    if (!pop || pop.hidden) return;
-    if (!pop.contains(e.target) && e.target !== $('view-menu-btn')) setViewMenuOpen(false);
+    if (pop && !pop.hidden && !pop.contains(e.target) && e.target !== $('view-menu-btn')) setViewMenuOpen(false);
+    const kpop = $('keys-popover');
+    if (kpop && !kpop.hidden && !kpop.contains(e.target) && e.target !== $('keys-menu-btn')) setKeysMenuOpen(false);
   });
   syncStudioLayout();
 
+  let onReplayTabOpen = null;
   let activeTab = 'squad';
   const setTab = (tabId, persist = true) => {
     const next = VALID_TABS.has(tabId) ? tabId : 'squad';
@@ -410,6 +439,7 @@ async function main() {
     for (const pane of document.querySelectorAll('#panel [data-sb-pane]')) {
       pane.hidden = pane.dataset.sbPane !== next;
     }
+    if (next === 'replay') onReplayTabOpen?.();
     if (persist) {
       try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
     }
@@ -640,6 +670,8 @@ async function main() {
         bossId: s.bossId ?? null, solo: (s.players || []).length === 1,
       });
       wave = { base: baseName, routes: built.routes, spawns: built.spawns, timeLimit: W.BOSS_KINDS.has(template.kind) ? s.timeLimit : built.timeLimit, waveId: built.templateId, overrides: built.overrides, pick: built.pick };
+    } else if (template.live && template.pick) {
+      wave.pick = template.pick;
     }
     return { waveId, preset, template, wave };
   };
@@ -695,21 +727,36 @@ async function main() {
     fillRoutes();
   };
   const renderWave = () => {
+    const assetM = data.get('assets');
     $('wave-count').textContent = String(wave.spawns.length);
     $('wave-list').replaceChildren(...wave.spawns.map((s) => {
       const e = data.lookup('enemies', s.enemyKey);
       const li = document.createElement('li');
-      li.innerHTML = '<span><b></b><small></small></span>';
-      li.querySelector('b').textContent = `${s.count > 1 ? `${s.count}× ` : ''}${e?.name || s.enemyKey}`;
+      const thumbUrl = enemyIconUrl(assetM, s.enemyKey);
+      const img = document.createElement('img');
+      img.className = 'sb-en-thumb';
+      img.alt = '';
+      if (thumbUrl) img.src = thumbUrl;
+      const info = document.createElement('span');
+      const b = document.createElement('b');
+      const sm = document.createElement('small');
+      b.textContent = `${s.count > 1 ? `${s.count}× ` : ''}${e?.name || s.enemyKey}`;
       const r = wave.routes[s.routeIndex];
-      const mul = [s.mods?.hpMul, s.mods?.atkMul].some((m) => m != null && Math.abs(m - 1) > 1e-6) ? ` · HP×${+(s.mods.hpMul ?? 1).toFixed(2)} ATK×${+(s.mods.atkMul ?? 1).toFixed(2)}` : '';
-      li.querySelector('small').textContent = `${s.time}s${s.count > 1 ? `, every ${s.interval}s` : ''} · ${r ? W.routeLabel({ route: r, gate: s.preview?.gate }) : '?'}${mul}`;
+      const mul = [s.mods?.hpMul, s.mods?.atkMul].some((mv) => mv != null && Math.abs(mv - 1) > 1e-6)
+        ? ` · HP×${+(s.mods.hpMul ?? 1).toFixed(2)} ATK×${+(s.mods.atkMul ?? 1).toFixed(2)}`
+        : '';
+      sm.textContent = `${s.time}s${s.count > 1 ? `, every ${s.interval}s` : ''} · ${r ? W.routeLabel({ route: r, gate: s.preview?.gate }) : '?'}${mul}`;
+      info.append(b, sm);
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.textContent = 'Remove';
       rm.setAttribute('aria-label', `Remove ${e?.name || s.enemyKey} at ${s.time}s`);
-      rm.onclick = () => { wave.spawns = wave.spawns.filter((x) => x !== s); renderWave(); };
-      li.append(rm);
+      rm.onclick = () => {
+        wave.spawns = wave.spawns.filter((x) => x !== s);
+        renderWave();
+        if (!runner) prep();
+      };
+      li.append(img, info, rm);
       return li;
     }));
     if (!wave.spawns.length) {
@@ -727,6 +774,7 @@ async function main() {
     W.addSpawn(wave, { enemy: foe, entry, time: num('en-time', 0, 600, 5), count: Math.round(num('en-count', 1, 50, 1)), interval: num('en-interval', 0, 60, 2),
       hpMul: num('en-hp', 0.1, 50, 1), atkMul: num('en-atk', 0.1, 50, 1), ownerPlayerId: myId });
     renderWave();
+    if (!runner) prep();
     status(`${foe.name || foe.key} added to the wave.`);
   };
   $('preset-save').onclick = () => {
@@ -887,6 +935,133 @@ async function main() {
   // waiting on the bench (the hand row, HAND_SIZE slots): { chessId, diy?, skillIndex, dir, skin } or null; not in the URL
   const BENCH = 10;
   const bench = Array(BENCH).fill(null);
+  const freeBenchSlot = () => bench.lastIndexOf(null);
+
+  // ---- 3-tier game loadout sync (localStorage -> localhost /dev/loadout.json -> official default) -------------
+  const isLoopbackHost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const gameLoadoutState = {
+    byChar: {},
+    entries: {},
+    ops: {},
+    outfits: {},
+    skins: {},
+    source: 'default',
+  };
+  const refreshGameLoadoutFromLocal = () => {
+    const rawLoadout = loadPref(LOADOUT_PREF, null);
+    const rawOutfits = loadPref(OUTFITS_PREF, null);
+    const rawSkins = loadPref(SKINS_PREF, null);
+    gameLoadoutState.byChar = parseStoredByChar(rawLoadout);
+    gameLoadoutState.entries = parseStored(rawLoadout);
+    gameLoadoutState.ops = parseStoredOps(rawLoadout);
+    gameLoadoutState.outfits = cleanOutfits(rawOutfits?.outfits);
+    gameLoadoutState.skins = parseStoredSkins(rawSkins);
+  };
+  const mergeLoadoutSnapshot = (snap) => {
+    if (!snap || typeof snap !== 'object') return;
+    if (snap.byChar) gameLoadoutState.byChar = { ...parseStoredByChar({ v: 2, byChar: snap.byChar }), ...gameLoadoutState.byChar };
+    if (snap.entries) gameLoadoutState.entries = { ...parseStored({ entries: snap.entries }), ...gameLoadoutState.entries };
+    if (snap.ops) gameLoadoutState.ops = { ...parseStoredOps({ ops: snap.ops }), ...gameLoadoutState.ops };
+    if (snap.outfits) gameLoadoutState.outfits = { ...cleanOutfits(snap.outfits), ...gameLoadoutState.outfits };
+    if (snap.skins) gameLoadoutState.skins = { ...parseStoredSkins(snap.skins), ...gameLoadoutState.skins };
+  };
+  const updateLoadoutSyncUi = () => {
+    const el = $('loadout-sync-sum');
+    if (!el) return;
+    const opCount = new Set([...Object.keys(gameLoadoutState.byChar), ...Object.keys(gameLoadoutState.entries)]).size;
+    const skinCount = new Set([...Object.keys(gameLoadoutState.outfits), ...Object.keys(gameLoadoutState.skins)]).size;
+    if (!$('use-game-loadout')?.checked) el.textContent = 'Off';
+    else if (!opCount && !skinCount) el.textContent = 'Official Default';
+    else el.textContent = `${opCount} ops · ${skinCount} skins`;
+  };
+  refreshGameLoadoutFromLocal();
+  if (isLoopbackHost) {
+    try {
+      const r = await fetch(genUrl('/dev/loadout.json')).catch(() => null);
+      if (r?.ok) {
+        const snap = await r.json().catch(() => null);
+        const doc = snap && Object.hasOwn(snap, 'payload') ? snap.payload : snap;
+        if (doc && typeof doc === 'object') {
+          mergeLoadoutSnapshot(doc);
+          gameLoadoutState.source = 'dev-file';
+        }
+      }
+    } catch { /* optional localhost cache */ }
+  }
+  const useGameLoadoutEl = $('use-game-loadout');
+  if (useGameLoadoutEl) {
+    try {
+      const savedPref = localStorage.getItem(USE_LOADOUT_KEY);
+      if (savedPref === '0') useGameLoadoutEl.checked = false;
+    } catch { /* private mode */ }
+    useGameLoadoutEl.onchange = () => {
+      try { localStorage.setItem(USE_LOADOUT_KEY, useGameLoadoutEl.checked ? '1' : '0'); } catch { /* ignore */ }
+      updateLoadoutSyncUi();
+    };
+  }
+  updateLoadoutSyncUi();
+
+  const savedLoadoutFor = (rec, chessId) => {
+    const charId = rec?.charId || null;
+    const baseChess = data.lookup('chess', chessId);
+    const baseId = baseChess?.baseId || chessId;
+    const map = charKeyMap(data.list('chess') || []);
+    const byCharChoice = charId ? gameLoadoutState.byChar[charId] : null;
+    const entryChessId = charId ? (map.toChess.get(charId) || baseId) : baseId;
+    const entryChoice = gameLoadoutState.entries[baseId] || gameLoadoutState.entries[entryChessId] || null;
+    const choice = byCharChoice || entryChoice || null;
+    const opMeta = charId ? gameLoadoutState.ops[charId] : null;
+    const rawSkin = charId ? (gameLoadoutState.outfits[charId] || gameLoadoutState.skins[charId] || null) : null;
+    const skin = rawSkin && charId && isOutfitOf(charId, rawSkin) && outfitsOf(charId).some((o) => o.id === rawSkin) ? rawSkin : null;
+    return { choice, opMeta, skin };
+  };
+  const applyDefaultLoadout = (u, rec, { isDiy = false, locked = null, useSaved = true } = {}) => {
+    if (!u || !rec) return u;
+    const wantSaved = useSaved && ($('use-game-loadout')?.checked !== false);
+    const saved = wantSaved ? savedLoadoutFor(rec, u.chessId) : { choice: null, opMeta: null, skin: null };
+    const skills = rec.skills?.length ? rec.skills : [rec.skill].filter(Boolean);
+    const hasSkill = (i) => Number.isInteger(i) && skills.some((s, k) => (s.index ?? k) === i);
+    const officialDef = resolveLoadout(null, rec, (id) => data.lookup('chess', id));
+    const diyDef = isDiy && u.diy?.charId ? defaultPick(u.diy.charId, u.chessId, dd) : null;
+    const officialSkill = isDiy ? (diyDef?.skillIndex ?? officialDef?.skillIndex) : officialDef?.skillIndex;
+
+    if (locked && Number.isInteger(locked.skillIndex)) {
+      u.skillIndex = locked.skillIndex;
+    } else if (saved.choice && hasSkill(saved.choice.skill)) {
+      u.skillIndex = saved.choice.skill;
+    } else if (hasSkill(skillMemory[rec.charId])) {
+      u.skillIndex = skillMemory[rec.charId];
+    } else if (hasSkill(officialSkill)) {
+      u.skillIndex = officialSkill;
+    } else if (hasSkill(rec.skill?.index)) {
+      u.skillIndex = rec.skill.index;
+    } else {
+      u.skillIndex = skills[0]?.index ?? 0;
+    }
+    if (isDiy && u.diy) u.diy = { ...u.diy, skillIndex: u.skillIndex };
+
+    if (!locked && saved.choice?.module) {
+      if (isDiy) {
+        const ch = diyChoices(u);
+        const modIds = (ch?.modules || []).map((m) => m.uniEquipId);
+        if (saved.choice.module === MODULE_NONE || modIds.includes(saved.choice.module)) {
+          u.module = saved.choice.module;
+        }
+      } else {
+        const { base, golden } = formsOf(u);
+        if (golden && chessOptions(base, golden).modules.includes(saved.choice.module)) {
+          u.module = saved.choice.module === chessOptions(base, golden).defaultModule ? null : saved.choice.module;
+        }
+      }
+    }
+    if (saved.skin) u.skin = saved.skin;
+    if (saved.opMeta) {
+      if (Number.isInteger(saved.opMeta.potential)) u.potential = saved.opMeta.potential;
+      if (Number.isInteger(saved.opMeta.cultivate)) u.cultivate = saved.opMeta.cultivate;
+    }
+    fixModule(u);
+    return u;
+  };
   const sync = () => {
     const p = new URLSearchParams(location.search);
     if (board.length) p.set('units', unitsParam(board)); else p.delete('units');
@@ -1089,10 +1264,41 @@ async function main() {
     if (u.skin) skinByUid.set(uidOf(u), u.skin);
     return { uid: uidOf(u), kind: 'chess', id: u.chessId, golden: !!c?.isGolden, tier: c?.tier ?? 1, items: (u.items || []).map((id, k) => ({ id, uid: k })), ...(u.diy ? { diy: u.diy } : null), ...extra };
   };
+  const buildNextEnemies = (curWave) => {
+    const grouped = new Map();
+    const routes = Array.isArray(curWave?.routes) ? curWave.routes : [];
+    for (const s of curWave?.spawns || []) {
+      if (!s || !s.enemyKey) continue;
+      const r = routes[s.routeIndex];
+      const gate = s.preview?.gate === 'upper' || s.preview?.gate === 'lower'
+        ? s.preview.gate
+        : ((r?.start?.[0] ?? 99) < 4 ? 'upper' : 'lower');
+      const k = `${s.enemyKey}|${gate}`;
+      const eRec = data.lookup('enemies', s.enemyKey);
+      const tVal = Number.isFinite(Number(s.time)) ? Number(s.time) : 0;
+      const cnt = Math.max(1, Math.trunc(Number(s.count) || 1));
+      const existing = grouped.get(k);
+      if (existing) {
+        existing.count = Math.min(200, existing.count + cnt);
+        if (tVal < existing.t) existing.t = tVal;
+      } else {
+        grouped.set(k, {
+          enemyKey: s.enemyKey,
+          count: cnt,
+          gate,
+          t: tVal,
+          fly: !!(s.preview?.fly || r?.motion === 'FLY' || eRec?.isFlyEnemy),
+          boss: !!(s.preview?.boss || eRec?.rank === 'BOSS'),
+          elite: !!(s.preview?.elite || eRec?.rank === 'ELITE' || eRec?.rank === 'BOSS'),
+        });
+      }
+    }
+    return [...grouped.values()];
+  };
   const prepState = () => {
     skinByUid.clear();
     return {
-      hand: bench.map((u) => (u ? piece(u) : null)), temp: Array(5).fill(null), nextEnemies: [],
+      hand: bench.map((u) => (u ? piece(u) : null)), temp: Array(5).fill(null), nextEnemies: buildNextEnemies(wave),
       board: board.map((u) => piece(u, { row: u.row, col: u.col, dir: u.dir })),
     };
   };
@@ -1223,10 +1429,12 @@ async function main() {
     drawPinnedRanges(priv);
     // Right Dock context & battle unit hold controls (rendered cleanly inside #right-dock)
     const barEntry = runner && ui.target?.kind === 'unit' && Number.isInteger(ui.target.uid) ? board.find((b) => b.uid === ui.target.uid) : null;
-    const hasUnit = !!(at && !facing && !dragging) || !!(runner && ui.target);
+    const hasUnit = !!(at && !facing && !dragging) || !!ui.target;
     const hasMeter = !!(runner && meterShown());
-    const chipLabel = at ? nameOf(recordOf(at.u)) : ui.target ? nameOf(recordOf(barEntry) || data.lookup(ui.target.unit?.side === 'enemy' ? 'enemies' : 'chess', ui.target.unit?.defId) || {}) : '';
-    getRightContext = () => ({ hasUnit, hasMeter, chip: chipLabel });
+    if (!hasUnit && rightTab === 'unit') rightDismissed = false;
+    const chipLabel = at ? nameOf(recordOf(at.u)) : ui.target ? nameOf(recordOf(barEntry) || data.lookup(ui.target.unit?.side === 'enemy' ? 'enemies' : 'chess', ui.target.unit?.defId || ui.target.id) || {}) : '';
+    getRightContext = () => ({ hasUnit, chip: chipLabel });
+    $('meter-toggle')?.setAttribute('aria-pressed', String(meterShown()));
     renderOverlay(uiHost, {
       bonds: list, layersDisabled: onBoss(template), bondOpen: ui.bondOpen, priv, offBonds: st?.offIds || new Set(), detail: ui.target ? detail : null,
       hideEmptyStrip: true,
@@ -1273,7 +1481,7 @@ async function main() {
         clearBrush: () => setEquipBrush(null),
         fillEmptyEquip: () => fillEmptyEquipSlots(),
       },
-    }, { rightUnitHost: $('sb-right-unit'), rightMeterHost: $('sb-right-meter') });
+    }, { rightUnitHost: $('sb-right-unit') });
     syncStudioLayout();
     inspector?.setSelectedUnit?.(getSelectedUnitInfo());
   };
@@ -1464,11 +1672,11 @@ async function main() {
     }),
     unequip: (k) => { if (Number.isInteger(k)) { u.items.splice(k, 1); changed(); } },
   });
-  /** 撤退: a board unit back to the first free bench slot. */
+  /** 撤退: a board unit back to the rightmost free bench slot (matching server freeSlot). */
   const retreatUnit = (uid) => {
     const at = locate(uid);
     if (at?.area !== 'board') return;
-    const idx = bench.indexOf(null);
+    const idx = freeBenchSlot();
     if (idx < 0) { status('The bench is full: remove someone first.', true); return; }
     board = board.filter((u) => u !== at.u);
     delete at.u.row; delete at.u.col; at.u.dir = 'RIGHT';
@@ -1593,17 +1801,26 @@ async function main() {
   const meterShown = () => $('meter').checked;
   const opGroups = operatorGroups(pool, bondIds);
   const buildPlacedMap = () => {
-    const map = new Map();
-    const put = (u, area) => {
+    const counts = new Map();
+    const bump = (u, area) => {
       if (!u) return;
       const rec = recordOf(u);
       const chess = data.lookup('chess', u.chessId);
-      const baseKey = u.diy?.charId || chess?.baseId || u.chessId;
-      if (baseKey && !map.has(baseKey)) map.set(baseKey, area);
-      if (rec?.charId && !map.has(rec.charId)) map.set(rec.charId, area);
+      const keys = new Set([u.diy?.charId || chess?.baseId || u.chessId, rec?.charId].filter(Boolean));
+      for (const k of keys) {
+        const cur = counts.get(k) || { board: 0, bench: 0 };
+        cur[area]++;
+        counts.set(k, cur);
+      }
     };
-    for (const u of board) put(u, 'board');
-    for (const u of bench) put(u, 'bench');
+    for (const u of board) bump(u, 'board');
+    for (const u of bench) bump(u, 'bench');
+    const map = new Map();
+    for (const [k, c] of counts) {
+      if (c.board > 0 && c.bench === 0) map.set(k, c.board > 1 ? `board ×${c.board}` : 'board');
+      else if (c.bench > 0 && c.board === 0) map.set(k, c.bench > 1 ? `bench ×${c.bench}` : 'bench');
+      else if (c.board + c.bench > 0) map.set(k, `${c.board + c.bench} placed`);
+    }
     return map;
   };
   let paletteForm = '0';
@@ -1620,8 +1837,136 @@ async function main() {
     };
     renderUi();
   };
+  const resolvePalettePick = (p) => {
+    if (!p) return null;
+    if (p.chess) {
+      const wantElite = paletteForm === '1' || p.chess.isGolden;
+      const c = p.chess;
+      const rec = data.lookup('chess', wantElite ? (c.goldenId || c.chessId) : (c.baseId || c.chessId)) || c;
+      return {
+        isDiy: false,
+        pick: { chessId: rec.chessId, rec, charId: rec.charId, skills: rec.skills?.length ? rec.skills : [rec.skill].filter(Boolean), locked: null },
+      };
+    }
+    const tier = p.tiers?.[p.tiers.length - 1] ?? 6;
+    const slot = diySlot(slotOfTier[tier], dd);
+    if (!slot) return null;
+    const chessId = paletteForm === '1' ? slot.goldenId : slot.baseId;
+    const lk = isPrototypePick(dd, tier, p.charId) ? lockedSelection(dd, tier, p.charId) : null;
+    const rec = diyRecord(chessId, { charId: p.charId, skillIndex: lk ? lk.skillIndex : 0 }, { data: dd });
+    if (!rec) return null;
+    const skills = (rec.skills || []).filter((s) => !lk || s.index === lk.skillIndex);
+    return {
+      isDiy: true,
+      pick: { chessId, rec, charId: p.charId, skills, locked: lk },
+    };
+  };
+  const removeLatestOperator = (p) => {
+    if (!p) return;
+    const matchesPick = (u) => {
+      if (!u) return false;
+      if (p.chess) {
+        if (u.diy) return false;
+        const c = data.lookup('chess', u.chessId);
+        return (c?.baseId || u.chessId) === (p.chess.baseId || p.chess.chessId);
+      }
+      return !!u.diy && u.diy.charId === p.charId;
+    };
+    for (let i = board.length - 1; i >= 0; i--) {
+      if (matchesPick(board[i])) {
+        const gone = board[i];
+        if (ui.unit === gone.uid) ui.unit = null;
+        board.splice(i, 1);
+        changed();
+        syncOpPalette();
+        status(`Removed latest ${nameOf(recordOf(gone))} from board.`);
+        return;
+      }
+    }
+    for (let i = bench.length - 1; i >= 0; i--) {
+      if (matchesPick(bench[i])) {
+        const gone = bench[i];
+        if (ui.unit === gone.uid) ui.unit = null;
+        bench[i] = null;
+        changed();
+        syncOpPalette();
+        status(`Removed latest ${nameOf(recordOf(gone))} from bench.`);
+        return;
+      }
+    }
+    status(`${p.name || 'Operator'} has no copies placed to remove.`);
+  };
+  const startPaletteDrag = (entry, startEv) => {
+    if (runner || facing) return null;
+    const resolved = resolvePalettePick(entry?.pick);
+    if (!resolved) return null;
+    const { pick: p, isDiy } = resolved;
+    const legalList = [];
+    for (const [k] of tiles) {
+      if (!allows(p.rec, k)) continue;
+      const [r, c] = k.split(',').map(Number);
+      legalList.push([r, c]);
+    }
+    try { view.highlightTiles(legalList, { group: 'palDrag', color: 0x4ed8af, fill: 0.28, line: 0.9 }); } catch { /* ignore */ }
+    const ghost = document.createElement('div');
+    ghost.className = 'sb-pal-ghost';
+    ghost.textContent = `${nameOf(p.rec)}${paletteForm === '1' ? ' (Elite)' : ''}`;
+    ghost.style.left = `${startEv.clientX}px`;
+    ghost.style.top = `${startEv.clientY}px`;
+    document.body.append(ghost);
+    return {
+      move(mv) {
+        ghost.style.left = `${mv.clientX}px`;
+        ghost.style.top = `${mv.clientY}px`;
+      },
+      end(upEv, cancelled) {
+        ghost.remove();
+        try { view.highlightTiles([], { group: 'palDrag' }); } catch { /* ignore */ }
+        if (cancelled) return;
+        const dropOnUi = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest?.('.sbp, #panel, #right-dock, #bar');
+        if (dropOnUi) return;
+        const rect = $('field').getBoundingClientRect();
+        const hit = view.debug?.pick?.groundTile?.(upEv.clientX - rect.left, upEv.clientY - rect.top);
+        if (!hit || !Number.isInteger(hit.row) || !Number.isInteger(hit.col)) return;
+        if (hit.row === GEO.HAND_ROW && hit.col >= 0 && hit.col < BENCH) {
+          const slotIdx = !bench[hit.col] ? hit.col : freeBenchSlot();
+          if (slotIdx < 0) { status('Bench is full.', true); return; }
+          const u = createUnitFromPick(p, isDiy);
+          bench[slotIdx] = u;
+          ui.unit = uidOf(u);
+          rightDismissed = false;
+          rightTab = 'unit';
+          changed();
+          syncOpPalette();
+          status(`${nameOf(p.rec)} placed on bench slot ${slotIdx + 1}.`);
+          return;
+        }
+        if (!allows(p.rec, `${hit.row},${hit.col}`)) {
+          status(`${nameOf(p.rec)} cannot deploy on tile (${hit.row}, ${hit.col}).`, true);
+          return;
+        }
+        if (board.some((x) => x.row === hit.row && x.col === hit.col)) {
+          status(`Tile (${hit.row}, ${hit.col}) is occupied.`, true);
+          return;
+        }
+        const u = createUnitFromPick(p, isDiy);
+        u.row = hit.row;
+        u.col = hit.col;
+        board.push(u);
+        ui.unit = uidOf(u);
+        rightDismissed = false;
+        rightTab = 'unit';
+        changed();
+        syncOpPalette();
+        openFacing(uidOf(u), { area: 'board', row: hit.row, col: hit.col });
+      },
+    };
+  };
   $('op-browse').onclick = () => openPicker({
     kind: 'op',
+    title: 'Operator Palette',
+    placeholder: 'Filter operators…',
+    hint: 'Left-click: place · Drag to board: exact tile · Right-click: remove',
     groups: opGroups,
     opForm: paletteForm,
     opMode: paletteMode,
@@ -1634,6 +1979,8 @@ async function main() {
       addBond(bondId, paletteForm === '1');
       syncOpPalette();
     },
+    onRemovePick: (e) => removeLatestOperator(e?.pick),
+    onDragStart: startPaletteDrag,
     onPick: (p) => {
       const formPick = p.chess?.isGolden ? '1' : (p.tiers ? `${p.tiers[p.tiers.length - 1]}:${paletteForm}` : paletteForm);
       $('op-search').value = p.label;
@@ -1780,8 +2127,16 @@ async function main() {
   };
   $('reset-layout').onclick = resetAllPanels;
 
+  const stopBattleAudio = () => {
+    try {
+      audio.stopFieldSounds?.();
+      audio.setFieldUnits?.([]);
+    } catch { /* ignore */ }
+  };
+  let flushEditedBoard = () => {};
   const prep = () => {
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; sb.runner = null; }
+    stopBattleAudio();
     paused = false;
     view.setFrozen?.(false);
     audio.setBattlePaused?.(false);
@@ -1939,6 +2294,14 @@ async function main() {
       return;
     }
     if (e.key === 'Escape') {
+      if ($('match-backdrop') && !$('match-backdrop').hidden) {
+        $('match-backdrop').hidden = true;
+        return;
+      }
+      if ($('keys-popover') && !$('keys-popover').hidden) {
+        setKeysMenuOpen(false);
+        return;
+      }
       if ($('view-popover') && !$('view-popover').hidden) {
         setViewMenuOpen(false);
         return;
@@ -1961,7 +2324,7 @@ async function main() {
     if (!inBattle()) return;
     if (e.code === 'Space') { e.preventDefault(); setPause(!paused); } else if (e.key === '.') stepFrames(1); else if (e.key === '>') stepFrames(10);
   });
-  const changed = () => { sync(); refreshPicker(); prep(); renderBonds(); status(summary()); };
+  const changed = () => { sync(); refreshPicker(); syncBoardSwitcherUi?.(); prep(); renderBonds(); status(summary()); };
 
   // ---- the direction step (the match's wheel, ui/facingWheel.js): after a legal drop on a board tile ---------------
   const wheelHost = document.body.appendChild(document.createElement('div'));
@@ -2005,22 +2368,17 @@ async function main() {
   }
 
   const createUnitFromPick = (p, isDiy) => {
-    const has = (i) => Number.isInteger(i) && p.skills.some((s, k) => (s.index ?? k) === i);
-    const remembered = skillMemory[p.charId];
-    const def = isDiy ? defaultPick(p.charId, p.chessId, dd).skillIndex : p.rec.skill?.index;
-    const skillIndex = p.locked ? p.locked.skillIndex : has(remembered) ? remembered : has(def) ? def : (p.skills[0]?.index ?? 0);
     const u = {
       chessId: p.chessId,
-      ...(isDiy ? { diy: { charId: p.charId, skillIndex, uniEquipId: null } } : null),
-      skillIndex,
+      ...(isDiy ? { diy: { charId: p.charId, skillIndex: 0, uniEquipId: null } } : null),
+      skillIndex: 0,
       dir: 'RIGHT',
       skin: null,
       items: [],
       module: null,
       sp: null,
     };
-    fixModule(u);
-    return u;
+    return applyDefaultLoadout(u, p.rec, { isDiy, locked: p.locked });
   };
   const autoPlaceOperator = (mode = 'board') => {
     const p = pick();
@@ -2037,7 +2395,7 @@ async function main() {
       }
     }
     if (!placedOnBoard) {
-      const idx = bench.indexOf(null);
+      const idx = freeBenchSlot();
       if (idx < 0) {
         status('Board and bench are full: remove an operator first.', true);
         return null;
@@ -2055,6 +2413,80 @@ async function main() {
   };
   if ($('op-place')) $('op-place').onclick = () => autoPlaceOperator('board');
   $('op-add').onclick = () => autoPlaceOperator('bench');
+
+  if ($('loadout-import-btn') && $('loadout-import-file')) {
+    $('loadout-import-btn').onclick = () => $('loadout-import-file').click();
+    $('loadout-import-file').onchange = async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const res = readBackup(text);
+        if (!res.ok) { status(res.error || 'Could not parse JSON backup.', true); return; }
+        let updated = 0;
+        if (res.parts.loadout) {
+          const lp = res.parts.loadout;
+          const byChar = lp.byChar || {};
+          const ops = lp.ops || {};
+          const entries = lp.entries || {};
+          const nextByChar = { ...gameLoadoutState.byChar, ...byChar };
+          const nextEntries = { ...gameLoadoutState.entries, ...entries };
+          const nextOps = { ...gameLoadoutState.ops, ...ops };
+          gameLoadoutState.byChar = nextByChar;
+          gameLoadoutState.entries = nextEntries;
+          gameLoadoutState.ops = nextOps;
+          savePref(LOADOUT_PREF, toStored(nextByChar, nextOps, nextEntries));
+          updated += Object.keys(byChar).length + Object.keys(entries).length;
+        }
+        if (res.parts.outfits) {
+          const nextOutfits = { ...gameLoadoutState.outfits, ...cleanOutfits(res.parts.outfits.outfits) };
+          gameLoadoutState.outfits = nextOutfits;
+          savePref(OUTFITS_PREF, { v: 1, outfits: nextOutfits });
+          updated += Object.keys(res.parts.outfits.outfits || {}).length;
+        }
+        if (isLoopbackHost) {
+          await fetch(genUrl('/dev/loadout.json'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              byChar: gameLoadoutState.byChar,
+              entries: gameLoadoutState.entries,
+              ops: gameLoadoutState.ops,
+              outfits: gameLoadoutState.outfits,
+              skins: gameLoadoutState.skins,
+            }),
+          }).catch(() => null);
+        }
+        updateLoadoutSyncUi();
+        status(`Imported game loadout JSON (${updated} entries saved locally${isLoopbackHost ? ' & synced across localhost ports' : ''}).`);
+      } catch (err) {
+        status(`Import failed: ${err?.message || err}`, true);
+      }
+    };
+  }
+  if ($('loadout-sync-board')) {
+    $('loadout-sync-board').onclick = () => {
+      refreshGameLoadoutFromLocal();
+      let count = 0;
+      for (const u of [...board, ...bench.filter(Boolean)]) {
+        const rec = recordOf(u);
+        if (!rec) continue;
+        const prevSkin = u.skin || null;
+        applyDefaultLoadout(u, rec, { isDiy: !!u.diy, useSaved: true });
+        if ((u.skin || null) !== prevSkin) delete u.uid;
+        count++;
+      }
+      if (ui.unit != null) {
+        const cur = board.find((u) => !u.uid) || null;
+        if (cur) ui.unit = uidOf(cur);
+      }
+      changed();
+      updateLoadoutSyncUi();
+      status(`Synced saved game loadout onto ${count} unit${count === 1 ? '' : 's'}.`);
+    };
+  }
+
   // ---- core bond presets: every operator of a core bond at once (the pool's chess carrying it; Custom Squad picks are
   // not added) — free board tiles first, melee operators before ranged ones so they keep the melee tiles, ranged ones on
   // ranged tiles while there are any; the rest on the bench. An operator already on the board or the bench is skipped.
@@ -2068,13 +2500,10 @@ async function main() {
     for (const c of membersOf(bondId)) {
       if (have.has(c.chessId)) continue;
       const rec = (elite && c.goldenId && data.lookup('chess', c.goldenId)) || c;
-      const skills = rec.skills?.length ? rec.skills : [rec.skill].filter(Boolean);
-      const remembered = skillMemory[rec.charId];
-      const skillIndex = skills.some((s, i) => (s.index ?? i) === remembered) ? remembered : (skills[0]?.index ?? 0);
-      const u = { chessId: rec.chessId, skillIndex, dir: 'RIGHT', skin: null, items: [], module: null, sp: null };
+      const u = applyDefaultLoadout({ chessId: rec.chessId, skillIndex: 0, dir: 'RIGHT', skin: null, items: [], module: null, sp: null }, rec, { isDiy: false });
       const pos = pickAutoPlaceTile(rec, tiles, taken, allows);
       if (pos) { [u.row, u.col] = pos; taken.add(`${pos[0]},${pos[1]}`); board.push(u); onBoard++; continue; }
-      const idx = bench.indexOf(null);
+      const idx = freeBenchSlot();
       if (idx >= 0) { bench[idx] = u; onBench++; } else left++;
     }
     changed();
@@ -2092,6 +2521,12 @@ async function main() {
   sb.boardUids = () => board.map((u) => uidOf(u));
   sb.meter = () => readMeter();
   $('meter').onchange = () => renderUi();
+  if ($('meter-toggle')) {
+    $('meter-toggle').onclick = () => {
+      $('meter').checked = !$('meter').checked;
+      renderUi();
+    };
+  }
 
   // a drop: a legal board drop opens the direction step (the view already checked canPlace), a bench one moves; off the
   // field, a board piece returns to the bench and a bench piece is removed
@@ -2108,7 +2543,7 @@ async function main() {
     if (e.target?.area === 'outside') {
       const src = locate(e.uid);
       if (src?.area === 'board') {
-        const idx = bench.indexOf(null);
+        const idx = freeBenchSlot();
         board = board.filter((u) => u !== src.u);
         if (idx >= 0) { delete src.u.row; delete src.u.col; src.u.dir = 'RIGHT'; bench[idx] = src.u; }
       } else if (src?.area === 'hand') bench[src.idx] = null;
@@ -2165,7 +2600,7 @@ async function main() {
       fillRoutes();
       for (const u of board.filter((x) => !allows(recordOf(x), `${x.row},${x.col}`))) {
         board = board.filter((x) => x !== u);
-        const idx = bench.indexOf(null);
+        const idx = freeBenchSlot();
         if (idx >= 0) { delete u.row; delete u.col; u.dir = 'RIGHT'; bench[idx] = u; }
         benched++;
       }
@@ -2189,22 +2624,40 @@ async function main() {
     setWave($('enemies').value);
     status(`${waveTitle()} loaded.${sb.benched ? ` ${sb.benched} unit${sb.benched === 1 ? '' : 's'} had no tile on this field: back to the bench.` : ''}${onBoss(template) ? ' Boss fields gain no stacks in battle (the official rule).' : ''}`);
   };
-  $('wave-dummy').onclick = () => {
-    setWave(DUMMY_WAVE);
-    status('Quick Dummy wave loaded (high-HP punching bag on first ground route).');
-  };
+  if ($('wave-dummy')) {
+    $('wave-dummy').onclick = () => {
+      setWave(DUMMY_WAVE);
+      status('Quick Dummy wave loaded (high-HP punching bag on first ground route).');
+    };
+  }
   // the variant picker: the enemy types this round can draw (official EN names, data/i18n factions), then the type's
   // entries (its special enemy; "Random" = the official weighted draw); "Official pick" keeps the captured round
   const variantName = (type) => data.get('factions')?.types?.[type]?.name || type;
   const enemyName = (key) => nameOf(data.lookup('enemies', key)) || key;
   function fillVariants() {
-    const list = variantsOf(template, !preset && waveId !== W.EMPTY && waveId !== DUMMY_WAVE);
-    const cap = list.length ? V.capturedVariant(variantKit.waves, variantKit.gd, template.spec.round, template.spec.spawns) : null;
-    $('variant').replaceChildren(new Option(cap ? `Official pick (${variantName(cap.type)})` : 'Official pick', V.OFFICIAL), ...list.map((v) => new Option(variantName(v.type), v.type)));
-    const v = wave.pick ? list.find((x) => x.type === wave.pick.type) : null;
+    const srcBtn = document.querySelector('#wave-source button[aria-pressed="true"]')?.dataset.src;
+    const liveKind = $('live-kind')?.value || rmState.kind;
+    const isLiveNormal = (srcBtn === 'live' && liveKind === 'normal')
+      || (String(waveId || '').startsWith('live:') && (template?.kind === 'normal'));
+    const isCapturedRound = !isLiveNormal && !preset && waveId !== W.EMPTY && waveId !== DUMMY_WAVE && !template?.live;
+    let list = [];
+    let cap = null;
+    if (isLiveNormal && variantKit) {
+      const liveGd = liveGameData(rmState.modeId, rmState.rules) || variantKit.gd;
+      const rNum = Number($('live-round')?.value) || template?.round || rmState.round;
+      list = V.variantList(variantKit.waves, liveGd, rNum);
+    } else if (isCapturedRound) {
+      list = variantsOf(template, true);
+      cap = list.length ? V.capturedVariant(variantKit.waves, variantKit.gd, template.spec.round, template.spec.spawns) : null;
+    }
+    const baseLabel = isLiveNormal ? 'Random type' : (cap ? `Official pick (${variantName(cap.type)})` : 'Official pick');
+    $('variant').replaceChildren(new Option(baseLabel, V.OFFICIAL), ...list.map((v) => new Option(variantName(v.type), v.type)));
+    const activeType = isLiveNormal ? (variant.type || (String(waveId || '').startsWith('live:') ? template?.variantType : '') || '') : (wave.pick?.type || '');
+    const v = activeType ? list.find((x) => x.type === activeType) : null;
     $('variant').value = v ? v.type : V.OFFICIAL;
     $('variant').disabled = !list.length;
-    $('variant-entry').replaceChildren(new Option(v ? `Random (${enemyName(wave.pick.key)})` : 'Random', ''), ...(v ? v.entries.map((e) => new Option(enemyName(e.key), e.key)) : []));
+    const pickedKey = wave.pick?.key || (String(waveId || '').startsWith('live:') ? template?.entryKey : '') || '';
+    $('variant-entry').replaceChildren(new Option(v && pickedKey ? `Random (${enemyName(pickedKey)})` : 'Random', ''), ...(v ? v.entries.map((e) => new Option(enemyName(e.key), e.key)) : []));
     $('variant-entry').value = v && v.entries.some((e) => e.key === variant.entry) ? variant.entry : '';
     $('variant-entry').disabled = !v;
   }
@@ -2212,6 +2665,11 @@ async function main() {
   const pickVariant = (type, entry) => {
     if (facing) return;
     variant = { type: type || V.OFFICIAL, entry: type ? entry || '' : '' };
+    const srcBtn = document.querySelector('#wave-source button[aria-pressed="true"]')?.dataset.src;
+    if (srcBtn === 'live' || String(waveId || '').startsWith('live:')) {
+      generateLiveWaveAndApply({ variantType: variant.type || null, entryKey: variant.entry || null });
+      return;
+    }
     setWave(waveId);
     status(wave.pick ? `${waveTitle()} · ${variantName(wave.pick.type)}: ${enemyName(wave.pick.key)} (${wave.spawns.length} spawn groups).` : `${waveTitle()}: the captured enemies.`);
   };
@@ -2269,11 +2727,13 @@ async function main() {
   /** Start the battle — `at` (a tick): already at that moment, paused there (Go to / &at=, see the header). */
   const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false } = {}) => {
     if (facing) return;
+    flushEditedBoard();
     if (!(Number.isInteger(at) && at > 0)) at = null;
     const useReplayVerbatim = !!(rmState.replay?.spec && !rmState.replay.dirty);
     if (!useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
     if (!useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; setTab('wave', false); return; }
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } }
+    stopBattleAudio();
     const goldenSet = new Set(data.list('chess').filter((c) => c?.isGolden).map((c) => c.chessId));
     const st = bondState();
     const curBonds = st ? BM.bondSnapshot(st.bonds) : (template.spec.players?.[0]?.bonds || {});
@@ -3331,14 +3791,17 @@ async function main() {
   }
 
   function renderMatchSummary() {
-    const bandTxt = rmState.bandId ? ` · ${(data.lookup('bands', rmState.bandId)?.name || rmState.bandId)}` : '';
+    const bandRec = rmState.bandId ? data.lookup('bands', rmState.bandId) : null;
+    const bandTxt = rmState.bandId ? ` · ${(bandRec?.name || rmState.bandId)}` : '';
     const ofaTxt = rmState.oneForAll ? ' · OFA' : '';
-    $('match-sum').textContent = `Pot ${rmState.defPotential} · Cult ${rmState.defCultivate}${bandTxt}${ofaTxt}`;
+    const summaryText = `Pot ${rmState.defPotential} · Cult ${rmState.defCultivate}${bandTxt}${ofaTxt}`;
+    if ($('match-sum')) $('match-sum').textContent = summaryText;
+    if ($('match-bar-sum')) $('match-bar-sum').textContent = summaryText;
     updatePanelBadges();
   }
 
   function renderEffectsList() {
-    const catalogMap = new Map(SM.playerEffectsCatalog(data.getRaw('choices'), data.getRaw('effects')).map((c) => [c.effectId, c]));
+    const catalogMap = new Map(SM.playerEffectsCatalog(data.get('choices'), data.get('effects')).map((c) => [c.effectId, c]));
     const rows = rmState.playerEffects.map((ef, i) => {
       const li = document.createElement('li');
       const eid = ef.data?.effectId || ef.key;
@@ -3529,7 +3992,13 @@ async function main() {
       const del = document.createElement('button');
       del.type = 'button';
       del.textContent = 'Remove';
-      del.onclick = () => { rmState.leakedEnemies.splice(i, 1); renderLeaksUi(); };
+      del.onclick = () => {
+        rmState.leakedEnemies.splice(i, 1);
+        renderLeaksUi();
+        if (($('live-kind')?.value || rmState.kind) === 'unite' || onUnite(template)) {
+          generateLiveWaveAndApply({ kind: 'unite' });
+        }
+      };
       li.append(lbl, del);
       return li;
     });
@@ -3586,6 +4055,7 @@ async function main() {
     return built;
   }
 
+  let syncBoardSwitcherUi = () => {};
   function hydrateFromReplayResult(ext) {
     if (!ext || !ext.spec) throw new Error('Replay payload missing BattleSpec');
     const h = ext.hydrate || {};
@@ -3660,6 +4130,8 @@ async function main() {
       ...(u.carryState?.down ? { down: true } : null),
       ...(Array.isArray(u.itemProgress) ? { itemProgress: u.itemProgress.map((ip) => ({ ...ip })) } : null),
     });
+    rmState.editBoardTarget = 'main';
+    delete rmState._mainBoardBackup;
     board = (p0.units || []).filter((u) => u && u.kind !== 'token').map(toSandboxUnit);
     bench.fill(null);
 
@@ -3692,6 +4164,7 @@ async function main() {
     fillWaveSelect();
     setWave(rKey);
     rmState.replay = { spec: ext.spec, poolFrames: ext.poolFrames || [], siblings: ext.siblings || [], dirty: false };
+    syncBoardSwitcherUi();
     renderMatchSummary();
     renderEffectsList();
     renderRulesDrawer();
@@ -3706,12 +4179,13 @@ async function main() {
       $('live-boss').replaceChildren(...bossesList.map(([id, name]) => new Option(`${name} (${id})`, id)));
       $('live-boss').value = rmState.bossId;
     }
-    const bands = SM.bandsCatalog(data.getRaw('bands'));
+    const assetM = data.get('assets');
+    const bands = SM.bandsCatalog(data.get('bands'));
     if ($('band-id')) {
       $('band-id').replaceChildren(new Option('None', ''), ...bands.map((b) => new Option(`${b.name} (${b.id})`, b.id)));
       $('band-id').value = rmState.bandId;
     }
-    const fxCat = SM.playerEffectsCatalog(data.getRaw('choices'), data.getRaw('effects'));
+    const fxCat = SM.playerEffectsCatalog(data.get('choices'), data.get('effects'));
     if ($('fx-pick')) {
       $('fx-pick').replaceChildren(...fxCat.map((f) => {
         const opt = new Option(`[${f.kind}] ${f.name}`, f.effectId);
@@ -3737,6 +4211,148 @@ async function main() {
     updateBossPoolReadout();
     updatePanelBadges();
 
+    // ---- Match Rules Window (#match-backdrop / #match-modal) ----------------------------------------
+    let bandSearchQ = '';
+    let fxSearchQ = '';
+    let fxKindFilter = 'all';
+    const renderBandCards = () => {
+      const host = $('band-cards');
+      if (!host) return;
+      const needle = bandSearchQ.trim().toLowerCase();
+      const filtered = bands.filter((b) => !needle || b.name.toLowerCase().includes(needle)
+        || (b.desc || '').toLowerCase().includes(needle) || (b.effectName || '').toLowerCase().includes(needle));
+      const nodes = filtered.map((b) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sb-mcard${rmState.bandId === b.id ? ' is-on' : ''}`;
+        const hd = document.createElement('div');
+        hd.className = 'sb-mcard__head';
+        const icon = bandIconUrl(assetM, b.id);
+        if (icon) {
+          const img = document.createElement('img');
+          img.src = icon;
+          img.alt = '';
+          img.width = 22;
+          img.height = 22;
+          hd.append(img);
+        }
+        const ttl = document.createElement('b');
+        ttl.textContent = b.name;
+        hd.append(ttl);
+        if (b.effectName) {
+          const tag = document.createElement('span');
+          tag.className = 'sb-mcard__tag';
+          tag.textContent = b.effectName;
+          hd.append(tag);
+        }
+        const desc = document.createElement('p');
+        desc.textContent = b.desc || b.id;
+        btn.append(hd, desc);
+        btn.onclick = () => {
+          rmState.bandId = rmState.bandId === b.id ? '' : b.id;
+          if ($('band-id')) $('band-id').value = rmState.bandId;
+          if (rmState.replay) rmState.replay.dirty = true;
+          renderMatchSummary();
+          renderBandCards();
+          sync();
+        };
+        return btn;
+      });
+      host.replaceChildren(...(nodes.length ? nodes : [Object.assign(document.createElement('p'), { className: 'sb-empty', textContent: 'No strategies match filter.' })]));
+    };
+    const renderFxCards = () => {
+      const host = $('fx-cards');
+      if (!host) return;
+      const needle = fxSearchQ.trim().toLowerCase();
+      const filtered = fxCat.filter((f) => {
+        if (fxKindFilter !== 'all' && f.kind !== fxKindFilter) return false;
+        if (!needle) return true;
+        return f.name.toLowerCase().includes(needle) || (f.desc || '').toLowerCase().includes(needle) || f.effectId.toLowerCase().includes(needle);
+      });
+      const activeCounts = new Map();
+      for (const ef of rmState.playerEffects) {
+        const eid = ef.data?.effectId || ef.key;
+        activeCounts.set(eid, (activeCounts.get(eid) || 0) + 1);
+      }
+      const nodes = filtered.map((f) => {
+        const cnt = activeCounts.get(f.effectId) || 0;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sb-mcard${cnt ? ' is-on' : ''}`;
+        const hd = document.createElement('div');
+        hd.className = 'sb-mcard__head';
+        const ttl = document.createElement('b');
+        ttl.textContent = f.name;
+        const tag = document.createElement('span');
+        tag.className = 'sb-mcard__tag';
+        tag.textContent = cnt ? `${f.kind} ×${cnt}` : f.kind;
+        hd.append(ttl, tag);
+        const desc = document.createElement('p');
+        desc.textContent = f.desc || f.effectId;
+        btn.append(hd, desc);
+        btn.onclick = () => {
+          const entry = SM.makePlayerEffectEntry(f, {
+            index: rmState.playerEffects.length + 1,
+            prepOk: $('fx-prep-ok')?.checked ?? true,
+          });
+          rmState.playerEffects.push(entry);
+          if (rmState.replay) rmState.replay.dirty = true;
+          renderEffectsList();
+          renderFxCards();
+          applyStageOverrides();
+          status(`Added ${f.name}.`);
+        };
+        return btn;
+      });
+      host.replaceChildren(...(nodes.length ? nodes : [Object.assign(document.createElement('p'), { className: 'sb-empty', textContent: 'No tactics or buffs match filter.' })]));
+    };
+    const setMatchModalTab = (tabId) => {
+      for (const btn of document.querySelectorAll('#match-modal-tabs button[data-mtab]')) {
+        btn.setAttribute('aria-selected', String(btn.dataset.mtab === tabId));
+      }
+      for (const pane of document.querySelectorAll('#match-modal [data-mpane]')) {
+        pane.hidden = pane.dataset.mpane !== tabId;
+      }
+    };
+    if ($('match-open-btn') && $('match-backdrop')) {
+      $('match-open-btn').onclick = () => {
+        renderBandCards();
+        renderFxCards();
+        $('match-backdrop').hidden = false;
+      };
+      $('match-modal-close').onclick = () => { $('match-backdrop').hidden = true; };
+      $('match-backdrop').onclick = (e) => { if (e.target === $('match-backdrop')) $('match-backdrop').hidden = true; };
+      $('match-modal-tabs').onclick = (e) => {
+        const btn = e.target.closest?.('button[data-mtab]');
+        if (btn) setMatchModalTab(btn.dataset.mtab);
+      };
+    }
+    if ($('band-search')) $('band-search').oninput = () => { bandSearchQ = $('band-search').value; renderBandCards(); };
+    if ($('band-clear')) {
+      $('band-clear').onclick = () => {
+        rmState.bandId = '';
+        if ($('band-id')) $('band-id').value = '';
+        if (rmState.replay) rmState.replay.dirty = true;
+        renderMatchSummary();
+        renderBandCards();
+        sync();
+      };
+    }
+    if ($('fx-search')) $('fx-search').oninput = () => { fxSearchQ = $('fx-search').value; renderFxCards(); };
+    if ($('fx-kind-filter')) {
+      $('fx-kind-filter').onclick = (e) => {
+        const btn = e.target.closest?.('button[data-fk]');
+        if (!btn) return;
+        fxKindFilter = btn.dataset.fk || 'all';
+        for (const b of $('fx-kind-filter').querySelectorAll('button[data-fk]')) {
+          b.setAttribute('aria-pressed', String(b === btn));
+        }
+        renderFxCards();
+      };
+    }
+    renderBandCards();
+    renderFxCards();
+
     let waveSource = waveId === DUMMY_WAVE ? 'dummy' : (preset || waveId === W.EMPTY || !template?.live) ? 'preset' : 'live';
     const updateContextualWaveUi = () => {
       const liveKind = $('live-kind')?.value || rmState.kind;
@@ -3746,6 +4362,11 @@ async function main() {
       if ($('live-wave-fields')) $('live-wave-fields').hidden = waveSource !== 'live';
       if ($('preset-wave-wrap')) $('preset-wave-wrap').hidden = waveSource !== 'preset';
       if ($('live-boss-wrap')) $('live-boss-wrap').hidden = waveSource !== 'live' || !['boss', 'hidden'].includes(liveKind);
+      if ($('variant-row')) {
+        const showVar = (waveSource === 'live' && liveKind === 'normal')
+          || (waveSource === 'preset' && !preset && waveId !== W.EMPTY && waveId !== DUMMY_WAVE && !onUnite(template));
+        $('variant-row').hidden = !showVar;
+      }
       if ($('unite-wave-wrap')) $('unite-wave-wrap').hidden = !(liveKind === 'unite' || onUnite(template));
     };
     syncWaveContext = (nextId) => {
@@ -3753,6 +4374,7 @@ async function main() {
       else if (String(nextId || '').startsWith('live:')) waveSource = 'live';
       else if (nextId != null) waveSource = 'preset';
       updateContextualWaveUi();
+      fillVariants();
     };
     if ($('wave-source')) {
       $('wave-source').onclick = (e) => {
@@ -3766,11 +4388,20 @@ async function main() {
         } else {
           waveSource = src === 'preset' ? 'preset' : 'live';
           updateContextualWaveUi();
+          fillVariants();
         }
       };
     }
-    if ($('live-kind')) $('live-kind').onchange = () => updateContextualWaveUi();
+    if ($('live-kind')) {
+      $('live-kind').onchange = () => {
+        updateContextualWaveUi();
+        fillVariants();
+      };
+    }
+    if ($('live-round')) $('live-round').onchange = () => fillVariants();
+    if ($('live-mode')) $('live-mode').onchange = () => fillVariants();
     updateContextualWaveUi();
+    fillVariants();
     $('live-reroll').onclick = () => {
       $('live-seed').value = String(Math.floor(Math.random() * 0x7fffffff) + 1);
       generateLiveWaveAndApply();
@@ -3791,6 +4422,7 @@ async function main() {
       rmState.bandId = $('band-id').value;
       if (rmState.replay) rmState.replay.dirty = true;
       renderMatchSummary();
+      renderBandCards();
       sync();
     };
     $('ofa-on').onchange = () => { rmState.oneForAll = $('ofa-on').checked; renderMatchSummary(); sync(); };
@@ -3805,32 +4437,46 @@ async function main() {
         if (rmState.replay) rmState.replay.dirty = true;
       };
     }
-    $('qequip-apply').onclick = () => {
-      const sel = $('qequip-select');
-      const presetKey = sel?.value;
-      if (!presetKey) return;
-      if (!board.length) { status('Place at least one operator on the board first.', true); return; }
-      const selIdx = ui.unit != null ? board.findIndex((u) => u.uid === ui.unit) : 0;
-      board = SM.applyQuickEquipPreset(board, presetKey, { selectedIndex: selIdx >= 0 ? selIdx : 0 });
-      if (rmState.replay) rmState.replay.dirty = true;
-      changed();
-      const label = sel.selectedOptions?.[0]?.textContent || presetKey;
-      status(`Applied quick-equip preset: ${label}.`);
-    };
-    $('fx-add').onclick = () => {
-      const eid = $('fx-pick').value;
-      if (!eid) return;
-      const meta = fxCat.find((f) => f.effectId === eid);
-      const entry = SM.makePlayerEffectEntry(meta || eid, {
-        index: rmState.playerEffects.length + 1,
-        prepOk: $('fx-prep-ok').checked,
-      });
-      rmState.playerEffects.push(entry);
-      if (rmState.replay) rmState.replay.dirty = true;
-      renderEffectsList();
-      applyStageOverrides();
-      status(`Added playerEffect ${meta?.name || eid}.`);
-    };
+    if ($('qequip-apply')) {
+      $('qequip-apply').onclick = () => {
+        const sel = $('qequip-select');
+        const presetKey = sel?.value;
+        if (!presetKey) return;
+        if (!board.length) { status('Place at least one operator on the board first.', true); return; }
+        const selIdx = ui.unit != null ? board.findIndex((u) => u.uid === ui.unit) : 0;
+        board = SM.applyQuickEquipPreset(board, presetKey, { selectedIndex: selIdx >= 0 ? selIdx : 0 });
+        if (rmState.replay) rmState.replay.dirty = true;
+        changed();
+        const label = sel.selectedOptions?.[0]?.textContent || presetKey;
+        status(`Applied quick-equip preset: ${label}.`);
+      };
+    }
+    if ($('qequip-clear-all')) {
+      $('qequip-clear-all').onclick = () => {
+        if (!board.length) { status('Place at least one operator on the board first.', true); return; }
+        board = SM.applyQuickEquipPreset(board, 'clear_equips');
+        if (rmState.replay) rmState.replay.dirty = true;
+        changed();
+        status('Cleared equipment from all board units.');
+      };
+    }
+    if ($('fx-add')) {
+      $('fx-add').onclick = () => {
+        const eid = $('fx-pick').value;
+        if (!eid) return;
+        const meta = fxCat.find((f) => f.effectId === eid);
+        const entry = SM.makePlayerEffectEntry(meta || eid, {
+          index: rmState.playerEffects.length + 1,
+          prepOk: $('fx-prep-ok').checked,
+        });
+        rmState.playerEffects.push(entry);
+        if (rmState.replay) rmState.replay.dirty = true;
+        renderEffectsList();
+        renderFxCards();
+        applyStageOverrides();
+        status(`Added playerEffect ${meta?.name || eid}.`);
+      };
+    }
     $('risks-reset').onclick = () => {
       rmState.rules = SM.normalizeRules({});
       try { data.setRules?.(rmState.rules); } catch { /* ignore */ }
@@ -3844,32 +4490,91 @@ async function main() {
     $('boss-patriot-skip').onchange = () => { rmState.bossPatriotSkipped = $('boss-patriot-skip').checked; updateBossPoolReadout(); };
     $('dev-ovr-reset').onclick = () => { rmState.manualDeviceOverrides = {}; if (rmState.replay) rmState.replay.dirty = true; applyStageOverrides(); };
 
-    $('unite-helper-count').onchange = () => { rmState.uniteHelperCount = Number($('unite-helper-count').value) || 2; };
+    const cloneBoardArr = (arr) => (arr || []).map((u) => ({
+      ...u,
+      items: [...(u.items || [])],
+      ...(u.grantedBonds ? { grantedBonds: [...u.grantedBonds] } : null),
+      ...(u.itemProgress ? { itemProgress: u.itemProgress.map((p) => ({ ...p })) } : null),
+    }));
+    syncBoardSwitcherUi = () => {
+      const target = rmState.editBoardTarget || 'main';
+      const mainCount = target === 'main' ? board.length : (rmState._mainBoardBackup?.length || 0);
+      const leftCount = target === 'left' ? board.length : (rmState.leftHelperBoard?.length || 0);
+      const partnerCount = target === 'partner' ? board.length : (rmState.partnerBoard?.length || 0);
+      const tabs = $('unite-board-tabs');
+      if (tabs) {
+        for (const btn of tabs.querySelectorAll('button[data-board]')) {
+          const k = btn.dataset.board;
+          btn.setAttribute('aria-selected', String(k === target));
+          if (k === 'main') btn.textContent = `Your Squad (R) · ${mainCount}`;
+          else if (k === 'left') btn.textContent = `Left Helper · ${leftCount}`;
+          else if (k === 'partner') {
+            btn.hidden = !rmState.bossPartnerOn && partnerCount === 0 && target !== 'partner';
+            btn.textContent = `Partner · ${partnerCount}`;
+          }
+        }
+      }
+      const banner = $('sb-board-banner');
+      if (banner) {
+        banner.hidden = target === 'main';
+        if ($('sb-board-banner-txt')) {
+          $('sb-board-banner-txt').textContent = target === 'partner'
+            ? 'Editing Boss Partner Squad'
+            : 'Editing Left Helper Squad';
+        }
+      }
+    };
+    const switchEditBoard = (next) => {
+      const prev = rmState.editBoardTarget || 'main';
+      if (next === prev) return;
+      if (prev === 'left') rmState.leftHelperBoard = cloneBoardArr(board);
+      else if (prev === 'partner') rmState.partnerBoard = cloneBoardArr(board);
+      else rmState._mainBoardBackup = cloneBoardArr(board);
+      if (next === 'left') board = cloneBoardArr(rmState.leftHelperBoard || []);
+      else if (next === 'partner') board = cloneBoardArr(rmState.partnerBoard || []);
+      else if (rmState._mainBoardBackup) board = cloneBoardArr(rmState._mainBoardBackup);
+      rmState.editBoardTarget = next;
+      syncBoardSwitcherUi();
+      changed();
+      status(`Editing ${next === 'main' ? 'Your Squad (Main/Right)' : next === 'left' ? 'Left Helper' : 'Partner'} board.`);
+    };
+    flushEditedBoard = () => {
+      if ((rmState.editBoardTarget || 'main') !== 'main') switchEditBoard('main');
+    };
+    if ($('unite-board-tabs')) {
+      $('unite-board-tabs').onclick = (e) => {
+        const btn = e.target.closest?.('button[data-board]');
+        if (btn?.dataset.board) switchEditBoard(btn.dataset.board);
+      };
+    }
+    if ($('sb-board-banner-back')) $('sb-board-banner-back').onclick = () => switchEditBoard('main');
+    syncBoardSwitcherUi();
+
+    $('unite-helper-count').onchange = () => {
+      rmState.uniteHelperCount = Number($('unite-helper-count').value) || 2;
+      if (($('live-kind')?.value || rmState.kind) === 'unite' || onUnite(template)) {
+        generateLiveWaveAndApply({ kind: 'unite' });
+      }
+    };
     $('unite-fever').onchange = () => { rmState.uniteFeverCarry = Math.max(0, Math.min(450, Number($('unite-fever').value) || 0)); };
     $('ga-on').onchange = () => { rmState.grandAlliance = $('ga-on').checked; updateBossPoolReadout(); updatePanelBadges(); sync(); };
     $('ga-relay').onchange = () => { rmState.grandAllianceRelay = Math.max(1, Math.min(6, Math.trunc(Number($('ga-relay').value) || 1))); };
-    $('boss-partner-on').onchange = () => { rmState.bossPartnerOn = $('boss-partner-on').checked; updatePanelBadges(); };
-    $('unite-edit-side').onchange = () => {
-      const next = $('unite-edit-side').value;
-      const prev = rmState.editBoardTarget;
-      if (next === prev) return;
-      const cloneBoard = (arr) => arr.map((u) => ({ ...u, items: [...(u.items || [])], ...(u.grantedBonds ? { grantedBonds: [...u.grantedBonds] } : null), ...(u.itemProgress ? { itemProgress: u.itemProgress.map((p) => ({ ...p })) } : null) }));
-      if (prev === 'left') rmState.leftHelperBoard = cloneBoard(board);
-      else if (prev === 'partner') rmState.partnerBoard = cloneBoard(board);
-      else rmState._mainBoardBackup = cloneBoard(board);
-      if (next === 'left') board = cloneBoard(rmState.leftHelperBoard || []);
-      else if (next === 'partner') board = cloneBoard(rmState.partnerBoard || []);
-      else if (rmState._mainBoardBackup) board = cloneBoard(rmState._mainBoardBackup);
-      rmState.editBoardTarget = next;
-      changed();
-      status(`Editing ${next} board.`);
-    };
+    $('boss-partner-on').onchange = () => { rmState.bossPartnerOn = $('boss-partner-on').checked; syncBoardSwitcherUi(); updatePanelBadges(); };
     $('unite-copy-helper').onclick = () => {
-      const target = $('unite-edit-side').value === 'main' ? 'left' : $('unite-edit-side').value;
-      const clone = board.map((u) => ({ ...u, items: [...(u.items || [])] }));
-      if (target === 'partner') rmState.partnerBoard = clone;
-      else rmState.leftHelperBoard = clone;
-      status(`Copied ${clone.length} operator(s) to ${target} helper board.`);
+      const src = rmState.editBoardTarget === 'main' ? board : (rmState._mainBoardBackup || []);
+      rmState.leftHelperBoard = cloneBoardArr(src);
+      if (rmState.editBoardTarget === 'left') {
+        board = cloneBoardArr(rmState.leftHelperBoard);
+        changed();
+      } else {
+        syncBoardSwitcherUi();
+      }
+      status(`Copied ${rmState.leftHelperBoard.length} operator(s) to Left Helper squad.`);
+    };
+    const triggerUniteRebuild = () => {
+      if (($('live-kind')?.value || rmState.kind) === 'unite' || onUnite(template)) {
+        generateLiveWaveAndApply({ kind: 'unite' });
+      }
     };
     $('leak-add').onclick = () => {
       const key = $('leak-enemy').value;
@@ -3880,10 +4585,103 @@ async function main() {
         count: Math.max(1, Math.min(20, Math.trunc(Number($('leak-count').value) || 1))),
       });
       renderLeaksUi();
+      triggerUniteRebuild();
     };
+    if ($('leak-sample')) {
+      $('leak-sample').onclick = () => {
+        const groundFoes = foes.filter((e) => !e.isFlyEnemy && e.rank !== 'BOSS');
+        const picks = [
+          groundFoes.find((e) => /slug|slime/i.test(e.key)) || groundFoes[0],
+          groundFoes.find((e) => e.rank === 'ELITE') || groundFoes[1] || groundFoes[0],
+          groundFoes[2] || groundFoes[0],
+        ].filter(Boolean);
+        rmState.leakedEnemies = picks.map((e, i) => ({
+          enemyKey: e.key,
+          sourcePlayerId: i % 2 === 0 ? 's1' : 's2',
+          count: i === 0 ? 3 : 2,
+        }));
+        renderLeaksUi();
+        triggerUniteRebuild();
+        status('Loaded sample leaked enemies into Unite wave.');
+      };
+    }
 
-    // Match Record Replay Upload / Drag & Drop (/dev/replay-record)
+    // Match Record Replay Local Picker & Upload / Drag & Drop (/dev/replay-record, /dev/replay-records)
     let pendingReplayPayload = null;
+    const populateReplaySummary = (summary, payload, label) => {
+      pendingReplayPayload = payload;
+      const roundsList = summary?.rounds || [];
+      $('replay-round').replaceChildren(...roundsList.map((r) => new Option(`R${r.r} (${r.kinds.join('/')})`, String(r.r))));
+      const fillReplayFields = () => {
+        const rNum = Number($('replay-round').value);
+        const rObj = roundsList.find((x) => x.r === rNum);
+        const fOpts = (rObj?.fields || []).map((f) => new Option(`${f.field} [${f.kind}] · ${f.players.join(',') || 'solo'} (${f.unitCount} units)`, f.field));
+        $('replay-field').replaceChildren(...fOpts);
+      };
+      $('replay-round').onchange = fillReplayFields;
+      if (roundsList.length) {
+        $('replay-round').value = String(roundsList[roundsList.length - 1].r);
+        fillReplayFields();
+      }
+      $('replay-load').disabled = !roundsList.length;
+      $('replay-status').textContent = `Ready (${label}): ${summary.mode} ${summary.difficulty} · seed ${summary.seed} · ${roundsList.length} rounds`;
+      updatePanelBadges();
+    };
+    const loadLocalRecords = async () => {
+      const sel = $('replay-records-list');
+      if (!sel) return;
+      try {
+        const resp = await fetch(genUrl('/dev/replay-records'));
+        if (resp.status === 403 || resp.status === 404 || !resp.ok) {
+          if ($('replay-host-note')) $('replay-host-note').hidden = false;
+          sel.replaceChildren(new Option('Localhost dev server only', ''));
+          if ($('replay-records-refresh')) $('replay-records-refresh').disabled = true;
+          return;
+        }
+        const json = await resp.json();
+        if ($('replay-host-note')) $('replay-host-note').hidden = true;
+        if ($('replay-records-refresh')) $('replay-records-refresh').disabled = false;
+        const recs = Array.isArray(json.records) ? json.records : [];
+        if (!recs.length) {
+          sel.replaceChildren(new Option('No match records in logs/records/', ''));
+          return;
+        }
+        sel.replaceChildren(
+          new Option(`Pick a local match record (${recs.length})…`, ''),
+          ...recs.map((r) => {
+            const p = r.relPath || r.recordPath || '';
+            const day = r.day || r.date || '';
+            const name = r.name || r.id || p;
+            return new Option(`${day} · ${r.mode || '?'} ${r.difficulty || ''} · R${r.rounds ?? '?'} (${name})`, p);
+          }),
+        );
+      } catch {
+        if ($('replay-host-note')) $('replay-host-note').hidden = false;
+        sel.replaceChildren(new Option('Localhost dev server only', ''));
+      }
+    };
+    onReplayTabOpen = () => { loadLocalRecords(); };
+    if (activeTab === 'replay') loadLocalRecords();
+    if ($('replay-records-refresh')) $('replay-records-refresh').onclick = () => loadLocalRecords();
+    if ($('replay-records-list')) {
+      $('replay-records-list').onchange = async () => {
+        const recordPath = $('replay-records-list').value;
+        if (!recordPath) return;
+        try {
+          $('replay-status').textContent = `Inspecting ${recordPath}…`;
+          const resp = await fetch(genUrl('/dev/replay-record'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'inspect', recordPath }),
+          });
+          const json = await resp.json();
+          if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+          populateReplaySummary(json.summary, { recordPath }, recordPath);
+        } catch (err) {
+          $('replay-status').textContent = String(err?.message || err);
+        }
+      };
+    }
     const inspectRecordBuf = async (fileName, buf) => {
       const bytes = new Uint8Array(buf);
       let bin = '';
@@ -3900,23 +4698,7 @@ async function main() {
       });
       const json = await resp.json();
       if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
-      pendingReplayPayload = { contentBase64: b64, gzip: isGz };
-      const roundsList = json.summary.rounds || [];
-      $('replay-round').replaceChildren(...roundsList.map((r) => new Option(`R${r.r} (${r.kinds.join('/')})`, String(r.r))));
-      const fillReplayFields = () => {
-        const rNum = Number($('replay-round').value);
-        const rObj = roundsList.find((x) => x.r === rNum);
-        const fOpts = (rObj?.fields || []).map((f) => new Option(`${f.field} [${f.kind}] · ${f.players.join(',') || 'solo'} (${f.unitCount} units)`, f.field));
-        $('replay-field').replaceChildren(...fOpts);
-      };
-      $('replay-round').onchange = fillReplayFields;
-      if (roundsList.length) {
-        $('replay-round').value = String(roundsList[roundsList.length - 1].r);
-        fillReplayFields();
-      }
-      $('replay-load').disabled = !roundsList.length;
-      $('replay-status').textContent = `Ready: ${json.summary.mode} ${json.summary.difficulty} · seed ${json.summary.seed} · ${roundsList.length} rounds`;
-      updatePanelBadges();
+      populateReplaySummary(json.summary, { contentBase64: b64, gzip: isGz }, fileName);
     };
     const extractAndLoadReplay = async () => {
       if (!pendingReplayPayload) return;

@@ -15,8 +15,6 @@
   <link rel="stylesheet" href="/css/screens/game-panels.css" />
   <!-- the 干员调配 skill / module cards and the 时装 cards of the unit drawer (sandbox-loadout.js) -->
   <link rel="stylesheet" href="/css/screens/loadout.css" />
-  <link rel="stylesheet" href="/dev/sandbox-inspector.css" />
-  <link rel="stylesheet" href="/dev/sandbox-panel.css" />
   <script type="importmap">
     { "imports": { "preact": "/vendor/preact.module.js", "preact/hooks": "/vendor/hooks.module.js", "htm": "/vendor/htm.module.js" } }
   </script>
@@ -28,26 +26,20 @@
     html, body { margin: 0; height: 100%; background: var(--bg-0); overflow: hidden; }
     :root { --sb-zoom: 1; --sb-left-w: 336px; --sb-right-w: 0px; }
     .sb-studio {
-      display: grid;
-      grid-template-columns: var(--sb-left-w) minmax(0, 1fr) var(--sb-right-w);
-      grid-template-rows: minmax(0, 1fr) auto;
-      grid-template-areas:
-        "left center right"
-        "left bar    right";
+      position: relative;
       width: 100vw;
       height: 100vh;
       overflow: hidden;
       transition: none !important;
     }
     .sb-center {
-      grid-area: center;
-      position: relative;
-      min-width: 0;
-      min-height: 0;
+      position: fixed;
+      inset: 0;
+      z-index: 1;
       overflow: hidden;
       transition: none !important;
     }
-    #field { position: absolute; inset: 0; }
+    #field { position: absolute; inset: 0; width: 100%; height: 100%; }
     .sb-body, .sbp > *, .sb-meter > * { zoom: var(--sb-zoom); }
     .sb {
       position: relative; z-index: 5; background: rgba(11, 15, 13, .93); border: 1px solid var(--line-2);
@@ -157,8 +149,8 @@
     /* Piece plates over the field */
     #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 12; }
     /* Slim Bottom Bar */
-    .sb-bar { grid-area: bar; border-left: 0; border-right: 0; border-bottom: 0; box-shadow: none; z-index: 9; }
-    .sb-bar.is-floating { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); width: auto; max-width: calc(100vw - 20px); border: 1px solid var(--mint-500); box-shadow: 0 14px 36px rgba(0,0,0,.72); z-index: 22; resize: horizontal; }
+    .sb-bar { position: fixed; bottom: 0; left: var(--sb-left-w, 0px); right: var(--sb-right-w, 0px); border-left: 0; border-right: 0; border-bottom: 0; box-shadow: none; z-index: 15; }
+    .sb-bar.is-floating { position: fixed; bottom: 10px; left: 50%; right: auto; transform: translateX(-50%); width: auto; max-width: calc(100vw - 20px); border: 1px solid var(--mint-500); box-shadow: 0 14px 36px rgba(0,0,0,.72); z-index: 22; resize: horizontal; }
     .sb-bar.is-floating.is-placed { transform: none; }
     .sb-bar .sb-body { gap: 6px; padding: 6px 12px; }
     .sb-bar__row { display: flex; flex-wrap: nowrap; align-items: center; gap: 7px; overflow-x: auto; }
@@ -268,6 +260,8 @@
     .sb-dropzone.is-over { border-color: var(--mint-400); background: rgba(78, 216, 175, .12); color: #e8f5ef; }
     .sb-badge { display: inline-block; padding: 2px 6px; font: 600 10px/1.2 var(--font-cjk); background: rgba(78, 216, 175, .14); border: 1px solid rgba(78, 216, 175, .35); color: var(--mint-400); }
   </style>
+  <link rel="stylesheet" href="/dev/sandbox-inspector.css" />
+  <link rel="stylesheet" href="/dev/sandbox-panel.css" />
 </head>
 <body>
   <div class="sb-studio" id="studio">
@@ -285,9 +279,15 @@
         <nav class="sb-tabs" role="tablist" aria-label="Sandbox sections">
           <button type="button" class="sb-tab" role="tab" data-sb-tab="squad" aria-selected="true" aria-controls="pane-squad"><span>Squad</span><span class="sb-tab__badge" id="tab-badge-squad"></span></button>
           <button type="button" class="sb-tab" role="tab" data-sb-tab="wave" aria-selected="false" aria-controls="pane-wave"><span>Wave</span><span class="sb-tab__badge" id="tab-badge-wave"></span></button>
-          <button type="button" class="sb-tab" role="tab" data-sb-tab="match" aria-selected="false" aria-controls="pane-match"><span>Match</span><span class="sb-tab__badge" id="tab-badge-match"></span></button>
           <button type="button" class="sb-tab" role="tab" data-sb-tab="replay" aria-selected="false" aria-controls="pane-replay"><span>Replay</span><span class="sb-tab__badge" id="tab-badge-replay"></span></button>
         </nav>
+        <div class="sb-match-launch">
+          <button type="button" id="match-open-btn" class="sb-match-btn" aria-haspopup="dialog">
+            <span class="sb-match-btn__title">Match Rules</span>
+            <span class="sb-match-btn__sum" id="match-bar-sum">Pot 6 · Cult 3</span>
+            <span class="sb-tab__badge" id="tab-badge-match"></span>
+          </button>
+        </div>
         <div class="sb-status-bar">
           <div class="sb-status" id="status" role="status" aria-live="polite">Loading…</div>
         </div>
@@ -304,11 +304,24 @@
                 <button id="op-browse" type="button" class="sb-btn--primary">Palette…</button>
               </div>
               <datalist id="op-list"></datalist>
-              <div class="sb-row3">
+              <div class="sb-row3 sb-row3--deploy">
                 <label>Form <select id="op-elite"><option value="0">Normal</option><option value="1">Elite</option></select></label>
-                <button id="op-place" type="button" class="sb-btn--primary" title="Place straight onto a free board tile">+ Auto-Place</button>
-                <button id="op-add" type="button" title="Add to the bench row">To bench</button>
+                <button id="op-place" type="button" class="sb-btn--primary" title="Place straight onto a free board tile">+ Place</button>
+                <button id="op-add" type="button" title="Add to the bench row (right-to-left)">To bench</button>
               </div>
+            </section>
+
+            <section class="sb-card" id="loadout-box">
+              <div class="sb-card__head">
+                <span class="sb-card__title">Game Loadout</span>
+                <span class="sb-card__meta" id="loadout-sync-sum">Auto</span>
+              </div>
+              <label class="sb-check"><input type="checkbox" id="use-game-loadout" checked /> Use my saved skills, modules &amp; skins</label>
+              <div class="sb-grid2">
+                <button id="loadout-import-btn" type="button" title="Import stronghold-all-*.json or stronghold-loadout-*.json exported from the game">Import JSON…</button>
+                <button id="loadout-sync-board" type="button" title="Apply saved game loadout to all units on board &amp; bench">Sync Board</button>
+              </div>
+              <input id="loadout-import-file" type="file" accept=".json,application/json" hidden />
             </section>
 
             <section class="sb-card" id="equip-box">
@@ -316,24 +329,13 @@
                 <span class="sb-card__title">Quick Equip</span>
                 <span class="sb-card__meta" id="brush-sum">Off</span>
               </div>
-              <div class="sb-row3">
+              <div class="sb-grid2">
                 <button id="brush-pick" type="button">Brush…</button>
                 <button id="brush-fill" type="button" disabled>Fill Empty</button>
-                <button id="brush-clear" type="button" disabled>Clear</button>
+                <button id="brush-clear" type="button" disabled>Clear Brush</button>
+                <button id="qequip-clear-all" type="button" title="Remove equipment from every placed unit">Clear All Equips</button>
               </div>
-              <div class="sb-row-action" id="qequip-row">
-                <label>Preset
-                  <select id="qequip-select">
-                    <option value="">Pick equipment preset…</option>
-                    <option value="victoria_vickers">Victoria Bond Hammers</option>
-                    <option value="victoria_vickers_golden">Victoria Bond (Golden)</option>
-                    <option value="stackable_pack">Stackable Commercial Pack (4/8)</option>
-                    <option value="clear_equips">Clear All Board Equips</option>
-                  </select>
-                </label>
-                <button id="qequip-apply" type="button">Apply</button>
-              </div>
-              <p class="sb-hint">Or click any board unit and pick equipment right inside its Right Unit Panel.</p>
+              <p class="sb-hint">Or click any board unit and pick equipment in its Right Unit Panel.</p>
             </section>
 
             <details class="sb-mini-fold" id="bond-edit">
@@ -392,14 +394,12 @@
               </div>
 
               <div id="preset-wave-wrap" class="sb-subblock" hidden>
-                <div class="sb-row-action">
-                  <label>Preset Wave <select id="enemies"></select></label>
-                  <button id="wave-dummy" type="button" title="Load a single high-HP punching bag enemy on the first ground route">Dummy</button>
-                </div>
-                <div class="sb-grid2">
-                  <label title="The round's enemy type (Tactical Training)">Variant <select id="variant"></select></label>
-                  <label title="The type's special enemy">Training enemy <select id="variant-entry"></select></label>
-                </div>
+                <label>Preset Wave <select id="enemies"></select></label>
+              </div>
+
+              <div id="variant-row" class="sb-grid2">
+                <label title="Enemy type pool (Aerial, Continuous, Refraction, Stealth, Elemental, Multi-Hit, Special)">Enemy Type <select id="variant"></select></label>
+                <label title="Special training enemy">Lead Enemy <select id="variant-entry"></select></label>
               </div>
             </section>
 
@@ -407,8 +407,8 @@
             <div id="unite-wave-wrap" class="sb-subblock" hidden>
               <section class="sb-card" id="unite-box">
                 <div class="sb-card__head">
-                  <span class="sb-card__title">Unite Helper Boards</span>
-                  <span class="sb-card__meta">Multi-board</span>
+                  <span class="sb-card__title">Unite Defense Squads</span>
+                  <span class="sb-card__meta">L + R Halves</span>
                 </div>
                 <div class="sb-grid2">
                   <label>Helpers <select id="unite-helper-count">
@@ -417,26 +417,32 @@
                   </select></label>
                   <label>Carry Fever (0–450) <input id="unite-fever" type="number" min="0" max="450" step="10" value="0" /></label>
                 </div>
-                <label>Edit Target Board <select id="unite-edit-side">
-                  <option value="main" selected>Main / Right (colOffset 8)</option>
-                  <option value="left">Left Helper (colOffset 0)</option>
-                  <option value="partner">Boss Pair Partner (side R)</option>
-                </select></label>
-                <button id="unite-copy-helper" type="button">Copy current main board into selected helper</button>
+                <div class="sb-board-tabs" id="unite-board-tabs" role="tablist" aria-label="Edit board target">
+                  <button type="button" role="tab" data-board="main" aria-selected="true">Your Squad (R) · 0</button>
+                  <button type="button" role="tab" data-board="left" aria-selected="false">Left Helper · 0</button>
+                  <button type="button" role="tab" data-board="partner" aria-selected="false" hidden>Partner · 0</button>
+                </div>
+                <button id="unite-copy-helper" type="button">Copy Your Squad → Left Helper</button>
               </section>
 
               <section class="sb-card">
                 <div class="sb-card__head">
                   <span class="sb-card__title">Unite Leaked Enemies</span>
-                  <span class="sb-card__meta">Owner timing</span>
+                  <span class="sb-card__meta">Live wave</span>
                 </div>
                 <div class="sb-grid2">
                   <label>Leaked Enemy <select id="leak-enemy"></select></label>
-                  <label>Owner Seat <input id="leak-owner" type="text" value="s1" placeholder="e.g. s1" /></label>
+                  <label>Leaked From <select id="leak-owner">
+                    <option value="s1" selected>Seat 1 (s1)</option>
+                    <option value="s2">Seat 2 (s2)</option>
+                    <option value="s3">Seat 3 (s3)</option>
+                    <option value="s4">Seat 4 (s4)</option>
+                  </select></label>
                 </div>
-                <div class="sb-row-action">
+                <div class="sb-row3 sb-row3--leak">
                   <label>Count <input id="leak-count" type="number" min="1" max="20" step="1" value="2" /></label>
-                  <button id="leak-add" type="button">Add Leak</button>
+                  <button id="leak-add" type="button" class="sb-btn--primary">+ Add Leak</button>
+                  <button id="leak-sample" type="button" title="Load a sample set of leaked enemies">Sample</button>
                 </div>
                 <ul class="sb-list" id="leak-list"></ul>
               </section>
@@ -445,7 +451,7 @@
             <details class="sb-mini-fold" id="wave-edit">
               <summary><span class="sb-mini-fold__lbl">Edit Wave Spawns &amp; Presets</span><span class="sb-mini-fold__meta"><span id="wave-count">0</span> spawns</span></summary>
               <div class="sb-mini-fold__body sb-wave">
-                <ul class="sb-list" id="wave-list" aria-label="Wave spawns"></ul>
+                <ul class="sb-list sb-wave-list" id="wave-list" aria-label="Wave spawns"></ul>
                 <div class="sb-add">
                   <label>Enemy <input id="en-search" list="en-list" placeholder="Type a name, e.g. Originium Slug" autocomplete="off" /></label>
                   <datalist id="en-list"></datalist>
@@ -470,99 +476,20 @@
             </details>
           </div>
 
-          <!-- PANE 3: MATCH (HUMANIZED + CONTEXTUAL CO-OP) -->
-          <div class="sb-pane" id="pane-match" data-sb-pane="match" role="tabpanel" hidden>
-            <section class="sb-card" id="match-box">
-              <div class="sb-card__head">
-                <span class="sb-card__title">Squad Defaults &amp; Strategy</span>
-                <span class="sb-card__meta" id="match-sum">Pot 6 · Cult 3</span>
-              </div>
-              <div class="sb-grid2">
-                <label>Default Potential <select id="def-pot">
-                  <option value="1">P1</option><option value="2">P2</option><option value="3">P3</option>
-                  <option value="4">P4</option><option value="5">P5</option><option value="6" selected>P6 (Max)</option>
-                </select></label>
-                <label>Default Cultivate <select id="def-cult">
-                  <option value="0">0 (Raw)</option><option value="1">1</option><option value="2">2</option><option value="3" selected>3 (Max)</option>
-                </select></label>
-              </div>
-              <button id="apply-cult-all" type="button">Apply Potential &amp; Cultivate to board</button>
-              <label>Strategy (40 Strategies) <select id="band-id"><option value="">None</option></select></label>
-              <label class="sb-check"><input type="checkbox" id="ofa-on" /> One For All (share strategy across all seats)</label>
-              <details class="sb-mini-fold sb-subfold">
-                <summary><span class="sb-mini-fold__lbl">Band Progress Counters</span><span class="sb-mini-fold__meta">Optional</span></summary>
-                <div class="sb-mini-fold__body">
-                  <div class="sb-grid2">
-                    <label>Band Cur <input id="band-prog-cur" type="number" min="0" max="99" step="1" value="0" /></label>
-                    <label>Band Total <input id="band-prog-tot" type="number" min="0" max="99" step="1" value="0" /></label>
-                    <label>Round Cur <input id="band-prog-rcur" type="number" min="0" max="99" step="1" value="0" /></label>
-                    <label>Round Total <input id="band-prog-rtot" type="number" min="0" max="99" step="1" value="0" /></label>
-                  </div>
-                </div>
-              </details>
-            </section>
-
-            <section class="sb-card">
-              <div class="sb-card__head">
-                <span class="sb-card__title">Tactics, Drafts &amp; Bounties</span>
-                <span class="sb-card__meta">Active cards</span>
-              </div>
-              <div class="sb-row-action">
-                <label>Effect Card <select id="fx-pick"></select></label>
-                <button id="fx-add" type="button">Add</button>
-              </div>
-              <label class="sb-check"><input type="checkbox" id="fx-prep-ok" checked /> Tactical prep requirement met</label>
-              <ul class="sb-list" id="fx-list" aria-label="Active tactical effects"></ul>
-            </section>
-
-            <details class="sb-mini-fold" id="risks-box">
-              <summary>
-                <span class="sb-mini-fold__lbl">CC Risks &amp; Custom Rules</span>
-                <span class="sb-mini-fold__meta"><span id="risk-sum" hidden>Risk 0</span><span class="sb-risk-badge">Risk <b id="risk-score">0</b></span></span>
-              </summary>
-              <div class="sb-mini-fold__body">
-                <div class="sb-row-action">
-                  <span class="sb-hint">Toggle Crisis Contract risks and custom rules.</span>
-                  <button id="risks-reset" type="button" class="sb-btn--ghost">Clear</button>
-                </div>
-                <div class="sb-risk-cat" id="risks-body"></div>
-              </div>
-            </details>
-
-            <details class="sb-mini-fold" id="boss-coop-box">
-              <summary><span class="sb-mini-fold__lbl">Boss Pool &amp; Co-op Scaling</span><span class="sb-mini-fold__meta" id="boss-pool-readout">Auto</span></summary>
-              <div class="sb-mini-fold__body">
-                <div class="sb-grid2">
-                  <label>Alive Players (1–8) <input id="boss-alive" type="number" min="1" max="8" step="1" value="4" /></label>
-                  <label>Boss Team HP <input id="boss-lp" type="number" min="1" max="999" step="1" value="40" /></label>
-                </div>
-                <label class="sb-check"><input type="checkbox" id="ga-on" /> 8-Player Grand Alliance (relay scaling)</label>
-                <label>GA Relay Round <input id="ga-relay" type="number" min="1" max="6" step="1" value="1" /></label>
-                <label class="sb-check"><input type="checkbox" id="boss-partner-on" /> Boss round: include pair partner board</label>
-                <label class="sb-check"><input type="checkbox" id="morph-plus" /> Damazti Isomorph+ pairing</label>
-                <label class="sb-check"><input type="checkbox" id="boss-patriot-skip" /> Skip Round 9 Patriot (boss buff)</label>
-              </div>
-            </details>
-
-            <details class="sb-mini-fold" id="devices-box">
-              <summary><span class="sb-mini-fold__lbl">Terrain &amp; Device Overrides</span><span class="sb-mini-fold__meta"><span id="dev-ovr-count">0</span> active</span></summary>
-              <div class="sb-mini-fold__body">
-                <label class="sb-check"><input type="checkbox" id="dev-click-toggle" /> Prep click on a stage device toggles override</label>
-                <button id="dev-ovr-reset" type="button" class="sb-btn--ghost">Reset device overrides</button>
-                <ul class="sb-list" id="dev-ovr-list" aria-label="Stage devices"></ul>
-              </div>
-            </details>
-          </div>
-
-          <!-- PANE 4: REPLAY & BOOKMARKS -->
+          <!-- PANE 3: REPLAY & BOOKMARKS -->
           <div class="sb-pane" id="pane-replay" data-sb-pane="replay" role="tabpanel" hidden>
             <section class="sb-card" id="replay-box">
               <div class="sb-card__head">
                 <span class="sb-card__title">Match Record Replay</span>
                 <span class="sb-card__meta">.json / .json.gz</span>
               </div>
-              <div id="replay-drop" class="sb-dropzone" tabindex="0">Drop match record .json or .json.gz here, or choose file below</div>
-              <input id="replay-file" class="sb-file-input" type="file" accept=".json,.gz,.json.gz" />
+              <div id="replay-host-note" class="sb-note-pill" hidden>Match record replay runs on a local dev server (localhost).</div>
+              <div class="sb-row-action">
+                <label>Local Records (logs/records/) <select id="replay-records-list"><option value="">Loading local records…</option></select></label>
+                <button id="replay-records-refresh" type="button" title="Refresh local logs/records list">Refresh</button>
+              </div>
+              <div id="replay-drop" class="sb-dropzone" tabindex="0">Drop match record .json or .json.gz here, or click to browse</div>
+              <input id="replay-file" class="sb-file-input" type="file" accept=".json,.gz,.json.gz" hidden />
               <div class="sb-grid2">
                 <label>Round <select id="replay-round"></select></label>
                 <label>Field / Seat <select id="replay-field"></select></label>
@@ -573,26 +500,15 @@
             </section>
 
             <details class="sb-mini-fold" id="bookmark-box" open>
-              <summary><span class="sb-mini-fold__lbl">Scenario Bookmarks</span><span class="sb-mini-fold__meta"><span id="bm-count">0</span> saved</span></summary>
+              <summary><span class="sb-mini-fold__lbl">Saved Scenarios &amp; Links</span><span class="sb-mini-fold__meta"><span id="bm-count">0</span> saved</span></summary>
               <div class="sb-mini-fold__body">
+                <p class="sb-hint">Saves your current board, wave &amp; match setup as a reusable link in this browser.</p>
                 <div class="sb-row-action">
-                  <label>Bookmark Name <input id="bm-name" placeholder="e.g. Wisadel S3 test" maxlength="48" autocomplete="off" /></label>
+                  <label>Scenario Name <input id="bm-name" placeholder="e.g. Blaze S3 vs Aerial R11" maxlength="48" autocomplete="off" /></label>
                   <button id="bm-save" type="button">Save</button>
                 </div>
-                <button id="bm-copy" type="button" title="Copy current clean shareable URL to clipboard">Copy Clean Link</button>
+                <button id="bm-copy" type="button" title="Copy current shareable URL to clipboard">Copy Share Link</button>
                 <ul class="sb-list" id="bm-list" aria-label="Scenario bookmarks"></ul>
-              </div>
-            </details>
-
-            <details class="sb-mini-fold" id="help-box">
-              <summary><span class="sb-mini-fold__lbl">Shortcuts &amp; Guide</span></summary>
-              <div class="sb-mini-fold__body sb-help-grid">
-                <div class="sb-help-row"><span class="sb-kbd">Space</span><span>Pause / Resume battle</span></div>
-                <div class="sb-help-row"><span class="sb-kbd">.</span> / <span class="sb-kbd">&gt;</span><span>Step 1 frame / 10 frames (1/30 s tick)</span></div>
-                <div class="sb-help-row"><span class="sb-kbd">H</span> / <span class="sb-kbd">Esc</span><span>Hide or restore all Sandbox HUD</span></div>
-                <div class="sb-help-row"><span class="sb-kbd">Ctrl+Shift+I</span> / <span class="sb-kbd">I</span><span>Inspector card / Hover Picker</span></div>
-                <div class="sb-help-row"><span class="sb-kbd">R</span><span>Reset camera to default view</span></div>
-                <p class="sb-hint">Drag from bench to highlighted tiles; drop on same tile to rotate or use the Unit Panel's ← ↑ ↓ → buttons.</p>
               </div>
             </details>
           </div>
@@ -600,14 +516,126 @@
       </div>
     </section>
 
-    <!-- ============== CENTER VIEWPORT (#field) ============== -->
+    <!-- ============== DEDICATED MATCH RULES WINDOW (#match-backdrop) ============== -->
+    <div id="match-backdrop" class="sb-modal-back" hidden>
+      <section id="match-modal" class="sb sb-modal brackets" role="dialog" aria-modal="true" aria-label="Match Rules &amp; Setup">
+        <header class="sb-modal__head">
+          <div class="sb-modal__title">
+            <h2>Match Rules, Strategies &amp; Co-op</h2>
+            <span class="sb-head__chip" id="match-sum">Pot 6 · Cult 3</span>
+          </div>
+          <nav class="sb-modal__tabs" id="match-modal-tabs" role="tablist">
+            <button type="button" role="tab" data-mtab="strategies" aria-selected="true">Strategies</button>
+            <button type="button" role="tab" data-mtab="effects" aria-selected="false">Tactics &amp; Effects</button>
+            <button type="button" role="tab" data-mtab="risks" aria-selected="false">CC Risks (<b id="risk-score">0</b>)</button>
+            <button type="button" role="tab" data-mtab="coop" aria-selected="false">Co-op &amp; Devices</button>
+          </nav>
+          <button type="button" id="match-modal-close" aria-label="Close Match Rules">✕</button>
+        </header>
+        <div class="sb-modal__body">
+          <!-- Tab 1: Strategies & Squad Cultivation -->
+          <div class="sb-mpane" data-mpane="strategies">
+            <div class="sb-modal__strip">
+              <label>Default Potential <select id="def-pot">
+                <option value="1">P1</option><option value="2">P2</option><option value="3">P3</option>
+                <option value="4">P4</option><option value="5">P5</option><option value="6" selected>P6 (Max)</option>
+              </select></label>
+              <label>Default Cultivate <select id="def-cult">
+                <option value="0">0 (Raw)</option><option value="1">1</option><option value="2">2</option><option value="3" selected>3 (Max)</option>
+              </select></label>
+              <button id="apply-cult-all" type="button">Apply to Board</button>
+              <label class="sb-check"><input type="checkbox" id="ofa-on" /> One For All (share strategy)</label>
+              <select id="band-id" hidden><option value="">None</option></select>
+            </div>
+            <details class="sb-mini-fold sb-subfold" id="band-prog-fold">
+              <summary><span class="sb-mini-fold__lbl">Strategy Progress Counters</span><span class="sb-mini-fold__meta">Optional</span></summary>
+              <div class="sb-mini-fold__body">
+                <div class="sb-grid4">
+                  <label>Band Cur <input id="band-prog-cur" type="number" min="0" max="99" step="1" value="0" /></label>
+                  <label>Band Total <input id="band-prog-tot" type="number" min="0" max="99" step="1" value="0" /></label>
+                  <label>Round Cur <input id="band-prog-rcur" type="number" min="0" max="99" step="1" value="0" /></label>
+                  <label>Round Total <input id="band-prog-rtot" type="number" min="0" max="99" step="1" value="0" /></label>
+                </div>
+              </div>
+            </details>
+            <div class="sb-modal__filter">
+              <input id="band-search" type="search" placeholder="Search 40 strategies by name or effect…" autocomplete="off" />
+              <button id="band-clear" type="button">None (Clear Strategy)</button>
+            </div>
+            <div id="band-cards" class="sb-card-grid"></div>
+          </div>
+
+          <!-- Tab 2: Tactics, Drafts & Bounties -->
+          <div class="sb-mpane" data-mpane="effects" hidden>
+            <div class="sb-modal__strip">
+              <label class="sb-check"><input type="checkbox" id="fx-prep-ok" checked /> Tactical prep requirement met</label>
+              <select id="fx-pick" hidden></select>
+              <button id="fx-add" type="button" hidden>Add</button>
+            </div>
+            <div class="sb-card">
+              <div class="sb-card__head"><span class="sb-card__title">Active Effects</span><span class="sb-card__meta">Attached to player</span></div>
+              <ul class="sb-list sb-fx-active" id="fx-list" aria-label="Active tactical effects"></ul>
+            </div>
+            <div class="sb-modal__filter">
+              <input id="fx-search" type="search" placeholder="Search Tactics, Bounties &amp; Event buffs…" autocomplete="off" />
+              <div class="sb-src-seg" id="fx-kind-filter" role="group" aria-label="Filter effect type">
+                <button type="button" data-fk="all" aria-pressed="true">All</button>
+                <button type="button" data-fk="tactic" aria-pressed="false">Tactic</button>
+                <button type="button" data-fk="bounty" aria-pressed="false">Bounty</button>
+                <button type="button" data-fk="effect" aria-pressed="false">Buff</button>
+              </div>
+            </div>
+            <div id="fx-cards" class="sb-card-grid"></div>
+          </div>
+
+          <!-- Tab 3: CC Risks & Custom Rules -->
+          <div class="sb-mpane" data-mpane="risks" hidden>
+            <div class="sb-modal__filter">
+              <span class="sb-hint" id="risk-sum">Risk 0</span>
+              <button id="risks-reset" type="button">Clear All Risks &amp; Rules</button>
+            </div>
+            <div class="sb-risk-cat sb-risk-cat--wide" id="risks-body"></div>
+          </div>
+
+          <!-- Tab 4: Co-op Boss Pool & Device Overrides -->
+          <div class="sb-mpane" data-mpane="coop" hidden>
+            <div class="sb-modal__two">
+              <section class="sb-card" id="boss-coop-box">
+                <div class="sb-card__head"><span class="sb-card__title">Boss Pool &amp; Co-op Scaling</span><span class="sb-card__meta" id="boss-pool-readout">Auto</span></div>
+                <div class="sb-grid2">
+                  <label>Alive Players (1–8) <input id="boss-alive" type="number" min="1" max="8" step="1" value="4" /></label>
+                  <label>Boss Team HP <input id="boss-lp" type="number" min="1" max="999" step="1" value="40" /></label>
+                </div>
+                <label class="sb-check"><input type="checkbox" id="ga-on" /> 8-Player Grand Alliance (relay scaling)</label>
+                <label>GA Relay Round <input id="ga-relay" type="number" min="1" max="6" step="1" value="1" /></label>
+                <label class="sb-check"><input type="checkbox" id="boss-partner-on" /> Boss round: include pair partner board</label>
+                <label class="sb-check"><input type="checkbox" id="morph-plus" /> Damazti Isomorph+ pairing</label>
+                <label class="sb-check"><input type="checkbox" id="boss-patriot-skip" /> Skip Round 9 Patriot (boss buff)</label>
+              </section>
+              <section class="sb-card" id="devices-box">
+                <div class="sb-card__head"><span class="sb-card__title">Terrain &amp; Device Overrides</span><span class="sb-card__meta"><span id="dev-ovr-count">0</span> active</span></div>
+                <label class="sb-check"><input type="checkbox" id="dev-click-toggle" /> Prep click on a stage device toggles override</label>
+                <button id="dev-ovr-reset" type="button" class="sb-btn--ghost">Reset device overrides</button>
+                <ul class="sb-list" id="dev-ovr-list" aria-label="Stage devices"></ul>
+              </section>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============== FULL-VIEWPORT FIELD (#field) + OVERLAY RAILS ============== -->
     <main class="sb-center" id="sb-center">
       <div id="field"></div>
-      <button id="panel-restore" class="sb-restore sb-restore--left" type="button" hidden>▸ Sandbox</button>
-      <button id="right-restore" class="sb-restore sb-restore--right" type="button" hidden>Unit / Inspector ◂</button>
     </main>
+    <div id="sb-board-banner" class="sb-board-banner brackets" hidden>
+      <span id="sb-board-banner-txt">Editing Left Helper's Squad</span>
+      <button id="sb-board-banner-back" type="button">Back to Your Squad</button>
+    </div>
+    <button id="panel-restore" class="sb-restore sb-restore--left" type="button" hidden>▸ Sandbox</button>
+    <button id="right-restore" class="sb-restore sb-restore--right" type="button" hidden>Unit / Inspector ◂</button>
 
-    <!-- ============== RIGHT DOCKED PANEL (Unit + Inspector + Meter) ============== -->
+    <!-- ============== RIGHT DOCKED PANEL (Unit + Inspector) ============== -->
     <aside class="sb sb-right-dock brackets" id="right-dock" aria-label="Unit and Inspector Dock" hidden>
       <div class="sb-head sb-grip" id="right-dock-head" title="Drag header to detach or double-click to reset">
         <span class="sb-grip__dots" aria-hidden="true">⠿</span>
@@ -623,7 +651,6 @@
         <div id="sb-right-unit" class="sb-right-unit"></div>
         <div id="sb-inspector-host" class="sb-right-insp" hidden></div>
       </div>
-      <div id="sb-right-meter" class="sb-right-meter"></div>
     </aside>
 
     <!-- ============== SLIM 1-ROW BOTTOM TRANSPORT BAR (#bar) ============== -->
@@ -639,6 +666,21 @@
         <div class="sb-view-pop__row"><span>Debug Overlays</span><div class="sb-rgrp" role="group" aria-label="Debug overlays"><button id="ov-mounts" type="button" aria-pressed="false" title="Show VFX spawn &amp; hit anchor points">FX Anchors</button><button id="ov-coords" type="button" aria-pressed="false">Coords (r,c)</button></div></div>
         <div class="sb-view-pop__row"><label class="sb-check"><input type="checkbox" id="meter" checked /> Battle Meter (in combat)</label><button id="reset-layout" type="button" title="Snap all panels back to docked layout">Reset Layout</button></div>
         <div class="sb-view-pop__row"><span>Viewport</span><div class="sb-rgrp"><button id="cam-reset-btn" type="button" title="Reset camera to default view (R)">Reset Cam (R)</button><button id="hud-hide-btn" type="button" title="Hide all HUD (H)">Hide HUD (H)</button></div></div>
+      </div>
+
+      <div class="sb-view-pop sb-keys-pop brackets" id="keys-popover" hidden>
+        <div class="sb-view-pop__head">
+          <span>Shortcuts &amp; Quick Tips</span>
+          <button id="keys-popover-close" type="button" aria-label="Close shortcuts menu">✕</button>
+        </div>
+        <div class="sb-help-grid">
+          <div class="sb-help-row"><span class="sb-kbd">Space</span><span>Pause / Resume battle</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">.</span> / <span class="sb-kbd">&gt;</span><span>Step 1 frame / 10 frames (1/30 s tick)</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">Ctrl+Shift+I</span> / <span class="sb-kbd">I</span><span>Inspector / Hover Picker</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">H</span> / <span class="sb-kbd">Esc</span><span>Hide HUD / close drawer</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">R</span><span>Reset camera</span></div>
+          <p class="sb-hint">Palette: Left-click to place · Drag portrait onto tile · Right-click to remove latest copy.</p>
+        </div>
       </div>
 
       <div class="sb-body">
@@ -671,8 +713,10 @@
           </div>
           <div class="sb-bar__head-acts">
             <button id="jt-toggle" class="sb-battle-only" type="button" aria-pressed="false" aria-controls="jt" hidden title="Expand or collapse timeline">Timeline</button>
+            <button id="meter-toggle" class="sb-battle-only" type="button" aria-pressed="true" hidden title="Show or hide floating Battle Meter">Meter</button>
             <button id="inspect-toggle" type="button" aria-pressed="false" title="Toggle Inspector (Ctrl+Shift+I / I for Hover Picker)">Inspect</button>
             <button id="view-menu-btn" type="button" aria-pressed="false" aria-controls="view-popover" title="Render settings, overlays &amp; layout">View ▾</button>
+            <button id="keys-menu-btn" type="button" aria-pressed="false" aria-controls="keys-popover" title="Keyboard shortcuts &amp; tips">?</button>
             <button id="snap-btn" type="button" title="Save clean PNG snapshot without HUD">Snapshot</button>
             <button id="bar-float" type="button" title="Detach battle bar">Float</button>
           </div>

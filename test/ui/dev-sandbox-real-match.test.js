@@ -16,7 +16,7 @@ import { DataSource, hasGeneratedData } from '../../server/sim/simdata.js';
 import { effectiveStage } from '../../public/js/ui/gameLogic/placement.js';
 import * as W from '../../public/dev/sandbox-waves.js';
 import * as U from '../../public/dev/sandbox-units.js';
-import { filterOperatorGroups, denseItemEntries } from '../../public/dev/sandbox-ui.js';
+import { filterOperatorGroups, denseItemEntries, operatorGroups } from '../../public/dev/sandbox-ui.js';
 import * as SM from '../../public/dev/sandbox-match.js';
 import { GEO } from '../../shared/constants.js';
 
@@ -297,4 +297,18 @@ test('UX overhaul helpers: pickAutoPlaceTile, filterOperatorGroups, and denseIte
   assert.equal(eliteOnly.length, 1);
   assert.equal(eliteOnly[0].key, 'i2');
   assert.equal(denseItemEntries(items, { q: 'shield' }).length, 1);
+
+  // Custom Squad picks are grouped by Arknights class (Vanguard -> Specialist)
+  const poolSample = [
+    { chess: { chessId: 'chess_char_1_02_a', tier: 1, bonds: ['kjeragShip'], isGolden: false }, name: 'Courier', label: 'Courier · T1' },
+    { charId: 'char_4182_oblvns', tiers: [6], rec: { profession: 'WARRIOR' }, name: 'Sakiko Togawa', label: 'Sakiko Togawa · Custom T6' },
+    { charId: 'char_206_gnosis', tiers: [6], rec: { profession: 'SUPPORT' }, name: 'Gnosis', label: 'Gnosis · Custom T6' },
+    { charId: 'char_4065_judge', tiers: [6], rec: { profession: 'PIONEER' }, name: 'Penance', label: 'Penance · Custom T6' },
+  ];
+  const grouped = operatorGroups(poolSample, ['kjeragShip']);
+  const customTitles = grouped.filter((g) => g.isCustom).map((g) => g.title);
+  assert.deepEqual(customTitles, ['Custom · Vanguard', 'Custom · Guard', 'Custom · Supporter']);
+  const customOnly = filterOperatorGroups(grouped, { customOnly: true });
+  assert.equal(customOnly.length, 3);
+  assert.deepEqual(customOnly.map((g) => g.title), ['Custom · Vanguard', 'Custom · Guard', 'Custom · Supporter']);
 });

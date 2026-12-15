@@ -4,12 +4,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { startServer } from '../../server/index.js';
 import { getData } from '../../server/data.js';
 import { DataSource, hasGeneratedData } from '../../server/sim/simdata.js';
 import { createBattleFromSpec, LocalBossPool, resultDigest } from '../../server/sim/spec.js';
-import { devReplayEnabled, createDevReplayHandler } from '../../server/http/devReplay.js';
+import {
+  devReplayEnabled, createDevReplayHandler,
+  DEV_RECORDS_PATH, DEV_LOADOUT_PATH, MAX_LOADOUT_BODY_BYTES,
+} from '../../server/http/devReplay.js';
 import { inspectRecord, extractRecordBattle, parseRecordPayload, simulateMultiFieldBossPool } from '../../tools/replay-record.mjs';
 import { createSiblingPoolDriver } from '../../public/dev/sandbox-match.js';
 import { makeMatch } from './harness.js';
@@ -135,5 +141,107 @@ test('/dev/replay-record HTTP endpoint rejects non-POST / cross-site and extract
     assert.deepEqual(simulateMultiFieldBossPool([], 'b1'), []);
   } finally {
     await srv.close();
+  }
+});
+
+test('/dev/replay-records lists local records safely, rejects traversal, and /dev/loadout.json round-trips cleanly', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sp-dev-replay-'));
+  const recordsDir = join(tmp, 'records');
+  const loadoutFile = join(tmp, '.cache', 'sandbox-loadout.json');
+  const handler = createDevReplayHandler({ recordsDir, loadoutFile, env: { NODE_ENV: 'development' } });
+  assert.ok(handler);
+  assert.equal(handler.handles(DEV_RECORDS_PATH), true);
+  assert.equal(handler.handles(DEV_LOADOUT_PATH), true);
+
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    handler.handle(req, res, u.pathname);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    // Empty when missing
+    const emptyRes = await requestLocal(`${base}${DEV_RECORDS_PATH}`, { method: 'GET' });
+    assert.equal(emptyRes.status, 200);
+    assert.deepEqual(emptyRes.json, { ok: true, records: [] });
+
+    // Create valid + invalid entries inside isolated temp recordsDir
+    mkdirSync(join(recordsDir, '2026-12-15'), { recursive: true });
+    mkdirSync(join(recordsDir, 'not-a-day'), { recursive: true });
+    writeFileSync(join(recordsDir, '2026-12-15', 'ignored.json.gz'), gzipSync(Buffer.from('{}')));
+    const sampleRec = {
+      mode: 'coop',
+      difficulty: 'ABYSS',
+      seed: 99,
+      seats: [{ seat: 's0' }, { seat: 's1' }],
+      battles: [{ r: 1 }, { r: 2 }],
+    };
+    writeFileSync(join(recordsDir, '2026-12-15', 'abcdef012345.json.gz'), gzipSync(Buffer.from(JSON.stringify(sampleRec))));
+
+    const listRes = await requestLocal(`${base}${DEV_RECORDS_PATH}`, { method: 'GET' });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.records.length, 1);
+    assert.equal(listRes.json.records[0].relPath, '2026-12-15/abcdef012345.json.gz');
+    assert.equal(listRes.json.records[0].mode, 'coop');
+    assert.equal(listRes.json.records[0].difficulty, 'ABYSS');
+    assert.equal(listRes.json.records[0].rounds, 2);
+    assert.equal(listRes.json.records[0].seats, 2);
+
+    // Path traversal blocked cleanly
+    const travRes = await requestLocal(`${base}/dev/replay-record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'inspect', recordPath: '../.cache/sandbox-loadout.json' }),
+    });
+    assert.equal(travRes.status, 400);
+
+    // /dev/loadout.json missing → 200 missing: true (no noisy 404 console error)
+    const missRes = await requestLocal(`${base}${DEV_LOADOUT_PATH}`, { method: 'GET' });
+    assert.equal(missRes.status, 200);
+    assert.equal(missRes.json.missing, true);
+    assert.equal(missRes.json.payload, null);
+
+    // /dev/loadout.json save + load round-trip
+    const payload = { loadout: { v: 2, byChar: { char_1: { skill: 2 } } }, skins: { char_1: 'skin_1' } };
+    const saveRes = await requestLocal(`${base}${DEV_LOADOUT_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.ok, true);
+
+    const readRes = await requestLocal(`${base}${DEV_LOADOUT_PATH}`, { method: 'GET' });
+    assert.equal(readRes.status, 200);
+    assert.deepEqual(readRes.json.payload, payload);
+
+    // Payload cap enforcement
+    const bigPayload = JSON.stringify({ pad: 'x'.repeat(MAX_LOADOUT_BODY_BYTES + 1024) });
+    const bigRes = await requestLocal(`${base}${DEV_LOADOUT_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bigPayload,
+    });
+    assert.equal(bigRes.status, 413);
+
+    // Direct fake non-local IP check returns 403
+    let nonLocalStatus = 0;
+    const fakeReq = {
+      method: 'GET',
+      headers: {},
+      socket: { remoteAddress: '203.0.113.5' },
+    };
+    const fakeRes = {
+      writeHead(code) { nonLocalStatus = code; },
+      setHeader() {},
+      end() {},
+    };
+    await handler.handle(fakeReq, fakeRes, DEV_RECORDS_PATH);
+    assert.equal(nonLocalStatus, 403);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -104,8 +104,11 @@ export function bandsCatalog(bandsData) {
   return entries
     .filter(([, b]) => b && typeof b === 'object')
     .map(([id, b]) => ({
-      id: b.id || id,
+      id: b.bandId || b.id || id,
       name: b.name || id,
+      effectName: b.effectName || '',
+      desc: b.desc || b.description || '',
+      iconId: b.iconId || null,
       effectId: b.effectId || null,
       buffKeys: (b.buffs || []).map((x) => x?.key).filter(Boolean),
     }))

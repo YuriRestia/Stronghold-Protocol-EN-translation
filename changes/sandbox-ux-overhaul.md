@@ -1,12 +1,26 @@
 ## 2026-12-15
 
-### Sandbox Docked Studio Layout & Operator/Item Workflow Overhaul
+### Sandbox Studio UX, Inspector & Workflow Overhaul
 
-- Converted `public/dev/sandbox.html` into a docked/detachable studio grid (`.sb-studio`) with collapsible and floating Left Workbench (`336px`) and Right Unit/Inspector/Meter Dock (`372px`), keeping all 10 bench slots and board units uncovered with zero transition lag.
-- Consolidated the Left Panel into 4 tabs (`Squad`, `Wave`, `Match`, `Replay`) with contextual Unite/Boss sections, a `Wave Source` selector (`Live Match`, `Dummy`, `Saved Preset`), and a slim 1-row bottom battle bar with a `View ▾` popover.
-- Added 1-click operator `+ Auto-Place` and upgraded Operator Palette (`Normal | Elite`, `Auto-Place | To Bench`, `Keep open`, Tier/Custom/Bond-vs-Flat filters, `+ Deploy Bond`, placement badges) alongside a dense searchable item grid with clickable slot pills.
-- Added `BattleUnitView` and facing-direction buttons directly in the Right Unit Panel while preserving board drag/drop/facing-wheel interactions and URL/E2E compatibility.
+- Converted `public/dev/sandbox.html` into a fixed full-viewport field (`100vw × 100vh`) with non-shifting docked/floating overlay rails (`#panel`, `#right-dock`), detaching the draggable **Battle Meter** from the Right Dock (`#meter-toggle`) and auto-hiding the Right Dock on unit deselect.
+- Streamlined the Left Workbench into 3 tabs (`Squad`, `Wave`, `Replay`), extracted **Match Rules, Strategies & Co-op** into a dedicated 4-tab modal window (`#match-backdrop`) displaying translated English strategies/tactics/bounties/CC risks (`data.get`), moved shortcuts to a `?` popover (`#keys-popover`) beside `View ▾`, and removed unused Quick-Equip QA presets and duplicate `Dummy` button.
+- Upgraded the Right Dock **Unit Panel** (`UnitCard` / `BattleUnitView`) with a compact header (zero dead portrait space, high-contrast profession glyphs), 2-zone Quick Actions + 3×3 compass D-pad, full-width stacked stats & high-contrast Attack Range buttons, Inspector cleanup (2×3 scene grid, side filter dropdown replacing the 88-enemy chip bar, 1-row footer), and sticky bottom combat overrides footer.
+- Converted Operator & Equipment pickers into non-modal resizable drawers supporting Custom Squad grouping by Arknights class (`operatorGroups`), duplicate count badges, right-click LIFO removal, and pointer drag-to-board deployment onto tiles or bench.
+- Added 3-tier game loadout/skin auto-sync on operator placement (`sp.pref.*` → loopback `GET/POST /dev/loadout.json` → strongholds defaults via `resolveLoadout` + `stronghold-all-*.json` import), right-to-left bench slot allocation matching the server, live 3D Enemy Preview Pen population (`buildNextEnemies`), live Unite leak wave rebuilding (`#leak-sample`), helper board switcher pills with on-canvas banner, clean field audio teardown on prep/fight transitions, and a localhost-only `logs/records/` replay selector (`GET /dev/replay-records`).
 
 Kind: internal
 
-Server cost: none (dev-only browser UI under public/dev/; no server, network or bot code)
+Server cost:
+
+| Measure | Typical | Worst case |
+|---|---|---|
+| Bandwidth out / in, per player | 0 / 0 MB/s (0 / 0 GB/day) [src: server/http/devReplay.js:31-35 disabled when NODE_ENV=production or SP_GEN] | 0 / 0 MB/s (0 / 0 GB/day) [src: server/http/devReplay.js:31-35] |
+| Bandwidth out / in, per room (4 players) | 0 / 0 MB/s (0 / 0 GB/day) [src: server/http/devReplay.js:31-35 no match/room traffic touched] | 0 / 0 MB/s (0 / 0 GB/day) [src: server/http/devReplay.js:31-35] |
+| Bandwidth out / in, 300 players | 0 / 0 MB/s (0 / 0 GB/day) [src: server/http/devReplay.js:31-35 loopback dev-only] | 0 / 0 MB/s (0 / 0 GB/day) [src: server/http/devReplay.js:31-35] |
+| Server CPU | 0 % of one core [src: server/http/devReplay.js:31-35 zero production overhead] | 0 % of one core [src: server/http/devReplay.js:31-35] |
+| Memory | 0 MB [src: server/http/devReplay.js:31-35] | 0 MB [src: server/http/devReplay.js:31-35] |
+| Disk | 0 MB/day [src: server/http/devReplay.js:18 .cache/sandbox-loadout.json loopback dev-only] | 0 MB/day in prod; 0.5 MB local write cap in dev [src: server/http/devReplay.js:20] |
+| Bot budget | 0 ms/round [src: no bot code changed] | 0 ms/round |
+
+- Cap: production disabled via `devReplayEnabled` [src: server/http/devReplay.js:31-35]; local dev endpoints restricted to loopback IPs (`isLocalIp`), `MAX_LOADOUT_BODY_BYTES` = 512 KB [src: server/http/devReplay.js:20], `MAX_REPLAY_BODY_BYTES` = 32 MB [src: server/http/devReplay.js:19], and `MAX_RECORDS_LIST` = 50 entries [src: server/http/devReplay.js:21].
+- Bandwidth, disk, CPU, and memory impact estimated from loopback/dev-only early-return guards (`devReplayEnabled` returns false when `NODE_ENV=production` or `SP_GEN` is set).
