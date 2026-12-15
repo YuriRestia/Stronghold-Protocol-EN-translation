@@ -108,7 +108,86 @@ function installFakeDom() {
 }
 
 const RAW_MARKUP = /<[@$]|<\/>/;
-const flushEffects = () => new Promise((r) => setTimeout(r, 15));
+const RAW_IDS = /\b[a-z]+Ship\b|\bband_[0-9a-z_]+|\bchar_[0-9a-z_]+|\bchess_[0-9a-z_]+/;
+const flushEffects = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+
+test('ChallengesModal loads Alliance names on a cold lobby and renders zero raw ids or markup (#89)', async () => {
+  const doc = installFakeDom();
+  const fetched = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    const name = s.split('/').pop().split('?')[0];
+    fetched.push(s);
+    if (s.includes('challenges/prior.json')) {
+      return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(path.join(ROOT, 'public/js/challenges/prior.json'), 'utf8')) };
+    }
+    if (s.includes('/i18n/')) {
+      try {
+        const body = readFileSync(path.join(ROOT, 'data/i18n', name), 'utf8');
+        return { ok: true, status: 200, json: async () => JSON.parse(body) };
+      } catch { /* fall through */ }
+    }
+    for (const d of ['data', 'public/i18n', 'shared']) {
+      try {
+        const body = readFileSync(path.join(ROOT, d, name), 'utf8');
+        return { ok: true, status: 200, json: async () => JSON.parse(body) };
+      } catch { /* next */ }
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  try {
+    const { render } = await import('../../public/vendor/preact.module.js');
+    const { html } = await import('../../public/js/ui/components.js');
+    const { setMessages, setLang } = await import('../../shared/i18n.js');
+    const { data } = await import('../../public/js/data.js');
+    const { SLOTS } = await import('../../public/js/challenges/generate.js');
+
+    // Assert cold state before opening ChallengesModal so loadPrior / useData must trigger data loads
+    assert.equal(data.status('bonds'), 'idle', 'bonds table should start unloaded in cold lobby test');
+    globalThis.localStorage.setItem('sp.pref.challenges', JSON.stringify({
+      v: 1,
+      enabled: true,
+      showPopup: true,
+      level: 0,
+      seed: 1,
+      rolls: 0,
+      open: Array.from({ length: SLOTS }, (_, i) => ({
+        id: `cold-${i}`,
+        parts: ['win', 'bond:skillfulShip>=100'],
+        rating: 1.5,
+        points: 10,
+        frozen: false,
+      })),
+      done: [],
+      tut: {},
+    }));
+
+    setMessages('en', JSON.parse(readFileSync(path.join(ROOT, 'public/i18n/en.json'), 'utf8')));
+    setLang('en');
+    await data.setLocale('en', ['en']);
+    const { ChallengesModal } = await import('../../public/js/ui/challenges.js');
+
+    const mount = doc.createElement('div');
+    render(html`<${ChallengesModal} open=${true} onClose=${() => {}} />`, mount);
+    for (let i = 0; i < 40; i++) {
+      await flushEffects(15);
+      if (data.status('bonds') === 'ready' && mount.textContent.includes('Agile')) break;
+    }
+
+    assert.ok(fetched.some((u) => u.includes('bonds.json')), 'opening ChallengesModal loads bonds.json');
+    const txt = mount.textContent;
+    assert.match(txt, /Agile/, 'renders localized Agile Alliance name');
+    assert.doesNotMatch(txt, /\bskillfulShip\b/, 'does not leak raw skillfulShip id');
+    assert.doesNotMatch(txt, RAW_IDS, `raw id leaked in ChallengesModal: ${txt}`);
+    assert.doesNotMatch(txt, RAW_MARKUP, 'raw markup leaked in ChallengesModal');
+    render(null, mount);
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.localStorage.removeItem('sp.pref.challenges');
+  }
+});
 
 test('RulesDialog (all 5 tabs incl. Mod Z) and UpdateNews render zero raw markup tags and zero (draft) labels', async () => {
   const doc = installFakeDom();
