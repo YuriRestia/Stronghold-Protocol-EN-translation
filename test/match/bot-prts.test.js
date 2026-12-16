@@ -115,11 +115,11 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   }
   assert.notDeepEqual(seatSets[0], seatSets[1], 'seat 0 and seat 1 DIY rosters should be distinct');
 
-  assert.equal(typeof profile.diyPicksFor, 'function');
+  assert.equal(profile.diyPicksFor, undefined);
   assert.equal(typeof PRTS_DIY_T5.diyPicksForSeat, 'function');
   for (let seat = 0; seat < 4; seat++) {
     const picksT5 = prtsDiyT5PicksForSeat(seat);
-    assert.deepEqual(profile.diyPicksFor(seat), picksT5);
+    assert.deepEqual(PRTS_DIY_T5.diyPicksForSeat({}, seat), picksT5);
     const keys = Object.keys(picksT5);
     assert.equal(keys.length, 2);
     assert.ok(keys.every((k) => k.startsWith('chess_char_5_diy')), `seat ${seat} T5 DIY must omit T6 slots`);
@@ -133,10 +133,7 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 77, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
-    const s0 = Object.values(h.m.order[0].diy).map((p) => p.charId).sort();
-    const s1 = Object.values(h.m.order[1].diy).map((p) => p.charId).sort();
-    assert.equal(Object.keys(h.m.order[0].diy).length, 2);
-    assert.notDeepEqual(s0, s1, 'seat 0 and seat 1 should bring distinct T5 DIY rosters');
+    assert.equal(Object.keys(h.m.order[0].diy || {}).length, 0, 'default prts profile uses clean standard pool without DIY dilution');
   } finally {
     h.m.dispose();
   }

@@ -1307,10 +1307,10 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
     };
     const hcTarget = (m.isSolo ? 350 : 1200) * (m.roomScale || 1);
     const initialLayers = aliveTeamLayers();
-    if (initialLayers < hcTarget - 320 || initialLayers > hcTarget + 10) return false;
+    if (initialLayers < hcTarget - 320 || initialLayers > hcTarget + 70) return false;
 
     for (let step = 0; step < maxSteps; step++) {
-      if (aliveTeamLayers() > hcTarget || freeSlot(ps.hand) < 0) break;
+      if (aliveTeamLayers() > hcTarget + 60 || freeSlot(ps.hand) < 0) break;
       prtsTakeOffers(m, ps);
       const idTagIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold && sl.kind === 'item'
         && sl.id === 'chess_item_1_04_e_a' && ps.priceOf(sl) <= ps.funds - reserve);

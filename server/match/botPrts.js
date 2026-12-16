@@ -256,7 +256,6 @@ export const PRTS_PLACEMENT = defineTactic({
 });
 
 export const PRTS_TACTICS = Object.freeze([
-  PRTS_DIY_T5,
   PRTS_DRAFT,
   PRTS_ENGINE,
   PRTS_ITEMS,
@@ -266,7 +265,6 @@ export const PRTS_TACTICS = Object.freeze([
 export const PRTS_BOT = defineProfile({
   id: 'prts',
   tactics: [
-    PRTS_DIY_T5,
     PRTS_DRAFT,
     PRTS_ENGINE,
     { tactic: SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
