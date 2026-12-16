@@ -19,6 +19,13 @@ import {
   prtsBuyLoopSteps,
   prtsChooseLineup,
 } from '../../server/match/botPrtsEconomy.js';
+import {
+  engineOpportunity,
+  isDesignatedEngineSeat,
+  isMultiplierUnit,
+  naturalInfiniteSteps,
+  neededHandEngineBonds,
+} from '../../server/match/botPrtsEngine.js';
 import { equipPrtsItems, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
@@ -76,6 +83,7 @@ test('prts is registered in BOT_STRATEGIES, builtinBotStrategy, and passes Worke
   assert.ok(walked.has('botPrts.js'));
   assert.ok(walked.has('botPrtsMacro.js'));
   assert.ok(walked.has('botPrtsEconomy.js'));
+  assert.ok(walked.has('botPrtsEngine.js'));
   assert.ok(walked.has('botPrtsItems.js'));
   assert.ok(walked.has('botPrtsPlacement.js'));
 });
@@ -232,6 +240,48 @@ test('prts plays deterministic solo:ABYSS and coop4:ABYSS (rehearsal 0 & default
     ps.botStrategyState = {};
     applyMemo(ps, memo);
     assert.deepEqual(ps.botStrategyState, before);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts engine helpers classify unbanned opportunities, detect multipliers/hand engines, and run bounded cycles', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 55, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(8);
+    const ps = h.m.order[0];
+    h.m.disabledBonds = [];
+    const opp = engineOpportunity(h.m, ps);
+    assert.equal(opp.canInfinite, true);
+    assert.equal(opp.mode, 'infinite');
+
+    assert.equal(isMultiplierUnit(h.m.gd, h.m.gd.chess('chess_char_6_16_a')), true);
+    assert.equal(isMultiplierUnit(h.m.gd, h.m.gd.chess('chess_char_5_11_a')), true);
+    assert.equal(isMultiplierUnit(h.m.gd, h.m.gd.chess('chess_char_5_10_a')), true);
+
+    assert.ok(analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_6_19_a'), 'kjeragShip').estLayersPerRound > 0);
+    assert.ok(analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_5_07_a'), 'raidShip').estLayersPerRound > 0);
+    assert.ok(analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_6_16_a'), 'arcaneShip').estLayersPerRound > 0);
+    assert.ok(analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_3_04_a'), 'yanShip', 'investShip').estGoldPerRound > 0);
+
+    const engSeat = h.m.order.find((p) => isDesignatedEngineSeat(h.m, p)) || ps;
+    engSeat.lp = 25;
+    const earthNeeded = neededHandEngineBonds(h.m, engSeat, h.m.gd.chess('chess_char_1_11_a'));
+    assert.ok(earthNeeded.includes('visiShip') || earthNeeded.includes('miraShip'));
+
+    ps.funds = 10;
+    ps.shop.freeRefreshes = 2;
+    runGen(naturalInfiniteSteps(h.m, ps, { maxActions: 12, reserve: 0 }));
+    checkInvariants(h.m);
+
+    // Free 1-cost acquire cycle runs cleanly inside prtsBuyLoopSteps without losing board invariants.
+    if (ps.hand.some((x) => x == null) && h.m.pool.left('chess_char_1_07_a') > 0) {
+      const price = h.m.gd.chess('chess_char_1_07_a').price;
+      ps.shop.slots[0] = { id: 'chess_char_1_07_a', kind: 'chess', basePrice: price, sold: false };
+      runGen(prtsBuyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 0 }));
+      checkInvariants(h.m);
+    }
   } finally {
     h.m.dispose();
   }

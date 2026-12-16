@@ -1,7 +1,7 @@
 name: Botbench matrix
 
 # Manual sharded benchmark sweep for bot comparisons without stressing local hardware.
-# Runs only on workflow_dispatch; keeps Fish's 5001-5300 holdout clean when started at >= 10001.
+# Runs on workflow_dispatch OR push of tags matching `bench-prts-*`; keeps Fish's 5001-5300 holdout clean when started at >= 10001.
 on:
   workflow_dispatch:
     inputs:
@@ -18,18 +18,26 @@ on:
       shards:
         description: 'Number of shards per bot (1-8)'
         required: true
-        default: '4'
+        default: '8'
         type: string
       seeds_per_shard:
         description: 'Seeds per shard (1-100)'
         required: true
-        default: '16'
+        default: '4'
         type: string
       seed_start:
         description: 'First seed (default 10001 leaves 5001-5300 holdout untouched)'
         required: true
         default: '10001'
         type: string
+      rehearsal:
+        description: 'Bot rehearsal candidate budget (0-8; default 6 matches host browser)'
+        required: true
+        default: '6'
+        type: string
+  push:
+    tags:
+      - 'bench-prts-*'
 
 concurrency:
   group: botbench-matrix-${{ github.ref }}
@@ -50,11 +58,12 @@ jobs:
       - name: Validate inputs and build shard matrix
         id: build
         env:
-          BOTS: ${{ inputs.bots }}
-          CONFIG: ${{ inputs.config }}
-          SHARDS: ${{ inputs.shards }}
-          SEEDS_PER_SHARD: ${{ inputs.seeds_per_shard }}
-          SEED_START: ${{ inputs.seed_start }}
+          BOTS: ${{ inputs.bots || 'evobot,prts' }}
+          CONFIG: ${{ inputs.config || 'coop4:ABYSS' }}
+          SHARDS: ${{ inputs.shards || '8' }}
+          SEEDS_PER_SHARD: ${{ inputs.seeds_per_shard || '4' }}
+          SEED_START: ${{ inputs.seed_start || '10001' }}
+          REHEARSAL: ${{ inputs.rehearsal || '6' }}
         run: |
           node -e '
             const bots = String(process.env.BOTS || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -63,13 +72,17 @@ jobs:
             }
             const cfg = String(process.env.CONFIG || "").trim();
             if (!/^[a-zA-Z0-9:,_-]+$/.test(cfg)) throw new Error("Invalid config");
-            const shards = Math.max(1, Math.min(8, Math.trunc(Number(process.env.SHARDS) || 4)));
-            const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 16)));
+            const shards = Math.max(1, Math.min(8, Math.trunc(Number(process.env.SHARDS) || 8)));
+            const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 4)));
             const s0 = Math.max(1, Math.trunc(Number(process.env.SEED_START) || 10001));
+            const rehRaw = process.env.REHEARSAL;
+            const rehearsal = rehRaw === "" || rehRaw == null
+              ? 6
+              : Math.max(0, Math.min(8, Math.trunc(Number(rehRaw))));
             const include = [];
             for (const bot of bots) {
               for (let i = 0; i < shards; i++) {
-                include.push({ bot, shard: i, seed_start: s0 + i * per, seeds: per, config: cfg });
+                include.push({ bot, shard: i, seed_start: s0 + i * per, seeds: per, config: cfg, rehearsal });
               }
             }
             const out = process.env.GITHUB_OUTPUT;
@@ -104,6 +117,7 @@ jobs:
           CONFIG: ${{ matrix.config }}
           SEEDS: ${{ matrix.seeds }}
           SEED_START: ${{ matrix.seed_start }}
+          REHEARSAL: ${{ matrix.rehearsal }}
         run: |
           set -euo pipefail
           mkdir -p bench-out
@@ -112,6 +126,7 @@ jobs:
             --bot "$BOT" \
             --seeds "$SEEDS" \
             --seed "$SEED_START" \
+            --rehearsal "$REHEARSAL" \
             --jobs 2 \
             --quiet \
             --json "bench-out/shard-${BOT}-${SHARD}.json"
@@ -173,6 +188,59 @@ jobs:
           ' > merged_list.txt
           read -r -a FILES < merged_list.txt
           node tools/botbench.mjs --compare "${FILES[@]}" > summary.md
+          node -e '
+            const fs = require("node:fs");
+            const bots = String(process.env.BOTS || "").split(",").filter(Boolean);
+            const finalLayers = (m) => {
+              const r15 = (m.rounds || []).find((r) => r.round === 15);
+              const r14 = (m.rounds || []).find((r) => r.round === 14);
+              const src = r15 || r14;
+              if (!src || !src.players) return 0;
+              return Object.values(src.players).reduce((a, p) => a + (p.layers || 0), 0);
+            };
+            const lines = ["", "### True Final Boss Layers (R14 / R15) & Non-HC Diagnostics", ""];
+            lines.push("| bot | matches | wins | HC unlock | HC win | true boss layers avg | R14/R15 boss rows |");
+            lines.push("|---|---|---|---|---|---|---|");
+            const byBot = new Map();
+            for (const bot of bots) {
+              const rows = JSON.parse(fs.readFileSync(`merged/${bot}.json`, "utf8"));
+              byBot.set(bot, rows);
+              const bossRows = rows.filter((m) => (m.rounds || []).some((r) => r.round >= 14));
+              const avgL = bossRows.length
+                ? Math.round(bossRows.reduce((s, m) => s + finalLayers(m), 0) / bossRows.length)
+                : 0;
+              const wins = rows.filter((m) => m.victory).length;
+              const hcU = rows.filter((m) => m.hidden).length;
+              const hcW = rows.filter((m) => m.hiddenWin).length;
+              lines.push(`| ${bot} | ${rows.length} | ${wins} | ${hcU} | ${hcW} | ${avgL} | ${bossRows.length} |`);
+            }
+            if (bots.length >= 2) {
+              const base = new Map((byBot.get(bots[0]) || []).map((m) => [`${m.config}:${m.seed}`, m]));
+              const cand = byBot.get(bots[bots.length - 1]) || [];
+              let both = 0; let dw = 0; let dhcw = 0; let dlSum = 0; let dlN = 0;
+              for (const c of cand) {
+                const b = base.get(`${c.config}:${c.seed}`);
+                if (!b) continue;
+                both++;
+                if (c.victory !== b.victory) dw += c.victory ? 1 : -1;
+                if (c.hiddenWin !== b.hiddenWin) dhcw += c.hiddenWin ? 1 : -1;
+                if ((c.rounds || []).some((r) => r.round >= 14) && (b.rounds || []).some((r) => r.round >= 14)) {
+                  dlSum += finalLayers(c) - finalLayers(b);
+                  dlN++;
+                }
+              }
+              const avgDelta = dlN ? Math.round(dlSum / dlN) : 0;
+              lines.push("", `Paired delta (${bots[bots.length - 1]} minus ${bots[0]}, n=${both}): wins ${dw >= 0 ? "+" : ""}${dw}, HC wins ${dhcw >= 0 ? "+" : ""}${dhcw}, true boss layers ${avgDelta >= 0 ? "+" : ""}${avgDelta}`);
+            }
+            const focus = byBot.get("prts") || byBot.get(bots[bots.length - 1]) || [];
+            const misses = focus.filter((m) => !m.hiddenWin);
+            lines.push("", `#### Non-HC-Win Seeds (${misses.length}/${focus.length})`, "");
+            for (const m of misses.slice(0, 32)) {
+              const fl = finalLayers(m);
+              lines.push(`- seed ${m.seed} (${m.stageId}/${m.bossId}): victory=${!!m.victory} rounds=${m.roundsPassed} hidden=${!!m.hidden} hiddenWin=${!!m.hiddenWin} layers=${fl} lp=${m.lpLeft ?? 0}`);
+            }
+            fs.appendFileSync("summary.md", lines.join("\n") + "\n");
+          '
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
           cat summary.md
 

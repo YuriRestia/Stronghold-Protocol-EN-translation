@@ -437,13 +437,13 @@ function equipDamaztiBridges(m, ps) {
       if (items.some((it) => gd.item(it.id)?.canGiveBond)) continue;
       if (!hasFreeEquipSlot(m, ps, p, morphRec)) continue;
       if (itemForbidsDiy(morphRec) && chessIsDiy(gd.chess(p.id))) continue;
-      const sc = scoreMorphBridgeTarget(m, ps, p, existingBondItem.giveBondId, focus, model);
+      let sc = scoreMorphBridgeTarget(m, ps, p, existingBondItem.giveBondId, focus, model);
+      if (existingBondItem.giveBondId === focus) sc += 25;
       if (sc > bestExistingScore) {
         bestExistingScore = sc;
         bestExisting = p;
       }
     }
-    if (bestExisting && tryAction(() => ps.equip(morph.uid, bestExisting.uid))) continue;
 
     let bestPair = null;
     let bestPairScore = -Infinity;
@@ -472,6 +472,11 @@ function equipDamaztiBridges(m, ps) {
           bestPair = { p, bondItem };
         }
       }
+    }
+
+    if (bestExisting && (!bestPair || bestExistingScore >= bestPairScore)
+      && tryAction(() => ps.equip(morph.uid, bestExisting.uid))) {
+      continue;
     }
     if (bestPair && tryAction(() => ps.equip(bestPair.bondItem.uid, bestPair.p.uid))) {
       tryAction(() => ps.equip(morph.uid, bestPair.p.uid));

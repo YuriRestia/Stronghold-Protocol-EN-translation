@@ -341,6 +341,20 @@ function buildLisaBottomRightPlan(m, ps, chosen) {
       const weight = bondId === focus || ps.bonds?.[bondId]?.active ? 2 : 1;
       total += count * weight;
     }
+    for (const gid of rec.garrisonIds || []) {
+      const g = gd.garrison(gid);
+      if (!g || g.eventType !== 'SERVER_GAIN') continue;
+      if (g.effectKey === 'SERVER_POOL_CHAR') total += 18;
+      else if (g.effectKey === 'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER') total += 12;
+      else if (g.effectKey === 'SERVER_GAIN_EQUIP') {
+        const eid = g.bbStr?.chess;
+        total += gd.item(eid)?.canGiveBond ? 15 : /^chess_item_1_03_e_/.test(String(eid || '')) ? 10 : 8;
+      } else if (g.effectKey === 'SERVER_ONCE_GOLD') {
+        total += Math.max(1, Number(g.bb?.count) || 1) * 3;
+      } else if (g.effectKey === 'SERVER_GAIN_FREE_REFRESH_COUNT') {
+        total += Math.max(1, Number(g.bb?.count) || 1) * 4;
+      }
+    }
     if (total > bestGain) {
       bestGain = total;
       bestPiece = piece;
@@ -461,21 +475,45 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
       }
     }
   } else {
-    addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS));
+    const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
+    let addedBase = false;
 
-    if (final && m.wave && plans[0]) {
+    if (final && m.wave && basePlan) {
       const st = prtsState(ps);
       const owned = ownedBandSummary(m, ps);
-      const pos = yield* positionPlanSteps(m, ps, chosen, plans[0], {
+      const pos = yield* positionPlanSteps(m, ps, chosen, basePlan, {
         focus: st.focus ?? null,
         second: st.second ?? null,
         owned,
       });
 
+      let lisaCombined = null;
+      if (ps.bandId === 'band_lisa') {
+        const lisaTarget = buildLisaBottomRightPlan(m, ps, chosen);
+        if (lisaTarget) {
+          const rest = chosen.filter((p) => p.uid !== lisaTarget.piece.uid);
+          const sub = yield* prtsPlanLayoutSteps(m, ps, rest, LAYOUT_PARAMS, {
+            occupied: new Set([lisaTarget.key]),
+          });
+          lisaCombined = new LayoutPlan();
+          lisaCombined.set(lisaTarget.piece.uid, lisaTarget.key);
+          lisaCombined.dirs.set(lisaTarget.piece.uid, 'LEFT');
+          for (const [uid, k] of sub) {
+            lisaCombined.set(uid, k);
+            if (sub.dirs?.has(uid)) lisaCombined.dirs.set(uid, sub.dirs.get(uid));
+          }
+        }
+      }
+
       if (m.botRehearsal === 0) {
-        if (pos) plans[0] = pos;
+        addPlan(lisaCombined || pos || basePlan);
+        addedBase = true;
       } else {
+        // Put positional-stacking layouts ahead of base combat layout so 0-leak rounds capture free stacks.
+        if (lisaCombined) addPlan(lisaCombined);
         if (pos) addPlan(pos);
+        addPlan(basePlan);
+        addedBase = true;
 
         if (plans.length < budget) {
           addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
@@ -499,24 +537,6 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
           }));
         }
 
-        if (plans.length < budget) {
-          const lisaTarget = buildLisaBottomRightPlan(m, ps, chosen);
-          if (lisaTarget) {
-            const rest = chosen.filter((p) => p.uid !== lisaTarget.piece.uid);
-            const sub = yield* prtsPlanLayoutSteps(m, ps, rest, LAYOUT_PARAMS, {
-              occupied: new Set([lisaTarget.key]),
-            });
-            const combined = new LayoutPlan();
-            combined.set(lisaTarget.piece.uid, lisaTarget.key);
-            combined.dirs.set(lisaTarget.piece.uid, 'LEFT');
-            for (const [uid, k] of sub) {
-              combined.set(uid, k);
-              if (sub.dirs?.has(uid)) combined.dirs.set(uid, sub.dirs.get(uid));
-            }
-            addPlan(combined);
-          }
-        }
-
         for (const variant of REHEARSAL_VARIANTS) {
           if (plans.length >= budget) break;
           if (!Object.keys(variant).length) continue;
@@ -534,6 +554,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         }
       }
     }
+    if (!addedBase && basePlan) addPlan(basePlan);
   }
 
   const candidatePlans = plans.slice(0, budget);

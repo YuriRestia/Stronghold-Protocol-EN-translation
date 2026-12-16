@@ -8,6 +8,7 @@ import {
   bountyKillChance,
 } from './bot.js';
 import { planOf } from './aiPlan.js';
+import { engineOpportunity } from './botPrtsEngine.js';
 
 export const PRTS_DIY_BY_SEAT = Object.freeze([
   Object.freeze({
@@ -73,8 +74,8 @@ const SOLO_BAND_SCORE = Object.freeze({
   band_amiya: 98,
   band_bldsk: 96,
   band_mlyss: 95,
-  band_damaztic: 90,
   band_sarkazb: 92,
+  band_damaztic: 90,
   band_justin: 88,
   band_cannot: 78,
   band_jesica: 76,
@@ -485,10 +486,11 @@ export function buildPrtsRoundPlan(m, ps) {
       const ownedCount = owned.counts.get(id) || 0;
       const reach = poolReachCount(m, gd, id, owned.bases, Math.min(6, ps.shop.level + 2));
       const layers = ps.layers?.[id] || 0;
-      const lockBonus = id === prevFocus ? (ownedCount >= 3 || layers >= 25 ? 60 : 12) : 0;
+      const lockedPrev = id === prevFocus && (m.round >= 7 && (ownedCount >= 3 || layers >= 35));
+      const lockBonus = lockedPrev ? 120 : (id === prevFocus ? (ownedCount >= 3 || layers >= 25 ? 60 : 12) : 0);
       const diySynergy = diyBonds.has(id) ? 5 : 0;
-      const conflictPenalty = mateClaims.has(id) ? 38 : 0;
-      const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(12, layers / 8)
+      const conflictPenalty = mateClaims.has(id) && !lockedPrev ? 38 : 0;
+      const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(90, layers * 0.6)
         + lockBonus + diySynergy - conflictPenalty;
       if (score > bestFocusScore) {
         bestFocusScore = score;
@@ -533,6 +535,7 @@ export function buildPrtsRoundPlan(m, ps) {
 
   st.focus = focus;
   st.second = second;
+  st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
   ps._botFocusId = focus;
 
@@ -580,6 +583,7 @@ export function buildPrtsRoundPlan(m, ps) {
 
 export function fundsReserveOf(m, ps) {
   const gd = gdOf(m, ps);
+  if (m.round > gd.bossRound) return 0;
   if (!gd.leftoverKeptBands?.includes(ps.bandId)) return 0;
   const band = gd.band(ps.bandId);
   const buff = Array.isArray(band?.buffs) ? band.buffs.find((b) => b?.key === 'coin_carry_over') : null;
@@ -626,10 +630,16 @@ export function prtsLevelUp(m, ps, { spare = false } = {}) {
       const focusNeedsTier6 = !!focus
         && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
       let allowL6 = false;
-      if (price <= 4 && ps.funds >= price + 6 + reserve && r >= 12) {
+      if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {
+        allowL6 = true;
+      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 16
+        && eliteCount >= 3 && price <= 8 && ps.funds >= price + 6 + reserve) {
+        allowL6 = true;
+      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 18
+        && eliteCount >= 4 && ps.funds >= price + 8 + reserve) {
         allowL6 = true;
       } else if (focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 14
-        && price <= 7 && ps.funds >= price + 6 + reserve) {
+        && price <= 8 && ps.funds >= price + 6 + reserve) {
         allowL6 = true;
       }
       if (!allowL6) return;
