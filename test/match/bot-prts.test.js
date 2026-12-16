@@ -28,7 +28,7 @@ import {
   naturalInfiniteSteps,
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
-import { equipPrtsItems, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 import { validateDiyPicks } from '../../shared/diy.js';
@@ -332,13 +332,28 @@ test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hun
     assert.ok(faItemId);
     const itemPrice = h.m.gd.item(faItemId).price || 2;
     const countBoardItems = () => [...ps.board.values()].reduce((s, p) => s + (p?.items?.length || 0), 0);
+    const benchPreserveTarget = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !c.isGolden && (c.tier || 1) === 4;
+    });
+    let keptBenchPiece = null;
+    if (benchPreserveTarget && ps.hand.some((x) => x == null)) {
+      keptBenchPiece = give(h.m, ps, benchPreserveTarget, 'hand');
+    }
     const itemsBefore = countBoardItems();
     const fundsBefore = itemPrice + 10;
     ps.funds = fundsBefore;
     const itemSlotIdx = ps.shop.slots.findIndex((sl) => sl?.kind === 'item');
     const idx = itemSlotIdx >= 0 ? itemSlotIdx : ps.shop.slots.length - 1;
     ps.shop.slots[idx] = { id: faItemId, kind: 'item', basePrice: itemPrice, sold: false };
-    // Run full PRTS_BOT.prepBegin on R15 to confirm buyLoopSteps + spendDown invest into boss gear instead of unit rerolls.
+    // sellBench: false during spendDown keeps non-elite bench carries intact for R15 rehearsal while hunting boss gear.
+    prtsBossItemHunt(h.m, ps, { sellBench: false });
+    assert.ok(countBoardItems() > itemsBefore, 'expected sellBench: false boss item hunt to equip combat gear');
+    if (keptBenchPiece) {
+      assert.ok(ps.find(keptBenchPiece.uid), 'expected sellBench: false to preserve non-elite bench unit for R15 rehearsal');
+    }
+    ps.funds = fundsBefore;
+    ps.shop.slots[idx] = { id: faItemId, kind: 'item', basePrice: itemPrice, sold: false };
     const r15Job = runGen(PRTS_BOT.prepBegin(h.m, ps, {}));
     PRTS_BOT.prepEnd(h.m, ps, r15Job);
     assert.ok(countBoardItems() > itemsBefore, 'expected R15 Hidden Core prep to buy and equip boss combat gear');

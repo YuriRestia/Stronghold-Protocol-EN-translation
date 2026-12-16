@@ -580,20 +580,22 @@ export function equipPrtsItems(m, ps) {
  *   while spending expiring R14 funds on faItemMods combat gear onto top carries.
  * - On R15 (hiddenRound): liquidate non-BOARD_AND_DECK, non-item bench and spend 100% of funds on boss gear.
  */
-export function prtsBossItemHunt(m, ps) {
+export function prtsBossItemHunt(m, ps, { sellBench = true } = {}) {
   const gd = gdOf(m, ps);
   const isBoss = m.round === gd.bossRound;
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
   if ((!isBoss && !isHidden) || !ps.isBot || ps.autoplay) return;
 
-  for (const p of [...ps.hand]) {
-    if (!p || p.kind !== 'chess' || (p.items || []).length) continue;
-    const c = gd.chess(p.id);
-    if (!c) continue;
-    if ((c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK')) continue;
-    if (c.diyFor || gd.isGolden(p.id)) continue;
-    if (isBoss && (gd.tierOf(p.id) || 0) >= 5) continue;
-    tryAction(() => ps.sell(p.uid));
+  if (sellBench) {
+    for (const p of [...ps.hand]) {
+      if (!p || p.kind !== 'chess' || (p.items || []).length) continue;
+      const c = gd.chess(p.id);
+      if (!c) continue;
+      if ((c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK')) continue;
+      if (c.diyFor || gd.isGolden(p.id)) continue;
+      if (isBoss && (gd.tierOf(p.id) || 0) >= 5) continue;
+      tryAction(() => ps.sell(p.uid));
+    }
   }
 
   const reserve = fundsReserveOf(m, ps);

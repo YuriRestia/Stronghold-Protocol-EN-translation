@@ -1307,7 +1307,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
     };
     const hcTarget = (m.isSolo ? 350 : 1200) * (m.roomScale || 1);
     const initialLayers = aliveTeamLayers();
-    if (initialLayers < hcTarget - 260 || initialLayers > hcTarget + 10) return false;
+    if (initialLayers < hcTarget - 320 || initialLayers > hcTarget + 10) return false;
 
     for (let step = 0; step < maxSteps; step++) {
       if (aliveTeamLayers() > hcTarget || freeSlot(ps.hand) < 0) break;

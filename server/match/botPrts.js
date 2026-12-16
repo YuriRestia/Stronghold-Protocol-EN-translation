@@ -5,7 +5,6 @@
 
 import { defineProfile, defineTactic } from './botTactics.js';
 import { PLAN_ITEMS, SELL_SINGLES } from './botTacticsEvo.js';
-import { freeSlot } from './board.js';
 import {
   fundsReserveOf,
   gdOf,
@@ -16,7 +15,6 @@ import {
   prtsDiyPicksForSeat,
   prtsLevelUp,
   syncPrtsState,
-  tryAction,
 } from './botPrtsMacro.js';
 import {
   prtsBuyLoopSteps,
@@ -149,29 +147,7 @@ export const PRTS_ENGINE = defineTactic({
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
-        const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
-        if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          useImmediateConsumables(m, ps);
-          for (let guard = 0; guard < 3; guard++) {
-            const mergeIdx = freeSlot(ps.hand) >= 0 ? ps.shop.slots.findIndex((sl) => sl && !sl.sold
-              && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve) : -1;
-            if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) {
-              prtsTakeOffers(m, ps);
-              yield;
-              continue;
-            }
-            if (buyPriorityMorphOrProjection(m, ps)) {
-              yield;
-              continue;
-            }
-            break;
-          }
-          prtsBossItemHunt(m, ps);
-          yield;
-          return;
-        }
-
         useImmediateConsumables(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
@@ -192,7 +168,7 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay) {
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          prtsBossItemHunt(m, ps);
+          prtsBossItemHunt(m, ps, { sellBench: false });
           return;
         }
       }
