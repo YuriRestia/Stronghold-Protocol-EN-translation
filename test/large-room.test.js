@@ -596,3 +596,33 @@ test('lock: no other copy of the room carries the password — frames to members
   assert.ok(!leaks(h.lobby.stats()), '/healthz stats');
   assert.ok(!leaks(h.lobby.roomList()), 'the room list');
 });
+
+test('match: _afterUnite ignores stale callbacks after leaving UNITE, ending, or changing unitePlan (Refs #97)', () => {
+  const { m } = largeMatch([0, 1]);
+  try {
+    const plan = { helpers: [], leakers: [], leaked: [], notReentered: new Map() };
+    const otherPlan = { helpers: [], leakers: [], leaked: [], notReentered: new Map() };
+    const res = { perPlayer: {}, synthetic: true };
+    let settled = 0;
+    m.settle = (p, r) => { settled++; assert.equal(p, plan); assert.equal(r, res); };
+
+    m.phase = PHASE.PREP;
+    m.unitePlan = plan;
+    m._afterUnite(plan, res);
+    assert.equal(settled, 0, 'does not settle when phase is not UNITE');
+
+    m.phase = PHASE.UNITE;
+    m.ended = true;
+    m._afterUnite(plan, res);
+    assert.equal(settled, 0, 'does not settle when match already ended');
+
+    m.ended = false;
+    m.unitePlan = otherPlan;
+    m._afterUnite(plan, res);
+    assert.equal(settled, 0, 'does not settle stale plan callback');
+
+    m.unitePlan = plan;
+    m._afterUnite(plan, res);
+    assert.equal(settled, 1, 'settles once when phase is UNITE, match active, plan current, and no squads');
+  } finally { m.dispose(); }
+});
