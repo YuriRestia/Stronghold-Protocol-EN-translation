@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec } from '../helpers/battleHarness.js';
 import { VICTORIA_C, isVictorianHammer, victoriaCPrepEnd } from '../../server/sim/content/bonds/core.js';
-import { makeMatch } from '../match/harness.js';
+import { makeMatch, give, legalTileFor } from '../match/harness.js';
+import { tileKey } from '../../server/match/board.js';
 
 const DEFS = { enemies: { enemy_dummy: enemyRec({ key: 'enemy_dummy', hp: 1e7, speed: 0 }) } };
 const HAMMER = 'chess_item_1_01_e_a';
@@ -102,4 +103,53 @@ test('休整期 end: a member carrying a hammer adds its tier in 维多利亚 st
   assert.deepEqual(run(3), [['victoriaShip', 2]]);
   assert.deepEqual(run(6), [['victoriaShip', 2], ['arcaneShip', 4]]);
   assert.deepEqual(run(6, ['victoriaShip']), [['victoriaShip', 2]], 'only active other alliances');
+});
+
+test('prep: existing and frozen shop hammers upgrade when 维多利亚 activates mid-prep and revert if deactivated (#92)', () => {
+  const h = makeMatch({ mode: 'solo', seed: 4, lobbyRules: { victoriaMod: 'C' } }).start();
+  try {
+    h.toPrep(1);
+    const ps = h.ps('p_0');
+    assert.equal(!!ps.bonds.victoriaShip?.active, false, 'starts inactive');
+    const chessCount = ps.shop.layout.chess;
+    const itemSlots = [
+      { kind: 'item', id: HAMMER, basePrice: ps.gd.itemPrice(HAMMER), frozen: true, sold: false },
+      { kind: 'item', id: 'chess_item_1_02_e_a', basePrice: ps.gd.itemPrice('chess_item_1_02_e_a'), frozen: false, sold: false },
+      { kind: 'item', id: 'chess_item_2_03_e_b', basePrice: ps.gd.itemPrice('chess_item_2_03_e_b'), frozen: false, sold: false },
+      { kind: 'item', id: 'chess_item_3_09_e_a', basePrice: ps.gd.itemPrice('chess_item_3_09_e_a'), frozen: false, sold: true },
+    ];
+    ps.shop.slots.splice(chessCount, ps.shop.layout.item, ...itemSlots);
+    ps.shop.layout = { chess: chessCount, item: itemSlots.length };
+    const slotAt = (i) => ps.shop.slots[chessCount + i];
+
+    // Freeze + roll across round prep while still inactive keeps base hammer, then activating upgrades it
+    ps.rollShop({ keepFrozen: true });
+    ps.recompute();
+    assert.equal(slotAt(0).id, HAMMER);
+
+    // Put the remaining unupgraded/golden/sold test slots back after rollShop rerolled unfrozen slots
+    ps.shop.slots.splice(chessCount + 1, ps.shop.layout.item - 1, ...itemSlots.slice(1));
+    ps.shop.layout = { chess: chessCount, item: itemSlots.length };
+
+    const placed = [];
+    for (const id of ['chess_char_1_06_a', 'chess_char_2_05_a', 'chess_char_2_10_a']) {
+      const at = legalTileFor(h.m, ps, id);
+      placed.push(tileKey(at[0], at[1]));
+      give(h.m, ps, id, 'board', at);
+    }
+    assert.equal(ps.bonds.victoriaShip?.active, true, '3 distinct Victoria operators activate bond');
+    assert.equal(slotAt(0).id, 'chess_item_1_01_e_b', 'existing/frozen hammer upgraded to golden');
+    assert.equal(ps.priceOf(slotAt(0)), 0, 'upgraded hammer is free');
+    assert.equal(slotAt(1).id, 'chess_item_1_02_e_a', 'non-Victoria item untouched');
+    assert.equal(slotAt(2).id, 'chess_item_2_03_e_b', 'naturally golden hammer untouched');
+    assert.equal(slotAt(3).id, 'chess_item_3_09_e_a', 'sold hammer untouched');
+
+    // Deactivating Victoria reverts the mid-prep upgrade without touching naturally golden items
+    ps.board.delete(placed[2]);
+    ps.recompute();
+    assert.equal(!!ps.bonds.victoriaShip?.active, false);
+    assert.equal(slotAt(0).id, HAMMER, 'reverts back to base hammer');
+    assert.ok(ps.priceOf(slotAt(0)) > 0, 'restores positive price');
+    assert.equal(slotAt(2).id, 'chess_item_2_03_e_b', 'naturally golden hammer stays golden');
+  } finally { h.m.dispose(); }
 });
