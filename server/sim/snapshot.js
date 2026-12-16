@@ -208,6 +208,17 @@ export function wolfView(u) {
 }
 
 /**
+ * `signView(u)` = `[Sign left, max Sign]` of Typhon Mod V (content/modZ.js uniequip_fishv_typhon keeps the count in
+ * `mem.typhonSign` and the cap in `mem.typhonSignMax`): the 2×4 pip grid at the bottom-left of her sprite. Omitted
+ * when no combo partner grants any Sign (`max < 1`). Display only.
+ */
+export function signView(u) {
+  const max = u.mem?.typhonSignMax, n = u.mem?.typhonSign;
+  if (u.side !== 'ally' || !Number.isSafeInteger(max) || max < 1 || !Number.isSafeInteger(n)) return null;
+  return [Math.max(0, Math.min(max, n)), max];
+}
+
+/**
  * `negView(u)` = the share (0.01–1) of its cap that a unit's negative-HP pool holds, null without a pool: 斩业星熊's 我执
  * (kits/ops/op-hsgma2.js sets `unit.negFill`, the pool read when the snapshot is taken) — the red bar over the drained HP
  * bar. The pool itself, and the 1-HP floor she stands on, are the sim's and are not touched.

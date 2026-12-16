@@ -383,6 +383,21 @@ export function headTilesForUnit(o) {
  */
 export const AMMO_BAR = Object.freeze({ height: 0.85, minCell: 2 });
 export const WOLF_PIPS = Object.freeze({ size: 0.1, min: 5, max: 9, gap: 2, pad: 1.5, dim: 0.25 });
+// Typhon Mod V <Sign> 2x4 pips at bottom-left of sprite: Fish's typhon-v/settings.json + ring-only spend (user OK 2026-12-15)
+export const SIGN_PIPS = Object.freeze({
+  cols: 2, rows: 4, refTilePx: 140,
+  pipSize: 10.5, colGap: 3, rowGap: 3,
+  fullColor: 0xe6f9ff, fullAlpha: 1,
+  emptyColor: 0x737880, emptyAlpha: 0.9,
+  outlineColor: 0x0d1014, outlineWidth: 2.2, outlineAlpha: 1,
+  backingColor: 0x0d1014, backingAlpha: 0.85, backingPadding: 3.5,
+  shadowOffsetY: 2, shadowAlpha: 0.45,
+  lockedXColor: 0xffffff, lockedXAlpha: 0.35, lockedXRatio: 0.42,
+  ringColor: 0xffffff, ringDuration: 0.42, ringMaxScale: 2.15, ringLineWidth: 2.2, ringAlpha: 0.9,
+  gainDuration: 0.24, gainStagger: 0.035,
+  dxTiles: (-140 * 0.72 * 0.35 - 13) / 140,
+  dyTiles: (-140 * 0.08 + 50) / 140,
+});
 
 /**
  * Enemy modes drawn with another clip set of the same skeleton (the `form` of a sim fx — shared/protocol.js fxForm —
@@ -924,6 +939,7 @@ export class UnitView {
     this.sp = 0; this.spMax = 0;
     this.ammo = null;             // [rounds left, rounds in the magazine] while an ammo skill runs (sync; b.snap `ammo`)
     this.wolves = null;           // [狼影 left, the talent's maximum] of a 狼群 (sync; b.snap `wolves`)
+    this.sign = null;             // [Sign left, max Sign] of Typhon Mod V (sync; b.snap `sign`)
     this.fever = null;            // [fill, active] of the Ave Mujica Fever gauge (sync; b.snap `fever`)
     this._feverHud = null;        // the gauge's note glyphs (_updateFever)
     this.coins = null;            // [balance, cap] of 琳琅诗怀雅's skill purse, including zero
@@ -954,6 +970,7 @@ export class UnitView {
     this.el = null; this.elFill = 0; this.elUntil = 0; this.elDur = 0;   // shown element gauge (sync)
     this._elBar = null;           // the element gauge under the feet (_updateElementGauge), built on first use
     this._wolfPips = null;        // { root, back[], lit[] } diamonds of the 狼影 row, built on first use
+    this._signPips = null;        // { root, gfx, ... } 2x4 Sign pips of Typhon Mod V (_updateSignPips), built on first use
     this.ammoCuts = [];           // the thin separators between the ammo bar's cells (_updateAmmoCuts)
     this._downRing = null;        // { disc, track, arc, text } sprites (text: the shared label, textures.js downLabel), built on first use
     this._chargeMark = null;      // (fork) { disc, ring, text } of the stored-charges mark over the head (CHARGE_MARK), built on first use
@@ -1498,7 +1515,7 @@ export class UnitView {
     if (hp < this.hp - 0.5 && this.isBoss) this.shake = 0.25;
     this.hp = hp;
     this.sp = s.sp; this.spMax = s.spMax;
-    this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
+    this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.sign = s.sign || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
     this.fever = s.fever || null;   // [fill 0..1, active] — the Ave Mujica Fever gauge (b.snap `fever`, 丰川祥子)
     this.motes = s.motes && s.motes.n > 0 ? s.motes : null;
     this.tiles = s.tiles || null;   // (fork) [[row, col, n]…] its ability's tile stacks (b.snap `tiles`, render/vfx/tilefx.js)
@@ -2692,6 +2709,7 @@ export class UnitView {
     let rowsTop = cy + bh / 2 + (showSp ? spH + 1.5 : 0);
     rowsTop += this._updateAmmoCount(showSp && !!ammo && this.ctx.settings?.ammoEnergyCount === true, x0 + bw / 2, rowsTop, s);
     const wolfH = this._updateWolfPips(showBars && !this.isEnemy && !!this.wolves, x0, rowsTop, s);
+    this._updateSignPips(showBars && !this.isEnemy && !!this.sign, this.screen.x, this.screen.y, s, dt);
     this._updateFever(showBars && !this.isEnemy && !!this.fever, x0 + bw + 2, cy - bh / 2, s, t);
     const coinH = this._updateCoins(showBars && !this.isEnemy && !!this.coins, x0, rowsTop + wolfH, s);
     this._updateEnergy(showBars && !this.isEnemy && !!this.energy && this.ctx.settings?.ammoEnergyCount === true, x0, rowsTop + wolfH + coinH, s);
@@ -2807,6 +2825,141 @@ export class UnitView {
     }
     r.root.visible = true;
     return d + 2 + WOLF_PIPS.pad;
+  }
+
+  /**
+   * Typhon Mod V `<Sign>` 2x4 pips at the bottom-left of her sprite (b.snap `sign`, [left, max]).
+   * Fills bottom-left to top-right; unused slots show a locked X; spending turns the pip grey with an expanding white ring.
+   */
+  _updateSignPips(show, feetX, feetY, s, dt) {
+    let r = this._signPips;
+    if (!show) {
+      if (r) {
+        r.root.visible = false;
+        r.prevLeft = null;
+        r.prevMax = null;
+        r.rings.fill(-1);
+        r.gains.fill(-Infinity);
+        r.lastKey = '';
+      }
+      return;
+    }
+    const P = this.P;
+    const [left, max] = this.sign;
+    const total = SIGN_PIPS.cols * SIGN_PIPS.rows;
+    if (!r) {
+      const root = new P.Container();
+      const gfx = new P.Graphics();
+      root.addChild(gfx);
+      this.hud.addChild(root);
+      r = this._signPips = {
+        root, gfx,
+        prevLeft: null, prevMax: null,
+        rings: new Array(total).fill(-1),
+        gains: new Array(total).fill(-Infinity),
+        lastKey: '',
+      };
+    }
+
+    if (r.prevLeft === null) {
+      for (let i = 0; i < Math.min(left, total); i++) r.gains[i] = -i * SIGN_PIPS.gainStagger;
+    } else if (left < r.prevLeft) {
+      for (let i = Math.max(0, left); i < Math.min(r.prevLeft, total); i++) {
+        r.rings[i] = 0;
+        r.gains[i] = -Infinity;
+      }
+    } else if (left > r.prevLeft) {
+      for (let i = Math.max(0, r.prevLeft); i < Math.min(left, total); i++) {
+        r.gains[i] = -(i - r.prevLeft) * SIGN_PIPS.gainStagger;
+        r.rings[i] = -1;
+      }
+    }
+    r.prevLeft = left;
+    r.prevMax = max;
+
+    const stepDt = Math.max(0, dt || 0);
+    let animActive = false;
+    for (let i = 0; i < total; i++) {
+      if (r.rings[i] >= 0) {
+        r.rings[i] += stepDt;
+        if (r.rings[i] >= SIGN_PIPS.ringDuration) r.rings[i] = -1;
+        else animActive = true;
+      }
+      if (r.gains[i] > -Infinity) {
+        r.gains[i] += stepDt;
+        if (r.gains[i] >= SIGN_PIPS.gainDuration) r.gains[i] = -Infinity;
+        else animActive = true;
+      }
+    }
+
+    r.root.position.set(feetX + SIGN_PIPS.dxTiles * s, feetY + SIGN_PIPS.dyTiles * s);
+    r.root.visible = true;
+
+    const key = `${left}:${max}:${Math.round(s * 2)}`;
+    if (!animActive && key === r.lastKey) return;
+    r.lastKey = key;
+
+    const sc = s / SIGN_PIPS.refTilePx;
+    const pipD = SIGN_PIPS.pipSize * sc;
+    const pipR = pipD / 2;
+    const cg = SIGN_PIPS.colGap * sc;
+    const rg = SIGN_PIPS.rowGap * sc;
+    const gridW = SIGN_PIPS.cols * pipD + (SIGN_PIPS.cols - 1) * cg;
+    const gridH = SIGN_PIPS.rows * pipD + (SIGN_PIPS.rows - 1) * rg;
+    const ox = -gridW / 2 + pipR;
+    const oy = -gridH / 2 + pipR;
+    const backR = pipR + SIGN_PIPS.backingPadding * sc;
+
+    const coords = new Array(total);
+    for (let i = 0; i < total; i++) {
+      const col = i % SIGN_PIPS.cols;
+      const row = (SIGN_PIPS.rows - 1) - Math.floor(i / SIGN_PIPS.cols);
+      coords[i] = [ox + col * (pipD + cg), oy + row * (pipD + rg)];
+    }
+
+    const g = r.gfx;
+    g.clear();
+    g.lineStyle(0);
+    g.beginFill(0x000000, SIGN_PIPS.shadowAlpha);
+    for (let i = 0; i < total; i++) g.drawCircle(coords[i][0], coords[i][1] + SIGN_PIPS.shadowOffsetY * sc, backR);
+    g.endFill();
+
+    g.beginFill(SIGN_PIPS.backingColor, SIGN_PIPS.backingAlpha);
+    for (let i = 0; i < total; i++) g.drawCircle(coords[i][0], coords[i][1], backR);
+    g.endFill();
+
+    for (let i = 0; i < total; i++) {
+      const [cx, cy] = coords[i];
+      const isUnused = i >= max;
+      const isFull = !isUnused && i < left;
+      let popScale = 1;
+      if (isFull && r.gains[i] >= 0) {
+        const p = clamp(r.gains[i] / SIGN_PIPS.gainDuration, 0, 1);
+        const ep = 1 - (1 - p) * (1 - p);
+        popScale = p < 0.5 ? 0.55 + (1.25 - 0.55) * (ep * 2) : 1.25 + (1 - 1.25) * ((ep - 0.5) * 2);
+      }
+      g.lineStyle(SIGN_PIPS.outlineWidth * sc, SIGN_PIPS.outlineColor, SIGN_PIPS.outlineAlpha);
+      g.beginFill(isFull ? SIGN_PIPS.fullColor : SIGN_PIPS.emptyColor, isFull ? SIGN_PIPS.fullAlpha : SIGN_PIPS.emptyAlpha);
+      g.drawCircle(cx, cy, pipR * popScale);
+      g.endFill();
+
+      if (isUnused) {
+        const xr = pipR * SIGN_PIPS.lockedXRatio;
+        g.lineStyle(Math.max(1, 1.3 * sc), SIGN_PIPS.lockedXColor, SIGN_PIPS.lockedXAlpha);
+        g.moveTo(cx - xr, cy - xr);
+        g.lineTo(cx + xr, cy + xr);
+        g.moveTo(cx + xr, cy - xr);
+        g.lineTo(cx - xr, cy + xr);
+      }
+
+      if (r.rings[i] >= 0) {
+        const p = clamp(r.rings[i] / SIGN_PIPS.ringDuration, 0, 1);
+        const ep = 1 - (1 - p) * (1 - p);
+        const ringR = pipR * (1 + ep * (SIGN_PIPS.ringMaxScale - 1));
+        g.lineStyle(Math.max(1, SIGN_PIPS.ringLineWidth * sc * (1 - ep * 0.5)), SIGN_PIPS.ringColor, (1 - ep) * SIGN_PIPS.ringAlpha);
+        g.drawCircle(cx, cy, ringR);
+      }
+    }
   }
 
   /**
