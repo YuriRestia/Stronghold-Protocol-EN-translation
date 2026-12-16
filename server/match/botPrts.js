@@ -5,16 +5,20 @@
 
 import { defineProfile, defineTactic } from './botTactics.js';
 import { PLAN_ITEMS, SELL_SINGLES } from './botTacticsEvo.js';
+import { freeSlot } from './board.js';
 import {
   fundsReserveOf,
   gdOf,
   pickPrtsBand,
   pickPrtsCard,
   PRTS_DIY_PICKS,
+  PRTS_DIY_T5_BY_SEAT,
   PRTS_LEVEL_TARGET,
   prtsDiyPicksForSeat,
+  prtsDiyT5PicksForSeat,
   prtsLevelUp,
   syncPrtsState,
+  tryAction,
 } from './botPrtsMacro.js';
 import {
   prtsBuyLoopSteps,
@@ -25,6 +29,7 @@ import {
   prtsTakeOffers,
 } from './botPrtsEconomy.js';
 import {
+  buyOneBossGearOrProjection,
   buyPriorityMorphOrProjection,
   equipPrtsItems,
   prtsBossItemHunt,
@@ -54,6 +59,14 @@ export const PRTS_DIY = defineTactic({
     TRADE_MIN: 2.5,
     LEVEL_TARGET: PRTS_LEVEL_TARGET,
   }),
+});
+
+export const PRTS_DIY_T5 = defineTactic({
+  id: 'prts-diy-t5',
+  describe: 'PRTS per-seat 2-slot T5-only custom operator rosters (zero Shop-L6 waste)',
+  diyPicks: () => PRTS_DIY_T5_BY_SEAT[0],
+  diyPicksForSeat: (_params, seat) => prtsDiyT5PicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 16 }),
 });
 
 export const PRTS_DRAFT = defineTactic({
@@ -147,7 +160,33 @@ export const PRTS_ENGINE = defineTactic({
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
+        const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
+        if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+          for (let guard = 0; guard < 25; guard++) {
+            prtsTakeOffers(m, ps);
+            useImmediateConsumables(m, ps);
+            const mergeIdx = freeSlot(ps.hand) >= 0 ? ps.shop.slots.findIndex((sl) => sl && !sl.sold
+              && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve) : -1;
+            if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) {
+              prtsTakeOffers(m, ps);
+              yield;
+              continue;
+            }
+            if (buyOneBossGearOrProjection(m, ps)) {
+              yield;
+              continue;
+            }
+            const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+            if (ps.funds >= cost + 2 + reserve && tryAction(() => ps.refresh())) {
+              yield;
+              continue;
+            }
+            break;
+          }
+          return;
+        }
+
         useImmediateConsumables(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
@@ -217,6 +256,7 @@ export const PRTS_PLACEMENT = defineTactic({
 });
 
 export const PRTS_TACTICS = Object.freeze([
+  PRTS_DIY_T5,
   PRTS_DRAFT,
   PRTS_ENGINE,
   PRTS_ITEMS,
@@ -226,6 +266,7 @@ export const PRTS_TACTICS = Object.freeze([
 export const PRTS_BOT = defineProfile({
   id: 'prts',
   tactics: [
+    PRTS_DIY_T5,
     PRTS_DRAFT,
     PRTS_ENGINE,
     { tactic: SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },

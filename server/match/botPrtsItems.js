@@ -574,11 +574,84 @@ export function equipPrtsItems(m, ps) {
   equipDoctorsProjection(m, ps);
 }
 
+function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true)) {
+  const gd = gdOf(m, ps);
+  equipDoctorsProjection(m, ps);
+  for (const item of [...ps.hand, ...(ps.temp || [])]) {
+    if (!item || item.kind !== 'item') continue;
+    const rec = gd.item(item.id);
+    if (!rec || !faItemMods(rec)) continue;
+    let best = null;
+    let bestVal = -Infinity;
+    for (const p of ps.board.values()) {
+      if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) continue;
+      if ((p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId)) continue;
+      const c = gd.chess(p.id);
+      if (!c || isHealerRec(c) || c.attackKind === 'none') continue;
+      if (itemForbidsDiy(rec) && chessIsDiy(c)) continue;
+      const v = (gd.isGolden(p.id) ? 500 : 0) + (c.diyFor ? 400 : 0) + effDps(model, rangeRec(ps, c));
+      if (v > bestVal) {
+        bestVal = v;
+        best = p;
+      }
+    }
+    if (best) tryAction(() => ps.equip(item.uid, best.uid));
+  }
+}
+
+/**
+ * Buy the single best affordable Doctor's Projection or faItemMods combat item from the shop
+ * for deployed boss carries, equipping it immediately. Returns true if a purchase succeeded.
+ */
+export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true)) {
+  if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  const gd = gdOf(m, ps);
+  const reserve = fundsReserveOf(m, ps);
+  let bestSlot = -1;
+  let bestPrio = 0;
+
+  ps.shop.slots.forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'item') return;
+    if (!canUseItemPiece(m, ps, slot.id)) return;
+    const price = ps.priceOf(slot);
+    if (price > ps.funds - reserve) return;
+    const rec = gd.item(slot.id);
+    if (!rec) return;
+    const effKey = itemEffectKey(rec);
+    const forbidsDiy = itemForbidsDiy(rec);
+
+    let prio = 0;
+    if (effKey === 'use_equip_upgrade_char') {
+      const hasPromoTarget = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
+        && (gd.tierOf(p.id) || 1) >= 4
+        && !(forbidsDiy && chessIsDiy(gd.chess(p.id))));
+      if (hasPromoTarget) prio = 100 + (rec.tier || 1);
+    } else if (faItemMods(rec)) {
+      const hasGearTarget = [...ps.board.values()].some((p) => {
+        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
+        const c = gd.chess(p.id);
+        return c && !isHealerRec(c) && c.attackKind !== 'none'
+          && !(forbidsDiy && chessIsDiy(c))
+          && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
+      });
+      if (hasGearTarget) prio = 60 + (rec.tier || 1);
+    }
+    if (prio > bestPrio) {
+      bestPrio = prio;
+      bestSlot = idx;
+    }
+  });
+
+  if (bestSlot < 0 || !tryAction(() => ps.buy(bestSlot))) return false;
+  equipHeldBossItems(m, ps, model);
+  return true;
+}
+
 /**
  * R14 & R15 Boss / Hidden Core item hunt:
  * - On R14 (bossRound): preserve DIY pieces, elites, BOARD_AND_DECK members, and item carriers for R15,
  *   while spending expiring R14 funds on faItemMods combat gear onto top carries.
- * - On R15 (hiddenRound): liquidate non-BOARD_AND_DECK, non-item bench and spend 100% of funds on boss gear.
+ * - On R15 (hiddenRound): optionally liquidate non-BOARD_AND_DECK, non-item bench and spend 100% of funds on boss gear.
  */
 export function prtsBossItemHunt(m, ps, { sellBench = true } = {}) {
   const gd = gdOf(m, ps);
@@ -600,72 +673,10 @@ export function prtsBossItemHunt(m, ps, { sellBench = true } = {}) {
 
   const reserve = fundsReserveOf(m, ps);
   const model = fieldModel(m, ps, true);
-
-  const equipHeldBossItems = () => {
-    equipDoctorsProjection(m, ps);
-    for (const item of [...ps.hand, ...(ps.temp || [])]) {
-      if (!item || item.kind !== 'item') continue;
-      const rec = gd.item(item.id);
-      if (!rec || !faItemMods(rec)) continue;
-      let best = null;
-      let bestVal = -Infinity;
-      for (const p of ps.board.values()) {
-        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) continue;
-        if ((p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId)) continue;
-        const c = gd.chess(p.id);
-        if (!c || isHealerRec(c) || c.attackKind === 'none') continue;
-        if (itemForbidsDiy(rec) && chessIsDiy(c)) continue;
-        const v = (gd.isGolden(p.id) ? 500 : 0) + (c.diyFor ? 400 : 0) + effDps(model, rangeRec(ps, c));
-        if (v > bestVal) {
-          bestVal = v;
-          best = p;
-        }
-      }
-      if (best) tryAction(() => ps.equip(item.uid, best.uid));
-    }
-  };
-
-  equipHeldBossItems();
+  equipHeldBossItems(m, ps, model);
   for (let guard = 0; guard < 30; guard++) {
+    if (buyOneBossGearOrProjection(m, ps, model)) continue;
     if (freeSlot(ps.hand) < 0) break;
-    let bestSlot = -1;
-    let bestPrio = 0;
-    ps.shop.slots.forEach((slot, idx) => {
-      if (!slot || slot.sold || slot.kind !== 'item') return;
-      if (!canUseItemPiece(m, ps, slot.id)) return;
-      const price = ps.priceOf(slot);
-      if (price > ps.funds - reserve) return;
-      const rec = gd.item(slot.id);
-      if (!rec) return;
-      const effKey = itemEffectKey(rec);
-      const forbidsDiy = itemForbidsDiy(rec);
-
-      let prio = 0;
-      if (effKey === 'use_equip_upgrade_char') {
-        const hasPromoTarget = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
-          && (gd.tierOf(p.id) || 1) >= 4
-          && !(forbidsDiy && chessIsDiy(gd.chess(p.id))));
-        if (hasPromoTarget) prio = 100 + (rec.tier || 1);
-      } else if (faItemMods(rec)) {
-        const hasGearTarget = [...ps.board.values()].some((p) => {
-          if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
-          const c = gd.chess(p.id);
-          return c && !isHealerRec(c) && c.attackKind !== 'none'
-            && !(forbidsDiy && chessIsDiy(c))
-            && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
-        });
-        if (hasGearTarget) prio = 60 + (rec.tier || 1);
-      }
-      if (prio > bestPrio) {
-        bestPrio = prio;
-        bestSlot = idx;
-      }
-    });
-    if (bestSlot >= 0) {
-      if (!tryAction(() => ps.buy(bestSlot))) break;
-      equipHeldBossItems();
-      continue;
-    }
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (ps.funds < cost + 1 + reserve || !tryAction(() => ps.refresh())) break;
   }

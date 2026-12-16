@@ -44,6 +44,30 @@ export function prtsDiyPicksForSeat(seat) {
   return PRTS_DIY_BY_SEAT[idx];
 }
 
+export const PRTS_DIY_T5_BY_SEAT = Object.freeze([
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_450_necras', skillIndex: 2, uniEquipId: 'uniequip_002_necras' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_2025_shu', skillIndex: 2, uniEquipId: 'uniequip_002_shu' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+  }),
+]);
+
+export function prtsDiyT5PicksForSeat(seat) {
+  const idx = ((seat | 0) % PRTS_DIY_T5_BY_SEAT.length + PRTS_DIY_T5_BY_SEAT.length) % PRTS_DIY_T5_BY_SEAT.length;
+  return PRTS_DIY_T5_BY_SEAT[idx];
+}
+
 const TEAM_MEDIC_BAND = 'band_amedic';
 const TEAM_ANCHOR_BAND = 'band_sarkazb';
 const KJERAG_BOND = 'kjeragShip';
