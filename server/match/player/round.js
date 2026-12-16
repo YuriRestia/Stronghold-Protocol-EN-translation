@@ -121,6 +121,7 @@ export class PlayerRound {
     // the states the last recompute stored: the change since then is reported once (_reportActiveBonds)
     const before = this.bonds;
     this.bonds = computeBonds(this.gd, this);
+    if (this.m.lobbyRules?.victoriaMod === 'C') this._syncVictoriaShopHammers();
     noteBonds(this.m, this); // (GitHub #125) 投资人 active: Investor can't be awarded
     this.dirty();
     this._reportActiveBonds(before, this.bonds);

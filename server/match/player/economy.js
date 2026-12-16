@@ -99,12 +99,36 @@ export class PlayerEconomy {
       for (const [id, st] of Object.entries(bonds)) if (st && st.active) bias.add(id);
     }
     let id = this.m.pool.rollItem(this.m.rngShop, this.shop.level, this.m.itemPool, bias);
-    // 维多利亚 Mod C (shared/rules.js victoriaMod; sim/content/bonds/core.js victoriaCPrice): while 维多利亚 is active a
-    // 维式重锤 in the shop is the upgraded one (when the shared stock still has two copies) — and free
-    const rec = id ? this.gd.item(id) : null;
-    if (rec && this.m.lobbyRules?.victoriaMod === 'C' && this.bonds.victoriaShip?.active && rec.giveBondId === 'victoriaShip'
-      && !rec.isGolden && rec.goldenId && this.m.itemPool.canGain(rec.goldenId)) id = rec.goldenId;
-    return id ? { kind: 'item', id, basePrice: this.gd.itemPrice(id), frozen: false, sold: false } : null;
+    const slot = id ? { kind: 'item', id, basePrice: this.gd.itemPrice(id), frozen: false, sold: false } : null;
+    if (slot && this.m.lobbyRules?.victoriaMod === 'C') this._applyVictoriaHammer(slot, !!this.bonds.victoriaShip?.active);
+    return slot;
+  }
+
+  /**
+   * Victoria Mod C (shared/rules.js victoriaMod; sim/content/bonds/core.js victoriaCPrice): upgrade an unsold Victorian
+   * Hammer shop slot to its golden variant while [Victoria] is active (when shared item stock allows), and revert an
+   * upgraded slot back to its original base hammer if [Victoria] deactivates before purchase.
+   */
+  _applyVictoriaHammer(slot, active) {
+    if (!slot || slot.sold || slot.kind !== 'item') return;
+    const rec = this.gd.item(slot.id);
+    if (!rec || rec.giveBondId !== 'victoriaShip') return;
+    if (active) {
+      if (!rec.isGolden && rec.goldenId && this.m.itemPool.canGain(rec.goldenId)) {
+        slot.victoriaBaseId = slot.id;
+        slot.id = rec.goldenId;
+        slot.basePrice = this.gd.itemPrice(rec.goldenId);
+      }
+    } else if (slot.victoriaBaseId && this.gd.item(slot.victoriaBaseId)) {
+      slot.id = slot.victoriaBaseId;
+      slot.basePrice = this.gd.itemPrice(slot.id);
+      delete slot.victoriaBaseId;
+    }
+  }
+
+  _syncVictoriaShopHammers() {
+    const active = this.m.lobbyRules?.victoriaMod === 'C' && !!this.bonds.victoriaShip?.active;
+    for (const slot of this.shop.slots) this._applyVictoriaHammer(slot, active);
   }
 
   /**
