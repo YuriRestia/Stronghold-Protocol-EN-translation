@@ -41,6 +41,7 @@
 import * as S from '../support/index.js';
 import { spawnYanyou } from '../tokens.js';
 import { callSteamKnight } from '../steamKnight.js';
+import { registerHybridSummon, syncVictoriaBScale } from '../steamKnightHybrid.js';
 import { kjeragColdWind } from '../devices.js';
 import * as items from '../items.js';
 import { FORCED_EXIT } from '../../constants.js';
@@ -48,7 +49,7 @@ import { damageAttackType, isHpLoss } from '../../attack.js';
 import { msg } from '../../../../shared/i18n.js';
 import { bbCap } from '../../../../shared/plugins/officialBounds.js';
 import { textFinite } from '../../../../shared/plugins/textNumber.js';
-import { LATERANO_B_AMMO } from '../../../../shared/ruleData.js';
+import { LATERANO_B_AMMO, VICTORIA_B_OFFER_LABEL } from '../../../../shared/ruleData.js';
 
 const num = S.num;
 
@@ -68,6 +69,14 @@ const BUFF_KEYS = Object.freeze({
 const SARGON_SHARE_KEY = 'act2autochess_bond_eff_sargon[share]';
 const VICTORIA_REWARD_KEY = 'bond_layer_added_reward_equip';
 const VICTORIA_COUNTER = 'bond:victoria:hammers';
+const VICTORIA_B_REFRESH_COUNTER = 'bond:victoria:b:refreshes';
+const VICTORIA_B_HAMMERS = Object.freeze([
+  'chess_item_1_01_e_a',
+  'chess_item_2_03_e_a',
+  'chess_item_3_09_e_a',
+  'chess_item_3_10_e_a',
+  'chess_item_4_09_e_a',
+]);
 
 /** Bond effect blackboard `{ ...bb, ...bbStr }` of a core bond (null when the data record is missing). */
 export function bondBb(bondId, key = BUFF_KEYS[bondId]) {
@@ -311,8 +320,21 @@ function installVictoriaC(battle, pid, members) {
   });
 }
 
+function installVictoriaB(battle, pid, members) {
+  const vicCount = num(S.bondState(battle, pid, 'victoriaShip')?.count, 0);
+  const apply = () => {
+    const atk = 0.15 + 0.005 * S.bondLayers(battle, pid, 'victoriaShip');
+    for (const u of members) S.passiveBuff(battle, u, 'bond:victoria:b:opAtk', S.directMods({ atk }));
+    syncVictoriaBScale(battle, pid);
+  };
+  apply();
+  onLayers(battle, pid, 'victoriaShip', apply);
+  registerHybridSummon(battle, pid, { vicModB: true, vicCount });
+}
+
 function installVictoria(battle, pid, bb, members) {
   if (S.battleRule(battle, 'victoriaMod') === 'C') { installVictoriaC(battle, pid, members); return; }
+  if (S.battleRule(battle, 'victoriaMod') === 'B') { installVictoriaB(battle, pid, members); return; }
   const apply = () => {
     const mul = num(bb.base_damage_scale, 1) + num(bb.damage_scale_per_stack, 0) * S.bondLayers(battle, pid, 'victoriaShip');
     for (const u of members) {
@@ -858,13 +880,27 @@ export function registerMeta(registry) {
     const before = prev && typeof prev[hook] === 'function' ? prev[hook] : null;
     handler[hook] = function hammers(ctx, ev) {
       if (before) before.call(this, ctx, ev);
+      if (hook === 'onRoundStart' && ctx.lobbyRules?.victoriaMod === 'B') {
+        ctx.setCounter(VICTORIA_B_REFRESH_COUNTER, 0);
+      }
       if (hook === 'onPrepEnd') victoriaCPrepEnd(ctx);
-      // Mod C replaces Mod A: no hammer every 25 stacks (its shop hammers are free instead)
-      if (ctx.lobbyRules?.victoriaMod === 'C') return;
+      // Mod B / Mod C replace Mod A: no hammer every 25 stacks
+      if (ctx.lobbyRules?.victoriaMod === 'B' || ctx.lobbyRules?.victoriaMod === 'C') return;
       if (hook === 'onLayers' && !(ev && ev.bondId === 'victoriaShip')) return;
       payHammers(ctx);
     };
   }
+  const beforeRefresh = prev && typeof prev.onRefresh === 'function' ? prev.onRefresh : null;
+  handler.onRefresh = function victoriaRefresh(ctx, ev) {
+    if (beforeRefresh) beforeRefresh.call(this, ctx, ev);
+    if (ctx.lobbyRules?.victoriaMod !== 'B' || !ctx.bondActive('victoriaShip') || ev?.trigger) return;
+    const next = (ctx.counter(VICTORIA_B_REFRESH_COUNTER) || 0) + 1;
+    ctx.setCounter(VICTORIA_B_REFRESH_COUNTER, next);
+    if (next % 10 === 0) {
+      const picks = (typeof ctx.rng?.shuffle === 'function' ? ctx.rng.shuffle([...VICTORIA_B_HAMMERS]) : [...VICTORIA_B_HAMMERS]).slice(0, 3);
+      ctx.offerItems(picks, { source: 'bond:victoriaShip:b', label: VICTORIA_B_OFFER_LABEL });
+    }
+  };
   const beforePrice = prev && typeof prev.onPrice === 'function' ? prev.onPrice : null;
   handler.onPrice = function victoriaPrice(ctx, ev) {
     if (beforePrice) beforePrice.call(this, ctx, ev);

@@ -13,6 +13,7 @@ import { memberOf } from './items/battle.js';
 import { ASPD_MAX, COLS } from '../constants.js';
 import { hypot, powi } from '../detmath.js';
 import { gainLayers, unitBonds, bondActive as bondOn } from './support/index.js';
+import { registerHybridSummon } from './steamKnightHybrid.js';
 
 const KEY = 'fishModZ';
 /** Viviana V: the share (per cent) of the player's boss-pool damage Glimmering Touch adds: the base and one more per combo. */
@@ -760,6 +761,38 @@ const INSTALL = {
       if (t.alive) battle.dealDamage({ source: u, target: t, amount: u.s.atk * 0.1, type: 'arts', attackType: 'ADDITION',
         applyWay: 'NONE', calculation: 'precomputed', origin: c.dmg, tags: ['module', 'fishZuole'] });
     }, { owner: u });
+  },
+
+  uniequip_fishv_siege(battle, u) {
+    const pid = u.ownerId;
+    registerHybridSummon(battle, pid, { siegeUnit: u });
+    const reg = battle.mem.skSiegeVCombos ??= Object.create(null);
+    if (reg[pid]) return;
+    reg[pid] = true;
+    const REED2 = 'char_1020_reed2';
+    const HORN = 'char_4039_horn';
+    const charOf = (a) => a?.def?.charId ?? a?.def?.raw?.charId ?? null;
+    // Combos stay active even after Siege falls (battle-scoped listener, #100 comment 7744539317).
+    battle.on('hit', (c) => {
+      if (!c.source || c.source.kind !== 'op' || c.source.ownerId !== pid || charOf(c.source) !== REED2) return;
+      if (!c.target || c.target.side !== 'enemy' || !c.target.alive || !c.dmg || c.dmg.cancel || !isMainHit(c.dmg)) return;
+      // [ASSUMED] prototype — STATUS.slow (50%) vs STATUS.sluggish (80% 停顿) — awaiting Fish OK
+      battle.applyStatus(c.target, 'slow', { duration: 5, source: c.source });
+      const sk = battle.mem?.skHybrid?.[pid];
+      const api = sk?.mem?.skHybrid;
+      if (!sk || !sk.alive || !api) return;
+      for (let i = 0; i < 2 && c.target.alive; i++) {
+        if (api.fireMissile(c.target)) sk.mem.skHybridStats.reedAssists++;
+      }
+    });
+    battle.on('fatal', (c) => {
+      const target = c.unit;
+      if (!target || c.prevented || target.kind !== 'op' || target.ownerId !== pid || charOf(target) !== HORN) return;
+      const sk = battle.mem?.skHybrid?.[pid];
+      if (!sk || !sk.alive || !sk.deployed) return;
+      c.prevented = true;
+      target.hp = Math.min(1, target.s.maxHp);
+    }, { priority: 50 });
   },
 };
 

@@ -27,6 +27,9 @@ const TYPHON_V_COMBOS = {
 const VIVIANA_V_MODULE = 'uniequip_fishv_vvana';
 const MODV_NEARL = 'chess_char_6_17_a';
 const MODV_BONDS = { char_4064_mlynar: 'steadShip', char_1014_nearl2: 'swiftShip', char_4116_blkkgt: 'raidShip' };
+/** (Fish Edition) Mod V Siege: the free Vina Victoria (1-star) granted once a match. */
+const SIEGE_V_MODULE = 'uniequip_fishv_siege';
+const MODV_VINA = 'chess_char_6_07_a';
 
 export class PlayerAcquire {
   /** Normal copies of a base chess currently owned (board/hand/temp). */
@@ -161,6 +164,10 @@ export class PlayerAcquire {
     if (z && z.id === VIVIANA_V_MODULE && !this.modVNearl) {
       this.modVNearl = true;
       this.acquireChess(MODV_NEARL, { source: 'module', fromPool: false });
+    }
+    if (z && z.id === SIEGE_V_MODULE && !this.modVVina) {
+      this.modVVina = true;
+      this.acquireChess(MODV_VINA, { source: 'module', fromPool: false });
     }
     if (!z || !(z.grants > 0)) return;
     piece.grantedBonds = [];
