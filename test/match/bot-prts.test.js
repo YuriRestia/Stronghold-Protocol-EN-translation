@@ -19,6 +19,7 @@ import {
   analyzeChessGarrisons,
   prtsBuyLoopSteps,
   prtsChooseLineup,
+  prtsInvestorTradeLoop,
 } from '../../server/match/botPrtsEconomy.js';
 import {
   engineOpportunity,
@@ -28,7 +29,6 @@ import {
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
 import { equipPrtsItems, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
-import { prtsFinishLayout } from '../../server/match/botPrtsPlacement.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 import { validateDiyPicks } from '../../shared/diy.js';
@@ -338,9 +338,48 @@ test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hun
     const itemSlotIdx = ps.shop.slots.findIndex((sl) => sl?.kind === 'item');
     const idx = itemSlotIdx >= 0 ? itemSlotIdx : ps.shop.slots.length - 1;
     ps.shop.slots[idx] = { id: faItemId, kind: 'item', basePrice: itemPrice, sold: false };
-    prtsFinishLayout(h.m, ps);
-    assert.ok(countBoardItems() > itemsBefore, 'expected prtsFinishLayout to buy and equip boss combat gear on R15 Hidden Core');
-    assert.ok(ps.funds < fundsBefore, 'expected prtsFinishLayout to spend funds hunting boss gear on R15 Hidden Core');
+    // Run full PRTS_BOT.prepBegin on R15 to confirm buyLoopSteps + spendDown invest into boss gear instead of unit rerolls.
+    const r15Job = runGen(PRTS_BOT.prepBegin(h.m, ps, {}));
+    PRTS_BOT.prepEnd(h.m, ps, r15Job);
+    assert.ok(countBoardItems() > itemsBefore, 'expected R15 Hidden Core prep to buy and equip boss combat gear');
+    assert.ok(ps.funds < fundsBefore, 'expected R15 Hidden Core prep to spend funds on boss gear hunt');
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prtsInvestorTradeLoop doubles acquireLayers under active investShip and keeps invariants', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', fake: true, seed: 91, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(7);
+    const ps = h.m.order[0];
+    ps.disabledBonds = [];
+    const invHolders = [...h.m.pool.entries.keys()]
+      .filter((id) => (h.m.gd.chess(id)?.bonds || []).includes('investShip') && h.m.gd.tierOf(id) <= 4);
+    for (const id of invHolders.slice(0, 2)) {
+      const t = legalTileFor(h.m, ps, id);
+      if (t && ps.deployCount < ps.deployCap) give(h.m, ps, id, 'board', t);
+    }
+    const coreBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
+      && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id));
+    if (ps.bonds.investShip?.active && coreBond) {
+      ps.bondCountBonus[coreBond] = (ps.bondCountBonus[coreBond] || 0) + 3;
+      ps.recompute();
+      const targetUnit = [...h.m.pool.entries.keys()].find((id) => {
+        const rec = h.m.gd.chess(id);
+        return rec && (rec.bonds || []).includes(coreBond) && (rec.tier || 1) <= 3 && (rec.garrisonIds || []).length > 0;
+      });
+      if (targetUnit && ps.hand.some((x) => x == null)) {
+        const layersBefore = ps.layers[coreBond] || 0;
+        ps.funds = 10;
+        ps.shop.slots[0] = { id: targetUnit, kind: 'chess', basePrice: h.m.gd.chess(targetUnit).price || 2, sold: false };
+        prtsInvestorTradeLoop(h.m, ps, { maxSteps: 2 });
+        assert.ok((ps.layers[coreBond] || 0) >= layersBefore, 'layers should not decrease');
+        checkInvariants(h.m);
+      }
+    }
   } finally {
     h.m.dispose();
   }

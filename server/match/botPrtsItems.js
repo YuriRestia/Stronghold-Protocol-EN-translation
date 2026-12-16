@@ -600,10 +600,11 @@ export function prtsBossItemHunt(m, ps) {
   const model = fieldModel(m, ps, true);
 
   const equipHeldBossItems = () => {
+    equipDoctorsProjection(m, ps);
     for (const item of [...ps.hand, ...(ps.temp || [])]) {
       if (!item || item.kind !== 'item') continue;
       const rec = gd.item(item.id);
-      if (!rec || (!faItemMods(rec) && itemEffectKey(rec) !== 'use_equip_upgrade_char')) continue;
+      if (!rec || !faItemMods(rec)) continue;
       let best = null;
       let bestVal = -Infinity;
       for (const p of ps.board.values()) {
@@ -625,21 +626,41 @@ export function prtsBossItemHunt(m, ps) {
   equipHeldBossItems();
   for (let guard = 0; guard < 30; guard++) {
     if (freeSlot(ps.hand) < 0) break;
-    const slotIdx = ps.shop.slots.findIndex((slot) => {
-      if (!slot || slot.sold || slot.kind !== 'item') return false;
+    let bestSlot = -1;
+    let bestPrio = 0;
+    ps.shop.slots.forEach((slot, idx) => {
+      if (!slot || slot.sold || slot.kind !== 'item') return;
+      if (!canUseItemPiece(m, ps, slot.id)) return;
       const price = ps.priceOf(slot);
-      if (price > ps.funds - reserve) return false;
+      if (price > ps.funds - reserve) return;
       const rec = gd.item(slot.id);
-      if (!rec || !faItemMods(rec)) return false;
-      return [...ps.board.values()].some((p) => {
-        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
-        const c = gd.chess(p.id);
-        return c && !isHealerRec(c) && c.attackKind !== 'none'
-          && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
-      });
+      if (!rec) return;
+      const effKey = itemEffectKey(rec);
+      const forbidsDiy = itemForbidsDiy(rec);
+
+      let prio = 0;
+      if (effKey === 'use_equip_upgrade_char') {
+        const hasPromoTarget = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
+          && (gd.tierOf(p.id) || 1) >= 4
+          && !(forbidsDiy && chessIsDiy(gd.chess(p.id))));
+        if (hasPromoTarget) prio = 100 + (rec.tier || 1);
+      } else if (faItemMods(rec)) {
+        const hasGearTarget = [...ps.board.values()].some((p) => {
+          if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
+          const c = gd.chess(p.id);
+          return c && !isHealerRec(c) && c.attackKind !== 'none'
+            && !(forbidsDiy && chessIsDiy(c))
+            && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
+        });
+        if (hasGearTarget) prio = 60 + (rec.tier || 1);
+      }
+      if (prio > bestPrio) {
+        bestPrio = prio;
+        bestSlot = idx;
+      }
     });
-    if (slotIdx >= 0) {
-      if (!tryAction(() => ps.buy(slotIdx))) break;
+    if (bestSlot >= 0) {
+      if (!tryAction(() => ps.buy(bestSlot))) break;
       equipHeldBossItems();
       continue;
     }

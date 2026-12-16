@@ -1278,3 +1278,176 @@ export function prtsMaybeFreeze(m, ps) {
 
   if (shouldFreeze) tryAction(() => ps.freeze());
 }
+
+/**
+ * Targeted Investor/Dusk-aware stack trading & R14 Hidden Core threshold push:
+ * - Mode B (R14 bossRound): when team active layers are within 260 of the 1200 (co-op) / 350 (solo)
+ *   Hidden Core gate, buy cheap ID Tags and high-ROI layer units before R14 prep ends.
+ * - Mode A (R4-R13): when Investor x2/x3 or Dusk/Xiaoman gainCountLayers is active, execute
+ *   zero-cost/profit cycles and >= 4 layers/gold trades with safe sell-back.
+ */
+export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
+  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  const gd = gdOf(m, ps);
+  if (gd.leftoverKeptBands?.includes(ps.bandId)) return false;
+  const reserve = fundsReserveOf(m, ps);
+  const st = prtsState(ps);
+  const focus = st.focus ?? null;
+  const second = st.second ?? null;
+
+  const isBossRound = m.round === gd.bossRound;
+  const isWaveTrade = m.round >= 4 && m.round < gd.bossRound;
+  if (!isBossRound && !isWaveTrade) return false;
+
+  let didAny = false;
+  if (isBossRound) {
+    const aliveTeamLayers = () => {
+      const alive = typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []).filter((p) => p?.alive);
+      return alive.reduce((s, p) => s + (typeof p.activatedLayers === 'function' ? p.activatedLayers() : 0), 0);
+    };
+    const hcTarget = (m.isSolo ? 350 : 1200) * (m.roomScale || 1);
+    const initialLayers = aliveTeamLayers();
+    if (initialLayers < hcTarget - 260 || initialLayers > hcTarget + 10) return false;
+
+    for (let step = 0; step < maxSteps; step++) {
+      if (aliveTeamLayers() > hcTarget || freeSlot(ps.hand) < 0) break;
+      prtsTakeOffers(m, ps);
+      const idTagIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold && sl.kind === 'item'
+        && sl.id === 'chess_item_1_04_e_a' && ps.priceOf(sl) <= ps.funds - reserve);
+      if (idTagIdx >= 0 && tryAction(() => ps.buy(idTagIdx))) {
+        useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+        didAny = true;
+        continue;
+      }
+
+      const invMul = investorMultiplier(ps);
+      const gainPerBuy = gainCountLayers(m, ps);
+      const activeOnly = new Set(Object.entries(ps.bonds || {}).filter(([, b]) => b?.active).map(([id]) => id));
+      const copies = copyCountsMap(gd, ps);
+      const boardFull = ps.allChess().length >= ps.deployCap;
+
+      let bestIdx = -1;
+      let bestRoi = 0;
+      ps.shop.slots.forEach((slot, idx) => {
+        if (!slot || slot.sold || slot.kind !== 'chess') return;
+        const price = ps.priceOf(slot);
+        if (price > ps.funds || ps.funds - price < Math.max(reserve, 2)) return;
+        const rec = gd.chess(slot.id);
+        if (!rec) return;
+        let activeGain = 0;
+        for (const [b, n] of acquireLayers(m, ps, rec)) {
+          if (activeOnly.has(b)) activeGain += n;
+        }
+        const trueLayers = gainPerBuy + activeGain * invMul;
+        const roi = trueLayers / Math.max(1, price - 1);
+        if (trueLayers >= 3 && roi >= 3 && roi > bestRoi) {
+          bestRoi = roi;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx < 0) break;
+
+      const bought = ps.shop.slots[bestIdx];
+      const base = gd.baseIdOf(bought.id);
+      const copiesBefore = copies.get(base) || 0;
+      const mergesNow = ps.completesChessMerge(bought.id);
+      const beforeUids = new Set(ps.allChess().map((p) => p.uid));
+      if (!tryAction(() => ps.buy(bestIdx))) break;
+      didAny = true;
+      prtsTakeOffers(m, ps);
+      useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+
+      if (!mergesNow && boardFull && copiesBefore === 0) {
+        const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
+        if (fresh && !gd.isGolden(fresh.id)) {
+          const curSet = prtsChooseLineup(m, ps, buildContext(m, ps), { fast: true }).set;
+          if (!curSet.some((p) => p.uid === fresh.uid)) {
+            tryAction(() => ps.sell(fresh.uid));
+          }
+        }
+      }
+    }
+    return didAny;
+  }
+
+  for (let step = 0; step < maxSteps; step++) {
+    if (freeSlot(ps.hand) < 0) break;
+    const invMul = investorMultiplier(ps);
+    const gainPerBuy = gainCountLayers(m, ps);
+    if (invMul < 2 && gainPerBuy < 2) break;
+
+    const copies = copyCountsMap(gd, ps);
+    const ownedBefore = ownedBandSummary(m, ps).bases;
+    const boardFull = ps.allChess().length >= ps.deployCap;
+    const activeBonds = new Set(Object.entries(ps.bonds || {}).filter(([, b]) => b?.active).map(([id]) => id));
+    if (focus) activeBonds.add(focus);
+
+    let bestIdx = -1;
+    let bestScore = 0;
+    ps.shop.slots.forEach((slot, idx) => {
+      if (!slot || slot.sold || slot.kind !== 'chess') return;
+      const price = ps.priceOf(slot);
+      if (price > ps.funds) return;
+      const rec = gd.chess(slot.id);
+      if (!rec) return;
+
+      const econ = analyzeChessGarrisons(m, ps, rec, focus, second);
+      let activeGain = 0;
+      for (const [b, n] of acquireLayers(m, ps, rec)) {
+        if (activeBonds.has(b)) activeGain += n;
+      }
+      const trueLayers = gainPerBuy + activeGain * invMul;
+      const netCost = Math.max(0, price - 1 - econ.gainGoldNext);
+      const isProfitCycle = econ.gainGoldNext + econ.gainFreeRefresh >= price - 1
+        && (econ.gainGoldNext > 0 || econ.gainFreeRefresh > 0)
+        && ps.funds - price >= reserve;
+      const isHighRoi = trueLayers >= 4
+        && (trueLayers / Math.max(1, netCost)) >= 4
+        && ps.funds - price >= Math.max(reserve, 2);
+
+      let sc = 0;
+      if (isProfitCycle) sc = 100 + trueLayers + econ.gainGoldNext * 4 + econ.gainFreeRefresh * 3;
+      else if (isHighRoi) sc = trueLayers * 2 - netCost * 3;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestIdx = idx;
+      }
+    });
+    if (bestIdx < 0) break;
+
+    const bought = ps.shop.slots[bestIdx];
+    const base = gd.baseIdOf(bought.id);
+    const copiesBefore = copies.get(base) || 0;
+    const mergesNow = ps.completesChessMerge(bought.id);
+    const beforeUids = new Set(ps.allChess().map((p) => p.uid));
+    if (!tryAction(() => ps.buy(bestIdx))) break;
+    didAny = true;
+    prtsTakeOffers(m, ps);
+    useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+
+    if (!mergesNow && boardFull && copiesBefore === 0) {
+      const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
+      if (fresh && !gd.isGolden(fresh.id)) {
+        const frec = gd.chess(fresh.id);
+        const fbase = gd.baseIdOf(fresh.id);
+        if (sellOnArrivalMorph(m, ps, frec, focus)) {
+          tryAction(() => ps.sell(fresh.uid));
+          continue;
+        }
+        const fecon = analyzeChessGarrisons(m, ps, frec, focus, second);
+        const postOwned = ownedBandSummary(m, ps);
+        const focusNeed = !!focus && !ownedBefore.has(fbase)
+          && (frec?.bonds || []).includes(focus)
+          && (postOwned.counts.get(focus) || 0) <= topBondThreshold(gd, focus);
+        const keepEngine = fecon.benchPassive || fecon.isGainCountEngine || fecon.isRefreshEngine;
+        if (!frec?.diyFor && !focusNeed && !keepEngine) {
+          const curSet = prtsChooseLineup(m, ps, buildContext(m, ps), { fast: true }).set;
+          if (!curSet.some((p) => p.uid === fresh.uid)) {
+            tryAction(() => ps.sell(fresh.uid));
+          }
+        }
+      }
+    }
+  }
+  return didAny;
+}
