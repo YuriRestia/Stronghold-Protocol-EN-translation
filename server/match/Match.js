@@ -571,7 +571,8 @@ export class Match {
     // rlbot #197 I1: a bot seat's own picks (its profile's diyPicks tactic, botTactics.js), before the stock below is
     // built from them; none for legacy or a profile without one
     for (const ps of this.order) {
-      const picks = ps.isBot ? profileOf(this.botFor(ps))?.diyPicks : null;
+      const prof = ps.isBot ? profileOf(this.botFor(ps)) : null;
+      const picks = prof ? (typeof prof.diyPicksFor === 'function' ? prof.diyPicksFor(ps.seat) : prof.diyPicks) : null;
       if (picks) ps.setDiy(picks, { bot: true, ...(this.diyKitted ? { kitted: this.diyKitted } : {}) });
     }
     // 自选编队 (0.2.0): each human's slotted DIY pieces get their own stock — none for one whose bonds are all off this

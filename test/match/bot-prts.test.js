@@ -1,5 +1,5 @@
-// test/match/bot-prts.test.js — Targeted verification for PRTS strategy registration, browser-Worker
-// compatibility, DIY loadout legality, co-op Band/consumable/bridge mechanics, and deterministic matches.
+// test/match/bot-prts.test.js — Targeted verification for Native PRTS v2 registration, Worker safety,
+// per-seat DIY rosters, stack-cycling economy, Damazti bridges, and deterministic matches.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,16 @@ import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
 import { PRTS_BOT } from '../../server/match/botPrts.js';
-import { pickPrtsBand } from '../../server/match/botPrtsMacro.js';
+import {
+  buildPrtsRoundPlan,
+  pickPrtsBand,
+  prtsDiyPicksForSeat,
+} from '../../server/match/botPrtsMacro.js';
+import {
+  analyzeChessGarrisons,
+  prtsBuyLoopSteps,
+  prtsChooseLineup,
+} from '../../server/match/botPrtsEconomy.js';
 import { equipPrtsItems, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
@@ -23,6 +32,13 @@ const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   isBot: true,
   connected: true,
 }));
+
+function runGen(gen) {
+  let r;
+  do r = gen.next();
+  while (!r.done);
+  return r.value;
+}
 
 function playFakeMatch(opts) {
   const h = makeMatch({ fake: true, botStrategy: 'prts', ...opts });
@@ -39,6 +55,7 @@ function playFakeMatch(opts) {
         funds: ps.funds,
         level: ps.shop.level,
         band: ps.bandId,
+        diy: Object.values(ps.diy || {}).map((d) => d.charId),
         state: ps.botStrategyState,
         units: ps.allChess().map((p) => `${p.id}@${p.area}:${p.key ?? ''}`).sort(),
         stats: ps.stats,
@@ -58,24 +75,41 @@ test('prts is registered in BOT_STRATEGIES, builtinBotStrategy, and passes Worke
   const walked = botModuleFiles();
   assert.ok(walked.has('botPrts.js'));
   assert.ok(walked.has('botPrtsMacro.js'));
+  assert.ok(walked.has('botPrtsEconomy.js'));
   assert.ok(walked.has('botPrtsItems.js'));
   assert.ok(walked.has('botPrtsPlacement.js'));
 });
 
-test('prts diyPicks validates against official DATA and KITTED_CHARS', () => {
+test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinct squads in coop', () => {
   const profile = profileOf('prts');
   assert.ok(profile?.diyPicks);
-  const res = validateDiyPicks(profile.diyPicks, {
-    data: { chess: DATA.chess, backups: DATA.backups },
-    kitted: KITTED_CHARS,
-  });
-  assert.equal(res.ok, true, JSON.stringify(res));
-  assert.deepEqual(Object.keys(res.picks), [
-    'chess_char_5_diy1_a',
-    'chess_char_5_diy2_a',
-    'chess_char_6_diy1_a',
-    'chess_char_6_diy2_a',
-  ]);
+  assert.equal(typeof profile.diyPicksFor, 'function');
+
+  const seenChars = new Set();
+  for (let seat = 0; seat < 4; seat++) {
+    const picks = prtsDiyPicksForSeat(seat);
+    assert.deepEqual(profile.diyPicksFor(seat), picks);
+    const res = validateDiyPicks(picks, {
+      data: { chess: DATA.chess, backups: DATA.backups },
+      kitted: KITTED_CHARS,
+    });
+    assert.equal(res.ok, true, `seat ${seat}: ${JSON.stringify(res)}`);
+    for (const p of Object.values(res.picks)) seenChars.add(p.charId);
+  }
+
+  for (const id of ['char_4247_oxi', 'char_4231_clemnt', 'char_450_necras', 'char_1015_aglna2', 'char_4182_oblvns', 'char_1050_chen3', 'char_4152_morphs']) {
+    assert.ok(seenChars.has(id), `expected ${id} in PRTS per-seat DIY pool`);
+  }
+
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 77, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const s0 = Object.values(h.m.order[0].diy).map((p) => p.charId).sort();
+    const s1 = Object.values(h.m.order[1].diy).map((p) => p.charId).sort();
+    assert.notDeepEqual(s0, s1, 'seat 0 and seat 1 should bring distinct DIY rosters');
+  } finally {
+    h.m.dispose();
+  }
 });
 
 test('prts co-op band draft deconflicts teammates, guarantees band_amedic, and handles departed seats', () => {
@@ -92,22 +126,49 @@ test('prts co-op band draft deconflicts teammates, guarantees band_amedic, and h
     p0.bandId = b0;
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
-    // Seat 1 is second in draft and should secure Touch when free.
     const b1 = pickPrtsBand(h.m, p1);
     assert.equal(b1, 'band_amedic');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
-    // Seat 2 picks a third distinct strong co-op band.
     const b2 = pickPrtsBand(h.m, p2);
     assert.ok(b2 && b2 !== b0 && b2 !== b1);
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
-    // Departed seat 3 picks Touch if unpicked, else never band_sarkazb.
     p3.alive = false;
     const b3 = pickPrtsBand(h.m, p3);
     assert.notEqual(b3, 'band_sarkazb');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts garrison analysis, Investor stack cycling, and freeze-free plan work cleanly', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', fake: true, seed: 31, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(7);
+    const ps = h.m.order[0];
+    const planObj = buildPrtsRoundPlan(h.m, ps);
+    assert.equal(planObj?.plan?.buy, undefined, 'must not pollute plan.buy with unaffordable targets');
+    assert.equal(planObj?.plan?.items?.buy, undefined, 'must not pollute plan.items.buy');
+
+    // Analyze Provence (SERVER_GAIN_FREE_REFRESH_COUNT) + Mudrock (SERVER_CHESS_SOLD: SERVER_ONCE_GOLD).
+    const prov = analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_1_07_a'));
+    assert.ok(prov.gainFreeRefresh >= 1);
+    const mudrock = analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_4_18_a'));
+    assert.ok(mudrock.gainGoldNext >= 2);
+
+    // Put Dusk (round_gain_char) into hand (if space + pool) and verify prtsChooseLineup / prtsBuyLoopSteps keep invariants intact.
+    if (ps.hand.some((x) => x == null) && h.m.pool.left('chess_char_5_12_a') > 0) {
+      give(h.m, ps, 'chess_char_5_12_a', 'hand');
+    }
+    const lineup = prtsChooseLineup(h.m, ps);
+    assert.ok(lineup.set.length >= 1);
+    ps.funds = 10;
+    runGen(prtsBuyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 2 }));
+    checkInvariants(h.m);
   } finally {
     h.m.dispose();
   }
@@ -121,30 +182,27 @@ test('prts cracks Piggy Bank immediately, uses co-op Paging Module, and bridges 
     const ps = h.m.order[0];
     ps.funds = 5;
 
-    // Deploy a Yan chess so focus can be yanShip.
     const yanChess = [...h.m.pool.entries.keys()].find((id) => (h.m.gd.chess(id)?.bonds || []).includes('yanShip') && h.m.gd.tierOf(id) <= 3);
     assert.ok(yanChess);
     const tileYan = legalTileFor(h.m, ps, yanChess);
     assert.ok(tileYan);
     give(h.m, ps, yanChess, 'board', tileYan);
 
-    giveItem(h.m, ps, 'chess_item_3_12_e_a'); // Piggy Bank: +1..6 coins immediately
+    giveItem(h.m, ps, 'chess_item_3_12_e_a');
     useImmediateConsumables(h.m, ps);
     assert.ok(ps.funds > 5, `expected Piggy Bank coins immediately, got funds=${ps.funds}`);
 
-    // Co-op Paging Module grants a free 3-option shop offer immediately when carrier has non-empty bonds.
     giveItem(h.m, ps, 'chess_item_4_01_e_a');
     useImmediateConsumables(h.m, ps);
     assert.ok(ps.offers.length > 0, 'expected co-op Paging Module to produce a reward offer');
     while (ps.offers.length) ps.pickReward(0);
 
-    // Damazti Isomorph + Yanese Dagger pair together on a non-Yan carry lacking equip bond.
-    const diyId = 'chess_char_5_diy1_a'; // Togawa Sakiko (emptyShip, lacks yanShip)
+    const diyId = 'chess_char_6_diy1_a'; // Seat 0 T6a: Togawa Sakiko (emptyShip, lacks yanShip)
     const tileDiy = legalTileFor(h.m, ps, diyId);
     assert.ok(tileDiy);
     const carry = give(h.m, ps, diyId, 'board', tileDiy);
-    giveItem(h.m, ps, 'chess_item_3_04_e_a'); // Yanese Dagger (giveBondId: yanShip)
-    giveItem(h.m, ps, 'chess_item_6_09_e_a'); // Damazti Isomorph (canGiveBond: true)
+    giveItem(h.m, ps, 'chess_item_3_04_e_a');
+    giveItem(h.m, ps, 'chess_item_6_09_e_a');
     equipPrtsItems(h.m, ps);
     const carriedIds = (carry.items || []).map((it) => it.id);
     assert.ok(carriedIds.includes('chess_item_6_09_e_a'), 'expected Damazti Isomorph equipped on carry');
@@ -154,16 +212,15 @@ test('prts cracks Piggy Bank immediately, uses co-op Paging Module, and bridges 
   }
 });
 
-test('prts plays deterministic solo:ABYSS and coop4:ABYSS matches with zero errors and round-trips botStrategyState', () => {
-  const soloA = playFakeMatch({ mode: 'solo', difficulty: 'ABYSS', seed: 101, seats: botSeats(1) });
-  const soloB = playFakeMatch({ mode: 'solo', difficulty: 'ABYSS', seed: 101, seats: botSeats(1) });
+test('prts plays deterministic solo:ABYSS and coop4:ABYSS (rehearsal 0 & default) and round-trips botStrategyState', () => {
+  const soloA = playFakeMatch({ mode: 'solo', difficulty: 'ABYSS', seed: 101, seats: botSeats(1), botRehearsal: 0 });
+  const soloB = playFakeMatch({ mode: 'solo', difficulty: 'ABYSS', seed: 101, seats: botSeats(1), botRehearsal: 0 });
   assert.equal(soloA, soloB, 'solo:ABYSS should be deterministic per seed');
 
-  const coopA = playFakeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 102, seats: botSeats(4) });
-  const coopB = playFakeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 102, seats: botSeats(4) });
+  const coopA = playFakeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 102, seats: botSeats(4), botRehearsal: 0 });
+  const coopB = playFakeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 102, seats: botSeats(4), botRehearsal: 0 });
   assert.equal(coopA, coopB, 'coop4:ABYSS should be deterministic per seed');
 
-  // Verify botWorld memo round-trip preserves prts botStrategyState cleanly.
   const h = makeMatch({ mode: 'solo', difficulty: 'ABYSS', fake: true, seed: 101, seats: botSeats(1), botStrategy: 'prts' });
   try {
     h.start();

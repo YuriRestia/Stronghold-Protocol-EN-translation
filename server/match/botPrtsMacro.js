@@ -1,28 +1,47 @@
-// server/match/botPrtsMacro.js — Macro strategy for PRTS: DIY roster, Band draft, card draft,
-// public-state co-op deconfliction, Damazti/focus procurement plan, and dynamic Shop L6 leveling.
-// Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only, plain JSON state on ps.botStrategyState.
+// server/match/botPrtsMacro.js — Macro strategy for Native PRTS v2:
+// per-seat diverse DIY rosters, Band draft, SP_DRAFT card picker,
+// public-state co-op deconfliction, and dynamic Shop L6 leveling.
+// Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only, JSON state on ps.botStrategyState.
 
 import {
   bondPlan,
   bountyKillChance,
-  diyOpensAt,
-  engineFor,
 } from './bot.js';
 import { planOf } from './aiPlan.js';
 
-export const PRTS_DIY_CHOICES = Object.freeze({
-  t5a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
-  t5b: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
-  t6a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
-  t6b: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
-});
+export const PRTS_DIY_BY_SEAT = Object.freeze([
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 2, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_450_necras', skillIndex: 2, uniEquipId: 'uniequip_002_necras' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+  }),
+]);
 
-export const PRTS_DIY_PICKS = Object.freeze({
-  chess_char_5_diy1_a: PRTS_DIY_CHOICES.t5a,
-  chess_char_5_diy2_a: PRTS_DIY_CHOICES.t5b,
-  chess_char_6_diy1_a: PRTS_DIY_CHOICES.t6a,
-  chess_char_6_diy2_a: PRTS_DIY_CHOICES.t6b,
-});
+export const PRTS_DIY_PICKS = PRTS_DIY_BY_SEAT[0];
+
+export function prtsDiyPicksForSeat(seat) {
+  const idx = ((seat | 0) % PRTS_DIY_BY_SEAT.length + PRTS_DIY_BY_SEAT.length) % PRTS_DIY_BY_SEAT.length;
+  return PRTS_DIY_BY_SEAT[idx];
+}
 
 const TEAM_MEDIC_BAND = 'band_amedic';
 const TEAM_ANCHOR_BAND = 'band_sarkazb';
@@ -30,20 +49,20 @@ const KJERAG_BOND = 'kjeragShip';
 const PAGER_BAND = 'band_jesica';
 
 const COOP_BAND_SCORE = Object.freeze({
-  band_damaztic: 100,
+  band_bldsk: 100,
+  band_amiya: 98,
   band_mlyss: 96,
-  band_justin: 94,
-  band_jesica: 90,
-  band_bldsk: 84,
+  band_sarkazb: 94,
+  band_justin: 90,
+  band_jesica: 88,
+  band_damaztic: 86,
   band_duyaoy: 82,
   band_emperor: 80,
-  band_amiya: 78,
   band_lisa: 77,
   band_paganini: 76,
   band_clementia: 75,
   band_chiave: 73,
   band_narant: 72,
-  band_sarkazb: 70,
   band_pepe: 68,
   band_mlynar: 66,
   band_cannot: 64,
@@ -51,12 +70,12 @@ const COOP_BAND_SCORE = Object.freeze({
 });
 
 const SOLO_BAND_SCORE = Object.freeze({
+  band_amiya: 98,
+  band_bldsk: 96,
   band_mlyss: 95,
-  band_damaztic: 93,
-  band_justin: 90,
-  band_bldsk: 86,
-  band_amiya: 84,
-  band_sarkazb: 82,
+  band_damaztic: 90,
+  band_sarkazb: 92,
+  band_justin: 88,
   band_cannot: 78,
   band_jesica: 76,
   band_emperor: 74,
@@ -65,18 +84,18 @@ const SOLO_BAND_SCORE = Object.freeze({
 });
 
 const ADDON_ENGINE_ORDER = Object.freeze([
-  'skillfulShip',
+  'investShip',
   'arcaneShip',
+  'skillfulShip',
   'swiftShip',
   'preciShip',
   'raidShip',
   'miraShip',
   'visiShip',
-  'investShip',
   'indomShip',
 ]);
 
-const BOND_ITEM_BY_BOND = Object.freeze({
+export const BOND_ITEM_BY_BOND = Object.freeze({
   victoriaShip: 'chess_item_1_01_e_a',
   steadShip: 'chess_item_1_02_e_a',
   indomShip: 'chess_item_2_01_e_a',
@@ -163,7 +182,7 @@ export function poolReachCount(m, gd, bondId, ownedBases = null, maxTier = 6) {
   return count;
 }
 
-function ownedBandSummary(m, ps) {
+export function ownedBandSummary(m, ps) {
   const gd = gdOf(m, ps);
   const counts = new Map();
   const bases = new Set();
@@ -188,7 +207,7 @@ function bandTakenByOther(m, ps, bandId) {
   return (m.order || []).some((mate) => mate && mate !== ps && mate.bandId === bandId);
 }
 
-function collectPublicTeammateClaims(m, ps, gd) {
+export function collectPublicTeammateClaims(m, ps, gd) {
   const claimed = new Set();
   if (!ps || m.isSolo) return claimed;
   const ownBandBonds = new Set(gd.bandBondIds(ps.bandId));
@@ -287,7 +306,6 @@ export function pickPrtsBand(m, ps) {
     return bestId;
   }
 
-  // Solo ABYSS: Kjerag Jessica when reachable, else data-backed solo band ranking.
   if (m.difficulty === 'ABYSS' && !isBondBlocked(m, gd, KJERAG_BOND)) {
     const jessica = candidates.find((id) => bandEffectId(gd, id) === PAGER_BAND);
     if (jessica && poolReachCount(m, gd, KJERAG_BOND, null, 6) >= topBondThreshold(gd, KJERAG_BOND)) {
@@ -355,8 +373,7 @@ export function pickPrtsCard(m, ps, cards, available) {
       } else if (rec.giveBondId && rec.giveBondId === focus && (holdsMorph || ownEffect === 'band_damaztic' || focus === 'yanShip')) {
         s = 26;
       } else {
-        const usable = rec.itemType !== 'MAGIC' || m.registry?.has('item:' + card.id) || true;
-        s = usable ? 10 + (card.tier || rec.tier || 1) * 5 : -10;
+        s = 10 + (card.tier || rec.tier || 1) * 5;
       }
     } else if (card.kind === 'tactic') {
       const eff = gd.effect(card.id);
@@ -429,9 +446,20 @@ export function pickPrtsCard(m, ps, cards, available) {
   return best;
 }
 
+function collectSeatDiyBonds(gd, ps) {
+  const bonds = new Set();
+  for (const slotId of Object.keys(ps.diy || {})) {
+    const rec = gd.chess(slotId);
+    for (const b of rec?.bonds || []) {
+      if (b && b !== 'emptyShip') bonds.add(b);
+    }
+  }
+  return bonds;
+}
+
 /**
- * Compute and write PRTS's round focus/second/buy/keep/items plan into ps.botStrategyState.prts and ps._botSelf
- * so legacy's context() and aiPlan helpers honor PRTS's macro direction.
+ * Compute and write PRTS's round focus/second/keep plan into ps.botStrategyState.prts and ps._botSelf
+ * WITHOUT polluting plan.buy or plan.items.buy (prevents legacy's premature freeze stalls).
  */
 export function buildPrtsRoundPlan(m, ps) {
   if (!ps?.isBot || ps.autoplay) return null;
@@ -440,6 +468,7 @@ export function buildPrtsRoundPlan(m, ps) {
   const owned = ownedBandSummary(m, ps);
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
   const ownEffect = bandEffectId(gd, ps.bandId);
+  const diyBonds = collectSeatDiyBonds(gd, ps);
 
   const ext = m.externalAI?.planFor(ps) ?? null;
   const bandCore = gd.bandBondIds(ps.bandId).find((id) => gd.bond(id)?.isCore && !isBondBlocked(m, gd, id)) ?? null;
@@ -456,8 +485,8 @@ export function buildPrtsRoundPlan(m, ps) {
       const ownedCount = owned.counts.get(id) || 0;
       const reach = poolReachCount(m, gd, id, owned.bases, Math.min(6, ps.shop.level + 2));
       const layers = ps.layers?.[id] || 0;
-      const lockBonus = id === prevFocus ? (ownedCount >= 3 ? 22 : 8) : 0;
-      const diySynergy = id === 'yanShip' || id === 'victoriaShip' ? 4 : 0;
+      const lockBonus = id === prevFocus ? (ownedCount >= 3 || layers >= 25 ? 60 : 12) : 0;
+      const diySynergy = diyBonds.has(id) ? 5 : 0;
       const conflictPenalty = mateClaims.has(id) ? 38 : 0;
       const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(12, layers / 8)
         + lockBonus + diySynergy - conflictPenalty;
@@ -468,6 +497,7 @@ export function buildPrtsRoundPlan(m, ps) {
     }
   }
 
+  const prevSecond = st.second ?? null;
   let second = null;
   let bestSecondScore = 0;
   for (const id of ADDON_ENGINE_ORDER) {
@@ -476,22 +506,28 @@ export function buildPrtsRoundPlan(m, ps) {
     if (!bond) continue;
     const ownedCount = owned.counts.get(id) || 0;
     const layers = ps.layers?.[id] || 0;
-    const score = ownedCount * 10 + Math.min(8, layers / 15) + (ownedCount > 0 ? 4 : 0);
+    const invBonus = id === 'investShip' ? 6 : 0;
+    const activeBonus = ps.bonds?.[id]?.active ? 16 : 0;
+    const lockBonus = id === prevSecond && (layers >= 8 || ps.bonds?.[id]?.active) ? 22 : 0;
+    const score = ownedCount * 10 + Math.min(20, layers / 5) + (ownedCount > 0 ? 4 + invBonus : 0) + activeBonus + lockBonus;
     if (score > bestSecondScore) {
       bestSecondScore = score;
       second = id;
     }
   }
-  if (!second) {
-    for (const id of gd.bondIds) {
-      if (id === focus || isBondBlocked(m, gd, id)) continue;
-      const bond = gd.bond(id);
-      if (!bond || bond.isCore || bond.thresholdTemplate === 'count_threshold_downward') continue;
-      const ownedCount = owned.counts.get(id) || 0;
-      if (ownedCount > 0) {
-        second = id;
-        break;
-      }
+  for (const id of gd.bondIds) {
+    if (id === focus || isBondBlocked(m, gd, id)) continue;
+    const bond = gd.bond(id);
+    if (!bond || bond.isCore || bond.thresholdTemplate === 'count_threshold_downward') continue;
+    const ownedCount = owned.counts.get(id) || 0;
+    const layers = ps.layers?.[id] || 0;
+    if (ownedCount <= 0 && layers < 8) continue;
+    const activeBonus = ps.bonds?.[id]?.active ? 16 : 0;
+    const lockBonus = id === prevSecond && (layers >= 8 || ps.bonds?.[id]?.active) ? 22 : 0;
+    const score = ownedCount * 8 + Math.min(24, layers / 4) + activeBonus + lockBonus;
+    if (score > bestSecondScore) {
+      bestSecondScore = score;
+      second = id;
     }
   }
 
@@ -500,7 +536,6 @@ export function buildPrtsRoundPlan(m, ps) {
   st.round = m.round;
   ps._botFocusId = focus;
 
-  // Build advisor-shaped plan for ps._botSelf respecting aiPlan schema bounds.
   const bonds = [];
   if (focus) bonds.push(Object.freeze({ id: focus, priority: 5 }));
   const focusOwned = focus ? (owned.counts.get(focus) || 0) : 0;
@@ -508,28 +543,19 @@ export function buildPrtsRoundPlan(m, ps) {
     bonds.push(Object.freeze({ id: second, priority: 2 }));
   }
 
-  const buySet = new Set();
   const keepSet = new Set();
   const ownedPieces = ps.allChess();
-
-  const ownsEliteOf = (base) => ownedPieces.some((q) => gd.baseIdOf(q.id) === base && gd.isGolden(q.id));
-
-  if (ps.diyStock?.entries?.size) {
-    for (const [id, entry] of ps.diyStock.entries) {
-      if (entry.left > 0 && !ownsEliteOf(id)) buySet.add(id);
-    }
-  }
-
   const diySlots = new Set(Object.keys(ps.diy || {}));
   for (const piece of ownedPieces) {
     const base = gd.baseIdOf(piece.id);
     const rec = gd.chess(piece.id);
     if (diySlots.has(base)) keepSet.add(piece.id);
-    else if (gd.isGolden(piece.id) && focus && (rec?.bonds || []).includes(focus)) keepSet.add(piece.id);
+    else if (gd.isGolden(piece.id) && (m.round >= gd.bossRound || (focus && (rec?.bonds || []).includes(focus)))) {
+      keepSet.add(piece.id);
+    }
   }
 
-  // Keep our strongest healer from R6 onward when no Touch team medic exists in co-op.
-  const needHealerKeep = !m.isSolo && m.round >= 6 && !(typeof m.teamMedicGranted === 'function' && m.teamMedicGranted());
+  const needHealerKeep = !m.isSolo && m.round >= 5 && !(typeof m.teamMedicGranted === 'function' && m.teamMedicGranted());
   if (needHealerKeep) {
     const healers = ownedPieces
       .filter((q) => isHealerRec(gd.chess(q.id)))
@@ -539,53 +565,20 @@ export function buildPrtsRoundPlan(m, ps) {
     if (healers[0]) keepSet.add(healers[0].id);
   }
 
-  if (focus && m.round < gd.bossRound) {
-    let addedEngines = 0;
-    for (const [id, entry] of m.pool?.entries || []) {
-      if (addedEngines >= 6) break;
-      if (!(entry.left > 0) || entry.tier > ps.shop.level) continue;
-      const base = gd.baseIdOf(id);
-      if (ownsEliteOf(base)) continue;
-      const rec = gd.chess(id);
-      if (rec && engineFor(m, rec, focus)) {
-        buySet.add(base);
-        addedEngines++;
-      }
-    }
-  }
-
-  const itemsBuy = [];
-  if (m.round >= 5 && m.round < gd.bossRound) itemsBuy.push(PRTS_MORPH_ITEM);
-  const factionItem = focus ? BOND_ITEM_BY_BOND[focus] : null;
-  const hasMorphOrBridge = ownEffect === 'band_damaztic' || focus === 'yanShip'
-    || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
-  if (factionItem && hasMorphOrBridge && m.round >= 5 && m.round < gd.bossRound) {
-    itemsBuy.push(factionItem);
-  }
-  if (m.round >= 4 && m.round < gd.bossRound) {
-    for (const id of [...PRTS_STACK_ITEMS, ...PRTS_COIN_ITEMS]) itemsBuy.push(id);
-    if (gd.bossRound - m.round >= 5) itemsBuy.push(PRTS_EARLY_DOLL);
-  }
-
-  const buy = Object.freeze([...buySet].slice(0, 32));
   const keep = Object.freeze([...keepSet].slice(0, 32));
-  const items = itemsBuy.length ? Object.freeze({ buy: Object.freeze([...new Set(itemsBuy)].slice(0, 8)) }) : undefined;
-
   if (!ext?.bonds?.length) {
     ps._botSelf = {
       round: m.round,
       plan: Object.freeze({
         ...(bonds.length ? { bonds: Object.freeze(bonds.slice(0, 8)) } : {}),
-        ...(buy.length ? { buy } : {}),
         ...(keep.length ? { keep } : {}),
-        ...(items ? { items } : {}),
       }),
     };
   }
   return ps._botSelf;
 }
 
-function fundsReserveOf(m, ps) {
+export function fundsReserveOf(m, ps) {
   const gd = gdOf(m, ps);
   if (!gd.leftoverKeptBands?.includes(ps.bandId)) return 0;
   const band = gd.band(ps.bandId);
@@ -595,8 +588,8 @@ function fundsReserveOf(m, ps) {
 }
 
 /**
- * PRTS dynamic leveling state machine: pushes Shop L5 at R10 (earlier on rich economy/DIY) and
- * unlocks Shop L6 from R11-R12 once board readiness and LP/economy checks are satisfied.
+ * PRTS dynamic leveling state machine: pushes Shop L5 cleanly and unlocks Shop L6 at R11-R12
+ * once board size, LP, and reserve criteria are satisfied.
  */
 export function prtsLevelUp(m, ps, { spare = false } = {}) {
   const gd = gdOf(m, ps);
@@ -622,25 +615,34 @@ export function prtsLevelUp(m, ps, { spare = false } = {}) {
     const nextTarget = PRTS_LEVEL_TARGET[Math.min(PRTS_LEVEL_TARGET.length - 1, r + 1)];
     const ownedN = ps.allChess().length;
     const boardReady = ownedN >= (r <= 4 ? ps.deployCap : Math.min(ps.deployCap, 6));
+    const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
 
     if (nextLv === 6) {
+      const focus = prtsState(ps).focus ?? null;
+      const focusTop = focus ? topBondThreshold(gd, focus) : 0;
+      const focusOwned = focus ? ownedBandSummary(m, ps) : null;
+      const focusCount = focus ? (focusOwned?.counts.get(focus) || 0) : 0;
+      const reachAt5 = focus ? poolReachCount(m, gd, focus, focusOwned.bases, 5) : 0;
+      const focusNeedsTier6 = !!focus
+        && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
       let allowL6 = false;
-      if (r < gd.bossRound && r >= 11 && ownedN >= 7 && (ps.lp >= 12 || !m.isSolo)) {
-        if ((price <= 7 || ps.funds >= price + 4 + reserve)
-          && (r >= 12 || ps.funds >= price + 5 + reserve)) {
-          allowL6 = true;
-        }
-      } else if (r >= gd.bossRound && price <= 4 && ps.funds >= price + 4 + reserve) {
+      if (price <= 4 && ps.funds >= price + 6 + reserve && r >= 12) {
+        allowL6 = true;
+      } else if (focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 14
+        && price <= 7 && ps.funds >= price + 6 + reserve) {
         allowL6 = true;
       }
       if (!allowL6) return;
     } else {
+      const bleedingWeak = nextLv >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
       let want = false;
-      if (curLv < target && (boardReady || r >= 6)) want = true;
-      if (!want && boardReady && curLv < nextTarget && diyOpensAt(ps, nextLv)) want = true;
-      if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + reserve) want = true;
-      if (!want && spare && curLv < target + 1 && curLv < 5 && boardReady && ps.funds >= price + 2 + reserve) want = true;
-      if (!want && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
+      if (!bleedingWeak && curLv < target && (boardReady || r >= 6)) want = true;
+      if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
+      if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
+        && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;
+      if (!want && spare && curLv < target + 1 && curLv < 4 && boardReady
+        && price <= 4 && ps.funds >= price + 4 + reserve) want = true;
+      if (!want && !bleedingWeak && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
       if (!want) return;
     }
 

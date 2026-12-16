@@ -1,34 +1,153 @@
-// server/match/botPrtsPlacement.js — Placement enhancements for PRTS:
-// band_lisa (Suzuran) bottom-right onAcquire pinning, leak-responsive tight-choke candidate,
-// core-bond-safe DIY carry fielding, and R15 Hidden Core item hunt hook. Pure ESM (browser Worker safe).
+// server/match/botPrtsPlacement.js — Native Map-Aware Placement & Bounded Rehearsal for PRTS:
+// anti-air priority on flying waves, supported chokepoints, safe off-road medics,
+// up to 8 high-contrast rehearsal candidates, and R14+R15 Hidden Core boss hunt.
+// Pure ESM (browser Worker safe).
 
 import {
   acquireLayers,
-  LayoutPlan,
+  airflowAtkMul,
+  createRehearsalSteps,
+  devourFeedSteps,
+  effDps,
+  fieldModel,
   LAYOUT_PARAMS,
-  planLayoutSteps,
+  LayoutPlan,
+  leaderChainPlan,
+  leaderHoldPlansSteps,
+  LEGACY_PREP_ACTIONS,
+  PLAN_DIRS,
+  positionPlanSteps,
   rangeRec,
+  rangeTiles,
+  rehearse,
+  REHEARSAL_VARIANTS,
+  routeExposureTiles,
 } from './bot.js';
 import {
   basePositionClass,
-  inField,
+  freeSlot,
   legalTiles,
   parseKey,
-  pieceDir,
   placeClass,
+  positionClass,
   tileKey,
 } from './board.js';
-import { computeBonds } from './bondsMeta.js';
 import {
   gdOf,
   isHealerRec,
+  ownedBandSummary,
   prtsState,
   tryAction,
 } from './botPrtsMacro.js';
-import { prtsHiddenCoreItemHunt } from './botPrtsItems.js';
+import {
+  hitsFlyRec,
+  isBlockerRec,
+  prtsChooseLineup,
+} from './botPrtsEconomy.js';
+import { prtsBossItemHunt } from './botPrtsItems.js';
 
-function isBlockerRec(rec) {
-  return !!rec && basePositionClass(rec) === 'melee' && (rec.stats?.blockCnt ?? 1) > 0 && rec.attackKind !== 'none';
+const FA_BODY_WEIGHT = 0.005;
+const FA_STRIKE_PAIR = 1;
+const FA_STRIKE_SAFE = 0.5;
+const STRIKE_DPS_FLOOR = 150;
+
+function routeCoverage(units) {
+  const cover = new Map();
+  const healCover = new Map();
+  const blockAt = new Map();
+  for (const u of units) {
+    if (u.block > 0) blockAt.set(u.key, (blockAt.get(u.key) || 0) + u.block);
+    if (u.heal) {
+      for (const k of u.cover) healCover.set(k, (healCover.get(k) || 0) + 1);
+      continue;
+    }
+    if (!(u.dps > 0)) continue;
+    for (const k of u.cover) {
+      let c = cover.get(k);
+      if (!c) {
+        c = { g: 0, a: 0 };
+        cover.set(k, c);
+      }
+      if (u.ground) c.g += u.dps;
+      if (u.air) c.a += u.dps;
+    }
+  }
+  return { cover, healCover, blockAt };
+}
+
+function supportedContactTile(model, units, key, self = null) {
+  return (model.index.get(key) || []).every(([ri, i]) => {
+    const rt = model.routes[ri];
+    return rt.fly || units.some((ally) => ally !== self && ally.ground && ally.dps > 0
+      && ally.cover.has(key) && ally.cover.has(rt.tiles[Math.max(0, i - 1)]));
+  });
+}
+
+function evalLayoutValue(model, units, params) {
+  const { routes } = model;
+  const { cover, healCover, blockAt } = routeCoverage(units);
+  let total = 0;
+
+  for (const rt of routes) {
+    const exp = routeExposureTiles(rt, cover, healCover, blockAt, params);
+    total += rt.n * (1 - Math.exp(-exp / (params.kill * rt.hp)));
+  }
+
+  const lead = model.lead;
+  const bodyTiles = params.holdTiles instanceof Set ? params.holdTiles : lead ? lead.tiles : null;
+  if (bodyTiles && params.body > 0) {
+    for (const u of units) {
+      if (!u.ground || !(u.dps > 0)) continue;
+      for (const k of u.cover) {
+        if (bodyTiles.has(k)) {
+          total += params.body * u.dps;
+          break;
+        }
+      }
+    }
+  }
+
+  const strike = lead?.strike;
+  if (strike && params.strike > 0) {
+    const floorDps = (u) => Math.max(u.dps, STRIKE_DPS_FLOOR);
+    for (let i = 0; i < units.length; i++) {
+      const [ri, ci] = parseKey(units[i].key);
+      for (let j = i + 1; j < units.length; j++) {
+        if (!strike.has(units[i].key) && !strike.has(units[j].key)) continue;
+        const [rj, cj] = parseKey(units[j].key);
+        if (Math.abs(ri - rj) + Math.abs(ci - cj) === 1) {
+          total -= params.strike * FA_BODY_WEIGHT * (floorDps(units[i]) + floorDps(units[j])) / 2;
+        }
+      }
+      if (params.strikeSafe > 0 && !units[i].block && strike.has(units[i].key)) {
+        total -= params.strikeSafe * FA_BODY_WEIGHT * floorDps(units[i]);
+      }
+    }
+  }
+
+  for (const u of units) {
+    if (!u.block && model.ground.has(u.key)) {
+      total -= params.roadPenalty * model.ground.get(u.key).flow;
+    }
+  }
+  return total;
+}
+
+function buildUnitSnapshot(rec, key, r, c, dir, model) {
+  const block = isBlockerRec(rec) ? Math.max(1, rec.stats?.blockCnt ?? 1) : 0;
+  const atkMul = airflowAtkMul(model, key, dir);
+  return {
+    rec,
+    key,
+    dir,
+    dps: effDps(model, rec) * atkMul,
+    atkMul,
+    air: hitsFlyRec(rec),
+    ground: rec.attackKind !== 'heal' && !isHealerRec(rec),
+    block,
+    heal: isHealerRec(rec),
+    cover: new Set(rangeTiles(rec, r, c, dir)),
+  };
 }
 
 function planSignature(plan) {
@@ -37,6 +156,172 @@ function planSignature(plan) {
     .sort((a, b) => a[0] - b[0])
     .map(([uid, key]) => `${uid}@${key}:${dirs?.get(uid) ?? 'RIGHT'}`)
     .join(' ');
+}
+
+/**
+ * Native PRTS map-aware placement planner:
+ * 1) On flying waves, seeds top 1-2 anti-air dealers onto high-coverage flying tiles first.
+ * 2) Places ground blockers on converged chokepoints, repairing unsupported 0-1 self-range guards.
+ * 3) Places remaining damage dealers sorted by DIY/DPS onto prime choke & airflow tiles.
+ * 4) Places healers last onto safe off-road tiles maximizing allied DPS coverage.
+ */
+export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { occupied = new Set() } = {}) {
+  const gd = gdOf(m, ps);
+  const model = fieldModel(m, ps, params.body > 0);
+  const map = ps.deployMap();
+  const recCache = new Map();
+  const recOf = (p) => {
+    if (!recCache.has(p.uid)) {
+      recCache.set(p.uid, p.kind === 'token' ? gd.token(p.id) : rangeRec(ps, gd.chess(p.id)));
+    }
+    return recCache.get(p.uid);
+  };
+
+  const flyCount = model.flyTotal || 0;
+  const orderRank = (p) => {
+    const r = recOf(p);
+    if (isBlockerRec(r)) return 0;
+    if (isHealerRec(r)) return 2;
+    return 1;
+  };
+
+  const order = pieces.slice().sort((a, b) => {
+    const ra = orderRank(a);
+    const rb = orderRank(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 1 && flyCount > 0) {
+      const aaDiff = (hitsFlyRec(recOf(b)) ? 1 : 0) - (hitsFlyRec(recOf(a)) ? 1 : 0);
+      if (aaDiff !== 0) return aaDiff;
+    }
+    const diyDiff = (gd.chess(b.id)?.diyFor ? 1 : 0) - (gd.chess(a.id)?.diyFor ? 1 : 0);
+    if (ra === 1 && diyDiff !== 0) return diyDiff;
+    const dpsDiff = effDps(model, recOf(b)) - effDps(model, recOf(a));
+    if (Math.abs(dpsDiff) > 1e-6) return dpsDiff;
+    if (!m.wave && isHealerRec(recOf(a))) {
+      const rangeDiff = (recOf(b)?.rangeGrid?.length || 0) - (recOf(a)?.rangeGrid?.length || 0);
+      if (rangeDiff !== 0) return rangeDiff;
+    }
+    return a.uid - b.uid;
+  });
+
+  const units = [];
+  const taken = new Set(occupied);
+  const out = new LayoutPlan();
+
+  for (const p of order) {
+    const r0 = recOf(p);
+    if (!r0) continue;
+
+    const cls = p.kind === 'token' ? positionClass(r0) : placeClass(ps, gd.chess(p.id) || r0);
+    const preferHigh = cls === 'all' && basePositionClass(r0) === 'melee';
+    const preferRoad = isBlockerRec(r0) && r0.rangeGrid?.length === 1 && r0.rangeGrid[0].every((v) => v === 0);
+    const isMedic = isHealerRec(r0);
+    const healedNow = new Set(units.filter((u) => u.heal).flatMap((u) => [...u.cover]));
+
+    let best = null;
+    let bestV = -Infinity;
+    let bestHigh = null;
+    let bestHighV = -Infinity;
+    let bestRoad = null;
+    let bestRoadV = -Infinity;
+    let bestSafe = null;
+    let bestSafety = -1;
+    let bestSafeV = -Infinity;
+    let bestHealSum = -Infinity;
+
+    for (const [r, c] of legalTiles(map, cls)) {
+      const k = tileKey(r, c);
+      if (taken.has(k)) continue;
+
+      const noise = m.rngBots() * 1e-6;
+      const offRoad = !model.ground.has(k);
+      const safety = !isMedic ? 0 : offRoad ? 2 : supportedContactTile(model, units, k) ? 1 : 0;
+      const seen = new Set();
+
+      for (const dir of PLAN_DIRS) {
+        const u = buildUnitSnapshot(r0, k, r, c, dir, model);
+        const sig = `${u.atkMul}|${[...u.cover].sort().join(' ')}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+
+        units.push(u);
+        const val = evalLayoutValue(model, units, params) + noise;
+        units.pop();
+
+        if (val > bestV) {
+          bestV = val;
+          best = [k, r, c, dir];
+        }
+        if (isMedic) {
+          let healSum = 0;
+          for (const ally of units) {
+            if (ally.dps > 0 && u.cover.has(ally.key)) {
+              healSum += ally.dps * (healedNow.has(ally.key) ? 0.4 : 1.0);
+            }
+          }
+          if (safety > bestSafety
+            || (safety === bestSafety && (healSum > bestHealSum + 1e-6 || (Math.abs(healSum - bestHealSum) <= 1e-6 && val > bestSafeV)))) {
+            bestSafety = safety;
+            bestHealSum = healSum;
+            bestSafeV = val;
+            bestSafe = [k, r, c, dir];
+          }
+        }
+        if (preferRoad && model.ground.has(k) && val > bestRoadV) {
+          bestRoadV = val;
+          bestRoad = [k, r, c, dir];
+        }
+        if (preferHigh && map.get(k) === 'ranged' && [...u.cover].some((ck) => model.ground.has(ck)) && val > bestHighV) {
+          bestHighV = val;
+          bestHigh = [k, r, c, dir];
+        }
+      }
+    }
+
+    const pick = bestSafe || bestHigh || bestRoad || best;
+    if (!pick) continue;
+    taken.add(pick[0]);
+    units.push(buildUnitSnapshot(r0, pick[0], pick[1], pick[2], pick[3], model));
+    out.set(p.uid, pick[0]);
+    out.dirs.set(p.uid, pick[3]);
+    yield;
+  }
+
+  // Repair any isolated self-range guard (0-1 range) sitting outside allied cover.
+  for (const p of order) {
+    const key = out.get(p.uid);
+    const r0 = recOf(p);
+    if (p.kind === 'token' || !key || !isBlockerRec(r0) || r0.rangeGrid?.length !== 1
+      || !r0.rangeGrid[0].every((v) => v === 0) || !model.ground.has(key)) continue;
+    const idx = units.findIndex((u) => u.key === key);
+    if (idx < 0) continue;
+    const unit = units[idx];
+    if (supportedContactTile(model, units, key, unit)) continue;
+
+    let best = unit;
+    let bestV = evalLayoutValue(model, units, params);
+    for (const [r, c] of legalTiles(map, placeClass(ps, gd.chess(p.id) || r0))) {
+      const k = tileKey(r, c);
+      if (taken.has(k) || !model.ground.has(k) || !supportedContactTile(model, units, k, unit)) continue;
+      const cand = buildUnitSnapshot(r0, k, r, c, unit.dir, model);
+      units[idx] = cand;
+      const v = evalLayoutValue(model, units, params);
+      units[idx] = unit;
+      if (v >= bestV) {
+        best = cand;
+        bestV = v;
+      }
+    }
+    if (best !== unit) {
+      taken.delete(key);
+      taken.add(best.key);
+      units[idx] = best;
+      out.set(p.uid, best.key);
+    }
+    yield;
+  }
+
+  return out;
 }
 
 function buildLisaBottomRightPlan(m, ps, chosen) {
@@ -73,131 +358,211 @@ function buildLisaBottomRightPlan(m, ps, chosen) {
     const order = c * 100 + r;
     if (order > bestOrder) {
       bestOrder = order;
-      bestTile = [tileKey(r, c), r, c];
+      bestTile = tileKey(r, c);
     }
   }
   if (!bestTile) return null;
 
-  return { piece: bestPiece, key: bestTile[0] };
+  return { piece: bestPiece, key: bestTile };
 }
 
 /**
- * Normal-round candidate augmentation passed to legacy arrangeSteps: adds up to 2 high-value variants
- * (Suzuran bottom-right onAcquire pin, and tight-choke variant after any counted leak).
+ * Native PRTS arrangement step generator (replaces legacy arrangeSteps completely):
+ * selects squad with prtsChooseLineup, withdraws bench pieces safely, builds up to 8 high-contrast
+ * candidates (matching host-browser botRehearsal/botTaskLayouts budgets), and invokes
+ * createRehearsalSteps / applyPlanSteps cleanly for host delegation parity.
  */
-export function* prtsCandidatePlansSteps(m, ps, chosen, plans) {
-  const out = [...plans];
-  const seen = new Set(out.map(planSignature));
+export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
+  const gd = gdOf(m, ps);
+  const chosen = prtsChooseLineup(m, ps).set;
+  const chosenSet = new Set(chosen.map((p) => p.uid));
 
-  const appendIfUnique = (plan) => {
-    if (!plan || !plan.size) return;
-    const sig = planSignature(plan);
+  for (const [, p] of [...ps.board]) {
+    if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
+    const idx = freeSlot(ps.hand);
+    if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+    else tryAction(() => ps.sell(p.uid));
+  }
+  yield;
+
+  const plans = [];
+  const seen = new Set();
+  const addPlan = (pl) => {
+    if (!pl || !pl.size) return;
+    const sig = planSignature(pl);
     if (seen.has(sig)) return;
     seen.add(sig);
-    out.push(plan);
+    plans.push(pl);
   };
 
-  const lisaTarget = buildLisaBottomRightPlan(m, ps, chosen);
-  if (lisaTarget) {
-    const rest = chosen.filter((p) => p.uid !== lisaTarget.piece.uid);
-    const subPlan = yield* planLayoutSteps(m, ps, rest, LAYOUT_PARAMS, {
-      occupied: new Set([lisaTarget.key]),
-    });
-    const combined = new LayoutPlan();
-    combined.set(lisaTarget.piece.uid, lisaTarget.key);
-    combined.dirs.set(lisaTarget.piece.uid, 'LEFT');
-    for (const [uid, key] of subPlan) {
-      combined.set(uid, key);
-      if (subPlan.dirs?.has(uid)) combined.dirs.set(uid, subPlan.dirs.get(uid));
+  const budget = Math.max(1, Math.min(8, m.botRehearsal || 0));
+  const bossWave = !m.wave && m.round >= gd.bossRound && !!m.bossGroupOf?.(ps)?.wave;
+  if (bossWave) {
+    const leadInfo = fieldModel(m, ps, true).lead;
+    addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, leadInfo
+      ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT }
+      : LAYOUT_PARAMS));
+
+    if (final && m.botRehearsal === 0 && plans.length) {
+      const st = prtsState(ps);
+      const owned = ownedBandSummary(m, ps);
+      const pos = yield* positionPlanSteps(m, ps, chosen, plans[0], {
+        focus: st.focus ?? null,
+        second: st.second ?? null,
+        owned,
+      });
+      if (pos) plans[0] = pos;
     }
-    appendIfUnique(combined);
-  }
 
-  const prev = m.lastResults?.get(ps.playerId);
-  const hadLeaks = m.round >= 4 && !!(prev?.leaked || []).some((l) => l && l.counted !== false);
-  if (hadLeaks) {
-    const tight = yield* planLayoutSteps(m, ps, chosen, {
-      ...LAYOUT_PARAMS,
-      hold: 6,
-      kill: 2.2,
-      secondHold: 1.0,
-      healHold: 1.0,
-      spread: 3,
-    });
-    appendIfUnique(tight);
-  }
+    if (final && m.botRehearsal > 0 && plans.length) {
+      const chain = leaderChainPlan(m, ps, chosen, plans[0]);
+      if (chain) addPlan(chain);
 
-  return out;
-}
+      for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
+        addPlan(holdPlan);
+      }
 
-function activeCoreTiers(gd, board, hand, layers, bondCountBonus) {
-  const bonds = computeBonds(gd, { board, hand, layers, bondCountBonus });
-  const tiers = new Map();
-  for (const [id, info] of Object.entries(bonds)) {
-    if (gd.bond(id)?.isCore && info?.tier > 0) tiers.set(id, info.tier);
-  }
-  return tiers;
-}
+      if (leadInfo?.strike) {
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+          ...LAYOUT_PARAMS,
+          body: FA_BODY_WEIGHT,
+          strike: FA_STRIKE_PAIR,
+          strikeSafe: FA_STRIKE_SAFE,
+        }));
+      }
 
-/**
- * After rehearsed layout placement:
- * - From R9+, field any off-board elite or Tier-6 DIY carry in place of the lowest-value non-DIY normal
- *   deployed unit only when doing so preserves every active core bond tier and minimum blocker/healer coverage.
- * - On R15 Hidden Core, run prtsHiddenCoreItemHunt to spend leftover funds on combat equipment.
- */
-export function prtsFinishLayout(m, ps) {
-  if (!ps.isBot || ps.autoplay) return;
-  const gd = gdOf(m, ps);
+      const st = prtsState(ps);
+      const owned = ownedBandSummary(m, ps);
+      const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
+      if (plans.length < budget) {
+        const pos = yield* positionPlanSteps(m, ps, chosen, plans[0], devourCtx);
+        if (pos) addPlan(pos);
+      }
+      if (plans.length < budget) {
+        for (const variant of yield* devourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
+          addPlan(variant);
+          if (plans.length >= budget) break;
+        }
+      }
+      if (plans.length < budget) {
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+          ...LAYOUT_PARAMS,
+          body: FA_BODY_WEIGHT,
+          spread: 3,
+          secondHold: 0.2,
+        }));
+      }
+      if (plans.length < budget) {
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+          ...LAYOUT_PARAMS,
+          body: FA_BODY_WEIGHT,
+          kill: 3,
+        }));
+      }
+    }
+  } else {
+    addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS));
 
-  if (m.round >= 9 && ps.diy) {
-    const diySlots = new Set(Object.keys(ps.diy));
-    const isDiyPiece = (q) => q?.kind === 'chess' && diySlots.has(gd.baseIdOf(q.id));
-    const onBoardUids = new Set([...ps.board.values()].filter(isDiyPiece).map((q) => q.uid));
-    const offBoardDiy = [...ps.hand, ...(ps.temp || [])]
-      .filter((q) => isDiyPiece(q) && !onBoardUids.has(q.uid) && (gd.isGolden(q.id) || (gd.tierOf(q.id) || 0) >= 6))
-      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
-        || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0)
-        || a.uid - b.uid);
+    if (final && m.wave && plans[0]) {
+      const st = prtsState(ps);
+      const owned = ownedBandSummary(m, ps);
+      const pos = yield* positionPlanSteps(m, ps, chosen, plans[0], {
+        focus: st.focus ?? null,
+        second: st.second ?? null,
+        owned,
+      });
 
-    for (const incoming of offBoardDiy) {
-      const boardEntries = [...ps.board.entries()].filter(([, piece]) => piece?.kind === 'chess');
-      const recMap = new Map(boardEntries.map(([k, piece]) => [k, gd.chess(piece.id)]));
-      const blockerCount = boardEntries.filter(([k]) => isBlockerRec(recMap.get(k))).length;
-      const healerCount = boardEntries.filter(([k]) => isHealerRec(recMap.get(k))).length;
-      const hasTeamMedic = typeof m.teamMedicGranted === 'function' && m.teamMedicGranted();
-      const incomingRec = gd.chess(incoming.id);
-      const baseTiers = activeCoreTiers(gd, ps.board, ps.hand, ps.layers, ps.bondCountBonus);
+      if (m.botRehearsal === 0) {
+        if (pos) plans[0] = pos;
+      } else {
+        if (pos) addPlan(pos);
 
-      const candidates = boardEntries
-        .filter(([k, piece]) => {
-          if (isDiyPiece(piece) || gd.isGolden(piece.id)) return false;
-          const rec = recMap.get(k);
-          if (isBlockerRec(rec) && blockerCount <= 1 && !isBlockerRec(incomingRec)) return false;
-          if (!hasTeamMedic && isHealerRec(rec) && healerCount <= 1 && !isHealerRec(incomingRec)) return false;
-          const trialBoard = new Map(ps.board);
-          trialBoard.set(k, incoming);
-          const trialHand = ps.hand.map((h) => (h?.uid === incoming.uid ? piece : h));
-          const afterTiers = activeCoreTiers(gd, trialBoard, trialHand, ps.layers, ps.bondCountBonus);
-          for (const [bondId, tier] of baseTiers) {
-            if ((afterTiers.get(bondId) || 0) < tier) return false;
+        if (plans.length < budget) {
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+            ...LAYOUT_PARAMS,
+            hold: 6,
+            kill: 2.2,
+            secondHold: 1.0,
+            healHold: 1.0,
+            spread: 3,
+          }));
+        }
+        if (plans.length < budget) {
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+            ...LAYOUT_PARAMS,
+            hold: 8,
+            kill: 1.5,
+            secondHold: 1.2,
+            healHold: 1.2,
+            roadPenalty: 0.25,
+            spread: 8,
+          }));
+        }
+
+        if (plans.length < budget) {
+          const lisaTarget = buildLisaBottomRightPlan(m, ps, chosen);
+          if (lisaTarget) {
+            const rest = chosen.filter((p) => p.uid !== lisaTarget.piece.uid);
+            const sub = yield* prtsPlanLayoutSteps(m, ps, rest, LAYOUT_PARAMS, {
+              occupied: new Set([lisaTarget.key]),
+            });
+            const combined = new LayoutPlan();
+            combined.set(lisaTarget.piece.uid, lisaTarget.key);
+            combined.dirs.set(lisaTarget.piece.uid, 'LEFT');
+            for (const [uid, k] of sub) {
+              combined.set(uid, k);
+              if (sub.dirs?.has(uid)) combined.dirs.set(uid, sub.dirs.get(uid));
+            }
+            addPlan(combined);
           }
-          return true;
-        })
-        .sort((a, b) => ((recMap.get(a[0])?.tier || 0) - (recMap.get(b[0])?.tier || 0))
-          || ((a[1].items?.length || 0) - (b[1].items?.length || 0))
-          || (a[0] < b[0] ? -1 : 1));
+        }
 
-      for (const [key, occupant] of candidates) {
-        const [r, c] = parseKey(key);
-        if (!inField(r, c)) continue;
-        if (tryAction(() => ps.move(incoming.uid, { area: 'board', row: r, col: c }, pieceDir(occupant)))) {
-          break;
+        for (const variant of REHEARSAL_VARIANTS) {
+          if (plans.length >= budget) break;
+          if (!Object.keys(variant).length) continue;
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }));
+        }
+
+        if (plans.length < budget) {
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+            ...LAYOUT_PARAMS,
+            hold: 9,
+            secondHold: 1.5,
+            healHold: 1.5,
+            spread: 5,
+          }));
         }
       }
     }
   }
 
-  if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    prtsHiddenCoreItemHunt(m, ps);
+  const candidatePlans = plans.slice(0, budget);
+  if (final && (m.wave || bossWave) && m.botRehearsal > 0 && candidatePlans.length > 1) {
+    if (defer) {
+      const job = yield* createRehearsalSteps(m, ps, chosen, candidatePlans, {
+        delegate,
+        pooled,
+        candidateLimit: budget,
+        maxCandidates: 8,
+      });
+      yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
+      return job;
+    }
+    const chosenPlan = rehearse(m, ps, chosen, candidatePlans);
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, chosenPlan);
+    return null;
+  }
+
+  if (candidatePlans[0]) {
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
+  }
+  return null;
+}
+
+export function prtsFinishLayout(m, ps) {
+  if (!ps.isBot || ps.autoplay) return;
+  const gd = gdOf(m, ps);
+  if (m.round === gd.bossRound || (m.round === gd.hiddenRound && m.round !== gd.bossRound)) {
+    prtsBossItemHunt(m, ps);
   }
 }

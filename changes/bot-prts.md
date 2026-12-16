@@ -2,8 +2,9 @@
 
 ### PRTS AI strategy and sharded benchmark tooling (`feature/bot-prts`)
 
-- Adds the `prts` bot strategy (`server/match/botPrts.js` and pure-ESM helpers `botPrtsMacro.js`, `botPrtsItems.js`, `botPrtsPlacement.js`) registered in `BUILTIN_BOTS` / `BOT_STRATEGIES` (browser Worker safe via `botModuleFiles()`; `legacy` and `evobot` stay untouched, and `ROOM_BOTS` is unchanged pending CI benchmarks).
-- Implements public-state co-op Band & Alliance deconfliction (`band_amedic` guarantee, teammate bond-strip & board checks), dynamic Shop-L6 leveling, immediate consumable cracking (`Piggy Bank` / `ID Tag` / `Simple Communicator` / `Paging Module`), `Damazti Isomorph` bridge pairing, curated `diyPicks`, Suzuran bottom-right / leak-responsive candidate layouts, core-bond-safe DIY fielding, and R15 Hidden Core item hunting.
+- Adds the native `prts` bot strategy (`server/match/botPrts.js` plus pure-ESM modules `botPrtsMacro.js`, `botPrtsEconomy.js`, `botPrtsItems.js`, `botPrtsPlacement.js`) registered in `BUILTIN_BOTS` / `BOT_STRATEGIES` (browser Worker safe via `botModuleFiles()`; `legacy`, `evobot`, `rlbot`, `fish-diy`, and `legacy-layered` stay unchanged, and `ROOM_BOTS` is untouched pending CI benchmarks).
+- Adds per-seat `diyPicksForSeat` hook support on `defineTactic` / `profileOf` (`server/match/botTactics.js`, `server/match/Match.js`) so co-op PRTS seats draft complementary 5★/6★ DIY carries cleanly without cross-seat overlap.
+- Replaces legacy macro/economy/placement hooks with native public-state co-op Band & Alliance deconfliction (`band_amedic` guarantee, Warfarin/Muelsyse/Amiya/Goliath priority, locked `focus`/`second`), garrison-aware Investor/morph/stack cycling, dynamic Shop-L5/L6 leveling, immediate consumable cracking (`Piggy Bank` / `ID Tag` / `Simple Communicator` / `Paging Module`), `Damazti Isomorph` bridges, multi-start + fast-climb squad optimization, up to `8` rehearsal candidate layouts (`Math.min(m.botRehearsal, 8)`), and R14/R15 Hidden Core boss item hunting.
 - Extends `tools/botbench.mjs` (`HC unlock`, `HC win`, `boss layers`) and adds manual `.github/workflows/botbench-matrix.yml` for sharded CI benchmark sweeps.
 
 Kind: internal
@@ -12,13 +13,13 @@ Server cost:
 
 | Measure | Typical | Worst case |
 |---|---|---|
-| Bandwidth out / in, per player | 0 / 0 MB/s (0 / 0 GB/day; no new WebSocket frames) [src: server/match/botPrts.js:1] | estimated: < 0.0001 MB/s (< 0.01 GB/day) from < 512 B `botStrategyState.prts` in `b.botTask` memo [src: server/match/botPrtsMacro.js:128] |
-| Bandwidth out / in, per room (4 players) | 0 / 0 MB/s [src: server/match/botPrts.js:1] | estimated: < 0.0004 MB/s [src: server/match/botPrtsMacro.js:128] |
-| Bandwidth out / in, 300 players | 0 / 0 MB/s (0 / 0 GB/day) [src: server/match/botPrts.js:1] | estimated: < 0.03 MB/s (< 2.6 GB/day) across 300 active seats [src: server/match/botPrtsMacro.js:128] |
-| Server CPU | 0 % added when running `legacy` default; when `prts` is selected, prep heuristics p50 238 ms/prep (12–18 % faster than `evobot` on `coop4:ABYSS` seed 10001) [unverified] | estimated: bounded by `botbench` R1–R14 prep p95 18516 ms in synchronous virtual bench [unverified] |
-| Memory | 0 MB added (`ps.botStrategyState.prts` < 512 B per `prts` seat) [src: server/match/botPrtsMacro.js:128] | estimated: < 1 MB across 300 concurrent seats [src: server/match/botPrtsMacro.js:128] |
-| Disk | 0 MB/day [src: server/match/botPrts.js:1 writes no files] | 0 MB/day |
-| Bot budget | 2734 ms/round p50 in 1-seed `coop4:ABYSS` (`evobot` 3251 ms/round) [unverified] | 18516 ms/round p95 in 1-seed `coop4:ABYSS` (`evobot` 19015 ms/round) [unverified] |
+| Bandwidth out / in, per player | 0 / 0 MB/s (0 / 0 GB/day; no new WebSocket frames) [src: server/match/botPrts.js:1] | estimated: < 0.0001 MB/s (< 0.01 GB/day) from < 512 B `botStrategyState.prts` in `b.botTask` memo [src: server/match/botPrtsMacro.js:146] |
+| Bandwidth out / in, per room (4 players) | 0 / 0 MB/s [src: server/match/botPrts.js:1] | estimated: < 0.0004 MB/s [src: server/match/botPrtsMacro.js:146] |
+| Bandwidth out / in, 300 players | 0 / 0 MB/s (0 / 0 GB/day) [src: server/match/botPrts.js:1] | estimated: < 0.03 MB/s (< 2.6 GB/day) across 300 active seats [src: server/match/botPrtsMacro.js:146] |
+| Server CPU | 0 % added when running `legacy` default [src: shared/botProfiles.js:1]; with `SP_BOT_EXECUTION=host`, prep runs in host browser Worker [src: server/match/botWorld.js:68]; local server-mode `coop4:ABYSS` seeds `10001–10003` (`--rehearsal 0`): heuristics CPU p50 `172 ms/round` (`114.5 ms/round` wall) [unverified] | bounded by rehearsal-6 synchronous `coop4:ABYSS` seeds `10001–10003` (`p50 4048 ms/round`, `p95 15938 ms/round` CPU across 4-bot rehearsals; `p95 813 ms/round` CPU at `--rehearsal 0`) [unverified] |
+| Memory | 0 MB added (`ps.botStrategyState.prts` < 512 B per `prts` seat) [src: server/match/botPrtsMacro.js:146] | estimated: < 1 MB across 300 concurrent seats [src: server/match/botPrtsMacro.js:146] |
+| Disk | 0 MB/day [src: server/match/botPrts.js:1] | 0 MB/day |
+| Bot budget | 114.5 ms/round p50 wall (`--rehearsal 0`) / 3483.2 ms/round p50 (`--rehearsal 6`) in 3-seed `coop4:ABYSS` [unverified] | 504.0 ms/round p95 wall (`--rehearsal 0`) / 10968.8 ms/round p95 (`--rehearsal 6`) in 3-seed `coop4:ABYSS` [unverified] |
 
-- Cap: item buy and consumable loops are bounded (`guard < 6` / `guard < 12` / `guard < 30`) [src: server/match/botPrtsItems.js:230], candidate generation adds at most 2 layouts within existing `m.botRehearsal` bounds [src: server/match/botPrtsPlacement.js:76], and only seats explicitly selecting `prts` run its hooks (`legacy` and `ROOM_BOTS` defaults unchanged).
+- Cap: economy buy/refresh loop is bounded (`guard < 55`, `maxRefreshes = 16`, `freeRefreshesTaken < 24`) [src: server/match/botPrtsEconomy.js:846], consumable/offer loops are bounded (`guard < 6` / `guard < 12`) [src: server/match/botPrtsItems.js:241], layout rehearsal caps at `Math.min(8, m.botRehearsal)` (`candidateLimit: budget, maxCandidates: 8`) [src: server/match/botPrtsPlacement.js:539-547], and only seats explicitly selecting `prts` run its hooks (`legacy` and `ROOM_BOTS` defaults unchanged).
 - Not measured with the dev traffic meter: adds no WebSocket message types, timers, or filesystem writes.
