@@ -315,7 +315,7 @@ export function findBestPrtsShopItem(m, ps) {
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       const matchesFocus = rec.giveBondId === focus || (rec.giveBondId === second && hasMorph);
       if (matchesFocus && (hasMorph || ownEffect === 'band_damaztic' || focus === 'yanShip')
-        && !holdsBondItemFor(rec.giveBondId) && ps.funds - price >= bankReserve) {
+        && !holdsBondItemFor(rec.giveBondId) && ps.funds - price >= Math.max(bankReserve, 4)) {
         priority = 86;
       }
     } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
@@ -328,11 +328,12 @@ export function findBestPrtsShopItem(m, ps) {
         && (gd.tierOf(p.id) || 1) >= 4
         && (counts.get(gd.baseIdOf(p.id)) || 0) + 1 >= (gd.mergeCount(gd.baseIdOf(p.id)) || 3)
         && poolLeftOf(gd.baseIdOf(p.id)) > 0);
-      if (hasLivePair && ps.funds - price >= bankReserve) priority = 84;
+      if (hasLivePair && ps.funds - price >= Math.max(bankReserve, 4)) priority = 84;
     } else if (m.round >= 4 && m.round < gd.bossRound && isPriorityStackOrCoinItem(rec)) {
-      const keepBuffer = Math.max(bankReserve, m.round <= 6 ? 6 : 3);
+      const isImmediateCoin = effKey === 'equip_destory_gain_random_coin' || effKey === 'use_equip_gain_coin_when_next_round_start';
+      const keepBuffer = Math.max(bankReserve, isImmediateCoin ? 6 : 8);
       if (ps.funds - price >= keepBuffer) {
-        if (effKey === 'equip_destory_gain_random_coin' || effKey === 'use_equip_gain_coin_when_next_round_start') priority = 78;
+        if (isImmediateCoin) priority = 78;
         else if (effKey === 'gain_coin_when_round_start') priority = gd.bossRound - m.round >= 5 ? 74 : 0;
         else priority = 73;
       }

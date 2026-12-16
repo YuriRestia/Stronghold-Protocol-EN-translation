@@ -50,14 +50,14 @@ const KJERAG_BOND = 'kjeragShip';
 const PAGER_BAND = 'band_jesica';
 
 const COOP_BAND_SCORE = Object.freeze({
-  band_bldsk: 100,
-  band_amiya: 98,
-  band_mlyss: 96,
-  band_sarkazb: 94,
+  band_sarkazb: 100,
+  band_mlyss: 98,
+  band_duyaoy: 96,
+  band_amiya: 94,
+  band_damaztic: 92,
   band_justin: 90,
   band_jesica: 88,
-  band_damaztic: 86,
-  band_duyaoy: 82,
+  band_bldsk: 86,
   band_emperor: 80,
   band_lisa: 77,
   band_paganini: 76,
