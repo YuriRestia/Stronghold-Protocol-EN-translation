@@ -1354,16 +1354,16 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
       const copies = copyCountsMap(gd, ps);
       const boardFull = ps.allChess().length >= ps.deployCap;
 
-      const nearHc = curLayers >= hcTarget - 80 && curLayers <= hcTarget + 40;
-      const minTrueLayers = nearHc ? 1 : 3;
-      const minRoi = nearHc ? 0.5 : 3;
+      const nearHc = curLayers >= hcTarget - 60 && curLayers <= hcTarget + 20;
+      const minTrueLayers = nearHc ? 2 : 3;
+      const minRoi = nearHc ? 1 : 3;
 
       let bestIdx = -1;
       let bestRoi = 0;
       ps.shop.slots.forEach((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'chess') return;
         const price = ps.priceOf(slot);
-        if (price > ps.funds || ps.funds - price < Math.max(reserve, 2)) return;
+        if (price > ps.funds || ps.funds - price < Math.max(reserve, 4)) return;
         const rec = gd.chess(slot.id);
         if (!rec) return;
         let activeGain = 0;
@@ -1379,9 +1379,9 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
       });
       if (bestIdx < 0) {
         const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-        const maxHcRefreshes = curLayers >= hcTarget - 120 ? 3 : 2;
+        const maxHcRefreshes = curLayers >= hcTarget - 100 ? 2 : 1;
         if (curLayers >= hcTarget - 260 && hcRefreshes < maxHcRefreshes
-          && ps.funds >= refreshCost + reserve + 4 && tryAction(() => ps.refresh())) {
+          && ps.funds >= refreshCost + reserve + 7 && tryAction(() => ps.refresh())) {
           hcRefreshes++;
           continue;
         }

@@ -29,7 +29,6 @@ import {
   prtsTakeOffers,
 } from './botPrtsEconomy.js';
 import {
-  buyOneBossGearOrProjection,
   buyPriorityMorphOrProjection,
   equipPrtsItems,
   prtsBossItemHunt,
@@ -163,18 +162,12 @@ export const PRTS_ENGINE = defineTactic({
         const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          prtsTakeOffers(m, ps);
           useImmediateConsumables(m, ps);
           for (let guard = 0; guard < 2; guard++) {
             if (freeSlot(ps.hand) < 0) break;
             const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
               && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
             if (mergeIdx < 0 || !tryAction(() => ps.buy(mergeIdx))) break;
-            prtsTakeOffers(m, ps);
-            yield;
-          }
-          for (let guard = 0; guard < 2; guard++) {
-            if (ps.funds < reserve + 6 || !buyOneBossGearOrProjection(m, ps)) break;
             yield;
           }
           for (let guard = 0; guard < 2; guard++) {
