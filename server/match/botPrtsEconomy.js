@@ -816,7 +816,7 @@ export function prtsSellJunk(m, ps) {
 
     const needTank = inFocus && isBlockerRec(rec) && ctx.roles.blockers < 2;
     if (m.round >= 9 && m.round < gd.bossRound && (rec.tier || 1) <= 2 && copies < 2
-      && !inFocus && !countsDeck && !econ.benchPassive && !needTank) {
+      && !inFocus && !countsDeck && !econ.benchPassive && !econ.isGainCountEngine && !econ.isRefreshEngine && !needTank) {
       tryAction(() => ps.sell(piece.uid));
     } else if (countsDeck || keepEngine || focusUnique || pairLive || needTank) {
       keep.push({
@@ -890,19 +890,20 @@ function refreshMergeEv(m, ps, ctx) {
     const pShop = 1 - (1 - e.left / total) ** slots;
     const isKeeper = (ctx.focus && (rec?.bonds || []).includes(ctx.focus))
       || !!rec?.diyFor || (gd.tierOf(base) || 1) >= Math.max(3, lv - 1);
-    if (count + 1 >= (gd.mergeCount(base) || 3)) ev += pShop * 52;
-    else if (isKeeper) ev += pShop * 14;
+    if (count + 1 >= (gd.mergeCount(base) || 3)) ev += pShop * 36;
+    else if (isKeeper) ev += pShop * 8;
   }
-  if (ctx.focus && (ctx.owned.counts.get(ctx.focus) || 0) < topBondThreshold(gd, ctx.focus)) {
-    let missingLeft = 0;
+  const fCount = ctx.focus ? (ctx.owned.counts.get(ctx.focus) || 0) : 0;
+  const fTop = ctx.focus ? topBondThreshold(gd, ctx.focus) : Infinity;
+  if (ctx.focus && fCount >= 2 && fCount < fTop) {
+    let miss = 1;
     for (const entry of m.pool?.entries?.values() || []) {
       if (entry.left <= 0 || entry.tier > lv || ctx.owned.bases.has(entry.id)) continue;
-      if ((gd.chess(entry.id)?.bonds || []).includes(ctx.focus)) missingLeft += entry.left;
+      if ((gd.chess(entry.id)?.bonds || []).includes(ctx.focus)) {
+        miss *= (1 - entry.left / total) ** slots;
+      }
     }
-    if (missingLeft > 0) {
-      const pMissFocus = 1 - (Math.max(0, 1 - missingLeft / total)) ** slots;
-      ev += pMissFocus * 38;
-    }
+    ev += (1 - miss) * 20;
   }
   return ev;
 }
@@ -1011,6 +1012,11 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
     const chosenSet = new Set(cur.set.map((p) => p.uid));
     const ownedN = ps.allChess().length;
     const boardFull = ownedN >= ps.deployCap;
+
+    const usedHand = ps.hand.filter(Boolean).length;
+    if (usedHand >= gd.benchSize - 1 && ownedN > ps.deployCap) {
+      sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, keepFresh: true });
+    }
 
     if (freeSlot(ps.hand) < 0 && ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
       && ps.priceOf(s) <= ps.funds && ps.completesChessMerge(s.id))) {
@@ -1124,7 +1130,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
           || (isHealerRec(rec) && !ctx.hasTeamMedic && ctx.roles.healers === 0 && m.round >= 5);
         if (ownedCopies === 0) {
           const gain = lineupUpgradeGain(m, ps, slot.id, ctx, cur);
-          if (gain < 14 && !needRole && !(wantOffDiy && gain >= 6)) return;
+          if (gain < 6 && !needRole && !(wantOffDiy && gain >= 4)) return;
           sc += Math.min(20, gain * 0.6);
         } else {
           const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
@@ -1144,15 +1150,18 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         bestScore = sc;
         bestSlot = idx;
         bestPrice = price;
-        bypassEv = forceBuy;
+        bypassEv = forceBuy || ownedCopies > 0 || (isDiy && (inFocus || wantOffDiy));
       }
     });
 
     const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    const rollBuffer = (ctx.pairs >= 2 || m.round >= 9) ? reserve : Math.max(2, reserve);
+    const canPaidRefresh = !fillOnly && paidRefreshes < maxRefreshes
+      && ps.funds >= refreshCost + rollBuffer;
     const minBuyScore = boardFull ? 10 : 2;
     let shouldBuy = bestSlot >= 0 && bestScore >= minBuyScore;
 
-    if (shouldBuy && boardFull && !bypassEv && refreshCost > 0 && ps.funds >= refreshCost + Math.max(2, reserve)) {
+    if (shouldBuy && boardFull && !bypassEv && canPaidRefresh && refreshCost > 0) {
       const ev = refreshMergeEv(m, ps, ctx);
       if (bestScore < (ev * bestPrice) / refreshCost) shouldBuy = false;
     }
@@ -1173,9 +1182,6 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
     // 4. Refresh decisions: free refreshes, rigged band refreshes, refresh-engine stacks, or paid shop rolls.
     const bandRigged = fillOnly && ctx.focus && bandRefreshGain(m, ps, ctx.focus, { sure: true }) >= 1;
     const refreshLayerGain = m.round < gd.bossRound ? refreshLayers(m, ps) : 0;
-    const rollBuffer = (ctx.pairs >= 2 || m.round >= 9) ? reserve : Math.max(2, reserve);
-    const canPaidRefresh = !fillOnly && paidRefreshes < maxRefreshes
-      && ps.funds >= refreshCost + rollBuffer;
 
     if (ps.shop.freeRefreshes > 0 && freeRefreshesTaken < 24) {
       if (!tryAction(() => ps.refresh())) return;

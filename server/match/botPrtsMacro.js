@@ -52,13 +52,13 @@ const PAGER_BAND = 'band_jesica';
 const COOP_BAND_SCORE = Object.freeze({
   band_sarkazb: 100,
   band_mlyss: 98,
-  band_duyaoy: 96,
-  band_amiya: 94,
+  band_amiya: 96,
   band_damaztic: 92,
   band_justin: 90,
   band_jesica: 88,
   band_bldsk: 86,
   band_emperor: 80,
+  band_duyaoy: 78,
   band_lisa: 77,
   band_paganini: 76,
   band_clementia: 75,
@@ -632,14 +632,14 @@ export function prtsLevelUp(m, ps, { spare = false } = {}) {
       let allowL6 = false;
       if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {
         allowL6 = true;
-      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 16
-        && eliteCount >= 3 && price <= 8 && ps.funds >= price + 6 + reserve) {
-        allowL6 = true;
       } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 18
-        && eliteCount >= 4 && ps.funds >= price + 8 + reserve) {
+        && eliteCount >= 3 && price <= 6 && ps.funds >= price + 8 + reserve) {
         allowL6 = true;
-      } else if (focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 14
-        && price <= 8 && ps.funds >= price + 6 + reserve) {
+      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 20
+        && eliteCount >= 4 && ps.funds >= price + 12 + reserve) {
+        allowL6 = true;
+      } else if (focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 15
+        && price <= 7 && ps.funds >= price + 6 + reserve) {
         allowL6 = true;
       }
       if (!allowL6) return;
