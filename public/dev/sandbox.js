@@ -107,6 +107,7 @@ import { renderOverlay, operatorGroups, itemGroups } from './sandbox-ui.js';
 import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed, pickAutoPlaceTile } from './sandbox-units.js';
 import { MODULE_NONE, chessOptions, pickChoices, defaultPick } from './sandbox-loadout.js';
 import { createSandboxInspector } from './sandbox-inspector.js';
+import { createRewindTape } from './sandbox-rewind.js';
 
 const $ = (id) => document.getElementById(id);
 const PROMO_SHORT = ['E0', 'E1', 'E2', 'E2 60'];
@@ -1453,12 +1454,12 @@ async function main() {
       settings: ui.settings,
       panelResetToken,
       equipBrush: !runner && equipBrush ? { ...equipBrush, canFill: board.length > 0 } : null,
-      meter: hasMeter ? meter || { title: 'battle starting', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
+      meter: hasMeter ? (scrubTick != null && rewoundMeter ? rewoundMeter : meter) || { title: 'battle starting', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
       meterTab: ui.meterTab,
       on: {
         meterTab: (k) => { ui.meterTab = k; renderUi(); },
         closeMeter: () => { $('meter').checked = false; renderUi(); },
-        battleHold: (patch) => { if (!barEntry) return; Object.assign(barEntry, patch); sync(); renderUi(); },
+        battleHold: (patch) => { if (!barEntry) return; Object.assign(barEntry, patch); if (inBattle()) invalidateFutureTape(battleTick() ?? 0); sync(); renderUi(); },
         openBond: (id) => { ui.bondOpen = ui.bondOpen === id ? null : id; renderUi(); },
         closeBond: () => { ui.bondOpen = null; renderUi(); },
         member: (id, items, _standInFor, diy) => { ui.target = { kind: 'chess', id, items: items || null, ...(diy ? { diy, foreign: true } : null) }; rightDismissed = false; rightTab = 'unit'; renderUi(); },
@@ -1638,7 +1639,7 @@ async function main() {
       renderUi();
     },
     sp: (v) => { u.sp = v; sync(); renderUi(); },
-    hold: (patch) => { Object.assign(u, patch); sync(); renderUi(); },
+    hold: (patch) => { Object.assign(u, patch); if (inBattle()) invalidateFutureTape(battleTick() ?? 0); sync(); renderUi(); },
     potential: (p) => { u.potential = p; if (rmState.replay) rmState.replay.dirty = true; changed(); },
     cultivate: (c) => { u.cultivate = c; if (rmState.replay) rmState.replay.dirty = true; changed(); },
     standIn: () => { u.standIn = !u.standIn; if (!u.standIn) delete u.standIn; if (rmState.replay) rmState.replay.dirty = true; changed(); },
@@ -1684,6 +1685,10 @@ async function main() {
     if (at?.area !== 'board') return;
     const idx = freeBenchSlot();
     if (idx < 0) { status('The bench is full: remove someone first.', true); return; }
+    if (facing && facing.uid === uid) {
+      closeWheel();
+      holdPiece(view, uid, null);
+    }
     board = board.filter((u) => u !== at.u);
     delete at.u.row; delete at.u.col; at.u.dir = 'RIGHT';
     bench[idx] = at.u;
@@ -1696,6 +1701,10 @@ async function main() {
   const removeUnit = (uid) => {
     const at = locate(uid);
     if (!at) return;
+    if (facing && facing.uid === uid) {
+      closeWheel();
+      holdPiece(view, uid, null);
+    }
     if (at.area === 'board') board = board.filter((u) => u !== at.u); else bench[at.idx] = null;
     ui.unit = null;
     try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
@@ -1710,11 +1719,18 @@ async function main() {
   // each call added (with its source unit and reason) and changes nothing, so the battle stays bit-identical.
   const SimBattle = await import(genUrl('/sim/Battle.js')).then((m) => m.Battle, () => null);
   let stackLog = [];   // the current battle's gains of the own player: { source: unit|null, reason, bondId, n }
-  if (SimBattle?.prototype?.addLayers && !SimBattle.prototype.addLayers.sandboxMeter) {
-    const base = SimBattle.prototype.addLayers;
+  let activeBakeBattle = null;
+  let activeBakeStackLog = [];
+  const addLayerBase = SimBattle?.prototype?.addLayers;
+  if (addLayerBase && !addLayerBase.sandboxMeter) {
+    const base = addLayerBase;
     const wrapped = function (playerId, bondId, n, reason = '', opts = {}) {
       const got = base.call(this, playerId, bondId, n, reason, opts);
-      if (got > 0 && playerId === myId) stackLog.push({ source: opts?.source ?? null, reason: String(reason || ''), bondId, n: got });
+      if (got > 0 && playerId === myId) {
+        const entry = { source: opts?.source ?? null, reason: String(reason || ''), bondId, n: got };
+        if (this === activeBakeBattle) activeBakeStackLog.push(entry);
+        else stackLog.push(entry);
+      }
       return got;
     };
     wrapped.sandboxMeter = true;
@@ -1728,13 +1744,14 @@ async function main() {
     const held = function (...a) {
       const r = baseStep.apply(this, a);
       try {
+        const isBake = this === activeBakeBattle;
         const leaving = [];
         for (const u of Array.isArray(this.allyUnits) ? this.allyUnits : []) {
           if (u?.kind !== 'op' || u.ownerId !== myId) continue;
           const e = board.find((b) => b.uid === u.uid);
           if (e && (e.cast || e.infSp || e.infDur)) holdSkill(u.skill, e);
           if (e?.infHp && u.alive && u.s && u.hp < u.s.maxHp) u.hp = u.s.maxHp;
-          if (e?.retreat) { e.retreat = false; if (u.alive && u.deployed) leaving.push(u); }
+          if (!isBake && e?.retreat) { e.retreat = false; if (u.alive && u.deployed) leaving.push(u); }
         }
         for (const u of leaving) this.retreat(u);
       } catch (err) { console.warn('[sandbox] skill hold', err); }
@@ -1756,10 +1773,18 @@ async function main() {
   const REASON_LABEL = { bond: 'Bond effects', item: 'Items', band: 'Strategy', choice: 'Choices', garrison: 'Traits' };
   ui.meterTab = 'dmg';
   let meter = null;     // the last reading (kept after the battle until the next one starts)
-  const readMeter = () => {
-    const e = runner?._entries?.get(runner.state?.()?.battleId);
-    const battle = e?.battle;
-    if (!battle) return meter;
+  let rewoundMeter = null;
+  let scrubTick = null;
+  const cloneMeter = (m) => (m ? {
+    title: m.title,
+    rows: m.rows.map((r) => ({ ...r, bonds: { ...r.bonds } })),
+    other: m.other.map((o) => ({ ...o, bonds: { ...o.bonds } })),
+    byBond: m.byBond.map((b) => ({ ...b })),
+    totals: { ...m.totals },
+    noGains: m.noGains,
+  } : null);
+  const meterFromBattle = (battle, finished = false, log = stackLog) => {
+    if (!battle) return null;
     const rows = new Map();
     const rowOf = (u) => {
       const own = u.kind === 'token' && u.ownerUnit && u.ownerUnit.kind === 'op' ? u.ownerUnit : u;
@@ -1783,7 +1808,7 @@ async function main() {
     }
     const other = new Map();
     const byBond = new Map();
-    for (const g of stackLog) {
+    for (const g of log) {
       const src = g.source && (g.source.kind === 'op' || g.source.kind === 'token') && g.source.ownerId === myId ? g.source : null;
       const r = src ? rowOf(src) : (() => {
         const key = `other:${g.reason || 'content'}`;
@@ -1796,12 +1821,21 @@ async function main() {
     }
     const list = [...rows.values()];
     const sum = (k) => list.reduce((s, r) => s + r[k], 0);
-    meter = {
-      title: `${waveTitle()}${e.done || battle.finished ? ' · over' : ` · ${((battle.tickCount || 0) / 30).toFixed(1)} s`}`,
-      rows: list, other: [...other.values()], byBond: [...byBond].sort((a, b) => b[1] - a[1]).map(([bondId, n]) => ({ bondId, n })),
+    return {
+      title: `${waveTitle()}${finished || battle.finished ? ' · over' : ` · ${((battle.tickCount || 0) / 30).toFixed(1)} s`}`,
+      rows: list,
+      other: [...other.values()],
+      byBond: [...byBond].sort((a, b) => b[1] - a[1]).map(([bondId, n]) => ({ bondId, n })),
       totals: { dmg: sum('dmg'), heal: sum('heal'), taken: sum('taken'), stacks: [...byBond.values()].reduce((s, n) => s + n, 0) },
       noGains: battle.flags?.layerGainsEnabled === false ? 'This field gains no stacks in battle (the official rule for boss fields).' : null,
     };
+  };
+  const readMeter = () => {
+    if (scrubTick != null && rewoundMeter) return rewoundMeter;
+    const e = runner?._entries?.get(runner.state?.()?.battleId);
+    const battle = e?.battle;
+    if (!battle) return meter;
+    meter = meterFromBattle(battle, e.done || battle.finished, stackLog);
     return meter;
   };
   const meterShown = () => $('meter').checked;
@@ -1909,35 +1943,72 @@ async function main() {
     const resolved = resolvePalettePick(entry?.pick);
     if (!resolved) return null;
     const { pick: p, isDiy } = resolved;
+    const previewUnit = createUnitFromPick(p, isDiy);
+    const previewUid = -99999;
+    const previewChess = data.lookup('chess', previewUnit.chessId);
+    const pc = {
+      uid: previewUid,
+      kind: 'chess',
+      id: previewUnit.chessId,
+      golden: !!previewChess?.isGolden,
+      tier: previewChess?.tier ?? 1,
+      skin: previewUnit.skin || null,
+      ...(previewUnit.diy ? { diy: previewUnit.diy } : null),
+    };
+    if (previewUnit.skin) skinByUid.set(previewUid, previewUnit.skin);
+    const occupied = new Set(board.map((x) => `${x.row},${x.col}`));
     const legalList = [];
     for (const [k] of tiles) {
-      if (!allows(p.rec, k)) continue;
+      if (occupied.has(k) || !allows(p.rec, k)) continue;
       const [r, c] = k.split(',').map(Number);
       legalList.push([r, c]);
     }
-    try { view.highlightTiles(legalList, { group: 'palDrag', color: 0x4ed8af, fill: 0.28, line: 0.9 }); } catch { /* ignore */ }
-    const ghost = document.createElement('div');
-    ghost.className = 'sb-pal-ghost';
-    ghost.textContent = `${nameOf(p.rec)}${isDiy ? ` · T${p.rec?.tier ?? paletteCustomTier}` : ''}${paletteForm === '1' ? ' (Elite)' : ''}`;
-    ghost.style.left = `${startEv.clientX}px`;
-    ghost.style.top = `${startEv.clientY}px`;
-    document.body.append(ghost);
+    for (let i = 0; i < BENCH; i++) {
+      if (!bench[i]) legalList.push([GEO.HAND_ROW, i]);
+    }
+    const canDrop = (target) => {
+      if (!target) return false;
+      if (target.area === 'hand') {
+        return Number.isInteger(target.idx) && target.idx >= 0 && target.idx < BENCH && (!bench[target.idx] || freeBenchSlot() >= 0);
+      }
+      if (target.area === 'board') {
+        const key = `${target.row},${target.col}`;
+        return allows(p.rec, key) && !board.some((x) => x.row === target.row && x.col === target.col);
+      }
+      return false;
+    };
+    const ext = typeof view.startExternalDrag === 'function'
+      ? view.startExternalDrag(pc, { clientX: startEv.clientX, clientY: startEv.clientY, canDrop, legalTilesList: legalList })
+      : null;
+    document.body.classList.add('is-dragging-op');
     return {
       move(mv) {
-        ghost.style.left = `${mv.clientX}px`;
-        ghost.style.top = `${mv.clientY}px`;
+        ext?.move(mv.clientX, mv.clientY);
       },
       end(upEv, cancelled) {
-        ghost.remove();
-        try { view.highlightTiles([], { group: 'palDrag' }); } catch { /* ignore */ }
-        if (cancelled) return;
-        const dropOnUi = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest?.('.sbp, #panel, #right-dock, #bar');
-        if (dropOnUi) return;
-        const rect = $('field').getBoundingClientRect();
-        const hit = view.debug?.pick?.groundTile?.(upEv.clientX - rect.left, upEv.clientY - rect.top);
-        if (!hit || !Number.isInteger(hit.row) || !Number.isInteger(hit.col)) return;
-        if (hit.row === GEO.HAND_ROW && hit.col >= 0 && hit.col < BENCH) {
-          const slotIdx = !bench[hit.col] ? hit.col : freeBenchSlot();
+        document.body.classList.remove('is-dragging-op');
+        const cleanupGhost = () => {
+          view.clearExternalDrag?.();
+          skinByUid.delete(previewUid);
+        };
+        const res = ext ? ext.end({ keepOnTile: !cancelled }) : null;
+        if (cancelled) { cleanupGhost(); return; }
+        const dropEl = document.elementFromPoint(upEv.clientX, upEv.clientY);
+        if (dropEl?.closest?.('#right-dock, #bar')) { cleanupGhost(); return; }
+        if (dropEl?.closest?.('.sbp, #panel') && !res?.legal) { cleanupGhost(); return; }
+        let target = res?.target || null;
+        if (!target) {
+          const rect = $('field').getBoundingClientRect();
+          const hit = view.debug?.pick?.groundTile?.(upEv.clientX - rect.left, upEv.clientY - rect.top);
+          if (hit && Number.isInteger(hit.row) && Number.isInteger(hit.col)) {
+            if (hit.row === GEO.HAND_ROW && hit.col >= 0 && hit.col < BENCH) target = { area: 'hand', idx: hit.col };
+            else target = { area: 'board', row: hit.row, col: hit.col };
+          }
+        }
+        if (!target) { cleanupGhost(); return; }
+        if (target.area === 'hand') {
+          cleanupGhost();
+          const slotIdx = !bench[target.idx] ? target.idx : freeBenchSlot();
           if (slotIdx < 0) { status('Bench is full.', true); return; }
           const u = createUnitFromPick(p, isDiy);
           bench[slotIdx] = u;
@@ -1949,24 +2020,31 @@ async function main() {
           status(`${nameOf(p.rec)} placed on bench slot ${slotIdx + 1}.`);
           return;
         }
-        if (!allows(p.rec, `${hit.row},${hit.col}`)) {
-          status(`${nameOf(p.rec)} cannot deploy on tile (${hit.row}, ${hit.col}).`, true);
+        if (!allows(p.rec, `${target.row},${target.col}`)) {
+          cleanupGhost();
+          status(`${nameOf(p.rec)} cannot deploy on tile (${target.row}, ${target.col}).`, true);
           return;
         }
-        if (board.some((x) => x.row === hit.row && x.col === hit.col)) {
-          status(`Tile (${hit.row}, ${hit.col}) is occupied.`, true);
+        if (board.some((x) => x.row === target.row && x.col === target.col)) {
+          cleanupGhost();
+          status(`Tile (${target.row}, ${target.col}) is occupied.`, true);
           return;
         }
         const u = createUnitFromPick(p, isDiy);
-        u.row = hit.row;
-        u.col = hit.col;
+        if (res?.kept) {
+          openFacing('__extDrag', { area: 'board', row: target.row, col: target.col }, { pendingUnit: u, pendingRec: p.rec, previewUid });
+          return;
+        }
+        cleanupGhost();
+        u.row = target.row;
+        u.col = target.col;
         board.push(u);
         ui.unit = uidOf(u);
         rightDismissed = false;
         rightTab = 'unit';
         changed();
         syncOpPalette();
-        openFacing(uidOf(u), { area: 'board', row: hit.row, col: hit.col });
+        openFacing(uidOf(u), { area: 'board', row: target.row, col: target.col });
       },
     };
   };
@@ -2145,8 +2223,31 @@ async function main() {
     } catch { /* ignore */ }
   };
   let flushEditedBoard = () => {};
+  const clearBakeBadge = () => {
+    const el = $('tl-bake');
+    if (el) el.textContent = '';
+  };
+  const setBakeBadge = (text) => {
+    const el = $('tl-bake');
+    if (el) el.textContent = text;
+  };
   const prep = () => {
+    if (facing) closeWheel();
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; sb.runner = null; }
+    markerScanToken++;
+    prebaking = false;
+    activeBakeBattle = null;
+    tapeEndTick = null;
+    prebakePromise = null;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
+    lastDragVfxMs = 0;
+    lastDragVfxAt = 0;
+    lastRenderedTick = null;
+    scrubTick = null;
+    rewoundFlag = false;
+    rewoundMeter = null;
+    clearBakeBadge();
     stopBattleAudio();
     paused = false;
     view.setFrozen?.(false);
@@ -2177,11 +2278,36 @@ async function main() {
     bgm(false);
     inspector?.onPrepEnter?.();
   };
-  // ---- pause and frame step: the runner's clock stands still, the view holds its newest frame --------------------------
+  // ---- pause, instant rewind tape & frame step -------------------------------------------------------------------
   let paused = false;
   let manualCapture = false;
-  const inBattle = () => !!runner && !!runner.state?.() && !runner.state().done;
-  const battleTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
+  const rewindTape = createRewindTape({ maxFrames: 5400 });
+  let lastBattleSpec = null;
+  let resyncing = false;
+  let resyncMuteView = false;
+  let markerScanToken = 0;
+  let rewoundFlag = false;
+  let tapeEndTick = null;
+  let prebaking = false;
+  let prebakePromise = null;
+  let lastRenderedTick = null;
+  let vfxSettleTimer = 0;
+  let lastDragVfxMs = 0;
+  let lastDragVfxAt = 0;
+  const hasBattle = () => !!runner && !!runner.state?.();
+  const inBattle = () => hasBattle() && (!runner.state().done || scrubTick != null);
+  const liveTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
+  const battleTick = () => (scrubTick != null ? scrubTick : liveTick());
+  const invalidateFutureTape = (curTick) => {
+    markerScanToken++;
+    prebaking = false;
+    activeBakeBattle = null;
+    tapeEndTick = null;
+    const t = Math.max(0, Math.round(Number(curTick) || 0));
+    rewindTape.truncateAfter(t);
+    setBakeBadge('Live · modified');
+    renderTl();
+  };
   const renderControls = () => {
     const activeBattle = !!runner;
     for (const el of document.querySelectorAll('.sb-battle-only')) el.hidden = !activeBattle;
@@ -2190,12 +2316,218 @@ async function main() {
     $('pause').disabled = !inBattle();
     $('pause').textContent = paused ? 'Resume' : 'Pause';
     $('step1').disabled = $('step10').disabled = !inBattle() || !paused;
-    $('cast-all').disabled = !inBattle();
+    const bounds = rewindTape.bounds();
+    const cur = battleTick();
+    const canBack = hasBattle() && bounds.count > 0 && cur != null && cur > Math.max(1, bounds.minTick);
+    if ($('step-1')) $('step-1').disabled = !canBack;
+    if ($('step-10')) $('step-10').disabled = !canBack;
+    $('cast-all').disabled = !inBattle() || scrubTick != null;
     const tick = runner ? battleTick() : null;
-    $('tick').textContent = tick != null ? `Battle time ${(tick / 30).toFixed(2)} s · tick ${tick}${paused ? ' · paused' : ''}` : '';
+    const isRewound = (scrubTick != null && (liveTick() == null || scrubTick < liveTick())) || (paused && rewoundFlag);
+    if ($('tick')) {
+      $('tick').textContent = tick != null ? `Battle time ${(tick / 30).toFixed(2)} s · tick ${tick}${isRewound ? ' · rewound' : paused ? ' · paused' : ''}` : '';
+      $('tick').classList.toggle('is-rewound', isRewound);
+    }
   };
-  const setPause = (on) => {
-    paused = !!on && inBattle();
+  const applyScrubUiState = (hit, targetTick, curLive, { lightUi = false } = {}) => {
+    rewoundFlag = curLive == null || targetTick < curLive;
+    rewoundMeter = hit.frame.meter ? { ...hit.frame.meter, title: `${waveTitle()} · ${(targetTick / 30).toFixed(1)} s` } : null;
+    if (Array.isArray(hit.frame.snap?.units)) {
+      snapUnits = new Map(hit.frame.snap.units.filter(Array.isArray).map((t) => [t[0], t]));
+    }
+    lastRenderedTick = targetTick;
+    tl.snapTick = targetTick;
+    if ($('goto')) $('goto').value = tickText(targetTick);
+    if (lightUi) {
+      const isRewound = (scrubTick != null && (curLive == null || scrubTick < curLive)) || (paused && rewoundFlag);
+      if ($('tick')) {
+        $('tick').textContent = `Battle time ${(targetTick / 30).toFixed(2)} s · tick ${targetTick}${isRewound ? ' · rewound' : paused ? ' · paused' : ''}`;
+        $('tick').classList.toggle('is-rewound', isRewound);
+      }
+      renderTl();
+      if (meterShown()) renderUi();
+      return;
+    }
+    renderControls();
+    renderTl();
+    renderUi();
+    inspector?.refresh?.();
+  };
+  const settleVfxAt = (tick) => {
+    if (!hasBattle()) return false;
+    const hit = rewindTape.window(tick, { prerollSec: 1.8 });
+    if (!hit?.frame?.snap) return false;
+    const targetTick = hit.frame.tick;
+    const curLive = liveTick();
+    view.seekSnapshot?.(hit.frame.snap, {
+      prevSnap: hit.prevFrame?.snap || null,
+      spawns: hit.spawns,
+      spawnTimes: hit.spawnTimes,
+      prerollFrames: hit.prerollFrames,
+      prerollEvents: hit.prerollEvents,
+      seedEvents: hit.seedEvents,
+      animPoses: rewindTape.getAnimPoses(targetTick),
+      poseHints: rewindTape.poseHintsAt(targetTick, hit.frame.snap, hit.prevFrame?.snap),
+      lightSeek: false,
+      clearFx: true,
+    });
+    if (scrubTick === targetTick || (scrubTick == null && targetTick === curLive)) {
+      applyScrubUiState(hit, targetTick, curLive);
+    }
+    return true;
+  };
+  const scrubTo = (tick, { dragging = false, settleVfx = !dragging } = {}) => {
+    if (!hasBattle()) return false;
+    const b = rewindTape.bounds();
+    if (b.count === 0 || b.minTick == null || b.maxTick == null) return false;
+    const clamped = Math.max(b.minTick, Math.min(b.maxTick, Math.round(Number(tick) || 0)));
+    const hit = rewindTape.at(clamped);
+    if (!hit?.frame?.snap) return false;
+    const targetTick = hit.frame.tick;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
+    const curLive = liveTick();
+    paused = true;
+    runner?.setPaused?.(true);
+    view.setFrozen?.(true);
+    audio.setBattlePaused?.(true);
+    scrubTick = curLive != null && targetTick === curLive && !runner?.state?.()?.done ? null : targetTick;
+
+    const prevTick = lastRenderedTick;
+    const maxInc = dragging ? 6 : 30;
+    if (prevTick != null && targetTick > prevTick && targetTick - prevTick <= maxInc) {
+      const delta = rewindTape.range(prevTick, targetTick);
+      if (delta.frames.length) {
+        view.seekSnapshot?.(hit.frame.snap, {
+          spawns: delta.spawns,
+          prerollFrames: delta.frames,
+          prerollEvents: delta.events,
+          incremental: true,
+          skipBoardDraw: dragging,
+          clearFx: false,
+        });
+        const captured = view.captureAnimPoses?.();
+        if (captured?.size) rewindTape.recordAnimPoses(targetTick, captured);
+        applyScrubUiState(hit, targetTick, curLive, { lightUi: dragging });
+        return true;
+      }
+    }
+
+    if (dragging || !settleVfx) {
+      const nowMs = performance.now();
+      const paceMs = Math.min(60, Math.max(24, lastDragVfxMs * 2));
+      const runLiveVfx = dragging && (lastDragVfxMs <= 14 || (nowMs - lastDragVfxAt) >= paceMs);
+      const win = runLiveVfx ? rewindTape.window(targetTick, { prerollSec: 0.9, stepStride: 2 }) : null;
+      if (win?.frame?.snap) {
+        const t0 = performance.now();
+        view.seekSnapshot?.(win.frame.snap, {
+          prevSnap: win.prevFrame?.snap || null,
+          spawns: win.spawns,
+          spawnTimes: win.spawnTimes,
+          prerollFrames: win.prerollFrames,
+          prerollEvents: win.prerollEvents,
+          seedEvents: win.seedEvents,
+          animPoses: rewindTape.getAnimPoses(targetTick),
+          poseHints: rewindTape.poseHintsAt(targetTick, win.frame.snap, win.prevFrame?.snap),
+          lightSeek: false,
+          skipBoardDraw: true,
+          clearFx: true,
+        });
+        const dtMs = performance.now() - t0;
+        lastDragVfxMs = lastDragVfxMs ? lastDragVfxMs * 0.6 + dtMs * 0.4 : dtMs;
+        lastDragVfxAt = performance.now();
+      } else {
+        view.seekSnapshot?.(hit.frame.snap, {
+          prevSnap: hit.prevFrame?.snap || null,
+          spawns: hit.spawns,
+          spawnTimes: hit.spawnTimes,
+          animPoses: rewindTape.getAnimPoses(targetTick),
+          poseHints: rewindTape.poseHintsAt(targetTick, hit.frame.snap, hit.prevFrame?.snap),
+          lightSeek: true,
+          clearFx: !dragging,
+        });
+      }
+      vfxSettleTimer = setTimeout(() => {
+        vfxSettleTimer = 0;
+        if (hasBattle() && scrubTick === targetTick) settleVfxAt(targetTick);
+      }, 140);
+      applyScrubUiState(hit, targetTick, curLive, { lightUi: dragging });
+      return true;
+    }
+    if (!settleVfxAt(targetTick)) applyScrubUiState(hit, targetTick, curLive);
+    return true;
+  };
+  const resyncLiveTo = async (targetTick, { keepPaused = false, markRewound = false } = {}) => {
+    if (resyncing || !lastBattleSpec) return false;
+    resyncing = true;
+    resyncMuteView = true;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
+    try {
+      const keepTick = Math.max(0, Math.round(targetTick));
+      const alreadyAtTick = scrubTick != null && scrubTick === keepTick;
+      const preWin = rewindTape.has(keepTick) ? rewindTape.window(keepTick, { prerollSec: 1.8 }) : null;
+      scrubTick = null;
+      rewoundMeter = null;
+      await fight({ at: keepTick, silentResync: true, startPaused: true });
+      const rem = keepTick - (liveTick() ?? keepTick);
+      if (rem > 0 && runner?.stepPaused) {
+        runner.stepPaused(rem);
+        for (let i = 0; i < 60 && runner && !runner.state?.()?.done && (liveTick() ?? keepTick) < keepTick; i++) {
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      }
+      const exactHit = rewindTape.at(keepTick);
+      const restoreSnap = exactHit?.frame?.snap || preWin?.frame?.snap || null;
+      resyncMuteView = false;
+      if (alreadyAtTick && restoreSnap) {
+        view.pushSnapshot?.(restoreSnap);
+        tlSnap(restoreSnap);
+      } else if (preWin && restoreSnap) {
+        const frames = [...preWin.prerollFrames];
+        if (exactHit?.frame?.snap && (!frames.length || exactHit.frame.tick > frames[frames.length - 1].tick)) {
+          frames.push(exactHit.frame);
+        }
+        view.seekSnapshot?.(restoreSnap, {
+          prevSnap: preWin.prevFrame?.snap || null,
+          spawns: exactHit?.spawns?.length ? exactHit.spawns : preWin.spawns,
+          spawnTimes: { ...preWin.spawnTimes, ...(exactHit?.spawnTimes || {}) },
+          prerollFrames: frames,
+          prerollEvents: preWin.prerollEvents,
+          seedEvents: preWin.seedEvents,
+          animPoses: rewindTape.getAnimPoses(keepTick),
+          poseHints: rewindTape.poseHintsAt(keepTick, restoreSnap, preWin.prevFrame?.snap || null),
+          clearFx: true,
+        });
+      }
+      lastRenderedTick = keepTick;
+      rewoundFlag = !!(keepPaused && markRewound);
+      if (!keepPaused && inBattle()) {
+        rewoundFlag = false;
+        paused = false;
+        runner.setPaused(false);
+        view.setFrozen?.(false);
+        audio.setBattlePaused?.(false);
+      }
+      renderControls();
+      renderTl();
+      inspector?.refresh?.();
+      return true;
+    } finally {
+      resyncMuteView = false;
+      resyncing = false;
+    }
+  };
+  const setPause = async (on) => {
+    const wantPause = !!on;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
+    if (!wantPause && scrubTick != null) {
+      await resyncLiveTo(scrubTick, { keepPaused: false });
+      return;
+    }
+    if (!wantPause) rewoundFlag = false;
+    paused = wantPause && inBattle();
     if (runner) runner.setPaused(paused);
     view.setFrozen?.(paused);
     audio.setBattlePaused?.(paused);
@@ -2203,7 +2535,7 @@ async function main() {
     inspector?.refresh?.();
   };
   const castAllSkills = () => {
-    if (!inBattle()) return 0;
+    if (!inBattle() || scrubTick != null) return 0;
     const battle = runner?._entries?.get(runner.state?.()?.battleId)?.battle;
     if (!battle) return 0;
     let count = 0;
@@ -2213,6 +2545,7 @@ async function main() {
       if (!sk || sk.noSkill || sk.kind === 'passive' || sk.active) continue;
       if (sk.activate?.('sandbox', { free: true })) count++;
     }
+    if (count > 0) invalidateFutureTape(battleTick() ?? 0);
     if (paused) view.debug?.inspect?.redraw?.();
     status(count ? `Activated ${count} skill${count === 1 ? '' : 's'}.` : 'No inactive ally skills to activate.');
     return count;
@@ -2231,8 +2564,36 @@ async function main() {
   $('cam-L').onclick = () => setCamLayer('L');
   $('cam-ALL').onclick = () => setCamLayer('ALL');
   $('cam-R').onclick = () => setCamLayer('R');
-  const stepFrames = (n) => {
-    if (paused && runner?.stepPaused?.(n)) {
+  const stepFrames = async (n) => {
+    const delta = Math.trunc(Number(n) || 0);
+    if (!delta || !hasBattle()) return;
+    if (delta < 0) {
+      const cur = battleTick();
+      const b = rewindTape.bounds();
+      if (cur == null || b.minTick == null) return;
+      const targetTick = Math.max(Math.max(1, b.minTick), cur + delta);
+      if (rewindTape.has(targetTick)) {
+        scrubTo(targetTick, { dragging: false, settleVfx: false });
+        return;
+      }
+      await resyncLiveTo(targetTick, { keepPaused: true, markRewound: true });
+      return;
+    }
+    if (!paused) return;
+    rewoundFlag = false;
+    if (scrubTick != null) {
+      const next = scrubTick + delta;
+      if (rewindTape.has(next)) {
+        scrubTo(next, { dragging: false, settleVfx: true });
+        return;
+      }
+      if (tapeEndTick != null && scrubTick >= tapeEndTick) {
+        renderControls();
+        return;
+      }
+      await resyncLiveTo(scrubTick, { keepPaused: true });
+    }
+    if (runner?.stepPaused?.(delta)) {
       renderControls();
       inspector?.refresh?.();
     }
@@ -2240,6 +2601,8 @@ async function main() {
   $('pause').onclick = () => setPause(!paused);
   $('step1').onclick = () => stepFrames(1);
   $('step10').onclick = () => stepFrames(10);
+  if ($('step-1')) $('step-1').onclick = () => stepFrames(-1);
+  if ($('step-10')) $('step-10').onclick = () => stepFrames(-10);
 
   // ---- canvas wheel zoom & middle/right-drag pan (prep, live combat, & paused) -------------------------
   const fieldEl = $('field');
@@ -2333,19 +2696,51 @@ async function main() {
       return;
     }
     if (!inBattle()) return;
-    if (e.code === 'Space') { e.preventDefault(); setPause(!paused); } else if (e.key === '.') stepFrames(1); else if (e.key === '>') stepFrames(10);
+    if (e.code === 'Space') { e.preventDefault(); setPause(!paused); }
+    else if (e.key === '.') stepFrames(1);
+    else if (e.key === '>') stepFrames(10);
+    else if (e.key === ',') stepFrames(-1);
+    else if (e.key === '<') stepFrames(-10);
   });
   const changed = () => { sync(); refreshPicker(); syncBoardSwitcherUi?.(); prep(); renderBonds(); status(summary()); };
 
   // ---- the direction step (the match's wheel, ui/facingWheel.js): after a legal drop on a board tile ---------------
   const wheelHost = document.body.appendChild(document.createElement('div'));
-  const closeWheel = () => { facing = null; sb.facing = null; render(null, wheelHost); };
-  const openFacing = (uid, target) => {
+  const closeWheel = () => {
+    facing = null;
+    sb.facing = null;
+    document.body.classList.remove('is-facing-wheel');
+    render(null, wheelHost);
+  };
+  const openFacing = (uid, target, pending = null) => {
+    if (pending?.pendingUnit) {
+      facing = {
+        uid: '__extDrag',
+        target: { area: 'board', row: target.row, col: target.col },
+        prevDir: 'RIGHT',
+        pendingUnit: pending.pendingUnit,
+        pendingRec: pending.pendingRec,
+        previewUid: pending.previewUid,
+      };
+      sb.facing = facing;
+      document.body.classList.add('is-facing-wheel');
+      renderUi();
+      showRange(view, null, 0, 0, null, SEL_RANGE);
+      audio.sfx('pick', { volume: 0.5 });
+      const rec = pending.pendingRec;
+      const grid = previewGrid({ getChess: () => rec }, { kind: 'chess', id: pending.pendingUnit.chessId });
+      render(html`<${FacingWheel} key=${`ext:${target.row},${target.col}`} view=${view} row=${target.row} col=${target.col}
+        grid=${grid} name=${nameOf(rec)} onPreview=${(dir) => view.setPieceDir?.('__extDrag', dir || 'RIGHT')}
+        onCommit=${commitFacing} onCancel=${cancelFacing} />`, wheelHost);
+      return;
+    }
     const src = locate(uid);
     if (!src) return;
     const rec = recordOf(src.u);
     facing = { uid, target: { area: 'board', row: target.row, col: target.col }, prevDir: src.u.dir || 'RIGHT' };
     sb.facing = facing;
+    document.body.classList.add('is-facing-wheel');
+    renderUi();
     showRange(view, null, 0, 0, null, SEL_RANGE); // the wheel draws its own
     holdPiece(view, uid, { row: target.row, col: target.col });
     audio.sfx('pick', { volume: 0.5 });
@@ -2358,6 +2753,20 @@ async function main() {
     const f = facing;
     if (!f) return;
     closeWheel();
+    if (f.pendingUnit) {
+      view.clearExternalDrag?.();
+      if (f.previewUid != null) skinByUid.delete(f.previewUid);
+      f.pendingUnit.row = f.target.row;
+      f.pendingUnit.col = f.target.col;
+      f.pendingUnit.dir = DIRS.includes(dir) ? dir : 'RIGHT';
+      board.push(f.pendingUnit);
+      ui.unit = uidOf(f.pendingUnit);
+      rightDismissed = false;
+      rightTab = 'unit';
+      changed();
+      syncOpPalette();
+      return;
+    }
     const src = locate(f.uid);
     if (src) {
       const occ = occupant(f.target);
@@ -2371,6 +2780,13 @@ async function main() {
     const f = facing;
     if (!f) return;
     closeWheel();
+    if (f.pendingUnit) {
+      view.clearExternalDrag?.();
+      if (f.previewUid != null) skinByUid.delete(f.previewUid);
+      audio.sfx('back', { volume: 0.5 });
+      renderUi();
+      return;
+    }
     setPieceDir(view, f.uid, f.prevDir);
     holdPiece(view, f.uid, null);
     audio.sfx('back', { volume: 0.5 });
@@ -2425,56 +2841,94 @@ async function main() {
   if ($('op-place')) $('op-place').onclick = () => autoPlaceOperator('board');
   $('op-add').onclick = () => autoPlaceOperator('bench');
 
+  const importLoadoutText = async (text) => {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      status('Paste exported loadout JSON first.', true);
+      return false;
+    }
+    try {
+      const res = readBackup(trimmed);
+      if (!res.ok) {
+        status(res.error || 'Could not parse JSON backup.', true);
+        return false;
+      }
+      let updated = 0;
+      if (res.parts.loadout) {
+        const lp = res.parts.loadout;
+        const byChar = lp.byChar || {};
+        const ops = lp.ops || {};
+        const entries = lp.entries || {};
+        const nextByChar = { ...gameLoadoutState.byChar, ...byChar };
+        const nextEntries = { ...gameLoadoutState.entries, ...entries };
+        const nextOps = { ...gameLoadoutState.ops, ...ops };
+        gameLoadoutState.byChar = nextByChar;
+        gameLoadoutState.entries = nextEntries;
+        gameLoadoutState.ops = nextOps;
+        savePref(LOADOUT_PREF, toStored(nextByChar, nextOps, nextEntries));
+        updated += Object.keys(byChar).length + Object.keys(entries).length;
+      }
+      if (res.parts.outfits) {
+        const nextOutfits = { ...gameLoadoutState.outfits, ...cleanOutfits(res.parts.outfits.outfits) };
+        gameLoadoutState.outfits = nextOutfits;
+        savePref(OUTFITS_PREF, { v: 1, outfits: nextOutfits });
+        updated += Object.keys(res.parts.outfits.outfits || {}).length;
+      }
+      if (!res.parts.loadout && !res.parts.outfits) {
+        status('No loadout or skin data found in that JSON.', true);
+        return false;
+      }
+      if (isLoopbackHost) {
+        await fetch(genUrl('/dev/loadout.json'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            byChar: gameLoadoutState.byChar,
+            entries: gameLoadoutState.entries,
+            ops: gameLoadoutState.ops,
+            outfits: gameLoadoutState.outfits,
+            skins: gameLoadoutState.skins,
+          }),
+        }).catch(() => null);
+      }
+      updateLoadoutSyncUi();
+      status(`Imported game loadout JSON (${updated} entries saved locally${isLoopbackHost ? ' & synced across localhost ports' : ''}).`);
+      return true;
+    } catch (err) {
+      status(`Import failed: ${err?.message || err}`, true);
+      return false;
+    }
+  };
   if ($('loadout-import-btn') && $('loadout-import-file')) {
     $('loadout-import-btn').onclick = () => $('loadout-import-file').click();
     $('loadout-import-file').onchange = async (e) => {
       const f = e.target.files?.[0];
       e.target.value = '';
       if (!f) return;
-      try {
-        const text = await f.text();
-        const res = readBackup(text);
-        if (!res.ok) { status(res.error || 'Could not parse JSON backup.', true); return; }
-        let updated = 0;
-        if (res.parts.loadout) {
-          const lp = res.parts.loadout;
-          const byChar = lp.byChar || {};
-          const ops = lp.ops || {};
-          const entries = lp.entries || {};
-          const nextByChar = { ...gameLoadoutState.byChar, ...byChar };
-          const nextEntries = { ...gameLoadoutState.entries, ...entries };
-          const nextOps = { ...gameLoadoutState.ops, ...ops };
-          gameLoadoutState.byChar = nextByChar;
-          gameLoadoutState.entries = nextEntries;
-          gameLoadoutState.ops = nextOps;
-          savePref(LOADOUT_PREF, toStored(nextByChar, nextOps, nextEntries));
-          updated += Object.keys(byChar).length + Object.keys(entries).length;
-        }
-        if (res.parts.outfits) {
-          const nextOutfits = { ...gameLoadoutState.outfits, ...cleanOutfits(res.parts.outfits.outfits) };
-          gameLoadoutState.outfits = nextOutfits;
-          savePref(OUTFITS_PREF, { v: 1, outfits: nextOutfits });
-          updated += Object.keys(res.parts.outfits.outfits || {}).length;
-        }
-        if (isLoopbackHost) {
-          await fetch(genUrl('/dev/loadout.json'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              byChar: gameLoadoutState.byChar,
-              entries: gameLoadoutState.entries,
-              ops: gameLoadoutState.ops,
-              outfits: gameLoadoutState.outfits,
-              skins: gameLoadoutState.skins,
-            }),
-          }).catch(() => null);
-        }
-        updateLoadoutSyncUi();
-        status(`Imported game loadout JSON (${updated} entries saved locally${isLoopbackHost ? ' & synced across localhost ports' : ''}).`);
-      } catch (err) {
-        status(`Import failed: ${err?.message || err}`, true);
-      }
+      await importLoadoutText(await f.text());
     };
+  }
+  if ($('loadout-paste-btn') && $('loadout-paste-wrap') && $('loadout-paste-text')) {
+    const closePaste = () => {
+      $('loadout-paste-wrap').hidden = true;
+      $('loadout-paste-text').value = '';
+    };
+    const applyPaste = async () => {
+      if (await importLoadoutText($('loadout-paste-text').value)) closePaste();
+    };
+    $('loadout-paste-btn').onclick = () => {
+      const wrap = $('loadout-paste-wrap');
+      wrap.hidden = !wrap.hidden;
+      if (!wrap.hidden) $('loadout-paste-text').focus();
+    };
+    if ($('loadout-paste-cancel')) $('loadout-paste-cancel').onclick = closePaste;
+    if ($('loadout-paste-apply')) $('loadout-paste-apply').onclick = applyPaste;
+    $('loadout-paste-text').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        applyPaste();
+      }
+    });
   }
   if ($('loadout-sync-board')) {
     $('loadout-sync-board').onclick = () => {
@@ -2736,13 +3190,17 @@ async function main() {
   }, 1000);
 
   /** Start the battle — `at` (a tick): already at that moment, paused there (Go to / &at=, see the header). */
-  const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false } = {}) => {
+  const fight = async ({ at = null, lead = 30, stopWhen = null, startPaused = false, silentResync = false } = {}) => {
     if (facing) return;
-    flushEditedBoard();
-    if (!(Number.isInteger(at) && at > 0)) at = null;
+    if (!silentResync) {
+      markerScanToken++;
+      flushEditedBoard();
+    }
+    if (!(Number.isInteger(at) && at >= 0)) at = null;
+    if (at === 0 && !silentResync) at = null;
     const useReplayVerbatim = !!(rmState.replay?.spec && !rmState.replay.dirty);
-    if (!useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
-    if (!useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; setTab('wave', false); return; }
+    if (!silentResync && !useReplayVerbatim && !board.length) { status(bench.some(Boolean) ? 'Drag an operator from the bench onto the board first.' : 'Add at least one operator first.', true); return; }
+    if (!silentResync && !useReplayVerbatim && !wave.spawns.length) { status('The wave is empty: add an enemy under "Edit wave" first.', true); $('wave-edit').open = true; setTab('wave', false); return; }
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } }
     stopBattleAudio();
     const goldenSet = new Set(data.list('chess').filter((c) => c?.isGolden).map((c) => c.chessId));
@@ -2754,7 +3212,10 @@ async function main() {
     const curEffects = rmState.playerEffects.map((e) => ({ ...e }));
 
     let spec;
-    if (useReplayVerbatim) {
+    if (silentResync && lastBattleSpec) {
+      spec = JSON.parse(JSON.stringify(lastBattleSpec));
+      spec.battleId = `sandbox.${Date.now()}`;
+    } else if (useReplayVerbatim) {
       spec = JSON.parse(JSON.stringify(rmState.replay.spec));
       spec.battleId = `sandbox.${Date.now()}`;
       myId = spec.players?.[0]?.playerId ?? myId;
@@ -2858,7 +3319,25 @@ async function main() {
     setBankable(false);
     sb.lastResult = null;
     stackLog = [];
-    meter = null;
+    if (!silentResync) {
+      markerScanToken++;
+      prebaking = false;
+      activeBakeBattle = null;
+      tapeEndTick = null;
+      prebakePromise = null;
+      clearTimeout(vfxSettleTimer);
+      vfxSettleTimer = 0;
+      lastDragVfxMs = 0;
+      lastDragVfxAt = 0;
+      lastRenderedTick = null;
+      meter = null;
+      scrubTick = null;
+      rewoundFlag = false;
+      rewoundMeter = null;
+      clearBakeBadge();
+    }
+    lastBattleSpec = spec;
+    let catchupDone = !silentResync;
     // (another version: the battles run on its data and bounds, like a room of that version — runner.js loadSim)
     runner = createBattleRunner({ net, store: null, ...(seasonSim ? { loadSim: () => loadBrowserSim(seasonSim) } : null) });
     const poolDriver = rmState.replay?.poolFrames?.length && (spec.kind === 'boss' || spec.kind === 'hidden')
@@ -2866,12 +3345,16 @@ async function main() {
       : null;
     runner.on('field', (field) => {
       localFeed(field.speed);   // client-side combat, as the match screen runs it
-      view.enterBattle(field);
-      view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
+      if (!silentResync) {
+        view.enterBattle(field);
+        view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
+        rewindTape.reset(field);
+        tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
+        if (!poolDriver) prebakePromise = prebakeBattleTape(spec, field);
+      }
       audio.setFieldUnits(field.units);
-      tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
       battleField = field;
-      setCamLayer('ALL', false);
+      if (!silentResync) setCamLayer('ALL', false);
     });
     runner.on('snap', (snap) => {
       if (poolDriver) {
@@ -2879,10 +3362,20 @@ async function main() {
         const localCum = entry?.battle?.bossPool?.cum;
         poolDriver.syncAt(snap?.gt ?? 0, Number.isFinite(localCum) ? localCum : undefined);
       }
-      view.pushSnapshot(snap);
-      tlSnap(snap);
-      if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
-      if (ui.target && ui.target.kind === 'unit') renderUi();
+      const sTick = Math.round((snap?.gt || 0) * TPS);
+      if (catchupDone && (!silentResync || !rewindTape.has(sTick))) {
+        const mSnap = !prebaking || sTick > (rewindTape.bounds().maxTick ?? -1) ? cloneMeter(readMeter()) : null;
+        rewindTape.recordSnap(snap, mSnap || meter);
+      }
+      if (scrubTick == null && !resyncMuteView) {
+        view.pushSnapshot(snap);
+        lastRenderedTick = sTick;
+        const captured = view.captureAnimPoses?.();
+        if (captured?.size) rewindTape.recordAnimPoses(sTick, captured);
+        tlSnap(snap);
+        if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
+        if (ui.target && ui.target.kind === 'unit') renderUi();
+      }
     });
     // the own player's in-battle stacks (Battle.addLayers), banked by "Bank stacks"
     runner.on('result', (r) => {
@@ -2892,26 +3385,34 @@ async function main() {
       setBankable(true);
       renderBonds();
     });
-    runner.on('ev', (ev) => { view.pushEvents(ev); audio.handleBattleEvents(ev?.ev); tlEv(ev); });
+    runner.on('ev', (ev) => {
+      const evTick = Math.round((ev?.gt || 0) * TPS);
+      if (catchupDone && (!silentResync || evTick > (rewindTape.bounds().maxTick ?? -1))) {
+        rewindTape.recordEvents(ev);
+      }
+      if (scrubTick == null && !resyncMuteView) {
+        view.pushEvents(ev);
+        audio.handleBattleEvents(ev?.ev);
+        tlEv(ev);
+      }
+    });
     sb.runner = runner;
-    paused = false;
-    view.setFrozen?.(false);
-    audio.setBattlePaused?.(false);
-    battleOver = false;
-    setFightButton();
-    $('fight').disabled = true;   // (until the battle has started)
-    setJtOpen(true);
-    status(at != null ? `Running ahead to ${(at / 30).toFixed(2)} s…` : 'Fighting…');
-    audio.sfx('battleStart');
-    bgm(true);
-    inspector?.onBattleStart?.();
-    // Go to: the runner's clock stands still at `at` (half a tick past it: targetTick's floor lands on it), so its silent
-    // catch-up stops there and the view gets the field paused on that tick
-    // — LEAD ticks short of it; the last LEAD are frame-stepped on screen (runner.stepPaused, one a frame), because the
-    // frozen view's units and effects only move with battle time: a field shown frozen kept its units invisible until
-    // Resume. The lead-in also draws what starts in that last second.
-    // (`lead`: a longer lead-in, `stopWhen`: it ends early — a marker found to the tick, jumpTo)
-    const land = at != null ? Math.max(1, at - Math.max(30, Math.round(lead) || 0)) : null;
+    if (!silentResync) {
+      paused = false;
+      view.setFrozen?.(false);
+      audio.setBattlePaused?.(false);
+      battleOver = false;
+      setFightButton();
+    }
+    if (!silentResync) {
+      $('fight').disabled = true;   // (until the battle has started)
+      setJtOpen(true);
+      status(at != null ? `Running ahead to ${(at / 30).toFixed(2)} s…` : 'Fighting…');
+      audio.sfx('battleStart');
+      bgm(true);
+      inspector?.onBattleStart?.();
+    }
+    const land = at != null ? (silentResync ? at : Math.max(1, at - Math.max(30, Math.round(lead) || 0))) : null;
     if (at != null) {
       runner.setPaused(true);
       paused = true;
@@ -2923,13 +3424,16 @@ async function main() {
       view.setFrozen?.(false);
       audio.setBattlePaused?.(true);
     }
-    tlSetup(spec);
-    tl.snapTick = null;
+    if (!silentResync) {
+      tlSetup(spec);
+      tl.snapTick = null;
+    }
     try {
       await runner.onStart({ ...template, spec, battleId: spec.battleId, elapsed: land != null ? (land + 0.5) / 30 : 0, authoritative: true, watch: false, done: false, speed });
+      catchupDone = true;
       const mine = runner;
-      if (at != null) await stepTo(mine, at, stopWhen);
-      if (at != null && sb.runner === mine) {
+      if (at != null && !silentResync) await stepTo(mine, at, stopWhen);
+      if (at != null && !silentResync && sb.runner === mine) {
         renderControls();
         const st = runner.state?.();
         const now = battleTick() ?? at;
@@ -2999,9 +3503,33 @@ async function main() {
   };
   const jumpOnce = async (tick, { lead = 0, stopWhen = null } = {}) => {
     $('goto').value = tickText(tick);
-    const cur = runner && inBattle() ? battleTick() : null;
+    const cur = hasBattle() ? battleTick() : null;
     if (cur != null && tick === cur) { if (!paused) setPause(true); return; }
-    if (cur != null && tick > cur && tick - cur <= 240) {
+    if (hasBattle() && !stopWhen) {
+      if (rewindTape.has(tick) && scrubTo(tick, { dragging: false, settleVfx: true })) {
+        status(`Scrubbed to ${bothText(tick)} · ${scrubTick == null ? 'live' : 'ready'}`);
+        return;
+      }
+      if (prebaking && tick > (rewindTape.bounds().maxTick ?? 0)) {
+        for (let i = 0; i < 100 && prebaking && !rewindTape.has(tick); i++) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (rewindTape.has(tick) && scrubTo(tick, { dragging: false, settleVfx: true })) {
+          status(`Scrubbed to ${bothText(tick)}`);
+          return;
+        }
+      }
+      if (tapeEndTick != null && tick > tapeEndTick && rewindTape.has(tapeEndTick) && scrubTo(tapeEndTick, { dragging: false, settleVfx: true })) {
+        status(`Clamped to battle end (${bothText(tapeEndTick)}).`);
+        return;
+      }
+      if (cur != null && tick < cur && rewindTape.has(tick)) {
+        await resyncLiveTo(tick, { keepPaused: true, markRewound: true });
+        status(`At ${bothText(battleTick() ?? tick)}, paused: Resume plays on.`);
+        return;
+      }
+    }
+    if (cur != null && tick > cur && tick - cur <= 240 && scrubTick == null) {
       if (!paused) setPause(true);
       const mine = runner;
       const fast = tick - Math.max(0, lead) - cur;
@@ -3124,7 +3652,12 @@ async function main() {
     }
     return measureCtx.measureText(s).width;
   };
-  const tlSpan = () => Math.max(60, Math.ceil((Math.max(tl.far, (runner && battleTick()) || 0, goAt ?? 0) / TPS + 5) / 15) * 15);
+  const tlSpan = () => {
+    if (tapeEndTick != null) {
+      return Math.max(15, Math.ceil((Math.max(tapeEndTick, goAt ?? 0) / TPS) / 5) * 5);
+    }
+    return Math.max(60, Math.ceil((Math.max(tl.far, (runner && battleTick()) || 0, goAt ?? 0) / TPS + 5) / 15) * 15);
+  };
   const renderWho = () => {
     const byKey = new Map();
     for (const u of tl.units.values()) if (!byKey.has(u.key)) byKey.set(u.key, u);
@@ -3151,6 +3684,11 @@ async function main() {
     const span = tlSpan() * TPS;
     const x = (tick) => Math.round((Math.min(span, Math.max(0, tick)) / span) * W * 10) / 10;
     const cur = runner ? battleTick() : null;
+    const bakedEl = $('tl-baked');
+    if (bakedEl) {
+      const bMax = rewindTape.bounds().maxTick;
+      bakedEl.style.width = `${hasBattle() && bMax != null ? x(bMax) : 0}px`;
+    }
     $('tl-done').style.width = `${cur != null ? x(cur) : 0}px`;
     $('tl-head').hidden = cur == null;
     if (cur != null) $('tl-head').style.left = `${x(cur)}px`;
@@ -3212,6 +3750,15 @@ async function main() {
     g.dataset.at = jtUnit === 't' ? `tick ${t}` : `${secText(t)} s`;
   };
   let tlDrag = null;
+  let dragScrubRaf = 0;
+  let dragScrubTick = null;
+  const clampDragTick = (t) => {
+    const b = rewindTape.bounds();
+    if (b.count > 0 && b.minTick != null && b.maxTick != null) {
+      return Math.max(Math.max(1, b.minTick), Math.min(b.maxTick, t));
+    }
+    return t;
+  };
   $('tl').addEventListener('pointerdown', (e) => {
     const mk = e.target.closest?.('.jt__mk');
     if (mk) {
@@ -3223,16 +3770,121 @@ async function main() {
     tlDrag = e.pointerId;
     try { $('tl').setPointerCapture(e.pointerId); } catch { /* ignore */ }
     ghost(e.clientX);
+    const dragT = clampDragTick(tickAtX(e.clientX));
+    if (hasBattle() && rewindTape.has(dragT)) scrubTo(dragT, { dragging: true });
   });
-  $('tl').addEventListener('pointermove', (e) => { if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null); });
+  $('tl').addEventListener('pointermove', (e) => {
+    if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null);
+    if (tlDrag != null && hasBattle()) {
+      const dragT = clampDragTick(tickAtX(e.clientX));
+      if (rewindTape.has(dragT)) {
+        dragScrubTick = dragT;
+        if (!dragScrubRaf) {
+          dragScrubRaf = requestAnimationFrame(() => {
+            dragScrubRaf = 0;
+            if (dragScrubTick != null) scrubTo(dragScrubTick, { dragging: true });
+          });
+        }
+      }
+    }
+  });
   $('tl').addEventListener('pointerup', (e) => {
     if (tlDrag == null) return;
     tlDrag = null;
+    if (dragScrubRaf) { cancelAnimationFrame(dragScrubRaf); dragScrubRaf = 0; }
+    dragScrubTick = null;
     ghost(null);
-    jumpTo(tickAtX(e.clientX));
+    const rawT = tickAtX(e.clientX);
+    const b = rewindTape.bounds();
+    if (hasBattle() && b.count > 0 && (tapeEndTick != null || rawT <= (b.maxTick ?? 0))) {
+      scrubTo(clampDragTick(rawT), { dragging: false, settleVfx: true });
+      return;
+    }
+    jumpTo(rawT);
   });
-  $('tl').addEventListener('pointercancel', () => { tlDrag = null; ghost(null); });
+  $('tl').addEventListener('pointercancel', () => {
+    tlDrag = null;
+    if (dragScrubRaf) { cancelAnimationFrame(dragScrubRaf); dragScrubRaf = 0; }
+    dragScrubTick = null;
+    ghost(null);
+  });
   $('tl').addEventListener('pointerleave', () => { if (tlDrag == null) ghost(null); });
+  const prebakeBattleTape = async (spec, fieldMeta) => {
+    const token = ++markerScanToken;
+    prebaking = true;
+    tapeEndTick = null;
+    setBakeBadge('Baking…');
+    try {
+      const loaded = await loadBrowserSim(seasonSim || undefined);
+      if (token !== markerScanToken) return false;
+      const b = loaded.spec.createBattleFromSpec(spec, loaded.ds);
+      const fieldId = fieldMeta?.fieldId || spec.fieldId || 'sandbox';
+      const maxBakeTicks = Math.min(5400, Math.max(900, Math.ceil((spec.timeLimit || 180) * TPS)));
+      activeBakeBattle = b;
+      activeBakeStackLog = [];
+      try {
+        for (const u of Array.isArray(b.allyUnits) ? b.allyUnits : []) {
+          tlUnit({ id: u.id, kind: u.kind, defId: u.defId, uid: u.uid, ownerId: u.ownerId, summonerId: u.summonerId });
+        }
+        const snap0 = b.snapshot();
+        const { t: gt0, ...rest0 } = snap0 || {};
+        const wire0 = { ...rest0, t: 'b.snap', fieldId, gt: Number.isFinite(gt0) ? gt0 : 0 };
+        rewindTape.recordSnap(wire0, cloneMeter(meterFromBattle(b, false, activeBakeStackLog)));
+        while (!b.finished && (b.tickCount || 0) < maxBakeTicks) {
+          if (token !== markerScanToken) return false;
+          for (let step = 0; step < 20 && !b.finished && (b.tickCount || 0) < maxBakeTicks; step++) {
+            b.step();
+            const tick = b.tickCount || 0;
+            const snap = b.snapshot();
+            const { t: gtRaw, ...rest } = snap || {};
+            const gt = Number.isFinite(gtRaw) ? gtRaw : tick / TPS;
+            const wireSnap = { ...rest, t: 'b.snap', fieldId, gt };
+            const evs = b.drainEvents?.() || [];
+            if (tick > tl.far) tl.far = tick;
+            if (evs.length) {
+              rewindTape.recordEvents({ t: 'b.ev', fieldId, gt, ev: evs });
+              for (const ev of evs) {
+                if (!Array.isArray(ev)) continue;
+                if (ev[0] === 'spawn') {
+                  tlUnit(ev[1]);
+                  const u = tl.units.get(ev[1]?.id);
+                  if (u?.cat === 'token') tlMark(u, 'appears', tick, tick);
+                } else if (ev[0] === 'skill' && ev[2]) {
+                  const u = tl.units.get(ev[1]);
+                  if (u) tlMark(u, 'skill', tick, tick);
+                }
+              }
+            }
+            const sampledMeter = (b.finished || tick % 15 === 0)
+              ? cloneMeter(meterFromBattle(b, b.finished, activeBakeStackLog))
+              : null;
+            rewindTape.recordSnap(wireSnap, sampledMeter);
+          }
+          setBakeBadge(`Baking ${((b.tickCount || 0) / TPS).toFixed(1)} s…`);
+          renderControls();
+          renderTl();
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        if (token === markerScanToken) {
+          tapeEndTick = b.tickCount || rewindTape.bounds().maxTick || 0;
+          setBakeBadge(`Ready · ${(tapeEndTick / TPS).toFixed(1)} s`);
+          renderControls();
+          renderTl();
+        }
+        return true;
+      } finally {
+        if (activeBakeBattle === b) activeBakeBattle = null;
+        if (token === markerScanToken) prebaking = false;
+      }
+    } catch (err) {
+      if (token === markerScanToken) {
+        prebaking = false;
+        setBakeBadge('');
+      }
+      console.warn('[sandbox] prebake', err);
+      return false;
+    }
+  };
   // ---- A-B timeline loop --------------------------------------------------------------------------------------------
   let loopA = null;
   let loopB = null;
@@ -3344,6 +3996,7 @@ async function main() {
     const e = board[i];
     if (!e) return false;
     for (const k of ['cast', 'infSp', 'infDur', 'infHp', 'retreat']) if (k in o) e[k] = k === 'cast' ? (o.cast === 'on' || o.cast === 'off' ? o.cast : null) : !!o[k];
+    if (inBattle()) invalidateFutureTape(battleTick() ?? 0);
     return true;
   };
   sb.bench = () => bench.map((u) => (u ? u.chessId : null));
@@ -3366,6 +4019,10 @@ async function main() {
   sb.step = stepFrames;
   sb.tick = battleTick;
   sb.goTo = goTo;
+  sb.rewind = (t, opts) => scrubTo(Math.max(0, Math.round(Number(t) || 0)), opts);
+  sb.rewindBounds = () => rewindTape.bounds();
+  sb.scanMarkers = () => prebakePromise || Promise.resolve();
+  sb.prebaking = () => prebaking;
   /** (fork, dev) Toggle deterministic manual rendering for fixed-timestep capture. */
   sb.setManualRender = (on) => {
     manualCapture = !!on;
@@ -4618,8 +5275,10 @@ async function main() {
       };
     }
 
-    // Match Record Replay Local Picker & Upload / Drag & Drop (/dev/replay-record, /dev/replay-records)
+    // Match Record Replay Local + Remote Server Picker & Drag & Drop (/dev/replay-record, /dev/replay-records, /dev/remote-*)
     let pendingReplayPayload = null;
+    let replaySource = 'local';
+    let remoteServers = [];
     const populateReplaySummary = (summary, payload, label) => {
       pendingReplayPayload = payload;
       const roundsList = summary?.rounds || [];
@@ -4639,6 +5298,92 @@ async function main() {
       $('replay-status').textContent = `Ready (${label}): ${summary.mode} ${summary.difficulty} · seed ${summary.seed} · ${roundsList.length} rounds`;
       updatePanelBadges();
     };
+    const renderRecordOptions = (recs, emptyLabel) => {
+      const sel = $('replay-records-list');
+      if (!sel) return;
+      if (!recs.length) {
+        sel.replaceChildren(new Option(emptyLabel, ''));
+        return;
+      }
+      sel.replaceChildren(
+        new Option(`Pick a match record (${recs.length})…`, ''),
+        ...recs.map((r) => {
+          const p = r.relPath || r.recordPath || '';
+          const day = r.day || r.date || '';
+          const name = r.name || r.id || p;
+          const desc = r.mode ? `${r.mode} ${r.difficulty || ''} · R${r.rounds ?? '?'}` : `${Math.max(1, Math.round((r.bytes || 0) / 1024))} KB`;
+          return new Option(`${day} · ${desc} (${name})`, p);
+        }),
+      );
+    };
+    const fillManageForm = (srv) => {
+      if ($('rm-srv-label')) $('rm-srv-label').value = srv?.label || '';
+      if ($('rm-srv-url')) $('rm-srv-url').value = srv?.baseUrl || '';
+      if ($('rm-srv-user')) $('rm-srv-user').value = srv?.adminName || '';
+      if ($('rm-srv-tok')) {
+        $('rm-srv-tok').value = '';
+        $('rm-srv-tok').placeholder = srv?.hasToken ? 'Saved (leave blank to keep)' : 'Admin token (stored only in .cache)';
+      }
+      if ($('rm-srv-del')) $('rm-srv-del').disabled = !srv;
+    };
+    const loadRemoteRecords = async (dayOverride = '') => {
+      const serverId = $('remote-server-sel')?.value || '';
+      const sel = $('replay-records-list');
+      const daySel = $('remote-day-sel');
+      if (!serverId) {
+        if (daySel) daySel.replaceChildren(new Option('Add a server under Manage…', ''));
+        if (sel) sel.replaceChildren(new Option('No server selected', ''));
+        return;
+      }
+      try {
+        $('replay-status').textContent = `Connecting to ${serverId}…`;
+        const qs = new URLSearchParams({ server: serverId, ...(dayOverride ? { day: dayOverride } : null) });
+        const resp = await fetch(genUrl(`/dev/remote-records?${qs}`));
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+        const days = Array.isArray(json.days) ? json.days : [];
+        if (daySel) {
+          daySel.replaceChildren(...(days.length
+            ? days.map((d) => new Option(`${d.day} · ${d.files} rec (${Math.max(1, Math.round((d.bytes || 0) / 1024))} KB)`, d.day))
+            : [new Option('No dates recorded on server', '')]));
+          if (json.activeDay && days.some((d) => d.day === json.activeDay)) daySel.value = json.activeDay;
+        }
+        const recs = Array.isArray(json.records) ? json.records : [];
+        renderRecordOptions(recs, 'No records for selected date');
+        $('replay-status').textContent = `${serverId} (${json.activeDay || 'empty'}): ${recs.length} record(s)${json.source === 'zip-fallback' ? ' · cached via ZIP' : ''}`;
+      } catch (err) {
+        if (sel) sel.replaceChildren(new Option('Failed to list remote records', ''));
+        $('replay-status').textContent = String(err?.message || err);
+      }
+    };
+    const loadRemoteServers = async (preferId = null) => {
+      const srvSel = $('remote-server-sel');
+      if (!srvSel) return;
+      try {
+        const resp = await fetch(genUrl('/dev/remote-servers'));
+        if (!resp.ok) {
+          if ($('replay-host-note')) $('replay-host-note').hidden = false;
+          srvSel.replaceChildren(new Option('Localhost dev server only', ''));
+          return;
+        }
+        const json = await resp.json();
+        remoteServers = Array.isArray(json.servers) ? json.servers : [];
+        const prev = preferId || srvSel.value;
+        srvSel.replaceChildren(...(remoteServers.length
+          ? remoteServers.map((s) => new Option(`${s.label} (${s.baseUrl})`, s.id))
+          : [new Option('No servers saved — click Manage', '')]));
+        if (prev && remoteServers.some((s) => s.id === prev)) srvSel.value = prev;
+        const active = remoteServers.find((s) => s.id === srvSel.value) || null;
+        fillManageForm(active);
+        if (!remoteServers.length && $('remote-manage-box')) {
+          $('remote-manage-box').hidden = false;
+          if ($('remote-manage-toggle')) $('remote-manage-toggle').setAttribute('aria-expanded', 'true');
+        }
+        await loadRemoteRecords();
+      } catch {
+        srvSel.replaceChildren(new Option('Localhost dev server only', ''));
+      }
+    };
     const loadLocalRecords = async () => {
       const sel = $('replay-records-list');
       if (!sel) return;
@@ -4654,41 +5399,123 @@ async function main() {
         if ($('replay-host-note')) $('replay-host-note').hidden = true;
         if ($('replay-records-refresh')) $('replay-records-refresh').disabled = false;
         const recs = Array.isArray(json.records) ? json.records : [];
-        if (!recs.length) {
-          sel.replaceChildren(new Option('No local records found', ''));
-          return;
-        }
-        sel.replaceChildren(
-          new Option(`Pick a local match record (${recs.length})…`, ''),
-          ...recs.map((r) => {
-            const p = r.relPath || r.recordPath || '';
-            const day = r.day || r.date || '';
-            const name = r.name || r.id || p;
-            return new Option(`${day} · ${r.mode || '?'} ${r.difficulty || ''} · R${r.rounds ?? '?'} (${name})`, p);
-          }),
-        );
+        renderRecordOptions(recs, 'No local records found');
       } catch {
         if ($('replay-host-note')) $('replay-host-note').hidden = false;
         sel.replaceChildren(new Option('Localhost dev server only', ''));
       }
     };
-    onReplayTabOpen = () => { loadLocalRecords(); };
+    const setReplaySource = (next) => {
+      replaySource = next === 'remote' ? 'remote' : 'local';
+      for (const b of document.querySelectorAll('#replay-source button[data-rsrc]')) {
+        b.setAttribute('aria-pressed', String(b.dataset.rsrc === replaySource));
+      }
+      if ($('replay-remote-pane')) $('replay-remote-pane').hidden = replaySource !== 'remote';
+      if ($('replay-list-lbl')) {
+        $('replay-list-lbl').textContent = replaySource === 'remote' ? 'Remote Records' : 'Local Records (logs/records/)';
+      }
+      if (replaySource === 'remote') loadRemoteServers();
+      else loadLocalRecords();
+    };
+    if ($('replay-source')) {
+      $('replay-source').onclick = (e) => {
+        const btn = e.target.closest?.('button[data-rsrc]');
+        if (btn) setReplaySource(btn.dataset.rsrc);
+      };
+    }
+    if ($('remote-manage-toggle')) {
+      $('remote-manage-toggle').onclick = () => {
+        const box = $('remote-manage-box');
+        if (!box) return;
+        box.hidden = !box.hidden;
+        $('remote-manage-toggle').setAttribute('aria-expanded', String(!box.hidden));
+        if (!box.hidden) {
+          const cur = remoteServers.find((s) => s.id === $('remote-server-sel')?.value) || null;
+          fillManageForm(cur);
+        }
+      };
+    }
+    if ($('remote-server-sel')) {
+      $('remote-server-sel').onchange = () => {
+        const cur = remoteServers.find((s) => s.id === $('remote-server-sel').value) || null;
+        fillManageForm(cur);
+        loadRemoteRecords();
+      };
+    }
+    if ($('remote-day-sel')) $('remote-day-sel').onchange = () => loadRemoteRecords($('remote-day-sel').value);
+    if ($('rm-srv-save')) {
+      $('rm-srv-save').onclick = async () => {
+        const curId = $('remote-server-sel')?.value || '';
+        const existing = remoteServers.find((s) => s.id === curId) || null;
+        const label = $('rm-srv-label')?.value?.trim() || '';
+        const baseUrl = $('rm-srv-url')?.value?.trim() || '';
+        const adminName = $('rm-srv-user')?.value?.trim() || '';
+        const adminToken = $('rm-srv-tok')?.value?.trim() || '';
+        try {
+          const payload = {
+            action: 'save',
+            server: {
+              ...(existing && existing.label === label ? { id: existing.id } : null),
+              label,
+              baseUrl,
+              adminName,
+              adminToken,
+            },
+          };
+          const resp = await fetch(genUrl('/dev/remote-servers'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const json = await resp.json();
+          if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+          if ($('remote-manage-box')) $('remote-manage-box').hidden = true;
+          if ($('remote-manage-toggle')) $('remote-manage-toggle').setAttribute('aria-expanded', 'false');
+          await loadRemoteServers(json.serverId);
+        } catch (err) {
+          $('replay-status').textContent = String(err?.message || err);
+        }
+      };
+    }
+    if ($('rm-srv-del')) {
+      $('rm-srv-del').onclick = async () => {
+        const id = $('remote-server-sel')?.value || '';
+        if (!id) return;
+        try {
+          const resp = await fetch(genUrl('/dev/remote-servers'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', id }),
+          });
+          const json = await resp.json();
+          if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+          await loadRemoteServers();
+        } catch (err) {
+          $('replay-status').textContent = String(err?.message || err);
+        }
+      };
+    }
+    onReplayTabOpen = () => { if (replaySource === 'remote') loadRemoteServers(); else loadLocalRecords(); };
     if (activeTab === 'replay') loadLocalRecords();
-    if ($('replay-records-refresh')) $('replay-records-refresh').onclick = () => loadLocalRecords();
+    if ($('replay-records-refresh')) {
+      $('replay-records-refresh').onclick = () => (replaySource === 'remote' ? loadRemoteRecords($('remote-day-sel')?.value || '') : loadLocalRecords());
+    }
     if ($('replay-records-list')) {
       $('replay-records-list').onchange = async () => {
         const recordPath = $('replay-records-list').value;
         if (!recordPath) return;
+        const remoteServer = replaySource === 'remote' ? ($('remote-server-sel')?.value || '') : null;
         try {
           $('replay-status').textContent = `Inspecting ${recordPath}…`;
+          const body = { action: 'inspect', recordPath, ...(remoteServer ? { remoteServer } : null) };
           const resp = await fetch(genUrl('/dev/replay-record'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'inspect', recordPath }),
+            body: JSON.stringify(body),
           });
           const json = await resp.json();
           if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
-          populateReplaySummary(json.summary, { recordPath }, recordPath);
+          populateReplaySummary(json.summary, remoteServer ? { remoteServer, recordPath } : { recordPath }, recordPath);
         } catch (err) {
           $('replay-status').textContent = String(err?.message || err);
         }

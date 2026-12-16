@@ -1283,6 +1283,175 @@ export class SpineActor {
     return true;
   }
 
+  _clearTransientForSeek() {
+    this.skillClipOnce = false;
+    this.skillEndPending = false;
+    this.skillEndAfterAttack = false;
+    this.skillBeginPending = false;
+    this.frozen = false;
+    this.wound = false;
+    this.windUntil = null;
+    this.windCast = false;
+    this.windSingle = null;
+    this.attackUntil = 0;
+    this.changeUntil = 0;
+    this.endClip = null;
+    this.endRoles = null;
+    this.formRoles = null;
+    this.roles = this._baseRoles();
+    this.strike = null;
+    this.attackVariant = null;
+    this.skillVariant = null;
+    this.shot = null;
+    this.skillSwung = false;
+    this.skillConfirmed = false;
+    this.skillGaveUp = false;
+    this.skillHoldAt = null;
+    this.stunWanted = false;
+  }
+
+  /**
+   * (dev seek/rewind) Capture track 0 + actor state so scrubbing back renders the exact same Spine pose.
+   */
+  capturePose() {
+    const tr = this.spine?.state?.getCurrent?.(0) || null;
+    return {
+      clip: tr?.animation?.name || this.current || null,
+      trackTime: Number.isFinite(tr?.trackTime) ? tr.trackTime : 0,
+      loop: !!tr?.loop,
+      timeScale: Number.isFinite(tr?.timeScale) ? tr.timeScale : 1,
+      mode: this.mode,
+      base: this.base,
+      skillOn: !!this.skillOn,
+      dead: !!this.dead,
+      clock: this.clock,
+    };
+  }
+
+  /**
+   * (dev seek/rewind) Restore a previously captured track-0 Spine pose immediately with zero blending.
+   */
+  applyPose(pose) {
+    if (!pose || !this.spine?.state) return false;
+    this._clearTransientForSeek();
+    this.dead = !!pose.dead;
+    this.mode = pose.mode || 'base';
+    this.base = pose.base === 'move' ? 'move' : 'idle';
+    this.skillOn = !!pose.skillOn;
+    this.clock = Number.isFinite(pose.clock) ? pose.clock : 0;
+    this.spine.state.clearTracks?.();
+    const clip = pose.clip && this.has(pose.clip) ? pose.clip : this._baseName();
+    const dur = Math.max(0.05, this.dur(clip));
+    const start = pose.loop
+      ? (((pose.trackTime % dur) + dur) % dur)
+      : Math.max(0, Math.min(dur, pose.trackTime || 0));
+    const timeScale = Number.isFinite(pose.timeScale) && pose.timeScale > 0 ? pose.timeScale : 1;
+    this._play(clip, !!pose.loop, { mix: 0, start, timeScale });
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    this._inspectDirty = true;
+    return true;
+  }
+
+  /**
+   * (dev seek/rewind) Reconstruct an accurate non-blending Spine pose from event/snapshot hints for pre-baked ticks.
+   */
+  poseForTime({
+    gt = 0,
+    spawnTime = 0,
+    moving = false,
+    skillOn = false,
+    skillSince = null,
+    lastAtk = null,
+    dead = false,
+    dieElapsed = 0,
+  } = {}) {
+    this._clearTransientForSeek();
+    this.dead = !!dead;
+    this.skillOn = !!skillOn;
+    this.base = moving ? 'move' : 'idle';
+    this.clock = Math.max(0, (Number(gt) || 0) - (Number(spawnTime) || 0));
+    this.spine.state.clearTracks?.();
+    if (this.dead && this.has(this.roles.die)) {
+      const clip = this.roles.die;
+      const start = Math.min(this.dur(clip), Math.max(0, Number(dieElapsed) || 0));
+      this.mode = 'die';
+      this._play(clip, false, { mix: 0, start });
+    } else {
+      let posed = false;
+      if (lastAtk && Number.isFinite(lastAtk.gt) && gt >= lastAtk.gt) {
+        const atkSpec = this._attackClip();
+        const clip = atkSpec ? this._shot(atkSpec.loop) : null;
+        if (clip && this.has(clip)) {
+          const dur = Math.max(0.05, this.dur(clip));
+          const atkWin = Math.min(dur, Math.max(0.25, Number(lastAtk.interval) || dur));
+          const dt = gt - lastAtk.gt;
+          if (dt < atkWin) {
+            const hit = this._hitTime(clip, dur);
+            const start = Math.min(dur, hit + dt);
+            this.mode = 'attack';
+            this._play(clip, false, { mix: 0, start });
+            posed = true;
+          }
+        }
+      }
+      if (!posed && this.skillOn) {
+        const sk = this.roles.skill;
+        if (sk && typeof sk === 'object' && sk.via !== 'attack') {
+          const beginDur = sk.begin && this.has(sk.begin) ? this.dur(sk.begin) : 0;
+          const elapsed = skillSince != null ? Math.max(0, gt - skillSince) : beginDur + 0.5;
+          if (beginDur > 0 && elapsed < beginDur) {
+            this.mode = 'skillBegin';
+            this._play(sk.begin, false, { mix: 0, start: Math.max(0, elapsed) });
+            posed = true;
+          } else if (sk.loop && this.has(sk.loop)) {
+            const d = Math.max(0.05, this.dur(sk.loop));
+            const t = (((elapsed - beginDur) % d) + d) % d;
+            this.mode = 'base';
+            this._play(sk.loop, true, { mix: 0, start: t });
+            posed = true;
+          }
+        }
+      }
+      if (!posed) {
+        const clip = this._baseName();
+        const d = Math.max(0.05, this.dur(clip));
+        const start = ((this.clock % d) + d) % d;
+        this.mode = 'base';
+        this._play(clip, true, { mix: 0, start });
+      }
+    }
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    this._inspectDirty = true;
+    return true;
+  }
+
+  /**
+   * (dev seek/rewind) Reset transient playback state and phase-lock the resting loop to `phaseSec` without blending.
+   */
+  resetForSeek(phaseSec = 0, initialBase = 'idle') {
+    const phase = Math.max(0, Number(phaseSec) || 0);
+    this.dead = false;
+    this.mode = 'base';
+    this.base = initialBase === 'move' ? 'move' : 'idle';
+    this.skillOn = false;
+    this._clearTransientForSeek();
+    this.clock = phase;
+    this.spine.state.clearTracks?.();
+    const clip = this._baseName();
+    const d = Math.max(0.05, this.dur(clip));
+    const start = ((phase % d) + d) % d;
+    this._play(clip, true, { mix: 0, start });
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    this._inspectDirty = true;
+    return true;
+  }
+
   /** Resting state from the snapshot. */
   setBase(base) {
     if (this.dead) return;

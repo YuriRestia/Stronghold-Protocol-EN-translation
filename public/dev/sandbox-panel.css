@@ -1326,15 +1326,11 @@ button.sb-hchip:disabled { opacity: 0.55; cursor: default; }
   gap: 6px;
   flex-wrap: wrap;
 }
-.sb-pal-ghost {
-  position: fixed;
-  transform: translate(-50%, -50%);
-  z-index: 60;
+body.is-dragging-op .sbp,
+body.is-dragging-op #panel {
+  opacity: 0.14;
   pointer-events: none;
-  padding: 4px;
-  background: rgba(11, 16, 14, 0.92);
-  border: 1px solid var(--mint-500);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+  transition: opacity 120ms ease;
 }
 
 /* ---- Deploy 1-Line Row, Wave Spawn Thumbnails, Unite Switcher & Banner --------------- */
@@ -1635,4 +1631,81 @@ button.sb-hchip:disabled { opacity: 0.55; cursor: default; }
 #match-modal.sb-modal {
   z-index: 35;
   background: rgba(11, 16, 14, 0.98);
+}
+
+/* ---- Timeline Rewind & Scan Controls ---------------------------------------------------- */
+.sb-bar__meta-strip #tick.is-rewound {
+  color: var(--mint-400);
+  font-weight: 600;
+}
+.jt__who > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.jt__baked {
+  position: absolute;
+  left: 0;
+  bottom: 6px;
+  height: 4px;
+  width: 0;
+  border-radius: 2px;
+  background: rgba(78, 216, 175, 0.34);
+  pointer-events: none;
+}
+.jt__bake {
+  margin-left: auto;
+  font: 600 10.5px/1.2 var(--font-mono);
+  color: var(--mint-400);
+}
+
+/* ---- Remote Server Replay Pull & Manager ----------------------------------------------- */
+.sb-src-seg--2col {
+  grid-template-columns: 1fr 1.6fr;
+}
+.sb-remote-mgr {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: rgba(10, 16, 14, 0.88);
+}
+
+.sb-paste-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.sb-paste-box[hidden] {
+  display: none;
+}
+.sb-paste-box textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 74px;
+  padding: 6px 8px;
+  background: var(--bg-1);
+  color: var(--text-hi);
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  font: 11px/1.35 var(--font-mono);
+  resize: vertical;
+}
+.sb-paste-box textarea:focus {
+  outline: none;
+  border-color: var(--mint-400);
+}
+#loadout-box #loadout-sync-board {
+  margin-top: 6px;
+}
+
+body .fwheel {
+  z-index: 33;
+}
+body.is-facing-wheel .sbp {
+  opacity: 0.14;
+  pointer-events: none;
+  transition: opacity 120ms ease;
 }

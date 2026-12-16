@@ -147,7 +147,7 @@
     .sbc__add:hover { border-color: var(--mint-500); }
     .sb-row > button { align-self: end; }
     /* Piece plates over the field */
-    #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 12; }
+    #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 19; }
     /* Slim Bottom Bar */
     .sb-bar { position: fixed; bottom: 0; left: var(--sb-left-w, 0px); right: var(--sb-right-w, 0px); border-left: 0; border-right: 0; border-bottom: 0; box-shadow: none; z-index: 15; }
     .sb-bar.is-floating { position: fixed; bottom: 10px; left: 50%; right: auto; transform: translateX(-50%); width: auto; max-width: calc(100vw - 20px); border: 1px solid var(--mint-500); box-shadow: 0 14px 36px rgba(0,0,0,.72); z-index: 22; resize: horizontal; }
@@ -318,9 +318,17 @@
               </div>
               <label class="sb-check"><input type="checkbox" id="use-game-loadout" checked /> Use my saved skills, modules &amp; skins</label>
               <div class="sb-grid2">
-                <button id="loadout-import-btn" type="button" title="Import stronghold-all-*.json or stronghold-loadout-*.json exported from the game">Import JSON…</button>
-                <button id="loadout-sync-board" type="button" title="Apply saved game loadout to all units on board &amp; bench">Sync Board</button>
+                <button id="loadout-import-btn" type="button" title="Import stronghold-all-*.json or stronghold-loadout-*.json exported from the game">Import File…</button>
+                <button id="loadout-paste-btn" type="button" title="Paste exported stronghold-all-*.json or stronghold-loadout-*.json text">Paste JSON</button>
               </div>
+              <div class="sb-paste-box" id="loadout-paste-wrap" hidden>
+                <textarea id="loadout-paste-text" rows="4" spellcheck="false" placeholder="Paste exported loadout / backup JSON here…"></textarea>
+                <div class="sb-grid2">
+                  <button id="loadout-paste-apply" type="button" class="primary">Apply JSON</button>
+                  <button id="loadout-paste-cancel" type="button">Cancel</button>
+                </div>
+              </div>
+              <button id="loadout-sync-board" type="button" style="width:100%" title="Apply saved game loadout to all units on board &amp; bench">Sync Board</button>
               <input id="loadout-import-file" type="file" accept=".json,application/json" hidden />
             </section>
 
@@ -484,9 +492,32 @@
                 <span class="sb-card__meta">.json / .json.gz</span>
               </div>
               <div id="replay-host-note" class="sb-note-pill" hidden>Match record replay runs on a local dev server (localhost).</div>
+              <div class="sb-src-seg sb-src-seg--2col" id="replay-source" role="group" aria-label="Replay source">
+                <button type="button" data-rsrc="local" aria-pressed="true">Local</button>
+                <button type="button" data-rsrc="remote" aria-pressed="false">Server (US / SGP / Staging)</button>
+              </div>
+              <div id="replay-remote-pane" class="sb-subblock" hidden>
+                <div class="sb-row-action">
+                  <label>Server <select id="remote-server-sel"><option value="">No servers configured…</option></select></label>
+                  <button id="remote-manage-toggle" type="button" aria-expanded="false" aria-controls="remote-manage-box">Manage</button>
+                </div>
+                <div id="remote-manage-box" class="sb-remote-mgr" hidden>
+                  <div class="sb-grid2">
+                    <label>Label <input id="rm-srv-label" type="text" placeholder="e.g. Live SGP" maxlength="48" autocomplete="off" /></label>
+                    <label>Admin Name <input id="rm-srv-user" type="text" placeholder="e.g. Yuri" maxlength="48" autocomplete="off" /></label>
+                  </div>
+                  <label>Server URL <input id="rm-srv-url" type="url" placeholder="https://example.com" autocomplete="off" /></label>
+                  <label>Admin Token <input id="rm-srv-tok" type="password" placeholder="Admin token (stored only in .cache)" autocomplete="off" /></label>
+                  <div class="sb-grid2">
+                    <button id="rm-srv-save" type="button" class="sb-btn--primary">Save Server</button>
+                    <button id="rm-srv-del" type="button" disabled>Delete</button>
+                  </div>
+                </div>
+                <label>Date <select id="remote-day-sel"><option value="">Select a server first</option></select></label>
+              </div>
               <div class="sb-row-action">
-                <label>Local Records (logs/records/) <select id="replay-records-list"><option value="">Loading local records…</option></select></label>
-                <button id="replay-records-refresh" type="button" title="Refresh local logs/records list">Refresh</button>
+                <label><span id="replay-list-lbl">Local Records (logs/records/)</span> <select id="replay-records-list"><option value="">Loading local records…</option></select></label>
+                <button id="replay-records-refresh" type="button" title="Refresh match records list">Refresh</button>
               </div>
               <div id="replay-drop" class="sb-dropzone" tabindex="0">Drop match record .json or .json.gz here, or click to browse</div>
               <input id="replay-file" class="sb-file-input" type="file" accept=".json,.gz,.json.gz" hidden />
@@ -676,6 +707,7 @@
         <div class="sb-help-grid">
           <div class="sb-help-row"><span class="sb-kbd">Space</span><span>Pause / Resume battle</span></div>
           <div class="sb-help-row"><span class="sb-kbd">.</span> / <span class="sb-kbd">&gt;</span><span>Step 1 frame / 10 frames (1/30 s tick)</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">,</span> / <span class="sb-kbd">&lt;</span><span>Rewind 1 frame / 10 frames (instant scrub)</span></div>
           <div class="sb-help-row"><span class="sb-kbd">Ctrl+Shift+I</span> / <span class="sb-kbd">I</span><span>Inspector / Hover Picker</span></div>
           <div class="sb-help-row"><span class="sb-kbd">H</span> / <span class="sb-kbd">Esc</span><span>Hide HUD / close drawer</span></div>
           <div class="sb-help-row"><span class="sb-kbd">R</span><span>Reset camera</span></div>
@@ -695,6 +727,8 @@
             <button type="button" data-speed="2" aria-pressed="true">2×</button>
             <button type="button" data-speed="4" aria-pressed="false">4×</button>
             <span class="sb-sep sb-battle-only" hidden></span>
+            <button id="step-10" class="sb-battle-only" type="button" disabled hidden title="Rewind 10 frames (&lt;)">-10</button>
+            <button id="step-1" class="sb-battle-only" type="button" disabled hidden title="Rewind 1 frame (,)">-1</button>
             <button id="pause" class="sb-battle-only" type="button" disabled hidden>Pause</button>
             <button id="step1" class="sb-battle-only" type="button" disabled hidden title="One frame (1/30 s of battle)">+1</button>
             <button id="step10" class="sb-battle-only" type="button" disabled hidden title="Ten frames">+10</button>
@@ -742,9 +776,9 @@
             <button id="loop-clear" type="button" disabled title="Clear A–B loop">Clear</button>
             <span class="jt__lbl" id="loop-readout"></span>
           </div>
-          <div class="jt__line" id="tl" title="Click or drag to jump there"><div class="jt__track"></div><div class="jt__loop" id="tl-loop" hidden><span class="jt__loop-pin jt__loop-a" id="tl-loop-a">A</span><span class="jt__loop-pin jt__loop-b" id="tl-loop-b">B</span></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
+          <div class="jt__line" id="tl" title="Click or drag to scrub to any second"><div class="jt__track"></div><div class="jt__baked" id="tl-baked"></div><div class="jt__loop" id="tl-loop" hidden><span class="jt__loop-pin jt__loop-a" id="tl-loop-a">A</span><span class="jt__loop-pin jt__loop-b" id="tl-loop-b">B</span></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
           <div class="jt__ax" id="tl-ax"></div>
-          <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small></summary><div class="jt__units" id="tl-units"></div></details>
+          <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small><span id="tl-bake" class="jt__bake"></span></summary><div class="jt__units" id="tl-units"></div></details>
         </div>
         <div class="sb-row3" id="cam-row" hidden><button id="cam-L" type="button">My side</button><button id="cam-ALL" type="button" aria-pressed="true">Whole field</button><button id="cam-R" type="button">Partner's side</button></div>
       </div>
