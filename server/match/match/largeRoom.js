@@ -243,7 +243,8 @@ export class MatchLargeRoom {
    * (relay, at most RELAY_MAX_ROUNDS); otherwise, or after the last round, settle as today.
    */
   _afterUnite(plan, res) {
-    if (!this.squads || this.phase !== PHASE.UNITE || this.ended) { this.settle(plan, res); return; }
+    if (this.phase !== PHASE.UNITE || this.ended || (this.unitePlan && this.unitePlan !== plan)) return;
+    if (!this.squads) { this.settle(plan, res); return; }
     const round = plan.relayRound || 1;
     if (round >= 2) {
       // the relay's last round: settle once, with both rounds' helpers (their bounties) and the last round's survivors
