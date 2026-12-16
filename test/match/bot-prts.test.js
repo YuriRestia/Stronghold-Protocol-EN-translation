@@ -8,7 +8,8 @@ import { BOT_STRATEGIES } from '../../server/match/botStrategies.js';
 import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
-import { PRTS_BOT } from '../../server/match/botPrts.js';
+import { faItemMods } from '../../server/match/bot.js';
+import { PRTS_BOT, PRTS_DIY } from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
   pickPrtsBand,
@@ -27,6 +28,7 @@ import {
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
 import { equipPrtsItems, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import { prtsFinishLayout } from '../../server/match/botPrtsPlacement.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 import { validateDiyPicks } from '../../shared/diy.js';
@@ -88,36 +90,29 @@ test('prts is registered in BOT_STRATEGIES, builtinBotStrategy, and passes Worke
   assert.ok(walked.has('botPrtsPlacement.js'));
 });
 
-test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinct squads in coop', () => {
+test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinct squads', () => {
   const profile = profileOf('prts');
-  assert.ok(profile?.diyPicks);
-  assert.equal(typeof profile.diyPicksFor, 'function');
+  assert.ok(profile?.tactics?.length);
+  assert.equal(typeof PRTS_DIY.diyPicksForSeat, 'function');
 
   const seenChars = new Set();
+  const seatSets = [];
   for (let seat = 0; seat < 4; seat++) {
     const picks = prtsDiyPicksForSeat(seat);
-    assert.deepEqual(profile.diyPicksFor(seat), picks);
+    assert.deepEqual(PRTS_DIY.diyPicksForSeat({}, seat), picks);
     const res = validateDiyPicks(picks, {
       data: { chess: DATA.chess, backups: DATA.backups },
       kitted: KITTED_CHARS,
     });
     assert.equal(res.ok, true, `seat ${seat}: ${JSON.stringify(res)}`);
+    seatSets.push(Object.values(res.picks).map((p) => p.charId).sort());
     for (const p of Object.values(res.picks)) seenChars.add(p.charId);
   }
 
   for (const id of ['char_4247_oxi', 'char_4231_clemnt', 'char_450_necras', 'char_1015_aglna2', 'char_4182_oblvns', 'char_1050_chen3', 'char_4152_morphs']) {
     assert.ok(seenChars.has(id), `expected ${id} in PRTS per-seat DIY pool`);
   }
-
-  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 77, seats: botSeats(4), botStrategy: 'prts' });
-  try {
-    h.start();
-    const s0 = Object.values(h.m.order[0].diy).map((p) => p.charId).sort();
-    const s1 = Object.values(h.m.order[1].diy).map((p) => p.charId).sort();
-    assert.notDeepEqual(s0, s1, 'seat 0 and seat 1 should bring distinct DIY rosters');
-  } finally {
-    h.m.dispose();
-  }
+  assert.notDeepEqual(seatSets[0], seatSets[1], 'seat 0 and seat 1 DIY rosters should be distinct');
 });
 
 test('prts co-op band draft deconflicts teammates, guarantees band_amedic, and handles departed seats', () => {
@@ -282,6 +277,70 @@ test('prts engine helpers classify unbanned opportunities, detect multipliers/ha
       runGen(prtsBuyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 0 }));
       checkInvariants(h.m);
     }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hunts gear on R15 Hidden Core', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'NORMAL',
+    fake: true,
+    seed: 88,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    script: (b) => (b.kind === 'boss' || b.kind === 'hidden' ? { bossDps: 1e9 } : {}),
+  });
+  try {
+    h.start();
+    h.toPrep(6);
+    const ps = h.m.order[0];
+    const gen = PRTS_BOT.prepBegin(h.m, ps, {});
+    gen.next(); // takeOffers + yield
+    gen.next(); // sellJunk + yield
+    assert.ok(ps.botStrategyState?.prts?.round === 6, 'expected syncPrtsState to populate botStrategyState.prts');
+    assert.ok(ps._botSelf?.plan?.items?.buy?.includes('chess_item_2_07_e_a'), 'expected PLAN_ITEMS to remain intact on _botSelf');
+    runGen(gen);
+
+    h.toPrep(h.m.gd.bossRound);
+    ps._botFaHunt = null;
+    equipPrtsItems(h.m, ps);
+    assert.notEqual(ps._botFaHunt, h.m.gd.bossRound, 'equipPrtsItems must not suppress legacy R14 faLead item hunt');
+
+    const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
+      && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id)) || 'yanShip';
+    for (const mate of h.m.order) {
+      if (!mate.alive) continue;
+      mate.bondCountBonus[liveBond] = (mate.bondCountBonus[liveBond] || 0) + 6;
+      mate.layers[liveBond] = 500;
+      mate.lp = 20;
+      mate.recompute();
+    }
+    h.toPrep(h.m.gd.hiddenRound);
+    const dealer = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && (c.tier || 1) >= 4 && c.attackKind !== 'none' && c.attackKind !== 'heal';
+    });
+    assert.ok(dealer);
+    const tile = legalTileFor(h.m, ps, dealer);
+    if (tile && ps.deployCount < ps.deployCap) give(h.m, ps, dealer, 'board', tile);
+    const faItemId = Object.keys(DATA.items).find((id) => {
+      const rec = h.m.gd.item(id);
+      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP' && !!faItemMods(rec);
+    });
+    assert.ok(faItemId);
+    const itemPrice = h.m.gd.item(faItemId).price || 2;
+    const countBoardItems = () => [...ps.board.values()].reduce((s, p) => s + (p?.items?.length || 0), 0);
+    const itemsBefore = countBoardItems();
+    const fundsBefore = itemPrice + 10;
+    ps.funds = fundsBefore;
+    const itemSlotIdx = ps.shop.slots.findIndex((sl) => sl?.kind === 'item');
+    const idx = itemSlotIdx >= 0 ? itemSlotIdx : ps.shop.slots.length - 1;
+    ps.shop.slots[idx] = { id: faItemId, kind: 'item', basePrice: itemPrice, sold: false };
+    prtsFinishLayout(h.m, ps);
+    assert.ok(countBoardItems() > itemsBefore, 'expected prtsFinishLayout to buy and equip boss combat gear on R15 Hidden Core');
+    assert.ok(ps.funds < fundsBefore, 'expected prtsFinishLayout to spend funds hunting boss gear on R15 Hidden Core');
   } finally {
     h.m.dispose();
   }

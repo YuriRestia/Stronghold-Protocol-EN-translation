@@ -1,16 +1,20 @@
-// server/match/botPrts.js — Native PRTS v2 AI strategy (Kaneko's Bot Challenge):
-// per-seat diverse DIY rosters, native garrison-driven economy & stack printing,
-// layer-scaled multi-start lineup optimization, and map-aware placement/rehearsal.
+// server/match/botPrts.js — Native PRTS AI strategy (Kaneko's Bot Challenge):
+// layered atop evobot's proven high-merge chassis with co-op Band/SP_DRAFT intelligence,
+// Damazti Isomorph bridges, Doctor's Projection, natural infinite detection, and R15 Hidden Core boss DPS rehearsal.
 // Pure ESM (browser Worker safe): no Node imports, deterministic per seed, JSON state only on ps.botStrategyState.
 
 import { defineProfile, defineTactic } from './botTactics.js';
+import { PLAN_ITEMS, SELL_SINGLES } from './botTacticsEvo.js';
 import {
+  fundsReserveOf,
+  gdOf,
   pickPrtsBand,
   pickPrtsCard,
   PRTS_DIY_PICKS,
   PRTS_LEVEL_TARGET,
   prtsDiyPicksForSeat,
   prtsLevelUp,
+  syncPrtsState,
 } from './botPrtsMacro.js';
 import {
   prtsBuyLoopSteps,
@@ -19,10 +23,18 @@ import {
   prtsSpendDown,
   prtsTakeOffers,
 } from './botPrtsEconomy.js';
-import { equipPrtsItems } from './botPrtsItems.js';
 import {
-  prtsArrangeSteps,
+  buyPriorityMorphOrProjection,
+  equipPrtsItems,
+  useImmediateConsumables,
+} from './botPrtsItems.js';
+import {
+  naturalInfiniteSteps,
+  shouldRunNaturalInfinite,
+} from './botPrtsEngine.js';
+import {
   prtsFinishLayout,
+  prtsHiddenCoreArrangeSteps,
 } from './botPrtsPlacement.js';
 
 export const PRTS_DIY = defineTactic({
@@ -113,6 +125,38 @@ export const PRTS_ECONOMY = defineTactic({
   },
 });
 
+export const PRTS_ENGINE = defineTactic({
+  id: 'prts-engine',
+  describe: 'PRTS state sync, immediate consumable cracking, natural infinite loops, and priority morph/projection buys',
+  at: {
+    sellJunk(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        syncPrtsState(m, ps);
+        useImmediateConsumables(m, ps);
+      }
+      return ctx.next(...ctx.args);
+    },
+    *buyLoopSteps(ctx) {
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
+        useImmediateConsumables(m, ps);
+        if (shouldRunNaturalInfinite(m, ps)) {
+          yield* naturalInfiniteSteps(m, ps, {
+            maxActions: 160,
+            reserve: fundsReserveOf(m, ps),
+          });
+        }
+        for (let guard = 0; guard < 3; guard++) {
+          if (!buyPriorityMorphOrProjection(m, ps)) break;
+          yield;
+        }
+      }
+      return yield* ctx.next();
+    },
+  },
+});
+
 export const PRTS_ITEMS = defineTactic({
   id: 'prts-items',
   describe: 'PRTS smart equipment, Damazti Isomorph bridges, and Doctor Projection targeting',
@@ -127,15 +171,23 @@ export const PRTS_ITEMS = defineTactic({
 
 export const PRTS_PLACEMENT = defineTactic({
   id: 'prts-placement',
-  describe: 'PRTS native map-aware placement, 4-candidate rehearsal, and R14+R15 boss hunt',
+  describe: 'PRTS R15 Hidden Core multi-lineup boss rehearsal and R15 boss item hunt',
   at: {
     *arrangeSteps(ctx) {
-      const { match: m, player: ps } = ctx;
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
       if (ps.isBot && !ps.autoplay) {
-        const [opts = {}] = ctx.args;
-        return yield* prtsArrangeSteps(m, ps, opts);
+        const gd = gdOf(m, ps);
+        const isHiddenBoss = opts.final
+          && !m.wave
+          && m.round === gd.hiddenRound
+          && m.round !== gd.bossRound
+          && m.botRehearsal > 0
+          && !!m.bossGroupOf?.(ps)?.wave;
+        if (isHiddenBoss) {
+          return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
+        }
       }
-      return yield* ctx.next(...ctx.args);
+      return yield* ctx.next();
     },
     finishLayout(ctx) {
       prtsFinishLayout(ctx.match, ctx.player);
@@ -145,16 +197,22 @@ export const PRTS_PLACEMENT = defineTactic({
 });
 
 export const PRTS_TACTICS = Object.freeze([
-  PRTS_DIY,
   PRTS_DRAFT,
-  PRTS_ECONOMY,
+  PRTS_ENGINE,
   PRTS_ITEMS,
   PRTS_PLACEMENT,
 ]);
 
 export const PRTS_BOT = defineProfile({
   id: 'prts',
-  tactics: [...PRTS_TACTICS],
+  tactics: [
+    PRTS_DRAFT,
+    PRTS_ENGINE,
+    { tactic: SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
+    { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
+    PRTS_ITEMS,
+    PRTS_PLACEMENT,
+  ],
 });
 
 export const PRTS_PROFILES = Object.freeze([PRTS_BOT]);

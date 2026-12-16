@@ -459,6 +459,21 @@ function collectSeatDiyBonds(gd, ps) {
 }
 
 /**
+ * Mirror bondPlan & engine opportunity into ps.botStrategyState.prts WITHOUT touching ps._botSelf,
+ * so legacy's selfPlan and PLAN_ITEMS items.buy remain intact.
+ */
+export function syncPrtsState(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return null;
+  const st = prtsState(ps);
+  const plan = bondPlan(m, ps);
+  st.focus = plan?.focus ?? ps._botFocusId ?? null;
+  st.second = plan?.second ?? null;
+  st.engineMode = engineOpportunity(m, ps).mode;
+  st.round = m.round;
+  return st;
+}
+
+/**
  * Compute and write PRTS's round focus/second/keep plan into ps.botStrategyState.prts and ps._botSelf
  * WITHOUT polluting plan.buy or plan.items.buy (prevents legacy's premature freeze stalls).
  */

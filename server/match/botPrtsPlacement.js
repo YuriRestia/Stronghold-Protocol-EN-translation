@@ -16,6 +16,7 @@ import {
   leaderHoldPlansSteps,
   LEGACY_PREP_ACTIONS,
   PLAN_DIRS,
+  planLayoutSteps,
   positionPlanSteps,
   rangeRec,
   rangeTiles,
@@ -580,10 +581,220 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
   return null;
 }
 
+function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
+  const gd = gdOf(m, ps);
+  const rec = gd.chess(piece.id);
+  if (!rec) return -Infinity;
+  const ranged = rangeRec(ps, rec);
+  const healer = isHealerRec(rec);
+  const dps = !healer && rec.attackKind !== 'none' ? effDps(model, ranged) : 0;
+  let score = dps
+    + (gd.isGolden(piece.id) ? 350 : 0)
+    + (gd.tierOf(piece.id) || 1) * 40
+    + (piece.items || []).length * 55;
+  if (healer) score -= 180;
+  else if (rec.attackKind === 'none') score -= 120;
+  if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 160;
+  return score;
+}
+
+function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
+  const gd = gdOf(m, ps);
+  const all = ps.allChess().filter((p) => p?.kind === 'chess');
+  const cap = Math.min(ps.deployCap, chosen.length || ps.deployCap);
+  if (!cap || all.length <= cap) return [];
+
+  const inChosen = new Set(chosen.map((p) => p.uid));
+  const benchPool = all.filter((p) => !inChosen.has(p.uid) && ((gd.tierOf(p.id) || 1) >= 4 || gd.isGolden(p.id)));
+  if (!benchPool.length) return [];
+
+  let topCore = null;
+  let topCoreLayers = 119;
+  for (const id of gd.bondIds || []) {
+    const b = gd.bond(id);
+    if (!b?.isCore || !ps.bonds?.[id]?.active) continue;
+    const lyr = ps.layers?.[id] || 0;
+    if (lyr > topCoreLayers) {
+      topCoreLayers = lyr;
+      topCore = id;
+    }
+  }
+
+  const candidateSets = [];
+  if (topCore) {
+    const coreKeepSet = all.slice()
+      .sort((a, b) => hiddenBossUnitScore(m, ps, b, model, topCore) - hiddenBossUnitScore(m, ps, a, model, topCore) || a.uid - b.uid)
+      .slice(0, cap);
+    candidateSets.push(coreKeepSet);
+  }
+
+  const allOutDpsSet = all.slice()
+    .sort((a, b) => hiddenBossUnitScore(m, ps, b, model, null) - hiddenBossUnitScore(m, ps, a, model, null) || a.uid - b.uid)
+    .slice(0, cap);
+  candidateSets.push(allOutDpsSet);
+
+  const chosenRanked = chosen.slice()
+    .map((p, idx) => ({ p, idx, s: hiddenBossUnitScore(m, ps, p, model, null) }))
+    .sort((a, b) => a.s - b.s || a.p.uid - b.p.uid);
+  const benchRanked = benchPool.slice()
+    .sort((a, b) => hiddenBossUnitScore(m, ps, b, model, null) - hiddenBossUnitScore(m, ps, a, model, null) || a.uid - b.uid);
+  for (let i = 0; i < Math.min(2, benchRanked.length) && chosenRanked.length; i++) {
+    const swapSet = chosen.slice();
+    const outEntry = chosenRanked[Math.min(i, chosenRanked.length - 1)];
+    swapSet[outEntry.idx] = benchRanked[i];
+    candidateSets.push(swapSet);
+  }
+
+  const baseSig = chosen.map((p) => p.uid).sort((a, b) => a - b).join(',');
+  const seen = new Set([baseSig]);
+  const out = [];
+  for (const set of candidateSets) {
+    const sig = set.map((p) => p.uid).sort((a, b) => a - b).join(',');
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    const inNew = new Set(set.map((p) => p.uid));
+    const outs = chosen.filter((p) => !inNew.has(p.uid));
+    const ins = set.filter((p) => !inChosen.has(p.uid));
+    if (!ins.length || outs.length < ins.length) continue;
+    out.push({
+      set,
+      ins,
+      swaps: outs.slice(0, ins.length).map((o, i) => [o.uid, ins[i].uid]),
+    });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+/**
+ * R15 Hidden Core specialized boss arrangement: preserves all R14-style body/strike/chain/hold
+ * layouts and adds up to 2 pure boss-DPS bench swap lineups so strong T4-T6/elite carries
+ * aren't stranded off-board on R15 (where legacy faLineups/faDamageLineups are disabled).
+ */
+export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
+  const gd = gdOf(m, ps);
+  const chosen = prtsChooseLineup(m, ps).set;
+  const chosenSet = new Set(chosen.map((p) => p.uid));
+
+  for (const [, p] of [...ps.board]) {
+    if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
+    const idx = freeSlot(ps.hand);
+    if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+    else tryAction(() => ps.sell(p.uid));
+  }
+  yield;
+
+  const plans = [];
+  const seen = new Set();
+  const addPlan = (pl) => {
+    if (!pl || !pl.size) return;
+    const sig = planSignature(pl);
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    plans.push(pl);
+  };
+
+  const leadInfo = fieldModel(m, ps, true).lead;
+  const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
+  const basePlan = yield* planLayoutSteps(m, ps, chosen, bodyParams);
+  if (basePlan) addPlan(basePlan);
+
+  if (final && plans.length) {
+    const chain = leaderChainPlan(m, ps, chosen, plans[0]);
+    if (chain) addPlan(chain);
+
+    for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
+      addPlan(holdPlan);
+    }
+
+    if (leadInfo?.strike) {
+      addPlan(yield* planLayoutSteps(m, ps, chosen, {
+        ...LAYOUT_PARAMS,
+        body: FA_BODY_WEIGHT,
+        strike: FA_STRIKE_PAIR,
+        strikeSafe: FA_STRIKE_SAFE,
+      }));
+    }
+
+    for (const variant of REHEARSAL_VARIANTS) {
+      if (!Object.keys(variant).length) continue;
+      addPlan(yield* planLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+    }
+  }
+
+  let rehChosen = chosen.slice();
+  const known = new Set(rehChosen.map((p) => p.uid));
+  const ownLineup = new Set(chosen.map((p) => p.uid));
+  for (const pl of plans) pl.lineup = ownLineup;
+
+  const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
+  for (const alt of dpsAlts) {
+    const altLineup = new Set(alt.set.map((p) => p.uid));
+    const altMain = yield* planLayoutSteps(m, ps, alt.set, bodyParams);
+    if (altMain) {
+      altMain.lineup = altLineup;
+      altMain.swaps = alt.swaps;
+      addPlan(altMain);
+    }
+    if (leadInfo?.strike) {
+      const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
+        ...LAYOUT_PARAMS,
+        body: FA_BODY_WEIGHT,
+        strike: FA_STRIKE_PAIR,
+        strikeSafe: FA_STRIKE_SAFE,
+      });
+      if (altStrike) {
+        altStrike.lineup = altLineup;
+        altStrike.swaps = alt.swaps;
+        addPlan(altStrike);
+      }
+    }
+    for (const q of alt.ins) {
+      if (!known.has(q.uid)) {
+        known.add(q.uid);
+        rehChosen.push(q);
+      }
+    }
+  }
+
+  const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
+  if (plans.length < maxPlans) {
+    const st = prtsState(ps);
+    const owned = ownedBandSummary(m, ps);
+    const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
+    for (const variant of yield* devourFeedSteps(m, ps, rehChosen, plans.slice(0, 3), devourCtx)) {
+      addPlan(variant);
+      if (plans.length >= maxPlans) break;
+    }
+  }
+
+  const candidatePlans = plans.slice(0, maxPlans);
+  if (final && candidatePlans.length > 1 && m.botRehearsal > 0 && !m.wave && m.round === gd.hiddenRound) {
+    if (defer) {
+      const job = yield* createRehearsalSteps(m, ps, rehChosen, candidatePlans, {
+        delegate,
+        pooled,
+        candidateLimit: candidatePlans.length,
+        maxCandidates: Math.min(16, candidatePlans.length),
+      });
+      yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
+      return job;
+    }
+    const best = rehearse(m, ps, rehChosen, candidatePlans);
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, best);
+    return null;
+  }
+
+  if (candidatePlans[0]) {
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
+  }
+  return null;
+}
+
 export function prtsFinishLayout(m, ps) {
   if (!ps.isBot || ps.autoplay) return;
   const gd = gdOf(m, ps);
-  if (m.round === gd.bossRound || (m.round === gd.hiddenRound && m.round !== gd.bossRound)) {
+  if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
     prtsBossItemHunt(m, ps);
   }
 }

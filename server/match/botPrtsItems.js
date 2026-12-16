@@ -368,6 +368,47 @@ export function buyBestPrtsShopItem(m, ps, { takeOffers = null } = {}) {
   return true;
 }
 
+/**
+ * Targeted shop pre-buy for Stage 3C: purchases Damazti Isomorph or T5+ Doctor's Projection
+ * above the seat's bank reserve without diverting funds from shop refreshes or item plans.
+ */
+export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null } = {}) {
+  if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  const gd = gdOf(m, ps);
+  const reserve = fundsReserveOf(m, ps);
+  let bestSlot = -1;
+  let bestPriority = 0;
+
+  ps.shop.slots.forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'item') return;
+    if (!canUseItemPiece(m, ps, slot.id)) return;
+    const rec = gd.item(slot.id);
+    if (!rec) return;
+    const price = ps.priceOf(slot);
+    if (price > ps.funds || ps.funds - price < reserve) return;
+
+    const effKey = itemEffectKey(rec);
+    let priority = 0;
+    if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
+      priority = 100;
+    } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
+      const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
+        && (gd.tierOf(p.id) || 1) >= 5
+        && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
+      if (hasCarrier) priority = 88;
+    }
+
+    if (priority > bestPriority) {
+      bestPriority = priority;
+      bestSlot = idx;
+    }
+  });
+
+  if (bestSlot < 0 || !tryAction(() => ps.buy(bestSlot))) return false;
+  useImmediateConsumables(m, ps, { takeOffers });
+  return true;
+}
+
 function scoreMorphBridgeTarget(m, ps, piece, targetBond, focus, model) {
   const gd = gdOf(m, ps);
   const rec = gd.chess(piece.id);
@@ -528,8 +569,6 @@ function equipDoctorsProjection(m, ps) {
  * letting legacy's equipItems handle remaining gear/cells/Arts cleanly afterwards.
  */
 export function equipPrtsItems(m, ps) {
-  const gd = gdOf(m, ps);
-  if (m.round === gd.bossRound) ps._botFaHunt = m.round;
   useImmediateConsumables(m, ps);
   equipDamaztiBridges(m, ps);
   equipDoctorsProjection(m, ps);
