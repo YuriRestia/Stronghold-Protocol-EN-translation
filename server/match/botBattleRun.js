@@ -74,6 +74,11 @@ export function createBotBossRun(spec, { ds, BattleClass, battleId, now = () => 
       if (Number.isFinite(p.resolved)) msg.resolved = Math.max(0, Math.min(msg.total, p.resolved));
       if (p.leaksBy) msg.leaksBy = p.leaksBy;
       if (pool?.byPlayer) msg.by = Object.fromEntries(Object.entries(pool.byPlayer).slice(0, 4));
+      if (Number.isFinite(p.bossArts)) {
+        msg.bossArts = p.bossArts; msg.bossPhys = p.bossPhys; msg.hold = !!p.hold;
+        if (Number.isFinite(p.degen)) msg.degen = Math.max(0, Math.min(1e13, p.degen));
+        if (Number.isFinite(p.degenGate)) msg.degenGate = Math.max(0, Math.min(1000, p.degenGate));
+      }
       return msg;
     },
     syncPool(hp, acked, risk) { battle.sharedBoss?.sync?.(hp, acked, risk); }, // risk: the SPA-CC boss-pool view

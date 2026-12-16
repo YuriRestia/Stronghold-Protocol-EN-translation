@@ -560,8 +560,12 @@ export function createBattleRunner(deps) {
         for (const pid of Object.keys(pool.byPlayer).slice(0, 4)) by[pid] = pool.byPlayer[pid];
         msg.by = by;
       }
-      // SPA-CC boss-pool Risk tags (server/sim/bossRisk.js): Arts / Physical damage and United 2's hold
-      if (Number.isFinite(p.bossArts)) { msg.bossArts = p.bossArts; msg.bossPhys = p.bossPhys; msg.hold = !!p.hold; }
+      // SPA-CC boss-pool Risk tags (server/sim/bossRisk.js): Arts / Physical damage, United 2's hold, Delegation link
+      if (Number.isFinite(p.bossArts)) {
+        msg.bossArts = p.bossArts; msg.bossPhys = p.bossPhys; msg.hold = !!p.hold;
+        if (Number.isFinite(p.degen)) msg.degen = Math.max(0, Math.min(1e13, p.degen));
+        if (Number.isFinite(p.degenGate)) msg.degenGate = Math.max(0, Math.min(1000, p.degenGate));
+      }
     } else {
       msg.leaks = Math.min(1e6, p.leaks);
       // 联防: the leakers' enemies still standing (shared/protocol.js b.progress `left`, ≤ 4 players)

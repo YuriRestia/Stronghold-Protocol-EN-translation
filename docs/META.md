@@ -955,7 +955,10 @@ Any `choice:` handler whose EffectRef reuses its own key must guard like this (o
   fastest mean kills run ≈ 5 %/s per field), its LP cost ≤ 10 + 1 per game s; reports are cumulative, so what exceeds
   the budget is credited later (the boss clock re-applies the latest report), never lost. A boss field's `b.result` ends
   it only when the pool is empty or after the match's `b.end`; a 'cleared' result whose report covers what the pool
-  holds waits for the budget instead (`f.heldResult`: no takeover — 999-layer kills take 2–4 game s, DESIGN §20.14);
+  holds waits for the budget instead (`f.heldResult`: no takeover — 999-layer kills take 2–4 game s, DESIGN §20.14),
+  unless a SPA-CC boss-pool lock or United 2 hold currently blocks the pool (`pool.risk.inv || pool.risk.floor > 0`), in
+  which case a premature `'cleared'` result is handed over instead and `_reconcileHeldBossResults` hands over any held
+  field still owning a United 2 hold (or finishes the remaining 1 HP once all locks and holds clear);
   any other (a 'forced' result at t = 0, 'cleared' while the pool holds more than the report covers, a result failing
   validation) hands the field to the partner's replica or the server, and the sender is never its authority again
   (`f.demoted`). Every boss field run by the server (takeover, or nobody connected at the
