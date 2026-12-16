@@ -1454,12 +1454,12 @@ async function main() {
       settings: ui.settings,
       panelResetToken,
       equipBrush: !runner && equipBrush ? { ...equipBrush, canFill: board.length > 0 } : null,
-      meter: hasMeter ? meter || { title: 'battle starting', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
+      meter: hasMeter ? (scrubTick != null && rewoundMeter ? rewoundMeter : meter) || { title: 'battle starting', rows: [], other: [], byBond: [], totals: { dmg: 0, heal: 0, taken: 0, stacks: 0 } } : null,
       meterTab: ui.meterTab,
       on: {
         meterTab: (k) => { ui.meterTab = k; renderUi(); },
         closeMeter: () => { $('meter').checked = false; renderUi(); },
-        battleHold: (patch) => { if (!barEntry) return; Object.assign(barEntry, patch); sync(); renderUi(); },
+        battleHold: (patch) => { if (!barEntry) return; Object.assign(barEntry, patch); if (inBattle()) invalidateFutureTape(battleTick() ?? 0); sync(); renderUi(); },
         openBond: (id) => { ui.bondOpen = ui.bondOpen === id ? null : id; renderUi(); },
         closeBond: () => { ui.bondOpen = null; renderUi(); },
         member: (id, items, _standInFor, diy) => { ui.target = { kind: 'chess', id, items: items || null, ...(diy ? { diy, foreign: true } : null) }; rightDismissed = false; rightTab = 'unit'; renderUi(); },
@@ -1639,7 +1639,7 @@ async function main() {
       renderUi();
     },
     sp: (v) => { u.sp = v; sync(); renderUi(); },
-    hold: (patch) => { Object.assign(u, patch); sync(); renderUi(); },
+    hold: (patch) => { Object.assign(u, patch); if (inBattle()) invalidateFutureTape(battleTick() ?? 0); sync(); renderUi(); },
     potential: (p) => { u.potential = p; if (rmState.replay) rmState.replay.dirty = true; changed(); },
     cultivate: (c) => { u.cultivate = c; if (rmState.replay) rmState.replay.dirty = true; changed(); },
     standIn: () => { u.standIn = !u.standIn; if (!u.standIn) delete u.standIn; if (rmState.replay) rmState.replay.dirty = true; changed(); },
@@ -1685,6 +1685,10 @@ async function main() {
     if (at?.area !== 'board') return;
     const idx = freeBenchSlot();
     if (idx < 0) { status('The bench is full: remove someone first.', true); return; }
+    if (facing && facing.uid === uid) {
+      closeWheel();
+      holdPiece(view, uid, null);
+    }
     board = board.filter((u) => u !== at.u);
     delete at.u.row; delete at.u.col; at.u.dir = 'RIGHT';
     bench[idx] = at.u;
@@ -1697,6 +1701,10 @@ async function main() {
   const removeUnit = (uid) => {
     const at = locate(uid);
     if (!at) return;
+    if (facing && facing.uid === uid) {
+      closeWheel();
+      holdPiece(view, uid, null);
+    }
     if (at.area === 'board') board = board.filter((u) => u !== at.u); else bench[at.idx] = null;
     ui.unit = null;
     try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
@@ -1711,13 +1719,18 @@ async function main() {
   // each call added (with its source unit and reason) and changes nothing, so the battle stays bit-identical.
   const SimBattle = await import(genUrl('/sim/Battle.js')).then((m) => m.Battle, () => null);
   let stackLog = [];   // the current battle's gains of the own player: { source: unit|null, reason, bondId, n }
+  let activeBakeBattle = null;
+  let activeBakeStackLog = [];
   const addLayerBase = SimBattle?.prototype?.addLayers;
-  let scanningMarkers = false;
   if (addLayerBase && !addLayerBase.sandboxMeter) {
     const base = addLayerBase;
     const wrapped = function (playerId, bondId, n, reason = '', opts = {}) {
       const got = base.call(this, playerId, bondId, n, reason, opts);
-      if (!scanningMarkers && got > 0 && playerId === myId) stackLog.push({ source: opts?.source ?? null, reason: String(reason || ''), bondId, n: got });
+      if (got > 0 && playerId === myId) {
+        const entry = { source: opts?.source ?? null, reason: String(reason || ''), bondId, n: got };
+        if (this === activeBakeBattle) activeBakeStackLog.push(entry);
+        else stackLog.push(entry);
+      }
       return got;
     };
     wrapped.sandboxMeter = true;
@@ -1731,13 +1744,14 @@ async function main() {
     const held = function (...a) {
       const r = baseStep.apply(this, a);
       try {
+        const isBake = this === activeBakeBattle;
         const leaving = [];
         for (const u of Array.isArray(this.allyUnits) ? this.allyUnits : []) {
           if (u?.kind !== 'op' || u.ownerId !== myId) continue;
           const e = board.find((b) => b.uid === u.uid);
           if (e && (e.cast || e.infSp || e.infDur)) holdSkill(u.skill, e);
           if (e?.infHp && u.alive && u.s && u.hp < u.s.maxHp) u.hp = u.s.maxHp;
-          if (e?.retreat) { e.retreat = false; if (u.alive && u.deployed) leaving.push(u); }
+          if (!isBake && e?.retreat) { e.retreat = false; if (u.alive && u.deployed) leaving.push(u); }
         }
         for (const u of leaving) this.retreat(u);
       } catch (err) { console.warn('[sandbox] skill hold', err); }
@@ -1769,11 +1783,8 @@ async function main() {
     totals: { ...m.totals },
     noGains: m.noGains,
   } : null);
-  const readMeter = () => {
-    if (scrubTick != null && rewoundMeter) return rewoundMeter;
-    const e = runner?._entries?.get(runner.state?.()?.battleId);
-    const battle = e?.battle;
-    if (!battle) return meter;
+  const meterFromBattle = (battle, finished = false, log = stackLog) => {
+    if (!battle) return null;
     const rows = new Map();
     const rowOf = (u) => {
       const own = u.kind === 'token' && u.ownerUnit && u.ownerUnit.kind === 'op' ? u.ownerUnit : u;
@@ -1797,7 +1808,7 @@ async function main() {
     }
     const other = new Map();
     const byBond = new Map();
-    for (const g of stackLog) {
+    for (const g of log) {
       const src = g.source && (g.source.kind === 'op' || g.source.kind === 'token') && g.source.ownerId === myId ? g.source : null;
       const r = src ? rowOf(src) : (() => {
         const key = `other:${g.reason || 'content'}`;
@@ -1810,12 +1821,21 @@ async function main() {
     }
     const list = [...rows.values()];
     const sum = (k) => list.reduce((s, r) => s + r[k], 0);
-    meter = {
-      title: `${waveTitle()}${e.done || battle.finished ? ' · over' : ` · ${((battle.tickCount || 0) / 30).toFixed(1)} s`}`,
-      rows: list, other: [...other.values()], byBond: [...byBond].sort((a, b) => b[1] - a[1]).map(([bondId, n]) => ({ bondId, n })),
+    return {
+      title: `${waveTitle()}${finished || battle.finished ? ' · over' : ` · ${((battle.tickCount || 0) / 30).toFixed(1)} s`}`,
+      rows: list,
+      other: [...other.values()],
+      byBond: [...byBond].sort((a, b) => b[1] - a[1]).map(([bondId, n]) => ({ bondId, n })),
       totals: { dmg: sum('dmg'), heal: sum('heal'), taken: sum('taken'), stacks: [...byBond.values()].reduce((s, n) => s + n, 0) },
       noGains: battle.flags?.layerGainsEnabled === false ? 'This field gains no stacks in battle (the official rule for boss fields).' : null,
     };
+  };
+  const readMeter = () => {
+    if (scrubTick != null && rewoundMeter) return rewoundMeter;
+    const e = runner?._entries?.get(runner.state?.()?.battleId);
+    const battle = e?.battle;
+    if (!battle) return meter;
+    meter = meterFromBattle(battle, e.done || battle.finished, stackLog);
     return meter;
   };
   const meterShown = () => $('meter').checked;
@@ -1960,19 +1980,19 @@ async function main() {
     const ext = typeof view.startExternalDrag === 'function'
       ? view.startExternalDrag(pc, { clientX: startEv.clientX, clientY: startEv.clientY, canDrop, legalTilesList: legalList })
       : null;
-    const sbpEl = document.querySelector('.sbp');
-    sbpEl?.classList.add('is-dragging-op');
+    document.body.classList.add('is-dragging-op');
     return {
       move(mv) {
         ext?.move(mv.clientX, mv.clientY);
       },
       end(upEv, cancelled) {
-        sbpEl?.classList.remove('is-dragging-op');
+        document.body.classList.remove('is-dragging-op');
         skinByUid.delete(previewUid);
         const res = ext ? ext.end() : null;
         if (cancelled) return;
-        const dropOnUi = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest?.('.sbp, #panel, #right-dock, #bar');
-        if (dropOnUi) return;
+        const dropEl = document.elementFromPoint(upEv.clientX, upEv.clientY);
+        if (dropEl?.closest?.('#right-dock, #bar')) return;
+        if (dropEl?.closest?.('.sbp, #panel') && !res?.legal) return;
         let target = res?.target || null;
         if (!target) {
           const rect = $('field').getBoundingClientRect();
@@ -2192,12 +2212,29 @@ async function main() {
     } catch { /* ignore */ }
   };
   let flushEditedBoard = () => {};
+  const clearBakeBadge = () => {
+    const el = $('tl-bake');
+    if (el) el.textContent = '';
+  };
+  const setBakeBadge = (text) => {
+    const el = $('tl-bake');
+    if (el) el.textContent = text;
+  };
   const prep = () => {
+    if (facing) closeWheel();
     if (runner) { try { runner.dispose(); } catch { /* ignore */ } runner = null; sb.runner = null; }
     markerScanToken++;
+    prebaking = false;
+    activeBakeBattle = null;
+    tapeEndTick = null;
+    prebakePromise = null;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
+    lastRenderedTick = null;
     scrubTick = null;
     rewoundFlag = false;
     rewoundMeter = null;
+    clearBakeBadge();
     stopBattleAudio();
     paused = false;
     view.setFrozen?.(false);
@@ -2237,10 +2274,25 @@ async function main() {
   let resyncMuteView = false;
   let markerScanToken = 0;
   let rewoundFlag = false;
+  let tapeEndTick = null;
+  let prebaking = false;
+  let prebakePromise = null;
+  let lastRenderedTick = null;
+  let vfxSettleTimer = 0;
   const hasBattle = () => !!runner && !!runner.state?.();
   const inBattle = () => hasBattle() && (!runner.state().done || scrubTick != null);
   const liveTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
   const battleTick = () => (scrubTick != null ? scrubTick : liveTick());
+  const invalidateFutureTape = (curTick) => {
+    markerScanToken++;
+    prebaking = false;
+    activeBakeBattle = null;
+    tapeEndTick = null;
+    const t = Math.max(0, Math.round(Number(curTick) || 0));
+    rewindTape.truncateAfter(t);
+    setBakeBadge('Live · modified');
+    renderTl();
+  };
   const renderControls = () => {
     const activeBattle = !!runner;
     for (const el of document.querySelectorAll('.sb-battle-only')) el.hidden = !activeBattle;
@@ -2262,18 +2314,36 @@ async function main() {
       $('tick').classList.toggle('is-rewound', isRewound);
     }
   };
-  const scrubTo = (tick, { dragging = false } = {}) => {
+  const applyScrubUiState = (hit, targetTick, curLive, { lightUi = false } = {}) => {
+    rewoundFlag = curLive == null || targetTick < curLive;
+    rewoundMeter = hit.frame.meter ? { ...hit.frame.meter, title: `${waveTitle()} · ${(targetTick / 30).toFixed(1)} s` } : null;
+    if (Array.isArray(hit.frame.snap?.units)) {
+      snapUnits = new Map(hit.frame.snap.units.filter(Array.isArray).map((t) => [t[0], t]));
+    }
+    lastRenderedTick = targetTick;
+    tl.snapTick = targetTick;
+    if ($('goto')) $('goto').value = tickText(targetTick);
+    if (lightUi) {
+      const isRewound = (scrubTick != null && (curLive == null || scrubTick < curLive)) || (paused && rewoundFlag);
+      if ($('tick')) {
+        $('tick').textContent = `Battle time ${(targetTick / 30).toFixed(2)} s · tick ${targetTick}${isRewound ? ' · rewound' : paused ? ' · paused' : ''}`;
+        $('tick').classList.toggle('is-rewound', isRewound);
+      }
+      renderTl();
+      if (meterShown()) renderUi();
+      return;
+    }
+    renderControls();
+    renderTl();
+    renderUi();
+    inspector?.refresh?.();
+  };
+  const settleVfxAt = (tick) => {
     if (!hasBattle()) return false;
-    const hit = rewindTape.window(tick, { prerollSec: dragging ? 1.8 : 4.5 });
+    const hit = rewindTape.window(tick, { prerollSec: 1.8 });
     if (!hit?.frame?.snap) return false;
+    const targetTick = hit.frame.tick;
     const curLive = liveTick();
-    paused = true;
-    runner?.setPaused?.(true);
-    view.setFrozen?.(true);
-    audio.setBattlePaused?.(true);
-    scrubTick = curLive != null && hit.frame.tick >= curLive && !runner?.state?.()?.done ? null : hit.frame.tick;
-    rewoundFlag = scrubTick != null;
-    rewoundMeter = hit.frame.meter ? { ...hit.frame.meter, title: `${waveTitle()} · ${(hit.frame.tick / 30).toFixed(1)} s (rewound)` } : null;
     view.seekSnapshot?.(hit.frame.snap, {
       prevSnap: hit.prevFrame?.snap || null,
       spawns: hit.spawns,
@@ -2281,28 +2351,82 @@ async function main() {
       prerollFrames: hit.prerollFrames,
       prerollEvents: hit.prerollEvents,
       seedEvents: hit.seedEvents,
+      animPoses: rewindTape.getAnimPoses(targetTick),
+      poseHints: rewindTape.poseHintsAt(targetTick, hit.frame.snap, hit.prevFrame?.snap),
+      lightSeek: false,
       clearFx: true,
     });
-    if (Array.isArray(hit.frame.snap.units)) {
-      snapUnits = new Map(hit.frame.snap.units.filter(Array.isArray).map((t) => [t[0], t]));
+    if (scrubTick === targetTick || (scrubTick == null && targetTick === curLive)) {
+      applyScrubUiState(hit, targetTick, curLive);
     }
-    tl.snapTick = hit.frame.tick;
-    if ($('goto')) $('goto').value = tickText(hit.frame.tick);
-    renderControls();
-    renderTl();
-    renderUi();
-    inspector?.refresh?.();
+    return true;
+  };
+  const scrubTo = (tick, { dragging = false, settleVfx = !dragging } = {}) => {
+    if (!hasBattle()) return false;
+    const b = rewindTape.bounds();
+    if (b.count === 0 || b.minTick == null || b.maxTick == null) return false;
+    const clamped = Math.max(b.minTick, Math.min(b.maxTick, Math.round(Number(tick) || 0)));
+    const hit = rewindTape.at(clamped);
+    if (!hit?.frame?.snap) return false;
+    const targetTick = hit.frame.tick;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
+    const curLive = liveTick();
+    paused = true;
+    runner?.setPaused?.(true);
+    view.setFrozen?.(true);
+    audio.setBattlePaused?.(true);
+    scrubTick = curLive != null && targetTick === curLive && !runner?.state?.()?.done ? null : targetTick;
+
+    const prevTick = lastRenderedTick;
+    const maxInc = dragging ? 6 : 30;
+    if (prevTick != null && targetTick > prevTick && targetTick - prevTick <= maxInc) {
+      const delta = rewindTape.range(prevTick, targetTick);
+      if (delta.frames.length) {
+        view.seekSnapshot?.(hit.frame.snap, {
+          spawns: delta.spawns,
+          prerollFrames: delta.frames,
+          prerollEvents: delta.events,
+          incremental: true,
+          clearFx: false,
+        });
+        const captured = view.captureAnimPoses?.();
+        if (captured?.size) rewindTape.recordAnimPoses(targetTick, captured);
+        applyScrubUiState(hit, targetTick, curLive, { lightUi: dragging });
+        return true;
+      }
+    }
+
+    if (dragging || !settleVfx) {
+      view.seekSnapshot?.(hit.frame.snap, {
+        prevSnap: hit.prevFrame?.snap || null,
+        spawns: hit.spawns,
+        spawnTimes: hit.spawnTimes,
+        animPoses: rewindTape.getAnimPoses(targetTick),
+        poseHints: rewindTape.poseHintsAt(targetTick, hit.frame.snap, hit.prevFrame?.snap),
+        lightSeek: true,
+        clearFx: true,
+      });
+      vfxSettleTimer = setTimeout(() => {
+        vfxSettleTimer = 0;
+        if (hasBattle() && scrubTick === targetTick) settleVfxAt(targetTick);
+      }, 130);
+      applyScrubUiState(hit, targetTick, curLive, { lightUi: dragging });
+      return true;
+    }
+    if (!settleVfxAt(targetTick)) applyScrubUiState(hit, targetTick, curLive);
     return true;
   };
   const resyncLiveTo = async (targetTick, { keepPaused = false, markRewound = false } = {}) => {
     if (resyncing || !lastBattleSpec) return false;
     resyncing = true;
     resyncMuteView = true;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
     try {
       const keepTick = Math.max(0, Math.round(targetTick));
       const alreadyAtTick = scrubTick != null && scrubTick === keepTick;
-      const preWin = rewindTape.has(keepTick) ? rewindTape.window(keepTick, { prerollSec: 4.5 }) : null;
-      rewindTape.truncateAfter(keepTick);
+      const preWin = rewindTape.has(keepTick) ? rewindTape.window(keepTick, { prerollSec: 1.8 }) : null;
       scrubTick = null;
       rewoundMeter = null;
       await fight({ at: keepTick, silentResync: true, startPaused: true });
@@ -2331,9 +2455,12 @@ async function main() {
           prerollFrames: frames,
           prerollEvents: preWin.prerollEvents,
           seedEvents: preWin.seedEvents,
+          animPoses: rewindTape.getAnimPoses(keepTick),
+          poseHints: rewindTape.poseHintsAt(keepTick, restoreSnap, preWin.prevFrame?.snap || null),
           clearFx: true,
         });
       }
+      lastRenderedTick = keepTick;
       rewoundFlag = !!(keepPaused && markRewound);
       if (!keepPaused && inBattle()) {
         rewoundFlag = false;
@@ -2353,6 +2480,8 @@ async function main() {
   };
   const setPause = async (on) => {
     const wantPause = !!on;
+    clearTimeout(vfxSettleTimer);
+    vfxSettleTimer = 0;
     if (!wantPause && scrubTick != null) {
       await resyncLiveTo(scrubTick, { keepPaused: false });
       return;
@@ -2376,6 +2505,7 @@ async function main() {
       if (!sk || sk.noSkill || sk.kind === 'passive' || sk.active) continue;
       if (sk.activate?.('sandbox', { free: true })) count++;
     }
+    if (count > 0) invalidateFutureTape(battleTick() ?? 0);
     if (paused) view.debug?.inspect?.redraw?.();
     status(count ? `Activated ${count} skill${count === 1 ? '' : 's'}.` : 'No inactive ally skills to activate.');
     return count;
@@ -2402,9 +2532,8 @@ async function main() {
       const b = rewindTape.bounds();
       if (cur == null || b.minTick == null) return;
       const targetTick = Math.max(Math.max(1, b.minTick), cur + delta);
-      const hit = rewindTape.at(targetTick);
-      if (hit?.frame?.tick === targetTick) {
-        scrubTo(targetTick);
+      if (rewindTape.has(targetTick)) {
+        scrubTo(targetTick, { dragging: false, settleVfx: false });
         return;
       }
       await resyncLiveTo(targetTick, { keepPaused: true, markRewound: true });
@@ -2414,9 +2543,12 @@ async function main() {
     rewoundFlag = false;
     if (scrubTick != null) {
       const next = scrubTick + delta;
-      const hit = rewindTape.at(next);
-      if (hit?.frame?.tick === next) {
-        scrubTo(next);
+      if (rewindTape.has(next)) {
+        scrubTo(next, { dragging: false, settleVfx: true });
+        return;
+      }
+      if (tapeEndTick != null && scrubTick >= tapeEndTick) {
+        renderControls();
         return;
       }
       await resyncLiveTo(scrubTick, { keepPaused: true });
@@ -2541,6 +2673,7 @@ async function main() {
     const rec = recordOf(src.u);
     facing = { uid, target: { area: 'board', row: target.row, col: target.col }, prevDir: src.u.dir || 'RIGHT' };
     sb.facing = facing;
+    renderUi();
     showRange(view, null, 0, 0, null, SEL_RANGE); // the wheel draws its own
     holdPiece(view, uid, { row: target.row, col: target.col });
     audio.sfx('pick', { volume: 0.5 });
@@ -3060,11 +3193,23 @@ async function main() {
     setBankable(false);
     sb.lastResult = null;
     stackLog = [];
-    meter = null;
-    scrubTick = null;
-    rewoundFlag = false;
-    rewoundMeter = null;
+    if (!silentResync) {
+      markerScanToken++;
+      prebaking = false;
+      activeBakeBattle = null;
+      tapeEndTick = null;
+      prebakePromise = null;
+      clearTimeout(vfxSettleTimer);
+      vfxSettleTimer = 0;
+      lastRenderedTick = null;
+      meter = null;
+      scrubTick = null;
+      rewoundFlag = false;
+      rewoundMeter = null;
+      clearBakeBadge();
+    }
     lastBattleSpec = spec;
+    let catchupDone = !silentResync;
     // (another version: the battles run on its data and bounds, like a room of that version — runner.js loadSim)
     runner = createBattleRunner({ net, store: null, ...(seasonSim ? { loadSim: () => loadBrowserSim(seasonSim) } : null) });
     const poolDriver = rmState.replay?.poolFrames?.length && (spec.kind === 'boss' || spec.kind === 'hidden')
@@ -3077,6 +3222,7 @@ async function main() {
         view.setCamera(camKindOf(spec.kind), { rect: field.rect, side: 'L', instant: true, preserveTransform: true });
         rewindTape.reset(field);
         tlField(field);   // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
+        if (!poolDriver) prebakePromise = prebakeBattleTape(spec, field);
       }
       audio.setFieldUnits(field.units);
       battleField = field;
@@ -3088,12 +3234,16 @@ async function main() {
         const localCum = entry?.battle?.bossPool?.cum;
         poolDriver.syncAt(snap?.gt ?? 0, Number.isFinite(localCum) ? localCum : undefined);
       }
-      if (!silentResync || rewindTape.bounds().count === 0 || Math.round((snap?.gt || 0) * 30) >= (rewindTape.bounds().maxTick ?? 0)) {
-        const mSnap = !silentResync || Math.round((snap?.gt || 0) * 30) > (rewindTape.bounds().maxTick ?? -1) ? cloneMeter(readMeter()) : null;
+      const sTick = Math.round((snap?.gt || 0) * TPS);
+      if (catchupDone && (!silentResync || !rewindTape.has(sTick))) {
+        const mSnap = !prebaking || sTick > (rewindTape.bounds().maxTick ?? -1) ? cloneMeter(readMeter()) : null;
         rewindTape.recordSnap(snap, mSnap || meter);
       }
       if (scrubTick == null && !resyncMuteView) {
         view.pushSnapshot(snap);
+        lastRenderedTick = sTick;
+        const captured = view.captureAnimPoses?.();
+        if (captured?.size) rewindTape.recordAnimPoses(sTick, captured);
         tlSnap(snap);
         if (Array.isArray(snap?.units)) snapUnits = new Map(snap.units.filter(Array.isArray).map((t) => [t[0], t]));
         if (ui.target && ui.target.kind === 'unit') renderUi();
@@ -3108,7 +3258,10 @@ async function main() {
       renderBonds();
     });
     runner.on('ev', (ev) => {
-      rewindTape.recordEvents(ev);
+      const evTick = Math.round((ev?.gt || 0) * TPS);
+      if (catchupDone && (!silentResync || evTick > (rewindTape.bounds().maxTick ?? -1))) {
+        rewindTape.recordEvents(ev);
+      }
       if (scrubTick == null && !resyncMuteView) {
         view.pushEvents(ev);
         audio.handleBattleEvents(ev?.ev);
@@ -3149,6 +3302,7 @@ async function main() {
     }
     try {
       await runner.onStart({ ...template, spec, battleId: spec.battleId, elapsed: land != null ? (land + 0.5) / 30 : 0, authoritative: true, watch: false, done: false, speed });
+      catchupDone = true;
       const mine = runner;
       if (at != null && !silentResync) await stepTo(mine, at, stopWhen);
       if (at != null && !silentResync && sb.runner === mine) {
@@ -3223,13 +3377,25 @@ async function main() {
     $('goto').value = tickText(tick);
     const cur = hasBattle() ? battleTick() : null;
     if (cur != null && tick === cur) { if (!paused) setPause(true); return; }
-    if (hasBattle() && !stopWhen && cur != null && tick < cur) {
-      const hit = rewindTape.at(tick);
-      if (hit?.frame?.tick === tick && scrubTo(tick)) {
-        status(`Scrubbed to ${bothText(tick)} · instant rewind`);
+    if (hasBattle() && !stopWhen) {
+      if (rewindTape.has(tick) && scrubTo(tick, { dragging: false, settleVfx: true })) {
+        status(`Scrubbed to ${bothText(tick)} · ${scrubTick == null ? 'live' : 'ready'}`);
         return;
       }
-      if (rewindTape.has(tick)) {
+      if (prebaking && tick > (rewindTape.bounds().maxTick ?? 0)) {
+        for (let i = 0; i < 100 && prebaking && !rewindTape.has(tick); i++) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (rewindTape.has(tick) && scrubTo(tick, { dragging: false, settleVfx: true })) {
+          status(`Scrubbed to ${bothText(tick)}`);
+          return;
+        }
+      }
+      if (tapeEndTick != null && tick > tapeEndTick && rewindTape.has(tapeEndTick) && scrubTo(tapeEndTick, { dragging: false, settleVfx: true })) {
+        status(`Clamped to battle end (${bothText(tapeEndTick)}).`);
+        return;
+      }
+      if (cur != null && tick < cur && rewindTape.has(tick)) {
         await resyncLiveTo(tick, { keepPaused: true, markRewound: true });
         status(`At ${bothText(battleTick() ?? tick)}, paused: Resume plays on.`);
         return;
@@ -3358,7 +3524,12 @@ async function main() {
     }
     return measureCtx.measureText(s).width;
   };
-  const tlSpan = () => Math.max(60, Math.ceil((Math.max(tl.far, (runner && battleTick()) || 0, goAt ?? 0) / TPS + 5) / 15) * 15);
+  const tlSpan = () => {
+    if (tapeEndTick != null) {
+      return Math.max(15, Math.ceil((Math.max(tapeEndTick, goAt ?? 0) / TPS) / 5) * 5);
+    }
+    return Math.max(60, Math.ceil((Math.max(tl.far, (runner && battleTick()) || 0, goAt ?? 0) / TPS + 5) / 15) * 15);
+  };
   const renderWho = () => {
     const byKey = new Map();
     for (const u of tl.units.values()) if (!byKey.has(u.key)) byKey.set(u.key, u);
@@ -3385,6 +3556,11 @@ async function main() {
     const span = tlSpan() * TPS;
     const x = (tick) => Math.round((Math.min(span, Math.max(0, tick)) / span) * W * 10) / 10;
     const cur = runner ? battleTick() : null;
+    const bakedEl = $('tl-baked');
+    if (bakedEl) {
+      const bMax = rewindTape.bounds().maxTick;
+      bakedEl.style.width = `${hasBattle() && bMax != null ? x(bMax) : 0}px`;
+    }
     $('tl-done').style.width = `${cur != null ? x(cur) : 0}px`;
     $('tl-head').hidden = cur == null;
     if (cur != null) $('tl-head').style.left = `${x(cur)}px`;
@@ -3448,6 +3624,13 @@ async function main() {
   let tlDrag = null;
   let dragScrubRaf = 0;
   let dragScrubTick = null;
+  const clampDragTick = (t) => {
+    const b = rewindTape.bounds();
+    if (b.count > 0 && b.minTick != null && b.maxTick != null) {
+      return Math.max(Math.max(1, b.minTick), Math.min(b.maxTick, t));
+    }
+    return t;
+  };
   $('tl').addEventListener('pointerdown', (e) => {
     const mk = e.target.closest?.('.jt__mk');
     if (mk) {
@@ -3459,13 +3642,13 @@ async function main() {
     tlDrag = e.pointerId;
     try { $('tl').setPointerCapture(e.pointerId); } catch { /* ignore */ }
     ghost(e.clientX);
-    const dragT = tickAtX(e.clientX);
+    const dragT = clampDragTick(tickAtX(e.clientX));
     if (hasBattle() && rewindTape.has(dragT)) scrubTo(dragT, { dragging: true });
   });
   $('tl').addEventListener('pointermove', (e) => {
     if (!e.target.closest?.('.jt__mk') || tlDrag != null) ghost(e.clientX); else ghost(null);
     if (tlDrag != null && hasBattle()) {
-      const dragT = tickAtX(e.clientX);
+      const dragT = clampDragTick(tickAtX(e.clientX));
       if (rewindTape.has(dragT)) {
         dragScrubTick = dragT;
         if (!dragScrubRaf) {
@@ -3480,68 +3663,100 @@ async function main() {
   $('tl').addEventListener('pointerup', (e) => {
     if (tlDrag == null) return;
     tlDrag = null;
+    if (dragScrubRaf) { cancelAnimationFrame(dragScrubRaf); dragScrubRaf = 0; }
     dragScrubTick = null;
     ghost(null);
-    jumpTo(tickAtX(e.clientX));
+    const rawT = tickAtX(e.clientX);
+    const b = rewindTape.bounds();
+    if (hasBattle() && b.count > 0 && (tapeEndTick != null || rawT <= (b.maxTick ?? 0))) {
+      scrubTo(clampDragTick(rawT), { dragging: false, settleVfx: true });
+      return;
+    }
+    jumpTo(rawT);
   });
-  $('tl').addEventListener('pointercancel', () => { tlDrag = null; dragScrubTick = null; ghost(null); });
+  $('tl').addEventListener('pointercancel', () => {
+    tlDrag = null;
+    if (dragScrubRaf) { cancelAnimationFrame(dragScrubRaf); dragScrubRaf = 0; }
+    dragScrubTick = null;
+    ghost(null);
+  });
   $('tl').addEventListener('pointerleave', () => { if (tlDrag == null) ghost(null); });
-  const scanTimelineMarkers = async () => {
-    const scanBtn = $('tl-scan');
-    if (!lastBattleSpec) { status('Start a battle once before scanning markers.', true); return; }
+  const prebakeBattleTape = async (spec, fieldMeta) => {
     const token = ++markerScanToken;
-    if (scanBtn) { scanBtn.disabled = true; scanBtn.textContent = 'Scanning…'; }
+    prebaking = true;
+    tapeEndTick = null;
+    setBakeBadge('Baking…');
     try {
       const loaded = await loadBrowserSim(seasonSim || undefined);
-      if (token !== markerScanToken) return;
-      const b = loaded.spec.createBattleFromSpec(lastBattleSpec, loaded.ds);
-      const maxScanTicks = Math.min(1800, Math.max(900, Math.ceil((lastBattleSpec.timeLimit || 60) * 30)));
-      scanningMarkers = true;
+      if (token !== markerScanToken) return false;
+      const b = loaded.spec.createBattleFromSpec(spec, loaded.ds);
+      const fieldId = fieldMeta?.fieldId || spec.fieldId || 'sandbox';
+      const maxBakeTicks = Math.min(5400, Math.max(900, Math.ceil((spec.timeLimit || 180) * TPS)));
+      activeBakeBattle = b;
+      activeBakeStackLog = [];
       try {
         for (const u of Array.isArray(b.allyUnits) ? b.allyUnits : []) {
           tlUnit({ id: u.id, kind: u.kind, defId: u.defId, uid: u.uid, ownerId: u.ownerId, summonerId: u.summonerId });
         }
-        while (!b.finished && (b.tickCount || 0) < maxScanTicks) {
-          if (token !== markerScanToken) return;
-          for (let step = 0; step < 20 && !b.finished && (b.tickCount || 0) < maxScanTicks; step++) {
+        const snap0 = b.snapshot();
+        const { t: gt0, ...rest0 } = snap0 || {};
+        const wire0 = { ...rest0, t: 'b.snap', fieldId, gt: Number.isFinite(gt0) ? gt0 : 0 };
+        rewindTape.recordSnap(wire0, cloneMeter(meterFromBattle(b, false, activeBakeStackLog)));
+        while (!b.finished && (b.tickCount || 0) < maxBakeTicks) {
+          if (token !== markerScanToken) return false;
+          for (let step = 0; step < 20 && !b.finished && (b.tickCount || 0) < maxBakeTicks; step++) {
             b.step();
             const tick = b.tickCount || 0;
+            const snap = b.snapshot();
+            const { t: gtRaw, ...rest } = snap || {};
+            const gt = Number.isFinite(gtRaw) ? gtRaw : tick / TPS;
+            const wireSnap = { ...rest, t: 'b.snap', fieldId, gt };
+            const evs = b.drainEvents?.() || [];
             if (tick > tl.far) tl.far = tick;
-            for (const ev of b.drainEvents?.() || []) {
-              if (!Array.isArray(ev)) continue;
-              if (ev[0] === 'spawn') {
-                tlUnit(ev[1]);
-                const u = tl.units.get(ev[1]?.id);
-                if (u?.cat === 'token') tlMark(u, 'appears', tick, tick);
-              } else if (ev[0] === 'skill' && ev[2]) {
-                const u = tl.units.get(ev[1]);
-                if (u) tlMark(u, 'skill', tick, tick);
+            if (evs.length) {
+              rewindTape.recordEvents({ t: 'b.ev', fieldId, gt, ev: evs });
+              for (const ev of evs) {
+                if (!Array.isArray(ev)) continue;
+                if (ev[0] === 'spawn') {
+                  tlUnit(ev[1]);
+                  const u = tl.units.get(ev[1]?.id);
+                  if (u?.cat === 'token') tlMark(u, 'appears', tick, tick);
+                } else if (ev[0] === 'skill' && ev[2]) {
+                  const u = tl.units.get(ev[1]);
+                  if (u) tlMark(u, 'skill', tick, tick);
+                }
               }
             }
+            const sampledMeter = (b.finished || tick % 15 === 0)
+              ? cloneMeter(meterFromBattle(b, b.finished, activeBakeStackLog))
+              : null;
+            rewindTape.recordSnap(wireSnap, sampledMeter);
           }
+          setBakeBadge(`Baking ${((b.tickCount || 0) / TPS).toFixed(1)} s…`);
+          renderControls();
           renderTl();
           await new Promise((r) => setTimeout(r, 0));
         }
+        if (token === markerScanToken) {
+          tapeEndTick = b.tickCount || rewindTape.bounds().maxTick || 0;
+          setBakeBadge(`Ready · ${(tapeEndTick / TPS).toFixed(1)} s`);
+          renderControls();
+          renderTl();
+        }
+        return true;
       } finally {
-        scanningMarkers = false;
-      }
-      if (token === markerScanToken) {
-        renderTl();
-        status(`Scanned markers deterministically (${allMarks().length} events up to ${(tl.far / 30).toFixed(1)} s).`);
+        if (activeBakeBattle === b) activeBakeBattle = null;
+        if (token === markerScanToken) prebaking = false;
       }
     } catch (err) {
-      status(`Marker scan failed: ${err?.message || err}`, true);
-    } finally {
-      if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = 'Scan Markers'; }
+      if (token === markerScanToken) {
+        prebaking = false;
+        setBakeBadge('');
+      }
+      console.warn('[sandbox] prebake', err);
+      return false;
     }
   };
-  if ($('tl-scan')) {
-    $('tl-scan').onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      scanTimelineMarkers();
-    };
-  }
   // ---- A-B timeline loop --------------------------------------------------------------------------------------------
   let loopA = null;
   let loopB = null;
@@ -3653,6 +3868,7 @@ async function main() {
     const e = board[i];
     if (!e) return false;
     for (const k of ['cast', 'infSp', 'infDur', 'infHp', 'retreat']) if (k in o) e[k] = k === 'cast' ? (o.cast === 'on' || o.cast === 'off' ? o.cast : null) : !!o[k];
+    if (inBattle()) invalidateFutureTape(battleTick() ?? 0);
     return true;
   };
   sb.bench = () => bench.map((u) => (u ? u.chessId : null));
@@ -3675,9 +3891,10 @@ async function main() {
   sb.step = stepFrames;
   sb.tick = battleTick;
   sb.goTo = goTo;
-  sb.rewind = (t) => scrubTo(Math.max(0, Math.round(Number(t) || 0)));
+  sb.rewind = (t, opts) => scrubTo(Math.max(0, Math.round(Number(t) || 0)), opts);
   sb.rewindBounds = () => rewindTape.bounds();
-  sb.scanMarkers = scanTimelineMarkers;
+  sb.scanMarkers = () => prebakePromise || Promise.resolve();
+  sb.prebaking = () => prebaking;
   /** (fork, dev) Toggle deterministic manual rendering for fixed-timestep capture. */
   sb.setManualRender = (on) => {
     manualCapture = !!on;

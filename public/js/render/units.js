@@ -1235,7 +1235,7 @@ export class UnitView {
       // no fallback diamond in between; a deploy clip it was playing goes on on the new model (an operator facing UP
       // redeployed: its Back model takes over from the Front model it lay down with)
       const swap = !!this.actor;
-      const instantSwap = swap || this._seekPhase != null || !!this.ctx.isFrozen?.();
+      const instantSwap = swap || this._seekPose != null || this._seekHint != null || this._seekPhase != null || !!this.ctx.isFrozen?.();
       const deployed = swap && this.alive ? this.actor.deployElapsed() : this._pendingDeployElapsed;
       this._pendingDeployElapsed = null;
       if (swap) this._dropActor();
@@ -1276,7 +1276,18 @@ export class UnitView {
           const d = this._skillFaceDur(false) + this._skillFaceDur(true);
           if (d > 0) this._faceHold = Math.max(this._faceHold, d);
         }
-        if (this._seekPhase != null && deployed == null) {
+        if (this._seekPose && deployed == null) {
+          this.actor.applyPose(this._seekPose);
+          this._seekPose = null;
+          this._seekHint = null;
+          this._seekPhase = null;
+          this._seekBase = null;
+        } else if (this._seekHint && deployed == null) {
+          this.actor.poseForTime(this._seekHint);
+          this._seekHint = null;
+          this._seekPhase = null;
+          this._seekBase = null;
+        } else if (this._seekPhase != null && deployed == null) {
           this.actor.resetForSeek(this._seekPhase, this._seekBase || this._baseFromAnim());
           this._seekPhase = null;
           this._seekBase = null;
@@ -2246,13 +2257,79 @@ export class UnitView {
     this._manifoldCombat = false;
     this.baseTint = 0xffffff;
     if (this.actor) {
+      this._seekPose = null;
+      this._seekHint = null;
       this._seekPhase = null;
       this._seekBase = null;
       this.actor.resetForSeek?.(phaseSec, initialBase);
     } else {
+      this._seekPose = null;
+      this._seekHint = null;
       this._seekPhase = phaseSec;
       this._seekBase = initialBase;
     }
+  }
+
+  /** (dev seek/rewind) Capture current Spine + orientation pose for zero-reset rewind restoration. */
+  capturePose() {
+    return {
+      actor: this.actor?.capturePose?.() || null,
+      dir: this.dir,
+      facing: this.facing,
+      visFacing: this.visFacing,
+      form: this.form || null,
+      alive: this.alive,
+      dieT: this.dieT,
+    };
+  }
+
+  /** (dev seek/rewind) Restore a previously captured Spine + orientation pose. */
+  applyPose(pose) {
+    if (!pose) return false;
+    const nextForm = pose.form || null;
+    if (nextForm !== (this.form || null)) {
+      this.form = nextForm;
+      if (this.info) this.info.form = nextForm;
+      const f = this._formSpec();
+      this.actor?.setForm?.(f ? f.roles : null);
+    }
+    if (Number.isFinite(pose.facing)) this.facing = pose.facing;
+    if (Number.isFinite(pose.visFacing)) this.visFacing = pose.visFacing;
+    if (Number.isFinite(pose.dieT)) this.dieT = pose.dieT;
+    if (pose.dir && pose.dir !== this.dir && !this.isEnemy) this.setDir(pose.dir);
+    this._seekHint = null;
+    this._seekPhase = null;
+    if (pose.actor) {
+      if (this.actor) {
+        this._seekPose = null;
+        this.actor.applyPose?.(pose.actor);
+      } else {
+        this._seekPose = pose.actor;
+      }
+    }
+    return true;
+  }
+
+  /** (dev seek/rewind) Apply reconstructed clip/phase hints for unplayed pre-baked ticks. */
+  poseForSeek(hint) {
+    if (!hint) return false;
+    const nextForm = hint.form || null;
+    if (nextForm !== (this.form || null)) {
+      this.form = nextForm;
+      if (this.info) this.info.form = nextForm;
+      const f = this._formSpec();
+      this.actor?.setForm?.(f ? f.roles : null);
+    }
+    this._seekPose = null;
+    if (this.actor) {
+      this._seekHint = null;
+      this._seekPhase = null;
+      this.actor.poseForTime?.(hint);
+    } else {
+      this._seekHint = hint;
+      this._seekPhase = Math.max(0, (Number(hint.gt) || 0) - (Number(hint.spawnTime) || 0));
+    }
+    return true;
   }
 
   /**

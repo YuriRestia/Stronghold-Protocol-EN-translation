@@ -2574,6 +2574,19 @@ export async function createFieldView(host, options = {}) {
     return interp.renderT;
   }
 
+  function syncSpineGpuDepth(id = frameNo) {
+    if (!spineGpu) return;
+    if (board3d && !board3d.lost) {
+      spineGpu.setSceneDepth(board3d.depthGeometry?.() || null);
+      const scr = app.renderer?.screen;
+      boardViewProj(cam, scr?.width || vp.width, scr?.height || vp.height, 0.5, cam.dist + 60, spineDepthVp);
+      spineGpu.setFrameDepth(spineDepthVp, id);
+    } else {
+      spineGpu.setSceneDepth(null);
+      spineGpu.setFrameDepth(null, id);
+    }
+  }
+
   let ofxStep = null;   // (fork) this frame's official-effects step (battle seconds), run after the models are posed
   function frameBody(now) {
     frameNo++;
@@ -2623,17 +2636,7 @@ export async function createFieldView(host, options = {}) {
           if (board3d.lost) onBoard3dLost();
           else board3d.render(cam, clock);
         }
-        if (spineGpu) {
-          if (board3d && !board3d.lost) {
-            spineGpu.setSceneDepth(board3d.depthGeometry?.() || null);
-            const scr = app.renderer?.screen;
-            boardViewProj(cam, scr?.width || vp.width, scr?.height || vp.height, 0.5, cam.dist + 60, spineDepthVp);
-            spineGpu.setFrameDepth(spineDepthVp, frameNo);
-          } else {
-            spineGpu.setSceneDepth(null);
-            spineGpu.setFrameDepth(null, frameNo);
-          }
-        }
+        syncSpineGpuDepth(frameNo);
         tiles.project(cam);
         updateBackdrop(clock);
       }
@@ -3805,6 +3808,8 @@ export async function createFieldView(host, options = {}) {
           }
         }
       }
+      if (!penHidden) for (const v of penViews.values()) v.update(0, cam, clock);
+      if (leader && !leaderHidden) leader.view.update(0, cam, clock);
       applyInspectVfxSpotlight();
       // While live combat is running at 60fps, let the active frame() ticker paint the update on next vsync
       // instead of synchronously double-rendering both WebGL contexts on every mousemove/zoom event.
@@ -3813,6 +3818,7 @@ export async function createFieldView(host, options = {}) {
         board3d.setFocus(camRect());
         board3d.render(cam, clock);
       }
+      syncSpineGpuDepth(++frameNo);
       if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
         try { app.stage.updateTransform(); } catch { /* ignore in headless stubs */ }
         drawInspectOverlays();
@@ -4477,14 +4483,90 @@ export async function createFieldView(host, options = {}) {
      * by LOCAL_LOOKAHEAD game s (at least ~2 frames) and runs at the battle's game speed. `{ on: false }` restores the
      * network settings.
      */
+    /** (dev seek/rewind) Snapshot every live UnitView's exact Spine track state so rewinding never resets clips. */
+    captureAnimPoses() {
+      if (destroyed || mode !== 'battle') return new Map();
+      const out = new Map();
+      for (const [id, v] of views) {
+        if (v instanceof UnitView && !v.destroyed) out.set(id, v.capturePose());
+      }
+      return out;
+    },
     /**
-     * (fork, dev) Jump immediately to a previously recorded snapshot (used by the sandbox timeline scrubber / rewind
-     * controls): clears transient FX, restores dead/unspawned units to match `snap`, and renders one pinned frame.
+     * (fork, dev) Jump immediately or scrub smoothly across recorded snapshots:
+     * - `incremental`: advance delta frames forward from the current canvas state with zero FX reset;
+     * - `lightSeek`: O(1) 1-frame scrub for locked 60 fps slider dragging (poses applied cleanly, no preroll loop);
+     * - default: deterministic bounded VFX preroll + final recorded pose lock so active FX settle without resetting clips.
      */
     seekSnapshot(snap, {
-      prevSnap = null, spawns = null, spawnTimes = null, prerollFrames = null, prerollEvents = null, seedEvents = null, clearFx = true,
+      prevSnap = null,
+      spawns = null,
+      spawnTimes = null,
+      prerollFrames = null,
+      prerollEvents = null,
+      seedEvents = null,
+      animPoses = null,
+      poseHints = null,
+      lightSeek = false,
+      incremental = false,
+      clearFx = true,
     } = {}) {
       if (destroyed || mode !== 'battle' || !snap || !Number.isFinite(snap.gt)) return false;
+      if (Array.isArray(spawns)) {
+        for (const info of spawns) {
+          if (info && info.id != null && !infos.has(info.id)) applyInfo(info);
+        }
+      }
+      const steps = lightSeek
+        ? [snap]
+        : (Array.isArray(prerollFrames) && prerollFrames.length
+          ? prerollFrames.map((f) => (f?.snap ? f.snap : f)).filter((s) => s && Number.isFinite(s.gt))
+          : [snap]);
+      if (!steps.length) return false;
+      const evList = Array.isArray(prerollEvents) ? prerollEvents : [];
+      if (incremental) {
+        let evIdx = 0;
+        let simNow = Number.isFinite(interp.lastNow) ? interp.lastNow * 1000 : performance.now();
+        let prevGt = Number.isFinite(interp.newestT) ? interp.newestT : (steps[0].gt - 1 / 30);
+        lastNow = simNow;
+        interp.rate = Math.max(0.1, interp.rate || 1);
+        seeking = true;
+        try {
+          for (let i = 0; i < steps.length; i++) {
+            const curSnap = steps[i];
+            if (curSnap.gt > (Number.isFinite(interp.newestT) ? interp.newestT : -Infinity) + 1e-6) {
+              const gdt = Math.max(1e-4, curSnap.gt - prevGt);
+              simNow += Math.max(1, (gdt / Math.max(0.1, interp.rate || 1)) * 1000);
+              interp.push(curSnap, simNow / 1000);
+            }
+            prevGt = curSnap.gt;
+            while (evIdx < evList.length && (evList[evIdx]?.gt ?? 0) <= curSnap.gt + 1e-6) {
+              const rec = evList[evIdx++];
+              const list = Array.isArray(rec?.ev) ? rec.ev : null;
+              if (!list || !list.length) continue;
+              for (const e of list) {
+                if (Array.isArray(e) && e[0] === 'spawn' && e[1]?.id != null) {
+                  const info = applyInfo(e[1]);
+                  if (info && views.get(info.id)?._unknown) dropView(info.id);
+                }
+              }
+              interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
+            }
+            seekSkipDraw = (i < steps.length - 1);
+            manualTargetT = curSnap.gt;
+            frameBody(simNow);
+          }
+        } finally {
+          seeking = false;
+          seekSkipDraw = false;
+          manualTargetT = null;
+          lastNow = performance.now();
+        }
+        if (typeof app.render === 'function') app.render();
+        else app.renderer?.render?.(app.stage);
+        return true;
+      }
+
       presentation.reset();
       gone.clear();
       consumedIds.clear();
@@ -4499,15 +4581,6 @@ export async function createFieldView(host, options = {}) {
         wiring.clear();
         camShake.stop();
       }
-      if (Array.isArray(spawns)) {
-        for (const info of spawns) {
-          if (info && info.id != null && !infos.has(info.id)) applyInfo(info);
-        }
-      }
-      const steps = Array.isArray(prerollFrames) && prerollFrames.length
-        ? prerollFrames.map((f) => (f?.snap ? f.snap : f)).filter((s) => s && Number.isFinite(s.gt))
-        : [snap];
-      if (!steps.length) return false;
       const startSnap = steps[0];
       const nextSnap = steps.length > 1 ? steps[1] : null;
       const movingAtStart = new Set();
@@ -4555,11 +4628,30 @@ export async function createFieldView(host, options = {}) {
         if (spawnTimes && typeof spawnTimes === 'object') return spawnTimes[id] ?? 0;
         return 0;
       };
-      for (const [id, v] of views) {
-        const phase = Math.max(0, startSnap.gt - timeOf(id));
-        v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+      const applyTargetPoses = (fallbackSnap) => {
+        for (const [id, v] of views) {
+          if (!(v instanceof UnitView) || v.destroyed) continue;
+          const recPose = animPoses?.get?.(id) || null;
+          if (recPose) {
+            v.applyPose?.(recPose);
+          } else {
+            const hint = poseHints?.get?.(id) || null;
+            if (hint) {
+              v.poseForSeek?.(hint);
+            } else if (lightSeek) {
+              const phase = Math.max(0, (fallbackSnap?.gt || 0) - timeOf(id));
+              v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+            }
+          }
+          if (v.actor) v.update(0, cam, clock);
+        }
+      };
+      if (!lightSeek) {
+        for (const [id, v] of views) {
+          const phase = Math.max(0, startSnap.gt - timeOf(id));
+          v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+        }
       }
-      const evList = Array.isArray(prerollEvents) ? prerollEvents : [];
       let evIdx = 0;
       let simNow = performance.now();
       let prevGt = startSnap.gt;
@@ -4597,10 +4689,10 @@ export async function createFieldView(host, options = {}) {
             }
             interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
           }
-          seekSkipDraw = (i < steps.length - 1);
+          seekSkipDraw = lightSeek || (i < steps.length - 1);
           manualTargetT = curSnap.gt;
           frameBody(simNow);
-          if (i === 0) {
+          if (!lightSeek && i === 0) {
             for (const [id, v] of views) {
               if (seededNew.has(id)) continue;
               const phase = Math.max(0, curSnap.gt - timeOf(id));
@@ -4609,6 +4701,7 @@ export async function createFieldView(host, options = {}) {
             }
           }
         }
+        if (lightSeek || animPoses?.size) applyTargetPoses(steps[steps.length - 1]);
       } finally {
         seeking = false;
         seekSkipDraw = false;

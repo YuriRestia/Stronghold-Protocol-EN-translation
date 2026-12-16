@@ -1326,8 +1326,9 @@ button.sb-hchip:disabled { opacity: 0.55; cursor: default; }
   gap: 6px;
   flex-wrap: wrap;
 }
-.sbp.is-dragging-op {
-  opacity: 0.28;
+body.is-dragging-op .sbp,
+body.is-dragging-op #panel {
+  opacity: 0.14;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
@@ -1642,23 +1643,20 @@ button.sb-hchip:disabled { opacity: 0.55; cursor: default; }
   align-items: center;
   gap: 8px;
 }
-.jt__scan {
+.jt__baked {
+  position: absolute;
+  left: 0;
+  bottom: 6px;
+  height: 4px;
+  width: 0;
+  border-radius: 2px;
+  background: rgba(78, 216, 175, 0.34);
+  pointer-events: none;
+}
+.jt__bake {
   margin-left: auto;
-  min-height: 20px;
-  padding: 1px 8px;
-  font: 600 10.5px/1.2 var(--font-cjk);
+  font: 600 10.5px/1.2 var(--font-mono);
   color: var(--mint-400);
-  background: rgba(15, 22, 19, 0.92);
-  border: 1px solid var(--line-2);
-  cursor: pointer;
-}
-.jt__scan:hover:not(:disabled) {
-  border-color: var(--mint-500);
-  background: var(--mint-a20);
-}
-.jt__scan:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 /* ---- Remote Server Replay Pull & Manager ----------------------------------------------- */

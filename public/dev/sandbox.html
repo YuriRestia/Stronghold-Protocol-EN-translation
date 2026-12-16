@@ -147,7 +147,7 @@
     .sbc__add:hover { border-color: var(--mint-500); }
     .sb-row > button { align-self: end; }
     /* Piece plates over the field */
-    #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 12; }
+    #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 19; }
     /* Slim Bottom Bar */
     .sb-bar { position: fixed; bottom: 0; left: var(--sb-left-w, 0px); right: var(--sb-right-w, 0px); border-left: 0; border-right: 0; border-bottom: 0; box-shadow: none; z-index: 15; }
     .sb-bar.is-floating { position: fixed; bottom: 10px; left: 50%; right: auto; transform: translateX(-50%); width: auto; max-width: calc(100vw - 20px); border: 1px solid var(--mint-500); box-shadow: 0 14px 36px rgba(0,0,0,.72); z-index: 22; resize: horizontal; }
@@ -768,9 +768,9 @@
             <button id="loop-clear" type="button" disabled title="Clear A–B loop">Clear</button>
             <span class="jt__lbl" id="loop-readout"></span>
           </div>
-          <div class="jt__line" id="tl" title="Click or drag to jump there"><div class="jt__track"></div><div class="jt__loop" id="tl-loop" hidden><span class="jt__loop-pin jt__loop-a" id="tl-loop-a">A</span><span class="jt__loop-pin jt__loop-b" id="tl-loop-b">B</span></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
+          <div class="jt__line" id="tl" title="Click or drag to scrub to any second"><div class="jt__track"></div><div class="jt__baked" id="tl-baked"></div><div class="jt__loop" id="tl-loop" hidden><span class="jt__loop-pin jt__loop-a" id="tl-loop-a">A</span><span class="jt__loop-pin jt__loop-b" id="tl-loop-b">B</span></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
           <div class="jt__ax" id="tl-ax"></div>
-          <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small><button id="tl-scan" type="button" class="jt__scan" title="Deterministically pre-scan up to 60 s to populate all ally skill and summon markers upfront">Scan Markers</button></summary><div class="jt__units" id="tl-units"></div></details>
+          <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small><span id="tl-bake" class="jt__bake"></span></summary><div class="jt__units" id="tl-units"></div></details>
         </div>
         <div class="sb-row3" id="cam-row" hidden><button id="cam-L" type="button">My side</button><button id="cam-ALL" type="button" aria-pressed="true">Whole field</button><button id="cam-R" type="button">Partner's side</button></div>
       </div>
