@@ -1,0 +1,186 @@
+name: Botbench matrix
+
+# Manual sharded benchmark sweep for bot comparisons without stressing local hardware.
+# Runs only on workflow_dispatch; keeps Fish's 5001-5300 holdout clean when started at >= 10001.
+on:
+  workflow_dispatch:
+    inputs:
+      bots:
+        description: 'Comma-separated bot strategy IDs (e.g. evobot,prts)'
+        required: true
+        default: 'evobot,prts'
+        type: string
+      config:
+        description: 'botbench --configs value (e.g. coop4:ABYSS or solo:ABYSS,coop4:ABYSS)'
+        required: true
+        default: 'coop4:ABYSS'
+        type: string
+      shards:
+        description: 'Number of shards per bot (1-8)'
+        required: true
+        default: '4'
+        type: string
+      seeds_per_shard:
+        description: 'Seeds per shard (1-100)'
+        required: true
+        default: '16'
+        type: string
+      seed_start:
+        description: 'First seed (default 10001 leaves 5001-5300 holdout untouched)'
+        required: true
+        default: '10001'
+        type: string
+
+concurrency:
+  group: botbench-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      bots: ${{ steps.build.outputs.bots }}
+    steps:
+      - name: Validate inputs and build shard matrix
+        id: build
+        env:
+          BOTS: ${{ inputs.bots }}
+          CONFIG: ${{ inputs.config }}
+          SHARDS: ${{ inputs.shards }}
+          SEEDS_PER_SHARD: ${{ inputs.seeds_per_shard }}
+          SEED_START: ${{ inputs.seed_start }}
+        run: |
+          node -e '
+            const bots = String(process.env.BOTS || "").split(",").map(s => s.trim()).filter(Boolean);
+            if (!bots.length || bots.some(b => !/^[a-zA-Z0-9_-]+$/.test(b))) {
+              throw new Error("Invalid bots list");
+            }
+            const cfg = String(process.env.CONFIG || "").trim();
+            if (!/^[a-zA-Z0-9:,_-]+$/.test(cfg)) throw new Error("Invalid config");
+            const shards = Math.max(1, Math.min(8, Math.trunc(Number(process.env.SHARDS) || 4)));
+            const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 16)));
+            const s0 = Math.max(1, Math.trunc(Number(process.env.SEED_START) || 10001));
+            const include = [];
+            for (const bot of bots) {
+              for (let i = 0; i < shards; i++) {
+                include.push({ bot, shard: i, seed_start: s0 + i * per, seeds: per, config: cfg });
+              }
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            const fs = require("node:fs");
+            fs.appendFileSync(out, `matrix=${JSON.stringify({ include })}\n`);
+            fs.appendFileSync(out, `bots=${bots.join(",")}\n`);
+          '
+
+  bench:
+    name: ${{ matrix.bot }} s${{ matrix.shard }} (${{ matrix.config }})
+    needs: [plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run botbench shard
+        env:
+          BOT: ${{ matrix.bot }}
+          SHARD: ${{ matrix.shard }}
+          CONFIG: ${{ matrix.config }}
+          SEEDS: ${{ matrix.seeds }}
+          SEED_START: ${{ matrix.seed_start }}
+        run: |
+          set -euo pipefail
+          mkdir -p bench-out
+          node tools/botbench.mjs \
+            --configs "$CONFIG" \
+            --bot "$BOT" \
+            --seeds "$SEEDS" \
+            --seed "$SEED_START" \
+            --jobs 2 \
+            --quiet \
+            --json "bench-out/shard-${BOT}-${SHARD}.json"
+
+      - name: Upload shard JSON
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shard-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/shard-${{ matrix.bot }}-${{ matrix.shard }}.json
+          retention-days: 3
+
+  summarize:
+    name: summarize comparison
+    needs: [plan, bench]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: shard-*
+          path: shards
+          merge-multiple: true
+
+      - name: Merge shards and compare bots
+        env:
+          BOTS: ${{ needs.plan.outputs.bots }}
+        run: |
+          set -euo pipefail
+          mkdir -p merged
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const bots = String(process.env.BOTS || "").split(",").filter(Boolean);
+            const files = fs.readdirSync("shards").filter(f => f.endsWith(".json")).sort();
+            const mergedPaths = [];
+            for (const bot of bots) {
+              const mine = files.filter(f => f.startsWith(`shard-${bot}-`));
+              const rows = [];
+              for (const f of mine) {
+                const parsed = JSON.parse(fs.readFileSync(path.join("shards", f), "utf8"));
+                rows.push(...parsed);
+              }
+              rows.sort((a, b) => a.config.localeCompare(b.config) || a.seed - b.seed);
+              const out = `merged/${bot}.json`;
+              fs.writeFileSync(out, JSON.stringify(rows));
+              mergedPaths.push(out);
+            }
+            console.log(mergedPaths.join(" "));
+          ' > merged_list.txt
+          read -r -a FILES < merged_list.txt
+          node tools/botbench.mjs --compare "${FILES[@]}" > summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat summary.md
+
+      - name: Upload merged benchmark results
+        uses: actions/upload-artifact@v7
+        with:
+          name: botbench-summary-${{ github.run_number }}
+          path: |
+            merged/*.json
+            summary.md
+          retention-days: 7

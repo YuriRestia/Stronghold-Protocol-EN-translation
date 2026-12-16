@@ -255,7 +255,12 @@ async function runOne(cfg, seed) {
   rec.victory = !!(summary && summary.victory);
   rec.roundsPassed = summary ? summary.roundsPassed : 0;
   rec.hidden = !!(summary && summary.hiddenReached);
+  rec.hiddenWin = !!(summary && summary.hiddenCleared);
   rec.bossRound = m.gd.bossRound;
+  const bossRow = rec.rounds.find((row) => row.round === m.gd.bossRound);
+  rec.r14Layers = bossRow
+    ? Object.values(bossRow.players || {}).reduce((sum, p) => sum + (p.layers || 0), 0)
+    : null;
   const alive = m.order.filter((p) => p.alive);
   rec.lpLeft = rec.victory && m.teamLp != null ? m.teamLp : alive.reduce((s, p) => s + Math.max(0, p.lpAtFinal ?? p.lp), 0);
   rec.players = (summary && summary.players ? summary.players : []).map((p) => ({ pid: p.playerId, band: p.bandId, rounds: p.roundsPassed, merges: p.stats.merges, spent: p.stats.gold }));
@@ -307,6 +312,15 @@ function stats(records) {
   const merges = records.flatMap((r) => r.players.map((p) => p.merges));
   const bountyLeaks = records.reduce((s, r) => s + r.rounds.reduce((t, row) => t + Object.values(row.players).reduce((u, p) => u + (p.bountyLeaks || 0), 0), 0), 0);
   const leaksAll = records.reduce((s, r) => s + r.rounds.reduce((t, row) => t + Object.values(row.players).reduce((u, p) => u + (p.leaks || 0), 0), 0), 0);
+  const hiddenWins = records.filter((r) => {
+    if (r.hiddenWin != null) return !!r.hiddenWin;
+    return !!(r.victory && r.hidden && r.roundsPassed > r.bossRound);
+  }).length;
+  const r14LayersList = records.map((r) => {
+    if (r.r14Layers != null) return r.r14Layers;
+    const row = (r.rounds || []).find((x) => x.round === r.bossRound);
+    return row ? Object.values(row.players || {}).reduce((sum, p) => sum + (p.layers || 0), 0) : null;
+  }).filter((v) => v != null);
   return {
     n: records.length,
     wins: records.filter((r) => r.victory).length,
@@ -315,6 +329,8 @@ function stats(records) {
     // alive when the Final Assault began: rounds passed ≥ boss round − 1 (results.js: a lost Final Assault = bossRound − 1)
     reachedBoss: records.filter((r) => r.roundsPassed >= r.bossRound - 1).length,
     hidden: records.filter((r) => r.hidden).length,
+    hiddenWins,
+    r14Layers: r14LayersList.length ? avg(r14LayersList) : null,
     lost: avg(lostPerPrep),
     refreshes: economy.length ? avg(economy.map(p => p.refreshes)) : null,
     merges: avg(merges),
@@ -349,12 +365,15 @@ function compare(runs, names) {
   const f1 = (x) => x.toFixed(1);
   const f2 = (x) => x.toFixed(2);
   const four = (a, f = f1) => a.map(f).join(' / ');
-  console.log('\n| config | run | matches | wins | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
-  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  console.log('\n| config | run | matches | wins | HC unlock | HC win | boss layers | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const c of cfgs) runs.forEach((rs, i) => {
     const s = stats(rs.filter((r) => r.config === c));
     if (!s.n) return;
-    console.log(`| ${c} | ${names[i]} | ${s.n} | ${s.wins} (${Math.round((100 * s.wins) / s.n)} %) | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${s.reachedBoss} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
+    const hcUnlPct = Math.round((100 * s.hidden) / s.n);
+    const hcWinPct = Math.round((100 * s.hiddenWins) / s.n);
+    const bossL = s.r14Layers == null ? 'n/a' : s.r14Layers.toFixed(0);
+    console.log(`| ${c} | ${names[i]} | ${s.n} | ${s.wins} (${Math.round((100 * s.wins) / s.n)} %) | ${s.hidden} (${hcUnlPct} %) | ${s.hiddenWins} (${hcWinPct} %) | ${bossL} | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${s.reachedBoss} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
   });
   console.log('\n| config | run | shop level R4/7/10/13 | board value R4/7/10/13 | Σ bond tiers | activated layers | elites deployed |');
   console.log('|---|---|---|---|---|---|---|');
