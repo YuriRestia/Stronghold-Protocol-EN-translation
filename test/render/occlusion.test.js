@@ -122,6 +122,14 @@ describe('depth keys', () => {
     assert.ok(allyOnTileZ < floorAtFeetZ, `ally ndcZ (${allyOnTileZ}) should sit slightly in front of its own tile center (${floorAtFeetZ})`);
     assert.ok(Math.abs(unitPlaneNdcZ(cam, 4, 10, 0, 0, 0.5, cam.dist + 60) - projectNdcZ(4, 10, 0)) < 1e-6);
   });
+
+  test('3D board depth test is scoped strictly to pen enemies (inPen) so bench/board props never clip units', () => {
+    const unitsSrc = readFileSync(path.join(ROOT, 'public/js/render/units.js'), 'utf8');
+    const appSrc = readFileSync(path.join(ROOT, 'public/js/render/app.js'), 'utf8');
+    assert.match(unitsSrc, /this\.ctx\.unitDepthZ\s*&&\s*this\.info\?\.inPen\s*&&\s*this\.lift\s*<=\s*0/);
+    assert.match(appSrc, /function setPenList[\s\S]*?inPen:\s*true/);
+    assert.doesNotMatch(appSrc, /function setLeader[\s\S]*?inPen:\s*true/);
+  });
 });
 
 describe('standing on raised tiles', () => {

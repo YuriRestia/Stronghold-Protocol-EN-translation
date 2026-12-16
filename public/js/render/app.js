@@ -164,7 +164,7 @@ import { PluginFxPlayer } from './vfx/pluginPlayer.js';
 import { resolveOfficialFx } from './vfx/tier.js';
 import { createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
 import { NoteLayer } from './fx/notes.js';
-import { createDragController, pieceTile, dragStandTile } from './drag.js';
+import { createDragController, pieceTile, tileSlot, dragStandTile } from './drag.js';
 import { backdropTextures, shadowTexture, refreshTierChips, refreshDownLabels, silhouetteTexture } from './textures.js';
 import { TILE_H, TIER_COLORS, COLORS } from './style.js';
 import { loadBoardArt } from './boardArt.js';
@@ -633,6 +633,7 @@ export async function createFieldView(host, options = {}) {
   let canPlaceFn = null;
   let editable = false;
   let dragState = null;       // { uid, key, view, from, home: {x,y,z} }
+  let extDrag = null;         // { key, view, target, legal, canDrop }
   const pending = new Map();  // key → { t, home } dropped pieces awaiting the server
   const held = new Map();     // uid → world { x, y, z }: prep pieces pinned to a tile by the direction step (holdPiece)
   let hoverUnit = null;
@@ -1522,6 +1523,7 @@ export async function createFieldView(host, options = {}) {
   function enterPrepMode() {
     mode = 'prep';
     held.clear();
+    clearExternalDrag();
     cancelReplay();
     clearViews();
     warmer.clear();   // (fork) the battle's readied models go with it (render/warm.js)
@@ -1562,7 +1564,7 @@ export async function createFieldView(host, options = {}) {
       const rec = data.enemy(f.enemyKey);
       const rank = rec?.rank;
       const info = {
-        id: 'e:' + f.key, kind: 'enemy', side: 'enemy', defId: f.enemyKey, enemyKey: f.enemyKey, preview: true, name: rec?.name || f.enemyKey,
+        id: 'e:' + f.key, kind: 'enemy', side: 'enemy', defId: f.enemyKey, enemyKey: f.enemyKey, preview: true, inPen: true, name: rec?.name || f.enemyKey,
         tier: f.boss || rank === 'BOSS' ? 3 : f.elite || rank === 'ELITE' ? 2 : 1, golden: false,
         spine: rec?.spine || f.enemyKey, avatar: rec?.iconId || rec?.avatar || f.enemyKey,
         x: f.x, y: f.y, facing: -1, maxHp: 1, boss: !!f.boss, motion: f.fly ? 'FLY' : undefined,
@@ -1773,41 +1775,48 @@ export async function createFieldView(host, options = {}) {
     drawHighlight(legalTiles(p.piece), 'legal', 'legal');
   }
 
-  function moveDragVisual(p) {
-    if (!dragState) return;
-    const v = dragState.view;
-    const item = v instanceof ItemView;
-    // a unit over a legal drop target — the tile under the pointer, on the board or the bench (render/drag.js
-    // dragStandTile) — stands on it, lifted, as in the official deploy drag (the owner's recording of 2026-10-09): the
-    // world point the drop tween goes to (boardWorld, the prep field transform applied), set at once, no tween
-    const stand = item ? null : dragStandTile(p);
+  function positionDraggedView(v, target, legal, x, y, item = false) {
+    const stand = item ? null : dragStandTile({ target, legal });
     if (stand) {
       const w = boardWorld(stand.row, stand.col, stand.bench);
       v.x = w.x; v.y = w.y; v.z = w.z;
     } else {
-      // otherwise held under the pointer (the player still sees what they carry): a unit with its drawn (lifted) feet
-      // DRAG_HOLD_TILES of its own px per tile below it (the scale at the pointer's ground, refined once at the feet), an
-      // item plate centred on it
-      const g = cam.unproject(p.x, p.y, 0);
+      const g = cam.unproject(x, y, 0);
       const hold = item ? 0 : DRAG_HOLD_TILES;
       const s0 = g ? cam.scaleAt(g.x, g.y, 0) : cam.scale;
-      const t = pickTile(cam, p.x, p.y + hold * s0, heightAt, tiles.levels);
+      const t = pickTile(cam, x, y + hold * s0, heightAt, tiles.levels);
       const z = t ? heightAt(t.row, t.col) : 0;
       const up = item ? z : z + (v.lift || 0) + (v.hover || 0);
-      let w = cam.unproject(p.x, p.y + hold * s0, up);
-      if (w && hold) w = cam.unproject(p.x, p.y + hold * cam.scaleAt(w.x, w.y, up), up) || w;
+      let w = cam.unproject(x, y + hold * s0, up);
+      if (w && hold) w = cam.unproject(x, y + hold * cam.scaleAt(w.x, w.y, up), up) || w;
       if (w) {
         v.x = Math.max(-1, Math.min(21, w.x));
         v.y = Math.max(-1, Math.min(19, w.y));
         v.z = z;
       }
     }
-    // the drop target (p.target, highlighted) is the tile under the pointer
-    if (p.target && p.target.area !== 'temp') {
-      const r = p.target.area === 'board' ? p.target.row : GEO.HAND_ROW;
-      const c = p.target.area === 'board' ? p.target.col : p.target.idx;
-      drawHighlight([[r, c]], p.legal ? 'target' : 'illegal', 'dragTarget');
+    if (target && target.area !== 'temp') {
+      const r = target.area === 'board' ? target.row : GEO.HAND_ROW;
+      const c = target.area === 'board' ? target.col : target.idx;
+      drawHighlight([[r, c]], legal ? 'target' : 'illegal', 'dragTarget');
     } else clearHl('dragTarget');
+  }
+
+  function clearExternalDrag() {
+    if (!extDrag) return;
+    dropView(extDrag.key);
+    clearHl('dragTarget');
+    clearHl('legal');
+    extDrag = null;
+  }
+
+  function moveDragVisual(p) {
+    if (!dragState) return;
+    const v = dragState.view;
+    // a unit over a legal drop target — the tile under the pointer, on the board or the bench (render/drag.js
+    // dragStandTile) — stands on it, lifted, as in the official deploy drag (the owner's recording of 2026-10-09): the
+    // world point the drop tween goes to (boardWorld, the prep field transform applied), set at once, no tween
+    positionDraggedView(v, p.target, p.legal, p.x, p.y, v instanceof ItemView);
   }
 
   function dropDragVisual(p) {
@@ -1981,6 +1990,7 @@ export async function createFieldView(host, options = {}) {
     presentation.reset();
     drag.reset();
     endDragVisual(false);
+    clearExternalDrag();
     cancelReplay();  // the round start's replay is a prep-board thing: none of it reaches a battle (or a scouted board)
     clearViews();
     if (prepPieces.length) promoBase = prepPieces;
@@ -4761,6 +4771,53 @@ export async function createFieldView(host, options = {}) {
       v.setDir(prepXf.dirToDisp(dir.toUpperCase()));
       return true;
     },
+    /** (fork) Spawn a lifted UnitView from an external UI drag (sandbox Operator Palette). */
+    startExternalDrag(pc, options = {}) {
+      if (destroyed || mode !== 'prep' || !pc) return null;
+      clearExternalDrag();
+      const info = pieceInfo(pc, 'hand');
+      if (pc.skin && !info.skin) info.skin = pc.skin;
+      const key = '__extDrag';
+      const v = new UnitView(ctx, { ...info, id: key, uid: pc.uid ?? -99999, x: 5, y: 10, facing: 1, maxHp: 1 }, { prep: true });
+      v.lift = 0.3;
+      v.fadeIn = 1;
+      v._seekPhase = 0;
+      views.set(key, v);
+      drawHighlight(Array.isArray(options.legalTilesList) ? options.legalTilesList : [], 'legal', 'legal');
+      extDrag = {
+        key,
+        view: v,
+        target: null,
+        legal: false,
+        canDrop: typeof options.canDrop === 'function' ? options.canDrop : null,
+      };
+      const updatePos = (cx, cy) => {
+        if (!extDrag || extDrag.view !== v || v.destroyed || !Number.isFinite(cx) || !Number.isFinite(cy)) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = cx - rect.left;
+        const y = cy - rect.top;
+        const tile = pickBoardTile(x, y);
+        const rawTarget = tile ? tileSlot(tile) : null;
+        const target = rawTarget && rawTarget.area !== 'temp' ? rawTarget : null;
+        const legal = !!target && (extDrag.canDrop ? !!extDrag.canDrop(target) : true);
+        extDrag.target = target;
+        extDrag.legal = legal;
+        positionDraggedView(v, target, legal, x, y, false);
+      };
+      if (Number.isFinite(options.clientX) && Number.isFinite(options.clientY)) {
+        updatePos(options.clientX, options.clientY);
+      }
+      return {
+        move(cx, cy) { updatePos(cx, cy); },
+        end() {
+          const res = extDrag && extDrag.view === v
+            ? { target: extDrag.target, legal: extDrag.legal }
+            : { target: null, legal: false };
+          if (extDrag?.view === v) clearExternalDrag();
+          return res;
+        },
+      };
+    },
     setSettings(s) {
       if (!s || typeof s !== 'object') return;
       const q = settings.quality;
@@ -4811,6 +4868,7 @@ export async function createFieldView(host, options = {}) {
       clearTimeout(recover.timer);
       cancelReplay();
       drag.reset();
+      clearExternalDrag();
       for (const k of [...views.keys()]) dropView(k);
       clearPen();
       holdScene(false); // no scene any more: the quiet budget may free the skeletons (lobby / room / result)

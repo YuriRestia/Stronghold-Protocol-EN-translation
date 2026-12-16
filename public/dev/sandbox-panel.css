@@ -1326,15 +1326,10 @@ button.sb-hchip:disabled { opacity: 0.55; cursor: default; }
   gap: 6px;
   flex-wrap: wrap;
 }
-.sb-pal-ghost {
-  position: fixed;
-  transform: translate(-50%, -50%);
-  z-index: 60;
+.sbp.is-dragging-op {
+  opacity: 0.28;
   pointer-events: none;
-  padding: 4px;
-  background: rgba(11, 16, 14, 0.92);
-  border: 1px solid var(--mint-500);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+  transition: opacity 120ms ease;
 }
 
 /* ---- Deploy 1-Line Row, Wave Spawn Thumbnails, Unite Switcher & Banner --------------- */

@@ -2379,7 +2379,7 @@ export class UnitView {
     this.root.zIndex = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, this._planeDepth());
     const spineGpuRec = this.actor?.spine?.__gpu;
     if (spineGpuRec) {
-      spineGpuRec.depthZ = (this.ctx.unitDepthZ && this.lift <= 0)
+      spineGpuRec.depthZ = (this.ctx.unitDepthZ && this.info?.inPen && this.lift <= 0)
         ? this.ctx.unitDepthZ(this.x + this.gx, this.y + this.gy, this.z + this.hover, this._planeDepth())
         : null;
     }

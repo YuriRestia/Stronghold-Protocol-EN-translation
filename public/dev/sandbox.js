@@ -1923,35 +1923,68 @@ async function main() {
     const resolved = resolvePalettePick(entry?.pick);
     if (!resolved) return null;
     const { pick: p, isDiy } = resolved;
+    const previewUnit = createUnitFromPick(p, isDiy);
+    const previewUid = -99999;
+    const previewChess = data.lookup('chess', previewUnit.chessId);
+    const pc = {
+      uid: previewUid,
+      kind: 'chess',
+      id: previewUnit.chessId,
+      golden: !!previewChess?.isGolden,
+      tier: previewChess?.tier ?? 1,
+      skin: previewUnit.skin || null,
+      ...(previewUnit.diy ? { diy: previewUnit.diy } : null),
+    };
+    if (previewUnit.skin) skinByUid.set(previewUid, previewUnit.skin);
+    const occupied = new Set(board.map((x) => `${x.row},${x.col}`));
     const legalList = [];
     for (const [k] of tiles) {
-      if (!allows(p.rec, k)) continue;
+      if (occupied.has(k) || !allows(p.rec, k)) continue;
       const [r, c] = k.split(',').map(Number);
       legalList.push([r, c]);
     }
-    try { view.highlightTiles(legalList, { group: 'palDrag', color: 0x4ed8af, fill: 0.28, line: 0.9 }); } catch { /* ignore */ }
-    const ghost = document.createElement('div');
-    ghost.className = 'sb-pal-ghost';
-    ghost.textContent = `${nameOf(p.rec)}${isDiy ? ` · T${p.rec?.tier ?? paletteCustomTier}` : ''}${paletteForm === '1' ? ' (Elite)' : ''}`;
-    ghost.style.left = `${startEv.clientX}px`;
-    ghost.style.top = `${startEv.clientY}px`;
-    document.body.append(ghost);
+    for (let i = 0; i < BENCH; i++) {
+      if (!bench[i]) legalList.push([GEO.HAND_ROW, i]);
+    }
+    const canDrop = (target) => {
+      if (!target) return false;
+      if (target.area === 'hand') {
+        return Number.isInteger(target.idx) && target.idx >= 0 && target.idx < BENCH && (!bench[target.idx] || freeBenchSlot() >= 0);
+      }
+      if (target.area === 'board') {
+        const key = `${target.row},${target.col}`;
+        return allows(p.rec, key) && !board.some((x) => x.row === target.row && x.col === target.col);
+      }
+      return false;
+    };
+    const ext = typeof view.startExternalDrag === 'function'
+      ? view.startExternalDrag(pc, { clientX: startEv.clientX, clientY: startEv.clientY, canDrop, legalTilesList: legalList })
+      : null;
+    const sbpEl = document.querySelector('.sbp');
+    sbpEl?.classList.add('is-dragging-op');
     return {
       move(mv) {
-        ghost.style.left = `${mv.clientX}px`;
-        ghost.style.top = `${mv.clientY}px`;
+        ext?.move(mv.clientX, mv.clientY);
       },
       end(upEv, cancelled) {
-        ghost.remove();
-        try { view.highlightTiles([], { group: 'palDrag' }); } catch { /* ignore */ }
+        sbpEl?.classList.remove('is-dragging-op');
+        skinByUid.delete(previewUid);
+        const res = ext ? ext.end() : null;
         if (cancelled) return;
         const dropOnUi = document.elementFromPoint(upEv.clientX, upEv.clientY)?.closest?.('.sbp, #panel, #right-dock, #bar');
         if (dropOnUi) return;
-        const rect = $('field').getBoundingClientRect();
-        const hit = view.debug?.pick?.groundTile?.(upEv.clientX - rect.left, upEv.clientY - rect.top);
-        if (!hit || !Number.isInteger(hit.row) || !Number.isInteger(hit.col)) return;
-        if (hit.row === GEO.HAND_ROW && hit.col >= 0 && hit.col < BENCH) {
-          const slotIdx = !bench[hit.col] ? hit.col : freeBenchSlot();
+        let target = res?.target || null;
+        if (!target) {
+          const rect = $('field').getBoundingClientRect();
+          const hit = view.debug?.pick?.groundTile?.(upEv.clientX - rect.left, upEv.clientY - rect.top);
+          if (hit && Number.isInteger(hit.row) && Number.isInteger(hit.col)) {
+            if (hit.row === GEO.HAND_ROW && hit.col >= 0 && hit.col < BENCH) target = { area: 'hand', idx: hit.col };
+            else target = { area: 'board', row: hit.row, col: hit.col };
+          }
+        }
+        if (!target) return;
+        if (target.area === 'hand') {
+          const slotIdx = !bench[target.idx] ? target.idx : freeBenchSlot();
           if (slotIdx < 0) { status('Bench is full.', true); return; }
           const u = createUnitFromPick(p, isDiy);
           bench[slotIdx] = u;
@@ -1963,24 +1996,24 @@ async function main() {
           status(`${nameOf(p.rec)} placed on bench slot ${slotIdx + 1}.`);
           return;
         }
-        if (!allows(p.rec, `${hit.row},${hit.col}`)) {
-          status(`${nameOf(p.rec)} cannot deploy on tile (${hit.row}, ${hit.col}).`, true);
+        if (!allows(p.rec, `${target.row},${target.col}`)) {
+          status(`${nameOf(p.rec)} cannot deploy on tile (${target.row}, ${target.col}).`, true);
           return;
         }
-        if (board.some((x) => x.row === hit.row && x.col === hit.col)) {
-          status(`Tile (${hit.row}, ${hit.col}) is occupied.`, true);
+        if (board.some((x) => x.row === target.row && x.col === target.col)) {
+          status(`Tile (${target.row}, ${target.col}) is occupied.`, true);
           return;
         }
         const u = createUnitFromPick(p, isDiy);
-        u.row = hit.row;
-        u.col = hit.col;
+        u.row = target.row;
+        u.col = target.col;
         board.push(u);
         ui.unit = uidOf(u);
         rightDismissed = false;
         rightTab = 'unit';
         changed();
         syncOpPalette();
-        openFacing(uidOf(u), { area: 'board', row: hit.row, col: hit.col });
+        openFacing(uidOf(u), { area: 'board', row: target.row, col: target.col });
       },
     };
   };
