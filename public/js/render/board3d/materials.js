@@ -335,8 +335,9 @@ export function smogMaterial(THREE, tex, focus) {
  * both the normal keyword set and the cutout set). A map without the keyword is not sampled (MT_Syracuse_metro_floor).
  * `direct` / `indirect` — gains of the key light and of the lightmap (1 = the scene's
  * own values). `range` — the display-space light a lightmap texel of 1.0 stands for when scene.json has no
- * lightRange. Not drawn: the realtime shadow map of the units (_ShadowStrength scales only that one), the
- * vertex-colour blend.
+ * lightRange. Not drawn: the realtime shadow map of the units (_ShadowStrength scales only that one).
+ * The vertex-colour sand blend is drawn (sceneMaterial, SCENE_VBLEND): it looked like it covered every patterned tile
+ * only because the extractor read the colour channel as 0 / 255 (fixed in scenes.py unit_colors, scene version 5).
  * [ASSUMED] (inferred, not read from the client):
  *   - `ambient` — the light of a mesh without a lightmap page;
  *   - SCENE_LM_V1 — a scene extracted before scene.json `lightEncoding` stores (L_linear / 8)^(1/2.2) per channel; the
@@ -347,9 +348,6 @@ export function smogMaterial(THREE, tex, focus) {
  *   - reflection probes — one cubemap per scene, chosen at the board's anchor: the baked cubemap of the
  *     ReflectionProbe whose box holds the board (act2autochess_m01 / m03, at the probe's intensity), else the
  *     scene's default reflection; a renderer outside that box and the blend at its edge are not reproduced;
- *   - the vertex-colour blend is left out on the reading that it is a tile buried in sand
- *     (mix(albedo, _BlendColor, smoothstep(colour.r) · _BlendStrength) in the program) which the client uncovers at
- *     run time by a rule not found yet; drawn as written it covers every patterned tile of the field.
  *   - the emission map is an sRGB colour map, sampled with toDisplay like albedo: the client's gamma shader reads
  *     the stored bytes as display values. The colour is colors._EmissionColor (rgb); there is no second key;
  *   - the sum, including emission, is then clamped to 0–1 with the rest of the lighting. The client writes that
@@ -429,6 +427,13 @@ export function sceneMaterial(THREE, o, focus) {
   // The client's program samples _EmissionMap only in the _EMISSION variant. Unity's unset colour is black.
   const emis = hasKeyword(info, '_EMISSION') && !!o.emissionMap;
   const emisCol = emis ? colorOf(info, '_EmissionColor', [0, 0, 0, 1]) : [0, 0, 0, 1];
+  // The material's vertex-colour sand blend (_HG_VERTEX_COLOR_BLEND_ON, the Android program of
+  // Torappu/Scene/StandardRealtimeShadow): t = smoothstep(_BlendRangeCtrl.x, _BlendRangeCtrl.y, vertex colour.r) ×
+  // _BlendStrength (only when _BlendStrength > 0.01), then albedo = mix(texture, _BlendColor, t) × _Color, the bumped
+  // normal bent back to the mesh normal by t, smoothness = gloss × mix(_GlossMapScale, _GlossMapScale2, t). The sand
+  // maps' patterned tiles are partly buried this way. Needs a scene extracted at version 5 (scenes.py unit_colors).
+  const vblend = hasKeyword(info, '_HG_VERTEX_COLOR_BLEND_ON') && floatOf(info, '_BlendStrength', 0) > 0.01;
+  const blendCol = colorOf(info, '_BlendColor'), blendRange = colorOf(info, '_BlendRangeCtrl', [0, 1, 0, 0]);
   const uniforms = {
     uMap: { value: o.map || null }, uLm: { value: o.lightMap || null },
     uColor: { value: new THREE.Vector4(col[0], col[1], col[2], col[3]) },   // display values, like the texture's stored ones
@@ -441,6 +446,8 @@ export function sceneMaterial(THREE, o, focus) {
     uNormal: { value: pbs ? o.normalMap || null : null }, uGlossMap: { value: pbs ? o.glossMap || null : null },
     uEmissionMap: { value: emis ? o.emissionMap : null },
     uEmissionColor: { value: new THREE.Vector3(emisCol[0], emisCol[1], emisCol[2]) },
+    uBlendColor: { value: new THREE.Vector3(blendCol[0], blendCol[1], blendCol[2]) },
+    uBlend: { value: new THREE.Vector4(blendRange[0], blendRange[1], floatOf(info, '_BlendStrength', 0), floatOf(info, '_GlossMapScale2', 0)) },
     // _BumpScale, metallic, smoothness (the gloss map's scale with a map, else the material's own two values)
     uSurface: { value: new THREE.Vector3(floatOf(info, '_BumpScale', 1), floatOf(info, '_Metallic', 0), floatOf(info, o.glossMap ? '_GlossMapScale' : '_Glossiness', o.glossMap ? 1 : 0)) },
     ...focus,
@@ -450,13 +457,13 @@ export function sceneMaterial(THREE, o, focus) {
     defines: {
       ...(o.map ? { SCENE_MAP: 1 } : {}), ...(o.lightMap ? { SCENE_LM: 1 } : {}), ...(o.lightMap && !gamma ? { SCENE_LM_V1: 1 } : {}),
       ...(pbs ? { SCENE_PBS: 1 } : {}), ...(pbs && o.normalMap ? { SCENE_NORMAL: 1 } : {}), ...(pbs && o.glossMap ? { SCENE_GLOSS: 1 } : {}),
-      ...(emis ? { SCENE_EMIS: 1 } : {}),
+      ...(emis ? { SCENE_EMIS: 1 } : {}), ...(vblend ? { SCENE_VBLEND: 1 } : {}),
     },
     vertexShader: [
-      'attribute vec2 aLm;',
-      'varying vec2 vUv; varying vec2 vLm; varying vec3 vN; varying vec3 vWorld;',
+      'attribute vec2 aLm; attribute vec4 aColor;',
+      'varying vec2 vUv; varying vec2 vLm; varying vec3 vN; varying vec3 vWorld; varying float vBlendR;',
       'void main() {',
-      '  vUv = uv; vLm = aLm;',
+      '  vUv = uv; vLm = aLm; vBlendR = aColor.r;',
       '  vN = normalize(mat3(modelMatrix) * normal);',
       '  vec4 w = modelMatrix * vec4(position, 1.0);',
       '  vWorld = w.xyz;',
@@ -468,16 +475,24 @@ export function sceneMaterial(THREE, o, focus) {
       'uniform float uLmScale; uniform float uAmbient; uniform vec3 uLightDir; uniform vec3 uLightColor;',
       'uniform samplerCube uEnv; uniform float uEnvScale; uniform sampler2D uNormal; uniform sampler2D uGlossMap; uniform vec3 uSurface;',
       'uniform sampler2D uEmissionMap; uniform vec3 uEmissionColor;',
+      'uniform vec3 uBlendColor; uniform vec4 uBlend;',
       FOCUS_GLSL,
-      'varying vec2 vUv; varying vec2 vLm; varying vec3 vN; varying vec3 vWorld;',
+      'varying vec2 vUv; varying vec2 vLm; varying vec3 vN; varying vec3 vWorld; varying float vBlendR;',
       // linear light ↔ display values (sRGB): the inverses of the texture decode and of <colorspace_fragment>
       'vec3 toDisplay(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }',
       'vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }',
       'void main() {',
       '  vec4 a = uColor;',
+      '  float vb = 0.0;',
+      '  #ifdef SCENE_VBLEND',
+      '    vb = clamp((vBlendR - uBlend.x) / max(uBlend.y - uBlend.x, 1e-4), 0.0, 1.0);',
+      '    vb = vb * vb * (3.0 - 2.0 * vb) * uBlend.z;',
+      '  #endif',
       '  #ifdef SCENE_MAP',
       '    vec4 t = texture2D(uMap, vUv);',
-      '    a *= vec4(toDisplay(t.rgb), t.a);',
+      '    a *= vec4(mix(toDisplay(t.rgb), uBlendColor, vb), t.a);',
+      '  #else',
+      '    a.rgb *= mix(vec3(1.0), uBlendColor, vb);',
       '  #endif',
       '  if (a.a < uCutoff) discard;',
       '  vec3 light = vec3(uAmbient); float shade = 1.0;',
@@ -495,7 +510,7 @@ export function sceneMaterial(THREE, o, focus) {
       '    float metallic = uSurface.y, smoothness = uSurface.z;',
       '    #ifdef SCENE_GLOSS',
       '      vec4 mg = texture2D(uGlossMap, vUv);',
-      '      metallic = mg.r; smoothness = mg.a * uSurface.z;',
+      '      metallic = mg.r; smoothness = mg.a * mix(uSurface.z, uBlend.w, vb);',
       '    #endif',
       '    #ifdef SCENE_NORMAL',
       // [ASSUMED] tangent frame from the screen-space derivatives (scene.bin has no tangents): t along +u, b along +v
@@ -506,7 +521,8 @@ export function sceneMaterial(THREE, o, focus) {
       '      if (dot(tu, tu) > 0.0 && dot(bv, bv) > 0.0) {',
       '        vec3 nt = texture2D(uNormal, vUv).xyz * 2.0 - 1.0;',
       '        nt.xy *= uSurface.x;',
-      '        n = normalize(normalize(tu) * nt.x + normalize(bv) * nt.y + n * nt.z);',
+      '        vec3 nb = normalize(normalize(tu) * nt.x + normalize(bv) * nt.y + n * nt.z);',
+      '        n = normalize(mix(nb, n, vb));',
       '      }',
       '    #endif',
       '    float omr = 0.779083729 * (1.0 - metallic);',

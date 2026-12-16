@@ -228,21 +228,6 @@ export function shrinkGuard(prev, next, { allowShrink = false, prune = false } =
   return { dropped, write: dropped.length === 0 || !!allowShrink || !!prune };
 }
 
-const FX_INDEX_FILL = 'Fill the index from a client: python tools/local-extract/extract.py --only fx --fx-set used --fx-add-only --game <client>';
-
-/**
- * The operators of a plan that the local fx index does not list, e.g. an index extracted before they joined the roster.
- * buildPlan places their per-skill attack / hit banks by the filename letter instead of their modes, so a run on this
- * index can drop entries of a manifest built with a complete one, and retrying the downloads never brings them back.
- * @param {Map<string, unknown>|null} charModes from charModesFromIndex; null when there is no index at all (logged apart)
- * @param {string[]} unitIds the plan's audio.sfx.units keys (enemies and other non-operators are ignored)
- * @returns {string[]} sorted operator ids
- */
-export function fxIndexGaps(charModes, unitIds) {
-  if (!charModes) return [];
-  return unitIds.filter((id) => id.startsWith('char_') && !charModes.has(id)).sort();
-}
-
 /**
  * The one summary line for the leaves the plan had resolved but whose every alternative file is missing on disk
  * (resolveTemplate `droppedLeaves`). Each of them disappears from data/assets.json, so the client has no entry at all —
@@ -326,14 +311,79 @@ async function listFiles(dir, base = dir, out = []) {
   return out;
 }
 
+/** Drop empty SFX sub-entries whose leaf URLs were omitted for missing files on disk. */
+function tidySfxUnit(u) {
+  if (!u || typeof u !== 'object') return;
+  if (u.bornLangs && typeof u.bornLangs === 'object') {
+    for (const [lang, e] of Object.entries(u.bornLangs)) {
+      if (typeof e?.url !== 'string') delete u.bornLangs[lang];
+    }
+    if (!Object.keys(u.bornLangs).length) delete u.bornLangs;
+  }
+  if (u.skillLangs && typeof u.skillLangs === 'object') {
+    for (const [slot, langs] of Object.entries(u.skillLangs)) {
+      if (langs && typeof langs === 'object') {
+        for (const [lang, e] of Object.entries(langs)) {
+          if (typeof e?.url !== 'string') delete langs[lang];
+        }
+      }
+      if (!langs || !Object.keys(langs).length) delete u.skillLangs[slot];
+    }
+    if (!Object.keys(u.skillLangs).length) delete u.skillLangs;
+  }
+  if (u.fxSounds && typeof u.fxSounds === 'object') {
+    for (const [tag, e] of Object.entries(u.fxSounds)) {
+      if (!e || typeof e !== 'object') {
+        delete u.fxSounds[tag];
+        continue;
+      }
+      if (Array.isArray(e.also)) {
+        const also = e.also.filter((x) => typeof x?.url === 'string');
+        if (also.length) e.also = also;
+        else delete e.also;
+      }
+      if (typeof e.url !== 'string') {
+        if (Array.isArray(e.also) && e.also.length) {
+          const [lead, ...rest] = e.also;
+          e.url = lead.url;
+          if (lead.pool) e.pool = lead.pool;
+          else delete e.pool;
+          if (lead.after > 0) e.after = lead.after;
+          else delete e.after;
+          if (rest.length) e.also = rest;
+          else delete e.also;
+        } else if (typeof e.loop !== 'string' && !e.endLoop) {
+          delete u.fxSounds[tag];
+        }
+      }
+    }
+    if (!Object.keys(u.fxSounds).length) delete u.fxSounds;
+  }
+}
+
 /** Remove fields that only make sense next to a resolved spine. */
-function tidyManifest(m) {
+export function tidyManifest(m) {
   for (const e of Object.values(m.enemies || {})) if (!e.spine) delete e.spineAliasOf;
   for (const t of Object.values(m.tokens || {})) if (!t.spine) delete t.spineVariant;
   if (m.skillsById) {
     for (const [sid, iconId] of Object.entries(m.skillsById)) if (!m.skills?.[iconId]) delete m.skillsById[sid];
   }
   for (const c of Object.values(m.chars || {})) if (c.spine && !Object.keys(c.spine).length) delete c.spine;
+  for (const map of [m.audio?.sfx?.units, m.audio?.sfx?.outfits]) {
+    if (!map || typeof map !== 'object') continue;
+    for (const [id, u] of Object.entries(map)) {
+      tidySfxUnit(u);
+      if (u && typeof u === 'object' && !Object.keys(u).length) delete map[id];
+    }
+  }
+  if (m.audio?.sfx?.variants && typeof m.audio.sfx.variants === 'object') {
+    for (const [id, list] of Object.entries(m.audio.sfx.variants)) {
+      const kept = Array.isArray(list) ? list.filter((x) => typeof x?.url === 'string') : [];
+      if (kept.length) m.audio.sfx.variants[id] = kept;
+      else delete m.audio.sfx.variants[id];
+    }
+    if (!Object.keys(m.audio.sfx.variants).length) delete m.audio.sfx.variants;
+  }
   // (fork) an outfit or summon look none of whose art landed is no entry (the client then draws the default look)
   for (const group of ['chars', 'tokens']) {
     const g = m.outfits?.[group] || {};
@@ -459,6 +509,7 @@ async function main() {
     optionalVoice: opts.optionalVoice,
     lobbyVoice,
     extraEnemyIds: Object.keys(all.enemies),
+    eventSfxEnemyIds: Object.keys(all.enemies).filter((k) => all.enemies[k]?.fork === true),
     extraTokenIds: Object.keys(all.tokens),
     extraHandbook,
     localEnemySpines,
@@ -488,8 +539,6 @@ async function main() {
     `${Object.keys(plan.template.audio.voiceEn || {}).length} with EN, ` +
     `${Object.keys(plan.template.audio.voiceKr || {}).length} with KR, ` +
     `${Object.keys(plan.template.audio.voiceNative || {}).length} with an own-language dub)`);
-  const fxGaps = fxIndexGaps(charModes, Object.keys(plan.template.audio.sfx.units));
-  if (fxGaps.length) log(`[fx] ${fxGaps.length} operators are not in the local fx index (${fxGaps.slice(0, 8).join(', ')}${fxGaps.length > 8 ? ', …' : ''}): their skill attack slots stay on the filename letter, so the manifest can differ. ${FX_INDEX_FILL}`);
   if (opts.dryRun) {
     for (const n of plan.notes) log(`  note: ${n}`);
     return 0;
@@ -644,7 +693,6 @@ async function main() {
       : `ERROR: data/assets.json NOT written — it would lose ${guard.dropped.length} entries the current one has (their files are missing here):`);
     for (const k of guard.dropped) log(`  ${k}`);
     if (!guard.write) log('  re-run to retry the downloads (--refresh-index for the audio/model indexes), or pass --allow-shrink (or --prune) to write the smaller manifest');
-    if (!guard.write && fxGaps.length) log(`  ${fxGaps.length} operators are not in the local fx index, which changes the plan itself: re-running will not bring those entries back. ${FX_INDEX_FILL}`);
   }
   log(`manifest: ${MANIFEST}${guard.write ? '' : ' (kept)'} · report: ${REPORT} · ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   if (required.length) log(`ERROR: ${required.length} required assets missing: ${required.slice(0, 10).join(', ')}`);

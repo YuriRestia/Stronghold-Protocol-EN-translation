@@ -72,6 +72,26 @@ with tempfile.TemporaryDirectory() as d:
     assert.deepEqual(out[5], ['skinpack/a.ab']);
   });
 
+  test('(fork) hashed_twin / ab_path: a fixed bundle the 2026-12 client ships as <stem>.<hex>.ab is found by its plain name', () => {
+    const out = py(`import tempfile, pathlib
+with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d)
+    ab = d / 'Arknights_Data/StreamingAssets/AB/Windows'
+    hot = d / 'Arknights_Data/PersistentData/Bundles'
+    for f in [ab / '[uc]shaders.c32628.ab', ab / 'charpack/char_4152_morphs.43f207.ab', hot / 'charpack/char_4152_morphs.9a9a9a.ab',
+              ab / 'charpack/char_1_x.ab', ab / 'charpack/char_1_xy.0a0a0a.ab', ab / 'charpack/char_2_y.notes.ab']:
+        f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b'')
+    rel = lambda p: p.relative_to(d).as_posix() if p else None
+    print(json.dumps([rel(fx.hashed_twin(ab, '[uc]shaders.ab')), rel(fx.ab_path(ab, 'charpack/char_4152_morphs.ab')),
+                      rel(fx.ab_path(ab, 'charpack/char_1_x.ab')), rel(fx.hashed_twin(ab, 'charpack/char_2_y.ab')),
+                      fx.ab_path(ab, 'charpack/char_9_none.ab').exists()]))`);
+    assert.equal(out[0], 'Arknights_Data/StreamingAssets/AB/Windows/[uc]shaders.c32628.ab', '[uc] is no glob class');
+    assert.equal(out[1], 'Arknights_Data/PersistentData/Bundles/charpack/char_4152_morphs.9a9a9a.ab', 'the hot update wins, hashed too');
+    assert.equal(out[2], 'Arknights_Data/StreamingAssets/AB/Windows/charpack/char_1_x.ab', 'an exact name first, not char_1_xy\'s');
+    assert.equal(out[3], null, 'only a hex hash counts');
+    assert.equal(out[4], false, 'a bundle the client lacks stays missing');
+  });
+
   test('(fork) outfit_skin_id: a skinpack battle prefab names its outfit (index.json skins key); token looks do not', () => {
     const out = py(`print(json.dumps([fx.outfit_skin_id(p) for p in [
       'dyn/battle/prefabs/skins/character/char_1047_halo2/char_1047_halo2_striker#4.prefab',
@@ -101,9 +121,10 @@ with tempfile.TemporaryDirectory() as d:
     assert.deepEqual(out[1], { 'epoque#59': { common_char_birth_01: 'vvana_birth_01_epoque#59', horn_hit: 'horn_hit_epoque#59', gone: 'gone_epoque#59' } }, 'skinFx\'s old by-suffix view');
   });
 
-  test('f6: six significant digits, -0 → 0, integers stay, NaN / ±inf → null', () => {
+  test('f6 (= f32): the shortest decimal that reads back as the same float32, -0 → 0, integers stay, NaN / ±inf → null', () => {
+    // (fork, 2026-12-13) exact at the client's precision, no longer 6 significant digits (test/fx-extract-floats.test.js)
     const out = py(`print(json.dumps([fx.f6(x) for x in [1.0000004, -0.0, 3, 0.258819049, 1e-13, float('nan'), float('inf'), True, 2.0, 1234567.8]]))`);
-    assert.deepEqual(out, [1, 0, 3, 0.258819, 0, null, null, true, 2, 1234570]);
+    assert.deepEqual(out, [1.0000004, 0, 3, 0.25881904, 0, null, null, true, 2, 1234567.8]);
   });
 
   test('curve keys, MinMaxCurve modes, gradients, MinMaxGradient modes', () => {
@@ -122,7 +143,7 @@ print(json.dumps({'keys': fx.enc_keys(curve), 'mmc': [fx.enc_mmc(mmc(s)) for s i
     assert.deepEqual(out.mmc[1], { min: 0.5, max: 2 });
     assert.deepEqual(Object.keys(out.mmc[2]), ['scalar', 'curve']);
     assert.deepEqual(Object.keys(out.mmc[3]), ['scalar', 'minCurve', 'maxCurve']);
-    assert.deepEqual(out.grad, { mode: 'fixed', color: [[0, 1, 0, 0], [1, 0, 0, 1]], alpha: [[0, 1], [0.500008, 0.5], [1, 0]] });
+    assert.deepEqual(out.grad, { mode: 'fixed', color: [[0, 1, 0, 0], [1, 0, 0, 1]], alpha: [[0, 1], [0.5000076, 0.5], [1, 0]] });
     assert.deepEqual(out.mmg[0], [1, 1, 1, 1]);
     assert.deepEqual(out.mmg[1], { min: [0, 0, 0, 1], max: [1, 1, 1, 1] });
     assert.deepEqual(Object.keys(out.mmg[2]), ['gradient']);
@@ -162,10 +183,10 @@ print(json.dumps({'c': {str(k): v for k, v in c.items()}, 'd': {str(k): v for k,
     const spin = out.c['0'];
     assert.equal(spin.length, 2);
     assert.deepEqual(spin[0], [0, 0, 0, 0]);
-    assert.equal(spin[1][0], 10.0333);
+    assert.equal(spin[1][0], 10.033334);
     assert.equal(spin[1][1], -720);
     assert.ok(Math.abs(spin[1][2]) < 0.05, `the in-slope at the end is the cubic's derivative (≈ 0): ${spin[1][2]}`);
-    assert.deepEqual(out.c['1'], [[0, 1, 0, null], [10.0333, 5, null, 0]], 'a flat segment ending in a jump is stepped');
+    assert.deepEqual(out.c['1'], [[0, 1, 0, null], [10.033334, 5, null, 0]], 'a flat segment ending in a jump is stepped');
     assert.deepEqual(out.d['4'], [[0.5, 0, 0, 10], [0.6, 1, 10, 20], [0.7, 3, 20, 0]], 'dense samples become linear keys');
     assert.deepEqual(out.d['5'].map((k) => k[1]), [1, 1, 0]);
   });

@@ -156,11 +156,18 @@ because the last fx run had read only the shipped bundles.
    the outfits whose own effects the index lacks, or whose client effect bundle changed since the last fx run (the
    extractor's `.cache/fx/effects.json` against the client's files, hot update first), with the command above. It finds
    the client as setup.mjs does (`--game`, `SP_GAME_DIR`, the remembered one, the usual install folders on drives C–Z).
-5. The card art framing (`data/card-art-framing.json`, docs/design/client.md): a new full art shows unplaced on the
-   room, result and Grand Alliance cards until it is framed. `node tools/card-art-framing.mjs --check` lists the arts
-   with no entry (fetch-assets prints it at its end too, through `tools/assets/card-art-check.mjs`). For each, with `<name>` its file name without `.webp`:
-   `node tools/card-art-framing.mjs --register <scratch> --keep-registered --keep-stills --stills --only <name>` (the face
-   from its official portrait), `.venv-extract/Scripts/python.exe -I -B tools/local-extract/illust_framing.py . <CN AB
-   root> --out <scratch>/frames.json --only <name>` (the client prefab's box), then `node tools/card-art-framing.mjs
-   --official <scratch>/frames.json --only <name>` and `--reface <scratch>/frames.json --only <name>`. `--only` leaves
-   every other entry as it is. Dark Proton and Beneath the Bark were framed this way on 2026-11-27 (scores 0.908, 0.916).
+5. The card art framing (`data/card-art-framing.json`, docs/design/client.md): a new full art — a new outfit's, or a
+   new operator's own (`outfits.defaults`) — shows unplaced on the room, result and Grand Alliance cards until it is
+   framed. Run `node tools/card-art-framing.mjs --frame-new [--game <CN install>]` and commit the table with the art's
+   `data/assets.json`. It frames every art with no entry, leaving every other entry as it is: `--register <scratch>
+   --keep-registered --keep-stills --stills` (the face from its official portrait), then per art, with `<name>` its file
+   name without `.webp`, `.venv-extract/Scripts/python.exe -I -B tools/local-extract/illust_framing.py . <CN AB root>
+   --out <scratch>/frames.json --only <name>` (the client prefab's box), `--official <scratch>/frames.json --only <name>`
+   (the tall cards) and `--reface <scratch>/frames.json --only <name>` (a face matched wrongly). Without the client or
+   the extractor's Python it frames the wide cards only and exits 1. Dark Proton and Beneath the Bark were framed this
+   way on 2026-11-27 (scores 0.908, 0.916), 莫菲丝's own art on 2026-12-12 (0.951).
+   **Nothing unframed gets through** (the user, 2026-12-12: "I would like any new skin or artwork to go through that
+   pipeline"; 莫菲丝 came in with her operator from upstream, not through these steps, and her room card showed her ear
+   and hair bow): `node tools/card-art-framing.mjs --check` lists the arts with no entry; fetch-assets prints them at
+   its end, `npm run merge:generated` exits 1 on them after a merge, and `test/ui/card-art-framing.test.js` fails on
+   them in CI, from `data/assets.json` and the table alone (an art counts when the list names its portrait).

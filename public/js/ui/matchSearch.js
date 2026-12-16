@@ -13,47 +13,43 @@ import { t, tc, N_, getLang, langChain } from '../../../shared/i18n.js';
 import { newsEntry } from '../../../shared/news.js';
 import { RichText } from './gameComponents.js';
 
-/** The built-in announcement's id. Closing a banner remembers its id (`news.<id>`), so a new id shows again to everyone
- * who closed the earlier one ('news.0.3.4-1'); the live news names its own id. */
-export const UPDATE_NEWS_ID = '0.3.4-2';
+/** The built-in fallback announcement's id (matches APP_VERSION and shared/release-news.json). Closing a banner
+ * remembers its id (`news.<id>`), so a new id shows again to everyone; the server sends shared/release-news.json or a
+ * newer logs/news.json via `sys.news`. */
+export const UPDATE_NEWS_ID = '0.3.4-13';
 export const UPDATE_NEWS_PREF = `news.${UPDATE_NEWS_ID}`;
 
-/** The 0.3.4-2 announcement's emphasized lines (user wording and colours, 2026-11-12: the new line, then 0.3.4's), shown
- * above the points in the highlight style (msgids with the game's colour tags, ui/richText.js; sp.* are the fork's). */
+/** The 0.3.4-13 fallback announcement's emphasized lines (mirrors shared/release-news.json when offline or without git). */
 const UPDATE_HIGHLIGHTS = [
-  N_('离开的博士将<@sp.blood>永久退出</>，下一回合不再等待他们（断线不算离开）'), // en: "A Doctor who leaves is <@sp.blood>out for good</>, and the next round no longer waits for them (disconnecting is fine)"
-  N_('<@sp.leaf>冻河</>、<@sp.leaf>国度</>与<@sp.leaf>塔露拉</>加入自选编队，特效还原原作'), // en: "<@sp.leaf>Toska</>, <@sp.leaf>Territoriya</> and <@sp.leaf>Talulah</> join the Custom Squad, with original effects"
-  N_('全新干员调配'), // en: "New Operator Loadout"
-  N_('对局聊天'), // en: "Match chat"
-  N_('大同盟：最多 8 名博士，两个小队'), // en: "Grand Alliance: up to 8 Doctors in two squads"
-  N_('新增美国东部服务器'), // en: "New US East server"
+  N_('<@sp.leaf>原版 / 改动匹配分流</>：模拟方式上方新增「偏好：仅限原版 / 允许改动」，大同盟现也支持改动房间'),
+  N_('<@sp.leaf>挑战系统</>：完成本地挑战以获取卫戍认证'),
+  N_('<@sp.leaf>自定义房间改动与 SPA-CC</>：支持风险标签（可自动授予）、盟约模组、作弊及自选干员 <@sp.leaf>Z型模组</>'),
+  N_('新增<@sp.leaf>薇薇安娜</> V 型模组：与玛恩纳、耀骑士临光、锏同场时拥有专属联动与高额爆发'),
+  N_('<@ba.kw>AI 方案与更强机器人</>：可选 Evobot 等策略方案，并显示强度分'),
 ];
 
-/** The 0.3.4-2 announcement's points (msgids): what is new since the 0.3.4 release, then 0.3.4's four main points. */
+/** The 0.3.4-13 fallback announcement's points (mirrors shared/release-news.json). */
 const UPDATE_POINTS = [
-  N_('<@sp.leaf>房间界面加入聊天</>：座位下方显示聊天记录，每位博士的卡片上方弹出气泡'), // en: "<@sp.leaf>Chat in the room screen</>: a chat log under the seats and bubbles over each Doctor's card"
-  N_('带有起手动画的技能现在会先完整播放动画再生效，与官方游戏一致'), // en: "Skills with a start animation now play it in full before they take effect, as in the official game"
-  N_('每个技能都播放自己的官方音效，带专属战斗音效的时装现在也会使用它们'), // en: "Every skill plays its own official sounds, and outfits with their own battle sounds now use them"
-  N_('更多官方特效：技能标记、持续伤害的命中与持续光效显示在正确的单位上'), // en: "More official effects: skill marks, damage-over-time hits and lasting glows show on the right units"
-  N_('攻击慢的干员按自己的速度出手，攻击特效跟上攻击速度'), // en: "Slow attackers swing at their own speed, and attack effects keep pace with attack speed"
-  N_('<@sp.leaf>蕾缪安</>、<@sp.leaf>烛煌</>、<@sp.leaf>塔露拉</>与<@sp.leaf>水月</>的特效和音效与官方一致'), // en: "<@sp.leaf>Lemuen</>, <@sp.leaf>Blaze the Igniting Spark</>, <@sp.leaf>Talulah</> and <@sp.leaf>Mizuki</> look and sound as in the official game"
-  N_('新增个人头像'), // en: "Profile Icon added"
-  N_('<@sp.leaf>凛御银灰</> S3 使用官方特效，20 多名干员的攻击动作与特效对齐'), // en: "Official effects for <@sp.leaf>SilverAsh the Reignfrost</>'s S3, and attack animations that match their effects for over 20 operators"
-  N_('新增 7 套时装，包括<@sp.leaf>凛御银灰</>「雪覆伦城」与<@sp.leaf>薇薇安娜</>「还愿礼」'), // en: "7 new outfits, including <@sp.leaf>SilverAsh the Reignfrost</>'s Snowfall Over Londinium and <@sp.leaf>Viviana</>'s Votive Offering"
-  N_('<@ba.kw>人机更聪明</>：围绕一个主盟约构筑，针对最终攻势的领袖布阵，并选择对全队有利的策略'), // en: "<@ba.kw>Smarter bots</>: they build around one main Alliance, plan the Final Assault around its Leader and pick Strategies that help the whole team"
+  N_('大同盟默认创建为私密房间，对陌生人公开时可选择仅限原版或改动房间'),
+  N_('设置新增「进阶道具说明」（默认关闭）：为获取干员的道具补充调度等级与共享牌库规则'),
+  N_('Z型模组菜单改版：按干员内联展示完整富文本说明，关键词条支持直接悬停查看'),
+  N_('商店新增共享牌库查看按钮，机变阶段新增「查看阵地」切换'),
+  N_('早露 W 型模组改用官方「起飞」状态；修复森蚺 Z、赫拉格 Z 与傀影 Z 的若干效果'),
+  N_('修复敌人在被击倒瞬间挂上的状态效果残留在倒下单位上直到战斗结束的问题'),
+  N_('荒漠地图花纹地块与积沙融合；修复官方特效阻尼粒子速度与「敌方护甲」炮弹朝向'),
 ];
 
 /**
- * What the banner shows: the live news' entry for this page's language (its id, its lines as written, with the game's
- * colour tags), else the built-in announcement (msgids, translated here).
+ * What the banner shows: the live / committed news' entry for this page's language (its id, its lines as written, with
+ * the game's colour tags), else the built-in fallback announcement (msgids, translated here).
  * @param {ReturnType<typeof import('../../../shared/news.js').parseNews>} live
  * @param {string} [lang]
  */
 export function updateNewsView(live, lang = getLang()) {
   const entry = newsEntry(live, [lang, ...langChain(lang)]);
   if (entry) return { id: live.id, title: entry.title, highlights: entry.highlights, points: entry.points, rich: true };
-  // '0.3.4-2 更新' — en: "Update 0.3.4-2"; its lines carry colour tags, so they render as rich text like the live news
-  return { id: UPDATE_NEWS_ID, title: t('0.3.4-2 更新'), highlights: UPDATE_HIGHLIGHTS.map((h) => t(h)), points: UPDATE_POINTS.map((p) => t(p)), rich: true };
+  // '0.3.4-13 更新' — en: "Update 0.3.4-13"; its lines carry colour tags, so they render as rich text like the live news
+  return { id: UPDATE_NEWS_ID, title: t('0.3.4-13 更新'), highlights: UPDATE_HIGHLIGHTS.map((h) => t(h)), points: UPDATE_POINTS.map((p) => t(p)), rich: true };
 }
 
 /**
@@ -156,13 +152,18 @@ ${t('房间公开或搜寻队友后，不能再重刷本局。' /* en: "Once a r
   </button>`;
 }
 
-/** The host's big button while the switch is on: 搜寻队友 / 停止搜寻 (room.search), in the look of 开始模拟 (`Go`: room.js GoButton). */
-export function SearchButton({ room, facts, busy, online, run, Go }) {
+/**
+ * The host's big button while the switch is on: 搜寻队友 / 停止搜寻 (room.search), in the look of 开始模拟 (`Go`: room.js
+ * GoButton). `askKind(then)` shows the screen's OpenKindDialog (modsPref.js) and calls `then` with the answer.
+ */
+export function SearchButton({ room, facts, busy, online, run, askKind, Go }) {
   const on = !!room.searching;
-  const toggle = () => run('search', async () => {
-    await net.request('room.search', { on: !on });
-    if (on) toast(t('取消搜寻成功'), 'info');
+  // starting asks what the room promises strangers (vanilla or modded, Room.searchKind); stopping needs no answer
+  const send = (kind) => run('search', async () => {
+    await net.request('room.search', kind ? { on: true, kind } : { on: false });
+    if (!kind) toast(t('取消搜寻成功'), 'info');
   });
+  const toggle = () => { if (on) send(null); else askKind(send); };
   // (fork) before the search starts: rerolls stay off for this room from then on (server/lobby.js rerollLock)
   return html`<${Tooltip} text=${on ? null : facts.othersReady ? t('房间公开或搜寻队友后，不能再重刷本局。' /* en: "Once a room is public or uses Find Teammates, it has no stage setup reroll." */) : t('仍有博士未准备就绪')}>
     <${Go} label=${on ? t('停止搜寻') : t('搜寻队友')} icon=${on ? 'close' : 'search'} tone=${on ? 'stop' : null} loading=${busy === 'search'}

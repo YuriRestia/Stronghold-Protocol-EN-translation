@@ -2,7 +2,11 @@
 // 起飞), the blocked targets of a blocker, block release and the 隐匿 switch-off after a block ends.
 // Installed on Battle.prototype by server/sim/Battle.js (a method container: never instantiated; `this` is the battle).
 
-import { ROWS, COLS, BLOCK_RADIUS_SQ, STEALTH_RESTORE } from '../constants.js';
+import {
+  ROWS, COLS, BLOCK_RADIUS_SQ, STEALTH_RESTORE, BLOCK_MIN_DIST, BLOCKEE_MIN_DIST_SQ, BLOCKEE_CLOSE_DIST, BLOCKEE_CLOSE_WEIGHT,
+  BLOCK_SPREAD, BLOCK_MOVE_TIME,
+} from '../constants.js';
+import { hypot } from '../detmath.js';
 import { canTargetEnemy, stealthOffKey } from '../targeting.js';
 
 export class BattleBlocking {
@@ -21,10 +25,13 @@ export class BattleBlocking {
    * still finds every blocker.
    * Never blocked: an enemy holding 不可阻挡 (PRTS 异常效果 BLOCK_FREE 「无法阻挡/被阻挡，自动解除阻挡」) — the flag itself
    * (恐惧 / 诱导 carry it), 浮空, and 沉睡 (SLEEPING = 无法行动+无敌+不可阻挡: a sleeper takes no block slot, DESIGN §24.9);
-   * once it wakes it is blocked again only by a blocker with room.
+   * once it wakes it is blocked again only by a blocker with room. (fork) A sliding one (pushed or pulled,
+   * battle/displacement.js `e.shift`), stunned / frozen or not, only where its slide ends: one blocked on the way would
+   * slide on and end up held by a unit it has left behind.
    */
   _checkBlock(e) {
     if (e.blockedBy || e.hidden || !e.alive) return !!e.blockedBy;
+    if (e.shift) return false;
     const f = e.s.flags;
     if (f.unblockable || f.levitate || f.fear || f.sleep) return false;
     const r0 = Math.round(e.y), c0 = Math.round(e.x);
@@ -48,8 +55,63 @@ export class BattleBlocking {
     e.blockedBy = u;
     u.blocking.push(e);
     e.moving = false;
+    this._blockShift(e, u);
     if (this._hooks.blocked) this.emit('blocked', { blocker: u, enemy: e });
     return true;
+  }
+
+  /**
+   * Block shifting (GitHub #61), the official rule (constants.js BLOCK_MIN_DIST …: the client's BlockBalancer): enemy `e`,
+   * just blocked by `u`, nearer than BLOCK_MIN_DIST to `u`'s centre goes straight out to it; from the exact centre it has
+   * no way out and stays. One that would then stand on another enemy `u` blocks steps aside by BLOCK_SPREAD, at the same
+   * distance from `u`: to the left of the way it faces `u`, away from the others close by.
+   * Ours: a step aside onto a tile a ground enemy cannot pass, or onto high ground, is not taken (the official one does
+   * not look); a device (a crate) moves nobody — the official static blockers have offsets of their own, not read.
+   */
+  _blockShift(e, u) {
+    if (u.kind === 'device') return;
+    let dx = e.x - u.x, dy = e.y - u.y;
+    let d = hypot(dx, dy);
+    if (!(d > 1e-9)) return;
+    if (d < BLOCK_MIN_DIST) {
+      // (a hair inside: on the blocker's own tile, whichever side it stands on)
+      const r = BLOCK_MIN_DIST - 1e-6;
+      dx *= r / d; dy *= r / d; d = r;
+    }
+    const x = u.x + dx, y = u.y + dy;
+    const others = u.blocking.filter((o) => o !== e && o.alive);
+    const dist2 = (o) => (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y);
+    if (others.some((o) => dist2(o) < BLOCKEE_MIN_DIST_SQ)) {
+      let sx = 0, sy = 0;
+      for (const o of others) {
+        const l = Math.sqrt(dist2(o));
+        if (l * l < BLOCKEE_MIN_DIST_SQ) {
+          // on top of it: to the left of that enemy's way to the blocker
+          const ox = o.x - u.x, oy = o.y - u.y, ol = hypot(ox, oy);
+          if (ol > 1e-9) { sx += oy / ol; sy -= ox / ol; }
+        } else if (l < BLOCKEE_CLOSE_DIST) {
+          const k = (BLOCKEE_CLOSE_DIST - l) * BLOCKEE_CLOSE_WEIGHT / l;
+          sx += (x - o.x) * k; sy += (y - o.y) * k;
+        }
+      }
+      const s = hypot(sx, sy);
+      if (s > 1e-5) {
+        const tx = dx + sx / s * BLOCK_SPREAD, ty = dy + sy / s * BLOCK_SPREAD, t = hypot(tx, ty);
+        const ax = tx / t * d, ay = ty / t * d;
+        if (e.isFlying || this._blockShiftOk(u.x + ax, u.y + ay)) { dx = ax; dy = ay; }
+      }
+    }
+    const nx = u.x + dx, ny = u.y + dy;
+    if (hypot(nx - e.x, ny - e.y) < 1e-9) return;
+    e.x = nx; e.y = ny;
+    this._clampPos(e);
+    this.fx('displace', { x: e.x, y: e.y, id: e.id, dur: BLOCK_MOVE_TIME, keepFacing: true });
+  }
+
+  /** Can a block shift's step aside put a ground enemy at (x, y): a low tile ground units pass. */
+  _blockShiftOk(x, y) {
+    const r = Math.round(y), c = Math.round(x);
+    return this.grid.groundPassable(r, c) && this.grid.isLow(r, c);
   }
 
   /**

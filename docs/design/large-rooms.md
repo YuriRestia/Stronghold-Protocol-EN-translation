@@ -14,7 +14,8 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   host, two seats of different squads, either may be empty; `BAD_TARGET` inside one squad),
   `room.setLock { on, password? }` (the host; 4 letters A–Z), `room.join` / `room.spectate { password? }` (`ROOM_LOCKED`
   without it or with a wrong one, `RATE` after 6 wrong ones in a minute from a session), `rooms.watch { on }` →
-  `rooms.list { rooms: [{ code, host, seats, capacity, difficulty, squads, locked?, region? }] }` while watched,
+  `rooms.list { rooms: [{ code, host, seats, capacity, difficulty, squads, locked?, oneForAll?, modded?, region? }] }` while watched
+  (`seats` and `squads` count seats held for a group from another server as taken),
   `welcome.largeRooms`, `room.closed { reason: 'idle' }`, `m.public.players[].squad`, `m.public.draft.lanes` /
   `sp.lanes`.
 - **Humans only**: `room.addBot` and 「允许观战者接替 AI」 are refused. (2026-11-08) `room.search` is allowed, locked rooms
@@ -26,8 +27,8 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   so Join reaches a room on the other one, password and all), with filters for public (公开) and
   private (私密) rooms, and a button that creates one; a key joins from anywhere. (2026-11-08) 创建大同盟 first opens
   选择模拟协议, where the host picks the difficulty and 公开 / 私密 (with the 4-letter password), so no room is made only
-  to change its settings. In the room, a box beside the alliance key holds the host's 公开 | 私密 switch, which applies at
-  once: 私密 gives the room 4 random letters as its password, shown beside the switch in a field the host types into (4 letters save on Enter or leaving the field; Esc puts the old ones back).
+  to change its settings. In the room, a box beside the alliance key holds the host's access button, 公开 or 私密, which
+  opens both (the user, 2026-12-12, to keep the top bar on one row); a choice applies at once: 私密 gives the room 4 random letters as its password, shown beside the switch in a field the host types into (4 letters save on Enter or leaving the field; Esc puts the old ones back).
   Everyone else sees a read-only 公开 / 私密 label. It is not in 同盟设置, which keeps only the difficulty. The UI says private; the protocol keeps its `locked` / `room.setLock` names. Only the host gets that
   control and the password (the server puts it in the host's room.state alone; a new host gets it on migration). A private
   room still shows in the browser, marked, and joining or watching it — from the browser, by key or by invite link —
@@ -59,10 +60,14 @@ seats instead of 4. It is for humans only and is off unless the server sets `SP_
   on its own boss field, all fields drawing on one HP pool of base × players alive, and one team LP.
 - **Scaled rules**: the Hidden Core threshold × players ÷ 4 (rounded up); the leader fight's overtime drain × players ÷ 4
   (2 LP a second at 8).
-- **Absent players**: a disconnected player's board goes to the AI at once (`autoplay`) and back on reconnect. A player
+- **Absent players** (user, 2026-12-11): a disconnected player's board stays exactly as they left it, and their last
+  lineup fights every round. The AI plays a human's seat only after that player turned it on (暂离（AI 托管）, `g.autoplay`);
+  one turned on before a drop goes on through it. Nobody waits for them until they are back: not for their Ready (the
+  briefing and every prep) nor a One for All vote, and a draft turn of theirs takes at once what its timer would give
+  (`match/platform.js` `_absent`, `_allReady`, `_absentPick`; the same in a 4-seat room). A player
   who leaves, is removed for idling, or does not come back before the rejoin window ends is eliminated, as in every room
   type (user, 2026-11-11): a battle they were fighting plays out to its end in a browser, and from the next round on
-  nothing of theirs runs, no AI board, no prep, no battles. While the AI plays a dropped player's board, its prep and battles run in a browser — a squadmate's first (the host when the host is in that squad, else the lowest seat),
+  nothing of theirs runs, no AI board, no prep, no battles. A dropped player's battles, and the prep of a seat under AI 托管, run in a browser — a squadmate's first (the host when the host is in that squad, else the lowest seat),
   then anyone's in the room — never on the server: the match always runs with host-side bots' browser mode
   (`botExecution: 'host'`, `botBattles: 'host'`), whatever the server's settings say. With no browser at all a battle
   gets host-side bots' synthetic result. The executor's result is checked on bounds only; the maintainer accepts that a
@@ -93,7 +98,7 @@ secret and everyone plays the winner.
   draft screen with one 50 s clock (a single human: untimed). The page shows only the player's own card and 「已锁定的博士
   n / N」. All 40 strategies are votable, with no 队友已选; 本局禁用 marks stay; no skip. 确认选择 (`g.band`) locks the
   vote for good (`ALREADY` after it, for `g.bandFocus` too). The vote ends at once when no voter is left deciding: a
-  dropped seat (the AI plays it) is not waited for.
+  dropped seat is not waited for.
 - **Secret**: `m.public.draft = { mode: 'vote', voters, locked, order, picks: {}, turnDeadline, turnSeconds, untimed }`
   carries counts only; the player's own vote is `m.private.vote { bandId, locked }` (bandId once locked).
 - **The close**: a vote not locked counts the highlighted strategy (`g.bandFocus`), else a random one; a dropped seat votes

@@ -77,3 +77,10 @@ public/server-info.json
 public/dev/simcheck/data/
 # (fork) the Steam Knight slice's sounds and music, taken from the local client: this worktree's dev sandbox only
 public/dev/steam-knight-audio/
+
+# --- (fork) tools/compute.mjs: its outputs, lock and this machine's own jobs (compute/jobs/ is committed) ---
+compute/out/
+compute/local/
+compute/run.pid
+compute/run.log
+compute/STOP

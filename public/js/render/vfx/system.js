@@ -17,27 +17,20 @@
 // capped per tier (MAX_EFFECTS) and so is the sum of live particles (MAX_PARTICLES): past it, new one-shot effects are
 // skipped (loops and projectiles still start). A prefab not loaded yet starts when it arrives if that is within
 // LATE_START s (else a one-shot is dropped); the battle's units preload their effects at the prep → battle switch.
-// (fork) Crowd budget: the field view reports its animated units (setCrowd, render/app.js). Past CROWD_UNITS — a
-// Grand Alliance relay field, a big boss fight — a one-shot that repeats on the same unit within CROWD_MERGE_S plays
-// once (the first one stands for both: an Agile stack's fast hits on one target), and new one-shots stop at
-// CROWD_PARTICLES live particles instead of MAX_PARTICLES. Loops, projectiles and other important effects never wait.
+// (fork, 2026-12-13) No crowd budget: a crowded field (an 80-enemy relay) plays every hit up to the tier caps — the
+// budget that skipped one-shots past 60 units and 1,200 particles cost 0.1–0.2 ms a frame to lift once particles drew
+// on the GPU (docs/history/0.3.4.md §37.127).
 // Effects never touch the sim: they only read the views (render/vfx/wiring.js).
 
 import { FxLibrary } from './library.js';
 import { FxGL } from './gl.js';
 import { Effect } from './effect.js';
-import { FrameData, cameraBasis } from './geom.js';
+import { FrameData, cameraBasis, QUAD_STRIDE, MESH_STRIDE, STRIP_STRIDE } from './geom.js';
 import { mat4, mat4Mul } from './math.js';
 
 export const TIERS = Object.freeze(['off', 'lite', 'full']);
 export const MAX_EFFECTS = Object.freeze({ lite: 90, full: 220 });
 export const MAX_PARTICLES = Object.freeze({ lite: 2500, full: 6000 });
-/** (fork) Animated units on the field from which the crowd budget applies. */
-export const CROWD_UNITS = 60;
-/** (fork) Live particles past which a crowded field starts no new one-shot. */
-export const CROWD_PARTICLES = Object.freeze({ lite: 800, full: 1200 });
-/** (fork) Battle seconds in which a crowded field plays a one-shot only once per unit it lands on. */
-export const CROWD_MERGE_S = 0.1;
 /** Battle seconds a pending one-shot may start late (its prefab still loading) before it is dropped. */
 export const LATE_START = 0.6;
 /** Finished instances kept per prefab for reuse (at most; `_preloadCnt` sets the share of each). */
@@ -50,6 +43,8 @@ export const LOOP_TTL = 8;
 export const WARM_MS = 2;
 
 /** Unity battle frame → board frame (x + 10, y + 9, −z) as a column-major matrix. */
+/** (fork) An outfit twin's base key (`mudrok_buff_03_start_wild#10` → `mudrok_buff_03_start`), else the key. */
+const twinBase = (k) => String(k || '').replace(/_[a-z0-9]+#\d+$/, '');
 const U2B = (() => { const m = mat4(); m[10] = -1; m[12] = 10; m[13] = 9; return m; })();
 
 /**
@@ -92,8 +87,41 @@ function untested(mat) {
   return m;
 }
 
-/** Board heightfield triangles (tile tops + the walls of raised tiles) for the depth pre-pass. */
-export function heightfield(heightAt, rows = 19, cols = 21, bias = 0.02) {
+/**
+ * 5-face (top + 4 sides) board-space triangles for live opaque device boxes (crates) in the OfficialFx depth pre-pass.
+ * Opaque dynamic devices render on the 3D board canvas below Pixi, so adding their volumes lets ZTest LessEqual effects
+ * (such as ground snow) occlude cleanly behind standing crates until destroyed.
+ */
+export function deviceBoxTriangles(boxes, bias = 0) {
+  if (!Array.isArray(boxes) || !boxes.length) return new Float32Array(0);
+  const out = [];
+  const quad = (a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (const box of boxes) {
+    if (!box) continue;
+    const x = Number(box.x);
+    const y = Number(box.y);
+    const zBase = Number.isFinite(Number(box.z)) ? Number(box.z) : 0;
+    const size = Number(box.size);
+    const height = Number(box.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(size > 0) || !(height > 0)) continue;
+    const a = size / 2;
+    const z0 = zBase - bias;
+    const z1 = zBase + height - bias;
+    if (z1 <= z0) continue;
+    quad([x - a, y - a, z1], [x + a, y - a, z1], [x + a, y + a, z1], [x - a, y + a, z1]);
+    quad([x - a, y - a, z0], [x + a, y - a, z0], [x + a, y - a, z1], [x - a, y - a, z1]);
+    quad([x - a, y + a, z0], [x + a, y + a, z0], [x + a, y + a, z1], [x - a, y + a, z1]);
+    quad([x - a, y - a, z0], [x - a, y + a, z0], [x - a, y + a, z1], [x - a, y - a, z1]);
+    quad([x + a, y - a, z0], [x + a, y + a, z0], [x + a, y + a, z1], [x + a, y - a, z1]);
+  }
+  return new Float32Array(out);
+}
+
+/**
+ * Board heightfield triangles (tile tops, raised-tile walls, and optional live opaque device boxes)
+ * for the OfficialFx depth pre-pass fallback when no 3D board scene mesh is active.
+ */
+export function heightfield(heightAt, rows = 19, cols = 21, bias = 0.02, boxes = null) {
   const out = [];
   const h = (r, c) => (r < 0 || c < 0 || r >= rows || c >= cols ? 0 : Math.max(0, Number(heightAt(r, c)) || 0));
   const quad = (a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
@@ -110,7 +138,12 @@ export function heightfield(heightAt, rows = 19, cols = 21, bias = 0.02) {
       else quad([c + 0.5, r - 0.5, zn], [c + 0.5, r + 0.5, zn], [c + 0.5, r + 0.5, z], [c + 0.5, r - 0.5, z]);
     }
   }
-  return new Float32Array(out);
+  const boxTris = deviceBoxTriangles(boxes, bias);
+  if (!boxTris.length) return new Float32Array(out);
+  const merged = new Float32Array(out.length + boxTris.length);
+  merged.set(out, 0);
+  merged.set(boxTris, out.length);
+  return merged;
 }
 
 /**
@@ -131,6 +164,308 @@ function byUnityOrder(a, b) {
   return (a.layer - b.layer) || (a.order - b.order) || (a.queue - b.queue) || (b.dist - a.dist) || (a.seq - b.seq);
 }
 
+const RAW_FLOATS = 20;
+const RECENT_FX_WINDOW_S = 2.5;
+const RECENT_FX_CAP = 96;
+
+/** Project a Unity battle-frame point `(ux, uy, uz)` to canvas CSS px `{ x, y, s }`. */
+export function projectUnity(cam, ux, uy, uz, out = { x: 0, y: 0, s: 1, depth: 1 }) {
+  const bx = ux + 10;
+  const by = uy + 9;
+  const bz = -uz;
+  if (typeof cam.project === 'function') return cam.project(bx, by, bz, out);
+  const t = (cam.tilt || 30) * Math.PI / 180;
+  const sn = Math.sin(t);
+  const cs = Math.cos(t);
+  const P = cam.position();
+  const vx = bx - P.x;
+  const vy = by - P.y;
+  const vz = bz - P.z;
+  let depth = vy * sn - vz * cs;
+  if (!(depth > 0.05)) depth = 0.05;
+  const up = vy * cs + vz * sn;
+  const k = (cam.scale || 1) * (cam.dist || 1) / depth;
+  out.x = (cam.cx || 0) + vx * k;
+  out.y = (cam.cy || 0) - up * k;
+  out.s = k;
+  out.depth = depth;
+  return out;
+}
+
+/** Readable blend mode label from a compiled material pass state. */
+export function describeBlend(state) {
+  if (!state) return null;
+  if (state.dst === 1) return 'Additive';
+  if (state.src === 5 && state.dst === 10) return 'AlphaBlend';
+  if (state.src === 1 && state.dst === 10) return 'PremulAlpha';
+  if (state.src === 2) return 'Multiply';
+  return `${state.src}/${state.dst}`;
+}
+
+/** Infer semantic role when spawn metadata did not specify one. */
+export function inferFxRole(key, def, owner, fallback = 'cast') {
+  const k = String(key || '').toLowerCase();
+  if (owner && !owner.info && owner.id === 'fx:point') return 'tile';
+  if (/_hit|_burst|_explode|_impact|_slash|_dmg|_boom/.test(k)) return 'hit';
+  if (/_bullet|_arrow|_trail|_proj|_missile|_line|_beam/.test(k) || def?.proj || def?.body) return 'projectile';
+  if (/_buff|_shield|_status/.test(k)) return 'buff';
+  if (/_aura|_range|_halo|_ring/.test(k)) return 'aura';
+  if (/_tile_|_area|_zone|_ground|_floor/.test(k)) return 'tile';
+  return fallback || 'cast';
+}
+
+/** Build inspector node summaries for an Effect instance. */
+export function describeEffectNodes(fx, lib) {
+  const def = fx.def;
+  const nodes = [];
+  for (let i = 0; i < def.n; i++) {
+    const r = def.psr[i] || def.mesh[i] || def.skinned[i] || def.trail[i] || def.line[i] || null;
+    let part = null;
+    if (def.psr[i]) {
+      part = def.psr[i].mode === 'none' && def.ps[i]?.trail ? 'trailmod' : 'ps';
+    } else if (def.mesh[i]) {
+      part = 'mesh';
+    } else if (def.skinned[i]) {
+      part = 'skinned';
+    } else if (def.trail[i]) {
+      part = 'trail';
+    } else if (def.line[i]) {
+      part = 'line';
+    }
+    let mi = null;
+    if (r && Array.isArray(r.mats)) {
+      if (part === 'trailmod') mi = r.mats[1] ?? r.mats.find((x) => x != null) ?? null;
+      else mi = r.mats.find((x) => x != null) ?? null;
+    }
+    const mat = mi != null ? def.material(mi, fx.lite) : null;
+    const mt = mat?.textures?.find((t) => t.name === '_MainTex') || mat?.textures?.[0] || null;
+    const mainTexKey = mt?.key || null;
+    let mainTexUrl = null;
+    if (mainTexKey && lib) {
+      const entry = lib.groups?.['fx/tex']?.[mainTexKey];
+      if (entry && typeof entry === 'object') {
+        mainTexUrl = (fx.lite && typeof entry.half === 'string' ? entry.half : entry.path) || null;
+      } else if (typeof lib.url === 'function') {
+        mainTexUrl = lib.url('fx/tex', mainTexKey);
+      }
+    }
+    nodes.push({
+      index: i,
+      parent: def.parent[i],
+      name: def.nodes[i]?.name || `node_${i}`,
+      active: fx.started ? !!fx.hier[i] : !!fx.act[i],
+      muted: fx.mutedNodes.has(i),
+      solo: fx.soloNodes.has(i),
+      part,
+      layer: r ? r.layer : 0,
+      order: r ? r.order : 0,
+      queue: mat ? mat.queue : null,
+      blend: describeBlend(mat?.state),
+      shader: mat ? mat.shader : null,
+      shaderFamily: mat ? mat.family : null,
+      fallbackShader: mat ? !!mat.fallback : false,
+      particles: fx.sys[i] ? fx.sys[i].count : 0,
+      mainTexKey,
+      mainTexUrl,
+    });
+  }
+  return nodes;
+}
+
+/** Local bounding box [minX, minY, minZ, maxX, maxY, maxZ] cached on a loaded mesh record. */
+function meshLocalBounds(md) {
+  if (!md || !Array.isArray(md.positions) || !md.positions.length) return [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5];
+  if (md.__bbox) return md.__bbox;
+  const P = md.positions;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < P.length; i += 3) {
+    const x = P[i], y = P[i + 1], z = P[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  md.__bbox = [x0, y0, z0, x1, y1, z1];
+  return md.__bbox;
+}
+
+const _projTmp = { x: 0, y: 0, s: 1, depth: 1 };
+
+/** Compute 2D convex hull polygon `[x0, y0, ...]` from `{ x, y }` points, or null if < 3 points. */
+function convexHull2D(pts) {
+  if (!Array.isArray(pts) || pts.length < 3) return null;
+  const sorted = pts.filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+    .sort((a, b) => (a.x - b.x) || (a.y - b.y));
+  if (sorted.length < 3) return null;
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  const hull = lower.concat(upper);
+  if (hull.length < 3) return null;
+  const out = new Array(hull.length * 2);
+  for (let i = 0; i < hull.length; i++) {
+    out[i * 2] = hull[i].x;
+    out[i * 2 + 1] = hull[i].y;
+  }
+  return out;
+}
+
+/** Compute canvas-space AABB, pivot, and fitted geometry (poly / particle points / linePts) for a draw entry. */
+function computeEntryPickRect(e, fd, cam, lib) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const grow = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < left) left = x;
+    if (x > right) right = x;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  };
+  const projGrow = (ux, uy, uz) => {
+    projectUnity(cam, ux, uy, uz, _projTmp);
+    grow(_projTmp.x, _projTmp.y);
+    return { x: _projTmp.x, y: _projTmp.y };
+  };
+  let poly = null;
+  let points = null;
+  let linePts = null;
+  const first = e.first, count = e.count;
+  if (e.kind === 'quad') {
+    const b = fd.quad;
+    if (count === 1) {
+      const o = first * QUAD_STRIDE;
+      const cx = b[o], cy = b[o + 1], cz = b[o + 2];
+      const ax0 = b[o + 3] * 0.5, ax1 = b[o + 4] * 0.5, ax2 = b[o + 5] * 0.5;
+      const ay0 = b[o + 6] * 0.5, ay1 = b[o + 7] * 0.5, ay2 = b[o + 8] * 0.5;
+      const p0 = projGrow(cx - ax0 - ay0, cy - ax1 - ay1, cz - ax2 - ay2);
+      const p1 = projGrow(cx + ax0 - ay0, cy + ax1 - ay1, cz + ax2 - ay2);
+      const p2 = projGrow(cx + ax0 + ay0, cy + ax1 + ay1, cz + ax2 + ay2);
+      const p3 = projGrow(cx - ax0 + ay0, cy - ax1 + ay1, cz - ax2 + ay2);
+      if (Number.isFinite(p0.x) && Number.isFinite(p1.x) && Number.isFinite(p2.x) && Number.isFinite(p3.x)) {
+        poly = [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y];
+      }
+    } else {
+      const sampleStep = Math.max(1, Math.floor(count / 24));
+      points = [];
+      for (let k = 0; k < count; k++) {
+        const o = (first + k) * QUAD_STRIDE;
+        const cx = b[o], cy = b[o + 1], cz = b[o + 2];
+        const ax0 = b[o + 3] * 0.5, ax1 = b[o + 4] * 0.5, ax2 = b[o + 5] * 0.5;
+        const ay0 = b[o + 6] * 0.5, ay1 = b[o + 7] * 0.5, ay2 = b[o + 8] * 0.5;
+        projGrow(cx - ax0 - ay0, cy - ax1 - ay1, cz - ax2 - ay2);
+        projGrow(cx + ax0 - ay0, cy + ax1 - ay1, cz + ax2 - ay2);
+        projGrow(cx + ax0 + ay0, cy + ax1 + ay1, cz + ax2 + ay2);
+        projGrow(cx - ax0 + ay0, cy - ax1 + ay1, cz - ax2 + ay2);
+        if (k % sampleStep === 0 && points.length < 24) {
+          projectUnity(cam, cx, cy, cz, _projTmp);
+          if (Number.isFinite(_projTmp.x) && Number.isFinite(_projTmp.y)) {
+            const rad = Math.hypot(ax0 + ay0, ax1 + ay1, ax2 + ay2) * _projTmp.s;
+            points.push({ x: _projTmp.x, y: _projTmp.y, r: Math.max(3, Math.min(18, Number.isFinite(rad) ? rad : 5)) });
+          }
+        }
+      }
+    }
+  } else if (e.kind === 'gquad') {
+    const b = fd.raw;
+    const ps = e.effect.sys[e.node];
+    const sampleStep = Math.max(1, Math.floor(count / 24));
+    points = [];
+    for (let k = 0; k < count; k++) {
+      const o = (first + k) * RAW_FLOATS;
+      const px = b[o], py = b[o + 1], pz = b[o + 2], age = b[o + 3], life = b[o + 7] || 1;
+      const t = Math.max(0, Math.min(1, age / life));
+      const mul = ps?.sizeX ? ps.sizeX.at(t, 0.5) : 1;
+      const hx = Math.abs(b[o + 8] * mul) * 0.5;
+      const hy = Math.abs(b[o + 9] * mul) * 0.5;
+      projectUnity(cam, px, py, pz, _projTmp);
+      const sx = Math.max(2, hx * _projTmp.s);
+      const sy = Math.max(2, hy * _projTmp.s);
+      grow(_projTmp.x - sx, _projTmp.y - sy);
+      grow(_projTmp.x + sx, _projTmp.y + sy);
+      if (count === 1 && Number.isFinite(_projTmp.x) && Number.isFinite(_projTmp.y)) {
+        poly = [
+          _projTmp.x - sx, _projTmp.y - sy,
+          _projTmp.x + sx, _projTmp.y - sy,
+          _projTmp.x + sx, _projTmp.y + sy,
+          _projTmp.x - sx, _projTmp.y + sy,
+        ];
+      } else if (k % sampleStep === 0 && points.length < 24 && Number.isFinite(_projTmp.x) && Number.isFinite(_projTmp.y)) {
+        points.push({ x: _projTmp.x, y: _projTmp.y, r: Math.max(3, Math.min(18, Math.max(sx, sy))) });
+      }
+    }
+    if (count === 1) points = null;
+  } else if (e.kind === 'mesh') {
+    const b = fd.mesh;
+    const md = e.meshKey && lib ? lib.mesh(e.meshKey) : null;
+    const bb = meshLocalBounds(md);
+    const hullInput = [];
+    const sampleStep = Math.max(1, Math.floor(count / 4));
+    for (let k = 0; k < count; k++) {
+      const o = (first + k) * MESH_STRIDE;
+      const cx = b[o], cy = b[o + 1], cz = b[o + 2];
+      const m0x = b[o + 3], m0y = b[o + 4], m0z = b[o + 5];
+      const m1x = b[o + 6], m1y = b[o + 7], m1z = b[o + 8];
+      const m2x = b[o + 9], m2y = b[o + 10], m2z = b[o + 11];
+      const collect = k % sampleStep === 0 && hullInput.length < 64;
+      for (let ix = 0; ix < 2; ix++) {
+        const lx = ix ? bb[3] : bb[0];
+        for (let iy = 0; iy < 2; iy++) {
+          const ly = iy ? bb[4] : bb[1];
+          for (let iz = 0; iz < 2; iz++) {
+            const lz = iz ? bb[5] : bb[2];
+            const p = projGrow(cx + m0x * lx + m1x * ly + m2x * lz, cy + m0y * lx + m1y * ly + m2y * lz, cz + m0z * lx + m1z * ly + m2z * lz);
+            if (collect) hullInput.push(p);
+          }
+        }
+      }
+    }
+    poly = convexHull2D(hullInput);
+  } else if (e.kind === 'strip') {
+    const idx = fd.index, sb = fd.strip;
+    const step = count > 240 ? Math.max(1, Math.floor(count / 120)) : 1;
+    const verts = [];
+    for (let k = 0; k < count; k += step) {
+      const vo = idx[first + k] * STRIP_STRIDE;
+      verts.push(projGrow(sb[vo], sb[vo + 1], sb[vo + 2]));
+    }
+    if (e.part === 'skinned') {
+      poly = convexHull2D(verts);
+    } else if (verts.length >= 2) {
+      const lineStep = Math.max(1, Math.floor(verts.length / 32));
+      linePts = [];
+      for (let i = 0; i < verts.length; i += lineStep) {
+        const p = verts[i];
+        if (Number.isFinite(p.x) && Number.isFinite(p.y)) linePts.push(p.x, p.y);
+      }
+      if (linePts.length < 4) linePts = null;
+    }
+  }
+  const w = e.effect.world[e.node];
+  const px = w ? w[12] : e.effect.anchor[0];
+  const py = w ? w[13] : e.effect.anchor[1];
+  const pz = w ? w[14] : e.effect.anchor[2];
+  const pv = projectUnity(cam, px, py, pz, { x: 0, y: 0, s: 1, depth: 1 });
+  if (!Number.isFinite(left) || !Number.isFinite(top)) {
+    left = pv.x - 4; right = pv.x + 4; top = pv.y - 4; bottom = pv.y + 4;
+  }
+  return {
+    rect: { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
+    pivot: { x: pv.x, y: pv.y },
+    poly,
+    points,
+    linePts,
+  };
+}
+
 export class OfficialFx {
   /**
    * @param {{ P: any, renderer: any, assets?: any, cam: () => any, heightAt?: (r: number, c: number) => number,
@@ -148,11 +483,14 @@ export class OfficialFx {
     this.glr = null;
     /** (fork) (key) => void at every spawn of a known effect, before the caps (render/app.js: audio.js fxKey) */
     this.onSpawn = null;
+    // (fork, 2026-12-13) (projectile key, shooter id) → its hit sound (render/app.js → audio.js projectileHit)
+    this.onProjectileHit = null;
     this.unsupported = false;
     this.tier = TIERS.includes(ctx.tier) ? ctx.tier : 'off';
     this.effects = [];
     this.pending = [];
     this.remap = null;         // (fork) (key, owner) → the key an owner's chained effects play (FxWiring: its outfit twin)
+    this.bodyScaleOf = null;   // (fork) (key) → scale factor for chained effects that inherit unit body size
     this.time = 0;
     this.frameNo = 0;
     this.prepared = -1;
@@ -168,10 +506,9 @@ export class OfficialFx {
     this.needDepth = false;
     this.particles = 0;
     this.dropped = 0;
-    this.crowded = false;
-    this.merged = 0;
-    this.recent = new Map();   // (fork) key → [{ owner, t, handle }] of a crowded field's latest one-shots (CROWD_MERGE_S)
     this.hfSig = null;
+    this.sceneDepthSig = null;
+    this._sceneDepth = null;
     this.paused = false;
     this.vpB = mat4(); this.vpU = mat4();
     this.camU = [0, 0, 0];
@@ -179,6 +516,15 @@ export class OfficialFx {
     this.warmQueue = [];       // { kind, mat } programs / { tex } textures to put on the GPU ahead of their first draw
     this.pool = new Map();     // compiled prefab → finished instances to reuse (this tier's)
     this.pooled = 0;
+    // Dev inspector state (inert during normal matches).
+    this.pickActive = false;
+    this.wireframeActive = false;
+    this.pickItems = [];
+    this.mutedIds = new Set();
+    this.soloIds = new Set();
+    this.trackRecent = false;
+    this.recentEffects = [];
+    this.tickOf = typeof ctx.tick === 'function' ? ctx.tick : null;
     const mk = (pass) => {
       const c = new this.P.Container();
       c._render = (renderer) => this.renderPass(pass, renderer);
@@ -198,27 +544,6 @@ export class OfficialFx {
 
   get lite() { return this.tier === 'lite'; }
 
-  /** (fork) The field's animated units (render/app.js, every 30 frames): the crowd budget applies past CROWD_UNITS. */
-  setCrowd(n) {
-    const on = n > CROWD_UNITS;
-    if (on === this.crowded) return;
-    this.crowded = on;
-    this.recent.clear();
-  }
-
-  /** (fork) A crowded field's one-shot `k` on `owner` already started within CROWD_MERGE_S: its handle, else null. */
-  _merge(k, owner, handle) {
-    const now = this.time;
-    let list = this.recent.get(k);
-    if (list) {
-      for (let i = list.length - 1; i >= 0; i--) if (now - list[i].t > CROWD_MERGE_S || now < list[i].t) list.splice(i, 1);
-      const hit = list.find((e) => e.owner === owner && !e.handle.cancelled);
-      if (hit) return hit.handle;
-    } else this.recent.set(k, list = []);
-    if (handle) list.push({ owner, t: now, handle });
-    return null;
-  }
-
   setTier(t) {
     const tier = TIERS.includes(t) ? t : 'off';
     if (tier === this.tier) return;
@@ -232,7 +557,8 @@ export class OfficialFx {
   /**
    * Start an effect. place: { pos (Unity), yaw, pitch, mirror, groundZ }; opts: { loop?: boolean (keep pending until
    * it loads), important?: boolean, seed?: number, track?: fn, onFinish?: fn, data?: any, skip?: s to start it in,
-   * owner?: the unit it plays on (PauseAnotherEffect pauses by it), clientDelay?: boolean (Effect.holdParticles) }.
+   * owner?: the unit it plays on (PauseAnotherEffect pauses by it), clientDelay?: false (the whole effect waits its
+   * `_delayToPlay`; by default only its own particle system does, as the client's: Effect.holdParticles) }.
    * Returns a handle (its `effect` is null until the prefab is loaded) or null when off / absent / over the caps.
    */
   spawn(key, place, opts = {}) {
@@ -246,15 +572,8 @@ export class OfficialFx {
     const important = !!opts.loop || !!opts.important;
     // [ASSUMED] Author loops never bypass tier budgets; pending plugin loads also count toward 128 instances.
     if (k.startsWith('plugin:') && (this.effects.length + this.pending.length >= Math.min(128, lim) || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
-    const crowd = this.crowded && !important && opts.owner != null;
-    if (crowd) {
-      const same = this._merge(k, opts.owner, null);
-      if (same) { this.merged++; return same; }
-    }
-    const maxParts = this.crowded ? CROWD_PARTICLES[this.tier] || 1200 : MAX_PARTICLES[this.tier] || 5000;
-    if (!important && (this.effects.length >= lim || this.particles >= maxParts)) { this.dropped++; return null; }
+    if (!important && (this.effects.length >= lim || this.particles >= (MAX_PARTICLES[this.tier] || 5000))) { this.dropped++; return null; }
     const handle = new FxHandle(this, k, place, opts);
-    if (crowd) this._merge(k, opts.owner, handle);
     const def = this.lib.def(k);
     if (def) handle._start(def);
     else if (def === null && this.lib.defs.has(k)) return null; // known absent
@@ -280,7 +599,69 @@ export class OfficialFx {
       const i = this.effects.findIndex((e) => !e.def.loops);
       if (i >= 0) this.effects.splice(i, 1)[0].kill();
     }
+    if (this.mutedIds.size || this.soloIds.size) {
+      fx.inspectHidden = this.mutedIds.has(fx.id) || (this.soloIds.size > 0 && !this.soloIds.has(fx.id));
+    }
     this.effects.push(fx);
+  }
+
+  /** Force geometry re-prepare on the next draw without advancing battle time. */
+  invalidate() {
+    this.prepared = -1;
+    this.frameNo++;
+  }
+
+  /** Populate pickItems on demand when paused/rewound so overlays stay fresh without advancing simulation. */
+  ensurePickItems(renderer) {
+    if (!this.effects.length) {
+      if (this.pickItems.length) this.pickItems.length = 0;
+      return;
+    }
+    if ((this.pickActive || this.wireframeActive) && (this.prepared !== this.frameNo || !this.pickItems.length) && renderer && this.glr) {
+      try {
+        this._prepare(renderer);
+      } finally {
+        // `_prepare()` uploads the raw GPU-particle texture on TEXTURE0 and mutates GL state;
+        // reset Pixi's caches so subsequent Pixi draws (like the Checker backdrop) rebind cleanly.
+        resetPixi(renderer);
+      }
+    }
+  }
+
+  /** Snapshot an ended effect into the ~2.5s battle-time recent buffer (only while inspector enabled). */
+  _recordRecent(fx) {
+    const def = fx.def;
+    const owner = fx.owner;
+    const ownerKey = owner?.info ? (owner.id ?? owner.info.id ?? null) : null;
+    const meta = fx.inspectMeta;
+    const nodes = describeEffectNodes(fx, this.lib);
+    for (const n of nodes) n.particles = 0;
+    this.recentEffects.push({
+      id: fx.id,
+      key: def.key,
+      alive: false,
+      state: fx.state,
+      age: fx.age,
+      time: fx.time,
+      spawnedAt: fx.spawnedAt ?? 0,
+      endedAt: this.time,
+      tick: fx.spawnTick ?? null,
+      sourceId: meta?.sourceId ?? (owner?.info ? (owner.id ?? owner.info.id ?? null) : null),
+      targetId: meta?.targetId ?? null,
+      role: meta?.role ?? inferFxRole(def.key, def, owner),
+      ownerKey,
+      muted: this.mutedIds.has(fx.id),
+      solo: this.soloIds.has(fx.id),
+      pausedBy: false,
+      hidden: !!fx.inspectHidden,
+      anchor: [fx.anchor[0], fx.anchor[1], fx.anchor[2]],
+      screenPivot: null,
+      particles: 0,
+      nodes,
+    });
+    if (this.recentEffects.length > RECENT_FX_CAP) {
+      this.recentEffects.splice(0, this.recentEffects.length - RECENT_FX_CAP);
+    }
   }
 
   /** Advance every effect by dt battle seconds. */
@@ -302,11 +683,24 @@ export class OfficialFx {
     let w = 0, parts = 0;
     for (const fx of this.effects) {
       if (d > 0) fx.update(d);
-      if (fx.done) { if (fx.handle) { fx.handle.effect = null; fx.handle.done = true; } this._recycle(fx); continue; }
+      if (fx.done) {
+        if (fx.handle) { fx.handle.effect = null; fx.handle.done = true; }
+        if (this.trackRecent) this._recordRecent(fx);
+        this._recycle(fx);
+        continue;
+      }
       for (const s of fx.sys) if (s) parts += s.count;
       this.effects[w++] = fx;
     }
     this.effects.length = w;
+    if (this.trackRecent && this.recentEffects.length && d > 0) {
+      let rw = 0;
+      for (const item of this.recentEffects) {
+        if (this.time - item.endedAt <= RECENT_FX_WINDOW_S) this.recentEffects[rw++] = item;
+      }
+      this.recentEffects.length = rw;
+    }
+    if (this.pickActive && !this.effects.length) this.pickItems.length = 0;
     for (const [owner, bucket] of this.unitBack) {
       if (owner.root?.destroyed || !this.effects.some(fx => fx.owner === owner)) {
         if (!bucket.container.destroyed) bucket.container.destroy();
@@ -338,7 +732,10 @@ export class OfficialFx {
     for (const p of pausers) {
       for (const q of p.def.pauses) {
         if (p.time < q.delay) continue;
-        for (const fx of this.effects) if (fx !== p && fx.owner === p.owner && fx.def.key === q.key) fx.pausedBy = true;
+        // (fork, 2026-12-13) an outfit's twin (`<key>_<outfit>#<n>`) answers to its base key: the twins' pause lists name
+        // the base keys (泥岩's mudrok_buff_01_start_wild#10 → mudrok_buff_02_start / _03_start [src: index.json prefabs,
+        // PauseAnotherEffect `_effect`]), so an outfit drew every shield layer at once
+        for (const fx of this.effects) if (fx !== p && fx.owner === p.owner && (fx.def.key === q.key || twinBase(fx.def.key) === q.key)) fx.pausedBy = true;
       }
     }
   }
@@ -363,7 +760,8 @@ export class OfficialFx {
       };
       for (let i = 0; i < def.n; i++) {
         const r = def.psr[i];
-        if (r && r.enabled && r.mode !== 'none') { add(r.mode === 'mesh' ? 'mesh' : 'quad', r.mats[0]); if (def.ps[i]?.trail) add('strip', r.mats[1]); }
+        // render mode None: no particle program, its trails' strip still (effect.js gather)
+        if (r && r.enabled) { if (r.mode !== 'none') add(r.mode === 'mesh' ? 'mesh' : 'quad', r.mats[0]); if (def.ps[i]?.trail) add('strip', r.mats[1]); }
         for (const x of [def.mesh[i]]) if (x) for (const mi of x.mats) add('mesh', mi);
         for (const x of [def.skinned[i], def.trail[i], def.line[i]]) if (x) for (const mi of x.mats) add('strip', mi);
       }
@@ -432,13 +830,16 @@ export class OfficialFx {
     this.effects.length = 0;
     for (const h of this.pending) h.cancelled = true;
     this.pending.length = 0;
-    this.recent.clear();
     for (const bucket of this.unitBack.values()) if (!bucket.container.destroyed) bucket.container.destroy();
     this.unitBack.clear();
     for (const bucket of this.depthSorted.values()) if (!bucket.container.destroyed) bucket.container.destroy();
     this.depthSorted.clear();
     this.items.ground.length = 0;
     this.items.over.length = 0;
+    this.pickItems.length = 0;
+    this.recentEffects.length = 0;
+    this.mutedIds.clear();
+    this.soloIds.clear();
     this.prepared = -1;
   }
 
@@ -480,11 +881,27 @@ export class OfficialFx {
     return bucket.items;
   }
 
-  /** The board's heights for the ZTest materials' depth pre-pass (rebuilt when they change). */
-  setGround(heightAt, sig) {
+  /** Indexed opaque 3D board/scene mesh for the ZTest materials' depth pre-pass (rebuilt when sig changes). */
+  setSceneDepth(geom, sig) {
+    if (sig !== undefined && sig === this.sceneDepthSig) return;
+    this.sceneDepthSig = sig;
+    this._sceneDepth = geom && geom.position && geom.index?.length ? geom : null;
+    if (this.glr) this.glr.setSceneDepth(this._sceneDepth?.position || null, this._sceneDepth?.index || null);
+  }
+
+  /** Dynamic opaque device boxes (crates) drawn in addition to the static 3D scene depth mesh. */
+  setDynamicBoxes(boxes, sig) {
     if (sig !== undefined && sig === this.hfSig) return;
     this.hfSig = sig;
-    this._hf = heightfield(heightAt);
+    this._hf = boxes && boxes.length ? deviceBoxTriangles(boxes, 0) : new Float32Array(0);
+    if (this.glr) this.glr.setHeightfield(this._hf);
+  }
+
+  /** Procedural board heightfield and live device boxes for the 2D fallback depth pre-pass (rebuilt when sig changes). */
+  setGround(heightAt, sig, boxes = null) {
+    if (sig !== undefined && sig === this.hfSig) return;
+    this.hfSig = sig;
+    this._hf = heightfield(heightAt, 19, 21, 0.02, boxes);
     if (this.glr) this.glr.setHeightfield(this._hf);
   }
 
@@ -500,6 +917,12 @@ export class OfficialFx {
     const basis = cameraBasis(cam.tilt, this.camU, H, 2 * Math.atan(H / 2 / Math.max(1e-6, cam.scale * cam.dist)));
     const fd = this.fd;
     fd.reset();
+    // (fork, 2026-12-13) billboard particles expanded on the GPU (gpuparticles.js) where the GL can; `gpuParticles`
+    // false (app.js settings.gpuParticles, dev) keeps every one on the CPU
+    // (the expansion program builds in the background: the CPU path until it is ready; also inside a Pixi scissor mask,
+    // whose box the pass could not restore without asking GL)
+    fd.gpu = this.gpuParticles !== false && !!(this.glr && this.glr.expander && this.glr.expander.ready())
+      && !(renderer.scissor && renderer.scissor.getStackLength && renderer.scissor.getStackLength() > 0);
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
@@ -513,16 +936,53 @@ export class OfficialFx {
       ((e.depthAt && this._depthBucket(e.depthAt)) || (e.unitBack ? this._unitBackground(e.effect.owner) || g : e.ground ? g : o)).push(e);
     };
     for (const fx of this.effects) fx.gather(basis, sink);
-    const lists = [g, ...[...this.unitBack.values()].map(bucket => bucket.items), ...[...this.depthSorted.values()].map(bucket => bucket.items), o];
+    const unitBuckets = [...this.unitBack.values()].map(bucket => bucket.items);
+    const depthBuckets = [...this.depthSorted.values()].map(bucket => bucket.items);
+    const lists = [g, ...unitBuckets, ...depthBuckets, o];
+    const passNames = ['ground', ...unitBuckets.map(() => 'unitBack'), ...depthBuckets.map(() => 'depthSorted'), 'over'];
     for (const list of lists) list.sort(byUnityOrder);
     // geometry in draw order: neighbours of one material and kind become one draw (their ranges are contiguous)
     const frameNo = this.frameNo;
-    for (const list of lists) {
+    const capturePick = this.pickActive || this.wireframeActive;
+    const pickBuckets = capturePick ? lists.map(() => []) : null;
+    for (let li = 0; li < lists.length; li++) {
+      const list = lists[li];
+      const passName = passNames[li];
+      const pb = pickBuckets ? pickBuckets[li] : null;
       let w = 0, prev = null;
       for (const e of list) {
         const r = e.effect.build(e, basis, fd, frameNo);
         if (!r || !r.count) continue;
         e.kind = r.kind; e.first = r.first; e.count = r.count;
+        if (pb) {
+          const fx = e.effect;
+          const { rect, pivot, poly, points, linePts } = computeEntryPickRect(e, fd, cam, this.lib);
+          const meta = fx.inspectMeta;
+          pb.push({
+            kind: 'vfx',
+            pass: passName,
+            effect: fx,
+            effectId: fx.id,
+            effectKey: fx.def.key,
+            nodeIndex: e.node,
+            nodeName: fx.def.nodes[e.node]?.name || `node_${e.node}`,
+            role: meta?.role ?? inferFxRole(fx.def.key, fx.def, fx.owner),
+            part: e.part,
+            particles: e.part === 'ps' ? (fx.sys[e.node]?.count || 0) : 0,
+            sourceId: meta?.sourceId ?? (fx.owner?.info ? (fx.owner.id ?? fx.owner.info.id ?? null) : null),
+            targetId: meta?.targetId ?? null,
+            ownerKey: fx.owner?.info ? (fx.owner.id ?? fx.owner.info.id ?? null) : null,
+            layer: e.layer,
+            order: e.order,
+            queue: e.queue,
+            fallbackShader: !!e.mat?.fallback,
+            rect,
+            pivot,
+            poly,
+            points,
+            linePts,
+          });
+        }
         if (prev && prev.mat === e.mat && prev.kind === e.kind && !prev.ov && !e.ov && prev.meshKey === e.meshKey && prev.submesh === e.submesh
           && prev.first + prev.count === e.first) { prev.count += e.count; continue; }
         list[w++] = e;
@@ -530,8 +990,33 @@ export class OfficialFx {
       }
       list.length = w;
     }
+    if (pickBuckets) {
+      this.pickItems.length = 0;
+      for (let li = pickBuckets.length - 1; li >= 0; li--) {
+        const pb = pickBuckets[li];
+        for (let j = pb.length - 1; j >= 0; j--) this.pickItems.push(pb[j]);
+      }
+    } else if (this.pickItems.length) {
+      this.pickItems.length = 0;
+    }
+    // the GPU-expanded quads ('gquad', never merged with CPU-built ones) follow the CPU-built quads in the instance
+    // texture: their records are rendered there (gl.js upload)
+    if (fd.ng) {
+      const base = fd.nq;
+      for (const list of lists) for (const e of list) if (e.kind === 'gquad') { e.first += base; e.kind = 'quad'; }
+    }
     this.needDepth = depth;
-    this.glr.upload(fd);
+    let host = null;
+    if (fd.ng) {
+      // the target the particle pass restores, from Pixi's own state (no gl.getParameter: gpuparticles.js run)
+      const fbs = renderer.framebuffer, cur = fbs && fbs.current, v = fbs && fbs.viewport;
+      host = {
+        fb: cur ? cur.glFramebuffers?.[renderer.CONTEXT_UID]?.framebuffer || null : null,
+        vp: v ? [v.x, v.y, v.width, v.height] : [0, 0, renderer.gl.drawingBufferWidth, renderer.gl.drawingBufferHeight],
+        stencil: !!(renderer.stencil && renderer.stencil.getStackLength && renderer.stencil.getStackLength() > 0),
+      };
+    }
+    this.glr.upload(fd, basis, host);
   }
 
   /** Draw one pass from inside Pixi's render (see the header). */
@@ -542,12 +1027,18 @@ export class OfficialFx {
       if (!gl || renderer.context?.webGLVersion !== 2) { this.unsupported = true; return; }
       try {
         this.glr = new FxGL(gl, this.lib);
+        if (this._sceneDepth) this.glr.setSceneDepth(this._sceneDepth.position, this._sceneDepth.index);
         if (this._hf) this.glr.setHeightfield(this._hf);
       } catch (err) { console.warn('[fx] renderer unavailable', err); this.unsupported = true; return; }
     }
     renderer.batch.flush();
     try {
-      if (pass === 'ground' || this.prepared !== this.frameNo) this._warmStep();
+      if (pass === 'ground' || this.prepared !== this.frameNo) {
+        this._warmStep();
+        // (fork, 2026-12-13) the depth program's background build is taken as soon as it is done (prep's warm-up frames
+        // included), not by the first battle frame that needs the depth pass
+        this.glr._depthReady?.();
+      }
       if (this.prepared !== this.frameNo) this._prepare(renderer);
       const items = selectedItems || this.items[pass];
       if (this.needDepth && this.depthDone !== this.frameNo) { this.glr.depthPrepass(this.vpB); this.depthDone = this.frameNo; }
@@ -564,8 +1055,9 @@ export class OfficialFx {
     for (const fx of this.effects) for (const s of fx.sys) if (s && s.count) systems++;
     return {
       tier: this.tier, available: this.available, effects: this.effects.length, pending: this.pending.length, particles: this.particles, reused: this.pooled,
-      systems, dropped: this.dropped, crowded: this.crowded, merged: this.merged, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
+      systems, dropped: this.dropped, draws: this.glr ? this.glr.stats.draws : 0, programs: this.glr ? this.glr.stats.programs : 0,
       textures: this.glr ? this.glr.stats.textures : 0, texMB: this.glr ? Math.round(this.glr.stats.texBytes / 1048576) : 0,
+      gpuQuads: this.fd.ng, cpuQuads: this.fd.nq,   // (fork) this frame's particle quads expanded on the GPU / built on the CPU
     };
   }
 
@@ -608,6 +1100,10 @@ export class FxHandle {
     fx.track = this.opts.track || null;
     fx.owner = this.opts.owner ?? null;
     fx.handle = this;
+    const rawMeta = this.opts.meta || s._activeMeta || null;
+    fx.inspectMeta = rawMeta ? { ...rawMeta } : null;
+    fx.spawnedAt = s.time;
+    fx.spawnTick = typeof s.tickOf === 'function' ? s.tickOf() : null;
     // a one-shot nobody stops is capped: its authored duration (plus its linger), else ONE_SHOT_TTL; a looping prefab
     // nobody owns (the wiring stops it at its end event) ends after LOOP_TTL at the latest
     if (!this.opts.loop && !this.opts.important) {
@@ -624,16 +1120,43 @@ export class FxHandle {
     // a chained effect of the prefab itself (OnPlayEmitter) starts with the same placement and owner; a looping one
     // stops with it (OnFinishEmitter's start where it finished)
     this.children = [];
-    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner, rootScale: this.opts.rootScale };
+    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner, rootScale: this.opts.rootScale, meta: this.opts.meta || null };
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);
-    for (const e of def.onPlay) for (const k of e.keys) if (k !== def.key) { const c = s.spawn(twin(k), this.placeArgs, own); if (c) this.children.push(c); }
+    // (fork) `_delayToPlay` holds only the effect's own particle system, as the client's (Effect.holdParticles); every
+    // battle effect plays so unless `clientDelay: false` (the whole effect waits, as before 2026-12-13)
+    if (this.opts.clientDelay !== false) fx.holdParticles();
+    // the client plays an OnPlayEmitter's effects in its OnPlay, which Effect.DoPlay calls after the delay [src: official
+    // GameAssembly.dll (CN client of 2026-11-24) Effect.DoPlay 0x12A0E50: each m_behaviours entry's vtable slot 6 =
+    // Effect.Behaviour.OnPlay, at 0x12A0F01]; (fork) an emitter with `_preDelay` > 0 emits that many battle seconds later
+    // [src: official GameAssembly.dll (CN client of 2026-11-24) OnPlayEmitter.<_DoEmitWithPreDelay>d__16.MoveNext 0x12C6170:
+    // MathUtil.GT(_preDelay, 0) at 0x12C61EB, WaitForSeconds(_preDelay) 0x12C6216, then _DoEmit 0x12C625A]
+    // (fork) `srcPos`: the emitter's `_useSourceEffectPos`; without it the client creates the child on the owner at its
+    // own spawn location (the wiring's track places it: wiring.js playOn) [src: official GameAssembly.dll (CN client of
+    // 2026-11-24) OnPlayEmitter._DoEmit 0x12BECE0: `cmp byte [rbx+0x33]` (_useSourceEffectPos) → false:
+    // BattleController.CreateEffect on Behaviour.get_owner; true: the source transform's localPosition, FixedPosition]
+    const emit = (e) => {
+      for (const k of e.keys) {
+        if (k === def.key) continue;
+        const tk = twin(k);
+        let args = this.placeArgs;
+        if (args && args.bodyScale && typeof s.bodyScaleOf === 'function') {
+          const bs = s.bodyScaleOf(tk);
+          args = bs && bs !== 1 ? { ...args, bodyScale: bs } : { ...args, bodyScale: undefined };
+        }
+        const c = s.spawn(tk, args, { ...own, srcPos: !!e.srcPos });
+        if (c) this.children.push(c);
+      }
+    };
+    // (a parent already stopped by then starts nothing: its loops' children would outlive it)
+    const onPlay = () => { for (const e of def.onPlay) { if (e.delay > 0) fx.after(e.delay, (f) => { if (f.state === 'play') emit(e); }); else emit(e); } };
+    if (fx.psWait > 0 && def.onPlay.length) fx.onGo = onPlay; else onPlay();
     const prev = fx.onFinish;
     fx.onFinish = (f) => {
       prev?.(f);
       this._stopChildren();
-      for (const k of def.onFinish) if (k !== def.key) s.spawn(twin(k), { pos: f.anchor.slice(), yaw: f.yaw, mirror: f.mirror, groundZ: f.groundZ }, { track: this.opts.track, owner: this.opts.owner });
+      for (const k of def.onFinish) if (k !== def.key) s.spawn(twin(k), { pos: f.anchor.slice(), yaw: f.yaw, mirror: f.mirror, groundZ: f.groundZ }, { track: this.opts.track, owner: this.opts.owner, meta: this.opts.meta || null });
     };
     this.effect = fx;
     // started late (a cast whose wind-up began past the clip's start): advanced to where it would be

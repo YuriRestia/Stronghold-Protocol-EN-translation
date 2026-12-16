@@ -258,19 +258,56 @@ describe('kit hits of a skill without an attack event (R13)', () => {
   });
 
   test('a kit fx bound to a plan attack (锏 S3\'s slash): its rows on the owner, the finale at the 0', async () => {
-    const { w, spawned, view, frame } = await setup();
+    const { w, spawned, handles, view, frame } = await setup();
     const u = view(1, 'char_4116_blkkgt', 5);
     const a = view(2, 'enemy_1', 6);
     frame();
     w.skill(u, true);
     frame();
+    // the dash: the Damage cast's rows once, held for the skill (one MultiMeleeAttack cast of every slash)
+    assert.equal(w.simFx('blkkgtDash', 5, 10, { id: 1, dur: 3 }), true, 'the dash draws the official cast');
     assert.equal(w.simFx('slash', 5, 10, { id: 1, n: 1 }), true, 'the procedural slash is skipped');
     w.damage(a, 'phys', null, 1);
     frame();
-    assert.equal(count(spawned, 'slash_cast'), 1);
-    w.damage(a, 'phys', null, 2);
+    for (let i = 0; i < 9; i++) { w.simFx('slash', 5, 10, { id: 1, n: 1 }); frame(0.3); }
+    assert.equal(count(spawned, 'slash_cast'), 1, 'not restarted by each slash');
+    const held = handles.filter((h) => h.key === 'slash_cast');
+    assert.equal(held.every((h) => h.alive), true, 'held past the 0.6 s cast stop while the skill lasts');
     w.skill(u, false);
-    assert.equal(count(spawned, 'end_cast'), 1);
-    assert.equal(count(spawned, 'end_hit'), 1);
+    assert.equal(held.every((h) => !h.alive), true, 'stopped at the skill\'s end');
+    assert.equal(count(spawned, 'end_cast'), 1, 'the EndAttack\'s rows as Skill_3_End starts');
+    assert.equal(count(spawned, 'end_hit'), 0, 'no hit before its strike');
+    frame(0.333);
+    assert.equal(w.simFx('finale', 5, 10, { id: 1, n: 1 }), true, 'the finisher\'s strike is the EndAttack\'s (no procedural blast)');
+    w.damage(a, 'phys', null, 2);
+    frame();
+    assert.equal(count(spawned, 'end_hit'), 1, 'its hit on the damage of the strike');
+    // a dash with nobody left to slash still shows the cast; a second activation plays it once more
+    frame();
+    w.skill(u, true);
+    frame();
+    assert.equal(w.simFx('blkkgtDash', 5, 10, { id: 1, dur: 3 }), true);
+    assert.equal(count(spawned, 'slash_cast'), 2);
   });
+});
+
+test('a strike-phase non-oneshot cast effect (ON_SPELL_ON) runs for windStrikeLeft instead of stopping at CAST_LOOP_S (0.6 s)', async () => {
+  const { w, handles, view, index, frame } = await setup();
+  index.prefabs.s2_strike_loop = { file: 'prefabs/s2_strike_loop.json', looping: false };
+  index.units.char_8_strike = {
+    kind: 'char',
+    modes: [{ name: 'Default', attack: { class: 'RangedAttack', cast: [{ effects: ['s2_strike_loop'], oneshot: 0, startEvent: 4, endEvent: 3, directionType: 0 }], hit: [] } }],
+    skills: {}, startEffect: null, deadEffect: null,
+  };
+  await w.ready();
+  const u = view(8, 'char_8_strike', 5);
+  u.actor = { windStrikeLeft: 1.3 };
+  frame();
+  w.attack(u, view(9, 'enemy_1', 6), 'arts', 0, true);
+  assert.ok(handles.some((h) => h.key === 's2_strike_loop'), 'spawned on strike');
+  // setTimeout0 stores stop deadline in ofx.timers[].at (setup frame ran at time 1/30, plus windStrikeLeft 1.3 s)
+  assert.equal(w.ofx.timers.length, 1);
+  assert.ok(Math.abs(w.ofx.timers[0].at - (w.ofx.time + 1.3)) < 1e-6, `stop scheduled at windStrikeLeft: ${JSON.stringify(w.ofx.timers[0])}`);
+  // Advancing past CAST_LOOP_S (0.6 s) keeps the effect alive because deadline is > 1.3 s
+  assert.equal(handles.find((h) => h.key === 's2_strike_loop').alive, true);
 });

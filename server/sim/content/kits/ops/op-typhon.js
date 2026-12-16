@@ -78,20 +78,23 @@ export default {
     const areaFoes = (unit, st) => st.inArea.filter((e) => e.alive && e.deployed && !e.hidden && canTargetEnemy(unit, e, unit.profile));
     const follow = (st) => { const t = st.target; if (t && t.alive && t.deployed && !t.hidden) { st.x = t.x; st.y = t.y; } };
     const scan = (battle, unit, st) => { st.inArea = battle.foesInColliderRadius(st.x, st.y, MARK_RADIUS).filter((e) => canTargetEnemy(unit, e, unit.profile)); };
-    const rain = (battle, unit) => {
-      const st = unit.mem.typhonMark;
+    // (Fish Edition) Mod V (content/modZ.js): `unit.fishRainExtra` more arrows; `unit.profile.dmgType` 'arts' makes them Arts;
+    // the 'typhonRain' event (Sign) fires once a barrage starts
+    // `st`: the mark area (her S3's own, by default); an assist barrage (unit.fishAssistRain, below) passes the enemies of another range
+    const rain = (battle, unit, st = unit.mem.typhonMark) => {
       if (!st) return;
       battle.fx('arrowRain', { x: st.x, y: st.y, radius: MARK_RADIUS, id: unit.id });
+      if (battle.hasHook('typhonRain')) battle.emit('typhonRain', { unit });
       const scale = num(b3['attack@s3_atk_scale'], 1), stun = num(b3['attack@s3_stun']);
       const arrow = () => {
         const pool = areaFoes(unit, st);
         if (!pool.length) return;
         const e = battle.rng.pick(pool);
-        const dealt = battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: 'phys', isSkill: true, tags: ['skill', 'typhon:rain'] });
+        const dealt = battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: unit.profile?.dmgType === 'arts' ? 'arts' : 'phys', isSkill: true, tags: ['skill', 'typhon:rain'] });
         if (dealt > 0 && e.alive && stun > 0) battle.applyStatus(e, 'stun', { duration: stun, source: unit });
       };
       arrow();
-      const rainHits = Math.max(1, Math.floor(boundedCount(num(b3['attack@s3_max_hit_num'], 4), bbCap('attack@s3_max_hit_num'), 4)));
+      const rainHits = Math.max(1, Math.floor(boundedCount(num(b3['attack@s3_max_hit_num'], 4), bbCap('attack@s3_max_hit_num'), 4))) + Math.max(0, Math.min(10, Math.floor(unit.fishRainExtra ?? 0)));
       for (let k = 1; k < rainHits; k++) battle.after(RAIN_GAP * k, arrow, { owner: unit }); // loop-cap: bbCap attack@s3_max_hit_num
     };
 
@@ -186,6 +189,13 @@ export default {
       // 攻城手: heaviest first; SIE-X ×atk_scale on her attacks against heavy enemies
       trait: { priority: 'heaviest', ...(xScale !== 1 ? { dmgMul: (b, u, target) => (heavy(target) ? xScale : 1) } : null) },
       install(battle, unit) {
+        // (Fish Edition) Mod V (content/modZ.js): an assist barrage — her S3 barrage (arrows, damage type, Sign) on the enemies in `foes`
+        unit.fishAssistRain = (foes) => {
+          const live = (foes ?? []).filter((e) => e && e.alive && e.deployed && !e.hidden);
+          if (!live.length) return false;
+          rain(battle, unit, { x: live[0].x, y: live[0].y, inArea: live, target: null });
+          return true;
+        };
         // S2: two arrows per attack — both at the one enemy when it is the only target
         if (unit.skill?.id === S2) {
           battle.on('beforeAttack', (ctx) => {

@@ -15,11 +15,13 @@ import {
   loadStats, saveStats, migrateStats, normalizeRecord, importStats, exportStats, aggregateStats, selfRowOf, roomModeOf,
   recordToResult, compactRecord, fitToBudget, countsTowardStats, roundsOf, clearedRounds, createLiveMatch, observeMatch,
   buildQuitRecord, installStatsRecorder, liveMatch, MIGRATIONS,
-  trophyMedalOf, peekStatsRecords,
+  trophyMedalOf, peekStatsRecords, isCheatRecord,
 } from '../../public/js/ui/stats.js';
 import { createStore, emptyMatch } from '../../public/js/store.js';
 import { normalizeResult } from '../../public/js/ui/gameLogic.js';
 import { PHASE } from '../../shared/constants.js';
+import { DEFAULT_RULES, RULES, normalizeRules, ruleRisk } from '../../shared/rules.js';
+import { ruleBadges } from '../../public/js/ui/lobbyRules.js';
 import { LARGE_ROOM_SEATS } from '../../shared/largeRoom.js';
 
 /** A realistic m.result in the shape server/match/results.js buildResult emits (replayed byte-identically). */
@@ -146,6 +148,20 @@ describe('local stats: record building', () => {
     assert.equal(res.altArt, undefined);
     assert.equal(normalizeResult(res).altArt, false);
   });
+  test('(fork) the rules in force are kept, and the history re-view shows the +N, the tags and WITH CHEATS (#78)', () => {
+    const rules = { ...DEFAULT_RULES, extraFunds: true, ccInvestorBench: 2, ccSwift: 9, bogus: 1 };
+    const rec = buildRecord(baseResult(), { myId: 'p1', now: 1, rules });
+    assert.deepEqual(rec.rules, { extraFunds: true, ccInvestorBench: 2 });
+    assert.deepEqual(compactRecord(rec).rules, rec.rules);
+    const badges = ruleBadges(normalizeRules(rec.rules));
+    assert.equal(badges.risk, ruleRisk('ccInvestorBench', 2));
+    assert.ok(badges.risk > 0);
+    assert.equal(badges.cheats, 'WITH CHEATS');
+    // no rule in force: no key at all, so the record (and its id) is the same as before
+    const plain = buildRecord(baseResult(), { myId: 'p1', now: 1, rules: { ...DEFAULT_RULES } });
+    assert.equal('rules' in plain, false);
+    assert.deepEqual(plain, buildRecord(baseResult(), { myId: 'p1', now: 1 }));
+  });
   test('roomMode falls back to the modeId (single → solo, multi → coop, else null)', () => {
     assert.equal(roomModeOf('mode_multi_funny', null), 'coop');
     assert.equal(roomModeOf('mode_single_normal', 'coop'), 'coop'); // explicit room mode wins
@@ -265,6 +281,28 @@ describe('local stats: the counting rule (a match entered and left right away do
     assert.equal(agg.byDifficulty.HARD.games, 2);
     assert.deepEqual(agg.bands.band_amiya, { games: 2, wins: 1 });
     assert.equal(agg.byMode.solo.games, 2);
+  });
+
+  test('(fork) a match with cheats on counts in nothing (also compacted, or left early); risk tags, neutral and seeded rules count', () => {
+    const mk = (seed, rules) => buildRecord(baseResult({ seed }), { myId: 'p1', roomMode: 'coop', now: 3000 + seed, rules: rules && { ...DEFAULT_RULES, ...rules } });
+    const plain = mk(1, null);
+    const others = mk(2, { ccBoss: 3, blaze: true, stage: 'act1autochess_m01' });
+    const cheat = mk(3, { extraFunds: true, ccBoss: 3 });
+    const s = liveState({ phase: PHASE.PREP, round: 9 });
+    s.match.public.rules = { ...DEFAULT_RULES, modZ: [RULES.find((r) => r.key === 'modZ').options[0]] };
+    const quitCheat = buildQuitRecord(s, { live: watched([s]), now: 9e6 });
+    assert.deepEqual([plain, others, cheat, compactRecord(cheat), quitCheat].map(isCheatRecord), [false, false, true, true, true]);
+    assert.deepEqual([null, {}, { rules: null }, { rules: { ...DEFAULT_RULES } }].map(isCheatRecord), [false, false, false, false]);
+    const agg = aggregateStats([plain, others, cheat, compactRecord(mk(4, { doubleLp: true })), quitCheat]);
+    assert.deepEqual([agg.total, agg.count, agg.excluded, agg.modded], [5, 2, 3, 0], '"N more matches not counted"');
+    const { total, excluded, ...tallies } = agg;
+    const { total: t2, excluded: e2, ...without } = aggregateStats([plain, others]);
+    assert.deepEqual(tallies, without, 'wins, trophies, rounds, sums …: as if it had not been played');
+    // a cheat match with gameplay plugins stays out with 「含插件对局」 too
+    const both = { ...cheat, content: { cs: 'a'.repeat(64), plugins: [] } };
+    assert.equal(aggregateStats([plain, both], { modded: true }).count, 1);
+    // and it stays in the stored history, replayable
+    assert.ok(recordToResult(normalizeRecord(cheat)));
   });
 
   test('combat totals read the settled records only (a quit record has no stat block)', () => {
@@ -938,4 +976,18 @@ describe('local stats: official versions (DESIGN §35.23, format v3)', () => {
     assert.equal(levelProgress(recs, { counted: false, at, season: 'act1autochess' }).before, 200, '第一期\'s levels');
     assert.equal(levelProgress(recs, { counted: false, at, season: 'act2autochess' }).before, 200);
   });
+});
+
+test('challengePts (#192): kept by normalizeRecord only as a positive integer, and setChallengePts writes it into the stored record', async () => {
+  const mem = new Map();
+  globalThis.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)); }, removeItem: (k) => { mem.delete(k); } };
+  const S = await import('../../public/js/ui/stats.js');
+  const base = { t: 1000, end: 'settled', victory: true, selfId: 'p1', players: [{ playerId: 'p1', victory: true, roundsPassed: 15, stats: {} }] };
+  assert.equal(S.normalizeRecord({ ...base, challengePts: 40 }).challengePts, 40);
+  for (const bad of [0, -3, 1.5, '40', 1e9, null]) assert.equal('challengePts' in S.normalizeRecord({ ...base, challengePts: bad }), false, String(bad));
+  const rec = S.normalizeRecord({ ...base, id: 'r1' });
+  S.saveStats({ v: S.STATS_VERSION, records: [rec] });
+  assert.equal(S.setChallengePts('r1', 55), true);
+  assert.equal(S.loadStats().records[0].challengePts, 55);
+  assert.equal(S.setChallengePts('nope', 5), false); assert.equal(S.setChallengePts('r1', 0), false);
 });

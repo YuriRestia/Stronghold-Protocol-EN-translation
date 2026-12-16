@@ -54,7 +54,7 @@ describe('extract.py helpers (no UnityPy needed)', { skip: !PY && 'no python3' }
     assert.equal(enemySpines.sub, 'spine/enemy');
     // every listed id is a token of the game data without a web model (data/assets.json tokens[id].spine), sorted, unique
     const ids = tokenSpines.ids;
-    assert.equal(ids.length, 40);
+    assert.equal(ids.length, 42);   // (fork, 2026-12-14) + 维娜·维多利亚's 黄金誓约 (token_10040_siege2_vlion)
     assert.deepEqual([...ids].sort(), ids);
     assert.equal(new Set(ids).size, ids.length);
     const tokens = JSON.parse(readFileSync(path.join(ROOT, 'data/tokens.json'), 'utf8'));
@@ -62,7 +62,7 @@ describe('extract.py helpers (no UnityPy needed)', { skip: !PY && 'no python3' }
     const web = JSON.parse(readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8')).tokens;
     for (const id of ids) {
       assert.ok(tokens[id] || backups.tokens[id], `${id}: a token of the game data`);
-      if (id === 'token_10031_swire2_gdtrap') assert.ok(web[id]?.spine, 'champagne has a web skin fallback');
+      if (id === 'token_10031_swire2_gdtrap' || id === 'token_10040_siege2_vlion') assert.ok(web[id]?.spine, 'champagne / vlion keep their web skin fallback');
       else assert.equal(web[id]?.spine, undefined, `${id}: no web model`);
     }
     // the 自选 summons whose prefab draws nothing (an EmptyAnimator: displayType HIDDEN / an effect) are left out

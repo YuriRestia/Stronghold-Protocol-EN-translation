@@ -246,6 +246,17 @@ async function loadContext() {
   if (!act || !ac) throw new Error(`activity_table has no ${PROFILE.season} / autoChessData section`);
   // an older table into the shape this build reads (tools/versions/adapters.mjs); never for the default version
   if (!IS_DEFAULT) applyAdapters(act, PROFILE.adapters);
+  // (fork) modules a newer `character` pin brings that this version does not offer (PROFILE.excludeModules): out of
+  // every operator's module list, so no chess, stand-in or 自选 pick can take them
+  for (const id of PROFILE.excludeModules || []) {
+    let found = false;
+    for (const [charId, list] of Object.entries(uniequip.charEquip || {})) {
+      if (!Array.isArray(list) || !list.includes(id)) continue;
+      uniequip.charEquip[charId] = list.filter((x) => x !== id);
+      found = true;
+    }
+    if (!found) warn(`excludeModules: ${id} is in no operator's module list`);
+  }
 
   // Note: summons/traps live in character_table (token_table.json only lists 4 unrelated traps).
 
@@ -731,6 +742,8 @@ function checkUnitFormParity(ctx, chess) {
     const form = buildUnitForm(ctx, c.charId, c.status, { chessId: c.baseId, skillIndex: c.skill.index });
     // (fork) and its skills' begin clips (operatorBeginAnims, the default version only)
     if (IS_DEFAULT && ctx.manifest && c.skills?.some((k) => k.beginAnim)) markBeginAnims(ctx.manifest, c.charId, [form.skill, ...(form.skills || [])]);
+    // (fork) and their own attack clips (operatorSkillAttackAnims, the default version only)
+    if (IS_DEFAULT && ctx.manifest && c.skills?.some((k) => k.attackAnim)) markSkillAttackAnims(ctx.manifest, attackScaleTable(), c.charId, [form.skill, ...(form.skills || [])]);
     // (fork) the unit's attack clip is set after the build (operatorAttackAnims, from the same manifest entry as the
     // chess record's): composeUnitRecord must carry it through
     const head = { ...buildUnitHead(ctx, c.charId), ...(c.attackAnim ? { attackAnim: c.attackAnim } : {}) };
@@ -891,6 +904,20 @@ const TOKEN_POSITION_CORRECTIONS = Object.freeze({
 });
 
 /**
+ * The shop state's tokenDisplayType for a 自选 summon the mode's `shopStateTokenDict` does not list (its owner joined
+ * the game after that table): read as `null` it would be a hand card (summonRecord `placeable`). 莫菲丝's 卡尔顿 is made
+ * only in battle — trait "可以通过击倒敌人生成召唤物", talent 卡尔顿一箩筐 (an enemy knocked out in her range), S3 "立即召唤
+ * 4只卡尔顿" [src: CN character_table char_4152_morphs trait / talents / skchr_morphs_3 spawn_cnt_start] — and the client
+ * summons it through one action alone, SpawnToken in morphs_t_1[spawn_token] ON_BUFF_TRIGGER, fed by those three [src:
+ * CN config/buff_template_holder.a2bb13.ab morphs_* templates; her deploy-time morphs_t_1[self] ON_BUFF_START only
+ * writes block_cnt]. HIDDEN like 死芒's 悲叹的仆役, the same summon-on-knock-out kind [src: CN activity_table
+ * shopStateTokenDict.token_10043_necras_skeltn HIDDEN]. User playtest 2026-12-12: it reached the bench as a card.
+ */
+const TOKEN_DISPLAY_CORRECTIONS = Object.freeze({
+  token_10073_morphs_ghost: 'HIDDEN',   // 卡尔顿
+});
+
+/**
  * The tokens.json record of a summon (buildTokens; the 自选 picks' summons, buildDiyTokens) from its per-owner
  * `variants` (key → variant; `owners` = the keys, in order; the defaults are the first owner's variant).
  * Hand cards placed during the prep phase (`placeable`) are the MANUALLY DEPLOYABLE summons (PRTS 卫戍协议/帮助
@@ -921,7 +948,7 @@ const TOKEN_POSITION_CORRECTIONS = Object.freeze({
  * `abnormal` = TOKEN_ABNORMAL (PRTS); `position` = TOKEN_POSITION_CORRECTIONS (PRTS) or the token row's.
  */
 function summonRecord(ctx, tokenId, char, variants, produced, ownerTexts = []) {
-  const displayType = ctx.ac.shopStateTokenDict?.[tokenId]?.tokenDisplayType || null;
+  const displayType = ctx.ac.shopStateTokenDict?.[tokenId]?.tokenDisplayType || TOKEN_DISPLAY_CORRECTIONS[tokenId] || null;
   const owners = Object.keys(variants);
   const first = variants[owners[0]];
   const text = stripRich(first.trait.desc) || '';
@@ -1545,6 +1572,22 @@ function enemyOverrideRecord(over, label) {
  * Collect every enemy key that can appear in a match (templates, factions, bounties, bands,
  * bosses, summons), transitively through extraEnemyKeyList and enemy blackboards.
  */
+/**
+ * Fork (Fish Edition) enemies outside the mode's own tables, for the SPA-CC Risk tags (fish-edition/FINDINGS.md §5):
+ * built like any directly spawned enemy, so the sim, the art and the translations get them too.
+ */
+export const FORK_ENEMY_KEYS = Object.freeze(['enemy_1506_patrt']);
+/** `{ level1: { maxHp, atk, def, res } }` from an enemy's Level 1 entry, or {} when it has none. */
+function level1Stats(levels, base) {
+  const lv = levels.find((l) => l.level === 1);
+  if (!lv) return {};
+  const at = mergeEnemyData(base, lv.enemyData).attributes || {};
+  return { level1: { maxHp: mv(at.maxHp, 0), atk: mv(at.atk, 0), def: mv(at.def, 0), res: cleanNum(mv(at.magicResistance, 0)) } };
+}
+
+/** Enemies whose Level 1 stats (the stronger set hard stages use) the SPA-CC Risk tags need (`level1` in their record). */
+export const LEVEL1_ENEMY_KEYS = Object.freeze(['enemy_1506_patrt', 'enemy_1525_blkswb']);
+
 function collectEnemyKeys(ctx) {
   const keys = new Set();
   const add = (k) => { if (typeof k === 'string' && /^enemy_/.test(k)) keys.add(k); };
@@ -1564,6 +1607,7 @@ function collectEnemyKeys(ctx) {
   for (const b of Object.values(ctx.ac.bossInfoDict || {})) add(b.enemyId);
   for (const k of Object.keys(templateSlots(ctx))) add(k);
   for (const m of Object.values(ctx.act.modeDataDict)) (m.inactiveEnemyKey || []).forEach(add);
+  FORK_ENEMY_KEYS.forEach((k) => { if (ctx.enemyDb.has(k)) add(k); });
   for (const buffs of Object.values(ctx.act.effectBuffInfoDataDict || {})) {
     for (const b of buffs) for (const e of b.blackboard || []) {
       if (typeof e.valueStr === 'string') for (const m of e.valueStr.matchAll(/enemy_[A-Za-z0-9_]+/g)) if (ctx.enemyDb.has(m[0])) add(m[0]);
@@ -1837,6 +1881,46 @@ function markBeginAnims(manifest, charId, skills) {
 }
 
 /**
+ * (fork) A skill's own attack clip → `attackAnim` { clip, dur, hits, maxScale } on each skill record of its operator
+ * (data/chess.json `skill` / `skills`, backups.json forms' `skills`): while the skill runs, the client's attack ability is
+ * the one of the skill's mode, `Modes/S<n>/Body/…` (n = the skill index + 1), which plays its `_animKey` clip, scaled
+ * up to its own `_maxAnimScale`, and spells at each of that clip's attack events [src: docs/research/
+ * 15-attack-anim-scale.json, tools/anim_scale.py; AbstractAnimatedAbility.UpdatePlaybackSpeed]. Taken only when the mode
+ * has exactly one attack ability with a clip key (not an Empty one), the model has that clip and it has attack events
+ * (data/assets.json `hits`); otherwise none, and the sim keeps the normal attack's clip. The `_Down` modes (a unit facing
+ * down) are not read. Not covered: an AnimatorHooker replace pair on an empty key (not exported by anim_scale.py).
+ */
+function operatorSkillAttackAnims(manifest, chess, backups) {
+  if (!manifest) return;
+  const scales = attackScaleTable();
+  for (const c of Object.values(chess)) if (c.charId) markSkillAttackAnims(manifest, scales, c.charId, [c.skill, ...(c.skills || [])]);
+  for (const u of Object.values(backups?.units || {})) {
+    for (const f of Object.values(u.forms || {})) markSkillAttackAnims(manifest, scales, u.charId, [f.skill, ...(f.skills || [])]);
+  }
+}
+
+/** (fork) Set (or clear) `attackAnim` on each of an operator's skill records (operatorSkillAttackAnims). */
+function markSkillAttackAnims(manifest, scales, charId, skills) {
+  const sp = manifest?.chars?.[charId]?.spine?.front ?? manifest?.chars?.[charId]?.spine?.back;
+  const abilities = scales[charId] || {};
+  for (const s of skills) {
+    if (!s || typeof s !== 'object') continue;
+    delete s.attackAnim;
+    if (!Number.isInteger(s.index) || !sp) continue;
+    const mode = `Modes/S${s.index + 1}/Body/`;
+    const rows = Object.entries(abilities).filter(([p, r]) => p.startsWith(mode) && typeof r[1] === 'string' && r[1]
+      && /Attack/.test(String(r[2])) && !/^Empty/.test(String(r[2])));
+    if (rows.length !== 1) continue;
+    const [, [max, clip]] = rows[0];
+    const dur = sp.animations?.[clip];
+    const hits = Array.isArray(sp.hits?.[clip]) ? sp.hits[clip].filter((t) => Number.isFinite(t) && t >= 0 && t <= dur) : [];
+    if (!(typeof dur === 'number' && dur > 0) || !hits.length) continue;
+    const m = Number(max);
+    s.attackAnim = { clip, dur, hits, ...(Number.isFinite(m) ? { maxScale: m < 0 ? -1 : m } : {}) };
+  }
+}
+
+/**
  * (fork) docs/research/15-attack-anim-scale.json (tools/anim_scale.py, from the official client): unit id → { node path
  * → [`_maxAnimScale`, `_animKey`, class] } of every ability of its prefab. {} when the file is missing.
  */
@@ -1961,6 +2045,10 @@ function buildEnemies(ctx) {
     if (!IS_DEFAULT && !ctx.manifest?.enemies?.[mv(data.prefabKey) || key]) warn(`enemy ${key}: model ${mv(data.prefabKey) || key} not in data/assets.json, no attackAnim (sim keeps ATTACK_PAUSE) [M2]`);
     out[key] = {
       key, name, level: wantLevel, rank: mv(data.levelType, 'NORMAL'), handbookIndex: hb?.enemyIndex || null,
+      // a fork enemy (FORK_ENEMY_KEYS): not in the official mode — only Risk tags bring it (tools/golden.mjs leaves it out)
+      ...(FORK_ENEMY_KEYS.includes(key) ? { fork: true } : {}),
+      // Level 1 stats for the SPA-CC Risk tags (LEVEL1_ENEMY_KEYS; shared/ruleData.js CC)
+      ...(LEVEL1_ENEMY_KEYS.includes(key) ? level1Stats(levels, base) : {}),
       desc: stripRich(descRaw), descRaw: richRaw(descRaw),
       applyWay, stats,
       abilities,
@@ -3551,6 +3639,8 @@ async function main() {
   if (IS_DEFAULT) for (const p of passes) operatorAttackAnims(ctx.manifest, p.chess, p.backups, p.tokens);
   // (fork) the skills' begin clips (the official cast → start order, server/sim/skills.js activate): the default version only
   if (IS_DEFAULT) for (const p of passes) operatorBeginAnims(ctx.manifest, p.chess, p.backups);
+  // (fork) the skills' own attack clips (each hit at its clip event, server/sim/ai.js): the default version only
+  if (IS_DEFAULT) for (const p of passes) operatorSkillAttackAnims(ctx.manifest, p.chess, p.backups);
   const waves = buildWaves(ctx, enemies);
   const stages = buildStages(ctx, ctx.act.modeDataDict);
   const factions = buildFactions(ctx, enemies);
@@ -3562,10 +3652,11 @@ async function main() {
   const config = buildConfig(ctx, waves, stages, bands, chess, items);
   const files = { config, chess, bonds, garrisons, items, bands, effects, choices, enemies, factions, waves, stages, bosses, tokens, backups };
   // the keywords of the newer operator tables (pins.character) may be missing from the season's gamedata_const: only those
-  // come from the operator tables' own commit, every term the season has stays as it is
+  // come from the operator tables' own commit, every term the season has stays as it is; (fork) then from `pins.terms`, a
+  // later commit that defines a keyword the character pin's texts already tag (噩梦 ba.nightmare: CN data of 2026-12-04)
   const termDict = { ...(await loadGamedata('excel/gamedata_const.json'))?.termDescriptionDict };
-  if (PROFILE.pins?.character && PROFILE.pins.character !== PROFILE.pins.default) {
-    const sha = PROFILE.pins.character;
+  for (const sha of [PROFILE.pins?.character, PROFILE.pins?.terms]) {
+    if (!sha || sha === PROFILE.pins.default) continue;
     const abs = await ensureGamedata('excel/gamedata_const.json', { cacheDir: `${CACHE_DIR}@${sha}`, baseUrl: pinnedUrl(sha) });
     for (const [id, e] of Object.entries(JSON.parse(await readFile(abs, 'utf8'))?.termDescriptionDict || {})) if (!termDict[id]) termDict[id] = e;
   }

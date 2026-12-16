@@ -34,6 +34,8 @@ export const TEXT_SIZES = Object.freeze(['sm', 'md', 'lg', 'xl']);
  *  (fork) no combatMetrics: upstream's 设置「作战统计」 (PR #618) is removed — the meter is always on; a stored key is dropped.
  *  bondTimers: selected-unit timed bond readouts (#746), off by default. [ASSUMED] Convenience HUD absent from
  *  the official game; maintainer approved 2026-10-18. Stored with the other preferences in sp.pref.settings.
+ *  (fork) advancedItemText: 设置「进阶道具说明」 (en: "Advanced item descriptions"; ui/itemAdvancedText.js, GitHub #242): extra precise
+ *  lines under a few items' official text; off by default (the original texts).
  *  prepDeployFold: 设置「部署时收起商店」 — picking up a piece on the own prep board folds the shop and zooms
  *  (GitHub #602, PR #646). Upstream default on (the 0.3.0 behaviour); (fork) default off. Off: the pickup changes neither the shop's fold nor the
  *  camera. #692 adds 'partial': keep the shop at 70%, with halfway camera offsets. [ASSUMED] this middle level.
@@ -54,7 +56,9 @@ export const TEXT_SIZES = Object.freeze(['sm', 'md', 'lg', 'xl']);
  *  animated card loads — 'auto' (default: half or full by the cards' size on screen, dynCards.js cardTier), 'half',
  *  'full' (the user, 2026-11-22: "have it be auto/half/full").
  */
-export const DEFAULT_SETTINGS = Object.freeze({ bgm: 0.8, sfx: 0.8, voice: 0.8, voiceLang: 'en', voiceNative: false, voiceOverrides: Object.freeze({}), muted: false, matchAlert: true, damageNumbers: true, officialDamageNumbers: false, ammoEnergyCount: false, fullscreenWakeLock: false, bondTimers: false, prepDeployFold: false, quality: 'high', officialFx: 'auto', spriteAnim: 'auto', otherSkins: true, dynIllust: 'auto', resultArt: 'card', dynQuality: 'auto', textSize: 'sm', keys: DEFAULT_HOTKEYS });
+export const DEFAULT_SETTINGS = Object.freeze({ bgm: 0.8, sfx: 0.8, voice: 0.8, voiceLang: 'en', voiceNative: false, voiceOverrides: Object.freeze({}), muted: false, matchAlert: true, damageNumbers: true, officialDamageNumbers: false, ammoEnergyCount: false, fullscreenWakeLock: false, bondTimers: false, advancedItemText: false, prepDeployFold: false, quality: 'high', fpsCap: 60, officialFx: 'auto', otherSkins: true, dynIllust: 'auto', resultArt: 'card', dynQuality: 'auto', textSize: 'sm', keys: DEFAULT_HOTKEYS });
+/** (fork) Allowed frame-rate cap values (`0` = uncapped). */
+export const FPS_CAPS = Object.freeze([30, 60, 120, 0]);
 /** (fork) The values of 设置「动态立绘」 (ui/dynCards.js DYN_ILLUST_MODES). */
 export const DYN_ILLUST_SETTING = Object.freeze(['auto', 'off', 'mine', 'all']);
 /** (fork) The values of 设置「结算卡片立绘」. */
@@ -64,11 +68,6 @@ export const DYN_QUALITY_SETTING = Object.freeze(['auto', 'half', 'full']);
 const QUALITIES = ['high', 'medium', 'low'];
 /** The values of 设置「官方特效」 (render/vfx/tier.js OFFICIAL_FX). Display order in the dialog is low / medium / high. */
 export const OFFICIAL_FX_MODES = Object.freeze(['auto', 'off', 'lite', 'full']);
-/**
- * (fork) The values of 设置「简化单位动画」 (en: "Simplified Sprite Animation"; render/crowd.js SPRITE_ANIM_MODES, which
- * says what each does): 'auto' (default), 'quality', 'unlimited'. Stored with the other preferences in sp.pref.settings.
- */
-export const SPRITE_ANIM_MODES = Object.freeze(['auto', 'quality', 'unlimited']);
 
 /**
  * The merged 显示弹药与能量数量 switch. A stored boolean wins. Otherwise on when either retired key was the boolean
@@ -84,7 +83,7 @@ function ammoEnergyCountOf(r) {
 /**
  * Sanitize persisted settings. Retired keys `ammoCount` and `mysticEnergy` are read here and never returned.
  * @param {any} raw
- * @returns {{ bgm: number, sfx: number, voice: number, voiceLang: 'cn'|'jp'|'en'|'kr', voiceNative: boolean, voiceOverrides: Record<string, string>, muted: boolean, matchAlert: boolean, damageNumbers: boolean, officialDamageNumbers: boolean, ammoEnergyCount: boolean, fullscreenWakeLock: boolean, bondTimers: boolean, prepDeployFold: boolean, quality: 'high'|'medium'|'low', officialFx: 'auto'|'off'|'lite'|'full', spriteAnim: 'auto'|'quality'|'unlimited', otherSkins: boolean,
+ * @returns {{ bgm: number, sfx: number, voice: number, voiceLang: 'cn'|'jp'|'en'|'kr', voiceNative: boolean, voiceOverrides: Record<string, string>, muted: boolean, matchAlert: boolean, damageNumbers: boolean, officialDamageNumbers: boolean, ammoEnergyCount: boolean, fullscreenWakeLock: boolean, bondTimers: boolean, prepDeployFold: boolean, quality: 'high'|'medium'|'low', fpsCap: 30|60|120|0, officialFx: 'auto'|'off'|'lite'|'full', otherSkins: boolean,
  *   dynIllust: 'auto'|'off'|'mine'|'all', resultArt: 'card'|'ace', dynQuality: 'auto'|'half'|'full',
  *   textSize: 'sm'|'md'|'lg'|'xl', keys: Record<'buy'|'refresh'|'freeze'|'levelUp'|'retreat'|'sell'|'ready', string> }}
  */
@@ -104,11 +103,12 @@ export function sanitizeSettings(raw) {
     officialDamageNumbers: typeof r.officialDamageNumbers === 'boolean' ? r.officialDamageNumbers : false,
     ammoEnergyCount: ammoEnergyCountOf(r),
     bondTimers: r.bondTimers === true,
+    advancedItemText: r.advancedItemText === true,
     prepDeployFold: r.prepDeployFold === 'partial' ? 'partial' : typeof r.prepDeployFold === 'boolean' ? r.prepDeployFold : DEFAULT_SETTINGS.prepDeployFold,
     fullscreenWakeLock: typeof r.fullscreenWakeLock === 'boolean' ? r.fullscreenWakeLock : DEFAULT_SETTINGS.fullscreenWakeLock,
     quality: QUALITIES.includes(r.quality) ? r.quality : DEFAULT_SETTINGS.quality,
+    fpsCap: FPS_CAPS.includes(r.fpsCap) ? r.fpsCap : DEFAULT_SETTINGS.fpsCap,
     officialFx: OFFICIAL_FX_MODES.includes(r.officialFx) ? r.officialFx : DEFAULT_SETTINGS.officialFx,
-    spriteAnim: SPRITE_ANIM_MODES.includes(r.spriteAnim) ? r.spriteAnim : DEFAULT_SETTINGS.spriteAnim,
     otherSkins: r.otherSkins !== false,
     dynIllust: DYN_ILLUST_SETTING.includes(r.dynIllust) ? r.dynIllust : DEFAULT_SETTINGS.dynIllust,
     resultArt: RESULT_ART_SETTING.includes(r.resultArt) ? r.resultArt : DEFAULT_SETTINGS.resultArt,

@@ -78,6 +78,9 @@ export class FxSim {
         this.explosion(at.x, at.y, at.z, r, col, { smoke: spec.smoke, heavy: !!spec.heavy, tiles: ex.tiles ? tilesAround(at.x, at.y, r, ex.tiles) : null });
         break;
       }
+      case 'vvanaNuke':
+        this.nukeCounter(at.x, at.y, ex);
+        break;
       case 'shell': {
         // 蕾缪安 S3: a shell fired now by `id` that lands at (x, y) after `t` game seconds (its 'bombard' explodes there)
         const flight = num(ex.t ?? ex.flight ?? ex.dur ?? ex.duration, 1) / ts;
@@ -105,7 +108,7 @@ export class FxSim {
       case 'telegraph': {
         const d = Math.max(0.4, dur || 1);
         if (r >= 12) { this.flashScreen(col, 0.45, d); break; }
-        if (ex.tiles) this.tileFlash(tilesAround(at.x, at.y, r, ex.tiles), col, d, true);
+        if (ex.tiles) this.tileFlash(tilesAround(at.x, at.y, r, ex.tiles), col, d, true, null, ex.key ?? null);
         else this.zone(at.x, at.y, at.z, r, col, d, 'ring', true);
         break;
       }

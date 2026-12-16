@@ -114,7 +114,7 @@ describe('scenes.py (no UnityPy needed)', { skip: !PY && 'no python3' }, () => {
     const { scenes } = JSON.parse(r.stdout);
     assert.equal(scenes.sub, 'scene');
     assert.equal(scenes.tex, SCENE_TEX_GROUP);
-    assert.equal(scenes.version, 4, 'manifest scene-record version; scene.json stays SCENE_VERSION');
+    assert.equal(scenes.version, 5, 'manifest scene-record version; scene.json stays SCENE_VERSION');
     const ids = scenes.stages.map((x) => x.id);
     const battlefields = Object.keys(stages).filter((id) => /^act\dautochess_m\d+$/.test(id)).sort();
     assert.deepEqual([...ids].sort(), battlefields, 'every battlefield has a scene');
@@ -231,7 +231,7 @@ print(json.dumps({
   'lossless': lossless.get('webp'), 'lossy': lossy.get('webp'), 'match': match,
 }))`);
     assert.equal(out.mesh, SCENE_VERSION);
-    assert.equal(out.ver, 4);
+    assert.equal(out.ver, 5);
     assert.deepEqual(out.metro, ['map', 'normalMap', 'glossMap', 'emissionMap']);
     assert.deepEqual(out.floor, ['map', 'normalMap', 'glossMap']);
     assert.deepEqual(out.cut, ['map', 'normalMap', 'glossMap', 'emissionMap']);
@@ -408,6 +408,24 @@ describe('scene chunks (load.js)', () => {
 });
 
 describe('scene materials', () => {
+  test('sceneMaterial: the vertex-colour sand blend (_HG_VERTEX_COLOR_BLEND_ON, _BlendStrength > 0.01) as the client program', () => {
+    const focus = focusUniforms(THREE);
+    const sand = { keywords: ['_HG_VERTEX_COLOR_BLEND_ON', '_METALLICGLOSSMAP', '_NORMALMAP'],
+      colors: { _BlendColor: [0.5, 0.383621, 0.202206, 1], _BlendRangeCtrl: [0, 1, 0, 0], _Color: [1, 1, 1, 1] },
+      floats: { _BlendStrength: 1, _GlossMapScale: 1, _GlossMapScale2: 0 } };
+    const m = sceneMaterial(THREE, { map: new THREE.Texture(), info: sand }, focus);
+    assert.ok(m.defines.SCENE_VBLEND);
+    assert.deepEqual(m.uniforms.uBlendColor.value.toArray().map((v) => Math.round(v * 1e6) / 1e6), [0.5, 0.383621, 0.202206]);
+    assert.deepEqual(m.uniforms.uBlend.value.toArray(), [0, 1, 1, 0], 'range x / y, strength, _GlossMapScale2');
+    for (const term of ['vBlendR = aColor.r', 'mix(toDisplay(t.rgb), uBlendColor, vb)', 'vb * vb * (3.0 - 2.0 * vb) * uBlend.z']) {
+      assert.ok((m.vertexShader + m.fragmentShader).includes(term), term);
+    }
+    const off = sceneMaterial(THREE, { map: new THREE.Texture(), info: { ...sand, floats: { ...sand.floats, _BlendStrength: 0 } } }, focus);
+    assert.ok(!off.defines.SCENE_VBLEND, 'strength 0 (≤ 0.01): the program skips the blend');
+    const noKw = sceneMaterial(THREE, { map: new THREE.Texture(), info: { ...sand, keywords: ['_NORMALMAP'] } }, focus);
+    assert.ok(!noKw.defines.SCENE_VBLEND, 'no keyword: no blend');
+  });
+
   test('sceneBlend: alpha test / blend by the Unity keywords', () => {
     assert.equal(sceneBlend({ keywords: ['_NORMALMAP'] }), 'opaque');
     assert.equal(sceneBlend({ keywords: ['_ALPHATEST_ON'] }), 'cutout');
@@ -1076,4 +1094,11 @@ describe('extracted scenes (when scene bundles were extracted here)', { skip: !O
       board.destroy();
     }
   });
+});
+
+test('scenes.py unit_colors: a mesh colour channel handed over as raw bytes reads 0–1 (the sand maps\' blend)', () => {
+  const [bytes, unit, none] = py('print(json.dumps([s.unit_colors([(0, 0, 0, 255), (129, 0, 0, 255)]), s.unit_colors([(0.5, 0.0, 0.0, 1.0)]), s.unit_colors(None)]))');
+  assert.deepEqual(bytes.map((c) => c.map((v) => Math.round(v * 1000) / 1000)), [[0, 0, 0, 1], [0.506, 0, 0, 1]]);
+  assert.deepEqual(unit, [[0.5, 0, 0, 1]], 'already 0–1: unchanged');
+  assert.equal(none, null);
 });

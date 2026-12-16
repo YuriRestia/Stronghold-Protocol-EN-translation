@@ -1409,7 +1409,9 @@ export function steamKnightKit(bb, raw) {
           if (!e.alive) { slideBody(e, dir, dist, hold); return; }
           const moved = battle.push(e, force, { from: unit, dir: { x: dir[1], y: dir[0] }, fixed: true });
           const c = cfg();
-          if (e.alive && moved < dist - 1e-6 && has(c.wallDmg) && c.wallDmg > 0) {
+          // Battle.push integrates PUSH_MOMENTUM at 30 fps (~0.008 tiles under PUSH_TILES at level 2); match
+          // chess_char_3_07-forcer.js's 0.05-tile tolerance so open-ground slides never trigger wallHit.
+          if (e.alive && moved + 0.05 < dist && has(c.wallDmg) && c.wallDmg > 0) {
             battle.fx('steamKnight', { id: unit.id, kind: 'wallHit', x: e.x, y: e.y, target: e.id });
             battle.dealDamage(unit, e, { amount: unit.s.atk * c.wallDmg, type: 'phys', isSkill: true, tags: ['steamKnight', 'wallHit'] });
           }

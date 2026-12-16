@@ -42,6 +42,8 @@ const UP_FORMS = new Set(['form2', 'fly']);
 const DIRS = ['UP', 'RIGHT', 'DOWN', 'LEFT'];
 /** Buff events at which a template creates a per-layer buff (talentfx _layerOrder). */
 const LAYER_EVENTS = new Set(['ON_BUFF_START', 'ON_BUFF_TRIGGER']);
+/** A loop a buff creates with CreateBuff(s) at a layer event: a candidate of a per-layer stack (TalentFx._layerOrder). */
+const layerCandidate = (e) => /^CreateBuffs?$/.test(e.action || '') && LAYER_EVENTS.has(e.event);
 
 /** (fork) A FX_SHIELDS loop as a held entry on the owner. */
 const SHIELD_ENTRIES = new Map();
@@ -53,6 +55,40 @@ const idOf = (v) => v?.info?.id ?? v?.id;
 const uniq = (list) => { const seen = new Set(); return list.filter((e) => { const k = `${e.key}|${e.at}|${e.hold}`; if (seen.has(k)) return false; seen.add(k); return true; }); };
 /** A use carried by a reborn talent's own buffs (`RebornTalent._buffs`): it plays after the stand-up. */
 const isPost = (e) => /^\w*RebornTalent\._buffs\b/.test(e.from || '');
+
+/**
+ * (fork) A view's stack count of a client buff: its b.snap fxs row of that buff (sim fxState / a buff's `fx`) — the
+ * row's `look` when it is a count (op-morphs.js writes the 卡尔顿's stacks so), 1 for a row without one, 0 without a row.
+ */
+export function stackCount(v, buff) {
+  if (!Array.isArray(v?.fxs)) return 0;
+  const row = v.fxs.find((r) => Array.isArray(r) && r[0] === buff);
+  if (!row) return 0;
+  const n = Number(row[2]);
+  return row[2] != null && Number.isFinite(n) ? Math.max(0, n) : 1;
+}
+
+/** MathUtil.CompareFP by Torappu CompareType: 0 LT, 1 LE, 2 GT, 3 GE, 4 EQUALS [src: CN dump.cs enum CompareType]. */
+const compare = (a, cmp, b) => (cmp === 0 ? a < b : cmp === 1 ? a <= b : cmp === 2 ? a > b : cmp === 3 ? a >= b : a === b);
+
+/**
+ * (fork) The effect a SwitchableMultiEffectByBuffStackCnt (effect.js `stackSwitch`) shows for `count` stacks: the
+ * first row whose compare holds, else null (the effect itself). token_10073_morphs_ghost_01: 1 → _02 (EQUALS 1),
+ * 2 and more → _03 (GE 2), 0 → itself [src: CN btl_pfb_fx_token_3 token_10073_morphs_ghost_01 `_effects`].
+ */
+export function stackVariant(sw, count) {
+  for (const r of sw?.effects || []) if (compare(count, r.cmp, r.n)) return r.key;
+  return null;
+}
+
+const VARIANT_ENTRIES = new WeakMap();
+/** A wanted loop entry played as its stack variant `key` (same placement and hold). */
+const variantEntry = (e, key) => {
+  let m = VARIANT_ENTRIES.get(e);
+  if (!m) VARIANT_ENTRIES.set(e, m = new Map());
+  if (!m.has(key)) m.set(key, Object.freeze({ ...e, key, directionType: null, slots: null }));
+  return m.get(key);
+};
 
 /**
  * (fork) Talent shields the sim keeps in a kit buff of its own — no b.snap `layers` (snapshot.js layerView sums the
@@ -121,7 +157,9 @@ export class TalentFx {
         // (rows a b.snap fxs row holds — on other units, a state the sim signals, an unmapped row of such a buff: targetRows)
         const hasTargets = all.some((b) => b.plan?.targets?.length || b.plan?.state?.length
           || b.plan?.unmapped?.some((e) => e.buff && stateRow(e.buff, e.key)));
-        if (binds.length || FX_LAYERS[key] || hasTargets) {
+        const hasBuffHits = key ? Object.values(this.w.idx?.units?.[key]?.talents || {})
+          .some((t) => Array.isArray(t?.uses) && t.uses.some((u) => u && (u.role === 'hit' || u.role === 'trigger'))) : false;
+        if (binds.length || FX_LAYERS[key] || hasTargets || hasBuffHits) {
           U = {
             id, key, v, binds, binds0: all, rec, standing: false, born: false,
             loops: new Map(),   // `${key}|${at}` → { h, e }
@@ -185,10 +223,16 @@ export class TalentFx {
    */
   _layerOrder(b, loops) {
     if (b.layerOrder !== undefined) return b.layerOrder;
-    const keys = [...new Set(loops.filter((e) => /^CreateBuffs?$/.test(e.action || '') && LAYER_EVENTS.has(e.event)).map((e) => e.key))];
+    const keys = [...new Set(loops.filter(layerCandidate).map((e) => e.key))];
     if (keys.length < 2) return (b.layerOrder = null);
-    const defs = keys.map((k) => this.w.ofx.lib.def(k));
-    if (defs.some((d) => d === undefined)) return undefined;
+    // (fork, 2026-12-13) FxLibrary.def answers null both for a prefab not loaded yet and for a missing one: wait (and
+    // ask for the load) until each key has an answer — judged on the first frame, before the loops had loaded, the
+    // order was cached as none and 泥岩 showed all three layer loops (_01, the three-layer look, on top) from her deploy
+    // whatever her layers, none included
+    const lib = this.w.ofx.lib;
+    const pending = typeof lib.loaded === 'function' ? keys.filter((k) => !lib.loaded(k)) : [];
+    if (pending.length) { for (const k of pending) lib.load?.(k)?.catch?.(() => {}); return undefined; }
+    const defs = keys.map((k) => lib.def(k));
     const pauses = defs.map((d) => new Set((d?.pauses || []).map((q) => q.key).filter((k) => keys.includes(k))));
     if (!pauses.some((p) => p.size)) return (b.layerOrder = null);
     return (b.layerOrder = keys.map((k, i) => ({ k, n: pauses[i].size })).sort((x, y) => x.n - y.n).map((x) => x.k));
@@ -203,6 +247,9 @@ export class TalentFx {
    */
   _layerLoops(U, b, v, loops) {
     const order = this._layerOrder(b, loops);
+    // (fork, 2026-12-13) while the layer prefabs still load, none of the per-layer candidates plays: before, all of them
+    // did for those frames, the three-layer look on top at any layer count
+    if (order === undefined) return loops.filter((e) => !layerCandidate(e));
     if (!order || v.isEnemy || v.info?.side === 'enemy') return loops;
     const n = Math.max(0, Number(v.layers) | 0);
     const mem = U.layerN || (U.layerN = new Map());
@@ -254,6 +301,36 @@ export class TalentFx {
     U.born = false;
     U.fxShield = 0;
     U.fxLayers = null;
+    U.stacks = null;
+  }
+
+  /**
+   * (fork) Wanted loops whose prefab swaps by a buff's stack count (effect.js `stackSwitch`, the client's
+   * SwitchableMultiEffectByBuffStackCnt): the variant the count picks plays in the effect's place — the client pauses
+   * the original while it shows another — and the prefab's `_switchEffect` plays on the unit at each change (at the
+   * first look only with `onInit`). The count is read every `interval` s of battle time, as the client's Update does.
+   * The client resumes the paused original when the count falls back; here it starts again.
+   */
+  _stackSwap(U, v, want, now) {
+    const lib = this.w.ofx?.lib;
+    if (!lib || !want.size) return;
+    for (const [k, e] of [...want]) {
+      const sw = lib.def(e.key)?.stackSwitch;
+      if (!sw) continue;
+      const st = U.stacks || (U.stacks = new Map());
+      let s = st.get(k);
+      if (!s || now >= s.next) {
+        const key = stackVariant(sw, stackCount(v, sw.buff)) || e.key;
+        if (sw.switchKey && (s ? key !== s.key : sw.onInit)) this._play({ key: sw.switchKey }, v);
+        s = { key, next: now + sw.interval };
+        st.set(k, s);
+      }
+      if (s.key !== e.key) {
+        want.delete(k);
+        const ve = variantEntry(e, s.key);
+        want.set(`${ve.key}|${ve.at}`, ve);
+      }
+    }
   }
 
   /** A triggered node casts: its rows once (held rows for a cast, loops for TRIGGER_HOLD_S). */
@@ -301,6 +378,18 @@ export class TalentFx {
         for (const a of b.plan.attacks) {
           for (const e of uniq([...a.cast, ...a.range])) if (this._play(e, U.v, { toward: tgt || undefined })) drew = true;
           if (tgt) for (const e of uniq(a.hit[0] || [])) if (this._play(e, tgt, { flipFrom: U.v })) drew = true;
+        }
+      }
+      return drew;
+    }
+    // (fork) 圣聆初雪 T2 death-save ('blessing', chess_char_6_02-sbell2.js): passive buff sbell2_t2[escape_dead]
+    // plays its ON_BUFF_FINISH effect (sbell2_revive) when the fatal blow is prevented [src: official index.json
+    // char_1046_sbell2.talents['2']].
+    if (kind === 'blessing') {
+      for (const b of U.binds) {
+        if (b.source !== 'talent' || !this._modeOk(U, b, true)) continue;
+        for (const e of uniq(b.plan?.end || [])) {
+          if (this._play(e, U.v, { holdS: TRIGGER_HOLD_S })) drew = true;
         }
       }
       return drew;
@@ -446,6 +535,7 @@ export class TalentFx {
     if (!active) {
       if (this.wasActive) for (const U of this.units.values()) if (U) { for (const t of [...U.loops.values(), ...U.sloops.values()]) t.h.stop(); U.loops.clear(); U.sloops.clear(); }
       this.wasActive = false;
+      for (const v of views) v.officialBody = false;
       return;
     }
     this.wasActive = true;
@@ -459,6 +549,7 @@ export class TalentFx {
       (summons.get(by) || summons.set(by, []).get(by)).push(s);
     }
     for (const v of views) {
+      v.officialBody = false;
       const U = this.of(v);
       if (!U) continue;
       const up = v.alive !== false && !v.destroyed && !v.down;
@@ -494,6 +585,7 @@ export class TalentFx {
       }
       if (U.inv && now < U.inv.until) for (const e of U.inv.entries) want.set(`${e.key}|${e.at}`, e);
       else if (U.inv) U.inv = null;
+      this._stackSwap(U, v, want, now);
       // (a prefab that does not loop plays once while it is wanted — its record stays, so it is not started again)
       for (const [k, t] of U.loops) if (!want.has(k) || (!t.h.alive && t.e.loop)) { if (!want.has(k)) t.h.stop(); U.loops.delete(k); }
       for (const [k, e] of want) {
@@ -501,6 +593,9 @@ export class TalentFx {
         const h = this._play(e, v, { loop: true });
         if (h) U.loops.set(k, { h, e });
       }
+      // (fork) a talent's or ability's loop plays on it: a model whose own clips hide it (the 卡尔顿: spine.js
+      // restoreFlatHiddenAlpha `flatHidden`) gives way to that effect, its body in the game (render/units.js `bodyOff`)
+      for (const t of U.loops.values()) if (t.e.loop && t.h.alive !== false) { v.officialBody = true; break; }
       for (const [k, t] of U.sloops) if (!wantS.has(k) || (!t.h.alive && t.e.loop)) { if (!wantS.has(k)) t.h.stop(); U.sloops.delete(k); }
       for (const [k, { e, s }] of wantS) {
         if (U.sloops.has(k)) continue;
@@ -558,6 +653,41 @@ export class TalentFx {
     return out;
   }
 
+  /**
+   * (fork) The rows of `v`'s talents and abilities whose template matches `buff` (checking the innermost `→ template`
+   * step in `from`, else the outer `buff`), whatever their place in the plan: what a 'dmg' event's hint [template, src = v]
+   * plays on its target (sim attack/health.js pushHitFx — e.g. clemnt_t1[dice_damage] → clemnt_talent_hit_01, or
+   * child-node tile listeners like sbell2_t1[enemy_enter] → sbell2_t1[s2_dot]). Cached per unit and buff.
+   */
+  buffRows(v, buff) {
+    const U = this.of(v);
+    if (!U || typeof buff !== 'string') return [];
+    const memo = U.buffRows || (U.buffRows = new Map());
+    if (memo.has(buff)) return memo.get(buff);
+    const out = [];
+    const add = (e) => {
+      if (e && innerTemplate(e) === buff && e.key && !out.some((x) => x.key === e.key)) out.push(e);
+    };
+    for (const b of U.binds0 || U.binds) {
+      const p = b.plan;
+      if (!p) continue;
+      for (const list of [p.state, p.targets, p.start, p.loop, p.end, p.trigger, p.unmapped]) for (const e of list || []) add(e);
+      for (const g of p.each?.hit || []) for (const e of g || []) add(e);
+    }
+    if (!out.length) {
+      for (const [name, t] of Object.entries(this.w.idx?.units?.[U.key]?.talents || {})) {
+        const uses = (Array.isArray(t?.uses) ? t.uses : []).filter((u) => u && innerTemplate(u) === buff);
+        if (!uses.length) continue;
+        const p = planUses(this.w.idx, emptyPlan(U.key, name), uses, { mode: null, abilities: t.abilities });
+        for (const e of [...p.state, ...p.targets, ...p.start, ...p.loop, ...p.unmapped, ...p.trigger, ...(p.each?.hit || []).flat()]) {
+          add(e);
+        }
+      }
+    }
+    memo.set(buff, out);
+    return out;
+  }
+
   /** Every key the battle's units' talents and abilities can play (preloading). */
   keys(views) {
     const out = new Set();
@@ -568,11 +698,25 @@ export class TalentFx {
       // (fork) and the rows a b.snap fxs row can hold (targetRows: an unbindable binding's state rows — OpFor: BlackCloud's
       // ammo glow): unloaded, their first particles drew untextured (black shards)
       for (const b of U.binds0 || []) for (const e of [...(b.plan?.state || []), ...(b.plan?.unmapped || [])]) if (e?.buff && e.key && stateRow(e.buff, e.key)) out.add(e.key);
+      // Child-node talent hit/trigger uses (e.g. SnowAccumulation sbell2_buff_01_hit_01/02) are resolved via buffRows
+      for (const t of Object.values(this.w.idx?.units?.[U.key]?.talents || {})) {
+        for (const u of t?.uses || []) {
+          if ((u?.role === 'hit' || u?.role === 'trigger') && Array.isArray(u.keys)) {
+            for (const k of u.keys) if (typeof k === 'string') out.add(k);
+          }
+        }
+      }
       if (FX_SHIELDS[U.key]) out.add(FX_SHIELDS[U.key]);
       for (const k of layerKeysOf(U.key)) out.add(k);
     }
     return [...out];
   }
+}
+
+/** Innermost template key in a use's `from` chain (`'A → template B → template C'` → `'C'`), else its outer `buff`. */
+function innerTemplate(e) {
+  const m = /→\s*template\s+([^\s→]+)\s*$/.exec(String(e?.from || ''));
+  return m ? m[1] : (e?.buff ?? null);
 }
 
 export { nodeUses };

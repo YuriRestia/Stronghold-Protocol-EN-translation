@@ -141,6 +141,51 @@ describe('planCross: versions every region enables, Grand Alliances where their 
     assert.equal(fill[0].target, 'sg', 'where the Grand Alliance is, though the queue is elsewhere');
   });
 
+  test('(2026-12-12) Grand Alliances fill partly across regions; 4-seat rooms still need an exact fill', () => {
+    const ga = (code, squads, extra = {}) => ({ code, humans: squads[0] + squads[1], bots: 0, difficulty: 'NORMAL', wait: 20_000, cap: 8, squads, ...extra });
+    // one opted-in Doctor into a Grand Alliance of 6 on the other server
+    const [s] = cross({ rooms: [ga('GGGG', [4, 2])], solos: [] }, { rooms: [], solos: [{ id: 'd', difficulty: 'NORMAL', wait: 20_000, large: true }] });
+    assert.equal(s.target, 'sg');
+    assert.deepEqual(s.members.find((m) => m.region === 'us').solos, ['d']);
+    // two rooms of 3: the longer search hosts on a tie of size
+    const [m] = cross({ rooms: [ga('GGGG', [3, 0], { wait: 30_000 })], solos: [] }, { rooms: [ga('NNNN', [3, 0])], solos: [] });
+    assert.equal(m.target, 'sg');
+    assert.deepEqual(m.members.find((x) => x.region === 'us').rooms, ['NNNN']);
+    // the bigger room hosts
+    assert.equal(cross({ rooms: [ga('GGGG', [2, 0], { wait: 30_000 })], solos: [] }, { rooms: [ga('NNNN', [4, 1])], solos: [] })[0].target, 'us');
+    // squads stay whole: 3+3 and a squad of 2 fit neither way round, so nothing
+    assert.deepEqual(cross({ rooms: [ga('GGGG', [3, 3])], solos: [] }, { rooms: [ga('NNNN', [2, 0])], solos: [] }), []);
+    // a room holding a Doctor who already crossed is only a target: the smaller one then hosts, or nothing happens
+    const [c] = cross({ rooms: [ga('GGGG', [2, 0], { wait: 30_000 })], solos: [] }, { rooms: [ga('NNNN', [4, 1], { crossed: true })], solos: [] });
+    assert.equal(c.target, 'us');
+    const [d] = cross({ rooms: [ga('GGGG', [2, 0], { crossed: true })], solos: [] }, { rooms: [ga('NNNN', [4, 1], { wait: 30_000 })], solos: [] });
+    assert.equal(d.target, 'sg', 'the crossed room hosts though it is not the natural target');
+    assert.deepEqual(cross({ rooms: [ga('GGGG', [3, 0], { crossed: true })], solos: [] }, { rooms: [ga('NNNN', [3, 0], { crossed: true })], solos: [] }), []);
+    // younger than the local-first wait: nothing
+    assert.deepEqual(cross({ rooms: [ga('GGGG', [3, 0], { wait: 1_000 })], solos: [] }, { rooms: [ga('NNNN', [3, 0])], solos: [] }), []);
+    // 4-seat rooms: never partly
+    const room4 = (code, humans) => ({ code, humans, bots: 0, difficulty: 'NORMAL', wait: 20_000 });
+    assert.deepEqual(cross({ rooms: [room4('AAAA', 1)], solos: [] }, { rooms: [room4('NNNN', 1)], solos: [] }), []);
+  });
+
+  test('a One for All Grand Alliance crosses regions with One for All rooms and Doctors only, and the plan says so', () => {
+    const ofa = { code: 'GGGG', humans: 6, bots: 0, difficulty: 'NORMAL', wait: 20_000, cap: 8, squads: [4, 2], oneForAll: true };
+    const ticked = [1, 2].map((i) => ({ id: `s${i}`, difficulty: 'NORMAL', wait: 20_000, large: true, oneForAll: true }));
+    const [p, ...rest] = cross({ rooms: [ofa], solos: [] }, { rooms: [], solos: ticked });
+    assert.equal(rest.length, 0);
+    assert.equal(p.oneForAll, true);
+    assert.equal(p.target, 'sg');
+    const plain = ticked.map((e) => ({ ...e, oneForAll: undefined }));
+    assert.deepEqual(cross({ rooms: [ofa], solos: [] }, { rooms: [], solos: plain }), [], 'a Doctor who did not tick One for All stays out');
+    const free = { code: 'HHHH', humans: 2, bots: 0, difficulty: 'NORMAL', wait: 20_000, cap: 8, squads: [0, 2] };
+    assert.deepEqual(cross({ rooms: [ofa], solos: [] }, { rooms: [free], solos: [] }), [], 'never with a Free pick Grand Alliance');
+    const [m] = cross({ rooms: [ofa], solos: [] }, { rooms: [{ ...free, oneForAll: true }], solos: [] });
+    assert.equal(m.oneForAll, true, 'two One for All rooms merge');
+    // a Doctor who ticked One for All still fills a Free pick Grand Alliance, and that plan is not One for All
+    const [f] = cross({ rooms: [{ ...ofa, oneForAll: undefined }], solos: [] }, { rooms: [], solos: ticked });
+    assert.equal(f.oneForAll, undefined);
+  });
+
   test('(2026-11-15) a solo\'s per-version difficulty (`at`) crosses regions: 终极 for every version meets 第二期上半 at 绝境', () => {
     const vs = [DEFAULT_VERSION, V21];
     const all = { id: 'x', difficulty: 'ABYSS', wait: 30_000, versions: vs, at: { [V21]: 'HARD', bogus: 'HARD', [DEFAULT_VERSION]: 'nope' } };
@@ -198,6 +243,7 @@ function searchingRoom(h, count, extra = {}, name = 'P') {
   const ps = Array.from({ length: count }, (_, i) => h.player(`${name}${i}`));
   ok(h.lobby.create(ps[0], { mode: 'coop', difficulty: 'NORMAL', ...extra }));
   const r = roomOf(h, ps[0]);
+  if (r.large && !extra.password) ok(h.lobby.setLock(ps[0], { on: false }));   // a Grand Alliance opens private; this one is made public
   for (const p of ps.slice(1)) {
     ok(h.lobby.join(p, { code: r.code, ...(extra.password ? { password: extra.password } : {}) }));
     ok(h.lobby.ready(p, { ready: true }));

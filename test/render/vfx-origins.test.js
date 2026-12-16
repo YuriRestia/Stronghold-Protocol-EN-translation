@@ -18,6 +18,7 @@ import { unitPoint, mountRotation, spawnRotationKind, skinPoint, SKELETON_TILT, 
 import { projectileParts, paracurve, arcHeight, wobble } from '../../public/js/render/vfx/flight.js';
 import { FxWiring, pickAttacks, modeVariant } from '../../public/js/render/vfx/wiring.js';
 import { quatRotate } from '../../public/js/render/vfx/math.js';
+import { UNIT } from '../../public/js/render/style.js';
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -471,21 +472,23 @@ describe('UnitView.boneOffset (render/units.js)', () => {
 
   test('the bone as drawn (UNIT.modelScale, the facing), at the strike frame on request, a just-started clip\'s own pose', () => {
     const { v } = makeView();
+    // (Dev 138) UNIT.modelScale tiles per skeleton unit from the feet (style.js CLIENT_MODEL_SIZE: 0.0027; off: 1/320)
+    const K = UNIT.modelScale, O = 0;
     const o = v.boneOffset(['B_Muzzle', 'F_Muzzle']);
-    near(o.x, 1, 1e-9, 'x: 320 units = 1 tile'); near(o.up, 0.5, 1e-9, 'up: −y'); near(o.angle, 20, 1e-9, 'counter-clockwise'); assert.equal(o.flip, 1);
-    // the strike frame (0.5 s): (300, −200) → 0.9375, 0.625 — whatever frame the model was last posed in
+    near(o.x, 320 * K, 1e-9, 'x: skeleton units × UNIT.modelScale'); near(o.up, 160 * K + O, 1e-9, 'up: −y, from the origin'); near(o.angle, 20, 1e-9, 'counter-clockwise'); assert.equal(o.flip, 1);
+    // the strike frame (0.5 s): (300, −200) — whatever frame the model was last posed in
     const s = v.boneOffset(['F_Muzzle'], undefined, true);
-    near(s.x, 300 / 320, 1e-9, 'strike x'); near(s.up, 200 / 320, 1e-9, 'strike up'); near(s.angle, -20, 1e-9, 'strike angle');
+    near(s.x, 300 * K, 1e-9, 'strike x'); near(s.up, 200 * K + O, 1e-9, 'strike up'); near(s.angle, -20, 1e-9, 'strike angle');
     // not attacking: the drawn pose
     v.actor.mode = 'base';
-    near(v.boneOffset(['F_Muzzle'], undefined, true).up, 0.5, 1e-9, 'no attack clip: as drawn');
+    near(v.boneOffset(['F_Muzzle'], undefined, true).up, 160 * K + O, 1e-9, 'no attack clip: as drawn');
     // a clip started since the last pose (an attack nobody wound up): its own pose at its track time, not the cross-fade's
     v.actor._applied = false;
-    near(v.boneOffset(['F_Muzzle']).up, 100 / 320, 1e-9, 'the new clip at 0.25 s');
+    near(v.boneOffset(['F_Muzzle']).up, 100 * K + O, 1e-9, 'the new clip at 0.25 s');
     // drawn facing left: x mirrored, the angle in the skeleton kept
     const { v: l } = makeView({ dir: 'LEFT' });
     const lo = l.boneOffset(['F_Muzzle']);
-    near(lo.x, -1, 1e-9, 'mirrored'); assert.equal(lo.flip, -1); near(lo.angle, 20, 1e-9, 'skeleton angle');
+    near(lo.x, -320 * K, 1e-9, 'mirrored'); assert.equal(lo.flip, -1); near(lo.angle, 20, 1e-9, 'skeleton angle');
     assert.equal(v.boneOffset(['Nope']), null, 'no such bone');
     v.spineReady = false;
     assert.equal(v.boneOffset(['F_Muzzle']), null, 'no model drawn');

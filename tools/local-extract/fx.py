@@ -65,7 +65,9 @@ FX_GROUPS = ('fx', 'fx/prefabs', 'fx/tex', 'fx/mesh')   # its groups (§33.1; no
 EFFECT_GLOBS = ('battle/prefabs/effects/*.ab', 'pkgrps/btl_pfb_fx_*.ab')
 # where the CABs an effect bundle depends on live (found by CAB name: their file names change between client versions)
 CAB_DIRS = ('refs/fx', 'shaders', 'anon', 'arts/effects', 'battle/prefabs/effects', 'pkgrps')
-CAB_FILES = ('[uc]shaders.ab', 'arts/maps/effect.ab')
+# (fork, 2026-12-13) the two common packs hold the older projectile sprites (projectile_arrow_new, projectile_crossbow_new …)
+# and their sprites_default material, which the projectiles' own Body SpriteRenderers name (projectile_body_of)
+CAB_FILES = ('[uc]shaders.ab', 'arts/maps/effect.ab', 'battle/[pack]common.ab', 'arts/[pack]common.ab')
 PROJECTILES = 'battle/prefabs/[uc]projectiles.ab'
 # projectile behaviours whose _mainEffect is a line, not the projectile's flying effect (`main`): a chain lightning's
 # (drawn between the chain's targets as the shot reaches them) or a harpoon's rope (from the shooter to the head) —
@@ -359,12 +361,31 @@ def hot_root(ab_root):
     return None
 
 
+def hashed_twin(root, rel):
+    """(fork) The file of bundle `rel` under `root`: `rel` itself, else its hashed name `<stem>.<hex>.ab` in the same
+    folder (the CN client of 2026-12 renamed its fixed bundles so: `[uc]shaders.c32628.ab`, `[uc]skills.9ad938.ab`,
+    `config/buff_template_holder.53b453.ab`), else None. Plain string matching: `[uc]` is no glob class here."""
+    p = Path(root) / rel
+    if p.is_file():
+        return p
+    if not rel.endswith('.ab') or not p.parent.is_dir():
+        return None
+    stem = p.name[:-3] + '.'
+    hits = sorted(c for c in p.parent.iterdir()
+                  if c.is_file() and c.name.startswith(stem) and c.name.endswith('.ab')
+                  and re.fullmatch(r'[0-9a-f]+', c.name[len(stem):-3]))
+    return hits[0] if hits else None
+
+
 def ab_path(ab_root, rel):
-    """(fork) The file of bundle `rel`: the hot update when the client has one, else the AB root's (hot_root)."""
+    """(fork) The file of bundle `rel`: the hot update when the client has one, else the AB root's (hot_root); either
+    under its hashed name when the client ships it so (hashed_twin)."""
     h = hot_root(ab_root)
-    if h is not None and (h / rel).is_file():
-        return h / rel
-    return Path(ab_root) / rel
+    if h is not None:
+        p = hashed_twin(h, rel)
+        if p is not None:
+            return p
+    return hashed_twin(ab_root, rel) or Path(ab_root) / rel
 
 
 def ab_glob(ab_root, pattern):
@@ -460,8 +481,16 @@ def skin_replace_pairs(ab_root, cabs, log=lambda _m: None):
     return out
 
 
-def f6(v):
-    """JSON-safe number: 6 significant digits, -0 → 0; NaN / ±inf → None."""
+_F32 = struct.Struct('<f')
+
+
+def f32(v):
+    """JSON-safe number, exact at the client's precision: the shortest decimal that reads back as the same float32
+    (6 to 9 significant digits), -0 → 0, |x| < 1e-12 → 0; NaN / ±inf → None. Unity serializes its floats as float32,
+    so a value read from a bundle comes out exactly (Math.fround(json) is the client's float); a value the extractor
+    computes (a gradient time ÷ 65535, a baked transform) is rounded to float32 first, the precision the client
+    computes it at. (fork, 2026-12-13) Until then 6 significant digits: the client's ⅓ (0.33333334) came out 0.333333,
+    so a texture-sheet frame the client puts on a whole tile (⅓ × 6 = 2) floored one tile short."""
     if isinstance(v, bool):
         return v
     if isinstance(v, int):
@@ -474,8 +503,21 @@ def f6(v):
         return None
     if abs(x) < 1e-12:
         return 0
-    y = float(f'{x:.6g}')
+    try:
+        x32 = _F32.unpack(_F32.pack(x))[0]
+    except OverflowError:  # past float32's range: no client float; keep the double as it is
+        return int(x) if x.is_integer() and abs(x) < 1e15 else x
+    # 6 digits first: below that %g already drops the trailing zeros, so a shorter decimal that round-trips is found
+    # here too (float32 has ~7.2 digits, so its 6-digit rounding is that shorter decimal); 9 always round-trips
+    for p in (6, 7, 8, 9):
+        y = float(f'{x32:.{p}g}')
+        if _F32.unpack(_F32.pack(y))[0] == x32:
+            break
     return int(y) if y.is_integer() and abs(y) < 1e15 else y
+
+
+# the old name, kept for the many call sites (and open branches that add more)
+f6 = f32
 
 
 def enc_keys(curve):
@@ -770,7 +812,9 @@ def scan_cabs(ab_root, dirs=CAB_DIRS, files=CAB_FILES):
             base = root / d
             if base.is_dir():
                 paths += [p for p in base.rglob('*') if p.is_file() and p.suffix in ('.ab', '.bin')]
-        paths += [root / f for f in files if (root / f).is_file()]
+        # (fork) a fixed bundle under its hashed name too ([uc]shaders.c32628.ab: without it every material of a run on
+        # the 2026-12 client lost its shader)
+        paths += [p for p in (hashed_twin(root, f) for f in files) if p is not None]
     for p in paths:
         try:
             for name in bundle_nodes(p, lz4.block, decompress_lz4ak):
@@ -1063,6 +1107,52 @@ class Exporter:
         self.textures[key] = meta
         return key
 
+    def sprite(self, f, o, color):
+        """(fork, 2026-12-13) A SpriteRenderer's sprite as the descriptor draws it: its texture (the whole Texture2D, as
+        for a material) and a mesh of the sprite's FullRect quad — m_Rect / m_PixelsToUnits around m_Pivot, the UVs of
+        that rect in the texture (textureRect − textureRectOffset), the vertex colour the renderer's m_Color. None for a
+        sprite this does not decode (packed in an atlas, rotated, a tight mesh): only FullRect sprites of their own
+        texture are in the used set (projectile_arrow_new, projectile_crossbow_new) [src: official CN battle/[pack]common.ab
+        Sprite m_RD.settingsRaw 64 = FullRect, not packed, no rotation]."""
+        d = self.env.tt(o)
+        rd = d.get('m_RD') or {}
+        raw = int(rd.get('settingsRaw') or 0)
+        packed, rotation, full_rect = raw & 1, (raw >> 2) & 0xF, (raw >> 6) & 1
+        if packed or rotation or not full_rect:
+            self.log(f'  warn sprite {d.get("m_Name")}: settingsRaw {raw} not decoded (packed / rotated / tight)')
+            return None
+        tf, to = self.env.resolve(o.assets_file, rd.get('texture'))
+        if to is None or tf == 'builtin' or to.type.name != 'Texture2D':
+            return None
+        tex = self.texture(tf, to)
+        if not tex:
+            return None
+        td = self.env.tt(to)
+        tw, th = float(td.get('m_Width') or 1), float(td.get('m_Height') or 1)
+        rect, trect, toff = d.get('m_Rect') or {}, rd.get('textureRect') or {}, rd.get('textureRectOffset') or {}
+        ppu = float(d.get('m_PixelsToUnits') or 100)
+        pivot = d.get('m_Pivot') or {'x': 0.5, 'y': 0.5}
+        w, h = float(rect.get('width', 0)), float(rect.get('height', 0))
+        x0, y0 = -pivot['x'] * w / ppu, -pivot['y'] * h / ppu
+        x1, y1 = x0 + w / ppu, y0 + h / ppu
+        u0 = (float(trect.get('x', 0)) - float(toff.get('x', 0))) / tw
+        v0 = (float(trect.get('y', 0)) - float(toff.get('y', 0))) / th
+        u1, v1 = u0 + w / tw, v0 + h / th
+        col = [f6((color or {}).get(c, 1)) for c in 'rgba']
+        doc = {'format': 'fx-mesh', 'version': MESH_VERSION, 'name': d.get('m_Name'), 'vertexCount': 4,
+               'positions': [f6(x) for x in (x0, y0, 0, x1, y0, 0, x0, y1, 0, x1, y1, 0)],
+               'normals': [0, 0, -1] * 4, 'uv0': [f6(x) for x in (u0, v0, u1, v0, u0, v1, u1, v1)],
+               'colors': col * 4, 'submeshes': [[0, 3, 1, 3, 0, 2]]}   # the winding of render/vfx/library.js builtinMesh('Quad')
+        body = json.dumps(doc, separators=(',', ':'))
+        key = f'{FX_SAFE.sub("_", d.get("m_Name") or "sprite").strip("._") or "sprite"}-{hashlib.sha1(body.encode()).hexdigest()[:8]}'
+        if key not in self.meshes:
+            path = self.out / 'mesh' / f'{key}.json'
+            if not (self.keep_existing and path.exists()):
+                write_atomic(path, body.encode('utf-8'))
+            self.meshes[key] = {'name': d.get('m_Name'), 'verts': 4, 'file': f'mesh/{key}.json'}
+        return {'name': d.get('m_Name'), 'texture': tex, 'mesh': key, 'pixelsToUnits': f6(ppu),
+                'pivot': [f6(pivot['x']), f6(pivot['y'])], 'size': [f6(w), f6(h)]}
+
     def mesh(self, f, o):
         if f == 'builtin':
             return f'builtin:{BUILTIN_MESHES.get(o, o)}'
@@ -1297,6 +1387,32 @@ class PrefabCtx:
             self.mesh_used.add(key)
         return key
 
+    def sprite_renderer(self, o, d, r):
+        """(fork, 2026-12-13) A SpriteRenderer's own fields and its sprite (Exporter.sprite): `sprite` { name, texture,
+        mesh, pixelsToUnits, pivot, size } and `materials` copies whose _MainTex is the sprite's texture — Unity binds the
+        sprite's texture to the renderer's material that way (the material's own _MainTex is empty). A sprite it cannot
+        decode leaves `sprite` null (nothing drawn)."""
+        for k in ('m_Color', 'm_FlipX', 'm_FlipY', 'm_DrawMode', 'm_Size', 'm_MaskInteraction'):
+            if k in d:
+                r[k] = enc_color(d[k]) if k == 'm_Color' else enc_value(d[k], lambda p: None)
+        sf, so = self.env.resolve(o.assets_file, d.get('m_Sprite'))
+        sp = self.ex.sprite(sf, so, d.get('m_Color')) if so is not None and sf != 'builtin' and so.type.name == 'Sprite' else None
+        r['sprite'] = sp
+        if not sp:
+            return
+        self.tex_used.add(sp['texture'])
+        self.mesh_used.add(sp['mesh'])
+        mats = []
+        for i in r['materials']:
+            if i is None:
+                mats.append(None)
+                continue
+            m = dict(self.materials[i])
+            m['textures'] = {**(m.get('textures') or {}), '_MainTex': {'tex': sp['texture'], 'st': [1, 1, 0, 0]}}
+            self.materials.append(m)
+            mats.append(len(self.materials) - 1)
+        r['materials'] = mats
+
     def materials_of(self, sfile, d):
         out = []
         for m in d.get('m_Materials', []):
@@ -1356,6 +1472,8 @@ class PrefabCtx:
                 fields = {'TrailRenderer': TRAIL_FIELDS, 'LineRenderer': LINE_FIELDS, 'SkinnedMeshRenderer': SKIN_FIELDS}.get(t, ())
                 r = {k: enc(d[k]) for k in RENDERER_COMMON + fields if k in d}
                 r['materials'] = self.materials_of(o.assets_file, d)
+                if t == 'SpriteRenderer':
+                    self.sprite_renderer(o, d, r)
                 n[t[0].lower() + t[1:]] = r
             elif t == 'MeshFilter':
                 mf, mo = env.resolve(o.assets_file, d.get('m_Mesh'))
@@ -3061,12 +3179,20 @@ def crawl_units(ab_root, cabs, unit_ids, gd, eff, enemy_idx, token_idx, log, tem
         # Per-record marker: add-only runs can retain legacy records in the same index.
         entry = {'rolesVersion': 1, 'main': None, 'lifeTime': None, 'movement': None, 'behaviours': []}
         projectiles[key] = entry
-        strings, stack = set(), [proj_roots[key]]
+        strings, stack = set(), [(proj_roots[key], True)]
         while stack:
-            go = stack.pop()
+            go, live = stack.pop()
             gdd = shared.tt(go)
+            live = live and bool(gdd.get('m_IsActive', 1))
             for c in gdd.get('m_Component', []):
                 f, o = shared.resolve(go.assets_file, c.get('component'))
+                # (fork, 2026-12-13) the projectile's own art (index.json `body`): an enabled SpriteRenderer with a sprite on
+                # an active node — 流星's projectile_arrow has no flying effect, only its Body sprite (projectile_arrow_new);
+                # the prefab itself is exported as the body's descriptor (export_fx bodies)
+                if o is not None and f != 'builtin' and o.type.name == 'SpriteRenderer' and live:
+                    sr = shared.tt(o)
+                    if sr.get('m_Enabled', 1) and (sr.get('m_Sprite') or {}).get('m_PathID'):
+                        entry['body'] = key
                 if o is None or f == 'builtin' or o.type.name != 'MonoBehaviour':
                     continue
                 d = shared.tt(o)
@@ -3098,7 +3224,7 @@ def crawl_units(ab_root, cabs, unit_ids, gd, eff, enemy_idx, token_idx, log, tem
                         k = ek(r['effects'][0])
                         if k and k.lower() in eff and k not in (entry.get('onHit') or []):
                             entry.setdefault('onHit', []).append(k)
-            stack.extend(go_children(shared, go))
+            stack.extend((k, live) for k in go_children(shared, go))
         entry['effects'] = effect_refs(strings)
         entry['projectiles'] = sorted({pk(x) for x in strings if pk(x) and pk(x) != key})
         for p in entry['projectiles']:
@@ -3780,6 +3906,18 @@ def export_fx(ab_root, out_root, manifest, log, selection='sample', keys=None, j
     wanted |= {b for m in replace_pairs.values() for a, b in m.items() if a in wanted and b in eff}
     log(f'fx: {sum(len(m) for m in replace_pairs.values())} outfit effect replacements in {len(replace_pairs)} outfits '
         f'({time.time() - t0p:.0f} s)')
+    # (fork, 2026-12-13) the projectiles' own art (crawl_units `body`): each such projectile prefab is exported as a
+    # descriptor under its projectile key, from [uc]projectiles.ab (`rel_of`); a key an effect prefab already has is left
+    bodies = {}
+    for k, v in projectiles.items():
+        if v.get('body') == k and k not in eff:
+            bodies[k] = PROJECTILES
+        elif v.get('body'):
+            log(f'  skip body {k}: an effect prefab has that key')
+            v.pop('body', None)
+    if not keys:
+        wanted |= set(bodies)
+    rel_of = {**eff, **bodies}
     existing_prefabs = set((previous or {}).get('prefabs') or {})
     wanted -= existing_prefabs
 
@@ -3793,7 +3931,7 @@ def export_fx(ab_root, out_root, manifest, log, selection='sample', keys=None, j
             rounds += 1
             by_bundle = {}
             for k in sorted(todo):
-                by_bundle.setdefault(eff[k], []).append(k)
+                by_bundle.setdefault(rel_of[k], []).append(k)
             log(f'fx: pass {rounds}: exporting {len(todo)} prefabs from {len(by_bundle)} bundles ({jobs} processes)')
             work = [(str(ab_root), str(out_root), cabs, rel, ks, texture_format, add_only)
                     for rel, ks in sorted(by_bundle.items(), key=lambda kv: -len(kv[1]))]

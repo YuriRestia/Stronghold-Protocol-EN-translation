@@ -11,17 +11,39 @@
 // limit's floor), `routes` the BattleSpec routes the spawns index (a captured round's own, then the catalogue routes
 // added spawns picked), `spawns` BattleSpec spawn entries ({ time, enemyKey, routeIndex, count, interval, mods, … }).
 
+import { GEO } from '../../shared/constants.js';
+
 export const PRESETS_KEY = 'sp.dev.sandbox.waves';
 /** The wave a page without `&enemies=` opens (the last normal round). */
 export const DEFAULT_WAVE = 'hard-normal-r13';
 /** The map a page without `&map=` opens, and the map of a preset saved before maps could be picked. */
 export const DEFAULT_MAP = 'act2autochess_m01';
 export const LEGACY_STAGE = 'act2autochess_m01';
-/** The captured battle kinds the sandbox offers, and the ones fought on the boss field. */
-export const WAVE_KINDS = new Set(['normal', 'boss', 'hidden']);
+/** The battle kinds the sandbox offers, and the ones fought on the boss field. */
+export const WAVE_KINDS = new Set(['normal', 'unite', 'boss', 'hidden']);
 export const BOSS_KINDS = new Set(['boss', 'hidden']);
-/** The wave picker's name of a captured battle (an index row or a b.start: `kind`, `round`). */
+export const DIFFICULTIES = Object.freeze(['FUNNY', 'NORMAL', 'HARD', 'ABYSS']);
+export const MODE_IDS = Object.freeze([
+  'mode_single_funny', 'mode_single_normal', 'mode_single_hard', 'mode_single_abyss',
+  'mode_multi_funny', 'mode_multi_normal', 'mode_multi_hard', 'mode_multi_abyss',
+]);
+
+export function modeIdOf(difficulty = 'ABYSS', { solo = false } = {}) {
+  const d = String(difficulty || 'ABYSS').toLowerCase();
+  const safeD = ['funny', 'normal', 'hard', 'abyss'].includes(d) ? d : 'abyss';
+  return `mode_${solo ? 'single' : 'multi'}_${safeD}`;
+}
+
+export function difficultyOfMode(modeId) {
+  const m = /_(funny|normal|hard|abyss)$/i.exec(String(modeId || ''));
+  return m ? m[1].toUpperCase() : 'HARD';
+}
+
+export const isSoloMode = (modeId) => /^mode_single_/i.test(String(modeId || ''));
+
+/** The wave picker's name of a battle (`kind`, `round`). */
 export function waveTitle({ kind, round }) {
+  if (kind === 'unite') return `Unite Defense (round ${round})`;
   if (kind === 'boss') return `Final Assault (round ${round})`;
   if (kind === 'hidden') return `Hidden Core (round ${round})`;
   return `Round ${round} waves`;
@@ -146,4 +168,107 @@ export function waveTimeLimit(wave) {
 export function enemyPool(enemies, modeId) {
   return enemies.filter((e) => e && e.key && !e.tokenOnly && !(Array.isArray(e.inactiveIn) && e.inactiveIn.includes(modeId)))
     .sort((a, b) => String(a.name || a.key).localeCompare(String(b.name || b.key)));
+}
+
+/**
+ * Generate a live battle wave template directly from server/match/waves.js without depending on static captured
+ * `hard-normal-*` presets. Supports Funny / Normal / Hard / Abyss (incl. Abyss enemy scaling & R3+ 1.15x speed),
+ * rounds 1-16, Normal / Unite / Boss / Hidden Core, seed, explicit variant/entry overrides, and bounties.
+ */
+export function generateLiveWave(waves, gd, rng, {
+  modeId = 'mode_multi_abyss',
+  round = 1,
+  kind = 'normal',
+  stageId = null,
+  bossId = null,
+  variantType = null,
+  entryKey = null,
+  factions = null,
+  leaked = [],
+  helperCount = 1,
+  timeLimit = null,
+  bounties = [],
+  ownerPlayerId = 'sandbox',
+  side = null,
+  solo = null,
+} = {}) {
+  const safeRound = Math.max(1, Math.min(16, Math.trunc(Number(round) || 1)));
+  const effSolo = solo != null ? !!solo : isSoloMode(modeId);
+  const setup = factions && typeof factions === 'object'
+    ? factions
+    : waves.setupMatchWaves(gd, rng, { ...(stageId ? { stageId } : {}) });
+  const chosenStage = stageId || setup.stageId || LEGACY_STAGE;
+  const effKind = WAVE_KINDS.has(kind) ? kind : 'normal';
+  const defaultBoss = effKind === 'hidden' ? (setup.hiddenBossId || 'boss_8') : (setup.bossId || 'boss_1');
+  const chosenBoss = effKind === 'boss' || effKind === 'hidden' ? (bossId || defaultBoss) : null;
+
+  let wave;
+  if (effKind === 'unite') {
+    const helpers = Math.max(1, Math.min(2, Math.trunc(Number(helperCount) || 1)));
+    const leakList = Array.isArray(leaked) && leaked.length
+      ? leaked
+      : [{ enemyKey: 'enemy_1007_slime', sourcePlayerId: 's1', count: 2, route: 0 }];
+    const lim = timeLimit != null ? timeLimit : (gd.combatTimeLimit?.(safeRound) ?? 120);
+    wave = waves.buildUniteWave(gd, leakList, helpers, lim);
+  } else {
+    let pickSource = setup;
+    if (variantType) {
+      const pick = waves.pickRoundEntry(gd, rng, variantType, safeRound, { entryKey: entryKey || undefined });
+      const picks = [];
+      picks[safeRound] = pick;
+      pickSource = { picks };
+    }
+    wave = effKind === 'boss' || effKind === 'hidden'
+      ? waves.buildBossWave(gd, rng, pickSource, safeRound, { bossId: chosenBoss, solo: effSolo })
+      : waves.buildNormalWave(gd, rng, pickSource, safeRound);
+  }
+
+  const spawns = (wave.spawns || []).map((s) => ({ ...s, mods: s.mods ? { ...s.mods } : undefined }));
+  if (Array.isArray(bounties) && bounties.length && typeof waves.bountySpawns === 'function' && effKind !== 'unite') {
+    const extra = waves.bountySpawns(gd, safeRound, wave, bounties, ownerPlayerId, {
+      boss: effKind === 'boss' || effKind === 'hidden',
+      solo: effSolo,
+      side,
+    });
+    for (const s of extra || []) spawns.push({ ...s, mods: s.mods ? { ...s.mods } : undefined });
+  }
+
+  const enemyScale = typeof gd.enemyScale === 'function' ? gd.enemyScale(safeRound) : null;
+  const effTime = timeLimit ?? wave.timeLimit ?? (gd.combatTimeLimit?.(safeRound) ?? 180);
+  const rect = effKind === 'unite'
+    ? { ...GEO.UNITE_RECT }
+    : BOSS_KINDS.has(effKind)
+      ? { ...GEO.BOSS_RECT }
+      : { ...GEO.NORMAL_RECT };
+  return {
+    live: true,
+    modeId,
+    difficulty: difficultyOfMode(modeId),
+    round: safeRound,
+    kind: effKind,
+    stageId: chosenStage,
+    bossId: chosenBoss,
+    variantType: wave.pick?.type || variantType || null,
+    entryKey: wave.pick?.key || entryKey || null,
+    setup,
+    pick: wave.pick || null,
+    title: waveTitle({ kind: effKind, round: safeRound }),
+    spec: {
+      round: safeRound,
+      kind: effKind,
+      modeId,
+      stageId: chosenStage,
+      bossId: chosenBoss,
+      waveId: wave.templateId ?? null,
+      rect,
+      timeLimit: effKind === 'boss' || effKind === 'hidden' ? null : effTime,
+      spawns,
+      routes: wave.routes || [],
+      enemyOverrides: wave.overrides || {},
+      flags: {
+        ...(enemyScale ? { enemyScale } : null),
+        ...(gd.dp || null),
+      },
+    },
+  };
 }

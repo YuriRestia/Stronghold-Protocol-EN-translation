@@ -3,7 +3,7 @@
 // runner + sim + field view, as in a match) for every spec × quality × CPU slowdown. Chrome DevTools CPU throttling
 // stands in for slower phones (4× ≈ mid-range, 6× ≈ low-end — an approximation: no phone GPU, thermals or Safari).
 // With --profile, a CPU profile of each sample is summarised by source area, by function (self time) and by pipeline
-// stage (inclusive time: Spine pose, impostor redraw, Pixi render, three.js board, battle runner, sim, …).
+// stage (inclusive time: Spine pose, the units' GPU pass, Pixi render, three.js board, battle runner, sim, …).
 //
 // Usage: CHROME_PATH=<chrome> node tools/perfbench.mjs [--specs a,b] [--quality high,low] [--cpu 1,4,6] [--warm 20]
 //        [--sample 6] [--width 844] [--height 390] [--dpr 2] [--fx off,lite,full] [--profile] [--out test/e2e/out/perf] [--json]
@@ -59,7 +59,7 @@ export function areaOf(cf) {
 /** Pipeline stages measured inclusively (a sample counts once per stage on its stack). */
 export const STAGES = [
   ['spinePose', 'Spine pose (actor.update)', (cf) => cf.functionName === 'update' && /render\/spine\.js/.test(cf.url)],
-  ['impostorFlush', 'impostor redraw (skeletons → atlas)', (cf) => cf.functionName === 'flush' && /render\/impostor\.js/.test(cf.url)],
+  ['spineGpu', 'units on the GPU: pack + draw (render/spinegpu.js flush)', (cf) => cf.functionName === 'flush' && /render\/spinegpu\.js/.test(cf.url)],
   ['unitUpdate', 'unit views (units.js update)', (cf) => cf.functionName === 'update' && /render\/units\.js/.test(cf.url)],
   ['frameBody', 'view frame (all JS before the Pixi render)', (cf) => cf.functionName === 'frameBody' && /render\/app\.js/.test(cf.url)],
   ['officialFx', 'official effects: simulate (render/vfx update)', (cf) => cf.functionName === 'update' && /render\/vfx\/system\.js/.test(cf.url)],

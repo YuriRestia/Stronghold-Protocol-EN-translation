@@ -18,11 +18,11 @@ import { UF } from '../../shared/constants.js';
 import { makeBattle, enemyRec } from '../helpers/battleHarness.js';
 import { unitInfo } from '../../server/sim/snapshot.js';
 
-let fake, FX, UnitView, COLORS, AMMO_BAR, WOLF_PIPS;
+let fake, FX, UnitView, COLORS, AMMO_BAR, WOLF_PIPS, SIGN_PIPS;
 before(async () => {
   fake = installFakePixi();
   FX = await import('../../public/js/render/fx.js');
-  ({ UnitView, AMMO_BAR, WOLF_PIPS } = await import('../../public/js/render/units.js'));
+  ({ UnitView, AMMO_BAR, WOLF_PIPS, SIGN_PIPS } = await import('../../public/js/render/units.js'));
   ({ COLORS } = await import('../../public/js/render/style.js'));
 });
 after(() => { FX?.setSimProjectileSpeeds(null); fake.restore(); });
@@ -540,5 +540,58 @@ describe('the chain: sim → snapshot → SnapshotBuffer → UnitView', () => {
     h.step();                                   // (a snapshot of the same game time as the last one would be dropped as a duplicate)
     assert.equal(lit(), 2);
     v.destroy();
+  });
+});
+
+describe('UnitView: Typhon Mod V Sign pips', () => {
+  test('normalizeSnapshot and SnapshotBuffer handle `sign` (preserves zero, drops malformed, clears when absent)', () => {
+    const first = normalizeSnapshot({
+      t: 0, units: [tuple(1), tuple(2)],
+      sign: [[1, 0, 6], [2, 8, 8], [1, -1, 6], [1, 7, 6], [9, 1, 6], [2, 1, 0]],
+    });
+    assert.deepEqual([...first.sign], [[1, [0, 6]], [2, [8, 8]]]);
+    const none = normalizeSnapshot({ t: 0, units: [tuple(1)] });
+    assert.equal(none.sign, null);
+    const buf = new SnapshotBuffer({ delay: 0 });
+    buf.push({ t: 0, units: [tuple(1)], sign: [[1, 6, 8]] });
+    buf.push({ t: 1, units: [tuple(1)] });
+    assert.deepEqual(buf.sample(0).get(1).sign, [6, 8]);
+    assert.equal(buf.sample(1).get(1).sign, null);
+  });
+
+  test('renders 2x4 grid bottom-left of sprite, starts ring-only spend timer on decrement, hides when absent or enemy', () => {
+    const v = view({ defId: 'char_2012_typhon', tier: 6 });
+    v.sync(sample({ sign: [6, 6] }));
+    frames(v);
+    const r = v._signPips;
+    assert.ok(r, 'lazy-created on first sign');
+    assert.equal(r.root.visible, true);
+    assert.ok(r.root.position.x < v.screen.x, 'positioned left of sprite center');
+    assert.ok(r.root.position.y > v.screen.y, 'positioned below feet anchor');
+
+    // Spending 1 Sign (6 -> 5) triggers ring-only timer on slot 5 without flashing
+    v.sync(sample({ sign: [5, 6] }));
+    v.update(1 / 60, cam(), 1 / 60);
+    assert.ok(r.rings[5] > 0 && r.rings[5] < SIGN_PIPS.ringDuration, 'ring timer active on spent pip');
+    assert.equal(r.rings[4], -1, 'unspent pips have no ring');
+    // Advance past ringDuration -> ring clears
+    for (let i = 0; i < 30; i++) v.update(1 / 60, cam(), (i + 2) / 60);
+    assert.equal(r.rings[5], -1, 'ring clears after ringDuration');
+
+    // Absent in snapshot or prep -> hidden
+    v.sync(sample({}));
+    frames(v);
+    assert.equal(r.root.visible, false);
+    v.sync(sample({ sign: [4, 6] }));
+    v.prep = true;
+    frames(v);
+    assert.equal(r.root.visible, false);
+    v.destroy();
+
+    const e = view({ id: 2, side: 'enemy', kind: 'enemy', defId: 'enemy_x' });
+    e.sync(sample({ hp: 500, sign: [4, 6] }));
+    frames(e);
+    assert.equal(e._signPips, null, 'only allies carry Sign pips');
+    e.destroy();
   });
 });

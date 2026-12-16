@@ -36,9 +36,11 @@
 //                                               user playtest #5 item 2) goes straight to the held pose, no burst; an
 //                                               fx with a `form` (shared/protocol.js fxForm) switches the enemy's
 //                                               model to that clip set (render/units.js FORMS)
-//   view.setLocalFeed({ on, speed })            frames come from the local sim every frame (client-side combat):
+//   view.setLocalFeed({ on, speed, oneClock })  frames come from the local sim every frame (client-side combat):
 //                                               the render clock trails them by LOCAL_LOOKAHEAD game s (at least
-//                                               ~2 frames), at the battle's game speed
+//                                               ~2 frames), at the battle's game speed; (fork) oneClock (the dev
+//                                               sandbox): the units step by the render clock's own advance, as the
+//                                               official effects do, at every speed
 //   view.setFrozen(on)                          (fork) hold the battle on its newest frame (the dev sandbox's pause and
 //                                               frame step: a step's frame shows exactly, the units move only by it)
 //   view.highlightTiles(tiles, style)           [[r,c]] | [{row,col}]; style 'legal'|'illegal'|'range'|'rangeStand'|
@@ -68,18 +70,17 @@
 //   view.holdPiece(uid, {row,col} | null)       keep a dropped prep piece standing on a tile while its direction is
 //                                               chosen / the move is in flight (null releases; setPrep then settles it)
 //   view.setPieceDir(uid, dir)                  show a prep piece facing UP|RIGHT|DOWN|LEFT (wheel preview / stored dir)
-//   view.setSettings({ damageNumbers, officialDamageNumbers, ammoEnergyCount, officialFx, spriteAnim, quality: 'high'|'medium'|'low' }) ; view.resize() ; view.destroy()
-//                                               ((fork) spriteAnim: 设置「简化单位动画」 'auto'|'quality'|'unlimited', render/crowd.js)
+//   view.setSettings({ damageNumbers, officialDamageNumbers, ammoEnergyCount, officialFx, quality: 'high'|'medium'|'low', fpsCap: 30|60|120|0 }) ; view.resize() ; view.destroy()
 //                                               (ammoEnergyCount: 设置「显示弹药与能量数量」, the count under an ammo skill's
 //                                                bar and a 秘术师's stored/cap — PR #552 / PR #636, one switch since 0.3.1;
 //                                                officialFx: 设置「官方特效」 'auto'|'off'|'lite'|'full', the official battle
 //                                                effects on the 3D board — render/vfx, DESIGN §9 "Official battle effects")
 //                                                noteFx (fork, sandbox): 'official' (default: her official projectile
 //                                                prefabs, render/fx/notes.js the fallback)|'ours' — 丰川祥子's notes
-//   view.stats() → { fps, frameMs, cpuMs, renderMs, units, particles, impostor, impostorAtlas, boardArt, pen, penHidden, … }
-//                                               (dev / perf; pen = the pen's figures, penHidden = the camera hides them)
-//   (dev, public/dev/sandbox: settings.forceImpostors draws every unit through the impostor atlas, as a crowd would;
-//   settings.legacyImpostorBox sizes those boxes from the rendered pose, the behaviour before the measured boxes, #542)
+//   view.stats() → { fps, frameMs, cpuMs, renderMs, units, particles, spineGpu, boardArt, pen, penHidden, … }
+//                                               (dev / perf; pen = the pen's figures, penHidden = the camera hides them;
+//                                               spineGpu: render/spinegpu.js counters, null when pixi-spine draws)
+//   (dev, public/dev/battle-perf: settings.spineGpu false draws the units through pixi-spine's CPU meshes, to compare)
 //
 // Enemy preview pen (research 09 §2.2 / 08 §4.2, render/pen.js): in prep the next round's enemies idle in the pen
 // (rows 14–18 × cols 7–13; upper-gate enemies rows 17–18, lower-gate rows 14–15; spawn-time order, ≤ 3 per tile,
@@ -133,9 +134,9 @@
 // built 3D area, the drawn 2D rows and the lit rect follow `viewKind` (a 'prep' camera on the boss rows = the Final
 // Assault prep = the boss field).
 // Battle device boxes (`ctx.createBox`) follow the board layer (switchableBox), so a 3D ⇄ 2D switch keeps crates.
-// Crowds and clipped Spine skeletons render through the shared impostor atlas (render/impostor.js), flushed once per
-// frame before the main pass; each frame also measures queued Spine clips within a small time budget
-// (spine.js stepClipBounds: the impostor boxes, GitHub #542).
+// (fork) The units' Spine skeletons are skinned and drawn on the GPU (render/spinegpu.js; pixi-spine without WebGL2);
+// each frame also measures queued Spine clips within a small time budget (spine.js stepClipBounds: the crossfade
+// guard's bounds).
 // canPlace: `(uid, target, piece) => bool` (the game UI's form: target = {area:'board',row,col}|{area:'hand',idx})
 // or `(piece, row, col, target) => bool` (functions declaring ≥ 3 parameters). Throwing ⇒ illegal.
 // Piece shape (DESIGN §8.3): { uid, kind: 'chess'|'item'|'token', id, golden, tier, items: [{uid,id}], count, ownerUid }.
@@ -154,37 +155,46 @@ import { Camera, presetCamera, lerpCamera, easeInOutCubic, pickTile, normRect } 
 import { SnapshotBuffer, frameTime } from './interp.js';
 import { BattlePresentation } from './battlePresentation.js';
 import { TileField } from './tiles.js';
-import { UnitView, ItemView, DeviceView, FORMS, syncView, steamKnightArmSort, unitDepthKey } from './units.js';
+import { UnitView, ItemView, DeviceView, FORMS, syncView, steamKnightArmSort, unitDepthKey, unitPlaneNdcZ } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
-import { OfficialFx } from './vfx/system.js';
+import { OfficialFx, describeEffectNodes, inferFxRole, boardViewProj } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
+import { unitPoint, skinPoint } from './vfx/mounts.js';
 import { PluginFxPlayer } from './vfx/pluginPlayer.js';
 import { createSteamKnightFx } from './steamKnightFx.js';
-import { resolveOfficialFx, touchDevice } from './vfx/tier.js';
-import { crowdIntervals, IMPOSTOR_BASE, SPRITE_ANIM_MODES, createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
+import { resolveOfficialFx } from './vfx/tier.js';
+import { createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
 import { NoteLayer } from './fx/notes.js';
-import { createDragController, pieceTile, dragStandTile } from './drag.js';
+import { createDragController, pieceTile, tileSlot, dragStandTile } from './drag.js';
 import { backdropTextures, shadowTexture, refreshTierChips, refreshDownLabels, silhouetteTexture } from './textures.js';
 import { TILE_H, TIER_COLORS, COLORS } from './style.js';
 import { loadBoardArt } from './boardArt.js';
 import { recordError } from '../diag.js';
-import { ImpostorAtlas } from './impostor.js';
-import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs } from './spine.js';
+import { createSpineGpu } from './spinegpu.js';
+import { stepClipBounds, clipBoundsBudget, clipBoundsSpentMs, SpineActor, pointInPolygon } from './spine.js';
+import { loadSpineMix } from './spinemix.js';
+import { ModelWarmer } from './warm.js';
+import { stepBakes, bakeStats } from './spinebake.js';
+/** (fork) ms of each frame spent baking clips (render/spinebake.js stepBakes). */
+const BAKE_FRAME_MS = 1;
+/** (fork) prefetchFx: how often prep looks for a changed list of the coming battle's effects */
+const PREFETCH_EVERY_MS = 1000;
 import { loadClipBoundsTable } from './clipBoundsTable.js';
 import { loadThree, loadBoardPack, loadScenePack, webgl2Available, boardArtListed } from './board3d/load.js';
 import { BoardScene } from './board3d/scene.js';
-import { layoutPen, penSignature } from './pen.js';
+import { layoutPen, penSignature, penEntries } from './pen.js';
 import { IDENTITY, bossPrepField, tilesToDisp, leaderStand } from './prepfield.js';
 import { pickOnTile, pickBattle, hitTiles } from './pick.js';
 import { promotionsOf } from './promote.js';
 import { ensurePixi } from './app/pixi.js';
 import { advanceEffectClock } from './app/playback.js';
+import { CameraShake, shakeOf, moveCamera } from './app/shake.js';
 import { createWindUpLookahead } from './app/windup.js';
 import { pieceDirOf, pickUnitOf } from './app/pick.js';
 import { CAMERA_MS, BOARD3D_STABLE_MS, BOARD3D_RETRY_MS, PEN_CAMERA_MS, RANGE_GROUPS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, CHAIN_KINDS, DROP_PENDING_MS, DEPLOY_REPLAY_MS } from './app/tune.js';
 import { boardPreference, switchableBox, bandFor, fieldRows, boardArea, viewKind, restView, flightView } from './app/view.js';
 import { renderInfo, FORCED_EXIT, showsDeathFx } from './app/info.js';
-import { resolveAssets, makeData, withTimeout, QUALITY_RES, BOARD_RES, releaseGl } from './app/host.js';
+import { resolveAssets, makeData, withTimeout, QUALITY_RES, BOARD_RES, releaseGl, resolveMaxFps } from './app/host.js';
 import { t } from '../../../shared/i18n.js';
 
 export { ensurePixi } from './app/pixi.js';
@@ -198,15 +208,246 @@ const NO_SPARK = Object.freeze({ noSpark: true });
  * at 2.5× (spine.js RHYTHM_DROP_MARGIN 0.08 game s): a visible twitch on every attack at 1× and most at 2×.
  */
 export const LOCAL_LOOKAHEAD = 0.2;
+/**
+ * (fork) Game s short of a new tick that a frozen frame step shows first (frozenStepT): more than the half millisecond
+ * a snapshot's time is rounded by (6.767 for the tick at 6.76667), so that tick's events wait for the second frame.
+ */
+const STEP_EDGE = 1e-3;
 export { PEN_CAMERA_MS, LEADER_HIT_STYLE, DRAG_HOLD_TILES, DEPLOY_REPLAY_MS } from './app/tune.js';
 export { viewKind, boardArea, bandFor, fieldRows, penShown, showsPen, leaderShown, restView, flightView, boardPreference, switchableBox } from './app/view.js';
 export { FORCED_EXIT, showsDeathFx, renderInfo } from './app/info.js';
-export { releaseGl } from './app/host.js';
+export { releaseGl, resolveMaxFps } from './app/host.js';
+
+/**
+ * Compact an internal VFX prefab key or slot name for canvas overlay badges.
+ * Strips outfit-twin suffixes like `_ambiencesynesthesia#6` and instance `#N` tags.
+ */
+export function shortOverlayLabel(key, maxLen = 24) {
+  if (!key) return '';
+  let s = String(key).trim();
+  if (!s) return '';
+  s = s.replace(/_[a-z0-9]+#\d+$/i, '');
+  if (maxLen > 1 && s.length > maxLen) {
+    return `${s.slice(0, maxLen - 1)}…`;
+  }
+  return s;
+}
+
+function buildOverlayOffsets(w, { maxNudge, preferSide, preferCenter }) {
+  if (!(maxNudge > 0)) return [[0, 0]];
+  if (preferSide === 1 || preferSide === -1) {
+    const sx = preferSide * (w * 0.5 + 16);
+    const raw = [
+      [sx, 0], [sx, -18], [sx, 18], [sx, -36], [sx, 36],
+      [-sx, 0], [-sx, -18], [-sx, 18],
+      [0, -18], [0, 18], [0, -36], [0, 36],
+      [sx, -54], [sx, 54], [-sx, -36], [-sx, 36],
+    ];
+    return raw.filter(([, dy]) => Math.abs(dy) <= maxNudge);
+  }
+  const hx = w * 0.5 + 12;
+  const raw = preferCenter
+    ? [
+      [0, 0], [0, -16], [0, 16], [hx, 0], [-hx, 0],
+      [0, -32], [0, 32], [hx, -18], [-hx, -18], [hx, 18], [-hx, 18],
+    ]
+    : [
+      [0, -15], [0, 15], [hx, 0], [-hx, 0],
+      [0, -32], [0, 32], [hx, -18], [-hx, -18], [hx, 18], [-hx, 18],
+      [0, -48], [0, 48],
+    ];
+  return raw.filter(([dx, dy]) => (
+    Math.abs(dy) <= maxNudge
+    && Math.hypot(dx, dy) <= maxNudge + (Math.abs(dx) > 0 ? w * 0.5 : 0)
+  ));
+}
+
+/**
+ * Pure screen-space greedy collision-free label placer.
+ * Sorts candidates by descending priority, searches nudged offsets, and drops
+ * labels that cannot fit without overlapping (revealing more as the user zooms in).
+ */
+export function layoutOverlayLabels(candidates, opts = {}) {
+  if (!Array.isArray(candidates) || !candidates.length) return [];
+  const gap = Number.isFinite(opts?.gap) ? opts.gap : 3;
+  const bounds = opts?.bounds && opts.bounds.width > 0 && opts.bounds.height > 0 ? opts.bounds : null;
+  const ordered = candidates
+    .map((c, idx) => ({ c, idx }))
+    .filter(({ c }) => c && c.text && Number.isFinite(c.ax) && Number.isFinite(c.ay))
+    .sort((a, b) => ((b.c.priority ?? 0) - (a.c.priority ?? 0)) || (a.idx - b.idx));
+
+  const placed = [];
+  for (const { c } of ordered) {
+    const text = String(c.text);
+    const pillBg = c.pillBg !== false;
+    const drawLeader = c.drawLeader !== false;
+    const maxNudge = Number.isFinite(c.maxNudge) ? c.maxNudge : 48;
+    const w = Math.max(22, Math.ceil(text.length * 6.2) + (pillBg ? 10 : 4));
+    const h = pillBg ? 15 : 12;
+    const offsets = buildOverlayOffsets(w, {
+      maxNudge,
+      preferSide: c.preferSide || 0,
+      preferCenter: !!c.preferCenter,
+    });
+    for (const [dx, dy] of offsets) {
+      const cx = c.ax + dx;
+      const cy = c.ay + dy;
+      const left = cx - w * 0.5;
+      const right = cx + w * 0.5;
+      const top = cy - h * 0.5;
+      const bottom = cy + h * 0.5;
+      if (bounds && (left < 2 || right > bounds.width - 2 || top < 2 || bottom > bounds.height - 2)) {
+        continue;
+      }
+      let overlaps = false;
+      for (const r of placed) {
+        const separate = r.right + gap <= left || r.left - gap >= right || r.bottom + gap <= top || r.top - gap >= bottom;
+        if (!separate) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) {
+        placed.push({
+          text,
+          ax: c.ax,
+          ay: c.ay,
+          x: cx,
+          y: cy,
+          w,
+          h,
+          left,
+          top,
+          right,
+          bottom,
+          color: c.color ?? 0xdbe7f3,
+          pillBg,
+          drawLeader,
+          nudged: Math.hypot(dx, dy) > 6,
+          kind: c.kind || '',
+          meta: c.meta ?? null,
+        });
+        break;
+      }
+    }
+  }
+  return placed;
+}
+
+function distToSegmentSq(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (!(lenSq > 1e-6)) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  const cx = ax + vx * t;
+  const cy = ay + vy * t;
+  const dx = px - cx;
+  const dy = py - cy;
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Pure geometry hit-test for an OfficialFx pick item in canvas-local px.
+ * Avoids empty background corners inside huge particle/billboard AABBs hijacking hover.
+ */
+export function hitTestVfxItem(item, lx, ly) {
+  if (!item || !Number.isFinite(lx) || !Number.isFinite(ly)) return false;
+  const r = item.rect;
+  if (r && (lx < r.left - 12 || lx > r.right + 12 || ly < r.top - 12 || ly > r.bottom + 12)) {
+    return false;
+  }
+  if (Array.isArray(item.poly) && item.poly.length >= 6) {
+    if (pointInPolygon(lx, ly, item.poly, item.poly.length >> 1)) return true;
+    const n = item.poly.length;
+    for (let i = 0; i < n; i += 2) {
+      const ni = (i + 2) % n;
+      if (distToSegmentSq(lx, ly, item.poly[i], item.poly[i + 1], item.poly[ni], item.poly[ni + 1]) <= 64) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+    for (let i = 0; i <= item.linePts.length - 4; i += 2) {
+      if (distToSegmentSq(lx, ly, item.linePts[i], item.linePts[i + 1], item.linePts[i + 2], item.linePts[i + 3]) <= 100) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (Array.isArray(item.points) && item.points.length) {
+    for (const p of item.points) {
+      const rad = Math.max(12, (p.r || 4) + 6);
+      if (Math.hypot(lx - p.x, ly - p.y) <= rad) return true;
+    }
+    if (item.pivot && Math.hypot(lx - item.pivot.x, ly - item.pivot.y) <= 14) return true;
+    return false;
+  }
+  if (item.pivot && Math.hypot(lx - item.pivot.x, ly - item.pivot.y) <= 14) return true;
+  return !!(r && r.width <= 120 && r.height <= 120 && lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom);
+}
+
+/** Estimate effective screen-space area of a VFX pick item for tightest-target depth sorting. */
+export function vfxHitArea(item) {
+  if (!item) return 1;
+  if (Array.isArray(item.poly) && item.poly.length >= 6) {
+    let sum = 0;
+    const n = item.poly.length;
+    for (let i = 0; i < n; i += 2) {
+      const ni = (i + 2) % n;
+      sum += item.poly[i] * item.poly[ni + 1] - item.poly[ni] * item.poly[i + 1];
+    }
+    return Math.max(1, Math.abs(sum) * 0.5);
+  }
+  if (Array.isArray(item.points) && item.points.length) {
+    return Math.max(64, item.points.length * 160);
+  }
+  if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+    let len = 0;
+    for (let i = 0; i <= item.linePts.length - 4; i += 2) {
+      len += Math.hypot(item.linePts[i + 2] - item.linePts[i], item.linePts[i + 3] - item.linePts[i + 1]);
+    }
+    return Math.max(64, len * 16);
+  }
+  return Math.max(1, (item.rect?.width || 0) * (item.rect?.height || 0));
+}
+
+const INTERACTIVE_LABEL_KINDS = new Set(['spine', 'vfx', 'vfx-node']);
+
+/**
+ * Hit-test interactive placed wireframe overlay labels (canvas-local px).
+ * Skips non-interactive tile/mount labels and respects optional `kindFilter` / `unitKey`.
+ */
+export function findOverlayLabelAt(labels, lx, ly, opts = {}) {
+  if (!Array.isArray(labels) || !labels.length || !Number.isFinite(lx) || !Number.isFinite(ly)) {
+    return null;
+  }
+  const kindFilter = opts?.kindFilter === 'vfx' || opts?.kindFilter === 'spine' ? opts.kindFilter : 'all';
+  const unitKey = opts?.unitKey != null ? String(opts.unitKey) : null;
+  for (let i = 0; i < labels.length; i++) {
+    const p = labels[i];
+    if (!p || !p.meta || !INTERACTIVE_LABEL_KINDS.has(p.kind)) continue;
+    if (lx < p.left - 2 || lx > p.right + 2 || ly < p.top - 2 || ly > p.bottom + 2) continue;
+    if (kindFilter !== 'all' && p.meta.kind !== kindFilter) continue;
+    if (unitKey != null) {
+      const mKey = p.meta.unitKey != null ? String(p.meta.unitKey) : null;
+      const mId = p.meta.unitId != null ? String(p.meta.unitId) : null;
+      if (mKey !== unitKey && mId !== unitKey) continue;
+    }
+    return p;
+  }
+  return null;
+}
 
 /**
  * Create the battlefield view inside `host` (an element sized by CSS; the canvas fills it).
  * @param {HTMLElement} host
- * @param {{ data?: any, assets?: any, audio?: any, settings?: { damageNumbers?: boolean, officialDamageNumbers?: boolean, ammoEnergyCount?: boolean, otherSkins?: boolean, quality?: string }, signal?: AbortSignal,
+ * @param {{ data?: any, assets?: any, audio?: any, settings?: { damageNumbers?: boolean, officialDamageNumbers?: boolean, ammoEnergyCount?: boolean, otherSkins?: boolean, quality?: string, fpsCap?: number }, signal?: AbortSignal,
  *           padding?: object|((kind:string, size:{width:number,height:number}) => object),
  *           hud?: {top:number,bottom:number}|((kind:'prep'|'bossPrep', size:{width:number,height:number}, o:{shop:boolean|'partial'}) => {top:number,bottom:number}|null) }} [opts]
  *   settings.otherSkins (docs/SKINS.md, default on): draw the appearance another player chose. The player the view
@@ -220,15 +461,14 @@ export async function createFieldView(host, options = {}) {
   signal?.throwIfAborted();
   const P = await withTimeout(ensurePixi(), null, signal);
   signal?.throwIfAborted();
-  loadClipBoundsTable();   // (fork) the precomputed impostor clip bounds, once per page, as a later load
+  loadClipBoundsTable();   // (fork) the precomputed clip bounds (the crossfade guard's), once per page, as a later load
   const assets = resolveAssets(opts.assets);
   const data = makeData(opts.data);
   const settings = { damageNumbers: true, officialDamageNumbers: false, ammoEnergyCount: false, quality: 'high', officialFx: 'auto', ...(opts.settings || {}) };
   // 设置「显示其他玩家的皮肤」 (docs/SKINS.md), on unless the caller said off: kept out of the literal above so the shape
   // the other settings the units read every frame are pinned by stays one line (test/ui/ammo-count.test.js)
   settings.otherSkins = settings.otherSkins !== false;
-  // (fork) 设置「简化单位动画」 (render/crowd.js SPRITE_ANIM_MODES), 'auto' unless the caller named another mode
-  settings.spriteAnim = SPRITE_ANIM_MODES.includes(settings.spriteAnim) ? settings.spriteAnim : 'auto';
+  settings.fpsCap = resolveMaxFps({ fpsCap: settings.fpsCap, frozen: false });
   // the 3D board (three.js + the official art) loads in parallel with everything else
   const boardPref = boardPreference(opts.board);
   const want3d = boardPref !== '2d' && webgl2Available(boardPref === '3d');
@@ -238,7 +478,8 @@ export async function createFieldView(host, options = {}) {
   const packPromise = needNow(artListed.then((ok) => (ok ? Promise.resolve(assets.ready ? assets.ready() : null).catch(() => null).then(() => loadBoardPack(assets)) : null)).catch(() => null));
   // the manifest, and the optional local-art manifest in parallel: unit views pick an enemy's local-client model by it
   // (assets.js spineEntry, DESIGN §13 — 灼热源石虫 / 炽焰源石虫); absent or slow, they draw the web models
-  await withTimeout(Promise.all([assets.ready ? assets.ready() : null, assets.local ? assets.local() : null]
+  // (fork) and the models' official crossfades (render/spinemix.js): a model built without them keeps the fork's blends
+  await withTimeout(Promise.all([assets.ready ? assets.ready() : null, assets.local ? assets.local() : null, loadSpineMix()]
     .map((p) => Promise.resolve(p).catch(() => {}))), 4000, signal);
   signal?.throwIfAborted();
   // web fonts for the bitmap damage numbers / tier chips (never block long)
@@ -256,18 +497,19 @@ export async function createFieldView(host, options = {}) {
   let view = null;
   let onAbort;
   try {
-  // a vertex buffer of its own for every batch flush of a frame (PIXI's own setting on iOS) instead of uploading the one
-  // shared buffer again: the impostor atlas flushes once per redrawn slot (render/impostor.js: each slot is clipped by its
-  // own scissor rect, GitHub #542), and with those flushes the re-uploads stalled Apple GPUs — on an Apple M4 (Chrome,
-  // ANGLE Metal) a 120-unit crowd at 1920 × 1080 ran at 42–58 fps instead of 60 (DPR 1 and 2, by the machine's load);
-  // a buffer per flush costs ≈ 0.3 ms of render CPU there
-  if (P.BatchRenderer && 'canUploadSameBuffer' in P.BatchRenderer) P.BatchRenderer.canUploadSameBuffer = false;
   const app = new P.Application({
     // MSAA only where it pays: dense (DPR ≥ 1.5) screens are sharp enough without it and it would cost 4× the fill
     // transparent: the 3D board canvas shows through (the 2D board paints an opaque backdrop itself)
     width: s0.width, height: s0.height, antialias: opts.antialias ?? (settings.quality === 'high' && (globalThis.devicePixelRatio || 1) < 1.5), backgroundColor: 0x0a0e0d, backgroundAlpha: 0,
     resolution: dpr(), autoDensity: true, powerPreference: 'high-performance',
   });
+  let frozen = false;
+  function syncFpsCap() {
+    if (app?.ticker) {
+      app.ticker.maxFPS = resolveMaxFps({ fpsCap: settings.fpsCap, frozen });
+    }
+  }
+  syncFpsCap();
   const canvas = app.view;
   setupCleanup.push(() => {
     releaseGl(app.renderer);
@@ -360,7 +602,30 @@ export async function createFieldView(host, options = {}) {
   const interp = new SnapshotBuffer({ delay: 0.1, rate: 2 });
   // (fork) the dev sandbox's pause (setFrozen): the battle shows the newest frame and holds still — units, effects and
   // particles get only the game time a frame step added, so a step of one tick shows exactly that tick
-  let frozen = false;
+  let inspectEnabled = false;
+  let inspectBackdropMode = 'default';
+  let inspectBgSprite = null;
+  let inspectCheckerTex = null;
+  let inspectDarkTex = null;
+  const inspectOverlays = { mounts: false, tileCoords: false, wireframe: false };
+  let inspectOverlayGfx = null;
+  let inspectOverlayLabels = null;
+  const inspectLabelPool = [];
+  let inspectLastOverlayLabels = [];
+  let inspectSpotlight = null;
+  let inspectCamModified = false;
+  let inspectCamBase = null;
+  let inspectTraceOn = false;
+  let inspectTraceSeq = 0;
+  const inspectTrace = [];
+  const inspectTraceListeners = new Set();
+  let inspectAudioRestore = null;
+  let manualRender = false;
+  let manualNow = 0;
+  let manualTargetT = null;
+  // (fork) setLocalFeed({ oneClock }) (the dev sandbox): while it plays too, units step by the battle time the effects
+  // stepped, not frame time × the estimated rate (which drifted from it at 0.1×: Dev 129's finding 6)
+  let oneClock = false;
   const presentation = new BattlePresentation();
   const sample = new Map();
   const meleePending = new Map(); // target id → { src, t }
@@ -369,6 +634,7 @@ export async function createFieldView(host, options = {}) {
   let canPlaceFn = null;
   let editable = false;
   let dragState = null;       // { uid, key, view, from, home: {x,y,z} }
+  let extDrag = null;         // { key, view, target, legal, canDrop }
   const pending = new Map();  // key → { t, home } dropped pieces awaiting the server
   const held = new Map();     // uid → world { x, y, z }: prep pieces pinned to a tile by the direction step (holdPiece)
   let hoverUnit = null;
@@ -388,11 +654,17 @@ export async function createFieldView(host, options = {}) {
   let penHidden = true;       // the pen's figures show with the prep and pen cameras (setPenHidden, view.js penShown)
   let penList = null;
   let ownPen = null;          // the own m.private.nextEnemies (fallback composition of a scouted teammate's pen)
+  let prefetchAt = -Infinity, prefetchSig = '';   // (fork) prefetchFx: the last look, the list it last started
   let standInList = [];       // the own m.private.standIns (0.2.0 补位): pieces of these chess draw the stand-in
   let diyPicks = {};          // the own m.private.diy (0.2.0 自选编队): pieces of these DIY slots draw the operator
   let camBeforePen = null;    // { kind, opts } the camera the pen returns to
   let leader = null;          // { key, view, stand, area } the round leader standing on the boss field in the prep (setLeader)
   let leaderHidden = true;    // shown only by the boss-field prep camera (leaderShown)
+  const spineDepthVp = new Float32Array(16);
+  let seeking = false;
+  let seekSkipDraw = false;
+  let seekParked = null;
+  let seekRenderQueued = false;
 
   const heightAt = (r, c) => (tiles ? tiles.heightAt(r, c) : 0);
   const ctx = {
@@ -417,17 +689,29 @@ export async function createFieldView(host, options = {}) {
     outfitOf: typeof opts.outfitOf === 'function' ? opts.outfitOf : null,
     renderer: app.renderer,
     frameNo: () => frameNo,
-    // (fork) a unit's interval by its side (enemies first, render/crowd.js crowdIntervals)
-    impostorInterval: (enemy = true) => (enemy ? impInterval : impAllyInterval),
-    impostorSlot: () => impSlot++,
     clipAllowed: () => clipAllowed,
     viewport: () => vp,
     loadLevel: () => loadLevel,
-    // (fork) 设置「简化单位动画」 (render/crowd.js SPRITE_ANIM_MODES)
-    spriteAnim: () => settings.spriteAnim,
     surfaceLayer: (row) => tiles.surfaceLayer(row),
-    // dev (public/dev/sandbox): impostor boxes from the first rendered pose, as before the per-clip extents
-    legacyImpostorBox: () => !!settings.legacyImpostorBox,
+    unitDepthZ: (x, y, z, plane) => (board3d && !board3d.lost && spineGpu ? unitPlaneNdcZ(cam, x, y, z, plane, 0.5, cam.dist + 60) : null),
+    isFrozen: () => frozen,
+    onSeekSpineReady: () => {
+      if (destroyed || mode !== 'battle' || !frozen || seekRenderQueued) return;
+      seekRenderQueued = true;
+      requestAnimationFrame(() => {
+        seekRenderQueued = false;
+        if (destroyed || mode !== 'battle' || !frozen) return;
+        const t = interp.renderT;
+        manualTargetT = Number.isFinite(t) ? t : null;
+        try {
+          frameBody(performance.now());
+        } finally {
+          manualTargetT = null;
+        }
+        if (typeof app.render === 'function') app.render();
+        else app.renderer?.render?.(app.stage);
+      });
+    },
   };
   // the prep landings' generic sounds ahead of the first round start (audio.js warmLandings: a download would bunch the
   // replay's first landings together); a wish kept until the first gesture / audible SFX
@@ -472,8 +756,19 @@ export async function createFieldView(host, options = {}) {
   // procedural fx), on the battle clock; their files load on demand (data/local-fx.json)
   // (depthLayer, depthKey: a standing piece of an effect built in code is drawn in the units' painter order, as a unit
   // standing at its point of the floor — render/vfx/system.js depthSorted)
-  const ofx = new OfficialFx({ P, renderer: app.renderer, assets, cam: () => cam, heightAt, fieldRect: fx.ctx.fieldRect, rate: () => ctx.timeScale(),
-    depthLayer: layers.units, depthKey: (x, y) => unitDepthKey(cam, x, y, 0) });
+  const ofx = new OfficialFx({
+    P,
+    renderer: app.renderer,
+    assets,
+    cam: () => cam,
+    heightAt,
+    fieldRect: fx.ctx.fieldRect,
+    rate: () => ctx.timeScale(),
+    depthLayer: layers.units,
+    depthKey: (x, y) => unitDepthKey(cam, x, y, 0),
+    tick: () => (Number.isFinite(interp.renderT) ? Math.round(interp.renderT * 30) : null),
+  });
+  if (settings.gpuParticles === false) ofx.gpuParticles = false;   // (fork, dev) every particle built on the CPU, for comparisons
   setupCleanup.push(() => ofx.destroy());
   layers.vfxGround.addChild(ofx.ground);
   layers.vfxOver.addChild(ofx.over);
@@ -495,7 +790,7 @@ export async function createFieldView(host, options = {}) {
   ctx.ofx = ofx;
   // (fork) the Steam Knight slice's pile bunker look (render/steamKnightFx.js, dev sandbox): its official files load on demand
   const skFx = createSteamKnightFx({
-    fx, ofx, wiring, views, audio: () => ctx.audio, shake: (amp, dur) => camShake(amp, dur),
+    fx, ofx, wiring, views, audio: () => (seeking ? null : ctx.audio), shake: (amp, dur) => { if (!seeking) skCameraShake(amp, dur); },
     preload: (keys) => { if (ofx.active) ofx.lib.preload(keys, { half: ofx.lite }).then(() => ofx.warm?.(keys), () => {}); },
   });
   // (fork) a short camera shake (the Steam Knight's impact and landing): the camera's target moves by a decaying random
@@ -503,7 +798,7 @@ export async function createFieldView(host, options = {}) {
   // meanwhile simply drops it
   const shakeState = { t: 0, dur: 0, amp: 0, ox: 0, oy: 0, cam: null };
   let skModelHeld = false;   // (fork) the Steam Knight's model is held loaded (preloadSteamKnightFx)
-  function camShake(amp, dur) {
+  function skCameraShake(amp, dur) {
     const s = shakeState;
     const left = s.t > 0 && s.dur > 0 ? s.amp * (s.t / s.dur) : 0;
     if (!(amp > left) || !(dur > 0)) return;
@@ -523,7 +818,8 @@ export async function createFieldView(host, options = {}) {
     s.ox = nx; s.oy = ny; s.cam = cam;
   }
   // (fork, enemy sound audit) an enemy skill's impact effect starting: that skill's official impact sound
-  ofx.onSpawn = (k) => ctx.audio?.fxKey?.(k);
+  ofx.onSpawn = (k) => { if (!seeking) ctx.audio?.fxKey?.(k); };
+  ofx.onProjectileHit = (pk, id) => { if (!seeking) ctx.audio?.projectileHit?.(pk, id); };   // (fork, 2026-12-13) audio.js projectileHit
   // (fork) a unit's official skin (index.json skins) for its sort depth (units.js skinPlaneDepth); undefined until the index is in
   ctx.skinOfView = (v) => (wiring.idx ? wiring.skinOfView(v) : undefined);
   // Read the index only after the existing effects path loads it; role selection never calls ready()/index().
@@ -533,20 +829,73 @@ export async function createFieldView(host, options = {}) {
   setupCleanup.push(() => pluginFx.destroy());
   let ofxPrevT = null;        // renderT of the last effects step (the battle clock)
   let fxClock = 0;            // (fork) the effects' own clock: the sum of their steps (gdt), never going back
+  // (fork) the official camera shake (render/app/shake.js), on the effects' clock — the client's tween runs on the game's
+  // time, so it follows the battle speed and a pause [unverified: DOTween's default scaled update, no SetUpdate in
+  // CameraController.ShakeCamera]. `shakeOn`: the offset this frame put on `cam` (taken back at the next frame's start)
+  const camShake = new CameraShake();
+  let shakeOn = null;
+  const shakeOut = [0, 0, 0];
   /** The tier the effects run at now: the setting (auto: 精简 on touch devices) while the 3D board draws. */
   function syncOfficialFx() {
     ofx.setTier(board3d ? resolveOfficialFx(settings.officialFx, ofx.available) : 'off');
   }
+  /** Keep the effects depth pre-pass synced with the opaque 3D board mesh (or 2D heightfield) and live device boxes. */
+  function syncFxGround() {
+    const boxes = [];
+    const parts = [];
+    for (const v of views.values()) {
+      if (v.info?.kind !== 'device' || v.alive === false || v.destroyed) continue;
+      const spec = v.box?.spec || v.spec;
+      if (!(spec?.size > 0 && spec?.height > 0)) continue;
+      const z = Number.isFinite(v.z) ? v.z : heightAt(Math.round(v.y), Math.round(v.x));
+      boxes.push({ x: v.x, y: v.y, z, size: spec.size, height: spec.height });
+      parts.push(
+        `${Math.round(v.x * 100)},${Math.round(v.y * 100)},${Math.round(z * 100)},${Math.round(spec.size * 1000)},${Math.round(spec.height * 1000)}`
+      );
+    }
+    const boxSig = parts.join(';');
+    const depthGeom = board3d?.depthGeometry?.();
+    if (depthGeom) {
+      ofx.setSceneDepth(depthGeom, `3d|${depthGeom.version}`);
+      ofx.setDynamicBoxes(boxes, `boxes|${boxSig}`);
+      return;
+    }
+    ofx.setSceneDepth(null, 'none');
+    ofx.setGround(heightAt, `2d|${stageRec?.id ?? ''}|${boxSig}`, boxes.length ? boxes : null);
+  }
   // (fork) the effects' index (455 KB on the wire, 8.9 MB to parse) after the board and the operators on screen: a battle
   // that starts first waits for it itself (wiring.begin)
-  ofx.init().then((ok) => { if (!destroyed && ok) { syncOfficialFx(); loadLater(() => (destroyed ? null : wiring.ready())); } }, () => {});
+  // (fork) A field that is already in its battle when they come in (a page opened straight into a fight — the dev sandbox,
+  // a reconnect, a watched field —) missed enterBattle's preload (`ofx.active` was still false there): its units' effects
+  // load now, as that switch does, instead of each on its first use (Clementia S2's cabin and vortex came 1–2 s late, the
+  // page stalling on their first cast)
+  ofx.init().then((ok) => {
+    if (destroyed || !ok) return;
+    syncOfficialFx();
+    if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) {
+      syncFxGround();
+      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
+    } else loadLater(() => (destroyed ? null : wiring.ready()));
+  }, () => {});
   // battle devices (crates / turrets as sim units): the official crate mesh in the 3D scene, else a Pixi box
   ctx.createBox = (spec) => switchableBox({ board: () => board3d, pixi: () => tiles.createBox(), spec });
-  // (fork) a desktop gets more main pages: a Grand Alliance relay field's 70–90 impostors no longer run out of slots
-  const desktop = !touchDevice();
-  const impostors = new ImpostorAtlas(app.renderer, { onError: (err) => recordError('render', err, 'impostor atlas pass failed'), mainPages: desktop ? 5 : 3 });
-  setupCleanup.push(() => impostors.destroy());
-  ctx.impostors = impostors;
+  // (fork) the units' Spine skinned and drawn on the GPU (render/spinegpu.js; WebGL2); settings.spineGpu false (dev)
+  // keeps pixi-spine's CPU meshes for comparisons
+  let spineGpu = settings.spineGpu === false ? null : createSpineGpu(app.renderer);
+  let ownSpineGpu = spineGpu;
+  setupCleanup.push(() => ownSpineGpu?.destroy());
+  if (spineGpu && settings.bakeAnims === false) spineGpu.bakeOn = false;   // (fork, dev) exact posing only, for comparisons
+  ctx.spineGpu = spineGpu;
+  // (fork) the battle's enemies readied before they spawn (render/warm.js): file read, pruned timelines, GPU tables,
+  // program and pages, a spare SpineActor or two (render/units.js takes one in place of building its own);
+  // settings.warmModels false (dev) leaves every model to its first unit, for comparisons
+  const warmer = new ModelWarmer({
+    assets: settings.warmModels === false ? null : assets, spineGpu,
+    makeActor: (d, entry) => { const a = new SpineActor(d, entry); ctx.spineGpu?.adopt(a); return a; },
+    lookupModel: (key) => data.enemy(key)?.spine || key,
+  });
+  setupCleanup.push(() => warmer.clear());
+  ctx.warmer = warmer;
   tiles.setView(bandFor('prep'), camRect(), fieldRows('prep'));
   // the real board art of the local client (optional): wait briefly so the first frame already uses it; a late
   // arrival swaps the atlas in place
@@ -567,7 +916,10 @@ export async function createFieldView(host, options = {}) {
     const id = st && typeof st.id === 'string' ? st.id : '';
     if (!id || !board3d) return;
     needNow(loadScenePack(assets, id)).then((scene) => {
-      if (scene && !destroyed && board3d && stageRec && stageRec.id === id) board3d.setScenePack(id, scene);
+      if (scene && !destroyed && board3d && stageRec && stageRec.id === id) {
+        board3d.setScenePack(id, scene);
+        if (ofx.active && mode === 'battle' && battleMeta && !battleMeta.prep) syncFxGround();
+      }
     }).catch(() => {});
   }
   function enable3d(THREE, pack) {
@@ -587,7 +939,11 @@ export async function createFieldView(host, options = {}) {
       b.resize(sz.width, sz.height, boardDpr());
       board3d = b;
       tiles.setExternal(true);
-      backdrop.visible = false;
+      if (inspectBackdropMode === 'default') {
+        backdrop.visible = false;
+      } else if (board3dCanvas) {
+        board3dCanvas.style.visibility = 'hidden';
+      }
       b.setArea(boardArea(viewKind(camKind, camOpts)));
       if (stageRec) { b.setStage(stageRec); useOfficialScene(stageRec); }
       b.setFocus(camRect());
@@ -737,11 +1093,16 @@ export async function createFieldView(host, options = {}) {
   function setCamera(kind, options) {
     if (destroyed) return false;
     let o = options && typeof options === 'object' ? options : {};
+    const keepCam = !!o.preserveTransform && inspectCamModified && !!cam;
+    if (!keepCam) {
+      inspectCamModified = false;
+      inspectCamBase = null;
+    }
     const prevView = viewKind(camKind, camOpts);
     const nextKind = typeof kind === 'string' ? kind : 'normal';
     // the enemy pen is a detour of the prep camera: remember where it came from; the same kind asked again without
     // framing options goes back to exactly that camera (Final Assault half, shop state…)
-    const framing = (x) => Object.keys(x).some((k) => k !== 'instant' && k !== 'ms' && x[k] !== undefined);
+    const framing = (x) => Object.keys(x).some((k) => k !== 'instant' && k !== 'ms' && k !== 'preserveTransform' && x[k] !== undefined);
     if (viewKind(nextKind, o) === 'pen') {
       if (prevView !== 'pen') camBeforePen = { kind: camKind, opts: { ...camOpts, instant: undefined, ms: undefined } };
     } else if (prevView === 'pen' && camBeforePen && nextKind === camBeforePen.kind && !framing(o)) {
@@ -757,6 +1118,16 @@ export async function createFieldView(host, options = {}) {
     const rest = restView(vk);
     const focus = camRect();
     board3d?.setFocus(focus);
+    if (keepCam) {
+      inspectCamBase = target.params();
+      camFrom = camTo = null;
+      board3d?.setArea(rest.area);
+      tiles.setView(rest.band, focus, rest.field);
+      setPenHidden(!rest.pen);
+      setLeaderHidden(!rest.leader);
+      pendingView = null;
+      return true;
+    }
     camMs = Number.isFinite(o.ms) && o.ms >= 0 ? o.ms : (vk === 'pen' || prevView === 'pen' ? PEN_CAMERA_MS : CAMERA_MS);
     if (o.instant || camMs === 0 || mode === 'idle' && !camTo) {
       board3d?.setArea(rest.area);
@@ -827,6 +1198,10 @@ export async function createFieldView(host, options = {}) {
     bgVignette.width = width; bgVignette.height = height;
     bgGrid.width = width; bgGrid.height = height;
     bgMountains.width = width; bgMountains2.width = width;
+    if (inspectBgSprite) {
+      inspectBgSprite.width = width;
+      inspectBgSprite.height = height;
+    }
   }
 
   function updateBackdrop(t) {
@@ -872,6 +1247,13 @@ export async function createFieldView(host, options = {}) {
 
   // ---- prep -----------------------------------------------------------------------------------------------
 
+  /** An equipped item's pip for UnitView.setItems: its icon URL, or { url, cursed } for the Toxic Waste. */
+  function itemPip(id) {
+    const r = data.item(id);
+    const url = assets.itemIcon ? assets.itemIcon(r ? { trapId: r.trapId, iconId: r.iconId } : id) : null;
+    return r && r.cursed ? { url, cursed: true } : url;
+  }
+
   function pieceInfo(piece, area) {
     const kind = piece.kind;
     // board pieces face their stored dir (the server default RIGHT when absent), drawn through the prep field (mirrored
@@ -881,7 +1263,7 @@ export async function createFieldView(host, options = {}) {
       const rec = data.item(piece.id);
       const tier = rec?.tier || piece.tier || 1;
       const url = assets.itemIcon ? assets.itemIcon(rec ? { trapId: rec.trapId, iconId: rec.iconId } : piece.id) : null;
-      return { kind: 'item', defId: piece.id, icon: url, color: (piece.golden || rec?.isGolden) ? 0xffc600 : TIER_COLORS[tier] || TIER_COLORS[1] };
+      return { kind: 'item', defId: piece.id, icon: url, color: (piece.golden || rec?.isGolden) ? 0xffc600 : TIER_COLORS[tier] || TIER_COLORS[1], cursed: !!rec?.cursed };
     }
     if (kind === 'token') {
       const rec = data.token(piece.id);
@@ -1045,7 +1427,7 @@ export async function createFieldView(host, options = {}) {
       if (info.kind === 'item' && v.setIcon) v.setIcon(info.icon); // an icon the manifest named late (onAssets)
       if (v.setCount) v.setCount(e.piece.kind === 'token' ? e.piece.count : 0);
       if (v.setItemProgress) v.setItemProgress(pieceItemProgress(e.piece));
-      if (v.setItems) v.setItems(Array.isArray(e.piece.items) ? e.piece.items.map((it) => { const r = data.item(it?.id); return assets.itemIcon ? assets.itemIcon(r ? { trapId: r.trapId, iconId: r.iconId } : it?.id) : null; }) : []);
+      if (v.setItems) v.setItems(Array.isArray(e.piece.items) ? e.piece.items.map((it) => itemPip(it?.id)) : []);
       v._showFacing = e.area === 'board';
       // the stored facing (a piece held by the direction step shows the wheel's preview instead)
       if (e.area === 'board' && info.dir && !held.has(e.uid) && typeof v.setDir === 'function') v.setDir(info.dir);
@@ -1153,7 +1535,7 @@ export async function createFieldView(host, options = {}) {
       if (info.dir && typeof v.setDir === 'function') v.setDir(info.dir);
       v._showFacing = true;
       if (v.setItems && Array.isArray(info.items) && info.items.length) {
-        v.setItems(info.items.map((it) => { const r = data.item(it); return assets.itemIcon ? assets.itemIcon(r ? { trapId: r.trapId, iconId: r.iconId } : it) : null; }));
+        v.setItems(info.items.map((it) => itemPip(it)));
       }
       views.set(info.id, v);
     }
@@ -1177,15 +1559,18 @@ export async function createFieldView(host, options = {}) {
   function enterPrepMode() {
     mode = 'prep';
     held.clear();
+    clearExternalDrag();
     cancelReplay();
     clearViews();
+    warmer.clear();   // (fork) the battle's readied models go with it (render/warm.js)
     infos.clear();
     gone.clear();
     battleMeta = null;
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); skFx.clear(); ofxPrevT = null;
+    ofx.clear(); wiring.clear(); pluginFx.clear(); skFx.clear(); shakeState.t = 0; ofxPrevT = null; camShake.stop();
+    prefetchSig = ''; prefetchAt = -Infinity;   // (fork) prefetchFx looks again at this prep's list
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -1198,6 +1583,9 @@ export async function createFieldView(host, options = {}) {
 
   /** Show a preview list (m.private.nextEnemies shape) in the pen; null / [] empties it. Unchanged lists are kept. */
   function setPenList(list) {
+    // (fork) the coming round's enemies readied during prep, so their spawns cost nothing new (render/warm.js); kept
+    // into the battle (enterBattle adds its roster) and let go at the next prep
+    if (Array.isArray(list) && list.length) warmer.want(penEntries(list).map((e) => [e.enemyKey, e.count]));
     const sig = Array.isArray(list) && list.length ? penSignature(list) : '';
     if (sig === penSig) return;
     clearPen();
@@ -1212,7 +1600,7 @@ export async function createFieldView(host, options = {}) {
       const rec = data.enemy(f.enemyKey);
       const rank = rec?.rank;
       const info = {
-        id: 'e:' + f.key, kind: 'enemy', side: 'enemy', defId: f.enemyKey, enemyKey: f.enemyKey, preview: true, name: rec?.name || f.enemyKey,
+        id: 'e:' + f.key, kind: 'enemy', side: 'enemy', defId: f.enemyKey, enemyKey: f.enemyKey, preview: true, inPen: true, name: rec?.name || f.enemyKey,
         tier: f.boss || rank === 'BOSS' ? 3 : f.elite || rank === 'ELITE' ? 2 : 1, golden: false,
         spine: rec?.spine || f.enemyKey, avatar: rec?.iconId || rec?.avatar || f.enemyKey,
         x: f.x, y: f.y, facing: -1, maxHp: 1, boss: !!f.boss, motion: f.fly ? 'FLY' : undefined,
@@ -1423,41 +1811,48 @@ export async function createFieldView(host, options = {}) {
     drawHighlight(legalTiles(p.piece), 'legal', 'legal');
   }
 
-  function moveDragVisual(p) {
-    if (!dragState) return;
-    const v = dragState.view;
-    const item = v instanceof ItemView;
-    // a unit over a legal drop target — the tile under the pointer, on the board or the bench (render/drag.js
-    // dragStandTile) — stands on it, lifted, as in the official deploy drag (the owner's recording of 2026-10-09): the
-    // world point the drop tween goes to (boardWorld, the prep field transform applied), set at once, no tween
-    const stand = item ? null : dragStandTile(p);
+  function positionDraggedView(v, target, legal, x, y, item = false) {
+    const stand = item ? null : dragStandTile({ target, legal });
     if (stand) {
       const w = boardWorld(stand.row, stand.col, stand.bench);
       v.x = w.x; v.y = w.y; v.z = w.z;
     } else {
-      // otherwise held under the pointer (the player still sees what they carry): a unit with its drawn (lifted) feet
-      // DRAG_HOLD_TILES of its own px per tile below it (the scale at the pointer's ground, refined once at the feet), an
-      // item plate centred on it
-      const g = cam.unproject(p.x, p.y, 0);
+      const g = cam.unproject(x, y, 0);
       const hold = item ? 0 : DRAG_HOLD_TILES;
       const s0 = g ? cam.scaleAt(g.x, g.y, 0) : cam.scale;
-      const t = pickTile(cam, p.x, p.y + hold * s0, heightAt, tiles.levels);
+      const t = pickTile(cam, x, y + hold * s0, heightAt, tiles.levels);
       const z = t ? heightAt(t.row, t.col) : 0;
       const up = item ? z : z + (v.lift || 0) + (v.hover || 0);
-      let w = cam.unproject(p.x, p.y + hold * s0, up);
-      if (w && hold) w = cam.unproject(p.x, p.y + hold * cam.scaleAt(w.x, w.y, up), up) || w;
+      let w = cam.unproject(x, y + hold * s0, up);
+      if (w && hold) w = cam.unproject(x, y + hold * cam.scaleAt(w.x, w.y, up), up) || w;
       if (w) {
         v.x = Math.max(-1, Math.min(21, w.x));
         v.y = Math.max(-1, Math.min(19, w.y));
         v.z = z;
       }
     }
-    // the drop target (p.target, highlighted) is the tile under the pointer
-    if (p.target && p.target.area !== 'temp') {
-      const r = p.target.area === 'board' ? p.target.row : GEO.HAND_ROW;
-      const c = p.target.area === 'board' ? p.target.col : p.target.idx;
-      drawHighlight([[r, c]], p.legal ? 'target' : 'illegal', 'dragTarget');
+    if (target && target.area !== 'temp') {
+      const r = target.area === 'board' ? target.row : GEO.HAND_ROW;
+      const c = target.area === 'board' ? target.col : target.idx;
+      drawHighlight([[r, c]], legal ? 'target' : 'illegal', 'dragTarget');
     } else clearHl('dragTarget');
+  }
+
+  function clearExternalDrag() {
+    if (!extDrag) return;
+    dropView(extDrag.key);
+    clearHl('dragTarget');
+    clearHl('legal');
+    extDrag = null;
+  }
+
+  function moveDragVisual(p) {
+    if (!dragState) return;
+    const v = dragState.view;
+    // a unit over a legal drop target — the tile under the pointer, on the board or the bench (render/drag.js
+    // dragStandTile) — stands on it, lifted, as in the official deploy drag (the owner's recording of 2026-10-09): the
+    // world point the drop tween goes to (boardWorld, the prep field transform applied), set at once, no tween
+    positionDraggedView(v, p.target, p.legal, p.x, p.y, v instanceof ItemView);
   }
 
   function dropDragVisual(p) {
@@ -1631,6 +2026,7 @@ export async function createFieldView(host, options = {}) {
     presentation.reset();
     drag.reset();
     endDragVisual(false);
+    clearExternalDrag();
     cancelReplay();  // the round start's replay is a prep-board thing: none of it reaches a battle (or a scouted board)
     clearViews();
     if (prepPieces.length) promoBase = prepPieces;
@@ -1641,7 +2037,7 @@ export async function createFieldView(host, options = {}) {
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); skFx.clear(); ofxPrevT = null;
+    ofx.clear(); wiring.clear(); pluginFx.clear(); skFx.clear(); shakeState.t = 0; ofxPrevT = null; camShake.stop();
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -1664,11 +2060,16 @@ export async function createFieldView(host, options = {}) {
     tiles.setBattleRect(rect);
     board3d?.setBattleRect(rect);
     for (const u of Array.isArray(meta.units) ? meta.units : []) applyInfo(u);
+    // (fork) the enemies this battle will spawn (battle/runner.js `roster`): their models readied ahead of time
+    // (render/warm.js; what the prep pen readied stays), their effects loaded and compiled with the units' below
+    const roster = !battleMeta.prep && Array.isArray(meta.roster) ? meta.roster : [];
+    warmer.want(roster);
     // the official effects of this battle's units load now (the prep → battle switch), the board's heights for their
     // depth-tested materials
     if (ofx.active && !battleMeta.prep) {
-      ofx.setGround(heightAt, stageRec?.id ?? null);
-      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info }))).catch(() => {});
+      syncFxGround();
+      const coming = roster.map(([key]) => ({ id: `roster:${key}`, info: { id: `roster:${key}`, kind: 'enemy', side: 'enemy', defId: key } }));
+      wiring.begin([...infos.values()].map((info) => ({ id: info.id, info })).concat(coming)).catch(() => {});
     }
     return true;
   }
@@ -1753,7 +2154,7 @@ export async function createFieldView(host, options = {}) {
     const tier = rec?.tier || info.tier || 1;
     return { ...info,
       icon: assets.itemIcon ? assets.itemIcon(rec ? { trapId: rec.trapId, iconId: rec.iconId } : info.defId) : null,
-      color: (info.golden || rec?.isGolden) ? 0xffc600 : TIER_COLORS[tier] || TIER_COLORS[1] };
+      color: (info.golden || rec?.isGolden) ? 0xffc600 : TIER_COLORS[tier] || TIER_COLORS[1], cursed: !!rec?.cursed };
   }
 
   function battleView(id) {
@@ -1761,13 +2162,28 @@ export async function createFieldView(host, options = {}) {
     if (v) return v;
     const info = infos.get(id);
     if (!info || gone.has(id)) return null;
+    if (seekParked && seekParked.has(id)) {
+      v = seekParked.get(id);
+      seekParked.delete(id);
+      if (v && !v.destroyed) {
+        if (v.info) Object.assign(v.info, info);
+        if (v.root) v.root.visible = true;
+        if (v.hud) v.hud.visible = true;
+        if (v.shadow) v.shadow.visible = true;
+        v.resetForSeek?.(0, 'idle');
+        v.setWorld(info.x, info.y, 0);
+        v._seen = false;
+        views.set(id, v);
+        return v;
+      }
+    }
     v = info.kind === 'device' ? new DeviceView(ctx, info)
       : info.kind === 'item' ? new ItemView(ctx, scoutItemInfo(info))
       : new UnitView(ctx, info, { prep: !!battleMeta?.prep && info.side === 'ally' });
     // a teammate's operator shows its equipped items like the own prep bench does (item pips; user playtest #2:
     // at the unit, not only in the detail card) — prep surfaces only, the battle HUD stays as it is
     if (v.setItems && battleMeta?.prep && Array.isArray(info.items) && info.items.length) {
-      v.setItems(info.items.map((it) => { const r = data.item(it); return assets.itemIcon ? assets.itemIcon(r ? { trapId: r.trapId, iconId: r.iconId } : it) : null; }));
+      v.setItems(info.items.map((it) => itemPip(it)));
     }
     v.setWorld(info.x, info.y, 0);
     v._seen = false;
@@ -1824,7 +2240,9 @@ export async function createFieldView(host, options = {}) {
       const c = (i.standInFor && data.standIn(i.defId)) || (i.diy && data.diy(i.defId, i.diy)) || data.chess(i.defId);
       return c?.rangeGrid ? { grid: c.rangeGrid, hitsFly: !!c.canHitFly } : null;
     } });   // (fork) 丰川祥子's targetless 持续攻击: no clip to wind up
-  function windUpAttacks(renderT) { lookahead.run(interp, renderT); }
+  // (fork) on one clock (frozen / oneClock) the units then age by exactly renderT − the last frame's: a cast rendered
+  // late is placed at its age at that last frame, so the frame's own step is not counted twice (windup.js windCasts)
+  function windUpAttacks(renderT) { lookahead.run(interp, renderT, frozen || oneClock ? ofxPrevT : null); }
 
   const EVS = [];
   /** State events handed out more than 1.5 game s late (a stall, a hidden tab, a field entered late) → how late. */
@@ -1833,6 +2251,9 @@ export async function createFieldView(host, options = {}) {
     EVS.length = 0;
     LATE.clear();
     interp.takeEvents(renderT, EVS, renderT - 1.5, LATE);
+    if (inspectTraceOn && EVS.length) {
+      for (const e of EVS) recordSimTrace(e, renderT);
+    }
     for (const e of EVS) {
       try { handleEvent(e, renderT); } catch (err) { if (!handleEvent.warned) { handleEvent.warned = true; console.warn('[render] event failed', e, err); } }
     }
@@ -1886,7 +2307,12 @@ export async function createFieldView(host, options = {}) {
         if (nt !== undefined) { notePending.delete(v.id); if (now - nt < 0.35) fx._noteHitAt = v.id; }
         // an official hit drawn for this damage replaces the procedural spark / slash (the numbers stay)
         const official = pluginFx.hit(src, v) || wiring.damage(v, e[3], src, now);
-        fx.damage(v, amt, e[3], src, e[4], official ? NO_SPARK : undefined);
+        // (fork) the sim's display hint (attack/health.js pushHitFx): [template, src] — that template's effect on v; 0 — the
+        // official client draws no hit for this damage, so neither does the spark while its effects show
+        const hint = e[5];
+        const hinted = Array.isArray(hint) && wiring.hitHint(v, hint, now);
+        const quiet = hint === 0 && ofx.active;
+        fx.damage(v, amt, e[3], src, e[4], official || quiet || hinted ? NO_SPARK : undefined);
         break;
       }
       case 'heal': { const v = views.get(e[1]); if (v) fx.heal(v, Number(e[2]) || 0, wiring.heal(v, now) ? NO_SPARK : undefined); break; }
@@ -1909,12 +2335,22 @@ export async function createFieldView(host, options = {}) {
       // (and its official skill effects: render/vfx/skillfx.js cast — index v2 has the enemies' skills)
       // an attack-class skill cast in the attack's turn ['cast', id, slot, dur, clip] plays its clip in place of the attack
       // (UnitView.onCast; DESIGN §35.57)
-      case 'cast': { const v = views.get(e[1]); if (v) { v.setSkillSlot?.(e[2] | 0); v.onCast?.(e[2] | 0, now, e.length > 4 ? Number(e[4]) || 0 : null); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0); } break; }
+      case 'cast': {
+        const v = views.get(e[1]);
+        if (v) {
+          v.setSkillSlot?.(e[2] | 0); v.onCast?.(e[2] | 0, now, e.length > 4 ? Number(e[4]) || 0 : null); wiring.enemyCast(v, e[2] | 0, Number(e[3]) || 0);
+          // (fork) a skill whose official ability shakes the camera at its strike (render/app/shake.js SKILL_SHAKES): the
+          // cast's event is that moment (the wind-up lines the clip's strike frame up with it)
+          const sh = shakeOf(ctx.lookupDef(v.info), e[2] | 0);
+          if (sh) camShake.start(sh, fxClock);
+        }
+        break;
+      }
       case 'die': {
         const v = views.get(e[1]);
         const used = consumedIds.delete(e[1]);
         if (v && v.alive) {
-          v.die(e[2] === FORCED_EXIT);
+          v.die(e[2] === FORCED_EXIT, e[2]);
           if (showsDeathFx(v.info, used, e[2])) { if (!wiring.death(v)) fx.death(v); } else wiring.release(v);
         }
         break;
@@ -2111,17 +2547,15 @@ export async function createFieldView(host, options = {}) {
   let clock = 0;
   let cpuMs = 0;
   let frameNo = 0;
-  let impInterval = 0;
-  // Each frame the impostor units take slots 0, 1, 2 … in update order (units.js _updateImpostor): a unit refreshes when
-  // (frame + slot) % interval === 0, so a frame refreshes ⌊n/k⌋ or ⌈n/k⌉ of n units. Random per-unit phases left the
-  // busiest frame 20–66% above that (16–48 units, intervals 2–6) and set the frame-time peaks of a crowded battle.
-  let impSlot = 0;
   let vp = { width: s0.width, height: s0.height };   // viewport (CSS px) of this frame: unit culling
   let culledCount = 0;
-  // Adaptive load level 0–3: a device that cannot hold the frame rate with the current work switches crowds to
-  // impostors earlier and animates small / far units at a lower rate (units.js); it steps back after a calm spell.
-  // (fork) The rule and its timings are render/crowd.js stepLoad: each battle starts again at 0 with a grace period for
-  // its loading frames (enterBattle → startBattleLoad), 3 s of slow frames step up, 2 s of calm frames step down.
+  // Adaptive load level 0–3: a device that cannot hold the frame rate with the current work lightens the official
+  // effects (render/vfx/system.js); it steps back after a calm spell. (fork) The rule and its timings are
+  // render/crowd.js stepLoad: each battle starts again at 0 with a grace period for its loading frames (enterBattle →
+  // startBattleLoad), 3 s of slow frames step up, 2 s of calm frames step down. (fork, 2026-12-12) The units no longer
+  // take part: they are skinned on the GPU (render/spinegpu.js) and always animate at the frame rate — the impostor
+  // atlas and its crowd intervals are gone (crew-docs/combat-render-gpu/report.md: they saved 3–4 ms by posing at half
+  // rate; GPU skinning saves more).
   const load = createLoadMeter();
   let loadLevel = 0;
   function adaptLoad(dtRaw) {
@@ -2130,13 +2564,7 @@ export async function createFieldView(host, options = {}) {
     const step = stepLoad(load, dtRaw, workMs, busy);
     if (!step) return;
     loadLevel = load.level;
-    // (fork) frames fell behind with a crowd past the usual High base: back to that base until the crowd thins out
-    if (step > 0 && crowdUnits > IMPOSTOR_BASE.high) roomy = false;
-    impInterval = pickImpostorInterval();
   }
-  // Crowded fields render skeletons through staggered RenderTexture impostors (units.js): the interval grows with
-  // the number of Spine units so the per-frame vertex work stays roughly constant (hysteresis: re-evaluated
-  // every 30 frames). Prep and ordinary fields keep full-rate direct rendering.
   // Spine clipping masks (the eyelids on the current roster) each cost a stencil render-pass break (~2–5 ms of GPU on
   // tiled GPUs): kept only for a lone clipped skeleton at high quality; without them SpineActor hides the eyeball slots a
   // closed lid would cut (GitHub #177, spine.js _eyeMaskFallback)
@@ -2146,32 +2574,71 @@ export async function createFieldView(host, options = {}) {
     for (const v of views.values()) if (v.actor && v.actor.clipped && v.alive !== false) n++;
     return settings.quality === 'high' && n <= 1;
   }
-  // (fork) the rule itself is render/crowd.js: a desktop at High draws up to ROOMY_HIGH units directly while its frames
-  // keep up (`roomy`); the official effects get the same count for their crowd budget (render/vfx/system.js setCrowd)
-  let crowdUnits = 0, roomy = true;
-  // (fork) enemies first (render/crowd.js crowdIntervals): the interval of the units not on the enemy side, often 0
-  let impAllyInterval = 0;
-  function pickImpostorInterval() {
-    let n = 0, allies = 0;
-    for (const v of views.values()) if (v.actor && v.spineReady) { n++; if (!v.isEnemy) allies++; }
-    crowdUnits = n;
-    if (n <= IMPOSTOR_BASE.high) roomy = true;
-    ofx.setCrowd(n);
-    const iv = crowdIntervals(n, allies, { force: !!settings.forceImpostors, quality: settings.quality, loadLevel, roomy: roomy && desktop, mode: settings.spriteAnim });
-    impAllyInterval = iv.ally;
-    return iv.enemy;
-  }
   function frame() {
     if (destroyed) return;
     const now = performance.now();
     try { frameBody(now); } finally { cpuMs = cpuMs * 0.9 + (performance.now() - now) * 0.1; }
   }
+  /**
+   * (fork, 2026-12-13) During prep, the coming battle's official effects load ahead (wiring.prefetch: the board's pieces
+   * and the pen's enemies, one file a timer tick, then warmed): a battle's start no longer fetches and decodes dozens of
+   * effect files at once (docs/history/0.3.4.md §37.124). Looked at once a second; a list that changed starts a run.
+   */
+  function prefetchFx(now) {
+    if (mode !== 'prep' || !ofx.active || now - prefetchAt < PREFETCH_EVERY_MS) return;
+    prefetchAt = now;
+    const list = [];
+    for (const p of prepPieces) {
+      const info = p.area === 'board' ? views.get(p.key)?.info : null;
+      if (info) list.push({ id: `pf:${p.key}`, info: { ...info, id: `pf:${p.key}` } });
+    }
+    for (const e of penList ? penEntries(penList) : []) {
+      if (e?.enemyKey) list.push({ id: `roster:${e.enemyKey}`, info: { id: `roster:${e.enemyKey}`, kind: 'enemy', side: 'enemy', defId: e.enemyKey } });
+    }
+    const sig = list.map((v) => `${v.id}:${v.info.defId ?? ''}:${v.info.skillIndex ?? ''}`).sort().join('|');
+    if (!list.length || sig === prefetchSig) return;
+    prefetchSig = sig;
+    wiring.prefetch(list).catch(() => {});
+  }
+
+  /**
+   * (fork) The frozen render time (the dev sandbox's pause and frame step): a new tick is shown in two frames, first
+   * STEP_EDGE short of it (what runs ages by the step; its events wait), then on it (its events start their clips and
+   * effects at age 0). In one frame, a clip or effect started by the tick's events also aged by the whole step: one tick
+   * ahead of the same moment played (Dev 137, measured 0.0336 s on every compared tick).
+   */
+  function frozenStepT() {
+    const n = interp.newestT;
+    if (!Number.isFinite(n)) return interp.renderT;
+    interp.renderT = Number.isFinite(interp.renderT) && interp.renderT < n - STEP_EDGE ? n - STEP_EDGE : n;
+    return interp.renderT;
+  }
+
+  function syncSpineGpuDepth(id = frameNo) {
+    if (!spineGpu) return;
+    if (board3d && !board3d.lost) {
+      spineGpu.setSceneDepth(board3d.depthGeometry?.() || null);
+      const scr = app.renderer?.screen;
+      boardViewProj(cam, scr?.width || vp.width, scr?.height || vp.height, 0.5, cam.dist + 60, spineDepthVp);
+      spineGpu.setFrameDepth(spineDepthVp, id);
+    } else {
+      spineGpu.setSceneDepth(null);
+      spineGpu.setFrameDepth(null, id);
+    }
+  }
+
+  let ofxStep = null;   // (fork) this frame's official-effects step (battle seconds), run after the models are posed
   function frameBody(now) {
     frameNo++;
-    impSlot = 0;
+    ofxStep = null;
     ofx.frameStats();
+    if (!seekSkipDraw) {
+      warmer.step();   // (fork) one model of the battle's roster made ready ahead of its spawn (render/warm.js)
+      stepBakes(BAKE_FRAME_MS);   // (fork) the clips units started to play, baked a little each frame (render/spinebake.js)
+      prefetchFx(now);
+    }
     if (frameNo % 30 === 1) {
-      impInterval = pickImpostorInterval(); clipAllowed = pickClipping();
+      clipAllowed = pickClipping();
       culledCount = 0;
       for (const v of views.values()) if (v.culled) culledCount++;
       for (const v of penViews.values()) if (v.culled) culledCount++;
@@ -2188,28 +2655,47 @@ export async function createFieldView(host, options = {}) {
     sampledMs = 0;   // set again by this frame's stepClipBounds (a frame that skips it subtracts nothing next time)
     if (dtRaw < 0.25) { frameMs = frameMs * 0.9 + dtRaw * 1000 * 0.1; workMs = workMs * 0.9 + workRaw * 0.1; }
     fps = 1000 / Math.max(1, frameMs);
-    adaptLoad(dtRaw);
+    if (!manualRender && !seekSkipDraw) adaptLoad(dtRaw);
     vp.width = Math.max(1, host.clientWidth || 1); vp.height = Math.max(1, host.clientHeight || 1);
     clock += dt;
-    if ((globalThis.devicePixelRatio || 1) !== lastDpr) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
+    if ((globalThis.devicePixelRatio || 1) !== lastDpr && !seekSkipDraw) { lastDpr = globalThis.devicePixelRatio || 1; resize(); }
     try {
+      // (fork) the shake: last frame's offset off (unless the camera was set anew since); this frame's goes on below,
+      // before the board, the models and the effects are placed with the camera — all of them move together
+      if (shakeOn) { if (shakeOn.cam === cam && shakeOn.version === cam.version) moveCamera(cam, shakeOn.o, -1); shakeOn = null; }
       const flying = !!camTo;
-      stepCamera(now);
-      // (fork) the shake moves the camera before anything is placed with it: stepped after the units (as it was), the
-      // board and the models used the frame's old camera and the official effects, drawn later, the new one — every
-      // effect on a body came loose by the shake's step while it shook (the user, 2026-11-27)
-      stepShake(dt);
+      if (!seekSkipDraw) {
+        stepCamera(now);
+        // (fork) the shake moves the camera before anything is placed with it: stepped after the units (as it was), the
+        // board and the models used the frame's old camera and the official effects, drawn later, the new one — every
+        // effect on a body came loose by the shake's step while it shook (the user, 2026-11-27)
+        stepShake(dt);
+      }
       // a drag under a still pointer follows a camera flight — the shop-collapsed zoom of a deploy (GitHub #602) starts
       // as the piece is picked up: the target tile and the dragged piece are judged again at the pointer
       if (flying && mode === 'prep' && drag.dragging) drag.refresh();
-      if (board3d) {
-        if (board3d.lost) onBoard3dLost();
-        else board3d.render(cam, clock);
+      if (camShake.active && cam) {
+        const o = camShake.offset(fxClock, shakeOut);
+        if (o) { moveCamera(cam, o); shakeOn = { cam, version: cam.version, o }; }
       }
-      tiles.project(cam);
-      updateBackdrop(clock);
+      if (!seekSkipDraw) {
+        if (board3d) {
+          if (board3d.lost) onBoard3dLost();
+          else board3d.render(cam, clock);
+        }
+        syncSpineGpuDepth(frameNo);
+        tiles.project(cam);
+        updateBackdrop(clock);
+      }
       if (mode === 'battle') {
-        const renderT = frozen ? interp.snapToNewest() : interp.update(now / 1000);
+        let renderT;
+        if (Number.isFinite(manualTargetT)) {
+          const clamped = Number.isFinite(interp.newestT) ? Math.min(manualTargetT, interp.newestT) : manualTargetT;
+          interp.renderT = clamped;
+          renderT = clamped;
+        } else {
+          renderT = frozen ? frozenStepT() : interp.update(now / 1000);
+        }
         if (Number.isFinite(renderT)) {
           processEvents(renderT);
           const justEnded = presentation.update(renderT, interp.newestT, dt);
@@ -2222,7 +2708,9 @@ export async function createFieldView(host, options = {}) {
           ofxPrevT = renderT;
           fxClock += gdt;
           if (justEnded) { wiring.clear(); ofx.finish(); pluginFx.finish(); }
-          if (frozen) udt = gdt / Math.max(0.25, interp.rate || 1);
+          // the units' frame time × animRate (interp.rate) = exactly the effects' gdt; the floor only guards a zero rate (a
+          // 0.25 floor made a step at 0.1× move the clips 0.4 of the step)
+          if (frozen || (oneClock && !presentation.ended)) udt = gdt / Math.max(0.01, interp.rate || 1);
           // their flights are timed in the sim's game seconds (fall, beat): on the real clock they came down ten times
           // early at 0.1× and late at 2× / 4×, and a speed switch mid-flight threw them off their blasts
           skDt = gdt;
@@ -2231,8 +2719,9 @@ export async function createFieldView(host, options = {}) {
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
           if (presentation.ended && presentation.tail >= 2) { ofx.clear(); pluginFx.clear(); fx.clear(); }
           if (ofx.active) {
+            if (!presentation.ended && !seekSkipDraw) { syncFxGround(); }
             if (!presentation.ended) wiring.tick();
-            if (opts.playbackTime) advanceEffectClock(ofx, gdt); else ofx.update(gdt);
+            ofxStep = gdt;
           }
         }
       } else if (mode === 'prep') {
@@ -2244,7 +2733,16 @@ export async function createFieldView(host, options = {}) {
           }
         }
       }
+      const activeSpot = (inspectSpotlight?.hoverSpotlight && inspectSpotlight?.hovered)
+        ? inspectSpotlight.hovered
+        : (inspectSpotlight?.dimNonSelected ? inspectSpotlight.selected : null);
       for (const [key, v] of views) {
+        if (v._inspectDimApplied) {
+          if (v.root && Number.isFinite(v._inspectBaseAlpha)) {
+            v.root.alpha = v._inspectBaseAlpha;
+          }
+          v._inspectDimApplied = false;
+        }
         if (v._tween) {
           const tw = v._tween;
           tw.t = Math.min(1, tw.t + udt / 0.22);
@@ -2253,19 +2751,47 @@ export async function createFieldView(host, options = {}) {
           if (tw.t >= 1) v._tween = null;
         }
         v.update(udt, cam, clock);
+        if (v.root) {
+          v._inspectBaseAlpha = v.root.alpha;
+          if (activeSpot) {
+            const sk = unitSpotlightFactor(key, v, activeSpot);
+            if (sk < 1) {
+              v.root.alpha = v._inspectBaseAlpha * sk;
+              v._inspectDimApplied = true;
+            }
+          }
+        }
         if (v.remove) { dropView(key); if (mode === 'battle') gone.add(key); }
       }
       // (fork) the Steam Knight's pile bunker arm against the enemies at his sides, now that every view has its key
       if (mode === 'battle' && ctx.skFront) steamKnightArmSort(ctx.skFront.v, views.values());
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
-      tiles.update(dt);
-      ofx.refollow();   // (fork) the effects on a unit's body, now that the models are posed
       skFx.frame(skDt);
+      // (fork) the official effects step once the frame's models are posed: an effect on a bone or a mount point
+      // (FollowMountPoint, a held loop, a shot leaving the muzzle) is placed where the model draws that bone in this
+      // frame. Stepped before the units (as it was), it read the bones of the frame before and trailed a fast-moving
+      // bone by one frame. The client follows the point after the frame's animation too [src: CN dump.cs
+      // FollowMountPoint.LateUpdate RVA 0x12B49A0]. The same single step, moved: no work added.
+      if (ofxStep != null) {
+        if (!seekSkipDraw) applyInspectVfxSpotlight();
+        if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
+        ofxStep = null;
+      }
+      ofx.refollow();   // (fork) the effects on a unit's body, now that the models are posed
+      if (!seekSkipDraw) tiles.update(dt);
       fx.update(udt);
-      stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
-      sampledMs = clipBoundsSpentMs();
-      impostors.flush();
+      const sh = fx.worldShakeOffset();
+      world.position.set(sh.x, sh.y);
+      if (!seekSkipDraw) {
+        stepClipBounds(clipBoundsBudget(workRaw));   // (fork) a larger share of a slow frame (its own sampling not counted)
+        sampledMs = clipBoundsSpentMs();
+        if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
+          drawInspectOverlays();
+        } else if (inspectOverlayGfx && inspectOverlayGfx.visible) {
+          clearInspectOverlays();
+        }
+      }
     } catch (err) {
       if (!frame.warned) { frame.warned = true; console.error('[render] frame failed', err); }
     }
@@ -2289,7 +2815,15 @@ export async function createFieldView(host, options = {}) {
     board3d?.resize(sz.width, sz.height, boardDpr());
     layoutBackdrop();
     const target = targetCamera(camKind, camOpts);
-    if (camTo) camTo = target; else cam = target;
+    if (inspectCamModified) {
+      cam.cx = target.cx;
+      cam.cy = target.cy;
+      cam.update();
+    } else if (camTo) {
+      camTo = target;
+    } else {
+      cam = target;
+    }
     tiles.project(cam, true);
   }
   let ro = null;
@@ -2328,15 +2862,11 @@ export async function createFieldView(host, options = {}) {
   const offAssets = typeof assets.onChange === 'function' ? assets.onChange(onAssets) : null;
   setupCleanup.push(() => offAssets?.());
   // The GPU may have been restarted while the page was away (Android Chrome after switching apps; chrome://gpucrash
-  // reproduces it), or the WebGL context lost and restored: PIXI's cached GL state is sent again, every impostor page is
-  // cleared whole and every impostor redrawn (render/impostor.js), so nothing drawn before the restart stays on screen.
+  // reproduces it), or the WebGL context lost and restored: PIXI's cached GL state is sent again (render/spinegpu.js
+  // rebuilds its own GL objects on Pixi's contextChange), so nothing drawn before the restart stays on screen.
   function refreshGl(why) {
     if (destroyed) return;
     try { app.renderer.reset(); } catch { /* ignore */ }
-    impostors.reset();
-    for (const v of views.values()) if (v.imp) v.imp.dirty = true;
-    for (const v of penViews.values()) if (v.imp) v.imp.dirty = true;
-    if (leader?.view?.imp) leader.view.imp.dirty = true;
     if (why) recordError('render', why);
   }
   const onLost = () => recordError('render', 'WebGL context lost');
@@ -2356,6 +2886,1632 @@ export async function createFieldView(host, options = {}) {
   globalThis.document?.addEventListener?.('visibilitychange', onVisible);
   setupCleanup.push(() => globalThis.document?.removeEventListener?.('visibilitychange', onVisible));
 
+  // ---- inspector debug hooks (zero-cost unless enabled/toggled) -------------------------------------------------
+  const MAX_TRACE = 800;
+
+  const canvasRectOf = () => {
+    try {
+      const r = canvas.getBoundingClientRect?.();
+      if (r && Number.isFinite(r.left) && Number.isFinite(r.top)) return r;
+    } catch { /* ignore */ }
+    const sz = size();
+    return { left: 0, top: 0, width: sz.width, height: sz.height };
+  };
+
+  const resolveUnit = (unitKey) => {
+    if (unitKey == null) return null;
+    if (views.has(unitKey)) return { key: unitKey, view: views.get(unitKey) };
+    if (typeof unitKey === 'string' && unitKey !== '' && !Number.isNaN(Number(unitKey))) {
+      const num = Number(unitKey);
+      if (views.has(num)) return { key: num, view: views.get(num) };
+    }
+    const target = String(unitKey);
+    for (const [k, v] of views) {
+      if (String(k) === target || String(v.id ?? '') === target || String(v.uid ?? '') === target) {
+        return { key: k, view: v };
+      }
+    }
+    return null;
+  };
+
+  const unitCharId = (v) => {
+    const i = v?.info;
+    if (!i) return null;
+    if (i.diy?.charId) return i.diy.charId;
+    if (i.standInFor) return data.standIn(i.defId)?.charId || null;
+    if (i.side === 'enemy') return data.enemy(i.defId)?.charId || i.defId || null;
+    return data.chess(i.defId)?.charId || data.token(i.defId)?.charId || i.charId || i.defId || null;
+  };
+
+  const displayNameOf = (info) => {
+    if (!info) return null;
+    if (info.diy?.charId) {
+      const pickRec = data.diy(info.defId, info.diy);
+      if (pickRec?.name) return pickRec.name;
+    }
+    if (info.standInFor) {
+      const si = data.standIn(info.defId);
+      if (si?.name) return si.name;
+    }
+    const defRec = ctx.lookupDef(info);
+    if (defRec?.name) return defRec.name;
+    if (typeof opts.data?.localeName === 'function' && info.name) {
+      return opts.data.localeName(info.name);
+    }
+    return info.name || info.defId || null;
+  };
+
+  const unitLabelOf = (unitId) => {
+    if (unitId == null) return null;
+    const found = resolveUnit(unitId);
+    const info = found?.view?.info || infos.get(unitId) || null;
+    return displayNameOf(info);
+  };
+
+  const formatEffectSummary = (fx, muted = false, solo = false) => {
+    const a = fx.anchor || [0, 0, 0];
+    const z = Number.isFinite(a[2]) ? -a[2] : (Number.isFinite(fx.groundZ) ? -fx.groundZ : 0);
+    const wx = (a[0] || 0) + 10;
+    const wy = (a[1] || 0) + 9;
+    const rect = canvasRectOf();
+    let screenPivot = null;
+    if (cam) {
+      const p = cam.project(wx, wy, z);
+      if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) {
+        screenPivot = { x: p.x + rect.left, y: p.y + rect.top };
+      }
+    }
+    const meta = fx.inspectMeta || null;
+    const ownerKey = fx.owner ? (fx.owner.id ?? fx.owner.uid ?? null) : null;
+    const nodes = describeEffectNodes(fx, ofx.lib);
+    let particles = 0;
+    for (const n of nodes) particles += n.particles;
+    const alive = !fx.done && fx.state !== 'done';
+    return {
+      id: fx.id,
+      key: fx.def?.key || fx.handle?.key || fx.key || null,
+      alive,
+      state: fx.state || (alive ? 'play' : 'done'),
+      age: Number(fx.age) || 0,
+      time: Number(fx.time) || 0,
+      spawnedAt: Number.isFinite(fx.spawnedAt) ? fx.spawnedAt : 0,
+      endedAt: Number.isFinite(fx.endedAt) ? fx.endedAt : null,
+      tick: fx.spawnTick ?? null,
+      sourceId: meta?.sourceId ?? ownerKey ?? null,
+      targetId: meta?.targetId ?? null,
+      role: inferFxRole(fx),
+      ownerKey,
+      muted,
+      solo,
+      pausedBy: fx.pausedBy || null,
+      hidden: !!fx.inspectHidden,
+      anchor: [wx, wy, z],
+      screenPivot,
+      particles,
+      nodes,
+    };
+  };
+
+  const syncInspectEffectVisibility = () => {
+    const hasSolo = ofx.soloIds.size > 0;
+    for (const fx of ofx.effects) {
+      fx.inspectHidden = ofx.mutedIds.has(fx.id) || (hasSolo && !ofx.soloIds.has(fx.id));
+    }
+    ofx.invalidate();
+  };
+
+  const activeSpotlightTarget = () => {
+    if (!inspectSpotlight) return null;
+    if (inspectSpotlight.hoverSpotlight && inspectSpotlight.hovered) return inspectSpotlight.hovered;
+    if (inspectSpotlight.dimNonSelected && inspectSpotlight.selected) return inspectSpotlight.selected;
+    return null;
+  };
+
+  /** Target whose wireframe outline & name pill should highlight regardless of canvas alpha dimming. */
+  const activeOverlayHighlight = () => {
+    if (!inspectSpotlight) return null;
+    if (inspectSpotlight.hovered) return inspectSpotlight.hovered;
+    if (inspectSpotlight.selected) return inspectSpotlight.selected;
+    return null;
+  };
+
+  const unitSpotlightFactor = (key, v, target = activeSpotlightTarget()) => {
+    if (!target) return 1;
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
+    if (target.kind === 'unit' || target.kind === 'spine') {
+      const resolved = resolveUnit(target.unitKey);
+      if (resolved && (resolved.key === key || resolved.view === v || String(resolved.key) === String(key))) return 1;
+      return dim;
+    }
+    if (target.kind === 'vfx') return dim;
+    return 1;
+  };
+
+  const applyInspectVfxSpotlight = () => {
+    const sel = activeSpotlightTarget();
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
+    if (!sel) {
+      for (const fx of ofx.effects) {
+        fx.inspectAlpha = 1;
+        fx.inspectSpotlightNode = null;
+      }
+      return;
+    }
+    if (sel.kind === 'vfx') {
+      const hasNode = Number.isInteger(sel.nodeIndex);
+      const ids = Array.isArray(sel.effectIds) ? sel.effectIds : null;
+      for (const fx of ofx.effects) {
+        const hit = fx.id === sel.effectId || (ids !== null && ids.includes(fx.id));
+        if (hit) {
+          fx.inspectAlpha = 1;
+          fx.inspectSpotlightNode = hasNode ? sel.nodeIndex : null;
+          fx.inspectDimAlpha = dim;
+        } else {
+          fx.inspectAlpha = dim;
+          fx.inspectSpotlightNode = null;
+        }
+      }
+      return;
+    }
+    if (sel.kind === 'unit') {
+      const target = resolveUnit(sel.unitKey);
+      const uId = target?.view?.id ?? target?.key ?? sel.unitKey;
+      for (const fx of ofx.effects) {
+        const own = fx.owner === target?.view || (uId != null && (fx.inspectMeta?.sourceId === uId || String(fx.inspectMeta?.sourceId) === String(uId)));
+        fx.inspectAlpha = own ? 1 : dim;
+        fx.inspectSpotlightNode = null;
+      }
+      return;
+    }
+    for (const fx of ofx.effects) {
+      fx.inspectAlpha = dim;
+      fx.inspectSpotlightNode = null;
+    }
+  };
+
+  const applyInspectSpotlight = () => {
+    const target = activeSpotlightTarget();
+    const dim = Number.isFinite(inspectSpotlight?.dimAlpha) ? Math.max(0.04, Math.min(1, inspectSpotlight.dimAlpha)) : 0.22;
+    const spineTarget = target?.kind === 'spine' ? resolveUnit(target.unitKey) : null;
+    for (const [key, v] of views) {
+      if (!v.root) {
+        v._inspectDimApplied = false;
+        continue;
+      }
+      const base = Number.isFinite(v._inspectBaseAlpha) ? v._inspectBaseAlpha : (Number.isFinite(v.alpha) ? v.alpha : 1);
+      const factor = unitSpotlightFactor(key, v, target);
+      if (factor < 1) {
+        v.root.alpha = base * factor;
+        v._inspectDimApplied = true;
+      } else {
+        v.root.alpha = base;
+        v._inspectDimApplied = false;
+      }
+      if (v.actor) {
+        const isSpotSpine = !!(spineTarget && spineTarget.view === v && Number.isInteger(target.slotIndex));
+        const nextSlot = isSpotSpine ? target.slotIndex : null;
+        if (v.actor.inspectSpotlightSlot !== nextSlot || (isSpotSpine && v.actor.inspectDimAlpha !== dim)) {
+          v.actor.inspectSpotlightSlot = nextSlot;
+          v.actor.inspectDimAlpha = dim;
+          v.actor._inspectDirty = true;
+          v.actor.applyInspectSlots();
+        }
+      }
+    }
+    applyInspectVfxSpotlight();
+    ofx.invalidate();
+  };
+
+  const ensureInspectOverlayLayer = () => {
+    if (!inspectOverlayGfx) {
+      inspectOverlayGfx = new P.Graphics();
+      inspectOverlayLabels = new P.Container();
+      layers.screen.addChild(inspectOverlayGfx, inspectOverlayLabels);
+    }
+    inspectOverlayGfx.visible = true;
+    inspectOverlayLabels.visible = true;
+  };
+
+  const clearInspectOverlays = () => {
+    inspectLastOverlayLabels = [];
+    if (inspectOverlayGfx) {
+      inspectOverlayGfx.clear();
+      inspectOverlayGfx.visible = false;
+    }
+    if (inspectOverlayLabels) {
+      for (const child of inspectLabelPool) child.visible = false;
+      inspectOverlayLabels.visible = false;
+    }
+  };
+
+  const placeOverlayLabel = (idx, text, x, y, color = 0xdbe7f3) => {
+    let lbl = inspectLabelPool[idx];
+    if (!lbl) {
+      lbl = new P.Text(text, { fontFamily: 'monospace', fontSize: 10, fill: color, stroke: 0x0b0f14, strokeThickness: 1.5 });
+      lbl.anchor.set(0.5);
+      inspectLabelPool.push(lbl);
+      inspectOverlayLabels.addChild(lbl);
+    }
+    lbl.text = text;
+    lbl.style.fill = color;
+    lbl.position.set(x, y);
+    lbl.visible = true;
+  };
+
+  const mountPositionsOf = (v) => {
+    const skin = wiring.idx ? wiring.skinOfView(v) : null;
+    const pose = wiring.pose(v);
+    const rect = canvasRectOf();
+    const list = [{ kind: 'foot', label: 'Foot (Origin)' }];
+    if (skin?.points) {
+      list.push(
+        { kind: 'hit', label: 'Hit Point' },
+        { kind: 'muzzle', label: 'Muzzle / Cast' },
+        { kind: 'head', label: 'Head' },
+      );
+      for (const k of Object.keys(skin.points)) {
+        const m = /^Special(?:Point|_)?(\d+)$/i.exec(k);
+        if (m) list.push({ kind: `s${m[1]}`, label: `Special ${m[1]}` });
+      }
+    } else {
+      list.push(
+        { kind: 'hit', label: 'Hit (est.)' },
+        { kind: 'head', label: 'Head (est.)' },
+      );
+    }
+    const out = [];
+    for (const entry of list) {
+      let pt;
+      if (entry.kind === 'foot') {
+        pt = [v.x - 10, v.y - 9, -(v.z || 0)];
+      } else if (skin) {
+        if (!skinPoint(skin, entry.kind, !!pose.back)) continue;
+        pt = unitPoint(skin, entry.kind, pose);
+      } else {
+        const h = entry.kind === 'head' ? 0.75 : 0.3;
+        pt = [v.x - 10, v.y - 9 + h * 0.866, -(v.z || 0) - h * 0.5];
+      }
+      if (!pt) continue;
+      const wx = pt[0] + 10;
+      const wy = pt[1] + 9;
+      const wz = -pt[2];
+      const p = cam ? cam.project(wx, wy, wz) : null;
+      out.push({
+        name: entry.kind,
+        label: entry.label,
+        world: [wx, wy, wz],
+        unity: [pt[0], pt[1], pt[2]],
+        screen: p && Number.isFinite(p.x) && Number.isFinite(p.y)
+          ? { x: p.x + rect.left, y: p.y + rect.top }
+          : null,
+      });
+    }
+    return out;
+  };
+
+  const drawInspectOverlays = () => {
+    ensureInspectOverlayLayer();
+    const g = inspectOverlayGfx;
+    g.clear();
+    const rect = canvasRectOf();
+    const scopeResolved = inspectSpotlight?.scopeUnitKey != null ? resolveUnit(inspectSpotlight.scopeUnitKey) : null;
+    const labelCandidates = [];
+
+    if (inspectOverlays.tileCoords && cam) {
+      const grid = Array.isArray(tiles?.grid) ? tiles.grid : [];
+      g.lineStyle(1, 0x62a8ea, 0.28);
+      for (let r = 0; r < grid.length; r++) {
+        const row = grid[r];
+        if (!Array.isArray(row)) continue;
+        for (let c = 0; c < row.length; c++) {
+          const tile = row[c];
+          if (!tile || !tile.drawn || tile.mat === 'margin') continue;
+          const z = heightAt(r, c) || 0;
+          const p0 = cam.project(c - 0.5, r - 0.5, z);
+          const p1 = cam.project(c + 0.5, r - 0.5, z);
+          const p2 = cam.project(c + 0.5, r + 0.5, z);
+          const p3 = cam.project(c - 0.5, r + 0.5, z);
+          g.moveTo(p0.x, p0.y);
+          g.lineTo(p1.x, p1.y);
+          g.lineTo(p2.x, p2.y);
+          g.lineTo(p3.x, p3.y);
+          g.lineTo(p0.x, p0.y);
+          const pc = cam.project(c, r, z);
+          labelCandidates.push({
+            text: `${r},${c}`,
+            ax: pc.x,
+            ay: pc.y,
+            color: 0x9fc7ee,
+            priority: 10,
+            maxNudge: 0,
+            pillBg: false,
+            drawLeader: false,
+            kind: 'tile',
+          });
+        }
+      }
+    }
+
+    if (inspectOverlays.mounts && cam) {
+      const mountColor = { hit: 0xff5a67, muzzle: 0xff9f43, head: 0x56d8ff, foot: 0x5ee085 };
+      const targetViews = scopeResolved ? [scopeResolved.view] : [...views.values()];
+      for (const v of targetViews) {
+        const anchors = mountPositionsOf(v)
+          .filter((m) => m.screen)
+          .map((m) => ({ ...m, lx: m.screen.x - rect.left, ly: m.screen.y - rect.top }))
+          .sort((a, b) => a.ly - b.ly);
+        for (let idx = 0; idx < anchors.length; idx++) {
+          const m = anchors[idx];
+          const col = m.name.startsWith('s') ? 0xd99bff : (mountColor[m.name] || 0xdbe7f3);
+          g.lineStyle(1.5, col, 0.95);
+          g.moveTo(m.lx - 5, m.ly); g.lineTo(m.lx + 5, m.ly);
+          g.moveTo(m.lx, m.ly - 5); g.lineTo(m.lx, m.ly + 5);
+          g.beginFill(col, 0.95);
+          g.drawCircle(m.lx, m.ly, 2.5);
+          g.endFill();
+          labelCandidates.push({
+            text: m.label || m.name,
+            ax: m.lx,
+            ay: m.ly,
+            color: col,
+            priority: 80,
+            maxNudge: 64,
+            pillBg: true,
+            drawLeader: true,
+            preferSide: idx % 2 === 0 ? 1 : -1,
+            kind: 'mount',
+          });
+        }
+      }
+    }
+
+    if (inspectOverlays.wireframe) {
+      if (ofx.effects.length) ofx.ensurePickItems(app.renderer);
+      const wireSpot = activeOverlayHighlight();
+      const spotSpineView = wireSpot?.kind === 'spine' && wireSpot.unitKey != null
+        ? resolveUnit(wireSpot.unitKey)?.view || null
+        : null;
+      const spineTargets = scopeResolved ? [[scopeResolved.key, scopeResolved.view]] : [...views.entries()];
+      const spotDraws = [];
+      const normalSpineAlpha = wireSpot ? 0.30 : 0.55;
+      const normalVfxAlpha = wireSpot ? 0.34 : 0.55;
+
+      for (const [unitKey, v] of spineTargets) {
+        if (!v?.actor?.spine || v.root?.visible === false) continue;
+        const unitName = displayNameOf(v.info) || String(unitKey);
+        for (const s of v.actor.slotScreenPolys(rect)) {
+          const poly = s.poly;
+          if (!poly || poly.length < 6) continue;
+          const isSpot = !!(
+            wireSpot?.kind === 'spine'
+            && Number.isInteger(wireSpot.slotIndex)
+            && wireSpot.slotIndex === s.slotIndex
+            && (!spotSpineView || spotSpineView === v)
+          );
+          const drawPoly = (strokeW, color, alpha, fillAlpha = 0) => {
+            g.lineStyle(strokeW, color, alpha);
+            if (fillAlpha > 0) g.beginFill(0x9fd4ff, fillAlpha);
+            g.moveTo(poly[0] - rect.left, poly[1] - rect.top);
+            for (let i = 2; i < poly.length; i += 2) {
+              g.lineTo(poly[i] - rect.left, poly[i + 1] - rect.top);
+            }
+            g.lineTo(poly[0] - rect.left, poly[1] - rect.top);
+            if (fillAlpha > 0) g.endFill();
+          };
+          if (isSpot) {
+            spotDraws.push(() => drawPoly(2.2, 0xe6f4ff, 1.0, 0.14));
+          } else {
+            drawPoly(1, 0x9fd4ff, normalSpineAlpha, 0);
+          }
+          const sw = s.rect?.width || 0;
+          const sh = s.rect?.height || 0;
+          const spineVisibleNorm = sw >= 22 && sh >= 14;
+          if (isSpot || spineVisibleNorm) {
+            const cx = Number.isFinite(s.rect?.left) ? (s.rect.left + sw * 0.5 - rect.left) : ((s.pivot?.x || 0) - rect.left);
+            const cy = Number.isFinite(s.rect?.top) ? (s.rect.top + sh * 0.5 - rect.top) : ((s.pivot?.y || 0) - rect.top);
+            const text = shortOverlayLabel(s.slotName || `slot#${s.slotIndex}`, 20);
+            if (text) {
+              labelCandidates.push({
+                text,
+                ax: cx,
+                ay: cy,
+                color: isSpot ? 0xe6f4ff : 0x9fd4ff,
+                // Keep layout priority & nudge invariant for already-visible tags so hovering them never teleports the pill away.
+                priority: spineVisibleNorm ? (30 + Math.min(25, Math.sqrt(sw * sh) * 0.25)) : 108,
+                maxNudge: spineVisibleNorm ? 26 : 54,
+                pillBg: true,
+                drawLeader: true,
+                preferCenter: true,
+                kind: 'spine',
+                meta: {
+                  kind: 'spine',
+                  id: `spine:${unitKey}:${s.slotIndex}`,
+                  label: `${unitName}/${s.slotName}`,
+                  role: 'spine',
+                  part: null,
+                  particles: 0,
+                  unitKey,
+                  unitId: v.id ?? null,
+                  unitName,
+                  slotIndex: s.slotIndex,
+                  slotName: s.slotName,
+                  layer: 0,
+                  order: s.drawIndex,
+                  queue: null,
+                  rect: s.rect,
+                  pivot: s.pivot,
+                  poly: s.poly,
+                  coordsAreClient: true,
+                  isHighlight: isSpot,
+                },
+              });
+            }
+          }
+        }
+      }
+
+      // Draw fitted wireframe for all owned VFX nodes + pivot crosshairs per effect,
+      // and group identical/co-located VFX pivot labels cleanly (`shortKey ×N`) + zoom-LOD sub-node labels.
+      const scopeId = scopeResolved ? (scopeResolved.view?.id ?? scopeResolved.key) : null;
+      const seenFx = new Set();
+      const vfxGroups = [];
+      const seenVfxNodeLabels = [];
+      for (const item of ofx.pickItems) {
+        const owns = scopeResolved == null
+          || item.effect?.owner === scopeResolved.view
+          || (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId)));
+        if (!owns) continue;
+        const isSpot = wireSpot?.kind === 'vfx' && wireSpot.effectId === item.effectId
+          && (wireSpot.nodeIndex == null || wireSpot.nodeIndex === item.nodeIndex);
+        const col = (item.role === 'projectile' || item.role === 'hit') ? 0xf6a329 : 0x4ed8af;
+        const hiCol = (item.role === 'projectile' || item.role === 'hit') ? 0xffd166 : 0x7affd8;
+        const ir = item.rect;
+        const ownerKey = item.ownerKey ?? null;
+        const unitId = item.sourceId ?? ownerKey ?? null;
+        const unitName = unitLabelOf(unitId ?? ownerKey);
+        const drawVfxGeom = (spot) => {
+          const strokeCol = spot ? hiCol : col;
+          if (Array.isArray(item.poly) && item.poly.length >= 6) {
+            g.lineStyle(spot ? 2.2 : 1.0, strokeCol, spot ? 1.0 : normalVfxAlpha);
+            if (spot) g.beginFill(col, 0.12);
+            g.moveTo(item.poly[0], item.poly[1]);
+            for (let i = 2; i < item.poly.length; i += 2) g.lineTo(item.poly[i], item.poly[i + 1]);
+            g.lineTo(item.poly[0], item.poly[1]);
+            if (spot) g.endFill();
+            return true;
+          }
+          if (Array.isArray(item.linePts) && item.linePts.length >= 4) {
+            g.lineStyle(spot ? 2.2 : 1.1, strokeCol, spot ? 1.0 : Math.min(0.65, normalVfxAlpha + 0.05));
+            g.moveTo(item.linePts[0], item.linePts[1]);
+            for (let i = 2; i < item.linePts.length; i += 2) g.lineTo(item.linePts[i], item.linePts[i + 1]);
+            return true;
+          }
+          if (Array.isArray(item.points) && item.points.length) {
+            g.lineStyle(spot ? 1.8 : 0.9, strokeCol, spot ? 0.98 : normalVfxAlpha * 0.85);
+            if (spot) g.beginFill(col, 0.18);
+            for (const pt of item.points) g.drawCircle(pt.x, pt.y, Math.max(3, Math.min(12, pt.r || 4)));
+            if (spot) g.endFill();
+            return true;
+          }
+          if (ir && ir.width > 0 && ir.height > 0 && (spot || (ir.width <= 180 && ir.height <= 180))) {
+            g.lineStyle(spot ? 2.0 : 1.0, strokeCol, spot ? 0.96 : normalVfxAlpha * 0.85);
+            if (spot) g.beginFill(col, 0.08);
+            g.drawRect(ir.left, ir.top, ir.width, ir.height);
+            if (spot) g.endFill();
+          }
+          return false;
+        };
+        if (isSpot) {
+          spotDraws.push(() => drawVfxGeom(true));
+        } else {
+          drawVfxGeom(false);
+        }
+        const rawNodeName = item.nodeName ? String(item.nodeName).trim() : '';
+        const isGenericNodeNum = /^\d+(\s*\(\d+\))?$/.test(rawNodeName);
+        const isSpotNode = isSpot && wireSpot?.nodeIndex != null;
+        const vfxNodeVisibleNorm = !isGenericNodeNum && !!ir && ir.width >= 48 && ir.height >= 32;
+        if (rawNodeName && rawNodeName !== item.effectKey && ir && (isSpotNode || vfxNodeVisibleNorm)) {
+          const nText = shortOverlayLabel(rawNodeName, 18);
+          const nCx = ir.left + ir.width * 0.5;
+          const nCy = ir.top + ir.height * 0.5;
+          const dupNode = !isSpotNode && seenVfxNodeLabels.some((it) => it.text === nText && Math.hypot(it.x - nCx, it.y - nCy) <= 64);
+          if (nText && !dupNode) {
+            if (!isSpotNode) seenVfxNodeLabels.push({ text: nText, x: nCx, y: nCy });
+            labelCandidates.push({
+              text: nText,
+              ax: nCx,
+              ay: nCy,
+              color: isSpotNode ? hiCol : col,
+              priority: vfxNodeVisibleNorm ? 44 : 112,
+              maxNudge: vfxNodeVisibleNorm ? 28 : 48,
+              pillBg: true,
+              drawLeader: true,
+              preferCenter: true,
+              kind: 'vfx-node',
+              meta: {
+                kind: 'vfx',
+                id: `vfx:${item.effectId}:${item.nodeIndex}`,
+                label: `${item.effectKey || 'fx'}/${item.nodeName}`,
+                role: item.role,
+                part: item.part || null,
+                particles: item.particles || 0,
+                effectId: item.effectId,
+                effectKey: item.effectKey,
+                nodeIndex: item.nodeIndex,
+                nodeName: item.nodeName,
+                unitKey: ownerKey,
+                unitId,
+                unitName,
+                layer: item.layer,
+                order: item.order,
+                queue: item.queue,
+                fallbackShader: item.fallbackShader || null,
+                rect: ir,
+                pivot: item.pivot,
+                poly: item.poly,
+                points: item.points,
+                linePts: item.linePts,
+                coordsAreClient: false,
+                isHighlight: isSpotNode,
+              },
+            });
+          }
+        }
+        const px = item.pivot?.x;
+        const py = item.pivot?.y;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+        if (!seenFx.has(item.effectId)) {
+          seenFx.add(item.effectId);
+          g.lineStyle(isSpot ? 1.8 : 1.4, isSpot ? hiCol : col, isSpot ? 1.0 : 0.85);
+          g.moveTo(px - 6, py); g.lineTo(px + 6, py);
+          g.moveTo(px, py - 6); g.lineTo(px, py + 6);
+          g.drawCircle(px, py, 3.5);
+        }
+        const shortKey = shortOverlayLabel(item.effectKey || `fx#${item.effectId}`, 24);
+        if (!shortKey) continue;
+        let grp = vfxGroups.find((it) => it.shortKey === shortKey && Math.hypot(it.px - px, it.py - py) <= 48);
+        if (!grp) {
+          grp = { shortKey, px, py, col, isSpot, effectIds: new Set([item.effectId]), primaryItem: item, unitName };
+          vfxGroups.push(grp);
+        } else {
+          grp.effectIds.add(item.effectId);
+          if (isSpot) {
+            grp.isSpot = true;
+            grp.col = hiCol;
+            grp.primaryItem = item;
+            grp.unitName = unitName;
+          }
+        }
+      }
+      for (const drawFn of spotDraws) drawFn();
+      for (const grp of vfxGroups) {
+        const count = grp.effectIds.size;
+        const prim = grp.primaryItem;
+        const ownerKey = prim.ownerKey ?? null;
+        const unitId = prim.sourceId ?? ownerKey ?? null;
+        labelCandidates.push({
+          text: count > 1 ? `${grp.shortKey} ×${count}` : grp.shortKey,
+          ax: grp.px,
+          ay: grp.py,
+          color: grp.col,
+          priority: 62,
+          maxNudge: 58,
+          pillBg: true,
+          drawLeader: true,
+          kind: 'vfx',
+          meta: {
+            kind: 'vfx',
+            id: `vfx:${prim.effectId}:pivot`,
+            label: prim.effectKey || `fx#${prim.effectId}`,
+            role: prim.role,
+            part: null,
+            particles: prim.particles || 0,
+            effectId: prim.effectId,
+            effectKey: prim.effectKey,
+            nodeIndex: null,
+            nodeName: null,
+            unitKey: ownerKey,
+            unitId,
+            unitName: grp.unitName,
+            layer: prim.layer,
+            order: prim.order,
+            queue: prim.queue,
+            fallbackShader: prim.fallbackShader || null,
+            rect: prim.rect,
+            pivot: { x: grp.px, y: grp.py },
+            poly: prim.poly,
+            points: prim.points,
+            linePts: prim.linePts,
+            coordsAreClient: false,
+            isHighlight: grp.isSpot,
+          },
+        });
+      }
+    }
+
+    const placed = layoutOverlayLabels(labelCandidates, {
+      gap: 3,
+      bounds: rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null,
+    });
+    inspectLastOverlayLabels = placed;
+    let labelIdx = 0;
+    for (const p of placed) {
+      const hi = !!p.meta?.isHighlight;
+      if (p.drawLeader && p.nudged) {
+        g.lineStyle(hi ? 1.5 : 1, p.color, hi ? 0.9 : 0.55);
+        g.moveTo(p.ax, p.ay);
+        g.lineTo(p.x, p.y);
+      }
+      if (p.pillBg) {
+        g.lineStyle(hi ? 1.8 : 1, p.color, hi ? 1.0 : 0.5);
+        g.beginFill(hi ? 0x162824 : 0x0b0f0e, hi ? 0.96 : 0.84);
+        g.drawRoundedRect(p.left, p.top, p.w, p.h, 3);
+        g.endFill();
+      }
+      placeOverlayLabel(labelIdx++, p.text, p.x, p.y, p.color);
+    }
+    for (let i = labelIdx; i < inspectLabelPool.length; i++) {
+      inspectLabelPool[i].visible = false;
+    }
+  };
+
+  const makeBackdropTexture = (kind) => {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    if (kind === 'checker') {
+      c.width = 32; c.height = 32;
+      const g2 = c.getContext('2d');
+      if (!g2) return null;
+      g2.fillStyle = '#252a33';
+      g2.fillRect(0, 0, 32, 32);
+      g2.fillStyle = '#1b1f26';
+      g2.fillRect(0, 0, 16, 16);
+      g2.fillRect(16, 16, 16, 16);
+    } else {
+      c.width = 4; c.height = 4;
+      const g2 = c.getContext('2d');
+      if (!g2) return null;
+      g2.fillStyle = '#0f1217';
+      g2.fillRect(0, 0, 4, 4);
+    }
+    return P.Texture.from(c);
+  };
+
+  const unadoptGpuActor = (actor) => {
+    const sp = actor?.spine;
+    const gpu = sp?.__gpu;
+    if (!gpu) return false;
+    sp.__gpu = null;
+    const activeGpu = ctx.spineGpu || ownSpineGpu;
+    if (activeGpu && gpu.model) activeGpu._release(gpu.model);
+    delete sp.update;
+    delete sp._render;
+    delete sp._calculateBounds;
+    delete sp.destroy;
+    const boxes = sp.slotContainers || [];
+    for (const b of boxes) {
+      if (!b || b.destroyed || b.parent) continue;
+      if (actor.moteRing && actor.moteRing.parent === sp) {
+        const idx = sp.getChildIndex(actor.moteRing);
+        P.Container.prototype.addChildAt.call(sp, b, idx);
+      } else {
+        P.Container.prototype.addChild.call(sp, b);
+      }
+    }
+    sp.interactiveChildren = false;
+    try { sp.update(0); } catch { /* ignore */ }
+    if (actor.clipped && !actor.clipOn) actor._eyeMaskFallback();
+    actor.applyInspectSlots();
+    return true;
+  };
+
+  const pushTraceEntry = (entry) => {
+    if (!inspectTraceOn) return;
+    const item = {
+      seq: ++inspectTraceSeq,
+      tick: Number.isFinite(interp.renderT) ? Math.round(interp.renderT * 30) : null,
+      gt: Number.isFinite(interp.renderT) ? interp.renderT : null,
+      ...entry,
+    };
+    inspectTrace.push(item);
+    if (inspectTrace.length > MAX_TRACE) {
+      inspectTrace.splice(0, inspectTrace.length - MAX_TRACE);
+    }
+    for (const fn of [...inspectTraceListeners]) {
+      try { fn(item); } catch { /* ignore listener errors */ }
+    }
+  };
+
+  const recordSimTrace = (e, renderT) => {
+    if (!Array.isArray(e)) return;
+    const eventType = String(e[0] || 'unknown');
+    const unitId = e[1] != null && typeof e[1] === 'object' ? (e[1].id ?? null) : (e[1] ?? null);
+    let summary = eventType;
+    if (eventType === 'atk') summary = `atk -> ${e[2] ?? '?'} (${e[3] || 'melee'})`;
+    else if (eventType === 'dmg') summary = `dmg ${e[2] ?? ''} ${e[3] || 'phys'} from ${e[4] ?? '?'}`;
+    else if (eventType === 'heal') summary = `heal +${e[2] ?? ''}`;
+    else if (eventType === 'skill') summary = `skill ${e[2] ? 'on' : 'off'}`;
+    else if (eventType === 'status') summary = `status ${e[2] || ''} ${e[3] ? 'on' : 'off'}`;
+    else if (eventType === 'fx') summary = `fx ${e[1] || ''}`;
+    else if (eventType === 'cast') summary = `cast slot ${e[2] ?? 0}`;
+    else if (eventType === 'spawn' || eventType === 'deploy' || eventType === 'die') summary = `${eventType} #${unitId ?? '?'}`;
+    pushTraceEntry({
+      tick: Number.isFinite(renderT) ? Math.round(renderT * 30) : null,
+      gt: Number.isFinite(renderT) ? renderT : null,
+      kind: 'sim',
+      unitId,
+      unitName: unitLabelOf(unitId),
+      eventType,
+      summary,
+    });
+  };
+
+  const installAudioTraceWrap = () => {
+    const audio = ctx.audio;
+    if (!audio || inspectAudioRestore) return;
+    const saved = [];
+    const activeMeta = { unitId: null, unitName: null, eventType: null };
+    const wrapMethod = (name, wrapper) => {
+      const hadOwn = Object.prototype.hasOwnProperty.call(audio, name);
+      const orig = audio[name];
+      if (typeof orig !== 'function') return;
+      saved.push({ name, hadOwn, orig });
+      audio[name] = function (...args) {
+        return wrapper.call(this, orig, args);
+      };
+    };
+    const withAudioMeta = (meta, orig, args, ctxObj) => {
+      const prev = { ...activeMeta };
+      if (meta.unitId !== undefined) activeMeta.unitId = meta.unitId;
+      if (meta.unitName !== undefined) activeMeta.unitName = meta.unitName;
+      if (meta.eventType !== undefined) activeMeta.eventType = meta.eventType;
+      try {
+        return orig.apply(ctxObj, args);
+      } finally {
+        activeMeta.unitId = prev.unitId;
+        activeMeta.unitName = prev.unitName;
+        activeMeta.eventType = prev.eventType;
+      }
+    };
+
+    wrapMethod('fxKey', function (orig, args) {
+      return withAudioMeta({ unitId: null, unitName: null, eventType: `fxKey:${args[0]}` }, orig, args, this);
+    });
+    wrapMethod('projectileHit', function (orig, args) {
+      const uid = args[1] ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid), eventType: `projHit:${args[0]}` }, orig, args, this);
+    });
+    wrapMethod('deployCue', function (orig, args) {
+      const uid = args[0]?.id ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid) || args[0]?.name || null, eventType: 'deployCue' }, orig, args, this);
+    });
+    wrapMethod('voice', function (orig, args) {
+      return withAudioMeta({ unitId: null, unitName: null, eventType: `voice:${args[1] || ''}` }, orig, args, this);
+    });
+    wrapMethod('_sting', function (orig, args) {
+      const uid = args[0] ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid), eventType: 'sting' }, orig, args, this);
+    });
+    wrapMethod('_noteSound', function (orig, args) {
+      const ex = args[0];
+      const uid = ex?.on === 'hit' ? ex?.tgt : ex?.owner;
+      return withAudioMeta({ unitId: uid ?? null, unitName: unitLabelOf(uid), eventType: `note:${ex?.on || 'born'}` }, orig, args, this);
+    });
+    wrapMethod('_skillEdge', function (orig, args) {
+      const uid = args[0] ?? null;
+      return withAudioMeta({ unitId: uid, unitName: unitLabelOf(uid), eventType: args[2] ? 'skillOn' : 'skillOff' }, orig, args, this);
+    });
+    wrapMethod('_admitBank', function (orig, args) {
+      const [, , url, poolId, params, , volume, pan = 0] = args;
+      const voices = this.stingVoices?.get(poolId || url) || [];
+      const limit = params?.maxSoundAllowed > 0 ? params.maxSoundAllowed : Infinity;
+      if (voices.length >= limit && !params?.popOldest) {
+        pushTraceEntry({
+          kind: 'audio',
+          unitId: activeMeta.unitId,
+          unitName: activeMeta.unitName,
+          eventType: activeMeta.eventType || 'bank',
+          summary: `dropped ${poolId || url} (bank_cap)`,
+          bank: poolId || null,
+          mp3: url || null,
+          group: params?.group ?? null,
+          pan,
+          voiceMode: 'dropped',
+          dropReason: 'bank_cap',
+          volume,
+        });
+      }
+      return orig.apply(this, args);
+    });
+    wrapMethod('_startPool', function (orig, args) {
+      const [req] = args;
+      const pool = req?.pool;
+      const voices = pool ? (this.poolVoices?.get(pool.id) || []) : [];
+      const limit = pool?.maxSoundAllowed > 0 ? pool.maxSoundAllowed : Infinity;
+      if (voices.length >= limit && !pool?.popOldest) {
+        pushTraceEntry({
+          kind: 'audio',
+          unitId: req?.unitId ?? activeMeta.unitId,
+          unitName: activeMeta.unitName || req?.unitKey || null,
+          eventType: activeMeta.eventType || 'pool',
+          summary: `dropped ${pool.id} (pool_cap)`,
+          bank: pool.id,
+          mp3: req?.url || null,
+          group: pool.group ?? null,
+          pan: req?.pan ?? 0,
+          voiceMode: 'dropped',
+          dropReason: 'pool_cap',
+          volume: req?.volume ?? null,
+        });
+      }
+      return orig.apply(this, args);
+    });
+    wrapMethod('_admitBattleVoice', function (orig, args) {
+      const o = args[0] || {};
+      const v = orig.apply(this, args);
+      const voiceMode = v?.isReal ? 'real' : v?.isVirtual ? 'virtual' : 'dropped';
+      const dropReason = voiceMode === 'dropped' ? 'limiter_or_expired' : undefined;
+      pushTraceEntry({
+        kind: 'audio',
+        unitId: activeMeta.unitId,
+        unitName: activeMeta.unitName || o.unitKey || null,
+        eventType: activeMeta.eventType || 'battleVoice',
+        summary: `${voiceMode} ${o.bankKey || o.url || ''}`,
+        bank: o.bankKey || null,
+        mp3: o.url || null,
+        group: o.group ?? null,
+        pan: o.pan ?? 0,
+        voiceMode,
+        dropReason,
+        volume: v?.effVol ?? o.effVol ?? null,
+        rate: v?.rate ?? o.rate ?? null,
+      });
+      return v;
+    });
+    wrapMethod('_demoteVoice', function (orig, args) {
+      const v = args[0];
+      const res = orig.apply(this, args);
+      if (v) {
+        pushTraceEntry({
+          kind: 'audio',
+          unitId: activeMeta.unitId,
+          unitName: activeMeta.unitName,
+          eventType: 'demote',
+          summary: `demoted ${v.bankKey || v.url || ''}`,
+          bank: v.bankKey || null,
+          mp3: v.url || null,
+          group: v.group ?? null,
+          pan: v.pan ?? 0,
+          voiceMode: 'demoted',
+          dropReason: 'voice_limit',
+          volume: v.effVol ?? null,
+          rate: v.rate ?? null,
+        });
+      }
+      return res;
+    });
+    wrapMethod('_play', function (orig, args) {
+      const [url, o = {}] = args;
+      pushTraceEntry({
+        kind: 'audio',
+        unitId: activeMeta.unitId,
+        unitName: activeMeta.unitName,
+        eventType: activeMeta.eventType || o.scope || 'sfx',
+        summary: `${o.scope || 'sfx'} ${url || ''}`,
+        bank: null,
+        mp3: url || null,
+        group: o.group ?? null,
+        pan: o.pan ?? 0,
+        voiceMode: 'real',
+        volume: o.volume ?? null,
+        rate: 1,
+      });
+      return orig.apply(this, args);
+    });
+
+    inspectAudioRestore = () => {
+      for (const s of saved.reverse()) {
+        if (s.hadOwn) audio[s.name] = s.orig;
+        else delete audio[s.name];
+      }
+      saved.length = 0;
+      inspectAudioRestore = null;
+    };
+  };
+
+  const inspect = {
+    get enabled() { return inspectEnabled; },
+    setEnabled(on) {
+      inspectEnabled = !!on;
+      ofx.trackRecent = inspectEnabled;
+      if (!inspectEnabled) {
+        ofx.recentEffects.length = 0;
+        inspectSpotlight = null;
+        applyInspectSpotlight();
+        this.setPicker(false);
+        this.setOverlays({ mounts: false, tileCoords: false, wireframe: false });
+        this.setBackdrop('default');
+        this.setTrace(false);
+      }
+      return inspectEnabled;
+    },
+    redraw() {
+      if (destroyed) return;
+      ofx.invalidate();
+      tiles.project(cam, true);
+      const activeSpot = activeSpotlightTarget();
+      for (const [key, v] of views) {
+        if (v._inspectDimApplied) {
+          if (v.root && Number.isFinite(v._inspectBaseAlpha)) {
+            v.root.alpha = v._inspectBaseAlpha;
+          }
+          v._inspectDimApplied = false;
+        }
+        if (v.actor) v.actor._inspectDirty = true;
+        if (frozen || mode !== 'battle') {
+          v.update(0, cam, clock);
+        }
+        if (v.root) {
+          v._inspectBaseAlpha = v.root.alpha;
+          if (activeSpot) {
+            const sk = unitSpotlightFactor(key, v, activeSpot);
+            if (sk < 1) {
+              v.root.alpha = v._inspectBaseAlpha * sk;
+              v._inspectDimApplied = true;
+            }
+          }
+        }
+      }
+      if (!penHidden) for (const v of penViews.values()) v.update(0, cam, clock);
+      if (leader && !leaderHidden) leader.view.update(0, cam, clock);
+      applyInspectVfxSpotlight();
+      // While live combat is running at 60fps, let the active frame() ticker paint the update on next vsync
+      // instead of synchronously double-rendering both WebGL contexts on every mousemove/zoom event.
+      if (!frozen && mode === 'battle') return;
+      if (board3d && inspectBackdropMode === 'default') {
+        board3d.setFocus(camRect());
+        board3d.render(cam, clock);
+      }
+      syncSpineGpuDepth(++frameNo);
+      if (inspectOverlays.mounts || inspectOverlays.tileCoords || inspectOverlays.wireframe) {
+        try { app.stage.updateTransform(); } catch { /* ignore in headless stubs */ }
+        drawInspectOverlays();
+      } else {
+        clearInspectOverlays();
+      }
+      try { app.renderer.render(app.stage); } catch { /* ignore in headless stubs */ }
+    },
+    listUnits() {
+      const out = [];
+      for (const [key, v] of views) {
+        out.push({
+          key,
+          id: v.id ?? null,
+          uid: v.uid ?? null,
+          name: displayNameOf(v.info) || String(key),
+          rawName: v.info?.name || null,
+          defId: v.info?.defId || null,
+          charId: unitCharId(v),
+          side: v.info?.side || (v.isEnemy ? 'enemy' : 'ally'),
+          kind: v.info?.kind || 'op',
+          x: v.x,
+          y: v.y,
+          z: v.z,
+          dir: v.dir ?? null,
+          alive: v.alive !== false,
+          hasSpine: !!(v.actor?.spine),
+        });
+      }
+      return out;
+    },
+    spineInfo(unitKey) {
+      const found = resolveUnit(unitKey);
+      const actor = found?.view?.actor;
+      if (!actor?.spine) return null;
+      return {
+        unitKey: found.key,
+        skel: found.view.info?.spine || unitCharId(found.view) || null,
+        gpu: !!actor.spine.__gpu,
+        mode: actor.spine.__gpu ? 'gpu' : 'cpu',
+        current: actor.current || null,
+        skillOn: !!actor.skillOn,
+        frozen: !!actor.frozen,
+        clipOn: !!actor.clipOn,
+        hasClipping: !!actor.clipped,
+        tracks: actor.inspectTracks(),
+        slots: actor.inspectSlots(),
+        bones: actor.inspectBones(),
+      };
+    },
+    setSlotMute(unitKey, slotIndex, muted) {
+      const actor = resolveUnit(unitKey)?.view?.actor;
+      if (!actor?.spine) return false;
+      if (muted) actor.inspectMutedSlots.add(slotIndex);
+      else actor.inspectMutedSlots.delete(slotIndex);
+      actor._inspectDirty = true;
+      actor.applyInspectSlots();
+      this.redraw();
+      return true;
+    },
+    setSlotSolo(unitKey, slotIndex, solo) {
+      const actor = resolveUnit(unitKey)?.view?.actor;
+      if (!actor?.spine) return false;
+      if (solo) actor.inspectSoloSlots.add(slotIndex);
+      else actor.inspectSoloSlots.delete(slotIndex);
+      actor._inspectDirty = true;
+      actor.applyInspectSlots();
+      this.redraw();
+      return true;
+    },
+    clearSlotOverrides(unitKey) {
+      const list = unitKey != null ? [resolveUnit(unitKey)?.view].filter(Boolean) : [...views.values()];
+      for (const v of list) {
+        const actor = v.actor;
+        if (!actor) continue;
+        actor.inspectMutedSlots.clear();
+        actor.inspectSoloSlots.clear();
+        actor._inspectDirty = true;
+        actor.applyInspectSlots();
+      }
+      this.redraw();
+    },
+    setSpineClipping(unitKey, enabled) {
+      const actor = resolveUnit(unitKey)?.view?.actor;
+      if (!actor || !actor.clipped) return false;
+      actor.setClipping(!!enabled, true);
+      this.redraw();
+      return true;
+    },
+    setSpineMode(modeName) {
+      const want = modeName === 'cpu' ? 'cpu' : modeName === 'gpu' ? 'gpu' : null;
+      if (!want) return false;
+      if (want === 'gpu') {
+        if (!ctx.spineGpu) {
+          ctx.spineGpu = ownSpineGpu || (ownSpineGpu = createSpineGpu(app.renderer));
+        }
+        spineGpu = ctx.spineGpu;
+        if (ctx.spineGpu) {
+          for (const v of views.values()) {
+            if (v.actor?.spine && !v.actor.spine.__gpu) ctx.spineGpu.adopt(v.actor);
+          }
+          for (const v of penViews.values()) {
+            if (v.actor?.spine && !v.actor.spine.__gpu) ctx.spineGpu.adopt(v.actor);
+          }
+        }
+      } else {
+        for (const v of views.values()) {
+          if (v.actor?.spine?.__gpu) unadoptGpuActor(v.actor);
+        }
+        for (const v of penViews.values()) {
+          if (v.actor?.spine?.__gpu) unadoptGpuActor(v.actor);
+        }
+        ctx.spineGpu = null;
+        spineGpu = null;
+      }
+      this.redraw();
+      return true;
+    },
+    unitMounts(unitKey) {
+      const v = resolveUnit(unitKey)?.view;
+      if (!v) return [];
+      return mountPositionsOf(v);
+    },
+    listEffects(optsArg = {}) {
+      const unitId = optsArg?.unitId ?? null;
+      const includeRecent = !!optsArg?.includeRecent;
+      const matchesUnit = (fx) => {
+        if (unitId == null) return true;
+        const target = String(unitId);
+        const m = fx.inspectMeta;
+        if (m && (String(m.sourceId ?? '') === target || String(m.targetId ?? '') === target)) return true;
+        if (fx.owner && (String(fx.owner.id ?? '') === target || String(fx.owner.uid ?? '') === target)) return true;
+        return false;
+      };
+      const out = [];
+      const seen = new Set();
+      for (const fx of ofx.effects) {
+        if (!matchesUnit(fx)) continue;
+        seen.add(fx.id);
+        out.push(formatEffectSummary(fx, ofx.mutedIds.has(fx.id), ofx.soloIds.has(fx.id)));
+      }
+      if (includeRecent) {
+        for (const rec of ofx.recentEffects) {
+          if (seen.has(rec.id)) continue;
+          if (unitId != null) {
+            const t = String(unitId);
+            if (String(rec.sourceId ?? '') !== t && String(rec.targetId ?? '') !== t && String(rec.ownerKey ?? '') !== t) continue;
+          }
+          out.push(rec);
+        }
+      }
+      return out;
+    },
+    setEffectMute(effectId, muted) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (muted) ofx.mutedIds.add(effectId);
+      else ofx.mutedIds.delete(effectId);
+      syncInspectEffectVisibility();
+      this.redraw();
+      return true;
+    },
+    setEffectSolo(effectId, solo) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (solo) ofx.soloIds.add(effectId);
+      else ofx.soloIds.delete(effectId);
+      syncInspectEffectVisibility();
+      this.redraw();
+      return true;
+    },
+    setNodeMute(effectId, nodeIndex, muted) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (muted) fx.mutedNodes.add(nodeIndex);
+      else fx.mutedNodes.delete(nodeIndex);
+      ofx.invalidate();
+      this.redraw();
+      return true;
+    },
+    setNodeSolo(effectId, nodeIndex, solo) {
+      const fx = ofx.effects.find((x) => x.id === effectId);
+      if (!fx) return false;
+      if (solo) fx.soloNodes.add(nodeIndex);
+      else fx.soloNodes.delete(nodeIndex);
+      ofx.invalidate();
+      this.redraw();
+      return true;
+    },
+    clearEffectOverrides(effectId) {
+      if (effectId != null) {
+        ofx.mutedIds.delete(effectId);
+        ofx.soloIds.delete(effectId);
+        const fx = ofx.effects.find((x) => x.id === effectId);
+        if (fx) {
+          fx.mutedNodes.clear();
+          fx.soloNodes.clear();
+        }
+      } else {
+        ofx.mutedIds.clear();
+        ofx.soloIds.clear();
+        for (const fx of ofx.effects) {
+          fx.mutedNodes.clear();
+          fx.soloNodes.clear();
+        }
+      }
+      syncInspectEffectVisibility();
+      this.redraw();
+    },
+    setSpotlight(patch = {}) {
+      const p = patch && typeof patch === 'object' ? patch : {};
+      inspectSpotlight = {
+        dimNonSelected: !!p.dimNonSelected,
+        hoverSpotlight: p.hoverSpotlight !== false,
+        dimAlpha: Number.isFinite(p.dimAlpha) ? p.dimAlpha : 0.22,
+        selected: p.selected || null,
+        hovered: p.hovered || null,
+        scopeUnitKey: p.scopeUnitKey ?? null,
+      };
+      applyInspectSpotlight();
+      this.redraw();
+    },
+    setBackdrop(modeName) {
+      const next = modeName === 'checker' || modeName === 'dark' ? modeName : 'default';
+      inspectBackdropMode = next;
+      if (next === 'default') {
+        if (inspectBgSprite) inspectBgSprite.visible = false;
+        if (board3dCanvas) board3dCanvas.style.visibility = '';
+        backdrop.visible = !board3d;
+      } else {
+        if (!inspectBgSprite) {
+          const { width, height } = size();
+          inspectCheckerTex = makeBackdropTexture('checker');
+          inspectDarkTex = makeBackdropTexture('dark');
+          inspectBgSprite = new P.TilingSprite(next === 'checker' ? (inspectCheckerTex || P.Texture.WHITE) : (inspectDarkTex || P.Texture.WHITE), width, height);
+          backdrop.addChild(inspectBgSprite);
+        }
+        const tex = next === 'checker' ? inspectCheckerTex : inspectDarkTex;
+        if (tex) inspectBgSprite.texture = tex;
+        inspectBgSprite.tint = tex ? 0xffffff : (next === 'checker' ? 0x252a33 : 0x0f1217);
+        const { width, height } = size();
+        inspectBgSprite.width = width;
+        inspectBgSprite.height = height;
+        inspectBgSprite.visible = true;
+        backdrop.visible = true;
+        if (board3dCanvas) board3dCanvas.style.visibility = 'hidden';
+      }
+      this.redraw();
+    },
+    getBackdrop() { return inspectBackdropMode; },
+    setOverlays(patch = {}) {
+      if (patch && typeof patch === 'object') {
+        if ('mounts' in patch) inspectOverlays.mounts = !!patch.mounts;
+        if ('tileCoords' in patch) inspectOverlays.tileCoords = !!patch.tileCoords;
+        if ('wireframe' in patch) {
+          inspectOverlays.wireframe = !!patch.wireframe;
+          ofx.wireframeActive = inspectOverlays.wireframe;
+          if (!ofx.pickActive && !ofx.wireframeActive) ofx.pickItems.length = 0;
+          else ofx.invalidate();
+        }
+      }
+      this.redraw();
+    },
+    getOverlays() { return { ...inspectOverlays }; },
+    overlayLabels() { return inspectLastOverlayLabels.slice(); },
+    setPicker(active) {
+      const next = !!active;
+      ofx.pickActive = next;
+      if (!next) ofx.pickItems.length = 0;
+      else this.redraw();
+      return next;
+    },
+    isPickerActive() { return !!ofx.pickActive; },
+    labelAt(clientX, clientY, opts = {}) {
+      if (!inspectOverlays.wireframe || !inspectLastOverlayLabels.length) return null;
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+      const rect = canvasRectOf();
+      const lx = clientX - rect.left;
+      const ly = clientY - rect.top;
+      const unitScope = opts?.unitKey != null ? resolveUnit(opts.unitKey) : null;
+      const hit = findOverlayLabelAt(inspectLastOverlayLabels, lx, ly, {
+        kindFilter: opts?.kindFilter || 'all',
+        unitKey: unitScope ? (unitScope.view?.id ?? unitScope.key) : null,
+      });
+      if (!hit || !hit.meta) return null;
+      const m = hit.meta;
+      const ox = m.coordsAreClient ? 0 : rect.left;
+      const oy = m.coordsAreClient ? 0 : rect.top;
+      const shiftArr = (arr) => {
+        if (!Array.isArray(arr) || !arr.length) return null;
+        if (!ox && !oy) return arr.slice();
+        const outArr = new Array(arr.length);
+        for (let i = 0; i < arr.length; i += 2) {
+          outArr[i] = arr[i] + ox;
+          outArr[i + 1] = arr[i + 1] + oy;
+        }
+        return outArr;
+      };
+      const shiftPts = (pts) => (
+        Array.isArray(pts) && pts.length
+          ? pts.map((pt) => ({ x: pt.x + ox, y: pt.y + oy, r: pt.r }))
+          : null
+      );
+      const r = m.rect ? {
+        left: m.rect.left + ox,
+        top: m.rect.top + oy,
+        right: (m.rect.right ?? (m.rect.left + m.rect.width)) + ox,
+        bottom: (m.rect.bottom ?? (m.rect.top + m.rect.height)) + oy,
+        width: m.rect.width || 0,
+        height: m.rect.height || 0,
+      } : {
+        left: hit.left + rect.left,
+        top: hit.top + rect.top,
+        right: hit.right + rect.left,
+        bottom: hit.bottom + rect.top,
+        width: hit.w,
+        height: hit.h,
+      };
+      return {
+        ...m,
+        area: 1,
+        pivotDist: 0,
+        fromLabel: true,
+        rect: r,
+        labelRect: {
+          left: hit.left + rect.left,
+          top: hit.top + rect.top,
+          right: hit.right + rect.left,
+          bottom: hit.bottom + rect.top,
+          width: hit.w,
+          height: hit.h,
+        },
+        pivot: m.pivot ? { x: m.pivot.x + ox, y: m.pivot.y + oy } : { x: hit.x + rect.left, y: hit.y + rect.top },
+        poly: shiftArr(m.poly),
+        points: shiftPts(m.points),
+        linePts: shiftArr(m.linePts),
+      };
+    },
+    pickAt(clientX, clientY, opts = {}) {
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return [];
+      const rect = canvasRectOf();
+      const lx = clientX - rect.left;
+      const ly = clientY - rect.top;
+      const kindFilter = opts?.kindFilter === 'vfx' || opts?.kindFilter === 'spine' ? opts.kindFilter : 'all';
+      const unitScope = opts?.unitKey != null ? resolveUnit(opts.unitKey) : null;
+      const scopeId = unitScope ? (unitScope.view?.id ?? unitScope.key) : null;
+      if (ofx.pickActive && !ofx.pickItems.length && ofx.effects.length) {
+        this.redraw();
+      }
+      const shiftCoords = (arr) => {
+        if (!Array.isArray(arr) || !arr.length) return null;
+        const shifted = new Array(arr.length);
+        for (let i = 0; i < arr.length; i += 2) {
+          shifted[i] = arr[i] + rect.left;
+          shifted[i + 1] = arr[i + 1] + rect.top;
+        }
+        return shifted;
+      };
+      const shiftPoints = (pts) => (
+        Array.isArray(pts) && pts.length
+          ? pts.map((p) => ({ x: p.x + rect.left, y: p.y + rect.top, r: p.r }))
+          : null
+      );
+      const makeVfxPick = (item) => {
+        const w = item.rect?.width || 0;
+        const h = item.rect?.height || 0;
+        const px = item.pivot.x + rect.left;
+        const py = item.pivot.y + rect.top;
+        const ownerKey = item.ownerKey ?? null;
+        const unitId = item.sourceId ?? ownerKey ?? null;
+        return {
+          kind: 'vfx',
+          id: `vfx:${item.effectId}:${item.nodeIndex}`,
+          label: item.nodeName ? `${item.effectKey || 'fx'}/${item.nodeName}` : (item.effectKey || `fx#${item.effectId}`),
+          role: item.role,
+          part: item.part || null,
+          particles: item.particles || 0,
+          effectId: item.effectId,
+          effectKey: item.effectKey,
+          nodeIndex: item.nodeIndex,
+          nodeName: item.nodeName,
+          unitKey: ownerKey,
+          unitId,
+          unitName: unitLabelOf(unitId ?? ownerKey),
+          layer: item.layer,
+          order: item.order,
+          queue: item.queue,
+          fallbackShader: item.fallbackShader || null,
+          area: vfxHitArea(item),
+          pivotDist: Math.hypot(clientX - px, clientY - py),
+          rect: {
+            left: item.rect.left + rect.left,
+            top: item.rect.top + rect.top,
+            right: item.rect.right + rect.left,
+            bottom: item.rect.bottom + rect.top,
+            width: w,
+            height: h,
+          },
+          pivot: { x: px, y: py },
+          poly: shiftCoords(item.poly),
+          points: shiftPoints(item.points),
+          linePts: shiftCoords(item.linePts),
+        };
+      };
+      const matchesVfxScope = (item) => {
+        if (!unitScope) return true;
+        if (item.effect?.owner === unitScope.view) return true;
+        if (scopeId != null && (String(item.sourceId ?? '') === String(scopeId) || String(item.ownerKey ?? '') === String(scopeId))) return true;
+        return false;
+      };
+      const out = [];
+      if (kindFilter !== 'spine') {
+        for (const item of ofx.pickItems) {
+          if (!matchesVfxScope(item)) continue;
+          if (hitTestVfxItem(item, lx, ly)) out.push(makeVfxPick(item));
+        }
+      }
+      if (kindFilter !== 'vfx') {
+        const sortedViews = unitScope ? [[unitScope.key, unitScope.view]] : [...views.entries()].sort((a, b) => (b[1].root?.zIndex || 0) - (a[1].root?.zIndex || 0));
+        for (const [key, v] of sortedViews) {
+          if (!v?.actor?.spine || v.root?.visible === false) continue;
+          const unitName = displayNameOf(v.info) || String(key);
+          for (const s of v.actor.slotScreenPolys(rect)) {
+            const r = s.rect;
+            if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
+            if (!pointInPolygon(clientX, clientY, s.poly, s.poly.length >> 1)) continue;
+            const area = Math.max(1, (r.width || 0) * (r.height || 0));
+            out.push({
+              kind: 'spine',
+              id: `spine:${key}:${s.slotIndex}`,
+              label: `${unitName}/${s.slotName}`,
+              role: 'spine',
+              part: null,
+              particles: 0,
+              unitKey: key,
+              unitId: v.id ?? null,
+              unitName,
+              slotIndex: s.slotIndex,
+              slotName: s.slotName,
+              layer: 0,
+              order: s.drawIndex,
+              queue: null,
+              area,
+              pivotDist: Math.hypot(clientX - s.pivot.x, clientY - s.pivot.y),
+              rect: r,
+              pivot: s.pivot,
+              poly: s.poly,
+            });
+          }
+        }
+      }
+      // Prioritize tightest/smallest screen hitboxes over screen-wide auras so small elements are effortless to click.
+      out.sort((a, b) => {
+        const aScore = (a.area || 1e9) * (a.kind === 'spine' ? 0.85 : 1);
+        const bScore = (b.area || 1e9) * (b.kind === 'spine' ? 0.85 : 1);
+        if (Math.abs(aScore - bScore) > 400) return aScore - bScore;
+        return (a.pivotDist || 0) - (b.pivotDist || 0);
+      });
+      const labelHit = inspect.labelAt(clientX, clientY, opts);
+      if (labelHit) {
+        const deduped = out.filter((x) => {
+          if (x.id === labelHit.id) return false;
+          if (labelHit.kind === 'vfx' && labelHit.nodeIndex == null && x.kind === 'vfx' && x.effectId === labelHit.effectId) {
+            return true;
+          }
+          return true;
+        });
+        deduped.unshift(labelHit);
+        return deduped;
+      }
+      return out;
+    },
+    nodeScreenTarget(target) {
+      if (!target || typeof target !== 'object') return null;
+      const rect = canvasRectOf();
+      if (target.kind === 'spine' && target.unitKey != null) {
+        const v = resolveUnit(target.unitKey)?.view;
+        if (!v) return null;
+        if (Number.isInteger(target.slotIndex) && v.actor?.spine) {
+          const hit = v.actor.slotScreenPolys(rect).find((s) => s.slotIndex === target.slotIndex);
+          if (hit) return { kind: 'spine', role: 'spine', rect: hit.rect, pivot: hit.pivot, poly: hit.poly };
+        }
+        const b = v.bounds?.();
+        if (!b) return null;
+        const left = (b.x ?? b.left ?? 0) + rect.left;
+        const top = (b.y ?? b.top ?? 0) + rect.top;
+        return {
+          kind: 'spine',
+          role: 'spine',
+          rect: { left, top, right: left + b.width, bottom: top + b.height, width: b.width, height: b.height },
+          pivot: { x: left + b.width / 2, y: top + b.height / 2 },
+        };
+      }
+      if (target.kind === 'vfx' && target.effectId != null) {
+        const wasPick = ofx.pickActive;
+        if (!wasPick && !ofx.wireframeActive && ofx.effects.length) {
+          ofx.pickActive = true;
+          ofx.ensurePickItems(app.renderer);
+          ofx.pickActive = wasPick;
+        }
+        const match = ofx.pickItems.find((x) => x.effectId === target.effectId && (target.nodeIndex == null || x.nodeIndex === target.nodeIndex));
+        if (!match) return null;
+        const shiftCoords = (arr) => {
+          if (!Array.isArray(arr) || !arr.length) return null;
+          const out = new Array(arr.length);
+          for (let i = 0; i < arr.length; i += 2) {
+            out[i] = arr[i] + rect.left;
+            out[i + 1] = arr[i + 1] + rect.top;
+          }
+          return out;
+        };
+        return {
+          kind: 'vfx',
+          role: match.role,
+          rect: {
+            left: match.rect.left + rect.left,
+            top: match.rect.top + rect.top,
+            right: match.rect.right + rect.left,
+            bottom: match.rect.bottom + rect.top,
+            width: match.rect.width,
+            height: match.rect.height,
+          },
+          pivot: { x: match.pivot.x + rect.left, y: match.pivot.y + rect.top },
+          poly: shiftCoords(match.poly),
+          points: Array.isArray(match.points) && match.points.length
+            ? match.points.map((p) => ({ x: p.x + rect.left, y: p.y + rect.top, r: p.r }))
+            : null,
+          linePts: shiftCoords(match.linePts),
+        };
+      }
+      return null;
+    },
+    camera: {
+      panBy(dxPx, dyPx) {
+        if (destroyed || !cam || !Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return;
+        if (!inspectCamBase) inspectCamBase = cam.params();
+        camFrom = camTo = null;
+        cam.tx -= dxPx / cam.scale;
+        cam.ty += dyPx / (cam.scale * Math.max(0.15, cam._c || 0.85));
+        cam.update();
+        inspectCamModified = true;
+        inspect.redraw();
+      },
+      zoomAt(factor, clientX, clientY) {
+        if (destroyed || !cam || !(factor > 0)) return;
+        if (!inspectCamBase) inspectCamBase = cam.params();
+        camFrom = camTo = null;
+        const rect = canvasRectOf();
+        const sx = Number.isFinite(clientX) ? clientX - rect.left : cam.cx;
+        const sy = Number.isFinite(clientY) ? clientY - rect.top : cam.cy;
+        const before = cam.unproject(sx, sy, cam.tz);
+        const baseScale = inspectCamBase.scale || cam.scale;
+        cam.scale = Math.max(baseScale * 0.25, Math.min(baseScale * 12, cam.scale * factor));
+        cam.update();
+        if (before) {
+          const after = cam.unproject(sx, sy, cam.tz);
+          if (after) {
+            cam.tx += before.x - after.x;
+            cam.ty += before.y - after.y;
+            cam.update();
+          }
+        }
+        inspectCamModified = true;
+        inspect.redraw();
+      },
+      focusWorld(x, y, z = 0, zoomFactor = null) {
+        if (destroyed || !cam || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        if (!inspectCamBase) inspectCamBase = cam.params();
+        camFrom = camTo = null;
+        cam.tx = x;
+        cam.ty = y;
+        cam.tz = Number.isFinite(z) ? z : 0;
+        if (Number.isFinite(zoomFactor) && zoomFactor > 0) {
+          const baseScale = inspectCamBase.scale || cam.scale;
+          cam.scale = Math.max(baseScale * 0.25, Math.min(baseScale * 12, baseScale * zoomFactor));
+        }
+        cam.update();
+        inspectCamModified = true;
+        inspect.redraw();
+      },
+      focusUnit(unitKey, zoomFactor = 1.6) {
+        const v = resolveUnit(unitKey)?.view;
+        if (!v) return false;
+        this.focusWorld(v.x, v.y, v.z || 0, zoomFactor);
+        return true;
+      },
+      focusEffect(effectId, zoomFactor = 1.6) {
+        const fx = ofx.effects.find((x) => x.id === effectId);
+        if (!fx) return false;
+        const a = fx.anchor || [0, 0, 0];
+        this.focusWorld((a[0] || 0) + 10, (a[1] || 0) + 9, -(a[2] || 0), zoomFactor);
+        return true;
+      },
+      reset() {
+        if (destroyed) return;
+        camFrom = camTo = null;
+        cam.copy(targetCamera(camKind, camOpts));
+        inspectCamModified = false;
+        inspectCamBase = null;
+        inspect.redraw();
+      },
+      isModified() { return inspectCamModified; },
+    },
+    setTrace(on) {
+      const next = !!on;
+      if (next === inspectTraceOn) return inspectTraceOn;
+      inspectTraceOn = next;
+      if (next) installAudioTraceWrap();
+      else inspectAudioRestore?.();
+      return inspectTraceOn;
+    },
+    isTraceEnabled() { return inspectTraceOn; },
+    getTrace() { return inspectTrace.slice(); },
+    clearTrace() { inspectTrace.length = 0; },
+    onTrace(fn) {
+      if (typeof fn !== 'function') return () => {};
+      inspectTraceListeners.add(fn);
+      return () => { inspectTraceListeners.delete(fn); };
+    },
+  };
+
+  const cleanupInspect = () => {
+    inspectAudioRestore?.();
+    inspectTraceListeners.clear();
+    inspectTrace.length = 0;
+    inspectLabelPool.length = 0;
+    inspectLastOverlayLabels = [];
+    try { inspectOverlayGfx?.destroy(); } catch { /* ignore */ }
+    try { inspectOverlayLabels?.destroy({ children: true }); } catch { /* ignore */ }
+    inspectOverlayGfx = null;
+    inspectOverlayLabels = null;
+    try { inspectBgSprite?.destroy(); } catch { /* ignore */ }
+    try { inspectCheckerTex?.destroy(true); } catch { /* ignore */ }
+    try { inspectDarkTex?.destroy(true); } catch { /* ignore */ }
+    inspectBgSprite = null;
+    inspectCheckerTex = null;
+    inspectDarkTex = null;
+  };
+
   // ---- public API ---------------------------------------------------------------------------------------------
 
   view = {
@@ -2369,6 +4525,8 @@ export async function createFieldView(host, options = {}) {
     replayDeploys,
     /** Enemy preview pen: a list in m.private.nextEnemies shape, or null to empty it (setPrep does this itself). */
     setPen(list) { if (destroyed) return false; setPenList(Array.isArray(list) ? list : null); return true; },
+    // (fork, 2026-12-13) models to ready ahead of their units ([[model id, count], …], render/warm.js), held to the next prep
+    warm(list) { if (destroyed || !Array.isArray(list)) return false; warmer.want(list); return true; },
     enterBattle,
     finishBattle() { if (!destroyed && mode === 'battle') presentation.finish(); },
     pushSnapshot,
@@ -2379,11 +4537,288 @@ export async function createFieldView(host, options = {}) {
      * by LOCAL_LOOKAHEAD game s (at least ~2 frames) and runs at the battle's game speed. `{ on: false }` restores the
      * network settings.
      */
+    /** (dev seek/rewind) Snapshot every live UnitView's exact Spine track state so rewinding never resets clips. */
+    captureAnimPoses() {
+      if (destroyed || mode !== 'battle') return new Map();
+      const out = new Map();
+      for (const [id, v] of views) {
+        if (v instanceof UnitView && !v.destroyed) out.set(id, v.capturePose());
+      }
+      return out;
+    },
+    /**
+     * (fork, dev) Jump immediately or scrub smoothly across recorded snapshots:
+     * - `incremental`: advance delta frames forward from the current canvas state with zero FX reset;
+     * - `lightSeek`: O(1) 1-frame scrub for locked 60 fps slider dragging (poses applied cleanly, no preroll loop);
+     * - default: deterministic bounded VFX preroll + final recorded pose lock so active FX settle without resetting clips.
+     */
+    seekSnapshot(snap, {
+      prevSnap = null,
+      spawns = null,
+      spawnTimes = null,
+      prerollFrames = null,
+      prerollEvents = null,
+      seedEvents = null,
+      animPoses = null,
+      poseHints = null,
+      lightSeek = false,
+      skipBoardDraw = false,
+      incremental = false,
+      clearFx = true,
+    } = {}) {
+      if (destroyed || mode !== 'battle' || !snap || !Number.isFinite(snap.gt)) return false;
+      if (Array.isArray(spawns)) {
+        for (const info of spawns) {
+          if (info && info.id != null && !infos.has(info.id)) applyInfo(info);
+        }
+      }
+      const steps = lightSeek
+        ? [snap]
+        : (Array.isArray(prerollFrames) && prerollFrames.length
+          ? prerollFrames.map((f) => (f?.snap ? f.snap : f)).filter((s) => s && Number.isFinite(s.gt))
+          : [snap]);
+      if (!steps.length) return false;
+      const evList = Array.isArray(prerollEvents) ? prerollEvents : [];
+      if (incremental) {
+        let evIdx = 0;
+        let simNow = Number.isFinite(interp.lastNow) ? interp.lastNow * 1000 : performance.now();
+        let prevGt = Number.isFinite(interp.newestT) ? interp.newestT : (steps[0].gt - 1 / 30);
+        lastNow = simNow;
+        interp.rate = Math.max(0.1, interp.rate || 1);
+        seeking = true;
+        try {
+          for (let i = 0; i < steps.length; i++) {
+            const curSnap = steps[i];
+            if (curSnap.gt > (Number.isFinite(interp.newestT) ? interp.newestT : -Infinity) + 1e-6) {
+              const gdt = Math.max(1e-4, curSnap.gt - prevGt);
+              simNow += Math.max(1, (gdt / Math.max(0.1, interp.rate || 1)) * 1000);
+              interp.push(curSnap, simNow / 1000);
+            }
+            prevGt = curSnap.gt;
+            while (evIdx < evList.length && (evList[evIdx]?.gt ?? 0) <= curSnap.gt + 1e-6) {
+              const rec = evList[evIdx++];
+              const list = Array.isArray(rec?.ev) ? rec.ev : null;
+              if (!list || !list.length) continue;
+              for (const e of list) {
+                if (Array.isArray(e) && e[0] === 'spawn' && e[1]?.id != null) {
+                  const info = applyInfo(e[1]);
+                  if (info && views.get(info.id)?._unknown) dropView(info.id);
+                }
+              }
+              interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
+            }
+            seekSkipDraw = skipBoardDraw || (i < steps.length - 1);
+            manualTargetT = curSnap.gt;
+            frameBody(simNow);
+          }
+        } finally {
+          seeking = false;
+          seekSkipDraw = false;
+          manualTargetT = null;
+          lastNow = performance.now();
+        }
+        if (typeof app.render === 'function') app.render();
+        else app.renderer?.render?.(app.stage);
+        return true;
+      }
+
+      presentation.reset();
+      gone.clear();
+      consumedIds.clear();
+      meleePending.clear();
+      notePending.clear();
+      interp.reset();
+      if (clearFx) {
+        fx.clear();
+        noteLayer.clear();
+        ofx.clear();
+        pluginFx.clear();
+        skFx.clear();
+        shakeState.t = 0; shakeState.ox = 0; shakeState.oy = 0; shakeState.cam = null;
+        wiring.clear();
+        camShake.stop();
+      }
+      const startSnap = steps[0];
+      const nextSnap = steps.length > 1 ? steps[1] : null;
+      const movingAtStart = new Set();
+      const mapPos = (s) => {
+        const m = new Map();
+        if (Array.isArray(s?.units)) for (const u of s.units) if (Array.isArray(u) && u[0] != null) m.set(u[0], u);
+        return m;
+      };
+      const startPos = mapPos(startSnap);
+      const cmpSnap = nextSnap || prevSnap;
+      if (cmpSnap) {
+        const cmpPos = mapPos(cmpSnap);
+        for (const [id, u] of startPos) {
+          const other = cmpPos.get(id);
+          if (other && Math.hypot(other[1] - u[1], other[2] - u[2]) > 1e-4) movingAtStart.add(id);
+        }
+      }
+      const startIds = new Set(startPos.keys());
+      if (Array.isArray(startSnap.down)) for (const d of startSnap.down) if (Array.isArray(d) && d[0] != null) startIds.add(d[0]);
+      const windowIds = new Set(startIds);
+      for (const s of steps) {
+        if (Array.isArray(s?.units)) for (const u of s.units) if (Array.isArray(u) && u[0] != null) windowIds.add(u[0]);
+        if (Array.isArray(s?.down)) for (const d of s.down) if (Array.isArray(d) && d[0] != null) windowIds.add(d[0]);
+      }
+      seekParked = new Map();
+      for (const [id, v] of [...views]) {
+        if (!windowIds.has(id) || v.destroyed) {
+          dropView(id);
+        } else if (!startIds.has(id)) {
+          if (v instanceof UnitView && v.actor && !v.destroyed) {
+            views.delete(id);
+            if (v.root) v.root.visible = false;
+            if (v.hud) v.hud.visible = false;
+            if (v.shadow) v.shadow.visible = false;
+            seekParked.set(id, v);
+          } else {
+            dropView(id);
+          }
+        } else if ((v.alive === false || v.remove) && !(v instanceof UnitView && v.actor)) {
+          dropView(id);
+        }
+      }
+      const timeOf = (id) => {
+        if (spawnTimes instanceof Map) return spawnTimes.get(id) ?? 0;
+        if (spawnTimes && typeof spawnTimes === 'object') return spawnTimes[id] ?? 0;
+        return 0;
+      };
+      const applyTargetPoses = (fallbackSnap) => {
+        for (const [id, v] of views) {
+          if (!(v instanceof UnitView) || v.destroyed) continue;
+          const recPose = animPoses?.get?.(id) || null;
+          if (recPose) {
+            v.applyPose?.(recPose);
+          } else {
+            const hint = poseHints?.get?.(id) || null;
+            if (hint) {
+              v.poseForSeek?.(hint);
+            } else if (lightSeek) {
+              const phase = Math.max(0, (fallbackSnap?.gt || 0) - timeOf(id));
+              v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+            }
+          }
+          if (v.actor) v.update(0, cam, clock);
+        }
+      };
+      if (!lightSeek) {
+        for (const [id, v] of views) {
+          const phase = Math.max(0, startSnap.gt - timeOf(id));
+          v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+        }
+      }
+      let evIdx = 0;
+      let simNow = performance.now();
+      let prevGt = startSnap.gt;
+      lastNow = simNow;
+      interp.rate = Math.max(0.1, interp.rate || 1);
+      seeking = true;
+      try {
+        if (!interp.push(startSnap, simNow / 1000)) return false;
+        interp.renderT = startSnap.gt;
+        interp.lastNow = simNow / 1000;
+        ofxPrevT = startSnap.gt;
+        slideAt = NaN;
+        if (Array.isArray(seedEvents) && seedEvents.length) {
+          interp.pushEvents(attackRateEvents(seedEvents), simNow / 1000, startSnap.gt);
+        }
+        const seededNew = new Set(views.keys());
+        for (let i = 0; i < steps.length; i++) {
+          const curSnap = steps[i];
+          if (i > 0) {
+            const gdt = Math.max(1e-4, curSnap.gt - prevGt);
+            const rdtMs = Math.max(1, (gdt / Math.max(0.1, interp.rate || 1)) * 1000);
+            simNow += rdtMs;
+            interp.push(curSnap, simNow / 1000);
+          }
+          prevGt = curSnap.gt;
+          while (evIdx < evList.length && (evList[evIdx]?.gt ?? 0) <= curSnap.gt + 1e-6) {
+            const rec = evList[evIdx++];
+            const list = Array.isArray(rec?.ev) ? rec.ev : null;
+            if (!list || !list.length) continue;
+            for (const e of list) {
+              if (Array.isArray(e) && e[0] === 'spawn' && e[1]?.id != null) {
+                const info = applyInfo(e[1]);
+                if (info && views.get(info.id)?._unknown) dropView(info.id);
+              }
+            }
+            interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
+          }
+          seekSkipDraw = lightSeek || skipBoardDraw || (i < steps.length - 1);
+          manualTargetT = curSnap.gt;
+          frameBody(simNow);
+          if (!lightSeek && i === 0) {
+            for (const [id, v] of views) {
+              if (seededNew.has(id)) continue;
+              const phase = Math.max(0, curSnap.gt - timeOf(id));
+              v.resetForSeek?.(phase, movingAtStart.has(id) ? 'move' : 'idle');
+              seededNew.add(id);
+            }
+          }
+        }
+        if (lightSeek || animPoses?.size) applyTargetPoses(steps[steps.length - 1]);
+      } finally {
+        seeking = false;
+        seekSkipDraw = false;
+        manualTargetT = null;
+        if (seekParked) {
+          for (const v of seekParked.values()) {
+            try { v.destroy(); } catch { /* ignore */ }
+          }
+          seekParked = null;
+        }
+        lastNow = performance.now();
+      }
+      if (typeof app.render === 'function') app.render();
+      else app.renderer?.render?.(app.stage);
+      return true;
+    },
     /** (fork) Hold the battle still (the dev sandbox's pause and frame step); false resumes the normal render clock. */
     setFrozen(on) {
       frozen = !!on;
       if (!frozen) interp.lastNow = NaN;
+      syncFpsCap();
       return true;
+    },
+    /** (fork, dev) Take over the render loop for deterministic fixed-timestep capture (stops Pixi's rAF ticker). */
+    setManualRender(on) {
+      if (destroyed) return false;
+      const next = !!on;
+      if (next === manualRender) return true;
+      manualRender = next;
+      manualTargetT = null;
+      if (manualRender) {
+        app.ticker.stop();
+        manualNow = performance.now();
+        lastNow = manualNow;
+      } else {
+        lastNow = performance.now();
+        interp.lastNow = NaN;
+        syncFpsCap();
+        app.ticker.start();
+      }
+      return true;
+    },
+    /** (fork, dev) Advance one deterministic render frame by `realDtSec` (optionally pinning battle renderT) and draw it. */
+    stepRender(realDtSec, targetRenderT = null) {
+      if (destroyed || !manualRender) return null;
+      const stepSec = Math.max(0, Number(realDtSec) || 0);
+      manualNow += stepSec * 1000;
+      manualTargetT = Number.isFinite(targetRenderT) ? targetRenderT : null;
+      try {
+        frameBody(manualNow);
+      } finally {
+        manualTargetT = null;
+      }
+      if (typeof app.render === 'function') app.render();
+      else app.renderer?.render?.(app.stage);
+      return {
+        renderT: interp.renderT,
+        newestT: interp.newestT,
+        clock,
+      };
     },
     setLocalFeed(o) {
       const on = !!(o && o.on);
@@ -2397,6 +4832,7 @@ export async function createFieldView(host, options = {}) {
       // behaving weirdly when i switch between speed in the middle of combat")
       interp.minRate = on ? Math.min(0.25, speed * 0.5) : 0.25;
       if (on && interp.rate !== speed) { interp.rate = speed; interp.arrivals.length = 0; }
+      oneClock = on && !!o.oneClock;
       return true;
     },
     highlightTiles(tilesList, style) {
@@ -2490,10 +4926,71 @@ export async function createFieldView(host, options = {}) {
     },
     /** Show a prep piece facing a BOARD-space direction (drawn mirrored on the right half of the Final Assault prep). */
     setPieceDir(uid, dir) {
-      const v = views.get('p:' + uid);
+      const v = views.get(uid === '__extDrag' ? '__extDrag' : 'p:' + uid);
       if (!v || v.destroyed || typeof v.setDir !== 'function' || typeof dir !== 'string') return false;
       v.setDir(prepXf.dirToDisp(dir.toUpperCase()));
       return true;
+    },
+    /** (fork) Spawn a lifted UnitView from an external UI drag (sandbox Operator Palette). */
+    startExternalDrag(pc, options = {}) {
+      if (destroyed || mode !== 'prep' || !pc) return null;
+      clearExternalDrag();
+      const info = pieceInfo(pc, 'hand');
+      if (pc.skin && !info.skin) info.skin = pc.skin;
+      const key = '__extDrag';
+      const v = new UnitView(ctx, { ...info, id: key, uid: pc.uid ?? -99999, x: 5, y: 10, facing: 1, maxHp: 1 }, { prep: true });
+      v.lift = 0.3;
+      v.fadeIn = 1;
+      v._seekPhase = 0;
+      views.set(key, v);
+      drawHighlight(Array.isArray(options.legalTilesList) ? options.legalTilesList : [], 'legal', 'legal');
+      extDrag = {
+        key,
+        view: v,
+        target: null,
+        legal: false,
+        canDrop: typeof options.canDrop === 'function' ? options.canDrop : null,
+      };
+      const updatePos = (cx, cy) => {
+        if (!extDrag || extDrag.view !== v || v.destroyed || !Number.isFinite(cx) || !Number.isFinite(cy)) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = cx - rect.left;
+        const y = cy - rect.top;
+        const tile = pickBoardTile(x, y);
+        const rawTarget = tile ? tileSlot(tile) : null;
+        const target = rawTarget && rawTarget.area !== 'temp' ? rawTarget : null;
+        const legal = !!target && (extDrag.canDrop ? !!extDrag.canDrop(target) : true);
+        extDrag.target = target;
+        extDrag.legal = legal;
+        positionDraggedView(v, target, legal, x, y, false);
+      };
+      if (Number.isFinite(options.clientX) && Number.isFinite(options.clientY)) {
+        updatePos(options.clientX, options.clientY);
+      }
+      return {
+        move(cx, cy) { updatePos(cx, cy); },
+        end({ keepOnTile = false } = {}) {
+          const res = extDrag && extDrag.view === v
+            ? { target: extDrag.target, legal: extDrag.legal }
+            : { target: null, legal: false };
+          if (keepOnTile && extDrag?.view === v && res.legal && res.target?.area === 'board') {
+            const w = boardWorld(res.target.row, res.target.col);
+            v._home = w;
+            v.x = w.x;
+            v.y = w.y;
+            v.z = w.z;
+            v.lift = 0;
+            clearHl('legal');
+            clearHl('dragTarget');
+            return { ...res, kept: true };
+          }
+          if (extDrag?.view === v) clearExternalDrag();
+          return res;
+        },
+      };
+    },
+    clearExternalDrag() {
+      clearExternalDrag();
     },
     setSettings(s) {
       if (!s || typeof s !== 'object') return;
@@ -2508,7 +5005,11 @@ export async function createFieldView(host, options = {}) {
         refreshSkins();
       }
       if (s.quality === 'high' || s.quality === 'medium' || s.quality === 'low') settings.quality = s.quality;
-      if (SPRITE_ANIM_MODES.includes(s.spriteAnim) && s.spriteAnim !== settings.spriteAnim) { settings.spriteAnim = s.spriteAnim; impInterval = pickImpostorInterval(); }
+      const nextFps = s.fpsCap === undefined ? settings.fpsCap : resolveMaxFps({ fpsCap: s.fpsCap, frozen: false });
+      if (nextFps !== settings.fpsCap) {
+        settings.fpsCap = nextFps;
+        syncFpsCap();
+      }
       if (typeof s.officialFx === 'string' && s.officialFx !== settings.officialFx) { settings.officialFx = s.officialFx; syncOfficialFx(); }
       if (s.noteFx === 'ours' || s.noteFx === 'official') noteLayer.setMode(s.noteFx);   // (fork) sandbox comparison
       if (q !== settings.quality) { board3d?.setQuality?.(settings.quality); resize(); }
@@ -2541,6 +5042,7 @@ export async function createFieldView(host, options = {}) {
       clearTimeout(recover.timer);
       cancelReplay();
       drag.reset();
+      clearExternalDrag();
       for (const k of [...views.keys()]) dropView(k);
       clearPen();
       holdScene(false); // no scene any more: the quiet budget may free the skeletons (lobby / room / result)
@@ -2548,8 +5050,8 @@ export async function createFieldView(host, options = {}) {
       try { ofx.destroy(); } catch { /* ignore */ }
       pluginFx.destroy();
       try { tiles.destroy(); } catch { /* ignore */ }
-      try { impostors.destroy(); } catch { /* ignore */ }
       listeners.clear();
+      cleanupInspect();
       try { board3d?.destroy(); } catch { /* ignore */ }
       board3d = null;
       try { board3dCanvas?.remove(); } catch { /* ignore */ }
@@ -2559,10 +5061,11 @@ export async function createFieldView(host, options = {}) {
     },
     stats() {
       return {
-        fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size, impostor: impInterval,
-        // (fork) the units drawn through the impostor atlas right now, by side, and 设置「简化单位动画」 (dev/battle-perf)
-        impostorUnits: (() => { let enemy = 0, ally = 0; for (const v of views.values()) if (v.imp) { if (v.isEnemy) enemy++; else ally++; } return { enemy, ally }; })(),
-        spriteAnim: settings.spriteAnim, impostorAtlas: { ...impostors.stats }, boardArt: !!tiles.atlas.art,
+        fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100, cpuMs: Math.round(cpuMs * 100) / 100, renderMs: Math.round(renderMs * 100) / 100, mode, units: views.size,
+        boardArt: !!tiles.atlas.art,
+        spineGpu: spineGpu ? spineGpu.stats() : null,
+        warm: { models: warmer.models.size, pending: warmer.pending() },   // (fork) render/warm.js
+        bake: bakeStats(),   // (fork) render/spinebake.js
         board3d: board3d ? { on: true, ...board3d.stats(), losses: recover.count } : { on: false, error: board3dError, recovering: !!recover.timer, losses: recover.count },
         pen: penViews.size, penHidden, prepField: prepXf.kind === 'bossPrep' ? prepXf.side : null, lod: loadLevel, culled: culledCount,
         ...fx.counts, officialFx: ofx.stats(), notes: noteLayer.stats(), spine: assets.spine?.stats ? assets.spine.stats() : null, renderT: interp.renderT, rate: interp.rate,
@@ -2573,12 +5076,21 @@ export async function createFieldView(host, options = {}) {
     /** (fork) Battle seconds per real second now (the playback rate; 1 outside a battle; 0 while held by setFrozen, the
      *  dev sandbox's pause): audio.js setBattleView. */
     timeScale() { return frozen ? 0 : ctx.timeScale(); },
+    /**
+     * (fork) Stereo pan (−1 left … +1 right) of a board coordinate `(x, y)` from the active 3D camera's listener position:
+     * audio.js setBattleView.
+     */
+    panAt(x, y) {
+      if (destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
+      return cam.audioPan(x, y, 0);
+    },
     /** Dev hooks (demo / tests). */
     debug: {
       app, get cam() { return cam; }, get board3d() { return board3d; }, tiles, views, penViews, get leader() { return leader; }, interp, fx, ofx, wiring, ctx, drag, get camKind() { return viewKind(camKind, camOpts); },
       promotions, landings, get replaying() { return !!replayTimer; },
       // picking (render/pick.js) at canvas px: the prep piece / battle view / pen view there, the ground tile under it
       pick: { pieceAt, mapCharAt, battleUnitAt, penUnitAt, groundTile },
+      inspect,
     },
   };
   // All teardown dependencies now exist. Aborting during either asset wait immediately releases

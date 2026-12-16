@@ -64,6 +64,8 @@ export const ICONS = {
   signal: { d: 'M2 17h3v4H2zm6-4h3v8H8zm6-4h3v12h-3zm6-4h3v16h-3z' },
   // 统计 (the stats page's entry): three columns on a baseline — apart from `signal`, the ping bars
   chart: { d: 'M4 12h4v7H4zm6-6h4v13h-4zm6 3h4v10h-4zM3 20h18v2H3z' },
+  // (fork) 房间规则 (ui/lobbyRules.js RulesButton): three sliders
+  sliders: { d:'M3 5h8v2H3zM12 3h3v6h-3zM16 5h5v2h-5zM3 11h3v2H3zM7 9h3v6H7zM11 11h10v2H11zM3 17h9v2H3zM13 15h3v6h-3zM17 17h4v2h-4z' },
   refresh: { d: 'M12 4a8 8 0 0 1 7.4 5H17v2h6V5h-2v2.3A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8zm0 16a8 8 0 0 1-7.4-5H7v-2H1v6h2v-2.3A10 10 0 0 0 22 12h-2a8 8 0 0 1-8 8z' },
   snow: { d: 'M11 2h2v4.2l2.3-2.3 1.4 1.4-3.7 3.7v2h2l3.7-3.7 1.4 1.4-2.3 2.3H22v2h-4.2l2.3 2.3-1.4 1.4-3.7-3.7h-2v2l3.7 3.7-1.4 1.4-2.3-2.3V22h-2v-4.2l-2.3 2.3-1.4-1.4 3.7-3.7v-2H9l-3.7 3.7-1.4-1.4L6.2 13H2v-2h4.2L3.9 8.7l1.4-1.4L9 11h2V9L7.3 5.3l1.4-1.4L11 6.2z' },
   chevronRight: { d: 'M8.6 5 7.2 6.4 12.8 12l-5.6 5.6L8.6 19l7-7z' },
@@ -415,10 +417,12 @@ const modalStack = []; // open modals, topmost last: only the topmost handles ke
 /**
  * Modal dialog (declarative). Esc / backdrop click call onClose.
  * @param {{ open: boolean, title?: any, micro?: string, tone?: string, onClose?: Function, actions?: any,
- *   width?: string, closeOnBackdrop?: boolean, class?: string, veilClass?: string, children?: any }} props
+ *   width?: string, closeOnBackdrop?: boolean, closeButton?: boolean, class?: string, veilClass?: string, children?: any }} props
+ * `closeButton` (default: a closable dialog without footer `actions`) draws an × in the top-right corner, so a dialog
+ * never relies on Esc or a click outside alone (GitHub #169: in browser fullscreen, Esc leaves fullscreen instead).
  * `veilClass` styles the backdrop itself (e.g. a dialog that dims the field without blurring it).
  */
-export function Modal({ open, title, micro, tone = 'mint', onClose, actions, width, closeOnBackdrop = true, class: cls, veilClass, children }) {
+export function Modal({ open, title, micro, tone = 'mint', onClose, actions, width, closeOnBackdrop = true, closeButton = !!onClose && !actions, class: cls, veilClass, children }) {
   const boxRef = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -470,9 +474,11 @@ export function Modal({ open, title, micro, tone = 'mint', onClose, actions, wid
   if (!open) return null;
   return html`<div class=${cx('modal', veilClass)} role="presentation"
       onMouseDown=${(e) => { if (closeOnBackdrop && e.target === e.currentTarget && onClose) onClose(); }}>
-    <div ref=${boxRef} class=${cx('modal__box', 'brackets', `modal__box--${tone}`, cls)} role="dialog" aria-modal="true" tabindex="-1"
+    <div ref=${boxRef} class=${cx('modal__box', 'brackets', `modal__box--${tone}`, closeButton && onClose && 'has-close', cls)} role="dialog" aria-modal="true" tabindex="-1"
          style=${width ? `width:${width}` : undefined}>
       <div class="modal__stripe" aria-hidden="true"></div>
+      ${closeButton && onClose ? html`<button type="button" class="modal__close" data-testid="modal-close" title=${t('关闭')} aria-label=${t('关闭')}
+        onClick=${() => closeRef.current?.()}><${Icon} name="close" /></button>` : null}
       ${title || micro ? html`<header class="modal__head">
         ${micro ? html`<${MicroLabel}>${micro}<//>` : null}
         ${title ? html`<h2 class="modal__title">${title}</h2>` : null}
@@ -658,15 +664,15 @@ export function placeTooltip(r, b, { placement = 'top', vw, vh, m = 8, bounds = 
 /**
  * Hover/focus tooltip around its children. Content renders in <TooltipLayer/> (fixed, viewport-clamped).
  * `aside`: a second section in the same clamped, scrollable box; stacked on narrow screens. `tipClass`: a class on the
- * tooltip box itself (`class` goes on the anchor around the children). Where it points (placeTooltip): by default the
+ * tooltip box itself (`class` goes on the anchor around the children; (fork) `style` too). Where it points (placeTooltip): by default the
  * whole anchor; `anchor` — a selector of the element inside it the box points at instead (a row's icon); `within` — a
  * selector of an ancestor whose box bounds it too (a dialog); `avoid(anchorEl)` — the elements it must not cover.
- * @param {{ text: any, aside?: any, placement?: 'top'|'bottom', delay?: number, block?: boolean, tap?: boolean, id?: string, class?: string, tipClass?: string,
+ * @param {{ text: any, aside?: any, placement?: 'top'|'bottom', delay?: number, block?: boolean, tap?: boolean, id?: string, class?: string, style?: string, tipClass?: string,
  *   anchor?: string, within?: string, avoid?: (el: Element) => Iterable<Element>, children?: any }} props
  */
 const TOUCH_TIP_MS = 450;
 
-export function Tooltip({ text, aside = null, placement = 'top', delay = 120, block = false, tap = false, id, class: cls, tipClass = null,
+export function Tooltip({ text, aside = null, placement = 'top', delay = 120, block = false, tap = false, id, class: cls, style = undefined, tipClass = null,
   anchor = null, within = null, avoid = null, children }) {
   const ref = useRef(null);
   const idRef = useRef(0);
@@ -746,7 +752,7 @@ export function Tooltip({ text, aside = null, placement = 'top', delay = 120, bl
     if (text == null || text === '') setTip(null);
     else setTip({ ...tipState, content: text, aside: asideRef.current });
   }, [text, aside]);
-  return html`<span ref=${ref} class=${cx('tt-anchor', block && 'tt-anchor--block', cls)}
+  return html`<span ref=${ref} class=${cx('tt-anchor', block && 'tt-anchor--block', cls)} style=${style}
       onMouseEnter=${onMouseEnter} onMouseLeave=${onLeave} onFocusIn=${onFocusIn} onFocusOut=${onLeave} onPointerDown=${onPointerDown}
       onPointerUp=${onPointerEnd} onPointerCancel=${onPointerEnd} onClick=${onClick} onContextMenu=${(e) => { if (Date.now() - touchAt.current < 900) e.preventDefault(); }}>
     ${children}

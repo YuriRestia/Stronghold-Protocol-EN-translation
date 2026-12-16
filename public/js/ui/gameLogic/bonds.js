@@ -3,7 +3,7 @@
 import { int, isObj } from './shared.js';
 import { diyPicks } from './diy.js';
 import { t } from '../../../../shared/i18n.js';
-import { grantedBondsByMorph } from '../../../../shared/plugins/rules.js';
+import { grantedBondsByMorph, morphBondOf } from '../../../../shared/plugins/rules.js';
 
 
 // ---- bonds -------------------------------------------------------------------------------------------
@@ -105,9 +105,10 @@ export function morphPairings(itemRecs, bondRecs, { off = null, carried = null, 
   /** bondId → family id → { id, name, tier, order, ids } */
   const groups = new Map();
   recs.forEach((r, order) => {
-    if (r.canGiveBond || typeof r.giveBondId !== 'string' || !r.giveBondId) return;
-    let g = groups.get(r.giveBondId);
-    if (!g) groups.set(r.giveBondId, (g = new Map()));
+    const bondId = morphBondOf(r); // (fork) its giveBondId, or the Damazti Isomorph+ pair (#134)
+    if (r.canGiveBond || !bondId) return;
+    let g = groups.get(bondId);
+    if (!g) groups.set(bondId, (g = new Map()));
     const fam = famOf(r);
     const e = g.get(fam);
     if (e) { e.ids.push(r.id); return; }
@@ -194,6 +195,9 @@ export function bondMembers(bond, priv, banned = [], getChess = () => null, getI
   /** base id → { on: on the board?, hand: in the hand?, items: the wearer's item ids } — operators of the player that join this bond through 变形同构体 */
   const granted = new Map();
   const grants = (p) => typeof bond?.bondId === 'string' && grantedBonds(p.items, getItem, mode).includes(bond.bondId);
+  /** base id → { on, hand, grantedBonds } — operators that join this bond permanently via Mod Z / V (Viviana V, Kal'tsit Esperanta Z) */
+  const perma = new Map();
+  const permaGrants = (p) => typeof bond?.bondId === 'string' && Array.isArray(p.grantedBonds) && p.grantedBonds.includes(bond.bondId);
   const recOf = (p) => (pieceRecord ? pieceRecord(p) : getChess(p.id));
   /** a composed 自选 record whose operator carries this bond */
   const diyOfBond = (rec) => isObj(rec) && typeof rec.diyFor === 'string' && Array.isArray(rec.bonds) && rec.bonds.includes(bond?.bondId);
@@ -226,13 +230,19 @@ export function bondMembers(bond, priv, banned = [], getChess = () => null, getI
     return { rec: isObj(normal) && normal.diyFor === rec.diyFor ? normal : rec, pick };
   };
   const grantOf = (p, on, hand) => ({ on, hand, items: itemIds(p), ...grantedDiy(p) });
-  const itemIds = (p) => p.items.map((it) => (typeof it === 'string' ? it : it?.id)).filter((x) => typeof x === 'string');
+  const permaOf = (p, on, hand) => ({ on, hand, grantedBonds: p.grantedBonds.filter((x) => typeof x === 'string'), ...grantedDiy(p) });
+  const itemIds = (p) => (Array.isArray(p.items) ? p.items : []).map((it) => (typeof it === 'string' ? it : it?.id)).filter((x) => typeof x === 'string');
   for (const p of Array.isArray(priv?.board) ? priv.board : []) {
     if (p?.kind !== 'chess') continue;
     const base = baseOf(p.id);
     onBoard.add(base); owned.add(base);
     if (diyOf(p, true, false)) continue;
-    if (!memberSet.has(base) && !granted.has(base) && grants(p)) granted.set(base, grantOf(p, true, false));
+    if (!memberSet.has(base) && permaGrants(p)) {
+      const prev = perma.get(base);
+      perma.set(base, prev ? { ...prev, on: true } : permaOf(p, true, false));
+      continue;
+    }
+    if (!memberSet.has(base) && !perma.has(base) && !granted.has(base) && grants(p)) granted.set(base, grantOf(p, true, false));
   }
   for (const [list, hand] of [[priv?.hand, true], [priv?.temp, false]]) {
     for (const p of Array.isArray(list) ? list : []) {
@@ -241,7 +251,13 @@ export function bondMembers(bond, priv, banned = [], getChess = () => null, getI
       owned.add(base);
       if (hand) inHand.add(base);
       if (diyOf(p, false, hand)) continue;
-      if (memberSet.has(base) || !grants(p)) continue;
+      if (!memberSet.has(base) && permaGrants(p)) {
+        const g = perma.get(base);
+        if (!g) perma.set(base, permaOf(p, false, hand));
+        else if (hand) g.hand = true;
+        continue;
+      }
+      if (memberSet.has(base) || perma.has(base) || !grants(p)) continue;
       const g = granted.get(base);
       if (!g) granted.set(base, grantOf(p, false, hand));
       else if (hand) g.hand = true;
@@ -259,7 +275,13 @@ export function bondMembers(bond, priv, banned = [], getChess = () => null, getI
     const c = getChess(id);
     return { id, tier: c?.tier ?? 0, name: c?.name ?? id, onBoard: onBoard.has(id), owned: owned.has(id), inHand: inHand.has(id), banned: bannedSet.has(id) };
   });
+  for (const [id, g] of perma) {
+    const c = g.rec || getChess(id);
+    rows.push({ id, tier: c?.tier ?? 0, name: c?.name ?? id, onBoard: g.on, owned: true, inHand: g.hand, banned: false, perma: true, grantedBonds: g.grantedBonds,
+      ...(g.rec ? { rec: g.rec } : {}), ...(g.pick ? { pick: g.pick } : {}) });
+  }
   for (const [id, g] of granted) {
+    if (perma.has(id)) continue;
     const c = g.rec || getChess(id);
     rows.push({ id, tier: c?.tier ?? 0, name: c?.name ?? id, onBoard: g.on, owned: true, inHand: g.hand, banned: false, granted: true, items: g.items,
       ...(g.rec ? { rec: g.rec } : {}), ...(g.pick ? { pick: g.pick } : {}) });

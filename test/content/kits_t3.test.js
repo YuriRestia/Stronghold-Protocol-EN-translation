@@ -248,12 +248,15 @@ test('3_07 见行者: 惊爆射击 pushes enemies forward + stun (wall / collisi
   const a = h.enemy('enemy_a'), c = h.enemy('enemy_c');
   fill(u);
   assert.ok(h.runUntil(() => u.skill.activations === 1, 5));
+  h.settle();
   assert.ok(a.x > 5.9, `pushed forward (${a.x})`);
   const stun = (x) => h.hooksOf('statusApplied').find((s) => s.target === x && s.status === 'stun');
   approx(stun(a).duration, bb['forcer_s_2[hit_directly].stun']);
   approx(stun(c).duration, bb['forcer_s_2[brush].stun'], 1e-6, 'collided enemy');
   done(h);
 
+  // 「撞到高台时晕眩时间延长」 is a highland collision (ON_COLLIDE_WITH_HIGHLAND): the field's edge on low ground stops the
+  // push but keeps the short stun (upstream round 109, its design §37.508)
   const w = makeBattle({
     defs: { enemies: { enemy_a: dummy('enemy_a', { mass: 1 }) } }, timeLimit: 30, hooks: ['statusApplied'],
     units: [{ chessId: id, row: 12, col: 9 }], enemies: [{ key: 'enemy_a', pos: [12, 10] }],
@@ -262,8 +265,21 @@ test('3_07 见行者: 惊爆射击 pushes enemies forward + stun (wall / collisi
   w.step();
   fill(v);
   assert.ok(w.runUntil(() => v.skill.activations === 1, 5));
-  approx(w.hooksOf('statusApplied').find((s) => s.status === 'stun').duration, bb.stun, 1e-6, 'slammed into the edge');
+  assert.ok(w.enemy('enemy_a').x < 10.6, 'the edge stopped it');
+  approx(w.hooksOf('statusApplied').find((s) => s.status === 'stun').duration, bb['forcer_s_2[hit_directly].stun'], 1e-6, 'edge on low ground: no 高台');
   done(w);
+  const hw = makeBattle({
+    defs: { enemies: { enemy_a: dummy('enemy_a', { mass: 1 }) } }, timeLimit: 30, hooks: ['statusApplied'],
+    flat: { rows: { 10: '##hrrrhrrrfrrrrrrrf##' } }, // a high tile (h) on [10, 6]
+    units: [{ chessId: id, row: 10, col: 4 }], enemies: [{ key: 'enemy_a', pos: [10, 5] }],
+  });
+  const hv = hw.unit(id);
+  hw.step();
+  fill(hv);
+  assert.ok(hw.runUntil(() => hv.skill.activations === 1, 5));
+  assert.ok(hw.enemy('enemy_a').x < 5.6, 'the high tile stopped it');
+  approx(hw.hooksOf('statusApplied').find((s) => s.status === 'stun').duration, bb.stun, 1e-6, 'slammed into a 高台');
+  done(hw);
 
   const k = makeBattle({
     defs: { enemies: { enemy_heavy: dummy('enemy_heavy', { mass: t0.value, def: 300 }), enemy_light: dummy('enemy_light', { mass: t0.value - 1, def: 300 }) } },
@@ -972,6 +988,7 @@ test('3_07 见行者: 惊爆射击 fires on an enemy inside the skill range only
   assert.equal(h.b.enemiesInKeys(u.baseRangeKeys, u, u.profile).length, 0, 'outside her attack range');
   fill(u);
   assert.ok(h.runUntil(() => u.skill.activations === 1, 2), 'skill range (3 tiles ahead) triggers it');
+  h.settle();
   assert.ok(e.x > 6.9, `pushed (${e.x})`);
   approx(h.hooksOf('statusApplied').find((s) => s.target === e && s.status === 'stun').duration, bb['forcer_s_2[hit_directly].stun']);
   done(h);

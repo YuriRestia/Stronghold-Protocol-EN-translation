@@ -85,8 +85,11 @@ test('registry: unique ids, one default with dir \'\', OS-safe unique dirs, msgi
 test('profiles: the default is today\'s build; pins pick a commit per file group', async () => {
   const { profile: def } = await loadProfile(DEFAULT_VERSION);
   // pinned since master's activity_table lost the 盟约 season (CN 2.7.91, DESIGN §37.91)
-  assert.deepEqual(Object.keys(def.pins), ['default', 'character']);
-  assert.equal(pinnedShaOf(def, 'excel/character_table.json'), '08ba2aea0e8dba88eff0ec0d2c87e24b4db626f8');
+  // (fork, 2026-12-12) + `terms`: build-data's keyword source for 噩梦 (ba.nightmare), no file group of its own
+  assert.deepEqual(Object.keys(def.pins), ['default', 'character', 'terms']);
+  // (fork, 2026-12-12) the operator tables at CN 2.8.01 for 莫菲丝 (before: 08ba2aea, CN 2.7.91)
+  assert.equal(pinnedShaOf(def, 'excel/character_table.json'), '9a71210244df6a1db918b9637a43418c4727a5fd');
+  assert.equal(pinnedShaOf(def, 'excel/gamedata_const.json'), '17759cc8cdf37388414145d16262a3a06f3ab25e', 'the terms pin redirects no file');
   assert.equal(pinnedShaOf(def, 'levels/activities/act2autochess/level_act2autochess_01.json'), '17759cc8cdf37388414145d16262a3a06f3ab25e');
   assert.deepEqual(def.adapters, []);
   assert.equal(def.tables, 'default');
@@ -313,7 +316,9 @@ test('data/versions/act2autochess-v2_1: the same-id records that differ from tod
   // 悬赏·折射II's 卫队 / 卫士 (04-14)
   assert.deepEqual(changed('effects'), ['aceffect_band_27', 'aceffect_band_39', 'bondeffect_egir', 'bondeffect_invest', 'bondeffect_mira',
     'bondeffect_visi', 'eff_acarm048', 'eff_acarm074', 'eff_acgarm048', 'eff_acgarm074', 'enemyeffect_15_7']);
-  // 圆仔 NORMAL and 节日气球 uncounted (level_autochess_enemy_data, 04-14); the rest term markup or an ability's format only
+  // 圆仔 NORMAL and 节日气球 uncounted (level_autochess_enemy_data, 04-14); the rest term markup or an ability's format only.
+  // (fork) 黑天鹅 (enemy_1525_blkswb) is no longer listed: since the versions were rebuilt (2026-12-12) her record carries
+  // the same level1 stats as today's (tools/build-data.mjs LEVEL1_ENEMY_KEYS, #17), which the rebuild test above requires
   assert.deepEqual(changed('enemies'), ['enemy_10028_vtswd', 'enemy_10029_vtshld', 'enemy_10030_vtwand', 'enemy_10034_cnvsax', 'enemy_10040_cnvbln',
     'enemy_10144_xdelk_2', 'enemy_2008_flking', 'enemy_2085_skzjxd', 'enemy_2085_skzjxd_2', 'enemy_9011_acrefr']);
   // h07_05's patrol loop (04-14)
@@ -337,8 +342,9 @@ test('data/versions/act2autochess-v2_1: the same-id records that differ from tod
   // set predates them. Since 2026-11-10 today's skills carry the live client's official triggers (the default profile's
   // skillTriggers) while V2_1 keeps its own table's: the triggers are left out here (the V2_1 set itself is unchanged —
   // the byte-for-byte rebuild test above). (fork) Today's skills also carry their begin clip (`beginAnim`, build-data
-  // operatorBeginAnims: the default version only — the skill starts when it ends), left out the same way
-  const noRange = (sk) => (sk && typeof sk === 'object' ? { ...sk, activeRange: undefined, activeExtend: undefined, trigger: undefined, beginAnim: undefined } : sk);
+  // operatorBeginAnims: the default version only — the skill starts when it ends), left out the same way, and their mode's
+  // attack clip (`attackAnim`, build-data operatorSkillAttackAnims: the default version only)
+  const noRange = (sk) => (sk && typeof sk === 'object' ? { ...sk, activeRange: undefined, activeExtend: undefined, trigger: undefined, beginAnim: undefined, attackAnim: undefined } : sk);
   assert.deepEqual(changed('chess', (c) => [noRange(c.skill), (c.skills || []).map(noRange), c.talents, c.talentsBase]), ['chess_char_3_06_a', 'chess_char_3_06_b',
     'chess_char_3_18_a', 'chess_char_3_18_b', 'chess_char_4_10_a', 'chess_char_4_10_b', 'chess_char_5_05_a', 'chess_char_5_05_b',
     'chess_char_6_02_a', 'chess_char_6_02_b', 'chess_char_6_08_a', 'chess_char_6_08_b']);
@@ -362,8 +368,8 @@ test('data/versions/act2autochess-v2_1: the same-id records that differ from tod
   // 银灰, 空弦, 卡涅利安 and 伺夜 are V2_1-only 自选 picks (pending: the kitted gate drops them); 焰狐龙梓兰 and 结城理 are not
   // excluded yet
   const minus = (a, b) => a.filter((c) => !b.includes(c)).sort();
-  // (fork) + 丰川祥子 (char_4182_oblvns), dev-0.2's 自选 pick
-  const later = ['char_1015_aglna2', 'char_1051_headb2', 'char_1052_kalts2', 'char_4182_oblvns', 'char_4226_veen', 'char_4228_closur', 'char_4229_aphris',
+  // (fork) + 丰川祥子 (char_4182_oblvns), dev-0.2's 自选 pick; + 莫菲丝 (char_4152_morphs, CN 2.8.01)
+  const later = ['char_1015_aglna2', 'char_1051_headb2', 'char_1052_kalts2', 'char_4152_morphs', 'char_4182_oblvns', 'char_4226_veen', 'char_4228_closur', 'char_4229_aphris',
     'char_4230_mcnist', 'char_4231_clemnt', 'char_4235_thumpy', 'char_4244_tocka', 'char_4246_dminon', 'char_4247_oxi'];
   const own = ['char_172_svrash', 'char_332_archet', 'char_426_billro', 'char_427_vigil'];
   assert.deepEqual([minus(Object.keys(today.diy.operators), Object.keys(v21b.diy.operators)), minus(Object.keys(v21b.diy.operators), Object.keys(today.diy.operators))], [later, own]);

@@ -38,7 +38,7 @@
 import { spawnSync, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { newGenId, PREPARED_MAX_AGE_MS } from './generations.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { GEN_ID_RE } from '../shared/gen.js';
 import { newsProblems } from '../shared/news.js';
 import { sudoRunners } from './ssh-sudo.mjs';
@@ -323,7 +323,8 @@ export function main(argv, { runnersFor = (hosts) => sudoRunners(hosts), store =
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// realpath: node runs the real file, also when the folder is reached through a link (on a Mac, /tmp and /var are links)
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) {
     console.error(`\n[deploy] stopped: ${e.message || e}`);
     console.error('A server that was not switched keeps its old generation. Fix the cause and run the same command again.');

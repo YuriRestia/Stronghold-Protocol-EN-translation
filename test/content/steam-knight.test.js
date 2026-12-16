@@ -176,7 +176,7 @@ test('the boost hit pushes a survivor by the force rule: a heavy enemy less, no 
     h.runUntil(() => k.mem.sk.phase === 'dash', 20);
     const x0 = e.x;
     h.runUntil(() => k.mem.sk.phase === 'blow', 5);
-    h.run(0.1);
+    h.run(1.5);
     assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
     return e.x - x0;
   };
@@ -295,7 +295,7 @@ test('the Pile Driver pushes what it hits by its own force, and not without one'
     k.mem.sk.zanReady = true;
     h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
     const x0 = e.x;
-    h.run(0.15);
+    h.run(1.5);
     assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
     return e.x - x0;
   };
@@ -1539,7 +1539,7 @@ function pileOn(dx, { at = null, panel = {} } = {}) {
   k.mem.sk.zanReady = true;
   h.runUntil(() => k.mem.sk.phase === 'zanBlow' && k.mem.sk.zanHit, 25);
   const x0 = e.x, hp0 = e.hp;
-  h.run(0.2);
+  h.run(1.5);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
   return { k, e, x0, hit: hp0 - e.hp, walls: skFx(h, 'wallHit').length };
 }

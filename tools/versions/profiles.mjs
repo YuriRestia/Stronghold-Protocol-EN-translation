@@ -12,6 +12,8 @@
 //             where the version's trait text names others (omitted = the default's)
 //   diyExcludedTeams  (fork) collab teams left out of this version's 自选 owned pool on top of tools/build-data.mjs
 //             DIY_EXCLUDED_TEAMS (omitted = only those)
+//   excludeModules  (fork) module ids (uniequip_…) a newer `character` pin brings that this version does not offer:
+//             removed from every operator's module list at load (omitted = none)
 //   config    hiddenCore thresholds; `rules` the rule switches a non-default build writes into config.version =
 //             { id, family, rules } ({} = the default's rules)
 //   skillTriggers  optional: a file of tools/versions/ holding an official skillTriggerDataList / skillRangeDict that

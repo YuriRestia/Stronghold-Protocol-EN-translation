@@ -325,7 +325,22 @@ export function buildDiagnostics(input) {
       b.done ? 'done' : b.loading ? 'loading' : 'running', b.paused ? 'paused' : null, Number.isFinite(b.speed) ? `${b.speed}x` : null)}`);
   }
   if (settings) {
-    lines.push(`settings: ${join(`quality ${settings.quality}`, settings.damageNumbers ? 'damage numbers' : null, settings.officialDamageNumbers ? 'official damage numbers' : null, settings.ammoEnergyCount ? 'ammo and energy counts' : null, settings.bondTimers ? 'bond timers' : null, settings.officialFx && settings.officialFx !== 'auto' ? `official fx ${settings.officialFx}` : null, settings.spriteAnim && settings.spriteAnim !== 'auto' ? `sprite animation ${settings.spriteAnim}` : null,settings.muted ? 'muted' : null, settings.prepDeployFold === false ? 'deploy fold off' : null)}`);
+    const fpsPart = settings.fpsCap === 0
+      ? 'fps uncapped'
+      : Number.isFinite(settings.fpsCap) && settings.fpsCap !== 60
+        ? `fps ${settings.fpsCap}`
+        : null;
+    lines.push(`settings: ${join(
+      `quality ${settings.quality}`,
+      fpsPart,
+      settings.damageNumbers ? 'damage numbers' : null,
+      settings.officialDamageNumbers ? 'official damage numbers' : null,
+      settings.ammoEnergyCount ? 'ammo and energy counts' : null,
+      settings.bondTimers ? 'bond timers' : null,
+      settings.officialFx && settings.officialFx !== 'auto' ? `official fx ${settings.officialFx}` : null,
+      settings.muted ? 'muted' : null,
+      settings.prepDeployFold === false ? 'deploy fold off' : null,
+    )}`);
   }
   const tl = trafficLine(trafficTotals);
   if (tl) lines.push(`traffic: ${tl}`);

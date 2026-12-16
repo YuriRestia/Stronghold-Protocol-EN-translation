@@ -240,8 +240,9 @@ test('寒芒克洛丝 S2: 2-shot, 4-shot after 40 hits; 中的 crits ×1.5 + 0.2
   const n0 = dmgBy(h, u).length;
   h.runUntil(() => !u.skill.active, 40);
   const hits = dmgBy(h, u).slice(n0);
+  // per attack (fork: a 2-shot's second shot lands at its clip's second event, ai.js allyCastClip — not the same tick)
   const groups = new Map();
-  for (const c of hits) groups.set(c.t, (groups.get(c.t) ?? 0) + 1);
+  for (const c of hits) groups.set(c.dmg.attackId, (groups.get(c.dmg.attackId) ?? 0) + 1);
   const sizes = [...groups.values()];
   assert.equal(sizes[0], 2, 'double shot');
   assert.ok(sizes.includes(4), 'quad shot after 40 hits');
@@ -454,6 +455,7 @@ test('歌蕾蒂娅 S3: binds the farthest target, tornado pulses 85 % ATK arts e
   approx(far.findBuff(`glady:slow:${u.id}`).mods.moveMul, 1 + bb.move_speed, 1e-9);
   const x0 = far.x;
   h.runUntil(() => !u.skill.active, 20);
+  h.settle();   // the final pull's slide
   const pulses = dmgBy(h, u, (c) => c.dmg?.tags?.includes('tornado') && c.target === far);
   assert.equal(pulses.length, Math.floor(D(id).skill.duration / bb.interval + 1e-9), 'one pulse every 1.5 s');
   approx(pulses[0].amount, u.s.atk * bb.atk_scale, 1e-6);
@@ -601,13 +603,18 @@ test('同名效果取最高: two 灵知 never compound 坚冰, two 莱恩哈特 
   assert.equal(both.length, 2, 'two 灵知 on the board');
   const e = g.spawn('enemy_dummy', { pos: [10, 4] });
   let seen = 0;
+  let frozenSince = null;
   for (let i = 0; i < 120; i++) { // 4 s: chilled / frozen by both
     g.step();
+    frozenSince = e.s.flags.freeze ? (frozenSince ?? g.b.time) : null;
     const fr = e.buffs.filter((b) => String(b.key).startsWith('gnosis:fragile'));
     assert.ok(fr.length <= 1, `one 坚冰 instance (${fr.map((b) => b.key)})`);
     if (!fr.length) continue;
     seen++;
-    const want = e.s.flags.freeze ? t0.damage_scale_freeze : t0.damage_scale_cold;
+    // the talent re-reads the enemy every 0.1 s (kit whileDeployed): a freeze landing between two reads keeps the cold
+    // level until the next one (fork: since the strike-to-hit tick, a bolt's freeze can fall between them)
+    const fresh = frozenSince != null && g.b.time - frozenSince < 0.1 + 1e-9;
+    const want = e.s.flags.freeze && !fresh ? t0.damage_scale_freeze : t0.damage_scale_cold;
     approx(e.s.dmgTakenMul, fr[0].mods.dmgTakenMul, 1e-9, 'the only damage-taken modifier');
     assert.ok(e.s.dmgTakenMul <= t0.damage_scale_freeze + 1e-9 && fr[0].mods.dmgTakenMul >= want - 1e-9, `never ${t0.damage_scale_cold}² / ${t0.damage_scale_freeze}² (${e.s.dmgTakenMul})`);
   }
@@ -1238,6 +1245,7 @@ test('elite (精锐) kits read the Lv7 blackboard: skill magnitudes differ from 
       const x0 = side.x, y0 = side.y;
       castNow(u, 'test', { free: true });
       h.run(D(id).skill.bb.interval + 0.1);
+      h.settle();   // the pull's slide
       return Math.hypot(side.x - x0, side.y - y0);
     };
     approx(pulled('chess_char_4_12_b'), Math.SQRT2 - 0.05, 0.02);

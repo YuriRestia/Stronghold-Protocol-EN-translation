@@ -182,6 +182,7 @@ node scripts/maintenance.mjs --status            # 正在进行的对局、房�
 node scripts/maintenance.mjs --in 15             # 所有玩家屏幕顶部出现倒计时「服务器将在 14:59 后维护」
 node scripts/maintenance.mjs --at 21:30          # 或者指定时刻（本机时间；已过则为明天）
 node scripts/maintenance.mjs --close             # 从现在起不能开始新的模拟，正在进行的对局照常打完（--open 撤销）
+# 已关闭期间：在选择界面（确认信息、选策略、机变、休整期）连续120秒没有任何操作的玩家会被移出本局；所有玩家都连续150秒没有操作的对局会被直接结束（lobby 选项 afkKickMs / afkEndMs，0 为关闭；GitHub #193）
 node scripts/maintenance.mjs --stop-when-idle    # 没有进行中的对局时自动停止服务器，只生效一次（--keep-running 撤销）
 node scripts/maintenance.mjs --back-in 20        # 告诉玩家的预计停机时间（或 --back-at 21:45）
 node scripts/maintenance.mjs --message "更新 0.2.3"   # 在玩家的提示条里加一行文字（--message "" 删除）
@@ -354,9 +355,19 @@ https / wss 说明：页面通过 https 打开时客户端自动连接 `wss://�
 - 页面和服务器必须是同一版本，所以每台服务器要用相同的代号和提交部署。在自己的电脑上运行 `node scripts/deploy-regions.mjs deploy --hosts 主服务器,其他服务器:no-art`：先在所有服务器上准备新的一代，全部成功后再切换。任何一台准备失败，玩家都不受影响。`:no-art` 表示这台服务器不下载美术素材。想先在真实服务器上私下测试，可以分两步：`prepare --hosts …` 在所有服务器上启动新的一代但不把任何人送过去，并打印它的代号和测试地址（`https://主域名/_build/<代号>/`，以及每台其他服务器的 `?region=<编号>`）；`activate <代号> --hosts …` 再切换所有服务器，只要有一台没准备好就拒绝，一台也不切换。准备好却 4 小时内没有激活的一代会被停掉。服务器之间的连接（合计在线人数、跨服务器匹配）在激活之后才开始。
 - 不要在其中一台上单独运行 `generations.mjs deploy` 或 `rollback`：新的一代只存在于这台服务器，来自它的页面就连不上另一台。`generations.mjs status` 和 `deploy` 发现这种情况时会给出警告；再用 `deploy-regions.mjs` 部署一次即可恢复。
 - 公告也要发到每台服务器：`node scripts/deploy-regions.mjs announce --hosts … --minutes 5 "…"`。
-- （分支）一条命令完成发布在电脑上的全部步骤，在 `dev-0.2` 的项目目录里运行 `node scripts/release.mjs`：合并更新日志片段，并据此起草实时更新公告（在记事本里修改），推送 `dev-0.2`，等待 GitHub 检查通过（`--skip-ci` 或回答 y 可以照样发布），只上传美术服务器缺少的素材并确认版本列出的文件一个不缺，然后在所有服务器上 `prepare`，打印 `activate` 命令，以及紧接着要运行的 `news` 命令（实时公告对所有代都生效，所以要等切换之后）。它从不激活。`--dry-run` 只做读取（服务器状态、素材列表、CI），什么都不改。sudo 需要密码的服务器：只需输入一次，加密保存，只有你的 Windows 用户能解开（DPAPI），`--forget-sudo` 删除它。`node scripts/deploy-regions.mjs`（status、prepare、activate、deploy、announce、news）使用同一个已保存的密码，也接受 `--forget-sudo`。
+- （分支）一条命令完成发布在电脑上的全部步骤，在 `dev-0.2` 的项目目录里运行 `node scripts/release.mjs`：合并更新日志片段，并据此起草实时更新公告（在记事本里修改；Linux 和 macOS 用 `$VISUAL` 或 `$EDITOR`，都没有则用 nano 或 vi），推送 `dev-0.2`，检查 GitHub CI（版本正是某个 `staging` 提交的代码时，由该提交的全量 CI 运行决定——每次推送 `staging` 都会启动它：通过则不等 `dev-0.2` 的运行直接继续，运行中则等待，失败或没有运行在第 0 步就停止；含其他改动的版本仍等待 `dev-0.2` 的运行，回答 y 可以照样发布；`--skip-ci` 跳过检查，并说明代码未经测试），只上传美术服务器缺少的素材并确认版本列出的文件一个不缺，然后在所有服务器上 `prepare`，打印 `activate` 命令，以及紧接着要运行的 `news` 命令（实时公告对所有代都生效，所以要等切换之后）。它从不激活。`--dry-run` 只做读取（服务器状态、素材列表、CI），什么都不改。sudo 需要密码的服务器：只需输入一次，加密保存，只有你的 Windows 用户能解开（DPAPI）；在 Mac 上保存在登录钥匙串里。`--forget-sudo` 删除它。在 Linux 上不保存，每次运行都会询问。`node scripts/deploy-regions.mjs`（status、prepare、activate、deploy、announce、news）使用同一个已保存的密码，也接受 `--forget-sudo`。
 - 服务器之间走带签名的 HTTPS，不需要改防火墙。连接断开时，各服务器只在本地匹配，用密钥加入同盟不受影响。
 - 第一台服务器停机时，新访客无法打开页面；已打开的页面和其他服务器上的对局不受影响。
+
+#### （分支）直连的游戏连接，以及有密码保护的页面
+
+| 变量 | 示例 | 含义 |
+|---|---|---|
+| `SP_REGION_SOCKETS` | `sg=sg.example.com` | 每个区域可以有第二个主机名，直接（只走 DNS）连到它的服务器，而页面和美术素材仍经由 CDN 提供。浏览器在那里打开游戏连接和延迟测试；连不上它的浏览器改用该区域的主机（并每 10 分钟再试一次直连主机）。每台服务器上写同样的内容。 |
+| `SP_SOCKET_PASS_SECRET` | 32 个字符以上 | 用于有密码保护的页面（私人测试服务器）：其他服务器的主机和直连主机无法要求输入密码，所以只接受带通行证的游戏连接，通行证由页面从 `/healthz` 取得（有效 30 分钟，每分钟更新）。每台服务器上相同；不要放进 git，也不要放在所有人可读的文件里。 |
+
+- 需要通行证的主机，其反向代理只转发 `/ws`、`/_build/<代>/_/ws` 和 `/_peer/`，并给转发的请求加上请求头 `X-SP-Socket-Gate: 1`（Caddy：`header_up X-SP-Socket-Gate 1`），其余请求自己回答 404。服务器对这样的请求只当作游戏连接（通行证有效时）或服务器之间的连接（由 `SP_PEER_SECRET` 签名）接受；没有设置 `SP_SOCKET_PASS_SECRET` 时，游戏连接一律拒绝。页面自己的主机保留密码，只有 `/_peer/` 除外（直连主机连不上时，服务器之间的连接会发到那里）。
+- 通行证只让持有者在过期前打开游戏连接，别无他用。在每台服务器上更换密钥并重启，即可让所有通行证作废。
 
 ## 3. Docker
 
@@ -462,7 +473,7 @@ volumes:
 
 **没有客户端的服务器**想要上表中的官方素材，最简单的是运行 `npm run assets:release-local`（见下面「也可以用脚本代替手动复制」）。手动的话：从**同一版本**的完整包（[Releases](https://github.com/sganggs/Stronghold-Protocol/releases)）里，把 `public/assets/local/` 文件夹和 `data/local-assets.json`（还有官方战斗特效的清单 `data/local-fx.json`）复制到服务器项目目录下的相同位置。服务器每次请求都会重新读取这两处，不必重启，玩家刷新页面即可。一定要用与服务器代码相同版本的完整包：各版本提取的内容和清单可能不同（例如灼热 / 炽焰源石虫的模型是 0.1.0 之后才加入的，召唤物模型是 0.2.0 加入的），混用其他版本的文件会缺图或用错图。复制后 `node tools/doctor.mjs` 会显示本地素材的条目数和「3D 棋盘可用」。分组或官方特效清单和这一版对不上时，它会提示已有多少、这一版期望多少。
 
-**也可以用脚本代替手动复制**（Linux、macOS、Windows 都行，只需要 Node）：`npm run assets:release-local`（`node tools/fetch-release-local.mjs`）用 HTTP 范围请求只读取完整包的文件目录和这两部分（约 800 MB 的包里大约 200 MB），不用手动解压。默认取与本目录 `package.json` 版本相同的发布（`--tag v0.3.1` 指定其他版本，`--latest` 取最新），逐个文件校验 CRC，中断后再运行会接着下载；原有的 `public/assets/local/` 和 `data/local-assets.json` 会移到 `.cache/release-local/previous-<时间>/`，不会删除。本目录的其他内容（代码、数据、其他素材、本地改动）都不动。`--dry-run` 只列出将要下载的内容。
+**也可以用脚本代替手动复制**（Linux、macOS、Windows 都行，只需要 Node）：`npm run assets:release-local`（`node tools/fetch-release-local.mjs`）用 HTTP 范围请求只读取完整包的文件目录和这两部分（约 800 MB 的包里大约 200 MB），不用手动解压。默认取与本目录 `package.json` 版本相同的发布（`--tag v0.3.1` 指定其他版本，`--latest` 取最新），逐个文件校验 CRC，中断后再运行会接着下载；原有的 `public/assets/local/` 和 `data/local-*.json` 会移到 `.cache/release-local/previous-<时间>/`，不会删除（0.3.0 起也包括 `data/local-fx.json`：服务器提供的官方战斗特效清单）。本目录的其他内容（代码、数据、其他素材、本地改动）都不动。`--dry-run` 只列出将要下载的内容。
 
 **分组对不上这一版提取器的**：`node tools/setup.mjs` 对照当前提取器会写出的分组（`tools/local-extract/extract.py --print-jobs` 里的 `expectedGroups`，不需要客户端）。少了分组，或清单写的条目数和分组里列出的不一致，会提示已有多少个分组、多少项，这一版期望多少个分组。缺的不是战场场景时，请用 `node tools/setup.mjs --local` 重新提取。缺的分组如果全是 `scene/`（某个战场，或共用贴图 `scene/tex`），有客户端时改为 `node tools/setup.mjs --scenes`，没有客户端时改为从同一版本的完整包复制 `public/assets/local` 和 `data/local-assets.json`：`--local` 不会下载战场场景。召唤物模型是 0.2.0 新增的提取项（`spine/token/<id>`）；只想补这一项也可以在提取用的 Python 环境里运行 `tools/local-extract/extract.py --only spine/token`（新文件写入 `public/assets/local/spine/token/`，清单里其他条目保持不变）。官方特效清单 `data/local-fx.json` 是另一步，用项目里的 `.venv-extract/bin/python`（Windows 是 `.venv-extract\Scripts\python.exe`）运行 `tools/local-extract/extract.py --only fx --fx-set used`：没有它只记一行「未提取」，不把本地美术算成失败；有了但分组、条目数或版本不对会单独警告。
 
@@ -691,3 +702,54 @@ Node 22 的 `--permission` **不限制网络**（TCP/UDP/DNS/监听均可能可�
 - 房间要等它被真正从大厅移除（`disposeRoom`）才归还配额，玩家掉线不算：大厅断线宽限（`lobbyGraceMs`）和对局中的会话重连窗口是两只独立的时钟。
   前者管理未开局房间中的断线成员，后者管理对局重连；不能用其中一个期限推断另一个期限或整个房间的销毁时间。
   排查「明明没人了还开不出房」时，先看房间是否仍存在、是否正在等待断线成员。
+
+## 13. 对局记录（可选，本分叉）
+
+服务器可以为每场结束的对局保存一份匿名记录，用于统计：各难度、各大厅规则和各策略下玩家与 AI 的胜率，SPA-CC 的
+Risk 难度曲线，玩家在休整期怎么花钱等。**默认关闭**：不设置就不记录、不写任何文件。
+
+开启：环境变量 `SP_RECORDS`，例如 `SP_RECORDS=on npm start`。Windows 后台服务（§1.4）：在 `scripts\service.env.cmd` 里加一行 `set "SP_RECORDS=on"`（重新运行安装脚本会重写这个文件）；systemd：加一行 `Environment=SP_RECORDS=on`。
+
+| `SP_RECORDS` | 记录 |
+|---|---|
+| 不设置、空、`0`、`off`、`false`、`no` | 关闭 |
+| `1`、`on`、`true`、`yes` | 写到安装目录的 `logs/records/`（和整个 `logs/` 一样不进 git） |
+| 其他值 | 写到这个文件夹（相对路径以安装目录为准） |
+
+开启后服务器日志在启动时显示 `[records] match records on: <文件夹>`。每场结束的对局写一个文件
+`<文件夹>/<YYYY-MM-DD>/<随机 id>.json.gz`（gzip 压缩的 JSON，单人约 10 KB，4 人合作约 30–35 KB）。文件和文件夹的时间都设为当天 0 点（UTC），打包后也看不出对局的具体时刻。测试房间从不记录。
+这些文件的任意子集都是有效的数据集：想分享数据时，把某一天（或几天）的文件夹打包发出即可。
+
+**磁盘用量上限**：`SP_RECORDS_MAX_MB`（默认 `100`）。每次写入对局记录后，以及服务器每次启动时，都会删除最旧的
+记录——先删整天的文件夹，再在剩下最旧的那一天里按文件逐个删——直到文件夹用量回到上限以内；调低这个值要重启服务器才生效。
+这只在服务器进程运行期间执行，不是单独的后台任务。
+
+**记录包含**：程序版本和日期；模式、难度、大厅规则、插件房间的内容哈希、种子；每个席位（`s0`–`s3`）：玩家还是 AI、
+策略、通过的回合数、称号和结算统计；结果；每个改变游戏状态的操作（按顺序，不含时间：购买、出售、刷新、升级、移动、
+装备、战术装置、奖励、轮选、AI 托管开关；由 AI 代为执行的操作会标出），每次商店刷新出的内容，每个获得的干员或装备；
+每回合一行（生命值、商店等级、资金、阵容、盟约、层数）；以及每场战斗的 BattleSpec 和结果摘要；每一回合都有一行，包括对局结束的那一回合，以及进入隐秘核心之前打赢的最终决战。战斗是确定性的，
+所以可以从 spec 重放。
+
+**记录从不包含**：玩家名字或 id、房间号、IP 地址、令牌、浏览器或设备信息、具体时刻（只有日期）、表情或聊天、
+「问题反馈」的文本。席位只有 `s0`–`s3` 和玩家 / AI 之分：无法把同一个玩家的多场对局联系起来。
+
+查看：`node tools/records.mjs [文件夹…]`（默认 `logs/records`）输出表格（按模式和难度的对局数、玩家与 AI 席位、
+按大厅规则、按 Risk、按策略、玩家每回合的休整期操作）；在第一场战斗前就结束的对局（所有人在简报或轮选时离开）单独计数，不计入表格。`--json` 以 JSON 输出同样的数字；`--verify` 用当前代码从
+spec 重放每场记录的普通战斗，检查结果是否与记录一致：当前版本的记录不一致即报错；其他版本的记录也会重放，但版本之间可能有玩法改动，所以它们的不一致单独列为“可能”，不算失败。
+
+**管理面板**（fork，GitHub #249）：`/admin/` 的网页，不用 ssh 就能下载和删除记录。默认关闭——设置 `SP_ADMIN_TOKENS`
+为逗号分隔的 `名字:令牌` 开启，例如 `SP_ADMIN_TOKENS=fish:<30 位以上随机字符>,yuri:<30 位以上随机字符>`；每个令牌至少
+20 个字符，否则服务器直接拒绝启动面板（在启动时就报错），不会悄悄接受一个太弱的令牌。打开 `/admin/`，用其中一个
+名字和对应令牌登录——密码管理器能像保存任何登录表单一样保存这一对，令牌输入框在屏幕上始终是遮盖显示。
+
+- `SP_ADMIN=off` 会关闭面板，不管 `SP_ADMIN_TOKENS` 设没设——这是独立的总开关，不确定面板是否该上线时用它，不会丢掉
+  已经生成好的令牌。不设置 `SP_ADMIN_TOKENS` 效果一样（整条路径 404，和插件工作台 `SP_STUDIO=off` 时一样），只是
+  以后重新打开时没有令牌可以直接恢复。
+- 所有到 `/admin/` 的请求都必须是 HTTPS，或者来自局域网——公网上的普通 HTTP 请求会直接拿到 403，登录令牌和它发出的
+  session cookie 都没有机会以明文泄露。
+- 面板上有一张按天统计磁盘用量（或对局数）的图表；在图表上拖动选中一段日期范围，再「下载选中」（或「下载全部」/
+  「下载最近 7 天」），拿到正好是那几天的 zip。
+- 「删除刚下载的记录」只删掉那次下载实际包含的文件——绝不是一键清空，而且只认发起那次下载的管理员会话。
+- 每次登录、下载、删除都会写进服务器日志，带着管理员的名字。
+
+**服务器标识切换**（`SP_SERVER_BRAND`）：同一套代码可按部署环境切换「关于本服务器」与问题反馈预填版本号中的站点标识，默认 `yuri`（显示当前版本号、指向 `YuriRestia/Stronghold-Protocol-EN-translation`）；设为 `SP_SERVER_BRAND=fish` 时在版本行与反馈预填中加入 `Fish Edition` 并切换为 Fish 的服务器说明。修改该变量后重启服务器（或运行 `node scripts/server-info.mjs`）写入 `public/server-info.json` 即生效。

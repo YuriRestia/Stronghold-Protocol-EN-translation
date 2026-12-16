@@ -1,7 +1,9 @@
 // server/crossMatch.js — (fork) matchmaking across regions (DESIGN §90.2). Each server matches its own searches first; one
 // that has waited `crossAfterMs` also enters this pass, on the arbiter (server/regions.js), with the other regions' waiters
-// reported over server/peerLink.js. A cross-region plan is always an exact fill to MAX_SEATS: nobody is ever moved into a
-// room that does not start at once, and nobody moves twice. Partial merges stay local.
+// reported over server/peerLink.js. A 4-seat plan is always an exact fill: nobody is ever moved into a 4-seat room that
+// does not start at once. (fork, 2026-12-12, the user's OK) A Grand Alliance also fills partly across servers, as on one
+// server: opted-in Doctors sit in it, and two Grand Alliances merge, and the room searches on (8 seldom adds up exactly).
+// Nobody crosses twice: a Grand Alliance holding a Doctor who already crossed (`crossed`) is only ever a target.
 //
 //   1. reserve  the target server (the region with the most humans; a tie: the longest wait) merges its own members into one
 //               room and holds seats for the others (Lobby.crossReserve), answering a signed ticket
@@ -16,7 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { DIFFICULTIES, MAX_SEATS } from '../shared/constants.js';
 import { DEFAULT_VERSION } from '../shared/versions.js';
 import { SQUAD_SEATS } from '../shared/largeRoom.js';
-import { planMerges, isLarge, roomVersion } from './matchmaker.js';
+import { planMerges, isLarge, isOneForAll, isMatchable, poolKey, roomCap, roomSize, roomVersion, fitSquads } from './matchmaker.js';
 import { planSolos } from './soloQueue.js';
 import { compatible } from './peerLink.js';
 
@@ -39,7 +41,47 @@ function pseudoRoom(region, e, now) {
     for (let i = 0; i < e.bots; i++) seats[e.humans + i] = { playerId: `b${i}`, isBot: true };
   }
   return { code: e.code, region, wait: e.wait, humans: e.humans, bots: e.bots, squads: e.squads, seats, hostId: 'h0', mode: 'coop', searching: true,
-    difficulty: e.difficulty, version: e.version ?? DEFAULT_VERSION, capacity: cap, searchSince: now - e.wait };
+    difficulty: e.difficulty, version: e.version ?? DEFAULT_VERSION, capacity: cap, searchSince: now - e.wait,
+    // (fork) a One for All Grand Alliance: its own pool (poolKey), and only Doctors who ticked it (planSolos)
+    ...(cap > MAX_SEATS && e.oneForAll === true ? { oneForAll: true } : {}),
+    // (fork) it holds a Doctor who already crossed servers: never moved again
+    ...(cap > MAX_SEATS && e.crossed === true ? { crossed: true } : {}) };
+}
+
+/**
+ * (fork, 2026-12-12) Grand Alliances on two servers that do not fill 8 together merge anyway, as planMerges' partial step
+ * does on one server: oldest search first, each with the first room of another server it fits whole (fitSquads). The
+ * bigger room (then the longer search) is the target, unless that would move a room holding a Doctor who already crossed
+ * (`crossed`): then the other way round, else not at all. Pure. @returns {{ target: any, source: any }[]}
+ */
+function partialLarge(rooms) {
+  const buckets = new Map();
+  for (const r of rooms) {
+    if (!isLarge(r) || !isMatchable(r)) continue;
+    const k = poolKey(r);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(r);
+  }
+  const out = [];
+  for (const list of buckets.values()) {
+    list.sort((a, b) => roomSize(b) - roomSize(a) || a.searchSince - b.searchSince || (a.code < b.code ? -1 : 1));
+    const used = new Set();
+    for (const waiting of [...list].sort((a, b) => a.searchSince - b.searchSince || (a.code < b.code ? -1 : 1))) {
+      if (used.has(waiting)) continue;
+      let pick = null;
+      for (const mate of list) {
+        if (mate === waiting || used.has(mate) || mate.region === waiting.region || roomSize(mate) + roomSize(waiting) >= roomCap(waiting)) continue;
+        const first = list.indexOf(mate) < list.indexOf(waiting) ? [mate, waiting] : [waiting, mate];
+        pick = [first, [first[1], first[0]]].find(([t, s]) => !s.crossed && !!fitSquads(t, [s])) ?? null;
+        if (pick) break;
+      }
+      if (!pick) continue;
+      used.add(pick[0]);
+      used.add(pick[1]);
+      out.push({ target: pick[0], source: pick[1] });
+    }
+  }
+  return out;
 }
 
 /**
@@ -73,18 +115,24 @@ export function planCross(regions, now, { crossAfterMs, busy = new Set() }) {
       // (fork, 2026-11-15) `at`: the versions this Doctor waits at another difficulty (soloQueue.js entryDifficulty)
       const at = e.at && typeof e.at === 'object' ? Object.fromEntries(versions.filter((v) => DIFFICULTIES.includes(e.at[v])).map((v) => [v, e.at[v]])) : {};
       solos.push({ playerId: e.id, region: r.id, difficulty: e.difficulty, since: now - e.wait, wait: e.wait, versions, large: e.large === true,
-        ...(Object.keys(at).length ? { at } : {}) });
+        oneForAll: e.large === true && e.oneForAll === true, ...(Object.keys(at).length ? { at } : {}) });
     }
   }
   solos.sort((a, b) => a.since - b.since || (a.playerId < b.playerId ? -1 : 1));
   const raw = [];
   const taken = new Set();
-  for (const p of planSolos(rooms, solos)) {
+  // (fork, 2026-12-12) a Grand Alliance also takes opted-in Doctors that do not fill it (planSolos' partial step; Grand
+  // Alliances only), once both have waited the local-first wait — the filter above
+  for (const p of planSolos(rooms, solos, { now, partialMergeAfterMs: Math.max(1, crossAfterMs) })) {
     if (p.room) taken.add(p.room);
-    raw.push({ difficulty: p.difficulty, version: p.version, large: !!p.room && isLarge(p.room), rooms: p.room ? [p.room] : [], solos: p.entries });
+    raw.push({ difficulty: p.difficulty, version: p.version, large: !!p.room && isLarge(p.room), oneForAll: !!p.room && isOneForAll(p.room), rooms: p.room ? [p.room] : [], solos: p.entries });
   }
   for (const p of planMerges(rooms.filter((r) => !taken.has(r)), now, { partialMergeAfterMs: 0 })) {
-    raw.push({ difficulty: p.target.difficulty, version: roomVersion(p.target), large: isLarge(p.target), rooms: [p.target, ...p.sources], solos: [] });
+    for (const r of [p.target, ...p.sources]) taken.add(r);
+    raw.push({ difficulty: p.target.difficulty, version: roomVersion(p.target), large: isLarge(p.target), oneForAll: isOneForAll(p.target), rooms: [p.target, ...p.sources], solos: [] });
+  }
+  for (const { target, source } of partialLarge(rooms.filter((r) => !taken.has(r)))) {
+    raw.push({ difficulty: target.difficulty, version: roomVersion(target), large: true, oneForAll: isOneForAll(target), rooms: [target, source], solos: [] });
   }
   const plans = [];
   for (const p of raw) {
@@ -100,11 +148,13 @@ export function planCross(regions, now, { crossAfterMs, busy = new Set() }) {
     }
     for (const e of p.solos) { const m = member(e.region); m.solos.push(e.playerId); m.humans += 1; m.wait = Math.max(m.wait, e.wait); }
     if (by.size < 2) continue; // one server's own matchmaker takes this
+    // (fork) nobody crosses twice: a room holding a Doctor who already crossed never moves to another server
+    if (p.large && p.rooms.some((r, i) => i > 0 && r.crossed && r.region !== p.rooms[0].region)) continue;
     const members = [...by.values()];
     // a Grand Alliance stays where its target room is: the squads were fitted to it
     const best = p.large ? by.get(p.rooms[0].region)
       : [...members].sort((a, b) => b.humans - a.humans || b.wait - a.wait || (a.region < b.region ? -1 : 1))[0];
-    plans.push({ difficulty: p.difficulty, version: p.version, large: p.large, target: best.region, members: members.map(({ wait, ...m }) => m) });
+    plans.push({ difficulty: p.difficulty, version: p.version, large: p.large, ...(p.oneForAll ? { oneForAll: true } : {}), target: best.region, members: members.map(({ wait, ...m }) => m) });
   }
   return plans;
 }
@@ -189,6 +239,7 @@ export class CrossMatch {
       // (fork) the plan's version, and a Grand Alliance's incoming squads (Lobby.crossReserve)
       ...(plan.version && plan.version !== DEFAULT_VERSION ? { version: plan.version } : {}),
       ...(plan.large ? { large: true, incoming: incoming.map((m) => ({ region: m.region, rooms: m.rooms.map((code) => ({ code, squads: m.squads[code] })), solos: m.solos.length })) } : {}),
+      ...(plan.oneForAll ? { oneForAll: true } : {}),
     });
   }
 
@@ -208,7 +259,8 @@ export class CrossMatch {
         if (m.region === plan.target) continue;
         this.order(m.region, { id: res.id, kind: 'move', member: m.region, region: plan.target, code: res.code, ticket: res.ticket, rooms: m.rooms, solos: m.solos, humans: m.humans, bots: m.bots,
           ...(plan.version && plan.version !== DEFAULT_VERSION ? { version: plan.version } : {}),
-          ...(plan.large ? { large: true, assign: f.assign, soloSquads: f.soloSquads?.[m.region] ?? [], squads: m.squads } : {}) });
+          ...(plan.large ? { large: true, assign: f.assign, soloSquads: f.soloSquads?.[m.region] ?? [], squads: m.squads } : {}),
+          ...(plan.oneForAll ? { oneForAll: true } : {}) });
       }
       return;
     }

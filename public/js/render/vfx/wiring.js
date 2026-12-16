@@ -40,16 +40,54 @@
 // ability shoots flies its projectile for show (蒂比: `attack`); a chain's line stays CHAIN_LINE_S (`chain`).
 
 import { spawnPoint, mountPoint, unitPoint, skinPoint, spawnKind, mountKind, spawnRotation, mountRotation, graphicRotation } from './mounts.js';
-import { projectileParts, paracurve, arcHeight, wobble } from './flight.js';
+import { projectileParts, paracurve, arcHeight, wobble, faceCameraRotation } from './flight.js';
 import { GROUND_SPAWNS } from './effect.js';
 import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
 import { FunnelFx } from './funnelfx.js';
+import { MoteFx } from './motefx.js';
+import { TileFx } from './tilefx.js';
 import { YuWall, YU_WALL_SOURCE } from './yuwall.js';
 import { formModes } from './talents.js';
 import { shotOf, CHAIN_RELAYS } from './skills.js';
 import { DUO_PROJECTILES, DEAD_EFFECTS, indexGapKeys } from './indexGaps.js';
 import { UF } from '../../../../shared/constants.js';
+import { UNIT } from '../style.js';
+
+/**
+ * (fork, 2026-12-13) Effects the client draws around a unit's body at fixed offsets (no FollowMountPoint), sized for
+ * its model at 0.0027 tile per skeleton unit — SkeletonDataAsset scale 0.01 × FaceSwitcher 0.27 [src: CN chararts
+ * char_311_mudrok.ab] — while the field view draws the body at UNIT.modelScale (1/320: 16 % larger; render/style.js
+ * CLIENT_MODEL_SIZE, off). Played scaled by that ratio about their anchor, they sit on the drawn body as in the game:
+ * 泥岩: every prefab of hers spawned at the FOOT point without a FollowMountPoint (index.json prefabs[key].spawn 1, no
+ * `follow` [src: index.json prefabs mudrok_*]) — S3's sleep, whose hammer glow `chuizi` at (0.519, 0.861) covered only
+ * part of her hammer head (the user's check against the official footage, 2026-12-13), and the shell / ball effects
+ * around her body (the user, 2026-12-13). Her ground (spawn 5), hit-point (2) and bone-followed (8, 9) ones keep their
+ * size. Base keys; an outfit's twin (`<key>_<outfit>#<n>`) counts too.
+ */
+export const BODY_SCALED_FX = Object.freeze(new Set([
+  'mudrok_attack_01_start_02', 'mudrok_birth_01_start', 'mudrok_buff_01_begin', 'mudrok_buff_01_end',
+  'mudrok_buff_01_hit', 'mudrok_buff_01_start', 'mudrok_buff_02_start', 'mudrok_buff_03_start', 'mudrok_skill_01_buff',
+  'mudrok_skill_03_awake', 'mudrok_skill_03_buff', 'mudrok_skill_03_sleep', 'mudrok_skill_03_start_02',
+  // (fork, 2026-12-13, one quick pass on the user's "bubble shield" operators) 圣聆初雪: her FOOT-spawned prefabs
+  // without a FollowMountPoint, the same rule [src: index.json prefabs sbell2_*]; her client scale is 0.0027 like 泥岩's
+  // [src: index.json skins char_1046_sbell2 points vs her skeleton's setup bones].
+  'sbell2_birth_01', 'sbell2_idle', 'sbell2_revive', 'sbell2_skill_02_buff_01', 'sbell2_skill_03_buff_01',
+  // 林's and 卡涅利安's talent shields (the user, 2026-12-13: "Lin and carnelian shield comes from their talent"; FOOT,
+  // no FollowMountPoint [src: index.json prefabs lin_buff_*, billro_beidong_buff_*]), and the shared defence bubble
+  // 角峰 and 蛇屠箱 play (the user's order, 2026-12-13: it changes every unit that plays it) [src: index.json prefabs
+  // common_ignite_defense spawn 1]; their client scale [unverified]
+  'lin_buff_01', 'lin_buff_02', 'billro_beidong_buff_01', 'billro_beidong_buff_02', 'billro_beidong_buff_03',
+  'common_ignite_defense',
+  // (fork, 2026-12-13, the user: "scale that buff effect size up … For all outfits of hers") 空弦's S3 gold ring, FOOT, no
+  // FollowMountPoint [src: index.json prefabs archet_buff_01_start spawn 1]; the twins archet_buff_01_start_sale#14 /
+  // _shining#1 match through bodyScaled; her client scale [unverified]
+  'archet_buff_01_start',
+]));
+/** The drawn body's size against the client's (1 with CLIENT_MODEL_SIZE on). */
+export const BODY_FX_SCALE = UNIT.modelScale / (0.01 * 0.27);
+/** A key or its outfit twin (`_<outfit>#<n>` dropped) in BODY_SCALED_FX. */
+export const bodyScaled = (k) => !!k && BODY_SCALED_FX.has(k.replace(/_[a-z0-9]+#\d+$/, ''));
 
 /** Battle seconds a non-oneshot cast effect lasts without its end event. */
 export const CAST_LOOP_S = 0.6;
@@ -98,6 +136,8 @@ const EMPIRE_SCALE = Object.freeze({
 });
 
 const MELEE_WINDOW = 0.4;
+/** (fork) A splash victim's hint ('@attack') takes the blow whose damage it shares, within a melee blow's window. */
+const HIT_HINT_WINDOW = MELEE_WINDOW;
 /** Battle seconds a projectile's arrival covers the damage event it stands for. */
 const ARRIVAL_WINDOW = 0.35;
 /**
@@ -113,6 +153,8 @@ export const TIMER_HIT_MAX = 1.5;
 const CLAIM_LEAD = 0.2;
 /** Battle seconds a chain's lightning line shows between two of its targets (its prefab loops) [ASSUMED]. */
 export const CHAIN_LINE_S = 0.2;
+/** (fork) prefetch: the gap before each effect file it loads during prep (one a frame at 60 Hz) */
+export const PREFETCH_GAP_MS = 16;
 /** Battle seconds after its shot's hit a chain stays open for the sim's bounces (it bounces in the hit's tick). */
 const CHAIN_WINDOW = 0.5;
 /** Tiles from a blocker's centre a blocked enemy stands within (the sim's block radius: ground 0.7071, air 0.8944). */
@@ -123,6 +165,7 @@ const HP_TYPES = new Set(['phys', 'arts', 'true']);
 const ID_ROT = Object.freeze([0, 0, 0, 1]);
 
 const lc = (k) => (typeof k === 'string' && k ? k.toLowerCase() : null);
+const viewId = (v) => (v ? (v.id ?? v.info?.id ?? null) : null);
 
 /**
  * (fork) The side of an element burst (index generic.burst `<element>.<side>.<role>`, tools/local-extract/fx.py): 'enemy'
@@ -389,8 +432,12 @@ export class FxWiring {
    */
   constructor(ofx, opts = {}) {
     this.ofx = ofx;
-    // (fork) chained effects (OnPlayEmitter / OnFinishEmitter) of an effect on a unit play that unit's outfit twins
-    if (ofx && typeof ofx === 'object') ofx.remap = (k, owner) => this.skinKey(k, owner);
+    // (fork) chained effects (OnPlayEmitter / OnFinishEmitter) of an effect on a unit play that unit's outfit twins,
+    // and only children listed in BODY_SCALED_FX inherit a unit's body scaling ratio.
+    if (ofx && typeof ofx === 'object') {
+      ofx.remap = (k, owner) => this.skinKey(k, owner);
+      ofx.bodyScaleOf = (k) => (bodyScaled(lc(k)) ? BODY_FX_SCALE : 1);
+    }
     this.opts = opts;
     this.idx = null;
     this.flights = new Set();     // projectile flights in the air
@@ -400,6 +447,7 @@ export class FxWiring {
     this.forms = new Map();       // unit id → its sim form (the form fx: render/app.js → form())
     this.formMaps = new Map();    // index unit key → { form: mode } (talents.js formModes)
     this.lastTargets = new Map(); // attacker id → the view its last attack named (a talent's added attack: TalentFx.fx)
+    this.lastBlow = new Map();    // (fork) attacker id → its last attack's hit rows { hits, groups, t, src } (hitHint '@attack')
     this.picks = new Map();       // unit id → Map(group ability → its last random pick: select.diffFromLast)
     this.arrived = new Map();     // target id → battle time of an official projectile hit
     this.pendingHit = new Map();  // target id → battle time until which an official hit still to come covers its damage
@@ -413,6 +461,8 @@ export class FxWiring {
     this.skills = new SkillFx(this);
     this.talents = new TalentFx(this);
     this.funnels = new FunnelFx(this);
+    this.motes = new MoteFx(this);   // (fork) 魔王's orbiting 「微尘」 (render/vfx/motefx.js)
+    this.tiles = new TileFx(this);   // (fork) an ability's effects on field tiles: 圣聆初雪's snow (render/vfx/tilefx.js)
   }
 
   get index() { return this.idx; }
@@ -527,8 +577,16 @@ export class FxWiring {
    */
   _twin(k, v) {
     const suf = this.outfitOf(v);
-    if (!suf) return null;
     const pairs = this.idx.skinPairs;
+    if (!suf) {
+      // (fork, 2026-12-13) a summon with no look of its own plays the pairs of its summoner's outfit: the outfit's
+      // skinpack pairs its summons' effects too — 圣聆初雪's 曙光祝颂 pairs her frozen gate's (token_10058_sbell2_icetgt)
+      // sbell2_tile_frozen / _defrost [src: index.json skinPairs char_1046_sbell2@ambiencesynesthesia#8]; only those
+      // explicit pairs, never the suffix rule
+      const s = pairs && v?.info?.summonerId != null ? this.view(v.info.summonerId) : null;
+      const m = s?.info?.model;
+      return typeof m === 'string' && m.includes('@') ? pairs[m.toLowerCase()]?.[k] || null : null;
+    }
     if (pairs) {
       const m = v?.info?.model;
       const own = typeof m === 'string' && m.includes('@') ? pairs[m.toLowerCase()]?.[k] : null;
@@ -582,6 +640,7 @@ export class FxWiring {
       for (const pk of [a.projectileKey, ...(a.extraProjectileKeys || [])]) {
         const p = pk && this.idx.projectiles[lc(pk)];
         if (p) for (const k of p.effects || []) keys.add(k);
+        if (p?.body) keys.add(lc(p.body));   // (fork, 2026-12-13) the projectile's own art (流星's arrow)
       }
       for (const sub of a.abilities || []) walk(sub, depth + 1);
     };
@@ -603,6 +662,8 @@ export class FxWiring {
     for (const k of this.skills.keys(views)) keys.add(k);
     for (const k of this.talents.keys(views)) keys.add(k);
     for (const k of this.funnels.keys(views)) keys.add(k);   // the 驭械术士's floating units (render/vfx/funnelfx.js)
+    for (const k of this.motes.keys(views)) keys.add(k);     // (fork) 魔王's orbiting motes (render/vfx/motefx.js)
+    for (const k of this.tiles.keys(views)) keys.add(k);     // (fork) the tile effects (render/vfx/tilefx.js)
     // (fork) the worn outfits' twins of those keys (skinKey)
     if (this.idx?.skinFx) {
       const worn = new Map();   // one view per outfit (_twin reads its model)
@@ -620,6 +681,34 @@ export class FxWiring {
     const keys = this.keysFor(views);
     const n = await this.ofx.lib.preload(keys, { half: this.ofx.lite });
     this.ofx.warm?.(keys);
+    return n;
+  }
+
+  /**
+   * (fork, 2026-12-13) The coming battle's effects, loaded during prep: begin's keys for the prep board's pieces and the
+   * pen's enemies, one file a timer tick (library.preload `paced`), then warmed (their programs built, textures up, in
+   * the warm-up's per-frame budget). The battle switch's begin then finds them loaded. One run at a time; a newer list
+   * waits for it. Returns the number of keys asked for.
+   */
+  async prefetch(views) {
+    if (!this.ofx.active) return 0;
+    if (this._prefetching) { this._prefetchNext = views; return 0; }
+    this._prefetching = true;
+    let n = 0;
+    try {
+      await this.ready();
+      if (!this.idx) return 0;
+      const keys = this.keysFor(views).filter((k) => !this.ofx.lib.defs?.has(k));
+      if (keys.length) {
+        n = await this.ofx.lib.preload(keys, { half: this.ofx.lite, paced: () => new Promise((r) => setTimeout(r, PREFETCH_GAP_MS)) });
+        if (this.ofx.active) this.ofx.warm?.(keys);
+      }
+    } finally {
+      this._prefetching = false;
+      const next = this._prefetchNext;
+      this._prefetchNext = null;
+      if (next) this.prefetch(next).catch(() => {});
+    }
     return n;
   }
 
@@ -781,11 +870,38 @@ export class FxWiring {
     const ground = (v.z || 0);
     if (P.onGround) pos[2] = -ground;
     const place = { pos, groundZ: -ground, yaw: 0, mirror: false, flipY: false, mountRot: null, rootRot: null };
+    // (fork) an effect drawn around the body at fixed offsets, scaled to our drawn body (BODY_SCALED_FX)
+    if (bodyScaled(lc(key))) place.bodyScale = BODY_FX_SCALE;
     this._rotate(P, place, skin, pose);
     this._orient(def, place, pose, o, v);
-    const opts = { track: o.track || null, data: o.data ?? null, loop: !!o.loop, important: !!o.important, skip: o.skip > 0 ? o.skip : 0, lead: o.lead > 0 ? o.lead : 0, speed: o.speed > 0 ? o.speed : 1, owner: v, onBody: !!o.onBody, ...(o.clientDelay ? { clientDelay: true } : {}),
+    const sourceView = o.by || o.flipFrom || v;
+    const activeMeta = this.ofx._activeMeta;
+    const meta = o.meta || (activeMeta
+      ? {
+        sourceId: activeMeta.sourceId ?? viewId(sourceView),
+        targetId: activeMeta.targetId ?? viewId(v),
+        role: activeMeta.role || (o.loop ? 'buff' : 'cast'),
+      }
+      : {
+        sourceId: viewId(sourceView),
+        targetId: viewId(v),
+        role: o.loop ? 'buff' : 'cast',
+      });
+    const opts = {
+      track: o.track || null,
+      data: o.data ?? null,
+      loop: !!o.loop,
+      important: !!o.important,
+      skip: o.skip > 0 ? o.skip : 0,
+      lead: o.lead > 0 ? o.lead : 0,
+      speed: o.speed > 0 ? o.speed : 1,
+      owner: v,
+      onBody: !!o.onBody,
+      ...(o.clientDelay !== undefined ? { clientDelay: o.clientDelay } : {}),
       ...(o.rootScale > 0 || (twinOk && EMPIRE_SCALE[k]) ? { rootScale: (o.rootScale > 0 ? o.rootScale : 1) * (twinOk && EMPIRE_SCALE[k] || 1) } : {}),
-      ...(twinOk && EMPIRE_DELAY[k] ? { delayShift: EMPIRE_DELAY[k] } : {}) };
+      ...(twinOk && EMPIRE_DELAY[k] ? { delayShift: EMPIRE_DELAY[k] } : {}),
+      meta,
+    };
     // the owner each frame: FollowMountPoint keeps the effect on the unit's point (and its rotation), a held effect
     // moves with the unit (`keep`), FollowDirection turns it with the unit, PauseEffectIf hides it while the unit shows
     // a condition; a prefab with chained effects (OnPlayEmitter: system.js FxHandle._start hands them this track) has
@@ -798,7 +914,7 @@ export class FxWiring {
         if (!v || v.destroyed) return;
         // (fork) an effect started before the index had loaded had no skin: its point stayed the fallback over the feet,
         // unturned, for its whole life (the Steam Knight's charge glow, 1.4 s into a battle)
-        if (!skin) skin = this.skinOf(this.unitOf(v));
+        if (!skin) skin = (twinOk && v?.skLook === 'empire' && this.idx?.skins?.[EMPIRE_SKIN]) || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOfView(v);
         if (!d) {
           d = this.ofx.lib.def(k);
           if (d) {
@@ -827,17 +943,28 @@ export class FxWiring {
             fx.mountRot = pl.mountRot; fx.rootRot = pl.rootRot;
           }
         }
-        const G = Q.fmp ? Q : P;
+        // (fork, 2026-12-13) a chained effect without a FollowMountPoint of its own is also placed by its own spawn
+        // location and held by its own `_holdByOwner`, not on its parent's point: the client creates it on the owner
+        // unless its emitter says `_useSourceEffectPos` (system.js FxHandle._start). Before, 空弦 S3's
+        // `archet_skill_03_buff_02` (spawn FOOT_POINT) rode her bow's Special point, and swung with it
+        const own = Q !== P && !Q.fmp && !fx.handle?.opts?.srcPos;
+        if (own && !kept.has(fx)) {
+          const sp = spawnPoint(skin, Q.spawn, p);
+          fx.anchor[0] = sp[0]; fx.anchor[1] = sp[1]; fx.anchor[2] = Q.onGround ? -(v.z || 0) : sp[2];
+          fx.groundZ = -(v.z || 0);
+          kept.set(fx, [p.ux ?? p.x, p.uy ?? p.y, p.uz ?? p.z]);
+        }
+        const G = Q.fmp || own ? Q : P;
         if (G.follow) {
           mountPoint(skin, G.follow.mount, p, fx.anchor);
           if (G.onGround) fx.anchor[2] = -(v.z || 0);
           fx.groundZ = -(v.z || 0);
           if (Q.rotFollow && Q.loaded) fx.mountRot = mountRotation(skin, Q.rotKind, p, fx.mountRot || [0, 0, 0, 1]);
-        } else if (stick && v.alive !== false) {
+        } else if (stick && !own && v.alive !== false) {
           const sp = spawnPoint(skin, P.spawn, p);
           fx.anchor[0] = sp[0]; fx.anchor[1] = sp[1]; fx.anchor[2] = P.onGround ? -(v.z || 0) : sp[2];
           fx.groundZ = -(v.z || 0);
-        } else if ((P.keep || Q.keep) && v.alive !== false) {
+        } else if ((own ? Q.keep : P.keep || Q.keep) && v.alive !== false) {
           // held by the unit: it moves with the unit, its offset from the feet as it started (the client holds such an
           // effect on its owner: `_holdByOwner`) [src: GameAssembly.dll Entity.HoldEffect RVA 0x726120: the effect's
           // transform SetParent(Transform p) — world position kept, so its starting offset — to the entity's vtable slot
@@ -1000,7 +1127,14 @@ export class FxWiring {
           // would otherwise never end (known once loaded: decided when the time comes)
           if (h) {
             const loopRow = !e.oneshot;
-            setTimeout0(this.ofx, { stop: () => { if (loopRow || this.ofx.lib.def(h.key)?.isLoop) h.stop({ cast: true }); } }, phase === 'start' && info.left > 0 ? Math.min(3, info.left) : CAST_LOOP_S, true);
+            const stopAfter = (phase === 'start' || phase === 'strike') && info.left > 0
+              ? Math.min(3, info.left)
+              : CAST_LOOP_S;
+            setTimeout0(this.ofx, {
+              stop: () => {
+                if (loopRow || this.ofx.lib.def(h.key)?.isLoop) h.stop({ cast: true });
+              },
+            }, stopAfter, true);
           }
         }
       }
@@ -1082,6 +1216,16 @@ export class FxWiring {
    * 'skill' event queued before the 'atk') }. While the skill is on, its own attack's rows replace the mode's
    * (SkillFx.attackFx).
    */
+  _withMeta(meta, fn) {
+    const prev = this.ofx._activeMeta;
+    this.ofx._activeMeta = meta || null;
+    try {
+      return fn();
+    } finally {
+      this.ofx._activeMeta = prev;
+    }
+  }
+
   castStart(src, tgt, kind, info = {}) {
     if (!this.ofx.active || !src || !this.idx || CHAIN.has(kind)) return false;
     kind = this._combatKind(src, tgt, kind, info.skillOn);
@@ -1089,13 +1233,16 @@ export class FxWiring {
     const u = this.unitOf(src);
     const nth = this.attackN.get(src.id ?? src.info?.id) || 0;
     const set = sk?.replace ? null : this._attackSet(u, this.mode(u, src, info.skillOn), src, tgt, kind, nth);
-    // a funnel shot's casts on its floating unit (耶拉's token) start with the owner's wind-up
-    const fun = this.funnels.castStart(src, tgt, kind, info);
-    if (!set && !sk) return fun;
-    info = { ...info, speed: this.abilitySpeed(src) };
-    if (set) this._casts(set, src, tgt, 'start', info);
-    if (sk) this.skills.casts(sk, src, tgt, 'start', info);
-    return true;
+    const meta = { sourceId: viewId(src), targetId: viewId(tgt), role: 'cast' };
+    return this._withMeta(meta, () => {
+      // a funnel shot's casts on its floating unit (耶拉's token) start with the owner's wind-up
+      const fun = this.funnels.castStart(src, tgt, kind, info);
+      if (!set && !sk) return fun;
+      info = { ...info, speed: this.abilitySpeed(src) };
+      if (set) this._casts(set, src, tgt, 'start', info);
+      if (sk) this.skills.casts(sk, src, tgt, 'start', info);
+      return true;
+    });
   }
 
   /**
@@ -1182,7 +1329,9 @@ export class FxWiring {
     if (tgt) this.lastTargets.set(id, tgt);
     // the 驭械术士's floating units (render/vfx/funnelfx.js): they leave home and hit with the attack, or fly the funnel
     // shot from their point; the body shot of another target of the same attack is not flown (`skipBody`)
-    const fun = this.funnels.attack(src, tgt, kind, time, again, wound);
+    const fun = this._withMeta({ sourceId: id, targetId: viewId(tgt), role: 'cast' }, () => (
+      this.funnels.attack(src, tgt, kind, time, again, wound)
+    ));
     if (!a && !sk) return !!fun;
     this.castFrame.set(id, this.skills.frame);
     const phase = wound ? 'strike' : 'all';
@@ -1193,11 +1342,14 @@ export class FxWiring {
     const iv = Number(src.atkInterval);
     const lead = phase === 'all' ? (Number.isFinite(sl) ? Math.max(0, sl) : Math.min(UNWOUND_LEAD, iv > 0 ? iv : UNWOUND_LEAD)) : 0;
     const speed = this.abilitySpeed(src);
-    if (a) this._casts(a, src, tgt, phase, { owner: !again, lead, speed });
-    if (sk) {
-      this.skills.casts(sk, src, tgt, phase, { owner: !again, lead, speed });
-      if (!again) { this.skills.attacked(sk); this.skills.attackLine(sk.U, src, tgt); }
-    }
+    const left = phase === 'strike' ? (src.actor?.windStrikeLeft || 0) : 0;
+    this._withMeta({ sourceId: id, targetId: viewId(tgt), role: 'cast' }, () => {
+      if (a) this._casts(a, src, tgt, phase, { owner: !again, lead, speed, left });
+      if (sk) {
+        this.skills.casts(sk, src, tgt, phase, { owner: !again, lead, speed, left });
+        if (!again) { this.skills.attacked(sk); this.skills.attackLine(sk.U, src, tgt); }
+      }
+    });
     if (!again) this.attackN.set(id, nth + 1);
     // (fork) 丰川祥子's note launch (sim notes.js, kind 'note'): only her casts (the swing) — the note flies on its own
     // path and strikes later (render/fx/notes.js, officialNotes.js), so neither the mode's projectile nor its hits play here
@@ -1222,6 +1374,8 @@ export class FxWiring {
     const rec = { hits, src, t: time, n: 0, hitT: null, window: MELEE_WINDOW, seed: seedOf(id, nth) };
     if (a?.groups) { rec.modeGroups = a.groups.map(keysOf); rec.modeOpts = a.hitOpts; }
     if (sk && (sk.fx.hit.length || sk.buffs.length)) { rec.groups = sk.fx.hit; rec.hitOpts = sk.fx.hitOpts; rec.buffs = sk.buffs; rec.U = sk.U; }
+    // (fork) the blow's hit rows for its splash victims (hitHint '@attack')
+    if (!again && id != null) this.lastBlow.set(id, { hits, groups: rec.modeGroups || null, t: time, src });
     const grouped = !!(rec.groups || rec.modeGroups);
     // a sim-melee attack whose official ability is a ranged one with a projectile (蒂比): the projectile flies for show
     const heal = !!tgt && !tgt.isEnemy && !src.isEnemy;
@@ -1238,8 +1392,10 @@ export class FxWiring {
       if (mount != null) fo.mount = mount;
       if (display) fo.dur = this._displayTime(proj, src, tgt);
       const hitAt = this._fly(proj, src, tgt, kind, time, fo);
-      if (!again) this._followUps(shot, pk, src, tgt, kind, time, mount);
-      this.skills.released(src, tgt, kind, time);
+      this._withMeta({ sourceId: id, targetId: tid, role: 'cast' }, () => {
+        if (!again) this._followUps(shot, pk, src, tgt, kind, time, mount);
+        this.skills.released(src, tgt, kind, time);
+      });
       if (grouped) { rec.hits = []; rec.window = (fo.dur || this._flightTime(src, tgt, kind)) + ARRIVAL_WINDOW; this.melee.set(tid, rec); }
       // (fork) a skill whose hits mark the ground (skills.js FX_HIT_TILES, 烛煌 S2): its damage places the tile effect
       else if (tid != null) {
@@ -1385,9 +1541,11 @@ export class FxWiring {
     const placed = this._startOnTarget(proj, src, tgt);
     const mainKey = parts.main && this.ofx.lib.has(parts.main) ? this.skinKey(parts.main, src) : null;
     const ropeKey = parts.rope && this.ofx.lib.has(parts.rope) ? this.skinKey(parts.rope, src) : null;
+    // (fork, 2026-12-13) the projectile's own art (index.json `body`: 流星's arrow, her S2's beside its trail)
+    const bodyKey = parts.body && this.ofx.lib.has(parts.body) ? this.skinKey(parts.body, src) : null;
     // a timer (no flying effect: 溯光星源 S3): its hit when the effect it put on its target lands, at the end of its life
     let hitAt = dur;
-    if (!mainKey) {
+    if (!mainKey && !bodyKey) {
       const life = Number(parts.life);
       if (placed && life > dur && life <= TIMER_HIT_MAX) hitAt = life;
       if (hitAt > dur && tgt) this.pendingHit.set(tgt.id ?? tgt.info?.id, this.ofx.time + hitAt);
@@ -1396,8 +1554,8 @@ export class FxWiring {
     const t0 = this.ofx.time;
     const rows = Array.isArray(o.hits) && o.hits.length ? o.hits : null;
     if (tgt && !o.followUp) this._expect(tgt, hitAt);
-    if (!mainKey && !ropeKey) { this._arrive(proj, tgt, to0, t0 + hitAt, rows, src); return hitAt; }
-    const flight = { t: -1, dur, from, to: to0.slice(), pos: from.slice(), next: from.slice(), done: false, rope: null };
+    if (!mainKey && !ropeKey && !bodyKey) { this._arrive(proj, tgt, to0, t0 + hitAt, rows, src); return hitAt; }
+    const flight = { t: -1, dur, from, to: to0.slice(), pos: from.slice(), next: from.slice(), done: false, rope: null, body: null };
     // the flight at t battle s: the head and a point a little further on (its direction), homing on the target's point
     const step = (t) => {
       if (t === flight.t) return;
@@ -1409,6 +1567,8 @@ export class FxWiring {
     };
     // a 回环射手's boomerang (the movement's `comeBack`): the hit, then the way back to the thrower (comeBack())
     const back = this._comeBack(proj, kind);
+    // (fork, 2026-12-13) a follow-up disc of a 回环射手's attack leaves her hand too (the attack's 'atk' counted the first)
+    if (back && o.followUp) src?.boomerangThrown?.();
     const finish = (fx) => {
       if (back && !flight.back) {
         // the end of its way out: its hit, then (a flying effect, the thrower still there) the way back
@@ -1416,18 +1576,25 @@ export class FxWiring {
         if (flight.rope !== fx && this._turnBack(flight, fx, back, src, sSkin, mv, seed)) return;
       }
       flight.done = true;
+      // (fork, 2026-12-13) caught: the disc is back in a 回环射手's hand (render/units.js boomerangCaught)
+      if (flight.back?.done) src?.boomerangCaught?.();
       // caught: the client clears a projectile's main effect as it stops (Projectile.ClearMainEffectIfNot → Effect.FinishMe),
       // and one without a `_delayToFinish` is recycled there and then — the boomerang does not fade on in the thrower's hands
-      if (flight.back && !(fx.def?.delayToFinish > 0) && typeof fx.kill === 'function') fx.kill();
+      // (fork, 2026-12-13) the projectile's own art goes with the projectile, at once
+      if (fx === flight.body && typeof fx.kill === 'function') fx.kill();
+      else if (flight.back && !(fx.def?.delayToFinish > 0) && typeof fx.kill === 'function') fx.kill();
       else fx.stop(back ? {} : { hit: true });
       if (flight.rope && flight.rope !== fx) flight.rope.stop();
+      if (flight.body && flight.body !== fx) { if (typeof flight.body.kill === 'function') flight.body.kill(); else flight.body.stop({ hit: true }); }
       this.flights.delete(flight);
       if (!back) this._arrive(proj, tgt, flight.to, hitAt > dur ? t0 + hitAt : null, rows, src);
     };
     const def = mainKey ? this.ofx.lib.def(mainKey) : null;
-    const flipIfLeft = def ? def.flipIfLeft : false;
+    const flipIfLeft = def ? def.flipIfLeft || !!def.flipYWhenLeft : false;   // (fork) FlipViaProjectileDirection too (effect.js)
+    const projMeta = { sourceId: viewId(src), targetId: viewId(tgt), role: 'projectile' };
     const handle = mainKey ? this.ofx.spawn(mainKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: ID_ROT }, {
       important: true,
+      meta: projMeta,
       track: (fx) => {
         if (flight.done) return;
         if (flight.back) { if (!this._stepBack(flight, fx.time, src, sSkin)) { finish(fx); return; } } else step(Math.min(flight.dur, fx.time));
@@ -1442,12 +1609,35 @@ export class FxWiring {
         if (flight.back ? flight.back.done : fx.time >= flight.dur) finish(fx);
       },
     }) : null;
+    if (bodyKey) {
+      // (fork, 2026-12-13) the projectile's own art: on the head of the flight, turned as the client turns the projectile
+      // (ProjectileMovement.RotateToCertainDirection → MapUtil.FaceToWithCameraForward: Quaternion.LookRotation(the
+      // camera's forward, the direction) — its local +y along the flight, its face to the camera; flight.js
+      // faceCameraRotation); without a flying effect it flies the shot itself
+      const drive = !handle;
+      const camF = [0, 0, 1], dir = [0, 0, 0];
+      flight.body = this.ofx.spawn(bodyKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: [0, 0, 0, 1] }, {
+        important: true,
+        meta: projMeta,
+        track: (fx) => {
+          if (flight.done) return;
+          if (flight.back) { if (drive && !this._stepBack(flight, fx.time, src, sSkin)) { finish(fx); return; } } else step(Math.min(flight.dur, fx.time));
+          fx.anchor[0] = flight.pos[0]; fx.anchor[1] = flight.pos[1]; fx.anchor[2] = flight.pos[2];
+          dir[0] = flight.next[0] - flight.pos[0]; dir[1] = flight.next[1] - flight.pos[1]; dir[2] = flight.next[2] - flight.pos[2];
+          const tl = (this._camTilt() ?? 30) * Math.PI / 180;
+          camF[0] = 0; camF[1] = Math.sin(tl); camF[2] = Math.cos(tl);   // the camera's forward in the Unity frame (_flightPoint)
+          if (fx.rootRot) faceCameraRotation(camF, dir, fx.rootRot);
+          if (drive && (flight.back ? flight.back.done : fx.time >= flight.dur)) finish(fx);
+        },
+      });
+    }
     if (ropeKey) {
       // the rope: its LineRenderers from the shooter's mount point now to the head (effect.js linkLines; a world-space
       // line draws nothing before); without a head it flies the shot itself
-      const drive = !handle;
+      const drive = !handle && !flight.body;
       flight.rope = this.ofx.spawn(ropeKey, { pos: from.slice(), groundZ: -(src.z || 0), rootRot: ID_ROT }, {
         important: true,
+        meta: projMeta,
         track: (fx) => {
           if (flight.done) return;
           step(Math.min(flight.dur, fx.time));
@@ -1456,7 +1646,7 @@ export class FxWiring {
         },
       });
     }
-    if (handle || flight.rope) this.flights.add(flight);
+    if (handle || flight.rope || flight.body) this.flights.add(flight);
     else this._arrive(proj, tgt, to0, t0 + hitAt, rows, src);
     return hitAt;
   }
@@ -1477,10 +1667,12 @@ export class FxWiring {
     const dur = len / speed, skin = this.skinKey(k, src);
     return this.ofx.spawn(skin, { pos: [x - 10, y - 9, groundAt(x, y)], groundZ: groundAt(x, y), rootRot: ID_ROT }, {
       important: true,
+      meta: { sourceId: viewId(src), targetId: null, role: 'projectile' },
       track: (fx) => {
         const d = Math.min(len, speed * fx.time), cx = x + dx * d, cy = y + dy * d, z = groundAt(cx, cy);
         fx.anchor[0] = cx - 10; fx.anchor[1] = cy - 9; fx.anchor[2] = z; fx.groundZ = z;
-        if (fx.def?.flipIfLeft && dx < 0) { fx.mirror = true; fx.yaw = Math.atan2(dy, -dx); }
+        // (fork) a FlipViaProjectileDirection `_flipYWhenLeft` art (克莱门莎 S2's cabin) stays upright flying left too
+        if ((fx.def?.flipIfLeft || fx.def?.flipYWhenLeft) && dx < 0) { fx.mirror = true; fx.yaw = Math.atan2(dy, -dx); }
         else { fx.mirror = false; fx.yaw = Math.atan2(dy, dx); }
         if (fx.time >= dur) { fx.stop({ hit: true }); onEnd?.(); }
       },
@@ -1621,6 +1813,13 @@ export class FxWiring {
     return n > 0;
   }
 
+  /** (fork, 2026-12-13) The index key of a projectile record (a reverse map of index.json `projectiles`, built once). */
+  _projKeyOf(proj) {
+    if (!proj || !this.idx?.projectiles) return null;
+    if (this._projKeys?.idx !== this.idx) this._projKeys = { idx: this.idx, map: new Map(Object.entries(this.idx.projectiles).map(([k, v]) => [v, k])) };
+    return this._projKeys.map.get(proj) ?? null;
+  }
+
   /**
    * A projectile reached its target (at `laterAt` on the effects' clock, else now): onHit at the target's HitPoint with
    * the attack's own hit rows (`rows` { k, along }: turned along the shot from `src` when the row says; a key the onHit
@@ -1629,23 +1828,30 @@ export class FxWiring {
   _arrive(proj, tgt, at, laterAt, rows = null, src = null) {
     const go = () => {
       const now = this.ofx.time;
-      if (tgt && !tgt.destroyed) {
-        for (const k of proj.onHit || []) this.playOn(k, tgt, { by: src || undefined });
-        if (rows) {
-          const own = new Set((proj.onHit || []).map(lc));
-          for (const h of rows) if (!own.has(lc(h.k))) this.playOn(h.k, tgt, { flipFrom: src || undefined, toward: h.along && src ? beyond(src, tgt) : undefined, speed: h.speed });
+      const hitMeta = { sourceId: viewId(src), targetId: viewId(tgt), role: 'hit' };
+      this._withMeta(hitMeta, () => {
+        if (tgt && !tgt.destroyed) {
+          for (const k of proj.onHit || []) this.playOn(k, tgt, { by: src || undefined, meta: hitMeta });
+          if (rows) {
+            const own = new Set((proj.onHit || []).map(lc));
+            for (const h of rows) if (!own.has(lc(h.k))) this.playOn(h.k, tgt, { flipFrom: src || undefined, toward: h.along && src ? beyond(src, tgt) : undefined, speed: h.speed, meta: hitMeta });
+          }
+          const id = tgt.id ?? tgt.info?.id;
+          this.arrived.set(id, now);
+          if ((proj.onHit || []).some((k) => /heal/.test(k))) this.healed.set(id, now);
+          // (fork, 2026-12-13) the projectile's hit as the client's sound sees it (ON_PROJECTILE_HIT / _REACH of that
+          // projectile, rung by its shooter's table: audio.js projectileHit) — at the drawn arrival, not the sim's damage
+          const pk = src && this.ofx.onProjectileHit ? this._projKeyOf(proj) : null;
+          if (pk) { try { this.ofx.onProjectileHit(pk, src.id ?? src.info?.id); } catch { /* sound is optional */ } }
         }
-        const id = tgt.id ?? tgt.info?.id;
-        this.arrived.set(id, now);
-        if ((proj.onHit || []).some((k) => /heal/.test(k))) this.healed.set(id, now);
-      }
-      // a skill binding places these where the kit's area fx says, for the area's time (SkillFx.bindsReached: 锡人's
-      // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1)
-      if (src && this.skills.bindsReached(src, proj)) return;
-      for (const k of proj.onReached || []) {
-        const kk = lc(k);
-        if (kk && this.ofx.lib.has(kk)) this.ofx.spawn(this.skinKey(kk, src), { pos: at.slice(), groundZ: at[2] }, {});
-      }
+        // a skill binding places these where the kit's area fx says, for the area's time (SkillFx.bindsReached: 锡人's
+        // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1)
+        if (src && this.skills.bindsReached(src, proj)) return;
+        for (const k of proj.onReached || []) {
+          const kk = lc(k);
+          if (kk && this.ofx.lib.has(kk)) this.ofx.spawn(this.skinKey(kk, src), { pos: at.slice(), groundZ: at[2] }, { meta: { sourceId: viewId(src), targetId: viewId(tgt), role: 'tile' } });
+        }
+      });
     };
     if (laterAt == null) go();
     else setTimeout0(this.ofx, { stop: go }, Math.max(0, laterAt - this.ofx.time), true);
@@ -1708,27 +1914,63 @@ export class FxWiring {
    */
   damage(v, type, src, time) {
     if (!this.ofx.active || !v || !this.idx) return false;
-    // an element gauge fill ('dmg' typed by its element: a rider, a 灼燃 tick …) is no hit of the attack and no damage
-    // taken in the skills' sense (the sim's TAKE_DAMAGE skips it too)
-    const hpHit = type == null || HP_TYPES.has(type);
-    if (hpHit) this.skills.trigger(v);
-    const id = v.id ?? v.info?.id;
-    const m = this._pending(id, time);
-    // an attached floating unit's hit lands with its damage (荒芜拉普兰德's wolves: render/vfx/funnelfx.js)
-    const fun = hpHit ? this.funnels.damage(v, time, type) : false;
-    const drawn = (m && hpHit ? this._landed(m, v, time, type) : false) || fun;
-    // an official shot on its way stands for the damage it brings (R3: the sim lands it before the drawn flight ends)
-    const flying = this._inAir(id, time, hpHit);
-    // a skill's kit hit (SkillFx.seen: no attack owns it — the frame's order names the skill): its hit stands for the spark
-    if (hpHit && this.skills.seen(v, false, !!(m || src || fun || flying))) return true;
-    // an enemy aura's tick on it (SkillFx.auraHit: 深溟巢涌者's pulse, 鼎沸's boil — the aura's buff effect on the unit)
-    if (hpHit && this.skills.auraHit(v, !!(m || src || fun || flying))) return true;
-    if (flying) return true;
-    const arr = this.arrived.get(id);
-    if (arr != null && this.ofx.time - arr < ARRIVAL_WINDOW) return true;
-    const ph = this.pendingHit.get(id);
-    if (ph != null && this.ofx.time <= ph) return true;
-    return drawn;
+    const hitMeta = { sourceId: viewId(src), targetId: viewId(v), role: 'hit' };
+    return this._withMeta(hitMeta, () => {
+      // an element gauge fill ('dmg' typed by its element: a rider, a 灼燃 tick …) is no hit of the attack and no damage
+      // taken in the skills' sense (the sim's TAKE_DAMAGE skips it too)
+      const hpHit = type == null || HP_TYPES.has(type);
+      if (hpHit) this.skills.trigger(v);
+      const id = v.id ?? v.info?.id;
+      const m = this._pending(id, time);
+      // an attached floating unit's hit lands with its damage (荒芜拉普兰德's wolves: render/vfx/funnelfx.js)
+      const fun = hpHit ? this.funnels.damage(v, time, type) : false;
+      const drawn = (m && hpHit ? this._landed(m, v, time, type) : false) || fun;
+      // an official shot on its way stands for the damage it brings (R3: the sim lands it before the drawn flight ends)
+      const flying = this._inAir(id, time, hpHit);
+      // a skill's kit hit (SkillFx.seen: no attack owns it — the frame's order names the skill): its hit stands for the spark
+      if (hpHit && this.skills.seen(v, false, !!(m || src || fun || flying))) return true;
+      // an enemy aura's tick on it (SkillFx.auraHit: 深溟巢涌者's pulse, 鼎沸's boil — the aura's buff effect on the unit)
+      if (hpHit && this.skills.auraHit(v, !!(m || src || fun || flying))) return true;
+      if (flying) return true;
+      const arr = this.arrived.get(id);
+      if (arr != null && this.ofx.time - arr < ARRIVAL_WINDOW) return true;
+      const ph = this.pendingHit.get(id);
+      if (ph != null && this.ofx.time <= ph) return true;
+      return drawn;
+    });
+  }
+
+  /**
+   * (fork) A 'dmg' event's hint [key | [keys], src id] (sim attack/health.js pushHitFx), each played once on v: a client
+   * buff template — the src's talent and ability rows of it (TalentFx.buffRows: 克莱门莎's dice, clemnt_talent_hit_01) —
+   * or '@attack' — a splash victim of the src's last blow (HIT_HINT_WINDOW): that blow's hit rows (its MultiHit group
+   * 0), as the client's emitter plays its hit list on every target the attack casts on (AbilityStandard.OnCastOnTarget
+   * → each behaviour's; HitEffectOptions `_playIfNotInputTarget` / `_playOnlyIfInputTarget` 0) — 克莱门莎 S2's
+   * clemnt_skill_02_hit_01. True when one played (it stands for the procedural spark).
+   */
+  hitHint(v, hint, time) {
+    if (!this.ofx.active || !v || !this.idx || !Array.isArray(hint) || hint[1] == null) return false;
+    const sv = this.view(hint[1]);
+    if (!sv) return false;
+    const hitMeta = { sourceId: viewId(sv), targetId: viewId(v), role: 'hit' };
+    let drew = false;
+    for (const key of [].concat(hint[0])) {
+      if (typeof key !== 'string') continue;
+      if (key === '@attack') {
+        const b = this.lastBlow.get(hint[1]);
+        if (!b || !(Number.isFinite(time) && time - b.t <= HIT_HINT_WINDOW)) continue;
+        for (const h of [...b.hits, ...(b.groups?.[0] || [])]) {
+          const fx = this.playOn(h.k, v, { flipFrom: sv, toward: h.along ? beyond(sv, v) : undefined, speed: h.speed, meta: hitMeta });
+          if (fx) {
+            this._capLoopingOneShot(fx);
+            drew = true;
+          }
+        }
+        continue;
+      }
+      for (const e of this.talents.buffRows(sv, key)) if (this.playOn(e.key, v, { by: sv, important: true, meta: hitMeta })) drew = true;
+    }
+    return drew;
   }
 
   /**
@@ -1744,7 +1986,19 @@ export class FxWiring {
     // (fork) only the ground mark of a shot whose own hit plays with its projectile (attack(): FX_HIT_TILES)
     if (m.tileU) return k === 0 && !!this.skills.hitTile(m.tileU, v);
     let drawn = false;
-    const play = (list) => { for (const h of list) if (this.playOn(h.k, v, { flipFrom: m.src, toward: h.along && m.src ? beyond(m.src, v) : undefined, speed: h.speed })) drawn = true; };
+    const play = (list) => {
+      for (const h of list) {
+        const fx = this.playOn(h.k, v, {
+          flipFrom: m.src,
+          toward: h.along && m.src ? beyond(m.src, v) : undefined,
+          speed: h.speed,
+        });
+        if (fx) {
+          this._capLoopingOneShot(fx);
+          drawn = true;
+        }
+      }
+    };
     play(m.hits);
     if (m.modeGroups) play(pickGroup(m.modeGroups, k, m.modeOpts, m.seed));
     if (m.groups && this.skills.landed(m, v, k)) drawn = true;
@@ -1758,22 +2012,60 @@ export class FxWiring {
   }
 
   /**
+   * Stop a one-shot effect whose compiled prefab has `_isLoop: true` after its longest non-looping particle system
+   * finishes (or CAST_LOOP_S when none exists) so looping one-shots never leak indefinitely.
+   */
+  _capLoopingOneShot(h) {
+    if (!h || typeof h.stop !== 'function') return;
+    const durOf = (def) => {
+      let max = 0;
+      for (const p of def?.ps || []) {
+        if (p && !p.looping && Number.isFinite(p.duration) && p.duration > max) {
+          max = p.duration;
+        }
+      }
+      return max > 0 ? max : CAST_LOOP_S;
+    };
+    const def = this.ofx.lib.def(h.key);
+    if (def) {
+      if (!def.isLoop) return;
+      setTimeout0(this.ofx, { stop: () => h.stop() }, durOf(def), true);
+      return;
+    }
+    setTimeout0(this.ofx, {
+      stop: () => {
+        const loaded = this.ofx.lib.def(h.key);
+        if (!loaded?.isLoop) return;
+        const d = durOf(loaded);
+        if (d <= CAST_LOOP_S) {
+          h.stop();
+        } else {
+          setTimeout0(this.ofx, { stop: () => h.stop() }, d - CAST_LOOP_S, true);
+        }
+      },
+    }, CAST_LOOP_S, true);
+  }
+
+  /**
    * b.ev 'heal' on view v at `time` (the event's render time, as attack's): a hit of a waiting heal (_landed: its rows,
    * a skill heal's group); covered by an official heal on its way (_expect) or just arrived, else the generic heal hit.
    */
   heal(v, time) {
     if (!this.ofx.active || !v || !this.idx) return false;
     const id = v.id ?? v.info?.id;
-    const m = Number.isFinite(time) ? this._pending(id, time) : null;
-    if (m && this._landed(m, v, time, 'heal')) return true;
-    // an official heal on its way stands for it (R9: the sim heals at the 'atk', the projectile's hit plays on arrival)
-    const flying = this._inAir(id, time);
-    if (this.skills.seen(v, true, !!m || flying)) return true;   // a skill's kit heal (SkillFx.seen)
-    if (flying) return true;
-    const t = this.healed.get(id) ?? this.arrived.get(id);
-    if (t != null && this.ofx.time - t < ARRIVAL_WINDOW) return true;
-    const k = this.idx.generic?.hit?.heal;
-    return !!(k && this.playOn(k, v, {}));
+    const hitMeta = { sourceId: id, targetId: id, role: 'hit' };
+    return this._withMeta(hitMeta, () => {
+      const m = Number.isFinite(time) ? this._pending(id, time) : null;
+      if (m && this._landed(m, v, time, 'heal')) return true;
+      // an official heal on its way stands for it (R9: the sim heals at the 'atk', the projectile's hit plays on arrival)
+      const flying = this._inAir(id, time);
+      if (this.skills.seen(v, true, !!m || flying)) return true;   // a skill's kit heal (SkillFx.seen)
+      if (flying) return true;
+      const t = this.healed.get(id) ?? this.arrived.get(id);
+      if (t != null && this.ofx.time - t < ARRIVAL_WINDOW) return true;
+      const k = this.idx.generic?.hit?.heal;
+      return !!(k && this.playOn(k, v, { meta: hitMeta }));
+    });
   }
 
   /**
@@ -1814,6 +2106,7 @@ export class FxWiring {
     if (c.line && this.ofx.lib.has(c.line)) {
       const h = this.ofx.spawn(this.skinKey(c.line, c.src), { pos: a.slice(), groundZ: -(prev.z || 0) }, {
         important: true,
+        meta: { sourceId: viewId(c.src || prev), targetId: viewId(next), role: 'projectile' },
         track: (fx) => {
           if (!prev.destroyed && prev.alive !== false) unitPoint(ps, 'hit', this.pose(prev), a);
           if (!next.destroyed && next.alive !== false) unitPoint(ns, 'hit', this.pose(next), b);
@@ -1836,12 +2129,15 @@ export class FxWiring {
     const slot = `${id}|${name}`;
     const prev = this.loops.get(slot);
     if (!on) { if (prev) { prev.stop(); this.loops.delete(slot); } return !!prev; }
+    // (fork) A status that arrives after the unit died (the Fear a bird gives itself as the hit that kills it lands, GitHub
+    // #247) would start a loop nothing stops: release() ran at the 'die' event. A dead or downed view shows no status loops.
+    if (v.alive === false) return false;
     if (!this.ofx.active) return false;
     if (prev && prev.alive) return true;
     const key = this.idx.generic?.status?.[name] || this._burstLoop(v, name);
     if (!key) return false;
     this.skills.status(v, lc(key));
-    const h = this.playOn(key, v, { follow: true, loop: true, important: true });
+    const h = this.playOn(key, v, { follow: true, loop: true, important: true, meta: { sourceId: id, targetId: id, role: 'buff' } });
     if (h) this.loops.set(slot, h);
     return !!h;
   }
@@ -1872,7 +2168,7 @@ export class FxWiring {
     if (!v) return false;
     const side = burstSide(v);
     const hit = b[`${el}.${side}.hit`], loop = b[`${el}.${side}.loop`];
-    const drew = !!(hit && this.playOn(hit, v, {}));
+    const drew = !!(hit && this.playOn(hit, v, { meta: { sourceId: viewId(v), targetId: viewId(v), role: 'hit' } }));
     return drew || !!(loop && this.ofx.lib.has(loop));
   }
 
@@ -1884,7 +2180,7 @@ export class FxWiring {
     const key = this.idx?.generic?.fx?.[kind];
     if (!key || !this.ofx.active) return false;
     const v = this.view(extra?.id);
-    return !!(v && this.playOn(key, v, {}));
+    return !!(v && this.playOn(key, v, { meta: { sourceId: viewId(v), targetId: viewId(v), role: 'hit' } }));
   }
 
   /** Stop every loop of a unit (it died / left): its status loops, its skill / charge loops, the skills' loops on it. */
@@ -1894,30 +2190,42 @@ export class FxWiring {
     this.skills.release(v);
     this.talents.release(v);
     this.funnels.release(v);
+    this.motes.release(v);
+    this.tiles.release(v);
   }
 
   /** b.ev ['skill', id, on] (SkillFx.skill): true when the official layer shows the skill (no procedural burst / aura). */
   skill(v, on) {
     if (!v || !this.idx) return false;
-    const drew = this.skills.skill(v, !!on);
-    this.talents.skill(v, !!on);   // the talents a skill start casts (ON_SKILL_START)
-    this.funnels.skill(v, !!on);   // the floating units of the skill's mode (render/vfx/funnelfx.js)
-    return drew;
+    const id = viewId(v);
+    return this._withMeta({ sourceId: id, targetId: id, role: 'cast' }, () => {
+      const drew = this.skills.skill(v, !!on);
+      this.talents.skill(v, !!on);   // the talents a skill start casts (ON_SKILL_START)
+      this.funnels.skill(v, !!on);   // the floating units of the skill's mode (render/vfx/funnelfx.js)
+      return drew;
+    });
   }
 
   /** b.ev ['cast', id, slot, dur?] (an enemy's skill slot, SkillFx.cast): that skill's window. */
   enemyCast(v, slot, dur = 0) {
     if (!v || !this.idx || !Number.isInteger(slot)) return false;
-    return this.skills.cast(v, slot, dur);
+    const id = viewId(v);
+    return this._withMeta({ sourceId: id, targetId: id, role: 'cast' }, () => this.skills.cast(v, slot, dur));
   }
 
   /** Once per frame after the views took the frame's sample (SkillFx.sync: mid-battle, passive, ready and charge loops). */
   sync(views) {
     if (!this.idx) return;
     const list = Array.isArray(views) ? views : [...views];   // (render/app.js passes the views Map's iterator)
-    this.skills.sync(list);
-    this.talents.sync(list);
-    this.funnels.sync(list);
+    this._withMeta({ role: 'aura' }, () => {
+      this.skills.sync(list);
+      this.talents.sync(list);
+      this.funnels.sync(list);
+      this.motes.sync(list);
+    });
+    this._withMeta({ role: 'tile' }, () => {
+      this.tiles.sync(list);
+    });
   }
 
   /**
@@ -1927,12 +2235,18 @@ export class FxWiring {
    */
   simFx(kind, x, y, extra) {
     if (!this.idx) return false;
-    const t = this.talents.fx(kind, extra, x, y);
-    // the floating units stand for the kit's 'drone' / 'drones' / 'droneLock' / 'overload' (render/vfx/funnelfx.js)
-    const f = this.funnels.simFx(kind, x, y, extra);
-    const burst = kind === 'burst' && this.burst(extra);
-    const once = this.genericFx(kind, extra);
-    return this.skills.simFx(kind, x, y, extra) || t || f || burst || once;
+    const sid = extra?.id ?? extra?.srcId ?? null;
+    const tid = extra?.targetId ?? extra?.id ?? null;
+    return this._withMeta({ sourceId: sid, targetId: tid, role: kind === 'snow' ? 'tile' : 'cast' }, () => {
+      const t = this.talents.fx(kind, extra, x, y);
+      // the floating units stand for the kit's 'drone' / 'drones' / 'droneLock' / 'overload' (render/vfx/funnelfx.js)
+      const f = this.funnels.simFx(kind, x, y, extra);
+      const burst = kind === 'burst' && this.burst(extra);
+      const once = this.genericFx(kind, extra);
+      // (fork) 圣聆初雪's 'snow' (a layer laid): the tiles' own ground effects show it (render/vfx/tilefx.js)
+      const snow = kind === 'snow' && this.tiles.claims(extra);
+      return this.skills.simFx(kind, x, y, extra) || t || f || burst || once || snow;
+    });
   }
 
   /** b.ev 'die': the unit's own death effect or the generic one. */
@@ -1944,15 +2258,17 @@ export class FxWiring {
     const m = u ? this.mode(u, v) : null;
     const g = this.idx.generic?.die || {};
     const own = lc(m?.overrideDeadEffect) || lc(u?.deadEffect);
+    const id = viewId(v);
+    const dieMeta = { sourceId: id, targetId: id, role: 'hit' };
     // (fork) Tools 2: a death effect another unit's skill plays (indexGaps.js DEAD_EFFECTS), when that skill was its cause
     const gap = !own ? DEAD_EFFECTS[this.unitKeyOf(v)] : null;
     if (gap && this.skills.castNow(gap.by, gap.skills)) {
       let drew = false;
-      for (const k of gap.keys) if (this.playOn(k, v, {})) drew = true;
+      for (const k of gap.keys) if (this.playOn(k, v, { meta: dieMeta })) drew = true;
       if (drew) return true;
     }
     const key = own || (v.isEnemy ? g.enemy : g.char);
-    return !!(key && this.playOn(key, v, {}));
+    return !!(key && this.playOn(key, v, { meta: dieMeta }));
   }
 
   /**
@@ -1963,9 +2279,12 @@ export class FxWiring {
    */
   deploy(v) {
     if (!v || !this.idx) return false;
-    this.skills.deployed(v);   // a passive's loops and start one-shots (it is drawn whatever the deploy effect is)
-    this.talents.deployed(v);  // the deploy talents' one-shots (耀骑士临光's birth), once per life
-    return this.birth(v);
+    const id = viewId(v);
+    return this._withMeta({ sourceId: id, targetId: id, role: 'cast' }, () => {
+      this.skills.deployed(v);   // a passive's loops and start one-shots (it is drawn whatever the deploy effect is)
+      this.talents.deployed(v);  // the deploy talents' one-shots (耀骑士临光's birth), once per life
+      return this.birth(v);
+    });
   }
 
   /**
@@ -1977,17 +2296,26 @@ export class FxWiring {
   birth(v, o = {}) {
     if (!v || !this.idx) return false;
     if (!this.ofx.active || v.isEnemy) return false;
+    const id = viewId(v);
+    const meta = { sourceId: id, targetId: id, role: 'cast' };
     const b = this.skills.birthOf(v, o);
     // a passive's birth row is its start one-shot (SkillFx.deployed plays it on a battle deploy); a prep piece
     // (`cache: false`) has no deploy, so it plays here
     // a prep piece's birth is never dropped by the crowd budget (a whole bond added at once: the client plays each)
-    const po = o.cache === false ? { important: true } : {};
-    if (b && b.drawn) return b.empty || (b.own && o.cache !== false) ? true : !!this.playOn(b.key, v, po);
+    const po = o.cache === false ? { important: true, meta } : { meta };
+    if (b && b.drawn) {
+      if (b.empty || (b.own && o.cache !== false)) return true;
+      const h = this.playOn(b.key, v, po);
+      this._capLoopingOneShot(h);
+      return !!h;
+    }
     const u = this.unitOf(v);
     // a prep piece has no skill on: its default mode (mode() would ask SkillFx.state, which keeps a record)
     const m = !u ? null : o.cache === false ? (u.modes || []).find((x) => x?.name === 'Default') || (u.modes || [])[0] || null : this.mode(u, v);
     const key = lc(m?.overrideStartEffect) || lc(u?.startEffect) || this.idx.generic?.birth?.char;
-    return !!(key && this.playOn(key, v, po));
+    const h = key ? this.playOn(key, v, po) : null;
+    this._capLoopingOneShot(h);
+    return !!h;
   }
 
   /**
@@ -1996,7 +2324,8 @@ export class FxWiring {
    */
   spawned(v) {
     if (!v || !this.idx) return false;
-    return this.talents.deployed(v);
+    const id = viewId(v);
+    return this._withMeta({ sourceId: id, targetId: id, role: 'cast' }, () => this.talents.deployed(v));
   }
 
   /** Battle reset. */
@@ -2018,8 +2347,11 @@ export class FxWiring {
     this.skills.clear();
     this.talents.clear();
     this.funnels.clear();
+    this.motes.clear();
+    this.tiles.clear();
     this.forms.clear();
     this.lastTargets.clear();
+    this.lastBlow.clear();
     this.picks.clear();
     this.ofx.timers = [];
   }
@@ -2036,7 +2368,9 @@ export class FxWiring {
     const key = this.skinKey(lc(main), owner);
     const p0 = at() || { x: 10, y: 9, z: 0 };
     return this.ofx.spawn(key, { pos: [p0.x - 10, p0.y - 9, -(p0.z || 0)], groundZ: 0 }, {
-      important: true, loop: true,
+      important: true,
+      loop: true,
+      meta: { sourceId: viewId(owner), targetId: null, role: 'projectile' },
       track: (fx) => {
         const p = at();
         if (!p) return;
@@ -2051,14 +2385,15 @@ export class FxWiring {
     const proj = this._noteProj(look);
     if (!this.ofx.active || !proj) return false;
     let n = 0;
+    const hitMeta = { sourceId: viewId(owner), targetId: viewId(tgt), role: 'hit' };
     for (const k of proj.onHit || []) {
       if (tgt && !tgt.destroyed) {
         // the note's damage follows in the same batch: the official hit stands for its spark (damage(): arrived)
-        if (this.playOn(k, tgt, { by: owner || undefined })) { n++; this.arrived.set(tgt.id ?? tgt.info?.id, this.ofx.time); }
+        if (this.playOn(k, tgt, { by: owner || undefined, meta: hitMeta })) { n++; this.arrived.set(tgt.id ?? tgt.info?.id, this.ofx.time); }
         continue;
       }
       const kk = this.skinKey(lc(k), owner);
-      if (kk && this.ofx.lib.has(kk) && this.ofx.spawn(kk, { pos: [x - 10, y - 9, -(z || 0)], groundZ: 0 }, {})) n++;
+      if (kk && this.ofx.lib.has(kk) && this.ofx.spawn(kk, { pos: [x - 10, y - 9, -(z || 0)], groundZ: 0 }, { meta: hitMeta })) n++;
     }
     return n > 0;
   }

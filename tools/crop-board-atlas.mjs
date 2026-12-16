@@ -277,7 +277,11 @@ function main() {
   const board3d = Object.fromEntries(Object.entries(BOARD3D).map(([k, v]) => [k, { ...v, rect: [...v.rect] }]));
   const out = { version: 2, generatedBy: 'tools/crop-board-atlas.mjs', cell: 256, source, materials: MATERIALS, backdrop: source.BG ? BACKDROP : null, board3d };
   const file = path.join(DIR, 'tiles.json');
-  fs.writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
+  // a new file, then rename: public/assets may be a hard-linked copy of another server's (staging's copy of live's art),
+  // and writing into the existing file would change both
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(out, null, 1) + '\n');
+  fs.renameSync(tmp, file);
   console.log(`wrote ${path.relative(ROOT, file)} (${Object.keys(MATERIALS).length} materials, ${Object.keys(board3d).length} 3D surfaces)`);
 
   if (typeof opt.preview === 'string') {

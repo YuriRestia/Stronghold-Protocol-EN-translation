@@ -9,6 +9,9 @@ import { UF } from '../../../../shared/constants.js';
 // (fork) the sim's regular enemy collider (server/sim/constants.js ENEMY_COLLIDER_RADIUS) and tick (30 per game s)
 const COLLIDER = 0.1;
 const TICK = 1 / 30;
+// (fork) ai.js startAllyCast rounds wind-up duration (ticks * dt) to 1 ms; when ticks % 3 === 1 (e.g. 16 / 30 = 0.533 s)
+// that rounds down ~0.33 ms, pushing |cast0.due - t| past one exact tick at STRIKE_TO_HIT_TICKS = 1.
+const CAST_ROUND_SLACK = 0.002;
 /** (fork) How long (game s) past its hit a cast is kept, for its 'atk' / 'atkCancel' to arrive (a local feed batches ticks). */
 export const CAST_GRACE = 0.5;
 /** (fork) A cast whose hit ('atk') has not shown up this long (game s) past its due time was cut: back to rest. */
@@ -135,7 +138,7 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
     // while that start is not rendered yet (the client-side render clock trails the sim by LOCAL_LOOKAHEAD, so the hit
     // can be in sight before its cast is); its kind and target for this cast and the next
     const cast0 = casts.get(e[1]);
-    if (cast0 && Math.abs(cast0.due - t) <= TICK) {
+    if (cast0 && Math.abs(cast0.due - t) <= TICK + CAST_ROUND_SLACK) {
       cast0.seen = true;
       cast0.kind = e[3];
       if (cast0.wound) { lastAtk.set(e[1], { kind: e[3], target: e[2] }); woundUp.add(e); }
@@ -151,7 +154,7 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
       if (rate.t > t) break;
       interval = rate.value;
     }
-    // (fork) the target too: a lord's melee twin (UnitView.windUp); upstream: the model faces it as the clip starts
+    // the target: the model faces it as the clip starts, and (fork) a lord's or agent's melee twin (UnitView.windUp)
     const target = views.get(e[2]) || null;
     lastAtk.set(e[1], { kind: e[3], target: e[2] });
     // (fork) the predicted skill swing (below) already plays this attack's clip and cast effects: only its timing
@@ -179,7 +182,11 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
    * cast effects (castStart); a cast cut by the sim (['atkCancel']) drops to rest when that is rendered. The kind of the
    * attack is its hit's when that is in sight (the cast does not name it), else the unit's last one; its target, the cast's.
    */
-  function windCasts(renderT) {
+  function windCasts(renderT, prevT) {
+    // (fork) `prevT` (the last frame's render time, when the units age by exactly the render clock's step this frame):
+    // a cast is placed at its age then, and the frame's update brings it to its age now. Without it, at its age now and
+    // the update aged it once more: a frame step of one tick showed every cast it started one tick ahead (Dev 137)
+    const from = Number.isFinite(prevT) ? Math.min(renderT, prevT) : renderT;
     for (const [id, p] of casts) {
       const v = views.get(id);
       if (!v || v.alive === false) { casts.delete(id); continue; }
@@ -200,16 +207,21 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
       const kind = p.kind ?? v.castKind?.(target) ?? (last ? last.kind : 'none');
       if (skip && skip(['atk', id, p.target, kind])) { casts.delete(id); continue; }
       const a = v.actor;
+      const skillOn = upSkill.get(id) === true;
       if (attackClip && a) a.attackVariant = attackClip(v, target, kind, undefined);
-      if (a) a.skillAhead = upSkill.get(id) === true;
-      if (v.castAttack(p.due - p.start, renderT - p.start, kind, target)) {
+      if (a) a.skillAhead = skillOn;
+      if (v.castAttack(p.due - p.start, Math.max(0, from - p.start), kind, target)) {
         p.wound = true;
-        castStart(v, target, kind, a ? { skip: a.windSkip || 0, left: a.windCastLeft || 0 } : {});
+        castStart(v, target, kind, {
+          skip: a?.windSkip || 0,
+          left: a?.windCastLeft || 0,
+          ...(skillOn ? { skillOn: true } : {}),
+        });
       } else casts.delete(id);   // no clip to cast with: the 'atk' plays as it comes (the look-ahead)
     }
   }
   return {
-    run(interp, renderT) {
+    run(interp, renderT, prevT = null) {
       const snaps = interp.snaps || [];
       upcomingT = renderT;
       upSkill.clear();
@@ -222,7 +234,7 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
         rates.get(e[1]).push({ t, value: e[2] });
       });
       interp.forEachUpcoming(renderT, renderT + 1.5, onUpcoming);
-      windCasts(renderT);
+      windCasts(renderT, prevT);
       // (fork) a skill that replaces the coming attack, its SP full (skillNext: 维娜·维多利亚 S1): its clip starts from frame
       // 0 a whole wind-up before the predicted strike, its cast effects with it (SpineActor.skillSwingLead)
       if (skillNext) for (const [id, v] of views) {

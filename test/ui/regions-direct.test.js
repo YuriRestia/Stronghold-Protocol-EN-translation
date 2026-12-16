@@ -60,12 +60,11 @@ function pingSockets(blocked = new Set()) {
 }
 const settle = () => new Promise((done) => setTimeout(done, 0));
 
-function setup({ remoteAnswer = null, WebSocket = pingSockets(new Set(['example.com'])).WS, busy = () => false } = {}) {
+function setup({ remoteAnswer = null, WebSocket = pingSockets(new Set(['example.com'])).WS, busy = () => false, inMatch = () => false, health = { regions: CONFIG }, local = memory(), token = null } = {}) {
   const c = clock();
-  const local = memory();
   const net = new FakeNet();
   const probes = [];
-  const identity = { t: null, getToken() { return this.t; }, clearToken() { this.t = null; }, saveToken(x) { this.t = x; }, loadName: () => 'Doc' };
+  const identity = { t: token, getToken() { return this.t; }, clearToken() { this.t = null; }, saveToken(x) { this.t = x; }, loadName: () => 'Doc' };
   const regions = createRegions({
     net, identity, local, session: memory(), search: '',
     socketPath: () => '/ws', secure: () => true,
@@ -78,10 +77,10 @@ function setup({ remoteAnswer = null, WebSocket = pingSockets(new Set(['example.
     },
     makeError: (code) => err(code),
     now: c.now, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout,
-    WebSocket, busy,
+    WebSocket, busy, inMatch,
   });
   net.onSwitch = () => regions.getUrl();
-  regions.onHealth({ regions: CONFIG });
+  if (health) regions.onHealth(health);
   return { regions, net, local, clock: c, probes, identity };
 }
 
@@ -221,5 +220,92 @@ describe('a browser that fell back tries the socket host again', () => {
     await settle();
     assert.equal(local.getItem('sp.regionRoute'), null);
     assert.equal(regions.getUrl(), DIRECT);
+  });
+});
+
+// (fork) regions whose page is behind a password: the other hosts take a socket only with a pass (server/socketPass.js)
+describe('hosts behind a pass', () => {
+  const NOW = 1_000_000; // clock() starts here
+  const passUntil = (ms, c = 'A') => `${ms.toString(36)}.${c.repeat(43)}`;
+  const PASS = passUntil(NOW + 30 * 60_000);
+  const PASS2 = passUntil(NOW + 31 * 60_000, 'B');
+  const GATED = { regions: { ...CONFIG, auto: false, pass: PASS } };
+  const at = (url, p = PASS) => `${url}?pass=${p}`;
+
+  test('without a pass in /healthz nothing changes: no pass in any URL, nothing stored (live)', () => {
+    const { regions, local } = setup();
+    assert.equal(regions.getUrl(), DIRECT);
+    assert.equal(local.getItem('sp.regionPass'), null);
+    assert.equal('gated' in parseConfig(CONFIG), false, 'the stored list is the same as before');
+  });
+
+  test('every socket to a region carries the newest pass; the stored list never holds one', () => {
+    const { regions, local } = setup({ health: GATED });
+    assert.equal(regions.getUrl(), at(DIRECT));
+    regions.onHealth({ regions: { ...GATED.regions, pass: PASS2 } });
+    assert.equal(regions.getUrl(), at(DIRECT, PASS2));
+    assert.equal(local.getItem('sp.regionPass'), PASS2, 'kept for a reload');
+    assert.equal(local.getItem('sp.regions').includes('pass'), false);
+    assert.equal(JSON.parse(local.getItem('sp.regions')).gated, true);
+  });
+
+  test('a join on another region and the ping test carry the pass too', async () => {
+    const ping = pingSockets();
+    const { regions, probes, net } = setup({ health: { regions: { ...CONFIG, pass: PASS } }, WebSocket: ping.WS });
+    await regions.measure();
+    assert.ok(ping.asked.length && ping.asked.every((u) => u.endsWith(`?pass=${PASS}`)), ping.asked.join(' '));
+    regions.getUrl();
+    net.onSwitch = () => { regions.getUrl(); net.emit('welcome', { token: 'new-token' }); };
+    await regions.join('room.join', { code: 'NXYZ' });
+    assert.equal(probes[0].url, at('wss://us.example.com/ws'));
+  });
+
+  test('a return visit with a kept pass connects to the socket host at once; one about to run out is not used', () => {
+    const local = memory();
+    local.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    local.setItem('sp.regionPass', PASS);
+    assert.equal(setup({ health: null, local }).regions.getUrl(), at(DIRECT));
+    const stale = memory();
+    stale.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    stale.setItem('sp.regionPass', passUntil(NOW + 30_000));
+    assert.equal(setup({ health: null, local: stale }).regions.getUrl(), null, 'the page\'s own host');
+  });
+
+  test('no pass yet: the page\'s own host, then the socket host once /healthz brings one', () => {
+    const local = memory();
+    local.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    const { regions, net } = setup({ health: null, local });
+    assert.equal(regions.getUrl(), null);
+    regions.onHealth(GATED);
+    assert.equal(net.switched, 1);
+    assert.equal(regions.getUrl(), at(DIRECT));
+    regions.onHealth(GATED);
+    assert.equal(net.switched, 1, 'once');
+  });
+
+  test('a first visit too; but never out from under a room or a match', () => {
+    let room = true;
+    let match = false;
+    const { regions, net } = setup({ health: null, busy: () => room, inMatch: () => match });
+    assert.equal(regions.getUrl(), null);
+    regions.onHealth(GATED);
+    room = false; match = true;
+    regions.onHealth(GATED);
+    assert.equal(net.switched, 0);
+    match = false;
+    regions.onHealth(GATED);
+    assert.equal(net.switched, 1);
+    assert.equal(regions.getUrl(), at(DIRECT));
+  });
+
+  test('a token\'s server is still tried without a pass, so its seat is not lost', () => {
+    const local = memory();
+    local.setItem('sp.regions', JSON.stringify(parseConfig(GATED.regions)));
+    local.setItem('sp.regionTokens', JSON.stringify({ t1: 'us' }));
+    const { regions, identity } = setup({ health: null, local, token: 't1' });
+    assert.equal(regions.getUrl(), 'wss://us.example.com/ws');
+    assert.equal(identity.t, 't1');
+    regions.onHealth(GATED);
+    assert.equal(regions.getUrl(), at('wss://us.example.com/ws'));
   });
 });

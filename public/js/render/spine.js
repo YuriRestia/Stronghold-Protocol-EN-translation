@@ -52,6 +52,9 @@
 // clip (those attacks go straight back to that idle). The skill's end clip closes the skill, not each spell of attacks
 // while it runs.
 
+import { pruneConstantBoneTimelines } from './dynillust/skeleton.js';
+import { officialMix, applyMix } from './spinemix.js';
+
 const clampN = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 /** (fork) The clip scale cap of an attack ability (`_maxAnimScale`) when the unit's data has none: SpineActor.abilitySpeed. */
 export const ABILITY_MAX_ANIM_SCALE = 1;
@@ -396,6 +399,7 @@ function slotTimelines(anim) {
  *  clip draws now swaps one body for another (伊内丝's 'boc' outfit) and is cut. [ASSUMED] the values. */
 export const MIX_GUARD_PAD = Object.freeze({ min: 40, share: 0.08, swapMin: 12, swapShare: 0.4 });
 
+
 /** The scratch skeleton of a bounds record (made on demand, dropped once its queued clips are sampled). */
 function scratchSkeleton(rec) {
   if (rec.skel) return rec.skel;
@@ -671,6 +675,87 @@ function sampleClipBounds(budgetMs, start) {
 /** Clips still waiting to be sampled, the one in progress included (dev / tests). */
 export function pendingClipBounds() { return boundsQueue.reduce((s, r) => s + r.todo.length + (r.job ? 1 : 0), 0); }
 
+// Spine 3.8 colour timeline (pixi-spine `_ColorTimeline`): property id high byte 5, frames [time, r, g, b, a].
+const COLOR_TIMELINE = 5;
+const COLOR_ENTRIES = 5;
+
+/**
+ * True when `anim` paints every slot with one colour key, white at alpha 0. False when it does not: a real fade has
+ * two keys, a partly hidden pose does not cover every slot.
+ * @param {any} anim
+ * @param {number} slotCount
+ */
+function flatWhiteHide(anim, slotCount) {
+  const timelines = anim && anim.timelines;
+  if (!timelines || typeof timelines.length !== 'number') return false;
+  let n = 0;
+  const seen = new Set();
+  for (const tl of timelines) {
+    const id = tl && typeof tl.getPropertyId === 'function' ? tl.getPropertyId() : -1;
+    if ((id >> 24) !== COLOR_TIMELINE) continue;
+    n += 1;
+    const slot = tl.slotIndex | 0;
+    if (slot < 0 || slot >= slotCount || seen.has(slot)) return false;
+    seen.add(slot);
+    const frames = tl.frames;
+    if (!frames || frames.length !== COLOR_ENTRIES) return false;
+    if (Math.abs(frames[1] - 1) > 1e-3 || Math.abs(frames[2] - 1) > 1e-3 || Math.abs(frames[3] - 1) > 1e-3) return false;
+    if (!(frames[4] <= 0.004)) return false;
+  }
+  return n === slotCount && seen.size === slotCount;
+}
+
+/**
+ * Put setup alpha back on a clip that hides the whole skeleton with one white key at alpha 0.
+ *
+ * 卡尔顿 (`token_10073_morphs_ghost`) is the one skeleton in the extracted roster whose Idle, Attack, Start and Die
+ * do this on all 31 slots, while the setup pose and the zero-length Default clip stay opaque and the bone curves
+ * still differ between Idle and Attack. The client's `Torappu/Spine/Skeleton-AlphaSplit (Z-Distorted)` writes
+ * `alpha = tex.a * vertex.a` and `rgb = tex.rgb * tex.a * vertex.rgb` (fragment of the `_USEALPHATEX_OFF` +
+ * `_USEBLEED_ON` variant). The Front renderer has `pmaVertexColors` on, so a vertex alpha of 0 also zeros the rgb
+ * the mesh uploads: the body would draw no pixels, and a blocking summon nobody can see is no use, so (upstream round
+ * 96) the model is drawn at its setup alpha. (fork, 2026-12-12) The client never undoes those keys: its Spine runtime
+ * reads and applies them as written (CN GameAssembly.dll SkeletonBinary.ReadAnimation RVA 0x64415F0 builds the
+ * ColorTimeline from the RGBA8888 int, ColorTimeline.Apply RVA 0x642F970 stores slot.a), and the token's SpineAnimator
+ * plays Idle (looping), Attack and Start (Born) [src: CN btl_pfb_tokens_6 token_10073_morphs_ghost DefaultSkin
+ * `_animations`], so the model draws nothing in the game. What shows there is the looping effect its passive buff holds
+ * (token_10073_morphs_ghost_01, a sprite-sheet ghost, swapped by Morpheus's stacks). So this restored alpha is only the
+ * fallback for a field without that effect (官方特效 off, effects not installed); while the official layer draws the
+ * body, units.js hides the model (`flatHidden` + `officialBody`, render/vfx/talentfx.js). A one-slot model is left
+ * alone: 战术锚点's Idle hides its only attachment and the manifest plays Default.
+ * A slot that is already transparent in the setup pose is left alone, so a form that fades out (a colour curve, or
+ * one slot born at alpha 0) is not opened.
+ *
+ * Mutates the shared skeleton data once and marks it (`data.spFlatHidden`). Returns whether any clip changed. Safe on
+ * a test double with no slots.
+ * @param {any} data pixi-spine skeleton data
+ */
+export function restoreFlatHiddenAlpha(data) {
+  const slots = data && data.slots;
+  const anims = data && data.animations;
+  if (!Array.isArray(slots) || slots.length < 2 || !Array.isArray(anims)) return false;
+  for (const slot of slots) {
+    const a = slot && slot.color ? slot.color.a : 1;
+    if (!(a > 0.9)) return false;
+  }
+  const hidden = [];
+  let visible = false;
+  for (const anim of anims) {
+    if (flatWhiteHide(anim, slots.length)) hidden.push(anim);
+    else visible = true;
+  }
+  // A skeleton whose every clip is hidden has no pose that shows it was meant to be seen.
+  if (!visible || hidden.length === 0) return false;
+  for (const anim of hidden) {
+    for (const tl of anim.timelines) {
+      const id = tl && typeof tl.getPropertyId === 'function' ? tl.getPropertyId() : -1;
+      if ((id >> 24) === COLOR_TIMELINE) tl.frames[4] = 1;
+    }
+  }
+  data.spFlatHidden = true;
+  return true;
+}
+
 export class SpineActor {
   /**
    * @param {any} spineData PIXI.spine skeleton data
@@ -678,6 +763,14 @@ export class SpineActor {
    */
   constructor(spineData, entry) {
     const P = globalThis.PIXI;
+    // before the runtime copies slot colours into the mesh (see restoreFlatHiddenAlpha)
+    try { restoreFlatHiddenAlpha(spineData); } catch { /* a test double is not a skeleton */ }
+    // (fork, 2026-12-12) the bone timelines that never change a pose go, once per skeleton data (the animated
+    // illustrations' pruner, render/dynillust/skeleton.js): AnimationState.apply was the units' largest CPU cost left
+    // with GPU skinning (crew-docs/combat-render-gpu/report.md); every pose and crossfade stays the same
+    try { pruneConstantBoneTimelines(spineData); } catch { /* a test double is not a skeleton */ }
+    /** (fork) The client's own clips hide this whole model (restoreFlatHiddenAlpha): units.js hides it under the official body. */
+    this.flatHidden = !!(spineData && spineData.spFlatHidden);
     this.entry = entry;
     this.roles = entry.anims || {};
     this.durations = entry.animations || {};
@@ -693,13 +786,31 @@ export class SpineActor {
     this.clipNeeded = this.clipped && needsClipping(spineData); // non-eyelid clips: the masks stay on (setClipping)
     this.clipOn = true;
     this._clipHidden = new Set(); // slot indexes the eyelid fallback hid in its last pass (_eyeMaskFallback)
+    this.inspectMutedSlots = new Set();
+    this.inspectSoloSlots = new Set();
+    this._inspectHiddenSlots = new Set();
+    this.inspectSpotlightSlot = null;
+    this.inspectDimAlpha = 0.12;
+    this._inspectClip = undefined;
+    this._inspectDirty = false;
     this.mixRect = null;          // (fork) what a crossfade drew in the last update, [x0, y0, x1, y1] (_mixGuard)
     if (this.clipped) {
       const sp = this.spine;
       const orig = typeof sp.createGraphics === 'function' ? sp.createGraphics.bind(sp) : null;
       if (orig) sp.createGraphics = (slot, att) => { const g = orig(slot, att); if (!this.clipOn && slot.clippingContainer) { slot.clippingContainer.mask = null; g.renderable = false; } return g; };
     }
-    try { this.spine.stateData.defaultMix = 0.12; } catch { /* ignore */ }
+    /**
+     * (fork, 2026-12-13) The model's official crossfade (render/spinemix.js, data/spine-mix.json): its SkeletonDataAsset's
+     * defaultMix and pair mixes, which every clip change takes in the client — its battle SpineAnimator passes no time
+     * of its own [src: CN GameAssembly.dll SpineAnimator.PlayAnimation RVA 0x645F30, AnimationState.NewTrackEntry
+     * RVA 0x642A8A0]. Such a model drops the fork's fixed blends (0.12 here, 0.05–0.15 per call: `_play`); a model the
+     * table does not list keeps them.
+     */
+    this.officialMix = officialMix(entry);
+    try {
+      if (this.officialMix) applyMix(this.spine.stateData, this.officialMix);
+      else this.spine.stateData.defaultMix = 0.12;
+    } catch { /* ignore */ }
     this.base = 'idle';
     this.mode = 'base';           // base | attack | skillBegin | deploy | die | stun | change
     this.endClip = null;          // setForm's closing clip, played as a change clip once the clock reaches endAt,
@@ -735,6 +846,7 @@ export class SpineActor {
     // wind-up swings the skill's one clip (_skillOnceClip), so its strike frame lands with the strike
     this.skillAhead = false;
     this.windSingle = null;       // (fork) the clip windUp started to play once (that skill clip), not as the rhythm loop
+    this.windStrikeLeft = 0;      // (fork) remaining clip time (game s at clip speed) after the strike frame
     // (fork) the view's word that the coming attack is that skill's (its SP full: render/app/windup.js), the last strike's
     // time, and whether the predicted swing (skillSwingLead) has started
     this.skillNext = false;
@@ -756,9 +868,14 @@ export class SpineActor {
   }
 
   /** Enable / disable the skeleton's clipping masks (always on when a clip is not an eyelid: needsClipping). */
-  setClipping(on) {
-    on = !!on || this.clipNeeded;
-    if (!this.clipped || on === this.clipOn) return;
+  setClipping(on, force = false) {
+    if (force) {
+      this._inspectClip = !!on;
+      on = !!on;
+    } else {
+      on = this._inspectClip !== undefined ? !!this._inspectClip : (!!on || this.clipNeeded);
+    }
+    if (!this.clipped || on === this.clipOn) return false;
     this.clipOn = on;
     if (on) this._showClipHidden();   // the stencil takes over from the eyelid fallback
     for (const slot of this.spine?.skeleton?.slots || []) {
@@ -767,6 +884,201 @@ export class SpineActor {
       // PIXI makes a released mask renderable again: the clip polygon must never draw as a white shape
       if (slot.currentGraphics) slot.currentGraphics.renderable = false;
     }
+    return true;
+  }
+
+  _isSlotInspectHidden(index) {
+    if (this.inspectMutedSlots.has(index)) return true;
+    return this.inspectSoloSlots.size > 0 && !this.inspectSoloSlots.has(index);
+  }
+
+  applyInspectSlots() {
+    this._inspectDirty = false;
+    const slots = this.spine?.skeleton?.slots;
+    const boxes = this.spine?.slotContainers;
+    if (!slots || !boxes) return;
+    for (const idx of [...this._inspectHiddenSlots]) {
+      if (!this._isSlotInspectHidden(idx)) {
+        this._inspectHiddenSlots.delete(idx);
+        const slot = slots[idx];
+        const att = slot ? (typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment) : null;
+        if (boxes[idx] && att && !this._clipHidden.has(idx)) boxes[idx].visible = true;
+      }
+    }
+    if (this.inspectMutedSlots.size || this.inspectSoloSlots.size) {
+      for (let i = 0; i < slots.length; i++) {
+        if (!this._isSlotInspectHidden(i)) continue;
+        if (boxes[i]) boxes[i].visible = false;
+        this._inspectHiddenSlots.add(i);
+      }
+    }
+    if (!this.spine?.__gpu) {
+      const spot = this.inspectSpotlightSlot;
+      const dim = Math.max(0.02, Math.min(1, this.inspectDimAlpha ?? 0.12));
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i]) boxes[i].alpha = (spot == null || i === spot) ? 1 : dim;
+      }
+    }
+  }
+
+  inspectTracks() {
+    const tracks = this.spine?.state?.tracks;
+    if (!Array.isArray(tracks)) return [];
+    const out = [];
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i];
+      if (!tr) continue;
+      const anim = tr.animation;
+      const dur = Number(anim?.duration) || 0;
+      const mix = tr.mixingFrom;
+      out.push({
+        trackIndex: tr.trackIndex ?? i,
+        animation: anim?.name || null,
+        trackTime: Number(tr.trackTime) || 0,
+        duration: dur,
+        loop: !!tr.loop,
+        timeScale: Number.isFinite(tr.timeScale) ? tr.timeScale : 1,
+        alpha: Number.isFinite(tr.alpha) ? tr.alpha : 1,
+        mixingFrom: mix ? {
+          animation: mix.animation?.name || null,
+          trackTime: Number(mix.trackTime) || 0,
+          mixTime: Number(tr.mixTime) || 0,
+          mixDuration: Number(tr.mixDuration) || 0,
+        } : null,
+      });
+    }
+    return out;
+  }
+
+  inspectSlots() {
+    const skel = this.spine?.skeleton;
+    const slots = skel?.slots;
+    const boxes = this.spine?.slotContainers;
+    if (!slots) return [];
+    const drawMap = new Map();
+    const drawOrder = skel.drawOrder || slots;
+    for (let d = 0; d < drawOrder.length; d++) {
+      const idx = drawOrder[d]?.data?.index;
+      if (idx != null) drawMap.set(idx, d);
+    }
+    const blendNames = ['normal', 'additive', 'multiply', 'screen'];
+    const out = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const data = slot?.data;
+      const idx = data?.index ?? i;
+      const att = typeof slot?.getAttachment === 'function' ? slot.getAttachment() : slot?.attachment;
+      let attachmentType = null;
+      if (att) {
+        if (att.endSlot !== undefined) attachmentType = 'clipping';
+        else if (att.hullLength !== undefined) attachmentType = 'mesh';
+        else if (att.offset !== undefined && att.uvs !== undefined) attachmentType = 'region';
+        else if (att.lengths !== undefined) attachmentType = 'path';
+        else if (att.vertices !== undefined) attachmentType = 'boundingbox';
+        else attachmentType = att.constructor?.name || 'attachment';
+      }
+      const box = boxes?.[idx];
+      const visible = box ? !!box.visible : !!att;
+      out.push({
+        index: idx,
+        drawIndex: drawMap.has(idx) ? drawMap.get(idx) : idx,
+        name: data?.name || `slot_${idx}`,
+        boneName: slot?.bone?.data?.name || data?.boneData?.name || null,
+        attachment: att?.name || null,
+        hasAttachment: !!att,
+        attachmentType,
+        isClip: attachmentType === 'clipping',
+        visible,
+        alpha: Number.isFinite(slot?.color?.a) ? slot.color.a : 1,
+        blendMode: blendNames[data?.blendMode] || 'normal',
+        muted: this.inspectMutedSlots.has(idx),
+        solo: this.inspectSoloSlots.has(idx),
+      });
+    }
+    return out;
+  }
+
+  inspectBones() {
+    const bones = this.spine?.skeleton?.bones;
+    if (!bones) return [];
+    const out = [];
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      const d = b?.data;
+      out.push({
+        index: d?.index ?? i,
+        name: d?.name || `bone_${i}`,
+        parent: b?.parent?.data?.name || d?.parent?.name || null,
+        worldX: Number(b?.worldX) || 0,
+        worldY: Number(b?.worldY) || 0,
+        scaleX: Number.isFinite(b?.scaleX) ? b.scaleX : 1,
+        scaleY: Number.isFinite(b?.scaleY) ? b.scaleY : 1,
+        rotation: Number(b?.rotation) || 0,
+        active: b?.active !== false,
+      });
+    }
+    return out;
+  }
+
+  slotScreenPolys(canvasRect = null) {
+    const sp = this.spine;
+    const skel = sp?.skeleton;
+    const drawOrder = skel?.drawOrder;
+    const boxes = sp?.slotContainers;
+    const wt = sp?.worldTransform;
+    if (!drawOrder || !wt) return [];
+    const ox = Number(canvasRect?.left) || 0;
+    const oy = Number(canvasRect?.top) || 0;
+    const buf = { v: new Float32Array(128) };
+    const { a, b, c, d, tx, ty } = wt;
+    const out = [];
+    for (let di = drawOrder.length - 1; di >= 0; di--) {
+      const slot = drawOrder[di];
+      const idx = slot?.data?.index;
+      if (idx == null) continue;
+      if (boxes && boxes[idx] && !boxes[idx].visible) continue;
+      if (slot.color && slot.color.a <= 0.001) continue;
+      const att = typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment;
+      if (!att || att.endSlot !== undefined) continue;
+      const n = drawnVerts(slot, att, buf);
+      if (n < 6) continue;
+      const useN = att.hullLength >= 6 ? Math.min(n, att.hullLength) : n;
+      const raw = buf.v;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const poly = new Array(useN);
+      for (let i = 0; i < useN; i += 2) {
+        const lx = raw[i], ly = raw[i + 1];
+        const sx = a * lx + c * ly + tx + ox;
+        const sy = b * lx + d * ly + ty + oy;
+        poly[i] = sx;
+        poly[i + 1] = sy;
+        if (sx < minX) minX = sx;
+        if (sy < minY) minY = sy;
+        if (sx > maxX) maxX = sx;
+        if (sy > maxY) maxY = sy;
+      }
+      if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) continue;
+      const bx = Number(slot.bone?.worldX) || 0;
+      const by = Number(slot.bone?.worldY) || 0;
+      const px = a * bx + c * by + tx + ox;
+      const py = b * bx + d * by + ty + oy;
+      out.push({
+        slotIndex: idx,
+        drawIndex: di,
+        slotName: slot.data?.name || `slot_${idx}`,
+        poly,
+        rect: {
+          left: minX,
+          top: minY,
+          right: maxX,
+          bottom: maxY,
+          width: maxX - minX,
+          height: maxY - minY,
+        },
+        pivot: { x: px, y: py },
+      });
+    }
+    return out;
   }
 
   /**
@@ -813,6 +1125,38 @@ export class SpineActor {
 
   /** The unit's own roles: the manifest's with its skill slot's clip (setSkillIndex) and Run cycle — what a form ends in. */
   _baseRoles() { return this.baseRoles || this.entry?.anims || {}; }
+
+  /**
+   * (fork, 2026-12-13) Wear the skeleton's skins `names` over its default skin, as the client's SpineAnimator.SetSpineSkin
+   * does for one of its prefab's skin keys (`_spineSkins`: key → skin paths): a new Skin with each named skin added, set
+   * on the skeleton; [] wears none, only the default skin's attachments [src: CN GameAssembly.dll
+   * CharacterAnimator.SetSpineSkinInternal RVA 0x6209F0 (Skeleton.SetSkin on the Front and Back renderers),
+   * SpineAnimator.GetOrCreateSpineSkin RVA 0x643C20 (Skin.ctor, SkeletonData.FindSkin, Skin.AddSkin)]. The clips'
+   * attachment keys resolve through it from the next pose on (Skeleton.getAttachment: the skin, then the default skin):
+   * 跃跃's disc, the slot C_Weapon_03 every clip keys, has its attachment only in her "Bullet" skin. One combined skin per
+   * skeleton data and name list. Returns false (nothing changes) when the skeleton lacks a named skin.
+   * @param {string[]} names
+   */
+  wearSkins(names) {
+    const sk = this.spine?.skeleton, data = sk?.data;
+    const key = names.join('\n');
+    if (!sk || typeof sk.setSkin !== 'function' || !data) return false;
+    if (this._worn === key) return true;
+    const Skin = data.defaultSkin?.constructor;
+    let skin = data._spWorn?.get(key);
+    if (!skin) {
+      if (typeof Skin !== 'function' || typeof Skin.prototype.addSkin !== 'function') return false;
+      const parts = names.map((n) => data.findSkin(n));
+      if (parts.some((p) => !p)) return false;
+      skin = new Skin(names.join('+') || 'none');
+      for (const p of parts) skin.addSkin(p);
+      (data._spWorn ??= new Map()).set(key, skin);
+    }
+    sk.setSkin(skin);
+    this._worn = key;
+    this._applied = false;   // a held pose (poseHeld) poses once more, through the new skin
+    return true;
+  }
 
   /**
    * Another clip set of the same skeleton — an enemy's mode (render/units.js FORMS: 掠海漂移体's 爬行模式 plays its *_02
@@ -938,7 +1282,10 @@ export class SpineActor {
     const e = st.setAnimation(track, name, loop);
     if (e) {
       e.timeScale = timeScale;
-      if (mix != null) e.mixDuration = mix;
+      // with the official crossfade (officialMix) the entry keeps what AnimationStateData gave it, as in the client;
+      // `mix: 0` stays: the deploy clip (a fresh model's first clip, which the client starts with no mix either) and
+      // the re-pose of an immediate form switch (syncFormPose), which the client has no clip change for
+      if (mix != null && !(this.officialMix && mix > 0)) e.mixDuration = mix;
       if (start) e.trackTime = start;
     }
     this.current = name;
@@ -951,6 +1298,175 @@ export class SpineActor {
     const e = this.spine.state.addAnimation(0, name, loop, 0);
     if (e) e.timeScale = timeScale;
     this._applied = false;
+    return true;
+  }
+
+  _clearTransientForSeek() {
+    this.skillClipOnce = false;
+    this.skillEndPending = false;
+    this.skillEndAfterAttack = false;
+    this.skillBeginPending = false;
+    this.frozen = false;
+    this.wound = false;
+    this.windUntil = null;
+    this.windCast = false;
+    this.windSingle = null;
+    this.attackUntil = 0;
+    this.changeUntil = 0;
+    this.endClip = null;
+    this.endRoles = null;
+    this.formRoles = null;
+    this.roles = this._baseRoles();
+    this.strike = null;
+    this.attackVariant = null;
+    this.skillVariant = null;
+    this.shot = null;
+    this.skillSwung = false;
+    this.skillConfirmed = false;
+    this.skillGaveUp = false;
+    this.skillHoldAt = null;
+    this.stunWanted = false;
+  }
+
+  /**
+   * (dev seek/rewind) Capture track 0 + actor state so scrubbing back renders the exact same Spine pose.
+   */
+  capturePose() {
+    const tr = this.spine?.state?.getCurrent?.(0) || null;
+    return {
+      clip: tr?.animation?.name || this.current || null,
+      trackTime: Number.isFinite(tr?.trackTime) ? tr.trackTime : 0,
+      loop: !!tr?.loop,
+      timeScale: Number.isFinite(tr?.timeScale) ? tr.timeScale : 1,
+      mode: this.mode,
+      base: this.base,
+      skillOn: !!this.skillOn,
+      dead: !!this.dead,
+      clock: this.clock,
+    };
+  }
+
+  /**
+   * (dev seek/rewind) Restore a previously captured track-0 Spine pose immediately with zero blending.
+   */
+  applyPose(pose) {
+    if (!pose || !this.spine?.state) return false;
+    this._clearTransientForSeek();
+    this.dead = !!pose.dead;
+    this.mode = pose.mode || 'base';
+    this.base = pose.base === 'move' ? 'move' : 'idle';
+    this.skillOn = !!pose.skillOn;
+    this.clock = Number.isFinite(pose.clock) ? pose.clock : 0;
+    this.spine.state.clearTracks?.();
+    const clip = pose.clip && this.has(pose.clip) ? pose.clip : this._baseName();
+    const dur = Math.max(0.05, this.dur(clip));
+    const start = pose.loop
+      ? (((pose.trackTime % dur) + dur) % dur)
+      : Math.max(0, Math.min(dur, pose.trackTime || 0));
+    const timeScale = Number.isFinite(pose.timeScale) && pose.timeScale > 0 ? pose.timeScale : 1;
+    this._play(clip, !!pose.loop, { mix: 0, start, timeScale });
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    this._inspectDirty = true;
+    return true;
+  }
+
+  /**
+   * (dev seek/rewind) Reconstruct an accurate non-blending Spine pose from event/snapshot hints for pre-baked ticks.
+   */
+  poseForTime({
+    gt = 0,
+    spawnTime = 0,
+    moving = false,
+    skillOn = false,
+    skillSince = null,
+    lastAtk = null,
+    dead = false,
+    dieElapsed = 0,
+  } = {}) {
+    this._clearTransientForSeek();
+    this.dead = !!dead;
+    this.skillOn = !!skillOn;
+    this.base = moving ? 'move' : 'idle';
+    this.clock = Math.max(0, (Number(gt) || 0) - (Number(spawnTime) || 0));
+    this.spine.state.clearTracks?.();
+    if (this.dead && this.has(this.roles.die)) {
+      const clip = this.roles.die;
+      const start = Math.min(this.dur(clip), Math.max(0, Number(dieElapsed) || 0));
+      this.mode = 'die';
+      this._play(clip, false, { mix: 0, start });
+    } else {
+      let posed = false;
+      if (lastAtk && Number.isFinite(lastAtk.gt) && gt >= lastAtk.gt) {
+        const atkSpec = this._attackClip();
+        const clip = atkSpec ? this._shot(atkSpec.loop) : null;
+        if (clip && this.has(clip)) {
+          const dur = Math.max(0.05, this.dur(clip));
+          const atkWin = Math.min(dur, Math.max(0.25, Number(lastAtk.interval) || dur));
+          const dt = gt - lastAtk.gt;
+          if (dt < atkWin) {
+            const hit = this._hitTime(clip, dur);
+            const start = Math.min(dur, hit + dt);
+            this.mode = 'attack';
+            this._play(clip, false, { mix: 0, start });
+            posed = true;
+          }
+        }
+      }
+      if (!posed && this.skillOn) {
+        const sk = this.roles.skill;
+        if (sk && typeof sk === 'object' && sk.via !== 'attack') {
+          const beginDur = sk.begin && this.has(sk.begin) ? this.dur(sk.begin) : 0;
+          const elapsed = skillSince != null ? Math.max(0, gt - skillSince) : beginDur + 0.5;
+          if (beginDur > 0 && elapsed < beginDur) {
+            this.mode = 'skillBegin';
+            this._play(sk.begin, false, { mix: 0, start: Math.max(0, elapsed) });
+            posed = true;
+          } else if (sk.loop && this.has(sk.loop)) {
+            const d = Math.max(0.05, this.dur(sk.loop));
+            const t = (((elapsed - beginDur) % d) + d) % d;
+            this.mode = 'base';
+            this._play(sk.loop, true, { mix: 0, start: t });
+            posed = true;
+          }
+        }
+      }
+      if (!posed) {
+        const clip = this._baseName();
+        const d = Math.max(0.05, this.dur(clip));
+        const start = ((this.clock % d) + d) % d;
+        this.mode = 'base';
+        this._play(clip, true, { mix: 0, start });
+      }
+    }
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    this._inspectDirty = true;
+    return true;
+  }
+
+  /**
+   * (dev seek/rewind) Reset transient playback state and phase-lock the resting loop to `phaseSec` without blending.
+   */
+  resetForSeek(phaseSec = 0, initialBase = 'idle') {
+    const phase = Math.max(0, Number(phaseSec) || 0);
+    this.dead = false;
+    this.mode = 'base';
+    this.base = initialBase === 'move' ? 'move' : 'idle';
+    this.skillOn = false;
+    this._clearTransientForSeek();
+    this.clock = phase;
+    this.spine.state.clearTracks?.();
+    const clip = this._baseName();
+    const d = Math.max(0.05, this.dur(clip));
+    const start = ((phase % d) + d) % d;
+    this._play(clip, true, { mix: 0, start });
+    this.spine.update(0);
+    this._posed = true;
+    this._applied = true;
+    this._inspectDirty = true;
     return true;
   }
 
@@ -1049,7 +1565,8 @@ export class SpineActor {
     // quicker than the clip, as the client plays it (this actor may stretch the clip over a slower rhythm)
     const tsOff = clampN(loopDur / iv, 1, 4);
     this.windSkip = plan.start / tsOff;
-    this.windCastLeft = lead + Math.max(0, loopDur - hit) / tsOff;
+    this.windStrikeLeft = Math.max(0, loopDur - hit) / tsOff;
+    this.windCastLeft = lead + this.windStrikeLeft;
     this.wound = true;
     return true;
   }
@@ -1059,9 +1576,9 @@ export class SpineActor {
    * cast (no rhythm): the clip plays once at its own speed from its strike frame, then the resting state.
    */
   attack(interval, once = false) {
-    // (fork) one strike on several targets (server/sim/ai.js sends one ['atk'] per enemy a blocker hits, all in one tick):
-    // the strike just shown this frame covers them all — a clip-per-attack actor would restart its swing per target.
-    // strikeLead stays as that strike set it, for the other targets' cast effects (render/vfx/wiring.js attack)
+    // (fork) one strike on several targets (server/sim/ai.js sends one ['atk'] per target, all in one tick): the strike
+    // just shown this frame covers them all — a clip-per-attack actor restarted its swing per target. strikeLead stays as
+    // that strike set it, for the other targets' cast effects (render/vfx/wiring.js attack)
     if (!once && this.mode === 'attack' && this.lastStrikeAt != null && this.lastStrikeAt === this.clock) return;
     this.strikeLead = undefined;   // (fork) set below once this attack's clip is known (render/vfx/wiring.js attack)
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change') return;   // a form change plays out
@@ -1137,8 +1654,8 @@ export class SpineActor {
    * (fork) An attack cast (the sim's ['atkCast'], the official cast → hit order): the attack clip from its first frame
    * (`elapsed` game s into it when the cast is rendered late), at `hit / windUp` so its strike frame lands with the hit —
    * the official AbstractAnimatedAbility scale, the clip stretched to the attack time —, then the rest of the clip at
-   * that speed; it loops on for CAST_HOLD past its end, where the next cast of a steady rhythm restarts it from frame 0,
-   * else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
+   * that speed; it loops on (a clip-per-attack actor: holds its last frame) for CAST_HOLD past its end, where the next
+   * cast of a steady rhythm restarts it from frame 0, else back to rest. A clip with no strike frame returns false (the attack plays as it comes). True once started.
    */
   castAttack(windUp, elapsed = 0) {
     if (this.dead || this.mode === 'stun' || this.mode === 'die' || this.mode === 'change' || !(windUp > 0)) return false;
@@ -1151,10 +1668,12 @@ export class SpineActor {
     const speed = clampN(hit / windUp, 0.1, 10);
     const into = clampN(elapsed, 0, windUp);
     this.mode = 'attack';
-    // (fork) a clip-per-attack actor (the Steam Knight: his casts come slower than his clip) plays it once and holds its
-    // last frame through CAST_HOLD / holdCast: looped, it ran past its end back into the wind-up frames before resting
-    // (the user, 2026-11-29, via Dev 87: "his normal attacks have a twitchy motion at the end"); the next cast still
-    // restarts it from frame 0. Operators keep their loop
+    // (fork) a clip-per-attack actor (every enemy) plays it once and holds its last frame through CAST_HOLD / holdCast:
+    // looped, it ran past its end back into the wind-up frames before resting or the next cast (a twitch at the end of
+    // each attack). The official enemy prefabs play their attack key once [src: CN battle/enm_pfb*.ab SpineAnimator
+    // `_animations` AnimationData.loop false on 207 enemy prefabs' attack keys, true on none; GameAssembly.dll
+    // SpineAnimator.PlayAnimation(AnimationData, …) RVA 0x645F30]. The next cast still restarts it from frame 0.
+    // Operators keep their loop
     this._play(loop, !this.clipPerAttack, { timeScale: speed, start: Math.min(hit, into * speed), mix: 0.06 });
     this.windTs = speed;
     this.windUntil = this.clock + (windUp - into);
@@ -1165,7 +1684,8 @@ export class SpineActor {
     this.interval = clampN(dur / speed, 0.08, 8);
     // the official cast effects (render/vfx/wiring.js castStart): this cast from its first frame, at the clip's speed
     this.windSkip = into;
-    this.windCastLeft = (windUp - into) + Math.max(0, dur - hit) / speed;
+    this.windStrikeLeft = Math.max(0, dur - hit) / speed;
+    this.windCastLeft = (windUp - into) + this.windStrikeLeft;
     return true;
   }
 
@@ -1220,7 +1740,8 @@ export class SpineActor {
     // `hit - toHit` into its clip (0 when the loop wrapped: the coming swing starts from its top)
     const tsOff = clampN(loopDur / Math.max(0.08, interval), 1, 4);
     this.windSkip = Math.max(0, hit - toHit) / tsOff;
-    this.windCastLeft = lead + Math.max(0, loopDur - hit) / tsOff;
+    this.windStrikeLeft = Math.max(0, loopDur - hit) / tsOff;
+    this.windCastLeft = lead + this.windStrikeLeft;
     this.wound = true;
     return true;
   }
@@ -1597,13 +2118,13 @@ export class SpineActor {
    * and holds the first frame of its idle clip (frozen when it has none either) [ASSUMED look]: a dead unit never goes on attacking. A
    * knocked-out operator shows its fall with the Front model instead (render/units.js _wantsBack).
    */
-  die() {
+  die(clip = null) {
     if (this.dead) return 0;
     this.dead = true;
     this.frozen = false;
     this.skillBeginPending = false;
     this.mode = 'die';
-    const d = this.dieClip();
+    const d = typeof clip === 'string' && this.has(clip) ? clip : this.dieClip();
     if (d) { this._play(d, false, { mix: 0.05 }); return this.dur(d); }
     const idle = this.has(this.roles.idle) ? this.roles.idle : this.has('Idle') ? 'Idle' : null;
     if (idle) this._play(idle, false, { mix: 0.1, timeScale: 0 });
@@ -1619,7 +2140,7 @@ export class SpineActor {
    * pending: those act on the clock.
    */
   poseHeld() {
-    if (!this._applied || this.spine.tint !== this._appliedTint || this.endClip || this.windUntil != null) return false;
+    if (this._inspectDirty || !this._applied || this.spine.tint !== this._appliedTint || this.endClip || this.windUntil != null) return false;
     if (this.frozen) return true;
     if (this.mode !== 'die') return false;
     const tracks = this.spine.state.tracks;
@@ -1753,8 +2274,13 @@ export class SpineActor {
       } catch { /* a broken skeleton must not stop the frame */ }
     }
     if (this.clipped && !this.clipOn) this._eyeMaskFallback();
+    if (this._inspectDirty || this.inspectMutedSlots.size || this.inspectSoloSlots.size || this._inspectHiddenSlots.size || this.inspectSpotlightSlot != null) {
+      this.applyInspectSlots();
+    }
     this.mixRect = null;
-    if (!this.frozen) this._mixGuard();
+    // (fork, 2026-12-13) only for a model on the fork's own blends: a model with its official crossfade
+    // (officialMix) blends as the client does, which has no such guard
+    if (!this.frozen && !this.officialMix) this._mixGuard();
     this._applied = true;
     this._appliedTint = this.spine.tint;
   }
@@ -1804,6 +2330,7 @@ export class SpineActor {
     if (!this._clipHidden.size) return;
     const slots = this.spine?.skeleton?.slots, boxes = this.spine?.slotContainers;
     for (const i of this._clipHidden) {
+      if (this._isSlotInspectHidden(i)) continue;
       const slot = slots && slots[i];
       if (boxes && boxes[i] && slot && (typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment)) boxes[i].visible = true;
     }
@@ -1825,6 +2352,9 @@ export class SpineActor {
    * A crossfade that mostly draws slots no outgoing clip draws (MIX_GUARD_PAD.swap*) is cut too: the 'boc' outfit's
    * attack swaps to a second body rig whose bones wait 900 units up and to her left while hidden, so the attack's
    * crossfade drew that body dashing in from there.
+   * (fork, 2026-12-13) Only a model on the fork's own blends runs it (no `officialMix`: a plugin's, one the crossfade
+   * table does not list yet): the client has no such guard, and the models it was written for cut between clips
+   * officially (伊内丝 and both outfits: defaultMix 0, data/spine-mix.json), so they never crossfade now.
    * `mixRect` is then what the crossfade draws ([x0, y0, x1, y1], null without one): render/units.js draws the model
    * directly while it leaves the impostor box (a blend of two poses can pass outside both). No guard while a mixed clip
    * is not measured.

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
 import { presetCamera } from '../../public/js/render/projection.js';
+import { UNIT } from '../../public/js/render/style.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const ASSETS = JSON.parse(readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8'));
@@ -231,7 +232,8 @@ describe('bounds (view.pieceScreenRect)', () => {
     const { x, y, s } = v.screen;
     const r = v.bounds();
     assert.ok(Math.abs(r.x - (x - 0.35 * s)) < 1e-6 && Math.abs(r.width - 0.7 * s) < 1e-6);
-    assert.ok(Math.abs(r.y - (y - 1.18 * s)) < 1e-6 && Math.abs(r.y + r.height - (y + 0.1 * s)) < 1e-6);
+    // (Dev 138) UNIT.headroom: 1.18 with style.js CLIENT_MODEL_SIZE off, kept at the head of the client-size body on
+    assert.ok(Math.abs(r.y - (y - UNIT.headroom * s)) < 1e-6 && Math.abs(r.y + r.height - (y + 0.1 * s)) < 1e-6);
     assert.equal(typeof v.pickShape, 'undefined', 'no hit shapes any more');
     const foe = view({ side: 'enemy', kind: 'enemy', defId: 'enemy_big' }, {}, store({ spine: true }));
     await tick(); await tick();
@@ -258,17 +260,16 @@ describe('bounds (view.pieceScreenRect)', () => {
   });
 });
 
+// (fork, 2026-12-12, history §37.115) The impostor atlas is gone: a pen figure (lod idle) is posed every frame like any
+// unit and drawn in the main pass (on the GPU where WebGL2 allows, render/spinegpu.js), never into a render target.
+// The atlas tests (refresh every 3rd frame, refresh slots spread over the interval) went with it.
 describe('enemy preview pen figures (lod idle)', () => {
-  /** A UnitView of a pen figure with a Spine model, an impostor atlas (full or not) and a counting renderer. */
-  async function penFigure(full) {
+  /** A UnitView of a pen figure with a Spine model and a counting renderer. */
+  async function penFigure() {
     let frame = 0;
     const renders = [];
-    const atlas = {
-      alloc: (w, h) => (full ? null : { w, h, tex: new fake.P.Texture(), clip: false }),
-      free() {}, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() {},
-    };
     const ctx = fakeViewCtx(fake.P, {
-      assets: store({ spine: true }), cam, frameNo: () => frame, impostors: atlas,
+      assets: store({ spine: true }), cam, frameNo: () => frame,
       renderer: { resolution: 1, render: (obj, o) => renders.push(o?.renderTexture || null) },
     });
     const v = new UnitView(ctx, { id: 'e:0', side: 'enemy', kind: 'enemy', defId: 'enemy_1007_slime', tier: 1, x: 9, y: 15, maxHp: 1, facing: -1 }, { prep: true, lod: 'idle' });
@@ -281,83 +282,12 @@ describe('enemy preview pen figures (lod idle)', () => {
     return { v, step, renders, steps: () => steps };
   }
 
-  test('with room in the shared atlas: an impostor refreshed every 3rd frame, never a private render target', async () => {
-    const { v, step, renders, steps } = await penFigure(false);
+  test('posed every frame, never drawn into a private render target', async () => {
+    const { v, step, renders, steps } = await penFigure();
     for (let i = 0; i < 30; i++) step();
-    assert.ok(v.imp && v.imp.slot, 'atlas slot');
-    assert.equal(renders.length, 0, 'drawn by the atlas flush, no per-figure render call');
-    assert.ok(steps() <= 12, `idle loop stepped ≈ every 3rd frame (${steps()} of 30)`);
-  });
-});
-
-// The impostor refreshes of a frame are spread evenly over the interval (app.js impostorSlot: each frame the impostor
-// units take slots 0, 1, 2 … in update order): a frame refreshes ⌊n/k⌋ or ⌈n/k⌉ of n units. With a random phase per
-// unit, the busiest frame did 20–66% more refreshes than that (16–48 units, intervals 2–6) — the frame-time peaks of a
-// crowded battle on a slow device.
-describe('impostor refresh slots', () => {
-  /** n pen figures (lod idle: interval 3) in one context; `slotOf(frame, i)` gives view i its slot, or null: no slots. */
-  async function crowd(n, slotOf) {
-    let frame = 0;
-    let i = 0;
-    const atlas = {
-      alloc: (w, h) => ({ w, h, tex: new fake.P.Texture(), clip: false }),
-      free() {}, park(o) { o.visible = false; }, unpark(o) { o.visible = true; }, draw() {},
-    };
-    const ctx = fakeViewCtx(fake.P, {
-      assets: store({ spine: true }), cam, frameNo: () => frame, impostors: atlas,
-      renderer: { resolution: 1, render() {} },
-      ...(slotOf ? { impostorSlot: () => slotOf(frame, i) } : {}),
-    });
-    const views = [];
-    for (let k = 0; k < n; k++) {
-      views.push(new UnitView(ctx, { id: `e:${k}`, side: 'enemy', kind: 'enemy', defId: 'enemy_1007_slime', tier: 1, x: 9, y: 15, maxHp: 1, facing: -1 }, { prep: true, lod: 'idle' }));
-    }
-    await tick(); await tick();
-    const refreshed = views.map(() => []);
-    views.forEach((v, k) => {
-      assert.ok(v.spineReady, 'spine ready');
-      const upd = v.actor.update.bind(v.actor);
-      v.actor.update = (dt) => { refreshed[k].push(frame); return upd(dt); };
-    });
-    const step = () => { views.forEach((v, k) => { i = k; v.update(1 / 60, cam(), frame / 60); }); frame++; };
-    return { step, refreshed, frames: () => frame };
-  }
-  const perFrame = (refreshed, from, to) => {
-    const c = new Map();
-    for (const list of refreshed) for (const f of list) if (f >= from && f < to) c.set(f, (c.get(f) || 0) + 1);
-    return Array.from({ length: to - from }, (_, j) => c.get(from + j) || 0);
-  };
-
-  test('slots in update order: every frame refreshes ⌊n/3⌋ or ⌈n/3⌉ units, each unit every 3rd frame', async () => {
-    for (const n of [7, 16, 24]) {
-      const { step, refreshed } = await crowd(n, (frame, k) => k);
-      for (let f = 0; f < 31; f++) step();
-      // frame 0: every new impostor is drawn once (dirty); from frame 1 on, the interval rules
-      const counts = perFrame(refreshed, 1, 31);
-      assert.ok(counts.every((c) => c === Math.floor(n / 3) || c === Math.ceil(n / 3)), `${n} units: ${counts.join(' ')}`);
-      for (const list of refreshed) {
-        const after = list.filter((f) => f >= 1);
-        assert.equal(after.length, 10, `each unit refreshed 10 times in 30 frames (${after.join(',')})`);
-        assert.ok(after.every((f, j) => j === 0 || f - after[j - 1] === 3), 'exactly every 3rd frame');
-      }
-    }
-  });
-
-  test('a slot that moves with the frame never starves a unit: refreshed at least every 2 intervals', async () => {
-    // (frame + slot) % 3 is never 0: the turn alone would never come
-    const { step, refreshed } = await crowd(3, (frame) => 4 - (frame % 3));
-    for (let f = 0; f < 31; f++) step();
-    for (const list of refreshed) {
-      const after = list.filter((f) => f >= 1);
-      assert.ok(after.length >= 5, `refreshed ${after.length} times`);
-      assert.ok([0, ...after].every((f, j, a) => j === 0 || f - a[j - 1] <= 6), `gaps ≤ 6 frames (${after.join(',')})`);
-    }
-  });
-
-  test('without slots (a context that has none) the random phase still refreshes every 3rd frame', async () => {
-    const { step, refreshed } = await crowd(5, null);
-    for (let f = 0; f < 31; f++) step();
-    for (const list of refreshed) assert.equal(list.filter((f) => f >= 1).length, 10);
+    assert.equal(v.imp, undefined, 'no impostor state');
+    assert.equal(renders.length, 0, 'no per-figure render call');
+    assert.equal(steps(), 30, `idle loop stepped every frame (${steps()} of 30)`);
   });
 });
 

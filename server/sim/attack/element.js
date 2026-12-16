@@ -43,6 +43,7 @@
 
 import { MIN_DAMAGE_RATIO, ELEMENT, ELEMENT_ORDER, PALSY_MAX } from '../constants.js';
 import { hasHp, sleepBlocks, liftoffEvades } from './helpers.js';
+import { pushHitFx } from './health.js';
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
@@ -122,7 +123,9 @@ export function applyElement(battle, ctx) {
   if (!(amt > 0) || !Number.isFinite(amt)) return 0;
   const before = target.elem[el];
   target.elem[el] = Math.min(max, before + amt);
-  battle._ev(['dmg', target.id, Math.round(amt), el]);
+  const ev = ['dmg', target.id, Math.round(amt), el];
+  pushHitFx(ev, dmg, credit ?? source);   // (fork) display hint (health.js)
+  battle._ev(ev);
   if (credit) credit.stats.elem = (credit.stats.elem ?? 0) + amt;
   if (battle._hooks.modifierApplied) battle.emit('modifierApplied', { source, credit, target, dmg,
     kind: 'elementDamage', amount: amt, gaugeAdded: target.elem[el] - before });

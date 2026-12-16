@@ -182,8 +182,9 @@ test('6_02 圣聆初雪 S1 铃音吹雪: 2 charges (cast with enemies in range);
     const colds = statuses(h, 'cold', (c) => c.source === u && c.t === t0);
     assert.equal(colds.length, 2);
     for (const c of colds) approx(c.duration, bb.cold, 'cold');
+    h.settle();
     const [e1] = h.enemies();
-    approx(e1.x, 5 + 0.44 * started(h, u).length, 'pushed forward along her direction by the official 0.44 tiles per cast');
+    approx(e1.x, 5 + 0.44 * started(h, u).length, 'pushed forward along her direction by the official 0.44 tiles per cast', 0.002);
     approx(e1.y, 10, 'no sideways push');
     // (the pushed enemies clear the snow of the tiles they leave: "首个敌人离开该地块时积雪消失")
     for (let d = 3; d <= bb.trig_cnt; d++) assert.ok((u.mem.snow.get(10 * COLS + 4 + d) ?? 0) >= 1, `snow ${d} tiles ahead`);
@@ -222,6 +223,12 @@ test('6_02 圣聆初雪 S2 霜涛覆岭: toggle; group attacks at atk_scale_s2 �
     const dot = dealt(h, u, (c) => c.target === e && c.dmg.isSkill && !c.dmg.isAttack && (c.dmg.tags || []).includes('snow'));
     assert.ok(dot.length >= 1, 'snow DoT');
     approx(dot[0].amount, u.s.atk * bb['talent@s2_magic_scale'] * u.s.dmgDealtMul, '20 % ATK per second');
+    const tickSkills = h.eventsOf('fx').filter((ev) => ev[1] === 'tick' && ev[4]?.id === u.id).map((ev) => ev[4]?.skill);
+    assert.ok(tickSkills.includes('sbell2:snow'), 'T1 snow-step damage emits sbell2:snow tickFx');
+    assert.ok(tickSkills.includes('sbell2:s2'), 'S2 snow DoT emits sbell2:s2 tickFx');
+    const hitHints = h.eventsOf('dmg').map((ev) => ev[5]?.[0]).filter(Boolean);
+    assert.ok(hitHints.includes('sbell2_t1[enemy_enter]'), 'T1 snow-step damage emits sbell2_t1[enemy_enter] hitFx hint');
+    assert.ok(hitHints.includes('sbell2_t1[s2_dot]'), 'S2 snow DoT emits sbell2_t1[s2_dot] hitFx hint');
     assert.ok(h.runUntil(() => statuses(h, 'cold', (c) => c.source === u && isKey(c.target, 'w')).length > 0, 20), 'leaving snow ⇒ cold');
     approx(statuses(h, 'cold', (c) => c.source === u && isKey(c.target, 'w'))[0].duration, bb['talent@cold'], 'cold duration');
     const iceOf = () => h.b.allyUnits.find((t) => t.defId === 'token_10058_sbell2_icetgt' && t.alive);
@@ -1149,7 +1156,10 @@ test('6_19 锏 S1 纯粹的武力: the next attack hits up to 5/6 ground enemies
     assert.ok(h.runUntil(() => h.hooksOf('attack').some((c) => c.attacker === u && c.isSkill), 5));
     const a = h.hooksOf('attack').find((c) => c.attacker === u && c.isSkill);
     assert.equal(a.targets.length, bb.max_target, `${bb.max_target} targets`);
-    const hits = dealt(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill);
+    // (fork) the second hit lands at her clip's second attack event (ai.js allyCastClip): that attack's hits, a moment on
+    const first = dealt(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill)[0];
+    h.run(0.5);
+    const hits = dealt(h, u, (c) => c.dmg.isAttack && c.dmg.isSkill && c.dmg.attackId === first.dmg.attackId);
     assert.equal(hits.length, 2 * bb.max_target, 'two hits each');
     const base = u.s.atk * bb.atk_scale_s1 * (tbOf(id).damage_scale ?? 1), sc = tal(id).atk_scale;
     for (const x of hits) assert.ok(Math.abs(x.amount - base) < 1e-6 || Math.abs(x.amount - base * sc) < 1e-6, `atk_scale_s1 (talent proc allowed): ${x.amount} vs ${base}`);

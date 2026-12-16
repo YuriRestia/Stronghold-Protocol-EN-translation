@@ -35,6 +35,8 @@
 // (cosmetic plugins only included; a record from before 0.3.0: null — format v2, MIGRATIONS[1]). Such a match is
 // unofficial: the aggregates leave it out unless asked to take it in (aggregateStats `modded` — the overview's
 // 「含插件对局」 switch); the history lists it with its mark.
+// (fork) Cheats (Custom Lobby Modifications of category 'cheat', shared/rules.js; the user, 2026-12-11): a match with one
+// on never counts (isCheatRecord), no switch takes it in; the history lists it. Risk tags, neutral and seeded rules count.
 // Official versions (DESIGN §35.23, M1): every record of another version names it — `version` (a registry id, only when
 // it is not 第二期下半; format v3, MIGRATIONS[2]: a record without one played 第二期下半) — and its id does not include
 // it (a record's id stays what it was). 统计数据 filters by version (recordsOfVersion: the version shown by default,
@@ -54,6 +56,7 @@
 // saveStats / their helpers.
 
 import { PHASE } from '../../../shared/constants.js';
+import { normalizeRules, ruleLabels, rulesInForce } from '../../../shared/rules.js';
 import { LARGE_ROOM_SEATS } from '../../../shared/largeRoom.js';
 import { sanitizeName } from './playerName.js';
 import { DEFAULT_VERSION, versionById } from '../../../shared/versions.js';
@@ -92,8 +95,21 @@ export function contentOf(c) {
     .filter((x) => typeof x === 'string' && x.length <= 80).slice(0, 32);
   return { cs: c.cs, plugins: list };
 }
+/**
+ * (fork) The Custom Lobby Modifications a record keeps (m.public rules, shared/rules.js): only the rules in force, valid
+ * values only; null when none was (#78: the re-viewed settlement shows the +N, the tags and WITH CHEATS like the live one).
+ * @param {any} v
+ */
+export function rulesOf(v) {
+  if (!isObj(v)) return null;
+  const n = normalizeRules(v);
+  const keys = rulesInForce(n);
+  return keys.length ? Object.fromEntries(keys.map((k) => [k, n[k]])) : null;
+}
 /** Did the record's match play gameplay plugins (unofficial)? @param {any} rec */
 export const isModdedRecord = (rec) => !!(isObj(rec) && rec.content);
+/** (fork) Was the record's match played with cheats on (its lobby rules)? It never counts. @param {any} rec */
+export const isCheatRecord = (rec) => isObj(rec) && isObj(rec.rules) && ruleLabels(rec.rules).cheats;
 
 /** A record's official version field (see the header): a registry id other than 第二期下半, else null. @param {unknown} v */
 export const versionOf = (v) => (typeof v === 'string' && v !== DEFAULT_VERSION && versionById(v) ? v : null);
@@ -124,11 +140,12 @@ export function recordsOfSeason(records, season) {
  * (strategyBadgeIds), on 统计数据 and in the lobby's 成就统计 window: a match with gameplay plugins is unofficial and stays
  * out (#643 checklist §二.6 「不计插件对局」, DESIGN §32.6) unless `withModded` (统计数据's 「含插件对局」) takes it in.
  * A filter for the callers, not inside the two helpers: the storage budget (fitToBudget) keeps the peak of every record.
+ * (fork) A match with cheats on is never in it; the two helpers skip it too, so the budget keeps a peak that counts.
  * @param {any[]} records
  * @param {boolean} [withModded]
  */
 export function achievementRecords(records, withModded = false) {
-  const all = Array.isArray(records) ? records : [];
+  const all = (Array.isArray(records) ? records : []).filter((r) => !isCheatRecord(r));
   return withModded ? all : all.filter((r) => !isModdedRecord(r));
 }
 const int = (v, d) => (Number.isFinite(v) ? Math.round(v) : d);
@@ -142,6 +159,11 @@ const str = (v, max = 64) => (typeof v === 'string' && v.length ? v.slice(0, max
 // selfRowOf then read player 1's row as theirs (wrong win / loss and stats on the stats page)
 const MAX_PLAYERS = LARGE_ROOM_SEATS;
 const MAX_LINEUP = 12;
+/** (fork, #192) the charIds of the custom operators a player fielded in any battle (server result `customSeen`), or null. */
+const customSeenOf = (p) => {
+  const a = (Array.isArray(p.customSeen) ? p.customSeen : []).filter((x) => typeof x === 'string' && /^char_[0-9a-z_]{1,40}$/.test(x)).slice(0, 24);
+  return a.length ? a : null;
+};
 const MAX_ITEMS = 4;
 const MAX_BONDS = 24;
 const MAX_STAT_KEYS = 24;
@@ -243,6 +265,7 @@ function normalizePlayerRow(raw, quit = false) {
     trophies: int(p.trophies, 0),
     reward: int(p.reward, 0),
     lineup,
+    ...(customSeenOf(p) ? { customSeen: customSeenOf(p) } : {}),
     bonds,
     ...(Array.isArray(p.usedBondIds) ? { usedBondIds: usedBondIdsOf(p) } : {}),
     stats: normalizeStatBlock(p.stats),
@@ -281,6 +304,7 @@ export function normalizeRecord(raw) {
     hiddenBossId: str(r.hiddenBossId),
     seed: num(r.seed),
     durationMs: num(r.durationMs),
+    ...(Number.isFinite(r.bossSeconds) && r.bossSeconds >= 0 && r.bossSeconds <= 36000 ? { bossSeconds: r.bossSeconds } : {}),
     teamLp: num(r.teamLp),
     roomMode: r.roomMode === 'solo' || r.roomMode === 'coop' ? r.roomMode : null,
     selfId: str(r.selfId),
@@ -297,6 +321,8 @@ export function normalizeRecord(raw) {
   if (r.test === true) rec.test = true;
   if (rec.test === true && Number.isInteger(r.testActions) && r.testActions >= 0 && r.testActions <= 1e6) rec.testActions = r.testActions;
   if (r.compact === true) rec.compact = true;
+  // (fork, #192) the 卫戍认证 this match's finished Challenges added (ui/challenges.js completeFor); counted by settle.js levelProgress
+  if (Number.isInteger(r.challengePts) && r.challengePts > 0 && r.challengePts <= 100000) rec.challengePts = r.challengePts;
   // (fork) the alternate result background (m.result.altArt): noted in the record; the re-view (recordToResult)
   // doesn't show it, only the screen right after the match does
   if (r.altArt === true) rec.altArt = true;
@@ -306,6 +332,9 @@ export function normalizeRecord(raw) {
   // an id-less (hand-made) record gets a content id, so both copies of it land on the same key (`vs` and `content` left
   // out: the id of a record from before 0.3.0 stays the same)
   if (!rec.id) rec.id = `c.${fnv1a(JSON.stringify({ ...rec, vs: undefined, content: undefined, version: undefined }))}`;
+  // (fork) set after the id, and only when a rule was in force: the id of a record from before it stays the same
+  const rules = rulesOf(r.rules);
+  if (rules) rec.rules = rules;
   return rec;
 }
 
@@ -406,7 +435,7 @@ export function peekStatsRecords() {
 // ---- compaction + the storage budget ---------------------------------------------------------------------------
 
 const COMPACT_FRAME = ['id', 'v', 't', 'end', 'victory', 'roundsPassed', 'lastRound', 'hiddenReached', 'hiddenCleared', 'reason', 'modeId',
-  'difficulty', 'roomMode', 'durationMs', 'selfId', 'vs', 'content', 'version', 'test', 'testActions', 'oneForAll'];
+  'difficulty', 'roomMode', 'durationMs', 'selfId', 'vs', 'content', 'version', 'test', 'testActions', 'rules', 'oneForAll'];
 
 /**
  * The compact form of a record: the frame and the player's OWN row without lineup, bonds and name — everything the
@@ -427,6 +456,7 @@ export function compactRecord(rec) {
     trophies: self.trophies,
     reward: self.reward,
     ...(usedBondIds.length ? { usedBondIds } : {}),
+    ...(self.customSeen ? { customSeen: self.customSeen } : {}),
     ...(self.creditedKills != null ? { creditedKills: self.creditedKills } : {}),
   }] : [];
   return out;
@@ -457,7 +487,7 @@ export function fitToBudget(records, maxChars = MAX_CHARS) {
 export function highestBondRecord(records) {
   let best = null;
   for (const record of records) {
-    if (record.end === 'quit' || record.compact || record.test === true) continue;
+    if (record.end === 'quit' || record.compact || record.test === true || isCheatRecord(record)) continue;
     const player = selfRowOf(record);
     if (Number.isInteger(player?.aiTakeoverRound)) continue;
     for (const bond of player?.bonds || []) {
@@ -519,9 +549,10 @@ export function roomModeOf(modeId, roomMode) {
  * without players (the error-path settlement) or matches the local player did not take part in (spectator
  * seats get every result pushed too — eliminated players, who ARE in players[], keep recording).
  * @param {any} res raw m.result payload
- * @param {{ myId?: string|null, roomMode?: string|null, vs?: string|null, content?: any, version?: string|null, now?: number }} ctx
+ * @param {{ myId?: string|null, roomMode?: string|null, vs?: string|null, content?: any, version?: string|null, rules?: any, now?: number }} ctx
  *   vs: the room's visual set (room.state.content.vs); content: room.state.content (its content set when it played
- *   gameplay plugins); version: the official version it played (null / 第二期下半: left out) — see the header
+ *   gameplay plugins); version: the official version it played (null / 第二期下半: left out) — see the header; (fork)
+ *   rules: the match's m.public rules (rulesOf)
  * @returns {any|null}
  */
 export function buildRecord(res, ctx = {}) {
@@ -556,6 +587,7 @@ export function buildRecord(res, ctx = {}) {
     version: ctx.version ?? null,
     players: r.players,
     altArt: r.altArt === true,
+    rules: ctx.rules,
     // (fork) One for All: the server's m.result.mode, else the room's switch (room.state.oneForAll)
     oneForAll: r.mode === 'oneForAll' || ctx.oneForAll === true,
   });
@@ -666,6 +698,8 @@ export function buildQuitRecord(state, ctx = {}) {
     version: state.room ? state.room.version ?? null : str(pub.version) ?? null,
     // (fork) One for All: the room's switch (room.state.oneForAll), else the draft's vote mode while it runs
     oneForAll: state.room?.oneForAll === true || pub.oneForAll === true || pub.draft?.mode === 'vote',
+    // (fork) the match's lobby rules, as in buildRecord: a cheat match left early does not count either
+    rules: pub.rules,
     players: [{
       playerId: myId, seat: row.seat, name: row.name, isBot: false, left: true, alive, victory: false, roundsPassed,
       ...(Number.isInteger(row.aiTakeoverRound) ? { aiTakeoverRound: row.aiTakeoverRound } : {}),
@@ -698,6 +732,7 @@ export function recordToResult(rec) {
     hiddenBossId: r.hiddenBossId,
     seed: r.seed,
     durationMs: r.durationMs,
+    ...(Number.isFinite(r.bossSeconds) ? { bossSeconds: r.bossSeconds } : {}),
     teamLp: r.teamLp,
     players: r.players,
   };
@@ -730,6 +765,22 @@ function storeRecord(rec) {
   const { stats: next, added } = appendRecord(stats, rec);
   if (added && !saveStats(next)) console.warn('[stats] localStorage write failed (quota?), record not persisted');
   return added ? rec : null;
+}
+
+/**
+ * (fork, #192) Writes the Challenges points a finished match earned into its stored record, so the LV that is recomputed from the
+ * records counts them. Returns false when the record is not stored (or the envelope is newer than this build).
+ * @param {string} id the record's id @param {number} pts
+ */
+export function setChallengePts(id, pts) {
+  if (!id || !(pts > 0)) return false;
+  const stats = loadStats();
+  if (stats.newer) return false;
+  const i = stats.records.findIndex((r) => r.id === id);
+  if (i < 0) return false;
+  const records = stats.records.slice();
+  records[i] = { ...records[i], challengePts: Math.min(100000, Math.floor(pts)) };
+  return saveStats({ v: STATS_VERSION, records });
 }
 
 /**
@@ -856,14 +907,14 @@ export function roundsOf(rec) {
 /**
  * Whether a record enters the aggregates (see the header). A settled record always does. A quit record does once the
  * player had finished at least one battle: cleared a round, or was already eliminated; a match given up before that —
- * entered and left right away — is history only.
+ * entered and left right away — is history only. (fork) So is a match with cheats on (isCheatRecord).
  * @param {any} rec a normalized record
  * @returns {boolean}
  */
 export function countsTowardStats(rec) {
   if (!isObj(rec)) return false;
   // Legacy test records never count. There is no switch that counts it (DESIGN §34.8).
-  if (rec.test === true || Number.isInteger(selfRowOf(rec)?.aiTakeoverRound)) return false;
+  if (rec.test === true || isCheatRecord(rec) || Number.isInteger(selfRowOf(rec)?.aiTakeoverRound)) return false;
   if (rec.end !== 'quit') return true;
   const self = selfRowOf(rec);
   if (!self) return false;
@@ -877,11 +928,11 @@ function usedBondIdsOf(player) {
   return [...new Set(ids.filter((id) => typeof id === 'string' && id.length).map((id) => id.slice(0, 64)))].slice(0, MAX_BONDS);
 }
 
-/** Strategy corner badges use official band victorCount thresholds; training awards no progress. */
+/** Strategy corner badges use official band victorCount thresholds; training and (fork) cheat matches award no progress. */
 export function strategyBadgeIds(records, bands) {
   const clears = new Map();
   for (const rec of Array.isArray(records) ? records : []) {
-    if (!rec || rec.end === 'quit' || rec.test === true || rec.difficulty === 'TRAINING' || rec.modeId === 'mode_training_1') continue;
+    if (!rec || rec.end === 'quit' || rec.test === true || isCheatRecord(rec) || rec.difficulty === 'TRAINING' || rec.modeId === 'mode_training_1') continue;
     const self = selfRowOf(rec);
     if (!self?.bandId || Number.isInteger(self.aiTakeoverRound) || !selfWon(rec, self)) continue;
     clears.set(self.bandId, (clears.get(self.bandId) || 0) + 1);

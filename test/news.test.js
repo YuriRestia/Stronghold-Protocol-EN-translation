@@ -10,7 +10,8 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server/index.js';
-import { newsProblems, parseNews, newsEntry, NEWS_MAX_BYTES, NEWS_LINE_MAX } from '../shared/news.js';
+import { APP_VERSION } from '../shared/constants.js';
+import { newsProblems, parseNews, newsEntry, compareNewsId, pickNewerNews, NEWS_MAX_BYTES, NEWS_LINE_MAX } from '../shared/news.js';
 import { S2C } from '../shared/protocol.js';
 import { parseArgs as regionArgs, parseHosts, newsCommand, newsUploadCommand } from '../scripts/deploy-regions.mjs';
 import { noVersionBreak, updateNewsView, UPDATE_NEWS_ID, UPDATE_NEWS_PREF } from '../public/js/ui/matchSearch.js';
@@ -69,6 +70,39 @@ describe('shared/news.js', () => {
 
   test('sys.news is a documented server → client type', () => {
     assert.ok(S2C.includes('sys.news'));
+  });
+
+  test('compareNewsId and pickNewerNews keep whichever news is newer', () => {
+    assert.equal(compareNewsId('0.3.4-2', '0.3.4-13'), -1);
+    assert.equal(compareNewsId('0.3.4-13', '0.3.4-13'), 0);
+    assert.equal(compareNewsId('0.3.4-14', '0.3.4-13'), 1);
+    assert.equal(compareNewsId('0.4.0', '0.3.4-99'), 1);
+    assert.equal(compareNewsId('hotfix', '0.3.4-13'), null);
+    const c = { id: '0.3.4-13', langs: { en: entry('C') } };
+    assert.equal(pickNewerNews(c, null), c);
+    assert.equal(pickNewerNews(c, { id: '0.3.4-2', langs: { en: entry('Old') } }), c, 'older live file loses to newer committed');
+    const sameLive = { id: '0.3.4-13', langs: { en: entry('Hotfix') } };
+    assert.equal(pickNewerNews(c, sameLive), sameLive, 'same-id live override wins');
+    const newerLive = { id: '0.3.4-14', langs: { en: entry('Next') } };
+    assert.equal(pickNewerNews(c, newerLive), newerLive, 'newer live wins');
+    const customLive = { id: 'maintenance', langs: { en: entry('Notice') } };
+    assert.equal(pickNewerNews(c, customLive), customLive, 'custom non-semver live id wins');
+  });
+
+  test('shared/release-news.json is valid for APP_VERSION and all 5 languages', () => {
+    assert.equal(UPDATE_NEWS_ID, APP_VERSION, 'built-in fallback news id must track APP_VERSION');
+    const committed = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'release-news.json'), 'utf8'));
+    assert.deepEqual(newsProblems(committed), []);
+    assert.equal(committed.id, APP_VERSION);
+    for (const lang of ['en', 'zh', 'ja', 'ko', 'zh-TW']) {
+      assert.ok(committed.langs[lang], `missing ${lang} in shared/release-news.json`);
+      const all = [...committed.langs[lang].highlights, ...committed.langs[lang].points];
+      for (const line of all) {
+        for (const [, tag] of line.matchAll(/<@([A-Za-z0-9_.-]+)>/g)) {
+          assert.notEqual(rtClassName(tag), 'rt-hl', `${lang}: unknown tag <@${tag}>`);
+        }
+      }
+    }
   });
 });
 
@@ -208,5 +242,48 @@ describe('server delivery (sys.news)', () => {
     assert.equal(cleared.news, null);
     const e = await connect('E');
     await e.expectNone('sys.news', () => true, 150);
+  });
+});
+
+describe('server delivery with committed release news (YuriRestia#40)', () => {
+  let dir, file, committedFile, srv;
+  const clients = [];
+  const connect = async (name) => {
+    const c = await TestClient.connect(`ws://127.0.0.1:${srv.port}/ws`);
+    clients.push(c);
+    await c.hello(name);
+    return c;
+  };
+  const write = (news) => execFileSync(process.execPath, [SCRIPT, '--file', file, 'set', '-'], { input: JSON.stringify(news), encoding: 'utf8' });
+
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'news-comm-'));
+    file = path.join(dir, 'live.json');
+    committedFile = path.join(dir, 'committed.json');
+    fs.writeFileSync(committedFile, JSON.stringify({ id: '0.3.4-13', langs: { en: entry('Update 0.3.4-13', ['Committed']) } }));
+    srv = await startServer({ port: 0, host: '127.0.0.1', quiet: true, newsFile: file, committedNewsFile: committedFile, newsPollMs: 30, noticeFile: null, maintenanceFile: null });
+  });
+  after(async () => {
+    for (const c of clients) await c.close();
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('sends committed release news without live file; ignores older live file; newer live overrides and clear restores committed', async () => {
+    const a = await connect('C1');
+    const initial = await a.waitFor('sys.news', () => true, 1000);
+    assert.equal(initial.news.id, '0.3.4-13');
+
+    write({ id: '0.3.4-2', langs: { en: entry('Update 0.3.4-2', ['Stale']) } });
+    await a.expectNone('sys.news', () => true, 200);
+    assert.equal(srv.news.news.id, '0.3.4-13');
+
+    write({ id: '0.3.4-14', langs: { en: entry('Update 0.3.4-14', ['Live newer']) } });
+    const next = await a.waitFor('sys.news', (m) => m.news?.id === '0.3.4-14', 2000);
+    assert.equal(next.news.langs.en.points[0], 'Live newer');
+
+    fs.rmSync(file);
+    const restored = await a.waitFor('sys.news', (m) => m.news?.id === '0.3.4-13', 2000);
+    assert.equal(restored.news.langs.en.points[0], 'Committed');
   });
 });

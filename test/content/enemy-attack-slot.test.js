@@ -26,16 +26,18 @@ const classOf = (f) => ({
   attack: ATTACK_CLASS.test(f.rootAbility) || (/Group$/.test(f.rootAbility) && (f.abilities || []).some((x) => ATTACK_CLASS.test(x.class))),
   animKey: (f.abilities || []).map((x) => x.animKey).find(Boolean) || null,
 });
-/** The official ability class of every skill of the enemies with a kit (enemies.js KITS, the clip tables): from the fx
- *  index when extracted, else the committed fixture `test/fixtures/enemy-skill-classes.json` (so CI runs these checks
- *  too). With the extract, a test checks the fixture against it; `SP_UPDATE_FIXTURE=1` rewrites it. */
+/** The enemies the class list covers: every one with a kit (enemies.js KITS) or a clip table entry and a data record. */
+const KIT_KEYS = [...new Set([...Object.keys(enemiesMod.KITS), ...Object.keys(ENEMY_ATTACK_SKILL_CLIP)])].filter((k) => E[k]).sort();
+/** The official ability class of every skill of the enemies with a kit (KIT_KEYS): from the fx index when extracted,
+ *  else the committed fixture `test/fixtures/enemy-skill-classes.json` (so CI runs these checks too). An enemy whose
+ *  prefab the extract lacks is listed with no skills ({}), so the fixture always names every kit enemy. With the extract,
+ *  a test checks the fixture against it; `SP_UPDATE_FIXTURE=1` rewrites it. */
 function skillClasses() {
   if (!FX) return JSON.parse(fs.readFileSync(CLASSES_FILE, 'utf8'));
   const out = {};
-  const keys = [...new Set([...Object.keys(enemiesMod.KITS), ...Object.keys(ENEMY_ATTACK_SKILL_CLIP)])].filter((k) => E[k] && FX.units[k]).sort();
-  for (const k of keys) {
+  for (const k of KIT_KEYS) {
     const sk = {};
-    for (const p of Object.keys(FX.units[k].skills || {}).sort()) sk[p] = classOf(FX.units[k].skills[p]);
+    for (const p of Object.keys(FX.units[k]?.skills || {}).sort()) sk[p] = classOf(FX.units[k].skills[p]);
     out[k] = sk;
   }
   return out;
@@ -75,6 +77,14 @@ test('the committed class fixture matches the fx index (when extracted; SP_UPDAT
   const text = `{\n${Object.entries(CLS).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n')}\n}\n`;
   if (process.env.SP_UPDATE_FIXTURE === '1') fs.writeFileSync(CLASSES_FILE, text);
   assert.deepEqual(JSON.parse(fs.readFileSync(CLASSES_FILE, 'utf8')), CLS);
+});
+
+// Runs without the extract too (CI): a kit added without refreshing the fixture would leave the class sweep below blind
+// to it in CI (爱国者, 2026-12-12, DESIGN §37.112).
+test('the committed class fixture names every kit enemy (CI too; refresh it with SP_UPDATE_FIXTURE=1 where extracted)', () => {
+  const listed = Object.keys(JSON.parse(fs.readFileSync(CLASSES_FILE, 'utf8')));
+  assert.deepEqual(KIT_KEYS.filter((k) => !listed.includes(k)), [], 'kit enemies missing from test/fixtures/enemy-skill-classes.json');
+  assert.deepEqual(listed.filter((k) => !KIT_KEYS.includes(k)), [], 'fixture enemies with no kit or data record');
 });
 
 /** The skills whose trigger is the attack's target (no selector of their own): they wait for a swing (DESIGN §35.54). */

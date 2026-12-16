@@ -199,12 +199,11 @@ describe('骨刺 effective stealth drives A/B clips', () => {
       v.actor.clock = 2;
       v.actor.spine.state.tracks[0].trackTime = 0.8;
       const last = v.lastAtk, interval = v.atkInterval;
-      v.imp = { dirty: false };
       v.sync(sample(0), 2);
       assert.equal(clip(v), 'Attack_B');
       near(v.actor.spine.state.tracks[0].trackTime, 1);
       near(v.actor.attackUntil, 2.5);
-      assert.equal(v.imp.dirty, true);
+      // (fork, 2026-12-12, history §37.115) no impostor to mark for redraw: every unit is posed every frame
       const track = v.actor.spine.state.tracks[0];
       v.sync(sample(0), 2.1);
       assert.equal(v.actor.spine.state.tracks[0], track);
@@ -215,8 +214,7 @@ describe('骨刺 effective stealth drives A/B clips', () => {
       assert.equal(v.lastAtk, last);
       assert.equal(v.atkInterval, interval);
       assert.equal(v.actor.wound, false);
-      v.imp = null;
-    } finally { v.imp = null; v.destroy(); }
+    } finally { v.destroy(); }
   });
 
   for (const fromB of [false, true]) {

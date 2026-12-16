@@ -12,13 +12,21 @@ const official = new URL('../.cache/gamedata/excel/audio_data.json', import.meta
 const sound = (asset, extra = {}) => ({ asset: `Audio/Sound_Beta_2/Player/${asset}`, minPitch: 0.8, maxPitch: 1.2, delay: 0, ...extra });
 
 test('bank indexing preserves per-file parameters and canonical pool identity through aliases', () => {
-  const bank = { name: 'first', maxSoundAllowed: 3, popOldest: true, sounds: [sound('a'), sound('b', { minPitch: 1, maxPitch: 1, delay: 0.1 })] };
+  const bank = {
+    name: 'first', maxSoundAllowed: 3, popOldest: true,
+    sounds: [
+      sound('a'),
+      sound('b', { minPitch: 1, maxPitch: 1, delay: 0.1, minVolume: 0.7, maxVolume: 0.7 }),
+      sound('c', { minVolume: 1, maxVolume: 1 }),
+    ],
+  };
   const idx = indexAudio({ soundFXBanks: [bank, { ...bank, name: 'second', maxSoundAllowed: 1, popOldest: false }], bankAlias: { alias: 'first' } });
   assert.deepEqual(idx.poolOf(idx.bank('alias')), bankPool(bank));
   assert.equal(idx.poolOf(idx.bank('alias')).id, 'first');
   assert.equal(idx.poolOf(idx.bank('second')).maxSoundAllowed, 1);
   assert.equal(idx.poolOf(idx.bank('second')).popOldest, false);
-  assert.deepEqual(idx.poolOf(idx.bank('first')).sounds['player/b.mp3'], { minPitch: 1, maxPitch: 1, delay: 0.1 });
+  assert.deepEqual(idx.poolOf(idx.bank('first')).sounds['player/b.mp3'], { minPitch: 1, maxPitch: 1, delay: 0.1, minVolume: 0.7, maxVolume: 0.7 });
+  assert.deepEqual(idx.poolOf(idx.bank('first')).sounds['player/c.mp3'], { minPitch: 0.8, maxPitch: 1.2, delay: 0 });
 });
 
 test('the asset plan emits ordinary and mode pool references and literal metadata without extra downloads', () => {
@@ -56,10 +64,12 @@ test('every generated attack/hit reference resolves to a valid pool and its sele
   }
   // 0.3.1 release fetch-assets: 952 (+ 琳琅诗怀雅 S3, 刻俄柏, 风丸 attacks and 松果's hit); 0.3.2 (#848, DESIGN §35.38): + the 26
   // plain mode-bank slots on 19 operators, and 弑君者 / 莱伊 / 望 / 灰毫's normal attack from their mode-0 banks
-  // The four-version art union adds nine references to installed sounds and 46 official pool records.
+  // The four-version art union adds nine references to installed sounds and 46 official pool records; the online
+  // regeneration of 2026-11-03 (DESIGN §37.93) adds the attack / hit files of 16 第一期 operators and 2 enemies (+37).
   // (fork) + 2 references for 丰川祥子 (char_4182_oblvns): her swing and S3 volley pools (tools/assets/plan.mjs
   // NOTE_SFX_CHARS); + 17 pools: those two, her S1 / S2 / S3 sting banks (plan.mjs STING_BANKS) and her note born / hit
   // banks (plan.mjs NOTE_SFX_LOOKS: 5 born + 7 hit; attack and S1 have no born bank)
+  // (Fish Edition) + 2 references and + 2 pools: 爱国者 (enemy_1506_patrt, the SPA-CC Patriot) attack and hit
   // (fork) + 37 references: the manifest built on a local fx index that lists all 230 operators gives the older-season
   // operators their slots and files (the 5 pool-only attack sounds among them)
   // (fork) + 3 pools: 塔露拉 S3's launch, impact and overload banks (tools/assets/plan.mjs FX_SOUND_BANKS)
@@ -126,7 +136,13 @@ test('all exported pools match the cached official bank limits, pitches and dela
       const played = (asset) => (asset.toLowerCase().replace('audio/sound_beta_2/', '') + '.mp3').split('/').map((c) => c.replace(/[^A-Za-z0-9._-]/g, '_')).join('/');
       const original = bank.sounds.find(v => v.asset && played(v.asset) === path);
       assert.ok(original, `${id}: ${path}`);
-      assert.deepEqual(s, { minPitch: original.minPitch, maxPitch: original.maxPitch, delay: original.delay }, id);
+      const expected = { minPitch: original.minPitch, maxPitch: original.maxPitch, delay: original.delay };
+      const lo = Number(original.minVolume), hi = Number(original.maxVolume);
+      if (Number.isFinite(lo) && Number.isFinite(hi) && lo >= 0 && hi >= 0 && (lo !== 1 || hi !== 1)) {
+        expected.minVolume = Math.round(lo * 1000) / 1000;
+        expected.maxVolume = Math.round(hi * 1000) / 1000;
+      }
+      assert.deepEqual(s, expected, id);
     }
   }
 });

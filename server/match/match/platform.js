@@ -10,6 +10,11 @@ import { FLOW_TICKER_PRIORITY, OK, fail } from './common.js';
 import { msg, playerParam } from '../../../shared/i18n.js';
 import { ruleOption } from '../../../shared/plugins/rules.js';
 
+/** Intents a page sends by itself (a watcher's field switch, the unit-stat query): not an action by the player (AFK watch, #193). */
+const PASSIVE_TYPES = new Set(['g.watch', 'g.unitStats']);
+/** The choice screens: nobody can be waited on by a clock there, so a silent human can hold the match up (see afkReport). */
+const AFK_PHASES = new Set([PHASE.INFO_CHECK, PHASE.BAND_DRAFT, PHASE.SP_DRAFT, PHASE.PREP]);
+
 const GAME_TYPES = new Set(Object.keys(C2S).filter((t) => Object.hasOwn(C2S, t) && (t.startsWith('g.') || t.startsWith('b.'))));
 
 export class MatchPlatform {
@@ -62,6 +67,7 @@ export class MatchPlatform {
       return this.clientCombat && msg && (msg.t === 'b.progress' || msg.t === 'b.result') ? OK : fail(ERR.WRONG_PHASE);
     }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string' || !GAME_TYPES.has(msg.t)) return fail(ERR.BAD_MSG);
+    if (!PASSIVE_TYPES.has(msg.t) && !msg.t.startsWith('b.')) ps.lastActionAt = this.sched.now();
     let res;
     try {
       res = this._handle(ps, msg);
@@ -135,6 +141,52 @@ export class MatchPlatform {
     return res;
   }
 
+  /**
+   * Who is silent on a choice screen (GitHub #193: a server that is closing for maintenance must not be held up by a match
+   * nobody plays). null outside the choice screens (INFO_CHECK, BAND_DRAFT, SP_DRAFT, PREP, and a paused solo battle) —
+   * the battles run by themselves; otherwise every human the match is waiting on: `idleMs` = the time since the seat's last
+   * game action or since this screen came up, whichever is later. A human under AI 托管 is played by the bot, so not listed;
+   * a disconnected human is (its silence is the point).
+   * @returns {{ phase: string, humans: { playerId: string, idleMs: number }[] } | null}
+   */
+  afkReport() {
+    const key = this.paused ? 'paused' : AFK_PHASES.has(this.phase) ? this.phase : null;
+    if (this.disposed || this.ended || !key) { this._afkKey = null; return null; }
+    const now = this.sched.now();
+    if (this._afkKey !== key) { this._afkKey = key; this._afkSince = now; }
+    const humans = [];
+    for (const ps of this.order) {
+      if (ps.isBot || ps.left || ps.autoplay) continue;
+      humans.push({ playerId: ps.playerId, idleMs: now - Math.max(ps.lastActionAt || 0, this._afkSince) });
+    }
+    return { phase: key, humans };
+  }
+
+  /**
+   * (fork; user, 2026-12-11) A human whose connection dropped and who did not ask for AI 托管: the AI never plays the seat,
+   * its board stays as it is, and its Ready is not waited for until the player is back.
+   */
+  _absent(ps) {
+    return !ps.isBot && !ps.left && !ps.connected && !ps.autoplay;
+  }
+
+  /**
+   * (fork; user, 2026-12-11) An absent player's strategy or 机变 turn takes at once what its timer would give (the highlighted
+   * or default strategy, a random card), so nobody waits. With no other human here nobody does: the turn stays theirs.
+   */
+  _absentPick(ps) {
+    return this._absent(ps) && this.order.some((p) => p !== ps && !p.isBot && !p.left && p.connected);
+  }
+
+  /**
+   * (fork) Whether everyone who counts is ready: all of `seats`, or all but the absent ones (_absent) while a human who is
+   * here is ready. With no human here the phase runs its timer out (or, untimed, waits for one to come back).
+   */
+  _allReady(seats, ready) {
+    if (seats.every(ready)) return true;
+    return seats.every((p) => ready(p) || this._absent(p)) && seats.some((p) => !p.isBot && !p.left && p.connected && ready(p));
+  }
+
   onDisconnect(playerId) {
     const ps = this.players.get(playerId);
     if (!ps || ps.isBot || this.disposed) return;
@@ -150,7 +202,13 @@ export class MatchPlatform {
       // (fork) match/botTasks.js: a page that reconnects reports its tab again
       this._botHostHidden.delete(ps.playerId);
       this._botTaskHostLost(ps);
-      this._largeDisconnect(ps); // (fork) a large room: the AI plays the board until the player is back (match/largeRoom.js)
+      // (fork; user, 2026-12-11) never an AI takeover: the seat stays as it is, and nobody waits for it meanwhile
+      if (this.phase === PHASE.INFO_CHECK) this.maybeEndInfo();
+      else if (this.phase === PHASE.PREP) this.maybeEndPrep();
+      else if (this.phase === PHASE.BAND_DRAFT && this.draft?.vote) this._maybeCloseVote();
+      // their own draft turn: what its timer would give, at once (_absentPick)
+      else if (this.phase === PHASE.BAND_DRAFT && this.draft && this.draftTurn(playerId) === playerId && this._absentPick(ps)) this.startDraftTurn(playerId);
+      else if (this.phase === PHASE.SP_DRAFT && this.sp && this.spTurn(playerId) === playerId && this._absentPick(ps)) this.startSpTurn(playerId);
       this.markPublic();
     });
   }
@@ -161,7 +219,6 @@ export class MatchPlatform {
     this.guard(() => {
       const was = ps.connected;
       ps.connected = true;
-      this._largeReconnect(ps); // (fork) match/largeRoom.js: the board back from the AI
       this._resync(ps);
       // (fork review) a reloaded or reconnected page lost its Workers (the page drops them when the socket goes down): the
       // host's rehearsal Worker and the first bot executor's Worker warm again, as at the briefing
@@ -222,7 +279,7 @@ export class MatchPlatform {
       }
       // (fork) every room type, Grand Alliance included: leaving eliminates (user, 2026-11-11). A running battle plays out
       // in a browser (_authorityLost above); from the next round on no AI board, no prep, no battles. The rejoin window
-      // before this (onDisconnect) keeps the AI on a Grand Alliance board.
+      // before this (onDisconnect) leaves the board as it is.
       this._quit(ps);
     });
   }

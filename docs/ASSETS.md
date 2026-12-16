@@ -232,7 +232,7 @@ The research JSONs in `docs/research/` (03, 05, 07) define **which** ids are nee
 | Token Spine | fexli: the default model, or else the first skin variant (`spine/{tokenId}/{variant}/Spine/`) | `spine/token/{tokenId}/{stem}.*` |
 | Enemy Spine (PC build, premultiplied alpha) | isHarryh/Ark-Models `models_enemies/{key}/`, file names from `models_data.json` | `spine/enemy/{enemyId}/{stem}.*` |
 | Enemy Spine that no dump carries (灼热源石虫 / 炽焰源石虫; since 2026-11-24 also 'The Last Steam Knight', `enemy_1533_stmkgt`, the sandbox slice: 21 clips, `_A` / `_B` sets) | the local client only (`tools/local-extract/extract.py ENEMY_SPINES`, optional); never downloaded and never required: an overlay of the web alias (`enemies[id].spineLocal`) | `local/spine/enemy/{enemyId}/{stem}.*` (listed in `data/local-assets.json`) |
-| Original token Spine overlays (40 summons: most 自选 summons, 凯瑟琳's 爬行号·防护单元, 凛御银灰's 风雪之眼, 香槟炸弹) | local-client extraction (`tools/local-extract/extract.py TOKEN_SPINES`, optional); the original overlay is preferred, with any listed web model retained as fallback | `local/spine/token/{tokenId}/{stem}.*` (listed in `data/local-assets.json`) |
+| Original token Spine overlays (41 summons: most 自选 summons — 莫菲丝's 卡尔顿 since 2026-12-12 —, 凯瑟琳's 爬行号·防护单元, 凛御银灰's 风雪之眼, 香槟炸弹) | local-client extraction (`tools/local-extract/extract.py TOKEN_SPINES`, optional); the original overlay is preferred, with any listed web model retained as fallback | `local/spine/token/{tokenId}/{stem}.*` (listed in `data/local-assets.json`) |
 | Official trap models: 射击台 and 阻隔工事 (`trap_1105_accrate` = renderer `crate`, #663) | `arts/maps/common/trap/trap_110.ab`, `tools/local-extract/extract.py --only mesh/trap_110`; only `trap_1106_achplat` and `trap_1105_accrate`, their materials and textures. Crate: 636 vertices / 344 triangles, own UVs, 1024² DXT1 texture; battle prefab scale 0.01, X rotation −90°. Texture copies use lossy WebP quality 95. Without the crate mesh or texture the 3D board keeps `s_common_box_01` + atlas (procedural box if that mesh is absent); 2D keeps its atlas crops | `local/mesh/trap_110/{trap_1106_achplat,trap_1105_accrate}.obj`, `TX_*.png` / `.webp`, `materials.json`, `prefab.json` (listed in `data/local-assets.json`) |
 | Official battlefield scenes (one per battlefield: meshes, lightmaps, albedo textures; DESIGN §15, DESIGN §30.21) | the scene bundles `scenes/activities/<season>/level_<stage>/…` (`tools/local-extract/extract.py --only scene`, optional). The client carries them only while the season runs; off season `tools/local-extract/fetch_scenes.py` downloads the bundles of the in-season version `26-04-13-12-31-42_e9b560` from the official CDN into `.cache/official-scenes/` (33 bundles, 22,801,308 bytes compressed on the Android list, md5-checked), and the materials / textures still come from the local client's theme bundles. The 0.2.5 full release zip includes the extracted files under `public/assets/local/scene/` when the maintainer extracted them before packaging; a lite zip and a source install may fetch and extract them (`node tools/setup.mjs --scenes`). The repository never stores the bundles or the extracted files. Normal, metallic-gloss and emission copies are lossless WebP (emission only when the material's `_EMISSION` keyword is on; lossy 4:2:0 was turning saturated lights grey); albedo and lightmaps stay lossy quality 95; `env` stays PNG. An extract whose manifest `scene` record is older than this version, including the previous lossless normal/gloss extract, is stale, and setup asks once. Answering yes on that version-only prompt runs `extract.py --only scene`, the same as a first extract; answering no is remembered. A partial set (some battlefields missing) still does not start that extract from a typed yes. Without a scene the 3D board draws its procedural metal tiles | `local/scene/{stageId}/scene.json`, `scene.bin`, `lm{i}.*`; `local/scene/tex/{texture}.*` (listed in `data/local-assets.json`) |
 | Official battle effects (特效: the particle systems, meshes and textures of hits, projectiles, casts, status loops and skills; DESIGN §33) | the local client only (`tools/local-extract/extract.py --only fx --fx-set used`, opt-in: a plain extraction leaves them out; on an install it reads the hot-update bundles under `Arknights_Data/PersistentData/Bundles` before the shipped ones, so new outfits' effect twins are found — docs/OUTFITS.md "Adding outfits"); WebP quality 90 by default, optional `--fx-texture-format png` for lossless textures (§35.96); never downloaded; inclusion in full release zips follows `tools/package.mjs FULL_ZIP_FX` (currently on) | `local/fx/index.json`, `local/fx/textures.json`, `local/fx/prefabs/{key}.json`, `local/fx/tex/{key}.webp` or `.png` (and `tex/half/`), `local/fx/mesh/{key}.json` (listed in their own `data/local-fx.json`, not in `data/local-assets.json`) |
@@ -316,6 +316,18 @@ they go to the server with the art upload like any other file under `public/asse
 whose file is on disk whether or not the mirror has it. Review the `data/assets.json` diff before committing: a run
 also adds anything else the plan wants but has never been fetched.
 
+(fork, 2026-12-12) 莫菲丝 (`char_4152_morphs`) is not on the mirror at all yet, in any dub. Her Chinese and Japanese
+battle lines (CN_019–CN_032) were written from the local CN client's hot-update bundles
+(`PersistentData/Bundles/audio/sound_beta_2/voice_cn|voice/char_4152_morphs.<hash>.ab`, hashed names that `voice.py`'s
+`<set>.ab` lookup does not find) the same way `voice.py` writes them (mono, 44.1 kHz, 64 kbit/s), into
+`audio/voice/cn|jp/char_4152_morphs/`; `fetch-assets --add-only` then kept them. They exist only on that disk, like the
+lines above, and go to the server with the art upload. Her English and Korean trees stay empty until the mirror has them.
+Her battle sounds and her 卡尔顿's (`p_atk_ltfwdgmp_n|d|h|s`, `p_imp_ltfwdgmp_n|d`, `p_atk|p_imp_ltfwdgmptk_n`, the
+clips her `audio.sfx` pools name) were written the same way from the CN client's
+`StreamingAssets/AB/Windows/audio/sound_beta_2/player/p_atk_7.<hash>.ab` and `p_imp_0|2|3.<hash>.ab` into
+`audio/sfx/player/p_atk|p_imp/`; `fetch-assets --offline --add-only --refresh-units=char_4152_morphs,token_10073_morphs_ghost`
+then restored the `attack` / `hit` leaves a run without those files had dropped.
+
 ### Lobby voice lines of the animated cards (fork)
 
 The room's animated cards speak official home-screen lines (design/client.md §10 "The cards talk"). Which voice sets
@@ -347,10 +359,13 @@ and tangents use an absolute
 cover the removed copy's visibility (the same group or the always-visible base). Bake preference and stable-id
 ties are described in §34.24; deletion is a remake art correction, not an official activation rule.
 
+Scene extraction version **5** reads the meshes' vertex colours as 0–1 (the sand maps' vertex-colour blend); older
+extracts hold 0 / 255 only (`tools/local-extract/expected.mjs`).
+
 After updating, run `node tools/setup.mjs --scenes`, or answer a typed **yes** to setup's existing version-only
 re-extraction prompt. Version-3 scenes still load but contain the redundant geometry; replacing code alone does
 not repair already extracted files. A missing-scene/partial set retains the existing explicit `--scenes` / `--yes`
-gate. `scene.json` mesh version remains 1; the manifest's `scene` record is version 4.
+gate. `scene.json` mesh version remains 1; the manifest's `scene` record is version 5.
 
 For inspection without replacing installed assets, the local extractor already supports **both** output options:
 
@@ -400,6 +415,11 @@ It can retain legacy projectile records beside current records (`rolesVersion: 1
 role metadata); the runtime continues to read legacy behaviours. When working in a shared asset tree, stage the FX
 output with copies of the existing `fx/index.json`, `fx/textures.json` and `data/local-fx.json`, then publish absent
 files and the merged indexes. The full package and asset pack read the resulting three manifests normally.
+(fork, 2026-12-12) The CN client of 2026-12-04 ships its fixed bundles under hashed names (`[uc]shaders.c32628.ab`,
+`battle/prefabs/[uc]skills.9ad938.ab`, `config/buff_template_holder.53b453.ab`, every `charpack/<charId>.<hex>.ab`);
+`fx.py ab_path` and `scan_cabs` take a name that is missing as written in its hashed form (`hashed_twin`). Before, a run
+on that client skipped every operator ("skip (no prefab)") and exported every material without its shader (drawn with
+the basic fallback: black quad backgrounds, the floor's depth test).
 The official `character_table.skills[].overridePrefabKey` is recorded as a unit-local skill alias, so 万顷's shared
 S1 skill id selects `skchr_wanqin_1` without replacing that shared skill for another operator.
 
@@ -477,11 +497,16 @@ version; base/E2 avatars and half-body portraits are mandatory where the data se
     `Skill_c`) (history §35.48). A slot whose ability names no clip keeps the resolved one, marked in the table
     ([ASSUMED] for 自在's 破桎而出). `test/enemy-skill-clips.test.js` compares every enemy slot the sim casts with the
     official animKey when the effects index is extracted. `applyRoleFix` checks every clip of a `skills` map; a fix naming
-    a missing clip keeps the resolved roles.
+    a missing clip keeps the resolved roles. (fork) Operators by charId, front and back model and every outfit, from
+    their `[uc]skills.ab` abilities and charpack modes: 宴, 莫斯提马, 水月 and (2026-12-13) 泥岩 the operator
+    (`char_311_mudrok`: S1 no clip, S2 `Skill_1`, S3 no cast clip — its sleep / awake clips are render/units.js FORMS;
+    by name S2 took her S3 `Skill_2` set, `test/render/mudrock-skill-clips.test.js`).
 - **Card art framing check** (fork, `tools/assets/card-art-check.mjs`; the full list: `tools/card-art-framing.mjs
   --check`): at the end of a run, the full arts on disk that `data/card-art-framing.json` has no framing for (a new
-  outfit) are listed with the commands that frame them (docs/OUTFITS.md "Adding outfits" step 5). A warning only;
-  nothing is written. The check uses Node built-ins only, so it ships in the player package; the framing tool does not.
+  outfit or operator) are listed with the command that frames them (`--frame-new`, docs/OUTFITS.md "Adding outfits"
+  step 5). A warning here, nothing is written; `npm run merge:generated` exits 1 on the same list and
+  `test/ui/card-art-framing.test.js` fails on it in CI (2026-12-12). The check uses Node built-ins only, so it ships in
+  the player package; the framing tool does not.
 - **Fonts:** OTF/TTF files are converted to WOFF2 by a built-in encoder (`tools/assets/woff2.mjs`: Brotli with null transforms).
   - Its output was verified lossless against Google's reference `woff2` decoder.
   - `fonts.css` lists WOFF2 first and falls back to the original file.
@@ -601,6 +626,10 @@ All paths are URL paths relative to the site root, for example `/assets/char/ava
                 // keySounds: an effect key's own sound (fxKey); attacks / hits by mode index for the sim's fx 'mode' n
                 fxSounds?: {[key]: { url?, pool?, after?: s, also?: [{ url, pool?, after?: s }], loop?, loopPool?, endLoop?: true }},
                 keySounds?: {[fxKey]: { url, pool?: bankId }},
+                // (fork, 2026-12-13) an operator's projectiles' own hit sounds (plan.mjs PROJECTILE_HIT_BANKS: the client's
+                // ON_PROJECTILE_HIT / _REACH bank), rung when the official effects draw that projectile's arrival
+                // (render/vfx/wiring.js _arrive → audio.js projectileHit; effects off: none) — 流星's arrows
+                projHits?: {[projectileKey]: { url, pool?: bankId }},
                 // (fork) enemies (tools/assets/audio.mjs pickEnemySfx): `hit` of a ranged enemy is its shot's impact bank;
                 // `attackNext` the fire after the wind-up (played with `attack`); `melee` the melee ability's own set, played
                 // for an 'atk' the sim marks melee (kind 'none')
@@ -835,7 +864,7 @@ Other renderer rules from research 07 §5.4–5.5:
   - Without a Spine (and without its local-client model, "Token models from the local client"), draw the avatar sprite with a bob tween.
   - `spineVariant` names the skin-variant model that stands in for the missing default model.
 - **Enemies without a spine** (for example `enemy_9016_acstmr`): draw `icon` in a diamond. Enemies with no manifest entry at all (`enemy_5601_entlec` 心烛): draw a procedural glyph.
-- **Battle effects** (projectiles per kind, hit sparks and slashes, skill bursts and auras, 蕾缪安's lock reticles and shells, 回环射手 boomerangs — DESIGN §17.3) are procedural by default: the FX atlas is drawn at run time (`public/js/render/textures.js`), so they need no downloaded or local art. Since 0.3.0 the official battle effects can be extracted from the local client (`tools/local-extract/extract.py --only fx --fx-set used`, opt-in; the files under `public/assets/local/fx/` with their own file list `data/local-fx.json`, DESIGN §33). When the served list names effects, 设置「官方特效」 appears and the 3D board draws them in WebGL2 (`public/js/render/vfx/`, DESIGN §9 "Official battle effects"): normal attacks' casts, projectiles and hits (a multi-hit attack's hit groups, an enemy's blow on a blocker), heals, status loops, deaths and deploys, the operators' and summons' skills, passive ones included (their start, loop, end, ready and range effects, the skill attacks' casts, hit groups and projectiles, the buffs on their targets), the enemies' skills (the sim names each use), the units' talents and abilities (deploy, passive, toggled and 重生 effects) and 深靛's stored energies. They come from the server's files, so every player of that server sees them, whatever client they have. Effects the battle gives no moment for (a buff template's cast at an event the client never sees), a unit the effects' index does not list, the 2D and simplified boards, a browser without WebGL2 and an install without the files keep the procedural effects; a missing texture or mesh leaves that part of an effect undrawn. The older sprites of `battle/[pack]common.ab` (`projectile_arrow(_new)`, `projectile_crossbow(_new)`, `projectile_yuki`, `img_fx_light_01/02`, `trail_11`) are still not extracted: the sim's `arrow` also covers gun snipers.
+- **Battle effects** (projectiles per kind, hit sparks and slashes, skill bursts and auras, 蕾缪安's lock reticles and shells, 回环射手 boomerangs — DESIGN §17.3) are procedural by default: the FX atlas is drawn at run time (`public/js/render/textures.js`), so they need no downloaded or local art. Since 0.3.0 the official battle effects can be extracted from the local client (`tools/local-extract/extract.py --only fx --fx-set used`, opt-in; the files under `public/assets/local/fx/` with their own file list `data/local-fx.json`, DESIGN §33). When the served list names effects, 设置「官方特效」 appears and the 3D board draws them in WebGL2 (`public/js/render/vfx/`, DESIGN §9 "Official battle effects"): normal attacks' casts, projectiles and hits (a multi-hit attack's hit groups, an enemy's blow on a blocker), heals, status loops, deaths and deploys, the operators' and summons' skills, passive ones included (their start, loop, end, ready and range effects, the skill attacks' casts, hit groups and projectiles, the buffs on their targets), the enemies' skills (the sim names each use), the units' talents and abilities (deploy, passive, toggled and 重生 effects) and 深靛's stored energies. They come from the server's files, so every player of that server sees them, whatever client they have. Effects the battle gives no moment for (a buff template's cast at an event the client never sees), a unit the effects' index does not list, the 2D and simplified boards, a browser without WebGL2 and an install without the files keep the procedural effects; a missing texture or mesh leaves that part of an effect undrawn. (fork, 2026-12-13) The older sprites of `battle/[pack]common.ab` that a projectile prefab draws as its own `Body` (`projectile_arrow_new`: 流星's arrows; `projectile_crossbow_new`: 普罗旺斯's bolt and two enemies' shots) are extracted with that projectile (DESIGN §33.12 Projectile `body`); the others (`projectile_yuki`, `img_fx_light_01/02`, `trail_11`) are still not, as no projectile of the used set draws them. The procedural `arrow` also covers gun snipers.
 - **Spine memory** (`public/js/assets.js`): skeletons are refcounted in an LRU with an idle budget (`SPINE_IDLE_BYTES`, 48 MB) and a 15 s grace; eviction runs `SPINE_EVICT_DELAY_MS` (1 s) after a release, the "no scene on screen" budget (0 bytes) applies after `SPINE_QUIET_DELAY_MS` (3 s) with nothing referenced, and a skeleton whose unload is still in flight is never handed out again — a new load waits for the unload (DESIGN §17.1; it used to leave operators invisible after a battle → prep switch).
 
 ### Looking up `data/chess.json` asset ids
@@ -1016,9 +1045,24 @@ Settings ▸ Preload Assets keeps the assets on the player's disk, so nothing do
 - **Download** (public/js/resources/store.js): one Cache Storage cache, keyed by path; each entry carries the hash of
   its bytes in an `X-SP-Resource` header (no shared index, so the page and the worker never overwrite each other). Files are fetched as `<path>?v=<hash>` (audio through `/media/…`), which files.js marks immutable, so
   Cloudflare caches each version and the VPS sends it once per edge. `cache: 'no-store'` avoids a second copy in the HTTP
-  cache. Size and SHA-1 are checked before a file is stored; 4 lanes for small files plus 1 for files over 4 MiB (1 lane
-  in total during a match); Web Lock so only one tab downloads. Outdated entries are deleted first, and entries the
+  cache. Size and SHA-1 are checked before a file is stored; Web Lock so only one tab downloads. Files over 4 MiB get
+  one lane; (fork) the small files as many as the device and connection carry, decided while the run goes, everywhere,
+  matches included: only the player's Start begins a download, and a page load only resumes it (the user, 2026-12-12:
+  "determined dynamically based on how much the user device can handle"). Within a pack the files go in hash order (a
+  fixed shuffle), so every second sees the same mix of sizes. Outdated entries are deleted first, and entries the
   manifest no longer lists only after a complete run. `navigator.storage.persist()` + `estimate()` before starting.
+- **Lane controller** (fork, public/js/resources/lanes.js; the page's signals: resources/index.js `devicePressure`):
+  start at 8 lanes; every window (≥ 1 s and ≥ one file per lane) compare the small files' bytes per second with the
+  window before; double while a doubling gains ≥ 10 % (8 → 16 → 32 → 64, the ceiling); when it gains less, go back to
+  the count before it and hold; after 15 windows probe one doubling again. Back off (halve, never under 2) when the
+  device struggles: a failed file, the page's timers late by > 100 ms at p95 (> 33 ms during a match, two frames at
+  60 fps: the game's own responsiveness), the JS heap over 85 % of its limit, or, while holding, files taking over twice
+  as long with no gain in rate. Windows at the run's tail and while the tab is hidden decide nothing. At most 32 MiB of
+  small files in flight (`SMALL_INFLIGHT_BYTES`). The bounds come from fixed counts measured through Cloudflare (store.js
+  comment: 4 lanes ~18 s, 64 lanes ~3 s for the same 1 500 files; 128 only ~5 % faster than 64). Observed: a desktop on
+  a fast line reaches 64 in 3 s; a phone-sized profile on a throttled 1.2 MB/s line settles at 16 and is as fast as a
+  fixed 64; in a match against a local server it holds 16, with the game's ping 2 / 9 ms (p50 / p95) where a fixed 64
+  gave 27–34 / 63–77 ms.
 - **Worker** (public/resource-sw.js, classic): answers GET `/assets/**`, `/fonts/**`, `/media/**` without a query from
   the cache, but only files whose stored hash equals the current manifest's (re-read at most once a minute, on page
   loads), with Range support; everything else goes to the network. A file the game fetches that is not saved yet is
@@ -1030,7 +1074,8 @@ Settings ▸ Preload Assets keeps the assets on the player's disk, so nothing do
 
 `node --test test/resources.test.js` covers the path rules (and the worker's copy of them), the manifest and its HTTP
 route, the store against an in-memory Cache Storage (download, resume, changed files, bad checksum, abort, full disk,
-removing a pack), the worker's answers and its saving of fetched files, and the voice-pack default.
+removing a pack, the lanes and the in-flight budget), the worker's answers and its saving of fetched files, and the
+voice-pack default; (fork) `test/resource-lanes.test.js` the lane controller (growth, knee, re-probe, the back-offs).
 
 ## Licensing and credits
 
@@ -1061,9 +1106,7 @@ that bank on a skill from the operator's own mode list when `public/assets/local
 extract, not committed): the first number of the attack/combat key is the mode index, and `skills[id].mode` is the mode
 that skill switches to. A mode named exactly `S<n>` that no skill switches to is skill n's bank instead of a differently
 named link [ASSUMED]; a mode another skill already links is not taken (§34.3). It is not skill N−1 (银灰's `attack.2` is his S3 mode; 司霆惊蛰's keys are dotted). Without the
-index, a skill's activation sound supplies the letter, and otherwise d/h/s = slots 1/2/3 is [ASSUMED]. The same
-fallback applies to an operator an older index does not list, so such a run plans a different manifest; `fetch-assets`
-names those operators, and `extract.py --only fx --fx-set used --fx-add-only` fills them in. Competing banks
+index, a skill's activation sound supplies the letter, and otherwise d/h/s = slots 1/2/3 is [ASSUMED]. Competing banks
 prefer START over ON, then plain/numeric order; this is a deterministic approximation, not proof of every operator's
 runtime ability graph. Mixed-letter banks are skipped, and so is a bank of plain `_n` files — except a numbered mode bank that plays a file the unit's
 normal attack (the bare ability bank, or a numbered default `attack.0`) never does: 宴's S2 impact `p_imp_darksword_n` beside her

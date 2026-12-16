@@ -7,7 +7,11 @@
 //        &fx=off|lite|full|auto (设置「官方特效」, render/vfx: the official battle effects when extracted; default off here
 //        so the figures stay comparable with earlier runs)
 //        &board=2d|3d (render/app.js reads it)
-//        (fork) &anim=auto|quality|unlimited (设置「简化单位动画」, render/crowd.js; default auto, as the game's default)
+//        (fork) &gpu=0 (the units through pixi-spine's CPU meshes instead of render/spinegpu.js: before / after runs)
+//        (fork) &prep=<s> (a prep phase first: the pen shows the battle's enemies that long, render/warm.js readies them)
+//        (fork) &spec=ga-relay-r13: a Grand Alliance relay field (80 units at its peak): /dev/perf/hard-unite-r13.json with
+//        every leak sent twice, the copy 1 s later (crew-docs/ga-lag-proposal.md's model; not in index.json, which
+//        tools/capture-specs.mjs writes)
 //        (fork) &lang=en|… (the game's language choice, js/ui/lang.js; the page's texts follow it)
 // Puppeteer hook: window.__perf = { ready, error, view, runner, sample(ms) → figures over `ms` of animation frames }
 //
@@ -76,15 +80,12 @@ const PAGE_EN = {
   '战斗数据 {name} 加载失败（HTTP {status}）。请确认该文件位于 public/dev/perf/。': 'Battle data {name} failed to load (HTTP {status}). Check that the file is in public/dev/perf/.',
   '战斗已结束。如需继续测量，请点击「重新开始」。': 'The battle has ended. To measure again, press "Restart".',
   '场上单位 {units} 个，自适应负载 {lod} 档，{board} 棋盘': '{units} units on the field, adaptive load level {lod}, {board} board',
-  '简化单位动画「{mode}」：简化中 敌方 {enemy} 个 / 我方 {ally} 个': 'Simplified Sprite Animation "{mode}": simplified now {enemy} enemy / {ally} allied',
   '测量中（剩余 {n} 秒）': 'Measuring ({n} s left)',
   '重新测量（10 秒）': 'Measure again (10 s)',
   '已复制到剪贴板': 'Copied to the clipboard',
   '无法写入剪贴板，已选中报告文本，请手动复制': 'Could not write to the clipboard; the report text is selected, copy it by hand',
   '加载失败：{msg}': 'Failed to load: {msg}',
 };
-// the setting's option names (public/js/ui/settings.js SPRITE_ANIM; their translations are in the packs)
-const ANIM_NAME = { auto: '自动', quality: '画质优先', unlimited: '无限制' };
 
 /** The panel's fixed texts and labels in the current language (the Chinese source kept per node, so it can switch again). */
 const sourceText = new Map();
@@ -316,7 +317,7 @@ async function main() {
     p.set('spec', $('spec').value);
     p.set('quality', $('quality').value);
     if (q.get('fx')) p.set('fx', q.get('fx'));
-    if (q.get('anim')) p.set('anim', q.get('anim'));
+    if (q.get('gpu')) p.set('gpu', q.get('gpu'));
     location.search = p.toString();
   };
   $('restart').onclick = reload;
@@ -330,8 +331,15 @@ async function main() {
     return r.json();
   });
   const officialFx = ['off', 'lite', 'full', 'auto'].includes(q.get('fx')) ? q.get('fx') : 'off';
-  const spriteAnim = ['auto', 'quality', 'unlimited'].includes(q.get('anim')) ? q.get('anim') : 'auto';
-  const view = await createFieldView($('field'), { data, assets, settings: { quality, damageNumbers: true, officialFx, spriteAnim } });
+  // (fork, dev) &gpu=0 draws the units through pixi-spine's CPU meshes instead of render/spinegpu.js
+  const spineGpu = q.get('gpu') !== '0';
+  // (fork, dev) &warm=0: no model readied ahead of its first unit (render/warm.js), for before / after runs
+  const warmModels = q.get('warm') !== '0';
+  // (fork, dev) &bake=0: every unit posed the exact way, no baked bone poses (render/spinebake.js)
+  const bakeAnims = q.get('bake') !== '0';
+  // (fork, dev) &gpufx=0: every official particle built on the CPU (render/vfx/gpuparticles.js off)
+  const gpuParticles = q.get('gpufx') !== '0';
+  const view = await createFieldView($('field'), { data, assets, settings: { quality, fpsCap: 0, damageNumbers: true, officialFx, spineGpu, warmModels, bakeAnims, gpuParticles } });
   view.setStage(data.lookup('stages', msg.spec.stageId));
   // the runner needs no server here: reports go nowhere, the battle runs from its start
   const net = { on: () => () => {}, send() {}, request: async () => ({ ok: true }) };
@@ -342,6 +350,26 @@ async function main() {
   runner.on('ev', (ev) => view.pushEvents(ev));
   perf.view = view;
   perf.runner = runner;
+  // (fork, dev) &prep=<s>: a prep phase first, as in a match — the pen shows the battle's enemies (m.private.nextEnemies
+  // shape) for that long, and the field view readies their models meanwhile (render/warm.js)
+  const prepS = Math.min(60, Math.max(0, Number(q.get('prep')) || 0));
+  if (prepS > 0) {
+    view.setCamera(camKind, { rect: msg.spec.rect, side: 'L', instant: true });
+    const pen = new Map();
+    for (const s of msg.spec.spawns || []) if (s && s.enemyKey) pen.set(s.enemyKey, { enemyKey: s.enemyKey, count: (pen.get(s.enemyKey)?.count || 0) + (s.count || 1), t: s.time || 0 });
+    view.setPen([...pen.values()]);
+    // (fork, 2026-12-13) what a match's prep already has: the simulation loaded (battle/runner.js warms it from the prep
+    // on) and the own board's operators loaded (they stand there as prep pieces) — without these the battle's first
+    // frames loaded them, which a match never does (crew-docs/combat-render-gpu/data/lf-now.json)
+    runner.ensureSim().catch(() => {});
+    const own = new Map();
+    for (const u of (msg.spec.players || [])[0]?.units || []) {
+      const id = data.lookup('chess', u.chessId)?.charId || null;
+      if (id) own.set(id, (own.get(id) || 0) + 1);
+    }
+    view.warm?.([...own]);
+    await new Promise((r) => setTimeout(r, prepS * 1000));
+  }
   await runner.onStart({ ...msg, elapsed: 0, authoritative: true, watch: false, done: false });
   perf.ready = true;
   // frame times from here on: the loading hitches before the battle are not the battle's
@@ -367,9 +395,8 @@ async function main() {
     $('meta').textContent = st?.done
       ? t('战斗已结束。如需继续测量，请点击「重新开始」。')
       : t('场上单位 {units} 个，自适应负载 {lod} 档，{board} 棋盘', { units: v.units, lod: v.lod, board: v.board3d?.on ? '3D' : '2D' })
-        // (fork) Simplified Sprite Animation: the mode and the units on simplified animation now (enemies / allies)
-        + (v.impostorUnits ? ` · ${t('简化单位动画「{mode}」：简化中 敌方 {enemy} 个 / 我方 {ally} 个', {
-          mode: t(ANIM_NAME[v.spriteAnim] || v.spriteAnim), enemy: v.impostorUnits.enemy, ally: v.impostorUnits.ally })}` : '');
+        // (fork) the units' renderer: GPU skinning (render/spinegpu.js) or pixi-spine (&gpu=0)
+        + (v.spineGpu ? ' · GPU skinning' : ' · pixi-spine (CPU)');
   };
   setInterval(live, 500);
   setInterval(() => {

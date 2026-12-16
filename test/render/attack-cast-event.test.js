@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, chessRec, castNow } from '../helpers/battleHarness.js';
 import { createWindUpLookahead } from '../../public/js/render/app/windup.js';
 import { allyCastWindup } from '../../server/sim/ai.js';
-import { ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX } from '../../server/sim/constants.js';
+import { ALLY_ANIM_SCALE_MIN, ALLY_ANIM_SCALE_MAX, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { EV } from '../../shared/protocol.js';
 import { isCosmeticEvent } from '../../public/js/render/interp.js';
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
@@ -61,9 +61,11 @@ test('Surtr casts as his cooldown ends and the attack lands one wind-up later �
   const wind = Math.ceil(allyCastWindup(u) * 30 - 1e-6) / 30;
   assert.ok(casts.length >= 4, `${casts}`);
   assert.equal(casts[0][0], 0.033, 'the first cast: the first tick with the target in range');
-  assert.equal(hits[0], +(0.033 + wind).toFixed(3), 'its hit a wind-up later, not on the same tick');
+  // (fork) the hit lands STRIKE_TO_HIT_TICKS after the strike frame the cast announces (server/sim/constants.js)
+  const late = STRIKE_TO_HIT_TICKS / 30;
+  assert.equal(hits[0], +(1 / 30 + wind + late).toFixed(3), 'its hit a wind-up later, not on the same tick');
   for (let i = 0; i < hits.length; i++) {
-    assert.ok(Math.abs(hits[i] - casts[i][0] - casts[i][1]) < 1e-6, `hit ${i} lands on the announced tick`);
+    assert.ok(Math.abs(hits[i] - casts[i][0] - casts[i][1] - late) < 2e-3, `hit ${i} lands a strike-to-hit tick after the announced frame`);
     assert.ok(Math.abs(casts[i][1] - wind) < 1e-9);
   }
   // (times printed to 3 decimals: within a millisecond)
@@ -170,6 +172,27 @@ test('a cast plays the clip from its first frame when it is rendered, toward its
   assert.deepEqual(H.calls.at(-1), ['cast', 0.4, 0.02, 'arrow', 9], 'rendered 0.02 s late: that far into the clip');
 });
 
+test('(fork) on one clock (prevT: the sandbox) a cast rendered late is placed at its age at the last frame, not counted twice', () => {
+  // the frame's unit update then ages it by renderT − prevT: a frame step of one tick (1.0 → 1.0333) shows the cast at
+  // 1/30 s, as 0.1× play does — before, it was placed at 1/30 and aged again: one tick ahead (Dev 137)
+  const H = harness();
+  H.queue.push([1.0167, ['atkCast', 1, 0.4, 9]]);
+  H.look.run(H.interp, 1.0, 0.9667);
+  H.look.run(H.interp, 1.0333, 1.0);
+  assert.deepEqual(H.calls, [['cast', 0.4, 0, 'none', 9]], 'started within the step: from frame 0, the step ages it');
+  H.actor.wound = false;
+  H.queue.push([2.0, ['atkCast', 1, 0.4, 9]]);
+  H.look.run(H.interp, 1.99, 1.98);   // seen ahead in the buffer
+  H.look.run(H.interp, 2.05, 2.03);
+  assert.deepEqual(H.calls.at(-1), ['cast', 0.4, 0.03, 'none', 9], 'its age at the last frame (2.03), the update adds the rest');
+  // without prevT (the match): its age now, as before
+  H.actor.wound = false;
+  H.queue.push([3.0, ['atkCast', 1, 0.4, 9]]);
+  H.look.run(H.interp, 2.99);
+  H.look.run(H.interp, 3.05);
+  assert.deepEqual(H.calls.at(-1), ['cast', 0.4, 0.05, 'none', 9]);
+});
+
 test('a hit in sight before its cast start is rendered (the 0.2 s local look-ahead) winds nothing up: the cast plays it', () => {
   const H = harness();
   H.queue.push([1.0, ['atkCast', 1, 0.15, 9]], [1.15, ['atk', 1, 9, 'arrow']]);
@@ -265,22 +288,22 @@ test('castAttack starts the clip at frame 0, its strike frame on the hit; the hi
 });
 
 test('(fork) a clip-per-attack actor\'s cast plays its clip once (no wrap back into the wind-up before rest); an operator\'s loops', async () => {
-  // the Steam Knight (render/units.js clipPerAttack): his casts come slower than his clip, and the loop ran past the clip's
-  // end into its wind-up frames before the rest pose (the user, 2026-11-29: "a twitchy motion at the end")
+  // enemies (render/units.js clipPerAttack): the official prefabs play the attack key once (CN battle/enm_pfb*.ab
+  // SpineAnimator `_animations` AnimationData.loop false); looped, the clip ran past its end into its wind-up frames
   const op = await view();
   assert.equal(op.castAttack(0.934, 0, 'none', null), true);
   assert.equal(op.actor.spine.state.tracks[0].loop, true, 'an operator: its rhythm loop');
-  const sk = await view();
-  sk.actor.clipPerAttack = true;
-  assert.equal(sk.castAttack(0.934, 0, 'none', null), true);
-  const e = sk.actor.spine.state.tracks[0];
+  const en = await view();
+  en.actor.clipPerAttack = true;
+  assert.equal(en.castAttack(0.934, 0, 'none', null), true);
+  const e = en.actor.spine.state.tracks[0];
   assert.equal(e.loop, false, 'played once');
-  sk.actor.update(0.934);
-  sk.actor.attack(1.868);
-  assert.equal(sk.actor.spine.state.tracks[0], e, 'the hit keeps the same clip');
+  en.actor.update(0.934);
+  en.actor.attack(1.868);
+  assert.equal(en.actor.spine.state.tracks[0], e, 'the hit keeps the same clip');
   assert.equal(e.loop, false);
-  assert.equal(sk.castAttack(0.934, 0, 'none', null), true, 'the next cast restarts it');
-  assert.ok(Math.abs(sk.actor.spine.state.tracks[0].trackTime) < 1e-9, 'from its first frame');
+  assert.equal(en.castAttack(0.934, 0, 'none', null), true, 'the next cast restarts it');
+  assert.ok(Math.abs(en.actor.spine.state.tracks[0].trackTime) < 1e-9, 'from its first frame');
 });
 
 test('the next cast close ahead keeps the last swing looping (no rest pose between two casts); a resting unit stays at rest', async () => {
@@ -309,4 +332,24 @@ test('the next cast close ahead keeps the last swing looping (no rest pose betwe
   a.holdCast(1);
   a.update(1 / 60);
   assert.equal(a.mode, 'base', 'a resting unit is not revived');
+});
+
+test('16-tick atkCast (0.533 s rounded down by 0.33 ms) still matches the hit 17 ticks later without double-play or cancelWindUp', () => {
+  const H = harness();
+  // ai.js startAllyCast: Math.round((16 / 30) * 1000) / 1000 = 0.533, while 'atk' lands at (16 + 1) / 30 = 0.566667
+  const t0 = 1.0;
+  const durRounded = Math.round((16 / 30) * 1000) / 1000;
+  H.queue.push([t0, ['atkCast', 1, durRounded, 9]]);
+  H.queue.push([t0 + 17 / 30, ['atk', 1, 9, 'arts']]);
+  // Prime casts from the upcoming buffer before t0, then render at t0 to trigger windCasts
+  H.look.run(H.interp, t0 - 0.03);
+  H.look.run(H.interp, t0);
+  assert.equal(H.calls.length, 1);
+  assert.equal(H.effects.length, 1, 'castStart plays once at wind-up start');
+  // At strike time, the queued 'atk' has already been matched via cast0.seen & woundUp
+  H.look.run(H.interp, t0 + 17 / 30);
+  assert.equal(H.effects.length, 1, 'no duplicate castStart on the hit');
+  // Past due + CAST_MISS (0.15 s): must NOT call cancelWindUp() because cast0.seen was set
+  H.look.run(H.interp, t0 + durRounded + 0.2);
+  assert.ok(!H.calls.some((c) => c[0] === 'cancel'), 'no premature cancelWindUp()');
 });

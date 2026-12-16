@@ -3,7 +3,7 @@
 // attach / dispatch, T, canCast …) and the selection and damage helpers (elem, hurt, areaAllies & friends, zone,
 // spawnChildren, setForm, lpLoss, expose …).
 
-import { ELEMENT } from '../../constants.js';
+import { ELEMENT, ALLY_COLLIDER_RADIUS } from '../../constants.js';
 import { canTargetAlly, sortAllyTargets, areaSelectable, auraSelectable } from '../../targeting.js';
 import { hypot } from '../../detmath.js';
 
@@ -173,6 +173,9 @@ export const ENEMY_ATTACK_SKILL_CLIP = Object.freeze({
   enemy_1525_blkswb: { CircleAttack: 2.067, CircleAttack2: 2.067 },
   enemy_1535_wlfmster: { FearCage: 0 },
   enemy_10034_cnvsax: { fire: 0 },
+  // (fork) 爱国者 `throwspear[Rage]` RangedAttack (Skill) [src: fx/index.json units.enemy_1506_patrt.skills; data/assets.json
+  // enemies.enemy_1506_patrt.spine.animations.Skill] (DESIGN §37.112)
+  enemy_1506_patrt: { 'throwspear[Rage]': 3.433 },
 });
 
 /**
@@ -276,6 +279,16 @@ export function alliesInTiles(b, r, c, shape = 'plus', n = 1) {
 /** Allies within radius that enemy `e` could target (ranged rules: stealth / untargetable skipped). */
 export function targetsNear(b, e, r, { ranged = true, x = e.x, y = e.y } = {}) {
   return b.alliesInRadius(x, y, r).filter((a) => canTargetAlly(e, a, ranged));
+}
+
+/**
+ * targetsNear within the reach of `e`'s normal attack (ai.js enemyAttack: its range radius + the ally collider): for a kit
+ * that picks the attack's targets itself, and for a skill whose official selector is the attack's own circle (the same
+ * CircleRange on both Selectors of the prefab: CN client battle/enm_pfb_18 / _28 / _29). `fallback`: the radius when the
+ * data gives none.
+ */
+export function targetsInReach(b, e, fallback = 0) {
+  return targetsNear(b, e, (e.base.rangeRadius || fallback) + ALLY_COLLIDER_RADIUS);
 }
 
 /** Every targetable ally on the field. */

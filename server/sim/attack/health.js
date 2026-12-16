@@ -10,16 +10,26 @@ import { mitigate } from './calculation.js';
  * escort, drone or other minion), the battle is a boss / hidden one (the client's step mode: every boss battle outside
  * training) and ceil(amount) ≥ BOSS_HIT_LIMIT. The cancel is whole (no clamp): no HP / pool loss, no credit, no damage
  * number. A 'hitCap' fx event `{ id, n: ceil(amount) }` marks it for the client, which draws nothing — the official
- * shows no number [ASSUMED]. Every HP-damage kind is checked as the official `modifier.isDamage` (phys, arts, true,
+ * shows no number [ASSUMED]. (fork, GitHub #131, Fish 2026-11-12) A hit from a promoted (elite) operator ignores the
+ * limit, and so does its summon's: `source` is the hitting unit; source-less damage (element bursts) stays limited.
+ * Every HP-damage kind is checked as the official `modifier.isDamage` (phys, arts, true,
  * 元素伤害 incl. element bursts, DoT ticks — they all come through dealDamage — and losses passed on to a leader through
  * Battle.dealHPLose, except the 胄 drone link's pool share: `noHitLimit`, DESIGN §25.13.4); element 损伤 (gauge fill,
  * 'element') removes no HP and is never checked. Deterministic (Math.ceil of the same double on every engine).
  */
-export function leaderHitCancelled(battle, target, amount) {
+export function leaderHitCancelled(battle, target, amount, source = null) {
   if (!(BOSS_HIT_LIMIT > 0) || !target || !target.isBoss || (battle.kind !== 'boss' && battle.kind !== 'hidden')) return false;
+  if (battle.flags && battle.flags.rules && battle.flags.rules.noHitLimit) return false; // the cheat 「取消领袖单次伤害上限」 (GitHub #174: apart from 「叠层上限 9999」)
+  if (promotedSource(source)) return false;
   if (!(Math.ceil(amount) >= BOSS_HIT_LIMIT)) return false;
   battle.fx('hitCap', { x: target.x, y: target.y, id: target.id, n: Math.ceil(amount) });
   return true;
+}
+
+/** (fork, #131) The hitting unit is an ally promoted operator, or a summon of one (units.js `ownerUnit`). */
+function promotedSource(u) {
+  if (!u || u.side !== 'ally') return false;
+  return !!(u.def?.golden || u.ownerUnit?.def?.golden);
 }
 
 /**
@@ -34,13 +44,29 @@ export function loseHp(battle, ctx, amount, { noHitLimit = false } = {}) {
   if (!target || !target.alive || !(amount > 0)) return 0;
   const lost = dmg.type === 'phys' || dmg.type === 'arts' ? mitigate(amount, dmg.type, target.s, dmg) : amount;
   if (!Number.isFinite(lost) || !(lost > 0)) return 0;
-  if (!noHitLimit && leaderHitCancelled(battle, target, lost)) return 0;
+  if (!noHitLimit && leaderHitCancelled(battle, target, lost, ctx.source)) return 0;
   return applyHpDecrease(battle, { ...ctx, kind: 'hpLoss' }, lost);
 }
 
 /**
  * Remove HP (after mitigation) and run damaged/fatal/kill bookkeeping. Also used by `loseHp` (流失).
  */
+/**
+ * (fork) A 'dmg' event's display hint (b.ev ['dmg', id, amount, type, mark | null, hint]; render/app.js, render/vfx/
+ * wiring.js): a kit sets `dmg.hitFx` — `false`: the official client creates no hit effect for this instance (its buff
+ * template deals it with no CreateEffect), so the field view draws no procedural spark for it while the official
+ * effects show; a client buff template key: that template's CreateEffect plays on the target, given by `by` (hint
+ * `[template, by.id]`); '@attack': a splash victim of `by`'s blow, whose hit rows play there; a list: each of them
+ * (hint `[[keys…], by.id]`). Display only: nothing in the sim reads it, and the golden canon counts events, not their
+ * fields.
+ */
+export function pushHitFx(ev, dmg, by) {
+  if (!dmg || dmg.hitFx === undefined || dmg.hitFx === null) return;
+  if (ev.length === 4) ev.push(null);
+  const h = dmg.hitFx;
+  ev.push(h === false ? 0 : [Array.isArray(h) ? h.map(String) : String(h), by?.id ?? null]);
+}
+
 export function applyHpDecrease(battle, ctx, amount, mark) {
   const { source, credit, target, dmg, kind = 'damage' } = ctx;
   if (!target.alive) return 0;
@@ -58,7 +84,7 @@ export function applyHpDecrease(battle, ctx, amount, mark) {
     const before = pool.hp;
     const pid = credit && credit.side === 'ally' ? credit.ownerId : null;
     if (hpAmount > 0) {
-      try { pool.damage(pid, hpAmount); } catch (e) { battle._internalError('bossPool.damage', e); pool.hp = Math.max(0, pool.hp - hpAmount); }
+      try { pool.damage(pid, hpAmount, dmg ? dmg.type : undefined); } catch (e) { battle._internalError('bossPool.damage', e); pool.hp = Math.max(0, pool.hp - hpAmount); }
     }
     dealt = Math.max(0, before - pool.hp);
     if (!Number.isFinite(dealt)) dealt = 0; // a misbehaving pool (NaN hp) must not poison damage stats
@@ -90,6 +116,7 @@ export function applyHpDecrease(battle, ctx, amount, mark) {
     // 'r' is display-only (official red number). Absent on every other hit, so the tuple stays four elements.
     const ev = ['dmg', target.id, Math.round(amount), shown];
     if (mark === 'r') ev.push('r');
+    pushHitFx(ev, dmg, credit ?? source);
     battle._ev(ev);
   }
   const result = { source, credit, target, dmg, kind, amount, hpRemoved: dealt };

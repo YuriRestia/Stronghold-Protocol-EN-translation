@@ -91,6 +91,21 @@ import { store as appStore } from '../store.js';
 import { contentFor as appContentFor, simContent as appSimContent, contentSet as appContentSet } from '../content.js';
 import { fxForm } from '../../../shared/protocol.js';
 import { spectateEffects } from './observe.js';
+
+/**
+ * (fork) The enemies a battle spec spawns, as [enemyKey, count] pairs in their first spawn's order, at most `max` keys
+ * (field meta `roster`: render/warm.js readies their models before they appear).
+ */
+export function rosterOf(spec, max = 64) {
+  const counts = new Map();
+  const list = Array.isArray(spec?.spawns) ? [...spec.spawns].sort((a, b) => (Number(a?.time) || 0) - (Number(b?.time) || 0)) : [];
+  for (const s of list) {
+    const k = s && typeof s.enemyKey === 'string' ? s.enemyKey : null;
+    if (!k || (!counts.has(k) && counts.size >= max)) continue;
+    counts.set(k, (counts.get(k) || 0) + Math.max(1, Number(s.count) || 1));
+  }
+  return [...counts];
+}
 import { recordError, setBattleSource } from '../diag.js';
 import { loadBrowserSim } from './simLoader.js';
 import { data as gameData } from '../data.js';
@@ -266,6 +281,7 @@ export function createBattleRunner(deps) {
   let loading = null;          // the pending entry of the latest b.start (shown when prepared)
   let rafH = null;
   let ivH = null;
+  let lastFrameAt = null;
   let lastPool = null;
   /** solo pause: the runner clock's instant when m.public.paused turned true (null while running) */
   let pausedAt = null;
@@ -545,6 +561,8 @@ export function createBattleRunner(deps) {
         for (const pid of Object.keys(pool.byPlayer).slice(0, 4)) by[pid] = pool.byPlayer[pid];
         msg.by = by;
       }
+      // SPA-CC boss-pool Risk tags (server/sim/bossRisk.js): Arts / Physical damage and United 2's hold
+      if (Number.isFinite(p.bossArts)) { msg.bossArts = p.bossArts; msg.bossPhys = p.bossPhys; msg.hold = !!p.hold; }
     } else {
       msg.leaks = Math.min(1e6, p.leaks);
       // 联防: the leakers' enemies still standing (shared/protocol.js b.progress `left`, ≤ 4 players)
@@ -629,6 +647,7 @@ export function createBattleRunner(deps) {
     } else {
       const d = Math.max(0, now() - pausedAt);
       pausedAt = null;
+      lastFrameAt = now();
       // a pending battle not built yet takes its clock when it is built
       for (const e of [...entries.values(), ...pending.values()]) if (e.t0 != null) { e.t0 += d; e.lastProgressAt += d; }
     }
@@ -723,6 +742,7 @@ export function createBattleRunner(deps) {
 
   function frame() {
     rafH = null;
+    lastFrameAt = now();
     stats.frames++;
     const t = clock();
     for (const e of [...entries.values()]) if (running(e)) advance(e, t, e === cur);
@@ -731,8 +751,9 @@ export function createBattleRunner(deps) {
   }
 
   function pump() {
-    // hidden tab: no animation frames — keep authoritative battles on their clock (no rendering)
-    if (!hidden()) return;
+    // Desktop windows occluded without document.hidden pause rAF while setInterval keeps running; step authoritative
+    // battles whenever hidden() or rAF has been stalled past 500 ms (2x the 250 ms pump interval, well under BOSS_SILENCE_MS).
+    if (!hidden() && !(lastFrameAt != null && now() - lastFrameAt > 500)) return;
     for (const e of [...entries.values()]) if (e.authoritative && running(e)) advance(e, clock(), false);
     flushLeaks();
   }
@@ -740,10 +761,15 @@ export function createBattleRunner(deps) {
   function schedule() {
     // paused: nothing to step (the view keeps its last frame); resume reschedules
     const any = pausedAt == null && [...entries.values()].some(running);
-    if (any && rafH == null && !hidden()) rafH = raf(frame);
+    if (any && rafH == null && !hidden()) {
+      if (lastFrameAt == null) lastFrameAt = now();
+      rafH = raf(frame);
+    }
     const needPump = pausedAt == null && [...entries.values()].some((e) => e.authoritative && running(e));
-    if (needPump && ivH == null) ivH = setIv(pump, 250);
-    else if (!needPump && ivH != null) { clearIv(ivH); ivH = null; }
+    if (needPump && ivH == null) {
+      if (lastFrameAt == null) lastFrameAt = now();
+      ivH = setIv(pump, 250);
+    } else if (!needPump && ivH != null) { clearIv(ivH); ivH = null; }
   }
 
   /** Put an entry on screen: field meta into the store (the game screen enters it), then its current frame. */
@@ -759,6 +785,9 @@ export function createBattleRunner(deps) {
       live: !e.done, battleId: e.battleId, players: e.members.slice(), local: true, speed: e.speed,
       // the watched player's effects column (user playtest #2; undefined for 联防 / boss pairs and server-run fields)
       effects: spectateEffects(e.spec, e.members),
+      // (fork) the enemies this battle will spawn, [enemyKey, count]: the view readies their models ahead of time
+      // (render/warm.js); a page-local hint, never sent
+      roster: rosterOf(e.spec),
       // which half each player holds (联防: the first helper takes the right half; boss pairs: L / R)
       sides: Object.fromEntries((e.spec.players || []).filter((p) => p && p.playerId).map((p) => [p.playerId, p.side === 'R' || Number(p.colOffset) >= 8 ? 'R' : 'L'])),
     };
@@ -804,6 +833,7 @@ export function createBattleRunner(deps) {
         // handover (the partner left): continue from the field's clock and report from now on
         existing.t0 = clock() - ((Number(msg.elapsed) || 0) / speed) * 1000;
         existing.lastProgressAt = -Infinity;
+        if (existing.battle && !existing.failed) existing.host?.syncPool?.(lastPool?.hp, lastPool?.acked?.[existing.fieldId], lastPool?.risk, false);
         if (existing.battle.finished) { existing.done = false; finished(existing); }
       }
       if (prep) {
@@ -900,7 +930,8 @@ export function createBattleRunner(deps) {
       // run there. (fork) Every in-page Battle gets the meter.
       if (!e.host.remote) e.combatMetrics = trackCombat(battle);
       e.t0 = clock() - (e.elapsed / e.speed) * 1000;
-      if (lastPool) await e.host.syncPool(lastPool.hp, lastPool.acked ? lastPool.acked[e.fieldId] : undefined);
+      if (lastPool) await e.host.syncPool(lastPool.hp, lastPool.acked ? lastPool.acked[e.fieldId] : undefined, lastPool.risk, !e.authoritative);
+      else if (!e.authoritative) await e.host.syncPool(undefined, undefined, undefined, true);
       if (e.endReason) await endBattle(e);
       // silent catch-up to the field's clock before it is shown (a reconnect / observing a running field) — for the view
       // asked for; a superseded authority catches up in the background (advance)
@@ -937,7 +968,7 @@ export function createBattleRunner(deps) {
     lastPool = msg;
     // a pending battle not built yet takes lastPool when it is built
     for (const e of [...entries.values(), ...pending.values()]) {
-      if (e.battle && !e.failed) e.host.syncPool(msg.hp, msg.acked ? msg.acked[e.fieldId] : undefined);
+      if (e.battle && !e.failed) e.host.syncPool(msg.hp, msg.acked ? msg.acked[e.fieldId] : undefined, msg.risk, !e.authoritative);
     }
     emit('pool', msg);
   }
@@ -947,6 +978,7 @@ export function createBattleRunner(deps) {
     if (!e || e.failed) return;
     if (msg.reason === 'takeover') {
       e.authoritative = false;
+      if (e.battle && !e.failed) e.host?.syncPool?.(lastPool?.hp, lastPool?.acked?.[e.fieldId], lastPool?.risk, true);
       if (e === cur) publishState();
       schedule();
       return;
@@ -1023,6 +1055,7 @@ export function createBattleRunner(deps) {
     if (!keepMetrics) forgetCombat();
     cur = null;
     lastPool = null;
+    lastFrameAt = null;
     if (rafH != null) { caf(rafH); rafH = null; }
     if (ivH != null) { clearIv(ivH); ivH = null; }
     publishState();
@@ -1079,7 +1112,7 @@ export function createBattleRunner(deps) {
     }));
   }
   if (doc && typeof doc.addEventListener === 'function') {
-    doc.addEventListener('visibilitychange', () => { if (hidden()) return; flushHidden(); schedule(); });
+    doc.addEventListener('visibilitychange', () => { if (hidden()) return; lastFrameAt = now(); flushHidden(); schedule(); });
   }
 
   return {

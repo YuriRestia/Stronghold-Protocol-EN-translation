@@ -224,6 +224,40 @@ test('圣聆初雪: snow damages walking enemies (75 % ATK) and slows them; S3 l
   checkInvariants(h.b);
 });
 
+test('圣聆初雪: b.snap tiles lists her snowed tiles with their layers (display only, snapshot.js tileStackView)', () => {
+  const h = battle({ units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 5 }], enemies: [] });
+  const u = h.unit('chess_char_6_02_a');
+  const row = () => (h.b.snapshot().tiles || []).find((e) => e[0] === u.id);
+  h.step();
+  const snow = u.mem.snow;
+  assert.ok(h.runUntil(() => snow.size > 0, 15), 'a layer laid');
+  const first = row();
+  assert.ok(first, 'a snapshot row once she laid a layer');
+  assert.equal(first[1].length, snow.size, 'one entry per snowed tile');
+  for (const [r, c, n] of first[1]) {
+    assert.ok(Number.isInteger(r) && Number.isInteger(c) && n >= 1, 'whole row, col and layers');
+    assert.equal(snow.get(r * 21 + c), n, 'the layers the sim holds on that tile');
+  }
+  const L0 = Math.max(...first[1].map((x) => x[2]));
+  h.run(u.def.talents[0].bb.interval + 0.1);
+  assert.ok(Math.max(...row()[1].map((x) => x[2])) > L0, 'the next lay adds a layer');
+  snow.clear();
+  assert.equal(row(), undefined, 'no row without snow');
+});
+
+test('圣聆初雪: no snow on a 射击台 (high ground in the client), snow on the low ground around it', () => {
+  // act1 m03: 射击台 on (10, 3) and (10, 4) next to her, the road (10, 5) beside them (data/stages.json devices)
+  const h = battle({ stageId: 'act1autochess_m03', units: [{ chessId: 'chess_char_6_02_b', row: 9, col: 4 }], enemies: [] });
+  const u = h.unit('chess_char_6_02_b');
+  h.step();
+  assert.ok(h.b._elevated?.has(10 * 21 + 3) && h.b._elevated?.has(10 * 21 + 4), 'the stage platforms stand there');
+  assert.ok((u.rangeKeys || []).includes(10 * 21 + 3), 'a platform tile lies in her range');
+  const snow = u.mem.snow;
+  assert.ok(h.runUntil(() => snow.size > 0, 15), 'a layer laid');
+  assert.ok(!snow.has(10 * 21 + 3) && !snow.has(10 * 21 + 4), 'none on the platforms');
+  assert.ok(snow.has(10 * 21 + 5) && snow.has(9 * 21 + 5), 'the low ground around them snows');
+});
+
 test('圣聆初雪: S3 诱导 — enemies in range become unblockable and WALK (own speed) next to her for attract_time, then resume', () => {
   const h = battle({
     units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 4, carryState: { sp: 56 } }],
@@ -262,6 +296,7 @@ test('圣聆初雪: S3 180 % group arts attacks; 圣山的祝福 prevents death 
   assert.ok(h.runUntil(() => u.skill.active, 10), 'CUSTOM_RANGE trigger');
   const e = enemyAt(h, 'enemy_dummy');
   assert.ok(e.findBuff('attract'), 'lured (immobile dummies stay where they are)');
+  assert.ok(e.fxStates?.has('sbell2_s3[attract_effect]'), 'S3 lure marker state tracked on attracted enemy');
   h.run(3);
   const hit = h.dmg.find((d) => d.src === u.id && d.attack && d.type === 'arts');
   assert.ok(hit, 'attacks while the skill runs');
@@ -319,7 +354,7 @@ test('余: S3 fire wall adds burn to allied arts damage crossing it and clears c
   assert.ok(blocked.length > 0, 'some enemy bullets cleared');
 });
 
-test('浊心斯卡蒂: heals as a bard, S3 = true damage in her + 海嗣 ranges, 鼓舞 +65 % of her ATK, no death from drain', () => {
+test('浊心斯卡蒂: S3 = true damage in her + 海嗣 ranges, 鼓舞 +65 % of her ATK, the 5 % drain reaches 0', () => {
   const h = battle({
     units: [
       { chessId: 'chess_char_6_04_a', row: 11, col: 4, carryState: { sp: 38 } },
@@ -344,17 +379,47 @@ test('浊心斯卡蒂: heals as a bard, S3 = true damage in her + 海嗣 ranges,
   const e1 = enemyAt(h, 'enemy_dummy'), e2 = enemyAt(h, 'enemy_dummy2');
   assert.ok(tide.some((d) => d.tgt === e1.id) && tide.some((d) => d.tgt === e2.id), 'her range + seaborn range');
   assert.ok(near(tide[0].amount, u.s.atk * u.def.skill.bb.atk_scale, 1e-3));
-  h.runUntil(() => !u.skill.active, 30);
-  assert.ok(u.alive && u.hp >= 1, 'drain is not lethal');
-  const hp0 = g.hp;
-  h.run(2);
-  assert.ok(g.hp > hp0, 'bard heal resumes after the skill');
+  assert.ok(h.runUntil(() => !u.alive, u.def.skill.duration + 2), 'the drain knocks her out by the end of S3');
+  assert.ok(h.b.time > 19 && h.b.time < 22, `gone at the last tick, not early (${h.b.time})`);
+  assert.equal(u.hp, 0);
+  assert.equal(u.removeReason, 'killed');
+  checkInvariants(h.b);
+});
+
+test('浊心斯卡蒂 S3: the drain empties her whatever the offset of the cast from the trait pulse (issue #1030)', () => {
+  // The drain rides a 0.5 s pulse aligned to deployment. Casts that started and ended on a pulse drained 19 times and left
+  // her on 5 %. Shift the cast across one pulse period in 0.05 s steps: every full cast must still drain her to 0.
+  for (let k = 0; k < 20; k++) {
+    const h = battle({
+      units: [{ chessId: 'chess_char_6_04_a', row: 11, col: 4, carryState: { sp: 38 + k * 0.05 } }],
+      enemies: [{ key: 'enemy_dummy', pos: [11, 5] }],
+    });
+    const u = h.unit('chess_char_6_04_a');
+    assert.ok(h.runUntil(() => u.skill.active, 5), `cast ${k}`);
+    assert.ok(h.runUntil(() => !u.alive, u.def.skill.duration + 2), `offset ${k}: the drain knocks her out (hp ${u.hp})`);
+    assert.equal(u.hp, 0, `offset ${k}`);
+    assert.equal(u.removeReason, 'killed', `offset ${k}`);
+  }
+});
+
+test('浊心斯卡蒂 S3: healing that outpaces the 5 % drain keeps her deployed', () => {
+  const h = battle({
+    units: [{ chessId: 'chess_char_6_04_a', row: 11, col: 4, carryState: { sp: 38 } }],
+  });
+  const u = h.unit('chess_char_6_04_a');
+  h.step();
+  assert.ok(h.runUntil(() => u.skill.active, 5));
+  h.b.every(1, () => { if (u.alive) h.b.heal({ source: u, target: u, amount: u.s.maxHp * 0.2 }); });
+  h.run(u.def.skill.duration + 1);
+  assert.ok(u.alive && u.hp > 1, 'still on the field');
+  assert.ok(u.skill && !u.skill.active, 'S3 ended on its own');
   checkInvariants(h.b);
 });
 
 test('浊心斯卡蒂: 海嗣 expires after its duration (25 s) and comes back after its redeploy time', () => {
+  // S2, not the default S3: S3's 流失 now knocks her out, and the re-summon requires her still deployed.
   const h = battle({
-    units: [{ chessId: 'chess_char_6_04_a', row: 11, col: 4 }, { kind: 'token', tokenId: 'token_10017_skadi2_dedant', row: 10, col: 8, ownerUid: 1 }],
+    units: [{ chessId: 'chess_char_6_04_a', skillIndex: 1, row: 11, col: 4 }, { kind: 'token', tokenId: 'token_10017_skadi2_dedant', row: 10, col: 8, ownerUid: 1 }],
     flags: { dpInit: 50 },
   });
   const find = () => h.b.allyUnits.filter((x) => x.defId === 'token_10017_skadi2_dedant' && x.alive);
@@ -846,11 +911,26 @@ test('锏: S3 = 10 slashes (180 % ×1.6 talent) on ≤5 enemies + a 300 % finish
   assert.ok(h.runUntil(() => u.skill.active, 10));
   const t = h.hooksOf('skillStart').find((c) => c.unit === u).t;
   h.runUntil(() => !u.skill.active, 10);
-  const slashes = h.dmg.filter((d) => d.src === u.id && d.tags.includes('slash'));
+  const end = h.b.time;
+  const mine = (f) => h.dmg.filter((d) => d.src === u.id && f(d));
+  assert.equal(mine((d) => d.tags.includes('slash')).length, 10 * 2, 'the finisher waits for its strike in Skill_3_End');
+  // (fork) the finisher is the client's EndAttack: its projectile hits 12 client logic steps (0.4 s) into Skill_3_End —
+  // the clip's OnAttack (0.33333 s) fires on step 11, the projectile hits on its first tick, step 12 (the kit's END_HIT
+  // header) —, and her next attack waits for the clip's end, 1.567 s [src: data/assets.json chars.char_4116_blkkgt
+  // spine Skill_3_End]
+  h.runUntil(() => mine((d) => d.tags.includes('slash')).length >= 11 * 2, 1);
+  assert.ok(near(h.b.time - end, 0.4, 0.034), `the finisher 0.4 s after the slashes (${(h.b.time - end).toFixed(3)})`);
+  h.runUntil(() => mine((d) => d.attack && d.t > end).length > 0, 3);
+  assert.ok(h.b.time - end >= 1.567 - 1e-6, `no attack before Skill_3_End is over (${(h.b.time - end).toFixed(3)})`);
+  const slashes = mine((d) => d.tags.includes('slash'));
   assert.equal(slashes.length, 11 * 2, '10 slashes + finisher on 2 enemies');
   assert.ok(near(slashes[0].amount, u.s.atk * bb.d_atk_scale * t0.atk_scale, 1e-3));
   assert.ok(near(slashes.at(-1).amount, u.s.atk * bb.e_atk_scale_end * t0.atk_scale, 1e-3));
-  assert.ok(near(h.b.time - t, 10 * bb.d_hit_interval, 0.05));
+  // (fork) the dash lasts its Damage ability's clip (`_timeMode` FROM_ANIMATION: Skill_3_Loop 3.167 s → 96 client steps,
+  // 3.2 s — the kit's DASH header), not the slashes' 10 × d_hit_interval; the 10 slashes stay 0.3 s apart, the last at 2.7 s
+  assert.ok(near(end - t, 3.2, 0.05), `the dash lasts 3.2 s (${(end - t).toFixed(3)})`);
+  const firstTen = slashes.slice(0, 10 * 2).filter((d, i) => i % 2 === 0);
+  assert.ok(near(firstTen.at(-1).t - firstTen[0].t, 9 * bb.d_hit_interval, 0.05), 'slashes 0.3 s apart');
   const far = enemyAt(h, 'enemy_dummy2');
   assert.ok(far.x < 7 - 0.4, 'pulled toward her');
   assert.ok(h.hooksOf('statusApplied').some((c) => c.status === 'tremble'), '战栗');
@@ -1060,7 +1140,7 @@ test('锏: the S3 finisher (and its pull) uses the skill range, not her normal 1
   const u = h.unit('chess_char_6_19_a');
   assert.ok(h.runUntil(() => u.skill.active, 10));
   h.runUntil(() => !u.skill.active, 10);
-  h.step();
+  h.run(0.5);   // (fork) the finisher hits 0.4 s into Skill_3_End (12 client logic steps)
   const heavy = enemyAt(h, 'enemy_heavy');
   assert.ok(near(heavy.y, 12) && near(heavy.x, 5), 'too heavy to be pulled (mass 10)');
   const hits = h.dmg.filter((d) => d.src === u.id && d.tgt === heavy.id && d.tags.includes('slash'));

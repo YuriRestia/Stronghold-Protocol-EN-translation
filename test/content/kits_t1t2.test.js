@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, chessRec, checkInvariants, castNow, throughBegin } from '../helpers/battleHarness.js';
 import { getDefaultSource } from '../../server/sim/simdata.js';
-import { ELEMENT_GAUGE_MAX, PROJECTILE_SPEEDS, BOOMERANG_RETURN_SPEED } from '../../server/sim/constants.js';
+import { ELEMENT_GAUGE_MAX, PROJECTILE_SPEEDS, BOOMERANG_RETURN_SPEED, BLOCK_SPREAD, STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { sortEnemyTargets, canTargetEnemy } from '../../server/sim/targeting.js';
 import { DRONE_TAG as ROCKROCK_DRONE } from '../../server/sim/content/kits/ops/chess_char_2_10-rockr.js';
 import { allyCastWindup } from '../../server/sim/ai.js';
@@ -343,7 +343,8 @@ test('1_09 跃跃 回环射手: each attack is a boomerang (out 15, back 3.75 ti
   const at = h.hooksOf('attack').filter((c) => c.attacker === u).map((c) => c.t);
   assert.ok(at.length >= 4 && at.length <= 7, `${at.length} attacks in 6 s`);
   // the next cast waits for the catch, and its hit lands one wind-up after that cast (official cast → hit, ai.js allyCastWindup)
-  const pace = flight(3) + allyCastWindup(u);
+  // and STRIKE_TO_HIT_TICKS after the strike frame; the thrown boomerang's first move is the next step (projectiles.js)
+  const pace = flight(3) + allyCastWindup(u) + (STRIKE_TO_HIT_TICKS + 1) * h.TICK;
   for (let i = 1; i < at.length; i++) assert.ok(Math.abs(at[i] - at[i - 1] - pace) <= 2 * h.TICK, `gap ${(at[i] - at[i - 1]).toFixed(3)} ≈ ${pace}`);
   assert.ok(h.eventsOf('atk').filter((e) => e[1] === u.id).every((e) => e[3] === 'boomerang'));
   done(h);
@@ -632,14 +633,25 @@ test('1_19 野鬃: 夹枪冲锋 wider range, ATK +atk, pushes targets away; elit
   const h2 = run({ units: [{ chessId: idb, row: 9, col: 4 }, { chessId: 'chess_char_1_12_a', row: 9, col: 6 }], flags: { dpInit: 99 } });
   h2.step();
   const wm = h2.unit(idb), est = h2.unit('chess_char_1_12_a');
-  const cost0 = est.base.cost;
+  const catalog = est.def.raw.stats.cost;
+  // the 近卫 placed after her (column-major opening) was undeployed when she came: −1, kept through its free placement
+  assert.equal(est.base.cost, catalog + t.value, 'the free opening placement does not consume the discount (round 107)');
   h2.b.kill(est, null);
   h2.b.kill(wm, null);
   h2.b.redeploy(wm);
-  assert.equal(est.base.cost, cost0 + t.value, 'undeployed 近卫 costs 1 less');
+  assert.equal(est.base.cost, catalog + 2 * t.value, 'her redeploy cuts the undeployed 近卫 again (elite: up to 5)');
   h2.b.redeploy(est);
-  assert.equal(est.base.cost, cost0, 'the discount is consumed by the deployment');
+  assert.equal(est.base.cost, catalog, 'the paid deployment consumes the discount');
   done(h2);
+  // a 【移动】 (moveRedeploy) pays nothing: the discount the guard kept through its free opening placement survives it (round 107 review)
+  const h3 = run({ units: [{ chessId: idb, row: 9, col: 4 }, { chessId: 'chess_char_1_12_a', row: 9, col: 6 }], flags: { dpInit: 99 } });
+  h3.step();
+  const est3 = h3.unit('chess_char_1_12_a');
+  assert.equal(est3.base.cost, catalog + t.value);
+  assert.ok(h3.b.moveRedeploy(est3, 9, 7), 'moved');
+  h3.step();
+  assert.equal(est3.base.cost, catalog + t.value, 'a move neither spends nor restores the discount');
+  done(h3);
 });
 
 test('1_20 雷蛇: 反击电弧 arts on up to 3 enemies, self-stun `stun` s afterwards; 战术防御 SP on hits; elite 雷抗', () => {
@@ -689,9 +701,12 @@ test('2_01 送葬人: 最终旅程 double hits and shorter interval; 终结改�
   h.run(3);
   assert.ok(u.skill.active);
   approx(u.s.interval, (u.base.bat + bb.base_attack_time) * 100 / u.s.aspd, 'base attack time −0.5 s (flat seconds)');
-  const atks = h.hooksOf('attack').filter((c) => c.attacker === u && c.t < 2.5).length;
+  // every attack's two hits land together with its bolt (counted per attack: a bolt fired before a cut-off may land after it)
   const hits = dealt(h, u, (c) => c.t < 2.5);
-  assert.equal(hits.length, 2 * atks);
+  const per = new Map();
+  for (const c of hits) per.set(c.dmg.attackId, (per.get(c.dmg.attackId) ?? 0) + 1);
+  assert.ok(per.size >= 1, 'attacks landed');
+  for (const n of per.values()) assert.equal(n, 2, 'double hits');
   for (const c of hits) approx(c.amount, u.s.atk * tb.atk_scale - Math.max(0, 100 - t.def_penetrate_fixed), 'front column ×1.5, DEF ignored');
   done(h);
 });
@@ -733,14 +748,21 @@ test('2_03 崖心 (hidden): 束缚链 drags max_target enemies to the front tile
   const u = h.unit(id);
   h.step();
   approx(u.s.atk, u.base.atk * (1 + t.atk), 'not blocking: ATK +6 %');
+  const atk0 = u.s.atk;   // (the hit's ATK)
+  // where each drag's slide ends (battle/displacement.js; GitHub #60)
+  const ends = new Map(h.enemies().map((e) => [e, e.shift ? h.b._shiftPredict(e, e.shift) : { x: e.x, y: e.y }]));
+  h.settle();   // the drag's slide (at her front she blocks them)
   const pulled = h.enemies().filter((e) => e.x < 6);
   assert.equal(pulled.length, bb.max_target);
   for (const e of pulled) {
     // 中力 vs weight 1 (受力等级 0): "必定拉至身前" — to the 急停 radius 0.6708 around her centre (PRTS 推与拉)
-    approx(Math.hypot(e.x - 4, e.y - 10), 0.6708, `at her front (${e.x},${e.y})`, 1e-6);
+    const end = ends.get(e);
+    approx(Math.hypot(end.x - 4, end.y - 10), 0.6708, `at her front (${end.x},${end.y})`, 1e-6);
+    // both end on one block position: the second one blocked steps aside (block shifting, GitHub #61)
+    assert.ok(Math.hypot(e.x - end.x, e.y - end.y) < BLOCK_SPREAD + 1e-9, `there or beside it (${e.x},${e.y})`);
     const tr = dealt(h, u, (c) => c.target === e && c.type === 'true');
     assert.equal(tr.length, 1);
-    approx(tr[0].amount, u.s.atk * bb.atk_scale);
+    approx(tr[0].amount, atk0 * bb.atk_scale);
     assert.ok(statuses(h, 'stun', (c) => c.target === e && c.duration === bb.stun).length === 1);
   }
   done(h);

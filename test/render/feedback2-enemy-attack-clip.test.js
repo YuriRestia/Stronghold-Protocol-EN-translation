@@ -71,9 +71,17 @@ test('an enemy attacking quicker than its clip plays it faster, one clip per att
   assert.equal(a.current, 'Move', 'the rest of the clip at 2×: 0.23 s');
 });
 
-// (fork) a blocker hits every enemy it blocks: one ['atk'] per target in the same tick (server/sim/ai.js). The strike
-// shown for the first one covers the rest — the Steam Knight's swing restarted 3-4 times at each strike on 4 blocked
-test('(fork) one strike on several targets in the same frame plays one swing, wound up or seen late', () => {
+// (fork) an attack on several targets: one ['atk'] per target in the same tick (server/sim/ai.js). The strike shown for
+// the first one covers the rest — a clip-per-attack actor restarted its swing per target
+test('(fork) one strike on several targets in the same frame plays one swing: cast, wound up or seen late', () => {
+  const c = actor(JSHOOT, true);
+  assert.ok(c.castAttack(0.533, 0), 'the sim\'s attack cast');
+  run(c, 0.533);
+  c.attack(2.7);
+  const cast = track(c), castAt = cast.trackTime;
+  c.attack(2.7); c.attack(2.7);
+  assert.equal(track(c), cast, 'a cast\'s clip plays on, not restarted per target');
+  assert.equal(track(c).trackTime, castAt);
   const a = actor(JSHOOT, true);
   assert.ok(a.windUp(2.7, 0.2));
   run(a, 0.2);

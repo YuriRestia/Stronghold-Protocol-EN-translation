@@ -20,6 +20,16 @@ export const MOVE_SCALE = 0.5;
  */
 export const ATTACK_PAUSE = 0.35;
 /**
+ * (fork) Steps from a normal attack's strike frame to its spell (the damage, or the projectile fired): the client drains
+ * the clip's attack event after the step's coroutines (BattleController.OnTick RVA 0x662D60 → CoroutineSimulator.
+ * SimulateTick, then SpineAnimatorBatchUpdater.FlushPose → _ApplyPendingPose 0x6401B0 DrainSpineEventQueue), and the
+ * attack's pre-delay wait (EasyToStartAbility OnWaitForPreDelay 0xFCDE30, WaitWhileForFixedSeconds) resumes on the next
+ * step's SimulateTick. That is the batched-pose path the server's RemoteConfig `enableSpineAnimatorBatchUpdater` turns
+ * on (its live value is not readable here; user OK 2026-12-13 to take it as on). Attacks with no clip known keep 0.
+ * The engine reads it as 0 or 1 (ai.js startAllyCast; enemyAttack's `strikeDue` holds one tick).
+ */
+export const STRIKE_TO_HIT_TICKS = 1;
+/**
  * Collider radius of an allied unit (PRTS 作战机制 §碰撞体积与位置识别: "我方干员碰撞体积基本均为以0.25格为半径的圆形" —
  * "关于碰撞体积与远程索敌，碰撞箱碰撞是为最常用的方式，索敌抬手等均使用碰撞箱"; the Ifrit 0.1 collider example). A ranged enemy's
  * normal attack takes an ally whose collider touches its range circle: centre distance ≤ rangeRadius + this
@@ -139,6 +149,38 @@ export const PULL_CRAWL = 0.03;
 export const PULL_ORIGIN = 0.5;
 export const PULL_STOP_RADIUS = 0.6708;
 export const PUSH_DIRECTIONAL_MIN_DIST = 0.25;
+/**
+ * The motion of a push / pull (GitHub #60; arknights.wiki.gg Shift): a push gives the enemy (mass 1) the momentum
+ * PUSH_MOMENTUM of its 受力等级 (≤ −3 → none, ≥ 3 → the 3 value), and ground friction μ·g = 0.5 × 9.81 (SHIFT_FRICTION,
+ * tiles/s², a tile being 1 m) takes the speed down every frame. Moved at the sim's 30 fps — the frame's speed × TICK,
+ * then the friction — it runs PUSH_TILES (1.698 / 2.140 / 2.952 / 3.527 tiles at 0 … 3); an effect push (PUSH_TILES_EFFECT)
+ * loses its first frame of travel (1.565 at 0). Pushes add up as momentum: a second one on a sliding enemy adds its
+ * velocity to the one left, so it goes farther than the two distances apart. A pull slides at a constant speed: its
+ * distance (above) over PULL_TIME_K·√(starting distance), at most PULL_UNBALANCE (the wiki's −1 row); a −2 pull over
+ * PULL_UNBALANCE_WEAK [ASSUMED: the same time for a pull ≥ 0, which the wiki gives no row for]. Walls stop the slide.
+ */
+export const PUSH_MOMENTUM = Object.freeze({ '-2': 1, '-1': 2, 0: 4, 1: 4.5, 2: 5.3, 3: 5.8 });
+export const SHIFT_FRICTION = 0.5 * 9.81;
+export const PULL_TIME_K = 0.65;
+/**
+ * Block shifting (GitHub #61 — not a push: no weight, no 失衡): where an enemy stands once it is blocked. The numbers and
+ * the rule are the official ones [src: CN client GameAssembly.dll BlockManager.AddBlockee → BlockBalancer
+ * .CalculateBlockOffset RVA 0xB43910 → Enemy._MoveToBlockPosition RVA 0xAC8360; dump.cs BlockBalancer]:
+ *   BLOCK_MIN_DIST      (MIN_BLOCK_DIST_TO_TAREGT, Character / Enemy.get_minBlockDistToTarget) nearer its blocker's centre
+ *                       than this, it goes straight out to it
+ *   BLOCKEE_MIN_DIST_SQ (MIN_DIST_BTW_BLOCKEES_SQR) it steps aside when it would stand nearer than this to another enemy
+ *                       the unit blocks,
+ *   BLOCKEE_CLOSE_DIST  (CLOSE_DIST_BTW_BLOCKEERS) away from all of them within this — BLOCKEE_CLOSE_WEIGHT × the part of
+ *                       it they are short of —,
+ *   BLOCK_SPREAD        (MERGE_FACTOR_OF_SEPARATION) by this much, at the distance from the blocker it had
+ *   BLOCK_MOVE_TIME     the length of the move (its tween), game seconds: drawn; the sim moves it at once
+ */
+export const BLOCK_MIN_DIST = 0.5;
+export const BLOCKEE_MIN_DIST_SQ = 0.01;
+export const BLOCKEE_CLOSE_DIST = 0.4;
+export const BLOCKEE_CLOSE_WEIGHT = 50;
+export const BLOCK_SPREAD = 0.2;
+export const BLOCK_MOVE_TIME = 0.2;
 /**
  * 失衡 (UNBALANCE) — the state machine a force > 0 puts an enemy in (PRTS 失衡位移机制 「当一名敌方单位受到一个任意来源的力，
  * 并且受力大小 > 0 时，该敌方单位将进入失衡（UNBALANCE）状态机」; 异常效果图鉴/失衡免疫 「失衡期间无法自主移动、发动攻击、使用技能」 —

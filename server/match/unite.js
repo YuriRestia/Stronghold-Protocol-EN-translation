@@ -38,7 +38,7 @@
 // at birth (sim/battle/spawns.js) and neither uniteSurvivors nor the HUD's ×N reads it.
 
 import { buildUniteWave } from './waves.js';
-import { layerGainRoom } from '../../shared/constants.js';
+import { layerGainRoom, layerCapOf } from '../../shared/constants.js';
 
 /**
  * @param {import('./Match.js').Match} m
@@ -102,7 +102,7 @@ export function helperStats(m, ps, results) {
     active = true;
     const stored = Number(ps.layers && ps.layers[id]) || Number(b.layers) || 0;
     const gain = pending && Number(pending[id]);
-    const add = Number.isFinite(gain) && gain > 0 ? layerGainRoom(stored, Math.floor(gain)) : 0;
+    const add = Number.isFinite(gain) && gain > 0 ? layerGainRoom(stored, Math.floor(gain), layerCapOf(m.lobbyRules)) : 0;
     layers += stored + add;
   }
   const r = results && typeof results.get === 'function' ? results.get(ps.playerId) : null;
@@ -150,7 +150,7 @@ export function uniteBattleOpts(m, plan, timeLimit) {
     // 2 helpers: the first one meets the enemies first on the right-hand field (escaped_multi enters at col 18)
     const colOffset = plan.helpers.length > 1 && i === 0 ? 8 : 0;
     // the layers its own combat reached (bondsView, the round's pending gains; PRTS "以其阵地当前的状态") — see header
-    const input = ps.battleInput({ side: 'L', colOffset, carry, reached: true });
+    const input = ps.battleInput({ side: 'L', colOffset, carry, reached: true, mates: plan.helpers });
     // the Fever gauge of its own combat (sim/fever.js: the field takes the higher of the helpers' [ASSUMED, owner
     // 2026-10-15]; a new round's battle starts at 0)
     if (r && Number.isFinite(r.fever) && r.fever > 0) input.feverCarry = r.fever;
@@ -167,19 +167,21 @@ export function uniteBattleOpts(m, plan, timeLimit) {
  * summon born while it ran, spawns.js) was never one of the leaker's own enemies, so nobody pays for it.
  * @returns {Map<string, number>} playerId → survivors (uncapped)
  */
-export function uniteSurvivors(plan, uniteResult) {
+export function uniteSurvivors(plan, uniteResult, weight = null) {
   const out = new Map();
+  // `weight(enemyKey)`: the LP one survivor costs (1 when absent; the SPA-CC tags' heavier leaks, Match.riskLeakWeight)
+  const w = (key) => { const n = weight ? Number(weight(key)) : 1; return Number.isFinite(n) && n > 0 ? n : 1; };
   for (const [pid, n] of plan.notReentered) out.set(pid, (out.get(pid) || 0) + n);
   const perPlayer = (uniteResult && uniteResult.perPlayer) || {};
   for (const pp of Object.values(perPlayer)) {
     for (const l of (pp && pp.leaked) || []) {
       if (!l || l.counted === false || l.uniteRuntime || !l.sourcePlayerId) continue;
-      out.set(l.sourcePlayerId, (out.get(l.sourcePlayerId) || 0) + 1);
+      out.set(l.sourcePlayerId, (out.get(l.sourcePlayerId) || 0) + w(l.enemyKey));
     }
   }
   for (const u of (uniteResult && uniteResult.unspawned) || []) {
     if (!u || !u.sourcePlayerId) continue;
-    out.set(u.sourcePlayerId, (out.get(u.sourcePlayerId) || 0) + 1);
+    out.set(u.sourcePlayerId, (out.get(u.sourcePlayerId) || 0) + w(u.enemyKey));
   }
   return out;
 }

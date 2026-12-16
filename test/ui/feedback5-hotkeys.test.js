@@ -353,6 +353,8 @@ describe('every handler and key hint reads the map', () => {
       const src = read(f);
       assert.doesNotMatch(src, /['"`]Key[WRFDQX]['"`]|\^Key\[|code === 'Space'/, `${f}: a rebindable key hard-coded`);
       assert.doesNotMatch(src, /<kbd[^>]*>(W|R|F|D|Q|X|Space)<\/kbd>/, `${f}: a fixed key hint`);
+      // Hint text lives in the interface; render/ holds shader source, where `length(X)` is maths, not a hint.
+      if (f.startsWith('public/js/render/')) continue;
       assert.doesNotMatch(src, /[（(]Space[）)]|[（(][QX][）)]|\[[QX]\]|· [RFD]'/, `${f}: a fixed key in a hint text`);
     }
   });

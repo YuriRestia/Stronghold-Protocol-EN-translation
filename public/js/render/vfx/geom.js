@@ -35,8 +35,9 @@ import { quatEuler, mat4Point, mat4Dir } from './math.js';
 /** Sign of a billboard's roll: −1 = positive angles turn clockwise on screen (Unity, §33.5, assumed). */
 export const ROLL_SIGN = -1;
 
-export const QUAD_STRIDE = 27;   // center 3, ax 3, ay 3, color 4, uvr 4, t0 2, t1 4, t2 4
-export const MESH_STRIDE = 30;   // center 3, m0 3, m1 3, m2 3, color 4, uvr 4, t0 2, t1 4, t2 4
+// (fork, 2026-12-12) whole RGBA texels: the vertex shader reads a record from a float texture (glsl.js INST_FETCH)
+export const QUAD_STRIDE = 28;   // center 3, ax 3, ay 3, color 4, uvr 4, t0 2, t1 4, t2 4, pad 1 = 7 texels
+export const MESH_STRIDE = 32;   // center 3, m0 3, m1 3, m2 3, color 4, uvr 4, t0 2, t1 4, t2 4, pad 2 = 8 texels
 export const STRIP_STRIDE = 12;  // pos 3, uv 2, color 4, normal 3
 
 /** Growable per-frame buffers. */
@@ -46,9 +47,12 @@ export class FrameData {
     this.mesh = new Float32Array(MESH_STRIDE * 256); this.nm = 0;
     this.strip = new Float32Array(STRIP_STRIDE * 4096); this.ns = 0;
     this.index = new Uint32Array(8192); this.ni = 0;
+    // (fork, 2026-12-13) the GPU-expanded particles (render/vfx/gpuparticles.js): raw records, system records, the
+    // persistent curve store; `gpu` true when the frame's renderer runs the expansion pass
+    this.raw = null; this.ng = 0; this.dyn = null; this.nd = 0; this.store = null; this.gpu = false;
   }
 
-  reset() { this.nq = 0; this.nm = 0; this.ns = 0; this.ni = 0; }
+  reset() { this.nq = 0; this.nm = 0; this.ns = 0; this.ni = 0; this.ng = 0; this.nd = 0; }
 
   quads(n) {
     const need = (this.nq + n) * QUAD_STRIDE;
@@ -89,6 +93,7 @@ const _c4 = [1, 1, 1, 1], _d4 = [1, 1, 1, 1], _e4 = [1, 1, 1, 1];
 const c01 = (v) => (v > 1 ? 1 : v < 0 ? 0 : v);
 const _p = [0, 0, 0], _q = [0, 0, 0, 1], _v = [0, 0, 0], _w = [0, 0, 0];
 const _ax = [0, 0, 0], _ay = [0, 0, 0], _az = [0, 0, 0];
+const DEG_R = 180 / Math.PI;
 const _s = new Float32Array(16);
 const _idx = [];
 
@@ -140,6 +145,16 @@ function packStreams(ps, i, t, layout, out, o, frame) {
 }
 
 /** Texture-sheet frame of particle i into out = [u0, v0, du, dv] (flips applied). */
+/**
+ * (fork, 2026-12-13) The texture sheet's frame values come from the extraction at 6 significant digits
+ * (tools/local-extract/fx.py f6: `f'{x:.6g}'`), so a frame the client authored as a whole tile lands a hair
+ * below it: the client's float ⅓ (0.33333334) × 6 tiles is exactly frame 2, the stored 0.333333 × 6 = 1.999998 floored
+ * frame 1. A frame position within that rounding (5e-7 a unit, × the frame count) of the next whole frame is that frame.
+ * 锏 S3's afterimages 2, 6, 12 … (blkkgt_skill_03_start_01 `shadow` frameOverTime / startFrame 0.333333 and 0.833333)
+ * showed the pose before the one the client shows (the user's reference footage, 2026-12-13).
+ */
+export const SHEET_EPS = 5e-7;
+
 export function sheetRect(def, ps, i, t, out) {
   const U = def.uv;
   const s = ps.seed[i];
@@ -156,7 +171,7 @@ export function sheetRect(def, ps, i, t, out) {
     // Omertosa's Il Segreto Della Notte balloons: one 2 × 4 sheet of blue, purple and orange balloons)
     const us = ps.useed ? ps.useed[i] : s;
     const f = U.start.at(t, unityRand(us, UR.START_FRAME)) + U.over.at(x, unityRand(us, UR.FRAME));
-    const frame = Math.min(U.frames - 1, Math.floor((((f % 1) + 1) % 1) * U.frames));
+    const frame = Math.min(U.frames - 1, Math.floor((((f % 1) + 1) % 1) * U.frames + U.frames * SHEET_EPS));
     let col, row;
     if (U.row) {
       col = frame;
@@ -218,6 +233,12 @@ function sortOrder(ps, mode, cam) {
   } else if (mode === 2) _idx.sort((a, b) => ps.age[a] - ps.age[b]);   // oldest in front: youngest drawn first
   else if (mode === 3) _idx.sort((a, b) => ps.age[b] - ps.age[a]);     // youngest in front: oldest drawn first
   return n;
+}
+
+/** The draw order of system ps's particles (indices; valid until the next call). */
+export function particleOrder(ps, mode, cam) {
+  sortOrder(ps, mode, cam);
+  return _idx;
 }
 
 const _pl = [0, 0, 0];
@@ -294,7 +315,9 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
         const sp = Math.hypot(vx, vy, vz);
         // the particle's Y size along the velocity, its X size across (header)
         const len = sy * r.lengthScale + sp * r.velocityScale;
-        const moving = sp > 1e-6;
+        // Tiny nonzero speeds (e.g. 1e-7 in Unity BurstSpread stars) must still orient stretched quads outward rather
+        // than collapsing onto cam.right [src: official sbell2_skill_03_hit_ambiencesynesthesia#8].
+        const moving = sp > 1e-12;
         const dx = moving ? vx / sp : R[0], dy = moving ? vy / sp : R[1], dz = moving ? vz / sp : R[2];
         // across: perpendicular to the direction and to the view ray
         const tx = _p[0] - cam.pos[0], ty = _p[1] - cam.pos[1], tz = _p[2] - cam.pos[2];
@@ -328,9 +351,31 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
         } else { X0 = R[0]; X1 = R[1]; X2 = R[2]; Y0 = U[0]; Y1 = U[1]; Y2 = U[2]; }
         // roll
         const a = ROLL_SIGN * ps.rz[i] * mirror;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        const rx0 = ca * X0 + sa * Y0, rx1 = ca * X1 + sa * Y1, rx2 = ca * X2 + sa * Y2;
-        const ry0 = -sa * X0 + ca * Y0, ry1 = -sa * X1 + ca * Y1, ry2 = -sa * X2 + ca * Y2;
+        let rx0, rx1, rx2, ry0, ry1, ry2;
+        const tx = ps.rx[i], ty = ps.ry[i];
+        if ((tx || ty) && align !== 'horizontal' && align !== 'vertical') {
+          // (fork, 2026-12-13) a particle turned in 3D (3D start rotation, rotation over lifetime per axis): the client's
+          // engine turns a billboard by all three angles, not by its roll alone. It negates the three angles and builds
+          // R = Ry · Rx · Rz (Unity's Euler order), and the quad's axes are the alignment frame times R's first two
+          // columns [src: official UnityPlayer.dll 2021.3.39 game build with its UnityPlayer.pdb:
+          // GenerateParticleGeometry<0,0,1,*> → ParticleGeomBillboard<1> (RVA 0xeb2750): xorps −0 on rx / ry / rz, the
+          // sin / cos products m00 = cy·cz + sx·sy·sz … m22 = cx·cy, then frame · (m00, m10, m20) / (m01, m11, m21)].
+          // Here the quad turns in its alignment frame (X, Y, N = X × Y, built in the Unity frame) by quatEuler of the
+          // negated angles (ROLL_SIGN), the same matrix; a mirrored effect reflects Y and Z. With the X / Y rotation
+          // dropped, 锏 S3's afterimages (blkkgt_skill_03_start_01 `shadow`: Y 90°, Z 90°) lay sideways where the
+          // client draws them head first along each slash (the user's reference footage, 2026-12-13).
+          const NX = X1 * Y2 - X2 * Y1, NY = X2 * Y0 - X0 * Y2, NZ = X0 * Y1 - X1 * Y0;
+          quatEuler(ROLL_SIGN * tx * DEG_R, ROLL_SIGN * ty * mirror * DEG_R, a * DEG_R, _q);
+          const qx = _q[0], qy = _q[1], qz = _q[2], qw = _q[3];
+          const c00 = 1 - 2 * (qy * qy + qz * qz), c10 = 2 * (qx * qy + qw * qz), c20 = 2 * (qx * qz - qw * qy);
+          const c01 = 2 * (qx * qy - qw * qz), c11 = 1 - 2 * (qx * qx + qz * qz), c21 = 2 * (qy * qz + qw * qx);
+          rx0 = X0 * c00 + Y0 * c10 + NX * c20; rx1 = X1 * c00 + Y1 * c10 + NY * c20; rx2 = X2 * c00 + Y2 * c10 + NZ * c20;
+          ry0 = X0 * c01 + Y0 * c11 + NX * c21; ry1 = X1 * c01 + Y1 * c11 + NY * c21; ry2 = X2 * c01 + Y2 * c11 + NZ * c21;
+        } else {
+          const ca = Math.cos(a), sa = Math.sin(a);
+          rx0 = ca * X0 + sa * Y0; rx1 = ca * X1 + sa * Y1; rx2 = ca * X2 + sa * Y2;
+          ry0 = -sa * X0 + ca * Y0; ry1 = -sa * X1 + ca * Y1; ry2 = -sa * X2 + ca * Y2;
+        }
         const kx = sx * fx * mirror, ky = sy * fy;
         ax0 = rx0 * kx; ax1 = rx1 * kx; ax2 = rx2 * kx;
         ay0 = ry0 * ky; ay1 = ry1 * ky; ay2 = ry2 * ky;
@@ -358,7 +403,7 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
           let vx = ps.tvx[i], vy = ps.tvy[i], vz = ps.tvz[i];
           if (def.space !== 1) { mat4Dir(m, vx, vy, vz, _v); vx = _v[0]; vy = _v[1]; vz = _v[2]; }
           const l = Math.hypot(vx, vy, vz);
-          if (l > 1e-6) { zx = vx / l; zy = vy / l; zz = vz / l; } else { zx = F[0]; zy = F[1]; zz = F[2]; }
+          if (l > 1e-12) { zx = vx / l; zy = vy / l; zz = vz / l; } else { zx = F[0]; zy = F[1]; zz = F[2]; }
         } else {
           zx = _p[0] - cam.pos[0]; zy = _p[1] - cam.pos[1]; zz = _p[2] - cam.pos[2];
           const l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;

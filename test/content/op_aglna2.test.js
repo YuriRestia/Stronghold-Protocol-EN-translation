@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants, castNow, throughBegin } from '../helpers/battleHarness.js';
 import { allyCastWindup } from '../../server/sim/ai.js';
+import { STRIKE_TO_HIT_TICKS } from '../../server/sim/constants.js';
 import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
 import { diyPool, validateDiyPicks } from '../../shared/diy.js';
 import { canTargetAlly } from '../../server/sim/targeting.js';
@@ -519,7 +520,8 @@ test('every attack of hers flies her projectile (projectile_chr_aglna2*, 10 tile
   const hit = ANY_ATK(h, u)[0];
   assert.equal(hit.target, e);
   assert.equal(u.profile.attack, 'melee', 'still a melee operator');
-  approx(hit.t - u.lastCastAt, allyCastWindup(u) + 2 / 10, 'wind-up + 2 tiles at 10 tiles/s', 0.05);
+  // (fork) + the strike-to-hit tick and the projectile's first move a step after it is fired (constants.js, projectiles.js)
+  approx(hit.t - u.lastCastAt, allyCastWindup(u) + (STRIKE_TO_HIT_TICKS + 1) / 30 + 2 / 10, 'wind-up + 2 tiles at 10 tiles/s', 0.05);
   done(h);
 });
 

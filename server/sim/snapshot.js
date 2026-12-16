@@ -19,7 +19,7 @@
 // ally's = 隐匿 / 迷彩 whatever it blocks.
 
 import { UF, ANIM } from '../../shared/constants.js';
-import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME } from './constants.js';
+import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME, COLS } from './constants.js';
 import { enemyStealthed } from './targeting.js';
 import { STATUS } from './buffs.js';
 
@@ -100,7 +100,7 @@ export function flagsOf(u) {
   const f = u.s.flags;
   let bits = 0;
   if (u.side === 'enemy' ? !!u.blockedBy : u.blocking.length > 0) bits |= UF.BLOCKED;
-  if (f.stun && !f.freeze && !f.sleep) bits |= UF.STUNNED;
+  if (f.stun && !f.freeze && !f.sleep && !f.exile) bits |= UF.STUNNED;
   if (f.freeze) bits |= UF.FROZEN;
   // 隐匿 or 迷彩 (buffs.js camou), shown the see-through way. An ally keeps it while blocking (targeting.js
   // canTargetAlly); an enemy's 隐匿 is off while it is blocked or revealed and until it hides again after a block (PRTS
@@ -207,6 +207,17 @@ export function wolfView(u) {
   if (u.side !== 'ally' || !(cap >= 1) || !Number.isFinite(n)) return null;
   const max = Math.round(cap);
   return [Math.max(0, Math.min(max, Math.round(n))), max];
+}
+
+/**
+ * `signView(u)` = `[Sign left, max Sign]` of Typhon Mod V (content/modZ.js uniequip_fishv_typhon keeps the count in
+ * `mem.typhonSign` and the cap in `mem.typhonSignMax`): the 2×4 pip grid at the bottom-left of her sprite. Omitted
+ * when no combo partner grants any Sign (`max < 1`). Display only.
+ */
+export function signView(u) {
+  const max = u.mem?.typhonSignMax, n = u.mem?.typhonSign;
+  if (u.side !== 'ally' || !Number.isSafeInteger(max) || max < 1 || !Number.isSafeInteger(n)) return null;
+  return [Math.max(0, Math.min(max, n)), max];
 }
 
 /**
@@ -335,6 +346,30 @@ export function moteView(u) {
 
 /** Upper bound of the mote count a snapshot may carry (the sim's own caps: 3, six while S2 runs). */
 export const MOTE_MAX = 9;
+
+/**
+ * (fork) `tileStackView(u)` = the stacks an ability of the unit keeps on field tiles: `[[row, col, n], …]` (n ≥ 1, at
+ * most TILE_STACK_MAX rows, in the unit's own order), null without any. 圣聆初雪's T1 无垠的雪景: the 积雪 layers of each
+ * snowed tile (kits/ops/chess_char_6_02-sbell2.js sets `unit.tileStacks`, a Map tile key → layers, read when the
+ * snapshot is taken). Display only: render/vfx/tilefx.js plays on each tile the official ground effect its layer count
+ * picks (the client's AttachListenerToTileAbility `_effectSettings`); no sim state reads it and the golden canon leaves
+ * it out.
+ */
+export function tileStackView(u) {
+  if (typeof u.tileStacks !== 'function') return null;
+  const m = u.tileStacks();
+  if (!m || !m.size) return null;
+  let out = null;
+  for (const [k, n] of m) {
+    if (!(n >= 1) || !Number.isInteger(k)) continue;
+    (out || (out = [])).push([(k / COLS) | 0, k % COLS, Math.floor(n)]);
+    if (out.length >= TILE_STACK_MAX) break;
+  }
+  return out;
+}
+
+/** Upper bound of the tile rows one unit's `tiles` entry carries: every tile of the 19 × 21 field. */
+export const TILE_STACK_MAX = 399;
 
 /** Units included in a snapshot: deployed & visible, plus recently dead ones (DIE animation). */
 export function snapshotUnits(units, t) {

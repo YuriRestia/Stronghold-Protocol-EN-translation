@@ -1,3 +1,5 @@
+<!-- Release PRs (`staging` / `mini/*` → `dev-0.2`): add `?template=release.md` to this page's URL for `.github/PULL_REQUEST_TEMPLATE/release.md`. -->
+
 > [!IMPORTANT]
 > Pick one type of change and fill in everything below. Write "None" where there is nothing to say and "N/A" where it does not apply.
 
@@ -46,6 +48,8 @@
 
 ## Checklist
 
+<!-- Release PRs (`staging` / `mini/*` → `dev-0.2`): add `?template=release.md` to this page's URL for `.github/PULL_REQUEST_TEMPLATE/release.md`. -->
+
 > [!IMPORTANT]
 > Last step: look over your answers and tick only what you have done.
 
@@ -53,3 +57,5 @@
 - [ ] I ran the related tests, `npm run ci` and `npm run golden`, and filled in the results honestly
 - [ ] For rule changes, I updated the docs and ran the docs checks
 - [ ] For an Operator kit, it covers one Operator only and includes the Fidelity checklist with every item ticked
+- [ ] For UI or player-text changes, I inspected the real rendered UI consumer (no raw `<$`/`<@` markup leaks, verified in browser or `test/ui/no-raw-markup.test.js`) and followed `fish-edition/PLAYER_TEXT.md` where applicable
+- [ ] For new or modified menus/modals, the menu-exit rule is satisfied (≥ 2 exit ways for menus/dialogs, ≥ 3 for full-screen modals; main menu and explicitly noted mandatory gameplay-action prompts excepted)
