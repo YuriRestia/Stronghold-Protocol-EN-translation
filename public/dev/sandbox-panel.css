@@ -1671,3 +1671,32 @@ body.is-dragging-op #panel {
   border-radius: 3px;
   background: rgba(10, 16, 14, 0.88);
 }
+
+.sb-paste-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.sb-paste-box[hidden] {
+  display: none;
+}
+.sb-paste-box textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 74px;
+  padding: 6px 8px;
+  background: var(--bg-1);
+  color: var(--text-hi);
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  font: 11px/1.35 var(--font-mono);
+  resize: vertical;
+}
+.sb-paste-box textarea:focus {
+  outline: none;
+  border-color: var(--mint-400);
+}
+#loadout-box #loadout-sync-board {
+  margin-top: 6px;
+}

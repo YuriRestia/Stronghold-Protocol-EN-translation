@@ -318,9 +318,17 @@
               </div>
               <label class="sb-check"><input type="checkbox" id="use-game-loadout" checked /> Use my saved skills, modules &amp; skins</label>
               <div class="sb-grid2">
-                <button id="loadout-import-btn" type="button" title="Import stronghold-all-*.json or stronghold-loadout-*.json exported from the game">Import JSON…</button>
-                <button id="loadout-sync-board" type="button" title="Apply saved game loadout to all units on board &amp; bench">Sync Board</button>
+                <button id="loadout-import-btn" type="button" title="Import stronghold-all-*.json or stronghold-loadout-*.json exported from the game">Import File…</button>
+                <button id="loadout-paste-btn" type="button" title="Paste exported stronghold-all-*.json or stronghold-loadout-*.json text">Paste JSON</button>
               </div>
+              <div class="sb-paste-box" id="loadout-paste-wrap" hidden>
+                <textarea id="loadout-paste-text" rows="4" spellcheck="false" placeholder="Paste exported loadout / backup JSON here…"></textarea>
+                <div class="sb-grid2">
+                  <button id="loadout-paste-apply" type="button" class="primary">Apply JSON</button>
+                  <button id="loadout-paste-cancel" type="button">Cancel</button>
+                </div>
+              </div>
+              <button id="loadout-sync-board" type="button" style="width:100%" title="Apply saved game loadout to all units on board &amp; bench">Sync Board</button>
               <input id="loadout-import-file" type="file" accept=".json,application/json" hidden />
             </section>
 

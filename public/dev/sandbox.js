@@ -2782,56 +2782,94 @@ async function main() {
   if ($('op-place')) $('op-place').onclick = () => autoPlaceOperator('board');
   $('op-add').onclick = () => autoPlaceOperator('bench');
 
+  const importLoadoutText = async (text) => {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      status('Paste exported loadout JSON first.', true);
+      return false;
+    }
+    try {
+      const res = readBackup(trimmed);
+      if (!res.ok) {
+        status(res.error || 'Could not parse JSON backup.', true);
+        return false;
+      }
+      let updated = 0;
+      if (res.parts.loadout) {
+        const lp = res.parts.loadout;
+        const byChar = lp.byChar || {};
+        const ops = lp.ops || {};
+        const entries = lp.entries || {};
+        const nextByChar = { ...gameLoadoutState.byChar, ...byChar };
+        const nextEntries = { ...gameLoadoutState.entries, ...entries };
+        const nextOps = { ...gameLoadoutState.ops, ...ops };
+        gameLoadoutState.byChar = nextByChar;
+        gameLoadoutState.entries = nextEntries;
+        gameLoadoutState.ops = nextOps;
+        savePref(LOADOUT_PREF, toStored(nextByChar, nextOps, nextEntries));
+        updated += Object.keys(byChar).length + Object.keys(entries).length;
+      }
+      if (res.parts.outfits) {
+        const nextOutfits = { ...gameLoadoutState.outfits, ...cleanOutfits(res.parts.outfits.outfits) };
+        gameLoadoutState.outfits = nextOutfits;
+        savePref(OUTFITS_PREF, { v: 1, outfits: nextOutfits });
+        updated += Object.keys(res.parts.outfits.outfits || {}).length;
+      }
+      if (!res.parts.loadout && !res.parts.outfits) {
+        status('No loadout or skin data found in that JSON.', true);
+        return false;
+      }
+      if (isLoopbackHost) {
+        await fetch(genUrl('/dev/loadout.json'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            byChar: gameLoadoutState.byChar,
+            entries: gameLoadoutState.entries,
+            ops: gameLoadoutState.ops,
+            outfits: gameLoadoutState.outfits,
+            skins: gameLoadoutState.skins,
+          }),
+        }).catch(() => null);
+      }
+      updateLoadoutSyncUi();
+      status(`Imported game loadout JSON (${updated} entries saved locally${isLoopbackHost ? ' & synced across localhost ports' : ''}).`);
+      return true;
+    } catch (err) {
+      status(`Import failed: ${err?.message || err}`, true);
+      return false;
+    }
+  };
   if ($('loadout-import-btn') && $('loadout-import-file')) {
     $('loadout-import-btn').onclick = () => $('loadout-import-file').click();
     $('loadout-import-file').onchange = async (e) => {
       const f = e.target.files?.[0];
       e.target.value = '';
       if (!f) return;
-      try {
-        const text = await f.text();
-        const res = readBackup(text);
-        if (!res.ok) { status(res.error || 'Could not parse JSON backup.', true); return; }
-        let updated = 0;
-        if (res.parts.loadout) {
-          const lp = res.parts.loadout;
-          const byChar = lp.byChar || {};
-          const ops = lp.ops || {};
-          const entries = lp.entries || {};
-          const nextByChar = { ...gameLoadoutState.byChar, ...byChar };
-          const nextEntries = { ...gameLoadoutState.entries, ...entries };
-          const nextOps = { ...gameLoadoutState.ops, ...ops };
-          gameLoadoutState.byChar = nextByChar;
-          gameLoadoutState.entries = nextEntries;
-          gameLoadoutState.ops = nextOps;
-          savePref(LOADOUT_PREF, toStored(nextByChar, nextOps, nextEntries));
-          updated += Object.keys(byChar).length + Object.keys(entries).length;
-        }
-        if (res.parts.outfits) {
-          const nextOutfits = { ...gameLoadoutState.outfits, ...cleanOutfits(res.parts.outfits.outfits) };
-          gameLoadoutState.outfits = nextOutfits;
-          savePref(OUTFITS_PREF, { v: 1, outfits: nextOutfits });
-          updated += Object.keys(res.parts.outfits.outfits || {}).length;
-        }
-        if (isLoopbackHost) {
-          await fetch(genUrl('/dev/loadout.json'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              byChar: gameLoadoutState.byChar,
-              entries: gameLoadoutState.entries,
-              ops: gameLoadoutState.ops,
-              outfits: gameLoadoutState.outfits,
-              skins: gameLoadoutState.skins,
-            }),
-          }).catch(() => null);
-        }
-        updateLoadoutSyncUi();
-        status(`Imported game loadout JSON (${updated} entries saved locally${isLoopbackHost ? ' & synced across localhost ports' : ''}).`);
-      } catch (err) {
-        status(`Import failed: ${err?.message || err}`, true);
-      }
+      await importLoadoutText(await f.text());
     };
+  }
+  if ($('loadout-paste-btn') && $('loadout-paste-wrap') && $('loadout-paste-text')) {
+    const closePaste = () => {
+      $('loadout-paste-wrap').hidden = true;
+      $('loadout-paste-text').value = '';
+    };
+    const applyPaste = async () => {
+      if (await importLoadoutText($('loadout-paste-text').value)) closePaste();
+    };
+    $('loadout-paste-btn').onclick = () => {
+      const wrap = $('loadout-paste-wrap');
+      wrap.hidden = !wrap.hidden;
+      if (!wrap.hidden) $('loadout-paste-text').focus();
+    };
+    if ($('loadout-paste-cancel')) $('loadout-paste-cancel').onclick = closePaste;
+    if ($('loadout-paste-apply')) $('loadout-paste-apply').onclick = applyPaste;
+    $('loadout-paste-text').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        applyPaste();
+      }
+    });
   }
   if ($('loadout-sync-board')) {
     $('loadout-sync-board').onclick = () => {
