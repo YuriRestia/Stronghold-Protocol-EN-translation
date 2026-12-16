@@ -149,14 +149,6 @@ export const PRTS_ENGINE = defineTactic({
     CORE_TOP_TIER: 38,
   }),
   at: {
-    takeOffers(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        prtsTakeOffers(m, ps);
-        return;
-      }
-      return ctx.next(...ctx.args);
-    },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) {
