@@ -36,7 +36,7 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
   /** @type {Map<number | string, number>} */
   const spawnTimes = new Map();
   const CP_STEP = 64;
-  /** @type {{ eIdx: number, skillSince: Map, formMap: Map, dieMap: Map, rateMap: Map }[]} */
+  /** @type {{ eIdx: number, skillSince: Map, latestSkill: Map, formMap: Map, latestForm: Map, dieMap: Map, rateMap: Map }[]} */
   let checkpoints = [];
 
   function reset(fieldMeta = null) {
@@ -267,7 +267,7 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
     return { frames: slice, events: outEvents, spawns, spawnTimes: times };
   }
 
-  function window(tick, { prerollSec = 4.5 } = {}) {
+  function window(tick, { prerollSec = 4.5, stepStride = 1 } = {}) {
     if (!frames.length || !Number.isFinite(tick)) return null;
     const t = Math.round(tick);
     const idx = findIndexLE(t);
@@ -278,7 +278,12 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
     const prevFrame = targetIdx > 0 ? frames[targetIdx - 1] : null;
     const startGt = Math.max(0, frame.gt - Math.max(0, Number(prerollSec) || 0));
     const startIdx = Math.max(0, findIndexLE(tickOf(startGt)));
-    const prerollFrames = frames.slice(startIdx, targetIdx + 1);
+    const stride = Math.max(1, Math.trunc(Number(stepStride) || 1));
+    const prerollFrames = stride <= 1 ? frames.slice(startIdx, targetIdx + 1) : [];
+    if (stride > 1) {
+      for (let i = startIdx; i < targetIdx; i += stride) prerollFrames.push(frames[i]);
+      prerollFrames.push(frames[targetIdx]);
+    }
     const windowStartGt = prerollFrames[0].gt;
     const prerollEvents = [];
     const windowSkillIds = new Set();
@@ -287,8 +292,12 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
     for (const f of prerollFrames) {
       for (const id of collectIds(f.snap)) ids.add(id);
     }
-    for (const evRec of events) {
-      if (evRec.gt <= windowStartGt - 1e-6 || evRec.gt > frame.gt + 1e-6) continue;
+    const eStart = Math.max(0, findIndexLE(Math.max(0, tickOf(windowStartGt) - 2), events));
+    const eEnd = findIndexLE(t, events);
+    for (let i = eStart; i <= eEnd && i < events.length; i++) {
+      const evRec = events[i];
+      if (evRec.gt <= windowStartGt - 1e-6) continue;
+      if (evRec.gt > frame.gt + 1e-6) break;
       prerollEvents.push({ tick: evRec.tick, gt: evRec.gt, ev: evRec.ev });
       for (const e of evRec.ev) {
         if (!Array.isArray(e)) continue;
@@ -298,14 +307,25 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
       }
     }
     // Seed sustained skills & form changes that began before the preroll window so long buffs stay visible on rewind.
-    const latestSkill = new Map();
-    const latestForm = new Map();
-    for (const evRec of events) {
-      if (evRec.gt > windowStartGt - 1e-6) break;
-      for (const e of evRec.ev) {
-        if (!Array.isArray(e)) continue;
-        if (e[0] === 'skill' && e[1] != null) latestSkill.set(e[1], e);
-        else if (e[0] === 'fx' && e[1] === 'form' && e[2] != null) latestForm.set(e[2], e);
+    let eBefore = findIndexLE(tickOf(windowStartGt), events);
+    while (eBefore >= 0 && events[eBefore].gt > windowStartGt - 1e-6) eBefore--;
+    let latestSkill = new Map();
+    let latestForm = new Map();
+    if (eBefore >= 0) {
+      ensureCheckpoints(eBefore);
+      const cpNum = Math.floor((eBefore + 1) / CP_STEP) - 1;
+      const cp = cpNum >= 0 && cpNum < checkpoints.length ? checkpoints[cpNum] : null;
+      if (cp) {
+        latestSkill = new Map(cp.latestSkill);
+        latestForm = new Map(cp.latestForm);
+      }
+      const seedStart = cp ? cp.eIdx + 1 : 0;
+      for (let i = seedStart; i <= eBefore && i < events.length; i++) {
+        for (const e of events[i].ev) {
+          if (!Array.isArray(e)) continue;
+          if (e[0] === 'skill' && e[1] != null) latestSkill.set(e[1], e);
+          else if (e[0] === 'fx' && e[1] === 'form' && e[2] != null) latestForm.set(e[2], e);
+        }
       }
     }
     const seedEvents = [];
@@ -335,15 +355,17 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
     };
   }
 
-  function applyLongEvent(evRec, skillSince, formMap, dieMap, rateMap) {
+  function applyLongEvent(evRec, skillSince, latestSkill, formMap, latestForm, dieMap, rateMap) {
     for (const e of evRec.ev) {
       if (!Array.isArray(e)) continue;
       const kind = e[0];
       if (kind === 'skill' && e[1] != null) {
+        latestSkill.set(e[1], e);
         if (e[2]) skillSince.set(e[1], evRec.gt);
         else skillSince.delete(e[1]);
       } else if (kind === 'fx' && e[1] === 'form' && e[2] != null) {
         formMap.set(e[2], e[3] || null);
+        latestForm.set(e[2], e);
       } else if (kind === 'rate' && e[1] != null && Number.isFinite(e[2])) {
         rateMap.set(e[1], e[2]);
       } else if (kind === 'die' && e[1] != null) {
@@ -360,15 +382,17 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
       const cpNum = checkpoints.length;
       const prev = cpNum > 0 ? checkpoints[cpNum - 1] : null;
       const skillSince = prev ? new Map(prev.skillSince) : new Map();
+      const latestSkill = prev ? new Map(prev.latestSkill) : new Map();
       const formMap = prev ? new Map(prev.formMap) : new Map();
+      const latestForm = prev ? new Map(prev.latestForm) : new Map();
       const dieMap = prev ? new Map(prev.dieMap) : new Map();
       const rateMap = prev ? new Map(prev.rateMap) : new Map();
       const startI = prev ? prev.eIdx + 1 : 0;
       const endI = (cpNum + 1) * CP_STEP - 1;
       for (let i = startI; i <= endI && i < events.length; i++) {
-        applyLongEvent(events[i], skillSince, formMap, dieMap, rateMap);
+        applyLongEvent(events[i], skillSince, latestSkill, formMap, latestForm, dieMap, rateMap);
       }
-      checkpoints.push({ eIdx: endI, skillSince, formMap, dieMap, rateMap });
+      checkpoints.push({ eIdx: endI, skillSince, latestSkill, formMap, latestForm, dieMap, rateMap });
     }
   }
 
@@ -400,14 +424,16 @@ export function createRewindTape({ maxFrames = 5400 } = {}) {
     const cpNum = Math.floor((eEnd + 1) / CP_STEP) - 1;
     const cp = cpNum >= 0 && cpNum < checkpoints.length ? checkpoints[cpNum] : null;
     const skillSince = cp ? new Map(cp.skillSince) : new Map();
+    const latestSkill = cp ? new Map(cp.latestSkill) : new Map();
     const formMap = cp ? new Map(cp.formMap) : new Map();
+    const latestForm = cp ? new Map(cp.latestForm) : new Map();
     const dieMap = cp ? new Map(cp.dieMap) : new Map();
     const rateMap = cp ? new Map(cp.rateMap) : new Map();
     const startI = cp ? cp.eIdx + 1 : 0;
     for (let i = startI; i <= eEnd && i < events.length; i++) {
       const evRec = events[i];
       if (evRec.gt > gt + 1e-6) break;
-      applyLongEvent(evRec, skillSince, formMap, dieMap, rateMap);
+      applyLongEvent(evRec, skillSince, latestSkill, formMap, latestForm, dieMap, rateMap);
     }
     const lastAtk = new Map();
     for (let i = eEnd; i >= 0; i--) {

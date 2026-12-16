@@ -4508,6 +4508,7 @@ export async function createFieldView(host, options = {}) {
       animPoses = null,
       poseHints = null,
       lightSeek = false,
+      skipBoardDraw = false,
       incremental = false,
       clearFx = true,
     } = {}) {
@@ -4552,7 +4553,7 @@ export async function createFieldView(host, options = {}) {
               }
               interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
             }
-            seekSkipDraw = (i < steps.length - 1);
+            seekSkipDraw = skipBoardDraw || (i < steps.length - 1);
             manualTargetT = curSnap.gt;
             frameBody(simNow);
           }
@@ -4689,7 +4690,7 @@ export async function createFieldView(host, options = {}) {
             }
             interp.pushEvents(attackRateEvents(list), simNow / 1000, Number.isFinite(rec.gt) ? rec.gt : curSnap.gt);
           }
-          seekSkipDraw = lightSeek || (i < steps.length - 1);
+          seekSkipDraw = lightSeek || skipBoardDraw || (i < steps.length - 1);
           manualTargetT = curSnap.gt;
           frameBody(simNow);
           if (!lightSeek && i === 0) {

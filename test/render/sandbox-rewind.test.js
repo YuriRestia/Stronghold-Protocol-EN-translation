@@ -142,4 +142,13 @@ test('createRewindTape: nearest-meter inheritance and checkpointed poseHintsAt a
   const hMid = tape.at(95);
   const hintsMid = tape.poseHintsAt(95, hMid.frame.snap, hMid.prevFrame.snap);
   assert.equal(hintsMid.get(2).dead, false);
+
+  // stepStride > 1 in window() keeps start + exact final target frame, preserves all prerollEvents, and seeds pre-window sustained skills/forms
+  const strided = tape.window(95, { prerollSec: 1.0, stepStride: 2 });
+  assert.equal(strided.frame.tick, 95);
+  assert.equal(strided.prerollFrames[strided.prerollFrames.length - 1].tick, 95);
+  assert.ok(strided.prerollFrames.length < 31 && strided.prerollFrames.length >= 15);
+  assert.ok(strided.prerollEvents.length > 0);
+  assert.ok(strided.seedEvents.some((e) => e[0] === 'skill' && e[1] === 1));
+  assert.ok(strided.seedEvents.some((e) => e[0] === 'fx' && e[1] === 'form' && e[2] === 1));
 });

@@ -2230,6 +2230,8 @@ async function main() {
     prebakePromise = null;
     clearTimeout(vfxSettleTimer);
     vfxSettleTimer = 0;
+    lastDragVfxMs = 0;
+    lastDragVfxAt = 0;
     lastRenderedTick = null;
     scrubTick = null;
     rewoundFlag = false;
@@ -2279,6 +2281,8 @@ async function main() {
   let prebakePromise = null;
   let lastRenderedTick = null;
   let vfxSettleTimer = 0;
+  let lastDragVfxMs = 0;
+  let lastDragVfxAt = 0;
   const hasBattle = () => !!runner && !!runner.state?.();
   const inBattle = () => hasBattle() && (!runner.state().done || scrubTick != null);
   const liveTick = () => runner?._entries?.get(runner.state?.()?.battleId)?.battle?.tickCount ?? null;
@@ -2388,6 +2392,7 @@ async function main() {
           prerollFrames: delta.frames,
           prerollEvents: delta.events,
           incremental: true,
+          skipBoardDraw: dragging,
           clearFx: false,
         });
         const captured = view.captureAnimPoses?.();
@@ -2398,19 +2403,43 @@ async function main() {
     }
 
     if (dragging || !settleVfx) {
-      view.seekSnapshot?.(hit.frame.snap, {
-        prevSnap: hit.prevFrame?.snap || null,
-        spawns: hit.spawns,
-        spawnTimes: hit.spawnTimes,
-        animPoses: rewindTape.getAnimPoses(targetTick),
-        poseHints: rewindTape.poseHintsAt(targetTick, hit.frame.snap, hit.prevFrame?.snap),
-        lightSeek: true,
-        clearFx: true,
-      });
+      const nowMs = performance.now();
+      const paceMs = Math.min(60, Math.max(24, lastDragVfxMs * 2));
+      const runLiveVfx = dragging && (lastDragVfxMs <= 14 || (nowMs - lastDragVfxAt) >= paceMs);
+      const win = runLiveVfx ? rewindTape.window(targetTick, { prerollSec: 0.9, stepStride: 2 }) : null;
+      if (win?.frame?.snap) {
+        const t0 = performance.now();
+        view.seekSnapshot?.(win.frame.snap, {
+          prevSnap: win.prevFrame?.snap || null,
+          spawns: win.spawns,
+          spawnTimes: win.spawnTimes,
+          prerollFrames: win.prerollFrames,
+          prerollEvents: win.prerollEvents,
+          seedEvents: win.seedEvents,
+          animPoses: rewindTape.getAnimPoses(targetTick),
+          poseHints: rewindTape.poseHintsAt(targetTick, win.frame.snap, win.prevFrame?.snap),
+          lightSeek: false,
+          skipBoardDraw: true,
+          clearFx: true,
+        });
+        const dtMs = performance.now() - t0;
+        lastDragVfxMs = lastDragVfxMs ? lastDragVfxMs * 0.6 + dtMs * 0.4 : dtMs;
+        lastDragVfxAt = performance.now();
+      } else {
+        view.seekSnapshot?.(hit.frame.snap, {
+          prevSnap: hit.prevFrame?.snap || null,
+          spawns: hit.spawns,
+          spawnTimes: hit.spawnTimes,
+          animPoses: rewindTape.getAnimPoses(targetTick),
+          poseHints: rewindTape.poseHintsAt(targetTick, hit.frame.snap, hit.prevFrame?.snap),
+          lightSeek: true,
+          clearFx: !dragging,
+        });
+      }
       vfxSettleTimer = setTimeout(() => {
         vfxSettleTimer = 0;
         if (hasBattle() && scrubTick === targetTick) settleVfxAt(targetTick);
-      }, 130);
+      }, 140);
       applyScrubUiState(hit, targetTick, curLive, { lightUi: dragging });
       return true;
     }
@@ -3201,6 +3230,8 @@ async function main() {
       prebakePromise = null;
       clearTimeout(vfxSettleTimer);
       vfxSettleTimer = 0;
+      lastDragVfxMs = 0;
+      lastDragVfxAt = 0;
       lastRenderedTick = null;
       meter = null;
       scrubTick = null;
