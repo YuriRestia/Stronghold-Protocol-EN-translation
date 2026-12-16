@@ -1987,12 +1987,15 @@ async function main() {
       },
       end(upEv, cancelled) {
         document.body.classList.remove('is-dragging-op');
-        skinByUid.delete(previewUid);
-        const res = ext ? ext.end() : null;
-        if (cancelled) return;
+        const cleanupGhost = () => {
+          view.clearExternalDrag?.();
+          skinByUid.delete(previewUid);
+        };
+        const res = ext ? ext.end({ keepOnTile: !cancelled }) : null;
+        if (cancelled) { cleanupGhost(); return; }
         const dropEl = document.elementFromPoint(upEv.clientX, upEv.clientY);
-        if (dropEl?.closest?.('#right-dock, #bar')) return;
-        if (dropEl?.closest?.('.sbp, #panel') && !res?.legal) return;
+        if (dropEl?.closest?.('#right-dock, #bar')) { cleanupGhost(); return; }
+        if (dropEl?.closest?.('.sbp, #panel') && !res?.legal) { cleanupGhost(); return; }
         let target = res?.target || null;
         if (!target) {
           const rect = $('field').getBoundingClientRect();
@@ -2002,8 +2005,9 @@ async function main() {
             else target = { area: 'board', row: hit.row, col: hit.col };
           }
         }
-        if (!target) return;
+        if (!target) { cleanupGhost(); return; }
         if (target.area === 'hand') {
+          cleanupGhost();
           const slotIdx = !bench[target.idx] ? target.idx : freeBenchSlot();
           if (slotIdx < 0) { status('Bench is full.', true); return; }
           const u = createUnitFromPick(p, isDiy);
@@ -2017,14 +2021,21 @@ async function main() {
           return;
         }
         if (!allows(p.rec, `${target.row},${target.col}`)) {
+          cleanupGhost();
           status(`${nameOf(p.rec)} cannot deploy on tile (${target.row}, ${target.col}).`, true);
           return;
         }
         if (board.some((x) => x.row === target.row && x.col === target.col)) {
+          cleanupGhost();
           status(`Tile (${target.row}, ${target.col}) is occupied.`, true);
           return;
         }
         const u = createUnitFromPick(p, isDiy);
+        if (res?.kept) {
+          openFacing('__extDrag', { area: 'board', row: target.row, col: target.col }, { pendingUnit: u, pendingRec: p.rec, previewUid });
+          return;
+        }
+        cleanupGhost();
         u.row = target.row;
         u.col = target.col;
         board.push(u);
@@ -2695,13 +2706,40 @@ async function main() {
 
   // ---- the direction step (the match's wheel, ui/facingWheel.js): after a legal drop on a board tile ---------------
   const wheelHost = document.body.appendChild(document.createElement('div'));
-  const closeWheel = () => { facing = null; sb.facing = null; render(null, wheelHost); };
-  const openFacing = (uid, target) => {
+  const closeWheel = () => {
+    facing = null;
+    sb.facing = null;
+    document.body.classList.remove('is-facing-wheel');
+    render(null, wheelHost);
+  };
+  const openFacing = (uid, target, pending = null) => {
+    if (pending?.pendingUnit) {
+      facing = {
+        uid: '__extDrag',
+        target: { area: 'board', row: target.row, col: target.col },
+        prevDir: 'RIGHT',
+        pendingUnit: pending.pendingUnit,
+        pendingRec: pending.pendingRec,
+        previewUid: pending.previewUid,
+      };
+      sb.facing = facing;
+      document.body.classList.add('is-facing-wheel');
+      renderUi();
+      showRange(view, null, 0, 0, null, SEL_RANGE);
+      audio.sfx('pick', { volume: 0.5 });
+      const rec = pending.pendingRec;
+      const grid = previewGrid({ getChess: () => rec }, { kind: 'chess', id: pending.pendingUnit.chessId });
+      render(html`<${FacingWheel} key=${`ext:${target.row},${target.col}`} view=${view} row=${target.row} col=${target.col}
+        grid=${grid} name=${nameOf(rec)} onPreview=${(dir) => view.setPieceDir?.('__extDrag', dir || 'RIGHT')}
+        onCommit=${commitFacing} onCancel=${cancelFacing} />`, wheelHost);
+      return;
+    }
     const src = locate(uid);
     if (!src) return;
     const rec = recordOf(src.u);
     facing = { uid, target: { area: 'board', row: target.row, col: target.col }, prevDir: src.u.dir || 'RIGHT' };
     sb.facing = facing;
+    document.body.classList.add('is-facing-wheel');
     renderUi();
     showRange(view, null, 0, 0, null, SEL_RANGE); // the wheel draws its own
     holdPiece(view, uid, { row: target.row, col: target.col });
@@ -2715,6 +2753,20 @@ async function main() {
     const f = facing;
     if (!f) return;
     closeWheel();
+    if (f.pendingUnit) {
+      view.clearExternalDrag?.();
+      if (f.previewUid != null) skinByUid.delete(f.previewUid);
+      f.pendingUnit.row = f.target.row;
+      f.pendingUnit.col = f.target.col;
+      f.pendingUnit.dir = DIRS.includes(dir) ? dir : 'RIGHT';
+      board.push(f.pendingUnit);
+      ui.unit = uidOf(f.pendingUnit);
+      rightDismissed = false;
+      rightTab = 'unit';
+      changed();
+      syncOpPalette();
+      return;
+    }
     const src = locate(f.uid);
     if (src) {
       const occ = occupant(f.target);
@@ -2728,6 +2780,13 @@ async function main() {
     const f = facing;
     if (!f) return;
     closeWheel();
+    if (f.pendingUnit) {
+      view.clearExternalDrag?.();
+      if (f.previewUid != null) skinByUid.delete(f.previewUid);
+      audio.sfx('back', { volume: 0.5 });
+      renderUi();
+      return;
+    }
     setPieceDir(view, f.uid, f.prevDir);
     holdPiece(view, f.uid, null);
     audio.sfx('back', { volume: 0.5 });

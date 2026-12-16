@@ -1700,3 +1700,12 @@ body.is-dragging-op #panel {
 #loadout-box #loadout-sync-board {
   margin-top: 6px;
 }
+
+body .fwheel {
+  z-index: 33;
+}
+body.is-facing-wheel .sbp {
+  opacity: 0.14;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}

@@ -4860,7 +4860,7 @@ export async function createFieldView(host, options = {}) {
     },
     /** Show a prep piece facing a BOARD-space direction (drawn mirrored on the right half of the Final Assault prep). */
     setPieceDir(uid, dir) {
-      const v = views.get('p:' + uid);
+      const v = views.get(uid === '__extDrag' ? '__extDrag' : 'p:' + uid);
       if (!v || v.destroyed || typeof v.setDir !== 'function' || typeof dir !== 'string') return false;
       v.setDir(prepXf.dirToDisp(dir.toUpperCase()));
       return true;
@@ -4903,14 +4903,28 @@ export async function createFieldView(host, options = {}) {
       }
       return {
         move(cx, cy) { updatePos(cx, cy); },
-        end() {
+        end({ keepOnTile = false } = {}) {
           const res = extDrag && extDrag.view === v
             ? { target: extDrag.target, legal: extDrag.legal }
             : { target: null, legal: false };
+          if (keepOnTile && extDrag?.view === v && res.legal && res.target?.area === 'board') {
+            const w = boardWorld(res.target.row, res.target.col);
+            v._home = w;
+            v.x = w.x;
+            v.y = w.y;
+            v.z = w.z;
+            v.lift = 0;
+            clearHl('legal');
+            clearHl('dragTarget');
+            return { ...res, kept: true };
+          }
           if (extDrag?.view === v) clearExternalDrag();
           return res;
         },
       };
+    },
+    clearExternalDrag() {
+      clearExternalDrag();
     },
     setSettings(s) {
       if (!s || typeof s !== 'object') return;
