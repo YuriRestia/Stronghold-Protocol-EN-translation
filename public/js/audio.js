@@ -417,6 +417,38 @@ export function normalAttackSfx(defId, url) {
  * group of its bank sets its level against the rest (was attack / hit 0.55, the others 0.8, before the mixer).
  */
 export const UNIT_BASE_GAIN = 1;
+/** (fork) The Steam Knight slice (dev sandbox): his model id, and the one gain every sound of his plays at — a mix by
+ * the user's ear (2026-11-24: his boss banks at their own volume were barely heard), not an official value. */
+const STEAM_KNIGHT_ID = 'enemy_1533_stmkgt';
+const STEAM_KNIGHT_GAIN = 2;
+/** (fork) His sounds and music the manifest does not list: a git-ignored folder of the dev sandbox (absent = silent). */
+const STEAM_KNIGHT_AUDIO = '/dev/steam-knight-audio/';
+/**
+ * (fork) BGM keys of the dev sandbox while he is on the field: his own battle tracks [src: official audio_data bgmBanks
+ * battle.ON_GAME_READY.stmkgt_01 / stmkgt_02], and the Victorian boss Alistair's (bat_boss_vtlionk, in the manifest's files).
+ */
+// (flow v2 A2) his tracks hand the intro over to the loop with a 0.02 s crossfade instead of the usual 1 s (XFADE_S), so the
+// loop's first beat (the drop, when a track's drop is that seam) is heard on its time and not faded in over a second
+const SK_XFADE_S = 0.02;
+const skTrack = (f, intro = true) => Object.freeze({ intro: intro ? `${STEAM_KNIGHT_AUDIO}${f}_intro.mp3` : null, loop: `${STEAM_KNIGHT_AUDIO}${f}_loop.mp3`, xfade: SK_XFADE_S });
+const STEAM_KNIGHT_BGM = Object.freeze({
+  'steamKnight:1': skTrack('m_bat_stmkgt_01', false), 'steamKnight:2': skTrack('m_bat_stmkgt_02'),
+  'steamKnight:3': Object.freeze({ intro: '/assets/audio/bgm/m_bat_vtlionk_intro.mp3', loop: '/assets/audio/bgm/m_bat_vtlionk_loop.mp3', xfade: SK_XFADE_S }),
+  // (the user, 2026-11-25: those were "sombre"; picked from 272 of the client's battle loops by key, drive and brightness)
+  'steamKnight:A': skTrack('m_bat_act43d0_1'), 'steamKnight:B': skTrack('m_bat_act43d0_2'), 'steamKnight:C': skTrack('m_act1mainss_bat2'),
+  'steamKnight:D': skTrack('m_bat_act26side'), 'steamKnight:E': skTrack('m_act29side_bat2', false), 'steamKnight:F': skTrack('m_bat_museum'),
+  'steamKnight:G': skTrack('m_bat_ccs_v2_5'), 'steamKnight:H': skTrack('m_bat_bldkgt'),
+  // stage 14-10's music (the user, 2026-11-25) [src: CN client stage_table 14-10 = level main_14-09: its bgm event main14_2
+  // (C above), its mid-battle scene main_14_09_AVG plays fightback, its story level_main_14-09_beg / _end the others]
+  'steamKnight:I': skTrack('m_avg_fightback'), 'steamKnight:J': skTrack('m_avg_fightback', false), 'steamKnight:K': skTrack('m_avg_frontline'),
+  'steamKnight:L': skTrack('m_avg_batmeeting'), 'steamKnight:M': skTrack('m_dia_newhope01'),
+  // the user's own song (2026-11-28: "add this song into the bgm list for him"; "the very start is kinda weak"), its audio
+  // from their video (private folder, not game music): it starts at 1:06, where it turns loud and stays loud (measured:
+  // about −8 dB RMS for 37 s against −10 to −44 before), and loops from 0:28 (its first loud bars), not the quiet opening
+  'steamKnight:N': skTrack('m_user_centuries'),
+});
+/** (fork) The track of one of his music keys (STEAM_KNIGHT_BGM: `{ intro, loop, xfade }`), or null: the sandbox's music panel. */
+export const steamKnightTrack = (key) => STEAM_KNIGHT_BGM[key] ?? null;
 
 /**
  * Gain of a unit's own sound with its manifest mix (sfx.units[id].mix[role]: the official bank's volume): `base` × `vol`,
@@ -937,6 +969,7 @@ export class AudioManager {
     this.bgm = null;          // { key, loopUrl, nodes: [{src, gain}], gain }
     this.bgmToken = 0;
     this.bgmStarting = null;  // { url, token } of the loop _startBgm is loading (kept by _trimBuffers while the token holds)
+    this.ticks = [];          // (fork) playBgmTimed's touchdown ticks still to play (stopTimedBgm stops them)
     this.lobbyTrack = null;   // 自定义大厅音乐: { id, read } of the player's own file (setLobbyTrack), else null
     this.onLobbyTrackFailed = null; // called when that file would not decode (the official track plays instead)
     this.units = new Map();   // battle unit id → defId
@@ -1271,7 +1304,22 @@ export class AudioManager {
     const urls = new Set();
     if (this.bgm?.loopUrl) urls.add(this.bgm.loopUrl);
     if (this.bgmStarting && this.bgmStarting.token === this.bgmToken) urls.add(this.bgmStarting.url);
+    for (const u of this.bgmArmed ?? []) urls.add(u);
     return urls;
+  }
+
+  /**
+   * (fork, the Steam Knight slice) Decode `key`'s track now and keep it out of _trimBuffers' reach until another key (or
+   * null) is armed, so a timed start (playBgmTimed: his entrance, the sandbox's listen buttons) begins on time: an idle
+   * track past the budget was dropped right after decoding (his 6-minute Centuries decodes to about 138 MB, the budget
+   * is 64 MB), and its next start waited about 2 s for a new decode. Before the context exists: nothing.
+   */
+  armBgm(key) {
+    try {
+      const track = key ? this._bgmTrack(key) : null;
+      this.bgmArmed = track ? [track.intro, track.loop].filter(Boolean) : null;
+      if (this.ctx && this.bgmArmed) for (const u of this.bgmArmed) this._buffer(u);
+    } catch (err) { this._warn('bgm-arm', err); }
   }
 
   /**
@@ -1349,6 +1397,72 @@ export class AudioManager {
   }
 
   /**
+   * (fork, the Steam Knight slice: flow v2 A2) Play `key` so that its track time `dropAt` (s on the track as it plays:
+   * the intro, then the loop from the intro's end) is heard `inS` real seconds from now. A drop further away than the
+   * run-up to it means silence first, then the track from its start; a nearer one starts the track part-way. The track
+   * playing before fades out over `fade` s (the new one fades in over it only when it starts part-way). `click`: a short
+   * tick at the drop (the panel's "hear the entrance"). `remember: false` (a preview) leaves the screen's track
+   * (`lastBgmKey`) alone, so stopTimedBgm brings it back. Silent music (or before the first gesture): as playBgm.
+   * @returns {boolean} the start was scheduled
+   */
+  playBgmTimed(key, { dropAt = 0, inS = 0, fade = FADE_S, click = false, remember = true } = {}) {
+    try {
+      const track = this._bgmTrack(key);
+      if (!this.ctx || this.bgmSilent || !track || !Number.isFinite(dropAt) || !Number.isFinite(inS)) {
+        if (remember) this.playBgm(key);
+        return false;
+      }
+      if (remember) this.lastBgmKey = key;
+      this.wantBgm = null;
+      const token = ++this.bgmToken;
+      this._fadeOutBgm(fade);
+      for (const t of this.ticks.splice(0)) { try { t.stop(); } catch { /* ignore */ } }
+      const now = this.ctx.currentTime;
+      const at = now + Math.max(0, inS) - Math.max(0, dropAt);   // the AudioContext time of the track's 0:00
+      if (click) this._tick(now + Math.max(0, inS));
+      this._startBgm(key, track, token, { at, fade });
+      return true;
+    } catch (err) { this._warn('bgm-timed', err); return false; }
+  }
+
+  /**
+   * (fork) Where the playing track is: { key, t } with `t` in s on the track as it plays (the intro, then the loop,
+   * wrapped on the loop's repeats); negative while a timed start still waits in silence. null: no track.
+   */
+  bgmPosition() {
+    const b = this.bgm;
+    if (!b || !this.ctx || !Number.isFinite(b.base)) return null;
+    let t = this.ctx.currentTime - b.base;
+    if (b.loopDur > 0 && t > b.loopAt + b.loopDur) t = b.loopAt + ((t - b.loopAt) % b.loopDur);
+    return { key: b.key, t };
+  }
+
+  /** (fork) End a timed start or preview (playBgmTimed): the music fades out over `fade` s; `back`: the screen's track again. */
+  stopTimedBgm({ fade = FADE_S, back = true } = {}) {
+    try {
+      ++this.bgmToken;
+      this._fadeOutBgm(fade);
+      for (const t of this.ticks.splice(0)) { try { t.stop(); } catch { /* ignore */ } }
+      if (back && this.lastBgmKey != null) this.playBgm(this.lastBgmKey);
+    } catch (err) { this._warn('bgm-timed', err); }
+  }
+
+  /** (fork) A short tick at AudioContext time `t` on the music's path (the panel's touchdown mark). */
+  _tick(t) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = 1800;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.6, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    o.connect(g); g.connect(this.musicIn ?? this.bgmGain);
+    o.start(t); o.stop(t + 0.08);
+    this.ticks.push(o);
+    o.onended = () => { const i = this.ticks.indexOf(o); if (i >= 0) this.ticks.splice(i, 1); try { g.disconnect(); } catch { /* ignore */ } };
+  }
+
+  /**
    * The manifest changed under the music (a cosmetic plugin switched on or off, a room's set arriving, a file that fell
    * back — main.js): the screen's track again — playBgm keeps the same loop playing and starts another one.
    */
@@ -1381,10 +1495,12 @@ export class AudioManager {
   /** The track of a BGM key: the player's own lobby music (setLobbyTrack), else the manifest's (resolveBgm). */
   _bgmTrack(key) {
     if (key === 'lobby' && this.lobbyTrack) return { intro: null, loop: LOCAL_BGM + this.lobbyTrack.id };
+    if (STEAM_KNIGHT_BGM[key]) return STEAM_KNIGHT_BGM[key];
     return resolveBgm(this.getManifest(), key);
   }
 
-  async _startBgm(key, track, token) {
+  /** `timed` (playBgmTimed): { at: the AudioContext time of the track's 0:00, fade }; the start may be part-way in. */
+  async _startBgm(key, track, token, timed = null) {
     // kept by _trimBuffers while it loads (before the first await: a cache miss below trims at once)
     this.bgmStarting = { url: track.loop, token };
     const [intro, loop] = await needNow(Promise.all([track.intro ? this._buffer(track.intro) : null, this._buffer(track.loop)]));
@@ -1396,54 +1512,70 @@ export class AudioManager {
       this.lobbyTrack = null;
       try { this.onLobbyTrackFailed?.(); } catch { /* ignore */ }
       const official = this._bgmTrack(key);
-      if (official) this._startBgm(key, official, token);
+      if (official) this._startBgm(key, official, token, timed);
       return;
     }
     // a cosmetic plugin's track that would not load: the track the manifest names now (its entry fell back)
     if ((!loop && this.fellBack.has(track.loop)) || (track.intro && !intro && this.fellBack.has(track.intro))) {
       const again = this._bgmTrack(key);
-      if (again && (again.loop !== track.loop || again.intro !== track.intro)) { this._startBgm(key, again, token); return; }
+      if (again && (again.loop !== track.loop || again.intro !== track.intro)) { this._startBgm(key, again, token, timed); return; }
     }
     if (!loop) return;
     try {
       const ctx = this.ctx;
       const gain = ctx.createGain();
       gain.connect(this.musicIn ?? this.bgmGain);
-      const t0 = ctx.currentTime + 0.05;
+      // t0: when the first sound starts; base: the time of the track's 0:00 (before t0 when a timed start is part-way in)
+      const t0 = Math.max(ctx.currentTime + 0.05, timed ? timed.at : 0);
+      const base = timed ? timed.at : t0;
+      const fadeIn = !timed ? FADE_S : t0 - base > 0.01 ? timed.fade : 0.005;
       gain.gain.setValueAtTime(0, t0);
       // under a playing Fever song the new round track waits silent; the song's end brings it in (_duckBgm)
-      if (!this.fever) gain.gain.linearRampToValueAtTime(1, t0 + FADE_S);
+      if (!this.fever) gain.gain.linearRampToValueAtTime(1, t0 + fadeIn);
       const nodes = [];
-      let loopAt = t0;
+      let loopAt = base;
+      let xf = 0;
       if (intro) {
-        const s = ctx.createBufferSource();
-        s.buffer = intro;
-        const g = ctx.createGain();
-        s.connect(g); g.connect(gain);
-        s.start(t0);
-        const end = t0 + intro.duration;
-        const xf = Math.min(XFADE_S, intro.duration / 2);
-        g.gain.setValueAtTime(1, Math.max(t0, end - xf));
-        g.gain.linearRampToValueAtTime(0, end);
-        nodes.push({ src: s, gain: g });
+        xf = Math.min(track.xfade ?? XFADE_S, intro.duration / 2);
+        const end = base + intro.duration;
         loopAt = end - xf;
+        if (t0 < end) {
+          const s = ctx.createBufferSource();
+          s.buffer = intro;
+          const g = ctx.createGain();
+          s.connect(g); g.connect(gain);
+          s.start(t0, t0 - base);
+          g.gain.setValueAtTime(1, Math.max(t0, end - xf));
+          g.gain.linearRampToValueAtTime(0, end);
+          nodes.push({ src: s, gain: g });
+        }
       }
       const s = ctx.createBufferSource();
       s.buffer = loop;
       s.loop = true;
       const g = ctx.createGain();
       s.connect(g); g.connect(gain);
-      if (intro) {
-        g.gain.setValueAtTime(0, loopAt);
-        g.gain.linearRampToValueAtTime(1, loopAt + Math.min(XFADE_S, intro.duration / 2));
+      if (loopAt >= t0) {
+        if (xf > 0) {
+          g.gain.setValueAtTime(0, loopAt);
+          g.gain.linearRampToValueAtTime(1, loopAt + xf);
+        }
+        s.start(loopAt);
+      } else {
+        // a timed start past the intro's end: into the loop where the track is by now
+        if (xf > 0 && t0 < loopAt + xf) {
+          g.gain.setValueAtTime((t0 - loopAt) / xf, t0);
+          g.gain.linearRampToValueAtTime(1, loopAt + xf);
+        }
+        s.start(t0, (t0 - loopAt) % loop.duration);
       }
-      s.start(loopAt);
       nodes.push({ src: s, gain: g });
-      this.bgm = { key, loopUrl: track.loop, nodes, gain };
+      // (fork) base / loopAt / loopDur: where the track is now (bgmPosition, the sandbox's music panel playhead)
+      this.bgm = { key, loopUrl: track.loop, nodes, gain, base, loopAt: loopAt - base, loopDur: loop.duration };
     } catch (err) { this._warn('bgm-start', err); }
   }
 
-  _fadeOutBgm() {
+  _fadeOutBgm(fade = FADE_S) {
     const cur = this.bgm;
     this.bgm = null;
     if (!cur || !this.ctx) return;
@@ -1451,9 +1583,9 @@ export class AudioManager {
       const t = this.ctx.currentTime;
       cur.gain.gain.cancelScheduledValues(t);
       cur.gain.gain.setValueAtTime(cur.gain.gain.value, t);
-      cur.gain.gain.linearRampToValueAtTime(0, t + FADE_S);
-      for (const n of cur.nodes) { try { n.src.stop(t + FADE_S + 0.05); } catch { /* ignore */ } }
-      setTimeout(() => { try { cur.gain.disconnect(); } catch { /* ignore */ } }, (FADE_S + 0.3) * 1000);
+      cur.gain.gain.linearRampToValueAtTime(0, t + fade);
+      for (const n of cur.nodes) { try { n.src.stop(t + fade + 0.05); } catch { /* ignore */ } }
+      setTimeout(() => { try { cur.gain.disconnect(); } catch { /* ignore */ } }, (fade + 0.3) * 1000);
     } catch { /* ignore */ }
   }
 
@@ -1820,6 +1952,96 @@ export class AudioManager {
     if (typeof p?.url === 'string') this._playBank(p.url, p.pool, UNIT_BASE_GAIN, pan);
   }
 
+  /**
+   * (fork) The Steam Knight slice's sounds (dev sandbox, render/steamKnightFx.js), from the files the manifest already
+   * lists for enemy_1533_stmkgt (sfx.units) and its Zantetsuken: the stance's ON_ABILITY_START (e_atk_stmwpn_d1), the hold
+   * of the dash (spine event zan_hold: e_atk_stmwpn_d2), the blow's ON_ABILITY_ON (e_imp_stmwpn_d) and the skill hit
+   * (e_imp_stmkgt_h1), a shove's normal hit (e_imp_stmwpn_n). The official second hit (e_imp_stmkgt_h2) and the death
+   * sound (e_atk_stmkgtdie) are in neither local client: absent.
+   * @param {'stance'|'hold'|'dash'|'boost'|'impact'|'landing'|'shove'|'takeoff'|'mark'|'lockOn'|'fall'} kind
+   */
+  playSteamKnight(kind) {
+    const E = '/assets/audio/sfx/enemy/', K = STEAM_KNIGHT_AUDIO;
+    // his own bank's mixer group (it used to borrow projectile_enemy_vtsk_s, another enemy's, on a louder group)
+    // [src: audio_data soundFXBanks battle.ON_PROJECTILE_HIT.projectile_enemy_stmkgt_s customMixerGroup Battle_BE_NImp]
+    const H1 = { url: `${E}e_imp/e_imp_stmkgt_h1.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_stmkgt_s', group: 'Battle_BE_NImp' };
+    // that bank as the client plays it, for the airstrike's hits (keys as _playBank looks them up: the path under
+    // /assets/audio/sfx/, or the whole path of a file served from the knight's own folder)
+    const pitch = { minPitch: 0.8, maxPitch: 1.2, delay: 0 };
+    const bank = { maxSoundAllowed: 4, popOldest: true,
+      sounds: { 'enemy/e_imp/e_imp_stmkgt_h1.mp3': pitch, [`${K}e_imp_stmkgt_h2.mp3`]: pitch } };
+    const BOMB_HIT = [{ ...H1, pool: 'sk.bombHit', bank }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.bombHit', group: 'Battle_BE_NImp', bank }];
+    // his leap's own banks, HeroBomb[first_state] sub-ability n (.1 FlyToMoon, .2 MarkMaxHpDes, .3 BombAttack, .4
+    // DownToTile): each one file, pitch 0.8-1.2, at most 2 at once, the oldest giving way, on Battle_BE_NAtk [src:
+    // audio_data soundFXBanks battle.ON_ABILITY_START.HeroBomb[first_state].1 / ON_ABILITY_HIT .2 / ON_ABILITY_START .3 /
+    // ON_ABILITY_HIT .4]. The manifest has no pool for them, so their rules ride along (`bank`)
+    const leap = (n, on, url, path, gain) => ({ url, pool: `battle.${on}.HeroBomb[first_state].${n}`, group: 'Battle_BE_NAtk', ...(gain ? { gain } : {}),
+      bank: { maxSoundAllowed: 2, popOldest: true, sounds: { [path]: pitch } } });
+    const PARTS = {
+      stance: [{ url: `${E}e_atk/e_atk_stmwpn_d1.mp3`, pool: 'battle.ON_ABILITY_START.enemy_1533_stmkgt.Zantetsuken' }],
+      // the stance clip's OnPlayAudio(zan_hold) event (bank battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.zan_hold).
+      // These two spine-event banks are not in the manifest's pools, so they would play on FX_Battle_Normal; they take
+      // his own banks' group instead (Battle_BE_NAtk, like ON_ABILITY_START.enemy_1533_stmkgt.combat), so they are not
+      // louder than the rest of him (the user, 2026-11-24: "other sounds are kinda too loud")
+      hold: [{ url: `${E}e_atk/e_atk_stmwpn_d2.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.zan_hold', group: 'Battle_BE_NAtk' }],
+      // the boost: his own steam-boost burst (bank battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.second_boost, the Die_A
+      // clip's OnPlayAudio(second_boost) as he boosts back up), borrowed for the pile bunker's boost
+      dash: [{ url: `${E}e_atk/e_atk_chargeboost.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.second_boost', group: 'Battle_BE_NAtk' }],
+      // his Boost (Boost_A, as the steam gauge reaches 50 %: render/steamKnightFx.js): the official Boost has no bank and
+      // Boost_A no audio event [src: audio_data soundFXBanks — no enemy_1533_stmkgt.Boost; his skel's Boost_A has no
+      // events], so it borrows the same burst (the user, 2026-11-28: give the Boost a sound)
+      boost: [{ url: `${E}e_atk/e_atk_chargeboost.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.second_boost', group: 'Battle_BE_NAtk' }],
+      // the pile's hit (the user, 2026-11-25: "isnt very satisfying"): his official Zantetsuken sound takes 130 ms to peak
+      // [src: measured, e_imp_stmwpn_d 10 ms RMS], so a crunch that peaks at once (e_imp_rhcarcrash) leads it and his
+      // official second bomb hit (e_imp_stmkgt_h2, bank projectile_enemy_stmkgt_s) is the weight under it; the boost's
+      // adds his first hit and an explosion's low end. Which layers and how loud is a look, no official mix
+      zanHit: [{ url: `${K}e_imp_rhcarcrash.mp3`, pool: 'sk.crunch', group: 'Battle_BE_NImp', gain: 1.4 }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.h2', group: 'Battle_BE_NImp' }, { url: `${E}e_imp/e_imp_stmwpn_d.mp3`, pool: 'battle.ON_ABILITY_ON.enemy_1533_stmkgt.Zantetsuken' }],
+      impact: [{ url: `${K}e_imp_rhcarcrash.mp3`, pool: 'sk.crunch', group: 'Battle_BE_NImp', gain: 1.6 }, { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'sk.h2', group: 'Battle_BE_NImp', gain: 1.2 }, { url: `${K}e_imp_explo.mp3`, pool: 'sk.explo', group: 'Battle_BE_NImp', gain: 1.2 }, { url: `${E}e_imp/e_imp_stmwpn_d.mp3`, pool: 'battle.ON_ABILITY_ON.enemy_1533_stmkgt.Zantetsuken' }],
+      // the leap's take-off (FlyToMoon's start): his own official sound
+      takeoff: [leap(1, 'ON_ABILITY_START', `${K}e_atk_stmkgt_h.mp3`, `${K}e_atk_stmkgt_h.mp3`)],
+      // his targets picked, once a leap (the airstrike's first wave: render/steamKnightFx.js): MarkMaxHpDes's hit, the mark
+      // sting, at its bank's volume 2 [src: audio_data soundFXBanks battle.ON_ABILITY_HIT.HeroBomb[first_state].2 minVolume 2,
+      // maxVolume 2], then BombAttack's start, the lock-on. Both sub-abilities start as FlyToMoon ends, the mark first, with
+      // no pre-delay and no wait for a clip event [src: client bundle battle/enm_pfb_18.ab enemy_1533_stmkgt
+      // HeroBomb[first_state] MarkMaxHpDes / BombAttack _preDelay 0, _waitForAttackEvent 0]
+      mark: [leap(2, 'ON_ABILITY_HIT', `${E}e_atk/e_atk_martyrselect.mp3`, 'enemy/e_atk/e_atk_martyrselect.mp3', 2)],
+      lockOn: [leap(3, 'ON_ABILITY_START', `${E}e_skill/e_skill_stmblock_u.mp3`, 'enemy/e_skill/e_skill_stmblock_u.mp3')],
+      // his fall (DownToTile's hit): as Skill_2_End starts, 0.4 s before his feet touch the ground — DownToTile has no
+      // pre-delay and waits for no clip event [src: enm_pfb_18.ab DownToTile _animKey Skill_2_End, _preDelay 0,
+      // _waitForAttackEvent 0; dump.cs AbstractAnimatedAbility._preDelay Inspect("waitForAttackEvent", False)], and
+      // Skill_2_End_A has no events [src: enemy_1533_stmkgt.skel]
+      fall: [leap(4, 'ON_ABILITY_HIT', `${E}e_atk/e_atk_sfsuiborn_u.mp3`, 'enemy/e_atk/e_atk_sfsuiborn_u.mp3')],
+      // [src: audio_data soundFXBanks battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.first_die]
+      die: [{ url: `${K}e_atk_stmkgtdie.mp3`, pool: 'battle.ON_SPINE_EVENT_TRIGGER.enemy_1533_stmkgt.first_die', group: 'Battle_BE_NAtk' }],
+      // the laser blade: an ON_ABILITY_START bank, so it starts with the arm's rise (the cast), not at the strike; it peaks
+      // 0.40-0.45 s in and the blade lights at 0.5 s [src: audio_data soundFXBanks battle.ON_ABILITY_START.enemy_1533_stmkgt
+      // .combat; official stmkgt_attack_weapon_01 FxDelay 0.5]
+      swing: [{ url: `${E}e_atk/e_atk_stmwpn_n.mp3`, pool: 'battle.ON_ABILITY_START.enemy_1533_stmkgt.combat' }],
+      landing: [H1],
+      shove: [{ url: `${E}e_imp/e_imp_stmwpn_n.mp3`, pool: 'battle.ON_ABILITY_HIT.enemy_1533_stmkgt.combat' }],
+      // the artillery opening: Armor of the Empire's own Appear banks (the user, 2026-11-27: "i'm not hearing the shooting
+      // sound") — its start, each shot, a shell landing, a mark's end [src: audio_data soundFXBanks
+      // battle.ON_ABILITY_START.enemy_10027_vtsk.Appear / .Appear.1, battle.ON_ABILITY_ON.enemy_10027_vtsk.Appear.3,
+      // battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s (h1 / h2), battle.ON_CUSTOM_TRIGGER.enemy_vtsk_skillRange; all
+      // customMixerGroup Battle_E_NAtk / Battle_E_NImp]
+      arty: [{ url: `${E}e_atk/e_atk_martyrselect.mp3`, pool: 'battle.ON_ABILITY_START.enemy_10027_vtsk.Appear', group: 'Battle_E_NAtk' },
+        { url: `${E}e_atk/e_atk_chargeboost.mp3`, pool: 'battle.ON_ABILITY_START.enemy_10027_vtsk.Appear.1', group: 'Battle_E_NAtk' }],
+      artyShot: [{ url: `${E}e_atk/e_atk_cannonrot.mp3`, pool: 'battle.ON_ABILITY_ON.enemy_10027_vtsk.Appear.3', group: 'Battle_E_NAtk' }],
+      artyHit: [Math.random() < 0.5 ? { url: `${E}e_imp/e_imp_stmkgt_h1.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }
+        : { url: `${K}e_imp_stmkgt_h2.mp3`, pool: 'battle.ON_PROJECTILE_HIT.projectile_enemy_vtsk_s', group: 'Battle_E_NImp' }],
+      artyRange: [{ url: `${E}e_skill/e_skill_stmblock_u.mp3`, pool: 'battle.ON_CUSTOM_TRIGGER.enemy_vtsk_skillRange', group: 'Battle_E_NAtk' }],
+      // the airstrike's missile hits: his own bomb's hit (the user, 2026-11-28: "we can use his bomb's hit instead of the
+      // grenade sounds"), its bank's two files at even odds, pitch 0.8-1.2, at most 4 at once, the oldest giving way
+      // [src: audio_data soundFXBanks battle.ON_PROJECTILE_HIT.projectile_enemy_stmkgt_s: weights 40 / 40, minPitch 0.8,
+      // maxPitch 1.2, maxSoundAllowed 4, popOldest, customMixerGroup Battle_BE_NImp]. The manifest has no pool for it, so
+      // its rules ride along (`bank`)
+      airHit: [BOMB_HIT[Math.random() < 0.5 ? 0 : 1]],
+    };
+    // (a warm-up: every file decoded ahead, so the first hit is not late)
+    if (kind === 'warm') { for (const p of [...Object.values(PARTS).flat(), ...BOMB_HIT]) this._buffer(p.url); return; }
+    for (const p of PARTS[kind] || []) this._playBank(p.url, p.pool, UNIT_BASE_GAIN * STEAM_KNIGHT_GAIN * (p.gain || 1), p.bank ? { ...p.bank, group: p.group, spatial: true } : p.group);
+  }
+
   _playParts(e, gain, pan = 0, unitId = null) {
     // (fork, 2026-12-12) a part's `after` is battle seconds (an official behaviour's `_preDelay` / `_delay`, plan.mjs
     // FX_SOUND_BANKS), divided by the battle's playback rate as _enemyMoment does: at 2× it waits half
@@ -1950,8 +2172,12 @@ export class AudioManager {
   _playBank(url, poolId, volume, pan = 0, baseVolume = volume, unitId = null) {
     const ctx = this.ctx;
     if (!ctx || this.volumes.muted || this.volumes.sfx <= 0) return;
+    // (fork) `pan`: number for stereo panning, or a custom group/bank object for banks absent from the manifest (Steam Knight)
+    const group = typeof pan === 'string' || (pan && typeof pan === 'object') ? pan : null;
+    const resolvedPan = group ? 0 : (Number.isFinite(pan) ? pan : 0);
     url = this._variant(url, poolId);
-    const params = this.getManifest()?.audio?.sfx?.pools?.[poolId] ?? null;
+    const params = this.getManifest()?.audio?.sfx?.pools?.[poolId]
+      ?? (group && typeof group === 'object' ? group : group ? { group, spatial: true } : null);
     const field = this.stingField;
     const ctrlKey = unitId != null && poolId ? `${unitId}|${poolId}` : null;
     const ctrlGen = ctrlKey ? (this.fxCtrlGen.get(ctrlKey) || 0) : 0;
@@ -1967,9 +2193,9 @@ export class AudioManager {
       // (fork) the file's official `delay` (audio_data soundFXBanks[].sounds[].delay, pools[id].sounds[path].delay): it is
       // admitted to its bank that many battle seconds later (_battleDelay)
       const delay = Math.max(0, Number(sound?.delay) || 0);
-      if (!(delay > 0)) { this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume, unitId); return; }
+      if (!(delay > 0)) { this._admitBank(ctx, buf, url, poolId, params, sound, volume, resolvedPan, baseVolume, unitId); return; }
       this._battleDelay(ctx, delay, sound?.ignoreTimeScale === true, alive,
-        () => this._admitBank(ctx, buf, url, poolId, params, sound, volume, pan, baseVolume, unitId));
+        () => this._admitBank(ctx, buf, url, poolId, params, sound, volume, resolvedPan, baseVolume, unitId));
     }, () => {});
   }
 
@@ -2871,6 +3097,19 @@ export class AudioManager {
       const group = langEntry ? (pool?.group ?? defaultGroup) : defaultGroup;
       const resolvedPan = pan ?? this._panOf(unitId);
       const baseVol = unitGain(UNIT_BASE_GAIN, mix);
+      // (fork) the Steam Knight slice's normal attacks at the same gain as his other sounds (playSteamKnight)
+      // They play as his bank sounds (_playBank, like an enemy's): through _play they were held to its 1.5 ceiling
+      if (defId === STEAM_KNIGHT_ID) {
+        if (kind === 'attack') return true;   // his blade's sound came with the arm's rise (playSteamKnight 'swing')
+        // one swing on several blocked enemies is one sound (an 'atk' comes per target): the unit cooldown _play keeps
+        // (a 'hit' comes with its target's id, so the key is his own)
+        const key = `${STEAM_KNIGHT_ID}:${kind}`, now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (this.limiter.cooling(now, key)) return true;
+        this.limiter.lastByUnit.set(key, now);
+        const skVol = baseVol * STEAM_KNIGHT_GAIN;
+        this._playBank(url, poolId, skVol, resolvedPan, skVol, unitId);
+        return true;
+      }
       const playUrl = this._variant(url, poolId);
       let onMissing = null;
       if (langEntry && typeof defaultUrl === 'string' && defaultUrl !== url) {

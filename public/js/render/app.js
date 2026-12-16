@@ -155,12 +155,13 @@ import { Camera, presetCamera, lerpCamera, easeInOutCubic, pickTile, normRect } 
 import { SnapshotBuffer, frameTime } from './interp.js';
 import { BattlePresentation } from './battlePresentation.js';
 import { TileField } from './tiles.js';
-import { UnitView, ItemView, DeviceView, FORMS, syncView, unitPlaneNdcZ } from './units.js';
+import { UnitView, ItemView, DeviceView, FORMS, syncView, steamKnightArmSort, unitDepthKey, unitPlaneNdcZ } from './units.js';
 import { FxSystem, ensureDamageFonts, projSpeed } from './fx.js';
 import { OfficialFx, describeEffectNodes, inferFxRole, boardViewProj } from './vfx/system.js';
 import { FxWiring } from './vfx/wiring.js';
 import { unitPoint, skinPoint } from './vfx/mounts.js';
 import { PluginFxPlayer } from './vfx/pluginPlayer.js';
+import { createSteamKnightFx } from './steamKnightFx.js';
 import { resolveOfficialFx } from './vfx/tier.js';
 import { createLoadMeter, startBattleLoad, stepLoad } from './crowd.js';
 import { NoteLayer } from './fx/notes.js';
@@ -753,6 +754,8 @@ export async function createFieldView(host, options = {}) {
   let noteFrame = 0;
   // the official battle effects (设置「官方特效」, render/vfx): drawn on the 3D board only (the 2D board fallback keeps the
   // procedural fx), on the battle clock; their files load on demand (data/local-fx.json)
+  // (depthLayer, depthKey: a standing piece of an effect built in code is drawn in the units' painter order, as a unit
+  // standing at its point of the floor — render/vfx/system.js depthSorted)
   const ofx = new OfficialFx({
     P,
     renderer: app.renderer,
@@ -761,6 +764,8 @@ export async function createFieldView(host, options = {}) {
     heightAt,
     fieldRect: fx.ctx.fieldRect,
     rate: () => ctx.timeScale(),
+    depthLayer: layers.units,
+    depthKey: (x, y) => unitDepthKey(cam, x, y, 0),
     tick: () => (Number.isFinite(interp.renderT) ? Math.round(interp.renderT * 30) : null),
   });
   if (settings.gpuParticles === false) ofx.gpuParticles = false;   // (fork, dev) every particle built on the CPU, for comparisons
@@ -777,10 +782,41 @@ export async function createFieldView(host, options = {}) {
     },
     // the unit's data record (its skill: render/vfx/skills.js resolves the official skill and its plan from it)
     record: (info) => (info ? ctx.lookupDef(info) : null),
+    // (fork) the Steam Knight slice: every blow of his plays his mode's combat rows (the laser on his weapon)
+    alwaysCombat: (v) => v?.info?.defId === 'enemy_1533_stmkgt',
     // a battle view by id (the skill effects a kit fx stands for may land on its target)
     view: (id) => views.get(id) || null,
   });
   ctx.ofx = ofx;
+  // (fork) the Steam Knight slice's pile bunker look (render/steamKnightFx.js, dev sandbox): its official files load on demand
+  const skFx = createSteamKnightFx({
+    fx, ofx, wiring, views, audio: () => (seeking ? null : ctx.audio), shake: (amp, dur) => { if (!seeking) skCameraShake(amp, dur); },
+    preload: (keys) => { if (ofx.active) ofx.lib.preload(keys, { half: ofx.lite }).then(() => ofx.warm?.(keys), () => {}); },
+  });
+  // (fork) a short camera shake (the Steam Knight's impact and landing): the camera's target moves by a decaying random
+  // offset of `amp` tiles for `dur` s (render clock), taken back off at the end; a camera flight that replaces `cam`
+  // meanwhile simply drops it
+  const shakeState = { t: 0, dur: 0, amp: 0, ox: 0, oy: 0, cam: null };
+  let skModelHeld = false;   // (fork) the Steam Knight's model is held loaded (preloadSteamKnightFx)
+  function skCameraShake(amp, dur) {
+    const s = shakeState;
+    const left = s.t > 0 && s.dur > 0 ? s.amp * (s.t / s.dur) : 0;
+    if (!(amp > left) || !(dur > 0)) return;
+    s.amp = amp; s.dur = dur; s.t = dur;
+  }
+  function stepShake(dt) {
+    const s = shakeState;
+    if (s.cam && s.cam !== cam) { s.cam = null; s.ox = 0; s.oy = 0; }
+    let nx = 0, ny = 0;
+    if (s.t > 0) {
+      s.t = Math.max(0, s.t - dt);
+      const k = s.amp * (s.dur > 0 ? s.t / s.dur : 0);
+      nx = (Math.random() * 2 - 1) * k; ny = (Math.random() * 2 - 1) * k * 0.6;
+    }
+    if (nx === s.ox && ny === s.oy) return;
+    cam.tx += nx - s.ox; cam.ty += ny - s.oy; cam.update();
+    s.ox = nx; s.oy = ny; s.cam = cam;
+  }
   // (fork, enemy sound audit) an enemy skill's impact effect starting: that skill's official impact sound
   ofx.onSpawn = (k) => { if (!seeking) ctx.audio?.fxKey?.(k); };
   ofx.onProjectileHit = (pk, id) => { if (!seeking) ctx.audio?.projectileHit?.(pk, id); };   // (fork, 2026-12-13) audio.js projectileHit
@@ -1533,7 +1569,7 @@ export async function createFieldView(host, options = {}) {
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null; camShake.stop();
+    ofx.clear(); wiring.clear(); pluginFx.clear(); skFx.clear(); shakeState.t = 0; ofxPrevT = null; camShake.stop();
     prefetchSig = ''; prefetchAt = -Infinity;   // (fork) prefetchFx looks again at this prep's list
     meleePending.clear();
     notePending.clear();
@@ -2001,7 +2037,7 @@ export async function createFieldView(host, options = {}) {
     interp.reset();
     fx.clear();
     noteLayer.clear();
-    ofx.clear(); wiring.clear(); pluginFx.clear(); ofxPrevT = null; camShake.stop();
+    ofx.clear(); wiring.clear(); pluginFx.clear(); skFx.clear(); shakeState.t = 0; ofxPrevT = null; camShake.stop();
     meleePending.clear();
     notePending.clear();
     consumedIds.clear();
@@ -2190,7 +2226,10 @@ export async function createFieldView(host, options = {}) {
 
   // attack wind-ups: an 'atk' still queued in the buffer starts its Spine clip early enough for the strike frame to
   // land when the event is rendered (app/windup.js; the official cast effects play with the clip — vfx/wiring.js castStart)
-  const lookahead = createWindUpLookahead({ views, woundUp, castStart: (v, tv, kind, o) => wiring.castStart(v, tv, kind, o),
+  const lookahead = createWindUpLookahead({ views, woundUp, castStart: (v, tv, kind, o) => {
+    if (v?.info?.defId === 'enemy_1533_stmkgt') skFx.swing();   // (fork) the Steam Knight's blade sound, at his cast start
+    return wiring.castStart(v, tv, kind, o);
+  },
     skip: isQuietNoteAttack, attackClip: (v, tv, kind, on) => wiring.attackClip(v, tv, kind, on),
     // (fork) a skill whose activation replaces the next attack (ReplacementSkill*): its clip may start before that attack
     skillNext: (v) => !v.isEnemy && /^ReplacementSkill/.test(wiring.skills?.of(v)?.plan?.rootClass || ''),
@@ -2351,11 +2390,12 @@ export async function createFieldView(host, options = {}) {
         // 推拉: a push / pull (battle/displacement.js) moves the enemy inside one call; its `displace` fx carries the
         // destination ['fx', 'displace', x, y, { id }] and the view slides there (UnitView.slideTo, PR #380) — normally
         // started already by syncBattle's look-ahead, which this repeats harmlessly
+        if (e[1] === 'steamKnight') skFx.play(Number(e[2]), Number(e[3]), e[4]);
         if (e[1] === 'displace') {
           const d = e[4] && typeof e[4] === 'object' ? e[4] : null;
           const v = d && d.id != null ? views.get(d.id) : null;
           if (v && v.slideTo) v.slideTo(Number(e[2]), Number(e[3]), {
-            ...(Number(d.dur) > 0 ? { dur: Number(d.dur) } : {}), keepFacing: d.keepFacing === true,
+            ...(Number(d.dur) > 0 ? { dur: Number(d.dur) } : {}), keepFacing: d.keepFacing === true, corpse: d.corpse === true,
           });
         }
         // (fork) a kit's landing start / take-off for the body's 起飞 height (UnitView.liftLand: 予愿安洁莉娜's 'aglna2Landing'
@@ -2431,7 +2471,7 @@ export async function createFieldView(host, options = {}) {
     const v = extra && extra.id != null ? views.get(extra.id) : null;
     // `dur`: the push / pull's 失衡 time in game seconds (battle/displacement.js) — the slide's length
     if (v && v.slideTo) v.slideTo(Number(e[2]), Number(e[3]), {
-      at: slideAt, ...(Number(extra.dur) > 0 ? { dur: Number(extra.dur) } : {}), keepFacing: extra.keepFacing === true,
+      at: slideAt, ...(Number(extra.dur) > 0 ? { dur: Number(extra.dur) } : {}), keepFacing: extra.keepFacing === true, corpse: extra.corpse === true,
     });
   }
   let renderT0Battle = null;   // game time of the first rendered battle frame (spawn puffs skip the initial wave)
@@ -2610,6 +2650,7 @@ export async function createFieldView(host, options = {}) {
     const dt = Number.isFinite(playbackT) ? Math.max(0, playbackT - (frame.playbackT ?? playbackT)) : Math.min(0.1, Math.max(0, dtRaw));
     frame.playbackT = playbackT;
     let udt = dt;   // the units' / effects' frame time ((fork) frozen: the game time a step added, set below)
+    let skDt = udt;   // (fork) the Steam Knight's shells and missiles: the battle clock in a battle (set below)
     const workRaw = Math.max(0, dtRaw * 1000 - sampledMs);   // (fork) this frame without the last frame's sampling
     sampledMs = 0;   // set again by this frame's stepClipBounds (a frame that skips it subtracts nothing next time)
     if (dtRaw < 0.25) { frameMs = frameMs * 0.9 + dtRaw * 1000 * 0.1; workMs = workMs * 0.9 + workRaw * 0.1; }
@@ -2623,7 +2664,13 @@ export async function createFieldView(host, options = {}) {
       // before the board, the models and the effects are placed with the camera — all of them move together
       if (shakeOn) { if (shakeOn.cam === cam && shakeOn.version === cam.version) moveCamera(cam, shakeOn.o, -1); shakeOn = null; }
       const flying = !!camTo;
-      if (!seekSkipDraw) stepCamera(now);
+      if (!seekSkipDraw) {
+        stepCamera(now);
+        // (fork) the shake moves the camera before anything is placed with it: stepped after the units (as it was), the
+        // board and the models used the frame's old camera and the official effects, drawn later, the new one — every
+        // effect on a body came loose by the shake's step while it shook (the user, 2026-11-27)
+        stepShake(dt);
+      }
       // a drag under a still pointer follows a camera flight — the shop-collapsed zoom of a deploy (GitHub #602) starts
       // as the piece is picked up: the target tile and the dragged piece are judged again at the pointer
       if (flying && mode === 'prep' && drag.dragging) drag.refresh();
@@ -2664,6 +2711,9 @@ export async function createFieldView(host, options = {}) {
           // the units' frame time × animRate (interp.rate) = exactly the effects' gdt; the floor only guards a zero rate (a
           // 0.25 floor made a step at 0.1× move the clips 0.4 of the step)
           if (frozen || (oneClock && !presentation.ended)) udt = gdt / Math.max(0.01, interp.rate || 1);
+          // their flights are timed in the sim's game seconds (fall, beat): on the real clock they came down ten times
+          // early at 0.1× and late at 2× / 4×, and a speed switch mid-flight threw them off their blasts
+          skDt = gdt;
           pluginFx.update(gdt);
           if (!presentation.ended) { pluginFx.sync(views.values()); wiring.sync(views.values()); }
           // [ASSUMED] Bound long-lived one-shots to two presentation seconds after completion.
@@ -2713,8 +2763,11 @@ export async function createFieldView(host, options = {}) {
         }
         if (v.remove) { dropView(key); if (mode === 'battle') gone.add(key); }
       }
+      // (fork) the Steam Knight's pile bunker arm against the enemies at his sides, now that every view has its key
+      if (mode === 'battle' && ctx.skFront) steamKnightArmSort(ctx.skFront.v, views.values());
       if (!penHidden) for (const v of penViews.values()) v.update(udt, cam, clock);
       if (leader && !leaderHidden) leader.view.update(udt, cam, clock);
+      skFx.frame(skDt);
       // (fork) the official effects step once the frame's models are posed: an effect on a bone or a mount point
       // (FollowMountPoint, a held loop, a shot leaving the muzzle) is placed where the model draws that bone in this
       // frame. Stepped before the units (as it was), it read the bones of the frame before and trailed a fast-moving
@@ -2725,6 +2778,7 @@ export async function createFieldView(host, options = {}) {
         if (opts.playbackTime) advanceEffectClock(ofx, ofxStep); else ofx.update(ofxStep);
         ofxStep = null;
       }
+      ofx.refollow();   // (fork) the effects on a unit's body, now that the models are posed
       if (!seekSkipDraw) tiles.update(dt);
       fx.update(udt);
       const sh = fx.worldShakeOffset();
@@ -4579,6 +4633,8 @@ export async function createFieldView(host, options = {}) {
         noteLayer.clear();
         ofx.clear();
         pluginFx.clear();
+        skFx.clear();
+        shakeState.t = 0; shakeState.ox = 0; shakeState.oy = 0; shakeState.cam = null;
         wiring.clear();
         camShake.stop();
       }
@@ -4803,6 +4859,16 @@ export async function createFieldView(host, options = {}) {
         || document.elementFromPoint(clientX, clientY) !== canvas) return null;
       const p = canvasPoint({ clientX, clientY });
       return pieceAt(p.x, p.y)?.uid ?? null;
+    },
+    /** (fork) Load the Steam Knight slice's official effect files ahead of the battle (dev sandbox). */
+    preloadSteamKnightFx() {
+      skFx.ensure();
+      // (fork) his Spine model too, held for the page's life: loaded at battle start it arrived after his 1.5 s landing
+      // clip (the user, 2026-11-24: "he should start with the landing")
+      if (!skModelHeld && assets?.spineEntry && assets.spine) {
+        const entry = assets.spineEntry('enemy_1533_stmkgt', { back: false });
+        if (entry) { skModelHeld = true; assets.spine.acquire(entry).catch?.(() => { skModelHeld = false; }); }
+      }
     },
     pieceScreenRect(uid) {
       let v = views.get('p:' + uid);

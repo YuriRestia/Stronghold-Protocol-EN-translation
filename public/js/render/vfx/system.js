@@ -76,6 +76,17 @@ export function unityViewProj(cam, W, H, near, far, out = mat4()) {
 }
 const _vpb = mat4();
 
+const noTest = new WeakMap();
+/**
+ * (fork) A material without its depth test against the board, for an effect spawned with `onBody`: one that lies on its
+ * unit's own drawn body, which the board never hides (the Steam Knight's pile swings back over the raised tiles).
+ */
+function untested(mat) {
+  let m = noTest.get(mat);
+  if (!m) noTest.set(mat, m = { ...mat, state: { ...mat.state, zTest: null } });
+  return m;
+}
+
 /**
  * 5-face (top + 4 sides) board-space triangles for live opaque device boxes (crates) in the OfficialFx depth pre-pass.
  * Opaque dynamic devices render on the 3D board canvas below Pixi, so adding their volumes lets ZTest LessEqual effects
@@ -458,7 +469,9 @@ function computeEntryPickRect(e, fd, cam, lib) {
 export class OfficialFx {
   /**
    * @param {{ P: any, renderer: any, assets?: any, cam: () => any, heightAt?: (r: number, c: number) => number,
-   *           fieldRect?: () => any, lib?: FxLibrary, tier?: string, rate?: () => number }} ctx
+   *           fieldRect?: () => any, lib?: FxLibrary, tier?: string, rate?: () => number,
+   *           depthLayer?: any, depthKey?: (x: number, y: number) => number }} ctx
+   * `depthLayer`, `depthKey` (fork): the units' sorted layer and a field point's depth key in it (depthSorted)
    * `rate`: the battle speed (the client's Time.timeScale, 2 at 2×): an effect's playback-speed cap counts in real time
    * (Effect.setPlayback)
    */
@@ -485,6 +498,11 @@ export class OfficialFx {
     this.fd = new FrameData();
     this.items = { ground: [], over: [] };
     this.unitBack = new Map(); // owner view → { container, items }: depth-sorted with that owner, not below high ground
+    // (fork) standing pieces drawn in the units' painter order (an entry's `depthAt`, render/vfx/effect.js): depth key →
+    // { container (a child of ctx.depthLayer, the units' sorted layer, its zIndex the key), items, frame (last used) }.
+    // ctx.depthKey(x, y) → the zIndex a unit standing at that field point has. Without both, such a piece is drawn
+    // over the units (the effect viewer).
+    this.depthSorted = new Map();
     this.needDepth = false;
     this.particles = 0;
     this.dropped = 0;
@@ -647,6 +665,17 @@ export class OfficialFx {
   }
 
   /** Advance every effect by dt battle seconds. */
+  /**
+   * (fork) Place the `onBody` effects again, once the frame's models are posed (render/app.js): update() runs before
+   * them, so an effect on a fast-moving bone was drawn where that bone was a frame ago.
+   */
+  refollow() {
+    for (const fx of this.effects) {
+      if (!fx.onBody || !fx.track || fx.done) continue;
+      try { fx.track(fx); fx.reframe(); } catch { /* the owner went away: the effect stays where it was */ }
+    }
+  }
+
   update(dt) {
     const d = dt > 0 ? Math.min(dt, 0.25) : 0;
     this.time += d;
@@ -677,6 +706,10 @@ export class OfficialFx {
         if (!bucket.container.destroyed) bucket.container.destroy();
         this.unitBack.delete(owner);
       }
+    }
+    // (fork) a depth nothing was drawn at for a few frames: its container goes
+    for (const [z, bucket] of this.depthSorted) {
+      if (this.frameNo - bucket.frame > 3) { if (!bucket.container.destroyed) bucket.container.destroy(); this.depthSorted.delete(z); }
     }
     this.particles = parts;
     this._pauseOthers();
@@ -799,6 +832,8 @@ export class OfficialFx {
     this.pending.length = 0;
     for (const bucket of this.unitBack.values()) if (!bucket.container.destroyed) bucket.container.destroy();
     this.unitBack.clear();
+    for (const bucket of this.depthSorted.values()) if (!bucket.container.destroyed) bucket.container.destroy();
+    this.depthSorted.clear();
     this.items.ground.length = 0;
     this.items.over.length = 0;
     this.pickItems.length = 0;
@@ -819,6 +854,30 @@ export class OfficialFx {
       owner.root.addChildAt(container, 0);
       this.unitBack.set(owner, bucket);
     }
+    return bucket.items;
+  }
+
+  /**
+   * (fork) The draw list of the units' painter order at a point of the floor ([x, y], Unity frame), or null without the
+   * units' layer and its depth key (ctx.depthLayer, ctx.depthKey). One container per depth key (rounded to a whole
+   * unit, 1/50 of a row), sorted into the layer at once: it is drawn in this same frame.
+   */
+  _depthBucket(at) {
+    const layer = this.ctx.depthLayer, keyOf = this.ctx.depthKey;
+    if (!layer?.addChild || layer.destroyed || typeof keyOf !== 'function') return null;
+    const z = Math.round(keyOf(at[0] + 10, at[1] + 9));
+    if (!Number.isFinite(z)) return null;
+    let bucket = this.depthSorted.get(z);
+    if (!bucket || bucket.container.destroyed) {
+      const container = new this.P.Container();
+      bucket = { container, items: [], frame: this.frameNo };
+      container.zIndex = z;
+      container._render = renderer => this.renderPass('unitBack', renderer, bucket.items);
+      layer.addChild(container);
+      layer.sortChildren?.();
+      this.depthSorted.set(z, bucket);
+    }
+    bucket.frame = this.frameNo;
     return bucket.items;
   }
 
@@ -867,16 +926,20 @@ export class OfficialFx {
     const g = this.items.ground, o = this.items.over;
     g.length = 0; o.length = 0;
     for (const bucket of this.unitBack.values()) bucket.items.length = 0;
+    for (const bucket of this.depthSorted.values()) bucket.items.length = 0;
     let seq = 0, depth = false;
     const sink = (e) => {
       e.seq = seq++;
+      if (e.effect.onBody && e.mat.state.zTest) e.mat = untested(e.mat);
+      if (e.effect.underMesh && e.part === 'mesh') e.ground = true;   // (fork) its flat meshes under the units (a thruster)
       if (e.mat.state.zTest) depth = true;
-      (e.unitBack ? this._unitBackground(e.effect.owner) || g : e.ground ? g : o).push(e);
+      ((e.depthAt && this._depthBucket(e.depthAt)) || (e.unitBack ? this._unitBackground(e.effect.owner) || g : e.ground ? g : o)).push(e);
     };
     for (const fx of this.effects) fx.gather(basis, sink);
     const unitBuckets = [...this.unitBack.values()].map(bucket => bucket.items);
-    const lists = [g, ...unitBuckets, o];
-    const passNames = ['ground', ...unitBuckets.map(() => 'unitBack'), 'over'];
+    const depthBuckets = [...this.depthSorted.values()].map(bucket => bucket.items);
+    const lists = [g, ...unitBuckets, ...depthBuckets, o];
+    const passNames = ['ground', ...unitBuckets.map(() => 'unitBack'), ...depthBuckets.map(() => 'depthSorted'), 'over'];
     for (const list of lists) list.sort(byUnityOrder);
     // geometry in draw order: neighbours of one material and kind become one draw (their ranges are contiguous)
     const frameNo = this.frameNo;
@@ -1048,11 +1111,16 @@ export class FxHandle {
       fx.ttl = def.isLoop ? LOOP_TTL : Number.isFinite(d) && d > 0 ? Math.min(ONE_SHOT_TTL * 2, d + def.delayToPlay + 0.5) : ONE_SHOT_TTL;
     }
     fx.data = this.opts.data ?? null;
+    fx.onBody = !!this.opts.onBody;
+    // (fork) a uniform scale on the root (default 1): an effect on a model drawn at another size than the official's
+    // (render/steamKnightFx.js: his pile's glow on a body 1/320 ÷ 0.0028 times the official)
+    fx.rootScale = this.opts.rootScale > 0 ? this.opts.rootScale : 1;
+    fx.underMesh = !!this.opts.underMesh;
     if (this.opts.onFinish) fx.onFinish = this.opts.onFinish;
     // a chained effect of the prefab itself (OnPlayEmitter) starts with the same placement and owner; a looping one
     // stops with it (OnFinishEmitter's start where it finished)
     this.children = [];
-    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner, meta: this.opts.meta || null };
+    const own = { track: this.opts.track, data: this.opts.data, loop: this.opts.loop, important: this.opts.important, owner: this.opts.owner, rootScale: this.opts.rootScale, meta: this.opts.meta || null };
     // (fork) an outfit prefab's emitter names its children by their plain keys; the client plays the owner's outfit
     // replacements of them (蕾缪安's Requiem Vesperis S1 loop: lemuen_skill_01_buff_02 → its _ambiencesynesthesia#7 twin)
     const twin = (k) => (s.remap && this.opts.owner != null ? s.remap(k, this.opts.owner) || k : k);
@@ -1092,6 +1160,8 @@ export class FxHandle {
     };
     this.effect = fx;
     // started late (a cast whose wind-up began past the clip's start): advanced to where it would be
+    // (fork) `clientDelay`: its `_delayToPlay` holds only its main particle system, as the client's (Effect.holdParticles)
+    if (this.opts.clientDelay) fx.holdParticles();
     // (fork) an ability's effect plays at its playback speed (an attack: its clip's speed, SpineActor.abilitySpeed)
     if (this.opts.speed > 0 && this.opts.speed !== 1) {
       const r = Number(s.ctx?.rate?.());
@@ -1100,6 +1170,9 @@ export class FxHandle {
     // (fork) a cast that began `lead` s before it was shown (an attack not wound up): its FxDelay counts from there (in
     // the effect's own time, which runs at its speed)
     if (this.opts.lead > 0) fx.delayLead = Math.min(2, this.opts.lead) * fx.speed;
+    // (fork) `delayShift`: its FxDelay nodes wait this many s longer (negative: shorter) — a twin prefab timed for
+    // another clip played on this one (render/vfx/wiring.js EMPIRE_DELAY)
+    if (Number.isFinite(this.opts.delayShift) && this.opts.delayShift) fx.delayLead -= this.opts.delayShift * fx.speed;
     if (this.opts.skip > 0) fx.update(Math.min(1, this.opts.skip));
     if (this.stopped) fx.stop(this.stopped);
     s._add(fx);
