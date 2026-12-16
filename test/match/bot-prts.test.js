@@ -30,6 +30,12 @@ import {
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
 import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import {
+  encodeLivePrtsFeatures,
+  evalPrtsNnue,
+  NNUE_FEATURE_DIM,
+  nnueUnitPrior,
+} from '../../server/match/botPrtsNnue.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 import { validateDiyPicks } from '../../shared/diy.js';
@@ -89,6 +95,7 @@ test('prts is registered in BOT_STRATEGIES, builtinBotStrategy, and passes Worke
   assert.ok(walked.has('botPrtsEngine.js'));
   assert.ok(walked.has('botPrtsItems.js'));
   assert.ok(walked.has('botPrtsPlacement.js'));
+  assert.ok(walked.has('botPrtsNnue.js'));
 });
 
 test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinct squads', () => {
@@ -418,6 +425,30 @@ test('prtsInvestorTradeLoop doubles acquireLayers under active investShip and ke
         assert.ok((ps.layers[coreBond] || 0) >= layersBefore, 'layers should not decrease');
         checkInvariants(h.m);
       }
+    }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and neutral on unknown units', () => {
+  assert.deepEqual(nnueUnitPrior('unknown_custom_unit'), { hcLift: 0, layerLift: 0, dpsShare: 0 });
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 57, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(8);
+    const ps = h.m.order[0];
+    const featsA = encodeLivePrtsFeatures(h.m, ps);
+    const featsB = encodeLivePrtsFeatures(h.m, ps);
+    assert.equal(featsA.length, NNUE_FEATURE_DIM);
+    assert.deepEqual(Array.from(featsA), Array.from(featsB));
+    for (const v of featsA) assert.equal(Number.isFinite(v), true);
+
+    const outA = evalPrtsNnue(featsA);
+    const outB = evalPrtsNnue(featsB);
+    assert.deepEqual(outA, outB);
+    for (const k of ['faLogit', 'hcUnlockLogit', 'hcWinLogit', 'logLayers', 'value']) {
+      assert.equal(Number.isFinite(outA[k]), true);
     }
   } finally {
     h.m.dispose();

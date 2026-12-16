@@ -24,6 +24,7 @@ import {
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
+import { nnueUnitPrior } from './botPrtsNnue.js';
 
 const COIN_CONSUMABLE_KEYS = new Set([
   'gain_coin_when_round_start',
@@ -552,11 +553,13 @@ function equipDoctorsProjection(m, ps) {
         const bFocus = focus && (gd.chess(b.id)?.bonds || []).includes(focus) ? 1 : 0;
         const aBoard = ps.find(a.uid)?.area === 'board' ? 1 : 0;
         const bBoard = ps.find(b.uid)?.area === 'board' ? 1 : 0;
-        return bDiy - aDiy
-          || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0)
-          || bFocus - aFocus
-          || bBoard - aBoard
-          || a.uid - b.uid;
+        const aPrior = nnueUnitPrior(gd.baseIdOf(a.id));
+        const bPrior = nnueUnitPrior(gd.baseIdOf(b.id));
+        const aScore = (gd.tierOf(a.id) || 0) * 10 + aDiy * 20 + aFocus * 6 + aBoard * 4
+          + aPrior.dpsShare * 25 + aPrior.hcLift * 20;
+        const bScore = (gd.tierOf(b.id) || 0) * 10 + bDiy * 20 + bFocus * 6 + bBoard * 4
+          + bPrior.dpsShare * 25 + bPrior.hcLift * 20;
+        return bScore - aScore || a.uid - b.uid;
       });
     if (candidates[0]) {
       tryAction(() => ps.equip(item.uid, candidates[0].uid));
@@ -589,7 +592,10 @@ function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true)) {
       const c = gd.chess(p.id);
       if (!c || isHealerRec(c) || c.attackKind === 'none') continue;
       if (itemForbidsDiy(rec) && chessIsDiy(c)) continue;
-      const v = (gd.isGolden(p.id) ? 500 : 0) + (c.diyFor ? 400 : 0) + effDps(model, rangeRec(ps, c));
+      const v = (gd.isGolden(p.id) ? 500 : 0)
+        + (c.diyFor ? 400 : 0)
+        + effDps(model, rangeRec(ps, c))
+        + nnueUnitPrior(gd.baseIdOf(p.id)).dpsShare * 180;
       if (v > bestVal) {
         bestVal = v;
         best = p;

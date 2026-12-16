@@ -149,6 +149,14 @@ export const PRTS_ENGINE = defineTactic({
     CORE_TOP_TIER: 38,
   }),
   at: {
+    takeOffers(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        prtsTakeOffers(m, ps);
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) {
@@ -163,28 +171,25 @@ export const PRTS_ENGINE = defineTactic({
         const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          for (let guard = 0; guard < 25; guard++) {
+          prtsTakeOffers(m, ps);
+          useImmediateConsumables(m, ps);
+          for (let guard = 0; guard < 2; guard++) {
+            if (freeSlot(ps.hand) < 0) break;
+            const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
+              && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
+            if (mergeIdx < 0 || !tryAction(() => ps.buy(mergeIdx))) break;
             prtsTakeOffers(m, ps);
-            useImmediateConsumables(m, ps);
-            const mergeIdx = freeSlot(ps.hand) >= 0 ? ps.shop.slots.findIndex((sl) => sl && !sl.sold
-              && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve) : -1;
-            if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) {
-              prtsTakeOffers(m, ps);
-              yield;
-              continue;
-            }
-            if (buyOneBossGearOrProjection(m, ps)) {
-              yield;
-              continue;
-            }
-            const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-            if (ps.funds >= cost + 2 + reserve && tryAction(() => ps.refresh())) {
-              yield;
-              continue;
-            }
-            break;
+            yield;
           }
-          return;
+          for (let guard = 0; guard < 2; guard++) {
+            if (ps.funds < reserve + 6 || !buyOneBossGearOrProjection(m, ps)) break;
+            yield;
+          }
+          for (let guard = 0; guard < 2; guard++) {
+            if (!buyPriorityMorphOrProjection(m, ps)) break;
+            yield;
+          }
+          return yield* ctx.next();
         }
 
         useImmediateConsumables(m, ps);

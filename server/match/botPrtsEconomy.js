@@ -44,6 +44,7 @@ import {
   shouldRunNaturalInfinite,
   topUncappedActiveBond,
 } from './botPrtsEngine.js';
+import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 
 const TIER_POWER = Object.freeze([0, 10, 13, 16, 20, 25, 31]);
 const HOVER_SET = new Set(HOVER_KEYS);
@@ -589,6 +590,7 @@ function prtsBuyScore(m, ps, id, ctx) {
   const second = ctx.second;
   const inFocus = !!focus && (rec.bonds || []).includes(focus);
   const econ = analyzeChessGarrisons(m, ps, rec, focus, second);
+  const prior = nnueUnitPrior(base);
 
   const focusCount = focus ? (ctx.owned.counts.get(focus) || 0) : 0;
   const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
@@ -599,6 +601,7 @@ function prtsBuyScore(m, ps, id, ctx) {
   );
 
   let s = TIER_POWER[Math.max(1, Math.min(6, rec.tier || 1))] * (rec.isGolden ? 1.8 : 0.75);
+  s += prior.hcLift * 36 + prior.layerLift * 18 + (m.round >= 10 ? prior.dpsShare * 28 : prior.dpsShare * 10);
   if (isDiy) {
     if (inFocus || canTakeOffDiy) s += (ownedCopies + 1 >= need || rec.isGolden) ? 28 : 20;
     else s -= 10;
@@ -715,6 +718,8 @@ export function prtsTakeOffers(m, ps) {
   for (let guard = 0; guard < 6 && ps.offers?.length; guard++) {
     const offer = ps.offers[0];
     const ctx = buildContext(m, ps, cachedModel);
+    const boardUnits = m.round >= 8 ? [...ps.board.values()].filter((p) => p?.kind === 'chess') : null;
+    const baseNnue = boardUnits ? nnueScoreBoard(m, ps, boardUnits).value : 0;
     let best = -1;
     let bestScore = -Infinity;
 
@@ -733,6 +738,27 @@ export function prtsTakeOffers(m, ps) {
         else sc = 10 + (gd.tierOf(slot.id) || 1) * 5;
       } else {
         sc = prtsBuyScore(m, ps, slot.id, ctx);
+        if (boardUnits && sc > -50) {
+          const virtualPiece = { id: slot.id, kind: 'chess', items: [] };
+          let trialUnits;
+          if (boardUnits.length < ps.deployCap) {
+            trialUnits = [...boardUnits, virtualPiece];
+          } else {
+            let minIdx = 0;
+            let minTier = Infinity;
+            for (let i = 0; i < boardUnits.length; i++) {
+              const t = (gd.tierOf(boardUnits[i].id) || 1) + (gd.isGolden(boardUnits[i].id) ? 10 : 0);
+              if (t < minTier) {
+                minTier = t;
+                minIdx = i;
+              }
+            }
+            trialUnits = boardUnits.slice();
+            trialUnits[minIdx] = virtualPiece;
+          }
+          const delta = (nnueScoreBoard(m, ps, trialUnits).value - baseNnue) * 12;
+          sc += Math.max(-10, Math.min(18, delta));
+        }
       }
       if (sc > bestScore) {
         bestScore = sc;
@@ -1309,8 +1335,10 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
     const initialLayers = aliveTeamLayers();
     if (initialLayers < hcTarget - 320 || initialLayers > hcTarget + 70) return false;
 
+    let hcRefreshes = 0;
     for (let step = 0; step < maxSteps; step++) {
-      if (aliveTeamLayers() > hcTarget + 60 || freeSlot(ps.hand) < 0) break;
+      const curLayers = aliveTeamLayers();
+      if (curLayers > hcTarget + 60 || freeSlot(ps.hand) < 0) break;
       prtsTakeOffers(m, ps);
       const idTagIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold && sl.kind === 'item'
         && sl.id === 'chess_item_1_04_e_a' && ps.priceOf(sl) <= ps.funds - reserve);
@@ -1345,7 +1373,15 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
           bestIdx = idx;
         }
       });
-      if (bestIdx < 0) break;
+      if (bestIdx < 0) {
+        const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+        if (curLayers >= hcTarget - 260 && hcRefreshes < 2
+          && ps.funds >= refreshCost + reserve + 4 && tryAction(() => ps.refresh())) {
+          hcRefreshes++;
+          continue;
+        }
+        break;
+      }
 
       const bought = ps.shop.slots[bestIdx];
       const base = gd.baseIdOf(bought.id);

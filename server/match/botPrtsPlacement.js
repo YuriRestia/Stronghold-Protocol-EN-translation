@@ -33,6 +33,7 @@ import {
   positionClass,
   tileKey,
 } from './board.js';
+import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
   isHealerRec,
@@ -588,10 +589,13 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
   const ranged = rangeRec(ps, rec);
   const healer = isHealerRec(rec);
   const dps = !healer && rec.attackKind !== 'none' ? effDps(model, ranged) : 0;
+  const prior = nnueUnitPrior(gd.baseIdOf(piece.id));
   let score = dps
     + (gd.isGolden(piece.id) ? 350 : 0)
     + (gd.tierOf(piece.id) || 1) * 40
-    + (piece.items || []).length * 55;
+    + (piece.items || []).length * 55
+    + prior.dpsShare * 480
+    + prior.hcLift * 120;
   if (healer) score -= 180;
   else if (rec.attackKind === 'none') score -= 120;
   if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 160;
@@ -647,7 +651,7 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
 
   const baseSig = chosen.map((p) => p.uid).sort((a, b) => a - b).join(',');
   const seen = new Set([baseSig]);
-  const out = [];
+  const rankedAlts = [];
   for (const set of candidateSets) {
     const sig = set.map((p) => p.uid).sort((a, b) => a - b).join(',');
     if (seen.has(sig)) continue;
@@ -656,14 +660,19 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
     const outs = chosen.filter((p) => !inNew.has(p.uid));
     const ins = set.filter((p) => !inChosen.has(p.uid));
     if (!ins.length || outs.length < ins.length) continue;
-    out.push({
-      set,
-      ins,
-      swaps: outs.slice(0, ins.length).map((o, i) => [o.uid, ins[i].uid]),
+    const avgUnit = set.reduce((acc, p) => acc + hiddenBossUnitScore(m, ps, p, model, topCore), 0) / set.length;
+    const nnueHc = nnueScoreBoard(m, ps, set).hcWinLogit;
+    rankedAlts.push({
+      rank: avgUnit + nnueHc * 250,
+      alt: {
+        set,
+        ins,
+        swaps: outs.slice(0, ins.length).map((o, i) => [o.uid, ins[i].uid]),
+      },
     });
-    if (out.length >= 2) break;
   }
-  return out;
+  rankedAlts.sort((a, b) => b.rank - a.rank);
+  return rankedAlts.slice(0, 2).map((entry) => entry.alt);
 }
 
 /**
