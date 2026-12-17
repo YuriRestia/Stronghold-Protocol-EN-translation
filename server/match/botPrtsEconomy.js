@@ -309,7 +309,7 @@ function unitStandAloneScore(m, ps, piece, ctx) {
       || (ctx.second && (rec.bonds || []).includes(ctx.second))
       || (rec.bonds || []).some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
     if (isBoss) {
-      v += rec.isGolden ? 38 : 22;
+      v += rec.isGolden ? 34 : 16;
     } else if (diyInBond) {
       v += rec.isGolden ? 24 : 10;
     }

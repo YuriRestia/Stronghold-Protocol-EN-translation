@@ -408,14 +408,7 @@ export const PRTS_PLACEMENT = defineTactic({
           && !hasTeamMedic(m, gd)
           && !!m.bossGroupOf?.(ps)?.wave
           && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-        const hasOwnedT6Diy = ps.allChess().some(
-          (p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6,
-        );
-        const isBossRound = !m.wave
-          && (m.round === gd.bossRound || m.round === gd.hiddenRound)
-          && !!m.bossGroupOf?.(ps)?.wave;
-        const isDiyBossRound = isBossRound && hasOwnedT6Diy && (!opts.final || m.botRehearsal > 0);
-        if (isHiddenBoss || isZeroTouchFinalAssault || isDiyBossRound) {
+        if (isHiddenBoss || isZeroTouchFinalAssault) {
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
         }
         const isNormalCoopSustain = !m.isSolo

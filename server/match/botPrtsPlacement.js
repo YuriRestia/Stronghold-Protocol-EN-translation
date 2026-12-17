@@ -673,16 +673,16 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
     + prior.hcLift * 120;
   if (rec.diyFor) {
     if (healer && isTeamSustainRec(rec) && rec.attackKind !== 'none') {
-      score += gd.isGolden(piece.id) ? 300 : 180;
+      score += gd.isGolden(piece.id) ? 120 : 60;
     } else if (!healer && rec.attackKind !== 'none') {
-      score += gd.isGolden(piece.id) ? 420 : 260;
+      score += gd.isGolden(piece.id) ? 140 : 80;
     }
   } else if (healer) {
     score -= hasTeamMedic(m, gd) ? 320 : 180;
   } else if (rec.attackKind === 'none') {
     score -= 200;
   }
-  if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 160;
+  if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 220;
   return score;
 }
 
@@ -739,6 +739,15 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
     candidateSets.push(swapSet);
   }
 
+  const baseHand = all.filter((p) => !inChosen.has(p.uid));
+  const baseBoard = new Map(chosen.map((p, i) => [String(i), p]));
+  const baseBonds = computeBonds(gd, {
+    board: baseBoard,
+    hand: baseHand,
+    layers: ps.layers,
+    bondCountBonus: ps.bondCountBonus,
+  });
+
   const baseSig = chosen.map((p) => p.uid).sort((a, b) => a - b).join(',');
   const seen = new Set([baseSig]);
   const rankedAlts = [];
@@ -752,8 +761,17 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
     if (!ins.length || outs.length < ins.length) continue;
     const avgUnit = set.reduce((acc, p) => acc + hiddenBossUnitScore(m, ps, p, model, topCore), 0) / set.length;
     const nnueHc = nnueScoreBoard(m, ps, set).hcWinLogit;
+    const nextBoard = new Map(set.map((p, i) => [String(i), p]));
+    const nextHand = all.filter((p) => !inNew.has(p.uid));
+    const nextBonds = computeBonds(gd, {
+      board: nextBoard,
+      hand: nextHand,
+      layers: ps.layers,
+      bondCountBonus: ps.bondCountBonus,
+    });
+    const bondDropPenalty = activeCoreBondSum(baseBonds, nextBonds, gd);
     rankedAlts.push({
-      rank: avgUnit + nnueHc * 250,
+      rank: avgUnit + nnueHc * 250 - bondDropPenalty,
       alt: {
         set,
         ins,

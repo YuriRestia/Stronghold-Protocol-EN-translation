@@ -1402,7 +1402,8 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
         'R13 surplus buffer allows L5->L6 for off-faction T6 DIY');
     }
 
-    // R14 Final Assault: full-board T1 field + benched T6 DIY routes through prtsHiddenCoreArrangeSteps on final:false (pre-equipItems).
+    // R14 Final Assault (1-Touch): keeps legacy's 30/32 R14 boss placement (delegates via ctx.next),
+    // while R15 Hidden Core routes to prtsHiddenCoreArrangeSteps with active core bond protection.
     for (const mate of h.m.order) mate.lp = 25;
     h.toPrep(h.m.gd.bossRound);
     const activeFocus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
@@ -1426,6 +1427,9 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
     ps.botStrategyState = { ...(ps.botStrategyState || {}), prts: { ...(ps.botStrategyState?.prts || {}), focus: activeFocus } };
     let legacyFallbackCalls = 0;
     const countNext = () => ({
+      [Symbol.iterator]() {
+        return this;
+      },
       next() {
         legacyFallbackCalls++;
         return { done: true, value: undefined };
@@ -1434,12 +1438,26 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
     runGen(PRTS_PLACEMENT.at.arrangeSteps({
       match: h.m,
       player: ps,
-      args: [{ final: false }],
+      args: [{ final: true }],
       next: countNext,
     }));
-    assert.equal(legacyFallbackCalls, 0, 'R14 DIY boss-swap must route through prtsHiddenCoreArrangeSteps instead of legacy arrangeSteps');
-    assert.ok([...ps.board.values()].some((p) => p?.uid === r14Diy.uid),
-      'R14 final:false arrangement must swap owned T6 DIY onto full board before equipItems');
+    assert.equal(legacyFallbackCalls, 1, 'R14 1-Touch must preserve legacy boss placement via ctx.next()');
+
+    // R15 Hidden Core: routes into prtsHiddenCoreArrangeSteps without calling ctx.next().
+    for (const mate of h.m.order) {
+      mate.bondCountBonus[activeFocus] = (mate.bondCountBonus[activeFocus] || 0) + 6;
+      mate.layers[activeFocus] = 500;
+      mate.lp = 25;
+      mate.recompute();
+    }
+    h.toPrep(h.m.gd.hiddenRound);
+    runGen(PRTS_PLACEMENT.at.arrangeSteps({
+      match: h.m,
+      player: ps,
+      args: [{ final: true }],
+      next: countNext,
+    }));
+    assert.equal(legacyFallbackCalls, 1, 'R15 Hidden Core must route through prtsHiddenCoreArrangeSteps');
 
     checkInvariants(h.m);
   } finally {
