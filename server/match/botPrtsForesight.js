@@ -260,9 +260,19 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const gd = gdOf(m, ps);
   if (ps.shop?.level !== 5 || ps.shop.level >= gd.maxShopLevel) return false;
   if (m.round < 8 || m.round >= gd.hiddenRound) return false;
+  const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
-  const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
+  // Match top-human R11-R13 L6 scaling curve when healthy and funds stay safely above reserve.
+  if (m.round >= 11 && m.round <= 13 && m.round < gd.bossRound && (ps.lp ?? 0) >= 12) {
+    const maxUpgrade = role === 'hyper'
+      ? (m.round >= 12 ? 8 : 6)
+      : (m.round >= 12 ? (m.round >= 13 ? 6 : 4) : -1);
+    if (upgradePrice <= maxUpgrade && ps.funds >= upgradePrice + 6 + reserve) {
+      return tryAction(() => ps.levelUp());
+    }
+  }
+
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;
 
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;

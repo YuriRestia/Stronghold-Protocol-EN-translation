@@ -14,7 +14,7 @@ import {
 import { mitigate } from '../sim/attack.js';
 import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { planOf } from './aiPlan.js';
-import { freeSlot } from './board.js';
+import { countFree, freeSlot } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { itemKey } from './gamedata.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
@@ -463,7 +463,41 @@ export function buyBestPrtsShopItem(m, ps, { takeOffers = null } = {}) {
 export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null } = {}) {
   if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const focus = st.focus ?? null;
+  const second = st.second ?? null;
+  const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const reserve = fundsReserveOf(m, ps);
+  const freeHandCount = countFree(ps.hand);
+
+  const hasMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
+    || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
+
+  const holdsBondItemFor = (bondId) => [...ps.hand, ...(ps.temp || [])].some(
+    (p) => p?.kind === 'item' && !gd.item(p.id)?.canGiveBond && gd.item(p.id)?.giveBondId === bondId
+  );
+
+  const hasEquippedBondItemFor = (bondId) => ps.allChess().some(
+    (c) => (c.items || []).some((it) => {
+      const r = gd.item(it.id);
+      return r && !r.canGiveBond && r.giveBondId === bondId;
+    })
+  );
+
+  const equippedCount = [...ps.board.values()].reduce(
+    (n, p) => n + (p?.kind === 'chess' ? (p.items || []).length : 0),
+    0
+  );
+  const equipCap = Math.max(6, Math.round(ps.board.size * 1.5));
+
+  const hasValidCombatCarrier = (rec) => [...ps.board.values()].some((p) => {
+    if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
+    const c = gd.chess(p.id);
+    if (!c || isHealerRec(c) || c.attackKind === 'none') return false;
+    if (itemForbidsDiy(rec) && chessIsDiy(c)) return false;
+    return !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
+  });
+
   let bestSlot = -1;
   let bestPriority = 0;
 
@@ -476,14 +510,39 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null } = {}) 
     if (price > ps.funds || ps.funds - price < reserve) return;
 
     const effKey = itemEffectKey(rec);
+    const tier = rec.tier || 1;
     let priority = 0;
+
     if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       priority = 100;
     } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
+      const minTier = m.round >= 11 ? 4 : 5;
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
-        && (gd.tierOf(p.id) || 1) >= 5
+        && (gd.tierOf(p.id) || 1) >= minTier
         && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
       if (hasCarrier) priority = 88;
+    } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 5 && m.round < gd.bossRound) {
+      const isFocusEmblem = rec.giveBondId === focus;
+      const isMorphTarget = hasMorph && (rec.giveBondId === second
+        || (!!gd.bond(rec.giveBondId)?.isCore && !!ps.bonds?.[rec.giveBondId]?.active));
+      if ((isFocusEmblem || isMorphTarget) && freeHandCount >= 2 && !holdsBondItemFor(rec.giveBondId)
+        && (hasMorph || ownEffect === 'band_damaztic' || focus === 'yanShip' || !hasEquippedBondItemFor(rec.giveBondId))
+        && ps.funds - price >= reserve + 4) {
+        priority = 84;
+      }
+    } else if (m.round >= 8 && ps.completesItemMerge?.(slot.id) && faItemMods(rec)
+      && ps.funds - price >= reserve + 2) {
+      const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess'
+        && hasFreeEquipSlot(m, ps, p, rec)
+        && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
+      if (hasCarrier) priority = 82;
+    } else if (m.round >= 9 && m.round < gd.bossRound && tier >= 3 && !rec.canGiveBond && !rec.giveBondId
+      && freeHandCount >= 2 && ps.funds - price >= reserve + 6) {
+      const mods = faItemMods(rec);
+      if (mods && (mods.atk > 0 || mods.aspd > 0 || mods.resPen > 0 || mods.weak)
+        && equippedCount < equipCap && hasValidCombatCarrier(rec)) {
+        priority = 72 + tier;
+      }
     }
 
     if (priority > bestPriority) {
@@ -626,7 +685,7 @@ function equipDoctorsProjection(m, ps) {
     const key = itemEffectKey(rec);
     if (key !== 'use_equip_upgrade_char' && key !== 'equip_round_start_upgrade_char') continue;
     const immediate = key === 'use_equip_upgrade_char';
-    const minTier = m.round >= gd.bossRound ? 1 : (immediate && m.round >= 12 ? 4 : 5);
+    const minTier = m.round >= gd.bossRound ? 1 : (m.round >= 11 ? 4 : 5);
     const forbidsDiy = itemForbidsDiy(rec);
     const candidates = [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]
       .filter((p) => {

@@ -35,7 +35,13 @@ import {
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
-import { buyNeededCoopHealer, equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import {
+  buyNeededCoopHealer,
+  buyPriorityMorphOrProjection,
+  equipPrtsItems,
+  prtsBossItemHunt,
+  useImmediateConsumables,
+} from '../../server/match/botPrtsItems.js';
 import {
   infectionTilesOf,
   optimizeLisaGainTrigger,
@@ -1127,6 +1133,105 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
       sameColPenalty: 1.8 * 0.005 * 150,
     }));
     assert.equal(spreadPlan.size, boardPieces.length);
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 8A foresightSmartLevelSix R11-R13 curve and buyPriorityMorphOrProjection midgame emblems/gear', () => {
+  const h = makeMatch({
+    modeId: 'ABYSS',
+    seed: 9207,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    botRehearsal: 0,
+    script: () => ({}),
+  });
+  try {
+    h.start();
+    const ps = h.m.order[0];
+    const focusId = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b));
+    const emblemId = Object.keys(DATA.items).find((id) => {
+      const rec = h.m.gd.item(id);
+      return rec && !rec.canGiveBond && rec.giveBondId === focusId && rec.itemType === 'EQUIP';
+    });
+    const combatGearId = Object.keys(DATA.items).find((id) => {
+      const rec = h.m.gd.item(id);
+      const mods = faItemMods(rec);
+      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP'
+        && !!mods && (mods.atk > 0 || mods.aspd > 0);
+    });
+    const dealer = [...h.m.pool.entries.keys()].find((id) => {
+      const rec = h.m.gd.chess(id);
+      return rec && !h.m.gd.isGolden(id) && rec.subProfessionId !== 'physician' && rec.attackKind !== 'none'
+        && !rec.diyFor;
+    });
+    assert.ok(focusId && emblemId && combatGearId && dealer);
+
+    // 1) buyPriorityMorphOrProjection buys focus Bond Emblem at R6+ only with 2+ free hand slots.
+    h.toPrep(6);
+    for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') ps.destroy(q.uid);
+      else if (q.kind === 'chess') ps.sell(q.uid);
+    }
+    ps.botStrategyState = { ...(ps.botStrategyState || {}), prts: { ...(ps.botStrategyState?.prts || {}), focus: focusId } };
+    const distinctIds = [...h.m.pool.entries.keys()].filter((id) => !h.m.gd.isGolden(id) && (h.m.pool.left(id) || 0) >= 1);
+    for (let i = 0; i < ps.hand.length - 1; i++) {
+      give(h.m, ps, distinctIds[i], 'hand');
+    }
+    ps.shop.slots.fill(null);
+    ps.shop.slots[0] = { id: emblemId, kind: 'item', basePrice: 3, sold: false };
+    ps.funds = 60;
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps), false, 'must keep 2+ free hand slots before buying midgame emblem');
+    ps.sell(ps.hand[0].uid);
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps), true, 'buys focus Bond Emblem with 2+ free hand slots');
+
+    // 2) buyPriorityMorphOrProjection buys T3+ combat gear at R10+ with valid carrier, respecting reserve + 6.
+    h.toPrep(10);
+    for (let i = 0; i < ps.hand.length; i++) {
+      if (ps.hand[i]) ps.sell(ps.hand[i].uid);
+    }
+    if (ps.deployCount >= ps.deployCap) {
+      const rm = [...ps.board.values()].find((p) => p?.kind === 'chess');
+      if (rm) ps.sell(rm.uid);
+    }
+    give(h.m, ps, dealer, 'board', legalTileFor(h.m, ps, dealer));
+    const gearPrice = h.m.gd.item(combatGearId).price || 3;
+    ps.shop.slots.fill(null);
+    ps.shop.slots[0] = { id: combatGearId, kind: 'item', basePrice: gearPrice, sold: false };
+    ps.funds = gearPrice + 5;
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps), false, 'must respect reserve + 6 buffer on T3+ gear');
+    ps.funds = gearPrice + 16;
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps), true, 'buys T3+ combat gear with carrier and healthy funds');
+
+    // 3) Low funds (< upgradePrice + 6) and low LP (< 12) block R12 human curve jump.
+    h.toPrep(12);
+    ps.shop.level = 5;
+    ps.shop.upgradePrice = 6;
+    ps.shop.freeRefreshes = 0;
+    ps.lp = 10;
+    ps.funds = 11;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false);
+
+    // 4) Anchor waits at R12 when upgradePrice > 4 (if no jackpot), while healthy hyper levels at R12 (upgradePrice <= 8).
+    ps.lp = 16;
+    ps.funds = 12;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false);
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true);
+    assert.equal(ps.shop.level, 6);
+
+    // 5) Anchor levels L5 -> L6 at R13 when upgradePrice <= 6 and funds stay safely above reserve + 6.
+    h.toPrep(13);
+    ps.shop.level = 5;
+    ps.shop.upgradePrice = 5;
+    ps.funds = 11;
+    ps.lp = 15;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), true);
+    assert.equal(ps.shop.level, 6);
+
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

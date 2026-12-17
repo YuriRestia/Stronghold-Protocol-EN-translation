@@ -258,6 +258,13 @@ export const PRTS_ENGINE = defineTactic({
         if (buyNeededCoopHealer(m, ps, { reserve })) {
           yield;
         }
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyPriorityMorphOrProjection(m, ps)) break;
+          yield;
+        }
+        if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          yield;
+        }
         if (useForesight && ps.funds >= reserve + 4) {
           yield* foresightSnipeSteps(m, ps, {
             reserve,
