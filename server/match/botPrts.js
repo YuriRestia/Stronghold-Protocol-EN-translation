@@ -79,7 +79,7 @@ export const PRTS_DIY_T6 = defineTactic({
   describe: 'PRTS per-seat 2-slot T6-only DIY carries (zero Shop-L5 dilution, free L5 merge rewards)',
   diyPicks: () => PRTS_DIY_T6_BY_SEAT[0],
   diyPicksForSeat: (_params, seat) => prtsDiyT6PicksForSeat(seat),
-  tunables: () => ({ DIY_PIECE_BONUS: 20 }),
+  tunables: () => ({ DIY_PIECE_BONUS: 10 }),
 });
 
 export const PRTS_DRAFT = defineTactic({
@@ -234,6 +234,35 @@ function protectZeroTouchSustain(m, ps) {
   return best;
 }
 
+/**
+ * Protects owned T6 DIY carries from R9-R13 bench/hand pruning via `_advisorBought.uids`
+ * without adding them to `plan.keep` (which would force normal-round deployment over stackers).
+ */
+export function protectPrtsBenchDiy(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return 0;
+  const gd = gdOf(m, ps);
+  if (m.round < 9 || m.round >= gd.bossRound) return 0;
+  const diyT6 = ps.allChess().filter(
+    (p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6,
+  );
+  if (!diyT6.length) return 0;
+  const own = ps._botSelf?.round === m.round ? ps._botSelf : null;
+  if (!own) {
+    ps._botSelf = { round: m.round, plan: Object.freeze({}) };
+  }
+  if (ps._advisorBought?.round !== m.round) {
+    ps._advisorBought = { round: m.round, uids: new Set(), refreshStart: ps.stats?.refreshes ?? 0 };
+  }
+  let added = 0;
+  for (const p of diyT6.slice(0, 2)) {
+    if (!ps._advisorBought.uids.has(p.uid)) {
+      ps._advisorBought.uids.add(p.uid);
+      added++;
+    }
+  }
+  return added;
+}
+
 export const PRTS_ENGINE = defineTactic({
   id: 'prts-engine',
   describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, role stance, and foresight',
@@ -256,6 +285,7 @@ export const PRTS_ENGINE = defineTactic({
         syncPrtsState(m, ps, { stance, foresight: useForesight });
         useImmediateConsumables(m, ps);
         protectZeroTouchSustain(m, ps);
+        protectPrtsBenchDiy(m, ps);
       }
       return ctx.next(...ctx.args);
     },
@@ -284,6 +314,7 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         protectZeroTouchSustain(m, ps);
+        protectPrtsBenchDiy(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
@@ -306,6 +337,7 @@ export const PRTS_ENGINE = defineTactic({
           protectZeroTouchSustain(m, ps);
           yield;
         }
+        protectPrtsBenchDiy(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
@@ -376,7 +408,14 @@ export const PRTS_PLACEMENT = defineTactic({
           && !hasTeamMedic(m, gd)
           && !!m.bossGroupOf?.(ps)?.wave
           && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-        if (isHiddenBoss || isZeroTouchFinalAssault) {
+        const hasOwnedT6Diy = ps.allChess().some(
+          (p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6,
+        );
+        const isBossRound = !m.wave
+          && (m.round === gd.bossRound || m.round === gd.hiddenRound)
+          && !!m.bossGroupOf?.(ps)?.wave;
+        const isDiyBossRound = isBossRound && hasOwnedT6Diy && (!opts.final || m.botRehearsal > 0);
+        if (isHiddenBoss || isZeroTouchFinalAssault || isDiyBossRound) {
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
         }
         const isNormalCoopSustain = !m.isSolo

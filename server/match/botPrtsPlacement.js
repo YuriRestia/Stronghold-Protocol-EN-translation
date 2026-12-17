@@ -671,8 +671,17 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
     + (piece.items || []).length * 55
     + prior.dpsShare * 480
     + prior.hcLift * 120;
-  if (healer) score -= hasTeamMedic(m, gd) ? 320 : 180;
-  else if (rec.attackKind === 'none') score -= 200;
+  if (rec.diyFor) {
+    if (healer && isTeamSustainRec(rec) && rec.attackKind !== 'none') {
+      score += gd.isGolden(piece.id) ? 300 : 180;
+    } else if (!healer && rec.attackKind !== 'none') {
+      score += gd.isGolden(piece.id) ? 420 : 260;
+    }
+  } else if (healer) {
+    score -= hasTeamMedic(m, gd) ? 320 : 180;
+  } else if (rec.attackKind === 'none') {
+    score -= 200;
+  }
   if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 160;
   return score;
 }
@@ -687,7 +696,8 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
   const benchPool = all.filter((p) => {
     if (inChosen.has(p.uid)) return false;
     const rec = gd.chess(p.id);
-    if (!rec || isHealerRec(rec) || rec.attackKind === 'none') return false;
+    if (!rec || rec.attackKind === 'none') return false;
+    if (isHealerRec(rec) && !rec.diyFor) return false;
     return (gd.tierOf(p.id) || 1) >= 3 || gd.isGolden(p.id);
   });
   if (!benchPool.length) return [];
@@ -948,7 +958,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     }
   }
 
-  const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
+  const dpsAlts = final ? buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true)) : [];
   for (const alt of dpsAlts) {
     const altLineup = new Set(alt.set.map((p) => p.uid));
     const altMain = yield* planLayoutSteps(m, ps, alt.set, bodyParams);

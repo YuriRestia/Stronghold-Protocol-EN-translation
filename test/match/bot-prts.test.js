@@ -8,8 +8,19 @@ import { BOT_STRATEGIES } from '../../server/match/botStrategies.js';
 import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
-import { faItemMods } from '../../server/match/bot.js';
-import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_DIY_T6, PRTS_ENGINE, PRTS_SELL_SINGLES } from '../../server/match/botPrts.js';
+import { faItemMods, LAYOUT_PARAMS, sellJunk } from '../../server/match/bot.js';
+import { planProtected } from '../../server/match/aiEconomy.js';
+import { planUnitWeight } from '../../server/match/aiPlan.js';
+import {
+  PRTS_BOT,
+  PRTS_DIY,
+  PRTS_DIY_T5,
+  PRTS_DIY_T6,
+  PRTS_ENGINE,
+  PRTS_PLACEMENT,
+  PRTS_SELL_SINGLES,
+  protectPrtsBenchDiy,
+} from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
   hasTeamMedic,
@@ -51,7 +62,6 @@ import {
   prtsNormalSustainArrangeSteps,
   prtsPlanLayoutSteps,
 } from '../../server/match/botPrtsPlacement.js';
-import { LAYOUT_PARAMS } from '../../server/match/bot.js';
 import {
   foresightSmartLevelSix,
   foresightSnipeSteps,
@@ -1298,6 +1308,138 @@ test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, 
     ps.lp = 14;
     assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'non-jackpot R12 L6 skips without affordable step-1 hit');
     assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'anchor waits for confirmed foresight jackpot');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy weight, foresight L6 blocks off-faction DIY greed, and R14 DIY boss-swap deploys on final:false', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 9301,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    botRehearsal: 1,
+    script: (b) => (b.kind === 'boss' || b.kind === 'hidden' ? { bossDps: 1e9 } : {}),
+  });
+  try {
+    h.start();
+    const ps = h.m.order[0];
+    // Seat 0 in PRTS_DIY_T6 carries chess_char_6_diy1_a (oxi, emptyShip) and chess_char_6_diy2_a (chen3, yanShip).
+    h.toPrep(10);
+    for (const q of [...ps.board.values(), ...ps.hand]) {
+      if (q?.kind === 'chess') ps.sell(q.uid);
+    }
+    ps.hand.fill(null);
+    ps.temp.fill(null);
+
+    const benchDiy = give(h.m, ps, 'chess_char_6_diy1_a', 'hand');
+    assert.ok(benchDiy);
+    ps._botSelf = null;
+    ps._advisorBought = null;
+    assert.equal(protectPrtsBenchDiy(h.m, ps), 1, 'protectPrtsBenchDiy marks owned T6 DIY during R9-R13');
+    assert.equal(planProtected(h.m, ps, benchDiy), true, 'planProtected protects marked T6 DIY from sellJunk/shed');
+    assert.equal(planUnitWeight(h.m, ps, benchDiy.id), 0, 'T6 DIY must NOT receive plan.keep +18 deploy bias');
+    sellJunk(h.m, ps);
+    assert.ok(ps.find(benchDiy.uid), 'legacy sellJunk must keep _advisorBought-protected T6 DIY on bench');
+
+    // Foresight L6: off-faction emptyShip T6 DIY alone on R11 must NOT trigger L6; merge or R13 +4g surplus DOES trigger.
+    h.toPrep(11);
+    for (const q of [...ps.board.values(), ...ps.hand]) {
+      if (q?.kind === 'chess') ps.sell(q.uid);
+    }
+    ps.hand.fill(null);
+    ps.temp.fill(null);
+    ps.shop.level = 5;
+    ps.shop.upgradePrice = 10;
+    ps.shop.freeRefreshes = 0;
+    ps.lp = 25;
+    const isOffDiyT6 = (s) => s && s.kind === 'chess' && s.id === 'chess_char_6_diy1_a';
+    const isPriority = (s) => {
+      if (!s) return true;
+      if (s.kind === 'item') {
+        const it = h.m.gd.item(s.id);
+        return !!(it?.canGiveBond || it?.buffs?.[0]?.key === 'equip_round_start_upgrade_char'
+          || it?.buffs?.[0]?.key === 'use_equip_upgrade_char');
+      }
+      if (s.kind === 'chess') {
+        const c = ps.gd.chess(s.id);
+        return (c?.tier || 1) >= 6 && (!!c?.diyFor || (c?.bonds || []).some((b) => b === ps.botStrategyState?.prts?.focus));
+      }
+      return false;
+    };
+    let futureL6 = peekFutureShops(h.m, ps, 2, { level: 6 });
+    for (let guard = 0; guard < 120; guard++) {
+      const s0 = futureL6[0]?.slots || [];
+      if (s0.some(isOffDiyT6) && !s0.some((s) => !isOffDiyT6(s) && isPriority(s))) break;
+      ps.shop.freeRefreshes = 1;
+      ps.refresh();
+      futureL6 = peekFutureShops(h.m, ps, 2, { level: 6 });
+    }
+    if (futureL6[0]?.slots?.some(isOffDiyT6) && !futureL6[0].slots.some((s) => !isOffDiyT6(s) && isPriority(s))) {
+      ps.shop.freeRefreshes = 1;
+      ps.funds = 17; // 10g upgrade + 5g DIY copy, wrong round (R11) and < +4g surplus
+      assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false,
+        'R11 un-merged 1-copy off-faction T6 DIY must not trigger 10g L5->L6 upgrade');
+      const d1 = give(h.m, ps, 'chess_char_6_diy1_a', 'hand');
+      const d2 = give(h.m, ps, 'chess_char_6_diy1_a', 'hand');
+      assert.ok(d1 && d2 && ps.completesChessMerge('chess_char_6_diy1_a'));
+      assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true,
+        'confirmed 3rd-copy T6 DIY merge triggers foresightSmartLevelSix');
+      ps.sell(d1.uid);
+      ps.sell(d2.uid);
+      ps.shop.level = 5;
+      ps.shop.upgradePrice = 9;
+      ps.shop.freeRefreshes = 1;
+      h.toPrep(13);
+      ps.shop.freeRefreshes = 1;
+      ps.funds = 9 + 5 + 4; // R13 surplus +4g buffer above upgrade + price
+      assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true,
+        'R13 surplus buffer allows L5->L6 for off-faction T6 DIY');
+    }
+
+    // R14 Final Assault: full-board T1 field + benched T6 DIY routes through prtsHiddenCoreArrangeSteps on final:false (pre-equipItems).
+    for (const mate of h.m.order) mate.lp = 25;
+    h.toPrep(h.m.gd.bossRound);
+    const activeFocus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b)) || 'yanShip';
+    for (const q of [...ps.board.values(), ...ps.hand]) {
+      if (q?.kind === 'chess') ps.sell(q.uid);
+    }
+    ps.hand.fill(null);
+    ps.temp.fill(null);
+    const fillerPool = [...h.m.pool.entries.keys()].filter((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) === 1 && !c.diyFor;
+    });
+    const r14Diy = give(h.m, ps, 'chess_char_6_diy1_a', 'hand');
+    assert.ok(r14Diy && fillerPool.length >= ps.deployCap);
+    for (let i = 0; i < ps.deployCap; i++) {
+      const id = fillerPool[i];
+      const tile = legalTileFor(h.m, ps, id);
+      if (tile) give(h.m, ps, id, 'board', tile);
+    }
+    ps.botStrategyState = { ...(ps.botStrategyState || {}), prts: { ...(ps.botStrategyState?.prts || {}), focus: activeFocus } };
+    let legacyFallbackCalls = 0;
+    const countNext = () => ({
+      next() {
+        legacyFallbackCalls++;
+        return { done: true, value: undefined };
+      },
+    });
+    runGen(PRTS_PLACEMENT.at.arrangeSteps({
+      match: h.m,
+      player: ps,
+      args: [{ final: false }],
+      next: countNext,
+    }));
+    assert.equal(legacyFallbackCalls, 0, 'R14 DIY boss-swap must route through prtsHiddenCoreArrangeSteps instead of legacy arrangeSteps');
+    assert.ok([...ps.board.values()].some((p) => p?.uid === r14Diy.uid),
+      'R14 final:false arrangement must swap owned T6 DIY onto full board before equipItems');
 
     checkInvariants(h.m);
   } finally {

@@ -285,13 +285,14 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
       if (slot.kind === 'chess') {
         const rec = gd.chess(slot.id);
         const tier = gd.tierOf(slot.id) || 1;
-        const isDiyT6 = !!rec?.diyFor && tier >= 6;
         const isFocusOrCore = (rec?.bonds || []).some((b) => b === focus || (gd.bond(b)?.isCore && ps.bonds?.[b]?.active));
         const isFocusOrCoreT6 = tier >= 6 && isFocusOrCore;
         const isHyperTier5Spike = allowTier5Spike && tier >= 5 && (isFocusOrCore || !!rec?.diyFor);
         const merges = !!ps.completesChessMerge?.(slot.id);
-        if (!isDiyT6 && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
         const price = ps.priceOf(slot);
+        const isDiyT6LateSurplus = !!rec?.diyFor && tier >= 6 && m.round >= 13
+          && ps.funds >= upgradePrice + refreshCost + price + 4 + reserve;
+        if (!isDiyT6LateSurplus && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
         if (upgradePrice + refreshCost + price + reserve <= ps.funds) {
           hasJackpot = true;
           break;

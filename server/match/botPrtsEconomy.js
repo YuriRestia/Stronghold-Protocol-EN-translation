@@ -304,7 +304,16 @@ function unitStandAloneScore(m, ps, piece, ctx) {
   const tier = Math.max(1, Math.min(6, rec.tier || 1));
   let v = TIER_POWER[tier] * (rec.isGolden ? 1.95 : 1);
 
-  if (rec.diyFor) v += rec.isGolden ? (isBoss ? 34 : 28) : (isBoss ? 16 : 8);
+  if (rec.diyFor) {
+    const diyInBond = (ctx.focus && (rec.bonds || []).includes(ctx.focus))
+      || (ctx.second && (rec.bonds || []).includes(ctx.second))
+      || (rec.bonds || []).some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
+    if (isBoss) {
+      v += rec.isGolden ? 38 : 22;
+    } else if (diyInBond) {
+      v += rec.isGolden ? 24 : 10;
+    }
+  }
 
   const ranged = rangeRec(ps, rec);
   if (!isHealerRec(rec) && rec.attackKind !== 'none') {
