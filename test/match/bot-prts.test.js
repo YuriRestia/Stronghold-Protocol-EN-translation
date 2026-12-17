@@ -31,6 +31,7 @@ import {
   maybeLevelEngineToSix,
   naturalInfiniteSteps,
   neededHandEngineBonds,
+  STOCKFISH_KEY_MULTIPLIERS,
 } from '../../server/match/botPrtsEngine.js';
 import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
 import {
@@ -365,7 +366,8 @@ test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hun
     });
     assert.ok(faItemId);
     const itemPrice = h.m.gd.item(faItemId).price || 2;
-    const countBoardItems = () => [...ps.board.values()].reduce((s, p) => s + (p?.items?.length || 0), 0);
+    const countBoardItems = () => [...ps.board.values()]
+      .reduce((s, p) => s + (p?.items || []).reduce((a, it) => a + (h.m.gd.isGolden(it.id) ? 2 : 1), 0), 0);
     const benchPreserveTarget = [...h.m.pool.entries.keys()].find((id) => {
       const c = h.m.gd.chess(id);
       return c && !c.isGolden && (c.tier || 1) === 4;
@@ -458,53 +460,81 @@ test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and
   }
 });
 
-test('prts Stage 5A designated Engine seat syncs investShip/visiShip plan, preserves PLAN_ITEMS, buys Swire2/Dusk, and levels to Shop L6', () => {
+test('prts Stage 5B synergy-gated engine adds investShip when 2+ owned, keeps Dusk, finishes 3-Investor, levels L6 at 3 elites, and respects profitOnly', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 63, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
-    h.toPrep(6);
+    h.toPrep(8);
     h.m.disabledBonds = [];
-    const engSeat = h.m.order.find((p) => isDesignatedEngineSeat(h.m, p)) || h.m.order[0];
-    const nonEng = h.m.order.find((p) => p !== engSeat && p.bandId !== 'band_amedic') || h.m.order[1];
-    nonEng.bandId = 'band_sarkazb';
-    engSeat.bandId = 'band_mlyss';
+    const engSeat = h.m.order[0];
+    const cleanSeat = h.m.order[1];
 
+    // Non-engine seat with <2 Investor members & no key multipliers stays untouched.
+    cleanSeat._botSelf = {
+      round: 8,
+      plan: Object.freeze({ bonds: Object.freeze([Object.freeze({ id: 'kjeragShip', priority: 5 })]) }),
+    };
+    syncPrtsState(h.m, cleanSeat);
+    assert.equal((cleanSeat._botSelf?.plan?.bonds || []).some((b) => b.id === 'investShip'), false);
+
+    // Seat with 2 Investor pieces + an available key multiplier receives investShip & plan.keep without losing PLAN_ITEMS.
+    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_3_04_a') > 0) {
+      give(h.m, engSeat, 'chess_char_3_04_a', 'hand');
+    }
+    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_2_19_a') > 0) {
+      give(h.m, engSeat, 'chess_char_2_19_a', 'hand');
+    }
+    const keyMultId = [...STOCKFISH_KEY_MULTIPLIERS].find((id) => h.m.pool.left(id) > 0);
+    if (keyMultId && engSeat.hand.some((x) => x == null)) {
+      give(h.m, engSeat, keyMultId, 'hand');
+    }
     engSeat._botSelf = {
-      round: 6,
+      round: 8,
       plan: Object.freeze({
         bonds: Object.freeze([Object.freeze({ id: 'yanShip', priority: 5 })]),
         items: Object.freeze({ buy: Object.freeze(['chess_item_2_07_e_a']) }),
       }),
     };
-    nonEng._botSelf = {
-      round: 6,
-      plan: Object.freeze({
-        bonds: Object.freeze([Object.freeze({ id: 'kjeragShip', priority: 5 })]),
-      }),
-    };
     syncPrtsState(h.m, engSeat);
-    syncPrtsState(h.m, nonEng);
     const engBonds = (engSeat._botSelf?.plan?.bonds || []).map((b) => b.id);
-    assert.ok(engBonds.includes('investShip'), 'designated Engine seat plan should include investShip');
-    assert.ok(engBonds.includes('visiShip'), 'designated Engine seat plan should include visiShip');
+    assert.ok(engBonds.includes('investShip'), 'seat with 2+ Investor pieces should track investShip');
+    if (keyMultId) {
+      assert.ok((engSeat._botSelf?.plan?.keep || []).includes(keyMultId), 'seat should protect owned key multiplier');
+    }
     assert.deepEqual(engSeat._botSelf?.plan?.items?.buy, ['chess_item_2_07_e_a']);
-    const nonEngBonds = (nonEng._botSelf?.plan?.bonds || []).map((b) => b.id);
-    assert.equal(nonEngBonds.includes('investShip'), false, 'non-engine seat must not be forced onto investShip');
 
-    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_3_04_a') > 0) {
+    // profitOnly: true must NOT spend funds on paid shop refreshes when freeRefreshes === 0 and Marvel < 120.
+    engSeat.shop.freeRefreshes = 0;
+    engSeat.shop.slots.fill(null);
+    engSeat.funds = 25;
+    const beforeRefFunds = engSeat.funds;
+    runGen(naturalInfiniteSteps(h.m, engSeat, { maxActions: 10, reserve: 0, profitOnly: true }));
+    assert.equal(engSeat.funds, beforeRefFunds, 'profitOnly loop must not burn paid refreshes pre-merge');
+
+    // Add 3rd distinct Investor finisher into shop & ensure 2 elites + LP >= 18 buys it cleanly.
+    const fillerGold = [...h.m.pool.entries.keys()].find((id) => !h.m.gd.isGolden(id) && h.m.gd.tierOf(id) <= 2);
+    if (fillerGold) {
+      const goldenId = h.m.gd.goldenIdOf(fillerGold);
+      for (let i = 0; i < 2 && goldenId && engSeat.hand.some((x) => x == null); i++) {
+        give(h.m, engSeat, goldenId, 'hand');
+      }
+    }
+    engSeat.lp = 25;
+    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_5_17_a') > 0) {
       engSeat.funds = 12;
-      engSeat.shop.slots[0] = { id: 'chess_char_3_04_a', kind: 'chess', basePrice: 3, sold: false };
+      engSeat.shop.slots[0] = { id: 'chess_char_5_17_a', kind: 'chess', basePrice: 4, sold: false };
       assert.equal(buyStockfishEnginePieces(h.m, engSeat, { maxBuys: 2, reserve: 0 }), true);
-      assert.ok(engSeat.allChess().some((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_3_04_a'), 'should buy Swire2');
+      assert.ok(engSeat.allChess().some((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_5_17_a'), 'should finish 3rd Investor piece');
     }
 
     h.toPrep(12);
-    for (let i = 0; i < 7 && engSeat.allChess().length < 7; i++) {
+    for (let i = 0; i < 8 && engSeat.allChess().length < 8; i++) {
       const filler = [...h.m.pool.entries.keys()].find((id) => h.m.gd.tierOf(id) <= 2 && !engSeat.allChess().some((q) => h.m.gd.baseIdOf(q.id) === id));
       if (!filler) break;
-      const t = legalTileFor(h.m, engSeat, filler);
-      if (t && engSeat.deployCount < engSeat.deployCap) give(h.m, engSeat, filler, 'board', t);
-      else if (engSeat.hand.some((x) => x == null)) give(h.m, engSeat, filler, 'hand');
+      const gId = h.m.gd.goldenIdOf(filler) || filler;
+      const t = legalTileFor(h.m, engSeat, gId);
+      if (t && engSeat.deployCount < engSeat.deployCap) give(h.m, engSeat, gId, 'board', t);
+      else if (engSeat.hand.some((x) => x == null)) give(h.m, engSeat, gId, 'hand');
       else break;
     }
     while (engSeat.shop.level < 5) {
@@ -512,8 +542,10 @@ test('prts Stage 5A designated Engine seat syncs investShip/visiShip plan, prese
       if (!engSeat.levelUp().ok) break;
     }
     engSeat.offers.length = 0;
+    engSeat.lp = 24;
     engSeat.funds = Math.max(20, (engSeat.shop.upgradePrice || 12) + 12);
-    if (engSeat.shop.level === 5 && h.m.gd.maxShopLevel >= 6 && engSeat.allChess().length >= 7) {
+    const elitesNow = engSeat.allChess().filter((p) => h.m.gd.isGolden(p.id)).length;
+    if (engSeat.shop.level === 5 && h.m.gd.maxShopLevel >= 6 && engSeat.allChess().length >= 8 && elitesNow >= 3) {
       assert.equal(maybeLevelEngineToSix(h.m, engSeat, { reserve: 0 }), true);
       assert.equal(engSeat.shop.level, 6);
     }

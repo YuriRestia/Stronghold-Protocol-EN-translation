@@ -181,11 +181,12 @@ export const PRTS_ENGINE = defineTactic({
 
         useImmediateConsumables(m, ps);
         if (maybeLevelEngineToSix(m, ps, { reserve })) yield;
-        if (buyStockfishEnginePieces(m, ps, { maxBuys: 4, reserve })) yield;
+        if (buyStockfishEnginePieces(m, ps, { maxBuys: 3, reserve })) yield;
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: 220,
+            maxActions: 120,
             reserve,
+            profitOnly: true,
           });
         }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
@@ -193,6 +194,17 @@ export const PRTS_ENGINE = defineTactic({
           if (!buyPriorityMorphOrProjection(m, ps)) break;
           yield;
         }
+        const res = yield* ctx.next();
+        if (m.round >= 8 && m.round <= gd.bossRound
+          && (ps.funds >= 4 + reserve || ps.shop.freeRefreshes > 0)
+          && shouldRunNaturalInfinite(m, ps)) {
+          yield* naturalInfiniteSteps(m, ps, {
+            maxActions: 180,
+            reserve,
+            profitOnly: false,
+          });
+        }
+        return res;
       }
       return yield* ctx.next();
     },

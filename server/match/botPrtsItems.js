@@ -24,7 +24,7 @@ import {
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
-import { isDesignatedEngineSeat } from './botPrtsEngine.js';
+import { STOCKFISH_KEY_MULTIPLIERS } from './botPrtsEngine.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 
 const COIN_CONSUMABLE_KEYS = new Set([
@@ -532,14 +532,8 @@ function equipDoctorsProjection(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const designatedPreBoss = m.round < gd.bossRound && isDesignatedEngineSeat(m, ps);
-  const engineBonus = (baseId) => {
-    if (!designatedPreBoss) return 0;
-    return baseId === 'chess_char_5_12_a' || baseId === 'chess_char_6_16_a'
-      || baseId === 'chess_char_5_17_a' || baseId === 'chess_char_5_11_a'
-      ? 28
-      : 0;
-  };
+  const preBoss = m.round < gd.bossRound;
+  const engineBonus = (baseId) => (preBoss && STOCKFISH_KEY_MULTIPLIERS.has(baseId) ? 24 : 0);
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
     if (!item || item.kind !== 'item') continue;
     const rec = gd.item(item.id);
