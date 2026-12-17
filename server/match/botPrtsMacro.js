@@ -75,9 +75,9 @@ const PAGER_BAND = 'band_jesica';
 
 const COOP_BAND_SCORE = Object.freeze({
   band_sarkazb: 100,
-  band_mlyss: 98,
-  band_sciurus: 97,
-  band_amiya: 96,
+  band_amiya: 99,
+  band_sciurus: 98,
+  band_mlyss: 96,
   band_justin: 94,
   band_damaztic: 93,
   band_pith: 92,

@@ -586,7 +586,13 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
   }
 });
 
-test('prts Stage 5D-1 adapts Seat 3 band (sciurus/lisa), swaps highest SERVER_GAIN onto band_lisa slot, and sells active cycle leftovers', () => {
+test('prts Stage 5D-2B unifies amiya-sciurus squad (with mlyss fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
+  assert.deepEqual(PRTS_ENGINE.tunables(), {
+    ENGINE_BONUS: 18,
+    TRADE_MIN: 2.2,
+    CORE_TOP_TIER: 38,
+    MAX_REFRESHES: 28,
+  });
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 52, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
@@ -597,7 +603,7 @@ test('prts Stage 5D-1 adapts Seat 3 band (sciurus/lisa), swaps highest SERVER_GA
     }
     h.m.disabledBonds = [];
     p0.bandId = 'band_sarkazb';
-    p1.bandId = 'band_mlyss';
+    p1.bandId = 'band_amiya';
     p2.bandId = 'band_amedic';
     if (h.m.draft?.picks) {
       h.m.draft.picks[p0.playerId] = p0.bandId;
@@ -606,7 +612,7 @@ test('prts Stage 5D-1 adapts Seat 3 band (sciurus/lisa), swaps highest SERVER_GA
     }
     assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
     h.m.disabledBonds = ['kjeragShip'];
-    assert.equal(pickPrtsBand(h.m, p3), 'band_amiya');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_mlyss');
 
     h.m.disabledBonds = [];
     h.toPrep(6);

@@ -183,9 +183,10 @@ export const PRTS_ENGINE = defineTactic({
   id: 'prts-engine',
   describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, and engine tunables',
   tunables: () => ({
-    ENGINE_BONUS: 14,
-    TRADE_MIN: 2.5,
+    ENGINE_BONUS: 18,
+    TRADE_MIN: 2.2,
     CORE_TOP_TIER: 38,
+    MAX_REFRESHES: 28,
   }),
   at: {
     sellJunk(ctx) {
@@ -209,7 +210,7 @@ export const PRTS_ENGINE = defineTactic({
         useImmediateConsumables(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: 160,
+            maxActions: 220,
             reserve,
           });
         }

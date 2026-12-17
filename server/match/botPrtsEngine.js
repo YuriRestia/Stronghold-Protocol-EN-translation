@@ -320,11 +320,66 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete) 
   }
 }
 
+function topActiveAnyBond(ps) {
+  const gd = ps?.gd;
+  if (!gd) return null;
+  let best = null;
+  let bestLayers = -1;
+  for (const id of gd.bondIds || []) {
+    if (!ps.bonds?.[id]?.active) continue;
+    const l = ps.layers?.[id] ?? 0;
+    if (l > bestLayers) {
+      bestLayers = l;
+      best = id;
+    }
+  }
+  return best;
+}
+
+/**
+ * When the highest active bond reaches 999 layers and another active bond stays below cap,
+ * sell one un-itemized non-golden member that cleanly deactivates only that capped bond
+ * so subsequent gifts rotate to the next uncapped alliance (never deactivating engine bonds).
+ */
+export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP) {
+  const top = topActiveAnyBond(ps);
+  if (!top || (ps.layers?.[top] ?? 0) < cap || ENGINE_BONDS.includes(top)) return null;
+  if (!topUncappedActiveBond(ps, cap)) return null;
+
+  const need = gd.bond(top)?.thresholds?.[0] ?? 1;
+  if ((ps.bonds?.[top]?.count ?? 0) - 1 >= need) return null;
+
+  const candidates = [];
+  for (const q of ps.allChess()) {
+    if (gd.isGolden(q.id) || (q.items || []).length) continue;
+    const bonds = gd.chess(gd.baseIdOf(q.id))?.bonds || [];
+    if (!bonds.includes(top)) continue;
+    let collateral = 0;
+    let breaksEngine = false;
+    for (const o of bonds) {
+      if (o === top) continue;
+      const b = ps.bonds?.[o];
+      const oNeed = gd.bond(o)?.thresholds?.[0] ?? 1;
+      if (b?.active && (b.count ?? 0) - 1 < oNeed) {
+        if (ENGINE_BONDS.includes(o)) {
+          breaksEngine = true;
+          break;
+        }
+        if ((ps.layers?.[o] ?? 0) < cap) collateral++;
+      }
+    }
+    if (!breaksEngine && collateral === 0) candidates.push(q);
+  }
+  candidates.sort((a, b) => (gd.tierOf(a.id) || 1) - (gd.tierOf(b.id) || 1) || a.uid - b.uid);
+  const victim = candidates[0];
+  return victim && tryAction(() => ps.sell(victim.uid)) ? victim : null;
+}
+
 /**
  * Bounded natural-start stack & gold cycle runner: turns active Investor/Foresight/Marvel
  * thresholds into free gold + stack bursts up to `maxActions` without leaving leftovers.
  */
-export function* naturalInfiniteSteps(m, ps, { maxActions = 160, reserve = 0, takeOffers = null, profitOnly = false } = {}) {
+export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, takeOffers = null, profitOnly = false } = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
   const focus = ps.botStrategyState?.prts?.focus ?? ps._botFocusId ?? null;
@@ -336,6 +391,16 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 160, reserve = 0, ta
   while (acts < maxActions && dry < 28) {
     crackCoinItems(ps);
     if (ps.offers?.length && takeOffers) takeOffers();
+
+    if (!profitOnly) {
+      const rotated = rotateCappedTopBond(ps, gd);
+      if (rotated) {
+        keepUids.delete(rotated.uid);
+        acts++;
+        yield;
+        continue;
+      }
+    }
 
     const inv = ps.bonds?.investShip;
     const invMul = inv?.active ? (inv.tier >= 2 ? 3 : 2) : 1;
