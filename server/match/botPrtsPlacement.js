@@ -6,6 +6,7 @@
 import {
   acquireLayers,
   airflowAtkMul,
+  coopAltLineups,
   createRehearsalSteps,
   devourFeedSteps,
   effDps,
@@ -26,6 +27,7 @@ import {
 } from './bot.js';
 import {
   basePositionClass,
+  fieldTile,
   freeSlot,
   legalTiles,
   parseKey,
@@ -33,9 +35,11 @@ import {
   positionClass,
   tileKey,
 } from './board.js';
+import { computeBonds } from './bondsMeta.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
+  hasTeamMedic,
   isHealerRec,
   ownedBandSummary,
   prtsState,
@@ -917,4 +921,275 @@ export function prtsFinishLayout(m, ps) {
     return;
   }
   optimizeLisaGainTrigger(m, ps);
+}
+
+/**
+ * Active Originium (`tile_infection`, 70 dmg/s DoT) deployable board tiles for this player.
+ */
+export function infectionTilesOf(m, ps) {
+  const tiles = new Set();
+  const st = m?.stage;
+  const rows = Array.isArray(st?.rows) ? st.rows : null;
+  const legend = st?.tiles && typeof st.tiles === 'object' ? st.tiles : null;
+  if (!rows || !legend || !ps?.deployMap) return tiles;
+
+  const field = typeof m.deployFieldOf === 'function' ? m.deployFieldOf(ps) : 'normal';
+  for (const [r, c] of legalTiles(ps.deployMap(), 'all')) {
+    const [sr, sc] = fieldTile(field, r, c);
+    const g = rows[sr]?.[sc];
+    const t = g != null && Object.hasOwn(legend, g) ? legend[g] : null;
+    if (t && (t.special === 'infection' || t.tileKey === 'tile_infection')) {
+      tiles.add(tileKey(r, c));
+    }
+  }
+  return tiles;
+}
+
+function activeCoreBondSum(baseBonds, nextBonds, gd) {
+  let dropPenalty = 0;
+  for (const id of gd.bondIds || []) {
+    const b = gd.bond(id);
+    if (!b?.isCore) continue;
+    const prevTier = baseBonds?.[id]?.active ? (baseBonds[id].tier || 1) : 0;
+    const nextTier = nextBonds?.[id]?.active ? (nextBonds[id].tier || 1) : 0;
+    if (nextTier < prevTier) dropPenalty += 500 * (prevTier - nextTier);
+  }
+  return dropPenalty;
+}
+
+function buildHealerSwapLineup(m, ps, chosen, model) {
+  if (!chosen.length) return null;
+  const gd = gdOf(m, ps);
+  if (chosen.some((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)))) return null;
+
+  const inChosen = new Set(chosen.map((p) => p.uid));
+  const all = ps.allChess();
+  const benchHealers = all
+    .filter((p) => p?.kind === 'chess' && !inChosen.has(p.uid) && isHealerRec(gd.chess(p.id)))
+    .sort((a, b) => {
+      const sa = (gd.isGolden(a.id) ? 100 : 0) + (gd.tierOf(a.id) || 1) * 10 + (a.items?.length || 0) * 5;
+      const sb = (gd.isGolden(b.id) ? 100 : 0) + (gd.tierOf(b.id) || 1) * 10 + (b.items?.length || 0) * 5;
+      return sb - sa || a.uid - b.uid;
+    });
+  const inHealer = benchHealers[0];
+  if (!inHealer) return null;
+
+  const fakeHand = all.filter((p) => !inChosen.has(p.uid));
+  const baseBoard = new Map(chosen.map((p, i) => [String(i), p]));
+  const baseBonds = computeBonds(gd, {
+    board: baseBoard,
+    hand: fakeHand,
+    layers: ps.layers,
+    bondCountBonus: ps.bondCountBonus,
+  });
+
+  const blockers = chosen.filter((p) => p?.kind === 'chess' && isBlockerRec(gd.chess(p.id))).length;
+  const flyHitters = chosen.filter((p) => p?.kind === 'chess' && hitsFlyRec(gd.chess(p.id))).length;
+  const hasFly = (model?.flyTotal || 0) > 0;
+
+  let bestOut = null;
+  let bestCost = Infinity;
+  let bestSet = null;
+  for (const cand of chosen) {
+    if (!cand || cand.kind !== 'chess') continue;
+    const rec = gd.chess(cand.id);
+    if (!rec) continue;
+    const nextSet = chosen.map((p) => (p.uid === cand.uid ? inHealer : p));
+    const nextSetUids = new Set(nextSet.map((p) => p.uid));
+    const nextBoard = new Map(nextSet.map((p, i) => [String(i), p]));
+    const nextHand = all.filter((p) => !nextSetUids.has(p.uid));
+    const nextBonds = computeBonds(gd, {
+      board: nextBoard,
+      hand: nextHand,
+      layers: ps.layers,
+      bondCountBonus: ps.bondCountBonus,
+    });
+
+    let cost = activeCoreBondSum(baseBonds, nextBonds, gd);
+    if (isBlockerRec(rec) && blockers <= 1) cost += 400;
+    if (hasFly && hitsFlyRec(rec) && flyHitters <= 1) cost += 400;
+    if (gd.isGolden(cand.id) || rec.diyFor) cost += 200;
+    cost += (gd.tierOf(cand.id) || 1) * 12
+      + (cand.items?.length || 0) * 15
+      + effDps(model, rangeRec(ps, rec)) * 0.05;
+
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestOut = cand;
+      bestSet = nextSet;
+    }
+  }
+  if (!bestOut || !bestSet) return null;
+  return {
+    set: bestSet,
+    ins: [inHealer],
+    swaps: [[bestOut.uid, inHealer.uid]],
+  };
+}
+
+/**
+ * Stage 7A normal-wave co-op sustain & infection placement:
+ * - Dodges `tile_infection` tiles when deploy room permits while keeping raw layout for rehearsal contrast.
+ * - Tests a healer-protective placement or `+1 Healer` bench swap candidate under rehearsal on 0-Touch co-op waves.
+ */
+export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
+  const gd = gdOf(m, ps);
+  const chosen = prtsChooseLineup(m, ps).set;
+  const chosenSet = new Set(chosen.map((p) => p.uid));
+
+  for (const [, p] of [...ps.board]) {
+    if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
+    const idx = freeSlot(ps.hand);
+    if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+    else tryAction(() => ps.sell(p.uid));
+  }
+  yield;
+
+  const plans = [];
+  const seen = new Set();
+  const addPlan = (pl) => {
+    if (!pl || !pl.size) return;
+    const sig = planSignature(pl);
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    plans.push(pl);
+  };
+
+  const infectionTiles = infectionTilesOf(m, ps);
+  const noTouch = !m.isSolo && !hasTeamMedic(m, gd);
+  const model = fieldModel(m, ps, false);
+
+  const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
+  let safePlan = null;
+  if (infectionTiles.size > 0) {
+    const candidateSafe = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { occupied: infectionTiles });
+    if (candidateSafe && candidateSafe.size === chosen.length) safePlan = candidateSafe;
+  }
+  const safeOpts = safePlan ? { occupied: infectionTiles } : {};
+  const primaryPlan = safePlan || basePlan;
+
+  let pos = null;
+  let lisaCombined = null;
+  if (final && m.wave && primaryPlan) {
+    const st = prtsState(ps);
+    const owned = ownedBandSummary(m, ps);
+    pos = yield* positionPlanSteps(m, ps, chosen, primaryPlan, {
+      focus: st.focus ?? null,
+      second: st.second ?? null,
+      owned,
+    });
+    if (ps.bandId === 'band_lisa') {
+      const lisaTarget = buildLisaBottomRightPlan(m, ps, chosen);
+      if (lisaTarget && (!safePlan || !infectionTiles.has(lisaTarget.key))) {
+        const rest = chosen.filter((p) => p.uid !== lisaTarget.piece.uid);
+        const lisaOcc = safePlan ? new Set([lisaTarget.key, ...infectionTiles]) : new Set([lisaTarget.key]);
+        const sub = yield* prtsPlanLayoutSteps(m, ps, rest, LAYOUT_PARAMS, { occupied: lisaOcc });
+        if (sub && sub.size === rest.length) {
+          lisaCombined = new LayoutPlan();
+          lisaCombined.set(lisaTarget.piece.uid, lisaTarget.key);
+          lisaCombined.dirs.set(lisaTarget.piece.uid, 'LEFT');
+          for (const [uid, k] of sub) {
+            lisaCombined.set(uid, k);
+            if (sub.dirs?.has(uid)) lisaCombined.dirs.set(uid, sub.dirs.get(uid));
+          }
+        }
+      }
+    }
+  }
+
+  if (m.botRehearsal === 0) {
+    addPlan(lisaCombined || pos || primaryPlan);
+    addPlan(basePlan);
+  } else {
+    if (lisaCombined) addPlan(lisaCombined);
+    if (pos) addPlan(pos);
+    if (safePlan) addPlan(safePlan);
+    addPlan(basePlan);
+
+    const hasChosenHealer = chosen.some((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)));
+    if (hasChosenHealer) {
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+        ...LAYOUT_PARAMS,
+        hold: 6,
+        healHold: 3.5,
+        secondHold: 1.0,
+        spread: 3,
+      }, safeOpts));
+    }
+
+    for (const variant of REHEARSAL_VARIANTS) {
+      if (plans.length >= 6) break;
+      if (!Object.keys(variant).length) continue;
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+    }
+  }
+
+  let rehChosen = chosen.slice();
+  const known = new Set(rehChosen.map((p) => p.uid));
+  const ownLineup = new Set(chosen.map((p) => p.uid));
+  const addAlt = (alt, pl) => {
+    if (!pl || !pl.size) return;
+    pl.lineup = new Set(alt.set.map((p) => p.uid));
+    pl.swaps = alt.swaps;
+    addPlan(pl);
+    for (const q of alt.ins || []) {
+      if (!known.has(q.uid)) {
+        known.add(q.uid);
+        rehChosen.push(q);
+      }
+    }
+  };
+
+  if (final && m.wave && m.botRehearsal > 0 && plans.length) {
+    if (noTouch) {
+      const healerAlt = buildHealerSwapLineup(m, ps, chosen, model);
+      if (healerAlt) {
+        if (infectionTiles.size > 0) {
+          const healSafe = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, { occupied: infectionTiles });
+          if (healSafe && healSafe.size === healerAlt.set.length) addAlt(healerAlt, healSafe);
+        }
+        const healBase = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
+          ...LAYOUT_PARAMS,
+          hold: 6,
+          healHold: 3.5,
+        });
+        addAlt(healerAlt, healBase);
+      }
+    }
+
+    const coopAlts = coopAltLineups(m, ps, chosen).slice(0, 2);
+    for (const alt of coopAlts) {
+      const altPl = yield* prtsPlanLayoutSteps(m, ps, alt.set, LAYOUT_PARAMS, safeOpts);
+      addAlt(alt, altPl);
+    }
+
+    if (rehChosen.length > chosen.length) {
+      for (const pl of plans) {
+        if (!pl.lineup) pl.lineup = ownLineup;
+      }
+    }
+  }
+
+  const maxPlans = Math.min(10, Math.max(m.botRehearsal || 0, 8) + 2);
+  const candidatePlans = plans.slice(0, maxPlans);
+  if (final && m.wave && m.botRehearsal > 0 && candidatePlans.length > 1) {
+    if (defer) {
+      const job = yield* createRehearsalSteps(m, ps, rehChosen, candidatePlans, {
+        delegate,
+        pooled,
+        candidateLimit: candidatePlans.length,
+        maxCandidates: Math.min(12, candidatePlans.length),
+      });
+      yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
+      return job;
+    }
+    const best = rehearse(m, ps, rehChosen, candidatePlans);
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, best);
+    return null;
+  }
+
+  if (candidatePlans[0]) {
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
+  }
+  return null;
 }

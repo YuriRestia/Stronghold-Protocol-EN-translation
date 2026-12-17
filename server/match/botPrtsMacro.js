@@ -300,6 +300,10 @@ export function collectPublicTeammateClaims(m, ps, gd) {
  * - Lone bot with 3 humans (aliveBots === 1): steps into Touch when >=2 humans drafted fragile
  *   low-LP scalers (avg start LP <= 24), otherwise drafts a scaling Band itself.
  */
+export function hasTeamMedic(m, gd = null) {
+  return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
+}
+
 export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
   if (!medicBand) return null;
@@ -311,11 +315,8 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
   if (unpickedMates.some((p) => p.alive === false)) return null;
 
-  const aliveBots = order.filter((p) => p && p.alive !== false && p.isBot).length;
-  if (aliveBots >= 2) {
-    return (pickedMates.length >= 1 || unpickedMates.length <= 1) ? medicBand : null;
-  }
-
+  // Stage 7A: 4-bot/majority-bot lobbies skip Touch so all bot seats draft scaling Bands;
+  // a lone bot supporting fragile human teammates (avg starting LP <= 24) still picks Touch.
   const pickedHumans = pickedMates.filter((p) => !p.isBot);
   if (pickedHumans.length >= 2) {
     const avgStartLp = pickedHumans.reduce((sum, h) => sum + (gd.startLp(h.bandId) || 25), 0) / pickedHumans.length;

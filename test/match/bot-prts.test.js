@@ -12,6 +12,7 @@ import { faItemMods } from '../../server/match/bot.js';
 import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_ENGINE } from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
+  hasTeamMedic,
   pickPrtsBand,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
@@ -32,8 +33,14 @@ import {
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
-import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
-import { optimizeLisaGainTrigger, prtsFinishLayout, prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
+import { buyNeededCoopHealer, equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import {
+  infectionTilesOf,
+  optimizeLisaGainTrigger,
+  prtsFinishLayout,
+  prtsHiddenCoreArrangeSteps,
+  prtsNormalSustainArrangeSteps,
+} from '../../server/match/botPrtsPlacement.js';
 import {
   foresightSmartLevelSix,
   foresightSnipeSteps,
@@ -156,7 +163,7 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   }
 });
 
-test('prts co-op band draft conditionally picks band_amedic alongside top-3 scaling bands and adapts to human squads', () => {
+test('prts Stage 7A drafts 4 scaling bands (0-Touch) in bot lobbies while helping fragile human squads', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 42, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
@@ -172,17 +179,19 @@ test('prts co-op band draft conditionally picks band_amedic alongside top-3 scal
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
     const b1 = pickPrtsBand(h.m, p1);
-    assert.equal(b1, 'band_amedic');
+    assert.equal(b1, 'band_mlyss');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.equal(b2, 'band_mlyss');
+    assert.equal(b2, 'band_sciurus');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
     const b3Alive = pickPrtsBand(h.m, p3);
-    assert.equal(b3Alive, 'band_sciurus');
+    assert.equal(b3Alive, 'band_amiya');
+    p3.bandId = b3Alive;
+    assert.equal(hasTeamMedic(h.m), false);
 
     // Lone bot + 3 fragile low-LP humans (avg start LP <= 24) steps into Touch;
     // lone bot + 3 high-LP/sturdy humans skips Touch for a scaling carry Band.
@@ -615,7 +624,12 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
       assert.equal(ps.find(benchGoldPiece.uid), null, 'R15 sellBench: true must liquidate unfielded bench elites without items');
     }
     if (benchBoardDeckPiece) {
-      assert.ok(ps.find(benchBoardDeckPiece.uid), 'R15 sellBench: true must preserve BOARD_AND_DECK bench units');
+      const targetBase = h.m.gd.baseIdOf(benchBoardDeckPiece.id);
+      assert.ok(
+        ps.find(benchBoardDeckPiece.uid)
+          || ps.allChess().some((p) => h.m.gd.isGolden(p.id) && h.m.gd.baseIdOf(p.id) === targetBase),
+        'R15 sellBench: true must preserve BOARD_AND_DECK bench units (or merge them to golden)',
+      );
     }
 
     // Verify Stage 6D R15 prtsFinishLayout spends down expiring gold hunting boss gear rather than aborting early.
@@ -839,6 +853,77 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
     }));
     assert.equal(ps.botStrategyState?.prts?.role, 'anchor');
     assert.equal(ps.botStrategyState?.prts?.foresight, false);
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts Stage 7A detects Active Originium tiles, buys 1 co-op healer on 0-Touch waves, and avoids infection burn', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 108,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    lobbyRules: { stage: 'act1autochess_m04' },
+  });
+  try {
+    h.start();
+    const [ps, mate] = h.m.order;
+    assert.equal(hasTeamMedic(h.m), false);
+    h.toPrep(5);
+
+    const infTiles = infectionTilesOf(h.m, ps);
+    assert.ok(infTiles.has('10,6') && infTiles.has('11,6'), 'act1autochess_m04 must detect middle tile_infection squares');
+
+    // Find a valid non-golden healer chess ID from pool.
+    const healerId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && c.attackKind === 'heal';
+    });
+    const meleeId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && c.position === 'MELEE' && (c.stats?.blockCnt ?? 1) >= 2;
+    });
+    const dpsId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && c.position === 'RANGED' && c.attackKind !== 'heal' && c.attackKind !== 'none';
+    });
+    assert.ok(healerId && meleeId && dpsId);
+
+    for (const q of [...ps.board.values(), ...ps.hand]) {
+      if (q) ps.sell(q.uid);
+    }
+    ps.funds = 40;
+    ps.shop.slots[0] = { id: healerId, kind: 'chess', basePrice: h.m.gd.chessPrice(healerId), frozen: false, sold: false };
+    assert.equal(buyNeededCoopHealer(h.m, ps, { reserve: 0 }), true, 'should buy 1 healer on 0-Touch R5 co-op wave');
+
+    // Second buy call is a no-op once a healer is already owned.
+    ps.shop.slots[1] = { id: healerId, kind: 'chess', basePrice: h.m.gd.chessPrice(healerId), frozen: false, sold: false };
+    assert.equal(buyNeededCoopHealer(h.m, ps, { reserve: 0 }), false);
+
+    // Clear and re-test Touch skip guard.
+    for (const q of [...ps.hand]) {
+      if (q) ps.sell(q.uid);
+    }
+    const prevBand = mate.bandId;
+    mate.bandId = 'band_amedic';
+    assert.equal(hasTeamMedic(h.m), true);
+    assert.equal(buyNeededCoopHealer(h.m, ps, { reserve: 0 }), false, 'must skip buying shop healer when a teammate has Touch');
+    mate.bandId = prevBand;
+
+    // Place board with 0-rehearsal Stage 7A sustain arranger and verify Active Originium tiles stay clear when space permits.
+    give(h.m, ps, meleeId, 'hand');
+    give(h.m, ps, dpsId, 'hand');
+    give(h.m, ps, healerId, 'hand');
+    h.m.botRehearsal = 0;
+    runGen(prtsNormalSustainArrangeSteps(h.m, ps, { final: true }));
+    assert.ok(ps.board.size >= 2);
+    for (const [k] of ps.board) {
+      assert.equal(infTiles.has(k), false, `unit should avoid tile_infection square ${k} on m04`);
+    }
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

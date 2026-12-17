@@ -22,6 +22,7 @@ import { morphSlotPolicy, ruleOption } from '../../shared/plugins/rules.js';
 import {
   fundsReserveOf,
   gdOf,
+  hasTeamMedic,
   isHealerRec,
   prtsState,
   topBondThreshold,
@@ -795,4 +796,49 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
     if (ps.funds < cost + 1 + reserve || !tryAction(() => ps.refresh())) break;
     refreshes++;
   }
+}
+
+/**
+ * Stage 7A co-op zero-Touch sustain: when no teammate drafted Team Medic (Touch),
+ * buy at most one shop healer starting R3 on Active Originium maps or R5 elsewhere
+ * so normal R4-R13 waves can field sustain without stalling the core economy.
+ */
+export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
+  if (!ps || m.isSolo || !m.wave) return false;
+  const gd = gdOf(m, ps);
+  if (hasTeamMedic(m, gd)) return false;
+
+  const isInfection = Object.values(m.stage?.tiles || {}).some(
+    (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
+  );
+  const minRound = isInfection ? 3 : 5;
+  if (m.round < minRound || m.round >= gd.bossRound) return false;
+  if (freeSlot(ps.hand) < 0) return false;
+
+  const ownedHealers = ps.allChess().filter((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)));
+  if (ownedHealers.length >= 1) return false;
+
+  const st = prtsState(ps);
+  const spendFloor = isInfection || m.round >= 7 ? Math.max(0, reserve - 3) : reserve;
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+  const slots = ps.shop?.slots || [];
+  for (let i = 0; i < slots.length; i++) {
+    const sl = slots[i];
+    if (!sl || sl.sold || sl.kind !== 'chess') continue;
+    const rec = gd.chess(sl.id);
+    if (!isHealerRec(rec)) continue;
+    const price = ps.priceOf ? ps.priceOf(sl) : (sl.basePrice || gd.chessPrice(sl.id) || 0);
+    if (ps.funds - price < spendFloor) continue;
+
+    let score = (gd.tierOf(sl.id) || 1) * 10 - price;
+    if (st.focus && (rec.bonds || []).includes(st.focus)) score += 30;
+    if (st.second && (rec.bonds || []).includes(st.second)) score += 18;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0) return false;
+  return tryAction(() => ps.buy(bestIdx));
 }

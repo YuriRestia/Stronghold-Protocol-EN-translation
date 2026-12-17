@@ -9,6 +9,8 @@ import { freeSlot } from './board.js';
 import {
   fundsReserveOf,
   gdOf,
+  hasTeamMedic,
+  isHealerRec,
   pickPrtsBand,
   pickPrtsCard,
   PRTS_DIY_PICKS,
@@ -30,6 +32,7 @@ import {
   prtsTakeOffers,
 } from './botPrtsEconomy.js';
 import {
+  buyNeededCoopHealer,
   buyOneBossGearOrProjection,
   buyPriorityMorphOrProjection,
   equipPrtsItems,
@@ -41,8 +44,10 @@ import {
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
 import {
+  infectionTilesOf,
   prtsFinishLayout,
   prtsHiddenCoreArrangeSteps,
+  prtsNormalSustainArrangeSteps,
 } from './botPrtsPlacement.js';
 import {
   foresightBestHiddenCoreTarget,
@@ -229,6 +234,9 @@ export const PRTS_ENGINE = defineTactic({
         }
 
         useImmediateConsumables(m, ps);
+        if (buyNeededCoopHealer(m, ps, { reserve })) {
+          yield;
+        }
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
@@ -304,6 +312,16 @@ export const PRTS_PLACEMENT = defineTactic({
           && !!m.bossGroupOf?.(ps)?.wave;
         if (isHiddenBoss) {
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
+        }
+        const isNormalCoopSustain = !m.isSolo
+          && !!m.wave
+          && m.round >= 4
+          && m.round < gd.bossRound
+          && (infectionTilesOf(m, ps).size > 0
+            || (!hasTeamMedic(m, gd) && m.round >= 5
+              && ps.allChess().some((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)))));
+        if (isNormalCoopSustain) {
+          return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
         }
       }
       return yield* ctx.next();
