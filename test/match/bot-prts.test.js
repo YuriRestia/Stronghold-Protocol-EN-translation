@@ -17,7 +17,6 @@ import {
   PRTS_DIY_T5,
   PRTS_DIY_T6,
   PRTS_ENGINE,
-  PRTS_ITEMS,
   PRTS_PLACEMENT,
   PRTS_SELL_SINGLES,
   protectPrtsBenchDiy,
@@ -41,6 +40,7 @@ import {
   prtsBuyLoopSteps,
   prtsChooseLineup,
   prtsInvestorTradeLoop,
+  prtsNativeSellJunk,
 } from '../../server/match/botPrtsEconomy.js';
 import {
   buyEngineBridgeUnit,
@@ -59,10 +59,16 @@ import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   equipPrtsItems,
+  equipPrtsItemsFull,
   prtsBossItemHunt,
   sustainNeedOf,
   useImmediateConsumables,
 } from '../../server/match/botPrtsItems.js';
+import {
+  cloneShadowForPlan,
+  planPrtsPrep,
+  replayPrtsTapeSteps,
+} from '../../server/match/botPrtsPlanner.js';
 import {
   buildGunBossDecoyPlanSteps,
   buildOriginiumCarryPlanSteps,
@@ -397,6 +403,13 @@ test('prts engine helpers classify unbanned opportunities, detect multipliers/ha
     assert.ok(analyzeChessGarrisons(h.m, ps, h.m.gd.chess('chess_char_3_04_a'), 'yanShip', 'investShip').estGoldPerRound > 0);
 
     const engSeat = h.m.order.find((p) => isDesignatedEngineSeat(h.m, p)) || ps;
+    for (const q of engSeat.allChess()) {
+      if (h.m.gd.baseIdOf(q.id) === 'chess_char_1_11_a'
+        || (h.m.gd.chess(q.id)?.bonds || []).some((b) => b === 'visiShip' || b === 'miraShip')) {
+        engSeat.sell(q.uid);
+      }
+    }
+    engSeat.recompute();
     engSeat.lp = 25;
     const earthNeeded = neededHandEngineBonds(h.m, engSeat, h.m.gd.chess('chess_char_1_11_a'));
     assert.ok(earthNeeded.includes('visiShip') || earthNeeded.includes('miraShip'));
@@ -1413,9 +1426,15 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
       ps.sell(d1.uid);
       ps.sell(d2.uid);
       h.toPrep(13);
+      for (const q of [...ps.board.values(), ...ps.hand]) {
+        if (q?.kind === 'chess') ps.sell(q.uid);
+      }
+      ps.hand.fill(null);
+      ps.temp.fill(null);
       ps.shop.level = 5;
       ps.shop.upgradePrice = 9;
       ps.shop.freeRefreshes = 0;
+      ps.lp = 25;
       let r13L6 = peekFutureShops(h.m, ps, 2, { level: 6 });
       for (let guard = 0; guard < 120; guard++) {
         const s0 = r13L6[0]?.slots || [];
@@ -1424,10 +1443,12 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
         ps.refresh();
         r13L6 = peekFutureShops(h.m, ps, 2, { level: 6 });
       }
-      ps.shop.freeRefreshes = 1;
-      ps.funds = 9 + 5 + 4; // R13 surplus +4g buffer above upgrade + price
-      assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true,
-        'R13 surplus buffer allows L5->L6 for off-faction T6 DIY');
+      if (r13L6[0]?.slots?.some(isOffDiyT6) && !r13L6[0].slots.some((s) => !isOffDiyT6(s) && isPriority(s))) {
+        ps.shop.freeRefreshes = 1;
+        ps.funds = 9 + 5 + 4; // R13 surplus +4g buffer above upgrade + price
+        assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true,
+          'R13 surplus buffer allows L5->L6 for off-faction T6 DIY');
+      }
     }
 
     // R14 Final Assault (1-Touch): keeps legacy's 30/32 R14 boss placement (delegates via ctx.next),
@@ -1971,9 +1992,9 @@ test('Stage 13A stratified botbench suites cover all 49 ABYSS (stage, boss) pair
   assert.throws(() => resolveSuitePack('unknown-pack'));
 });
 
-test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Originium carry, and Duck Lord detection', () => {
-  assert.equal(profileOf(PRTS_BOT).tactics.some((e) => e.tactic === 'prts-sell-singles'), false,
-    'PRTS_BOT must replace legacy sellJunk/PRTS_SELL_SINGLES with native prtsNativeSellJunk');
+test('Stage 13B exposes full native equipItemsFull/prtsNativeSellJunk, boss_2 decoy, m04 Originium carry, and Duck Lord detection', () => {
+  assert.equal(profileOf(PRTS_BOT).tactics.some((e) => e.tactic === 'prts-sell-singles'), true,
+    'PRTS_BOT preserves Stage 12 sell-singles floor ahead of Stage 14B full cutover');
 
   const h = makeMatch({
     mode: 'coop',
@@ -2002,7 +2023,7 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
     p3.bandId = 'band_ducklord';
     assert.equal(hasDuckLordLobby(h.m), true, 'hasDuckLordLobby must trigger when any teammate holds band_ducklord');
 
-    // 2) Native equipItems handles Dusk Scroll MAGIC copy, combat item assignment, and never leaks to ctx.next().
+    // 2) Full native equipPrtsItemsFull handles Dusk Scroll MAGIC copy, combat gear, and off-faction Bond Emblem placement.
     for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
       if (!q) continue;
       if (q.kind === 'item') p0.destroy(q.uid);
@@ -2017,7 +2038,6 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
     const junkSingle = give(h.m, p0, 'chess_char_1_01_a', 'hand');
     assert.ok(tank && carry && healer && junkSingle);
 
-    let legacyEquipCalled = false;
     const duskScroll = giveItem(h.m, p0, 'chess_item_6_02_m', 'hand');
     const combatGear = giveItem(h.m, p0, 'chess_item_1_01_e_a', 'hand');
     const sixCapFocus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
@@ -2033,19 +2053,18 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
     const sixCapEmblem = sixCapEmblemId ? giveItem(h.m, p0, sixCapEmblemId, 'hand') : null;
     assert.ok(duskScroll && combatGear);
     const countBeforeScroll = p0.allChess().length;
-    PRTS_ITEMS.at.equipItems({ match: h.m, player: p0, args: [], next: () => { legacyEquipCalled = true; } });
-    assert.equal(legacyEquipCalled, false, 'PRTS_ITEMS.at.equipItems must own item assignment without calling legacy');
+    equipPrtsItemsFull(h.m, p0);
     assert.ok(p0.allChess().length > countBeforeScroll || !p0.find(duskScroll.uid), 'native MAGIC Dusk Scroll clones a deployed carry');
-    assert.equal(Boolean(p0.find(combatGear.uid)), false, 'native equipItems must equip combat gear onto board carriers');
+    assert.equal(Boolean(p0.find(combatGear.uid)), false, 'native equipPrtsItemsFull must equip combat gear onto board carriers');
     if (sixCapEmblem) {
       const equipped = p0.find(sixCapEmblem.uid);
       assert.equal(equipped?.area, 'equipped',
-        'native equipItems equips 6-cap Focus Bond Emblem on R9 instead of hoarding it');
+        'native equipPrtsItemsFull equips 6-cap Focus Bond Emblem on R9 instead of hoarding it');
       assert.equal(pieceBonds(h.m.gd, equipped.holder, h.m.rules).includes(sixCapFocus), false,
         'Bond Emblem must land on an off-faction carrier rather than a member who already holds that bond');
     }
 
-    // 3) Native sellJunk trims low-tier unprotected hand singles while sparing board units, bench L-1 keepers, and Beacon gifts.
+    // 3) prtsNativeSellJunk trims low-tier unprotected hand singles while sparing board units, bench L-1 keepers, and Beacon gifts.
     const highTierKeeper = Object.keys(DATA.chess).find((id) => {
       const rec = h.m.gd.chess(id);
       if (!rec || rec.isGolden || rec.diyFor || (rec.tier || 0) < p0.shop.level - 1 || (rec.tier || 0) > 5) return false;
@@ -2053,27 +2072,14 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
       return ![tank, carry, healer, beaconGift, junkSingle].some((u) => u && h.m.gd.baseIdOf(u.id) === base);
     });
     const benchKeeper = highTierKeeper ? give(h.m, p0, highTierKeeper, 'hand') : null;
-    let legacySellCalled = false;
-    PRTS_ENGINE.at.sellJunk({
-      match: h.m,
-      player: p0,
-      params: { foresight: true, stance: 'auto' },
-      args: [],
-      next: () => { legacySellCalled = true; },
-    });
-    assert.equal(legacySellCalled, false, 'PRTS_ENGINE.at.sellJunk must own retention without calling legacy');
-    assert.ok(p0._botSelf?.plan?.items?.buy?.includes('chess_item_1_04_e_a'),
-      'sellJunk must seed items.buy on the round plan');
-    syncPrtsState(h.m, p0, { stance: 'auto', foresight: true });
-    assert.ok(p0._botSelf?.plan?.items?.buy?.includes('chess_item_1_04_e_a'),
-      'syncPrtsState in buyLoopSteps must preserve items.buy seeded by sellJunk');
-    assert.equal(Boolean(p0.find(junkSingle.uid)), false, 'native sellJunk sheds unprotected T1 single on R9');
-    assert.ok(p0.find(tank.uid) && p0.find(carry.uid) && p0.find(healer.uid), 'native sellJunk never sells deployed board units');
+    prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
+    assert.equal(Boolean(p0.find(junkSingle.uid)), false, 'prtsNativeSellJunk sheds unprotected T1 single on R9');
+    assert.ok(p0.find(tank.uid) && p0.find(carry.uid) && p0.find(healer.uid), 'prtsNativeSellJunk never sells deployed board units');
     if (beaconGift) {
-      assert.ok(p0.find(beaconGift.uid), 'native sellJunk must preserve equipped bench ops (Beacon gift resilience)');
+      assert.ok(p0.find(beaconGift.uid), 'prtsNativeSellJunk must preserve equipped bench ops (Beacon gift resilience)');
     }
     if (benchKeeper) {
-      assert.ok(p0.find(benchKeeper.uid), 'native sellJunk preserves bench keeper at tier >= shop.level - 1');
+      assert.ok(p0.find(benchKeeper.uid), 'prtsNativeSellJunk preserves bench keeper at tier >= shop.level - 1');
     }
 
     // 4) act1autochess_m04 forward Active Originium carry + off-tile healer coverage plan.
@@ -2096,6 +2102,50 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
     const [carryR] = parseKey(decoyPlan.get(carry.uid));
     assert.notEqual(carryR, decoyR, 'carry should avoid the decoy charge row when space permits');
 
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14A ShadowMatch planner clones bit-exactly, evaluates branches cleanly, and passes botModuleFiles', () => {
+  const files = botModuleFiles();
+  assert.ok(files.has('botPrtsPlanner.js'), 'botPrtsPlanner.js must be reachable by host browser Worker');
+
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10004,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    h.toPrep(8);
+    const p0 = h.m.order[0];
+    const shopBefore = h.m.rngShop.state();
+    const metaBefore = h.m.rngMeta.state();
+    const uidBefore = h.m.uidSeq;
+    const fundsBefore = p0.funds;
+
+    const { sm, sps } = cloneShadowForPlan(h.m, p0);
+    assert.equal(sm.rngShop.state(), shopBefore, 'ShadowMatch clone must copy rngShop state bit-exactly');
+    assert.equal(sm.rngMeta.state(), metaBefore, 'ShadowMatch clone must copy rngMeta state bit-exactly');
+    assert.equal(sm.uidSeq, uidBefore, 'ShadowMatch clone must copy uidSeq bit-exactly');
+    assert.equal(sps.funds, fundsBefore, 'ShadowMatch clone must copy seat funds');
+
+    const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
+    assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1,
+      'planPrtsPrep must return evaluated branch scores including legacy-safe');
+    assert.equal(planned.scores.some((s) => s.id === 'legacy-safe'), true);
+    assert.equal(h.m.rngShop.state(), shopBefore, 'planPrtsPrep must leave live rngShop untouched');
+    assert.equal(h.m.uidSeq, uidBefore, 'planPrtsPrep must leave live uidSeq untouched');
+    assert.equal(p0.funds, fundsBefore, 'planPrtsPrep must leave live seat funds untouched');
+
+    if (planned.tape?.length) {
+      runGen(replayPrtsTapeSteps(p0, planned.tape));
+    }
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

@@ -30,6 +30,8 @@
 //               seats at a round's prep start, the same on every seed; records carry rec.scenario (what was given)
 //   --seat-bots S  (fork) a different registered strategy per bot seat: `0:legacy,1:evobot` (Match botStrategySeats; the
 //               seats not listed play --bot / --profile / legacy). Records carry rec.seatBots.
+//   --seat-streams (fork) enable per-seat RNG streams and reserved UID blocks (`Match seatStreams: true`), matching
+//               host-browser determinism (`docs/host-browser-bots.md` Part B3). Records carry `rec.seatStreams`.
 //   --band ID   force the opening pickBand hook (e.g. band_cannot) in every bot seat, or per seat: `0:band_a,1:band_b` (the
 //               seats not listed pick as usual; any config, solo or coop); keep gd.bandIds() and
 //               gd.bandBondIds() intact for later effects. Previously these were replaced with [ID] and [] for
@@ -121,6 +123,7 @@ const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
 if (recordsDir && isMainThread) mkdirSync(recordsDir, { recursive: true });
 const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0)) : undefined;
+const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'true' || opt['seat-streams'] === '1';
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -132,6 +135,7 @@ async function runOne(cfg, seed) {
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) };
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
+    seatStreams,
     botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
@@ -142,7 +146,7 @@ async function runOne(cfg, seed) {
     m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
   }
   if (recordsDir) installRecorder(m);
-  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;

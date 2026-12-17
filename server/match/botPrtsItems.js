@@ -804,7 +804,7 @@ function equipDoctorsProjection(m, ps) {
     const key = itemEffectKey(rec);
     if (key !== 'use_equip_upgrade_char' && key !== 'equip_round_start_upgrade_char') continue;
     const immediate = key === 'use_equip_upgrade_char';
-    const minTier = m.round >= gd.bossRound ? 1 : 4;
+    const minTier = m.round >= gd.bossRound ? 1 : (m.round >= 11 ? 4 : 5);
     const forbidsDiy = itemForbidsDiy(rec);
     const candidates = [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]
       .filter((p) => {
@@ -1093,10 +1093,20 @@ function equipRemainingPrtsItems(m, ps) {
 }
 
 /**
- * Equip all PRTS items natively (consumables, Doctor's Projection, Damazti bridges,
- * Arts, Mutation Cells, and combat/support gear) without handing back to legacy's equipItems.
+ * Stage 12 priority item pre-hook: cracks consumables, equips Doctor's Projection and
+ * Damazti bridges, leaving remaining combat gear to legacy `equipItems` via `ctx.next()`.
  */
 export function equipPrtsItems(m, ps) {
+  useImmediateConsumables(m, ps);
+  equipDoctorsProjection(m, ps);
+  equipDamaztiBridges(m, ps);
+}
+
+/**
+ * Full native PRTS item assignment (used by standalone planner/unit evaluation):
+ * consumes, Doctor's Projection, Damazti bridges, Arts, Mutation Cells, and combat/support gear.
+ */
+export function equipPrtsItemsFull(m, ps) {
   sellOffYanMorphBringers(m, ps);
   useImmediateConsumables(m, ps);
   equipDoctorsProjection(m, ps);

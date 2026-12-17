@@ -793,8 +793,7 @@ export function buildPrtsRoundPlan(m, ps) {
     bonds.push(Object.freeze({ id: second, priority: 2 }));
   }
 
-  const prevPlan = ps._botSelf?.round === m.round ? ps._botSelf.plan : null;
-  const keepSet = new Set(Array.isArray(prevPlan?.keep) ? prevPlan.keep : []);
+  const keepSet = new Set();
   const ownedPieces = ps.allChess();
   const diySlots = new Set(Object.keys(ps.diy || {}));
   for (const piece of ownedPieces) {
@@ -817,14 +816,12 @@ export function buildPrtsRoundPlan(m, ps) {
   }
 
   const keep = Object.freeze([...keepSet].slice(0, 32));
-  const prevItems = prevPlan?.items;
   if (!ext?.bonds?.length) {
     ps._botSelf = {
       round: m.round,
       plan: Object.freeze({
         ...(bonds.length ? { bonds: Object.freeze(bonds.slice(0, 8)) } : {}),
         ...(keep.length ? { keep } : {}),
-        ...(prevItems ? { items: prevItems } : {}),
       }),
     };
   }
