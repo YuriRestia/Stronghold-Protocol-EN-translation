@@ -8,7 +8,11 @@ import {
   bountyKillChance,
 } from './bot.js';
 import { planOf } from './aiPlan.js';
-import { engineOpportunity } from './botPrtsEngine.js';
+import {
+  engineOpportunity,
+  isDesignatedEngineSeat,
+  STOCKFISH_ENGINE_BASES,
+} from './botPrtsEngine.js';
 
 export const PRTS_DIY_BY_SEAT = Object.freeze([
   Object.freeze({
@@ -490,12 +494,44 @@ function collectSeatDiyBonds(gd, ps) {
  */
 export function syncPrtsState(m, ps) {
   if (!ps?.isBot || ps.autoplay) return null;
+  const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const plan = bondPlan(m, ps);
   st.focus = plan?.focus ?? ps._botFocusId ?? null;
   st.second = plan?.second ?? null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
+
+  const ext = m.externalAI?.planFor(ps) ?? null;
+  if (!ext?.bonds?.length && isDesignatedEngineSeat(m, ps) && m.round >= 4 && m.round < gd.bossRound) {
+    const existing = ps._botSelf?.round === m.round ? (ps._botSelf.plan || {}) : {};
+    const bonds = Array.isArray(existing.bonds) ? existing.bonds.slice() : (st.focus ? [{ id: st.focus, priority: 5 }] : []);
+    const hasBond = (id) => bonds.some((b) => b?.id === id);
+    if (!isBondBlocked(m, gd, 'investShip') && !hasBond('investShip') && bonds.length < 8) {
+      bonds.push(Object.freeze({ id: 'investShip', priority: 4 }));
+    }
+    if (m.round >= 5) {
+      const secondEngine = !isBondBlocked(m, gd, 'visiShip')
+        ? 'visiShip'
+        : (!isBondBlocked(m, gd, 'miraShip') ? 'miraShip' : null);
+      if (secondEngine && !hasBond(secondEngine) && bonds.length < 8) {
+        bonds.push(Object.freeze({ id: secondEngine, priority: 3 }));
+      }
+    }
+    const keepSet = new Set(Array.isArray(existing.keep) ? existing.keep : []);
+    for (const p of ps.allChess()) {
+      if (STOCKFISH_ENGINE_BASES.has(gd.baseIdOf(p.id))) keepSet.add(p.id);
+    }
+    const keep = Object.freeze([...keepSet].slice(0, 32));
+    ps._botSelf = {
+      round: m.round,
+      plan: Object.freeze({
+        ...existing,
+        ...(bonds.length ? { bonds: Object.freeze(bonds.slice(0, 8)) } : {}),
+        ...(keep.length ? { keep } : {}),
+      }),
+    };
+  }
   return st;
 }
 

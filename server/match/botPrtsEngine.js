@@ -5,9 +5,31 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { freeSlot } from './board.js';
+import { gainCountLayers } from './bot.js';
 import { gdOf, isBondBlocked, tryAction } from './botPrtsMacro.js';
 
 export const ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
+
+export const STOCKFISH_ENGINE_BASES = Object.freeze(new Set([
+  'chess_char_3_04_a',
+  'chess_char_2_19_a',
+  'chess_char_5_17_a',
+  'chess_char_5_14_a',
+  'chess_char_4_04_a',
+  'chess_char_5_21_a',
+  'chess_char_5_12_a',
+  'chess_char_5_11_a',
+  'chess_char_6_16_a',
+  'chess_char_2_04_a',
+]));
+
+const PREP_FIN_PRINTER_BASES = Object.freeze(new Set([
+  'chess_char_5_12_a',
+  'chess_char_5_17_a',
+  'chess_char_6_16_a',
+  'chess_char_4_04_a',
+  'chess_char_5_21_a',
+]));
 
 const MULTIPLIER_GARRISON_KEYS = new Set([
   'SERVER_ADD_BOND_ROUND_COIN_COST',
@@ -196,6 +218,97 @@ const CYCLE_SHOP_BASES = new Set([
 ]);
 
 /**
+ * Active pre-buys for the designated Stockfish engine carry seat: collects Investor, Foresight,
+ * Yan/Arcane/Skillful layer printers (Swire2, Tin Man, Mountain, SilverAsh2, Ines, Santalla,
+ * Dusk, Xiaoman, Saria, Astgenne Alter) that evobot's linear scorer leaves in the shop.
+ */
+export function buyStockfishEnginePieces(m, ps, { maxBuys = 4, reserve = 0 } = {}) {
+  if (!ps?.isBot || ps.autoplay || !isDesignatedEngineSeat(m, ps)) return false;
+  const gd = gdOf(m, ps);
+  if (m.round < 4 || m.round >= gd.bossRound) return false;
+  const invOpen = !isBondBlocked(m, gd, 'investShip');
+  const visiOpen = !isBondBlocked(m, gd, 'visiShip');
+  if (!invOpen && !visiOpen) return false;
+
+  let bought = false;
+  for (let pass = 0; pass < maxBuys; pass++) {
+    if (freeSlot(ps.hand) < 0) break;
+    const copies = new Map();
+    const hasElite = new Set();
+    let hasFinPrinter = false;
+    for (const p of ps.allChess()) {
+      const b = gd.baseIdOf(p.id);
+      if (PREP_FIN_PRINTER_BASES.has(b)) hasFinPrinter = true;
+      if (gd.isGolden(p.id)) hasElite.add(b);
+      else copies.set(b, (copies.get(b) || 0) + 1);
+    }
+
+    const invActive = !!ps.bonds?.investShip?.active;
+    const yanOnOrFocus = !!ps.bonds?.yanShip?.active || ps.botStrategyState?.prts?.focus === 'yanShip';
+    const yanOrArcaneOpen = !isBondBlocked(m, gd, 'yanShip') || !isBondBlocked(m, gd, 'arcaneShip');
+    const astgenneOpen = !isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip');
+
+    let bestIdx = -1;
+    let bestPrio = 0;
+    ps.shop.slots.forEach((slot, idx) => {
+      if (!slot || slot.sold || slot.kind !== 'chess') return;
+      const price = ps.priceOf(slot);
+      if (price > ps.funds - reserve) return;
+      const base = gd.baseIdOf(slot.id);
+      if (!STOCKFISH_ENGINE_BASES.has(base)) return;
+      const count = copies.get(base) || 0;
+      const elite = hasElite.has(base);
+      let prio = 0;
+
+      if (base === 'chess_char_3_04_a') {
+        if (!elite && count < 3) prio = 95 + count * 4;
+      } else if (base === 'chess_char_2_19_a' || base === 'chess_char_5_14_a') {
+        if (invOpen && !invActive && !elite && count === 0) prio = 85;
+      } else if (base === 'chess_char_5_17_a') {
+        if (invOpen && !elite) prio = 92 + count * 5;
+      } else if (base === 'chess_char_4_04_a' || base === 'chess_char_5_21_a') {
+        if (visiOpen && m.round >= 6 && !elite) prio = count === 0 ? 84 : 78 + count * 4;
+      } else if (base === 'chess_char_5_12_a') {
+        if (yanOrArcaneOpen && !elite) prio = 94 + count * 5;
+      } else if (base === 'chess_char_2_04_a') {
+        if (!isBondBlocked(m, gd, 'yanShip') && yanOnOrFocus && !elite && count < 3) prio = 74 + count * 3;
+      } else if (base === 'chess_char_5_11_a') {
+        if (hasFinPrinter && !elite && count < 3) prio = 90 + count * 4;
+      } else if (base === 'chess_char_6_16_a') {
+        if (astgenneOpen && !elite) prio = 98 + count * 5;
+      }
+
+      if (prio > bestPrio) {
+        bestPrio = prio;
+        bestIdx = idx;
+      }
+    });
+
+    if (bestIdx < 0 || !tryAction(() => ps.buy(bestIdx))) break;
+    bought = true;
+  }
+  return bought;
+}
+
+/**
+ * Push designated Engine seat to Shop L6 on R11-R13 when econ/pool criteria justify Astgenne2 & T6 carries.
+ */
+export function maybeLevelEngineToSix(m, ps, { reserve = 0 } = {}) {
+  if (!ps?.isBot || ps.autoplay || !isDesignatedEngineSeat(m, ps)) return false;
+  const gd = gdOf(m, ps);
+  if (ps.shop?.level !== 5 || gd.maxShopLevel < 6 || m.round < 11 || m.round > 13) return false;
+  if (ps.offers?.length || ps.allChess().length < 7) return false;
+  const price = Math.max(0, ps.shop.upgradePrice);
+  if (ps.funds < price + reserve + 4) return false;
+  const econReady = !!ps.bonds?.investShip?.active
+    || !!ps.bonds?.visiShip?.active
+    || price <= 4
+    || ps.funds >= price + reserve + 10;
+  if (!econReady) return false;
+  return tryAction(() => ps.levelUp());
+}
+
+/**
  * True when natural board/hand economy reaches a profit or high-velocity cycle liftoff point.
  */
 export function shouldRunNaturalInfinite(m, ps) {
@@ -207,6 +320,9 @@ export function shouldRunNaturalInfinite(m, ps) {
   const miraL = ps.layers?.miraShip || 0;
   const visiL = ps.layers?.visiShip || 0;
 
+  if (investActive && (ps.funds >= 2 || ps.shop.freeRefreshes > 0)) return true;
+  if (gainCountLayers(m, ps) >= 2 && ps.funds >= 6) return true;
+  if (visiActive && visiL >= 150 && ps.funds >= 3) return true;
   if (investActive && ((miraActive && miraL >= 80) || (visiActive && visiL >= 80) || ps.shop.freeRefreshes >= 2)) {
     return true;
   }
@@ -230,7 +346,7 @@ function crackCoinItems(ps) {
   }
 }
 
-function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve) {
+function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, gainPerBuy = 0) {
   if (!slot || slot.sold || slot.kind !== 'chess') return -1;
   const price = ps.priceOf(slot);
   if (price > ps.funds - reserve || freeSlot(ps.hand) < 0) return -1;
@@ -262,10 +378,15 @@ function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve) {
   if (base === GREYY_BASE && price <= 2) {
     return 620 - price * 5;
   }
+  if (gainPerBuy >= 2 && !STOCKFISH_ENGINE_BASES.has(base) && !ps.completesChessMerge(slot.id)) {
+    if (price <= 1) return 560 + gainPerBuy * 15;
+    if (price === 2 && ps.funds - reserve >= 10 && gainPerBuy >= 3) return 500 + gainPerBuy * 10;
+  }
   return -1;
 }
 
 function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete) {
+  const designated = isDesignatedEngineSeat(m, ps);
   const counts = new Map();
   for (const q of ps.allChess()) {
     const b = gd.baseIdOf(q.id);
@@ -275,6 +396,7 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete) 
     if (keepUids.has(q.uid) || gd.isGolden(q.id)) continue;
     const rec = gd.chess(q.id);
     const b = gd.baseIdOf(q.id);
+    if (designated && STOCKFISH_ENGINE_BASES.has(b)) continue;
     const needEngine = (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
       && !isBondBlocked(m, gd, id)
       && !ps.bonds?.[id]?.active
@@ -292,8 +414,9 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete) 
  * Bounded natural-start stack & gold cycle runner: turns active Investor/Foresight/Marvel
  * thresholds into free gold + stack bursts up to `maxActions` without leaving leftovers.
  */
-export function* naturalInfiniteSteps(m, ps, { maxActions = 160, reserve = 0, takeOffers = null } = {}) {
+export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, takeOffers = null } = {}) {
   const gd = gdOf(m, ps);
+  const designated = isDesignatedEngineSeat(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
   const focus = ps.botStrategyState?.prts?.focus ?? ps._botFocusId ?? null;
   const th = focus ? gd.bond(focus)?.thresholds : null;
@@ -301,16 +424,17 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 160, reserve = 0, ta
 
   let acts = 0;
   let dry = 0;
-  while (acts < maxActions && dry < 28) {
+  while (acts < maxActions && dry < 16) {
     crackCoinItems(ps);
     if (ps.offers?.length && takeOffers) takeOffers();
 
     const inv = ps.bonds?.investShip;
     const invMul = inv?.active ? (inv.tier >= 2 ? 3 : 2) : 1;
+    const gainPerBuy = gainCountLayers(m, ps);
     let bestIdx = -1;
     let bestScore = -1;
     ps.shop.slots.forEach((slot, idx) => {
-      const sc = scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve);
+      const sc = scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, gainPerBuy);
       if (sc > bestScore) {
         bestScore = sc;
         bestIdx = idx;
@@ -334,9 +458,12 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 160, reserve = 0, ta
     const miraActive = !!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 120;
     const visi150 = (invMul >= 3 && !!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 80)
       || (invMul >= 2 && !!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 150);
+    const engineVelocity = designated && m.round >= 10 && invMul >= 2
+      && (gainPerBuy >= 2 || ps.funds >= 18 + reserve);
     const refreshCost = gd.refreshPrice;
     const canPaidEngineRoll = (miraActive && ps.funds >= refreshCost + reserve)
-      || (visi150 && ps.funds >= refreshCost + 4 + reserve);
+      || (visi150 && ps.funds >= refreshCost + 4 + reserve)
+      || (engineVelocity && ps.funds >= refreshCost + 8 + reserve);
 
     if (!free && !canPaidEngineRoll) break;
     if (!tryAction(() => ps.refresh())) break;

@@ -35,6 +35,8 @@ import {
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
+  buyStockfishEnginePieces,
+  maybeLevelEngineToSix,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -178,9 +180,11 @@ export const PRTS_ENGINE = defineTactic({
         }
 
         useImmediateConsumables(m, ps);
+        if (maybeLevelEngineToSix(m, ps, { reserve })) yield;
+        if (buyStockfishEnginePieces(m, ps, { maxBuys: 4, reserve })) yield;
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: 160,
+            maxActions: 220,
             reserve,
           });
         }

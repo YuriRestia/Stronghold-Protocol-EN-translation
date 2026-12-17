@@ -15,6 +15,7 @@ import {
   pickPrtsBand,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
+  syncPrtsState,
 } from '../../server/match/botPrtsMacro.js';
 import {
   analyzeChessGarrisons,
@@ -23,9 +24,11 @@ import {
   prtsInvestorTradeLoop,
 } from '../../server/match/botPrtsEconomy.js';
 import {
+  buyStockfishEnginePieces,
   engineOpportunity,
   isDesignatedEngineSeat,
   isMultiplierUnit,
+  maybeLevelEngineToSix,
   naturalInfiniteSteps,
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
@@ -450,6 +453,71 @@ test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and
     for (const k of ['faLogit', 'hcUnlockLogit', 'hcWinLogit', 'logLayers', 'value']) {
       assert.equal(Number.isFinite(outA[k]), true);
     }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts Stage 5A designated Engine seat syncs investShip/visiShip plan, preserves PLAN_ITEMS, buys Swire2/Dusk, and levels to Shop L6', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 63, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(6);
+    h.m.disabledBonds = [];
+    const engSeat = h.m.order.find((p) => isDesignatedEngineSeat(h.m, p)) || h.m.order[0];
+    const nonEng = h.m.order.find((p) => p !== engSeat && p.bandId !== 'band_amedic') || h.m.order[1];
+    nonEng.bandId = 'band_sarkazb';
+    engSeat.bandId = 'band_mlyss';
+
+    engSeat._botSelf = {
+      round: 6,
+      plan: Object.freeze({
+        bonds: Object.freeze([Object.freeze({ id: 'yanShip', priority: 5 })]),
+        items: Object.freeze({ buy: Object.freeze(['chess_item_2_07_e_a']) }),
+      }),
+    };
+    nonEng._botSelf = {
+      round: 6,
+      plan: Object.freeze({
+        bonds: Object.freeze([Object.freeze({ id: 'kjeragShip', priority: 5 })]),
+      }),
+    };
+    syncPrtsState(h.m, engSeat);
+    syncPrtsState(h.m, nonEng);
+    const engBonds = (engSeat._botSelf?.plan?.bonds || []).map((b) => b.id);
+    assert.ok(engBonds.includes('investShip'), 'designated Engine seat plan should include investShip');
+    assert.ok(engBonds.includes('visiShip'), 'designated Engine seat plan should include visiShip');
+    assert.deepEqual(engSeat._botSelf?.plan?.items?.buy, ['chess_item_2_07_e_a']);
+    const nonEngBonds = (nonEng._botSelf?.plan?.bonds || []).map((b) => b.id);
+    assert.equal(nonEngBonds.includes('investShip'), false, 'non-engine seat must not be forced onto investShip');
+
+    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_3_04_a') > 0) {
+      engSeat.funds = 12;
+      engSeat.shop.slots[0] = { id: 'chess_char_3_04_a', kind: 'chess', basePrice: 3, sold: false };
+      assert.equal(buyStockfishEnginePieces(h.m, engSeat, { maxBuys: 2, reserve: 0 }), true);
+      assert.ok(engSeat.allChess().some((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_3_04_a'), 'should buy Swire2');
+    }
+
+    h.toPrep(12);
+    for (let i = 0; i < 7 && engSeat.allChess().length < 7; i++) {
+      const filler = [...h.m.pool.entries.keys()].find((id) => h.m.gd.tierOf(id) <= 2 && !engSeat.allChess().some((q) => h.m.gd.baseIdOf(q.id) === id));
+      if (!filler) break;
+      const t = legalTileFor(h.m, engSeat, filler);
+      if (t && engSeat.deployCount < engSeat.deployCap) give(h.m, engSeat, filler, 'board', t);
+      else if (engSeat.hand.some((x) => x == null)) give(h.m, engSeat, filler, 'hand');
+      else break;
+    }
+    while (engSeat.shop.level < 5) {
+      engSeat.funds = Math.max(engSeat.funds, engSeat.shop.upgradePrice + 2);
+      if (!engSeat.levelUp().ok) break;
+    }
+    engSeat.offers.length = 0;
+    engSeat.funds = Math.max(20, (engSeat.shop.upgradePrice || 12) + 12);
+    if (engSeat.shop.level === 5 && h.m.gd.maxShopLevel >= 6 && engSeat.allChess().length >= 7) {
+      assert.equal(maybeLevelEngineToSix(h.m, engSeat, { reserve: 0 }), true);
+      assert.equal(engSeat.shop.level, 6);
+    }
+    checkInvariants(h.m);
   } finally {
     h.m.dispose();
   }

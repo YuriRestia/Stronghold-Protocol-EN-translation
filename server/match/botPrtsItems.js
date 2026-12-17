@@ -24,6 +24,7 @@ import {
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
+import { isDesignatedEngineSeat } from './botPrtsEngine.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 
 const COIN_CONSUMABLE_KEYS = new Set([
@@ -531,6 +532,14 @@ function equipDoctorsProjection(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
+  const designatedPreBoss = m.round < gd.bossRound && isDesignatedEngineSeat(m, ps);
+  const engineBonus = (baseId) => {
+    if (!designatedPreBoss) return 0;
+    return baseId === 'chess_char_5_12_a' || baseId === 'chess_char_6_16_a'
+      || baseId === 'chess_char_5_17_a' || baseId === 'chess_char_5_11_a'
+      ? 28
+      : 0;
+  };
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
     if (!item || item.kind !== 'item') continue;
     const rec = gd.item(item.id);
@@ -553,12 +562,14 @@ function equipDoctorsProjection(m, ps) {
         const bFocus = focus && (gd.chess(b.id)?.bonds || []).includes(focus) ? 1 : 0;
         const aBoard = ps.find(a.uid)?.area === 'board' ? 1 : 0;
         const bBoard = ps.find(b.uid)?.area === 'board' ? 1 : 0;
-        const aPrior = nnueUnitPrior(gd.baseIdOf(a.id));
-        const bPrior = nnueUnitPrior(gd.baseIdOf(b.id));
+        const aBase = gd.baseIdOf(a.id);
+        const bBase = gd.baseIdOf(b.id);
+        const aPrior = nnueUnitPrior(aBase);
+        const bPrior = nnueUnitPrior(bBase);
         const aScore = (gd.tierOf(a.id) || 0) * 10 + aDiy * 20 + aFocus * 6 + aBoard * 4
-          + aPrior.dpsShare * 25 + aPrior.hcLift * 20;
+          + engineBonus(aBase) + aPrior.dpsShare * 25 + aPrior.hcLift * 20;
         const bScore = (gd.tierOf(b.id) || 0) * 10 + bDiy * 20 + bFocus * 6 + bBoard * 4
-          + bPrior.dpsShare * 25 + bPrior.hcLift * 20;
+          + engineBonus(bBase) + bPrior.dpsShare * 25 + bPrior.hcLift * 20;
         return bScore - aScore || a.uid - b.uid;
       });
     if (candidates[0]) {
