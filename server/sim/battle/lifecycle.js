@@ -108,6 +108,7 @@ export class BattleLifecycle {
           if (!u.alive || !u.deployed) continue;
           try {
             if (u.skill) u.skill.tick(dt);
+            if (u.extraSkills) for (let j = 0; j < u.extraSkills.length; j++) u.extraSkills[j].tick(dt);
             if (u.alive && u.kind !== 'device') updateAlly(this, u, dt);
           } catch (err) { this._internalError('updateAlly', err); }
         }

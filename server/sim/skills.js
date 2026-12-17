@@ -145,7 +145,12 @@ export class SkillRuntime {
     this.pending = false;         // instant/charges: next attack uses spec.attack
     this.activations = 0;
     this.lastStart = -Infinity;
-    this._buffKey = `skill:${unit.id}`;
+    this.lastOvercharged = false;
+    this._overchargeRatio = s.overcharge === true ? 2 : 0;
+    this._overchargeFixed = Number.isFinite(+s.overchargeCost) && +s.overchargeCost > 0 ? +s.overchargeCost : 0;
+    this.disabled = !!s.disabled;
+    this.suppressUnitState = !!s.suppressUnitState;
+    this._buffKey = s.buffKey ?? (s.slotIndex != null ? `skill:${unit.id}:${s.slotIndex}` : `skill:${unit.id}`);
     this._trigKeys = null;
     this._trigSet = null;
     this.triggerRanges = [];      // content trigger ranges (addTriggerRange)
@@ -268,7 +273,23 @@ export class SkillRuntime {
     if (this.unit) this._normalize();
   }
 
-  get ready() { return !this.noSkill && this.kind !== 'passive' && this.charges >= 1; }
+  get overchargeCost() {
+    if (this._overchargeFixed > 0) return this._overchargeFixed;
+    return this._overchargeRatio > 1 ? this.spCost * this._overchargeRatio : 0;
+  }
+
+  /** Whether enough SP is banked to trigger this skill's Overcharge tier. */
+  get overcharged() {
+    const oc = this.overchargeCost;
+    return oc > 0 && oc > this.spCost && this.sp >= oc - 1e-9;
+  }
+
+  _spCap(cost = this.spCost) {
+    const oc = this.overchargeCost;
+    return oc > 0 && this.maxCharges === 1 && oc > cost ? oc : cost;
+  }
+
+  get ready() { return !this.noSkill && !this.disabled && this.kind !== 'passive' && this.charges >= 1; }
 
   get isTimed() { return this.kind === 'duration' || this.kind === 'ammo' || this.kind === 'toggle'; }
 
@@ -287,6 +308,8 @@ export class SkillRuntime {
   get spTotal() {
     if (this.noSkill || this.kind === 'passive') return 0;
     const cost = this.spCost;
+    const oc = this.overchargeCost;
+    if (this.maxCharges === 1 && oc > cost) return this.charges >= 1 ? Math.max(cost, this.sp) : this.sp;
     return this.charges >= this.maxCharges ? this.maxCharges * cost : this.charges * cost + this.sp;
   }
 
@@ -358,23 +381,24 @@ export class SkillRuntime {
     if (s.mods || s.flags) {
       this.battle.addBuff(this.unit, { key: this._buffKey, mods: s.mods || null, flags: s.flags || null, tags: ['skill'] });
     }
-    if (changesRange(s.targeting)) this.battle._refreshRange(this.unit);
+    if (!this.suppressUnitState && changesRange(s.targeting)) this.battle._refreshRange(this.unit);
   }
 
   _removeMods() {
     this.battle.removeBuff(this.unit, this._buffKey);
-    if (changesRange(this.spec.targeting)) this.battle._refreshRange(this.unit);
+    if (!this.suppressUnitState && changesRange(this.spec.targeting)) this.battle._refreshRange(this.unit);
   }
 
   /** Add SP (fires the `spGain` hook). Ignored while a duration/ammo/toggle skill runs (its bar shows the skill). */
   // ignoreLock is reserved for explicitly documented exceptions (黄沙罗盘), not ordinary SP gifts.
   gainSp(amount, reason = 'time', silent = false, { ignoreLock = false } = {}) {
-    if (this.noSkill || this.kind === 'passive' || !(amount > 0)) return 0;
+    if (this.noSkill || this.disabled || this.kind === 'passive' || !(amount > 0)) return 0;
     if (this.active && this.isTimed && reason !== 'init' && !ignoreLock) return 0;
     // 阻回 (the operators' 凋亡 burst, attack/element.js): "停止并阻止任意形式的技力回复" — no SP of any kind (time, attack, hurt, gifts)
     if (reason !== 'init' && !ignoreLock && this.unit.s.flags.noSp) return 0;
     let cost = this.spCost;
-    if (this.charges >= this.maxCharges && this.sp >= cost) return 0;
+    let cap = this._spCap(cost);
+    if (this.charges >= this.maxCharges && this.sp >= cap) return 0;
     let amt = amount;
     const b = this.battle;
     if (!silent && b._hooks.spGain) {
@@ -383,9 +407,10 @@ export class SkillRuntime {
       amt = Number.isFinite(ctx.amount) ? ctx.amount : 0;
       if (!(amt > 0)) return 0;
       // handlers may change the cost (spCostMul), end the skill or kill the unit: re-read, never use a stale cost
-      if (this.kind === 'passive' || this.noSkill) return 0;
+      if (this.kind === 'passive' || this.noSkill || this.disabled) return 0;
       cost = this.spCost;
-      if (this.charges >= this.maxCharges && this.sp >= cost) return 0;
+      cap = this._spCap(cost);
+      if (this.charges >= this.maxCharges && this.sp >= cap) return 0;
     }
     if (cost <= 0) return 0; // free skills never recharge (see reset)
     const before = this.spTotal;
@@ -395,9 +420,9 @@ export class SkillRuntime {
     while (this.sp > cost - 1e-9 && this.charges < this.maxCharges) { // loop-cap: fieldCap skill.maxCharges
       this.charges++;
       if (this.charges < this.maxCharges) this.sp = Math.max(0, this.sp - cost);
-      else this.sp = cost;
+      else if (cap <= cost) this.sp = cost;
     }
-    if (this.charges >= this.maxCharges) this.sp = cost;
+    if (this.charges >= this.maxCharges && this.sp > cap) this.sp = cap;
     // #657: only extra recovery, after hooks, charge rollover and the cap; never the mutable spGain request.
     if (reason === 'bond' || reason === 'talent' || reason === 'skill') {
       b.resourceNumber?.(this.unit, 'sp', this.spTotal - before, reason);
@@ -409,19 +434,20 @@ export class SkillRuntime {
   _normalize() {
     if (this.noSkill || this.kind === 'passive') return;
     const cost = this.spCost;
+    const cap = this._spCap(cost);
     if (cost <= 0) { if (this.sp > 0) { this.sp = 0; this.charges = this.maxCharges; } return; } // became free
     while (this.sp > cost - 1e-9 && this.charges < this.maxCharges) {   // loop-cap: fieldCap skill.maxCharges (the 1e-9 of gainSp)
       this.charges++;
-      this.sp = this.charges < this.maxCharges ? Math.max(0, this.sp - cost) : cost;
+      this.sp = this.charges < this.maxCharges ? Math.max(0, this.sp - cost) : (cap <= cost ? cost : this.sp);
     }
-    if (this.sp > cost) this.sp = cost;
+    if (this.sp > cap) this.sp = cap;
   }
 
   /** Per-tick update: durations, SP regen, tick-based triggers. */
   tick(dt) {
-    if (this.noSkill) return;
+    if (this.noSkill || this.disabled) return;
     const u = this.unit;
-    if (this.kind !== 'passive' && this.sp > this.spCost) this._normalize();
+    if (this.kind !== 'passive' && this.sp > this._spCap()) this._normalize();
     if (this.active && this.kind !== 'passive') {
       if (this.spec.onTick) this._call('onTick', { dt });
       if (this.kind === 'duration' || (this.kind === 'ammo' && Number.isFinite(this.timeLeft))) {
@@ -472,6 +498,7 @@ export class SkillRuntime {
     // an instant / charge skill with no attack of its own is cast at most once per attack interval of its unit
     // (activate sets nextCastAt; GitHub #298): the casts checked here wait for it — the unit's attacks are not touched
     if (!this.isTimed && !this.spec.attack && this.battle.time < this.nextCastAt - 1e-9) return;
+    if (typeof this.spec.canActivate === 'function' && !this._call('canActivate', { reason: 'tick' })) return;
     const prof = u.profile;
     const cannotAttack = !!(prof && (prof.noAttack || (prof.noAttackUnlessSkill && !this.active)));
     if (TICK_RULES.has(this.rule)) {
@@ -610,7 +637,7 @@ export class SkillRuntime {
 
   /** TAKE_DAMAGE trigger + INCREASE_WHEN_TAKEN_DAMAGE SP. */
   onDamaged() {
-    if (this.noSkill) return;
+    if (this.noSkill || this.disabled) return;
     if (this.spType === 'hurt' && !(this.active && this.isTimed)) this.gainSp(1, 'hurt');
     if ((this.rule === 'TAKE_DAMAGE' || this._alsoHas('TAKE_DAMAGE')) && this.ready && !this.pending && !(this.active && this.isTimed) && this.unit.canAct && !this.unit.s.flags.silence && !this._opCooling()) {
       this.activate('TAKE_DAMAGE');
@@ -626,12 +653,13 @@ export class SkillRuntime {
    * SkillState.OnExit → InterruptStartIfNot) drops it with nothing spent.
    */
   activate(reason = 'manual', { free = false, began = false } = {}) {
-    if (this.noSkill || this.kind === 'passive') return false;
+    if (this.noSkill || this.disabled || this.kind === 'passive') return false;
     if (!free && !this.ready) return false;
     if (this.active && this.isTimed) return false;
     if (this.starting && !began) return false;
     const u = this.unit;
     if (!u.alive || !u.deployed) return false;
+    if (!began && typeof this.spec.canActivate === 'function' && !this._call('canActivate', { reason })) return false;
     // SkillSpec castIf: the skill's own cast condition, the client prefab's SkillTrigger that a MANUAL skill flagged
     // `_useTriggerInManualMode` must meet before any cast (陈 S3: `_minTargetNum` 1 on a ground selector, so a ground
     // enemy in its x-1). The strategy's rule (SP_FULL / SKILL_RANGE / …) only says when to try: while castIf is false
@@ -646,6 +674,8 @@ export class SkillRuntime {
       u.skillAnimUntil = b.time + Math.max(SKILL_ANIM_WINDOW, this.beginDur);
       return true;
     }
+    const overcharged = this.overcharged;
+    this.lastOvercharged = overcharged;
     if (!free) {
       const wasFull = this.charges >= this.maxCharges;
       this.charges--;
@@ -669,12 +699,12 @@ export class SkillRuntime {
       if (this.spec.mods || this.spec.flags || this.spec.targeting) this._applyMods();
     }
     // (a begun cast sent its event, and its cue, with its begin clip)
-    if (!began) {
+    if (!began && !this.suppressUnitState) {
       const cue = this.spec.cue ? this._call('cue', { reason }) : null;
       b._ev(cue && typeof cue === 'object' ? ['skill', u.id, 1, cue] : ['skill', u.id, 1]);
       u.skillAnimUntil = b.time + SKILL_ANIM_WINDOW;
     }
-    this._call('onStart', { reason });
+    this._call('onStart', { reason, overcharged });
     if (b._hooks.skillStart) b.emit('skillStart', { unit: u, skill: this, reason });
     // bullets added in skillStart (拉特兰's ×(1.05 + 0.015 × layers), 逃犯引渡手续, talents): the bar's full mark
     // (community report #35: the extra bullets sat above a full bar until fewer than the base count were left)
@@ -697,7 +727,7 @@ export class SkillRuntime {
    * set by the spec's onAttack) = this attack spends no ammo of a running ammo skill (no `ammoUsed`).
    */
   onAttackPerformed(targets, usedOverride, noAmmo = false) {
-    if (this.noSkill) return;
+    if (this.noSkill || this.disabled) return;
     const b = this.battle;
     // AK: attacks made by the skill (the "next attack" of an instant/charge skill, every attack of a running timed
     // skill — including the one that ends it) never recover attack-type SP ⇒ a cost-N skill fires every N+1 attacks.
@@ -742,8 +772,9 @@ export class SkillRuntime {
     // listeners (骑士戒律) clear the new cast and the client would see the skill off while it runs
     if (this.active || this.activations !== n) return;
     this._removeMods();
+    if (this.spec.rearmOnEnd && this.spCost <= 0) this.charges = this.maxCharges;
     if (b._hooks.skillEnd) b.emit('skillEnd', { unit: u, skill: this, reason });
-    if (this.kind !== 'passive') b._ev(['skill', u.id, 0]);
+    if (this.kind !== 'passive' && !this.suppressUnitState) b._ev(['skill', u.id, 0]);
   }
 
   /** The attack override to use for the next attack, or null. */

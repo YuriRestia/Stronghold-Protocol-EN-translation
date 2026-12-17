@@ -58,6 +58,8 @@ export const MODZ = Object.freeze([
     name: N_('推进之王的Z型调整'), desc: N_('获得【迅捷】盟约身份\n在场时我方部署费用上限为999\n自身获得的部署费用翻倍\n每0.5秒消耗超过90点的部署费用，每消耗1点使所有我方干员获得1点技力') },
   { charId: 'char_112_siege', code: 'siege', kind: 'W', type: 'SOL-W', attr: { maxHp: 300, aspd: 30 }, bonds: ['miraShip'], layerAllow: { miraShip: 50 },
     name: N_('推进之王的W型调整'), desc: N_('获得【奇迹】盟约身份\n在场时我方部署费用上限为999\n自身获得的部署费用翻倍\n每0.5秒消耗超过90点的部署费用，每消耗3点使【奇迹】层数+1（每回合最多+50层）') },
+  { charId: 'char_112_siege', code: 'siege', kind: 'V', type: 'SOL-V', attr: { maxHp: 300, blockCnt: 2 }, bonds: ['miraShip', 'steadShip'], layerAllow: { victoriaShip: Infinity, miraShip: Infinity },
+    name: N_('推进之王的V型调整'), desc: N_('<获得时（精英）或晋升时>获得1名维娜·维多利亚（每场对战限一次）。\n获得【奇迹】与【坚守】盟约身份。\n战斗开始时召唤【友方蒸汽骑士】（同维多利亚B型）。若将召唤2名【友方蒸汽骑士】，改为仅召唤1名，其基础生命/攻击力提升至100000/3000，且【坚守】的3人效果改为将80%伤害转移给【友方蒸汽骑士】。若将召唤3名及以上，每超出1名额外使【友方蒸汽骑士】普攻目标数+2、阻挡数+2、【直到生命尽头】导弹数+8。\n联动效果在双方均上场时生效（任一方倒下也算在场）：\n- 联动：维娜·维多利亚。重铸时同时触发维娜·维多利亚的特质；启用【奋力冲锋】，冲锋结束时释放冲击波（力度6推开敌人，并清除所有我方单位的异常状态）。\n- 联动：焰影苇草。焰影苇草每次攻击命中敌人时施加5秒减速，并使【友方蒸汽骑士】向该敌人发射2枚协助导弹（继承【直到生命尽头】导弹特性）。\n- 联动：号角。号角在重铸时提供的增益翻倍；【友方蒸汽骑士】存活期间号角无法倒下。') },
   { charId: 'char_293_thorns', code: 'thorns', kind: 'Z', type: 'LOR-Z', attr: { maxHp: 250, atk: 100, aspd: 10 },
     name: N_('棘刺的Z型调整'), desc: N_('中毒伤害的触发频率变为3倍\n攻击范围+1\n技能期间攻击范围再+1，攻击目标数+1，并获得<$ba.invisible>隐匿</>\n攻击额外造成攻击力20%的法术伤害和5%的<$ba.dt.neural>神经损伤</>\n每场战斗中第一次技能结束后，立即获得满额技力') },
   { charId: 'char_400_weedy', code: 'weedy', kind: 'Z', type: 'PUS-Z', attr: { maxHp: 250, atk: 100 }, bonds: ['egirShip'],
