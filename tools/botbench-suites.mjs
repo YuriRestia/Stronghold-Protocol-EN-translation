@@ -21,6 +21,29 @@ export const BOTBENCH_SUITES = Object.freeze({
   ]),
 });
 
+export const BOTBENCH_SUITE_PACKS = Object.freeze({
+  all3: Object.freeze([
+    Object.freeze({
+      id: 'notouch',
+      seedSuite: 'abyss-full64',
+      band: '0:band_justin,1:band_mlyss,2:band_duyaoy,3:band_cannot',
+      shardScale: 1,
+    }),
+    Object.freeze({
+      id: 'duck32',
+      seedSuite: 'abyss-duck32',
+      band: '0:band_ducklord,1:band_justin,2:band_mlyss,3:band_duyaoy',
+      shardScale: 0.5,
+    }),
+    Object.freeze({
+      id: '1touch',
+      seedSuite: 'abyss-full64',
+      band: '',
+      shardScale: 1,
+    }),
+  ]),
+});
+
 /**
  * Resolve a named suite (`abyss-full64`, `abyss-duck32`) or comma-separated list of positive integer seeds.
  */
@@ -39,4 +62,15 @@ export function resolveSeedList(spec) {
   }
   if (!out.length) throw new Error('resolveSeedList: empty seed list');
   return out;
+}
+
+/**
+ * Resolve a named multi-suite CI pack (`all3`).
+ */
+export function resolveSuitePack(packName) {
+  const key = String(packName || '').trim();
+  if (!key || !Object.hasOwn(BOTBENCH_SUITE_PACKS, key)) {
+    throw new Error(`resolveSuitePack: unknown suite pack "${key}"`);
+  }
+  return [...BOTBENCH_SUITE_PACKS[key]];
 }

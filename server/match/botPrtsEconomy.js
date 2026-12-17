@@ -836,6 +836,26 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
   }
 
   const jesicaBases = new Set();
+  const keepBases = new Set();
+  for (const id of Array.isArray(plan?.keep) ? plan.keep : []) {
+    if (id && !gd.isGolden(id)) keepBases.add(gd.baseIdOf(id));
+  }
+  for (const p of ps.board.values()) {
+    if (p?.kind === 'chess') keepBases.add(gd.baseIdOf(p.id));
+  }
+  const keepTierMin = (ps.shop?.level || 1) - 1;
+  for (const p of ps.allChess()) {
+    if (!p || p.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (!c) continue;
+    const bList = c.bonds || [];
+    if ((ctx.focus && bList.includes(ctx.focus))
+      || (ctx.second && bList.includes(ctx.second))
+      || (gd.tierOf(p.id) || 1) >= keepTierMin) {
+      keepBases.add(gd.baseIdOf(p.id));
+    }
+  }
+
   const keep = [];
   const junk = [];
   const sellList = Array.isArray(plan?.sell) ? plan.sell : [];
@@ -845,53 +865,63 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     const c = gd.chess(p.id);
     if (!c) continue;
     const base = gd.baseIdOf(p.id);
-    const tier = gd.tierOf(p.id) || 1;
     const bonds = pieceBonds(gd, p, m.rules);
 
-    // Jesica keeps 1 copy of each Kjerag base; locked UIDs, equipped pieces, and planProtected always stay.
+    // Jesica keeps 1 copy of each Kjerag base; locked UIDs and planProtected always stay.
     if (ownEffect === 'band_jesica' && bonds.includes('kjeragShip') && !jesicaBases.has(base)) {
       jesicaBases.add(base);
       continue;
     }
-    if (lockedUids.has(p.uid) || (p.items || []).length > 0 || planProtected(m, ps, p)) continue;
+    if (lockedUids.has(p.uid) || planProtected(m, ps, p)) continue;
 
+    const isProtected = Boolean(c.isGolden || (p.items || []).length > 0);
     const copies = c.isGolden ? 0 : (ctx.copies.get(base) || 0);
     const need = gd.mergeCount(base) || 3;
-    const pairLive = !c.isGolden && copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
+    const pairLive = copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
     const coreReady = bonds.some((b) => gd.bond(b)?.isCore && (ctx.owned.counts.get(b) || 0) >= 4);
-    const highFocusGift = tier >= 4 && (
-      (ctx.focus && bonds.includes(ctx.focus))
-      || (ctx.second && bonds.includes(ctx.second))
-      || bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active)
-    );
+    const keeperOrActive = keepBases.has(base);
     const soldByPlan = sellList.some((s) => s === p.id || s === base);
     const useful = !soldByPlan && (
-      c.isGolden
+      isProtected
       || pairLive
-      || highFocusGift
+      || keeperOrActive
       || coreReady
       || (copies >= 2 && m.round <= 6)
       || activeBoardAndDeckDrop(gd, ps, p)
     );
+    const tierBonus = soldByPlan
+      ? 0
+      : pairLive
+        ? 400
+        : c.isGolden
+          ? 350
+          : (p.items || []).length > 0
+            ? 300
+            : useful
+              ? 150
+              : 0;
     const score = unitStandAloneScore(m, ps, p, ctx)
       + (nnueUnitPrior(base).hcLift || 0) * 20
-      + (soldByPlan ? 0 : pairLive ? 150 : useful ? 100 : 0);
-    (useful ? keep : junk).push({ p, v: score, useful });
+      + tierBonus;
+    (useful ? keep : junk).push({ p, v: score, useful, protected: isProtected });
   }
 
-  const budget = m.isSolo ? 3 : 4;
+  const budget = m.isSolo ? 6 : 4;
   const all = keep.concat(junk).sort((a, b) => b.v - a.v || a.p.uid - b.p.uid);
-  for (const { p } of all.slice(budget)) tryAction(() => ps.sell(p.uid));
-  for (const { p } of junk.slice(0, 4)) {
-    if (m.round >= 5 && ps.find(p.uid)) tryAction(() => ps.sell(p.uid));
+  for (const entry of all.slice(budget)) {
+    if (!entry.protected) tryAction(() => ps.sell(entry.p.uid));
+  }
+  for (const entry of junk.slice(0, 4)) {
+    if (m.round >= 5 && !entry.protected && ps.find(entry.p.uid)) tryAction(() => ps.sell(entry.p.uid));
   }
 
   if (m.round >= singleFromRound) {
+    const postCopies = copyCountsMap(gd, ps);
     for (const p of ps.hand) {
       if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
       if ((gd.tierOf(p.id) || 0) > maxSingleTier) continue;
       const base = gd.baseIdOf(p.id);
-      if ((ctx.copies.get(base) || 0) >= 2) continue;
+      if ((postCopies.get(base) || 0) >= 2) continue;
       if ((p.items || []).length > 0 || lockedUids.has(p.uid) || planProtected(m, ps, p)) continue;
       tryAction(() => ps.sell(p.uid));
     }

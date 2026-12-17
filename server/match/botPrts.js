@@ -346,6 +346,32 @@ export function protectPrtsBenchDiy(m, ps) {
   return added;
 }
 
+const PRTS_STACK_ITEMS = Object.freeze([
+  'chess_item_1_04_e_a',
+  'chess_item_2_06_e_a',
+  'chess_item_4_01_e_a',
+]);
+const PRTS_COIN_ITEMS = Object.freeze(['chess_item_2_07_e_a', 'chess_item_3_12_e_a']);
+const PRTS_EARLY_DOLL = 'chess_item_2_05_e_a';
+
+function seedPrtsPlanItemsBuy(m, ps, { fromRound = 5 } = {}) {
+  const gd = gdOf(m, ps);
+  if (m.round < fromRound || m.round >= gd.bossRound) return;
+  const own = ps._botSelf?.round === m.round ? ps._botSelf : null;
+  const plan = own?.plan || {};
+  const items = plan.items || {};
+  const add = [
+    ...PRTS_STACK_ITEMS,
+    ...PRTS_COIN_ITEMS,
+    ...(gd.bossRound - m.round >= 5 ? [PRTS_EARLY_DOLL] : []),
+  ];
+  const buy = Object.freeze([...new Set([...(items.buy || []), ...add])].slice(0, 8));
+  ps._botSelf = {
+    round: m.round,
+    plan: Object.freeze({ ...plan, items: Object.freeze({ ...items, buy }) }),
+  };
+}
+
 export const PRTS_ENGINE = defineTactic({
   id: 'prts-engine',
   describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, role stance, and foresight',
@@ -371,6 +397,7 @@ export const PRTS_ENGINE = defineTactic({
         protectZeroTouchSustain(m, ps);
         protectPrtsBenchDiy(m, ps);
         protectPrtsEnginePieces(m, ps, { role });
+        seedPrtsPlanItemsBuy(m, ps);
         prtsNativeSellJunk(m, ps, { role });
         return;
       }
@@ -521,13 +548,7 @@ export const PRTS_PLACEMENT = defineTactic({
           && !hasTeamMedic(m, gd)
           && !!m.bossGroupOf?.(ps)?.wave
           && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-        const isGunFinalAssault = opts.final
-          && !m.wave
-          && m.round === gd.bossRound
-          && m.bossId === 'boss_2'
-          && m.botRehearsal > 0
-          && !!m.bossGroupOf?.(ps)?.wave;
-        if (isHiddenBoss || isZeroTouchFinalAssault || isGunFinalAssault) {
+        if (isHiddenBoss || isZeroTouchFinalAssault) {
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
         }
         const isNormalCoopSustain = !m.isSolo
@@ -601,8 +622,8 @@ export const PRTS_BOT = defineProfile({
   tactics: [
     PRTS_DRAFT,
     PRTS_DIY_T6,
-    { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
     PRTS_ENGINE,
+    { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
     PRTS_ITEMS,
     PRTS_PLACEMENT,
   ],

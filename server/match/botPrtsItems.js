@@ -15,6 +15,7 @@ import {
 } from './bot.js';
 import { mitigate } from '../sim/attack.js';
 import { ASPD_MIN, TICK } from '../sim/constants.js';
+import { planProtected } from './aiEconomy.js';
 import { planOf } from './aiPlan.js';
 import { countFree, freeSlot, parseKey } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
@@ -115,9 +116,14 @@ export function scoreBossItemOnCarrier(m, ps, piece, itemRec, model, T, { allowS
   const delta = nextDps - baseDps;
   if (!(delta > 0)) return -Infinity;
 
-  const mult = (gd.isGolden(piece.id) ? 1.45 : 1)
+  let mult = (gd.isGolden(piece.id) ? 1.45 : 1)
     * (c.diyFor ? 1.35 : 1)
     * (1 + 0.5 * (nnueUnitPrior(gd.baseIdOf(piece.id)).dpsShare || 0));
+  if (prtsState(ps).focus === 'victoriaShip'
+    && ps.bonds?.victoriaShip?.active
+    && pieceBonds(gd, piece, m.rules).includes('victoriaShip')) {
+    mult *= 1.25;
+  }
   return delta * mult;
 }
 
@@ -668,6 +674,26 @@ function equipDamaztiBridges(m, ps) {
   for (const morph of looseMorphs) {
     if (!ps.find(morph.uid)) continue;
     const morphRec = gd.item(morph.id);
+    if (focus && topBondThreshold(gd, focus) > ps.deployCap) {
+      const her = ps.allChess().find((p) => {
+        if (!p || p.kind !== 'chess') return false;
+        const r = gd.chess(p.id);
+        return (r?.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI')
+          && !(p.items || []).some((it) => gd.item(it.id)?.canGiveBond)
+          && !(itemForbidsDiy(morphRec) && chessIsDiy(r));
+      });
+      const focusBondItem = her ? looseBondItems.find((it) => {
+        if (!ps.find(it.uid)) return false;
+        const r = gd.item(it.id);
+        return !!r && !r.canGiveBond && r.giveBondId === focus && !(itemForbidsDiy(r) && chessIsDiy(gd.chess(her.id)));
+      }) : null;
+      if (her && focusBondItem
+        && hasFreeEquipSlot(m, ps, her, gd.item(focusBondItem.id))
+        && tryAction(() => ps.equip(focusBondItem.uid, her.uid))) {
+        tryAction(() => ps.equip(morph.uid, her.uid));
+        continue;
+      }
+    }
     const allOwned = ps.allChess();
 
     let bestExisting = null;
@@ -778,7 +804,7 @@ function equipDoctorsProjection(m, ps) {
     const key = itemEffectKey(rec);
     if (key !== 'use_equip_upgrade_char' && key !== 'equip_round_start_upgrade_char') continue;
     const immediate = key === 'use_equip_upgrade_char';
-    const minTier = m.round >= gd.bossRound ? 1 : (m.round >= 11 ? 4 : 5);
+    const minTier = m.round >= gd.bossRound ? 1 : 4;
     const forbidsDiy = itemForbidsDiy(rec);
     const candidates = [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]
       .filter((p) => {
@@ -863,6 +889,57 @@ function isDamaztiStagedOffFactionDiy(m, gd, piece, focus) {
   return !pieceBonds(gd, piece, m.rules).includes(focus);
 }
 
+function pickBondEmblemCarrier(m, ps, itemRec, focus, second) {
+  const gd = gdOf(m, ps);
+  if (!itemRec?.giveBondId || itemRec.canGiveBond) return null;
+  const targetBond = itemRec.giveBondId;
+  const before = computeBonds(gd, ps);
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (const p of ps.board.values()) {
+    if (!p || p.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (!c || (itemForbidsDiy(itemRec) && chessIsDiy(c))) continue;
+    if (!hasFreeEquipSlot(m, ps, p, itemRec)) continue;
+    if (targetBond !== focus && isDamaztiStagedOffFactionDiy(m, gd, p, focus)) continue;
+    const pb = pieceBonds(gd, p, m.rules);
+    if (itemRec.requiresBondId && !pb.includes(itemRec.requiresBondId)) continue;
+    if (pb.includes(targetBond)) continue;
+
+    const saved = p.items;
+    p.items = [...(saved || []), { id: itemRec.id, uid: -1 }];
+    let after;
+    try {
+      after = computeBonds(gd, ps);
+    } finally {
+      p.items = saved;
+    }
+
+    let s = (gd.isGolden(p.id) ? 20 : 0) + (gd.tierOf(p.id) || 1) * 4;
+    for (const [bId, nextState] of Object.entries(after)) {
+      const prevState = before[bId] || { tier: 0, count: 0 };
+      const dTier = (nextState.tier || 0) - (prevState.tier || 0);
+      const dCount = (nextState.count || 0) - (prevState.count || 0);
+      if (dTier > 0) {
+        if (bId === targetBond && targetBond === focus) s += 200;
+        else if (gd.bond(bId)?.isCore || bId === second) s += 120;
+        else s += 60;
+      }
+      if (dCount > 0) {
+        if (bId === targetBond && targetBond === focus) s += 35;
+        else if (bId === second || nextState.active) s += 15;
+      }
+    }
+
+    if (s > bestScore || (best && s === bestScore && p.uid < best.uid)) {
+      bestScore = s;
+      best = p;
+    }
+  }
+  return best;
+}
+
 function scoreSupportCarrier(m, ps, piece, rec, focus, second) {
   const gd = gdOf(m, ps);
   if (!piece || piece.kind !== 'chess') return -Infinity;
@@ -899,12 +976,34 @@ function scoreSupportCarrier(m, ps, piece, rec, focus, second) {
   return s;
 }
 
+function sellOffYanMorphBringers(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return;
+  const gd = gdOf(m, ps);
+  const focus = prtsState(ps).focus ?? null;
+  const keepMorphBringer = (!!focus && topBondThreshold(gd, focus) > ps.deployCap)
+    || !!ps.bonds?.yanShip?.active;
+  if (keepMorphBringer) return;
+  for (const p of ps.allChess()) {
+    if (!p || p.kind !== 'chess' || gd.isGolden(p.id) || (p.items || []).length > 0) continue;
+    if (planProtected(m, ps, p)) continue;
+    const rec = gd.chess(p.id);
+    if ((rec?.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI')) {
+      tryAction(() => ps.sell(p.uid));
+    }
+  }
+}
+
 function equipRemainingPrtsItems(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
   const second = st.second ?? null;
   const preBoss = m.round < gd.bossRound;
+  const needTopCapHold = !!focus && topBondThreshold(gd, focus) > ps.deployCap;
+  const hasStagedDiy = !!bestOffFactionDiyCarry(m, ps, gd, focus);
+  const hasDeployedPromoteTarget = [...ps.board.values()].some(
+    (p) => p?.kind === 'chess' && !gd.isGolden(p.id) && (gd.tierOf(p.id) || 1) >= 4,
+  );
   const deferBossGear = !m.wave && m.round === gd.bossRound && m.round !== gd.hiddenRound && ps._botFaHunt !== m.round;
   const model = fieldModel(m, ps, !m.wave);
   const T = faRehearsalTicks(m) * TICK;
@@ -927,13 +1026,13 @@ function equipRemainingPrtsItems(m, ps) {
     }
 
     const effKey = itemEffectKey(rec);
-    // Keep lone Damazti Isomorph / 1 Focus Bond Emblem staged pre-R14 so future T6 DIY carries aren't starved.
-    if (rec.canGiveBond && preBoss) continue;
-    if (!heldFocusEmblem && rec.giveBondId && !rec.canGiveBond && rec.giveBondId === focus && preBoss) {
+    // Hold Damazti / 1 Focus Bond Emblem pre-R14 only for high-threshold foci (>deployCap) or staged off-faction T6 DIY.
+    if (rec.canGiveBond && preBoss && (needTopCapHold || hasStagedDiy)) continue;
+    if (!heldFocusEmblem && rec.giveBondId && !rec.canGiveBond && rec.giveBondId === focus && preBoss && needTopCapHold) {
       heldFocusEmblem = true;
       continue;
     }
-    if (effKey === 'use_equip_upgrade_char' && preBoss) continue;
+    if (effKey === 'use_equip_upgrade_char' && preBoss && !hasDeployedPromoteTarget) continue;
     if (deferBossGear && faItemMods(rec)) continue;
 
     if (effKey === 'char_chess_transformation_equip') {
@@ -950,6 +1049,23 @@ function equipRemainingPrtsItems(m, ps) {
       const fallback = itemTarget(m, ps, item);
       if (fallback) tryAction(() => ps.equip(item.uid, fallback.uid));
       continue;
+    }
+
+    const plannedEquip = (planOf(m, ps)?.items?.equip || []).find((e) => e?.id === item.id);
+    if (plannedEquip) {
+      const prefTarget = ps.allChess().find((p) => {
+        if (!p || p.kind !== 'chess') return false;
+        if (gd.baseIdOf(plannedEquip.target) !== gd.baseIdOf(p.id)) return false;
+        const recC = gd.chess(p.id);
+        if (!recC || (itemForbidsDiy(rec) && chessIsDiy(recC))) return false;
+        return hasFreeEquipSlot(m, ps, p, rec);
+      });
+      if (prefTarget && tryAction(() => ps.equip(item.uid, prefTarget.uid))) continue;
+    }
+
+    if (rec.giveBondId && !rec.canGiveBond) {
+      const bondCarrier = pickBondEmblemCarrier(m, ps, rec, focus, second);
+      if (bondCarrier && tryAction(() => ps.equip(item.uid, bondCarrier.uid))) continue;
     }
 
     let best = null;
@@ -981,6 +1097,7 @@ function equipRemainingPrtsItems(m, ps) {
  * Arts, Mutation Cells, and combat/support gear) without handing back to legacy's equipItems.
  */
 export function equipPrtsItems(m, ps) {
+  sellOffYanMorphBringers(m, ps);
   useImmediateConsumables(m, ps);
   equipDoctorsProjection(m, ps);
   equipDamaztiBridges(m, ps);

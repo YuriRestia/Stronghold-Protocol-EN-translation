@@ -90,7 +90,7 @@ import { GameData } from '../../server/match/gamedata.js';
 import { setupMatchWaves } from '../../server/match/waves.js';
 import { createRng, deriveSeed } from '../../server/sim/rng.js';
 import { validateDiyPicks } from '../../shared/diy.js';
-import { BOTBENCH_SUITES, resolveSeedList } from '../../tools/botbench-suites.mjs';
+import { BOTBENCH_SUITE_PACKS, BOTBENCH_SUITES, resolveSeedList, resolveSuitePack } from '../../tools/botbench-suites.mjs';
 import { DATA, checkInvariants, give, giveItem, legalTileFor, makeMatch } from './harness.js';
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
@@ -879,7 +879,11 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
         || h.m.gd.item(s.id)?.buffs?.[0]?.key === 'equip_round_start_upgrade_char'
         || h.m.gd.item(s.id)?.buffs?.[0]?.key === 'use_equip_upgrade_char'))
     ));
-    for (let guard = 0; guard < 12 && (!pickT4(future[1]?.slots || []) || hasStep1Priority(future[0]?.slots)); guard++) {
+    for (let guard = 0; guard < 24 && (
+      !pickT4(future[1]?.slots || [])
+      || hasStep1Priority(future[0]?.slots)
+      || (future[1]?.slots || []).some((s) => s && s.kind === 'chess' && ps.gd.chess(s.id)?.diyFor)
+    ); guard++) {
       ps.refresh();
       future = peekFutureShops(h.m, ps, 3);
     }
@@ -1960,6 +1964,11 @@ test('Stage 13A stratified botbench suites cover all 49 ABYSS (stage, boss) pair
   assert.deepEqual(resolveSeedList('10001, 10005, 10009'), [10001, 10005, 10009]);
   assert.throws(() => resolveSeedList(''));
   assert.throws(() => resolveSeedList('not-a-suite'));
+
+  const all3Pack = resolveSuitePack('all3');
+  assert.deepEqual(all3Pack.map((e) => e.id), ['notouch', 'duck32', '1touch']);
+  assert.ok(BOTBENCH_SUITE_PACKS.all3.every((e) => resolveSeedList(e.seedSuite).length > 0));
+  assert.throws(() => resolveSuitePack('unknown-pack'));
 });
 
 test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Originium carry, and Duck Lord detection', () => {
@@ -2011,14 +2020,39 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
     let legacyEquipCalled = false;
     const duskScroll = giveItem(h.m, p0, 'chess_item_6_02_m', 'hand');
     const combatGear = giveItem(h.m, p0, 'chess_item_1_01_e_a', 'hand');
+    const sixCapFocus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b)
+      && (h.m.gd.bond(b)?.thresholds?.at(-1) || 6) <= p0.deployCap);
+    const sixCapEmblemId = sixCapFocus ? Object.keys(DATA.items).find((id) => {
+      const r = h.m.gd.item(id);
+      return r && !r.canGiveBond && r.giveBondId === sixCapFocus && r.itemType === 'EQUIP';
+    }) : null;
+    if (sixCapFocus) {
+      p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { ...(p0.botStrategyState?.prts || {}), focus: sixCapFocus } };
+    }
+    const sixCapEmblem = sixCapEmblemId ? giveItem(h.m, p0, sixCapEmblemId, 'hand') : null;
     assert.ok(duskScroll && combatGear);
     const countBeforeScroll = p0.allChess().length;
     PRTS_ITEMS.at.equipItems({ match: h.m, player: p0, args: [], next: () => { legacyEquipCalled = true; } });
     assert.equal(legacyEquipCalled, false, 'PRTS_ITEMS.at.equipItems must own item assignment without calling legacy');
     assert.ok(p0.allChess().length > countBeforeScroll || !p0.find(duskScroll.uid), 'native MAGIC Dusk Scroll clones a deployed carry');
     assert.equal(Boolean(p0.find(combatGear.uid)), false, 'native equipItems must equip combat gear onto board carriers');
+    if (sixCapEmblem) {
+      const equipped = p0.find(sixCapEmblem.uid);
+      assert.equal(equipped?.area, 'equipped',
+        'native equipItems equips 6-cap Focus Bond Emblem on R9 instead of hoarding it');
+      assert.equal(pieceBonds(h.m.gd, equipped.holder, h.m.rules).includes(sixCapFocus), false,
+        'Bond Emblem must land on an off-faction carrier rather than a member who already holds that bond');
+    }
 
-    // 3) Native sellJunk trims low-tier unprotected hand singles while sparing equipped Beacon gifts without calling legacy.
+    // 3) Native sellJunk trims low-tier unprotected hand singles while sparing board units, bench L-1 keepers, and Beacon gifts.
+    const highTierKeeper = Object.keys(DATA.chess).find((id) => {
+      const rec = h.m.gd.chess(id);
+      if (!rec || rec.isGolden || rec.diyFor || (rec.tier || 0) < p0.shop.level - 1 || (rec.tier || 0) > 5) return false;
+      const base = h.m.gd.baseIdOf(id);
+      return ![tank, carry, healer, beaconGift, junkSingle].some((u) => u && h.m.gd.baseIdOf(u.id) === base);
+    });
+    const benchKeeper = highTierKeeper ? give(h.m, p0, highTierKeeper, 'hand') : null;
     let legacySellCalled = false;
     PRTS_ENGINE.at.sellJunk({
       match: h.m,
@@ -2028,9 +2062,18 @@ test('Stage 13B owns equipItems/sellJunk natively and adds boss_2 decoy, m04 Ori
       next: () => { legacySellCalled = true; },
     });
     assert.equal(legacySellCalled, false, 'PRTS_ENGINE.at.sellJunk must own retention without calling legacy');
+    assert.ok(p0._botSelf?.plan?.items?.buy?.includes('chess_item_1_04_e_a'),
+      'sellJunk must seed items.buy on the round plan');
+    syncPrtsState(h.m, p0, { stance: 'auto', foresight: true });
+    assert.ok(p0._botSelf?.plan?.items?.buy?.includes('chess_item_1_04_e_a'),
+      'syncPrtsState in buyLoopSteps must preserve items.buy seeded by sellJunk');
     assert.equal(Boolean(p0.find(junkSingle.uid)), false, 'native sellJunk sheds unprotected T1 single on R9');
+    assert.ok(p0.find(tank.uid) && p0.find(carry.uid) && p0.find(healer.uid), 'native sellJunk never sells deployed board units');
     if (beaconGift) {
       assert.ok(p0.find(beaconGift.uid), 'native sellJunk must preserve equipped bench ops (Beacon gift resilience)');
+    }
+    if (benchKeeper) {
+      assert.ok(p0.find(benchKeeper.uid), 'native sellJunk preserves bench keeper at tier >= shop.level - 1');
     }
 
     // 4) act1autochess_m04 forward Active Originium carry + off-tile healer coverage plan.
