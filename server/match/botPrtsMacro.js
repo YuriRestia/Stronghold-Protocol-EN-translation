@@ -345,6 +345,18 @@ export function hasTeamMedic(m, gd = null) {
   return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
 }
 
+/**
+ * True when any co-op teammate drafted Duck Lord (`band_ducklord`), which replaces random
+ * wave units across all players' boards with stealth/heavy Duck units from Round 5 onward.
+ */
+export function hasDuckLordLobby(m, gd = null) {
+  if (!m || m.isSolo) return false;
+  return (m.order || []).some((mate) => {
+    if (!mate?.bandId) return false;
+    return bandEffectId(gd || gdOf(m, mate), mate.bandId) === 'band_ducklord';
+  });
+}
+
 export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
   if (!medicBand) return null;

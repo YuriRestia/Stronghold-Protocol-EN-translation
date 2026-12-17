@@ -27,6 +27,7 @@ import {
 } from './bot.js';
 import {
   basePositionClass,
+  FIELD,
   fieldTile,
   freeSlot,
   legalTiles,
@@ -39,6 +40,7 @@ import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
+  hasDuckLordLobby,
   hasTeamMedic,
   isHealerRec,
   isTeamSustainRec,
@@ -787,6 +789,167 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
   return rankedAlts.slice(0, 2).map((entry) => entry.alt);
 }
 
+function isGunBossRound(m) {
+  const gd = m?.gd;
+  if (!gd) return false;
+  return (m.round === gd.bossRound && m.bossId === 'boss_2')
+    || (m.round === gd.hiddenRound && m.hiddenBossId === 'boss_9');
+}
+
+/**
+ * Counter-plan for boss_2 / boss_9 (enemy_9017_achunt), which locks and charges at the
+ * highest-DEF unit on the field: isolates the highest-DEF decoy on an extreme top/bottom
+ * edge tile while spreading DPS carries to other rows off the charge line.
+ */
+export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_PARAMS) {
+  const gd = gdOf(m, ps);
+  if (!Array.isArray(chosen) || chosen.length < 2) return null;
+  const map = ps.deployMap();
+
+  const rankedDecoys = chosen
+    .filter((p) => p?.kind === 'chess' && gd.chess(p.id))
+    .slice()
+    .sort((a, b) => {
+      const ra = gd.chess(a.id);
+      const rb = gd.chess(b.id);
+      const sa = (ra?.stats?.def || 0) + (gd.isGolden(a.id) ? 120 : 0) + (a.items?.length || 0) * 40
+        - (isHealerRec(ra) ? 200 : 0);
+      const sb = (rb?.stats?.def || 0) + (gd.isGolden(b.id) ? 120 : 0) + (b.items?.length || 0) * 40
+        - (isHealerRec(rb) ? 200 : 0);
+      return sb - sa || a.uid - b.uid;
+    });
+  const decoy = rankedDecoys[0];
+  if (!decoy) return null;
+
+  const decoyRec = gd.chess(decoy.id);
+  const decoyTiles = legalTiles(map, placeClass(ps, decoyRec));
+  if (!decoyTiles.length) return null;
+
+  const midRow = (FIELD.r0 + FIELD.r1) / 2;
+  decoyTiles.sort((a, b) => {
+    const aEdge = a[0] === FIELD.r0 || a[0] === FIELD.r1 ? 100 : 0;
+    const bEdge = b[0] === FIELD.r0 || b[0] === FIELD.r1 ? 100 : 0;
+    const sa = aEdge + Math.abs(a[0] - midRow) * 20 + a[1] * 3;
+    const sb = bEdge + Math.abs(b[0] - midRow) * 20 + b[1] * 3;
+    return sb - sa || a[0] - b[0] || b[1] - a[1];
+  });
+
+  const [decoyR, decoyC] = decoyTiles[0];
+  const decoyKey = tileKey(decoyR, decoyC);
+  const rest = chosen.filter((p) => p.uid !== decoy.uid);
+
+  const laneOcc = new Set([decoyKey]);
+  for (let c = FIELD.c0; c <= FIELD.c1; c++) laneOcc.add(tileKey(decoyR, c));
+
+  let sub = yield* prtsPlanLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: laneOcc });
+  if (!sub || sub.size < rest.length) {
+    sub = yield* prtsPlanLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: new Set([decoyKey]) });
+  }
+  if (!sub) return null;
+
+  const out = new LayoutPlan();
+  out.set(decoy.uid, decoyKey);
+  out.dirs.set(decoy.uid, 'LEFT');
+  for (const [uid, key] of sub) {
+    out.set(uid, key);
+    if (sub.dirs?.has(uid)) out.dirs.set(uid, sub.dirs.get(uid));
+  }
+  return out;
+}
+
+/**
+ * Normal-round m04 rehearsal variant placing the top eligible DPS carry forward onto an
+ * Active Originium tile (denying enemy buff + boosting carry DPS) with off-tile healer coverage.
+ */
+export function* buildOriginiumCarryPlanSteps(m, ps, chosen, infectionTiles, model) {
+  const gd = gdOf(m, ps);
+  if (!infectionTiles?.size || !Array.isArray(chosen) || !chosen.length) return null;
+  const hasTouch = hasTeamMedic(m, gd);
+  const hasSustain = hasTouch || chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+  if (!hasSustain) return null;
+
+  const map = ps.deployMap();
+  const infCoords = [...infectionTiles].map((k) => [k, ...parseKey(k)]);
+  let bestCarry = null;
+  let bestTile = null;
+  let bestScore = -Infinity;
+
+  for (const p of chosen) {
+    if (p?.kind !== 'chess') continue;
+    const rec = gd.chess(p.id);
+    if (!rec || isHealerRec(rec) || rec.attackKind === 'none') continue;
+    const cls = placeClass(ps, rec);
+    const legalSet = new Set(legalTiles(map, cls).map(([r, c]) => tileKey(r, c)));
+    const validInf = infCoords.filter(([k]) => legalSet.has(k));
+    if (!validInf.length) continue;
+
+    const dps = effDps(model, rangeRec(ps, rec))
+      * (gd.isGolden(p.id) ? 1.5 : 1)
+      * (rec.diyFor ? 1.25 : 1);
+    for (const [k, r, c] of validInf) {
+      const tileScore = dps + c * 15 + (model.ground.has(k) ? 20 : 0);
+      if (tileScore > bestScore || (tileScore === bestScore && p.uid < bestCarry?.uid)) {
+        bestScore = tileScore;
+        bestCarry = p;
+        bestTile = [k, r, c];
+      }
+    }
+  }
+  if (!bestCarry || !bestTile) return null;
+
+  const pinned = new Map([[bestCarry.uid, { key: bestTile[0], dir: 'LEFT' }]]);
+  const pinnedKeys = new Set([bestTile[0]]);
+
+  if (!hasTouch) {
+    const healers = chosen
+      .filter((p) => p?.kind === 'chess' && p.uid !== bestCarry.uid && isTeamSustainRec(gd.chess(p.id)))
+      .sort((a, b) => (gd.isGolden(b.id) ? 100 : 0) + (gd.tierOf(b.id) || 1) * 10
+        - ((gd.isGolden(a.id) ? 100 : 0) + (gd.tierOf(a.id) || 1) * 10) || a.uid - b.uid);
+    const healer = healers[0];
+    if (healer) {
+      const hRec = rangeRec(ps, gd.chess(healer.id));
+      let bestH = null;
+      let bestHScore = -Infinity;
+      for (const [hr, hc] of legalTiles(map, placeClass(ps, gd.chess(healer.id)))) {
+        const hk = tileKey(hr, hc);
+        if (pinnedKeys.has(hk) || infectionTiles.has(hk)) continue;
+        for (const hdir of PLAN_DIRS) {
+          const coversCarry = rangeTiles(hRec, hr, hc, hdir).some(([tr, tc]) => tr === bestTile[1] && tc === bestTile[2]);
+          if (!coversCarry) continue;
+          const hScore = (!model.ground.has(hk) ? 100 : 0) + (isHealerRec(hRec) ? 20 : 0) - Math.abs(hc - bestTile[2]);
+          if (hScore > bestHScore) {
+            bestHScore = hScore;
+            bestH = { key: hk, dir: hdir };
+          }
+        }
+      }
+      if (bestH) {
+        pinned.set(healer.uid, bestH);
+        pinnedKeys.add(bestH.key);
+      }
+    }
+  }
+
+  const rest = chosen.filter((p) => !pinned.has(p.uid));
+  const occInf = new Set([...pinnedKeys, ...infectionTiles]);
+  let sub = yield* prtsPlanLayoutSteps(m, ps, rest, { ...LAYOUT_PARAMS, hold: 5.5, healHold: 4 }, { occupied: occInf });
+  if (!sub || sub.size < rest.length) {
+    sub = yield* prtsPlanLayoutSteps(m, ps, rest, { ...LAYOUT_PARAMS, hold: 5.5, healHold: 4 }, { occupied: pinnedKeys });
+  }
+  if (!sub) return null;
+
+  const out = new LayoutPlan();
+  for (const [uid, pl] of pinned) {
+    out.set(uid, pl.key);
+    out.dirs.set(uid, pl.dir);
+  }
+  for (const [uid, key] of sub) {
+    out.set(uid, key);
+    if (sub.dirs?.has(uid)) out.dirs.set(uid, sub.dirs.get(uid));
+  }
+  return out;
+}
+
 /**
  * Native boss leader-chain plan usable on both Final Assault and R15 Hidden Core:
  * places ground blockers along the walking leader's highest-visit melee loop tiles
@@ -900,6 +1063,10 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }));
     }
 
+    if (isGunBossRound(m)) {
+      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams));
+    }
+
     const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
     if (chain) addPlan(chain);
 
@@ -990,6 +1157,14 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       addPlan(altMain);
     }
     if (final) {
+      if (isGunBossRound(m)) {
+        const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams);
+        if (altDecoy) {
+          altDecoy.lineup = altLineup;
+          altDecoy.swaps = alt.swaps;
+          addPlan(altDecoy);
+        }
+      }
       const altChain = yield* buildPrtsLeaderChainSteps(m, ps, alt.set);
       if (altChain) {
         altChain.lineup = altLineup;
@@ -1285,6 +1460,17 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     if (pos) addPlan(pos);
     if (safePlan) addPlan(safePlan);
     addPlan(basePlan);
+    if (infectionTiles.size > 0 && (hasTeamMedic(m, gd) || hasChosenSustain)) {
+      addPlan(yield* buildOriginiumCarryPlanSteps(m, ps, chosen, infectionTiles, model));
+    }
+    if (final && hasDuckLordLobby(m, gd) && m.round >= 5) {
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+        ...LAYOUT_PARAMS,
+        hold: 7.5,
+        secondHold: 1.5,
+        spread: 2,
+      }, safeOpts));
+    }
 
     // Put 0-Touch `+1 Team Sustain` bench swap right inside early rehearsal candidates before generic variants.
     if (final && m.wave && noTouch && !hasChosenSustain) {

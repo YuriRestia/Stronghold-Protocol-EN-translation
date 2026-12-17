@@ -4,17 +4,19 @@
 // Pure ESM (browser Worker safe).
 
 import {
+  cellTarget,
   effDps,
   engineFor,
   faItemMods,
   faRehearsalTicks,
   fieldModel,
+  itemTarget,
   rangeRec,
 } from './bot.js';
 import { mitigate } from '../sim/attack.js';
 import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { planOf } from './aiPlan.js';
-import { countFree, freeSlot } from './board.js';
+import { countFree, freeSlot, parseKey } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { itemKey } from './gamedata.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
@@ -814,14 +816,175 @@ function equipDoctorsProjection(m, ps) {
   }
 }
 
+function usePrtsArt(m, ps, item) {
+  const gd = gdOf(m, ps);
+  const rec = gd.item(item.id);
+  const keys = (Array.isArray(rec?.buffs) ? rec.buffs : []).map((b) => b?.key);
+  if (keys.includes('trap_copy_front_char')) {
+    if (freeSlot(ps.hand) < 0) return false;
+    const best = [...ps.board.entries()]
+      .filter(([, p]) => p?.kind === 'chess')
+      .sort((a, b) => {
+        const ra = gd.chess(a[1].id);
+        const rb = gd.chess(b[1].id);
+        const sa = (gd.isGolden(a[1].id) ? 100 : 0) + (gd.tierOf(a[1].id) || 1) * 15
+          + (a[1].items?.length || 0) * 10 + (ra?.diyFor ? 20 : 0);
+        const sb = (gd.isGolden(b[1].id) ? 100 : 0) + (gd.tierOf(b[1].id) || 1) * 15
+          + (b[1].items?.length || 0) * 10 + (rb?.diyFor ? 20 : 0);
+        return sb - sa || a[1].uid - b[1].uid;
+      })[0];
+    if (!best) return false;
+    const [r, c] = parseKey(best[0]);
+    return tryAction(() => ps.useArt(item.uid, r, c));
+  }
+  if (keys.includes('trap_create_self_choice')) {
+    if ((ps.lp ?? 0) < 10) return false;
+    const lastRes = m.lastResults?.get?.(ps.playerId);
+    const perfect = !!lastRes && lastRes.perfect !== false && !(lastRes.leaked || []).some((l) => l && l.counted !== false);
+    if (!perfect) return false;
+    const [key] = [...ps.board.keys()];
+    if (!key) return false;
+    const [r, c] = parseKey(key);
+    if (!tryAction(() => ps.useArt(item.uid, r, c))) return false;
+    m.autoPickPersonalChoice?.(ps, 'bot');
+    return true;
+  }
+  const [key] = [...ps.board.keys()];
+  if (!key) return false;
+  const [r, c] = parseKey(key);
+  return tryAction(() => ps.useArt(item.uid, r, c));
+}
+
+function isDamaztiStagedOffFactionDiy(m, gd, piece, focus) {
+  if (!piece || piece.kind !== 'chess' || !focus) return false;
+  const c = gd.chess(piece.id);
+  if (!c?.diyFor || (gd.tierOf(piece.id) || 1) < 6) return false;
+  if (!(piece.items || []).some((it) => gd.item(it.id)?.canGiveBond)) return false;
+  return !pieceBonds(gd, piece, m.rules).includes(focus);
+}
+
+function scoreSupportCarrier(m, ps, piece, rec, focus, second) {
+  const gd = gdOf(m, ps);
+  if (!piece || piece.kind !== 'chess') return -Infinity;
+  const c = gd.chess(piece.id);
+  if (!c || (itemForbidsDiy(rec) && chessIsDiy(c))) return -Infinity;
+  if (!hasFreeEquipSlot(m, ps, piece, rec)) return -Infinity;
+  if (rec.giveBondId && !rec.canGiveBond && rec.giveBondId !== focus && isDamaztiStagedOffFactionDiy(m, gd, piece, focus)) {
+    return -Infinity;
+  }
+
+  const pb = pieceBonds(gd, piece, m.rules);
+  if (rec.requiresBondId && !pb.includes(rec.requiresBondId)) return -Infinity;
+
+  let s = (gd.isGolden(piece.id) ? 40 : 0) + (gd.tierOf(piece.id) || 1) * 8;
+  const isBlocker = (c.position === 'MELEE' || c.position === 'ALL') && (c.stats?.blockCnt ?? 1) > 0 && c.attackKind !== 'none';
+  const dealer = !isHealerRec(c) && c.attackKind !== 'none';
+  if (rec.category === 'SURVIVAL') {
+    s += isBlocker ? 45 : dealer ? 18 : 6;
+  } else if (rec.category === 'SP') {
+    const addsLayerOnCast = (c.garrisonIds || []).some((gid) => {
+      const g = gd.garrison(gid);
+      return g?.eventType === 'IN_BATTLE' && g.bbStr?.key === 'act1autochess_gar_event_useskill';
+    });
+    if (addsLayerOnCast) s += 55;
+    s += isTeamSustainRec(c) ? 24 : dealer ? 20 : 8;
+  } else {
+    s += dealer ? 32 : 4;
+  }
+  if (focus && pb.includes(focus)) s += 16;
+  else if (second && pb.includes(second)) s += 8;
+  if (focus === 'victoriaShip' && ps.bonds?.victoriaShip?.active && rec.category !== 'SURVIVAL' && pb.includes('victoriaShip')) {
+    s += 28;
+  }
+  return s;
+}
+
+function equipRemainingPrtsItems(m, ps) {
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const focus = st.focus ?? null;
+  const second = st.second ?? null;
+  const preBoss = m.round < gd.bossRound;
+  const deferBossGear = !m.wave && m.round === gd.bossRound && m.round !== gd.hiddenRound && ps._botFaHunt !== m.round;
+  const model = fieldModel(m, ps, !m.wave);
+  const T = faRehearsalTicks(m) * TICK;
+  const tried = new Set();
+  let heldFocusEmblem = false;
+
+  for (let guard = 0; guard < 16; guard++) {
+    const item = [...ps.hand, ...(ps.temp || [])].find(
+      (p) => p && p.kind === 'item' && !tried.has(p.uid) && canUseItemPiece(m, ps, p.id),
+    );
+    if (!item) break;
+    tried.add(item.uid);
+    if ((planOf(m, ps)?.items?.keep || []).includes(item.id)) continue;
+
+    const rec = gd.item(item.id);
+    if (!rec) continue;
+    if (rec.itemType === 'MAGIC') {
+      usePrtsArt(m, ps, item);
+      continue;
+    }
+
+    const effKey = itemEffectKey(rec);
+    // Keep lone Damazti Isomorph / 1 Focus Bond Emblem staged pre-R14 so future T6 DIY carries aren't starved.
+    if (rec.canGiveBond && preBoss) continue;
+    if (!heldFocusEmblem && rec.giveBondId && !rec.canGiveBond && rec.giveBondId === focus && preBoss) {
+      heldFocusEmblem = true;
+      continue;
+    }
+    if (effKey === 'use_equip_upgrade_char' && preBoss) continue;
+    if (deferBossGear && faItemMods(rec)) continue;
+
+    if (effKey === 'char_chess_transformation_equip') {
+      const target = cellTarget(m, ps);
+      if (target) tryAction(() => ps.equip(item.uid, target.uid));
+      continue;
+    }
+
+    if (effKey === 'use_equip_recruit_new_char_and_give_char_to_player_most_bond'
+      || effKey === 'use_equip_reward_char_chess'
+      || effKey === 'use_equip_reward_special_goods_char_chess'
+      || effKey === 'use_equip_reward_char_chess_bond_layer'
+      || effKey === 'use_equip_reward_char_chess_with_same_bond') {
+      const fallback = itemTarget(m, ps, item);
+      if (fallback) tryAction(() => ps.equip(item.uid, fallback.uid));
+      continue;
+    }
+
+    let best = null;
+    let bestScore = -Infinity;
+    const mod = faItemMods(rec);
+    for (const p of ps.board.values()) {
+      if (p?.kind !== 'chess') continue;
+      const sc = mod
+        ? scoreBossItemOnCarrier(m, ps, p, rec, model, T)
+        : scoreSupportCarrier(m, ps, p, rec, focus, second);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = p;
+      }
+    }
+    if (best && tryAction(() => ps.equip(item.uid, best.uid))) continue;
+
+    const fallback = itemTarget(m, ps, item, undefined, false);
+    const blocksDiyMorphSlot = !!(rec.giveBondId && !rec.canGiveBond && rec.giveBondId !== focus
+      && fallback && isDamaztiStagedOffFactionDiy(m, gd, fallback, focus));
+    if (fallback && !blocksDiyMorphSlot && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(fallback.id)))) {
+      tryAction(() => ps.equip(item.uid, fallback.uid));
+    }
+  }
+}
+
 /**
- * Equip PRTS priority items (consumables, Damazti Isomorph bridges, Doctor's Projection),
- * letting legacy's equipItems handle remaining gear/cells/Arts cleanly afterwards.
+ * Equip all PRTS items natively (consumables, Doctor's Projection, Damazti bridges,
+ * Arts, Mutation Cells, and combat/support gear) without handing back to legacy's equipItems.
  */
 export function equipPrtsItems(m, ps) {
   useImmediateConsumables(m, ps);
   equipDoctorsProjection(m, ps);
   equipDamaztiBridges(m, ps);
+  equipRemainingPrtsItems(m, ps);
 }
 
 function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehearsalTicks(m) * TICK) {

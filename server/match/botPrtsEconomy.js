@@ -16,11 +16,15 @@ import {
 import { basePositionClass, countFree, freeSlot } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { HOVER_KEYS } from '../sim/content/enemies.js';
+import { planProtected } from './aiEconomy.js';
+import { planOf } from './aiPlan.js';
 import {
+  bandEffectId,
   buildPrtsRoundPlan,
   collectPublicTeammateClaims,
   fundsReserveOf,
   gdOf,
+  hasDuckLordLobby,
   isBondBlocked,
   isHealerRec,
   isTeamSustainRec,
@@ -32,9 +36,12 @@ import {
 import {
   buyBestPrtsShopItem,
   canUseItemPiece,
+  sustainNeedOf,
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
+  canHoldEngineBridges,
+  ENGINE_BONDS,
   hasPrepFinPrinter,
   hasPrepStartPrinter,
   isCoinItemId,
@@ -49,6 +56,12 @@ import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 
 const TIER_POWER = Object.freeze([0, 10, 13, 16, 20, 25, 31]);
 const HOVER_SET = new Set(HOVER_KEYS);
+const STEALTH_REVEAL_BASES = Object.freeze(new Set([
+  'chess_char_1_04_a',
+  'chess_char_1_20_a',
+  'chess_char_4_04_a',
+  'chess_char_5_14_a',
+]));
 
 export function isBlockerRec(rec) {
   return !!rec && basePositionClass(rec) === 'melee' && (rec.stats?.blockCnt ?? 1) > 0 && rec.attackKind !== 'none';
@@ -415,7 +428,16 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   }
 
   if (!isBoss) {
-    v -= Math.max(0, Math.min(2, ctx.roles.blockers) - blockers) * 18;
+    const duckLobby = hasDuckLordLobby(m, ctx.gd) && m.round >= 5;
+    const minBlockers = duckLobby ? 2 : Math.min(2, ctx.roles.blockers);
+    v -= Math.max(0, minBlockers - blockers) * (duckLobby ? 26 : 18);
+    if (duckLobby) {
+      let revealers = 0;
+      for (const p of set) {
+        if (STEALTH_REVEAL_BASES.has(gd.baseIdOf(p.id))) revealers++;
+      }
+      v += Math.min(2, revealers) * 14;
+    }
     if (ctx.fly > 0 && ctx.roles.antiAir > 0) {
       if (air === 0) v -= 22;
       else if (air < 2 && ctx.roles.antiAir >= 2) v -= 10;
@@ -724,6 +746,156 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
 
   if (!worst) return false;
   return tryAction(() => ps.sell(worst.uid));
+}
+
+function activeBoardAndDeckDrop(gd, ps, piece) {
+  const rec = gd.chess(piece?.id);
+  if (!rec) return false;
+  const deckBonds = (rec.bonds || []).filter((b) => gd.bond(b)?.activeType === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
+  if (!deckBonds.length) return false;
+  const before = computeBonds(gd, ps);
+  const nextBoard = new Map([...ps.board].filter(([, p]) => p.uid !== piece.uid));
+  const nextHand = ps.hand.filter((p) => p?.uid !== piece.uid);
+  const after = computeBonds(gd, {
+    m: ps.m,
+    board: nextBoard,
+    hand: nextHand,
+    layers: ps.layers,
+    bondCountBonus: ps.bondCountBonus,
+  });
+  return deckBonds.some((b) => (after[b]?.tier ?? 0) < (before[b]?.tier ?? 0));
+}
+
+/**
+ * Native PRTS bench retention & junk selling replacing legacy's sellJunk + SELL_SINGLES:
+ * preserves chosen board units, item holders (incl. Beacon gifts), Golden Elites, up to 2 T6 DIYs,
+ * band_jesica Kjerag anchors, 0-Touch sustain bases, healthy engine bridges, live pairs, and
+ * active BOARD_AND_DECK bond contributors while trimming excess bench/single clutter cleanly.
+ */
+export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, singleFromRound = 9 } = {}) {
+  if (!ps?.isBot || ps.autoplay) return;
+  const gd = gdOf(m, ps);
+  const ctx = buildContext(m, ps);
+  const { bench } = prtsChooseLineup(m, ps, ctx, { fast: true });
+  const plan = planOf(m, ps);
+  const ownEffect = bandEffectId(gd, ps.bandId);
+
+  const lockedUids = new Set();
+  const { wantCount } = sustainNeedOf(m, ps);
+  if (wantCount > 0) {
+    const sustainRanked = ps.allChess()
+      .filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))
+      .sort((a, b) => (gd.isGolden(b.id) ? 100 : 0) + (gd.tierOf(b.id) || 1) * 10
+        - ((gd.isGolden(a.id) ? 100 : 0) + (gd.tierOf(a.id) || 1) * 10) || a.uid - b.uid);
+    const chosenBases = new Set();
+    for (const p of sustainRanked) {
+      const b = gd.baseIdOf(p.id);
+      if (chosenBases.has(b)) continue;
+      chosenBases.add(b);
+      if (chosenBases.size >= wantCount) break;
+    }
+    const primaryBase = sustainRanked.find((p) => chosenBases.has(gd.baseIdOf(p.id)))
+      ? gd.baseIdOf(sustainRanked[0].id)
+      : null;
+    const secondaryProtected = new Set();
+    for (const p of sustainRanked) {
+      const b = gd.baseIdOf(p.id);
+      if (!chosenBases.has(b)) continue;
+      if (b === primaryBase) lockedUids.add(p.uid);
+      else if (!secondaryProtected.has(b)) {
+        secondaryProtected.add(b);
+        lockedUids.add(p.uid);
+      }
+    }
+  }
+
+  if (m.round >= 9 && m.round < gd.bossRound) {
+    const diyT6 = ps.allChess().filter((p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6);
+    for (const p of diyT6.slice(0, 2)) lockedUids.add(p.uid);
+  }
+
+  if (canHoldEngineBridges(m, ps, { role, forBuy: false })) {
+    const byBase = new Map();
+    for (const p of ps.allChess()) {
+      if (p?.kind !== 'chess') continue;
+      const rec = gd.chess(p.id);
+      if (!rec) continue;
+      const activeEngines = (rec.bonds || []).filter((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b));
+      if (!activeEngines.length) continue;
+      const base = gd.baseIdOf(p.id);
+      const rank = (activeEngines.includes('investShip') ? 300 : 0)
+        + (activeEngines.includes('visiShip') ? 150 : 0)
+        + (activeEngines.includes('miraShip') ? 80 : 0)
+        + (gd.isGolden(p.id) ? 100 : 0)
+        - (gd.tierOf(p.id) || 1);
+      const cur = byBase.get(base);
+      if (!cur || rank > cur.rank) byBase.set(base, { p, rank });
+    }
+    const sortedEng = [...byBase.values()].sort((a, b) => b.rank - a.rank || a.p.uid - b.p.uid);
+    for (const { p } of sortedEng.slice(0, 4)) lockedUids.add(p.uid);
+  }
+
+  const jesicaBases = new Set();
+  const keep = [];
+  const junk = [];
+  const sellList = Array.isArray(plan?.sell) ? plan.sell : [];
+
+  for (const p of bench) {
+    if (!p || p.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (!c) continue;
+    const base = gd.baseIdOf(p.id);
+    const tier = gd.tierOf(p.id) || 1;
+    const bonds = pieceBonds(gd, p, m.rules);
+
+    // Jesica keeps 1 copy of each Kjerag base; locked UIDs, equipped pieces, and planProtected always stay.
+    if (ownEffect === 'band_jesica' && bonds.includes('kjeragShip') && !jesicaBases.has(base)) {
+      jesicaBases.add(base);
+      continue;
+    }
+    if (lockedUids.has(p.uid) || (p.items || []).length > 0 || planProtected(m, ps, p)) continue;
+
+    const copies = c.isGolden ? 0 : (ctx.copies.get(base) || 0);
+    const need = gd.mergeCount(base) || 3;
+    const pairLive = !c.isGolden && copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
+    const coreReady = bonds.some((b) => gd.bond(b)?.isCore && (ctx.owned.counts.get(b) || 0) >= 4);
+    const highFocusGift = tier >= 4 && (
+      (ctx.focus && bonds.includes(ctx.focus))
+      || (ctx.second && bonds.includes(ctx.second))
+      || bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active)
+    );
+    const soldByPlan = sellList.some((s) => s === p.id || s === base);
+    const useful = !soldByPlan && (
+      c.isGolden
+      || pairLive
+      || highFocusGift
+      || coreReady
+      || (copies >= 2 && m.round <= 6)
+      || activeBoardAndDeckDrop(gd, ps, p)
+    );
+    const score = unitStandAloneScore(m, ps, p, ctx)
+      + (nnueUnitPrior(base).hcLift || 0) * 20
+      + (soldByPlan ? 0 : pairLive ? 150 : useful ? 100 : 0);
+    (useful ? keep : junk).push({ p, v: score, useful });
+  }
+
+  const budget = m.isSolo ? 3 : 4;
+  const all = keep.concat(junk).sort((a, b) => b.v - a.v || a.p.uid - b.p.uid);
+  for (const { p } of all.slice(budget)) tryAction(() => ps.sell(p.uid));
+  for (const { p } of junk.slice(0, 4)) {
+    if (m.round >= 5 && ps.find(p.uid)) tryAction(() => ps.sell(p.uid));
+  }
+
+  if (m.round >= singleFromRound) {
+    for (const p of ps.hand) {
+      if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
+      if ((gd.tierOf(p.id) || 0) > maxSingleTier) continue;
+      const base = gd.baseIdOf(p.id);
+      if ((ctx.copies.get(base) || 0) >= 2) continue;
+      if ((p.items || []).length > 0 || lockedUids.has(p.uid) || planProtected(m, ps, p)) continue;
+      tryAction(() => ps.sell(p.uid));
+    }
+  }
 }
 
 export function prtsTakeOffers(m, ps) {

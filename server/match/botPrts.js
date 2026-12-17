@@ -10,6 +10,7 @@ import { freeSlot } from './board.js';
 import {
   fundsReserveOf,
   gdOf,
+  hasDuckLordLobby,
   hasTeamMedic,
   isTeamSustainRec,
   pickPrtsBand,
@@ -29,6 +30,7 @@ import {
   prtsBuyLoopSteps,
   prtsInvestorTradeLoop,
   prtsMaybeFreeze,
+  prtsNativeSellJunk,
   prtsSellJunk,
   prtsSpendDown,
   prtsTakeOffers,
@@ -363,11 +365,14 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay) {
         const useForesight = ctx.params?.foresight !== false;
         const stance = ctx.params?.stance ?? 'auto';
+        const role = prtsRoleOf(m, ps, { stance });
         syncPrtsState(m, ps, { stance, foresight: useForesight });
         useImmediateConsumables(m, ps);
         protectZeroTouchSustain(m, ps);
         protectPrtsBenchDiy(m, ps);
-        protectPrtsEnginePieces(m, ps, { role: prtsRoleOf(m, ps, { stance }) });
+        protectPrtsEnginePieces(m, ps, { role });
+        prtsNativeSellJunk(m, ps, { role });
+        return;
       }
       return ctx.next(...ctx.args);
     },
@@ -485,7 +490,10 @@ export const PRTS_ITEMS = defineTactic({
   at: {
     equipItems(ctx) {
       const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) equipPrtsItems(m, ps);
+      if (ps.isBot && !ps.autoplay) {
+        equipPrtsItems(m, ps);
+        return;
+      }
       return ctx.next(...ctx.args);
     },
   },
@@ -513,7 +521,13 @@ export const PRTS_PLACEMENT = defineTactic({
           && !hasTeamMedic(m, gd)
           && !!m.bossGroupOf?.(ps)?.wave
           && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-        if (isHiddenBoss || isZeroTouchFinalAssault) {
+        const isGunFinalAssault = opts.final
+          && !m.wave
+          && m.round === gd.bossRound
+          && m.bossId === 'boss_2'
+          && m.botRehearsal > 0
+          && !!m.bossGroupOf?.(ps)?.wave;
+        if (isHiddenBoss || isZeroTouchFinalAssault || isGunFinalAssault) {
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
         }
         const isNormalCoopSustain = !m.isSolo
@@ -521,6 +535,7 @@ export const PRTS_PLACEMENT = defineTactic({
           && m.round >= 4
           && m.round < gd.bossRound
           && (infectionTilesOf(m, ps).size > 0
+            || (hasDuckLordLobby(m, gd) && m.round >= 5)
             || (!hasTeamMedic(m, gd)
               && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
         if (isNormalCoopSustain) {
@@ -586,9 +601,8 @@ export const PRTS_BOT = defineProfile({
   tactics: [
     PRTS_DRAFT,
     PRTS_DIY_T6,
-    PRTS_ENGINE,
-    { tactic: PRTS_SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
     { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
+    PRTS_ENGINE,
     PRTS_ITEMS,
     PRTS_PLACEMENT,
   ],
