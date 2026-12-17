@@ -73,6 +73,24 @@ const TEAM_ANCHOR_BAND = 'band_sarkazb';
 const KJERAG_BOND = 'kjeragShip';
 const PAGER_BAND = 'band_jesica';
 
+export const HYPER_BAND_ORDER = Object.freeze([
+  'band_sciurus',
+  'band_mlyss',
+  'band_duyaoy',
+  'band_justin',
+  'band_jesica',
+  'band_lisa',
+  'band_cannot',
+]);
+
+const HUMAN_HYPER_BANDS = new Set([
+  ...HYPER_BAND_ORDER,
+  'band_bpipe',
+  'band_shining',
+]);
+
+const ROLE_ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
+
 const COOP_BAND_SCORE = Object.freeze({
   band_sarkazb: 100,
   band_amiya: 99,
@@ -225,7 +243,7 @@ export function ownedBandSummary(m, ps) {
   return { counts, bases };
 }
 
-function bandEffectId(gd, id) {
+export function bandEffectId(gd, id) {
   return gd.band(id)?.effectRef ?? id;
 }
 
@@ -485,16 +503,114 @@ function collectSeatDiyBonds(gd, ps) {
 }
 
 /**
- * Mirror bondPlan & engine opportunity into ps.botStrategyState.prts WITHOUT touching ps._botSelf,
+ * Inspect only public fields of a teammate (band, LP, active bonds/layers, board size, last combat leaks)
+ * to classify their stance without ever reading private hand/shop data.
+ */
+export function evaluateTeammateStance(m, gd, mate) {
+  const effect = mate?.bandId ? bandEffectId(gd, mate.bandId) : '';
+  const startLp = Math.max(1, (mate?.bandId ? gd.startLp(mate.bandId) : 0) || 20);
+  const last = m.lastResults instanceof Map && mate?.playerId ? m.lastResults.get(mate.playerId) : null;
+  const leakedLast = !!last
+    && (last.perfect === false || (Array.isArray(last.leaked) && last.leaked.some((l) => l && l.counted !== false)));
+  const boardSize = mate?.board instanceof Map ? mate.board.size : 0;
+
+  let maxCoreLayers = 0;
+  for (const bondId of gd.bondIds) {
+    if (!gd.bond(bondId)?.isCore) continue;
+    if ((mate?.bonds?.[bondId]?.count || 0) > 0 || mate?.bonds?.[bondId]?.active) {
+      maxCoreLayers = Math.max(maxCoreLayers, mate?.layers?.[bondId] || 0);
+    }
+  }
+
+  let engineLayers = 0;
+  for (const bondId of ROLE_ENGINE_BONDS) {
+    if (mate?.bonds?.[bondId]?.active) {
+      engineLayers = Math.max(engineLayers, mate?.layers?.[bondId] || 0);
+    }
+  }
+
+  const lp = mate?.lp ?? 0;
+  const struggling = lp <= Math.max(10, Math.floor(startLp * 0.45))
+    || (leakedLast && lp <= Math.floor(startLp * 0.7))
+    || (m.round >= 5 && boardSize <= Math.min(4, m.round - 1));
+  const isSupport = effect === TEAM_MEDIC_BAND;
+  const isHyper = !isSupport && (
+    HUMAN_HYPER_BANDS.has(effect)
+    || engineLayers >= 40
+    || (mate?.shop?.level || 1) >= 6
+    || (m.round <= 11 && maxCoreLayers >= 120)
+  );
+
+  return {
+    isSupport,
+    isHyper,
+    struggling,
+    healthyHyper: isHyper && !struggling,
+    boardSize,
+    maxCoreLayers,
+  };
+}
+
+/**
+ * Dynamic human-aware Civilization role assignment:
+ * - 'support': Touch (band_amedic) heals teammates and prioritizes anchor/Unite stability.
+ * - 'hyper': single scaling carry (yields to a healthy human hyper carry; steps up if humans struggle or solo).
+ * - 'anchor': combat-first frontline seats preserving high team LP and boss stability.
+ */
+export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
+  if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
+  if (!ps || m?.isSolo) return 'hyper';
+  const gd = gdOf(m, ps);
+  if (ps.bandId && bandEffectId(gd, ps.bandId) === TEAM_MEDIC_BAND) return 'support';
+
+  const alive = (typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []))
+    .filter((p) => p && p.alive !== false);
+  const humans = alive.filter((p) => !p.isBot);
+  const nonMedicBots = alive.filter((p) => p.isBot && bandEffectId(gd, p.bandId) !== TEAM_MEDIC_BAND);
+
+  let healthyHumanHypers = 0;
+  let strugglingHumans = 0;
+  for (const h of humans) {
+    const info = evaluateTeammateStance(m, gd, h);
+    if (info.healthyHyper) healthyHumanHypers++;
+    if (info.struggling) strugglingHumans++;
+  }
+
+  if (healthyHumanHypers >= 1 && (nonMedicBots.length <= 2 || strugglingHumans >= 1)) {
+    return 'anchor';
+  }
+
+  const ranked = nonMedicBots.map((bot) => {
+    const effect = bot.bandId ? bandEffectId(gd, bot.bandId) : '';
+    const orderIdx = HYPER_BAND_ORDER.indexOf(effect);
+    const rank = orderIdx >= 0 ? orderIdx : 99;
+    let engineScore = 0;
+    for (const bondId of ROLE_ENGINE_BONDS) {
+      if (bot.bonds?.[bondId]?.active) engineScore += bot.layers?.[bondId] || 0;
+    }
+    const bandScore = COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[bot.bandId] ?? 0;
+    return { bot, rank, engineScore, bandScore };
+  }).sort((a, b) => (a.rank - b.rank)
+    || (b.engineScore - a.engineScore)
+    || (b.bandScore - a.bandScore)
+    || ((a.bot.seat ?? 99) - (b.bot.seat ?? 99)));
+
+  return ranked[0]?.bot === ps ? 'hyper' : 'anchor';
+}
+
+/**
+ * Mirror bondPlan, role stance & engine opportunity into ps.botStrategyState.prts WITHOUT touching ps._botSelf,
  * so legacy's selfPlan and PLAN_ITEMS items.buy remain intact.
  */
-export function syncPrtsState(m, ps) {
+export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {}) {
   if (!ps?.isBot || ps.autoplay) return null;
   const st = prtsState(ps);
   const plan = bondPlan(m, ps);
   st.focus = plan?.focus ?? ps._botFocusId ?? null;
   st.second = plan?.second ?? null;
   st.engineMode = engineOpportunity(m, ps).mode;
+  st.role = prtsRoleOf(m, ps, { stance });
+  st.foresight = foresight;
   st.round = m.round;
   return st;
 }

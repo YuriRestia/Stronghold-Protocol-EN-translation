@@ -91,7 +91,7 @@ function bossModDps(rec, model, mod, T) {
   return rec.attackKind === 'none' ? d * 0.4 : d;
 }
 
-function scoreBossItemOnCarrier(m, ps, piece, itemRec, model, T, { allowSameBase = false } = {}) {
+export function scoreBossItemOnCarrier(m, ps, piece, itemRec, model, T, { allowSameBase = false } = {}) {
   const gd = gdOf(m, ps);
   if (!piece || piece.kind !== 'chess' || !itemRec) return -Infinity;
   const mod = faItemMods(itemRec);
@@ -748,7 +748,7 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
  *   unfielded bench units except BOARD_AND_DECK members and item carriers, drop reserve to 0, and buy/equip
  *   boss gear onto deployed carries.
  */
-export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30 } = {}) {
+export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, checkRefresh = null } = {}) {
   const gd = gdOf(m, ps);
   const isBoss = m.round === gd.bossRound;
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
@@ -777,6 +777,10 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30 } 
     if (buyOneBossGearOrProjection(m, ps, model)) continue;
     if (refreshes >= maxRefreshes || freeSlot(ps.hand) < 0) break;
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (isHidden && cost > 0 && typeof checkRefresh === 'function'
+      && !checkRefresh(m, ps, Math.min(5, maxRefreshes - refreshes))) {
+      break;
+    }
     if (ps.funds < cost + 1 + reserve || !tryAction(() => ps.refresh())) break;
     refreshes++;
   }

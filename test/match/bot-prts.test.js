@@ -15,6 +15,7 @@ import {
   pickPrtsBand,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
+  prtsRoleOf,
   syncPrtsState,
 } from '../../server/match/botPrtsMacro.js';
 import {
@@ -33,6 +34,11 @@ import {
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
 import { optimizeLisaGainTrigger, prtsFinishLayout, prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
+import {
+  foresightSmartLevelSix,
+  foresightSnipeSteps,
+  peekFutureShops,
+} from '../../server/match/botPrtsForesight.js';
 import {
   encodeLivePrtsFeatures,
   evalPrtsNnue,
@@ -99,6 +105,7 @@ test('prts is registered in BOT_STRATEGIES, builtinBotStrategy, and passes Worke
   assert.ok(walked.has('botPrtsItems.js'));
   assert.ok(walked.has('botPrtsPlacement.js'));
   assert.ok(walked.has('botPrtsNnue.js'));
+  assert.ok(walked.has('botPrtsForesight.js'));
 });
 
 test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinct squads', () => {
@@ -588,10 +595,10 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
 
 test('prts Stage 5D-2B unifies amiya-sciurus squad (with mlyss fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
   assert.deepEqual(PRTS_ENGINE.tunables(), {
-    ENGINE_BONUS: 18,
-    TRADE_MIN: 2.2,
+    ENGINE_BONUS: 14,
+    TRADE_MIN: 2.5,
     CORE_TOP_TIER: 38,
-    MAX_REFRESHES: 28,
+    MAX_REFRESHES: 24,
   });
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 52, seats: botSeats(4), botStrategy: 'prts' });
   try {
@@ -676,6 +683,107 @@ test('prts Stage 5D-2B unifies amiya-sciurus squad (with mlyss fallback), tunes 
       runGen(naturalInfiniteSteps(h.m, ps, { maxActions: 10, reserve: 0, profitOnly: true }));
       assert.equal(ps.allChess().length, countBefore, 'active investShip cycle leftover must be sold back, not left clogging bench');
     }
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts Stage 6A Civilization roles adapt to humans, peekFutureShops is exact and non-mutating, and foresight toggle works', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10001, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+    p0.bandId = 'band_amedic';
+    p1.bandId = 'band_sarkazb';
+    p2.bandId = 'band_amiya';
+    p3.bandId = 'band_sciurus';
+
+    assert.equal(prtsRoleOf(h.m, p0), 'support');
+    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p2), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p3), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p1, { stance: 'hyper' }), 'hyper');
+
+    // Mixed lobby: 1 healthy hyper human -> non-medic bots yield hyper to human and anchor.
+    h.toPrep(6);
+    p3.isBot = false;
+    p3.lp = 30;
+    p2.bandId = 'band_mlyss';
+    h.m.lastResults.set(p3.playerId, { perfect: true, leaked: [] });
+    assert.equal(prtsRoleOf(h.m, p0), 'support');
+    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p2), 'anchor');
+
+    // Worst case: 3 struggling humans + 1 non-medic bot -> lone bot steps up as hyper carry.
+    p0.isBot = false;
+    p2.isBot = false;
+    p0.lp = 6;
+    p2.lp = 8;
+    p3.lp = 7;
+    h.m.lastResults.set(p3.playerId, { perfect: false, leaked: [{ key: 'enemy_1', counted: true }] });
+    assert.equal(prtsRoleOf(h.m, p1), 'hyper');
+
+    // Restore bot flags and verify peekFutureShops matches ps.refresh() bit-for-bit with zero rngShop mutation.
+    p0.isBot = true;
+    p2.isBot = true;
+    p3.isBot = true;
+    const ps = p1;
+    ps.shop.level = 5;
+    ps.funds = 50;
+    ps.shop.upgradePrice = 8;
+    const rngBefore = JSON.stringify(h.m.rngShop.state());
+    const peeked = peekFutureShops(h.m, ps, 3);
+    assert.equal(peeked.length, 3);
+    assert.equal(JSON.stringify(h.m.rngShop.state()), rngBefore, 'peekFutureShops must not mutate m.rngShop');
+
+    const slotSignature = (s) => (s ? `${s.kind}:${s.id}` : null);
+    assert.equal(ps.refresh().ok, true);
+    assert.deepEqual(ps.shop.slots.map(slotSignature), peeked[0].slots.map(slotSignature));
+
+    // Verify L5 -> L6 lookahead matches levelUp() + refresh() bit-for-bit.
+    const peekL6 = peekFutureShops(h.m, ps, 1, { level: 6 });
+    assert.equal(ps.levelUp().ok, true);
+    assert.equal(ps.refresh().ok, true);
+    assert.deepEqual(ps.shop.slots.map(slotSignature), peekL6[0].slots.map(slotSignature));
+
+    // Verify foresightSmartLevelSix returns false cleanly at L6, and foresightSnipeSteps completes a confirmed step-2 merge.
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false);
+    h.toPrep(9);
+    for (const q of [...ps.board.values(), ...ps.hand]) {
+      if (q) ps.sell(q.uid);
+    }
+    ps.shop.freeRefreshes = 0;
+    ps.funds = 60;
+    const future = peekFutureShops(h.m, ps, 3);
+    const step2Chess = future[1].slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
+      && (h.m.gd.tierOf(s.id) || 1) >= 4)
+      || future[1].slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id));
+    assert.ok(step2Chess);
+    const step2Bond = (h.m.gd.chess(step2Chess.id)?.bonds || []).find((b) => h.m.gd.bond(b)?.isCore);
+    if (step2Bond) {
+      ps.botStrategyState = { ...(ps.botStrategyState || {}), prts: { ...(ps.botStrategyState?.prts || {}), focus: step2Bond } };
+    }
+    give(h.m, ps, step2Chess.id, 'hand');
+    give(h.m, ps, step2Chess.id, 'hand');
+    const targetBase = h.m.gd.baseIdOf(step2Chess.id);
+    runGen(foresightSnipeSteps(h.m, ps, { reserve: 0, role: 'hyper', maxDepth: 3, maxSnipes: 1 }));
+    assert.ok(
+      ps.allChess().some((q) => h.m.gd.isGolden(q.id) && h.m.gd.baseIdOf(q.id) === targetBase),
+      'foresightSnipeSteps should snipe the confirmed step-2 merge',
+    );
+
+    // Verify foresight: false toggle preserves zero foresight lookahead.
+    ps.shop.freeRefreshes = 0;
+    runGen(PRTS_ENGINE.at.buyLoopSteps({
+      match: h.m,
+      player: ps,
+      args: [{}],
+      params: { foresight: false, stance: 'anchor' },
+      next: () => (function* () {})(),
+    }));
+    assert.equal(ps.botStrategyState?.prts?.role, 'anchor');
+    assert.equal(ps.botStrategyState?.prts?.foresight, false);
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

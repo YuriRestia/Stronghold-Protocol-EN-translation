@@ -262,7 +262,7 @@ function crackCoinItems(ps) {
   }
 }
 
-function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly = false) {
+export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly = false) {
   if (!slot || slot.sold || slot.kind !== 'chess') return -1;
   const price = ps.priceOf(slot);
   if (price > ps.funds - reserve || freeSlot(ps.hand) < 0) return -1;
@@ -379,7 +379,7 @@ export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP) {
  * Bounded natural-start stack & gold cycle runner: turns active Investor/Foresight/Marvel
  * thresholds into free gold + stack bursts up to `maxActions` without leaving leftovers.
  */
-export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, takeOffers = null, profitOnly = false } = {}) {
+export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, takeOffers = null, profitOnly = false, checkPaidRoll = null } = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
   const focus = ps.botStrategyState?.prts?.focus ?? ps._botFocusId ?? null;
@@ -438,6 +438,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, ta
         || (visi150 && ps.funds >= refreshCost + 4 + reserve));
 
     if (!free && !canPaidRoll) break;
+    if (!free && canPaidRoll && typeof checkPaidRoll === 'function' && !checkPaidRoll(m, ps)) break;
     if (!tryAction(() => ps.refresh())) break;
     acts++;
     dry++;

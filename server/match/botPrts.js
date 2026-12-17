@@ -17,6 +17,7 @@ import {
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
   prtsLevelUp,
+  prtsRoleOf,
   syncPrtsState,
   tryAction,
 } from './botPrtsMacro.js';
@@ -43,6 +44,12 @@ import {
   prtsFinishLayout,
   prtsHiddenCoreArrangeSteps,
 } from './botPrtsPlacement.js';
+import {
+  foresightBestHiddenCoreTarget,
+  foresightHasCycleHit,
+  foresightSmartLevelSix,
+  foresightSnipeSteps,
+} from './botPrtsForesight.js';
 
 export const PRTS_DIY = defineTactic({
   id: 'prts-diy',
@@ -154,7 +161,7 @@ function hasLiveHighTierPair(gd, m, ps) {
   return false;
 }
 
-function* hiddenCoreBuySteps(m, ps, gd) {
+function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
   let refreshesDone = 0;
 
@@ -171,7 +178,12 @@ function* hiddenCoreBuySteps(m, ps, gd) {
       yield;
     }
 
-    if (refreshesDone >= 2 || freeSlot(ps.hand) < 0 || !hasLiveHighTierPair(gd, m, ps)) break;
+    const nextMax = Math.max(1, 2 - refreshesDone);
+    const hasForesightHit = useForesight && !!foresightBestHiddenCoreTarget(m, ps, { maxDepth: nextMax, reserve: 0 });
+    const shouldRefresh = useForesight
+      ? (hasForesightHit || (ps.shop.freeRefreshes > 0 && hasLiveHighTierPair(gd, m, ps)))
+      : hasLiveHighTierPair(gd, m, ps);
+    if (refreshesDone >= 2 || freeSlot(ps.hand) < 0 || !shouldRefresh) break;
     const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (ps.funds < refreshCost + 10 || !tryAction(() => ps.refresh())) break;
     refreshesDone++;
@@ -181,18 +193,24 @@ function* hiddenCoreBuySteps(m, ps, gd) {
 
 export const PRTS_ENGINE = defineTactic({
   id: 'prts-engine',
-  describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, and engine tunables',
+  describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, role stance, and foresight',
   tunables: () => ({
-    ENGINE_BONUS: 18,
-    TRADE_MIN: 2.2,
+    ENGINE_BONUS: 14,
+    TRADE_MIN: 2.5,
     CORE_TOP_TIER: 38,
-    MAX_REFRESHES: 28,
+    MAX_REFRESHES: 24,
   }),
+  params: {
+    foresight: { type: 'bool', default: true },
+    stance: { type: 'choice', choices: ['auto', 'anchor', 'hyper', 'support'], default: 'auto' },
+  },
   at: {
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) {
-        syncPrtsState(m, ps);
+        const useForesight = ctx.params?.foresight !== false;
+        const stance = ctx.params?.stance ?? 'auto';
+        syncPrtsState(m, ps, { stance, foresight: useForesight });
         useImmediateConsumables(m, ps);
       }
       return ctx.next(...ctx.args);
@@ -202,16 +220,35 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
         const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
+        const useForesight = ctx.params?.foresight !== false;
+        const stance = ctx.params?.stance ?? 'auto';
+        const role = prtsRoleOf(m, ps, { stance });
+        syncPrtsState(m, ps, { stance, foresight: useForesight });
+
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          yield* hiddenCoreBuySteps(m, ps, gd);
+          yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
           return;
         }
 
         useImmediateConsumables(m, ps);
+        if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          yield;
+        }
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: 220,
+            maxActions: role === 'hyper' ? 240 : 180,
             reserve,
+            checkPaidRoll: useForesight
+              ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 4, reserve })
+              : null,
+          });
+        }
+        if (useForesight) {
+          yield* foresightSnipeSteps(m, ps, {
+            reserve,
+            role,
+            maxDepth: role === 'hyper' ? 4 : 3,
+            maxSnipes: role === 'hyper' ? 3 : 2,
           });
         }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
@@ -232,7 +269,7 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay) {
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 0 });
+          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 0, checkRefresh: null });
           return;
         }
       }
@@ -274,7 +311,9 @@ export const PRTS_PLACEMENT = defineTactic({
       return yield* ctx.next();
     },
     finishLayout(ctx) {
-      prtsFinishLayout(ctx.match, ctx.player);
+      const ps = ctx.player;
+      const foresight = ps?.botStrategyState?.prts?.foresight !== false;
+      prtsFinishLayout(ctx.match, ps, { foresight });
       return ctx.next(...ctx.args);
     },
   },
