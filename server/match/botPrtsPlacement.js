@@ -35,7 +35,7 @@ import {
   positionClass,
   tileKey,
 } from './board.js';
-import { computeBonds } from './bondsMeta.js';
+import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
@@ -665,6 +665,8 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
   const healer = isHealerRec(rec);
   const dps = !healer && rec.attackKind !== 'none' ? effDps(model, ranged) : 0;
   const prior = nnueUnitPrior(gd.baseIdOf(piece.id));
+  const pb = pieceBonds(gd, piece, m.rules);
+  const inTopCore = !!topCoreBond && pb.includes(topCoreBond);
   let score = dps
     + (gd.isGolden(piece.id) ? 350 : 0)
     + (gd.tierOf(piece.id) || 1) * 40
@@ -673,16 +675,16 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
     + prior.hcLift * 120;
   if (rec.diyFor) {
     if (healer && isTeamSustainRec(rec) && rec.attackKind !== 'none') {
-      score += gd.isGolden(piece.id) ? 120 : 60;
+      score += gd.isGolden(piece.id) ? (inTopCore ? 200 : 120) : (inTopCore ? 120 : 60);
     } else if (!healer && rec.attackKind !== 'none') {
-      score += gd.isGolden(piece.id) ? 140 : 80;
+      score += gd.isGolden(piece.id) ? (inTopCore ? 260 : 140) : (inTopCore ? 180 : 80);
     }
   } else if (healer) {
     score -= hasTeamMedic(m, gd) ? 320 : 180;
   } else if (rec.attackKind === 'none') {
     score -= 200;
   }
-  if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 220;
+  if (inTopCore) score += 220;
   return score;
 }
 
@@ -770,6 +772,8 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
       bondCountBonus: ps.bondCountBonus,
     });
     const bondDropPenalty = activeCoreBondSum(baseBonds, nextBonds, gd);
+    const bringsInDiy = ins.some((p) => !!gd.chess(p.id)?.diyFor);
+    if (bringsInDiy && bondDropPenalty > 0) continue;
     rankedAlts.push({
       rank: avgUnit + nnueHc * 250 - bondDropPenalty,
       alt: {

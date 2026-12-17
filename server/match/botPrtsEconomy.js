@@ -14,7 +14,7 @@ import {
   refreshLayers,
 } from './bot.js';
 import { basePositionClass, countFree, freeSlot } from './board.js';
-import { computeBonds } from './bondsMeta.js';
+import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { HOVER_KEYS } from '../sim/content/enemies.js';
 import {
   buildPrtsRoundPlan,
@@ -305,13 +305,14 @@ function unitStandAloneScore(m, ps, piece, ctx) {
   let v = TIER_POWER[tier] * (rec.isGolden ? 1.95 : 1);
 
   if (rec.diyFor) {
-    const diyInBond = (ctx.focus && (rec.bonds || []).includes(ctx.focus))
-      || (ctx.second && (rec.bonds || []).includes(ctx.second))
-      || (rec.bonds || []).some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
+    const pb = pieceBonds(gd, piece, m.rules);
+    const diyInBond = (ctx.focus && pb.includes(ctx.focus))
+      || (ctx.second && pb.includes(ctx.second))
+      || pb.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
     if (isBoss) {
-      v += rec.isGolden ? 34 : 16;
+      v += rec.isGolden ? (diyInBond ? 44 : 34) : (diyInBond ? 26 : 16);
     } else if (diyInBond) {
-      v += rec.isGolden ? 24 : 10;
+      v += rec.isGolden ? 26 : 12;
     }
   }
 

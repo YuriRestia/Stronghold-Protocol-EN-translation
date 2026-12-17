@@ -266,8 +266,8 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   if (!ps?.isBot || ps.autoplay) return false;
   if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return false;
   const gd = gdOf(m, ps);
-  if (m.round < 5 || m.round >= gd.bossRound || (ps.lp ?? 0) < 14) return false;
-  if (countFree(ps.hand) < 2) return false;
+  if (m.round < 7 || m.round >= gd.bossRound || (ps.lp ?? 0) < 14) return false;
+  if (countFree(ps.hand) < 3) return false;
 
   const opp = engineOpportunity(m, ps);
   if (!opp.hasInvest && !(opp.hasVisi && opp.hasMira)) return false;

@@ -51,6 +51,7 @@ import {
   shouldRunNaturalInfinite,
 } from '../../server/match/botPrtsEngine.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
+import { pieceBonds } from '../../server/match/bondsMeta.js';
 import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
@@ -1484,7 +1485,7 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
   try {
     h.start();
     const [p0, p1, p2] = h.m.order;
-    h.toPrep(6);
+    h.toPrep(7);
     p0.bandId = 'band_amedic';
     p1.bandId = 'band_mlyss';
     p2.bandId = 'band_justin';
@@ -1595,6 +1596,153 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
     if (t1Copy2) {
       // Top-2 distinct sustain bases here are Ptilopsis (T4) and Papyrus (T2); T1 Gummy pair at R8 is below top-2 distinct quality.
       assert.ok(p0.find(t2Papyrus.uid), '2nd distinct sustain operator must remain protected');
+    }
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 11 pre-stages Focus Bond Emblem & Damazti Isomorph onto off-faction T6 DIY carries (with replaceUid) and keeps DIY boss swaps bond-safe', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10002,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    botRehearsal: 1,
+    script: (b) => (b.kind === 'boss' || b.kind === 'hidden' ? { bossDps: 1e9 } : {}),
+  });
+  try {
+    h.start();
+    const [p0, p1] = h.m.order;
+    const focusBond = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b)) || 'victoriaShip';
+    const morphId = Object.keys(DATA.items).find((id) => h.m.gd.item(id)?.canGiveBond);
+    const emblemId = Object.keys(DATA.items).find((id) => {
+      const r = h.m.gd.item(id);
+      return r && !r.canGiveBond && r.giveBondId === focusBond && r.itemType === 'EQUIP';
+    });
+    const fillerGearId = Object.keys(DATA.items).find((id) => {
+      const r = h.m.gd.item(id);
+      const mods = faItemMods(r);
+      return r && !r.canGiveBond && !r.giveBondId && r.itemType === 'EQUIP' && !!mods;
+    });
+    const nonDiyFiller = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && !(c.bonds || []).includes(focusBond);
+    });
+    assert.ok(morphId && emblemId && fillerGearId && nonDiyFiller);
+
+    // 1) Order A (Emblem first -> Damazti later) on benched off-faction T6 DIY carry (oxi -> emptyShip).
+    h.toPrep(9);
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p0.destroy(q.uid);
+      else if (q.kind === 'chess') p0.sell(q.uid);
+    }
+    p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { ...(p0.botStrategyState?.prts || {}), focus: focusBond } };
+    give(h.m, p0, nonDiyFiller, 'board', legalTileFor(h.m, p0, nonDiyFiller));
+    const benchOxi = give(h.m, p0, 'chess_char_6_diy1_a', 'hand');
+    assert.ok(benchOxi);
+    assert.equal(pieceBonds(h.m.gd, benchOxi, h.m.rules).includes(focusBond), false);
+
+    giveItem(h.m, p0, emblemId, 'hand');
+    equipPrtsItems(h.m, p0);
+    assert.ok((benchOxi.items || []).some((it) => it.id === emblemId),
+      'equipPrtsItems must pre-stage Focus Bond Emblem onto benched off-faction T6 DIY before legacy steals it');
+
+    giveItem(h.m, p0, morphId, 'hand');
+    equipPrtsItems(h.m, p0);
+    assert.equal(pieceBonds(h.m.gd, benchOxi, h.m.rules).includes(focusBond), true,
+      'Damazti Isomorph completes Focus core alliance on benched T6 DIY carry');
+
+    // 2) Order B (Damazti first + filler gear in slot 2 -> Focus Emblem later replaces weak gear on p1).
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p1.destroy(q.uid);
+      else if (q.kind === 'chess') p1.sell(q.uid);
+    }
+    p1.botStrategyState = { ...(p1.botStrategyState || {}), prts: { ...(p1.botStrategyState?.prts || {}), focus: focusBond } };
+    const boardOblv = give(h.m, p1, 'chess_char_6_diy1_a', 'board', legalTileFor(h.m, p1, 'chess_char_6_diy1_a'));
+    assert.ok(boardOblv);
+    giveItem(h.m, p1, morphId, 'hand');
+    equipPrtsItems(h.m, p1);
+    assert.ok((boardOblv.items || []).some((it) => it.id === morphId),
+      'equipPrtsItems must pre-stage lone Damazti Isomorph onto R9 off-faction T6 DIY');
+
+    const fillerItem = giveItem(h.m, p1, fillerGearId, 'hand');
+    if (fillerItem && (boardOblv.items || []).length < h.m.gd.equipPerChess) {
+      p1.equip(fillerItem.uid, boardOblv.uid);
+    }
+    giveItem(h.m, p1, emblemId, 'hand');
+    equipPrtsItems(h.m, p1);
+    assert.equal(pieceBonds(h.m.gd, boardOblv, h.m.rules).includes(focusBond), true,
+      'Focus Bond Emblem must replace weak non-bond slot on Damazti-bearing DIY carry');
+
+    // 3) Bond-safe boss swap check on R15 Hidden Core: un-bridged DIY must NOT drop an active core bond tier,
+    //    whereas a Damazti-bridged DIY joins the board cleanly while preserving the core bond.
+    const liveCores = h.m.gd.bondIds.filter((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b));
+    const coreSum = (player) => liveCores.reduce((s, b) => s + (player.bonds[b]?.tier || 0), 0);
+    const thFirst = h.m.gd.bond(focusBond)?.thresholds?.[0] || 3;
+    const membersFor = (bondId, excludeSet) => [...h.m.pool.entries.keys()].filter((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && !excludeSet.has(h.m.gd.baseIdOf(id))
+        && (c.bonds || []).includes(bondId) && (c.tier || 1) <= 3;
+    });
+
+    for (const mate of h.m.order) {
+      mate.bondCountBonus[focusBond] = (mate.bondCountBonus[focusBond] || 0) + 6;
+      mate.layers[focusBond] = 500;
+      mate.lp = 25;
+      mate.recompute();
+    }
+    h.toPrep(h.m.gd.hiddenRound);
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p0.destroy(q.uid);
+      else if (q.kind === 'chess') p0.sell(q.uid);
+    }
+    p0.bondCountBonus[focusBond] = 0;
+    p0.layers[focusBond] = 500;
+    const usedBases = new Set();
+    let placed = 0;
+    const packExact = (bondId, need) => {
+      const avail = membersFor(bondId, usedBases);
+      if (avail.length < need || placed + need > p0.deployCap) return false;
+      for (const id of avail.slice(0, need)) {
+        usedBases.add(h.m.gd.baseIdOf(id));
+        give(h.m, p0, id, 'board', legalTileFor(h.m, p0, id));
+        placed++;
+      }
+      return true;
+    };
+    const packedFocus = packExact(focusBond, thFirst);
+    for (const b of liveCores) {
+      if (placed >= p0.deployCap) break;
+      if (b === focusBond) continue;
+      const need = h.m.gd.bond(b)?.thresholds?.[0] || 3;
+      if (p0.deployCap - placed === 2 && need !== 2) continue;
+      packExact(b, need);
+    }
+    const unbridgedDiy = give(h.m, p0, 'chess_char_6_diy1_a', 'hand');
+    p0.recompute();
+    if (packedFocus && placed === p0.deployCap && unbridgedDiy) {
+      const tiersBefore = coreSum(p0);
+      runGen(prtsHiddenCoreArrangeSteps(h.m, p0, { final: true }));
+      assert.ok(coreSum(p0) >= tiersBefore && p0.bonds[focusBond]?.active,
+        'R15 boss swap must NOT break an active core bond tier for an un-bridged DIY');
+
+      giveItem(h.m, p0, emblemId, 'hand');
+      giveItem(h.m, p0, morphId, 'hand');
+      equipPrtsItems(h.m, p0);
+      assert.equal(pieceBonds(h.m.gd, unbridgedDiy, h.m.rules).includes(focusBond), true);
+      runGen(prtsHiddenCoreArrangeSteps(h.m, p0, { final: true }));
+      assert.equal(p0.bonds[focusBond]?.active, true,
+        'Damazti-bridged DIY swaps onto board while keeping active core bond intact');
     }
 
     checkInvariants(h.m);

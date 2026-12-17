@@ -282,27 +282,30 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor' } = {}) {
   if (!ps?.isBot || ps.autoplay) return 0;
   if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return 0;
   const gd = gdOf(m, ps);
-  if (m.round < 5 || m.round >= gd.bossRound || (ps.lp ?? 0) < 12) return 0;
+  if (m.round < 7 || m.round >= gd.bossRound || (ps.lp ?? 0) < 12) return 0;
 
   const byBase = new Map();
   for (const p of ps.allChess()) {
     if (p?.kind !== 'chess') continue;
     const rec = gd.chess(p.id);
     if (!rec) continue;
-    const isEngine = (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b)
+    const activeEngines = (rec.bonds || []).filter((b) => ENGINE_BONDS.includes(b)
       && !gd.modeInactiveBonds?.has(b) && !m.disabledBonds?.has?.(b));
-    if (!isEngine) continue;
+    if (!activeEngines.length) continue;
     const base = gd.baseIdOf(p.id);
     const cur = byBase.get(base);
-    const pRank = (gd.isGolden(p.id) ? 100 : 0) - (gd.tierOf(p.id) || 1);
-    const curRank = cur ? (gd.isGolden(cur.id) ? 100 : 0) - (gd.tierOf(cur.id) || 1) : -Infinity;
-    if (!cur || pRank > curRank) byBase.set(base, p);
+    const engPrio = (activeEngines.includes('investShip') ? 300 : 0)
+      + (activeEngines.includes('visiShip') ? 150 : 0)
+      + (activeEngines.includes('miraShip') ? 80 : 0);
+    const pRank = engPrio + (gd.isGolden(p.id) ? 100 : 0) - (gd.tierOf(p.id) || 1);
+    if (!cur || pRank > cur.rank) byBase.set(base, { p, rank: pRank });
   }
   if (!byBase.size) return 0;
 
+  const sorted = [...byBase.values()].sort((a, b) => b.rank - a.rank || a.p.uid - b.p.uid);
   const uids = ensureAdvisorUids(m, ps);
   let added = 0;
-  for (const p of [...byBase.values()].slice(0, 6)) {
+  for (const { p } of sorted.slice(0, 4)) {
     if (!uids.has(p.uid)) {
       uids.add(p.uid);
       added++;
