@@ -243,20 +243,20 @@ export const PRTS_ENGINE = defineTactic({
               : null,
           });
         }
-        if (useForesight) {
-          yield* foresightSnipeSteps(m, ps, {
-            reserve,
-            role,
-            maxDepth: role === 'hyper' ? 4 : 3,
-            maxSnipes: role === 'hyper' ? 3 : 2,
-          });
-        }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
         for (let guard = 0; guard < 3; guard++) {
           if (!buyPriorityMorphOrProjection(m, ps)) break;
           yield;
         }
         const res = yield* ctx.next();
+        if (useForesight && ps.funds >= reserve + 4) {
+          yield* foresightSnipeSteps(m, ps, {
+            reserve,
+            role,
+            maxDepth: role === 'hyper' ? 4 : 2,
+            maxSnipes: role === 'hyper' ? 2 : 1,
+          });
+        }
         if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
           if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
         }

@@ -644,9 +644,15 @@ function equipDoctorsProjection(m, ps) {
         const bBase = gd.baseIdOf(b.id);
         const aPrior = nnueUnitPrior(aBase);
         const bPrior = nnueUnitPrior(bBase);
+        const aFree = (a.items || []).length < gd.equipPerChess ? 1 : 0;
+        const bFree = (b.items || []).length < gd.equipPerChess ? 1 : 0;
+        const aBridge = (a.items || []).some((it) => gd.item(it.id)?.canGiveBond || gd.item(it.id)?.giveBondId) ? 1 : 0;
+        const bBridge = (b.items || []).some((it) => gd.item(it.id)?.canGiveBond || gd.item(it.id)?.giveBondId) ? 1 : 0;
         const aScore = (gd.tierOf(a.id) || 0) * 10 + aDiy * 20 + aFocus * 6 + aBoard * 4
+          + aFree * 40 - (!aFree && aBridge ? 80 : 0)
           + engineBonus(aBase) + aPrior.dpsShare * 25 + aPrior.hcLift * 20;
         const bScore = (gd.tierOf(b.id) || 0) * 10 + bDiy * 20 + bFocus * 6 + bBoard * 4
+          + bFree * 40 - (!bFree && bBridge ? 80 : 0)
           + engineBonus(bBase) + bPrior.dpsShare * 25 + bPrior.hcLift * 20;
         return bScore - aScore || a.uid - b.uid;
       });
@@ -662,8 +668,8 @@ function equipDoctorsProjection(m, ps) {
  */
 export function equipPrtsItems(m, ps) {
   useImmediateConsumables(m, ps);
-  equipDamaztiBridges(m, ps);
   equipDoctorsProjection(m, ps);
+  equipDamaztiBridges(m, ps);
 }
 
 function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehearsalTicks(m) * TICK) {

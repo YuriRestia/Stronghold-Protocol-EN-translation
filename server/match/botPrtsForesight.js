@@ -177,7 +177,7 @@ function scoreForesightSlot(m, ps, gd, slot, { role = 'anchor', focus = null, ow
  * Role-budgeted deterministic shop sniping: refreshes straight to confirmed merges, T6/DIY focus hits,
  * Damazti Isomorph, Doctor's Projection, or golden item merges when affordable above `reserve`.
  */
-export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxDepth = 4, maxSnipes = 3 } = {}) {
+export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxDepth = 4, maxSnipes = 2 } = {}) {
   if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return;
   const gd = gdOf(m, ps);
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
@@ -189,6 +189,10 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
 
   for (let snipe = 0; snipe < maxSnipes; snipe++) {
     if (freeSlot(ps.hand) < 0) break;
+    // Never refresh past an affordable unbought merge already sitting in the live step-0 shop.
+    const hasStep0Merge = ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
+      && ps.completesChessMerge?.(s.id) && ps.priceOf(s) + reserve <= ps.funds);
+    if (hasStep0Merge) break;
     const shops = peekFutureShops(m, ps, depth);
     if (!shops.length) break;
 
@@ -206,7 +210,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
         if (refreshCost > maxPaid) continue;
         if (refreshCost + hit.price + reserve > ps.funds) continue;
         const net = hit.score - refreshCost * 2;
-        if (net < 82) continue;
+        if (net < 86) continue;
         if (!best || net > best.net || (net === best.net && shop.step < best.step)) {
           best = {
             step: shop.step,
@@ -265,6 +269,8 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const ownedCounts = ownedNonGoldenCounts(gd, ps);
   const peekDepth = (role === 'hyper' || upgradePrice <= 6) ? 2 : 1;
   if (role !== 'hyper' && m.round < 10) return false;
+  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 6
+    && ps.funds >= upgradePrice + 8 + reserve;
 
   const shops = peekFutureShops(m, ps, peekDepth, { level: 6 });
   let hasJackpot = false;
@@ -280,9 +286,11 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
         const rec = gd.chess(slot.id);
         const tier = gd.tierOf(slot.id) || 1;
         const isDiyT6 = !!rec?.diyFor && tier >= 6;
-        const isFocusOrCoreT6 = tier >= 6 && (rec?.bonds || []).some((b) => b === focus || (gd.bond(b)?.isCore && ps.bonds?.[b]?.active));
+        const isFocusOrCore = (rec?.bonds || []).some((b) => b === focus || (gd.bond(b)?.isCore && ps.bonds?.[b]?.active));
+        const isFocusOrCoreT6 = tier >= 6 && isFocusOrCore;
+        const isHyperTier5Spike = allowTier5Spike && tier >= 5 && (isFocusOrCore || !!rec?.diyFor);
         const merges = !!ps.completesChessMerge?.(slot.id);
-        if (!isDiyT6 && !isFocusOrCoreT6 && !(merges && tier >= 5)) continue;
+        if (!isDiyT6 && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
         const price = ps.priceOf(slot);
         if (upgradePrice + refreshCost + price + reserve <= ps.funds) {
           hasJackpot = true;

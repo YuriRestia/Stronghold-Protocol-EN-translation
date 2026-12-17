@@ -74,13 +74,15 @@ const KJERAG_BOND = 'kjeragShip';
 const PAGER_BAND = 'band_jesica';
 
 export const HYPER_BAND_ORDER = Object.freeze([
-  'band_sciurus',
   'band_mlyss',
-  'band_duyaoy',
   'band_justin',
+  'band_duyaoy',
   'band_jesica',
+  'band_sciurus',
   'band_lisa',
   'band_cannot',
+  'band_damaztic',
+  'band_emperor',
 ]);
 
 const HUMAN_HYPER_BANDS = new Set([
@@ -92,26 +94,27 @@ const HUMAN_HYPER_BANDS = new Set([
 const ROLE_ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
 
 const COOP_BAND_SCORE = Object.freeze({
-  band_sarkazb: 100,
-  band_amiya: 99,
-  band_sciurus: 98,
-  band_mlyss: 96,
-  band_justin: 94,
-  band_damaztic: 93,
-  band_pith: 92,
-  band_emperor: 90,
-  band_jesica: 89,
-  band_lisa: 85,
-  band_paganini: 83,
-  band_mlynar: 82,
-  band_duyaoy: 80,
-  band_clementia: 78,
-  band_bldsk: 74,
-  band_chiave: 72,
-  band_narant: 70,
-  band_pepe: 68,
-  band_cannot: 64,
-  band_cathy: 62,
+  band_justin: 100,
+  band_mlyss: 99,
+  band_damaztic: 98,
+  band_jesica: 97,
+  band_duyaoy: 96,
+  band_emperor: 95,
+  band_sciurus: 94,
+  band_clementia: 91,
+  band_paganini: 88,
+  band_lisa: 84,
+  band_chiave: 82,
+  band_amedic: 78,
+  band_amiya: 76,
+  band_sarkazb: 72,
+  band_pith: 70,
+  band_mlynar: 68,
+  band_bldsk: 66,
+  band_narant: 64,
+  band_pepe: 62,
+  band_cannot: 60,
+  band_cathy: 58,
 });
 
 const SOLO_BAND_SCORE = Object.freeze({
@@ -291,7 +294,7 @@ export function collectPublicTeammateClaims(m, ps, gd) {
 
 /**
  * PRTS Band draft picker: deterministic 1 m.rngBots() draw, public-state teammate deconfliction,
- * guaranteed Touch (band_amedic) in co-op, departed-seat handling, and data-backed rankings.
+ * empirical 4-scaling human-meta co-op rankings (keeping departed seats on band_amedic).
  */
 export function pickPrtsBand(m, ps) {
   const gd = gdOf(m, ps);
@@ -316,17 +319,7 @@ export function pickPrtsBand(m, ps) {
 
   if (!m.isSolo) {
     const order = m.order || [];
-    const mates = order.filter((p) => p && p !== ps);
-    const pickedMates = mates.filter((p) => !!p.bandId);
-    const unpickedMates = mates.filter((p) => !p.bandId);
-    const hasDepartedUnpicked = unpickedMates.some((p) => p.alive === false);
-    const someoneHasMedic = pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND);
-    const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
-    if (medicBand && !someoneHasMedic && !hasDepartedUnpicked
-      && (pickedMates.length >= 1 || unpickedMates.length <= 1)) {
-      return medicBand;
-    }
-
+    const pickedMates = order.filter((p) => p && p !== ps && !!p.bandId);
     const claimedBonds = new Set(pickedMates.flatMap((p) => gd.bandBondIds(p.bandId)));
     let bestId = candidates[0];
     let bestScore = -Infinity;
@@ -391,6 +384,8 @@ export function pickPrtsCard(m, ps, cards, available) {
   const second = st.second || plan.second;
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
   const ownEffect = bandEffectId(gd, ps.bandId);
+  const role = prtsRoleOf(m, ps);
+  const hyperBonus = role === 'hyper' ? 8 : 0;
   const holdsMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
     || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
 
@@ -410,7 +405,7 @@ export function pickPrtsCard(m, ps, cards, available) {
       } else if (rec.canGiveBond) {
         s = 60;
       } else if (effKey === 'use_equip_upgrade_char' || effKey === 'equip_round_start_upgrade_char') {
-        s = 40;
+        s = 40 + hyperBonus;
       } else if (effKey === 'use_equip_reward_char_chess') {
         s = 30;
       } else if (effKey === 'use_equip_reward_special_goods_char_chess') {
@@ -436,7 +431,7 @@ export function pickPrtsCard(m, ps, cards, available) {
               else if (bid === second || ps.bonds?.[bid]?.active) weight = Math.max(weight, 2.0);
               else if (mateClaims.has(bid)) weight = Math.max(weight, 1.5);
             }
-            s = Math.max(s, 8 + weight * count * 1.4);
+            s = Math.max(s, 8 + weight * count * 1.4 + hyperBonus);
             break;
           }
           case 'single_special_choice_gloden_char_chess':
@@ -451,7 +446,7 @@ export function pickPrtsCard(m, ps, cards, available) {
             break;
           }
           case 'global_special_choice_gain_coin':
-            s = Math.max(s, 8 + count * 1.5);
+            s = Math.max(s, 8 + count * 1.5 + hyperBonus);
             break;
           case 'global_special_choice_prep_finish_bench_at_most':
             s = Math.min(s, 2);
@@ -552,10 +547,10 @@ export function evaluateTeammateStance(m, gd, mate) {
 }
 
 /**
- * Dynamic human-aware Civilization role assignment:
- * - 'support': Touch (band_amedic) heals teammates and prioritizes anchor/Unite stability.
- * - 'hyper': single scaling carry (yields to a healthy human hyper carry; steps up if humans struggle or solo).
- * - 'anchor': combat-first frontline seats preserving high team LP and boss stability.
+ * Dynamic human-aware co-op role stance assignment:
+ * - 'support': Touch (band_amedic) if ever drafted (or departed takeover).
+ * - 'hyper': primary scaling/engine batteries pushing Hidden Core layers and R15 boss nuke (yields to healthy human carries).
+ * - 'anchor': tempo-first scaling seats catching Unite leaks while preserving clean late-game power.
  */
 export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
   if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
@@ -576,9 +571,10 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
     if (info.struggling) strugglingHumans++;
   }
 
-  if (healthyHumanHypers >= 1 && (nonMedicBots.length <= 2 || strugglingHumans >= 1)) {
-    return 'anchor';
-  }
+  let hyperCap;
+  if (healthyHumanHypers >= 2) hyperCap = 0;
+  else if (healthyHumanHypers === 1) hyperCap = (nonMedicBots.length >= 2 && strugglingHumans === 0) ? 1 : 0;
+  else hyperCap = Math.min(2, nonMedicBots.length);
 
   const ranked = nonMedicBots.map((bot) => {
     const effect = bot.bandId ? bandEffectId(gd, bot.bandId) : '';
@@ -595,7 +591,7 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
     || (b.bandScore - a.bandScore)
     || ((a.bot.seat ?? 99) - (b.bot.seat ?? 99)));
 
-  return ranked[0]?.bot === ps ? 'hyper' : 'anchor';
+  return ranked.slice(0, hyperCap).some((r) => r.bot === ps) ? 'hyper' : 'anchor';
 }
 
 /**

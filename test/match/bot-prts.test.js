@@ -156,33 +156,37 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   }
 });
 
-test('prts co-op band draft deconflicts teammates, guarantees band_amedic, and handles departed seats', () => {
+test('prts co-op band draft deconflicts teammates onto 4 scaling bands and keeps departed seats on band_amedic', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 42, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
+    h.m.disabledBonds = [];
     for (const p of h.m.order) {
       p.bandId = null;
       if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
     }
     const [p0, p1, p2, p3] = h.m.order;
     const b0 = pickPrtsBand(h.m, p0);
-    assert.ok(b0 && b0 !== 'band_amedic');
+    assert.equal(b0, 'band_justin');
     p0.bandId = b0;
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
     const b1 = pickPrtsBand(h.m, p1);
-    assert.equal(b1, 'band_amedic');
+    assert.equal(b1, 'band_mlyss');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.ok(b2 && b2 !== b0 && b2 !== b1);
+    assert.equal(b2, 'band_damaztic');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
+    const b3Alive = pickPrtsBand(h.m, p3);
+    assert.equal(b3Alive, 'band_jesica');
+
     p3.alive = false;
-    const b3 = pickPrtsBand(h.m, p3);
-    assert.notEqual(b3, 'band_sarkazb');
+    const b3Departed = pickPrtsBand(h.m, p3);
+    assert.equal(b3Departed, 'band_amedic');
   } finally {
     h.m.dispose();
   }
@@ -593,7 +597,7 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
   }
 });
 
-test('prts Stage 5D-2B unifies amiya-sciurus squad (with mlyss fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
+test('prts Stage 6B ranks 4-scaling bands (duyaoy/emperor fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
   assert.deepEqual(PRTS_ENGINE.tunables(), {
     ENGINE_BONUS: 14,
     TRADE_MIN: 2.5,
@@ -609,17 +613,18 @@ test('prts Stage 5D-2B unifies amiya-sciurus squad (with mlyss fallback), tunes 
       if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
     }
     h.m.disabledBonds = [];
-    p0.bandId = 'band_sarkazb';
-    p1.bandId = 'band_amiya';
-    p2.bandId = 'band_amedic';
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_damaztic';
     if (h.m.draft?.picks) {
       h.m.draft.picks[p0.playerId] = p0.bandId;
       h.m.draft.picks[p1.playerId] = p1.bandId;
       h.m.draft.picks[p2.playerId] = p2.bandId;
     }
-    assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
-    h.m.disabledBonds = ['kjeragShip'];
-    assert.equal(pickPrtsBand(h.m, p3), 'band_mlyss');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_jesica');
+    p2.bandId = 'band_jesica';
+    if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = 'band_jesica';
+    assert.equal(pickPrtsBand(h.m, p3), 'band_damaztic');
 
     h.m.disabledBonds = [];
     h.toPrep(6);
@@ -689,34 +694,34 @@ test('prts Stage 5D-2B unifies amiya-sciurus squad (with mlyss fallback), tunes 
   }
 });
 
-test('prts Stage 6A Civilization roles adapt to humans, peekFutureShops is exact and non-mutating, and foresight toggle works', () => {
+test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and non-mutating, step-0 merges block skip-refreshes, and foresight toggle works', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10001, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
     const [p0, p1, p2, p3] = h.m.order;
-    p0.bandId = 'band_amedic';
-    p1.bandId = 'band_sarkazb';
-    p2.bandId = 'band_amiya';
-    p3.bandId = 'band_sciurus';
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_damaztic';
+    p3.bandId = 'band_jesica';
 
-    assert.equal(prtsRoleOf(h.m, p0), 'support');
-    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p1), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p0), 'hyper');
     assert.equal(prtsRoleOf(h.m, p2), 'anchor');
-    assert.equal(prtsRoleOf(h.m, p3), 'hyper');
-    assert.equal(prtsRoleOf(h.m, p1, { stance: 'hyper' }), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p3), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p2, { stance: 'hyper' }), 'hyper');
 
-    // Mixed lobby: 1 healthy hyper human -> non-medic bots yield hyper to human and anchor.
+    // Mixed lobby: 2 healthy hyper humans -> bots yield hyper and all anchor.
     h.toPrep(6);
+    p0.isBot = false;
     p3.isBot = false;
-    p3.lp = 30;
-    p2.bandId = 'band_mlyss';
+    p0.lp = 23;
+    p3.lp = 22;
+    h.m.lastResults.set(p0.playerId, { perfect: true, leaked: [] });
     h.m.lastResults.set(p3.playerId, { perfect: true, leaked: [] });
-    assert.equal(prtsRoleOf(h.m, p0), 'support');
     assert.equal(prtsRoleOf(h.m, p1), 'anchor');
     assert.equal(prtsRoleOf(h.m, p2), 'anchor');
 
     // Worst case: 3 struggling humans + 1 non-medic bot -> lone bot steps up as hyper carry.
-    p0.isBot = false;
     p2.isBot = false;
     p0.lp = 6;
     p2.lp = 8;
@@ -747,7 +752,8 @@ test('prts Stage 6A Civilization roles adapt to humans, peekFutureShops is exact
     assert.equal(ps.refresh().ok, true);
     assert.deepEqual(ps.shop.slots.map(slotSignature), peekL6[0].slots.map(slotSignature));
 
-    // Verify foresightSmartLevelSix returns false cleanly at L6, and foresightSnipeSteps completes a confirmed step-2 merge.
+    // Verify foresightSmartLevelSix returns false cleanly at L6, step-0 merge blocks skip-refreshes,
+    // and foresightSnipeSteps completes a confirmed step-2 merge when step-0 has no merge.
     assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false);
     h.toPrep(9);
     for (const q of [...ps.board.values(), ...ps.hand]) {
@@ -766,6 +772,19 @@ test('prts Stage 6A Civilization roles adapt to humans, peekFutureShops is exact
     }
     give(h.m, ps, step2Chess.id, 'hand');
     give(h.m, ps, step2Chess.id, 'hand');
+
+    // Guard check: when an unbought step-0 merge sits on the live shelf, foresightSnipeSteps must not refresh past it.
+    const savedSlot0 = ps.shop.slots[0];
+    ps.shop.slots[0] = { id: step2Chess.id, kind: 'chess', basePrice: h.m.gd.chessPrice(step2Chess.id), frozen: false, sold: false };
+    const guardRng = JSON.stringify(h.m.rngShop.state());
+    runGen(foresightSnipeSteps(h.m, ps, { reserve: 0, role: 'hyper', maxDepth: 3, maxSnipes: 1 }));
+    assert.equal(JSON.stringify(h.m.rngShop.state()), guardRng, 'foresightSnipeSteps must not refresh past a live step-0 merge');
+
+    // Clear step-0 slot so snipe fires cleanly onto step-2.
+    ps.shop.slots[0] = savedSlot0 && savedSlot0.id !== step2Chess.id ? savedSlot0 : null;
+    ps.shop.slots.forEach((s, idx) => {
+      if (s && s.id === step2Chess.id) ps.shop.slots[idx] = null;
+    });
     const targetBase = h.m.gd.baseIdOf(step2Chess.id);
     runGen(foresightSnipeSteps(h.m, ps, { reserve: 0, role: 'hyper', maxDepth: 3, maxSnipes: 1 }));
     assert.ok(
