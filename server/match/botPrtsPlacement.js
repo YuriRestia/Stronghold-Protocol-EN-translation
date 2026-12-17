@@ -1157,6 +1157,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   }
   const safeOpts = safePlan ? { occupied: infectionTiles } : {};
   const primaryPlan = safePlan || basePlan;
+  const hasChosenHealer = chosen.some((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)));
   const hasChosenSustain = chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
 
   let pos = null;
@@ -1230,7 +1231,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       }
     }
 
-    if (hasChosenSustain) {
+    if (hasChosenHealer) {
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
         ...LAYOUT_PARAMS,
         hold: 6,
@@ -1241,7 +1242,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
 
     for (const variant of REHEARSAL_VARIANTS) {
-      if (plans.length >= 8) break;
+      if (plans.length >= 6) break;
       if (!Object.keys(variant).length) continue;
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
     }
