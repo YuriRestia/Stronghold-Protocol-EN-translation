@@ -735,6 +735,16 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
       } else if (bestDelta > 0) {
         prio = 60 + Math.min(28, Math.log1p(bestDelta) * 2.5) + (rec.tier || 1) * 0.2;
       }
+    } else if (isHidden && isPriorityStackOrCoinItem(rec) && effKey !== 'gain_coin_when_round_start') {
+      const hasCarrierSlot = ps.allChess().some(
+        (p) => p?.kind === 'chess' && hasFreeEquipSlot(m, ps, p, rec) && !(forbidsDiy && chessIsDiy(gd.chess(p.id))),
+      );
+      if (hasCarrierSlot) {
+        if (effKey === 'use_equip_reward_char_chess') prio = 52;
+        else if (effKey === 'use_equip_reward_special_goods_char_chess') prio = 50;
+        else if (effKey === 'use_equip_reward_char_chess_with_same_bond') prio = 48;
+        else if (effKey === 'use_equip_reward_char_chess_bond_layer') prio = 46;
+      }
     }
     if (prio > bestPrio) {
       bestPrio = prio;
@@ -743,6 +753,7 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
   });
 
   if (bestSlot < 0 || !tryAction(() => ps.buy(bestSlot))) return false;
+  if (isHidden) useImmediateConsumables(m, ps);
   equipHeldBossItems(m, ps, model, T);
   return true;
 }
@@ -778,6 +789,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
   const model = fieldModel(m, ps, true);
   const T = faRehearsalTicks(m) * TICK;
+  if (isHidden) useImmediateConsumables(m, ps);
   equipHeldBossItems(m, ps, model, T);
   let refreshes = 0;
   for (let guard = 0; guard < maxRefreshes + 24; guard++) {

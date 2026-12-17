@@ -163,7 +163,7 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   }
 });
 
-test('prts Stage 7A drafts 4 scaling bands (0-Touch) in bot lobbies while helping fragile human squads', () => {
+test('prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies while adapting to humans', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 42, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
@@ -179,19 +179,19 @@ test('prts Stage 7A drafts 4 scaling bands (0-Touch) in bot lobbies while helpin
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
     const b1 = pickPrtsBand(h.m, p1);
-    assert.equal(b1, 'band_mlyss');
+    assert.equal(b1, 'band_amedic');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.equal(b2, 'band_sciurus');
+    assert.equal(b2, 'band_mlyss');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
     const b3Alive = pickPrtsBand(h.m, p3);
-    assert.equal(b3Alive, 'band_amiya');
+    assert.equal(b3Alive, 'band_sciurus');
     p3.bandId = b3Alive;
-    assert.equal(hasTeamMedic(h.m), false);
+    assert.equal(hasTeamMedic(h.m), true);
 
     // Lone bot + 3 fragile low-LP humans (avg start LP <= 24) steps into Touch;
     // lone bot + 3 high-LP/sturdy humans skips Touch for a scaling carry Band.
@@ -872,8 +872,12 @@ test('prts Stage 7A detects Active Originium tiles, buys 1 co-op healer on 0-Tou
   try {
     h.start();
     const [ps, mate] = h.m.order;
-    assert.equal(hasTeamMedic(h.m), false);
     h.toPrep(5);
+    assert.equal(hasTeamMedic(h.m), true, 'multi-bot coop lobby keeps Touch drafted by default');
+    for (const seat of h.m.order) {
+      if (seat.bandId === 'band_amedic') seat.bandId = 'band_amiya';
+    }
+    assert.equal(hasTeamMedic(h.m), false);
 
     const infTiles = infectionTilesOf(h.m, ps);
     assert.ok(infTiles.has('10,6') && infTiles.has('11,6'), 'act1autochess_m04 must detect middle tile_infection squares');
@@ -924,6 +928,81 @@ test('prts Stage 7A detects Active Originium tiles, buys 1 co-op healer on 0-Tou
     for (const [k] of ps.board) {
       assert.equal(infTiles.has(k), false, `unit should avoid tile_infection square ${k} on m04`);
     }
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts Stage 7B R15 spendDown invests pre-rehearsal gold in boss gear while preserving bench elites', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 109,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    script: (b) => (b.kind === 'boss' || b.kind === 'hidden' ? { bossDps: 1e9 } : {}),
+  });
+  try {
+    h.start();
+    const ps = h.m.order[0];
+    const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
+      && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id)) || 'yanShip';
+    for (const mate of h.m.order) {
+      mate.bondCountBonus[liveBond] = (mate.bondCountBonus[liveBond] || 0) + 6;
+      mate.layers[liveBond] = 500;
+      mate.lp = 25;
+      mate.recompute();
+    }
+    h.toPrep(h.m.gd.hiddenRound);
+
+    const dealer = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) >= 4 && c.attackKind !== 'none' && c.attackKind !== 'heal';
+    });
+    const benchEliteBase = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) <= 2 && h.m.gd.goldenIdOf(id);
+    });
+    const faItemId = Object.keys(DATA.items).find((id) => {
+      const rec = h.m.gd.item(id);
+      const mods = faItemMods(rec);
+      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP'
+        && !!mods && (mods.atk > 0 || mods.aspd > 0);
+    });
+    assert.ok(dealer && benchEliteBase && faItemId);
+
+    if (ps.deployCount >= ps.deployCap) {
+      const firstBoard = [...ps.board.values()].find((p) => p?.kind === 'chess');
+      if (firstBoard) ps.sell(firstBoard.uid);
+    }
+    const tile = legalTileFor(h.m, ps, dealer);
+    assert.ok(tile);
+    const boardCarrier = give(h.m, ps, dealer, 'board', tile);
+    for (let i = 0; i < ps.hand.length; i++) {
+      if (ps.hand[i]) ps.sell(ps.hand[i].uid);
+    }
+    const benchElite = give(h.m, ps, h.m.gd.goldenIdOf(benchEliteBase), 'hand');
+    assert.ok(boardCarrier && benchElite);
+
+    const totalBoardItems = () => [...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0);
+    const itemsBefore = totalBoardItems();
+    ps.funds = 25;
+    ps.shop.freeRefreshes = 0;
+    ps.shop.slots.fill(null);
+    ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
+
+    PRTS_ENGINE.at.spendDown({
+      match: h.m,
+      player: ps,
+      args: [],
+      next: () => {},
+    });
+
+    assert.ok(ps.find(benchElite.uid), 'R15 spendDown (sellBench: false) must preserve bench elites for rehearsal');
+    assert.ok(totalBoardItems() > itemsBefore, 'R15 spendDown must equip boss gear before rehearsal');
+    assert.ok(ps.funds < 25, 'R15 spendDown should roll/invest expiring R15 gold pre-rehearsal');
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

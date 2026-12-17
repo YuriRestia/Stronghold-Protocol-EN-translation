@@ -654,8 +654,8 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
     + (piece.items || []).length * 55
     + prior.dpsShare * 480
     + prior.hcLift * 120;
-  if (healer) score -= 180;
-  else if (rec.attackKind === 'none') score -= 120;
+  if (healer) score -= hasTeamMedic(m, gd) ? 320 : 180;
+  else if (rec.attackKind === 'none') score -= 200;
   if (topCoreBond && (rec.bonds || []).includes(topCoreBond)) score += 160;
   return score;
 }
@@ -667,7 +667,12 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
   if (!cap || all.length <= cap) return [];
 
   const inChosen = new Set(chosen.map((p) => p.uid));
-  const benchPool = all.filter((p) => !inChosen.has(p.uid) && ((gd.tierOf(p.id) || 1) >= 4 || gd.isGolden(p.id)));
+  const benchPool = all.filter((p) => {
+    if (inChosen.has(p.uid)) return false;
+    const rec = gd.chess(p.id);
+    if (!rec || isHealerRec(rec) || rec.attackKind === 'none') return false;
+    return (gd.tierOf(p.id) || 1) >= 3 || gd.isGolden(p.id);
+  });
   if (!benchPool.length) return [];
 
   let topCore = null;
@@ -839,6 +844,13 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
     if (chain) addPlan(chain);
 
+    let holdCount = 0;
+    for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
+      const before = plans.length;
+      addPlan(holdPlan);
+      if (plans.length > before && ++holdCount >= 2) break;
+    }
+
     if (leadInfo?.strike) {
       addPlan(yield* planLayoutSteps(m, ps, chosen, {
         ...LAYOUT_PARAMS,
@@ -848,16 +860,25 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }));
     }
 
-    for (const variant of REHEARSAL_VARIANTS) {
-      if (!Object.keys(variant).length) continue;
-      addPlan(yield* planLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+    addPlan(yield* planLayoutSteps(m, ps, chosen, {
+      ...bodyParams,
+      spread: 6,
+      secondHold: 0.2,
+    }));
+
+    const st = prtsState(ps);
+    const owned = ownedBandSummary(m, ps);
+    const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
+    for (const feedPlan of yield* devourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
+      const before = plans.length;
+      addPlan(feedPlan);
+      if (plans.length > before) break;
     }
   }
 
   let rehChosen = chosen.slice();
   const known = new Set(rehChosen.map((p) => p.uid));
   const ownLineup = new Set(chosen.map((p) => p.uid));
-  for (const pl of plans) pl.lineup = ownLineup;
 
   const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
   for (const alt of dpsAlts) {
@@ -868,17 +889,25 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       altMain.swaps = alt.swaps;
       addPlan(altMain);
     }
-    if (leadInfo?.strike) {
-      const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
-        ...LAYOUT_PARAMS,
-        body: FA_BODY_WEIGHT,
-        strike: FA_STRIKE_PAIR,
-        strikeSafe: FA_STRIKE_SAFE,
-      });
-      if (altStrike) {
-        altStrike.lineup = altLineup;
-        altStrike.swaps = alt.swaps;
-        addPlan(altStrike);
+    if (final) {
+      const altChain = yield* buildPrtsLeaderChainSteps(m, ps, alt.set);
+      if (altChain) {
+        altChain.lineup = altLineup;
+        altChain.swaps = alt.swaps;
+        addPlan(altChain);
+      }
+      if (leadInfo?.strike) {
+        const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
+          ...LAYOUT_PARAMS,
+          body: FA_BODY_WEIGHT,
+          strike: FA_STRIKE_PAIR,
+          strikeSafe: FA_STRIKE_SAFE,
+        });
+        if (altStrike) {
+          altStrike.lineup = altLineup;
+          altStrike.swaps = alt.swaps;
+          addPlan(altStrike);
+        }
       }
     }
     for (const q of alt.ins) {
@@ -890,6 +919,19 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   }
 
   const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
+  if (final) {
+    for (const variant of REHEARSAL_VARIANTS) {
+      if (plans.length >= maxPlans) break;
+      if (!Object.keys(variant).length) continue;
+      addPlan(yield* planLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+    }
+  }
+  if (rehChosen.length > chosen.length) {
+    for (const pl of plans) {
+      if (!pl.lineup) pl.lineup = ownLineup;
+    }
+  }
+
   const candidatePlans = plans.slice(0, maxPlans);
   if (final && candidatePlans.length > 1 && m.botRehearsal > 0 && !m.wave && m.round === gd.hiddenRound) {
     if (defer) {

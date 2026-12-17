@@ -315,8 +315,13 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
   if (unpickedMates.some((p) => p.alive === false)) return null;
 
-  // Stage 7A: 4-bot/majority-bot lobbies skip Touch so all bot seats draft scaling Bands;
-  // a lone bot supporting fragile human teammates (avg starting LP <= 24) still picks Touch.
+  // In multi-bot lobbies, one bot takes Touch (free deployed Medic/SP battery for all 4 boards);
+  // in lone-bot human lobbies, take Touch only for fragile low-LP human scalers (avgStartLp <= 24).
+  const aliveBots = order.filter((p) => p && p.alive !== false && p.isBot).length;
+  if (aliveBots >= 2) {
+    return (pickedMates.length >= 1 || unpickedMates.length <= 1) ? medicBand : null;
+  }
+
   const pickedHumans = pickedMates.filter((p) => !p.isBot);
   if (pickedHumans.length >= 2) {
     const avgStartLp = pickedHumans.reduce((sum, h) => sum + (gd.startLp(h.bandId) || 25), 0) / pickedHumans.length;

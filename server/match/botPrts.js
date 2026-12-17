@@ -275,7 +275,7 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay) {
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 0, checkRefresh: null });
+          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 24, checkRefresh: null });
           return;
         }
       }
