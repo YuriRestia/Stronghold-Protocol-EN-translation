@@ -451,7 +451,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     );
     if (m.round >= (isInfection ? 3 : 4)) {
       v += Math.min(sustain, 1) * (isInfection ? 32 : 26);
-      if ((ps.shop?.level ?? 1) >= 5 && m.round >= 8 && (isInfection || (ps.lp ?? 0) <= 16) && sustain >= 2) v += 16;
+      if ((ps.shop?.level ?? 1) >= 5 && m.round >= 8 && (isInfection || (ps.lp ?? 0) <= 12) && sustain >= 2) v += 6;
     }
     v -= Math.max(0, healers - 2) * 12;
   } else {

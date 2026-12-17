@@ -25,6 +25,7 @@ import { morphSlotPolicy, ruleOption } from '../../shared/plugins/rules.js';
 import {
   fundsReserveOf,
   gdOf,
+  hasDuckLordLobby,
   hasTeamMedic,
   isHealerRec,
   isTeamSustainRec,
@@ -452,7 +453,11 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
         if (ps.completesItemMerge?.(slot.id) && ps.funds - price >= Math.max(bankReserve, 2)) {
           priority = 60 + (rec.tier || 1);
         } else if ((rec.tier || 1) >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
+          priority = 57 + (rec.tier || 1);
+        } else if ((rec.tier || 1) >= 4 && ps.funds - price >= Math.max(bankReserve, 6)) {
           priority = 56 + (rec.tier || 1);
+        } else if (hasDuckLordLobby(m, gd) && (rec.tier || 1) >= 3 && ps.funds - price >= Math.max(bankReserve, 5)) {
+          priority = 55 + (rec.tier || 1);
         } else if (allowLooseCombatGear && (rec.tier || 1) >= 2 && ps.funds - price >= Math.max(bankReserve, 4)) {
           priority = 54 + (rec.tier || 1);
         }
@@ -1340,6 +1345,7 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
   const baseCopies = new Map();
   const goldenBases = new Set();
   let bestOwnedQ = -Infinity;
+  let worstOwnedQ = Infinity;
   for (const p of ownedSustain) {
     const base = gd.baseIdOf(p.id);
     const rec = gd.chess(p.id);
@@ -1349,6 +1355,7 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     else baseCopies.set(base, (baseCopies.get(base) || 0) + 1);
     const q = sustainQuality(gd, rec, isGolden, isInfection);
     if (q > bestOwnedQ) bestOwnedQ = q;
+    if (q < worstOwnedQ) worstOwnedQ = q;
   }
 
   const st = prtsState(ps);
@@ -1373,18 +1380,26 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     const copies = baseCopies.get(base) || 0;
     const ownsGolden = goldenBases.has(base);
     const slotQ = sustainQuality(gd, rec, false, isInfection);
+    const inFocus = !!(st.focus && (rec.bonds || []).includes(st.focus));
+    const inSecond = !!(st.second && (rec.bonds || []).includes(st.second));
+    const inActiveBond = (rec.bonds || []).some((b) => ps.bonds?.[b]?.active);
     const needNewSlot = ownedBases.size < wantCount && !ownedBases.has(base);
     const completesElite = !ownsGolden && merges && copies >= 1;
-    const upgradesTier = m.round >= 5 && ownedBases.size >= wantCount && !ownedBases.has(base)
-      && handFree && slotQ >= bestOwnedQ + 14;
-    if (!needNewSlot && !completesElite && !upgradesTier) continue;
+    const buildsOwnedPair = !ownsGolden && copies === 1 && handFree
+      && (inFocus || inActiveBond || (gd.tierOf(sl.id) || 1) >= 3);
+    const upgradesTier = m.round >= 5 && ownedBases.size >= wantCount && !ownedBases.has(base) && handFree
+      && (slotQ >= bestOwnedQ + 22
+        || (worstOwnedQ <= 35 && slotQ >= bestOwnedQ + 14)
+        || ((inFocus || inActiveBond) && slotQ >= bestOwnedQ + 10));
+    if (!needNewSlot && !completesElite && !buildsOwnedPair && !upgradesTier) continue;
 
     let score = (gd.tierOf(sl.id) || 1) * 10 - price + (SUSTAIN_SUB_BONUS[rec.subProfessionId] || 6);
     if (isInfection && rec.attackKind === 'heal') score += 12;
-    if (st.focus && (rec.bonds || []).includes(st.focus)) score += 35;
-    if (st.second && (rec.bonds || []).includes(st.second)) score += 22;
-    if ((rec.bonds || []).some((b) => ps.bonds?.[b]?.active)) score += 14;
+    if (inFocus) score += 50;
+    if (inSecond) score += 30;
+    if (inActiveBond) score += 20;
     if (completesElite) score += 65;
+    else if (buildsOwnedPair) score += 24;
     else if (upgradesTier) score += 20;
 
     if (score > bestScore) {

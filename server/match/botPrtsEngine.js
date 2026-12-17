@@ -381,10 +381,10 @@ export function shouldRunNaturalInfinite(m, ps) {
   const miraL = ps.layers?.miraShip || 0;
   const visiL = ps.layers?.visiShip || 0;
 
-  if (visiActive && visiL >= 150) return true;
-  if (miraActive && miraL >= 100) return true;
+  if (visiActive && visiL >= 80) return true;
+  if (miraActive && miraL >= 60) return true;
   if (investActive && (visiActive || miraActive || ps.shop.freeRefreshes >= 1)) return true;
-  if (investActive && ps.funds >= 4) {
+  if (investActive && ps.funds >= 3) {
     return ps.shop.slots.some((s) => scoreCycleShopSlot(m, ps, gd, s, invMul, 0, false) > 0);
   }
   return false;

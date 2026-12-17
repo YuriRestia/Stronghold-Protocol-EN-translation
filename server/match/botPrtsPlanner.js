@@ -20,6 +20,7 @@ import { buildNormalWave } from './waves.js';
 import {
   fundsReserveOf,
   gdOf,
+  isTeamSustainRec,
   prtsState,
   syncPrtsState,
   topBondThreshold,
@@ -398,8 +399,10 @@ function runLevelFirstBranch(sm, sps, { reserve }) {
 
 function runMergeTempoBranch(sm, sps, { reserve }) {
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
-  for (let guard = 0; guard < 2; guard++) {
-    if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
+  const gd = gdOf(sm, sps);
+  const ownsSustain = sps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+  if (!ownsSustain) {
+    buyNeededCoopHealer(sm, sps, { reserve });
   }
   if (sm.round >= 8 && countFree(sps.hand) <= 2) {
     prtsNativeSellJunk(sm, sps, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });

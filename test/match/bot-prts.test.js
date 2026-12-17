@@ -8,7 +8,7 @@ import { BOT_STRATEGIES } from '../../server/match/botStrategies.js';
 import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
-import { faItemMods, LAYOUT_PARAMS, sellJunk } from '../../server/match/bot.js';
+import { faItemMods, LAYOUT_PARAMS, rangeRec, rangeTiles, sellJunk } from '../../server/match/bot.js';
 import { planProtected } from '../../server/match/aiEconomy.js';
 import { planUnitWeight } from '../../server/match/aiPlan.js';
 import {
@@ -2200,14 +2200,14 @@ test('Stage 14A-2 native buy loop buys R10 deployed pairs and R8 combat gear abo
     const carry = carryId ? give(h.m, p0, carryId, 'board', legalTileFor(h.m, p0, carryId)) : null;
     const combatGearId = Object.keys(DATA.items).find((id) => {
       const r = h.m.gd.item(id);
-      return r && (r.tier || 1) >= 2 && (r.tier || 1) <= 4 && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
+      return r && (r.tier || 1) >= 2 && (r.tier || 1) <= 3 && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
     });
     assert.ok(carry && combatGearId);
     p0.funds = 40;
     p0.shop.slots.fill(null);
     p0.shop.slots[0] = { id: combatGearId, kind: 'item', basePrice: h.m.gd.item(combatGearId)?.price || 2, frozen: false, sold: false };
     assert.equal(findBestPrtsShopItem(h.m, p0), null,
-      'findBestPrtsShopItem should skip loose non-merging T2-T4 combat gear during active rolling');
+      'findBestPrtsShopItem should skip loose non-merging T2-T3 combat gear during active rolling');
     const pickedGear = findBestPrtsShopItem(h.m, p0, { allowLooseCombatGear: true });
     assert.ok(pickedGear && pickedGear.slotIdx === 0,
       'findBestPrtsShopItem must allow T2+ combat gear on R6-R13 spend-down above reserve');
@@ -2409,6 +2409,110 @@ test('Stage 14A-4 merge-first loop keeps bench pairs, R+1 combat sim runs cleanl
     const tileKind = p0.deployMap().get(`${mr},${mc}`);
     assert.ok(tileKind === 'melee' || tileKind === 'all',
       `boss_2 decoy must be placed on a ground-capable tile (got ${tileKind} at ${meleeKey})`);
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/DuckLord T3 gear, and 0-touch DPS-drop arranges cleanly', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10041,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    const p0 = h.m.order[0];
+    const nonMedicBand = Object.keys(DATA.bands || {}).find((b) => b !== 'band_medic' && b !== 'band_ducklord') || 'band_guard';
+    for (const s of h.m.order) {
+      if (s.bandId === 'band_medic' || s.bandId === 'band_ducklord') s.bandId = nonMedicBand;
+    }
+
+    h.toPrep(8);
+    p0.lp = 25;
+    p0.shop.level = 5;
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p0.destroy(q.uid);
+      else if (q.kind === 'chess') p0.sell(q.uid);
+    }
+
+    // 1) prtsPlanLayoutSteps aims a medic to cover the frontline ground blocker over backline-only DPS.
+    const blockerId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && placeClass(p0, c) === 'melee' && (c.stats?.blockCnt ?? 1) >= 2 && c.attackKind !== 'none';
+    });
+    const sniperId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && placeClass(p0, c) === 'ranged'
+        && c.attackKind !== 'heal' && (c.tier || 1) >= 4;
+    });
+    const healerId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && c.attackKind === 'heal' && isTeamSustainRec(c);
+    });
+    assert.ok(blockerId && sniperId && healerId);
+
+    const blockerUnit = { uid: 9101, kind: 'chess', id: blockerId, items: [] };
+    const sniperUnit = { uid: 9102, kind: 'chess', id: sniperId, items: [] };
+    const healerUnit = { uid: 9103, kind: 'chess', id: healerId, items: [] };
+    const layout = runGen(prtsPlanLayoutSteps(h.m, p0, [blockerUnit, sniperUnit, healerUnit], LAYOUT_PARAMS));
+    assert.ok(layout && layout.has(blockerUnit.uid) && layout.has(healerUnit.uid));
+    const blockerKey = layout.get(blockerUnit.uid);
+    const healerKey = layout.get(healerUnit.uid);
+    const [hr, hc] = parseKey(healerKey);
+    const healerCover = new Set(rangeTiles(rangeRec(p0, h.m.gd.chess(healerId)), hr, hc, layout.dirOf(healerUnit.uid)));
+    assert.ok(healerCover.has(blockerKey),
+      `medic at ${healerKey} facing ${layout.dirOf(healerUnit.uid)} should cover frontline blocker at ${blockerKey}`);
+
+    // 2) findBestPrtsShopItem keeps T3 gated during rolling outside Duck Lord, allows T4+, and unlocks T3 under Duck Lord lobby.
+    const carry = give(h.m, p0, sniperId, 'board', legalTileFor(h.m, p0, sniperId));
+    assert.ok(carry);
+    const gearByTier = (tier) => Object.keys(DATA.items).find((id) => {
+      const r = h.m.gd.item(id);
+      return r && (r.tier || 1) === tier && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
+    });
+    const t3Gear = gearByTier(3);
+    const t4Gear = gearByTier(4);
+    assert.ok(t3Gear && t4Gear);
+
+    p0.funds = 40;
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: t3Gear, kind: 'item', basePrice: h.m.gd.item(t3Gear)?.price || 3, frozen: false, sold: false };
+    assert.equal(findBestPrtsShopItem(h.m, p0), null, 'T3 loose combat gear stays gated outside Duck Lord lobby');
+
+    p0.shop.slots[0] = { id: t4Gear, kind: 'item', basePrice: h.m.gd.item(t4Gear)?.price || 4, frozen: false, sold: false };
+    assert.equal(findBestPrtsShopItem(h.m, p0)?.slotIdx, 0, 'T4+ combat gear should be picked above reserve');
+
+    p0.shop.slots[0] = { id: t3Gear, kind: 'item', basePrice: h.m.gd.item(t3Gear)?.price || 3, frozen: false, sold: false };
+    h.m.order[1].bandId = 'band_ducklord';
+    assert.equal(hasDuckLordLobby(h.m, h.m.gd), true);
+    assert.equal(findBestPrtsShopItem(h.m, p0)?.slotIdx, 0, 'T3 combat gear unlocks under Duck Lord lobby');
+
+    // 3) 0-Touch prtsNormalSustainArrangeSteps completes cleanly when weak healer vs bench DPS rehearsal swaps apply.
+    h.m.order[1].bandId = nonMedicBand;
+    const weakHealerId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && isTeamSustainRec(c) && (c.tier || 1) <= 2;
+    }) || healerId;
+    give(h.m, p0, blockerId, 'board', legalTileFor(h.m, p0, blockerId));
+    give(h.m, p0, weakHealerId, 'board', legalTileFor(h.m, p0, weakHealerId));
+    const fillerPool = [...h.m.pool.entries.keys()].filter((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && !isTeamSustainRec(c) && (c.tier || 1) >= 2;
+    });
+    for (let i = 0; p0.deployCount < p0.deployCap && i < fillerPool.length; i++) {
+      const t = legalTileFor(h.m, p0, fillerPool[i]);
+      if (t) give(h.m, p0, fillerPool[i], 'board', t);
+    }
+    give(h.m, p0, sniperId, 'hand');
+    runGen(prtsNormalSustainArrangeSteps(h.m, p0, { final: true }));
+    assert.ok(p0.deployCount <= p0.deployCap);
 
     checkInvariants(h.m);
   } finally {

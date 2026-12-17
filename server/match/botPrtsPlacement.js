@@ -194,6 +194,7 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
   const gd = gdOf(m, ps);
   const model = fieldModel(m, ps, params.body > 0);
   const map = ps.deployMap();
+  const infectionTiles = infectionTilesOf(m, ps);
   const recCache = new Map();
   const recOf = (p) => {
     if (!recCache.has(p.uid)) {
@@ -280,9 +281,16 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
         if (isMedic) {
           let healSum = 0;
           for (const ally of units) {
-            if (ally.dps > 0 && u.cover.has(ally.key)) {
-              healSum += ally.dps * (healedNow.has(ally.key) ? 0.4 : 1.0);
+            if (!u.cover.has(ally.key)) continue;
+            const mult = healedNow.has(ally.key) ? 0.4 : 1.0;
+            let weight = ally.dps > 0 ? ally.dps : 0;
+            if (ally.block > 0 && model.ground.has(ally.key)) {
+              weight += 600 * ally.block;
             }
+            if (infectionTiles.has(ally.key)) {
+              weight += 500;
+            }
+            healSum += weight * mult;
           }
           if (safety > bestSafety
             || (safety === bestSafety && (healSum > bestHealSum + 1e-6 || (Math.abs(healSum - bestHealSum) <= 1e-6 && val > bestSafeV)))) {
@@ -847,9 +855,9 @@ export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_P
   const laneOcc = new Set([decoyKey]);
   for (let c = FIELD.c0; c <= FIELD.c1; c++) laneOcc.add(tileKey(decoyR, c));
 
-  let sub = yield* prtsPlanLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: laneOcc });
+  let sub = yield* planLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: laneOcc });
   if (!sub || sub.size < rest.length) {
-    sub = yield* prtsPlanLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: new Set([decoyKey]) });
+    sub = yield* planLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: new Set([decoyKey]) });
   }
   if (!sub) return null;
 
@@ -1059,6 +1067,8 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
   const basePlan = yield* planLayoutSteps(m, ps, chosen, bodyParams);
   if (basePlan) addPlan(basePlan);
+  if (leadInfo) addPlan(yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS));
+  if (basePlan) addPlan(leaderChainPlan(m, ps, chosen, basePlan));
 
   let rehChosen = chosen.slice();
   const known = new Set(rehChosen.map((p) => p.uid));
@@ -1162,6 +1172,15 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }
     }
 
+    let addedVariants = 0;
+    for (const variant of REHEARSAL_VARIANTS) {
+      if (addedVariants >= 2) break;
+      if (!Object.keys(variant).length) continue;
+      const before = plans.length;
+      addPlan(yield* planLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+      if (plans.length > before) addedVariants++;
+    }
+
     const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
     if (chain) addPlan(chain);
 
@@ -1209,7 +1228,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     }
   }
 
-  const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
+  const maxPlans = Math.min(14, Math.max(m.botRehearsal || 0, 8) + 6);
   if (final) {
     for (const variant of REHEARSAL_VARIANTS) {
       if (plans.length >= maxPlans) break;
@@ -1370,6 +1389,116 @@ function buildHealerSwapLineup(m, ps, chosen, model) {
 }
 
 /**
+ * Generates a rehearsal swap replacing a weak non-golden off-focus sustain unit with the
+ * strongest bench DPS/core piece when active core bonds do not drop, letting combat rehearsal
+ * decide between extra healing and raw clear speed on 0-Touch waves.
+ */
+function buildDpsDropHealerLineup(m, ps, chosen, model) {
+  if (!chosen.length) return null;
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const inChosen = new Set(chosen.map((p) => p.uid));
+  const all = ps.allChess().filter((p) => p?.kind === 'chess');
+  const blockers = chosen.filter((p) => p?.kind === 'chess' && isBlockerRec(gd.chess(p.id))).length;
+  const flyHitters = chosen.filter((p) => p?.kind === 'chess' && hitsFlyRec(gd.chess(p.id))).length;
+  const hasFly = (model?.flyTotal || 0) > 0;
+
+  const dropCandidates = chosen
+    .filter((p) => {
+      if (!p || p.kind !== 'chess') return false;
+      const rec = gd.chess(p.id);
+      if (!rec || !isTeamSustainRec(rec)) return false;
+      if (gd.isGolden(p.id) || rec.diyFor) return false;
+      if (isBlockerRec(rec) && blockers <= 1) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const ra = gd.chess(a.id);
+      const rb = gd.chess(b.id);
+      const fa = st.focus && (ra?.bonds || []).includes(st.focus) ? 1 : 0;
+      const fb = st.focus && (rb?.bonds || []).includes(st.focus) ? 1 : 0;
+      if (fa !== fb) return fa - fb;
+      const ba = isBlockerRec(ra) ? 1 : 0;
+      const bb = isBlockerRec(rb) ? 1 : 0;
+      if (ba !== bb) return ba - bb;
+      const ta = gd.tierOf(a.id) || 1;
+      const tb = gd.tierOf(b.id) || 1;
+      if (ta !== tb) return ta - tb;
+      return (a.items?.length || 0) - (b.items?.length || 0) || a.uid - b.uid;
+    });
+  if (!dropCandidates.length) return null;
+
+  const benchCombat = all.filter((p) => {
+    if (inChosen.has(p.uid)) return false;
+    const rec = gd.chess(p.id);
+    if (!rec || rec.attackKind === 'none') return false;
+    return !isHealerRec(rec) || !!rec.diyFor;
+  });
+  if (!benchCombat.length) return null;
+
+  const fakeHand = all.filter((p) => !inChosen.has(p.uid));
+  const baseBoard = new Map(chosen.map((p, i) => [String(i), p]));
+  const baseBonds = computeBonds(gd, {
+    board: baseBoard,
+    hand: fakeHand,
+    layers: ps.layers,
+    bondCountBonus: ps.bondCountBonus,
+  });
+
+  let bestRank = -Infinity;
+  let bestSwap = null;
+  for (const outP of dropCandidates) {
+    const outRec = gd.chess(outP.id);
+    const outTier = gd.tierOf(outP.id) || 1;
+    const outFocus = !!st.focus && (outRec?.bonds || []).includes(st.focus);
+    const losesOnlyAir = hasFly && hitsFlyRec(outRec) && flyHitters <= 1;
+
+    for (const inP of benchCombat) {
+      const inRec = gd.chess(inP.id);
+      if (losesOnlyAir && !hitsFlyRec(inRec)) continue;
+      const inTier = gd.tierOf(inP.id) || 1;
+      const inFocus = !!st.focus && (inRec?.bonds || []).includes(st.focus);
+      const inSecond = !!st.second && (inRec?.bonds || []).includes(st.second);
+      const inActiveBond = (inRec?.bonds || []).some((b) => ps.bonds?.[b]?.active);
+      const isStronger = gd.isGolden(inP.id) || !!inRec?.diyFor
+        || inTier >= outTier
+        || (!outFocus && (inFocus || inActiveBond));
+      if (!isStronger) continue;
+
+      const nextSet = chosen.map((p) => (p.uid === outP.uid ? inP : p));
+      const nextUids = new Set(nextSet.map((p) => p.uid));
+      const nextBoard = new Map(nextSet.map((p, i) => [String(i), p]));
+      const nextHand = all.filter((p) => !nextUids.has(p.uid));
+      const nextBonds = computeBonds(gd, {
+        board: nextBoard,
+        hand: nextHand,
+        layers: ps.layers,
+        bondCountBonus: ps.bondCountBonus,
+      });
+      const dropPenalty = activeCoreBondSum(baseBonds, nextBonds, gd);
+      if (dropPenalty > 0) continue;
+
+      const rank = (gd.isGolden(inP.id) ? 120 : 0)
+        + inTier * 18
+        + effDps(model, rangeRec(ps, inRec)) * 0.08
+        + (inFocus ? 30 : inSecond ? 15 : 0)
+        - (outFocus ? 25 : 0)
+        - outTier * 8
+        + (inP.items?.length || 0) * 6;
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestSwap = {
+          set: nextSet,
+          ins: [inP],
+          swaps: [[outP.uid, inP.uid]],
+        };
+      }
+    }
+  }
+  return bestSwap;
+}
+
+/**
  * Stage 7D normal-wave co-op sustain & Active Originium placement:
  * - On `m04`, keeps Stage 7B's off-infection safe layout first while testing raw & variants in rehearsal.
  * - On 0-Touch waves, puts `+1 Team Sustain` bench swap candidates early ahead of generic variants.
@@ -1461,10 +1590,19 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     addPlan(lisaCombined || pos || primaryPlan);
     addPlan(basePlan);
   } else {
+    const legacyBasePlan = yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
+    let legacySafePlan = null;
+    if (infectionTiles.size > 0) {
+      const candSafe = yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { occupied: infectionTiles });
+      if (candSafe && candSafe.size === chosen.length) legacySafePlan = candSafe;
+    }
+
     if (lisaCombined) addPlan(lisaCombined);
     if (pos) addPlan(pos);
     if (safePlan) addPlan(safePlan);
     addPlan(basePlan);
+    if (legacySafePlan) addPlan(legacySafePlan);
+    if (legacyBasePlan) addPlan(legacyBasePlan);
     if (infectionTiles.size > 0 && (hasTeamMedic(m, gd) || hasChosenSustain)) {
       addPlan(yield* buildOriginiumCarryPlanSteps(m, ps, chosen, infectionTiles, model));
     }
@@ -1491,6 +1629,15 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
           healHold: 3.5,
         });
         addAlt(healerAlt, healBase);
+        addAlt(healerAlt, yield* planLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, safeOpts));
+      }
+    }
+
+    if (final && m.wave && noTouch && hasChosenSustain) {
+      const dpsAlt = buildDpsDropHealerLineup(m, ps, chosen, model);
+      if (dpsAlt) {
+        addAlt(dpsAlt, yield* planLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts));
+        addAlt(dpsAlt, yield* prtsPlanLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts));
       }
     }
 
@@ -1504,10 +1651,16 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       }, safeOpts));
     }
 
+    let addedLegacyVariants = 0;
     for (const variant of REHEARSAL_VARIANTS) {
-      if (plans.length >= 6) break;
+      if (plans.length >= 9) break;
       if (!Object.keys(variant).length) continue;
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+      if (addedLegacyVariants < 2) {
+        const before = plans.length;
+        addPlan(yield* planLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+        if (plans.length > before) addedLegacyVariants++;
+      }
     }
 
     if (final && m.wave) {
@@ -1525,7 +1678,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
   }
 
-  const maxPlans = Math.min(10, Math.max(m.botRehearsal || 0, 8) + 2);
+  const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
   const candidatePlans = plans.slice(0, maxPlans);
   if (final && m.wave && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
@@ -1533,7 +1686,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
         delegate,
         pooled,
         candidateLimit: candidatePlans.length,
-        maxCandidates: Math.min(12, candidatePlans.length),
+        maxCandidates: Math.min(14, candidatePlans.length),
       });
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
