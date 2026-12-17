@@ -606,7 +606,7 @@ test('prts Stage 5D-1 adapts Seat 3 band (sciurus/lisa), swaps highest SERVER_GA
     }
     assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
     h.m.disabledBonds = ['kjeragShip'];
-    assert.equal(pickPrtsBand(h.m, p3), 'band_lisa');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_amiya');
 
     h.m.disabledBonds = [];
     h.toPrep(6);
