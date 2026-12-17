@@ -422,9 +422,12 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   }
 
   if (!ctx.hasTeamMedic && !isBoss) {
-    if (m.round >= 4) {
-      v += Math.min(sustain, 1) * 24;
-      if (m.round >= 8 && ps.lp <= 18 && sustain >= 2) v += 10;
+    const isInfection = Object.values(m.stage?.tiles || {}).some(
+      (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
+    );
+    if (m.round >= (isInfection ? 3 : 4)) {
+      v += Math.min(sustain, 1) * (isInfection ? 32 : 26);
+      if (((isInfection && m.round >= 5) || (m.round >= 6 && (ps.lp ?? 0) <= 20)) && sustain >= 2) v += 16;
     }
     v -= Math.max(0, healers - 2) * 12;
   } else {

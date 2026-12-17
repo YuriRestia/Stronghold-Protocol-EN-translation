@@ -20,6 +20,7 @@ import {
   PRTS_PLACEMENT,
   PRTS_SELL_SINGLES,
   protectPrtsBenchDiy,
+  protectPrtsEnginePieces,
 } from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
@@ -40,11 +41,14 @@ import {
   prtsInvestorTradeLoop,
 } from '../../server/match/botPrtsEconomy.js';
 import {
+  buyEngineBridgeUnit,
   engineOpportunity,
   isDesignatedEngineSeat,
   isMultiplierUnit,
   naturalInfiniteSteps,
   neededHandEngineBonds,
+  scoreCycleShopSlot,
+  shouldRunNaturalInfinite,
 } from '../../server/match/botPrtsEngine.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import {
@@ -52,6 +56,7 @@ import {
   buyPriorityMorphOrProjection,
   equipPrtsItems,
   prtsBossItemHunt,
+  sustainNeedOf,
   useImmediateConsumables,
 } from '../../server/match/botPrtsItems.js';
 import {
@@ -1276,6 +1281,7 @@ test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, 
     assert.ok(ps.find(sustPiece.uid), '0-Touch must protect best T1/T2 team-sustain hand single from PRTS_SELL_SINGLES');
     h.m.order[1].bandId = 'band_amedic';
     ps._botSelf = null;
+    ps._advisorBought = null;
     PRTS_ENGINE.at.sellJunk({
       match: h.m,
       player: ps,
@@ -1458,6 +1464,138 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
       next: countNext,
     }));
     assert.equal(legacyFallbackCalls, 1, 'R15 Hidden Core must route through prtsHiddenCoreArrangeSteps');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protection, 0g T1 infinite arbitrage, and unified dynamic sustain upgrades/pairs', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10001,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    lobbyRules: { stage: 'act1autochess_m04' },
+  });
+  try {
+    h.start();
+    const [p0, p1, p2] = h.m.order;
+    h.toPrep(6);
+    p0.bandId = 'band_amedic';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_justin';
+    h.m.order[3].bandId = 'band_sciurus';
+    for (const mate of h.m.order) mate.lp = 25;
+
+    // 1) Engine builder drafts missing investShip bridge ONLY on designated hyper seat (p1) with >= 2 free hand slots,
+    //    and protectPrtsEnginePieces protects via _advisorBought.uids without planUnitWeight deploy bias.
+    h.m.disabledBonds?.delete?.('investShip');
+    h.m.disabledBonds?.delete?.('visiShip');
+    h.m.disabledBonds?.delete?.('miraShip');
+    for (const q of [...p1.board.values(), ...p1.hand]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1.funds = 25;
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_2_19_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
+
+    assert.equal(buyEngineBridgeUnit(h.m, p2, { reserve: 0, role: 'anchor' }), false,
+      'anchor seats must not hoard engine bridge units');
+    assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), true,
+      'designated hyper seat drafts missing investShip bridge unit');
+    const bridgePiece = p1.allChess().find((q) => h.m.gd.baseIdOf(q.id) === 'chess_char_2_19_a');
+    assert.ok(bridgePiece);
+    p1._botSelf = null;
+    p1._advisorBought = null;
+    assert.equal(protectPrtsEnginePieces(h.m, p1, { role: 'hyper' }), 1);
+    assert.equal(planProtected(h.m, p1, bridgePiece), true, 'engine bridge must be planProtected');
+    assert.equal(planUnitWeight(h.m, p1, bridgePiece.id), 0, 'engine bridge must not receive plan.keep +18 deploy bias');
+    PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p1, params: { fromRound: 5, maxTier: 2 }, next: () => {} });
+    assert.ok(p1.find(bridgePiece.uid), 'PRTS_SELL_SINGLES must spare protected T2 engine bridge');
+
+    // 2) visiShip >= 150 makes T1 shop units 0g -> scoreCycleShopSlot >= 960 and naturalInfiniteSteps turns them into net gold.
+    h.toPrep(8);
+    for (const q of [...p1.board.values(), ...p1.hand]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    give(h.m, p1, 'chess_char_2_02_a', 'hand');
+    give(h.m, p1, 'chess_char_3_03_a', 'hand');
+    p1.recompute();
+    p1.addLayers('visiShip', 160);
+    p1.recompute();
+    if (p1.bonds.visiShip?.active) {
+      assert.equal(shouldRunNaturalInfinite(h.m, p1), true, 'visiShip >= 150 triggers infinite loop');
+      p1.shop.freeRefreshes = 0;
+      p1.shop.slots.fill(null);
+      p1.shop.slots[0] = { id: 'chess_char_1_16_a', kind: 'chess', basePrice: 1, frozen: false, sold: false };
+      assert.ok(p1.priceOf(p1.shop.slots[0]) === 0, 'visiShip >= 150 discounts T1 shop slots to 0g');
+      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, true) >= 960,
+        '0g T1 arbitrage must score >= 960 even in profitOnly mode');
+      const fundsBefore = p1.funds;
+      p1.funds = 4;
+      runGen(naturalInfiniteSteps(h.m, p1, {
+        maxActions: 6,
+        reserve: 0,
+        profitOnly: true,
+        checkPaidRoll: () => false,
+      }));
+      assert.ok(p1.funds > 4, `0g T1 buy+sell must net +1g profit (was 4, now ${p1.funds})`);
+      p1.funds = fundsBefore;
+    }
+
+    // 3) Stage 10B sustainNeedOf is 0 with Touch (1-Touch), and 2 on m04 R5+ without Touch; upgrades T1 -> T4 AoE medic and buys pairs.
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 0, 'sustainNeedOf must stay 0 when Touch is active on lobby');
+    for (const mate of h.m.order) {
+      if (mate.bandId === 'band_amedic') mate.bandId = 'band_amiya';
+    }
+    const needR8 = sustainNeedOf(h.m, p0);
+    assert.equal(needR8.isInfection, true);
+    assert.equal(needR8.wantCount, 2, 'm04 R5+ without Touch requests 2 distinct sustain units');
+
+    for (const q of [...p0.board.values(), ...p0.hand]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+    }
+    p0.hand.fill(null);
+    p0.temp.fill(null);
+    p0.funds = 30;
+    const t1Gummy = give(h.m, p0, 'chess_char_1_10_a', 'hand');
+    const t2Papyrus = give(h.m, p0, 'chess_char_2_06_a', 'hand');
+    assert.ok(t1Gummy && t2Papyrus);
+    // Strict tier upgrade: T4 Ptilopsis replaces weak T1 Gummy benchmark even when 2 distinct sustain units are already owned.
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: 'chess_char_4_21_a', kind: 'chess', basePrice: 4, frozen: false, sold: false };
+    assert.equal(buyNeededCoopHealer(h.m, p0, { reserve: 0 }), true,
+      'must upgrade held T1 sustain into T4 AoE Medic when affordable');
+    assert.ok(p0.allChess().some((q) => h.m.gd.baseIdOf(q.id) === 'chess_char_4_21_a'));
+
+    // Pair/merge protection on zero-touch R8 keeps both distinct sustain slots + pair copies safe from PRTS_SELL_SINGLES.
+    const t1Copy2 = give(h.m, p0, 'chess_char_1_10_a', 'hand');
+    p0._botSelf = null;
+    p0._advisorBought = null;
+    PRTS_ENGINE.at.sellJunk({
+      match: h.m,
+      player: p0,
+      args: [],
+      next: () => PRTS_SELL_SINGLES.at.sellJunk({
+        match: h.m,
+        player: p0,
+        params: { fromRound: 9, maxTier: 2 },
+        next: () => {},
+      }),
+    });
+    assert.ok(p0.find(t2Papyrus.uid) && p0.allChess().some((q) => h.m.gd.baseIdOf(q.id) === 'chess_char_4_21_a'));
+    if (t1Copy2) {
+      // Top-2 distinct sustain bases here are Ptilopsis (T4) and Papyrus (T2); T1 Gummy pair at R8 is below top-2 distinct quality.
+      assert.ok(p0.find(t2Papyrus.uid), '2nd distinct sustain operator must remain protected');
+    }
 
     checkInvariants(h.m);
   } finally {

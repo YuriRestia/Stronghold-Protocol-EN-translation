@@ -39,9 +39,13 @@ import {
   buyPriorityMorphOrProjection,
   equipPrtsItems,
   prtsBossItemHunt,
+  sustainNeedOf,
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
+  buyEngineBridgeUnit,
+  ENGINE_BONDS,
+  isDesignatedEngineSeat,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -195,43 +199,116 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
   }
 }
 
-/**
- * Best owned team-sustain unit for a 0-Touch co-op seat (kept protected from R3-R14 bench/hand pruning).
- */
-export function bestZeroTouchSustainPiece(m, ps) {
-  if (!ps?.isBot || ps.autoplay || m.isSolo || m.round < 3) return null;
+function ensureAdvisorUids(m, ps) {
+  if (!ps._botSelf || ps._botSelf.round !== m.round) {
+    ps._botSelf = { round: m.round, plan: Object.freeze({}) };
+  }
+  if (ps._advisorBought?.round !== m.round) {
+    ps._advisorBought = { round: m.round, uids: new Set(), refreshStart: ps.stats?.refreshes ?? 0 };
+  }
+  return ps._advisorBought.uids;
+}
+
+function rankedCoopSustainPieces(m, ps) {
+  if (!ps?.isBot || ps.autoplay || m.isSolo || m.round < 3) return [];
   const gd = gdOf(m, ps);
-  if (hasTeamMedic(m, gd)) return null;
-  const sustains = ps.allChess()
+  if (hasTeamMedic(m, gd)) return [];
+  return ps.allChess()
     .filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))
     .sort((a, b) => {
       const ra = gd.chess(a.id);
       const rb = gd.chess(b.id);
       const sa = (gd.isGolden(a.id) ? 100 : 0)
         + (gd.tierOf(a.id) || 1) * 10
-        + (ra?.subProfessionId === 'incantationmedic' || ra?.subProfessionId === 'guardian' ? 12 : 0)
+        + (ra?.subProfessionId === 'incantationmedic' || ra?.subProfessionId === 'guardian' ? 12
+          : ra?.subProfessionId === 'ringhealer' || ra?.subProfessionId === 'chainhealer'
+            || ra?.subProfessionId === 'wandermedic' ? 8 : 0)
         + (a.items?.length || 0) * 5;
       const sb = (gd.isGolden(b.id) ? 100 : 0)
         + (gd.tierOf(b.id) || 1) * 10
-        + (rb?.subProfessionId === 'incantationmedic' || rb?.subProfessionId === 'guardian' ? 12 : 0)
+        + (rb?.subProfessionId === 'incantationmedic' || rb?.subProfessionId === 'guardian' ? 12
+          : rb?.subProfessionId === 'ringhealer' || rb?.subProfessionId === 'chainhealer'
+            || rb?.subProfessionId === 'wandermedic' ? 8 : 0)
         + (b.items?.length || 0) * 5;
       return sb - sa || a.uid - b.uid;
     });
-  return sustains[0] ?? null;
 }
 
 /**
- * Protects the seat's best team-sustain operator on `_botSelf.plan.keep` in 0-Touch co-op lobbies
- * without altering syncPrtsState or clobbering PLAN_ITEMS.
+ * Best owned team-sustain unit for a co-op seat lacking Touch (kept protected from R3-R14 pruning).
+ */
+export function bestZeroTouchSustainPiece(m, ps) {
+  return rankedCoopSustainPieces(m, ps)[0] ?? null;
+}
+
+/**
+ * Protects up to `wantCount` distinct team-sustain operators on `_botSelf.plan.keep` (so `chooseLineup`
+ * deploys them) and locks all held copies of those bases on `_advisorBought.uids` so pairs merge cleanly.
  */
 function protectZeroTouchSustain(m, ps) {
-  const best = bestZeroTouchSustainPiece(m, ps);
-  if (!best) return null;
+  const ranked = rankedCoopSustainPieces(m, ps);
+  if (!ranked.length) return null;
+  const gd = gdOf(m, ps);
+  const { wantCount } = sustainNeedOf(m, ps);
+  const slotsNeeded = Math.max(1, wantCount);
+
+  const chosenBases = new Set();
+  const keepIds = [];
+  for (const p of ranked) {
+    const base = gd.baseIdOf(p.id);
+    if (chosenBases.has(base)) continue;
+    chosenBases.add(base);
+    keepIds.push(p.id);
+    if (chosenBases.size >= slotsNeeded) break;
+  }
+
   const own = ps._botSelf?.round === m.round ? ps._botSelf : null;
   const plan = own?.plan || {};
-  const keep = Object.freeze([...new Set([...(plan.keep || []), best.id])]);
+  const keep = Object.freeze([...new Set([...(plan.keep || []), ...keepIds])]);
   ps._botSelf = { round: m.round, plan: Object.freeze({ ...plan, keep }) };
-  return best;
+
+  const uids = ensureAdvisorUids(m, ps);
+  for (const p of ranked) {
+    if (chosenBases.has(gd.baseIdOf(p.id))) uids.add(p.uid);
+  }
+  return ranked[0] ?? null;
+}
+
+/**
+ * Protects distinct unbanned Investor / Foresight / Marvel bridge units on the designated hyper
+ * engine seat via `_advisorBought.uids` without adding `plan.keep` deploy bias.
+ */
+export function protectPrtsEnginePieces(m, ps, { role = 'anchor' } = {}) {
+  if (!ps?.isBot || ps.autoplay) return 0;
+  if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return 0;
+  const gd = gdOf(m, ps);
+  if (m.round < 5 || m.round >= gd.bossRound || (ps.lp ?? 0) < 12) return 0;
+
+  const byBase = new Map();
+  for (const p of ps.allChess()) {
+    if (p?.kind !== 'chess') continue;
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    const isEngine = (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b)
+      && !gd.modeInactiveBonds?.has(b) && !m.disabledBonds?.has?.(b));
+    if (!isEngine) continue;
+    const base = gd.baseIdOf(p.id);
+    const cur = byBase.get(base);
+    const pRank = (gd.isGolden(p.id) ? 100 : 0) - (gd.tierOf(p.id) || 1);
+    const curRank = cur ? (gd.isGolden(cur.id) ? 100 : 0) - (gd.tierOf(cur.id) || 1) : -Infinity;
+    if (!cur || pRank > curRank) byBase.set(base, p);
+  }
+  if (!byBase.size) return 0;
+
+  const uids = ensureAdvisorUids(m, ps);
+  let added = 0;
+  for (const p of [...byBase.values()].slice(0, 6)) {
+    if (!uids.has(p.uid)) {
+      uids.add(p.uid);
+      added++;
+    }
+  }
+  return added;
 }
 
 /**
@@ -246,17 +323,11 @@ export function protectPrtsBenchDiy(m, ps) {
     (p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6,
   );
   if (!diyT6.length) return 0;
-  const own = ps._botSelf?.round === m.round ? ps._botSelf : null;
-  if (!own) {
-    ps._botSelf = { round: m.round, plan: Object.freeze({}) };
-  }
-  if (ps._advisorBought?.round !== m.round) {
-    ps._advisorBought = { round: m.round, uids: new Set(), refreshStart: ps.stats?.refreshes ?? 0 };
-  }
+  const uids = ensureAdvisorUids(m, ps);
   let added = 0;
   for (const p of diyT6.slice(0, 2)) {
-    if (!ps._advisorBought.uids.has(p.uid)) {
-      ps._advisorBought.uids.add(p.uid);
+    if (!uids.has(p.uid)) {
+      uids.add(p.uid);
       added++;
     }
   }
@@ -286,6 +357,7 @@ export const PRTS_ENGINE = defineTactic({
         useImmediateConsumables(m, ps);
         protectZeroTouchSustain(m, ps);
         protectPrtsBenchDiy(m, ps);
+        protectPrtsEnginePieces(m, ps, { role: prtsRoleOf(m, ps, { stance }) });
       }
       return ctx.next(...ctx.args);
     },
@@ -310,20 +382,27 @@ export const PRTS_ENGINE = defineTactic({
         }
 
         useImmediateConsumables(m, ps);
-        if (buyNeededCoopHealer(m, ps, { reserve })) {
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyNeededCoopHealer(m, ps, { reserve })) break;
           yield;
         }
         protectZeroTouchSustain(m, ps);
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+          yield;
+        }
+        protectPrtsEnginePieces(m, ps, { role });
         protectPrtsBenchDiy(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 240 : 180,
+            maxActions: role === 'hyper' ? 280 : 180,
             reserve,
+            takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight
-              ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 4, reserve })
+              ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve })
               : null,
           });
         }
@@ -333,11 +412,27 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         const res = yield* ctx.next();
-        if (buyNeededCoopHealer(m, ps, { reserve })) {
-          protectZeroTouchSustain(m, ps);
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyNeededCoopHealer(m, ps, { reserve })) break;
           yield;
         }
+        protectZeroTouchSustain(m, ps);
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+          yield;
+        }
+        protectPrtsEnginePieces(m, ps, { role });
         protectPrtsBenchDiy(m, ps);
+        if (shouldRunNaturalInfinite(m, ps)) {
+          yield* naturalInfiniteSteps(m, ps, {
+            maxActions: role === 'hyper' ? 200 : 120,
+            reserve,
+            takeOffers: () => prtsTakeOffers(m, ps),
+            checkPaidRoll: useForesight
+              ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve })
+              : null,
+          });
+        }
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }

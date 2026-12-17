@@ -893,6 +893,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
 const SUSTAIN_SUB_BONUS = Object.freeze({
   incantationmedic: 20, // Vendela / Titi: DPS + team sustain + Victoria/Precision tiers
   guardian: 20,         // Blemishine / Gummy / Saria: block + heal + comp synergy
+  watchman: 18,         // Kaltsit Alter: hybrid Watchman sustain + boss damage
   ringhealer: 14,       // Ptilopsis / Perfumer: Agile AoE / bench stacking + heal
   chainhealer: 14,      // Papyrus: Sargon sustain
   wandermedic: 14,      // Harold: Victoria/Kjerag elemental sustain
@@ -901,47 +902,103 @@ const SUSTAIN_SUB_BONUS = Object.freeze({
   bard: 8,
 });
 
-/**
- * Stage 7C co-op 0-Touch sustain buyer: when no teammate holds Team Medic (Touch),
- * ensures the squad owns a dual-purpose sustain unit (Incantation Medic / Guardian / AoE or Chain Medic)
- * starting R3 on Active Originium maps or R4 elsewhere, matching human R4 sustain curves.
- */
-export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
-  if (!ps || m.isSolo || !m.wave) return false;
-  const gd = gdOf(m, ps);
-  if (hasTeamMedic(m, gd)) return false;
-
-  const isInfection = Object.values(m.stage?.tiles || {}).some(
+function hasInfectionTiles(m) {
+  return Object.values(m?.stage?.tiles || {}).some(
     (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
   );
+}
+
+/**
+ * Unified co-op team-sustain demand: returns 0 whenever Team Medic (Touch) is active
+ * on the lobby, and dynamically scales between 1 and 2 distinct sustain units from stage
+ * hazards (`tile_infection`), round, and remaining LP.
+ */
+export function sustainNeedOf(m, ps) {
+  if (!ps || m?.isSolo || !m?.wave) return { wantCount: 0, minRound: 99, isInfection: false };
+  const gd = gdOf(m, ps);
+  if (hasTeamMedic(m, gd)) return { wantCount: 0, minRound: 99, isInfection: false };
+  const isInfection = hasInfectionTiles(m);
   const minRound = isInfection ? 3 : 4;
-  if (m.round < minRound || m.round >= gd.bossRound) return false;
+  if (m.round < minRound || m.round >= gd.bossRound) {
+    return { wantCount: 0, minRound, isInfection };
+  }
+  const lp = ps.lp ?? 0;
+  const wantCount = (isInfection && m.round >= 5)
+    || (m.round >= 6 && lp <= 20)
+    || (m.round >= 8 && lp <= 22)
+    ? 2
+    : 1;
+  return { wantCount, minRound, isInfection };
+}
+
+function sustainQuality(gd, rec, isGolden, isInfection) {
+  return (isGolden ? 40 : 0)
+    + (rec.tier || 1) * 10
+    + (SUSTAIN_SUB_BONUS[rec.subProfessionId] || 6)
+    + (isInfection && rec.attackKind === 'heal' ? 10 : 0);
+}
+
+/**
+ * Unified co-op sustain buyer: drafts needed sustain slots when no teammate supplies Touch,
+ * upgrades weak Tier-1 placeholders into stronger AoE/Chain/Guardian/Incantation sustain,
+ * and buys 2nd/3rd copies to promote held sustain operators into Elites.
+ */
+export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
+  const gd = gdOf(m, ps);
+  const { wantCount, isInfection } = sustainNeedOf(m, ps);
+  if (!wantCount) return false;
 
   const ownedSustain = ps.allChess().filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-  const wantCount = (m.round >= 8 && ps.lp <= 18) ? 2 : 1;
-  if (ownedSustain.length >= wantCount) return false;
+  const ownedBases = new Set();
+  const baseCopies = new Map();
+  const goldenBases = new Set();
+  let bestOwnedQ = -Infinity;
+  for (const p of ownedSustain) {
+    const base = gd.baseIdOf(p.id);
+    const rec = gd.chess(p.id);
+    const isGolden = gd.isGolden(p.id);
+    ownedBases.add(base);
+    if (isGolden) goldenBases.add(base);
+    else baseCopies.set(base, (baseCopies.get(base) || 0) + 1);
+    const q = sustainQuality(gd, rec, isGolden, isInfection);
+    if (q > bestOwnedQ) bestOwnedQ = q;
+  }
 
   const st = prtsState(ps);
-  const spendFloor = isInfection || m.round >= 7 ? Math.max(0, reserve - 3) : reserve;
+  const spendFloor = isInfection || m.round >= 7 ? Math.max(0, reserve - 4) : reserve;
   const handFree = freeSlot(ps.hand) >= 0;
   let bestIdx = -1;
   let bestScore = -Infinity;
   const slots = ps.shop?.slots || [];
+
   for (let i = 0; i < slots.length; i++) {
     const sl = slots[i];
     if (!sl || sl.sold || sl.kind !== 'chess') continue;
     const rec = gd.chess(sl.id);
     if (!isTeamSustainRec(rec)) continue;
+    const base = gd.baseIdOf(sl.id);
     const merges = !!ps.completesChessMerge?.(sl.id);
     if (!handFree && !merges) continue;
     const price = ps.priceOf ? ps.priceOf(sl) : (sl.basePrice || gd.chessPrice(sl.id) || 0);
     if (ps.funds - price < spendFloor) continue;
 
+    const copies = baseCopies.get(base) || 0;
+    const ownsGolden = goldenBases.has(base);
+    const slotQ = sustainQuality(gd, rec, false, isInfection);
+    const needNewSlot = ownedBases.size < wantCount && !ownedBases.has(base);
+    const completesElite = !ownsGolden && merges && copies >= 1;
+    const upgradesTier = m.round >= 5 && ownedBases.size >= wantCount && !ownedBases.has(base)
+      && handFree && slotQ >= bestOwnedQ + 14;
+    if (!needNewSlot && !completesElite && !upgradesTier) continue;
+
     let score = (gd.tierOf(sl.id) || 1) * 10 - price + (SUSTAIN_SUB_BONUS[rec.subProfessionId] || 6);
+    if (isInfection && rec.attackKind === 'heal') score += 12;
     if (st.focus && (rec.bonds || []).includes(st.focus)) score += 35;
     if (st.second && (rec.bonds || []).includes(st.second)) score += 22;
     if ((rec.bonds || []).some((b) => ps.bonds?.[b]?.active)) score += 14;
-    if (merges) score += 45;
+    if (completesElite) score += 65;
+    else if (upgradesTier) score += 20;
+
     if (score > bestScore) {
       bestScore = score;
       bestIdx = i;
