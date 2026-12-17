@@ -66,15 +66,6 @@ const TAPED_OPS = Object.freeze([
   'freeze',
 ]);
 
-const PLAN_ITEMS_WANT = Object.freeze([
-  'chess_item_1_04_e_a',
-  'chess_item_2_06_e_a',
-  'chess_item_4_01_e_a',
-  'chess_item_2_07_e_a',
-  'chess_item_3_12_e_a',
-]);
-const PLAN_EARLY_DOLL = 'chess_item_2_05_e_a';
-
 const LIVE_TIME_BUDGET_MS = 2500;
 const SIM_TICK_CAP = 3000;
 
@@ -198,18 +189,6 @@ export function* replayPrtsTapeSteps(ps, tape) {
   }
 }
 
-function runListedItemsFirst(sm, sps, reserve = 9) {
-  const gd = gdOf(sm, sps);
-  if (sm.round < 5 || sm.round >= gd.bossRound) return;
-  const want = [...PLAN_ITEMS_WANT, ...(gd.bossRound - sm.round >= 5 ? [PLAN_EARLY_DOLL] : [])];
-  for (let guard = 0; guard < 4; guard++) {
-    if (freeSlot(sps.hand) < 0) break;
-    const idx = (sps.shop?.slots || []).findIndex((sl) => sl && !sl.sold && sl.kind === 'item'
-      && want.includes(sl.id) && sps.funds - sps.priceOf(sl) >= reserve);
-    if (idx < 0 || !tryAction(() => sps.buy(idx))) break;
-  }
-}
-
 function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   useImmediateConsumables(sm, sps);
   for (let guard = 0; guard < 2; guard++) {
@@ -235,8 +214,7 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
 
-  runListedItemsFirst(sm, sps, 9);
-  drainGen(legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 120);
+  drainGen(legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 260);
 
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
@@ -330,10 +308,10 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: useForesight ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve }) : null,
-    }), 260);
+    }), 320);
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 12 }), 100);
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
@@ -389,14 +367,14 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
         reserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
         checkPaidRoll: useForesight ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 2, reserve }) : null,
-      }), 200);
+      }), 260);
     }
 
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
   }
 
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 6 }), 80);
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360);
 }
 
 function runLevelFirstBranch(sm, sps, { reserve }) {
@@ -408,9 +386,9 @@ function runLevelFirstBranch(sm, sps, { reserve }) {
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: null,
-    }), 200);
+    }), 260);
   }
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 10 }), 90);
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: true });
 }
@@ -424,7 +402,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 10 }), 90);
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
   }
@@ -482,29 +460,36 @@ function evaluateEconomyLeaf(sm, sps) {
   const invTier = sps.bonds?.investShip?.active ? sps.bonds.investShip.tier : 0;
   const visiActive = sps.bonds?.visiShip?.active ? 1 : 0;
   const miraActive = sps.bonds?.miraShip?.active ? 1 : 0;
-  const earlyWindow = sm.round <= 12;
+  const earlyHealthy = sm.round <= 12 && (sps.lp ?? 0) >= 18;
   const nextGold = (sps.pendingCoins || 0)
     + (sps.shop?.freeRefreshes || 0)
     + (gd.leftoverKeptBands?.includes(sps.bandId) ? Math.min(sps.funds, 10) : 0);
 
   let elites = 0;
   let boardValue = 0;
+  let boardItems = 0;
   for (const p of sps.board.values()) {
     if (!p || p.kind !== 'chess') continue;
     const golden = gd.isGolden(p.id);
     if (golden) elites++;
     boardValue += gd.chessPrice(gd.baseIdOf(p.id)) * (golden ? (gd.goldenCopies || 3) : 1);
+    boardItems += (p.items || []).length;
   }
   const bondTiers = Object.values(sps.bonds || {}).reduce((acc, b) => acc + (b?.active ? b.tier || 0 : 0), 0);
+  const lv = sps.shop?.level || 1;
+  const invBonus = earlyHealthy ? (invTier === 2 ? 90 : invTier === 1 ? 40 : 0) : invTier * 20;
+  const cycleBonus = earlyHealthy ? visiActive * 35 + miraActive * 25 : 0;
 
-  return activeLayers
-    + (earlyWindow ? (invTier === 2 ? 220 : invTier === 1 ? 95 : 0) : invTier * 30)
-    + (earlyWindow ? visiActive * 55 + miraActive * 45 : 0)
-    + nextGold * 7
-    + elites * 22
-    + bondTiers * 18
-    + (sps.shop?.level || 1) * 14
-    + boardValue * 1.5;
+  const score = activeLayers
+    + invBonus
+    + cycleBonus
+    + nextGold * 3.5
+    + elites * 38
+    + bondTiers * 22
+    + boardItems * 12
+    + Math.min(5, lv) * 6
+    + boardValue * 2.2;
+  return { score, activeLayers, invTier, visiActive, elites, boardValue };
 }
 
 function simulateBranchCombat(sm, sps) {
@@ -549,7 +534,14 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) },
   ];
 
-  if ((ps.shop?.level || 1) < 6 && m.round >= 9 && ps.funds >= Math.max(0, ps.shop.upgradePrice) + reserve + 2) {
+  const lv = ps.shop?.level || 1;
+  const upCost = Math.max(0, ps.shop?.upgradePrice || 0);
+  const canLevelBranch = (lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
+    || (lv === 5 && m.round >= 9 && (
+      ps.funds >= upCost + reserve + 10
+      || (useForesight && m.round >= 11 && ps.lp >= 24 && ps.funds >= upCost + reserve + 4)
+    ));
+  if (canLevelBranch) {
     branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve }) });
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
@@ -564,8 +556,17 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     syncPrtsState(sm, sps, { stance: role, foresight: useForesight });
     branch.run(sm, sps);
     recorder.stopRecording();
-    const econScore = evaluateEconomyLeaf(sm, sps);
-    candidates.push({ id: branch.id, sm, sps, tape: recorder.tape, econScore });
+    const leaf = evaluateEconomyLeaf(sm, sps);
+    candidates.push({
+      id: branch.id,
+      sm,
+      sps,
+      tape: recorder.tape,
+      econScore: leaf.score,
+      activeLayers: leaf.activeLayers,
+      invTier: leaf.invTier,
+      elites: leaf.elites,
+    });
   }
 
   const base = candidates[0];
@@ -586,15 +587,19 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     scores.push({ id: f.id, econScore: f.econScore, leaks: f.leaks, total });
   }
 
-  const maxExtraLeaks = ps.lp >= 22 ? 2 : ps.lp >= 16 ? 1 : 0;
   let winner = base;
   for (const alt of finalists.slice(1)) {
     if (!alt.tape.length) continue;
     const fatalAlt = alt.leaks >= ps.lp && !(base.leaks >= ps.lp && alt.leaks < base.leaks);
     if (fatalAlt) continue;
+    const allowSingleEngineBleed = ps.lp >= 30
+      && m.round <= 11
+      && alt.leaks < ps.lp - 10
+      && (alt.invTier >= 2 || alt.activeLayers >= base.activeLayers + 40);
+    const maxExtraLeaks = allowSingleEngineBleed ? 1 : 0;
     if (alt.leaks > base.leaks + maxExtraLeaks) continue;
 
-    const beatsTotal = alt.total >= base.total + 15;
+    const beatsTotal = alt.total >= base.total + 12;
     const saferClear = base.leaks > 0 && alt.leaks < base.leaks && alt.total >= base.total - 5;
     if ((beatsTotal || saferClear) && alt.total > winner.total) {
       winner = alt;

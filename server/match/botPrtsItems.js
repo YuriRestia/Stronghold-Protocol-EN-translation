@@ -441,6 +441,17 @@ export function findBestPrtsShopItem(m, ps) {
           && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
       });
       if (carriers.length && ps.funds - price >= bankReserve) priority = 62 + (rec.tier || 1);
+    } else if (m.round >= 6 && m.round < gd.bossRound && faItemMods(rec)
+      && ((rec.tier || 1) >= 2 || ps.completesItemMerge?.(slot.id))) {
+      const carriers = [...ps.board.values()].filter((p) => {
+        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
+        const c = gd.chess(p.id);
+        return c && !isHealerRec(c) && c.attackKind !== 'none'
+          && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
+      });
+      if (carriers.length && ps.funds - price >= Math.max(bankReserve, 4)) {
+        priority = 54 + (rec.tier || 1);
+      }
     } else if (ps.completesItemMerge?.(slot.id) && ((rec.tier || 1) >= 4 || (m.round >= gd.bossRound && !!faItemMods(rec)))
       && ps.funds - price >= bankReserve) {
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && hasFreeEquipSlot(m, ps, p, rec));

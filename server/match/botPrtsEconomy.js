@@ -1268,6 +1268,9 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
     if (freeSlot(ps.hand) < 0 && ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
       && ps.priceOf(s) <= ps.funds && ps.completesChessMerge(s.id))) {
       sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true, keepFresh: true });
+      if (freeSlot(ps.hand) < 0) {
+        sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepFresh: false });
+      }
     }
 
     // 1. Instant morph / zero-cost / Investor+Dusk stack cycling during full buy pass.
@@ -1377,16 +1380,16 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
           || (isHealerRec(rec) && !ctx.hasTeamMedic && ctx.roles.healers === 0 && m.round >= 5);
         if (ownedCopies === 0) {
           const gain = lineupUpgradeGain(m, ps, slot.id, ctx, cur);
-          if (gain < 6 && !needRole && !(wantOffDiy && gain >= 4)) return;
-          sc += Math.min(20, gain * 0.6);
+          if (gain < 2.5 && !needRole && !(wantOffDiy && gain >= 2)) return;
+          sc += Math.min(20, gain * 0.8);
         } else {
           const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
           const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
           const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
           const keepPair = inFocus || wantOffDiy || (rec.tier || 1) >= minPairTier
-            || (m.round <= 8 && onBoardBase && ctx.pairs < 5)
+            || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 6)
             || (m.round < gd.bossRound && econ.recurringEngine > 0)
-            || (inSecond && ctx.pairs < 4);
+            || (inSecond && ctx.pairs < 5);
           if (rec.isGolden || !keepPair) return;
         }
       }
@@ -1405,7 +1408,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
     const rollBuffer = (ctx.pairs >= 2 || m.round >= 9) ? reserve : Math.max(2, reserve);
     const canPaidRefresh = !fillOnly && paidRefreshes < maxRefreshes
       && ps.funds >= refreshCost + rollBuffer;
-    const minBuyScore = boardFull ? 10 : 2;
+    const minBuyScore = boardFull ? 6 : 2;
     let shouldBuy = bestSlot >= 0 && bestScore >= minBuyScore;
 
     if (shouldBuy && boardFull && !bypassEv && canPaidRefresh && refreshCost > 0) {

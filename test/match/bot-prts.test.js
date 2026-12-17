@@ -60,6 +60,7 @@ import {
   buyPriorityMorphOrProjection,
   equipPrtsItems,
   equipPrtsItemsFull,
+  findBestPrtsShopItem,
   prtsBossItemHunt,
   sustainNeedOf,
   useImmediateConsumables,
@@ -2163,6 +2164,93 @@ test('Stage 14A ShadowMatch planner clones bit-exactly, evaluates branches clean
     if (planned.tape?.length) {
       runGen(replayPrtsTapeSteps(p0, planned.tape));
     }
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14A-2 native buy loop buys R10 deployed pairs and R8 combat gear above reserve', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10018,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    const p0 = h.m.order[0];
+    h.toPrep(8);
+    p0.lp = 25;
+    p0.shop.level = 5;
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p0.destroy(q.uid);
+      else if (q.kind === 'chess') p0.sell(q.uid);
+    }
+
+    // 1) R8 T2+ combat gear (`faItemMods`) is picked by findBestPrtsShopItem when a carry has a free slot.
+    const carryId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && c.attackKind !== 'none' && (c.tier || 1) >= 3;
+    });
+    const carry = carryId ? give(h.m, p0, carryId, 'board', legalTileFor(h.m, p0, carryId)) : null;
+    const combatGearId = Object.keys(DATA.items).find((id) => {
+      const r = h.m.gd.item(id);
+      return r && (r.tier || 1) >= 2 && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
+    });
+    assert.ok(carry && combatGearId);
+    p0.funds = 40;
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: combatGearId, kind: 'item', basePrice: h.m.gd.item(combatGearId)?.price || 2, frozen: false, sold: false };
+    const pickedGear = findBestPrtsShopItem(h.m, p0);
+    assert.ok(pickedGear && pickedGear.slotIdx === 0, 'findBestPrtsShopItem must allow T2+ combat gear on R6-R13 above reserve');
+
+    // 2) R10 deployed T2 non-focus pair is bought under boardFull by prtsBuyLoopSteps.
+    h.toPrep(10);
+    p0.lp = 25;
+    p0.shop.level = 5;
+    const focus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b)) || 'victoriaShip';
+    p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { ...(p0.botStrategyState?.prts || {}), focus } };
+
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p0.destroy(q.uid);
+      else if (q.kind === 'chess') p0.sell(q.uid);
+    }
+
+    const t2PairId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && (c.tier || 1) === 2 && !(c.bonds || []).includes(focus);
+    });
+    const fillerIds = [...h.m.pool.entries.keys()].filter((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && id !== t2PairId && (c.tier || 1) >= 2;
+    });
+    assert.ok(t2PairId && fillerIds.length >= p0.deployCap - 1);
+
+    const t2Deployed = give(h.m, p0, t2PairId, 'board', legalTileFor(h.m, p0, t2PairId));
+    assert.ok(t2Deployed);
+    for (let i = 0; p0.deployCount < p0.deployCap && i < fillerIds.length; i++) {
+      const tile = legalTileFor(h.m, p0, fillerIds[i]);
+      if (tile) give(h.m, p0, fillerIds[i], 'board', tile);
+    }
+    assert.ok(p0.allChess().length >= p0.deployCap, 'test seat must reach boardFull before R10 pair check');
+
+    const baseId = h.m.gd.baseIdOf(t2PairId);
+    const copiesBefore = p0.countCopies(baseId);
+    p0.funds = 25;
+    p0.shop.frozen = true;
+    p0.shop.freeRefreshes = 0;
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: t2PairId, kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0 }));
+    assert.ok(p0.countCopies(baseId) > copiesBefore,
+      'prtsBuyLoopSteps must buy a 2nd copy pair of a deployed R10 T2 unit under boardFull');
+
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

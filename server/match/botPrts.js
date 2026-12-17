@@ -259,6 +259,18 @@ export const PRTS_ENGINE = defineTactic({
           const planned = planPrtsPrep(m, ps, { role, useForesight });
           if (planned?.tape?.length) {
             yield* replayPrtsTapeSteps(ps, planned.tape);
+            prtsTakeOffers(m, ps);
+            protectZeroTouchSustain(m, ps);
+            protectPrtsEnginePieces(m, ps, { role });
+            protectPrtsBenchDiy(m, ps);
+            if (useForesight && ps.funds >= reserve + 4) {
+              yield* foresightSnipeSteps(m, ps, {
+                reserve,
+                role,
+                maxDepth: role === 'hyper' ? 4 : 2,
+                maxSnipes: role === 'hyper' ? 2 : 1,
+              });
+            }
             return;
           }
         }
