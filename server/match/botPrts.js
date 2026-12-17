@@ -180,9 +180,7 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
 
     const nextMax = Math.max(1, 2 - refreshesDone);
     const hasForesightHit = useForesight && !!foresightBestHiddenCoreTarget(m, ps, { maxDepth: nextMax, reserve: 0 });
-    const shouldRefresh = useForesight
-      ? (hasForesightHit || (ps.shop.freeRefreshes > 0 && hasLiveHighTierPair(gd, m, ps)))
-      : hasLiveHighTierPair(gd, m, ps);
+    const shouldRefresh = hasLiveHighTierPair(gd, m, ps) || hasForesightHit;
     if (refreshesDone >= 2 || freeSlot(ps.hand) < 0 || !shouldRefresh) break;
     const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (ps.funds < refreshCost + 10 || !tryAction(() => ps.refresh())) break;
@@ -311,9 +309,7 @@ export const PRTS_PLACEMENT = defineTactic({
       return yield* ctx.next();
     },
     finishLayout(ctx) {
-      const ps = ctx.player;
-      const foresight = ps?.botStrategyState?.prts?.foresight !== false;
-      prtsFinishLayout(ctx.match, ps, { foresight });
+      prtsFinishLayout(ctx.match, ctx.player);
       return ctx.next(...ctx.args);
     },
   },

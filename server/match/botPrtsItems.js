@@ -779,7 +779,12 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   const T = faRehearsalTicks(m) * TICK;
   equipHeldBossItems(m, ps, model, T);
   let refreshes = 0;
-  for (let guard = 0; guard < maxRefreshes + 16; guard++) {
+  for (let guard = 0; guard < maxRefreshes + 24; guard++) {
+    if (isHidden && freeSlot(ps.hand) >= 0) {
+      const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
+        && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
+      if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) continue;
+    }
     if (buyOneBossGearOrProjection(m, ps, model)) continue;
     if (refreshes >= maxRefreshes || freeSlot(ps.hand) < 0) break;
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;

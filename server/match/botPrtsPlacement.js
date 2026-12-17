@@ -47,7 +47,6 @@ import {
   prtsChooseLineup,
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt } from './botPrtsItems.js';
-import { foresightBestHiddenCoreTarget } from './botPrtsForesight.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -910,17 +909,11 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   return null;
 }
 
-export function prtsFinishLayout(m, ps, { foresight = true } = {}) {
+export function prtsFinishLayout(m, ps) {
   if (!ps.isBot || ps.autoplay) return;
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    prtsBossItemHunt(m, ps, {
-      sellBench: true,
-      maxRefreshes: 35,
-      checkRefresh: foresight
-        ? (mm, pp, depth) => !!foresightBestHiddenCoreTarget(mm, pp, { maxDepth: depth, reserve: 0 })
-        : null,
-    });
+    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
     return;
   }
   optimizeLisaGainTrigger(m, ps);

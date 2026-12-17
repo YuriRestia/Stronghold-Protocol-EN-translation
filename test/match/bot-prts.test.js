@@ -617,13 +617,20 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
     if (benchBoardDeckPiece) {
       assert.ok(ps.find(benchBoardDeckPiece.uid), 'R15 sellBench: true must preserve BOARD_AND_DECK bench units');
     }
+
+    // Verify Stage 6D R15 prtsFinishLayout spends down expiring gold hunting boss gear rather than aborting early.
+    ps.funds = 14;
+    ps.shop.freeRefreshes = 0;
+    ps.shop.slots.fill(null);
+    prtsFinishLayout(h.m, ps);
+    assert.ok(ps.funds <= 3, `expected R15 prtsFinishLayout to spend expiring gold down to <=3g, left=${ps.funds}`);
     checkInvariants(h.m);
   } finally {
     h.m.dispose();
   }
 });
 
-test('prts Stage 6C unites band_amedic + top-3 scaling bands (sciurus/damaztic fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
+test('prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
   assert.deepEqual(PRTS_ENGINE.tunables(), {
     ENGINE_BONUS: 14,
     TRADE_MIN: 2.5,
@@ -649,7 +656,7 @@ test('prts Stage 6C unites band_amedic + top-3 scaling bands (sciurus/damaztic f
     }
     assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
     h.m.disabledBonds = ['kjeragShip'];
-    assert.equal(pickPrtsBand(h.m, p3), 'band_damaztic');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_amiya');
 
     h.m.disabledBonds = [];
     h.toPrep(6);
