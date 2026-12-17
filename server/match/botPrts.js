@@ -10,7 +10,7 @@ import {
   fundsReserveOf,
   gdOf,
   hasTeamMedic,
-  isHealerRec,
+  isTeamSustainRec,
   pickPrtsBand,
   pickPrtsCard,
   PRTS_DIY_PICKS,
@@ -255,6 +255,9 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         const res = yield* ctx.next();
+        if (buyNeededCoopHealer(m, ps, { reserve })) {
+          yield;
+        }
         if (useForesight && ps.funds >= reserve + 4) {
           yield* foresightSnipeSteps(m, ps, {
             reserve,
@@ -318,8 +321,8 @@ export const PRTS_PLACEMENT = defineTactic({
           && m.round >= 4
           && m.round < gd.bossRound
           && (infectionTilesOf(m, ps).size > 0
-            || (!hasTeamMedic(m, gd) && m.round >= 5
-              && ps.allChess().some((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)))));
+            || (!hasTeamMedic(m, gd)
+              && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
         if (isNormalCoopSustain) {
           return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
         }

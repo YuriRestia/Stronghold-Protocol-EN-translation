@@ -23,6 +23,7 @@ import {
   gdOf,
   isBondBlocked,
   isHealerRec,
+  isTeamSustainRec,
   ownedBandSummary,
   prtsState,
   topBondThreshold,
@@ -261,6 +262,7 @@ function buildContext(m, ps, cachedModel = null) {
   let blockers = 0;
   let antiAir = 0;
   let healers = 0;
+  let sustain = 0;
   let eliteCount = 0;
   const offDiyBases = new Set();
   for (const piece of ps.allChess()) {
@@ -273,6 +275,7 @@ function buildContext(m, ps, cachedModel = null) {
     if (isBlockerRec(rec)) blockers++;
     if (hitsFlyRec(rec)) antiAir++;
     if (isHealerRec(rec)) healers++;
+    if (isTeamSustainRec(rec)) sustain++;
   }
 
   return {
@@ -287,7 +290,7 @@ function buildContext(m, ps, cachedModel = null) {
     model,
     fly: flyTotal,
     mateClaims,
-    roles: { blockers, antiAir, healers, total: ps.allChess().length },
+    roles: { blockers, antiAir, healers, sustain, total: ps.allChess().length },
     hasTeamMedic: typeof m.teamMedicGranted === 'function' && m.teamMedicGranted(),
   };
 }
@@ -392,11 +395,13 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   let blockers = 0;
   let air = 0;
   let healers = 0;
+  let sustain = 0;
   for (const p of set) {
     const rec = gd.chess(p.id);
     if (isBlockerRec(rec)) blockers++;
     if (hitsFlyRec(rec)) air++;
     if (isHealerRec(rec)) healers++;
+    if (isTeamSustainRec(rec)) sustain++;
   }
 
   if (!isBoss) {
@@ -407,10 +412,10 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     }
   }
 
-  if (!ctx.hasTeamMedic) {
-    if (m.round >= 5) {
-      v += Math.min(healers, 1) * 22;
-      if (m.round >= 10 && ps.lp <= 18 && healers >= 2) v += 8;
+  if (!ctx.hasTeamMedic && !isBoss) {
+    if (m.round >= 4) {
+      v += Math.min(sustain, 1) * 24;
+      if (m.round >= 8 && ps.lp <= 18 && sustain >= 2) v += 10;
     }
     v -= Math.max(0, healers - 2) * 12;
   } else {

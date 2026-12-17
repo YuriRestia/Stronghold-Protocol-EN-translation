@@ -13,6 +13,8 @@ import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_ENGINE } from '../../server/match
 import {
   buildPrtsRoundPlan,
   hasTeamMedic,
+  isSelfSustainRec,
+  isTeamSustainRec,
   pickPrtsBand,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
@@ -40,7 +42,9 @@ import {
   prtsFinishLayout,
   prtsHiddenCoreArrangeSteps,
   prtsNormalSustainArrangeSteps,
+  prtsPlanLayoutSteps,
 } from '../../server/match/botPrtsPlacement.js';
+import { LAYOUT_PARAMS } from '../../server/match/bot.js';
 import {
   foresightSmartLevelSix,
   foresightSnipeSteps,
@@ -807,13 +811,24 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
     assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false);
     h.toPrep(9);
     for (const q of [...ps.board.values(), ...ps.hand]) {
-      if (q) ps.sell(q.uid);
+      if (q?.kind === 'chess') ps.sell(q.uid);
     }
+    ps.hand.fill(null);
+    ps.temp.fill(null);
     ps.shop.freeRefreshes = 0;
     ps.funds = 60;
-    const future = peekFutureShops(h.m, ps, 3);
-    const step2Chess = future[1].slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
-      && (h.m.gd.tierOf(s.id) || 1) >= 4)
+    let future = peekFutureShops(h.m, ps, 3);
+    const pickT4 = (slots) => slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
+      && (h.m.gd.tierOf(s.id) || 1) >= 4);
+    const hasStep1Priority = (slots) => (slots || []).some((s) => s && (
+      (s.kind === 'chess' && (h.m.gd.tierOf(s.id) || 1) >= 6)
+      || (s.kind === 'item' && h.m.gd.item(s.id)?.canGiveBond)
+    ));
+    for (let guard = 0; guard < 12 && (!pickT4(future[1]?.slots || []) || hasStep1Priority(future[0]?.slots)); guard++) {
+      ps.refresh();
+      future = peekFutureShops(h.m, ps, 3);
+    }
+    const step2Chess = pickT4(future[1].slots)
       || future[1].slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id));
     assert.ok(step2Chess);
     const step2Bond = (h.m.gd.chess(step2Chess.id)?.bonds || []).find((b) => h.m.gd.bond(b)?.isCore);
@@ -898,8 +913,10 @@ test('prts Stage 7A detects Active Originium tiles, buys 1 co-op healer on 0-Tou
     assert.ok(healerId && meleeId && dpsId);
 
     for (const q of [...ps.board.values(), ...ps.hand]) {
-      if (q) ps.sell(q.uid);
+      if (q?.kind === 'chess') ps.sell(q.uid);
     }
+    ps.hand.fill(null);
+    ps.temp.fill(null);
     ps.funds = 40;
     ps.shop.slots[0] = { id: healerId, kind: 'chess', basePrice: h.m.gd.chessPrice(healerId), frozen: false, sold: false };
     assert.equal(buyNeededCoopHealer(h.m, ps, { reserve: 0 }), true, 'should buy 1 healer on 0-Touch R5 co-op wave');
@@ -1003,6 +1020,113 @@ test('prts Stage 7B R15 spendDown invests pre-rehearsal gold in boss gear while 
     assert.ok(ps.find(benchElite.uid), 'R15 spendDown (sellBench: false) must preserve bench elites for rehearsal');
     assert.ok(totalBoardItems() > itemsBefore, 'R15 spendDown must equip boss gear before rehearsal');
     assert.ok(ps.funds < 25, 'R15 spendDown should roll/invest expiring R15 gold pre-rehearsal');
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand R15 spendDown slot, and spreads columns', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 112,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    script: (b) => (b.kind === 'boss' || b.kind === 'hidden' ? { bossDps: 1e9 } : {}),
+  });
+  try {
+    h.start();
+    const ps = h.m.order[0];
+    const allIds = [...h.m.pool.entries.keys()];
+    const findSub = (sub) => allIds.find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && c.subProfessionId === sub;
+    });
+    const incantId = findSub('incantationmedic');
+    const guardId = findSub('guardian');
+    const mushaId = findSub('musha');
+    assert.ok(incantId && guardId && mushaId);
+    assert.equal(isTeamSustainRec(h.m.gd.chess(incantId)), true, 'Incantation Medics count as team sustain');
+    assert.equal(isTeamSustainRec(h.m.gd.chess(guardId)), true, 'Guardians count as team sustain');
+    assert.equal(isTeamSustainRec(h.m.gd.chess(mushaId)), false, 'Musha only self-heals and must not count as team sustain');
+    assert.equal(isSelfSustainRec(h.m.gd.chess(mushaId)), true);
+
+    // R15 spendDown with FULL hand (all slots taken: elites + BOARD_AND_DECK + 1 expendable T2 single)
+    const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
+      && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id)) || 'yanShip';
+    for (const mate of h.m.order) {
+      mate.bondCountBonus[liveBond] = (mate.bondCountBonus[liveBond] || 0) + 6;
+      mate.layers[liveBond] = 500;
+      mate.lp = 25;
+      mate.recompute();
+    }
+    h.toPrep(h.m.gd.hiddenRound);
+
+    const dealer = allIds.find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) >= 4 && c.attackKind !== 'none' && c.attackKind !== 'heal';
+    });
+    const eliteBase = allIds.find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) === 4 && h.m.gd.goldenIdOf(id);
+    });
+    const expSingle = allIds.find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) <= 2
+        && !(c.bonds || []).some((b) => h.m.gd.bond(b)?.countMode === 'BOARD_AND_DECK');
+    });
+    const faItemId = Object.keys(DATA.items).find((id) => {
+      const rec = h.m.gd.item(id);
+      const mods = faItemMods(rec);
+      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP'
+        && !!mods && (mods.atk > 0 || mods.aspd > 0);
+    });
+    assert.ok(dealer && eliteBase && expSingle && faItemId);
+
+    if (ps.deployCount >= ps.deployCap) {
+      const rm = [...ps.board.values()].find((p) => p?.kind === 'chess');
+      if (rm) ps.sell(rm.uid);
+    }
+    give(h.m, ps, dealer, 'board', legalTileFor(h.m, ps, dealer));
+    for (let i = 0; i < ps.hand.length; i++) {
+      if (ps.hand[i]) ps.sell(ps.hand[i].uid);
+    }
+    const keptElites = [];
+    while (ps.hand.filter((x) => x == null).length > 1) {
+      const el = give(h.m, ps, h.m.gd.goldenIdOf(eliteBase), 'hand');
+      if (el) keptElites.push(el);
+    }
+    const fodder = give(h.m, ps, expSingle, 'hand');
+    assert.equal(ps.hand.some((x) => x == null), false, 'hand must be completely full before spendDown');
+
+    const totalBefore = [...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0);
+    ps.funds = 20;
+    ps.shop.freeRefreshes = 0;
+    ps.shop.slots.fill(null);
+    ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
+
+    PRTS_ENGINE.at.spendDown({
+      match: h.m,
+      player: ps,
+      args: [],
+      next: () => {},
+    });
+
+    assert.equal(ps.find(fodder.uid), null, 'expendable low-tier single should be sold to unlock 1 R15 buy slot');
+    for (const el of keptElites) {
+      assert.ok(ps.find(el.uid), 'R15 spendDown must preserve all golden elites');
+    }
+    assert.ok([...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0) > totalBefore);
+
+    // Column-spread layout option succeeds cleanly with all placed units.
+    const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
+    const spreadPlan = runGen(prtsPlanLayoutSteps(h.m, ps, boardPieces, {
+      ...LAYOUT_PARAMS,
+      sameColPenalty: 1.8 * 0.005 * 150,
+    }));
+    assert.equal(spreadPlan.size, boardPieces.length);
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

@@ -209,8 +209,25 @@ export function isBondBlocked(m, gd, bondId) {
   return Array.isArray(drawn) && drawn.includes(bondId);
 }
 
+export const TEAM_SUSTAIN_SUBS = new Set(['incantationmedic', 'guardian', 'bard']);
+export const SELF_SUSTAIN_SUBS = new Set(['musha', 'reaper', 'unyield', 'dollkeeper', 'executor']);
+
 export function isHealerRec(c) {
   return !!c && (c.dmgType === 'heal' || c.attackKind === 'heal');
+}
+
+/**
+ * Dual-purpose & dedicated team sustain providers:
+ * pure Medics (`isHealerRec`) plus Incantation Medics (e.g. Vendela/Titi),
+ * Guardians (e.g. Blemishine/Gummy/Saria), and Bards — excluding selfish
+ * solo healers like Musha/Reaper (`isSelfSustainRec`).
+ */
+export function isTeamSustainRec(c) {
+  return isHealerRec(c) || (!!c && TEAM_SUSTAIN_SUBS.has(c.subProfessionId));
+}
+
+export function isSelfSustainRec(c) {
+  return !!c && SELF_SUSTAIN_SUBS.has(c.subProfessionId);
 }
 
 export function topBondThreshold(gd, bondId) {

@@ -24,6 +24,7 @@ import {
   gdOf,
   hasTeamMedic,
   isHealerRec,
+  isTeamSustainRec,
   prtsState,
   topBondThreshold,
   tryAction,
@@ -784,6 +785,19 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
       }
       tryAction(() => ps.sell(p.uid));
     }
+  } else if (isHidden && freeSlot(ps.hand) < 0 && ps.funds >= 4) {
+    // Stage 7C: unlock 1 hand slot before R15 rehearsal so pre-rehearsal gold can buy boss gear,
+    // selling only the weakest expendable non-golden/non-DIY/non-BOARD_AND_DECK low-tier bench piece.
+    const expendable = [...ps.hand]
+      .filter((p) => {
+        if (!p || p.kind !== 'chess' || (p.items || []).length) return false;
+        const c = gd.chess(p.id);
+        if (!c || c.diyFor || gd.isGolden(p.id)) return false;
+        if ((gd.tierOf(p.id) || 1) > 3 && c.attackKind !== 'none') return false;
+        return !(c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK');
+      })
+      .sort((a, b) => (gd.tierOf(a.id) || 1) - (gd.tierOf(b.id) || 1) || a.uid - b.uid);
+    if (expendable[0]) tryAction(() => ps.sell(expendable[0].uid));
   }
 
   const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
@@ -810,10 +824,21 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   }
 }
 
+const SUSTAIN_SUB_BONUS = Object.freeze({
+  incantationmedic: 20, // Vendela / Titi: DPS + team sustain + Victoria/Precision tiers
+  guardian: 20,         // Blemishine / Gummy / Saria: block + heal + comp synergy
+  ringhealer: 14,       // Ptilopsis / Perfumer: Agile AoE / bench stacking + heal
+  chainhealer: 14,      // Papyrus: Sargon sustain
+  wandermedic: 14,      // Harold: Victoria/Kjerag elemental sustain
+  physician: 10,
+  healer: 10,
+  bard: 8,
+});
+
 /**
- * Stage 7A co-op zero-Touch sustain: when no teammate drafted Team Medic (Touch),
- * buy at most one shop healer starting R3 on Active Originium maps or R5 elsewhere
- * so normal R4-R13 waves can field sustain without stalling the core economy.
+ * Stage 7C co-op 0-Touch sustain buyer: when no teammate holds Team Medic (Touch),
+ * ensures the squad owns a dual-purpose sustain unit (Incantation Medic / Guardian / AoE or Chain Medic)
+ * starting R3 on Active Originium maps or R4 elsewhere, matching human R4 sustain curves.
  */
 export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
   if (!ps || m.isSolo || !m.wave) return false;
@@ -823,15 +848,16 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
   const isInfection = Object.values(m.stage?.tiles || {}).some(
     (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
   );
-  const minRound = isInfection ? 3 : 5;
+  const minRound = isInfection ? 3 : 4;
   if (m.round < minRound || m.round >= gd.bossRound) return false;
-  if (freeSlot(ps.hand) < 0) return false;
 
-  const ownedHealers = ps.allChess().filter((p) => p?.kind === 'chess' && isHealerRec(gd.chess(p.id)));
-  if (ownedHealers.length >= 1) return false;
+  const ownedSustain = ps.allChess().filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+  const wantCount = (m.round >= 8 && ps.lp <= 18) ? 2 : 1;
+  if (ownedSustain.length >= wantCount) return false;
 
   const st = prtsState(ps);
   const spendFloor = isInfection || m.round >= 7 ? Math.max(0, reserve - 3) : reserve;
+  const handFree = freeSlot(ps.hand) >= 0;
   let bestIdx = -1;
   let bestScore = -Infinity;
   const slots = ps.shop?.slots || [];
@@ -839,13 +865,17 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     const sl = slots[i];
     if (!sl || sl.sold || sl.kind !== 'chess') continue;
     const rec = gd.chess(sl.id);
-    if (!isHealerRec(rec)) continue;
+    if (!isTeamSustainRec(rec)) continue;
+    const merges = !!ps.completesChessMerge?.(sl.id);
+    if (!handFree && !merges) continue;
     const price = ps.priceOf ? ps.priceOf(sl) : (sl.basePrice || gd.chessPrice(sl.id) || 0);
     if (ps.funds - price < spendFloor) continue;
 
-    let score = (gd.tierOf(sl.id) || 1) * 10 - price;
-    if (st.focus && (rec.bonds || []).includes(st.focus)) score += 30;
-    if (st.second && (rec.bonds || []).includes(st.second)) score += 18;
+    let score = (gd.tierOf(sl.id) || 1) * 10 - price + (SUSTAIN_SUB_BONUS[rec.subProfessionId] || 6);
+    if (st.focus && (rec.bonds || []).includes(st.focus)) score += 35;
+    if (st.second && (rec.bonds || []).includes(st.second)) score += 22;
+    if ((rec.bonds || []).some((b) => ps.bonds?.[b]?.active)) score += 14;
+    if (merges) score += 45;
     if (score > bestScore) {
       bestScore = score;
       bestIdx = i;
