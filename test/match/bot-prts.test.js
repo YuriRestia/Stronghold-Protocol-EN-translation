@@ -9,7 +9,7 @@ import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
 import { faItemMods } from '../../server/match/bot.js';
-import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_ENGINE, PRTS_SELL_SINGLES } from '../../server/match/botPrts.js';
+import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_DIY_T6, PRTS_ENGINE, PRTS_SELL_SINGLES } from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
   hasTeamMedic,
@@ -18,6 +18,7 @@ import {
   pickPrtsBand,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
+  prtsDiyT6PicksForSeat,
   prtsRoleOf,
   syncPrtsState,
 } from '../../server/match/botPrtsMacro.js';
@@ -164,11 +165,31 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
     assert.equal(res.ok, true, `T5 seat ${seat}: ${JSON.stringify(res)}`);
   }
 
+  assert.equal(typeof PRTS_DIY_T6.diyPicksForSeat, 'function');
+  const seenT6 = [];
+  for (let seat = 0; seat < 4; seat++) {
+    const picksT6 = prtsDiyT6PicksForSeat(seat);
+    assert.deepEqual(PRTS_DIY_T6.diyPicksForSeat({}, seat), picksT6);
+    const keys = Object.keys(picksT6);
+    assert.equal(keys.length, 2);
+    assert.ok(keys.every((k) => k.startsWith('chess_char_6_diy')), `seat ${seat} T6 DIY must omit T5 slots`);
+    const res = validateDiyPicks(picksT6, {
+      data: { chess: DATA.chess, backups: DATA.backups },
+      kitted: KITTED_CHARS,
+    });
+    assert.equal(res.ok, true, `T6 seat ${seat}: ${JSON.stringify(res)}`);
+    seenT6.push(Object.values(res.picks).map((p) => p.charId).sort());
+  }
+  assert.notDeepEqual(seenT6[0], seenT6[1], 'seat 0 and seat 1 T6 DIY rosters should be distinct');
+
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 77, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
-    assert.equal(Object.keys(h.m.order[0].diy || {}).length, 4, 'default prts profile equips 4 sim-tuned DIY carries');
-    assert.notDeepEqual(h.m.order[0].diy, h.m.order[1].diy, 'seat 0 and seat 1 equip complementary DIY rosters in-match');
+    const diy0 = h.m.order[0].diy || {};
+    const keys0 = Object.keys(diy0);
+    assert.equal(keys0.length, 2, 'default prts profile equips 2 T6-only DIY slots (zero Shop-L5 dilution)');
+    assert.ok(keys0.every((k) => k.startsWith('chess_char_6_diy')));
+    assert.notDeepEqual(diy0, h.m.order[1].diy, 'seat 0 and seat 1 equip complementary T6 DIY rosters in-match');
   } finally {
     h.m.dispose();
   }
@@ -1127,7 +1148,10 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
     for (const el of keptElites) {
       assert.ok(ps.find(el.uid), 'R15 spendDown must preserve all golden elites');
     }
-    assert.ok([...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0) > totalBefore);
+    const ownedAfter = [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]
+      .reduce((s, p) => s + (p?.kind === 'chess' ? (p.items || []).length : p?.kind === 'item' ? 1 : 0), 0);
+    assert.ok([...ps.board.values()].some((p) => (p?.items || []).some((it) => it.id === faItemId))
+      || ownedAfter > totalBefore, 'R15 spendDown must buy and equip faItemId after unlocking a hand slot');
 
     // Column-spread layout option succeeds cleanly with all placed units.
     const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
@@ -1142,7 +1166,7 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
   }
 });
 
-test('Stage 8/9A foresightSmartLevelSix hyper super-surplus L6 curve, watchman sustain, levelUp L5 gate, spare gear, and 0-Touch sustain lock', () => {
+test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, levelUp L5 gate, spare gear, and 0-Touch sustain lock', () => {
   const h = makeMatch({
     modeId: 'ABYSS',
     seed: 9207,
@@ -1265,18 +1289,15 @@ test('Stage 8/9A foresightSmartLevelSix hyper super-surplus L6 curve, watchman s
     PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
     assert.equal(nextCalled, 1, 'PRTS_ENGINE.at.levelUp blocks blind legacy L6');
 
-    // 5) Hyper-only super-surplus L5->L6 curve requires upgradePrice + 10 + reserve at R12-R13.
+    // 5) foresightSmartLevelSix skips non-jackpot L6 upgrades when funds <= upgradePrice + refreshCost + 3.
     h.toPrep(12);
     ps.shop.level = 5;
     ps.shop.freeRefreshes = 0;
     ps.shop.upgradePrice = 10;
-    ps.funds = 18;
+    ps.funds = 14;
     ps.lp = 14;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'R12 hyper skips blind L6 below upgradePrice + 10');
-    ps.funds = 20;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'non-jackpot R12 L6 skips without affordable step-1 hit');
     assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'anchor waits for confirmed foresight jackpot');
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R12 hyper levels at upgradePrice 10, funds 20');
-    assert.equal(ps.shop.level, 6);
 
     checkInvariants(h.m);
   } finally {

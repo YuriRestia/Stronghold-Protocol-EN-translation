@@ -16,8 +16,10 @@ import {
   pickPrtsCard,
   PRTS_DIY_PICKS,
   PRTS_DIY_T5_BY_SEAT,
+  PRTS_DIY_T6_BY_SEAT,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
+  prtsDiyT6PicksForSeat,
   prtsLevelUp,
   prtsRoleOf,
   syncPrtsState,
@@ -70,6 +72,14 @@ export const PRTS_DIY_T5 = defineTactic({
   diyPicks: () => PRTS_DIY_T5_BY_SEAT[0],
   diyPicksForSeat: (_params, seat) => prtsDiyT5PicksForSeat(seat),
   tunables: () => ({ DIY_PIECE_BONUS: 16 }),
+});
+
+export const PRTS_DIY_T6 = defineTactic({
+  id: 'prts-diy-t6',
+  describe: 'PRTS per-seat 2-slot T6-only DIY carries (zero Shop-L5 dilution, free L5 merge rewards)',
+  diyPicks: () => PRTS_DIY_T6_BY_SEAT[0],
+  diyPicksForSeat: (_params, seat) => prtsDiyT6PicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 20 }),
 });
 
 export const PRTS_DRAFT = defineTactic({
@@ -426,6 +436,7 @@ export const PRTS_SELL_SINGLES = defineTactic({
 
 export const PRTS_TACTICS = Object.freeze([
   PRTS_DIY,
+  PRTS_DIY_T6,
   PRTS_DRAFT,
   PRTS_ENGINE,
   PRTS_SELL_SINGLES,
@@ -437,7 +448,7 @@ export const PRTS_BOT = defineProfile({
   id: 'prts',
   tactics: [
     PRTS_DRAFT,
-    PRTS_DIY,
+    PRTS_DIY_T6,
     PRTS_ENGINE,
     { tactic: PRTS_SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
     { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },

@@ -263,22 +263,13 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
-  // Hyper-only super-surplus L6 curve (upgradePrice + 10 + reserve at R12-R13);
-  // Anchor seats wait for confirmed L6 DIY/Damazti/Projection/focus jackpots.
-  if (role === 'hyper' && m.round >= 12 && m.round <= 13 && m.round < gd.bossRound) {
-    const lp = ps.lp ?? 0;
-    if (lp >= 14 && upgradePrice <= 10 && ps.funds >= upgradePrice + 10 + reserve) {
-      return tryAction(() => ps.levelUp());
-    }
-  }
-
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;
 
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
   const ownedCounts = ownedNonGoldenCounts(gd, ps);
   const peekDepth = (role === 'hyper' || upgradePrice <= 10) ? 2 : 1;
   if (role !== 'hyper' && m.round < 10) return false;
-  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 10
+  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 6
     && ps.funds >= upgradePrice + 8 + reserve;
 
   const shops = peekFutureShops(m, ps, peekDepth, { level: 6 });
