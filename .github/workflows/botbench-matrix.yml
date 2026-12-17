@@ -40,6 +40,11 @@ on:
         required: false
         default: ''
         type: string
+      seed_suite:
+        description: 'Optional named seed suite (abyss-full64, abyss-duck32) or CSV seed list (overrides seeds_per_shard/seed_start)'
+        required: false
+        default: ''
+        type: string
   push:
     tags:
       - 'bench-prts-*'
@@ -60,6 +65,8 @@ jobs:
       matrix: ${{ steps.build.outputs.matrix }}
       bots: ${{ steps.build.outputs.bots }}
     steps:
+      - uses: actions/checkout@v7
+
       - name: Validate inputs and build shard matrix
         id: build
         env:
@@ -68,10 +75,13 @@ jobs:
           SHARDS: ${{ inputs.shards || '8' }}
           SEEDS_PER_SHARD: ${{ inputs.seeds_per_shard || '4' }}
           SEED_START: ${{ inputs.seed_start || '10001' }}
+          SEED_SUITE: ${{ inputs.seed_suite || '' }}
           REHEARSAL: ${{ inputs.rehearsal || '6' }}
           BAND: ${{ inputs.band || '' }}
         run: |
-          node -e '
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { resolveSeedList } from "./tools/botbench-suites.mjs";
             const bots = String(process.env.BOTS || "").split(",").map(s => s.trim()).filter(Boolean);
             if (!bots.length || bots.some(b => !/^[a-zA-Z0-9_-]+$/.test(b))) {
               throw new Error("Invalid bots list");
@@ -80,6 +90,8 @@ jobs:
             if (!/^[a-zA-Z0-9:,_-]+$/.test(cfg)) throw new Error("Invalid config");
             const band = String(process.env.BAND || "").trim();
             if (band && !/^[a-zA-Z0-9_:,.-]+$/.test(band)) throw new Error("Invalid band");
+            const seedSuite = String(process.env.SEED_SUITE || "").trim();
+            if (seedSuite && !/^[a-zA-Z0-9,_-]+$/.test(seedSuite)) throw new Error("Invalid seed_suite");
             const shards = Math.max(1, Math.min(20, Math.trunc(Number(process.env.SHARDS) || 8)));
             const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 4)));
             const s0 = Math.max(1, Math.trunc(Number(process.env.SEED_START) || 10001));
@@ -87,14 +99,34 @@ jobs:
             const rehearsal = rehRaw === "" || rehRaw == null
               ? 6
               : Math.max(0, Math.min(8, Math.trunc(Number(rehRaw))));
+            const suiteSeeds = seedSuite ? resolveSeedList(seedSuite) : null;
             const include = [];
             for (const bot of bots) {
-              for (let i = 0; i < shards; i++) {
-                include.push({ bot, shard: i, seed_start: s0 + i * per, seeds: per, config: cfg, rehearsal, band });
+              if (suiteSeeds) {
+                const nShards = Math.min(shards, suiteSeeds.length);
+                for (let i = 0; i < nShards; i++) {
+                  const start = Math.floor((i * suiteSeeds.length) / nShards);
+                  const end = Math.floor(((i + 1) * suiteSeeds.length) / nShards);
+                  const chunk = suiteSeeds.slice(start, end);
+                  if (!chunk.length) continue;
+                  include.push({
+                    bot,
+                    shard: i,
+                    seed_start: chunk[0],
+                    seeds: chunk.length,
+                    seed_list: chunk.join(","),
+                    config: cfg,
+                    rehearsal,
+                    band,
+                  });
+                }
+              } else {
+                for (let i = 0; i < shards; i++) {
+                  include.push({ bot, shard: i, seed_start: s0 + i * per, seeds: per, seed_list: "", config: cfg, rehearsal, band });
+                }
               }
             }
             const out = process.env.GITHUB_OUTPUT;
-            const fs = require("node:fs");
             fs.appendFileSync(out, `matrix=${JSON.stringify({ include })}\n`);
             fs.appendFileSync(out, `bots=${bots.join(",")}\n`);
           '
@@ -125,6 +157,7 @@ jobs:
           CONFIG: ${{ matrix.config }}
           SEEDS: ${{ matrix.seeds }}
           SEED_START: ${{ matrix.seed_start }}
+          SEED_LIST: ${{ matrix.seed_list }}
           REHEARSAL: ${{ matrix.rehearsal }}
           BAND: ${{ matrix.band }}
         run: |
@@ -134,11 +167,14 @@ jobs:
           if [[ -n "${BAND:-}" ]]; then
             extra+=(--band "$BAND")
           fi
+          if [[ -n "${SEED_LIST:-}" ]]; then
+            extra+=(--seed-list "$SEED_LIST")
+          else
+            extra+=(--seeds "$SEEDS" --seed "$SEED_START")
+          fi
           node tools/botbench.mjs \
             --configs "$CONFIG" \
             --bot "$BOT" \
-            --seeds "$SEEDS" \
-            --seed "$SEED_START" \
             --rehearsal "$REHEARSAL" \
             --jobs 2 \
             --quiet \

@@ -82,7 +82,11 @@ import {
 } from '../../server/match/botPrtsNnue.js';
 import { applyMemo, encodeMemo } from '../../server/match/botWorld.js';
 import { KITTED_CHARS } from '../../server/sim/content/kits/index.js';
+import { GameData } from '../../server/match/gamedata.js';
+import { setupMatchWaves } from '../../server/match/waves.js';
+import { createRng, deriveSeed } from '../../server/sim/rng.js';
 import { validateDiyPicks } from '../../shared/diy.js';
+import { BOTBENCH_SUITES, resolveSeedList } from '../../tools/botbench-suites.mjs';
 import { DATA, checkInvariants, give, giveItem, legalTileFor, makeMatch } from './harness.js';
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
@@ -1900,4 +1904,48 @@ test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and c
   } finally {
     h.m.dispose();
   }
+});
+
+test('Stage 13A stratified botbench suites cover all 49 ABYSS (stage, boss) pairs and all 3 hidden bosses', () => {
+  const gd = new GameData(DATA, 'mode_multi_abyss');
+  const wantStages = gd.mode?.stages || [];
+  const wantBosses = Object.keys(gd.mode?.bossWeights || {});
+  const wantHidden = Object.keys(gd.mode?.hiddenBossWeights || {});
+
+  const full64 = resolveSeedList('abyss-full64');
+  assert.equal(full64.length, 64);
+  assert.equal(new Set(full64).size, 64, 'abyss-full64 seeds must be unique');
+  assert.ok(full64.every((s) => s >= 10001), 'abyss-full64 must keep 5001-5300 holdout untouched');
+
+  const pairs = new Set();
+  const hiddens = new Set();
+  for (const seed of full64) {
+    const setup = setupMatchWaves(gd, createRng(deriveSeed(seed, 'setup')), {});
+    pairs.add(`${setup.stageId}|${setup.bossId}`);
+    if (setup.hiddenBossId) hiddens.add(setup.hiddenBossId);
+  }
+  assert.equal(pairs.size, wantStages.length * wantBosses.length, 'abyss-full64 must cover all 49 (stage, boss) pairs');
+  for (const hId of wantHidden) {
+    assert.ok(hiddens.has(hId), `abyss-full64 must cover hidden boss ${hId}`);
+  }
+
+  const duck32 = BOTBENCH_SUITES['abyss-duck32'];
+  assert.equal(duck32.length, 32);
+  assert.equal(new Set(duck32).size, 32);
+  const dStages = new Set();
+  const dBosses = new Set();
+  const dHiddens = new Set();
+  for (const seed of duck32) {
+    const setup = setupMatchWaves(gd, createRng(deriveSeed(seed, 'setup')), {});
+    dStages.add(setup.stageId);
+    dBosses.add(setup.bossId);
+    if (setup.hiddenBossId) dHiddens.add(setup.hiddenBossId);
+  }
+  assert.equal(dStages.size, wantStages.length);
+  assert.equal(dBosses.size, wantBosses.length);
+  assert.equal(dHiddens.size, wantHidden.length);
+
+  assert.deepEqual(resolveSeedList('10001, 10005, 10009'), [10001, 10005, 10009]);
+  assert.throws(() => resolveSeedList(''));
+  assert.throws(() => resolveSeedList('not-a-suite'));
 });

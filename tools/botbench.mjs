@@ -9,6 +9,7 @@
 //   --version   official version id (default: act2autochess); workers and JSON records carry it
 //   --configs   comma list of <solo|coopN>:<FUNNY|NORMAL|HARD|ABYSS> (coopN = N bot seats, 1–4)
 //   --seeds N   matches per config (seeds S..S+N−1, default 10)
+//   --seed-list (fork) named suite (`abyss-full64`, `abyss-duck32`) or comma-separated seeds (overrides --seeds/--seed)
 //   --rehearsal layouts each bot rehearses per prep (default: the Match default)
 //   --json F    write the raw per-match records to F (the input of --compare)
 //   --bot ID    registered strategy ID (docs/BOT_STRATEGIES.md); default legacy (SP_BOT_STRATEGY and
@@ -62,6 +63,7 @@ import { defineBotStrategy } from '../server/match/botStrategyContract.js';
 import { profileFromData } from '../server/match/botStrategies.js';
 import { VirtualScheduler } from '../server/match/scheduler.js';
 import { getData } from '../server/data.js';
+import { resolveSeedList } from './botbench-suites.mjs';
 
 const argv = isMainThread ? process.argv.slice(2) : workerData.argv;
 const opt = {};
@@ -94,6 +96,7 @@ const configs = String(opt.configs || 'solo:FUNNY,solo:HARD,coop4:FUNNY,coop4:HA
 });
 const seeds = Math.max(1, Number(opt.seeds) || 10);
 const seed0 = Number(opt.seed) || 1;
+const seedList = opt['seed-list'] && opt['seed-list'] !== true ? resolveSeedList(opt['seed-list']) : null;
 const rules = opt.rules && opt.rules !== true
   ? Object.fromEntries(String(opt.rules).split(',').filter(Boolean).map((kv) => {
     const [k, v] = kv.split('=');
@@ -139,7 +142,7 @@ async function runOne(cfg, seed) {
     m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
   }
   if (recordsDir) installRecorder(m);
-  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;
@@ -275,7 +278,13 @@ async function runOne(cfg, seed) {
 }
 
 const tasks = [];
-for (const cfg of configs) for (let i = 0; i < seeds; i++) tasks.push([cfg, seed0 + i]);
+for (const cfg of configs) {
+  if (seedList) {
+    for (const s of seedList) tasks.push([cfg, s]);
+  } else {
+    for (let i = 0; i < seeds; i++) tasks.push([cfg, seed0 + i]);
+  }
+}
 const jobs = Math.max(1, Math.min(16, Number(opt.jobs) || 1));
 if (!isMainThread) {
   for (const i of workerData.indexes) parentPort.postMessage({ i, rec: await runOne(...tasks[i]) });
