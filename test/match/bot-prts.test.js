@@ -1139,7 +1139,7 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
   }
 });
 
-test('Stage 8A/8B foresightSmartLevelSix real ABYSS L6 curve, spare item economy, and 0-Touch sustain lock', () => {
+test('Stage 8A-8C foresightSmartLevelSix surplus-bankroll L6 curve, spare item economy, and 0-Touch sustain lock', () => {
   const h = makeMatch({
     modeId: 'ABYSS',
     seed: 9207,
@@ -1252,35 +1252,37 @@ test('Stage 8A/8B foresightSmartLevelSix real ABYSS L6 curve, spare item economy
     });
     assert.equal(ps.find(sustPiece.uid), null, '1-Touch allows selling unprotected T1/T2 hand single cleanly');
 
-    // 4) Real ABYSS L5->L6 curve (upgradePrices[4]=13 => 11 at R11, 10 at R12, 9 at R13).
+    // 4) Surplus-bankroll ABYSS L5->L6 curve (upgradePrices[4]=13 => 11 R11, 10 R12, 9 R13) requires upgradePrice + 8 + reserve.
     h.toPrep(11);
     ps.shop.level = 5;
     ps.shop.freeRefreshes = 0;
     ps.shop.upgradePrice = 11;
-    ps.funds = 14;
-    ps.lp = 12;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'R11 hyper requires lp >= 14');
+    ps.funds = 19;
     ps.lp = 14;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R11 hyper levels at upgradePrice 11, funds 14');
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'R11 hyper requires lp >= 15');
+    ps.lp = 15;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R11 hyper levels with surplus bankroll');
 
     h.toPrep(12);
     ps.shop.level = 5;
     ps.shop.freeRefreshes = 0;
     ps.shop.upgradePrice = 10;
-    ps.funds = 14;
-    ps.lp = 16;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'R12 anchor waits above upgradePrice 9');
     ps.funds = 12;
+    ps.lp = 16;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, '12g base income skips blind L6');
+    ps.funds = 14;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'R12 anchor waits for R13');
+    ps.funds = 18;
     ps.lp = 12;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R12 hyper levels at upgradePrice 10, funds 12');
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R12 hyper levels at upgradePrice 10, funds 18');
 
     h.toPrep(13);
     ps.shop.level = 5;
     ps.shop.freeRefreshes = 0;
     ps.shop.upgradePrice = 9;
-    ps.funds = 11;
-    ps.lp = 12;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), true, 'R13 anchor levels at upgradePrice 9, funds 11');
+    ps.funds = 17;
+    ps.lp = 14;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), true, 'R13 anchor levels at upgradePrice 9, funds 17');
     assert.equal(ps.shop.level, 6);
 
     checkInvariants(h.m);

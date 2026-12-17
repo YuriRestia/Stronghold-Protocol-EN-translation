@@ -263,16 +263,17 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
-  // Calibrated to real ABYSS L5->L6 cost (upgradePrices[4]=13 => 11 at R11, 10 at R12, 9 at R13).
+  // Surplus-bankroll L6 curve (real ABYSS L5->L6 starts at 13 => 11 R11 / 10 R12 / 9 R13):
+  // Only level without a confirmed foresight jackpot when leftover funds (>= 8 above reserve)
+  // can still refresh and buy a 6-cost unit on the same turn.
   if (m.round >= 11 && m.round <= 13 && m.round < gd.bossRound) {
     const lp = ps.lp ?? 0;
+    const surplusFunds = ps.funds >= upgradePrice + 8 + reserve;
     const allowCurve = role === 'hyper'
       ? (m.round === 11
-        ? lp >= 14 && upgradePrice <= 11 && ps.funds >= upgradePrice + 3 + reserve
-        : lp >= 12 && upgradePrice <= 10 && ps.funds >= upgradePrice + 2 + reserve)
-      : (m.round === 12
-        ? lp >= 14 && upgradePrice <= 9 && ps.funds >= upgradePrice + 3 + reserve
-        : m.round === 13 && lp >= 12 && upgradePrice <= 9 && ps.funds >= upgradePrice + 2 + reserve);
+        ? lp >= 15 && upgradePrice <= 11 && surplusFunds
+        : lp >= 12 && upgradePrice <= 10 && surplusFunds)
+      : (m.round === 13 && lp >= 14 && upgradePrice <= 9 && surplusFunds);
     if (allowCurve) return tryAction(() => ps.levelUp());
   }
 
@@ -280,9 +281,9 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
 
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
   const ownedCounts = ownedNonGoldenCounts(gd, ps);
-  const peekDepth = (role === 'hyper' || upgradePrice <= 6) ? 2 : 1;
+  const peekDepth = (role === 'hyper' || upgradePrice <= 10) ? 2 : 1;
   if (role !== 'hyper' && m.round < 10) return false;
-  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 6
+  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 10
     && ps.funds >= upgradePrice + 8 + reserve;
 
   const shops = peekFutureShops(m, ps, peekDepth, { level: 6 });
