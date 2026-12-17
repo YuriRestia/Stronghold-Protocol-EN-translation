@@ -144,12 +144,12 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
     for (const p of Object.values(res.picks)) seenChars.add(p.charId);
   }
 
-  for (const id of ['char_4247_oxi', 'char_4231_clemnt', 'char_450_necras', 'char_1015_aglna2', 'char_4182_oblvns', 'char_1050_chen3', 'char_4152_morphs']) {
+  for (const id of ['char_4247_oxi', 'char_4231_clemnt', 'char_1015_aglna2', 'char_4182_oblvns', 'char_1050_chen3', 'char_4152_morphs', 'char_1052_kalts2', 'char_1035_wisdel', 'char_4133_logos']) {
     assert.ok(seenChars.has(id), `expected ${id} in PRTS per-seat DIY pool`);
   }
   assert.notDeepEqual(seatSets[0], seatSets[1], 'seat 0 and seat 1 DIY rosters should be distinct');
 
-  assert.equal(profile.diyPicksFor, undefined);
+  assert.equal(typeof profile.diyPicksFor, 'function');
   assert.equal(typeof PRTS_DIY_T5.diyPicksForSeat, 'function');
   for (let seat = 0; seat < 4; seat++) {
     const picksT5 = prtsDiyT5PicksForSeat(seat);
@@ -167,7 +167,8 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 77, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
-    assert.equal(Object.keys(h.m.order[0].diy || {}).length, 0, 'default prts profile uses clean standard pool without DIY dilution');
+    assert.equal(Object.keys(h.m.order[0].diy || {}).length, 4, 'default prts profile equips 4 sim-tuned DIY carries');
+    assert.notDeepEqual(h.m.order[0].diy, h.m.order[1].diy, 'seat 0 and seat 1 equip complementary DIY rosters in-match');
   } finally {
     h.m.dispose();
   }
@@ -825,10 +826,12 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
     ps.funds = 60;
     let future = peekFutureShops(h.m, ps, 3);
     const pickT4 = (slots) => slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
-      && (h.m.gd.tierOf(s.id) || 1) >= 4);
+      && !ps.gd.chess(s.id)?.diyFor && (h.m.gd.tierOf(s.id) || 1) >= 4);
     const hasStep1Priority = (slots) => (slots || []).some((s) => s && (
-      (s.kind === 'chess' && (h.m.gd.tierOf(s.id) || 1) >= 6)
-      || (s.kind === 'item' && h.m.gd.item(s.id)?.canGiveBond)
+      (s.kind === 'chess' && ((ps.gd.tierOf(s.id) || 1) >= 5 || ps.gd.chess(s.id)?.diyFor))
+      || (s.kind === 'item' && (h.m.gd.item(s.id)?.canGiveBond
+        || h.m.gd.item(s.id)?.buffs?.[0]?.key === 'equip_round_start_upgrade_char'
+        || h.m.gd.item(s.id)?.buffs?.[0]?.key === 'use_equip_upgrade_char'))
     ));
     for (let guard = 0; guard < 12 && (!pickT4(future[1]?.slots || []) || hasStep1Priority(future[0]?.slots)); guard++) {
       ps.refresh();
@@ -1139,7 +1142,7 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
   }
 });
 
-test('Stage 8A-8C foresightSmartLevelSix surplus-bankroll L6 curve, spare item economy, and 0-Touch sustain lock', () => {
+test('Stage 8/9A foresightSmartLevelSix hyper super-surplus L6 curve, watchman sustain, levelUp L5 gate, spare gear, and 0-Touch sustain lock', () => {
   const h = makeMatch({
     modeId: 'ABYSS',
     seed: 9207,
@@ -1252,37 +1255,27 @@ test('Stage 8A-8C foresightSmartLevelSix surplus-bankroll L6 curve, spare item e
     });
     assert.equal(ps.find(sustPiece.uid), null, '1-Touch allows selling unprotected T1/T2 hand single cleanly');
 
-    // 4) Surplus-bankroll ABYSS L5->L6 curve (upgradePrices[4]=13 => 11 R11, 10 R12, 9 R13) requires upgradePrice + 8 + reserve.
-    h.toPrep(11);
+    // 4) Watchman sustain classification + PRTS_ENGINE.at.levelUp blocks blind legacy L6 while letting <= L5 pass.
+    assert.equal(isTeamSustainRec({ subProfessionId: 'watchman' }), true, 'watchman (Kaltsit Alter) counts as team sustain');
+    let nextCalled = 0;
+    ps.shop.level = 4;
+    PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
+    assert.equal(nextCalled, 1, 'PRTS_ENGINE.at.levelUp allows legacy L1->L5');
     ps.shop.level = 5;
-    ps.shop.freeRefreshes = 0;
-    ps.shop.upgradePrice = 11;
-    ps.funds = 19;
-    ps.lp = 14;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'R11 hyper requires lp >= 15');
-    ps.lp = 15;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R11 hyper levels with surplus bankroll');
+    PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
+    assert.equal(nextCalled, 1, 'PRTS_ENGINE.at.levelUp blocks blind legacy L6');
 
+    // 5) Hyper-only super-surplus L5->L6 curve requires upgradePrice + 10 + reserve at R12-R13.
     h.toPrep(12);
     ps.shop.level = 5;
     ps.shop.freeRefreshes = 0;
     ps.shop.upgradePrice = 10;
-    ps.funds = 12;
-    ps.lp = 16;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, '12g base income skips blind L6');
-    ps.funds = 14;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'R12 anchor waits for R13');
     ps.funds = 18;
-    ps.lp = 12;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R12 hyper levels at upgradePrice 10, funds 18');
-
-    h.toPrep(13);
-    ps.shop.level = 5;
-    ps.shop.freeRefreshes = 0;
-    ps.shop.upgradePrice = 9;
-    ps.funds = 17;
     ps.lp = 14;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), true, 'R13 anchor levels at upgradePrice 9, funds 17');
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'R12 hyper skips blind L6 below upgradePrice + 10');
+    ps.funds = 20;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'anchor waits for confirmed foresight jackpot');
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R12 hyper levels at upgradePrice 10, funds 20');
     assert.equal(ps.shop.level, 6);
 
     checkInvariants(h.m);

@@ -12,28 +12,28 @@ import { engineOpportunity } from './botPrtsEngine.js';
 
 export const PRTS_DIY_BY_SEAT = Object.freeze([
   Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
     chess_char_5_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
     chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 2, uniEquipId: null }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_450_necras', skillIndex: 2, uniEquipId: 'uniequip_002_necras' }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
     chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
   }),
   Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4133_logos', skillIndex: 2, uniEquipId: 'uniequip_002_logos' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
   }),
 ]);
 
@@ -209,7 +209,7 @@ export function isBondBlocked(m, gd, bondId) {
   return Array.isArray(drawn) && drawn.includes(bondId);
 }
 
-export const TEAM_SUSTAIN_SUBS = new Set(['incantationmedic', 'guardian', 'bard']);
+export const TEAM_SUSTAIN_SUBS = new Set(['incantationmedic', 'guardian', 'bard', 'watchman']);
 export const SELF_SUSTAIN_SUBS = new Set(['musha', 'reaper', 'unyield', 'dollkeeper', 'executor']);
 
 export function isHealerRec(c) {

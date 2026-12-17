@@ -263,18 +263,13 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
-  // Surplus-bankroll L6 curve (real ABYSS L5->L6 starts at 13 => 11 R11 / 10 R12 / 9 R13):
-  // Only level without a confirmed foresight jackpot when leftover funds (>= 8 above reserve)
-  // can still refresh and buy a 6-cost unit on the same turn.
-  if (m.round >= 11 && m.round <= 13 && m.round < gd.bossRound) {
+  // Hyper-only super-surplus L6 curve (upgradePrice + 10 + reserve at R12-R13);
+  // Anchor seats wait for confirmed L6 DIY/Damazti/Projection/focus jackpots.
+  if (role === 'hyper' && m.round >= 12 && m.round <= 13 && m.round < gd.bossRound) {
     const lp = ps.lp ?? 0;
-    const surplusFunds = ps.funds >= upgradePrice + 8 + reserve;
-    const allowCurve = role === 'hyper'
-      ? (m.round === 11
-        ? lp >= 15 && upgradePrice <= 11 && surplusFunds
-        : lp >= 12 && upgradePrice <= 10 && surplusFunds)
-      : (m.round === 13 && lp >= 14 && upgradePrice <= 9 && surplusFunds);
-    if (allowCurve) return tryAction(() => ps.levelUp());
+    if (lp >= 14 && upgradePrice <= 10 && ps.funds >= upgradePrice + 10 + reserve) {
+      return tryAction(() => ps.levelUp());
+    }
   }
 
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;

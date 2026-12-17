@@ -16,7 +16,6 @@ import {
   pickPrtsCard,
   PRTS_DIY_PICKS,
   PRTS_DIY_T5_BY_SEAT,
-  PRTS_LEVEL_TARGET,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
   prtsLevelUp,
@@ -59,19 +58,10 @@ import {
 
 export const PRTS_DIY = defineTactic({
   id: 'prts-diy',
-  describe: 'PRTS per-seat custom operator rosters and Shop-L6 tunables',
+  describe: 'PRTS per-seat sim-tuned custom operator rosters',
   diyPicks: () => PRTS_DIY_PICKS,
   diyPicksForSeat: (_params, seat) => prtsDiyPicksForSeat(seat),
-  tunables: () => ({
-    BOT_MAX_LEVEL: 6,
-    DIY_PIECE_BONUS: 24,
-    ENGINE_BONUS: 14,
-    CORE_TOP_TIER: 38,
-    CORE_LOCK: 20,
-    CORE_MEMBER: 12,
-    TRADE_MIN: 2.5,
-    LEVEL_TARGET: PRTS_LEVEL_TARGET,
-  }),
+  tunables: () => ({ DIY_PIECE_BONUS: 24 }),
 });
 
 export const PRTS_DIY_T5 = defineTactic({
@@ -259,6 +249,11 @@ export const PRTS_ENGINE = defineTactic({
       }
       return ctx.next(...ctx.args);
     },
+    levelUp(ctx) {
+      const { player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay && ps.shop?.level >= 5) return;
+      return ctx.next(...ctx.args);
+    },
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
@@ -430,6 +425,7 @@ export const PRTS_SELL_SINGLES = defineTactic({
 });
 
 export const PRTS_TACTICS = Object.freeze([
+  PRTS_DIY,
   PRTS_DRAFT,
   PRTS_ENGINE,
   PRTS_SELL_SINGLES,
@@ -441,6 +437,7 @@ export const PRTS_BOT = defineProfile({
   id: 'prts',
   tactics: [
     PRTS_DRAFT,
+    PRTS_DIY,
     PRTS_ENGINE,
     { tactic: PRTS_SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
     { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
