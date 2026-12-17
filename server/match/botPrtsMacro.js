@@ -96,11 +96,11 @@ const ROLE_ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
 const COOP_BAND_SCORE = Object.freeze({
   band_justin: 100,
   band_mlyss: 99,
-  band_damaztic: 98,
-  band_jesica: 97,
+  band_sciurus: 98,
+  band_damaztic: 97,
   band_duyaoy: 96,
   band_emperor: 95,
-  band_sciurus: 94,
+  band_jesica: 94,
   band_clementia: 91,
   band_paganini: 88,
   band_lisa: 84,
@@ -293,8 +293,40 @@ export function collectPublicTeammateClaims(m, ps, gd) {
 }
 
 /**
+ * Conditional Touch (band_amedic) selector for co-op:
+ * - Never duplicates an already-picked Touch, and defers if a departed seat will take it.
+ * - Multi-bot lobbies (aliveBots >= 2): guarantees Touch once at least 1 mate picked (or last pick)
+ *   to supply cross-board healers without blocking the #1 scaling Band pick.
+ * - Lone bot with 3 humans (aliveBots === 1): steps into Touch when >=2 humans drafted fragile
+ *   low-LP scalers (avg start LP <= 24), otherwise drafts a scaling Band itself.
+ */
+export function shouldDraftTeamMedic(m, ps, gd, candidates) {
+  const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
+  if (!medicBand) return null;
+
+  const order = m.order || [];
+  const mates = order.filter((p) => p && p !== ps);
+  const pickedMates = mates.filter((p) => !!p.bandId);
+  const unpickedMates = mates.filter((p) => !p.bandId);
+  if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
+  if (unpickedMates.some((p) => p.alive === false)) return null;
+
+  const aliveBots = order.filter((p) => p && p.alive !== false && p.isBot).length;
+  if (aliveBots >= 2) {
+    return (pickedMates.length >= 1 || unpickedMates.length <= 1) ? medicBand : null;
+  }
+
+  const pickedHumans = pickedMates.filter((p) => !p.isBot);
+  if (pickedHumans.length >= 2) {
+    const avgStartLp = pickedHumans.reduce((sum, h) => sum + (gd.startLp(h.bandId) || 25), 0) / pickedHumans.length;
+    if (avgStartLp <= 24) return medicBand;
+  }
+  return null;
+}
+
+/**
  * PRTS Band draft picker: deterministic 1 m.rngBots() draw, public-state teammate deconfliction,
- * empirical 4-scaling human-meta co-op rankings (keeping departed seats on band_amedic).
+ * conditional Touch + top-3 scaling co-op rankings (keeping departed seats on band_amedic).
  */
 export function pickPrtsBand(m, ps) {
   const gd = gdOf(m, ps);
@@ -318,6 +350,9 @@ export function pickPrtsBand(m, ps) {
   }
 
   if (!m.isSolo) {
+    const teamMedic = shouldDraftTeamMedic(m, ps, gd, candidates);
+    if (teamMedic) return teamMedic;
+
     const order = m.order || [];
     const pickedMates = order.filter((p) => p && p !== ps && !!p.bandId);
     const claimedBonds = new Set(pickedMates.flatMap((p) => gd.bandBondIds(p.bandId)));

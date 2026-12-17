@@ -156,7 +156,7 @@ test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinc
   }
 });
 
-test('prts co-op band draft deconflicts teammates onto 4 scaling bands and keeps departed seats on band_amedic', () => {
+test('prts co-op band draft conditionally picks band_amedic alongside top-3 scaling bands and adapts to human squads', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 42, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
@@ -172,17 +172,42 @@ test('prts co-op band draft deconflicts teammates onto 4 scaling bands and keeps
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
     const b1 = pickPrtsBand(h.m, p1);
-    assert.equal(b1, 'band_mlyss');
+    assert.equal(b1, 'band_amedic');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.equal(b2, 'band_damaztic');
+    assert.equal(b2, 'band_mlyss');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
     const b3Alive = pickPrtsBand(h.m, p3);
-    assert.equal(b3Alive, 'band_jesica');
+    assert.equal(b3Alive, 'band_sciurus');
+
+    // Lone bot + 3 fragile low-LP humans (avg start LP <= 24) steps into Touch;
+    // lone bot + 3 high-LP/sturdy humans skips Touch for a scaling carry Band.
+    p0.isBot = false;
+    p1.isBot = false;
+    p2.isBot = false;
+    p0.bandId = 'band_lisa';
+    p1.bandId = 'band_jesica';
+    p2.bandId = 'band_justin';
+    if (h.m.draft?.picks) {
+      h.m.draft.picks[p0.playerId] = p0.bandId;
+      h.m.draft.picks[p1.playerId] = p1.bandId;
+      h.m.draft.picks[p2.playerId] = p2.bandId;
+    }
+    assert.equal(pickPrtsBand(h.m, p3), 'band_amedic');
+
+    p0.bandId = 'band_damaztic';
+    p1.bandId = 'band_duyaoy';
+    p2.bandId = 'band_mlyss';
+    if (h.m.draft?.picks) {
+      h.m.draft.picks[p0.playerId] = p0.bandId;
+      h.m.draft.picks[p1.playerId] = p1.bandId;
+      h.m.draft.picks[p2.playerId] = p2.bandId;
+    }
+    assert.equal(pickPrtsBand(h.m, p3), 'band_justin');
 
     p3.alive = false;
     const b3Departed = pickPrtsBand(h.m, p3);
@@ -549,6 +574,7 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
     // On R15 PRTS_ENGINE.buyLoopSteps must preserve gold without delegating to legacy.buyLoopSteps (ctx.next).
     const fillerChess = [...h.m.pool.entries.keys()].find((id) => (h.m.gd.tierOf(id) || 1) <= 2 && id !== h.m.gd.baseIdOf(dealer));
     if (fillerChess) {
+      useImmediateConsumables(h.m, ps);
       ps.shop.slots.fill({ id: fillerChess, kind: 'chess', basePrice: 1, sold: false });
       ps.shop.freeRefreshes = 0;
       ps.funds = 9;
@@ -597,7 +623,7 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
   }
 });
 
-test('prts Stage 6B ranks 4-scaling bands (duyaoy/emperor fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
+test('prts Stage 6C unites band_amedic + top-3 scaling bands (sciurus/damaztic fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
   assert.deepEqual(PRTS_ENGINE.tunables(), {
     ENGINE_BONUS: 14,
     TRADE_MIN: 2.5,
@@ -614,16 +640,15 @@ test('prts Stage 6B ranks 4-scaling bands (duyaoy/emperor fallback), tunes stack
     }
     h.m.disabledBonds = [];
     p0.bandId = 'band_justin';
-    p1.bandId = 'band_mlyss';
-    p2.bandId = 'band_damaztic';
+    p1.bandId = 'band_amedic';
+    p2.bandId = 'band_mlyss';
     if (h.m.draft?.picks) {
       h.m.draft.picks[p0.playerId] = p0.bandId;
       h.m.draft.picks[p1.playerId] = p1.bandId;
       h.m.draft.picks[p2.playerId] = p2.bandId;
     }
-    assert.equal(pickPrtsBand(h.m, p3), 'band_jesica');
-    p2.bandId = 'band_jesica';
-    if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = 'band_jesica';
+    assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
+    h.m.disabledBonds = ['kjeragShip'];
     assert.equal(pickPrtsBand(h.m, p3), 'band_damaztic');
 
     h.m.disabledBonds = [];
@@ -712,6 +737,10 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
 
     // Mixed lobby: 2 healthy hyper humans -> bots yield hyper and all anchor.
     h.toPrep(6);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_damaztic';
+    p3.bandId = 'band_jesica';
     p0.isBot = false;
     p3.isBot = false;
     p0.lp = 23;
