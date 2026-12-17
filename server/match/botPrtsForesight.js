@@ -263,14 +263,17 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
-  // Match top-human R11-R13 L6 scaling curve when healthy and funds stay safely above reserve.
-  if (m.round >= 11 && m.round <= 13 && m.round < gd.bossRound && (ps.lp ?? 0) >= 12) {
-    const maxUpgrade = role === 'hyper'
-      ? (m.round >= 12 ? 8 : 6)
-      : (m.round >= 12 ? (m.round >= 13 ? 6 : 4) : -1);
-    if (upgradePrice <= maxUpgrade && ps.funds >= upgradePrice + 6 + reserve) {
-      return tryAction(() => ps.levelUp());
-    }
+  // Calibrated to real ABYSS L5->L6 cost (upgradePrices[4]=13 => 11 at R11, 10 at R12, 9 at R13).
+  if (m.round >= 11 && m.round <= 13 && m.round < gd.bossRound) {
+    const lp = ps.lp ?? 0;
+    const allowCurve = role === 'hyper'
+      ? (m.round === 11
+        ? lp >= 14 && upgradePrice <= 11 && ps.funds >= upgradePrice + 3 + reserve
+        : lp >= 12 && upgradePrice <= 10 && ps.funds >= upgradePrice + 2 + reserve)
+      : (m.round === 12
+        ? lp >= 14 && upgradePrice <= 9 && ps.funds >= upgradePrice + 3 + reserve
+        : m.round === 13 && lp >= 12 && upgradePrice <= 9 && ps.funds >= upgradePrice + 2 + reserve);
+    if (allowCurve) return tryAction(() => ps.levelUp());
   }
 
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;

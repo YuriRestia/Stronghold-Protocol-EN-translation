@@ -852,12 +852,22 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     plans.push(pl);
   };
 
+  const noTouch = !m.isSolo && !hasTeamMedic(m, gd);
+  const hasChosenSustain = chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
   const leadInfo = fieldModel(m, ps, true).lead;
   const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
   const basePlan = yield* planLayoutSteps(m, ps, chosen, bodyParams);
   if (basePlan) addPlan(basePlan);
 
   if (final && plans.length) {
+    if (noTouch && hasChosenSustain) {
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
+        ...bodyParams,
+        hold: 6,
+        healHold: 3.5,
+      }));
+    }
+
     const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
     if (chain) addPlan(chain);
 
@@ -908,6 +918,35 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   let rehChosen = chosen.slice();
   const known = new Set(rehChosen.map((p) => p.uid));
   const ownLineup = new Set(chosen.map((p) => p.uid));
+
+  if (final && noTouch && !hasChosenSustain) {
+    const healerAlt = buildHealerSwapLineup(m, ps, chosen, fieldModel(m, ps, true));
+    if (healerAlt) {
+      const altLineup = new Set(healerAlt.set.map((p) => p.uid));
+      const altMain = yield* planLayoutSteps(m, ps, healerAlt.set, bodyParams);
+      if (altMain) {
+        altMain.lineup = altLineup;
+        altMain.swaps = healerAlt.swaps;
+        addPlan(altMain);
+      }
+      const altHeal = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
+        ...bodyParams,
+        hold: 6,
+        healHold: 3.5,
+      });
+      if (altHeal) {
+        altHeal.lineup = altLineup;
+        altHeal.swaps = healerAlt.swaps;
+        addPlan(altHeal);
+      }
+      for (const q of healerAlt.ins) {
+        if (!known.has(q.uid)) {
+          known.add(q.uid);
+          rehChosen.push(q);
+        }
+      }
+    }
+  }
 
   const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
   for (const alt of dpsAlts) {
@@ -973,7 +1012,8 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   }
 
   const candidatePlans = plans.slice(0, maxPlans);
-  if (final && candidatePlans.length > 1 && m.botRehearsal > 0 && !m.wave && m.round === gd.hiddenRound) {
+  if (final && candidatePlans.length > 1 && m.botRehearsal > 0 && !m.wave
+    && (m.round === gd.hiddenRound || m.round === gd.bossRound)) {
     if (defer) {
       const job = yield* createRehearsalSteps(m, ps, rehChosen, candidatePlans, {
         delegate,
@@ -1231,7 +1271,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       }
     }
 
-    if (hasChosenHealer) {
+    if (hasChosenHealer || (noTouch && hasChosenSustain)) {
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
         ...LAYOUT_PARAMS,
         hold: 6,

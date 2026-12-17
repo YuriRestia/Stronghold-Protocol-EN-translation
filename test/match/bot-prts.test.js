@@ -9,7 +9,7 @@ import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
 import { faItemMods } from '../../server/match/bot.js';
-import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_ENGINE } from '../../server/match/botPrts.js';
+import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_ENGINE, PRTS_SELL_SINGLES } from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
   hasTeamMedic,
@@ -1139,7 +1139,7 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
   }
 });
 
-test('Stage 8A foresightSmartLevelSix R11-R13 curve and buyPriorityMorphOrProjection midgame emblems/gear', () => {
+test('Stage 8A/8B foresightSmartLevelSix real ABYSS L6 curve, spare item economy, and 0-Touch sustain lock', () => {
   const h = makeMatch({
     modeId: 'ABYSS',
     seed: 9207,
@@ -1151,7 +1151,7 @@ test('Stage 8A foresightSmartLevelSix R11-R13 curve and buyPriorityMorphOrProjec
   try {
     h.start();
     const ps = h.m.order[0];
-    const focusId = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+    const focusId = h.m.gd.bondIds.find((b) => b !== 'yanShip' && h.m.gd.bond(b)?.isCore
       && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b));
     const emblemId = Object.keys(DATA.items).find((id) => {
       const rec = h.m.gd.item(id);
@@ -1168,9 +1168,13 @@ test('Stage 8A foresightSmartLevelSix R11-R13 curve and buyPriorityMorphOrProjec
       return rec && !h.m.gd.isGolden(id) && rec.subProfessionId !== 'physician' && rec.attackKind !== 'none'
         && !rec.diyFor;
     });
-    assert.ok(focusId && emblemId && combatGearId && dealer);
+    const sustainT2 = [...h.m.pool.entries.keys()].find((id) => {
+      const rec = h.m.gd.chess(id);
+      return rec && !h.m.gd.isGolden(id) && (h.m.gd.tierOf(id) || 1) <= 2 && isTeamSustainRec(rec) && !rec.diyFor;
+    });
+    assert.ok(focusId && emblemId && combatGearId && dealer && sustainT2);
 
-    // 1) buyPriorityMorphOrProjection buys focus Bond Emblem at R6+ only with 2+ free hand slots.
+    // 1) buyPriorityMorphOrProjection: spareOnly:false skips speculative focus emblem; spareOnly:true buys with 2+ free slots.
     h.toPrep(6);
     for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
       if (!q) continue;
@@ -1185,11 +1189,13 @@ test('Stage 8A foresightSmartLevelSix R11-R13 curve and buyPriorityMorphOrProjec
     ps.shop.slots.fill(null);
     ps.shop.slots[0] = { id: emblemId, kind: 'item', basePrice: 3, sold: false };
     ps.funds = 60;
-    assert.equal(buyPriorityMorphOrProjection(h.m, ps), false, 'must keep 2+ free hand slots before buying midgame emblem');
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: false }), false, 'pre-ctx.next skips speculative emblem without morph');
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: true }), false, 'must keep 2+ free hand slots before buying midgame emblem');
     ps.sell(ps.hand[0].uid);
-    assert.equal(buyPriorityMorphOrProjection(h.m, ps), true, 'buys focus Bond Emblem with 2+ free hand slots');
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: false }), false, 'pre-ctx.next still skips speculative emblem');
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: true }), true, 'buys focus Bond Emblem with spareOnly and 2+ free slots');
 
-    // 2) buyPriorityMorphOrProjection buys T3+ combat gear at R10+ with valid carrier, respecting reserve + 6.
+    // 2) T3+ combat gear is also spareOnly-gated at R10+ and respects reserve + 4 buffer.
     h.toPrep(10);
     for (let i = 0; i < ps.hand.length; i++) {
       if (ps.hand[i]) ps.sell(ps.hand[i].uid);
@@ -1202,34 +1208,79 @@ test('Stage 8A foresightSmartLevelSix R11-R13 curve and buyPriorityMorphOrProjec
     const gearPrice = h.m.gd.item(combatGearId).price || 3;
     ps.shop.slots.fill(null);
     ps.shop.slots[0] = { id: combatGearId, kind: 'item', basePrice: gearPrice, sold: false };
-    ps.funds = gearPrice + 5;
-    assert.equal(buyPriorityMorphOrProjection(h.m, ps), false, 'must respect reserve + 6 buffer on T3+ gear');
     ps.funds = gearPrice + 16;
-    assert.equal(buyPriorityMorphOrProjection(h.m, ps), true, 'buys T3+ combat gear with carrier and healthy funds');
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: false }), false, 'pre-ctx.next never siphons T3+ combat gear gold');
+    ps.funds = gearPrice + 3;
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: true }), false, 'must respect reserve + 4 buffer on spare T3+ gear');
+    ps.funds = gearPrice + 16;
+    assert.equal(buyPriorityMorphOrProjection(h.m, ps, { spareOnly: true }), true, 'buys spare T3+ combat gear post-ctx.next');
 
-    // 3) Low funds (< upgradePrice + 6) and low LP (< 12) block R12 human curve jump.
+    // 3) 0-Touch sustain lock preserves a T1/T2 team-sustain hand single at R10 when !hasTeamMedic, then sells once Touch joins.
+    for (const mate of h.m.order) {
+      if (mate.bandId === 'band_amedic') mate.bandId = 'band_justin';
+    }
+    for (const q of [...ps.board.values(), ...ps.hand]) {
+      if (q?.kind === 'chess') ps.sell(q.uid);
+    }
+    const sustPiece = give(h.m, ps, sustainT2, 'hand');
+    assert.ok(sustPiece);
+    ps._botSelf = null;
+    PRTS_ENGINE.at.sellJunk({
+      match: h.m,
+      player: ps,
+      args: [],
+      next: () => PRTS_SELL_SINGLES.at.sellJunk({
+        match: h.m,
+        player: ps,
+        params: { fromRound: 9, maxTier: 2 },
+        next: () => {},
+      }),
+    });
+    assert.ok(ps.find(sustPiece.uid), '0-Touch must protect best T1/T2 team-sustain hand single from PRTS_SELL_SINGLES');
+    h.m.order[1].bandId = 'band_amedic';
+    ps._botSelf = null;
+    PRTS_ENGINE.at.sellJunk({
+      match: h.m,
+      player: ps,
+      args: [],
+      next: () => PRTS_SELL_SINGLES.at.sellJunk({
+        match: h.m,
+        player: ps,
+        params: { fromRound: 9, maxTier: 2 },
+        next: () => {},
+      }),
+    });
+    assert.equal(ps.find(sustPiece.uid), null, '1-Touch allows selling unprotected T1/T2 hand single cleanly');
+
+    // 4) Real ABYSS L5->L6 curve (upgradePrices[4]=13 => 11 at R11, 10 at R12, 9 at R13).
+    h.toPrep(11);
+    ps.shop.level = 5;
+    ps.shop.freeRefreshes = 0;
+    ps.shop.upgradePrice = 11;
+    ps.funds = 14;
+    ps.lp = 12;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false, 'R11 hyper requires lp >= 14');
+    ps.lp = 14;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R11 hyper levels at upgradePrice 11, funds 14');
+
     h.toPrep(12);
     ps.shop.level = 5;
-    ps.shop.upgradePrice = 6;
     ps.shop.freeRefreshes = 0;
-    ps.lp = 10;
-    ps.funds = 11;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false);
-
-    // 4) Anchor waits at R12 when upgradePrice > 4 (if no jackpot), while healthy hyper levels at R12 (upgradePrice <= 8).
+    ps.shop.upgradePrice = 10;
+    ps.funds = 14;
     ps.lp = 16;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false, 'R12 anchor waits above upgradePrice 9');
     ps.funds = 12;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), false);
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true);
-    assert.equal(ps.shop.level, 6);
+    ps.lp = 12;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true, 'R12 hyper levels at upgradePrice 10, funds 12');
 
-    // 5) Anchor levels L5 -> L6 at R13 when upgradePrice <= 6 and funds stay safely above reserve + 6.
     h.toPrep(13);
     ps.shop.level = 5;
-    ps.shop.upgradePrice = 5;
+    ps.shop.freeRefreshes = 0;
+    ps.shop.upgradePrice = 9;
     ps.funds = 11;
-    ps.lp = 15;
-    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), true);
+    ps.lp = 12;
+    assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'anchor' }), true, 'R13 anchor levels at upgradePrice 9, funds 11');
     assert.equal(ps.shop.level, 6);
 
     checkInvariants(h.m);

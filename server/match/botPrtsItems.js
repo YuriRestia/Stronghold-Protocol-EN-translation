@@ -460,7 +460,13 @@ export function buyBestPrtsShopItem(m, ps, { takeOffers = null } = {}) {
  * Targeted shop pre-buy for Stage 3C: purchases Damazti Isomorph or T5+ Doctor's Projection
  * above the seat's bank reserve without diverting funds from shop refreshes or item plans.
  */
-export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null } = {}) {
+/**
+ * Priority item pre-buy:
+ * - Pre-`ctx.next()` (`spareOnly: false`): Damazti Isomorph, Doctor's Projection, and active-morph/Damazti/Yan emblems only.
+ * - Post-`ctx.next()` (`spareOnly: true`): also allows speculative Focus emblems, Golden merges, and T3+ combat gear
+ *   using leftover funds so stack-cycle rolling and L6 timing never get starved.
+ */
+export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOnly = false } = {}) {
   if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -522,22 +528,23 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null } = {}) 
         && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
       if (hasCarrier) priority = 88;
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 5 && m.round < gd.bossRound) {
-      const isFocusEmblem = rec.giveBondId === focus;
-      const isMorphTarget = hasMorph && (rec.giveBondId === second
-        || (!!gd.bond(rec.giveBondId)?.isCore && !!ps.bonds?.[rec.giveBondId]?.active));
-      if ((isFocusEmblem || isMorphTarget) && freeHandCount >= 2 && !holdsBondItemFor(rec.giveBondId)
-        && (hasMorph || ownEffect === 'band_damaztic' || focus === 'yanShip' || !hasEquippedBondItemFor(rec.giveBondId))
-        && ps.funds - price >= reserve + 4) {
+      const hasBridgeReady = hasMorph || ownEffect === 'band_damaztic' || focus === 'yanShip';
+      const matchesBridge = rec.giveBondId === focus
+        || (hasMorph && (rec.giveBondId === second
+          || (!!gd.bond(rec.giveBondId)?.isCore && !!ps.bonds?.[rec.giveBondId]?.active)));
+      const matchesSpeculative = spareOnly && rec.giveBondId === focus && !hasEquippedBondItemFor(rec.giveBondId);
+      if (freeHandCount >= 2 && !holdsBondItemFor(rec.giveBondId) && ps.funds - price >= reserve + 4
+        && ((hasBridgeReady && matchesBridge) || matchesSpeculative)) {
         priority = 84;
       }
-    } else if (m.round >= 8 && ps.completesItemMerge?.(slot.id) && faItemMods(rec)
+    } else if (spareOnly && m.round >= 8 && ps.completesItemMerge?.(slot.id) && faItemMods(rec)
       && ps.funds - price >= reserve + 2) {
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess'
         && hasFreeEquipSlot(m, ps, p, rec)
         && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
       if (hasCarrier) priority = 82;
-    } else if (m.round >= 9 && m.round < gd.bossRound && tier >= 3 && !rec.canGiveBond && !rec.giveBondId
-      && freeHandCount >= 2 && ps.funds - price >= reserve + 6) {
+    } else if (spareOnly && m.round >= 9 && m.round < gd.bossRound && tier >= 3 && !rec.canGiveBond && !rec.giveBondId
+      && freeHandCount >= 2 && ps.funds - price >= reserve + 4) {
       const mods = faItemMods(rec);
       if (mods && (mods.atk > 0 || mods.aspd > 0 || mods.resPen > 0 || mods.weak)
         && equippedCount < equipCap && hasValidCombatCarrier(rec)) {

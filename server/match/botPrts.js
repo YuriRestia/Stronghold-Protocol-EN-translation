@@ -4,7 +4,8 @@
 // Pure ESM (browser Worker safe): no Node imports, deterministic per seed, JSON state only on ps.botStrategyState.
 
 import { defineProfile, defineTactic } from './botTactics.js';
-import { PLAN_ITEMS, SELL_SINGLES } from './botTacticsEvo.js';
+import { PLAN_ITEMS } from './botTacticsEvo.js';
+import { planProtected } from './aiEconomy.js';
 import { freeSlot } from './board.js';
 import {
   fundsReserveOf,
@@ -194,6 +195,45 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
   }
 }
 
+/**
+ * Best owned team-sustain unit for a 0-Touch co-op seat (kept protected from R3-R14 bench/hand pruning).
+ */
+export function bestZeroTouchSustainPiece(m, ps) {
+  if (!ps?.isBot || ps.autoplay || m.isSolo || m.round < 3) return null;
+  const gd = gdOf(m, ps);
+  if (hasTeamMedic(m, gd)) return null;
+  const sustains = ps.allChess()
+    .filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))
+    .sort((a, b) => {
+      const ra = gd.chess(a.id);
+      const rb = gd.chess(b.id);
+      const sa = (gd.isGolden(a.id) ? 100 : 0)
+        + (gd.tierOf(a.id) || 1) * 10
+        + (ra?.subProfessionId === 'incantationmedic' || ra?.subProfessionId === 'guardian' ? 12 : 0)
+        + (a.items?.length || 0) * 5;
+      const sb = (gd.isGolden(b.id) ? 100 : 0)
+        + (gd.tierOf(b.id) || 1) * 10
+        + (rb?.subProfessionId === 'incantationmedic' || rb?.subProfessionId === 'guardian' ? 12 : 0)
+        + (b.items?.length || 0) * 5;
+      return sb - sa || a.uid - b.uid;
+    });
+  return sustains[0] ?? null;
+}
+
+/**
+ * Protects the seat's best team-sustain operator on `_botSelf.plan.keep` in 0-Touch co-op lobbies
+ * without altering syncPrtsState or clobbering PLAN_ITEMS.
+ */
+function protectZeroTouchSustain(m, ps) {
+  const best = bestZeroTouchSustainPiece(m, ps);
+  if (!best) return null;
+  const own = ps._botSelf?.round === m.round ? ps._botSelf : null;
+  const plan = own?.plan || {};
+  const keep = Object.freeze([...new Set([...(plan.keep || []), best.id])]);
+  ps._botSelf = { round: m.round, plan: Object.freeze({ ...plan, keep }) };
+  return best;
+}
+
 export const PRTS_ENGINE = defineTactic({
   id: 'prts-engine',
   describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, role stance, and foresight',
@@ -215,6 +255,7 @@ export const PRTS_ENGINE = defineTactic({
         const stance = ctx.params?.stance ?? 'auto';
         syncPrtsState(m, ps, { stance, foresight: useForesight });
         useImmediateConsumables(m, ps);
+        protectZeroTouchSustain(m, ps);
       }
       return ctx.next(...ctx.args);
     },
@@ -237,6 +278,7 @@ export const PRTS_ENGINE = defineTactic({
         if (buyNeededCoopHealer(m, ps, { reserve })) {
           yield;
         }
+        protectZeroTouchSustain(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
@@ -251,18 +293,19 @@ export const PRTS_ENGINE = defineTactic({
         }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
         for (let guard = 0; guard < 3; guard++) {
-          if (!buyPriorityMorphOrProjection(m, ps)) break;
+          if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
           yield;
         }
         const res = yield* ctx.next();
         if (buyNeededCoopHealer(m, ps, { reserve })) {
-          yield;
-        }
-        for (let guard = 0; guard < 2; guard++) {
-          if (!buyPriorityMorphOrProjection(m, ps)) break;
+          protectZeroTouchSustain(m, ps);
           yield;
         }
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          yield;
+        }
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: true })) break;
           yield;
         }
         if (useForesight && ps.funds >= reserve + 4) {
@@ -320,7 +363,15 @@ export const PRTS_PLACEMENT = defineTactic({
           && m.round !== gd.bossRound
           && m.botRehearsal > 0
           && !!m.bossGroupOf?.(ps)?.wave;
-        if (isHiddenBoss) {
+        const isZeroTouchFinalAssault = opts.final
+          && !m.wave
+          && !m.isSolo
+          && m.round === gd.bossRound
+          && m.botRehearsal > 0
+          && !hasTeamMedic(m, gd)
+          && !!m.bossGroupOf?.(ps)?.wave
+          && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+        if (isHiddenBoss || isZeroTouchFinalAssault) {
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
         }
         const isNormalCoopSustain = !m.isSolo
@@ -343,9 +394,45 @@ export const PRTS_PLACEMENT = defineTactic({
   },
 });
 
+/**
+ * Sustain-aware single-copy bench pruning: behaves identically to evobot's SELL_SINGLES when 1-Touch is active,
+ * and spares `planProtected` plus the seat's best `0-Touch` team-sustain piece from R9 onward.
+ */
+export const PRTS_SELL_SINGLES = defineTactic({
+  id: 'prts-sell-singles',
+  describe: 'PRTS single-copy low-tier hand shedding preserving planProtected and 0-Touch team sustain',
+  params: {
+    fromRound: { type: 'int', min: 0, max: 14, default: 9 },
+    maxTier: { type: 'int', min: 1, max: 5, default: 2 },
+  },
+  at: {
+    sellJunk(ctx) {
+      const r = ctx.next();
+      const { match: m, player: ps, params: p } = ctx;
+      if (m.round < p.fromRound) return r;
+      const gd = gdOf(m, ps);
+      const copies = new Map();
+      for (const piece of ps.allChess()) {
+        if (gd.isGolden(piece.id)) continue;
+        const b = gd.baseIdOf(piece.id);
+        copies.set(b, (copies.get(b) || 0) + 1);
+      }
+      const protectedSustainUid = bestZeroTouchSustainPiece(m, ps)?.uid ?? null;
+      for (const piece of ps.hand) {
+        if (!piece || piece.kind !== 'chess' || gd.isGolden(piece.id)) continue;
+        if ((gd.tierOf(piece.id) || 0) > p.maxTier || (copies.get(gd.baseIdOf(piece.id)) || 0) >= 2) continue;
+        if (planProtected(m, ps, piece) || piece.uid === protectedSustainUid) continue;
+        tryAction(() => ps.sell(piece.uid));
+      }
+      return r;
+    },
+  },
+});
+
 export const PRTS_TACTICS = Object.freeze([
   PRTS_DRAFT,
   PRTS_ENGINE,
+  PRTS_SELL_SINGLES,
   PRTS_ITEMS,
   PRTS_PLACEMENT,
 ]);
@@ -355,7 +442,7 @@ export const PRTS_BOT = defineProfile({
   tactics: [
     PRTS_DRAFT,
     PRTS_ENGINE,
-    { tactic: SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
+    { tactic: PRTS_SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
     { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
     PRTS_ITEMS,
     PRTS_PLACEMENT,
