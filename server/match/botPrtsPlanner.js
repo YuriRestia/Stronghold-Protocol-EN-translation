@@ -12,7 +12,7 @@ import {
   runSteps,
 } from './bot.js';
 import { countFree, freeSlot, parseKey } from './board.js';
-import { encode, encodeSeat, MATCH_FIELDS } from './botWorld.js';
+import { encode, MATCH_FIELDS } from './botWorld.js';
 import { ShadowMatch } from './shadowMatch.js';
 import {
   fundsReserveOf,
@@ -60,6 +60,7 @@ const TAPED_OPS = Object.freeze([
   'pickReward',
   'pickChoice',
   'equip',
+  'unequip',
   'useArt',
   'destroy',
   'freeze',
@@ -85,14 +86,24 @@ function drainGen(gen, maxYields = 200) {
   }
 }
 
-/**
- * Clone the live match and seat into an isolated `ShadowMatch` with bit-exact PRNGs and `uidSeq`.
- * Never reads fields outside `MATCH_FIELDS` / `ShadowMatch` so strict `misses` checks stay clean.
- */
-export function cloneShadowForPlan(m, ps) {
+const PLAN_SKIP_SEAT_KEYS = new Set(['m', 'gd', '_deployMap', '_botRangeRecs']);
+
+function encodeSeatForPlan(ps) {
+  const out = {};
+  for (const k of Object.keys(ps)) {
+    if (PLAN_SKIP_SEAT_KEYS.has(k)) continue;
+    if (typeof ps[k] === 'function') continue;
+    out[k] = encode(ps[k], `seat.${k}`);
+  }
+  return out;
+}
+
+function buildPlanSnapshot(m, ps) {
   const match = {};
   for (const k of MATCH_FIELDS) {
-    if (m[k] !== undefined) match[k] = encode(m[k], `plan.${k}`);
+    if (m[k] !== undefined && typeof m[k] !== 'function') {
+      match[k] = encode(m[k], `plan.${k}`);
+    }
   }
 
   const stratMap = new Map();
@@ -121,7 +132,7 @@ export function cloneShadowForPlan(m, ps) {
     match,
     pool: [...m.pool.entries].map(([id, e]) => [id, e.cap, e.left, e.tier]),
     itemDebt: [...m.itemPool.debt],
-    seats: m.order.map(encodeSeat),
+    seats: m.order.map(encodeSeatForPlan),
   };
 
   const env = {
@@ -133,13 +144,25 @@ export function cloneShadowForPlan(m, ps) {
     strategyOf: (id) => stratMap.get(id) ?? m.botFor(ps),
   };
 
-  const sm = new ShadowMatch(world, env);
+  return { world, env };
+}
+
+function instantiateShadow(snapshot, m, ps) {
+  const sm = new ShadowMatch(snapshot.world, snapshot.env);
   sm.rngShop = m.rngShop.clone();
   sm.rngMeta = m.rngMeta.clone();
   sm.rngBots = m.rngBots.clone();
   sm.uidSeq = m.uidSeq;
   sm._botPrtsPlanning = true;
   return { sm, sps: sm.order[ps.seat] };
+}
+
+/**
+ * Clone the live match and seat into an isolated `ShadowMatch` with bit-exact PRNGs and `uidSeq`.
+ * Never reads fields outside `MATCH_FIELDS` / `ShadowMatch` so strict `misses` checks stay clean.
+ */
+export function cloneShadowForPlan(m, ps) {
+  return instantiateShadow(buildPlanSnapshot(m, ps), m, ps);
 }
 
 function attachTapeRecorder(sps) {
@@ -531,11 +554,12 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
 
+  const snapshot = buildPlanSnapshot(m, ps);
   const candidates = [];
   for (let i = 0; i < branches.length; i++) {
     if (i > 0 && liveClock && Date.now() - t0 > LIVE_TIME_BUDGET_MS) break;
     const branch = branches[i];
-    const { sm, sps } = cloneShadowForPlan(m, ps);
+    const { sm, sps } = instantiateShadow(snapshot, m, ps);
     const recorder = attachTapeRecorder(sps);
     syncPrtsState(sm, sps, { stance: role, foresight: useForesight });
     branch.run(sm, sps);

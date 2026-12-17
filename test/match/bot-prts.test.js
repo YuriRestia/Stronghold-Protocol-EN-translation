@@ -2129,6 +2129,23 @@ test('Stage 14A ShadowMatch planner clones bit-exactly, evaluates branches clean
     const uidBefore = h.m.uidSeq;
     const fundsBefore = p0.funds;
 
+    // Regression: botbench.mjs & audit.js attach own wrapper functions like `ps.endPrep` on seats.
+    for (const mate of h.m.order) {
+      const orig = mate.endPrep.bind(mate);
+      mate.endPrep = () => orig();
+    }
+    try {
+      const wrappedClone = cloneShadowForPlan(h.m, p0);
+      assert.equal(wrappedClone.sps.funds, fundsBefore, 'cloneShadowForPlan must tolerate own wrapped seat methods');
+      const wrappedPlan = planPrtsPrep(h.m, p0, { role: 'anchor', useForesight: true });
+      assert.ok(wrappedPlan && Array.isArray(wrappedPlan.scores) && wrappedPlan.scores.length >= 1,
+        'planPrtsPrep must succeed when seats carry own wrapped methods');
+    } finally {
+      for (const mate of h.m.order) {
+        delete mate.endPrep;
+      }
+    }
+
     const { sm, sps } = cloneShadowForPlan(h.m, p0);
     assert.equal(sm.rngShop.state(), shopBefore, 'ShadowMatch clone must copy rngShop state bit-exactly');
     assert.equal(sm.rngMeta.state(), metaBefore, 'ShadowMatch clone must copy rngMeta state bit-exactly');
