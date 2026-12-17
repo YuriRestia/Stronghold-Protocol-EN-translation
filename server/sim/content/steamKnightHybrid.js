@@ -1,9 +1,9 @@
 // server/sim/content/steamKnightHybrid.js — Prototype hybrid 'Allied Steam Knight' (Victoria Mod B & Siege Mod V,
-// GitHub #99 + #100): reuses enemy_1533_stmkgt base profile and Yuri's movement/bunker concepts under Fish's 4-skill
+// GitHub #99 + #100): reuses enemy_1533_stmkgt base profile and Yuri's movement/bunker concepts under Fish's 6-skill
 // SkillRuntime model, timed HP thresholds + immortality invariant, Reforge, and Siege Mod V combos.
 // Prototype notes: unverified numeric choices are tagged `// [ASSUMED] prototype — awaiting Fish OK`.
 
-import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK } from '../constants.js';
+import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ASPD_MIN, ASPD_MAX } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { SkillRuntime } from '../skills.js';
 import { hypot } from '../detmath.js';
@@ -31,6 +31,16 @@ const ZAN = Object.freeze({ spCost: 4, duration: 7, strikeAt: 5.7, times: 3, atk
 // [ASSUMED] prototype — 9.5 s total duration covers take-off + 8 missiles at 0.5 s cadence + landing within ~10 s — awaiting Fish OK
 const LAST_BREATH = Object.freeze({ duration: 9.5, firstShotAt: 2.5, cadence: 0.5, missilesPerZone: 8, f1Scale: 0.5, f2Scale: 0.4 });
 const REBORN = Object.freeze({ dur: 8, inv: 15, moveFlat: 0.3, aspd: 100, dmgTakenMul: 0.7, defFlat: -1500, resFlat: -40 });
+const LEAP = Object.freeze({
+  spCost: 50,
+  overchargeCost: 100,
+  duration: 2.7,
+  landAt: 1.6,
+  plainRadius: 1.12, // [src: official stmkgt_shield_01 / feature/steam-knight-slice]
+  rewardRadius: 1.68, // [ASSUMED] prototype — 1.5 × 1.12 from GDD/slice — awaiting Fish OK
+  overdriveAspd: 100,
+  overdriveDur: 10,
+});
 const CHARGE = Object.freeze({
   spCost: 50,
   windup: 5.0,
@@ -42,6 +52,17 @@ const CHARGE = Object.freeze({
   shockwaveRadius: 2.0, // [ASSUMED] prototype — Vina combo shockwave AoE radius — awaiting Fish OK
   maxDuration: 15,
 });
+// [src: official enemy_10027_vtsk.skel Skill_1; steamKnight.js ARTY (shots: 5); sandbox-steamknight.js YURI_START.artyFall (1.5)]
+const ARTY = Object.freeze({
+  spCost: 60,
+  initSp: 0,
+  shots: 5,
+  first: 1.033,
+  every: 0.5333,
+  len: 6.033,
+  fall: 1.5,
+});
+const ARTY_END = Math.min(ARTY.len, ARTY.first + ARTY.shots * ARTY.every);
 const HP_CUTS_PCT = Object.freeze([
   Object.freeze({ at: 0.16, ratio: 0.5 }),
   Object.freeze({ at: 0.32, ratio: 0 }),
@@ -297,7 +318,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
 
   const stats = {
     summonCount,
-    casts: { s1: 0, s2: 0, s3: 0, s4: 0 },
+    casts: { s1: 0, s2: 0, s3: 0, s4: 0, s4Over: 0, s5: 0, s6: 0 },
     reforges: 0,
     immortalSaves: 0,
     form2At: null,
@@ -309,8 +330,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
   };
 
   const st = {
-    phase: 'fight', // 'fight' | 'zan' | 'air' | 'stance' | 'dash' | 'reborn'
+    phase: 'fight', // 'fight' | 'zan' | 'air' | 'leap' | 'stance' | 'dash' | 'arty' | 'reborn'
     t: 0,
+    animT: 0,
     form2: false,
     reborn: false,
     pendingS3: 0,
@@ -325,6 +347,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     fearDur: 0,
     sanctuary: 0,
     shiftForce: 0,
+    movePct: 0,
     burnRatio: 0,
     extraMissiles: 8 * excess,
     vicCount,
@@ -334,8 +357,19 @@ export function installHybridSteamKnight(battle, unit, opts) {
     airZones: [],
     airFired: 0,
     airSchedule: [],
+    leapSpot: null,
+    leapLanded: false,
+    leapOver: false,
     dash: null,
+    artyShots: 0,
+    artyIncoming: null,
     rebornLeft: 0,
+  };
+
+  const aspdRate = () => Math.max(ASPD_MIN, Math.min(ASPD_MAX, num(unit.s.aspd, 100))) / 100;
+  const maxScaledDur = (baseDur) => Math.ceil(baseDur / (ASPD_MIN / 100)) + 1;
+  const syncTimeLeft = (sk, baseDur) => {
+    sk.timeLeft = Math.max(TICK + 0.01, (baseDur - st.animT) / aspdRate());
   };
 
   const recordDmg = (tag, dmg) => {
@@ -421,7 +455,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     return foes[0] ?? null;
   };
 
-  const fireMissile = (target, scaleOverride = null) => {
+  const fireMissile = (target, scaleOverride = null, tag = 'missile') => {
     if (!unit.alive || !target || !target.alive || target.hidden || !canTargetEnemy(unit, target, AIR_PROFILE)) return false;
     const sc = scaleOverride ?? (st.form2 ? LAST_BREATH.f2Scale : LAST_BREATH.f1Scale);
     const dealt = battle.dealDamage({
@@ -431,11 +465,33 @@ export function installHybridSteamKnight(battle, unit, opts) {
       type: 'arts',
       isSkill: true,
       isProjectile: true,
-      tags: ['steamKnight', 'skh:missile'],
+      tags: ['steamKnight', tag === 'arty' ? 'skh:arty' : 'skh:missile'],
     });
-    recordDmg('missile', dealt);
+    recordDmg(tag, dealt);
     if (st.fearDur > 0 && target.alive) battle.applyStatus(target, 'fear', { duration: st.fearDur, source: unit });
     return true;
+  };
+
+  const nearest2 = (e, pts) => {
+    let m = Infinity;
+    for (const p of pts) {
+      const d = (e.x - p.x) * (e.x - p.x) + (e.y - p.y) * (e.y - p.y);
+      if (d < m) m = d;
+    }
+    return m;
+  };
+
+  const shellFoes = () => {
+    const ends = homeEnds(battle);
+    const foes = battle.enemies.filter((e) => e.alive && !e.hidden && canTargetEnemy(unit, e, AIR_PROFILE));
+    const key = (e) => {
+      if (!ends.length) return hypot(e.x - unit.x, e.y - unit.y);
+      let d = Infinity;
+      for (const [r, c] of ends) d = Math.min(d, hypot(e.x - c, e.y - r));
+      return d;
+    };
+    const ks = new Map(foes.map((e) => [e, key(e)]));
+    return foes.sort((a, b) => ks.get(a) - ks.get(b) || a.id - b.id);
   };
 
   const runReforge = () => {
@@ -468,6 +524,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
         } else if (kind === 'speedy') {
           addAspd += 0.5 * aliveStats.aspd * mult;
           st.shiftForce += 2 * mult;
+          st.movePct += 0.5 * mult;
         } else if (kind === 'burn') {
           st.burnRatio += 0.05 * mult;
         }
@@ -484,6 +541,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
         hpFlat: (curRef.hpFlat || 0) + addHp,
         blockCnt: (curRef.blockCnt || 0) + Math.round(addBlock),
         aspd: (curRef.aspd || 0) + addAspd,
+        ...(st.movePct > 0 ? { moveMul: 1 + st.movePct } : {}),
       },
     });
     if (st.sanctuary > 0) {
@@ -515,11 +573,11 @@ export function installHybridSteamKnight(battle, unit, opts) {
     }
   };
 
-  // Forward-declared skill references so S3 can charge S4 and fatal/S3 can interrupt active skills
-  let s1, s2, s3, s4;
+  // Forward-declared skill references so S3 can charge S5 and fatal/S3 can interrupt active skills
+  let s1, s2, s3, s4, s5, s6;
 
   const interruptActiveSkills = () => {
-    for (const sk of [s2, s4]) {
+    for (const sk of [s2, s4, s5, s6]) {
       if (sk && sk.active) sk.end('interrupt');
     }
   };
@@ -605,6 +663,30 @@ export function installHybridSteamKnight(battle, unit, opts) {
     checkHpThresholds();
   };
 
+  const pickLeapSpot = (overcharged) => {
+    const foes = battle.enemies.filter((e) => e.alive && !e.hidden && !e.isFlying && canTargetEnemy(unit, e, GROUND_PROFILE));
+    if (!foes.length) return null;
+    const rad = overcharged ? LEAP.rewardRadius : LEAP.plainRadius;
+    let best = null;
+    let bestScore = -1;
+    const R = battle.rect;
+    for (let r = R.r0; r <= R.r1; r++) {
+      for (let c = R.c0; c <= R.c1; c++) {
+        if (!landable(battle, r, c)) continue;
+        const occ = battle._occ[r * COLS + c];
+        if ((occ && occ.alive && occ !== unit) || battle.downOn(r, c)) continue;
+        let cnt = 0;
+        for (const e of foes) {
+          const dx = e.x - c;
+          const dy = e.y - r;
+          if (dx * dx + dy * dy <= rad * rad + 1e-6) cnt += e.isBoss ? 5 : 1;
+        }
+        if (cnt > bestScore) { bestScore = cnt; best = [r, c]; }
+      }
+    }
+    return best;
+  };
+
   const pickChargeTarget = () => {
     const foes = battle.enemies.filter((e) => e.alive && !e.hidden && !e.isFlying && canTargetEnemy(unit, e, GROUND_PROFILE));
     if (!foes.length) return null;
@@ -664,13 +746,13 @@ export function installHybridSteamKnight(battle, unit, opts) {
         if (a.side === 'ally' && a.ownerId === pid && a.alive && a.deployed) cleanseAbnormal(battle, a);
       }
     }
-    if (s4.active) s4.end('done');
+    if (s5.active) s5.end('done');
   };
 
-  // ---- 4 independent SkillRuntimes
+  // ---- 6 independent SkillRuntimes
   const autoDef = (id, name) => ({ id, name, skillType: 'AUTO' });
 
-  // S1: Pneumatic Pressurization (45 cost / 25 init / 15 s / control immunity)
+  // S1: Pneumatic Pressurization (45 cost / 25 init / 15 s fixed / control immunity / no self-stun)
   s1 = new SkillRuntime(battle, unit, autoDef('skh_pressurization', 'Pneumatic Pressurization'), {
     id: 'skh_pressurization',
     name: 'Pneumatic Pressurization',
@@ -681,7 +763,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     initSp: PRESSURIZE.initSp,
     trigger: 'SP_FULL',
     slotIndex: 0,
-    canActivate: () => !st.form2 && !st.reborn && st.phase !== 'air',
+    canActivate: () => !st.form2 && !st.reborn && st.phase !== 'air' && st.phase !== 'leap',
     onStart() {
       stats.casts.s1++;
       battle.removeBuff(unit, 'skh:bornWeak');
@@ -699,12 +781,12 @@ export function installHybridSteamKnight(battle, unit, opts) {
     },
   });
 
-  // S2: Furious Defense (Zantetsuken: offensive recovery 4 SP, 3 × 125% Phys single target)
+  // S2: Furious Defense (Zantetsuken: offensive recovery 4 SP, 3 × 125% Phys single target, ASPD-scaled)
   s2 = new SkillRuntime(battle, unit, autoDef('skh_furious_defense', 'Furious Defense'), {
     id: 'skh_furious_defense',
     name: 'Furious Defense',
     kind: 'duration',
-    duration: ZAN.duration,
+    duration: maxScaledDur(ZAN.duration),
     spType: 'attack',
     spCost: ZAN.spCost,
     initSp: 0,
@@ -716,14 +798,17 @@ export function installHybridSteamKnight(battle, unit, opts) {
       stats.casts.s2++;
       st.phase = 'zan';
       st.t = 0;
+      st.animT = 0;
       st.zanTarget = pickMeleeTarget();
       st.zanStruck = false;
       battle.addBuff(unit, { key: 'skh:zanDisarm', allowDead: true, flags: { disarm: true } });
+      syncTimeLeft(s2, ZAN.duration);
     },
-    onTick() {
+    onTick({ dt }) {
       if (st.phase !== 'zan') return;
       if (!unit.canAct) { s2.end('interrupt'); return; }
-      if (!st.zanStruck && st.t >= ZAN.strikeAt - 1e-9) {
+      st.animT += dt * aspdRate();
+      if (!st.zanStruck && st.animT >= ZAN.strikeAt - 1e-9) {
         st.zanStruck = true;
         const tgt = st.zanTarget?.alive && !st.zanTarget.hidden ? st.zanTarget : pickMeleeTarget();
         if (tgt) {
@@ -741,6 +826,8 @@ export function installHybridSteamKnight(battle, unit, opts) {
           }
         }
       }
+      if (st.animT >= ZAN.duration - 1e-9) { s2.end('duration'); return; }
+      syncTimeLeft(s2, ZAN.duration);
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:zanDisarm');
@@ -749,12 +836,12 @@ export function installHybridSteamKnight(battle, unit, opts) {
     },
   });
 
-  // S3: Unto My Last Breath (0 SP special trigger on HP threshold / fatal invariant)
+  // S3: Unto My Last Breath (0 SP special trigger on HP threshold / fatal invariant, ASPD-scaled)
   s3 = new SkillRuntime(battle, unit, autoDef('skh_last_breath', 'Unto My Last Breath'), {
     id: 'skh_last_breath',
     name: 'Unto My Last Breath',
     kind: 'duration',
-    duration: LAST_BREATH.duration,
+    duration: maxScaledDur(LAST_BREATH.duration),
     spType: 'time',
     spCost: 0,
     initSp: 0,
@@ -771,6 +858,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       if (!st.form2) st.f1Casts++; else st.f2Casts++;
       st.phase = 'air';
       st.t = 0;
+      st.animT = 0;
       battle.releaseBlocked(unit);
       battle.addBuff(unit, {
         key: 'skh:air',
@@ -778,8 +866,8 @@ export function installHybridSteamKnight(battle, unit, opts) {
         flags: { untargetable: true, invulnerable: true, noBlock: true, disarm: true, noMove: true },
       });
 
-      // Charge Charge Forth (S4) immediately to full if enabled
-      if (s4 && !s4.disabled) s4.gainSp(s4.spCost, 'skill', false, { ignoreLock: true });
+      // Charge Charge Forth (S5) immediately to full if enabled
+      if (s5 && !s5.disabled) s5.gainSp(s5.spCost, 'skill', false, { ignoreLock: true });
 
       // Trigger Reforge at the 1st cast (always), 2nd cast (6+ Vic), or every cast (9+ Vic)
       if (st.totalS3Casts === 1 || (st.vicCount >= 6 && st.totalS3Casts === 2) || st.vicCount >= 9) {
@@ -802,10 +890,12 @@ export function installHybridSteamKnight(battle, unit, opts) {
       sched.sort((a, b) => a.at - b.at);
       st.airSchedule = sched;
       st.airFired = 0;
+      syncTimeLeft(s3, LAST_BREATH.duration);
     },
-    onTick() {
+    onTick({ dt }) {
       if (st.phase !== 'air') return;
-      while (st.airFired < st.airSchedule.length && st.t >= st.airSchedule[st.airFired].at - 1e-9) {
+      st.animT += dt * aspdRate();
+      while (st.airFired < st.airSchedule.length && st.animT >= st.airSchedule[st.airFired].at - 1e-9) {
         const shot = st.airSchedule[st.airFired++];
         let pick = null;
         for (const e of battle.enemies) {
@@ -816,6 +906,8 @@ export function installHybridSteamKnight(battle, unit, opts) {
         }
         if (pick) fireMissile(pick);
       }
+      if (st.animT >= LAST_BREATH.duration - 1e-9) { s3.end('duration'); return; }
+      syncTimeLeft(s3, LAST_BREATH.duration);
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:air');
@@ -828,27 +920,105 @@ export function installHybridSteamKnight(battle, unit, opts) {
     },
   });
 
-  // S4: Breakthrough Charge / Charge Forth (50 SP auto recovery; 500% ATK Phys + Force 6)
+  // S4: Tactical Leap (50 SP / 100 Overcharge, ASPD-scaled)
+  s4 = new SkillRuntime(battle, unit, autoDef('skh_tactical_leap', 'Tactical Leap'), {
+    id: 'skh_tactical_leap',
+    name: 'Tactical Leap',
+    kind: 'duration',
+    duration: maxScaledDur(LEAP.duration),
+    spType: 'time',
+    spCost: LEAP.spCost,
+    overchargeCost: LEAP.overchargeCost,
+    initSp: 0,
+    trigger: 'SP_FULL',
+    slotIndex: 3,
+    suppressUnitState: true,
+    canActivate: () => !busy() && !!pickLeapSpot(s4.overcharged),
+    onStart({ overcharged }) {
+      stats.casts.s4++;
+      if (overcharged) stats.casts.s4Over++;
+      st.phase = 'leap';
+      st.t = 0;
+      st.animT = 0;
+      st.leapOver = !!overcharged;
+      st.leapLanded = false;
+      st.leapSpot = pickLeapSpot(!!overcharged);
+      battle.releaseBlocked(unit);
+      battle.addBuff(unit, {
+        key: 'skh:leapAir',
+        allowDead: true,
+        flags: { untargetable: true, invulnerable: true, noBlock: true, disarm: true, noMove: true },
+      });
+      syncTimeLeft(s4, LEAP.duration);
+    },
+    onTick({ dt }) {
+      if (st.phase !== 'leap') return;
+      st.animT += dt * aspdRate();
+      if (!st.leapLanded && st.animT >= LEAP.landAt - 1e-9) {
+        st.leapLanded = true;
+        if (st.leapSpot) {
+          unit.y = st.leapSpot[0];
+          unit.x = st.leapSpot[1];
+          refreshKeys();
+        }
+        const rad = st.leapOver ? LEAP.rewardRadius : LEAP.plainRadius;
+        const dmgScale = st.leapOver ? 2.0 : 1.0;
+        const force = st.leapOver ? 0 : -1;
+        for (const e of battle.enemies) {
+          if (!e.alive || e.hidden || e.isFlying || !canTargetEnemy(unit, e, GROUND_PROFILE)) continue;
+          const dx = e.x - unit.x;
+          const dy = e.y - unit.y;
+          if (dx * dx + dy * dy > rad * rad + 1e-6) continue;
+          const dealt = battle.dealDamage({
+            source: unit,
+            target: e,
+            amount: unit.s.atk * dmgScale,
+            type: 'phys',
+            isSkill: true,
+            tags: ['steamKnight', 'skh:leap'],
+          });
+          recordDmg('leap', dealt);
+          if (e.alive && battle._displaceable(e)) {
+            const d = hypot(dx, dy);
+            const pushDir = d > 0.05 ? { x: dx / d, y: dy / d } : { x: st.dir[1], y: st.dir[0] };
+            battle.push(e, force, { from: unit, dir: pushDir, fixed: true });
+          }
+        }
+        if (st.leapOver) {
+          battle.addBuff(unit, { key: 'skh:overdrive', duration: LEAP.overdriveDur, allowDead: true, refresh: 'replace', mods: { aspd: LEAP.overdriveAspd } });
+        }
+      }
+      if (st.animT >= LEAP.duration - 1e-9) { s4.end('duration'); return; }
+      syncTimeLeft(s4, LEAP.duration);
+    },
+    onEnd() {
+      battle.removeBuff(unit, 'skh:leapAir');
+      if (st.phase === 'leap') st.phase = 'fight';
+    },
+  });
+
+  // S5: Breakthrough Charge / Charge Forth (50 SP auto recovery; 500% ATK Phys + Force 6, ASPD-scaled windup)
   const chargeEnabled = (opts.vicModB && vicCount >= 6) || !!combos.vina;
-  s4 = new SkillRuntime(battle, unit, autoDef('skh_charge_forth', 'Charge Forth'), {
+  s5 = new SkillRuntime(battle, unit, autoDef('skh_charge_forth', 'Charge Forth'), {
     id: 'skh_charge_forth',
     name: 'Charge Forth',
     kind: 'duration',
-    duration: CHARGE.maxDuration,
+    duration: maxScaledDur(CHARGE.windup) + CHARGE.maxDuration,
     spType: 'time',
     spCost: CHARGE.spCost,
     initSp: 0,
     disabled: !chargeEnabled,
     trigger: 'SP_FULL',
-    slotIndex: 3,
+    slotIndex: 4,
     suppressUnitState: true,
     canActivate: () => chargeEnabled && !busy() && !!pickChargeTarget(),
     onStart() {
       const target = pickChargeTarget();
-      if (!target) { s4.end('noTarget'); return; }
-      stats.casts.s4++;
+      if (!target) { s5.end('noTarget'); return; }
+      stats.casts.s5++;
       st.phase = 'stance';
       st.t = 0;
+      st.animT = 0;
       st.dash = {
         target,
         dir: [st.dir[0], st.dir[1]],
@@ -856,14 +1026,16 @@ export function installHybridSteamKnight(battle, unit, opts) {
         shoved: new Set(),
       };
       battle.addBuff(unit, { key: 'skh:chargeDisarm', allowDead: true, flags: { disarm: true } });
+      syncTimeLeft(s5, CHARGE.windup);
     },
     onTick({ dt }) {
       if (!st.dash) return;
       if (st.phase === 'stance') {
-        if (!unit.canAct) { s4.end('interrupt'); return; }
-        if (st.t >= CHARGE.windup - 1e-9) {
+        if (!unit.canAct) { s5.end('interrupt'); return; }
+        st.animT += dt * aspdRate();
+        if (st.animT >= CHARGE.windup - 1e-9) {
           const tgt = st.dash.target?.alive && !st.dash.target.hidden ? st.dash.target : pickChargeTarget();
-          if (!tgt) { s4.end('noTarget'); return; }
+          if (!tgt) { s5.end('noTarget'); return; }
           const dx = tgt.x - unit.x;
           const dy = tgt.y - unit.y;
           const d = hypot(dx, dy);
@@ -873,15 +1045,18 @@ export function installHybridSteamKnight(battle, unit, opts) {
           st.dash.dir = dir;
           st.phase = 'dash';
           st.t = 0;
+          s5.timeLeft = CHARGE.maxDuration;
           const held = unit.blocking.slice();
           battle.releaseBlocked(unit);
           battle.addBuff(unit, { key: 'skh:dashNoBlock', allowDead: true, flags: { noBlock: true } });
           for (const e of held) if (e !== tgt && e.alive && battle._displaceable(e)) st.dash.dragged.push(e);
+        } else {
+          syncTimeLeft(s5, CHARGE.windup);
         }
         return;
       }
       if (st.phase === 'dash') {
-        if (!unit.canAct) { s4.end('interrupt'); return; }
+        if (!unit.canAct) { s5.end('interrupt'); return; }
         const d = st.dash;
         let t = d.target;
         if (!t || !t.alive || t.hidden || !canTargetEnemy(unit, t, GROUND_PROFILE)) {
@@ -963,8 +1138,71 @@ export function installHybridSteamKnight(battle, unit, opts) {
     },
   });
 
+  // S6: Artillery (60 SP auto recovery, 0 init; 5 spread shells reusing Unto My Last Breath missile properties, ASPD-scaled)
+  s6 = new SkillRuntime(battle, unit, autoDef('skh_artillery', 'Artillery'), {
+    id: 'skh_artillery',
+    name: 'Artillery',
+    kind: 'duration',
+    duration: maxScaledDur(ARTY_END),
+    spType: 'time',
+    spCost: ARTY.spCost,
+    initSp: ARTY.initSp,
+    trigger: 'SP_FULL',
+    slotIndex: 5,
+    suppressUnitState: true,
+    canActivate: () => !busy() && shellFoes().length > 0,
+    onStart() {
+      const foes = shellFoes();
+      if (!foes.length) { s6.end('noTarget'); return; }
+      faceBy(foes[0].x - unit.x);
+      stats.casts.s6++;
+      st.phase = 'arty';
+      st.t = 0;
+      st.animT = 0;
+      st.artyShots = 0;
+      st.artyIncoming = new Map();
+      battle.addBuff(unit, { key: 'skh:artyDisarm', allowDead: true, flags: { disarm: true, noMove: true } });
+      syncTimeLeft(s6, ARTY_END);
+    },
+    onTick({ dt }) {
+      if (st.phase !== 'arty') return;
+      if (!unit.canAct) { s6.end('interrupt'); return; }
+      const rate = aspdRate();
+      st.animT += dt * rate;
+      while (st.artyShots < ARTY.shots && st.animT >= ARTY.first + st.artyShots * ARTY.every - 1e-9) {
+        const foes = shellFoes();
+        if (!foes.length) { st.artyShots++; continue; }
+        const incoming = st.artyIncoming;
+        const rank = new Map(foes.map((e, j) => [e, j]));
+        const coming = foes.filter((e) => (incoming.get(e) || 0) > 0);
+        const far = new Map(foes.map((e) => [e, nearest2(e, coming.filter((c) => c !== e))]));
+        const pick = foes.slice().sort((a, b) => (incoming.get(a) || 0) - (incoming.get(b) || 0)
+          || (far.get(b) === far.get(a) ? 0 : far.get(b) > far.get(a) ? 1 : -1)
+          || rank.get(a) - rank.get(b))[0];
+        if (pick) {
+          incoming.set(pick, (incoming.get(pick) || 0) + 1);
+          const fall = Math.max(TICK, (ARTY.fall + (ARTY.shots - 1) * ARTY.every) / rate);
+          battle.after(fall, () => {
+            incoming.set(pick, Math.max(0, (incoming.get(pick) || 0) - 1));
+            if (!unit.alive) return;
+            const e = (pick.alive && !pick.hidden && canTargetEnemy(unit, pick, AIR_PROFILE)) ? pick : shellFoes()[0];
+            if (e) fireMissile(e, null, 'arty');
+          }, { owner: unit });
+        }
+        st.artyShots++;
+      }
+      if (st.animT >= ARTY_END - 1e-9) { s6.end('duration'); return; }
+      syncTimeLeft(s6, ARTY_END);
+    },
+    onEnd() {
+      battle.removeBuff(unit, 'skh:artyDisarm');
+      st.artyIncoming = null;
+      if (st.phase === 'arty') st.phase = 'fight';
+    },
+  });
+
   unit.skill = s1;
-  unit.extraSkills = [s2, s3, s4];
+  unit.extraSkills = [s2, s3, s4, s5, s6];
   unit.mem.steamKnight = true;
   unit.mem.swiftEligible = true;
   unit.mem.skHybridStats = stats;

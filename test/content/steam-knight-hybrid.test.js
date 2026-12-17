@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { makeMatch } from '../match/harness.js';
 import { HYBRID_STEAM_KNIGHT_ID } from '../../server/sim/content/steamKnightHybrid.js';
-import { SkillRuntime } from '../../server/sim/skills.js';
 
 const ENEMIES = {
   enemy_dummy: enemyRec({ key: 'enemy_dummy', hp: 1e7, speed: 0, def: 200, res: 20 }),
+  enemy_flyer: enemyRec({ key: 'enemy_flyer', motion: 'FLY', hp: 1e7, speed: 0, def: 200, res: 20 }),
   enemy_boss: enemyRec({ key: 'enemy_boss', rank: 'BOSS', hp: 1e7, atk: 5000, bat: 1, speed: 0.3, def: 500, res: 20 }),
   enemy_slug: enemyRec({ key: 'enemy_slug', hp: 5e5, atk: 0, speed: 0.5, def: 100, res: 0 }),
   enemy_swarm: enemyRec({ key: 'enemy_swarm', hp: 2e6, atk: 10, speed: 0, def: 0, res: 0 }),
@@ -73,7 +73,7 @@ function vicBattle({
 
 const findHybrid = (h) => h.allies().find((a) => a.defId === HYBRID_STEAM_KNIGHT_ID && a.mem?.skHybrid);
 
-test('multi-skill SkillRuntime: S1-S4 tick independently, Ptilopsis speeds SP regen, noSp blocks SP', () => {
+test('multi-skill SkillRuntime: S1-S6 tick independently, Ptilopsis speeds SP regen, noSp blocks SP', () => {
   const h = vicBattle({
     units: [
       { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
@@ -86,14 +86,18 @@ test('multi-skill SkillRuntime: S1-S4 tick independently, Ptilopsis speeds SP re
   h.step(1);
   const sk = findHybrid(h);
   assert.ok(sk, 'Allied Steam Knight spawned');
-  assert.equal(sk.allSkills.length, 4, '1 main skill + 3 extraSkills');
+  assert.equal(sk.allSkills.length, 6, '1 main skill + 5 extraSkills');
   assert.equal(sk.base.spRecovery, 1, 'enemyAsTokenStats spRecovery=0 overridden to 1');
-  const [s1, s2, s3, s4] = sk.allSkills;
+  const [s1, s2, s3, s4, s5, s6] = sk.allSkills;
   assert.equal(s1.initSp, 25);
   assert.equal(s1.spCost, 45);
   assert.equal(s2.spType, 'attack');
   assert.equal(s3.spCost, 0);
-  assert.equal(s4.disabled, true, 'Charge Forth disabled with 3 Victoria and no Vina');
+  assert.equal(s4.overchargeCost, 100);
+  assert.equal(s5.disabled, true, 'Charge Forth disabled with 3 Victoria and no Vina');
+  assert.equal(s6.spCost, 60);
+  assert.equal(s6.initSp, 0);
+  assert.equal(s6.disabled, false);
 
   // With time limit = 200, S1 auto-fires after 20s (25 + 20 = 45), removing BornWeak and granting tempImmune, then ends with no self-stun
   h.run(22);
@@ -116,9 +120,12 @@ test('multi-skill SkillRuntime: S1-S4 tick independently, Ptilopsis speeds SP re
   s1.charges = 0;
   s2.sp = 0;
   s2.charges = 0;
+  s4.sp = 0;
+  s4.charges = 0;
   h.b.addBuff(sk, { key: 'test:noSp', duration: 2, flags: { noSp: true } });
   assert.equal(s1.gainSp(10, 'bond'), 0, 'noSp blocks SP gain on S1');
   assert.equal(s2.gainSp(1, 'attack'), 0, 'noSp blocks SP gain on extraSkills');
+  assert.equal(s4.gainSp(10, 'bond'), 0, 'noSp blocks SP gain on S4 extraSkill');
 
   // Check Ptilopsis SP aura buffs Steam Knight auto-recovery skills
   const hPtilo = vicBattle({
@@ -136,7 +143,7 @@ test('multi-skill SkillRuntime: S1-S4 tick independently, Ptilopsis speeds SP re
   checkInvariants(h.b);
 });
 
-test('SkillRuntime Overcharge: banks past spCost to overchargeCost when waiting and sets overcharged flag', () => {
+test('S4 Tactical Leap Overcharge: banks past 50 to 100 when waiting and fires Overcharge overdrive', () => {
   const h = vicBattle({
     units: [
       { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
@@ -149,40 +156,22 @@ test('SkillRuntime Overcharge: banks past spCost to overchargeCost when waiting 
   });
   h.step(1);
   const sk = findHybrid(h);
-  let allow = false;
-  const fired = [];
-  const oc = new SkillRuntime(
-    h.b,
-    sk,
-    { id: 'test_overcharge', name: 'Test Overcharge', skillType: 'AUTO' },
-    {
-      id: 'test_overcharge',
-      name: 'Test Overcharge',
-      kind: 'duration',
-      duration: 1,
-      spType: 'time',
-      spCost: 50,
-      overchargeCost: 100,
-      initSp: 0,
-      trigger: 'SP_FULL',
-      suppressUnitState: true,
-      canActivate: () => allow,
-      onStart({ overcharged }) { fired.push(overcharged); },
-    },
-  );
-  oc.reset(null);
-  const g1 = oc.gainSp(60, 'skill', false, { ignoreLock: true });
+  const s4 = sk.allSkills[3];
+  const g1 = s4.gainSp(60, 'skill', false, { ignoreLock: true });
   assert.equal(g1, 60, 'spTotal accounts for Overcharge past 50 SP');
-  assert.equal(oc.overcharged, false);
-  const g2 = oc.gainSp(50, 'skill', false, { ignoreLock: true });
+  assert.equal(s4.overcharged, false);
+  const g2 = s4.gainSp(50, 'skill', false, { ignoreLock: true });
   assert.equal(g2, 50, 'gainSp returns requested amount');
-  assert.equal(oc.sp, 100, 'caps at 100 Overcharge cost');
-  assert.equal(oc.overcharged, true, 'Overcharge ready at 100 SP');
-  assert.equal(oc.activate('manual'), false, 'waits while canActivate is false');
-  allow = true;
-  assert.equal(oc.activate('manual'), true, 'fires once canActivate returns true');
-  assert.deepEqual(fired, [true], 'onStart receives overcharged: true');
-  assert.equal(oc.lastOvercharged, true, 'records Overcharge tier');
+  assert.equal(s4.sp, 100, 'caps at 100 Overcharge cost');
+  assert.equal(s4.overcharged, true, 'Overcharge ready at 100 SP');
+
+  // Spawn an enemy so Tactical Leap can now pick a landing spot
+  h.spawn('enemy_dummy', { pos: [10, 7] });
+  h.run(6);
+  assert.equal(sk.mem.skHybridStats.casts.s4, 1);
+  assert.equal(sk.mem.skHybridStats.casts.s4Over, 1, 'S4 fired in Overcharge tier');
+  assert.equal(sk.findBuff('skh:overdrive')?.mods?.aspd, 100, 'Overcharge overdrive grants +100 ASPD buff');
+  assert.ok(sk.s.aspd >= 150, `ASPD boosted by Overcharge overdrive (got ${sk.s.aspd})`);
   checkInvariants(h.b);
 });
 
@@ -196,22 +185,30 @@ test('Swift alliance synergy: requires >= 40 stacks for Steam Knight and buffs a
     h.b._rng = () => 0; // deterministic proc roll
     h.step(1);
     const sk = findHybrid(h);
-    const [s1, s2, , s4] = sk.allSkills;
-    assert.equal(s4.disabled, false, 'Charge Forth enabled at 6 Victoria');
-    s1.sp = 0;
-    s1.charges = 0;
-    s2.sp = 0;
-    s2.charges = 0;
-    s4.sp = 0;
-    s4.charges = 0;
+    const [s1, s2, , s4, s5, s6] = sk.allSkills;
+    assert.equal(s5.disabled, false, 'Charge Forth enabled at 6 Victoria');
+    for (const skx of [s1, s2, s4, s5, s6]) {
+      skx.sp = 0;
+      skx.charges = 0;
+    }
     h.b.emit('skillEnd', { unit: sk, skill: s1, reason: 'duration' });
-    return { stats: sk.mem.skHybridStats, s1Sp: s1.sp, s2Sp: s2.sp, s4Sp: s4.sp };
+    return {
+      stats: sk.mem.skHybridStats,
+      s1Sp: s1.sp,
+      s2Sp: s2.sp,
+      s4Sp: s4.sp,
+      s5Sp: s5.sp,
+      s6Sp: s6.sp,
+    };
   };
   const low = runSwift(20);
   assert.equal(low.stats.swiftProcs, 0, 'Swift < 40 stacks does not affect non-Swift Steam Knight');
   const high = runSwift(40);
   assert.equal(high.stats.swiftProcs, 1, 'Swift >= 40 stacks affects non-Swift Steam Knight');
-  assert.ok(high.s1Sp > 0 && high.s2Sp > 0 && high.s4Sp > 0, 'all non-disabled extraSkills receive Swift SP');
+  assert.ok(
+    high.s1Sp > 0 && high.s2Sp > 0 && high.s4Sp > 0 && high.s5Sp > 0 && high.s6Sp > 0,
+    'all non-disabled skills receive Swift SP',
+  );
 });
 
 test('Victoria Mod B: scaling split, block 4, timed HP cuts, immortality invariant, Reforge & dead base stats', () => {
@@ -257,7 +254,7 @@ test('Victoria Mod B: scaling split, block 4, timed HP cuts, immortality invaria
     `dead op1 used base stats in Reforge: got ${reforgeAtk}, want ${expectedAtkFromOp1 + expectedAtkOps}`);
 
   // Burn elemental damage from Burning Hammer on-hit (verifies c.dmg.type fix)
-  h.runUntil(() => sk.mem.skHybrid.state.form2, 45);
+  h.runUntil(() => sk.mem.skHybrid.state.form2, 60);
   assert.equal(sk.mem.skHybrid.state.form2, true, 'entered Form 2 after S3 completion + Reborn');
 
   // Verify Form 2 immortality until 3 total Form-2 S3 casts, then death allowed after 3 Form-2 S3 casts
@@ -289,13 +286,13 @@ test('Victoria Mod B 6+ & 9+: Charge Forth, 2nd/every Reforge, and dual Phys+Art
   const h6 = vicBattle({ units: units6, count: 6, layers: 20, timeLimit: 120 });
   h6.step(1);
   const sk6 = findHybrid(h6);
-  const s4 = sk6.allSkills[3];
-  assert.equal(s4.disabled, false, '6 Victoria enables Charge Forth (S4)');
-  // Drop HP to trigger Form 1 S3 -> should charge S4 to full and run Reforge #1
+  const s5 = sk6.allSkills[4];
+  assert.equal(s5.disabled, false, '6 Victoria enables Charge Forth (S5)');
+  // Drop HP to trigger Form 1 S3 -> should charge S5 to full and run Reforge #1
   h6.b.dealHPLose({ target: sk6, amount: sk6.hp * 0.6, silent: true, noHitLimit: true });
   h6.run(0.3);
-  assert.equal(s4.charges >= 1 || sk6.mem.skHybridStats.casts.s4 >= 1, true, 'S3 immediately charges S4');
-  h6.runUntil(() => sk6.mem.skHybrid.state.form2, 50);
+  assert.equal(s5.charges >= 1 || sk6.mem.skHybridStats.casts.s5 >= 1, true, 'S3 immediately charges S5');
+  h6.runUntil(() => sk6.mem.skHybrid.state.form2, 60);
   h6.run(16); // clear rebornInv
   h6.b.dealHPLose({ target: sk6, amount: sk6.hp * 0.4, silent: true, noHitLimit: true });
   h6.run(1);
@@ -397,7 +394,7 @@ test('Siege Mod V: Vina grant, 2-summon 100k/3k + 80% Durable redirect, 3-summon
   assert.equal(h2.allies().filter((a) => a.defId === HYBRID_STEAM_KNIGHT_ID).length, 1, '2 summons merge into 1 Knight');
   assert.equal(sk2.base.maxHp, 100000);
   assert.equal(sk2.base.atk, 3000);
-  assert.equal(sk2.allSkills[3].disabled, false, 'Vina combo enables Charge Forth without 6 Victoria');
+  assert.equal(sk2.allSkills[4].disabled, false, 'Vina combo enables Charge Forth without 6 Victoria');
 
   // Durable T2 redirects 80% of damage on non-Durable Bubble (wait: Bubble IS Durable; test Matterhorn? Wait: non-Durable ally Vina!)
   const vina = h2.unit('chess_char_6_07_a');
@@ -442,4 +439,196 @@ test('Siege Mod V: Vina grant, 2-summon 100k/3k + 80% Durable redirect, 3-summon
   assert.equal(sk3.s.maxTargets, 2, '3-summon excess adds +2 maxTargets');
   checkInvariants(h2.b);
   checkInvariants(h3.b);
+});
+
+test('S6 Artillery: 5 spread Arts shells inherit S3 properties, keep block, and survive CC interrupt', () => {
+  const h = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 10, col: 3, items: ['chess_item_2_03_e_a', 'chess_item_4_09_e_b'] },
+      { chessId: 'chess_char_2_05_a', row: 11, col: 3 },
+      { chessId: 'chess_char_2_10_a', row: 12, col: 3 },
+    ],
+    enemies: [
+      { key: 'enemy_dummy', pos: [10, 7] },
+      { key: 'enemy_dummy', pos: [11, 7] },
+      { key: 'enemy_flyer', pos: [9, 7] },
+    ],
+    count: 3,
+    layers: 0,
+    timeLimit: 200,
+  });
+  h.step(1);
+  const sk = findHybrid(h);
+  // Let S3 trigger once on an initial target to Reforge Fear + Burn hammers, then spawn 3 fresh targets for S6 Artillery
+  h.b.removeBuff(sk, 'skh:bornWeak');
+  h.b.dealHPLose({ target: sk, amount: sk.hp * 0.6, silent: true, noHitLimit: true });
+  h.runUntil(() => sk.mem.skHybrid.state.f1Casts >= 1 && sk.mem.skHybrid.state.phase === 'fight', 20);
+  for (const e of h.b.enemies) if (e.alive) h.b.kill(e);
+  const f1 = h.spawn('enemy_dummy', { pos: [10, 7] });
+  const f2 = h.spawn('enemy_dummy', { pos: [11, 7] });
+  const f3 = h.spawn('enemy_flyer', { pos: [9, 7] });
+  const s6 = sk.allSkills[5];
+  assert.equal(sk.mem.skHybridStats.reforges, 1);
+
+  // Track Arts hits from skh:arty on the 3 fresh enemies
+  const hitsByEnemy = new Map();
+  h.b.on('hit', (c) => {
+    if (c.source !== sk || !c.dmg) return;
+    if (c.dmg.tags?.includes('skh:arty')) {
+      hitsByEnemy.set(c.target.id, (hitsByEnemy.get(c.target.id) || 0) + 1);
+    }
+  });
+
+  s6.gainSp(60, 'skill', false, { ignoreLock: true });
+  h.step(0.2);
+  assert.equal(sk.mem.skHybrid.state.phase, 'arty', 'S6 enters arty phase');
+  assert.equal(!!sk.s.flags.noBlock, false, 'S6 stays grounded and keeps block');
+  assert.equal(sk.mem.skHybridStats.casts.s6, 1, 'S6 recorded cast');
+
+  // Let S6 finish firing and all 5 shells land (3.7 s finish + ~3.63 s fall = ~7.4 s)
+  h.run(8);
+  assert.equal(sk.mem.skHybrid.state.phase, 'fight', 'S6 returns to fight after barrage ends');
+  assert.equal([...hitsByEnemy.values()].reduce((a, b) => a + b, 0), 5, '5 Artillery shells landed');
+  assert.equal(hitsByEnemy.size, 3, 'shells spread across all 3 enemies including flyer');
+  assert.ok((sk.mem.skHybridStats.dmgByTag.arty || 0) > 0, 'Artillery damage recorded under arty tag');
+  assert.ok([f1, f2, f3].every((e) => (e.elem?.burn || 0) > 0), 'Artillery applies Burning Hammer elemental damage');
+  assert.ok([f1, f2, f3].every((e) => e.buffs.some((b) => b.status === 'fear')), 'Artillery inherits Fear Hammer debuff');
+
+  // Interrupt test: trigger S6 again, wait for first shell fire (~1.1 s), force stun -> S6 ends but launched shell still lands
+  hitsByEnemy.clear();
+  s6.gainSp(60, 'skill', false, { ignoreLock: true });
+  h.run(1.2);
+  assert.equal(sk.mem.skHybrid.state.artyShots >= 1, true, 'at least 1 shell launched before interrupt');
+  h.b.applyStatus(sk, 'stun', { duration: 1, force: true });
+  h.step(0.1);
+  assert.equal(sk.mem.skHybrid.state.phase, 'fight', 'CC interrupts S6 cleanly');
+  h.run(5);
+  assert.ok([...hitsByEnemy.values()].reduce((a, b) => a + b, 0) >= 1, 'already-launched shell still lands after CC interrupt');
+  checkInvariants(h.b);
+});
+
+test('ASPD-scaled timing: S2-S6 scale dynamically with ASPD while S1 stays fixed 15 s', () => {
+  // Verify ASPD=50 (BornWeak) slows S2 beyond its 7s base duration
+  const hSlow = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
+      { chessId: 'chess_char_2_05_a', row: 11, col: 3 },
+      { chessId: 'chess_char_2_10_a', row: 12, col: 3 },
+    ],
+    enemies: [{ key: 'enemy_dummy', pos: [10, 3] }],
+    count: 3,
+    layers: 0,
+  });
+  hSlow.step(0.5);
+  const skSlow = findHybrid(hSlow);
+  assert.equal(skSlow.s.aspd, 50, 'BornWeak reduces ASPD to 50');
+  skSlow.allSkills[1].gainSp(4, 'attack', false, { ignoreLock: true });
+  hSlow.run(8);
+  assert.equal(skSlow.allSkills[1].active, true, 'S2 still running after 8 s when ASPD=50 (14 s expected)');
+
+  // Verify ASPD=400 (4x) speeds up S2, S3, S4, S5 windup, S6, while S1 stays ~15 s
+  const hFast = vicBattle({
+    units: SIX_VIC.map((chessId, i) => ({ chessId, row: 9 + (i % 2), col: 2 + i })),
+    enemies: [{ key: 'enemy_dummy', pos: [10, 4] }],
+    count: 6,
+    layers: 0,
+    timeLimit: 200,
+  });
+  hFast.step(0.5);
+  const sk = findHybrid(hFast);
+  hFast.b.removeBuff(sk, 'skh:bornWeak');
+  hFast.b.addBuff(sk, { key: 'test:fastAspd', persist: true, allowDead: true, mods: { aspd: 300 } });
+  assert.equal(sk.s.aspd, 400, 'ASPD boosted to 400 (4x)');
+
+  const [s1, s2, s3, s4, s5, s6] = sk.allSkills;
+  // Disable S1 auto-fire interference while measuring S2-S6 individually
+  s1.sp = 0;
+
+  // S2: 7s / 4 = 1.75s
+  s2.gainSp(4, 'attack', false, { ignoreLock: true });
+  hFast.step(0.2);
+  assert.equal(s2.active, true);
+  hFast.run(2.3);
+  assert.equal(s2.active, false, 'S2 finishes within 2.5s at 400 ASPD (base 7s)');
+
+  // S3: 9.5s / 4 = 2.375s
+  hFast.b.dealHPLose({ target: sk, amount: sk.hp * 0.6, silent: true, noHitLimit: true });
+  hFast.step(0.2);
+  assert.equal(s3.active, true);
+  hFast.run(3.3);
+  assert.equal(s3.active, false, 'S3 finishes within 3.5s at 400 ASPD (base 9.5s)');
+  hFast.runUntil(() => sk.mem.skHybrid.state.phase === 'fight', 5);
+
+  // S4 Leap: 2.7s / 4 = 0.675s
+  s4.gainSp(50, 'skill', false, { ignoreLock: true });
+  hFast.step(0.2);
+  assert.equal(s4.active, true);
+  hFast.run(1.0);
+  assert.equal(s4.active, false, 'S4 Leap finishes within 1.2s at 400 ASPD (base 2.7s)');
+
+  // S5 Charge windup: 5.0s / 4 = 1.25s (plus short dash)
+  s5.gainSp(50, 'skill', false, { ignoreLock: true });
+  hFast.step(0.2);
+  assert.equal(s5.active, true);
+  hFast.run(1.8);
+  assert.notEqual(sk.mem.skHybrid.state.phase, 'stance', 'S5 Charge windup finishes within 2.0s at 400 ASPD (base 5.0s)');
+  hFast.runUntil(() => !s5.active, 5);
+
+  // S6 Artillery: 3.7s / 4 = 0.925s
+  s6.gainSp(60, 'skill', false, { ignoreLock: true });
+  hFast.step(0.2);
+  assert.equal(s6.active, true);
+  hFast.run(1.3);
+  assert.equal(s6.active, false, 'S6 Artillery finishes within 1.5s at 400 ASPD (base 3.7s)');
+
+  // S1 Pressurization must stay fixed 15s regardless of ASPD=500 (+100 from S1)
+  s1.gainSp(45, 'skill', false, { ignoreLock: true });
+  hFast.step(0.2);
+  assert.equal(s1.active, true);
+  hFast.run(10);
+  assert.equal(s1.active, true, 'S1 still active at 10.2s (not scaled by ASPD)');
+  hFast.run(6);
+  assert.equal(s1.active, false, 'S1 finishes at ~15s fixed duration');
+  checkInvariants(hSlow.b);
+  checkInvariants(hFast.b);
+});
+
+test('Speedy Victorian Hammer Reforge: adds +50% MSPD (2x for Golden) stacking across hammers and Reforges', () => {
+  const h = vicBattle({
+    units: [
+      ...SIX_VIC.slice(0, 2).map((chessId, i) => ({ chessId, row: 9 + i, col: 3 })),
+      { chessId: SIX_VIC[2], row: 11, col: 3, items: ['chess_item_3_10_e_a'] },
+      { chessId: SIX_VIC[3], row: 10, col: 4, items: ['chess_item_3_10_e_b'] },
+      SIX_VIC[4] && { chessId: SIX_VIC[4], row: 11, col: 4 },
+      SIX_VIC[5] && { chessId: SIX_VIC[5], row: 12, col: 4 },
+    ],
+    count: 6,
+    layers: 0,
+    timeLimit: 200,
+  });
+  h.step(0.5);
+  const sk = findHybrid(h);
+  h.b.removeBuff(sk, 'skh:bornWeak');
+  const baseSpd = sk.s.moveSpeed;
+  assert.equal(baseSpd, 0.5);
+
+  // Trigger Reforge #1: 1 normal Speedy (+0.5) + 1 golden Speedy (+1.0) => moveMul = 2.5
+  h.b.dealHPLose({ target: sk, amount: sk.hp * 0.6, silent: true, noHitLimit: true });
+  h.run(0.5);
+  assert.equal(sk.mem.skHybridStats.reforges, 1);
+  assert.equal(sk.findBuff('skh:reforge')?.mods?.moveMul, 2.5, 'normal (+50%) + golden (+100%) stacks to moveMul 2.5');
+  assert.ok(Math.abs(sk.s.moveSpeed - 1.25) < 1e-9, `moveSpeed multiplied to 1.25 (got ${sk.s.moveSpeed})`);
+
+  // Enter Form 2 cleanly via lethal hit once S3 #1 completes, then trigger S3 #2 (6 Vic Reforges on 2nd S3 too)
+  h.runUntil(() => sk.mem.skHybrid.state.f1Casts >= 1 && sk.mem.skHybrid.state.phase === 'fight', 20);
+  h.b.dealDamage({ source: null, target: sk, amount: 1e9, type: 'true', dodgeMode: 'ignore' });
+  h.runUntil(() => sk.mem.skHybrid.state.form2, 15);
+  assert.equal(sk.mem.skHybrid.state.form2, true, 'entered Form 2');
+  h.run(16);
+  h.b.dealHPLose({ target: sk, amount: sk.hp * 0.4, silent: true, noHitLimit: true });
+  h.run(0.5);
+  assert.equal(sk.mem.skHybridStats.reforges, 2);
+  assert.equal(sk.findBuff('skh:reforge')?.mods?.moveMul, 4.0, '2nd Reforge stacks additively to moveMul 4.0');
+  assert.ok(Math.abs(sk.s.moveSpeed - (0.5 + 0.3) * 4.0) < 1e-9, `Form 2 moveSpeed = (0.5+0.3)*4 = 3.2 (got ${sk.s.moveSpeed})`);
+  checkInvariants(h.b);
 });
