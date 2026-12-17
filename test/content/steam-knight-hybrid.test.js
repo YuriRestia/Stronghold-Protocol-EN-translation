@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { makeMatch } from '../match/harness.js';
 import { HYBRID_STEAM_KNIGHT_ID } from '../../server/sim/content/steamKnightHybrid.js';
+import { SkillRuntime } from '../../server/sim/skills.js';
 
 const ENEMIES = {
   enemy_dummy: enemyRec({ key: 'enemy_dummy', hp: 1e7, speed: 0, def: 200, res: 20 }),
@@ -72,7 +73,7 @@ function vicBattle({
 
 const findHybrid = (h) => h.allies().find((a) => a.defId === HYBRID_STEAM_KNIGHT_ID && a.mem?.skHybrid);
 
-test('multi-skill SkillRuntime: S1-S5 tick independently, Ptilopsis speeds SP regen, noSp blocks SP', () => {
+test('multi-skill SkillRuntime: S1-S4 tick independently, Ptilopsis speeds SP regen, noSp blocks SP', () => {
   const h = vicBattle({
     units: [
       { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
@@ -85,17 +86,16 @@ test('multi-skill SkillRuntime: S1-S5 tick independently, Ptilopsis speeds SP re
   h.step(1);
   const sk = findHybrid(h);
   assert.ok(sk, 'Allied Steam Knight spawned');
-  assert.equal(sk.allSkills.length, 5, '1 main skill + 4 extraSkills');
+  assert.equal(sk.allSkills.length, 4, '1 main skill + 3 extraSkills');
   assert.equal(sk.base.spRecovery, 1, 'enemyAsTokenStats spRecovery=0 overridden to 1');
-  const [s1, s2, s3, s4, s5] = sk.allSkills;
+  const [s1, s2, s3, s4] = sk.allSkills;
   assert.equal(s1.initSp, 25);
   assert.equal(s1.spCost, 45);
   assert.equal(s2.spType, 'attack');
   assert.equal(s3.spCost, 0);
-  assert.equal(s4.overchargeCost, 100);
-  assert.equal(s5.disabled, true, 'Charge Forth disabled with 3 Victoria and no Vina');
+  assert.equal(s4.disabled, true, 'Charge Forth disabled with 3 Victoria and no Vina');
 
-  // With time limit = 200, S1 auto-fires after 20s (25 + 20 = 45), removing BornWeak and granting tempImmune, then self-stuns 5s
+  // With time limit = 200, S1 auto-fires after 20s (25 + 20 = 45), removing BornWeak and granting tempImmune, then ends with no self-stun
   h.run(22);
   assert.equal(sk.mem.skHybridStats.casts.s1, 1, 'S1 fired');
   assert.ok(sk.mem.tempImmune?.has('stun'), 'temporary stun immunity active during S1');
@@ -103,32 +103,22 @@ test('multi-skill SkillRuntime: S1-S5 tick independently, Ptilopsis speeds SP re
   const blockedStun = h.b.applyStatus(sk, 'stun', { duration: 3 });
   assert.equal(blockedStun, false, 'external stun blocked while tempImmune active');
   h.run(15);
-  assert.ok(sk.s.flags.stun, 'forced 5s self-stun bypasses tempImmune when S1 finishes');
+  assert.equal(!!sk.s.flags.stun, false, 'no self-stun when S1 finishes');
+  assert.equal(sk.mem.tempImmune, null, 'temporary control immunity clears after S1 in Form 1');
 
   // Check S2 offensive recovery SP when attacking
   const sp2Before = s2.sp;
   s2.onAttackPerformed([], false);
   assert.ok(s2.sp > sp2Before, 'S2 gains offensive recovery SP');
 
-  // Check noSp blocks SP gains across all active skills
+  // Check noSp blocks SP gains across active skills
+  s1.sp = 0;
+  s1.charges = 0;
+  s2.sp = 0;
+  s2.charges = 0;
   h.b.addBuff(sk, { key: 'test:noSp', duration: 2, flags: { noSp: true } });
-  const gained = s4.gainSp(10, 'bond');
-  assert.equal(gained, 0, 'noSp blocks SP gain on extraSkills');
-
-  // Check disableLeap flag
-  const hNoLeap = vicBattle({
-    units: [
-      { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
-      { chessId: 'chess_char_2_05_a', row: 11, col: 3 },
-      { chessId: 'chess_char_2_10_a', row: 12, col: 3 },
-    ],
-    count: 3,
-    flags: { steamKnightHybrid: { disableLeap: true } },
-  });
-  hNoLeap.step(1);
-  const skNoLeap = findHybrid(hNoLeap);
-  assert.equal(skNoLeap.allSkills[3].disabled, true, 'S4 disabled when disableLeap: true');
-  assert.equal(skNoLeap.allSkills[3].gainSp(50, 'skill'), 0, 'disabled S4 ignores SP');
+  assert.equal(s1.gainSp(10, 'bond'), 0, 'noSp blocks SP gain on S1');
+  assert.equal(s2.gainSp(1, 'attack'), 0, 'noSp blocks SP gain on extraSkills');
 
   // Check Ptilopsis SP aura buffs Steam Knight auto-recovery skills
   const hPtilo = vicBattle({
@@ -146,7 +136,7 @@ test('multi-skill SkillRuntime: S1-S5 tick independently, Ptilopsis speeds SP re
   checkInvariants(h.b);
 });
 
-test('S4 Tactical Leap Overcharge: banks past 50 to 100 when waiting and fires Overcharge overdrive', () => {
+test('SkillRuntime Overcharge: banks past spCost to overchargeCost when waiting and sets overcharged flag', () => {
   const h = vicBattle({
     units: [
       { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
@@ -159,43 +149,61 @@ test('S4 Tactical Leap Overcharge: banks past 50 to 100 when waiting and fires O
   });
   h.step(1);
   const sk = findHybrid(h);
-  const s4 = sk.allSkills[3];
-  const g1 = s4.gainSp(60, 'skill', false, { ignoreLock: true });
+  let allow = false;
+  const fired = [];
+  const oc = new SkillRuntime(
+    h.b,
+    sk,
+    { id: 'test_overcharge', name: 'Test Overcharge', skillType: 'AUTO' },
+    {
+      id: 'test_overcharge',
+      name: 'Test Overcharge',
+      kind: 'duration',
+      duration: 1,
+      spType: 'time',
+      spCost: 50,
+      overchargeCost: 100,
+      initSp: 0,
+      trigger: 'SP_FULL',
+      suppressUnitState: true,
+      canActivate: () => allow,
+      onStart({ overcharged }) { fired.push(overcharged); },
+    },
+  );
+  oc.reset(null);
+  const g1 = oc.gainSp(60, 'skill', false, { ignoreLock: true });
   assert.equal(g1, 60, 'spTotal accounts for Overcharge past 50 SP');
-  assert.equal(s4.overcharged, false);
-  const g2 = s4.gainSp(50, 'skill', false, { ignoreLock: true });
+  assert.equal(oc.overcharged, false);
+  const g2 = oc.gainSp(50, 'skill', false, { ignoreLock: true });
   assert.equal(g2, 50, 'gainSp returns requested amount');
-  assert.equal(s4.sp, 100, 'caps at 100 Overcharge cost');
-  assert.equal(s4.overcharged, true, 'Overcharge ready at 100 SP');
-
-  // Spawn an enemy so Tactical Leap can now pick a landing spot
-  h.spawn('enemy_dummy', { pos: [10, 7] });
-  h.run(4);
-  assert.equal(sk.mem.skHybridStats.casts.s4, 1);
-  assert.equal(sk.mem.skHybridStats.casts.s4Over, 1, 'S4 fired in Overcharge tier');
-  assert.equal(sk.findBuff('skh:overdrive')?.mods?.aspd, 100, 'Overcharge overdrive grants +100 ASPD buff');
-  assert.ok(sk.s.aspd >= 150, `ASPD boosted by Overcharge overdrive (got ${sk.s.aspd})`);
+  assert.equal(oc.sp, 100, 'caps at 100 Overcharge cost');
+  assert.equal(oc.overcharged, true, 'Overcharge ready at 100 SP');
+  assert.equal(oc.activate('manual'), false, 'waits while canActivate is false');
+  allow = true;
+  assert.equal(oc.activate('manual'), true, 'fires once canActivate returns true');
+  assert.deepEqual(fired, [true], 'onStart receives overcharged: true');
+  assert.equal(oc.lastOvercharged, true, 'records Overcharge tier');
   checkInvariants(h.b);
 });
 
 test('Swift alliance synergy: requires >= 40 stacks for Steam Knight and buffs all enabled extraSkills', () => {
   const runSwift = (layers) => {
     const h = vicBattle({
-      units: [
-        { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
-        { chessId: 'chess_char_2_05_a', row: 11, col: 3 },
-        { chessId: 'chess_char_2_10_a', row: 12, col: 3 },
-      ],
-      count: 3,
+      units: SIX_VIC.map((chessId, i) => ({ chessId, row: 9 + (i % 2), col: 2 + i })),
+      count: 6,
       bonds: { swiftShip: { count: 3, active: true, tier: 1, layers } },
     });
     h.b._rng = () => 0; // deterministic proc roll
     h.step(1);
     const sk = findHybrid(h);
     const [s1, s2, , s4] = sk.allSkills;
+    assert.equal(s4.disabled, false, 'Charge Forth enabled at 6 Victoria');
     s1.sp = 0;
+    s1.charges = 0;
     s2.sp = 0;
+    s2.charges = 0;
     s4.sp = 0;
+    s4.charges = 0;
     h.b.emit('skillEnd', { unit: sk, skill: s1, reason: 'duration' });
     return { stats: sk.mem.skHybridStats, s1Sp: s1.sp, s2Sp: s2.sp, s4Sp: s4.sp };
   };
@@ -281,12 +289,12 @@ test('Victoria Mod B 6+ & 9+: Charge Forth, 2nd/every Reforge, and dual Phys+Art
   const h6 = vicBattle({ units: units6, count: 6, layers: 20, timeLimit: 120 });
   h6.step(1);
   const sk6 = findHybrid(h6);
-  const s5 = sk6.allSkills[4];
-  assert.equal(s5.disabled, false, '6 Victoria enables Charge Forth (S5)');
-  // Drop HP to trigger Form 1 S3 -> should charge S5 to full and run Reforge #1
+  const s4 = sk6.allSkills[3];
+  assert.equal(s4.disabled, false, '6 Victoria enables Charge Forth (S4)');
+  // Drop HP to trigger Form 1 S3 -> should charge S4 to full and run Reforge #1
   h6.b.dealHPLose({ target: sk6, amount: sk6.hp * 0.6, silent: true, noHitLimit: true });
   h6.run(0.3);
-  assert.equal(s5.charges >= 1 || sk6.mem.skHybridStats.casts.s5 >= 1, true, 'S3 immediately charges S5');
+  assert.equal(s4.charges >= 1 || sk6.mem.skHybridStats.casts.s4 >= 1, true, 'S3 immediately charges S4');
   h6.runUntil(() => sk6.mem.skHybrid.state.form2, 50);
   h6.run(16); // clear rebornInv
   h6.b.dealHPLose({ target: sk6, amount: sk6.hp * 0.4, silent: true, noHitLimit: true });
@@ -389,7 +397,7 @@ test('Siege Mod V: Vina grant, 2-summon 100k/3k + 80% Durable redirect, 3-summon
   assert.equal(h2.allies().filter((a) => a.defId === HYBRID_STEAM_KNIGHT_ID).length, 1, '2 summons merge into 1 Knight');
   assert.equal(sk2.base.maxHp, 100000);
   assert.equal(sk2.base.atk, 3000);
-  assert.equal(sk2.allSkills[4].disabled, false, 'Vina combo enables Charge Forth without 6 Victoria');
+  assert.equal(sk2.allSkills[3].disabled, false, 'Vina combo enables Charge Forth without 6 Victoria');
 
   // Durable T2 redirects 80% of damage on non-Durable Bubble (wait: Bubble IS Durable; test Matterhorn? Wait: non-Durable ally Vina!)
   const vina = h2.unit('chess_char_6_07_a');

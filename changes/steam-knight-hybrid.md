@@ -11,6 +11,10 @@ addon-bond hooks (`bonds/addon/battle.js`), Victoria Mod B (`victoriaMod: 'B'`),
 and Siege Mod V (`uniequip_fishv_siege`) alongside Yuri's vertical slice
 (`steamKnight.js`) for human-board benchmarking.
 
+Removed S1's 5 s self-stun and S4 (`Tactical Leap`), leaving a 4-skill runtime
+(S1 Pressurization, S2 Furious Defense, S3 Unto My Last Breath, S4 Charge Forth)
+while keeping generic `SkillRuntime` Overcharge support in `skills.js`.
+
 Not ready to merge directly: built atop `feature/steam-knight-slice` (#110) and
 contains prototype `[ASSUMED]` values awaiting maintainer sign-off plus unreviewed
 draft EN strings (`en.json`).
