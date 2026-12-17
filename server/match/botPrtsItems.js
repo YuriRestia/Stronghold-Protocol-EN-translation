@@ -1007,11 +1007,8 @@ export function sustainNeedOf(m, ps) {
     return { wantCount: 0, minRound, isInfection };
   }
   const lp = ps.lp ?? 0;
-  const wantCount = (isInfection && m.round >= 5)
-    || (m.round >= 6 && lp <= 20)
-    || (m.round >= 8 && lp <= 22)
-    ? 2
-    : 1;
+  const shopLevel = ps.shop?.level ?? 1;
+  const wantCount = shopLevel >= 5 && m.round >= 8 && (isInfection || lp <= 16) ? 2 : 1;
   return { wantCount, minRound, isInfection };
 }
 
@@ -1049,7 +1046,8 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
   }
 
   const st = prtsState(ps);
-  const spendFloor = isInfection || m.round >= 7 ? Math.max(0, reserve - 4) : reserve;
+  const urgentSustain = ownedBases.size === 0 || (isInfection && (ps.lp ?? 0) <= 18);
+  const spendFloor = urgentSustain ? Math.max(0, reserve - 4) : reserve;
   const handFree = freeSlot(ps.hand) >= 0;
   let bestIdx = -1;
   let bestScore = -Infinity;

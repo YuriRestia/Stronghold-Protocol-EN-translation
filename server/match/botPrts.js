@@ -44,8 +44,8 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
+  canHoldEngineBridges,
   ENGINE_BONDS,
-  isDesignatedEngineSeat,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -267,9 +267,18 @@ function protectZeroTouchSustain(m, ps) {
   const keep = Object.freeze([...new Set([...(plan.keep || []), ...keepIds])]);
   ps._botSelf = { round: m.round, plan: Object.freeze({ ...plan, keep }) };
 
+  const primaryBase = keepIds.length ? gd.baseIdOf(keepIds[0]) : null;
+  const secondaryBasesProtected = new Set();
   const uids = ensureAdvisorUids(m, ps);
   for (const p of ranked) {
-    if (chosenBases.has(gd.baseIdOf(p.id))) uids.add(p.uid);
+    const base = gd.baseIdOf(p.id);
+    if (!chosenBases.has(base)) continue;
+    if (base === primaryBase) {
+      uids.add(p.uid);
+    } else if (!secondaryBasesProtected.has(base)) {
+      secondaryBasesProtected.add(base);
+      uids.add(p.uid);
+    }
   }
   return ranked[0] ?? null;
 }
@@ -279,10 +288,8 @@ function protectZeroTouchSustain(m, ps) {
  * engine seat via `_advisorBought.uids` without adding `plan.keep` deploy bias.
  */
 export function protectPrtsEnginePieces(m, ps, { role = 'anchor' } = {}) {
-  if (!ps?.isBot || ps.autoplay) return 0;
-  if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return 0;
+  if (!canHoldEngineBridges(m, ps, { role, forBuy: false })) return 0;
   const gd = gdOf(m, ps);
-  if (m.round < 7 || m.round >= gd.bossRound || (ps.lp ?? 0) < 12) return 0;
 
   const byBase = new Map();
   for (const p of ps.allChess()) {

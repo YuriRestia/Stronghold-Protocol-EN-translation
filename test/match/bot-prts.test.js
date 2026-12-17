@@ -42,6 +42,7 @@ import {
 } from '../../server/match/botPrtsEconomy.js';
 import {
   buyEngineBridgeUnit,
+  canHoldEngineBridges,
   engineOpportunity,
   isDesignatedEngineSeat,
   isMultiplierUnit,
@@ -1485,20 +1486,24 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
   try {
     h.start();
     const [p0, p1, p2] = h.m.order;
-    h.toPrep(7);
+    h.toPrep(8);
     p0.bandId = 'band_amedic';
     p1.bandId = 'band_mlyss';
     p2.bandId = 'band_justin';
     h.m.order[3].bandId = 'band_sciurus';
-    for (const mate of h.m.order) mate.lp = 25;
+    for (const mate of h.m.order) {
+      mate.lp = 25;
+      mate.shop.level = 5;
+    }
 
-    // 1) Engine builder drafts missing investShip bridge ONLY on designated hyper seat (p1) with >= 2 free hand slots,
-    //    and protectPrtsEnginePieces protects via _advisorBought.uids without planUnitWeight deploy bias.
+    // 1) Engine builder drafts missing investShip bridge ONLY on designated hyper seat (p1) at L5+ R8+ with healthy LP
+    //    and >= 3 free hand slots, and protectPrtsEnginePieces protects via _advisorBought.uids without deploy bias.
     h.m.disabledBonds?.delete?.('investShip');
     h.m.disabledBonds?.delete?.('visiShip');
     h.m.disabledBonds?.delete?.('miraShip');
-    for (const q of [...p1.board.values(), ...p1.hand]) {
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
       if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
     }
     p1.hand.fill(null);
     p1.temp.fill(null);
@@ -1521,9 +1526,11 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
     assert.ok(p1.find(bridgePiece.uid), 'PRTS_SELL_SINGLES must spare protected T2 engine bridge');
 
     // 2) visiShip >= 150 makes T1 shop units 0g -> scoreCycleShopSlot >= 960 and naturalInfiniteSteps turns them into net gold.
-    h.toPrep(8);
-    for (const q of [...p1.board.values(), ...p1.hand]) {
+    h.toPrep(9);
+    p1.shop.level = 5;
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
       if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
     }
     p1.hand.fill(null);
     p1.temp.fill(null);
@@ -1559,7 +1566,7 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
     }
     const needR8 = sustainNeedOf(h.m, p0);
     assert.equal(needR8.isInfection, true);
-    assert.equal(needR8.wantCount, 2, 'm04 R5+ without Touch requests 2 distinct sustain units');
+    assert.equal(needR8.wantCount, 2, 'm04 R8 L5 without Touch requests 2 distinct sustain units');
 
     for (const q of [...p0.board.values(), ...p0.hand]) {
       if (q?.kind === 'chess') p0.sell(q.uid);
@@ -1744,6 +1751,150 @@ test('Stage 11 pre-stages Focus Bond Emblem & Damazti Isomorph onto off-faction 
       assert.equal(p0.bonds[focusBond]?.active, true,
         'Damazti-bridged DIY swaps onto board while keeping active core bond intact');
     }
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and caps secondary zero-Touch sustain bloat', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10007,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    lobbyRules: { stage: 'act1autochess_m04' },
+  });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+    p0.bandId = 'band_amedic';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_justin';
+    p3.bandId = 'band_sciurus';
+    h.m.disabledBonds?.delete?.('investShip');
+    h.m.disabledBonds?.delete?.('visiShip');
+    h.m.disabledBonds?.delete?.('miraShip');
+
+    h.toPrep(5);
+    p0.bandId = 'band_amiya';
+    p0.shop.level = 3;
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 1, 'm04 R5 L3 requests only 1 sustain slot');
+    p0.bandId = 'band_amedic';
+
+    // 1) Engine bridge gate: rejected at R7, rejected at R8 L4, rejected at lp=17 (10007 scenario), and rejected if lobby bleeds.
+    h.toPrep(7);
+    for (const mate of h.m.order) {
+      mate.lp = 25;
+      mate.shop.level = 5;
+    }
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
+      'must block engine bridge hoarding on R7');
+
+    h.toPrep(8);
+    for (const mate of h.m.order) mate.lp = 25;
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.funds = 25;
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_2_19_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    p1.shop.level = 4;
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
+      'must block engine bridge hoarding while shop level < 5');
+    assert.equal(protectPrtsEnginePieces(h.m, p1, { role: 'hyper' }), 0);
+
+    p1.shop.level = 5;
+    p1.lp = 17;
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
+      '1-Touch fragile hyper seat (lp=17) must not buy engine bridges');
+    assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), false);
+
+    p1.lp = 18;
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: false }), true,
+      '1-Touch protect allows minor LP hysteresis (18) while buy still requires >= 20');
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false);
+
+    p1.lp = 25;
+    p0.lp = 5;
+    p2.lp = 5;
+    p3.lp = 10; // avg team LP = 11.25 < 14
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
+      'must block engine hoarding when average team LP is bleeding');
+
+    p0.lp = 0;
+    p0.alive = false;
+    p2.lp = 0;
+    p2.alive = false; // only 2 alive
+    p3.lp = 25;
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
+      'must block engine hoarding when fewer than 3 seats are alive');
+
+    p0.alive = true;
+    p2.alive = true;
+    for (const mate of h.m.order) mate.lp = 25;
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), true);
+
+    // Zero-Touch seat requires higher LP (22 buy / 20 protect).
+    p0.bandId = 'band_amiya';
+    p1.lp = 20;
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
+      '0-Touch hyper seat at lp=20 must skip buying engine bridges');
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: false }), true,
+      '0-Touch protect holds existing bridges down to lp=20');
+    p1.lp = 22;
+    assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), true,
+      '0-Touch healthy L5+ R8+ hyper seat (lp=22) drafts investShip bridge');
+
+    // 2) Zero-Touch sustainNeedOf gates 2nd healer to R8+ L5+ (even on m04) and protectZeroTouchSustain caps #2 base pairs.
+    p0.shop.level = 4;
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 1, 'm04 R8 L4 keeps wantCount=1 until L5');
+    p0.shop.level = 5;
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 2, 'm04 R8 L5 enables wantCount=2');
+
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+      else if (q?.kind === 'item') p0.destroy(q.uid);
+    }
+    p0.hand.fill(null);
+    p0.temp.fill(null);
+    const primA = give(h.m, p0, 'chess_char_4_21_a', 'hand');
+    const primB = give(h.m, p0, 'chess_char_4_21_a', 'hand');
+    const secA = give(h.m, p0, 'chess_char_2_06_a', 'hand');
+    const secB = give(h.m, p0, 'chess_char_2_06_a', 'hand');
+    assert.ok(primA && primB && secA && secB);
+    p0._botSelf = null;
+    p0._advisorBought = null;
+    PRTS_ENGINE.at.sellJunk({ match: h.m, player: p0, args: [], next: () => {} });
+    assert.equal(p0._advisorBought?.uids?.has(primA.uid), true);
+    assert.equal(p0._advisorBought?.uids?.has(primB.uid), true, 'primary sustain duplicate pair stays locked in uids');
+    const secLockedCount = [secA, secB].filter((p) => p0._advisorBought?.uids?.has(p.uid)).length;
+    assert.equal(secLockedCount, 1, 'secondary sustain base locks at most 1 copy in _advisorBought.uids');
+
+    // Non-infection stage: 2nd sustain slot activates only at L5 R8+ when lp <= 16 (restore stage tiles before checkInvariants).
+    const origStage = h.m.stage;
+    h.m.stage = { ...(origStage || {}), stageId: 'act1autochess_m01', tiles: {} };
+    p0.lp = 20;
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 1, 'non-infection R8 L5 at lp=20 wants 1 sustain');
+    p0.lp = 16;
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 2, 'non-infection R8 L5 at lp<=16 unlocks 2nd sustain');
+    h.m.stage = origStage;
+
+    // When shop.level < 5 on m04 R8 (wantCount === 1), secondary sustain is not locked at all (primary stays protected).
+    p0.shop.level = 4;
+    p0._botSelf = null;
+    p0._advisorBought = null;
+    PRTS_ENGINE.at.sellJunk({ match: h.m, player: p0, args: [], next: () => {} });
+    assert.equal(planProtected(h.m, p0, primA), true);
+    assert.equal(planProtected(h.m, p0, primB), true, 'primary sustain pair remains protected on L4');
+    assert.equal(planProtected(h.m, p0, secA), false, 'L4 board drops secondary sustain lock when wantCount drops to 1');
+    assert.equal(planProtected(h.m, p0, secB), false);
 
     checkInvariants(h.m);
   } finally {

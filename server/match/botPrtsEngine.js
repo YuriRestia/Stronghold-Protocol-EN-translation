@@ -5,7 +5,7 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
-import { gdOf, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
+import { gdOf, hasTeamMedic, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
 
 export const ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
 
@@ -259,14 +259,34 @@ export const CYCLE_SHOP_BASES = Object.freeze(new Set([
 ]));
 
 /**
+ * True when a hyper engine seat is mature (`L5+`, R8+) and both seat and co-op lobby LP are healthy
+ * enough to invest bench slots/gold in Investor / Foresight / Marvel bridge assembly without breaking Unite.
+ */
+export function canHoldEngineBridges(m, ps, { role = 'anchor', forBuy = false } = {}) {
+  if (!ps?.isBot || ps.autoplay) return false;
+  if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return false;
+  const gd = gdOf(m, ps);
+  if (m.round < 8 || m.round >= gd.bossRound) return false;
+  if ((ps.shop?.level ?? 1) < 5) return false;
+  const touch = hasTeamMedic(m, gd);
+  const minLp = forBuy ? (touch ? 20 : 22) : (touch ? 18 : 20);
+  if ((ps.lp ?? 0) < minLp) return false;
+  if (!m.isSolo) {
+    const alive = (m.order || []).filter((mate) => mate?.alive);
+    if (alive.length < 3) return false;
+    const avgLp = alive.reduce((sum, mate) => sum + (mate.lp ?? 0), 0) / alive.length;
+    if (avgLp < (forBuy ? 14 : 12)) return false;
+  }
+  return true;
+}
+
+/**
  * Buy 1 missing unbanned Investor / Foresight / Marvel bridge (or Mountain toward 100 investShip)
  * on the designated hyper engine seat while keeping at least 1 free hand slot afterwards.
  */
 export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}) {
-  if (!ps?.isBot || ps.autoplay) return false;
-  if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return false;
+  if (!canHoldEngineBridges(m, ps, { role, forBuy: true })) return false;
   const gd = gdOf(m, ps);
-  if (m.round < 7 || m.round >= gd.bossRound || (ps.lp ?? 0) < 14) return false;
   if (countFree(ps.hand) < 3) return false;
 
   const opp = engineOpportunity(m, ps);
@@ -304,11 +324,15 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
     if (!slot || slot.sold || slot.kind !== 'chess') return;
     const base = gd.baseIdOf(slot.id);
     if (ownedBases.has(base)) return;
-    const price = ps.priceOf(slot);
-    if (price > ps.funds - reserve) return;
     const rec = gd.chess(slot.id);
     if (!rec) return;
     const bonds = rec.bonds || [];
+    const price = ps.priceOf(slot);
+    const invTh = gd.bond('investShip')?.thresholds?.[0] ?? 3;
+    const completesInvest = needInvest && (ownedByBond.get('investShip') || 0) >= invTh - 1
+      && bonds.includes('investShip');
+    const extraBuffer = price <= 1 || completesInvest ? 0 : 2;
+    if (price > ps.funds - reserve - extraBuffer) return;
 
     let score = 0;
     let hits = 0;
