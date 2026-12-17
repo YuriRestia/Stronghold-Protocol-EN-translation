@@ -30,8 +30,9 @@ import {
   naturalInfiniteSteps,
   neededHandEngineBonds,
 } from '../../server/match/botPrtsEngine.js';
+import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
-import { prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
+import { optimizeLisaGainTrigger, prtsFinishLayout, prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
 import {
   encodeLivePrtsFeatures,
   evalPrtsNnue,
@@ -578,6 +579,96 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
     }
     if (benchBoardDeckPiece) {
       assert.ok(ps.find(benchBoardDeckPiece.uid), 'R15 sellBench: true must preserve BOARD_AND_DECK bench units');
+    }
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('prts Stage 5D-1 adapts Seat 3 band (sciurus/lisa), swaps highest SERVER_GAIN onto band_lisa slot, and sells active cycle leftovers', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 52, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+    for (const p of h.m.order) {
+      p.bandId = null;
+      if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
+    }
+    h.m.disabledBonds = [];
+    p0.bandId = 'band_sarkazb';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_amedic';
+    if (h.m.draft?.picks) {
+      h.m.draft.picks[p0.playerId] = p0.bandId;
+      h.m.draft.picks[p1.playerId] = p1.bandId;
+      h.m.draft.picks[p2.playerId] = p2.bandId;
+    }
+    assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
+    h.m.disabledBonds = ['kjeragShip'];
+    assert.equal(pickPrtsBand(h.m, p3), 'band_lisa');
+
+    h.m.disabledBonds = [];
+    h.toPrep(6);
+    p3.bandId = 'band_lisa';
+    for (const p of [...p3.board.values(), ...p3.hand]) {
+      if (p) p3.sell(p.uid);
+    }
+
+    // Place a high-gain SERVER_GAIN ranged op on the left and a lower-gain SERVER_GAIN ranged op on the right.
+    const lowGainRanged = 'chess_char_1_07_a'; // Provence (ranged, free refresh SERVER_GAIN only)
+    const highGainRanged = 'chess_char_4_10_a'; // Breeze/Aroma? Check two same-class SERVER_GAIN units dynamically
+    const gainRangedIds = [...h.m.pool.entries.keys()].filter((id) => {
+      const c = h.m.gd.chess(id);
+      if (!c || h.m.gd.isGolden(id) || c.attackKind === 'heal' || (c.stats?.blockCnt ?? 1) > 1) return false;
+      const cls = placeClass(p3, c);
+      return (cls === 'ranged' || cls === 'all')
+        && (c.garrisonIds || []).some((gid) => h.m.gd.garrison(gid)?.eventType === 'SERVER_GAIN');
+    });
+    const tiles = legalTiles(p3.deployMap(), 'ranged')
+      .map(([r, c]) => ({ k: tileKey(r, c), pos: [r, c] }))
+      .sort((a, b) => (b.pos[1] - a.pos[1]) || (a.pos[0] - b.pos[0]));
+    assert.ok(tiles.length >= 2);
+    const rightTile = tiles[0];
+    const leftTile = tiles[tiles.length - 1];
+    assert.notEqual(rightTile.k, leftTile.k);
+
+    const lowOp = give(h.m, p3, lowGainRanged, 'board', rightTile.pos);
+    const highId = gainRangedIds.find((id) => id !== lowGainRanged && (h.m.gd.chess(id)?.garrisonIds || [])
+      .some((gid) => h.m.gd.garrison(gid)?.effectKey === 'SERVER_ADD_BOND_CHESS_ALL'))
+      || gainRangedIds.find((id) => id !== lowGainRanged)
+      || highGainRanged;
+    const highOp = give(h.m, p3, highId, 'board', leftTile.pos);
+    assert.ok(lowOp && highOp);
+
+    // Ensure highOp strictly outscores lowOp by activating its core bond if needed.
+    const highBond = (h.m.gd.chess(highId)?.bonds || []).find((b) => h.m.gd.bond(b)?.isCore);
+    if (highBond) {
+      p3.bondCountBonus[highBond] = (p3.bondCountBonus[highBond] || 0) + 4;
+      p3.recompute();
+    }
+    prtsFinishLayout(h.m, p3);
+    assert.equal(p3.board.get(rightTile.k)?.uid, highOp.uid, 'band_lisa optimizer must swap higher SERVER_GAIN unit onto trigger tile');
+    assert.equal(optimizeLisaGainTrigger(h.m, p3), false, 'second pass should be a no-op once already optimal');
+
+    // Verify naturalInfiniteSteps sells back cycle leftovers when investShip is already active.
+    h.toPrep(8);
+    const ps = h.m.order[0];
+    const invHolders = [...h.m.pool.entries.keys()]
+      .filter((id) => (h.m.gd.chess(id)?.bonds || []).includes('investShip') && h.m.gd.tierOf(id) <= 4);
+    for (const id of invHolders.slice(0, 3)) {
+      const t = legalTileFor(h.m, ps, id);
+      if (t && ps.deployCount < ps.deployCap) give(h.m, ps, id, 'board', t);
+    }
+    ps.recompute();
+    if (ps.bonds.investShip?.active && ps.hand.some((x) => x == null)) {
+      const countBefore = ps.allChess().length;
+      ps.shop.freeRefreshes = 0;
+      ps.shop.slots.fill(null);
+      ps.shop.slots[0] = { id: 'chess_char_3_03_a', kind: 'chess', basePrice: 3, sold: false };
+      ps.funds = 8;
+      runGen(naturalInfiniteSteps(h.m, ps, { maxActions: 10, reserve: 0, profitOnly: true }));
+      assert.equal(ps.allChess().length, countBefore, 'active investShip cycle leftover must be sold back, not left clogging bench');
     }
     checkInvariants(h.m);
   } finally {

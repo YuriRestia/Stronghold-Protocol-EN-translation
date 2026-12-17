@@ -209,9 +209,8 @@ export const PRTS_ENGINE = defineTactic({
         useImmediateConsumables(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: 120,
+            maxActions: 160,
             reserve,
-            profitOnly: true,
           });
         }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;

@@ -326,37 +326,43 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
   return out;
 }
 
+function lisaGainScore(m, ps, piece) {
+  const gd = gdOf(m, ps);
+  const rec = gd.chess(piece?.id);
+  if (!rec) return 0;
+  const focus = prtsState(ps).focus ?? null;
+  let total = 0;
+  for (const [bondId, count] of acquireLayers(m, ps, rec)) {
+    const weight = bondId === focus || ps.bonds?.[bondId]?.active ? 2 : 1;
+    total += count * weight;
+  }
+  for (const gid of rec.garrisonIds || []) {
+    const g = gd.garrison(gid);
+    if (!g || g.eventType !== 'SERVER_GAIN') continue;
+    if (g.effectKey === 'SERVER_POOL_CHAR') total += 18;
+    else if (g.effectKey === 'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER'
+      || g.effectKey === 'SERVER_ADD_BOND_CHESS_ALL') total += 12;
+    else if (g.effectKey === 'SERVER_GAIN_EQUIP') {
+      const eid = g.bbStr?.chess;
+      total += gd.item(eid)?.canGiveBond ? 15 : /^chess_item_1_03_e_/.test(String(eid || '')) ? 10 : 8;
+    } else if (g.effectKey === 'SERVER_ONCE_GOLD') {
+      total += Math.max(1, Number(g.bb?.count) || 1) * 3;
+    } else if (g.effectKey === 'SERVER_GAIN_FREE_REFRESH_COUNT') {
+      total += Math.max(1, Number(g.bb?.count) || 1) * 4;
+    }
+  }
+  return total;
+}
+
 function buildLisaBottomRightPlan(m, ps, chosen) {
   const gd = gdOf(m, ps);
   const effect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   if (effect !== 'band_lisa') return null;
 
-  const focus = prtsState(ps).focus ?? null;
   let bestPiece = null;
   let bestGain = 0;
-
   for (const piece of chosen) {
-    const rec = gd.chess(piece.id);
-    if (!rec) continue;
-    let total = 0;
-    for (const [bondId, count] of acquireLayers(m, ps, rec)) {
-      const weight = bondId === focus || ps.bonds?.[bondId]?.active ? 2 : 1;
-      total += count * weight;
-    }
-    for (const gid of rec.garrisonIds || []) {
-      const g = gd.garrison(gid);
-      if (!g || g.eventType !== 'SERVER_GAIN') continue;
-      if (g.effectKey === 'SERVER_POOL_CHAR') total += 18;
-      else if (g.effectKey === 'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER') total += 12;
-      else if (g.effectKey === 'SERVER_GAIN_EQUIP') {
-        const eid = g.bbStr?.chess;
-        total += gd.item(eid)?.canGiveBond ? 15 : /^chess_item_1_03_e_/.test(String(eid || '')) ? 10 : 8;
-      } else if (g.effectKey === 'SERVER_ONCE_GOLD') {
-        total += Math.max(1, Number(g.bb?.count) || 1) * 3;
-      } else if (g.effectKey === 'SERVER_GAIN_FREE_REFRESH_COUNT') {
-        total += Math.max(1, Number(g.bb?.count) || 1) * 4;
-      }
-    }
+    const total = lisaGainScore(m, ps, piece);
     if (total > bestGain) {
       bestGain = total;
       bestPiece = piece;
@@ -371,7 +377,7 @@ function buildLisaBottomRightPlan(m, ps, chosen) {
   let bestOrder = -Infinity;
 
   for (const [r, c] of legalTiles(map, cls)) {
-    const order = c * 100 + r;
+    const order = c * 100 - r;
     if (order > bestOrder) {
       bestOrder = order;
       bestTile = tileKey(r, c);
@@ -380,6 +386,54 @@ function buildLisaBottomRightPlan(m, ps, chosen) {
   if (!bestTile) return null;
 
   return { piece: bestPiece, key: bestTile };
+}
+
+/**
+ * Role-safe post-rehearsal swap for band_lisa: ensures the deployed SERVER_GAIN operator
+ * on the official trigger slot ((b.col - a.col) || (a.row - b.row), server/sim/content/bands/meta.js)
+ * is the board's highest-value <On Gain> unit without breaking blockers, healers, or anti-air coverage.
+ */
+export function optimizeLisaGainTrigger(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return false;
+  const gd = gdOf(m, ps);
+  if (m.round >= gd.bossRound) return false;
+  const effect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
+  if (effect !== 'band_lisa') return false;
+
+  const cands = [];
+  for (const [key, piece] of ps.board.entries()) {
+    if (!piece || piece.kind !== 'chess') continue;
+    const rec = gd.chess(piece.id);
+    const hasGain = (rec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'SERVER_GAIN');
+    if (!hasGain) continue;
+    const [r, c] = parseKey(key);
+    cands.push({ key, r, c, piece, rec, score: lisaGainScore(m, ps, piece) });
+  }
+  if (cands.length < 2) return false;
+
+  cands.sort((a, b) => (b.c - a.c) || (a.r - b.r));
+  const winner = cands[0];
+  let best = winner;
+  for (const cand of cands.slice(1)) {
+    if (cand.score > best.score) best = cand;
+  }
+  if (best === winner || best.score <= winner.score + 2) return false;
+  if (isBlockerRec(best.rec) !== isBlockerRec(winner.rec)) return false;
+  if (isHealerRec(best.rec) !== isHealerRec(winner.rec)) return false;
+  if ((fieldModel(m, ps).flyTotal || 0) > 0 && hitsFlyRec(best.rec) !== hitsFlyRec(winner.rec)) return false;
+
+  const map = ps.deployMap();
+  const bestLegal = new Set(legalTiles(map, placeClass(ps, best.rec)).map(([r, c]) => tileKey(r, c)));
+  const winLegal = new Set(legalTiles(map, placeClass(ps, winner.rec)).map(([r, c]) => tileKey(r, c)));
+  if (!bestLegal.has(winner.key) || !winLegal.has(best.key)) return false;
+
+  const winDir = winner.piece.dir || 'RIGHT';
+  const bestDir = best.piece.dir || 'RIGHT';
+  if (tryAction(() => ps.move(best.piece.uid, { area: 'board', row: winner.r, col: winner.c }, winDir))) {
+    tryAction(() => ps.move(winner.piece.uid, { area: 'board', row: best.r, col: best.c }, bestDir));
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -860,5 +914,7 @@ export function prtsFinishLayout(m, ps) {
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
     prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
+    return;
   }
+  optimizeLisaGainTrigger(m, ps);
 }
