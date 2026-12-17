@@ -2200,14 +2200,17 @@ test('Stage 14A-2 native buy loop buys R10 deployed pairs and R8 combat gear abo
     const carry = carryId ? give(h.m, p0, carryId, 'board', legalTileFor(h.m, p0, carryId)) : null;
     const combatGearId = Object.keys(DATA.items).find((id) => {
       const r = h.m.gd.item(id);
-      return r && (r.tier || 1) >= 2 && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
+      return r && (r.tier || 1) >= 2 && (r.tier || 1) <= 4 && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
     });
     assert.ok(carry && combatGearId);
     p0.funds = 40;
     p0.shop.slots.fill(null);
     p0.shop.slots[0] = { id: combatGearId, kind: 'item', basePrice: h.m.gd.item(combatGearId)?.price || 2, frozen: false, sold: false };
-    const pickedGear = findBestPrtsShopItem(h.m, p0);
-    assert.ok(pickedGear && pickedGear.slotIdx === 0, 'findBestPrtsShopItem must allow T2+ combat gear on R6-R13 above reserve');
+    assert.equal(findBestPrtsShopItem(h.m, p0), null,
+      'findBestPrtsShopItem should skip loose non-merging T2-T4 combat gear during active rolling');
+    const pickedGear = findBestPrtsShopItem(h.m, p0, { allowLooseCombatGear: true });
+    assert.ok(pickedGear && pickedGear.slotIdx === 0,
+      'findBestPrtsShopItem must allow T2+ combat gear on R6-R13 spend-down above reserve');
 
     // 2) R10 deployed T2 non-focus pair is bought under boardFull by prtsBuyLoopSteps.
     h.toPrep(10);
@@ -2297,6 +2300,115 @@ test('Stage 14A-3 simulateBranchCombat reports real leaks and planPrtsPrep evalu
     assert.equal(h.m.rngShop.state(), shopBefore, 'planPrtsPrep 2-round lookahead must not mutate live rngShop');
     assert.equal(h.m.uidSeq, uidBefore, 'planPrtsPrep 2-round lookahead must not mutate live uidSeq');
     assert.equal(p0.funds, fundsBefore, 'planPrtsPrep 2-round lookahead must not mutate live funds');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14A-4 merge-first loop keeps bench pairs, R+1 combat sim runs cleanly, and boss_2 decoy stays ground-only', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: false,
+    seed: 10035,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    const p0 = h.m.order[0];
+
+    // 1) R8 fake:false planPrtsPrep returns finite r2Leaks from real Round r+1 combat without mutating live state.
+    h.toPrep(8);
+    const roundBefore = h.m.round;
+    const shopBefore = h.m.rngShop.state();
+    const uidBefore = h.m.uidSeq;
+    const fundsBefore = p0.funds;
+    const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
+    assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1);
+    const baseScore = planned.scores.find((s) => s.id === 'legacy-safe');
+    assert.ok(baseScore && Number.isInteger(baseScore.r2Leaks) && baseScore.r2Leaks >= 0,
+      'planPrtsPrep must return finite non-negative r2Leaks from Round r+1 combat simulation');
+    assert.equal(h.m.round, roundBefore);
+    assert.equal(h.m.rngShop.state(), shopBefore);
+    assert.equal(h.m.uidSeq, uidBefore);
+    assert.equal(p0.funds, fundsBefore);
+
+    // 2) prtsBuyLoopSteps buys an affordable shop merge ahead of loose T2-T4 gear and keeps an off-board T2 bench pair at R10.
+    h.toPrep(10);
+    p0.lp = 25;
+    p0.shop.level = 5;
+    const focus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
+      && !h.m.disabledBonds?.has?.(b) && !h.m.gd.modeInactiveBonds?.has?.(b)) || 'victoriaShip';
+    p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { ...(p0.botStrategyState?.prts || {}), focus } };
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (!q) continue;
+      if (q.kind === 'item') p0.destroy(q.uid);
+      else if (q.kind === 'chess') p0.sell(q.uid);
+    }
+
+    const fillerIds = [...h.m.pool.entries.keys()].filter((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && (c.tier || 1) >= 2;
+    });
+    const benchPairId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && (c.tier || 1) === 2 && !(c.bonds || []).includes(focus);
+    });
+    const mergePairId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && (c.tier || 1) === 2 && id !== benchPairId;
+    });
+    const looseGearId = Object.keys(DATA.items).find((id) => {
+      const r = h.m.gd.item(id);
+      return r && (r.tier || 1) >= 2 && (r.tier || 1) <= 4 && r.itemType === 'EQUIP' && !r.canGiveBond && !r.giveBondId && !!faItemMods(r);
+    });
+    assert.ok(fillerIds.length >= p0.deployCap && benchPairId && mergePairId && looseGearId);
+
+    for (let i = 0; p0.deployCount < p0.deployCap && i < fillerIds.length; i++) {
+      if (fillerIds[i] === benchPairId || fillerIds[i] === mergePairId) continue;
+      const tile = legalTileFor(h.m, p0, fillerIds[i]);
+      if (tile) give(h.m, p0, fillerIds[i], 'board', tile);
+    }
+    give(h.m, p0, benchPairId, 'hand');
+    give(h.m, p0, mergePairId, 'hand');
+    give(h.m, p0, mergePairId, 'hand');
+    assert.ok(p0.allChess().length >= p0.deployCap);
+
+    p0.funds = 4;
+    p0.shop.frozen = true;
+    p0.shop.freeRefreshes = 0;
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: looseGearId, kind: 'item', basePrice: 2, frozen: false, sold: false };
+    p0.shop.slots[1] = { id: mergePairId, kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    p0.shop.slots[2] = { id: benchPairId, kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0 }));
+    assert.ok(p0.allChess().some((p) => h.m.gd.baseIdOf(p.id) === h.m.gd.baseIdOf(mergePairId) && h.m.gd.isGolden(p.id)),
+      'prtsBuyLoopSteps must prioritize completing affordable chess merge over loose gear');
+    assert.ok(p0.countCopies(h.m.gd.baseIdOf(benchPairId)) >= 2,
+      'prtsBuyLoopSteps must buy 2nd copy of R10 T2 bench pair when hand has room');
+
+    // 3) buildGunBossDecoyPlanSteps chooses a ground-placeable decoy on a ground tile (never a ranged-only operator).
+    const rangedId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && placeClass(p0, c) === 'ranged' && (c.tier || 1) >= 4;
+    });
+    const meleeId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && placeClass(p0, c) === 'melee';
+    });
+    assert.ok(rangedId && meleeId);
+    const rangedUnit = { uid: 9001, kind: 'chess', id: rangedId, items: [{ id: looseGearId }, { id: looseGearId }] };
+    const meleeUnit = { uid: 9002, kind: 'chess', id: meleeId, items: [] };
+    const decoyPlan = runGen(buildGunBossDecoyPlanSteps(h.m, p0, [rangedUnit, meleeUnit], LAYOUT_PARAMS));
+    assert.ok(decoyPlan && decoyPlan.has(meleeUnit.uid) && decoyPlan.has(rangedUnit.uid));
+    const meleeKey = decoyPlan.get(meleeUnit.uid);
+    const [mr, mc] = parseKey(meleeKey);
+    const tileKind = p0.deployMap().get(`${mr},${mc}`);
+    assert.ok(tileKind === 'melee' || tileKind === 'all',
+      `boss_2 decoy must be placed on a ground-capable tile (got ${tileKind} at ${meleeKey})`);
 
     checkInvariants(h.m);
   } finally {

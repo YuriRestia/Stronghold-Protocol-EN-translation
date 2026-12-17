@@ -666,7 +666,8 @@ function prtsBuyScore(m, ps, id, ctx) {
   if (!rec.isGolden && ownedCopies > 0) {
     const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
     const onBoardBase = [...ps.board.values()].some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === base);
-    const keepMerge = inFocus || isDiy || econ.recurringEngine > 0 || (rec.tier || 1) >= minPairTier || onBoardBase;
+    const benchPairRoom = ctx.pairs < 5 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3;
+    const keepMerge = inFocus || isDiy || econ.recurringEngine > 0 || (rec.tier || 1) >= minPairTier || onBoardBase || benchPairRoom;
     if (ownedCopies + 1 >= need) s += keepMerge ? 98 : 55;
     else {
       s += isDiy ? 28
@@ -1274,6 +1275,31 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
       }
     }
 
+    // 0. Complete affordable shop merges before cycling or buying non-merging shop items.
+    if (freeSlot(ps.hand) >= 0) {
+      let bestMergeSlot = -1;
+      let bestMergeScore = -Infinity;
+      let bestMergePrice = Infinity;
+      ps.shop.slots.forEach((slot, idx) => {
+        if (!slot || slot.sold || slot.kind !== 'chess') return;
+        const price = ps.priceOf(slot);
+        if (price > ps.funds || !ps.completesChessMerge(slot.id)) return;
+        const sc = prtsBuyScore(m, ps, slot.id, ctx) - price;
+        if (sc > bestMergeScore + 1e-9 || (bestMergeSlot >= 0 && Math.abs(sc - bestMergeScore) <= 1e-9 && price < bestMergePrice)) {
+          bestMergeScore = sc;
+          bestMergeSlot = idx;
+          bestMergePrice = price;
+        }
+      });
+      if (bestMergeSlot >= 0 && tryAction(() => ps.buy(bestMergeSlot))) {
+        memo = null;
+        yield;
+        prtsTakeOffers(m, ps);
+        useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+        continue;
+      }
+    }
+
     // 1. Instant morph / zero-cost / Investor+Dusk stack cycling during full buy pass.
     if (!fillOnly) {
       const cycleIdx = findCycleCandidate(m, ps, ctx);
@@ -1390,7 +1416,8 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
           const keepPair = inFocus || wantOffDiy || (rec.tier || 1) >= minPairTier
             || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 6)
             || (m.round < gd.bossRound && econ.recurringEngine > 0)
-            || (inSecond && ctx.pairs < 5);
+            || (inSecond && ctx.pairs < 5)
+            || (ctx.pairs < 5 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3);
           if (rec.isGolden || !keepPair) return;
         }
       }
@@ -1473,7 +1500,7 @@ export function prtsSpendDown(m, ps) {
     useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
     const ctx = buildContext(m, ps, cachedModel);
 
-    if (buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) })) continue;
+    if (buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps), allowLooseCombatGear: true })) continue;
 
     if (freeSlot(ps.hand) >= 0) {
       const cycleIdx = findCycleCandidate(m, ps, ctx);

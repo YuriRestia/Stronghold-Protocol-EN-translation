@@ -374,7 +374,7 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
  * Doctor's Projection, T4+ Mimicry, stack/coin consumables, or boss combat gear).
  * Returns { slotIdx, priority } or null.
  */
-export function findBestPrtsShopItem(m, ps) {
+export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {}) {
   if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return null;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -441,16 +441,21 @@ export function findBestPrtsShopItem(m, ps) {
           && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
       });
       if (carriers.length && ps.funds - price >= bankReserve) priority = 62 + (rec.tier || 1);
-    } else if (m.round >= 6 && m.round < gd.bossRound && faItemMods(rec)
-      && ((rec.tier || 1) >= 2 || ps.completesItemMerge?.(slot.id))) {
+    } else if (m.round >= 6 && m.round < gd.bossRound && faItemMods(rec)) {
       const carriers = [...ps.board.values()].filter((p) => {
         if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
         const c = gd.chess(p.id);
         return c && !isHealerRec(c) && c.attackKind !== 'none'
           && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
       });
-      if (carriers.length && ps.funds - price >= Math.max(bankReserve, 4)) {
-        priority = 54 + (rec.tier || 1);
+      if (carriers.length) {
+        if (ps.completesItemMerge?.(slot.id) && ps.funds - price >= Math.max(bankReserve, 2)) {
+          priority = 60 + (rec.tier || 1);
+        } else if ((rec.tier || 1) >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
+          priority = 56 + (rec.tier || 1);
+        } else if (allowLooseCombatGear && (rec.tier || 1) >= 2 && ps.funds - price >= Math.max(bankReserve, 4)) {
+          priority = 54 + (rec.tier || 1);
+        }
       }
     } else if (ps.completesItemMerge?.(slot.id) && ((rec.tier || 1) >= 4 || (m.round >= gd.bossRound && !!faItemMods(rec)))
       && ps.funds - price >= bankReserve) {
@@ -467,8 +472,8 @@ export function findBestPrtsShopItem(m, ps) {
   return bestSlot >= 0 ? { slotIdx: bestSlot, priority: bestPriority } : null;
 }
 
-export function buyBestPrtsShopItem(m, ps, { takeOffers = null } = {}) {
-  const best = findBestPrtsShopItem(m, ps);
+export function buyBestPrtsShopItem(m, ps, { takeOffers = null, allowLooseCombatGear = false } = {}) {
+  const best = findBestPrtsShopItem(m, ps, { allowLooseCombatGear });
   if (!best) return false;
   if (!tryAction(() => ps.buy(best.slotIdx))) return false;
   useImmediateConsumables(m, ps, { takeOffers });

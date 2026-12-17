@@ -801,13 +801,13 @@ function isGunBossRound(m) {
  * highest-DEF unit on the field: isolates the highest-DEF decoy on an extreme top/bottom
  * edge tile while spreading DPS carries to other rows off the charge line.
  */
-export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_PARAMS) {
+export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_PARAMS, { edgeMode = 'far' } = {}) {
   const gd = gdOf(m, ps);
   if (!Array.isArray(chosen) || chosen.length < 2) return null;
   const map = ps.deployMap();
 
   const rankedDecoys = chosen
-    .filter((p) => p?.kind === 'chess' && gd.chess(p.id))
+    .filter((p) => p?.kind === 'chess' && gd.chess(p.id) && placeClass(ps, gd.chess(p.id)) !== 'ranged')
     .slice()
     .sort((a, b) => {
       const ra = gd.chess(a.id);
@@ -822,11 +822,17 @@ export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_P
   if (!decoy) return null;
 
   const decoyRec = gd.chess(decoy.id);
-  const decoyTiles = legalTiles(map, placeClass(ps, decoyRec));
+  const meleeTiles = legalTiles(map, 'melee');
+  const decoyTiles = meleeTiles.length ? meleeTiles : legalTiles(map, placeClass(ps, decoyRec));
   if (!decoyTiles.length) return null;
 
   const midRow = (FIELD.r0 + FIELD.r1) / 2;
   decoyTiles.sort((a, b) => {
+    if (edgeMode === 'patrol') {
+      const pa = a[1] * 15 - Math.abs(a[0] - midRow) * 10;
+      const pb = b[1] * 15 - Math.abs(b[0] - midRow) * 10;
+      return pb - pa || a[0] - b[0] || b[1] - a[1];
+    }
     const aEdge = a[0] === FIELD.r0 || a[0] === FIELD.r1 ? 100 : 0;
     const bEdge = b[0] === FIELD.r0 || b[0] === FIELD.r1 ? 100 : 0;
     const sa = aEdge + Math.abs(a[0] - midRow) * 20 + a[1] * 3;
@@ -1054,6 +1060,10 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const basePlan = yield* planLayoutSteps(m, ps, chosen, bodyParams);
   if (basePlan) addPlan(basePlan);
 
+  let rehChosen = chosen.slice();
+  const known = new Set(rehChosen.map((p) => p.uid));
+  const ownLineup = new Set(chosen.map((p) => p.uid));
+
   if (final && plans.length) {
     if (noTouch && hasChosenSustain) {
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
@@ -1064,7 +1074,92 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     }
 
     if (isGunBossRound(m)) {
-      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams));
+      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far' }));
+      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'patrol' }));
+    }
+
+    if (noTouch && !hasChosenSustain) {
+      const healerAlt = buildHealerSwapLineup(m, ps, chosen, fieldModel(m, ps, true));
+      if (healerAlt) {
+        const altLineup = new Set(healerAlt.set.map((p) => p.uid));
+        const altMain = yield* planLayoutSteps(m, ps, healerAlt.set, bodyParams);
+        if (altMain) {
+          altMain.lineup = altLineup;
+          altMain.swaps = healerAlt.swaps;
+          addPlan(altMain);
+        }
+        const altHeal = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
+          ...bodyParams,
+          hold: 6,
+          healHold: 3.5,
+        });
+        if (altHeal) {
+          altHeal.lineup = altLineup;
+          altHeal.swaps = healerAlt.swaps;
+          addPlan(altHeal);
+        }
+        for (const q of healerAlt.ins) {
+          if (!known.has(q.uid)) {
+            known.add(q.uid);
+            rehChosen.push(q);
+          }
+        }
+      }
+    }
+
+    const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
+    for (const alt of dpsAlts) {
+      const altLineup = new Set(alt.set.map((p) => p.uid));
+      const altMain = yield* planLayoutSteps(m, ps, alt.set, bodyParams);
+      if (altMain) {
+        altMain.lineup = altLineup;
+        altMain.swaps = alt.swaps;
+        addPlan(altMain);
+      }
+      if (isGunBossRound(m)) {
+        const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams, { edgeMode: 'far' });
+        if (altDecoy) {
+          altDecoy.lineup = altLineup;
+          altDecoy.swaps = alt.swaps;
+          addPlan(altDecoy);
+        }
+      }
+      const altChain = yield* buildPrtsLeaderChainSteps(m, ps, alt.set);
+      if (altChain) {
+        altChain.lineup = altLineup;
+        altChain.swaps = alt.swaps;
+        addPlan(altChain);
+      }
+      if (m.bossId === 'boss_7' || m.hiddenBossId === 'boss_7') {
+        const altColSpread = yield* prtsPlanLayoutSteps(m, ps, alt.set, {
+          ...bodyParams,
+          sameColPenalty: 3.5 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
+        });
+        if (altColSpread) {
+          altColSpread.lineup = altLineup;
+          altColSpread.swaps = alt.swaps;
+          addPlan(altColSpread);
+        }
+      }
+      if (leadInfo?.strike) {
+        const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
+          ...LAYOUT_PARAMS,
+          body: FA_BODY_WEIGHT,
+          strike: FA_STRIKE_PAIR,
+          strikeSafe: FA_STRIKE_SAFE,
+        });
+        if (altStrike) {
+          altStrike.lineup = altLineup;
+          altStrike.swaps = alt.swaps;
+          addPlan(altStrike);
+        }
+      }
+      for (const q of alt.ins) {
+        if (!known.has(q.uid)) {
+          known.add(q.uid);
+          rehChosen.push(q);
+        }
+      }
     }
 
     const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
@@ -1111,96 +1206,6 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       const before = plans.length;
       addPlan(feedPlan);
       if (plans.length > before) break;
-    }
-  }
-
-  let rehChosen = chosen.slice();
-  const known = new Set(rehChosen.map((p) => p.uid));
-  const ownLineup = new Set(chosen.map((p) => p.uid));
-
-  if (final && noTouch && !hasChosenSustain) {
-    const healerAlt = buildHealerSwapLineup(m, ps, chosen, fieldModel(m, ps, true));
-    if (healerAlt) {
-      const altLineup = new Set(healerAlt.set.map((p) => p.uid));
-      const altMain = yield* planLayoutSteps(m, ps, healerAlt.set, bodyParams);
-      if (altMain) {
-        altMain.lineup = altLineup;
-        altMain.swaps = healerAlt.swaps;
-        addPlan(altMain);
-      }
-      const altHeal = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
-        ...bodyParams,
-        hold: 6,
-        healHold: 3.5,
-      });
-      if (altHeal) {
-        altHeal.lineup = altLineup;
-        altHeal.swaps = healerAlt.swaps;
-        addPlan(altHeal);
-      }
-      for (const q of healerAlt.ins) {
-        if (!known.has(q.uid)) {
-          known.add(q.uid);
-          rehChosen.push(q);
-        }
-      }
-    }
-  }
-
-  const dpsAlts = final ? buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true)) : [];
-  for (const alt of dpsAlts) {
-    const altLineup = new Set(alt.set.map((p) => p.uid));
-    const altMain = yield* planLayoutSteps(m, ps, alt.set, bodyParams);
-    if (altMain) {
-      altMain.lineup = altLineup;
-      altMain.swaps = alt.swaps;
-      addPlan(altMain);
-    }
-    if (final) {
-      if (isGunBossRound(m)) {
-        const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams);
-        if (altDecoy) {
-          altDecoy.lineup = altLineup;
-          altDecoy.swaps = alt.swaps;
-          addPlan(altDecoy);
-        }
-      }
-      const altChain = yield* buildPrtsLeaderChainSteps(m, ps, alt.set);
-      if (altChain) {
-        altChain.lineup = altLineup;
-        altChain.swaps = alt.swaps;
-        addPlan(altChain);
-      }
-      if (m.bossId === 'boss_7' || m.hiddenBossId === 'boss_7') {
-        const altColSpread = yield* prtsPlanLayoutSteps(m, ps, alt.set, {
-          ...bodyParams,
-          sameColPenalty: 3.5 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
-        });
-        if (altColSpread) {
-          altColSpread.lineup = altLineup;
-          altColSpread.swaps = alt.swaps;
-          addPlan(altColSpread);
-        }
-      }
-      if (leadInfo?.strike) {
-        const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
-          ...LAYOUT_PARAMS,
-          body: FA_BODY_WEIGHT,
-          strike: FA_STRIKE_PAIR,
-          strikeSafe: FA_STRIKE_SAFE,
-        });
-        if (altStrike) {
-          altStrike.lineup = altLineup;
-          altStrike.swaps = alt.swaps;
-          addPlan(altStrike);
-        }
-      }
-    }
-    for (const q of alt.ins) {
-      if (!known.has(q.uid)) {
-        known.add(q.uid);
-        rehChosen.push(q);
-      }
     }
   }
 
