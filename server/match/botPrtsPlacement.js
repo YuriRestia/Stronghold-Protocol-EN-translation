@@ -41,7 +41,6 @@ import {
   gdOf,
   hasTeamMedic,
   isHealerRec,
-  isSelfSustainRec,
   isTeamSustainRec,
   ownedBandSummary,
   prtsState,
@@ -167,9 +166,9 @@ function buildUnitSnapshot(rec, key, r, c, dir, model) {
     dps: effDps(model, rec) * atkMul,
     atkMul,
     air: hitsFlyRec(rec),
-    ground: rec.attackKind !== 'heal' && rec.attackKind !== 'none',
+    ground: rec.attackKind !== 'heal' && !isHealerRec(rec),
     block,
-    heal: isTeamSustainRec(rec),
+    heal: isHealerRec(rec),
     cover: new Set(rangeTiles(rec, r, c, dir)),
   };
 }
@@ -878,9 +877,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }));
     }
 
-    addPlan(yield* planLayoutSteps(m, ps, chosen, {
+    addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
       ...bodyParams,
-      sameColPenalty: 1.8 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
+      sameColPenalty: 3.5 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
     }));
 
     addPlan(yield* planLayoutSteps(m, ps, chosen, {
@@ -925,6 +924,17 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         altChain.lineup = altLineup;
         altChain.swaps = alt.swaps;
         addPlan(altChain);
+      }
+      if (m.bossId === 'boss_7' || m.hiddenBossId === 'boss_7') {
+        const altColSpread = yield* prtsPlanLayoutSteps(m, ps, alt.set, {
+          ...bodyParams,
+          sameColPenalty: 3.5 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
+        });
+        if (altColSpread) {
+          altColSpread.lineup = altLineup;
+          altColSpread.swaps = alt.swaps;
+          addPlan(altColSpread);
+        }
       }
       if (leadInfo?.strike) {
         const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
@@ -1108,104 +1118,9 @@ function buildHealerSwapLineup(m, ps, chosen, model) {
 }
 
 /**
- * Forward-deny + buffed-carry layout for Active Originium maps (`m04`):
- * when team sustain exists, stations top non-healer carry (preferring self-sustain or high-DPS ranged)
- * onto an Active Originium tile for `+20% ATK / +20 ASPD` while anchoring blockers forward (`col >= 7`)
- * so enemies take damage before stepping onto the buff tile.
- */
-function* buildInfectionForwardCarryPlanSteps(m, ps, chosen, infectionTiles, model) {
-  if (!infectionTiles.size || !chosen.length) return null;
-  const gd = gdOf(m, ps);
-  const map = ps.deployMap();
-  const infCoords = [...infectionTiles]
-    .map((k) => {
-      const [r, c] = parseKey(k);
-      return { k, r, c };
-    })
-    .filter((entry) => map.has(entry.k))
-    .sort((a, b) => b.r - a.r || b.c - a.c);
-  if (!infCoords.length) return null;
-
-  const hasMedicAura = hasTeamMedic(m, gd);
-  const carryPool = chosen
-    .filter((p) => p?.kind === 'chess')
-    .map((p) => {
-      const rec = gd.chess(p.id);
-      if (!rec || isHealerRec(rec) || rec.attackKind === 'none') return null;
-      const isToughOrSustain = isSelfSustainRec(rec) || isTeamSustainRec(rec)
-        || (isBlockerRec(rec) && (rec.stats?.maxHp || 0) >= 2200);
-      // Without global Touch aura or tile-sustain coverage, only tanky/self-sustain fodder belongs on tile_infection.
-      const cls = placeClass(ps, rec);
-      const target = infCoords.find((inf) => cls === 'all' || cls === 'ranged' || map.get(inf.k) === cls);
-      if (!target) return null;
-      const ranged = rangeRec(ps, rec);
-      const score = effDps(model, ranged)
-        + (gd.isGolden(p.id) ? 350 : 0)
-        + (isSelfSustainRec(rec) || isTeamSustainRec(rec) ? 180 : 0)
-        + (rec.diyFor ? 160 : 0);
-      return { piece: p, rec, key: target.k, isToughOrSustain, score };
-    })
-    .filter(Boolean)
-    .sort((a, b) => b.score - a.score || a.piece.uid - b.piece.uid);
-
-  const tryBuildWithPick = function* (pick, requireCoverCheck) {
-    const plan = new LayoutPlan();
-    plan.set(pick.piece.uid, pick.key);
-    plan.dirs.set(pick.piece.uid, 'RIGHT');
-
-    const rest = chosen.filter((p) => p.uid !== pick.piece.uid);
-    const restByUid = new Map(rest.map((p) => [p.uid, p]));
-    const occ = new Set(infectionTiles);
-    let sub = yield* prtsPlanLayoutSteps(m, ps, rest, {
-      ...LAYOUT_PARAMS,
-      forwardColWeight: 0.65,
-      hold: 7,
-      healHold: 3.0,
-    }, { occupied: occ });
-    if (!sub || sub.size < rest.length) {
-      sub = yield* prtsPlanLayoutSteps(m, ps, rest, {
-        ...LAYOUT_PARAMS,
-        forwardColWeight: 0.65,
-        hold: 7,
-        healHold: 3.0,
-      }, { occupied: new Set([pick.key]) });
-    }
-    if (!sub || sub.size < rest.length) return null;
-
-    if (requireCoverCheck && !pick.isToughOrSustain) {
-      let covered = false;
-      for (const [uid, k] of sub) {
-        const ally = restByUid.get(uid);
-        const sRec = ally ? gd.chess(ally.id) : null;
-        if (!sRec || !isTeamSustainRec(sRec)) continue;
-        const [sr, sc] = parseKey(k);
-        const sDir = sub.dirs?.get(uid) ?? 'RIGHT';
-        if (rangeTiles(rangeRec(ps, sRec), sr, sc, sDir).includes(pick.key)) {
-          covered = true;
-          break;
-        }
-      }
-      if (!covered) return null;
-    }
-
-    for (const [uid, k] of sub) {
-      plan.set(uid, k);
-      if (sub.dirs?.has(uid)) plan.dirs.set(uid, sub.dirs.get(uid));
-    }
-    return plan.size === chosen.length ? plan : null;
-  };
-
-  for (const cand of carryPool) {
-    const built = yield* tryBuildWithPick(cand, !hasMedicAura);
-    if (built) return built;
-  }
-  return null;
-}
-
-/**
- * Stage 7C normal-wave co-op sustain & Active Originium placement:
- * - On `m04`, contrasts off-infection safety against sustained forward-deny carry-on-Originium layouts.
- * - On 0-Touch waves, places `+1 Sustain` lineup swaps early in the rehearsal budget (ahead of generic variants).
+ * Stage 7D normal-wave co-op sustain & Active Originium placement:
+ * - On `m04`, keeps Stage 7B's off-infection safe layout first while testing raw & variants in rehearsal.
+ * - On 0-Touch waves, puts `+1 Team Sustain` bench swap candidates early ahead of generic variants.
  */
 export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
   const gd = gdOf(m, ps);
@@ -1231,8 +1146,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   };
 
   const infectionTiles = infectionTilesOf(m, ps);
-  const hasMedicAura = hasTeamMedic(m, gd);
-  const noTouch = !m.isSolo && !hasMedicAura;
+  const noTouch = !m.isSolo && !hasTeamMedic(m, gd);
   const model = fieldModel(m, ps, false);
 
   const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
@@ -1244,9 +1158,6 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const safeOpts = safePlan ? { occupied: infectionTiles } : {};
   const primaryPlan = safePlan || basePlan;
   const hasChosenSustain = chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-  const forwardCarryPlan = (infectionTiles.size > 0 && (hasMedicAura || hasChosenSustain))
-    ? yield* buildInfectionForwardCarryPlanSteps(m, ps, chosen, infectionTiles, model)
-    : null;
 
   let pos = null;
   let lisaCombined = null;
@@ -1295,13 +1206,11 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
 
   if (m.botRehearsal === 0) {
     addPlan(lisaCombined || pos || primaryPlan);
-    addPlan(forwardCarryPlan);
     addPlan(basePlan);
   } else {
     if (lisaCombined) addPlan(lisaCombined);
     if (pos) addPlan(pos);
     if (safePlan) addPlan(safePlan);
-    if (forwardCarryPlan) addPlan(forwardCarryPlan);
     addPlan(basePlan);
 
     // Put 0-Touch `+1 Team Sustain` bench swap right inside early rehearsal candidates before generic variants.
@@ -1309,8 +1218,6 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       const healerAlt = buildHealerSwapLineup(m, ps, chosen, model);
       if (healerAlt) {
         if (infectionTiles.size > 0) {
-          const healFwd = yield* buildInfectionForwardCarryPlanSteps(m, ps, healerAlt.set, infectionTiles, model);
-          addAlt(healerAlt, healFwd);
           const healSafe = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, { occupied: infectionTiles });
           if (healSafe && healSafe.size === healerAlt.set.length) addAlt(healerAlt, healSafe);
         }
