@@ -9,7 +9,7 @@ import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
 import { faItemMods } from '../../server/match/bot.js';
-import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5 } from '../../server/match/botPrts.js';
+import { PRTS_BOT, PRTS_DIY, PRTS_DIY_T5, PRTS_ENGINE } from '../../server/match/botPrts.js';
 import {
   buildPrtsRoundPlan,
   pickPrtsBand,
@@ -24,16 +24,14 @@ import {
   prtsInvestorTradeLoop,
 } from '../../server/match/botPrtsEconomy.js';
 import {
-  buyStockfishEnginePieces,
   engineOpportunity,
   isDesignatedEngineSeat,
   isMultiplierUnit,
-  maybeLevelEngineToSix,
   naturalInfiniteSteps,
   neededHandEngineBonds,
-  STOCKFISH_KEY_MULTIPLIERS,
 } from '../../server/match/botPrtsEngine.js';
 import { equipPrtsItems, prtsBossItemHunt, useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import { prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
 import {
   encodeLivePrtsFeatures,
   evalPrtsNnue,
@@ -362,7 +360,9 @@ test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hun
     if (tile && ps.deployCount < ps.deployCap) give(h.m, ps, dealer, 'board', tile);
     const faItemId = Object.keys(DATA.items).find((id) => {
       const rec = h.m.gd.item(id);
-      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP' && !!faItemMods(rec);
+      const mods = faItemMods(rec);
+      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP'
+        && !!mods && (mods.atk > 0 || mods.aspd > 0);
     });
     assert.ok(faItemId);
     const itemPrice = h.m.gd.item(faItemId).price || 2;
@@ -460,94 +460,124 @@ test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and
   }
 });
 
-test('prts Stage 5B synergy-gated engine adds investShip when 2+ owned, keeps Dusk, finishes 3-Investor, levels L6 at 3 elites, and respects profitOnly', () => {
-  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 63, seats: botSeats(4), botStrategy: 'prts' });
+test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquidates bench elites on R15, and builds R15 boss plans', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 63,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+    script: (b) => (b.kind === 'boss' || b.kind === 'hidden' ? { bossDps: 1e9 } : {}),
+  });
   try {
     h.start();
     h.toPrep(8);
-    h.m.disabledBonds = [];
-    const engSeat = h.m.order[0];
-    const cleanSeat = h.m.order[1];
+    const ps = h.m.order[0];
 
-    // Non-engine seat with <2 Investor members & no key multipliers stays untouched.
-    cleanSeat._botSelf = {
-      round: 8,
-      plan: Object.freeze({ bonds: Object.freeze([Object.freeze({ id: 'kjeragShip', priority: 5 })]) }),
-    };
-    syncPrtsState(h.m, cleanSeat);
-    assert.equal((cleanSeat._botSelf?.plan?.bonds || []).some((b) => b.id === 'investShip'), false);
-
-    // Seat with 2 Investor pieces + an available key multiplier receives investShip & plan.keep without losing PLAN_ITEMS.
-    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_3_04_a') > 0) {
-      give(h.m, engSeat, 'chess_char_3_04_a', 'hand');
-    }
-    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_2_19_a') > 0) {
-      give(h.m, engSeat, 'chess_char_2_19_a', 'hand');
-    }
-    const keyMultId = [...STOCKFISH_KEY_MULTIPLIERS].find((id) => h.m.pool.left(id) > 0);
-    if (keyMultId && engSeat.hand.some((x) => x == null)) {
-      give(h.m, engSeat, keyMultId, 'hand');
-    }
-    engSeat._botSelf = {
+    // 1) syncPrtsState must only mirror prts state without mutating _botSelf or clobbering PLAN_ITEMS.
+    const frozenSelf = {
       round: 8,
       plan: Object.freeze({
         bonds: Object.freeze([Object.freeze({ id: 'yanShip', priority: 5 })]),
         items: Object.freeze({ buy: Object.freeze(['chess_item_2_07_e_a']) }),
       }),
     };
-    syncPrtsState(h.m, engSeat);
-    const engBonds = (engSeat._botSelf?.plan?.bonds || []).map((b) => b.id);
-    assert.ok(engBonds.includes('investShip'), 'seat with 2+ Investor pieces should track investShip');
-    if (keyMultId) {
-      assert.ok((engSeat._botSelf?.plan?.keep || []).includes(keyMultId), 'seat should protect owned key multiplier');
-    }
-    assert.deepEqual(engSeat._botSelf?.plan?.items?.buy, ['chess_item_2_07_e_a']);
+    ps._botSelf = frozenSelf;
+    syncPrtsState(h.m, ps);
+    assert.strictEqual(ps._botSelf, frozenSelf, 'syncPrtsState must leave _botSelf untouched');
+    assert.equal(ps.botStrategyState?.prts?.round, 8);
 
-    // profitOnly: true must NOT spend funds on paid shop refreshes when freeRefreshes === 0 and Marvel < 120.
-    engSeat.shop.freeRefreshes = 0;
-    engSeat.shop.slots.fill(null);
-    engSeat.funds = 25;
-    const beforeRefFunds = engSeat.funds;
-    runGen(naturalInfiniteSteps(h.m, engSeat, { maxActions: 10, reserve: 0, profitOnly: true }));
-    assert.equal(engSeat.funds, beforeRefFunds, 'profitOnly loop must not burn paid refreshes pre-merge');
+    // 2) profitOnly: true must NOT spend funds on paid shop refreshes when freeRefreshes === 0 and Marvel < 120.
+    ps.shop.freeRefreshes = 0;
+    ps.shop.slots.fill(null);
+    ps.funds = 25;
+    const beforeRefFunds = ps.funds;
+    runGen(naturalInfiniteSteps(h.m, ps, { maxActions: 10, reserve: 0, profitOnly: true }));
+    assert.equal(ps.funds, beforeRefFunds, 'profitOnly loop must not burn paid refreshes pre-merge');
 
-    // Add 3rd distinct Investor finisher into shop & ensure 2 elites + LP >= 18 buys it cleanly.
-    const fillerGold = [...h.m.pool.entries.keys()].find((id) => !h.m.gd.isGolden(id) && h.m.gd.tierOf(id) <= 2);
-    if (fillerGold) {
-      const goldenId = h.m.gd.goldenIdOf(fillerGold);
-      for (let i = 0; i < 2 && goldenId && engSeat.hand.some((x) => x == null); i++) {
-        give(h.m, engSeat, goldenId, 'hand');
-      }
+    // 3) Advance to R15 Hidden Core and verify R15 buyLoop preserves gold, prtsBossItemHunt sells unfielded elites, and arrange builds plans.
+    const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
+      && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id)) || 'yanShip';
+    for (const mate of h.m.order) {
+      if (!mate.alive) continue;
+      mate.bondCountBonus[liveBond] = (mate.bondCountBonus[liveBond] || 0) + 6;
+      mate.layers[liveBond] = 500;
+      mate.lp = 25;
+      mate.recompute();
     }
-    engSeat.lp = 25;
-    if (engSeat.hand.some((x) => x == null) && h.m.pool.left('chess_char_5_17_a') > 0) {
-      engSeat.funds = 12;
-      engSeat.shop.slots[0] = { id: 'chess_char_5_17_a', kind: 'chess', basePrice: 4, sold: false };
-      assert.equal(buyStockfishEnginePieces(h.m, engSeat, { maxBuys: 2, reserve: 0 }), true);
-      assert.ok(engSeat.allChess().some((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_5_17_a'), 'should finish 3rd Investor piece');
+    h.toPrep(h.m.gd.hiddenRound);
+
+    const dealer = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && (c.tier || 1) >= 4 && c.attackKind !== 'none' && c.attackKind !== 'heal';
+    });
+    assert.ok(dealer);
+    const tile = legalTileFor(h.m, ps, dealer);
+    if (tile && ps.deployCount < ps.deployCap) give(h.m, ps, dealer, 'board', tile);
+
+    // Place a non-BOARD_AND_DECK bench elite (no items) and a BOARD_AND_DECK bench piece.
+    const nonEngineGoldBase = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && (c.tier || 1) <= 2
+        && !(c.bonds || []).some((b) => h.m.gd.bond(b)?.countMode === 'BOARD_AND_DECK');
+    });
+    const handBoardDeckId = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id)
+        && (c.bonds || []).some((b) => h.m.gd.bond(b)?.countMode === 'BOARD_AND_DECK');
+    });
+    const benchGoldPiece = nonEngineGoldBase && h.m.gd.goldenIdOf(nonEngineGoldBase) && ps.hand.some((x) => x == null)
+      ? give(h.m, ps, h.m.gd.goldenIdOf(nonEngineGoldBase), 'hand')
+      : null;
+    const benchBoardDeckPiece = handBoardDeckId && ps.hand.some((x) => x == null)
+      ? give(h.m, ps, handBoardDeckId, 'hand')
+      : null;
+
+    // On R15 PRTS_ENGINE.buyLoopSteps must preserve gold without delegating to legacy.buyLoopSteps (ctx.next).
+    const fillerChess = [...h.m.pool.entries.keys()].find((id) => (h.m.gd.tierOf(id) || 1) <= 2 && id !== h.m.gd.baseIdOf(dealer));
+    if (fillerChess) {
+      ps.shop.slots.fill({ id: fillerChess, kind: 'chess', basePrice: 1, sold: false });
+      ps.shop.freeRefreshes = 0;
+      ps.funds = 9;
+      let calledNext = false;
+      runGen(PRTS_ENGINE.at.buyLoopSteps({
+        match: h.m,
+        player: ps,
+        args: [{}],
+        next: () => {
+          calledNext = true;
+          return [][Symbol.iterator]();
+        },
+      }));
+      assert.equal(calledNext, false, 'R15 buyLoopSteps must not invoke legacy.buyLoopSteps');
+      assert.equal(ps.funds, 9, 'R15 buyLoopSteps must preserve boss gear gold when no merges or items are offered');
     }
 
-    h.toPrep(12);
-    for (let i = 0; i < 8 && engSeat.allChess().length < 8; i++) {
-      const filler = [...h.m.pool.entries.keys()].find((id) => h.m.gd.tierOf(id) <= 2 && !engSeat.allChess().some((q) => h.m.gd.baseIdOf(q.id) === id));
-      if (!filler) break;
-      const gId = h.m.gd.goldenIdOf(filler) || filler;
-      const t = legalTileFor(h.m, engSeat, gId);
-      if (t && engSeat.deployCount < engSeat.deployCap) give(h.m, engSeat, gId, 'board', t);
-      else if (engSeat.hand.some((x) => x == null)) give(h.m, engSeat, gId, 'hand');
-      else break;
+    // R15 prtsHiddenCoreArrangeSteps should build and apply a valid boss layout cleanly.
+    const r15ArrJob = runGen(prtsHiddenCoreArrangeSteps(h.m, ps, { final: true }));
+    if (r15ArrJob) r15ArrJob.run();
+    assert.ok(ps.deployCount >= 1, 'R15 Hidden Core arrange should field combat units');
+
+    // R15 sellBench: true must liquidate unfielded bench elites while preserving BOARD_AND_DECK members and equipping faItemMods gear.
+    const faItemId = Object.keys(DATA.items).find((id) => {
+      const rec = h.m.gd.item(id);
+      const mods = faItemMods(rec);
+      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP'
+        && !!mods && (mods.atk > 0 || mods.aspd > 0);
+    });
+    assert.ok(faItemId);
+    const itemsBefore = [...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0);
+    ps.funds = 12;
+    ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
+    prtsBossItemHunt(h.m, ps, { sellBench: true, maxRefreshes: 10 });
+    const itemsAfter = [...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0);
+    assert.ok(itemsAfter > itemsBefore, 'R15 sellBench: true boss item hunt should buy and equip boss gear');
+    if (benchGoldPiece && ![...ps.board.values()].some((p) => p.uid === benchGoldPiece.uid)) {
+      assert.equal(ps.find(benchGoldPiece.uid), null, 'R15 sellBench: true must liquidate unfielded bench elites without items');
     }
-    while (engSeat.shop.level < 5) {
-      engSeat.funds = Math.max(engSeat.funds, engSeat.shop.upgradePrice + 2);
-      if (!engSeat.levelUp().ok) break;
-    }
-    engSeat.offers.length = 0;
-    engSeat.lp = 24;
-    engSeat.funds = Math.max(20, (engSeat.shop.upgradePrice || 12) + 12);
-    const elitesNow = engSeat.allChess().filter((p) => h.m.gd.isGolden(p.id)).length;
-    if (engSeat.shop.level === 5 && h.m.gd.maxShopLevel >= 6 && engSeat.allChess().length >= 8 && elitesNow >= 3) {
-      assert.equal(maybeLevelEngineToSix(h.m, engSeat, { reserve: 0 }), true);
-      assert.equal(engSeat.shop.level, 6);
+    if (benchBoardDeckPiece) {
+      assert.ok(ps.find(benchBoardDeckPiece.uid), 'R15 sellBench: true must preserve BOARD_AND_DECK bench units');
     }
     checkInvariants(h.m);
   } finally {

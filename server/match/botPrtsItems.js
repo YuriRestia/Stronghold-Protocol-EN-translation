@@ -7,9 +7,12 @@ import {
   effDps,
   engineFor,
   faItemMods,
+  faRehearsalTicks,
   fieldModel,
   rangeRec,
 } from './bot.js';
+import { mitigate } from '../sim/attack.js';
+import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { planOf } from './aiPlan.js';
 import { freeSlot } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
@@ -24,7 +27,7 @@ import {
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
-import { STOCKFISH_KEY_MULTIPLIERS } from './botPrtsEngine.js';
+import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 
 const COIN_CONSUMABLE_KEYS = new Set([
@@ -32,6 +35,87 @@ const COIN_CONSUMABLE_KEYS = new Set([
   'use_equip_gain_coin_when_next_round_start',
   'equip_destory_gain_random_coin',
 ]);
+
+const BOSS_CROWD = Object.freeze({
+  phalanx: 2,
+  blastcaster: 2,
+  splashcaster: 1.3,
+  aoesniper: 1.3,
+  bombarder: 1.3,
+  chain: 1.4,
+});
+
+function sumFaMods(list) {
+  const out = { atk: 0, aspd: 0, stack: 0, cap: 0, resPen: 0, weak: false };
+  for (const x of list) {
+    if (!x) continue;
+    out.atk += x.atk;
+    out.aspd += x.aspd;
+    out.resPen += x.resPen;
+    out.weak = out.weak || x.weak;
+    if (x.stack > 0) {
+      out.stack += x.stack;
+      out.cap = Math.max(out.cap, x.cap);
+    }
+  }
+  return out;
+}
+
+function attackRateForMod(st, aspd, stack, cap, T) {
+  const iv = (a) => Math.max(0.2, (st.bat || 1) * 100 / Math.max(ASPD_MIN, (st.aspd || 100) + a));
+  if (!(stack > 0 && cap > 0 && T > 0)) return 1 / iv(aspd);
+  let t = 0;
+  for (let k = 0; k < cap; k++) {
+    const d = iv(aspd + stack * k);
+    if (t + d > T) return (k + (T - t) / d) / T;
+    t += d;
+  }
+  return (cap + (T - t) / iv(aspd + stack * cap)) / T;
+}
+
+function bossModDps(rec, model, mod, T) {
+  const st = rec?.stats;
+  if (!st || isHealerRec(rec)) return 0;
+  const atk = (st.atk || 0) * (1 + mod.atk);
+  const type = rec.dmgType === 'arts' ? 'arts' : 'phys';
+  const ign = { resIgnorePct: Math.min(1, mod.resPen) };
+  const armor = Array.isArray(model?.armor) && model.armor.length ? model.armor : [{ w: 1, def: 0, res: 0 }];
+  let hit = 0;
+  for (const a of armor) {
+    const target = { def: a.def, res: a.res };
+    hit += a.w * (mod.weak
+      ? Math.max(mitigate(atk, 'phys', target, ign), mitigate(atk, 'arts', target, ign))
+      : mitigate(atk, type, target, ign));
+  }
+  const d = hit * attackRateForMod(st, mod.aspd, mod.stack, mod.cap, T) * (BOSS_CROWD[rec.subProfessionId] ?? 1);
+  return rec.attackKind === 'none' ? d * 0.4 : d;
+}
+
+function scoreBossItemOnCarrier(m, ps, piece, itemRec, model, T, { allowSameBase = false } = {}) {
+  const gd = gdOf(m, ps);
+  if (!piece || piece.kind !== 'chess' || !itemRec) return -Infinity;
+  const mod = faItemMods(itemRec);
+  if (!mod) return -Infinity;
+  if (!allowSameBase && !hasFreeEquipSlot(m, ps, piece, itemRec)) return -Infinity;
+  if (!allowSameBase && (piece.items || []).some((it) => gd.item(it.id)?.baseId === itemRec.baseId)) {
+    return -Infinity;
+  }
+  const c = gd.chess(piece.id);
+  if (!c || isHealerRec(c) || c.attackKind === 'none') return -Infinity;
+  if (itemForbidsDiy(itemRec) && chessIsDiy(c)) return -Infinity;
+
+  const r = rangeRec(ps, c);
+  const ownMod = sumFaMods((piece.items || []).map((it) => faItemMods(gd.item(it.id))));
+  const baseDps = bossModDps(r, model, ownMod, T);
+  const nextDps = bossModDps(r, model, sumFaMods([ownMod, mod]), T);
+  const delta = nextDps - baseDps;
+  if (!(delta > 0)) return -Infinity;
+
+  const mult = (gd.isGolden(piece.id) ? 1.45 : 1)
+    * (c.diyFor ? 1.35 : 1)
+    * (1 + 0.5 * (nnueUnitPrior(gd.baseIdOf(piece.id)).dpsShare || 0));
+  return delta * mult;
+}
 
 export function itemEffectKey(rec) {
   return rec && Array.isArray(rec.buffs) && rec.buffs[0] && typeof rec.buffs[0].key === 'string'
@@ -533,7 +617,7 @@ function equipDoctorsProjection(m, ps) {
   const st = prtsState(ps);
   const focus = st.focus ?? null;
   const preBoss = m.round < gd.bossRound;
-  const engineBonus = (baseId) => (preBoss && STOCKFISH_KEY_MULTIPLIERS.has(baseId) ? 24 : 0);
+  const engineBonus = (baseId) => (preBoss && PROJECTION_ENGINE_BASES.has(baseId) ? 20 : 0);
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
     if (!item || item.kind !== 'item') continue;
     const rec = gd.item(item.id);
@@ -582,7 +666,7 @@ export function equipPrtsItems(m, ps) {
   equipDoctorsProjection(m, ps);
 }
 
-function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true)) {
+function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehearsalTicks(m) * TICK) {
   const gd = gdOf(m, ps);
   equipDoctorsProjection(m, ps);
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
@@ -592,15 +676,7 @@ function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true)) {
     let best = null;
     let bestVal = -Infinity;
     for (const p of ps.board.values()) {
-      if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) continue;
-      if ((p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId)) continue;
-      const c = gd.chess(p.id);
-      if (!c || isHealerRec(c) || c.attackKind === 'none') continue;
-      if (itemForbidsDiy(rec) && chessIsDiy(c)) continue;
-      const v = (gd.isGolden(p.id) ? 500 : 0)
-        + (c.diyFor ? 400 : 0)
-        + effDps(model, rangeRec(ps, c))
-        + nnueUnitPrior(gd.baseIdOf(p.id)).dpsShare * 180;
+      const v = scoreBossItemOnCarrier(m, ps, p, rec, model, T);
       if (v > bestVal) {
         bestVal = v;
         best = p;
@@ -617,7 +693,9 @@ function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true)) {
 export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true)) {
   if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
-  const reserve = fundsReserveOf(m, ps);
+  const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
+  const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
+  const T = faRehearsalTicks(m) * TICK;
   let bestSlot = -1;
   let bestPrio = 0;
 
@@ -630,22 +708,26 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
     if (!rec) return;
     const effKey = itemEffectKey(rec);
     const forbidsDiy = itemForbidsDiy(rec);
+    const minPromoTier = isHidden ? 3 : 4;
 
     let prio = 0;
     if (effKey === 'use_equip_upgrade_char') {
       const hasPromoTarget = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
-        && (gd.tierOf(p.id) || 1) >= 4
+        && (gd.tierOf(p.id) || 1) >= minPromoTier
         && !(forbidsDiy && chessIsDiy(gd.chess(p.id))));
-      if (hasPromoTarget) prio = 100 + (rec.tier || 1);
+      if (hasPromoTarget) prio = 120 + (rec.tier || 1);
     } else if (faItemMods(rec)) {
-      const hasGearTarget = [...ps.board.values()].some((p) => {
-        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
-        const c = gd.chess(p.id);
-        return c && !isHealerRec(c) && c.attackKind !== 'none'
-          && !(forbidsDiy && chessIsDiy(c))
-          && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
-      });
-      if (hasGearTarget) prio = 60 + (rec.tier || 1);
+      const mergesItem = !!ps.completesItemMerge?.(slot.id);
+      let bestDelta = 0;
+      for (const p of ps.board.values()) {
+        const d = scoreBossItemOnCarrier(m, ps, p, rec, model, T, { allowSameBase: mergesItem });
+        if (d > bestDelta) bestDelta = d;
+      }
+      if (mergesItem && bestDelta > 0) {
+        prio = 90 + (rec.tier || 1);
+      } else if (bestDelta > 0) {
+        prio = 60 + Math.min(28, Math.log1p(bestDelta) * 2.5) + (rec.tier || 1) * 0.2;
+      }
     }
     if (prio > bestPrio) {
       bestPrio = prio;
@@ -654,7 +736,7 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
   });
 
   if (bestSlot < 0 || !tryAction(() => ps.buy(bestSlot))) return false;
-  equipHeldBossItems(m, ps, model);
+  equipHeldBossItems(m, ps, model, T);
   return true;
 }
 
@@ -662,9 +744,11 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
  * R14 & R15 Boss / Hidden Core item hunt:
  * - On R14 (bossRound): preserve DIY pieces, elites, BOARD_AND_DECK members, and item carriers for R15,
  *   while spending expiring R14 funds on faItemMods combat gear onto top carries.
- * - On R15 (hiddenRound): optionally liquidate non-BOARD_AND_DECK, non-item bench and spend 100% of funds on boss gear.
+ * - On R15 (hiddenRound): when sellBench is true (after rehearsal picks the final R15 lineup), sell all
+ *   unfielded bench units except BOARD_AND_DECK members and item carriers, drop reserve to 0, and buy/equip
+ *   boss gear onto deployed carries.
  */
-export function prtsBossItemHunt(m, ps, { sellBench = true } = {}) {
+export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30 } = {}) {
   const gd = gdOf(m, ps);
   const isBoss = m.round === gd.bossRound;
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
@@ -676,19 +760,24 @@ export function prtsBossItemHunt(m, ps, { sellBench = true } = {}) {
       const c = gd.chess(p.id);
       if (!c) continue;
       if ((c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK')) continue;
-      if (c.diyFor || gd.isGolden(p.id)) continue;
-      if (isBoss && (gd.tierOf(p.id) || 0) >= 5) continue;
+      if (!isHidden) {
+        if (c.diyFor || gd.isGolden(p.id)) continue;
+        if (isBoss && (gd.tierOf(p.id) || 0) >= 5) continue;
+      }
       tryAction(() => ps.sell(p.uid));
     }
   }
 
-  const reserve = fundsReserveOf(m, ps);
+  const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
   const model = fieldModel(m, ps, true);
-  equipHeldBossItems(m, ps, model);
-  for (let guard = 0; guard < 30; guard++) {
+  const T = faRehearsalTicks(m) * TICK;
+  equipHeldBossItems(m, ps, model, T);
+  let refreshes = 0;
+  for (let guard = 0; guard < maxRefreshes + 16; guard++) {
     if (buyOneBossGearOrProjection(m, ps, model)) continue;
-    if (freeSlot(ps.hand) < 0) break;
+    if (refreshes >= maxRefreshes || freeSlot(ps.hand) < 0) break;
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (ps.funds < cost + 1 + reserve || !tryAction(() => ps.refresh())) break;
+    refreshes++;
   }
 }

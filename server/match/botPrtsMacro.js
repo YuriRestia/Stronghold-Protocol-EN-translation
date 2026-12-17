@@ -8,10 +8,7 @@ import {
   bountyKillChance,
 } from './bot.js';
 import { planOf } from './aiPlan.js';
-import {
-  engineOpportunity,
-  STOCKFISH_KEY_MULTIPLIERS,
-} from './botPrtsEngine.js';
+import { engineOpportunity } from './botPrtsEngine.js';
 
 export const PRTS_DIY_BY_SEAT = Object.freeze([
   Object.freeze({
@@ -493,49 +490,12 @@ function collectSeatDiyBonds(gd, ps) {
  */
 export function syncPrtsState(m, ps) {
   if (!ps?.isBot || ps.autoplay) return null;
-  const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const plan = bondPlan(m, ps);
   st.focus = plan?.focus ?? ps._botFocusId ?? null;
   st.second = plan?.second ?? null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
-
-  const ext = m.externalAI?.planFor(ps) ?? null;
-  if (!ext?.bonds?.length && m.round >= 7 && m.round < gd.bossRound) {
-    const owned = ps.allChess();
-    const invBases = new Set();
-    const hasMultiplier = owned.some((p) => STOCKFISH_KEY_MULTIPLIERS.has(gd.baseIdOf(p.id)));
-    for (const p of owned) {
-      const b = gd.baseIdOf(p.id);
-      if ((gd.chess(p.id)?.bonds || []).includes('investShip')) invBases.add(b);
-    }
-    const invEligible = !isBondBlocked(m, gd, 'investShip') && invBases.size >= 2;
-    if (invEligible || hasMultiplier) {
-      const existing = ps._botSelf?.round === m.round ? (ps._botSelf.plan || {}) : {};
-      const bonds = Array.isArray(existing.bonds) ? existing.bonds.slice() : (st.focus ? [{ id: st.focus, priority: 5 }] : []);
-      if (invEligible && !bonds.some((b) => b?.id === 'investShip') && bonds.length < 8) {
-        bonds.push(Object.freeze({ id: 'investShip', priority: 3 }));
-      }
-      const keepSet = new Set(Array.isArray(existing.keep) ? existing.keep : []);
-      const invActive = !!ps.bonds?.investShip?.active;
-      for (const p of owned) {
-        const b = gd.baseIdOf(p.id);
-        if (STOCKFISH_KEY_MULTIPLIERS.has(b) || (invActive && (gd.chess(p.id)?.bonds || []).includes('investShip'))) {
-          keepSet.add(p.id);
-        }
-      }
-      const keep = Object.freeze([...keepSet].slice(0, 32));
-      ps._botSelf = {
-        round: m.round,
-        plan: Object.freeze({
-          ...existing,
-          ...(bonds.length ? { bonds: Object.freeze(bonds.slice(0, 8)) } : {}),
-          ...(keep.length ? { keep } : {}),
-        }),
-      };
-    }
-  }
   return st;
 }
 

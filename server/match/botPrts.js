@@ -29,14 +29,13 @@ import {
   prtsTakeOffers,
 } from './botPrtsEconomy.js';
 import {
+  buyOneBossGearOrProjection,
   buyPriorityMorphOrProjection,
   equipPrtsItems,
   prtsBossItemHunt,
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
-  buyStockfishEnginePieces,
-  maybeLevelEngineToSix,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -141,6 +140,45 @@ export const PRTS_ECONOMY = defineTactic({
   },
 });
 
+function hasLiveHighTierPair(gd, m, ps) {
+  const counts = new Map();
+  for (const p of ps.allChess()) {
+    if (gd.isGolden(p.id) || (gd.tierOf(p.id) || 1) < 4) continue;
+    const base = gd.baseIdOf(p.id);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
+  const poolOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
+  for (const [base, count] of counts) {
+    if (count + 1 >= (gd.mergeCount(base) || 3) && poolOf(base) > 0) return true;
+  }
+  return false;
+}
+
+function* hiddenCoreBuySteps(m, ps, gd) {
+  useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+  let refreshesDone = 0;
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let guard = 0; guard < 4; guard++) {
+      if (freeSlot(ps.hand) < 0) break;
+      const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
+        && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds);
+      if (mergeIdx < 0 || !tryAction(() => ps.buy(mergeIdx))) break;
+      yield;
+    }
+    for (let guard = 0; guard < 4; guard++) {
+      if (!buyOneBossGearOrProjection(m, ps)) break;
+      yield;
+    }
+
+    if (refreshesDone >= 2 || freeSlot(ps.hand) < 0 || !hasLiveHighTierPair(gd, m, ps)) break;
+    const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (ps.funds < refreshCost + 10 || !tryAction(() => ps.refresh())) break;
+    refreshesDone++;
+    yield;
+  }
+}
+
 export const PRTS_ENGINE = defineTactic({
   id: 'prts-engine',
   describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, and engine tunables',
@@ -164,24 +202,11 @@ export const PRTS_ENGINE = defineTactic({
         const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          useImmediateConsumables(m, ps);
-          for (let guard = 0; guard < 2; guard++) {
-            if (freeSlot(ps.hand) < 0) break;
-            const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
-              && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
-            if (mergeIdx < 0 || !tryAction(() => ps.buy(mergeIdx))) break;
-            yield;
-          }
-          for (let guard = 0; guard < 2; guard++) {
-            if (!buyPriorityMorphOrProjection(m, ps)) break;
-            yield;
-          }
-          return yield* ctx.next();
+          yield* hiddenCoreBuySteps(m, ps, gd);
+          return;
         }
 
         useImmediateConsumables(m, ps);
-        if (maybeLevelEngineToSix(m, ps, { reserve })) yield;
-        if (buyStockfishEnginePieces(m, ps, { maxBuys: 3, reserve })) yield;
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
             maxActions: 120,
@@ -195,14 +220,8 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         const res = yield* ctx.next();
-        if (m.round >= 8 && m.round <= gd.bossRound
-          && (ps.funds >= 4 + reserve || ps.shop.freeRefreshes > 0)
-          && shouldRunNaturalInfinite(m, ps)) {
-          yield* naturalInfiniteSteps(m, ps, {
-            maxActions: 180,
-            reserve,
-            profitOnly: false,
-          });
+        if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
+          if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
         }
         return res;
       }
@@ -213,7 +232,7 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay) {
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          prtsBossItemHunt(m, ps, { sellBench: false });
+          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 0 });
           return;
         }
       }

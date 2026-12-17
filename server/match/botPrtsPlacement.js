@@ -676,9 +676,78 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
 }
 
 /**
- * R15 Hidden Core specialized boss arrangement: preserves all R14-style body/strike/chain/hold
- * layouts and adds up to 2 pure boss-DPS bench swap lineups so strong T4-T6/elite carries
- * aren't stranded off-board on R15 (where legacy faLineups/faDamageLineups are disabled).
+ * Native boss leader-chain plan usable on both Final Assault and R15 Hidden Core:
+ * places ground blockers along the walking leader's highest-visit melee loop tiles
+ * and re-aims damage dealers to cover those blocking tiles.
+ */
+function* buildPrtsLeaderChainSteps(m, ps, chosen) {
+  if (m.wave || !m.bossGroupOf?.(ps)?.wave) return null;
+  const gd = gdOf(m, ps);
+  const model = fieldModel(m, ps, false);
+  const lead = model.routes.find((rt) => !rt.fly && rt.dwell > 0);
+  if (!lead || lead.tiles.length < 2) return null;
+
+  const deployMap = ps.deployMap();
+  const melee = new Set(legalTiles(deployMap, 'melee').map(([r, c]) => tileKey(r, c)));
+  const visits = new Map();
+  for (const k of lead.tiles) visits.set(k, (visits.get(k) || 0) + 1);
+  const order = [];
+  for (const k of lead.tiles) {
+    if (melee.has(k) && !order.includes(k)) order.push(k);
+  }
+
+  const recOf = (p) => (p.kind === 'chess' ? rangeRec(ps, gd.chess(p.id)) : (p.kind === 'token' ? gd.token(p.id) : null));
+  const classOf = (p) => (p.kind === 'chess' ? placeClass(ps, gd.chess(p.id)) : positionClass(recOf(p)));
+  const blockers = chosen.filter((p) => p.kind === 'chess' && isBlockerRec(recOf(p)) && classOf(p) !== 'ranged');
+  const n = Math.min(blockers.length, order.length);
+  if (!n) return null;
+
+  let bestAt = 0;
+  let bestVisits = -1;
+  for (let i = 0; i + n <= order.length; i++) {
+    const v = order.slice(i, i + n).reduce((s, k) => s + visits.get(k), 0);
+    if (v > bestVisits) {
+      bestVisits = v;
+      bestAt = i;
+    }
+  }
+  const chain = order.slice(bestAt, bestAt + n);
+  const facing = (key) => {
+    const i = lead.tiles.indexOf(key);
+    const prev = lead.tiles[Math.max(0, i - 1)];
+    const [r, c] = parseKey(key);
+    const [pr, pc] = parseKey(prev);
+    return pr > r ? 'UP' : pr < r ? 'DOWN' : pc < c ? 'LEFT' : 'RIGHT';
+  };
+
+  const plan = new LayoutPlan();
+  const occupied = new Set();
+  blockers.slice(0, n).forEach((p, i) => {
+    plan.set(p.uid, chain[i]);
+    plan.dirs.set(p.uid, facing(chain[i]));
+    occupied.add(chain[i]);
+  });
+
+  const rest = chosen.filter((p) => !plan.has(p.uid));
+  const sub = yield* planLayoutSteps(
+    m,
+    ps,
+    rest,
+    { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT, roadPenalty: 0, holdTiles: new Set(chain) },
+    { occupied },
+  );
+  if (!sub) return null;
+  for (const [uid, key] of sub) {
+    plan.set(uid, key);
+    if (sub.dirs?.has(uid)) plan.dirs.set(uid, sub.dirs.get(uid));
+  }
+  return plan.size === chosen.length ? plan : null;
+}
+
+/**
+ * R15 Hidden Core specialized boss arrangement: builds native body, leader-chain,
+ * strike-avoidance, rehearsal variants, and up to 2 pure boss-DPS bench swap lineups
+ * without falling back to R14-only helpers in bot.js.
  */
 export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
   const gd = gdOf(m, ps);
@@ -709,12 +778,8 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   if (basePlan) addPlan(basePlan);
 
   if (final && plans.length) {
-    const chain = leaderChainPlan(m, ps, chosen, plans[0]);
+    const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
     if (chain) addPlan(chain);
-
-    for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
-      addPlan(holdPlan);
-    }
 
     if (leadInfo?.strike) {
       addPlan(yield* planLayoutSteps(m, ps, chosen, {
@@ -767,16 +832,6 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   }
 
   const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
-  if (plans.length < maxPlans) {
-    const st = prtsState(ps);
-    const owned = ownedBandSummary(m, ps);
-    const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
-    for (const variant of yield* devourFeedSteps(m, ps, rehChosen, plans.slice(0, 3), devourCtx)) {
-      addPlan(variant);
-      if (plans.length >= maxPlans) break;
-    }
-  }
-
   const candidatePlans = plans.slice(0, maxPlans);
   if (final && candidatePlans.length > 1 && m.botRehearsal > 0 && !m.wave && m.round === gd.hiddenRound) {
     if (defer) {
@@ -804,6 +859,6 @@ export function prtsFinishLayout(m, ps) {
   if (!ps.isBot || ps.autoplay) return;
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    prtsBossItemHunt(m, ps);
+    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
   }
 }

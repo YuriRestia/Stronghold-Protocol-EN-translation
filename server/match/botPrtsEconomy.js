@@ -1312,7 +1312,7 @@ export function prtsMaybeFreeze(m, ps) {
  * - Mode A (R4-R13): when Investor x2/x3 or Dusk/Xiaoman gainCountLayers is active, execute
  *   zero-cost/profit cycles and >= 4 layers/gold trades with safe sell-back.
  */
-export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
+export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } = {}) {
   if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return false;
@@ -1333,7 +1333,9 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
     };
     const hcTarget = (m.isSolo ? 350 : 1200) * (m.roomScale || 1);
     const initialLayers = aliveTeamLayers();
-    if (initialLayers < hcTarget - 320 || initialLayers > hcTarget + 70) return false;
+    const minWindow = postBuy ? hcTarget - 220 : hcTarget - 320;
+    const maxWindow = postBuy ? hcTarget + 10 : hcTarget + 70;
+    if (initialLayers < minWindow || initialLayers > maxWindow) return false;
 
     let hcRefreshes = 0;
     for (let step = 0; step < maxSteps; step++) {
@@ -1355,6 +1357,8 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
       const boardFull = ps.allChess().length >= ps.deployCap;
 
       const nearHc = curLayers >= hcTarget - 60 && curLayers <= hcTarget + 20;
+      const pushUrgent = curLayers >= hcTarget - 80 && curLayers <= hcTarget;
+      const buyReserve = pushUrgent ? reserve : Math.max(reserve, 4);
       const minTrueLayers = nearHc ? 2 : 3;
       const minRoi = nearHc ? 1 : 3;
 
@@ -1363,7 +1367,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
       ps.shop.slots.forEach((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'chess') return;
         const price = ps.priceOf(slot);
-        if (price > ps.funds || ps.funds - price < Math.max(reserve, 4)) return;
+        if (price > ps.funds || ps.funds - price < buyReserve) return;
         const rec = gd.chess(slot.id);
         if (!rec) return;
         let activeGain = 0;
@@ -1379,9 +1383,13 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6 } = {}) {
       });
       if (bestIdx < 0) {
         const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-        const maxHcRefreshes = curLayers >= hcTarget - 100 ? 2 : 1;
-        if (curLayers >= hcTarget - 260 && hcRefreshes < maxHcRefreshes
-          && ps.funds >= refreshCost + reserve + 7 && tryAction(() => ps.refresh())) {
+        const maxHcRefreshes = postBuy
+          ? (pushUrgent ? 3 : 2)
+          : (curLayers >= hcTarget - 100 ? 2 : 1);
+        const refMinFunds = postBuy ? refreshCost + reserve + 3 : refreshCost + reserve + 7;
+        const refFloor = postBuy ? hcTarget - 220 : hcTarget - 260;
+        if (curLayers >= refFloor && hcRefreshes < maxHcRefreshes
+          && ps.funds >= refMinFunds && tryAction(() => ps.refresh())) {
           hcRefreshes++;
           continue;
         }
