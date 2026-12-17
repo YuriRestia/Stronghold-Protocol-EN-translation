@@ -3,7 +3,7 @@
 // SkillRuntime model, timed HP thresholds + immortality invariant, Reforge, and Siege Mod V combos.
 // Prototype notes: unverified numeric choices are tagged `// [ASSUMED] prototype — awaiting Fish OK`.
 
-import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ASPD_MIN, ASPD_MAX } from '../constants.js';
+import { COLS, ROWS, MOVE_SCALE, BLOCK_RADIUS_SQ, TICK, ASPD_MAX } from '../constants.js';
 import { canTargetEnemy } from '../targeting.js';
 import { SkillRuntime } from '../skills.js';
 import { hypot } from '../detmath.js';
@@ -366,8 +366,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
     rebornLeft: 0,
   };
 
-  const aspdRate = () => Math.max(ASPD_MIN, Math.min(ASPD_MAX, num(unit.s.aspd, 100))) / 100;
-  const maxScaledDur = (baseDur) => Math.ceil(baseDur / (ASPD_MIN / 100)) + 1;
+  // PR #111 #7808627258 (Fish, 2026-12-17): floor at 1x so slowdowns (e.g. BornWeak) do not prolong animations (matches steamKnight.js:1230).
+  const aspdRate = () => Math.max(100, Math.min(ASPD_MAX, num(unit.s.aspd, 100))) / 100;
+  const maxScaledDur = (baseDur) => Math.ceil(baseDur) + 1;
   const syncTimeLeft = (sk, baseDur) => {
     sk.timeLeft = Math.max(TICK + 0.01, (baseDur - st.animT) / aspdRate());
   };

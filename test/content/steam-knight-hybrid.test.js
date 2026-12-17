@@ -507,8 +507,8 @@ test('S6 Artillery: 5 spread Arts shells inherit S3 properties, keep block, and 
   checkInvariants(h.b);
 });
 
-test('ASPD-scaled timing: S2-S6 scale dynamically with ASPD while S1 stays fixed 15 s', () => {
-  // Verify ASPD=50 (BornWeak) slows S2 beyond its 7s base duration
+test('ASPD-scaled timing: S2-S6 scale up with ASPD (floored at 1x) while S1 stays fixed 15 s', () => {
+  // Verify ASPD=50 (BornWeak) stays floored at 1x and does not stretch S2 beyond its 7 s base duration
   const hSlow = vicBattle({
     units: [
       { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
@@ -523,8 +523,10 @@ test('ASPD-scaled timing: S2-S6 scale dynamically with ASPD while S1 stays fixed
   const skSlow = findHybrid(hSlow);
   assert.equal(skSlow.s.aspd, 50, 'BornWeak reduces ASPD to 50');
   skSlow.allSkills[1].gainSp(4, 'attack', false, { ignoreLock: true });
-  hSlow.run(8);
-  assert.equal(skSlow.allSkills[1].active, true, 'S2 still running after 8 s when ASPD=50 (14 s expected)');
+  hSlow.run(6);
+  assert.equal(skSlow.allSkills[1].active, true, 'S2 still running after 6 s when ASPD=50 (floored at 1x, base 7 s)');
+  hSlow.run(2);
+  assert.equal(skSlow.allSkills[1].active, false, 'S2 finishes within 8 s when ASPD=50 (floored at 1x, not stretched to 14 s)');
 
   // Verify ASPD=400 (4x) speeds up S2, S3, S4, S5 windup, S6, while S1 stays ~15 s
   const hFast = vicBattle({

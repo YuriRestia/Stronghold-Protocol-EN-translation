@@ -11,7 +11,7 @@ addon-bond hooks (`bonds/addon/battle.js`), Victoria Mod B (`victoriaMod: 'B'`),
 and Siege Mod V (`uniequip_fishv_siege`) alongside Yuri's vertical slice
 (`steamKnight.js`) for human-board benchmarking.
 
-Removed S1's 5 s self-stun and iterated on PR #111 to a 6-skill ASPD-scaled
+Removed S1's 5 s self-stun and iterated on PR #111 to a 6-skill ASPD-scaled (floored at 1×)
 runtime (S1 fixed Pressurization, S2 Furious Defense, S3 Unto My Last Breath, S4
 Tactical Leap with Overcharge, S5 Charge Forth, S6 Artillery 60 SP / 0 init
 reusing S3 missile properties), plus +50% stacking MSPD on Speedy Victorian
