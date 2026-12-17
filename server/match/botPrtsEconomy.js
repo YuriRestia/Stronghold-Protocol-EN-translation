@@ -665,7 +665,8 @@ function prtsBuyScore(m, ps, id, ctx) {
   const hasElite = ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id));
   if (!rec.isGolden && ownedCopies > 0) {
     const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
-    const keepMerge = inFocus || isDiy || econ.recurringEngine > 0 || (rec.tier || 1) >= minPairTier;
+    const onBoardBase = [...ps.board.values()].some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === base);
+    const keepMerge = inFocus || isDiy || econ.recurringEngine > 0 || (rec.tier || 1) >= minPairTier || onBoardBase;
     if (ownedCopies + 1 >= need) s += keepMerge ? 98 : 55;
     else {
       s += isDiy ? 28
@@ -702,7 +703,7 @@ function prtsBuyScore(m, ps, id, ctx) {
     s += ctx.roles.healers === 0 && m.round >= 4 ? 20 : ctx.roles.healers >= 2 ? -14 : ctx.roles.healers === 1 && m.round >= 9 ? 6 : 0;
   }
 
-  if (!rec.isGolden && !isDiy && !inFocus && ownedCopies + 1 < need && poolHas(m, ps, base)
+  if (!rec.isGolden && !isDiy && !inFocus && ownedCopies === 0 && poolHas(m, ps, base)
     && (rec.bonds || []).some((b) => ctx.mateClaims.has(b))) {
     s -= (rec.tier || 1) >= 5 ? 20 : 14;
   }

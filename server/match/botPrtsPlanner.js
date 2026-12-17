@@ -14,6 +14,7 @@ import {
 import { countFree, freeSlot, parseKey } from './board.js';
 import { encode, MATCH_FIELDS } from './botWorld.js';
 import { ShadowMatch } from './shadowMatch.js';
+import { rehearsalCap } from '../sim/rehearsal.js';
 import {
   fundsReserveOf,
   gdOf,
@@ -27,6 +28,7 @@ import {
   prtsBuyLoopSteps,
   prtsChooseLineup,
   prtsInvestorTradeLoop,
+  prtsNativeSellJunk,
   prtsTakeOffers,
   protectPrtsBenchDiy,
   protectPrtsEnginePieces,
@@ -66,8 +68,7 @@ const TAPED_OPS = Object.freeze([
   'freeze',
 ]);
 
-const LIVE_TIME_BUDGET_MS = 2500;
-const SIM_TICK_CAP = 3000;
+const LIVE_TIME_BUDGET_MS = 2200;
 
 function drainGen(gen, maxYields = 200) {
   if (!gen || typeof gen.next !== 'function') return;
@@ -398,11 +399,13 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
   }
-  prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
+  if (sm.round >= 8 && countFree(sps.hand) <= 2) {
+    prtsNativeSellJunk(sm, sps, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
+  }
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 320);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
   }
@@ -477,13 +480,13 @@ function evaluateEconomyLeaf(sm, sps) {
   }
   const bondTiers = Object.values(sps.bonds || {}).reduce((acc, b) => acc + (b?.active ? b.tier || 0 : 0), 0);
   const lv = sps.shop?.level || 1;
-  const invBonus = earlyHealthy ? (invTier === 2 ? 90 : invTier === 1 ? 40 : 0) : invTier * 20;
-  const cycleBonus = earlyHealthy ? visiActive * 35 + miraActive * 25 : 0;
+  const invBonus = earlyHealthy ? (invTier === 2 ? 45 : invTier === 1 ? 20 : 0) : invTier * 15;
+  const cycleBonus = earlyHealthy ? visiActive * 20 + miraActive * 15 : 0;
 
   const score = activeLayers
     + invBonus
     + cycleBonus
-    + nextGold * 3.5
+    + nextGold * 2
     + elites * 38
     + bondTiers * 22
     + boardItems * 12
@@ -492,31 +495,109 @@ function evaluateEconomyLeaf(sm, sps) {
   return { score, activeLayers, invTier, visiActive, elites, boardValue };
 }
 
-function simulateBranchCombat(sm, sps) {
+/**
+ * Simulate the prepared ShadowMatch board against the current round wave and read
+ * real per-player leaks, kills, bounty coins, and battle layer gains.
+ */
+export function simulateBranchCombat(sm, sps) {
   try {
     const opts = {
       ...sm._normalOpts(sps, { preview: true, board: sps.board }),
       fieldId: `r:${sps.playerId}`,
     };
     const battle = sm.newBattle(opts, { preview: true });
+    const cap = Math.min(Math.max(2400, rehearsalCap(sm.wave?.timeLimit)), 4800);
     let ticks = 0;
-    while (!battle.ended && ticks < SIM_TICK_CAP) {
+    while (!battle.finished && ticks < cap) {
       battle.step();
       ticks++;
     }
     const res = battle.result();
-    const leaks = (res?.leaked || []).filter((l) => l && l.counted !== false).length;
-    const kills = res?.killed || 0;
-    const simLayers = Object.values(res?.layerGains || {}).reduce((a, n) => a + (n || 0), 0);
-    return { leaks, kills, simLayers };
+    const pp = res?.perPlayer?.[sps.playerId] || null;
+    const leaks = pp ? (pp.leaked || []).filter((l) => l && l.counted !== false).length : 0;
+    const kills = pp?.killed ?? res?.killed ?? 0;
+    const layerGains = pp?.layerGains || {};
+    const simLayers = Object.values(layerGains).reduce((a, n) => a + (Number(n) || 0), 0);
+    const coins = Math.max(0, Number(pp?.coins) || 0);
+    return { leaks, kills, simLayers, layerGains, coins, pp };
   } catch {
-    return { leaks: 0, kills: 0, simLayers: 0 };
+    return { leaks: 0, kills: 0, simLayers: 0, layerGains: {}, coins: 0, pp: null };
   }
 }
 
+function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight }) {
+  const gd = gdOf(sm, sps);
+  if (sm.round + 1 >= gd.bossRound) {
+    return { alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0 };
+  }
+  try {
+    sps.endPrep();
+    const loss = Math.min(sim.leaks || 0, 10);
+    sps.lp = Math.max(0, (sps.lp || 0) - loss);
+    if (sps.lp <= 0) {
+      return { alive: false, score: -1000, r2Layers: 0, r2OpeningFunds: 0, r2Elites: 0 };
+    }
+    for (const [bondId, gain] of Object.entries(sim.layerGains || {})) {
+      if (gain > 0) sps.addLayers(bondId, gain, { reason: 'battle' });
+    }
+    if ((sim.coins || 0) > 0) {
+      sps.pendingFunds = (sps.pendingFunds || 0) + sim.coins;
+    }
+    sm.dispatch(sps, 'onBattleResult', {
+      result: sim.pp || {
+        leaked: [],
+        killed: sim.kills || 0,
+        perfect: (sim.leaks || 0) === 0,
+        layerGains: sim.layerGains || {},
+        coins: sim.coins || 0,
+      },
+      lpLoss: loss,
+      perfect: (sim.leaks || 0) === 0 && sim.pp?.perfect !== false,
+      unite: null,
+    });
+
+    sm.round += 1;
+    sps.startRound(sm.round);
+    sm.dispatch(sps, 'onRoundStart', { round: sm.round });
+    sps.checkItemMerges();
+    sps.recompute();
+    sm.dispatch(sps, 'onPrepStart', { round: sm.round });
+    sps.recompute();
+
+    const r2OpeningFunds = (sps.funds || 0) + (sps.shop?.freeRefreshes || 0);
+    const nextReserve = fundsReserveOf(sm, sps);
+    syncPrtsState(sm, sps, { stance: role, foresight: useForesight });
+    useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+    if (shouldRunNaturalInfinite(sm, sps)) {
+      drainGen(naturalInfiniteSteps(sm, sps, {
+        maxActions: 120,
+        reserve: nextReserve,
+        takeOffers: () => prtsTakeOffers(sm, sps),
+        checkPaidRoll: null,
+      }), 160);
+    }
+    drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 12 }), 200);
+    buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
+    const leaf2 = evaluateEconomyLeaf(sm, sps);
+    return {
+      alive: true,
+      score: leaf2.score,
+      r2Layers: leaf2.activeLayers,
+      r2OpeningFunds,
+      r2Elites: leaf2.elites,
+    };
+  } catch {
+    return { alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0 };
+  }
+}
+
+function tapeSig(tape) {
+  return tape.map((s) => `${s.op}:${JSON.stringify(s.args || [])}`).join('|');
+}
+
 /**
- * Search 5 divergent macro prep branches inside an isolated `ShadowMatch` and return a validated
- * replay tape only when a non-legacy trajectory beats `legacy-safe` under the strict survival guard.
+ * Search 5 divergent macro prep branches inside an isolated `ShadowMatch`, verify real combat
+ * survival + Round `r + 1` follow-through lookahead, and return a validated replay tape when superior.
  */
 export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {}) {
   const gd = gdOf(m, ps);
@@ -562,6 +643,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
       sm,
       sps,
       tape: recorder.tape,
+      sig: tapeSig(recorder.tape),
       econScore: leaf.score,
       activeLayers: leaf.activeLayers,
       invTier: leaf.invTier,
@@ -572,19 +654,44 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   const base = candidates[0];
   if (!base) return null;
 
-  const topAlts = candidates.slice(1).sort((a, b) => b.econScore - a.econScore).slice(0, 2);
-  const finalists = [base, ...topAlts];
+  const seenSigs = new Set([base.sig]);
+  const uniqueAlts = [];
+  for (const cand of candidates.slice(1).sort((a, b) => b.econScore - a.econScore)) {
+    if (!cand.tape.length || seenSigs.has(cand.sig)) continue;
+    seenSigs.add(cand.sig);
+    uniqueAlts.push(cand);
+    if (uniqueAlts.length >= 2) break;
+  }
+
+  const finalists = [base, ...uniqueAlts];
   const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
 
   const scores = [];
   for (const f of finalists) {
     const sim = simulateBranchCombat(f.sm, f.sps);
-    const total = f.econScore + sim.simLayers * 1.2 + sim.kills * 0.4 - sim.leaks * lpPenalty;
+    const r2 = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
+      ? advanceOneRoundAndEvaluate(f.sm, f.sps, sim, { role, useForesight })
+      : { alive: true, score: 0, r2Layers: f.activeLayers, r2OpeningFunds: 0, r2Elites: f.elites };
+    const total = f.econScore
+      + sim.simLayers * 1.4
+      + sim.kills * 0.5
+      - sim.leaks * lpPenalty
+      + (r2.alive ? r2.score * 0.45 + r2.r2OpeningFunds * 3 : -1000);
     f.leaks = sim.leaks;
     f.kills = sim.kills;
     f.simLayers = sim.simLayers;
+    f.r2Alive = r2.alive;
+    f.r2Layers = r2.r2Layers;
+    f.r2OpeningFunds = r2.r2OpeningFunds;
     f.total = total;
-    scores.push({ id: f.id, econScore: f.econScore, leaks: f.leaks, total });
+    scores.push({
+      id: f.id,
+      econScore: f.econScore,
+      leaks: f.leaks,
+      r2Layers: f.r2Layers,
+      r2OpeningFunds: f.r2OpeningFunds,
+      total,
+    });
   }
 
   let winner = base;
@@ -592,10 +699,12 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     if (!alt.tape.length) continue;
     const fatalAlt = alt.leaks >= ps.lp && !(base.leaks >= ps.lp && alt.leaks < base.leaks);
     if (fatalAlt) continue;
-    const allowSingleEngineBleed = ps.lp >= 30
+    if (!alt.r2Alive && base.r2Alive) continue;
+
+    const allowSingleEngineBleed = ps.lp >= 26
       && m.round <= 11
       && alt.leaks < ps.lp - 10
-      && (alt.invTier >= 2 || alt.activeLayers >= base.activeLayers + 40);
+      && (alt.r2Layers >= base.r2Layers + 35 || alt.r2OpeningFunds >= base.r2OpeningFunds + 6);
     const maxExtraLeaks = allowSingleEngineBleed ? 1 : 0;
     if (alt.leaks > base.leaks + maxExtraLeaks) continue;
 

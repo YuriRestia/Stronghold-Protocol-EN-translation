@@ -69,6 +69,7 @@ import {
   cloneShadowForPlan,
   planPrtsPrep,
   replayPrtsTapeSteps,
+  simulateBranchCombat,
 } from '../../server/match/botPrtsPlanner.js';
 import {
   buildGunBossDecoyPlanSteps,
@@ -2250,6 +2251,52 @@ test('Stage 14A-2 native buy loop buys R10 deployed pairs and R8 combat gear abo
     runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0 }));
     assert.ok(p0.countCopies(baseId) > copiesBefore,
       'prtsBuyLoopSteps must buy a 2nd copy pair of a deployed R10 T2 unit under boardFull');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14A-3 simulateBranchCombat reports real leaks and planPrtsPrep evaluates 2-round lookahead without ShadowMatch misses', () => {
+  const files = botModuleFiles();
+  assert.ok(files.has('botPrtsPlanner.js'));
+
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: false,
+    seed: 10021,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    h.toPrep(8);
+    const p0 = h.m.order[0];
+    const roundBefore = h.m.round;
+    const shopBefore = h.m.rngShop.state();
+    const uidBefore = h.m.uidSeq;
+    const fundsBefore = p0.funds;
+
+    // 1) simulateBranchCombat on an empty board must report leaks > 0 (verifying battle.finished + perPlayer[pid].leaked).
+    const emptyClone = cloneShadowForPlan(h.m, p0);
+    for (const piece of [...emptyClone.sps.board.values()]) {
+      if (piece?.kind === 'chess') emptyClone.sps.sell(piece.uid);
+    }
+    const emptySim = simulateBranchCombat(emptyClone.sm, emptyClone.sps);
+    assert.ok(emptySim.leaks > 0, `empty R8 board combat sim must report real leaks > 0 (got ${emptySim.leaks})`);
+
+    // 2) Full 2-round lookahead returns finite r2 metrics and leaves live match/seat completely untouched.
+    const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
+    assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1);
+    const baseScore = planned.scores.find((s) => s.id === 'legacy-safe');
+    assert.ok(baseScore && Number.isFinite(baseScore.r2Layers) && baseScore.r2OpeningFunds > 0,
+      'planPrtsPrep must return 2-round lookahead r2Layers and r2OpeningFunds > 0');
+    assert.equal(h.m.round, roundBefore, 'planPrtsPrep 2-round lookahead must not mutate live match.round');
+    assert.equal(h.m.rngShop.state(), shopBefore, 'planPrtsPrep 2-round lookahead must not mutate live rngShop');
+    assert.equal(h.m.uidSeq, uidBefore, 'planPrtsPrep 2-round lookahead must not mutate live uidSeq');
+    assert.equal(p0.funds, fundsBefore, 'planPrtsPrep 2-round lookahead must not mutate live funds');
 
     checkInvariants(h.m);
   } finally {
