@@ -779,6 +779,9 @@ export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {})
   st.second = rawSecond && !isBondBlocked(m, gd, rawSecond) ? rawSecond : null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.role = prtsRoleOf(m, ps, { stance });
+  // the planner's shadow syncs with the effective role as its stance: the designated role (designatedPrtsRole, which
+  // Investor assembly follows) stays the one the live seat synced
+  if (!m._botPrtsPlanning || !st.designatedRole) st.designatedRole = st.role;
   st.foresight = foresight;
   st.round = m.round;
   return st;

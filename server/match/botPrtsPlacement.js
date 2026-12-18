@@ -1481,6 +1481,38 @@ export function applyHyperMultiplierRig(m, ps) {
   return paired;
 }
 
+/**
+ * The designated hyper seat's kept Investor members (investorKeepUids) waiting in the hand or temp row take the free
+ * deploy slots the arranged board left (fewer chess deployed than deployCap): more bodies in the fight, the bond
+ * counts either way. Their tiles come from prtsPlanLayoutSteps with every occupied tile excluded, so nothing already
+ * on the board moves and no piece the lineup chose is displaced. Returns how many members were deployed.
+ */
+export function deployBenchedInvestorMembers(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return 0;
+  const free = ps.deployCap - ps.deployCount;
+  if (free <= 0) return 0;
+  const keep = investorKeepUids(m, ps);
+  const benched = [];
+  for (const uid of keep) {
+    const loc = ps.find(uid);
+    if (loc && loc.area !== 'board') benched.push(loc.piece);
+  }
+  if (!benched.length) return 0;
+  const pieces = benched.slice(0, free);
+  const steps = prtsPlanLayoutSteps(m, ps, pieces, LAYOUT_PARAMS, { occupied: new Set(ps.board.keys()) });
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  const plan = step.value;
+  let placed = 0;
+  for (const p of pieces) {
+    const key = plan?.get(p.uid);
+    if (!key || ps.board.has(key) || ps.deployCount >= ps.deployCap) continue;
+    const [r, c] = parseKey(key);
+    if (tryAction(() => ps.move(p.uid, { area: 'board', row: r, col: c }, plan.dirOf(p.uid)))) placed++;
+  }
+  return placed;
+}
+
 export function prtsFinishLayout(m, ps) {
   if (!ps.isBot || ps.autoplay) return;
   const gd = gdOf(m, ps);
@@ -1488,6 +1520,7 @@ export function prtsFinishLayout(m, ps) {
     prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
     return;
   }
+  deployBenchedInvestorMembers(m, ps);
   applyHyperMultiplierRig(m, ps);
   optimizeLisaGainTrigger(m, ps);
 }

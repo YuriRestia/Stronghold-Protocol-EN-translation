@@ -152,6 +152,17 @@ export function effectivePrtsRole(m, ps, { stance = 'auto', rawRole = null } = {
 }
 
 /**
+ * The seat's designated PRTS role: the role prtsRoleOf gave the live seat at its last sync (syncPrtsState records it
+ * as `designatedRole`), before effectivePrtsRole's LP demotion. Investor assembly (offer picks, shop buys and the
+ * keep protection) follows this role, so a hyper seat demoted to anchor play keeps assembling Investor. Falls back to
+ * the synced `role`, then 'anchor' for a seat never synced.
+ */
+export function designatedPrtsRole(_m, ps) {
+  const st = ps?.botStrategyState?.prts;
+  return st?.designatedRole || st?.role || 'anchor';
+}
+
+/**
  * True while a hyper seat is in the R4-R13 pre-boss infinite assembly & Executor Alter farming window.
  */
 export function isHyperFarmingActive(m, ps, role) {
@@ -270,17 +281,19 @@ function missingInvestorSlot(gd, ps, slots, maxPrice = Infinity) {
 /**
  * The option of a merge reward / special offer an assembling Investor hyper seat takes: a member it does not own
  * yet (the higher tier when two qualify); -1 when none or Investor is active, banned or the seat is not hyper.
+ * `role` defaults to the seat's designated role (designatedPrtsRole), never the LP-demoted effective one.
  */
-export function investorOfferPick(m, ps, offer, role = effectivePrtsRole(m, ps)) {
+export function investorOfferPick(m, ps, offer, role = designatedPrtsRole(m, ps)) {
   if (!offer || !isAssemblingInvestor(m, ps, role)) return -1;
   return missingInvestorSlot(gdFor(m, ps), ps, offer.slots);
 }
 
 /**
  * The shop slot an assembling Investor hyper seat buys from round 4 on: an affordable member (price within funds
- * minus `reserve`) it does not own yet; -1 otherwise. Never a second copy of an owned member.
+ * minus `reserve`) it does not own yet; -1 otherwise. Never a second copy of an owned member. `role` defaults to the
+ * seat's designated role (designatedPrtsRole).
  */
-export function investorShopPick(m, ps, { reserve = 0, role = effectivePrtsRole(m, ps) } = {}) {
+export function investorShopPick(m, ps, { reserve = 0, role = designatedPrtsRole(m, ps) } = {}) {
   if ((m?.round ?? 0) < 4 || !isAssemblingInvestor(m, ps, role)) return -1;
   return missingInvestorSlot(gdFor(m, ps), ps, ps.shop?.slots, ps.funds - reserve);
 }
@@ -288,9 +301,10 @@ export function investorShopPick(m, ps, { reserve = 0, role = effectivePrtsRole(
 /**
  * Uids of the Investor members an Investor hyper seat keeps: one piece per distinct member base, at most the
  * bond's threshold of them (the ones that make or will make the bond active; an elite first, then the higher tier).
- * Empty for every other seat and from the boss round on. `role` defaults to the seat's own synced role.
+ * Empty for every other seat and from the boss round on. `role` defaults to the seat's designated role
+ * (designatedPrtsRole), so a hyper seat demoted by low LP still keeps its members.
  */
-export function investorKeepUids(m, ps, role = effectivePrtsRole(m, ps)) {
+export function investorKeepUids(m, ps, role = designatedPrtsRole(m, ps)) {
   const keep = new Set();
   if (!isInvestorHyperSeat(m, ps, role)) return keep;
   const gd = gdFor(m, ps);

@@ -30,7 +30,10 @@ import {
 } from './botPrtsMacro.js';
 import {
   bestZeroTouchSustainPiece,
+  buyInvestorMembersFirst,
+  investorFirstSteps,
   prtsBuyLoopSteps,
+  prtsInvestorSpendDown,
   prtsInvestorTradeLoop,
   prtsMaybeFreeze,
   prtsSellJunk,
@@ -52,7 +55,6 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
-  buyMissingInvestorMember,
   ENGINE_BONDS,
   isHotInfinitePaidRoll,
   naturalInfiniteSteps,
@@ -240,15 +242,12 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
 }
 
 /**
- * The hyper seat assembling Investor: buys up to 3 members it does not own yet (buyMissingInvestorMember), takes the
- * merge offers they complete, and protects the members it holds from this prep's sales.
+ * The designated hyper seat assembling Investor: buys the members the shop shows that it does not own yet
+ * (buyInvestorMembersFirst, making hand room when full), takes the offers they bring, and protects the members it
+ * holds from this prep's sales.
  */
 function* investorAssemblySteps(m, ps, reserve) {
-  for (let guard = 0; guard < 3; guard++) {
-    if (!buyMissingInvestorMember(m, ps, { reserve })) break;
-    prtsTakeOffers(m, ps);
-    yield;
-  }
+  if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
   protectInvestorMembers(m, ps);
 }
 
@@ -334,9 +333,10 @@ export const PRTS_ENGINE = defineTactic({
         const gd = gdOf(m, ps);
         const stance = ctx.params?.stance ?? 'auto';
         const effRole = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
-        // assembling Investor: an offer holding a member the seat does not own yet goes to prtsTakeOffers, which
-        // picks it (a full hand sells its weakest unprotected piece first)
-        if (ps.offers.some((offer) => investorOfferPick(m, ps, offer, effRole) >= 0)) {
+        // assembling Investor (by the designated role, also when LP demotes the seat): an offer holding a member the
+        // seat does not own yet goes to prtsTakeOffers, which picks it (a full hand sells its weakest unprotected
+        // piece first)
+        if (ps.offers.some((offer) => investorOfferPick(m, ps, offer) >= 0)) {
           prtsTakeOffers(m, ps);
           return;
         }
@@ -447,8 +447,11 @@ export const PRTS_ENGINE = defineTactic({
           const planned = planPrtsPrep(m, ps, { role, useForesight });
           if (planned) tracePlannerOutcome(m, ps, role, reserve, planned);
           if (planned?.tape?.length) {
+            // the tape is replayed as recorded (the shadow branches ran the same Investor checks, so their buys are
+            // on it; a buy between its steps would change the pool its later refreshes draw from); one check after it
             yield* replayPrtsTapeSteps(ps, planned.tape);
             prtsTakeOffers(m, ps);
+            buyInvestorMembersFirst(m, ps, { reserve });
             protectZeroTouchSustain(m, ps);
             protectPrtsEnginePieces(m, ps, { role, force: false });
             protectPrtsBenchDiy(m, ps);
@@ -456,12 +459,12 @@ export const PRTS_ENGINE = defineTactic({
               const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
               const maxSnipes = role === 'support' ? 1 : 2;
               traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
-              yield* foresightSnipeSteps(m, ps, {
+              yield* investorFirstSteps(m, ps, foresightSnipeSteps(m, ps, {
                 reserve,
                 role,
                 maxDepth,
                 maxSnipes,
-              });
+              }), { reserve });
             }
             return;
           }
@@ -495,19 +498,20 @@ export const PRTS_ENGINE = defineTactic({
         if (shouldRunNaturalInfinite(m, ps)) {
           const maxActions = role === 'hyper' ? 600 : 180;
           traceInfiniteRun(m, ps, role, reserve, maxActions);
-          yield* naturalInfiniteSteps(m, ps, {
+          yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
             maxActions,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight ? infCheckPaid : null,
-          });
+          }), { reserve });
         }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
         for (let guard = 0; guard < 3; guard++) {
           if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
           yield;
         }
-        const res = yield* ctx.next();
+        // the legacy buy loop refreshes and buys without an Investor check of its own
+        const res = yield* investorFirstSteps(m, ps, ctx.next(), { reserve });
         yield* investorAssemblySteps(m, ps, reserve);
         if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
           prtsLevelUp(m, ps, { role, spare: true });
@@ -526,12 +530,12 @@ export const PRTS_ENGINE = defineTactic({
         if (shouldRunNaturalInfinite(m, ps)) {
           const maxActions = role === 'hyper' ? 420 : 120;
           traceInfiniteRun(m, ps, role, reserve, maxActions);
-          yield* naturalInfiniteSteps(m, ps, {
+          yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
             maxActions,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight ? infCheckPaid : null,
-          });
+          }), { reserve });
         }
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           emitPrtsTrace(m, ps, {
@@ -551,17 +555,21 @@ export const PRTS_ENGINE = defineTactic({
           const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
           const maxSnipes = role === 'support' ? 1 : 2;
           traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
-          yield* foresightSnipeSteps(m, ps, {
+          yield* investorFirstSteps(m, ps, foresightSnipeSteps(m, ps, {
             reserve,
             role,
             maxDepth,
             maxSnipes,
-          });
+          }), { reserve });
         }
         if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
           if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
         }
         return res;
+      }
+      // the fill pass (legacy's buy loop) gets the same Investor check after each of its refreshes and purchases
+      if (ps.isBot && !ps.autoplay) {
+        return yield* investorFirstSteps(m, ps, ctx.next(), { reserve: fundsReserveOf(m, ps) });
       }
       return yield* ctx.next();
     },
@@ -583,6 +591,9 @@ export const PRTS_ENGINE = defineTactic({
           prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 24, checkRefresh: null });
           return;
         }
+        // the designated hyper seat assembling Investor: legacy's spend-down rule with the Investor check before
+        // each refresh (legacy's own refreshes would discard a member they show)
+        if (prtsInvestorSpendDown(m, ps)) return;
       }
       return ctx.next(...ctx.args);
     },

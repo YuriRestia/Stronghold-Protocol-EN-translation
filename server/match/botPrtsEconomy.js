@@ -58,12 +58,15 @@ import {
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  designatedPrtsRole,
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   INES_BASE,
   investorKeepUids,
   investorOfferPick,
+  investorShopPick,
+  isAssemblingInvestor,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
   rolePolicyOf,
@@ -1136,6 +1139,84 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
   }
 }
 
+/**
+ * Frees one hand slot by selling the weakest hand piece outside the chosen lineup and the Investor keep
+ * (sellWeakestPrtsHand), pairs kept first, then without that restraint. Returns true when the hand has room.
+ */
+function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps)) {
+  const chosenSet = new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
+  if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true })) {
+    sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepEngine: false });
+  }
+  return freeSlot(ps.hand) >= 0;
+}
+
+/**
+ * The designated hyper seat assembling Investor buys every affordable Investor member the shop shows that it does not
+ * own yet (investorShopPick), making hand room first when the hand is full, takes the offers the buys bring and
+ * protects its members. A no-op for every other seat. Returns how many members it bought.
+ */
+export function buyInvestorMembersFirst(m, ps, { reserve = 0 } = {}) {
+  if (!ps?.isBot || ps.autoplay || !ps.shop?.slots) return 0;
+  let bought = 0;
+  // each purchase adds a member base the seat did not own, so the shop's slot count bounds the loop
+  for (let guard = 0; guard < ps.shop.slots.length; guard++) {
+    if (investorShopPick(m, ps, { reserve }) < 0) break;
+    if (freeSlot(ps.hand) < 0 && !makePrtsHandRoom(m, ps)) break;
+    if (!buyMissingInvestorMember(m, ps, { reserve })) break;
+    bought++;
+    prtsTakeOffers(m, ps);
+  }
+  if (bought) protectInvestorMembers(m, ps);
+  return bought;
+}
+
+/**
+ * Runs the prep generator `steps` with buyInvestorMembersFirst before its first step and after every yield (each
+ * refresh or purchase of the loops here yields), so a missing Investor member a refresh shows is bought before the
+ * next refresh discards it or another purchase spends the funds. Yields exactly what `steps` yields.
+ */
+export function* investorFirstSteps(m, ps, steps, { reserve = 0 } = {}) {
+  if (!steps || typeof steps.next !== 'function') return undefined;
+  buyInvestorMembersFirst(m, ps, { reserve });
+  let step = steps.next();
+  while (!step.done) {
+    yield step.value;
+    buyInvestorMembersFirst(m, ps, { reserve });
+    step = steps.next();
+  }
+  buyInvestorMembersFirst(m, ps, { reserve });
+  return step.value;
+}
+
+// Legacy spendDown's refresh cap [src: server/match/bot.js:2597 "At most 4 refreshes"].
+const LEGACY_SPEND_DOWN_REFRESHES = 4;
+
+/**
+ * Spend-down of the designated hyper seat while it assembles Investor, in place of legacy spendDown: the same rule
+ * (bot.js spendDown: leftover funds go on at most 4 refreshes, a free refresh only as the first, none past a frozen
+ * shop or a merge-completing copy, none for a band that keeps its funds) with buyInvestorMembersFirst before each
+ * refresh and after the last. Returns false (nothing done) for every other seat, which keeps its own spend-down.
+ */
+export function prtsInvestorSpendDown(m, ps) {
+  if (!ps?.isBot || ps.autoplay || !isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) return false;
+  const gd = gdOf(m, ps);
+  if (gd.leftoverKeptBands?.includes(ps.bandId)) return false;
+  const reserve = fundsReserveOf(m, ps);
+  for (let guard = 0; guard < LEGACY_SPEND_DOWN_REFRESHES; guard++) {
+    buyInvestorMembersFirst(m, ps, { reserve });
+    if (ps.shop.frozen || ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
+      && ps.completesChessMerge(s.id))) {
+      break;
+    }
+    const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (ps.funds < cost || (cost === 0 && guard > 0) || !tryAction(() => ps.refresh())) break;
+    prtsTakeOffers(m, ps);
+  }
+  buyInvestorMembersFirst(m, ps, { reserve });
+  return true;
+}
+
 export function prtsTakeOffers(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -1199,12 +1280,7 @@ export function prtsTakeOffers(m, ps) {
     if (investorPick >= 0) best = investorPick;
 
     if (best < 0) break;
-    if (freeSlot(ps.hand) < 0) {
-      const chosenSet = new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
-      if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true })) {
-        sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepEngine: false });
-      }
-    }
+    if (freeSlot(ps.hand) < 0) makePrtsHandRoom(m, ps, ctx);
 
     const picked = offer.slots[best];
     const pickedRec = picked.kind === 'chess' ? gd.chess(picked.id) : null;
@@ -1495,14 +1571,18 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
     if (guard > 0) yield;
     prtsTakeOffers(m, ps);
 
+    // 0a. The designated hyper seat assembling Investor buys a member it does not own yet before anything else spends
+    // the funds or refreshes it away (fill pass included).
+    if (buyInvestorMembersFirst(m, ps, { reserve })) memo = null;
+
     if (!fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
       infinitePasses++;
       const isHyper = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }) === 'hyper';
-      yield* naturalInfiniteSteps(m, ps, {
+      yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
         maxActions: isHyper ? 520 : 160,
         reserve,
         takeOffers: () => prtsTakeOffers(m, ps),
-      });
+      }), { reserve });
       memo = null;
       prtsTakeOffers(m, ps);
     }
@@ -1553,14 +1633,6 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
         continue;
       }
-    }
-
-    // 0b. The hyper seat assembling Investor buys a member it does not own yet (fill pass included).
-    if (buyMissingInvestorMember(m, ps, { reserve })) {
-      memo = null;
-      yield;
-      prtsTakeOffers(m, ps);
-      continue;
     }
 
     if (!fillOnly && !ctx.hasTeamMedic && m.round >= 3 && m.round <= gd.bossRound
@@ -1781,9 +1853,12 @@ export function prtsSpendDown(m, ps) {
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return;
   const cachedModel = fieldModel(m, ps);
 
+  const reserve = fundsReserveOf(m, ps);
   for (let guard = 0; guard < 10; guard++) {
     prtsTakeOffers(m, ps);
     useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+    // a missing Investor member is bought before the purchases and the refresh below
+    buyInvestorMembersFirst(m, ps, { reserve });
     const ctx = buildContext(m, ps, cachedModel);
 
     if (buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps), allowLooseCombatGear: true })) continue;
@@ -1851,9 +1926,12 @@ export function prtsMaybeFreeze(m, ps) {
  *   zero-cost/profit cycles and >= 4 layers/gold trades with safe sell-back.
  */
 export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } = {}) {
-  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  if (!ps?.isBot || ps.autoplay) return false;
+  // a missing Investor member is bought before this loop's purchases and refreshes spend the funds
+  const assembled = buyInvestorMembersFirst(m, ps, { reserve: fundsReserveOf(m, ps) }) > 0;
+  if (freeSlot(ps.hand) < 0) return assembled;
   const gd = gdOf(m, ps);
-  if (gd.leftoverKeptBands?.includes(ps.bandId)) return false;
+  if (gd.leftoverKeptBands?.includes(ps.bandId)) return assembled;
   const reserve = fundsReserveOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
@@ -1861,9 +1939,9 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
 
   const isBossRound = m.round === gd.bossRound;
   const isWaveTrade = m.round >= 4 && m.round < gd.bossRound;
-  if (!isBossRound && !isWaveTrade) return false;
+  if (!isBossRound && !isWaveTrade) return assembled;
 
-  let didAny = false;
+  let didAny = assembled;
   if (isBossRound) {
     const aliveTeamLayers = () => {
       const alive = typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []).filter((p) => p?.alive);
@@ -1958,6 +2036,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
   }
 
   for (let step = 0; step < maxSteps; step++) {
+    if (step > 0 && buyInvestorMembersFirst(m, ps, { reserve })) didAny = true;
     if (freeSlot(ps.hand) < 0) break;
     const invMul = investorMultiplier(ps);
     const gainPerBuy = gainCountLayers(m, ps);

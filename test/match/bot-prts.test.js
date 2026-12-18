@@ -37,6 +37,7 @@ import {
   syncPrtsState,
 } from '../../server/match/botPrtsMacro.js';
 import {
+  designatedPrtsRole,
   effectivePrtsRole,
   hyperLevelCapOf,
   investorKeepUids,
@@ -48,7 +49,10 @@ import {
 } from '../../server/match/botPrtsRoles.js';
 import {
   analyzeChessGarrisons,
+  buyInvestorMembersFirst,
+  investorFirstSteps,
   prtsBuyLoopSteps,
+  prtsInvestorSpendDown,
   prtsChooseLineup,
   prtsInvestorTradeLoop,
   prtsNativeSellJunk,
@@ -93,6 +97,7 @@ import {
   applyHyperMultiplierRig,
   buildGunBossDecoyPlanSteps,
   buildOriginiumCarryPlanSteps,
+  deployBenchedInvestorMembers,
   infectionTilesOf,
   optimizeLisaGainTrigger,
   prtsFinishLayout,
@@ -3814,6 +3819,253 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
     const anchorTin = give(h.m, p0, TIN_MAN, 'hand');
     PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p0, params: { fromRound: 5, maxTier: 2 }, next: () => {} });
     assert.equal(p0.find(anchorTin.uid), null, 'anchor sells its lone T1 Tin Man single');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+/** Stage 14J follow-up fixture: seat 0 anchor (band_justin), seat 1 the designated hyper seat (band_mlyss). */
+function investorSeats(seed) {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed, seats: botSeats(4), botStrategy: 'prts' });
+  h.start();
+  const gd = h.m.gd;
+  const [p0, p1] = h.m.order;
+  const ids = {
+    TIN_MAN: 'chess_char_1_16_a',
+    SWIRE: 'chess_char_3_04_a',
+    SILVERASH: 'chess_char_5_14_a',
+  };
+  const isMember = (id) => (gd.chess(id)?.bonds || []).includes('investShip');
+  const plainOf = (tier) => Object.keys(DATA.chess).filter((id) => gd.tierOf(id) === tier && !gd.isGolden(id)
+    && !isMember(id) && !gd.chess(id)?.diyFor && h.m.pool.left(gd.baseIdOf(id)) >= 3);
+  const shopSlot = (id) => (id ? { id, kind: 'chess', basePrice: gd.chessPrice(id), frozen: false, sold: false } : null);
+  const owns = (ps, id) => ps.allChess().some((q) => gd.baseIdOf(q.id) === gd.baseIdOf(id));
+  // the shop keeps its layout's slot count (chess slots first; the equipment slot stays empty)
+  const setShop = (ps, ...chessIds) => {
+    ps.shop.slots = ps.shop.slots.map((_, i) => shopSlot(chessIds[i] ?? null));
+  };
+  const setUp = (round) => {
+    h.m.round = round;
+    h.m.disabledBonds = [];
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    for (const mate of h.m.order) {
+      mate.alive = true;
+      mate.lp = 25;
+      mate._advisorBought = null;
+      mate._botSelf = null;
+      for (const q of [...mate.board.values(), ...mate.hand, ...(mate.temp || [])]) {
+        if (q?.kind === 'chess') mate.sell(q.uid);
+        else if (q?.kind === 'item') mate.destroy(q.uid);
+      }
+      mate.hand.fill(null);
+      mate.temp.fill(null);
+      mate.offers = [];
+      mate.shop.freeRefreshes = 0;
+      mate.shop.frozen = false;
+    }
+    p0.botStrategyState = { prts: { role: 'anchor', foresight: true } };
+    p1.botStrategyState = { prts: { role: 'hyper', foresight: true } };
+  };
+  return { h, gd, p0, p1, ids, isMember, plainOf, setShop, owns, setUp };
+}
+
+test('Stage 14J follow-up: a hyper seat demoted by low LP keeps assembling Investor by its designated role', () => {
+  const { h, gd, p0, p1, ids, plainOf, setShop, owns, setUp } = investorSeats(10002);
+  try {
+    h.toPrep(9);
+    setUp(9);
+    p1.lp = 10;
+    assert.equal(effectivePrtsRole(h.m, p1), 'anchor', 'LP 10 demotes the hyper seat to anchor play');
+    assert.equal(designatedPrtsRole(h.m, p1), 'hyper', 'its designated role stays hyper');
+
+    // the planner's shadow syncs with the effective role as its stance; the designated role survives it
+    syncPrtsState(h.m, p1, { stance: 'auto', foresight: false });
+    h.m._botPrtsPlanning = true;
+    try {
+      syncPrtsState(h.m, p1, { stance: 'anchor', foresight: false });
+      assert.equal(p1.botStrategyState.prts.role, 'anchor');
+      assert.equal(designatedPrtsRole(h.m, p1), 'hyper', 'a shadow sync keeps the designated role');
+    } finally {
+      delete h.m._botPrtsPlanning;
+    }
+
+    // offer: the missing member is taken through the takeOffers hook
+    give(h.m, p1, ids.TIN_MAN, 'hand');
+    const [plain5] = plainOf(5);
+    const [plain3] = plainOf(3);
+    const offer = p1.pushRewardOffer('merge', { ids: [plain5, ids.SILVERASH, plain3] });
+    assert.equal(investorOfferPick(h.m, p1, offer), 1, 'the demoted seat still picks the missing member');
+    PRTS_ENGINE.at.takeOffers({
+      match: h.m,
+      player: p1,
+      args: [],
+      params: { foresight: false, stance: 'auto' },
+      next: () => assert.fail('the Investor pick never falls through'),
+    });
+    assert.ok(owns(p1, ids.SILVERASH), 'SilverAsh taken from the offer');
+
+    // shop: the demoted seat buys the missing member
+    p1.funds = 10;
+    setShop(p1, plain3, ids.SWIRE);
+    assert.equal(buyInvestorMembersFirst(h.m, p1, { reserve: 0 }), 1, 'the demoted seat buys Swire');
+    assert.ok(p1.bonds?.investShip?.active, 'three distinct members activate Investor');
+
+    // keep: no sale routine sells the members while the seat is demoted
+    for (const id of plainOf(1).slice(0, 4)) give(h.m, p1, id, 'hand');
+    const members = p1.allChess().filter((q) => (gd.chess(q.id)?.bonds || []).includes('investShip'));
+    assert.equal(members.length, 3);
+    prtsSellJunk(h.m, p1);
+    prtsNativeSellJunk(h.m, p1, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
+    PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p1, params: { fromRound: 5, maxTier: 2 }, next: () => sellJunk(h.m, p1) });
+    assert.ok(members.every((q) => p1.find(q.uid)), 'the demoted seat keeps every member');
+
+    // anchors and a match that bans Investor: unchanged
+    p0.lp = 10;
+    give(h.m, p0, ids.TIN_MAN, 'hand');
+    p0.funds = 10;
+    setShop(p0, ids.SWIRE);
+    assert.equal(buyInvestorMembersFirst(h.m, p0, { reserve: 0 }), 0, 'anchors buy no member');
+    assert.equal(investorOfferPick(h.m, p0, offer), -1);
+    setUp(9);
+    p1.lp = 10;
+    h.m.disabledBonds = ['investShip'];
+    give(h.m, p1, ids.TIN_MAN, 'hand');
+    p1.funds = 10;
+    setShop(p1, ids.SWIRE);
+    assert.equal(buyInvestorMembersFirst(h.m, p1, { reserve: 0 }), 0, 'Investor banned: no assembly');
+    assert.equal(investorKeepUids(h.m, p1).size, 0);
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14J follow-up: a member a refresh shows inside a buy loop is bought before the next refresh, a full hand makes room', () => {
+  const { h, p0, p1, ids, plainOf, setShop, owns, setUp } = investorSeats(10001);
+  try {
+    h.toPrep(8);
+
+    // (b) the legacy buy loop (ctx.next of the fill pass): a refresh shows Swire, the next one would discard it
+    const runFillPass = (ps) => {
+      let ownedAtNextRefresh = null;
+      const [plain3] = plainOf(3);
+      function* legacyLoop() {
+        setShop(ps, plain3, plain3, ids.SWIRE);
+        yield;
+        ownedAtNextRefresh = owns(ps, ids.SWIRE);
+        setShop(ps, plain3);
+        yield;
+      }
+      runGen(PRTS_ENGINE.at.buyLoopSteps({
+        match: h.m,
+        player: ps,
+        args: [{ fillOnly: true, maxRefreshes: 0 }],
+        params: { foresight: false, stance: 'auto' },
+        next: () => legacyLoop(),
+      }));
+      return ownedAtNextRefresh;
+    };
+    setUp(8);
+    give(h.m, p1, ids.TIN_MAN, 'hand');
+    p1.funds = 4;
+    setShop(p1);
+    assert.equal(runFillPass(p1), true, 'Swire is bought before the next refresh');
+    give(h.m, p0, ids.TIN_MAN, 'hand');
+    p0.funds = 4;
+    setShop(p0);
+    assert.equal(runFillPass(p0), false, 'the anchor seat buys no member');
+
+    // the generic wrapper behind every refreshing loop: checks before the first step and after each yield
+    setUp(8);
+    give(h.m, p1, ids.TIN_MAN, 'hand');
+    p1.funds = 4;
+    setShop(p1);
+    const seen = [];
+    function* refreshes() {
+      setShop(p1, ids.SWIRE);
+      yield 'a';
+      seen.push(owns(p1, ids.SWIRE));
+      return 'done';
+    }
+    const gen = investorFirstSteps(h.m, p1, refreshes(), { reserve: 0 });
+    const yielded = [];
+    let step = gen.next();
+    while (!step.done) {
+      yielded.push(step.value);
+      step = gen.next();
+    }
+    assert.deepEqual(yielded, ['a'], 'the wrapper yields exactly what the loop yields');
+    assert.equal(step.value, 'done');
+    assert.deepEqual(seen, [true]);
+
+    // spend-down: the member the shop shows is bought before legacy's rule refreshes the leftover funds
+    setUp(8);
+    give(h.m, p1, ids.TIN_MAN, 'hand');
+    p1.funds = 4;
+    setShop(p1, ids.SWIRE);
+    assert.equal(prtsInvestorSpendDown(h.m, p1), true);
+    assert.ok(owns(p1, ids.SWIRE), 'spend-down buys Swire first');
+    assert.equal(prtsInvestorSpendDown(h.m, p0), false, 'anchors keep their own spend-down');
+
+    // (c) a full hand sells its weakest unprotected piece to make room
+    setUp(8);
+    const tin = give(h.m, p1, ids.TIN_MAN, 'hand');
+    for (const id of plainOf(1).concat(plainOf(2))) {
+      if (p1.hand.every(Boolean)) break;
+      give(h.m, p1, id, 'hand');
+    }
+    assert.ok(p1.hand.every(Boolean), 'hand is full');
+    p1.funds = 4;
+    setShop(p1, ids.SWIRE);
+    assert.equal(buyMissingInvestorMember(h.m, p1, { reserve: 0 }), false, 'the primitive refuses a full hand');
+    assert.equal(buyInvestorMembersFirst(h.m, p1, { reserve: 0 }), 1, 'the full hand makes room and buys');
+    assert.ok(owns(p1, ids.SWIRE) && p1.find(tin.uid), 'Swire bought, Tin Man kept');
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14J follow-up: a free board slot takes a benched Investor member, never displacing a deployed piece', () => {
+  const { h, gd, p0, p1, ids, isMember, plainOf, setUp } = investorSeats(10002);
+  try {
+    h.toPrep(9);
+    setUp(9);
+    const fillBoard = (ps, n) => {
+      const placed = [];
+      for (const id of plainOf(2).concat(plainOf(3))) {
+        if (placed.length >= n) break;
+        const at = legalTileFor(h.m, ps, id);
+        if (at) placed.push(give(h.m, ps, id, 'board', at));
+      }
+      assert.equal(placed.length, n);
+      return placed;
+    };
+    const boardSig = (ps) => [...ps.board].filter(([, q]) => q.kind === 'chess').map(([k, q]) => `${k}:${q.uid}`).sort();
+
+    // one free slot, two benched members: the higher tier one (Swire) takes it, the rest of the board stays
+    fillBoard(p1, p1.deployCap - 1);
+    const tin = give(h.m, p1, ids.TIN_MAN, 'hand');
+    const swire = give(h.m, p1, ids.SWIRE, 'hand');
+    const before = boardSig(p1);
+    assert.equal(deployBenchedInvestorMembers(h.m, p1), 1);
+    assert.equal(p1.find(swire.uid)?.area, 'board', 'Swire fills the free slot');
+    assert.equal(p1.find(tin.uid)?.area, 'hand', 'no slot left for Tin Man');
+    const after = boardSig(p1);
+    assert.ok(before.every((entry) => after.includes(entry)), 'every deployed piece kept its tile');
+    assert.equal(p1.deployCount, p1.deployCap);
+
+    // a full board: nothing moves
+    assert.equal(deployBenchedInvestorMembers(h.m, p1), 0);
+    assert.equal(p1.find(tin.uid)?.area, 'hand');
+
+    // anchors: unchanged
+    const anchorTin = give(h.m, p0, ids.TIN_MAN, 'hand');
+    assert.equal(deployBenchedInvestorMembers(h.m, p0), 0);
+    assert.equal(p0.find(anchorTin.uid)?.area, 'hand');
+    assert.ok(isMember(ids.TIN_MAN) && gd.tierOf(ids.SWIRE) > gd.tierOf(ids.TIN_MAN));
+    checkInvariants(h.m);
   } finally {
     h.m.dispose();
   }

@@ -30,6 +30,8 @@ import {
 } from './botPrtsMacro.js';
 import {
   analyzeChessGarrisons,
+  buyInvestorMembersFirst,
+  investorFirstSteps,
   prtsBuyLoopSteps,
   prtsChooseLineup,
   prtsInvestorTradeLoop,
@@ -48,7 +50,6 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
-  buyMissingInvestorMember,
   ENGINE_BONDS,
   engineOpportunity,
   isHotInfinitePaidRoll,
@@ -214,16 +215,17 @@ export function* replayPrtsTapeSteps(ps, tape) {
   }
 }
 
-function buyMissingInvestorMembers(sm, sps, reserve) {
-  for (let guard = 0; guard < 3; guard++) {
-    if (!buyMissingInvestorMember(sm, sps, { reserve })) break;
-    prtsTakeOffers(sm, sps);
-  }
+/**
+ * drainGen for a shadow seat's prep generator, with the designated hyper seat's missing Investor members bought after
+ * every step (investorFirstSteps), as the live hooks do, so the recorded tape holds those buys.
+ */
+function drainSeat(sm, sps, gen, maxYields = 200) {
+  return drainGen(investorFirstSteps(sm, sps, gen, { reserve: fundsReserveOf(sm, sps) }), maxYields);
 }
 
 function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   useImmediateConsumables(sm, sps);
-  buyMissingInvestorMembers(sm, sps, reserve);
+  buyInvestorMembersFirst(sm, sps, { reserve });
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
   }
@@ -235,7 +237,7 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   protectPrtsBenchDiy(sm, sps);
   if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
   if (shouldRunNaturalInfinite(sm, sps)) {
-    drainGen(naturalInfiniteSteps(sm, sps, {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
       maxActions: role === 'hyper' ? 480 : 180,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
@@ -251,8 +253,7 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
 
-  drainGen(legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 260);
-  buyMissingInvestorMembers(sm, sps, reserve);
+  drainSeat(sm, sps, legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 260);
 
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
@@ -264,7 +265,7 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   protectPrtsEnginePieces(sm, sps, { role });
   protectPrtsBenchDiy(sm, sps);
   if (shouldRunNaturalInfinite(sm, sps)) {
-    drainGen(naturalInfiniteSteps(sm, sps, {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
       maxActions: role === 'hyper' ? 320 : 120,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
@@ -280,7 +281,7 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
   }
   if (useForesight && sps.funds >= reserve + 4) {
-    drainGen(foresightSnipeSteps(sm, sps, {
+    drainSeat(sm, sps, foresightSnipeSteps(sm, sps, {
       reserve,
       role,
       maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
@@ -398,7 +399,7 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
     if (!buyFlexibleEngineBridge(sm, sps, reserve)) break;
   }
   if (shouldRunNaturalInfinite(sm, sps)) {
-    drainGen(naturalInfiniteSteps(sm, sps, {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
       maxActions: 480,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
@@ -410,7 +411,7 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
     }), 560);
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
@@ -428,6 +429,7 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
   buyNeededCoopHealer(sm, sps, { reserve });
 
   for (let roll = 0; roll < 6; roll++) {
+    buyInvestorMembersFirst(sm, sps, { reserve });
     for (let guard = 0; guard < 3; guard++) {
       if (!buyFlexibleEngineBridge(sm, sps, reserve)) break;
     }
@@ -461,7 +463,7 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
     }
 
     if (shouldRunNaturalInfinite(sm, sps)) {
-      drainGen(naturalInfiniteSteps(sm, sps, {
+      drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
         maxActions: 240,
         reserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
@@ -473,25 +475,26 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
       }), 320);
     }
 
+    buyInvestorMembersFirst(sm, sps, { reserve });
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
   }
 
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360);
 }
 
 function runLevelFirstBranch(sm, sps, { reserve, role }) {
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   if (prtsLevelUpAllowed(sm, sps, role)) tryAction(() => sps.levelUp());
   if (shouldRunNaturalInfinite(sm, sps)) {
-    drainGen(naturalInfiniteSteps(sm, sps, {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
       maxActions: 180,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: null,
     }), 260);
   }
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: true });
 }
@@ -507,7 +510,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
     prtsNativeSellJunk(sm, sps, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
   }
   if (shouldRunNaturalInfinite(sm, sps)) {
-    drainGen(naturalInfiniteSteps(sm, sps, {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
       maxActions: 160,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
@@ -518,7 +521,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
   }
@@ -534,12 +537,13 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
 
   const maxEngineRolls = sm.round <= 7 ? 3 : ((sps.lp ?? 0) >= 20 ? 8 : 6);
   for (let roll = 0; roll < maxEngineRolls; roll++) {
+    buyInvestorMembersFirst(sm, sps, { reserve });
     for (let guard = 0; guard < 3; guard++) {
       if (!buyFlexibleEngineBridge(sm, sps, reserve, { aggressive: true })) break;
     }
     buyPriorityMorphOrProjection(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps), spareOnly: false });
     if (shouldRunNaturalInfinite(sm, sps)) {
-      drainGen(naturalInfiniteSteps(sm, sps, {
+      drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
         maxActions: 640,
         reserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
@@ -550,6 +554,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     const needVisi = !sps.bonds?.visiShip?.active;
     const needMira = !sps.bonds?.miraShip?.active;
     if (!needInvest && (!needVisi || !needMira)) break;
+    buyInvestorMembersFirst(sm, sps, { reserve });
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (sps.funds < cost + reserve + 2 || !tryAction(() => sps.refresh())) break;
   }
@@ -564,9 +569,9 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     tryAction(() => sps.levelUp());
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 10 });
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   if (shouldRunNaturalInfinite(sm, sps)) {
-    drainGen(naturalInfiniteSteps(sm, sps, {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
       maxActions: 640,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
@@ -847,14 +852,14 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
     syncPrtsState(sm, sps, { stance: role, foresight: useForesight });
     useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
     if (shouldRunNaturalInfinite(sm, sps)) {
-      drainGen(naturalInfiniteSteps(sm, sps, {
+      drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
         maxActions: 80,
         reserve: nextReserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
         checkPaidRoll: null,
       }), 100);
     }
-    drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 8 }), 120);
+    drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 8 }), 120);
     buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
     const leaf2 = evaluateEconomyLeaf(sm, sps, { isHyperBattery: role === 'hyper' && isInfiniteViableSeed(sm, sps) });
     const sim2 = simulateBranchCombat(sm, sps, { maxLeaks: maxR2Leaks });
@@ -1004,14 +1009,14 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
       }
     }
     if (shouldRunNaturalInfinite(ply2Sm, ply2Sps)) {
-      drainGen(naturalInfiniteSteps(ply2Sm, ply2Sps, {
+      drainSeat(ply2Sm, ply2Sps, naturalInfiniteSteps(ply2Sm, ply2Sps, {
         maxActions: 480,
         reserve,
         takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
         checkPaidRoll: null,
       }), 540);
     }
-    drainGen(prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220);
+    drainSeat(ply2Sm, ply2Sps, prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220);
     ply2Rec.stopRecording();
     const combinedTape = [...ply2Seed.parentTape, ...ply2Rec.tape];
     const combinedSig = tapeSig(combinedTape);
