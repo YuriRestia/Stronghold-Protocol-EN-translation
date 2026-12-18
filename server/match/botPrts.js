@@ -1,0 +1,578 @@
+// server/match/botPrts.js — Native PRTS AI strategy (Kaneko's Bot Challenge):
+// layered atop evobot's proven high-merge chassis with co-op Band/SP_DRAFT intelligence,
+// Damazti Isomorph bridges, Doctor's Projection, natural infinite detection, and R15 Hidden Core boss DPS rehearsal.
+// Pure ESM (browser Worker safe): no Node imports, deterministic per seed, JSON state only on ps.botStrategyState.
+
+import { defineProfile, defineTactic } from './botTactics.js';
+import { PLAN_ITEMS } from './botTacticsEvo.js';
+import { planProtected } from './aiEconomy.js';
+import { freeSlot } from './board.js';
+import {
+  fundsReserveOf,
+  gdOf,
+  hasTeamMedic,
+  isTeamSustainRec,
+  pickPrtsBand,
+  pickPrtsCard,
+  PRTS_DIY_PICKS,
+  PRTS_DIY_T5_BY_SEAT,
+  PRTS_DIY_T6_BY_SEAT,
+  prtsDiyPicksForSeat,
+  prtsDiyT5PicksForSeat,
+  prtsDiyT6PicksForSeat,
+  prtsLevelUp,
+  prtsRoleOf,
+  syncPrtsState,
+  tryAction,
+} from './botPrtsMacro.js';
+import {
+  bestZeroTouchSustainPiece,
+  prtsBuyLoopSteps,
+  prtsInvestorTradeLoop,
+  prtsMaybeFreeze,
+  prtsSellJunk,
+  prtsSpendDown,
+  prtsTakeOffers,
+  protectPrtsBenchDiy,
+  protectPrtsEnginePieces,
+  protectZeroTouchSustain,
+} from './botPrtsEconomy.js';
+import { planPrtsPrep, replayPrtsTapeSteps } from './botPrtsPlanner.js';
+import {
+  buyNeededCoopHealer,
+  buyOneBossGearOrProjection,
+  buyPriorityMorphOrProjection,
+  equipPrtsItems,
+  prtsBossItemHunt,
+  useImmediateConsumables,
+} from './botPrtsItems.js';
+import {
+  buyEngineBridgeUnit,
+  ENGINE_BONDS,
+  isHotInfinitePaidRoll,
+  naturalInfiniteSteps,
+  shouldRunNaturalInfinite,
+} from './botPrtsEngine.js';
+import {
+  ASTGENNE_BASE,
+  CIVILIGHT_BASE,
+  DUSK_BASE,
+  effectivePrtsRole,
+  EXECUTOR_ALTER_BASE,
+  HYPER_PRINTER_PRIORITY,
+  INES_BASE,
+  isBondBlockedSimple,
+  isInfiniteViableSeed,
+  MOUNTAIN_BASE,
+  SARIA_BASE,
+  SWIRE_ALTER_BASE,
+} from './botPrtsRoles.js';
+import {
+  infectionTilesOf,
+  prtsFinishLayout,
+  prtsHiddenCoreArrangeSteps,
+  prtsNormalSustainArrangeSteps,
+} from './botPrtsPlacement.js';
+import {
+  foresightBestHiddenCoreTarget,
+  foresightHasCycleHit,
+  foresightSmartLevelSix,
+  foresightSnipeSteps,
+} from './botPrtsForesight.js';
+
+export {
+  bestZeroTouchSustainPiece,
+  protectPrtsBenchDiy,
+  protectPrtsEnginePieces,
+};
+
+export const PRTS_DIY = defineTactic({
+  id: 'prts-diy',
+  describe: 'PRTS per-seat sim-tuned custom operator rosters',
+  diyPicks: () => PRTS_DIY_PICKS,
+  diyPicksForSeat: (_params, seat) => prtsDiyPicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 24 }),
+});
+
+export const PRTS_DIY_T5 = defineTactic({
+  id: 'prts-diy-t5',
+  describe: 'PRTS per-seat 2-slot T5-only custom operator rosters (zero Shop-L6 waste)',
+  diyPicks: () => PRTS_DIY_T5_BY_SEAT[0],
+  diyPicksForSeat: (_params, seat) => prtsDiyT5PicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 16 }),
+});
+
+export const PRTS_DIY_T6 = defineTactic({
+  id: 'prts-diy-t6',
+  describe: 'PRTS per-seat 2-slot T6-only DIY carries (zero Shop-L5 dilution, free L5 merge rewards)',
+  diyPicks: () => PRTS_DIY_T6_BY_SEAT[0],
+  diyPicksForSeat: (_params, seat) => prtsDiyT6PicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 10 }),
+});
+
+export const PRTS_DRAFT = defineTactic({
+  id: 'prts-draft',
+  describe: 'PRTS co-op/solo Band and SP_DRAFT card selection',
+  at: {
+    pickBand(ctx) {
+      return pickPrtsBand(ctx.match, ctx.player);
+    },
+    pickCard(ctx) {
+      const [cards, available] = ctx.args;
+      return pickPrtsCard(ctx.match, ctx.player, cards, available);
+    },
+  },
+});
+
+export const PRTS_ECONOMY = defineTactic({
+  id: 'prts-economy',
+  describe: 'PRTS native offer, bench, stack-cycling shop, leveling, spend-down, and freeze decisions',
+  at: {
+    takeOffers(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        prtsTakeOffers(m, ps);
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
+    sellJunk(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        prtsSellJunk(m, ps);
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
+    *buyLoopSteps(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        const [opts = {}] = ctx.args;
+        yield* prtsBuyLoopSteps(m, ps, opts);
+        return;
+      }
+      return yield* ctx.next(...ctx.args);
+    },
+    levelUp(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        const [opts = {}] = ctx.args;
+        prtsLevelUp(m, ps, opts);
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
+    spendDown(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        prtsSpendDown(m, ps);
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
+    maybeFreeze(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        prtsMaybeFreeze(m, ps);
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
+  },
+});
+
+function hasLiveHighTierPair(gd, m, ps) {
+  const counts = new Map();
+  for (const p of ps.allChess()) {
+    if (gd.isGolden(p.id) || (gd.tierOf(p.id) || 1) < 4) continue;
+    const base = gd.baseIdOf(p.id);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
+  const poolOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
+  for (const [base, count] of counts) {
+    if (count + 1 >= (gd.mergeCount(base) || 3) && poolOf(base) > 0) return true;
+  }
+  return false;
+}
+
+function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
+  useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+  let refreshesDone = 0;
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let guard = 0; guard < 4; guard++) {
+      if (freeSlot(ps.hand) < 0) break;
+      const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
+        && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds);
+      if (mergeIdx < 0 || !tryAction(() => ps.buy(mergeIdx))) break;
+      yield;
+    }
+    for (let guard = 0; guard < 4; guard++) {
+      if (!buyOneBossGearOrProjection(m, ps)) break;
+      yield;
+    }
+
+    const nextMax = Math.max(1, 2 - refreshesDone);
+    const hasForesightHit = useForesight && !!foresightBestHiddenCoreTarget(m, ps, { maxDepth: nextMax, reserve: 0 });
+    const shouldRefresh = hasLiveHighTierPair(gd, m, ps) || hasForesightHit;
+    if (refreshesDone >= 2 || freeSlot(ps.hand) < 0 || !shouldRefresh) break;
+    const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (ps.funds < refreshCost + 10 || !tryAction(() => ps.refresh())) break;
+    refreshesDone++;
+    yield;
+  }
+}
+
+export const PRTS_ENGINE = defineTactic({
+  id: 'prts-engine',
+  describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, role stance, and foresight',
+  tunables: () => ({
+    ENGINE_BONUS: 14,
+    TRADE_MIN: 2.5,
+    CORE_TOP_TIER: 38,
+    MAX_REFRESHES: 24,
+  }),
+  params: {
+    foresight: { type: 'bool', default: true },
+    stance: { type: 'choice', choices: ['auto', 'anchor', 'hyper', 'support'], default: 'auto' },
+  },
+  at: {
+    takeOffers(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay && ps.offers?.length) {
+        const gd = gdOf(m, ps);
+        const stance = ctx.params?.stance ?? 'auto';
+        const effRole = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        if (effRole === 'hyper' && m.round < gd.bossRound && freeSlot(ps.hand) >= 0) {
+          const offer = ps.offers[0];
+          const visiL = ps.layers?.visiShip || 0;
+          const invL = ps.layers?.investShip || 0;
+          const investBlocked = isBondBlockedSimple(m, gd, 'investShip');
+          const visiBlocked = isBondBlockedSimple(m, gd, 'visiShip');
+          const ownedBases = new Set(ps.allChess().map((p) => gd.baseIdOf(p.id)));
+          const swire304Count = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
+          const has501 = ownedBases.has(EXECUTOR_ALTER_BASE);
+          const hasPrinter = HYPER_PRINTER_PRIORITY.some((b) => ownedBases.has(b));
+          const yanBlocked = isBondBlockedSimple(m, gd, 'yanShip');
+          const convReady = !!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || swire304Count >= 2;
+          const wantsHyperOffer = (offer?.slots || []).some((sl) => {
+            if (!sl || sl.sold || sl.kind !== 'chess') return false;
+            const base = gd.baseIdOf(sl.id);
+            const bonds = gd.chess(sl.id)?.bonds || [];
+            if (!visiBlocked && visiL < 150 && base === EXECUTOR_ALTER_BASE) return true;
+            if (m.round <= 11 && (!investBlocked || !yanBlocked) && base === SWIRE_ALTER_BASE && swire304Count < 4) {
+              return true;
+            }
+            if (!investBlocked && !ps.bonds?.investShip?.active && bonds.includes('investShip') && !ownedBases.has(base)) {
+              return true;
+            }
+            if (!investBlocked && ps.bonds?.investShip?.active && invL < 100 && base === MOUNTAIN_BASE && !ownedBases.has(base)) {
+              return true;
+            }
+            if (m.round >= 8 && convReady && !ownedBases.has(base) && (base === ASTGENNE_BASE || base === DUSK_BASE)) {
+              return true;
+            }
+            if (!visiBlocked && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) return true;
+            if (!visiBlocked && visiL < 150 && base === CIVILIGHT_BASE && has501 && !ownedBases.has(base)) return true;
+            return base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
+          });
+          if (wantsHyperOffer) {
+            prtsTakeOffers(m, ps);
+            return;
+          }
+        }
+      }
+      return ctx.next(...ctx.args);
+    },
+    sellJunk(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        const useForesight = ctx.params?.foresight !== false;
+        const stance = ctx.params?.stance ?? 'auto';
+        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        syncPrtsState(m, ps, { stance, foresight: useForesight });
+        useImmediateConsumables(m, ps);
+        protectZeroTouchSustain(m, ps);
+        protectPrtsBenchDiy(m, ps);
+        protectPrtsEnginePieces(m, ps, { role, force: false });
+      }
+      return ctx.next(...ctx.args);
+    },
+    levelUp(ctx) {
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (ps.isBot && !ps.autoplay && (ps.shop?.level ?? 1) >= 5) {
+        const stance = ctx.params?.stance ?? 'auto';
+        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        prtsLevelUp(m, ps, { ...opts, role });
+        return;
+      }
+      return ctx.next(...ctx.args);
+    },
+    *buyLoopSteps(ctx) {
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
+        const gd = gdOf(m, ps);
+        const reserve = fundsReserveOf(m, ps);
+        const useForesight = ctx.params?.foresight !== false;
+        const stance = ctx.params?.stance ?? 'auto';
+        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        syncPrtsState(m, ps, { stance, foresight: useForesight });
+
+        if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+          yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
+          return;
+        }
+
+        const minPlanRound = 6;
+        if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
+          const planned = planPrtsPrep(m, ps, { role, useForesight });
+          if (planned?.tape?.length) {
+            yield* replayPrtsTapeSteps(ps, planned.tape);
+            prtsTakeOffers(m, ps);
+            protectZeroTouchSustain(m, ps);
+            protectPrtsEnginePieces(m, ps, { role, force: false });
+            protectPrtsBenchDiy(m, ps);
+            if (useForesight && ps.funds >= reserve + 4) {
+              yield* foresightSnipeSteps(m, ps, {
+                reserve,
+                role,
+                maxDepth: role === 'hyper' ? 4 : 2,
+                maxSnipes: role === 'hyper' ? 2 : 1,
+              });
+            }
+            return;
+          }
+        }
+
+        useImmediateConsumables(m, ps);
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyNeededCoopHealer(m, ps, { reserve })) break;
+          yield;
+        }
+        protectZeroTouchSustain(m, ps);
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+          yield;
+        }
+        protectPrtsEnginePieces(m, ps, { role, force: false });
+        protectPrtsBenchDiy(m, ps);
+        if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          yield;
+        }
+        const infCheckPaid = (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        });
+        if (shouldRunNaturalInfinite(m, ps)) {
+          yield* naturalInfiniteSteps(m, ps, {
+            maxActions: role === 'hyper' ? 600 : 180,
+            reserve,
+            takeOffers: () => prtsTakeOffers(m, ps),
+            checkPaidRoll: useForesight ? infCheckPaid : null,
+          });
+        }
+        if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
+        for (let guard = 0; guard < 3; guard++) {
+          if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
+          yield;
+        }
+        const res = yield* ctx.next();
+        if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
+          prtsLevelUp(m, ps, { role, spare: true });
+        }
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyNeededCoopHealer(m, ps, { reserve })) break;
+          yield;
+        }
+        protectZeroTouchSustain(m, ps);
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+          yield;
+        }
+        protectPrtsEnginePieces(m, ps, { role, force: false });
+        protectPrtsBenchDiy(m, ps);
+        if (shouldRunNaturalInfinite(m, ps)) {
+          yield* naturalInfiniteSteps(m, ps, {
+            maxActions: role === 'hyper' ? 420 : 120,
+            reserve,
+            takeOffers: () => prtsTakeOffers(m, ps),
+            checkPaidRoll: useForesight ? infCheckPaid : null,
+          });
+        }
+        if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          yield;
+        }
+        for (let guard = 0; guard < 2; guard++) {
+          if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: true })) break;
+          yield;
+        }
+        if (useForesight && ps.funds >= reserve + 4) {
+          yield* foresightSnipeSteps(m, ps, {
+            reserve,
+            role,
+            maxDepth: role === 'hyper' ? 4 : 2,
+            maxSnipes: role === 'hyper' ? 2 : 1,
+          });
+        }
+        if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
+          if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
+        }
+        return res;
+      }
+      return yield* ctx.next();
+    },
+    spendDown(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        const gd = gdOf(m, ps);
+        if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 24, checkRefresh: null });
+          return;
+        }
+      }
+      return ctx.next(...ctx.args);
+    },
+  },
+});
+
+export const PRTS_ITEMS = defineTactic({
+  id: 'prts-items',
+  describe: 'PRTS smart equipment, Damazti Isomorph bridges, and Doctor Projection targeting',
+  at: {
+    equipItems(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) equipPrtsItems(m, ps);
+      return ctx.next(...ctx.args);
+    },
+  },
+});
+
+export const PRTS_PLACEMENT = defineTactic({
+  id: 'prts-placement',
+  describe: 'PRTS R15 Hidden Core multi-lineup boss rehearsal and R15 boss item hunt',
+  at: {
+    *arrangeSteps(ctx) {
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        const gd = gdOf(m, ps);
+        const isHiddenBoss = opts.final
+          && !m.wave
+          && m.round === gd.hiddenRound
+          && m.round !== gd.bossRound
+          && m.botRehearsal > 0
+          && !!m.bossGroupOf?.(ps)?.wave;
+        const isZeroTouchFinalAssault = opts.final
+          && !m.wave
+          && !m.isSolo
+          && m.round === gd.bossRound
+          && m.botRehearsal > 0
+          && !hasTeamMedic(m, gd)
+          && !!m.bossGroupOf?.(ps)?.wave
+          && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+        const isGunBossFinalAssault = opts.final
+          && !m.wave
+          && !m.isSolo
+          && !hasTeamMedic(m, gd)
+          && m.round === gd.bossRound
+          && m.botRehearsal > 0
+          && m.bossId === 'boss_2'
+          && !!m.bossGroupOf?.(ps)?.wave;
+        if (isHiddenBoss || isZeroTouchFinalAssault || isGunBossFinalAssault) {
+          return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
+        }
+        const isNormalCoopSustain = !m.isSolo
+          && !!m.wave
+          && m.round >= 4
+          && m.round < gd.bossRound
+          && (infectionTilesOf(m, ps).size > 0
+            || (!hasTeamMedic(m, gd)
+              && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
+        const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
+        const isHyperNormalArrange = !m.isSolo
+          && !!m.wave
+          && m.round >= 7
+          && m.round < gd.bossRound
+          && effRole === 'hyper'
+          && isInfiniteViableSeed(m, ps);
+        if (isNormalCoopSustain || isHyperNormalArrange) {
+          return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
+        }
+      }
+      return yield* ctx.next();
+    },
+    finishLayout(ctx) {
+      prtsFinishLayout(ctx.match, ctx.player);
+      return ctx.next(...ctx.args);
+    },
+  },
+});
+
+/**
+ * Sustain-aware single-copy bench pruning: behaves identically to evobot's SELL_SINGLES when 1-Touch is active,
+ * and spares `planProtected` plus the seat's best `0-Touch` team-sustain piece from R9 onward.
+ */
+export const PRTS_SELL_SINGLES = defineTactic({
+  id: 'prts-sell-singles',
+  describe: 'PRTS single-copy low-tier hand shedding preserving planProtected and 0-Touch team sustain',
+  params: {
+    fromRound: { type: 'int', min: 0, max: 14, default: 9 },
+    maxTier: { type: 'int', min: 1, max: 5, default: 2 },
+  },
+  at: {
+    sellJunk(ctx) {
+      const r = ctx.next();
+      const { match: m, player: ps, params: p } = ctx;
+      if (m.round < p.fromRound) return r;
+      const gd = gdOf(m, ps);
+      const copies = new Map();
+      const baseCounts = new Map();
+      for (const piece of ps.allChess()) {
+        const b = gd.baseIdOf(piece.id);
+        baseCounts.set(b, (baseCounts.get(b) || 0) + 1);
+        if (!gd.isGolden(piece.id)) copies.set(b, (copies.get(b) || 0) + 1);
+      }
+      const protectedSustainUid = bestZeroTouchSustainPiece(m, ps)?.uid ?? null;
+      for (const piece of ps.hand) {
+        if (!piece || piece.kind !== 'chess' || gd.isGolden(piece.id)) continue;
+        const base = gd.baseIdOf(piece.id);
+        if ((gd.tierOf(piece.id) || 0) > p.maxTier || (copies.get(base) || 0) >= 2) continue;
+        if (planProtected(m, ps, piece) || piece.uid === protectedSustainUid) continue;
+        const uniqueBase = (baseCounts.get(base) || 0) <= 1;
+        const dropsActiveEngine = uniqueBase && (gd.chess(piece.id)?.bonds || []).some((b) => {
+          if (!ENGINE_BONDS.includes(b) || !ps.bonds?.[b]?.active) return false;
+          const th = gd.bond(b)?.thresholds?.[0] ?? 1;
+          return (ps.bonds[b].count ?? 0) <= th;
+        });
+        if (dropsActiveEngine) continue;
+        if (tryAction(() => ps.sell(piece.uid))) {
+          baseCounts.set(base, Math.max(0, (baseCounts.get(base) || 1) - 1));
+        }
+      }
+      return r;
+    },
+  },
+});
+
+export const PRTS_TACTICS = Object.freeze([
+  PRTS_DIY,
+  PRTS_DIY_T6,
+  PRTS_DRAFT,
+  PRTS_ENGINE,
+  PRTS_SELL_SINGLES,
+  PRTS_ITEMS,
+  PRTS_PLACEMENT,
+]);
+
+export const PRTS_BOT = defineProfile({
+  id: 'prts',
+  tactics: [
+    PRTS_DRAFT,
+    PRTS_DIY_T6,
+    PRTS_ENGINE,
+    { tactic: PRTS_SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
+    { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
+    PRTS_ITEMS,
+    PRTS_PLACEMENT,
+  ],
+});
+
+export const PRTS_PROFILES = Object.freeze([PRTS_BOT]);

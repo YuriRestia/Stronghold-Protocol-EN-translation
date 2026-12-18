@@ -1,0 +1,446 @@
+name: Botbench matrix
+
+# Manual sharded benchmark sweep for bot comparisons without stressing local hardware.
+# Runs on workflow_dispatch OR push of tags matching `bench-prts-*`; keeps Fish's 5001-5300 holdout clean when started at >= 10001.
+on:
+  workflow_dispatch:
+    inputs:
+      bots:
+        description: 'Comma-separated bot strategy IDs (e.g. evobot,prts)'
+        required: true
+        default: 'evobot,prts'
+        type: string
+      config:
+        description: 'botbench --configs value (e.g. coop4:ABYSS or solo:ABYSS,coop4:ABYSS)'
+        required: true
+        default: 'coop4:ABYSS'
+        type: string
+      shards:
+        description: 'Number of shards per bot (1-20)'
+        required: true
+        default: '8'
+        type: string
+      seeds_per_shard:
+        description: 'Seeds per shard (1-100)'
+        required: true
+        default: '4'
+        type: string
+      seed_start:
+        description: 'First seed (default 10001 leaves 5001-5300 holdout untouched)'
+        required: true
+        default: '10001'
+        type: string
+      rehearsal:
+        description: 'Bot rehearsal candidate budget (0-8; default 6 matches host browser)'
+        required: true
+        default: '6'
+        type: string
+      band:
+        description: 'Optional botbench --band override (e.g. 0:band_justin,1:band_mlyss,2:band_sciurus,3:band_amiya)'
+        required: false
+        default: ''
+        type: string
+      seed_suite:
+        description: 'Optional named seed suite (abyss-full64, abyss-duck32) or CSV seed list (overrides seeds_per_shard/seed_start)'
+        required: false
+        default: ''
+        type: string
+      suite_pack:
+        description: 'Optional multi-suite pack (all3 = 0-Touch 64 + Duck Lord 32 + 1-Touch 64 in one run; overrides band/seed_suite)'
+        required: false
+        default: ''
+        type: string
+      seat_streams:
+        description: 'Optional: set true to pass --seat-streams to botbench (matches host-browser RNG streams)'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'bench-prts-*'
+
+concurrency:
+  group: botbench-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      bots: ${{ steps.build.outputs.bots }}
+      suites: ${{ steps.build.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate inputs and build shard matrix
+        id: build
+        env:
+          BOTS: ${{ inputs.bots || 'evobot,prts' }}
+          CONFIG: ${{ inputs.config || 'coop4:ABYSS' }}
+          SHARDS: ${{ inputs.shards || '8' }}
+          SEEDS_PER_SHARD: ${{ inputs.seeds_per_shard || '4' }}
+          SEED_START: ${{ inputs.seed_start || '10001' }}
+          SEED_SUITE: ${{ inputs.seed_suite || '' }}
+          SUITE_PACK: ${{ inputs.suite_pack || '' }}
+          SEAT_STREAMS: ${{ inputs.seat_streams || '' }}
+          REHEARSAL: ${{ inputs.rehearsal || '6' }}
+          BAND: ${{ inputs.band || '' }}
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { resolveSeedList, resolveSuitePack } from "./tools/botbench-suites.mjs";
+            const bots = String(process.env.BOTS || "").split(",").map(s => s.trim()).filter(Boolean);
+            if (!bots.length || bots.some(b => !/^[a-zA-Z0-9_-]+$/.test(b))) {
+              throw new Error("Invalid bots list");
+            }
+            const cfg = String(process.env.CONFIG || "").trim();
+            if (!/^[a-zA-Z0-9:,_-]+$/.test(cfg)) throw new Error("Invalid config");
+            const band = String(process.env.BAND || "").trim();
+            if (band && !/^[a-zA-Z0-9_:,.-]+$/.test(band)) throw new Error("Invalid band");
+            const seedSuite = String(process.env.SEED_SUITE || "").trim();
+            if (seedSuite && !/^[a-zA-Z0-9,_-]+$/.test(seedSuite)) throw new Error("Invalid seed_suite");
+            const suitePack = String(process.env.SUITE_PACK || "").trim();
+            if (suitePack && !/^[a-zA-Z0-9_-]+$/.test(suitePack)) throw new Error("Invalid suite_pack");
+            const seatStreamsRaw = String(process.env.SEAT_STREAMS || "").trim().toLowerCase();
+            const seatStreams = seatStreamsRaw === "true" || seatStreamsRaw === "1";
+            const shards = Math.max(1, Math.min(20, Math.trunc(Number(process.env.SHARDS) || 8)));
+            const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 4)));
+            const s0 = Math.max(1, Math.trunc(Number(process.env.SEED_START) || 10001));
+            const rehRaw = process.env.REHEARSAL;
+            const rehearsal = rehRaw === "" || rehRaw == null
+              ? 6
+              : Math.max(0, Math.min(8, Math.trunc(Number(rehRaw))));
+            const suitesSpec = suitePack
+              ? resolveSuitePack(suitePack)
+              : [{ id: "default", seedSuite, band, shardScale: 1 }];
+            const include = [];
+            const suiteIds = [];
+            for (const entry of suitesSpec) {
+              suiteIds.push(entry.id);
+              const suiteSeeds = entry.seedSuite ? resolveSeedList(entry.seedSuite) : null;
+              const targetShards = Math.max(1, Math.min(20, Math.round(shards * (entry.shardScale || 1))));
+              for (const bot of bots) {
+                if (suiteSeeds) {
+                  const nShards = Math.min(targetShards, suiteSeeds.length);
+                  for (let i = 0; i < nShards; i++) {
+                    const start = Math.floor((i * suiteSeeds.length) / nShards);
+                    const end = Math.floor(((i + 1) * suiteSeeds.length) / nShards);
+                    const chunk = suiteSeeds.slice(start, end);
+                    if (!chunk.length) continue;
+                    include.push({
+                      suite: entry.id,
+                      bot,
+                      shard: i,
+                      seed_start: chunk[0],
+                      seeds: chunk.length,
+                      seed_list: chunk.join(","),
+                      config: cfg,
+                      rehearsal,
+                      band: entry.band || "",
+                      seat_streams: seatStreams ? "true" : "",
+                    });
+                  }
+                } else {
+                  for (let i = 0; i < targetShards; i++) {
+                    include.push({
+                      suite: entry.id,
+                      bot,
+                      shard: i,
+                      seed_start: s0 + i * per,
+                      seeds: per,
+                      seed_list: "",
+                      config: cfg,
+                      rehearsal,
+                      band: entry.band || "",
+                      seat_streams: seatStreams ? "true" : "",
+                    });
+                  }
+                }
+              }
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `matrix=${JSON.stringify({ include })}\n`);
+            fs.appendFileSync(out, `bots=${bots.join(",")}\n`);
+            fs.appendFileSync(out, `suites=${suiteIds.join(",")}\n`);
+          '
+
+  bench:
+    name: ${{ matrix.bot }} ${{ matrix.suite }} s${{ matrix.shard }} (${{ matrix.config }})
+    needs: [plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run botbench shard
+        env:
+          SUITE: ${{ matrix.suite }}
+          BOT: ${{ matrix.bot }}
+          SHARD: ${{ matrix.shard }}
+          CONFIG: ${{ matrix.config }}
+          SEEDS: ${{ matrix.seeds }}
+          SEED_START: ${{ matrix.seed_start }}
+          SEED_LIST: ${{ matrix.seed_list }}
+          REHEARSAL: ${{ matrix.rehearsal }}
+          BAND: ${{ matrix.band }}
+          SEAT_STREAMS: ${{ matrix.seat_streams }}
+        run: |
+          set -euo pipefail
+          mkdir -p bench-out
+          extra=()
+          if [[ "${SEAT_STREAMS:-}" == "true" || "${SEAT_STREAMS:-}" == "1" ]]; then
+            extra+=(--seat-streams)
+          fi
+          if [[ -n "${BAND:-}" ]]; then
+            extra+=(--band "$BAND")
+          fi
+          if [[ -n "${SEED_LIST:-}" ]]; then
+            extra+=(--seed-list "$SEED_LIST")
+          else
+            extra+=(--seeds "$SEEDS" --seed "$SEED_START")
+          fi
+          node tools/botbench.mjs \
+            --configs "$CONFIG" \
+            --bot "$BOT" \
+            --rehearsal "$REHEARSAL" \
+            --jobs 2 \
+            --quiet \
+            "${extra[@]}" \
+            --json "bench-out/shard-${SUITE}-${BOT}-${SHARD}.json"
+
+      - name: Upload shard JSON
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shard-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/shard-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}.json
+          retention-days: 3
+
+  summarize:
+    name: summarize comparison
+    needs: [plan, bench]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: shard-*
+          path: shards
+          merge-multiple: true
+
+      - name: Merge shards and compare bots
+        env:
+          BOTS: ${{ needs.plan.outputs.bots }}
+          SUITES: ${{ needs.plan.outputs.suites }}
+        run: |
+          set -euo pipefail
+          mkdir -p merged
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const bots = String(process.env.BOTS || "").split(",").filter(Boolean);
+            const suites = String(process.env.SUITES || "default").split(",").filter(Boolean);
+            const singleDefault = suites.length === 1 && suites[0] === "default";
+            const files = fs.readdirSync("shards").filter(f => f.endsWith(".json")).sort();
+            const mergedGroups = [];
+            for (const suite of suites) {
+              const outDir = singleDefault ? "merged" : path.join("merged", suite);
+              fs.mkdirSync(outDir, { recursive: true });
+              const paths = [];
+              for (const bot of bots) {
+                const prefix = `shard-${suite}-${bot}-`;
+                const mine = files.filter(f => f.startsWith(prefix));
+                const rows = [];
+                for (const f of mine) {
+                  const parsed = JSON.parse(fs.readFileSync(path.join("shards", f), "utf8"));
+                  rows.push(...parsed);
+                }
+                rows.sort((a, b) => a.config.localeCompare(b.config) || a.seed - b.seed);
+                const out = path.join(outDir, `${bot}.json`);
+                fs.writeFileSync(out, JSON.stringify(rows));
+                paths.push(out);
+              }
+              mergedGroups.push({ suite, paths });
+            }
+            fs.writeFileSync("merged_groups.json", JSON.stringify(mergedGroups));
+          '
+          : > summary.md
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const bots = String(process.env.BOTS || "").split(",").filter(Boolean);
+            const groups = JSON.parse(fs.readFileSync("merged_groups.json", "utf8"));
+            const summarizeRows = (suite, bot, rows) => {
+              const n = rows.length || 1;
+              let fa = 0, reach = 0, hcU = 0, hcW = 0;
+              let bossSum = 0, bossCnt = 0, r13Sum = 0, r13Cnt = 0;
+              let lpSum = 0, mergesSum = 0, spentSum = 0, seatCnt = 0;
+              let refSum = 0, refN = 0, bossItemsSum = 0, bossItemsSeats = 0;
+              let maxSeat = 0, s600 = 0, err = 0;
+              let b2Win = 0, b2N = 0, m04Win = 0, m04N = 0;
+              for (const r of rows) {
+                err += r.errors || 0;
+                const rounds = r.rounds || [];
+                const last = rounds[rounds.length - 1];
+                const r13 = rounds.find((x) => x.round === 13);
+                const r14 = rounds.find((x) => x.round === 14);
+                if (last && last.round >= 14) {
+                  reach++;
+                  bossSum += Object.values(last.players || {}).reduce((s, p) => s + (p.layers || 0), 0);
+                  bossCnt++;
+                  for (const p of Object.values(last.players || {})) {
+                    if ((p.layers || 0) >= 600) s600++;
+                  }
+                }
+                if (r14) {
+                  for (const p of Object.values(r14.players || {})) {
+                    if (typeof p.items === "number") { bossItemsSum += p.items; bossItemsSeats++; }
+                  }
+                }
+                if (r.victory) fa++;
+                if (r.hidden) { hcU++; if (r.hiddenWin) hcW++; }
+                if (r13) {
+                  r13Sum += Object.values(r13.players || {}).reduce((s, p) => s + (p.layers || 0), 0);
+                  r13Cnt++;
+                }
+                lpSum += r.lpLeft || 0;
+                for (const p of r.players || []) {
+                  mergesSum += p.merges || 0;
+                  spentSum += p.spent || 0;
+                  seatCnt++;
+                }
+                for (const e of r.economy || []) {
+                  if (e.round >= 9 && e.round <= 13) { refSum += e.refreshes || 0; refN++; }
+                }
+                for (const rr of rounds) {
+                  for (const p of Object.values(rr.players || {})) {
+                    if ((p.layers || 0) > maxSeat) maxSeat = p.layers;
+                  }
+                }
+                if (r.bossId === "boss_2") { b2N++; if (r.victory) b2Win++; }
+                if (r.stageId === "act1autochess_m04") { m04N++; if (r.victory) m04Win++; }
+              }
+              return {
+                suite,
+                bot,
+                n: rows.length,
+                fa: `${fa}/${rows.length} (${((100 * fa) / n).toFixed(1)}%)`,
+                reach: `${reach}/${rows.length} (${((100 * reach) / n).toFixed(1)}%)`,
+                hc: `${hcU}->${hcW} (${hcU ? ((100 * hcW) / hcU).toFixed(1) : "0.0"}%)`,
+                bossAvg: bossCnt ? Math.round(bossSum / bossCnt) : 0,
+                r13Avg: r13Cnt ? Math.round(r13Sum / r13Cnt) : 0,
+                lpLeft: (lpSum / n).toFixed(1),
+                merges: seatCnt ? (mergesSum / seatCnt).toFixed(2) : "0.00",
+                spent: seatCnt ? Math.round(spentSum / seatCnt) : 0,
+                refR9_13: refN ? (refSum / refN).toFixed(2) : "0.00",
+                bossItems: bossItemsSeats ? (bossItemsSum / bossItemsSeats).toFixed(2) : "n/a",
+                maxSeat,
+                s600,
+                boss_2: b2N ? `${b2Win}/${b2N}` : "0/0",
+                act1_m04: m04N ? `${m04Win}/${m04N}` : "0/0",
+                err,
+              };
+            };
+            const finalLayers = (m) => {
+              const r15 = (m.rounds || []).find((r) => r.round === 15);
+              const r14 = (m.rounds || []).find((r) => r.round === 14);
+              const src = r15 || r14;
+              if (!src || !src.players) return 0;
+              return Object.values(src.players).reduce((a, p) => a + (p.layers || 0), 0);
+            };
+            const out = ["### All-Suite Benchmark Metrics", ""];
+            out.push("| suite | bot | n | FA | reach | HC | bossAvg | r13Avg | lpLeft | merges | spent | refR9_13 | bossItems | maxSeat | s600 | boss_2 | act1_m04 | err |");
+            out.push("|---|---|---:|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|");
+            for (const grp of groups) {
+              for (let i = 0; i < bots.length; i++) {
+                const rows = JSON.parse(fs.readFileSync(grp.paths[i], "utf8"));
+                const s = summarizeRows(grp.suite, bots[i], rows);
+                out.push(`| ${s.suite} | ${s.bot} | ${s.n} | ${s.fa} | ${s.reach} | ${s.hc} | ${s.bossAvg} | ${s.r13Avg} | ${s.lpLeft} | ${s.merges} | ${s.spent} | ${s.refR9_13} | ${s.bossItems} | ${s.maxSeat} | ${s.s600} | ${s.boss_2} | ${s.act1_m04} | ${s.err} |`);
+              }
+            }
+            for (const grp of groups) {
+              out.push("", `## Suite: ${grp.suite}`, "");
+              const cmpOut = execFileSync("node", ["tools/botbench.mjs", "--compare", ...grp.paths], { encoding: "utf8" });
+              out.push(cmpOut.trimEnd(), "", "### True Final Boss Layers (R14 / R15) & Non-HC Diagnostics", "");
+              out.push("| bot | matches | wins | HC unlock | HC win | true boss layers avg | R14/R15 boss rows |");
+              out.push("|---|---|---|---|---|---|---|");
+              const byBot = new Map();
+              for (let i = 0; i < bots.length; i++) {
+                const bot = bots[i];
+                const rows = JSON.parse(fs.readFileSync(grp.paths[i], "utf8"));
+                byBot.set(bot, rows);
+                const bossRows = rows.filter((m) => (m.rounds || []).some((r) => r.round >= 14));
+                const avgL = bossRows.length
+                  ? Math.round(bossRows.reduce((s, m) => s + finalLayers(m), 0) / bossRows.length)
+                  : 0;
+                const wins = rows.filter((m) => m.victory).length;
+                const hcU = rows.filter((m) => m.hidden).length;
+                const hcW = rows.filter((m) => m.hiddenWin).length;
+                out.push(`| ${bot} | ${rows.length} | ${wins} | ${hcU} | ${hcW} | ${avgL} | ${bossRows.length} |`);
+              }
+              if (bots.length >= 2) {
+                const base = new Map((byBot.get(bots[0]) || []).map((m) => [`${m.config}:${m.seed}`, m]));
+                const cand = byBot.get(bots[bots.length - 1]) || [];
+                let both = 0; let dw = 0; let dhcw = 0; let dlSum = 0; let dlN = 0;
+                for (const c of cand) {
+                  const b = base.get(`${c.config}:${c.seed}`);
+                  if (!b) continue;
+                  both++;
+                  if (c.victory !== b.victory) dw += c.victory ? 1 : -1;
+                  if (c.hiddenWin !== b.hiddenWin) dhcw += c.hiddenWin ? 1 : -1;
+                  if ((c.rounds || []).some((r) => r.round >= 14) && (b.rounds || []).some((r) => r.round >= 14)) {
+                    dlSum += finalLayers(c) - finalLayers(b);
+                    dlN++;
+                  }
+                }
+                const avgDelta = dlN ? Math.round(dlSum / dlN) : 0;
+                out.push("", `Paired delta (${bots[bots.length - 1]} minus ${bots[0]}, n=${both}): wins ${dw >= 0 ? "+" : ""}${dw}, HC wins ${dhcw >= 0 ? "+" : ""}${dhcw}, true boss layers ${avgDelta >= 0 ? "+" : ""}${avgDelta}`);
+              }
+              const focus = byBot.get("prts") || byBot.get(bots[bots.length - 1]) || [];
+              const misses = focus.filter((m) => !m.hiddenWin);
+              out.push("", `#### Non-HC-Win Seeds (${misses.length}/${focus.length})`, "");
+              for (const m of misses.slice(0, 32)) {
+                const fl = finalLayers(m);
+                out.push(`- seed ${m.seed} (${m.stageId}/${m.bossId}): victory=${!!m.victory} rounds=${m.roundsPassed} hidden=${!!m.hidden} hiddenWin=${!!m.hiddenWin} layers=${fl} lp=${m.lpLeft ?? 0}`);
+              }
+            }
+            fs.writeFileSync("summary.md", out.join("\n") + "\n");
+          '
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat summary.md
+
+      - name: Upload merged benchmark results
+        uses: actions/upload-artifact@v7
+        with:
+          name: botbench-summary-${{ github.run_number }}
+          path: |
+            merged
+            summary.md
+          retention-days: 7

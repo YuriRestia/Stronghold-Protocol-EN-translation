@@ -9,6 +9,7 @@
 //   --version   official version id (default: act2autochess); workers and JSON records carry it
 //   --configs   comma list of <solo|coopN>:<FUNNY|NORMAL|HARD|ABYSS> (coopN = N bot seats, 1–4)
 //   --seeds N   matches per config (seeds S..S+N−1, default 10)
+//   --seed-list (fork) named suite (`abyss-full64`, `abyss-duck32`) or comma-separated seeds (overrides --seeds/--seed)
 //   --rehearsal layouts each bot rehearses per prep (default: the Match default)
 //   --json F    write the raw per-match records to F (the input of --compare)
 //   --bot ID    registered strategy ID (docs/BOT_STRATEGIES.md); default legacy (SP_BOT_STRATEGY and
@@ -29,6 +30,8 @@
 //               seats at a round's prep start, the same on every seed; records carry rec.scenario (what was given)
 //   --seat-bots S  (fork) a different registered strategy per bot seat: `0:legacy,1:evobot` (Match botStrategySeats; the
 //               seats not listed play --bot / --profile / legacy). Records carry rec.seatBots.
+//   --seat-streams (fork) enable per-seat RNG streams and reserved UID blocks (`Match seatStreams: true`), matching
+//               host-browser determinism (`docs/host-browser-bots.md` Part B3). Records carry `rec.seatStreams`.
 //   --band ID   force the opening pickBand hook (e.g. band_cannot) in every bot seat, or per seat: `0:band_a,1:band_b` (the
 //               seats not listed pick as usual; any config, solo or coop); keep gd.bandIds() and
 //               gd.bandBondIds() intact for later effects. Previously these were replaced with [ID] and [] for
@@ -62,6 +65,7 @@ import { defineBotStrategy } from '../server/match/botStrategyContract.js';
 import { profileFromData } from '../server/match/botStrategies.js';
 import { VirtualScheduler } from '../server/match/scheduler.js';
 import { getData } from '../server/data.js';
+import { resolveSeedList } from './botbench-suites.mjs';
 
 const argv = isMainThread ? process.argv.slice(2) : workerData.argv;
 const opt = {};
@@ -94,6 +98,7 @@ const configs = String(opt.configs || 'solo:FUNNY,solo:HARD,coop4:FUNNY,coop4:HA
 });
 const seeds = Math.max(1, Number(opt.seeds) || 10);
 const seed0 = Number(opt.seed) || 1;
+const seedList = opt['seed-list'] && opt['seed-list'] !== true ? resolveSeedList(opt['seed-list']) : null;
 const rules = opt.rules && opt.rules !== true
   ? Object.fromEntries(String(opt.rules).split(',').filter(Boolean).map((kv) => {
     const [k, v] = kv.split('=');
@@ -118,6 +123,7 @@ const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
 if (recordsDir && isMainThread) mkdirSync(recordsDir, { recursive: true });
 const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0)) : undefined;
+const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'true' || opt['seat-streams'] === '1';
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -129,6 +135,7 @@ async function runOne(cfg, seed) {
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) };
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
+    seatStreams,
     botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
@@ -139,7 +146,7 @@ async function runOne(cfg, seed) {
     m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
   }
   if (recordsDir) installRecorder(m);
-  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;
@@ -255,7 +262,12 @@ async function runOne(cfg, seed) {
   rec.victory = !!(summary && summary.victory);
   rec.roundsPassed = summary ? summary.roundsPassed : 0;
   rec.hidden = !!(summary && summary.hiddenReached);
+  rec.hiddenWin = !!(summary && summary.hiddenCleared);
   rec.bossRound = m.gd.bossRound;
+  const bossRow = rec.rounds.find((row) => row.round === m.gd.bossRound);
+  rec.r14Layers = bossRow
+    ? Object.values(bossRow.players || {}).reduce((sum, p) => sum + (p.layers || 0), 0)
+    : null;
   const alive = m.order.filter((p) => p.alive);
   rec.lpLeft = rec.victory && m.teamLp != null ? m.teamLp : alive.reduce((s, p) => s + Math.max(0, p.lpAtFinal ?? p.lp), 0);
   rec.players = (summary && summary.players ? summary.players : []).map((p) => ({ pid: p.playerId, band: p.bandId, rounds: p.roundsPassed, merges: p.stats.merges, spent: p.stats.gold }));
@@ -270,7 +282,13 @@ async function runOne(cfg, seed) {
 }
 
 const tasks = [];
-for (const cfg of configs) for (let i = 0; i < seeds; i++) tasks.push([cfg, seed0 + i]);
+for (const cfg of configs) {
+  if (seedList) {
+    for (const s of seedList) tasks.push([cfg, s]);
+  } else {
+    for (let i = 0; i < seeds; i++) tasks.push([cfg, seed0 + i]);
+  }
+}
 const jobs = Math.max(1, Math.min(16, Number(opt.jobs) || 1));
 if (!isMainThread) {
   for (const i of workerData.indexes) parentPort.postMessage({ i, rec: await runOne(...tasks[i]) });
@@ -307,6 +325,15 @@ function stats(records) {
   const merges = records.flatMap((r) => r.players.map((p) => p.merges));
   const bountyLeaks = records.reduce((s, r) => s + r.rounds.reduce((t, row) => t + Object.values(row.players).reduce((u, p) => u + (p.bountyLeaks || 0), 0), 0), 0);
   const leaksAll = records.reduce((s, r) => s + r.rounds.reduce((t, row) => t + Object.values(row.players).reduce((u, p) => u + (p.leaks || 0), 0), 0), 0);
+  const hiddenWins = records.filter((r) => {
+    if (r.hiddenWin != null) return !!r.hiddenWin;
+    return !!(r.victory && r.hidden && r.roundsPassed > r.bossRound);
+  }).length;
+  const r14LayersList = records.map((r) => {
+    if (r.r14Layers != null) return r.r14Layers;
+    const row = (r.rounds || []).find((x) => x.round === r.bossRound);
+    return row ? Object.values(row.players || {}).reduce((sum, p) => sum + (p.layers || 0), 0) : null;
+  }).filter((v) => v != null);
   return {
     n: records.length,
     wins: records.filter((r) => r.victory).length,
@@ -315,6 +342,8 @@ function stats(records) {
     // alive when the Final Assault began: rounds passed ≥ boss round − 1 (results.js: a lost Final Assault = bossRound − 1)
     reachedBoss: records.filter((r) => r.roundsPassed >= r.bossRound - 1).length,
     hidden: records.filter((r) => r.hidden).length,
+    hiddenWins,
+    r14Layers: r14LayersList.length ? avg(r14LayersList) : null,
     lost: avg(lostPerPrep),
     refreshes: economy.length ? avg(economy.map(p => p.refreshes)) : null,
     merges: avg(merges),
@@ -349,12 +378,15 @@ function compare(runs, names) {
   const f1 = (x) => x.toFixed(1);
   const f2 = (x) => x.toFixed(2);
   const four = (a, f = f1) => a.map(f).join(' / ');
-  console.log('\n| config | run | matches | wins | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
-  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  console.log('\n| config | run | matches | wins | HC unlock | HC win | boss layers | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const c of cfgs) runs.forEach((rs, i) => {
     const s = stats(rs.filter((r) => r.config === c));
     if (!s.n) return;
-    console.log(`| ${c} | ${names[i]} | ${s.n} | ${s.wins} (${Math.round((100 * s.wins) / s.n)} %) | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${s.reachedBoss} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
+    const hcUnlPct = Math.round((100 * s.hidden) / s.n);
+    const hcWinPct = Math.round((100 * s.hiddenWins) / s.n);
+    const bossL = s.r14Layers == null ? 'n/a' : s.r14Layers.toFixed(0);
+    console.log(`| ${c} | ${names[i]} | ${s.n} | ${s.wins} (${Math.round((100 * s.wins) / s.n)} %) | ${s.hidden} (${hcUnlPct} %) | ${s.hiddenWins} (${hcWinPct} %) | ${bossL} | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${s.reachedBoss} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
   });
   console.log('\n| config | run | shop level R4/7/10/13 | board value R4/7/10/13 | Σ bond tiers | activated layers | elites deployed |');
   console.log('|---|---|---|---|---|---|---|');

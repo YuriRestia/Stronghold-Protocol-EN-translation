@@ -1,0 +1,1144 @@
+// server/match/botPrtsPlanner.js — Deterministic ShadowMatch beam-search prep planner for PRTS:
+// clones the live Match seat onto an isolated ShadowMatch with bit-exact PRNGs, evaluates
+// divergent macro prep trajectories (legacy-safe, engine-cycle, refresh-hunt-engine, level-first,
+// merge-tempo) through real onPrepEnd + combat simulation verification, and replays only
+// survival-verified winning tapes onto the live seat.
+// Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
+
+import {
+  buyLoopSteps as legacyBuyLoopSteps,
+  equipItems as legacyEquipItems,
+  LAYOUT_PARAMS,
+  planLayoutSteps,
+  runSteps,
+} from './bot.js';
+import { countFree, freeSlot, parseKey } from './board.js';
+import { encode, MATCH_FIELDS } from './botWorld.js';
+import { ShadowMatch } from './shadowMatch.js';
+import { rehearsalCap, rehearsalLeaks } from '../sim/rehearsal.js';
+import { createRng, deriveSeed } from '../sim/rng.js';
+import { buildNormalWave } from './waves.js';
+import {
+  fundsReserveOf,
+  gdOf,
+  hasTeamMedic,
+  isTeamSustainRec,
+  prtsState,
+  syncPrtsState,
+  topBondThreshold,
+  tryAction,
+} from './botPrtsMacro.js';
+import {
+  analyzeChessGarrisons,
+  prtsBuyLoopSteps,
+  prtsChooseLineup,
+  prtsInvestorTradeLoop,
+  prtsNativeSellJunk,
+  prtsTakeOffers,
+  protectPrtsBenchDiy,
+  protectPrtsEnginePieces,
+  protectZeroTouchSustain,
+} from './botPrtsEconomy.js';
+import { nnueScoreBoard } from './botPrtsNnue.js';
+import {
+  buyNeededCoopHealer,
+  buyPriorityMorphOrProjection,
+  equipPrtsItems,
+  useImmediateConsumables,
+} from './botPrtsItems.js';
+import {
+  buyEngineBridgeUnit,
+  ENGINE_BONDS,
+  engineOpportunity,
+  isHotInfinitePaidRoll,
+  naturalInfiniteSteps,
+  shouldRunNaturalInfinite,
+} from './botPrtsEngine.js';
+import {
+  foresightHasCycleHit,
+  foresightSmartLevelSix,
+  foresightSnipeSteps,
+} from './botPrtsForesight.js';
+import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
+import { frontOf } from '../sim/dir.js';
+import {
+  ASTGENNE_BASE,
+  CIVILIGHT_BASE,
+  DUSK_BASE,
+  effectivePrtsRole,
+  EXECUTOR_ALTER_BASE,
+  HYPER_PRINTER_PRIORITY,
+  INES_BASE,
+  isBondBlockedSimple,
+  isInfiniteViableSeed,
+  MOUNTAIN_BASE,
+  SARIA_BASE,
+  SWIRE_ALTER_BASE,
+} from './botPrtsRoles.js';
+
+const TAPED_OPS = Object.freeze([
+  'buy',
+  'sell',
+  'refresh',
+  'levelUp',
+  'pickReward',
+  'pickChoice',
+  'equip',
+  'unequip',
+  'useArt',
+  'destroy',
+  'freeze',
+]);
+
+const LIVE_TIME_BUDGET_MS = 2500;
+
+function drainGen(gen, maxYields = 200) {
+  if (!gen || typeof gen.next !== 'function') return;
+  for (let i = 0; i < maxYields; i++) {
+    const step = gen.next();
+    if (!step || step.done) return step?.value;
+  }
+}
+
+const PLAN_SKIP_SEAT_KEYS = new Set(['m', 'gd', '_deployMap', '_botRangeRecs']);
+
+function encodeSeatForPlan(ps) {
+  const out = {};
+  for (const k of Object.keys(ps)) {
+    if (PLAN_SKIP_SEAT_KEYS.has(k)) continue;
+    if (typeof ps[k] === 'function') continue;
+    out[k] = encode(ps[k], `seat.${k}`);
+  }
+  return out;
+}
+
+function buildPlanSnapshot(m, ps) {
+  const match = {};
+  for (const k of MATCH_FIELDS) {
+    if (m[k] !== undefined && typeof m[k] !== 'function') {
+      match[k] = encode(m[k], `plan.${k}`);
+    }
+  }
+
+  const stratMap = new Map();
+  const strategies = {};
+  for (const p of m.order) {
+    const bot = m.botFor(p);
+    if (bot?.id) {
+      strategies[p.seat] = bot.id;
+      stratMap.set(bot.id, bot);
+    }
+  }
+
+  const world = {
+    v: 1,
+    seat: ps.seat,
+    task: {
+      id: 'prts-plan',
+      attempt: 0,
+      seeds: { shop: 1, meta: 1, bots: 1 },
+      uidBase: m.uidSeq,
+      count: m.botRehearsal ?? 0,
+    },
+    now: m.sched?.now ? m.sched.now() : 0,
+    soloUnlimited: m.opts?.soloUnlimited === true,
+    strategies,
+    match,
+    pool: [...m.pool.entries].map(([id, e]) => [id, e.cap, e.left, e.tier]),
+    itemDebt: [...m.itemPool.debt],
+    seats: m.order.map(encodeSeatForPlan),
+  };
+
+  const env = {
+    data: m.data,
+    gd: m.gd,
+    ds: m.ds,
+    registry: m.registry,
+    BattleClass: m.BattleClass,
+    strategyOf: (id) => stratMap.get(id) ?? m.botFor(ps),
+  };
+
+  return { world, env };
+}
+
+function instantiateShadow(snapshot, m, ps) {
+  const sm = new ShadowMatch(snapshot.world, snapshot.env);
+  sm.rngShop = m.rngShop.clone();
+  sm.rngMeta = m.rngMeta.clone();
+  sm.rngBots = m.rngBots.clone();
+  sm.uidSeq = m.uidSeq;
+  sm._botPrtsPlanning = true;
+  return { sm, sps: sm.order[ps.seat] };
+}
+
+/**
+ * Clone the live match and seat into an isolated `ShadowMatch` with bit-exact PRNGs and `uidSeq`.
+ * Never reads fields outside `MATCH_FIELDS` / `ShadowMatch` so strict `misses` checks stay clean.
+ */
+export function cloneShadowForPlan(m, ps) {
+  return instantiateShadow(buildPlanSnapshot(m, ps), m, ps);
+}
+
+function attachTapeRecorder(sps) {
+  const tape = [];
+  let recording = true;
+  for (const op of TAPED_OPS) {
+    const orig = sps[op];
+    if (typeof orig !== 'function') continue;
+    sps[op] = (...args) => {
+      const res = orig.apply(sps, args);
+      if (recording && res?.ok) tape.push({ op, args: args.slice() });
+      return res;
+    };
+  }
+  return {
+    tape,
+    stopRecording() {
+      recording = false;
+    },
+  };
+}
+
+/**
+ * Replay a validated ShadowMatch economy move tape onto the live `PlayerState` seat.
+ */
+export function* replayPrtsTapeSteps(ps, tape) {
+  if (!ps || !Array.isArray(tape) || !tape.length) return;
+  for (let i = 0; i < tape.length; i++) {
+    const step = tape[i];
+    if (!step || typeof ps[step.op] !== 'function') continue;
+    if (i > 0) yield;
+    tryAction(() => ps[step.op](...(step.args || [])));
+  }
+}
+
+function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
+  useImmediateConsumables(sm, sps);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
+  }
+  protectZeroTouchSustain(sm, sps);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyEngineBridgeUnit(sm, sps, { reserve, role })) break;
+  }
+  protectPrtsEnginePieces(sm, sps, { role });
+  protectPrtsBenchDiy(sm, sps);
+  if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: role === 'hyper' ? 480 : 180,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: useForesight
+        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        })
+        : null,
+    }), role === 'hyper' ? 560 : 320);
+  }
+  prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
+  for (let guard = 0; guard < 3; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
+  }
+
+  drainGen(legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 260);
+
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
+  }
+  protectZeroTouchSustain(sm, sps);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyEngineBridgeUnit(sm, sps, { reserve, role })) break;
+  }
+  protectPrtsEnginePieces(sm, sps, { role });
+  protectPrtsBenchDiy(sm, sps);
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: role === 'hyper' ? 320 : 120,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: useForesight
+        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        })
+        : null,
+    }), role === 'hyper' ? 400 : 240);
+  }
+  if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
+  }
+  if (useForesight && sps.funds >= reserve + 4) {
+    drainGen(foresightSnipeSteps(sm, sps, {
+      reserve,
+      role,
+      maxDepth: role === 'hyper' ? 4 : 2,
+      maxSnipes: role === 'hyper' ? 2 : 1,
+    }), 40);
+  }
+}
+
+function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) {
+  const gd = gdOf(sm, sps);
+  const minLp = aggressive ? 12 : 14;
+  if ((sps.lp ?? 0) < minLp || freeSlot(sps.hand) < 0) return false;
+  const opp = engineOpportunity(sm, sps);
+  if (!opp.hasInvest && !(opp.hasVisi && opp.hasMira)) return false;
+
+  const ownedBases = new Set();
+  const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
+  let ex501Count = 0;
+  let swire304Count = 0;
+  let hasPrinter = false;
+  for (const p of sps.allChess()) {
+    const base = gd.baseIdOf(p.id);
+    if (base === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)) ex501Count++;
+    if (base === SWIRE_ALTER_BASE) swire304Count++;
+    if (base === MOUNTAIN_BASE || base === INES_BASE || base === DUSK_BASE || base === ASTGENNE_BASE) {
+      hasPrinter = true;
+    }
+    if (ownedBases.has(base)) continue;
+    ownedBases.add(base);
+    for (const b of gd.chess(p.id)?.bonds || []) {
+      if (ownedByBond.has(b)) ownedByBond.set(b, ownedByBond.get(b) + 1);
+    }
+  }
+
+  const investActive = !!sps.bonds?.investShip?.active;
+  const visiActive = !!sps.bonds?.visiShip?.active;
+  const miraActive = !!sps.bonds?.miraShip?.active;
+  const invL = sps.layers?.investShip || 0;
+  const visiL = sps.layers?.visiShip || 0;
+  const wantSwireBank = sm.round <= 11
+    && (opp.hasInvest || !isBondBlockedSimple(sm, gd, 'yanShip'))
+    && swire304Count < 4;
+  const wantDusk = sm.round >= 8
+    && (investActive || visiActive || swire304Count >= 2)
+    && (!isBondBlockedSimple(sm, gd, 'yanShip') || !isBondBlockedSimple(sm, gd, 'arcaneShip'))
+    && !ownedBases.has(DUSK_BASE);
+  const wantAstgenne = sm.round >= 8
+    && (investActive || visiActive || swire304Count >= 2)
+    && (!isBondBlockedSimple(sm, gd, 'arcaneShip') || !isBondBlockedSimple(sm, gd, 'skillfulShip'))
+    && !ownedBases.has(ASTGENNE_BASE);
+
+  let bestIdx = -1;
+  let bestScore = 0;
+  (sps.shop?.slots || []).forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'chess') return;
+    const base = gd.baseIdOf(slot.id);
+    const merges = !!sps.completesChessMerge?.(slot.id);
+    const isExtra501 = base === EXECUTOR_ALTER_BASE && opp.hasVisi && visiL < 150 && (ex501Count < 2 || merges);
+    const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
+    if (ownedBases.has(base) && !merges && !isExtra501 && !isSwireExtra) return;
+    const price = sps.priceOf(slot);
+    if (price > sps.funds - reserve) return;
+    const rec = gd.chess(slot.id);
+    const bonds = rec?.bonds || [];
+    const completesAnyEngine = bonds.some((b) => {
+      if (!ENGINE_BONDS.includes(b) || sps.bonds?.[b]?.active) return false;
+      const th = gd.bond(b)?.thresholds?.[0] ?? 2;
+      return (ownedByBond.get(b) || 0) >= th - 1;
+    });
+    if (!merges && !completesAnyEngine && !isExtra501 && !aggressive && countFree(sps.hand) < 2) return;
+
+    let sc = 0;
+    if (isSwireExtra) sc += (merges || completesAnyEngine) ? 140 : 118;
+    if (opp.hasInvest && bonds.includes('investShip') && !investActive) sc += 135;
+    if (opp.hasInvest && investActive && invL < 100 && base === MOUNTAIN_BASE) sc += 130;
+    if (base === ASTGENNE_BASE && wantAstgenne) sc += 132;
+    if (base === DUSK_BASE && wantDusk) sc += 122;
+    if (opp.hasVisi && visiL < 150 && base === EXECUTOR_ALTER_BASE && (!ownedBases.has(base) || isExtra501)) {
+      sc += ex501Count === 0 ? 135 : 110;
+    }
+    if (opp.hasVisi && visiL < 150 && base === CIVILIGHT_BASE && ex501Count >= 1 && !ownedBases.has(base)) {
+      sc += 115;
+    }
+    if (opp.hasVisi && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) sc += 110;
+    if (base === SARIA_BASE && hasPrinter && !ownedBases.has(base) && sm.round >= 7) sc += 105;
+    if (opp.hasVisi && bonds.includes('visiShip') && !visiActive) sc += 95;
+    if (opp.hasMira && bonds.includes('miraShip') && !miraActive && sm.round >= 6) sc += 80;
+    if ((investActive || visiActive) && (base === 'chess_char_5_21_a' || base === INES_BASE)) {
+      sc += 85;
+    }
+    if (sc <= 0) return;
+    if (!hasTeamMedic(sm, gd) && (base === 'chess_char_2_02_a' || base === 'chess_char_4_26_a'
+      || base === 'chess_char_5_04_a' || base === 'chess_char_4_15_a' || base === 'chess_char_5_23_a')) {
+      sc += 28;
+    }
+    if (completesAnyEngine) sc += 45;
+    if (merges) sc += 40;
+    sc -= price * 3;
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestIdx = idx;
+    }
+  });
+
+  if (bestIdx < 0 || !tryAction(() => sps.buy(bestIdx))) return false;
+  prtsTakeOffers(sm, sps);
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  return true;
+}
+
+function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  buyNeededCoopHealer(sm, sps, { reserve });
+  for (let guard = 0; guard < 3; guard++) {
+    if (!buyFlexibleEngineBridge(sm, sps, reserve)) break;
+  }
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: 480,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: useForesight
+        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        })
+        : null,
+    }), 560);
+  }
+  prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
+  }
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
+  }
+}
+
+function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
+  const gd = gdOf(sm, sps);
+  const focus = prtsState(sps).focus ?? null;
+  const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
+
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  buyNeededCoopHealer(sm, sps, { reserve });
+
+  for (let roll = 0; roll < 6; roll++) {
+    for (let guard = 0; guard < 3; guard++) {
+      if (!buyFlexibleEngineBridge(sm, sps, reserve)) break;
+    }
+    buyPriorityMorphOrProjection(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps), spareOnly: false });
+
+    for (let step = 0; step < 3 && freeSlot(sps.hand) >= 0; step++) {
+      let bestIdx = -1;
+      let bestScore = 0;
+      (sps.shop?.slots || []).forEach((slot, idx) => {
+        if (!slot || slot.sold || slot.kind !== 'chess') return;
+        const price = sps.priceOf(slot);
+        if (price > sps.funds - reserve) return;
+        const rec = gd.chess(slot.id);
+        if (!rec) return;
+        const econ = analyzeChessGarrisons(sm, sps, rec, focus, null);
+        const merges = !!sps.completesChessMerge?.(slot.id);
+        const inFocus = !!focus && (rec.bonds || []).includes(focus);
+        let sc = (merges ? 90 : 0) + econ.gainMorph * 35 + econ.gainLayersActive * 1.5
+          + (econ.isGainCountEngine ? 22 : 0) + (econ.isRefreshEngine ? 18 : 0)
+          + (inFocus && (sps.allChess().length < sps.deployCap || merges) && focusTop > 0 ? 18 : 0)
+          - price * 2;
+        if (!merges && !inFocus && econ.gainMorph === 0 && econ.recurringEngine === 0) sc = 0;
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx < 0 || !tryAction(() => sps.buy(bestIdx))) break;
+      prtsTakeOffers(sm, sps);
+      useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+    }
+
+    if (shouldRunNaturalInfinite(sm, sps)) {
+      drainGen(naturalInfiniteSteps(sm, sps, {
+        maxActions: 240,
+        reserve,
+        takeOffers: () => prtsTakeOffers(sm, sps),
+        checkPaidRoll: useForesight
+          ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+            fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 2, reserve }),
+          })
+          : null,
+      }), 320);
+    }
+
+    const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
+  }
+
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360);
+}
+
+function runLevelFirstBranch(sm, sps, { reserve }) {
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  tryAction(() => sps.levelUp());
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: 180,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: null,
+    }), 260);
+  }
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
+  buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
+  buyPriorityMorphOrProjection(sm, sps, { spareOnly: true });
+}
+
+function runMergeTempoBranch(sm, sps, { reserve }) {
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  const gd = gdOf(sm, sps);
+  const ownsSustain = sps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+  if (!ownsSustain) {
+    buyNeededCoopHealer(sm, sps, { reserve });
+  }
+  if (sm.round >= 8 && countFree(sps.hand) <= 2) {
+    prtsNativeSellJunk(sm, sps, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
+  }
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: 160,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: null,
+    }), 240);
+  }
+  prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
+  }
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
+  }
+}
+
+function runHyperEngineCommitBranch(sm, sps, { reserve }) {
+  const gd = gdOf(sm, sps);
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  if (!sm.isSolo && !hasTeamMedic(sm, gd) && sm.round >= 5) {
+    const ownsSustain = sps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+    if (!ownsSustain) buyNeededCoopHealer(sm, sps, { reserve });
+  }
+
+  const maxEngineRolls = sm.round <= 7 ? 3 : ((sps.lp ?? 0) >= 20 ? 8 : 6);
+  for (let roll = 0; roll < maxEngineRolls; roll++) {
+    for (let guard = 0; guard < 3; guard++) {
+      if (!buyFlexibleEngineBridge(sm, sps, reserve, { aggressive: true })) break;
+    }
+    buyPriorityMorphOrProjection(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps), spareOnly: false });
+    if (shouldRunNaturalInfinite(sm, sps)) {
+      drainGen(naturalInfiniteSteps(sm, sps, {
+        maxActions: 640,
+        reserve,
+        takeOffers: () => prtsTakeOffers(sm, sps),
+        checkPaidRoll: null,
+      }), 720);
+    }
+    const needInvest = !sps.bonds?.investShip?.active;
+    const needVisi = !sps.bonds?.visiShip?.active;
+    const needMira = !sps.bonds?.miraShip?.active;
+    if (!needInvest && (!needVisi || !needMira)) break;
+    const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (sps.funds < cost + reserve + 2 || !tryAction(() => sps.refresh())) break;
+  }
+
+  protectPrtsEnginePieces(sm, sps, { role: 'hyper', force: false });
+  if (sps.shop?.level === 5 && sm.round >= 9 && sm.round < gd.bossRound
+    && (!!sps.bonds?.investShip?.active || isBondBlockedSimple(sm, gd, 'investShip') || sm.round >= 12)
+    && ((sps.layers?.visiShip || 0) >= 80 || (sps.layers?.investShip || 0) >= 100
+      || (!!sps.bonds?.investShip?.active && sm.round >= 11))
+    && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + reserve + 6) {
+    tryAction(() => sps.levelUp());
+  }
+  prtsInvestorTradeLoop(sm, sps, { maxSteps: 10 });
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: 640,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: null,
+    }), 720);
+  }
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
+  }
+}
+
+function deployEvaluatedLineup(sm, sps) {
+  const { set } = prtsChooseLineup(sm, sps, undefined, { fast: true });
+  const infectionTiles = infectionTilesOf(sm, sps);
+  let plan = runSteps(planLayoutSteps(
+    sm,
+    sps,
+    set,
+    LAYOUT_PARAMS,
+    infectionTiles.size > 0 ? { occupied: infectionTiles } : {},
+  ));
+  if (!plan || plan.size < set.length) {
+    plan = runSteps(planLayoutSteps(sm, sps, set, LAYOUT_PARAMS));
+  }
+  const targetSet = new Set(set.map((p) => p.uid));
+  const displaced = [...sps.board.values()].filter((p) => p?.kind === 'chess' && !targetSet.has(p.uid));
+  const offBoard = set.filter((p) => sps.find(p.uid)?.area !== 'board');
+
+  for (const inn of offBoard) {
+    const k = plan?.get(inn.uid);
+    if (!k) continue;
+    const [r, c] = parseKey(k);
+    const dir = plan?.dirs?.get(inn.uid) || 'LEFT';
+    if (sps.deployCount < sps.deployCap && tryAction(() => sps.move(inn.uid, { area: 'board', row: r, col: c }, dir))) {
+      continue;
+    }
+    const out = displaced.shift();
+    if (!out) continue;
+    const outLoc = sps.find(out.uid);
+    if (outLoc?.area === 'board') {
+      const [or, oc] = parseKey(outLoc.key);
+      tryAction(() => sps.move(inn.uid, { area: 'board', row: or, col: oc }, dir));
+    }
+  }
+
+    for (let pass = 0; pass < 2; pass++) {
+    let moved = false;
+    for (const p of set) {
+      const k = plan?.get(p.uid);
+      if (!k) continue;
+      const loc = sps.find(p.uid);
+      const dir = plan?.dirs?.get(p.uid) || 'LEFT';
+      if (!loc || (loc.area === 'board' && loc.key === k && loc.dir === dir)) continue;
+      const [r, c] = parseKey(k);
+      if (tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, dir))) moved = true;
+    }
+    if (!moved) break;
+  }
+  applyHyperMultiplierRig(sm, sps);
+}
+
+function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
+  const gd = gdOf(sm, sps);
+  equipPrtsItems(sm, sps);
+  legacyEquipItems(sm, sps);
+  deployEvaluatedLineup(sm, sps);
+
+  sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
+  sps.recompute();
+
+  const nnue = nnueScoreBoard(sm, sps);
+  const nnueBonus = Math.max(-60, Math.min(90,
+    nnue.faLogit * 14 + nnue.hcWinLogit * 16 + (nnue.logSeatLayers - 0.55) * 90));
+
+  const activeLayers = sps.activatedLayers();
+  const invTier = sps.bonds?.investShip?.active ? sps.bonds.investShip.tier : 0;
+  const visiActive = sps.bonds?.visiShip?.active ? 1 : 0;
+  const miraActive = sps.bonds?.miraShip?.active ? 1 : 0;
+  const invL = sps.layers?.investShip || 0;
+  const visiL = sps.layers?.visiShip || 0;
+  const miraL = sps.layers?.miraShip || 0;
+  const earlyHealthy = sm.round <= 12 && (sps.lp ?? 0) >= 18;
+  const nextGold = (sps.pendingFunds || 0)
+    + (sps.shop?.freeRefreshes || 0)
+    + (gd.leftoverKeptBands?.includes(sps.bandId) ? Math.min(sps.funds, 10) : 0);
+
+  const ownedBases = new Set();
+  const copyCounts = new Map();
+  let invCnt = 0;
+  let visiCnt = 0;
+  let miraCnt = 0;
+  let swireNormal = 0;
+  let swireGolden = 0;
+  for (const p of sps.allChess()) {
+    if (!p || p.kind !== 'chess') continue;
+    const base = gd.baseIdOf(p.id);
+    const isG = gd.isGolden(p.id);
+    if (base === SWIRE_ALTER_BASE) {
+      if (isG) swireGolden++;
+      else swireNormal++;
+    }
+    if (!isG) copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
+    if (ownedBases.has(base)) continue;
+    ownedBases.add(base);
+    const bonds = gd.chess(p.id)?.bonds || [];
+    if (bonds.includes('investShip')) invCnt++;
+    if (bonds.includes('visiShip')) visiCnt++;
+    if (bonds.includes('miraShip')) miraCnt++;
+  }
+  let pairs = 0;
+  for (const c of copyCounts.values()) {
+    if (c === 2) pairs++;
+  }
+
+  let elites = 0;
+  let boardValue = 0;
+  let boardItems = 0;
+  let exDeployed = 0;
+  let mtnDeployed = false;
+  let duskDeployed = false;
+  let astgenneDeployed = false;
+  let civPairsEx = false;
+  let sariaPairsPrinter = false;
+  const printerSet = new Set(HYPER_PRINTER_PRIORITY);
+  for (const [k, p] of sps.board.entries()) {
+    if (!p || p.kind !== 'chess') continue;
+    const golden = gd.isGolden(p.id);
+    if (golden) elites++;
+    boardValue += gd.chessPrice(gd.baseIdOf(p.id)) * (golden ? (gd.goldenCopies || 3) : 1);
+    boardItems += (p.items || []).length;
+    const base = gd.baseIdOf(p.id);
+    if (base === EXECUTOR_ALTER_BASE) exDeployed++;
+    if (base === MOUNTAIN_BASE) mtnDeployed = true;
+    if (base === DUSK_BASE) duskDeployed = true;
+    if (base === ASTGENNE_BASE) astgenneDeployed = true;
+    if (base === CIVILIGHT_BASE || base === SARIA_BASE) {
+      const [r, c] = parseKey(k);
+      const [fr, fc] = frontOf(r, c, p.dir || 'RIGHT');
+      const front = sps.board.get(`${fr},${fc}`);
+      const frontBase = front ? gd.baseIdOf(front.id) : null;
+      if (base === CIVILIGHT_BASE && frontBase === EXECUTOR_ALTER_BASE) civPairsEx = true;
+      if (base === SARIA_BASE && frontBase && printerSet.has(frontBase)) sariaPairsPrinter = true;
+    }
+  }
+  const bondTiers = Object.values(sps.bonds || {}).reduce((acc, b) => acc + (b?.active ? b.tier || 0 : 0), 0);
+  const lv = sps.shop?.level || 1;
+  const invBonus = earlyHealthy ? (invTier === 2 ? 45 : invTier === 1 ? 20 : 0) : invTier * 15;
+  const cycleBonus = earlyHealthy ? visiActive * 20 + miraActive * 15 : 0;
+
+  let engineEdgeScore = invBonus + cycleBonus;
+  if (isHyperBattery && sm.round < gd.bossRound && (sps.lp ?? 0) >= 14) {
+    const invProg = invTier >= 1 ? (invL >= 100 ? 340 : 210) : invCnt === 2 ? 115 : invCnt === 1 ? 45 : 0;
+    const visiProg = visiActive ? (visiL >= 150 ? 280 : visiL >= 80 ? 150 : 75) : visiCnt === 1 ? 18 : 0;
+    const miraProg = miraActive ? (miraL >= 100 ? 130 : 45) : miraCnt === 1 ? 10 : 0;
+    const swireTotal = swireNormal + swireGolden;
+    let farmRigBonus = 0;
+    if (visiL < 150) {
+      farmRigBonus += Math.min(2, exDeployed) * 95;
+      if (civPairsEx) farmRigBonus += 65;
+    }
+    if (mtnDeployed && invL < 100) farmRigBonus += 85;
+    if (sm.round >= 8 && (invTier >= 1 || visiActive || swireTotal >= 2)) {
+      if (duskDeployed) farmRigBonus += 45;
+      if (astgenneDeployed) farmRigBonus += 55;
+    }
+    if (sariaPairsPrinter) farmRigBonus += 55;
+    if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 45;
+    const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
+    let swireBankBonus = 0;
+    if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, 'investShip') || !isBondBlockedSimple(sm, gd, 'yanShip'))
+      && swireTotal > 0) {
+      const cappedGolden = Math.min(4, swireGolden);
+      const cappedNormal = Math.min(4 - cappedGolden, swireNormal);
+      const rawSwire = Math.min(190, cappedGolden * 56 + cappedNormal * 26);
+      swireBankBonus = Math.round(rawSwire * ((invTier >= 1 || sps.bonds?.yanShip?.active) ? 1.2 : 1.0));
+    }
+    const velBonus = (invTier >= 1 || visiActive || miraActive)
+      ? Math.min(70, (sps.stats?.refreshes || 0) * 1.4)
+      : 0;
+    engineEdgeScore = Math.round((invProg + visiProg + miraProg + farmRigBonus) * roundScale)
+      + swireBankBonus
+      + velBonus;
+  }
+  const engineProgress = invCnt + visiCnt + miraCnt
+    + (invTier >= 1 ? 3 : 0) + visiActive * 2 + miraActive * 2
+    + Math.min(2, exDeployed) + (mtnDeployed ? 1 : 0) + (civPairsEx ? 1 : 0);
+
+  const score = activeLayers
+    + engineEdgeScore
+    + nnueBonus
+    + nextGold * 2
+    + elites * 38
+    + pairs * 10
+    + bondTiers * 22
+    + boardItems * 12
+    + Math.min(6, lv) * 6
+    + boardValue * 2.2;
+  return { score, activeLayers, invTier, visiActive, elites, boardValue, engineProgress, nnueBonus };
+}
+
+/**
+ * Simulate the prepared ShadowMatch board against the current round wave and read
+ * real per-player leaks, kills, bounty coins, and battle layer gains.
+ */
+export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
+  try {
+    const opts = {
+      ...sm._normalOpts(sps, { preview: true, board: sps.board }),
+      fieldId: `r:${sps.playerId}`,
+    };
+    const battle = sm.newBattle(opts, { preview: true });
+    const cap = Math.min(Math.max(1950, rehearsalCap(sm.wave?.timeLimit)), 3600);
+    let ticks = 0;
+    while (!battle.finished && ticks < cap) {
+      battle.step();
+      ticks++;
+      if (ticks % 60 === 0 && Number.isFinite(maxLeaks) && rehearsalLeaks(battle, sps.playerId) > maxLeaks) {
+        break;
+      }
+    }
+    const res = battle.result();
+    const pp = res?.perPlayer?.[sps.playerId] || null;
+    const leaks = pp ? (pp.leaked || []).filter((l) => l && l.counted !== false).length : 0;
+    const kills = pp?.killed ?? res?.killed ?? 0;
+    const layerGains = pp?.layerGains || {};
+    const simLayers = Object.values(layerGains).reduce((a, n) => a + (Number(n) || 0), 0);
+    const coins = Math.max(0, Number(pp?.coins) || 0);
+    return { leaks, kills, simLayers, layerGains, coins, pp };
+  } catch {
+    return { leaks: 0, kills: 0, simLayers: 0, layerGains: {}, coins: 0, pp: null };
+  }
+}
+
+function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Leaks = Infinity }) {
+  const gd = gdOf(sm, sps);
+  if (sm.round + 1 >= gd.bossRound) {
+    return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
+  }
+  try {
+    sps.endPrep();
+    const loss = Math.min(sim.leaks || 0, 10);
+    sps.lp = Math.max(0, (sps.lp || 0) - loss);
+    if (sps.lp <= 0) {
+      return { hasR2: true, alive: false, score: -1000, r2Layers: 0, r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
+    }
+    for (const [bondId, gain] of Object.entries(sim.layerGains || {})) {
+      if (gain > 0) sps.addLayers(bondId, gain, { reason: 'battle' });
+    }
+    if ((sim.coins || 0) > 0) {
+      sps.pendingFunds = (sps.pendingFunds || 0) + sim.coins;
+    }
+    sm.dispatch(sps, 'onBattleResult', {
+      result: sim.pp || {
+        leaked: [],
+        killed: sim.kills || 0,
+        perfect: (sim.leaks || 0) === 0,
+        layerGains: sim.layerGains || {},
+        coins: sim.coins || 0,
+      },
+      lpLoss: loss,
+      perfect: (sim.leaks || 0) === 0 && sim.pp?.perfect !== false,
+      unite: null,
+    });
+
+    sm.round += 1;
+    sm.wave = buildNormalWave(sm.gd, createRng(deriveSeed(sm.seed || 1, sm.round + 1000)), sm.factions || [], sm.round);
+    sps.startRound(sm.round);
+    sm.dispatch(sps, 'onRoundStart', { round: sm.round });
+    sps.checkItemMerges();
+    sps.recompute();
+    sm.dispatch(sps, 'onPrepStart', { round: sm.round });
+    sps.recompute();
+
+    const r2OpeningFunds = (sps.funds || 0) + (sps.shop?.freeRefreshes || 0);
+    const nextReserve = fundsReserveOf(sm, sps);
+    syncPrtsState(sm, sps, { stance: role, foresight: useForesight });
+    useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+    if (shouldRunNaturalInfinite(sm, sps)) {
+      drainGen(naturalInfiniteSteps(sm, sps, {
+        maxActions: 80,
+        reserve: nextReserve,
+        takeOffers: () => prtsTakeOffers(sm, sps),
+        checkPaidRoll: null,
+      }), 100);
+    }
+    drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 8 }), 120);
+    buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
+    const leaf2 = evaluateEconomyLeaf(sm, sps, { isHyperBattery: role === 'hyper' && isInfiniteViableSeed(sm, sps) });
+    const sim2 = simulateBranchCombat(sm, sps, { maxLeaks: maxR2Leaks });
+    const r2Loss = Math.min(sim2.leaks || 0, 10);
+    const r2Alive = (sps.lp || 0) - r2Loss > 0;
+    return {
+      hasR2: true,
+      alive: r2Alive,
+      score: leaf2.score,
+      r2Layers: leaf2.activeLayers,
+      r2OpeningFunds,
+      r2Elites: leaf2.elites,
+      r2Leaks: sim2.leaks,
+      r2SimLayers: sim2.simLayers,
+    };
+  } catch {
+    return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
+  }
+}
+
+function tapeSig(tape) {
+  return tape.map((s) => `${s.op}:${JSON.stringify(s.args || [])}`).join('|');
+}
+
+function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0 } = {}) {
+  const farmBoost = isHyperBattery
+    ? ((visiL < 150 ? (sim.layerGains?.visiShip || 0) : 0)
+      + (invL < 100 ? (sim.layerGains?.investShip || 0) : 0)) * 2.5
+    : 0;
+  const r1Combat = sim.simLayers * 1.4 + farmBoost + sim.kills * 0.5 - sim.leaks * lpPenalty;
+  if (!r2.hasR2) return f.econScore + r1Combat;
+  const r2Value = r2.alive
+    ? r2.score + r2.r2SimLayers * 1.1 - r2.r2Leaks * lpPenalty + r2.r2OpeningFunds * 2
+    : -1000;
+  return r1Combat + r2Value;
+}
+
+/**
+ * Search divergent macro prep branches inside an isolated `ShadowMatch` tailored to the seat's
+ * role (`anchor` survival/tempo vs `hyper` infinite engine & Executor Alter farming), verify combat
+ * + Round `r + 1` lookahead, and return a validated replay tape when superior.
+ */
+export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {}) {
+  const gd = gdOf(m, ps);
+  if (!ps?.isBot || ps.autoplay || !m.wave || m._botPrtsPlanning) return null;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: role });
+  const isHyperBattery = effRole === 'hyper' && isInfiniteViableSeed(m, ps);
+  const minRound = 6;
+  if (m.round < minRound || m.round >= gd.bossRound) return null;
+
+  const reserve = fundsReserveOf(m, ps);
+  const liveClock = m.sched?.virtual === false;
+  const t0 = liveClock ? Date.now() : 0;
+  const opp = engineOpportunity(m, ps);
+  const visiL = ps.layers?.visiShip || 0;
+  const invL = ps.layers?.investShip || 0;
+  const investActive = !!ps.bonds?.investShip?.active;
+
+  const branches = [
+    { id: 'legacy-safe', run: (sm, sps) => runLegacySafeBranch(sm, sps, { role: effRole, reserve, useForesight }) },
+  ];
+  if (isHyperBattery) {
+    if (opp.hasInvest || opp.hasVisi || opp.hasMira) {
+      branches.push({ id: 'hyper-engine-commit', run: (sm, sps) => runHyperEngineCommitBranch(sm, sps, { reserve }) });
+    }
+    branches.push(
+      { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) },
+      { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) },
+    );
+  } else if (effRole === 'anchor' && shouldRunNaturalInfinite(m, ps)) {
+    branches.push({ id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) });
+  }
+
+  const lv = ps.shop?.level || 1;
+  const upCost = Math.max(0, ps.shop?.upgradePrice || 0);
+  const investReadyOrR12 = investActive || isBondBlockedSimple(m, gd, 'investShip') || m.round >= 12;
+  const canLevelBranch = isHyperBattery
+    ? ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
+      || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
+        (upCost <= 4 && ps.funds >= upCost + reserve + 3)
+        || ((visiL >= 80 || invL >= 100) && ps.funds >= upCost + reserve + 6)
+        || (m.round >= 11 && investActive && ps.funds >= upCost + reserve + 8)
+      )))
+    : ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
+      || (lv === 5 && m.round >= 9 && (
+        ps.funds >= upCost + reserve + 10
+        || (useForesight && m.round >= 11 && ps.lp >= 24 && ps.funds >= upCost + reserve + 4)
+      )));
+  if (canLevelBranch) {
+    branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve }) });
+  }
+  branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
+
+  const snapshot = buildPlanSnapshot(m, ps);
+  const candidates = [];
+  const seenSigs = new Set();
+  let ply2Seed = null;
+  for (let i = 0; i < branches.length; i++) {
+    if (i > 0 && liveClock && Date.now() - t0 > LIVE_TIME_BUDGET_MS) break;
+    const branch = branches[i];
+    const { sm, sps } = instantiateShadow(snapshot, m, ps);
+    const recorder = attachTapeRecorder(sps);
+    syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
+    branch.run(sm, sps);
+    recorder.stopRecording();
+    const sig = tapeSig(recorder.tape);
+    if (i > 0 && (!recorder.tape.length || seenSigs.has(sig))) continue;
+    seenSigs.add(sig);
+
+    let midSnapshot = null;
+    if (isHyperBattery
+      && (branch.id === 'hyper-engine-commit' || branch.id === 'engine-cycle')
+      && (sps.funds >= reserve + 3 || shouldRunNaturalInfinite(sm, sps) || sps.shop.freeRefreshes > 0)) {
+      midSnapshot = { snapshot: buildPlanSnapshot(sm, sps), sm, sps, parentTape: recorder.tape.slice() };
+    }
+
+    const leaf = evaluateEconomyLeaf(sm, sps, { isHyperBattery });
+    const cand = {
+      id: branch.id,
+      sm,
+      sps,
+      tape: recorder.tape,
+      sig,
+      econScore: leaf.score,
+      activeLayers: leaf.activeLayers,
+      invTier: leaf.invTier,
+      visiActive: leaf.visiActive,
+      elites: leaf.elites,
+      engineProgress: leaf.engineProgress,
+    };
+    candidates.push(cand);
+    if (midSnapshot && (!ply2Seed || branch.id === 'hyper-engine-commit')) {
+      ply2Seed = { ...midSnapshot, econScore: leaf.score };
+    }
+  }
+
+  // True 2-ply Snapshot Beam Expansion on the designated Hyper seat before leaf combat checks.
+  if (isHyperBattery && ply2Seed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.65)) {
+    const { sm: ply2Sm, sps: ply2Sps } = instantiateShadow(ply2Seed.snapshot, ply2Seed.sm, ply2Seed.sps);
+    const ply2Rec = attachTapeRecorder(ply2Sps);
+    if ((ply2Sps.shop?.level || 1) < 5) {
+      const up = Math.max(0, ply2Sps.shop?.upgradePrice || 0);
+      if (ply2Sps.funds >= up + reserve + 2) tryAction(() => ply2Sps.levelUp());
+    }
+    if (shouldRunNaturalInfinite(ply2Sm, ply2Sps)) {
+      drainGen(naturalInfiniteSteps(ply2Sm, ply2Sps, {
+        maxActions: 480,
+        reserve,
+        takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
+        checkPaidRoll: null,
+      }), 540);
+    }
+    drainGen(prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220);
+    ply2Rec.stopRecording();
+    const combinedTape = [...ply2Seed.parentTape, ...ply2Rec.tape];
+    const combinedSig = tapeSig(combinedTape);
+    if (ply2Rec.tape.length && !seenSigs.has(combinedSig)) {
+      seenSigs.add(combinedSig);
+      const leaf2 = evaluateEconomyLeaf(ply2Sm, ply2Sps, { isHyperBattery });
+      candidates.push({
+        id: 'hyper-ply2',
+        sm: ply2Sm,
+        sps: ply2Sps,
+        tape: combinedTape,
+        sig: combinedSig,
+        econScore: leaf2.score,
+        activeLayers: leaf2.activeLayers,
+        invTier: leaf2.invTier,
+        visiActive: leaf2.visiActive,
+        elites: leaf2.elites,
+        engineProgress: leaf2.engineProgress,
+      });
+    }
+  }
+
+  const base = candidates[0];
+  if (!base) return null;
+
+  const altPool = candidates.slice(1).sort((a, b) => b.econScore - a.econScore);
+  const uniqueAlts = [];
+  if (altPool.length) {
+    uniqueAlts.push(altPool[0]);
+    const tempoAlt = altPool.find((c) => c.id === 'merge-tempo' && c !== altPool[0]);
+    if (tempoAlt) uniqueAlts.push(tempoAlt);
+    else if (altPool[1]) uniqueAlts.push(altPool[1]);
+  }
+
+  const aliveMates = (m.order || []).filter((p) => p?.alive !== false);
+  const avgTeamLp = aliveMates.reduce((a, p) => a + (p.lp || 0), 0) / Math.max(1, aliveMates.length);
+  const minMateLp = aliveMates.reduce((mn, p) => Math.min(mn, p.lp || 0), 99);
+  const teamHasMedic = hasTeamMedic(m, gd);
+  const hyperAnchorBacked = isHyperBattery && m.round >= 7 && m.round <= 10 && (
+    teamHasMedic
+      ? (aliveMates.length >= 3 && avgTeamLp >= 22 && ps.lp >= 24 && minMateLp >= 14)
+      : (aliveMates.length >= 4 && avgTeamLp >= 24 && ps.lp >= 25 && minMateLp >= 16)
+  );
+  const hyperLeakAllowance = hyperAnchorBacked ? 1 : 0;
+  const r1AllowExtra = Math.max(hyperLeakAllowance, (ps.lp >= 26 && m.round <= 11) ? 1 : 0);
+
+  const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
+  const scores = [];
+  const totalOpts = { isHyperBattery, visiL, invL };
+
+  const simBase = simulateBranchCombat(base.sm, base.sps);
+  const r2Base = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
+    ? advanceOneRoundAndEvaluate(base.sm, base.sps, simBase, { role: effRole, useForesight })
+    : { hasR2: false, alive: true, score: 0, r2Layers: base.activeLayers, r2OpeningFunds: 0, r2Elites: base.elites, r2Leaks: 0, r2SimLayers: 0 };
+  base.leaks = simBase.leaks;
+  base.kills = simBase.kills;
+  base.simLayers = simBase.simLayers;
+  base.visiSimGain = simBase.layerGains?.visiShip || 0;
+  base.r2Alive = r2Base.alive;
+  base.r2Layers = r2Base.r2Layers;
+  base.r2OpeningFunds = r2Base.r2OpeningFunds;
+  base.r2Leaks = r2Base.r2Leaks;
+  base.total = computeBranchTotal(base, simBase, r2Base, lpPenalty, totalOpts);
+  scores.push({
+    id: base.id,
+    econScore: base.econScore,
+    leaks: base.leaks,
+    r2Layers: base.r2Layers,
+    r2OpeningFunds: base.r2OpeningFunds,
+    r2Leaks: base.r2Leaks,
+    total: base.total,
+  });
+
+  const survivingAlts = [];
+  for (const alt of uniqueAlts) {
+    if (!alt.tape.length) continue;
+    const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: base.leaks + r1AllowExtra });
+    const fatalAlt = sim.leaks >= ps.lp && !(base.leaks >= ps.lp && sim.leaks < base.leaks);
+    const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra;
+    const r2 = (!fatalAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
+      ? advanceOneRoundAndEvaluate(alt.sm, alt.sps, sim, {
+        role: effRole,
+        useForesight,
+        maxR2Leaks: base.r2Leaks + r1AllowExtra + 1,
+      })
+      : { hasR2: false, alive: !fatalAlt, score: 0, r2Layers: alt.activeLayers, r2OpeningFunds: 0, r2Elites: alt.elites, r2Leaks: 0, r2SimLayers: 0, r2Skipped: true };
+    alt.leaks = sim.leaks;
+    alt.kills = sim.kills;
+    alt.simLayers = sim.simLayers;
+    alt.visiSimGain = sim.layerGains?.visiShip || 0;
+    alt.r2Alive = r2.alive;
+    alt.r2Layers = r2.r2Layers;
+    alt.r2OpeningFunds = r2.r2OpeningFunds;
+    alt.r2Leaks = r2.r2Leaks;
+    alt.total = computeBranchTotal(alt, sim, r2, lpPenalty, totalOpts);
+    scores.push({
+      id: alt.id,
+      econScore: alt.econScore,
+      leaks: alt.leaks,
+      r2Layers: alt.r2Layers,
+      r2OpeningFunds: alt.r2OpeningFunds,
+      r2Leaks: alt.r2Leaks,
+      total: alt.total,
+    });
+    if (!r2.r2Skipped) survivingAlts.push(alt);
+  }
+
+  let winner = base;
+  for (const alt of survivingAlts) {
+    const fatalAlt = alt.leaks >= ps.lp && !(base.leaks >= ps.lp && alt.leaks < base.leaks);
+    if (fatalAlt) continue;
+    if (!alt.r2Alive && base.r2Alive) continue;
+
+    const altTwoRdLeaks = alt.leaks + alt.r2Leaks;
+    const baseTwoRdLeaks = base.leaks + base.r2Leaks;
+    let maxExtraLeaks = 0;
+    if (hyperAnchorBacked
+      && altTwoRdLeaks <= 3
+      && altTwoRdLeaks < ps.lp - 14
+      && (alt.invTier > base.invTier
+        || alt.visiActive > base.visiActive
+        || alt.visiSimGain >= base.visiSimGain + 18
+        || alt.activeLayers >= base.activeLayers + 50
+        || alt.r2Layers >= base.r2Layers + 90)) {
+      maxExtraLeaks = hyperLeakAllowance;
+    } else if (ps.lp >= 26
+      && m.round <= 11
+      && altTwoRdLeaks < ps.lp - 10
+      && (alt.r2Layers >= base.r2Layers + 40 || alt.r2OpeningFunds >= base.r2OpeningFunds + 6)) {
+      maxExtraLeaks = 1;
+    }
+    if (alt.leaks > base.leaks + maxExtraLeaks) continue;
+    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks) continue;
+
+    const beatMargin = (isHyperBattery && alt.engineProgress > base.engineProgress) ? 15 : 25;
+    const beatsTotal = alt.total >= base.total + beatMargin;
+    const savedLeaks = baseTwoRdLeaks - altTwoRdLeaks;
+    const saferClear = baseTwoRdLeaks > 0
+      && (savedLeaks >= 2 || (savedLeaks >= 1 && (ps.lp <= 18 || base.leaks >= ps.lp)))
+      && alt.total >= base.total + 5;
+    if ((beatsTotal || saferClear) && alt.total > winner.total) {
+      winner = alt;
+    }
+  }
+
+  if (winner === base || !winner.tape.length) return { bestId: 'legacy-safe', tape: null, scores };
+  return { bestId: winner.id, tape: winner.tape, scores };
+}

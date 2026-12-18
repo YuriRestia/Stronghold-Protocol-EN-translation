@@ -1,0 +1,429 @@
+// server/match/botPrtsForesight.js — Deterministic shop lookahead & role-budgeted sniping for PRTS Stage 6A.
+// Uses m.rngShop.clone() to preview upcoming refreshes without mutating RNG state, pool counts, or live shop slots.
+// Pure ESM (browser Worker safe): relative imports only, deterministic per seed.
+
+import {
+  faItemMods,
+  faRehearsalTicks,
+  fieldModel,
+} from './bot.js';
+import { freeSlot } from './board.js';
+import { computeBonds } from './bondsMeta.js';
+import { TICK } from '../sim/constants.js';
+import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
+import { ruleOption } from '../../shared/plugins/rules.js';
+import {
+  gdOf,
+  prtsState,
+  tryAction,
+} from './botPrtsMacro.js';
+import {
+  canUseItemPiece,
+  itemEffectKey,
+  scoreBossItemOnCarrier,
+  useImmediateConsumables,
+} from './botPrtsItems.js';
+import {
+  ENGINE_BONDS,
+  PROJECTION_ENGINE_BASES,
+  scoreCycleShopSlot,
+} from './botPrtsEngine.js';
+import {
+  EXECUTOR_ALTER_BASE,
+  isBondBlockedSimple,
+  SWIRE_ALTER_BASE,
+} from './botPrtsRoles.js';
+
+function diyRollEntriesAtLevel(ps, lvl) {
+  if (!ps?.diyStock?.entries?.size) return null;
+  const out = [];
+  for (const [id, entry] of ps.diyStock.entries) {
+    if (entry.left > 0 && lvl >= entry.shopLevel) out.push([id, entry]);
+  }
+  return out.length ? out : null;
+}
+
+function ownedNonGoldenCounts(gd, ps) {
+  const counts = new Map();
+  for (const piece of ps.allChess()) {
+    if (gd.isGolden(piece.id)) continue;
+    const base = gd.baseIdOf(piece.id);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
+  return counts;
+}
+
+function hasProjectionCarrier(gd, ps, rec, minTier) {
+  const forbidsDiy = itemForbidsDiy(rec);
+  for (const piece of ps.board.values()) {
+    if (!piece || piece.kind !== 'chess' || gd.isGolden(piece.id)) continue;
+    if ((gd.tierOf(piece.id) || 1) < minTier) continue;
+    if (forbidsDiy && chessIsDiy(gd.chess(piece.id))) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Deterministically peek the next `maxDepth` full shop refreshes using `m.rngShop.clone()`
+ * (at current shop level or an override `level` such as Shop-L6 upgrade evaluation).
+ * Never mutates `m.rngShop`, `m.pool`, `m.itemPool`, or `ps.shop`.
+ */
+export function peekFutureShops(m, ps, maxDepth = 4, { level = null } = {}) {
+  if (!m?.rngShop || typeof m.rngShop.clone !== 'function' || !m?.pool || !ps) return [];
+  const depth = Math.max(0, Math.trunc(maxDepth));
+  if (depth === 0) return [];
+
+  const gd = gdOf(m, ps);
+  const lvl = level ?? ps.shop?.level ?? 1;
+  const { chess: nChess, item: nItem } = gd.shopSlots(lvl);
+  const extra = diyRollEntriesAtLevel(ps, lvl);
+  const rng = m.rngShop.clone();
+
+  let bias = null;
+  if (ruleOption(m?.rules, 'shopBias') === 'bondBias') {
+    const bonds = computeBonds(gd, ps);
+    bias = new Set();
+    for (const [id, st] of Object.entries(bonds)) {
+      if (st && st.active) bias.add(id);
+    }
+  }
+
+  const vicActive = m.lobbyRules?.victoriaMod === 'C' && !!ps.bonds?.victoriaShip?.active;
+  const results = [];
+
+  for (let step = 1; step <= depth; step++) {
+    const slots = [];
+    for (let i = 0; i < nChess; i++) {
+      const id = m.pool.roll(rng, { maxTier: lvl, extra });
+      slots.push(id ? { kind: 'chess', id, basePrice: gd.chessPrice(id), frozen: false, sold: false } : null);
+    }
+    for (let i = 0; i < nItem; i++) {
+      let id = m.pool.rollItem(rng, lvl, m.itemPool, bias);
+      const rec = id ? gd.item(id) : null;
+      if (rec && vicActive && rec.giveBondId === 'victoriaShip'
+        && !rec.isGolden && rec.goldenId && m.itemPool?.canGain?.(rec.goldenId)) {
+        id = rec.goldenId;
+      }
+      slots.push(id ? { kind: 'item', id, basePrice: gd.itemPrice(id), frozen: false, sold: false } : null);
+    }
+    results.push({ step, slots });
+  }
+
+  return results;
+}
+
+/**
+ * Total refresh gold required to reach shop step `steps` (consuming free refreshes first).
+ */
+export function refreshCostForSteps(gd, ps, steps) {
+  const freeLeft = Math.max(0, ps.shop?.freeRefreshes || 0);
+  const paid = Math.max(0, Math.trunc(steps) - freeLeft);
+  return paid * (gd.refreshPrice ?? 2);
+}
+
+function scoreForesightSlot(m, ps, gd, slot, {
+  role = 'anchor',
+  focus = null,
+  ownedCounts = null,
+  ownedInvestBases = null,
+  ownedSwire304 = 0,
+} = {}) {
+  if (!slot || !slot.id) return null;
+  const price = ps.priceOf(slot);
+
+  if (slot.kind === 'chess') {
+    const rec = gd.chess(slot.id);
+    if (!rec) return null;
+    const tier = gd.tierOf(slot.id) || 1;
+    const base = gd.baseIdOf(slot.id);
+    const bonds = rec.bonds || [];
+    const isFocus = !!focus && bonds.includes(focus);
+    const isActiveCore = bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
+    const isDiy = !!rec.diyFor;
+    const merges = !!ps.completesChessMerge?.(slot.id);
+    const owned = ownedCounts?.get(base) || 0;
+
+    let score = 0;
+    if (merges) {
+      if (tier >= 6 || isDiy) score = 120;
+      else if (tier >= 5) score = 108;
+      else if (tier >= 4 || isFocus || isActiveCore) score = 96;
+      else if (bonds.some((b) => ENGINE_BONDS.includes(b) && ps.bonds?.[b]?.active)) score = 88;
+    } else if ((isFocus || isActiveCore || isDiy) && tier >= 6) {
+      score = role === 'hyper' ? 96 : (m.round >= 10 ? 90 : 84);
+    } else if (role === 'hyper' && (isFocus || isActiveCore || isDiy) && tier >= 5 && owned >= 1) {
+      score = 86;
+    } else if (role === 'hyper' && PROJECTION_ENGINE_BASES.has(base) && owned === 0
+      && ENGINE_BONDS.some((b) => ps.bonds?.[b]?.active && bonds.includes(b))) {
+      score = 90;
+    }
+
+    if (role === 'hyper') {
+      if (!isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active
+        && bonds.includes('investShip') && ownedInvestBases
+        && !ownedInvestBases.has(base) && ownedInvestBases.size >= 2) {
+        score = Math.max(score, 118);
+      } else if (base === SWIRE_ALTER_BASE && m.round <= 11
+        && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'yanShip'))
+        && ownedSwire304 < 4 && merges) {
+        score = Math.max(score, 106);
+      } else if (base === EXECUTOR_ALTER_BASE && !isBondBlockedSimple(m, gd, 'visiShip')
+        && (ps.layers?.visiShip || 0) < 150 && (owned === 0 || merges)) {
+        score = Math.max(score, 102);
+      }
+    }
+
+    return score >= 85 ? { score, price, kind: 'chess', id: slot.id } : null;
+  }
+
+  if (slot.kind === 'item') {
+    if (!canUseItemPiece(m, ps, slot.id)) return null;
+    const rec = gd.item(slot.id);
+    if (!rec) return null;
+    const effKey = itemEffectKey(rec);
+    let score = 0;
+
+    if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
+      score = 105;
+    } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
+      const minTier = m.round >= gd.bossRound ? 3 : 5;
+      if (hasProjectionCarrier(gd, ps, rec, minTier)) score = 104;
+    } else if (ps.completesItemMerge?.(slot.id) && faItemMods(rec)) {
+      score = 92;
+    }
+
+    return score >= 85 ? { score, price, kind: 'item', id: slot.id } : null;
+  }
+
+  return null;
+}
+
+/**
+ * Role-budgeted deterministic shop sniping: refreshes straight to confirmed merges, T6/DIY focus hits,
+ * Damazti Isomorph, Doctor's Projection, or golden item merges when affordable above `reserve`.
+ */
+export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxDepth = 4, maxSnipes = 2 } = {}) {
+  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return;
+  const gd = gdOf(m, ps);
+  const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
+  const depth = role === 'hyper'
+    ? maxDepth
+    : (role === 'support' ? Math.min(2, maxDepth) : Math.min(3, maxDepth));
+  const highBudget = role === 'hyper' ? 8 : (role === 'support' ? 4 : 6);
+  const baseBudget = 4;
+
+  for (let snipe = 0; snipe < maxSnipes; snipe++) {
+    if (freeSlot(ps.hand) < 0) break;
+    // Never refresh past an affordable unbought merge already sitting in the live step-0 shop.
+    const hasStep0Merge = ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
+      && ps.completesChessMerge?.(s.id) && ps.priceOf(s) + reserve <= ps.funds);
+    if (hasStep0Merge) break;
+    const shops = peekFutureShops(m, ps, depth);
+    if (!shops.length) break;
+
+    const ownedCounts = ownedNonGoldenCounts(gd, ps);
+    const ownedInvestBases = new Set();
+    let ownedSwire304 = 0;
+    for (const piece of ps.allChess()) {
+      const pb = gd.baseIdOf(piece.id);
+      if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
+      if ((gd.chess(piece.id)?.bonds || []).includes('investShip')) ownedInvestBases.add(pb);
+    }
+    let best = null;
+
+    for (const shop of shops) {
+      const refreshCost = refreshCostForSteps(gd, ps, shop.step);
+      if (refreshCost > highBudget || refreshCost + reserve > ps.funds) continue;
+
+      for (let slotIdx = 0; slotIdx < shop.slots.length; slotIdx++) {
+        const hit = scoreForesightSlot(m, ps, gd, shop.slots[slotIdx], {
+          role,
+          focus,
+          ownedCounts,
+          ownedInvestBases,
+          ownedSwire304,
+        });
+        if (!hit) continue;
+        const maxPaid = hit.score >= 98 ? highBudget : Math.min(baseBudget, highBudget);
+        if (refreshCost > maxPaid) continue;
+        if (refreshCost + hit.price + reserve > ps.funds) continue;
+        const net = hit.score - refreshCost * 2;
+        if (net < 86) continue;
+        if (!best || net > best.net || (net === best.net && shop.step < best.step)) {
+          best = {
+            step: shop.step,
+            slotIdx,
+            kind: hit.kind,
+            id: hit.id,
+            net,
+          };
+        }
+      }
+    }
+
+    if (!best) break;
+
+    let reached = true;
+    for (let r = 0; r < best.step; r++) {
+      if (freeSlot(ps.hand) < 0) {
+        reached = false;
+        break;
+      }
+      const rCost = ps.shop.freeRefreshes > 0 ? 0 : (gd.refreshPrice ?? 2);
+      if (ps.funds < rCost + reserve || !tryAction(() => ps.refresh())) {
+        reached = false;
+        break;
+      }
+      yield;
+    }
+    if (!reached || freeSlot(ps.hand) < 0) break;
+
+    const liveSlot = ps.shop.slots[best.slotIdx];
+    if (liveSlot && !liveSlot.sold && liveSlot.kind === best.kind && liveSlot.id === best.id
+      && ps.priceOf(liveSlot) + reserve <= ps.funds) {
+      if (tryAction(() => ps.buy(best.slotIdx))) {
+        yield;
+        if (liveSlot.kind === 'item') useImmediateConsumables(m, ps);
+      }
+    }
+  }
+}
+
+/**
+ * Foresight-gated Shop L5 -> L6 timing: levels up when an affordable T6 DIY/focus/merge jackpot
+ * or Doctor's Projection/Damazti Isomorph sits immediately behind the next 1-2 L6 refreshes.
+ */
+export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } = {}) {
+  if (!ps?.isBot || ps.autoplay) return false;
+  const gd = gdOf(m, ps);
+  if (ps.shop?.level !== 5 || ps.shop.level >= gd.maxShopLevel) return false;
+  if (m.round < 8 || m.round >= gd.hiddenRound) return false;
+  const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
+  if (role === 'hyper' && m.round <= 11 && upgradePrice > 0
+    && !isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active) {
+    return false;
+  }
+  if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
+
+  if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;
+
+  const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
+  const ownedCounts = ownedNonGoldenCounts(gd, ps);
+  const peekDepth = (role === 'hyper' || upgradePrice <= 10) ? 2 : 1;
+  if (role !== 'hyper' && m.round < 10) return false;
+  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 6
+    && ps.funds >= upgradePrice + 8 + reserve;
+
+  const shops = peekFutureShops(m, ps, peekDepth, { level: 6 });
+  let hasJackpot = false;
+
+  for (const shop of shops) {
+    const refreshCost = refreshCostForSteps(gd, ps, shop.step);
+    const maxPaid = role === 'hyper' ? 4 : 2;
+    if (refreshCost > maxPaid) continue;
+
+    for (const slot of shop.slots) {
+      if (!slot) continue;
+      if (slot.kind === 'chess') {
+        const rec = gd.chess(slot.id);
+        const tier = gd.tierOf(slot.id) || 1;
+        const isFocusOrCore = (rec?.bonds || []).some((b) => b === focus || (gd.bond(b)?.isCore && ps.bonds?.[b]?.active));
+        const isFocusOrCoreT6 = tier >= 6 && isFocusOrCore;
+        const isHyperTier5Spike = allowTier5Spike && tier >= 5 && (isFocusOrCore || !!rec?.diyFor);
+        const merges = !!ps.completesChessMerge?.(slot.id);
+        const price = ps.priceOf(slot);
+        const isDiyT6LateSurplus = !!rec?.diyFor && tier >= 6 && m.round >= 13
+          && ps.funds >= upgradePrice + refreshCost + price + 4 + reserve;
+        if (!isDiyT6LateSurplus && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
+        if (upgradePrice + refreshCost + price + reserve <= ps.funds) {
+          hasJackpot = true;
+          break;
+        }
+      } else if (slot.kind === 'item') {
+        const hit = scoreForesightSlot(m, ps, gd, slot, { role, focus, ownedCounts });
+        if (hit && hit.score >= 104 && upgradePrice + refreshCost + hit.price + reserve <= ps.funds) {
+          hasJackpot = true;
+          break;
+        }
+      }
+    }
+    if (hasJackpot) break;
+  }
+
+  return hasJackpot ? tryAction(() => ps.levelUp()) : false;
+}
+
+/**
+ * Check whether at least one upcoming shop within `maxDepth` rolls contains an affordable
+ * stack-cycle hit under `scoreCycleShopSlot`, preventing wasted paid refreshes on dry tails.
+ */
+export function foresightHasCycleHit(m, ps, { maxDepth = 4, reserve = 0, profitOnly = false } = {}) {
+  if (!ps?.isBot || ps.autoplay) return false;
+  const gd = gdOf(m, ps);
+  const inv = ps.bonds?.investShip;
+  const invMul = inv?.active ? (inv.tier >= 2 ? 3 : 2) : 1;
+  const shops = peekFutureShops(m, ps, maxDepth);
+  if (!shops.length) return true;
+
+  for (const shop of shops) {
+    const refreshCost = refreshCostForSteps(gd, ps, shop.step);
+    const neededReserve = reserve + refreshCost;
+    if (neededReserve >= ps.funds) break;
+    for (const slot of shop.slots) {
+      if (scoreCycleShopSlot(m, ps, gd, slot, invMul, neededReserve, profitOnly) > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Check R15 Hidden Core upcoming shops for an affordable high-tier merge, Doctor's Projection,
+ * or positive boss-armor DPS upgrade item, stopping wasteful 2g refreshes once dry.
+ */
+export function foresightBestHiddenCoreTarget(m, ps, { maxDepth = 5, reserve = 0 } = {}) {
+  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return null;
+  const gd = gdOf(m, ps);
+  const shops = peekFutureShops(m, ps, maxDepth);
+  if (!shops.length) return null;
+
+  const deployed = [...ps.board.values()].filter((p) => p?.kind === 'chess');
+  const model = fieldModel(m, ps, true);
+  const T = faRehearsalTicks(m) * TICK;
+
+  for (const shop of shops) {
+    const rCost = refreshCostForSteps(gd, ps, shop.step);
+    if (rCost + reserve >= ps.funds) break;
+
+    for (let slotIdx = 0; slotIdx < shop.slots.length; slotIdx++) {
+      const slot = shop.slots[slotIdx];
+      if (!slot) continue;
+      const price = ps.priceOf(slot);
+      if (rCost + price + reserve > ps.funds) continue;
+
+      if (slot.kind === 'chess' && ps.completesChessMerge?.(slot.id)) {
+        return { step: shop.step, slotIdx, id: slot.id, kind: 'chess', reason: 'merge' };
+      }
+      if (slot.kind === 'item' && canUseItemPiece(m, ps, slot.id)) {
+        const rec = gd.item(slot.id);
+        if (!rec) continue;
+        const effKey = itemEffectKey(rec);
+        if (effKey === 'use_equip_upgrade_char' && hasProjectionCarrier(gd, ps, rec, 3)) {
+          return { step: shop.step, slotIdx, id: slot.id, kind: 'item', reason: 'projection' };
+        }
+        if (faItemMods(rec)) {
+          const mergesItem = !!ps.completesItemMerge?.(slot.id);
+          for (const p of deployed) {
+            if (scoreBossItemOnCarrier(m, ps, p, rec, model, T, { allowSameBase: mergesItem }) > 0) {
+              return { step: shop.step, slotIdx, id: slot.id, kind: 'item', reason: 'gear' };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}

@@ -322,7 +322,8 @@ export class MatchCore {
     this.pool = new SharedPool(this.gd, { banned: bans.banned, scale: this.roomScale });
     this.itemPool = new SharedItemPool(this.gd, () => this.order, this.roomScale);
     for (const ps of this.order) {
-      const picks = ps.isBot ? profileOf(this.botFor(ps))?.diyPicks : null;
+      const prof = ps.isBot ? profileOf(this.botFor(ps)) : null;
+      const picks = prof ? (typeof prof.diyPicksFor === 'function' ? prof.diyPicksFor(ps.seat) : prof.diyPicks) : null;
       if (picks) ps.setDiy(picks, { bot: true, ...(this.diyKitted ? { kitted: this.diyKitted } : {}) });
     }
     const off = new Set([...bans.drawn, ...bans.staticOff]);

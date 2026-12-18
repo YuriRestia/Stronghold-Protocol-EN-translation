@@ -1,0 +1,927 @@
+// server/match/botPrtsMacro.js — Macro strategy for Native PRTS v2:
+// per-seat diverse DIY rosters, Band draft, SP_DRAFT card picker,
+// public-state co-op deconfliction, and dynamic Shop L6 leveling.
+// Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only, JSON state on ps.botStrategyState.
+
+import {
+  bondPlan,
+  bountyKillChance,
+} from './bot.js';
+import { planOf } from './aiPlan.js';
+import { engineOpportunity } from './botPrtsEngine.js';
+import { effectivePrtsRole, isInfiniteViableSeed, rolePolicyOf } from './botPrtsRoles.js';
+
+export const PRTS_DIY_BY_SEAT = Object.freeze([
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4133_logos', skillIndex: 2, uniEquipId: 'uniequip_002_logos' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+  }),
+]);
+
+export const PRTS_DIY_PICKS = PRTS_DIY_BY_SEAT[0];
+
+export function prtsDiyPicksForSeat(seat) {
+  const idx = ((seat | 0) % PRTS_DIY_BY_SEAT.length + PRTS_DIY_BY_SEAT.length) % PRTS_DIY_BY_SEAT.length;
+  return PRTS_DIY_BY_SEAT[idx];
+}
+
+export const PRTS_DIY_T5_BY_SEAT = Object.freeze([
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_450_necras', skillIndex: 2, uniEquipId: 'uniequip_002_necras' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_2025_shu', skillIndex: 2, uniEquipId: 'uniequip_002_shu' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+  }),
+  Object.freeze({
+    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
+    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+  }),
+]);
+
+export function prtsDiyT5PicksForSeat(seat) {
+  const idx = ((seat | 0) % PRTS_DIY_T5_BY_SEAT.length + PRTS_DIY_T5_BY_SEAT.length) % PRTS_DIY_T5_BY_SEAT.length;
+  return PRTS_DIY_T5_BY_SEAT[idx];
+}
+
+export const PRTS_DIY_T6_BY_SEAT = Object.freeze([
+  Object.freeze({
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
+  }),
+  Object.freeze({
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+  }),
+  Object.freeze({
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
+  }),
+  Object.freeze({
+    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
+    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
+  }),
+]);
+
+export function prtsDiyT6PicksForSeat(seat) {
+  const idx = ((seat | 0) % PRTS_DIY_T6_BY_SEAT.length + PRTS_DIY_T6_BY_SEAT.length) % PRTS_DIY_T6_BY_SEAT.length;
+  return PRTS_DIY_T6_BY_SEAT[idx];
+}
+
+const TEAM_MEDIC_BAND = 'band_amedic';
+const TEAM_ANCHOR_BAND = 'band_sarkazb';
+const KJERAG_BOND = 'kjeragShip';
+const PAGER_BAND = 'band_jesica';
+
+export const HYPER_BAND_ORDER = Object.freeze([
+  'band_mlyss',
+  'band_justin',
+  'band_duyaoy',
+  'band_jesica',
+  'band_sciurus',
+  'band_lisa',
+  'band_cannot',
+  'band_damaztic',
+  'band_emperor',
+]);
+
+const HUMAN_HYPER_BANDS = new Set([
+  ...HYPER_BAND_ORDER,
+  'band_bpipe',
+  'band_shining',
+]);
+
+const ROLE_ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
+
+const COOP_BAND_SCORE = Object.freeze({
+  band_justin: 100,
+  band_mlyss: 99,
+  band_sciurus: 98,
+  band_amiya: 97,
+  band_emperor: 96,
+  band_duyaoy: 95,
+  band_damaztic: 94,
+  band_jesica: 93,
+  band_clementia: 91,
+  band_paganini: 88,
+  band_lisa: 84,
+  band_chiave: 82,
+  band_amedic: 78,
+  band_sarkazb: 72,
+  band_pith: 70,
+  band_mlynar: 68,
+  band_bldsk: 66,
+  band_narant: 64,
+  band_pepe: 62,
+  band_cannot: 60,
+  band_cathy: 58,
+});
+
+const SOLO_BAND_SCORE = Object.freeze({
+  band_amiya: 98,
+  band_bldsk: 96,
+  band_mlyss: 95,
+  band_sarkazb: 92,
+  band_damaztic: 90,
+  band_justin: 88,
+  band_cannot: 78,
+  band_jesica: 76,
+  band_emperor: 74,
+  band_duyaoy: 72,
+  band_lisa: 71,
+});
+
+const ADDON_ENGINE_ORDER = Object.freeze([
+  'investShip',
+  'arcaneShip',
+  'skillfulShip',
+  'swiftShip',
+  'preciShip',
+  'raidShip',
+  'miraShip',
+  'visiShip',
+  'indomShip',
+]);
+
+export const BOND_ITEM_BY_BOND = Object.freeze({
+  victoriaShip: 'chess_item_1_01_e_a',
+  steadShip: 'chess_item_1_02_e_a',
+  indomShip: 'chess_item_2_01_e_a',
+  sargonShip: 'chess_item_2_04_e_a',
+  siracusaShip: 'chess_item_3_01_e_a',
+  preciShip: 'chess_item_3_02_e_a',
+  yanShip: 'chess_item_3_04_e_a',
+  swiftShip: 'chess_item_3_05_e_a',
+  egirShip: 'chess_item_3_07_e_a',
+  arcaneShip: 'chess_item_3_08_e_a',
+  raidShip: 'chess_item_3_11_e_a',
+  kazimierzShip: 'chess_item_4_07_e_a',
+  lateranoShip: 'chess_item_4_08_e_a',
+  kjeragShip: 'chess_item_5_02_e_a',
+});
+
+export const PRTS_STACK_ITEMS = Object.freeze([
+  'chess_item_1_04_e_a',
+  'chess_item_2_06_e_a',
+  'chess_item_4_01_e_a',
+]);
+
+export const PRTS_COIN_ITEMS = Object.freeze([
+  'chess_item_2_07_e_a',
+  'chess_item_3_12_e_a',
+]);
+
+export const PRTS_EARLY_DOLL = 'chess_item_2_05_e_a';
+export const PRTS_MORPH_ITEM = 'chess_item_6_09_e_a';
+
+export const PRTS_LEVEL_TARGET = Object.freeze([
+  1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6,
+]);
+
+export function tryAction(fn) {
+  try {
+    const r = fn();
+    return !!(r && r.ok);
+  } catch {
+    return false;
+  }
+}
+
+export function gdOf(m, ps) {
+  return ps?.gd || m.gd;
+}
+
+export function prtsState(ps) {
+  if (!ps.botStrategyState || typeof ps.botStrategyState !== 'object') {
+    ps.botStrategyState = {};
+  }
+  if (!ps.botStrategyState.prts || typeof ps.botStrategyState.prts !== 'object') {
+    ps.botStrategyState.prts = {};
+  }
+  return ps.botStrategyState.prts;
+}
+
+export function isBondBlocked(m, gd, bondId) {
+  if (!bondId || gd.modeInactiveBonds?.has(bondId)) return true;
+  const drawn = m?.disabledBonds;
+  if (!drawn) return false;
+  if (drawn instanceof Set) return drawn.has(bondId);
+  return Array.isArray(drawn) && drawn.includes(bondId);
+}
+
+export const TEAM_SUSTAIN_SUBS = new Set(['incantationmedic', 'guardian', 'bard', 'watchman']);
+export const SELF_SUSTAIN_SUBS = new Set(['musha', 'reaper', 'unyield', 'dollkeeper', 'executor']);
+
+export function isHealerRec(c) {
+  return !!c && (c.dmgType === 'heal' || c.attackKind === 'heal');
+}
+
+/**
+ * Dual-purpose & dedicated team sustain providers:
+ * pure Medics (`isHealerRec`) plus Incantation Medics (e.g. Vendela/Titi),
+ * Guardians (e.g. Blemishine/Gummy/Saria), and Bards — excluding selfish
+ * solo healers like Musha/Reaper (`isSelfSustainRec`).
+ */
+export function isTeamSustainRec(c) {
+  return isHealerRec(c) || (!!c && TEAM_SUSTAIN_SUBS.has(c.subProfessionId));
+}
+
+export function isSelfSustainRec(c) {
+  return !!c && SELF_SUSTAIN_SUBS.has(c.subProfessionId);
+}
+
+export function topBondThreshold(gd, bondId) {
+  const th = gd.bond(bondId)?.thresholds;
+  return Array.isArray(th) && th.length ? th[th.length - 1] : Infinity;
+}
+
+export function poolReachCount(m, gd, bondId, ownedBases = null, maxTier = 6) {
+  let count = 0;
+  for (const [id, entry] of m.pool?.entries || []) {
+    if (!(entry.left > 0) || entry.tier > maxTier) continue;
+    const base = gd.baseIdOf(id);
+    if (ownedBases?.has(base)) continue;
+    const rec = gd.chess(id);
+    if ((rec?.bonds || []).includes(bondId)) count++;
+  }
+  return count;
+}
+
+export function ownedBandSummary(m, ps) {
+  const gd = gdOf(m, ps);
+  const counts = new Map();
+  const bases = new Set();
+  for (const piece of ps.allChess()) {
+    const base = gd.baseIdOf(piece.id);
+    if (bases.has(base)) continue;
+    bases.add(base);
+    const rec = gd.chess(piece.id);
+    for (const bondId of rec?.bonds || []) {
+      counts.set(bondId, (counts.get(bondId) || 0) + 1);
+    }
+  }
+  return { counts, bases };
+}
+
+export function bandEffectId(gd, id) {
+  return gd.band(id)?.effectRef ?? id;
+}
+
+function bandTakenByOther(m, ps, bandId) {
+  if (typeof m.bandTaken === 'function' && m.bandTaken(bandId, ps.playerId)) return true;
+  return (m.order || []).some((mate) => mate && mate !== ps && mate.bandId === bandId);
+}
+
+export function collectPublicTeammateClaims(m, ps, gd) {
+  const claimed = new Set();
+  if (!ps || m.isSolo) return claimed;
+  const ownBandBonds = new Set(gd.bandBondIds(ps.bandId));
+  const mates = typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []);
+  for (const mate of mates) {
+    if (!mate || mate === ps || mate.alive === false) continue;
+    for (const bondId of gd.bandBondIds(mate.bandId)) {
+      if (gd.bond(bondId)?.isCore && !isBondBlocked(m, gd, bondId) && !ownBandBonds.has(bondId)) {
+        claimed.add(bondId);
+      }
+    }
+    for (const bondId of gd.bondIds) {
+      const bond = gd.bond(bondId);
+      if (!bond?.isCore || isBondBlocked(m, gd, bondId) || ownBandBonds.has(bondId)) continue;
+      const stripCount = mate.bonds?.[bondId]?.count || 0;
+      const stripActive = !!mate.bonds?.[bondId]?.active;
+      if (stripCount >= 2 || stripActive) {
+        claimed.add(bondId);
+        continue;
+      }
+      if (mate.board instanceof Map && mate.board.size > 0) {
+        const mateBases = new Set();
+        for (const piece of mate.board.values()) {
+          if (piece?.kind !== 'chess') continue;
+          const base = gd.baseIdOf(piece.id);
+          if (mateBases.has(base)) continue;
+          const rec = gd.chess(piece.id);
+          if ((rec?.bonds || []).includes(bondId)) mateBases.add(base);
+        }
+        if (mateBases.size >= 2) claimed.add(bondId);
+      }
+    }
+  }
+  return claimed;
+}
+
+/**
+ * Conditional Touch (band_amedic) selector for co-op:
+ * - Never duplicates an already-picked Touch, and defers if a departed seat will take it.
+ * - Multi-bot lobbies (aliveBots >= 2): guarantees Touch once at least 1 mate picked (or last pick)
+ *   to supply cross-board healers without blocking the #1 scaling Band pick.
+ * - Lone bot with 3 humans (aliveBots === 1): steps into Touch when >=2 humans drafted fragile
+ *   low-LP scalers (avg start LP <= 24), otherwise drafts a scaling Band itself.
+ */
+export function hasTeamMedic(m, gd = null) {
+  return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
+}
+
+/**
+ * True when any co-op teammate drafted Duck Lord (`band_ducklord`), which replaces random
+ * wave units across all players' boards with stealth/heavy Duck units from Round 5 onward.
+ */
+export function hasDuckLordLobby(m, gd = null) {
+  if (!m || m.isSolo) return false;
+  return (m.order || []).some((mate) => {
+    if (!mate?.bandId) return false;
+    return bandEffectId(gd || gdOf(m, mate), mate.bandId) === 'band_ducklord';
+  });
+}
+
+export function shouldDraftTeamMedic(m, ps, gd, candidates) {
+  const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
+  if (!medicBand) return null;
+
+  const order = m.order || [];
+  const mates = order.filter((p) => p && p !== ps);
+  const pickedMates = mates.filter((p) => !!p.bandId);
+  const unpickedMates = mates.filter((p) => !p.bandId);
+  if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
+  if (unpickedMates.some((p) => p.alive === false)) return null;
+
+  // In multi-bot lobbies, one bot takes Touch (free deployed Medic/SP battery for all 4 boards);
+  // in lone-bot human lobbies, take Touch only for fragile low-LP human scalers (avgStartLp <= 24).
+  const aliveBots = order.filter((p) => p && p.alive !== false && p.isBot).length;
+  if (aliveBots >= 2) {
+    return (pickedMates.length >= 1 || unpickedMates.length <= 1) ? medicBand : null;
+  }
+
+  const pickedHumans = pickedMates.filter((p) => !p.isBot);
+  if (pickedHumans.length >= 2) {
+    const avgStartLp = pickedHumans.reduce((sum, h) => sum + (gd.startLp(h.bandId) || 25), 0) / pickedHumans.length;
+    if (avgStartLp <= 24) return medicBand;
+  }
+  return null;
+}
+
+/**
+ * PRTS Band draft picker: deterministic 1 m.rngBots() draw, public-state teammate deconfliction,
+ * conditional Touch + top-3 scaling co-op rankings (keeping departed seats on band_amedic).
+ */
+export function pickPrtsBand(m, ps) {
+  const gd = gdOf(m, ps);
+  const ids = gd.bandIds();
+  const jitter = m.rngBots() * 1e-4;
+  if (!ids.length) return gd.defaultBandId;
+
+  const isValidBand = (id) => {
+    if (bandTakenByOther(m, ps, id)) return false;
+    return !gd.bandBondIds(id).some((b) => isBondBlocked(m, gd, b));
+  };
+  const validIds = ids.filter(isValidBand);
+  const candidates = validIds.length ? validIds : ids.filter((id) => !bandTakenByOther(m, ps, id));
+  if (!candidates.length) return gd.defaultBandId;
+
+  const isDeparted = !m.isSolo && ps.alive === false;
+  if (isDeparted) {
+    const medic = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
+    if (medic) return medic;
+    return candidates.find((id) => bandEffectId(gd, id) !== TEAM_ANCHOR_BAND) ?? candidates[0];
+  }
+
+  if (!m.isSolo) {
+    const teamMedic = shouldDraftTeamMedic(m, ps, gd, candidates);
+    if (teamMedic) return teamMedic;
+
+    const order = m.order || [];
+    const pickedMates = order.filter((p) => p && p !== ps && !!p.bandId);
+    const claimedBonds = new Set(pickedMates.flatMap((p) => gd.bandBondIds(p.bandId)));
+    let bestId = candidates[0];
+    let bestScore = -Infinity;
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const id = candidates[idx];
+      const effect = bandEffectId(gd, id);
+      const desc = String(gd.band(id)?.desc || '');
+      let score = COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.5);
+      for (const b of gd.bandBondIds(id)) {
+        if (claimedBonds.has(b)) score -= 50;
+        const reach = poolReachCount(m, gd, b, null, 6);
+        if (reach < topBondThreshold(gd, b)) score -= 50;
+      }
+      if (/队友遭遇/.test(desc)) score -= 60;
+      if (/暂存/.test(desc) || effect === 'band_yu') score -= 80;
+      score += jitter * (idx + 1);
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
+  if (m.difficulty === 'ABYSS' && !isBondBlocked(m, gd, KJERAG_BOND)) {
+    const jessica = candidates.find((id) => bandEffectId(gd, id) === PAGER_BAND);
+    if (jessica && poolReachCount(m, gd, KJERAG_BOND, null, 6) >= topBondThreshold(gd, KJERAG_BOND)) {
+      return jessica;
+    }
+  }
+
+  let bestId = candidates[0];
+  let bestScore = -Infinity;
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const id = candidates[idx];
+    const effect = bandEffectId(gd, id);
+    const desc = String(gd.band(id)?.desc || '');
+    let score = SOLO_BAND_SCORE[effect] ?? SOLO_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.6);
+    if (/暂存/.test(desc) || effect === 'band_yu') score -= 80;
+    score += jitter * (idx + 1);
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = id;
+    }
+  }
+  return bestId;
+}
+
+function bondList(str) {
+  return String(str || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * PRTS SP_DRAFT & Pointing Stick card picker: prioritizes Damazti Isomorph, Projection/Mimicry/Pager,
+ * focus bond layer boosts, safe co-op bounties (preserving Unite perfects), and expected-value solo bounties.
+ */
+export function pickPrtsCard(m, ps, cards, available) {
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const plan = bondPlan(m, ps);
+  const focus = st.focus || plan.focus;
+  const second = st.second || plan.second;
+  const mateClaims = collectPublicTeammateClaims(m, ps, gd);
+  const ownEffect = bandEffectId(gd, ps.bandId);
+  const role = prtsRoleOf(m, ps);
+  const hyperBonus = role === 'hyper' ? 8 : 0;
+  const holdsMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
+    || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
+
+  let best = available[0];
+  let bestScore = -Infinity;
+
+  for (const idx of available) {
+    const card = cards[idx];
+    if (!card) continue;
+    let s = 0;
+
+    if (card.kind === 'item') {
+      const rec = gd.item(card.id);
+      const effKey = rec?.buffs?.[0]?.key || '';
+      if (!rec) {
+        s = -10;
+      } else if (rec.canGiveBond) {
+        s = 60;
+      } else if (effKey === 'use_equip_upgrade_char' || effKey === 'equip_round_start_upgrade_char') {
+        s = 40 + hyperBonus;
+      } else if (effKey === 'use_equip_reward_char_chess') {
+        s = 30;
+      } else if (effKey === 'use_equip_reward_special_goods_char_chess') {
+        s = 26;
+      } else if (rec.giveBondId && rec.giveBondId === focus && (holdsMorph || ownEffect === 'band_damaztic' || focus === 'yanShip')) {
+        s = 26;
+      } else {
+        s = 10 + (card.tier || rec.tier || 1) * 5;
+      }
+    } else if (card.kind === 'tactic') {
+      const eff = gd.effect(card.id);
+      const buffs = Array.isArray(eff?.buffs) ? eff.buffs.filter(Boolean) : [];
+      s = 10;
+      for (const b of buffs) {
+        const bb = b.bb || {};
+        const bs = b.bbStr || {};
+        const count = Number.isFinite(bb.count) ? bb.count : 1;
+        switch (b.key) {
+          case 'global_special_choice_bond_addlayer': {
+            let weight = 0.2;
+            for (const bid of bondList(bs.bond_list)) {
+              if (bid === focus) weight = Math.max(weight, 3.0);
+              else if (bid === second || ps.bonds?.[bid]?.active) weight = Math.max(weight, 2.0);
+              else if (mateClaims.has(bid)) weight = Math.max(weight, 1.5);
+            }
+            s = Math.max(s, 8 + weight * count * 1.4 + hyperBonus);
+            break;
+          }
+          case 'single_special_choice_gloden_char_chess':
+            s = Math.max(s, 26);
+            break;
+          case 'global_special_choice_gain_equip':
+            s = Math.max(s, 20);
+            break;
+          case 'single_special_choice_gain_bond_chess': {
+            const rel = bs.bond === focus ? 1.4 : bs.bond === second ? 1.0 : 0.4;
+            s = Math.max(s, 6 + rel * 10);
+            break;
+          }
+          case 'global_special_choice_gain_coin':
+            s = Math.max(s, 8 + count * 1.5 + hyperBonus);
+            break;
+          case 'global_special_choice_prep_finish_bench_at_most':
+            s = Math.min(s, 2);
+            break;
+          default:
+            break;
+        }
+      }
+      if (card.team) s += 6;
+    } else if (card.kind === 'bounty') {
+      const p = bountyKillChance(m, ps, card);
+      const enemy = gd.enemy(card.enemyKey);
+      const hp = (Number(enemy?.stats?.maxHp) || 1000) * Math.max(1, Number(card.count) || 1);
+      if (!m.isSolo) {
+        if (p >= 0.72) {
+          s = 100 + (card.coin || 0) * 3 - hp / 25000;
+        } else {
+          s = p * 40 - hp / 1500;
+        }
+      } else {
+        const n = Math.max(1, card.count || 1);
+        const battles = Math.max(1, Math.min(3, card.rounds || 1));
+        const lpCost = 2 + 20 / Math.max(1, ps.lp);
+        const coin = Math.max(0, card.coin || 0);
+        const gain = card.payout === 'perfect' ? (p ** n) * coin : p * n * coin;
+        s = battles * (gain - (1 - p) * n * lpCost);
+      }
+    }
+
+    s += m.rngBots() * 0.05;
+    if (s > bestScore) {
+      bestScore = s;
+      best = idx;
+    }
+  }
+
+  return best;
+}
+
+function collectSeatDiyBonds(gd, ps) {
+  const bonds = new Set();
+  for (const slotId of Object.keys(ps.diy || {})) {
+    const rec = gd.chess(slotId);
+    for (const b of rec?.bonds || []) {
+      if (b && b !== 'emptyShip') bonds.add(b);
+    }
+  }
+  return bonds;
+}
+
+/**
+ * Inspect only public fields of a teammate (band, LP, active bonds/layers, board size, last combat leaks)
+ * to classify their stance without ever reading private hand/shop data.
+ */
+export function evaluateTeammateStance(m, gd, mate) {
+  const effect = mate?.bandId ? bandEffectId(gd, mate.bandId) : '';
+  const startLp = Math.max(1, (mate?.bandId ? gd.startLp(mate.bandId) : 0) || 20);
+  const last = m.lastResults instanceof Map && mate?.playerId ? m.lastResults.get(mate.playerId) : null;
+  const leakedLast = !!last
+    && (last.perfect === false || (Array.isArray(last.leaked) && last.leaked.some((l) => l && l.counted !== false)));
+  const boardSize = mate?.board instanceof Map ? mate.board.size : 0;
+
+  let maxCoreLayers = 0;
+  for (const bondId of gd.bondIds) {
+    if (!gd.bond(bondId)?.isCore) continue;
+    if ((mate?.bonds?.[bondId]?.count || 0) > 0 || mate?.bonds?.[bondId]?.active) {
+      maxCoreLayers = Math.max(maxCoreLayers, mate?.layers?.[bondId] || 0);
+    }
+  }
+
+  let engineLayers = 0;
+  for (const bondId of ROLE_ENGINE_BONDS) {
+    if (mate?.bonds?.[bondId]?.active) {
+      engineLayers = Math.max(engineLayers, mate?.layers?.[bondId] || 0);
+    }
+  }
+
+  const lp = mate?.lp ?? 0;
+  const struggling = lp <= Math.max(10, Math.floor(startLp * 0.45))
+    || (leakedLast && lp <= Math.floor(startLp * 0.7))
+    || (m.round >= 5 && boardSize <= Math.min(4, m.round - 1));
+  const isSupport = effect === TEAM_MEDIC_BAND;
+  const isHyper = !isSupport && (
+    HUMAN_HYPER_BANDS.has(effect)
+    || engineLayers >= 40
+    || (mate?.shop?.level || 1) >= 6
+    || (m.round <= 11 && maxCoreLayers >= 120)
+  );
+
+  return {
+    isSupport,
+    isHyper,
+    struggling,
+    healthyHyper: isHyper && !struggling,
+    boardSize,
+    maxCoreLayers,
+  };
+}
+
+/**
+ * Dynamic human-aware co-op role stance assignment:
+ * - 'support': Touch (band_amedic) if ever drafted (or departed takeover).
+ * - 'hyper': primary scaling/engine batteries pushing Hidden Core layers and R15 boss nuke (yields to healthy human carries).
+ * - 'anchor': tempo-first scaling seats catching Unite leaks while preserving clean late-game power.
+ */
+export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
+  if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
+  if (!ps || m?.isSolo) return 'hyper';
+  const gd = gdOf(m, ps);
+  if (ps.bandId && bandEffectId(gd, ps.bandId) === TEAM_MEDIC_BAND) return 'support';
+
+  const alive = (typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []))
+    .filter((p) => p && p.alive !== false);
+  const humans = alive.filter((p) => !p.isBot);
+  const nonMedicBots = alive.filter((p) => p.isBot && bandEffectId(gd, p.bandId) !== TEAM_MEDIC_BAND);
+
+  let healthyHumanHypers = 0;
+  let strugglingHumans = 0;
+  for (const h of humans) {
+    const info = evaluateTeammateStance(m, gd, h);
+    if (info.healthyHyper) healthyHumanHypers++;
+    if (info.struggling) strugglingHumans++;
+  }
+
+  let hyperCap;
+  if (!isInfiniteViableSeed(m, ps) || healthyHumanHypers >= 1) hyperCap = 0;
+  else if (strugglingHumans >= 2 && nonMedicBots.length > 1) hyperCap = 0;
+  else hyperCap = Math.min(1, nonMedicBots.length);
+
+  const ranked = nonMedicBots.map((bot) => {
+    const effect = bot.bandId ? bandEffectId(gd, bot.bandId) : '';
+    const orderIdx = HYPER_BAND_ORDER.indexOf(effect);
+    const rank = orderIdx >= 0 ? orderIdx : 99;
+    let engineScore = 0;
+    for (const bondId of ROLE_ENGINE_BONDS) {
+      if (bot.bonds?.[bondId]?.active) engineScore += bot.layers?.[bondId] || 0;
+    }
+    const bandScore = COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[bot.bandId] ?? 0;
+    return { bot, rank, engineScore, bandScore };
+  }).sort((a, b) => (a.rank - b.rank)
+    || (b.engineScore - a.engineScore)
+    || (b.bandScore - a.bandScore)
+    || ((a.bot.seat ?? 99) - (b.bot.seat ?? 99)));
+
+  return ranked.slice(0, hyperCap).some((r) => r.bot === ps) ? 'hyper' : 'anchor';
+}
+
+/**
+ * Mirror bondPlan, role stance & engine opportunity into ps.botStrategyState.prts WITHOUT touching ps._botSelf,
+ * so legacy's selfPlan and PLAN_ITEMS items.buy remain intact.
+ */
+export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {}) {
+  if (!ps?.isBot || ps.autoplay) return null;
+  const st = prtsState(ps);
+  const plan = bondPlan(m, ps);
+  st.focus = plan?.focus ?? ps._botFocusId ?? null;
+  st.second = plan?.second ?? null;
+  st.engineMode = engineOpportunity(m, ps).mode;
+  st.role = prtsRoleOf(m, ps, { stance });
+  st.foresight = foresight;
+  st.round = m.round;
+  return st;
+}
+
+/**
+ * Compute and write PRTS's round focus/second/keep plan into ps.botStrategyState.prts and ps._botSelf
+ * WITHOUT polluting plan.buy or plan.items.buy (prevents legacy's premature freeze stalls).
+ */
+export function buildPrtsRoundPlan(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return null;
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const owned = ownedBandSummary(m, ps);
+  const mateClaims = collectPublicTeammateClaims(m, ps, gd);
+  const ownEffect = bandEffectId(gd, ps.bandId);
+  const diyBonds = collectSeatDiyBonds(gd, ps);
+
+  const ext = m.externalAI?.planFor(ps) ?? null;
+  const bandCore = gd.bandBondIds(ps.bandId).find((id) => gd.bond(id)?.isCore && !isBondBlocked(m, gd, id)) ?? null;
+  const soloKjerag = m.isSolo && m.difficulty === 'ABYSS' && ownEffect === PAGER_BAND && !isBondBlocked(m, gd, KJERAG_BOND)
+    && ((owned.counts.get(KJERAG_BOND) || 0) + poolReachCount(m, gd, KJERAG_BOND, owned.bases, 6)) >= topBondThreshold(gd, KJERAG_BOND);
+
+  let focus = bandCore ?? (soloKjerag ? KJERAG_BOND : null);
+  if (!focus) {
+    const prevFocus = st.focus ?? null;
+    let bestFocusScore = -Infinity;
+    for (const id of gd.bondIds) {
+      const bond = gd.bond(id);
+      if (!bond?.isCore || isBondBlocked(m, gd, id)) continue;
+      const ownedCount = owned.counts.get(id) || 0;
+      const reach = poolReachCount(m, gd, id, owned.bases, Math.min(6, ps.shop.level + 2));
+      const layers = ps.layers?.[id] || 0;
+      const lockedPrev = id === prevFocus && (m.round >= 7 && (ownedCount >= 3 || layers >= 35));
+      const lockBonus = lockedPrev ? 120 : (id === prevFocus ? (ownedCount >= 3 || layers >= 25 ? 60 : 12) : 0);
+      const diySynergy = diyBonds.has(id) ? 5 : 0;
+      const conflictPenalty = mateClaims.has(id) && !lockedPrev ? 38 : 0;
+      const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(90, layers * 0.6)
+        + lockBonus + diySynergy - conflictPenalty;
+      if (score > bestFocusScore) {
+        bestFocusScore = score;
+        focus = id;
+      }
+    }
+  }
+
+  const prevSecond = st.second ?? null;
+  let second = null;
+  let bestSecondScore = 0;
+  for (const id of ADDON_ENGINE_ORDER) {
+    if (id === focus || isBondBlocked(m, gd, id)) continue;
+    const bond = gd.bond(id);
+    if (!bond) continue;
+    const ownedCount = owned.counts.get(id) || 0;
+    const layers = ps.layers?.[id] || 0;
+    const invBonus = id === 'investShip' ? 6 : 0;
+    const activeBonus = ps.bonds?.[id]?.active ? 16 : 0;
+    const lockBonus = id === prevSecond && (layers >= 8 || ps.bonds?.[id]?.active) ? 22 : 0;
+    const score = ownedCount * 10 + Math.min(20, layers / 5) + (ownedCount > 0 ? 4 + invBonus : 0) + activeBonus + lockBonus;
+    if (score > bestSecondScore) {
+      bestSecondScore = score;
+      second = id;
+    }
+  }
+  for (const id of gd.bondIds) {
+    if (id === focus || isBondBlocked(m, gd, id)) continue;
+    const bond = gd.bond(id);
+    if (!bond || bond.isCore || bond.thresholdTemplate === 'count_threshold_downward') continue;
+    const ownedCount = owned.counts.get(id) || 0;
+    const layers = ps.layers?.[id] || 0;
+    if (ownedCount <= 0 && layers < 8) continue;
+    const activeBonus = ps.bonds?.[id]?.active ? 16 : 0;
+    const lockBonus = id === prevSecond && (layers >= 8 || ps.bonds?.[id]?.active) ? 22 : 0;
+    const score = ownedCount * 8 + Math.min(24, layers / 4) + activeBonus + lockBonus;
+    if (score > bestSecondScore) {
+      bestSecondScore = score;
+      second = id;
+    }
+  }
+
+  st.focus = focus;
+  st.second = second;
+  st.engineMode = engineOpportunity(m, ps).mode;
+  st.round = m.round;
+  ps._botFocusId = focus;
+
+  const bonds = [];
+  if (focus) bonds.push(Object.freeze({ id: focus, priority: 5 }));
+  const focusOwned = focus ? (owned.counts.get(focus) || 0) : 0;
+  if (second && m.round >= 5 && focusOwned >= 3) {
+    bonds.push(Object.freeze({ id: second, priority: 2 }));
+  }
+
+  const keepSet = new Set();
+  const ownedPieces = ps.allChess();
+  const diySlots = new Set(Object.keys(ps.diy || {}));
+  for (const piece of ownedPieces) {
+    const base = gd.baseIdOf(piece.id);
+    const rec = gd.chess(piece.id);
+    if (diySlots.has(base)) keepSet.add(piece.id);
+    else if (gd.isGolden(piece.id) && (m.round >= gd.bossRound || (focus && (rec?.bonds || []).includes(focus)))) {
+      keepSet.add(piece.id);
+    }
+  }
+
+  const needHealerKeep = !m.isSolo && m.round >= 5 && !(typeof m.teamMedicGranted === 'function' && m.teamMedicGranted());
+  if (needHealerKeep) {
+    const healers = ownedPieces
+      .filter((q) => isHealerRec(gd.chess(q.id)))
+      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+        || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0)
+        || a.uid - b.uid);
+    if (healers[0]) keepSet.add(healers[0].id);
+  }
+
+  const keep = Object.freeze([...keepSet].slice(0, 32));
+  if (!ext?.bonds?.length) {
+    ps._botSelf = {
+      round: m.round,
+      plan: Object.freeze({
+        ...(bonds.length ? { bonds: Object.freeze(bonds.slice(0, 8)) } : {}),
+        ...(keep.length ? { keep } : {}),
+      }),
+    };
+  }
+  return ps._botSelf;
+}
+
+export function fundsReserveOf(m, ps) {
+  const gd = gdOf(m, ps);
+  if (m.round > gd.bossRound) return 0;
+  if (!gd.leftoverKeptBands?.includes(ps.bandId)) return 0;
+  const band = gd.band(ps.bandId);
+  const buff = Array.isArray(band?.buffs) ? band.buffs.find((b) => b?.key === 'coin_carry_over') : null;
+  const cap = Number(buff?.bb?.capital);
+  return Number.isFinite(cap) && cap > 0 ? cap : 5;
+}
+
+/**
+ * PRTS dynamic leveling state machine: pushes Shop L5 cleanly and unlocks Shop L6 at R11-R12
+ * once board size, LP, and reserve criteria are satisfied.
+ */
+export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
+  const gd = gdOf(m, ps);
+  const ext = planOf(m, ps).economy;
+  if (ext?.holdLevel && ps.shop.level >= ext.level) return;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
+  const policy = rolePolicyOf(m, ps, effRole);
+  const reserve = fundsReserveOf(m, ps);
+
+  for (let guard = 0; guard < 6; guard++) {
+    if (ps.shop.level >= gd.maxShopLevel) return;
+    if (ps.offers?.length) return;
+    const price = Math.max(0, ps.shop.upgradePrice);
+    if (ps.funds < price) return;
+
+    if (price === 0) {
+      if (!tryAction(() => ps.levelUp())) return;
+      continue;
+    }
+
+    const r = m.round;
+    const curLv = ps.shop.level;
+    const nextLv = curLv + 1;
+    const targets = policy.levelTargets || PRTS_LEVEL_TARGET;
+    const target = targets[Math.min(targets.length - 1, r)];
+    const nextTarget = targets[Math.min(targets.length - 1, r + 1)];
+    const ownedN = ps.allChess().length;
+    const boardReady = ownedN >= (r <= 4 ? ps.deployCap : Math.min(ps.deployCap, 6));
+    const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
+
+    if (nextLv === 6) {
+      if (effRole === 'support') return;
+      const focus = prtsState(ps).focus ?? null;
+      const focusTop = focus ? topBondThreshold(gd, focus) : 0;
+      const focusOwned = focus ? ownedBandSummary(m, ps) : null;
+      const focusCount = focus ? (focusOwned?.counts.get(focus) || 0) : 0;
+      const reachAt5 = focus ? poolReachCount(m, gd, focus, focusOwned.bases, 5) : 0;
+      const focusNeedsTier6 = !!focus
+        && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
+      const visiL = ps.layers?.visiShip || 0;
+      const invL = ps.layers?.investShip || 0;
+      const investActive = !!ps.bonds?.investShip?.active;
+      const investMissing = !isBondBlocked(m, gd, 'investShip') && !investActive;
+      let allowL6 = false;
+      if (policy.allowFastL6 && r >= 9 && r < gd.bossRound) {
+        if (investMissing && r <= 11) {
+          allowL6 = false;
+        } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
+          allowL6 = true;
+        } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 6 + reserve) {
+          allowL6 = true;
+        } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 20 && ps.funds >= price + 8 + reserve) {
+          allowL6 = true;
+        }
+      } else if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {
+        allowL6 = true;
+      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 18
+        && eliteCount >= 3 && price <= 6 && ps.funds >= price + 8 + reserve) {
+        allowL6 = true;
+      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 20
+        && eliteCount >= 4 && ps.funds >= price + 12 + reserve) {
+        allowL6 = true;
+      } else if (focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 15
+        && price <= 7 && ps.funds >= price + 6 + reserve) {
+        allowL6 = true;
+      }
+      if (!allowL6) return;
+    } else {
+      const bleedingWeak = nextLv >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
+      let want = false;
+      if (!bleedingWeak && curLv < target && (boardReady || r >= 6)) want = true;
+      if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
+      if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
+        && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;
+      if (!want && spare && curLv < target + 1 && curLv < 4 && boardReady
+        && price <= 4 && ps.funds >= price + 4 + reserve) want = true;
+      if (!want && !bleedingWeak && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
+      if (!want) return;
+    }
+
+    if (!tryAction(() => ps.levelUp())) return;
+  }
+}
