@@ -48,11 +48,14 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
+  isHotInfinitePaidRoll,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
 import {
+  ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   HYPER_PRINTER_PRIORITY,
@@ -60,6 +63,7 @@ import {
   isBondBlockedSimple,
   MOUNTAIN_BASE,
   SARIA_BASE,
+  SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import {
   infectionTilesOf,
@@ -244,17 +248,26 @@ export const PRTS_ENGINE = defineTactic({
           const investBlocked = isBondBlockedSimple(m, gd, 'investShip');
           const visiBlocked = isBondBlockedSimple(m, gd, 'visiShip');
           const ownedBases = new Set(ps.allChess().map((p) => gd.baseIdOf(p.id)));
+          const swire304Count = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
           const has501 = ownedBases.has(EXECUTOR_ALTER_BASE);
           const hasPrinter = HYPER_PRINTER_PRIORITY.some((b) => ownedBases.has(b));
+          const yanBlocked = isBondBlockedSimple(m, gd, 'yanShip');
+          const convReady = !!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || swire304Count >= 2;
           const wantsHyperOffer = (offer?.slots || []).some((sl) => {
             if (!sl || sl.sold || sl.kind !== 'chess') return false;
             const base = gd.baseIdOf(sl.id);
             const bonds = gd.chess(sl.id)?.bonds || [];
             if (!visiBlocked && visiL < 150 && base === EXECUTOR_ALTER_BASE) return true;
+            if (m.round <= 11 && (!investBlocked || !yanBlocked) && base === SWIRE_ALTER_BASE && swire304Count < 4) {
+              return true;
+            }
             if (!investBlocked && !ps.bonds?.investShip?.active && bonds.includes('investShip') && !ownedBases.has(base)) {
               return true;
             }
             if (!investBlocked && ps.bonds?.investShip?.active && invL < 100 && base === MOUNTAIN_BASE && !ownedBases.has(base)) {
+              return true;
+            }
+            if (m.round >= 8 && convReady && !ownedBases.has(base) && (base === ASTGENNE_BASE || base === DUSK_BASE)) {
               return true;
             }
             if (!visiBlocked && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) return true;
@@ -308,7 +321,7 @@ export const PRTS_ENGINE = defineTactic({
           return;
         }
 
-        const minPlanRound = role === 'hyper' ? 5 : 6;
+        const minPlanRound = 6;
         if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
           const planned = planPrtsPrep(m, ps, { role, useForesight });
           if (planned?.tape?.length) {
@@ -344,15 +357,9 @@ export const PRTS_ENGINE = defineTactic({
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
-        const infCheckPaid = (mm, pp) => {
-          const inv = pp.bonds?.investShip;
-          const hasVisiOrMira = !!pp.bonds?.visiShip?.active || !!pp.bonds?.miraShip?.active;
-          const hotInv = !!inv?.active && (inv.tier >= 2 || (pp.layers?.investShip || 0) >= 100 || hasVisiOrMira);
-          const hotVisi = !!pp.bonds?.visiShip?.active && (pp.layers?.visiShip || 0) >= 150;
-          const hotMira = !!pp.bonds?.miraShip?.active && (pp.layers?.miraShip || 0) >= 100;
-          if (hotInv || hotVisi || hotMira) return true;
-          return foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve });
-        };
+        const infCheckPaid = (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        });
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
             maxActions: role === 'hyper' ? 600 : 180,

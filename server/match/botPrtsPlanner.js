@@ -50,6 +50,7 @@ import {
   buyEngineBridgeUnit,
   ENGINE_BONDS,
   engineOpportunity,
+  isHotInfinitePaidRoll,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -68,9 +69,11 @@ import {
   EXECUTOR_ALTER_BASE,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
+  isBondBlockedSimple,
   isInfiniteViableSeed,
   MOUNTAIN_BASE,
   SARIA_BASE,
+  SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 
 const TAPED_OPS = Object.freeze([
@@ -223,11 +226,15 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainGen(naturalInfiniteSteps(sm, sps, {
-      maxActions: role === 'hyper' ? 280 : 180,
+      maxActions: role === 'hyper' ? 480 : 180,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
-      checkPaidRoll: useForesight ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve }) : null,
-    }), 320);
+      checkPaidRoll: useForesight
+        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        })
+        : null,
+    }), role === 'hyper' ? 560 : 320);
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
   for (let guard = 0; guard < 3; guard++) {
@@ -247,11 +254,15 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   protectPrtsBenchDiy(sm, sps);
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainGen(naturalInfiniteSteps(sm, sps, {
-      maxActions: role === 'hyper' ? 200 : 120,
+      maxActions: role === 'hyper' ? 320 : 120,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
-      checkPaidRoll: useForesight ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve }) : null,
-    }), 240);
+      checkPaidRoll: useForesight
+        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        })
+        : null,
+    }), role === 'hyper' ? 400 : 240);
   }
   if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
   for (let guard = 0; guard < 2; guard++) {
@@ -277,10 +288,12 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
   const ownedBases = new Set();
   const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
   let ex501Count = 0;
+  let swire304Count = 0;
   let hasPrinter = false;
   for (const p of sps.allChess()) {
     const base = gd.baseIdOf(p.id);
     if (base === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)) ex501Count++;
+    if (base === SWIRE_ALTER_BASE) swire304Count++;
     if (base === MOUNTAIN_BASE || base === INES_BASE || base === DUSK_BASE || base === ASTGENNE_BASE) {
       hasPrinter = true;
     }
@@ -296,6 +309,17 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
   const miraActive = !!sps.bonds?.miraShip?.active;
   const invL = sps.layers?.investShip || 0;
   const visiL = sps.layers?.visiShip || 0;
+  const wantSwireBank = sm.round <= 11
+    && (opp.hasInvest || !isBondBlockedSimple(sm, gd, 'yanShip'))
+    && swire304Count < 4;
+  const wantDusk = sm.round >= 8
+    && (investActive || visiActive || swire304Count >= 2)
+    && (!isBondBlockedSimple(sm, gd, 'yanShip') || !isBondBlockedSimple(sm, gd, 'arcaneShip'))
+    && !ownedBases.has(DUSK_BASE);
+  const wantAstgenne = sm.round >= 8
+    && (investActive || visiActive || swire304Count >= 2)
+    && (!isBondBlockedSimple(sm, gd, 'arcaneShip') || !isBondBlockedSimple(sm, gd, 'skillfulShip'))
+    && !ownedBases.has(ASTGENNE_BASE);
 
   let bestIdx = -1;
   let bestScore = 0;
@@ -304,7 +328,8 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     const base = gd.baseIdOf(slot.id);
     const merges = !!sps.completesChessMerge?.(slot.id);
     const isExtra501 = base === EXECUTOR_ALTER_BASE && opp.hasVisi && visiL < 150 && (ex501Count < 2 || merges);
-    if (ownedBases.has(base) && !merges && !isExtra501) return;
+    const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
+    if (ownedBases.has(base) && !merges && !isExtra501 && !isSwireExtra) return;
     const price = sps.priceOf(slot);
     if (price > sps.funds - reserve) return;
     const rec = gd.chess(slot.id);
@@ -317,8 +342,11 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     if (!merges && !completesAnyEngine && !isExtra501 && !aggressive && countFree(sps.hand) < 2) return;
 
     let sc = 0;
+    if (isSwireExtra) sc += (merges || completesAnyEngine) ? 140 : 118;
     if (opp.hasInvest && bonds.includes('investShip') && !investActive) sc += 135;
     if (opp.hasInvest && investActive && invL < 100 && base === MOUNTAIN_BASE) sc += 130;
+    if (base === ASTGENNE_BASE && wantAstgenne) sc += 132;
+    if (base === DUSK_BASE && wantDusk) sc += 122;
     if (opp.hasVisi && visiL < 150 && base === EXECUTOR_ALTER_BASE && (!ownedBases.has(base) || isExtra501)) {
       sc += ex501Count === 0 ? 135 : 110;
     }
@@ -329,7 +357,7 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     if (base === SARIA_BASE && hasPrinter && !ownedBases.has(base) && sm.round >= 7) sc += 105;
     if (opp.hasVisi && bonds.includes('visiShip') && !visiActive) sc += 95;
     if (opp.hasMira && bonds.includes('miraShip') && !miraActive && sm.round >= 6) sc += 80;
-    if ((investActive || visiActive) && (base === 'chess_char_5_21_a' || base === INES_BASE || base === ASTGENNE_BASE)) {
+    if ((investActive || visiActive) && (base === 'chess_char_5_21_a' || base === INES_BASE)) {
       sc += 85;
     }
     if (sc <= 0) return;
@@ -360,11 +388,15 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
   }
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainGen(naturalInfiniteSteps(sm, sps, {
-      maxActions: 240,
+      maxActions: 480,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
-      checkPaidRoll: useForesight ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve }) : null,
-    }), 320);
+      checkPaidRoll: useForesight
+        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+        })
+        : null,
+    }), 560);
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
   drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
@@ -419,11 +451,15 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
 
     if (shouldRunNaturalInfinite(sm, sps)) {
       drainGen(naturalInfiniteSteps(sm, sps, {
-        maxActions: 180,
+        maxActions: 240,
         reserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
-        checkPaidRoll: useForesight ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 2, reserve }) : null,
-      }), 260);
+        checkPaidRoll: useForesight
+          ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+            fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 2, reserve }),
+          })
+          : null,
+      }), 320);
     }
 
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
@@ -485,7 +521,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     if (!ownsSustain) buyNeededCoopHealer(sm, sps, { reserve });
   }
 
-  const maxEngineRolls = (sps.lp ?? 0) >= 20 ? 8 : 6;
+  const maxEngineRolls = sm.round <= 7 ? 3 : ((sps.lp ?? 0) >= 20 ? 8 : 6);
   for (let roll = 0; roll < maxEngineRolls; roll++) {
     for (let guard = 0; guard < 3; guard++) {
       if (!buyFlexibleEngineBridge(sm, sps, reserve, { aggressive: true })) break;
@@ -493,11 +529,11 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     buyPriorityMorphOrProjection(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps), spareOnly: false });
     if (shouldRunNaturalInfinite(sm, sps)) {
       drainGen(naturalInfiniteSteps(sm, sps, {
-        maxActions: 600,
+        maxActions: 640,
         reserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
         checkPaidRoll: null,
-      }), 680);
+      }), 720);
     }
     const needInvest = !sps.bonds?.investShip?.active;
     const needVisi = !sps.bonds?.visiShip?.active;
@@ -517,11 +553,11 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
   drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainGen(naturalInfiniteSteps(sm, sps, {
-      maxActions: 600,
+      maxActions: 640,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: null,
-    }), 680);
+    }), 720);
   }
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
@@ -608,10 +644,17 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   let invCnt = 0;
   let visiCnt = 0;
   let miraCnt = 0;
+  let swireNormal = 0;
+  let swireGolden = 0;
   for (const p of sps.allChess()) {
     if (!p || p.kind !== 'chess') continue;
     const base = gd.baseIdOf(p.id);
-    if (!gd.isGolden(p.id)) copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
+    const isG = gd.isGolden(p.id);
+    if (base === SWIRE_ALTER_BASE) {
+      if (isG) swireGolden++;
+      else swireNormal++;
+    }
+    if (!isG) copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
     if (ownedBases.has(base)) continue;
     ownedBases.add(base);
     const bonds = gd.chess(p.id)?.bonds || [];
@@ -629,6 +672,8 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   let boardItems = 0;
   let exDeployed = 0;
   let mtnDeployed = false;
+  let duskDeployed = false;
+  let astgenneDeployed = false;
   let civPairsEx = false;
   let sariaPairsPrinter = false;
   const printerSet = new Set(HYPER_PRINTER_PRIORITY);
@@ -641,6 +686,8 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     const base = gd.baseIdOf(p.id);
     if (base === EXECUTOR_ALTER_BASE) exDeployed++;
     if (base === MOUNTAIN_BASE) mtnDeployed = true;
+    if (base === DUSK_BASE) duskDeployed = true;
+    if (base === ASTGENNE_BASE) astgenneDeployed = true;
     if (base === CIVILIGHT_BASE || base === SARIA_BASE) {
       const [r, c] = parseKey(k);
       const [fr, fc] = frontOf(r, c, p.dir || 'RIGHT');
@@ -660,18 +707,34 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     const invProg = invTier >= 1 ? (invL >= 100 ? 340 : 210) : invCnt === 2 ? 115 : invCnt === 1 ? 45 : 0;
     const visiProg = visiActive ? (visiL >= 150 ? 280 : visiL >= 80 ? 150 : 75) : visiCnt === 1 ? 18 : 0;
     const miraProg = miraActive ? (miraL >= 100 ? 130 : 45) : miraCnt === 1 ? 10 : 0;
+    const swireTotal = swireNormal + swireGolden;
     let farmRigBonus = 0;
     if (visiL < 150) {
       farmRigBonus += Math.min(2, exDeployed) * 95;
       if (civPairsEx) farmRigBonus += 65;
     }
     if (mtnDeployed && invL < 100) farmRigBonus += 85;
+    if (sm.round >= 8 && (invTier >= 1 || visiActive || swireTotal >= 2)) {
+      if (duskDeployed) farmRigBonus += 45;
+      if (astgenneDeployed) farmRigBonus += 55;
+    }
     if (sariaPairsPrinter) farmRigBonus += 55;
     if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 45;
+    const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
+    let swireBankBonus = 0;
+    if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, 'investShip') || !isBondBlockedSimple(sm, gd, 'yanShip'))
+      && swireTotal > 0) {
+      const cappedGolden = Math.min(4, swireGolden);
+      const cappedNormal = Math.min(4 - cappedGolden, swireNormal);
+      const rawSwire = Math.min(190, cappedGolden * 56 + cappedNormal * 26);
+      swireBankBonus = Math.round(rawSwire * ((invTier >= 1 || sps.bonds?.yanShip?.active) ? 1.2 : 1.0));
+    }
     const velBonus = (invTier >= 1 || visiActive || miraActive)
       ? Math.min(70, (sps.stats?.refreshes || 0) * 1.4)
       : 0;
-    engineEdgeScore = invProg + visiProg + miraProg + farmRigBonus + velBonus;
+    engineEdgeScore = Math.round((invProg + visiProg + miraProg + farmRigBonus) * roundScale)
+      + swireBankBonus
+      + velBonus;
   }
   const engineProgress = invCnt + visiCnt + miraCnt
     + (invTier >= 1 ? 3 : 0) + visiActive * 2 + miraActive * 2
@@ -777,7 +840,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
     }
     drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 8 }), 120);
     buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
-    const leaf2 = evaluateEconomyLeaf(sm, sps);
+    const leaf2 = evaluateEconomyLeaf(sm, sps, { isHyperBattery: role === 'hyper' && isInfiniteViableSeed(sm, sps) });
     const sim2 = simulateBranchCombat(sm, sps, { maxLeaks: maxR2Leaks });
     const r2Loss = Math.min(sim2.leaks || 0, 10);
     const r2Alive = (sps.lp || 0) - r2Loss > 0;
@@ -823,7 +886,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   if (!ps?.isBot || ps.autoplay || !m.wave || m._botPrtsPlanning) return null;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
   const isHyperBattery = effRole === 'hyper' && isInfiniteViableSeed(m, ps);
-  const minRound = (isHyperBattery && (ps.lp ?? 0) >= 22) ? 5 : 6;
+  const minRound = 6;
   if (m.round < minRound || m.round >= gd.bossRound) return null;
 
   const reserve = fundsReserveOf(m, ps);
@@ -960,8 +1023,15 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
 
   const aliveMates = (m.order || []).filter((p) => p?.alive !== false);
   const avgTeamLp = aliveMates.reduce((a, p) => a + (p.lp || 0), 0) / Math.max(1, aliveMates.length);
-  const hyperAnchorBacked = isHyperBattery && aliveMates.length >= 3 && avgTeamLp >= 22 && ps.lp >= 24 && m.round <= 10;
-  const r1AllowExtra = hyperAnchorBacked ? 2 : ((ps.lp >= 26 && m.round <= 11) ? 1 : 0);
+  const minMateLp = aliveMates.reduce((mn, p) => Math.min(mn, p.lp || 0), 99);
+  const teamHasMedic = hasTeamMedic(m, gd);
+  const hyperAnchorBacked = isHyperBattery && m.round >= 7 && m.round <= 10 && (
+    teamHasMedic
+      ? (aliveMates.length >= 3 && avgTeamLp >= 22 && ps.lp >= 24 && minMateLp >= 14)
+      : (aliveMates.length >= 4 && avgTeamLp >= 24 && ps.lp >= 25 && minMateLp >= 16)
+  );
+  const hyperLeakAllowance = hyperAnchorBacked ? (teamHasMedic ? 2 : 1) : 0;
+  const r1AllowExtra = Math.max(hyperLeakAllowance, (ps.lp >= 26 && m.round <= 11) ? 1 : 0);
 
   const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
   const scores = [];
@@ -1041,7 +1111,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
         || alt.visiSimGain >= base.visiSimGain + 15
         || alt.activeLayers >= base.activeLayers + 50
         || alt.r2Layers >= base.r2Layers + 90)) {
-      maxExtraLeaks = 2;
+      maxExtraLeaks = hyperLeakAllowance;
     } else if (ps.lp >= 26
       && m.round <= 11
       && altTwoRdLeaks < ps.lp - 10

@@ -53,6 +53,7 @@ import {
   canHoldEngineBridges,
   engineOpportunity,
   isDesignatedEngineSeat,
+  isHotInfinitePaidRoll,
   isMultiplierUnit,
   naturalInfiniteSteps,
   neededHandEngineBonds,
@@ -2546,7 +2547,7 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
   }
 });
 
-test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in naturalInfiniteSteps, and plans cleanly at R5', () => {
+test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in naturalInfiniteSteps, and plans cleanly at R6', () => {
   const h = makeMatch({
     mode: 'coop',
     difficulty: 'ABYSS',
@@ -2566,23 +2567,23 @@ test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in nat
     h.m.disabledBonds?.delete?.('visiShip');
     h.m.disabledBonds?.delete?.('miraShip');
 
-    h.toPrep(5);
+    h.toPrep(6);
     for (const mate of h.m.order) {
       mate.lp = 26;
       mate.shop.level = 4;
     }
 
-    // 1) Designated Hyper seat runs planPrtsPrep at Round 5 without mutating live RNG or funds.
+    // 1) Designated Hyper seat runs planPrtsPrep at Round 6 without mutating live RNG or funds.
     const hyperSeat = h.m.order.find((s) => isDesignatedEngineSeat(h.m, s)) || p0;
     const rngBefore = h.m.rngShop.state();
     const uidBefore = h.m.uidSeq;
     const fundsBefore = hyperSeat.funds;
-    const r5Plan = planPrtsPrep(h.m, hyperSeat, { role: 'hyper', useForesight: true });
-    assert.ok(r5Plan && Array.isArray(r5Plan.scores) && r5Plan.scores.length >= 1,
-      'planPrtsPrep must run on designated Hyper seat at Round 5');
-    assert.equal(h.m.rngShop.state(), rngBefore, 'R5 planPrtsPrep must preserve live rngShop');
-    assert.equal(h.m.uidSeq, uidBefore, 'R5 planPrtsPrep must preserve live uidSeq');
-    assert.equal(hyperSeat.funds, fundsBefore, 'R5 planPrtsPrep must preserve live funds');
+    const r6Plan = planPrtsPrep(h.m, hyperSeat, { role: 'hyper', useForesight: true });
+    assert.ok(r6Plan && Array.isArray(r6Plan.scores) && r6Plan.scores.length >= 1,
+      'planPrtsPrep must run on designated Hyper seat at Round 6');
+    assert.equal(h.m.rngShop.state(), rngBefore, 'R6 planPrtsPrep must preserve live rngShop');
+    assert.equal(h.m.uidSeq, uidBefore, 'R6 planPrtsPrep must preserve live uidSeq');
+    assert.equal(hyperSeat.funds, fundsBefore, 'R6 planPrtsPrep must preserve live funds');
 
     // 2) Season 2 Part 2 real-priced cyclers (p=2/p=3) score > 0 and net free refreshes/gold in naturalInfiniteSteps.
     h.toPrep(8);
@@ -2905,6 +2906,119 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
       assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true) >= 940,
         'visiShip >= 150 scores 1g SERVER_GAIN units as self-funding above bank reserve');
     }
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_16/5_12 converters, and visi150 paid-roll uncork', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10002, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const p1 = h.m.order[1];
+    h.toPrep(5);
+    p1.bandId = 'band_mlyss';
+    p1.lp = 28;
+    p1.funds = 20;
+    h.m.disabledBonds = [];
+    // 1) planPrtsPrep defers until R6 (never runs R5).
+    assert.equal(planPrtsPrep(h.m, p1, { role: 'hyper' }), null, 'planPrtsPrep must return null at R5');
+
+    // 2) R6 early bench cap (<= 2) expands to up to 5 at R8 and protects multiple Swire Alter copies.
+    h.toPrep(6);
+    p1.bandId = 'band_mlyss';
+    p1.lp = 28;
+    p1.funds = 30;
+    p1.shop.level = 4;
+    h.m.disabledBonds = [];
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+
+    const swGolden = give(h.m, p1, 'chess_char_3_04_b', 'hand');
+    const swN1 = give(h.m, p1, 'chess_char_3_04_a', 'hand');
+    const mtn = give(h.m, p1, 'chess_char_5_17_a', 'hand');
+    const tin = give(h.m, p1, 'chess_char_2_19_a', 'hand');
+    const ex = give(h.m, p1, 'chess_char_5_01_a', 'hand');
+    assert.ok(swGolden && swN1 && mtn && tin && ex);
+    const addedR6 = protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
+    assert.equal(addedR6, 2, 'R6 protects at most 2 engine pieces so bench keeps merge room');
+
+    // 3) buyEngineBridgeUnit buys another 3_04 copy at R7 even when owning 3_04_b.
+    h.toPrep(7);
+    p1.bandId = 'band_mlyss';
+    p1.lp = 28;
+    p1.funds = 30;
+    p1.shop.level = 4;
+    h.m.disabledBonds = [];
+    p1.sell(tin.uid);
+    p1.sell(ex.uid); // >= 7 free hand slots
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_3_04_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
+    assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), true,
+      'hyper buys extra Swire Alter bank copy at R7 even with Golden 3_04_b owned');
+    assert.equal(p1.allChess().filter((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_3_04_a').length, 3,
+      '3rd Swire Alter bank copy added cleanly');
+
+    // 4) At R8+, protection expands to up to 5 and buys Astgenne Alter / Dusk converters.
+    h.toPrep(9);
+    p1.bandId = 'band_mlyss';
+    p1.lp = 28;
+    p1.funds = 40;
+    p1.shop.level = 5;
+    h.m.disabledBonds = [];
+    p1._advisorBought = null;
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1.funds = 40;
+    assert.ok(give(h.m, p1, 'chess_char_3_04_b', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_3_04_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_5_17_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_5_01_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_4_25_a', 'hand'));
+    const addedR9 = protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
+    assert.ok(addedR9 >= 4 && addedR9 <= 5, `R9 protects up to 5 engine pieces (got ${addedR9})`);
+
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_6_16_a', kind: 'chess', basePrice: 5, frozen: false, sold: false };
+    assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), true,
+      'hyper buys Astgenne Alter (6_16) gold-to-layer converter at R9');
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_5_12_a', kind: 'chess', basePrice: 5, frozen: false, sold: false };
+    assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), true,
+      'hyper buys Dusk (5_12) converter at R9');
+
+    // 5) visi150 paid-roll uncorked even with checkPaidRoll=null and invMul=1, and 1g non-gain buys for 5_17/6_16.
+    p1.addLayers('visiShip', 160);
+    const ex2 = give(h.m, p1, 'chess_char_4_04_a', 'board', legalTileFor(h.m, p1, 'chess_char_4_04_a'));
+    assert.ok(ex2);
+    p1.recompute();
+    assert.ok(p1.bonds?.visiShip?.active && (p1.layers?.visiShip || 0) >= 150);
+    assert.equal(isHotInfinitePaidRoll(h.m, p1, { fallback: () => false }), true,
+      'isHotInfinitePaidRoll stays true at visiShip >= 150 without foresight hit');
+
+    p1.funds = 10;
+    p1.shop.freeRefreshes = 0;
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_1_01_a', kind: 'chess', basePrice: 2, frozen: false, sold: false }; // 1g non-gain at visi150
+    if (p1.priceOf(p1.shop.slots[0]) === 1) {
+      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false) >= 900,
+        'visi150 scores 1g units as free buy/sell triggers when 5_17 or 6_16 printer owned');
+    }
+    const refBefore = p1.stats?.refreshes || 0;
+    p1.shop.slots.fill(null);
+    runGen(naturalInfiniteSteps(h.m, p1, { maxActions: 12, reserve: 0, checkPaidRoll: null }));
+    assert.ok((p1.stats?.refreshes || 0) > refBefore,
+      'naturalInfiniteSteps spins paid refreshes at visiShip >= 150 even with checkPaidRoll: null');
 
     checkInvariants(h.m);
   } finally {

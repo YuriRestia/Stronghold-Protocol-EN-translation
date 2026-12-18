@@ -7,12 +7,15 @@ import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
 import { gdOf, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
 import {
+  ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   isInfiniteViableSeed,
   rolePolicyOf,
   SARIA_BASE,
+  SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 
 export const ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
@@ -81,7 +84,6 @@ const MUDROCK_BASE = 'chess_char_4_18_a';
 const LEIZI_BASE = 'chess_char_1_03_a';
 const SANTALLA_BASE = 'chess_char_5_21_a';
 const INES_BASE = 'chess_char_4_04_a';
-const ASTGENNE_BASE = 'chess_char_6_16_a';
 
 const ENGINE_PRINTER_BASES = new Set([
   MOUNTAIN_BASE,
@@ -335,11 +337,13 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   const ownedBases = new Set();
   const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
   let ex501Count = 0;
+  let swire304Count = 0;
   let hasPrinter = false;
   for (const p of ps.allChess()) {
     const pb = gd.baseIdOf(p.id);
     if (pb === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)) ex501Count++;
-    if (pb === MOUNTAIN_BASE || pb === INES_BASE || pb === 'chess_char_5_12_a' || pb === ASTGENNE_BASE) {
+    if (pb === SWIRE_ALTER_BASE) swire304Count++;
+    if (pb === MOUNTAIN_BASE || pb === INES_BASE || pb === DUSK_BASE || pb === ASTGENNE_BASE) {
       hasPrinter = true;
     }
     if (ownedBases.has(pb)) continue;
@@ -362,7 +366,19 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   const needVisiFarm = opp.hasVisi && visiL < 150;
   const needMira = opp.hasMira && !miraActive && m.round >= 6
     && (ownedByBond.get('miraShip') || 0) < (gd.bond('miraShip')?.thresholds?.[0] ?? 2);
-  if (!needInvest && !needMountain && !needVisi && !needVisiFarm && !needMira) return false;
+  const wantSwireBank = m.round <= 11
+    && (opp.hasInvest || !isBondBlocked(m, gd, 'yanShip'))
+    && swire304Count < 4;
+  const wantDusk = m.round >= 8
+    && (investActive || visiActive || swire304Count >= 2)
+    && (!isBondBlocked(m, gd, 'yanShip') || !isBondBlocked(m, gd, 'arcaneShip'))
+    && !ownedBases.has(DUSK_BASE);
+  const wantAstgenne = m.round >= 8
+    && (investActive || visiActive || swire304Count >= 2)
+    && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip'))
+    && !ownedBases.has(ASTGENNE_BASE);
+  if (!needInvest && !needMountain && !needVisi && !needVisiFarm && !needMira
+    && !wantSwireBank && !wantDusk && !wantAstgenne) return false;
 
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
   let bestIdx = -1;
@@ -374,7 +390,8 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
     const merges = !!ps.completesChessMerge?.(slot.id);
     const isExtra501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && m.round >= 6
       && (ex501Count < 2 || merges);
-    if (ownedBases.has(base) && !isExtra501) return;
+    const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
+    if (ownedBases.has(base) && !isExtra501 && !isSwireExtra) return;
     const rec = gd.chess(slot.id);
     if (!rec) return;
     const bonds = rec.bonds || [];
@@ -385,6 +402,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
       && bonds.includes('investShip');
     const completesVisi = needVisi && (ownedByBond.get('visiShip') || 0) >= visiTh - 1
       && bonds.includes('visiShip');
+    if (m.round < 8 && !completesInvest && !completesVisi && !merges && freeHand <= 2) return;
     if (freeHand < 2 && !completesInvest && !completesVisi && base !== EXECUTOR_ALTER_BASE && !merges) return;
 
     const extraBuffer = price <= 1 || completesInvest || completesVisi || base === EXECUTOR_ALTER_BASE ? 0 : 1;
@@ -392,11 +410,21 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
 
     let score = 0;
     let hits = 0;
+    if (isSwireExtra) {
+      score = Math.max(score, (completesInvest || merges) ? 145 : 118);
+      hits++;
+    }
     if (needInvest && bonds.includes('investShip')) {
       score = Math.max(score, completesInvest ? 175 : 135);
       hits++;
     } else if (needMountain && base === MOUNTAIN_BASE) {
       score = Math.max(score, 130);
+      hits++;
+    } else if (base === ASTGENNE_BASE && wantAstgenne) {
+      score = Math.max(score, 132);
+      hits++;
+    } else if (base === DUSK_BASE && wantDusk) {
+      score = Math.max(score, 122);
       hits++;
     }
     if (base === EXECUTOR_ALTER_BASE && needVisiFarm && (!ownedBases.has(base) || ex501Count < 2 || merges)) {
@@ -435,6 +463,20 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   });
 
   return bestIdx >= 0 && tryAction(() => ps.buy(bestIdx));
+}
+
+/**
+ * Shared paid-roll gate for natural infinite loops: keeps hot Investor/Foresight/Marvel
+ * engines spinning without aborting on 3-roll foresight dry patches.
+ */
+export function isHotInfinitePaidRoll(m, ps, { fallback = null } = {}) {
+  const inv = ps?.bonds?.investShip;
+  const hasVisiOrMira = !!ps?.bonds?.visiShip?.active || !!ps?.bonds?.miraShip?.active;
+  const hotInv = !!inv?.active && (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100 || hasVisiOrMira);
+  const hotVisi = !!ps?.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 150;
+  const hotMira = !!ps?.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 100;
+  if (hotInv || hotVisi || hotMira) return true;
+  return typeof fallback === 'function' ? !!fallback(m, ps) : true;
 }
 
 /**
@@ -542,9 +584,15 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (price === 0) {
     return anyGain ? 1120 + Math.min(80, baseGainLayers * invMul * 4) : 960;
   }
-  if (visi150 && price === 1
-    && (anyGain || (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b)))) {
-    return 940 + Math.min(80, baseGainLayers * invMul * 4);
+  if (visi150 && price === 1) {
+    if (anyGain || (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b))) {
+      return 940 + Math.min(80, baseGainLayers * invMul * 4);
+    }
+    const hasGainOrSpendPrinter = ps.allChess().some((p) => {
+      const pb = gd.baseIdOf(p.id);
+      return pb === MOUNTAIN_BASE || pb === DUSK_BASE || pb === ASTGENNE_BASE;
+    });
+    if (hasGainOrSpendPrinter || invMul >= 2) return 900;
   }
   if (base === SWIRE_BASE && (investActive || (!profitOnly && price <= 2))) {
     return (investActive ? 1250 : 480) - price * 5;
@@ -722,7 +770,12 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
 
     const inv = ps.bonds?.investShip;
     const invMul = inv?.active ? (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100 ? 3 : 2) : 1;
-    const dryCap = (invMul >= 2 && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active)) ? 36 : 28;
+    const visiLPre = ps.layers?.visiShip || 0;
+    const visiHotPre = (!!ps.bonds?.visiShip?.active && visiLPre >= 150)
+      || (invMul >= 3 && !!ps.bonds?.visiShip?.active && visiLPre >= 80);
+    const dryCap = (visiHotPre || (invMul >= 2 && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active)))
+      ? 48
+      : (invMul >= 2 ? 36 : 28);
     if (dry >= dryCap) break;
     let bestIdx = -1;
     let bestScore = -1;
@@ -767,11 +820,13 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       const ownedBases = new Set();
       const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
       let ex501Count = 0;
+      let swire304Count = 0;
       let hasPrinter = false;
       for (const q of ps.allChess()) {
         const qb = gd.baseIdOf(q.id);
         if (qb === EXECUTOR_ALTER_BASE && !gd.isGolden(q.id)) ex501Count++;
-        if (qb === MOUNTAIN_BASE || qb === INES_BASE || qb === 'chess_char_5_12_a' || qb === ASTGENNE_BASE) {
+        if (qb === SWIRE_ALTER_BASE) swire304Count++;
+        if (qb === MOUNTAIN_BASE || qb === INES_BASE || qb === DUSK_BASE || qb === ASTGENNE_BASE) {
           hasPrinter = true;
         }
         if (ownedBases.has(qb)) continue;
@@ -780,6 +835,19 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
           if (ownedByBond.has(eb)) ownedByBond.set(eb, ownedByBond.get(eb) + 1);
         }
       }
+      const investActive = !!ps.bonds?.investShip?.active;
+      const visiActive = !!ps.bonds?.visiShip?.active;
+      const wantSwireBank = m.round <= 11
+        && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
+        && swire304Count < 4;
+      const wantDusk = m.round >= 8
+        && (investActive || visiActive || swire304Count >= 2)
+        && (!isBondBlocked(m, gd, 'yanShip') || !isBondBlocked(m, gd, 'arcaneShip'))
+        && !ownedBases.has(DUSK_BASE);
+      const wantAstgenne = m.round >= 8
+        && (investActive || visiActive || swire304Count >= 2)
+        && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip'))
+        && !ownedBases.has(ASTGENNE_BASE);
       let engineIdx = -1;
       let engineScore = 0;
       ps.shop.slots.forEach((slot, idx) => {
@@ -794,8 +862,10 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
         const wantsEx501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && (ex501Count < 2 || merges);
         const wantsCiv = base === CIVILIGHT_BASE && needVisiFarm && ex501Count >= 1 && !ownedBases.has(base);
         const wantsSaria = base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
+        const wantsSwire = base === SWIRE_ALTER_BASE && wantSwireBank;
+        const wantsConverter = (base === DUSK_BASE && wantDusk) || (base === ASTGENNE_BASE && wantAstgenne);
         const isPrinter = (!ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base))
-          || wantsEx501 || wantsCiv || wantsSaria;
+          || wantsEx501 || wantsCiv || wantsSaria || wantsSwire || wantsConverter;
         const inactiveMatches = (rec.bonds || []).filter(
           (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
         );
@@ -806,6 +876,8 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
         if (!merges && !isPrinter && !fillsBridge) return;
         if (!merges && !completesBridge && !wantsEx501 && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsEx501 ? 155 : 0)
+          + (wantsSwire ? 145 : 0) + (base === ASTGENNE_BASE && wantAstgenne ? 150 : 0)
+          + (base === DUSK_BASE && wantDusk ? 142 : 0)
           + (isPrinter ? 140 : 0) + (fillsBridge ? 110 : 0) - price * 4;
         if (sc > engineScore) {
           engineScore = sc;
@@ -827,7 +899,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       }
     }
 
-    const visiConfirmed = visiHot && (typeof checkPaidRoll === 'function' || invMul >= 2);
+    const visiConfirmed = visiHot;
     const refreshCost = gd.refreshPrice;
     const hotReserve = (invMul >= 3 || visiHot || miraHot) ? 0 : reserve;
     const investHotRoll = !profitOnly && invMul >= 2
