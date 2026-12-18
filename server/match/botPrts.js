@@ -36,6 +36,7 @@ import {
   prtsSellJunk,
   prtsSpendDown,
   prtsTakeOffers,
+  protectInvestorMembers,
   protectPrtsBenchDiy,
   protectPrtsEnginePieces,
   protectZeroTouchSustain,
@@ -51,6 +52,7 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
+  buyMissingInvestorMember,
   ENGINE_BONDS,
   isHotInfinitePaidRoll,
   naturalInfiniteSteps,
@@ -64,8 +66,10 @@ import {
   EXECUTOR_ALTER_BASE,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
+  investorOfferPick,
   isBondBlockedSimple,
   isInfiniteViableSeed,
+  isInvestorHyperSeat,
   MOUNTAIN_BASE,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
@@ -235,6 +239,19 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
   }
 }
 
+/**
+ * The hyper seat assembling Investor: buys up to 3 members it does not own yet (buyMissingInvestorMember), takes the
+ * merge offers they complete, and protects the members it holds from this prep's sales.
+ */
+function* investorAssemblySteps(m, ps, reserve) {
+  for (let guard = 0; guard < 3; guard++) {
+    if (!buyMissingInvestorMember(m, ps, { reserve })) break;
+    prtsTakeOffers(m, ps);
+    yield;
+  }
+  protectInvestorMembers(m, ps);
+}
+
 function tracePlannerOutcome(m, ps, role, reserve, planned) {
   if (!m?.onBotTrace || m._botPrtsPlanning) return;
   const st = prtsState(ps);
@@ -312,10 +329,17 @@ export const PRTS_ENGINE = defineTactic({
   at: {
     takeOffers(ctx) {
       const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay) protectInvestorMembers(m, ps);
       if (ps.isBot && !ps.autoplay && ps.offers?.length) {
         const gd = gdOf(m, ps);
         const stance = ctx.params?.stance ?? 'auto';
         const effRole = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        // assembling Investor: an offer holding a member the seat does not own yet goes to prtsTakeOffers, which
+        // picks it (a full hand sells its weakest unprotected piece first)
+        if (ps.offers.some((offer) => investorOfferPick(m, ps, offer, effRole) >= 0)) {
+          prtsTakeOffers(m, ps);
+          return;
+        }
         if (effRole === 'hyper' && m.round < gd.bossRound && freeSlot(ps.hand) >= 0) {
           const offer = ps.offers[0];
           const visiL = ps.layers?.visiShip || 0;
@@ -373,16 +397,23 @@ export const PRTS_ENGINE = defineTactic({
     },
     levelUp(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
-      if (ps.isBot && !ps.autoplay && (ps.shop?.level ?? 1) >= 5) {
+      if (ps.isBot && !ps.autoplay) {
         const stance = ctx.params?.stance ?? 'auto';
         const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
-        prtsLevelUp(m, ps, { ...opts, role });
-        return;
+        // the Investor hyper seat levels on the human curve (and within its cap) from level 1, not only from 5
+        if ((ps.shop?.level ?? 1) >= 5 || isInvestorHyperSeat(m, ps, role)) {
+          prtsLevelUp(m, ps, { ...opts, role });
+          return;
+        }
       }
       return ctx.next(...ctx.args);
     },
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (ps.isBot && !ps.autoplay) {
+        // assembling Investor on the hyper seat comes first in the prep, before the fill pass spends the funds
+        yield* investorAssemblySteps(m, ps, fundsReserveOf(m, ps));
+      }
       if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
         const gd = gdOf(m, ps);
         const reserve = fundsReserveOf(m, ps);
@@ -477,6 +508,7 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         const res = yield* ctx.next();
+        yield* investorAssemblySteps(m, ps, reserve);
         if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
           prtsLevelUp(m, ps, { role, spare: true });
         }
@@ -536,6 +568,7 @@ export const PRTS_ENGINE = defineTactic({
     spendDown(ctx) {
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) {
+        protectInvestorMembers(m, ps);
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
           const st = prtsState(ps);
@@ -575,6 +608,8 @@ export const PRTS_PLACEMENT = defineTactic({
     *arrangeSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       if (ps.isBot && !ps.autoplay) {
+        // the arrangement's withdrawals (legacy's included) honour planProtected: keep Investor members off the sale
+        protectInvestorMembers(m, ps);
         const gd = gdOf(m, ps);
         const isHiddenBoss = opts.final
           && !m.wave
@@ -685,6 +720,8 @@ export const PRTS_SELL_SINGLES = defineTactic({
       const r = ctx.next();
       const { match: m, player: ps, params: p } = ctx;
       if (m.round < p.fromRound) return r;
+      // planProtected below then also covers the hyper seat's Investor members
+      protectInvestorMembers(m, ps);
       const gd = gdOf(m, ps);
       const copies = new Map();
       const baseCounts = new Map();

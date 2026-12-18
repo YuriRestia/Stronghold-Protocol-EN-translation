@@ -42,6 +42,7 @@ import {
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
+  buyMissingInvestorMember,
   canHoldEngineBridges,
   ENGINE_BONDS,
   hasPrepFinPrinter,
@@ -61,6 +62,8 @@ import {
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   INES_BASE,
+  investorKeepUids,
+  investorOfferPick,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
   rolePolicyOf,
@@ -915,10 +918,11 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
   let worst = null;
   let worstScore = Infinity;
   const candidates = handOnly ? ps.hand : [...(ps.temp || []), ...ps.hand];
+  const investorKeep = investorKeepUids(m, ps);
 
   for (const piece of candidates) {
     if (!piece || piece.kind !== 'chess') continue;
-    if (chosenSet?.has(piece.uid)) continue;
+    if (chosenSet?.has(piece.uid) || investorKeep.has(piece.uid)) continue;
     if ((piece.items || []).length > 0) continue;
     if (gd.isGolden(piece.id)) continue;
     if (keepFresh && piece.boughtRound === m.round) continue;
@@ -1035,6 +1039,9 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
       : Math.max(1, rolePolicy.protectEngineMax || 4);
     for (const { p } of sortedEng.slice(0, engLimit)) lockedUids.add(p.uid);
   }
+
+  // the hyper seat's Investor members, by the seat's own role (the planner may call this with role 'anchor')
+  for (const uid of investorKeepUids(m, ps)) lockedUids.add(uid);
 
   const jesicaBases = new Set();
   const keepBases = new Set();
@@ -1187,6 +1194,10 @@ export function prtsTakeOffers(m, ps) {
       }
     });
 
+    // the hyper seat assembling Investor takes a member it does not own yet over the scored pick
+    const investorPick = investorOfferPick(m, ps, offer);
+    if (investorPick >= 0) best = investorPick;
+
     if (best < 0) break;
     if (freeSlot(ps.hand) < 0) {
       const chosenSet = new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
@@ -1208,9 +1219,10 @@ export function prtsTakeOffers(m, ps) {
 
     if (before) {
       const fresh = ps.allChess().find((p) => !before.has(p.uid) && p.id === picked.id && !gd.isGolden(p.id));
-      if (fresh) tryAction(() => ps.sell(fresh.uid));
+      if (fresh && !investorKeepUids(m, ps).has(fresh.uid)) tryAction(() => ps.sell(fresh.uid));
     }
   }
+  protectInvestorMembers(m, ps);
 }
 
 export function prtsSellJunk(m, ps) {
@@ -1249,9 +1261,10 @@ export function prtsSellJunk(m, ps) {
 
   const keep = [];
   const disposable = [];
+  const investorKeep = investorKeepUids(m, ps);
 
   for (const piece of bench) {
-    if (!piece || piece.kind !== 'chess' || chosenSet.has(piece.uid)) continue;
+    if (!piece || piece.kind !== 'chess' || chosenSet.has(piece.uid) || investorKeep.has(piece.uid)) continue;
     const rec = gd.chess(piece.id);
     if (!rec) continue;
 
@@ -1542,6 +1555,14 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
       }
     }
 
+    // 0b. The hyper seat assembling Investor buys a member it does not own yet (fill pass included).
+    if (buyMissingInvestorMember(m, ps, { reserve })) {
+      memo = null;
+      yield;
+      prtsTakeOffers(m, ps);
+      continue;
+    }
+
     if (!fillOnly && !ctx.hasTeamMedic && m.round >= 3 && m.round <= gd.bossRound
       && buyNeededCoopHealer(m, ps, { reserve })) {
       memo = null;
@@ -1566,7 +1587,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
 
           if (!mergesNow) {
             const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
-            if (fresh && !gd.isGolden(fresh.id)) {
+            if (fresh && !gd.isGolden(fresh.id) && !investorKeepUids(m, ps).has(fresh.uid)) {
               const frec = gd.chess(fresh.id);
               const fbase = gd.baseIdOf(fresh.id);
               const keepMorph = !sellOnArrivalMorph(m, ps, frec, ctx.focus);
@@ -1717,7 +1738,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
       memo = null;
       if (before) {
         const fresh = ps.allChess().find((p) => !before.has(p.uid) && !gd.isGolden(p.id));
-        if (fresh) tryAction(() => ps.sell(fresh.uid));
+        if (fresh && !investorKeepUids(m, ps).has(fresh.uid)) tryAction(() => ps.sell(fresh.uid));
       }
       continue;
     }
@@ -1925,7 +1946,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
 
       if (!mergesNow && boardFull && copiesBefore === 0) {
         const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
-        if (fresh && !gd.isGolden(fresh.id)) {
+        if (fresh && !gd.isGolden(fresh.id) && !investorKeepUids(m, ps).has(fresh.uid)) {
           const curSet = prtsChooseLineup(m, ps, buildContext(m, ps), { fast: true }).set;
           if (!curSet.some((p) => p.uid === fresh.uid)) {
             tryAction(() => ps.sell(fresh.uid));
@@ -1993,7 +2014,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
 
     if (!mergesNow && boardFull && copiesBefore === 0) {
       const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
-      if (fresh && !gd.isGolden(fresh.id)) {
+      if (fresh && !gd.isGolden(fresh.id) && !investorKeepUids(m, ps).has(fresh.uid)) {
         const frec = gd.chess(fresh.id);
         const fbase = gd.baseIdOf(fresh.id);
         if (sellOnArrivalMorph(m, ps, frec, focus)) {
@@ -2113,10 +2134,36 @@ export function protectZeroTouchSustain(m, ps) {
 }
 
 /**
+ * Protects the hyper seat's Investor members (investorKeepUids: the ones that make or will make Investor active)
+ * via `_advisorBought.uids` for the rest of this round's prep, with no round, level or LP gate. Every other seat
+ * is left untouched. Returns how many were newly protected.
+ */
+export function protectInvestorMembers(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return 0;
+  const keep = investorKeepUids(m, ps);
+  if (!keep.size) return 0;
+  const uids = ensureAdvisorUids(m, ps);
+  let added = 0;
+  for (const uid of keep) {
+    if (uids.has(uid)) continue;
+    uids.add(uid);
+    added++;
+  }
+  return added;
+}
+
+/**
  * Protects strictly up to ROLE_POLICY.protectEngineMax targeted engine/farming pieces on the hyper seat
- * via `_advisorBought.uids`, leaving anchor/support seats completely free of engine bench lock.
+ * via `_advisorBought.uids`, leaving anchor/support seats completely free of engine bench lock; the hyper
+ * seat's Investor members are protected as well (protectInvestorMembers, not counted in the result).
  */
 export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false } = {}) {
+  const added = protectEngineBridgePieces(m, ps, { role, force });
+  protectInvestorMembers(m, ps);
+  return added;
+}
+
+function protectEngineBridgePieces(m, ps, { role = 'anchor', force = false } = {}) {
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
   const policy = rolePolicyOf(m, ps, effRole);
   if (!force && !policy.allowEngineBridges) return 0;

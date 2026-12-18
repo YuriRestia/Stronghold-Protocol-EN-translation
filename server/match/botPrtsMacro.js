@@ -13,6 +13,8 @@ import {
   effectivePrtsRole,
   HYPER_BAND_ORDER,
   isInfiniteViableSeed,
+  levelTargetsOf,
+  prtsLevelUpAllowed,
   rolePolicyOf,
 } from './botPrtsRoles.js';
 
@@ -937,11 +939,13 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
       if (!tryAction(() => ps.levelUp())) return;
       continue;
     }
+    // the Investor hyper seat never levels past the human curve of this round
+    if (!prtsLevelUpAllowed(m, ps, effRole)) return;
 
     const r = m.round;
     const curLv = ps.shop.level;
     const nextLv = curLv + 1;
-    const targets = policy.levelTargets || PRTS_LEVEL_TARGET;
+    const targets = levelTargetsOf(m, ps, effRole) || PRTS_LEVEL_TARGET;
     const target = targets[Math.min(targets.length - 1, r)];
     const nextTarget = targets[Math.min(targets.length - 1, r + 1)];
     const ownedN = ps.allChess().length;

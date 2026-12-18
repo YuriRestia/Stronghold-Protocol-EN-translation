@@ -48,10 +48,20 @@ export const CIVILIGHT_TARGET_PRIORITY = Object.freeze([
   'chess_char_4_07_a', // Bagpipe
 ]);
 
+export const INVESTOR_BOND = 'investShip';
+
+const STANDARD_LEVEL_TARGETS = Object.freeze([1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6]);
+
+// Hyper seat shop level by round (index = round): the median shop level of the 20 best human hyper seats in the
+// Season 2 Part 2 match records. Level 4 is held through round 9 because a merge reward there offers operators of
+// tier shop level + 1 = 5 (server/match/player/acquire.js pushRewardOffer). While Investor can be built this curve
+// is the hyper seat's level cap as well (hyperLevelCapOf).
+const HYPER_LEVEL_CURVE = Object.freeze([1, 1, 1, 2, 3, 3, 4, 4, 4, 4, 5, 5, 5, 6, 6, 6]);
+
 export const ROLE_POLICY = Object.freeze({
   anchor: Object.freeze({
     id: 'anchor',
-    levelTargets: Object.freeze([1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6]),
+    levelTargets: STANDARD_LEVEL_TARGETS,
     allowFastL6: false,
     allowEngineBridges: false,
     minBridgeRound: 99,
@@ -65,7 +75,9 @@ export const ROLE_POLICY = Object.freeze({
   }),
   hyper: Object.freeze({
     id: 'hyper',
-    levelTargets: Object.freeze([1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6]),
+    levelTargets: HYPER_LEVEL_CURVE,
+    // the hyper seat's targets when Investor is banned in the match (the pre-curve behaviour)
+    investBlockedLevelTargets: STANDARD_LEVEL_TARGETS,
     allowFastL6: true,
     allowEngineBridges: true,
     minBridgeRound: 7,
@@ -163,4 +175,139 @@ export function rolePolicyOf(_m, _ps, role) {
 export function isHyperFarmItemId(id) {
   const str = String(id || '');
   return HYPER_FARM_ITEM_PREFIXES.some((prefix) => str.startsWith(prefix));
+}
+
+function gdFor(m, ps) {
+  return ps?.gd || m?.gd || null;
+}
+
+/**
+ * True when the seat plays the hyper role in a match where Investor can be built: the human level curve then
+ * caps its shop level and it assembles Investor first.
+ */
+export function isInvestorHyperSeat(m, ps, role) {
+  if (role !== 'hyper' || !ps || !m) return false;
+  const gd = gdFor(m, ps);
+  return !!gd && !isBondBlockedSimple(m, gd, INVESTOR_BOND);
+}
+
+/**
+ * The shop level targets (index = round) of a role: the hyper seat follows the human curve unless Investor is banned.
+ */
+export function levelTargetsOf(m, ps, role) {
+  const policy = ROLE_POLICY[role] || ROLE_POLICY.anchor;
+  if (role === 'hyper' && !isInvestorHyperSeat(m, ps, role)) {
+    return policy.investBlockedLevelTargets || policy.levelTargets;
+  }
+  return policy.levelTargets;
+}
+
+/**
+ * Highest shop level the seat may reach this round: the human curve on an Investor hyper seat, no cap otherwise.
+ */
+export function hyperLevelCapOf(m, ps, role) {
+  if (!isInvestorHyperSeat(m, ps, role)) return Infinity;
+  const round = Math.max(0, m.round ?? 0);
+  return HYPER_LEVEL_CURVE[Math.min(HYPER_LEVEL_CURVE.length - 1, round)];
+}
+
+/**
+ * Whether one shop level-up stays within the seat's cap. A free level-up (price 0) is always allowed.
+ */
+export function prtsLevelUpAllowed(m, ps, role) {
+  if (!ps?.shop) return false;
+  if (Math.max(0, ps.shop.upgradePrice ?? 0) === 0) return true;
+  return (ps.shop.level ?? 1) + 1 <= hyperLevelCapOf(m, ps, role);
+}
+
+/** True when chess `id` is a member of Investor (from the game data's bond list). */
+export function isInvestorMemberId(gd, id) {
+  return (gd?.chess(id)?.bonds || []).includes(INVESTOR_BOND);
+}
+
+/** Base ids of the Investor members the seat owns (board, hand and temp). */
+export function ownedInvestorBases(gd, ps) {
+  const bases = new Set();
+  for (const p of ps.allChess()) {
+    if (p?.kind === 'chess' && isInvestorMemberId(gd, p.id)) bases.add(gd.baseIdOf(p.id));
+  }
+  return bases;
+}
+
+/** True before the boss round, while Investor can still pay for itself (its gains come in later preps). */
+function beforeBossRound(m, gd) {
+  return (m.round ?? 0) < (gd.bossRound ?? 14);
+}
+
+/** True while an Investor hyper seat has not activated Investor yet (before the boss round). */
+export function isAssemblingInvestor(m, ps, role) {
+  return isInvestorHyperSeat(m, ps, role)
+    && beforeBossRound(m, gdFor(m, ps))
+    && !ps.bonds?.[INVESTOR_BOND]?.active;
+}
+
+/**
+ * Of `slots` (an offer's or the shop's), the index of an Investor member whose base the seat does not own yet, the
+ * higher tier first; -1 when none. `maxPrice` limits shop slots (offer options are free).
+ */
+function missingInvestorSlot(gd, ps, slots, maxPrice = Infinity) {
+  const owned = ownedInvestorBases(gd, ps);
+  let best = -1;
+  let bestTier = -1;
+  (slots || []).forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'chess' || !isInvestorMemberId(gd, slot.id)) return;
+    if (owned.has(gd.baseIdOf(slot.id))) return;
+    if (maxPrice !== Infinity && ps.priceOf(slot) > maxPrice) return;
+    const tier = gd.tierOf(slot.id) || 0;
+    if (tier > bestTier) {
+      bestTier = tier;
+      best = idx;
+    }
+  });
+  return best;
+}
+
+/**
+ * The option of a merge reward / special offer an assembling Investor hyper seat takes: a member it does not own
+ * yet (the higher tier when two qualify); -1 when none or Investor is active, banned or the seat is not hyper.
+ */
+export function investorOfferPick(m, ps, offer, role = effectivePrtsRole(m, ps)) {
+  if (!offer || !isAssemblingInvestor(m, ps, role)) return -1;
+  return missingInvestorSlot(gdFor(m, ps), ps, offer.slots);
+}
+
+/**
+ * The shop slot an assembling Investor hyper seat buys from round 4 on: an affordable member (price within funds
+ * minus `reserve`) it does not own yet; -1 otherwise. Never a second copy of an owned member.
+ */
+export function investorShopPick(m, ps, { reserve = 0, role = effectivePrtsRole(m, ps) } = {}) {
+  if ((m?.round ?? 0) < 4 || !isAssemblingInvestor(m, ps, role)) return -1;
+  return missingInvestorSlot(gdFor(m, ps), ps, ps.shop?.slots, ps.funds - reserve);
+}
+
+/**
+ * Uids of the Investor members an Investor hyper seat keeps: one piece per distinct member base, at most the
+ * bond's threshold of them (the ones that make or will make the bond active; an elite first, then the higher tier).
+ * Empty for every other seat and from the boss round on. `role` defaults to the seat's own synced role.
+ */
+export function investorKeepUids(m, ps, role = effectivePrtsRole(m, ps)) {
+  const keep = new Set();
+  if (!isInvestorHyperSeat(m, ps, role)) return keep;
+  const gd = gdFor(m, ps);
+  if (!beforeBossRound(m, gd)) return keep;
+  const need = gd.bond(INVESTOR_BOND)?.thresholds?.[0] ?? 3;
+  const members = ps.allChess()
+    .filter((p) => p?.kind === 'chess' && isInvestorMemberId(gd, p.id))
+    .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+      || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0)
+      || a.uid - b.uid);
+  const bases = new Set();
+  for (const p of members) {
+    const base = gd.baseIdOf(p.id);
+    if (bases.has(base)) continue;
+    bases.add(base);
+    keep.add(p.uid);
+    if (bases.size >= need) break;
+  }
+  return keep;
 }

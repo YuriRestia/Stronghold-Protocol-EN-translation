@@ -13,7 +13,10 @@ import {
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   HYPER_BAND_ORDER,
+  investorKeepUids,
+  investorShopPick,
   isInfiniteViableSeed,
+  prtsLevelUpAllowed,
   rolePolicyOf,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
@@ -466,6 +469,16 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
 }
 
 /**
+ * Assembling Investor on the hyper seat (from round 4, below the bridge gates of `canHoldEngineBridges`): buys one
+ * affordable Investor member whose base the seat does not own yet. Returns true when it bought one.
+ */
+export function buyMissingInvestorMember(m, ps, { reserve = 0 } = {}) {
+  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  const idx = investorShopPick(m, ps, { reserve });
+  return idx >= 0 && tryAction(() => ps.buy(idx));
+}
+
+/**
  * Shared paid-roll gate for natural infinite loops: keeps hot Investor/Foresight/Marvel
  * engines spinning without aborting on 3-roll foresight dry patches.
  */
@@ -663,8 +676,9 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
     const b = gd.baseIdOf(q.id);
     counts.set(b, (counts.get(b) || 0) + 1);
   }
+  const investorKeep = investorKeepUids(m, ps);
   for (const q of ps.allChess()) {
-    if (keepUids.has(q.uid) || gd.isGolden(q.id)) continue;
+    if (keepUids.has(q.uid) || investorKeep.has(q.uid) || gd.isGolden(q.id)) continue;
     const rec = gd.chess(q.id);
     const b = gd.baseIdOf(q.id);
     const needEngine = !profitOnly && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
@@ -700,8 +714,9 @@ function topActiveAnyBond(ps) {
  * When the highest active bond reaches 999 layers and another active bond stays below cap,
  * sell one un-itemized non-golden member that cleanly deactivates only that capped bond
  * so subsequent gifts rotate to the next uncapped alliance (never deactivating engine bonds).
+ * `keepUids`: pieces never sold here (the hyper seat's Investor members, investorKeepUids).
  */
-export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP) {
+export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP, keepUids = null) {
   const top = topActiveAnyBond(ps);
   if (!top || (ps.layers?.[top] ?? 0) < cap || ENGINE_BONDS.includes(top)) return null;
   if (!topUncappedActiveBond(ps, cap)) return null;
@@ -711,7 +726,7 @@ export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP) {
 
   const candidates = [];
   for (const q of ps.allChess()) {
-    if (gd.isGolden(q.id) || (q.items || []).length) continue;
+    if (gd.isGolden(q.id) || (q.items || []).length || keepUids?.has(q.uid)) continue;
     const bonds = gd.chess(gd.baseIdOf(q.id))?.bonds || [];
     if (!bonds.includes(top)) continue;
     let collateral = 0;
@@ -761,7 +776,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     takeTrackedOffers();
 
     if (!profitOnly) {
-      const rotated = rotateCappedTopBond(ps, gd);
+      const rotated = rotateCappedTopBond(ps, gd, BOND_LAYER_CAP, investorKeepUids(m, ps));
       if (rotated) {
         keepUids.delete(rotated.uid);
         acts++;
@@ -814,7 +829,8 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
       && (!needInvestFill || m.round >= 12)
       && (visiL >= 80 || invMul >= 3 || (invMul >= 2 && m.round >= 11))
-      && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve) {
+      && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve
+      && prtsLevelUpAllowed(m, ps, effectivePrtsRole(m, ps))) {
       if (tryAction(() => ps.levelUp())) {
         acts++;
         yield;

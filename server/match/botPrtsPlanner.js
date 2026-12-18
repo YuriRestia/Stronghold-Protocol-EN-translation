@@ -48,6 +48,7 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
+  buyMissingInvestorMember,
   ENGINE_BONDS,
   engineOpportunity,
   isHotInfinitePaidRoll,
@@ -72,6 +73,7 @@ import {
   isBondBlockedSimple,
   isInfiniteViableSeed,
   MOUNTAIN_BASE,
+  prtsLevelUpAllowed,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
@@ -212,8 +214,16 @@ export function* replayPrtsTapeSteps(ps, tape) {
   }
 }
 
+function buyMissingInvestorMembers(sm, sps, reserve) {
+  for (let guard = 0; guard < 3; guard++) {
+    if (!buyMissingInvestorMember(sm, sps, { reserve })) break;
+    prtsTakeOffers(sm, sps);
+  }
+}
+
 function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   useImmediateConsumables(sm, sps);
+  buyMissingInvestorMembers(sm, sps, reserve);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
   }
@@ -242,6 +252,7 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   }
 
   drainGen(legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 260);
+  buyMissingInvestorMembers(sm, sps, reserve);
 
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
@@ -469,9 +480,9 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
   drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360);
 }
 
-function runLevelFirstBranch(sm, sps, { reserve }) {
+function runLevelFirstBranch(sm, sps, { reserve, role }) {
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
-  tryAction(() => sps.levelUp());
+  if (prtsLevelUpAllowed(sm, sps, role)) tryAction(() => sps.levelUp());
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainGen(naturalInfiniteSteps(sm, sps, {
       maxActions: 180,
@@ -548,7 +559,8 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     && (!!sps.bonds?.investShip?.active || isBondBlockedSimple(sm, gd, 'investShip') || sm.round >= 12)
     && ((sps.layers?.visiShip || 0) >= 80 || (sps.layers?.investShip || 0) >= 100
       || (!!sps.bonds?.investShip?.active && sm.round >= 11))
-    && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + reserve + 6) {
+    && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + reserve + 6
+    && prtsLevelUpAllowed(sm, sps, 'hyper')) {
     tryAction(() => sps.levelUp());
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 10 });
@@ -933,8 +945,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
         || (useForesight && m.round >= 11 && ps.lp >= 20 && ps.funds >= upCost + reserve + 4)
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )));
-  if (canLevelBranch) {
-    branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve }) });
+  if (canLevelBranch && prtsLevelUpAllowed(m, ps, effRole)) {
+    branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve, role: effRole }) });
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
 
@@ -987,7 +999,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     const ply2Rec = attachTapeRecorder(ply2Sps);
     if ((ply2Sps.shop?.level || 1) < 5) {
       const up = Math.max(0, ply2Sps.shop?.upgradePrice || 0);
-      if (ply2Sps.funds >= up + reserve + 2) tryAction(() => ply2Sps.levelUp());
+      if (ply2Sps.funds >= up + reserve + 2 && prtsLevelUpAllowed(ply2Sm, ply2Sps, 'hyper')) {
+        tryAction(() => ply2Sps.levelUp());
+      }
     }
     if (shouldRunNaturalInfinite(ply2Sm, ply2Sps)) {
       drainGen(naturalInfiniteSteps(ply2Sm, ply2Sps, {

@@ -38,6 +38,12 @@ import {
 } from '../../server/match/botPrtsMacro.js';
 import {
   effectivePrtsRole,
+  hyperLevelCapOf,
+  investorKeepUids,
+  investorOfferPick,
+  isInvestorHyperSeat,
+  levelTargetsOf,
+  prtsLevelUpAllowed,
   ROLE_POLICY,
 } from '../../server/match/botPrtsRoles.js';
 import {
@@ -47,10 +53,13 @@ import {
   prtsInvestorTradeLoop,
   prtsNativeSellJunk,
   prtsSellJunk,
+  prtsTakeOffers,
+  protectInvestorMembers,
   protectZeroTouchSustain,
 } from '../../server/match/botPrtsEconomy.js';
 import {
   buyEngineBridgeUnit,
+  buyMissingInvestorMember,
   canHoldEngineBridges,
   engineOpportunity,
   isDesignatedEngineSeat,
@@ -911,23 +920,39 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
         || h.m.gd.item(s.id)?.buffs?.[0]?.key === 'equip_round_start_upgrade_char'
         || h.m.gd.item(s.id)?.buffs?.[0]?.key === 'use_equip_upgrade_char'))
     ));
-    for (let guard = 0; guard < 24 && (
-      !pickT4(future[1]?.slots || [])
-      || hasStep1Priority(future[0]?.slots)
-      || (future[1]?.slots || []).some((s) => s && s.kind === 'chess' && ps.gd.chess(s.id)?.diyFor)
-    ); guard++) {
+    const searchStep2 = () => {
+      for (let guard = 0; guard < 24 && (
+        !pickT4(future[1]?.slots || [])
+        || hasStep1Priority(future[0]?.slots)
+        || (future[1]?.slots || []).some((s) => s && s.kind === 'chess' && ps.gd.chess(s.id)?.diyFor)
+      ); guard++) {
+        ps.refresh();
+        future = peekFutureShops(h.m, ps, 3);
+      }
+      return pickT4(future[1].slots)
+        || future[1].slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id));
+    };
+    // The two copies given below leave the copy-weighted pool, so the snipe's own peek can differ from the one the
+    // hit was picked from: keep a shop state whose step-2 hit survives them (the copies go back to the pool if not).
+    let step2Chess = null;
+    for (let attempt = 0; attempt < 12 && !step2Chess; attempt++) {
+      const cand = searchStep2();
+      assert.ok(cand);
+      const copies = [give(h.m, ps, cand.id, 'hand'), give(h.m, ps, cand.id, 'hand')];
+      if ((peekFutureShops(h.m, ps, 3)[1]?.slots || []).some((s) => s && s.id === cand.id)) {
+        step2Chess = cand;
+        break;
+      }
+      for (const q of copies) ps.sell(q.uid);
+      ps.funds = 60;
       ps.refresh();
       future = peekFutureShops(h.m, ps, 3);
     }
-    const step2Chess = pickT4(future[1].slots)
-      || future[1].slots.find((s) => s && s.kind === 'chess' && !h.m.gd.isGolden(s.id));
     assert.ok(step2Chess);
     const step2Bond = (h.m.gd.chess(step2Chess.id)?.bonds || []).find((b) => h.m.gd.bond(b)?.isCore);
     if (step2Bond) {
       ps.botStrategyState = { ...(ps.botStrategyState || {}), prts: { ...(ps.botStrategyState?.prts || {}), focus: step2Bond } };
     }
-    give(h.m, ps, step2Chess.id, 'hand');
-    give(h.m, ps, step2Chess.id, 'hand');
 
     // Guard check: when an unbought step-0 merge sits on the live shelf, foresightSnipeSteps must not refresh past it.
     const savedSlot0 = ps.shop.slots[0];
@@ -1343,13 +1368,16 @@ test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, 
 
     // 4) Watchman sustain classification + PRTS_ENGINE.at.levelUp blocks blind legacy L6 while letting <= L5 pass.
     assert.equal(isTeamSustainRec({ subProfessionId: 'watchman' }), true, 'watchman (Kaltsit Alter) counts as team sustain');
+    // (the Investor hyper seat levels on the human curve in prtsLevelUp from level 1: legacy is not asked there)
+    const curveSeat = isInvestorHyperSeat(h.m, ps, effectivePrtsRole(h.m, ps, { rawRole: prtsRoleOf(h.m, ps) }));
+    const legacyCalls = curveSeat ? 0 : 1;
     let nextCalled = 0;
     ps.shop.level = 4;
     PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
-    assert.equal(nextCalled, 1, 'PRTS_ENGINE.at.levelUp allows legacy L1->L5');
+    assert.equal(nextCalled, legacyCalls, 'PRTS_ENGINE.at.levelUp allows legacy L1->L5 (not on the Investor hyper seat)');
     ps.shop.level = 5;
     PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
-    assert.equal(nextCalled, 1, 'PRTS_ENGINE.at.levelUp blocks blind legacy L6');
+    assert.equal(nextCalled, legacyCalls, 'PRTS_ENGINE.at.levelUp blocks blind legacy L6');
 
     // 5) foresightSmartLevelSix skips non-jackpot L6 upgrades when funds <= upgradePrice + refreshCost + 3.
     h.toPrep(12);
@@ -1608,6 +1636,9 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
       assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, true) >= 960,
         '0g T1 arbitrage must score >= 960 even in profitOnly mode');
       const fundsBefore = p1.funds;
+      // Tin Man (chess_char_1_16_a) is an Investor member: while Investor is inactive the hyper seat keeps its
+      // first copy, so the seat already owns one and the cycled 0g copy is a spare duplicate
+      const keptTinMan = give(h.m, p1, 'chess_char_1_16_a', 'hand');
       p1.funds = 4;
       runGen(naturalInfiniteSteps(h.m, p1, {
         maxActions: 6,
@@ -1616,6 +1647,7 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
         checkPaidRoll: () => false,
       }));
       assert.ok(p1.funds > 4, `0g T1 buy+sell must net +1g profit (was 4, now ${p1.funds})`);
+      assert.ok(p1.find(keptTinMan.uid), 'the kept Investor member is not cycled away');
       p1.funds = fundsBefore;
     }
 
@@ -2859,7 +2891,8 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     p1.recompute();
     assert.ok(p1.bonds?.investShip?.active, '3 distinct Investor pieces activate investShip');
     prtsLevelUp(h.m, p1, { role: 'hyper' });
-    assert.equal(p1.shop.level, 6, 'hyper unlocks fast L6 at R9 once investShip activates alongside visiShip >= 80');
+    // the hyper seat's human level curve caps R9 at level 4 (level 6 from R13): no fast L6 at R9 any more
+    assert.equal(p1.shop.level, 5, 'hyper holds its level at R9 under the human curve cap even with investShip active');
 
     // 4) Farming lineup, item routing (4_03/4_08/5_02 -> 5_01), and frontOf positional rig (4_25 -> 5_01, 5_11 -> 5_17).
     for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
@@ -3459,12 +3492,26 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
     p1.shop.level = 5;
     p1.shop.freeRefreshes = 0;
     p1.botStrategyState = { prts: { focus: 'sargonShip', role: 'anchor', foresight: true } };
+    // band_duyaoy replaces a shop slot on the first 2 manual refreshes of a round (bands/meta.js
+    // band_first_self_refresh_present_char), which no peek sees: spend them first, whatever the seat's own prep did
+    for (let burn = 0; burn < 2; burn++) {
+      p1.shop.freeRefreshes = 1;
+      p1.refresh();
+    }
+    // the two copies given below leave the copy-weighted pool: keep a T3 hit the snipe's own peek still shows
     let t3Hit = null;
     for (let guard = 0; guard < 12 && !t3Hit; guard++) {
       const f = peekFutureShops(h.m, p1, 1);
       const sl = f[0]?.slots.find((s) => s && !s.sold && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
         && (h.m.gd.tierOf(s.id) || 1) === 3);
-      if (sl) { t3Hit = sl.id; break; }
+      if (sl) {
+        const copies = [give(h.m, p1, sl.id, 'hand'), give(h.m, p1, sl.id, 'hand')];
+        if ((peekFutureShops(h.m, p1, 1)[0]?.slots || []).some((s) => s && s.id === sl.id)) {
+          t3Hit = sl.id;
+          break;
+        }
+        for (const q of copies) p1.sell(q.uid);
+      }
       p1.shop.freeRefreshes = 1;
       p1.refresh();
     }
@@ -3472,7 +3519,7 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
     p1.shop.freeRefreshes = 0;
     p1.funds = 25;
     const t3Base = h.m.gd.baseIdOf(t3Hit);
-    assert.ok(give(h.m, p1, t3Hit, 'hand') && give(h.m, p1, t3Hit, 'hand'));
+    assert.equal(p1.hand.filter((q) => q && q.id === t3Hit).length, 2, 'the T3 pair sits in the hand');
     p1.shop.slots.fill(null);
     runGen(foresightSnipeSteps(h.m, p1, { reserve: 0, role: 'anchor', maxDepth: 3, maxSnipes: 1 }));
     assert.ok(p1.allChess().some((c) => h.m.gd.baseIdOf(c.id) === t3Base && h.m.gd.isGolden(c.id)),
@@ -3531,7 +3578,12 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
     p0.recompute();
     assert.equal(!!p0.bonds?.investShip?.active, false);
     prtsLevelUp(h.m, p0, { role: 'hyper' });
-    assert.equal(p0.shop.level, 6, 'hyper with 3 elites at R12 unlocks L6 even if investShip never activated');
+    // the hyper seat's human level curve caps R12 at level 5; the same board unlocks L6 from R13
+    assert.equal(p0.shop.level, 5, 'hyper with 3 elites holds L5 at R12 under the human curve cap');
+    h.m.round = 13;
+    prtsLevelUp(h.m, p0, { role: 'hyper' });
+    h.m.round = 12;
+    assert.equal(p0.shop.level, 6, 'hyper with 3 elites at R13 unlocks L6 even if investShip never activated');
 
     // 5) 1-Touch R14 boss_2 runs prtsHiddenCoreArrangeSteps instead of falling through to legacy.
     h.toPrep(14);
@@ -3552,6 +3604,216 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
     assert.equal(fellThrough, false, '1-Touch R14 boss_2 must run prtsHiddenCoreArrangeSteps decoy rehearsal');
 
     checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14J: hyper seat follows the human level curve as a cap, assembles Investor from rewards and the shop, and keeps its members', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10002, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const gd = h.m.gd;
+    const [p0, p1] = h.m.order;
+    const TIN_MAN = 'chess_char_1_16_a';
+    const SWIRE = 'chess_char_3_04_a';
+    const SILVERASH = 'chess_char_5_14_a';
+    const MOUNTAIN = 'chess_char_5_17_a';
+    const isMember = (id) => (gd.chess(id)?.bonds || []).includes('investShip');
+    assert.ok([TIN_MAN, SWIRE, SILVERASH, MOUNTAIN].every(isMember), 'the four Investor members per the bond data');
+    const plainOf = (tier) => Object.keys(DATA.chess).filter((id) => gd.tierOf(id) === tier && !gd.isGolden(id)
+      && !isMember(id) && !gd.chess(id)?.diyFor && h.m.pool.left(gd.baseIdOf(id)) >= 3);
+    const clearSeat = (ps) => {
+      ps._advisorBought = null;
+      ps._botSelf = null;
+      for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+        if (q?.kind === 'chess') ps.sell(q.uid);
+        else if (q?.kind === 'item') ps.destroy(q.uid);
+      }
+      ps.hand.fill(null);
+      ps.temp.fill(null);
+      ps.offers = [];
+    };
+    const setUp = (round) => {
+      h.m.round = round;
+      h.m.disabledBonds = [];
+      p0.bandId = 'band_justin';
+      p1.bandId = 'band_mlyss';
+      for (const mate of h.m.order) {
+        mate.alive = true;
+        mate.lp = 25;
+        clearSeat(mate);
+      }
+      p0.botStrategyState = { prts: { role: 'anchor', foresight: true } };
+      p1.botStrategyState = { prts: { role: 'hyper', foresight: true } };
+    };
+
+    h.toPrep(9);
+    setUp(9);
+    assert.equal(prtsRoleOf(h.m, p1), 'hyper', 'band_mlyss takes the designated hyper seat');
+    assert.equal(prtsRoleOf(h.m, p0), 'anchor');
+
+    // 1) Level cap: the human curve (R3 2, R4-R5 3, R6-R9 4, R10-R12 5, R13+ 6) on the Investor hyper seat.
+    assert.deepEqual([3, 4, 6, 9, 10, 12, 13].map((r) => {
+      h.m.round = r;
+      return hyperLevelCapOf(h.m, p1, 'hyper');
+    }), [2, 3, 4, 4, 5, 5, 6]);
+    h.m.round = 9;
+    assert.equal(hyperLevelCapOf(h.m, p0, 'anchor'), Infinity, 'anchor has no level cap');
+    p1.shop.level = 4;
+    p1.shop.upgradePrice = 5;
+    p1.funds = 60;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 4, 'R9 hyper with 60 funds stays at level 4');
+    let legacyCalls = 0;
+    PRTS_ENGINE.at.levelUp({ match: h.m, player: p1, args: [{ spare: true }], next: () => { legacyCalls++; } });
+    assert.equal(p1.shop.level, 4, 'the prep level-up hook respects the cap too');
+    assert.equal(legacyCalls, 0, 'the Investor hyper seat never falls through to legacy levelling');
+    p1.shop.upgradePrice = 0;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 5, 'a free level-up is still taken');
+    assert.equal(prtsLevelUpAllowed(h.m, p1, 'hyper'), false);
+    assert.equal(foresightSmartLevelSix(h.m, p1, { reserve: 0, role: 'hyper' }), false, 'no foresight L6 at R9');
+
+    h.m.round = 10;
+    p1.shop.level = 4;
+    p1.shop.upgradePrice = 5;
+    p1.funds = 60;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 5, 'R10 hyper reaches level 5 and stops there');
+
+    h.m.round = 12;
+    p1.shop.upgradePrice = 4;
+    p1.funds = 60;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 5, 'no level 6 before R13');
+    h.m.round = 13;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 6, 'R13 hyper may take level 6');
+
+    // Investor banned: the hyper seat keeps the old targets and has no cap.
+    h.m.round = 9;
+    h.m.disabledBonds = ['investShip'];
+    assert.equal(effectivePrtsRole(h.m, p1, { rawRole: 'hyper' }), 'hyper', 'visiShip keeps the seat hyper');
+    assert.equal(hyperLevelCapOf(h.m, p1, 'hyper'), Infinity);
+    assert.deepEqual(levelTargetsOf(h.m, p1, 'hyper'), ROLE_POLICY.anchor.levelTargets);
+    p1.shop.level = 4;
+    p1.shop.upgradePrice = 5;
+    p1.funds = 60;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.ok(p1.shop.level >= 5, 'banned Investor: R9 hyper levels past 4 as before');
+    h.m.disabledBonds = [];
+
+    // Anchor: unchanged (legacy below level 5, the old targets in prtsLevelUp).
+    p0.shop.level = 4;
+    p0.shop.upgradePrice = 5;
+    p0.funds = 60;
+    PRTS_ENGINE.at.levelUp({ match: h.m, player: p0, args: [], next: () => { legacyCalls++; } });
+    assert.equal(legacyCalls, 1, 'anchor below level 5 still goes to legacy levelling');
+    prtsLevelUp(h.m, p0, { role: 'anchor' });
+    assert.equal(p0.shop.level, 5, 'anchor reaches level 5 at R9 as before');
+
+    // 2) Merge rewards: a missing Investor member is picked (the higher tier first); owned members score normally.
+    setUp(9);
+    give(h.m, p1, TIN_MAN, 'hand');
+    give(h.m, p1, SWIRE, 'hand');
+    const [plain5] = plainOf(5);
+    const [plain3] = plainOf(3);
+    assert.ok(plain5 && plain3);
+    const offer = p1.pushRewardOffer('merge', { ids: [plain5, SILVERASH, plain3] });
+    assert.equal(investorOfferPick(h.m, p1, offer), 1, 'the missing Investor member is the pick');
+    assert.equal(investorOfferPick(h.m, p0, offer, 'anchor'), -1, 'anchors keep their own offer scoring');
+    prtsTakeOffers(h.m, p1);
+    assert.ok(p1.allChess().some((q) => gd.baseIdOf(q.id) === gd.baseIdOf(SILVERASH)), 'SilverAsh taken');
+    assert.ok(p1.bonds?.investShip?.active, 'three distinct members activate Investor');
+    const ownedOffer = p1.pushRewardOffer('merge', { ids: [plain5, TIN_MAN, plain3] });
+    assert.equal(investorOfferPick(h.m, p1, ownedOffer), -1, 'owned member / active Investor: normal scoring');
+    p1.offers = [];
+
+    setUp(9);
+    give(h.m, p1, TIN_MAN, 'hand');
+    const twoMembers = p1.pushRewardOffer('merge', { ids: [SWIRE, plain5, MOUNTAIN] });
+    assert.equal(investorOfferPick(h.m, p1, twoMembers), 2, 'two missing members: the higher tier one');
+    const tinOnly = p1.pushRewardOffer('merge', { ids: [TIN_MAN, plain5, plain3] });
+    assert.equal(investorOfferPick(h.m, p1, tinOnly), -1, 'a member the seat owns is not forced');
+    p1.offers = [];
+
+    // 3) Shop: from R4, below the old bridge gates (R7 / level 4), one copy of each missing member.
+    setUp(5);
+    p1.shop.level = 3;
+    p1.funds = 10;
+    give(h.m, p1, TIN_MAN, 'hand');
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false, 'the bridge gates stay closed at R5 L3');
+    const shopSlot = (id) => ({ id, kind: 'chess', basePrice: gd.chessPrice(id), frozen: false, sold: false });
+    p1.shop.slots = [shopSlot(plain3), shopSlot(TIN_MAN), shopSlot(SWIRE), null, null];
+    runGen(PRTS_ENGINE.at.buyLoopSteps({
+      match: h.m,
+      player: p1,
+      args: [{ fillOnly: true, maxRefreshes: 0 }],
+      params: { foresight: false, stance: 'auto' },
+      next: () => (function* () {})(),
+    }));
+    assert.equal(p1.allChess().filter((q) => gd.baseIdOf(q.id) === gd.baseIdOf(SWIRE)).length, 1, 'R5 buys the missing Swire');
+    assert.equal(p1.allChess().filter((q) => gd.baseIdOf(q.id) === gd.baseIdOf(TIN_MAN)).length, 1, 'no second Tin Man');
+    p1.shop.slots = [shopSlot(SWIRE), null, null, null, null];
+    assert.equal(buyMissingInvestorMember(h.m, p1, { reserve: 0 }), false, 'never a second copy of an owned member');
+    h.m.round = 3;
+    p1.shop.slots = [shopSlot(MOUNTAIN), null, null, null, null];
+    p1.funds = 10;
+    assert.equal(buyMissingInvestorMember(h.m, p1, { reserve: 0 }), false, 'not before R4');
+    h.m.round = 5;
+    p0.shop.slots = [shopSlot(SWIRE), null, null, null, null];
+    p0.funds = 10;
+    assert.equal(buyMissingInvestorMember(h.m, p0, { reserve: 0 }), false, 'anchors do not assemble Investor');
+
+    // 4) Keep: a benched member survives every sale routine, before and after Investor turns active.
+    setUp(10);
+    const tin = give(h.m, p1, TIN_MAN, 'hand');
+    const swire = give(h.m, p1, SWIRE, 'hand');
+    for (const id of plainOf(1).slice(0, 4)) give(h.m, p1, id, 'hand');
+    assert.ok(investorKeepUids(h.m, p1).has(tin.uid) && investorKeepUids(h.m, p1).has(swire.uid));
+    const sellRoutines = () => {
+      prtsSellJunk(h.m, p1);
+      prtsNativeSellJunk(h.m, p1, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
+      p1._advisorBought = null;
+      PRTS_ENGINE.at.sellJunk({
+        match: h.m,
+        player: p1,
+        args: [],
+        params: { foresight: false, stance: 'auto' },
+        next: () => PRTS_SELL_SINGLES.at.sellJunk({
+          match: h.m,
+          player: p1,
+          params: { fromRound: 5, maxTier: 2 },
+          next: () => sellJunk(h.m, p1),
+        }),
+      });
+    };
+    sellRoutines();
+    assert.ok(p1.find(tin.uid) && p1.find(swire.uid), 'members kept while Investor is inactive');
+
+    // a full hand making room for a reward sells something else
+    for (const id of plainOf(1).concat(plainOf(2))) {
+      if (p1.hand.every(Boolean)) break;
+      give(h.m, p1, id, 'hand');
+    }
+    assert.ok(p1.hand.every(Boolean), 'hand is full');
+    p1.pushRewardOffer('merge', { ids: [plain5, plain3] });
+    prtsTakeOffers(h.m, p1);
+    assert.ok(p1.find(tin.uid) && p1.find(swire.uid), 'the reward hand-shed keeps the members');
+
+    const spare = p1.hand.find((q) => q && !isMember(q.id));
+    if (p1.hand.every(Boolean) && spare) p1.sell(spare.uid);
+    const ash = give(h.m, p1, SILVERASH, 'hand');
+    assert.ok(p1.bonds?.investShip?.active, 'Investor active');
+    sellRoutines();
+    assert.ok(p1.find(tin.uid) && p1.find(swire.uid) && p1.find(ash.uid), 'the three that keep Investor active stay');
+    assert.equal(protectInvestorMembers(h.m, p0), 0, 'anchors get no Investor protection');
+
+    // anchor seats still shed a lone T1 Tin Man as before
+    const anchorTin = give(h.m, p0, TIN_MAN, 'hand');
+    PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p0, params: { fromRound: 5, maxTier: 2 }, next: () => {} });
+    assert.equal(p0.find(anchorTin.uid), null, 'anchor sells its lone T1 Tin Man single');
   } finally {
     h.m.dispose();
   }

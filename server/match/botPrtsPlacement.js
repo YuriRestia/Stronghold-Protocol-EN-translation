@@ -58,6 +58,7 @@ import {
   effectivePrtsRole,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
+  investorKeepUids,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
@@ -515,7 +516,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     if (!swapped) {
       const nextIdx = freeSlot(ps.hand);
       if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else tryAction(() => ps.sell(p.uid));
+      else if (!investorKeepUids(m, ps).has(p.uid)) tryAction(() => ps.sell(p.uid));
     }
   }
   yield;
@@ -1102,7 +1103,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     if (!swapped) {
       const nextIdx = freeSlot(ps.hand);
       if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else tryAction(() => ps.sell(p.uid));
+      else if (!investorKeepUids(m, ps).has(p.uid)) tryAction(() => ps.sell(p.uid));
     }
   }
   yield;
@@ -1748,7 +1749,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     if (!swapped) {
       const nextIdx = freeSlot(ps.hand);
       if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else tryAction(() => ps.sell(p.uid));
+      else if (!investorKeepUids(m, ps).has(p.uid)) tryAction(() => ps.sell(p.uid));
     }
   }
   yield;

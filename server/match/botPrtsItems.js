@@ -40,6 +40,7 @@ import {
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   HYPER_FARM_ITEM_PREFIXES,
+  investorKeepUids,
   isHyperFarmItemId,
   isHyperFarmingActive,
 } from './botPrtsRoles.js';
@@ -1021,9 +1022,10 @@ function sellOffYanMorphBringers(m, ps) {
   const keepMorphBringer = (!!focus && topBondThreshold(gd, focus) > ps.deployCap)
     || !!ps.bonds?.yanShip?.active;
   if (keepMorphBringer) return;
+  const investorKeep = investorKeepUids(m, ps);
   for (const p of ps.allChess()) {
     if (!p || p.kind !== 'chess' || gd.isGolden(p.id) || (p.items || []).length > 0) continue;
-    if (planProtected(m, ps, p)) continue;
+    if (planProtected(m, ps, p) || investorKeep.has(p.uid)) continue;
     const rec = gd.chess(p.id);
     if ((rec?.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI')) {
       tryAction(() => ps.sell(p.uid));

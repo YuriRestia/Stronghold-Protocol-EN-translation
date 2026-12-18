@@ -31,6 +31,7 @@ import {
 import {
   EXECUTOR_ALTER_BASE,
   isBondBlockedSimple,
+  prtsLevelUpAllowed,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 
@@ -301,6 +302,7 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   if (ps.shop?.level !== 5 || ps.shop.level >= gd.maxShopLevel) return false;
   if (m.round < 8 || m.round >= gd.hiddenRound) return false;
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
+  if (!prtsLevelUpAllowed(m, ps, role)) return false;
   if (role === 'hyper' && m.round <= 11 && upgradePrice > 0
     && !isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active) {
     return false;
