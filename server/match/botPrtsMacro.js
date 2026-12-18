@@ -9,6 +9,7 @@ import {
 } from './bot.js';
 import { planOf } from './aiPlan.js';
 import { engineOpportunity } from './botPrtsEngine.js';
+import { effectivePrtsRole, isInfiniteViableSeed, rolePolicyOf } from './botPrtsRoles.js';
 
 export const PRTS_DIY_BY_SEAT = Object.freeze([
   Object.freeze({
@@ -666,9 +667,9 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
   }
 
   let hyperCap;
-  if (healthyHumanHypers >= 2) hyperCap = 0;
-  else if (healthyHumanHypers === 1) hyperCap = (nonMedicBots.length >= 2 && strugglingHumans === 0) ? 1 : 0;
-  else hyperCap = Math.min(2, nonMedicBots.length);
+  if (!isInfiniteViableSeed(m, ps) || healthyHumanHypers >= 1) hyperCap = 0;
+  else if (strugglingHumans >= 2 && nonMedicBots.length > 1) hyperCap = 0;
+  else hyperCap = Math.min(1, nonMedicBots.length);
 
   const ranked = nonMedicBots.map((bot) => {
     const effect = bot.bandId ? bandEffectId(gd, bot.bandId) : '';
@@ -842,10 +843,12 @@ export function fundsReserveOf(m, ps) {
  * PRTS dynamic leveling state machine: pushes Shop L5 cleanly and unlocks Shop L6 at R11-R12
  * once board size, LP, and reserve criteria are satisfied.
  */
-export function prtsLevelUp(m, ps, { spare = false } = {}) {
+export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
   const gd = gdOf(m, ps);
   const ext = planOf(m, ps).economy;
   if (ext?.holdLevel && ps.shop.level >= ext.level) return;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
+  const policy = rolePolicyOf(m, ps, effRole);
   const reserve = fundsReserveOf(m, ps);
 
   for (let guard = 0; guard < 6; guard++) {
@@ -862,13 +865,15 @@ export function prtsLevelUp(m, ps, { spare = false } = {}) {
     const r = m.round;
     const curLv = ps.shop.level;
     const nextLv = curLv + 1;
-    const target = PRTS_LEVEL_TARGET[Math.min(PRTS_LEVEL_TARGET.length - 1, r)];
-    const nextTarget = PRTS_LEVEL_TARGET[Math.min(PRTS_LEVEL_TARGET.length - 1, r + 1)];
+    const targets = policy.levelTargets || PRTS_LEVEL_TARGET;
+    const target = targets[Math.min(targets.length - 1, r)];
+    const nextTarget = targets[Math.min(targets.length - 1, r + 1)];
     const ownedN = ps.allChess().length;
     const boardReady = ownedN >= (r <= 4 ? ps.deployCap : Math.min(ps.deployCap, 6));
     const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
 
     if (nextLv === 6) {
+      if (effRole === 'support') return;
       const focus = prtsState(ps).focus ?? null;
       const focusTop = focus ? topBondThreshold(gd, focus) : 0;
       const focusOwned = focus ? ownedBandSummary(m, ps) : null;
@@ -876,8 +881,18 @@ export function prtsLevelUp(m, ps, { spare = false } = {}) {
       const reachAt5 = focus ? poolReachCount(m, gd, focus, focusOwned.bases, 5) : 0;
       const focusNeedsTier6 = !!focus
         && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
+      const visiL = ps.layers?.visiShip || 0;
+      const investActive = !!ps.bonds?.investShip?.active;
       let allowL6 = false;
-      if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {
+      if (policy.allowFastL6 && r >= 9 && r < gd.bossRound) {
+        if (price <= 4 && ps.funds >= price + 3 + reserve) {
+          allowL6 = true;
+        } else if ((visiL >= 80 || investActive) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
+          allowL6 = true;
+        } else if (r >= 10 && ownedN >= 7 && ps.lp >= 20 && ps.funds >= price + 8 + reserve) {
+          allowL6 = true;
+        }
+      } else if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {
         allowL6 = true;
       } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 18
         && eliteCount >= 3 && price <= 6 && ps.funds >= price + 8 + reserve) {

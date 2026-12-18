@@ -27,6 +27,7 @@ import {
   gdOf,
   hasDuckLordLobby,
   hasTeamMedic,
+  isBondBlocked,
   isHealerRec,
   isTeamSustainRec,
   prtsState,
@@ -35,6 +36,13 @@ import {
 } from './botPrtsMacro.js';
 import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
+import {
+  effectivePrtsRole,
+  EXECUTOR_ALTER_BASE,
+  HYPER_FARM_ITEM_PREFIXES,
+  isHyperFarmItemId,
+  isHyperFarmingActive,
+} from './botPrtsRoles.js';
 
 const COIN_CONSUMABLE_KEYS = new Set([
   'gain_coin_when_round_start',
@@ -442,6 +450,17 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
           && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
       });
       if (carriers.length && ps.funds - price >= bankReserve) priority = 62 + (rec.tier || 1);
+    } else if (m.round >= 6 && m.round < gd.bossRound && isHyperFarmingActive(m, ps, effectivePrtsRole(m, ps, { rawRole: st.role }))
+      && !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150
+      && isHyperFarmItemId(slot.id)) {
+      const hasExSlot = ps.allChess().some((p) => p?.kind === 'chess'
+        && gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE
+        && hasFreeEquipSlot(m, ps, p, rec)
+        && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId));
+      if (hasExSlot && ps.funds - price >= Math.max(bankReserve, 2)) {
+        const rankIdx = HYPER_FARM_ITEM_PREFIXES.findIndex((pfx) => String(slot.id).startsWith(pfx));
+        priority = 92 - (rankIdx >= 0 ? rankIdx * 2 : 8);
+      }
     } else if (m.round >= 6 && m.round < gd.bossRound && faItemMods(rec)) {
       const carriers = [...ps.board.values()].filter((p) => {
         if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
@@ -1112,23 +1131,66 @@ function equipRemainingPrtsItems(m, ps) {
 }
 
 /**
- * Stage 12 priority item pre-hook: cracks consumables, equips Doctor's Projection and
- * Damazti bridges, leaving remaining combat gear to legacy `equipItems` via `ctx.next()`.
+ * Routes ASPD, reload, Cold-stall, and sustain gear directly onto deployed Executor Alter copies
+ * while a Hyper seat is actively farming visiShip < 150.
+ */
+export function equipHyperFarmingItems(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return 0;
+  const gd = gdOf(m, ps);
+  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
+  if (!isHyperFarmingActive(m, ps, effRole)) return 0;
+  if (isBondBlocked(m, gd, 'visiShip') || (ps.layers?.visiShip || 0) >= 150) return 0;
+
+  const deployedEx = [...ps.board.values()]
+    .filter((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE)
+    .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+      || (a.items?.length || 0) - (b.items?.length || 0)
+      || a.uid - b.uid);
+  if (!deployedEx.length) return 0;
+
+  const held = [...ps.hand, ...(ps.temp || [])]
+    .filter((it) => it?.kind === 'item' && isHyperFarmItemId(it.id))
+    .sort((a, b) => {
+      const ia = HYPER_FARM_ITEM_PREFIXES.findIndex((p) => String(a.id).startsWith(p));
+      const ib = HYPER_FARM_ITEM_PREFIXES.findIndex((p) => String(b.id).startsWith(p));
+      return (ia >= 0 ? ia : 99) - (ib >= 0 ? ib : 99) || a.uid - b.uid;
+    });
+
+  let equipped = 0;
+  for (const item of held) {
+    if (!ps.find(item.uid)) continue;
+    const itemRec = gd.item(item.id);
+    if (!itemRec) continue;
+    const carrier = deployedEx.find((p) => hasFreeEquipSlot(m, ps, p, itemRec)
+      && !(p.items || []).some((it) => gd.item(it.id)?.baseId === itemRec.baseId))
+      || deployedEx.find((p) => hasFreeEquipSlot(m, ps, p, itemRec));
+    if (!carrier) continue;
+    if (tryAction(() => ps.equip(item.uid, carrier.uid))) equipped++;
+  }
+  return equipped;
+}
+
+/**
+ * Stage 12 priority item pre-hook: cracks consumables, equips Doctor's Projection,
+ * routes Hyper farming gear onto Executor Alter, and handles Damazti bridges, leaving remaining
+ * combat gear to legacy `equipItems` via `ctx.next()`.
  */
 export function equipPrtsItems(m, ps) {
   useImmediateConsumables(m, ps);
   equipDoctorsProjection(m, ps);
+  equipHyperFarmingItems(m, ps);
   equipDamaztiBridges(m, ps);
 }
 
 /**
  * Full native PRTS item assignment (used by standalone planner/unit evaluation):
- * consumes, Doctor's Projection, Damazti bridges, Arts, Mutation Cells, and combat/support gear.
+ * consumes, Doctor's Projection, Hyper farming gear, Damazti bridges, Arts, and combat/support gear.
  */
 export function equipPrtsItemsFull(m, ps) {
   sellOffYanMorphBringers(m, ps);
   useImmediateConsumables(m, ps);
   equipDoctorsProjection(m, ps);
+  equipHyperFarmingItems(m, ps);
   equipDamaztiBridges(m, ps);
   equipRemainingPrtsItems(m, ps);
 }

@@ -48,10 +48,19 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
-  isDesignatedEngineSeat,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
+import {
+  CIVILIGHT_BASE,
+  effectivePrtsRole,
+  EXECUTOR_ALTER_BASE,
+  HYPER_PRINTER_PRIORITY,
+  INES_BASE,
+  isBondBlockedSimple,
+  MOUNTAIN_BASE,
+  SARIA_BASE,
+} from './botPrtsRoles.js';
 import {
   infectionTilesOf,
   prtsFinishLayout,
@@ -222,26 +231,66 @@ export const PRTS_ENGINE = defineTactic({
     stance: { type: 'choice', choices: ['auto', 'anchor', 'hyper', 'support'], default: 'auto' },
   },
   at: {
+    takeOffers(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay && ps.offers?.length) {
+        const gd = gdOf(m, ps);
+        const stance = ctx.params?.stance ?? 'auto';
+        const effRole = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        if (effRole === 'hyper' && m.round < gd.bossRound && freeSlot(ps.hand) >= 0) {
+          const offer = ps.offers[0];
+          const visiL = ps.layers?.visiShip || 0;
+          const invL = ps.layers?.investShip || 0;
+          const investBlocked = isBondBlockedSimple(m, gd, 'investShip');
+          const visiBlocked = isBondBlockedSimple(m, gd, 'visiShip');
+          const ownedBases = new Set(ps.allChess().map((p) => gd.baseIdOf(p.id)));
+          const has501 = ownedBases.has(EXECUTOR_ALTER_BASE);
+          const hasPrinter = HYPER_PRINTER_PRIORITY.some((b) => ownedBases.has(b));
+          const wantsHyperOffer = (offer?.slots || []).some((sl) => {
+            if (!sl || sl.sold || sl.kind !== 'chess') return false;
+            const base = gd.baseIdOf(sl.id);
+            const bonds = gd.chess(sl.id)?.bonds || [];
+            if (!visiBlocked && visiL < 150 && base === EXECUTOR_ALTER_BASE) return true;
+            if (!investBlocked && !ps.bonds?.investShip?.active && bonds.includes('investShip') && !ownedBases.has(base)) {
+              return true;
+            }
+            if (!investBlocked && ps.bonds?.investShip?.active && invL < 100 && base === MOUNTAIN_BASE && !ownedBases.has(base)) {
+              return true;
+            }
+            if (!visiBlocked && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) return true;
+            if (!visiBlocked && visiL < 150 && base === CIVILIGHT_BASE && has501 && !ownedBases.has(base)) return true;
+            return base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
+          });
+          if (wantsHyperOffer) {
+            prtsTakeOffers(m, ps);
+            return;
+          }
+        }
+      }
+      return ctx.next(...ctx.args);
+    },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) {
         const useForesight = ctx.params?.foresight !== false;
         const stance = ctx.params?.stance ?? 'auto';
-        const role = prtsRoleOf(m, ps, { stance });
+        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
         syncPrtsState(m, ps, { stance, foresight: useForesight });
         useImmediateConsumables(m, ps);
         protectZeroTouchSustain(m, ps);
         protectPrtsBenchDiy(m, ps);
-        protectPrtsEnginePieces(m, ps, {
-          role,
-          force: isDesignatedEngineSeat(m, ps) && m.round >= 5 && (ps.lp ?? 0) >= 16,
-        });
+        protectPrtsEnginePieces(m, ps, { role, force: false });
       }
       return ctx.next(...ctx.args);
     },
     levelUp(ctx) {
-      const { player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay && ps.shop?.level >= 5) return;
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (ps.isBot && !ps.autoplay && (ps.shop?.level ?? 1) >= 5) {
+        const stance = ctx.params?.stance ?? 'auto';
+        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
+        prtsLevelUp(m, ps, { ...opts, role });
+        return;
+      }
       return ctx.next(...ctx.args);
     },
     *buyLoopSteps(ctx) {
@@ -251,7 +300,7 @@ export const PRTS_ENGINE = defineTactic({
         const reserve = fundsReserveOf(m, ps);
         const useForesight = ctx.params?.foresight !== false;
         const stance = ctx.params?.stance ?? 'auto';
-        const role = prtsRoleOf(m, ps, { stance });
+        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
         syncPrtsState(m, ps, { stance, foresight: useForesight });
 
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
@@ -259,18 +308,14 @@ export const PRTS_ENGINE = defineTactic({
           return;
         }
 
-        const isHyperSeat = role === 'hyper' && isDesignatedEngineSeat(m, ps);
-        const minPlanRound = isHyperSeat ? 5 : 6;
+        const minPlanRound = role === 'hyper' ? 5 : 6;
         if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
           const planned = planPrtsPrep(m, ps, { role, useForesight });
           if (planned?.tape?.length) {
             yield* replayPrtsTapeSteps(ps, planned.tape);
             prtsTakeOffers(m, ps);
             protectZeroTouchSustain(m, ps);
-            protectPrtsEnginePieces(m, ps, {
-              role,
-              force: ['hyper-engine-commit', 'engine-cycle', 'refresh-hunt-engine', 'hyper-ply2'].includes(planned.bestId),
-            });
+            protectPrtsEnginePieces(m, ps, { role, force: false });
             protectPrtsBenchDiy(m, ps);
             if (useForesight && ps.funds >= reserve + 4) {
               yield* foresightSnipeSteps(m, ps, {
@@ -294,15 +339,15 @@ export const PRTS_ENGINE = defineTactic({
           if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
           yield;
         }
-        const forceEngineKeep = isDesignatedEngineSeat(m, ps) && m.round >= 5 && (ps.lp ?? 0) >= 16;
-        protectPrtsEnginePieces(m, ps, { role, force: forceEngineKeep });
+        protectPrtsEnginePieces(m, ps, { role, force: false });
         protectPrtsBenchDiy(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
         const infCheckPaid = (mm, pp) => {
           const inv = pp.bonds?.investShip;
-          const hotInv = !!inv?.active && (inv.tier >= 2 || (pp.layers?.investShip || 0) >= 100);
+          const hasVisiOrMira = !!pp.bonds?.visiShip?.active || !!pp.bonds?.miraShip?.active;
+          const hotInv = !!inv?.active && (inv.tier >= 2 || (pp.layers?.investShip || 0) >= 100 || hasVisiOrMira);
           const hotVisi = !!pp.bonds?.visiShip?.active && (pp.layers?.visiShip || 0) >= 150;
           const hotMira = !!pp.bonds?.miraShip?.active && (pp.layers?.miraShip || 0) >= 100;
           if (hotInv || hotVisi || hotMira) return true;
@@ -322,6 +367,9 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         const res = yield* ctx.next();
+        if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
+          prtsLevelUp(m, ps, { role, spare: true });
+        }
         for (let guard = 0; guard < 2; guard++) {
           if (!buyNeededCoopHealer(m, ps, { reserve })) break;
           yield;
@@ -331,7 +379,7 @@ export const PRTS_ENGINE = defineTactic({
           if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
           yield;
         }
-        protectPrtsEnginePieces(m, ps, { role, force: forceEngineKeep });
+        protectPrtsEnginePieces(m, ps, { role, force: false });
         protectPrtsBenchDiy(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {

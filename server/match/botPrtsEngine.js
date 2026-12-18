@@ -5,7 +5,15 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
-import { gdOf, hasTeamMedic, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
+import { gdOf, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
+import {
+  CIVILIGHT_BASE,
+  effectivePrtsRole,
+  EXECUTOR_ALTER_BASE,
+  isInfiniteViableSeed,
+  rolePolicyOf,
+  SARIA_BASE,
+} from './botPrtsRoles.js';
 
 export const ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
 
@@ -80,9 +88,15 @@ const ENGINE_PRINTER_BASES = new Set([
   SANTALLA_BASE,
   INES_BASE,
   ASTGENNE_BASE,
+  EXECUTOR_ALTER_BASE,
+  CIVILIGHT_BASE,
+  SARIA_BASE,
 ]);
 
 const ENGINE_BRIDGE_BONUS = Object.freeze({
+  chess_char_5_01_a: 28, // Executor Alter: ammo -> +visiShip / +lateranoShip battery
+  chess_char_4_25_a: 22, // Civilight Eterna: +1/+2 extra in-battle layers to tile in front
+  chess_char_5_11_a: 20, // Saria: copies prep-end printer in front
   chess_char_5_17_a: 26, // Mountain: investShip +1 per operator gained this prep
   chess_char_3_04_a: 18, // Swire Alter: [yanShip, investShip] +1g/prep
   chess_char_2_19_a: 14, // Tin Man T2: cheap investShip bridge
@@ -284,38 +298,50 @@ export const CYCLE_SHOP_BASES = Object.freeze(new Set([
  */
 export function canHoldEngineBridges(m, ps, { role = 'anchor', forBuy = false } = {}) {
   if (!ps?.isBot || ps.autoplay) return false;
-  if (!m.isSolo && (role !== 'hyper' || !isDesignatedEngineSeat(m, ps))) return false;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: role });
+  const policy = rolePolicyOf(m, ps, effRole);
+  if (!policy.allowEngineBridges || !isInfiniteViableSeed(m, ps)) return false;
+  if (!m.isSolo && effRole !== 'hyper') return false;
+
   const gd = gdOf(m, ps);
-  if (m.round < 8 || m.round >= gd.bossRound) return false;
-  if ((ps.shop?.level ?? 1) < 5) return false;
-  const touch = hasTeamMedic(m, gd);
-  const minLp = forBuy ? (touch ? 20 : 22) : (touch ? 18 : 20);
+  if (m.round < policy.minBridgeRound || m.round >= gd.bossRound) return false;
+  const minLv = m.round >= 5 ? policy.minBridgeLevel : 2;
+  if ((ps.shop?.level ?? 1) < minLv) return false;
+
+  const minLp = forBuy ? 18 : 14;
   if ((ps.lp ?? 0) < minLp) return false;
   if (!m.isSolo) {
-    const alive = (m.order || []).filter((mate) => mate?.alive);
+    const alive = (m.order || []).filter((mate) => mate?.alive !== false);
     if (alive.length < 3) return false;
     const avgLp = alive.reduce((sum, mate) => sum + (mate.lp ?? 0), 0) / alive.length;
-    if (avgLp < (forBuy ? 14 : 12)) return false;
+    if (avgLp < (forBuy ? 16 : 14)) return false;
   }
   return true;
 }
 
 /**
- * Buy 1 missing unbanned Investor / Foresight / Marvel bridge (or Mountain toward 100 investShip)
- * on the designated hyper engine seat while keeping at least 1 free hand slot afterwards.
+ * Buy 1 missing unbanned Investor / Foresight / Marvel bridge, Executor Alter / Civilight Eterna
+ * battery piece, or Mountain / Saria printer on the hyper engine seat.
  */
 export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}) {
   if (!canHoldEngineBridges(m, ps, { role, forBuy: true })) return false;
   const gd = gdOf(m, ps);
-  if (countFree(ps.hand) < 3) return false;
+  const freeHand = countFree(ps.hand);
+  if (freeHand < 1) return false;
 
   const opp = engineOpportunity(m, ps);
-  if (!opp.hasInvest && !(opp.hasVisi && opp.hasMira)) return false;
+  if (!opp.hasInvest && !opp.hasVisi) return false;
 
   const ownedBases = new Set();
   const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
+  let ex501Count = 0;
+  let hasPrinter = false;
   for (const p of ps.allChess()) {
     const pb = gd.baseIdOf(p.id);
+    if (pb === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)) ex501Count++;
+    if (pb === MOUNTAIN_BASE || pb === INES_BASE || pb === 'chess_char_5_12_a' || pb === ASTGENNE_BASE) {
+      hasPrinter = true;
+    }
     if (ownedBases.has(pb)) continue;
     ownedBases.add(pb);
     for (const eb of gd.chess(p.id)?.bonds || []) {
@@ -326,15 +352,17 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   const investActive = !!ps.bonds?.investShip?.active;
   const visiActive = !!ps.bonds?.visiShip?.active;
   const miraActive = !!ps.bonds?.miraShip?.active;
+  const invL = ps.layers?.investShip || 0;
+  const visiL = ps.layers?.visiShip || 0;
   const needInvest = opp.hasInvest && !investActive
     && (ownedByBond.get('investShip') || 0) < (gd.bond('investShip')?.thresholds?.[0] ?? 3);
-  const needMountain = opp.hasInvest && investActive
-    && (ps.layers?.investShip || 0) < 100 && !ownedBases.has(MOUNTAIN_BASE);
+  const needMountain = opp.hasInvest && investActive && invL < 100 && !ownedBases.has(MOUNTAIN_BASE);
   const needVisi = opp.hasVisi && !visiActive
     && (ownedByBond.get('visiShip') || 0) < (gd.bond('visiShip')?.thresholds?.[0] ?? 2);
+  const needVisiFarm = opp.hasVisi && visiL < 150;
   const needMira = opp.hasMira && !miraActive && m.round >= 6
     && (ownedByBond.get('miraShip') || 0) < (gd.bond('miraShip')?.thresholds?.[0] ?? 2);
-  if (!needInvest && !needMountain && !needVisi && !needMira) return false;
+  if (!needInvest && !needMountain && !needVisi && !needVisiFarm && !needMira) return false;
 
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
   let bestIdx = -1;
@@ -343,28 +371,49 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   (ps.shop?.slots || []).forEach((slot, idx) => {
     if (!slot || slot.sold || slot.kind !== 'chess') return;
     const base = gd.baseIdOf(slot.id);
-    if (ownedBases.has(base)) return;
+    const merges = !!ps.completesChessMerge?.(slot.id);
+    const isExtra501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && m.round >= 6
+      && (ex501Count < 2 || merges);
+    if (ownedBases.has(base) && !isExtra501) return;
     const rec = gd.chess(slot.id);
     if (!rec) return;
     const bonds = rec.bonds || [];
     const price = ps.priceOf(slot);
     const invTh = gd.bond('investShip')?.thresholds?.[0] ?? 3;
+    const visiTh = gd.bond('visiShip')?.thresholds?.[0] ?? 2;
     const completesInvest = needInvest && (ownedByBond.get('investShip') || 0) >= invTh - 1
       && bonds.includes('investShip');
-    const extraBuffer = price <= 1 || completesInvest ? 0 : 2;
+    const completesVisi = needVisi && (ownedByBond.get('visiShip') || 0) >= visiTh - 1
+      && bonds.includes('visiShip');
+    if (freeHand < 2 && !completesInvest && !completesVisi && base !== EXECUTOR_ALTER_BASE && !merges) return;
+
+    const extraBuffer = price <= 1 || completesInvest || completesVisi || base === EXECUTOR_ALTER_BASE ? 0 : 1;
     if (price > ps.funds - reserve - extraBuffer) return;
 
     let score = 0;
     let hits = 0;
     if (needInvest && bonds.includes('investShip')) {
-      score = Math.max(score, 120);
+      score = Math.max(score, completesInvest ? 175 : 135);
       hits++;
     } else if (needMountain && base === MOUNTAIN_BASE) {
-      score = Math.max(score, 118);
+      score = Math.max(score, 130);
+      hits++;
+    }
+    if (base === EXECUTOR_ALTER_BASE && needVisiFarm && (!ownedBases.has(base) || ex501Count < 2 || merges)) {
+      score = Math.max(score, ex501Count === 0 ? 135 : 110);
+      hits++;
+    } else if (base === CIVILIGHT_BASE && needVisiFarm && ex501Count >= 1 && !ownedBases.has(base)) {
+      score = Math.max(score, 115);
+      hits++;
+    } else if (base === INES_BASE && needVisiFarm && !ownedBases.has(base)) {
+      score = Math.max(score, 110);
+      hits++;
+    } else if (base === SARIA_BASE && hasPrinter && !ownedBases.has(base) && m.round >= 7) {
+      score = Math.max(score, 105);
       hits++;
     }
     if (needVisi && bonds.includes('visiShip')) {
-      score = Math.max(score, 95);
+      score = Math.max(score, completesVisi ? 125 : 95);
       hits++;
     }
     if (needMira && bonds.includes('miraShip')) {
@@ -374,6 +423,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
     if (score <= 0) return;
 
     if (hits >= 2) score += 20;
+    if (merges) score += 24;
     if (focus && bonds.includes(focus)) score += 14;
     else if (bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active)) score += 10;
     score += (ENGINE_BRIDGE_BONUS[base] || 0) - price * 3;
@@ -401,9 +451,10 @@ export function shouldRunNaturalInfinite(m, ps) {
   const miraL = ps.layers?.miraShip || 0;
   const visiL = ps.layers?.visiShip || 0;
 
+  if (visiActive && visiL >= 150 && ps.funds >= 1) return true;
   if (visiActive && visiL >= 60) return true;
   if (miraActive && miraL >= 50) return true;
-  if (investActive && (visiActive || miraActive || ps.shop.freeRefreshes >= 1)) return true;
+  if (investActive && (visiActive || miraActive || ps.shop.freeRefreshes >= 1 || ps.funds >= 6)) return true;
   if (ps.funds >= 2) {
     return ps.shop.slots.some((s) => scoreCycleShopSlot(m, ps, gd, s, invMul, 0, !investActive) > 0);
   }
@@ -470,7 +521,12 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (freeSlot(ps.hand) < 0) return -1;
   const price = ps.priceOf(slot);
   const base = gd.baseIdOf(slot.id);
+  const investActive = invMul >= 2;
+  const visiActive = !!ps.bonds?.visiShip?.active;
+  const visiL = ps.layers?.visiShip || 0;
+  const visi150 = visiActive && visiL >= 150;
   const isSelfFunding = price === 0
+    || (price === 1 && visi150)
     || (invMul >= 2 && (base === SWIRE_BASE || base === FLAMETAIL_BASE || (base === PROVENCE_BASE && price <= 2)))
     || (base === EXUSIAI2_BASE && 2 * invMul + 1 >= price)
     || (base === EXUSIAI_BASE && invMul + 1 >= price);
@@ -478,10 +534,6 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   const rec = gd.chess(slot.id);
   if (!rec) return -1;
 
-  const investActive = invMul >= 2;
-  const visiActive = !!ps.bonds?.visiShip?.active;
-  const visiL = ps.layers?.visiShip || 0;
-  const visi150 = visiActive && visiL >= 150;
   const miraActive = !!ps.bonds?.miraShip?.active;
   const hasTopTarget = !!topUncappedActiveBond(ps);
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
@@ -489,6 +541,10 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
 
   if (price === 0) {
     return anyGain ? 1120 + Math.min(80, baseGainLayers * invMul * 4) : 960;
+  }
+  if (visi150 && price === 1
+    && (anyGain || (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b)))) {
+    return 940 + Math.min(80, baseGainLayers * invMul * 4);
   }
   if (base === SWIRE_BASE && (investActive || (!profitOnly && price <= 2))) {
     return (investActive ? 1250 : 480) - price * 5;
@@ -692,15 +748,32 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     }
 
     const free = ps.shop.freeRefreshes > 0;
+    const visiL = ps.layers?.visiShip || 0;
     const miraHot = !!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 100;
-    const visiHot = (!!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 150)
-      || (invMul >= 3 && !!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 80);
+    const visiHot = (!!ps.bonds?.visiShip?.active && visiL >= 150)
+      || (invMul >= 3 && !!ps.bonds?.visiShip?.active && visiL >= 80);
+
+    if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
+      && (visiL >= 80 || invMul >= 2)
+      && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve) {
+      if (tryAction(() => ps.levelUp())) {
+        acts++;
+        yield;
+        continue;
+      }
+    }
 
     if (!profitOnly && (invMul >= 2 || visiHot || miraHot) && freeSlot(ps.hand) >= 0) {
       const ownedBases = new Set();
       const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
+      let ex501Count = 0;
+      let hasPrinter = false;
       for (const q of ps.allChess()) {
         const qb = gd.baseIdOf(q.id);
+        if (qb === EXECUTOR_ALTER_BASE && !gd.isGolden(q.id)) ex501Count++;
+        if (qb === MOUNTAIN_BASE || qb === INES_BASE || qb === 'chess_char_5_12_a' || qb === ASTGENNE_BASE) {
+          hasPrinter = true;
+        }
         if (ownedBases.has(qb)) continue;
         ownedBases.add(qb);
         for (const eb of gd.chess(q.id)?.bonds || []) {
@@ -717,7 +790,12 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
         if (!rec) return;
         const base = gd.baseIdOf(slot.id);
         const merges = !!ps.completesChessMerge?.(slot.id);
-        const isPrinter = !ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base);
+        const needVisiFarm = !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
+        const wantsEx501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && (ex501Count < 2 || merges);
+        const wantsCiv = base === CIVILIGHT_BASE && needVisiFarm && ex501Count >= 1 && !ownedBases.has(base);
+        const wantsSaria = base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
+        const isPrinter = (!ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base))
+          || wantsEx501 || wantsCiv || wantsSaria;
         const inactiveMatches = (rec.bonds || []).filter(
           (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
         );
@@ -726,9 +804,9 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
           (b) => (ownedByBond.get(b) || 0) + 1 >= (gd.bond(b)?.thresholds?.[0] ?? 2),
         );
         if (!merges && !isPrinter && !fillsBridge) return;
-        if (!merges && !completesBridge && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
-        const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (isPrinter ? 140 : 0)
-          + (fillsBridge ? 110 : 0) - price * 4;
+        if (!merges && !completesBridge && !wantsEx501 && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
+        const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsEx501 ? 155 : 0)
+          + (isPrinter ? 140 : 0) + (fillsBridge ? 110 : 0) - price * 4;
         if (sc > engineScore) {
           engineScore = sc;
           engineIdx = idx;

@@ -38,6 +38,7 @@ import {
   tileKey,
 } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
+import { DIRS, frontOf } from '../sim/dir.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
@@ -49,6 +50,14 @@ import {
   prtsState,
   tryAction,
 } from './botPrtsMacro.js';
+import {
+  CIVILIGHT_BASE,
+  CIVILIGHT_TARGET_PRIORITY,
+  effectivePrtsRole,
+  HYPER_PRINTER_PRIORITY,
+  isHyperFarmingActive,
+  SARIA_BASE,
+} from './botPrtsRoles.js';
 import {
   hitsFlyRec,
   isBlockerRec,
@@ -1320,6 +1329,100 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   return null;
 }
 
+function pairSupporterBehindTarget(m, ps, gd, supporter, target, lockedUids) {
+  const sLoc = ps.find(supporter.uid);
+  const tLoc = ps.find(target.uid);
+  if (sLoc?.area !== 'board' || tLoc?.area !== 'board') return false;
+  const [sr, sc] = parseKey(sLoc.key);
+  const [tr, tc] = parseKey(tLoc.key);
+  const supClass = placeClass(gd.chess(supporter.id));
+  const legalSet = new Set(legalTiles(ps.deployMap(), supClass).map(([r, c]) => tileKey(r, c)));
+
+  // Already adjacent: rotate in place so supporter directly faces target.
+  for (const d of DIRS) {
+    const [fr, fc] = frontOf(sr, sc, d);
+    if (fr === tr && fc === tc) {
+      if ((sLoc.piece?.dir || 'RIGHT') === d) return true;
+      return tryAction(() => ps.move(supporter.uid, { area: 'board', row: sr, col: sc }, d));
+    }
+  }
+
+  const inf = infectionTilesOf(m, ps);
+  const candidates = [];
+  for (const d of DIRS) {
+    const [fr, fc] = frontOf(0, 0, d);
+    const nr = tr - fr;
+    const nc = tc - fc;
+    const k = tileKey(nr, nc);
+    if (!legalSet.has(k)) continue;
+    const occ = ps.board.get(k);
+    if (occ) {
+      if (lockedUids.has(occ.uid)) continue;
+      const occClass = placeClass(gd.chess(occ.id));
+      const occLegal = legalTiles(ps.deployMap(), occClass).some(([r, c]) => r === sr && c === sc);
+      if (!occLegal) continue;
+    }
+    const prio = (inf.has(k) ? 0 : 100) + (occ ? 0 : 20);
+    candidates.push({ nr, nc, d, prio });
+  }
+  candidates.sort((a, b) => b.prio - a.prio || a.nr - b.nr || a.nc - b.nc);
+  for (const cand of candidates) {
+    if (tryAction(() => ps.move(supporter.uid, { area: 'board', row: cand.nr, col: cand.nc }, cand.d))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findPriorityBoardTarget(gd, boardPieces, baseOrder) {
+  for (const targetBase of baseOrder) {
+    const matches = boardPieces
+      .filter((p) => gd.baseIdOf(p.id) === targetBase)
+      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid);
+    if (matches[0]) return matches[0];
+  }
+  return null;
+}
+
+/**
+ * Pairs Civilight Eterna (4_25) directly behind Executor Alter / priority battle-stackers and
+ * Saria (5_11) directly behind the highest-value Prep-End printer on an active Hyper seat.
+ */
+export function applyHyperMultiplierRig(m, ps) {
+  if (!ps?.isBot || ps.autoplay) return 0;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
+  if (!isHyperFarmingActive(m, ps, effRole)) return 0;
+
+  const gd = gdOf(m, ps);
+  const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
+  if (boardPieces.length < 2) return 0;
+
+  const lockedUids = new Set();
+  let paired = 0;
+
+  const civ = boardPieces.find((p) => gd.baseIdOf(p.id) === CIVILIGHT_BASE);
+  if (civ) {
+    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== civ.uid), CIVILIGHT_TARGET_PRIORITY);
+    if (tgt && pairSupporterBehindTarget(m, ps, gd, civ, tgt, lockedUids)) {
+      lockedUids.add(civ.uid);
+      lockedUids.add(tgt.uid);
+      paired++;
+    }
+  }
+
+  const saria = boardPieces.find((p) => gd.baseIdOf(p.id) === SARIA_BASE);
+  if (saria) {
+    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== saria.uid), HYPER_PRINTER_PRIORITY);
+    if (tgt && pairSupporterBehindTarget(m, ps, gd, saria, tgt, lockedUids)) {
+      lockedUids.add(saria.uid);
+      lockedUids.add(tgt.uid);
+      paired++;
+    }
+  }
+
+  return paired;
+}
+
 export function prtsFinishLayout(m, ps) {
   if (!ps.isBot || ps.autoplay) return;
   const gd = gdOf(m, ps);
@@ -1327,6 +1430,7 @@ export function prtsFinishLayout(m, ps) {
     prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
     return;
   }
+  applyHyperMultiplierRig(m, ps);
   optimizeLisaGainTrigger(m, ps);
 }
 

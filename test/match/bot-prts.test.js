@@ -32,9 +32,14 @@ import {
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
   prtsDiyT6PicksForSeat,
+  prtsLevelUp,
   prtsRoleOf,
   syncPrtsState,
 } from '../../server/match/botPrtsMacro.js';
+import {
+  effectivePrtsRole,
+  ROLE_POLICY,
+} from '../../server/match/botPrtsRoles.js';
 import {
   analyzeChessGarrisons,
   prtsBuyLoopSteps,
@@ -59,6 +64,7 @@ import { pieceBonds } from '../../server/match/bondsMeta.js';
 import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
+  equipHyperFarmingItems,
   equipPrtsItems,
   equipPrtsItemsFull,
   findBestPrtsShopItem,
@@ -73,6 +79,7 @@ import {
   simulateBranchCombat,
 } from '../../server/match/botPrtsPlanner.js';
 import {
+  applyHyperMultiplierRig,
   buildGunBossDecoyPlanSteps,
   buildOriginiumCarryPlanSteps,
   infectionTilesOf,
@@ -82,6 +89,7 @@ import {
   prtsNormalSustainArrangeSteps,
   prtsPlanLayoutSteps,
 } from '../../server/match/botPrtsPlacement.js';
+import { frontOf } from '../../server/sim/dir.js';
 import {
   foresightSmartLevelSix,
   foresightSnipeSteps,
@@ -822,19 +830,21 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
   try {
     h.start();
     const [p0, p1, p2, p3] = h.m.order;
+    h.m.disabledBonds = [];
     p0.bandId = 'band_justin';
     p1.bandId = 'band_mlyss';
     p2.bandId = 'band_damaztic';
     p3.bandId = 'band_jesica';
 
     assert.equal(prtsRoleOf(h.m, p1), 'hyper');
-    assert.equal(prtsRoleOf(h.m, p0), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p0), 'anchor');
     assert.equal(prtsRoleOf(h.m, p2), 'anchor');
     assert.equal(prtsRoleOf(h.m, p3), 'anchor');
     assert.equal(prtsRoleOf(h.m, p2, { stance: 'hyper' }), 'hyper');
 
-    // Mixed lobby: 2 healthy hyper humans -> bots yield hyper and all anchor.
+    // Mixed lobby: healthy hyper human -> bots yield hyper and all anchor.
     h.toPrep(6);
+    h.m.disabledBonds = [];
     p0.bandId = 'band_justin';
     p1.bandId = 'band_mlyss';
     p2.bandId = 'band_damaztic';
@@ -1833,16 +1843,21 @@ test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and c
     assert.equal(sustainNeedOf(h.m, p0).wantCount, 1, 'm04 R5 L3 requests only 1 sustain slot');
     p0.bandId = 'band_amedic';
 
-    // 1) Engine bridge gate: rejected at R7, rejected at R8 L4, rejected at lp=17 (10007 scenario), and rejected if lobby bleeds.
+    // 1) Engine bridge gate: blocked on anchor/support, allowed early (R4+ L2 / R5+ L3) on healthy hyper,
+    //    rejected below L3 on R5+, rejected at lp=17 (forBuy), and rejected when lobby bleeds or < 3 alive.
+    h.m.disabledBonds = [];
     h.toPrep(7);
     for (const mate of h.m.order) {
       mate.lp = 25;
       mate.shop.level = 5;
     }
-    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
-      'must block engine bridge hoarding on R7');
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'anchor', forBuy: true }), false,
+      'anchor seats must never hold or buy engine bridges');
+    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), true,
+      'healthy infinite-viable hyper seat may collect engine bridges by R7');
 
     h.toPrep(8);
+    h.m.disabledBonds = [];
     for (const mate of h.m.order) mate.lp = 25;
     for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
       if (q?.kind === 'chess') p1.sell(q.uid);
@@ -1853,26 +1868,24 @@ test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and c
     p1.temp.fill(null);
     p1.shop.slots.fill(null);
     p1.shop.slots[0] = { id: 'chess_char_2_19_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
-    p1.shop.level = 4;
+    p1.shop.level = 2;
     assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
-      'must block engine bridge hoarding while shop level < 5');
+      'must block R5+ engine bridge hoarding while shop level < 3');
     assert.equal(protectPrtsEnginePieces(h.m, p1, { role: 'hyper' }), 0);
 
     p1.shop.level = 5;
     p1.lp = 17;
     assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
-      '1-Touch fragile hyper seat (lp=17) must not buy engine bridges');
+      'fragile hyper seat (lp=17) must not buy engine bridges');
     assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), false);
 
-    p1.lp = 18;
     assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: false }), true,
-      '1-Touch protect allows minor LP hysteresis (18) while buy still requires >= 20');
-    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false);
+      'protect holds existing bridges down to lp=14 while buy requires lp >= 18');
 
     p1.lp = 25;
     p0.lp = 5;
     p2.lp = 5;
-    p3.lp = 10; // avg team LP = 11.25 < 14
+    p3.lp = 10; // avg team LP = 11.25 < 16
     assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
       'must block engine hoarding when average team LP is bleeding');
 
@@ -1889,16 +1902,9 @@ test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and c
     for (const mate of h.m.order) mate.lp = 25;
     assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), true);
 
-    // Zero-Touch seat requires higher LP (22 buy / 20 protect).
     p0.bandId = 'band_amiya';
-    p1.lp = 20;
-    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false,
-      '0-Touch hyper seat at lp=20 must skip buying engine bridges');
-    assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: false }), true,
-      '0-Touch protect holds existing bridges down to lp=20');
-    p1.lp = 22;
     assert.equal(buyEngineBridgeUnit(h.m, p1, { reserve: 0, role: 'hyper' }), true,
-      '0-Touch healthy L5+ R8+ hyper seat (lp=22) drafts investShip bridge');
+      'healthy 0-Touch hyper seat drafts missing investShip bridge');
 
     // 2) Zero-Touch sustainNeedOf gates 2nd healer to R8+ L5+ (even on m04) and protectZeroTouchSustain caps #2 base pairs.
     p0.shop.level = 4;
@@ -2763,6 +2769,142 @@ test('Stage 14C: faction sustain prioritization, dynamic multi-healer demand, R5
     h.toPrep(h.m.gd.bossRound);
     h.m.bossId = 'boss_2';
     assert.equal(sustainNeedOf(h.m, p0).wantCount, 2, 'R14 boss_2 0-Touch must request 2 sustain units');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civilight Eterna + Saria rig, and 1g visi150 cycling', () => {
+  const mods = botModuleFiles();
+  assert.ok(mods.has('botPrtsRoles.js'), 'botModuleFiles() must include botPrtsRoles.js for browser Workers');
+  assert.equal(ROLE_POLICY.anchor.allowEngineBridges, false);
+  assert.equal(ROLE_POLICY.hyper.allowEngineBridges, true);
+
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10002, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amiya';
+    h.m.disabledBonds = [];
+
+    // 1) Strictly 1 hyper on infinite-viable seeds; 0 hyper if both investShip and visiShip are disabled;
+    //    effectivePrtsRole downgrades fragile LP < 14 back to anchor.
+    h.toPrep(6);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amiya';
+    h.m.disabledBonds = [];
+    const roles = h.m.order.map((p) => prtsRoleOf(h.m, p));
+    assert.equal(roles.filter((r) => r === 'hyper').length, 1, 'strictly 1 hyper seat in 4-bot infinite-viable lobby');
+    assert.equal(roles[1], 'hyper', 'band_mlyss takes single designated hyper slot');
+
+    h.m.disabledBonds = ['investShip', 'visiShip'];
+    for (const p of h.m.order) {
+      assert.equal(prtsRoleOf(h.m, p), 'anchor', 'all bots play anchor when investShip and visiShip are banned');
+    }
+    h.m.disabledBonds = [];
+    p1.lp = 12;
+    assert.equal(effectivePrtsRole(h.m, p1, { rawRole: 'hyper' }), 'anchor',
+      'critical LP (< 14) downgrades hyper to anchor');
+    p1.lp = 25;
+
+    // 2) protectPrtsEnginePieces respects Array disabledBonds and blocks anchor bench clutter.
+    assert.equal(protectPrtsEnginePieces(h.m, p0, { role: 'anchor' }), 0,
+      'anchor seats must return 0 protected engine pieces');
+    p1.funds = 40;
+    p1.shop.level = 5;
+    p1.shop.upgradePrice = 6;
+    const invPiece = give(h.m, p1, 'chess_char_2_19_a', 'hand');
+    assert.ok(invPiece);
+    h.m.disabledBonds = ['investShip', 'visiShip'];
+    assert.equal(protectPrtsEnginePieces(h.m, p1, { role: 'hyper' }), 0,
+      'protectPrtsEnginePieces skips disabled Array bonds cleanly');
+    h.m.disabledBonds = [];
+
+    // 3) Role-specific L6: hyper upgrades L5 -> L6 at R9 with visiShip >= 80 while anchor stays at L5.
+    h.toPrep(9);
+    h.m.disabledBonds = [];
+    p0.lp = 25;
+    p0.funds = 30;
+    p0.shop.level = 5;
+    p0.shop.upgradePrice = 8;
+    p1.lp = 25;
+    p1.funds = 30;
+    p1.shop.level = 5;
+    p1.shop.upgradePrice = 8;
+    p1.addLayers('visiShip', 90);
+    prtsLevelUp(h.m, p0, { role: 'anchor' });
+    assert.equal(p0.shop.level, 5, 'anchor holds L5 at R9 when upgradePrice=8');
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 6, 'hyper unlocks fast L6 at R9 with visiShip >= 80');
+
+    // 4) Farming lineup, item routing (4_03/4_08/5_02 -> 5_01), and frontOf positional rig (4_25 -> 5_01, 5_11 -> 5_17).
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1.botStrategyState = { ...(p1.botStrategyState || {}), prts: { focus: 'lateranoShip', role: 'hyper', foresight: true } };
+    const ex = give(h.m, p1, 'chess_char_5_01_a', 'board', legalTileFor(h.m, p1, 'chess_char_5_01_a'));
+    const civ = give(h.m, p1, 'chess_char_4_25_a', 'hand');
+    const mtn = give(h.m, p1, 'chess_char_5_17_a', 'board', legalTileFor(h.m, p1, 'chess_char_5_17_a'));
+    const saria = give(h.m, p1, 'chess_char_5_11_a', 'hand');
+    assert.ok(ex && civ && mtn && saria);
+
+    const lineup = prtsChooseLineup(h.m, p1);
+    const chosenUids = new Set(lineup.set.map((p) => p.uid));
+    assert.ok(chosenUids.has(ex.uid) && chosenUids.has(civ.uid) && chosenUids.has(mtn.uid) && chosenUids.has(saria.uid),
+      'Hyper farming lineup must deploy 5_01, 4_25, 5_17, and 5_11');
+
+    // Deploy all 4 onto distinct legal tiles before testing rig pairing & item routing.
+    for (const u of [civ, saria]) {
+      const tile = legalTileFor(h.m, p1, u.id);
+      if (tile) p1.move(u.uid, { area: 'board', row: tile[0], col: tile[1] }, 'RIGHT');
+    }
+    giveItem(h.m, p1, 'chess_item_4_03_e_a', 'hand');
+    giveItem(h.m, p1, 'chess_item_5_02_e_a', 'hand');
+    equipHyperFarmingItems(h.m, p1);
+    assert.deepEqual((ex.items || []).map((it) => it.id).sort(), ['chess_item_4_03_e_a', 'chess_item_5_02_e_a'],
+      'equipHyperFarmingItems routes Finite Accelerator & Eternal Ice onto Executor Alter');
+
+    const pairedCount = applyHyperMultiplierRig(h.m, p1);
+    assert.ok(pairedCount >= 1, 'applyHyperMultiplierRig pairs multiplier supporters');
+    const civLoc = p1.find(civ.uid);
+    const exLoc = p1.find(ex.uid);
+    const [cr, cc] = parseKey(civLoc.key);
+    const [er, ec] = parseKey(exLoc.key);
+    const civDir = civLoc.piece?.dir || civ.dir || 'RIGHT';
+    const [cfr, cfc] = frontOf(cr, cc, civDir);
+    assert.deepEqual([cfr, cfc], [er, ec],
+      `Civilight Eterna (${civLoc.key}:${civDir}) must face Executor Alter (${exLoc.key}) [paired=${pairedCount}]`);
+
+    const sariaLoc = p1.find(saria.uid);
+    const mtnLoc = p1.find(mtn.uid);
+    const [sr, sc] = parseKey(sariaLoc.key);
+    const [mr, mc] = parseKey(mtnLoc.key);
+    const sariaDir = sariaLoc.piece?.dir || saria.dir || 'RIGHT';
+    const [sfr, sfc] = frontOf(sr, sc, sariaDir);
+    assert.deepEqual([sfr, sfc], [mr, mc], 'Saria (5_11) faces directly into Mountain (5_17)');
+
+    // 5) scoreCycleShopSlot treats 1g SERVER_GAIN T2 units as self-funding under visiShip >= 150.
+    p1.addLayers('visiShip', 80); // now >= 150 and visiShip active via 4_04/5_01:
+    give(h.m, p1, 'chess_char_4_04_a', 'hand');
+    p1.recompute();
+    p1.funds = 1;
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_2_03_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    const unitRec = h.m.gd.chess('chess_char_2_03_a');
+    if (p1.bonds?.visiShip?.active && (p1.layers?.visiShip || 0) >= 150 && (unitRec?.garrisonIds || []).length) {
+      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true) >= 940,
+        'visiShip >= 150 scores 1g SERVER_GAIN units as self-funding above bank reserve');
+    }
 
     checkInvariants(h.m);
   } finally {
