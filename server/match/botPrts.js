@@ -30,9 +30,11 @@ import {
 } from './botPrtsMacro.js';
 import {
   bestZeroTouchSustainPiece,
+  buildContext,
   buyInvestorMembersFirst,
   investorFirstSteps,
   prtsBuyLoopSteps,
+  prtsChooseLineup,
   prtsInvestorSpendDown,
   prtsInvestorTradeLoop,
   prtsMaybeFreeze,
@@ -45,6 +47,13 @@ import {
   protectZeroTouchSustain,
 } from './botPrtsEconomy.js';
 import { planPrtsPrep, replayPrtsTapeSteps } from './botPrtsPlanner.js';
+import {
+  prtsTraceOf,
+  pushPrtsTrace,
+  rememberArrangeJob,
+  takeArrangeJob,
+  tracePiece,
+} from './botPrtsTrace.js';
 import {
   buyNeededCoopHealer,
   buyOneBossGearOrProjection,
@@ -63,6 +72,7 @@ import {
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  designatedPrtsRole,
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
@@ -310,6 +320,95 @@ function traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes) {
     goal: `Foresight snipe (depth ${maxDepth})`,
     reason: `Scanning up to ${maxDepth} rolls for up to ${maxSnipes} high-priority unit/engine snipe(s).`,
   });
+}
+
+// ---- opt-in lineup trace (botPrtsTrace.js): runs only while a tool sets m._prtsTrace ----
+
+/** Opens the trace entry of a seat's final arrangement: the pieces it owns now; the branch fills in `path`. */
+function startArrangeTrace(trace, m, ps) {
+  const note = { k: 'arrange', r: m.round, s: ps.seat, path: 'legacy', owned: ps.allChess().map((p) => p.uid) };
+  if (!ps.isBot || ps.autoplay) note.path = 'not a bot seat';
+  pushPrtsTrace(trace, note);
+  return note;
+}
+
+/** Keeps the final arrangement's rehearsal job for the battle-board entry while tracing; returns the job. */
+function keepArrangeJob(note, ps, job) {
+  if (note) rememberArrangeJob(ps, job);
+  return job;
+}
+
+/** The index of the seat's last final-arrangement entry of this round, or -1. */
+function lastArrangeIndex(trace, m, ps) {
+  for (let j = trace.length - 1; j >= 0; j--) {
+    const e = trace[j];
+    if (e.k === 'arrange' && e.s === ps.seat && e.r === m.round) return j;
+  }
+  return -1;
+}
+
+/** The last 'lineup' answer of the PRTS chooser for this seat after its final arrangement began, or null. */
+function lastLineupAnswer(trace, m, ps, from) {
+  for (let j = trace.length - 1; j > from; j--) {
+    const e = trace[j];
+    if (e.k === 'promote' && e.s === ps.seat && e.r === m.round && e.call === 'lineup') return e;
+  }
+  return null;
+}
+
+/**
+ * The board the seat takes into battle, compared with the PRTS chooser's last answer (if this prep's arrangement used
+ * it), the rehearsal's pick and the pieces that arrived after the arrangement; then the PRTS lineup rule's answer on
+ * exactly this board ('audit' entry), which changes nothing.
+ */
+function traceBattleBoard(trace, m, ps) {
+  if (!ps.isBot || ps.autoplay) return;
+  const from = lastArrangeIndex(trace, m, ps);
+  const arrange = from >= 0 ? trace[from] : null;
+  const chooser = from >= 0 ? lastLineupAnswer(trace, m, ps, from) : null;
+  const job = takeArrangeJob(ps);
+  const deployed = [...ps.board.values()].filter((p) => p?.kind === 'chess');
+  const onBoard = new Set(deployed.map((p) => p.uid));
+  const bench = ps.allChess().filter((p) => !onBoard.has(p.uid));
+  const owned = new Set(arrange?.owned || []);
+  const entry = {
+    k: 'final',
+    r: m.round,
+    s: ps.seat,
+    path: arrange?.path ?? null,
+    designated: designatedPrtsRole(m, ps),
+    role: effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }),
+    band: ps.bandId ?? null,
+    lv: ps.shop?.level ?? null,
+    lp: ps.lp ?? null,
+    deployed: deployed.map(tracePiece),
+    bench: bench.map(tracePiece),
+    late: arrange ? bench.filter((p) => !owned.has(p.uid)).map((p) => p.uid) : [],
+  };
+  if (job) {
+    const best = job.best || null;
+    entry.rehearsal = {
+      done: !!job.done,
+      pick: Array.isArray(job.plans) ? job.plans.indexOf(best) : null,
+      alt: !!best?.lineup,
+      swaps: best?.swaps ?? null,
+    };
+  }
+  if (chooser) {
+    const chosen = new Set(chooser.out);
+    entry.chooser = chooser.out;
+    entry.added = deployed.filter((p) => !chosen.has(p.uid)).map((p) => p.uid);
+    entry.removed = chooser.out.filter((uid) => !onBoard.has(uid));
+    if (entry.added.length || entry.removed.length) {
+      if (entry.rehearsal?.alt) entry.via = 'rehearsal alternative lineup';
+      else if (!entry.removed.length) entry.via = 'free slot filled after the lineup';
+      else entry.via = 'changed after the lineup';
+    }
+  } else if (arrange) {
+    entry.via = arrange.path === 'legacy' ? 'legacy lineup chooser' : 'no PRTS lineup answer';
+  }
+  pushPrtsTrace(trace, entry);
+  if (m.wave) prtsChooseLineup(m, ps, buildContext(m, ps), { traceAs: 'audit' });
 }
 
 export const PRTS_ENGINE = defineTactic({
@@ -618,6 +717,8 @@ export const PRTS_PLACEMENT = defineTactic({
   at: {
     *arrangeSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
+      const trace = opts.final ? prtsTraceOf(m) : null;
+      const note = trace ? startArrangeTrace(trace, m, ps) : null;
       if (ps.isBot && !ps.autoplay) {
         // the arrangement's withdrawals (legacy's included) honour planProtected: keep Investor members off the sale
         protectInvestorMembers(m, ps);
@@ -655,7 +756,8 @@ export const PRTS_PLACEMENT = defineTactic({
               reason: `Running multi-lineup boss rehearsal (${m.botRehearsal} layouts) on final boss wave.`,
             });
           }
-          return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
+          if (note) note.path = 'boss';
+          return keepArrangeJob(note, ps, yield* prtsHiddenCoreArrangeSteps(m, ps, opts));
         }
         const infCount = infectionTilesOf(m, ps).size;
         const isNormalCoopSustain = !m.isSolo
@@ -693,7 +795,8 @@ export const PRTS_PLACEMENT = defineTactic({
               reason: `Rehearsing custom placement candidates (${reasons.join(', ')}; cap ${m.botRehearsal} layouts).`,
             });
           }
-          return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
+          if (note) note.path = isNormalCoopSustain ? 'sustain' : 'hyper';
+          return keepArrangeJob(note, ps, yield* prtsNormalSustainArrangeSteps(m, ps, opts));
         }
         if (opts.final && m.onBotTrace && !m._botPrtsPlanning) {
           const st = prtsState(ps);
@@ -706,11 +809,14 @@ export const PRTS_PLACEMENT = defineTactic({
           });
         }
       }
-      return yield* ctx.next();
+      return keepArrangeJob(note, ps, yield* ctx.next());
     },
     finishLayout(ctx) {
       prtsFinishLayout(ctx.match, ctx.player);
-      return ctx.next(...ctx.args);
+      const r = ctx.next(...ctx.args);
+      const trace = prtsTraceOf(ctx.match);
+      if (trace) traceBattleBoard(trace, ctx.match, ctx.player);
+      return r;
     },
   },
 });

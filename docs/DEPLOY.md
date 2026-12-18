@@ -731,6 +731,8 @@ Risk 难度曲线，玩家在休整期怎么花钱等。**默认关闭**：不�
 所以可以从 spec 重放。
 （fork）AI 基准测试（`tools/botbench.mjs --records`）以详细模式写同样的记录（`detail: 1`，多出按来源的资金收入、整备区、
 AI 角色、战斗时长与结局、Boss 结果和联防明细；字段见 `server/match/records.js` 文件头）；服务器从不开启详细模式。
+再加 `--trace` 时，每份记录旁多一个 `.trace.jsonl.gz`：PRTS AI 的阵容决策（`server/match/botPrtsTrace.js`），每局最多
+20 MB 的 JSON 行；botbench 工作流的 `trace` 输入会把它们上传为 `traces-*` 制品。
 
 **记录从不包含**：玩家名字或 id、房间号、IP 地址、令牌、浏览器或设备信息、具体时刻（只有日期）、表情或聊天、
 「问题反馈」的文本。席位只有 `s0`–`s3` 和玩家 / AI 之分：无法把同一个玩家的多场对局联系起来。

@@ -127,6 +127,7 @@ import { createRng, deriveSeed } from '../../server/sim/rng.js';
 import { validateDiyPicks } from '../../shared/diy.js';
 import { BOTBENCH_SUITE_PACKS, BOTBENCH_SUITES, resolveSeedList, resolveSuitePack } from '../../tools/botbench-suites.mjs';
 import { DATA, checkInvariants, give, giveItem, legalTileFor, makeMatch } from './harness.js';
+import { PRTS_TRACE_CAP } from '../../server/match/botPrtsTrace.js';
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   seat: i,
@@ -4188,4 +4189,46 @@ test('PRTS sell junk: a benched tier 1 elite the full lineup no longer fields is
   } finally {
     h.m.dispose();
   }
+});
+
+/** Plays one fake-battle coop4:ABYSS PRTS match; returns every seat action (intent, arguments, result) in order. */
+function playLoggedMatch(seed, trace) {
+  const INTENTS = ['buy', 'refresh', 'freeze', 'levelUp', 'sell', 'equip', 'useArt', 'destroy', 'move', 'pickReward', 'setReady'];
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed, seats: botSeats(4), botStrategy: 'prts', botRehearsal: 0 });
+  const actions = [];
+  try {
+    if (trace) h.m._prtsTrace = trace;
+    for (const ps of h.m.order) {
+      for (const name of INTENTS) {
+        const fn = ps[name].bind(ps);
+        ps[name] = (...args) => {
+          const res = fn(...args);
+          actions.push(`${h.m.round} ${ps.seat} ${name} ${JSON.stringify(args)} ${!!res?.ok}`);
+          return res;
+        };
+      }
+    }
+    h.start();
+    const ended = h.runToEnd();
+    actions.push(JSON.stringify({ ended, lp: h.m.order.map((ps) => ps.lp) }));
+    return actions;
+  } finally {
+    h.m.dispose();
+  }
+}
+
+test('PRTS lineup trace: off by default, and a traced match takes exactly the same actions', () => {
+  const plain = playLoggedMatch(10005, null);
+  const trace = [];
+  const traced = playLoggedMatch(10005, trace);
+  assert.ok(plain.length > 200, `the match took actions (${plain.length})`);
+  assert.deepEqual(traced, plain, 'the trace changes no action, argument or result');
+
+  assert.ok(trace.length > 0 && trace.length <= PRTS_TRACE_CAP, `trace size ${trace.length}`);
+  const kinds = new Set(trace.map((e) => e.k));
+  for (const k of ['promote', 'arrange', 'final']) assert.ok(kinds.has(k), `the trace has ${k} entries`);
+  assert.ok(trace.some((e) => e.k === 'promote' && e.call === 'audit'), 'the battle board is audited');
+  assert.doesNotThrow(() => JSON.parse(JSON.stringify(trace)), 'entries are plain data');
+  const final = trace.find((e) => e.k === 'final' && e.r >= 7);
+  assert.ok(final && Array.isArray(final.deployed) && final.deployed.every((p) => typeof p.id === 'string'));
 });

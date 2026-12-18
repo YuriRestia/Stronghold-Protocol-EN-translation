@@ -21,6 +21,10 @@
 //              diagnostic only (timings include tracing overhead). No gameplay or RNG changes.
 //   --records D every match is also saved in D as a replayable record, <config>-<seed>.json.gz (the match's own recorder,
 //               server/match/records.js: the same shape a human room leaves; reuse them for analysis and training)
+//   --trace     (fork, with --records) the PRTS lineup decision trace (server/match/botPrtsTrace.js) of every match, as
+//               <record stem>.trace.jsonl.gz beside its record: a header line, the trace entries, a line per round
+//               (LP, leaks) and an end line; at most 20 MB of JSON lines per match, then a `truncated` line. Off: nothing
+//               is traced or written and the output is unchanged
 //   --jobs N    run the matches in N worker threads (outcomes are identical; the timings are then inflated by the
 //               parallel load — measure decision time with --jobs 1)
 //   --rules R   lobby rules for every match, as key=value pairs (shared/rules.js RULES; e.g. ccPatriot=1,ccBoss=2;
@@ -122,6 +126,10 @@ const scenarioRaw = opt.scenario ? JSON.parse(readFileSync(String(opt.scenario),
 const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
 if (recordsDir && isMainThread) mkdirSync(recordsDir, { recursive: true });
+// (fork) --trace: the PRTS lineup trace of each match beside its record (traceFileText)
+const traceOn = opt.trace === true || opt.trace === 'true' || opt.trace === '1';
+if (traceOn && !recordsDir) throw new Error('--trace needs --records D (the trace files go beside the records)');
+const TRACE_FILE_MAX = 20 * 1000 * 1000;
 const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0)) : undefined;
 const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'true' || opt['seat-streams'] === '1';
 
@@ -147,6 +155,7 @@ async function runOne(cfg, seed) {
   }
   // detail mode: funds by source, bench, PRTS roles, battle ends, joint defence (records.js header); the live server never sets it
   if (recordsDir) installRecorder(m, { detail: true });
+  if (traceOn) m._prtsTrace = [];
   const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
@@ -278,8 +287,49 @@ async function runOne(cfg, seed) {
     if (full) writeFileSync(`${stem}.json.gz`, gzipSync(JSON.stringify(full)));
     if (full && sampled) writeFileSync(`${stem}.knobs.json`, JSON.stringify(sampled.knobs)); // read by game-vectors extract
   }
+  if (traceOn) {
+    const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
+    writeFileSync(`${stem}.trace.jsonl.gz`, gzipSync(traceFileText(m, rec, summary)));
+  }
   m.dispose();
   return rec;
+}
+
+/**
+ * (fork) --trace: one match's PRTS lineup trace as JSON lines — a header, the entries, a settle line per round (each
+ * seat's LP and counted leaks) and an end line — cut at TRACE_FILE_MAX bytes with a `truncated` line.
+ */
+function traceFileText(m, rec, summary) {
+  const seatOf = new Map(m.order.map((ps) => [ps.playerId, ps.seat]));
+  const lines = [{
+    kind: 'header', seed: rec.seed, config: rec.config, bot: rec.botStrategy, stageId: rec.stageId, bossId: rec.bossId,
+    hiddenBossId: rec.hiddenBossId, disabledBonds: rec.disabledBonds, bands: Object.fromEntries(m.order.map((ps) => [ps.seat, ps.bandId])),
+  }];
+  const out = [];
+  let bytes = 0;
+  let truncated = false;
+  const add = (o) => {
+    const line = JSON.stringify(o) + '\n';
+    if (bytes + line.length > TRACE_FILE_MAX) {
+      truncated = true;
+      return false;
+    }
+    out.push(line);
+    bytes += line.length;
+    return true;
+  };
+  for (const o of lines) add(o);
+  for (const e of m._prtsTrace) if (!add(e)) break;
+  for (const row of rec.rounds) {
+    if (truncated) break;
+    const seats = Object.entries(row.players).map(([pid, p]) => ({ s: seatOf.get(pid), lp: p.lp, alive: p.alive, leaks: p.leaks, killed: p.killed, total: p.total }));
+    add({ kind: 'settle', r: row.round, seats });
+  }
+  if (!truncated) {
+    add({ kind: 'end', partial: !summary, victory: rec.victory, roundsPassed: rec.roundsPassed, traceEntries: m._prtsTrace.length });
+  }
+  if (truncated) out.push(JSON.stringify({ kind: 'truncated', bytes }) + '\n');
+  return out.join('');
 }
 
 const tasks = [];

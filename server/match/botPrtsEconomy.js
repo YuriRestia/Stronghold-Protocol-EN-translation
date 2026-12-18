@@ -75,6 +75,7 @@ import {
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
+import { prtsTraceOf, pushPrtsTrace, traceNum, tracePiece } from './botPrtsTrace.js';
 
 const SILENCE_BASE = 'chess_char_2_02_a';
 const BAGPIPE_BASE = 'chess_char_4_07_a';
@@ -621,16 +622,24 @@ function promotionTier(gd, piece) {
   return (gd.tierOf(piece.id) || 1) + (gd.isGolden(piece.id) ? 1 : 0);
 }
 
-/** A deployed tier 1-2 unit (or tier 1 elite) that only fills a slot: no items, no board engine, no protected role. */
-function isReplaceableLowUnit(m, ps, ctx, piece, keepUids, hyperFarm) {
+/** Why a deployed piece may not be replaced (a short reason), or null for a tier 1-2 unit / tier 1 elite that may. */
+function lowUnitBlock(m, ps, ctx, piece, keepUids, hyperFarm) {
   const gd = ctx.gd;
   const rec = gd.chess(piece.id);
-  if (!rec || rec.diyFor || (piece.items || []).length > 0 || keepUids.has(piece.uid)) return false;
-  if (promotionTier(gd, piece) > 2) return false;
-  if (hyperFarm && HYPER_RIG_BASES.has(gd.baseIdOf(piece.id))) return false;
+  if (!rec) return 'no record';
+  if (rec.diyFor) return 'custom operator';
+  if ((piece.items || []).length > 0) return 'items';
+  if (keepUids.has(piece.uid)) return 'investor keep';
+  if (promotionTier(gd, piece) > 2) return 'tier';
+  if (hyperFarm && HYPER_RIG_BASES.has(gd.baseIdOf(piece.id))) return 'hyper rig';
   const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
   const printsOnBoard = !econ.benchPassive && (econ.estLayersPerRound > 0 || econ.estGoldPerRound > 0 || econ.isPosMultiplier);
-  return !printsOnBoard;
+  return printsOnBoard ? 'board printer' : null;
+}
+
+/** A deployed tier 1-2 unit (or tier 1 elite) that only fills a slot: no items, no board engine, no protected role. */
+function isReplaceableLowUnit(m, ps, ctx, piece, keepUids, hyperFarm) {
+  return lowUnitBlock(m, ps, ctx, piece, keepUids, hyperFarm) === null;
 }
 
 /** Bond tiers of a candidate deployed set (unchosen pieces count as hand, as in lineupScore). */
@@ -650,35 +659,175 @@ function protectedBondTiers(ctx, bonds) {
   return out;
 }
 
-/** True when the trial set still meets the blocker / anti-air / sustain counts the current set meets. */
-function keepsLineupRoles(gd, ctx, before, after) {
+/** The first blocker / anti-air / sustain count the trial set no longer meets ({ role, from, to }), else null. */
+function lineupRoleDrop(gd, ctx, before, after) {
   const count = (set, fn) => set.filter((p) => fn(gd.chess(p.id))).length;
   const roleChecks = [
-    [isBlockerRec, Math.min(2, ctx.roles.blockers)],
-    [hitsFlyRec, ctx.fly > 0 ? 1 : 0],
-    [isTeamSustainRec, ctx.hasTeamMedic ? 0 : 1],
+    ['blocker', isBlockerRec, Math.min(2, ctx.roles.blockers)],
+    ['anti-air', hitsFlyRec, ctx.fly > 0 ? 1 : 0],
+    ['sustain', isTeamSustainRec, ctx.hasTeamMedic ? 0 : 1],
   ];
-  return roleChecks.every(([fn, need]) => count(after, fn) >= Math.min(need, count(before, fn)));
+  for (const [role, fn, need] of roleChecks) {
+    const from = count(before, fn);
+    const to = count(after, fn);
+    if (to < Math.min(need, from)) return { role, from, to };
+  }
+  return null;
 }
 
-function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts) {
+/** True when the trial set still meets the blocker / anti-air / sustain counts the current set meets. */
+function keepsLineupRoles(gd, ctx, before, after) {
+  return lineupRoleDrop(gd, ctx, before, after) === null;
+}
+
+// ---- opt-in trace of promoteHigherTierUnits (botPrtsTrace.js; runs only while a tool traces the match) ----
+
+/** Active bonds of a set as [id, members, tier]. */
+function traceActiveBonds(bonds) {
+  return Object.entries(bonds)
+    .filter(([, b]) => b?.tier > 0)
+    .map(([id, b]) => [id, b.count ?? 0, b.tier]);
+}
+
+/** The header of one traced promoteHigherTierUnits call: the seat, its board and its bonds before any swap. */
+function startPromoteTrace(m, ps, ctx, best, call) {
   const gd = ctx.gd;
-  if (!m.wave || m.round >= gd.bossRound || !best.bench.length) return best;
+  const detail = call !== 'shop';
+  const st = prtsState(ps);
+  const head = {
+    k: 'promote',
+    r: m.round,
+    s: ps.seat,
+    call,
+    band: ps.bandId ?? null,
+    role: effectivePrtsRole(m, ps, { rawRole: st.role }),
+    lv: ps.shop?.level ?? null,
+    lp: ps.lp ?? null,
+    focus: ctx.focus ?? null,
+    second: ctx.second ?? null,
+  };
+  if (!detail) return { ...head, set: best.set.map((p) => p.uid), bench: best.bench.map((p) => p.uid), it: [] };
+  return {
+    ...head,
+    set: best.set.map(tracePiece),
+    bench: best.bench.filter((p) => p?.kind === 'chess').map(tracePiece),
+    bonds: traceActiveBonds(bondsOfSet(gd, ps, best.set)),
+    it: [],
+  };
+}
+
+/** One candidate pair with every check's numbers; `res` is the check that decides it in the rule's own order. */
+function tracePromotePair(m, ps, ctx, ins) {
+  const { set, i, h, low, baseVal, guard, before } = ins;
+  const gd = ctx.gd;
+  const trial = set.slice();
+  trial[i] = h;
+  const val = nnueScoreBoard(m, ps, trial);
+  const after = bondsOfSet(gd, ps, trial);
+  const role = lineupRoleDrop(gd, ctx, set, trial);
+  const drops = [];
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const from = before[id]?.tier || 0;
+    const to = after[id]?.tier || 0;
+    if (from !== to) drops.push([id, from, to]);
+  }
+  const guardHit = [...guard].find(([id, tier]) => (after[id]?.tier || 0) < tier);
+  const gain = val.value - baseVal.value;
+  let res = 'ok';
+  if ((gd.tierOf(h.id) || 1) <= promotionTier(gd, low)) res = 'tier';
+  else if (role) res = 'role';
+  else if (gain <= 0 || val.hcWinLogit < baseVal.hcWinLogit) res = 'eval';
+  else if (guardHit) res = 'bond';
+  const pair = { h: h.uid, l: low.uid, res, v: traceNum(val.value), hc: traceNum(val.hcWinLogit), gain: traceNum(gain) };
+  if (role) pair.role = role;
+  if (drops.length) pair.bonds = drops;
+  if (guardHit) pair.guard = guardHit[0];
+  return pair;
+}
+
+/** One swap round of a traced lineup / audit call: the evaluator's view of the board, the low / high units, every pair. */
+function tracePromoteRound(m, ps, ctx, tr, ins) {
+  const { set, bench, baseVal, guard, keepUids, hyperFarm, onBoard } = ins;
+  const gd = ctx.gd;
+  const lows = set
+    .filter((p) => gd.chess(p.id) && promotionTier(gd, p) <= 2)
+    .map((p) => ({ uid: p.uid, block: lowUnitBlock(m, ps, ctx, p, keepUids, hyperFarm) }));
+  const highs = bench
+    .filter((p) => p?.kind === 'chess' && gd.chess(p.id) && (gd.tierOf(p.id) || 1) >= 3)
+    .map((p) => (onBoard.has(gd.baseIdOf(p.id)) ? { uid: p.uid, block: 'same base deployed' } : { uid: p.uid }));
+  const round = { v: traceNum(baseVal.value), hc: traceNum(baseVal.hcWinLogit), lows, highs, pairs: [], pick: null };
+  const before = bondsOfSet(gd, ps, set);
+  const benchByUid = new Map(bench.map((p) => [p.uid, p]));
+  for (const hi of highs) {
+    if (hi.block) continue;
+    for (const lo of lows) {
+      if (lo.block) continue;
+      const i = set.findIndex((p) => p.uid === lo.uid);
+      const pair = tracePromotePair(m, ps, ctx, { set, i, h: benchByUid.get(hi.uid), low: set[i], baseVal, guard, before });
+      round.pairs.push(pair);
+    }
+  }
+  tr.it.push(round);
+  return round;
+}
+
+/** One swap round of a traced shop-loop call: how many high / low units the rule itself found, and its pick. */
+function traceShopRound(tr, highs, lows) {
+  const round = { highs: highs.length, lows: lows.length, pick: null };
+  tr.it.push(round);
+  return round;
+}
+
+/** Pushes a traced call; a repeated identical 'shop' call of the same seat and round only counts up the last entry. */
+function finishPromoteTrace(trace, tr, set, swaps, skip = null) {
+  tr.out = set.map((p) => p.uid);
+  tr.swaps = swaps;
+  if (skip) tr.skip = skip;
+  if (tr.call === 'shop') {
+    const key = JSON.stringify([tr.set, tr.bench, tr.swaps]);
+    for (let j = trace.length - 1; j >= 0 && j >= trace.length - 60; j--) {
+      const e = trace[j];
+      if (e.k !== 'promote' || e.s !== tr.s || e.call !== 'shop') continue;
+      if (e.r === tr.r && JSON.stringify([e.set, e.bench, e.swaps]) === key) {
+        e.n = (e.n || 1) + 1;
+        return;
+      }
+      break;
+    }
+  }
+  pushPrtsTrace(trace, tr);
+}
+
+function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts, call = 'lineup') {
+  const gd = ctx.gd;
+  const trace = prtsTraceOf(m);
+  const tr = trace && !(call === 'shop' && !m.wave) ? startPromoteTrace(m, ps, ctx, best, call) : null;
+  if (!m.wave || m.round >= gd.bossRound || !best.bench.length) {
+    if (tr) finishPromoteTrace(trace, tr, best.set, [], !m.wave ? 'no wave' : best.bench.length ? 'boss round' : 'empty bench');
+    return best;
+  }
   const keepUids = investorKeepUids(m, ps);
   const hyperFarm = isHyperFarmingActive(m, ps, effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }));
   let set = best.set.slice();
   let bench = best.bench.slice();
   let swapped = false;
+  const swaps = tr ? [] : null;
 
   for (let n = 0; n < PROMOTE_MAX_SWAPS; n++) {
     const onBoard = new Set(set.map((p) => gd.baseIdOf(p.id)));
     const highs = bench.filter((p) => p?.kind === 'chess' && gd.chess(p.id) && !onBoard.has(gd.baseIdOf(p.id))
       && (gd.tierOf(p.id) || 1) >= 3);
     const lows = set.map((p, i) => ({ p, i })).filter(({ p }) => isReplaceableLowUnit(m, ps, ctx, p, keepUids, hyperFarm));
-    if (!highs.length || !lows.length) break;
+    // shop-loop calls are traced as counts only: no evaluator work beyond the rule's own
+    const shopRound = tr && tr.call === 'shop' ? traceShopRound(tr, highs, lows) : null;
+    if (!highs.length || !lows.length) {
+      if (tr && !shopRound) tracePromoteRound(m, ps, ctx, tr, { set, bench, baseVal: nnueScoreBoard(m, ps, set), guard: new Map(), keepUids, hyperFarm, onBoard });
+      break;
+    }
 
     const baseVal = nnueScoreBoard(m, ps, set);
     const guard = protectedBondTiers(ctx, bondsOfSet(gd, ps, set));
+    const trRound = shopRound || (tr ? tracePromoteRound(m, ps, ctx, tr, { set, bench, baseVal, guard, keepUids, hyperFarm, onBoard }) : null);
     let pick = null;
     for (const h of highs) {
       for (const { p: low, i } of lows) {
@@ -697,10 +846,15 @@ function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts) {
     }
     if (!pick) break;
     const displaced = set[pick.i];
+    if (trRound) {
+      trRound.pick = [pick.h.uid, displaced.uid];
+      swaps.push([displaced.uid, pick.h.uid]);
+    }
     set[pick.i] = pick.h;
     bench = bench.filter((p) => p !== pick.h).concat(displaced);
     swapped = true;
   }
+  if (tr) finishPromoteTrace(trace, tr, set, swaps);
   if (!swapped) return best;
   const score = lineupScore(m, ps, set, ctx, countFree(ps.hand), standalone, scoreOpts);
   return { set, bench, score };
@@ -710,8 +864,9 @@ function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts) {
  * Multi-start optimizer for the best deployed squad of up to ps.deployCap chess:
  * tests default value seed, DIY-carry seed, full top-threshold core bond seeds, and 9-Yan MANI seed.
  * When `fast` is true (during intermediate shop loops), uses 2-iter climbing over baseStart and ctx.focus.
+ * `traceAs` only labels the call in an opt-in decision trace (botPrtsTrace.js); it never changes the answer.
  */
-export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = false, ignoreHyperRig = false } = {}) {
+export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = false, ignoreHyperRig = false, traceAs = null } = {}) {
   const gd = ctx.gd;
   const all = ps.allChess();
   const cap = Math.min(ps.deployCap, all.length);
@@ -854,7 +1009,8 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     }
   }
 
-  best = promoteHigherTierUnits(m, ps, ctx, best, standalone, climbOpts);
+  const call = traceAs || (fast ? 'shop' : ignoreHyperRig ? 'hyper-alt' : 'lineup');
+  best = promoteHigherTierUnits(m, ps, ctx, best, standalone, climbOpts, call);
   return { ...best, standalone };
 }
 

@@ -55,6 +55,11 @@ on:
         required: false
         default: ''
         type: string
+      trace:
+        description: 'Optional: pass --trace to botbench (PRTS lineup decision trace per game, uploaded as traces-* artifacts)'
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - 'bench-prts-*'
@@ -91,6 +96,7 @@ jobs:
           SEED_SUITE: ${{ inputs.seed_suite || '' }}
           SUITE_PACK: ${{ inputs.suite_pack || '' }}
           SEAT_STREAMS: ${{ inputs.seat_streams || '' }}
+          TRACE: ${{ inputs.trace && 'true' || '' }}
           REHEARSAL: ${{ inputs.rehearsal || '6' }}
           BAND: ${{ inputs.band || '' }}
         run: |
@@ -111,6 +117,7 @@ jobs:
             if (suitePack && !/^[a-zA-Z0-9_-]+$/.test(suitePack)) throw new Error("Invalid suite_pack");
             const seatStreamsRaw = String(process.env.SEAT_STREAMS || "").trim().toLowerCase();
             const seatStreams = seatStreamsRaw === "true" || seatStreamsRaw === "1";
+            const trace = String(process.env.TRACE || "").trim() === "true";
             const shards = Math.max(1, Math.min(20, Math.trunc(Number(process.env.SHARDS) || 8)));
             const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 4)));
             const s0 = Math.max(1, Math.trunc(Number(process.env.SEED_START) || 10001));
@@ -146,6 +153,7 @@ jobs:
                       rehearsal,
                       band: entry.band || "",
                       seat_streams: seatStreams ? "true" : "",
+                      trace: trace ? "true" : "",
                     });
                   }
                 } else {
@@ -161,6 +169,7 @@ jobs:
                       rehearsal,
                       band: entry.band || "",
                       seat_streams: seatStreams ? "true" : "",
+                      trace: trace ? "true" : "",
                     });
                   }
                 }
@@ -203,6 +212,7 @@ jobs:
           REHEARSAL: ${{ matrix.rehearsal }}
           BAND: ${{ matrix.band }}
           SEAT_STREAMS: ${{ matrix.seat_streams }}
+          TRACE: ${{ matrix.trace }}
         run: |
           set -euo pipefail
           mkdir -p bench-out
@@ -212,6 +222,9 @@ jobs:
           fi
           if [[ -n "${BAND:-}" ]]; then
             extra+=(--band "$BAND")
+          fi
+          if [[ "${TRACE:-}" == "true" ]]; then
+            extra+=(--trace)
           fi
           if [[ -n "${SEED_LIST:-}" ]]; then
             extra+=(--seed-list "$SEED_LIST")
@@ -236,6 +249,17 @@ jobs:
         with:
           name: records-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
           path: bench-out/records/*.json.gz
+          if-no-files-found: ignore
+          retention-days: 3
+
+      # PRTS lineup decision traces (--trace: one <record>.trace.jsonl.gz per game, at most 20 MB of JSON lines each),
+      # only when the run asked for them. Named traces-* so no other download picks them up.
+      - name: Upload lineup traces
+        if: always() && matrix.trace == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: traces-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/records/*.trace.jsonl.gz
           if-no-files-found: ignore
           retention-days: 3
 
