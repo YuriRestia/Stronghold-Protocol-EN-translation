@@ -59,8 +59,10 @@ on:
     tags:
       - 'bench-prts-*'
 
+# One sweep per branch AND sweep spec: a rerun of the same bots / seeds / bands on a branch replaces the older run
+# (it is stale), while sweeps with a different spec run side by side. Free runners still cap concurrent jobs.
 concurrency:
-  group: botbench-matrix-${{ github.ref }}
+  group: botbench-matrix-${{ github.ref }}-${{ inputs.bots }}-${{ inputs.suite_pack }}-${{ inputs.seed_suite }}-${{ inputs.seed_start }}-${{ inputs.band }}
   cancel-in-progress: true
 
 permissions:
@@ -223,7 +225,19 @@ jobs:
             --jobs 2 \
             --quiet \
             "${extra[@]}" \
+            --records "bench-out/records" \
             --json "bench-out/shard-${SUITE}-${BOT}-${SHARD}.json"
+
+      # Full per-game records (every buy / sell / refresh / reward, about 40 KB a game, gzip) for offline analysis.
+      # Named records-* so the summarize job's shard-* download does not pick them up.
+      - name: Upload match records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: records-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/records/*.json.gz
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Upload shard JSON
         if: always()
