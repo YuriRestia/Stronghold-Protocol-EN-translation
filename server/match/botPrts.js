@@ -8,6 +8,7 @@ import { PLAN_ITEMS } from './botTacticsEvo.js';
 import { planProtected } from './aiEconomy.js';
 import { freeSlot } from './board.js';
 import {
+  emitPrtsTrace,
   fundsReserveOf,
   gdOf,
   hasDuckLordLobby,
@@ -23,6 +24,7 @@ import {
   prtsDiyT6PicksForSeat,
   prtsLevelUp,
   prtsRoleOf,
+  prtsState,
   syncPrtsState,
   tryAction,
 } from './botPrtsMacro.js';
@@ -197,6 +199,15 @@ function hasLiveHighTierPair(gd, m, ps) {
 }
 
 function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
+  const st = prtsState(ps);
+  emitPrtsTrace(m, ps, {
+    stage: 'BOSS_PREP',
+    role: st.role || 'anchor',
+    targetBond: st.focus || null,
+    econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g`,
+    goal: 'R15 Hidden Core prep',
+    reason: 'Hunting merge completions, boss gear, and Doctor Projection before Hidden Core.',
+  });
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
   let refreshesDone = 0;
 
@@ -222,6 +233,67 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
     refreshesDone++;
     yield;
   }
+}
+
+function tracePlannerOutcome(m, ps, role, reserve, planned) {
+  if (!m?.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  const lv = ps.shop?.level ?? 1;
+  const scores = Array.isArray(planned?.scores) ? planned.scores : [];
+  const sorted = scores.slice().sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
+  const plannerTop = sorted.slice(0, 4).map((s) => ({
+    label: `${s.id} (L1:${s.leaks ?? 0} L2:${s.r2Leaks ?? 0} R2L:${s.r2Layers ?? 0})`,
+    score: Math.round(s.total ?? 0),
+  }));
+  const best = sorted.find((s) => s.id === planned?.bestId) || sorted[0] || null;
+  const safe = scores.find((s) => s.id === 'legacy-safe') || null;
+  const tapeLen = planned?.tape?.length || 0;
+  let reason = tapeLen
+    ? `Winning branch replays ${tapeLen} op(s).`
+    : 'Keeping legacy-safe macro line (no alternative trajectory beat leak/economy margin).';
+  if (best && safe && best !== safe) {
+    reason = `${best.id} scored ${Math.round(best.total)} vs legacy-safe ${Math.round(safe.total)} (L1 leaks ${best.leaks} vs ${safe.leaks}, R2 layers ${best.r2Layers} vs ${safe.r2Layers}, R2 ${best.r2OpeningFunds}g vs ${safe.r2OpeningFunds}g; ${tapeLen} ops).`;
+  } else if (safe) {
+    reason = `Legacy-safe scored ${Math.round(safe.total)} (L1 leaks ${safe.leaks}, R2 layers ${safe.r2Layers}, R2 ${safe.r2OpeningFunds}g); no alt beat margin.`;
+  }
+  emitPrtsTrace(m, ps, {
+    stage: 'PLANNER',
+    role,
+    targetBond: st.focus || null,
+    secondBond: st.second || null,
+    engineMode: st.engineMode || 'none',
+    econGate: `L${lv} · ${ps.funds}g (res ${reserve}g)`,
+    goal: tapeLen ? `ShadowMatch -> ${planned.bestId} (${tapeLen} ops)` : 'ShadowMatch -> legacy-safe',
+    reason,
+    plannerTop,
+  });
+}
+
+function traceInfiniteRun(m, ps, role, reserve, maxActions) {
+  if (!m?.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  emitPrtsTrace(m, ps, {
+    stage: 'INFINITE',
+    role,
+    targetBond: st.focus || null,
+    engineMode: st.engineMode || 'none',
+    econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
+    goal: `Natural Infinite (${role})`,
+    reason: `Engine hot (Inv ${ps.layers?.investShip || 0}, Visi ${ps.layers?.visiShip || 0}); running up to ${maxActions} cycle actions with ${reserve}g reserve.`,
+  });
+}
+
+function traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes) {
+  if (!m?.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  emitPrtsTrace(m, ps, {
+    stage: 'FORESIGHT',
+    role,
+    targetBond: st.focus || null,
+    econGate: `${ps.funds}g (res ${reserve}g)`,
+    goal: `Foresight snipe (depth ${maxDepth})`,
+    reason: `Scanning up to ${maxDepth} rolls for up to ${maxSnipes} high-priority unit/engine snipe(s).`,
+  });
 }
 
 export const PRTS_ENGINE = defineTactic({
@@ -318,6 +390,21 @@ export const PRTS_ENGINE = defineTactic({
         const stance = ctx.params?.stance ?? 'auto';
         const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
         syncPrtsState(m, ps, { stance, foresight: useForesight });
+        if (m.onBotTrace && !m._botPrtsPlanning) {
+          const st = prtsState(ps);
+          const invL = ps.layers?.investShip || 0;
+          const visiL = ps.layers?.visiShip || 0;
+          emitPrtsTrace(m, ps, {
+            stage: 'MACRO',
+            role,
+            targetBond: st.focus || null,
+            secondBond: st.second || null,
+            engineMode: st.engineMode || 'none',
+            econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
+            goal: `R${m.round} ${role.toUpperCase()} stance`,
+            reason: `LP ${ps.lp} · ${hasTeamMedic(m, gd) ? '1-Touch' : '0-Touch'} · Engine: ${st.engineMode || 'none'} (Inv ${invL}, Visi ${visiL})${st.second ? ` · Addon: ${st.second}` : ''}.`,
+          });
+        }
 
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
           yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
@@ -327,6 +414,7 @@ export const PRTS_ENGINE = defineTactic({
         const minPlanRound = 6;
         if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
           const planned = planPrtsPrep(m, ps, { role, useForesight });
+          if (planned) tracePlannerOutcome(m, ps, role, reserve, planned);
           if (planned?.tape?.length) {
             yield* replayPrtsTapeSteps(ps, planned.tape);
             prtsTakeOffers(m, ps);
@@ -334,11 +422,14 @@ export const PRTS_ENGINE = defineTactic({
             protectPrtsEnginePieces(m, ps, { role, force: false });
             protectPrtsBenchDiy(m, ps);
             if (useForesight && ps.funds >= reserve + 4) {
+              const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
+              const maxSnipes = role === 'support' ? 1 : 2;
+              traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
               yield* foresightSnipeSteps(m, ps, {
                 reserve,
                 role,
-                maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
-                maxSnipes: role === 'support' ? 1 : 2,
+                maxDepth,
+                maxSnipes,
               });
             }
             return;
@@ -358,14 +449,23 @@ export const PRTS_ENGINE = defineTactic({
         protectPrtsEnginePieces(m, ps, { role, force: false });
         protectPrtsBenchDiy(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          emitPrtsTrace(m, ps, {
+            stage: 'FORESIGHT',
+            role,
+            targetBond: prtsState(ps).focus || null,
+            goal: 'Foresight Shop L6 push',
+            reason: `Upgraded to L${ps.shop?.level} because lookahead found high-value Tier-6/engine hits.`,
+          });
           yield;
         }
         const infCheckPaid = (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
           fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
         });
         if (shouldRunNaturalInfinite(m, ps)) {
+          const maxActions = role === 'hyper' ? 600 : 180;
+          traceInfiniteRun(m, ps, role, reserve, maxActions);
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 600 : 180,
+            maxActions,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight ? infCheckPaid : null,
@@ -392,14 +492,23 @@ export const PRTS_ENGINE = defineTactic({
         protectPrtsEnginePieces(m, ps, { role, force: false });
         protectPrtsBenchDiy(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
+          const maxActions = role === 'hyper' ? 420 : 120;
+          traceInfiniteRun(m, ps, role, reserve, maxActions);
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 420 : 120,
+            maxActions,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight ? infCheckPaid : null,
           });
         }
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+          emitPrtsTrace(m, ps, {
+            stage: 'FORESIGHT',
+            role,
+            targetBond: prtsState(ps).focus || null,
+            goal: 'Foresight Shop L6 push',
+            reason: `Upgraded to L${ps.shop?.level} because lookahead found high-value Tier-6/engine hits.`,
+          });
           yield;
         }
         for (let guard = 0; guard < 2; guard++) {
@@ -407,11 +516,14 @@ export const PRTS_ENGINE = defineTactic({
           yield;
         }
         if (useForesight && ps.funds >= reserve + 4) {
+          const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
+          const maxSnipes = role === 'support' ? 1 : 2;
+          traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
           yield* foresightSnipeSteps(m, ps, {
             reserve,
             role,
-            maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
-            maxSnipes: role === 'support' ? 1 : 2,
+            maxDepth,
+            maxSnipes,
           });
         }
         if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
@@ -426,6 +538,15 @@ export const PRTS_ENGINE = defineTactic({
       if (ps.isBot && !ps.autoplay) {
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+          const st = prtsState(ps);
+          emitPrtsTrace(m, ps, {
+            stage: 'BOSS_PREP',
+            role: st.role || 'anchor',
+            targetBond: st.focus || null,
+            econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g`,
+            goal: 'R15 Hidden Core spend-down',
+            reason: 'Rolling remaining shop gold for boss-round gear and carry items.',
+          });
           prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 24, checkRefresh: null });
           return;
         }
@@ -478,13 +599,25 @@ export const PRTS_PLACEMENT = defineTactic({
           && m.bossId === 'boss_2'
           && !!m.bossGroupOf?.(ps)?.wave;
         if (isHiddenBoss || isZeroTouchFinalAssault || isGunBossFinalAssault) {
+          if (m.onBotTrace && !m._botPrtsPlanning) {
+            const st = prtsState(ps);
+            const trigger = isHiddenBoss ? 'Hidden Core' : (isGunBossFinalAssault ? 'Gun Boss (boss_2)' : '0-Touch Final Assault');
+            emitPrtsTrace(m, ps, {
+              stage: 'PLACEMENT',
+              role: st.role || 'anchor',
+              targetBond: st.focus || null,
+              goal: `${trigger} boss rehearsal`,
+              reason: `Running multi-lineup boss rehearsal (${m.botRehearsal} layouts) on final boss wave.`,
+            });
+          }
           return yield* prtsHiddenCoreArrangeSteps(m, ps, opts);
         }
+        const infCount = infectionTilesOf(m, ps).size;
         const isNormalCoopSustain = !m.isSolo
           && !!m.wave
           && m.round >= 4
           && m.round < gd.bossRound
-          && (infectionTilesOf(m, ps).size > 0
+          && (infCount > 0
             || (!hasTeamMedic(m, gd)
               && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
         const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
@@ -501,7 +634,31 @@ export const PRTS_PLACEMENT = defineTactic({
           && (ps.lp ?? 0) >= 18
           && hasActiveHyperEngine;
         if (isNormalCoopSustain || isHyperNormalArrange) {
+          if (opts.final && m.onBotTrace && !m._botPrtsPlanning) {
+            const st = prtsState(ps);
+            const reasons = [];
+            if (infCount > 0) reasons.push(`${infCount} infection tile(s)`);
+            if (!hasTeamMedic(m, gd)) reasons.push('0-Touch sustain check');
+            if (isHyperNormalArrange) reasons.push('Hyper printer rig');
+            emitPrtsTrace(m, ps, {
+              stage: 'PLACEMENT',
+              role: effRole,
+              targetBond: st.focus || null,
+              goal: isHyperNormalArrange ? 'Hyper rig & sustain layout' : 'Co-op sustain layout',
+              reason: `Rehearsing custom placement candidates (${reasons.join(', ')}; cap ${m.botRehearsal} layouts).`,
+            });
+          }
           return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
+        }
+        if (opts.final && m.onBotTrace && !m._botPrtsPlanning) {
+          const st = prtsState(ps);
+          emitPrtsTrace(m, ps, {
+            stage: 'PLACEMENT',
+            role: effRole,
+            targetBond: st.focus || null,
+            goal: 'Standard exposure layout',
+            reason: `Using exposure-model placement & finishing facing/tile tweaks (${m.botRehearsal} layouts).`,
+          });
         }
       }
       return yield* ctx.next();

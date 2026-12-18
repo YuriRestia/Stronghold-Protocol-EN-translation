@@ -226,6 +226,14 @@ export function prtsState(ps) {
   return ps.botStrategyState.prts;
 }
 
+/**
+ * Opt-in PRTS decision trace emitter for the replay Thought Bubble; zero-cost no-op when untraced.
+ */
+export function emitPrtsTrace(m, ps, entry) {
+  if (!m?.onBotTrace || typeof m.recordBotTrace !== 'function' || m._botPrtsPlanning) return;
+  m.recordBotTrace(ps, entry);
+}
+
 export function isBondBlocked(m, gd, bondId) {
   if (!bondId || gd.modeInactiveBonds?.has(bondId)) return true;
   const drawn = m?.disabledBonds;
@@ -409,13 +417,25 @@ export function pickPrtsBand(m, ps) {
     return candidates.find((id) => bandEffectId(gd, id) !== TEAM_ANCHOR_BAND) ?? candidates[0];
   }
 
+  const tracing = !!m?.onBotTrace && typeof m.recordBotTrace === 'function' && !m._botPrtsPlanning;
+
   if (!m.isSolo) {
     const teamMedic = shouldDraftTeamMedic(m, ps, gd, candidates);
-    if (teamMedic) return teamMedic;
+    if (teamMedic) {
+      if (tracing) {
+        emitPrtsTrace(m, ps, {
+          stage: 'BAND_DRAFT',
+          goal: `Draft Team Medic (${gd.band(teamMedic)?.name || teamMedic})`,
+          reason: 'Co-op multi-bot lobby needs one Touch for free team Medic & SP battery across all boards.',
+        });
+      }
+      return teamMedic;
+    }
 
     const order = m.order || [];
     const pickedMates = order.filter((p) => p && p !== ps && !!p.bandId);
     const claimedBonds = new Set(pickedMates.flatMap((p) => gd.bandBondIds(p.bandId)));
+    const scored = tracing ? [] : null;
     let bestId = candidates[0];
     let bestScore = -Infinity;
     for (let idx = 0; idx < candidates.length; idx++) {
@@ -431,10 +451,22 @@ export function pickPrtsBand(m, ps) {
       if (/队友遭遇/.test(desc)) score -= 60;
       if (/暂存/.test(desc) || effect === 'band_yu') score -= 80;
       score += jitter * (idx + 1);
+      if (scored) scored.push({ label: `${gd.band(id)?.name || id} (${id})`, score: Math.round(score) });
       if (score > bestScore) {
         bestScore = score;
         bestId = id;
       }
+    }
+    if (scored) {
+      const top3 = scored.sort((a, b) => b.score - a.score).slice(0, 3);
+      emitPrtsTrace(m, ps, {
+        stage: 'BAND_DRAFT',
+        goal: `Draft ${gd.band(bestId)?.name || bestId}`,
+        reason: claimedBonds.size
+          ? `Highest co-op Band score while avoiding teammate-claimed bonds (${[...claimedBonds].join(', ')}).`
+          : 'Top co-op Band score for this seed.',
+        plannerTop: top3,
+      });
     }
     return bestId;
   }
@@ -442,10 +474,19 @@ export function pickPrtsBand(m, ps) {
   if (m.difficulty === 'ABYSS' && !isBondBlocked(m, gd, KJERAG_BOND)) {
     const jessica = candidates.find((id) => bandEffectId(gd, id) === PAGER_BAND);
     if (jessica && poolReachCount(m, gd, KJERAG_BOND, null, 6) >= topBondThreshold(gd, KJERAG_BOND)) {
+      if (tracing) {
+        emitPrtsTrace(m, ps, {
+          stage: 'BAND_DRAFT',
+          targetBond: KJERAG_BOND,
+          goal: `Draft ${gd.band(jessica)?.name || jessica}`,
+          reason: 'Solo ABYSS with reachable Kjerag pool prefers Pager carry tempo.',
+        });
+      }
       return jessica;
     }
   }
 
+  const scoredSolo = tracing ? [] : null;
   let bestId = candidates[0];
   let bestScore = -Infinity;
   for (let idx = 0; idx < candidates.length; idx++) {
@@ -455,16 +496,36 @@ export function pickPrtsBand(m, ps) {
     let score = SOLO_BAND_SCORE[effect] ?? SOLO_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.6);
     if (/暂存/.test(desc) || effect === 'band_yu') score -= 80;
     score += jitter * (idx + 1);
+    if (scoredSolo) scoredSolo.push({ label: `${gd.band(id)?.name || id} (${id})`, score: Math.round(score) });
     if (score > bestScore) {
       bestScore = score;
       bestId = id;
     }
+  }
+  if (scoredSolo) {
+    emitPrtsTrace(m, ps, {
+      stage: 'BAND_DRAFT',
+      goal: `Draft ${gd.band(bestId)?.name || bestId}`,
+      reason: 'Top solo Band score for this seed.',
+      plannerTop: scoredSolo.sort((a, b) => b.score - a.score).slice(0, 3),
+    });
   }
   return bestId;
 }
 
 function bondList(str) {
   return String(str || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function describeCardForTrace(gd, card) {
+  if (!card) return 'Card';
+  if (card.kind === 'item') return gd.item(card.id)?.name || card.id || 'Item';
+  if (card.kind === 'tactic') return card.name || gd.effect(card.id)?.name || card.id || 'Tactic';
+  if (card.kind === 'bounty') {
+    const ename = gd.enemy(card.enemyKey)?.name || card.enemyKey || card.id || 'Bounty';
+    return `${ename}${card.coin ? ` (+${card.coin}g)` : ''}`;
+  }
+  return card.id || card.kind || 'Card';
 }
 
 /**
@@ -484,6 +545,8 @@ export function pickPrtsCard(m, ps, cards, available) {
   const holdsMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
     || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
 
+  const tracing = !!m?.onBotTrace && typeof m.recordBotTrace === 'function' && !m._botPrtsPlanning;
+  const traceRows = tracing ? [] : null;
   let best = available[0];
   let bestScore = -Infinity;
 
@@ -572,10 +635,24 @@ export function pickPrtsCard(m, ps, cards, available) {
     }
 
     s += m.rngBots() * 0.05;
+    if (traceRows) traceRows.push({ idx, kind: card.kind, label: describeCardForTrace(gd, card), score: Math.round(s * 10) / 10 });
     if (s > bestScore) {
       bestScore = s;
       best = idx;
     }
+  }
+
+  if (traceRows && traceRows.length) {
+    const winRow = traceRows.find((r) => r.idx === best) || traceRows[0];
+    const top3 = traceRows.slice().sort((a, b) => b.score - a.score).slice(0, 3).map((r) => ({ label: r.label, score: r.score }));
+    emitPrtsTrace(m, ps, {
+      stage: 'SP_DRAFT',
+      role: st.role || role,
+      targetBond: focus || null,
+      goal: `Pick ${winRow.label}`,
+      reason: `Picked ${winRow.kind} card #${best + 1} (score ${bestScore.toFixed(1)}) for focus ${focus || 'flex'}.`,
+      plannerTop: top3,
+    });
   }
 
   return best;
