@@ -76,8 +76,39 @@ function ShopSlotCard({ slot, highlight }) {
   `;
 }
 
-function ThoughtBubble({ trace, botId }) {
+const STAGE_SHORT = Object.freeze({
+  BAND_DRAFT: 'Band',
+  SP_DRAFT: 'SP',
+  MACRO: 'Macro',
+  PLANNER: 'Planner',
+  INFINITE: 'Infinite',
+  FORESIGHT: 'Foresight',
+  BOSS_PREP: 'Boss',
+  PLACEMENT: 'Layout',
+});
+
+function stageLabelOf(stage) {
+  return STAGE_SHORT[stage] || stage || 'Note';
+}
+
+function ThoughtBubble({ trace, roundTraces = [], botId, onSelectTrace }) {
   const label = botId ? `${botId.toUpperCase()} Thought` : 'Bot Thought';
+  const pillBar = roundTraces.length ? html`
+    <div class="rp-thought__pills">
+      ${roundTraces.map((t, idx) => {
+        const isActive = trace && (t === trace || (t.seq != null && t.seq === trace.seq));
+        return html`
+          <button key=${t.seq ?? idx} type="button"
+                  class=${cx('rp-thought__pill', isActive && 'is-active')}
+                  title=${t.goal || stageLabelOf(t.stage)}
+                  onClick=${() => onSelectTrace?.(t.seq ?? idx)}>
+            ${stageLabelOf(t.stage)}
+          </button>
+        `;
+      })}
+    </div>
+  ` : null;
+
   if (!trace) {
     return html`
       <div class="rp-panel rp-thought">
@@ -85,23 +116,29 @@ function ThoughtBubble({ trace, botId }) {
           <span>${label}</span>
           <span class="rp-pill rp-pill--muted">No trace on step</span>
         </div>
+        ${pillBar}
         <div class="rp-thought__body">
           Decision traces appear when the bot emits opt-in diagnostic notes for this step.
         </div>
       </div>
     `;
   }
+
   const tags = [];
   if (trace.role) tags.push(`Role: ${trace.role}`);
   if (trace.targetBond) tags.push(`Bond: ${nameOfBond(trace.targetBond)}`);
-  if (trace.econGate) tags.push(`Gate: ${trace.econGate}`);
-  if (trace.goal) tags.push(`Goal: ${trace.goal}`);
+  if (trace.secondBond) tags.push(`Addon: ${nameOfBond(trace.secondBond)}`);
+  if (trace.engineMode && trace.engineMode !== 'none') tags.push(`Engine: ${trace.engineMode}`);
+  if (trace.econGate) tags.push(trace.econGate);
+
   return html`
     <div class="rp-panel rp-thought">
       <div class="rp-thought__head">
         <span>${label}</span>
-        ${trace.phase ? html`<span>R${trace.round ?? ''} · ${trace.phase}</span>` : null}
+        ${trace.stage ? html`<span class="rp-thought__stage">${stageLabelOf(trace.stage)} · R${trace.round ?? ''}</span>` : null}
       </div>
+      ${pillBar}
+      ${trace.goal ? html`<div class="rp-thought__goal">${trace.goal}</div>` : null}
       ${tags.length ? html`
         <div class="rp-thought__tags">
           ${tags.map((tag, i) => html`<span key=${i} class="rp-thought__tag">${tag}</span>`)}
@@ -302,6 +339,7 @@ function ReplayApp() {
   const [rightOpen, setRightOpen] = useState(true);
   const [meterOpen, setMeterOpen] = useState(false);
   const [muted, setMuted] = useState(true);
+  const [selectedTraceSeq, setSelectedTraceSeq] = useState(null);
   const [combatState, setCombatState] = useState({
     active: false, playing: false, speed: 1, baking: false, tick: 0, maxTick: 0, gt: 0, camSide: 'ALL', meter: null,
   });
@@ -570,8 +608,26 @@ function ReplayApp() {
   const watchedSeat = timeline?.meta?.seats?.find((s) => s.seatId === seatId) || null;
   const priv = curPrepState?.priv || null;
   const bondsList = Array.isArray(priv?.bonds) ? priv.bonds : [];
-  const activeTrace = curStep?.trace || null;
+  const roundTraces = curRound?.tracesBySeat?.[seatId] || [];
+  let defaultTrace = curStep?.trace || roundTraces[0] || null;
+  if (phaseMode === 'combat' && roundTraces.length) {
+    let pick = null;
+    for (let i = roundTraces.length - 1; i >= 0; i--) {
+      if (roundTraces[i].stage === 'PLACEMENT' || roundTraces[i].stage === 'PLANNER') {
+        pick = roundTraces[i];
+        break;
+      }
+    }
+    defaultTrace = pick || roundTraces[roundTraces.length - 1];
+  }
+  const activeTrace = (selectedTraceSeq != null
+    ? roundTraces.find((t, idx) => (t.seq ?? idx) === selectedTraceSeq)
+    : null) || defaultTrace;
   const isSplitBattle = phaseMode === 'combat' && ['unite', 'boss', 'hidden'].includes(curBattle?.kind);
+
+  useEffect(() => {
+    setSelectedTraceSeq(null);
+  }, [roundIndex, seatId, prepStepIdx, phaseMode]);
 
   return html`
     <div class="rp-root">
@@ -654,7 +710,8 @@ function ReplayApp() {
 
         ${rightOpen ? html`
           <aside class="rp-right">
-            <${ThoughtBubble} trace=${activeTrace} botId=${watchedSeat?.botId} />
+            <${ThoughtBubble} trace=${activeTrace} roundTraces=${roundTraces} botId=${watchedSeat?.botId}
+                              onSelectTrace=${(seq) => setSelectedTraceSeq(seq)} />
             ${phaseMode === 'prep' ? html`
               <div class="rp-panel rp-feed">
                 <div class="rp-feed__head">

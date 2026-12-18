@@ -257,6 +257,36 @@ html, body.rp-body {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+.rp-thought__stage {
+  font-size: 10.5px;
+  color: var(--text-lo);
+}
+.rp-thought__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.rp-thought__pill {
+  pointer-events: auto;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--text-lo);
+  cursor: pointer;
+}
+.rp-thought__pill:hover { color: var(--text-hi); border-color: var(--line-3); }
+.rp-thought__pill.is-active {
+  background: rgba(78, 216, 175, 0.18);
+  border-color: var(--mint-400);
+  color: var(--mint-400);
+  font-weight: 700;
+}
+.rp-thought__goal {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-hi);
+}
 .rp-thought__tags {
   display: flex;
   flex-wrap: wrap;

@@ -553,17 +553,19 @@ export function buildReplayTimeline({ record, snapshots = null, traces = null, d
     battlesByRound.get(b.r).push(b);
   }
 
-  // Index optional bot traces by globalActionIndex and also by round+seat
+  // Index optional bot traces by seat+globalActionIndex and also by round+seat
   const tracesByAction = new Map();
   const tracesByRoundSeat = new Map();
   for (const t of traces || []) {
     if (!t || typeof t !== 'object') continue;
-    const key = `${t.round || 0}:${t.seat || 's0'}`;
+    const seatKey = t.seat || 's0';
+    const key = `${t.round || 0}:${seatKey}`;
     if (!tracesByRoundSeat.has(key)) tracesByRoundSeat.set(key, []);
     tracesByRoundSeat.get(key).push(t);
     if (Number.isInteger(t.actionIndex)) {
-      if (!tracesByAction.has(t.actionIndex)) tracesByAction.set(t.actionIndex, []);
-      tracesByAction.get(t.actionIndex).push(t);
+      const actKey = `${seatKey}:${t.actionIndex}`;
+      if (!tracesByAction.has(actKey)) tracesByAction.set(actKey, []);
+      tracesByAction.get(actKey).push(t);
     }
   }
 
@@ -644,11 +646,15 @@ export function buildReplayTimeline({ record, snapshots = null, traces = null, d
     }
 
     const prepBySeat = {};
+    const tracesBySeat = {};
     for (const s of seats) {
       const seatId = s.seatId;
       const seatActs = indexedActions.filter((item) => item.a.r === r && item.a.s === seatId);
       const steps = [];
-      const roundSeatTraces = tracesByRoundSeat.get(`${r}:${seatId}`) || [];
+      const roundSeatTraces = r === 1
+        ? [...(tracesByRoundSeat.get(`0:${seatId}`) || []), ...(tracesByRoundSeat.get(`1:${seatId}`) || [])]
+        : (tracesByRoundSeat.get(`${r}:${seatId}`) || []).slice();
+      tracesBySeat[seatId] = roundSeatTraces;
       const latestTraceBefore = (actionIdx) => {
         let best = null;
         for (const t of roundSeatTraces) {
@@ -705,7 +711,8 @@ export function buildReplayTimeline({ record, snapshots = null, traces = null, d
           applyActionToPureSeat(curPure, a, data);
           frozenSnap = clone(curPure);
         }
-        const trace = tracesByAction.get(idx)?.slice(-1)[0] || latestTraceBefore(idx);
+        const actTraces = tracesByAction.get(`${seatId}:${idx}`);
+        const trace = actTraces?.slice(-1)[0] || latestTraceBefore(idx);
         steps.push({
           stepIndex: i + 1,
           globalActionIndex: idx,
@@ -766,6 +773,7 @@ export function buildReplayTimeline({ record, snapshots = null, traces = null, d
       hasUnite,
       seatSummary,
       prepBySeat,
+      tracesBySeat,
       battles: rBattles,
       battleForSeat,
     });

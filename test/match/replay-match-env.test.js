@@ -78,3 +78,43 @@ test('runBrowserMatch runs a deterministic 4-bot match with snapshots, traces, a
   assert.ok(pureLast.priv && Array.isArray(pureLast.priv.hand));
   assert.ok(pureTl.rounds[0].battleForSeat('s0')?.spec);
 });
+
+test('prts is exposed to replay Worker and trace mode is bit-exact zero-drift', async () => {
+  const bots = listReplayBots();
+  assert.ok(bots.includes('prts'), 'expected prts in listReplayBots()');
+
+  const data = getData({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+  const env = createReplayWorkerEnv(data);
+  const baseOpts = {
+    mode: 'coop',
+    players: 4,
+    difficulty: 'ABYSS',
+    seed: 42,
+    botStrategy: 'prts',
+    botRehearsal: 0,
+    captureSnapshots: false,
+  };
+
+  const traced = await runBrowserMatch(env, { ...baseOpts, trace: true });
+  const untraced = await runBrowserMatch(env, { ...baseOpts, trace: false });
+
+  assert.equal(traced.cancelled, false);
+  assert.equal(untraced.traces.length, 0);
+  assert.deepEqual(traced.record.result, untraced.record.result, 'traces must not change match result');
+  assert.equal(traced.record.actions.length, untraced.record.actions.length, 'traces must not change action count');
+
+  const stages = new Set(traced.traces.map((t) => t.stage));
+  for (const s of ['BAND_DRAFT', 'MACRO', 'PLANNER', 'PLACEMENT']) {
+    assert.ok(stages.has(s), `expected PRTS trace stage ${s}`);
+  }
+
+  const tl = buildReplayTimeline({
+    record: traced.record,
+    snapshots: null,
+    traces: traced.traces,
+    data,
+  });
+  assert.equal(tl.meta.hasTraces, true);
+  assert.ok(tl.rounds[0].tracesBySeat.s0.some((t) => t.stage === 'BAND_DRAFT'));
+  assert.ok(tl.rounds.some((r) => (r.tracesBySeat.s0 || []).some((t) => t.stage === 'PLANNER')));
+});
