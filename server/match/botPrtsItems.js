@@ -1284,13 +1284,31 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
 }
 
 /**
+ * True when no later round of the match can field a piece the seat owns now, so an unfielded one is worth only its
+ * sale: the Hidden Core round (the match finishes after it [src: server/match/match/bossRounds.js:628]), or the Final
+ * Assault of a match that can never open the Hidden Core: the Hidden Core follows a won Final Assault only with a hidden
+ * round in the mode, a hidden boss drawn for the match and a difficulty in hiddenCore.difficulties [src:
+ * server/match/match/bossRounds.js:611, server/match/finalAssault.js:188-190, server/match/waves.js:223]. Its other
+ * conditions (the layers, the team LP, the win) are known only after this prep, so they count as "can follow".
+ */
+export function noLaterRound(m, gd) {
+  if (m.round === gd.hiddenRound && m.round !== gd.bossRound) return true;
+  if (m.round !== gd.bossRound) return false;
+  const hiddenCanFollow = !!gd.hiddenRound
+    && !!m.hiddenBossId
+    && gd.hiddenCore.difficulties.includes(gd.difficulty);
+  return !hiddenCanFollow;
+}
+
+/**
  * R14 & R15 Boss / Hidden Core item hunt:
  * - On R14 (bossRound): preserve DIY pieces, elites, BOARD_AND_DECK members, and item carriers for R15,
  *   while spending expiring R14 funds on faItemMods combat gear onto top carries.
  * - On R15 (hiddenRound): when sellBench is true (after rehearsal picks the final R15 lineup), sell all
- *   unfielded bench units except BOARD_AND_DECK members, item carriers and the seat's custom tier 6 operators
- *   (customKeepUids), drop reserve to 0, and buy/equip
+ *   unfielded bench units except BOARD_AND_DECK members and item carriers, drop reserve to 0, and buy/equip
  *   boss gear onto deployed carries.
+ * The seat's custom tier 6 operators (customKeepUids) stay on the bench while a later round can still field them, and
+ * are sold like any bench unit in the match's last round (noLaterRound).
  */
 export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, checkRefresh = null } = {}) {
   const gd = gdOf(m, ps);
@@ -1299,8 +1317,8 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   if ((!isBoss && !isHidden) || !ps.isBot || ps.autoplay) return;
 
   if (sellBench) {
-    // the seat's custom tier 6 operators stay in both boss rounds
-    const customKeep = customKeepUids(m, ps);
+    // the seat's custom tier 6 operators stay while a later round can field them; in the last round they are worthless
+    const customKeep = noLaterRound(m, gd) ? new Set() : customKeepUids(m, ps);
     for (const p of [...ps.hand]) {
       if (!p || p.kind !== 'chess' || (p.items || []).length) continue;
       if (customKeep.has(p.uid)) continue;

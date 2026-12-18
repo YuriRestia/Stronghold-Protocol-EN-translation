@@ -8,7 +8,16 @@ import { BOT_STRATEGIES } from '../../server/match/botStrategies.js';
 import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
-import { faItemMods, LAYOUT_PARAMS, rangeRec, rangeTiles, sellJunk } from '../../server/match/bot.js';
+import {
+  buyLoopSteps,
+  faItemMods,
+  gainCountLayers,
+  LAYOUT_PARAMS,
+  rangeRec,
+  rangeTiles,
+  sellJunk,
+  tradeMin,
+} from '../../server/match/bot.js';
 import { planProtected } from '../../server/match/aiEconomy.js';
 import { planUnitWeight } from '../../server/match/aiPlan.js';
 import {
@@ -52,6 +61,8 @@ import {
   analyzeChessGarrisons,
   buildContext,
   buyInvestorMembersFirst,
+  customKeepSteps,
+  findCycleCandidate,
   pairTicketValue,
   investorFirstSteps,
   prtsBuyLoopSteps,
@@ -87,6 +98,7 @@ import {
   equipPrtsItems,
   equipPrtsItemsFull,
   findBestPrtsShopItem,
+  noLaterRound,
   prtsBossItemHunt,
   sustainNeedOf,
   useImmediateConsumables,
@@ -4241,7 +4253,7 @@ test('PRTS sell junk: a benched custom tier 6 operator is not sold, in the boss 
   }
 });
 
-test('PRTS custom tier 6 operator: every hook that leads into a sale protects it, and the R15 bench sale keeps it', () => {
+test('PRTS custom tier 6 operator: every hook that leads into a sale protects it, and the R15 bench sale sells it', () => {
   const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
   try {
     h.toPrep(1);
@@ -4276,17 +4288,160 @@ test('PRTS custom tier 6 operator: every hook that leads into a sale protects it
       }
     }
 
-    // the Hidden Core's bench sale after the final lineup: other bench pieces go, the custom operator stays
+    // the Hidden Core's bench sale after the final lineup, the match's last round: the unfielded custom operator is
+    // sold with the other bench pieces (the Final Assault keeps it: the next test)
     setUp(gd.hiddenRound);
     const { benched } = seatFromLists(h, p0, plainOf(5).slice(0, 2), [CUSTOM_T6, plainOf(4)[0]]);
     prtsBossItemHunt(h.m, p0, { sellBench: true, maxRefreshes: 0 });
-    assert.ok(p0.find(benched[0].uid), 'R15 bench sale keeps the custom tier 6 operator');
+    assert.equal(!!p0.find(benched[0].uid), false, 'R15 bench sale sells the unfielded custom tier 6 operator');
     assert.equal(!!p0.find(benched[1].uid), false, 'R15 bench sale still sells a plain bench piece');
 
     // a human seat under AI 托管 is not covered
     p0.autoplay = true;
     assert.equal(customKeepUids(h.m, p0).size, 0);
     p0.autoplay = false;
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+/** Yan engines on the board (小满 and 夕 elites gain layers per operator obtained) and tier 6 elites to fill it. */
+const YAN_ENGINE_BOARD = ['chess_char_1_03_a', 'chess_char_2_04_b', 'chess_char_5_12_b'];
+
+function seatYanEngineBoard(h, gd, ps, round) {
+  h.m.round = round;
+  ps.bandId = 'band_justin';
+  ps.shop.level = 5;
+  ps.lp = 25;
+  const fillers = Object.keys(DATA.chess)
+    .filter((id) => gd.tierOf(id) === 6 && !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && h.m.pool.left(gd.baseIdOf(id)) >= 3 && !(gd.chess(id)?.bonds || []).includes('yanShip'))
+    .map((id) => gd.chess(id)?.goldenId)
+    .filter(Boolean);
+  const board = [...YAN_ENGINE_BOARD, ...fillers.slice(0, ps.deployCap - YAN_ENGINE_BOARD.length)];
+  seatFromLists(h, ps, board, []);
+  ps.funds = 10;
+}
+
+/** The shop shows only these chess ids (null: an empty slot), each at `price`. */
+function setShopAt(ps, price, ...ids) {
+  ps.shop.slots = ps.shop.slots.map((_, i) => (ids[i]
+    ? { id: ids[i], kind: 'chess', basePrice: price, frozen: false, sold: false }
+    : null));
+}
+
+test('PRTS custom tier 6 operator: legacy\'s layer trade (tradeOnce) keeps one it buys in the same step', () => {
+  const { h, gd, setUp } = investorSeats(10003);
+  try {
+    h.toPrep(1);
+    // seat 2: legacy's lineup leaves its custom tier 6 operator out at this board, so the trade sells it again
+    const ps = h.m.order[2];
+    const price = gd.chessPrice(CUSTOM_T6);
+    const seat = () => {
+      setUp(5);
+      seatYanEngineBoard(h, gd, ps, 5);
+      setShopAt(ps, price, CUSTOM_T6);
+      assert.ok(ps.gd.chess(CUSTOM_T6)?.diyFor, 'the seat has a custom tier 6 operator');
+      assert.ok(gainCountLayers(h.m, ps) / Math.max(1, price - 1) >= tradeMin(h.m), 'precondition: a layer trade');
+      return new Set(ps.allChess().map((q) => q.uid));
+    };
+    const fresh = (before) => ps.allChess().filter((q) => !before.has(q.uid));
+
+    // legacy's own buy loop, unchanged: it buys the custom operator for its layers and sells it again
+    const before = seat();
+    runGen(buyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 0 }));
+    assert.equal(ps.shop.slots[0].sold, true, 'legacy buys it as a layer trade');
+    assert.deepEqual(fresh(before), [], 'and sells it again (no PRTS plan on this seat)');
+
+    // the PRTS engine runs that loop through customKeepSteps (botPrts.js buyLoopSteps): the purchase stays
+    const kept = seat();
+    runGen(customKeepSteps(h.m, ps, buyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 0 })));
+    assert.equal(ps.shop.slots[0].sold, true, 'the trade still buys it');
+    const custom = fresh(kept).find((q) => q.id === CUSTOM_T6);
+    assert.ok(custom, 'and keeps it');
+    assert.equal(planProtected(h.m, ps, custom), true);
+
+    // the plan field protects one by its record before it is owned (the planner's shadow seat runs the same loop)
+    setUp(5);
+    seatFromLists(h, ps, [], []);
+    const unowned = { uid: -1, kind: 'chess', id: CUSTOM_T6, items: [] };
+    assert.equal(planProtected(h.m, ps, unowned), false, 'precondition: no plan yet this round');
+    protectPrtsBenchDiy(h.m, ps);
+    assert.equal(planProtected(h.m, ps, unowned), true);
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS custom tier 6 operator: the routines that buy to sell again never take one as fodder', () => {
+  const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
+  try {
+    h.toPrep(1);
+    const plain = plainOf(4).find((id) => !(gd.chess(id)?.bonds || []).includes('yanShip'));
+    const price = gd.chessPrice(CUSTOM_T6);
+    const seat = (round) => {
+      setUp(round);
+      seatYanEngineBoard(h, gd, p0, round);
+      assert.ok(gainCountLayers(h.m, p0) >= 4, 'precondition: the Yan engines gain layers per operator obtained');
+    };
+
+    // the buy loop's cycle (findCycleCandidate): a layer cycle at the custom operator's own price
+    seat(8);
+    setShopAt(p0, price, CUSTOM_T6);
+    assert.equal(findCycleCandidate(h.m, p0, buildContext(h.m, p0)), -1, 'no cycle buys the custom operator');
+    setShopAt(p0, price, plain);
+    assert.equal(findCycleCandidate(h.m, p0, buildContext(h.m, p0)), 0, 'a plain operator at that price still cycles');
+
+    // the natural cycle's score (naturalInfiniteSteps, isHotInfinitePaidRoll, the foresight's cycle hits): a free slot;
+    // the seat's own game data (gdOf), which holds its custom records
+    setShopAt(p0, 0, CUSTOM_T6);
+    assert.equal(scoreCycleShopSlot(h.m, p0, p0.gd, p0.shop.slots[0], 1, 0, false), -1, 'a free custom operator scores none');
+    setShopAt(p0, 0, plain);
+    assert.ok(scoreCycleShopSlot(h.m, p0, p0.gd, p0.shop.slots[0], 1, 0, false) > 0, 'a free plain operator still scores');
+
+    // the Investor trade loop's layer trades (R4-R13), priced 2 so the trade clears its 4 layers per fund
+    seat(8);
+    setShopAt(p0, 2, CUSTOM_T6);
+    prtsInvestorTradeLoop(h.m, p0, { maxSteps: 1 });
+    assert.equal(p0.shop.slots[0].sold, false, 'the trade loop does not buy the custom operator');
+    assert.equal(p0.allChess().some((q) => q.id === CUSTOM_T6), false);
+    seat(8);
+    setShopAt(p0, 2, plain);
+    prtsInvestorTradeLoop(h.m, p0, { maxSteps: 1 });
+    assert.equal(p0.shop.slots[0].sold, true, 'a plain operator is still traded');
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS custom tier 6 operator: the bench sale sells an unfielded one only when no later round can field it', () => {
+  const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
+  try {
+    h.toPrep(1);
+    const hiddenBoss = h.m.hiddenBossId;
+    assert.ok(gd.hiddenRound && hiddenBoss, 'precondition: this match can open the Hidden Core');
+    const at = (round) => {
+      h.m.round = round;
+      return noLaterRound(h.m, gd);
+    };
+    assert.equal(at(10), false, 'a normal round');
+    assert.equal(at(gd.bossRound), false, 'the Final Assault while a Hidden Core can follow');
+    assert.equal(at(gd.hiddenRound), true, 'the Hidden Core, the last round');
+    h.m.hiddenBossId = null;
+    assert.equal(at(gd.bossRound), true, 'the Final Assault of a match with no hidden boss');
+    h.m.hiddenBossId = hiddenBoss;
+
+    const benchSale = (round) => {
+      setUp(round);
+      const { benched } = seatFromLists(h, p0, plainOf(5).slice(0, 2), [CUSTOM_T6]);
+      prtsBossItemHunt(h.m, p0, { sellBench: true, maxRefreshes: 0 });
+      return !!p0.find(benched[0].uid);
+    };
+    assert.equal(benchSale(gd.bossRound), true, 'the Final Assault keeps it for the Hidden Core');
+    assert.equal(benchSale(gd.hiddenRound), false, 'the Hidden Core sells it');
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

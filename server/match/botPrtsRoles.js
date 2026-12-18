@@ -327,11 +327,24 @@ export function investorKeepUids(m, ps, role = designatedPrtsRole(m, ps)) {
 }
 
 /**
+ * The tier from which a PRTS seat keeps its custom (自选) operators: tier 6, the top one of the two tiers with custom
+ * slots [src: shared/diy.js:7 "two slots per tier, 5 and 6"].
+ */
+export const CUSTOM_KEEP_TIER = 6;
+
+/** True when chess `id` is one of the seat's custom (自选) operators (its record has diyFor) of CUSTOM_KEEP_TIER. */
+export function isCustomKeepId(gd, id) {
+  if (!gd.chess(id)?.diyFor) return false;
+  return (gd.tierOf(id) || 1) >= CUSTOM_KEEP_TIER;
+}
+
+/**
  * Uids of the custom (自选) tier 6 operators a bot seat owns, every copy and the elite included, wherever they are
- * (board, hand, temp row). A PRTS seat never sells one, in any round from the one it is obtained to the last (the
- * Final Assault and the Hidden Core included): protectPrtsBenchDiy puts them under planProtected for the legacy sale
- * routines, and the PRTS routines that sell without asking planProtected read this set. Empty for a human seat (AI
- * 托管 included).
+ * (board, hand, temp row). A PRTS seat never sells one, in any round from the one it is obtained to the Final Assault:
+ * protectPrtsBenchDiy puts them under planProtected for the legacy sale routines (the plan's keepCustomTier covers
+ * one bought in the same step as a sale), and the PRTS routines that sell without asking planProtected read this set.
+ * Only the bench sale of the match's last round sells an unfielded one (botPrtsItems.js prtsBossItemHunt). The
+ * routines that buy to sell again never buy one (isCustomKeepId). Empty for a human seat (AI 托管 included).
  */
 export function customKeepUids(m, ps) {
   const keep = new Set();
@@ -339,8 +352,7 @@ export function customKeepUids(m, ps) {
   const gd = gdFor(m, ps);
   for (const p of ps.allChess()) {
     if (p?.kind !== 'chess') continue;
-    if (!gd.chess(p.id)?.diyFor) continue;
-    if ((gd.tierOf(p.id) || 1) < 6) continue;
+    if (!isCustomKeepId(gd, p.id)) continue;
     keep.add(p.uid);
   }
   return keep;

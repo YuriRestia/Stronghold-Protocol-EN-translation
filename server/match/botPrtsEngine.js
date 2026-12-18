@@ -14,6 +14,7 @@ import {
   EXECUTOR_ALTER_BASE,
   HYPER_BAND_ORDER,
   investorShopPick,
+  isCustomKeepId,
   isInfiniteViableSeed,
   prtsLevelUpAllowed,
   rolePolicyOf,
@@ -570,8 +571,14 @@ function estimateGainLayers(m, ps, gd, rec, hasTopTarget, focus) {
   return { useful, anyGain };
 }
 
+/**
+ * The natural cycle's score of a shop slot (naturalInfiniteSteps buys the best one and sells the leftovers again,
+ * sellNaturalCycleLeftovers), or -1. Never a custom tier 6 operator: the seat keeps every one it owns
+ * (customKeepUids), so one bought as cycle fodder would stay on the bench.
+ */
 export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly = false) {
   if (!slot || slot.sold || slot.kind !== 'chess') return -1;
+  if (isCustomKeepId(gd, slot.id)) return -1;
   if (freeSlot(ps.hand) < 0) return -1;
   const price = ps.priceOf(slot);
   const base = gd.baseIdOf(slot.id);
@@ -676,7 +683,8 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
     const b = gd.baseIdOf(q.id);
     counts.set(b, (counts.get(b) || 0) + 1);
   }
-  // the hyper seat's Investor members and the seat's custom tier 6 operators (one bought during the cycle too)
+  // the hyper seat's Investor members and the seat's custom tier 6 operators (the cycle never buys one as fodder:
+  // scoreCycleShopSlot)
   const saleLocked = saleLockedUids(m, ps);
   for (const q of ps.allChess()) {
     if (keepUids.has(q.uid) || saleLocked.has(q.uid) || gd.isGolden(q.id)) continue;

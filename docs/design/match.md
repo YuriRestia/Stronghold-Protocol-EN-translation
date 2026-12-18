@@ -101,7 +101,9 @@ frozen. Opt-in `freezeSearch` also searches without purchase funds within the pr
 the ordinary refresh search), to freeze a target for next round. `items.buy` requests up to eight items, each needing
 an immediate carrier or two free hand slots. Protection comes only from fields: exact keeps (not a crowded R9+ bench's
 tier ≤4 normal keep that completes no merge), explicit targets bought this prep and members whose removal lowers an
-active plan-bond tier; when such a piece must leave the board or the temp row, a bot's own seat destroys a cheap unkept
+active plan-bond tier ((fork) and, by the PRTS bot's `keepCustomTier`, its custom (自选) operators of that tier or
+higher, one bought in the same step as the sale included); when such a piece must leave the board or the temp row,
+a bot's own seat destroys a cheap unkept
 hand item. Every bot rule holds for plan seats; a bot's own seat plays its focus as a priority-5 plan main
 (§37.75). Carry bands retain interest behavior.
 This is **[ASSUMED] AI policy**, not an official economy change. Bounds and sources:

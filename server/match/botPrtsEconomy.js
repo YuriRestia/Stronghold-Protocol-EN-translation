@@ -58,6 +58,7 @@ import {
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  CUSTOM_KEEP_TIER,
   customKeepUids,
   designatedPrtsRole,
   DUSK_BASE,
@@ -68,6 +69,7 @@ import {
   investorOfferPick,
   investorShopPick,
   isAssemblingInvestor,
+  isCustomKeepId,
   isHyperFarmingActive,
   isSaleLocked,
   MOUNTAIN_BASE,
@@ -1834,7 +1836,12 @@ function refreshMergeEv(m, ps, ctx) {
   return ev;
 }
 
-function findCycleCandidate(m, ps, ctx) {
+/**
+ * The shop slot worth a stack / gold cycle (bought for what obtaining it gives, then sold again by prtsBuyLoopSteps
+ * unless it is kept), or -1. Never a custom tier 6 operator: the seat keeps every one it owns (customKeepUids), so one
+ * bought as cycle fodder would stay on the bench.
+ */
+export function findCycleCandidate(m, ps, ctx) {
   const gd = ctx.gd;
   if (m.round < 3 || m.round >= gd.bossRound || freeSlot(ps.hand) < 0) return -1;
   const gainPerBuy = gainCountLayers(m, ps);
@@ -1847,6 +1854,7 @@ function findCycleCandidate(m, ps, ctx) {
 
   ps.shop.slots.forEach((slot, idx) => {
     if (!slot || slot.sold || slot.kind !== 'chess') return;
+    if (isCustomKeepId(gd, slot.id)) return;
     const price = ps.priceOf(slot);
     if (price > ps.funds) return;
     const rec = gd.chess(slot.id);
@@ -2329,6 +2337,8 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
       let bestRoi = 0;
       ps.shop.slots.forEach((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'chess') return;
+        // a layer trade, sold again unless the lineup takes it: never a custom tier 6 operator (customKeepUids)
+        if (isCustomKeepId(gd, slot.id)) return;
         const price = ps.priceOf(slot);
         if (price > ps.funds || ps.funds - price < buyReserve) return;
         const rec = gd.chess(slot.id);
@@ -2399,6 +2409,8 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
     let bestScore = 0;
     ps.shop.slots.forEach((slot, idx) => {
       if (!slot || slot.sold || slot.kind !== 'chess') return;
+      // a profit cycle or layer trade, sold again on a full board: never a custom tier 6 operator (customKeepUids)
+      if (isCustomKeepId(gd, slot.id)) return;
       const price = ps.priceOf(slot);
       if (price > ps.funds) return;
       const rec = gd.chess(slot.id);
@@ -2720,10 +2732,13 @@ function protectEngineBridgePieces(m, ps, { role = 'anchor', force = false } = {
  * Protects every custom tier 6 operator the seat owns (customKeepUids) from the legacy sale routines via
  * `_advisorBought.uids` (planProtected), in every round, the Final Assault and the Hidden Core included, without
  * adding them to `plan.keep` (which would force normal-round deployment over stackers). `_advisorBought` lasts one
- * round, so every PRTS hook that leads into a sale calls this again. Returns how many were newly protected.
+ * round, so every PRTS hook that leads into a sale calls this again. It also sets the round plan's keepCustomTier
+ * (keepCustomsInPlan), so planProtected covers one the legacy routines buy and would sell in the same step, before
+ * the next call can record its uid. Returns how many were newly protected.
  */
 export function protectPrtsBenchDiy(m, ps) {
   if (!ps?.isBot || ps.autoplay) return 0;
+  keepCustomsInPlan(m, ps);
   const keep = customKeepUids(m, ps);
   if (!keep.size) return 0;
   const uids = ensureAdvisorUids(m, ps);
@@ -2734,4 +2749,16 @@ export function protectPrtsBenchDiy(m, ps) {
     added++;
   }
   return added;
+}
+
+/**
+ * Sets `keepCustomTier` (CUSTOM_KEEP_TIER) on the seat's plan for this round (`_botSelf`, the other plan fields kept),
+ * so planProtected keeps the custom tier 6 operators by their record, owned yet or not (aiEconomy.js). legacy's prep
+ * preamble (bot.js selfPlan) writes a new plan each prep, so the PRTS hooks set it again.
+ */
+function keepCustomsInPlan(m, ps) {
+  const own = ps._botSelf?.round === m.round ? ps._botSelf : null;
+  const plan = own?.plan || {};
+  if (plan.keepCustomTier === CUSTOM_KEEP_TIER) return;
+  ps._botSelf = { round: m.round, plan: Object.freeze({ ...plan, keepCustomTier: CUSTOM_KEEP_TIER }) };
 }
