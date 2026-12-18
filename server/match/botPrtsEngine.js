@@ -66,6 +66,21 @@ const TINMAN_T1_BASE = 'chess_char_1_16_a';
 const EARTHSPIRIT_BASE = 'chess_char_1_11_a';
 const RECORDKEEPER_T4_BASE = 'chess_char_4_15_a';
 const RECORDKEEPER_T5_BASE = 'chess_char_5_23_a';
+const GREYY_BASE = 'chess_char_1_14_a';
+const TEXAS_BASE = 'chess_char_1_08_a';
+const SHAMARE_BASE = 'chess_char_3_15_a';
+const MUDROCK_BASE = 'chess_char_4_18_a';
+const LEIZI_BASE = 'chess_char_1_03_a';
+const SANTALLA_BASE = 'chess_char_5_21_a';
+const INES_BASE = 'chess_char_4_04_a';
+const ASTGENNE_BASE = 'chess_char_6_16_a';
+
+const ENGINE_PRINTER_BASES = new Set([
+  MOUNTAIN_BASE,
+  SANTALLA_BASE,
+  INES_BASE,
+  ASTGENNE_BASE,
+]);
 
 const ENGINE_BRIDGE_BONUS = Object.freeze({
   chess_char_5_17_a: 26, // Mountain: investShip +1 per operator gained this prep
@@ -256,6 +271,11 @@ export const CYCLE_SHOP_BASES = Object.freeze(new Set([
   EARTHSPIRIT_BASE,
   RECORDKEEPER_T4_BASE,
   RECORDKEEPER_T5_BASE,
+  GREYY_BASE,
+  TEXAS_BASE,
+  SHAMARE_BASE,
+  MUDROCK_BASE,
+  LEIZI_BASE,
 ]));
 
 /**
@@ -372,7 +392,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
  */
 export function shouldRunNaturalInfinite(m, ps) {
   const gd = gdOf(m, ps);
-  if (!ps || m.round < 6 || m.round > gd.bossRound) return false;
+  if (!ps || m.round < 4 || m.round > gd.bossRound) return false;
   const inv = ps.bonds?.investShip;
   const investActive = !!inv?.active;
   const invMul = investActive ? (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100 ? 3 : 2) : 1;
@@ -381,11 +401,11 @@ export function shouldRunNaturalInfinite(m, ps) {
   const miraL = ps.layers?.miraShip || 0;
   const visiL = ps.layers?.visiShip || 0;
 
-  if (visiActive && visiL >= 80) return true;
-  if (miraActive && miraL >= 60) return true;
+  if (visiActive && visiL >= 60) return true;
+  if (miraActive && miraL >= 50) return true;
   if (investActive && (visiActive || miraActive || ps.shop.freeRefreshes >= 1)) return true;
-  if (investActive && ps.funds >= 3) {
-    return ps.shop.slots.some((s) => scoreCycleShopSlot(m, ps, gd, s, invMul, 0, false) > 0);
+  if (ps.funds >= 2) {
+    return ps.shop.slots.some((s) => scoreCycleShopSlot(m, ps, gd, s, invMul, 0, !investActive) > 0);
   }
   return false;
 }
@@ -453,8 +473,9 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (!rec) return -1;
 
   const investActive = invMul >= 2;
+  const visiActive = !!ps.bonds?.visiShip?.active;
   const visiL = ps.layers?.visiShip || 0;
-  const visi150 = !!ps.bonds?.visiShip?.active && visiL >= 150;
+  const visi150 = visiActive && visiL >= 150;
   const miraActive = !!ps.bonds?.miraShip?.active;
   const hasTopTarget = !!topUncappedActiveBond(ps);
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
@@ -463,27 +484,44 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (price === 0) {
     return anyGain ? 1120 + Math.min(80, baseGainLayers * invMul * 4) : 960;
   }
-  if (base === FLAMETAIL_BASE && (investActive || (!profitOnly && price <= 3))) {
-    return investActive ? 1200 - price * 5 : 440 - price * 5;
-  }
   if (base === SWIRE_BASE && (investActive || (!profitOnly && price <= 2))) {
-    return investActive ? 1150 - price * 5 : 420 - price * 5;
+    return (investActive ? 1250 : 480) - price * 5;
   }
-  if (base === PROVENCE_BASE && price <= 1 && (investActive || visi150 || !profitOnly)) {
-    return 1100 + invMul * 25 - price * 5;
+  if (base === FLAMETAIL_BASE && (investActive || (!profitOnly && price <= 3))) {
+    return (investActive ? 1220 : 440) - price * 5;
   }
-  if (base === EARTHSPIRIT_BASE && price <= 1 && (investActive || visi150 || miraActive)) {
-    return 1050 + invMul * 20 - price * 5;
+  if (base === PROVENCE_BASE && ((investActive && price <= 2) || price <= 1 || (!profitOnly && price <= 2))) {
+    const scBase = ((investActive && price <= 2) || price <= 1) ? 1160 : 880;
+    return scBase + invMul * 25 - price * 5;
   }
-  if (base === TINMAN_T1_BASE && price <= 1 && investActive && (ps.layers?.investShip || 0) < 100) {
-    return 1040 - price * 5;
+  if (base === MUDROCK_BASE && price <= 3) {
+    return (price <= 2 ? 1150 : 1020) - price * 5;
   }
-  if (base === ASHLOCK_BASE && hasTopTarget && (investActive || visi150 || (!profitOnly && price <= 2))) {
-    return (investActive ? 940 : 560) - price * 5;
+  if (base === GREYY_BASE && price <= 2) {
+    return (price <= 1 ? 1140 : 1010) - price * 5;
+  }
+  if (base === TEXAS_BASE && (price <= 1 || (!profitOnly && price <= 2))) {
+    return (price <= 1 ? 1090 : 860) - price * 5;
+  }
+  if (base === SHAMARE_BASE && (price <= 2 || (!profitOnly && price <= 3 && (investActive || visiActive || miraActive)))) {
+    return (price <= 2 ? 1080 : 840) - price * 5;
   }
   if (base === EXUSIAI_BASE || base === EXUSIAI2_BASE) {
     const gainGold = base === EXUSIAI2_BASE ? 2 : 1;
-    if (gainGold * invMul + 1 >= price) return 780 + gainGold * invMul * 10 - price * 5;
+    if (gainGold * invMul + 1 >= price) return 1060 + gainGold * invMul * 10 - price * 5;
+  }
+  if (base === EARTHSPIRIT_BASE && price <= 2 && (investActive || visiActive || miraActive)) {
+    return 1050 + invMul * 20 - price * 5;
+  }
+  if (base === TINMAN_T1_BASE && price <= 2 && investActive && (ps.layers?.investShip || 0) < 100) {
+    return 1040 - price * 5;
+  }
+  if (!profitOnly && base === LEIZI_BASE && price <= 2
+    && ps.bonds?.yanShip?.active && (ps.layers?.yanShip || 0) < BOND_LAYER_CAP) {
+    return 920 + (ps.shop?.level || 1) * invMul * 5 - price * 5;
+  }
+  if (base === ASHLOCK_BASE && hasTopTarget && (investActive || visi150 || (!profitOnly && price <= 2))) {
+    return (investActive ? 960 : 560) - price * 5;
   }
   if (!profitOnly && investActive && (base === RECORDKEEPER_T4_BASE || base === RECORDKEEPER_T5_BASE)
     && (((ps.bonds?.yanShip?.active && (ps.layers?.yanShip || 0) < BOND_LAYER_CAP))
@@ -495,8 +533,8 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (!profitOnly) {
     const usefulLayers = baseGainLayers * invMul;
     if (usefulLayers > 0) {
-      if (price <= 1) return 860 + Math.min(200, usefulLayers * 10);
-      if (price <= 2 && usefulLayers >= 6 && (investActive || visi150)) {
+      if (price <= 2 && usefulLayers >= 4) return 860 + Math.min(200, usefulLayers * 10);
+      if (price <= 3 && usefulLayers >= 8 && (investActive || visi150)) {
         return 720 + Math.min(180, usefulLayers * 8);
       }
       if (investActive && usefulLayers >= 12 && ps.funds - price >= reserve + 4) {
@@ -589,7 +627,7 @@ export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP) {
  * Bounded natural-start stack & gold cycle runner: turns active Investor/Foresight/Marvel
  * thresholds into free gold + stack bursts up to `maxActions` without leaving leftovers.
  */
-export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, takeOffers = null, profitOnly = false, checkPaidRoll = null } = {}) {
+export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, takeOffers = null, profitOnly = false, checkPaidRoll = null } = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
   const focus = ps.botStrategyState?.prts?.focus ?? ps._botFocusId ?? null;
@@ -606,7 +644,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, ta
       if (!before.has(q.uid)) keepUids.add(q.uid);
     }
   };
-  while (acts < maxActions && dry < 20) {
+  while (acts < maxActions && dry < 28) {
     crackCoinItems(ps);
     takeTrackedOffers();
 
@@ -649,17 +687,60 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 220, reserve = 0, ta
     const miraHot = !!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 100;
     const visiHot = (!!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 150)
       || (invMul >= 3 && !!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 80);
+
+    if (!profitOnly && (invMul >= 2 || visiHot || miraHot) && freeSlot(ps.hand) >= 0) {
+      const ownedBases = new Set(ps.allChess().map((q) => gd.baseIdOf(q.id)));
+      let engineIdx = -1;
+      let engineScore = 0;
+      ps.shop.slots.forEach((slot, idx) => {
+        if (!slot || slot.sold || slot.kind !== 'chess') return;
+        const price = ps.priceOf(slot);
+        if (price > ps.funds - reserve) return;
+        const rec = gd.chess(slot.id);
+        if (!rec) return;
+        const base = gd.baseIdOf(slot.id);
+        const merges = !!ps.completesChessMerge?.(slot.id);
+        const isPrinter = !ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base);
+        const fillsBridge = !ownedBases.has(base) && (rec.bonds || []).some(
+          (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
+        );
+        if (!merges && !isPrinter && !fillsBridge) return;
+        if (!merges && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
+        const sc = (merges ? 200 : 0) + (isPrinter ? 140 : 0) + (fillsBridge ? 110 : 0) - price * 4;
+        if (sc > engineScore) {
+          engineScore = sc;
+          engineIdx = idx;
+        }
+      });
+      if (engineIdx >= 0) {
+        const beforeUids = new Set(ps.allChess().map((q) => q.uid));
+        if (tryAction(() => ps.buy(engineIdx))) {
+          for (const q of ps.allChess()) {
+            if (!beforeUids.has(q.uid)) keepUids.add(q.uid);
+          }
+          takeTrackedOffers();
+          acts++;
+          dry = 0;
+          yield;
+          continue;
+        }
+      }
+    }
+
     const visiConfirmed = visiHot && (typeof checkPaidRoll === 'function' || invMul >= 2);
-    const investRoll = !profitOnly && invMul >= 2
-      && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active)
-      && ps.funds >= gd.refreshPrice + 4 + reserve;
     const refreshCost = gd.refreshPrice;
+    const investRoll = !profitOnly && invMul >= 2
+      && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active
+        || (ps.layers?.investShip || 0) >= 80 || ps.funds >= refreshCost + 8 + reserve)
+      && ps.funds >= refreshCost + 3 + reserve;
     const canPaidRoll = profitOnly
       ? ((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve)
       : (((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve) || investRoll);
 
     if (!free && !canPaidRoll) break;
-    if (!free && canPaidRoll && typeof checkPaidRoll === 'function' && !checkPaidRoll(m, ps)) break;
+    if (!free && canPaidRoll && typeof checkPaidRoll === 'function' && !checkPaidRoll(m, ps)) {
+      break;
+    }
     if (!tryAction(() => ps.refresh())) break;
     acts++;
     dry++;

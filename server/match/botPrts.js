@@ -48,6 +48,7 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
+  isDesignatedEngineSeat,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -255,13 +256,18 @@ export const PRTS_ENGINE = defineTactic({
           return;
         }
 
-        if (m.wave && m.round >= 6 && m.round < gd.bossRound && !m._botPrtsPlanning) {
+        const isHyperSeat = role === 'hyper' && isDesignatedEngineSeat(m, ps);
+        const minPlanRound = isHyperSeat ? 5 : 6;
+        if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
           const planned = planPrtsPrep(m, ps, { role, useForesight });
           if (planned?.tape?.length) {
             yield* replayPrtsTapeSteps(ps, planned.tape);
             prtsTakeOffers(m, ps);
             protectZeroTouchSustain(m, ps);
-            protectPrtsEnginePieces(m, ps, { role });
+            protectPrtsEnginePieces(m, ps, {
+              role,
+              force: ['hyper-engine-commit', 'engine-cycle', 'refresh-hunt-engine', 'hyper-ply2'].includes(planned.bestId),
+            });
             protectPrtsBenchDiy(m, ps);
             if (useForesight && ps.funds >= reserve + 4) {
               yield* foresightSnipeSteps(m, ps, {
@@ -290,14 +296,20 @@ export const PRTS_ENGINE = defineTactic({
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
         }
+        const infCheckPaid = (mm, pp) => {
+          const inv = pp.bonds?.investShip;
+          const hotInv = !!inv?.active && (inv.tier >= 2 || (pp.layers?.investShip || 0) >= 100);
+          const hotVisi = !!pp.bonds?.visiShip?.active && (pp.layers?.visiShip || 0) >= 150;
+          const hotMira = !!pp.bonds?.miraShip?.active && (pp.layers?.miraShip || 0) >= 100;
+          if (hotInv || hotVisi || hotMira) return true;
+          return foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve });
+        };
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 280 : 180,
+            maxActions: role === 'hyper' ? 400 : 180,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
-            checkPaidRoll: useForesight
-              ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve })
-              : null,
+            checkPaidRoll: useForesight ? infCheckPaid : null,
           });
         }
         if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
@@ -319,12 +331,10 @@ export const PRTS_ENGINE = defineTactic({
         protectPrtsBenchDiy(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 200 : 120,
+            maxActions: role === 'hyper' ? 280 : 120,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
-            checkPaidRoll: useForesight
-              ? (mm, pp) => foresightHasCycleHit(mm, pp, { maxDepth: 3, reserve })
-              : null,
+            checkPaidRoll: useForesight ? infCheckPaid : null,
           });
         }
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {

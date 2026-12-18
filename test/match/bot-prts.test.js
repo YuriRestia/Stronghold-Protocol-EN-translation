@@ -2534,3 +2534,100 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
     h.m.dispose();
   }
 });
+
+test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in naturalInfiniteSteps, and plans cleanly at R5', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: false,
+    seed: 10042,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    const p0 = h.m.order[0];
+    p0.bandId = 'band_mlyss';
+    h.m.order[1].bandId = 'band_justin';
+    h.m.order[2].bandId = 'band_duyaoy';
+    h.m.order[3].bandId = 'band_cannot';
+    h.m.disabledBonds?.delete?.('investShip');
+    h.m.disabledBonds?.delete?.('visiShip');
+    h.m.disabledBonds?.delete?.('miraShip');
+
+    h.toPrep(5);
+    for (const mate of h.m.order) {
+      mate.lp = 26;
+      mate.shop.level = 4;
+    }
+
+    // 1) Designated Hyper seat runs planPrtsPrep at Round 5 without mutating live RNG or funds.
+    const hyperSeat = h.m.order.find((s) => isDesignatedEngineSeat(h.m, s)) || p0;
+    const rngBefore = h.m.rngShop.state();
+    const uidBefore = h.m.uidSeq;
+    const fundsBefore = hyperSeat.funds;
+    const r5Plan = planPrtsPrep(h.m, hyperSeat, { role: 'hyper', useForesight: true });
+    assert.ok(r5Plan && Array.isArray(r5Plan.scores) && r5Plan.scores.length >= 1,
+      'planPrtsPrep must run on designated Hyper seat at Round 5');
+    assert.equal(h.m.rngShop.state(), rngBefore, 'R5 planPrtsPrep must preserve live rngShop');
+    assert.equal(h.m.uidSeq, uidBefore, 'R5 planPrtsPrep must preserve live uidSeq');
+    assert.equal(hyperSeat.funds, fundsBefore, 'R5 planPrtsPrep must preserve live funds');
+
+    // 2) Season 2 Part 2 real-priced cyclers (p=2/p=3) score > 0 and net free refreshes/gold in naturalInfiniteSteps.
+    h.toPrep(8);
+    p0.shop.level = 5;
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+      else if (q?.kind === 'item') p0.destroy(q.uid);
+    }
+    p0.hand.fill(null);
+    p0.temp.fill(null);
+
+    const k1 = give(h.m, p0, 'chess_char_2_19_a', 'board', legalTileFor(h.m, p0, 'chess_char_2_19_a'));
+    const k2 = give(h.m, p0, 'chess_char_3_04_a', 'hand');
+    const k3 = give(h.m, p0, 'chess_char_5_17_a', 'hand');
+    const k4 = give(h.m, p0, 'chess_char_2_02_a', 'hand');
+    const k5 = give(h.m, p0, 'chess_char_4_04_a', 'hand');
+    assert.ok(k1 && k2 && k3 && k4 && k5);
+    const keptUids = [k1.uid, k2.uid, k3.uid, k4.uid, k5.uid];
+    p0.recompute();
+
+    p0.funds = 20;
+    const cyclers = [
+      ['chess_char_1_07_a', 2],
+      ['chess_char_1_14_a', 2],
+      ['chess_char_1_11_a', 2],
+      ['chess_char_1_16_a', 2],
+      ['chess_char_4_18_a', 3],
+      ['chess_char_3_03_a', 3],
+    ];
+    for (const [id, price] of cyclers) {
+      const slot = { id, kind: 'chess', basePrice: price, frozen: false, sold: false };
+      const sc = scoreCycleShopSlot(h.m, p0, h.m.gd, slot, 2, 0, false);
+      assert.ok(sc > 0, `${id} at real price ${price} must score > 0 under investShip(3) (got ${sc})`);
+    }
+
+    p0.funds = 10;
+    p0.pendingFunds = 0;
+    p0.shop.freeRefreshes = 0;
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: 'chess_char_3_03_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
+    p0.shop.slots[1] = { id: 'chess_char_4_18_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
+    p0.shop.slots[2] = { id: 'chess_char_1_07_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    const refsStart = p0.stats.refreshes;
+    runGen(naturalInfiniteSteps(h.m, p0, {
+      maxActions: 6,
+      reserve: 0,
+      checkPaidRoll: () => false,
+    }));
+    assert.ok(p0.shop.freeRefreshes + (p0.stats.refreshes - refsStart) >= 2 && (p0.pendingFunds || 0) >= 2,
+      `real-price cyclers must generate free refreshes and pendingFunds (free=${p0.shop.freeRefreshes}, usedRefs=${p0.stats.refreshes - refsStart}, pending=${p0.pendingFunds}, funds=${p0.funds})`);
+    for (const uid of keptUids) {
+      assert.ok(p0.find(uid), `naturalInfiniteSteps must keep initial engine unit uid=${uid}`);
+    }
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});

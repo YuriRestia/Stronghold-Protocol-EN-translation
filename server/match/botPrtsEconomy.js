@@ -1844,8 +1844,8 @@ export function protectZeroTouchSustain(m, ps) {
  * Protects distinct unbanned Investor / Foresight / Marvel bridge units on the designated hyper
  * engine seat via `_advisorBought.uids` without adding `plan.keep` deploy bias.
  */
-export function protectPrtsEnginePieces(m, ps, { role = 'anchor' } = {}) {
-  if (!canHoldEngineBridges(m, ps, { role, forBuy: false })) return 0;
+export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false } = {}) {
+  if (!force && !canHoldEngineBridges(m, ps, { role, forBuy: false })) return 0;
   const gd = gdOf(m, ps);
 
   const byBase = new Map();

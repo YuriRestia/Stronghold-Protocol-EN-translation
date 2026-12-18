@@ -21,6 +21,7 @@ import { buildNormalWave } from './waves.js';
 import {
   fundsReserveOf,
   gdOf,
+  hasTeamMedic,
   isTeamSustainRec,
   prtsState,
   syncPrtsState,
@@ -48,6 +49,7 @@ import {
   buyEngineBridgeUnit,
   ENGINE_BONDS,
   engineOpportunity,
+  isDesignatedEngineSeat,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
@@ -72,7 +74,7 @@ const TAPED_OPS = Object.freeze([
   'freeze',
 ]);
 
-const LIVE_TIME_BUDGET_MS = 2200;
+const LIVE_TIME_BUDGET_MS = 2500;
 
 function drainGen(gen, maxYields = 200) {
   if (!gen || typeof gen.next !== 'function') return;
@@ -252,9 +254,10 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
   }
 }
 
-function buyFlexibleEngineBridge(sm, sps, reserve) {
+function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) {
   const gd = gdOf(sm, sps);
-  if ((sps.lp ?? 0) < 14 || freeSlot(sps.hand) < 0) return false;
+  const minLp = aggressive ? 12 : 14;
+  if ((sps.lp ?? 0) < minLp || freeSlot(sps.hand) < 0) return false;
   const opp = engineOpportunity(sm, sps);
   if (!opp.hasInvest && !(opp.hasVisi && opp.hasMira)) return false;
 
@@ -269,6 +272,10 @@ function buyFlexibleEngineBridge(sm, sps, reserve) {
     }
   }
 
+  const investActive = !!sps.bonds?.investShip?.active;
+  const visiActive = !!sps.bonds?.visiShip?.active;
+  const miraActive = !!sps.bonds?.miraShip?.active;
+
   let bestIdx = -1;
   let bestScore = 0;
   (sps.shop?.slots || []).forEach((slot, idx) => {
@@ -278,15 +285,27 @@ function buyFlexibleEngineBridge(sm, sps, reserve) {
     if (ownedBases.has(base) && !merges) return;
     const price = sps.priceOf(slot);
     if (price > sps.funds - reserve) return;
-    if (!merges && countFree(sps.hand) < 2) return;
     const rec = gd.chess(slot.id);
     const bonds = rec?.bonds || [];
+    const completesAnyEngine = bonds.some((b) => {
+      if (!ENGINE_BONDS.includes(b) || sps.bonds?.[b]?.active) return false;
+      const th = gd.bond(b)?.thresholds?.[0] ?? 2;
+      return (ownedByBond.get(b) || 0) >= th - 1;
+    });
+    if (!merges && !completesAnyEngine && !aggressive && countFree(sps.hand) < 2) return;
 
     let sc = 0;
-    if (opp.hasInvest && bonds.includes('investShip') && !sps.bonds?.investShip?.active) sc += 120;
-    if (opp.hasVisi && bonds.includes('visiShip') && !sps.bonds?.visiShip?.active) sc += 95;
-    if (opp.hasMira && bonds.includes('miraShip') && !sps.bonds?.miraShip?.active && sm.round >= 6) sc += 80;
+    if (opp.hasInvest && bonds.includes('investShip') && !investActive) sc += 120;
+    if (opp.hasInvest && investActive && (sps.layers?.investShip || 0) < 100 && base === 'chess_char_5_17_a') {
+      sc += 118;
+    }
+    if (opp.hasVisi && bonds.includes('visiShip') && !visiActive) sc += 95;
+    if (opp.hasMira && bonds.includes('miraShip') && !miraActive && sm.round >= 6) sc += 80;
+    if ((investActive || visiActive) && (base === 'chess_char_5_21_a' || base === 'chess_char_4_04_a' || base === 'chess_char_6_16_a')) {
+      sc += 85;
+    }
     if (sc <= 0) return;
+    if (completesAnyEngine) sc += 45;
     if (merges) sc += 40;
     sc -= price * 3;
     if (sc > bestScore) {
@@ -426,6 +445,50 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   }
 }
 
+function runHyperEngineCommitBranch(sm, sps, { reserve }) {
+  const gd = gdOf(sm, sps);
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  if (!sm.isSolo && !hasTeamMedic(sm, gd) && sm.round >= 5) {
+    const ownsSustain = sps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+    if (!ownsSustain) buyNeededCoopHealer(sm, sps, { reserve });
+  }
+
+  for (let roll = 0; roll < 6; roll++) {
+    for (let guard = 0; guard < 3; guard++) {
+      if (!buyFlexibleEngineBridge(sm, sps, reserve, { aggressive: true })) break;
+    }
+    buyPriorityMorphOrProjection(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps), spareOnly: false });
+    if (shouldRunNaturalInfinite(sm, sps)) {
+      drainGen(naturalInfiniteSteps(sm, sps, {
+        maxActions: 380,
+        reserve,
+        takeOffers: () => prtsTakeOffers(sm, sps),
+        checkPaidRoll: null,
+      }), 440);
+    }
+    const needInvest = !sps.bonds?.investShip?.active;
+    const needVisi = !sps.bonds?.visiShip?.active;
+    const needMira = !sps.bonds?.miraShip?.active;
+    if (!needInvest && (!needVisi || !needMira)) break;
+    const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
+  }
+
+  prtsInvestorTradeLoop(sm, sps, { maxSteps: 10 });
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: 380,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: null,
+    }), 440);
+  }
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
+  }
+}
+
 function deployEvaluatedLineup(sm, sps) {
   const { set } = prtsChooseLineup(sm, sps, undefined, { fast: true });
   const infectionTiles = infectionTilesOf(sm, sps);
@@ -475,7 +538,7 @@ function deployEvaluatedLineup(sm, sps) {
   }
 }
 
-function evaluateEconomyLeaf(sm, sps) {
+function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   const gd = gdOf(sm, sps);
   equipPrtsItems(sm, sps);
   legacyEquipItems(sm, sps);
@@ -488,16 +551,29 @@ function evaluateEconomyLeaf(sm, sps) {
   const invTier = sps.bonds?.investShip?.active ? sps.bonds.investShip.tier : 0;
   const visiActive = sps.bonds?.visiShip?.active ? 1 : 0;
   const miraActive = sps.bonds?.miraShip?.active ? 1 : 0;
+  const invL = sps.layers?.investShip || 0;
+  const visiL = sps.layers?.visiShip || 0;
+  const miraL = sps.layers?.miraShip || 0;
   const earlyHealthy = sm.round <= 12 && (sps.lp ?? 0) >= 18;
-  const nextGold = (sps.pendingCoins || 0)
+  const nextGold = (sps.pendingFunds || 0)
     + (sps.shop?.freeRefreshes || 0)
     + (gd.leftoverKeptBands?.includes(sps.bandId) ? Math.min(sps.funds, 10) : 0);
 
+  const ownedBases = new Set();
   const copyCounts = new Map();
+  let invCnt = 0;
+  let visiCnt = 0;
+  let miraCnt = 0;
   for (const p of sps.allChess()) {
-    if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
+    if (!p || p.kind !== 'chess') continue;
     const base = gd.baseIdOf(p.id);
-    copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
+    if (!gd.isGolden(p.id)) copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
+    if (ownedBases.has(base)) continue;
+    ownedBases.add(base);
+    const bonds = gd.chess(p.id)?.bonds || [];
+    if (bonds.includes('investShip')) invCnt++;
+    if (bonds.includes('visiShip')) visiCnt++;
+    if (bonds.includes('miraShip')) miraCnt++;
   }
   let pairs = 0;
   for (const c of copyCounts.values()) {
@@ -519,9 +595,21 @@ function evaluateEconomyLeaf(sm, sps) {
   const invBonus = earlyHealthy ? (invTier === 2 ? 45 : invTier === 1 ? 20 : 0) : invTier * 15;
   const cycleBonus = earlyHealthy ? visiActive * 20 + miraActive * 15 : 0;
 
+  let engineEdgeScore = invBonus + cycleBonus;
+  if (isHyperBattery && sm.round <= 12 && (sps.lp ?? 0) >= 16) {
+    const invProg = invTier >= 1 ? (invL >= 100 ? 280 : 150) : invCnt === 2 ? 60 : invCnt === 1 ? 20 : 0;
+    const visiProg = visiActive ? (visiL >= 150 ? 260 : visiL >= 80 ? 160 : 70) : visiCnt === 1 ? 15 : 0;
+    const miraProg = miraActive ? (miraL >= 100 ? 180 : 60) : miraCnt === 1 ? 12 : 0;
+    const velBonus = (invTier >= 1 || visiActive || miraActive)
+      ? Math.min(80, (sps.stats?.refreshes || 0) * 1.5)
+      : 0;
+    engineEdgeScore = invProg + visiProg + miraProg + velBonus;
+  }
+  const engineProgress = invCnt + visiCnt + miraCnt
+    + (invTier >= 1 ? 3 : 0) + visiActive * 2 + miraActive * 2;
+
   const score = activeLayers
-    + invBonus
-    + cycleBonus
+    + engineEdgeScore
     + nextGold * 2
     + elites * 38
     + pairs * 10
@@ -529,7 +617,7 @@ function evaluateEconomyLeaf(sm, sps) {
     + boardItems * 12
     + Math.min(5, lv) * 6
     + boardValue * 2.2;
-  return { score, activeLayers, invTier, visiActive, elites, boardValue };
+  return { score, activeLayers, invTier, visiActive, elites, boardValue, engineProgress };
 }
 
 /**
@@ -657,19 +745,26 @@ function computeBranchTotal(f, sim, r2, lpPenalty) {
  */
 export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {}) {
   const gd = gdOf(m, ps);
-  if (!ps?.isBot || ps.autoplay || !m.wave || m.round < 6 || m.round >= gd.bossRound || m._botPrtsPlanning) {
-    return null;
-  }
+  if (!ps?.isBot || ps.autoplay || !m.wave || m._botPrtsPlanning) return null;
+  const isHyperBattery = role === 'hyper' && isDesignatedEngineSeat(m, ps);
+  const minRound = isHyperBattery ? 5 : 6;
+  if (m.round < minRound || m.round >= gd.bossRound) return null;
 
   const reserve = fundsReserveOf(m, ps);
   const liveClock = m.sched?.virtual === false;
   const t0 = liveClock ? Date.now() : 0;
+  const opp = engineOpportunity(m, ps);
 
   const branches = [
     { id: 'legacy-safe', run: (sm, sps) => runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) },
+  ];
+  if (isHyperBattery && (opp.hasInvest || opp.hasVisi || opp.hasMira)) {
+    branches.push({ id: 'hyper-engine-commit', run: (sm, sps) => runHyperEngineCommitBranch(sm, sps, { reserve }) });
+  }
+  branches.push(
     { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) },
     { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) },
-  ];
+  );
 
   const lv = ps.shop?.level || 1;
   const upCost = Math.max(0, ps.shop?.upgradePrice || 0);
@@ -686,6 +781,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   const snapshot = buildPlanSnapshot(m, ps);
   const candidates = [];
   const seenSigs = new Set();
+  let ply2Seed = null;
   for (let i = 0; i < branches.length; i++) {
     if (i > 0 && liveClock && Date.now() - t0 > LIVE_TIME_BUDGET_MS) break;
     const branch = branches[i];
@@ -697,8 +793,16 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     const sig = tapeSig(recorder.tape);
     if (i > 0 && (!recorder.tape.length || seenSigs.has(sig))) continue;
     seenSigs.add(sig);
-    const leaf = evaluateEconomyLeaf(sm, sps);
-    candidates.push({
+
+    let midSnapshot = null;
+    if (isHyperBattery
+      && (branch.id === 'hyper-engine-commit' || branch.id === 'engine-cycle')
+      && (sps.funds >= reserve + 3 || shouldRunNaturalInfinite(sm, sps) || sps.shop.freeRefreshes > 0)) {
+      midSnapshot = { snapshot: buildPlanSnapshot(sm, sps), sm, sps, parentTape: recorder.tape.slice() };
+    }
+
+    const leaf = evaluateEconomyLeaf(sm, sps, { isHyperBattery });
+    const cand = {
       id: branch.id,
       sm,
       sps,
@@ -708,7 +812,50 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
       activeLayers: leaf.activeLayers,
       invTier: leaf.invTier,
       elites: leaf.elites,
-    });
+      engineProgress: leaf.engineProgress,
+    };
+    candidates.push(cand);
+    if (midSnapshot && (!ply2Seed || branch.id === 'hyper-engine-commit')) {
+      ply2Seed = { ...midSnapshot, econScore: leaf.score };
+    }
+  }
+
+  // True 2-ply Snapshot Beam Expansion on the designated Hyper seat before leaf combat checks.
+  if (isHyperBattery && ply2Seed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.65)) {
+    const { sm: ply2Sm, sps: ply2Sps } = instantiateShadow(ply2Seed.snapshot, ply2Seed.sm, ply2Seed.sps);
+    const ply2Rec = attachTapeRecorder(ply2Sps);
+    if ((ply2Sps.shop?.level || 1) < 5) {
+      const up = Math.max(0, ply2Sps.shop?.upgradePrice || 0);
+      if (ply2Sps.funds >= up + reserve + 2) tryAction(() => ply2Sps.levelUp());
+    }
+    if (shouldRunNaturalInfinite(ply2Sm, ply2Sps)) {
+      drainGen(naturalInfiniteSteps(ply2Sm, ply2Sps, {
+        maxActions: 320,
+        reserve,
+        takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
+        checkPaidRoll: null,
+      }), 360);
+    }
+    drainGen(prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220);
+    ply2Rec.stopRecording();
+    const combinedTape = [...ply2Seed.parentTape, ...ply2Rec.tape];
+    const combinedSig = tapeSig(combinedTape);
+    if (ply2Rec.tape.length && !seenSigs.has(combinedSig)) {
+      seenSigs.add(combinedSig);
+      const leaf2 = evaluateEconomyLeaf(ply2Sm, ply2Sps, { isHyperBattery });
+      candidates.push({
+        id: 'hyper-ply2',
+        sm: ply2Sm,
+        sps: ply2Sps,
+        tape: combinedTape,
+        sig: combinedSig,
+        econScore: leaf2.score,
+        activeLayers: leaf2.activeLayers,
+        invTier: leaf2.invTier,
+        elites: leaf2.elites,
+        engineProgress: leaf2.engineProgress,
+      });
+    }
   }
 
   const base = candidates[0];
@@ -722,6 +869,11 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     if (tempoAlt) uniqueAlts.push(tempoAlt);
     else if (altPool[1]) uniqueAlts.push(altPool[1]);
   }
+
+  const aliveMates = (m.order || []).filter((p) => p?.alive !== false);
+  const avgTeamLp = aliveMates.reduce((a, p) => a + (p.lp || 0), 0) / Math.max(1, aliveMates.length);
+  const hyperAnchorBacked = isHyperBattery && aliveMates.length >= 3 && avgTeamLp >= 20 && ps.lp >= 22 && m.round <= 11;
+  const r1AllowExtra = hyperAnchorBacked ? 3 : ((ps.lp >= 26 && m.round <= 11) ? 1 : 0);
 
   const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
   const scores = [];
@@ -751,7 +903,6 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   const survivingAlts = [];
   for (const alt of uniqueAlts) {
     if (!alt.tape.length) continue;
-    const r1AllowExtra = (ps.lp >= 26 && m.round <= 11) ? 1 : 0;
     const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: base.leaks + r1AllowExtra });
     const fatalAlt = sim.leaks >= ps.lp && !(base.leaks >= ps.lp && sim.leaks < base.leaks);
     const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra;
@@ -790,11 +941,17 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
 
     const altTwoRdLeaks = alt.leaks + alt.r2Leaks;
     const baseTwoRdLeaks = base.leaks + base.r2Leaks;
-    const allowSingleEngineBleed = ps.lp >= 26
+    let maxExtraLeaks = 0;
+    if (hyperAnchorBacked
+      && altTwoRdLeaks < ps.lp - 8
+      && (alt.engineProgress > base.engineProgress || alt.r2Layers >= base.r2Layers + 60)) {
+      maxExtraLeaks = 3;
+    } else if (ps.lp >= 26
       && m.round <= 11
       && altTwoRdLeaks < ps.lp - 10
-      && (alt.r2Layers >= base.r2Layers + 40 || alt.r2OpeningFunds >= base.r2OpeningFunds + 6);
-    const maxExtraLeaks = allowSingleEngineBleed ? 1 : 0;
+      && (alt.r2Layers >= base.r2Layers + 40 || alt.r2OpeningFunds >= base.r2OpeningFunds + 6)) {
+      maxExtraLeaks = 1;
+    }
     if (alt.leaks > base.leaks + maxExtraLeaks) continue;
     if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks) continue;
 
