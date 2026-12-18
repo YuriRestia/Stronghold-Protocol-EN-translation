@@ -49,7 +49,9 @@ import {
 } from '../../server/match/botPrtsRoles.js';
 import {
   analyzeChessGarrisons,
+  buildContext,
   buyInvestorMembersFirst,
+  pairTicketValue,
   investorFirstSteps,
   prtsBuyLoopSteps,
   prtsInvestorSpendDown,
@@ -1468,6 +1470,9 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
     if (futureL6[0]?.slots?.some(isOffDiyT6) && !futureL6[0].slots.some((s) => !isOffDiyT6(s) && isPriority(s))) {
       ps.shop.freeRefreshes = 1;
       ps.funds = 17; // 10g upgrade + 5g DIY copy, wrong round (R11) and < +4g surplus
+      // the pre-curve hyper seat: with Investor live, Stage 14J caps the hyper seat at L5 through R12 whatever the shop
+      const savedBans = h.m.disabledBonds;
+      h.m.disabledBonds = [...(savedBans || []), 'investShip'];
       assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), false,
         'R11 un-merged 1-copy off-faction T6 DIY must not trigger 10g L5->L6 upgrade');
       const d1 = give(h.m, ps, 'chess_char_6_diy1_a', 'hand');
@@ -1475,6 +1480,7 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
       assert.ok(d1 && d2 && ps.completesChessMerge('chess_char_6_diy1_a'));
       assert.equal(foresightSmartLevelSix(h.m, ps, { reserve: 0, role: 'hyper' }), true,
         'confirmed 3rd-copy T6 DIY merge triggers foresightSmartLevelSix');
+      h.m.disabledBonds = savedBans;
       ps.sell(d1.uid);
       ps.sell(d2.uid);
       h.toPrep(13);
@@ -4066,6 +4072,119 @@ test('Stage 14J follow-up: a free board slot takes a benched Investor member, ne
     assert.equal(p0.find(anchorTin.uid)?.area, 'hand');
     assert.ok(isMember(ids.TIN_MAN) && gd.tierOf(ids.SWIRE) > gd.tierOf(ids.TIN_MAN));
     checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+/** Clears a seat and gives it `board` (legal tiles) and `bench` (hand) pieces; returns the pieces by id order. */
+function seatFromLists(h, ps, board, bench) {
+  for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+    if (q?.kind === 'chess') ps.sell(q.uid);
+    else if (q?.kind === 'item') ps.destroy(q.uid);
+  }
+  ps.hand.fill(null);
+  ps.temp.fill(null);
+  const placed = board.map((id) => give(h.m, ps, id, 'board', legalTileFor(h.m, ps, id)));
+  const benched = bench.map((id) => give(h.m, ps, id, 'hand'));
+  ps.recompute();
+  return { placed, benched };
+}
+
+test('PRTS lineup: a benched higher-tier operator replaces a deployed tier 1 elite filler (board replacement)', () => {
+  const h = makeMatch({ fake: true, humans: 4, difficulty: 'ABYSS' });
+  try {
+    h.start();
+    h.toPrep(1);
+    const p0 = h.m.order[0];
+    h.m.round = 10;
+    p0.shop.level = 5;
+    p0.lp = 25;
+    p0.bandId = 'band_justin';
+    p0.layers = {};
+    p0.botStrategyState = { prts: { role: 'anchor' } };
+    // the lineup climb alone kept the tier 1 elite 1_09_b over the benched tier 6 operator on this board
+    const board = ['chess_char_1_09_b', 'chess_char_1_10_a', 'chess_char_3_01_a', 'chess_char_3_04_a',
+      'chess_char_3_05_a', 'chess_char_4_01_a', 'chess_char_4_02_a', 'chess_char_4_06_a'];
+    const { placed } = seatFromLists(h, p0, board, ['chess_char_6_02_a']);
+
+    const chosen = prtsChooseLineup(h.m, p0).set.map((q) => q.id);
+    assert.equal(chosen.length, p0.deployCap);
+    assert.ok(chosen.includes('chess_char_6_02_a'), `the tier 6 operator is deployed: ${chosen.join(' ')}`);
+    assert.ok(!chosen.includes('chess_char_1_09_b'), 'the tier 1 elite filler leaves the lineup');
+
+    // a low unit carrying an item is never the one replaced
+    const elite = placed[0];
+    const item = giveItem(h.m, p0, 'chess_item_1_02_e_a', 'hand');
+    p0.equip(item.uid, elite.uid);
+    assert.equal((elite.items || []).length, 1, 'the item is on the tier 1 elite');
+    p0.recompute();
+    const withItem = prtsChooseLineup(h.m, p0).set.map((q) => q.uid);
+    assert.ok(withItem.includes(elite.uid), 'the item holder keeps its place');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS pair ticket: worth the merge value times the chance of the third copy, zero once it cannot come', () => {
+  const { h, gd, p0, setUp } = investorSeats(10002);
+  try {
+    h.toPrep(1);
+    setUp(5);
+    p0.shop.level = 2;
+    const base = [...h.m.pool.entries.keys()].find((id) => gd.tierOf(id) === 1 && h.m.pool.entries.get(id).left >= 6);
+    assert.ok(base, 'a tier 1 operator with copies in the pool');
+    give(h.m, p0, base, 'hand');
+    give(h.m, p0, base, 'hand');
+    const ctx = buildContext(h.m, p0);
+    const ticket = (funds) => {
+      p0.funds = funds;
+      return pairTicketValue(h.m, p0, base, ctx, 98, gd.chessPrice(base));
+    };
+    const poor = ticket(2);
+    const rich = ticket(12);
+    assert.ok(poor > 0 && poor < 98, `one round-start roll gives a partial ticket: ${poor}`);
+    assert.ok(rich > poor, 'refreshes the funds pay for raise the chance');
+    assert.ok(rich < 98);
+
+    const entry = h.m.pool.entries.get(base);
+    const left = entry.left;
+    entry.left = 0;
+    assert.equal(ticket(12), 0, 'no copy left in the pool: the pair is worth nothing');
+    entry.left = left;
+
+    h.m.round = gd.bossRound;
+    assert.equal(ticket(2), 0, 'from the boss round no round-start roll is counted');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS sell junk: a benched tier 1 elite the full lineup no longer fields is sold from R7', () => {
+  const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
+  try {
+    h.toPrep(1);
+    const handCounted = (id) => (gd.chess(id)?.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK');
+    const highs = plainOf(5).concat(plainOf(6)).filter((id) => !handCounted(id));
+    const lowElite = gd.chess(plainOf(1).find((id) => !handCounted(id)))?.goldenId;
+    assert.ok(lowElite && gd.isGolden(lowElite), 'a tier 1 elite outside the hand-counted bonds');
+    const run = (round) => {
+      setUp(round);
+      p0.shop.level = 5;
+      const board = [];
+      for (const id of highs) {
+        if (board.length >= p0.deployCap) break;
+        if (!board.some((x) => gd.baseIdOf(x) === gd.baseIdOf(id))) board.push(id);
+      }
+      const { benched } = seatFromLists(h, p0, board, [lowElite]);
+      const elite = benched[0];
+      const fielded = prtsChooseLineup(h.m, p0, buildContext(h.m, p0), { fast: true }).set.some((q) => q.uid === elite.uid);
+      assert.equal(fielded, false, 'precondition: the full high-tier lineup leaves the tier 1 elite out');
+      prtsSellJunk(h.m, p0);
+      return !!p0.find(elite.uid);
+    };
+    assert.equal(run(10), false, 'R10: the replaced tier 1 elite is sold');
+    assert.equal(run(6), true, 'R6: kept (the rule starts at R7)');
   } finally {
     h.m.dispose();
   }

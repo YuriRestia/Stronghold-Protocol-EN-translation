@@ -81,6 +81,9 @@ const BAGPIPE_BASE = 'chess_char_4_07_a';
 const VINA_BASE = 'chess_char_6_07_a';
 
 const TIER_POWER = Object.freeze([0, 10, 13, 16, 20, 25, 31]);
+// prtsBuyScore's value of completing a merge (elite + merge reward): a pair the seat means to keep, and any other pair
+const MERGE_DONE_KEEP = 98;
+const MERGE_DONE_LOOSE = 55;
 const HOVER_SET = new Set(HOVER_KEYS);
 const STEALTH_REVEAL_BASES = Object.freeze(new Set([
   'chess_char_1_04_a',
@@ -276,7 +279,7 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
   return out;
 }
 
-function buildContext(m, ps, cachedModel = null) {
+export function buildContext(m, ps, cachedModel = null) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const owned = ownedBandSummary(m, ps);
@@ -601,6 +604,108 @@ function climbLineup(m, ps, ctx, set0, bench0, standalone = null, maxIter = 4, {
   return { set, bench, score };
 }
 
+// Board replacement (R7-R13 study of 160 PRTS games: in 39-79 % of seat-rounds from R9 a tier >= 4 operator, half of
+// them merge-reward picks, sat on the bench while a tier 1-2 unit stayed deployed). A bench operator of tier >= 3 whose
+// base is not deployed takes the place of a deployed tier 1-2 unit or tier 1 elite when the human-trained NNUE value
+// head (botPrtsNnue.js) rates the swapped board higher on value and on the hard-clear head, unless the low unit carries
+// items, prints layers or gold from the board, holds an Investor / hyper-rig role, or the swap lowers the focus, the
+// second or a tier >= 2 bond, or the blocker / anti-air / sustain counts.
+const PROMOTE_MAX_SWAPS = 3;
+const HYPER_RIG_BASES = Object.freeze(new Set([
+  EXECUTOR_ALTER_BASE, CIVILIGHT_BASE, MOUNTAIN_BASE, SANTALLA_BASE, INES_BASE, VINA_BASE,
+  DUSK_BASE, ASTGENNE_BASE, SARIA_BASE, SWIRE_ALTER_BASE, BAGPIPE_BASE, SILENCE_BASE,
+]));
+
+/** Tier used for the replacement gap: an elite counts one tier above its own. */
+function promotionTier(gd, piece) {
+  return (gd.tierOf(piece.id) || 1) + (gd.isGolden(piece.id) ? 1 : 0);
+}
+
+/** A deployed tier 1-2 unit (or tier 1 elite) that only fills a slot: no items, no board engine, no protected role. */
+function isReplaceableLowUnit(m, ps, ctx, piece, keepUids, hyperFarm) {
+  const gd = ctx.gd;
+  const rec = gd.chess(piece.id);
+  if (!rec || rec.diyFor || (piece.items || []).length > 0 || keepUids.has(piece.uid)) return false;
+  if (promotionTier(gd, piece) > 2) return false;
+  if (hyperFarm && HYPER_RIG_BASES.has(gd.baseIdOf(piece.id))) return false;
+  const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+  const printsOnBoard = !econ.benchPassive && (econ.estLayersPerRound > 0 || econ.estGoldPerRound > 0 || econ.isPosMultiplier);
+  return !printsOnBoard;
+}
+
+/** Bond tiers of a candidate deployed set (unchosen pieces count as hand, as in lineupScore). */
+function bondsOfSet(gd, ps, set) {
+  const board = new Map();
+  set.forEach((p, idx) => board.set(`x${idx}`, p));
+  return computeBonds(gd, { board, hand: ps.hand.filter(Boolean), layers: ps.layers, bondCountBonus: ps.bondCountBonus });
+}
+
+/** Bonds a swap must not weaken: the focus, the second and every bond already past its first threshold. */
+function protectedBondTiers(ctx, bonds) {
+  const out = new Map();
+  for (const [id, b] of Object.entries(bonds)) {
+    if (!b?.tier) continue;
+    if (id === ctx.focus || id === ctx.second || b.tier >= 2) out.set(id, b.tier);
+  }
+  return out;
+}
+
+/** True when the trial set still meets the blocker / anti-air / sustain counts the current set meets. */
+function keepsLineupRoles(gd, ctx, before, after) {
+  const count = (set, fn) => set.filter((p) => fn(gd.chess(p.id))).length;
+  const roleChecks = [
+    [isBlockerRec, Math.min(2, ctx.roles.blockers)],
+    [hitsFlyRec, ctx.fly > 0 ? 1 : 0],
+    [isTeamSustainRec, ctx.hasTeamMedic ? 0 : 1],
+  ];
+  return roleChecks.every(([fn, need]) => count(after, fn) >= Math.min(need, count(before, fn)));
+}
+
+function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts) {
+  const gd = ctx.gd;
+  if (!m.wave || m.round >= gd.bossRound || !best.bench.length) return best;
+  const keepUids = investorKeepUids(m, ps);
+  const hyperFarm = isHyperFarmingActive(m, ps, effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }));
+  let set = best.set.slice();
+  let bench = best.bench.slice();
+  let swapped = false;
+
+  for (let n = 0; n < PROMOTE_MAX_SWAPS; n++) {
+    const onBoard = new Set(set.map((p) => gd.baseIdOf(p.id)));
+    const highs = bench.filter((p) => p?.kind === 'chess' && gd.chess(p.id) && !onBoard.has(gd.baseIdOf(p.id))
+      && (gd.tierOf(p.id) || 1) >= 3);
+    const lows = set.map((p, i) => ({ p, i })).filter(({ p }) => isReplaceableLowUnit(m, ps, ctx, p, keepUids, hyperFarm));
+    if (!highs.length || !lows.length) break;
+
+    const baseVal = nnueScoreBoard(m, ps, set);
+    const guard = protectedBondTiers(ctx, bondsOfSet(gd, ps, set));
+    let pick = null;
+    for (const h of highs) {
+      for (const { p: low, i } of lows) {
+        if ((gd.tierOf(h.id) || 1) <= promotionTier(gd, low)) continue;
+        const trial = set.slice();
+        trial[i] = h;
+        if (!keepsLineupRoles(gd, ctx, set, trial)) continue;
+        const val = nnueScoreBoard(m, ps, trial);
+        const gain = val.value - baseVal.value;
+        if (gain <= 0 || val.hcWinLogit < baseVal.hcWinLogit) continue;
+        if (pick && gain <= pick.gain) continue;
+        const after = bondsOfSet(gd, ps, trial);
+        if ([...guard].some(([id, tier]) => (after[id]?.tier || 0) < tier)) continue;
+        pick = { h, i, gain };
+      }
+    }
+    if (!pick) break;
+    const displaced = set[pick.i];
+    set[pick.i] = pick.h;
+    bench = bench.filter((p) => p !== pick.h).concat(displaced);
+    swapped = true;
+  }
+  if (!swapped) return best;
+  const score = lineupScore(m, ps, set, ctx, countFree(ps.hand), standalone, scoreOpts);
+  return { set, bench, score };
+}
+
 /**
  * Multi-start optimizer for the best deployed squad of up to ps.deployCap chess:
  * tests default value seed, DIY-carry seed, full top-threshold core bond seeds, and 9-Yan MANI seed.
@@ -749,6 +854,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     }
   }
 
+  best = promoteHigherTierUnits(m, ps, ctx, best, standalone, climbOpts);
   return { ...best, standalone };
 }
 
@@ -868,13 +974,11 @@ function prtsBuyScore(m, ps, id, ctx) {
     const onBoardBase = [...ps.board.values()].some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === base);
     const benchPairRoom = ctx.pairs < 5 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3;
     const keepMerge = inFocus || isDiy || econ.recurringEngine > 0 || (rec.tier || 1) >= minPairTier || onBoardBase || benchPairRoom;
-    if (ownedCopies + 1 >= need) s += keepMerge ? 98 : 55;
-    else {
-      s += isDiy ? 28
-        : keepMerge ? 24
-          : (m.round <= 8 && ctx.pairs < 5 && (rec.tier || 1) >= minPairTier) ? 16
-            : ctx.pairs < 4 && (rec.tier || 1) <= 3 ? 10 : 2;
-    }
+    const mergeValue = keepMerge ? MERGE_DONE_KEEP : MERGE_DONE_LOOSE;
+    if (ownedCopies + 1 >= need) s += mergeValue;
+    else if (isDiy) s += 28;
+    else if (ownedCopies + 2 >= need) s += pairTicketValue(m, ps, base, ctx, mergeValue, gd.chessPrice(base));
+    else s += 2;
   }
 
   if (!ctx.owned.bases.has(base)) {
@@ -1301,6 +1405,19 @@ export function prtsTakeOffers(m, ps) {
   protectInvestorMembers(m, ps);
 }
 
+/**
+ * A tier 1 elite the full lineup no longer fields (a higher-tier operator took its slot) and that serves nothing from
+ * the bench: no items, no 自选, no hand-counted bond. Humans sell it once replaced; it sells for 1 like any operator.
+ */
+function isReplacedLowElite(m, ps, gd, piece, set) {
+  if (m.round < 7 || m.round >= gd.bossRound || set.length < ps.deployCap) return false;
+  if (!gd.isGolden(piece.id) || (gd.tierOf(piece.id) || 1) !== 1) return false;
+  const rec = gd.chess(piece.id);
+  if (!rec || rec.diyFor || (piece.items || []).length > 0) return false;
+  const countsHand = (rec.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && !isBondBlocked(m, gd, b));
+  return !countsHand;
+}
+
 export function prtsSellJunk(m, ps) {
   if (!ps.isBot || ps.autoplay) return;
   buildPrtsRoundPlan(m, ps);
@@ -1343,6 +1460,11 @@ export function prtsSellJunk(m, ps) {
     if (!piece || piece.kind !== 'chess' || chosenSet.has(piece.uid) || investorKeep.has(piece.uid)) continue;
     const rec = gd.chess(piece.id);
     if (!rec) continue;
+
+    if (isReplacedLowElite(m, ps, gd, piece, set)) {
+      tryAction(() => ps.sell(piece.uid));
+      continue;
+    }
 
     if ((piece.items || []).length > 0 || rec.diyFor || gd.isGolden(piece.id) || piece.boughtRound === m.round) {
       keep.push({ piece, score: 500 + unitStandAloneScore(m, ps, piece, ctx) });
@@ -1451,13 +1573,49 @@ function lineupUpgradeGain(m, ps, chessId, ctx, cur) {
   return bestScore - cur.score;
 }
 
+/** Copies a shop roll at `level` draws from: every pool copy left of tier <= level (pool.js roll, copy-weighted). */
+function shopPoolCopies(m, level) {
+  let total = 0;
+  for (const entry of m.pool?.entries?.values() || []) {
+    if (entry.left > 0 && entry.tier <= level) total += entry.left;
+  }
+  return total;
+}
+
+/**
+ * Chance the shop shows at least one more copy of `base` by the next round's shop. One roll fills
+ * gd.shopSlots(level).chess slots, each a copy-weighted draw over the pool's copies of tier <= shop level
+ * (player/economy.js _rollChessSlot, pool.js roll). The rolls counted: the refreshes the seat's funds pay for in this
+ * prep (after `price`), its free refreshes and the next round-start roll (none from the boss round on).
+ */
+function nextCopyChance(m, ps, base, ctx, price = 0) {
+  const gd = ctx.gd;
+  const lv = ps.shop.level;
+  const entry = m.pool?.entries?.get(base);
+  if (!entry || entry.left <= 0 || entry.tier > lv) return 0;
+  const total = shopPoolCopies(m, lv);
+  if (!(total > 0)) return 0;
+  const perRoll = 1 - (1 - entry.left / total) ** gd.shopSlots(lv).chess;
+  const paidRefreshes = Math.floor(Math.max(0, ps.funds - price) / Math.max(1, gd.refreshPrice));
+  const nextRoundRoll = m.round < gd.bossRound ? 1 : 0;
+  const rolls = paidRefreshes + (ps.shop.freeRefreshes || 0) + nextRoundRoll;
+  return 1 - (1 - perRoll) ** rolls;
+}
+
+/**
+ * Pair ticket: the buy-score value of holding a pair. A completed merge is worth `mergeValue` in prtsBuyScore (the elite
+ * plus the merge reward of tier min(level + 1, 6), gamedata.js rewardOffer / player/acquire.js pushRewardOffer); a pair
+ * is worth that times the chance the third copy shows up in time. A pair whose last copy is unlikely (late rounds, few
+ * copies left, a low shop level against a wide pool) is worth little, so a tier 1 pair stops drawing buys on its own.
+ */
+export function pairTicketValue(m, ps, base, ctx, mergeValue, price = 0) {
+  return nextCopyChance(m, ps, base, ctx, price) * mergeValue;
+}
+
 function refreshMergeEv(m, ps, ctx) {
   const gd = ctx.gd;
   const lv = ps.shop.level;
-  let total = 0;
-  for (const entry of m.pool?.entries?.values() || []) {
-    if (entry.left > 0 && entry.tier <= lv) total += entry.left;
-  }
+  const total = shopPoolCopies(m, lv);
   if (!(total > 0)) return 0;
 
   const slots = gd.shopSlots(lv).chess;
