@@ -149,10 +149,11 @@ function scoreForesightSlot(m, ps, gd, slot, {
       if (tier >= 6 || isDiy) score = 120;
       else if (tier >= 5) score = 108;
       else if (tier >= 4 || isFocus || isActiveCore) score = 96;
+      else if (tier >= 3 && m.round <= 8) score = 88;
       else if (bonds.some((b) => ENGINE_BONDS.includes(b) && ps.bonds?.[b]?.active)) score = 88;
     } else if ((isFocus || isActiveCore || isDiy) && tier >= 6) {
-      score = role === 'hyper' ? 96 : (m.round >= 10 ? 90 : 84);
-    } else if (role === 'hyper' && (isFocus || isActiveCore || isDiy) && tier >= 5 && owned >= 1) {
+      score = role === 'hyper' ? 96 : (role === 'anchor' ? (m.round >= 8 ? 92 : 86) : (m.round >= 10 ? 90 : 84));
+    } else if ((role === 'hyper' || (role === 'anchor' && m.round >= 8)) && (isFocus || isActiveCore || isDiy) && tier >= 5 && owned >= 1) {
       score = 86;
     } else if (role === 'hyper' && PROJECTION_ENGINE_BASES.has(base) && owned === 0
       && ENGINE_BONDS.some((b) => ps.bonds?.[b]?.active && bonds.includes(b))) {

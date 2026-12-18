@@ -51,11 +51,16 @@ import {
   tryAction,
 } from './botPrtsMacro.js';
 import {
+  ASTGENNE_BASE,
   CIVILIGHT_BASE,
   CIVILIGHT_TARGET_PRIORITY,
+  DUSK_BASE,
   effectivePrtsRole,
   HYPER_PRINTER_PRIORITY,
+  INES_BASE,
   isHyperFarmingActive,
+  MOUNTAIN_BASE,
+  SANTALLA_BASE,
   SARIA_BASE,
 } from './botPrtsRoles.js';
 import {
@@ -488,11 +493,30 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
   const chosen = prtsChooseLineup(m, ps).set;
   const chosenSet = new Set(chosen.map((p) => p.uid));
 
-  for (const [, p] of [...ps.board]) {
+  for (const [k, p] of [...ps.board]) {
     if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
     const idx = freeSlot(ps.hand);
-    if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
-    else tryAction(() => ps.sell(p.uid));
+    if (idx >= 0) {
+      tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+      continue;
+    }
+    const [r, c] = parseKey(k);
+    let swapped = false;
+    for (const inPiece of chosen) {
+      const loc = ps.find(inPiece.uid);
+      if (!loc || loc.area === 'board') continue;
+      const cls = placeClass(ps, gd.chess(inPiece.id));
+      const canSit = legalTiles(ps.deployMap(), cls).some(([lr, lc]) => lr === r && lc === c);
+      if (canSit && tryAction(() => ps.move(inPiece.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'))) {
+        swapped = true;
+        break;
+      }
+    }
+    if (!swapped) {
+      const nextIdx = freeSlot(ps.hand);
+      if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
+      else tryAction(() => ps.sell(p.uid));
+    }
   }
   yield;
 
@@ -1056,11 +1080,30 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const chosen = prtsChooseLineup(m, ps).set;
   const chosenSet = new Set(chosen.map((p) => p.uid));
 
-  for (const [, p] of [...ps.board]) {
+  for (const [k, p] of [...ps.board]) {
     if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
     const idx = freeSlot(ps.hand);
-    if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
-    else tryAction(() => ps.sell(p.uid));
+    if (idx >= 0) {
+      tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+      continue;
+    }
+    const [r, c] = parseKey(k);
+    let swapped = false;
+    for (const inPiece of chosen) {
+      const loc = ps.find(inPiece.uid);
+      if (!loc || loc.area === 'board') continue;
+      const cls = placeClass(ps, gd.chess(inPiece.id));
+      const canSit = legalTiles(ps.deployMap(), cls).some(([lr, lc]) => lr === r && lc === c);
+      if (canSit && tryAction(() => ps.move(inPiece.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'))) {
+        swapped = true;
+        break;
+      }
+    }
+    if (!swapped) {
+      const nextIdx = freeSlot(ps.hand);
+      if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
+      else tryAction(() => ps.sell(p.uid));
+    }
   }
   yield;
 
@@ -1394,6 +1437,8 @@ export function applyHyperMultiplierRig(m, ps) {
   if (!isHyperFarmingActive(m, ps, effRole)) return 0;
 
   const gd = gdOf(m, ps);
+  if (hasDuckLordLobby(m, gd) || (ps.lp ?? 0) < 18) return 0;
+
   const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
   if (boardPieces.length < 2) return 0;
 
@@ -1412,7 +1457,19 @@ export function applyHyperMultiplierRig(m, ps) {
 
   const saria = boardPieces.find((p) => gd.baseIdOf(p.id) === SARIA_BASE);
   if (saria) {
-    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== saria.uid), HYPER_PRINTER_PRIORITY);
+    const isActivePrinterTarget = (base) => {
+      if (base === MOUNTAIN_BASE) return !!ps.bonds?.investShip?.active;
+      if (base === SANTALLA_BASE || base === INES_BASE) return !!ps.bonds?.visiShip?.active;
+      if (base === DUSK_BASE) return !!ps.bonds?.yanShip?.active || !!ps.bonds?.arcaneShip?.active;
+      if (base === ASTGENNE_BASE) return !!ps.bonds?.arcaneShip?.active || !!ps.bonds?.skillfulShip?.active;
+      return false;
+    };
+    const activeOrder = [
+      MOUNTAIN_BASE,
+      SANTALLA_BASE,
+      ...HYPER_PRINTER_PRIORITY.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
+    ].filter(isActivePrinterTarget);
+    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== saria.uid), activeOrder);
     if (tgt && pairSupporterBehindTarget(m, ps, gd, saria, tgt, lockedUids)) {
       lockedUids.add(saria.uid);
       lockedUids.add(tgt.uid);
@@ -1669,11 +1726,30 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const chosen = prtsChooseLineup(m, ps).set;
   const chosenSet = new Set(chosen.map((p) => p.uid));
 
-  for (const [, p] of [...ps.board]) {
+  for (const [k, p] of [...ps.board]) {
     if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
     const idx = freeSlot(ps.hand);
-    if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
-    else tryAction(() => ps.sell(p.uid));
+    if (idx >= 0) {
+      tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+      continue;
+    }
+    const [r, c] = parseKey(k);
+    let swapped = false;
+    for (const inPiece of chosen) {
+      const loc = ps.find(inPiece.uid);
+      if (!loc || loc.area === 'board') continue;
+      const cls = placeClass(ps, gd.chess(inPiece.id));
+      const canSit = legalTiles(ps.deployMap(), cls).some(([lr, lc]) => lr === r && lc === c);
+      if (canSit && tryAction(() => ps.move(inPiece.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'))) {
+        swapped = true;
+        break;
+      }
+    }
+    if (!swapped) {
+      const nextIdx = freeSlot(ps.hand);
+      if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
+      else tryAction(() => ps.sell(p.uid));
+    }
   }
   yield;
 
@@ -1827,6 +1903,20 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
 
     if (final && m.wave) {
+      if (effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }) === 'hyper') {
+        const combatSet = prtsChooseLineup(m, ps, undefined, { ignoreHyperRig: true }).set;
+        const combatUids = new Set(combatSet.map((p) => p.uid));
+        const outs = chosen.filter((p) => !combatUids.has(p.uid));
+        const ins = combatSet.filter((p) => !ownLineup.has(p.uid));
+        if (ins.length > 0 && ins.length === outs.length) {
+          const alt = {
+            set: combatSet,
+            ins,
+            swaps: outs.map((o, idx) => [o.uid, ins[idx].uid]),
+          };
+          addAlt(alt, yield* prtsPlanLayoutSteps(m, ps, combatSet, LAYOUT_PARAMS, safeOpts));
+        }
+      }
       const coopAlts = coopAltLineups(m, ps, chosen).slice(0, 2);
       for (const alt of coopAlts) {
         const altPl = yield* prtsPlanLayoutSteps(m, ps, alt.set, LAYOUT_PARAMS, safeOpts);

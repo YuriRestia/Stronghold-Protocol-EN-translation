@@ -46,6 +46,7 @@ import {
   prtsChooseLineup,
   prtsInvestorTradeLoop,
   prtsNativeSellJunk,
+  prtsSellJunk,
   protectZeroTouchSustain,
 } from '../../server/match/botPrtsEconomy.js';
 import {
@@ -2844,12 +2845,14 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     assert.equal(p0.shop.level, 5, 'anchor holds L5 at R9 when upgradePrice=8');
     prtsLevelUp(h.m, p1, { role: 'hyper' });
     assert.equal(p1.shop.level, 5, 'hyper holds L5 at R9 while investShip is unbanned and inactive');
-    for (const q of [...p1.hand, ...(p1.temp || [])]) {
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
       if (q?.kind === 'chess') p1.sell(q.uid);
       else if (q?.kind === 'item') p1.destroy(q.uid);
     }
     p1.hand.fill(null);
     p1.temp.fill(null);
+    p1.offers = [];
+    p1.funds = 30;
     assert.ok(give(h.m, p1, 'chess_char_2_19_a', 'hand'));
     assert.ok(give(h.m, p1, 'chess_char_3_04_a', 'hand'));
     assert.ok(give(h.m, p1, 'chess_char_5_17_a', 'hand'));
@@ -2870,6 +2873,10 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     const civ = give(h.m, p1, 'chess_char_4_25_a', 'hand');
     const mtn = give(h.m, p1, 'chess_char_5_17_a', 'board', legalTileFor(h.m, p1, 'chess_char_5_17_a'));
     const saria = give(h.m, p1, 'chess_char_5_11_a', 'hand');
+    assert.ok(give(h.m, p1, 'chess_char_2_19_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_3_04_a', 'hand'));
+    p1.recompute();
+    assert.ok(p1.bonds?.investShip?.active, 'investShip must be active for Saria -> Mountain rig');
     assert.ok(ex && civ && mtn && saria);
 
     const lineup = prtsChooseLineup(h.m, p1);
@@ -3201,6 +3208,207 @@ test('Stage 14G: deploys hyper printers on 1-Touch m02, gates cold paid rolls, p
     // 4) Policy guards enforce R7+ assembly and cap <= 4.
     assert.equal(ROLE_POLICY.hyper.minBridgeRound, 7);
     assert.equal(ROLE_POLICY.hyper.protectEngineMax, 4);
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14H: gates printers by active bonds & Duck Lord, caps excess engine junk, restores anchor foresight, and preserves full-bench swaps', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10035, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+
+    const clearSeat = (ps) => {
+      ps._advisorBought = null;
+      for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+        if (q?.kind === 'chess') ps.sell(q.uid);
+        else if (q?.kind === 'item') ps.destroy(q.uid);
+      }
+      ps.hand.fill(null);
+      ps.temp.fill(null);
+    };
+
+    // 0) At R8, anchor foresight snipes T3 merges (score=88 >= 85).
+    h.toPrep(8);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amedic';
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 26;
+    }
+    h.m.disabledBonds = [];
+    clearSeat(p0);
+    p0.lp = 25;
+    p0.funds = 25;
+    p0.shop.level = 5;
+    p0.shop.freeRefreshes = 1;
+    p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { focus: 'sargonShip', role: 'anchor', foresight: true } };
+    let t3Hit = null;
+    for (let guard = 0; guard < 12 && !t3Hit; guard++) {
+      const f = peekFutureShops(h.m, p0, 1);
+      const sl = f[0]?.slots.find((s) => s && !s.sold && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
+        && (h.m.gd.tierOf(s.id) || 1) === 3);
+      if (sl) { t3Hit = sl.id; break; }
+      p0.refresh();
+      p0.shop.freeRefreshes = 1;
+    }
+    assert.ok(t3Hit, 'seed offers a T3 future-shop hit within bounded refreshes at R8');
+    const t3Base = h.m.gd.baseIdOf(t3Hit);
+    assert.ok(give(h.m, p0, t3Hit, 'hand') && give(h.m, p0, t3Hit, 'hand'));
+    p0.shop.slots.fill(null);
+    runGen(foresightSnipeSteps(h.m, p0, { reserve: 0, role: 'anchor', maxDepth: 3, maxSnipes: 1 }));
+    assert.ok(p0.allChess().some((c) => h.m.gd.baseIdOf(c.id) === t3Base && h.m.gd.isGolden(c.id)),
+      'anchor foresight snipes T3 merge at R8');
+
+    // 1) Inactive-bond printers (Santalla/Ines/Dusk/Saria) do not displace stronger combat carries,
+    //    while active-bond printers are fielded when safe (!duckLord && lp >= 20).
+    h.toPrep(9);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amedic';
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 26;
+    }
+    h.m.disabledBonds = [];
+    clearSeat(p1);
+    p1.shop.level = 5;
+    p1.botStrategyState = { ...(p1.botStrategyState || {}), prts: { focus: 'sargonShip', role: 'hyper', foresight: true } };
+
+    const combatBases = [
+      'chess_char_6_05_b',
+      'chess_char_6_06_b',
+      'chess_char_5_02_b',
+      'chess_char_5_18_b',
+      'chess_char_6_04_b',
+      'chess_char_5_05_b',
+      'chess_char_5_13_b',
+      'chess_char_6_08_b',
+    ];
+    const combatUnits = combatBases.map((b, idx) => {
+      const tile = idx < 4 ? legalTileFor(h.m, p1, b) : null;
+      return give(h.m, p1, b, tile ? 'board' : 'hand', tile);
+    });
+    assert.ok(combatUnits.every(Boolean));
+    const santalla = give(h.m, p1, 'chess_char_5_21_a', 'hand'); // visiShip (inactive 1/2)
+    const ines = give(h.m, p1, 'chess_char_4_04_a', 'hand'); // visiShip + raidShip (inactive)
+    const dusk = give(h.m, p1, 'chess_char_5_12_a', 'hand'); // yanShip + arcaneShip (inactive)
+    const saria = give(h.m, p1, 'chess_char_5_11_a', 'hand'); // steadShip + soloShip
+    assert.ok(santalla && ines && dusk && saria);
+    p1.recompute();
+
+    // Remove Ines so visiShip is inactive when checking Santalla + Dusk + Saria against golden combat core.
+    p1.sell(ines.uid);
+    p1.recompute();
+    assert.equal(!!p1.bonds?.visiShip?.active, false, 'visiShip must be inactive with only Santalla');
+    const chosenInactive = prtsChooseLineup(h.m, p1).set;
+    const inactiveSet = new Set(chosenInactive.map((p) => p.uid));
+    assert.equal(inactiveSet.has(dusk.uid), false, 'inactive-bond Dusk must not outrank stronger combat units');
+    assert.equal(inactiveSet.has(saria.uid), false, 'Saria without active prep-end printer must not be forced onto board');
+
+    // Now activate visiShip via Santalla + Ines (safe LP, no Duck Lord): Santalla & Saria both deploy.
+    const ines2 = give(h.m, p1, 'chess_char_4_04_a', 'hand');
+    assert.ok(ines2);
+    p1.recompute();
+    assert.equal(!!p1.bonds?.visiShip?.active, true, 'visiShip active with Santalla + Ines');
+    const chosenActive = prtsChooseLineup(h.m, p1).set;
+    const activeSet = new Set(chosenActive.map((p) => p.uid));
+    assert.ok(activeSet.has(santalla.uid) && activeSet.has(saria.uid),
+      'active visiShip deploys Santalla and Saria when safe');
+
+    // 2) On Duck Lord lobby, PRTS_PLACEMENT skips isHyperNormalArrange and applyHyperMultiplierRig skips Saria.
+    p0.bandId = 'band_ducklord';
+    let fellThroughToLegacy = false;
+    runGen(PRTS_PLACEMENT.at.arrangeSteps({
+      match: h.m,
+      player: p1,
+      args: [{ final: true }],
+      next: function* nextStub() {
+        fellThroughToLegacy = true;
+        yield;
+      },
+    }));
+    assert.equal(fellThroughToLegacy, true, 'Duck Lord lobby skips isHyperNormalArrange and keeps combat arrange');
+    assert.equal(applyHyperMultiplierRig(h.m, p1), 0, 'Duck Lord lobby skips Saria/Civilight rig rearrange');
+
+    // Restore non-Duck lobby for steps 3-5.
+    p0.bandId = 'band_justin';
+
+    // 3) prtsSellJunk sells redundant normal Silence (2_02_a) when Golden 2_02_b is already on board
+    //    instead of locking duplicate visiShip junk under keepHyperRig.
+    clearSeat(p1);
+    p1.funds = 25;
+    p1.shop.level = 5;
+    for (const b of [
+      'chess_char_2_02_b', 'chess_char_4_04_a', 'chess_char_6_05_b', 'chess_char_6_06_b',
+      'chess_char_5_02_b', 'chess_char_5_18_b', 'chess_char_6_04_b', 'chess_char_5_05_b',
+    ]) {
+      const tile = legalTileFor(h.m, p1, b);
+      assert.ok(give(h.m, p1, b, tile ? 'board' : 'hand', tile));
+    }
+    const extraSilence = give(h.m, p1, 'chess_char_2_02_a', 'hand');
+    assert.ok(extraSilence);
+    extraSilence.boughtRound = h.m.round - 2;
+    p1.recompute();
+    assert.ok(p1.bonds?.visiShip?.active, 'visiShip active with Golden Silence + Ines');
+    prtsSellJunk(h.m, p1);
+    assert.equal(p1.find(extraSilence.uid), null,
+      'prtsSellJunk sells duplicate normal T2 visiShip piece instead of hoarding under keepHyperRig');
+
+    // 4) Anchor foresight snipes R9+ T6 focus pieces (score=92) instead of dropping < 85.
+    clearSeat(p0);
+    p0.lp = 25;
+    p0.funds = 30;
+    p0.shop.level = 6;
+    p0.shop.freeRefreshes = 0;
+    let t6Hit = null;
+    for (let guard = 0; guard < 30 && !t6Hit; guard++) {
+      const f = peekFutureShops(h.m, p0, 1);
+      const sl = f[0]?.slots.find((s) => s && !s.sold && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
+        && (h.m.gd.tierOf(s.id) || 1) >= 6 && (h.m.gd.chess(s.id)?.bonds || []).length > 0);
+      if (sl) { t6Hit = sl.id; break; }
+      p0.refresh();
+      p0.funds = 30;
+    }
+    assert.ok(t6Hit, 'seed offers a T6 focus candidate in future shop');
+    const t6Bond = h.m.gd.chess(t6Hit).bonds[0];
+    p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { focus: t6Bond, role: 'anchor', foresight: true } };
+    p0.shop.slots.fill(null);
+    p0.funds = 30;
+    runGen(foresightSnipeSteps(h.m, p0, { reserve: 0, role: 'anchor', maxDepth: 3, maxSnipes: 1 }));
+    assert.ok(p0.allChess().some((c) => c.id === t6Hit),
+      'anchor foresight snipes T6 focus unit at R9 instead of dropping < 85');
+
+    // 5) prtsNormalSustainArrangeSteps with a full bench (0 free hand slots) swaps without selling board pieces.
+    clearSeat(p1);
+    p1.funds = 0;
+    p1.shop.level = 5;
+    p1.botStrategyState = { ...(p1.botStrategyState || {}), prts: { focus: 'sargonShip', role: 'hyper', foresight: true } };
+    const fillerBoard = give(h.m, p1, 'chess_char_1_01_a', 'board', legalTileFor(h.m, p1, 'chess_char_1_01_a'));
+    assert.ok(fillerBoard);
+    for (let i = 0; i < combatBases.length; i++) {
+      const tile = i < 3 ? legalTileFor(h.m, p1, combatBases[i]) : null;
+      assert.ok(give(h.m, p1, combatBases[i], tile ? 'board' : 'hand', tile));
+    }
+    const handFillers = ['chess_char_1_02_a', 'chess_char_1_03_a', 'chess_char_1_04_a',
+      'chess_char_1_08_a', 'chess_char_1_18_a', 'chess_char_1_19_a'];
+    for (const fb of handFillers) {
+      if (!p1.hand.some((x) => !x)) break;
+      assert.ok(give(h.m, p1, fb, 'hand'));
+    }
+    assert.equal(p1.hand.filter((x) => !x).length, 0, 'bench must be completely full before arrange');
+    h.m.botRehearsal = 0;
+    runGen(prtsNormalSustainArrangeSteps(h.m, p1, { final: true }));
+    assert.ok(p1.find(fillerBoard.uid),
+      'prtsNormalSustainArrangeSteps must swap off non-chosen board unit without selling it on full bench');
+    assert.equal(p1.find(fillerBoard.uid).area, 'hand',
+      'displaced non-chosen board unit ends up in hand after full-bench swap');
 
     checkInvariants(h.m);
   } finally {

@@ -10,6 +10,7 @@ import { freeSlot } from './board.js';
 import {
   fundsReserveOf,
   gdOf,
+  hasDuckLordLobby,
   hasTeamMedic,
   isTeamSustainRec,
   pickPrtsBand,
@@ -336,8 +337,8 @@ export const PRTS_ENGINE = defineTactic({
               yield* foresightSnipeSteps(m, ps, {
                 reserve,
                 role,
-                maxDepth: role === 'hyper' ? 4 : 2,
-                maxSnipes: role === 'hyper' ? 2 : 1,
+                maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
+                maxSnipes: role === 'support' ? 1 : 2,
               });
             }
             return;
@@ -409,8 +410,8 @@ export const PRTS_ENGINE = defineTactic({
           yield* foresightSnipeSteps(m, ps, {
             reserve,
             role,
-            maxDepth: role === 'hyper' ? 4 : 2,
-            maxSnipes: role === 'hyper' ? 2 : 1,
+            maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
+            maxSnipes: role === 'support' ? 1 : 2,
           });
         }
         if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
@@ -487,12 +488,18 @@ export const PRTS_PLACEMENT = defineTactic({
             || (!hasTeamMedic(m, gd)
               && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
         const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
+        const hasActiveHyperEngine = !!ps.bonds?.investShip?.active
+          || !!ps.bonds?.visiShip?.active
+          || !!ps.bonds?.miraShip?.active;
         const isHyperNormalArrange = !m.isSolo
           && !!m.wave
           && m.round >= 7
           && m.round < gd.bossRound
           && effRole === 'hyper'
-          && isInfiniteViableSeed(m, ps);
+          && isInfiniteViableSeed(m, ps)
+          && !hasDuckLordLobby(m, gd)
+          && (ps.lp ?? 0) >= 18
+          && hasActiveHyperEngine;
         if (isNormalCoopSustain || isHyperNormalArrange) {
           return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
         }

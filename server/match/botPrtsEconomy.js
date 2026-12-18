@@ -378,7 +378,7 @@ function unitStandAloneScore(m, ps, piece, ctx) {
   return v;
 }
 
-function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone = null) {
+function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone = null, { ignoreHyperRig = false } = {}) {
   const gd = ctx.gd;
   const isBoss = !m.wave && m.round >= gd.bossRound;
   const board = new Map();
@@ -402,14 +402,14 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     const b = gd.baseIdOf(p.id);
     if (!gd.isGolden(p.id) && seenBoardBases.has(b)) {
       if (isBoss || m.round > 12) {
-        if (!(hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE && m.round === 13)) {
+        if (!(!ignoreHyperRig && hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE && m.round === 13)) {
           v -= 18;
         }
       } else {
         const dupEcon = analyzeChessGarrisons(m, ps, gd.chess(p.id), ctx.focus, ctx.second);
         const keepDup = ((gd.tierOf(p.id) || 1) >= 5 && dupEcon.estLayersPerRound >= 20)
           || dupEcon.estGoldPerRound >= 3
-          || (hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE);
+          || (!ignoreHyperRig && hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE);
         if (!keepDup) v -= 18;
       }
     }
@@ -460,7 +460,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   let hasDusk = false;
   let hasAstgenne = false;
   let hasVina = false;
-  let hasPrinter = false;
+  let hasGoldenSilence = false;
   for (const p of set) {
     const rec = gd.chess(p.id);
     const b = gd.baseIdOf(p.id);
@@ -473,43 +473,57 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     else if (b === MOUNTAIN_BASE) hasMtn = true;
     else if (b === INES_BASE) hasInes = true;
     else if (b === SANTALLA_BASE) hasSantalla = true;
-    else if (b === SILENCE_BASE) hasSilence = true;
-    else if (b === BAGPIPE_BASE) hasBagpipe = true;
+    else if (b === SILENCE_BASE) {
+      hasSilence = true;
+      if (gd.isGolden(p.id)) hasGoldenSilence = true;
+    } else if (b === BAGPIPE_BASE) hasBagpipe = true;
     else if (b === SARIA_BASE) hasSaria = true;
     else if (b === DUSK_BASE) hasDusk = true;
     else if (b === ASTGENNE_BASE) hasAstgenne = true;
     else if (b === VINA_BASE) hasVina = true;
-    if (b === MOUNTAIN_BASE || b === INES_BASE || b === SANTALLA_BASE || b === DUSK_BASE || b === ASTGENNE_BASE) {
-      hasPrinter = true;
-    }
   }
 
-  if (hyperFarm) {
-    if (!visiBlocked && visiL < 150) {
-      if (exCount >= 1) v += 95;
-      if (exCount >= 2 && (bonds.visiShip?.active || ps.bonds?.visiShip?.active)) v += 75;
-      if (hasCiv && exCount >= 1) v += 65;
-      if (hasSantalla) v += 75;
-      if (hasInes) v += 55;
-      if (hasBagpipe) v += 35;
-      if (hasSilence && (bonds.visiShip?.active || ps.bonds?.visiShip?.active)) v += 30;
+  if (!ignoreHyperRig && hyperFarm) {
+    const visiAct = !!bonds.visiShip?.active;
+    const invAct = !!bonds.investShip?.active;
+    const miraAct = !!bonds.miraShip?.active;
+    const astAct = !!bonds.arcaneShip?.active || !!bonds.skillfulShip?.active;
+    const duskAct = !!bonds.yanShip?.active || !!bonds.arcaneShip?.active;
+    const duckLobby = hasDuckLordLobby(m, ctx.gd) && m.round >= 5;
+    const aliveMates = (m.order || []).filter((p) => p && p.alive !== false);
+    const avgLp = aliveMates.length
+      ? aliveMates.reduce((s, p) => s + (p.lp ?? 0), 0) / aliveMates.length
+      : (ps.lp ?? 0);
+    const safeToFarm = !duckLobby && (ps.lp ?? 0) >= 20 && (m.isSolo || avgLp >= 18);
+    const visiPrimary = !visiBlocked && visiAct && visiL < 150;
+    const invPrimary = !investBlocked && invAct && invL < 100;
+    const miraPrimary = !isBondBlocked(m, gd, 'miraShip') && miraAct && (ps.layers?.miraShip || 0) < 100;
+
+    if (!safeToFarm) {
+      if (visiPrimary && exCount >= 1) v += 45;
+      if (invPrimary && hasMtn) v += 45;
+      if (visiPrimary && hasSantalla) v += 30;
+    } else {
+      if (visiPrimary) {
+        if (exCount >= 1) v += 70;
+        if (exCount >= 2) v += 45;
+        if (hasCiv && exCount >= 1) v += 45;
+        if (hasSantalla) v += 50;
+        if (hasInes) v += 35;
+        if (hasBagpipe) v += 20;
+        if (hasSilence && (m.round <= 9 || hasGoldenSilence)) v += 15;
+      }
+      if (invPrimary && hasMtn) v += 70;
+      if (miraPrimary && hasVina) v += 40;
+      const anyEngineAct = invAct || visiAct || miraAct;
+      if (m.round >= 9 && astAct && anyEngineAct && hasAstgenne) v += 45;
+      if (m.round >= 8 && duskAct && anyEngineAct && hasDusk) v += 40;
+      const hasActivePrepFinPrinter = (hasMtn && invPrimary)
+        || ((hasSantalla || hasInes) && visiPrimary)
+        || (hasDusk && m.round >= 8 && duskAct && anyEngineAct)
+        || (hasAstgenne && m.round >= 9 && astAct && anyEngineAct);
+      if (hasSaria && hasActivePrepFinPrinter) v += 40;
     }
-    if (!investBlocked && (bonds.investShip?.active || ps.bonds?.investShip?.active) && invL < 100 && hasMtn) {
-      v += 85;
-    }
-    if (!isBondBlocked(m, gd, 'miraShip')
-      && (bonds.miraShip?.active || ps.bonds?.miraShip?.active)
-      && (ps.layers?.miraShip || 0) < 100
-      && hasVina) {
-      v += 55;
-    }
-    if (m.round >= 9 && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip')) && hasAstgenne) {
-      v += 85;
-    }
-    if (m.round >= 8 && (!isBondBlocked(m, gd, 'yanShip') || !isBondBlocked(m, gd, 'arcaneShip')) && hasDusk) {
-      v += 80;
-    }
-    if (hasSaria && hasPrinter) v += 55;
   }
 
   if (!isBoss) {
@@ -547,11 +561,12 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   return v;
 }
 
-function climbLineup(m, ps, ctx, set0, bench0, standalone = null, maxIter = 4) {
+function climbLineup(m, ps, ctx, set0, bench0, standalone = null, maxIter = 4, { ignoreHyperRig = false } = {}) {
   let set = set0.slice();
   let bench = bench0.slice();
   const handFree = countFree(ps.hand);
-  let score = lineupScore(m, ps, set, ctx, handFree, standalone);
+  const scoreOpts = { ignoreHyperRig };
+  let score = lineupScore(m, ps, set, ctx, handFree, standalone, scoreOpts);
   const sig = (p) => `${p.id}|${(p.items || []).map((it) => it.id).sort().join('+')}`;
 
   for (let iter = 0; iter < maxIter && bench.length; iter++) {
@@ -565,7 +580,7 @@ function climbLineup(m, ps, ctx, set0, bench0, standalone = null, maxIter = 4) {
         if (sig(set[i]) === sj) continue;
         const trial = set.slice();
         trial[i] = bench[j];
-        const s = lineupScore(m, ps, trial, ctx, handFree, standalone);
+        const s = lineupScore(m, ps, trial, ctx, handFree, standalone, scoreOpts);
         if (s > score + 0.5 && (!best || s > best.s || (s === best.s && (i < best.i || (i === best.i && j < best.j))))) {
           best = { i, j, s };
         }
@@ -585,13 +600,14 @@ function climbLineup(m, ps, ctx, set0, bench0, standalone = null, maxIter = 4) {
  * tests default value seed, DIY-carry seed, full top-threshold core bond seeds, and 9-Yan MANI seed.
  * When `fast` is true (during intermediate shop loops), uses 2-iter climbing over baseStart and ctx.focus.
  */
-export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = false } = {}) {
+export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = false, ignoreHyperRig = false } = {}) {
   const gd = ctx.gd;
   const all = ps.allChess();
   const cap = Math.min(ps.deployCap, all.length);
   if (!cap) return { set: [], bench: all, score: 0, standalone: new Map() };
 
   const maxIter = fast ? 2 : 4;
+  const climbOpts = { ignoreHyperRig };
   const standalone = new Map();
   const pieceVal = new Map();
   for (const p of all) {
@@ -610,7 +626,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
   const seenStarts = new Set();
   const baseStart = seed.slice(0, cap);
   seenStarts.add(startKey(baseStart));
-  let best = climbLineup(m, ps, ctx, baseStart, seed.slice(cap), standalone, maxIter);
+  let best = climbLineup(m, ps, ctx, baseStart, seed.slice(cap), standalone, maxIter, climbOpts);
 
   // DIY-carry priority seed ensures DIY carries aren't trapped off-board behind local core optima.
   if (!fast) {
@@ -622,36 +638,51 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     const diyKey = startKey(diyStart);
     if (!seenStarts.has(diyKey)) {
       seenStarts.add(diyKey);
-      const diyRun = climbLineup(m, ps, ctx, diyStart, diyFirst.slice(cap), standalone, maxIter);
+      const diyRun = climbLineup(m, ps, ctx, diyStart, diyFirst.slice(cap), standalone, maxIter, climbOpts);
       if (diyRun.score > best.score + 0.5) best = diyRun;
     }
   }
 
   const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  if (isHyperFarmingActive(m, ps, effRole)) {
-    const visiNeed = !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150;
-    const invNeed = !isBondBlocked(m, gd, 'investShip') && !!ps.bonds?.investShip?.active && (ps.layers?.investShip || 0) < 100;
-    const miraNeed = !isBondBlocked(m, gd, 'miraShip') && !!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) < 100;
-    const hasPrinter = seed.some((p) => {
+  if (!ignoreHyperRig && isHyperFarmingActive(m, ps, effRole)) {
+    const visiAct = !!ps.bonds?.visiShip?.active;
+    const invAct = !!ps.bonds?.investShip?.active;
+    const miraAct = !!ps.bonds?.miraShip?.active;
+    const yanArcAct = !!ps.bonds?.yanShip?.active || !!ps.bonds?.arcaneShip?.active;
+    const skillArcAct = !!ps.bonds?.skillfulShip?.active || !!ps.bonds?.arcaneShip?.active;
+    const visiNeed = !isBondBlocked(m, gd, 'visiShip') && visiAct && (ps.layers?.visiShip || 0) < 150;
+    const invNeed = !isBondBlocked(m, gd, 'investShip') && invAct && (ps.layers?.investShip || 0) < 100;
+    const miraNeed = !isBondBlocked(m, gd, 'miraShip') && miraAct && (ps.layers?.miraShip || 0) < 100;
+    const duckOrFragile = (hasDuckLordLobby(m, gd) && m.round >= 5) || (ps.lp ?? 0) < 20;
+    const anyPrimary = visiAct || invAct || miraAct;
+    const duskNeed = !duckOrFragile && m.round >= 8 && yanArcAct && anyPrimary;
+    const astNeed = !duckOrFragile && m.round >= 9 && skillArcAct && anyPrimary;
+    const hasActivePrinter = seed.some((p) => {
       const b = gd.baseIdOf(p.id);
-      return b === MOUNTAIN_BASE || b === INES_BASE || b === SANTALLA_BASE || b === DUSK_BASE || b === ASTGENNE_BASE;
+      if (b === MOUNTAIN_BASE) return invNeed;
+      if (b === SANTALLA_BASE || b === INES_BASE) return visiNeed;
+      if (b === DUSK_BASE) return duskNeed;
+      if (b === ASTGENNE_BASE) return astNeed;
+      return false;
     });
-    const exUnits = visiNeed ? seed.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE).slice(0, 2) : [];
+    const exUnits = visiNeed
+      ? seed.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE).slice(0, duckOrFragile ? 1 : 2)
+      : [];
     const rigPick = [...exUnits];
     const addOne = (base) => {
       const u = seed.find((p) => gd.baseIdOf(p.id) === base && !rigPick.some((r) => r.uid === p.uid));
       if (u) rigPick.push(u);
     };
-    if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
     if (invNeed) addOne(MOUNTAIN_BASE);
-    if (visiNeed) {
-      addOne(SANTALLA_BASE);
-      addOne(INES_BASE);
+    if (visiNeed) addOne(SANTALLA_BASE);
+    if (!duckOrFragile) {
+      if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
+      if (visiNeed) addOne(INES_BASE);
+      if (miraNeed) addOne(VINA_BASE);
+      if (duskNeed) addOne(DUSK_BASE);
+      if (astNeed) addOne(ASTGENNE_BASE);
+      if (hasActivePrinter) addOne(SARIA_BASE);
     }
-    if (miraNeed) addOne(VINA_BASE);
-    if (m.round >= 8) addOne(DUSK_BASE);
-    if (m.round >= 9) addOne(ASTGENNE_BASE);
-    if (hasPrinter) addOne(SARIA_BASE);
     if (rigPick.length) {
       const rigSet = new Set(rigPick.map((p) => p.uid));
       const rigOrdered = rigPick.concat(seed.filter((p) => !rigSet.has(p.uid)));
@@ -659,7 +690,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       const rigKey = startKey(rigStart);
       if (!seenStarts.has(rigKey)) {
         seenStarts.add(rigKey);
-        const rigRun = climbLineup(m, ps, ctx, rigStart, rigOrdered.slice(cap), standalone, maxIter);
+        const rigRun = climbLineup(m, ps, ctx, rigStart, rigOrdered.slice(cap), standalone, maxIter, climbOpts);
         if (rigRun.score > best.score + 0.5) best = rigRun;
       }
     }
@@ -691,7 +722,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         if (!seenStarts.has(sk)) {
           seenStarts.add(sk);
           const startSet = new Set(start.map((p) => p.uid));
-          const run = climbLineup(m, ps, ctx, start, seed.filter((p) => !startSet.has(p.uid)), standalone, maxIter);
+          const run = climbLineup(m, ps, ctx, start, seed.filter((p) => !startSet.has(p.uid)), standalone, maxIter, climbOpts);
           if (run.score > best.score + 0.5) best = run;
         }
       }
@@ -707,7 +738,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     if (!seenStarts.has(sk)) {
       seenStarts.add(sk);
       const startSet = new Set(start.map((p) => p.uid));
-      const run = climbLineup(m, ps, ctx, start, seed.filter((p) => !startSet.has(p.uid)), standalone, maxIter);
+      const run = climbLineup(m, ps, ctx, start, seed.filter((p) => !startSet.has(p.uid)), standalone, maxIter, climbOpts);
       if (run.score > best.score + 0.5) best = run;
     }
   }
@@ -1201,10 +1232,19 @@ export function prtsSellJunk(m, ps) {
   const visiL = ps.layers?.visiShip || 0;
   const invL = ps.layers?.investShip || 0;
   const has501 = ps.allChess().some((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE);
+  const owned501 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)).length;
   const owned304 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
-  const hasPrinter = ps.allChess().some((p) => {
+  const investAct = !!ps.bonds?.investShip?.active;
+  const visiAct = !!ps.bonds?.visiShip?.active;
+  const yanOrArcAct = !!ps.bonds?.yanShip?.active || !!ps.bonds?.arcaneShip?.active;
+  const arcOrSkillAct = !!ps.bonds?.arcaneShip?.active || !!ps.bonds?.skillfulShip?.active;
+  const hasActivePrinter = ps.allChess().some((p) => {
     const pb = gd.baseIdOf(p.id);
-    return pb === MOUNTAIN_BASE || pb === INES_BASE || pb === DUSK_BASE || pb === ASTGENNE_BASE;
+    if (pb === MOUNTAIN_BASE) return investAct;
+    if (pb === SANTALLA_BASE || pb === INES_BASE) return visiAct;
+    if (pb === DUSK_BASE) return yanOrArcAct;
+    if (pb === ASTGENNE_BASE) return arcOrSkillAct;
+    return false;
   });
 
   const keep = [];
@@ -1230,24 +1270,35 @@ export function prtsSellJunk(m, ps) {
     const need = gd.mergeCount(base) || 3;
     const pairLive = copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
     const econ = analyzeChessGarrisons(m, ps, rec, focus, ctx.second);
+    const isUniqueBase = !bench.some((other) => other && other.uid !== piece.uid && gd.baseIdOf(other.id) === base)
+      && ![...ps.board.values()].some((other) => other && gd.baseIdOf(other.id) === base);
     const countsDeck = (rec.bonds || []).some((b) => {
       const bond = gd.bond(b);
       if (bond?.countMode !== 'BOARD_AND_DECK' || isBondBlocked(m, gd, b)) return false;
       if (m.round >= gd.bossRound) return ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) >= 20;
       return b === ctx.second || (b === 'investShip' && effRole === 'hyper') || ps.bonds?.[b]?.active;
-    }) && !bench.some((other) => other && other.uid !== piece.uid && gd.baseIdOf(other.id) === base)
-      && ![...ps.board.values()].some((other) => other && gd.baseIdOf(other.id) === base);
+    }) && isUniqueBase;
+    const needInvBridge = !isBondBlocked(m, gd, 'investShip')
+      && (rec.bonds || []).includes('investShip')
+      && isUniqueBase
+      && (!investAct || (ps.bonds.investShip.count || 0) <= (gd.bond('investShip')?.thresholds?.[0] ?? 3));
+    const needVisiBridge = !isBondBlocked(m, gd, 'visiShip')
+      && (rec.bonds || []).includes('visiShip')
+      && isUniqueBase
+      && (!visiAct || (ps.bonds.visiShip.count || 0) <= (gd.bond('visiShip')?.thresholds?.[0] ?? 2));
     const keepHyperRig = hyperFarm && m.round >= 7 && (
-      (!isBondBlocked(m, gd, 'investShip') && (rec.bonds || []).includes('investShip'))
-      || (!isBondBlocked(m, gd, 'investShip') && invL < 100 && base === MOUNTAIN_BASE)
+      needInvBridge
+      || needVisiBridge
+      || (!isBondBlocked(m, gd, 'investShip') && invL < 100 && base === MOUNTAIN_BASE && isUniqueBase)
       || (m.round <= 11 && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
-        && base === SWIRE_ALTER_BASE && owned304 <= 4)
-      || (!isBondBlocked(m, gd, 'visiShip') && (rec.bonds || []).includes('visiShip'))
-      || (!isBondBlocked(m, gd, 'visiShip') && visiL < 150 && (base === EXECUTOR_ALTER_BASE || base === INES_BASE
-        || (base === CIVILIGHT_BASE && has501)))
-      || (m.round >= 8 && (!!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || owned304 >= 2)
-        && (base === DUSK_BASE || base === ASTGENNE_BASE))
-      || (base === SARIA_BASE && hasPrinter)
+        && base === SWIRE_ALTER_BASE && owned304 <= 3)
+      || (!isBondBlocked(m, gd, 'visiShip') && visiL < 150 && (
+        (base === EXECUTOR_ALTER_BASE && owned501 <= 2)
+        || ((base === SANTALLA_BASE || base === INES_BASE || (base === CIVILIGHT_BASE && has501)) && isUniqueBase)
+      ))
+      || (m.round >= 8 && isUniqueBase && (investAct || visiAct || owned304 >= 2)
+        && ((base === DUSK_BASE && yanOrArcAct) || (base === ASTGENNE_BASE && arcOrSkillAct)))
+      || (base === SARIA_BASE && isUniqueBase && hasActivePrinter)
     );
     const inFocus = !!focus && (rec.bonds || []).includes(focus);
     const focusUnique = focusIncomplete && inFocus && copies === 1;
