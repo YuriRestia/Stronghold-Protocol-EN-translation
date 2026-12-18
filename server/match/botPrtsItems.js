@@ -1307,18 +1307,27 @@ function hasInfectionTiles(m) {
  * hazards (`tile_infection`), round, and remaining LP.
  */
 export function sustainNeedOf(m, ps) {
-  if (!ps || m?.isSolo || !m?.wave) return { wantCount: 0, minRound: 99, isInfection: false };
+  if (!ps || !m || m.isSolo) return { wantCount: 0, minRound: 99, isInfection: false };
   const gd = gdOf(m, ps);
+  if (!m.wave && m.round !== gd.bossRound) return { wantCount: 0, minRound: 99, isInfection: false };
   if (hasTeamMedic(m, gd)) return { wantCount: 0, minRound: 99, isInfection: false };
   const isInfection = hasInfectionTiles(m);
   const minRound = isInfection ? 3 : 4;
-  if (m.round < minRound || m.round >= gd.bossRound) {
+  if (m.round < minRound || m.round > gd.bossRound) {
     return { wantCount: 0, minRound, isInfection };
+  }
+  if (m.round === gd.bossRound) {
+    return { wantCount: m.bossId === 'boss_2' ? 2 : 1, minRound, isInfection };
   }
   const lp = ps.lp ?? 0;
   const shopLevel = ps.shop?.level ?? 1;
-  const wantCount = shopLevel >= 5 && m.round >= 8 && (isInfection || lp <= 16) ? 2 : 1;
-  return { wantCount, minRound, isInfection };
+  const lastRes = m.lastResults instanceof Map ? m.lastResults.get(ps.playerId) : null;
+  const lastLeaks = Array.isArray(lastRes?.leaked) ? lastRes.leaked.length : 0;
+  const wantTwo = (shopLevel >= 5 && m.round >= 8 && (isInfection || lp <= 16))
+    || (m.round >= 6 && lastLeaks >= 3)
+    || (hasDuckLordLobby(m) && m.round >= 6 && lp <= 18)
+    || (isInfection && (shopLevel >= 5 || m.round < 8) && m.round >= 5 && lp <= 18);
+  return { wantCount: wantTwo ? 2 : 1, minRound, isInfection };
 }
 
 function sustainQuality(gd, rec, isGolden, isInfection) {
@@ -1330,7 +1339,7 @@ function sustainQuality(gd, rec, isGolden, isInfection) {
 
 /**
  * Unified co-op sustain buyer: drafts needed sustain slots when no teammate supplies Touch,
- * upgrades weak Tier-1 placeholders into stronger AoE/Chain/Guardian/Incantation sustain,
+ * swaps off-faction placeholders for in-faction/engine healers, upgrades weak Tier-1 sustain,
  * and buys 2nd/3rd copies to promote held sustain operators into Elites.
  */
 export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
@@ -1338,16 +1347,23 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
   const { wantCount, isInfection } = sustainNeedOf(m, ps);
   if (!wantCount) return false;
 
+  const st = prtsState(ps);
   const ownedSustain = ps.allChess().filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
   const ownedBases = new Set();
   const baseCopies = new Map();
   const goldenBases = new Set();
   let bestOwnedQ = -Infinity;
   let worstOwnedQ = Infinity;
+  let ownedHasFocusSustain = false;
   for (const p of ownedSustain) {
     const base = gd.baseIdOf(p.id);
     const rec = gd.chess(p.id);
     const isGolden = gd.isGolden(p.id);
+    const pb = rec?.bonds || [];
+    if ((st.focus && pb.includes(st.focus))
+      || pb.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active)) {
+      ownedHasFocusSustain = true;
+    }
     ownedBases.add(base);
     if (isGolden) goldenBases.add(base);
     else baseCopies.set(base, (baseCopies.get(base) || 0) + 1);
@@ -1356,7 +1372,6 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     if (q < worstOwnedQ) worstOwnedQ = q;
   }
 
-  const st = prtsState(ps);
   const urgentSustain = ownedBases.size === 0 || (isInfection && (ps.lp ?? 0) <= 18);
   const spendFloor = urgentSustain ? Math.max(0, reserve - 4) : reserve;
   const handFree = freeSlot(ps.hand) >= 0;
@@ -1378,9 +1393,12 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     const copies = baseCopies.get(base) || 0;
     const ownsGolden = goldenBases.has(base);
     const slotQ = sustainQuality(gd, rec, false, isInfection);
-    const inFocus = !!(st.focus && (rec.bonds || []).includes(st.focus));
-    const inSecond = !!(st.second && (rec.bonds || []).includes(st.second));
-    const inActiveBond = (rec.bonds || []).some((b) => ps.bonds?.[b]?.active);
+    const bonds = rec.bonds || [];
+    const inFocus = !!(st.focus && bonds.includes(st.focus));
+    const inSecond = !!(st.second && bonds.includes(st.second));
+    const inActiveBond = bonds.some((b) => ps.bonds?.[b]?.active);
+    const isEngineHealer = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
+      && !m.disabledBonds?.has?.(b) && !gd.modeInactiveBonds?.has?.(b));
     const needNewSlot = ownedBases.size < wantCount && !ownedBases.has(base);
     const completesElite = !ownsGolden && merges && copies >= 1;
     const buildsOwnedPair = !ownsGolden && copies === 1 && handFree
@@ -1389,15 +1407,19 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
       && (slotQ >= bestOwnedQ + 22
         || (worstOwnedQ <= 35 && slotQ >= bestOwnedQ + 14)
         || ((inFocus || inActiveBond) && slotQ >= bestOwnedQ + 10));
-    if (!needNewSlot && !completesElite && !buildsOwnedPair && !upgradesTier) continue;
+    const switchesToFaction = m.round >= 4 && ownedBases.size >= wantCount && !ownedBases.has(base) && handFree
+      && !ownedHasFocusSustain && (inFocus || inActiveBond) && slotQ >= bestOwnedQ - 6;
+    if (!needNewSlot && !completesElite && !buildsOwnedPair && !upgradesTier && !switchesToFaction) continue;
 
     let score = (gd.tierOf(sl.id) || 1) * 10 - price + (SUSTAIN_SUB_BONUS[rec.subProfessionId] || 6);
     if (isInfection && rec.attackKind === 'heal') score += 12;
-    if (inFocus) score += 50;
+    if (inFocus) score += 65;
     if (inSecond) score += 30;
     if (inActiveBond) score += 20;
+    if (isEngineHealer) score += 16;
     if (completesElite) score += 65;
     else if (buildsOwnedPair) score += 24;
+    else if (switchesToFaction) score += 25;
     else if (upgradesTier) score += 20;
 
     if (score > bestScore) {

@@ -232,7 +232,10 @@ export const PRTS_ENGINE = defineTactic({
         useImmediateConsumables(m, ps);
         protectZeroTouchSustain(m, ps);
         protectPrtsBenchDiy(m, ps);
-        protectPrtsEnginePieces(m, ps, { role });
+        protectPrtsEnginePieces(m, ps, {
+          role,
+          force: isDesignatedEngineSeat(m, ps) && m.round >= 5 && (ps.lp ?? 0) >= 16,
+        });
       }
       return ctx.next(...ctx.args);
     },
@@ -291,7 +294,8 @@ export const PRTS_ENGINE = defineTactic({
           if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
           yield;
         }
-        protectPrtsEnginePieces(m, ps, { role });
+        const forceEngineKeep = isDesignatedEngineSeat(m, ps) && m.round >= 5 && (ps.lp ?? 0) >= 16;
+        protectPrtsEnginePieces(m, ps, { role, force: forceEngineKeep });
         protectPrtsBenchDiy(m, ps);
         if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
           yield;
@@ -306,7 +310,7 @@ export const PRTS_ENGINE = defineTactic({
         };
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 400 : 180,
+            maxActions: role === 'hyper' ? 600 : 180,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight ? infCheckPaid : null,
@@ -327,11 +331,11 @@ export const PRTS_ENGINE = defineTactic({
           if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
           yield;
         }
-        protectPrtsEnginePieces(m, ps, { role });
+        protectPrtsEnginePieces(m, ps, { role, force: forceEngineKeep });
         protectPrtsBenchDiy(m, ps);
         if (shouldRunNaturalInfinite(m, ps)) {
           yield* naturalInfiniteSteps(m, ps, {
-            maxActions: role === 'hyper' ? 280 : 120,
+            maxActions: role === 'hyper' ? 420 : 120,
             reserve,
             takeOffers: () => prtsTakeOffers(m, ps),
             checkPaidRoll: useForesight ? infCheckPaid : null,

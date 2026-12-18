@@ -54,7 +54,7 @@ import {
   isBlockerRec,
   prtsChooseLineup,
 } from './botPrtsEconomy.js';
-import { prtsBossItemHunt } from './botPrtsItems.js';
+import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -810,7 +810,7 @@ function isGunBossRound(m) {
  * highest-DEF unit on the field: isolates the highest-DEF decoy on an extreme top/bottom
  * edge tile while spreading DPS carries to other rows off the charge line.
  */
-export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_PARAMS, { edgeMode = 'far' } = {}) {
+export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_PARAMS, { edgeMode = 'far', usePrtsRest = false } = {}) {
   const gd = gdOf(m, ps);
   if (!Array.isArray(chosen) || chosen.length < 2) return null;
   const map = ps.deployMap();
@@ -856,9 +856,12 @@ export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_P
   const laneOcc = new Set([decoyKey]);
   for (let c = FIELD.c0; c <= FIELD.c1; c++) laneOcc.add(tileKey(decoyR, c));
 
-  let sub = yield* planLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: laneOcc });
+  const placeRest = (occ) => (usePrtsRest
+    ? prtsPlanLayoutSteps(m, ps, rest, { ...bodyParams, hold: 6, healHold: 3.5, spread: 6 }, { occupied: occ })
+    : planLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: occ }));
+  let sub = yield* placeRest(laneOcc);
   if (!sub || sub.size < rest.length) {
-    sub = yield* planLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: new Set([decoyKey]) });
+    sub = yield* placeRest(new Set([decoyKey]));
   }
   if (!sub) return null;
 
@@ -1087,6 +1090,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     if (isGunBossRound(m)) {
       addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far' }));
       addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'patrol' }));
+      if (noTouch && hasChosenSustain) {
+        addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far', usePrtsRest: true }));
+      }
     }
 
     if (m.round === gd.bossRound) {
@@ -1122,10 +1128,24 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }
     }
 
-    if (noTouch && !hasChosenSustain) {
-      const healerAlt = buildHealerSwapLineup(m, ps, chosen, fieldModel(m, ps, true));
+    const gunModel = fieldModel(m, ps, true);
+    const chosenSustainCount = chosen.filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
+    const bossSustainWant = isGunBossRound(m) && m.round === gd.bossRound ? 2 : 1;
+    if (noTouch && chosenSustainCount < bossSustainWant) {
+      const healerAlt = buildHealerSwapLineup(m, ps, chosen, gunModel, { maxSustain: bossSustainWant });
       if (healerAlt) {
         const altLineup = new Set(healerAlt.set.map((p) => p.uid));
+        if (isGunBossRound(m)) {
+          const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, healerAlt.set, bodyParams, {
+            edgeMode: 'far',
+            usePrtsRest: true,
+          });
+          if (altDecoy) {
+            altDecoy.lineup = altLineup;
+            altDecoy.swaps = healerAlt.swaps;
+            addPlan(altDecoy);
+          }
+        }
         const altMain = yield* planLayoutSteps(m, ps, healerAlt.set, bodyParams);
         if (altMain) {
           altMain.lineup = altLineup;
@@ -1344,28 +1364,30 @@ function activeCoreBondSum(baseBonds, nextBonds, gd) {
   return dropPenalty;
 }
 
-function buildHealerSwapLineup(m, ps, chosen, model) {
+function buildHealerSwapLineup(m, ps, chosen, model, { maxSustain = 1 } = {}) {
   if (!chosen.length) return null;
   const gd = gdOf(m, ps);
-  if (chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))) return null;
+  const curSustain = chosen.filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
+  if (curSustain >= maxSustain) return null;
 
+  const st = prtsState(ps);
   const inChosen = new Set(chosen.map((p) => p.uid));
   const all = ps.allChess();
+  const scoreHealer = (p) => {
+    const rec = gd.chess(p.id);
+    const bonds = rec?.bonds || [];
+    const inFocus = !!(st.focus && bonds.includes(st.focus));
+    const inActiveCore = bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
+    return (gd.isGolden(p.id) ? 100 : 0)
+      + (inFocus ? 45 : 0)
+      + (inActiveCore ? 24 : 0)
+      + (gd.tierOf(p.id) || 1) * 10
+      + (rec?.subProfessionId === 'incantationmedic' || rec?.subProfessionId === 'guardian' ? 12 : 0)
+      + (p.items?.length || 0) * 5;
+  };
   const benchHealers = all
     .filter((p) => p?.kind === 'chess' && !inChosen.has(p.uid) && isTeamSustainRec(gd.chess(p.id)))
-    .sort((a, b) => {
-      const ra = gd.chess(a.id);
-      const rb = gd.chess(b.id);
-      const sa = (gd.isGolden(a.id) ? 100 : 0)
-        + (gd.tierOf(a.id) || 1) * 10
-        + (ra?.subProfessionId === 'incantationmedic' || ra?.subProfessionId === 'guardian' ? 12 : 0)
-        + (a.items?.length || 0) * 5;
-      const sb = (gd.isGolden(b.id) ? 100 : 0)
-        + (gd.tierOf(b.id) || 1) * 10
-        + (rb?.subProfessionId === 'incantationmedic' || rb?.subProfessionId === 'guardian' ? 12 : 0)
-        + (b.items?.length || 0) * 5;
-      return sb - sa || a.uid - b.uid;
-    });
+    .sort((a, b) => scoreHealer(b) - scoreHealer(a) || a.uid - b.uid);
   const inHealer = benchHealers[0];
   if (!inHealer) return null;
 
@@ -1389,6 +1411,7 @@ function buildHealerSwapLineup(m, ps, chosen, model) {
     if (!cand || cand.kind !== 'chess') continue;
     const rec = gd.chess(cand.id);
     if (!rec) continue;
+    if (curSustain > 0 && isTeamSustainRec(rec)) continue;
     const nextSet = chosen.map((p) => (p.uid === cand.uid ? inHealer : p));
     const nextSetUids = new Set(nextSet.map((p) => p.uid));
     const nextBoard = new Map(nextSet.map((p, i) => [String(i), p]));
@@ -1650,8 +1673,10 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
 
     // Put 0-Touch `+1 Team Sustain` bench swap right inside early rehearsal candidates before generic variants.
-    if (final && m.wave && noTouch && !hasChosenSustain) {
-      const healerAlt = buildHealerSwapLineup(m, ps, chosen, model);
+    const chosenSustainCount = chosen.filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
+    const wantSustain = sustainNeedOf(m, ps).wantCount;
+    if (final && m.wave && noTouch && chosenSustainCount < wantSustain) {
+      const healerAlt = buildHealerSwapLineup(m, ps, chosen, model, { maxSustain: wantSustain });
       if (healerAlt) {
         if (infectionTiles.size > 0) {
           const healSafe = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, { occupied: infectionTiles });

@@ -41,6 +41,7 @@ import {
   prtsChooseLineup,
   prtsInvestorTradeLoop,
   prtsNativeSellJunk,
+  protectZeroTouchSustain,
 } from '../../server/match/botPrtsEconomy.js';
 import {
   buyEngineBridgeUnit,
@@ -2678,6 +2679,91 @@ test('Stage 14B: NNUE v2 encodes Touch/DuckLord/m04 context features and evaluat
       'planPrtsPrep must produce valid scores with NNUE v2 leaf evaluation');
     assert.equal(h.m.rngShop.state(), rngBefore);
     assert.equal(h.m.uidSeq, uidBefore);
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14C: faction sustain prioritization, dynamic multi-healer demand, R5+ engine persistence, and safe coin cracking', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10021,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    h.toPrep(6);
+    const [p0, p1, p2, p3] = h.m.order;
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_duyaoy';
+    p3.bandId = 'band_cannot';
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+      else if (q?.kind === 'item') p0.destroy(q.uid);
+    }
+    p0.hand.fill(null);
+    p0.temp.fill(null);
+    p0.lp = 25;
+    p0.funds = 20;
+    p0.shop.level = 4;
+
+    // 1) Off-faction Perfumer swaps to Victoria Harold (chess_char_2_05_a) & protects Harold over Perfumer.
+    p0.botStrategyState = { ...(p0.botStrategyState || {}), prts: { focus: 'victoriaShip', role: 'anchor', foresight: true } };
+    const perfumer = give(h.m, p0, 'chess_char_2_14_a', 'board', legalTileFor(h.m, p0, 'chess_char_2_14_a'));
+    assert.ok(perfumer);
+    p0.shop.slots.fill(null);
+    p0.shop.slots[0] = { id: 'chess_char_2_05_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
+    assert.equal(buyNeededCoopHealer(h.m, p0, { reserve: 0 }), true,
+      'Victoria 0-Touch seat must swap off-faction Perfumer for faction healer Harold');
+    const harold = p0.allChess().find((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_2_05_a');
+    assert.ok(harold);
+    const chosenPrimary = protectZeroTouchSustain(h.m, p0);
+    assert.equal(chosenPrimary?.uid, harold.uid, 'protectZeroTouchSustain must rank in-faction Harold above Perfumer');
+
+    // 2) Dynamic multi-healer demand triggers after >=3 last-round leaks on R6 and on R14 boss_2.
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 1);
+    h.m.lastResults.set(p0.playerId, { leaked: [{}, {}, {}] });
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 2, 'R6 >=3 leaks must unlock 2nd sustain slot');
+
+    // 3) Force-protected R6 engine bridges survive sellJunk (up to 6 distinct bridges) & crackCoinItems preserves full 2-item carry.
+    h.m.disabledBonds = [];
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1.lp = 25;
+    const bridgeIds = ['chess_char_2_19_a', 'chess_char_3_04_a', 'chess_char_5_17_a', 'chess_char_2_02_a', 'chess_char_5_21_a'];
+    const bridgePieces = bridgeIds.map((id) => give(h.m, p1, id, 'hand'));
+    assert.ok(bridgePieces.every(Boolean));
+    protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: true });
+    sellJunk(h.m, p1);
+    for (const bp of bridgePieces) {
+      assert.ok(p1.find(bp.uid), `R6 force-protected engine bridge ${bp.id} must survive sellJunk`);
+    }
+
+    const fullCarry = give(h.m, p1, 'chess_char_4_19_a', 'board', legalTileFor(h.m, p1, 'chess_char_4_19_a'));
+    const eq1 = giveItem(h.m, p1, 'chess_item_1_01_e_a', 'hand');
+    const eq2 = giveItem(h.m, p1, 'chess_item_1_02_e_a', 'hand');
+    const freeCarrier = give(h.m, p1, 'chess_char_1_07_a', 'hand');
+    assert.ok(fullCarry && eq1 && eq2 && freeCarrier);
+    p1.equip(eq1.uid, fullCarry.uid);
+    p1.equip(eq2.uid, fullCarry.uid);
+    giveItem(h.m, p1, 'chess_item_1_03_e_a', 'hand');
+    p1.shop.slots.fill(null);
+    runGen(naturalInfiniteSteps(h.m, p1, { maxActions: 1, reserve: 0, checkPaidRoll: () => false }));
+    assert.equal(fullCarry.items.length, 2, 'crackCoinItems must never overwrite an existing 2-item carry slot');
+
+    h.toPrep(h.m.gd.bossRound);
+    h.m.bossId = 'boss_2';
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 2, 'R14 boss_2 0-Touch must request 2 sustain units');
+
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

@@ -306,6 +306,10 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
       sc += 85;
     }
     if (sc <= 0) return;
+    if (!hasTeamMedic(sm, gd) && (base === 'chess_char_2_02_a' || base === 'chess_char_4_26_a'
+      || base === 'chess_char_5_04_a' || base === 'chess_char_4_15_a' || base === 'chess_char_5_23_a')) {
+      sc += 28;
+    }
     if (completesAnyEngine) sc += 45;
     if (merges) sc += 40;
     sc -= price * 3;
@@ -454,36 +458,38 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     if (!ownsSustain) buyNeededCoopHealer(sm, sps, { reserve });
   }
 
-  for (let roll = 0; roll < 6; roll++) {
+  const maxEngineRolls = (sps.lp ?? 0) >= 20 ? 8 : 6;
+  for (let roll = 0; roll < maxEngineRolls; roll++) {
     for (let guard = 0; guard < 3; guard++) {
       if (!buyFlexibleEngineBridge(sm, sps, reserve, { aggressive: true })) break;
     }
     buyPriorityMorphOrProjection(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps), spareOnly: false });
     if (shouldRunNaturalInfinite(sm, sps)) {
       drainGen(naturalInfiniteSteps(sm, sps, {
-        maxActions: 380,
+        maxActions: 600,
         reserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
         checkPaidRoll: null,
-      }), 440);
+      }), 680);
     }
     const needInvest = !sps.bonds?.investShip?.active;
     const needVisi = !sps.bonds?.visiShip?.active;
     const needMira = !sps.bonds?.miraShip?.active;
     if (!needInvest && (!needVisi || !needMira)) break;
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-    if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
+    if (sps.funds < cost + reserve + 2 || !tryAction(() => sps.refresh())) break;
   }
 
+  protectPrtsEnginePieces(sm, sps, { role: 'hyper', force: true });
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 10 });
   drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainGen(naturalInfiniteSteps(sm, sps, {
-      maxActions: 380,
+      maxActions: 600,
       reserve,
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: null,
-    }), 440);
+    }), 680);
   }
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
@@ -836,11 +842,11 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     }
     if (shouldRunNaturalInfinite(ply2Sm, ply2Sps)) {
       drainGen(naturalInfiniteSteps(ply2Sm, ply2Sps, {
-        maxActions: 320,
+        maxActions: 480,
         reserve,
         takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
         checkPaidRoll: null,
-      }), 360);
+      }), 540);
     }
     drainGen(prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220);
     ply2Rec.stopRecording();

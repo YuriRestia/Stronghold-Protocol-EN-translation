@@ -413,7 +413,8 @@ export function shouldRunNaturalInfinite(m, ps) {
 function crackCoinItems(ps) {
   const coins = [...ps.hand, ...(ps.temp || [])].filter((it) => it?.kind === 'item' && isCoinItemId(it.id));
   if (!coins.length) return;
-  const carrier = ps.allChess()[0];
+  const cap = ps.gd?.equipPerChess || 2;
+  const carrier = ps.allChess().find((p) => (p.items?.length || 0) < cap) || ps.allChess()[0];
   if (!carrier) return;
   for (const coin of coins) {
     if (!ps.find(coin.uid)) continue;
@@ -466,9 +467,14 @@ function estimateGainLayers(m, ps, gd, rec, hasTopTarget, focus) {
 
 export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly = false) {
   if (!slot || slot.sold || slot.kind !== 'chess') return -1;
+  if (freeSlot(ps.hand) < 0) return -1;
   const price = ps.priceOf(slot);
-  if (price > ps.funds - reserve || freeSlot(ps.hand) < 0) return -1;
   const base = gd.baseIdOf(slot.id);
+  const isSelfFunding = price === 0
+    || (invMul >= 2 && (base === SWIRE_BASE || base === FLAMETAIL_BASE || (base === PROVENCE_BASE && price <= 2)))
+    || (base === EXUSIAI2_BASE && 2 * invMul + 1 >= price)
+    || (base === EXUSIAI_BASE && invMul + 1 >= price);
+  if (price > ps.funds - (isSelfFunding ? 0 : reserve)) return -1;
   const rec = gd.chess(slot.id);
   if (!rec) return -1;
 
@@ -644,7 +650,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       if (!before.has(q.uid)) keepUids.add(q.uid);
     }
   };
-  while (acts < maxActions && dry < 28) {
+  while (acts < maxActions) {
     crackCoinItems(ps);
     takeTrackedOffers();
 
@@ -660,6 +666,8 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
 
     const inv = ps.bonds?.investShip;
     const invMul = inv?.active ? (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100 ? 3 : 2) : 1;
+    const dryCap = (invMul >= 2 && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active)) ? 36 : 28;
+    if (dry >= dryCap) break;
     let bestIdx = -1;
     let bestScore = -1;
     ps.shop.slots.forEach((slot, idx) => {
@@ -689,7 +697,16 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       || (invMul >= 3 && !!ps.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 80);
 
     if (!profitOnly && (invMul >= 2 || visiHot || miraHot) && freeSlot(ps.hand) >= 0) {
-      const ownedBases = new Set(ps.allChess().map((q) => gd.baseIdOf(q.id)));
+      const ownedBases = new Set();
+      const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
+      for (const q of ps.allChess()) {
+        const qb = gd.baseIdOf(q.id);
+        if (ownedBases.has(qb)) continue;
+        ownedBases.add(qb);
+        for (const eb of gd.chess(q.id)?.bonds || []) {
+          if (ownedByBond.has(eb)) ownedByBond.set(eb, ownedByBond.get(eb) + 1);
+        }
+      }
       let engineIdx = -1;
       let engineScore = 0;
       ps.shop.slots.forEach((slot, idx) => {
@@ -701,12 +718,17 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
         const base = gd.baseIdOf(slot.id);
         const merges = !!ps.completesChessMerge?.(slot.id);
         const isPrinter = !ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base);
-        const fillsBridge = !ownedBases.has(base) && (rec.bonds || []).some(
+        const inactiveMatches = (rec.bonds || []).filter(
           (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
         );
+        const fillsBridge = !ownedBases.has(base) && inactiveMatches.length > 0;
+        const completesBridge = fillsBridge && inactiveMatches.some(
+          (b) => (ownedByBond.get(b) || 0) + 1 >= (gd.bond(b)?.thresholds?.[0] ?? 2),
+        );
         if (!merges && !isPrinter && !fillsBridge) return;
-        if (!merges && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
-        const sc = (merges ? 200 : 0) + (isPrinter ? 140 : 0) + (fillsBridge ? 110 : 0) - price * 4;
+        if (!merges && !completesBridge && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
+        const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (isPrinter ? 140 : 0)
+          + (fillsBridge ? 110 : 0) - price * 4;
         if (sc > engineScore) {
           engineScore = sc;
           engineIdx = idx;
@@ -729,13 +751,16 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
 
     const visiConfirmed = visiHot && (typeof checkPaidRoll === 'function' || invMul >= 2);
     const refreshCost = gd.refreshPrice;
+    const hotReserve = (invMul >= 3 || visiHot || miraHot) ? 0 : reserve;
+    const investHotRoll = !profitOnly && invMul >= 2
+      && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active)
+      && ps.funds >= refreshCost + 1 + hotReserve;
     const investRoll = !profitOnly && invMul >= 2
-      && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active
-        || (ps.layers?.investShip || 0) >= 80 || ps.funds >= refreshCost + 8 + reserve)
+      && ((ps.layers?.investShip || 0) >= 80 || ps.funds >= refreshCost + 8 + reserve)
       && ps.funds >= refreshCost + 3 + reserve;
     const canPaidRoll = profitOnly
       ? ((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve)
-      : (((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve) || investRoll);
+      : (((miraHot || visiConfirmed) && ps.funds >= refreshCost + hotReserve) || investHotRoll || investRoll);
 
     if (!free && !canPaidRoll) break;
     if (!free && canPaidRoll && typeof checkPaidRoll === 'function' && !checkPaidRoll(m, ps)) {

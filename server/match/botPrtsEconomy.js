@@ -36,6 +36,7 @@ import {
 } from './botPrtsMacro.js';
 import {
   buyBestPrtsShopItem,
+  buyNeededCoopHealer,
   canUseItemPiece,
   sustainNeedOf,
   useImmediateConsumables,
@@ -46,6 +47,7 @@ import {
   hasPrepFinPrinter,
   hasPrepStartPrinter,
   isCoinItemId,
+  isDesignatedEngineSeat,
   isMultiplierGarrisonKey,
   isMultiplierUnit,
   naturalInfiniteSteps,
@@ -445,15 +447,16 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     }
   }
 
-  if (!ctx.hasTeamMedic && !isBoss) {
+  if (!ctx.hasTeamMedic && (!isBoss || m.bossId === 'boss_2')) {
     const isInfection = Object.values(m.stage?.tiles || {}).some(
       (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
     );
+    const needSustain = sustainNeedOf(m, ps).wantCount;
     if (m.round >= (isInfection ? 3 : 4)) {
       v += Math.min(sustain, 1) * (isInfection ? 32 : 26);
-      if ((ps.shop?.level ?? 1) >= 5 && m.round >= 8 && (isInfection || (ps.lp ?? 0) <= 12) && sustain >= 2) v += 6;
+      if (needSustain >= 2 && sustain >= 2) v += 18;
     }
-    v -= Math.max(0, healers - 2) * 12;
+    v -= Math.max(0, healers - Math.max(2, needSustain)) * 12;
   } else {
     v += Math.min(healers, 1) * 4;
     v -= Math.max(0, healers - 1) * 10;
@@ -1243,8 +1246,9 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
 
     if (!fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
       infinitePasses++;
+      const isHyper = isDesignatedEngineSeat(m, ps);
       yield* naturalInfiniteSteps(m, ps, {
-        maxActions: 160,
+        maxActions: isHyper ? 320 : 160,
         reserve,
         takeOffers: () => prtsTakeOffers(m, ps),
       });
@@ -1298,6 +1302,14 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
         continue;
       }
+    }
+
+    if (!fillOnly && !ctx.hasTeamMedic && m.round >= 3 && m.round <= gd.bossRound
+      && buyNeededCoopHealer(m, ps, { reserve })) {
+      memo = null;
+      yield;
+      prtsTakeOffers(m, ps);
+      continue;
     }
 
     // 1. Instant morph / zero-cost / Investor+Dusk stack cycling during full buy pass.
@@ -1387,10 +1399,12 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
           && (m.round >= 10 || !focusNeedMember))
       );
       const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
-      const wantHandEngine = m.round >= 7 && m.round < gd.bossRound
-        && ps.lp >= 20
-        && neededHandEngineBonds(m, ps, rec).length > 0
-        && countFree(ps.hand) > 2;
+      const isEngineCarrierR5 = m.round >= 5 && m.round < gd.bossRound && ps.lp >= 18
+        && isDesignatedEngineSeat(m, ps)
+        && (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active);
+      const wantHandEngine = ((m.round >= 7 && m.round < gd.bossRound && ps.lp >= 20
+        && neededHandEngineBonds(m, ps, rec).length > 0) || isEngineCarrierR5)
+        && countFree(ps.hand) >= 2;
 
       if (fillOnly && boardFull && !merges && !focusNew && !isFocusDiy && !wantOffDiy && !wantHandEngine) return;
       if (boardFull && !merges && ps.funds - price < reserve) return;
@@ -1402,10 +1416,12 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         || (m.round < gd.bossRound && econ.gainMorph > 0);
 
       const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
+      const deployedSustain = cur.set.filter((p) => isTeamSustainRec(gd.chess(p.id))).length;
+      const wantSustain = sustainNeedOf(m, ps).wantCount;
       if (boardFull && !forceBuy) {
         const needRole = (isBlockerRec(rec) && ctx.roles.blockers < 2)
           || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2)
-          || (isHealerRec(rec) && !ctx.hasTeamMedic && ctx.roles.healers === 0 && m.round >= 5);
+          || (isTeamSustainRec(rec) && !ctx.hasTeamMedic && deployedSustain < wantSustain);
         if (ownedCopies === 0) {
           const gain = lineupUpgradeGain(m, ps, slot.id, ctx, cur);
           if (gain < 2.5 && !needRole && !(wantOffDiy && gain >= 2)) return;
@@ -1770,25 +1786,35 @@ function rankedCoopSustainPieces(m, ps) {
   if (!ps?.isBot || ps.autoplay || m.isSolo || m.round < 3) return [];
   const gd = gdOf(m, ps);
   if (hasTeamMedic(m, gd)) return [];
+  const st = prtsState(ps);
+  const isInfection = Object.values(m?.stage?.tiles || {}).some(
+    (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
+  );
+  const scorePiece = (p) => {
+    const rec = gd.chess(p.id);
+    const bonds = rec?.bonds || [];
+    const inFocus = !!(st.focus && bonds.includes(st.focus));
+    const focusMulti = inFocus && (ps.bonds?.[st.focus]?.count || 0) >= 2;
+    const inSecond = !!(st.second && bonds.includes(st.second));
+    const inActiveCore = bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
+    const isEng = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
+      && !m.disabledBonds?.has?.(b) && !gd.modeInactiveBonds?.has?.(b));
+    return (gd.isGolden(p.id) ? 100 : 0)
+      + (inActiveCore ? 35 : 0)
+      + (focusMulti ? 20 : 0)
+      + (inFocus ? 18 : 0)
+      + (inSecond ? 10 : 0)
+      + (isEng ? 14 : 0)
+      + (isInfection && rec?.attackKind === 'heal' ? 12 : 0)
+      + (gd.tierOf(p.id) || 1) * 10
+      + (rec?.subProfessionId === 'incantationmedic' || rec?.subProfessionId === 'guardian' ? 12
+        : rec?.subProfessionId === 'ringhealer' || rec?.subProfessionId === 'chainhealer'
+          || rec?.subProfessionId === 'wandermedic' ? 8 : 0)
+      + (p.items?.length || 0) * 5;
+  };
   return ps.allChess()
     .filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))
-    .sort((a, b) => {
-      const ra = gd.chess(a.id);
-      const rb = gd.chess(b.id);
-      const sa = (gd.isGolden(a.id) ? 100 : 0)
-        + (gd.tierOf(a.id) || 1) * 10
-        + (ra?.subProfessionId === 'incantationmedic' || ra?.subProfessionId === 'guardian' ? 12
-          : ra?.subProfessionId === 'ringhealer' || ra?.subProfessionId === 'chainhealer'
-            || ra?.subProfessionId === 'wandermedic' ? 8 : 0)
-        + (a.items?.length || 0) * 5;
-      const sb = (gd.isGolden(b.id) ? 100 : 0)
-        + (gd.tierOf(b.id) || 1) * 10
-        + (rb?.subProfessionId === 'incantationmedic' || rb?.subProfessionId === 'guardian' ? 12
-          : rb?.subProfessionId === 'ringhealer' || rb?.subProfessionId === 'chainhealer'
-            || rb?.subProfessionId === 'wandermedic' ? 8 : 0)
-        + (b.items?.length || 0) * 5;
-      return sb - sa || a.uid - b.uid;
-    });
+    .sort((a, b) => scorePiece(b) - scorePiece(a) || a.uid - b.uid);
 }
 
 /**
@@ -1869,7 +1895,7 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
   const sorted = [...byBase.values()].sort((a, b) => b.rank - a.rank || a.p.uid - b.p.uid);
   const uids = ensureAdvisorUids(m, ps);
   let added = 0;
-  for (const { p } of sorted.slice(0, 4)) {
+  for (const { p } of sorted.slice(0, 6)) {
     if (!uids.has(p.uid)) {
       uids.add(p.uid);
       added++;
