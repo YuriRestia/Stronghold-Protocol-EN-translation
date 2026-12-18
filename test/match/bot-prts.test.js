@@ -554,8 +554,12 @@ test('prtsInvestorTradeLoop doubles acquireLayers under active investShip and ke
   }
 });
 
-test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and neutral on unknown units', () => {
+test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and support DIY priors', () => {
+  assert.equal(NNUE_FEATURE_DIM, 86);
   assert.deepEqual(nnueUnitPrior('unknown_custom_unit'), { hcLift: 0, layerLift: 0, dpsShare: 0 });
+  const diyPrior = nnueUnitPrior('chess_char_6_diy1_a');
+  assert.ok(diyPrior.hcLift !== 0 || diyPrior.layerLift !== 0 || diyPrior.dpsShare > 0,
+    'DIY slot chess_char_6_diy1_a must expose an empirical NNUE v2 prior');
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 57, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
@@ -570,7 +574,7 @@ test('prts SPA-NNUE feature encoder and evaluator are deterministic, finite, and
     const outA = evalPrtsNnue(featsA);
     const outB = evalPrtsNnue(featsB);
     assert.deepEqual(outA, outB);
-    for (const k of ['faLogit', 'hcUnlockLogit', 'hcWinLogit', 'logLayers', 'value']) {
+    for (const k of ['faLogit', 'hcUnlockLogit', 'hcWinLogit', 'logLayers', 'logSeatLayers', 'value']) {
       assert.equal(Number.isFinite(outA[k]), true);
     }
   } finally {
@@ -2626,6 +2630,54 @@ test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in nat
       assert.ok(p0.find(uid), `naturalInfiniteSteps must keep initial engine unit uid=${uid}`);
     }
 
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14B: NNUE v2 encodes Touch/DuckLord/m04 context features and evaluates planner leaves cleanly', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 10003,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  try {
+    h.start();
+    h.toPrep(6);
+    const [p0, p1] = h.m.order;
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_ducklord';
+    h.m.stageId = 'act1autochess_m04';
+    if (p0.deployCount >= p0.deployCap) {
+      const first = [...p0.board.values()][0];
+      if (first) p0.sell(first.uid);
+    }
+    const healerTile = legalTileFor(h.m, p0, 'chess_char_2_06_a');
+    const healer = healerTile ? give(h.m, p0, 'chess_char_2_06_a', 'board', healerTile) : null;
+    assert.ok(healer, 'must deploy test healer onto p0 board');
+
+    const fNoTouch = encodeLivePrtsFeatures(h.m, p0);
+    assert.equal(fNoTouch[70], 0, 'f[70] must be 0 when team has no Touch');
+    assert.equal(fNoTouch[71], 1, 'f[71] must be 1 when teammate drafted Duck Lord');
+    assert.equal(fNoTouch[72], 1, 'f[72] must be 1 on act1autochess_m04');
+    assert.ok(fNoTouch[85] > 0, 'f[85] must reflect active healer under 0-Touch');
+
+    p1.bandId = 'band_amedic';
+    const fWithTouch = encodeLivePrtsFeatures(h.m, p0);
+    assert.equal(fWithTouch[70], 1, 'f[70] must be 1 when teammate drafted Touch');
+    assert.equal(fWithTouch[85], 0, 'f[85] stays 0 when team has Touch');
+
+    const rngBefore = h.m.rngShop.state();
+    const uidBefore = h.m.uidSeq;
+    const plan = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
+    assert.ok(plan && Array.isArray(plan.scores) && plan.scores.length >= 1,
+      'planPrtsPrep must produce valid scores with NNUE v2 leaf evaluation');
+    assert.equal(h.m.rngShop.state(), rngBefore);
+    assert.equal(h.m.uidSeq, uidBefore);
     checkInvariants(h.m);
   } finally {
     h.m.dispose();

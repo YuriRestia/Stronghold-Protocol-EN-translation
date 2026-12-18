@@ -39,6 +39,7 @@ import {
   protectPrtsEnginePieces,
   protectZeroTouchSustain,
 } from './botPrtsEconomy.js';
+import { nnueScoreBoard } from './botPrtsNnue.js';
 import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
@@ -547,6 +548,10 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
   sps.recompute();
 
+  const nnue = nnueScoreBoard(sm, sps);
+  const nnueBonus = Math.max(-60, Math.min(90,
+    nnue.faLogit * 14 + nnue.hcWinLogit * 16 + (nnue.logSeatLayers - 0.55) * 90));
+
   const activeLayers = sps.activatedLayers();
   const invTier = sps.bonds?.investShip?.active ? sps.bonds.investShip.tier : 0;
   const visiActive = sps.bonds?.visiShip?.active ? 1 : 0;
@@ -597,11 +602,11 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
 
   let engineEdgeScore = invBonus + cycleBonus;
   if (isHyperBattery && sm.round <= 12 && (sps.lp ?? 0) >= 16) {
-    const invProg = invTier >= 1 ? (invL >= 100 ? 280 : 150) : invCnt === 2 ? 60 : invCnt === 1 ? 20 : 0;
-    const visiProg = visiActive ? (visiL >= 150 ? 260 : visiL >= 80 ? 160 : 70) : visiCnt === 1 ? 15 : 0;
-    const miraProg = miraActive ? (miraL >= 100 ? 180 : 60) : miraCnt === 1 ? 12 : 0;
+    const invProg = invTier >= 1 ? (invL >= 100 ? 180 : 95) : invCnt === 2 ? 35 : invCnt === 1 ? 10 : 0;
+    const visiProg = visiActive ? (visiL >= 150 ? 160 : visiL >= 80 ? 100 : 45) : visiCnt === 1 ? 8 : 0;
+    const miraProg = miraActive ? (miraL >= 100 ? 120 : 40) : miraCnt === 1 ? 8 : 0;
     const velBonus = (invTier >= 1 || visiActive || miraActive)
-      ? Math.min(80, (sps.stats?.refreshes || 0) * 1.5)
+      ? Math.min(50, (sps.stats?.refreshes || 0) * 1.0)
       : 0;
     engineEdgeScore = invProg + visiProg + miraProg + velBonus;
   }
@@ -610,6 +615,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
 
   const score = activeLayers
     + engineEdgeScore
+    + nnueBonus
     + nextGold * 2
     + elites * 38
     + pairs * 10
@@ -617,7 +623,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     + boardItems * 12
     + Math.min(5, lv) * 6
     + boardValue * 2.2;
-  return { score, activeLayers, invTier, visiActive, elites, boardValue, engineProgress };
+  return { score, activeLayers, invTier, visiActive, elites, boardValue, engineProgress, nnueBonus };
 }
 
 /**
@@ -747,7 +753,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   const gd = gdOf(m, ps);
   if (!ps?.isBot || ps.autoplay || !m.wave || m._botPrtsPlanning) return null;
   const isHyperBattery = role === 'hyper' && isDesignatedEngineSeat(m, ps);
-  const minRound = isHyperBattery ? 5 : 6;
+  const minRound = (isHyperBattery && (ps.lp ?? 0) >= 24) ? 5 : 6;
   if (m.round < minRound || m.round >= gd.bossRound) return null;
 
   const reserve = fundsReserveOf(m, ps);
@@ -872,8 +878,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
 
   const aliveMates = (m.order || []).filter((p) => p?.alive !== false);
   const avgTeamLp = aliveMates.reduce((a, p) => a + (p.lp || 0), 0) / Math.max(1, aliveMates.length);
-  const hyperAnchorBacked = isHyperBattery && aliveMates.length >= 3 && avgTeamLp >= 20 && ps.lp >= 22 && m.round <= 11;
-  const r1AllowExtra = hyperAnchorBacked ? 3 : ((ps.lp >= 26 && m.round <= 11) ? 1 : 0);
+  const hyperAnchorBacked = isHyperBattery && aliveMates.length >= 3 && avgTeamLp >= 22 && ps.lp >= 24 && m.round <= 10;
+  const r1AllowExtra = hyperAnchorBacked ? 2 : ((ps.lp >= 26 && m.round <= 11) ? 1 : 0);
 
   const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
   const scores = [];
@@ -943,9 +949,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     const baseTwoRdLeaks = base.leaks + base.r2Leaks;
     let maxExtraLeaks = 0;
     if (hyperAnchorBacked
-      && altTwoRdLeaks < ps.lp - 8
-      && (alt.engineProgress > base.engineProgress || alt.r2Layers >= base.r2Layers + 60)) {
-      maxExtraLeaks = 3;
+      && altTwoRdLeaks < ps.lp - 10
+      && (alt.invTier > base.invTier || alt.activeLayers >= base.activeLayers + 50 || alt.r2Layers >= base.r2Layers + 90)) {
+      maxExtraLeaks = 2;
     } else if (ps.lp >= 26
       && m.round <= 11
       && altTwoRdLeaks < ps.lp - 10
