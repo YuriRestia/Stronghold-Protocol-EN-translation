@@ -34,18 +34,22 @@ export function tracePiece(p) {
 }
 
 // ---- hook counters (measurement only) ----
-// While a tool traces a match, every hook call of a PRTS bot seat becomes one 'hook' entry: botPrts.js PRTS_TRACE
-// sits on top of the profile and observes all decision points, the PRTS tactics below it name the branch that decided
-// (`why`) and mark the stretch where control is inside ctx.next(), i.e. the legacy part. The actions are counted from
+// While a tool traces a match, every decision point call of a seat the PRTS profile plays (a bot, or a human seat
+// handed to the AI) becomes one 'hook' entry: botPrts.js ownHook wraps each point's one PRTS owner, names the branch
+// that decided (`why`) and counts the call's actions as PRTS's (`dp`). The sealed profile has no legacy underneath, so
+// an entry reads who: 'prts'; a call no owner took (the sealed profile's bottom, botTactics.js sealedMiss) reads
+// who: 'legacy', why: 'sealed miss'. The meterNext / meterSteps / ownBegin helpers below measure a legacy part inside
+// ctx.next(); the sealed profile no longer has one. The actions are counted from
 // the seat's own counters (stats.buys / sells / refreshes / merges / itemsEquipped, shop.level, shop.frozen, funds)
 // before and after, plus a count of successful `move` calls. Nothing here draws a random number or changes the match;
 // the seat's sell, buy and move methods are wrapped (once, only while tracing) to note which piece a legacy sale or a
 // gap purchase concerns, and call the original with the same arguments and return its result unchanged.
 //
 // Entries (r = round, s = seat, plain data):
-//   { k: 'hook', r, s, h, who, why, d?, dp?, n? }  h: the hook, with its pass (buyLoopSteps:fill|main, levelUp:spare,
-//     arrangeSteps:final); who: 'prts' (PRTS decided, or acted and legacy did nothing), 'legacy' (PRTS only prepared
-//     or the hook is not hooked), 'mixed' (PRTS acted and legacy also acted); why: the branch; d: the legacy part's
+//   { k: 'hook', r, s, h, who, why, d?, dp?, n? }  h: the decision point, with its pass (buyLoopSteps:fill|main,
+//     levelUp:spare, arrangeSteps:final; also prepPreamble, planSpendSteps, resolveTemp, freeHandSlot); who: 'prts'
+//     (PRTS decided, or acted and legacy did nothing), 'legacy' (PRTS only prepared, the hook is not hooked, or a
+//     sealed miss), 'mixed' (PRTS acted and legacy also acted); why: the branch; d: the legacy part's
 //     actions, dp: the PRTS part's (keys b buys, s sells, rf refreshes, mg merges, eq equips, lv level-ups, fz freeze
 //     toggles, mv moves, f funds; zero fields omitted, absent = none); n: the call count when identical consecutive
 //     calls of a seat were folded together.
@@ -162,12 +166,12 @@ function installMeter(ps, st) {
 }
 
 /**
- * Opens the record of one hook call of a PRTS bot seat; null (nothing to do) when no trace runs, the seat is no bot
- * seat, or a call is already open. `isProtected(m, ps, piece)` is planProtected, for the sale entries; `hooked` is false
- * for a point no PRTS tactic handles (its whole call is legacy's).
+ * Opens the record of one hook call of a seat the PRTS profile plays; null (nothing to do) when no trace runs or a call
+ * is already open. `isProtected(m, ps, piece)` is planProtected, for the sale entries; `hooked` is false for a point no
+ * PRTS tactic handles (its whole call is legacy's).
  */
 export function beginHook(m, ps, h, { isProtected = null, hooked = true } = {}) {
-  if (!prtsTraceOf(m) || !ps.isBot || ps.autoplay) return null;
+  if (!prtsTraceOf(m) || !ps) return null;
   const st = seatState(ps);
   if (st.rec) return null;
   st.isProtected = isProtected;

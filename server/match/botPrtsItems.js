@@ -4,15 +4,14 @@
 // Pure ESM (browser Worker safe).
 
 import {
-  cellTarget,
   effDps,
   engineFor,
   faItemMods,
   faRehearsalTicks,
   fieldModel,
-  itemTarget,
   rangeRec,
 } from './bot.js';
+import { prtsCellTarget } from './botPrtsPrepEnd.js';
 import { mitigate } from '../sim/attack.js';
 import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { planProtected } from './aiEconomy.js';
@@ -386,7 +385,7 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
  * Returns { slotIdx, priority } or null.
  */
 export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {}) {
-  if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return null;
+  if (!ps || freeSlot(ps.hand) < 0) return null;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
@@ -510,12 +509,13 @@ export function buyBestPrtsShopItem(m, ps, { takeOffers = null, allowLooseCombat
  */
 /**
  * Priority item pre-buy:
- * - Pre-`ctx.next()` (`spareOnly: false`): Damazti Isomorph, Doctor's Projection, and active-morph/Damazti/Yan emblems only.
- * - Post-`ctx.next()` (`spareOnly: true`): also allows speculative Focus emblems, Golden merges, and T3+ combat gear
+ * - Before the main pass's buy loop (`spareOnly: false`): Damazti Isomorph, Doctor's Projection, and
+ *   active-morph/Damazti/Yan emblems only.
+ * - After it (`spareOnly: true`): also allows speculative Focus emblems, Golden merges, and T3+ combat gear
  *   using leftover funds so stack-cycle rolling and L6 timing never get starved.
  */
 export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOnly = false } = {}) {
-  if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  if (!ps || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
@@ -1017,7 +1017,7 @@ function scoreSupportCarrier(m, ps, piece, rec, focus, second) {
 }
 
 function sellOffYanMorphBringers(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return;
+  if (!ps) return;
   const gd = gdOf(m, ps);
   const focus = prtsState(ps).focus ?? null;
   const keepMorphBringer = (!!focus && topBondThreshold(gd, focus) > ps.deployCap)
@@ -1034,6 +1034,13 @@ function sellOffYanMorphBringers(m, ps) {
   }
 }
 
+/**
+ * The items left in the hand and temp row after the priority passes go on their carriers (PRTS's own carrier scores:
+ * scoreBossItemOnCarrier for damage items, scoreSupportCarrier for the rest, bond emblems by pickBondEmblemCarrier,
+ * the mutation cell by prtsCellTarget). An item no deployed carrier takes stays in the hand. At the Final Assault the
+ * damage items wait for the prep-end hunt (botPrtsPrepEnd.js prtsFinalAssaultHunt, which places them by the rehearsed
+ * leader damage) until it ran this prep (`prep.faHuntDone`).
+ */
 function equipRemainingPrtsItems(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -1045,7 +1052,8 @@ function equipRemainingPrtsItems(m, ps) {
   const hasDeployedPromoteTarget = [...ps.board.values()].some(
     (p) => p?.kind === 'chess' && !gd.isGolden(p.id) && (gd.tierOf(p.id) || 1) >= 4,
   );
-  const deferBossGear = !m.wave && m.round === gd.bossRound && m.round !== gd.hiddenRound && ps._botFaHunt !== m.round;
+  const faHuntDone = st.prep?.round === m.round && !!st.prep.faHuntDone;
+  const deferBossGear = !m.wave && m.round === gd.bossRound && m.round !== gd.hiddenRound && !faHuntDone;
   const model = fieldModel(m, ps, !m.wave);
   const T = faRehearsalTicks(m) * TICK;
   const tried = new Set();
@@ -1077,18 +1085,8 @@ function equipRemainingPrtsItems(m, ps) {
     if (deferBossGear && faItemMods(rec)) continue;
 
     if (effKey === 'char_chess_transformation_equip') {
-      const target = cellTarget(m, ps);
+      const target = prtsCellTarget(m, ps, { isProtected: planProtected });
       if (target) tryAction(() => ps.equip(item.uid, target.uid));
-      continue;
-    }
-
-    if (effKey === 'use_equip_recruit_new_char_and_give_char_to_player_most_bond'
-      || effKey === 'use_equip_reward_char_chess'
-      || effKey === 'use_equip_reward_special_goods_char_chess'
-      || effKey === 'use_equip_reward_char_chess_bond_layer'
-      || effKey === 'use_equip_reward_char_chess_with_same_bond') {
-      const fallback = itemTarget(m, ps, item);
-      if (fallback) tryAction(() => ps.equip(item.uid, fallback.uid));
       continue;
     }
 
@@ -1123,13 +1121,6 @@ function equipRemainingPrtsItems(m, ps) {
       }
     }
     if (best && tryAction(() => ps.equip(item.uid, best.uid))) continue;
-
-    const fallback = itemTarget(m, ps, item, undefined, false);
-    const blocksDiyMorphSlot = !!(rec.giveBondId && !rec.canGiveBond && rec.giveBondId !== focus
-      && fallback && isDamaztiStagedOffFactionDiy(m, gd, fallback, focus));
-    if (fallback && !blocksDiyMorphSlot && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(fallback.id)))) {
-      tryAction(() => ps.equip(item.uid, fallback.uid));
-    }
   }
 }
 
@@ -1138,7 +1129,7 @@ function equipRemainingPrtsItems(m, ps) {
  * while a Hyper seat is actively farming visiShip < 150.
  */
 export function equipHyperFarmingItems(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return 0;
+  if (!ps) return 0;
   const gd = gdOf(m, ps);
   const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
   if (!isHyperFarmingActive(m, ps, effRole)) return 0;
@@ -1174,9 +1165,8 @@ export function equipHyperFarmingItems(m, ps) {
 }
 
 /**
- * Stage 12 priority item pre-hook: cracks consumables, equips Doctor's Projection,
- * routes Hyper farming gear onto Executor Alter, and handles Damazti bridges, leaving remaining
- * combat gear to legacy `equipItems` via `ctx.next()`.
+ * The priority item passes: cracks consumables, equips Doctor's Projection, routes Hyper farming gear onto Executor
+ * Alter, and handles Damazti bridges. equipPrtsItemsFull runs them and then places every remaining item.
  */
 export function equipPrtsItems(m, ps) {
   useImmediateConsumables(m, ps);
@@ -1186,8 +1176,9 @@ export function equipPrtsItems(m, ps) {
 }
 
 /**
- * Full native PRTS item assignment (used by standalone planner/unit evaluation):
- * consumes, Doctor's Projection, Hyper farming gear, Damazti bridges, Arts, and combat/support gear.
+ * PRTS's item assignment, the owner of the equipItems decision point and of the planner's leaf evaluation: sells the
+ * Yan morph bringers the seat no longer needs, then consumes, Doctor's Projection, Hyper farming gear, Damazti bridges,
+ * Arts, and combat/support gear (equipRemainingPrtsItems).
  */
 export function equipPrtsItemsFull(m, ps) {
   sellOffYanMorphBringers(m, ps);
@@ -1223,7 +1214,7 @@ function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehear
  * for deployed boss carries, equipping it immediately. Returns true if a purchase succeeded.
  */
 export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true)) {
-  if (!ps.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  if (!ps || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
   const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
@@ -1314,7 +1305,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   const gd = gdOf(m, ps);
   const isBoss = m.round === gd.bossRound;
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
-  if ((!isBoss && !isHidden) || !ps.isBot || ps.autoplay) return;
+  if ((!isBoss && !isHidden) || !ps) return;
 
   if (sellBench) {
     // the seat's custom tier 6 operators stay while a later round can field them; in the last round they are worthless

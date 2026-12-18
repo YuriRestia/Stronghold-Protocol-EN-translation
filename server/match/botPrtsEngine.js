@@ -5,7 +5,7 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
-import { gdOf, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
+import { gdOf, isAiSeat, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -159,8 +159,8 @@ export function isDesignatedEngineSeat(m, ps) {
   }
   const gd = gdOf(m, ps);
   const bandEffect = (id) => (id && gd?.band(id)?.effectRef) || id;
-  if (!ps.isBot || bandEffect(ps.bandId) === 'band_amedic') return false;
-  const alive = (m?.order || []).filter((p) => p && p.alive !== false && p.isBot && bandEffect(p.bandId) !== 'band_amedic');
+  if (!isAiSeat(ps) || bandEffect(ps.bandId) === 'band_amedic') return false;
+  const alive = (m?.order || []).filter((p) => p && p.alive !== false && isAiSeat(p) && bandEffect(p.bandId) !== 'band_amedic');
   if (!alive.length) return true;
   const ranked = alive.slice().sort((a, b) => {
     const ia = HYPER_BAND_ORDER.indexOf(bandEffect(a.bandId));
@@ -303,7 +303,7 @@ export const CYCLE_SHOP_BASES = Object.freeze(new Set([
  * enough to invest bench slots/gold in Investor / Foresight / Marvel bridge assembly without breaking Unite.
  */
 export function canHoldEngineBridges(m, ps, { role = 'anchor', forBuy = false } = {}) {
-  if (!ps?.isBot || ps.autoplay) return false;
+  if (!ps) return false;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
   const policy = rolePolicyOf(m, ps, effRole);
   if (!policy.allowEngineBridges || !isInfiniteViableSeed(m, ps)) return false;
@@ -384,7 +384,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   if (!needInvest && !needMountain && !needVisi && !needVisiFarm && !needMira
     && !wantSwireBank && !wantDusk && !wantAstgenne) return false;
 
-  const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
+  const focus = prtsState(ps).focus ?? null;
   let bestIdx = -1;
   let bestScore = 0;
 
@@ -474,7 +474,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
  * affordable Investor member whose base the seat does not own yet. Returns true when it bought one.
  */
 export function buyMissingInvestorMember(m, ps, { reserve = 0 } = {}) {
-  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return false;
+  if (!ps || freeSlot(ps.hand) < 0) return false;
   const idx = investorShopPick(m, ps, { reserve });
   return idx >= 0 && tryAction(() => ps.buy(idx));
 }
@@ -597,7 +597,7 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
 
   const miraActive = !!ps.bonds?.miraShip?.active;
   const hasTopTarget = !!topUncappedActiveBond(ps);
-  const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
+  const focus = prtsState(ps).focus ?? null;
   const { useful: baseGainLayers, anyGain } = estimateGainLayers(m, ps, gd, rec, hasTopTarget, focus);
 
   if (price === 0) {
@@ -767,7 +767,7 @@ export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP, keepUids = nul
 export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, takeOffers = null, profitOnly = false, checkPaidRoll = null } = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
-  const focus = ps.botStrategyState?.prts?.focus ?? ps._botFocusId ?? null;
+  const focus = ps.botStrategyState?.prts?.focus ?? null;
   const th = focus ? gd.bond(focus)?.thresholds : null;
   const focusTop = Array.isArray(th) && th.length ? th[th.length - 1] : Infinity;
 

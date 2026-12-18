@@ -1,13 +1,12 @@
 // server/match/botPrtsPlanner.js — Deterministic ShadowMatch beam-search prep planner for PRTS:
 // clones the live Match seat onto an isolated ShadowMatch with bit-exact PRNGs, evaluates
-// divergent macro prep trajectories (legacy-safe, engine-cycle, refresh-hunt-engine, level-first,
+// divergent macro prep trajectories (base, engine-cycle, refresh-hunt-engine, level-first,
 // merge-tempo) through real onPrepEnd + combat simulation verification, and replays only
-// survival-verified winning tapes onto the live seat.
+// survival-verified winning tapes onto the live seat. The `base` branch is the live main pass itself
+// (botPrtsEconomy.js prtsMainBuySteps), so an alternative replaces exactly what the seat would do without a tape.
 // Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
 import {
-  buyLoopSteps as legacyBuyLoopSteps,
-  equipItems as legacyEquipItems,
   LAYOUT_PARAMS,
   planLayoutSteps,
   runSteps,
@@ -35,32 +34,27 @@ import {
   prtsBuyLoopSteps,
   prtsChooseLineup,
   prtsInvestorTradeLoop,
+  prtsMainBuySteps,
   prtsNativeSellJunk,
+  prtsPrepPreamble,
   prtsTakeOffers,
-  protectPrtsBenchDiy,
   protectPrtsEnginePieces,
-  protectZeroTouchSustain,
 } from './botPrtsEconomy.js';
 import { nnueScoreBoard } from './botPrtsNnue.js';
 import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
-  equipPrtsItems,
+  equipPrtsItemsFull,
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
-  buyEngineBridgeUnit,
   ENGINE_BONDS,
   engineOpportunity,
   isHotInfinitePaidRoll,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
-import {
-  foresightHasCycleHit,
-  foresightSmartLevelSix,
-  foresightSnipeSteps,
-} from './botPrtsForesight.js';
+import { foresightHasCycleHit } from './botPrtsForesight.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
 import { frontOf } from '../sim/dir.js';
 import {
@@ -223,70 +217,17 @@ function drainSeat(sm, sps, gen, maxYields = 200) {
   return drainGen(investorFirstSteps(sm, sps, gen, { reserve: fundsReserveOf(sm, sps) }), maxYields);
 }
 
-function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
-  useImmediateConsumables(sm, sps);
-  buyInvestorMembersFirst(sm, sps, { reserve });
-  for (let guard = 0; guard < 2; guard++) {
-    if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
-  }
-  protectZeroTouchSustain(sm, sps);
-  for (let guard = 0; guard < 2; guard++) {
-    if (!buyEngineBridgeUnit(sm, sps, { reserve, role })) break;
-  }
-  protectPrtsEnginePieces(sm, sps, { role });
-  protectPrtsBenchDiy(sm, sps);
-  if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
-  if (shouldRunNaturalInfinite(sm, sps)) {
-    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
-      maxActions: role === 'hyper' ? 480 : 180,
-      reserve,
-      takeOffers: () => prtsTakeOffers(sm, sps),
-      checkPaidRoll: useForesight
-        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
-          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
-        })
-        : null,
-    }), role === 'hyper' ? 560 : 320);
-  }
-  prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
-  for (let guard = 0; guard < 3; guard++) {
-    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
-  }
-
-  drainSeat(sm, sps, legacyBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 260);
-
-  for (let guard = 0; guard < 2; guard++) {
-    if (!buyNeededCoopHealer(sm, sps, { reserve })) break;
-  }
-  protectZeroTouchSustain(sm, sps);
-  for (let guard = 0; guard < 2; guard++) {
-    if (!buyEngineBridgeUnit(sm, sps, { reserve, role })) break;
-  }
-  protectPrtsEnginePieces(sm, sps, { role });
-  protectPrtsBenchDiy(sm, sps);
-  if (shouldRunNaturalInfinite(sm, sps)) {
-    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
-      maxActions: role === 'hyper' ? 320 : 120,
-      reserve,
-      takeOffers: () => prtsTakeOffers(sm, sps),
-      checkPaidRoll: useForesight
-        ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
-          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
-        })
-        : null,
-    }), role === 'hyper' ? 400 : 240);
-  }
-  if (useForesight) foresightSmartLevelSix(sm, sps, { reserve, role });
-  for (let guard = 0; guard < 2; guard++) {
-    if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
-  }
-  if (useForesight && sps.funds >= reserve + 4) {
-    drainSeat(sm, sps, foresightSnipeSteps(sm, sps, {
-      reserve,
-      role,
-      maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
-      maxSnipes: role === 'support' ? 1 : 2,
-    }), 40);
+/**
+ * The planner's `base` branch: the live main pass itself (prtsMainBuySteps, the same options), drained to its end on
+ * the shadow seat, so the branch takes exactly the actions the live seat takes when no alternative tape wins.
+ * @returns the main pass's result
+ */
+export function runPrtsBaseBranch(sm, sps, { role = 'anchor', reserve = 0, useForesight = true, maxRefreshes = 24 } = {}) {
+  const steps = prtsMainBuySteps(sm, sps, { role, reserve, useForesight, maxRefreshes });
+  // loop-cap: the main pass's own guards and its buy loop's pass limit bound the generator
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
   }
 }
 
@@ -635,8 +576,8 @@ function deployEvaluatedLineup(sm, sps) {
 
 function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   const gd = gdOf(sm, sps);
-  equipPrtsItems(sm, sps);
-  legacyEquipItems(sm, sps);
+  // the leaf's items as the live equipItems owner places them
+  equipPrtsItemsFull(sm, sps);
   deployEvaluatedLineup(sm, sps);
 
   sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
@@ -849,8 +790,8 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
 
     const r2OpeningFunds = (sps.funds || 0) + (sps.shop?.freeRefreshes || 0);
     const nextReserve = fundsReserveOf(sm, sps);
-    syncPrtsState(sm, sps, { stance: role, foresight: useForesight });
-    useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+    // the next round's prep opens as a live one does: the preamble builds that round's plan and protection
+    prtsPrepPreamble(sm, sps, { stance: role, foresight: useForesight });
     if (shouldRunNaturalInfinite(sm, sps)) {
       drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
         maxActions: 80,
@@ -900,11 +841,12 @@ function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, vis
 /**
  * Search divergent macro prep branches inside an isolated `ShadowMatch` tailored to the seat's
  * role (`anchor` survival/tempo vs `hyper` infinite engine & Executor Alter farming), verify combat
- * + Round `r + 1` lookahead, and return a validated replay tape when superior.
+ * + Round `r + 1` lookahead, and return a validated replay tape when superior. `bestId` is `base` when the live main
+ * pass (prtsMainBuySteps, `maxRefreshes` paid refreshes) stays the best.
  */
-export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {}) {
+export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxRefreshes = 24 } = {}) {
   const gd = gdOf(m, ps);
-  if (!ps?.isBot || ps.autoplay || !m.wave || m._botPrtsPlanning) return null;
+  if (!ps || !m.wave || m._botPrtsPlanning) return null;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
   const isHyperBattery = effRole === 'hyper' && isInfiniteViableSeed(m, ps);
   const minRound = 6;
@@ -919,7 +861,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   const investActive = !!ps.bonds?.investShip?.active;
 
   const branches = [
-    { id: 'legacy-safe', run: (sm, sps) => runLegacySafeBranch(sm, sps, { role: effRole, reserve, useForesight }) },
+    { id: 'base', run: (sm, sps) => runPrtsBaseBranch(sm, sps, { role: effRole, reserve, useForesight, maxRefreshes }) },
   ];
   if (isHyperBattery) {
     if (opp.hasInvest || opp.hasVisi || opp.hasMira) {
@@ -1162,6 +1104,6 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     }
   }
 
-  if (winner === base || !winner.tape.length) return { bestId: 'legacy-safe', tape: null, scores };
+  if (winner === base || !winner.tape.length) return { bestId: 'base', tape: null, scores };
   return { bestId: winner.id, tape: winner.tape, scores };
 }

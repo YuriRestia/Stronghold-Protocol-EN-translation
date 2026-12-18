@@ -9,14 +9,12 @@ import { builtinBotStrategy } from '../../server/match/botStrategyList.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { botModuleFiles } from '../../server/http/botModules.js';
 import {
-  buyLoopSteps,
   faItemMods,
   gainCountLayers,
   LAYOUT_PARAMS,
   rangeRec,
   rangeTiles,
   sellJunk,
-  tradeMin,
 } from '../../server/match/bot.js';
 import { planProtected } from '../../server/match/aiEconomy.js';
 import { planUnitWeight } from '../../server/match/aiPlan.js';
@@ -25,9 +23,9 @@ import {
   PRTS_DIY,
   PRTS_DIY_T5,
   PRTS_DIY_T6,
-  PRTS_ENGINE,
+  PRTS_ECONOMY,
+  PRTS_MAX_REFRESHES,
   PRTS_PLACEMENT,
-  PRTS_SELL_SINGLES,
   protectPrtsBenchDiy,
   protectPrtsEnginePieces,
 } from '../../server/match/botPrts.js';
@@ -52,7 +50,6 @@ import {
   hyperLevelCapOf,
   investorKeepUids,
   investorOfferPick,
-  isInvestorHyperSeat,
   levelTargetsOf,
   prtsLevelUpAllowed,
   ROLE_POLICY,
@@ -61,7 +58,6 @@ import {
   analyzeChessGarrisons,
   buildContext,
   buyInvestorMembersFirst,
-  customKeepSteps,
   findCycleCandidate,
   pairTicketValue,
   investorFirstSteps,
@@ -156,6 +152,22 @@ function runGen(gen) {
   do r = gen.next();
   while (!r.done);
   return r.value;
+}
+
+/**
+ * (PRTS split) The sealed `prts` profile's own owner of an economy decision point (PRTS_ECONOMY), called as the
+ * profile calls it. Its `next` throws: a PRTS owner never hands a point on (to legacy or anything else).
+ */
+function econ(point, m, ps, args = [], params = {}) {
+  return PRTS_ECONOMY.at[point]({
+    match: m,
+    player: ps,
+    params: { foresight: true, stance: 'auto', ...params },
+    args,
+    next: () => {
+      throw new Error(`a PRTS owner handed ${point} on`);
+    },
+  });
 }
 
 function playFakeMatch(opts) {
@@ -475,7 +487,7 @@ test('prts engine helpers classify unbanned opportunities, detect multipliers/ha
   }
 });
 
-test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hunts gear on R15 Hidden Core', () => {
+test('prts builds its own round plan in prepBegin, defers R14 damage gear to its Final Assault hunt, and hunts gear on R15 Hidden Core', () => {
   const h = makeMatch({
     mode: 'coop',
     difficulty: 'NORMAL',
@@ -490,16 +502,21 @@ test('prts preserves PLAN_ITEMS during prepBegin, defers R14 faItemHunt, and hun
     h.toPrep(6);
     const ps = h.m.order[0];
     const gen = PRTS_BOT.prepBegin(h.m, ps, {});
-    gen.next(); // takeOffers + yield
+    gen.next(); // preamble + takeOffers + yield
     gen.next(); // sellJunk + yield
-    assert.ok(ps.botStrategyState?.prts?.round === 6, 'expected syncPrtsState to populate botStrategyState.prts');
-    assert.ok(ps._botSelf?.plan?.items?.buy?.includes('chess_item_2_07_e_a'), 'expected PLAN_ITEMS to remain intact on _botSelf');
+    const st = ps.botStrategyState?.prts;
+    assert.ok(st?.round === 6, 'the preamble builds the seat\'s own round plan into botStrategyState.prts');
+    assert.equal(ps._botSelf?.round, 6, 'and this round\'s protection plan');
+    assert.deepEqual(ps._botSelf.plan.bonds?.[0], st.focus ? { id: st.focus, priority: 5 } : undefined,
+      'the protection plan plays her own focus bond');
+    assert.equal(ps._botSelf.plan.items?.buy, undefined, 'evobot\'s PLAN_ITEMS is no longer in the profile');
     runGen(gen);
 
     h.toPrep(h.m.gd.bossRound);
-    ps._botFaHunt = null;
-    equipPrtsItems(h.m, ps);
-    assert.notEqual(ps._botFaHunt, h.m.gd.bossRound, 'equipPrtsItems must not suppress legacy R14 faLead item hunt');
+    equipPrtsItemsFull(h.m, ps);
+    assert.notEqual(ps.botStrategyState.prts.prep?.faHuntDone, true,
+      'placing the items does not count as the Final Assault hunt, which runs at the prep end');
+    assert.equal(Object.hasOwn(ps, '_botFaHunt'), false, 'legacy\'s hunt memory is never written');
 
     const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
       && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id)) || 'yanShip';
@@ -698,24 +715,15 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
       ? give(h.m, ps, handBoardDeckId, 'hand')
       : null;
 
-    // On R15 PRTS_ENGINE.buyLoopSteps must preserve gold without delegating to legacy.buyLoopSteps (ctx.next).
+    // On R15 the main buy pass's owner runs only the Hidden Core hunt and keeps the boss gear gold (econ's `next`
+    // throws if the owner hands the point on).
     const fillerChess = [...h.m.pool.entries.keys()].find((id) => (h.m.gd.tierOf(id) || 1) <= 2 && id !== h.m.gd.baseIdOf(dealer));
     if (fillerChess) {
       useImmediateConsumables(h.m, ps);
       ps.shop.slots.fill({ id: fillerChess, kind: 'chess', basePrice: 1, sold: false });
       ps.shop.freeRefreshes = 0;
       ps.funds = 9;
-      let calledNext = false;
-      runGen(PRTS_ENGINE.at.buyLoopSteps({
-        match: h.m,
-        player: ps,
-        args: [{}],
-        next: () => {
-          calledNext = true;
-          return [][Symbol.iterator]();
-        },
-      }));
-      assert.equal(calledNext, false, 'R15 buyLoopSteps must not invoke legacy.buyLoopSteps');
+      runGen(econ('buyLoopSteps', h.m, ps, [{}]));
       assert.equal(ps.funds, 9, 'R15 buyLoopSteps must preserve boss gear gold when no merges or items are offered');
     }
 
@@ -763,12 +771,10 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
 });
 
 test('prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback', () => {
-  assert.deepEqual(PRTS_ENGINE.tunables(), {
-    ENGINE_BONUS: 14,
-    TRADE_MIN: 2.5,
-    CORE_TOP_TIER: 38,
-    MAX_REFRESHES: 24,
-  });
+  // (PRTS split) the sealed profile sets no legacy tunable; the main pass keeps its 24 paid refreshes as its own cap
+  assert.equal(profileOf('prts').tunables, null);
+  assert.equal(profileOf('prts').sealed, true);
+  assert.equal(PRTS_MAX_REFRESHES, 24);
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 52, seats: botSeats(4), botStrategy: 'prts' });
   try {
     h.start();
@@ -995,15 +1001,10 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
       'foresightSnipeSteps should snipe the confirmed step-2 merge',
     );
 
-    // Verify foresight: false toggle preserves zero foresight lookahead.
+    // Verify foresight: false toggle preserves zero foresight lookahead (the prep preamble syncs the stance).
     ps.shop.freeRefreshes = 0;
-    runGen(PRTS_ENGINE.at.buyLoopSteps({
-      match: h.m,
-      player: ps,
-      args: [{}],
-      params: { foresight: false, stance: 'anchor' },
-      next: () => (function* () {})(),
-    }));
+    econ('prepPreamble', h.m, ps, [], { foresight: false, stance: 'anchor' });
+    runGen(econ('buyLoopSteps', h.m, ps, [{}], { foresight: false, stance: 'anchor' }));
     assert.equal(ps.botStrategyState?.prts?.role, 'anchor');
     assert.equal(ps.botStrategyState?.prts?.foresight, false);
     checkInvariants(h.m);
@@ -1148,12 +1149,7 @@ test('prts Stage 7B R15 spendDown invests pre-rehearsal gold in boss gear while 
     ps.shop.slots.fill(null);
     ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
 
-    PRTS_ENGINE.at.spendDown({
-      match: h.m,
-      player: ps,
-      args: [],
-      next: () => {},
-    });
+    econ('spendDown', h.m, ps);
 
     assert.ok(ps.find(benchElite.uid), 'R15 spendDown (sellBench: false) must preserve bench elites for rehearsal');
     assert.ok(totalBoardItems() > itemsBefore, 'R15 spendDown must equip boss gear before rehearsal');
@@ -1245,12 +1241,7 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
     ps.shop.slots.fill(null);
     ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
 
-    PRTS_ENGINE.at.spendDown({
-      match: h.m,
-      player: ps,
-      args: [],
-      next: () => {},
-    });
+    econ('spendDown', h.m, ps);
 
     assert.equal(ps.find(fodder.uid), null, 'expendable low-tier single should be sold to unlock 1 R15 buy slot');
     for (const el of keptElites) {
@@ -1316,6 +1307,10 @@ test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, 
       if (q.kind === 'item') ps.destroy(q.uid);
       else if (q.kind === 'chess') ps.sell(q.uid);
     }
+    // the items the sold carriers returned to the temp row (since the split PRTS equips every item itself)
+    const held = () => [...ps.hand, ...ps.tempPieces()].filter((q) => q?.kind === 'item');
+    for (const q of held()) ps.destroy(q.uid);
+    assert.deepEqual(held(), [], 'precondition: no item held');
     ps.botStrategyState = { ...(ps.botStrategyState || {}), prts: { ...(ps.botStrategyState?.prts || {}), focus: focusId } };
     const distinctIds = [...h.m.pool.entries.keys()].filter((id) => !h.m.gd.isGolden(id) && (h.m.pool.left(id) || 0) >= 1);
     for (let i = 0; i < ps.hand.length - 1; i++) {
@@ -1360,46 +1355,25 @@ test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, 
     const sustPiece = give(h.m, ps, sustainT2, 'hand');
     assert.ok(sustPiece);
     ps._botSelf = null;
-    PRTS_ENGINE.at.sellJunk({
-      match: h.m,
-      player: ps,
-      args: [],
-      next: () => PRTS_SELL_SINGLES.at.sellJunk({
-        match: h.m,
-        player: ps,
-        params: { fromRound: 9, maxTier: 2 },
-        next: () => {},
-      }),
-    });
-    assert.ok(ps.find(sustPiece.uid), '0-Touch must protect best T1/T2 team-sustain hand single from PRTS_SELL_SINGLES');
+    econ('sellJunk', h.m, ps);
+    assert.ok(ps.find(sustPiece.uid), '0-Touch: the native bench sale keeps the best T1/T2 team-sustain hand single');
     h.m.order[1].bandId = 'band_amedic';
     ps._botSelf = null;
     ps._advisorBought = null;
-    PRTS_ENGINE.at.sellJunk({
-      match: h.m,
-      player: ps,
-      args: [],
-      next: () => PRTS_SELL_SINGLES.at.sellJunk({
-        match: h.m,
-        player: ps,
-        params: { fromRound: 9, maxTier: 2 },
-        next: () => {},
-      }),
-    });
+    econ('sellJunk', h.m, ps);
     assert.equal(ps.find(sustPiece.uid), null, '1-Touch allows selling unprotected T1/T2 hand single cleanly');
 
-    // 4) Watchman sustain classification + PRTS_ENGINE.at.levelUp blocks blind legacy L6 while letting <= L5 pass.
+    // 4) Watchman sustain classification + the levelUp owner levels natively at every level (econ's `next` throws if
+    // it hands the point on) and takes no blind L6.
     assert.equal(isTeamSustainRec({ subProfessionId: 'watchman' }), true, 'watchman (Kaltsit Alter) counts as team sustain');
-    // (the Investor hyper seat levels on the human curve in prtsLevelUp from level 1: legacy is not asked there)
-    const curveSeat = isInvestorHyperSeat(h.m, ps, effectivePrtsRole(h.m, ps, { rawRole: prtsRoleOf(h.m, ps) }));
-    const legacyCalls = curveSeat ? 0 : 1;
-    let nextCalled = 0;
     ps.shop.level = 4;
-    PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
-    assert.equal(nextCalled, legacyCalls, 'PRTS_ENGINE.at.levelUp allows legacy L1->L5 (not on the Investor hyper seat)');
+    econ('levelUp', h.m, ps);
+    assert.ok(ps.shop.level >= 4, 'the native level-up below level 5');
     ps.shop.level = 5;
-    PRTS_ENGINE.at.levelUp({ match: h.m, player: ps, args: [], next: () => { nextCalled++; } });
-    assert.equal(nextCalled, legacyCalls, 'PRTS_ENGINE.at.levelUp blocks blind legacy L6');
+    ps.shop.upgradePrice = 10;
+    ps.funds = 12;
+    econ('levelUp', h.m, ps);
+    assert.equal(ps.shop.level, 5, 'no blind L6 at R10 on 12 funds');
 
     // 5) foresightSmartLevelSix skips non-jackpot L6 upgrades when funds <= upgradePrice + refreshCost + 3.
     h.toPrep(12);
@@ -1524,8 +1498,8 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
       }
     }
 
-    // R14 Final Assault (1-Touch): keeps legacy's 30/32 R14 boss placement (delegates via ctx.next),
-    // while R15 Hidden Core routes to prtsHiddenCoreArrangeSteps with active core bond protection.
+    // (PRTS split) R14 Final Assault (1-Touch) and R15 Hidden Core both take PRTS's boss path
+    // (prtsHiddenCoreArrangeSteps): no legacy boss placement any more.
     for (const mate of h.m.order) mate.lp = 25;
     h.toPrep(h.m.gd.bossRound);
     const activeFocus = h.m.gd.bondIds.find((b) => h.m.gd.bond(b)?.isCore
@@ -1557,13 +1531,24 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
         return { done: true, value: undefined };
       },
     });
-    runGen(PRTS_PLACEMENT.at.arrangeSteps({
-      match: h.m,
-      player: ps,
-      args: [{ final: true }],
-      next: countNext,
-    }));
-    assert.equal(legacyFallbackCalls, 1, 'R14 1-Touch must preserve legacy boss placement via ctx.next()');
+    /** The final arrangement, traced: the path the owner took. */
+    const arrangePath = () => {
+      const trace = [];
+      h.m._prtsTrace = trace;
+      try {
+        runGen(PRTS_PLACEMENT.at.arrangeSteps({
+          match: h.m,
+          player: ps,
+          args: [{ final: true }],
+          next: countNext,
+        }));
+      } finally {
+        h.m._prtsTrace = null;
+      }
+      return trace.find((e) => e.k === 'arrange' && e.s === ps.seat)?.path;
+    };
+    assert.equal(arrangePath(), 'boss', 'R14 1-Touch takes PRTS\'s boss path');
+    assert.equal(legacyFallbackCalls, 0, 'and never falls through');
 
     // R15 Hidden Core: routes into prtsHiddenCoreArrangeSteps without calling ctx.next().
     for (const mate of h.m.order) {
@@ -1573,13 +1558,8 @@ test('Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy w
       mate.recompute();
     }
     h.toPrep(h.m.gd.hiddenRound);
-    runGen(PRTS_PLACEMENT.at.arrangeSteps({
-      match: h.m,
-      player: ps,
-      args: [{ final: true }],
-      next: countNext,
-    }));
-    assert.equal(legacyFallbackCalls, 1, 'R15 Hidden Core must route through prtsHiddenCoreArrangeSteps');
+    assert.equal(arrangePath(), 'boss', 'R15 Hidden Core must route through prtsHiddenCoreArrangeSteps');
+    assert.equal(legacyFallbackCalls, 0);
 
     checkInvariants(h.m);
   } finally {
@@ -1636,8 +1616,8 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
     assert.equal(protectPrtsEnginePieces(h.m, p1, { role: 'hyper' }), 1);
     assert.equal(planProtected(h.m, p1, bridgePiece), true, 'engine bridge must be planProtected');
     assert.equal(planUnitWeight(h.m, p1, bridgePiece.id), 0, 'engine bridge must not receive plan.keep +18 deploy bias');
-    PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p1, params: { fromRound: 5, maxTier: 2 }, next: () => {} });
-    assert.ok(p1.find(bridgePiece.uid), 'PRTS_SELL_SINGLES must spare protected T2 engine bridge');
+    econ('sellJunk', h.m, p1);
+    assert.ok(p1.find(bridgePiece.uid), 'the native bench sale must spare the protected T2 engine bridge');
 
     // 2) visiShip >= 150 makes T1 shop units 0g -> scoreCycleShopSlot >= 960 and naturalInfiniteSteps turns them into net gold.
     h.toPrep(9);
@@ -1702,21 +1682,13 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
       'must upgrade held T1 sustain into T4 AoE Medic when affordable');
     assert.ok(p0.allChess().some((q) => h.m.gd.baseIdOf(q.id) === 'chess_char_4_21_a'));
 
-    // Pair/merge protection on zero-touch R8 keeps both distinct sustain slots + pair copies safe from PRTS_SELL_SINGLES.
+    // Pair/merge protection on zero-touch R8 keeps both distinct sustain slots + pair copies safe from the native bench
+    // sale (the preamble protects the sustain pieces, as at every prep start).
     const t1Copy2 = give(h.m, p0, 'chess_char_1_10_a', 'hand');
     p0._botSelf = null;
     p0._advisorBought = null;
-    PRTS_ENGINE.at.sellJunk({
-      match: h.m,
-      player: p0,
-      args: [],
-      next: () => PRTS_SELL_SINGLES.at.sellJunk({
-        match: h.m,
-        player: p0,
-        params: { fromRound: 9, maxTier: 2 },
-        next: () => {},
-      }),
-    });
+    econ('prepPreamble', h.m, p0);
+    econ('sellJunk', h.m, p0);
     assert.ok(p0.find(t2Papyrus.uid) && p0.allChess().some((q) => h.m.gd.baseIdOf(q.id) === 'chess_char_4_21_a'));
     if (t1Copy2) {
       // Top-2 distinct sustain bases here are Ptilopsis (T4) and Papyrus (T2); T1 Gummy pair at R8 is below top-2 distinct quality.
@@ -1985,7 +1957,8 @@ test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and c
     assert.ok(primA && primB && secA && secB);
     p0._botSelf = null;
     p0._advisorBought = null;
-    PRTS_ENGINE.at.sellJunk({ match: h.m, player: p0, args: [], next: () => {} });
+    // the prep preamble is where the 0-Touch sustain protection is built (before the bench sale)
+    econ('prepPreamble', h.m, p0);
     assert.equal(p0._advisorBought?.uids?.has(primA.uid), true);
     assert.equal(p0._advisorBought?.uids?.has(primB.uid), true, 'primary sustain duplicate pair stays locked in uids');
     const secLockedCount = [secA, secB].filter((p) => p0._advisorBought?.uids?.has(p.uid)).length;
@@ -2004,7 +1977,7 @@ test('Stage 12 gates engine bridge hoarding to healthy L5+ R8+ hyper seats and c
     p0.shop.level = 4;
     p0._botSelf = null;
     p0._advisorBought = null;
-    PRTS_ENGINE.at.sellJunk({ match: h.m, player: p0, args: [], next: () => {} });
+    econ('prepPreamble', h.m, p0);
     assert.equal(planProtected(h.m, p0, primA), true);
     assert.equal(planProtected(h.m, p0, primB), true, 'primary sustain pair remains protected on L4');
     assert.equal(planProtected(h.m, p0, secA), false, 'L4 board drops secondary sustain lock when wantCount drops to 1');
@@ -2066,8 +2039,10 @@ test('Stage 13A stratified botbench suites cover all 49 ABYSS (stage, boss) pair
 });
 
 test('Stage 13B exposes full native equipItemsFull/prtsNativeSellJunk, boss_2 decoy, m04 Originium carry, and Duck Lord detection', () => {
-  assert.equal(profileOf(PRTS_BOT).tactics.some((e) => e.tactic === 'prts-sell-singles'), true,
-    'PRTS_BOT preserves Stage 12 sell-singles floor ahead of Stage 14B full cutover');
+  // (PRTS split) the full cutover: the native helpers own the points, the evobot floor left the profile
+  const tacticIds = profileOf(PRTS_BOT).tactics.map((e) => e.tactic);
+  assert.equal(tacticIds.includes('prts-sell-singles'), false, 'no sell-singles floor in the sealed profile');
+  assert.ok(tacticIds.includes('prts-economy') && tacticIds.includes('prts-items'), 'the native economy and items own their points');
 
   const h = makeMatch({
     mode: 'coop',
@@ -2227,8 +2202,9 @@ test('Stage 14A ShadowMatch planner clones bit-exactly, evaluates branches clean
 
     const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
     assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1,
-      'planPrtsPrep must return evaluated branch scores including legacy-safe');
-    assert.equal(planned.scores.some((s) => s.id === 'legacy-safe'), true);
+      'planPrtsPrep must return evaluated branch scores including the base branch');
+    assert.equal(planned.scores.some((s) => s.id === 'base'), true);
+    assert.equal(planned.scores.some((s) => s.id === 'legacy-safe'), false, 'no legacy baseline (PRTS split)');
     assert.equal(h.m.rngShop.state(), shopBefore, 'planPrtsPrep must leave live rngShop untouched');
     assert.equal(h.m.uidSeq, uidBefore, 'planPrtsPrep must leave live uidSeq untouched');
     assert.equal(p0.funds, fundsBefore, 'planPrtsPrep must leave live seat funds untouched');
@@ -2364,7 +2340,7 @@ test('Stage 14A-3 simulateBranchCombat reports real leaks and planPrtsPrep evalu
     // 2) Full 2-round lookahead returns finite r2 metrics and leaves live match/seat completely untouched.
     const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
     assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1);
-    const baseScore = planned.scores.find((s) => s.id === 'legacy-safe');
+    const baseScore = planned.scores.find((s) => s.id === 'base');
     assert.ok(baseScore && Number.isFinite(baseScore.r2Layers) && baseScore.r2OpeningFunds > 0,
       'planPrtsPrep must return 2-round lookahead r2Layers and r2OpeningFunds > 0');
     assert.equal(h.m.round, roundBefore, 'planPrtsPrep 2-round lookahead must not mutate live match.round');
@@ -2399,7 +2375,7 @@ test('Stage 14A-4 merge-first loop keeps bench pairs, R+1 combat sim runs cleanl
     const fundsBefore = p0.funds;
     const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
     assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1);
-    const baseScore = planned.scores.find((s) => s.id === 'legacy-safe');
+    const baseScore = planned.scores.find((s) => s.id === 'base');
     assert.ok(baseScore && Number.isInteger(baseScore.r2Leaks) && baseScore.r2Leaks >= 0,
       'planPrtsPrep must return finite non-negative r2Leaks from Round r+1 combat simulation');
     assert.equal(h.m.round, roundBefore);
@@ -2809,9 +2785,9 @@ test('Stage 14C: faction sustain prioritization, dynamic multi-healer demand, R5
     const bridgePieces = bridgeIds.map((id) => give(h.m, p1, id, 'hand'));
     assert.ok(bridgePieces.every(Boolean));
     protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: true });
-    sellJunk(h.m, p1);
+    econ('sellJunk', h.m, p1);
     for (const bp of bridgePieces) {
-      assert.ok(p1.find(bp.uid), `R6 force-protected engine bridge ${bp.id} must survive sellJunk`);
+      assert.ok(p1.find(bp.uid), `R6 force-protected engine bridge ${bp.id} must survive the native bench sale`);
     }
 
     const fullCarry = give(h.m, p1, 'chess_char_4_19_a', 'board', legalTileFor(h.m, p1, 'chess_char_4_19_a'));
@@ -3140,17 +3116,10 @@ test('Stage 14F: keeps active visiShip/investShip bonds, holds L5 for 3/3 invest
     assert.ok(p1.bonds?.visiShip?.active && p1.bonds?.investShip?.active);
 
     protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
-    sellJunk(h.m, p1);
-    const fakeCtx = {
-      match: h.m,
-      player: p1,
-      params: { fromRound: 9, maxTier: 2 },
-      next: () => {},
-    };
-    PRTS_SELL_SINGLES.at.sellJunk(fakeCtx);
+    econ('sellJunk', h.m, p1);
     p1.recompute();
     assert.ok(p1.find(tin1.uid) && p1.find(sil.uid),
-      'PRTS_SELL_SINGLES + protectPrtsEnginePieces must never snap active T1/T2 investShip or visiShip');
+      'the native bench sale + protectPrtsEnginePieces must never snap active T1/T2 investShip or visiShip');
     assert.ok(p1.bonds?.visiShip?.active && p1.bonds?.investShip?.active,
       'active visiShip >= 150 and investShip >= 120 must stay active after sellJunk');
 
@@ -3383,17 +3352,21 @@ test('Stage 14H: gates printers by active bonds & Duck Lord, caps excess engine 
 
     // 2) On Duck Lord lobby, PRTS_PLACEMENT skips isHyperNormalArrange and applyHyperMultiplierRig skips Saria.
     p0.bandId = 'band_ducklord';
-    let fellThroughToLegacy = false;
-    runGen(PRTS_PLACEMENT.at.arrangeSteps({
-      match: h.m,
-      player: p1,
-      args: [{ final: true }],
-      next: function* nextStub() {
-        fellThroughToLegacy = true;
-        yield;
-      },
-    }));
-    assert.equal(fellThroughToLegacy, true, 'Duck Lord lobby skips isHyperNormalArrange and keeps combat arrange');
+    // (PRTS split) the combat arrangement is PRTS's own default (or sustain) path now, never legacy's
+    const duckTrace = [];
+    h.m._prtsTrace = duckTrace;
+    try {
+      runGen(PRTS_PLACEMENT.at.arrangeSteps({
+        match: h.m,
+        player: p1,
+        args: [{ final: true }],
+        next: () => assert.fail('the arrangement never falls through'),
+      }));
+    } finally {
+      h.m._prtsTrace = null;
+    }
+    const duckPath = duckTrace.find((e) => e.k === 'arrange')?.path;
+    assert.ok(duckPath && duckPath !== 'hyper', `Duck Lord lobby skips the hyper rig arrangement (path ${duckPath})`);
     assert.equal(applyHyperMultiplierRig(h.m, p1), 0, 'Duck Lord lobby skips Saria/Civilight rig rearrange');
 
     // Restore non-Duck lobby for steps 3-5.
@@ -3553,7 +3526,6 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
 
     // 3) syncPrtsState rejects a banned bond present in Array m.disabledBonds (e.g. siracusaShip on seed 10044).
     h.m.disabledBonds = ['siracusaShip'];
-    p1._botFocusId = 'siracusaShip';
     p1.botStrategyState = { prts: { focus: 'siracusaShip' } };
     const stSynced = syncPrtsState(h.m, p1);
     assert.notEqual(stSynced.focus, 'siracusaShip', 'syncPrtsState must never keep a banned bond in st.focus');
@@ -3691,10 +3663,8 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
     p1.funds = 60;
     prtsLevelUp(h.m, p1, { role: 'hyper' });
     assert.equal(p1.shop.level, 4, 'R9 hyper with 60 funds stays at level 4');
-    let legacyCalls = 0;
-    PRTS_ENGINE.at.levelUp({ match: h.m, player: p1, args: [{ spare: true }], next: () => { legacyCalls++; } });
-    assert.equal(p1.shop.level, 4, 'the prep level-up hook respects the cap too');
-    assert.equal(legacyCalls, 0, 'the Investor hyper seat never falls through to legacy levelling');
+    econ('levelUp', h.m, p1, [{ spare: true }]);
+    assert.equal(p1.shop.level, 4, 'the prep level-up owner respects the cap too');
     p1.shop.upgradePrice = 0;
     prtsLevelUp(h.m, p1, { role: 'hyper' });
     assert.equal(p1.shop.level, 5, 'a free level-up is still taken');
@@ -3730,14 +3700,12 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
     assert.ok(p1.shop.level >= 5, 'banned Investor: R9 hyper levels past 4 as before');
     h.m.disabledBonds = [];
 
-    // Anchor: unchanged (legacy below level 5, the old targets in prtsLevelUp).
+    // Anchor: no cap; the levelUp owner levels it natively below level 5 too (PRTS split: no legacy levelling).
     p0.shop.level = 4;
     p0.shop.upgradePrice = 5;
     p0.funds = 60;
-    PRTS_ENGINE.at.levelUp({ match: h.m, player: p0, args: [], next: () => { legacyCalls++; } });
-    assert.equal(legacyCalls, 1, 'anchor below level 5 still goes to legacy levelling');
-    prtsLevelUp(h.m, p0, { role: 'anchor' });
-    assert.equal(p0.shop.level, 5, 'anchor reaches level 5 at R9 as before');
+    econ('levelUp', h.m, p0);
+    assert.equal(p0.shop.level, 5, 'anchor reaches level 5 at R9 through its own level-up');
 
     // 2) Merge rewards: a missing Investor member is picked (the higher tier first); owned members score normally.
     setUp(9);
@@ -3772,13 +3740,9 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
     assert.equal(canHoldEngineBridges(h.m, p1, { role: 'hyper', forBuy: true }), false, 'the bridge gates stay closed at R5 L3');
     const shopSlot = (id) => ({ id, kind: 'chess', basePrice: gd.chessPrice(id), frozen: false, sold: false });
     p1.shop.slots = [shopSlot(plain3), shopSlot(TIN_MAN), shopSlot(SWIRE), null, null];
-    runGen(PRTS_ENGINE.at.buyLoopSteps({
-      match: h.m,
-      player: p1,
-      args: [{ fillOnly: true, maxRefreshes: 0 }],
-      params: { foresight: false, stance: 'auto' },
-      next: () => (function* () {})(),
-    }));
+    // the assembly step the fill pass opens with (the rest of the pass is PRTS's own loop since the split, which may
+    // still buy a second Tin Man as an ordinary pair)
+    assert.equal(buyInvestorMembersFirst(h.m, p1, { reserve: 0 }), 1);
     assert.equal(p1.allChess().filter((q) => gd.baseIdOf(q.id) === gd.baseIdOf(SWIRE)).length, 1, 'R5 buys the missing Swire');
     assert.equal(p1.allChess().filter((q) => gd.baseIdOf(q.id) === gd.baseIdOf(TIN_MAN)).length, 1, 'no second Tin Man');
     p1.shop.slots = [shopSlot(SWIRE), null, null, null, null];
@@ -3802,18 +3766,7 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
       prtsSellJunk(h.m, p1);
       prtsNativeSellJunk(h.m, p1, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
       p1._advisorBought = null;
-      PRTS_ENGINE.at.sellJunk({
-        match: h.m,
-        player: p1,
-        args: [],
-        params: { foresight: false, stance: 'auto' },
-        next: () => PRTS_SELL_SINGLES.at.sellJunk({
-          match: h.m,
-          player: p1,
-          params: { fromRound: 5, maxTier: 2 },
-          next: () => sellJunk(h.m, p1),
-        }),
-      });
+      econ('sellJunk', h.m, p1, [], { foresight: false });
     };
     sellRoutines();
     assert.ok(p1.find(tin.uid) && p1.find(swire.uid), 'members kept while Investor is inactive');
@@ -3836,9 +3789,9 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
     assert.ok(p1.find(tin.uid) && p1.find(swire.uid) && p1.find(ash.uid), 'the three that keep Investor active stay');
     assert.equal(protectInvestorMembers(h.m, p0), 0, 'anchors get no Investor protection');
 
-    // anchor seats still shed a lone T1 Tin Man as before
+    // anchor seats still shed a lone T1 Tin Man (the native bench sale's single shed, from R9)
     const anchorTin = give(h.m, p0, TIN_MAN, 'hand');
-    PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p0, params: { fromRound: 5, maxTier: 2 }, next: () => {} });
+    econ('sellJunk', h.m, p0);
     assert.equal(p0.find(anchorTin.uid), null, 'anchor sells its lone T1 Tin Man single');
   } finally {
     h.m.dispose();
@@ -3917,13 +3870,7 @@ test('Stage 14J follow-up: a hyper seat demoted by low LP keeps assembling Inves
     const [plain3] = plainOf(3);
     const offer = p1.pushRewardOffer('merge', { ids: [plain5, ids.SILVERASH, plain3] });
     assert.equal(investorOfferPick(h.m, p1, offer), 1, 'the demoted seat still picks the missing member');
-    PRTS_ENGINE.at.takeOffers({
-      match: h.m,
-      player: p1,
-      args: [],
-      params: { foresight: false, stance: 'auto' },
-      next: () => assert.fail('the Investor pick never falls through'),
-    });
+    econ('takeOffers', h.m, p1, [], { foresight: false });
     assert.ok(owns(p1, ids.SILVERASH), 'SilverAsh taken from the offer');
 
     // shop: the demoted seat buys the missing member
@@ -3938,7 +3885,7 @@ test('Stage 14J follow-up: a hyper seat demoted by low LP keeps assembling Inves
     assert.equal(members.length, 3);
     prtsSellJunk(h.m, p1);
     prtsNativeSellJunk(h.m, p1, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
-    PRTS_SELL_SINGLES.at.sellJunk({ match: h.m, player: p1, params: { fromRound: 5, maxTier: 2 }, next: () => sellJunk(h.m, p1) });
+    econ('sellJunk', h.m, p1, [], { foresight: false });
     assert.ok(members.every((q) => p1.find(q.uid)), 'the demoted seat keeps every member');
 
     // anchors and a match that bans Investor: unchanged
@@ -3967,35 +3914,19 @@ test('Stage 14J follow-up: a member a refresh shows inside a buy loop is bought 
   try {
     h.toPrep(8);
 
-    // (b) the legacy buy loop (ctx.next of the fill pass): a refresh shows Swire, the next one would discard it
-    const runFillPass = (ps) => {
-      let ownedAtNextRefresh = null;
-      const [plain3] = plainOf(3);
-      function* legacyLoop() {
-        setShop(ps, plain3, plain3, ids.SWIRE);
-        yield;
-        ownedAtNextRefresh = owns(ps, ids.SWIRE);
-        setShop(ps, plain3);
-        yield;
-      }
-      runGen(PRTS_ENGINE.at.buyLoopSteps({
-        match: h.m,
-        player: ps,
-        args: [{ fillOnly: true, maxRefreshes: 0 }],
-        params: { foresight: false, stance: 'auto' },
-        next: () => legacyLoop(),
-      }));
-      return ownedAtNextRefresh;
-    };
+    // (b) the fill pass (PRTS's own loop since the split; no legacy loop to step through): the missing member the shop
+    // shows is bought first, on the designated hyper seat only
+    const [plain3] = plainOf(3);
     setUp(8);
     give(h.m, p1, ids.TIN_MAN, 'hand');
     p1.funds = 4;
-    setShop(p1);
-    assert.equal(runFillPass(p1), true, 'Swire is bought before the next refresh');
+    setShop(p1, plain3, plain3, ids.SWIRE);
+    runGen(econ('buyLoopSteps', h.m, p1, [{ fillOnly: true, maxRefreshes: 0 }], { foresight: false }));
+    assert.equal(owns(p1, ids.SWIRE), true, 'the fill pass buys the missing Swire');
     give(h.m, p0, ids.TIN_MAN, 'hand');
     p0.funds = 4;
-    setShop(p0);
-    assert.equal(runFillPass(p0), false, 'the anchor seat buys no member');
+    setShop(p0, plain3, plain3, ids.SWIRE);
+    assert.equal(buyInvestorMembersFirst(h.m, p0, { reserve: 0 }), 0, 'the anchor seat assembles no member');
 
     // the generic wrapper behind every refreshing loop: checks before the first step and after each yield
     setUp(8);
@@ -4207,17 +4138,9 @@ test('PRTS sell junk: a benched tier 1 elite the full lineup no longer fields is
 
 const CUSTOM_T6 = 'chess_char_6_diy1_a';
 
-/** The PRTS profile's sellJunk chain in its order: the engine's protections, the single-copy shed, legacy's sale. */
+/** The PRTS profile's sellJunk owner (the native bench sale with this prep's protection; no legacy sale since the split). */
 function runPrtsSellJunk(m, ps) {
-  const legacy = () => sellJunk(m, ps);
-  const shed = () => PRTS_SELL_SINGLES.at.sellJunk({
-    match: m,
-    player: ps,
-    params: { fromRound: 9, maxTier: 2 },
-    args: [],
-    next: legacy,
-  });
-  PRTS_ENGINE.at.sellJunk({ match: m, player: ps, params: {}, args: [], next: shed });
+  econ('sellJunk', m, ps);
 }
 
 test('PRTS sell junk: a benched custom tier 6 operator is not sold, in the boss rounds and before them', () => {
@@ -4244,7 +4167,7 @@ test('PRTS sell junk: a benched custom tier 6 operator is not sold, in the boss 
       const custom = seatWithFullBench(round);
       assert.ok(customKeepUids(h.m, p0).has(custom.uid));
       runPrtsSellJunk(h.m, p0);
-      assert.ok(p0.find(custom.uid), `R${round}: the PRTS sale chain keeps the custom tier 6 operator`);
+      assert.ok(p0.find(custom.uid), `R${round}: the PRTS bench sale keeps the custom tier 6 operator`);
       assert.equal(planProtected(h.m, p0, custom), true, `R${round}: it is under planProtected`);
     }
     checkInvariants(h.m);
@@ -4257,24 +4180,21 @@ test('PRTS custom tier 6 operator: every hook that leads into a sale protects it
   const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
   try {
     h.toPrep(1);
-    const stop = () => undefined;
-    const emptySteps = () => [][Symbol.iterator]();
+    // (PRTS split) the profile's own owners of the points that lead into a sale; none hands a point on
+    const noNext = () => assert.fail('a PRTS owner handed the point on');
     const hooks = {
-      takeOffers: () => PRTS_ENGINE.at.takeOffers({ match: h.m, player: p0, params: {}, args: [], next: stop }),
-      'buyLoopSteps (fill pass)': () => runGen(PRTS_ENGINE.at.buyLoopSteps({
-        match: h.m,
-        player: p0,
-        params: {},
-        args: [{ fillOnly: true, maxRefreshes: 0 }],
-        next: emptySteps,
-      })),
-      spendDown: () => PRTS_ENGINE.at.spendDown({ match: h.m, player: p0, params: {}, args: [], next: stop }),
+      prepPreamble: () => econ('prepPreamble', h.m, p0),
+      takeOffers: () => econ('takeOffers', h.m, p0),
+      sellJunk: () => econ('sellJunk', h.m, p0),
+      'buyLoopSteps (fill pass)': () => runGen(econ('buyLoopSteps', h.m, p0, [{ fillOnly: true, maxRefreshes: 0 }])),
+      spendDown: () => econ('spendDown', h.m, p0),
       arrangeSteps: () => runGen(PRTS_PLACEMENT.at.arrangeSteps({
         match: h.m,
         player: p0,
         args: [{}],
-        next: emptySteps,
+        next: noNext,
       })),
+      resolveTemp: () => PRTS_PLACEMENT.at.resolveTemp({ match: h.m, player: p0, args: [], next: noNext }),
     };
     for (const round of [gd.bossRound, gd.hiddenRound]) {
       for (const [name, run] of Object.entries(hooks)) {
@@ -4296,10 +4216,20 @@ test('PRTS custom tier 6 operator: every hook that leads into a sale protects it
     assert.equal(!!p0.find(benched[0].uid), false, 'R15 bench sale sells the unfielded custom tier 6 operator');
     assert.equal(!!p0.find(benched[1].uid), false, 'R15 bench sale still sells a plain bench piece');
 
-    // a human seat under AI 托管 is not covered
+    // (PRTS split, owner's decision 7a.1) a human seat handed to the AI is played by PRTS and covered too
+    setUp(10);
+    const { benched: aiSeat } = seatFromLists(h, p0, [], [CUSTOM_T6]);
     p0.autoplay = true;
-    assert.equal(customKeepUids(h.m, p0).size, 0);
+    assert.equal(customKeepUids(h.m, p0).has(aiSeat[0].uid), true);
     p0.autoplay = false;
+
+    // the plan field protects one by its record before it is owned (a purchase and a sale in the same step)
+    setUp(5);
+    seatFromLists(h, p0, [], []);
+    const unowned = { uid: -1, kind: 'chess', id: CUSTOM_T6, items: [] };
+    assert.equal(planProtected(h.m, p0, unowned), false, 'precondition: no plan yet this round');
+    protectPrtsBenchDiy(h.m, p0);
+    assert.equal(planProtected(h.m, p0, unowned), true);
     checkInvariants(h.m);
   } finally {
     h.m.dispose();
@@ -4330,50 +4260,6 @@ function setShopAt(ps, price, ...ids) {
     ? { id: ids[i], kind: 'chess', basePrice: price, frozen: false, sold: false }
     : null));
 }
-
-test('PRTS custom tier 6 operator: legacy\'s layer trade (tradeOnce) keeps one it buys in the same step', () => {
-  const { h, gd, setUp } = investorSeats(10003);
-  try {
-    h.toPrep(1);
-    // seat 2: legacy's lineup leaves its custom tier 6 operator out at this board, so the trade sells it again
-    const ps = h.m.order[2];
-    const price = gd.chessPrice(CUSTOM_T6);
-    const seat = () => {
-      setUp(5);
-      seatYanEngineBoard(h, gd, ps, 5);
-      setShopAt(ps, price, CUSTOM_T6);
-      assert.ok(ps.gd.chess(CUSTOM_T6)?.diyFor, 'the seat has a custom tier 6 operator');
-      assert.ok(gainCountLayers(h.m, ps) / Math.max(1, price - 1) >= tradeMin(h.m), 'precondition: a layer trade');
-      return new Set(ps.allChess().map((q) => q.uid));
-    };
-    const fresh = (before) => ps.allChess().filter((q) => !before.has(q.uid));
-
-    // legacy's own buy loop, unchanged: it buys the custom operator for its layers and sells it again
-    const before = seat();
-    runGen(buyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 0 }));
-    assert.equal(ps.shop.slots[0].sold, true, 'legacy buys it as a layer trade');
-    assert.deepEqual(fresh(before), [], 'and sells it again (no PRTS plan on this seat)');
-
-    // the PRTS engine runs that loop through customKeepSteps (botPrts.js buyLoopSteps): the purchase stays
-    const kept = seat();
-    runGen(customKeepSteps(h.m, ps, buyLoopSteps(h.m, ps, { fillOnly: false, maxRefreshes: 0 })));
-    assert.equal(ps.shop.slots[0].sold, true, 'the trade still buys it');
-    const custom = fresh(kept).find((q) => q.id === CUSTOM_T6);
-    assert.ok(custom, 'and keeps it');
-    assert.equal(planProtected(h.m, ps, custom), true);
-
-    // the plan field protects one by its record before it is owned (the planner's shadow seat runs the same loop)
-    setUp(5);
-    seatFromLists(h, ps, [], []);
-    const unowned = { uid: -1, kind: 'chess', id: CUSTOM_T6, items: [] };
-    assert.equal(planProtected(h.m, ps, unowned), false, 'precondition: no plan yet this round');
-    protectPrtsBenchDiy(h.m, ps);
-    assert.equal(planProtected(h.m, ps, unowned), true);
-    checkInvariants(h.m);
-  } finally {
-    h.m.dispose();
-  }
-});
 
 test('PRTS custom tier 6 operator: the routines that buy to sell again never take one as fodder', () => {
   const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
@@ -4564,18 +4450,20 @@ test('PRTS lineup trace: off by default, and a traced match takes exactly the sa
   assert.ok(hooks.every((e) => typeof e.why === 'string' && e.why.length > 0), 'every hook entry says why');
   const hooked = new Set(hooks.map((e) => e.h));
   for (const h of [
-    'pickBand', 'pickCard', 'takeOffers', 'sellJunk', 'buyLoopSteps:fill', 'buyLoopSteps:main', 'levelUp', 'levelUp:spare',
-    'spendDown', 'maybeFreeze', 'equipItems', 'arrangeSteps', 'arrangeSteps:final', 'finishLayout',
+    'pickBand', 'pickCard', 'prepPreamble', 'takeOffers', 'sellJunk', 'buyLoopSteps:fill', 'buyLoopSteps:main', 'levelUp',
+    'levelUp:spare', 'planSpendSteps', 'spendDown', 'maybeFreeze', 'equipItems', 'arrangeSteps', 'arrangeSteps:final',
+    'resolveTemp', 'finishLayout',
   ]) assert.ok(hooked.has(h), `the trace has ${h} hook entries`);
-  assert.ok(hooks.some((e) => e.who === 'prts'), 'some hook call is decided by PRTS');
-  assert.ok(hooks.some((e) => e.who === 'legacy'), 'some hook call is decided by legacy');
-  assert.ok(hooks.some((e) => e.d && e.d.b > 0), 'the legacy part of a hook buys');
-  assert.ok(hooks.filter((e) => e.h === 'maybeFreeze').every((e) => e.why === 'not hooked' && e.who === 'legacy'), 'the freeze is legacy\'s');
+  // (PRTS split) the sealed profile: every call is PRTS's own, legacy acts nowhere
+  assert.ok(hooks.every((e) => e.who === 'prts'), 'every hook call is decided by PRTS');
+  assert.ok(hooks.some((e) => e.dp && e.dp.b > 0), 'PRTS\'s own calls buy');
+  assert.ok(hooks.every((e) => !e.d), 'no call has a legacy part');
+  assert.ok(hooks.filter((e) => e.h === 'maybeFreeze').every((e) => e.why === 'freeze'), 'the freeze is PRTS\'s');
   assert.ok(trace.some((e) => e.k === 'plan' && typeof e.best === 'string'), 'a planner answer is recorded');
   const focus = trace.filter((e) => e.k === 'focus');
   assert.ok(focus.length > 0, 'the focus bond is recorded');
   assert.equal(new Set(focus.map((e) => `${e.r}:${e.s}`)).size, focus.length, 'one focus entry per seat and round');
-  assert.ok(trace.some((e) => e.k === 'lsale' && typeof e.site === 'string' && e.uid !== undefined), 'a legacy sale is recorded');
+  assert.equal(trace.some((e) => e.k === 'lsale' || e.k === 'lbuy'), false, 'no sale or purchase outside a PRTS owner');
   assert.ok(trace.some((e) => e.k === 'promote' && e.call === 'audit'), 'the battle board is audited');
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(trace)), 'entries are plain data');
   const final = trace.find((e) => e.k === 'final' && e.r >= 7);

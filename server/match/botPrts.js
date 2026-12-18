@@ -1,10 +1,13 @@
-// server/match/botPrts.js — Native PRTS AI strategy (Kaneko's Bot Challenge):
-// layered atop evobot's proven high-merge chassis with co-op Band/SP_DRAFT intelligence,
-// Damazti Isomorph bridges, Doctor's Projection, natural infinite detection, and R15 Hidden Core boss DPS rehearsal.
+// server/match/botPrts.js — Native PRTS AI strategy (Kaneko's Bot Challenge): co-op Band/SP_DRAFT intelligence,
+// Damazti Isomorph bridges, Doctor's Projection, natural infinite detection, the ShadowMatch prep planner and the
+// boss-round DPS rehearsal.
+//
+// The `prts` profile is sealed (botTactics.js `base: 'none'`): no legacy code runs under it. Each decision point has
+// exactly one PRTS owner function, and no PRTS tactic hands a point on (no ctx.next()). A seat the profile plays is
+// played by PRTS whoever sits there: a bot, or a human seat handed to the AI (AI 托管) or left behind.
 // Pure ESM (browser Worker safe): no Node imports, deterministic per seed, JSON state only on ps.botStrategyState.
 
-import { defineProfile, defineTactic } from './botTactics.js';
-import { PLAN_ITEMS } from './botTacticsEvo.js';
+import { defineProfile, defineTactic, PASS } from './botTactics.js';
 import { planProtected } from './aiEconomy.js';
 import { freeSlot } from './board.js';
 import {
@@ -25,27 +28,23 @@ import {
   prtsLevelUp,
   prtsRoleOf,
   prtsState,
-  syncPrtsState,
   tryAction,
 } from './botPrtsMacro.js';
 import {
   bestZeroTouchSustainPiece,
   buildContext,
-  buyInvestorMembersFirst,
-  customKeepSteps,
-  investorFirstSteps,
-  prtsBuyLoopSteps,
+  prtsAfterTapeSteps,
   prtsChooseLineup,
-  prtsInvestorSpendDown,
-  prtsInvestorTradeLoop,
+  prtsFillBuySteps,
+  prtsMainBuySteps,
   prtsMaybeFreeze,
-  prtsSellJunk,
+  prtsPrepPreamble,
+  prtsSellBench,
   prtsSpendDown,
   prtsTakeOffers,
   protectInvestorMembers,
   protectPrtsBenchDiy,
   protectPrtsEnginePieces,
-  protectZeroTouchSustain,
 } from './botPrtsEconomy.js';
 import { planPrtsPrep, replayPrtsTapeSteps } from './botPrtsPlanner.js';
 import {
@@ -53,11 +52,7 @@ import {
   endHook,
   firstThisRound,
   hookRecOf,
-  meterNext,
-  meterSteps,
   noteHook,
-  ownBegin,
-  ownEnd,
   prtsTraceOf,
   pushPrtsTrace,
   rememberArrangeJob,
@@ -65,49 +60,27 @@ import {
   tracePiece,
 } from './botPrtsTrace.js';
 import {
-  buyNeededCoopHealer,
   buyOneBossGearOrProjection,
-  buyPriorityMorphOrProjection,
-  equipPrtsItems,
+  equipPrtsItemsFull,
   prtsBossItemHunt,
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
-  buyEngineBridgeUnit,
-  ENGINE_BONDS,
-  isHotInfinitePaidRoll,
-  naturalInfiniteSteps,
-  shouldRunNaturalInfinite,
-} from './botPrtsEngine.js';
-import {
-  ASTGENNE_BASE,
-  CIVILIGHT_BASE,
   designatedPrtsRole,
-  DUSK_BASE,
   effectivePrtsRole,
-  EXECUTOR_ALTER_BASE,
-  HYPER_PRINTER_PRIORITY,
-  INES_BASE,
-  investorOfferPick,
-  isBondBlockedSimple,
   isInfiniteViableSeed,
-  isInvestorHyperSeat,
-  MOUNTAIN_BASE,
-  SARIA_BASE,
-  SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import {
   infectionTilesOf,
+  prtsDefaultArrangeSteps,
   prtsFinishLayout,
   prtsHiddenCoreArrangeSteps,
   prtsNormalSustainArrangeSteps,
 } from './botPrtsPlacement.js';
-import {
-  foresightBestHiddenCoreTarget,
-  foresightHasCycleHit,
-  foresightSmartLevelSix,
-  foresightSnipeSteps,
-} from './botPrtsForesight.js';
+import { foresightBestHiddenCoreTarget } from './botPrtsForesight.js';
+import { prtsFreeHandSlot, prtsResolveTemp } from './botPrtsPrepEnd.js';
+import { prtsPagerKeeps } from './botPrtsPager.js';
+import { prtsBountyKillChance } from './botPrtsOdds.js';
 
 export {
   bestZeroTouchSustainPiece,
@@ -115,197 +88,81 @@ export {
   protectPrtsEnginePieces,
 };
 
+/**
+ * The main buy pass's paid refresh cap of the sealed `prts` profile [src: server/match/botPrts.js before the split:
+ * PRTS_ENGINE's legacy tunable MAX_REFRESHES 24, which set the same pass's cap].
+ */
+export const PRTS_MAX_REFRESHES = 24;
+
+/** The first round the main buy pass asks the planner [src: server/match/botPrtsPlanner.js planPrtsPrep minRound 6]. */
+const MIN_PLAN_ROUND = 6;
+
+/**
+ * The Hidden Core spend-down's refresh cap [src: server/match/botPrts.js before the split: PRTS_ENGINE.spendDown's
+ * prtsBossItemHunt maxRefreshes 24].
+ */
+const HIDDEN_CORE_SPEND_REFRESHES = 24;
+
 // ---- hook counters (botPrtsTrace.js): measurement only, nothing below runs differently while a trace is on ----
 
 /**
- * A plain hook's chain, observed: one 'hook' entry per call while a tool traces the match. `hooked` is false for a
- * point no PRTS tactic handles.
+ * Runs `fn`, the one PRTS owner of decision point `h`, and while a tool traces the match records the call as one
+ * 'hook' entry: who 'prts', why `why` (a branch inside may rename it, traceWhy), the call's actions as PRTS's. An owner
+ * that answered PASS sends the call to the sealed profile's bottom (botTactics.js sealedMiss): that entry reads
+ * who 'legacy', why 'sealed miss'. Untraced, one falsy check.
  */
-function observe(ctx, h, hooked = true) {
-  const rec = beginHook(ctx.match, ctx.player, h, { isProtected: planProtected, hooked });
-  if (!rec) return ctx.next(...ctx.args);
-  try {
-    return ctx.next(...ctx.args);
-  } finally {
-    endHook(rec);
-  }
-}
-
-/** A step-generator hook's chain, observed. */
-function* observeSteps(ctx, h) {
+function ownHook(h, ctx, why, fn) {
   const rec = beginHook(ctx.match, ctx.player, h, { isProtected: planProtected });
-  if (!rec) return yield* ctx.next(...ctx.args);
+  if (!rec) return fn();
+  noteHook(rec, why);
+  let result;
   try {
-    return yield* ctx.next(...ctx.args);
+    result = fn();
   } finally {
+    if (result === PASS) {
+      rec.hooked = false;
+      rec.why = 'sealed miss';
+    }
     endHook(rec);
   }
+  return result;
 }
 
-/** While tracing: names the branch of this PRTS tactic that decided the hook call (the entry's `why`). */
+/** ownHook for a step-generator point: `steps` is the owner's generator. */
+function* ownSteps(h, ctx, why, steps) {
+  const rec = beginHook(ctx.match, ctx.player, h, { isProtected: planProtected });
+  if (!rec) return yield* steps;
+  noteHook(rec, why);
+  let result;
+  try {
+    result = yield* steps;
+  } finally {
+    if (result === PASS) {
+      rec.hooked = false;
+      rec.why = 'sealed miss';
+    }
+    endHook(rec);
+  }
+  return result;
+}
+
+/** While tracing: names the branch of the owner that decided this call (the entry's `why`). */
 function traceWhy(ctx, why) {
   const rec = hookRecOf(ctx.match, ctx.player);
   if (rec) noteHook(rec, why);
 }
 
-/** `ctx.next(...)` of a plain hook; while tracing, counts what the rest of the chain does as the legacy part. */
-function passDown(ctx, why) {
-  const rec = hookRecOf(ctx.match, ctx.player);
-  if (!rec) return ctx.next(...ctx.args);
-  return meterNext(rec, why, () => ctx.next(...ctx.args));
+/** The pieces PRTS's prep-end sales never sell: this prep's protection (planProtected) and the Jessica seat's keeps. */
+function prtsKeeps(m, ps, piece) {
+  return planProtected(m, ps, piece) || prtsPagerKeeps(m, ps, piece);
 }
 
-/** `ctx.next()` of a step-generator hook, the same. */
-function nextSteps(ctx, why) {
-  const rec = hookRecOf(ctx.match, ctx.player);
-  if (!rec) return ctx.next();
-  return meterSteps(rec, why, ctx.next());
+/** The seat's effective role this prep under the tactic's stance parameter. */
+function roleOf(ctx) {
+  const { match: m, player: ps } = ctx;
+  const stance = ctx.params?.stance ?? 'auto';
+  return effectivePrtsRole(m, ps, { stance, rawRole: prtsState(ps).role || prtsRoleOf(m, ps, { stance }) });
 }
-
-/**
- * Observer only, first in the PRTS profile: it passes every decision point down unchanged and, while a tool traces the
- * match, records one 'hook' entry per call of a PRTS bot seat (who decided, why, what the legacy part did). It adds no
- * behaviour; with no trace each point costs one falsy check.
- */
-export const PRTS_TRACE = defineTactic({
-  id: 'prts-trace',
-  describe: 'Observer only: records which hook calls PRTS decides and which fall to legacy while a tool traces the match',
-  at: {
-    pickBand(ctx) {
-      return observe(ctx, 'pickBand');
-    },
-    pickCard(ctx) {
-      return observe(ctx, 'pickCard');
-    },
-    bountyKillChance(ctx) {
-      return observe(ctx, 'bountyKillChance', false);
-    },
-    takeOffers(ctx) {
-      return observe(ctx, 'takeOffers');
-    },
-    sellJunk(ctx) {
-      return observe(ctx, 'sellJunk');
-    },
-    *buyLoopSteps(ctx) {
-      return yield* observeSteps(ctx, ctx.args[0]?.fillOnly ? 'buyLoopSteps:fill' : 'buyLoopSteps:main');
-    },
-    levelUp(ctx) {
-      return observe(ctx, ctx.args[0]?.spare ? 'levelUp:spare' : 'levelUp');
-    },
-    spendDown(ctx) {
-      return observe(ctx, 'spendDown');
-    },
-    maybeFreeze(ctx) {
-      return observe(ctx, 'maybeFreeze', false);
-    },
-    equipItems(ctx) {
-      return observe(ctx, 'equipItems');
-    },
-    *arrangeSteps(ctx) {
-      return yield* observeSteps(ctx, ctx.args[0]?.final ? 'arrangeSteps:final' : 'arrangeSteps');
-    },
-    finishLayout(ctx) {
-      return observe(ctx, 'finishLayout');
-    },
-  },
-});
-
-export const PRTS_DIY = defineTactic({
-  id: 'prts-diy',
-  describe: 'PRTS per-seat sim-tuned custom operator rosters',
-  diyPicks: () => PRTS_DIY_PICKS,
-  diyPicksForSeat: (_params, seat) => prtsDiyPicksForSeat(seat),
-  tunables: () => ({ DIY_PIECE_BONUS: 24 }),
-});
-
-export const PRTS_DIY_T5 = defineTactic({
-  id: 'prts-diy-t5',
-  describe: 'PRTS per-seat 2-slot T5-only custom operator rosters (zero Shop-L6 waste)',
-  diyPicks: () => PRTS_DIY_T5_BY_SEAT[0],
-  diyPicksForSeat: (_params, seat) => prtsDiyT5PicksForSeat(seat),
-  tunables: () => ({ DIY_PIECE_BONUS: 16 }),
-});
-
-export const PRTS_DIY_T6 = defineTactic({
-  id: 'prts-diy-t6',
-  describe: 'PRTS per-seat 2-slot T6-only DIY carries (zero Shop-L5 dilution, free L5 merge rewards)',
-  diyPicks: () => PRTS_DIY_T6_BY_SEAT[0],
-  diyPicksForSeat: (_params, seat) => prtsDiyT6PicksForSeat(seat),
-  tunables: () => ({ DIY_PIECE_BONUS: 10 }),
-});
-
-export const PRTS_DRAFT = defineTactic({
-  id: 'prts-draft',
-  describe: 'PRTS co-op/solo Band and SP_DRAFT card selection',
-  at: {
-    pickBand(ctx) {
-      traceWhy(ctx, 'draft');
-      return pickPrtsBand(ctx.match, ctx.player);
-    },
-    pickCard(ctx) {
-      const [cards, available] = ctx.args;
-      traceWhy(ctx, 'draft');
-      return pickPrtsCard(ctx.match, ctx.player, cards, available);
-    },
-  },
-});
-
-export const PRTS_ECONOMY = defineTactic({
-  id: 'prts-economy',
-  describe: 'PRTS native offer, bench, stack-cycling shop, leveling, spend-down, and freeze decisions',
-  at: {
-    takeOffers(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        prtsTakeOffers(m, ps);
-        return;
-      }
-      return ctx.next(...ctx.args);
-    },
-    sellJunk(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        prtsSellJunk(m, ps);
-        return;
-      }
-      return ctx.next(...ctx.args);
-    },
-    *buyLoopSteps(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        const [opts = {}] = ctx.args;
-        yield* prtsBuyLoopSteps(m, ps, opts);
-        return;
-      }
-      return yield* ctx.next(...ctx.args);
-    },
-    levelUp(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        const [opts = {}] = ctx.args;
-        prtsLevelUp(m, ps, opts);
-        return;
-      }
-      return ctx.next(...ctx.args);
-    },
-    spendDown(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        prtsSpendDown(m, ps);
-        return;
-      }
-      return ctx.next(...ctx.args);
-    },
-    maybeFreeze(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        prtsMaybeFreeze(m, ps);
-        return;
-      }
-      return ctx.next(...ctx.args);
-    },
-  },
-});
 
 function hasLiveHighTierPair(gd, m, ps) {
   const counts = new Map();
@@ -358,16 +215,6 @@ function* hiddenCoreBuySteps(m, ps, gd, { useForesight = true } = {}) {
   }
 }
 
-/**
- * The designated hyper seat assembling Investor: buys the members the shop shows that it does not own yet
- * (buyInvestorMembersFirst, making hand room when full), takes the offers they bring, and protects the members it
- * holds from this prep's sales.
- */
-function* investorAssemblySteps(m, ps, reserve) {
-  if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
-  protectInvestorMembers(m, ps);
-}
-
 function tracePlannerOutcome(m, ps, role, reserve, planned) {
   if (!m?.onBotTrace || m._botPrtsPlanning) return;
   const st = prtsState(ps);
@@ -379,15 +226,15 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
     score: Math.round(s.total ?? 0),
   }));
   const best = sorted.find((s) => s.id === planned?.bestId) || sorted[0] || null;
-  const safe = scores.find((s) => s.id === 'legacy-safe') || null;
+  const base = scores.find((s) => s.id === 'base') || null;
   const tapeLen = planned?.tape?.length || 0;
   let reason = tapeLen
     ? `Winning branch replays ${tapeLen} op(s).`
-    : 'Keeping legacy-safe macro line (no alternative trajectory beat leak/economy margin).';
-  if (best && safe && best !== safe) {
-    reason = `${best.id} scored ${Math.round(best.total)} vs legacy-safe ${Math.round(safe.total)} (L1 leaks ${best.leaks} vs ${safe.leaks}, R2 layers ${best.r2Layers} vs ${safe.r2Layers}, R2 ${best.r2OpeningFunds}g vs ${safe.r2OpeningFunds}g; ${tapeLen} ops).`;
-  } else if (safe) {
-    reason = `Legacy-safe scored ${Math.round(safe.total)} (L1 leaks ${safe.leaks}, R2 layers ${safe.r2Layers}, R2 ${safe.r2OpeningFunds}g); no alt beat margin.`;
+    : 'Keeping the base main pass (no alternative trajectory beat leak/economy margin).';
+  if (best && base && best !== base) {
+    reason = `${best.id} scored ${Math.round(best.total)} vs base ${Math.round(base.total)} (L1 leaks ${best.leaks} vs ${base.leaks}, R2 layers ${best.r2Layers} vs ${base.r2Layers}, R2 ${best.r2OpeningFunds}g vs ${base.r2OpeningFunds}g; ${tapeLen} ops).`;
+  } else if (base) {
+    reason = `Base scored ${Math.round(base.total)} (L1 leaks ${base.leaks}, R2 layers ${base.r2Layers}, R2 ${base.r2OpeningFunds}g); no alt beat margin.`;
   }
   emitPrtsTrace(m, ps, {
     stage: 'PLANNER',
@@ -396,7 +243,7 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
     secondBond: st.second || null,
     engineMode: st.engineMode || 'none',
     econGate: `L${lv} · ${ps.funds}g (res ${reserve}g)`,
-    goal: tapeLen ? `ShadowMatch -> ${planned.bestId} (${tapeLen} ops)` : 'ShadowMatch -> legacy-safe',
+    goal: tapeLen ? `ShadowMatch -> ${planned.bestId} (${tapeLen} ops)` : 'ShadowMatch -> base',
     reason,
     plannerTop,
   });
@@ -404,13 +251,13 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
 
 /**
  * Hook counters: the planner's answer for one main buy pass of rounds 6 to the boss round: the winning branch
- * (`legacy-safe` when no alternative beat the baseline), the replayed ops, and each branch's total.
+ * (`base` when no alternative beat the live main pass), the replayed ops, and each branch's total.
  */
 function tracePlanChoice(m, ps, planned) {
   const trace = prtsTraceOf(m);
   if (!trace) return;
   const scores = Array.isArray(planned?.scores) ? planned.scores : [];
-  const safe = scores.find((s) => s.id === 'legacy-safe') || null;
+  const base = scores.find((s) => s.id === 'base') || null;
   const entry = {
     k: 'plan',
     r: m.round,
@@ -420,62 +267,28 @@ function tracePlanChoice(m, ps, planned) {
     n: scores.length,
     c: scores.map((s) => [s.id, Math.round(s.total ?? 0)]),
   };
-  const others = scores.filter((s) => s !== safe).map((s) => s.total ?? 0);
-  if (safe && others.length) entry.alt = Math.round(Math.max(...others) - (safe.total ?? 0));
+  const others = scores.filter((s) => s !== base).map((s) => s.total ?? 0);
+  if (base && others.length) entry.alt = Math.round(Math.max(...others) - (base.total ?? 0));
   pushPrtsTrace(trace, entry);
 }
 
 /**
- * Hook counters: the focus and second bond the seat plays this round and where the focus came from, once per seat and
- * round. syncPrtsState takes them from legacy's bondPlan (its cached answer is `ps._botFocus`, its memory
- * `ps._botFocusId`); the entry only reads those, so no native alternative is computed.
+ * Hook counters: the focus and second bond the seat plays this round, once per seat and round. Both come from the
+ * seat's own round plan (botPrtsMacro.js buildPrtsRoundPlan, built by the prep preamble).
  */
 function traceFocus(m, ps) {
   const trace = prtsTraceOf(m);
   if (!trace || !firstThisRound(ps, 'focus', m.round)) return;
   const st = prtsState(ps);
-  let source = 'none';
-  if (st.focus) {
-    if (ps._botFocus?.focus === st.focus) source = 'legacy bondPlan';
-    else if (ps._botFocusId === st.focus) source = 'legacy bondPlan memory';
-    else source = 'kept previous';
-  }
+  const source = st.focus ? 'prts plan' : 'none';
   pushPrtsTrace(trace, { k: 'focus', r: m.round, s: ps.seat, focus: st.focus || null, second: st.second || null, source });
-}
-
-function traceInfiniteRun(m, ps, role, reserve, maxActions) {
-  if (!m?.onBotTrace || m._botPrtsPlanning) return;
-  const st = prtsState(ps);
-  emitPrtsTrace(m, ps, {
-    stage: 'INFINITE',
-    role,
-    targetBond: st.focus || null,
-    engineMode: st.engineMode || 'none',
-    econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
-    goal: `Natural Infinite (${role})`,
-    reason: `Engine hot (Inv ${ps.layers?.investShip || 0}, Visi ${ps.layers?.visiShip || 0}); running up to ${maxActions} cycle actions with ${reserve}g reserve.`,
-  });
-}
-
-function traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes) {
-  if (!m?.onBotTrace || m._botPrtsPlanning) return;
-  const st = prtsState(ps);
-  emitPrtsTrace(m, ps, {
-    stage: 'FORESIGHT',
-    role,
-    targetBond: st.focus || null,
-    econGate: `${ps.funds}g (res ${reserve}g)`,
-    goal: `Foresight snipe (depth ${maxDepth})`,
-    reason: `Scanning up to ${maxDepth} rolls for up to ${maxSnipes} high-priority unit/engine snipe(s).`,
-  });
 }
 
 // ---- opt-in lineup trace (botPrtsTrace.js): runs only while a tool sets m._prtsTrace ----
 
 /** Opens the trace entry of a seat's final arrangement: the pieces it owns now; the branch fills in `path`. */
 function startArrangeTrace(trace, m, ps) {
-  const note = { k: 'arrange', r: m.round, s: ps.seat, path: 'legacy', owned: ps.allChess().map((p) => p.uid) };
-  if (!ps.isBot || ps.autoplay) note.path = 'not a bot seat';
+  const note = { k: 'arrange', r: m.round, s: ps.seat, path: 'default', owned: ps.allChess().map((p) => p.uid) };
   pushPrtsTrace(trace, note);
   return note;
 }
@@ -510,7 +323,6 @@ function lastLineupAnswer(trace, m, ps, from) {
  * exactly this board ('audit' entry), which changes nothing.
  */
 function traceBattleBoard(trace, m, ps) {
-  if (!ps.isBot || ps.autoplay) return;
   const from = lastArrangeIndex(trace, m, ps);
   const arrange = from >= 0 ? trace[from] : null;
   const chooser = from >= 0 ? lastLineupAnswer(trace, m, ps, from) : null;
@@ -553,292 +365,111 @@ function traceBattleBoard(trace, m, ps) {
       else entry.via = 'changed after the lineup';
     }
   } else if (arrange) {
-    entry.via = arrange.path === 'legacy' ? 'legacy lineup chooser' : 'no PRTS lineup answer';
+    entry.via = 'no PRTS lineup answer';
   }
   pushPrtsTrace(trace, entry);
   if (m.wave) prtsChooseLineup(m, ps, buildContext(m, ps), { traceAs: 'audit' });
 }
 
-export const PRTS_ENGINE = defineTactic({
-  id: 'prts-engine',
-  describe: 'PRTS state sync, immediate consumables, Investor/R14 trades, R15 boss gear hunt, role stance, and foresight',
-  tunables: () => ({
-    ENGINE_BONUS: 14,
-    TRADE_MIN: 2.5,
-    CORE_TOP_TIER: 38,
-    MAX_REFRESHES: 24,
-  }),
+// ---- the tactics ----
+
+export const PRTS_DIY = defineTactic({
+  id: 'prts-diy',
+  describe: 'PRTS per-seat sim-tuned custom operator rosters',
+  diyPicks: () => PRTS_DIY_PICKS,
+  diyPicksForSeat: (_params, seat) => prtsDiyPicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 24 }),
+});
+
+export const PRTS_DIY_T5 = defineTactic({
+  id: 'prts-diy-t5',
+  describe: 'PRTS per-seat 2-slot T5-only custom operator rosters (zero Shop-L6 waste)',
+  diyPicks: () => PRTS_DIY_T5_BY_SEAT[0],
+  diyPicksForSeat: (_params, seat) => prtsDiyT5PicksForSeat(seat),
+  tunables: () => ({ DIY_PIECE_BONUS: 16 }),
+});
+
+/**
+ * The `prts` profile's custom operator picks: per-seat 2-slot tier 6 carries. No legacy tunable (legacy's
+ * DIY_PIECE_BONUS is read only by legacy code, which no longer runs under the profile).
+ */
+export const PRTS_DIY_T6 = defineTactic({
+  id: 'prts-diy-t6',
+  describe: 'PRTS per-seat 2-slot T6-only DIY carries (zero Shop-L5 dilution, free L5 merge rewards)',
+  diyPicks: () => PRTS_DIY_T6_BY_SEAT[0],
+  diyPicksForSeat: (_params, seat) => prtsDiyT6PicksForSeat(seat),
+});
+
+/** Owner of the draft points: the band and card picks and the bounty kill odds. */
+export const PRTS_DRAFT = defineTactic({
+  id: 'prts-draft',
+  describe: 'PRTS co-op/solo Band and SP_DRAFT card selection, and its own bounty kill odds',
+  at: {
+    pickBand(ctx) {
+      const { match: m, player: ps } = ctx;
+      return ownHook('pickBand', ctx, 'draft', () => pickPrtsBand(m, ps) ?? gdOf(m, ps).defaultBandId);
+    },
+    pickCard(ctx) {
+      const [cards, available] = ctx.args;
+      return ownHook('pickCard', ctx, 'draft', () => pickPrtsCard(ctx.match, ctx.player, cards, available));
+    },
+    bountyKillChance(ctx) {
+      const [card] = ctx.args;
+      return ownHook('bountyKillChance', ctx, 'odds', () => prtsBountyKillChance(ctx.match, ctx.player, card));
+    },
+  },
+});
+
+/** Owner of the prep preamble and the economy points: offers, bench sale, both buy passes, level-ups, spending, freeze. */
+export const PRTS_ECONOMY = defineTactic({
+  id: 'prts-economy',
+  describe: 'PRTS native prep preamble, offers, bench sale, buy passes, planner, leveling, spend-down and freeze',
   params: {
     foresight: { type: 'bool', default: true },
     stance: { type: 'choice', choices: ['auto', 'anchor', 'hyper', 'support'], default: 'auto' },
   },
   at: {
+    prepPreamble(ctx) {
+      const { match: m, player: ps } = ctx;
+      return ownHook('prepPreamble', ctx, 'preamble', () => {
+        prtsPrepPreamble(m, ps, { stance: ctx.params?.stance ?? 'auto', foresight: ctx.params?.foresight !== false });
+        traceFocus(m, ps);
+      });
+    },
     takeOffers(ctx) {
       const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
+      return ownHook('takeOffers', ctx, ps.offers?.length ? 'offers' : 'no offers', () => {
         protectInvestorMembers(m, ps);
-        // the prep's first sale can be an offer pick making hand room: the custom tier 6 operators are kept from here
         protectPrtsBenchDiy(m, ps);
-      }
-      if (ps.isBot && !ps.autoplay && ps.offers?.length) {
-        const gd = gdOf(m, ps);
-        const stance = ctx.params?.stance ?? 'auto';
-        const effRole = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
-        // assembling Investor (by the designated role, also when LP demotes the seat): an offer holding a member the
-        // seat does not own yet goes to prtsTakeOffers, which picks it (a full hand sells its weakest unprotected
-        // piece first)
-        if (ps.offers.some((offer) => investorOfferPick(m, ps, offer) >= 0)) {
-          traceWhy(ctx, 'investorOffer');
-          prtsTakeOffers(m, ps);
-          return;
-        }
-        if (effRole === 'hyper' && m.round < gd.bossRound && freeSlot(ps.hand) >= 0) {
-          const offer = ps.offers[0];
-          const visiL = ps.layers?.visiShip || 0;
-          const invL = ps.layers?.investShip || 0;
-          const investBlocked = isBondBlockedSimple(m, gd, 'investShip');
-          const visiBlocked = isBondBlockedSimple(m, gd, 'visiShip');
-          const ownedBases = new Set(ps.allChess().map((p) => gd.baseIdOf(p.id)));
-          const swire304Count = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
-          const has501 = ownedBases.has(EXECUTOR_ALTER_BASE);
-          const hasPrinter = HYPER_PRINTER_PRIORITY.some((b) => ownedBases.has(b));
-          const yanBlocked = isBondBlockedSimple(m, gd, 'yanShip');
-          const convReady = !!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || swire304Count >= 2;
-          const wantsHyperOffer = (offer?.slots || []).some((sl) => {
-            if (!sl || sl.sold || sl.kind !== 'chess') return false;
-            const base = gd.baseIdOf(sl.id);
-            const bonds = gd.chess(sl.id)?.bonds || [];
-            if (!visiBlocked && visiL < 150 && base === EXECUTOR_ALTER_BASE) return true;
-            if (m.round <= 11 && (!investBlocked || !yanBlocked) && base === SWIRE_ALTER_BASE && swire304Count < 4) {
-              return true;
-            }
-            if (!investBlocked && !ps.bonds?.investShip?.active && bonds.includes('investShip') && !ownedBases.has(base)) {
-              return true;
-            }
-            if (!investBlocked && ps.bonds?.investShip?.active && invL < 100 && base === MOUNTAIN_BASE && !ownedBases.has(base)) {
-              return true;
-            }
-            if (m.round >= 8 && convReady && !ownedBases.has(base) && (base === ASTGENNE_BASE || base === DUSK_BASE)) {
-              return true;
-            }
-            if (!visiBlocked && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) return true;
-            if (!visiBlocked && visiL < 150 && base === CIVILIGHT_BASE && has501 && !ownedBases.has(base)) return true;
-            return base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
-          });
-          if (wantsHyperOffer) {
-            traceWhy(ctx, 'hyperOffer');
-            prtsTakeOffers(m, ps);
-            return;
-          }
-        }
-      }
-      return passDown(ctx, ps.offers?.length ? 'fallthrough' : 'no offers');
+        prtsTakeOffers(m, ps);
+      });
     },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        const useForesight = ctx.params?.foresight !== false;
-        const stance = ctx.params?.stance ?? 'auto';
-        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
-        syncPrtsState(m, ps, { stance, foresight: useForesight });
-        traceFocus(m, ps);
-        useImmediateConsumables(m, ps);
-        protectZeroTouchSustain(m, ps);
-        protectPrtsBenchDiy(m, ps);
-        protectPrtsEnginePieces(m, ps, { role, force: false });
-      }
-      return passDown(ctx, 'protect');
-    },
-    levelUp(ctx) {
-      const { match: m, player: ps, args: [opts = {}] } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        const stance = ctx.params?.stance ?? 'auto';
-        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
-        // the Investor hyper seat levels on the human curve (and within its cap) from level 1, not only from 5
-        if ((ps.shop?.level ?? 1) >= 5 || isInvestorHyperSeat(m, ps, role)) {
-          traceWhy(ctx, (ps.shop?.level ?? 1) >= 5 ? 'level>=5' : 'hyperSeat');
-          prtsLevelUp(m, ps, { ...opts, role });
-          return;
-        }
-      }
-      return passDown(ctx, 'level<5');
+      return ownHook('sellJunk', ctx, 'bench', () => prtsSellBench(m, ps, { role: roleOf(ctx) }));
     },
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
-      if (ps.isBot && !ps.autoplay) {
-        // assembling Investor on the hyper seat comes first in the prep, before the fill pass spends the funds
-        yield* investorAssemblySteps(m, ps, fundsReserveOf(m, ps));
-      }
-      if (ps.isBot && !ps.autoplay && !opts.fillOnly) {
-        const gd = gdOf(m, ps);
-        const reserve = fundsReserveOf(m, ps);
-        const useForesight = ctx.params?.foresight !== false;
-        const stance = ctx.params?.stance ?? 'auto';
-        const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
-        syncPrtsState(m, ps, { stance, foresight: useForesight });
-        if (m.onBotTrace && !m._botPrtsPlanning) {
-          const st = prtsState(ps);
-          const invL = ps.layers?.investShip || 0;
-          const visiL = ps.layers?.visiShip || 0;
-          emitPrtsTrace(m, ps, {
-            stage: 'MACRO',
-            role,
-            targetBond: st.focus || null,
-            secondBond: st.second || null,
-            engineMode: st.engineMode || 'none',
-            econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
-            goal: `R${m.round} ${role.toUpperCase()} stance`,
-            reason: `LP ${ps.lp} · ${hasTeamMedic(m, gd) ? '1-Touch' : '0-Touch'} · Engine: ${st.engineMode || 'none'} (Inv ${invL}, Visi ${visiL})${st.second ? ` · Addon: ${st.second}` : ''}.`,
-          });
-        }
-
-        if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          traceWhy(ctx, 'hiddenCore');
-          yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
-          return;
-        }
-
-        const minPlanRound = 6;
-        // the branch that sends the pass to legacy's buy loop (the entry's `why`)
-        let mainWhy = !m.wave ? 'no wave' : (m.round < minPlanRound ? 'r<6' : (m.round >= gd.bossRound ? 'boss round' : 'planner skipped'));
-        if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
-          const planned = planPrtsPrep(m, ps, { role, useForesight });
-          if (planned) tracePlannerOutcome(m, ps, role, reserve, planned);
-          tracePlanChoice(m, ps, planned);
-          mainWhy = planned ? planned.bestId : 'no plan';
-          if (planned?.tape?.length) {
-            traceWhy(ctx, `tape:${planned.bestId}`);
-            // the tape is replayed as recorded (the shadow branches ran the same Investor checks, so their buys are
-            // on it; a buy between its steps would change the pool its later refreshes draw from); one check after it
-            yield* replayPrtsTapeSteps(ps, planned.tape);
-            prtsTakeOffers(m, ps);
-            buyInvestorMembersFirst(m, ps, { reserve });
-            protectZeroTouchSustain(m, ps);
-            protectPrtsEnginePieces(m, ps, { role, force: false });
-            protectPrtsBenchDiy(m, ps);
-            if (useForesight && ps.funds >= reserve + 4) {
-              const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
-              const maxSnipes = role === 'support' ? 1 : 2;
-              traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
-              yield* investorFirstSteps(m, ps, foresightSnipeSteps(m, ps, {
-                reserve,
-                role,
-                maxDepth,
-                maxSnipes,
-              }), { reserve });
-            }
-            return;
-          }
-        }
-
-        useImmediateConsumables(m, ps);
-        for (let guard = 0; guard < 2; guard++) {
-          if (!buyNeededCoopHealer(m, ps, { reserve })) break;
-          yield;
-        }
-        protectZeroTouchSustain(m, ps);
-        for (let guard = 0; guard < 2; guard++) {
-          if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
-          yield;
-        }
-        protectPrtsEnginePieces(m, ps, { role, force: false });
-        protectPrtsBenchDiy(m, ps);
-        if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
-          emitPrtsTrace(m, ps, {
-            stage: 'FORESIGHT',
-            role,
-            targetBond: prtsState(ps).focus || null,
-            goal: 'Foresight Shop L6 push',
-            reason: `Upgraded to L${ps.shop?.level} because lookahead found high-value Tier-6/engine hits.`,
-          });
-          yield;
-        }
-        const infCheckPaid = (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
-          fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
-        });
-        if (shouldRunNaturalInfinite(m, ps)) {
-          const maxActions = role === 'hyper' ? 600 : 180;
-          traceInfiniteRun(m, ps, role, reserve, maxActions);
-          yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
-            maxActions,
-            reserve,
-            takeOffers: () => prtsTakeOffers(m, ps),
-            checkPaidRoll: useForesight ? infCheckPaid : null,
-          }), { reserve });
-        }
-        if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
-        for (let guard = 0; guard < 3; guard++) {
-          if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
-          yield;
-        }
-        // the legacy buy loop refreshes and buys without an Investor check of its own, and sells for hand room
-        // knowing only planProtected (customKeepSteps)
-        const res = yield* investorFirstSteps(m, ps, customKeepSteps(m, ps, nextSteps(ctx, mainWhy)), { reserve });
-        yield* investorAssemblySteps(m, ps, reserve);
-        if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
-          prtsLevelUp(m, ps, { role, spare: true });
-        }
-        for (let guard = 0; guard < 2; guard++) {
-          if (!buyNeededCoopHealer(m, ps, { reserve })) break;
-          yield;
-        }
-        protectZeroTouchSustain(m, ps);
-        for (let guard = 0; guard < 2; guard++) {
-          if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
-          yield;
-        }
-        protectPrtsEnginePieces(m, ps, { role, force: false });
-        protectPrtsBenchDiy(m, ps);
-        if (shouldRunNaturalInfinite(m, ps)) {
-          const maxActions = role === 'hyper' ? 420 : 120;
-          traceInfiniteRun(m, ps, role, reserve, maxActions);
-          yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
-            maxActions,
-            reserve,
-            takeOffers: () => prtsTakeOffers(m, ps),
-            checkPaidRoll: useForesight ? infCheckPaid : null,
-          }), { reserve });
-        }
-        if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
-          emitPrtsTrace(m, ps, {
-            stage: 'FORESIGHT',
-            role,
-            targetBond: prtsState(ps).focus || null,
-            goal: 'Foresight Shop L6 push',
-            reason: `Upgraded to L${ps.shop?.level} because lookahead found high-value Tier-6/engine hits.`,
-          });
-          yield;
-        }
-        for (let guard = 0; guard < 2; guard++) {
-          if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: true })) break;
-          yield;
-        }
-        if (useForesight && ps.funds >= reserve + 4) {
-          const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
-          const maxSnipes = role === 'support' ? 1 : 2;
-          traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
-          yield* investorFirstSteps(m, ps, foresightSnipeSteps(m, ps, {
-            reserve,
-            role,
-            maxDepth,
-            maxSnipes,
-          }), { reserve });
-        }
-        if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
-          if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
-        }
-        return res;
-      }
-      // the fill pass (legacy's buy loop) gets the same Investor check after each of its refreshes and purchases
-      if (ps.isBot && !ps.autoplay) {
-        const fillSteps = customKeepSteps(m, ps, nextSteps(ctx, 'fill'));
-        return yield* investorFirstSteps(m, ps, fillSteps, { reserve: fundsReserveOf(m, ps) });
-      }
-      return yield* ctx.next();
+      const h = opts.fillOnly ? 'buyLoopSteps:fill' : 'buyLoopSteps:main';
+      const steps = opts.fillOnly
+        ? prtsFillBuySteps(m, ps, { reserve: fundsReserveOf(m, ps) })
+        : prtsMainPassSteps(ctx, opts);
+      return yield* ownSteps(h, ctx, opts.fillOnly ? 'fill' : 'main', steps);
+    },
+    levelUp(ctx) {
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      return ownHook(opts.spare ? 'levelUp:spare' : 'levelUp', ctx, 'level', () => {
+        prtsLevelUp(m, ps, { ...opts, role: roleOf(ctx) });
+      });
+    },
+    *planSpendSteps(ctx) {
+      // a no-op: PRTS's item buys (findBestPrtsShopItem in the buy loop and the spend-down) cover what legacy's plan
+      // buys did
+      return yield* ownSteps('planSpendSteps', ctx, 'none', noSteps());
     },
     spendDown(ctx) {
       const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) {
+      return ownHook('spendDown', ctx, 'spend', () => {
         protectInvestorMembers(m, ps);
         protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
@@ -853,223 +484,208 @@ export const PRTS_ENGINE = defineTactic({
             reason: 'Rolling remaining shop gold for boss-round gear and carry items.',
           });
           traceWhy(ctx, 'hiddenCore');
-          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 24, checkRefresh: null });
+          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: HIDDEN_CORE_SPEND_REFRESHES, checkRefresh: null });
           return;
         }
-        // the designated hyper seat assembling Investor: legacy's spend-down rule with the Investor check before
-        // each refresh (legacy's own refreshes would discard a member they show)
-        if (prtsInvestorSpendDown(m, ps)) {
-          traceWhy(ctx, 'investorSpend');
-          return;
-        }
-      }
-      return passDown(ctx, 'fallthrough');
+        prtsSpendDown(m, ps);
+      });
+    },
+    maybeFreeze(ctx) {
+      return ownHook('maybeFreeze', ctx, 'freeze', () => prtsMaybeFreeze(ctx.match, ctx.player));
     },
   },
 });
 
+/** No steps (the planSpendSteps owner). */
+// eslint-disable-next-line require-yield
+function* noSteps() {
+  return undefined;
+}
+
+/**
+ * The main buy pass: the Hidden Core's own hunt; from round 6 to the boss round the planner's winning tape, replayed
+ * as recorded; otherwise the native main pass (prtsMainBuySteps, which the planner's `base` branch also runs).
+ */
+function* prtsMainPassSteps(ctx, opts) {
+  const { match: m, player: ps } = ctx;
+  const gd = gdOf(m, ps);
+  const reserve = fundsReserveOf(m, ps);
+  const useForesight = ctx.params?.foresight !== false;
+  const role = roleOf(ctx);
+  const maxRefreshes = Number.isInteger(opts.maxRefreshes) ? opts.maxRefreshes : PRTS_MAX_REFRESHES;
+  if (m.onBotTrace && !m._botPrtsPlanning) {
+    const st = prtsState(ps);
+    const invL = ps.layers?.investShip || 0;
+    const visiL = ps.layers?.visiShip || 0;
+    emitPrtsTrace(m, ps, {
+      stage: 'MACRO',
+      role,
+      targetBond: st.focus || null,
+      secondBond: st.second || null,
+      engineMode: st.engineMode || 'none',
+      econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
+      goal: `R${m.round} ${role.toUpperCase()} stance`,
+      reason: `LP ${ps.lp} · ${hasTeamMedic(m, gd) ? '1-Touch' : '0-Touch'} · Engine: ${st.engineMode || 'none'} (Inv ${invL}, Visi ${visiL})${st.second ? ` · Addon: ${st.second}` : ''}.`,
+    });
+  }
+
+  if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+    traceWhy(ctx, 'hiddenCore');
+    return yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
+  }
+
+  let why = !m.wave ? 'no wave' : (m.round < MIN_PLAN_ROUND ? 'r<6' : (m.round >= gd.bossRound ? 'boss round' : 'planner skipped'));
+  if (m.wave && m.round >= MIN_PLAN_ROUND && m.round < gd.bossRound && !m._botPrtsPlanning) {
+    const planned = planPrtsPrep(m, ps, { role, useForesight, maxRefreshes });
+    if (planned) tracePlannerOutcome(m, ps, role, reserve, planned);
+    tracePlanChoice(m, ps, planned);
+    why = planned ? planned.bestId : 'no plan';
+    if (planned?.tape?.length) {
+      traceWhy(ctx, `tape:${planned.bestId}`);
+      // the tape is replayed as recorded (the shadow branches ran the same Investor checks, so their buys are on it; a
+      // buy between its steps would change the pool its later refreshes draw from); one check after it
+      yield* replayPrtsTapeSteps(ps, planned.tape);
+      yield* prtsAfterTapeSteps(m, ps, { role, reserve, useForesight });
+      return undefined;
+    }
+  }
+  traceWhy(ctx, why);
+  return yield* prtsMainBuySteps(m, ps, { role, reserve, useForesight, maxRefreshes });
+}
+
+/** Owner of the equipItems point: every item of the seat (equipPrtsItemsFull). */
 export const PRTS_ITEMS = defineTactic({
   id: 'prts-items',
-  describe: 'PRTS smart equipment, Damazti Isomorph bridges, and Doctor Projection targeting',
+  describe: 'PRTS item assignment: consumables, Damazti Isomorph bridges, Doctor Projection and every carrier',
   at: {
     equipItems(ctx) {
-      const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) equipPrtsItems(m, ps);
-      return passDown(ctx, 'gear first');
-    },
-  },
-});
-
-export const PRTS_PLACEMENT = defineTactic({
-  id: 'prts-placement',
-  describe: 'PRTS R15 Hidden Core multi-lineup boss rehearsal and R15 boss item hunt',
-  at: {
-    *arrangeSteps(ctx) {
-      const { match: m, player: ps, args: [opts = {}] } = ctx;
-      const trace = opts.final ? prtsTraceOf(m) : null;
-      const note = trace ? startArrangeTrace(trace, m, ps) : null;
-      // the hook counters' `why` when the arrangement falls to legacy's
-      let legacyWhy = 'legacy';
-      if (ps.isBot && !ps.autoplay) {
-        // the arrangement's withdrawals (legacy's included) honour planProtected: keep Investor members off the sale,
-        // and the custom tier 6 operators (the Final Assault's bench sale after the layout honours it too)
-        protectInvestorMembers(m, ps);
-        protectPrtsBenchDiy(m, ps);
-        const gd = gdOf(m, ps);
-        const isHiddenBoss = opts.final
-          && !m.wave
-          && m.round === gd.hiddenRound
-          && m.round !== gd.bossRound
-          && m.botRehearsal > 0
-          && !!m.bossGroupOf?.(ps)?.wave;
-        const isZeroTouchFinalAssault = opts.final
-          && !m.wave
-          && !m.isSolo
-          && m.round === gd.bossRound
-          && m.botRehearsal > 0
-          && !hasTeamMedic(m, gd)
-          && !!m.bossGroupOf?.(ps)?.wave
-          && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
-        const isGunBossFinalAssault = opts.final
-          && !m.wave
-          && !m.isSolo
-          && m.round === gd.bossRound
-          && m.botRehearsal > 0
-          && m.bossId === 'boss_2'
-          && !!m.bossGroupOf?.(ps)?.wave;
-        if (isHiddenBoss || isZeroTouchFinalAssault || isGunBossFinalAssault) {
-          if (m.onBotTrace && !m._botPrtsPlanning) {
-            const st = prtsState(ps);
-            const trigger = isHiddenBoss ? 'Hidden Core' : (isGunBossFinalAssault ? 'Gun Boss (boss_2)' : '0-Touch Final Assault');
-            emitPrtsTrace(m, ps, {
-              stage: 'PLACEMENT',
-              role: st.role || 'anchor',
-              targetBond: st.focus || null,
-              goal: `${trigger} boss rehearsal`,
-              reason: `Running multi-lineup boss rehearsal (${m.botRehearsal} layouts) on final boss wave.`,
-            });
-          }
-          if (note) note.path = 'boss';
-          traceWhy(ctx, 'boss');
-          return keepArrangeJob(note, ps, yield* prtsHiddenCoreArrangeSteps(m, ps, opts));
-        }
-        const infCount = infectionTilesOf(m, ps).size;
-        const isNormalCoopSustain = !m.isSolo
-          && !!m.wave
-          && m.round >= 4
-          && m.round < gd.bossRound
-          && (infCount > 0
-            || (!hasTeamMedic(m, gd)
-              && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
-        const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
-        const hasActiveHyperEngine = !!ps.bonds?.investShip?.active
-          || !!ps.bonds?.visiShip?.active
-          || !!ps.bonds?.miraShip?.active;
-        const isHyperNormalArrange = !m.isSolo
-          && !!m.wave
-          && m.round >= 7
-          && m.round < gd.bossRound
-          && effRole === 'hyper'
-          && isInfiniteViableSeed(m, ps)
-          && !hasDuckLordLobby(m, gd)
-          && (ps.lp ?? 0) >= 18
-          && hasActiveHyperEngine;
-        if (isNormalCoopSustain || isHyperNormalArrange) {
-          if (opts.final && m.onBotTrace && !m._botPrtsPlanning) {
-            const st = prtsState(ps);
-            const reasons = [];
-            if (infCount > 0) reasons.push(`${infCount} infection tile(s)`);
-            if (!hasTeamMedic(m, gd)) reasons.push('0-Touch sustain check');
-            if (isHyperNormalArrange) reasons.push('Hyper printer rig');
-            emitPrtsTrace(m, ps, {
-              stage: 'PLACEMENT',
-              role: effRole,
-              targetBond: st.focus || null,
-              goal: isHyperNormalArrange ? 'Hyper rig & sustain layout' : 'Co-op sustain layout',
-              reason: `Rehearsing custom placement candidates (${reasons.join(', ')}; cap ${m.botRehearsal} layouts).`,
-            });
-          }
-          if (note) note.path = isNormalCoopSustain ? 'sustain' : 'hyper';
-          traceWhy(ctx, isNormalCoopSustain ? 'sustain' : 'hyper');
-          return keepArrangeJob(note, ps, yield* prtsNormalSustainArrangeSteps(m, ps, opts));
-        }
-        if (opts.final && m.onBotTrace && !m._botPrtsPlanning) {
-          const st = prtsState(ps);
-          emitPrtsTrace(m, ps, {
-            stage: 'PLACEMENT',
-            role: effRole,
-            targetBond: st.focus || null,
-            goal: 'Standard exposure layout',
-            reason: `Using exposure-model placement & finishing facing/tile tweaks (${m.botRehearsal} layouts).`,
-          });
-        }
-        if (m.isSolo) legacyWhy = 'solo';
-        else if (!m.wave) legacyWhy = 'boss round';
-        else legacyWhy = m.round < 4 ? 'r<4' : (hasTeamMedic(m, gd) ? '1-touch' : '0-touch');
-      }
-      return keepArrangeJob(note, ps, yield* nextSteps(ctx, legacyWhy));
-    },
-    finishLayout(ctx) {
-      prtsFinishLayout(ctx.match, ctx.player);
-      const r = passDown(ctx, 'finish');
-      const trace = prtsTraceOf(ctx.match);
-      if (trace) traceBattleBoard(trace, ctx.match, ctx.player);
-      return r;
+      return ownHook('equipItems', ctx, 'items', () => equipPrtsItemsFull(ctx.match, ctx.player));
     },
   },
 });
 
 /**
- * Sustain-aware single-copy bench pruning: behaves identically to evobot's SELL_SINGLES when 1-Touch is active,
- * and spares `planProtected` plus the seat's best `0-Touch` team-sustain piece from R9 onward.
+ * The arrangement's path: 'boss' (every boss round), 'sustain' (co-op waves from round 4 with infection tiles, or
+ * without Touch holding a sustain piece), 'hyper' (the hyper printer rig) or 'default' (prtsDefaultArrangeSteps).
  */
-export const PRTS_SELL_SINGLES = defineTactic({
-  id: 'prts-sell-singles',
-  describe: 'PRTS single-copy low-tier hand shedding preserving planProtected and 0-Touch team sustain',
-  params: {
-    fromRound: { type: 'int', min: 0, max: 14, default: 9 },
-    maxTier: { type: 'int', min: 1, max: 5, default: 2 },
-  },
+function arrangePath(m, ps) {
+  const gd = gdOf(m, ps);
+  if (!m.wave && (m.round === gd.hiddenRound || m.round === gd.bossRound)) return 'boss';
+  const infCount = infectionTilesOf(m, ps).size;
+  const isNormalCoopSustain = !m.isSolo
+    && !!m.wave
+    && m.round >= 4
+    && m.round < gd.bossRound
+    && (infCount > 0
+      || (!hasTeamMedic(m, gd)
+        && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
+  if (isNormalCoopSustain) return 'sustain';
+  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
+  const hasActiveHyperEngine = !!ps.bonds?.investShip?.active
+    || !!ps.bonds?.visiShip?.active
+    || !!ps.bonds?.miraShip?.active;
+  const isHyperNormalArrange = !m.isSolo
+    && !!m.wave
+    && m.round >= 7
+    && m.round < gd.bossRound
+    && effRole === 'hyper'
+    && isInfiniteViableSeed(m, ps)
+    && !hasDuckLordLobby(m, gd)
+    && (ps.lp ?? 0) >= 18
+    && hasActiveHyperEngine;
+  return isHyperNormalArrange ? 'hyper' : 'default';
+}
+
+/** The optional replay Thought Bubble line of a final arrangement. */
+function emitArrangeTrace(m, ps, path) {
+  if (!m.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  const goals = {
+    boss: 'Boss-round lineup rehearsal',
+    sustain: 'Co-op sustain layout',
+    hyper: 'Hyper rig & sustain layout',
+    default: 'Standard exposure layout',
+  };
+  emitPrtsTrace(m, ps, {
+    stage: 'PLACEMENT',
+    role: st.role || 'anchor',
+    targetBond: st.focus || null,
+    goal: goals[path],
+    reason: `Rehearsing PRTS placement candidates (cap ${m.botRehearsal} layouts).`,
+  });
+}
+
+/** Owner of the placement points: the arrangement, the temp row, a free hand slot and the finishing tweaks. */
+export const PRTS_PLACEMENT = defineTactic({
+  id: 'prts-placement',
+  describe: 'PRTS arrangement on every board (boss, sustain, hyper and default paths), temp row and hand slot',
   at: {
-    sellJunk(ctx) {
-      const r = ctx.next();
-      const { match: m, player: ps, params: p } = ctx;
-      if (m.round < p.fromRound) return r;
-      // while tracing: these sales are PRTS's own, not part of the legacy stretch they run inside
-      const own = ownBegin(hookRecOf(m, ps), ps);
-      // planProtected below then also covers the hyper seat's Investor members
+    *arrangeSteps(ctx) {
+      const { match: m, player: ps, args: [opts = {}] } = ctx;
+      const trace = opts.final ? prtsTraceOf(m) : null;
+      const note = trace ? startArrangeTrace(trace, m, ps) : null;
+      // the arrangement's withdrawals honour planProtected: keep Investor members and custom tier 6 operators off the
+      // sale
       protectInvestorMembers(m, ps);
-      const gd = gdOf(m, ps);
-      const copies = new Map();
-      const baseCounts = new Map();
-      for (const piece of ps.allChess()) {
-        const b = gd.baseIdOf(piece.id);
-        baseCounts.set(b, (baseCounts.get(b) || 0) + 1);
-        if (!gd.isGolden(piece.id)) copies.set(b, (copies.get(b) || 0) + 1);
-      }
-      const protectedSustainUid = bestZeroTouchSustainPiece(m, ps)?.uid ?? null;
-      for (const piece of ps.hand) {
-        if (!piece || piece.kind !== 'chess' || gd.isGolden(piece.id)) continue;
-        const base = gd.baseIdOf(piece.id);
-        if ((gd.tierOf(piece.id) || 0) > p.maxTier || (copies.get(base) || 0) >= 2) continue;
-        if (planProtected(m, ps, piece) || piece.uid === protectedSustainUid) continue;
-        const uniqueBase = (baseCounts.get(base) || 0) <= 1;
-        const dropsActiveEngine = uniqueBase && (gd.chess(piece.id)?.bonds || []).some((b) => {
-          if (!ENGINE_BONDS.includes(b) || !ps.bonds?.[b]?.active) return false;
-          const th = gd.bond(b)?.thresholds?.[0] ?? 1;
-          return (ps.bonds[b].count ?? 0) <= th;
-        });
-        if (dropsActiveEngine) continue;
-        if (tryAction(() => ps.sell(piece.uid))) {
-          baseCounts.set(base, Math.max(0, (baseCounts.get(base) || 1) - 1));
-        }
-      }
-      ownEnd(own);
-      return r;
+      protectPrtsBenchDiy(m, ps);
+      const path = arrangePath(m, ps);
+      if (note) note.path = path;
+      if (opts.final) emitArrangeTrace(m, ps, path);
+      let steps;
+      if (path === 'boss') steps = prtsHiddenCoreArrangeSteps(m, ps, opts);
+      else if (path === 'default') steps = prtsDefaultArrangeSteps(m, ps, opts);
+      else steps = prtsNormalSustainArrangeSteps(m, ps, opts);
+      const job = yield* ownSteps(opts.final ? 'arrangeSteps:final' : 'arrangeSteps', ctx, path, steps);
+      return keepArrangeJob(note, ps, job);
+    },
+    resolveTemp(ctx) {
+      const { match: m, player: ps } = ctx;
+      return ownHook('resolveTemp', ctx, 'temp', () => {
+        protectInvestorMembers(m, ps);
+        protectPrtsBenchDiy(m, ps);
+        prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
+      });
+    },
+    freeHandSlot(ctx) {
+      const { match: m, player: ps } = ctx;
+      return ownHook('freeHandSlot', ctx, 'hand', () => {
+        prtsFreeHandSlot(m, ps, { isProtected: prtsKeeps });
+      });
+    },
+    finishLayout(ctx) {
+      const { match: m, player: ps } = ctx;
+      ownHook('finishLayout', ctx, 'finish', () => {
+        prtsFinishLayout(m, ps);
+        // the seen list: what the seat owns as its prep ends (botPrtsPrepEnd.js keepFresh reads it next prep)
+        prtsState(ps).seen = ps.allChess().map((p) => p.uid);
+      });
+      const trace = prtsTraceOf(m);
+      if (trace) traceBattleBoard(trace, m, ps);
     },
   },
 });
 
 export const PRTS_TACTICS = Object.freeze([
-  PRTS_TRACE,
   PRTS_DIY,
   PRTS_DIY_T6,
   PRTS_DRAFT,
-  PRTS_ENGINE,
-  PRTS_SELL_SINGLES,
+  PRTS_ECONOMY,
   PRTS_ITEMS,
   PRTS_PLACEMENT,
 ]);
 
+/**
+ * The `prts` strategy: a sealed profile (no legacy underneath, PRTS_MAX_REFRESHES paid refreshes in the main pass),
+ * one PRTS owner per decision point.
+ */
 export const PRTS_BOT = defineProfile({
   id: 'prts',
+  base: 'none',
+  maxRefreshes: PRTS_MAX_REFRESHES,
   tactics: [
-    PRTS_TRACE,
     PRTS_DRAFT,
     PRTS_DIY_T6,
-    PRTS_ENGINE,
-    { tactic: PRTS_SELL_SINGLES, params: { fromRound: 9, maxTier: 2 } },
-    { tactic: PLAN_ITEMS, params: { set: 'both', fromRound: 5, reserve: 9 } },
+    PRTS_ECONOMY,
     PRTS_ITEMS,
     PRTS_PLACEMENT,
   ],

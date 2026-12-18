@@ -3,15 +3,16 @@
 // public-state co-op deconfliction, and dynamic Shop L6 leveling.
 // Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only, JSON state on ps.botStrategyState.
 
-import {
-  bondPlan,
-  bountyKillChance,
-} from './bot.js';
 import { planOf } from './aiPlan.js';
 import { engineOpportunity } from './botPrtsEngine.js';
+import { prtsBountyKillChance } from './botPrtsOdds.js';
 import {
+  CUSTOM_KEEP_TIER,
+  designatedPrtsRole,
   effectivePrtsRole,
   HYPER_BAND_ORDER,
+  INVESTOR_BOND,
+  isAssemblingInvestor,
   isInfiniteViableSeed,
   levelTargetsOf,
   prtsLevelUpAllowed,
@@ -211,6 +212,14 @@ export function tryAction(fn) {
 
 export function gdOf(m, ps) {
   return ps?.gd || m.gd;
+}
+
+/**
+ * True for a seat the AI plays: a bot, a human who handed the seat to the AI (AI 托管, `autoplay`) or a human who left
+ * (PlayerState `botControlled`).
+ */
+export function isAiSeat(p) {
+  return !!p && !!(p.isBot || p.autoplay || p.left);
 }
 
 export function prtsState(ps) {
@@ -528,13 +537,15 @@ function describeCardForTrace(gd, card) {
 /**
  * PRTS SP_DRAFT & Pointing Stick card picker: prioritizes Damazti Isomorph, Projection/Mimicry/Pager,
  * focus bond layer boosts, safe co-op bounties (preserving Unite perfects), and expected-value solo bounties.
+ * The focus and second bond are the seat's own round plan (buildPrtsRoundPlan, built by the prep preamble); before
+ * the seat's first prep there is none and the cards are scored without one. Never returns undefined: with no
+ * available card it answers index 0, which the draft refuses like any card it does not offer.
  */
 export function pickPrtsCard(m, ps, cards, available) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
-  const plan = bondPlan(m, ps);
-  const focus = st.focus || plan.focus;
-  const second = st.second || plan.second;
+  const focus = st.focus || null;
+  const second = st.second || null;
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
   const ownEffect = bandEffectId(gd, ps.bandId);
   const role = prtsRoleOf(m, ps);
@@ -612,7 +623,7 @@ export function pickPrtsCard(m, ps, cards, available) {
       }
       if (card.team) s += 6;
     } else if (card.kind === 'bounty') {
-      const p = bountyKillChance(m, ps, card);
+      const p = prtsBountyKillChance(m, ps, card);
       const enemy = gd.enemy(card.enemyKey);
       const hp = (Number(enemy?.stats?.maxHp) || 1000) * Math.max(1, Number(card.count) || 1);
       if (!m.isSolo) {
@@ -652,7 +663,7 @@ export function pickPrtsCard(m, ps, cards, available) {
     });
   }
 
-  return best;
+  return best ?? 0;
 }
 
 function collectSeatDiyBonds(gd, ps) {
@@ -720,6 +731,8 @@ export function evaluateTeammateStance(m, gd, mate) {
  * - 'support': Touch (band_amedic) if ever drafted (or departed takeover).
  * - 'hyper': primary scaling/engine batteries pushing Hidden Core layers and R15 boss nuke (yields to healthy human carries).
  * - 'anchor': tempo-first scaling seats catching Unite leaks while preserving clean late-game power.
+ * Seats the AI plays (bots, humans handed to the AI, departed seats) take roles by the same rule, from the team as it
+ * stands this round; only seats a human plays count as humans.
  */
 export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
   if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
@@ -729,8 +742,8 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
 
   const alive = (typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []))
     .filter((p) => p && p.alive !== false);
-  const humans = alive.filter((p) => !p.isBot);
-  const nonMedicBots = alive.filter((p) => p.isBot && bandEffectId(gd, p.bandId) !== TEAM_MEDIC_BAND);
+  const humans = alive.filter((p) => !isAiSeat(p));
+  const nonMedicBots = alive.filter((p) => isAiSeat(p) && bandEffectId(gd, p.bandId) !== TEAM_MEDIC_BAND);
 
   let healthyHumanHypers = 0;
   let strugglingHumans = 0;
@@ -764,19 +777,16 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
 }
 
 /**
- * Mirror bondPlan, role stance & engine opportunity into ps.botStrategyState.prts WITHOUT touching ps._botSelf,
- * so legacy's selfPlan and PLAN_ITEMS items.buy remain intact.
+ * Syncs the seat's role stance and engine opportunity into ps.botStrategyState.prts without touching ps._botSelf.
+ * The focus and second bond are the seat's own (buildPrtsRoundPlan); this only drops one the match has switched off.
+ * Works on every seat the PRTS profile plays, a human seat handed to the AI included.
  */
 export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {}) {
-  if (!ps?.isBot || ps.autoplay) return null;
+  if (!ps) return null;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
-  const plan = bondPlan(m, ps);
-  const rawFocus = plan?.focus ?? ps._botFocusId ?? null;
-  const prevFocus = st.focus && !isBondBlocked(m, gd, st.focus) ? st.focus : null;
-  st.focus = rawFocus && !isBondBlocked(m, gd, rawFocus) ? rawFocus : prevFocus;
-  const rawSecond = plan?.second ?? null;
-  st.second = rawSecond && !isBondBlocked(m, gd, rawSecond) ? rawSecond : null;
+  if (st.focus && isBondBlocked(m, gd, st.focus)) st.focus = null;
+  if (st.second && isBondBlocked(m, gd, st.second)) st.second = null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.role = prtsRoleOf(m, ps, { stance });
   // the planner's shadow syncs with the effective role as its stance: the designated role (designatedPrtsRole, which
@@ -788,11 +798,16 @@ export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {})
 }
 
 /**
- * Compute and write PRTS's round focus/second/keep plan into ps.botStrategyState.prts and ps._botSelf
- * WITHOUT polluting plan.buy or plan.items.buy (prevents legacy's premature freeze stalls).
+ * The seat's own round plan: its focus and second bond (ps.botStrategyState.prts `focus` / `second`, which every
+ * PRTS decision reads) and the plan the protection channel reads (ps._botSelf: the focus and second bonds, the keep
+ * list and `keepCustomTier`, so planProtected keeps the custom tier 6 operators, owned yet or not). Built once per
+ * prep by the prep preamble (botPrtsEconomy.js prtsPrepPreamble), from the seat as it stands, so a seat handed to the
+ * AI mid-match gets one on its first prep. The designated hyper seat assembling Investor plays Investor as its second
+ * bond (the assembly of botPrtsRoles.js isAssemblingInvestor). Never writes legacy's focus memory (`_botFocus`,
+ * `_botFocusId`).
  */
 export function buildPrtsRoundPlan(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return null;
+  if (!ps) return null;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const owned = ownedBandSummary(m, ps);
@@ -861,12 +876,14 @@ export function buildPrtsRoundPlan(m, ps) {
       second = id;
     }
   }
+  if (focus !== INVESTOR_BOND && isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) {
+    second = INVESTOR_BOND;
+  }
 
   st.focus = focus;
   st.second = second;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
-  ps._botFocusId = focus;
 
   const bonds = [];
   if (focus) bonds.push(Object.freeze({ id: focus, priority: 5 }));
@@ -904,6 +921,7 @@ export function buildPrtsRoundPlan(m, ps) {
       plan: Object.freeze({
         ...(bonds.length ? { bonds: Object.freeze(bonds.slice(0, 8)) } : {}),
         ...(keep.length ? { keep } : {}),
+        keepCustomTier: CUSTOM_KEEP_TIER,
       }),
     };
   }

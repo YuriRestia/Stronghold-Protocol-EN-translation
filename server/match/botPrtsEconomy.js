@@ -22,6 +22,7 @@ import {
   bandEffectId,
   buildPrtsRoundPlan,
   collectPublicTeammateClaims,
+  emitPrtsTrace,
   fundsReserveOf,
   gdOf,
   hasDuckLordLobby,
@@ -30,24 +31,29 @@ import {
   isHealerRec,
   isTeamSustainRec,
   ownedBandSummary,
+  prtsLevelUp,
   prtsState,
+  syncPrtsState,
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
 import {
   buyBestPrtsShopItem,
   buyNeededCoopHealer,
+  buyPriorityMorphOrProjection,
   canUseItemPiece,
   sustainNeedOf,
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
+  buyEngineBridgeUnit,
   buyMissingInvestorMember,
   canHoldEngineBridges,
   ENGINE_BONDS,
   hasPrepFinPrinter,
   hasPrepStartPrinter,
   isCoinItemId,
+  isHotInfinitePaidRoll,
   isMultiplierGarrisonKey,
   isMultiplierUnit,
   naturalInfiniteSteps,
@@ -55,6 +61,15 @@ import {
   shouldRunNaturalInfinite,
   topUncappedActiveBond,
 } from './botPrtsEngine.js';
+import { foresightHasCycleHit, foresightSmartLevelSix, foresightSnipeSteps } from './botPrtsForesight.js';
+import {
+  pagerKeepUids,
+  pagerOfferPick,
+  prtsBuyMissingKjerag,
+  prtsPagerFreeze,
+  prtsPagerRefresh,
+  prtsUsePager,
+} from './botPrtsPager.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -1200,10 +1215,14 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
   let worstScore = Infinity;
   const candidates = handOnly ? ps.hand : [...(ps.temp || []), ...ps.hand];
   const investorKeep = investorKeepUids(m, ps);
+  const pagerKeep = pagerKeepUids(m, ps);
 
   for (const piece of candidates) {
     if (!piece || piece.kind !== 'chess') continue;
-    if (chosenSet?.has(piece.uid) || investorKeep.has(piece.uid)) continue;
+    if (chosenSet?.has(piece.uid) || investorKeep.has(piece.uid) || pagerKeep.has(piece.uid)) continue;
+    // (PRTS split) the pieces this prep protects (planProtected: the round plan's keeps and the protected uids) are
+    // never the weakest piece sold for room
+    if (planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
     if (gd.isGolden(piece.id)) continue;
     if (keepFresh && piece.boughtRound === m.round) continue;
@@ -1249,16 +1268,17 @@ function activeBoardAndDeckDrop(gd, ps, piece) {
 }
 
 /**
- * Native PRTS bench retention & junk selling replacing legacy's sellJunk + SELL_SINGLES:
+ * Native PRTS bench retention & junk selling (the sellJunk owner, prtsSellBench, and the planner's branches):
  * preserves chosen board units, item holders (incl. Beacon gifts), Golden Elites, every custom tier 6 operator,
  * band_jesica Kjerag anchors, 0-Touch sustain bases, healthy engine bridges, live pairs, and
- * active BOARD_AND_DECK bond contributors while trimming excess bench/single clutter cleanly.
+ * active BOARD_AND_DECK bond contributors while trimming excess bench/single clutter cleanly. A benched tier 1 elite
+ * the full lineup no longer fields is sold (isReplacedLowElite) unless locked or protected.
  */
 export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, singleFromRound = 9 } = {}) {
-  if (!ps?.isBot || ps.autoplay) return;
+  if (!ps) return;
   const gd = gdOf(m, ps);
   const ctx = buildContext(m, ps);
-  const { bench } = prtsChooseLineup(m, ps, ctx, { fast: true });
+  const { set, bench } = prtsChooseLineup(m, ps, ctx, { fast: true });
   const plan = planOf(m, ps);
   const ownEffect = bandEffectId(gd, ps.bandId);
 
@@ -1360,6 +1380,10 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
       continue;
     }
     if (lockedUids.has(p.uid) || planProtected(m, ps, p)) continue;
+    if (isReplacedLowElite(m, ps, gd, p, set)) {
+      tryAction(() => ps.sell(p.uid));
+      continue;
+    }
 
     const isProtected = Boolean(c.isGolden || (p.items || []).length > 0);
     const copies = c.isGolden ? 0 : (ctx.copies.get(base) || 0);
@@ -1434,7 +1458,7 @@ export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = 
  * protects its members. A no-op for every other seat. Returns how many members it bought.
  */
 export function buyInvestorMembersFirst(m, ps, { reserve = 0 } = {}) {
-  if (!ps?.isBot || ps.autoplay || !ps.shop?.slots) return 0;
+  if (!ps?.shop?.slots) return 0;
   let bought = 0;
   // each purchase adds a member base the seat did not own, so the shop's slot count bounds the loop
   for (let guard = 0; guard < ps.shop.slots.length; guard++) {
@@ -1494,7 +1518,7 @@ const LEGACY_SPEND_DOWN_REFRESHES = 4;
  * refresh and after the last. Returns false (nothing done) for every other seat, which keeps its own spend-down.
  */
 export function prtsInvestorSpendDown(m, ps) {
-  if (!ps?.isBot || ps.autoplay || !isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) return false;
+  if (!ps || !isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) return false;
   const gd = gdOf(m, ps);
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return false;
   const reserve = fundsReserveOf(m, ps);
@@ -1512,6 +1536,12 @@ export function prtsInvestorSpendDown(m, ps) {
   return true;
 }
 
+/**
+ * The takeOffers owner for every seat and round: takes the merge reward / special offers by PRTS's own scores
+ * (prtsBuyScore and the NNUE board delta for chess, effect classes for items), a missing Investor member first on the
+ * assembling hyper seat and a missing Kjerag member on the assembling Jessica seat; a full hand makes room first
+ * (makePrtsHandRoom), and a morph that is sold on arrival is sold at once.
+ */
 export function prtsTakeOffers(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -1570,9 +1600,12 @@ export function prtsTakeOffers(m, ps) {
       }
     });
 
-    // the hyper seat assembling Investor takes a member it does not own yet over the scored pick
+    // the hyper seat assembling Investor takes a member it does not own yet over the scored pick, and so does the
+    // solo Jessica seat assembling Kjerag (botPrtsPager.js pagerOfferPick)
     const investorPick = investorOfferPick(m, ps, offer);
+    const pagerPick = pagerOfferPick(m, ps, offer);
     if (investorPick >= 0) best = investorPick;
+    else if (pagerPick >= 0) best = pagerPick;
 
     if (best < 0) break;
     if (freeSlot(ps.hand) < 0) makePrtsHandRoom(m, ps, ctx);
@@ -1609,8 +1642,12 @@ function isReplacedLowElite(m, ps, gd, piece, set) {
   return !countsHand;
 }
 
+/**
+ * The older native bench sale, not wired (the sellJunk owner is prtsSellBench); package 4 removes it once nothing
+ * reads it.
+ */
 export function prtsSellJunk(m, ps) {
-  if (!ps.isBot || ps.autoplay) return;
+  if (!ps) return;
   buildPrtsRoundPlan(m, ps);
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
   prtsTakeOffers(m, ps);
@@ -1906,12 +1943,24 @@ export function findCycleCandidate(m, ps, ctx) {
 }
 
 /**
- * Native PRTS buy/cycle/refresh loop (replaces legacy buyLoopSteps completely).
+ * True when the hand is full and PRTS may sell none of its hand pieces to make room: every hand slot holds an item, a
+ * piece she locks (isSaleLocked) or one this prep protects (planProtected). A shop refresh then shows cards she cannot
+ * buy, so the refresh loops spend nothing on paid refreshes.
  */
-export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 } = {}) {
-  if (!ps.isBot || ps.autoplay) return;
+export function prtsHandStuck(m, ps) {
+  if (freeSlot(ps.hand) >= 0) return false;
+  return !ps.hand.some((p) => p && p.kind === 'chess' && !isSaleLocked(m, ps, p) && !planProtected(m, ps, p));
+}
+
+/**
+ * Native PRTS buy/cycle/refresh loop: the fill pass (`fillOnly`) and the buy loop inside the main pass
+ * (prtsMainBuySteps), and the planner's alternative branches. The round plan comes from the prep preamble; the loop
+ * runs the natural infinite itself only with `infinite` (the planner's branches), the main pass owns it otherwise.
+ * No paid refresh while the hand is stuck (prtsHandStuck).
+ */
+export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, infinite = true } = {}) {
+  if (!ps) return;
   const gd = gdOf(m, ps);
-  buildPrtsRoundPlan(m, ps);
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
   prtsTakeOffers(m, ps);
 
@@ -1930,7 +1979,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
     // the funds or refreshes it away (fill pass included).
     if (buyInvestorMembersFirst(m, ps, { reserve })) memo = null;
 
-    if (!fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
+    if (infinite && !fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
       infinitePasses++;
       const isHyper = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }) === 'hyper';
       yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
@@ -2192,7 +2241,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
       continue;
     }
 
-    if (canPaidRefresh && (!ps.shop.frozen || paidRefreshes === 0)) {
+    if (canPaidRefresh && (!ps.shop.frozen || paidRefreshes === 0) && !prtsHandStuck(m, ps)) {
       if (!tryAction(() => ps.refresh())) return;
       paidRefreshes++;
       continue;
@@ -2202,8 +2251,14 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
   }
 }
 
+/**
+ * The spendDown owner outside the Hidden Core: the funds this prep would lose go on priority items, cycles, merges,
+ * custom operators and focus members, then on refreshes (at most 10 passes), never past a frozen shop or one that shows
+ * something wanted, and none while the hand is stuck (prtsHandStuck). A missing Investor or Kjerag member is bought
+ * first. A band that keeps its funds spends nothing.
+ */
 export function prtsSpendDown(m, ps) {
-  if (!ps.isBot || ps.autoplay) return;
+  if (!ps) return;
   const gd = gdOf(m, ps);
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return;
   const cachedModel = fieldModel(m, ps);
@@ -2212,8 +2267,9 @@ export function prtsSpendDown(m, ps) {
   for (let guard = 0; guard < 10; guard++) {
     prtsTakeOffers(m, ps);
     useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
-    // a missing Investor member is bought before the purchases and the refresh below
+    // a missing Investor or Kjerag member is bought before the purchases and the refresh below
     buyInvestorMembersFirst(m, ps, { reserve });
+    prtsBuyMissingKjerag(m, ps, { reserve, isProtected: planProtected, takeOffers: prtsTakeOffers });
     const ctx = buildContext(m, ps, cachedModel);
 
     if (buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps), allowLooseCombatGear: true })) continue;
@@ -2243,17 +2299,32 @@ export function prtsSpendDown(m, ps) {
     if (ps.shop.frozen || holdsWanted) return;
 
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (cost > 0 && prtsHandStuck(m, ps)) return;
     if (ps.funds < cost || !tryAction(() => ps.refresh())) return;
   }
 }
 
+/**
+ * The maybeFreeze owner: freezes the shop (free) when it shows something the seat wants but cannot pay now: a copy that
+ * completes a merge, a custom operator whose elite it lacks, a missing focus member, a bond-giving item, a missing
+ * Investor member on the assembling hyper seat (investorShopPick at any price), or a missing Kjerag member on the
+ * assembling Jessica seat (prtsPagerFreeze).
+ */
 export function prtsMaybeFreeze(m, ps) {
-  if (!ps.isBot || ps.autoplay || ps.shop.frozen) return;
+  if (!ps || ps.shop.frozen) return;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
   const focusOwned = ownedBandSummary(m, ps);
   const focusNeed = !!focus && (focusOwned.counts.get(focus) || 0) < topBondThreshold(gd, focus);
+
+  // the Investor member the assembling hyper seat would buy at any price, frozen when it cannot pay it
+  const investorIdx = investorShopPick(m, ps, { reserve: -Infinity });
+  if (investorIdx >= 0 && ps.priceOf(ps.shop.slots[investorIdx]) > ps.funds - fundsReserveOf(m, ps)) {
+    tryAction(() => ps.freeze());
+    return;
+  }
+  if (prtsPagerFreeze(m, ps)) return;
 
   const shouldFreeze = ps.shop.slots.some((slot) => {
     if (!slot || slot.sold) return false;
@@ -2281,7 +2352,7 @@ export function prtsMaybeFreeze(m, ps) {
  *   zero-cost/profit cycles and >= 4 layers/gold trades with safe sell-back.
  */
 export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } = {}) {
-  if (!ps?.isBot || ps.autoplay) return false;
+  if (!ps) return false;
   // a missing Investor member is bought before this loop's purchases and refreshes spend the funds
   const assembled = buyInvestorMembersFirst(m, ps, { reserve: fundsReserveOf(m, ps) }) > 0;
   if (freeSlot(ps.hand) < 0) return assembled;
@@ -2488,7 +2559,7 @@ function ensureAdvisorUids(m, ps) {
 }
 
 function rankedCoopSustainPieces(m, ps) {
-  if (!ps?.isBot || ps.autoplay || m.isSolo || m.round < 3) return [];
+  if (!ps || m.isSolo || m.round < 3) return [];
   const gd = gdOf(m, ps);
   if (hasTeamMedic(m, gd)) return [];
   const st = prtsState(ps);
@@ -2577,7 +2648,7 @@ export function protectZeroTouchSustain(m, ps) {
  * is left untouched. Returns how many were newly protected.
  */
 export function protectInvestorMembers(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return 0;
+  if (!ps) return 0;
   const keep = investorKeepUids(m, ps);
   if (!keep.size) return 0;
   const uids = ensureAdvisorUids(m, ps);
@@ -2737,7 +2808,7 @@ function protectEngineBridgePieces(m, ps, { role = 'anchor', force = false } = {
  * the next call can record its uid. Returns how many were newly protected.
  */
 export function protectPrtsBenchDiy(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return 0;
+  if (!ps) return 0;
   keepCustomsInPlan(m, ps);
   const keep = customKeepUids(m, ps);
   if (!keep.size) return 0;
@@ -2761,4 +2832,212 @@ function keepCustomsInPlan(m, ps) {
   const plan = own?.plan || {};
   if (plan.keepCustomTier === CUSTOM_KEEP_TIER) return;
   ps._botSelf = { round: m.round, plan: Object.freeze({ ...plan, keepCustomTier: CUSTOM_KEEP_TIER }) };
+}
+
+// ---- the PRTS split's owner functions (botPrts.js PRTS_ECONOMY), shared by the live prep and the planner ----
+
+/**
+ * The prepPreamble owner, before the prep's first action: syncs the seat's role stance (syncPrtsState), builds its
+ * round plan once (buildPrtsRoundPlan: focus, second bond, the protection plan), protects this round's keepers (the
+ * hyper seat's Investor members, the custom tier 6 operators, the 0-Touch sustain pieces, the engine pieces), then uses
+ * a held Paging Module on the Jessica seat and cracks the immediate consumables. Everything is built from the seat as
+ * it stands, so a seat handed to the AI mid-match has its plan and protection before anything of it can be sold.
+ * Returns the seat's PRTS state.
+ * @param {{ stance?: string, foresight?: boolean }} [opts]
+ */
+export function prtsPrepPreamble(m, ps, { stance = 'auto', foresight = true } = {}) {
+  if (!ps) return null;
+  const st = syncPrtsState(m, ps, { stance, foresight });
+  buildPrtsRoundPlan(m, ps);
+  const role = effectivePrtsRole(m, ps, { stance, rawRole: st.role });
+  protectInvestorMembers(m, ps);
+  protectPrtsBenchDiy(m, ps);
+  protectZeroTouchSustain(m, ps);
+  protectPrtsEnginePieces(m, ps, { role, force: false });
+  prtsUsePager(m, ps, { takeOffers: prtsTakeOffers });
+  useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+  return st;
+}
+
+/**
+ * The sellJunk owner: the bench sale (prtsNativeSellJunk, the replaced tier 1 elite sale included) after this prep's
+ * protection is refreshed (custom tier 6 operators, Investor members).
+ * @param {{ role?: string }} [opts] the seat's effective role
+ */
+export function prtsSellBench(m, ps, { role = 'anchor' } = {}) {
+  protectInvestorMembers(m, ps);
+  protectPrtsBenchDiy(m, ps);
+  prtsNativeSellJunk(m, ps, { role });
+}
+
+/**
+ * The buyLoopSteps owner's fill pass: the hyper seat's missing Investor members first, the Jessica seat's missing
+ * Kjerag members and its hunt refreshes (botPrtsPager.js, at most its per-prep refresh count), then the native loop
+ * without paid refreshes, with the Investor check after each of its steps.
+ * @param {{ reserve?: number }} [opts]
+ */
+export function* prtsFillBuySteps(m, ps, { reserve = 0 } = {}) {
+  // the pass's hand-room sales ask planProtected: the custom tier 6 operators are under it from here
+  protectPrtsBenchDiy(m, ps);
+  if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
+  protectInvestorMembers(m, ps);
+  const pagerOpts = { reserve, isProtected: planProtected, takeOffers: prtsTakeOffers };
+  if (prtsBuyMissingKjerag(m, ps, pagerOpts)) yield;
+  // loop-cap: prtsPagerRefresh counts its refreshes in this prep's state and stops at its own per-prep cap
+  while (prtsPagerRefresh(m, ps)) {
+    yield;
+    prtsBuyMissingKjerag(m, ps, pagerOpts);
+  }
+  return yield* investorFirstSteps(m, ps, prtsBuyLoopSteps(m, ps, { fillOnly: true, maxRefreshes: 0 }), { reserve });
+}
+
+function traceInfiniteRun(m, ps, role, reserve, maxActions) {
+  if (!m?.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  emitPrtsTrace(m, ps, {
+    stage: 'INFINITE',
+    role,
+    targetBond: st.focus || null,
+    engineMode: st.engineMode || 'none',
+    econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
+    goal: `Natural Infinite (${role})`,
+    reason: `Engine hot (Inv ${ps.layers?.investShip || 0}, Visi ${ps.layers?.visiShip || 0}); running up to ${maxActions} cycle actions with ${reserve}g reserve.`,
+  });
+}
+
+function traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes) {
+  if (!m?.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  emitPrtsTrace(m, ps, {
+    stage: 'FORESIGHT',
+    role,
+    targetBond: st.focus || null,
+    econGate: `${ps.funds}g (res ${reserve}g)`,
+    goal: `Foresight snipe (depth ${maxDepth})`,
+    reason: `Scanning up to ${maxDepth} rolls for up to ${maxSnipes} high-priority unit/engine snipe(s).`,
+  });
+}
+
+function traceLevelSix(m, ps, role) {
+  emitPrtsTrace(m, ps, {
+    stage: 'FORESIGHT',
+    role,
+    targetBond: prtsState(ps).focus || null,
+    goal: 'Foresight Shop L6 push',
+    reason: `Upgraded to L${ps.shop?.level} because lookahead found high-value Tier-6/engine hits.`,
+  });
+}
+
+/**
+ * The role-budgeted foresight snipes after the buys [src: server/match/botPrts.js PRTS_ENGINE main pass before the
+ * split: depth 4 hyper / 3 anchor / 2 support, 2 snipes, 1 for support], when the funds clear the reserve by 4.
+ */
+function* foresightSnipePass(m, ps, { role, reserve }) {
+  if (ps.funds < reserve + 4) return;
+  const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
+  const maxSnipes = role === 'support' ? 1 : 2;
+  traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
+  yield* investorFirstSteps(m, ps, foresightSnipeSteps(m, ps, { reserve, role, maxDepth, maxSnipes }), { reserve });
+}
+
+/**
+ * The natural infinite run of the main pass, its one owner in a live prep (the buy loop runs it only in the planner's
+ * alternative branches): up to `maxActions` cycle actions, paid rolls checked by foresight when it is on.
+ */
+function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions }) {
+  if (!shouldRunNaturalInfinite(m, ps)) return;
+  const checkPaidRoll = useForesight
+    ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
+      fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+    })
+    : null;
+  traceInfiniteRun(m, ps, role, reserve, maxActions);
+  yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
+    maxActions,
+    reserve,
+    takeOffers: () => prtsTakeOffers(m, ps),
+    checkPaidRoll,
+  }), { reserve });
+}
+
+/**
+ * The buyLoopSteps owner's main pass when no planner tape replays (and the planner's `base` branch, the same function
+ * on a shadow seat): healer and engine-bridge buys, the Level 6 foresight push, the natural infinite (before and after
+ * the loop: its one owner), the Investor trades, morph / projection buys, the native buy loop (prtsBuyLoopSteps, paid
+ * refreshes up to `maxRefreshes`), Investor assembly, the hyper seat's spare level-up, the foresight snipes and the
+ * Final Assault's trades. The bounds are the former PRTS_ENGINE main pass's [src: server/match/botPrts.js before the
+ * split: guards 2 / 3, natural infinite 600 / 180 actions before the loop and 420 / 120 after it, hyper / other].
+ * Returns the buy loop's result.
+ * @param {{ role?: string, reserve?: number, useForesight?: boolean, maxRefreshes?: number }} [opts]
+ */
+export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useForesight = true, maxRefreshes = 24 } = {}) {
+  const gd = gdOf(m, ps);
+  useImmediateConsumables(m, ps);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyNeededCoopHealer(m, ps, { reserve })) break;
+    yield;
+  }
+  protectZeroTouchSustain(m, ps);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+    yield;
+  }
+  protectPrtsEnginePieces(m, ps, { role, force: false });
+  protectPrtsBenchDiy(m, ps);
+  if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+    traceLevelSix(m, ps, role);
+    yield;
+  }
+  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 600 : 180 });
+  if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
+  for (let guard = 0; guard < 3; guard++) {
+    if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
+    yield;
+  }
+  const loop = prtsBuyLoopSteps(m, ps, { fillOnly: false, maxRefreshes, infinite: false });
+  const res = yield* investorFirstSteps(m, ps, loop, { reserve });
+  if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
+  protectInvestorMembers(m, ps);
+  if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
+    prtsLevelUp(m, ps, { role, spare: true });
+  }
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyNeededCoopHealer(m, ps, { reserve })) break;
+    yield;
+  }
+  protectZeroTouchSustain(m, ps);
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+    yield;
+  }
+  protectPrtsEnginePieces(m, ps, { role, force: false });
+  protectPrtsBenchDiy(m, ps);
+  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 420 : 120 });
+  if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+    traceLevelSix(m, ps, role);
+    yield;
+  }
+  for (let guard = 0; guard < 2; guard++) {
+    if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: true })) break;
+    yield;
+  }
+  if (useForesight) yield* foresightSnipePass(m, ps, { role, reserve });
+  if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
+    if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
+  }
+  return res;
+}
+
+/**
+ * After a planner tape is replayed in the main pass: the offers it left, the Investor check, this prep's protection
+ * and the foresight snipes [src: server/match/botPrts.js PRTS_ENGINE tape branch before the split].
+ * @param {{ role?: string, reserve?: number, useForesight?: boolean }} [opts]
+ */
+export function* prtsAfterTapeSteps(m, ps, { role = 'anchor', reserve = 0, useForesight = true } = {}) {
+  prtsTakeOffers(m, ps);
+  buyInvestorMembersFirst(m, ps, { reserve });
+  protectZeroTouchSustain(m, ps);
+  protectPrtsEnginePieces(m, ps, { role, force: false });
+  protectPrtsBenchDiy(m, ps);
+  if (useForesight) yield* foresightSnipePass(m, ps, { role, reserve });
 }

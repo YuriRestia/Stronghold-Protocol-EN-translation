@@ -128,6 +128,22 @@ bots play `SP_BOT_STRATEGY` as before. Per-seat overrides still win. The servers
 ID, or `external`, prevents startup. Programmatic matches pass `opts.hostBotStrategy`, used only with
 `botExecution: 'host'`.
 
+### The `prts` strategy: a sealed profile (fork)
+
+`prts` (`server/match/botPrts.js`) is a tactic profile (`server/match/botTactics.js`) defined with `base: 'none'`: no
+legacy code runs under it. Every decision point (the registry hooks, the prep preamble, the prep actions of
+`server/match/botPrep.js` `createPrepSteps`, the temp row and the free hand slot at the prep end) has exactly one PRTS
+owner, and no PRTS tactic hands a point on to legacy. The profile sets no legacy tunable; its main buy pass has its own
+cap of 24 paid refreshes. A point no owner took would reach a no-op that only counts the miss
+(`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
+`bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
+the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code
+(`crew-docs/PRTS-split-design.md` is the plan). Her focus and second bond come from her own round plan, built once per
+prep, never from legacy's `bondPlan`. A human seat handed to the AI (AI 托管) or left behind in a `prts` room is played by
+PRTS like a bot seat: the prep preamble builds her plan and protection from the seat as it stands before anything is
+sold, and an item a human owns is never destroyed to make room. The other profiles (`legacy-layered`, `evobot`,
+`rlbot`, …) keep legacy underneath and are unchanged.
+
 An override belongs to the seat number, not to who sits there: an AI teammate and a human under AI takeover on that
 seat both play it, as both play `SP_BOT_STRATEGY` on a seat without one. Every hook of a seat (band and card
 picks, private bounty choices, both prep stages, plugin offers and the bounty estimate shown to an advisor) comes

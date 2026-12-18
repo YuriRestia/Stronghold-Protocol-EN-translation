@@ -344,11 +344,12 @@ export function isCustomKeepId(gd, id) {
  * protectPrtsBenchDiy puts them under planProtected for the legacy sale routines (the plan's keepCustomTier covers
  * one bought in the same step as a sale), and the PRTS routines that sell without asking planProtected read this set.
  * Only the bench sale of the match's last round sells an unfielded one (botPrtsItems.js prtsBossItemHunt). The
- * routines that buy to sell again never buy one (isCustomKeepId). Empty for a human seat (AI 托管 included).
+ * routines that buy to sell again never buy one (isCustomKeepId). Every seat the PRTS profile plays counts, a human
+ * seat handed to the AI (AI 托管) included.
  */
 export function customKeepUids(m, ps) {
   const keep = new Set();
-  if (!ps?.isBot || ps.autoplay) return keep;
+  if (!ps) return keep;
   const gd = gdFor(m, ps);
   for (const p of ps.allChess()) {
     if (p?.kind !== 'chess') continue;

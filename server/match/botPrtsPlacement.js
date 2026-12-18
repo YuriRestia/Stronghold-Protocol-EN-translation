@@ -6,11 +6,9 @@
 import {
   acquireLayers,
   airflowAtkMul,
-  coopAltLineups,
   createRehearsalSteps,
   devourFeedSteps,
   effDps,
-  faDamageLineups,
   fieldModel,
   LAYOUT_PARAMS,
   LayoutPlan,
@@ -444,7 +442,7 @@ function buildLisaBottomRightPlan(m, ps, chosen) {
  * is the board's highest-value <On Gain> unit without breaking blockers, healers, or anti-air coverage.
  */
 export function optimizeLisaGainTrigger(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return false;
+  if (!ps) return false;
   const gd = gdOf(m, ps);
   if (m.round >= gd.bossRound) return false;
   const effect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
@@ -504,10 +502,11 @@ function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
 }
 
 /**
- * Native PRTS arrangement step generator (replaces legacy arrangeSteps completely):
- * selects squad with prtsChooseLineup, withdraws bench pieces safely, builds up to 8 high-contrast
- * candidates (matching host-browser botRehearsal/botTaskLayouts budgets), and invokes
- * createRehearsalSteps / applyPlanSteps cleanly for host delegation parity.
+ * PRTS's default arrangement step generator, the arrangeSteps owner's path for every board the boss, sustain and hyper
+ * paths do not take (rounds 1 to 3, solo, Touch games and the rest): selects the squad with prtsChooseLineup,
+ * withdraws bench pieces safely, builds up to 8 high-contrast candidates (matching host-browser
+ * botRehearsal/botTaskLayouts budgets), and invokes createRehearsalSteps / applyPlanSteps cleanly for host delegation
+ * parity. It offers no alternative lineups and does not avoid infection tiles (the sustain path does).
  */
 export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
   const gd = gdOf(m, ps);
@@ -721,6 +720,9 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
   }
   return null;
 }
+
+/** The arrangeSteps owner's default path (design name of prtsArrangeSteps). */
+export const prtsDefaultArrangeSteps = prtsArrangeSteps;
 
 function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
   const gd = gdOf(m, ps);
@@ -1168,39 +1170,8 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }
     }
 
-    if (m.round === gd.bossRound) {
-      const faAlts = faDamageLineups(m, ps, chosen);
-      for (const alt of faAlts) {
-        const altLineup = new Set(alt.set.map((p) => p.uid));
-        const altFirst = yield* planLayoutSteps(m, ps, alt.set, bodyParams);
-        if (altFirst) {
-          altFirst.lineup = altLineup;
-          altFirst.swaps = alt.swaps;
-          addPlan(altFirst);
-          const altChain = leaderChainPlan(m, ps, alt.set, altFirst);
-          if (altChain) {
-            altChain.lineup = altLineup;
-            altChain.swaps = alt.swaps;
-            addPlan(altChain);
-          }
-        }
-        if (isGunBossRound(m)) {
-          const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams, { edgeMode: 'far' });
-          if (altDecoy) {
-            altDecoy.lineup = altLineup;
-            altDecoy.swaps = alt.swaps;
-            addPlan(altDecoy);
-          }
-        }
-        for (const q of alt.ins || []) {
-          if (!known.has(q.uid)) {
-            known.add(q.uid);
-            rehChosen.push(q);
-          }
-        }
-      }
-    }
-
+    // (PRTS split) legacy's Final Assault damage lineups (bot.js faDamageLineups, legacy chooseLineup judgment) are no
+    // longer asked: the boss rounds' alternative lineups are PRTS's own (buildHiddenCoreDpsLineups below)
     const gunModel = fieldModel(m, ps, true);
     const chosenSustainCount = chosen.filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
     const bossSustainWant = isGunBossRound(m) && m.round === gd.bossRound ? 2 : 1;
@@ -1453,7 +1424,7 @@ function findPriorityBoardTarget(gd, boardPieces, baseOrder) {
  * Saria (5_11) directly behind the highest-value Prep-End printer on an active Hyper seat.
  */
 export function applyHyperMultiplierRig(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return 0;
+  if (!ps) return 0;
   const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
   if (!isHyperFarmingActive(m, ps, effRole)) return 0;
 
@@ -1508,7 +1479,7 @@ export function applyHyperMultiplierRig(m, ps) {
  * on the board moves and no piece the lineup chose is displaced. Returns how many members were deployed.
  */
 export function deployBenchedInvestorMembers(m, ps) {
-  if (!ps?.isBot || ps.autoplay) return 0;
+  if (!ps) return 0;
   const free = ps.deployCap - ps.deployCount;
   if (free <= 0) return 0;
   const keep = investorKeepUids(m, ps);
@@ -1533,8 +1504,12 @@ export function deployBenchedInvestorMembers(m, ps) {
   return placed;
 }
 
+/**
+ * The finishLayout owner's tweaks after the rehearsed layout: the Hidden Core's boss item hunt, else the benched
+ * Investor members, the hyper multiplier rig and the Lisa trigger.
+ */
 export function prtsFinishLayout(m, ps) {
-  if (!ps.isBot || ps.autoplay) return;
+  if (!ps) return;
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
     prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
@@ -1971,11 +1946,8 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
           addAlt(alt, yield* prtsPlanLayoutSteps(m, ps, combatSet, LAYOUT_PARAMS, safeOpts));
         }
       }
-      const coopAlts = coopAltLineups(m, ps, chosen).slice(0, 2);
-      for (const alt of coopAlts) {
-        const altPl = yield* prtsPlanLayoutSteps(m, ps, alt.set, LAYOUT_PARAMS, safeOpts);
-        addAlt(alt, altPl);
-      }
+      // (PRTS split) legacy's co-op alternative lineups (bot.js coopAltLineups, legacy chooseLineup judgment) are no
+      // longer asked; package 3b adds PRTS's own bench swaps here
     }
 
     if (rehChosen.length > chosen.length) {

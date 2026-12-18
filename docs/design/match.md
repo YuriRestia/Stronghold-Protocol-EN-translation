@@ -179,6 +179,15 @@ including host delegation, cancellation and error cleanup. Definitions do not ho
 This is a development interface, not a new gameplay policy or a client code/plugin loading mechanism.
 See [the strategy guide](../BOT_STRATEGIES.md) for the contract, registration and testing steps.
 
+(fork) The `prts` strategy is a sealed tactic profile (`server/match/botTactics.js` `base: 'none'`,
+`server/match/botPrts.js`): it is not layered on legacy. Each decision point, the prep preamble, the temp row and the
+free hand slot included, has one PRTS owner and none falls through to `bot.js`; its focus bond is its own round plan.
+It plays every seat of the room it is asked to play, a human seat under AI 托管 included, building its plan and
+protection from that seat on the first prep and never destroying a human's item for room. From `bot.js` it still uses
+neutral helpers (field model, DPS maths, layout container and rehearsal) and a few layout candidate generators that
+later packages copy into its own code. See
+[the strategy guide](../BOT_STRATEGIES.md#the-prts-strategy-a-sealed-profile-fork).
+
 The optional `botbench --layers` audit wraps only benchmark match instances and records actual banked layers,
 source hooks, spending and round snapshots ([META §6](../META.md#6-testing--tools)). It never feeds decisions or
 counts rehearsal gains. The three §37.24 procurement/refresh trials were withdrawn; legacy policy is unchanged.

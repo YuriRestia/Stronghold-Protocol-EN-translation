@@ -206,9 +206,9 @@ function scoreForesightSlot(m, ps, gd, slot, {
  * Damazti Isomorph, Doctor's Projection, or golden item merges when affordable above `reserve`.
  */
 export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxDepth = 4, maxSnipes = 2 } = {}) {
-  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return;
+  if (!ps || freeSlot(ps.hand) < 0) return;
   const gd = gdOf(m, ps);
-  const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
+  const focus = prtsState(ps).focus ?? null;
   const depth = role === 'hyper'
     ? maxDepth
     : (role === 'support' ? Math.min(2, maxDepth) : Math.min(3, maxDepth));
@@ -297,7 +297,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
  * or Doctor's Projection/Damazti Isomorph sits immediately behind the next 1-2 L6 refreshes.
  */
 export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } = {}) {
-  if (!ps?.isBot || ps.autoplay) return false;
+  if (!ps) return false;
   const gd = gdOf(m, ps);
   if (ps.shop?.level !== 5 || ps.shop.level >= gd.maxShopLevel) return false;
   if (m.round < 8 || m.round >= gd.hiddenRound) return false;
@@ -311,7 +311,7 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
 
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;
 
-  const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
+  const focus = prtsState(ps).focus ?? null;
   const ownedCounts = ownedNonGoldenCounts(gd, ps);
   const peekDepth = (role === 'hyper' || upgradePrice <= 10) ? 2 : 1;
   if (role === 'support' && m.round < 10) return false;
@@ -363,7 +363,7 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
  * stack-cycle hit under `scoreCycleShopSlot`, preventing wasted paid refreshes on dry tails.
  */
 export function foresightHasCycleHit(m, ps, { maxDepth = 4, reserve = 0, profitOnly = false } = {}) {
-  if (!ps?.isBot || ps.autoplay) return false;
+  if (!ps) return false;
   const gd = gdOf(m, ps);
   const inv = ps.bonds?.investShip;
   const invMul = inv?.active ? (inv.tier >= 2 ? 3 : 2) : 1;
@@ -388,7 +388,7 @@ export function foresightHasCycleHit(m, ps, { maxDepth = 4, reserve = 0, profitO
  * or positive boss-armor DPS upgrade item, stopping wasteful 2g refreshes once dry.
  */
 export function foresightBestHiddenCoreTarget(m, ps, { maxDepth = 5, reserve = 0 } = {}) {
-  if (!ps?.isBot || ps.autoplay || freeSlot(ps.hand) < 0) return null;
+  if (!ps || freeSlot(ps.hand) < 0) return null;
   const gd = gdOf(m, ps);
   const shops = peekFutureShops(m, ps, maxDepth);
   if (!shops.length) return null;
