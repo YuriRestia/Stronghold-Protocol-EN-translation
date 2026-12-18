@@ -9,7 +9,14 @@ import {
 } from './bot.js';
 import { planOf } from './aiPlan.js';
 import { engineOpportunity } from './botPrtsEngine.js';
-import { effectivePrtsRole, isInfiniteViableSeed, rolePolicyOf } from './botPrtsRoles.js';
+import {
+  effectivePrtsRole,
+  HYPER_BAND_ORDER,
+  isInfiniteViableSeed,
+  rolePolicyOf,
+} from './botPrtsRoles.js';
+
+export { HYPER_BAND_ORDER };
 
 export const PRTS_DIY_BY_SEAT = Object.freeze([
   Object.freeze({
@@ -97,18 +104,6 @@ const TEAM_MEDIC_BAND = 'band_amedic';
 const TEAM_ANCHOR_BAND = 'band_sarkazb';
 const KJERAG_BOND = 'kjeragShip';
 const PAGER_BAND = 'band_jesica';
-
-export const HYPER_BAND_ORDER = Object.freeze([
-  'band_mlyss',
-  'band_justin',
-  'band_duyaoy',
-  'band_jesica',
-  'band_sciurus',
-  'band_lisa',
-  'band_cannot',
-  'band_damaztic',
-  'band_emperor',
-]);
 
 const HUMAN_HYPER_BANDS = new Set([
   ...HYPER_BAND_ORDER,
@@ -772,10 +767,14 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
  */
 export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {}) {
   if (!ps?.isBot || ps.autoplay) return null;
+  const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const plan = bondPlan(m, ps);
-  st.focus = plan?.focus ?? ps._botFocusId ?? null;
-  st.second = plan?.second ?? null;
+  const rawFocus = plan?.focus ?? ps._botFocusId ?? null;
+  const prevFocus = st.focus && !isBondBlocked(m, gd, st.focus) ? st.focus : null;
+  st.focus = rawFocus && !isBondBlocked(m, gd, rawFocus) ? rawFocus : prevFocus;
+  const rawSecond = plan?.second ?? null;
+  st.second = rawSecond && !isBondBlocked(m, gd, rawSecond) ? rawSecond : null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.role = prtsRoleOf(m, ps, { stance });
   st.foresight = foresight;
@@ -958,6 +957,13 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
       const reachAt5 = focus ? poolReachCount(m, gd, focus, focusOwned.bases, 5) : 0;
       const focusNeedsTier6 = !!focus
         && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
+      const t6Counts = new Map();
+      for (const p of ps.allChess()) {
+        if (p?.kind !== 'chess' || gd.isGolden(p.id) || (gd.tierOf(p.id) || 1) < 6) continue;
+        const b = gd.baseIdOf(p.id);
+        t6Counts.set(b, (t6Counts.get(b) || 0) + 1);
+      }
+      const hasT6Pair = [...t6Counts.values()].some((c) => c >= 2);
       const visiL = ps.layers?.visiShip || 0;
       const invL = ps.layers?.investShip || 0;
       const investActive = !!ps.bonds?.investShip?.active;
@@ -968,21 +974,29 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
           allowL6 = false;
         } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
           allowL6 = true;
-        } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 6 + reserve) {
+        } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
           allowL6 = true;
-        } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 20 && ps.funds >= price + 8 + reserve) {
+        } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
           allowL6 = true;
         }
-      } else if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {
+      }
+      if (!allowL6 && price <= 4 && ps.funds >= price + 3 + reserve && r >= 11) {
         allowL6 = true;
-      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 18
-        && eliteCount >= 3 && price <= 6 && ps.funds >= price + 8 + reserve) {
+      }
+      if (!allowL6 && hasT6Pair && r >= 11 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 16
+        && price <= 11 && ps.funds >= price + 2 + reserve) {
         allowL6 = true;
-      } else if (r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 20
-        && eliteCount >= 4 && ps.funds >= price + 12 + reserve) {
+      }
+      if (!allowL6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 16
+        && eliteCount >= 3 && price <= 10 && ps.funds >= price + 2 + reserve) {
         allowL6 = true;
-      } else if (focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 15
-        && price <= 7 && ps.funds >= price + 6 + reserve) {
+      }
+      if (!allowL6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 20
+        && eliteCount >= 4 && ps.funds >= price + 4 + reserve) {
+        allowL6 = true;
+      }
+      if (!allowL6 && focusNeedsTier6 && r >= 12 && r < gd.bossRound && ownedN >= 7 && ps.lp >= 14
+        && price <= 10 && ps.funds >= price + 2 + reserve) {
         allowL6 = true;
       }
       if (!allowL6) return;

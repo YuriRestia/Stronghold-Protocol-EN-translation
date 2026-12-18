@@ -250,7 +250,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
         if (refreshCost > maxPaid) continue;
         if (refreshCost + hit.price + reserve > ps.funds) continue;
         const net = hit.score - refreshCost * 2;
-        if (net < 86) continue;
+        if (net < 82) continue;
         if (!best || net > best.net || (net === best.net && shop.step < best.step)) {
           best = {
             step: shop.step,
@@ -312,7 +312,7 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   const focus = prtsState(ps).focus ?? ps._botFocusId ?? null;
   const ownedCounts = ownedNonGoldenCounts(gd, ps);
   const peekDepth = (role === 'hyper' || upgradePrice <= 10) ? 2 : 1;
-  if (role !== 'hyper' && m.round < 10) return false;
+  if (role === 'support' && m.round < 10) return false;
   const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 6
     && ps.funds >= upgradePrice + 8 + reserve;
 
@@ -334,9 +334,10 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
         const isHyperTier5Spike = allowTier5Spike && tier >= 5 && (isFocusOrCore || !!rec?.diyFor);
         const merges = !!ps.completesChessMerge?.(slot.id);
         const price = ps.priceOf(slot);
+        const isT6PairHit = merges && tier >= 6 && m.round >= 10 && upgradePrice <= 11;
         const isDiyT6LateSurplus = !!rec?.diyFor && tier >= 6 && m.round >= 13
           && ps.funds >= upgradePrice + refreshCost + price + 4 + reserve;
-        if (!isDiyT6LateSurplus && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
+        if (!isDiyT6LateSurplus && !isT6PairHit && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
         if (upgradePrice + refreshCost + price + reserve <= ps.funds) {
           hasJackpot = true;
           break;

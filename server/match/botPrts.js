@@ -593,7 +593,6 @@ export const PRTS_PLACEMENT = defineTactic({
         const isGunBossFinalAssault = opts.final
           && !m.wave
           && !m.isSolo
-          && !hasTeamMedic(m, gd)
           && m.round === gd.bossRound
           && m.botRehearsal > 0
           && m.bossId === 'boss_2'

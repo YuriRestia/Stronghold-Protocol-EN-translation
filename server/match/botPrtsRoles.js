@@ -13,6 +13,18 @@ export const DUSK_BASE = 'chess_char_5_12_a';
 export const ASTGENNE_BASE = 'chess_char_6_16_a';
 export const SWIRE_ALTER_BASE = 'chess_char_3_04_a';
 
+export const HYPER_BAND_ORDER = Object.freeze([
+  'band_mlyss',
+  'band_justin',
+  'band_duyaoy',
+  'band_jesica',
+  'band_sciurus',
+  'band_lisa',
+  'band_cannot',
+  'band_damaztic',
+  'band_emperor',
+]);
+
 export const HYPER_FARM_ITEM_PREFIXES = Object.freeze([
   'chess_item_4_03_e_', // Finite Accelerator (+1/+2 ASPD per attack, max 60)
   'chess_item_4_08_e_', // Laterano Stripper Clip (reload 40% ammo at 1 bullet left)

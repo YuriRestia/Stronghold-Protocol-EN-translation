@@ -3415,3 +3415,144 @@ test('Stage 14H: gates printers by active bonds & Duck Lord, caps excess engine 
     h.m.dispose();
   }
 });
+
+test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables 1-Touch boss_2 decoy, and drops banned focus', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10044, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+
+    const clearSeat = (ps) => {
+      ps._advisorBought = null;
+      ps.offers = [];
+      for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+        if (q?.kind === 'chess') ps.sell(q.uid);
+        else if (q?.kind === 'item') ps.destroy(q.uid);
+      }
+      ps.hand.fill(null);
+      ps.temp.fill(null);
+    };
+
+    // 1) isDesignatedEngineSeat agrees with prtsRoleOf/HYPER_BAND_ORDER and blocks anchor hand-engine locking.
+    h.toPrep(8);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_duyaoy';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amedic';
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 26;
+      clearSeat(mate);
+      mate.botStrategyState = { prts: {} };
+    }
+    h.m.disabledBonds = [];
+    assert.equal(prtsRoleOf(h.m, p0), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
+    assert.equal(isDesignatedEngineSeat(h.m, p0), true, 'justin outranks duyaoy under unified HYPER_BAND_ORDER');
+    assert.equal(isDesignatedEngineSeat(h.m, p1), false, 'duyaoy must not also claim engine seat when justin is hyper');
+    const bridgeRec = h.m.gd.chess('chess_char_1_11_a');
+    assert.ok(neededHandEngineBonds(h.m, p0, bridgeRec).length >= 2);
+    assert.deepEqual(neededHandEngineBonds(h.m, p1, bridgeRec), [], 'anchor seat must not lock hand engine bridges');
+
+    // 2) foresightSnipeSteps triggers on a 1-paid-refresh R8 anchor T3 merge (score 88, net 84 >= 82).
+    p1.funds = 25;
+    p1.shop.level = 5;
+    p1.shop.freeRefreshes = 0;
+    p1.botStrategyState = { prts: { focus: 'sargonShip', role: 'anchor', foresight: true } };
+    let t3Hit = null;
+    for (let guard = 0; guard < 12 && !t3Hit; guard++) {
+      const f = peekFutureShops(h.m, p1, 1);
+      const sl = f[0]?.slots.find((s) => s && !s.sold && s.kind === 'chess' && !h.m.gd.isGolden(s.id)
+        && (h.m.gd.tierOf(s.id) || 1) === 3);
+      if (sl) { t3Hit = sl.id; break; }
+      p1.shop.freeRefreshes = 1;
+      p1.refresh();
+    }
+    assert.ok(t3Hit, 'seed offers a T3 hit at step 1');
+    p1.shop.freeRefreshes = 0;
+    p1.funds = 25;
+    const t3Base = h.m.gd.baseIdOf(t3Hit);
+    assert.ok(give(h.m, p1, t3Hit, 'hand') && give(h.m, p1, t3Hit, 'hand'));
+    p1.shop.slots.fill(null);
+    runGen(foresightSnipeSteps(h.m, p1, { reserve: 0, role: 'anchor', maxDepth: 3, maxSnipes: 1 }));
+    assert.ok(p1.allChess().some((c) => h.m.gd.baseIdOf(c.id) === t3Base && h.m.gd.isGolden(c.id)),
+      'anchor foresight executes 1-paid-refresh T3 merge snipe (net 84 >= 82)');
+
+    // 3) syncPrtsState rejects a banned bond present in Array m.disabledBonds (e.g. siracusaShip on seed 10044).
+    h.m.disabledBonds = ['siracusaShip'];
+    p1._botFocusId = 'siracusaShip';
+    p1.botStrategyState = { prts: { focus: 'siracusaShip' } };
+    const stSynced = syncPrtsState(h.m, p1);
+    assert.notEqual(stSynced.focus, 'siracusaShip', 'syncPrtsState must never keep a banned bond in st.focus');
+    h.m.disabledBonds = [];
+
+    // 4) prtsLevelUp unblocks L5 -> L6 at R11 with a T6 pair and at R12 for hyper even without investShip.
+    h.toPrep(11);
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 22;
+      clearSeat(mate);
+    }
+    p2.bandId = 'band_sciurus';
+    p2.shop.level = 5;
+    p2.shop.upgradePrice = 10;
+    p2.funds = 12;
+    const fillers = ['chess_char_1_01_a', 'chess_char_1_02_a', 'chess_char_1_03_a',
+      'chess_char_1_04_a', 'chess_char_1_08_a'];
+    for (const fb of fillers) {
+      const tile = legalTileFor(h.m, p2, fb);
+      assert.ok(give(h.m, p2, fb, tile ? 'board' : 'hand', tile));
+    }
+    const t6Id = [...h.m.pool.entries.keys()].find((id) => {
+      const c = h.m.gd.chess(id);
+      return c && !h.m.gd.isGolden(id) && !c.diyFor && (c.tier || 1) >= 6;
+    });
+    assert.ok(t6Id && give(h.m, p2, t6Id, 'hand') && give(h.m, p2, t6Id, 'hand'));
+    prtsLevelUp(h.m, p2, { role: 'anchor' });
+    assert.equal(p2.shop.level, 6, 'anchor holding a T6 pair at R11 upgrades L5 -> L6 at price 10');
+
+    h.toPrep(12);
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 22;
+      clearSeat(mate);
+    }
+    p0.bandId = 'band_justin';
+    p0.shop.level = 5;
+    p0.shop.upgradePrice = 10;
+    p0.funds = 12;
+    for (const b of [
+      'chess_char_6_05_b', 'chess_char_6_06_b', 'chess_char_5_02_b', 'chess_char_5_18_b',
+      'chess_char_1_01_a', 'chess_char_1_02_a', 'chess_char_1_03_a',
+    ]) {
+      const tile = legalTileFor(h.m, p0, b);
+      assert.ok(give(h.m, p0, b, tile ? 'board' : 'hand', tile));
+    }
+    p0.recompute();
+    assert.equal(!!p0.bonds?.investShip?.active, false);
+    prtsLevelUp(h.m, p0, { role: 'hyper' });
+    assert.equal(p0.shop.level, 6, 'hyper with 3 elites at R12 unlocks L6 even if investShip never activated');
+
+    // 5) 1-Touch R14 boss_2 runs prtsHiddenCoreArrangeSteps instead of falling through to legacy.
+    h.toPrep(14);
+    p3.bandId = 'band_amedic';
+    h.m.bossId = 'boss_2';
+    h.m.wave = null;
+    h.m.botRehearsal = 6;
+    let fellThrough = false;
+    runGen(PRTS_PLACEMENT.at.arrangeSteps({
+      match: h.m,
+      player: p0,
+      args: [{ final: true }],
+      next: function* nextStub() {
+        fellThrough = true;
+        yield;
+      },
+    }));
+    assert.equal(fellThrough, false, '1-Touch R14 boss_2 must run prtsHiddenCoreArrangeSteps decoy rehearsal');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});

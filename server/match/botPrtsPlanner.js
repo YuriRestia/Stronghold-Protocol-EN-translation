@@ -272,8 +272,8 @@ function runLegacySafeBranch(sm, sps, { role, reserve, useForesight }) {
     drainGen(foresightSnipeSteps(sm, sps, {
       reserve,
       role,
-      maxDepth: role === 'hyper' ? 4 : 2,
-      maxSnipes: role === 'hyper' ? 2 : 1,
+      maxDepth: role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2),
+      maxSnipes: role === 'support' ? 1 : 2,
     }), 40);
   }
 }
@@ -706,33 +706,35 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
 
   let engineEdgeScore = invBonus + cycleBonus;
   if (isHyperBattery && sm.round < gd.bossRound && (sps.lp ?? 0) >= 14) {
-    const invProg = invTier >= 1 ? (invL >= 100 ? 340 : 210) : invCnt === 2 ? 115 : invCnt === 1 ? 45 : 0;
-    const visiProg = visiActive ? (visiL >= 150 ? 280 : visiL >= 80 ? 150 : 75) : visiCnt === 1 ? 18 : 0;
-    const miraProg = miraActive ? (miraL >= 100 ? 130 : 45) : miraCnt === 1 ? 10 : 0;
+    const invProg = invTier >= 1 ? (invL >= 100 ? 220 : 120) : invCnt === 2 ? 45 : invCnt === 1 ? 15 : 0;
+    const visiProg = visiActive ? (visiL >= 150 ? 180 : visiL >= 80 ? 95 : 45) : visiCnt === 1 ? 10 : 0;
+    const miraProg = miraActive ? (miraL >= 100 ? 90 : 30) : miraCnt === 1 ? 8 : 0;
     const swireTotal = swireNormal + swireGolden;
+    const yanOrArcAct = !!sps.bonds?.yanShip?.active || !!sps.bonds?.arcaneShip?.active;
+    const skillOrArcAct = !!sps.bonds?.skillfulShip?.active || !!sps.bonds?.arcaneShip?.active;
     let farmRigBonus = 0;
     if (visiL < 150) {
-      farmRigBonus += Math.min(2, exDeployed) * 95;
-      if (civPairsEx) farmRigBonus += 65;
+      farmRigBonus += Math.min(2, exDeployed) * 45;
+      if (civPairsEx) farmRigBonus += 35;
     }
-    if (mtnDeployed && invL < 100) farmRigBonus += 85;
+    if (mtnDeployed && invTier >= 1 && invL < 100) farmRigBonus += 45;
     if (sm.round >= 8 && (invTier >= 1 || visiActive || swireTotal >= 2)) {
-      if (duskDeployed) farmRigBonus += 45;
-      if (astgenneDeployed) farmRigBonus += 55;
+      if (duskDeployed && yanOrArcAct) farmRigBonus += 30;
+      if (astgenneDeployed && skillOrArcAct) farmRigBonus += 35;
     }
-    if (sariaPairsPrinter) farmRigBonus += 55;
-    if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 45;
+    if (sariaPairsPrinter) farmRigBonus += 35;
+    if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 35;
     const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
     let swireBankBonus = 0;
     if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, 'investShip') || !isBondBlockedSimple(sm, gd, 'yanShip'))
       && swireTotal > 0) {
       const cappedGolden = Math.min(4, swireGolden);
       const cappedNormal = Math.min(4 - cappedGolden, swireNormal);
-      const rawSwire = Math.min(190, cappedGolden * 56 + cappedNormal * 26);
-      swireBankBonus = Math.round(rawSwire * ((invTier >= 1 || sps.bonds?.yanShip?.active) ? 1.2 : 1.0));
+      const rawSwire = Math.min(95, cappedGolden * 36 + cappedNormal * 14);
+      swireBankBonus = Math.round(rawSwire * ((invTier >= 1 || sps.bonds?.yanShip?.active) ? 1.15 : 1.0));
     }
     const velBonus = (invTier >= 1 || visiActive || miraActive)
-      ? Math.min(70, (sps.stats?.refreshes || 0) * 1.4)
+      ? Math.min(45, (sps.stats?.refreshes || 0) * 1.0)
       : 0;
     engineEdgeScore = Math.round((invProg + visiProg + miraProg + farmRigBonus) * roundScale)
       + swireBankBonus
@@ -746,7 +748,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     + engineEdgeScore
     + nnueBonus
     + nextGold * 2
-    + elites * 38
+    + elites * 52
     + pairs * 10
     + bondTiers * 22
     + boardItems * 12
@@ -921,13 +923,15 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     ? ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
         (upCost <= 4 && ps.funds >= upCost + reserve + 3)
-        || ((visiL >= 80 || invL >= 100) && ps.funds >= upCost + reserve + 6)
-        || (m.round >= 11 && investActive && ps.funds >= upCost + reserve + 8)
+        || ((visiL >= 80 || invL >= 100) && ps.funds >= upCost + reserve + 4)
+        || (m.round >= 11 && investActive && ps.funds >= upCost + reserve + 4)
+        || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )))
     : ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && (
         ps.funds >= upCost + reserve + 10
-        || (useForesight && m.round >= 11 && ps.lp >= 24 && ps.funds >= upCost + reserve + 4)
+        || (useForesight && m.round >= 11 && ps.lp >= 20 && ps.funds >= upCost + reserve + 4)
+        || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )));
   if (canLevelBranch) {
     branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve }) });

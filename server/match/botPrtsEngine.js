@@ -12,6 +12,7 @@ import {
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
+  HYPER_BAND_ORDER,
   isInfiniteViableSeed,
   rolePolicyOf,
   SARIA_BASE,
@@ -145,28 +146,26 @@ const PREP_START_PRINTER_KEYS = new Set([
   'SERVER_ADD_BOND_CHESS_ALL',
 ]);
 
-const ENGINE_SEAT_BAND_ORDER = Object.freeze([
-  'band_mlyss',
-  'band_duyaoy',
-  'band_cannot',
-  'band_justin',
-  'band_jesica',
-  'band_lisa',
-]);
-
 export function isDesignatedEngineSeat(m, ps) {
   if (!ps) return false;
   if (m?.isSolo) return true;
-  const alive = (m?.order || []).filter((p) => p && p.alive !== false && p.bandId !== 'band_amedic');
+  const cachedRole = ps.botStrategyState?.prts?.role;
+  if (cachedRole === 'hyper' || cachedRole === 'anchor' || cachedRole === 'support') {
+    return effectivePrtsRole(m, ps, { rawRole: cachedRole }) === 'hyper';
+  }
+  const gd = gdOf(m, ps);
+  const bandEffect = (id) => (id && gd?.band(id)?.effectRef) || id;
+  if (!ps.isBot || bandEffect(ps.bandId) === 'band_amedic') return false;
+  const alive = (m?.order || []).filter((p) => p && p.alive !== false && p.isBot && bandEffect(p.bandId) !== 'band_amedic');
   if (!alive.length) return true;
   const ranked = alive.slice().sort((a, b) => {
-    const ia = ENGINE_SEAT_BAND_ORDER.indexOf(a.bandId);
-    const ib = ENGINE_SEAT_BAND_ORDER.indexOf(b.bandId);
+    const ia = HYPER_BAND_ORDER.indexOf(bandEffect(a.bandId));
+    const ib = HYPER_BAND_ORDER.indexOf(bandEffect(b.bandId));
     const ra = ia >= 0 ? ia : 99;
     const rb = ib >= 0 ? ib : 99;
-    return ra - rb || a.seat - b.seat;
+    return ra - rb || (a.seat ?? 99) - (b.seat ?? 99);
   });
-  return ranked[0] === ps;
+  return ranked[0] === ps && effectivePrtsRole(m, ps, { rawRole: 'hyper' }) === 'hyper';
 }
 
 export function hasPrepFinPrinter(gd, ps) {
@@ -242,10 +241,11 @@ export function engineOpportunity(m, ps) {
  */
 export function neededHandEngineBonds(m, ps, rec) {
   if (!rec || !ps || m.round < 7 || ps.lp < 20) return [];
+  const designated = isDesignatedEngineSeat(m, ps);
+  if (!designated) return [];
   const gd = gdOf(m, ps);
   const base = gd.baseIdOf(rec.id || rec.chessId || '');
   if (!base) return [];
-  const designated = isDesignatedEngineSeat(m, ps);
 
   const ownedBases = new Set();
   const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));

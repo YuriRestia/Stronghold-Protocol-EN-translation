@@ -1460,7 +1460,7 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     const inSecond = !!(st.second && bonds.includes(st.second));
     const inActiveBond = bonds.some((b) => ps.bonds?.[b]?.active);
     const isEngineHealer = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
-      && !m.disabledBonds?.has?.(b) && !gd.modeInactiveBonds?.has?.(b));
+      && !isBondBlocked(m, gd, b));
     const needNewSlot = ownedBases.size < wantCount && !ownedBases.has(base);
     const completesElite = !ownsGolden && merges && copies >= 1;
     const buildsOwnedPair = !ownsGolden && copies === 1 && handFree

@@ -2044,7 +2044,7 @@ function rankedCoopSustainPieces(m, ps) {
     const inSecond = !!(st.second && bonds.includes(st.second));
     const inActiveCore = bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
     const isEng = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
-      && !m.disabledBonds?.has?.(b) && !gd.modeInactiveBonds?.has?.(b));
+      && !isBondBlocked(m, gd, b));
     return (gd.isGolden(p.id) ? 100 : 0)
       + (inActiveCore ? 35 : 0)
       + (focusMulti ? 20 : 0)
