@@ -802,11 +802,15 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
 
     const free = ps.shop.freeRefreshes > 0;
     const visiL = ps.layers?.visiShip || 0;
+    const investActive = !!inv?.active;
+    const investBlocked = isBondBlocked(m, gd, 'investShip');
+    const needInvestFill = !investBlocked && !investActive;
     const miraHot = !!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 100;
     const visiHot = (!!ps.bonds?.visiShip?.active && visiL >= 150)
       || (invMul >= 3 && !!ps.bonds?.visiShip?.active && visiL >= 80);
 
     if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
+      && (!needInvestFill || m.round >= 12)
       && (visiL >= 80 || invMul >= 2)
       && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve) {
       if (tryAction(() => ps.levelUp())) {
@@ -816,7 +820,8 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       }
     }
 
-    if (!profitOnly && (invMul >= 2 || visiHot || miraHot) && freeSlot(ps.hand) >= 0) {
+    if (!profitOnly && (invMul >= 2 || visiHot || miraHot || needInvestFill || !!ps.bonds?.visiShip?.active)
+      && freeSlot(ps.hand) >= 0) {
       const ownedBases = new Set();
       const ownedByBond = new Map(ENGINE_BONDS.map((b) => [b, 0]));
       let ex501Count = 0;
@@ -835,10 +840,9 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
           if (ownedByBond.has(eb)) ownedByBond.set(eb, ownedByBond.get(eb) + 1);
         }
       }
-      const investActive = !!ps.bonds?.investShip?.active;
       const visiActive = !!ps.bonds?.visiShip?.active;
       const wantSwireBank = m.round <= 11
-        && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
+        && (!investBlocked || !isBondBlocked(m, gd, 'yanShip'))
         && swire304Count < 4;
       const wantDusk = m.round >= 8
         && (investActive || visiActive || swire304Count >= 2)
@@ -908,9 +912,17 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     const investRoll = !profitOnly && invMul >= 2
       && ((ps.layers?.investShip || 0) >= 80 || ps.funds >= refreshCost + 8 + reserve)
       && ps.funds >= refreshCost + 3 + reserve;
+    const ownedInvestCount = needInvestFill
+      ? new Set(ps.allChess()
+        .filter((q) => (gd.chess(q.id)?.bonds || []).includes('investShip'))
+        .map((q) => gd.baseIdOf(q.id))).size
+      : 0;
+    const investPairHuntRoll = !profitOnly && needInvestFill && ownedInvestCount >= 2
+      && !!ps.bonds?.visiShip?.active && m.round >= 7 && ps.funds >= refreshCost + 4 + reserve;
     const canPaidRoll = profitOnly
       ? ((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve)
-      : (((miraHot || visiConfirmed) && ps.funds >= refreshCost + hotReserve) || investHotRoll || investRoll);
+      : (((miraHot || visiConfirmed) && ps.funds >= refreshCost + hotReserve)
+        || investHotRoll || investRoll || investPairHuntRoll);
 
     if (!free && !canPaidRoll) break;
     if (!free && canPaidRoll && typeof checkPaidRoll === 'function' && !checkPaidRoll(m, ps)) {

@@ -1207,10 +1207,11 @@ export function prtsSellJunk(m, ps) {
     }) && !bench.some((other) => other && other.uid !== piece.uid && gd.baseIdOf(other.id) === base)
       && ![...ps.board.values()].some((other) => other && gd.baseIdOf(other.id) === base);
     const keepHyperRig = hyperFarm && (
-      (!isBondBlocked(m, gd, 'investShip') && !ps.bonds?.investShip?.active && (rec.bonds || []).includes('investShip'))
+      (!isBondBlocked(m, gd, 'investShip') && (rec.bonds || []).includes('investShip'))
       || (!isBondBlocked(m, gd, 'investShip') && invL < 100 && base === MOUNTAIN_BASE)
       || (m.round <= 11 && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
         && base === SWIRE_ALTER_BASE && owned304 <= 4)
+      || (!isBondBlocked(m, gd, 'visiShip') && (rec.bonds || []).includes('visiShip'))
       || (!isBondBlocked(m, gd, 'visiShip') && visiL < 150 && (base === EXECUTOR_ALTER_BASE || base === INES_BASE
         || (base === CIVILIGHT_BASE && has501)))
       || (m.round >= 8 && (!!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || owned304 >= 2)
@@ -2050,7 +2051,6 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
   const investActive = !!ps.bonds?.investShip?.active;
   const visiActive = !!ps.bonds?.visiShip?.active;
   const visiL = ps.layers?.visiShip || 0;
-  const invL = ps.layers?.investShip || 0;
 
   const all = ps.allChess().filter((p) => p?.kind === 'chess');
   const has501 = all.some((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE);
@@ -2074,8 +2074,8 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
       || a.uid - b.uid,
   );
 
-  // 1) Up to 3 distinct investShip bases (prefer Mountain & Swire Alter & Golden).
-  if (!investBlocked && (!investActive || invL < 100)) {
+  // 1) Keep up to 3 distinct investShip bases active (prefer Mountain & Swire Alter & Golden).
+  if (!investBlocked) {
     const invByBase = new Map();
     for (const p of sortBest(all)) {
       const rec = gd.chess(p.id);
@@ -2091,26 +2091,44 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
     for (const [, p] of orderedInv.slice(0, 3)) addPiece(p);
   }
 
-  // 1b) Extra Swire Alter (3_04) gold-bank copies (triggers SERVER_ONCE_GOLD_WITH_BOND_CONDITION from bench).
-  if (m.round <= 11 && (!investBlocked || !isBondBlocked(m, gd, 'yanShip'))) {
-    const swireCap = m.round < 8 ? 2 : 3;
-    for (const p of sortBest(swireAll).slice(0, swireCap)) addPiece(p);
+  // 2) Keep at least 2 distinct visiShip bases protected whether active or inactive (never drop visi -1g).
+  const visiBases = new Set();
+  for (const p of picked) {
+    if ((gd.chess(p.id)?.bonds || []).includes('visiShip')) visiBases.add(gd.baseIdOf(p.id));
+  }
+  if (!visiBlocked) {
+    const exList = visiL < 150 ? sortBest(all.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE)) : [];
+    const ines = visiL < 150 ? sortBest(all.filter((p) => gd.baseIdOf(p.id) === INES_BASE))[0] : null;
+    for (const p of [exList[0], ines]) {
+      if (p && addPiece(p)) visiBases.add(gd.baseIdOf(p.id));
+    }
+    const visiNeed = Math.max(2, gd.bond('visiShip')?.thresholds?.[0] ?? 2);
+    if (visiBases.size < visiNeed) {
+      for (const p of sortBest(all)) {
+        if (pickedUids.has(p.uid)) continue;
+        if (!(gd.chess(p.id)?.bonds || []).includes('visiShip')) continue;
+        const b = gd.baseIdOf(p.id);
+        if (visiBases.has(b)) continue;
+        if (addPiece(p)) visiBases.add(b);
+        if (visiBases.size >= visiNeed) break;
+      }
+    }
+    if (visiL < 150) {
+      for (const p of exList.slice(1, 2)) addPiece(p);
+      if (has501) {
+        const civ = sortBest(all.filter((p) => gd.baseIdOf(p.id) === CIVILIGHT_BASE))[0];
+        addPiece(civ);
+      }
+    }
   }
 
-  // 2) Up to 2 Executor Alter + 1 Civilight Eterna + Ines while visiShip < 150.
-  if (!visiBlocked && visiL < 150) {
-    const exList = sortBest(all.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE));
-    for (const p of exList.slice(0, 2)) addPiece(p);
-    if (has501) {
-      const civ = sortBest(all.filter((p) => gd.baseIdOf(p.id) === CIVILIGHT_BASE))[0];
-      addPiece(civ);
-    }
-    const ines = sortBest(all.filter((p) => gd.baseIdOf(p.id) === INES_BASE))[0];
-    addPiece(ines);
-    if (!visiActive) {
-      const bridges = sortBest(all.filter((p) => !pickedUids.has(p.uid)
-        && (gd.chess(p.id)?.bonds || []).includes('visiShip')));
-      for (const b of bridges.slice(0, 2)) addPiece(b);
+  // 2b) Extra Swire Alter (3_04) gold-bank copies (triggers SERVER_ONCE_GOLD_WITH_BOND_CONDITION from bench).
+  if (m.round <= 11 && (!investBlocked || !isBondBlocked(m, gd, 'yanShip'))) {
+    const swireCap = m.round < 8 ? 2 : 3;
+    let swireProtected = picked.filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
+    for (const p of sortBest(swireAll)) {
+      if (swireProtected >= swireCap) break;
+      if (addPiece(p)) swireProtected++;
     }
   }
 
@@ -2127,7 +2145,7 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
   }
 
   const earlyCap = Math.max(1, policy.earlyProtectEngineMax || 2);
-  const fullCap = Math.max(1, policy.protectEngineMax || 5);
+  const fullCap = Math.max(1, policy.protectEngineMax || 6);
   const maxKeep = (!force && m.round < 8) ? earlyCap : fullCap;
   if (!picked.length) return 0;
 

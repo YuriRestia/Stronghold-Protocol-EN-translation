@@ -883,9 +883,12 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
         && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
       const visiL = ps.layers?.visiShip || 0;
       const investActive = !!ps.bonds?.investShip?.active;
+      const investMissing = !isBondBlocked(m, gd, 'investShip') && !investActive;
       let allowL6 = false;
       if (policy.allowFastL6 && r >= 9 && r < gd.bossRound) {
-        if (price <= 4 && ps.funds >= price + 3 + reserve) {
+        if (investMissing && r <= 11) {
+          allowL6 = false;
+        } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
           allowL6 = true;
         } else if ((visiL >= 80 || investActive) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
           allowL6 = true;

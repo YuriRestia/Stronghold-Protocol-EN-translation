@@ -59,7 +59,7 @@ export const ROLE_POLICY = Object.freeze({
     minBridgeRound: 4,
     minBridgeLevel: 3,
     earlyProtectEngineMax: 2,
-    protectEngineMax: 5,
+    protectEngineMax: 6,
     maxFarmingLeaks: 1,
     farmExecutorAlter: true,
     deployMultiplierRig: true,

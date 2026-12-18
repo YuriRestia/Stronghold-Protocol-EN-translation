@@ -2843,7 +2843,20 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     prtsLevelUp(h.m, p0, { role: 'anchor' });
     assert.equal(p0.shop.level, 5, 'anchor holds L5 at R9 when upgradePrice=8');
     prtsLevelUp(h.m, p1, { role: 'hyper' });
-    assert.equal(p1.shop.level, 6, 'hyper unlocks fast L6 at R9 with visiShip >= 80');
+    assert.equal(p1.shop.level, 5, 'hyper holds L5 at R9 while investShip is unbanned and inactive');
+    for (const q of [...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    assert.ok(give(h.m, p1, 'chess_char_2_19_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_3_04_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_5_17_a', 'hand'));
+    p1.recompute();
+    assert.ok(p1.bonds?.investShip?.active, '3 distinct Investor pieces activate investShip');
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 6, 'hyper unlocks fast L6 at R9 once investShip activates alongside visiShip >= 80');
 
     // 4) Farming lineup, item routing (4_03/4_08/5_02 -> 5_01), and frontOf positional rig (4_25 -> 5_01, 5_11 -> 5_17).
     for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
@@ -3019,6 +3032,77 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
     runGen(naturalInfiniteSteps(h.m, p1, { maxActions: 12, reserve: 0, checkPaidRoll: null }));
     assert.ok((p1.stats?.refreshes || 0) > refBefore,
       'naturalInfiniteSteps spins paid refreshes at visiShip >= 150 even with checkPaidRoll: null');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14F: keeps active visiShip/investShip bonds, holds L5 for 3/3 investShip, and snipes 3rd Investor', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10002, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const p1 = h.m.order[1];
+    h.toPrep(10);
+    p1.bandId = 'band_mlyss';
+    p1.lp = 25;
+    p1.funds = 40;
+    p1.shop.level = 5;
+    p1.shop.upgradePrice = 6;
+    h.m.disabledBonds = [];
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1._advisorBought = null;
+
+    // 1) Active visiShip (>= 150) and active investShip (>= 120) must ALL stay protected against sellJunk & SELL_SINGLES.
+    const tin = give(h.m, p1, 'chess_char_2_19_a', 'hand');
+    const tin1 = give(h.m, p1, 'chess_char_1_16_a', 'hand');
+    const sw = give(h.m, p1, 'chess_char_3_04_a', 'hand');
+    const sil = give(h.m, p1, 'chess_char_2_02_a', 'hand');
+    const ines = give(h.m, p1, 'chess_char_4_04_a', 'hand');
+    assert.ok(tin && tin1 && sw && sil && ines);
+    p1.addLayers('visiShip', 165);
+    p1.addLayers('investShip', 130);
+    p1.recompute();
+    assert.ok(p1.bonds?.visiShip?.active && p1.bonds?.investShip?.active);
+
+    protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
+    sellJunk(h.m, p1);
+    const fakeCtx = {
+      match: h.m,
+      player: p1,
+      params: { fromRound: 9, maxTier: 2 },
+      next: () => {},
+    };
+    PRTS_SELL_SINGLES.at.sellJunk(fakeCtx);
+    p1.recompute();
+    assert.ok(p1.find(tin1.uid) && p1.find(sil.uid),
+      'PRTS_SELL_SINGLES + protectPrtsEnginePieces must never snap active T1/T2 investShip or visiShip');
+    assert.ok(p1.bonds?.visiShip?.active && p1.bonds?.investShip?.active,
+      'active visiShip >= 150 and investShip >= 120 must stay active after sellJunk');
+
+    // 2) With investShip at 2/3, hyper holds L5 on foresightSmartLevelSix/prtsLevelUp and snipes/buys the 3rd Investor.
+    p1.sell(tin1.uid);
+    p1.recompute();
+    assert.equal(!!p1.bonds?.investShip?.active, false);
+    const lvlBefore = p1.shop.level;
+    foresightSmartLevelSix(h.m, p1, { reserve: 0, role: 'hyper' });
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, lvlBefore, 'hyper holds L5 at R10 while investShip is 2/3');
+
+    p1.funds = 25;
+    p1.shop.freeRefreshes = 0;
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_5_17_a', kind: 'chess', basePrice: 4, frozen: false, sold: false };
+    runGen(naturalInfiniteSteps(h.m, p1, { maxActions: 5, reserve: 0, checkPaidRoll: () => false }));
+    p1.recompute();
+    assert.equal(!!p1.bonds?.investShip?.active, true,
+      'naturalInfiniteSteps at visi >= 80 buys 3rd investShip base even before investShip is active');
 
     checkInvariants(h.m);
   } finally {

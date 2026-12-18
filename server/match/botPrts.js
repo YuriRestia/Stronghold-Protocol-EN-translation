@@ -48,6 +48,7 @@ import {
 } from './botPrtsItems.js';
 import {
   buyEngineBridgeUnit,
+  ENGINE_BONDS,
   isHotInfinitePaidRoll,
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
@@ -468,6 +469,8 @@ export const PRTS_PLACEMENT = defineTactic({
           && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
         const isGunBossFinalAssault = opts.final
           && !m.wave
+          && !m.isSolo
+          && !hasTeamMedic(m, gd)
           && m.round === gd.bossRound
           && m.botRehearsal > 0
           && m.bossId === 'boss_2'
@@ -513,17 +516,28 @@ export const PRTS_SELL_SINGLES = defineTactic({
       if (m.round < p.fromRound) return r;
       const gd = gdOf(m, ps);
       const copies = new Map();
+      const baseCounts = new Map();
       for (const piece of ps.allChess()) {
-        if (gd.isGolden(piece.id)) continue;
         const b = gd.baseIdOf(piece.id);
-        copies.set(b, (copies.get(b) || 0) + 1);
+        baseCounts.set(b, (baseCounts.get(b) || 0) + 1);
+        if (!gd.isGolden(piece.id)) copies.set(b, (copies.get(b) || 0) + 1);
       }
       const protectedSustainUid = bestZeroTouchSustainPiece(m, ps)?.uid ?? null;
       for (const piece of ps.hand) {
         if (!piece || piece.kind !== 'chess' || gd.isGolden(piece.id)) continue;
-        if ((gd.tierOf(piece.id) || 0) > p.maxTier || (copies.get(gd.baseIdOf(piece.id)) || 0) >= 2) continue;
+        const base = gd.baseIdOf(piece.id);
+        if ((gd.tierOf(piece.id) || 0) > p.maxTier || (copies.get(base) || 0) >= 2) continue;
         if (planProtected(m, ps, piece) || piece.uid === protectedSustainUid) continue;
-        tryAction(() => ps.sell(piece.uid));
+        const uniqueBase = (baseCounts.get(base) || 0) <= 1;
+        const dropsActiveEngine = uniqueBase && (gd.chess(piece.id)?.bonds || []).some((b) => {
+          if (!ENGINE_BONDS.includes(b) || !ps.bonds?.[b]?.active) return false;
+          const th = gd.bond(b)?.thresholds?.[0] ?? 1;
+          return (ps.bonds[b].count ?? 0) <= th;
+        });
+        if (dropsActiveEngine) continue;
+        if (tryAction(() => ps.sell(piece.uid))) {
+          baseCounts.set(base, Math.max(0, (baseCounts.get(base) || 1) - 1));
+        }
       }
       return r;
     },

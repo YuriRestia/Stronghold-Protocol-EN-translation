@@ -545,6 +545,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
 
   protectPrtsEnginePieces(sm, sps, { role: 'hyper', force: false });
   if (sps.shop?.level === 5 && sm.round >= 9 && sm.round < gd.bossRound
+    && (!!sps.bonds?.investShip?.active || isBondBlockedSimple(sm, gd, 'investShip') || sm.round >= 12)
     && ((sps.layers?.visiShip || 0) >= 80 || !!sps.bonds?.investShip?.active)
     && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + reserve + 4) {
     tryAction(() => sps.levelUp());
@@ -914,9 +915,10 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
 
   const lv = ps.shop?.level || 1;
   const upCost = Math.max(0, ps.shop?.upgradePrice || 0);
+  const investReadyOrR12 = investActive || isBondBlockedSimple(m, gd, 'investShip') || m.round >= 12;
   const canLevelBranch = isHyperBattery
     ? ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
-      || (lv === 5 && m.round >= 9 && (
+      || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
         visiL >= 80 || investActive || ps.funds >= upCost + reserve + 6
       )))
     : ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
@@ -962,6 +964,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
       econScore: leaf.score,
       activeLayers: leaf.activeLayers,
       invTier: leaf.invTier,
+      visiActive: leaf.visiActive,
       elites: leaf.elites,
       engineProgress: leaf.engineProgress,
     };
@@ -1003,6 +1006,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
         econScore: leaf2.score,
         activeLayers: leaf2.activeLayers,
         invTier: leaf2.invTier,
+        visiActive: leaf2.visiActive,
         elites: leaf2.elites,
         engineProgress: leaf2.engineProgress,
       });
@@ -1030,7 +1034,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
       ? (aliveMates.length >= 3 && avgTeamLp >= 22 && ps.lp >= 24 && minMateLp >= 14)
       : (aliveMates.length >= 4 && avgTeamLp >= 24 && ps.lp >= 25 && minMateLp >= 16)
   );
-  const hyperLeakAllowance = hyperAnchorBacked ? (teamHasMedic ? 2 : 1) : 0;
+  const hyperLeakAllowance = hyperAnchorBacked ? 1 : 0;
   const r1AllowExtra = Math.max(hyperLeakAllowance, (ps.lp >= 26 && m.round <= 11) ? 1 : 0);
 
   const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
@@ -1104,11 +1108,11 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     const baseTwoRdLeaks = base.leaks + base.r2Leaks;
     let maxExtraLeaks = 0;
     if (hyperAnchorBacked
-      && altTwoRdLeaks <= 5
+      && altTwoRdLeaks <= 3
       && altTwoRdLeaks < ps.lp - 14
       && (alt.invTier > base.invTier
-        || alt.engineProgress > base.engineProgress
-        || alt.visiSimGain >= base.visiSimGain + 15
+        || alt.visiActive > base.visiActive
+        || alt.visiSimGain >= base.visiSimGain + 18
         || alt.activeLayers >= base.activeLayers + 50
         || alt.r2Layers >= base.r2Layers + 90)) {
       maxExtraLeaks = hyperLeakAllowance;

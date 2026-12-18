@@ -28,6 +28,11 @@ import {
   PROJECTION_ENGINE_BASES,
   scoreCycleShopSlot,
 } from './botPrtsEngine.js';
+import {
+  EXECUTOR_ALTER_BASE,
+  isBondBlockedSimple,
+  SWIRE_ALTER_BASE,
+} from './botPrtsRoles.js';
 
 function diyRollEntriesAtLevel(ps, lvl) {
   if (!ps?.diyStock?.entries?.size) return null;
@@ -117,7 +122,13 @@ export function refreshCostForSteps(gd, ps, steps) {
   return paid * (gd.refreshPrice ?? 2);
 }
 
-function scoreForesightSlot(m, ps, gd, slot, { role = 'anchor', focus = null, ownedCounts = null } = {}) {
+function scoreForesightSlot(m, ps, gd, slot, {
+  role = 'anchor',
+  focus = null,
+  ownedCounts = null,
+  ownedInvestBases = null,
+  ownedSwire304 = 0,
+} = {}) {
   if (!slot || !slot.id) return null;
   const price = ps.priceOf(slot);
 
@@ -146,6 +157,21 @@ function scoreForesightSlot(m, ps, gd, slot, { role = 'anchor', focus = null, ow
     } else if (role === 'hyper' && PROJECTION_ENGINE_BASES.has(base) && owned === 0
       && ENGINE_BONDS.some((b) => ps.bonds?.[b]?.active && bonds.includes(b))) {
       score = 90;
+    }
+
+    if (role === 'hyper') {
+      if (!isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active
+        && bonds.includes('investShip') && ownedInvestBases
+        && !ownedInvestBases.has(base) && ownedInvestBases.size >= 2) {
+        score = Math.max(score, 118);
+      } else if (base === SWIRE_ALTER_BASE && m.round <= 11
+        && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'yanShip'))
+        && ownedSwire304 < 4 && merges) {
+        score = Math.max(score, 106);
+      } else if (base === EXECUTOR_ALTER_BASE && !isBondBlockedSimple(m, gd, 'visiShip')
+        && (ps.layers?.visiShip || 0) < 150 && (owned === 0 || merges)) {
+        score = Math.max(score, 102);
+      }
     }
 
     return score >= 85 ? { score, price, kind: 'chess', id: slot.id } : null;
@@ -197,6 +223,13 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
     if (!shops.length) break;
 
     const ownedCounts = ownedNonGoldenCounts(gd, ps);
+    const ownedInvestBases = new Set();
+    let ownedSwire304 = 0;
+    for (const piece of ps.allChess()) {
+      const pb = gd.baseIdOf(piece.id);
+      if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
+      if ((gd.chess(piece.id)?.bonds || []).includes('investShip')) ownedInvestBases.add(pb);
+    }
     let best = null;
 
     for (const shop of shops) {
@@ -204,7 +237,13 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
       if (refreshCost > highBudget || refreshCost + reserve > ps.funds) continue;
 
       for (let slotIdx = 0; slotIdx < shop.slots.length; slotIdx++) {
-        const hit = scoreForesightSlot(m, ps, gd, shop.slots[slotIdx], { role, focus, ownedCounts });
+        const hit = scoreForesightSlot(m, ps, gd, shop.slots[slotIdx], {
+          role,
+          focus,
+          ownedCounts,
+          ownedInvestBases,
+          ownedSwire304,
+        });
         if (!hit) continue;
         const maxPaid = hit.score >= 98 ? highBudget : Math.min(baseBudget, highBudget);
         if (refreshCost > maxPaid) continue;
@@ -261,6 +300,10 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   if (ps.shop?.level !== 5 || ps.shop.level >= gd.maxShopLevel) return false;
   if (m.round < 8 || m.round >= gd.hiddenRound) return false;
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
+  if (role === 'hyper' && m.round <= 11 && upgradePrice > 0
+    && !isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active) {
+    return false;
+  }
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;
