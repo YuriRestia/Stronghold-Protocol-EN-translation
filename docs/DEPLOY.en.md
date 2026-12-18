@@ -652,7 +652,7 @@ battle's spec with the digest of its result; every round has its row, including 
 (fork) The bot benchmark (`tools/botbench.mjs --records`) writes the same records in a detail mode (`detail: 1`), with
 Funds income by source, the bench, the AI role, each battle's time and end, the boss outcome and the joint defence's
 detail (fields: the header of `server/match/records.js`); a server never turns detail mode on. With `--trace` as well,
-each record gets a `.trace.jsonl.gz` beside it: the PRTS bot's lineup decisions (`server/match/botPrtsTrace.js`), at
+each record gets a `.trace.jsonl.gz` beside it: the PRTS bot's lineup decisions and hook counters (who decided each hook call, what legacy did in it; `server/match/botPrtsTrace.js`), at
 most 20 MB of JSON lines per game; the botbench workflow's `trace` input uploads them as `traces-*` artifacts.
 
 **What a record never holds**: player names or ids, room codes, IP addresses, tokens, browser or device details, times

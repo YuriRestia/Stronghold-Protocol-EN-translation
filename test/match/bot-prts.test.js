@@ -4544,7 +4544,7 @@ function playLoggedMatch(seed, trace) {
   }
 }
 
-test('PRTS lineup trace: off by default, and a traced match takes exactly the same actions', () => {
+test('PRTS lineup trace: off by default, and a traced match takes exactly the same actions', (t) => {
   const plain = playLoggedMatch(10005, null);
   const trace = [];
   const traced = playLoggedMatch(10005, trace);
@@ -4554,6 +4554,28 @@ test('PRTS lineup trace: off by default, and a traced match takes exactly the sa
   assert.ok(trace.length > 0 && trace.length <= PRTS_TRACE_CAP, `trace size ${trace.length}`);
   const kinds = new Set(trace.map((e) => e.k));
   for (const k of ['promote', 'arrange', 'final']) assert.ok(kinds.has(k), `the trace has ${k} entries`);
+
+  // the hook counters: one entry per hook call, who decided is one of three values
+  const counts = {};
+  for (const e of trace) counts[e.k] = (counts[e.k] || 0) + 1;
+  t.diagnostic(`trace entries ${trace.length} (cap ${PRTS_TRACE_CAP}), ${Math.round(JSON.stringify(trace).length / 1024)} KB: ${JSON.stringify(counts)}`);
+  const hooks = trace.filter((e) => e.k === 'hook');
+  assert.ok(hooks.every((e) => ['prts', 'legacy', 'mixed'].includes(e.who)), 'every hook entry says who decided');
+  assert.ok(hooks.every((e) => typeof e.why === 'string' && e.why.length > 0), 'every hook entry says why');
+  const hooked = new Set(hooks.map((e) => e.h));
+  for (const h of [
+    'pickBand', 'pickCard', 'takeOffers', 'sellJunk', 'buyLoopSteps:fill', 'buyLoopSteps:main', 'levelUp', 'levelUp:spare',
+    'spendDown', 'maybeFreeze', 'equipItems', 'arrangeSteps', 'arrangeSteps:final', 'finishLayout',
+  ]) assert.ok(hooked.has(h), `the trace has ${h} hook entries`);
+  assert.ok(hooks.some((e) => e.who === 'prts'), 'some hook call is decided by PRTS');
+  assert.ok(hooks.some((e) => e.who === 'legacy'), 'some hook call is decided by legacy');
+  assert.ok(hooks.some((e) => e.d && e.d.b > 0), 'the legacy part of a hook buys');
+  assert.ok(hooks.filter((e) => e.h === 'maybeFreeze').every((e) => e.why === 'not hooked' && e.who === 'legacy'), 'the freeze is legacy\'s');
+  assert.ok(trace.some((e) => e.k === 'plan' && typeof e.best === 'string'), 'a planner answer is recorded');
+  const focus = trace.filter((e) => e.k === 'focus');
+  assert.ok(focus.length > 0, 'the focus bond is recorded');
+  assert.equal(new Set(focus.map((e) => `${e.r}:${e.s}`)).size, focus.length, 'one focus entry per seat and round');
+  assert.ok(trace.some((e) => e.k === 'lsale' && typeof e.site === 'string' && e.uid !== undefined), 'a legacy sale is recorded');
   assert.ok(trace.some((e) => e.k === 'promote' && e.call === 'audit'), 'the battle board is audited');
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(trace)), 'entries are plain data');
   const final = trace.find((e) => e.k === 'final' && e.r >= 7);

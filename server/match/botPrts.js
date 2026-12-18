@@ -49,6 +49,15 @@ import {
 } from './botPrtsEconomy.js';
 import { planPrtsPrep, replayPrtsTapeSteps } from './botPrtsPlanner.js';
 import {
+  beginHook,
+  endHook,
+  firstThisRound,
+  hookRecOf,
+  meterNext,
+  meterSteps,
+  noteHook,
+  ownBegin,
+  ownEnd,
   prtsTraceOf,
   pushPrtsTrace,
   rememberArrangeJob,
@@ -106,6 +115,101 @@ export {
   protectPrtsEnginePieces,
 };
 
+// ---- hook counters (botPrtsTrace.js): measurement only, nothing below runs differently while a trace is on ----
+
+/**
+ * A plain hook's chain, observed: one 'hook' entry per call while a tool traces the match. `hooked` is false for a
+ * point no PRTS tactic handles.
+ */
+function observe(ctx, h, hooked = true) {
+  const rec = beginHook(ctx.match, ctx.player, h, { isProtected: planProtected, hooked });
+  if (!rec) return ctx.next(...ctx.args);
+  try {
+    return ctx.next(...ctx.args);
+  } finally {
+    endHook(rec);
+  }
+}
+
+/** A step-generator hook's chain, observed. */
+function* observeSteps(ctx, h) {
+  const rec = beginHook(ctx.match, ctx.player, h, { isProtected: planProtected });
+  if (!rec) return yield* ctx.next(...ctx.args);
+  try {
+    return yield* ctx.next(...ctx.args);
+  } finally {
+    endHook(rec);
+  }
+}
+
+/** While tracing: names the branch of this PRTS tactic that decided the hook call (the entry's `why`). */
+function traceWhy(ctx, why) {
+  const rec = hookRecOf(ctx.match, ctx.player);
+  if (rec) noteHook(rec, why);
+}
+
+/** `ctx.next(...)` of a plain hook; while tracing, counts what the rest of the chain does as the legacy part. */
+function passDown(ctx, why) {
+  const rec = hookRecOf(ctx.match, ctx.player);
+  if (!rec) return ctx.next(...ctx.args);
+  return meterNext(rec, why, () => ctx.next(...ctx.args));
+}
+
+/** `ctx.next()` of a step-generator hook, the same. */
+function nextSteps(ctx, why) {
+  const rec = hookRecOf(ctx.match, ctx.player);
+  if (!rec) return ctx.next();
+  return meterSteps(rec, why, ctx.next());
+}
+
+/**
+ * Observer only, first in the PRTS profile: it passes every decision point down unchanged and, while a tool traces the
+ * match, records one 'hook' entry per call of a PRTS bot seat (who decided, why, what the legacy part did). It adds no
+ * behaviour; with no trace each point costs one falsy check.
+ */
+export const PRTS_TRACE = defineTactic({
+  id: 'prts-trace',
+  describe: 'Observer only: records which hook calls PRTS decides and which fall to legacy while a tool traces the match',
+  at: {
+    pickBand(ctx) {
+      return observe(ctx, 'pickBand');
+    },
+    pickCard(ctx) {
+      return observe(ctx, 'pickCard');
+    },
+    bountyKillChance(ctx) {
+      return observe(ctx, 'bountyKillChance', false);
+    },
+    takeOffers(ctx) {
+      return observe(ctx, 'takeOffers');
+    },
+    sellJunk(ctx) {
+      return observe(ctx, 'sellJunk');
+    },
+    *buyLoopSteps(ctx) {
+      return yield* observeSteps(ctx, ctx.args[0]?.fillOnly ? 'buyLoopSteps:fill' : 'buyLoopSteps:main');
+    },
+    levelUp(ctx) {
+      return observe(ctx, ctx.args[0]?.spare ? 'levelUp:spare' : 'levelUp');
+    },
+    spendDown(ctx) {
+      return observe(ctx, 'spendDown');
+    },
+    maybeFreeze(ctx) {
+      return observe(ctx, 'maybeFreeze', false);
+    },
+    equipItems(ctx) {
+      return observe(ctx, 'equipItems');
+    },
+    *arrangeSteps(ctx) {
+      return yield* observeSteps(ctx, ctx.args[0]?.final ? 'arrangeSteps:final' : 'arrangeSteps');
+    },
+    finishLayout(ctx) {
+      return observe(ctx, 'finishLayout');
+    },
+  },
+});
+
 export const PRTS_DIY = defineTactic({
   id: 'prts-diy',
   describe: 'PRTS per-seat sim-tuned custom operator rosters',
@@ -135,10 +239,12 @@ export const PRTS_DRAFT = defineTactic({
   describe: 'PRTS co-op/solo Band and SP_DRAFT card selection',
   at: {
     pickBand(ctx) {
+      traceWhy(ctx, 'draft');
       return pickPrtsBand(ctx.match, ctx.player);
     },
     pickCard(ctx) {
       const [cards, available] = ctx.args;
+      traceWhy(ctx, 'draft');
       return pickPrtsCard(ctx.match, ctx.player, cards, available);
     },
   },
@@ -296,6 +402,47 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
   });
 }
 
+/**
+ * Hook counters: the planner's answer for one main buy pass of rounds 6 to the boss round: the winning branch
+ * (`legacy-safe` when no alternative beat the baseline), the replayed ops, and each branch's total.
+ */
+function tracePlanChoice(m, ps, planned) {
+  const trace = prtsTraceOf(m);
+  if (!trace) return;
+  const scores = Array.isArray(planned?.scores) ? planned.scores : [];
+  const safe = scores.find((s) => s.id === 'legacy-safe') || null;
+  const entry = {
+    k: 'plan',
+    r: m.round,
+    s: ps.seat,
+    best: planned ? planned.bestId : null,
+    tape: planned?.tape?.length || 0,
+    n: scores.length,
+    c: scores.map((s) => [s.id, Math.round(s.total ?? 0)]),
+  };
+  const others = scores.filter((s) => s !== safe).map((s) => s.total ?? 0);
+  if (safe && others.length) entry.alt = Math.round(Math.max(...others) - (safe.total ?? 0));
+  pushPrtsTrace(trace, entry);
+}
+
+/**
+ * Hook counters: the focus and second bond the seat plays this round and where the focus came from, once per seat and
+ * round. syncPrtsState takes them from legacy's bondPlan (its cached answer is `ps._botFocus`, its memory
+ * `ps._botFocusId`); the entry only reads those, so no native alternative is computed.
+ */
+function traceFocus(m, ps) {
+  const trace = prtsTraceOf(m);
+  if (!trace || !firstThisRound(ps, 'focus', m.round)) return;
+  const st = prtsState(ps);
+  let source = 'none';
+  if (st.focus) {
+    if (ps._botFocus?.focus === st.focus) source = 'legacy bondPlan';
+    else if (ps._botFocusId === st.focus) source = 'legacy bondPlan memory';
+    else source = 'kept previous';
+  }
+  pushPrtsTrace(trace, { k: 'focus', r: m.round, s: ps.seat, focus: st.focus || null, second: st.second || null, source });
+}
+
 function traceInfiniteRun(m, ps, role, reserve, maxActions) {
   if (!m?.onBotTrace || m._botPrtsPlanning) return;
   const st = prtsState(ps);
@@ -441,6 +588,7 @@ export const PRTS_ENGINE = defineTactic({
         // seat does not own yet goes to prtsTakeOffers, which picks it (a full hand sells its weakest unprotected
         // piece first)
         if (ps.offers.some((offer) => investorOfferPick(m, ps, offer) >= 0)) {
+          traceWhy(ctx, 'investorOffer');
           prtsTakeOffers(m, ps);
           return;
         }
@@ -478,12 +626,13 @@ export const PRTS_ENGINE = defineTactic({
             return base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
           });
           if (wantsHyperOffer) {
+            traceWhy(ctx, 'hyperOffer');
             prtsTakeOffers(m, ps);
             return;
           }
         }
       }
-      return ctx.next(...ctx.args);
+      return passDown(ctx, ps.offers?.length ? 'fallthrough' : 'no offers');
     },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
@@ -492,12 +641,13 @@ export const PRTS_ENGINE = defineTactic({
         const stance = ctx.params?.stance ?? 'auto';
         const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
         syncPrtsState(m, ps, { stance, foresight: useForesight });
+        traceFocus(m, ps);
         useImmediateConsumables(m, ps);
         protectZeroTouchSustain(m, ps);
         protectPrtsBenchDiy(m, ps);
         protectPrtsEnginePieces(m, ps, { role, force: false });
       }
-      return ctx.next(...ctx.args);
+      return passDown(ctx, 'protect');
     },
     levelUp(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
@@ -506,11 +656,12 @@ export const PRTS_ENGINE = defineTactic({
         const role = effectivePrtsRole(m, ps, { stance, rawRole: prtsRoleOf(m, ps, { stance }) });
         // the Investor hyper seat levels on the human curve (and within its cap) from level 1, not only from 5
         if ((ps.shop?.level ?? 1) >= 5 || isInvestorHyperSeat(m, ps, role)) {
+          traceWhy(ctx, (ps.shop?.level ?? 1) >= 5 ? 'level>=5' : 'hyperSeat');
           prtsLevelUp(m, ps, { ...opts, role });
           return;
         }
       }
-      return ctx.next(...ctx.args);
+      return passDown(ctx, 'level<5');
     },
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
@@ -542,15 +693,21 @@ export const PRTS_ENGINE = defineTactic({
         }
 
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+          traceWhy(ctx, 'hiddenCore');
           yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
           return;
         }
 
         const minPlanRound = 6;
+        // the branch that sends the pass to legacy's buy loop (the entry's `why`)
+        let mainWhy = !m.wave ? 'no wave' : (m.round < minPlanRound ? 'r<6' : (m.round >= gd.bossRound ? 'boss round' : 'planner skipped'));
         if (m.wave && m.round >= minPlanRound && m.round < gd.bossRound && !m._botPrtsPlanning) {
           const planned = planPrtsPrep(m, ps, { role, useForesight });
           if (planned) tracePlannerOutcome(m, ps, role, reserve, planned);
+          tracePlanChoice(m, ps, planned);
+          mainWhy = planned ? planned.bestId : 'no plan';
           if (planned?.tape?.length) {
+            traceWhy(ctx, `tape:${planned.bestId}`);
             // the tape is replayed as recorded (the shadow branches ran the same Investor checks, so their buys are
             // on it; a buy between its steps would change the pool its later refreshes draw from); one check after it
             yield* replayPrtsTapeSteps(ps, planned.tape);
@@ -616,7 +773,7 @@ export const PRTS_ENGINE = defineTactic({
         }
         // the legacy buy loop refreshes and buys without an Investor check of its own, and sells for hand room
         // knowing only planProtected (customKeepSteps)
-        const res = yield* investorFirstSteps(m, ps, customKeepSteps(m, ps, ctx.next()), { reserve });
+        const res = yield* investorFirstSteps(m, ps, customKeepSteps(m, ps, nextSteps(ctx, mainWhy)), { reserve });
         yield* investorAssemblySteps(m, ps, reserve);
         if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
           prtsLevelUp(m, ps, { role, spare: true });
@@ -674,7 +831,7 @@ export const PRTS_ENGINE = defineTactic({
       }
       // the fill pass (legacy's buy loop) gets the same Investor check after each of its refreshes and purchases
       if (ps.isBot && !ps.autoplay) {
-        const fillSteps = customKeepSteps(m, ps, ctx.next());
+        const fillSteps = customKeepSteps(m, ps, nextSteps(ctx, 'fill'));
         return yield* investorFirstSteps(m, ps, fillSteps, { reserve: fundsReserveOf(m, ps) });
       }
       return yield* ctx.next();
@@ -695,14 +852,18 @@ export const PRTS_ENGINE = defineTactic({
             goal: 'R15 Hidden Core spend-down',
             reason: 'Rolling remaining shop gold for boss-round gear and carry items.',
           });
+          traceWhy(ctx, 'hiddenCore');
           prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: 24, checkRefresh: null });
           return;
         }
         // the designated hyper seat assembling Investor: legacy's spend-down rule with the Investor check before
         // each refresh (legacy's own refreshes would discard a member they show)
-        if (prtsInvestorSpendDown(m, ps)) return;
+        if (prtsInvestorSpendDown(m, ps)) {
+          traceWhy(ctx, 'investorSpend');
+          return;
+        }
       }
-      return ctx.next(...ctx.args);
+      return passDown(ctx, 'fallthrough');
     },
   },
 });
@@ -714,7 +875,7 @@ export const PRTS_ITEMS = defineTactic({
     equipItems(ctx) {
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) equipPrtsItems(m, ps);
-      return ctx.next(...ctx.args);
+      return passDown(ctx, 'gear first');
     },
   },
 });
@@ -727,6 +888,8 @@ export const PRTS_PLACEMENT = defineTactic({
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       const trace = opts.final ? prtsTraceOf(m) : null;
       const note = trace ? startArrangeTrace(trace, m, ps) : null;
+      // the hook counters' `why` when the arrangement falls to legacy's
+      let legacyWhy = 'legacy';
       if (ps.isBot && !ps.autoplay) {
         // the arrangement's withdrawals (legacy's included) honour planProtected: keep Investor members off the sale,
         // and the custom tier 6 operators (the Final Assault's bench sale after the layout honours it too)
@@ -767,6 +930,7 @@ export const PRTS_PLACEMENT = defineTactic({
             });
           }
           if (note) note.path = 'boss';
+          traceWhy(ctx, 'boss');
           return keepArrangeJob(note, ps, yield* prtsHiddenCoreArrangeSteps(m, ps, opts));
         }
         const infCount = infectionTilesOf(m, ps).size;
@@ -806,6 +970,7 @@ export const PRTS_PLACEMENT = defineTactic({
             });
           }
           if (note) note.path = isNormalCoopSustain ? 'sustain' : 'hyper';
+          traceWhy(ctx, isNormalCoopSustain ? 'sustain' : 'hyper');
           return keepArrangeJob(note, ps, yield* prtsNormalSustainArrangeSteps(m, ps, opts));
         }
         if (opts.final && m.onBotTrace && !m._botPrtsPlanning) {
@@ -818,12 +983,15 @@ export const PRTS_PLACEMENT = defineTactic({
             reason: `Using exposure-model placement & finishing facing/tile tweaks (${m.botRehearsal} layouts).`,
           });
         }
+        if (m.isSolo) legacyWhy = 'solo';
+        else if (!m.wave) legacyWhy = 'boss round';
+        else legacyWhy = m.round < 4 ? 'r<4' : (hasTeamMedic(m, gd) ? '1-touch' : '0-touch');
       }
-      return keepArrangeJob(note, ps, yield* ctx.next());
+      return keepArrangeJob(note, ps, yield* nextSteps(ctx, legacyWhy));
     },
     finishLayout(ctx) {
       prtsFinishLayout(ctx.match, ctx.player);
-      const r = ctx.next(...ctx.args);
+      const r = passDown(ctx, 'finish');
       const trace = prtsTraceOf(ctx.match);
       if (trace) traceBattleBoard(trace, ctx.match, ctx.player);
       return r;
@@ -847,6 +1015,8 @@ export const PRTS_SELL_SINGLES = defineTactic({
       const r = ctx.next();
       const { match: m, player: ps, params: p } = ctx;
       if (m.round < p.fromRound) return r;
+      // while tracing: these sales are PRTS's own, not part of the legacy stretch they run inside
+      const own = ownBegin(hookRecOf(m, ps), ps);
       // planProtected below then also covers the hyper seat's Investor members
       protectInvestorMembers(m, ps);
       const gd = gdOf(m, ps);
@@ -874,12 +1044,14 @@ export const PRTS_SELL_SINGLES = defineTactic({
           baseCounts.set(base, Math.max(0, (baseCounts.get(base) || 1) - 1));
         }
       }
+      ownEnd(own);
       return r;
     },
   },
 });
 
 export const PRTS_TACTICS = Object.freeze([
+  PRTS_TRACE,
   PRTS_DIY,
   PRTS_DIY_T6,
   PRTS_DRAFT,
@@ -892,6 +1064,7 @@ export const PRTS_TACTICS = Object.freeze([
 export const PRTS_BOT = defineProfile({
   id: 'prts',
   tactics: [
+    PRTS_TRACE,
     PRTS_DRAFT,
     PRTS_DIY_T6,
     PRTS_ENGINE,
