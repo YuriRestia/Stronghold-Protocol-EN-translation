@@ -9,6 +9,7 @@ import {
   buyLoopSteps as legacyBuyLoopSteps,
   equipItems as legacyEquipItems,
   LAYOUT_PARAMS,
+  planLayoutSteps,
   runSteps,
 } from './bot.js';
 import { countFree, freeSlot, parseKey } from './board.js';
@@ -55,7 +56,7 @@ import {
   foresightSmartLevelSix,
   foresightSnipeSteps,
 } from './botPrtsForesight.js';
-import { prtsPlanLayoutSteps } from './botPrtsPlacement.js';
+import { infectionTilesOf } from './botPrtsPlacement.js';
 
 const TAPED_OPS = Object.freeze([
   'buy',
@@ -407,10 +408,19 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   if (sm.round >= 8 && countFree(sps.hand) <= 2) {
     prtsNativeSellJunk(sm, sps, { role: 'anchor', maxSingleTier: 2, singleFromRound: 8 });
   }
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    drainGen(naturalInfiniteSteps(sm, sps, {
+      maxActions: 160,
+      reserve,
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      checkPaidRoll: null,
+    }), 240);
+  }
+  prtsInvestorTradeLoop(sm, sps, { maxSteps: 6 });
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false })) break;
   }
-  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 320);
+  drainGen(prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true })) break;
   }
@@ -418,7 +428,17 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
 
 function deployEvaluatedLineup(sm, sps) {
   const { set } = prtsChooseLineup(sm, sps, undefined, { fast: true });
-  const plan = runSteps(prtsPlanLayoutSteps(sm, sps, set, LAYOUT_PARAMS));
+  const infectionTiles = infectionTilesOf(sm, sps);
+  let plan = runSteps(planLayoutSteps(
+    sm,
+    sps,
+    set,
+    LAYOUT_PARAMS,
+    infectionTiles.size > 0 ? { occupied: infectionTiles } : {},
+  ));
+  if (!plan || plan.size < set.length) {
+    plan = runSteps(planLayoutSteps(sm, sps, set, LAYOUT_PARAMS));
+  }
   const targetSet = new Set(set.map((p) => p.uid));
   const displaced = [...sps.board.values()].filter((p) => p?.kind === 'chess' && !targetSet.has(p.uid));
   const offBoard = set.filter((p) => sps.find(p.uid)?.area !== 'board');
@@ -473,6 +493,17 @@ function evaluateEconomyLeaf(sm, sps) {
     + (sps.shop?.freeRefreshes || 0)
     + (gd.leftoverKeptBands?.includes(sps.bandId) ? Math.min(sps.funds, 10) : 0);
 
+  const copyCounts = new Map();
+  for (const p of sps.allChess()) {
+    if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
+    const base = gd.baseIdOf(p.id);
+    copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
+  }
+  let pairs = 0;
+  for (const c of copyCounts.values()) {
+    if (c === 2) pairs++;
+  }
+
   let elites = 0;
   let boardValue = 0;
   let boardItems = 0;
@@ -493,6 +524,7 @@ function evaluateEconomyLeaf(sm, sps) {
     + cycleBonus
     + nextGold * 2
     + elites * 38
+    + pairs * 10
     + bondTiers * 22
     + boardItems * 12
     + Math.min(5, lv) * 6
@@ -766,8 +798,11 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
     if (alt.leaks > base.leaks + maxExtraLeaks) continue;
     if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks) continue;
 
-    const beatsTotal = alt.total >= base.total + 20;
-    const saferClear = baseTwoRdLeaks > 0 && altTwoRdLeaks < baseTwoRdLeaks && alt.total >= base.total - 5;
+    const beatsTotal = alt.total >= base.total + 25;
+    const savedLeaks = baseTwoRdLeaks - altTwoRdLeaks;
+    const saferClear = baseTwoRdLeaks > 0
+      && (savedLeaks >= 2 || (savedLeaks >= 1 && (ps.lp <= 18 || base.leaks >= ps.lp)))
+      && alt.total >= base.total + 5;
     if ((beatsTotal || saferClear) && alt.total > winner.total) {
       winner = alt;
     }

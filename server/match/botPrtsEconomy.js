@@ -1401,6 +1401,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         || (isFocusDiy && ownedCopies === 0 && ps.funds >= price + 4)
         || (m.round < gd.bossRound && econ.gainMorph > 0);
 
+      const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
       if (boardFull && !forceBuy) {
         const needRole = (isBlockerRec(rec) && ctx.roles.blockers < 2)
           || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2)
@@ -1412,12 +1413,12 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         } else {
           const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
           const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
-          const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
-          const keepPair = inFocus || wantOffDiy || (rec.tier || 1) >= minPairTier
-            || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 6)
+          const keepPair = inFocus || wantOffDiy
+            || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 5)
             || (m.round < gd.bossRound && econ.recurringEngine > 0)
-            || (inSecond && ctx.pairs < 5)
-            || (ctx.pairs < 5 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3);
+            || (inSecond && ctx.pairs < 4 && countFree(ps.hand) >= 2)
+            || (ctx.pairs < 4 && (rec.tier || 1) >= minPairTier && countFree(ps.hand) >= 3)
+            || (ctx.pairs < 4 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3);
           if (rec.isGolden || !keepPair) return;
         }
       }
@@ -1428,12 +1429,14 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
         bestScore = sc;
         bestSlot = idx;
         bestPrice = price;
-        bypassEv = forceBuy || ownedCopies > 0 || (isDiy && (inFocus || wantOffDiy));
+        bypassEv = forceBuy
+          || (ownedCopies > 0 && (inFocus || onBoardBase || isDiy || econ.recurringEngine > 0))
+          || (isDiy && (inFocus || wantOffDiy));
       }
     });
 
     const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-    const rollBuffer = (ctx.pairs >= 2 || m.round >= 9) ? reserve : Math.max(2, reserve);
+    const rollBuffer = refreshCost > 0 ? Math.max(2, reserve) : reserve;
     const canPaidRefresh = !fillOnly && paidRefreshes < maxRefreshes
       && ps.funds >= refreshCost + rollBuffer;
     const minBuyScore = boardFull ? 6 : 2;

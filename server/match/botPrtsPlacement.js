@@ -10,6 +10,7 @@ import {
   createRehearsalSteps,
   devourFeedSteps,
   effDps,
+  faDamageLineups,
   fieldModel,
   LAYOUT_PARAMS,
   LayoutPlan,
@@ -1088,6 +1089,39 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'patrol' }));
     }
 
+    if (m.round === gd.bossRound) {
+      const faAlts = faDamageLineups(m, ps, chosen);
+      for (const alt of faAlts) {
+        const altLineup = new Set(alt.set.map((p) => p.uid));
+        const altFirst = yield* planLayoutSteps(m, ps, alt.set, bodyParams);
+        if (altFirst) {
+          altFirst.lineup = altLineup;
+          altFirst.swaps = alt.swaps;
+          addPlan(altFirst);
+          const altChain = leaderChainPlan(m, ps, alt.set, altFirst);
+          if (altChain) {
+            altChain.lineup = altLineup;
+            altChain.swaps = alt.swaps;
+            addPlan(altChain);
+          }
+        }
+        if (isGunBossRound(m)) {
+          const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams, { edgeMode: 'far' });
+          if (altDecoy) {
+            altDecoy.lineup = altLineup;
+            altDecoy.swaps = alt.swaps;
+            addPlan(altDecoy);
+          }
+        }
+        for (const q of alt.ins || []) {
+          if (!known.has(q.uid)) {
+            known.add(q.uid);
+            rehChosen.push(q);
+          }
+        }
+      }
+    }
+
     if (noTouch && !hasChosenSustain) {
       const healerAlt = buildHealerSwapLineup(m, ps, chosen, fieldModel(m, ps, true));
       if (healerAlt) {
@@ -1228,7 +1262,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     }
   }
 
-  const maxPlans = Math.min(14, Math.max(m.botRehearsal || 0, 8) + 6);
+  const maxPlans = Math.min(16, Math.max(m.botRehearsal || 0, 8) + 8);
   if (final) {
     for (const variant of REHEARSAL_VARIANTS) {
       if (plans.length >= maxPlans) break;

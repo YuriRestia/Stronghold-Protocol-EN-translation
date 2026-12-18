@@ -454,8 +454,6 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
           priority = 60 + (rec.tier || 1);
         } else if ((rec.tier || 1) >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
           priority = 57 + (rec.tier || 1);
-        } else if ((rec.tier || 1) >= 4 && ps.funds - price >= Math.max(bankReserve, 6)) {
-          priority = 56 + (rec.tier || 1);
         } else if (hasDuckLordLobby(m, gd) && (rec.tier || 1) >= 3 && ps.funds - price >= Math.max(bankReserve, 5)) {
           priority = 55 + (rec.tier || 1);
         } else if (allowLooseCombatGear && (rec.tier || 1) >= 2 && ps.funds - price >= Math.max(bankReserve, 4)) {

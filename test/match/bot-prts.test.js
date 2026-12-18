@@ -2470,7 +2470,7 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
     assert.ok(healerCover.has(blockerKey),
       `medic at ${healerKey} facing ${layout.dirOf(healerUnit.uid)} should cover frontline blocker at ${blockerKey}`);
 
-    // 2) findBestPrtsShopItem keeps T3 gated during rolling outside Duck Lord, allows T4+, and unlocks T3 under Duck Lord lobby.
+    // 2) findBestPrtsShopItem keeps T3-T4 gated during rolling outside Duck Lord, allows T5+, and unlocks T3 under Duck Lord lobby.
     const carry = give(h.m, p0, sniperId, 'board', legalTileFor(h.m, p0, sniperId));
     assert.ok(carry);
     const gearByTier = (tier) => Object.keys(DATA.items).find((id) => {
@@ -2479,7 +2479,8 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
     });
     const t3Gear = gearByTier(3);
     const t4Gear = gearByTier(4);
-    assert.ok(t3Gear && t4Gear);
+    const t5Gear = gearByTier(5);
+    assert.ok(t3Gear && t4Gear && t5Gear);
 
     p0.funds = 40;
     p0.shop.slots.fill(null);
@@ -2487,7 +2488,10 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
     assert.equal(findBestPrtsShopItem(h.m, p0), null, 'T3 loose combat gear stays gated outside Duck Lord lobby');
 
     p0.shop.slots[0] = { id: t4Gear, kind: 'item', basePrice: h.m.gd.item(t4Gear)?.price || 4, frozen: false, sold: false };
-    assert.equal(findBestPrtsShopItem(h.m, p0)?.slotIdx, 0, 'T4+ combat gear should be picked above reserve');
+    assert.equal(findBestPrtsShopItem(h.m, p0), null, 'T4 loose combat gear stays gated during active rolling outside Duck Lord');
+
+    p0.shop.slots[0] = { id: t5Gear, kind: 'item', basePrice: h.m.gd.item(t5Gear)?.price || 5, frozen: false, sold: false };
+    assert.equal(findBestPrtsShopItem(h.m, p0)?.slotIdx, 0, 'T5+ combat gear should be picked above reserve');
 
     p0.shop.slots[0] = { id: t3Gear, kind: 'item', basePrice: h.m.gd.item(t3Gear)?.price || 3, frozen: false, sold: false };
     h.m.order[1].bandId = 'band_ducklord';
@@ -2513,6 +2517,17 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
     give(h.m, p0, sniperId, 'hand');
     runGen(prtsNormalSustainArrangeSteps(h.m, p0, { final: true }));
     assert.ok(p0.deployCount <= p0.deployCap);
+
+    // 4) Stage 14A-6 prtsBuyLoopSteps does not burn the last 1g on a dead R10 paid refresh with no buyable copy budget.
+    h.toPrep(10);
+    p0.funds = 1;
+    p0.shop.frozen = false;
+    p0.shop.freeRefreshes = 0;
+    p0.shop.slots.fill(null);
+    const refsBefore = p0.stats.refreshes;
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 5 }));
+    assert.equal(p0.funds, 1, 'prtsBuyLoopSteps must keep the last 1g instead of firing a dead R10 paid refresh');
+    assert.equal(p0.stats.refreshes, refsBefore, 'dead 1g paid refresh count must remain unchanged');
 
     checkInvariants(h.m);
   } finally {
