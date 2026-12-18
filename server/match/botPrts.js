@@ -32,6 +32,7 @@ import {
   bestZeroTouchSustainPiece,
   buildContext,
   buyInvestorMembersFirst,
+  customKeepSteps,
   investorFirstSteps,
   prtsBuyLoopSteps,
   prtsChooseLineup,
@@ -427,7 +428,11 @@ export const PRTS_ENGINE = defineTactic({
   at: {
     takeOffers(ctx) {
       const { match: m, player: ps } = ctx;
-      if (ps.isBot && !ps.autoplay) protectInvestorMembers(m, ps);
+      if (ps.isBot && !ps.autoplay) {
+        protectInvestorMembers(m, ps);
+        // the prep's first sale can be an offer pick making hand room: the custom tier 6 operators are kept from here
+        protectPrtsBenchDiy(m, ps);
+      }
       if (ps.isBot && !ps.autoplay && ps.offers?.length) {
         const gd = gdOf(m, ps);
         const stance = ctx.params?.stance ?? 'auto';
@@ -609,8 +614,9 @@ export const PRTS_ENGINE = defineTactic({
           if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
           yield;
         }
-        // the legacy buy loop refreshes and buys without an Investor check of its own
-        const res = yield* investorFirstSteps(m, ps, ctx.next(), { reserve });
+        // the legacy buy loop refreshes and buys without an Investor check of its own, and sells for hand room
+        // knowing only planProtected (customKeepSteps)
+        const res = yield* investorFirstSteps(m, ps, customKeepSteps(m, ps, ctx.next()), { reserve });
         yield* investorAssemblySteps(m, ps, reserve);
         if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
           prtsLevelUp(m, ps, { role, spare: true });
@@ -668,7 +674,8 @@ export const PRTS_ENGINE = defineTactic({
       }
       // the fill pass (legacy's buy loop) gets the same Investor check after each of its refreshes and purchases
       if (ps.isBot && !ps.autoplay) {
-        return yield* investorFirstSteps(m, ps, ctx.next(), { reserve: fundsReserveOf(m, ps) });
+        const fillSteps = customKeepSteps(m, ps, ctx.next());
+        return yield* investorFirstSteps(m, ps, fillSteps, { reserve: fundsReserveOf(m, ps) });
       }
       return yield* ctx.next();
     },
@@ -676,6 +683,7 @@ export const PRTS_ENGINE = defineTactic({
       const { match: m, player: ps } = ctx;
       if (ps.isBot && !ps.autoplay) {
         protectInvestorMembers(m, ps);
+        protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
           const st = prtsState(ps);
@@ -720,8 +728,10 @@ export const PRTS_PLACEMENT = defineTactic({
       const trace = opts.final ? prtsTraceOf(m) : null;
       const note = trace ? startArrangeTrace(trace, m, ps) : null;
       if (ps.isBot && !ps.autoplay) {
-        // the arrangement's withdrawals (legacy's included) honour planProtected: keep Investor members off the sale
+        // the arrangement's withdrawals (legacy's included) honour planProtected: keep Investor members off the sale,
+        // and the custom tier 6 operators (the Final Assault's bench sale after the layout honours it too)
         protectInvestorMembers(m, ps);
+        protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
         const isHiddenBoss = opts.final
           && !m.wave

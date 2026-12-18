@@ -37,6 +37,7 @@ import {
 import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 import {
+  customKeepUids,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   HYPER_FARM_ITEM_PREFIXES,
@@ -1287,7 +1288,8 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
  * - On R14 (bossRound): preserve DIY pieces, elites, BOARD_AND_DECK members, and item carriers for R15,
  *   while spending expiring R14 funds on faItemMods combat gear onto top carries.
  * - On R15 (hiddenRound): when sellBench is true (after rehearsal picks the final R15 lineup), sell all
- *   unfielded bench units except BOARD_AND_DECK members and item carriers, drop reserve to 0, and buy/equip
+ *   unfielded bench units except BOARD_AND_DECK members, item carriers and the seat's custom tier 6 operators
+ *   (customKeepUids), drop reserve to 0, and buy/equip
  *   boss gear onto deployed carries.
  */
 export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, checkRefresh = null } = {}) {
@@ -1297,8 +1299,11 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   if ((!isBoss && !isHidden) || !ps.isBot || ps.autoplay) return;
 
   if (sellBench) {
+    // the seat's custom tier 6 operators stay in both boss rounds
+    const customKeep = customKeepUids(m, ps);
     for (const p of [...ps.hand]) {
       if (!p || p.kind !== 'chess' || (p.items || []).length) continue;
+      if (customKeep.has(p.uid)) continue;
       const c = gd.chess(p.id);
       if (!c) continue;
       if ((c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK')) continue;

@@ -37,6 +37,7 @@ import {
   syncPrtsState,
 } from '../../server/match/botPrtsMacro.js';
 import {
+  customKeepUids,
   designatedPrtsRole,
   effectivePrtsRole,
   hyperLevelCapOf,
@@ -60,6 +61,7 @@ import {
   prtsNativeSellJunk,
   prtsSellJunk,
   prtsTakeOffers,
+  protectedBondTiers,
   protectInvestorMembers,
   protectZeroTouchSustain,
 } from '../../server/match/botPrtsEconomy.js';
@@ -4186,6 +4188,176 @@ test('PRTS sell junk: a benched tier 1 elite the full lineup no longer fields is
     };
     assert.equal(run(10), false, 'R10: the replaced tier 1 elite is sold');
     assert.equal(run(6), true, 'R6: kept (the rule starts at R7)');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+const CUSTOM_T6 = 'chess_char_6_diy1_a';
+
+/** The PRTS profile's sellJunk chain in its order: the engine's protections, the single-copy shed, legacy's sale. */
+function runPrtsSellJunk(m, ps) {
+  const legacy = () => sellJunk(m, ps);
+  const shed = () => PRTS_SELL_SINGLES.at.sellJunk({
+    match: m,
+    player: ps,
+    params: { fromRound: 9, maxTier: 2 },
+    args: [],
+    next: legacy,
+  });
+  PRTS_ENGINE.at.sellJunk({ match: m, player: ps, params: {}, args: [], next: shed });
+}
+
+test('PRTS sell junk: a benched custom tier 6 operator is not sold, in the boss rounds and before them', () => {
+  const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
+  try {
+    h.toPrep(1);
+    assert.ok(p0.gd.chess(CUSTOM_T6)?.diyFor, 'the seat has a custom tier 6 operator');
+    const elites = plainOf(6).map((id) => gd.chess(id)?.goldenId).filter(Boolean);
+    const seatWithFullBench = (round) => {
+      setUp(round);
+      p0.shop.level = 6;
+      const cap = p0.deployCap;
+      assert.ok(elites.length >= cap + 5, 'enough tier 6 elites for the board and the bench');
+      // five tier 6 elites on the bench outrank the custom operator in legacy's bench budget (4 in co-op)
+      const { benched } = seatFromLists(h, p0, elites.slice(0, cap), [CUSTOM_T6, ...elites.slice(cap, cap + 5)]);
+      return benched[0];
+    };
+    // rounds: an early one, one of the old R9-R13 window, the Final Assault, the Hidden Core
+    for (const round of [5, 10, gd.bossRound, gd.hiddenRound]) {
+      const unprotected = seatWithFullBench(round);
+      sellJunk(h.m, p0);
+      assert.equal(!!p0.find(unprotected.uid), false, `R${round}: legacy's bench budget sells it when nothing protects it`);
+
+      const custom = seatWithFullBench(round);
+      assert.ok(customKeepUids(h.m, p0).has(custom.uid));
+      runPrtsSellJunk(h.m, p0);
+      assert.ok(p0.find(custom.uid), `R${round}: the PRTS sale chain keeps the custom tier 6 operator`);
+      assert.equal(planProtected(h.m, p0, custom), true, `R${round}: it is under planProtected`);
+    }
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS custom tier 6 operator: every hook that leads into a sale protects it, and the R15 bench sale keeps it', () => {
+  const { h, gd, p0, plainOf, setUp } = investorSeats(10003);
+  try {
+    h.toPrep(1);
+    const stop = () => undefined;
+    const emptySteps = () => [][Symbol.iterator]();
+    const hooks = {
+      takeOffers: () => PRTS_ENGINE.at.takeOffers({ match: h.m, player: p0, params: {}, args: [], next: stop }),
+      'buyLoopSteps (fill pass)': () => runGen(PRTS_ENGINE.at.buyLoopSteps({
+        match: h.m,
+        player: p0,
+        params: {},
+        args: [{ fillOnly: true, maxRefreshes: 0 }],
+        next: emptySteps,
+      })),
+      spendDown: () => PRTS_ENGINE.at.spendDown({ match: h.m, player: p0, params: {}, args: [], next: stop }),
+      arrangeSteps: () => runGen(PRTS_PLACEMENT.at.arrangeSteps({
+        match: h.m,
+        player: p0,
+        args: [{}],
+        next: emptySteps,
+      })),
+    };
+    for (const round of [gd.bossRound, gd.hiddenRound]) {
+      for (const [name, run] of Object.entries(hooks)) {
+        setUp(round);
+        const { benched } = seatFromLists(h, p0, plainOf(5).slice(0, 2), [CUSTOM_T6]);
+        const custom = benched[0];
+        assert.equal(planProtected(h.m, p0, custom), false, 'precondition: nothing protects it yet this round');
+        run();
+        assert.equal(planProtected(h.m, p0, custom), true, `R${round} ${name}: the custom operator is protected`);
+        assert.ok(p0.find(custom.uid), `R${round} ${name}: and still owned`);
+      }
+    }
+
+    // the Hidden Core's bench sale after the final lineup: other bench pieces go, the custom operator stays
+    setUp(gd.hiddenRound);
+    const { benched } = seatFromLists(h, p0, plainOf(5).slice(0, 2), [CUSTOM_T6, plainOf(4)[0]]);
+    prtsBossItemHunt(h.m, p0, { sellBench: true, maxRefreshes: 0 });
+    assert.ok(p0.find(benched[0].uid), 'R15 bench sale keeps the custom tier 6 operator');
+    assert.equal(!!p0.find(benched[1].uid), false, 'R15 bench sale still sells a plain bench piece');
+
+    // a human seat under AI 托管 is not covered
+    p0.autoplay = true;
+    assert.equal(customKeepUids(h.m, p0).size, 0);
+    p0.autoplay = false;
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS lineup: the Elite alliance does not block a board replacement, the focus bond still does', () => {
+  // the guard itself: Elite (suntShip) is kept only as the focus or the second; any other bond from tier 2
+  const tiers = { suntShip: { tier: 2 }, steadShip: { tier: 2 }, lateranoShip: { tier: 1 }, preciShip: { tier: 1 } };
+  assert.deepEqual([...protectedBondTiers({ focus: null, second: null }, tiers)], [['steadShip', 2]]);
+  assert.deepEqual(
+    [...protectedBondTiers({ focus: 'lateranoShip', second: 'preciShip' }, tiers)],
+    [['steadShip', 2], ['lateranoShip', 1], ['preciShip', 1]],
+  );
+  assert.equal(protectedBondTiers({ focus: null, second: 'suntShip' }, tiers).get('suntShip'), 2, 'Elite as the second bond');
+  assert.equal(protectedBondTiers({ focus: 'suntShip', second: null }, tiers).get('suntShip'), 2, 'Elite as the focus');
+
+  // seed 10003: the room bans neither Laterano nor Elite
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10003, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(1);
+    const gd = h.m.gd;
+    const p0 = h.m.order[0];
+    h.m.round = 10;
+    p0.shop.level = 5;
+    p0.lp = 25;
+    p0.bandId = 'band_justin';
+    p0.layers = {};
+    const elite = (id) => gd.chess(id).goldenId;
+    // five elites (Elite at its 5-elite tier), three Laterano members (its first tier), a benched tier 6 operator
+    const lowElite = elite('chess_char_1_01_a');
+    const board = [lowElite, elite('chess_char_1_10_a'), elite('chess_char_3_01_a'), elite('chess_char_3_04_a'),
+      elite('chess_char_3_05_a'), 'chess_char_4_01_a', 'chess_char_4_06_a', 'chess_char_4_03_a'];
+    const high = 'chess_char_6_02_a';
+    const lineupWith = (state) => {
+      const { placed, benched } = seatFromLists(h, p0, board, [high]);
+      p0.botStrategyState = { prts: { role: 'anchor', ...state } };
+      assert.deepEqual(gd.bond('suntShip').thresholds, [2, 5]);
+      assert.equal(p0.bonds.suntShip?.tier, 2, 'precondition: Elite is at its 5-elite tier');
+      assert.equal(p0.bonds.lateranoShip?.tier, 1, 'precondition: Laterano holds its first tier with three members');
+      const trace = [];
+      h.m._prtsTrace = trace;
+      const chosen = prtsChooseLineup(h.m, p0).set.map((q) => q.uid);
+      h.m._prtsTrace = null;
+      const call = trace.filter((e) => e.k === 'promote').pop();
+      // every replacement the rule weighed for the tier 1 elite (first swap round)
+      const pairs = call.it[0].pairs.filter((x) => x.l === placed[0].uid);
+      return { chosen, pairs, low: placed[0], bench: benched[0] };
+    };
+
+    // the lineup climb fields the tier 6 operator for a tier 4 one, which the rule then weighs against the tier 1 elite
+    const free = lineupWith({});
+    const freePair = free.pairs.find((x) => x.res === 'ok');
+    assert.ok(freePair, 'the evaluator rates a swap of the tier 1 elite higher and no guard stops it');
+    assert.ok(
+      freePair.bonds.some(([id, from, to]) => id === 'suntShip' && from === 2 && to === 1),
+      'that swap takes Elite below its 5-elite tier',
+    );
+    assert.ok(free.chosen.includes(free.bench.uid), 'the benched tier 6 operator is fielded');
+    assert.ok(!free.chosen.includes(free.low.uid), 'the tier 1 elite leaves the lineup');
+
+    // with Laterano as the focus, whichever bench operator is weighed against the tier 1 elite, the focus guard
+    // stops the swap
+    const focused = lineupWith({ focus: 'lateranoShip' });
+    assert.ok(focused.pairs.length > 0, 'a replacement of the tier 1 elite was weighed');
+    for (const pair of focused.pairs) {
+      assert.equal(pair.res, 'bond', 'the swap is stopped by a bond guard');
+      assert.equal(pair.guard, 'lateranoShip', 'the focus bond would lose its tier');
+    }
+    assert.ok(focused.chosen.includes(focused.low.uid), 'the tier 1 elite that holds the focus tier stays');
   } finally {
     h.m.dispose();
   }

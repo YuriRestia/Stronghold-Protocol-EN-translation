@@ -13,11 +13,11 @@ import {
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   HYPER_BAND_ORDER,
-  investorKeepUids,
   investorShopPick,
   isInfiniteViableSeed,
   prtsLevelUpAllowed,
   rolePolicyOf,
+  saleLockedUids,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
@@ -676,9 +676,10 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
     const b = gd.baseIdOf(q.id);
     counts.set(b, (counts.get(b) || 0) + 1);
   }
-  const investorKeep = investorKeepUids(m, ps);
+  // the hyper seat's Investor members and the seat's custom tier 6 operators (one bought during the cycle too)
+  const saleLocked = saleLockedUids(m, ps);
   for (const q of ps.allChess()) {
-    if (keepUids.has(q.uid) || investorKeep.has(q.uid) || gd.isGolden(q.id)) continue;
+    if (keepUids.has(q.uid) || saleLocked.has(q.uid) || gd.isGolden(q.id)) continue;
     const rec = gd.chess(q.id);
     const b = gd.baseIdOf(q.id);
     const needEngine = !profitOnly && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
@@ -714,7 +715,8 @@ function topActiveAnyBond(ps) {
  * When the highest active bond reaches 999 layers and another active bond stays below cap,
  * sell one un-itemized non-golden member that cleanly deactivates only that capped bond
  * so subsequent gifts rotate to the next uncapped alliance (never deactivating engine bonds).
- * `keepUids`: pieces never sold here (the hyper seat's Investor members, investorKeepUids).
+ * `keepUids`: pieces never sold here (saleLockedUids: the hyper seat's Investor members and the seat's custom tier 6
+ * operators).
  */
 export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP, keepUids = null) {
   const top = topActiveAnyBond(ps);
@@ -776,7 +778,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     takeTrackedOffers();
 
     if (!profitOnly) {
-      const rotated = rotateCappedTopBond(ps, gd, BOND_LAYER_CAP, investorKeepUids(m, ps));
+      const rotated = rotateCappedTopBond(ps, gd, BOND_LAYER_CAP, saleLockedUids(m, ps));
       if (rotated) {
         keepUids.delete(rotated.uid);
         acts++;

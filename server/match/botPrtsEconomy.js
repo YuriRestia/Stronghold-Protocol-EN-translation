@@ -58,6 +58,7 @@ import {
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  customKeepUids,
   designatedPrtsRole,
   DUSK_BASE,
   effectivePrtsRole,
@@ -68,8 +69,10 @@ import {
   investorShopPick,
   isAssemblingInvestor,
   isHyperFarmingActive,
+  isSaleLocked,
   MOUNTAIN_BASE,
   rolePolicyOf,
+  saleLockedUids,
   SANTALLA_BASE,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
@@ -610,8 +613,13 @@ function climbLineup(m, ps, ctx, set0, bench0, standalone = null, maxIter = 4, {
 // base is not deployed takes the place of a deployed tier 1-2 unit or tier 1 elite when the human-trained NNUE value
 // head (botPrtsNnue.js) rates the swapped board higher on value and on the hard-clear head, unless the low unit carries
 // items, prints layers or gold from the board, holds an Investor / hyper-rig role, or the swap lowers the focus, the
-// second or a tier >= 2 bond, or the blocker / anti-air / sustain counts.
+// second or a tier >= 2 bond (the Elite alliance only as the focus or the second), or the blocker / anti-air / sustain
+// counts.
 const PROMOTE_MAX_SWAPS = 3;
+// The Elite alliance (绝技): it counts the elite operators on the board, so merging brings it and no unit is fielded
+// for it. [src: data/bonds.json suntShip: bondId, thresholds [2, 5], countMode BOARD_ALL_CHESS; built by
+// tools/build-data.mjs buildBonds from the official activity table's bondInfoDict]
+const ELITE_BOND = 'suntShip';
 const HYPER_RIG_BASES = Object.freeze(new Set([
   EXECUTOR_ALTER_BASE, CIVILIGHT_BASE, MOUNTAIN_BASE, SANTALLA_BASE, INES_BASE, VINA_BASE,
   DUSK_BASE, ASTGENNE_BASE, SARIA_BASE, SWIRE_ALTER_BASE, BAGPIPE_BASE, SILENCE_BASE,
@@ -649,12 +657,20 @@ function bondsOfSet(gd, ps, set) {
   return computeBonds(gd, { board, hand: ps.hand.filter(Boolean), layers: ps.layers, bondCountBonus: ps.bondCountBonus });
 }
 
-/** Bonds a swap must not weaken: the focus, the second and every bond already past its first threshold. */
-function protectedBondTiers(ctx, bonds) {
+/**
+ * Bonds a swap must not weaken, as bond id -> the tier to keep: the focus, the second and every bond already past its
+ * first threshold. The Elite alliance (ELITE_BOND) is guarded only as the focus or the second: its higher tier comes
+ * from the elites the seat happens to field, and no better unit is kept on the bench for it.
+ */
+export function protectedBondTiers(ctx, bonds) {
   const out = new Map();
   for (const [id, b] of Object.entries(bonds)) {
     if (!b?.tier) continue;
-    if (id === ctx.focus || id === ctx.second || b.tier >= 2) out.set(id, b.tier);
+    const named = id === ctx.focus || id === ctx.second;
+    const pastFirstTier = b.tier >= 2 && id !== ELITE_BOND;
+    if (named || pastFirstTier) {
+      out.set(id, b.tier);
+    }
   }
   return out;
 }
@@ -1232,7 +1248,7 @@ function activeBoardAndDeckDrop(gd, ps, piece) {
 
 /**
  * Native PRTS bench retention & junk selling replacing legacy's sellJunk + SELL_SINGLES:
- * preserves chosen board units, item holders (incl. Beacon gifts), Golden Elites, up to 2 T6 DIYs,
+ * preserves chosen board units, item holders (incl. Beacon gifts), Golden Elites, every custom tier 6 operator,
  * band_jesica Kjerag anchors, 0-Touch sustain bases, healthy engine bridges, live pairs, and
  * active BOARD_AND_DECK bond contributors while trimming excess bench/single clutter cleanly.
  */
@@ -1273,11 +1289,6 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     }
   }
 
-  if (m.round >= 9 && m.round < gd.bossRound) {
-    const diyT6 = ps.allChess().filter((p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6);
-    for (const p of diyT6.slice(0, 2)) lockedUids.add(p.uid);
-  }
-
   if (canHoldEngineBridges(m, ps, { role, forBuy: false })) {
     const byBase = new Map();
     for (const p of ps.allChess()) {
@@ -1303,8 +1314,11 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     for (const { p } of sortedEng.slice(0, engLimit)) lockedUids.add(p.uid);
   }
 
-  // the hyper seat's Investor members, by the seat's own role (the planner may call this with role 'anchor')
-  for (const uid of investorKeepUids(m, ps)) lockedUids.add(uid);
+  // the hyper seat's Investor members, by the seat's own role (the planner may call this with role 'anchor'), and
+  // the seat's custom tier 6 operators in every round (customKeepUids)
+  for (const uid of saleLockedUids(m, ps)) {
+    lockedUids.add(uid);
+  }
 
   const jesicaBases = new Set();
   const keepBases = new Set();
@@ -1402,9 +1416,10 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
 /**
  * Frees one hand slot by selling the weakest hand piece outside the chosen lineup and the Investor keep
  * (sellWeakestPrtsHand), pairs kept first, then without that restraint. Returns true when the hand has room.
+ * `chosenUids`: the lineup's uids when the caller has already chosen one (else the fast lineup is taken).
  */
-function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps)) {
-  const chosenSet = new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
+export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = null) {
+  const chosenSet = chosenUids ?? new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
   if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true })) {
     sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepEngine: false });
   }
@@ -1446,6 +1461,24 @@ export function* investorFirstSteps(m, ps, steps, { reserve = 0 } = {}) {
     step = steps.next();
   }
   buyInvestorMembersFirst(m, ps, { reserve });
+  return step.value;
+}
+
+/**
+ * Runs the prep generator `steps` with protectPrtsBenchDiy before its first step and after every yield, so a custom
+ * tier 6 operator the legacy buy loop obtains is under planProtected before that loop's next sale (its hand-room
+ * sales run in later steps). Yields exactly what `steps` yields.
+ */
+export function* customKeepSteps(m, ps, steps) {
+  if (!steps || typeof steps.next !== 'function') return undefined;
+  protectPrtsBenchDiy(m, ps);
+  let step = steps.next();
+  while (!step.done) {
+    yield step.value;
+    protectPrtsBenchDiy(m, ps);
+    step = steps.next();
+  }
+  protectPrtsBenchDiy(m, ps);
   return step.value;
 }
 
@@ -1555,7 +1588,7 @@ export function prtsTakeOffers(m, ps) {
 
     if (before) {
       const fresh = ps.allChess().find((p) => !before.has(p.uid) && p.id === picked.id && !gd.isGolden(p.id));
-      if (fresh && !investorKeepUids(m, ps).has(fresh.uid)) tryAction(() => ps.sell(fresh.uid));
+      if (fresh && !isSaleLocked(m, ps, fresh)) tryAction(() => ps.sell(fresh.uid));
     }
   }
   protectInvestorMembers(m, ps);
@@ -1973,7 +2006,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
 
           if (!mergesNow) {
             const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
-            if (fresh && !gd.isGolden(fresh.id) && !investorKeepUids(m, ps).has(fresh.uid)) {
+            if (fresh && !gd.isGolden(fresh.id) && !isSaleLocked(m, ps, fresh)) {
               const frec = gd.chess(fresh.id);
               const fbase = gd.baseIdOf(fresh.id);
               const keepMorph = !sellOnArrivalMorph(m, ps, frec, ctx.focus);
@@ -2124,7 +2157,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24 }
       memo = null;
       if (before) {
         const fresh = ps.allChess().find((p) => !before.has(p.uid) && !gd.isGolden(p.id));
-        if (fresh && !investorKeepUids(m, ps).has(fresh.uid)) tryAction(() => ps.sell(fresh.uid));
+        if (fresh && !isSaleLocked(m, ps, fresh)) tryAction(() => ps.sell(fresh.uid));
       }
       continue;
     }
@@ -2338,7 +2371,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
 
       if (!mergesNow && boardFull && copiesBefore === 0) {
         const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
-        if (fresh && !gd.isGolden(fresh.id) && !investorKeepUids(m, ps).has(fresh.uid)) {
+        if (fresh && !gd.isGolden(fresh.id) && !isSaleLocked(m, ps, fresh)) {
           const curSet = prtsChooseLineup(m, ps, buildContext(m, ps), { fast: true }).set;
           if (!curSet.some((p) => p.uid === fresh.uid)) {
             tryAction(() => ps.sell(fresh.uid));
@@ -2407,7 +2440,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
 
     if (!mergesNow && boardFull && copiesBefore === 0) {
       const fresh = ps.allChess().find((p) => !beforeUids.has(p.uid));
-      if (fresh && !gd.isGolden(fresh.id) && !investorKeepUids(m, ps).has(fresh.uid)) {
+      if (fresh && !gd.isGolden(fresh.id) && !isSaleLocked(m, ps, fresh)) {
         const frec = gd.chess(fresh.id);
         const fbase = gd.baseIdOf(fresh.id);
         if (sellOnArrivalMorph(m, ps, frec, focus)) {
@@ -2684,24 +2717,21 @@ function protectEngineBridgePieces(m, ps, { role = 'anchor', force = false } = {
 }
 
 /**
- * Protects owned T6 DIY carries from R9-R13 bench/hand pruning via `_advisorBought.uids`
- * without adding them to `plan.keep` (which would force normal-round deployment over stackers).
+ * Protects every custom tier 6 operator the seat owns (customKeepUids) from the legacy sale routines via
+ * `_advisorBought.uids` (planProtected), in every round, the Final Assault and the Hidden Core included, without
+ * adding them to `plan.keep` (which would force normal-round deployment over stackers). `_advisorBought` lasts one
+ * round, so every PRTS hook that leads into a sale calls this again. Returns how many were newly protected.
  */
 export function protectPrtsBenchDiy(m, ps) {
   if (!ps?.isBot || ps.autoplay) return 0;
-  const gd = gdOf(m, ps);
-  if (m.round < 9 || m.round >= gd.bossRound) return 0;
-  const diyT6 = ps.allChess().filter(
-    (p) => p?.kind === 'chess' && !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6,
-  );
-  if (!diyT6.length) return 0;
+  const keep = customKeepUids(m, ps);
+  if (!keep.size) return 0;
   const uids = ensureAdvisorUids(m, ps);
   let added = 0;
-  for (const p of diyT6.slice(0, 2)) {
-    if (!uids.has(p.uid)) {
-      uids.add(p.uid);
-      added++;
-    }
+  for (const uid of keep) {
+    if (uids.has(uid)) continue;
+    uids.add(uid);
+    added++;
   }
   return added;
 }

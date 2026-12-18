@@ -325,3 +325,37 @@ export function investorKeepUids(m, ps, role = designatedPrtsRole(m, ps)) {
   }
   return keep;
 }
+
+/**
+ * Uids of the custom (自选) tier 6 operators a bot seat owns, every copy and the elite included, wherever they are
+ * (board, hand, temp row). A PRTS seat never sells one, in any round from the one it is obtained to the last (the
+ * Final Assault and the Hidden Core included): protectPrtsBenchDiy puts them under planProtected for the legacy sale
+ * routines, and the PRTS routines that sell without asking planProtected read this set. Empty for a human seat (AI
+ * 托管 included).
+ */
+export function customKeepUids(m, ps) {
+  const keep = new Set();
+  if (!ps?.isBot || ps.autoplay) return keep;
+  const gd = gdFor(m, ps);
+  for (const p of ps.allChess()) {
+    if (p?.kind !== 'chess') continue;
+    if (!gd.chess(p.id)?.diyFor) continue;
+    if ((gd.tierOf(p.id) || 1) < 6) continue;
+    keep.add(p.uid);
+  }
+  return keep;
+}
+
+/** Uids no PRTS sale routine sells: the hyper seat's Investor members (investorKeepUids) and customKeepUids. */
+export function saleLockedUids(m, ps) {
+  const locked = investorKeepUids(m, ps);
+  for (const uid of customKeepUids(m, ps)) {
+    locked.add(uid);
+  }
+  return locked;
+}
+
+/** True when `piece` is one of the seat's saleLockedUids. */
+export function isSaleLocked(m, ps, piece) {
+  return !!piece && saleLockedUids(m, ps).has(piece.uid);
+}

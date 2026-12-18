@@ -55,6 +55,7 @@ import {
   CIVILIGHT_BASE,
   CIVILIGHT_TARGET_PRIORITY,
   DUSK_BASE,
+  customKeepUids,
   effectivePrtsRole,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
@@ -65,8 +66,10 @@ import {
   SARIA_BASE,
 } from './botPrtsRoles.js';
 import {
+  buildContext,
   hitsFlyRec,
   isBlockerRec,
+  makePrtsHandRoom,
   prtsChooseLineup,
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
@@ -484,6 +487,23 @@ export function optimizeLisaGainTrigger(m, ps) {
 }
 
 /**
+ * The last step of an arrangement's withdrawals: a deployed piece the lineup left out, with a full hand and no chosen
+ * piece to take its tile, is sold. Never an Investor member the hyper seat keeps (investorKeepUids; it stays on the
+ * board) and never a custom tier 6 operator (customKeepUids): for that one the weakest hand piece outside the lineup
+ * is sold instead (makePrtsHandRoom) and it goes to the hand; with no such piece it stays on the board.
+ */
+function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
+  if (investorKeepUids(m, ps).has(piece.uid)) return;
+  if (!customKeepUids(m, ps).has(piece.uid)) {
+    tryAction(() => ps.sell(piece.uid));
+    return;
+  }
+  if (!makePrtsHandRoom(m, ps, buildContext(m, ps), chosenUids)) return;
+  const idx = freeSlot(ps.hand);
+  tryAction(() => ps.move(piece.uid, { area: 'hand', idx }));
+}
+
+/**
  * Native PRTS arrangement step generator (replaces legacy arrangeSteps completely):
  * selects squad with prtsChooseLineup, withdraws bench pieces safely, builds up to 8 high-contrast
  * candidates (matching host-browser botRehearsal/botTaskLayouts budgets), and invokes
@@ -516,7 +536,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     if (!swapped) {
       const nextIdx = freeSlot(ps.hand);
       if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else if (!investorKeepUids(m, ps).has(p.uid)) tryAction(() => ps.sell(p.uid));
+      else sellUnchosenBoardPiece(m, ps, p, chosenSet);
     }
   }
   yield;
@@ -1103,7 +1123,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     if (!swapped) {
       const nextIdx = freeSlot(ps.hand);
       if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else if (!investorKeepUids(m, ps).has(p.uid)) tryAction(() => ps.sell(p.uid));
+      else sellUnchosenBoardPiece(m, ps, p, chosenSet);
     }
   }
   yield;
@@ -1782,7 +1802,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     if (!swapped) {
       const nextIdx = freeSlot(ps.hand);
       if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else if (!investorKeepUids(m, ps).has(p.uid)) tryAction(() => ps.sell(p.uid));
+      else sellUnchosenBoardPiece(m, ps, p, chosenSet);
     }
   }
   yield;
