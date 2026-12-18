@@ -2960,15 +2960,17 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
     const ex = give(h.m, p1, 'chess_char_5_01_a', 'hand');
     assert.ok(swGolden && swN1 && mtn && tin && ex);
     const addedR6 = protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
-    assert.equal(addedR6, 2, 'R6 protects at most 2 engine pieces so bench keeps merge room');
+    assert.equal(addedR6, 0, 'R6 protects 0 engine pieces so bench stays pure high-merge tempo');
 
-    // 3) buyEngineBridgeUnit buys another 3_04 copy at R7 even when owning 3_04_b.
+    // 3) buyEngineBridgeUnit buys another 3_04 copy at R7 even when owning 3_04_b, and R7 protects <= 2.
     h.toPrep(7);
     p1.bandId = 'band_mlyss';
     p1.lp = 28;
     p1.funds = 30;
     p1.shop.level = 4;
     h.m.disabledBonds = [];
+    const addedR7 = protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
+    assert.equal(addedR7, 2, 'R7 protects at most 2 engine pieces so bench keeps merge room');
     p1.sell(tin.uid);
     p1.sell(ex.uid); // >= 7 free hand slots
     p1.shop.slots.fill(null);
@@ -2978,7 +2980,7 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
     assert.equal(p1.allChess().filter((p) => h.m.gd.baseIdOf(p.id) === 'chess_char_3_04_a').length, 3,
       '3rd Swire Alter bank copy added cleanly');
 
-    // 4) At R8+, protection expands to up to 5 and buys Astgenne Alter / Dusk converters.
+    // 4) At R8+, protection allows up to 4 assembling bridges (5 when both invest+visi active) and buys 6_16 / 5_12.
     h.toPrep(9);
     p1.bandId = 'band_mlyss';
     p1.lp = 28;
@@ -2999,7 +3001,7 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
     assert.ok(give(h.m, p1, 'chess_char_5_01_a', 'hand'));
     assert.ok(give(h.m, p1, 'chess_char_4_25_a', 'hand'));
     const addedR9 = protectPrtsEnginePieces(h.m, p1, { role: 'hyper', force: false });
-    assert.ok(addedR9 >= 4 && addedR9 <= 5, `R9 protects up to 5 engine pieces (got ${addedR9})`);
+    assert.equal(addedR9, 4, `R9 assembling protects up to 4 engine pieces (got ${addedR9})`);
 
     p1.shop.slots.fill(null);
     p1.shop.slots[0] = { id: 'chess_char_6_16_a', kind: 'chess', basePrice: 5, frozen: false, sold: false };
@@ -3103,6 +3105,102 @@ test('Stage 14F: keeps active visiShip/investShip bonds, holds L5 for 3/3 invest
     p1.recompute();
     assert.equal(!!p1.bonds?.investShip?.active, true,
       'naturalInfiniteSteps at visi >= 80 buys 3rd investShip base even before investShip is active');
+
+    checkInvariants(h.m);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Stage 14G: deploys hyper printers on 1-Touch m02, gates cold paid rolls, prevents R10 L6 bankruptcy, and caps bridges', () => {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 10035, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    const [p0, p1, p2, p3] = h.m.order;
+
+    // 1) R10 hyper holds L5 when L6 costs 12g out of 14g funds under cold inv(L3) + vis(L4).
+    h.toPrep(10);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amedic';
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 25;
+    }
+    h.m.disabledBonds = [];
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    assert.ok(give(h.m, p1, 'chess_char_3_04_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_2_19_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_5_17_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_2_02_a', 'hand'));
+    assert.ok(give(h.m, p1, 'chess_char_4_07_a', 'hand'));
+    p1.lp = 22;
+    p1.funds = 14;
+    p1.shop.level = 5;
+    p1.shop.upgradePrice = 12;
+    p1.layers.investShip = 3;
+    p1.layers.visiShip = 4;
+    p1.recompute();
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 5, 'hyper holds L5 at R10 rather than spending 12/14g on an empty L6');
+
+    // 2) isHotInfinitePaidRoll stays false on cold inv:3(L3) + vis:2(L4), turning true only at milestone thresholds.
+    assert.equal(isHotInfinitePaidRoll(h.m, p1, { fallback: () => false }), false,
+      'cold inv(L3) + vis(L4) must not bypass foresightHasCycleHit');
+    p1.addLayers('investShip', 100);
+    p1.recompute();
+    assert.equal(isHotInfinitePaidRoll(h.m, p1, { fallback: () => false }), true,
+      'hot inv(>=100L) enables uncorked paid rolling');
+
+    // 3) PRTS_PLACEMENT.arrangeSteps on 1-Touch non-infection hyper seat deploys Mountain & Astgenne Alter.
+    h.toPrep(11);
+    p0.bandId = 'band_justin';
+    p1.bandId = 'band_mlyss';
+    p2.bandId = 'band_sciurus';
+    p3.bandId = 'band_amedic';
+    for (const mate of [p0, p1, p2, p3]) {
+      mate.alive = true;
+      mate.lp = 25;
+    }
+    h.m.disabledBonds = [];
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    const fillerBases = ['chess_char_1_08_a', 'chess_char_1_19_a', 'chess_char_1_01_a', 'chess_char_1_18_a',
+      'chess_char_2_13_a', 'chess_char_3_04_a', 'chess_char_2_19_a', 'chess_char_3_19_a'];
+    for (const b of fillerBases) {
+      const tile = legalTileFor(h.m, p1, b);
+      assert.ok(give(h.m, p1, b, tile ? 'board' : 'hand', tile));
+    }
+    const mtn = give(h.m, p1, 'chess_char_5_17_a', 'hand');
+    const ast = give(h.m, p1, 'chess_char_6_16_a', 'hand');
+    assert.ok(mtn && ast);
+    p1.recompute();
+    assert.ok(p1.bonds?.investShip?.active, 'investShip active with Mountain + Swire Alter + Tin Man');
+
+    h.m.botRehearsal = 0;
+    runGen(PRTS_PLACEMENT.at.arrangeSteps({
+      match: h.m,
+      player: p1,
+      args: [{ final: true }],
+      next: () => { throw new Error('1-Touch hyper arrangeSteps must not fall through to legacy'); },
+    }));
+    const boardUids = new Set([...p1.board.values()].map((p) => p.uid));
+    assert.ok(boardUids.has(mtn.uid) && boardUids.has(ast.uid),
+      'hyper arrangeSteps deploys Mountain (5_17) and Astgenne Alter (6_16) onto the board');
+
+    // 4) Policy guards enforce R7+ assembly and cap <= 4.
+    assert.equal(ROLE_POLICY.hyper.minBridgeRound, 7);
+    assert.equal(ROLE_POLICY.hyper.protectEngineMax, 4);
 
     checkInvariants(h.m);
   } finally {

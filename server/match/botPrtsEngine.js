@@ -471,8 +471,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
  */
 export function isHotInfinitePaidRoll(m, ps, { fallback = null } = {}) {
   const inv = ps?.bonds?.investShip;
-  const hasVisiOrMira = !!ps?.bonds?.visiShip?.active || !!ps?.bonds?.miraShip?.active;
-  const hotInv = !!inv?.active && (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100 || hasVisiOrMira);
+  const hotInv = !!inv?.active && (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100);
   const hotVisi = !!ps?.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 150;
   const hotMira = !!ps?.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 100;
   if (hotInv || hotVisi || hotMira) return true;
@@ -604,16 +603,16 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     const scBase = ((investActive && price <= 2) || price <= 1) ? 1160 : 880;
     return scBase + invMul * 25 - price * 5;
   }
-  if (base === MUDROCK_BASE && price <= 3) {
+  if (base === MUDROCK_BASE && (price <= 2 || (price <= 3 && invMul >= 2))) {
     return (price <= 2 ? 1150 : 1020) - price * 5;
   }
   if (base === GREYY_BASE && price <= 2) {
     return (price <= 1 ? 1140 : 1010) - price * 5;
   }
-  if (base === TEXAS_BASE && (price <= 1 || (!profitOnly && price <= 2))) {
+  if (base === TEXAS_BASE && (price <= 1 || (!profitOnly && price <= 2 && (invMul >= 3 || visi150 || ps.funds - price >= reserve + 6)))) {
     return (price <= 1 ? 1090 : 860) - price * 5;
   }
-  if (base === SHAMARE_BASE && (price <= 2 || (!profitOnly && price <= 3 && (investActive || visiActive || miraActive)))) {
+  if (base === SHAMARE_BASE && (price <= 2 || (!profitOnly && price <= 3 && (invMul >= 3 || visi150 || investActive)))) {
     return (price <= 2 ? 1080 : 840) - price * 5;
   }
   if (base === EXUSIAI_BASE || base === EXUSIAI2_BASE) {
@@ -643,11 +642,14 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (!profitOnly) {
     const usefulLayers = baseGainLayers * invMul;
     if (usefulLayers > 0) {
-      if (price <= 2 && usefulLayers >= 4) return 860 + Math.min(200, usefulLayers * 10);
-      if (price <= 3 && usefulLayers >= 8 && (investActive || visi150)) {
+      if (price <= 2 && usefulLayers >= (invMul >= 3 || visi150 ? 4 : 6)
+        && ((invMul >= 3 || visi150) || ps.funds - price >= reserve + 4)) {
+        return 860 + Math.min(200, usefulLayers * 10);
+      }
+      if (price <= 3 && usefulLayers >= 8 && (invMul >= 3 || visi150)) {
         return 720 + Math.min(180, usefulLayers * 8);
       }
-      if (investActive && usefulLayers >= 12 && ps.funds - price >= reserve + 4) {
+      if (invMul >= 3 && usefulLayers >= 12 && ps.funds - price >= reserve + 4) {
         return 640 + Math.min(160, usefulLayers * 6) - price * 5;
       }
     }
@@ -811,7 +813,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
 
     if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
       && (!needInvestFill || m.round >= 12)
-      && (visiL >= 80 || invMul >= 2)
+      && (visiL >= 80 || invMul >= 3 || (invMul >= 2 && m.round >= 11))
       && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve) {
       if (tryAction(() => ps.levelUp())) {
         acts++;
@@ -906,9 +908,10 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     const visiConfirmed = visiHot;
     const refreshCost = gd.refreshPrice;
     const hotReserve = (invMul >= 3 || visiHot || miraHot) ? 0 : reserve;
-    const investHotRoll = !profitOnly && invMul >= 2
-      && (!!ps.bonds?.visiShip?.active || !!ps.bonds?.miraShip?.active)
-      && ps.funds >= refreshCost + 1 + hotReserve;
+    const investHotRoll = !profitOnly && (
+      (invMul >= 3 && ps.funds >= refreshCost + 1 + hotReserve)
+      || (invMul >= 2 && !!ps.bonds?.visiShip?.active && visiL >= 80 && ps.funds >= refreshCost + 3 + reserve)
+    );
     const investRoll = !profitOnly && invMul >= 2
       && ((ps.layers?.investShip || 0) >= 80 || ps.funds >= refreshCost + 8 + reserve)
       && ps.funds >= refreshCost + 3 + reserve;

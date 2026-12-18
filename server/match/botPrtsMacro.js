@@ -882,6 +882,7 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
       const focusNeedsTier6 = !!focus
         && (focusTop > ps.deployCap || (focusCount < focusTop && focusCount + reachAt5 < focusTop));
       const visiL = ps.layers?.visiShip || 0;
+      const invL = ps.layers?.investShip || 0;
       const investActive = !!ps.bonds?.investShip?.active;
       const investMissing = !isBondBlocked(m, gd, 'investShip') && !investActive;
       let allowL6 = false;
@@ -890,9 +891,9 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
           allowL6 = false;
         } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
           allowL6 = true;
-        } else if ((visiL >= 80 || investActive) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
+        } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 6 + reserve) {
           allowL6 = true;
-        } else if (r >= 10 && ownedN >= 7 && ps.lp >= 20 && ps.funds >= price + 8 + reserve) {
+        } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 20 && ps.funds >= price + 8 + reserve) {
           allowL6 = true;
         }
       } else if (price <= 4 && ps.funds >= price + 4 + reserve && r >= 11) {

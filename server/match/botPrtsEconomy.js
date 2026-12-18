@@ -64,10 +64,15 @@ import {
   isHyperFarmingActive,
   MOUNTAIN_BASE,
   rolePolicyOf,
+  SANTALLA_BASE,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
+
+const SILENCE_BASE = 'chess_char_2_02_a';
+const BAGPIPE_BASE = 'chess_char_4_07_a';
+const VINA_BASE = 'chess_char_6_07_a';
 
 const TIER_POWER = Object.freeze([0, 10, 13, 16, 20, 25, 31]);
 const HOVER_SET = new Set(HOVER_KEYS);
@@ -448,9 +453,13 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   let hasCiv = false;
   let hasMtn = false;
   let hasInes = false;
+  let hasSantalla = false;
+  let hasSilence = false;
+  let hasBagpipe = false;
   let hasSaria = false;
   let hasDusk = false;
   let hasAstgenne = false;
+  let hasVina = false;
   let hasPrinter = false;
   for (const p of set) {
     const rec = gd.chess(p.id);
@@ -463,10 +472,16 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     else if (b === CIVILIGHT_BASE) hasCiv = true;
     else if (b === MOUNTAIN_BASE) hasMtn = true;
     else if (b === INES_BASE) hasInes = true;
+    else if (b === SANTALLA_BASE) hasSantalla = true;
+    else if (b === SILENCE_BASE) hasSilence = true;
+    else if (b === BAGPIPE_BASE) hasBagpipe = true;
     else if (b === SARIA_BASE) hasSaria = true;
     else if (b === DUSK_BASE) hasDusk = true;
     else if (b === ASTGENNE_BASE) hasAstgenne = true;
-    if (b === MOUNTAIN_BASE || b === INES_BASE || b === DUSK_BASE || b === ASTGENNE_BASE) hasPrinter = true;
+    else if (b === VINA_BASE) hasVina = true;
+    if (b === MOUNTAIN_BASE || b === INES_BASE || b === SANTALLA_BASE || b === DUSK_BASE || b === ASTGENNE_BASE) {
+      hasPrinter = true;
+    }
   }
 
   if (hyperFarm) {
@@ -474,10 +489,19 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
       if (exCount >= 1) v += 95;
       if (exCount >= 2 && (bonds.visiShip?.active || ps.bonds?.visiShip?.active)) v += 75;
       if (hasCiv && exCount >= 1) v += 65;
+      if (hasSantalla) v += 75;
       if (hasInes) v += 55;
+      if (hasBagpipe) v += 35;
+      if (hasSilence && (bonds.visiShip?.active || ps.bonds?.visiShip?.active)) v += 30;
     }
     if (!investBlocked && (bonds.investShip?.active || ps.bonds?.investShip?.active) && invL < 100 && hasMtn) {
       v += 85;
+    }
+    if (!isBondBlocked(m, gd, 'miraShip')
+      && (bonds.miraShip?.active || ps.bonds?.miraShip?.active)
+      && (ps.layers?.miraShip || 0) < 100
+      && hasVina) {
+      v += 55;
     }
     if (m.round >= 9 && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip')) && hasAstgenne) {
       v += 85;
@@ -607,9 +631,10 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
   if (isHyperFarmingActive(m, ps, effRole)) {
     const visiNeed = !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150;
     const invNeed = !isBondBlocked(m, gd, 'investShip') && !!ps.bonds?.investShip?.active && (ps.layers?.investShip || 0) < 100;
+    const miraNeed = !isBondBlocked(m, gd, 'miraShip') && !!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) < 100;
     const hasPrinter = seed.some((p) => {
       const b = gd.baseIdOf(p.id);
-      return b === MOUNTAIN_BASE || b === INES_BASE || b === DUSK_BASE || b === ASTGENNE_BASE;
+      return b === MOUNTAIN_BASE || b === INES_BASE || b === SANTALLA_BASE || b === DUSK_BASE || b === ASTGENNE_BASE;
     });
     const exUnits = visiNeed ? seed.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE).slice(0, 2) : [];
     const rigPick = [...exUnits];
@@ -619,7 +644,13 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     };
     if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
     if (invNeed) addOne(MOUNTAIN_BASE);
-    if (visiNeed) addOne(INES_BASE);
+    if (visiNeed) {
+      addOne(SANTALLA_BASE);
+      addOne(INES_BASE);
+    }
+    if (miraNeed) addOne(VINA_BASE);
+    if (m.round >= 8) addOne(DUSK_BASE);
+    if (m.round >= 9) addOne(ASTGENNE_BASE);
     if (hasPrinter) addOne(SARIA_BASE);
     if (rigPick.length) {
       const rigSet = new Set(rigPick.map((p) => p.uid));
@@ -756,7 +787,7 @@ function prtsBuyScore(m, ps, id, ctx) {
     if (econ.isGainCountEngine) s += 26;
     if (econ.isRefreshEngine) s += 22;
     if (inFocus && isWantedMultiplierRec(gd, ps, rec, inFocus)) s += 12;
-    if (hyperFarm) {
+    if (hyperFarm && m.round >= 7) {
       const owned304 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
       const wantSwireBank = m.round <= 11 && (!investBlocked || !isBondBlocked(m, gd, 'yanShip')) && owned304 < 4;
       if (wantSwireBank && base === SWIRE_ALTER_BASE) {
@@ -1206,7 +1237,7 @@ export function prtsSellJunk(m, ps) {
       return b === ctx.second || (b === 'investShip' && effRole === 'hyper') || ps.bonds?.[b]?.active;
     }) && !bench.some((other) => other && other.uid !== piece.uid && gd.baseIdOf(other.id) === base)
       && ![...ps.board.values()].some((other) => other && gd.baseIdOf(other.id) === base);
-    const keepHyperRig = hyperFarm && (
+    const keepHyperRig = hyperFarm && m.round >= 7 && (
       (!isBondBlocked(m, gd, 'investShip') && (rec.bonds || []).includes('investShip'))
       || (!isBondBlocked(m, gd, 'investShip') && invL < 100 && base === MOUNTAIN_BASE)
       || (m.round <= 11 && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
@@ -2144,8 +2175,9 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
     addPiece(saria);
   }
 
-  const earlyCap = Math.max(1, policy.earlyProtectEngineMax || 2);
-  const fullCap = Math.max(1, policy.protectEngineMax || 6);
+  const earlyCap = Math.max(0, policy.earlyProtectEngineMax ?? 2);
+  const bothActive = investActive && visiActive;
+  const fullCap = Math.max(1, (policy.protectEngineMax || 4) + (bothActive ? 1 : 0));
   const maxKeep = (!force && m.round < 8) ? earlyCap : fullCap;
   if (!picked.length) return 0;
 

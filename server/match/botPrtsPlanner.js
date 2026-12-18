@@ -546,8 +546,9 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
   protectPrtsEnginePieces(sm, sps, { role: 'hyper', force: false });
   if (sps.shop?.level === 5 && sm.round >= 9 && sm.round < gd.bossRound
     && (!!sps.bonds?.investShip?.active || isBondBlockedSimple(sm, gd, 'investShip') || sm.round >= 12)
-    && ((sps.layers?.visiShip || 0) >= 80 || !!sps.bonds?.investShip?.active)
-    && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + reserve + 4) {
+    && ((sps.layers?.visiShip || 0) >= 80 || (sps.layers?.investShip || 0) >= 100
+      || (!!sps.bonds?.investShip?.active && sm.round >= 11))
+    && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + reserve + 6) {
     tryAction(() => sps.levelUp());
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 10 });
@@ -919,7 +920,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true } = {
   const canLevelBranch = isHyperBattery
     ? ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
-        visiL >= 80 || investActive || ps.funds >= upCost + reserve + 6
+        (upCost <= 4 && ps.funds >= upCost + reserve + 3)
+        || ((visiL >= 80 || invL >= 100) && ps.funds >= upCost + reserve + 6)
+        || (m.round >= 11 && investActive && ps.funds >= upCost + reserve + 8)
       )))
     : ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && (

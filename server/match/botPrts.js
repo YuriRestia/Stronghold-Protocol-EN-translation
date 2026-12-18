@@ -62,6 +62,7 @@ import {
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
   isBondBlockedSimple,
+  isInfiniteViableSeed,
   MOUNTAIN_BASE,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
@@ -485,7 +486,14 @@ export const PRTS_PLACEMENT = defineTactic({
           && (infectionTilesOf(m, ps).size > 0
             || (!hasTeamMedic(m, gd)
               && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
-        if (isNormalCoopSustain) {
+        const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
+        const isHyperNormalArrange = !m.isSolo
+          && !!m.wave
+          && m.round >= 7
+          && m.round < gd.bossRound
+          && effRole === 'hyper'
+          && isInfiniteViableSeed(m, ps);
+        if (isNormalCoopSustain || isHyperNormalArrange) {
           return yield* prtsNormalSustainArrangeSteps(m, ps, opts);
         }
       }
