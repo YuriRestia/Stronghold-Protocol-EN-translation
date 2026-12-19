@@ -23,6 +23,7 @@ import {
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
+import { prtsEquip } from './botPrtsHumanItems.js';
 import { itemEffectKey } from './botPrtsItems.js';
 import { designatedPrtsRole, hyperLevelCapOf, levelTargetsOf } from './botPrtsRoles.js';
 import { prtsPrepState, prtsSellWeakest } from './botPrtsPrepEnd.js';
@@ -296,7 +297,7 @@ export function prtsUsePager(m, ps, { takeOffers = null } = {}) {
     if (!isAssemblingKjerag(m, ps)) break;
     const item = [...ps.hand, ...ps.temp].find((q) => q && q.kind === 'item' && itemEffectKey(gd.item(q.id)) === PAGER_ITEM_KEY);
     const carrier = item && pagerCarrier(m, ps);
-    if (!carrier || !tryAction(() => ps.equip(item.uid, carrier.uid))) break;
+    if (!carrier || !prtsEquip(m, ps, item, carrier)) break;
     used++;
     if (typeof takeOffers === 'function') takeOffers(m, ps);
   }

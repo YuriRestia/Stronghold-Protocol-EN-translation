@@ -1,11 +1,14 @@
 // PRTS team roles from the strategies the seats hold (playbook rows 7b-7d): the hyper / anchor mix of a team, her own
-// strategy pick by role fit, and that every seat's view computes the same assignment.
+// strategy pick by role fit, and that every seat's view computes the same assignment. Also the owner's standing rule on a
+// seat handed to the AI: PRTS never destroys the human's items.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import * as engine from '../../server/match/botPrtsEngine.js';
 import { pickPrtsBand, prtsRoleOf } from '../../server/match/botPrtsMacro.js';
+import * as humanItems from '../../server/match/botPrtsHumanItems.js';
 import * as prtsRoles from '../../server/match/botPrtsRoles.js';
-import { makeMatch } from './harness.js';
+import { give, giveItem, legalTileFor, makeMatch } from './harness.js';
 
 const HYPER_LEANING = new Set(['band_jesica', 'band_mlyss', 'band_lisa', 'band_duyaoy', 'band_cannot']);
 
@@ -185,17 +188,78 @@ function draft(h, order, humanBands = {}) {
   return h.m.order.map((p) => p.bandId);
 }
 
-test('PRTS strategy pick: a 4-PRTS draft ends with two hyper-leaning strategies, Suzuran first', () => {
+test('PRTS strategy pick: a 4-PRTS draft ends with two hyper-leaning strategies and Touch on the first anchor pick', () => {
   const h = teamMatch();
   try {
-    for (const order of [[0, 1, 2, 3], [2, 0, 3, 1]]) {
+    for (const order of [[0, 1, 2, 3], [2, 0, 3, 1], [3, 2, 1, 0]]) {
       const bands = draft(h, order);
       assert.equal(bands.filter((b) => HYPER_LEANING.has(b)).length, 2, `order ${order}: ${bands}`);
       assert.equal(bands[order[0]], 'band_lisa', 'Suzuran is her first hyper pick');
-      assert.ok(!bands.includes('band_amedic'), 'no forced Touch in a multi-PRTS team');
+      assert.equal(bands.filter((b) => b === 'band_amedic').length, 1, `exactly one Touch (order ${order}: ${bands})`);
+      assert.equal(bands[order[2]], 'band_amedic', 'the first pick after the hyper slots takes Touch');
       const r = roles(h);
-      bands.forEach((b, i) => assert.equal(r[i], HYPER_LEANING.has(b) ? 'hyper' : 'anchor', `seat ${i} ${b}`));
+      bands.forEach((b, i) => {
+        const want = b === 'band_amedic' ? 'support' : HYPER_LEANING.has(b) ? 'hyper' : 'anchor';
+        assert.equal(r[i], want, `seat ${i} ${b}`);
+      });
+      assert.deepEqual([count(r, 'hyper'), count(r, 'anchor'), count(r, 'support')], [2, 1, 1]);
     }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS strategy pick: Touch held by a human or not selectable means no second Touch', () => {
+  const held = teamMatch([0]);
+  try {
+    const bands = draft(held, [1, 2, 3], { 0: 'band_amedic' });
+    assert.equal(bands.filter((b) => b === 'band_amedic').length, 1, `${bands}`);
+    assert.equal(bands.slice(1).filter((b) => HYPER_LEANING.has(b)).length, 2, `${bands}`);
+  } finally {
+    held.m.dispose();
+  }
+  const barred = teamMatch();
+  try {
+    const taken = barred.m.bandTaken.bind(barred.m);
+    barred.m.bandTaken = (id, pid) => id === 'band_amedic' || taken(id, pid);
+    const bands = draft(barred, [1, 3, 0, 2]);
+    assert.ok(!bands.includes('band_amedic'), `${bands}`);
+    assert.equal(bands.filter((b) => HYPER_LEANING.has(b)).length, 2, `${bands}`);
+  } finally {
+    barred.m.dispose();
+  }
+});
+
+test('PRTS tuning switch: prtsHypers 1 gives the team one hyper; absent or invalid equals the default 2', () => {
+  assert.equal(prtsRoles.prtsHyperSlots({ prts: 4, humans: 0, hyperHumans: 0, target: 1 }), 1);
+  assert.equal(prtsRoles.prtsHyperSlots({ prts: 3, humans: 1, hyperHumans: 0, target: 1 }), 1);
+  assert.equal(prtsRoles.prtsHyperSlots({ prts: 4, humans: 0, hyperHumans: 0 }), 2);
+  const h = teamMatch();
+  try {
+    const lineups = [
+      ['band_justin', 'band_lisa', 'band_mlyss', 'band_paganini'],
+      ['band_duyaoy', 'band_cannot', 'band_chiave', 'band_jesica'],
+      ['band_jesica', 'band_amedic', 'band_lisa', 'band_mlyss'],
+    ];
+    const byOption = (value) => {
+      if (value === undefined) delete h.m.prtsHypers;
+      else h.m.prtsHypers = value;
+      const out = lineups.map((bands) => {
+        setBands(h, bands);
+        return roles(h);
+      });
+      out.push(draft(h, [2, 0, 3, 1]));
+      return out;
+    };
+    const absent = byOption(undefined);
+    assert.deepEqual(byOption(2), absent, 'prtsHypers 2 is the default');
+    assert.deepEqual(byOption(3), absent, 'an invalid value is ignored');
+    assert.deepEqual(byOption(null), absent);
+    const one = byOption(1);
+    for (const r of one.slice(0, 3)) assert.equal(count(r, 'hyper'), 1, `${r}`);
+    const bands = one[3];
+    assert.equal(bands.filter((b) => HYPER_LEANING.has(b)).length, 1, `${bands}`);
+    assert.equal(bands.filter((b) => b === 'band_amedic').length, 1, `${bands}`);
   } finally {
     h.m.dispose();
   }
@@ -217,5 +281,61 @@ test('PRTS strategy pick: with humans she fills the hyper picks the mix still ne
     assert.ok(!HYPER_LEANING.has(bands[3]), `human hypers: she picks an anchor strategy (${bands[3]})`);
   } finally {
     lone.m.dispose();
+  }
+});
+
+/**
+ * Seat `seat` in PREP with one operator on the board wearing two pieces of equipment (Laser Emitter, Riot Shield) and
+ * `extraId` in the hand, its other pieces cleared. Returns { ps, carrier, worn }.
+ */
+function fullCarrierSeat(h, seat, extraId) {
+  const ps = h.m.order[seat];
+  for (const k of [...ps.board.keys()]) ps.board.delete(k);
+  ps.hand.fill(null);
+  ps.temp.fill(null);
+  const chessId = 'chess_char_3_01_a';
+  const carrier = give(h.m, ps, chessId, 'board', legalTileFor(h.m, ps, chessId));
+  const worn = ['chess_item_3_03_e_a', 'chess_item_4_05_e_a'].map((itemId) => {
+    const it = giveItem(h.m, ps, itemId);
+    assert.equal(ps.equip(it.uid, carrier.uid).ok, true, `equip ${itemId}`);
+    return it.uid;
+  });
+  giveItem(h.m, ps, extraId);
+  ps.funds = 0;
+  return { ps, carrier, worn };
+}
+
+test('PRTS on a human seat handed to the AI never destroys the human\'s equipped items', () => {
+  const seats = [0, 1, 2, 3].map((i) => ({
+    seat: i,
+    playerId: i ? `ai_${i}` : 'p_0',
+    name: `S${i}`,
+    isBot: i > 0,
+    connected: true,
+  }));
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 42, seats, botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(1);
+    // the alliance coin (chess_item_1_03_e_a) is cracked on an operator at the start of her natural engine run
+    // (botPrtsEngine.js crackCoinItems): on her own seat a full carrier loses its oldest piece, the game's replace rule
+    const bot = fullCarrierSeat(h, 1, 'chess_item_1_03_e_a');
+    engine.naturalInfiniteSteps(h.m, bot.ps, { maxActions: 1 }).next();
+    assert.ok(!bot.carrier.items.some((x) => x.uid === bot.worn[0]), 'her own seat: the oldest piece was replaced');
+    // the human's seat under AI control: both pieces stay worn, the coin stays in the hand
+    const human = fullCarrierSeat(h, 0, 'chess_item_1_03_e_a');
+    human.ps.autoplay = true;
+    engine.naturalInfiniteSteps(h.m, human.ps, { maxActions: 1 }).next();
+    assert.deepEqual(human.carrier.items.map((x) => x.uid), human.worn, 'the human\'s pieces are still worn');
+    const coin = human.ps.hand.find((p) => p?.id === 'chess_item_1_03_e_a');
+    assert.ok(coin, 'the coin waits in the hand');
+    // the gate itself: a full carrier is refused on the AI-controlled human seat, allowed on a seat a human plays
+    const piece = giveItem(h.m, human.ps, 'chess_item_4_06_e_a');
+    assert.equal(humanItems.prtsEquip(h.m, human.ps, piece, human.carrier), false);
+    assert.deepEqual(human.carrier.items.map((x) => x.uid), human.worn);
+    human.ps.autoplay = false;
+    assert.equal(humanItems.prtsEquip(h.m, human.ps, piece, human.carrier), true);
+  } finally {
+    h.m.dispose();
   }
 });

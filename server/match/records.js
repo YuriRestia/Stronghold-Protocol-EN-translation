@@ -12,8 +12,9 @@
 //     piece a seat got outside its own action: round rewards, cards, bands, items; inside an action it is the action's `got`).
 //   * AI seats played in a browser (botExecution 'host') draw from streams of their own (match/botTasks.js): `task` in the
 //     same list where such a turn got its streams (`ph` the phase), and `st: 1` on everything that ran on them. (fork) A PRTS
-//     seat's final batch adds `rehearsal` { candidates, completed, choice, simulated, pooled? }: what its window simulated
-//     and chose (docs/host-browser-bots.md B14; an observation, no action to replay).
+//     seat's final batch adds `rehearsal` { candidates, completed, choice, simulated, pooled?, probes? }: what its window
+//     simulated and chose, and (`probes` { asked, completed, passes, ms, changed }) what its buy probes asked of the page's
+//     pool and got back (docs/host-browser-bots.md B14; an observation, no action to replay). Human seats send none.
 //   * rounds — at each SETTLE, per seat: LP, shop level, funds, board value, units, elites, bonds and tiers, layers, items,
 //     leaks (botbench's row, tools/botbench.mjs); a round without a SETTLE gets one too: `noSettle: true` when the next
 //     round starts (the Final Assault won goes straight to the Hidden Core), `final: true` for the round the match ended in

@@ -11,16 +11,23 @@
 //
 // Budget: in count mode (Node runs: sweeps, tests, tools; m.botRehearsal is a count) every simulated probe is taken out
 // of the prep's rehearsal count (prtsProbeCharge, read by botPrtsPlacement.js prtsRehearsalBudget), so a prep never
-// simulates more battles than its count. The timed path (the host browser's bot Worker, ShadowMatch, and a server
-// simulation pool) probes nothing: its buys are made during the plan stage, before the 15 s rehearsal window
-// (docs/host-browser-bots.md B14), so the static order stands there.
+// simulates more battles than its count. The timed path (a server simulation pool, and the host browser's bot Worker
+// without the page's pool) probes nothing: the static order stands there.
+//
+// Fed mode (the host browser with the page's simulation pool, docs/host-browser-bots.md B14; botRunner.js
+// createProbeStage): the plan stage is split at her buy decisions. The match carries `prtsProbeFeed` { results, collect,
+// asks }: a probe whose result is in `results` counts as simulated (charged, memoised) exactly as in count mode,
+// so with every probe in she buys what count mode buys; a missing one is, in a collecting pass, built here as a BattleSpec
+// and added to `asks` for the pool (charged, so the asks follow count mode's budget), and otherwise counts as not tested
+// (no charge: the static order for that decision). In fed mode the probes cost window time, not layouts: prtsProbeCharge
+// is 0 there, and the stage's time is taken out of the seat's 15 s window (botWorker.js).
 //
 // Pure ESM (browser Worker safe): no Node APIs; the only clock reading is the CPU meter around a simulation.
 
-import { RehearsalRun, rehearsalCap } from '../sim/rehearsal.js';
+import { RehearsalRun, RehearsalScore, rehearsalCap } from '../sim/rehearsal.js';
 import { LEGACY_PREP_ACTIONS, runSteps } from './bot.js';
 import { freeSlot } from './board.js';
-import { POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
+import { POOL_MAX_CANDIDATES, candidateSpec } from './botRehearsalPool.js';
 import { emitPrtsTrace, gdOf, isHealerRec, tryAction } from './botPrtsMacro.js';
 import { buildContext, isBlockerRec, prtsChooseLineup } from './botPrtsEconomy.js';
 import { PRTS_REHEARSAL_LIMITS, prtsPlanLayoutSteps } from './botPrtsPlacement.js';
@@ -49,11 +56,22 @@ export const PROBE_PREP_MAX = 12;
  * this wave's sake unless its rival is about as good on paper.
  */
 export const PROBE_MARGIN = 12;
+/**
+ * Fed mode (B14): the most wall-clock ms the split plan stage may spend before its last pass (its plans, the specs built
+ * and the pool's answers; the last pass plans with what came back). The owner's 15 s window per seat holds it: the stage's
+ * time comes out of the rehearsal that follows. 3 s is a fifth of that window and a third of the server's 10 s plan
+ * window (botTasks.js BOT_PLAN_MS); one probe took 0.15–0.45 s on the owner's PC (rounds 4–8, B14), and at the live count
+ * of 6 one prep asks for 3 at most, which the pool runs side by side.
+ */
+export const PROBE_STAGE_MS = 3000;
+/** Fed mode: the most passes that ask the pool (each a plan of the prep and one round trip); a last pass follows. */
+export const PROBE_PASSES = 3;
 
 /**
  * Per match: the probe ledger of the current prep, shared with the planner's copies of the match (inheritPrtsProbe), so
  * the budget and the memo hold across every branch the planner tries.
- * { root, timed, round, used: Map<seat, sims>, ms: Map<seat, ms>, memo: Map<key, result>, lines: Set<string> }
+ * { root, timed, feed, round, used: Map<seat, sims>, ms: Map<seat, ms>, changed: Map<seat, n>, memo: Map<key, result>,
+ *   lines: Set<string> }
  */
 const LEDGERS = new WeakMap();
 
@@ -62,20 +80,36 @@ function timedMode(m) {
   return (Object.prototype.hasOwnProperty.call(m, 'candidatePool') && !m._botPrtsPlanning) || !!m.simPool;
 }
 
+/** The split plan stage's feed (botRunner.js createProbeStage), read without touching a strict shadow's missing fields. */
+function feedOf(m) {
+  return Object.prototype.hasOwnProperty.call(m, 'prtsProbeFeed') ? m.prtsProbeFeed || null : null;
+}
+
 function ledgerOf(m) {
   let l = LEDGERS.get(m);
   if (!l) {
-    l = { root: m, timed: timedMode(m), round: null, used: new Map(), ms: new Map(), memo: new Map(), lines: new Set() };
+    const feed = feedOf(m);
+    l = { root: m, timed: !feed && timedMode(m), feed, round: null, used: new Map(), ms: new Map(), changed: new Map(),
+      memo: new Map(), lines: new Set() };
     LEDGERS.set(m, l);
   }
-  if (l.round !== m.round) {
-    l.round = m.round;
+  // the prep is the live match's (the ledger's root): a planner copy one round ahead (its r + 1 lookahead) shares this
+  // prep's budget and memo instead of resetting them each time it is asked
+  const round = l.root.round;
+  if (l.round !== round) {
+    l.round = round;
     l.used.clear();
     l.ms.clear();
+    l.changed.clear();
     l.memo.clear();
     l.lines.clear();
   }
   return l;
+}
+
+/** Simulations this seat's probes were charged this prep (count and fed mode alike). */
+function usedOf(m, ps) {
+  return ledgerOf(m).used.get(ps.seat) || 0;
 }
 
 /** A copy of the match (botPrtsPlanner.js instantiateShadow) shares its original's ledger. */
@@ -103,19 +137,30 @@ export function prtsProbeAllowance(m) {
   return Math.min(PROBE_PREP_MAX, Math.floor(countOf(m) * PROBE_SHARE));
 }
 
-/** Simulations this seat's probes took this prep: taken out of its layout rehearsal count. */
+/**
+ * Simulations this seat's probes took this prep: taken out of its layout rehearsal count. 0 in fed mode, where the probes
+ * are paid for with window time (B14), not layouts.
+ */
 export function prtsProbeCharge(m, ps) {
   if (!m || !ps) return 0;
   const l = LEDGERS.get(m);
-  if (!l || l.round !== m.round) return 0;
+  if (!l || l.round !== l.root.round || l.feed) return 0;
   return l.used.get(ps.seat) || 0;
 }
 
-/** Probe statistics of a seat this prep (tests and measurements): simulations and their CPU ms. */
+/**
+ * Probe statistics of a seat this prep (tests and measurements): simulations, their CPU ms (fed mode: building the asks),
+ * and the buy decisions the probes changed.
+ */
 export function prtsProbeStats(m, ps) {
   const l = LEDGERS.get(m);
-  if (!l || l.round !== m.round) return { sims: 0, ms: 0 };
-  return { sims: l.used.get(ps.seat) || 0, ms: l.ms.get(ps.seat) || 0 };
+  if (!l || l.round !== l.root.round) return { sims: 0, ms: 0, changed: 0 };
+  return { sims: l.used.get(ps.seat) || 0, ms: l.ms.get(ps.seat) || 0, changed: l.changed.get(ps.seat) || 0 };
+}
+
+/** The memo and feed key of one probe: the seat, its state, and the probe's options. */
+function probeKey(m, ps, { add = null, drop = null, plan = null } = {}) {
+  return `${ps.seat}|${seatSignature(m, ps)}|${add}|${drop}|${planSignature(plan)}`;
 }
 
 /** What a probe depends on: the seat's pieces, funds, layers and shop, and the round. */
@@ -169,10 +214,11 @@ function weakestOf(gd, set, standalone, fresh) {
 export function prtsProbeWave(m, ps, { add = null, drop = null, plan = null } = {}) {
   if (!m?.wave || !ps || typeof m.botFor !== 'function') return null;
   const l = ledgerOf(m);
-  const key = `${ps.seat}|${seatSignature(m, ps)}|${add}|${drop}|${planSignature(plan)}`;
+  const key = probeKey(m, ps, { add, drop, plan });
   if (l.memo.has(key)) return l.memo.get(key);
   const used = l.used.get(ps.seat) || 0;
   if (used >= prtsProbeAllowance(m)) return null;
+  if (l.feed) return fedProbe(m, ps, l, key, { add, drop, plan });
   l.used.set(ps.seat, used + 1);
   const t0 = performance.now();
   let out = null;
@@ -189,7 +235,92 @@ export function prtsProbeWave(m, ps, { add = null, drop = null, plan = null } = 
   return out;
 }
 
-function probeOnCopy(m, ps, { add, drop, plan }) {
+/**
+ * Fed mode (B14): a result the pool returned counts as this probe's simulation (charged and memoised as in count mode). A
+ * missing one is asked for in a collecting pass (charged, so the asks follow count mode's budget; built here as a
+ * BattleSpec, only its battle runs on the pool) and is no probe for now; past the collecting passes it is not tested.
+ */
+function fedProbe(m, ps, l, key, opts) {
+  const { feed } = l;
+  const charge = () => l.used.set(ps.seat, (l.used.get(ps.seat) || 0) + 1);
+  if (feed.results.has(key)) {
+    charge();
+    const out = feed.results.get(key);
+    l.memo.set(key, out);
+    return out;
+  }
+  if (!feed.collect) return null;
+  charge();
+  l.memo.set(key, null);
+  const t0 = performance.now();
+  try {
+    const ask = probeAsk(m, ps, opts);
+    // a copy that cannot be built or bought is no probe, as in count mode: known at once, never sent
+    if (ask) feed.asks.push({ key, ...ask });
+    else feed.results.set(key, null);
+  } catch {
+    feed.results.set(key, null);
+  } finally {
+    l.ms.set(ps.seat, (l.ms.get(ps.seat) || 0) + (performance.now() - t0));
+  }
+  return null;
+}
+
+/** Fed mode: whether a probe needs no pool answer any more (its result is in, or it is not to be tested). */
+function fedKnown(m, ps, l, opts) {
+  const key = probeKey(m, ps, opts);
+  return l.feed.results.has(key);
+}
+
+/**
+ * Fed mode: one probe's battle for the pool, prepared on a detached copy as probeOnCopy prepares it.
+ * @returns {null | { spec: object, cap: number, playerId: string, meta: { added: string|null, dropped: string|null, plan: Map<number, string> } }}
+ */
+function probeAsk(m, ps, opts) {
+  const prep = prepareProbe(m, ps, opts);
+  if (!prep) return null;
+  const { sm, sps, battleOpts, fresh, dropped, layout } = prep;
+  return {
+    spec: candidateSpec(sm, battleOpts),
+    cap: rehearsalCap(sm.wave.timeLimit),
+    playerId: sps.playerId,
+    meta: { added: fresh ? fresh.id : null, dropped, plan: layout },
+  };
+}
+
+/**
+ * Fed mode: the probe result of an ask from its pool outcome (botRehearsalPool.js candidateOutcome), scored with PRTS's
+ * judge as RehearsalRun scores its one candidate in probeOnCopy; null for no outcome or no score.
+ */
+export function prtsProbeResult(ask, outcome) {
+  if (!ask || !outcome) return null;
+  const score = new RehearsalScore(ask.playerId, { order: PRTS_REHEARSAL_LIMITS.order });
+  score.note({ kind: outcome.kind, timeLimit: outcome.timeLimit ?? undefined, result: () => outcome.result }, 0);
+  if (!Number.isFinite(score.leaks)) return null;
+  const s = score;
+  return {
+    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, time: s.time,
+    added: ask.meta.added, dropped: ask.meta.dropped, plan: ask.meta.plan,
+  };
+}
+
+function probeOnCopy(m, ps, opts) {
+  const prep = prepareProbe(m, ps, opts);
+  if (!prep) return null;
+  const { sm, sps, battleOpts, fresh, dropped, layout } = prep;
+  const run = new RehearsalRun([() => sm.newBattle(battleOpts, { preview: true })], sps.playerId,
+    rehearsalCap(sm.wave.timeLimit), PRTS_REHEARSAL_LIMITS);
+  run.run();
+  const s = run.score;
+  if (!Number.isFinite(s.leaks)) return null;
+  return {
+    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, time: s.time,
+    added: fresh ? fresh.id : null, dropped, plan: layout,
+  };
+}
+
+/** A probe's copy of the match up to its battle: the buy, the lineup, the layout and the prep end; null when not bought. */
+function prepareProbe(m, ps, { add, drop, plan }) {
   const { sm, sps } = cloneShadowForPlan(m, ps);
   const gd = gdOf(sm, sps);
   let fresh = null;
@@ -226,16 +357,8 @@ function probeOnCopy(m, ps, { add, drop, plan }) {
   // the prep end as the battle sees it (Match.endPrep: onPrepEnd effects, then PlayerState.endPrep)
   sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
   sps.endPrep();
-  const opts = { ...sm._normalOpts(sps, { preview: true }), fieldId: `p:${sps.playerId}` };
-  const run = new RehearsalRun([() => sm.newBattle(opts, { preview: true })], sps.playerId,
-    rehearsalCap(sm.wave.timeLimit), PRTS_REHEARSAL_LIMITS);
-  run.run();
-  const s = run.score;
-  if (!Number.isFinite(s.leaks)) return null;
-  return {
-    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, time: s.time,
-    added: fresh ? fresh.id : null, dropped, plan: layout,
-  };
+  const battleOpts = { ...sm._normalOpts(sps, { preview: true }), fieldId: `p:${sps.playerId}` };
+  return { sm, sps, battleOpts, fresh, dropped, layout };
 }
 
 /**
@@ -279,7 +402,17 @@ export function prtsProbeBuyPick(m, ps, plan) {
     .filter((o) => o !== best && unit(o) && best.v - o.v <= PROBE_MARGIN && !ps.completesChessMerge(slotOf(o).id))
     .slice(0, width - 1);
   if (!rivals.length) return null;
-  if (prtsProbeAllowance(m) - prtsProbeCharge(m, ps) < 2) return null;
+  if (prtsProbeAllowance(m) - usedOf(m, ps) < 2) return null;
+  // fed mode (B14), collecting: a decision whose probes are not all in asks for every one it may run (count mode's order
+  // and budget) and keeps the static pick this pass; with them all in it decides below exactly as count mode does
+  const l = ledgerOf(m);
+  if (l.feed?.collect) {
+    const wanted = [...[best, ...rivals].map((o) => ({ add: o.idx })), {}];
+    if (!wanted.every((o) => fedKnown(m, ps, l, o))) {
+      for (const o of wanted) prtsProbeWave(m, ps, o);
+      return null;
+    }
+  }
   const bestProbe = prtsProbeWave(m, ps, { add: best.idx });
   if (!bestProbe) return null;
   let pick = best;
@@ -299,6 +432,7 @@ export function prtsProbeBuyPick(m, ps, plan) {
   const parts = tested.map(([o, p]) => `${nameOf(gd, slotOf(o).id)} ${probeText(p)}`);
   let line = `probe: ${parts.join(' vs ')}; no buy ${probeText(none)} -> ${nameOf(gd, slotOf(pick).id)}`;
   if (line.length > LINE_MAX) line = `${line.slice(0, LINE_MAX - 1)}…`;
+  if (pick !== best) l.changed.set(ps.seat, (l.changed.get(ps.seat) || 0) + 1);
   noteProbeLine(m, ps, line, pick !== best);
   return { slot: pick.idx, changed: pick !== best, line };
 }

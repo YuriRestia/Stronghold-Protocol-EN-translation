@@ -13,6 +13,7 @@
 
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { gdOf, isBondBlocked } from './botPrtsMacro.js';
+import { prtsLpDanger } from './botPrtsRoles.js';
 
 /** Garrison eventType → the event the reader names (effectsMeta.js GARRISON_HOOK). */
 export const TRAIT_EVENTS = Object.freeze({
@@ -147,8 +148,19 @@ export function readGarrison(gd, g, rec = null) {
     case 'SERVER_TRIGGER_ANOTHER':
     case 'SERVER_TRIGGER_FRONT_COUNT':
     case 'SERVER_FRONT_SAME_EFFECT_PREP_FIN':
-    case 'SERVER_FRONT_SAME_EFFECT_PREP_START':
-      return Object.assign(out, { kind: 'trigger', triggers: bs.event || g.eventType });
+    case 'SERVER_FRONT_SAME_EFFECT_PREP_START': {
+      // the targeting rule each handler runs (garrisons/meta.js): SERVER_TRIGGER_ANOTHER scope front (Suzuran 60_a) the
+      // operator one tile in front; scope farright (82_a) the board operator with that event, highest row then highest
+      // column; SERVER_TRIGGER_FRONT_COUNT (60_b) the bb.count tiles in front, nearest first; the FRONT_SAME copies run
+      // the front operator's trait as the copier's own (copyFront)
+      const triggers = bs.event || g.eventType;
+      let rule = 'front';
+      let count = 1;
+      if (key === 'SERVER_TRIGGER_FRONT_COUNT') count = Math.max(1, Math.min(8, num(bb.count, 1)));
+      else if (key === 'SERVER_TRIGGER_ANOTHER' && bs.scope !== 'front') rule = 'topRight';
+      else if (key !== 'SERVER_TRIGGER_ANOTHER') rule = 'copyFront';
+      return Object.assign(out, { kind: 'trigger', triggers, fires: TRAIT_EVENTS[triggers] || 'other', rule, count });
+    }
     case 'SERVER_CHESS_PRICE':
       return Object.assign(out, { kind: 'price', amount: num(bb.price) });
     default:
@@ -370,6 +382,122 @@ function stacksOf(m, ps, t, rec, count = null) {
   return out;
 }
 
+// ---- item worth on her board (row 8d) -----------------------------------------------------------------------------
+
+/** Copies of item `itemId` she holds: in the hand / temp row and equipped on her operators. */
+export function heldItemCopies(ps, itemId) {
+  let n = 0;
+  for (const p of [...(ps.hand || []), ...(ps.temp || [])]) {
+    if (p?.kind === 'item' && p.id === itemId) n++;
+  }
+  for (const p of ps.allChess()) {
+    for (const it of p.items || []) if (it?.id === itemId) n++;
+  }
+  return n;
+}
+
+/** Items she holds unequipped in the hand / temp row whose record matches `pred`. */
+function heldLooseItems(gd, ps, pred) {
+  return [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p?.kind === 'item' && pred(gd.item(p.id))).length;
+}
+
+/** Equipment slots free on her fielded operators (gamedata equipPerChess each). */
+function freeCarrierSlots(gd, ps) {
+  let n = 0;
+  for (const p of boardPieces(ps)) n += Math.max(0, gd.equipPerChess - (p.items || []).length);
+  return n;
+}
+
+/** Members an alliance she plays still needs to its top threshold (ps.bonds count, which counts item members), or 0. */
+function membersNeeded(m, gd, ps, bondId) {
+  if (!bondId || isBondBlocked(m, gd, bondId)) return 0;
+  const st = ps.botStrategyState?.prts || {};
+  const plays = bondId === st.focus || bondId === st.second || !!ps.bonds?.[bondId]?.active;
+  if (!plays) return 0;
+  const th = gd.bond(bondId)?.thresholds;
+  const top = Array.isArray(th) && th.length ? th[th.length - 1] : 0;
+  return Math.max(0, top - (ps.bonds?.[bondId]?.count ?? 0));
+}
+
+/** Item categories whose copy is valued at the item's price without reading its effect on her board (report aid). */
+export const ITEM_PRICE_CATEGORIES = Object.freeze(['RECRUIT', 'BOND', 'MAGIC']);
+
+/**
+ * Row 8d: what the next copy of item `itemId` is worth on her board now, in funds, from the item's own data
+ * (data/items.json category, giveBondId, canGiveBond, buffs), with `held` copies she would already hold (diminishing:
+ * a copy past what the board can use is worth nothing). Items cannot be sold (DESIGN §6.2 "items not sellable"), so a
+ * copy of no use is worth 0, its sale.
+ *  - an item that gives an alliance (giveBondId): its price while that alliance she plays still needs a member for each
+ *    copy (membersNeeded; the game's own count includes item members, bondsMeta.js computeBonds);
+ *  - an item that adds the alliance of the carrier's other item (canGiveBond, no giveBondId): its price while she holds
+ *    a paired alliance item of an alliance still needing members, a carrier slot is free, and copies stay below both;
+ *    the strength of fielding a stronger outsider as the member is not counted [unverified: no model of it here];
+ *  - combat equipment (STAT, ON_HIT, SP, SURVIVAL, SET): its price while a fielded operator has a free slot for it;
+ *  - economy items: their funds (equip_destory_gain_random_coin the mean of bb.min..max; gain_coin_when_round_start
+ *    bb.count a round over the rounds left; use_equip_gain_coin_when_next_round_start bb.count), else the price;
+ *  - ITEM_PRICE_CATEGORIES (each copy brings its own operator, layers or effect): the price; any other: 0.
+ */
+export function itemWorthOnBoard(m, ps, ctx, itemId, { held = null } = {}) {
+  const gd = ctx.gd;
+  const it = gd.item(itemId);
+  if (!it) return 0;
+  const price = gd.itemPrice(itemId);
+  const have = held ?? heldItemCopies(ps, itemId);
+  if (it.giveBondId) return have < membersNeeded(m, gd, ps, it.giveBondId) ? price : 0;
+  if (it.canGiveBond) {
+    const paired = new Map();
+    for (const p of [...(ps.hand || []), ...(ps.temp || []), ...ps.allChess().flatMap((c) => c.items || [])]) {
+      const b = p?.kind === 'item' ? gd.item(p.id)?.giveBondId : null;
+      if (b && membersNeeded(m, gd, ps, b) > 0) paired.set(b, (paired.get(b) || 0) + 1);
+    }
+    const pairs = [...paired].reduce((s, [b, n]) => s + Math.min(n, membersNeeded(m, gd, ps, b)), 0);
+    return have < pairs && freeCarrierSlots(gd, ps) > 0 ? price : 0;
+  }
+  const cat = it.category;
+  if (['STAT', 'ON_HIT', 'SP', 'SURVIVAL', 'SET'].includes(cat)) {
+    // the copies past what she holds now wait unequipped too, beside the loose equipment already in the hand
+    const loose = heldLooseItems(gd, ps, (r) => ['STAT', 'ON_HIT', 'SP', 'SURVIVAL', 'SET'].includes(r?.category));
+    const extra = Math.max(0, have - heldItemCopies(ps, itemId));
+    return loose + extra < freeCarrierSlots(gd, ps) ? price : 0;
+  }
+  if (cat === 'ECONOMY') {
+    for (const b of it.buffs || []) {
+      if (b.key === 'equip_destory_gain_random_coin') return (num(b.bb?.min) + num(b.bb?.max)) / 2;
+      if (b.key === 'gain_coin_when_round_start') return num(b.bb?.count) * Math.max(0, gd.bossRound - m.round);
+      if (b.key === 'use_equip_gain_coin_when_next_round_start') return num(b.bb?.count);
+    }
+    return price;
+  }
+  return ITEM_PRICE_CATEGORIES.includes(cat) ? price : 0;
+}
+
+function itemOptions(gd, t) {
+  if (t.item) return gd.item(t.item) ? [[t.item, 1]] : [];
+  const pool = t.pool ? gd.choices?.pools?.[t.pool] : null;
+  if (Array.isArray(pool?.weighted)) return pool.weighted.filter(([id]) => gd.item(id));
+  if (Array.isArray(pool?.items)) return pool.items.filter((id) => gd.item(id)).map((id) => [id, 1]);
+  return [];
+}
+
+/** Funds of `n` granted copies of an item trait `t` on her board (itemWorthOnBoard per copy, pools by their weights). */
+function grantedItemFunds(m, ps, ctx, t, n) {
+  const gd = ctx.gd;
+  const options = itemOptions(gd, t);
+  const wsum = options.reduce((s, [, w]) => s + w, 0);
+  if (!(wsum > 0) || !(n > 0)) return 0;
+  let total = 0;
+  for (const [id, w] of options) {
+    const copies = n * (w / wsum);
+    const base = heldItemCopies(ps, id);
+    const whole = Math.floor(copies);
+    let f = 0;
+    for (let k = 0; k < Math.min(whole, 64); k++) f += itemWorthOnBoard(m, ps, ctx, id, { held: base + k });
+    if (copies > whole) f += (copies - whole) * itemWorthOnBoard(m, ps, ctx, id, { held: base + whole });
+    total += f;
+  }
+  return total;
+}
+
 /** Expected free-unit worth of a granted operator: its sale plus what obtaining it pays (one level deep). */
 function grantedUnitFunds(m, ps, ctx, t, depth) {
   const gd = ctx.gd;
@@ -425,8 +553,8 @@ export function eventFunds(m, ps, ctx, rec, event, { depth = 0, fielded = false,
     } else if (t.kind === 'unit') push('unit', t.amount * times, t.amount * times * grantedUnitFunds(m, ps, ctx, t, depth));
     else if (t.kind === 'item') {
       if (t.rounds?.length && !t.rounds.includes(m.round)) continue;
-      const price = t.item ? gd.itemPrice(t.item) : 1;
-      push('item', t.amount * times, t.amount * times * (Number.isFinite(price) ? price : 1));
+      // row 8d: each copy by what it changes on her board now (itemWorthOnBoard), not its shop price every time
+      push('item', t.amount * times, grantedItemFunds(m, ps, ctx, t, t.amount * times));
     } else if (t.kind === 'offer') push('offer', times, times);
     else if (t.kind === 'trigger') push('trigger', times, 0);
   }
@@ -605,4 +733,575 @@ export function compareSupplyLines(m, ps, ctx, candidates) {
     const s = stackSupplyPoints(m, ps, ctx, c.id);
     return { ...c, points: s.points, bonds: s.bonds, net: s.points - c.price };
   }).sort((a, b) => b.net - a.net);
+}
+
+// ---- re-trigger engine (rows 8c, 8d) -------------------------------------------------------------------------------
+//
+// A re-trigger source runs other operators' event traits again: a strategy buff (data/bands.json, run by
+// server/sim/content/bands/meta.js) or an operator trait (kind 'trigger' above, run by garrisons/meta.js). The engine
+// is a when-obtained operator each source fires every round: its obtain reward again, plus what the free units bring.
+
+/**
+ * Strategy buff keys that fire other operators' traits, with when and on whom (server/sim/content/bands/meta.js):
+ * round_start_activate_char_chess_effect_in_board runs at onRoundStart the bbStr.event_type traits of bb.count board
+ * operators that have one, sorted (b.col - a.col) || (a.row - b.row): the rightmost, then the lowest (row 0 is the bottom).
+ */
+const BAND_RETRIGGER_KEYS = Object.freeze({
+  round_start_activate_char_chess_effect_in_board: Object.freeze({ when: 'roundStart', rule: 'rightmostLowest' }),
+});
+
+/**
+ * The cap of the engine points one buy adds (prtsBuyScore): all the income the seat still earns before the boss round
+ * (gamedata income(r), data config economy: min(3 + r, 12)), in points. An engine is never worth more than every
+ * fund the rest of the match pays her; a fixed cap (90 before) flattened the engine operators against each other.
+ */
+export function enginePointsCap(m, ps, gd) {
+  let funds = 0;
+  for (let r = m.round + 1; r <= gd.bossRound; r++) funds += Number(gd.income?.(r)) || 0;
+  return funds * POINTS_PER_FUND;
+}
+// Bot tuning (row 8d): the rounds of engine value a fielded engine piece counts in the lineup score (fielding it now
+// keeps the trigger position for the next rounds as well), at most the rounds left.
+export const ENGINE_LINEUP_ROUNDS = 3;
+// Bot tuning (row 8d): the lineup worth per round of a trigger target whose reward reads 0 now (stacks on an alliance
+// that is off still bank): one refresh's worth at the data's refresh price of 1, so it beats an empty trigger tile.
+export const EMPTY_TRIGGER_FUNDS = 1;
+
+/** The re-trigger buffs of a strategy (its effectRef's record when it borrows another strategy's effect). */
+export function bandRetriggers(gd, bandId) {
+  const band = bandId ? gd.band(bandId) : null;
+  if (!band) return [];
+  const src = (band.effectRef && gd.band(band.effectRef)) || band;
+  const out = [];
+  for (const b of src.buffs || []) {
+    const k = BAND_RETRIGGER_KEYS[b?.key];
+    if (!k) continue;
+    const ev = b.bbStr?.event_type || 'SERVER_GAIN';
+    out.push({
+      source: 'band',
+      id: src.bandId ?? bandId,
+      key: b.key,
+      when: k.when,
+      rule: k.rule,
+      fires: TRAIT_EVENTS[ev] || 'other',
+      count: Math.max(1, num(b.bb?.count, 1)),
+    });
+  }
+  return out;
+}
+
+/** The re-trigger traits of an operator record: which event of whom it fires (the copy traits are not re-triggers). */
+export function operatorRetriggers(gd, rec) {
+  return traitsOf(gd, rec).filter((t) => t.kind === 'trigger' && t.rule !== 'copyFront').map((t) => ({
+    source: 'operator',
+    id: t.garrisonId,
+    when: t.event,
+    rule: t.rule,
+    fires: t.fires,
+    count: t.count,
+    inBoard: t.inBoard,
+  }));
+}
+
+/**
+ * Every re-trigger source of the data (a test and report aid): the strategies' buffs and the operators' traits, normal
+ * and elite records, and the operators whose obtain traits a source can fire (those with an obtain reward).
+ */
+const retriggerTableCache = new WeakMap();
+
+export function retriggerTable(gd) {
+  if (retriggerTableCache.has(gd)) return retriggerTableCache.get(gd);
+  const bands = [];
+  for (const id of gd.bandIds?.() || []) bands.push(...bandRetriggers(gd, id));
+  const operators = [];
+  const obtain = [];
+  for (const base of gd.visibleChess || []) {
+    for (const id of [base, gd.goldenIdOf(base)].filter(Boolean)) {
+      const rec = gd.chess(id);
+      for (const s of operatorRetriggers(gd, rec)) operators.push({ chessId: id, ...s });
+      if (id === base && traitsOf(gd, rec).some((t) => t.event === 'obtain' && t.kind !== 'none' && t.kind !== 'trigger')) {
+        obtain.push(id);
+      }
+    }
+  }
+  const out = { bands, operators, obtain };
+  retriggerTableCache.set(gd, out);
+  return out;
+}
+
+function unitOptions(gd, t) {
+  if (t.chess) return gd.chess(t.chess) ? [[t.chess, 1]] : [];
+  const pool = t.pool ? gd.choices?.pools?.[t.pool] : null;
+  if (Array.isArray(pool?.weighted)) return pool.weighted.filter(([id]) => gd.chess(id));
+  if (Array.isArray(pool?.items)) return pool.items.filter((id) => gd.chess(id)).map((id) => [id, 1]);
+  return [];
+}
+
+/** Bases of the operators one firing of `rec`'s obtain traits can grant (its SERVER_POOL_CHAR / SERVER_GAIN_CHAR). */
+export function grantedBases(gd, rec) {
+  const out = new Set();
+  for (const t of traitsOf(gd, rec)) {
+    if (t.event !== 'obtain' || t.kind !== 'unit') continue;
+    for (const [id] of unitOptions(gd, t)) out.add(gd.baseIdOf(id));
+  }
+  return out;
+}
+
+function normalCopies(gd, ps, base) {
+  return ps.allChess().filter((p) => p?.kind === 'chess' && !gd.isGolden(p.id) && gd.baseIdOf(p.id) === base).length;
+}
+
+/** Stacks the seat's per-obtain prep-end counters give for `n` more operators obtained this round, in funds. */
+function obtainedCounterFunds(m, ps, ctx, n) {
+  const gd = ctx.gd;
+  const onBoard = new Set(boardPieces(ps).map((p) => p.uid));
+  let funds = 0;
+  for (const p of ps.allChess()) {
+    const rec = gd.chess(p.id);
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind !== 'stacks' || t.event !== 'prepEnd' || t.counter !== 'obtained') continue;
+      if (t.inBoard && !onBoard.has(p.uid)) continue;
+      for (const [b, k] of stacksOf(m, ps, t, rec, n)) {
+        if (t.requireActive && !ps.bonds?.[b]?.active) continue;
+        funds += k * stackFunds(m, ps, ctx, b);
+      }
+    }
+  }
+  return funds;
+}
+
+/**
+ * Stacks the seat's prep-end counters of funds spent give per fund spent (garrisons/meta.js
+ * SERVER_ADD_BOND_ROUND_COIN_COST: floor(spent / count) × layer), in funds: what a fund of sale money is worth above its
+ * face once she spends it this prep.
+ */
+function spentCounterRate(m, ps, ctx) {
+  const gd = ctx.gd;
+  const onBoard = new Set(boardPieces(ps).map((p) => p.uid));
+  let funds = 0;
+  for (const p of ps.allChess()) {
+    const rec = gd.chess(p.id);
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind !== 'stacks' || t.event !== 'prepEnd' || t.counter !== 'spent') continue;
+      if (t.inBoard && !onBoard.has(p.uid)) continue;
+      for (const [b, k] of stacksOf(m, ps, t, rec, 1 / (t.per || 1))) {
+        if (t.requireActive && !ps.bonds?.[b]?.active) continue;
+        funds += k * stackFunds(m, ps, ctx, b);
+      }
+    }
+  }
+  return funds;
+}
+
+// Bot tuning (row 8d; the owner 2026-12-19: free units are "funds that would've been spent on just buying them, not
+// even looking for them"): the shop refreshes one useful granted unit saves, as a share of the refresh price
+// (gamedata refreshPrice). Finding one given card takes refreshes; half of one refresh per unit is a floor that counts
+// the saved search without modelling the shop odds.
+export const SEARCH_SAVED_SHARE = 0.5;
+
+const tierPriceCache = new WeakMap();
+/** The mean shop price of the visible operators of `tier` (data chess.json price via gamedata chessPrice). */
+function tierPrice(gd, tier) {
+  let byTier = tierPriceCache.get(gd);
+  if (!byTier) {
+    byTier = new Map();
+    tierPriceCache.set(gd, byTier);
+  }
+  if (byTier.has(tier)) return byTier.get(tier);
+  const ids = (gd.visibleChess || []).filter((id) => (gd.tierOf(id) || 1) === tier);
+  const v = ids.length ? ids.reduce((s, id) => s + gd.chessPrice(id), 0) / ids.length : 0;
+  byTier.set(tier, v);
+  return v;
+}
+
+/**
+ * What a merge's reward offer is worth now: one free pick of tier min(shop level + tierOffset, maxTier) (gamedata
+ * rewardOffer, data config economy.rewardOffer; DESIGN §6.2), at that tier's mean shop price. Her current shop level
+ * sets the tier, the reason prtsHoldMerge holds a bought third copy below level 3; a granted copy merges on arrival.
+ */
+function mergeRewardFunds(gd, ps) {
+  const ro = typeof gd.rewardOffer === 'function' ? gd.rewardOffer() : { tierOffset: 1, maxTier: 6 };
+  const tier = Math.min((ps.shop?.level ?? 1) + (ro.tierOffset ?? 1), ro.maxTier ?? 6);
+  return tierPrice(gd, tier);
+}
+
+/**
+ * The granted-unit stream of one obtain trait `t` fired `perRound` times a round for `rounds` rounds (rows 8c, 8d), in
+ * funds over the whole stream. Each option of a random grant counts by its share of the data's weights (choices.json
+ * pools[].weighted; a fixed grant, SERVER_GAIN_CHAR bbStr.chess, is one option). A granted copy is useful, and worth its
+ * shop price (gamedata chessPrice: the buy it saves) plus SEARCH_SAVED_SHARE of a refresh, when it is (a) merge progress:
+ * one of the copies that, with the normal copies she owns, make whole merges within the stream (each merge also pays a
+ * reward offer, mergeRewardFunds); (b) one more operator obtained for a per-obtain stack trait on her board (`counter`
+ * funds a unit, obtainedCounterFunds, added for every copy); or (d) the first copy of an operator of her focus
+ * alliance she does not own while that alliance is below its top threshold. Any other copy is worth its sale (data
+ * sellPrice), (c) raised by what a fund spent pays her prep-end counters of funds spent (spentCounterRate).
+ * { funds, units, useful, merges }.
+ */
+function grantStreamFunds(m, ps, ctx, t, { perRound, rounds, counter, spentRate }) {
+  const gd = ctx.gd;
+  const out = { funds: 0, units: 0, useful: 0, merges: 0 };
+  const options = unitOptions(gd, t);
+  const wsum = options.reduce((s, [, w]) => s + w, 0);
+  if (!(wsum > 0) || !(perRound > 0) || !(rounds > 0)) return out;
+  const search = SEARCH_SAVED_SHARE * gd.refreshPrice;
+  const reward = mergeRewardFunds(gd, ps);
+  const focus = ps.botStrategyState?.prts?.focus ?? null;
+  const focusShort = !!focus && (() => {
+    const th = gd.bond(focus)?.thresholds;
+    const top = Array.isArray(th) && th.length ? th[th.length - 1] : 0;
+    return (ps.bonds?.[focus]?.count ?? 0) < top;
+  })();
+  // the stream's draws: n grants, each option independently by its weight; the copies of one option are binomial, so
+  // merges are their expectation (a 6-grant stream with a 10 / 23 option finishes a 3-copy merge about half the time)
+  const n = Math.max(0, Math.min(64, Math.round(perRound * rounds)));
+  for (const [id, w] of options) {
+    const base = gd.baseIdOf(id);
+    const p = w / wsum;
+    const owned = normalCopies(gd, ps, base);
+    const need = gd.mergeCount(base) || 3;
+    const mergeable = !!gd.goldenIdOf(base);
+    const isMember = focusShort && owned === 0 && (gd.chess(id)?.bonds || []).includes(focus);
+    const price = gd.chessPrice(base);
+    const sale = Number(gd.chess(id)?.sellPrice ?? 1);
+    // binomial pmf, built term by term: pmf(x + 1) = pmf(x) × (n − x) / (x + 1) × p / (1 − p)
+    let pmf = (1 - p) ** n;
+    for (let x = 0; x <= n; x++) {
+      if (x > 0) pmf = p >= 1 ? (x === n ? 1 : 0) : pmf * ((n - x + 1) / x) * (p / (1 - p));
+      if (!(pmf > 0)) continue;
+      const merges = mergeable ? Math.floor((owned + x) / need) : 0;
+      const mergeCopies = Math.max(0, Math.min(x, merges * need - owned));
+      const member = isMember ? Math.min(1, x) : 0;
+      const useful = counter > 0 ? x : Math.min(x, mergeCopies + member);
+      out.funds += pmf * (useful * (price + search) + (x - useful) * sale * (1 + spentRate) + merges * reward + x * counter);
+      out.units += pmf * x;
+      out.useful += pmf * useful;
+      out.merges += pmf * merges;
+    }
+  }
+  return out;
+}
+
+/**
+ * What one re-trigger of a fielded `rec` pays this seat, in funds, as the average firing of the stream its sources
+ * give: `fires` firings a round over the rounds left (at least one; `oneShot` values a single firing with nothing
+ * after it). Its obtain rewards other than units come from eventFunds (fielded, the obtain repeat included); its
+ * granted units from grantStreamFunds (an elite granting 2 counts 2, × the obtain repeat), so the stream compounds:
+ * copies pile up into merges as the rounds go. Every granted unit also counts once for her per-obtain prep-end stack
+ * traits (garrisons/meta.js round_gain_char: roundStats().gainedChess; the round's counters reset at startRound,
+ * before the round-start re-trigger runs). { funds, units, useful, merges, counters, rewards }.
+ */
+export function obtainTriggerFunds(m, ps, ctx, rec, { fires = 1, oneShot = false } = {}) {
+  const out = { funds: 0, units: 0, useful: 0, merges: 0, counters: 0, rewards: [] };
+  if (!rec) return out;
+  const gd = ctx.gd;
+  const cache = ctx._obtainTrigger || (ctx._obtainTrigger = new Map());
+  const key = `${rec.chessId ?? rec.id}|${oneShot ? 'once' : fires}`;
+  if (cache.has(key)) return cache.get(key);
+  const ob = eventFunds(m, ps, ctx, rec, 'obtain', { fielded: true });
+  out.rewards = ob.rewards;
+  const unitFunds = ob.rewards.filter((r) => r.kind === 'unit' || r.kind === 'item').reduce((s, r) => s + r.funds, 0);
+  const times = obtainRepeat(gd, ps);
+  const rounds = oneShot ? 1 : Math.max(1, gd.bossRound - m.round);
+  const k = oneShot ? 1 : Math.max(1, fires);
+  const counter = obtainedCounterFunds(m, ps, ctx, 1);
+  const spentRate = spentCounterRate(m, ps, ctx);
+  let stream = 0;
+  for (const t of traitsOf(gd, rec)) {
+    if (t.event !== 'obtain' || t.kind !== 'item') continue;
+    // granted items pile up over the stream: each copy by what it changes on her board (diminishing past what the
+    // board can use); a trait limited to listed rounds (bbStr.round_list) fires only in those left
+    const live = t.rounds?.length
+      ? (oneShot ? (t.rounds.includes(m.round) ? 1 : 0) : t.rounds.filter((r) => r >= m.round && r < gd.bossRound).length)
+      : rounds;
+    stream += grantedItemFunds(m, ps, ctx, t, t.amount * times * k * live);
+  }
+  for (const t of traitsOf(gd, rec)) {
+    if (t.event !== 'obtain' || t.kind !== 'unit') continue;
+    const s = unitOptions(gd, t).length
+      ? grantStreamFunds(m, ps, ctx, t, { perRound: t.amount * times * k, rounds, counter, spentRate })
+      : { funds: t.amount * times * k * rounds * (1 + counter), units: t.amount * times * k * rounds, useful: 0, merges: 0 };
+    stream += s.funds;
+    out.units += s.units / (k * rounds);
+    out.useful += s.useful / (k * rounds);
+    out.merges += s.merges;
+  }
+  out.counters = out.units * counter;
+  out.funds = ob.total - unitFunds + stream / (k * rounds);
+  cache.set(key, out);
+  return out;
+}
+
+/** The seat's re-trigger sources that fire obtain traits: its strategy's and those of the operators it owns. */
+export function retriggerSources(m, ps, ctx, { add = null } = {}) {
+  const gd = ctx.gd;
+  const out = bandRetriggers(gd, ps.bandId).filter((s) => s.fires === 'obtain').map((s) => ({ ...s, uid: null, chessId: null }));
+  const pieces = ps.allChess().map((p) => ({ uid: p.uid, id: p.id }));
+  if (add) pieces.push({ uid: -1, id: add });
+  for (const p of pieces) {
+    for (const s of operatorRetriggers(gd, gd.chess(p.id))) {
+      if (s.fires === 'obtain') out.push({ ...s, uid: p.uid, chessId: p.id });
+    }
+  }
+  return out;
+}
+
+/**
+ * The seat's engine: every source fires its `count` best targets each round (an operator never fires itself; one
+ * target can take several sources, as the strategy's rightmost tile with Suzuran behind it), each worth
+ * obtainTriggerFunds. `add` (a chess id) is a buy to value: uid -1, and a copy that completes a merge stands for the
+ * elite in place of the copies it merges. { sources, targets, fired, perRound, rounds, total } in funds.
+ */
+export function seatEngine(m, ps, ctx, { add = null } = {}) {
+  const gd = ctx.gd;
+  if (!add && ctx._seatEngine) return ctx._seatEngine;
+  let pieces = ps.allChess().filter((p) => p?.kind === 'chess').map((p) => ({ uid: p.uid, id: p.id }));
+  let addId = add;
+  if (add && !gd.isGolden(add)) {
+    const base = gd.baseIdOf(add);
+    const gold = gd.goldenIdOf(base);
+    const need = gd.mergeCount(base) || 3;
+    if (gold && normalCopies(gd, ps, base) + 1 >= need) {
+      addId = gold;
+      pieces = pieces.filter((p) => gd.isGolden(p.id) || gd.baseIdOf(p.id) !== base);
+    }
+  }
+  if (addId) pieces.push({ uid: -1, id: addId });
+  // every owned operator with an obtain reward is a target, one worth 0 now included (stacks on an alliance that is
+  // off): any of them on the trigger tile beats an empty trigger (the top human Suzuran-strategy seats had one there
+  // by round 3 in 19 of 22 seats, the coordinator's record dig 2026-12-19)
+  const hasObtain = (id) => traitsOf(gd, gd.chess(id)).some((t) => t.event === 'obtain' && t.kind !== 'none' && t.kind !== 'trigger');
+  const targets = pieces.filter((p) => hasObtain(p.id))
+    .map((p) => ({ ...p, v: Math.max(0, obtainTriggerFunds(m, ps, ctx, gd.chess(p.id)).funds) }))
+    .sort((a, b) => b.v - a.v || a.uid - b.uid);
+  const sources = retriggerSources(m, ps, ctx, { add: addId });
+  const fired = [];
+  const hits = new Map();
+  for (const s of sources) {
+    const hit = targets.filter((x) => s.uid == null || x.uid !== s.uid).slice(0, s.count);
+    for (const x of hit) hits.set(x.uid, (hits.get(x.uid) || 0) + 1);
+    fired.push({ source: s, targets: hit });
+  }
+  // a target fired k times a round is valued at that stream's rate (its copies pile up k times as fast)
+  let perRound = 0;
+  for (const x of targets) {
+    const k = hits.get(x.uid) || 0;
+    if (k > 0) perRound += k * obtainTriggerFunds(m, ps, ctx, gd.chess(x.id), { fires: k }).funds;
+  }
+  const rounds = Math.max(0, gd.bossRound - m.round);
+  const out = { sources, targets, fired, perRound, rounds, total: perRound * rounds };
+  if (!add) ctx._seatEngine = out;
+  return out;
+}
+
+/**
+ * Row 8d: what buying chess `id` adds to the seat's engine. perTrigger = one re-trigger of it (obtainTriggerFunds);
+ * oneTime = what obtaining it pays once (one firing with nothing after it, the only value on a seat without a
+ * source; there perTrigger = oneTime); engine = the
+ * seat engine's total with it less without (a when-obtained operator better than her current target, a re-trigger
+ * operator valued by what it would fire on her board, a copy that completes the engine's elite); triggers = the
+ * firings per round it would take; points = engine × POINTS_PER_FUND, at most enginePointsCap.
+ */
+export function engineBuyValue(m, ps, ctx, id) {
+  const gd = ctx.gd;
+  const rec = gd.chess(id);
+  const out = { perTrigger: 0, oneTime: 0, triggers: 0, rounds: 0, engine: 0, points: 0 };
+  if (!rec) return out;
+  out.oneTime = obtainTriggerFunds(m, ps, ctx, rec, { oneShot: true }).funds;
+  out.perTrigger = out.oneTime;
+  const ownSources = operatorRetriggers(gd, rec).some((s) => s.fires === 'obtain');
+  const before = seatEngine(m, ps, ctx);
+  if (!before.sources.length && !ownSources) return out;
+  out.perTrigger = obtainTriggerFunds(m, ps, ctx, rec).funds;
+  if (!(out.perTrigger > 0) && !ownSources) return out;
+  const after = seatEngine(m, ps, ctx, { add: id });
+  out.rounds = after.rounds;
+  out.triggers = after.fired.reduce((s, f) => s + f.targets.filter((x) => x.uid === -1).length, 0);
+  out.engine = Math.max(0, after.total - before.total);
+  out.points = Math.min(enginePointsCap(m, ps, gd), out.engine * POINTS_PER_FUND);
+  return out;
+}
+
+// Bot tuning (row 8d): the snipe-list score of the engine operator she is after (botPrtsForesight.js
+// scoreForesightSlot, 85 and up): above a tier 4 merge snipe (96), below an Investor member that completes the
+// alliance (118).
+export const ENGINE_SNIPE_SCORE = 104;
+
+const engineTargetMemo = new WeakMap();
+
+// Bot tuning (row 8d; the owner 2026-12-19: "No one is insane enough to chase muelsyse from round 2"): the most rounds
+// ahead an engine target may be before she plays for it; one further away is only a later goal that steers nothing.
+export const ENGINE_HORIZON_ROUNDS = 3;
+// Bot tuning: the paid refreshes a round she counts on while hunting a target: the top human Suzuran-strategy seats'
+// 3.0 a round once they hunt it (about 1 a round before shop level 4; the coordinator's record dig 2026-12-19).
+export const HUNT_REFRESHES_PER_ROUND = 3;
+
+/**
+ * Rounds until she can buy level `tier` at her affordable pace: one level a prep at most, a level taken when its price
+ * (ps.shop.upgradePrice now, then gamedata upgradeBase(level); the price falls by 1 a round, DESIGN §6.1 ROUND_START)
+ * fits the funds of that prep (her funds now, then gamedata income(r)). Capped at the rounds left.
+ */
+function levelRounds(m, ps, gd, tier) {
+  let lvl = ps.shop?.level ?? 1;
+  let price = Math.max(0, ps.shop?.upgradePrice ?? 0);
+  let rounds = 0;
+  const left = Math.max(0, gd.bossRound - m.round);
+  while (lvl < tier && rounds <= left) {
+    const funds = rounds === 0 ? (ps.funds ?? 0) : (Number(gd.income?.(m.round + rounds)) || 0);
+    if (price <= funds) {
+      lvl++;
+      price = gd.upgradeBase?.(lvl) ?? 99;
+    } else {
+      price = Math.max(0, price - 1);
+    }
+    rounds++;
+  }
+  return lvl >= tier ? rounds : Infinity;
+}
+
+/**
+ * Expected rounds until a shop at level `level` shows a card of `base`: the shop draws each chess slot copy-weighted
+ * over the pool's remaining copies of tiers up to its level (pool.js roll, PlayerState._rollChessSlot), with
+ * gamedata shopSlots(level).chess slots a roll, and she sees 1 + HUNT_REFRESHES_PER_ROUND rolls a round.
+ */
+function seeRounds(m, gd, base, level) {
+  if (!m.pool?.entries || typeof m.pool.left !== 'function') return 0;
+  let total = 0;
+  for (const [, e] of m.pool.entries) {
+    if (e.tier <= level && e.left > 0) total += e.left;
+  }
+  const p = total > 0 ? m.pool.left(base) / total : 0;
+  const slots = gd.shopSlots?.(level)?.chess ?? 5;
+  const perRoll = 1 - (1 - p) ** slots;
+  return perRoll > 0 ? 1 / (perRoll * (1 + HUNT_REFRESHES_PER_ROUND)) : Infinity;
+}
+
+/** True when a merge she can finish soon (a pair one copy short) brings a reward offer of `tier` (gamedata rewardOffer). */
+function rewardOfferBrings(gd, ps, tier) {
+  const ro = typeof gd.rewardOffer === 'function' ? gd.rewardOffer() : { tierOffset: 1, maxTier: 6 };
+  const offerTier = Math.min((ps.shop?.level ?? 1) + (ro.tierOffset ?? 1), ro.maxTier ?? 6);
+  if (tier !== offerTier) return false;
+  const counts = new Map();
+  for (const p of ps.allChess()) {
+    if (p?.kind !== 'chess' || gd.isGolden(p.id) || !gd.goldenIdOf(gd.baseIdOf(p.id))) continue;
+    const b = gd.baseIdOf(p.id);
+    counts.set(b, (counts.get(b) || 0) + 1);
+  }
+  return [...counts].some(([b, n]) => n + 1 >= (gd.mergeCount(b) || 3));
+}
+
+/**
+ * Row 8d: the engine operator she is after on a seat with a re-trigger source (her strategy's, or one she owns), or
+ * null: among the data's when-obtained and re-trigger operators (retriggerTable) she does not own and the pool still
+ * holds, the one with the highest engine value on her board (engineBuyValue) less the rounds lost until her shop
+ * reaches its level (one level a prep), when that value is above its price.
+ * `level` is the shop level it first shows at (a shop draws tiers up to its level, DESIGN §6.2), `levelUp` whether her
+ * shop is below it. A when-obtained operator that would become the engine (it pays more per firing than her best owned
+ * target) comes before any re-trigger operator, whose value is only what it would fire on her board today. Null while
+ * her LP is in danger (prtsLpDanger) or from the boss round on. Reachable only: `reach` = levelRounds + seeRounds,
+ * at most ENGINE_HORIZON_ROUNDS (a further one is engineGoal's `later`); the value loses the rounds `reach` costs;
+ * `levelUp` is false for a tier a merge reward offer she is about to earn brings. Memoised per seat, round, funds and
+ * owned set. { id, engine, price, level, levelUp, kind: 'obtain' | 'retrigger', reach }.
+ */
+export function engineTarget(m, ps, ctx = null) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  if (!ps?.allChess || m.round >= gd.bossRound || prtsLpDanger(m, ps)) return null;
+  const sig = `${m.round}|${ps.bandId}|${ps.shop?.level}|${ps.funds}|${ps.allChess().map((p) => p.id).sort().join(',')}`;
+  const memo = engineTargetMemo.get(ps);
+  if (memo && memo.sig === sig) return memo.out;
+  const rc = ctx?.gd ? ctx : { gd };
+  const table = retriggerTable(gd);
+  const owned = new Set(ps.allChess().map((p) => gd.baseIdOf(p.id)));
+  const ids = [...new Set([...table.obtain, ...table.operators.map((s) => gd.baseIdOf(s.chessId))])];
+  let out = null;
+  let later = null;
+  const plan = seatEngine(m, ps, rc);
+  if (plan.sources.length || table.operators.some((s) => owned.has(gd.baseIdOf(s.chessId)))) {
+    // the best owned target's worth per firing: a when-obtained candidate above it would become the engine
+    const ownedBest = plan.targets[0]?.v ?? 0;
+    const retrigger = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
+    let bestEngine = null;
+    let bestAny = null;
+    for (const id of ids) {
+      const base = gd.baseIdOf(id);
+      // only operators this match's pool still holds (a drawn-off alliance's members are not in it)
+      if (owned.has(base) || gd.isGolden(id)) continue;
+      if (typeof m.pool?.left === 'function' && !(m.pool.left(base) > 0)) continue;
+      // a re-trigger operator's value is what it would fire on her board today (engineBuyValue adds it to what she
+      // owns), never an engine operator she lacks
+      const full = engineBuyValue(m, ps, rc, id).engine;
+      const price = gd.chessPrice(base);
+      const level = gd.tierOf(id) || 1;
+      // reachability: the rounds until she can level to it at her pace plus the rounds until a shop shows it at the
+      // pool's odds; those engine rounds come off its value, and one beyond the horizon is a later goal only
+      const rounds = Math.max(1, gd.bossRound - m.round);
+      const shopLv = ps.shop?.level ?? 1;
+      const reach = levelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, shopLv));
+      const v = full * Math.max(0, rounds - reach) / rounds;
+      if (!(v > price)) continue;
+      const kind = retrigger.has(base) ? 'retrigger' : 'obtain';
+      // she does not level for a tier the reward offer of a merge she is about to finish brings
+      const levelUp = shopLv < level && !rewardOfferBrings(gd, ps, level);
+      const entry = { id, engine: v, price, level, levelUp, kind, reach };
+      if (reach > ENGINE_HORIZON_ROUNDS) {
+        if (!later || v > later.engine) later = entry;
+        continue;
+      }
+      if (!bestAny || v > bestAny.engine) bestAny = entry;
+      const formsEngine = kind === 'obtain' && obtainTriggerFunds(m, ps, rc, gd.chess(id)).funds > ownedBest + 1e-9;
+      if (formsEngine && (!bestEngine || v > bestEngine.engine)) bestEngine = entry;
+    }
+    // a missing engine operator comes before any re-trigger operator: the re-trigger pays most once it stands behind one
+    out = bestEngine || bestAny;
+  }
+  engineTargetMemo.set(ps, { sig, out, later });
+  return out;
+}
+
+/**
+ * Her engine goals: `target` (engineTarget, inside ENGINE_HORIZON_ROUNDS) and `later`, the best operator beyond the
+ * horizon, which steers no buy, refresh or level-up yet (a trace and report aid).
+ */
+export function engineGoal(m, ps, ctx = null) {
+  const target = engineTarget(m, ps, ctx);
+  return { target, later: engineTargetMemo.get(ps)?.later ?? null };
+}
+
+/** The snipe-list score of chess card `id` as her engine target (ENGINE_SNIPE_SCORE), or 0. */
+export function engineSnipeScore(m, ps, id) {
+  const t = engineTarget(m, ps);
+  if (!t || !id) return 0;
+  const gd = gdOf(m, ps);
+  return gd.baseIdOf(id) === gd.baseIdOf(t.id) ? ENGINE_SNIPE_SCORE : 0;
+}
+
+/**
+ * The shop level her engine target needs (engineTarget.level) when her shop is below it and the engine it brings pays
+ * more than the target's price plus the level-up's (ps.shop.upgradePrice); else 0. Her level curve takes it as its
+ * target for this prep (botPrtsMacro.js prtsCurveLevelPrice / prtsLevelUp), within their reserve and hold checks.
+ */
+export function engineLevelTarget(m, ps) {
+  const t = engineTarget(m, ps);
+  if (!t || !t.levelUp) return 0;
+  const cost = t.price + Math.max(0, ps.shop?.upgradePrice ?? 0);
+  return t.engine > cost ? Math.min(t.level, (ps.shop?.level ?? 1) + 1) : 0;
+}
+
+/**
+ * Row 8d: the lineup points of an owned piece in the seat's engine (seatEngine): the funds per round of the firings it
+ * takes as a target, and as a re-trigger operator the funds of the targets it fires, times POINTS_PER_FUND, over
+ * ENGINE_LINEUP_ROUNDS (at most the rounds left). A target worth 0 now counts EMPTY_TRIGGER_FUNDS, so the trigger is
+ * never left empty while she owns an operator with an obtain reward. 0 for any other piece or a seat without a source.
+ */
+export function engineLineupPoints(m, ps, ctx, piece) {
+  if (!piece) return 0;
+  const plan = seatEngine(m, ps, ctx);
+  if (!plan.sources.length || !plan.targets.length) return 0;
+  let funds = 0;
+  for (const f of plan.fired) {
+    if (f.source.uid === piece.uid) funds += f.targets.reduce((s, t) => s + Math.max(EMPTY_TRIGGER_FUNDS, t.v), 0);
+    for (const t of f.targets) {
+      if (t.uid === piece.uid) funds += Math.max(EMPTY_TRIGGER_FUNDS, t.v);
+    }
+  }
+  return funds * POINTS_PER_FUND * Math.min(ENGINE_LINEUP_ROUNDS, plan.rounds);
 }

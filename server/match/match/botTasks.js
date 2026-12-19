@@ -61,10 +61,31 @@ const RESOLVE_TEMP = 'bot.resolveTemp';
 const MARK_MAX = 64;
 const markInt = (v, max) => (Number.isInteger(v) && v >= 0 && v <= max ? v : null);
 
+/** (fork) The most passes and wall ms a probe summary may name (botPrtsProbe.js PROBE_PASSES 3, PROBE_STAGE_MS 3 s, with room). */
+const PROBE_MARK_PASSES = 8;
+const PROBE_MARK_MS = 60000;
+
 /**
- * (fork) A final batch's rehearsal mark, checked: `{ candidates, completed, choice, simulated: [index…], pooled? }` with every
- * number inside the candidate count (at most 64), or null. What a re-run needs to pick the same layout: which candidates
- * the live window simulated, and which it chose.
+ * (fork, docs/host-browser-bots.md B14) A PRTS seat's buy-probe summary in its rehearsal mark, checked:
+ * `{ asked, completed, passes, ms, changed }` (at most 64 probes, completed and changed within them), or null.
+ */
+function probeMark(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const asked = markInt(raw.asked, MARK_MAX);
+  if (asked == null) return null;
+  const completed = markInt(raw.completed, asked);
+  const changed = markInt(raw.changed, asked);
+  const passes = markInt(raw.passes, PROBE_MARK_PASSES);
+  const ms = markInt(raw.ms, PROBE_MARK_MS);
+  if (completed == null || changed == null || passes == null || ms == null) return null;
+  return { asked, completed, passes, ms, changed };
+}
+
+/**
+ * (fork) A final batch's rehearsal mark, checked: `{ candidates, completed, choice, simulated: [index…], pooled?, probes? }`
+ * with every number inside the candidate count (at most 64), or null. What a re-run needs to pick the same layout: which
+ * candidates the live window simulated, and which it chose. `probes` (B14): what the seat's buy probes asked of the pool
+ * and got back; a malformed one is dropped and the rest of the mark kept.
  */
 export function rehearsalMark(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -75,7 +96,8 @@ export function rehearsalMark(raw) {
   if (completed == null || choice == null || !Array.isArray(raw.simulated) || raw.simulated.length > candidates) return null;
   const simulated = [...new Set(raw.simulated)].filter((i) => markInt(i, candidates - 1) != null).sort((a, b) => a - b);
   if (simulated.length !== raw.simulated.length) return null;
-  return { candidates, completed, choice, simulated, ...(raw.pooled === true ? { pooled: 1 } : {}) };
+  const probes = probeMark(raw.probes);
+  return { candidates, completed, choice, simulated, ...(raw.pooled === true ? { pooled: 1 } : {}), ...(probes ? { probes } : {}) };
 }
 
 /** A strategy whose decision hooks throw: what the server holds in host mode. Its id and external `decide` stay usable. */

@@ -137,7 +137,21 @@ owner, and no PRTS tactic hands a point on to legacy. The profile sets no legacy
 cap of 24 paid refreshes. With foresight on (the default) she plans each buy over the current shop and the next shops
 (`botPrtsEconomy.js` `prtsSpendPlan`: at most 4 shops ahead, 3 cards a shop, 8 peeks a plan, no simulation) and takes
 a refresh, free or paid, only when it leads to a card worth its cost; a free refresh she cannot use is kept for the
-next prep, and funds left at the end buy the alliance coin, kept for the next prep. With a rehearsal count of 6 or
+next prep, and funds left at the end buy the alliance coin, kept for the next prep. The plan comes first (row 6o: "what
+use is a shop foresight when she already spent all her money"): her needs are value terms of the cards that fill them
+(`prtsNeedTerms`: the co-op sustain need of a team without Touch, counted once with the buy score's own first-healer,
+blocker and anti-air terms), and an item of this shop whose result she reads is a line of the same plan, buy it and
+equip it on that carrier, valued as buying the operator it gives at the item's price (`botPrtsItems.js`
+`readItemResults`, by the item's buff key: the Simple Communicator's single draw, Mimicry on a pair; the plan's carrier
+gets it). The funds the plan spends (`held`: its buys here and later, the paid refreshes to them) are kept from every
+other path (`prtsPlanHold`): the healer buyer, merges, buy-and-sell cycles, item buys, Investor and Kjerag members,
+frozen cards, engine bridges, the natural infinite run (strictly: no cash-back dip), the Investor trades, the snipes,
+paid level-ups and the planner's branches leave them, and a refresh outside the plan never throws away a card it chose
+(`prtsPlanAllowsRefresh`). The level-up her rules take this prep (the curve, an engine level target) is an option of
+the plan from the fill pass to the spare level-up (`botPrtsMacro.js` `prtsCurveLevelPrice`): its price is held for it
+unless a specific card of this shop those funds would buy is worth more than what the level opens (the best next-tier
+card at the new level, once per round the curve keeps her there, plus the engine target's value lost per round of
+delay); a kept level-up is taken even before her board is full, never as greed while her LP is in danger. With a rehearsal count of 6 or
 more (count mode: sweeps, tests, Node tools) she also tests her buys in rehearsal (`botPrtsProbe.js`, row 6p2): the
 plan's static pick and up to 1 (count 6–15) or 2 (count 16+) other unit cards of the current shop within 12 buy-score
 points of it (`PROBE_MARGIN`; never a merge) are each simulated once on this wave, bought on a detached copy of the
@@ -145,8 +159,10 @@ match and fielded in place of her weakest unit of the same kind (`prtsProbeWave`
 budget allows, shown in the trace only); a rival takes the pick only when its simulation is strictly better on her judge
 order (leaks, leader damage, layers gained, kills, own losses, clear time). The probes take at most half of the prep's
 count and 12 at most, and the layout rehearsal rehearses that many candidates fewer (`prtsProbeCharge`), so a prep
-simulates no more battles than its count; the line `probe: … vs …` goes to her trace. In a browser (the timed 15 s
-window) she does not probe ([host-browser bots B14](host-browser-bots.md)). Below shop level 3 she holds a
+simulates no more battles than its count; the line `probe: … vs …` goes to her trace. In a browser with the page's
+simulation pool the same probes go to the pool before her plan batch, within a 3 s stage taken out of her 15 s window,
+and with every probe back she buys what count mode buys; without a pool (a phone) she keeps the static order
+([host-browser bots B14](host-browser-bots.md)). Below shop level 3 she holds a
 pair and leaves its third copy in the shop (a merge there brings only a tier 2-3 reward; the game merges a third copy
 on arrival) unless she is at 14 LP or less or her hand is nearly full (`botPrtsMacro.js` `prtsHoldMerge`); with
 Justin Jr. she keeps the round 1 savings pot until the round 4 pot merges it into the golden pot and opens a pot on a
@@ -170,14 +186,53 @@ Investor repeats obtain traits only, `effectsMeta.js` investRepeat). A unit that
 (`stackSupplyPoints`) adds, in buy-score points, those stacks over the preps left at that worth, fully when no other
 owned operator supplies the alliance and at 0.35 otherwise, plus the stacks already banked on an alliance it turns on;
 the Simple Communicator's read result is valued by the same function, and the Communicator is bought when its best line
-beats every operator card she can pay for, net of price (`compareSupplyLines`). A point no owner took would reach a no-op that only counts the miss
+beats every operator card she can pay for, net of price (`compareSupplyLines`; with foresight the spending plan's item
+line decides, against the same operator's card and the later shops). The same reader finds her re-trigger
+engine (rows 8c, 8d; `botPrtsTraits.js` `seatEngine`, `engineBuyValue`, new `botPrtsRetrigger.js`): a re-trigger
+source fires other operators' when-obtained traits again, a strategy buff (Suzuran's strategy, `data/bands.json`
+`round_start_activate_char_chess_effect_in_board`: at each round start, one fielded operator with an obtain trait, the
+rightmost then the lowest) or an operator trait (Suzuran, `garrison_60_a`: at the prep start, the operator one tile in
+front; her elite `60_b` the two tiles in front). A target is worth the average firing of the stream its sources give
+over the rounds left (`obtainTriggerFunds`): its other obtain rewards as read, and its granted units (× the obtain
+repeat, an elite's 2 counted 2, a random grant by the pool's weights, `choices.json` `pools[].weighted`) worth their
+shop price plus half a refresh of saved search (bot tuning) while useful: copies that, with the ones she owns, make
+whole merges within the stream (each merge also pays a reward offer of tier shop level + 1 at that tier's mean price),
+every copy while a per-obtain stack trait on her board counts it, or the first copy of a focus-alliance operator she
+lacks; other copies are worth their sale, raised by her funds-spent stack traits. Every owned operator with an obtain
+reward is a target (one worth 0 now still beats an empty trigger tile). The engine is each source firing its best
+targets every round until the boss round. A buy adds the engine with it less without, in buy-score points, at most the
+income she still earns before the boss round: a when-obtained operator better than her current target, a re-trigger
+operator by what it would fire on her board, nothing on a seat without a source (there only the one-time obtain reward
+counts). A granted item is valued per copy by what it changes on her board (`itemWorthOnBoard`, from the item's
+data): an alliance item while that alliance she plays still needs a member per copy, an item that adds the carrier's
+other item's alliance while a paired alliance item and a carrier slot wait for it, combat equipment while a fielded
+operator has a free slot, economy items by their funds; a copy past that is worth 0 (items cannot be sold). On a seat
+with a source the operator she does not own with the highest engine value, among those this match's pool holds, is her
+target (`engineTarget`) when she can reach it within 3 rounds (bot tuning): the rounds to level to its tier at her
+affordable pace plus the rounds until a shop shows it at the pool's copy-weighted odds with 3 refreshes a round (the
+top human seats' hunt rate); a when-obtained operator that would become the engine comes before any re-trigger
+operator, which counts only what it would fire today. The target is a snipe in every shop she sees or foresees
+(`botPrtsForesight.js` `scoreForesightSlot`, score 104) and, above her shop level and unless a merge she is about to
+finish brings that tier as its reward offer, her level target (`engineLevelTarget`, one level a prep, within the
+level-up's reserve checks); none while her LP is in danger. A further one is only a later goal (`engineGoal`). The engine's pieces are sale-locked while
+it runs (`botPrtsRoles.js` `engineKeepUids`), count in the lineup
+(`engineLineupPoints`), and stand where the rules pick them: a constrained layout goes first among the rehearsal
+candidates (the engine on the strategy's tile with the tiles its rule would pick earlier left free, each re-trigger
+operator one tile behind it facing it), and after the rehearsal role-safe swaps put them there unless her LP is in
+danger (`prtsLpDanger`, the hyper demotion's 14 / team 16), when the rehearsed layout stays. The free units are kept at
+the prep start when they are merge progress toward an elite she plays and a hand slot is free, else sold before the
+buys. Her trace shows one `ENGINE` line per seat and prep. A point no owner took would reach a no-op that only counts the miss
 (`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
 `bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
 the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code
 (`crew-docs/PRTS-split-design.md` is the plan). Her focus and second bond come from her own round plan, built once per
 prep, never from legacy's `bondPlan`. A human seat handed to the AI (AI 托管) or left behind in a `prts` room is played by
 PRTS like a bot seat: the prep preamble builds her plan and protection from the seat as it stands before anything is
-sold, and an item a human owns is never destroyed to make room. The other profiles (`legacy-layered`, `evobot`,
+sold, and an item a human owns is never destroyed: not to make room, and not by an equip on a full carrier, which
+replaces (destroys) one of its items (every PRTS equip goes through `botPrtsHumanItems.js` `prtsEquip`, which refuses
+that on a human seat under AI control; there every item of the seat counts as the human's, so the new piece waits in the
+hand). Only the game's own rule may still remove one, as the prep deadline would (the temp row resolved before Ready
+when no hand slot can be made). The other profiles (`legacy-layered`, `evobot`,
 `rlbot`, …) keep legacy underneath and are unchanged.
 
 On wave rounds she reads the coming wave per route and from the sim (`botPrtsWave.js`; DESIGN §6.6): which enemies come
@@ -195,14 +250,24 @@ hyper (`HYPER_AFFINITY`: Jessica 84, Muelsyse 77, Suzuran and Du Yaoye 73, Canno
 Emperor 40; Touch 0; an unlisted strategy 10). Touch seats play support; the other AI seats are ranked by affinity,
 then by whether the strategy's own alliance is a hyper focus (Yan, Kjerag, Arcane: +1; Sargon, Laterano, Siracusa: -1),
 then by the lower seat, and the first `prtsHyperSlots` of them play hyper, the rest anchor. Slots: 2 with no human or
-one human (4 PRTS: 2 + 2; 3 PRTS + 1 human: 2 hypers + 1 anchor whatever the human plays); with two humans or more, 2
-less the humans holding a hyper-leaning strategy (affinity 60 or more); a lone AI seat beside humans plays hyper only
-when no human holds one; two AI seats or more always keep an anchor. The map reads public state only (strategies, who
-plays each seat, alive, bans), so every seat's view computes the same one, and a seat handed to the AI changes it. With
-Investor and Visionary both banned every seat anchors; the LP demotion of `effectivePrtsRole` still applies. Her own
-strategy pick (`pickPrtsBand`) follows the same mix: while the team's hyper slots are not filled by hyper-leaning
-strategies she takes one (Suzuran, Jessica, Muelsyse, Du Yaoye, Cannot), else the best anchor-leaning one; Touch is no
-longer forced in a lobby with two AI seats or more, only a lone AI seat beside fragile human strategies takes it.
+one human (4 PRTS: 2 hypers + 1 anchor + 1 Touch support; 3 PRTS + 1 human: 2 hypers + 1 anchor or Touch whatever the
+human plays); with two humans or more, 2 less the humans holding a hyper-leaning strategy (affinity 60 or more); a lone
+AI seat beside humans plays hyper only when no human holds one; two AI seats or more always keep an anchor (a Touch seat
+counts as it). The map reads public state only (strategies, who plays each seat, alive, bans), so every seat's view
+computes the same one, and a seat handed to the AI changes it. With Investor and Visionary both banned every seat
+anchors; the LP demotion of `effectivePrtsRole` still applies. Her own strategy pick (`pickPrtsBand`) follows the same
+mix: while the team's hyper slots are not filled by hyper-leaning strategies she takes one (Suzuran, Jessica, Muelsyse,
+Du Yaoye, Cannot), else an anchor pick. With two PRTS seats or more the team's first anchor pick takes Touch when it is
+selectable and no seat (human or AI) holds it (`shouldDraftTeamMedic`; the owner's call, 2026-12-19, after the team
+without it cleared the first area in 48 % of the lead's sweep matches against 75 % with it [unverified]): the hyper picks always come
+first, so Touch never takes a hyper slot, and the shuffled draft order, not the seat number, decides which seat it is;
+the later anchor picks take the best anchor-leaning strategy. A lone AI seat beside humans takes Touch only beside
+fragile human strategies, and a seat gone before its pick still drafts Touch while nobody holds it.
+
+Tuning switch for sweeps: the Match option `prtsHypers` (1 or 2; `tools/botbench.mjs --prts-hypers N`, the
+`botbench-matrix` workflow's `prts_hypers` input) sets the team's hyper target that both the role map and her pick read
+(`botPrtsRoles.js` `prtsHyperTarget`). Absent or any other value, the default 2: live rooms, the host-browser copy of a
+match and the theater never set it.
 
 An override belongs to the seat number, not to who sits there: an AI teammate and a human under AI takeover on that
 seat both play it, as both play `SP_BOT_STRATEGY` on a seat without one. Every hook of a seat (band and card

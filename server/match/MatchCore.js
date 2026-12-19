@@ -194,6 +194,11 @@ export class MatchCore {
      */
     const wantRehearsal = opts.botRehearsal ?? parseBotRehearsal(readEnv('SP_BOT_REHEARSAL'));
     this.botRehearsal = Number.isInteger(wantRehearsal) && wantRehearsal >= 0 ? Math.min(wantRehearsal, POOL_MAX_CANDIDATES) : BOT_REHEARSAL_DEFAULT;
+    /**
+     * (fork) PRTS tuning switch for sweeps (tools/botbench.mjs --prts-hypers): the team's hyper slots, 1 or 2
+     * (botPrtsRoles.js prtsHyperTarget). Any other value, or none (live rooms), plays the default 2.
+     */
+    if (opts.prtsHypers === 1 || opts.prtsHypers === 2) this.prtsHypers = opts.prtsHypers;
     this.bot = resolveBot(opts.botStrategy ?? readEnv('SP_BOT_STRATEGY'));
     /** per-seat overrides of this.bot (seat → strategy; empty by default — botFor) */
     this.seatBots = resolveSeatBots(opts.botStrategySeats ?? readEnv('SP_BOT_STRATEGY_SEATS'));

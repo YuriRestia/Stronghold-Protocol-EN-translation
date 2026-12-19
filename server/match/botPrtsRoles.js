@@ -162,6 +162,16 @@ export const HYPER_LEANING_AFFINITY = 60;
 // mean 1.9 hyper seats per team [src: I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §0, H1000 row]).
 export const TEAM_HYPER_TARGET = 2;
 
+/**
+ * The team's hyper target in this match: the tuning switch `m.prtsHypers` (Match option `prtsHypers`, 1 or 2, set by
+ * sweeps: tools/botbench.mjs --prts-hypers) when it is set, else TEAM_HYPER_TARGET. A match without the option (live
+ * rooms, the host-browser copy, the theater) plays the default.
+ */
+export function prtsHyperTarget(m) {
+  const n = m?.prtsHypers;
+  return n === 1 || n === 2 ? n : TEAM_HYPER_TARGET;
+}
+
 // The focus alliances of top-team hyper seats (Yan, Kjerag, Arcane most) and anchor seats (Sargon, Laterano, Siracusa)
 // [src: I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §2]: a strategy whose own alliances are among them breaks an
 // affinity tie.
@@ -201,17 +211,17 @@ function aiPlayed(p) {
 
 /**
  * How many PRTS seats of a team play hyper, from the team's make-up:
- * - one human or none: TEAM_HYPER_TARGET (the owner's mix: 4 PRTS = 2 + 2; 3 PRTS + 1 human = 2 hypers + 1 anchor,
- *   whatever the human plays);
+ * - one human or none: the target (`target`, TEAM_HYPER_TARGET by default: the owner's mix: 4 PRTS = 2 hypers + 1
+ *   anchor + 1 Touch support; 3 PRTS + 1 human = 2 hypers + 1 anchor or Touch, whatever the human plays);
  * - two humans or more: the target less the humans holding a hyper-leaning strategy (each assumed to play hyper);
  * - a lone PRTS seat beside humans: hyper only when no human holds a hyper-leaning strategy;
  * - two PRTS seats or more always keep one anchor (a Touch seat counts as it).
  * The compositions other than the owner's two are the lead's reading of the same idea (2026-12-19).
  */
-export function prtsHyperSlots({ prts = 0, humans = 0, hyperHumans = 0 } = {}) {
+export function prtsHyperSlots({ prts = 0, humans = 0, hyperHumans = 0, target = TEAM_HYPER_TARGET } = {}) {
   if (prts <= 0) return 0;
   if (prts === 1 && humans > 0) return hyperHumans === 0 ? 1 : 0;
-  let slots = humans <= 1 ? TEAM_HYPER_TARGET : Math.max(0, TEAM_HYPER_TARGET - hyperHumans);
+  let slots = humans <= 1 ? target : Math.max(0, target - hyperHumans);
   if (prts >= 2) slots = Math.min(slots, prts - 1);
   return slots;
 }
@@ -246,7 +256,7 @@ export function prtsTeamRoles(m, gd = m?.gd) {
   const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
   const slots = Math.min(
     candidates.length,
-    prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans }),
+    prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans, target: prtsHyperTarget(m) }),
   );
   const ranked = candidates
     .map((p) => ({ p, affinity: bandHyperAffinity(gd, p.bandId), fit: bandFocusFit(gd, p.bandId), seat: seatOf(p) }))
@@ -272,15 +282,26 @@ export function effectivePrtsRole(m, ps, { stance = 'auto', rawRole = null } = {
   if (!ps || !m) return 'anchor';
   if (!isInfiniteViableSeed(m, ps)) return 'anchor';
 
-  if (!m.isSolo) {
-    if ((ps.lp ?? 0) < 14) return 'anchor';
-    const alive = (m.order || []).filter((mate) => mate && mate.alive !== false);
-    if (alive.length > 0) {
-      const avgLp = alive.reduce((sum, mate) => sum + (mate.lp ?? 0), 0) / alive.length;
-      if (avgLp < 16) return 'anchor';
-    }
-  }
+  if (!m.isSolo && prtsLpDanger(m, ps)) return 'anchor';
   return 'hyper';
+}
+
+// Bot tuning: the LP below which a co-op hyper seat plays anchor (the seat's own LP, the team's average LP).
+export const HYPER_MIN_LP = 14;
+export const HYPER_TEAM_MIN_AVG_LP = 16;
+
+/**
+ * True when the seat's LP is in danger: its own LP below HYPER_MIN_LP, or in co-op the alive seats' average below
+ * HYPER_TEAM_MIN_AVG_LP (the hyper demotion of effectivePrtsRole; the re-trigger engine drops its layout rule then).
+ */
+export function prtsLpDanger(m, ps) {
+  if (!ps) return false;
+  if ((ps.lp ?? 0) < HYPER_MIN_LP) return true;
+  if (m?.isSolo) return false;
+  const alive = (m?.order || []).filter((mate) => mate && mate.alive !== false);
+  if (!alive.length) return false;
+  const avgLp = alive.reduce((sum, mate) => sum + (mate.lp ?? 0), 0) / alive.length;
+  return avgLp < HYPER_TEAM_MIN_AVG_LP;
 }
 
 /**
@@ -491,10 +512,34 @@ export function customKeepUids(m, ps) {
   return keep;
 }
 
-/** Uids no PRTS sale routine sells: the hyper seat's Investor members (investorKeepUids) and customKeepUids. */
+/**
+ * Uids of the re-trigger engine the seat runs (botPrtsRetrigger.js prtsEngineSync writes them: the when-obtained
+ * operator its sources fire and the re-trigger operators that fire it), while they are still owned and before the boss
+ * round. Read from the seat's PRTS state, so this module stays free of imports.
+ */
+export function engineKeepUids(m, ps) {
+  const keep = new Set();
+  const st = ps?.botStrategyState?.prts?.engineKeep;
+  if (!st || !Array.isArray(st.uids)) return keep;
+  const gd = gdFor(m, ps);
+  if (!beforeBossRound(m, gd)) return keep;
+  const owned = new Set(ps.allChess().map((p) => p.uid));
+  for (const uid of st.uids) {
+    if (owned.has(uid)) keep.add(uid);
+  }
+  return keep;
+}
+
+/**
+ * Uids no PRTS sale routine sells: the hyper seat's Investor members (investorKeepUids), customKeepUids and the
+ * re-trigger engine (engineKeepUids).
+ */
 export function saleLockedUids(m, ps) {
   const locked = investorKeepUids(m, ps);
   for (const uid of customKeepUids(m, ps)) {
+    locked.add(uid);
+  }
+  for (const uid of engineKeepUids(m, ps)) {
     locked.add(uid);
   }
   return locked;

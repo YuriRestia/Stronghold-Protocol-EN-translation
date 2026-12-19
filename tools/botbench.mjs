@@ -46,6 +46,8 @@
 //               The forced hook also skips the weighted picker's RNG draw. See docs/BOT_STRATEGIES.md.
 //   --band-by-seed L (fork) a band lineup per seed, `10001=band_a+band_b+band_c+band_d,10002=...` (seat order, band ids
 //               checked against data/bands.json); every seed of the run needs an entry. Not with --band.
+//   --prts-hypers N (fork) PRTS tuning switch: the team's hyper slots, 1 or 2 (Match option prtsHypers,
+//               botPrtsRoles.js prtsHyperTarget; absent = the default 2). Records carry rec.prtsHypers when given.
 //
 // Per match: victory, rounds passed, LP left (the alive players at the end; a won Final Assault: the team LP), and per
 // bot and round: LP, shop level, deployed units, active bonds and Σ bond tiers, activated layers, board value (Σ shop
@@ -147,6 +149,10 @@ const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'tru
 const maxRound = opt['max-round'] != null && opt['max-round'] !== true && String(opt['max-round']).trim() !== ''
   ? Math.trunc(Number(opt['max-round'])) : null;
 if (maxRound != null && !(maxRound >= 1 && maxRound <= 15)) throw new Error('--max-round: a round from 1 to 15');
+// (fork) --prts-hypers N: the PRTS team's hyper slots for this sweep (1 or 2); absent, the match default
+const prtsHypersRaw = opt['prts-hypers'] != null && opt['prts-hypers'] !== true ? String(opt['prts-hypers']).trim() : '';
+const prtsHypers = prtsHypersRaw === '' ? null : Number(prtsHypersRaw);
+if (prtsHypers != null && prtsHypers !== 1 && prtsHypers !== 2) throw new Error('--prts-hypers: 1 or 2');
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -159,6 +165,7 @@ async function runOne(cfg, seed) {
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
     seatStreams,
+    ...(prtsHypers != null ? { prtsHypers } : {}),
     botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
@@ -171,7 +178,7 @@ async function runOne(cfg, seed) {
   // detail mode: funds by source, bench, PRTS roles, battle ends, joint defence (records.js header); the live server never sets it
   if (recordsDir) installRecorder(m, { detail: true });
   if (traceOn) m._prtsTrace = [];
-  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(prtsHypers != null ? { prtsHypers } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;

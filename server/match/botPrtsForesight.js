@@ -35,6 +35,7 @@ import {
   prtsLevelUpAllowed,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
+import { engineSnipeScore } from './botPrtsTraits.js';
 
 function diyRollEntriesAtLevel(ps, lvl) {
   if (!ps?.diyStock?.entries?.size) return null;
@@ -211,6 +212,10 @@ export function scoreForesightSlot(m, ps, gd, slot, {
         score = Math.max(score, 102);
       }
     }
+
+    // row 8d: on a seat with a re-trigger source, the engine operator she is after (botPrtsTraits.js engineTarget: the
+    // highest engine value on her board, none while her LP is in danger) is a snipe in every shop she sees or foresees
+    score = Math.max(score, engineSnipeScore(m, ps, slot.id));
 
     return score >= 85 ? { score, price, kind: 'chess', id: slot.id } : null;
   }

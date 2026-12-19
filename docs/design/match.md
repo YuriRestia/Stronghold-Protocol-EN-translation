@@ -209,7 +209,8 @@ wave-round candidates fight with the bond layers and funds the prep end leaves (
 fixed grid of layout settings (`SWEEP_LAYOUT_VARIANTS`) on wave rounds, keeps every distinct plan and fills the slots left
 with refined copies of the plans, then of those copies, never a duplicate (a board short of distinct layouts rehearses
 fewer; boss rounds stay at their own 16). Played in a
-browser, PRTS seats rehearse side by side for 15 s each on the page's simulation pool, the pooled list growing to 64
+browser, PRTS seats rehearse side by side for 15 s each on the page's simulation pool, the pooled list growing to 64,
+and her buy probes run on that pool before her plan batch, their time taken out of the 15 s
 ([host-browser bots B14](../host-browser-bots.md)). See
 [the strategy guide](../BOT_STRATEGIES.md#the-prts-strategy-a-sealed-profile-fork).
 

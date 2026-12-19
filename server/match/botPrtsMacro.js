@@ -17,10 +17,12 @@ import {
   isHyperLeaningBand,
   levelTargetsOf,
   prtsHyperSlots,
+  prtsHyperTarget,
   prtsLevelUpAllowed,
   prtsTeamRoles,
   rolePolicyOf,
 } from './botPrtsRoles.js';
+import { engineLevelTarget } from './botPrtsTraits.js';
 
 export { HYPER_BAND_ORDER };
 
@@ -404,14 +406,7 @@ export function collectPublicTeammateClaims(m, ps, gd) {
   return claimed;
 }
 
-/**
- * Conditional Touch (band_amedic) selector for co-op, asked only when her pick is for an anchor seat (pickPrtsBand):
- * - Never duplicates an already-picked Touch, and defers if a departed seat will take it.
- * - Two AI seats or more: no forced Touch (top teams play it on 7 % of teams, playbook row 7b); it competes in the
- *   anchor ranking at its COOP_BAND_SCORE.
- * - Lone AI seat beside humans: steps into Touch when >=2 humans drafted fragile low-LP strategies
- *   (avg start LP <= 24), otherwise drafts by the anchor ranking.
- */
+/** True when any seat of the match holds Touch (band_amedic, by its effect id). */
 export function hasTeamMedic(m, gd = null) {
   return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
 }
@@ -428,6 +423,18 @@ export function hasDuckLordLobby(m, gd = null) {
   });
 }
 
+/**
+ * Conditional Touch (band_amedic) selector for co-op, asked only when her pick is for an anchor seat (pickPrtsBand):
+ * - Never duplicates an already-picked Touch (a human's included), only from the selectable `candidates`, and defers
+ *   if a departed seat will take it.
+ * - Two PRTS seats or more (alive seats the AI plays, isAiSeat): the first anchor pick of the team takes Touch (the
+ *   owner's call, 2026-12-19: a 4-PRTS team is 2 hypers + 1 anchor + 1 Touch support). Her hyper picks come first
+ *   (prtsPickWantsHyper fills the hyper slots before any anchor pick), so Touch never displaces one, and the draft
+ *   order (shuffled, rngDraft) decides which seat it is, not the seat number; taking it at the first anchor pick also
+ *   means a later pick (another anchor, a seat whose turn times out) cannot leave the team without it.
+ * - Lone AI seat beside humans: steps into Touch when >=2 humans drafted fragile low-LP strategies
+ *   (avg start LP <= 24), otherwise drafts by the anchor ranking.
+ */
 export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
   if (!medicBand) return null;
@@ -439,10 +446,10 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
   if (unpickedMates.some((p) => p.alive === false)) return null;
 
-  // In lone-bot human lobbies, take Touch only for fragile low-LP human scalers (avgStartLp <= 24).
-  const aliveBots = order.filter((p) => p && p.alive !== false && p.isBot).length;
-  if (aliveBots >= 2) return null;
+  const prtsSeats = 1 + mates.filter((p) => p.alive !== false && isAiSeat(p)).length;
+  if (prtsSeats >= 2) return medicBand;
 
+  // In lone-bot human lobbies, take Touch only for fragile low-LP human scalers (avgStartLp <= 24).
   const pickedHumans = pickedMates.filter((p) => !p.isBot);
   if (pickedHumans.length >= 2) {
     const avgStartLp = pickedHumans.reduce((sum, h) => sum + (gd.startLp(h.bandId) || 25), 0) / pickedHumans.length;
@@ -455,15 +462,17 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
  * True when the co-op seat `ps`, about to pick its strategy, should pick a hyper-leaning one: the team's PRTS hyper
  * slots (botPrtsRoles.js prtsHyperSlots, from the alive seats as they stand: the humans' strategies picked so far
  * count, an unpicked human counts as no hyper) are not yet filled by the hyper-leaning strategies other AI seats
- * picked. Public state only, so the team ends with about TEAM_HYPER_TARGET hyper-leaning strategies whatever the
- * draft order; the role then follows the strategy (prtsTeamRoles).
+ * picked. Public state only, so the team ends with about the match's hyper target (prtsHyperTarget: 2, or the
+ * `prtsHypers` tuning switch) of hyper-leaning strategies whatever the draft order; the role then follows the strategy
+ * (prtsTeamRoles).
  */
 export function prtsPickWantsHyper(m, ps, gd = gdOf(m, ps)) {
   const alive = (m.order || []).filter((p) => p && (p === ps || p.alive !== false));
   const ai = alive.filter((p) => p === ps || isAiSeat(p));
   const humans = alive.filter((p) => p !== ps && !isAiSeat(p));
   const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
-  const slots = prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans });
+  const target = prtsHyperTarget(m);
+  const slots = prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans, target });
   const held = ai.filter((p) => p !== ps && isHyperLeaningBand(gd, p.bandId)).length;
   return held < slots;
 }
@@ -471,8 +480,9 @@ export function prtsPickWantsHyper(m, ps, gd = gdOf(m, ps)) {
 /**
  * PRTS Band draft picker: deterministic 1 m.rngBots() draw, public-state teammate deconfliction. In co-op she picks by
  * role fit (prtsPickWantsHyper): a hyper pick ranks HYPER_PICK_SCORE (Suzuran first), an anchor pick ranks
- * COOP_BAND_SCORE less ANCHOR_AFFINITY_WEIGHT × the strategy's hyper affinity, and only an anchor pick may take the
- * lone-AI-seat Touch (shouldDraftTeamMedic). A departed seat keeps band_amedic.
+ * COOP_BAND_SCORE less ANCHOR_AFFINITY_WEIGHT × the strategy's hyper affinity, and only an anchor pick may take Touch
+ * (shouldDraftTeamMedic: the team's first anchor pick with two PRTS seats or more, the lone-AI-seat rule otherwise). A
+ * departed seat keeps band_amedic.
  */
 export function pickPrtsBand(m, ps) {
   const gd = gdOf(m, ps);
@@ -505,7 +515,8 @@ export function pickPrtsBand(m, ps) {
         emitPrtsTrace(m, ps, {
           stage: 'BAND_DRAFT',
           goal: `Draft Team Medic (${gd.band(teamMedic)?.name || teamMedic})`,
-          reason: 'Lone AI seat beside fragile human strategies: Touch gives every board a free Medic and SP battery.',
+          reason: 'The team\'s first anchor pick (or a lone AI seat beside fragile human strategies): Touch gives every '
+            + 'board a free Medic and SP battery.',
         });
       }
       return teamMedic;
@@ -987,29 +998,76 @@ export function fundsReserveOf(m, ps) {
 }
 
 /**
- * PRTS dynamic leveling state machine: pushes Shop L5 cleanly and unlocks Shop L6 at R11-R12
- * once board size, LP, and reserve criteria are satisfied.
+ * Row 6o: the price of the paid level-up her level rules take this prep, or 0: one that prtsLevelWant takes now, or the
+ * curve's step (below the role's target for this round, not bleeding weak, below shop level 6, within the hyper seat's
+ * cap) whose full-board gate the prep's buys may still meet. From the fill pass (botPrtsEconomy.js prtsFillBuySteps
+ * marks `fillRound`) to the spare level-up after the main pass (prtsLevelUp spare marks `levelSpareRound`), the spending
+ * plan sees this level-up as an option: it keeps the price out of its budget unless the buys those funds would add are
+ * worth more than what the level opens (botPrtsEconomy.js prtsSpendPlan), so the plan never holds a level-up's funds
+ * for less. Outside that window, 0.
  */
-export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
+export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  if (st.fillRound !== m.round || st.levelSpareRound === m.round) return 0;
+  const now = prtsLevelWant(m, ps, { role });
+  if (now > 0) return now;
+  if (!ps?.shop || ps.shop.level >= gd.maxShopLevel || ps.offers?.length) return 0;
+  const ext = planOf(m, ps).economy;
+  if (ext?.holdLevel && ps.shop.level >= ext.level) return 0;
+  const price = Math.max(0, ps.shop.upgradePrice);
+  if (price === 0 || ps.funds < price) return 0;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
+  if (!prtsLevelUpAllowed(m, ps, effRole)) return 0;
+  const r = m.round;
+  const curLv = ps.shop.level;
+  if (curLv + 1 >= 6) return 0;
+  const targets = levelTargetsOf(m, ps, effRole) || PRTS_LEVEL_TARGET;
+  // row 8d: the shop level her re-trigger engine's operator first shows at (botPrtsTraits.js engineLevelTarget)
+  const engineLv = engineLevelTarget(m, ps);
+  const target = Math.max(targets[Math.min(targets.length - 1, r)], engineLv);
+  const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
+  const bleedingWeak = curLv + 1 >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
+  return !bleedingWeak && curLv < target ? price : 0;
+}
+
+/**
+ * PRTS dynamic leveling state machine: pushes Shop L5 cleanly and unlocks Shop L6 at R11-R12
+ * once board size, LP, and reserve criteria are satisfied. `hold`: funds a paid level-up must leave (row 6o: what the
+ * spending plan holds for its buys, botPrtsEconomy.js prtsPlanHold; the plan does not model level-ups, but keeps the
+ * curve step's price, prtsCurveLevelPrice, out of what it holds).
+ */
+export function prtsLevelUp(m, ps, { spare = false, role = null, hold = 0 } = {}) {
+  // the prep's level-up steps; the level-up option of the spending plan ends with the spare one (prtsCurveLevelPrice)
+  if (!spare) prtsState(ps).levelStepRound = m.round;
+  else prtsState(ps).levelSpareRound = m.round;
+  for (let guard = 0; guard < 6; guard++) {
+    const price = prtsLevelWant(m, ps, { spare, role });
+    if (price < 0) return;
+    if (price > 0 && ps.funds - price < hold) return;
+    if (!tryAction(() => ps.levelUp())) return;
+  }
+}
+
+/**
+ * The level-up rules of prtsLevelUp, without acting: the price of the next level-up they take now (0 for a free one),
+ * or -1 when they take none (max level, an open offer, funds short, the hyper seat's cap, or no rule wants it).
+ */
+export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
   const gd = gdOf(m, ps);
   const ext = planOf(m, ps).economy;
-  if (ext?.holdLevel && ps.shop.level >= ext.level) return;
+  if (ext?.holdLevel && ps.shop.level >= ext.level) return -1;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
   const policy = rolePolicyOf(m, ps, effRole);
   const reserve = fundsReserveOf(m, ps);
-
-  for (let guard = 0; guard < 6; guard++) {
-    if (ps.shop.level >= gd.maxShopLevel) return;
-    if (ps.offers?.length) return;
+  {
+    if (ps.shop.level >= gd.maxShopLevel) return -1;
+    if (ps.offers?.length) return -1;
     const price = Math.max(0, ps.shop.upgradePrice);
-    if (ps.funds < price) return;
-
-    if (price === 0) {
-      if (!tryAction(() => ps.levelUp())) return;
-      continue;
-    }
+    if (ps.funds < price) return -1;
+    if (price === 0) return 0;
     // the Investor hyper seat never levels past the human curve of this round
-    if (!prtsLevelUpAllowed(m, ps, effRole)) return;
+    if (!prtsLevelUpAllowed(m, ps, effRole)) return -1;
 
     const r = m.round;
     const curLv = ps.shop.level;
@@ -1022,7 +1080,7 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
     const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
 
     if (nextLv === 6) {
-      if (effRole === 'support') return;
+      if (effRole === 'support') return -1;
       const focus = prtsState(ps).focus ?? null;
       const focusTop = focus ? topBondThreshold(gd, focus) : 0;
       const focusOwned = focus ? ownedBandSummary(m, ps) : null;
@@ -1072,20 +1130,26 @@ export function prtsLevelUp(m, ps, { spare = false, role = null } = {}) {
         && price <= 10 && ps.funds >= price + 2 + reserve) {
         allowL6 = true;
       }
-      if (!allowL6) return;
+      if (!allowL6) return -1;
     } else {
       const bleedingWeak = nextLv >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
       let want = false;
       if (!bleedingWeak && curLv < target && (boardReady || r >= 6)) want = true;
+      // row 6o: the spending plan weighed this level-up against this prep's buys and kept it (botPrtsEconomy.js
+      // prtsSpendPlan `levelChoice`): it is taken without the full-board proxy, toward the curve's or engine's target
+      const choice = prtsState(ps).levelChoice;
+      if (!want && !bleedingWeak && choice?.kept && choice.round === r && choice.level === curLv
+        && curLv < Math.max(target, engineLevelTarget(m, ps))) want = true;
+      // row 8d: her re-trigger engine's operator first shows at a higher shop level (engineLevelTarget, reserve kept)
+      if (!want && !bleedingWeak && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
         && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;
       if (!want && spare && curLv < target + 1 && curLv < 4 && boardReady
         && price <= 4 && ps.funds >= price + 4 + reserve) want = true;
       if (!want && !bleedingWeak && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
-      if (!want) return;
+      if (!want) return -1;
     }
-
-    if (!tryAction(() => ps.levelUp())) return;
+    return price;
   }
 }

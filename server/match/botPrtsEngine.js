@@ -5,6 +5,7 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
+import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsState, tryAction } from './botPrtsMacro.js';
 import { traitBuyValues } from './botPrtsTraits.js';
 import {
@@ -477,7 +478,8 @@ function crackCoinItems(ps) {
   if (!carrier) return;
   for (const coin of coins) {
     if (!ps.find(coin.uid)) continue;
-    tryAction(() => ps.equip(coin.uid, carrier.uid));
+    // the full-carrier fallback replaces an item: never on a human seat under AI control (botPrtsHumanItems.js)
+    prtsEquip(ps.m, ps, coin, carrier);
   }
 }
 
@@ -486,7 +488,7 @@ function crackCoinItems(ps) {
  * sellNaturalCycleLeftovers), or -1. Never a custom tier 6 operator: the seat keeps every one it owns
  * (customKeepUids), so one bought as cycle fodder would stay on the bench.
  */
-export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly = false) {
+export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly = false, floor = 0) {
   if (!slot || slot.sold || slot.kind !== 'chess') return -1;
   if (isCustomKeepId(gd, slot.id)) return -1;
   if (freeSlot(ps.hand) < 0) return -1;
@@ -498,6 +500,9 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   // and funds spent, stacks at what they reach, Foresight's coins and discount share) is above its price; break-even
   // is refused. A buy whose funds come straight back (the sale, its fund and refresh rewards) may dip into the reserve.
   // `profitOnly` takes only a cycle whose funds alone come back with profit. `invMul` is kept for the callers' order.
+  // `floor`: funds the buy must leave whatever comes back (row 6o: the spending plan's, botPrtsEconomy.js prtsPlanHold;
+  // a cycled unit may be kept, so its sale is not counted on).
+  if (floor > 0 && ps.funds - price < floor) return -1;
   const tv = traitBuyValues(m, ps, { gd, owned: ownedBandSummary(m, ps) }, slot.id, price);
   if (!(tv.buySell > 1e-9)) return -1;
   let cashBack = 0;
@@ -595,8 +600,19 @@ export function rotateCappedTopBond(ps, gd, cap = BOND_LAYER_CAP, keepUids = nul
 /**
  * Bounded natural-start stack & gold cycle runner: turns active Investor/Foresight/Marvel
  * thresholds into free gold + stack bursts up to `maxActions` without leaving leftovers.
+ * Row 6o (botPrtsEconomy.js prtsPlanHold): `floor`, funds every buy, level-up and paid roll of the run leaves, the hot
+ * engine's and the cash-back cycles' included; `mayRefresh()`, when given, must allow each refresh (free ones too), so
+ * the run throws away no card the spending plan chose. Both default to no limit.
  */
-export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, takeOffers = null, profitOnly = false, checkPaidRoll = null } = {}) {
+export function* naturalInfiniteSteps(m, ps, {
+  maxActions = 380,
+  reserve = 0,
+  takeOffers = null,
+  profitOnly = false,
+  checkPaidRoll = null,
+  floor = 0,
+  mayRefresh = null,
+} = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
   const focus = ps.botStrategyState?.prts?.focus ?? null;
@@ -639,7 +655,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
     let bestIdx = -1;
     let bestScore = -1;
     ps.shop.slots.forEach((slot, idx) => {
-      const sc = scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly);
+      const sc = scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly, floor);
       if (sc > bestScore) {
         bestScore = sc;
         bestIdx = idx;
@@ -672,6 +688,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       && (!needInvestFill || m.round >= 12)
       && (visiL >= 80 || invMul >= 3 || (invMul >= 2 && m.round >= 11))
       && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve
+      && ps.funds - Math.max(0, ps.shop.upgradePrice || 0) >= floor
       && prtsLevelUpAllowed(m, ps, effectivePrtsRole(m, ps))) {
       if (tryAction(() => ps.levelUp())) {
         acts++;
@@ -717,7 +734,7 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
       ps.shop.slots.forEach((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'chess') return;
         const price = ps.priceOf(slot);
-        if (price > ps.funds - reserve) return;
+        if (price > ps.funds - Math.max(reserve, floor)) return;
         const rec = gd.chess(slot.id);
         if (!rec) return;
         const base = gd.baseIdOf(slot.id);
@@ -786,9 +803,11 @@ export function* naturalInfiniteSteps(m, ps, { maxActions = 380, reserve = 0, ta
         || investHotRoll || investRoll || investPairHuntRoll);
 
     if (!free && !canPaidRoll) break;
+    if (!free && ps.funds - refreshCost < floor) break;
     if (!free && canPaidRoll && typeof checkPaidRoll === 'function' && !checkPaidRoll(m, ps)) {
       break;
     }
+    if (typeof mayRefresh === 'function' && !mayRefresh()) break;
     if (!tryAction(() => ps.refresh())) break;
     acts++;
     dry++;

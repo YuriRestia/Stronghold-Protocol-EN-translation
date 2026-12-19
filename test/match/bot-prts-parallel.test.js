@@ -20,14 +20,19 @@ const send = (h, pid, msg) => {
   return h.m.handle(pid, m);
 };
 
+/** (B14) What a probe stage's summary looks like in a final batch's rehearsal mark. */
+const PROBES = { asked: 3, completed: 3, passes: 1, ms: 2000, changed: 1 };
+
 /**
  * A co-op match on the live frames with three AI seats of `strategy` and a page (p_0) that answers receipts and plans at
- * once and keeps each final until the test releases it (`release(taskId)`), or at once with `autoFinal`.
+ * once and keeps each final until the test releases it (`release(taskId)`), or at once with `autoFinal`. `probeMs`: each
+ * prep's plan batch goes out that long after the receipt, as after a PRTS seat's probe stage (docs/host-browser-bots.md B14),
+ * and its final mark carries the stage's summary.
  */
-function room({ strategy = 'prts', autoFinal = false, record = undefined } = {}) {
+function room({ strategy = 'prts', autoFinal = false, record = undefined, probeMs = 0 } = {}) {
   const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', seats: [human(0), bot(1), bot(2), bot(3)], seed: 5, fake: true, hostId: 'p_0',
     botExecution: 'host', botTaskLayouts: 0, botStrategy: strategy, hostBotStrategy: strategy, ...(record !== undefined ? { record, seatStreams: true } : {}) });
-  const page = { tasks: [], log: [], finals: new Map(), runs: new Map() };
+  const page = { tasks: [], log: [], finals: new Map(), runs: new Map(), ackAt: new Map() };
   h.onSend.push((pid, msg) => {
     if (pid !== 'p_0') return;
     if (msg.t === 'b.botTask') {
@@ -38,14 +43,17 @@ function room({ strategy = 'prts', autoFinal = false, record = undefined } = {})
         const run = createBotRun(wire(msg.world), NODE.envFor(msg.world.match.modeId));
         if (msg.world.pick) { send(h, pid, { t: 'b.botMoves', taskId: msg.taskId, batch: 'final', ...wire(run.pick()) }); return; }
         page.runs.set(msg.taskId, run);
-        send(h, pid, { t: 'b.botMoves', taskId: msg.taskId, batch: 'plan', ...wire(run.plan()) });
+        const plan = () => send(h, pid, { t: 'b.botMoves', taskId: msg.taskId, batch: 'plan', ...wire(run.plan()) });
+        if (probeMs > 0) h.m.later(probeMs, plan);
+        else plan();
       });
     } else if (msg.t === 'b.botAck' && !msg.stale && page.runs.has(msg.taskId)) {
       page.log.push(`ack ${msg.taskId}`);
+      page.ackAt.set(msg.taskId, h.m.sched.now());
       const run = page.runs.get(msg.taskId);
       run.rehearse();
       const final = { t: 'b.botMoves', taskId: msg.taskId, batch: 'final', ...wire(run.finish()),
-        rehearsal: { candidates: 3, completed: 2, choice: 1, simulated: [0, 1], pooled: true } };
+        rehearsal: { candidates: 3, completed: 2, choice: 1, simulated: [0, 1], pooled: true, ...(probeMs > 0 ? { probes: PROBES } : {}) } };
       page.finals.set(msg.taskId, final);
       if (autoFinal) h.m.later(1, () => page.release(msg.taskId));
     } else if (msg.t === 'b.botHurry') page.log.push(`hurry ${msg.taskId}`);
@@ -145,6 +153,33 @@ test('PRTS seats: a lost browser sends a rehearsing seat back to the queue; prep
     assert.equal(h.m._botRehearsing.size, 0);
     assert.equal(h.m._botQueue.length, 0);
     assert.ok(prepTasks(h).length >= before);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS seats with buy probes: a probe stage delays only its own plan; the three windows still overlap', () => {
+  const STAGE = 2000;
+  const h = room({ probeMs: STAGE, record: true });
+  try {
+    assert.ok(h.drive(() => h.page.finals.size === 3, { ready: false, maxSteps: 3e6 }), 'three seats past their plan, no final yet');
+    assert.equal(h.m._botRehearsing.size, 3, 'all three rehearse at once');
+    const tasks = prepTasks(h);
+    const at = tasks.map((t) => h.page.ackAt.get(t.taskId));
+    // each seat's plan comes one probe stage after its task, and the next task follows its ack: the acks are a stage
+    // apart, so the third seat starts its window about 2 stages after the first, not a window (15 s) after it
+    assert.ok(at[1] - at[0] >= STAGE && at[2] - at[1] >= STAGE, `acks ${at.join(', ')}`);
+    assert.ok(at[2] - at[0] < 3 * STAGE + 1000, 'no seat waits for another\'s window');
+    assert.ok(at[2] - at[0] < PRTS_WINDOW_MS);
+    // each window is a whole 15 s from its own ack (the page takes its probe stage out of it): one seat's probes never
+    // shorten another's window
+    for (const ack of h.allTo('p_0', 'b.botAck').slice(-3)) assert.equal(ack.budgetMs, PRTS_WINDOW_MS, 'a whole window from each ack');
+    for (const t of tasks) h.page.release(t.taskId);
+    assert.ok(['ai_1', 'ai_2', 'ai_3'].every((p) => h.ps(p).ready), 'every seat ready');
+    // the record keeps each seat's probe summary in its rehearsal mark
+    const marks = h.m._record.actions.filter((a) => a.a === 'rehearsal');
+    assert.equal(marks.length, 3);
+    assert.ok(marks.every((a) => JSON.stringify(a.probes) === JSON.stringify(PROBES)), JSON.stringify(marks[0]));
   } finally {
     h.m.dispose();
   }

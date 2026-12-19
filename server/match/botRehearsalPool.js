@@ -96,6 +96,14 @@ export function candidateOutcome(battle, playerId) {
   };
 }
 
+/**
+ * A candidate's BattleSpec from its preview battle options (bot.js candidateOpts, or a buy probe's, botPrtsProbe.js), with
+ * the match's battle content, lobby rules and data version, as the pool runs it.
+ */
+export function candidateSpec(m, input) {
+  return buildBattleSpec({ ...input, content: m.battleContent, ...morphBattleOpt(m.rules), version: m.data?.config?.version?.id });
+}
+
 /** A pooled candidate's battle in a pool Worker: built from its spec on that Worker's data, quietly. */
 export function candidateBattle(spec, ds) {
   return createBattleFromSpec(spec, ds, { quiet: true, recordEvents: false });
@@ -134,7 +142,7 @@ export function pickOutcomes(outcomes, playerId, order = null) {
 export function createPooledRehearsalJob(m, ps, chosen, plans, inputs, cap, limits, pool) {
   const first = Math.min(inputs.length, POOL_MAX_CANDIDATES);
   const ticks = Number.isFinite(cap) ? cap : rehearsalCap(m.wave && m.wave.timeLimit);
-  const toSpec = (o) => buildBattleSpec({ ...o, content: m.battleContent, ...morphBattleOpt(m.rules), version: m.data?.config?.version?.id });
+  const toSpec = (o) => candidateSpec(m, o);
   /** @type {object[]} */
   let specs;
   try {

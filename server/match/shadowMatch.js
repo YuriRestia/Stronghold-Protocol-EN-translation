@@ -103,10 +103,23 @@ export class ShadowMatch {
    */
   poolRehearsal({ ps, chosen, plans, inputs, cap = null, limits = null }) {
     if (!this.candidatePool || !this.wave || !poolableLimits(limits)) return null;
-    if (this.requireCs || (this.version && this.version !== DEFAULT_VERSION)) return null;
+    if (!poolsContentOf(this)) return null;
     if (!Array.isArray(inputs) || inputs.length < 2) return null;
     return createPooledRehearsalJob(this, ps, chosen, plans, inputs, cap, limits, this.candidatePool);
   }
+
+  /**
+   * (fork) Whether this room's battles may go to the page's pool: not a gameplay-plugin room or an old version (B14). The
+   * pooled rehearsal and the buy probes (botRunner.js createProbeStage) ask.
+   */
+  poolsContent() {
+    return poolsContentOf(this);
+  }
+}
+
+/** (fork) ShadowMatch.poolsContent on any match-like object. */
+function poolsContentOf(m) {
+  return !m.requireCs && !(m.version && m.version !== DEFAULT_VERSION);
 }
 
 for (const [part, names] of BORROWED) {

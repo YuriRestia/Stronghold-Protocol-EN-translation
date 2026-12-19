@@ -18,6 +18,7 @@ import { mitigate } from '../sim/attack.js';
 import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { fundsReserveOf, gdOf, isHealerRec, prtsState, tryAction } from './botPrtsMacro.js';
 import { buildContext } from './botPrtsEconomy.js';
+import { prtsEquip } from './botPrtsHumanItems.js';
 import { hasFreeEquipSlot, isImmediateFundsItem, itemEffectKey, scoreBossItemOnCarrier } from './botPrtsItems.js';
 import { isSaleLocked } from './botPrtsRoles.js';
 
@@ -414,7 +415,7 @@ function equipHeldDamageItems(m, ps, model, T, lead) {
     if (!item) return;
     tried.add(item.uid);
     const target = prtsFaCarrier(m, ps, gd.item(item.id), model, T, lead);
-    if (target) tryAction(() => ps.equip(item.uid, target.uid));
+    if (target) prtsEquip(m, ps, item, target);
   }
 }
 

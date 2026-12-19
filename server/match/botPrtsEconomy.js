@@ -31,6 +31,7 @@ import {
   isHealerRec,
   isTeamSustainRec,
   ownedBandSummary,
+  prtsCurveLevelPrice,
   prtsHoldMerge,
   prtsLevelUp,
   prtsMergesNow,
@@ -44,6 +45,7 @@ import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   canUseItemPiece,
+  readItemResults,
   sustainNeedOf,
   useImmediateConsumables,
 } from './botPrtsItems.js';
@@ -96,6 +98,7 @@ import {
   isCustomKeepId,
   isHyperFarmingActive,
   isSaleLocked,
+  levelTargetsOf,
   MOUNTAIN_BASE,
   rolePolicyOf,
   saleLockedUids,
@@ -104,9 +107,19 @@ import {
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
+import { prtsEquip } from './botPrtsHumanItems.js';
 import { prtsProbeBuyPick } from './botPrtsProbe.js';
 import { prtsTraceOf, pushPrtsTrace, traceNum, tracePiece } from './botPrtsTrace.js';
-import { ownedSupplyMap, recurringSupply, stackSupplyPoints, traitBuyValues } from './botPrtsTraits.js';
+import {
+  engineBuyValue,
+  engineLineupPoints,
+  engineTarget,
+  ownedSupplyMap,
+  POINTS_PER_FUND,
+  recurringSupply,
+  stackSupplyPoints,
+  traitBuyValues,
+} from './botPrtsTraits.js';
 
 const SILENCE_BASE = 'chess_char_2_02_a';
 const BAGPIPE_BASE = 'chess_char_4_07_a';
@@ -429,6 +442,8 @@ function unitStandAloneScore(m, ps, piece, ctx) {
     if (m.round <= 12) {
       v += Math.min(24, econ.estLayersPerRound * 0.6) + Math.min(14, econ.estGoldPerRound * 4);
     }
+    // row 8d: the re-trigger engine's pieces (the operator her sources fire, the re-trigger operators) are fielded
+    v += engineLineupPoints(m, ps, ctx, piece);
   }
 
   if (rec.attackKind === 'none' && !isHealerRec(rec)) v -= 8;
@@ -1190,6 +1205,8 @@ export function prtsBuyScore(m, ps, id, ctx) {
     if (econ.gainCountLive) s += 26;
     // rows 6j, 6j2, 6p: the stacks it supplies every prep, valued by what they reach on her board (trait reader)
     s += stackSupplyPoints(m, ps, ctx, id).points;
+    // row 8d: what it adds to her re-trigger engine (a when-obtained operator her sources fire, a re-trigger operator)
+    s += engineBuyValue(m, ps, ctx, id).points;
     if (econ.isRefreshEngine) s += 22;
     if (inFocus && isWantedMultiplierRec(gd, ps, rec, inFocus)) s += 12;
     if (hyperFarm && m.round >= 7) {
@@ -1562,14 +1579,17 @@ export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = 
 /**
  * The designated hyper seat assembling Investor buys every affordable Investor member the shop shows that it does not
  * own yet (investorShopPick), making hand room first when the hand is full, takes the offers the buys bring and
- * protects its members. A no-op for every other seat. Returns how many members it bought.
+ * protects its members. A no-op for every other seat. Returns how many members it bought. `hold(idx)`, when given:
+ * the funds the spending plan holds (prtsPlanHold, row 6o), which the purchase must leave.
  */
-export function buyInvestorMembersFirst(m, ps, { reserve = 0 } = {}) {
+export function buyInvestorMembersFirst(m, ps, { reserve = 0, hold = null } = {}) {
   if (!ps?.shop?.slots) return 0;
   let bought = 0;
   // each purchase adds a member base the seat did not own, so the shop's slot count bounds the loop
   for (let guard = 0; guard < ps.shop.slots.length; guard++) {
-    if (investorShopPick(m, ps, { reserve }) < 0) break;
+    const pick = investorShopPick(m, ps, { reserve });
+    if (pick < 0) break;
+    if (hold && ps.funds - ps.priceOf(ps.shop.slots[pick]) < hold(pick)) break;
     if (freeSlot(ps.hand) < 0 && !makePrtsHandRoom(m, ps)) break;
     if (!buyMissingInvestorMember(m, ps, { reserve })) break;
     bought++;
@@ -1584,16 +1604,16 @@ export function buyInvestorMembersFirst(m, ps, { reserve = 0 } = {}) {
  * refresh or purchase of the loops here yields), so a missing Investor member a refresh shows is bought before the
  * next refresh discards it or another purchase spends the funds. Yields exactly what `steps` yields.
  */
-export function* investorFirstSteps(m, ps, steps, { reserve = 0 } = {}) {
+export function* investorFirstSteps(m, ps, steps, { reserve = 0, hold = null } = {}) {
   if (!steps || typeof steps.next !== 'function') return undefined;
-  buyInvestorMembersFirst(m, ps, { reserve });
+  buyInvestorMembersFirst(m, ps, { reserve, hold });
   let step = steps.next();
   while (!step.done) {
     yield step.value;
-    buyInvestorMembersFirst(m, ps, { reserve });
+    buyInvestorMembersFirst(m, ps, { reserve, hold });
     step = steps.next();
   }
-  buyInvestorMembersFirst(m, ps, { reserve });
+  buyInvestorMembersFirst(m, ps, { reserve, hold });
   return step.value;
 }
 
@@ -1983,9 +2003,11 @@ function refreshMergeEv(m, ps, ctx) {
 /**
  * The shop slot worth a stack / gold cycle (bought for what obtaining it gives, then sold again by prtsBuyLoopSteps
  * unless it is kept), or -1. Never a custom tier 6 operator: the seat keeps every one it owns (customKeepUids), so one
- * bought as cycle fodder would stay on the bench.
+ * bought as cycle fodder would stay on the bench. `hold(idx)`, when given: the funds the spending plan holds (row 6o,
+ * prtsPlanHold); a cycle buy whose price would go below it is not taken (the unit may be kept, so its sale is not
+ * counted on).
  */
-export function findCycleCandidate(m, ps, ctx) {
+export function findCycleCandidate(m, ps, ctx, { hold = null } = {}) {
   const gd = ctx.gd;
   if (m.round < 3 || m.round >= gd.bossRound || freeSlot(ps.hand) < 0) return -1;
   const bankReserve = fundsReserveOf(m, ps);
@@ -1999,7 +2021,7 @@ export function findCycleCandidate(m, ps, ctx) {
     // row 6e: a cycle buy of a held pair's third copy would merge it on arrival
     if (prtsHoldMerge(m, ps, slot.id)) return;
     const price = ps.priceOf(slot);
-    if (price > ps.funds) return;
+    if (price > ps.funds || (hold && ps.funds - price < hold(idx))) return;
     const rec = gd.chess(slot.id);
     if (!rec) return;
 
@@ -2141,6 +2163,38 @@ const PLAN_MAX_EVALS = 32;
 // Bot tuning: what a free refresh kept for the next prep is worth in buy-score points (row 6b: "worth 1 fund"; the buy
 // loop counts a fund as one point, the price it takes off a card's score).
 const FREE_REFRESH_WORTH = 1;
+// Bot tuning (row 6o, needs inside the plan): a card that fills the co-op sustain need (sustainNeedOf: no Touch on the
+// team, one or two distinct sustain units wanted) is worth this many buy-score points for that need. prtsBuyScore
+// already counts FIRST_HEALER_POINTS for the first healer of a field without Touch from round 4 (its isHealerRec term),
+// so the plan adds only the rest: the need is counted once, whichever term found it. The same worth as that term.
+const SUSTAIN_NEED_WORTH = 20;
+// prtsBuyScore's first-healer term (the `ctx.roles.healers === 0 && m.round >= 4 ? 20` branch of its healer line)
+const FIRST_HEALER_POINTS = 20;
+
+/**
+ * Row 6o: the need terms of the spending plan, as a function of an operator id: the buy-score points a card earns for
+ * filling a need of her field that prtsBuyScore does not already count. Today the co-op sustain need (the healer buyer's
+ * `buyNeededCoopHealer` rule: a sustain unit of an operator she does not own while she owns fewer distinct ones than
+ * sustainNeedOf wants); blockers and anti-air are need terms of prtsBuyScore itself (+16 each). 0 for any other card.
+ */
+export function prtsNeedTerms(m, ps, ctx) {
+  const gd = ctx.gd;
+  const { wantCount } = sustainNeedOf(m, ps);
+  if (!wantCount) return () => 0;
+  const sustainBases = new Set();
+  for (const p of ps.allChess()) {
+    if (isTeamSustainRec(gd.chess(p.id))) sustainBases.add(gd.baseIdOf(p.id));
+  }
+  if (sustainBases.size >= wantCount) return () => 0;
+  return (id) => {
+    const rec = gd.chess(id);
+    if (!rec || !isTeamSustainRec(rec) || sustainBases.has(gd.baseIdOf(id))) return 0;
+    const counted = isHealerRec(rec) && !ctx.hasTeamMedic && ctx.roles.healers === 0 && m.round >= 4
+      ? FIRST_HEALER_POINTS
+      : 0;
+    return Math.max(0, SUSTAIN_NEED_WORTH - counted);
+  };
+}
 
 /** True when the slots hold a card worth freezing: a copy that completes a merge, or a missing focus member. */
 function holdsFreezeTarget(m, ps, ctx, slots) {
@@ -2157,25 +2211,102 @@ function holdsFreezeTarget(m, ps, ctx, slots) {
 /**
  * Row 6o, foresight first: the prep's spending plan over the current shop and the shops the next refreshes will show
  * (peekFutureShops, which never touches the rng, the pool or the shop). Each card is valued as the buy loop values it
- * (evalShopChess), or by the snipe list (scoreForesightSlot, less its price) when that is higher; items count by the
- * snipe list only. For every subset of the current shop's best cards the shops after buying them are peeked (a buy
+ * (evalShopChess) plus the need terms of her field (prtsNeedTerms: the co-op sustain need), or by the snipe list
+ * (scoreForesightSlot, less its price) when that is higher. An item of the current shop whose result she reads
+ * (botPrtsItems.js readItemResults: the Simple Communicator, Mimicry on a pair) is the line "buy it, equip it on that
+ * carrier", valued as buying the operator it gives at the item's price; other items count by the snipe list only. For
+ * every subset of the current shop's best cards the shops after buying them are peeked (a buy
  * takes its copy from the pool, so it changes what the refreshes draw), and the affordable set of later cards with the
  * best total is taken per horizon (a small knapsack over funds and hand slots). The horizon's paid refreshes cost their
  * funds and each free refresh used costs FREE_REFRESH_WORTH. The plan is the subset and horizon with the best total;
  * equal totals take the nearer horizon.
  * `shops` replaces the peek (tests); `freezeLook` is set when nothing is worth buying, the current shop holds nothing
  * worth freezing and a free refresh would show something that is (row 6b).
- * `options`: the current shop's kept cards, best value first ({ idx, v, price, kind, base }), which the buy probe
- * (botPrtsProbe.js prtsProbeBuyPick, row 6p2) tests.
- * @returns {{ horizon: number, buys: number[], total: number, depth: number, freezeLook: boolean, options: object[] }}
+ * `options`: the current shop's kept cards, best value first ({ idx, v, price, kind, base }, an item line also
+ * { reads, carrier, readBase }: the operator it gives and the carrier's uid), which the buy probe (botPrtsProbe.js
+ * prtsProbeBuyPick, row 6p2) tests (unit cards only). `held`: the funds the plan spends (its buys here and later and
+ * the paid refreshes to reach them), which every purchase outside the plan leaves (prtsPlanHold).
+ * @returns {{ horizon: number, buys: number[], total: number, depth: number, freezeLook: boolean, options: object[],
+ *   held: number }}
  */
-export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = null, cur = null, shops = null,
-  maxDepth = PLAN_MAX_DEPTH } = {}) {
+export function prtsSpendPlan(m, ps, ctx, opts = {}) {
+  // Row 6o, the level-up as an option of the plan (prtsCurveLevelPrice: the level-up her rules take this prep). The
+  // plan with the level keeps its price out of the budget; the plan without it may spend those funds. The level wins
+  // unless a specific buy those funds would make (`specific`: the best card of this shop the plan without the level
+  // buys and the plan with it does not) is worth more than what the level opens (`worth`): the best card of the next
+  // tier in the first shop at the new level (peekFutureShops at level + 1, valued as every card is), once for each
+  // round her role's curve keeps her at that level (at least once), plus the engine target's value lost per round of
+  // delay (engineDelayPoints). A merge's reward offer also comes one tier higher (tier = shop level + 1), not counted.
+  // `gain` (the two plans' totals apart) is reported only. Decided once per prep and level, at the first plan that
+  // sees the option (`prtsState(ps).levelChoice`); the plan says which in `level` ({ price, worth, gain, kept }).
+  const price = prtsCurveLevelPrice(m, ps);
+  if (!(price > 0)) return spendPlanFor(m, ps, ctx, opts, 0);
+  const st = prtsState(ps);
+  let choice = st.levelChoice;
+  if (!(choice && choice.round === m.round && choice.level === ps.shop.level)) {
+    const withLevel = spendPlanFor(m, ps, ctx, opts, price);
+    const without = spendPlanFor(m, ps, ctx, { ...opts, levelWorth: true }, 0);
+    const worth = (without.levelWorth ?? 0) * levelRoundsAhead(m, ps) + engineDelayPoints(m, ps);
+    const gain = without.total - withLevel.total;
+    // the specific buy the level-up's funds would make instead: the best card of this shop the plan without the level
+    // buys and the plan with it does not (later shops' cards are not yet certain buys, so they do not count)
+    const kept = new Set(withLevel.buys);
+    const specific = Math.max(0, ...without.options.filter((o) => without.buys.includes(o.idx) && !kept.has(o.idx))
+      .map((o) => o.v));
+    choice = { round: m.round, level: ps.shop.level, price, worth, gain, specific, kept: !(specific > worth + 1e-9) };
+    st.levelChoice = choice;
+    const plan = choice.kept ? withLevel : without;
+    delete plan.levelWorth;
+    return withLevelChoice(plan, choice);
+  }
+  return withLevelChoice(spendPlanFor(m, ps, ctx, opts, choice.kept ? price : 0), choice);
+}
+
+/** A kept level-up's price is part of what the plan holds (`held`); only the level-up itself spends it (prtsPlanHold). */
+function withLevelChoice(plan, choice) {
+  plan.level = { price: choice.price, worth: choice.worth, gain: choice.gain, kept: choice.kept };
+  if (choice.kept) plan.held += choice.price;
+  return plan;
+}
+
+/**
+ * Row 8d with row 6o: what one round of delay toward her engine target's shop level costs, in buy-score points (a
+ * level-up skipped now reaches it one prep later). The same quantity botPrtsTraits.js engineTarget takes off the
+ * target's value per round lost (its full engine value over the rounds left), times POINTS_PER_FUND. 0 without a
+ * target above her shop level; engineTarget gives none while her LP is in danger, so no greed level-up then.
+ */
+function engineDelayPoints(m, ps) {
+  const t = engineTarget(m, ps);
+  if (!t || !t.levelUp) return 0;
+  const gd = gdOf(m, ps);
+  const rounds = Math.max(1, gd.bossRound - m.round);
+  const delay = Math.max(0, t.level - (ps.shop?.level ?? 1));
+  // engineTarget's value is full × (rounds − delay) / rounds; one round of delay costs full / rounds
+  const perRound = t.engine / Math.max(1, rounds - delay);
+  return perRound * POINTS_PER_FUND;
+}
+
+/** The rounds from this one on (at least 1) that her role's level curve keeps her at the next shop level. */
+function levelRoundsAhead(m, ps) {
+  const gd = gdOf(m, ps);
+  const role = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
+  const targets = levelTargetsOf(m, ps, role) || [];
+  const next = ps.shop.level + 1;
+  let n = 0;
+  for (let r = m.round; r < gd.bossRound && r < targets.length; r++) {
+    if (targets[r] > next) break;
+    n++;
+  }
+  return Math.max(1, n);
+}
+
+function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = null, cur = null, shops = null,
+  maxDepth = PLAN_MAX_DEPTH, levelWorth = false } = {}, levelCut = 0) {
   const gd = ctx.gd;
   const full = boardFull ?? ps.allChess().length >= ps.deployCap;
   const lineup = cur ?? prtsChooseLineup(m, ps, ctx, { fast: true });
   const funds = ps.funds;
-  const budget = full ? funds - reserve : funds;
+  const budget = (full ? funds - reserve : funds) - levelCut;
   const handFree = countFree(ps.hand);
   const free = Math.max(0, ps.shop.freeRefreshes || 0);
   const refreshPrice = Math.max(1, gd.refreshPrice ?? 1);
@@ -2196,34 +2327,81 @@ export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, board
     if ((gd.chess(piece.id)?.bonds || []).includes('investShip')) ownedInvestBases.add(pb);
   }
   const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304 };
+  // row 6o: the needs of her field (the co-op sustain need) are value terms of the cards that fill them
+  const needOf = prtsNeedTerms(m, ps, ctx);
   const cache = new Map();
   let evals = 0;
-  const valueOf = (slot) => {
+  // the buy loop's value of operator `id` bought from `slot` (a shop card, or the result of an item line), need terms
+  // included; null when the loop would not buy it
+  const unitValue = (slot) => {
+    // past PLAN_MAX_EVALS distinct cards a card counts by the snipe list alone (the plan's cost bound)
+    if (evals++ >= PLAN_MAX_EVALS) return null;
+    const ev = evalShopChess(m, ps, slot, ctx, evalOpts);
+    return ev ? ev.sc + needOf(slot.id) : null;
+  };
+  // rows 6i, 6j2: an item of this shop whose result she reads (botPrtsItems.js readItemResults) is the line "buy the
+  // item, equip it on that carrier": valued as buying the operator it gives directly, at the item's price instead of
+  // the card's (a card's price, or 0 when it costs no more than its sale value, comes back off the unit's value)
+  const lineOf = (slot, price) => {
+    let line = null;
+    for (const r of readItemResults(m, ps, slot.id) || []) {
+      const unit = { kind: 'chess', id: r.id, basePrice: gd.chessPrice(r.id), frozen: false, sold: false };
+      const unitPrice = ps.priceOf(unit);
+      const sc = unitValue(unit);
+      if (sc == null) continue;
+      const netUnit = unitPrice <= Number(gd.chess(r.id)?.sellPrice ?? 1) ? 0 : unitPrice;
+      const v = sc + netUnit - price;
+      if (!line || v > line.v) {
+        line = { v, reads: r.id, carrier: r.carrier.uid, merges: !!ps.completesChessMerge(r.id) };
+      }
+    }
+    return line;
+  };
+  const valueOf = (slot, live = false) => {
     if (!slot || slot.sold || !slot.id) return null;
-    const key = `${slot.kind}:${slot.id}`;
+    const readable = live && slot.kind === 'item';
+    const key = `${readable ? 'line' : slot.kind}:${slot.id}`;
     if (cache.has(key)) return cache.get(key);
     const price = ps.priceOf(slot);
     let v = -Infinity;
     let merges = false;
+    let line = null;
     if (slot.kind === 'chess') {
-      // past PLAN_MAX_EVALS distinct cards a card counts by the snipe list alone (the plan's cost bound)
-      const ev = price <= budget && evals++ < PLAN_MAX_EVALS ? evalShopChess(m, ps, slot, ctx, evalOpts) : null;
-      if (ev && ev.sc >= minBuyScore) v = ev.sc;
+      const sc = price <= budget ? unitValue(slot) : null;
+      if (sc != null && sc >= minBuyScore) v = sc;
       merges = !!ps.completesChessMerge(slot.id);
+    } else if (readable && price <= budget) {
+      line = lineOf(slot, price);
+      if (line && line.v >= minBuyScore) {
+        v = line.v;
+        merges = line.merges;
+      } else {
+        line = null;
+      }
     }
     const hit = scoreForesightSlot(m, ps, gd, slot, snipeOpts);
-    if (hit) v = Math.max(v, hit.score - price);
+    if (hit && hit.score - price > v) {
+      v = hit.score - price;
+      line = null;
+    }
     const out = Number.isFinite(v) && v >= minBuyScore
-      ? { v, price, slots: merges ? 0 : 1, base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id, kind: slot.kind }
+      ? {
+        v,
+        price,
+        slots: merges ? 0 : 1,
+        base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id,
+        kind: slot.kind,
+        ...(line ? { reads: line.reads, carrier: line.carrier, readBase: gd.baseIdOf(line.reads) } : {}),
+      }
       : null;
     cache.set(key, out);
     return out;
   };
-  const topCards = (slots, skip) => {
+  const topCards = (slots, skip, live = false) => {
     const out = [];
     const seen = new Set(skip);
     (slots || []).forEach((slot, idx) => {
-      const c = valueOf(slot);
+      const c = valueOf(slot, live);
       if (!c || seen.has(c.base) || c.price > budget) return;
       seen.add(c.base);
       out.push({ ...c, idx });
@@ -2232,19 +2410,24 @@ export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, board
     return out.slice(0, PLAN_TOP_PER_SHOP);
   };
 
-  const now = freeSlot(ps.hand) >= 0 ? topCards(ps.shop.slots, []) : [];
-  let best = { total: -Infinity, horizon: 0, mask: 0 };
+  const now = freeSlot(ps.hand) >= 0 ? topCards(ps.shop.slots, [], true) : [];
+  // `held`: the funds the best plan spends (its buys here, its later buys and the paid refreshes to reach them)
+  let best = { total: -Infinity, horizon: 0, mask: 0, held: 0 };
   for (let mask = 0; mask < (1 << now.length); mask++) {
     const picked = now.filter((_, i) => mask & (1 << i));
     const cost = picked.reduce((a, c) => a + c.price, 0);
     const used = picked.reduce((a, c) => a + c.slots, 0);
     if (cost > budget || used > handFree) continue;
     const val0 = picked.reduce((a, c) => a + c.v, 0);
-    if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask };
+    if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask, held: cost };
     if (depth === 0) continue;
 
     const taken = new Map();
-    for (const c of picked) if (c.kind === 'chess') taken.set(c.base, (taken.get(c.base) || 0) + 1);
+    for (const c of picked) {
+      // an item line takes the copy it gives from the pool, as a card does
+      const b = c.kind === 'chess' ? c.base : c.readBase;
+      if (b) taken.set(b, (taken.get(b) || 0) + 1);
+    }
     const future = shops ? shops.slice(0, depth) : peekFutureShops(m, ps, depth, { taken });
     const skip = picked.map((c) => c.base);
     const capLeft = budget - cost;
@@ -2270,12 +2453,19 @@ export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, board
       }
       const paid = refreshCostForSteps(gd, ps, j);
       let later = -Infinity;
+      // the funds of the later cards: the least that reaches the best later total
+      let laterFunds = 0;
       for (let h = 0; h <= slotsLeft; h++) {
-        for (let f = 0; f + paid <= capLeft; f++) if (dp[h][f] > later) later = dp[h][f];
+        for (let f = 0; f + paid <= capLeft; f++) {
+          if (dp[h][f] > later || (dp[h][f] === later && f < laterFunds)) {
+            later = dp[h][f];
+            laterFunds = f;
+          }
+        }
       }
       if (!(later > 0)) continue;
       const total = val0 + later - paid - Math.min(j, free) * FREE_REFRESH_WORTH;
-      if (total > best.total + 1e-9) best = { total, horizon: j, mask };
+      if (total > best.total + 1e-9) best = { total, horizon: j, mask, held: cost + laterFunds + paid };
     }
   }
 
@@ -2283,11 +2473,108 @@ export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, board
   plan.total = Number.isFinite(best.total) ? best.total : 0;
   plan.buys = now.filter((_, i) => best.mask & (1 << i)).map((c) => c.idx);
   plan.options = now;
+  plan.held = Number.isFinite(best.total) ? best.held : 0;
   if (!plan.buys.length && plan.horizon === 0 && free > 0 && !holdsFreezeTarget(m, ps, ctx, ps.shop.slots)) {
     const next = shops ? shops[0] : peekFutureShops(m, ps, 1)[0];
     plan.freezeLook = holdsFreezeTarget(m, ps, ctx, next?.slots);
   }
+  if (levelWorth) {
+    // what the level opens: the best card of the next tier in the first shop at the new level (prtsSpendPlan)
+    const lv = ps.shop.level + 1;
+    const nextShop = peekFutureShops(m, ps, 1, { level: lv })[0];
+    let worth = 0;
+    for (const slot of nextShop?.slots || []) {
+      if (!slot || slot.kind !== 'chess' || gd.tierOf(slot.id) !== lv) continue;
+      const c = valueOf(slot);
+      if (c && c.v > worth) worth = c.v;
+    }
+    plan.levelWorth = worth;
+  }
   return plan;
+}
+
+// the last plan per seat for prtsPlanHold, keyed by the state it was built on (holds no seat beyond its own life)
+const planMemo = new WeakMap();
+
+/**
+ * The state a spending plan reads that this seat's own actions change: funds, shop, refreshes, level, pieces, and the
+ * level-up commitment of this moment of the prep (prtsCurveLevelPrice).
+ */
+function planSig(m, ps) {
+  const slots = (ps.shop?.slots || []).map((s) => (s ? `${s.kind}:${s.id}:${s.sold ? 1 : 0}` : '-')).join();
+  const pieces = [...ps.allChess(), ...ps.hand.filter((q) => q?.kind === 'item')].map((q) => `${q.uid}:${q.id}`).join();
+  const commit = prtsCurveLevelPrice(m, ps);
+  return `${m.round}|${ps.funds}|${ps.shop?.level}|${ps.shop?.freeRefreshes}|${commit}|${slots}|${pieces}`;
+}
+
+/**
+ * Row 6o: the seat's spending plan as it stands (prtsSpendPlan with the band reserve and the fast lineup, built once
+ * per state; the buy loop passes its own `ctx` and lineup `cur`, built from the same state), or null without
+ * foresight (`foresight` defaults to the seat's prtsState(ps).foresight).
+ */
+export function prtsCurrentPlan(m, ps, { foresight = null, ctx = null, cur = null } = {}) {
+  if (!ps?.shop?.slots) return null;
+  if (!(foresight ?? prtsState(ps).foresight !== false)) return null;
+  const sig = planSig(m, ps);
+  const memo = planMemo.get(ps);
+  if (memo?.sig === sig) return memo.plan;
+  const plan = prtsSpendPlan(m, ps, ctx ?? buildContext(m, ps), { reserve: fundsReserveOf(m, ps), cur });
+  planMemo.set(ps, { sig, plan });
+  return plan;
+}
+
+/** The plan's option for slot `idx` when it is one of its buys, else null. */
+function plannedOption(plan, idx) {
+  return plan && idx >= 0 && plan.buys.includes(idx) ? plan.options.find((o) => o.idx === idx) || null : null;
+}
+
+/**
+ * Row 6o, the owner's rule ("what use is a shop foresight when she already spent all her money"): the funds a purchase
+ * outside the spending plan must leave, so no path spends what the plan holds for its buys (`plan.held`: this shop's
+ * buys, the later shops' buys and the paid refreshes to reach them). Buying slot `idx` when it is one of the plan's
+ * own buys holds back only the rest. 0 without foresight or a plan.
+ */
+export function prtsPlanHold(m, ps, { idx = -1, plan = null, foresight = null, levelUp = false } = {}) {
+  const p = plan ?? prtsCurrentPlan(m, ps, { foresight });
+  if (!p) return 0;
+  const own = plannedOption(p, idx);
+  // `levelUp`: asked by the level-up itself, which may spend the price of the level-up the plan kept (prtsSpendPlan)
+  const level = levelUp && p.level?.kept ? p.level.price : 0;
+  return Math.max(0, (p.held || 0) - (own ? own.price : 0) - level);
+}
+
+/**
+ * The hold as a callback for the buy paths (`hold(idx)`, `hold()` for a path that buys no named slot), the plan built
+ * only when a path asks; null without foresight, which keeps those paths as they were.
+ */
+export function prtsPlanHoldFn(m, ps, { foresight = null } = {}) {
+  if (!(foresight ?? prtsState(ps).foresight !== false)) return null;
+  return (idx = -1) => prtsPlanHold(m, ps, { idx, foresight: true });
+}
+
+/**
+ * Row 6o: true when a refresh outside the plan throws away none of its buys (a refresh rerolls the unfrozen shop). With
+ * a later horizon the plan refreshes too, so such a refresh only takes one of its own steps.
+ */
+export function prtsPlanAllowsRefresh(m, ps, { foresight = null } = {}) {
+  const p = prtsCurrentPlan(m, ps, { foresight });
+  return !p || p.buys.length === 0;
+}
+
+/**
+ * Rows 6i, 6j2: buys the plan's item line at `idx` (an item whose result she read) and equips it on the plan's carrier
+ * at once, so the result is the one the plan valued. Returns false when the buy failed.
+ */
+function buyPlanLine(m, ps, idx, line) {
+  const slot = ps.shop.slots[idx];
+  const before = new Set([...ps.hand, ...(ps.temp || [])].filter(Boolean).map((q) => q.uid));
+  if (!tryAction(() => ps.buy(idx))) return false;
+  const item = [...ps.hand, ...(ps.temp || [])].find((q) => q?.kind === 'item' && q.id === slot.id && !before.has(q.uid));
+  const carrier = item ? ps.allChess().find((p) => p.uid === line.carrier) : null;
+  if (carrier) prtsEquip(m, ps, item, carrier);
+  prtsTakeOffers(m, ps);
+  useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+  return true;
 }
 
 /**
@@ -2308,14 +2595,16 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
   let memo = null;
   const cachedModel = fieldModel(m, ps);
   const reserve = fundsReserveOf(m, ps);
+  // row 6o: the paths before the plan's own buy leave the funds the spending plan holds (prtsPlanHold)
+  const planHold = prtsPlanHoldFn(m, ps, { foresight });
 
   for (let guard = 0; guard < 85; guard++) {
     if (guard > 0) yield;
     prtsTakeOffers(m, ps);
 
     // 0a. The designated hyper seat assembling Investor buys a member it does not own yet before anything else spends
-    // the funds or refreshes it away (fill pass included).
-    if (buyInvestorMembersFirst(m, ps, { reserve })) memo = null;
+    // the funds or refreshes it away (fill pass included), from the funds the plan does not hold.
+    if (buyInvestorMembersFirst(m, ps, { reserve, hold: planHold })) memo = null;
 
     if (infinite && !fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
       infinitePasses++;
@@ -2324,7 +2613,9 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
         maxActions: isHyper ? 520 : 160,
         reserve,
         takeOffers: () => prtsTakeOffers(m, ps),
-      }), { reserve });
+        floor: planHold ? planHold() : 0,
+        mayRefresh: planHold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
+      }), { reserve, hold: planHold });
       memo = null;
       prtsTakeOffers(m, ps);
     }
@@ -2352,6 +2643,16 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       }
     }
 
+    // Row 6o: the spending plan over this shop and the next ones comes first. Every purchase before its own buy (step
+    // 3) leaves the funds it holds (`hold`), and the item lines it chose are bought by step 3 on the plan's carrier.
+    // (prtsCurrentPlan: the plan of this state, which the paths' hold reads too; its inputs are this loop's)
+    const evalOpts = { fillOnly, reserve, boardFull, cur };
+    const plan = foresight ? prtsCurrentPlan(m, ps, { foresight: true, ctx, cur }) : null;
+    const hold = plan ? (idx = -1) => prtsPlanHold(m, ps, { idx, plan }) : null;
+    const itemHold = plan
+      ? (idx) => (plannedOption(plan, idx)?.reads ? Infinity : hold(idx))
+      : null;
+
     // 0. Complete affordable shop merges before cycling or buying non-merging shop items.
     if (freeSlot(ps.hand) >= 0) {
       let bestMergeSlot = -1;
@@ -2361,6 +2662,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
         if (!slot || slot.sold || slot.kind !== 'chess') return;
         const price = ps.priceOf(slot);
         if (price > ps.funds || !prtsMergesNow(m, ps, slot.id)) return;
+        if (hold && ps.funds - price < hold(idx)) return;
         const sc = prtsBuyScore(m, ps, slot.id, ctx) - price;
         if (sc > bestMergeScore + 1e-9 || (bestMergeSlot >= 0 && Math.abs(sc - bestMergeScore) <= 1e-9 && price < bestMergePrice)) {
           bestMergeScore = sc;
@@ -2377,8 +2679,9 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       }
     }
 
+    // the sustain need is a value term of the plan (prtsNeedTerms); this buyer adds only what the plan's funds leave
     if (!fillOnly && !ctx.hasTeamMedic && m.round >= 3 && m.round <= gd.bossRound
-      && buyNeededCoopHealer(m, ps, { reserve })) {
+      && buyNeededCoopHealer(m, ps, { reserve, hold })) {
       memo = null;
       yield;
       prtsTakeOffers(m, ps);
@@ -2387,7 +2690,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
 
     // 1. Instant morph / zero-cost / Investor+Dusk stack cycling during full buy pass.
     if (!fillOnly) {
-      const cycleIdx = findCycleCandidate(m, ps, ctx);
+      const cycleIdx = findCycleCandidate(m, ps, ctx, { hold });
       if (cycleIdx >= 0) {
         const slot = ps.shop.slots[cycleIdx];
         const preOwnedBases = ctx.owned.bases;
@@ -2438,7 +2741,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     }
 
     // 2. Priority shop items (Damazti Isomorph, bond items for bridges, consumables, Projection/Mimicry).
-    if (!fillOnly && buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) })) {
+    if (!fillOnly && buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps), hold: itemHold })) {
       memo = null;
       continue;
     }
@@ -2449,7 +2752,6 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     let bestScore = -Infinity;
     let bestPrice = Infinity;
     let bypassEv = false;
-    const evalOpts = { fillOnly, reserve, boardFull, cur };
 
     if (freeSlot(ps.hand) >= 0) {
       ps.shop.slots.forEach((slot, idx) => {
@@ -2474,19 +2776,30 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       && ps.funds >= refreshCost + rollBuffer;
     const minBuyScore = boardFull ? 6 : 2;
     let shouldBuy = bestSlot >= 0 && bestScore >= minBuyScore;
-    // the fill pass buys by its own rule; there the plan only decides whether a free refresh is worth taking
-    const plan = foresight ? prtsSpendPlan(m, ps, ctx, { ...evalOpts, fillOnly: false }) : null;
+    // the fill pass buys by its own rule, from the funds the plan does not hold (the plan, built above, still stands:
+    // nothing was bought since); there the plan also decides whether a free refresh is worth taking
 
     if (plan && !fillOnly) {
       // the plan replaces the blind refresh-versus-buy check below: it sees what the refreshes would show
       shouldBuy = plan.buys.length > 0;
       if (shouldBuy) bestSlot = plan.buys[0];
-      // row 6p2: the best few unit buys tested on this wave in rehearsal (count mode only; botPrtsProbe.js)
+      // row 6p2: the best few unit buys tested on this wave in rehearsal (count mode, and fed mode on the page's pool;
+      // botPrtsProbe.js)
       const probed = shouldBuy ? prtsProbeBuyPick(m, ps, plan) : null;
       if (probed) bestSlot = probed.slot;
+    } else if (plan && shouldBuy && ps.funds - bestPrice < hold(bestSlot)) {
+      shouldBuy = false;
     } else if (shouldBuy && boardFull && !bypassEv && canPaidRefresh && refreshCost > 0) {
       const ev = refreshMergeEv(m, ps, ctx);
       if (bestScore < (ev * bestPrice) / refreshCost) shouldBuy = false;
+    }
+
+    // rows 6i, 6j2: an item line of the plan is bought and equipped on the carrier whose result the plan valued
+    const line = plan && !fillOnly && shouldBuy ? plannedOption(plan, bestSlot) : null;
+    if (line?.reads) {
+      if (!buyPlanLine(m, ps, bestSlot, line)) return;
+      memo = null;
+      continue;
     }
 
     if (shouldBuy) {
@@ -2553,29 +2866,53 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
   const cachedModel = fieldModel(m, ps);
 
   const reserve = fundsReserveOf(m, ps);
+  // row 6o: each pass asks the spending plan first; the purchases before its own buy leave the funds it holds
+  const planHold = prtsPlanHoldFn(m, ps, { foresight });
   for (let guard = 0; guard < 10; guard++) {
     prtsTakeOffers(m, ps);
     useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
     // a missing Investor or Kjerag member is bought before the purchases and the refresh below
-    buyInvestorMembersFirst(m, ps, { reserve });
-    prtsBuyMissingKjerag(m, ps, { reserve, isProtected: planProtected, takeOffers: prtsTakeOffers });
+    buyInvestorMembersFirst(m, ps, { reserve, hold: planHold });
+    const kjeragReserve = planHold ? Math.max(reserve, planHold()) : reserve;
+    prtsBuyMissingKjerag(m, ps, { reserve: kjeragReserve, isProtected: planProtected, takeOffers: prtsTakeOffers });
     const ctx = buildContext(m, ps, cachedModel);
+    const plan = foresight ? prtsCurrentPlan(m, ps, { foresight: true, ctx }) : null;
+    const hold = plan ? (idx = -1) => prtsPlanHold(m, ps, { idx, plan }) : null;
+    const itemHold = plan ? (idx) => (plannedOption(plan, idx)?.reads ? Infinity : hold(idx)) : null;
 
-    if (buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps), allowLooseCombatGear: true })) continue;
+    if (buyBestPrtsShopItem(m, ps, {
+      takeOffers: () => prtsTakeOffers(m, ps),
+      allowLooseCombatGear: true,
+      hold: itemHold,
+    })) {
+      continue;
+    }
 
     if (freeSlot(ps.hand) >= 0) {
-      const cycleIdx = findCycleCandidate(m, ps, ctx);
+      const cycleIdx = findCycleCandidate(m, ps, ctx, { hold });
       if (cycleIdx >= 0 && tryAction(() => ps.buy(cycleIdx))) continue;
 
-      const buyableIdx = ps.shop.slots.findIndex((slot) => {
+      const buyableIdx = ps.shop.slots.findIndex((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'chess') return false;
         if (ps.priceOf(slot) > ps.funds) return false;
+        if (hold && ps.funds - ps.priceOf(slot) < hold(idx)) return false;
         const rec = gd.chess(slot.id);
         return prtsMergesNow(m, ps, slot.id)
           || !!rec?.diyFor
           || (ctx.focus && !ctx.owned.bases.has(gd.baseIdOf(slot.id)) && (rec?.bonds || []).includes(ctx.focus));
       });
       if (buyableIdx >= 0 && tryAction(() => ps.buy(buyableIdx))) continue;
+    }
+
+    // the plan's own buy of this shop (an item line on its carrier) comes before the refresh checks below: a shop
+    // that shows something wanted stops refreshes, not the plan's purchases
+    if (plan?.buys.length) {
+      const first = plannedOption(plan, plan.buys[0]);
+      const ok = first?.reads
+        ? buyPlanLine(m, ps, plan.buys[0], first)
+        : tryAction(() => ps.buy(plan.buys[0]));
+      if (ok) continue;
+      break;
     }
 
     const holdsWanted = ps.shop.slots.some((slot) => {
@@ -2589,14 +2926,9 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
 
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (cost > 0 && prtsHandStuck(m, ps)) break;
-    // rows 6b / 6o: a refresh needs a target the next shops show (the spending plan, items included through the snipe
-    // list); without foresight it must leave at least the cheapest card's fund
-    if (foresight) {
-      const plan = prtsSpendPlan(m, ps, ctx, { reserve });
-      if (plan.buys.length) {
-        if (tryAction(() => ps.buy(plan.buys[0]))) continue;
-        break;
-      }
+    // rows 6b / 6o: a refresh needs a target the next shops show (the spending plan above, items included through the
+    // snipe list and its item lines); without foresight it must leave at least the cheapest card's fund
+    if (plan) {
       if (plan.horizon < 1) break;
     } else if (ps.funds - cost < 1) {
       break;
@@ -2673,7 +3005,7 @@ function freezeReasonOf(m, ps, slot) {
  * Returns how many she bought.
  * @param {{ reserve?: number }} [opts]
  */
-export function prtsBuyFrozenTargets(m, ps, { reserve = 0 } = {}) {
+export function prtsBuyFrozenTargets(m, ps, { reserve = 0, hold = null } = {}) {
   const fz = prtsState(ps).freeze;
   if (!fz || fz.round !== m.round - 1 || !Array.isArray(fz.ids) || !fz.ids.length || fz.tried === m.round) return 0;
   fz.tried = m.round;
@@ -2681,8 +3013,10 @@ export function prtsBuyFrozenTargets(m, ps, { reserve = 0 } = {}) {
   // each purchase marks one slot sold, so the shop's slot count bounds the loop
   for (let guard = 0; guard < ps.shop.slots.length; guard++) {
     if (freeSlot(ps.hand) < 0) break;
-    const idx = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && fz.ids.includes(s.id)
-      && ps.priceOf(s) <= ps.funds - reserve && freezeReasonOf(m, ps, s));
+    // row 6o: a frozen card is bought first only from the funds this prep's plan does not hold for better buys
+    const idx = ps.shop.slots.findIndex((s, i) => s && !s.sold && s.kind === 'chess' && fz.ids.includes(s.id)
+      && ps.priceOf(s) <= ps.funds - reserve && freezeReasonOf(m, ps, s)
+      && !(hold && ps.funds - ps.priceOf(s) < hold(i)));
     if (idx < 0 || !tryAction(() => ps.buy(idx))) break;
     bought++;
     prtsTakeOffers(m, ps);
@@ -2741,15 +3075,15 @@ export function prtsMaybeFreeze(m, ps) {
  *   Hidden Core gate, buy cheap ID Tags and high-ROI layer units before R14 prep ends.
  * - Mode A (R4-R13): when Investor x2/x3 or Dusk/Xiaoman gainCountLayers is active, execute
  *   zero-cost/profit cycles and >= 4 layers/gold trades with safe sell-back.
+ * `hold`, when given (prtsPlanHoldFn): the trades and their refreshes leave the funds the spending plan holds (row 6o).
  */
-export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } = {}) {
+export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false, hold = null } = {}) {
   if (!ps) return false;
   // a missing Investor member is bought before this loop's purchases and refreshes spend the funds
-  const assembled = buyInvestorMembersFirst(m, ps, { reserve: fundsReserveOf(m, ps) }) > 0;
+  const assembled = buyInvestorMembersFirst(m, ps, { reserve: fundsReserveOf(m, ps), hold }) > 0;
   if (freeSlot(ps.hand) < 0) return assembled;
   const gd = gdOf(m, ps);
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return assembled;
-  const reserve = fundsReserveOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
   const second = st.second ?? null;
@@ -2757,6 +3091,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
   const isBossRound = m.round === gd.bossRound;
   const isWaveTrade = m.round >= 4 && m.round < gd.bossRound;
   if (!isBossRound && !isWaveTrade) return assembled;
+  const reserve = Math.max(fundsReserveOf(m, ps), hold ? hold() : 0);
 
   let didAny = assembled;
   if (isBossRound) {
@@ -3276,19 +3611,28 @@ export function prtsSellBench(m, ps, { role = 'anchor' } = {}) {
  * @param {{ reserve?: number }} [opts]
  */
 export function* prtsFillBuySteps(m, ps, { reserve = 0, foresight = true } = {}) {
+  // row 6o: every purchase and refresh of this pass leaves the funds and the cards the spending plan holds; until the
+  // level-up step after this pass, the plan keeps the curve's level-up price out of its budget (prtsCurveLevelPrice)
+  prtsState(ps).fillRound = m.round;
+  const hold = prtsPlanHoldFn(m, ps, { foresight });
+  const pagerOpts = () => ({
+    reserve: hold ? Math.max(reserve, hold()) : reserve,
+    isProtected: planProtected,
+    takeOffers: prtsTakeOffers,
+  });
   // the pass's hand-room sales ask planProtected: the custom tier 6 operators are under it from here
   protectPrtsBenchDiy(m, ps);
-  if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
-  if (prtsBuyFrozenTargets(m, ps, { reserve })) yield;
+  if (buyInvestorMembersFirst(m, ps, { reserve, hold })) yield;
+  if (prtsBuyFrozenTargets(m, ps, { reserve, hold })) yield;
   protectInvestorMembers(m, ps);
-  const pagerOpts = { reserve, isProtected: planProtected, takeOffers: prtsTakeOffers };
-  if (prtsBuyMissingKjerag(m, ps, pagerOpts)) yield;
+  if (prtsBuyMissingKjerag(m, ps, pagerOpts())) yield;
   // loop-cap: prtsPagerRefresh counts its refreshes in this prep's state and stops at its own per-prep cap
-  while (prtsPagerRefresh(m, ps)) {
+  while (prtsPlanAllowsRefresh(m, ps, { foresight }) && prtsPagerRefresh(m, ps)) {
     yield;
-    prtsBuyMissingKjerag(m, ps, pagerOpts);
+    prtsBuyMissingKjerag(m, ps, pagerOpts());
   }
-  return yield* investorFirstSteps(m, ps, prtsBuyLoopSteps(m, ps, { fillOnly: true, maxRefreshes: 0, foresight }), { reserve });
+  const loop = prtsBuyLoopSteps(m, ps, { fillOnly: true, maxRefreshes: 0, foresight });
+  return yield* investorFirstSteps(m, ps, loop, { reserve, hold });
 }
 
 function traceInfiniteRun(m, ps, role, reserve, maxActions) {
@@ -3332,32 +3676,40 @@ function traceLevelSix(m, ps, role) {
  * The role-budgeted foresight snipes after the buys [src: server/match/botPrts.js PRTS_ENGINE main pass before the
  * split: depth 4 hyper / 3 anchor / 2 support, 2 snipes, 1 for support], when the funds clear the reserve by 4.
  */
-function* foresightSnipePass(m, ps, { role, reserve }) {
-  if (ps.funds < reserve + 4) return;
+function* foresightSnipePass(m, ps, { role, reserve, hold = null }) {
+  // row 6o: the snipes come after the plan's buys and leave what it still holds
+  const snipeReserve = hold ? Math.max(reserve, hold()) : reserve;
+  if (ps.funds < snipeReserve + 4) return;
   const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
   const maxSnipes = role === 'support' ? 1 : 2;
-  traceForesightSnipe(m, ps, role, reserve, maxDepth, maxSnipes);
-  yield* investorFirstSteps(m, ps, foresightSnipeSteps(m, ps, { reserve, role, maxDepth, maxSnipes }), { reserve });
+  traceForesightSnipe(m, ps, role, snipeReserve, maxDepth, maxSnipes);
+  const steps = foresightSnipeSteps(m, ps, { reserve: snipeReserve, role, maxDepth, maxSnipes });
+  yield* investorFirstSteps(m, ps, steps, { reserve, hold });
 }
 
 /**
  * The natural infinite run of the main pass, its one owner in a live prep (the buy loop runs it only in the planner's
  * alternative branches): up to `maxActions` cycle actions, paid rolls checked by foresight when it is on.
  */
-function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions }) {
+function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, hold = null }) {
   if (!shouldRunNaturalInfinite(m, ps)) return;
+  // row 6o: the run's buys, level-up and rolls leave the funds the spending plan holds when it starts, and its
+  // refreshes throw away none of the plan's buys
+  const floor = hold ? hold() : 0;
   const checkPaidRoll = useForesight
     ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
-      fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve }),
+      fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve: Math.max(reserve, floor) }),
     })
     : null;
-  traceInfiniteRun(m, ps, role, reserve, maxActions);
+  traceInfiniteRun(m, ps, role, Math.max(reserve, floor), maxActions);
   yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
     maxActions,
     reserve,
     takeOffers: () => prtsTakeOffers(m, ps),
     checkPaidRoll,
-  }), { reserve });
+    floor,
+    mayRefresh: hold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
+  }), { reserve, hold });
 }
 
 /**
@@ -3372,58 +3724,62 @@ function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions }
  */
 export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useForesight = true, maxRefreshes = 24 } = {}) {
   const gd = gdOf(m, ps);
+  // row 6o: the spending plan is asked before each of these paths spends; each leaves the funds it holds (`hold`, a
+  // path that takes only a number gets the band reserve or the plan's funds, the larger)
+  const hold = prtsPlanHoldFn(m, ps, { foresight: useForesight });
+  const held = () => (hold ? Math.max(reserve, hold()) : reserve);
   useImmediateConsumables(m, ps);
   for (let guard = 0; guard < 2; guard++) {
-    if (!buyNeededCoopHealer(m, ps, { reserve })) break;
+    if (!buyNeededCoopHealer(m, ps, { reserve, hold })) break;
     yield;
   }
   protectZeroTouchSustain(m, ps);
   for (let guard = 0; guard < 2; guard++) {
-    if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+    if (!buyEngineBridgeUnit(m, ps, { reserve: held(), role })) break;
     yield;
   }
   protectPrtsEnginePieces(m, ps, { role, force: false });
   protectPrtsBenchDiy(m, ps);
-  if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+  if (useForesight && foresightSmartLevelSix(m, ps, { reserve: held(), role })) {
     traceLevelSix(m, ps, role);
     yield;
   }
-  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 600 : 180 });
-  if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6 })) yield;
+  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 600 : 180, hold });
+  if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, hold })) yield;
   for (let guard = 0; guard < 3; guard++) {
-    if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
+    if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false, hold })) break;
     yield;
   }
   const loop = prtsBuyLoopSteps(m, ps, { fillOnly: false, maxRefreshes, infinite: false, foresight: useForesight });
-  const res = yield* investorFirstSteps(m, ps, loop, { reserve });
-  if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
+  const res = yield* investorFirstSteps(m, ps, loop, { reserve, hold });
+  if (buyInvestorMembersFirst(m, ps, { reserve, hold })) yield;
   protectInvestorMembers(m, ps);
   if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
-    prtsLevelUp(m, ps, { role, spare: true });
+    prtsLevelUp(m, ps, { role, spare: true, hold: hold ? prtsPlanHold(m, ps, { foresight: true, levelUp: true }) : 0 });
   }
   for (let guard = 0; guard < 2; guard++) {
-    if (!buyNeededCoopHealer(m, ps, { reserve })) break;
+    if (!buyNeededCoopHealer(m, ps, { reserve, hold })) break;
     yield;
   }
   protectZeroTouchSustain(m, ps);
   for (let guard = 0; guard < 2; guard++) {
-    if (!buyEngineBridgeUnit(m, ps, { reserve, role })) break;
+    if (!buyEngineBridgeUnit(m, ps, { reserve: held(), role })) break;
     yield;
   }
   protectPrtsEnginePieces(m, ps, { role, force: false });
   protectPrtsBenchDiy(m, ps);
-  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 420 : 120 });
-  if (useForesight && foresightSmartLevelSix(m, ps, { reserve, role })) {
+  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 420 : 120, hold });
+  if (useForesight && foresightSmartLevelSix(m, ps, { reserve: held(), role })) {
     traceLevelSix(m, ps, role);
     yield;
   }
   for (let guard = 0; guard < 2; guard++) {
-    if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: true })) break;
+    if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: true, hold })) break;
     yield;
   }
-  if (useForesight) yield* foresightSnipePass(m, ps, { role, reserve });
+  if (useForesight) yield* foresightSnipePass(m, ps, { role, reserve, hold });
   if (m.round === gd.bossRound && ps.funds >= 2 + reserve) {
-    if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true })) yield;
+    if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, postBuy: true, hold })) yield;
   }
   return res;
 }
@@ -3434,10 +3790,11 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
  * @param {{ role?: string, reserve?: number, useForesight?: boolean }} [opts]
  */
 export function* prtsAfterTapeSteps(m, ps, { role = 'anchor', reserve = 0, useForesight = true } = {}) {
+  const hold = prtsPlanHoldFn(m, ps, { foresight: useForesight });
   prtsTakeOffers(m, ps);
-  buyInvestorMembersFirst(m, ps, { reserve });
+  buyInvestorMembersFirst(m, ps, { reserve, hold });
   protectZeroTouchSustain(m, ps);
   protectPrtsEnginePieces(m, ps, { role, force: false });
   protectPrtsBenchDiy(m, ps);
-  if (useForesight) yield* foresightSnipePass(m, ps, { role, reserve });
+  if (useForesight) yield* foresightSnipePass(m, ps, { role, reserve, hold });
 }

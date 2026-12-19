@@ -36,6 +36,7 @@ import {
   tryAction,
 } from './botPrtsMacro.js';
 import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
+import { prtsEquip } from './botPrtsHumanItems.js';
 import { compareSupplyLines, stackSupplyPoints, SUPPLY_POINTS_CAP } from './botPrtsTraits.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 import {
@@ -391,6 +392,45 @@ function bestCommunicatorUse(m, ps, rec, focus, second) {
   return best;
 }
 
+// Rows 6i, 6j2, 6o: the items whose result she can read before buying them, keyed by their buff key (data/items.json
+// buffs[].key, the key builtinMeta.js runs). Each reader returns the operator id equipping the item on `carrier` gives
+// now, or null when the handler's result is not read exactly.
+const ITEM_RESULT_READERS = Object.freeze({
+  // builtinMeta.js use_equip_reward_char_chess_with_same_bond: `count` draws of rollSameBond; a single draw (bb.count 1,
+  // the normal record) is read exactly on a clone of the meta stream (peekSameBondResult); two draws are not
+  use_equip_reward_char_chess_with_same_bond: (m, ps, carrier, bb) => (
+    Number(bb?.count ?? 1) === 1 ? peekSameBondResult(m, ps, carrier) : null
+  ),
+  // builtinMeta.js use_equip_reward_char_chess: with at least 2 normal copies of the carrier's operator owned it gives
+  // another copy (no pool copy needed); with fewer it draws a random operator, which is not read
+  use_equip_reward_char_chess: (m, ps, carrier) => {
+    const gd = gdOf(m, ps);
+    const base = gd.baseIdOf(carrier.id);
+    const owned = ps.allChess().filter((p) => !gd.isGolden(p.id) && gd.baseIdOf(p.id) === base).length;
+    return owned >= 2 ? base : null;
+  },
+});
+
+/**
+ * Rows 6i, 6j2, 6o: what buying item `itemId` and equipping it would give, per carrier with a free equipment slot (a
+ * full one would lose an item to the replace rule): [{ carrier, id }], the result read as its handler would roll it now.
+ * null when the item gives no operator she can read (no reader for its buff key, or not usable by the seat).
+ */
+export function readItemResults(m, ps, itemId) {
+  const gd = gdOf(m, ps);
+  const rec = gd.item(itemId);
+  const buff = Array.isArray(rec?.buffs) ? rec.buffs[0] : null;
+  const reader = buff ? ITEM_RESULT_READERS[buff.key] : null;
+  if (!reader || !canUseItemPiece(m, ps, itemId)) return null;
+  const out = [];
+  for (const piece of legalCarriersFor(m, ps, rec, false)) {
+    if (!hasFreeEquipSlot(m, ps, piece, rec)) continue;
+    const id = reader(m, ps, piece, buff.bb);
+    if (id && gd.chess(id)) out.push({ carrier: piece, id });
+  }
+  return out;
+}
+
 function copyCountsMap(gd, ps) {
   const out = new Map();
   for (const p of ps.allChess()) {
@@ -609,7 +649,7 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
     }
 
     if (!target) continue;
-    if (tryAction(() => ps.equip(item.uid, target.uid)) && takeOffers && ps.offers?.length) {
+    if (prtsEquip(m, ps, item, target) && takeOffers && ps.offers?.length) {
       takeOffers(m, ps);
     }
   }
@@ -618,9 +658,11 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
 /**
  * Find the single best priority shop item to buy right now (Damazti Isomorph, bridge bond item,
  * Doctor's Projection, T4+ Mimicry, stack/coin consumables, or boss combat gear).
+ * `hold(idx)`, when given: the funds that must stay after buying slot `idx` (row 6o, the spending plan's funds,
+ * botPrtsEconomy.js prtsPlanHold); an item that would go below it is not a candidate.
  * Returns { slotIdx, priority } or null.
  */
-export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {}) {
+export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold = null } = {}) {
   if (!ps || freeSlot(ps.hand) < 0) return null;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -647,7 +689,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
     const rec = gd.item(slot.id);
     if (!rec) return;
     const price = ps.priceOf(slot);
-    if (price > ps.funds) return;
+    if (price > ps.funds || (hold && ps.funds - price < hold(idx))) return;
 
     const effKey = itemEffectKey(rec);
     let priority = 0;
@@ -738,8 +780,8 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
   return bestSlot >= 0 ? { slotIdx: bestSlot, priority: bestPriority } : null;
 }
 
-export function buyBestPrtsShopItem(m, ps, { takeOffers = null, allowLooseCombatGear = false } = {}) {
-  const best = findBestPrtsShopItem(m, ps, { allowLooseCombatGear });
+export function buyBestPrtsShopItem(m, ps, { takeOffers = null, allowLooseCombatGear = false, hold = null } = {}) {
+  const best = findBestPrtsShopItem(m, ps, { allowLooseCombatGear, hold });
   if (!best) return false;
   if (!tryAction(() => ps.buy(best.slotIdx))) return false;
   useImmediateConsumables(m, ps, { takeOffers });
@@ -756,8 +798,9 @@ export function buyBestPrtsShopItem(m, ps, { takeOffers = null, allowLooseCombat
  *   active-morph/Damazti/Yan emblems only.
  * - After it (`spareOnly: true`): also allows speculative Focus emblems, Golden merges, and T3+ combat gear
  *   using leftover funds so stack-cycle rolling and L6 timing never get starved.
+ * `hold(idx)`, when given: the funds that must stay after buying slot `idx` (row 6o, botPrtsEconomy.js prtsPlanHold).
  */
-export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOnly = false } = {}) {
+export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOnly = false, hold = null } = {}) {
   if (!ps || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -813,7 +856,7 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
     const rec = gd.item(slot.id);
     if (!rec) return;
     const price = ps.priceOf(slot);
-    if (price > ps.funds || ps.funds - price < reserve) return;
+    if (price > ps.funds || ps.funds - price < reserve || (hold && ps.funds - price < hold(idx))) return;
 
     const effKey = itemEffectKey(rec);
     const tier = rec.tier || 1;
@@ -911,7 +954,7 @@ function equipNineYanMuelsyse(m, ps, focus) {
   );
   if (heldMorph && heldBondItem && hasFreeEquipSlot(m, ps, mani, gd.item(heldBondItem.id))) {
     if (tryAction(() => ps.equip(heldBondItem.uid, mani.uid))) {
-      tryAction(() => ps.equip(heldMorph.uid, mani.uid));
+      prtsEquip(m, ps, heldMorph, mani);
     }
   }
 }
@@ -973,7 +1016,7 @@ function equipDamaztiBridges(m, ps) {
       if (her && focusBondItem
         && hasFreeEquipSlot(m, ps, her, gd.item(focusBondItem.id))
         && tryAction(() => ps.equip(focusBondItem.uid, her.uid))) {
-        tryAction(() => ps.equip(morph.uid, her.uid));
+        prtsEquip(m, ps, morph, her);
         continue;
       }
     }
@@ -1036,8 +1079,8 @@ function equipDamaztiBridges(m, ps) {
 
     if (bestExisting && (!bestPair || bestExistingScore >= bestPairScore)) {
       const ok = bestExistingReplace
-        ? tryAction(() => ps.equip(morph.uid, bestExisting.uid, bestExistingReplace.uid))
-        : tryAction(() => ps.equip(morph.uid, bestExisting.uid));
+        ? prtsEquip(m, ps, morph, bestExisting, bestExistingReplace.uid)
+        : prtsEquip(m, ps, morph, bestExisting);
       if (ok) continue;
     }
     if (bestPair && tryAction(() => ps.equip(bestPair.bondItem.uid, bestPair.p.uid))) {
@@ -1069,7 +1112,7 @@ function equipDamaztiBridges(m, ps) {
         tryAction(() => ps.equip(focusEmblem.uid, diyCarry.uid));
       } else if (m.round >= 9 && (diyCarry.items || []).some((it) => gd.item(it.id)?.canGiveBond)) {
         const weak = weakNonBondItem(gd, diyCarry);
-        if (weak) tryAction(() => ps.equip(focusEmblem.uid, diyCarry.uid, weak.uid));
+        if (weak) prtsEquip(m, ps, focusEmblem, diyCarry, weak.uid);
       }
     }
   }
@@ -1120,7 +1163,7 @@ function equipDoctorsProjection(m, ps) {
         return bScore - aScore || a.uid - b.uid;
       });
     if (candidates[0]) {
-      tryAction(() => ps.equip(item.uid, candidates[0].uid));
+      prtsEquip(m, ps, item, candidates[0]);
     }
   }
 }
@@ -1332,7 +1375,7 @@ function equipRemainingPrtsItems(m, ps) {
 
     if (effKey === 'char_chess_transformation_equip') {
       const target = prtsCellTarget(m, ps, { isProtected: planProtected });
-      if (target) tryAction(() => ps.equip(item.uid, target.uid));
+      if (target) prtsEquip(m, ps, item, target);
       continue;
     }
 
@@ -1350,7 +1393,7 @@ function equipRemainingPrtsItems(m, ps) {
 
     if (rec.giveBondId && !rec.canGiveBond) {
       const bondCarrier = pickBondEmblemCarrier(m, ps, rec, focus, second);
-      if (bondCarrier && tryAction(() => ps.equip(item.uid, bondCarrier.uid))) continue;
+      if (bondCarrier && prtsEquip(m, ps, item, bondCarrier)) continue;
     }
 
     let best = null;
@@ -1669,8 +1712,10 @@ function sustainQuality(gd, rec, isGolden, isInfection) {
  * Unified co-op sustain buyer: drafts needed sustain slots when no teammate supplies Touch,
  * swaps off-faction placeholders for in-faction/engine healers, upgrades weak Tier-1 sustain,
  * and buys 2nd/3rd copies to promote held sustain operators into Elites.
+ * `hold(idx)`, when given: the funds that must stay after buying slot `idx` (row 6o, the spending plan's funds,
+ * botPrtsEconomy.js prtsPlanHold); the urgent floor below the band reserve never goes below it.
  */
-export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
+export function buyNeededCoopHealer(m, ps, { reserve = 0, hold = null } = {}) {
   const gd = gdOf(m, ps);
   const { wantCount, isInfection } = sustainNeedOf(m, ps);
   if (!wantCount) return false;
@@ -1716,7 +1761,7 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0 } = {}) {
     const merges = !!ps.completesChessMerge?.(sl.id);
     if (!handFree && !merges) continue;
     const price = ps.priceOf ? ps.priceOf(sl) : (sl.basePrice || gd.chessPrice(sl.id) || 0);
-    if (ps.funds - price < spendFloor) continue;
+    if (ps.funds - price < spendFloor || (hold && ps.funds - price < hold(i))) continue;
 
     const copies = baseCopies.get(base) || 0;
     const ownsGolden = goldenBases.has(base);

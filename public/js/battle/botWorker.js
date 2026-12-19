@@ -33,6 +33,8 @@
 //   postMessage → { t: 'candidates', id, playerId, cap, items: [{ index, spec }] } | { t: 'candidates-cancel', id }
 //   onmessage ← { t: 'candidate-result', id, index, outcome?, failed? }
 //   as a pool Worker: onmessage ← { t: 'candidate', id, spec, cap, playerId } → postMessage { t: 'candidate-done', id, outcome }
+//   A PRTS seat's buy probes use the same `candidates` frames before its plan batch (indices from 1000, botRunner.js
+//   planWithProbes); its final batch's `rehearsal` then carries `probes: { asked, completed, passes, ms, changed }`.
 //
 // A running job stops at its next slice when cancelled. `budgetMs` bounds the rehearsal; past it the best layout so far stands.
 
@@ -202,28 +204,42 @@ const rehearsing = new Map();
 async function runTask(job) {
   const env = world.envFor(job.world.match.modeId);
   // (fork) the page has a simulation pool: a PRTS seat's wave-round rehearsal goes to it (botRehearsalPool.js)
-  const run = mods.createBotRun(job.world, job.pool ? { ...env, candidatePool: pagePool(job.id) } : env);
+  const runEnv = job.pool ? { ...env, candidatePool: pagePool(job.id) } : env;
   const t0 = performance.now();
   if (job.world.pick) { // a band or card pick: one move, nothing to rehearse
+    const run = mods.createBotRun(job.world, runEnv);
     self.postMessage({ t: 'batch', id: job.id, batch: 'final', ms: performance.now() - t0, finished: true, ...run.pick() });
     return;
   }
-  const plan = run.plan();
+  // (fork, docs/host-browser-bots.md B14) with the pool, a PRTS seat's buy probes go to it before the plan batch
+  // (botRunner.js planWithProbes, at most PROBE_STAGE_MS); their time comes out of her rehearsal window below
+  let run;
+  let plan;
+  let probes = null;
+  if (job.pool) {
+    const staged = await mods.planWithProbes(job.world, runEnv, { pool: pagePool(job.id), cancelled: () => job.cancelled });
+    if (!staged || job.cancelled) return;
+    ({ run, plan, probes } = staged);
+  } else {
+    run = mods.createBotRun(job.world, runEnv);
+    plan = run.plan();
+  }
   self.postMessage({ t: 'batch', id: job.id, batch: 'plan', ms: performance.now() - t0, ...plan });
   const ack = await new Promise((resolve) => waitingAck.set(job.id, resolve));
   waitingAck.delete(job.id);
   if (job.cancelled || ack.stale) return;
   const rehearse = async () => {
     const t1 = performance.now();
-    // (fork) the server's window for this seat, counted from its ack (botTasks.js): the ack's own when it names one
-    const budget = Number.isFinite(ack.budgetMs) ? ack.budgetMs : job.budgetMs;
+    // (fork) the server's window for this seat, counted from its ack (botTasks.js): the ack's own when it names one; the
+    // probe stage's time is taken out of it, so probes and rehearsal together stay inside the seat's window
+    const budget = mods.rehearsalWindowMs(Number.isFinite(ack.budgetMs) ? ack.budgetMs : job.budgetMs, probes);
     const deadline = Number.isFinite(budget) ? t1 + budget : Infinity;
     const finished = await slices(job, run.rehearse, deadline, run.idle);
     if (job.cancelled) { dropPool(job.id); return; }
     const final = run.finish();
     const stats = run.rehearsalStats?.();
     self.postMessage({ t: 'batch', id: job.id, batch: 'final', ms: performance.now() - t1, finished, ...final,
-      ...(stats ? { rehearsal: stats } : {}) });
+      ...(stats ? { rehearsal: probes ? { ...stats, probes } : stats } : {}) });
   };
   if (!job.parallel) { await rehearse(); return; }
   // the next task's plan does not wait for this rehearsal: it runs on, and posts its final batch when it is done

@@ -38,6 +38,7 @@ import {
   prtsFillBuySteps,
   prtsMainBuySteps,
   prtsMaybeFreeze,
+  prtsPlanHold,
   prtsPrepPreamble,
   prtsSellBench,
   prtsSpendDown,
@@ -80,6 +81,7 @@ import {
 import { foresightBestHiddenCoreTarget } from './botPrtsForesight.js';
 import { prtsFreeHandSlot, prtsResolveTemp } from './botPrtsPrepEnd.js';
 import { prtsPagerKeeps } from './botPrtsPager.js';
+import { prtsEngineFollowThrough, prtsEngineSync } from './botPrtsRetrigger.js';
 import { prtsBountyKillChance } from './botPrtsOdds.js';
 
 export {
@@ -433,6 +435,10 @@ export const PRTS_ECONOMY = defineTactic({
       const { match: m, player: ps } = ctx;
       return ownHook('prepPreamble', ctx, 'preamble', () => {
         prtsPrepPreamble(m, ps, { stance: ctx.params?.stance ?? 'auto', foresight: ctx.params?.foresight !== false });
+        // row 8d: the re-trigger engine's lock, then its free units (kept as merge progress or sold before the buys)
+        prtsEngineSync(m, ps);
+        const follow = prtsEngineFollowThrough(m, ps, { isProtected: prtsKeeps });
+        prtsState(ps).engineFollow = { round: m.round, kept: follow.kept, sold: follow.sold };
         traceFocus(m, ps);
       });
     },
@@ -459,7 +465,9 @@ export const PRTS_ECONOMY = defineTactic({
     levelUp(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       return ownHook(opts.spare ? 'levelUp:spare' : 'levelUp', ctx, 'level', () => {
-        prtsLevelUp(m, ps, { ...opts, role: roleOf(ctx) });
+        // row 6o: a paid level-up leaves the funds the spending plan holds for its buys (the plan does not model it)
+        const hold = ctx.params?.foresight !== false ? prtsPlanHold(m, ps, { foresight: true, levelUp: true }) : 0;
+        prtsLevelUp(m, ps, { ...opts, role: roleOf(ctx), hold });
       });
     },
     *planSpendSteps(ctx) {

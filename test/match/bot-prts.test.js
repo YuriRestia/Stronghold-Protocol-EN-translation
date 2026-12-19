@@ -35,6 +35,7 @@ import {
   hasTeamMedic,
   isSelfSustainRec,
   isTeamSustainRec,
+  ownedBandSummary,
   pickPrtsBand,
   prtsDiyPicksForSeat,
   prtsDiyT5PicksForSeat,
@@ -85,6 +86,7 @@ import {
   scoreCycleShopSlot,
   shouldRunNaturalInfinite,
 } from '../../server/match/botPrtsEngine.js';
+import { traitBuyValues } from '../../server/match/botPrtsTraits.js';
 import { FIELD, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { pieceBonds } from '../../server/match/bondsMeta.js';
 import {
@@ -292,8 +294,8 @@ test('prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies 
       if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
     }
     const [p0, p1, p2, p3] = h.m.order;
-    // (playbook row 7b) picks go by role fit: the two hyper slots first (Suzuran, Jessica), then anchor strategies;
-    // no forced Touch in a multi-bot lobby
+    // (playbook row 7b) picks go by role fit: the two hyper slots first (Suzuran, Jessica), then the team's first
+    // anchor pick takes Touch (the owner's call, 2026-12-19), then the best anchor strategy
     const b0 = pickPrtsBand(h.m, p0);
     assert.equal(b0, 'band_lisa');
     p0.bandId = b0;
@@ -305,14 +307,14 @@ test('prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies 
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.equal(b2, 'band_sciurus');
+    assert.equal(b2, 'band_amedic');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
     const b3Alive = pickPrtsBand(h.m, p3);
-    assert.equal(b3Alive, 'band_damaztic');
+    assert.equal(b3Alive, 'band_sciurus');
     p3.bandId = b3Alive;
-    assert.equal(hasTeamMedic(h.m), false);
+    assert.equal(hasTeamMedic(h.m), true);
 
     // Lone bot + 3 fragile low-LP humans (avg start LP <= 24) holding hyper strategies anchors and steps into Touch;
     // lone bot + 3 high-LP/sturdy humans skips Touch for the best anchor strategy.
@@ -830,22 +832,18 @@ test('prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fall
     const leftTile = tiles[tiles.length - 1];
     assert.notEqual(rightTile.k, leftTile.k);
 
-    const lowOp = give(h.m, p3, lowGainRanged, 'board', rightTile.pos);
-    const highId = gainRangedIds.find((id) => id !== lowGainRanged && (h.m.gd.chess(id)?.garrisonIds || [])
+    // row 8d: the trait reader values a trigger target (botPrtsTraits.js obtainTriggerFunds): stacks on alliances that
+    // are off are worth 0, Provence's free refresh one refresh price. The stacking operator stands on the trigger tile,
+    // Provence on the left; the post-rehearsal step swaps the one the reader values more onto the trigger tile.
+    const stackId = gainRangedIds.find((id) => id !== lowGainRanged && (h.m.gd.chess(id)?.garrisonIds || [])
       .some((gid) => h.m.gd.garrison(gid)?.effectKey === 'SERVER_ADD_BOND_CHESS_ALL'))
       || gainRangedIds.find((id) => id !== lowGainRanged)
       || highGainRanged;
-    const highOp = give(h.m, p3, highId, 'board', leftTile.pos);
-    assert.ok(lowOp && highOp);
-
-    // Ensure highOp strictly outscores lowOp by activating its core bond if needed.
-    const highBond = (h.m.gd.chess(highId)?.bonds || []).find((b) => h.m.gd.bond(b)?.isCore);
-    if (highBond) {
-      p3.bondCountBonus[highBond] = (p3.bondCountBonus[highBond] || 0) + 4;
-      p3.recompute();
-    }
+    const stackOp = give(h.m, p3, stackId, 'board', rightTile.pos);
+    const refreshOp = give(h.m, p3, lowGainRanged, 'board', leftTile.pos);
+    assert.ok(stackOp && refreshOp);
     prtsFinishLayout(h.m, p3);
-    assert.equal(p3.board.get(rightTile.k)?.uid, highOp.uid, 'band_lisa optimizer must swap higher SERVER_GAIN unit onto trigger tile');
+    assert.equal(p3.board.get(rightTile.k)?.uid, refreshOp.uid, 'the engine step must swap the better trigger target onto the trigger tile');
     assert.equal(optimizeLisaGainTrigger(h.m, p3), false, 'second pass should be a no-op once already optimal');
 
     // Verify naturalInfiniteSteps sells back cycle leftovers when investShip is already active.
@@ -1657,8 +1655,12 @@ test('Stage 10A/10B designated hyper engine bridge builder + zero-bias protectio
       p1.shop.slots.fill(null);
       p1.shop.slots[0] = { id: 'chess_char_1_16_a', kind: 'chess', basePrice: 1, frozen: false, sold: false };
       assert.ok(p1.priceOf(p1.shop.slots[0]) === 0, 'visiShip >= 150 discounts T1 shop slots to 0g');
-      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, true) >= 960,
-        '0g T1 arbitrage must score >= 960 even in profitOnly mode');
+      // rows 6h2, 6h3 (committed in "PRTS: probe buys in rehearsal, read waves per lane, value traits"): a cycle scores
+      // 640 + 60 per fund of what the trait reader says it pays, once that is above its price; a 0g copy pays its sale
+      const tv0 = traitBuyValues(h.m, p1, { gd: h.m.gd, owned: ownedBandSummary(h.m, p1) }, 'chess_char_1_16_a', 0);
+      assert.ok(tv0.buySell > 0, 'precondition: a 0g copy pays more than its price');
+      assert.equal(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, true), 640 + Math.min(610, tv0.buySell * 60),
+        '0g T1 arbitrage scores what it pays, even in profitOnly mode (its sale comes back with profit)');
       const fundsBefore = p1.funds;
       // Tin Man (chess_char_1_16_a) is an Investor member: while Investor is inactive the hyper seat keeps its
       // first copy, so the seat already owns one and the cycled 0g copy is a spare duplicate
@@ -2666,11 +2668,20 @@ test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in nat
       ['chess_char_4_18_a', 3],
       ['chess_char_3_03_a', 3],
     ];
+    // rows 6h2, 6h3 (committed with the trait reader): a cycler scores only when what obtaining and selling it pays on
+    // this board is above its price; break-even is refused (Greyy at 2 even under Investor, which repeats obtain traits
+    // only, effectsMeta.js investRepeat)
+    let paying = 0;
     for (const [id, price] of cyclers) {
       const slot = { id, kind: 'chess', basePrice: price, frozen: false, sold: false };
       const sc = scoreCycleShopSlot(h.m, p0, h.m.gd, slot, 2, 0, false);
-      assert.ok(sc > 0, `${id} at real price ${price} must score > 0 under investShip(3) (got ${sc})`);
+      const tv = traitBuyValues(h.m, p0, { gd: h.m.gd, owned: ownedBandSummary(h.m, p0) }, id, p0.priceOf(slot));
+      assert.equal(sc > 0, tv.buySell > 1e-9, `${id} at real price ${price}: scores (${sc}) exactly when it pays (${tv.buySell})`);
+      if (sc > 0) paying++;
     }
+    const greyy = { id: 'chess_char_1_14_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    assert.equal(scoreCycleShopSlot(h.m, p0, h.m.gd, greyy, 2, 0, false), -1, 'Greyy at 2 breaks even: not cycled');
+    assert.ok(paying >= 1, 'at least one real-priced cycler pays on this board');
 
     p0.funds = 10;
     p0.pendingFunds = 0;
@@ -2679,14 +2690,21 @@ test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in nat
     p0.shop.slots[0] = { id: 'chess_char_3_03_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
     p0.shop.slots[1] = { id: 'chess_char_4_18_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
     p0.shop.slots[2] = { id: 'chess_char_1_07_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
+    // which of these pay under the trait reader, and which of those pay funds (next prep or on sale) rather than refreshes
+    const payers = p0.shop.slots.filter(Boolean).map((s) => ({
+      id: s.id, tv: traitBuyValues(h.m, p0, { gd: h.m.gd, owned: ownedBandSummary(h.m, p0) }, s.id, p0.priceOf(s)),
+    })).filter((x) => x.tv.buySell > 1e-9);
+    const fundsPayer = payers.some((x) => x.tv.rewards.some((r) => r.kind === 'funds' && r.on !== 'hold' && r.on !== 'sale'));
     const refsStart = p0.stats.refreshes;
     runGen(naturalInfiniteSteps(h.m, p0, {
       maxActions: 6,
       reserve: 0,
       checkPaidRoll: () => false,
     }));
-    assert.ok(p0.shop.freeRefreshes + (p0.stats.refreshes - refsStart) >= 2 && (p0.pendingFunds || 0) >= 2,
-      `real-price cyclers must generate free refreshes and pendingFunds (free=${p0.shop.freeRefreshes}, usedRefs=${p0.stats.refreshes - refsStart}, pending=${p0.pendingFunds}, funds=${p0.funds})`);
+    const state = `free=${p0.shop.freeRefreshes}, usedRefs=${p0.stats.refreshes - refsStart}, pending=${p0.pendingFunds}, funds=${p0.funds}`;
+    assert.ok(payers.length >= 1, 'precondition: a cycler in this shop pays');
+    assert.ok(p0.shop.freeRefreshes + (p0.stats.refreshes - refsStart) >= 2, `real-price cyclers generate free refreshes (${state})`);
+    if (fundsPayer) assert.ok((p0.pendingFunds || 0) >= 2, `a funds-paying cycler generates pendingFunds (${state})`);
     for (const uid of keptUids) {
       assert.ok(p0.find(uid), `naturalInfiniteSteps must keep initial engine unit uid=${uid}`);
     }
@@ -4296,11 +4314,19 @@ test('PRTS custom tier 6 operator: the routines that buy to sell again never tak
       assert.ok(gainCountLayers(h.m, p0) >= 4, 'precondition: the Yan engines gain layers per operator obtained');
     };
 
-    // the buy loop's cycle (findCycleCandidate): a layer cycle at the custom operator's own price
+    // the buy loop's cycle (findCycleCandidate): a layer cycle at a price where it pays. Since the trait reader (rows
+    // 6h2, 6h3) a cycle needs what obtaining and selling pays on the board above its price, so the price is the
+    // highest at which the plain operator still pays, at most the custom operator's own
     seat(8);
-    setShopAt(p0, price, CUSTOM_T6);
+    const ctx8 = buildContext(h.m, p0);
+    let cyclePrice = 0;
+    for (let p = price; p >= 0 && !cyclePrice; p--) {
+      if (traitBuyValues(h.m, p0, ctx8, plain, p).buySell > 1e-9) cyclePrice = p;
+    }
+    assert.ok(cyclePrice > 0, 'precondition: a paid price at which the plain layer cycle pays');
+    setShopAt(p0, cyclePrice, CUSTOM_T6);
     assert.equal(findCycleCandidate(h.m, p0, buildContext(h.m, p0)), -1, 'no cycle buys the custom operator');
-    setShopAt(p0, price, plain);
+    setShopAt(p0, cyclePrice, plain);
     assert.equal(findCycleCandidate(h.m, p0, buildContext(h.m, p0)), 0, 'a plain operator at that price still cycles');
 
     // the natural cycle's score (naturalInfiniteSteps, isHotInfinitePaidRoll, the foresight's cycle hits): a free slot;

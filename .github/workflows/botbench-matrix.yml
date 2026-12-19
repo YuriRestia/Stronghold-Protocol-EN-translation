@@ -40,6 +40,11 @@ on:
         required: false
         default: ''
         type: string
+      prts_hypers:
+        description: 'Optional PRTS tuning: hyper seats per team, 1 or 2 (botbench --prts-hypers; empty = the default 2)'
+        required: false
+        default: ''
+        type: string
       band:
         description: 'Optional botbench --band override (e.g. 0:band_justin,1:band_mlyss,2:band_sciurus,3:band_amiya)'
         required: false
@@ -72,7 +77,7 @@ on:
 # One sweep per branch AND sweep spec: a rerun of the same bots / seeds / bands on a branch replaces the older run
 # (it is stale), while sweeps with a different spec run side by side. Free runners still cap concurrent jobs.
 concurrency:
-  group: botbench-matrix-${{ github.ref }}-${{ inputs.bots }}-${{ inputs.suite_pack }}-${{ inputs.seed_suite }}-${{ inputs.seed_start }}-${{ inputs.band }}
+  group: botbench-matrix-${{ github.ref }}-${{ inputs.bots }}-${{ inputs.suite_pack }}-${{ inputs.seed_suite }}-${{ inputs.seed_start }}-${{ inputs.band }}-${{ inputs.prts_hypers }}
   cancel-in-progress: true
 
 permissions:
@@ -104,6 +109,7 @@ jobs:
           TRACE: ${{ inputs.trace && 'true' || '' }}
           REHEARSAL: ${{ inputs.rehearsal || '6' }}
           MAX_ROUND: ${{ inputs.max_round || '' }}
+          PRTS_HYPERS: ${{ inputs.prts_hypers || '' }}
           BAND: ${{ inputs.band || '' }}
         run: |
           node --input-type=module -e '
@@ -134,6 +140,8 @@ jobs:
             const maxRaw = String(process.env.MAX_ROUND || "").trim();
             if (maxRaw && !/^([1-9]|1[0-5])$/.test(maxRaw)) throw new Error("Invalid max_round (1-15 or empty)");
             const maxRound = maxRaw;
+            const prtsHypers = String(process.env.PRTS_HYPERS || "").trim();
+            if (prtsHypers && !/^[12]$/.test(prtsHypers)) throw new Error("Invalid prts_hypers (1, 2 or empty)");
             const suitesSpec = suitePack
               ? resolveSuitePack(suitePack)
               : [{ id: "default", seedSuite, band, shardScale: 1 }];
@@ -161,6 +169,7 @@ jobs:
                       config: cfg,
                       rehearsal,
                       max_round: maxRound,
+                      prts_hypers: prtsHypers,
                       band: entry.band || "",
                       band_by_seed: bandBySeedArg(entry, chunk),
                       seat_streams: seatStreams ? "true" : "",
@@ -179,6 +188,7 @@ jobs:
                       config: cfg,
                       rehearsal,
                       max_round: maxRound,
+                      prts_hypers: prtsHypers,
                       band: entry.band || "",
                       seat_streams: seatStreams ? "true" : "",
                       trace: trace ? "true" : "",
@@ -223,6 +233,7 @@ jobs:
           SEED_LIST: ${{ matrix.seed_list }}
           REHEARSAL: ${{ matrix.rehearsal }}
           MAX_ROUND: ${{ matrix.max_round }}
+          PRTS_HYPERS: ${{ matrix.prts_hypers }}
           BAND: ${{ matrix.band }}
           BAND_BY_SEED: ${{ matrix.band_by_seed }}
           SEAT_STREAMS: ${{ matrix.seat_streams }}
@@ -233,6 +244,9 @@ jobs:
           extra=()
           if [[ -n "${MAX_ROUND:-}" ]]; then
             extra+=(--max-round "$MAX_ROUND")
+          fi
+          if [[ -n "${PRTS_HYPERS:-}" ]]; then
+            extra+=(--prts-hypers "$PRTS_HYPERS")
           fi
           if [[ "${SEAT_STREAMS:-}" == "true" || "${SEAT_STREAMS:-}" == "1" ]]; then
             extra+=(--seat-streams)

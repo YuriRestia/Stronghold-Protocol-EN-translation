@@ -1,18 +1,36 @@
 // PRTS buying rules from the owner's review of the recorded seed-42 match (crew-docs/PRTS-playbook.md rows 6b, 6d, 6h,
-// 6h2, 6o, 6p): no refresh she cannot use, the alliance coin with the last fund, foresight before spending, no
-// buy-and-sell without a payoff, and a stack source valued by the alliance it feeds.
+// 6h2, 6i, 6j2, 6o, 6p): no refresh she cannot use, the alliance coin with the last fund, foresight before spending, no
+// buy-and-sell without a payoff, a stack source valued by the alliance it feeds, needs and readable items inside the
+// spending plan, and no path that spends what the plan holds.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   buildContext,
   findCycleCandidate,
+  hitsFlyRec,
+  isBlockerRec,
   prtsBuyLoopSteps,
   prtsBuyScore,
+  prtsCurrentPlan,
+  prtsFillBuySteps,
+  prtsMainBuySteps,
+  prtsNeedTerms,
+  prtsPlanHold,
+  prtsPlanHoldFn,
   prtsSpendDown,
   prtsSpendPlan,
 } from '../../server/match/botPrtsEconomy.js';
-import { useImmediateConsumables } from '../../server/match/botPrtsItems.js';
+import {
+  buyNeededCoopHealer,
+  findBestPrtsShopItem,
+  readItemResults,
+  sustainNeedOf,
+  useImmediateConsumables,
+} from '../../server/match/botPrtsItems.js';
+import { isTeamSustainRec, prtsLevelUp } from '../../server/match/botPrtsMacro.js';
+import { levelTargetsOf } from '../../server/match/botPrtsRoles.js';
+import { engineTarget } from '../../server/match/botPrtsTraits.js';
 import { DATA, give, legalTileFor, makeMatch } from './harness.js';
 
 // operators by id (appellations from data/i18n/en.json)
@@ -21,7 +39,10 @@ const GREYY = 'chess_char_1_14_a'; // Agile
 const ARCHETTO = 'chess_char_3_21_a'; // Laterano, Agile; garrison_150_a: +3 stacks each prep
 const SWIRE_WIT = 'chess_char_3_04_a'; // Swire the Elegant Wit: Yan, Investor
 const PROVENCE = 'chess_char_1_07_a'; // Siracusa; garrison_113_a: a free refresh on gain
+const PAPYRUS = 'chess_char_2_06_a'; // Sargon, chain healer: a team sustain unit
 const COIN = 'chess_item_1_03_e_a'; // the alliance coin: price 1, destroyed on equip for 1 fund
+const COMMUNICATOR = 'chess_item_2_06_e_a'; // Simple Communicator: an operator sharing an alliance with the carrier
+const MORPH = 'chess_item_6_09_e_a'; // Damazti Isomorph (canGiveBond): the item pass's first priority from round 4
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true,
@@ -200,5 +221,302 @@ test('PRTS buying: a stack source for an active alliance with no source outscore
     assert.ok(owned.includes(ARCHETTO) && !owned.includes(SWIRE_WIT), `she buys Archetto: ${owned.join(' ')}`);
   } finally {
     h.m.dispose();
+  }
+});
+
+/**
+ * The row 6o board (Grain Buds and Greyy fielded, round 6, shop level 3) on a team without Touch, so the co-op sustain
+ * need applies: this shop shows Papyrus (a sustain unit), the next refresh Archetto and the plain cards worth least
+ * on this board (no need, no Agile).
+ */
+function needSeat(seed, funds) {
+  const s = seat(seed, { round: 6, level: 3, funds });
+  const { h, gd, p0, slot, setShop, field, plainTier } = s;
+  for (const q of h.m.order) if (q.bandId === 'band_amedic') q.bandId = 'band_justin';
+  field([GRAIN_BUDS, GREYY]);
+  setShop([PAPYRUS]);
+  const { chess, item } = gd.shopSlots(3);
+  const ctx = buildContext(h.m, p0);
+  const worth = (id) => prtsBuyScore(h.m, p0, id, ctx);
+  // no need either: not a sustain unit, not a blocker, not anti-air while the wave flies (prtsBuyScore's need terms)
+  const junk = [...plainTier(1), ...plainTier(2)].filter((id) => !(gd.chess(id).bonds || []).includes('skillfulShip')
+    && !isTeamSustainRec(gd.chess(id)) && !isBlockerRec(gd.chess(id)) && !(ctx.fly > 0 && hitsFlyRec(gd.chess(id))))
+    .sort((a, b) => worth(a) - worth(b) || (a < b ? -1 : 1));
+  const next = [ARCHETTO, ...junk.slice(0, chess - 1)];
+  assert.equal(next.length, chess, 'a full next shop (a test queue fills every slot)');
+  const shops = [{ step: 1, slots: [...next.map((id) => slot('chess', id)), ...Array.from({ length: item }, () => null)] }];
+  const queueNext = () => {
+    h.m.test = true;
+    p0._testShopNext = [...next.map((id) => ({ kind: 'chess', id })),
+      ...Array.from({ length: item }, () => ({ kind: 'item', id: COIN }))];
+  };
+  return { ...s, shops, queueNext };
+}
+
+test('PRTS buying: a healer need and Archetto one refresh away: both when funds allow, by value when not (row 6o)', () => {
+  const price = (gd, id) => gd.chessPrice(id);
+  // funds for Papyrus now, the refresh and Archetto
+  {
+    const { h, gd, p0, shops, queueNext } = needSeat(20006, 0);
+    try {
+      p0.funds = price(gd, PAPYRUS) + gd.refreshPrice + price(gd, ARCHETTO);
+      assert.ok(sustainNeedOf(h.m, p0).wantCount >= 1, 'the field without Touch wants a sustain unit');
+      const ctx = buildContext(h.m, p0);
+      assert.ok(isTeamSustainRec(gd.chess(PAPYRUS)), 'Papyrus fills the need');
+      // the need is counted once: the plan's term adds what prtsBuyScore's first-healer term does not already give
+      assert.ok(prtsNeedTerms(h.m, p0, ctx)(PAPYRUS) >= 0 && prtsNeedTerms(h.m, p0, ctx)(ARCHETTO) === 0);
+      const plan = prtsSpendPlan(h.m, p0, ctx, { shops });
+      assert.deepEqual(plan.buys, [0], `Papyrus now: ${JSON.stringify(plan)}`);
+      assert.equal(plan.horizon, 1, 'then the refresh to Archetto');
+      assert.equal(plan.held, p0.funds, 'the plan holds every fund for those buys');
+      queueNext();
+      runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 24, infinite: false }));
+      const owned = p0.allChess().map((q) => gd.baseIdOf(q.id));
+      assert.ok(owned.includes(PAPYRUS) && owned.includes(ARCHETTO), `both: ${owned.join(' ')}`);
+    } finally {
+      h.m.dispose();
+    }
+  }
+  // funds for the refresh and Archetto only: Archetto (a stack source of an active Agile, row 6p) is worth more
+  {
+    const { h, gd, p0, shops, queueNext } = needSeat(20006, 0);
+    try {
+      p0.funds = gd.refreshPrice + price(gd, ARCHETTO);
+      const ctx = buildContext(h.m, p0);
+      const plan = prtsSpendPlan(h.m, p0, ctx, { shops });
+      const papyrus = plan.options.find((o) => o.base === PAPYRUS);
+      assert.ok(papyrus, 'Papyrus is weighed in the plan');
+      assert.deepEqual(plan.buys, [], `nothing now: ${JSON.stringify(plan)}`);
+      assert.equal(plan.horizon, 1);
+      assert.ok(plan.total > papyrus.v, `Archetto's line ${plan.total} over Papyrus ${papyrus.v}`);
+      // the healer buyer, asked first, leaves the funds the plan holds
+      const hold = prtsPlanHoldFn(h.m, p0, { foresight: true });
+      assert.equal(hold(), p0.funds);
+      assert.equal(buyNeededCoopHealer(h.m, p0, { reserve: 0, hold }), false, 'no healer from the planned funds');
+      queueNext();
+      runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 24, infinite: false }));
+      const owned = p0.allChess().map((q) => gd.baseIdOf(q.id));
+      assert.ok(owned.includes(ARCHETTO), `Archetto: ${owned.join(' ')}`);
+      assert.ok(!owned.includes(PAPYRUS), 'not Papyrus');
+    } finally {
+      h.m.dispose();
+    }
+  }
+});
+
+test('PRTS buying: the Communicator on a carrier and the card it reads are one plan; the cheaper line wins (rows 6i, 6j2)', () => {
+  const { h, gd, p0, slot } = seat(20007, { round: 5, level: 3, funds: 0 });
+  try {
+    // one carrier at a time, so the item's read result is that carrier's; the first whose result costs more than the
+    // item (data/chess.json price) makes the two lines differ by price only
+    const commPrice = gd.itemPrice(COMMUNICATOR);
+    const carriers = Object.keys(DATA.chess).filter((id) => gd.tierOf(id) <= 2 && !gd.isGolden(id)
+      && !gd.chess(id)?.diyFor && (gd.chess(id)?.bonds || []).length === 1);
+    let read = null;
+    for (const id of carriers) {
+      give(h.m, p0, id, 'board', legalTileFor(h.m, p0, id));
+      p0.recompute();
+      const lines = readItemResults(h.m, p0, COMMUNICATOR) || [];
+      if (lines.length === 1 && gd.chessPrice(lines[0].id) > commPrice
+        && gd.baseIdOf(lines[0].id) !== gd.baseIdOf(id) && gd.tierOf(lines[0].id) <= 3) {
+        read = lines[0];
+        break;
+      }
+      for (const q of p0.allChess()) p0.sell(q.uid);
+    }
+    assert.ok(read, 'a carrier whose read result costs more than the Communicator');
+    const unitPrice = gd.chessPrice(read.id);
+    const { chess, item } = gd.shopSlots(3);
+    p0.shop.slots = [
+      ...Array.from({ length: chess }, (_, i) => (i === 0 ? slot('chess', read.id) : null)),
+      ...Array.from({ length: item }, () => slot('item', COMMUNICATOR)),
+    ];
+    const itemIdx = chess;
+    // funds for one of the two lines
+    p0.funds = unitPrice;
+    const ctx = buildContext(h.m, p0);
+    const plan = prtsSpendPlan(h.m, p0, ctx, { shops: [] });
+    const card = plan.options.find((o) => o.idx === 0);
+    const line = plan.options.find((o) => o.idx === itemIdx);
+    assert.ok(card && line, `both lines in one plan: ${JSON.stringify(plan.options)}`);
+    assert.equal(line.reads, read.id, 'the item line reads the operator the card shows');
+    assert.equal(line.carrier, read.carrier.uid);
+    assert.ok(Math.abs((line.v + commPrice) - (card.v + unitPrice)) < 1e-9, 'equal value before price');
+    assert.deepEqual(plan.buys, [itemIdx], 'the cheaper line');
+
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0, infinite: false }));
+    assert.ok(p0.allChess().some((q) => q.id === read.id), `the read operator ${read.id} is gained`);
+    assert.ok(!p0.shop.slots[0].sold, 'the card stays in the shop');
+    assert.ok(![...p0.hand, ...p0.temp].some((q) => q?.id === COMMUNICATOR), 'the Communicator was used');
+    // the item's price was paid, not the card's (an obtain trait of the result may pay funds back)
+    assert.ok(p0.funds >= unitPrice - commPrice, `funds ${p0.funds}`);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS buying: no path spends what the spending plan holds (row 6o guard)', () => {
+  const { h, gd, p0, shops, queueNext, slot } = needSeat(20006, 0);
+  try {
+    p0.funds = gd.refreshPrice + gd.chessPrice(ARCHETTO);
+    const { chess, item } = gd.shopSlots(3);
+    // the item pass: the morph item is its first priority; the plan values it itself (the snipe list), so its own buy
+    // is the plan's, while a hold of every fund stops the item pass
+    p0.shop.slots = [...Array.from({ length: chess }, () => null), ...Array.from({ length: item }, () => slot('item', MORPH))];
+    assert.ok(findBestPrtsShopItem(h.m, p0), 'the morph item is a priority item');
+    assert.equal(findBestPrtsShopItem(h.m, p0, { hold: () => p0.funds }), null);
+
+    // this shop: Papyrus (the healer buyer) and Greyy at 1 (the buy-and-sell cycle, row 6h3); the plan holds every fund
+    // for the refresh to Archetto
+    p0.shop.slots = [
+      slot('chess', PAPYRUS), { ...slot('chess', GREYY), basePrice: 1 },
+      ...Array.from({ length: chess - 2 }, () => null),
+      ...Array.from({ length: item }, () => null),
+    ];
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops });
+    assert.ok(plan.held === p0.funds && plan.horizon === 1, `the plan holds funds for Archetto: ${JSON.stringify(plan)}`);
+    const hold = (idx = -1) => prtsPlanHold(h.m, p0, { idx, plan });
+    const ctx = buildContext(h.m, p0);
+    // each path has a candidate without the hold and none with it
+    assert.ok(findCycleCandidate(h.m, p0, ctx) >= 0, 'Greyy is a cycle candidate');
+    assert.equal(findCycleCandidate(h.m, p0, ctx, { hold }), -1);
+    const funds = p0.funds;
+    assert.equal(buyNeededCoopHealer(h.m, p0, { reserve: 0, hold }), false);
+    assert.equal(p0.funds, funds);
+
+    // the whole prep: every purchase leaves the funds the plan of that moment holds, every paid level-up too, and no
+    // refresh throws away a buy the plan chose (the plan's own buys hold back only the rest)
+    const breaches = [];
+    const buy = p0.buy.bind(p0);
+    p0.buy = (idx) => {
+      const s = p0.shop.slots[idx];
+      const need = prtsPlanHold(h.m, p0, { idx, foresight: true });
+      if (s && !s.sold && p0.funds - p0.priceOf(s) < need) {
+        breaches.push(`buy ${s.id} at ${p0.funds} holding ${need} ${new Error().stack.split('\n').slice(2, 6).join(' | ')}`);
+      }
+      return buy(idx);
+    };
+    const refresh = p0.refresh.bind(p0);
+    p0.refresh = () => {
+      const p = prtsCurrentPlan(h.m, p0, { foresight: true });
+      if (p?.buys.length) breaches.push(`refresh past planned buys ${p.buys}`);
+      return refresh();
+    };
+    const levelUp = p0.levelUp.bind(p0);
+    p0.levelUp = () => {
+      const need = prtsPlanHold(h.m, p0, { foresight: true, levelUp: true });
+      const price = Math.max(0, p0.shop.upgradePrice);
+      if (price > 0 && p0.funds - price < need) breaches.push(`level-up at ${p0.funds} holding ${need}`);
+      return levelUp();
+    };
+    queueNext();
+    runGen(prtsFillBuySteps(h.m, p0, { reserve: 0, foresight: true }));
+    prtsLevelUp(h.m, p0, { role: 'anchor', hold: prtsPlanHold(h.m, p0, { foresight: true, levelUp: true }) });
+    runGen(prtsMainBuySteps(h.m, p0, { role: 'anchor', reserve: 0, useForesight: true, maxRefreshes: 24 }));
+    prtsSpendDown(h.m, p0, { foresight: true });
+    assert.deepEqual(breaches, []);
+    const owned = p0.allChess().map((q) => gd.baseIdOf(q.id));
+    assert.ok(owned.includes(ARCHETTO), `the planned buy is made: ${owned.join(' ')}`);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS buying: a level target two levels up is weighed before the buys; never greed in LP danger (rows 6o, 8d)', () => {
+  // Suzuran's strategy (a re-trigger source): her engine target (botPrtsTraits.js engineTarget) sets a level target
+  const setUp = (lp, round) => {
+    const s = seat(81009, { round, level: 3, funds: 0 });
+    const { p0 } = s;
+    p0.bandId = 'band_lisa';
+    p0.lp = lp;
+    // an anchor seat: the hyper Investor seat's level cap is the human curve (botPrtsRoles.js prtsLevelUpAllowed)
+    p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
+    return s;
+  };
+  // the latest early round whose hyper curve stays at or below the level two under the engine target
+  const probe = setUp(25, 5);
+  let level = null;
+  let round = null;
+  try {
+    const t = engineTarget(probe.h.m, probe.p0);
+    assert.ok(t, 'precondition: an engine target on the Suzuran seat');
+    level = t.level - 2;
+    const targets = levelTargetsOf(probe.h.m, probe.p0, 'anchor');
+    for (let r = 2; r <= 6; r++) if (targets[r] <= level) round = r;
+  } finally {
+    probe.h.m.dispose();
+  }
+  assert.ok(level >= 1 && round != null, `precondition: a target two shop levels up (level ${level}, round ${round})`);
+  const run = (lp) => {
+    const { h, gd, p0, setShop, plainTier } = setUp(lp, round);
+    try {
+      p0.shop.level = level;
+      assert.ok(engineTarget(h.m, p0)?.level === level + 2 || lp < 15, 'precondition: the target two levels up');
+      const curve = levelTargetsOf(h.m, p0, 'anchor')[h.m.round];
+      assert.ok(curve <= level, `precondition: the curve (${curve}) alone takes no level-up at ${level}`);
+      // a low-value unit and funds for it or the level-up, not both
+      const unit = plainTier(1)[0];
+      setShop([unit]);
+      p0.shop.upgradePrice = Math.max(1, p0.shop.upgradePrice);
+      p0.funds = p0.shop.upgradePrice + p0.priceOf(p0.shop.slots[0]) - 1;
+      const before = p0.shop.level;
+      runGen(prtsFillBuySteps(h.m, p0, { reserve: 0, foresight: true }));
+      const plan = prtsCurrentPlan(h.m, p0, { foresight: true });
+      const hold = prtsPlanHold(h.m, p0, { foresight: true, levelUp: true });
+      prtsLevelUp(h.m, p0, { role: 'anchor', hold });
+      return {
+        leveled: p0.shop.level > before,
+        bought: p0.allChess().some((q) => gd.baseIdOf(q.id) === gd.baseIdOf(unit)),
+        level: plan?.level ?? null,
+        hold,
+        funds: p0.funds,
+      };
+    } finally {
+      h.m.dispose();
+    }
+  };
+  const safe = run(25);
+  assert.ok(safe.leveled && !safe.bought, `levels toward the target before the low-value unit: ${JSON.stringify(safe)}`);
+  const danger = run(5);
+  assert.ok(!danger.leveled, `no greed level-up in LP danger: ${JSON.stringify(danger)}`);
+});
+
+test('PRTS buying: a paid level-up leaves the funds the plan holds; the curve step is a commitment it sees (row 6o)', () => {
+  // a hold the level-up would break: no level-up
+  {
+    const { h, p0, setShop, field } = seat(20009, { round: 6, level: 1, funds: 0 });
+    try {
+      field([GRAIN_BUDS, GREYY]);
+      setShop([]);
+      p0.shop.upgradePrice = 1;
+      p0.funds = 2;
+      prtsLevelUp(h.m, p0, { role: 'anchor', hold: 2 });
+      assert.equal(p0.shop.level, 1, 'held: no level-up');
+    } finally {
+      h.m.dispose();
+    }
+  }
+  // the prep's order: the fill pass plans with the curve's level-up kept out of its budget, buys Greyy from what the
+  // level-up leaves, and the level-up step (round 6, level 1: below the curve) fits under the plan's hold
+  {
+    const { h, gd, p0, setShop, field } = seat(20009, { round: 6, level: 1, funds: 0 });
+    try {
+      field([GRAIN_BUDS, GREYY]);
+      setShop([GREYY]);
+      p0.shop.upgradePrice = 1;
+      p0.funds = 1 + p0.priceOf(p0.shop.slots[0]);
+      runGen(prtsFillBuySteps(h.m, p0, { reserve: 0, foresight: true }));
+      assert.equal(p0.allChess().filter((q) => gd.baseIdOf(q.id) === GREYY).length, 2, 'Greyy bought in the fill pass');
+      const plan = prtsCurrentPlan(h.m, p0, { foresight: true });
+      assert.ok(plan.level?.kept, `the level-up is the plan's option, kept: ${JSON.stringify(plan.level)}`);
+      // the plan holds the level's fund from every other path, and the level-up itself may spend it
+      assert.ok(prtsPlanHold(h.m, p0, { foresight: true }) > p0.funds - p0.shop.upgradePrice);
+      const hold = prtsPlanHold(h.m, p0, { foresight: true, levelUp: true });
+      assert.ok(hold <= p0.funds - p0.shop.upgradePrice);
+      prtsLevelUp(h.m, p0, { role: 'anchor', hold });
+      assert.equal(p0.shop.level, 2, 'the curve levels within the plan');
+    } finally {
+      h.m.dispose();
+    }
   }
 });

@@ -4,7 +4,7 @@
 //
 // Runs in Node and in a browser Worker: no Node APIs.
 
-import { createBotRun } from './botRunner.js';
+import { createBotRun, planWithProbes, rehearsalWindowMs } from './botRunner.js';
 import { createBotBattleRun, createBotBossRun } from './botBattleRun.js';
 import { builtinBotStrategy } from './botStrategyList.js';
 import { registerDslMeta } from './dslMeta.js';
@@ -16,6 +16,8 @@ import { DataSource } from '../sim/simdata.js';
 // (fork) a pooled rehearsal candidate (botRehearsalPool.js): what a pool Worker runs
 export { CandidateRun, candidateBattle } from './botRehearsalPool.js';
 export { createBotBattleRun, createBotBossRun, createBotRun };
+// (fork, docs/host-browser-bots.md B14) a PRTS seat's plan stage with her buy probes on the page's pool
+export { planWithProbes, rehearsalWindowMs };
 
 /**
  * @param {any} data the game data (the Worker: the page's /data/*.json as it loaded them)
