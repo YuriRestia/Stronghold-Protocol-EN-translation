@@ -72,7 +72,7 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
  * Version of the measurement: raise it whenever a probe, a constant or a derived number changes, so a precomputed table
  * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
  */
-export const PRTS_UNIT_PROFILE_VERSION = 5;
+export const PRTS_UNIT_PROFILE_VERSION = 6;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -594,15 +594,26 @@ function pickFit(allRows, round, rule, prefer) {
     if (!plain) pool = scored.filter((s) => s.e === least);
   }
   const dist = (s) => Math.abs(rule.key(s.x) - t);
-  pool.sort((a, b) => dist(a) - dist(b) || (prefer?.has(b.x.id) ? 1 : 0) - (prefer?.has(a.x.id) ? 1 : 0) || (a.x.id < b.x.id ? -1 : 1));
+  const byFit = (a, b) => dist(a) - dist(b) || (prefer?.has(b.x.id) ? 1 : 0) - (prefer?.has(a.x.id) ? 1 : 0) || (a.x.id < b.x.id ? -1 : 1);
+  const wide = [...pool].sort(byFit);
+  // a reference a board could own by the band's round (the same `fielded` rule as typical): a tier-6 unit's elite form
+  // is no round-3 reference however well its output fits. None ownable: the forms nearest to ownable (lowest tier, the
+  // elite form counted ELITE_TIER_MARGIN tiers higher), `unowned`.
+  const owned = pool.filter((s) => fielded(s.x));
+  const reach = (s) => num(s.x.tier) + (s.x.elite ? ELITE_TIER_MARGIN : 0);
+  const nearest = pool.reduce((n, s) => Math.min(n, reach(s)), Infinity);
+  pool = (owned.length ? owned : pool.filter((s) => reach(s) === nearest)).sort(byFit);
   const pick = pool[0];
   if (!pick) return null;
+  // the stand-in: the next of the ownable ones, else the next closest plain one of any tier
+  const alt = pool[1] ?? wide.find((s) => s.x.id !== pick.x.id) ?? null;
   const v = rule.key(pick.x);
   const gap = t > 0 ? v / t - 1 : 0;
   const copies = t > 0 && v > 0 && Math.abs(gap) > FIT_SHARE ? Math.max(1, Math.min(COPIES_MAX, Math.round(t / v))) : 1;
   return {
-    id: pick.x.id, alt: pool[1]?.x.id ?? null, copies, typical: t, value: v, gap, shopLevel: level,
-    plain, candidates: scored.length, fielded: cands.length, extras: pick.e, fallback, stable: !!prefer?.has(pick.x.id),
+    id: pick.x.id, alt: alt?.x.id ?? null, copies, typical: t, value: v, gap, shopLevel: level,
+    plain, candidates: scored.length, fielded: cands.length, extras: pick.e, fallback, unowned: !owned.length,
+    stable: !!prefer?.has(pick.x.id),
   };
 }
 
