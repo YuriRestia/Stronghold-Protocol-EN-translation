@@ -14,6 +14,7 @@ import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { ruleOption } from '../../shared/plugins/rules.js';
 import {
   gdOf,
+  prtsMergesNow,
   prtsState,
   tryAction,
 } from './botPrtsMacro.js';
@@ -176,7 +177,8 @@ export function scoreForesightSlot(m, ps, gd, slot, {
     const isFocus = !!focus && bonds.includes(focus);
     const isActiveCore = bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
     const isDiy = !!rec.diyFor;
-    const merges = !!ps.completesChessMerge?.(slot.id);
+    // row 6e: a pair held for a higher shop level (prtsHoldMerge) is no merge snipe
+    const merges = prtsMergesNow(m, ps, slot.id);
     const owned = ownedCounts?.get(base) || 0;
 
     let score = 0;
@@ -253,7 +255,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
     if (freeSlot(ps.hand) < 0) break;
     // Never refresh past an affordable unbought merge already sitting in the live step-0 shop.
     const hasStep0Merge = ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
-      && ps.completesChessMerge?.(s.id) && ps.priceOf(s) + reserve <= ps.funds);
+      && prtsMergesNow(m, ps, s.id) && ps.priceOf(s) + reserve <= ps.funds);
     if (hasStep0Merge) break;
     const shops = peekFutureShops(m, ps, depth);
     if (!shops.length) break;
@@ -441,7 +443,7 @@ export function foresightBestHiddenCoreTarget(m, ps, { maxDepth = 5, reserve = 0
       const price = ps.priceOf(slot);
       if (rCost + price + reserve > ps.funds) continue;
 
-      if (slot.kind === 'chess' && ps.completesChessMerge?.(slot.id)) {
+      if (slot.kind === 'chess' && prtsMergesNow(m, ps, slot.id)) {
         return { step: shop.step, slotIdx, id: slot.id, kind: 'chess', reason: 'merge' };
       }
       if (slot.kind === 'item' && canUseItemPiece(m, ps, slot.id)) {

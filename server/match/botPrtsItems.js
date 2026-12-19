@@ -29,6 +29,7 @@ import {
   isBondBlocked,
   isHealerRec,
   isTeamSustainRec,
+  PRTS_LEVEL_TARGET,
   prtsState,
   topBondThreshold,
   tryAction,
@@ -170,6 +171,195 @@ function isPriorityStackOrCoinItem(rec) {
     || key === 'use_equip_reward_char_chess_with_same_bond'
     || key === 'use_equip_reward_special_goods_char_chess'
     || key === 'equip_round_start_upgrade_char';
+}
+
+// ---- Row 6f: the Knightly Savings pot (骑士储蓄罐) ----------------------------------------------------------------
+// data/items.json chess_item_3_12_e_a: destroyed on equip for 1-6 funds (params min/max); its golden form
+// chess_item_3_12_e_b gives 2-12. Two normal pots merge into the golden one on arrival (upgradeNum 2,
+// player/acquire.js acquireItem → _mergeItem). band_justin grants a normal pot at the prep start of rounds 1, 4, 7 and
+// 10 (data/bands.json preparation_start_gain_chess_from_round).
+const SAVINGS_POT_BASE = 'chess_item_3_12_e_a';
+// Bot tuning: a normal pot waits for the strategy's next pot when it comes within this many rounds (round 1 → 4).
+const POT_MERGE_WAIT_ROUNDS = 3;
+// Bot tuning: a held pot (a golden one, or a normal one with no merge coming) is opened at the latest this many
+// rounds after she first held it.
+const POT_MAX_HOLD_ROUNDS = 2;
+// Bot tuning: at or under this LP the seat cannot afford to wait and opens at once (prtsLevelUp's bleedingWeak line).
+const POT_DANGER_LP = 14;
+
+/** The random-coin range of a pot record: params { min, max } (data/items.json), as the handler reads them. */
+function coinRange(rec) {
+  const p = rec?.params || {};
+  const lo = Number.isInteger(p.min) ? p.min : 1;
+  const hi = Math.max(lo, Number.isInteger(p.max) ? p.max : lo);
+  return { lo, hi };
+}
+
+/**
+ * The funds equipping a random-coin item would give now: the handler draws `lo + rng.int(hi - lo + 1)` from the meta
+ * stream (builtinMeta.js equip_destory_gain_random_coin; effectsMeta.js makeCtx rng = m.rngMeta), and dispatchItem runs
+ * only that item's handler, so its draw is the stream's next one. Read on a clone (rng.js clone), so nothing is
+ * consumed; the same foresight as peekFutureShops. null without a cloneable stream.
+ */
+export function peekRandomCoin(m, rec) {
+  const rng = typeof m?.rngMeta?.clone === 'function' ? m.rngMeta.clone() : null;
+  if (!rng || !rec) return null;
+  const { lo, hi } = coinRange(rec);
+  return lo + rng.int(hi - lo + 1);
+}
+
+/** Rounds after `round` at whose prep start the seat's strategy grants a normal savings pot (data/bands.json). */
+function bandPotRoundsAfter(gd, ps, round) {
+  const band = gd.band?.(ps.bandId);
+  const out = [];
+  for (const b of Array.isArray(band?.buffs) ? band.buffs : []) {
+    if (b?.key !== 'preparation_start_gain_chess_from_round' || b.bbStr?.chess !== SAVINGS_POT_BASE) continue;
+    const r = Number(b.bb?.round);
+    if (Number.isInteger(r) && r > round) out.push(r);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * Row 6f (Yuri): keep the first pot until the strategy's next one merges it into the golden pot, then open the golden
+ * pot when its known payout is worth it. Only on a seat whose strategy grants pots (band_justin's own buffs in
+ * data/bands.json); any other seat opens a pot at once. True to open `piece` now:
+ * - a normal pot is held while the next band pot comes within POT_MERGE_WAIT_ROUNDS before the boss round, the seat's
+ *   LP is above POT_DANGER_LP and the hand keeps a free slot (any role: rounds 1-3 rarely cost LP, and the LP gate
+ *   covers an anchor in danger);
+ * - otherwise she reads the payout (peekRandomCoin) and opens when it is at least the range's mean, when it pays for a
+ *   shop level-up she cannot afford now and her level curve still wants (PRTS_LEVEL_TARGET), after POT_MAX_HOLD_ROUNDS,
+ *   from the round before the boss round on, with the hand full or the pot in the temp row (due at the prep end), or
+ *   when the payout cannot be read.
+ */
+function shouldOpenPot(m, ps, piece, rec) {
+  const gd = gdOf(m, ps);
+  // only the seat whose strategy deals pots plans them (Justin Jr.); a pot another seat buys is opened at once
+  if (!bandPotRoundsAfter(gd, ps, 0).length) return true;
+  // a normal pot whose merge is coming waits for it whatever the hand holds: only danger opens it (a full hand keeps
+  // it in the hand; the prep end never destroys it, botPrtsPrepEnd.js prtsResolveTemp)
+  if (!rec.isGolden && (ps.lp ?? 0) > POT_DANGER_LP) {
+    const next = bandPotRoundsAfter(gd, ps, m.round)[0];
+    if (next != null && next - m.round <= POT_MERGE_WAIT_ROUNDS && next < gd.bossRound) return false;
+  }
+  if (!canKeepItem(m, ps, piece, Infinity)) return true;
+  const payout = peekRandomCoin(m, rec);
+  if (payout == null || !canKeepItem(m, ps, piece, POT_MAX_HOLD_ROUNDS)) return true;
+  const { lo, hi } = coinRange(rec);
+  if (payout * 2 >= lo + hi) return true;
+  const price = Math.max(0, ps.shop?.upgradePrice ?? Infinity);
+  const target = PRTS_LEVEL_TARGET[Math.min(PRTS_LEVEL_TARGET.length - 1, m.round + 1)];
+  return ps.shop.level < gd.maxShopLevel && ps.shop.level < target && ps.funds < price && ps.funds + payout >= price;
+}
+
+/**
+ * Records the round she first held a consumable she keeps (a savings pot, a Communicator): JSON state
+ * `prtsState(ps).heldSince` (uid → round), pruned to items still in the hand or temp row, so it stays small.
+ */
+function noteItemHeld(m, ps, piece) {
+  const st = prtsState(ps);
+  const owned = new Set([...ps.hand, ...(ps.temp || [])].filter((p) => p?.kind === 'item').map((p) => String(p.uid)));
+  const next = {};
+  for (const [uid, r] of Object.entries(st.heldSince || {})) if (owned.has(uid)) next[uid] = r;
+  if (next[piece.uid] == null) next[piece.uid] = m.round;
+  st.heldSince = next;
+}
+
+/** True while a kept consumable may still wait: not in the temp row, a free hand slot, LP above the danger line. */
+function canKeepItem(m, ps, piece, maxRounds) {
+  const gd = gdOf(m, ps);
+  if ((ps.temp || []).includes(piece) || freeSlot(ps.hand) < 0) return false;
+  if (m.round >= gd.bossRound - 1 || (ps.lp ?? 0) <= POT_DANGER_LP) return false;
+  const since = prtsState(ps).heldSince?.[piece.uid] ?? m.round;
+  return m.round - since < maxRounds;
+}
+
+function isSavingsPot(gd, id) {
+  return gd.item(id)?.baseId === SAVINGS_POT_BASE;
+}
+
+/**
+ * True for an item whose funds come the moment it is used: equip_destory_gain_random_coin (data/items.json: the
+ * savings pot, the alliance coin chess_item_1_03_e_a). Funds left at the prep end are lost (docs/META.md §1 prep end),
+ * so such an item is used only while the prep can still spend them.
+ */
+export function isImmediateFundsItem(gd, id) {
+  return itemEffectKey(gd.item(id)) === 'equip_destory_gain_random_coin';
+}
+
+/**
+ * Row 6f follow-up: true once this prep's spending is over (prtsMaybeFreeze, the step after the spend-down, marks
+ * `prtsState(ps).spendDoneRound`): an immediate-funds item used now would pay funds nothing spends, so it waits for the
+ * next prep.
+ */
+function spendingOver(m, ps) {
+  return prtsState(ps).spendDoneRound === m.round;
+}
+
+// ---- Row 6i: the Simple Communicator (简易通讯机) -------------------------------------------------------------------
+// data/items.json chess_item_2_06_e_a (price 2), use_equip_reward_char_chess_with_same_bond { count: 1 }: destroyed on
+// equip, it gives one random operator that shares an alliance with the carrier, of tier <= the shop level
+// (builtinMeta.js rollSameBond: ctx.rollChess, a copy-weighted pool draw on the meta stream). Bot tuning: the value
+// of a result below which she keeps the item for a later shop or level, and how long at most.
+const COMM_USE_VALUE = 2;
+const COMM_MAX_HOLD_ROUNDS = 2;
+
+/**
+ * The operator equipping the Communicator on `carrier` would give now: the handler's draw (pool.roll on the meta
+ * stream, a pool copy of tier <= the shop level sharing an alliance with the carrier, the seat's custom stock
+ * included) read on a clone (rng.js clone), so nothing is consumed. null without a cloneable stream or a result.
+ */
+export function peekSameBondResult(m, ps, carrier) {
+  const rng = typeof m?.rngMeta?.clone === 'function' ? m.rngMeta.clone() : null;
+  if (!rng || !m.pool || !carrier) return null;
+  const gd = gdOf(m, ps);
+  const bonds = new Set(pieceBonds(gd, carrier, m.rules));
+  if (!bonds.size) return null;
+  const extra = typeof ps.diyStockEntries === 'function' ? ps.diyStockEntries() : null;
+  return m.pool.roll(rng, {
+    maxTier: ps.shop.level,
+    tier: null,
+    filter: (id) => (gd.chess(id)?.bonds || []).some((b) => bonds.has(b)),
+    extra,
+  }) || null;
+}
+
+/**
+ * What a free operator `id` is worth to the seat, on the Communicator's own scale: 3 for a copy that completes a merge
+ * or a focus member she lacks (while the focus is short of its top threshold), 2 for a focus copy toward a pair,
+ * 1.5 for a new member of the second alliance, else its tier / 6 (a free unit sells for 1 fund).
+ */
+function freeUnitValue(m, ps, id, focus, second) {
+  const gd = gdOf(m, ps);
+  const rec = id ? gd.chess(id) : null;
+  if (!rec) return 0;
+  const base = gd.baseIdOf(id);
+  const copies = copyCountsMap(gd, ps).get(base) || 0;
+  const bonds = rec.bonds || [];
+  if (!rec.isGolden && copies + 1 >= (gd.mergeCount(base) || 3)) return 3;
+  if (focus && bonds.includes(focus)) {
+    const short = (ps.bonds?.[focus]?.count ?? 0) < topBondThreshold(gd, focus);
+    if (copies === 0 && short) return 3;
+    return 2;
+  }
+  if (second && bonds.includes(second) && copies === 0) return 1.5;
+  return (gd.tierOf(id) || 1) / 6;
+}
+
+/**
+ * The best Communicator carrier by its read result: { carrier, value, id }, or null when none reads. Only carriers
+ * with a free equipment slot (a full one would lose an item to the replace rule, docs/design/match.md §6.2 Equipment).
+ */
+function bestCommunicatorUse(m, ps, rec, focus, second) {
+  let best = null;
+  for (const piece of legalCarriersFor(m, ps, rec, false)) {
+    if (!hasFreeEquipSlot(m, ps, piece, rec)) continue;
+    const id = peekSameBondResult(m, ps, piece);
+    if (!id) continue;
+    const value = freeUnitValue(m, ps, id, focus, second);
+    if (!best || value > best.value) best = { carrier: piece, value, id };
+  }
+  return best;
 }
 
 function copyCountsMap(gd, ps) {
@@ -351,6 +541,8 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
       // row 6d: alliance coins bought with the spend-down's last funds are kept for the next prep (botPrtsEconomy.js
       // bankLeftoverWithCoin); cracking them now would give back a fund the prep end takes away
       if (st.bankedCoinRound === m.round && String(p.id).startsWith('chess_item_1_03_e_')) return false;
+      // row 6f follow-up: once the prep's spending is over, funds from a pot or coin would be lost at the prep end
+      if (spendingOver(m, ps) && isImmediateFundsItem(gd, p.id)) return false;
       return isPriorityStackOrCoinItem(rec) || itemEffectKey(rec) === 'use_equip_reward_char_chess';
     });
     if (!item) break;
@@ -361,12 +553,24 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
     let target = null;
 
     if (COIN_CONSUMABLE_KEYS.has(key) || key.includes('gain_coin')) {
+      // row 6f: a savings pot waits for the merge into the golden pot and for a payout worth taking
+      if (isSavingsPot(gd, item.id) && !shouldOpenPot(m, ps, item, rec)) {
+        noteItemHeld(m, ps, item);
+        continue;
+      }
       const cands = legalCarriersFor(m, ps, rec, false);
       target = cands.find((p) => hasFreeEquipSlot(m, ps, p, rec)) || null;
     } else if (key === 'use_equip_reward_char_chess_bond_layer') {
       target = pickIdTagCarrier(m, ps, rec, focus, second);
     } else if (key === 'use_equip_reward_char_chess_with_same_bond') {
-      target = pickSameBondCarrier(m, ps, rec, focus, second);
+      // row 6i: with the result read, the carrier whose result is worth most; a result worth less than
+      // COMM_USE_VALUE is left for a later shop level (a wider draw) or roll, at most COMM_MAX_HOLD_ROUNDS
+      const use = bestCommunicatorUse(m, ps, rec, focus, second);
+      if (use && use.value < COMM_USE_VALUE && canKeepItem(m, ps, item, COMM_MAX_HOLD_ROUNDS)) {
+        noteItemHeld(m, ps, item);
+        continue;
+      }
+      target = use ? use.carrier : pickSameBondCarrier(m, ps, rec, focus, second);
     } else if (key === 'use_equip_reward_special_goods_char_chess') {
       target = pickPagingCarrier(m, ps, rec, focus);
     } else if (key === 'use_equip_reward_char_chess') {
@@ -438,6 +642,11 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
         && (counts.get(gd.baseIdOf(p.id)) || 0) + 1 >= (gd.mergeCount(gd.baseIdOf(p.id)) || 3)
         && poolLeftOf(gd.baseIdOf(p.id)) > 0);
       if (hasLivePair && ps.funds - price >= Math.max(bankReserve, 4)) priority = 84;
+    } else if (effKey === 'use_equip_reward_char_chess_with_same_bond' && m.round < gd.bossRound
+      && ps.funds - price >= bankReserve && (bestCommunicatorUse(m, ps, rec, focus, second)?.value ?? 0) >= 3) {
+      // row 6i: the Communicator whose read result is a focus member she lacks or a merge copy (a single-alliance
+      // focus carrier makes that certain) is bought before an off-plan unit
+      priority = 80;
     } else if (m.round >= 4 && m.round < gd.bossRound && isPriorityStackOrCoinItem(rec)) {
       const isImmediateCoin = effKey === 'equip_destory_gain_random_coin' || effKey === 'use_equip_gain_coin_when_next_round_start';
       const keepBuffer = Math.max(bankReserve, isImmediateCoin ? 6 : 8);
@@ -1069,6 +1278,9 @@ function equipRemainingPrtsItems(m, ps) {
     if (!item) break;
     tried.add(item.uid);
     if ((planOf(m, ps)?.items?.keep || []).includes(item.id)) continue;
+    // row 6f follow-up: pots and coins are useImmediateConsumables' alone (its holds and its timing); this pass runs
+    // after the spend-down, where their funds would be lost (the round 1 pot used to be opened here)
+    if (isImmediateFundsItem(gd, item.id)) continue;
 
     const rec = gd.item(item.id);
     if (!rec) continue;

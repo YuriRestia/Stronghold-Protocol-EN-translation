@@ -31,7 +31,9 @@ import {
   isHealerRec,
   isTeamSustainRec,
   ownedBandSummary,
+  prtsHoldMerge,
   prtsLevelUp,
+  prtsMergesNow,
   prtsState,
   syncPrtsState,
   topBondThreshold,
@@ -1287,7 +1289,8 @@ export function prtsBuyScore(m, ps, id, ctx) {
   if (!rec.isGolden && ownedCopies > 0) {
     const onBoardBase = [...ps.board.values()].some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === base);
     const mergeValue = mergeValueOf(m, ps, rec, ctx, econ, { inFocus, isDiy, onBoardBase });
-    if (ownedCopies + 1 >= need) s += mergeValue;
+    // row 6e: a merge held for a higher shop level (prtsHoldMerge) is worth nothing now; the pair waits
+    if (ownedCopies + 1 >= need) s += prtsHoldMerge(m, ps, id) ? 0 : mergeValue;
     else if (isDiy) s += 28;
     else if (ownedCopies + 2 >= need) s += pairTicketValue(m, ps, base, ctx, mergeValue, gd.chessPrice(base));
     else s += 2;
@@ -1415,6 +1418,9 @@ function activeBoardAndDeckDrop(gd, ps, piece) {
  * active BOARD_AND_DECK bond contributors while trimming excess bench/single clutter cleanly. A benched tier 1 elite
  * the full lineup no longer fields is sold (isReplacedLowElite) unless locked or protected.
  */
+// Bot tuning (row 6s): junk bench units sold per prep by the bench trim, from round 5.
+const BENCH_TRIM_MAX = 4;
+
 export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, singleFromRound = 9 } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
@@ -1533,11 +1539,19 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     const coreReady = bonds.some((b) => gd.bond(b)?.isCore && (ctx.owned.counts.get(b) || 0) >= 4);
     const keeperOrActive = keepBases.has(base);
     const soldByPlan = sellList.some((s) => s === p.id || s === base);
+    // row 6s: a bench unit whose trait pays while it is held is no junk whatever its tier: a stack source with one of
+    // its own alliances active (row 6j: one whose alliances are off stacks nothing), a bench passive, a live gain
+    // counter, a refresh engine (analyzeChessGarrisons)
+    const benchEcon = analyzeChessGarrisons(m, ps, c, ctx.focus, ctx.second);
+    const stacksLive = benchEcon.stackPerRound > 0 && [...(benchEcon.stackBonds || [])].some((b) => ps.bonds?.[b]?.active);
+    const paysHeld = m.round < gd.bossRound && (stacksLive || benchEcon.benchPassive
+      || benchEcon.gainCountLive || benchEcon.isRefreshEngine);
     const useful = !soldByPlan && (
       isProtected
       || pairLive
       || keeperOrActive
       || coreReady
+      || paysHeld
       || (copies >= 2 && m.round <= 6)
       || activeBoardAndDeckDrop(gd, ps, p)
     );
@@ -1563,8 +1577,15 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
   for (const entry of all.slice(budget)) {
     if (!entry.protected) tryAction(() => ps.sell(entry.p.uid));
   }
-  for (const entry of junk.slice(0, 4)) {
-    if (m.round >= 5 && !entry.protected && ps.find(entry.p.uid)) tryAction(() => ps.sell(entry.p.uid));
+  // row 6s, the bench trim: from round 5 at most BENCH_TRIM_MAX junk units a prep, the least valuable first (junk: tier
+  // below shop level - 1, no live pair, outside the focus and second alliance and off the board, nothing paying while
+  // held; see `useful` above)
+  if (m.round >= 5) {
+    let trimmed = 0;
+    for (const entry of junk.slice().sort((a, b) => a.v - b.v || a.p.uid - b.p.uid)) {
+      if (trimmed >= BENCH_TRIM_MAX) break;
+      if (!entry.protected && ps.find(entry.p.uid) && tryAction(() => ps.sell(entry.p.uid))) trimmed++;
+    }
   }
 
   if (m.round >= singleFromRound) {
@@ -1666,7 +1687,7 @@ export function prtsInvestorSpendDown(m, ps) {
   for (let guard = 0; guard < LEGACY_SPEND_DOWN_REFRESHES; guard++) {
     buyInvestorMembersFirst(m, ps, { reserve });
     if (ps.shop.frozen || ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
-      && ps.completesChessMerge(s.id))) {
+      && prtsMergesNow(m, ps, s.id))) {
       break;
     }
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
@@ -2033,6 +2054,8 @@ export function findCycleCandidate(m, ps, ctx) {
   ps.shop.slots.forEach((slot, idx) => {
     if (!slot || slot.sold || slot.kind !== 'chess') return;
     if (isCustomKeepId(gd, slot.id)) return;
+    // row 6e: a cycle buy of a held pair's third copy would merge it on arrival
+    if (prtsHoldMerge(m, ps, slot.id)) return;
     const price = ps.priceOf(slot);
     if (price > ps.funds) return;
     const rec = gd.chess(slot.id);
@@ -2118,6 +2141,8 @@ function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardF
   const focusNeedMember = !!ctx.focus && focusCount < focusTop;
   const base = gd.baseIdOf(slot.id);
   const ownedCopies = rec.isGolden ? 0 : (ctx.copies.get(base) || 0);
+  // row 6e: the third copy of a pair held for a higher shop level is not bought (the game merges it on arrival)
+  if (prtsHoldMerge(m, ps, slot.id)) return null;
   const merges = ps.completesChessMerge(slot.id);
   const isDiy = !!rec.diyFor;
   const inFocus = !!ctx.focus && (rec.bonds || []).includes(ctx.focus);
@@ -2209,7 +2234,7 @@ function holdsFreezeTarget(m, ps, ctx, slots) {
   const gd = ctx.gd;
   return (slots || []).some((s) => {
     if (!s || s.sold || s.kind !== 'chess') return false;
-    if (ps.completesChessMerge(s.id)) return true;
+    if (prtsMergesNow(m, ps, s.id)) return true;
     const rec = gd.chess(s.id);
     return !!ctx.focus && (rec?.bonds || []).includes(ctx.focus) && !ctx.owned.bases.has(gd.baseIdOf(s.id))
       && (ctx.owned.counts.get(ctx.focus) || 0) < topBondThreshold(gd, ctx.focus);
@@ -2404,7 +2429,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     }
 
     if (freeSlot(ps.hand) < 0 && ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
-      && ps.priceOf(s) <= ps.funds && ps.completesChessMerge(s.id))) {
+      && ps.priceOf(s) <= ps.funds && prtsMergesNow(m, ps, s.id))) {
       sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true, keepFresh: true });
       if (freeSlot(ps.hand) < 0) {
         sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepFresh: false });
@@ -2419,7 +2444,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       ps.shop.slots.forEach((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'chess') return;
         const price = ps.priceOf(slot);
-        if (price > ps.funds || !ps.completesChessMerge(slot.id)) return;
+        if (price > ps.funds || !prtsMergesNow(m, ps, slot.id)) return;
         const sc = prtsBuyScore(m, ps, slot.id, ctx) - price;
         if (sc > bestMergeScore + 1e-9 || (bestMergeSlot >= 0 && Math.abs(sc - bestMergeScore) <= 1e-9 && price < bestMergePrice)) {
           bestMergeScore = sc;
@@ -2627,7 +2652,7 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
         if (!slot || slot.sold || slot.kind !== 'chess') return false;
         if (ps.priceOf(slot) > ps.funds) return false;
         const rec = gd.chess(slot.id);
-        return ps.completesChessMerge(slot.id)
+        return prtsMergesNow(m, ps, slot.id)
           || !!rec?.diyFor
           || (ctx.focus && !ctx.owned.bases.has(gd.baseIdOf(slot.id)) && (rec?.bonds || []).includes(ctx.focus));
       });
@@ -2638,7 +2663,7 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
       if (!slot || slot.sold) return false;
       if (slot.kind === 'item') return !!gd.item(slot.id)?.canGiveBond;
       const rec = gd.chess(slot.id);
-      return ps.completesChessMerge(slot.id)
+      return prtsMergesNow(m, ps, slot.id)
         || (!!rec?.diyFor && !ps.allChess().some((p) => gd.baseIdOf(p.id) === gd.baseIdOf(slot.id) && gd.isGolden(p.id)));
     });
     if (ps.shop.frozen || holdsWanted) break;
@@ -2691,7 +2716,11 @@ function bankLeftoverWithCoin(m, ps) {
  * assembling Jessica seat (prtsPagerFreeze).
  */
 export function prtsMaybeFreeze(m, ps) {
-  if (!ps || ps.shop.frozen) return;
+  if (!ps) return;
+  // the step after the spend-down (botPrep.js createPrepSteps): this prep spends nothing more, so a pot or coin used
+  // from here on would pay funds the prep end takes away (botPrtsItems.js useImmediateConsumables, row 6f follow-up)
+  prtsState(ps).spendDoneRound = m.round;
+  if (ps.shop.frozen) return;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
@@ -2715,7 +2744,7 @@ export function prtsMaybeFreeze(m, ps) {
     if (!rec) return false;
     const base = gd.baseIdOf(slot.id);
     const ownsElite = ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id));
-    if (ps.completesChessMerge(slot.id)) return true;
+    if (prtsMergesNow(m, ps, slot.id)) return true;
     if (rec.diyFor && !ownsElite) return true;
     if (focusNeed && !focusOwned.bases.has(base) && (rec.bonds || []).includes(focus)) return true;
     return false;

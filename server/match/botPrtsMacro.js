@@ -183,8 +183,15 @@ export const BOND_ITEM_BY_BOND = Object.freeze({
   kjeragShip: 'chess_item_5_02_e_a',
 });
 
+// Row 6i: the stack item is the ID tag alone (data/items.json chess_item_1_04_e_a, category STACK:
+// use_equip_reward_char_chess_bond_layer, +3 stacks to the carrier's alliances). The Simple Communicator
+// (chess_item_2_06_e_a, use_equip_reward_char_chess_with_same_bond) and the paging module (chess_item_4_01_e_a,
+// use_equip_reward_special_goods_char_chess) give operators (category RECRUIT), not stacks.
 export const PRTS_STACK_ITEMS = Object.freeze([
   'chess_item_1_04_e_a',
+]);
+
+export const PRTS_RECRUIT_ITEMS = Object.freeze([
   'chess_item_2_06_e_a',
   'chess_item_4_01_e_a',
 ]);
@@ -230,6 +237,37 @@ export function prtsState(ps) {
     ps.botStrategyState.prts = {};
   }
   return ps.botStrategyState.prts;
+}
+
+// Row 6e, bot tuning (Yuri's rule): a merge's reward offer is of tier min(shop level + 1, 6) (gamedata.js rewardOffer
+// tierOffset 1, player/acquire.js pushRewardOffer), so a merge below shop level 3 brings a tier 2 or 3 pick, cheap and
+// easy to get later. Below MERGE_HOLD_BELOW_LEVEL the pair is held and its third copy left in the shop.
+export const MERGE_HOLD_BELOW_LEVEL = 3;
+// Bot tuning: at or under this LP the merged unit is needed to survive and merges at once (prtsLevelUp's bleedingWeak
+// line, lp <= 14).
+export const MERGE_HOLD_MAX_DANGER_LP = 14;
+
+/**
+ * Row 6e: true when buying `chessId` would complete a merge (the game merges the third copy on arrival,
+ * player/acquire.js acquireChess → _mergeChess, so a merge is delayed by not buying that copy) and the merge should
+ * wait for a higher shop level: below MERGE_HOLD_BELOW_LEVEL, before the boss round, with LP above
+ * MERGE_HOLD_MAX_DANGER_LP and at least two free hand slots (a bench down to its last slot merges: the merge frees two;
+ * a full hand cannot buy at all, docs/design/match.md §6.2). A custom (自选) operator merges at once (row 6q).
+ */
+export function prtsHoldMerge(m, ps, chessId) {
+  if (!ps || typeof ps.completesChessMerge !== 'function' || !ps.completesChessMerge(chessId)) return false;
+  const gd = gdOf(m, ps);
+  const rec = gd.chess(chessId);
+  if (!rec || rec.isGolden || rec.diyFor) return false;
+  if ((ps.shop?.level ?? 1) >= MERGE_HOLD_BELOW_LEVEL) return false;
+  if (m.round >= gd.bossRound) return false;
+  if ((ps.lp ?? 0) <= MERGE_HOLD_MAX_DANGER_LP) return false;
+  return (ps.hand || []).filter((p) => !p).length >= 2;
+}
+
+/** Row 6e: true when buying `chessId` completes a merge she takes now (prtsHoldMerge does not hold it). */
+export function prtsMergesNow(m, ps, chessId) {
+  return !!ps?.completesChessMerge?.(chessId) && !prtsHoldMerge(m, ps, chessId);
 }
 
 /**

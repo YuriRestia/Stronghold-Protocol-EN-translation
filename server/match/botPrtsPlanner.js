@@ -22,6 +22,7 @@ import {
   gdOf,
   hasTeamMedic,
   isTeamSustainRec,
+  prtsMergesNow,
   prtsState,
   syncPrtsState,
   topBondThreshold,
@@ -279,7 +280,8 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
   (sps.shop?.slots || []).forEach((slot, idx) => {
     if (!slot || slot.sold || slot.kind !== 'chess') return;
     const base = gd.baseIdOf(slot.id);
-    const merges = !!sps.completesChessMerge?.(slot.id);
+    // row 6e: a pair held for a higher shop level is no merge buy (prtsHoldMerge)
+    const merges = prtsMergesNow(sm, sps, slot.id);
     const isExtra501 = base === EXECUTOR_ALTER_BASE && opp.hasVisi && visiL < 150 && (ex501Count < 2 || merges);
     const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
     if (ownedBases.has(base) && !merges && !isExtra501 && !isSwireExtra) return;
@@ -386,7 +388,9 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
         const rec = gd.chess(slot.id);
         if (!rec) return;
         const econ = analyzeChessGarrisons(sm, sps, rec, focus, null);
-        const merges = !!sps.completesChessMerge?.(slot.id);
+        const merges = prtsMergesNow(sm, sps, slot.id);
+        // row 6e: the held pair's third copy would merge on arrival
+        if (!merges && sps.completesChessMerge?.(slot.id)) return;
         const inFocus = !!focus && (rec.bonds || []).includes(focus);
         let sc = (merges ? 90 : 0) + econ.gainMorph * 35 + econ.gainLayersActive * 1.5
           + (econ.isGainCountEngine ? 22 : 0) + (econ.isRefreshEngine ? 18 : 0)

@@ -18,7 +18,7 @@ import { mitigate } from '../sim/attack.js';
 import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { fundsReserveOf, gdOf, isHealerRec, prtsState, tryAction } from './botPrtsMacro.js';
 import { buildContext } from './botPrtsEconomy.js';
-import { hasFreeEquipSlot, itemEffectKey, scoreBossItemOnCarrier } from './botPrtsItems.js';
+import { hasFreeEquipSlot, isImmediateFundsItem, itemEffectKey, scoreBossItemOnCarrier } from './botPrtsItems.js';
 import { isSaleLocked } from './botPrtsRoles.js';
 
 /** Item effect of the mutation cell (突变细胞) [src: server/match/bot.js:4060]. */
@@ -181,8 +181,10 @@ function prtsMakeHandRoom(m, ps, piece, opts) {
   if (prtsSellWeakest(m, ps, { ...opts, handOnly: true }) && room()) return true;
   const gd = gdOf(m, ps);
   if (!ps.autoplay) {
+    // row 6f follow-up: a savings pot or alliance coin is never the junk (kept for the next prep's funds)
     const junk = ps.hand
-      .filter((p) => p && p.kind === 'item' && !isMutationCell(gd, p.id) && !isBoosterPack(gd, p.id))
+      .filter((p) => p && p.kind === 'item' && !isMutationCell(gd, p.id) && !isBoosterPack(gd, p.id)
+        && !isImmediateFundsItem(gd, p.id))
       .sort((a, b) => ((gd.item(a.id) || {}).price || 0) - ((gd.item(b.id) || {}).price || 0) || a.uid - b.uid)[0];
     if (junk && tryAction(() => ps.destroy(junk.uid)) && room()) return true;
   }
@@ -198,10 +200,23 @@ function prtsCheapItemRoom(m, ps) {
   if (ps.autoplay) return false;
   const gd = gdOf(m, ps);
   const junk = ps.hand
-    .filter((q) => q && q.kind === 'item' && !isMutationCell(gd, q.id)
+    .filter((q) => q && q.kind === 'item' && !isMutationCell(gd, q.id) && !isImmediateFundsItem(gd, q.id)
       && (gd.item(q.id)?.price ?? Infinity) <= CHEAP_ITEM_PRICE)
     .sort((a, b) => gd.item(a.id).price - gd.item(b.id).price || a.uid - b.uid)[0];
   return !!junk && tryAction(() => ps.destroy(junk.uid));
+}
+
+/**
+ * Uses a pot or alliance coin from the temp row on an owned operator with a free equipment slot (never a full one: a
+ * consumable on a full carrier destroys one of its items first, docs/design/match.md §6.2 Equipment). Its funds come
+ * now, which beats destroying it. True when it left the temp row.
+ */
+function openFundsItem(m, ps, piece) {
+  const gd = gdOf(m, ps);
+  const rec = gd.item(piece.id);
+  const owned = ps.allChess();
+  const carrier = owned.find((c) => hasFreeEquipSlot(m, ps, c, rec)) || null;
+  return !!carrier && tryAction(() => ps.equip(piece.uid, carrier.uid)) && !ps.temp.includes(piece);
 }
 
 /** Moves `piece` from the temp row into a free hand slot. True when it is no longer in the temp row. */
@@ -243,8 +258,11 @@ export function prtsResolveTemp(m, ps, { isProtected = NOTHING_PROTECTED, pieceV
       if (!ps.temp.includes(p)) continue;
       if (!prtsSellWeakest(m, ps, sale)) prtsSellGuarded(m, ps, p, isProtected);
     } else if (p.kind === 'item') {
-      const keep = isMutationCell(gd, p.id) || isBoosterPack(gd, p.id) || ps.autoplay;
+      const funds = isImmediateFundsItem(gd, p.id);
+      const keep = isMutationCell(gd, p.id) || isBoosterPack(gd, p.id) || ps.autoplay || funds;
       if (keep && prtsMakeHandRoom(m, ps, p, sale) && moveToHand(ps, p)) continue;
+      // row 6f follow-up: a pot or coin with no hand slot to be had is opened, never destroyed
+      if (funds && ps.temp.includes(p) && openFundsItem(m, ps, p)) continue;
       if (ps.temp.includes(p)) tryAction(() => ps.destroy(p.uid));
     }
   }
@@ -252,7 +270,7 @@ export function prtsResolveTemp(m, ps, { isProtected = NOTHING_PROTECTED, pieceV
   for (const p of [...ps.temp]) {
     if (!p || !ps.temp.includes(p)) continue;
     if (p.kind === 'chess') prtsSellGuarded(m, ps, p, isProtected);
-    else if (p.kind === 'item') tryAction(() => ps.destroy(p.uid));
+    else if (p.kind === 'item' && !(isImmediateFundsItem(gd, p.id) && openFundsItem(m, ps, p))) tryAction(() => ps.destroy(p.uid));
   }
   if (!ps.tempEmpty) ps.resolveTemp();
 }

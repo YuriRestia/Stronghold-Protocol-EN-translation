@@ -96,7 +96,10 @@ test('PRTS buying: a free refresh is kept when the next shop holds nothing she c
     assert.equal(p0.shop.freeRefreshes, 1, 'the free refresh carries over to the next prep');
     assert.ok(p0._testShopNext, 'the next shop was not rolled');
 
-    // the same seat, but the next shop shows the third copy of a pair she holds: worth a free refresh to freeze it
+    // the same seat, but the next shop shows the third copy of a pair she holds: worth a free refresh to freeze it.
+    // At shop level 1 a pair is held for a higher level (row 6e, prtsHoldMerge) unless the seat is in danger, so the
+    // seat is put at the danger line, where the merge is taken at once.
+    p0.lp = 14;
     const pair = fillers[0];
     give(h.m, p0, pair, 'hand');
     give(h.m, p0, pair, 'hand');

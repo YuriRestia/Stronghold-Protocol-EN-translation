@@ -626,7 +626,10 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (base === MUDROCK_BASE && (price <= 2 || (price <= 3 && invMul >= 2))) {
     return (price <= 2 ? 1150 : 1020) - price * 5;
   }
-  if (base === GREYY_BASE && price <= 2) {
+  // rows 6h / 6h2: Greyy's sale gives 1 fund now and 1 at the next prep (data/chess.json chess_char_1_14_a price 2,
+  // sellPrice 1; data/garrisons.json garrison_67_a SERVER_CHESS_SOLD SERVER_ONCE_GOLD count 1), so at
+  // price 2 the cycle only breaks even; it pays at price 1 or under an active Investor, which doubles what he gives
+  if (base === GREYY_BASE && (price <= 1 || (investActive && price <= 2))) {
     return (price <= 1 ? 1140 : 1010) - price * 5;
   }
   if (base === TEXAS_BASE && (price <= 1 || (!profitOnly && price <= 2 && (invMul >= 3 || visi150 || ps.funds - price >= reserve + 6)))) {

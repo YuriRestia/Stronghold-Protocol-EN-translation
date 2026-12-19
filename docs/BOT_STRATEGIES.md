@@ -137,7 +137,12 @@ owner, and no PRTS tactic hands a point on to legacy. The profile sets no legacy
 cap of 24 paid refreshes. With foresight on (the default) she plans each buy over the current shop and the next shops
 (`botPrtsEconomy.js` `prtsSpendPlan`: at most 4 shops ahead, 3 cards a shop, 8 peeks a plan, no simulation) and takes
 a refresh, free or paid, only when it leads to a card worth its cost; a free refresh she cannot use is kept for the
-next prep, and funds left at the end buy the alliance coin, kept for the next prep. A point no owner took would reach a no-op that only counts the miss
+next prep, and funds left at the end buy the alliance coin, kept for the next prep. Below shop level 3 she holds a
+pair and leaves its third copy in the shop (a merge there brings only a tier 2-3 reward; the game merges a third copy
+on arrival) unless she is at 14 LP or less or her hand is nearly full (`botPrtsMacro.js` `prtsHoldMerge`); with
+Justin Jr. she keeps the round 1 savings pot until the round 4 pot merges it into the golden pot and opens a pot on a
+payout read from a copy of the item random stream (`botPrtsItems.js` `peekRandomCoin`); the Simple Communicator goes
+on the carrier whose result, read the same way, is worth most (`peekSameBondResult`). A point no owner took would reach a no-op that only counts the miss
 (`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
 `bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
 the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code
