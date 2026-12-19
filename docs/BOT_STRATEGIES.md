@@ -137,14 +137,40 @@ owner, and no PRTS tactic hands a point on to legacy. The profile sets no legacy
 cap of 24 paid refreshes. With foresight on (the default) she plans each buy over the current shop and the next shops
 (`botPrtsEconomy.js` `prtsSpendPlan`: at most 4 shops ahead, 3 cards a shop, 8 peeks a plan, no simulation) and takes
 a refresh, free or paid, only when it leads to a card worth its cost; a free refresh she cannot use is kept for the
-next prep, and funds left at the end buy the alliance coin, kept for the next prep. Below shop level 3 she holds a
+next prep, and funds left at the end buy the alliance coin, kept for the next prep. With a rehearsal count of 6 or
+more (count mode: sweeps, tests, Node tools) she also tests her buys in rehearsal (`botPrtsProbe.js`, row 6p2): the
+plan's static pick and up to 1 (count 6–15) or 2 (count 16+) other unit cards of the current shop within 12 buy-score
+points of it (`PROBE_MARGIN`; never a merge) are each simulated once on this wave, bought on a detached copy of the
+match and fielded in place of her weakest unit of the same kind (`prtsProbeWave`, then the board without a buy when the
+budget allows, shown in the trace only); a rival takes the pick only when its simulation is strictly better on her judge
+order (leaks, leader damage, layers gained, kills, own losses, clear time). The probes take at most half of the prep's
+count and 12 at most, and the layout rehearsal rehearses that many candidates fewer (`prtsProbeCharge`), so a prep
+simulates no more battles than its count; the line `probe: … vs …` goes to her trace. In a browser (the timed 15 s
+window) she does not probe ([host-browser bots B14](host-browser-bots.md)). Below shop level 3 she holds a
 pair and leaves its third copy in the shop (a merge there brings only a tier 2-3 reward; the game merges a third copy
 on arrival) unless she is at 14 LP or less or her hand is nearly full (`botPrtsMacro.js` `prtsHoldMerge`); with
 Justin Jr. she keeps the round 1 savings pot until the round 4 pot merges it into the golden pot and opens a pot on a
 payout read from a copy of the item random stream (`botPrtsItems.js` `peekRandomCoin`); the Simple Communicator goes
 on the carrier whose result, read the same way, is worth most (`peekSameBondResult`). She freezes the shop only for a
 card she cannot pay now but the next prep's known funds pay, buys it first at the next prep while it is still wanted
-(`botPrtsEconomy.js` `prtsMaybeFreeze`, `prtsBuyFrozenTargets`), and never for one card more than 2 preps in a row. A point no owner took would reach a no-op that only counts the miss
+(`botPrtsEconomy.js` `prtsMaybeFreeze`, `prtsBuyFrozenTargets`), and never for one card more than 2 preps in a row.
+What a trait pays comes from a reader of the tables the game executes (`botPrtsTraits.js`, rows 6h2, 6h3, 6j, 6j2):
+every operator's garrisons (`data/garrisons.json` eventType / effectKey / bb / bbStr, run by
+`server/sim/content/garrisons/meta.js`) are read as rewards per event (obtain, sale, prep start, prep end, refresh,
+price, battle: funds next prep, free refreshes, alliance stacks fixed or per counter of operators obtained, funds spent
+or refreshes, operators, items, offers, re-triggers), and the alliances' own buffs (`data/bonds.json`: the obtain
+repeat of an active Investor, Foresight's 2 funds per 10 stacks and its 150-stack discount, Marvel's coins). A buy is
+valued by what those events pay on her board, in funds: a stack at the game's own fund price of a stack (2 / 10), times
+the fielded units it reaches (members and units whose stats scale with that alliance) over the alliance's first
+threshold, doubled once the sources she holds reach its next milestone, 0 on an inactive alliance; Foresight's discount
+adds its share of what it would save on her buys at her own buy rate. A buy-and-sell (`findCycleCandidate`, the
+Investor trade loop, the natural cycle `botPrtsEngine.js` `scoreCycleShopSlot`, which no longer keeps a list of
+operators) is taken only when obtain + sale − price is above 0; break-even is refused (Greyy at 2 even under Investor:
+Investor repeats obtain traits only, `effectsMeta.js` investRepeat). A unit that supplies stacks every prep
+(`stackSupplyPoints`) adds, in buy-score points, those stacks over the preps left at that worth, fully when no other
+owned operator supplies the alliance and at 0.35 otherwise, plus the stacks already banked on an alliance it turns on;
+the Simple Communicator's read result is valued by the same function, and the Communicator is bought when its best line
+beats every operator card she can pay for, net of price (`compareSupplyLines`). A point no owner took would reach a no-op that only counts the miss
 (`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
 `bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
 the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code
@@ -153,6 +179,15 @@ prep, never from legacy's `bondPlan`. A human seat handed to the AI (AI 托管) 
 PRTS like a bot seat: the prep preamble builds her plan and protection from the seat as it stands before anything is
 sold, and an item a human owns is never destroyed to make room. The other profiles (`legacy-layered`, `evobot`,
 `rlbot`, …) keep legacy underneath and are unchanged.
+
+On wave rounds she reads the coming wave per route and from the sim (`botPrtsWave.js`; DESIGN §6.6): which enemies come
+on which lane and when (`prtsWaveRoutes`), and what each does (`prtsEnemyTraits`: one cached probe battle per enemy key,
+stage and route records its ranged reach, flying, armour, stealth, unblockable, the areas its attacks and its knock-out
+leave with the sim kit's own radius and duration, the statuses it puts on operators, what it spawns; a handbook line
+the probe did not show is reported as no geometry and not used). `prtsRefinedPlans` turns it into at most 2 + 5 extra
+rehearsal candidates (frail units out of the ranged lanes' reach and off the areas, anti-air on the flyers' lane, the
+units behind the blockers off the death areas, stealth coverage, the dealers facing the area enemies' approach); the
+rehearsal decides. Her trace shows the read as one `WAVE` line per seat and round.
 
 Her co-op role follows the strategy each seat holds, not the seat number or the pick order (`botPrtsRoles.js`
 `prtsTeamRoles`). Each strategy has a hyper affinity, the share of top 10% human teams' seats holding it that played

@@ -273,14 +273,21 @@ test('PRTS tempo: the prep end never destroys a pot to make room (row 6f follow-
   }
 });
 
-test('PRTS tempo: Greyy is cycled at price 1 or under Investor, not at price 2 (rows 6h, 6h2)', () => {
+// Row 6h3 (trait reader): Investor repeats only obtain traits (server/match/effectsMeta.js investRepeat: hook onGain),
+// and Greyy's is a sale trait (garrison_67_a SERVER_CHESS_SOLD), so under Investor he still breaks even at price 2.
+test('PRTS tempo: Greyy is cycled at price 1, not at price 2 even under Investor (rows 6h, 6h2, 6h3)', () => {
   const { h, gd, p0, setShop } = seat(30032, { round: 5, level: 2, funds: 6 });
   try {
     setShop([GREYY]);
     const slot = p0.shop.slots[0];
     assert.equal(p0.priceOf(slot), 2);
-    assert.ok(scoreCycleShopSlot(h.m, p0, gd, slot, 1, 0) < 1000, 'price 2, no Investor: break-even, no cycle');
-    assert.ok(scoreCycleShopSlot(h.m, p0, gd, slot, 2, 0) >= 1000, 'under Investor the cycle pays');
+    assert.equal(scoreCycleShopSlot(h.m, p0, gd, slot, 1, 0), -1, 'price 2, no Investor: break-even, no cycle');
+    p0.bonds.investShip = { count: 3, active: true, tier: 1, layers: 0 };
+    assert.equal(scoreCycleShopSlot(h.m, p0, gd, slot, 2, 0), -1, 'under Investor still break-even: the sale is not repeated');
+    delete p0.bonds.investShip;
+    slot.basePrice = 1; // the price a discount leaves (e.g. Foresight's 150 stacks, data/bonds.json visiShip layer2)
+    assert.equal(p0.priceOf(slot), 1);
+    assert.ok(scoreCycleShopSlot(h.m, p0, gd, slot, 1, 0) > 0, 'price 1: 1 fund of profit, cycled');
   } finally {
     h.m.dispose();
   }

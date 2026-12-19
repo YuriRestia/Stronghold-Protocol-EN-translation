@@ -75,7 +75,8 @@ import {
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
-import { prtsWaveSummary } from './botPrtsWave.js';
+import { prtsProbeCharge } from './botPrtsProbe.js';
+import { prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -483,9 +484,12 @@ function prepEndMatch(m, ps) {
  * candidates fight with the layers and funds the prep end leaves (prtsPrepEndState, prepEndMatch). (fork) A job on the
  * host page's simulation pool (botRehearsalPool.js, live play only) also grows while its window lasts: once every candidate
  * is in, the refined copies of the best so far are added (prtsExtendCandidates), up to POOL_MAX_CANDIDATES. A count-based
- * rehearsal (sweeps, tests, the server) never takes that path.
+ * rehearsal (sweeps, tests, the server) never takes that path. (fork, row 6p2) A count-based prep whose buys were tested
+ * in rehearsal (botPrtsProbe.js) rehearses that many candidates fewer (prtsRehearsalBudget).
  */
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
+  const charged = prtsProbeCharge(m, ps);
+  if (charged > 0) opts = { ...opts, candidateLimit: Math.min(opts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps)) };
   const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
   return job;
@@ -542,9 +546,12 @@ const SWEEP_LAYOUT_VARIANTS = Object.freeze([
   Object.freeze({ hold: 2, kill: 4, spread: 6 }),
 ]);
 
-/** PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES. */
-function prtsRehearsalBudget(m) {
-  return Math.max(1, Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0));
+/**
+ * PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES, less the simulations this seat's buy probes took
+ * this prep (`ps` given; botPrtsProbe.js prtsProbeCharge, count mode only, at most half the count).
+ */
+function prtsRehearsalBudget(m, ps = null) {
+  return Math.max(1, Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0) - prtsProbeCharge(m, ps));
 }
 
 /**
@@ -869,29 +876,45 @@ function countNear(from, radius, out = new Map()) {
   return out;
 }
 
+/** The tiles of the plan's blockers (operators that block; summons left out, as contactOf). */
+function blockerTiles(ctx, plan) {
+  const out = new Set();
+  for (const [uid, key] of plan) {
+    const r = ctx.rec(uid);
+    if (r && !ctx.isToken(uid) && isBlockerRec(r)) out.add(key);
+  }
+  return out;
+}
+
+/** The index of the first tile of a ground lane (prtsWaveRoutes) a planned blocker stands on, or -1 (flying lanes: -1). */
+function laneHeld(lane, blockers) {
+  return lane.fly ? -1 : lane.tiles.findIndex((k) => blockers.has(k));
+}
+
 /**
- * Rows 6a / 6l, the coming wave's threats on the own board (prtsWaveSummary): `exposure` per tile, the route tiles from
- * which a ranged enemy reaches it while it still walks — every route tile before the first planned blocker of a ground
- * route (a held enemy fights its blocker), every tile of a flying route — by the largest reach of its kind; `hazard`, the
- * tiles within the largest death hazard's radius of where the planned blockers hold the enemies (they are knocked out
- * there). Ranged reach is not split by route: the field model keeps no enemy keys per route, so every route of the kind
- * counts.
+ * Rows 6a / 6l / 6l2, the coming wave's threats on the own board, lane by lane (prtsWaveSummary `lanes`: the enemies
+ * that really come on each route). `exposure` per tile: the lane tiles from which a ranged enemy of THAT lane reaches it
+ * while it still walks — every tile before the lane's first planned blocker (a held enemy fights its blocker), every tile
+ * of a flying lane — by that lane's largest reach; a lane without ranged enemies adds nothing. `hazard`: the tiles within
+ * a lane's largest death area or attack area (the sim's own radii, prtsEnemyTraits) of the tile where its first planned
+ * blocker holds its enemies (they fight and are knocked out there).
  */
 function threatZones(ctx, plan) {
   const w = prtsWaveSummary(ctx.m, ctx.ps);
-  const contact = contactOf(ctx, plan);
-  const groundSrc = new Set();
-  const flySrc = new Set();
-  const deaths = new Set();
-  ctx.model.routes.forEach((rt, ri) => {
-    const held = !rt.fly && contact.has(ri) ? contact.get(ri) : -1;
-    if (held >= 0) deaths.add(rt.tiles[held]);
-    const end = held >= 0 ? held : rt.tiles.length;
-    for (let i = 0; i < end; i++) (rt.fly ? flySrc : groundSrc).add(rt.tiles[i]);
-  });
-  const exposure = countNear(flySrc, w.flyReach, countNear(groundSrc, w.groundReach));
-  return { exposure, hazard: new Set(countNear(deaths, w.hazardRadius).keys()) };
+  const blockers = blockerTiles(ctx, plan);
+  const exposure = new Map();
+  const hazard = new Set();
+  for (const lane of w.lanes) {
+    const held = laneHeld(lane, blockers);
+    if (lane.reach > 0) countNear(new Set(lane.tiles.slice(0, held >= 0 ? held : lane.tiles.length)), lane.reach, exposure);
+    const hr = Math.max(lane.deathR, lane.areaR);
+    if (hr > 0 && held >= 0) for (const k of countNear(new Set([lane.tiles[held]]), hr).keys()) hazard.add(k);
+  }
+  return { exposure, hazard };
 }
+
+/** Does the wave carry a threat the frail-unit refinement answers (a lane with ranged enemies, death or attack areas)? */
+const waveThreat = (w) => w.lanes.some((l) => l.reach > 0 || l.deathR > 0 || l.areaR > 0);
 
 /**
  * Rows 6a / 6l: the frail units of a plan — not a blocker holding an enemy road tile, and an attack-to-heal medic
@@ -942,21 +965,27 @@ function frailJob(ctx, plan, uid, key, dir, contact) {
 }
 
 /**
- * Rows 6a / 6l: each frail unit (frailUnits) standing in the wave's ranged reach or on a death hazard (threatZones) moves
- * to the free legal tile off the hazard that is least exposed to ranged enemies (fewest reaching route tiles; none: out
- * of reach, behind the blockers) and less exposed than its own tile — or, on a hazard only, off it and no more exposed —,
- * where its job behind the blockers (frailJob) is above 0 and keeps FRAIL_JOB_KEEP of the job it had (less exposed) or
- * all of it (a hazard only); the largest job breaks a tie; the facing is the one doing the job best. A wave without
- * ranged enemies or death hazards changes nothing: a frail medic may stand forward then (row 6a).
+ * Rows 6a / 6l / 6l2: each frail unit (frailUnits) standing in the ranged reach of a lane that carries ranged enemies or
+ * on a death / attack area (threatZones) moves to the free legal tile off the areas that is least exposed to ranged
+ * enemies (fewest reaching lane tiles; none: out of reach, behind the blockers) and less exposed than its own tile — or,
+ * on an area only, off it and no more exposed —, where its job behind the blockers (frailJob) is above 0 and keeps
+ * FRAIL_JOB_KEEP of the job it had (less exposed) or all of it (an area only); the largest job breaks a tie; the facing is
+ * the one doing the job best. A wave without such threats changes nothing: a frail medic may stand forward then (row 6a).
+ * `all`: every unit but the blockers on the road (the 'hazard' step, row 6l2 (c): the blockers' healers and the dealers
+ * behind them off the areas of the enemies that die where the blockers hold them), and only the areas count.
  */
-function refineFrail(ctx, plan) {
+function refineFrail(ctx, plan, { all = false } = {}) {
   const w = prtsWaveSummary(ctx.m, ctx.ps);
-  if (!(w.reach > 0) && !(w.hazardRadius > 0)) return false;
+  if (all ? !w.lanes.some((l) => l.deathR > 0 || l.areaR > 0) : !waveThreat(w)) return false;
   const zones = threatZones(ctx, plan);
+  if (all) zones.exposure = new Map();
   const contact = contactOf(ctx, plan);
   const exp = (k) => zones.exposure.get(k) || 0;
   let changed = false;
-  for (const uid of frailUnits(ctx, plan)) {
+  const who = all
+    ? [...plan.keys()].filter((uid) => { const r = ctx.rec(uid); return r && !(isBlockerRec(r) && ctx.model.ground.has(plan.get(uid))); })
+    : frailUnits(ctx, plan);
+  for (const uid of who) {
     const key = plan.get(uid);
     const here = exp(key);
     const onHazard = zones.hazard.has(key);
@@ -987,6 +1016,189 @@ function refineFrail(ctx, plan) {
   return changed;
 }
 
+/** How many tiles of `tiles` the range of `uid` at `key` facing `dir` covers. */
+function tilesInRange(ctx, uid, key, dir, tiles) {
+  const [row, col] = parseKey(key);
+  const area = new Set(rangeTiles(ctx.rec(uid), row, col, dir));
+  let n = 0;
+  for (const k of tiles) if (area.has(k)) n++;
+  return n;
+}
+
+/**
+ * The free legal (tile, facing) — its own tile with another facing included — where `score` is highest and above
+ * `above`, and `keep` (the unit's job there, frailJob) holds; best score, then the larger job, then the board scan order.
+ */
+function bestSpot(ctx, plan, uid, score, above, keep) {
+  const taken = new Set(plan.values());
+  const own = plan.get(uid);
+  let best = null;
+  for (let row = FIELD.r1; row >= FIELD.r0; row--) {
+    for (let col = FIELD.c0; col <= FIELD.c1; col++) {
+      const k = tileKey(row, col);
+      if ((k !== own && taken.has(k)) || !ctx.canSit(uid, k, plan)) continue;
+      for (const dir of PLAN_DIRS) {
+        const s = score(k, dir);
+        if (!(s > above + 1e-9)) continue;
+        const job = keep(k, dir);
+        if (job === false) continue;
+        if (!best || s > best.s + 1e-9 || (Math.abs(s - best.s) <= 1e-9 && job > best.job + 1e-9)) best = { k, dir, s, job };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Row 6l2 (b): air units on the lanes flyers take. The flying lane (or a ground lane with 近地悬浮 hoverers) whose air
+ * enemies the plan's anti-air units (hitsFlyRec, a dealer, not a blocker on the road) cover least — Σ over those units of
+ * the lane tiles in range — gets one of them moved (or turned) to the free legal tile covering most of that lane, the one
+ * gaining most coverage × DPS, keeping FRAIL_JOB_KEEP of its job behind the blockers (frailJob, flying routes included).
+ * Nothing changes when every tile of that lane is covered once already (a tuning choice of this bot: the rehearsal
+ * judges the rest) or when no anti-air unit can cover more.
+ */
+function refineAir(ctx, plan) {
+  const w = prtsWaveSummary(ctx.m, ctx.ps);
+  const lanes = w.lanes.filter((l) => l.airN > 0);
+  if (!lanes.length) return false;
+  const units = [...plan.keys()].filter((uid) => {
+    const r = ctx.rec(uid);
+    return r && hitsFlyRec(r) && !ctx.isHeal(uid) && ctx.dps(uid) > 0 && !(isBlockerRec(r) && ctx.model.ground.has(plan.get(uid)));
+  });
+  if (!units.length) return false;
+  const cover = (lane) => units.reduce((s, uid) => s + tilesInRange(ctx, uid, plan.get(uid), plan.dirOf(uid), lane.tiles), 0);
+  const target = lanes
+    .map((lane) => ({ lane, c: cover(lane) }))
+    .sort((a, b) => a.c - b.c || b.lane.airN - a.lane.airN || (a.lane.id < b.lane.id ? -1 : 1))[0];
+  if (target.c >= target.lane.tiles.length) return false;
+  const contact = contactOf(ctx, plan);
+  let pick = null;
+  for (const uid of units) {
+    const key = plan.get(uid);
+    const cur = tilesInRange(ctx, uid, key, plan.dirOf(uid), target.lane.tiles);
+    const had = frailJob(ctx, plan, uid, key, plan.dirOf(uid), contact);
+    const spot = bestSpot(ctx, plan, uid, (k, dir) => tilesInRange(ctx, uid, k, dir, target.lane.tiles), cur,
+      (k, dir) => { const v = frailJob(ctx, plan, uid, k, dir, contact); return v + 1e-9 >= had * FRAIL_JOB_KEEP ? v : false; });
+    if (!spot) continue;
+    const gain = (spot.s - cur) * ctx.dps(uid);
+    if (!pick || gain > pick.gain + 1e-9) pick = { uid, spot, gain };
+  }
+  if (!pick) return false;
+  plan.set(pick.uid, pick.spot.k);
+  plan.dirs.set(pick.uid, pick.spot.dir);
+  return true;
+}
+
+/**
+ * Row 6l2 (c), the owner's rule "an enemy that dies early is an enemy that doesn't hit you more": each damage dealer turns
+ * to the facing that covers most tiles of the lanes carrying enemies with a death or attack area BEFORE the lane's first
+ * planned blocker (each tile weighted by those enemies), when that covers more than its own facing does — they are then
+ * hit while they walk, before they reach the blockers. Only facings change.
+ */
+function refineEarly(ctx, plan) {
+  const w = prtsWaveSummary(ctx.m, ctx.ps);
+  const blockers = blockerTiles(ctx, plan);
+  const pre = [];
+  for (const lane of w.lanes) {
+    const n = lane.deathN + lane.areaN;
+    if (lane.fly || !n) continue;
+    const held = laneHeld(lane, blockers);
+    pre.push({ tiles: lane.tiles.slice(0, held >= 0 ? held : lane.tiles.length), n });
+  }
+  if (!pre.length) return false;
+  let changed = false;
+  for (const [uid, key] of plan) {
+    if (ctx.isHeal(uid) || !(ctx.dps(uid) > 0)) continue;
+    const score = (dir) => pre.reduce((s, p) => s + p.n * tilesInRange(ctx, uid, key, dir, p.tiles), 0);
+    const cur = plan.dirOf(uid);
+    let best = cur;
+    let bestS = score(cur);
+    for (const dir of PLAN_DIRS) {
+      const s = score(dir);
+      if (s > bestS + 1e-9) {
+        best = dir;
+        bestS = s;
+      }
+    }
+    if (best !== cur) {
+      plan.dirs.set(uid, best);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * The chess whose own text (trait, talents, skills, module: data/chess.json) says it lifts 隐匿 — "隐匿效果失效" /
+ * "隐匿失效" (Ines 影哨, SilverAsh 鹰眼视觉, Horn, SilverAsh the Reignfrost); the sim's kits implement them (status
+ * `reveal`, targeting.js enemyStealthed). Cached per chess id.
+ */
+const revealMemo = new Map();
+function revealsStealth(ctx, uid) {
+  const p = ctx.byUid.get(uid);
+  if (!p || p.kind !== 'chess') return false;
+  if (revealMemo.has(p.id)) return revealMemo.get(p.id);
+  const c = ctx.gd.chess(p.id);
+  let text = '';
+  try {
+    text = JSON.stringify([c?.trait, c?.talents, c?.skills, c?.module]);
+  } catch { /* no text */ }
+  const v = /隐匿(?:效果)?失效/.test(text);
+  if (revealMemo.size < 1024) revealMemo.set(p.id, v);
+  return v;
+}
+
+/**
+ * Row 6l2 (d): stealth enemies (prtsEnemyTraits `stealth`: the flag seen in the probe, or the INVISIBLE type) can be hit
+ * only when revealed or blocked (targeting.js enemyStealthed). For the ground lane with the most stealth enemies: a unit
+ * that reveals (revealsStealth) moves or turns to cover most of that lane before its first blocker, keeping
+ * FRAIL_JOB_KEEP of its job; with none, a lane no blocker holds gets one — a blocker that holds no lane (off the road or
+ * a second one on it) moves to the free legal tile of that lane nearest the objective.
+ */
+function refineStealth(ctx, plan) {
+  const w = prtsWaveSummary(ctx.m, ctx.ps);
+  const lane = w.lanes.filter((l) => !l.fly && l.stealthN > 0).sort((a, b) => b.stealthN - a.stealthN || (a.id < b.id ? -1 : 1))[0];
+  if (!lane) return false;
+  const blockers = blockerTiles(ctx, plan);
+  const held = laneHeld(lane, blockers);
+  const pre = lane.tiles.slice(0, held >= 0 ? held : lane.tiles.length);
+  const contact = contactOf(ctx, plan);
+  let pick = null;
+  for (const uid of plan.keys()) {
+    if (!revealsStealth(ctx, uid)) continue;
+    const key = plan.get(uid);
+    const cur = tilesInRange(ctx, uid, key, plan.dirOf(uid), pre);
+    const had = frailJob(ctx, plan, uid, key, plan.dirOf(uid), contact);
+    const spot = bestSpot(ctx, plan, uid, (k, dir) => tilesInRange(ctx, uid, k, dir, pre), cur,
+      (k, dir) => { const v = frailJob(ctx, plan, uid, k, dir, contact); return v + 1e-9 >= had * FRAIL_JOB_KEEP ? v : false; });
+    if (spot && (!pick || spot.s > pick.spot.s + 1e-9)) pick = { uid, spot };
+  }
+  if (pick) {
+    plan.set(pick.uid, pick.spot.k);
+    plan.dirs.set(pick.uid, pick.spot.dir);
+    return true;
+  }
+  if (held >= 0) return false;
+  const holding = new Set();
+  for (const l of w.lanes) {
+    const h = laneHeld(l, blockers);
+    if (h >= 0) holding.add(l.tiles[h]);
+  }
+  const taken = new Set(plan.values());
+  for (const [uid, key] of plan) {
+    const r = ctx.rec(uid);
+    if (!r || ctx.isToken(uid) || !isBlockerRec(r) || holding.has(key)) continue;
+    for (let i = lane.tiles.length - 1; i >= 0; i--) {
+      const k = lane.tiles[i];
+      if (taken.has(k) || !ctx.canSit(uid, k, plan)) continue;
+      plan.set(uid, k);
+      plan.dirs.set(uid, bestLaneDir(ctx, uid, k, contactOf(ctx, plan)).dir);
+      return true;
+    }
+  }
+  return false;
+}
+
 const REFINE_STEPS = Object.freeze({
   front: refineFrontRow,
   facing: refineFacings,
@@ -995,19 +1207,40 @@ const REFINE_STEPS = Object.freeze({
   summon: (ctx, plan) => refineSummons(ctx, plan, 0),
   summon2: (ctx, plan) => refineSummons(ctx, plan, 1),
   frail: refineFrail,
+  hazard: (ctx, plan) => refineFrail(ctx, plan, { all: true }),
+  air: refineAir,
+  early: refineEarly,
+  stealth: refineStealth,
 });
 
 /** The refinement orders of prtsRefinedPlans, by expected effect (the measured rounds). */
 const REFINE_ORDERS = Object.freeze([['facing1', 'mire', 'summon'], ['summon'], ['front', 'facing1'], ['facing'], ['summon2'], ['facing1']]);
-/** Rows 6a / 6l: put first when the wave has ranged enemies or death hazards (prtsWaveSummary). */
-const THREAT_ORDERS = Object.freeze([['frail'], ['frail', 'facing1', 'mire', 'summon']]);
+/** Rows 6a / 6l: the general refinements a wave candidate is also tried with, after the singles (prtsRefinedPlans). */
+const THREAT_TAIL = Object.freeze(['facing1', 'mire', 'summon']);
+
+/**
+ * Rows 6l / 6l2: the wave steps the coming wave calls for, most important first (a tuning choice of this bot): the frail
+ * units out of the ranged / area lanes, anti-air on the flyers' lane, everyone off the death / attack areas, stealth
+ * coverage, the dealers facing the area enemies' approach.
+ */
+function waveSteps(w) {
+  const out = [];
+  if (waveThreat(w)) out.push('frail');
+  if (w.air) out.push('air');
+  if (w.lanes.some((l) => l.deathR > 0 || l.areaR > 0)) out.push('hazard');
+  if (w.stealth) out.push('stealth');
+  if (w.lanes.some((l) => !l.fly && l.deathN + l.areaN > 0)) out.push('early');
+  return out;
+}
 
 /**
  * Refined copies of `plan` worth a rehearsal slot, by expected effect (the measured rounds: a summon's tile and a
  * dealer's facing each turned a leaking round into a clean one): every refinement together, the summons on their best
- * guessed tile alone, the facings alone, the summons on their second guess, the front row with its facings. A wave with
- * ranged enemies or death hazards (prtsWaveSummary) puts the frail units out of their reach first (rows 6a / 6l). Copies
- * equal to `plan` or to each other are left out. No randomness, no simulation: the rehearsal judges them.
+ * guessed tile alone, the facings alone, the summons on their second guess, the front row with its facings. A wave that
+ * calls for wave steps (waveSteps: ranged / area lanes, flyers, death areas, stealth) puts them all together second,
+ * then — after the front row — each alone and all with the general refinements (rows 6a / 6l / 6l2): at most
+ * 2 + waveSteps (≤ 5) more copies. Copies equal to `plan` or to each other are left out (a step that changes nothing
+ * takes no slot). No randomness, no simulation: the rehearsal judges them.
  */
 export function prtsRefinedPlans(m, ps, chosen, plan) {
   if (!plan || !plan.size || !m.wave) return [];
@@ -1015,11 +1248,15 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
   const seen = new Set([planSignature(plan)]);
   const out = [];
   const w = prtsWaveSummary(m, ps);
-  // a threat variant second, behind the measured best refinement, the combined one after the front row (round 4 of the
-  // recorded match, I:/ClaudeCrew/work/lead-prts/wave/meas4b.log: both first pushed the front-row variant, the round's
+  tracePrtsWave(m, ps);
+  // the wave steps together second, behind the measured best refinement, so a count of 6 (3 refined slots) tries them;
+  // each alone and all with the general refinements after the front row (round 4 of the recorded match,
+  // I:/ClaudeCrew/work/lead-prts/wave/meas4b.log: a threat variant before it pushed the front-row variant, the round's
   // best, out of a count of 6)
-  const orders = w.reach > 0 || w.hazardRadius > 0
-    ? [REFINE_ORDERS[0], THREAT_ORDERS[0], REFINE_ORDERS[1], REFINE_ORDERS[2], THREAT_ORDERS[1], ...REFINE_ORDERS.slice(3)]
+  const steps = waveSteps(w);
+  const orders = steps.length
+    ? [REFINE_ORDERS[0], steps, REFINE_ORDERS[1], REFINE_ORDERS[2], ...(steps.length > 1 ? steps.map((s) => [s]) : []),
+      [...steps, ...THREAT_TAIL], ...REFINE_ORDERS.slice(3)]
     : REFINE_ORDERS;
   for (const names of orders) {
     const next = copyPlan(plan);
@@ -1250,7 +1487,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     plans.push(pl);
   };
 
-  const budget = prtsRehearsalBudget(m);
+  const budget = prtsRehearsalBudget(m, ps);
   const bossWave = !m.wave && m.round >= gd.bossRound && !!m.bossGroupOf?.(ps)?.wave;
   if (bossWave) {
     const leadInfo = fieldModel(m, ps, true).lead;
@@ -2642,9 +2879,9 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
 
     // (fork) a sweep's count above 8: the same grid as the default path, distinct layouts only (SWEEP_LAYOUT_VARIANTS)
-    if (final && m.wave && prtsRehearsalBudget(m) > FIXED_REHEARSAL_SLOTS) {
+    if (final && m.wave && prtsRehearsalBudget(m, ps) > FIXED_REHEARSAL_SLOTS) {
       for (const variant of SWEEP_LAYOUT_VARIANTS) {
-        if (plans.length >= prtsRehearsalBudget(m)) break;
+        if (plans.length >= prtsRehearsalBudget(m, ps)) break;
         addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
       }
     }
@@ -2679,7 +2916,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const maxPlans = Math.min(Math.max(12, m.botRehearsal || 0), Math.max(m.botRehearsal || 0, 8) + 4);
   // the refined copies of the first plan go inside the first botRehearsal slots, which a synchronous rehearsal
   // simulates too; the list keeps its length (a count above 8 also fills it: withRefinedPlans)
-  const refineBudget = prtsRehearsalBudget(m);
+  const refineBudget = prtsRehearsalBudget(m, ps);
   const ranked = final && m.wave && m.botRehearsal > 0
     ? withRefinedPlans(m, ps, rehChosen, plans.slice(0, maxPlans), refineBudget)
     : plans;

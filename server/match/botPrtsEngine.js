@@ -5,7 +5,8 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
-import { gdOf, isAiSeat, isBondBlocked, prtsState, tryAction } from './botPrtsMacro.js';
+import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsState, tryAction } from './botPrtsMacro.js';
+import { traitBuyValues } from './botPrtsTraits.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -70,23 +71,10 @@ const MULTIPLIER_GARRISON_KEYS = new Set([
 
 const COIN_ITEM_RE = /^chess_item_1_03_e_/;
 
-const ASHLOCK_BASE = 'chess_char_2_18_a';
-const FLAMETAIL_BASE = 'chess_char_4_19_a';
-const SWIRE_BASE = 'chess_char_3_03_a';
-const PROVENCE_BASE = 'chess_char_1_07_a';
-const EXUSIAI_BASE = 'chess_char_3_01_a';
-const EXUSIAI2_BASE = 'chess_char_6_13_a';
+// The natural cycle's per-operator list (Swire, Flametail, Provence, Mudrock, Greyy, Texas, Shamare, Exusiai, Earthspirit,
+// Tin Man, Leizi, Ashlock, Recordkeeper, rows 6h2 / 6h3) is replaced by the trait reader (scoreCycleShopSlot).
 const WILDMANE_BASE = 'chess_char_1_19_a';
 const MOUNTAIN_BASE = 'chess_char_5_17_a';
-const TINMAN_T1_BASE = 'chess_char_1_16_a';
-const EARTHSPIRIT_BASE = 'chess_char_1_11_a';
-const RECORDKEEPER_T4_BASE = 'chess_char_4_15_a';
-const RECORDKEEPER_T5_BASE = 'chess_char_5_23_a';
-const GREYY_BASE = 'chess_char_1_14_a';
-const TEXAS_BASE = 'chess_char_1_08_a';
-const SHAMARE_BASE = 'chess_char_3_15_a';
-const MUDROCK_BASE = 'chess_char_4_18_a';
-const LEIZI_BASE = 'chess_char_1_03_a';
 const SANTALLA_BASE = 'chess_char_5_21_a';
 const INES_BASE = 'chess_char_4_04_a';
 
@@ -120,14 +108,6 @@ const ENGINE_BRIDGE_BONUS = Object.freeze({
   chess_char_5_15_a: 10, // Thorns Alter: +4 prep-end active bonds
   chess_char_6_07_a: 10, // Vina Victoria: [victoriaShip, miraShip]
 });
-
-const GAIN_LAYER_EFFECTS = new Set([
-  'SERVER_ADD_BOND_CHESS_ALL',
-  'SERVER_ADD_BOND_METHOD',
-  'SERVER_ADD_BOND',
-  'SERVER_ADD_MULTIPLE_BOND',
-  'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER',
-]);
 
 export function isHandEngineBond(gd, bondId) {
   return ENGINE_BONDS.includes(bondId) && gd?.bond?.(bondId)?.countMode === 'BOARD_AND_DECK';
@@ -270,24 +250,6 @@ export function neededHandEngineBonds(m, ps, rec) {
   }
   return [];
 }
-
-export const CYCLE_SHOP_BASES = Object.freeze(new Set([
-  FLAMETAIL_BASE,
-  SWIRE_BASE,
-  ASHLOCK_BASE,
-  EXUSIAI_BASE,
-  EXUSIAI2_BASE,
-  PROVENCE_BASE,
-  TINMAN_T1_BASE,
-  EARTHSPIRIT_BASE,
-  RECORDKEEPER_T4_BASE,
-  RECORDKEEPER_T5_BASE,
-  GREYY_BASE,
-  TEXAS_BASE,
-  SHAMARE_BASE,
-  MUDROCK_BASE,
-  LEIZI_BASE,
-]));
 
 /**
  * True when a hyper engine seat is mature (`L5+`, R8+) and both seat and co-op lobby LP are healthy
@@ -519,49 +481,6 @@ function crackCoinItems(ps) {
   }
 }
 
-function estimateGainLayers(m, ps, gd, rec, hasTopTarget, focus) {
-  let useful = 0;
-  let anyGain = false;
-  const wantsBond = (b) => b && (ps.layers?.[b] || 0) < BOND_LAYER_CAP && (
-    ps.bonds?.[b]?.active || b === focus || (ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b))
-  );
-
-  for (const gid of rec.garrisonIds || []) {
-    const g = gd.garrison(gid);
-    if (!g || g.eventType !== 'SERVER_GAIN') continue;
-    anyGain = true;
-    if (!GAIN_LAYER_EFFECTS.has(g.effectKey)) continue;
-    const bb = g.bb || {};
-    const bbStr = g.bbStr || {};
-
-    if (g.effectKey === 'SERVER_ADD_BOND_CHESS_ALL') {
-      const cnt = Number(bb.count) || 0;
-      for (const b of rec.bonds || []) {
-        if (wantsBond(b)) useful += cnt;
-      }
-    } else if (g.effectKey === 'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER') {
-      if (hasTopTarget) useful += Number(bb.count) || 0;
-    } else if (g.effectKey === 'SERVER_ADD_BOND_METHOD') {
-      const target = bbStr.bond;
-      if (bbStr.add_method === 'shoplv' && wantsBond(target)) {
-        useful += (Number(bb.multi) || 1) * (ps.shop?.level || 1);
-      }
-    } else if (g.effectKey === 'SERVER_ADD_BOND') {
-      const cnt = Number(bb.count) || 0;
-      for (const b of String(bbStr.bond || '').split(',').map((s) => s.trim()).filter(Boolean)) {
-        if (wantsBond(b)) useful += cnt;
-      }
-    } else if (g.effectKey === 'SERVER_ADD_MULTIPLE_BOND') {
-      const targets = String(bbStr.bond || '').split(',').map((s) => s.trim()).filter(Boolean);
-      const counts = String(bbStr.count || '').split(',').map((s) => Number(s.trim()) || 0);
-      targets.forEach((b, i) => {
-        if (wantsBond(b)) useful += counts[i] || 0;
-      });
-    }
-  }
-  return { useful, anyGain };
-}
-
 /**
  * The natural cycle's score of a shop slot (naturalInfiniteSteps buys the best one and sells the leftovers again,
  * sellNaturalCycleLeftovers), or -1. Never a custom tier 6 operator: the seat keeps every one it owns
@@ -572,103 +491,22 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (isCustomKeepId(gd, slot.id)) return -1;
   if (freeSlot(ps.hand) < 0) return -1;
   const price = ps.priceOf(slot);
-  const base = gd.baseIdOf(slot.id);
-  const investActive = invMul >= 2;
-  const visiActive = !!ps.bonds?.visiShip?.active;
-  const visiL = ps.layers?.visiShip || 0;
-  const visi150 = visiActive && visiL >= 150;
-  const isSelfFunding = price === 0
-    || (price === 1 && visi150)
-    || (invMul >= 2 && (base === SWIRE_BASE || base === FLAMETAIL_BASE || (base === PROVENCE_BASE && price <= 2)))
-    || (base === EXUSIAI2_BASE && 2 * invMul + 1 >= price)
-    || (base === EXUSIAI_BASE && invMul + 1 >= price);
-  if (price > ps.funds - (isSelfFunding ? 0 : reserve)) return -1;
   const rec = gd.chess(slot.id);
   if (!rec) return -1;
-
-  const miraActive = !!ps.bonds?.miraShip?.active;
-  const hasTopTarget = !!topUncappedActiveBond(ps);
-  const focus = prtsState(ps).focus ?? null;
-  const { useful: baseGainLayers, anyGain } = estimateGainLayers(m, ps, gd, rec, hasTopTarget, focus);
-
-  if (price === 0) {
-    return anyGain ? 1120 + Math.min(80, baseGainLayers * invMul * 4) : 960;
+  // Rows 6h2, 6h3: the cycle buys and sells again, so it pays only when the trait reader's sum of what obtaining and
+  // selling this operator pays on her board (the obtain repeat of an active Investor, the board's counters of obtains
+  // and funds spent, stacks at what they reach, Foresight's coins and discount share) is above its price; break-even
+  // is refused. A buy whose funds come straight back (the sale, its fund and refresh rewards) may dip into the reserve.
+  // `profitOnly` takes only a cycle whose funds alone come back with profit. `invMul` is kept for the callers' order.
+  const tv = traitBuyValues(m, ps, { gd, owned: ownedBandSummary(m, ps) }, slot.id, price);
+  if (!(tv.buySell > 1e-9)) return -1;
+  let cashBack = 0;
+  for (const r of tv.rewards) {
+    if (r.on !== 'hold' && (r.kind === 'funds' || r.kind === 'refresh')) cashBack += r.funds;
   }
-  if (visi150 && price === 1) {
-    if (anyGain || (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b))) {
-      return 940 + Math.min(80, baseGainLayers * invMul * 4);
-    }
-    const hasGainOrSpendPrinter = ps.allChess().some((p) => {
-      const pb = gd.baseIdOf(p.id);
-      return pb === MOUNTAIN_BASE || pb === DUSK_BASE || pb === ASTGENNE_BASE;
-    });
-    if (hasGainOrSpendPrinter || invMul >= 2) return 900;
-  }
-  if (base === SWIRE_BASE && (investActive || (!profitOnly && price <= 2))) {
-    return (investActive ? 1250 : 480) - price * 5;
-  }
-  if (base === FLAMETAIL_BASE && (investActive || (!profitOnly && price <= 3))) {
-    return (investActive ? 1220 : 440) - price * 5;
-  }
-  if (base === PROVENCE_BASE && ((investActive && price <= 2) || price <= 1 || (!profitOnly && price <= 2))) {
-    const scBase = ((investActive && price <= 2) || price <= 1) ? 1160 : 880;
-    return scBase + invMul * 25 - price * 5;
-  }
-  if (base === MUDROCK_BASE && (price <= 2 || (price <= 3 && invMul >= 2))) {
-    return (price <= 2 ? 1150 : 1020) - price * 5;
-  }
-  // rows 6h / 6h2: Greyy's sale gives 1 fund now and 1 at the next prep (data/chess.json chess_char_1_14_a price 2,
-  // sellPrice 1; data/garrisons.json garrison_67_a SERVER_CHESS_SOLD SERVER_ONCE_GOLD count 1), so at
-  // price 2 the cycle only breaks even; it pays at price 1 or under an active Investor, which doubles what he gives
-  if (base === GREYY_BASE && (price <= 1 || (investActive && price <= 2))) {
-    return (price <= 1 ? 1140 : 1010) - price * 5;
-  }
-  if (base === TEXAS_BASE && (price <= 1 || (!profitOnly && price <= 2 && (invMul >= 3 || visi150 || ps.funds - price >= reserve + 6)))) {
-    return (price <= 1 ? 1090 : 860) - price * 5;
-  }
-  if (base === SHAMARE_BASE && (price <= 2 || (!profitOnly && price <= 3 && (invMul >= 3 || visi150 || investActive)))) {
-    return (price <= 2 ? 1080 : 840) - price * 5;
-  }
-  if (base === EXUSIAI_BASE || base === EXUSIAI2_BASE) {
-    const gainGold = base === EXUSIAI2_BASE ? 2 : 1;
-    if (gainGold * invMul + 1 >= price) return 1060 + gainGold * invMul * 10 - price * 5;
-  }
-  if (base === EARTHSPIRIT_BASE && price <= 2 && (investActive || visiActive || miraActive)) {
-    return 1050 + invMul * 20 - price * 5;
-  }
-  if (base === TINMAN_T1_BASE && price <= 2 && investActive && (ps.layers?.investShip || 0) < 100) {
-    return 1040 - price * 5;
-  }
-  if (!profitOnly && base === LEIZI_BASE && price <= 2
-    && ps.bonds?.yanShip?.active && (ps.layers?.yanShip || 0) < BOND_LAYER_CAP) {
-    return 920 + (ps.shop?.level || 1) * invMul * 5 - price * 5;
-  }
-  if (base === ASHLOCK_BASE && hasTopTarget && (investActive || visi150 || (!profitOnly && price <= 2))) {
-    return (investActive ? 960 : 560) - price * 5;
-  }
-  if (!profitOnly && investActive && (base === RECORDKEEPER_T4_BASE || base === RECORDKEEPER_T5_BASE)
-    && (((ps.bonds?.yanShip?.active && (ps.layers?.yanShip || 0) < BOND_LAYER_CAP))
-      || (miraActive && (ps.layers?.miraShip || 0) < BOND_LAYER_CAP))
-    && ps.funds - price >= reserve + 3) {
-    return 740 + invMul * 20 - price * 5;
-  }
-
-  if (!profitOnly) {
-    const usefulLayers = baseGainLayers * invMul;
-    if (usefulLayers > 0) {
-      if (price <= 2 && usefulLayers >= (invMul >= 3 || visi150 ? 4 : 6)
-        && ((invMul >= 3 || visi150) || ps.funds - price >= reserve + 4)) {
-        return 860 + Math.min(200, usefulLayers * 10);
-      }
-      if (price <= 3 && usefulLayers >= 8 && (invMul >= 3 || visi150)) {
-        return 720 + Math.min(180, usefulLayers * 8);
-      }
-      if (invMul >= 3 && usefulLayers >= 12 && ps.funds - price >= reserve + 4) {
-        return 640 + Math.min(160, usefulLayers * 6) - price * 5;
-      }
-    }
-  }
-  return -1;
+  if (profitOnly && !(cashBack > price + 1e-9)) return -1;
+  if (price > ps.funds - (cashBack >= price ? 0 : reserve)) return -1;
+  return 640 + Math.min(610, tv.buySell * 60);
 }
 
 function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, profitOnly = false) {

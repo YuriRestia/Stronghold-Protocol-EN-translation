@@ -478,6 +478,16 @@ report): those stay on the bot Worker.
 **64 per seat and prep** (`POOL_MAX_CANDIDATES`). It is done when nothing new is left or the window ends (the best so far
 stands). Only the pooled live path grows: sweeps, tests and Node runs keep their fixed count and their results.
 
+**Buys tested in rehearsal (row 6p2) stay out of the browser.** In count mode PRTS simulates her best few unit buys on the
+coming wave before she buys (`botPrtsProbe.js`, taken out of the prep's count; [BOT_STRATEGIES](BOT_STRATEGIES.md)). Her buys
+happen in the plan stage, which runs synchronously in the bot Worker before the plan ack and blocks the next seat's plan, and the
+pool only serves the rehearsal after that ack; a probe there (0.15–0.45 s each on the owner's PC, measured on generated
+rounds 4–8 preps) would stretch the sequential plan stage instead of the shared 15 s window. So the executor (`ShadowMatch`,
+and a server simulation pool) probes nothing and keeps the static buy order (`timedMode`). What the browser path would need:
+the plan stage split at the buy decision, the probe battles sent to the pool as candidates of their own (each a BattleSpec
+built like `prtsProbeWave`'s), the buy taken when they come back, and the plan ack after it, with the probes' time counted in
+the seat's window.
+
 **The record.** A final batch carries `rehearsal: { candidates, completed, choice, simulated, pooled? }`; the server checks it
 (`rehearsalMark`, at most 64 indices) and the record keeps it as a `rehearsal` action of that seat (`records.js`). Record
 replay (`tools/replay-record.mjs`) replays the recorded layout moves and treats the mark as an observation; the theater's

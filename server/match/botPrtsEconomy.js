@@ -104,7 +104,9 @@ import {
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
+import { prtsProbeBuyPick } from './botPrtsProbe.js';
 import { prtsTraceOf, pushPrtsTrace, traceNum, tracePiece } from './botPrtsTrace.js';
+import { ownedSupplyMap, recurringSupply, stackSupplyPoints, traitBuyValues } from './botPrtsTraits.js';
 
 const SILENCE_BASE = 'chess_char_2_02_a';
 const BAGPIPE_BASE = 'chess_char_4_07_a';
@@ -1099,11 +1101,8 @@ function isWantedMultiplierRec(gd, ps, rec, inFocus) {
   return true;
 }
 
-// Bot tuning, not game values (playbook rows 6j, 6p, 6q): buy-score points per alliance stack a stack source adds over
-// the preps left, when the alliance has no other stack source on the seat and when it already has one, and their cap.
-const STACK_SOLE_W = 1;
-const STACK_SHARED_W = 0.35;
-const STACK_SOURCE_CAP = 40;
+// Rows 6j, 6j2, 6p: a stack source's buy-score value comes from the trait reader (botPrtsTraits.js stackSupplyPoints:
+// what its stacks reach on her board, its weights and cap labelled bot tuning there).
 // Bot tuning: the share of a threshold bonus kept when the alliance it turns on scales with stacks and has none and no
 // source to get them (row 6j: "active at 0 stacks it is worth little").
 const IDLE_ACTIVATION_SHARE = 0.5;
@@ -1125,61 +1124,6 @@ function layerScalingBond(gd, bondId) {
   const bond = gd.bond(bondId);
   if (!bond) return false;
   return (bond.effectDescParams || []).some((p) => p && p.perStack) || (bond.layerMilestones || []).length > 0;
-}
-
-/** Alliance id -> owned bases whose recurring traits add stacks to it (analyzeChessGarrisons stackBonds). */
-function ownedStackSources(m, ps, ctx) {
-  if (ctx._stackSources) return ctx._stackSources;
-  const gd = ctx.gd;
-  const out = new Map();
-  const seen = new Set();
-  for (const piece of ps.allChess()) {
-    const base = gd.baseIdOf(piece.id);
-    if (seen.has(base)) continue;
-    seen.add(base);
-    const rec = gd.chess(piece.id);
-    if (!rec) continue;
-    const e = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
-    for (const b of e.stackBonds) {
-      if (!out.has(b)) out.set(b, new Set());
-      out.get(b).add(base);
-    }
-  }
-  ctx._stackSources = out;
-  return out;
-}
-
-/** True when the alliance is active, or this unit (a base the seat does not own yet) turns it on. */
-function bondLiveWith(gd, ps, ctx, bondId, base) {
-  if (ps.bonds?.[bondId]?.active) return true;
-  if (ctx.owned.bases.has(base)) return false;
-  const bond = gd.bond(bondId);
-  const th = Array.isArray(bond?.thresholds) && bond.thresholds.length ? bond.thresholds : [2];
-  return (ctx.owned.counts.get(bondId) || 0) + 1 >= th[0];
-}
-
-/**
- * Row 6p: what a stack source is worth on this board. Each prep it adds `stackPerRound` stacks to its own active
- * alliances (analyzeChessGarrisons); over the preps left before the boss round that is perRound x preps stacks per
- * alliance, worth STACK_SOLE_W a stack when no other owned operator stacks that alliance, STACK_SHARED_W otherwise.
- * Only alliances whose effect grows with stacks (layerScalingBond) and that are active, or that this unit turns on,
- * count; an alliance it cannot stack on this board gives nothing (row 6j). The alliances of the operator in front of
- * Archetto are not known before placement and are not counted.
- */
-function stackSourceValue(m, ps, rec, ctx, econ) {
-  const per = econ.stackPerRound || 0;
-  if (!(per > 0) || m.round >= ctx.gd.bossRound) return 0;
-  const gd = ctx.gd;
-  const base = gd.baseIdOf(rec.chessId ?? rec.id);
-  const preps = Math.max(0, gd.bossRound - m.round);
-  const sources = ownedStackSources(m, ps, ctx);
-  let v = 0;
-  for (const b of rec.bonds || []) {
-    if (isBondBlocked(m, gd, b) || !layerScalingBond(gd, b) || !bondLiveWith(gd, ps, ctx, b, base)) continue;
-    const others = [...(sources.get(b) || [])].filter((x) => x !== base).length;
-    v += per * preps * (others === 0 ? STACK_SOLE_W : STACK_SHARED_W);
-  }
-  return Math.min(STACK_SOURCE_CAP, v);
 }
 
 /**
@@ -1244,7 +1188,8 @@ export function prtsBuyScore(m, ps, id, ctx) {
     if (econ.gainMorph > 0) s += 38;
     // a gain counter is worth its bonus only while the alliance it stacks is on (row 6j: Grain Buds without Yan)
     if (econ.gainCountLive) s += 26;
-    s += stackSourceValue(m, ps, rec, ctx, econ);
+    // rows 6j, 6j2, 6p: the stacks it supplies every prep, valued by what they reach on her board (trait reader)
+    s += stackSupplyPoints(m, ps, ctx, id).points;
     if (econ.isRefreshEngine) s += 22;
     if (inFocus && isWantedMultiplierRec(gd, ps, rec, inFocus)) s += 12;
     if (hyperFarm && m.round >= 7) {
@@ -1309,9 +1254,9 @@ export function prtsBuyScore(m, ps, id, ctx) {
       const th = Array.isArray(bond.thresholds) && bond.thresholds.length ? bond.thresholds : [2];
       const nextHits = th.includes(n + 1);
       // row 6j: turning on an alliance that grows with stacks, with no stack yet and no source for it (this unit
-      // included), is worth part of a threshold
+      // included), is worth part of a threshold; the sources come from the trait reader (recurring stack supply)
       const idle = nextHits && n + 1 === th[0] && layerScalingBond(gd, b) && !(ps.layers?.[b] > 0)
-        && !(econ.stackPerRound > 0) && !ownedStackSources(m, ps, ctx).has(b);
+        && !(recurringSupply(m, ps, ctx, rec).get(b) > 0) && !ownedSupplyMap(m, ps, ctx).has(b);
       const hitShare = idle ? IDLE_ACTIVATION_SHARE : 1;
       if (b === second) s += nextHits ? 20 * hitShare : 10;
       else if (b === 'investShip' && n < 4 && m.round < gd.bossRound) s += nextHits ? 28 : 14;
@@ -2043,10 +1988,7 @@ function refreshMergeEv(m, ps, ctx) {
 export function findCycleCandidate(m, ps, ctx) {
   const gd = ctx.gd;
   if (m.round < 3 || m.round >= gd.bossRound || freeSlot(ps.hand) < 0) return -1;
-  const gainPerBuy = gainCountLayers(m, ps);
   const bankReserve = fundsReserveOf(m, ps);
-  const invMul = investorMultiplier(ps);
-  const boardFull = ps.allChess().length >= ps.deployCap;
 
   let bestSlot = -1;
   let bestEfficiency = 0;
@@ -2069,45 +2011,16 @@ export function findCycleCandidate(m, ps, ctx) {
       return;
     }
 
-    if (econ.gainPoolChar > 0 && invMul >= 2 && ps.funds - price >= 0) {
-      const score = 700 + econ.gainPoolChar * 40;
-      if (score > bestEfficiency) { bestEfficiency = score; bestSlot = idx; }
-      return;
-    }
-
-    const netCost = Math.max(0, price - 1 - econ.gainGoldNext);
-    const totalLayers = gainPerBuy + econ.gainLayersActive;
-
     if (bankReserve > 0 && ps.funds - (price - 1) < bankReserve) return;
 
-    if (boardFull && m.round >= 7 && econ.gainLayersActive >= 6 && (invMul >= 2 || price <= 2) && ps.funds - price >= 0) {
-      const eff = 580 + econ.gainLayersActive * 8 - price * 4;
-      if (eff > bestEfficiency) { bestEfficiency = eff; bestSlot = idx; }
-      return;
-    }
-
-    // Rows 6h / 6h2: a buy-and-sell pays only with a real fund profit (the sale, 1 fund — chess.json sellPrice — and
-    // the next-round funds it gives come to more than its price after discounts, e.g. a 1-fund operator at Foresight's
-    // 150 stacks) or under an active Investor, which multiplies what obtaining it gives. A free refresh alone (Provence)
-    // is no reason: the unit is kept.
-    const saleValue = Number(rec.sellPrice ?? 1);
-    const fundProfit = saleValue + econ.gainGoldNext > price;
-    const profitCycle = fundProfit
-      || (invMul >= 2 && econ.gainFreeRefresh + econ.gainGoldNext >= price - 1 && (econ.gainFreeRefresh > 0 || econ.gainGoldNext > 0));
-    const denom = invMul >= 2 ? Math.max(1, netCost) : Math.max(1, price - 1);
-    const layerPerGold = totalLayers / denom;
-    const minRate = m.round >= 8 ? 2.2 : 3.2;
-
-    const focusCount = ctx.focus ? (ctx.owned.counts.get(ctx.focus) || 0) : 0;
-    const paidCycleOk = m.round >= 8 || focusCount >= 3 || ps.funds - price >= 4;
-
-    if (profitCycle && ps.funds - price >= 0) {
-      const eff = 500 + totalLayers + econ.gainGoldNext * 5 + econ.gainFreeRefresh * 4;
-      if (eff > bestEfficiency) { bestEfficiency = eff; bestSlot = idx; }
-    } else if (m.round >= 5 && paidCycleOk && totalLayers >= 3 && layerPerGold >= minRate && ps.funds - price >= (m.round >= 12 ? 0 : 1)) {
-      const eff = layerPerGold * 10 + (econ.sellRecruit ? 6 : 0);
-      if (eff > bestEfficiency) { bestEfficiency = eff; bestSlot = idx; }
-    }
+    // Rows 6h, 6h2, 6h3: a buy-and-sell is taken only when what the events pay on her board (the trait reader: its
+    // obtain traits under the obtain repeat, the board's counters of obtains and funds spent, its sale and sale
+    // traits; stacks at what they reach) comes to more than its price. Break-even is not taken, and a free refresh
+    // counts its refresh price only (Provence alone breaks even: 2 for the sale and the refresh against 2).
+    const net = traitBuyValues(m, ps, ctx, slot.id, price).buySell;
+    if (!(net > 1e-9) || ps.funds - price < 0) return;
+    const eff = 500 + net * 20;
+    if (eff > bestEfficiency) { bestEfficiency = eff; bestSlot = idx; }
   });
 
   return bestSlot;
@@ -2252,7 +2165,9 @@ function holdsFreezeTarget(m, ps, ctx, slots) {
  * equal totals take the nearer horizon.
  * `shops` replaces the peek (tests); `freezeLook` is set when nothing is worth buying, the current shop holds nothing
  * worth freezing and a free refresh would show something that is (row 6b).
- * @returns {{ horizon: number, buys: number[], total: number, depth: number, freezeLook: boolean }}
+ * `options`: the current shop's kept cards, best value first ({ idx, v, price, kind, base }), which the buy probe
+ * (botPrtsProbe.js prtsProbeBuyPick, row 6p2) tests.
+ * @returns {{ horizon: number, buys: number[], total: number, depth: number, freezeLook: boolean, options: object[] }}
  */
 export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = null, cur = null, shops = null,
   maxDepth = PLAN_MAX_DEPTH } = {}) {
@@ -2367,6 +2282,7 @@ export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, board
   plan.horizon = best.horizon;
   plan.total = Number.isFinite(best.total) ? best.total : 0;
   plan.buys = now.filter((_, i) => best.mask & (1 << i)).map((c) => c.idx);
+  plan.options = now;
   if (!plan.buys.length && plan.horizon === 0 && free > 0 && !holdsFreezeTarget(m, ps, ctx, ps.shop.slots)) {
     const next = shops ? shops[0] : peekFutureShops(m, ps, 1)[0];
     plan.freezeLook = holdsFreezeTarget(m, ps, ctx, next?.slots);
@@ -2565,6 +2481,9 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       // the plan replaces the blind refresh-versus-buy check below: it sees what the refreshes would show
       shouldBuy = plan.buys.length > 0;
       if (shouldBuy) bestSlot = plan.buys[0];
+      // row 6p2: the best few unit buys tested on this wave in rehearsal (count mode only; botPrtsProbe.js)
+      const probed = shouldBuy ? prtsProbeBuyPick(m, ps, plan) : null;
+      if (probed) bestSlot = probed.slot;
     } else if (shouldBuy && boardFull && !bypassEv && canPaidRefresh && refreshCost > 0) {
       const ev = refreshMergeEv(m, ps, ctx);
       if (bestScore < (ev * bestPrice) / refreshCost) shouldBuy = false;
@@ -2943,10 +2862,13 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
     if (invMul < 2 && gainPerBuy < 2) break;
 
     const copies = copyCountsMap(gd, ps);
-    const ownedBefore = ownedBandSummary(m, ps).bases;
+    const owned = ownedBandSummary(m, ps);
+    const ownedBefore = owned.bases;
     const boardFull = ps.allChess().length >= ps.deployCap;
     const activeBonds = new Set(Object.entries(ps.bonds || {}).filter(([, b]) => b?.active).map(([id]) => id));
     if (focus) activeBonds.add(focus);
+    // the trait reader's context: what she owns now (rows 6h2, 6h3)
+    const traitCtx = { gd, owned };
 
     let bestIdx = -1;
     let bestScore = 0;
@@ -2966,10 +2888,14 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false } =
       }
       const trueLayers = gainPerBuy + activeGain * invMul;
       const netCost = Math.max(0, price - 1 - econ.gainGoldNext);
-      const isProfitCycle = econ.gainGoldNext + econ.gainFreeRefresh >= price - 1
-        && (econ.gainGoldNext > 0 || econ.gainFreeRefresh > 0)
+      // rows 6h2, 6h3: on a full board the unit is sold again unless kept (below), so the trade must pay as a
+      // buy-and-sell (the trait reader's sum above its price, break-even refused); with room it is kept and must pay
+      // as a hold
+      const tv = traitBuyValues(m, ps, traitCtx, slot.id, price);
+      const pays = (boardFull ? tv.buySell : tv.hold) > 1e-9;
+      const isProfitCycle = pays && (econ.gainGoldNext > 0 || econ.gainFreeRefresh > 0)
         && ps.funds - price >= reserve;
-      const isHighRoi = trueLayers >= 4
+      const isHighRoi = pays && trueLayers >= 4
         && (trueLayers / Math.max(1, netCost)) >= 4
         && ps.funds - price >= Math.max(reserve, 2);
 

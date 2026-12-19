@@ -189,9 +189,20 @@ later packages copy into its own code. Its rehearsals use their own ranking (`li
 leader damage and layer gains, more kills, then fewer own operators lost, then the quicker clear) and, on wave rounds,
 put refined copies of the first candidate in about half of the other rehearsal slots without adding candidates
 (`botPrtsPlacement.js prtsRefinedPlans`: one suspect facing turned to its lane, summons on the tiles a static guess
-rates best, the damage dealer behind two front-row blockers, off mire tiles; with ranged enemies or death hazards in
-the wave preview (`botPrtsWave.js prtsWaveSummary`: `applyWay` / `rangeRadius`, `PollutedDie`), the frail units off the
-hazards and out of the walking enemies' reach behind the blockers; the rehearsal picks). Unlike the legacy bot's, her
+rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). She reads the coming
+wave per route (`botPrtsWave.js`): `prtsWaveRoutes` groups the wave preview's spawns (time, count, interval) by route and
+traces each route over her board as `fieldModel` does (routes with the same tiles are one lane); `prtsEnemyTraits` asks
+the sim what each enemy does — one probe battle per enemy key, stage and route (cached per data source, at most 512):
+the enemy made invulnerable for 20 s against one disarmed, silenced defender on its route, then knocked out, its fx with
+an area (`r`, `dur`), the statuses it puts on the ally, its `stealth` / `unblockable` flags and what its knock-out leaves
+are recorded, so every radius is the sim kit's own (烹泉's blast 1.25, `TEA_BOOM_RADIUS`; 萨卡兹枯朽战士's fog 2 / 8 s,
+`PollutedDie`); a handbook line (`abilities[].text`) whose class the probe did not show is listed as no geometry and not
+acted on. With them `prtsRefinedPlans` adds wave steps, together second in the list (so a count of 6 tries them), each
+alone after the front-row copy, and together with the general refinements: the frail units out of the reach of the
+lanes that carry ranged enemies and off death / attack areas; an anti-air unit onto the flyers' least covered lane;
+every unit but the road blockers off the death and attack areas of the enemies their blockers hold; a revealing unit
+(its text: "隐匿…失效") over a stealth lane, or a spare blocker onto a stealth lane nobody holds; the dealers facing the
+area enemies' approach. A trace (`onBotTrace`, stage `WAVE`) shows one line of what she read per seat and round. Unlike the legacy bot's, her
 wave-round candidates fight with the bond layers and funds the prep end leaves (`prtsPrepEndState`: the seat's own
 `onPrepEnd` effects and `endPrep` on a detached copy of the match with each candidate's board). A count above 8
 (`opts.botRehearsal`, sweeps and tests only, up to 64; `SP_BOT_REHEARSAL` and host tasks stay at 8 at most) also plans a

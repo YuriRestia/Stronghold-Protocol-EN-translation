@@ -29,12 +29,14 @@ import {
   isBondBlocked,
   isHealerRec,
   isTeamSustainRec,
+  ownedBandSummary,
   PRTS_LEVEL_TARGET,
   prtsState,
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
 import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
+import { compareSupplyLines, stackSupplyPoints, SUPPLY_POINTS_CAP } from './botPrtsTraits.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 import {
   customKeepUids,
@@ -303,6 +305,9 @@ function spendingOver(m, ps) {
 // of a result below which she keeps the item for a later shop or level, and how long at most.
 const COMM_USE_VALUE = 2;
 const COMM_MAX_HOLD_ROUNDS = 2;
+// Bot tuning (row 6j2): a result's stack supply (botPrtsTraits.js stackSupplyPoints) at its cap counts as much as a
+// result she must have (3 on this scale), less in proportion.
+const COMM_SUPPLY_SCALE = 3;
 
 /**
  * The operator equipping the Communicator on `carrier` would give now: the handler's draw (pool.roll on the meta
@@ -327,7 +332,8 @@ export function peekSameBondResult(m, ps, carrier) {
 /**
  * What a free operator `id` is worth to the seat, on the Communicator's own scale: 3 for a copy that completes a merge
  * or a focus member she lacks (while the focus is short of its top threshold), 2 for a focus copy toward a pair,
- * 1.5 for a new member of the second alliance, else its tier / 6 (a free unit sells for 1 fund).
+ * 1.5 for a new member of the second alliance, else its tier / 6 (a free unit sells for 1 fund). Row 6j2: at least
+ * what the stacks it would supply are worth on her board (the trait reader, the same logic as a unit card's buy score).
  */
 function freeUnitValue(m, ps, id, focus, second) {
   const gd = gdOf(m, ps);
@@ -337,13 +343,36 @@ function freeUnitValue(m, ps, id, focus, second) {
   const copies = copyCountsMap(gd, ps).get(base) || 0;
   const bonds = rec.bonds || [];
   if (!rec.isGolden && copies + 1 >= (gd.mergeCount(base) || 3)) return 3;
+  const supply = COMM_SUPPLY_SCALE * stackSupplyPoints(m, ps, { gd, owned: ownedBandSummary(m, ps) }, id).points
+    / SUPPLY_POINTS_CAP;
   if (focus && bonds.includes(focus)) {
     const short = (ps.bonds?.[focus]?.count ?? 0) < topBondThreshold(gd, focus);
     if (copies === 0 && short) return 3;
-    return 2;
+    return Math.max(2, supply);
   }
-  if (second && bonds.includes(second) && copies === 0) return 1.5;
-  return (gd.tierOf(id) || 1) / 6;
+  if (second && bonds.includes(second) && copies === 0) return Math.max(1.5, supply);
+  return Math.max((gd.tierOf(id) || 1) / 6, supply);
+}
+
+/**
+ * Row 6j2: true when the Communicator's best read line supplies more stack value on her board, net of its price, than
+ * every operator card she can pay for in this shop (botPrtsTraits.js compareSupplyLines: one logic for both lines).
+ */
+function communicatorSupplyWins(m, ps, rec, price) {
+  const gd = gdOf(m, ps);
+  const lines = [];
+  for (const piece of legalCarriersFor(m, ps, rec, false)) {
+    if (!hasFreeEquipSlot(m, ps, piece, rec)) continue;
+    const id = peekSameBondResult(m, ps, piece);
+    if (id) lines.push({ id, price, via: rec.id ?? rec.baseId, carrier: piece.uid });
+  }
+  if (!lines.length) return false;
+  for (const s of ps.shop?.slots || []) {
+    if (!s || s.sold || s.kind !== 'chess' || ps.priceOf(s) > ps.funds) continue;
+    lines.push({ id: s.id, price: ps.priceOf(s) });
+  }
+  const best = compareSupplyLines(m, ps, { gd, owned: ownedBandSummary(m, ps) }, lines)[0];
+  return !!best?.via && best.points > 0 && best.net > 0;
 }
 
 /**
@@ -643,9 +672,11 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false } = {
         && poolLeftOf(gd.baseIdOf(p.id)) > 0);
       if (hasLivePair && ps.funds - price >= Math.max(bankReserve, 4)) priority = 84;
     } else if (effKey === 'use_equip_reward_char_chess_with_same_bond' && m.round < gd.bossRound
-      && ps.funds - price >= bankReserve && (bestCommunicatorUse(m, ps, rec, focus, second)?.value ?? 0) >= 3) {
+      && ps.funds - price >= bankReserve && ((bestCommunicatorUse(m, ps, rec, focus, second)?.value ?? 0) >= 3
+        || communicatorSupplyWins(m, ps, rec, price))) {
       // row 6i: the Communicator whose read result is a focus member she lacks or a merge copy (a single-alliance
-      // focus carrier makes that certain) is bought before an off-plan unit
+      // focus carrier makes that certain) is bought before an off-plan unit; row 6j2: also when its read result is the
+      // best stack supply line of this shop net of price (the same trait-reader logic that values the unit cards)
       priority = 80;
     } else if (m.round >= 4 && m.round < gd.bossRound && isPriorityStackOrCoinItem(rec)) {
       const isImmediateCoin = effKey === 'equip_destory_gain_random_coin' || effKey === 'use_equip_gain_coin_when_next_round_start';

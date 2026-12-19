@@ -57,6 +57,7 @@ import {
 } from './botPrtsEngine.js';
 import { foresightHasCycleHit } from './botPrtsForesight.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
+import { inheritPrtsProbe } from './botPrtsProbe.js';
 import { frontOf } from '../sim/dir.js';
 import {
   ASTGENNE_BASE,
@@ -166,6 +167,8 @@ function instantiateShadow(snapshot, m, ps) {
   sm.rngBots = m.rngBots.clone();
   sm.uidSeq = m.uidSeq;
   sm._botPrtsPlanning = true;
+  // the buy probes' budget, memo and timed flag hold across the copies of one prep (botPrtsProbe.js, row 6p2)
+  inheritPrtsProbe(m, sm);
   return { sm, sps: sm.order[ps.seat] };
 }
 
