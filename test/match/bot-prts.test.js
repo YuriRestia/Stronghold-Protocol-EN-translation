@@ -2690,11 +2690,13 @@ test('Stage 14A-7 infinite engine scores real p=2/p=3 cyclers, nets value in nat
     p0.shop.slots[0] = { id: 'chess_char_3_03_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
     p0.shop.slots[1] = { id: 'chess_char_4_18_a', kind: 'chess', basePrice: 3, frozen: false, sold: false };
     p0.shop.slots[2] = { id: 'chess_char_1_07_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
-    // which of these pay under the trait reader, and which of those pay funds (next prep or on sale) rather than refreshes
+    // which of these pay under the trait reader, and which of those pay funds by a trait (next prep or on sale) rather
+    // than refreshes: the plain sale price (the reader's entry { on: 'sell', kind: 'funds', sale: true }) is paid at
+    // once and is no pending funds, so it does not make a card a funds payer
     const payers = p0.shop.slots.filter(Boolean).map((s) => ({
       id: s.id, tv: traitBuyValues(h.m, p0, { gd: h.m.gd, owned: ownedBandSummary(h.m, p0) }, s.id, p0.priceOf(s)),
     })).filter((x) => x.tv.buySell > 1e-9);
-    const fundsPayer = payers.some((x) => x.tv.rewards.some((r) => r.kind === 'funds' && r.on !== 'hold' && r.on !== 'sale'));
+    const fundsPayer = payers.some((x) => x.tv.rewards.some((r) => r.kind === 'funds' && !r.sale && r.on !== 'hold'));
     const refsStart = p0.stats.refreshes;
     runGen(naturalInfiniteSteps(h.m, p0, {
       maxActions: 6,
