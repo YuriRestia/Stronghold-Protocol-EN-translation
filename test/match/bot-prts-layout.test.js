@@ -3,9 +3,10 @@
 // synthetic boards: no recording, no full match.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldModel, LayoutPlan, rangeTiles } from '../../server/match/bot.js';
+import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
-import { PRTS_REHEARSAL_LIMITS, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
+import { PRTS_REHEARSAL_LIMITS, prtsArrangeSteps, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
+import { REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
 import { RehearsalRun, RehearsalScore } from '../../server/sim/rehearsal.js';
 import { DATA, makeMatch } from './harness.js';
 
@@ -143,4 +144,45 @@ test('PRTS candidates: a ranged dealer facing away from the lane gets a variant 
   good.dirs.set(201, turned.dirOf(201));
   assert.equal(prtsRefinedPlans(m, ps, chosen, good).length, 0, 'nothing to refine');
   h.m.dispose();
+});
+
+/**
+ * The candidates of one final arrangement (prtsArrangeSteps, deferred: the job is built, nothing is simulated) at a
+ * rehearsal count, on the same solo seat at round 8's prep (the rounds before played with rehearsal off).
+ */
+function candidatesAt(count) {
+  const h = makeMatch({ mode: 'solo', difficulty: 'ABYSS', fake: true, seed: 101, botStrategy: 'prts',
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }] });
+  try {
+    h.start();
+    h.toPrep(8);
+    const m = h.m;
+    assert.ok(m.wave, 'a prep with a wave');
+    m.botRehearsal = count;
+    const job = runSteps(prtsArrangeSteps(m, m.order[0], { final: true, defer: true }));
+    assert.ok(job, 'the arrangement returns a rehearsal job');
+    return job.plans.map((pl) => [...pl.entries()].sort((a, b) => a[0] - b[0]).map(([u, k]) => `${u}@${k}:${pl.dirOf(u)}`).join(' '));
+  } finally {
+    h.m.dispose();
+  }
+}
+
+test('PRTS candidates: a sweep count above 8 rehearses more distinct layouts; 6 and 8 are unchanged', (t) => {
+  const six = candidatesAt(6);
+  const eight = candidatesAt(8);
+  const sixteen = candidatesAt(REHEARSAL_MAX_CANDIDATES);
+  assert.ok(six.length <= 6 && eight.length <= 8, `counts of up to 8 stay within their count (${six.length}, ${eight.length})`);
+  assert.ok(sixteen.length > 8 && sixteen.length <= REHEARSAL_MAX_CANDIDATES, `16 fills more than 8 slots (${sixteen.length})`);
+  assert.equal(new Set(sixteen).size, sixteen.length, 'every candidate is a distinct layout');
+  assert.deepEqual(sixteen.slice(0, 1), eight.slice(0, 1), 'the default candidate is the same');
+  assert.deepEqual(candidatesAt(REHEARSAL_MAX_CANDIDATES), sixteen, 'the same seed builds the same list');
+  t.diagnostic(`candidates at 6 / 8 / 16: ${six.length} / ${eight.length} / ${sixteen.length}`);
+});
+
+test('PRTS candidates: Match takes a rehearsal count up to REHEARSAL_MAX_CANDIDATES', () => {
+  for (const [want, got] of [[6, 6], [8, 8], [12, 12], [99, REHEARSAL_MAX_CANDIDATES]]) {
+    const h = makeMatch({ mode: 'solo', fake: true, botRehearsal: want });
+    assert.equal(h.m.botRehearsal, got, `botRehearsal ${want}`);
+    h.m.dispose();
+  }
 });

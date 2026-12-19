@@ -38,6 +38,7 @@ import {
 } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { DIRS, frontOf } from '../sim/dir.js';
+import { REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
@@ -390,9 +391,25 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
   return yield* createRehearsalSteps(m, ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
 }
 
-/** Synchronous rehearsal (bot.js rehearse) with PRTS's ranking: the winning plan, or the first when nothing is compared. */
+/**
+ * The most candidates a PRTS prep rehearses at a count of up to 8 (every live and default setting), and the count past
+ * which her candidate lists grow (withRefinedPlans): only a sweep or test asks for more (MatchCore botRehearsal, up to
+ * REHEARSAL_MAX_CANDIDATES).
+ */
+const FIXED_REHEARSAL_SLOTS = 8;
+
+/** PRTS's rehearsal count: m.botRehearsal within 1…REHEARSAL_MAX_CANDIDATES. */
+function prtsRehearsalBudget(m) {
+  return Math.max(1, Math.min(REHEARSAL_MAX_CANDIDATES, m.botRehearsal || 0));
+}
+
+/**
+ * Synchronous rehearsal (bot.js rehearse) with PRTS's ranking: the winning plan, or the first when nothing is compared.
+ * It simulates up to botRehearsal candidates, as before at a count of up to 8.
+ */
 export function prtsRehearse(m, ps, chosen, plans) {
-  const job = runSteps(prtsRehearsalSteps(m, ps, chosen, plans));
+  const maxCandidates = Math.max(FIXED_REHEARSAL_SLOTS, prtsRehearsalBudget(m));
+  const job = runSteps(prtsRehearsalSteps(m, ps, chosen, plans, { maxCandidates }));
   if (!job) return plans[0];
   job.run();
   return job.best;
@@ -725,21 +742,33 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
 /**
  * The candidate list with refined copies of its first plan right behind it: about half of the rehearsal budget's other
  * slots (at least one), the list never longer than it was, so a prep simulates as many battles as before.
+ * A budget above FIXED_REHEARSAL_SLOTS (sweeps and tests only) keeps every plan of the list and fills the slots left with
+ * refined copies of the next plans in turn, up to `budget` candidates, all distinct; no randomness, no simulation.
  */
 function withRefinedPlans(m, ps, chosen, plans, budget) {
   const slots = Math.ceil((budget - 1) / 2);
   if (plans.length < 2 || slots < 1) return plans;
+  const extended = budget > FIXED_REHEARSAL_SLOTS;
   const extra = prtsRefinedPlans(m, ps, chosen, plans[0]).slice(0, slots);
-  if (!extra.length) return plans;
+  if (!extra.length && !extended) return plans;
   const seen = new Set();
   const out = [];
-  for (const pl of [plans[0], ...extra, ...plans.slice(1)]) {
+  const add = (pl) => {
     const sig = planSignature(pl);
-    if (seen.has(sig)) continue;
+    if (seen.has(sig)) return;
     seen.add(sig);
     out.push(pl);
+  };
+  for (const pl of [plans[0], ...extra, ...plans.slice(1)]) add(pl);
+  if (!extended) return out.slice(0, plans.length);
+  for (const base of plans.slice(1)) {
+    if (out.length >= budget) break;
+    for (const pl of prtsRefinedPlans(m, ps, chosen, base)) {
+      if (out.length >= budget) break;
+      add(pl);
+    }
   }
-  return out.slice(0, plans.length);
+  return out.slice(0, budget);
 }
 
 function lisaGainScore(m, ps, piece) {
@@ -872,8 +901,8 @@ function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
 /**
  * PRTS's default arrangement step generator, the arrangeSteps owner's path for every board the boss, sustain and hyper
  * paths do not take (rounds 1 to 3, solo, Touch games and the rest): selects the squad with prtsChooseLineup,
- * withdraws bench pieces safely, builds up to 8 high-contrast candidates (matching host-browser
- * botRehearsal/botTaskLayouts budgets), and invokes createRehearsalSteps / applyPlanSteps cleanly for host delegation
+ * withdraws bench pieces safely, builds up to botRehearsal high-contrast candidates (8 at most in live play: host-browser
+ * botTaskLayouts; a sweep's count up to REHEARSAL_MAX_CANDIDATES fills more through withRefinedPlans), and invokes createRehearsalSteps / applyPlanSteps cleanly for host delegation
  * parity. It offers no alternative lineups and does not avoid infection tiles (the sustain path does).
  */
 export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
@@ -918,7 +947,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     plans.push(pl);
   };
 
-  const budget = Math.max(1, Math.min(8, m.botRehearsal || 0));
+  const budget = prtsRehearsalBudget(m);
   const bossWave = !m.wave && m.round >= gd.bossRound && !!m.bossGroupOf?.(ps)?.wave;
   if (bossWave) {
     const leadInfo = fieldModel(m, ps, true).lead;
@@ -1074,7 +1103,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         delegate,
         pooled,
         candidateLimit: budget,
-        maxCandidates: 8,
+        maxCandidates: Math.max(FIXED_REHEARSAL_SLOTS, budget),
       });
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
@@ -2326,10 +2355,11 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
   }
 
-  const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
+  // 12 at every count up to 8; a sweep's larger count (up to REHEARSAL_MAX_CANDIDATES) raises it
+  const maxPlans = Math.min(Math.max(12, m.botRehearsal || 0), Math.max(m.botRehearsal || 0, 8) + 4);
   // the refined copies of the first plan go inside the first botRehearsal slots, which a synchronous rehearsal
-  // simulates too; the list keeps its length
-  const refineBudget = Math.max(1, Math.min(8, m.botRehearsal || 0));
+  // simulates too; the list keeps its length (a count above 8 also fills it: withRefinedPlans)
+  const refineBudget = prtsRehearsalBudget(m);
   const ranked = final && m.wave && m.botRehearsal > 0
     ? withRefinedPlans(m, ps, rehChosen, plans.slice(0, maxPlans), refineBudget)
     : plans;
@@ -2340,7 +2370,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
         delegate,
         pooled,
         candidateLimit: candidatePlans.length,
-        maxCandidates: Math.min(14, candidatePlans.length),
+        maxCandidates: Math.min(REHEARSAL_MAX_CANDIDATES, candidatePlans.length),
       });
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;

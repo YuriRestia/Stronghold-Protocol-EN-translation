@@ -189,7 +189,9 @@ later packages copy into its own code. Its rehearsals use their own ranking (`li
 leader damage and layer gains, more kills, then fewer own operators lost, then the quicker clear) and, on wave rounds,
 put refined copies of the first candidate in about half of the other rehearsal slots without adding candidates
 (`botPrtsPlacement.js prtsRefinedPlans`: one suspect facing turned to its lane, summons on the tiles a static guess
-rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). See
+rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). A count above 8
+(`opts.botRehearsal`, sweeps and tests only, up to `REHEARSAL_MAX_CANDIDATES` 16; `SP_BOT_REHEARSAL` and host tasks stay
+at 8 at most) keeps every plan and fills the slots left with refined copies of the next plans in turn. See
 [the strategy guide](../BOT_STRATEGIES.md#the-prts-strategy-a-sealed-profile-fork).
 
 The optional `botbench --layers` audit wraps only benchmark match instances and records actual banked layers,

@@ -7,7 +7,7 @@
 
 import { isContentHash } from '../../shared/plugins/identity.js';
 import { ruleDataPatch, rulesChangeData } from '../../shared/ruleData.js';
-import { PHASE, modeIdFor, normalizeRules } from '../../shared/constants.js';
+import { PHASE, modeIdFor, normalizeRules, REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
 import { DEFAULT_VERSION, versionById } from '../../shared/versions.js';
 import { Battle } from '../sim/Battle.js';
 import { DataSource } from '../sim/simdata.js';
@@ -185,9 +185,13 @@ export class MatchCore {
     this.battleContent = opts.battleContent || 'full';
     this.timerScale = Number.isFinite(opts.timerScale) && opts.timerScale >= 0 ? opts.timerScale : 1;
     this.gameSpeed = Number.isFinite(opts.combatSpeed) && opts.combatSpeed > 0 ? Math.min(opts.combatSpeed, 200) : GAME_SPEED;
-    /** layouts a bot rehearses per prep with the real simulation (bot.js; 0 = heuristic placement only) */
+    /**
+     * layouts a bot rehearses per prep with the real simulation (bot.js; 0 = heuristic placement only). (fork) The
+     * option goes up to REHEARSAL_MAX_CANDIDATES (16) for sweeps and tests; SP_BOT_REHEARSAL stays 0…8 and host-run
+     * seats use botTaskLayouts (still at most 8). The legacy bot's candidate lists stop at 8 whatever the count.
+     */
     const wantRehearsal = opts.botRehearsal ?? parseBotRehearsal(readEnv('SP_BOT_REHEARSAL'));
-    this.botRehearsal = Number.isInteger(wantRehearsal) && wantRehearsal >= 0 ? Math.min(wantRehearsal, 8) : BOT_REHEARSAL_DEFAULT;
+    this.botRehearsal = Number.isInteger(wantRehearsal) && wantRehearsal >= 0 ? Math.min(wantRehearsal, REHEARSAL_MAX_CANDIDATES) : BOT_REHEARSAL_DEFAULT;
     this.bot = resolveBot(opts.botStrategy ?? readEnv('SP_BOT_STRATEGY'));
     /** per-seat overrides of this.bot (seat → strategy; empty by default — botFor) */
     this.seatBots = resolveSeatBots(opts.botStrategySeats ?? readEnv('SP_BOT_STRATEGY_SEATS'));
