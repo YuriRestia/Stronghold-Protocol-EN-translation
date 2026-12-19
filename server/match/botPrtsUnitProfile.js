@@ -27,9 +27,14 @@
 //     duration, twice), never under WINDOW_MIN nor over WINDOW_MAX (bot tuning).
 //
 // Probes (each one battle):
-//   * "hold" ladder: the operator alone on the lane's block point, its kit live, the lane's enemies killable, at
-//     HOLD_STEPS × the lane's HP and ATK, one step after the other until it falls or lets an enemy past. Read per step:
-//     when it fell, leaks, blocked enemy-seconds, HP at the end; the highest step held.
+//   * "solo" ladder (self-sufficiency): the operator alone on the lane's block point, its kit live, the lane's enemies
+//     killable, at HOLD_STEPS × the lane's HP and ATK, one step after the other until it falls or lets an enemy past.
+//     Read per step: when it fell, leaks, blocked enemy-seconds, HP at the end; the highest step held. It rewards kill
+//     speed and self-healing: "can it solo the lane", not "is it a wall".
+//   * "supported" ladder (the hold): the operator on the block point with the standard pair behind it — the median
+//     healer and the median back-line dealer of the measured table (prtsProfileContext), the same for every operator —
+//     on the same ladder. Read per step: when it fell, leaks, blocked enemy-seconds, damage absorbed, enemy attacks that
+//     reached the pair. `holds` comes from this one.
 //   * "deal": an invulnerable, disarmed, silenced wall (the standard blocker) on the block point; the operator
 //     invulnerable on its best tile; the lane's enemies (ground and air) at DEAL_HP_MUL × HP so nobody dies and no damage
 //     is lost to overkill. Read: HP removed per damage type, per summon, from flyers, during and outside its skill;
@@ -67,7 +72,7 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
  * Version of the measurement: raise it whenever a probe, a constant or a derived number changes, so a precomputed table
  * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
  */
-export const PRTS_UNIT_PROFILE_VERSION = 2;
+export const PRTS_UNIT_PROFILE_VERSION = 3;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -101,10 +106,11 @@ const clamp01 = (x) => Math.max(0, Math.min(1, Number.isFinite(x) ? x : 0));
  */
 export const PRTS_PROFILE_BANDS = Object.freeze([[1, 3], [4, 7], [8, 10], [11, 13]]);
 /**
- * The hold ladder: multipliers on the lane enemies' HP and ATK (on top of the round's scale). Bot tuning: step 1 is the
- * band's own lane; 6 × is past what any round 13 lane sends (gd.enemyScale grows 0.75 → 1.87 HP over rounds 1-13).
+ * The pressure ladder of the solo and the supported hold: multipliers on the lane enemies' HP and ATK (on top of the
+ * round's scale). Bot tuning: step 1 is the band's own lane, the steps below it separate the units no band lane leaves
+ * standing; 6 × is past what any round 13 lane sends (gd.enemyScale grows 0.75 → 1.87 HP over rounds 1-13).
  */
-export const HOLD_STEPS = Object.freeze([1, 1.5, 2, 3, 4, 6]);
+export const HOLD_STEPS = Object.freeze([0.5, 0.75, 1, 1.5, 2, 3, 4, 6]);
 /**
  * Probe window bounds in game seconds (bot tuning). The lead's note puts typical normal-round clears at about 30-70 s in
  * rounds 1-10 [unverified: no sweep summary with clear times was found]; the window is two skill cycles inside them.
@@ -353,6 +359,127 @@ export function prtsStandardBlocker(gd) {
   const id = best ? best.id : null;
   wallMemo.set(gd, id);
   return id;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the measurement context: the standard pair, the heal probe's blocker, condition suppliers
+
+/** The median entry of `list` by `key` (lower median; ties by id): a standard unit, not the best. */
+function medianBy(list, key) {
+  const s = [...list].sort((a, b) => key(a) - key(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return s.length ? s[Math.floor((s.length - 1) / 2)] : null;
+}
+
+const dataCtxMemo = new WeakMap();
+
+/**
+ * The context by data alone (no table yet: the generator's pass 1, a live profile without a table): healer = the median
+ * by `stats.atk` of the visible normal records that heal by attack kind; dealer = the median by `stats.atk` of the
+ * RANGED records that attack (attack kind ranged, physical or arts, not healers); blocker = prtsStandardBlocker; no
+ * suppliers (the text candidates are tried).
+ */
+function dataContext(gd) {
+  if (dataCtxMemo.has(gd)) return dataCtxMemo.get(gd);
+  const recs = Object.values(gd?.raw?.chess || {}).filter((r) => r && !r.isGolden && !r.isHidden && r.visible !== false && !r.isDiy)
+    .map((r) => ({ id: r.chessId, r }));
+  const healer = medianBy(recs.filter((x) => x.r.attackKind === 'heal'), (x) => num(x.r.stats?.atk))?.id ?? null;
+  const dealer = medianBy(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && (x.r.dmgType === 'phys' || x.r.dmgType === 'arts')),
+    (x) => num(x.r.stats?.atk))?.id ?? null;
+  const v = { source: 'data', healer, dealer, blocker: prtsStandardBlocker(gd), suppliers: {} };
+  dataCtxMemo.set(gd, v);
+  return v;
+}
+
+/** A table's rows of one band and normal form as objects ({ col: value }). */
+function tableRows(table, band) {
+  const cols = table?.cols || [];
+  const ix = Object.fromEntries(cols.map((c, i) => [c, i]));
+  return (table?.rows || []).filter((r) => r[ix.band] === band && r[ix.elite] === 0)
+    .map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
+}
+
+/**
+ * The measurement context of band `band` from a measured table (the generator's pass 1, or the shipped table): `source`
+ * 'table', and, from the band's normal-form rows —
+ *   healer   = the median by measured heal/s of the rows that healed allies;
+ *   dealer   = the median by plain-target damage of the rows whose best position is behind a blocker and that do not
+ *              heal (a standard back-line dealer);
+ *   blocker  = the median by solo hold of the TANK rows that can be healed (no cannotBeHealed trait);
+ *   suppliers = per condition (each status it put on enemies, `burst:<element>` per element it built up), the row with
+ *              the most of it (then id).
+ * A table that already carries `context[band]` (the generator writes the one it measured with) gives that one.
+ */
+export function prtsProfileContext(table, band) {
+  if (table?.context?.[band]) return table.context[band];
+  const rows = tableRows(table, band);
+  if (!rows.length) return null;
+  const solo = (x) => num(x.soloHeld) + num(x.soloHp);
+  const healer = medianBy(rows.filter((x) => num(x.hps) > 0 && !(x.traits || []).includes('noAttack') && x.profession === 'MEDIC'), (x) => num(x.hps))?.id ?? null;
+  const dealer = medianBy(rows.filter((x) => x.position === 'behind' && num(x.hps) === 0 && num(x.vsPlain) > 0), (x) => num(x.vsPlain))?.id ?? null;
+  const blocker = medianBy(rows.filter((x) => x.profession === 'TANK' && !(x.traits || []).includes('cannotBeHealed') && num(x.blockCnt) > 0), solo)?.id ?? null;
+  const best = new Map();
+  const offer = (k, id, v) => {
+    if (!(v > 0)) return;
+    const b = best.get(k);
+    if (!b || v > b.v || (v === b.v && id < b.id)) best.set(k, { id, v });
+  };
+  for (const x of rows) {
+    for (const [k, v] of Object.entries(x.suppliesStatus || {})) offer(k, x.id, num(v));
+    for (const [el, v] of Object.entries(x.suppliesElement || {})) offer(`burst:${el}`, x.id, num(v) * (num(x.bursts) > 0 ? 1 : 0));
+  }
+  const suppliers = Object.fromEntries([...best.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, v.id]));
+  return { source: 'table', healer, dealer, blocker, suppliers };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the shipped table (data/prts-unit-profiles.json, tools/prts-unit-profiles.mjs)
+
+const tableMemo = new WeakMap();
+
+/**
+ * The shipped profile table of `gd`, or null: Node loads every data/*.json into the data (server/data.js loadData), so
+ * the table is `gd.raw['prts-unit-profiles']`; a browser Worker has it once its content carries the file (botHost.js
+ * BOT_DATA_FILES). A table of another PRTS_UNIT_PROFILE_VERSION is stale and not used.
+ */
+export function prtsUnitTable(gd) {
+  const src = gd?.matchData || gd;
+  if (!src) return null;
+  if (tableMemo.has(src)) return tableMemo.get(src);
+  const t = src.raw?.['prts-unit-profiles'];
+  let v = null;
+  if (t && t.version === PRTS_UNIT_PROFILE_VERSION && Array.isArray(t.cols) && Array.isArray(t.rows)) {
+    const ix = Object.fromEntries(t.cols.map((c, i) => [c, i]));
+    const byKey = new Map();
+    for (const r of t.rows) byKey.set(`${r[ix.id]}|${r[ix.elite]}|${r[ix.band]}`, r);
+    v = { table: t, cols: t.cols, byKey };
+  }
+  tableMemo.set(src, v);
+  return v;
+}
+
+/** The table row of an operator (its form and the round's band) as an object, or null. */
+export function prtsUnitRow(gd, chessId, { round = 1 } = {}) {
+  const t = prtsUnitTable(gd);
+  if (!t || typeof chessId !== 'string') return null;
+  // rows carry the measured record's own id: the elite (`_b`) id for an elite row
+  const golden = !!gd.chess?.(chessId)?.isGolden;
+  const r = t.byKey.get(`${chessId}|${golden ? 1 : 0}|${prtsProfileBand(round)}`);
+  return r ? Object.fromEntries(t.cols.map((c, i) => [c, r[i]])) : null;
+}
+
+/**
+ * Jobs and answers of an operator for the coming round: the table row first; a live profile only when the table has no
+ * row (a 自选 pick — the operator in the slot is not in the table — or no table at all). { source: 'table' | 'live',
+ * jobs, answers, row | profile }.
+ */
+export function prtsUnitLookup(m, chessId, { round = 1, diy = null } = {}) {
+  const gd = m?.gd;
+  const row = diy ? null : prtsUnitRow(gd, chessId, { round });
+  if (row) return { source: 'table', jobs: row.jobs, answers: row.answers, row };
+  const t = prtsUnitTable(gd);
+  const context = t ? prtsProfileContext(t.table, prtsProfileBand(round)) : null;
+  const profile = prtsUnitProfile(m, chessId, { round, diy, context });
+  return { source: 'live', jobs: prtsUnitJobs(m, profile), answers: prtsUnitAnswers(profile), profile };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -666,13 +793,13 @@ function holdProbe(m, p, unit, def, pos, map, seconds, step) {
 }
 
 /**
- * The hold ladder (header): rungs at HOLD_STEPS until one is not held. { rungs, held (rungs held), heldStep (its
- * multiplier, 0 for none), hpAtHeld (HP left at the highest rung held), first (rung 1) }.
+ * A pressure ladder (header): `rung(step)` at HOLD_STEPS until one is not held. { rungs, held (rungs held), heldStep
+ * (its multiplier, 0 for none), hpAtHeld (HP left at the highest rung held), first (the lowest rung) }.
  */
-function holdLadder(m, p, unit, def, pos, map, seconds) {
+function ladderOf(rung) {
   const rungs = [];
   for (const step of HOLD_STEPS) { // loop-cap: HOLD_STEPS
-    const r = holdProbe(m, p, unit, def, pos, map, seconds, step);
+    const r = rung(step);
     if (!r) break;
     rungs.push(r);
     if (!r.held) break;
@@ -680,6 +807,99 @@ function holdLadder(m, p, unit, def, pos, map, seconds) {
   if (!rungs.length) return null;
   const held = rungs.filter((r) => r.held).length;
   return { rungs, held, heldStep: held ? HOLD_STEPS[held - 1] : 0, hpAtHeld: held ? rungs[held - 1].hpEnd : 0, first: rungs[0] };
+}
+
+/** The solo ladder (self-sufficiency): the operator alone on the block point. */
+const holdLadder = (m, p, unit, def, pos, map, seconds) => ladderOf((step) => holdProbe(m, p, unit, def, pos, map, seconds, step));
+
+/**
+ * One rung of the supported hold (header): the operator on the block point (the wall tile) with the standard pair
+ * behind it — `pair` { healer, dealer } chess ids, kits live, unprotected — at `step`. Read: when it fell, enemies
+ * leaked, enemy-seconds it blocked, damage it absorbed (HP lost, `stats.taken`, plus what its DEF / RES took off the hits
+ * on it: the hit's attack input × its multiplier minus the calculated damage, hook damageOutput), enemy attacks that
+ * reached the pair, pair members that fell, HP at the end.
+ */
+function supportedProbe(m, p, unit, def, pos, map, seconds, step, pair) {
+  const at = laneTileFrom(map, pos, p.tiles, WALL_INDEX);
+  // the standard pair, less the member that is this operator itself (the median healer measures itself beside the dealer)
+  if (!at || (!pair?.healer && !pair?.dealer)) return null;
+  const laneKeys = p.tiles.map(([r, c]) => tileKey(r, c));
+  const dir = bestDir(def, at[0], at[1], laneKeys).dir;
+  const units = [{ ...unit, uid: 1, row: at[0], col: at[1], dir }];
+  const taken = new Set([tileKey(at[0], at[1])]);
+  [pair.healer, pair.dealer].forEach((id, i) => {
+    const rec = id ? m.gd.chess(id) : null;
+    const t = rec ? anyTile(rec, positionClass(rec), map, p.tiles, at, taken) : null;
+    if (!t) return;
+    taken.add(t.k);
+    units.push({ uid: 2 + i, kind: 'chess', chessId: id, row: t.r, col: t.c, dir: t.dir, items: [] });
+  });
+  if (units.length < 2) return null;
+  const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
+  const b = newProbe(m, p, units, ground, seconds);
+  if (!b) return null;
+  const out = { step, t0, fellAt: null, leaks: 0, blockSeconds: 0, taken: 0, mitigated: 0, absorbed: 0, pairHits: 0, pairFell: 0, hpEnd: 0 };
+  let op = null;
+  let mates = [];
+  try {
+    b.on('damageOutput', (c) => {
+      if (!op || c?.target !== op || !c.dmg) return;
+      const raw = num(c.dmg.amount) * (Number.isFinite(c.dmg.mul) ? c.dmg.mul : 1);
+      out.mitigated += Math.max(0, raw - num(c.amount));
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('enemyAttackStart', (c) => {
+      if (Array.isArray(c?.targets) && c.targets.some((t) => mates.includes(t))) out.pairHits++;
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.start();
+    op = unitOf(b, 1);
+    mates = [unitOf(b, 2), unitOf(b, 3)].filter(Boolean);
+    if (!op) return null;
+    // disarmed (no normal attacks; skills, talents and blocking stay): the pair kills, the operator only stalls and
+    // absorbs — without it a fast killer "holds" by never being reached (a merchant clearing the lane before contact)
+    b.applyStatus(op, 'disarm', { duration: seconds + 10, source: op });
+    const ticks = Math.ceil(seconds / TICK);
+    for (let i = 0; i < ticks && !b.finished; i++) { // loop-cap: the window's ticks
+      b.step();
+      if (!op.alive || op.isDown) {
+        out.fellAt = b.time;
+        break;
+      }
+      out.blockSeconds += (op.blocking?.length || 0) * TICK;
+    }
+    out.leaks = num(b.leakedCount);
+    out.taken = num(op.stats?.taken);
+    out.absorbed = out.taken + out.mitigated;
+    out.pairFell = mates.filter((u) => !u.alive || u.isDown).length;
+    if (out.fellAt == null) out.hpEnd = op.s?.maxHp > 0 ? Math.max(0, op.hp) / op.s.maxHp : 0;
+  } catch {
+    return null;
+  }
+  // held: it stood, nothing got past, and the pair it covers stood too
+  out.held = out.fellAt == null && out.leaks === 0 && out.pairFell === 0;
+  return out;
+}
+
+/**
+ * The supported hold ladder: rungs at HOLD_STEPS until the operator falls (a rung it stands with a leak or a fallen
+ * pair member still counts what it stalled). { rungs, stood (rungs it did not fall), held (rungs fully held), heldStep,
+ * hpAtHeld, first, blocked (enemy-seconds blocked over all rungs), absorbed (over all rungs) }.
+ */
+function supportedLadder(m, p, unit, def, pos, map, seconds, pair) {
+  const rungs = [];
+  for (const step of HOLD_STEPS) { // loop-cap: HOLD_STEPS
+    const r = supportedProbe(m, p, unit, def, pos, map, seconds, step, pair);
+    if (!r) break;
+    rungs.push(r);
+    if (r.fellAt != null) break;
+  }
+  if (!rungs.length) return null;
+  let held = 0;
+  while (held < rungs.length && rungs[held].held) held++;
+  return {
+    rungs, stood: rungs.filter((r) => r.fellAt == null).length, held, heldStep: held ? HOLD_STEPS[held - 1] : 0,
+    hpAtHeld: held ? rungs[held - 1].hpEnd : 0, first: rungs[0],
+    blocked: rungs.reduce((n, r) => n + r.blockSeconds, 0), absorbed: rungs.reduce((n, r) => n + r.absorbed, 0),
+  };
 }
 
 /**
@@ -834,8 +1054,8 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
  * Returns { step, blockerFell, blockerTaken, heal (effective, on allies other than its own units), healInSkill,
  * healTargets, bySummon, patientDrain (HP the patients lost to the drain), buffSeconds, shield, buffKeys, skill } or null.
  */
-function supportProbe(m, p, unit, def, pos, map, seconds, step) {
-  const wid = prtsStandardBlocker(m.gd);
+function supportProbe(m, p, unit, def, pos, map, seconds, step, blocker = null) {
+  const wid = blocker || prtsStandardBlocker(m.gd);
   const wall = laneTileFrom(map, 'melee', p.tiles, WALL_INDEX);
   if (!wid || !wall) return null;
   const wrec = m.gd.chess(wid);
@@ -962,7 +1182,7 @@ function answersProbe(m, p, unit, def, pos, map, seconds, bi) {
   if (!spawns.length) return null;
   const b = newProbe(m, p, [{ ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir }], spawns, seconds);
   if (!b) return null;
-  const out = { keys, stealth: { dmg: 0, hidden: 0, reveal: 0, revealInSkill: 0 }, unblockable: { dmg: 0 }, fly: { dmg: 0 } };
+  const out = { keys, stealth: { dmg: 0, hidden: 0, visibleUnblocked: 0, reveal: 0, revealInSkill: 0 }, unblockable: { dmg: 0 }, fly: { dmg: 0 } };
   const traitOf = new Map(Object.entries(keys).filter(([, k]) => k).map(([tr, k]) => [k, tr]));
   let op = null;
   const until = new Map();
@@ -972,6 +1192,8 @@ function answersProbe(m, p, unit, def, pos, map, seconds, bi) {
       if (!tr) return;
       out[tr].dmg += v;
       if (tr === 'stealth' && enemyStealthed(c.target)) out.stealth.hidden += v;
+      // hit while visible and not blocked by it: something lifted its 隐匿 (nothing else is on this field)
+      else if (tr === 'stealth' && c.target.blockedBy !== op) out.stealth.visibleUnblocked += v;
     };
     b.on('damageApplied', (c) => {
       const src = c?.credit || c?.source;
@@ -1003,6 +1225,8 @@ function answersProbe(m, p, unit, def, pos, map, seconds, bi) {
   const win = Math.max(1, seconds - spawns[0].time);
   for (const tr of ['stealth', 'unblockable', 'fly']) out[tr].dps = out[tr].dmg / win;
   out.stealth.hiddenDps = out.stealth.hidden / win;
+  // an aura that lifts 隐匿 with no status: inferred from hits on the visible, unblocked stealthed enemy
+  out.stealth.revealInferred = out.stealth.reveal === 0 && out.stealth.visibleUnblocked > 0;
   return out;
 }
 
@@ -1128,6 +1352,7 @@ export function prtsUnitAnswers(profile) {
   return {
     stealth: clamp01(num(st?.reveal) > 0 ? 1 : num(st?.dps) / plain),
     revealInSkill: num(st?.reveal) > 0 ? num(st.revealInSkill) / st.reveal : 0,
+    revealInferred: st?.revealInferred ? 1 : 0,
     fly: clamp01(num(a?.fly?.dps) / flow),
     unblockable: clamp01(num(a?.unblockable?.dps) / flow),
     def: clamp01(num(profile?.vs?.highDef?.total) / plain),
@@ -1165,7 +1390,7 @@ export function prtsWaveAnswers(m, ps, ctx = {}) {
   for (const piece of ps?.board?.values?.() || []) {
     if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
     const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
-    const ans = prtsUnitAnswers(prtsUnitProfile(m, piece.id, { round, diy }));
+    const ans = prtsUnitLookup(m, piece.id, { round, diy }).answers || {};
     for (const k of Object.keys(answered)) answered[k] += num(ans[k]);
   }
   const unanswered = Object.keys(present).filter((k) => answered[k] < ANSWERED_AT).sort();
@@ -1187,8 +1412,11 @@ function conditionsOf(deal, mech) {
     if (!k || e.hits < COND_MIN_HITS) continue;
     const ratio = base > 0 ? (e.dmg / e.hits) / base : null;
     if (ratio != null && ratio < COND_RATIO) continue;
-    const alone = num(e.by.self) > 0 || (k.startsWith('burst:') ? deal.bursts > 0 : num(deal.control?.[k]) > 0);
-    out.push({ condition: k, ratio, hits: e.hits, by: { ...e.by }, alone, online: deal.condFirst[k] ?? null, stated: mech.statedConditions.includes(k) });
+    const own = num(e.by.self) > 0 || (k.startsWith('burst:') ? deal.bursts > 0 : num(deal.control?.[k]) > 0);
+    // a state with no source while no other unit could act (the deal probe without a supplier: its wall is disarmed and
+    // silenced, the stage's devices are off) is the operator's own kit's: created alone, inferred
+    const aloneInferred = !own && !deal.supplier && num(e.by.none) > 0;
+    out.push({ condition: k, ratio, hits: e.hits, by: { ...e.by }, alone: own || aloneInferred, aloneInferred, online: deal.condFirst[k] ?? null, stated: mech.statedConditions.includes(k) });
   }
   return out;
 }
@@ -1255,17 +1483,17 @@ function cacheOf(memo, src) {
  * at the HOLD_STEPS rungs, one after the other, until it falls (the support step: healing then has real demand); the
  * top rung when it never falls.
  */
-function baseline(m, bi, seconds) {
+function baseline(m, bi, seconds, blocker = null) {
   const c = cacheOf(baseMemo, m.ds || m.gd);
-  const k = `${bi}|${seconds}`;
+  const wid = blocker || prtsStandardBlocker(m.gd);
+  const k = `${bi}|${seconds}|${wid}`;
   if (c.has(k)) return c.get(k);
   const p = bandPressure(m.gd, bi);
   const ref = refStage(m.gd);
-  const wid = prtsStandardBlocker(m.gd);
   let v = null;
   if (p && ref && wid) {
     for (const step of HOLD_STEPS) { // loop-cap: HOLD_STEPS
-      const alone = supportProbe(m, p, null, null, null, ref.map, seconds, step);
+      const alone = supportProbe(m, p, null, null, null, ref.map, seconds, step, wid);
       if (!alone) break;
       v = { id: wid, ...alone };
       if (alone.blockerFell != null) break;
@@ -1276,21 +1504,46 @@ function baseline(m, bi, seconds) {
   return v;
 }
 
+const refMemo = new WeakMap();
+
+/**
+ * The context blocker's supported ladder in band `bi` over `seconds` with the context's pair (the reference of `holds`),
+ * cached per data source: { id, blocked, absorbed, stood }.
+ */
+function holdReference(m, bi, seconds, ctx, p, ref) {
+  const c = cacheOf(refMemo, m.ds || m.gd);
+  const wid = ctx.blocker || prtsStandardBlocker(m.gd);
+  const k = `${bi}|${seconds}|${wid}|${ctx.healer}|${ctx.dealer}`;
+  if (c.has(k)) return c.get(k);
+  const wrec = wid ? m.gd.chess(wid) : null;
+  const pair = { healer: ctx.healer !== wid ? ctx.healer : null, dealer: ctx.dealer !== wid ? ctx.dealer : null };
+  const l = wrec ? supportedLadder(m, p, { kind: 'chess', chessId: wid, items: [] }, wrec, positionClass(wrec), ref.map, seconds, pair) : null;
+  const v = l ? { id: wid, blocked: l.blocked, absorbed: l.absorbed, stood: l.stood } : null;
+  if (c.size >= CACHE_MAX) c.clear();
+  c.set(k, v);
+  return v;
+}
+
 /**
  * A measured, two-layer profile of operator `chessId` (header), cached per data source, operator, elite form, 自选 pick
  * and round band. Fields:
  *   id, round, band, stageId, window (s), tier, price, diy,
  *   mech (layer 1: data), seen (layer 1: the sim),
- *   ladder: { rungs, held, heldStep, hpAtHeld, first }, deal, support, base (the blocker alone at the support step),
+ *   ladder / solo: the solo ladder (self-sufficiency) { rungs, held, heldStep, hpAtHeld, first }; supported: the
+ *   supported hold ladder (its rungs: fellAt, leaks, blockSeconds, taken, mitigated, absorbed, pairHits, pairFell,
+ *   hpEnd; null in phase 1), context (the pair, blocker and suppliers it was measured with), deal, support, base,
  *   supplied: [{ condition, supplier, supplierHits, dps, alone }] (alone = its own deal probe's dps),
  *   dps, dpsInSkill, dpsOutSkill, airDps, summonDps, hps, summonHps, holdShare, stopShare (rung 1), blockerGain (s),
  *   skill: { state ('fired' | 'passive' | 'none' | 'spShort' | 'readyUnused'), casts, firstCast, uptime, spEnd, spCost },
  *   targets, vs: { plain, highDef, highRes } (damage per second by type), conditions, supplies, pressure.
  * `elite` takes the record's elite (`_b`) form; `diy` ({ charId, skillIndex?, uniEquipId? }) is the 自选 pick in slot
- * `chessId`: the operator in the slot is what is fought. Null without probe battles.
+ * `chessId`: the operator in the slot is what is fought. `context` ({ healer, dealer, blocker, suppliers }:
+ * prtsProfileContext of a measured table) sets the standard pair, the heal probe's blocker and the preferred condition
+ * suppliers; without one the data's (dataContext). `phase` 1 leaves out what needs a measured context (the supported
+ * hold and the supplied probes): the generator's first pass. Null without probe battles.
  * @param {object} m a match (or the host's shadow match): `gd`, `ds`, `modeId`, `newBattle`
  */
-export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = null } = {}) {
+export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = null, context = null, phase = 2 } = {}) {
   const gd = m?.gd;
   if (!gd || typeof chessId !== 'string') return null;
   const id = elite ? (gd.goldenIdOf?.(chessId) || chessId) : chessId;
@@ -1299,7 +1552,9 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   const pick = diy && typeof diy.charId === 'string'
     ? { charId: diy.charId, ...(Number.isInteger(diy.skillIndex) ? { skillIndex: diy.skillIndex } : {}), ...(diy.uniEquipId ? { uniEquipId: diy.uniEquipId } : {}) }
     : null;
-  const key = `${id}|${bi}|${pick ? `${pick.charId}:${pick.skillIndex ?? ''}:${pick.uniEquipId ?? ''}` : ''}`;
+  const ctx = context || dataContext(gd);
+  const ctxKey = `${phase}:${ctx.healer}:${ctx.dealer}:${ctx.blocker}:${Object.entries(ctx.suppliers || {}).map(([k, v]) => `${k}=${v}`).join(',')}`;
+  const key = `${id}|${bi}|${pick ? `${pick.charId}:${pick.skillIndex ?? ''}:${pick.uniEquipId ?? ''}` : ''}|${ctxKey}`;
   if (c.has(key)) return c.get(key);
   const p = bandPressure(gd, bi);
   const ref = refStage(gd);
@@ -1346,8 +1601,13 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
     };
   }
   const answers = answersProbe(m, p, unit, rec, pos, ref.map, seconds, bi);
-  const base = baseline(m, bi, seconds);
-  const support = base ? supportProbe(m, p, unit, rec, pos, ref.map, seconds, base.step) : null;
+  const base = baseline(m, bi, seconds, ctx.blocker);
+  const support = base ? supportProbe(m, p, unit, rec, pos, ref.map, seconds, base.step, ctx.blocker) : null;
+  // the real hold: on the block point with the standard pair behind it, on the same pressure ladder (phase 2)
+  const pair = { healer: ctx.healer !== id ? ctx.healer : null, dealer: ctx.dealer !== id ? ctx.dealer : null };
+  const supported = phase >= 2 ? supportedLadder(m, p, unit, rec, pos, ref.map, seconds, pair) : null;
+  // the same ladder of the context's standard blocker (the median healable defender) with the same pair: the unit of `holds`
+  const holdRef = phase >= 2 ? holdReference(m, bi, seconds, ctx, p, ref) : null;
   const { hpFlow } = windowSpawns(gd, p, seconds);
   const counts = p.spawns.filter((s) => s.time < seconds);
   const meanHp = counts.reduce((n, s) => n + num(gd.enemy(s.key)?.stats?.maxHp) * num(p.mods.hpMul || 1) * s.count, 0)
@@ -1358,9 +1618,12 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   const end = first ? (first.fellAt ?? seconds) : 0;
   const conditions = conditionsOf(deal, mech);
   const supplied = [];
-  if (deal) {
+  if (deal && phase >= 2) {
     for (const k of supplyWanted(conditions, mech)) {
-      for (const sid of supplierCandidates(gd, k, id).slice(0, SUPPLY_TRIES)) { // loop-cap: SUPPLY_TRIES
+      // the measured supplier of the context first (prtsProfileContext: the most of it in the table), then the text's
+      const fromTable = ctx.suppliers?.[k] && ctx.suppliers[k] !== id ? [ctx.suppliers[k]] : [];
+      const tries = [...new Set([...fromTable, ...supplierCandidates(gd, k, id)])].slice(0, SUPPLY_TRIES);
+      for (const sid of tries) { // loop-cap: SUPPLY_TRIES
         const d = dealProbe(m, p, unit, rec, pos, ref.map, seconds, { supplier: sid, place: deal.place });
         const hits = suppliedHits(d, k);
         if (!d || hits <= 0) continue;
@@ -1391,7 +1654,8 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
       summons: num(deal?.summons),
     },
     // `deal` / `best`: the deal probe in its best position; `front` / `behind`: both variants (null when not run)
-    ladder, deal, best: deal, front, behind, position, hpCheck, answers, support, base, supplied,
+    ladder, solo: ladder, supported, holdRef, context: { ...ctx, suppliers: { ...(ctx.suppliers || {}) } }, phase,
+    deal, best: deal, front, behind, position, hpCheck, answers, support, base, supplied,
     dps: deal ? deal.total / dealWin : 0,
     // per second of skill time and of the rest (the window share each had)
     dpsInSkill: deal && up > 0 ? deal.inSkill / (dealWin * up) : 0,
@@ -1424,8 +1688,12 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
 
 /**
  * The jobs of a profile as scores 0..1 (sources):
- *   holds    = the hold ladder: (rungs held + HP left at the highest held) / (HOLD_STEPS + 1); none held: rung 1's
- *              holdShare × stopShare / (HOLD_STEPS + 1) (measured);
+ *   holds    = the supported hold (on the block point, disarmed, the standard pair behind it killing and healing): the
+ *              enemy-seconds it blocked over the ladder's rungs (until it fell) / 2 × the same of the context's standard
+ *              blocker with the same pair (measured over measured): the standard defender reads 0.5, twice its stall 1.
+ *              Blocked enemy-seconds hold both how long it stood and how many it held at once. Without a supported
+ *              ladder (phase 1) the solo ladder's score;
+ *   solo     = the same of the solo ladder (self-sufficiency: alone, nobody killing or healing for it);
  *   deals    = dps / the lane's enemy HP flow (data HP × round scale per second of the window): 1 = alone it removes the
  *              lane's HP as fast as it comes (measured over data);
  *   heals    = effective healing per second on allies / the support probe's healing demand (the standard blocker's damage
@@ -1439,12 +1707,15 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
  * @param {object} _m the match (kept for the call shape of prtsBoardNeeds)
  */
 export function prtsUnitJobs(_m, profile) {
-  if (!profile) return { holds: 0, heals: 0, deals: 0, reaches: 0, control: 0, support: 0 };
+  if (!profile) return { holds: 0, solo: 0, heals: 0, deals: 0, reaches: 0, control: 0, support: 0 };
   const w = Math.max(1, profile.window);
   const base = profile.base;
   const n = HOLD_STEPS.length + 1;
-  const ld = profile.ladder;
-  const holds = !ld ? 0 : ld.held > 0 ? (ld.held + ld.hpAtHeld) / n : (profile.holdShare * profile.stopShare) / n;
+  const ld = profile.solo || profile.ladder;
+  const solo = !ld ? 0 : ld.held > 0 ? (ld.held + ld.hpAtHeld) / n : (profile.holdShare * profile.stopShare) / n;
+  const sp = profile.supported;
+  const ref = profile.holdRef;
+  const holds = !sp ? solo : ref?.blocked > 0 ? sp.blocked / (2 * ref.blocked) : 0;
   const sup = profile.support;
   const supWin = sup ? Math.max(1, w - sup.t0) : 1;
   const demand = base && sup
@@ -1452,6 +1723,7 @@ export function prtsUnitJobs(_m, profile) {
     : 0;
   return {
     holds: clamp01(holds),
+    solo: clamp01(solo),
     heals: clamp01(demand > 0 ? profile.hps / demand : 0),
     deals: clamp01(profile.pressure.hpFlow > 0 ? profile.dps / profile.pressure.hpFlow : 0),
     reaches: clamp01(0.5 * Math.min(1, num(profile.deal?.laneCovered) / REACH_FULL_TILES) + (profile.airDps > 0 ? 0.5 : 0)),
@@ -1477,7 +1749,7 @@ export function prtsBoardNeeds(m, ps, ctx = {}) {
   for (const piece of ps?.board?.values?.() || []) {
     if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
     const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
-    const jobs = prtsUnitJobs(m, prtsUnitProfile(m, piece.id, { round, diy }));
+    const jobs = prtsUnitLookup(m, piece.id, { round, diy }).jobs || prtsUnitJobs(m, null);
     units.push({ uid: piece.uid, id: piece.id, jobs });
     for (const k of Object.keys(totals)) totals[k] += jobs[k];
   }
@@ -1505,6 +1777,7 @@ export function clearPrtsUnitProfiles(m) {
   if (!src) return;
   cache.delete(src);
   baseMemo.delete(src);
+  refMemo.delete(src);
 }
 
 /** Probe battles built so far in this process (cost reporting and tests). */

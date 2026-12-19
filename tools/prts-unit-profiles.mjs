@@ -3,8 +3,14 @@
 // form) measured at every round band by server/match/botPrtsUnitProfile.js, written as one compact, deterministic JSON
 // file. Meant for GitHub runners (.github/workflows/botbench-matrix.yml, input `job: unit-profiles`), not a home PC.
 //
-//   node tools/prts-unit-profiles.mjs --shard 3/32 --out shard-3.json     one shard of the stable item order
-//   node tools/prts-unit-profiles.mjs --merge shard-*.json --out unit-profiles.json [--summary summary.json]
+// Two passes (the supported hold, the heal probe's blocker and the condition suppliers are chosen from measurements):
+//   node tools/prts-unit-profiles.mjs --pass 1 --shard 3/32 --out p1-3.json        pass 1: what needs no table
+//   node tools/prts-unit-profiles.mjs --merge p1-*.json --out pass1.json             the pass-1 table
+//   node tools/prts-unit-profiles.mjs --pass 2 --context pass1.json --shard 3/32 --out p2-3.json
+//   node tools/prts-unit-profiles.mjs --merge p2-*.json --out prts-unit-profiles.json [--summary summary.json]
+// Pass 2 measures every item again with the context of each band (botPrtsUnitProfile.js prtsProfileContext of the
+// pass-1 table: the median healer and back-line dealer, the median healable defender, the measured suppliers) and the
+// final table carries that context per band (`context`), so a live profile later uses the same one.
 //   options: --bands 0,1,2,3   --forms normal,elite   --ids chess_a,chess_b (a smoke subset)
 //            --max-seconds 2400 (wall-clock cap of one run)   --max-bytes 16000000 (output size cap)
 //
@@ -47,7 +53,7 @@ export function unitTableHash(root, version) {
 const round2 = (x) => (Number.isFinite(x) ? Math.round(x * 100) / 100 : null);
 
 function args(argv) {
-  const o = { bands: null, forms: ['normal', 'elite'], ids: null, shard: [0, 1], out: null, merge: null, summary: null, maxSeconds: MAX_SECONDS, maxBytes: MAX_BYTES };
+  const o = { bands: null, forms: ['normal', 'elite'], ids: null, shard: [0, 1], out: null, merge: null, summary: null, maxSeconds: MAX_SECONDS, maxBytes: MAX_BYTES, pass: 2, context: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const v = () => argv[++i];
@@ -58,7 +64,11 @@ function args(argv) {
       const [s, n] = v().split('/').map(Number);
       if (!(Number.isInteger(s) && Number.isInteger(n) && n > 0 && s >= 0 && s < n)) fail(`bad --shard (i/n with 0 <= i < n)`);
       o.shard = [s, n];
-    } else if (a === '--out') o.out = v();
+    } else if (a === '--pass') {
+      o.pass = Number(v());
+      if (o.pass !== 1 && o.pass !== 2) fail('bad --pass (1 or 2)');
+    } else if (a === '--context') o.context = v();
+    else if (a === '--out') o.out = v();
     else if (a === '--summary') o.summary = v();
     else if (a === '--merge') {
       o.merge = [];
@@ -68,6 +78,7 @@ function args(argv) {
     else fail(`unknown option ${a}`);
   }
   if (!o.out) fail('--out is required');
+  if (!o.merge && o.pass === 2 && !o.context) fail('--pass 2 needs --context <the merged pass-1 table>');
   return o;
 }
 
@@ -96,7 +107,8 @@ function writeCapped(file, obj, maxBytes) {
 export const COLS = Object.freeze([
   'id', 'band', 'elite', 'round', 'window', 'tier', 'price', 'profession', 'subProfessionId', 'blockCnt',
   'traits', 'dependsOn',
-  'holdHeld', 'holdStep', 'hpAtHeld', 'holdRungs',
+  'soloHeld', 'soloStep', 'soloHp', 'soloRungs',
+  'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked',
   'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps',
   'dps', 'dpsInSkill', 'dpsOutSkill', 'airDps', 'summonDps', 'split',
   'vsPlain', 'vsHighDef', 'vsHighRes', 'hpScaled', 'hpRealPerSec',
@@ -118,8 +130,14 @@ function rowOf(p, band, elite, P) {
   return [
     p.id, band, elite ? 1 : 0, p.round, p.window, p.tier, p.price, p.mech.profession, p.mech.subProfessionId, p.mech.blockCnt,
     traits, [...p.mech.dependsOn].sort(),
-    p.ladder?.held ?? 0, p.ladder?.heldStep ?? 0, round2(p.ladder?.hpAtHeld ?? 0),
-    (p.ladder?.rungs || []).map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.hpEnd)]),
+    p.solo?.held ?? 0, p.solo?.heldStep ?? 0, round2(p.solo?.hpAtHeld ?? 0),
+    (p.solo?.rungs || []).map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.hpEnd)]),
+    // the supported hold (pass 2; null in pass 1): rungs fully held, their top step, HP there; per rung [step, fellAt,
+    // leaks, blocked enemy-s, absorbed, pair hits, pair fallen]; totals and the standard blocker's blocked total
+    p.supported ? p.supported.held : null, p.supported ? p.supported.heldStep : null, p.supported ? round2(p.supported.hpAtHeld) : null,
+    p.supported ? p.supported.rungs.map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.blockSeconds), Math.round(r.absorbed), r.pairHits, r.pairFell]) : null,
+    p.supported ? round2(p.supported.blocked) : null, p.supported ? Math.round(p.supported.absorbed) : null,
+    p.holdRef ? round2(p.holdRef.blocked) : null,
     p.position?.best ?? null, p.position?.shelter ? 1 : 0, round2(p.position?.ratio ?? null),
     round2(p.position?.front?.dps ?? null), round2(p.position?.behind?.dps ?? null),
     round2(p.dps), round2(p.dpsInSkill), round2(p.dpsOutSkill), round2(p.airDps), round2(p.summonDps),
@@ -129,7 +147,7 @@ function rowOf(p, band, elite, P) {
     per(d?.vsDef), per(d?.vsRes), d ? round2((d.flat + d.dmg.hpLoss) / win) : 0,
     round2(p.hps), round2(p.summonHps), p.support?.healTargets ?? 0, round2(p.blockerGain),
     p.skill?.state ?? 'none', p.skill?.casts ?? 0, round2(p.skill?.firstCast ?? null), round2(p.skill?.uptime ?? 0),
-    p.conditions.map((c) => [c.condition, round2(c.ratio), c.alone ? 1 : 0, round2(c.online)]),
+    p.conditions.map((c) => [c.condition, round2(c.ratio), c.alone ? (c.aloneInferred ? 2 : 1) : 0, round2(c.online)]),
     p.supplied.map((s) => [s.condition, s.supplier, round2(s.dps), round2(s.alone)]),
     Object.fromEntries(Object.entries(p.supplies.statuses).sort().map(([k, v]) => [k, round2(v)])),
     Object.fromEntries(Object.entries(p.supplies.element).sort().map(([k, v]) => [k, round2(v)])),
@@ -162,6 +180,18 @@ async function measure(o) {
   }
   const [si, sn] = o.shard;
   const mine = items.filter((_, i) => i % sn === si);
+  // pass 2: each band's context from the merged pass-1 table (same inputs, same version, all its items)
+  const context = {};
+  if (o.pass === 2) {
+    let t1;
+    try {
+      t1 = JSON.parse(fs.readFileSync(o.context, 'utf8'));
+    } catch (e) {
+      fail(`cannot read the pass-1 table ${o.context}: ${e.message}`);
+    }
+    if (t1.pass !== 1 || t1.hash !== hash || t1.version !== P.PRTS_UNIT_PROFILE_VERSION) fail(`${o.context} is not a pass-1 table of these inputs`);
+    for (const band of bands) context[band] = P.prtsProfileContext(t1, band);
+  }
   const rows = [];
   const p0 = P.prtsUnitProfileProbes();
   for (const [id, elite, band] of mine) {
@@ -169,17 +199,18 @@ async function measure(o) {
       fs.rmSync(o.out, { force: true });
       fail(`over the time cap of ${o.maxSeconds} s after ${rows.length}/${mine.length} items; partial output deleted`);
     }
-    const prof = P.prtsUnitProfile(m, id, { elite, round: P.PRTS_PROFILE_BANDS[band][1] });
+    const prof = P.prtsUnitProfile(m, id, { elite, round: P.PRTS_PROFILE_BANDS[band][1], phase: o.pass, context: context[band] || null });
     if (prof) rows.push(rowOf(prof, band, elite, P));
   }
   const c = process.cpuUsage(c0);
   h.m.dispose();
   const out = {
-    format: FORMAT, version: P.PRTS_UNIT_PROFILE_VERSION, hash, shard: [si, sn], items: items.length, measured: mine.length,
-    probes: P.prtsUnitProfileProbes() - p0, cpuSeconds: round2((c.user + c.system) / 1e6), cols: COLS, rows,
+    format: FORMAT, version: P.PRTS_UNIT_PROFILE_VERSION, hash, pass: o.pass, shard: [si, sn], items: items.length, measured: mine.length,
+    probes: P.prtsUnitProfileProbes() - p0, cpuSeconds: round2((c.user + c.system) / 1e6),
+    ...(o.pass === 2 ? { context } : {}), cols: COLS, rows,
   };
   const bytes = writeCapped(o.out, out, o.maxBytes);
-  console.log(`shard ${si}/${sn}: ${rows.length} rows of ${mine.length} items, ${out.probes} probe battles, ${out.cpuSeconds} s CPU, ${bytes} bytes`);
+  console.log(`pass ${o.pass} shard ${si}/${sn}: ${rows.length} rows of ${mine.length} items, ${out.probes} probe battles, ${out.cpuSeconds} s CPU, ${bytes} bytes`);
 }
 
 function merge(o) {
@@ -191,11 +222,13 @@ function merge(o) {
     }
   });
   if (!parts.length) fail('no shard files');
-  const { hash, version, items, format } = parts[0];
+  const { hash, version, items, format, pass } = parts[0];
   const n = parts[0].shard?.[1];
+  const ctx = JSON.stringify(parts[0].context ?? null);
   const seen = new Set();
   for (const p of parts) {
-    if (p.hash !== hash || p.version !== version || p.format !== format || p.items !== items || p.shard?.[1] !== n) fail(`shard ${p.shard} was built from other inputs or another split`);
+    if (p.hash !== hash || p.version !== version || p.format !== format || p.items !== items || p.shard?.[1] !== n || p.pass !== pass) fail(`shard ${p.shard} was built from other inputs, another pass or another split`);
+    if (JSON.stringify(p.context ?? null) !== ctx) fail(`shard ${p.shard} was measured with another context`);
     if (seen.has(p.shard[0])) fail(`shard ${p.shard[0]} given twice`);
     seen.add(p.shard[0]);
   }
@@ -206,10 +239,10 @@ function merge(o) {
   rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || a[2] - b[2] || a[1] - b[1]);
   const measured = parts.reduce((s, p) => s + p.measured, 0);
   if (measured !== items) fail(`shards cover ${measured} of ${items} items`);
-  const out = { format, version, hash, items, cols: parts[0].cols, rows };
+  const out = { format, version, hash, pass, items, ...(parts[0].context ? { context: parts[0].context } : {}), cols: parts[0].cols, rows };
   const bytes = writeCapped(o.out, out, o.maxBytes);
   const cpuSeconds = round2(parts.reduce((s, p) => s + p.cpuSeconds, 0));
-  const summary = { hash, version, rows: rows.length, items, shards: n, probes: parts.reduce((s, p) => s + p.probes, 0), cpuSeconds, bytes };
+  const summary = { hash, version, pass, rows: rows.length, items, shards: n, probes: parts.reduce((s, p) => s + p.probes, 0), cpuSeconds, bytes };
   if (o.summary) writeCapped(o.summary, summary, 100_000);
   console.log(JSON.stringify(summary));
 }

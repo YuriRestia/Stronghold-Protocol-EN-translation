@@ -24,6 +24,8 @@ test('PRTS unit profile table: a committed table matches the current inputs', (t
   assert.equal(table.hash, now,
     `data/prts-unit-profiles.json is stale: built from inputs ${table.hash}, the data files now hash to ${now}; rebuild it (botbench-matrix workflow, job unit-profiles)`);
   assert.deepEqual(table.cols, [...COLS], 'the table columns are the generator\'s');
+  assert.equal(table.pass, 2, 'the committed table is the final (pass 2) one, with the measured context');
+  assert.ok(table.context && Object.keys(table.context).length > 0, 'it carries the context it was measured with');
 });
 
 test('PRTS unit profile table: the input hash changes with the module version', () => {

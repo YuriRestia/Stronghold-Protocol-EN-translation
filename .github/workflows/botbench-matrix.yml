@@ -41,7 +41,7 @@ on:
         default: ''
         type: string
       prts_hypers:
-        description: 'Optional PRTS tuning: hyper seats per team, 1 or 2 (botbench --prts-hypers; empty = the default 2)'
+        description: 'Optional PRTS tuning: hyper seats per team, 1 or 2 forced, or auto (botbench --prts-hypers; empty = auto, the default)'
         required: false
         default: ''
         type: string
@@ -152,7 +152,7 @@ jobs:
             if (maxRaw && !/^([1-9]|1[0-5])$/.test(maxRaw)) throw new Error("Invalid max_round (1-15 or empty)");
             const maxRound = maxRaw;
             const prtsHypers = String(process.env.PRTS_HYPERS || "").trim();
-            if (prtsHypers && !/^[12]$/.test(prtsHypers)) throw new Error("Invalid prts_hypers (1, 2 or empty)");
+            if (prtsHypers && !/^(1|2|auto)$/.test(prtsHypers)) throw new Error("Invalid prts_hypers (1, 2, auto or empty)");
             const suitesSpec = suitePack
               ? resolveSuitePack(suitePack)
               : [{ id: "default", seedSuite, band, shardScale: 1 }];
@@ -543,11 +543,14 @@ jobs:
             summary.md
           retention-days: 7
 
-  # (fork) job: unit-profiles — the PRTS operator profile table (tools/prts-unit-profiles.mjs). 8 runners × 4 processes
-  # (one per core) = 32 shards of the generator's stable item order; one merge job checks every shard is there and
-  # uploads the one `unit-profiles` artifact (table + summary: input hash, rows, CPU seconds). Nothing is committed.
+  # (fork) job: unit-profiles — the PRTS operator profile table (tools/prts-unit-profiles.mjs), two passes. Pass 1:
+  # 8 runners × 4 processes (one per core) = 32 shards of the generator's stable item order, merged into the pass-1
+  # table (what needs no measured context). Pass 2: the same 32 shards measured with each band's context from the
+  # pass-1 table (the standard pair, the heal blocker, the suppliers), merged into the final table. The pass-1 files
+  # live one day only, to hand over between jobs; the one result is the `unit-profiles` artifact (table + summary: input
+  # hash, rows, CPU seconds). Nothing is committed.
   unit-profiles:
-    name: unit profiles r${{ matrix.runner }}
+    name: unit profiles pass 1 r${{ matrix.runner }}
     if: inputs.job == 'unit-profiles'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -566,7 +569,7 @@ jobs:
       - name: Install (npm ci → postinstall copies public/vendor)
         run: npm ci --no-audit --no-fund
 
-      - name: Run 4 generator shards (one per core)
+      - name: Run 4 pass-1 shards (one per core)
         env:
           RUNNER: ${{ matrix.runner }}
         run: |
@@ -575,7 +578,7 @@ jobs:
           pids=()
           for k in 0 1 2 3; do
             s=$((RUNNER * 4 + k))
-            node tools/prts-unit-profiles.mjs --shard "$s/32" --max-seconds 2400 --out "unit-out/shard-$s.json" > "unit-out/shard-$s.log" 2>&1 &
+            node tools/prts-unit-profiles.mjs --pass 1 --shard "$s/32" --max-seconds 2400 --out "unit-out/p1-$s.json" > "unit-out/p1-$s.log" 2>&1 &
             pids+=($!)
           done
           status=0
@@ -583,16 +586,101 @@ jobs:
           cat unit-out/*.log
           exit $status
 
-      - name: Upload shards
+      - name: Upload pass-1 shards
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-p1-shard-${{ matrix.runner }}
+          path: unit-out/p1-*.json
+          retention-days: 1
+
+  unit-profiles-pass1-merge:
+    name: unit profiles pass 1 merge
+    needs: [unit-profiles]
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download pass-1 shards
+        uses: actions/download-artifact@v7
+        with:
+          pattern: unit-p1-shard-*
+          path: unit-p1
+          merge-multiple: true
+
+      - name: Merge pass 1 (fails on a missing or foreign shard)
+        run: |
+          set -euo pipefail
+          mkdir -p unit-pass1
+          node tools/prts-unit-profiles.mjs --merge unit-p1/p1-*.json --out unit-pass1/pass1.json --summary unit-pass1/summary.json
+          cat unit-pass1/summary.json
+
+      - name: Upload the pass-1 table
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-pass1
+          path: unit-pass1/pass1.json
+          retention-days: 1
+
+  unit-profiles-pass2:
+    name: unit profiles pass 2 r${{ matrix.runner }}
+    needs: [unit-profiles-pass1-merge]
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Download the pass-1 table
+        uses: actions/download-artifact@v7
+        with:
+          name: unit-pass1
+          path: unit-pass1
+
+      - name: Run 4 pass-2 shards (one per core)
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          mkdir -p unit-out
+          pids=()
+          for k in 0 1 2 3; do
+            s=$((RUNNER * 4 + k))
+            node tools/prts-unit-profiles.mjs --pass 2 --context unit-pass1/pass1.json --shard "$s/32" --max-seconds 2400 --out "unit-out/shard-$s.json" > "unit-out/shard-$s.log" 2>&1 &
+            pids+=($!)
+          done
+          status=0
+          for p in "${pids[@]}"; do wait "$p" || status=1; done
+          cat unit-out/*.log
+          exit $status
+
+      - name: Upload pass-2 shards
         uses: actions/upload-artifact@v7
         with:
           name: unit-shard-${{ matrix.runner }}
           path: unit-out/shard-*.json
-          retention-days: 3
+          retention-days: 1
 
   unit-profiles-merge:
     name: unit profiles merge
-    needs: [unit-profiles]
+    needs: [unit-profiles-pass2]
     if: inputs.job == 'unit-profiles'
     runs-on: ubuntu-latest
     timeout-minutes: 10

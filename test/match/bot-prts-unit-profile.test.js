@@ -48,7 +48,13 @@ test('PRTS unit profile: a sturdy melee blocker out-holds a frail ranged unit; d
   assert.ok(rungs.slice(0, -1).every((r) => r.held));
   assert.ok(!rungs[rungs.length - 1].held || rungs.length === HOLD_STEPS.length);
   assert.equal(pt.ladder.held, rungs.filter((r) => r.held).length);
-  assert.ok(prtsUnitJobs(m, pt).holds < 1 || pt.ladder.held === HOLD_STEPS.length, 'holds is not saturated below the top rung');
+  assert.ok(prtsUnitJobs(m, pt).solo < 1 || pt.ladder.held === HOLD_STEPS.length, 'solo is not saturated below the top rung');
+  // the supported hold: the same pair behind both, the wall absorbs and blocks
+  assert.ok(pt.supported && ps.supported, 'both have a supported ladder');
+  assert.deepEqual([pt.context.healer, pt.context.dealer], [ps.context.healer, ps.context.dealer], 'one standard pair for all');
+  const r0 = pt.supported.rungs[0];
+  assert.ok(r0.absorbed > 0 && r0.absorbed >= r0.taken, 'absorbed = HP lost + what DEF / RES took off');
+  assert.ok(r0.blockSeconds > 0);
   // a physical dealer loses to DEF and not to RES (the sim's formula on its own hits)
   assert.ok(ps.deal.dmg.phys > 0 && ps.deal.dmg.arts === 0);
   assert.ok(prtsDamageVs(ps, 1000, 0).total < prtsDamageVs(ps, 0, 0).total);
