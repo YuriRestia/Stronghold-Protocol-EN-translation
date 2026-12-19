@@ -1,49 +1,99 @@
-/* public/js/replay/theater.css — the live theater's own chrome on top of the real match screen (theater.html). */
+/* public/js/replay/theater.css — the live theater's own chrome on top of the real match screen (theater.html): a floating
+   control bar and floating panels placed by theaterApp.js (left / top in CSS px). Only their own boxes take clicks. */
 
-.th-bar {
-  position: fixed; z-index: 400; top: 0; left: 50%; transform: translateX(-50%);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 98vw;
-  padding: 4px 8px; background: rgba(6, 9, 8, .92); border: 1px solid #3e4b45; border-top: 0;
-  font: 12px/1.3 sans-serif; color: #c3cbc7;
+.th-float {
+  position: fixed; z-index: 400; box-sizing: border-box;
+  background: rgba(6, 9, 8, .93); border: 1px solid #3e4b45; color: #c3cbc7; font: 12px/1.35 sans-serif;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .45);
 }
-.th-bar.is-min { padding: 2px 6px; }
-.th-bar button, .th-bar select, .th-panel button, .th-modal button, .th-modal select, .th-modal input {
-  padding: 3px 7px; background: #141816; border: 1px solid #2f3a35; color: #f2f2f2; font: 12px sans-serif; cursor: pointer;
+.th-float button, .th-float select, .th-modal button, .th-modal select, .th-modal input {
+  padding: 2px 6px; background: #141816; border: 1px solid #2f3a35; color: #f2f2f2; font: 12px sans-serif; cursor: pointer;
 }
-.th-bar button:hover, .th-panel button:hover, .th-modal button:hover { border-color: #4ed8af; }
-.th-bar button.on { background: #145443; border-color: #4ed8af; }
-.th-bar button:disabled, .th-panel button:disabled, .th-modal button:disabled { opacity: .45; cursor: default; }
-.th-bar .th-sep { width: 1px; height: 18px; background: #2f3a35; }
-.th-bar .th-status { color: #8fa39a; white-space: nowrap; }
-.th-bar .th-note { color: #6f7f78; font-style: italic; }
+.th-float button:hover, .th-modal button:hover { border-color: #4ed8af; }
+.th-float button.on { background: #145443; border-color: #4ed8af; }
+.th-float button:disabled, .th-modal button:disabled { opacity: .45; cursor: default; }
 
-.th-panel {
-  position: fixed; z-index: 400; right: 6px; top: 44px; width: 300px; max-height: calc(100vh - 120px); overflow: auto;
-  padding: 8px; background: rgba(6, 9, 8, .92); border: 1px solid #3e4b45; font: 12px/1.35 sans-serif; color: #c3cbc7;
+/* the control bar */
+.th-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: min(1100px, 96vw); padding: 3px 8px 3px 4px; }
+.th-group { display: inline-flex; align-items: center; gap: 3px; }
+.th-bar .th-seat small { color: #8fa39a; font-size: 10px; }
+.th-bar .th-seat.on small { color: #d9f5ea; }
+.th-bar .th-play { min-width: 52px; }
+.th-bar .th-status { color: #8fa39a; white-space: nowrap; font-size: 11px; }
+.th-bar .th-label { color: #e7c96b; font-size: 11px; }
+.th-bar .th-time { color: #c3cbc7; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.th-bar .th-seek { width: 140px; }
+.th-battle { padding-left: 6px; border-left: 1px solid #2f3a35; }
+.th-grip { cursor: move; color: #6f7f78; padding: 0 3px; user-select: none; touch-action: none; letter-spacing: -1px; }
+.th-menu-wrap { position: relative; }
+.th-menu {
+  position: absolute; z-index: 402; top: calc(100% + 4px); right: 0; min-width: 220px; display: flex; flex-direction: column; gap: 4px;
+  padding: 8px; background: #0b0f0d; border: 1px solid #3e4b45;
 }
-.th-panel.is-notes { right: 312px; }
-.th-panel.is-steps { right: auto; left: 6px; width: 280px; }
-.th-steps { margin: 6px 0 0; padding: 0; list-style: none; }
+.th-menu button { text-align: left; }
+.th-menu hr { width: 100%; border: 0; border-top: 1px solid #1f2925; margin: 2px 0; }
+.th-menu-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.th-menu-keys { color: #6f7f78; font-size: 11px; }
+.th-unhide {
+  position: fixed; z-index: 400; top: 4px; left: 50%; transform: translateX(-50%); padding: 2px 8px; opacity: .6;
+  background: rgba(6, 9, 8, .9); border: 1px solid #3e4b45; color: #8fa39a; font: 11px sans-serif; cursor: pointer;
+}
+.th-unhide:hover { opacity: 1; }
+
+/* panels */
+.th-panel { width: 300px; }
+.th-panel.is-collapsed { width: auto; min-width: 140px; }
+.th-head {
+  display: flex; align-items: center; gap: 4px; padding: 3px 4px; border-bottom: 1px solid #1f2925;
+  cursor: move; user-select: none; touch-action: none;
+}
+.th-panel.is-collapsed .th-head { border-bottom: 0; }
+.th-head .th-title { font-size: 11px; letter-spacing: .08em; color: #4ed8af; text-transform: uppercase; font-weight: 600; white-space: nowrap; }
+.th-head .th-grow { flex: 1; }
+.th-head-ctl { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+.th-head-ctl select { padding: 1px 2px; }
+.th-float .th-mini { padding: 0 5px; line-height: 16px; }
+.th-body { overflow: auto; padding: 4px 8px 8px; }
+.th-steps { margin: 2px 0 0; padding: 0; list-style: none; }
 .th-steps li { padding: 3px 4px; border-bottom: 1px solid #1f2925; cursor: pointer; }
 .th-steps li:hover { background: #141816; }
 .th-steps li.is-on { background: #145443; color: #f2f2f2; }
 .th-steps li.is-battle { color: #e7c96b; }
 .th-steps small { display: inline-block; min-width: 64px; color: #6f7f78; font-size: 10px; }
-.th-panel h4 { margin: 6px 0 4px; font-size: 11px; letter-spacing: .1em; color: #4ed8af; text-transform: uppercase; }
+.th-panel h4 { margin: 8px 0 3px; font-size: 11px; letter-spacing: .1em; color: #4ed8af; text-transform: uppercase; }
 .th-row { padding: 4px 0; border-bottom: 1px solid #1f2925; }
+.th-row.in-plan { border-left: 2px solid #4ed8af; padding-left: 4px; }
 .th-row b { color: #f2f2f2; font-weight: 600; }
 .th-slots { display: flex; flex-wrap: wrap; gap: 3px 8px; margin-top: 2px; }
 .th-slot { white-space: nowrap; }
 .th-slot i { font-style: normal; color: #e7c96b; }
 .th-slot.is-item { color: #9fc3e8; }
+.th-slot.is-sold { opacity: .5; }
+.th-slot.is-marked { white-space: normal; padding: 1px 3px; border: 1px solid #2f3a35; }
+.th-slot.is-buy { border-color: #4ed8af; background: rgba(20, 84, 67, .45); color: #f2f2f2; }
+.th-slot.is-aim { border-color: #e7c96b; background: rgba(90, 70, 20, .35); }
+.th-slot.is-snipe { border-style: dashed; }
+.th-tag { font-style: normal; font-size: 10px; padding: 0 3px; border-radius: 2px; background: #1f2925; color: #c3cbc7; white-space: nowrap; }
+.th-tag.is-buy { background: #145443; color: #d9f5ea; }
+.th-tag.is-aim { background: #5a4614; color: #f6e2b3; }
+.th-tag.is-bought { background: #263a5a; color: #cfe0ff; }
+.th-why { color: #6f7f78; font-size: 11px; }
+.th-plan { padding: 2px 0 4px; }
+.th-nr { color: #b08a6a; font-style: italic; }
 .th-empty { color: #6f7f78; }
+.th-kv { display: grid; grid-template-columns: 78px 1fr; gap: 2px 6px; margin: 2px 0; }
+.th-kv dt { color: #6f7f78; }
+.th-kv dd { margin: 0; }
+.th-traces { margin: 0; padding: 0; list-style: none; }
+.th-traces li { padding: 3px 0; border-bottom: 1px solid #1f2925; }
+.th-traces li.is-now { border-left: 2px solid #4ed8af; padding-left: 4px; }
 .th-panel textarea { width: 100%; min-height: 60px; box-sizing: border-box; background: #0d110f; color: #f2f2f2; border: 1px solid #2f3a35; font: 12px sans-serif; }
 .th-notes-list { margin: 6px 0 0; padding: 0; list-style: none; }
 .th-notes-list li { padding: 3px 0; border-bottom: 1px solid #1f2925; white-space: pre-wrap; }
 .th-notes-list small { color: #6f7f78; }
 
 .th-banner {
-  position: fixed; z-index: 401; left: 50%; top: 44px; transform: translateX(-50%); max-width: 80vw;
+  position: fixed; z-index: 401; left: 50%; top: 44px; transform: translateX(-50%); max-width: 60vw;
   padding: 8px 12px; background: rgba(60, 38, 8, .95); border: 1px solid #c79a3a; color: #f6e2b3; font: 12px/1.4 sans-serif;
 }
 .th-banner button { margin-left: 8px; }

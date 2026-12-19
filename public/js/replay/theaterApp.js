@@ -7,9 +7,14 @@
 // while the newest step is on screen.
 // Every step of every seat is taped (liveTape.js, capped: the oldest rounds drop first). The page owns the playhead: play
 // / pause / step / speed / jump move it over the tape, any seat can be shown at any step, a past battle replays from its
-// start or is skipped (no seeking inside it). The Worker runs at most LIVE_LEAD steps ahead of the furthest step shown
-// ("Run to end" lifts that). Loading a record re-runs it from its seed and settings and compares every action; a record
-// that cannot be re-run, or diverges, can open in the classic theater (replay.html?handoff=1, the file by postMessage).
+// start or is skipped. The Worker runs at most LIVE_LEAD steps ahead of the furthest step shown ("Run to end" lifts
+// that). Loading a record re-runs it from its seed and settings and compares every action; a record that cannot be
+// re-run, or diverges, can open in the classic theater (replay.html?handoff=1, the file by postMessage).
+// The theater's own chrome floats over the game screen and leaves it clear: a draggable control bar and draggable,
+// collapsible panels (steps, foresight with what PRTS aims at, her thoughts, notes), their places kept in localStorage
+// (LAYOUT_KEY, one small versioned JSON). H hides all of it. A battle on screen plays at 1x-16x (the runner's setSpeed),
+// F held runs it at 16x, +5 s / +15 s and the time bar step the sim forward in bounded catch-up slices (stepPaused), and a
+// jump back restarts the battle with b.start `elapsed` (the runner's silent catch-up: a deterministic re-simulation).
 
 import '../ui/compat.js';
 import { render } from '../../vendor/preact.module.js';
@@ -29,10 +34,13 @@ import { battleRunner } from '../battle/runner.js';
 import { initLang, tickerText } from '../ui/lang.js';
 import { unpackRecordFile, packRecordGzip, describeAction } from './recordModel.js';
 import { createReplayWorkerClient } from './replayHost.js';
-import { createLiveTape } from './liveTape.js';
+import { createLiveTape, BATTLE_SPEEDS, SEEK_SLICE_TICKS, seekPlan, ticksTo, fmtBattleTime } from './liveTape.js';
 
 const DIFFS = ['ABYSS', 'HARD', 'NORMAL', 'FUNNY'];
 const SPEEDS = [0.5, 1, 2, 4, 8];
+/** Layout rehearsal counts offered (MatchCore / replayMatchEnv cap: 64, botRehearsalPool.js POOL_MAX_CANDIDATES). */
+const REHEARSALS = [[64, '64 layouts (most, slowest)'], [40, '40 layouts'], [16, '16 layouts'], [6, '6 layouts (game default)'],
+  [2, '2 layouts (fast)'], [1, '1 layout'], [0, '0 (heuristic only)']];
 const NOTES_MAX = 200;
 const TICKER_KEEP = 20;
 /** real ms the playhead waits before a step of that kind, at speed 1 */
@@ -42,10 +50,114 @@ const BATTLE_PHASES = new Set(['COMBAT', 'UNITE', 'FINAL_ASSAULT', 'HIDDEN_CORE'
 const QUERIES = { 'g.unitStats': 'unitStats', 'g.deck': 'deck' };
 /** requests the screen sends on its own (no player's move): swallowed without the "watching only" note */
 const PASSIVE = new Set(['g.watch', 'g.unitStats', 'g.deck', 'g.test']);
+/** the battle speed F runs at while held */
+const FAST_SPEED = BATTLE_SPEEDS[BATTLE_SPEEDS.length - 1];
 
 const qs = new URLSearchParams(location.search);
 const client = createReplayWorkerClient();
 const tape = createLiveTape();
+
+// ---- the floating layout (localStorage, one versioned JSON; positions in CSS px) -------------------------------------
+const LAYOUT_KEY = 'sp.theater.layout';
+const LAYOUT_VERSION = 1;
+const PANELS = ['steps', 'foresight', 'thoughts', 'notes'];
+const PANEL_TITLES = { steps: 'Steps', foresight: 'Foresight', thoughts: 'Thoughts', notes: 'Notes' };
+const PANEL_W = 300;
+const TOP = 46;
+
+function loadLayout() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+    if (!raw || raw.v !== LAYOUT_VERSION || !raw.p || typeof raw.p !== 'object') return {};
+    const out = {};
+    for (const id of ['bar', ...PANELS]) {
+      const e = raw.p[id];
+      if (!e || typeof e !== 'object') continue;
+      out[id] = {};
+      if (Number.isFinite(e.x) && Number.isFinite(e.y)) Object.assign(out[id], { x: e.x, y: e.y });
+      if (typeof e.c === 'boolean') out[id].c = e.c;
+      if (typeof e.h === 'boolean') out[id].h = e.h;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveLayout(layout) {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ v: LAYOUT_VERSION, p: layout }));
+  } catch { /* storage refused: the layout lasts this page only */ }
+}
+
+/** Default places: the bar top centre-left (clear of the player icons), panels on the right, notes as a small tab. */
+function defaultOf(id) {
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const right = Math.max(8, W - PANEL_W - 8);
+  switch (id) {
+    case 'bar': return { x: Math.round(Math.max(120, W * 0.2)), y: 4, c: false, h: false, maxH: 0 };
+    case 'steps': return { x: right, y: TOP, c: false, h: false, maxH: Math.round(H * 0.3) };
+    case 'foresight': return { x: right, y: Math.round(TOP + H * 0.3 + 40), c: false, h: false, maxH: Math.round(H * 0.3) };
+    case 'thoughts': return { x: Math.max(8, right - PANEL_W - 8), y: TOP, c: false, h: false, maxH: Math.round(H * 0.6) };
+    default: return { x: Math.max(8, right - PANEL_W - 8), y: Math.round(H * 0.68), c: true, h: false, maxH: Math.round(H * 0.3) };
+  }
+}
+
+/** Keeps a box of width `w` inside the window (its header reachable). */
+function clampPos(x, y, w = PANEL_W) {
+  return {
+    x: Math.round(Math.max(0, Math.min(x, window.innerWidth - Math.min(w, window.innerWidth)))),
+    y: Math.round(Math.max(0, Math.min(y, window.innerHeight - 28))),
+  };
+}
+
+function posOf(id) {
+  const d = defaultOf(id);
+  const s = T.layout[id] || {};
+  const p = clampPos(s.x ?? d.x, s.y ?? d.y, id === 'bar' ? 200 : PANEL_W);
+  const maxH = Math.max(120, Math.min(d.maxH || 400, window.innerHeight - p.y - 40));
+  return { ...p, c: s.c ?? d.c, h: s.h ?? d.h, maxH };
+}
+
+function setPanel(id, patch) {
+  const layout = { ...T.layout, [id]: { ...(T.layout[id] || {}), ...patch } };
+  saveLayout(layout);
+  setT({ layout });
+}
+
+function resetLayout() {
+  saveLayout({});
+  setT({ layout: {} });
+}
+
+/** Drag a floating box by its header: pointer capture, clamped to the window, saved on release. */
+function startDrag(e, id) {
+  if (e.button !== 0 || e.target.closest?.('button, select, input, textarea, a')) return;
+  const head = e.currentTarget;
+  const box = head.closest('.th-float');
+  if (!box) return;
+  const r = box.getBoundingClientRect();
+  const dx = e.clientX - r.left;
+  const dy = e.clientY - r.top;
+  let at = { x: r.left, y: r.top };
+  try { head.setPointerCapture(e.pointerId); } catch { /* no capture: moves still arrive while over the header */ }
+  const move = (ev) => {
+    at = clampPos(ev.clientX - dx, ev.clientY - dy, r.width);
+    box.style.left = `${at.x}px`;
+    box.style.top = `${at.y}px`;
+  };
+  const up = () => {
+    head.removeEventListener('pointermove', move);
+    head.removeEventListener('pointerup', up);
+    head.removeEventListener('pointercancel', up);
+    setPanel(id, { x: at.x, y: at.y });
+  };
+  head.addEventListener('pointermove', move);
+  head.addEventListener('pointerup', up);
+  head.addEventListener('pointercancel', up);
+  e.preventDefault();
+}
 
 // ---- theater state (outside preact: Worker callbacks and timers write it) -------------------------------------------
 const T = {
@@ -53,7 +165,8 @@ const T = {
   launcher: true, running: false, ended: false, liveId: 0, opts: null,
   playing: true, speed: 1, seat: Math.max(0, Math.min(3, Number(qs.get('seat')) || 0)), muted: false,
   at: -1, tapeRev: 0, battle: null, record: null, errors: [], diverged: null, loaded: null, fallback: null,
-  showForesight: true, showSteps: true, showNotes: false, notes: [], error: null, runToEnd: false,
+  notes: [], error: null, runToEnd: false,
+  layout: loadLayout(), bare: false, vw: 0, bspeed: 1, fast: false, seeking: false,
 };
 const subs = new Set();
 function setT(patch) {
@@ -68,12 +181,18 @@ function useTheater() {
   }, []);
   return T;
 }
+window.addEventListener('resize', () => setT({ vw: window.innerWidth }));
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const chessName = (id) => data.lookup('chess', id)?.name || id || '';
 const itemName = (id) => data.lookup('items', id)?.name || id || '';
+const bondName = (id) => data.lookup('bonds', id)?.name || id || '';
+const bandName = (id) => data.lookup('bands', id)?.name || id || '';
 const slotName = (s) => (s.kind === 'item' ? itemName(s.id) : chessName(s.id));
 const stepLabel = (step) => (step?.kind === 'battle' ? 'Battle' : step?.act ? describeAction(step.act, data).label : step?.phase || 'Step');
+const roleName = (r) => (r ? r[0].toUpperCase() + r.slice(1) : null);
+const ENGINE_LABELS = { infinite: 'Infinite engine possible', econ_hybrid: 'Economy hybrid', pos_stack: 'Positional stacking' };
+const NR = () => html`<span class="th-nr">not recorded</span>`;
 
 // ---- the fake server side ---------------------------------------------------------------------------------------------
 let blockedAt = 0;
@@ -105,7 +224,7 @@ setInterval(() => {
 
 let tickerSeq = 0;
 let playTimer = null;
-/** the battle on screen: { battleId, waiting } (waiting: the playhead holds until it ends) */
+/** the battle on screen: { battleId, waiting, base, msg } (waiting: the playhead holds until it ends; base: its own pace) */
 let shown = null;
 
 /** Put step `abs` of seat `seat` on the real screen. `forward`: reached by playing (its tickers run). */
@@ -145,18 +264,76 @@ function showStep(abs, seat = T.seat, { forward = false, playBattle = false } = 
   setT({ at: abs, seat: v.seat, battle: v.battle ? { battleId: v.battle.battleId, kind: v.battle.kind } : null });
 }
 
-/** (Re)start a battle on screen from its start (the runner drops whatever it showed). */
-function startBattle(msg, wait) {
+/**
+ * (Re)start a battle on screen (the runner drops whatever it showed) at the theater's battle speed; `elapsed` (game s)
+ * starts it there: the runner catches a new battle up silently before it is shown.
+ */
+function startBattle(msg, wait, elapsed = 0) {
   if (!battleRunner) return;
+  seekJob = null;
   battleRunner.clear();
   pinned = null;
-  shown = { battleId: msg.battleId, waiting: !!wait };
-  net._emit('b.start', msg);
+  const base = Number(msg.speed) > 0 ? Number(msg.speed) : 2;
+  shown = { battleId: msg.battleId, waiting: !!wait, base, msg };
+  net._emit('b.start', { ...msg, speed: base * (T.fast ? FAST_SPEED : T.bspeed), elapsed: Math.max(0, Number(elapsed) || 0) });
 }
 
 function skipBattle() {
+  seekJob = null;
   if (shown) shown.waiting = false;
   if (T.playing) schedulePlay(0);
+}
+
+/** The game time and end time of the battle on screen (end: the Worker's result, else the spec's time limit). */
+function battleClock() {
+  const cb = battleRunner?.currentBattle?.();
+  if (!cb || !shown || cb.battleId !== shown.battleId) return null;
+  const limit = Number(cb.spec?.timeLimit);
+  const end = tape.battleEnd(cb.battleId);
+  return { time: cb.time, total: end ?? (Number.isFinite(limit) && limit > 0 && limit < 1e6 ? limit : null), known: end != null };
+}
+
+/** The battle on screen at `mult` × its own pace (F held: FAST_SPEED until released). */
+function applyBattleSpeed() {
+  if (!shown || !battleRunner) return;
+  battleRunner.setSpeed(shown.base * (T.fast ? FAST_SPEED : T.bspeed));
+}
+function setBattleSpeed(mult) {
+  setT({ bspeed: mult });
+  applyBattleSpeed();
+}
+
+/** A forward seek in progress: the battle is held (setPaused) and stepped in catch-up slices, one per frame. */
+let seekJob = null;
+function seekBattle(target) {
+  const c = battleClock();
+  if (!c || c.time == null || store.get().match?.battle?.done) return;
+  const plan = seekPlan(c.time, target, c.total);
+  if (plan.mode === 'none') return;
+  if (plan.mode === 'restart') {
+    // back: the same battle again from its start, caught up silently to the target (no effects, no sound on the way)
+    startBattle(shown.msg, shown.waiting, plan.target);
+    return;
+  }
+  const job = { battleId: shown.battleId, target: plan.target };
+  seekJob = job;
+  setT({ seeking: true });
+  const done = () => {
+    if (seekJob === job) seekJob = null;
+    battleRunner.setPaused(false);
+    setT({ seeking: false });
+  };
+  const slice = () => {
+    if (seekJob !== job) { done(); return; }
+    const now = battleClock();
+    const n = now && now.time != null ? ticksTo(now.time, job.target) : 0;
+    if (!now || !shown || shown.battleId !== job.battleId || n <= 0 || store.get().match?.battle?.done) { done(); return; }
+    // the match views may un-pause the runner between frames (m.public.paused is false here): hold it again each slice
+    battleRunner.setPaused(true);
+    battleRunner.stepPaused(Math.min(SEEK_SLICE_TICKS, n));
+    requestAnimationFrame(slice);
+  };
+  slice();
 }
 
 // the battle on screen ended: the playhead may go on
@@ -280,6 +457,7 @@ function resetScreen() {
   clearTimeout(playTimer);
   playTimer = null;
   shown = null;
+  seekJob = null;
   pinned = null;
   tape.clear();
   battleRunner?.clear?.();
@@ -381,19 +559,37 @@ function setMuted(muted) {
 }
 
 // keyboard: left / right = previous / next step of the shown seat, Page Up / Page Down = previous / next round,
-// 1-4 = seat, space = play / pause (never while typing in a field)
+// 1-4 = seat, space = play / pause, H = hide / show the theater's chrome, F held = battle at FAST_SPEED
+// (never while typing in a field)
+const typing = (el) => !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 window.addEventListener('keydown', (e) => {
-  const tag = e.target?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || T.launcher || T.at < 0) return;
-  if (e.key === 'ArrowLeft') stepBy(-1);
-  else if (e.key === 'ArrowRight') stepBy(1);
-  else if (e.key === 'PageUp') roundBy(-1);
-  else if (e.key === 'PageDown') roundBy(1);
-  else if (e.key === ' ') setPlaying(!T.playing);
-  else if (/^[1-4]$/.test(e.key) && tape.at(T.at)?.seats.some((s) => s.seat === Number(e.key) - 1)) switchSeat(Number(e.key) - 1);
+  if (typing(e.target) || T.launcher || T.at < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') stepBy(-1);
+  else if (k === 'ArrowRight') stepBy(1);
+  else if (k === 'PageUp') roundBy(-1);
+  else if (k === 'PageDown') roundBy(1);
+  else if (k === ' ') {
+    // a focused button would also take the space as a click
+    e.target?.blur?.();
+    setPlaying(!T.playing);
+  } else if (k === 'h' || k === 'H') setT({ bare: !T.bare });
+  else if (k === 'f' || k === 'F') {
+    if (!e.repeat && !T.fast) {
+      setT({ fast: true });
+      applyBattleSpeed();
+    }
+  } else if (/^[1-4]$/.test(k) && tape.at(T.at)?.seats.some((s) => s.seat === Number(k) - 1)) switchSeat(Number(k) - 1);
   else return;
   e.preventDefault();
 });
+const endFast = () => {
+  if (!T.fast) return;
+  setT({ fast: false });
+  applyBattleSpeed();
+};
+window.addEventListener('keyup', (e) => { if (e.key === 'f' || e.key === 'F') endFast(); });
+window.addEventListener('blur', endFast);
 
 // ---- UI --------------------------------------------------------------------------------------------------------------
 function randomSeed() {
@@ -407,8 +603,9 @@ function Launcher() {
   const [difficulty, setDifficulty] = useState(String(qs.get('difficulty') || 'ABYSS').toUpperCase());
   const [seed, setSeed] = useState(Number(qs.get('seed')) || 42);
   const [bot, setBot] = useState(qs.get('bot') || '');
-  const [rehearsal, setRehearsal] = useState(qs.has('rehearsal') ? Number(qs.get('rehearsal')) : 2);
-  const [seatStreams, setSeatStreams] = useState(qs.get('seatStreams') === '1');
+  // reviewed at her best: the most layouts and per-seat streams unless the URL says otherwise
+  const [rehearsal, setRehearsal] = useState(qs.has('rehearsal') ? Number(qs.get('rehearsal')) : REHEARSALS[0][0]);
+  const [seatStreams, setSeatStreams] = useState(qs.get('seatStreams') !== '0');
   const [seatBots, setSeatBots] = useState({});
   const fileRef = useRef(null);
   const bots = th.bots;
@@ -423,6 +620,7 @@ function Launcher() {
     if (th.booted && qs.get('autorun') === '1' && !th.liveId) run();
   }, [th.booted]);
   if (!th.launcher) return null;
+  const options = REHEARSALS.some(([n]) => n === rehearsal) ? REHEARSALS : [...REHEARSALS, [rehearsal, `${rehearsal} layouts`]];
   return html`<div class="th-backdrop" role="dialog" aria-modal="true" aria-label="Live match theater">
     <div class="th-modal">
       <h2>Live Match Theater</h2>
@@ -433,12 +631,13 @@ function Launcher() {
         <label>Seats<select value=${seatCount} disabled=${mode === 'solo'} onChange=${(e) => setPlayers(Number(e.target.value))}>${[1, 2, 3, 4].map((n) => html`<option value=${n}>${n}</option>`)}</select></label>
         <label>Difficulty<select value=${difficulty} onChange=${(e) => setDifficulty(e.target.value)}>${DIFFS.map((d) => html`<option value=${d}>${d}</option>`)}</select></label>
         <label>Layout rehearsal<select value=${rehearsal} onChange=${(e) => setRehearsal(Number(e.target.value))}>
-          <option value="6">6 layouts (full)</option><option value="2">2 layouts (fast)</option><option value="1">1 layout</option><option value="0">0 (heuristic only)</option></select></label>
+          ${options.map(([n, label]) => html`<option value=${n}>${label}</option>`)}</select></label>
         <label>Seed<span><input type="number" min="1" step="1" value=${seed} style="width:110px" onInput=${(e) => setSeed(Number(e.target.value) || 1)} /> <button type="button" onClick=${() => setSeed(randomSeed())}>Random</button></span></label>
         <label>Bot<select value=${botId} disabled=${!bots.length} onChange=${(e) => setBot(e.target.value)}>${(bots.length ? bots : ['loading...']).map((b) => html`<option value=${b}>${b}</option>`)}</select></label>
         <label>Start on seat<select value=${th.seat} onChange=${(e) => setT({ seat: Number(e.target.value) })}>${Array.from({ length: seatCount }, (_, i) => html`<option value=${i}>Seat ${i + 1}</option>`)}</select></label>
         <label><span><input type="checkbox" checked=${seatStreams} onChange=${(e) => setSeatStreams(e.target.checked)} /> Per-seat RNG streams</span></label>
       </div>
+      <p class="th-hint">More layouts play PRTS at her strongest; each prep then simulates that many battles per seat, so the match runs slower.</p>
       ${seatCount > 1 ? html`<details><summary class="th-hint" style="cursor:pointer">Per-seat bot overrides</summary><div class="th-grid">
         ${Array.from({ length: seatCount }, (_, i) => html`<label>Seat ${i + 1}<select value=${seatBots[i] || ''} onChange=${(e) => setSeatBots({ ...seatBots, [i]: e.target.value })}>
           <option value="">Default (${botId})</option>${bots.map((b) => html`<option value=${b}>${b}</option>`)}</select></label>`)}
@@ -457,38 +656,116 @@ function Launcher() {
   </div>`;
 }
 
+/** A draggable, collapsible floating panel; only its own box takes pointer events. */
+function Float({ id, title, head = null, children }) {
+  const th = useTheater();
+  const pos = posOf(id);
+  if (th.bare || pos.h || th.launcher) return null;
+  return html`<section class=${cx('th-float', 'th-panel', `is-${id}`, pos.c && 'is-collapsed')} style=${`left:${pos.x}px;top:${pos.y}px`} aria-label=${title}>
+    <header class="th-head" title="Drag to move" onPointerDown=${(e) => startDrag(e, id)}>
+      <span class="th-grip" aria-hidden="true">::</span><b class="th-title">${title}</b>${head}
+      <span class="th-grow"></span>
+      <button type="button" class="th-mini" title=${pos.c ? 'Expand' : 'Collapse'} onClick=${() => setPanel(id, { c: !pos.c })}>${pos.c ? '+' : '-'}</button>
+      <button type="button" class="th-mini" title="Hide (the Panels menu shows it again)" onClick=${() => setPanel(id, { h: true })}>x</button>
+    </header>
+    ${pos.c ? null : html`<div class="th-body" style=${`max-height:${pos.maxH}px`}>${children}</div>`}
+  </section>`;
+}
+
+function PanelsMenu({ onClose }) {
+  const th = useTheater();
+  const act = (fn) => () => { fn(); onClose(); };
+  return html`<div class="th-menu" role="menu">
+    ${PANELS.map((id) => {
+      const hidden = posOf(id).h;
+      return html`<label class="th-menu-row"><input type="checkbox" checked=${!hidden} onChange=${() => setPanel(id, { h: !hidden })} /> ${PANEL_TITLES[id]}</label>`;
+    })}
+    <button type="button" onClick=${act(resetLayout)}>Reset layout</button>
+    <hr />
+    <button type="button" disabled=${!th.running || th.runToEnd} title="Simulate the rest of the match now (battles are not shown) so every step can be browsed" onClick=${act(runToEnd)}>Run to end</button>
+    <button type="button" disabled=${!th.record} title=${th.record ? 'Download this match as .json.gz' : 'Available when the match has ended'} onClick=${act(exportRecord)}>Export .json.gz</button>
+    <button type="button" onClick=${act(() => setT({ launcher: true }))}>New match or load...</button>
+    <hr />
+    <div class="th-menu-keys">Keys: arrows step, Page Up / Down round, 1-4 seat, space play / pause, H hide all, F hold for fast battle</div>
+  </div>`;
+}
+
+/** The battle controls: speed, fast-forward jumps, a time readout and bar (a jump back restarts the battle there). */
+function BattleControls() {
+  const th = useTheater();
+  const [, tick] = useReducer((n) => n + 1, 0);
+  const [drag, setDrag] = useState(null);
+  useEffect(() => {
+    const iv = setInterval(tick, 250);
+    return () => clearInterval(iv);
+  }, []);
+  const c = battleClock();
+  const replay = () => { const v = tape.view(th.at, th.seat); if (v?.battle) startBattle(v.battle, th.playing); };
+  const time = c?.time ?? null;
+  const total = c?.total ?? null;
+  return html`<span class="th-group th-battle">
+    <span class="th-label">Battle</span>
+    <select value=${th.bspeed} title="Battle speed (hold F for ${FAST_SPEED}x)" onChange=${(e) => setBattleSpeed(Number(e.target.value))}>
+      ${BATTLE_SPEEDS.map((s) => html`<option value=${s}>${s}x</option>`)}
+    </select>
+    <button type="button" disabled=${time == null} title="5 s of battle time forward" onClick=${() => seekBattle(time + 5)}>+5 s</button>
+    <button type="button" disabled=${time == null} title="15 s of battle time forward" onClick=${() => seekBattle(time + 15)}>+15 s</button>
+    ${total != null ? html`<input class="th-seek" type="range" min="0" max=${Math.ceil(total)} step="1" value=${drag ?? Math.floor(time ?? 0)}
+        title="Battle time: drag to jump (back restarts the battle and catches up to that time)"
+        onInput=${(e) => setDrag(Number(e.target.value))}
+        onChange=${(e) => { const v = Number(e.target.value); setDrag(null); seekBattle(v); }} />` : null}
+    <span class="th-time" title=${c && !c.known ? 'End time not known yet: the time limit is shown' : 'Battle time / end'}>${fmtBattleTime(drag ?? time)} / ${total != null ? `${c.known ? '' : '≤'}${fmtBattleTime(total)}` : '?'}${th.seeking ? ' · catching up' : ''}${th.fast ? ` · ${FAST_SPEED}x` : ''}</span>
+    <button type="button" title="Play this field's battle again from its start" onClick=${replay}>Replay battle</button>
+    <button type="button" title="Go on without waiting for the battle on screen" onClick=${skipBattle}>Skip battle</button>
+  </span>`;
+}
+
 function TheaterBar() {
   const th = useTheater();
+  const [menu, setMenu] = useState(false);
+  if (th.launcher) return null;
+  if (th.bare) {
+    return html`<button type="button" class="th-unhide" title="Show the theater panels (H)" onClick=${() => setT({ bare: false })}>Theater hidden · H</button>`;
+  }
   const step = tape.at(th.at);
   const seats = step?.seats || [];
   const pubPlayers = step?.pub?.players || [];
   const isLive = th.at >= 0 && th.at === tape.last();
-  return html`<div class="th-bar">
-    ${seats.map((s) => {
-      const p = pubPlayers.find((x) => x.seat === s.seat);
-      return html`<button type="button" class=${s.seat === th.seat ? 'on' : ''} title=${`Show ${p?.name || `seat ${s.seat + 1}`} (key ${s.seat + 1})`}
-        onClick=${() => switchSeat(s.seat)}>Seat ${s.seat + 1}${p?.alive === false ? ' (out)' : ''}</button>`;
-    })}
-    <span class="th-sep"></span>
-    <button type="button" disabled=${th.at < 0} onClick=${() => setPlaying(!th.playing)}>${th.playing ? 'Pause' : 'Play'}</button>
-    <button type="button" disabled=${th.at < 0} title="Previous step of this seat (left arrow)" onClick=${() => stepBy(-1)}>Prev step</button>
-    <button type="button" disabled=${th.at < 0} title="Next step of this seat (right arrow)" onClick=${() => stepBy(1)}>Next step</button>
-    <select value=${th.speed} title="Speed" onChange=${(e) => { setT({ speed: Number(e.target.value) }); if (th.playing) schedulePlay(); }}>
-      ${SPEEDS.map((s) => html`<option value=${s}>${s}x</option>`)}
-    </select>
-    <button type="button" class=${isLive ? 'on' : ''} disabled=${th.at < 0} title="Jump to the newest step and play on" onClick=${goLive}>Live</button>
-    ${th.battle ? html`<button type="button" title="Play this field's battle again from its start" onClick=${() => { const v = tape.view(th.at, th.seat); if (v?.battle) startBattle(v.battle, th.playing); }}>Replay battle</button>
-      <button type="button" title="Go on without waiting for the battle on screen" onClick=${skipBattle}>Skip battle</button>` : null}
-    <button type="button" disabled=${!th.running || th.runToEnd} title="Simulate the rest of the match now (battles are not shown) so every step can be browsed" onClick=${runToEnd}>Run to end</button>
-    <span class="th-sep"></span>
-    <button type="button" onClick=${() => setMuted(!th.muted)}>${th.muted ? 'Unmute' : 'Mute'}</button>
-    <button type="button" class=${th.showSteps ? 'on' : ''} onClick=${() => setT({ showSteps: !th.showSteps })}>Steps</button>
-    <button type="button" class=${th.showForesight ? 'on' : ''} onClick=${() => setT({ showForesight: !th.showForesight })}>Foresight</button>
-    <button type="button" class=${th.showNotes ? 'on' : ''} onClick=${() => setT({ showNotes: !th.showNotes })}>Notes</button>
-    <button type="button" disabled=${!th.record} title=${th.record ? 'Download this match as .json.gz' : 'Available when the match has ended'} onClick=${exportRecord}>Export .json.gz</button>
-    <button type="button" onClick=${() => setT({ launcher: true })}>New / Load</button>
+  const pos = posOf('bar');
+  const off = th.at < 0;
+  return html`<section class="th-float th-bar" style=${`left:${pos.x}px;top:${pos.y}px`} aria-label="Theater controls">
+    <span class="th-grip th-head" title="Drag to move" onPointerDown=${(e) => startDrag(e, 'bar')}>::</span>
+    <span class="th-group">
+      ${seats.map((s) => {
+        const p = pubPlayers.find((x) => x.seat === s.seat);
+        const band = p?.bandId ? bandName(p.bandId) : '';
+        const role = s.thoughts?.role ? ` · ${s.thoughts.role}` : '';
+        return html`<button type="button" class=${cx('th-seat', s.seat === th.seat && 'on')}
+          title=${`Seat ${s.seat + 1}: ${p?.name || ''}${band ? ` · ${band}` : ''}${role} (key ${s.seat + 1})`}
+          onClick=${() => switchSeat(s.seat)}>${s.seat + 1}${band ? html` <small>${band.length > 10 ? `${band.slice(0, 9)}…` : band}</small>` : null}${p?.alive === false ? ' (out)' : ''}</button>`;
+      })}
+    </span>
+    <span class="th-group">
+      <button type="button" disabled=${off} title="Previous round (Page Up)" onClick=${() => roundBy(-1)}>« Round</button>
+      <button type="button" disabled=${off} title="Previous step of this seat (left arrow)" onClick=${() => stepBy(-1)}>‹ Step</button>
+      <button type="button" class="th-play" disabled=${off} title="Play / pause (space)" onClick=${() => setPlaying(!th.playing)}>${th.playing ? 'Pause' : 'Play'}</button>
+      <button type="button" disabled=${off} title="Next step of this seat (right arrow)" onClick=${() => stepBy(1)}>Step ›</button>
+      <button type="button" disabled=${off} title="Next round (Page Down)" onClick=${() => roundBy(1)}>Round »</button>
+      <button type="button" class=${isLive ? 'on' : ''} disabled=${off} title="Jump to the newest step and play on" onClick=${goLive}>Live</button>
+      <select value=${th.speed} title="Playback speed of the steps" onChange=${(e) => { setT({ speed: Number(e.target.value) }); if (th.playing) schedulePlay(); }}>
+        ${SPEEDS.map((s) => html`<option value=${s}>${s}x</option>`)}
+      </select>
+    </span>
+    ${th.battle ? html`<${BattleControls} />` : null}
+    <span class="th-group">
+      <button type="button" onClick=${() => setMuted(!th.muted)}>${th.muted ? 'Unmute' : 'Mute'}</button>
+      <span class="th-menu-wrap">
+        <button type="button" class=${menu ? 'on' : ''} aria-haspopup="menu" aria-expanded=${menu} onClick=${() => setMenu(!menu)}>Panels ▾</button>
+        ${menu ? html`<${PanelsMenu} onClose=${() => setMenu(false)} />` : null}
+      </span>
+    </span>
     <span class="th-status">${statusText(th, step, isLive)}</span>
-  </div>`;
+  </section>`;
 }
 
 function statusText(th, step, isLive) {
@@ -502,6 +779,7 @@ function statusText(th, step, isLive) {
 
 function Banner() {
   const th = useTheater();
+  if (th.bare) return null;
   if (th.diverged && th.loaded) {
     const d = th.diverged;
     return html`<div class="th-banner">The re-run of ${th.loaded.name} left the record at action ${d.at + 1} (recorded ${d.want}, re-run ${d.got}):
@@ -523,57 +801,136 @@ function StepsPanel() {
   const th = useTheater();
   const listRef = useRef(null);
   useEffect(() => { listRef.current?.querySelector('.is-on')?.scrollIntoView?.({ block: 'nearest' }); });
-  if (!th.showSteps || th.at < 0) return null;
-  const step = tape.at(th.at);
+  const step = th.at >= 0 ? tape.at(th.at) : null;
   const rounds = tape.rounds();
-  const list = tape.seatSteps(th.seat, step.round);
-  const cur = tape.nearest(th.seat, th.at);
-  const dropped = tape.dropped;
-  return html`<div class="th-panel is-steps">
-    <h4>Steps · seat ${th.seat + 1}</h4>
-    <div class="th-actions" style="display:flex;gap:4px;align-items:center">
-      <button type="button" title="Previous round (Page Up)" onClick=${() => roundBy(-1)}>Prev round</button>
-      <select value=${step.round} onChange=${(e) => jumpTo(tape.roundStart(Number(e.target.value)))}>
-        ${rounds.map((r) => html`<option value=${r}>Round ${r}</option>`)}
-      </select>
-      <button type="button" title="Next round (Page Down)" onClick=${() => roundBy(1)}>Next round</button>
-    </div>
-    ${dropped.length ? html`<div class="th-empty">Round${dropped.length > 1 ? 's' : ''} ${dropped.join(', ')} dropped from the tape (memory cap).</div>` : null}
-    <ol class="th-steps" ref=${listRef}>
-      <li class=${cx(th.at === tape.roundStart(step.round) && 'is-on')} onClick=${() => jumpTo(tape.roundStart(step.round))}><small>start</small> Round ${step.round} begins</li>
-      ${list.map((i) => {
-        const s = tape.at(i);
-        return html`<li class=${cx(i === cur && 'is-on', s.kind === 'battle' && 'is-battle')} onClick=${() => jumpTo(i)}><small>${s.phase}</small> ${stepLabel(s)}</li>`;
-      })}
-      ${list.length ? null : html`<li class="th-empty">No steps of this seat in this round yet.</li>`}
-    </ol>
-  </div>`;
+  const head = step ? html`<span class="th-head-ctl">
+    <button type="button" class="th-mini" title="Previous round (Page Up)" onClick=${() => roundBy(-1)}>‹</button>
+    <select value=${step.round} title="Round" onChange=${(e) => jumpTo(tape.roundStart(Number(e.target.value)))}>
+      ${rounds.map((r) => html`<option value=${r}>R${r}</option>`)}
+    </select>
+    <button type="button" class="th-mini" title="Next round (Page Down)" onClick=${() => roundBy(1)}>›</button>
+  </span>` : null;
+  let body;
+  if (!step) body = html`<div class="th-empty">No step yet.</div>`;
+  else {
+    const list = tape.seatSteps(th.seat, step.round);
+    const cur = tape.nearest(th.seat, th.at);
+    const dropped = tape.dropped;
+    body = html`${dropped.length ? html`<div class="th-empty">Round${dropped.length > 1 ? 's' : ''} ${dropped.join(', ')} dropped from the tape (memory cap).</div>` : null}
+      <ol class="th-steps" ref=${listRef}>
+        <li class=${cx(th.at === tape.roundStart(step.round) && 'is-on')} onClick=${() => jumpTo(tape.roundStart(step.round))}><small>start</small> Round ${step.round} begins</li>
+        ${list.map((i) => {
+          const s = tape.at(i);
+          return html`<li class=${cx(i === cur && 'is-on', s.kind === 'battle' && 'is-battle')} onClick=${() => jumpTo(i)}><small>${s.phase}</small> ${stepLabel(s)}</li>`;
+        })}
+        ${list.length ? null : html`<li class="th-empty">No steps of this seat in this round yet.</li>`}
+      </ol>`;
+  }
+  return html`<${Float} id="steps" title=${`Steps · seat ${th.seat + 1}`} head=${head}>${body}</${Float}>`;
+}
+
+/** One shop card with what she makes of it: plans to buy / refreshing toward / on her snipe list / bought later. */
+function AimSlot({ slot, mark, row, horizon, bought }) {
+  if (!slot) return html`<span class="th-slot th-empty">-</span>`;
+  const tags = [];
+  if (mark?.buy) tags.push(['is-buy', 'plans to buy']);
+  else if (mark?.snipe != null && row > 0 && row <= horizon) tags.push(['is-aim', 'refreshing toward this']);
+  else if (mark?.snipe != null) tags.push(['is-snipe', 'on her snipe list']);
+  if (bought) tags.push(['is-bought', 'bought later']);
+  return html`<span class=${cx('th-slot', slot.kind === 'item' && 'is-item', slot.sold && 'is-sold', tags.length && 'is-marked', tags[0]?.[0])}
+    title=${mark?.snipe != null ? `Snipe score ${mark.snipe}` : ''}>
+    ${slotName(slot)} <i>${slot.price ?? ''}</i>${slot.sold ? ' (sold)' : ''}
+    ${tags.map(([c, t]) => html` <em class=${cx('th-tag', c)}>${t}</em>`)}
+    ${mark?.why ? html` <span class="th-why">${mark.why}</span>` : null}
+  </span>`;
 }
 
 function ForesightPanel() {
   const th = useTheater();
-  if (!th.showForesight || th.at < 0) return null;
-  const v = tape.view(th.at, th.seat);
-  if (!v) return null;
-  const last = tape.lastActOf(th.seat, th.at);
-  const rewards = tape.rewardsOf(th.seat, th.at);
-  return html`<div class="th-panel">
-    <h4>PRTS foresight · seat ${th.seat + 1}</h4>
-    ${v.foresight ? v.foresight.map((row) => html`<div class="th-row"><b>After ${row.step} refresh${row.step > 1 ? 'es' : ''}</b>
-      <div class="th-slots">${row.slots.map((s) => (s ? html`<span class=${cx('th-slot', s.kind === 'item' && 'is-item')}>${slotName(s)} <i>${s.price}</i></span>` : html`<span class="th-slot th-empty">-</span>`))}</div></div>`)
-      : html`<div class="th-empty">Shown during the preparation phase.</div>`}
-    <h4>Last action</h4>
-    <div>${last ? `R${last.r}: ${describeAction(last, data).label}` : html`<span class="th-empty">None yet</span>`}</div>
-    <h4>Merge rewards</h4>
-    ${rewards.length ? rewards.map((r) => html`<div class="th-row">R${r.r}${r.source ? ` · ${r.source}` : ''}: ${(r.offer || []).map((id, i) => html`<span class="th-slot">${i === r.idx ? html`<b>${chessName(id) || '-'}</b>` : chessName(id) || '-'}${i < r.offer.length - 1 ? ', ' : ''}</span>`)}</div>`)
-      : html`<div class="th-empty">None yet</div>`}
-  </div>`;
+  const v = th.at >= 0 ? tape.view(th.at, th.seat) : null;
+  let body = html`<div class="th-empty">No step yet.</div>`;
+  if (v) {
+    const t = v.thoughts;
+    const aim = v.aim;
+    const bought = tape.boughtAfter(v.seat, th.at);
+    const markOf = (row, idx, slot) => aim?.marks?.find((m) => m.row === row && m.idx === idx && slot && m.id === slot.id) || null;
+    const horizon = aim?.horizon ?? 0;
+    let plan;
+    if (!v.foresight) plan = null;
+    else if (t && t.prts === false) plan = html`<div class="th-empty">Seat ${v.seat + 1} is no PRTS seat: no spending plan.</div>`;
+    else if (!aim) plan = html`<div>Spending plan: ${NR()}</div>`;
+    else {
+      plan = html`<div class="th-plan">Spending plan: ${aim.buys.length ? `buy ${aim.buys.length} card${aim.buys.length > 1 ? 's' : ''} now` : 'buy nothing now'}${aim.horizon ? `, refresh ${aim.horizon} time${aim.horizon > 1 ? 's' : ''} for the cards after` : ', no refresh'}
+        <span class="th-why">(plan score ${aim.total}, looks ${aim.depth} shop${aim.depth === 1 ? '' : 's'} ahead${aim.reserve ? `, keeps ${aim.reserve} funds` : ''}${aim.freezeLook ? '; a free refresh to find a card to freeze' : ''})</span></div>`;
+    }
+    const now = v.priv?.shop?.slots || [];
+    const rows = v.foresight ? [{ step: 0, slots: now.map((s) => (s ? { kind: s.kind, id: s.id, price: s.price ?? s.basePrice, sold: !!s.sold } : null)) }, ...v.foresight] : null;
+    const last = tape.lastActOf(th.seat, th.at);
+    const rewards = tape.rewardsOf(th.seat, th.at);
+    body = html`${plan}
+      ${rows ? rows.map((row, ri) => html`<div class=${cx('th-row', ri > 0 && ri <= horizon && 'in-plan')}>
+        <b>${ri === 0 ? 'Shop now' : `After ${row.step} refresh${row.step > 1 ? 'es' : ''}`}</b>${ri > 0 && ri <= horizon ? html` <span class="th-why">within her plan</span>` : null}
+        <div class="th-slots">${row.slots.map((s, i) => html`<${AimSlot} slot=${s} row=${ri} horizon=${horizon} mark=${markOf(ri, i, s)} bought=${!!(s && bought.get(s.id))} />`)}</div></div>`)
+        : html`<div class="th-empty">Shown during the preparation phase.</div>`}
+      <h4>Last action</h4>
+      <div>${last ? `R${last.r}: ${describeAction(last, data).label}` : html`<span class="th-empty">None yet</span>`}</div>
+      <h4>Merge rewards</h4>
+      ${rewards.length ? rewards.map((r) => html`<div class="th-row">R${r.r}${r.source ? ` · ${r.source}` : ''}: ${(r.offer || []).map((id, i) => html`<span class="th-slot">${i === r.idx ? html`<b>${chessName(id) || '-'}</b>` : chessName(id) || '-'}${i < r.offer.length - 1 ? ', ' : ''}</span>`)}</div>`)
+        : html`<div class="th-empty">None yet</div>`}`;
+  }
+  return html`<${Float} id="foresight" title=${`Foresight · seat ${th.seat + 1}`}>${body}</${Float}>`;
+}
+
+const bondLine = (b) => (b ? html`${bondName(b.id)} <span class="th-why">${b.count}/${b.top ?? '?'}${b.active ? ' active' : ''}${b.layers ? ` · ${b.layers} stacks` : ''}</span>` : html`<span class="th-empty">none</span>`);
+const pieceList = (ids) => (ids && ids.length ? ids.map(chessName).join(', ') : html`<span class="th-empty">none</span>`);
+
+function ThoughtsPanel() {
+  const th = useTheater();
+  const v = th.at >= 0 ? tape.view(th.at, th.seat) : null;
+  const t = v?.thoughts;
+  let body;
+  if (!v) body = html`<div class="th-empty">No step yet.</div>`;
+  else if (!t) body = html`<div>Thoughts: ${NR()}</div>`;
+  else if (!t.prts) body = html`<div class="th-empty">Seat ${v.seat + 1} plays ${t.bot || 'an unknown bot'}: PRTS thoughts are recorded for PRTS seats only.</div>`;
+  else {
+    const lv = t.level || {};
+    const changes = t.roles?.length > 1 ? t.roles.map(([r, x]) => `R${r} ${x}`).join(' → ') : 'unchanged this match';
+    const reh = t.rehearsal;
+    const pl = t.planner;
+    body = html`<dl class="th-kv">
+        <dt>Role</dt><dd>${t.role ? html`<b>${roleName(t.role)}</b>${t.designated && t.designated !== t.role ? html` <span class="th-why">(designated ${t.designated})</span>` : null} <span class="th-why">· ${changes}</span>` : NR()}</dd>
+        <dt>Focus</dt><dd>${t.focus ? bondLine(t.focus) : html`<span class="th-empty">none yet</span>`}</dd>
+        <dt>Second</dt><dd>${t.second ? bondLine(t.second) : html`<span class="th-empty">none yet</span>`}</dd>
+        <dt>Strategy</dt><dd>${t.band ? bandName(t.band) : NR()}</dd>
+        <dt>Engine</dt><dd>${t.engine ? ENGINE_LABELS[t.engine] || t.engine : NR()}</dd>
+        <dt>Shop level</dt><dd>L${lv.now ?? '?'}${lv.target != null ? ` · target L${lv.target} this round` : ''}${lv.cap != null ? ` · cap L${lv.cap}` : ''}</dd>
+        <dt>Plan flags</dt><dd>${t.flags?.length ? t.flags.join(' · ') : html`<span class="th-empty">none</span>`}${t.reserve ? ` · keeps ${t.reserve} funds in reserve` : ''}</dd>
+        <dt>Protected</dt><dd>${pieceList(t.keep)}</dd>
+        <dt>Sale-locked</dt><dd>${pieceList(t.locked)}</dd>
+        <dt>Pairs held</dt><dd>${pieceList(t.pairs)}</dd>
+      </dl>
+      <h4>Her notes this round</h4>
+      ${t.traces?.length ? html`<ul class="th-traces">${t.traces.map((x) => html`<li class=${cx(x.step === v.step.seq && 'is-now')}>
+          <b>${x.stage || 'Note'}</b>${x.goal ? ` · ${x.goal}` : ''}${x.step === v.step.seq ? html` <em class="th-tag is-buy">this step</em>` : null}
+          ${x.reason ? html`<div>${x.reason}</div>` : null}
+          ${x.gate ? html`<div class="th-why">${x.gate}</div>` : null}
+          ${x.top?.length ? html`<div class="th-why">${x.top.map((c) => `${c.label}: ${c.score}`).join(' · ')}</div>` : null}
+        </li>`)}</ul>` : html`<div class="th-empty">None this round yet.</div>`}
+      <h4>Planner</h4>
+      <div>${pl ? html`Picked <b>${pl.best ?? 'base'}</b> (${pl.tape} op${pl.tape === 1 ? '' : 's'} replayed, ${pl.n} branches${pl.alt != null ? `, best alternative ${pl.alt >= 0 ? '+' : ''}${pl.alt} vs base` : ''})` : html`<span class="th-empty">No planner run this round yet.</span>`}</div>
+      <h4>Layout rehearsal</h4>
+      <div>${reh ? (reh.rehearsed
+        ? html`Final layout: candidate ${reh.pick != null ? reh.pick + 1 : '?'}${reh.alt ? ' (an alternative lineup)' : ''}${reh.swaps ? `, ${reh.swaps} swap${reh.swaps > 1 ? 's' : ''}` : ''}${reh.done === false ? ' (rehearsal not finished)' : ''} · path ${reh.path || '?'}`
+        : html`Final layout without a rehearsal (path ${reh.path || '?'})`)
+        : html`<span class="th-empty">Not yet this round.</span>`}
+        <div class="th-why">Up to ${t.cap ?? '?'} layouts. Candidates tried and predicted leaks: not recorded (the rehearsal keeps them inside its job).</div></div>`;
+  }
+  return html`<${Float} id="thoughts" title=${`Thoughts · seat ${th.seat + 1}`}>${body}</${Float}>`;
 }
 
 function NotesPanel() {
   const th = useTheater();
   const [text, setText] = useState('');
-  if (!th.showNotes) return null;
   const step = tape.at(th.at);
   const add = () => {
     if (!text.trim()) return;
@@ -595,9 +952,8 @@ function NotesPanel() {
       toast('The browser refused the clipboard', 'warn');
     }
   };
-  return html`<div class="th-panel is-notes">
-    <h4>Notes (${th.notes.length}/${NOTES_MAX})</h4>
-    <textarea value=${text} placeholder="What did you see?" onInput=${(e) => setText(e.target.value)}
+  return html`<${Float} id="notes" title=${`Notes (${th.notes.length}/${NOTES_MAX})`}>
+    <textarea value=${text} placeholder="What did you see? (Ctrl+Enter adds it)" onInput=${(e) => setText(e.target.value)}
       onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) add(); }}></textarea>
     <div class="th-actions" style="display:flex;gap:6px;margin-top:4px">
       <button type="button" onClick=${add}>Add note</button>
@@ -605,11 +961,11 @@ function NotesPanel() {
       <button type="button" disabled=${!th.notes.length} onClick=${() => setT({ notes: [] })}>Clear</button>
     </div>
     <ul class="th-notes-list">${th.notes.map((n) => html`<li><small>${meta(n)}</small> ${n.text}</li>`)}</ul>
-  </div>`;
+  </${Float}>`;
 }
 
 function TheaterChrome() {
-  return html`<${TheaterBar} /><${Banner} /><${StepsPanel} /><${ForesightPanel} /><${NotesPanel} /><${Launcher} />`;
+  return html`<${TheaterBar} /><${Banner} /><${StepsPanel} /><${ForesightPanel} /><${ThoughtsPanel} /><${NotesPanel} /><${Launcher} />`;
 }
 
 // ---- boot ------------------------------------------------------------------------------------------------------------

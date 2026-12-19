@@ -10,7 +10,15 @@ import { Battle } from '../sim/Battle.js';
 import { DataSource } from '../sim/simdata.js';
 import { getDefaultRegistry } from './effectsMeta.js';
 import { registerDslMeta } from './dslMeta.js';
-import { peekFutureShops } from './botPrtsForesight.js';
+import { peekFutureShops, scoreForesightSlot } from './botPrtsForesight.js';
+import { fundsReserveOf, topBondThreshold } from './botPrtsMacro.js';
+import { buildContext, prtsSpendPlan } from './botPrtsEconomy.js';
+import { ENGINE_BONDS } from './botPrtsEngine.js';
+import {
+  effectivePrtsRole, hyperLevelCapOf, isAssemblingInvestor, isHyperFarmingActive, levelTargetsOf,
+  saleLockedUids, SWIRE_ALTER_BASE, INVESTOR_BOND,
+} from './botPrtsRoles.js';
+import { POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
 import { PHASE } from '../../shared/constants.js';
 
 const NOOP_LOG = Object.freeze({ info() {}, debug() {}, warn() {}, error() {} });
@@ -103,7 +111,8 @@ function replayOptions(opts = {}) {
     seed: (Number(opts.seed) >>> 0) || 1,
     botStrategy: typeof opts.botStrategy === 'string' && opts.botStrategy ? opts.botStrategy : 'legacy',
     botStrategySeats: opts.botStrategySeats && typeof opts.botStrategySeats === 'object' ? opts.botStrategySeats : {},
-    rehearsal: Number.isInteger(opts.botRehearsal) && opts.botRehearsal >= 0 ? Math.min(8, opts.botRehearsal) : 2,
+    // (fork) up to MatchCore's own cap (POOL_MAX_CANDIDATES, 64): the theater reviews PRTS at her sweep settings
+    rehearsal: Number.isInteger(opts.botRehearsal) && opts.botRehearsal >= 0 ? Math.min(POOL_MAX_CANDIDATES, opts.botRehearsal) : 2,
     seatStreams: opts.seatStreams === true,
     rules: opts.rules && typeof opts.rules === 'object' ? opts.rules : undefined,
   };
@@ -388,6 +397,251 @@ export function createLeadGate({ lead = LIVE_LEAD } = {}) {
   };
 }
 
+// Bounds of the theater's thoughts per seat and step (a few hundred bytes; unchanged thoughts are sent as null).
+const THOUGHT_TEXT_MAX = 240;
+const THOUGHT_TRACES_MAX = 6;
+const THOUGHT_LIST_MAX = 12;
+const THOUGHT_ROLES_MAX = 16;
+const THOUGHT_MARKS_MAX = 40;
+const THOUGHT_ERRORS_MAX = 20;
+/** The opt-in lineup trace (m._prtsTrace) keeps the current round only, and never more than this many entries. */
+const LIVE_PRTS_TRACE_MAX = 2000;
+
+const cutText = (s) => (typeof s === 'string' ? s.slice(0, THOUGHT_TEXT_MAX) : null);
+
+/**
+ * PRTS's thoughts for the live theater, per seat and step: read from her own state (ps.botStrategyState.prts, the
+ * role helpers of botPrtsRoles.js, her round plan ps._botSelf), her trace lines (m.onBotTrace, the classic theater's
+ * Thought Bubble) and the opt-in lineup trace (m._prtsTrace, botPrtsTrace.js: the final arrangement's rehearsal pick,
+ * the planner's branches), plus what she aims at in the shown shops: her spending plan (botPrtsEconomy.js
+ * prtsSpendPlan) and her snipe list (botPrtsForesight.js scoreForesightSlot), both called read-only on the live state —
+ * no rng draw (peekFutureShops clones the shop rng), no write; the plan runs with both trace hooks detached so it adds
+ * no trace line of its own. Nothing a seat does not hold is filled in: a missing value stays null ("not recorded").
+ * @param {() => any} getM the match
+ * @param {string[]} errors the run's error list (a failure here is reported, never thrown into the match)
+ */
+function createThinker(getM, errors) {
+  const last = new Map();
+  const roles = new Map();
+  const traces = new Map();
+  const arranged = new Map();
+  const planned = new Map();
+  const aims = new Map();
+  let traceN = 0;
+  let read = 0;
+  let failures = 0;
+  const fail = (what, e) => {
+    if (failures++ < THOUGHT_ERRORS_MAX) errors.push(`thoughts ${what}: ${String(e?.message || e).slice(0, 200)}`);
+  };
+
+  /** The lineup trace's new entries: each seat's last final arrangement ('final') and planner choice ('plan'). */
+  function readTrace(m) {
+    const tr = m._prtsTrace;
+    if (!Array.isArray(tr)) return;
+    for (; read < tr.length; read++) {
+      const e = tr[read];
+      if (!e || !Number.isInteger(e.s)) continue;
+      if (e.k === 'final') {
+        const r = e.rehearsal;
+        arranged.set(e.s, {
+          r: e.r, path: e.path ?? null, via: cutText(e.via),
+          rehearsed: !!r, done: r ? !!r.done : null, pick: r && Number.isInteger(r.pick) ? r.pick : null,
+          alt: r ? !!r.alt : null, swaps: r && Array.isArray(r.swaps) ? r.swaps.length : null,
+        });
+      } else if (e.k === 'plan') {
+        planned.set(e.s, {
+          r: e.r, best: e.best ?? null, tape: e.tape ?? 0, n: e.n ?? 0, alt: Number.isFinite(e.alt) ? e.alt : null,
+          c: Array.isArray(e.c) ? e.c.slice(0, 6) : [],
+        });
+      }
+    }
+  }
+
+  const bondOf = (ps, gd, id) => (id ? {
+    id, count: ps.bonds?.[id]?.count ?? 0, active: !!ps.bonds?.[id]?.active, layers: ps.layers?.[id] ?? 0,
+    top: Number.isFinite(topBondThreshold(gd, id)) ? topBondThreshold(gd, id) : null,
+  } : null);
+
+  function thoughtsOf(m, ps) {
+    readTrace(m);
+    const bot = m.botFor(ps)?.id ?? null;
+    const st = ps.botStrategyState?.prts;
+    if (bot !== 'prts' || !st || typeof st !== 'object') return { bot, prts: false };
+    const gd = ps.gd || m.gd;
+    // a seat not synced yet has no role: shown as not recorded, never a default
+    const role = st.role ? effectivePrtsRole(m, ps, { rawRole: st.role }) : null;
+    const designated = st.designatedRole || st.role || null;
+    let log = roles.get(ps.seat);
+    if (!log) roles.set(ps.seat, (log = []));
+    if (role && (!log.length || log[log.length - 1][1] !== role)) {
+      log.push([m.round, role]);
+      if (log.length > THOUGHT_ROLES_MAX) log.shift();
+    }
+    const flags = [];
+    if (role && isHyperFarmingActive(m, ps, role)) flags.push('Hyper farming window');
+    if (designated && isAssemblingInvestor(m, ps, designated)) flags.push('Assembling Investor');
+    if (st.bankedCoinRound === m.round) flags.push('Banked leftover funds in Alliance coins');
+    if (st.prep?.round === m.round && st.prep.faHuntDone) flags.push('Final Assault item hunt done');
+    if (st.pagerSeat === true) flags.push('Pager (Kjerag) seat');
+    if (st.foresight === false) flags.push('Foresight off');
+    const reserve = fundsReserveOf(m, ps);
+    const target = role ? levelTargetsOf(m, ps, role)?.[m.round] : null;
+    const cap = role ? hyperLevelCapOf(m, ps, role) : Infinity;
+    const owned = ps.allChess();
+    const idOfUid = new Map(owned.map((p) => [p.uid, p.id]));
+    const locked = [...saleLockedUids(m, ps)].map((uid) => idOfUid.get(uid)).filter(Boolean).slice(0, THOUGHT_LIST_MAX);
+    const keep = Array.isArray(ps._botSelf?.plan?.keep) ? ps._botSelf.plan.keep.slice(0, THOUGHT_LIST_MAX) : [];
+    const copies = new Map();
+    for (const p of owned) {
+      if (gd.isGolden(p.id)) continue;
+      const base = gd.baseIdOf(p.id);
+      copies.set(base, (copies.get(base) || 0) + 1);
+    }
+    const pairs = [...copies].filter(([b, k]) => k + 1 >= (gd.mergeCount(b) || 3)).map(([b]) => b).slice(0, THOUGHT_LIST_MAX);
+    const tl = traces.get(ps.seat);
+    const pl = planned.get(ps.seat);
+    const ar = arranged.get(ps.seat);
+    return {
+      bot, prts: true, role, designated, roles: log.slice(),
+      focus: bondOf(ps, gd, st.focus), second: bondOf(ps, gd, st.second), band: ps.bandId ?? null, engine: st.engineMode ?? null,
+      level: { now: ps.shop?.level ?? null, target: Number.isFinite(target) ? target : null, cap: Number.isFinite(cap) ? cap : null },
+      reserve, flags, locked, keep, pairs,
+      traces: tl && tl.r === m.round ? tl.lines.slice() : [],
+      planner: pl && pl.r === m.round ? pl : null,
+      rehearsal: ar && ar.r === m.round ? ar : null,
+      cap: m.botRehearsal ?? null,
+    };
+  }
+
+  /** Why a marked card matters, from the card itself (merge, focus, custom, engine ...); null when none of those. */
+  function whyOf(ps, gd, slot, ctx) {
+    if (slot.kind === 'item') return gd.item(slot.id)?.canGiveBond ? 'alliance item' : 'item';
+    const rec = gd.chess(slot.id);
+    const bonds = rec?.bonds || [];
+    if (ps.completesChessMerge?.(slot.id)) return 'merge copy';
+    if (ctx.focus && bonds.includes(ctx.focus)) return 'focus member';
+    if (rec?.diyFor) return 'custom operator';
+    if (bonds.includes(INVESTOR_BOND)) return 'Investor piece';
+    if (bonds.some((b) => ENGINE_BONDS.includes(b))) return 'engine piece';
+    if (ctx.second && bonds.includes(ctx.second)) return 'second alliance member';
+    return null;
+  }
+
+  /** Her spending plan over the shown shops and her snipe list's hits in them (row 0: the shop now, 1-4: the next ones). */
+  function aimOf(m, ps, raw) {
+    const gd = ps.gd || m.gd;
+    const st = ps.botStrategyState.prts;
+    const ctx = buildContext(m, ps);
+    const reserve = fundsReserveOf(m, ps);
+    const plan = prtsSpendPlan(m, ps, ctx, { reserve });
+    const role = effectivePrtsRole(m, ps, { rawRole: st.role });
+    // the snipe list's inputs as prtsSpendPlan builds them
+    const ownedCounts = new Map();
+    const ownedInvestBases = new Set();
+    let ownedSwire304 = 0;
+    for (const piece of ps.allChess()) {
+      const pb = gd.baseIdOf(piece.id);
+      if (!gd.isGolden(piece.id)) ownedCounts.set(pb, (ownedCounts.get(pb) || 0) + 1);
+      if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
+      if ((gd.chess(piece.id)?.bonds || []).includes(INVESTOR_BOND)) ownedInvestBases.add(pb);
+    }
+    const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304 };
+    const marks = [];
+    [ps.shop.slots, ...raw.map((r) => r.slots)].forEach((slots, row) => {
+      (slots || []).forEach((slot, idx) => {
+        if (!slot || slot.sold || !slot.id || marks.length >= THOUGHT_MARKS_MAX) return;
+        const buy = row === 0 && plan.buys.includes(idx);
+        const hit = scoreForesightSlot(m, ps, gd, slot, snipeOpts);
+        if (!buy && !hit) return;
+        marks.push({ row, idx, id: slot.id, buy, snipe: hit ? hit.score : null, why: whyOf(ps, gd, slot, ctx) });
+      });
+    });
+    return {
+      buys: plan.buys.slice(), horizon: plan.horizon, depth: plan.depth, total: Math.round(plan.total * 10) / 10,
+      freezeLook: !!plan.freezeLook, reserve, marks,
+    };
+  }
+
+  /** What her aim depends on: her seat, the shown shops, and the teammates her context reads. */
+  function aimKey(m, ps, raw) {
+    const own = ps.allChess().map((p) => `${p.uid}:${p.id}`).join();
+    const shop = (ps.shop.slots || []).map((s) => (s ? `${s.id}:${s.sold ? 1 : 0}` : '-')).join();
+    const next = raw.map((r) => r.slots.map((s) => (s ? s.id : '-')).join()).join('|');
+    const team = m.order.map((p) => `${p.alive ? 1 : 0}:${p.lp}:${p.bandId}:${JSON.stringify(p.bonds || {})}`).join('|');
+    const st = ps.botStrategyState?.prts || {};
+    return [m.round, m.phase, ps.funds, ps.shop.level, ps.shop.freeRefreshes, ps.hand.filter(Boolean).length, own, shop,
+      next, team, st.role, st.focus, st.second].join('#');
+  }
+
+  return {
+    /** A trace line of the classic theater's Thought Bubble (m.onBotTrace), first shown at step `step`. */
+    onTrace(entry, step) {
+      const seat = Number(String(entry?.seat || '').slice(1));
+      if (!Number.isInteger(seat)) return;
+      let tl = traces.get(seat);
+      if (!tl || tl.r !== entry.round) traces.set(seat, (tl = { r: entry.round, lines: [] }));
+      tl.lines.push({
+        n: ++traceN, step, stage: cutText(entry.stage), goal: cutText(entry.goal), reason: cutText(entry.reason),
+        gate: cutText(entry.econGate),
+        top: Array.isArray(entry.plannerTop) ? entry.plannerTop.slice(0, 4).map((c) => ({ label: cutText(c?.label), score: Number(c?.score) || 0 })) : null,
+      });
+      if (tl.lines.length > THOUGHT_TRACES_MAX) tl.lines.shift();
+    },
+    /** The seat's thoughts now, or null when unchanged since its previous step. */
+    thoughts(ps) {
+      const m = getM();
+      let value;
+      try {
+        value = thoughtsOf(m, ps);
+      } catch (e) {
+        fail('state', e);
+        value = { bot: null, prts: false, failed: true };
+      }
+      const json = JSON.stringify(value);
+      if (last.get(ps.seat) === json) return null;
+      last.set(ps.seat, json);
+      return { value, bytes: json.length };
+    },
+    /** What she aims at in the shop now and the next shops `raw` (peekFutureShops rows); null for a non-PRTS seat. */
+    aim(ps, raw) {
+      const m = getM();
+      if (m.botFor(ps)?.id !== 'prts' || !ps.botStrategyState?.prts?.role || !ps.isBot) return null;
+      const key = aimKey(m, ps, raw);
+      const prev = aims.get(ps.seat);
+      if (prev && prev.key === key) return prev.value;
+      let value = null;
+      const trace = m._prtsTrace;
+      const onTrace = m.onBotTrace;
+      m._prtsTrace = null;
+      m.onBotTrace = null;
+      try {
+        value = aimOf(m, ps, raw);
+      } catch (e) {
+        fail('aim', e);
+      } finally {
+        m._prtsTrace = trace;
+        m.onBotTrace = onTrace;
+      }
+      aims.set(ps.seat, { key, value });
+      return value;
+    },
+    /** After a step: the lineup trace keeps the current round only (and at most LIVE_PRTS_TRACE_MAX entries). */
+    afterStep() {
+      const m = getM();
+      const tr = m._prtsTrace;
+      if (!Array.isArray(tr)) return;
+      readTrace(m);
+      let k = 0;
+      while (k < tr.length && !(tr[k]?.r >= m.round)) k++;
+      if (tr.length - k > LIVE_PRTS_TRACE_MAX) k = tr.length - LIVE_PRTS_TRACE_MAX;
+      if (k) {
+        tr.splice(0, k);
+        read = Math.max(0, read - k);
+      }
+    },
+  };
+}
+
 /**
  * Run a bot-only match for the live theater and tape it: after every recorded action of ANY seat (runBrowserMatch's
  * snapshot points), every phase change and every battle start it hands hooks.step a step — what the real match screen
@@ -398,8 +652,14 @@ export function createLeadGate({ lead = LIVE_LEAD } = {}) {
  * (createLeadGate: the page's playhead brakes it). The record at the end is the same as runBrowserMatch's for the same
  * options (steps only read the match; gates only wait).
  *
+ * While taping, each seat entry also carries PRTS's `thoughts` (createThinker: role, focus / second alliance, plan
+ * flags, trace lines, the rehearsal pick; null when unchanged) and in prep her `aim` (spending plan and snipe hits over
+ * the shop now and the four foresight rows; left out when unchanged), and a step lists the `buys` [seat key, id] it
+ * holds. Both are read-only: the record is the same with or without them (test/match/replay-live.test.js).
+ *
  * opts: runBrowserMatch's match options, plus `expect` (liveActionKey of a loaded record's actions: the first
- * difference is reported as `diverged`) and `maxRound` (stop once the match is past that round; tests).
+ * difference is reported as `diverged`), `maxRound` (stop once the match is past that round; tests; the stopped
+ * result carries the actions so far) and `thoughts: false` (tape without the thoughts).
  * @param {ReturnType<typeof createReplayWorkerEnv>} env
  * @param {object} [opts]
  * @param {{ step?: (s: object) => void, gate?: (seq: number) => Promise<void>,
@@ -419,10 +679,15 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
   let summary = null;
   const errors = [];
   const tickers = [];
+  const taping = typeof hooks.step === 'function';
+  // her thoughts per seat and step (thoughtsOf / aimOf below): only while taping, `thoughts: false` turns them off
+  const thinking = taping && opts.thoughts !== false;
+  const thinker = thinking ? createThinker(() => m, errors) : null;
   const m = createReplayMatch(env, opts, {
     sched,
     errors,
     onEnd: (s) => { summary = s; },
+    onBotTrace: thinker ? (entry) => thinker.onTrace(entry, seq + 1) : null,
     broadcast: (msg) => {
       if (!msg || msg.t !== 'm.ticker') return;
       tickers.push(stripT(msg));
@@ -430,13 +695,15 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
     },
   });
   const rec = installRecorder(m);
-
-  const taping = typeof hooks.step === 'function';
+  // the opt-in lineup trace (botPrtsTrace.js): the final arrangement's rehearsal pick and the planner's branches
+  if (thinker && m.order.some((ps) => m.botFor(ps)?.id === 'prts')) m._prtsTrace = [];
   let scanned = 0;
   let diverged = null;
   let seq = 0;
   let lastPubJson = null;
   const lastPriv = new Map();
+  const lastAim = new Map();
+  const endedAt = new Set();
 
   const seatPs = (seat) => m.order.find((p) => p.seat === seat) || m.order[0];
   const fieldOfPs = (ps) => (m.fields || []).find((f) => f && Array.isArray(f.players) && f.players.includes(ps.playerId)) || null;
@@ -452,13 +719,18 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
     return { ...msg, authoritative: false, elapsed: 0, done: false, watch: !own };
   }
 
+  /** The next four shops (peekFutureShops), as raw rows (her aim reads them) and as the tape's compact rows. */
   function foresightOf(ps) {
     if (m.phase !== PHASE.PREP || !ps.alive) return null;
     try {
-      return peekFutureShops(m, ps, 4).map((row) => ({
-        step: row.step,
-        slots: row.slots.map((s) => (s ? { kind: s.kind, id: s.id, price: s.basePrice } : null)),
-      }));
+      const raw = peekFutureShops(m, ps, 4);
+      return {
+        raw,
+        rows: raw.map((row) => ({
+          step: row.step,
+          slots: row.slots.map((s) => (s ? { kind: s.kind, id: s.id, price: s.basePrice } : null)),
+        })),
+      };
     } catch (e) {
       errors.push(`foresight: ${String(e?.message || e).slice(0, 200)}`);
       return null;
@@ -470,21 +742,23 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
   function scanActions() {
     let act = null;
     let shop = null;
+    const buys = [];
     for (; scanned < rec.actions.length; scanned++) {
       const a = rec.actions[scanned];
       if (expect && !diverged && liveActionKey(a) !== expect[scanned]) {
         diverged = { at: scanned, want: expect[scanned] ?? 'end of record', got: liveActionKey(a) };
       }
       if (a.a === 'task') continue;
+      if (a.a === 'buy' && a.id && buys.length < 16) buys.push([a.s, a.id]);
       if (a.a === 'shop') shop = a;
       else act = a;
     }
     const pick = act || shop;
-    return pick ? { ...pick } : null;
+    return { act: pick ? { ...pick } : null, buys };
   }
 
   function takeStep(kind) {
-    const act = scanActions();
+    const { act, buys } = scanActions();
     if (!taping) return;
     const pubFull = stripT(m.publicView());
     const { serverNow, ...pubRest } = pubFull;
@@ -505,10 +779,33 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
         lastPriv.set(ps.seat, json);
         bytes += json.length;
       }
-      const foresight = foresightOf(ps);
-      if (foresight) bytes += 400;
-      return { seat: ps.seat, playerId: ps.playerId, priv: same ? null : priv, foresight };
+      const fs = foresightOf(ps);
+      if (fs) bytes += 400;
+      const out = { seat: ps.seat, playerId: ps.playerId, priv: same ? null : priv, foresight: fs ? fs.rows : null };
+      if (thinker) {
+        // her thoughts (unchanged since the seat's previous step: null, like priv) and what she aims at in these shops
+        const th = thinker.thoughts(ps);
+        if (th) bytes += th.bytes;
+        out.thoughts = th ? th.value : null;
+        // her aim: sent when it changed (the same object comes back while its inputs are unchanged), else left out
+        const aim = fs ? thinker.aim(ps, fs.raw) : null;
+        if (!lastAim.has(ps.seat) || lastAim.get(ps.seat) !== aim) {
+          lastAim.set(ps.seat, aim);
+          out.aim = aim;
+          if (aim) bytes += JSON.stringify(aim).length;
+        }
+      }
+      return out;
     });
+    thinker?.afterStep();
+    // the game time each field's battle ended at (its result), once: the page's battle time readout and seek bar
+    let ends = null;
+    for (const f of m.fields || []) {
+      const time = f?.result?.time;
+      if (!f?.battleId || !Number.isFinite(time) || endedAt.has(f.battleId)) continue;
+      endedAt.add(f.battleId);
+      (ends ||= []).push([f.battleId, Math.round(time * 100) / 100]);
+    }
     let battles = null;
     if (kind === 'battle') {
       battles = {};
@@ -526,6 +823,8 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
       actions: rec.actions.length,
       serverNow,
       act,
+      ...(buys.length ? { buys } : {}),
+      ...(ends ? { ends } : {}),
       pub,
       seats,
       battles,
@@ -623,7 +922,8 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
 
   if (cancelled || stopped) {
     m.dispose();
-    return { cancelled, stopped, errors, diverged, steps: seq };
+    // the actions so far (a stopped run has no record): tests compare runs with and without the tape
+    return { cancelled, stopped, errors, diverged, steps: seq, actions: rec.actions };
   }
   if (expect && !diverged && scanned !== expect.length) {
     diverged = { at: Math.min(scanned, expect.length), want: expect[scanned] ?? 'end of record', got: scanned < expect.length ? 'end of match' : liveActionKey(rec.actions[expect.length]) };

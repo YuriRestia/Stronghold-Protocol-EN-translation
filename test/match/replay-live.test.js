@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createReplayWorkerEnv, runBrowserMatch, runLiveMatch, createLeadGate, liveActionKey } from '../../server/match/replayMatchEnv.js';
-import { createLiveTape } from '../../public/js/replay/liveTape.js';
+import { createLiveTape, seekPlan, ticksTo, fmtBattleTime, BATTLE_TICK, BATTLE_SPEEDS, SEEK_SLICE_TICKS } from '../../public/js/replay/liveTape.js';
 import { getData } from '../../server/data.js';
 
 const data = getData({ log: { info() {}, warn() {}, error() {}, debug() {} } });
@@ -131,6 +131,74 @@ test('a full live run re-runs a batch record exactly (the .json.gz load path) an
   assert.deepEqual(Object.keys(live.record).sort(), Object.keys(batch.record).sort());
   assert.equal(live.record.botRehearsal, 0);
   assert.equal(live.record.seatStreams, false);
+});
+
+// PRTS with a rehearsal, so her role, focus, trace lines, spending plan and layout rehearsal all show up
+const PRTS_OPTS = { mode: 'coop', players: 4, difficulty: 'FUNNY', seed: 11, botStrategy: 'prts', botRehearsal: 2, maxRound: 3 };
+
+test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the match is the same without them', async () => {
+  const steps = [];
+  const taped = await runLiveMatch(env, PRTS_OPTS, { step: (s) => steps.push(structuredClone(s)) });
+  const plain = await runLiveMatch(env, PRTS_OPTS, {});
+  assert.deepEqual(taped.errors, []);
+  // collecting the panels' data draws no random number and changes nothing: the same actions, to the last field
+  assert.equal(JSON.stringify(taped.actions), JSON.stringify(plain.actions));
+  assert.ok(taped.actions.length > 50);
+  const tape = createLiveTape();
+  for (const s of steps) tape.push(s);
+  const last = tape.last();
+  for (const seat of [0, 1, 2, 3]) {
+    const t = tape.view(last, seat).thoughts;
+    assert.equal(t.prts, true, `seat ${seat} has PRTS thoughts`);
+    assert.ok(['anchor', 'hyper', 'support'].includes(t.role), `seat ${seat} role ${t.role}`);
+    assert.ok(t.focus && typeof t.focus.id === 'string', `seat ${seat} focus`);
+    assert.ok(Array.isArray(t.roles) && t.roles.length >= 1 && t.roles.length <= 16);
+    assert.ok(t.flags.length <= 12 && t.locked.length <= 12 && t.pairs.length <= 12 && t.traces.length <= 6);
+    assert.ok(JSON.stringify(t).length < 6000, 'thoughts stay small');
+  }
+  // her trace lines and a final-layout rehearsal reached the tape; aim rows only in prep, marks bounded
+  const all = steps.flatMap((s) => s.seats.map((x) => x.thoughts)).filter(Boolean);
+  assert.ok(all.some((t) => t.traces?.length), 'trace lines');
+  assert.ok(all.some((t) => t.rehearsal?.rehearsed), 'a rehearsed final layout');
+  const prep = steps.filter((s) => s.phase === 'PREP');
+  for (const seat of [0, 1, 2, 3]) {
+    const aims = prep.map((s) => tape.view(tape.first() + steps.indexOf(s), seat).aim).filter(Boolean);
+    assert.ok(aims.length > 0, `seat ${seat} has an aim in prep`);
+    for (const a of aims) {
+      assert.ok(Array.isArray(a.buys) && Number.isInteger(a.horizon) && a.marks.length <= 40);
+      for (const m of a.marks) assert.ok(m.row >= 0 && m.row <= 4 && typeof m.id === 'string');
+    }
+  }
+  const battle = steps.findIndex((s) => s.kind === 'battle');
+  assert.equal(tape.view(battle, 0).aim, null, 'no aim outside prep');
+  // the cards bought after a prep step come from the steps' buys
+  const buyAt = steps.findIndex((s) => s.buys?.some(([k]) => k === 's1'));
+  assert.ok(buyAt > 0);
+  const id = steps[buyAt].buys.find(([k]) => k === 's1')[1];
+  assert.ok(tape.boughtAfter(1, buyAt - 1).get(id) >= 1);
+  // the battle end times reached the tape
+  const b = steps[battle].battles[0];
+  assert.ok(Number.isFinite(tape.battleEnd(b.battleId)), 'battle end time');
+});
+
+test('battle playback arithmetic: forward slices, a jump back restarts, clamped to the end', () => {
+  assert.equal(ticksTo(10, 15), 150);
+  assert.equal(ticksTo(15, 10), 0);
+  const fwd = seekPlan(10, 25, 60);
+  assert.equal(fwd.mode, 'forward');
+  assert.equal(fwd.ticks, 450);
+  assert.equal(fwd.slices, Math.ceil(450 / SEEK_SLICE_TICKS));
+  const back = seekPlan(40, 12.5, 60);
+  assert.equal(back.mode, 'restart');
+  assert.ok(Math.abs(back.target - 12.5) < 1e-9);
+  assert.ok(Math.abs(seekPlan(50, 90, 60).target - 60) < 1e-9, 'clamped to the end');
+  assert.equal(seekPlan(5, -3, null).mode, 'restart');
+  assert.equal(seekPlan(5, -3, null).target, 0);
+  assert.equal(seekPlan(20, 20.01, 60).mode, 'none');
+  assert.ok(Math.abs(BATTLE_TICK - 1 / 30) < 1e-12);
+  assert.deepEqual(BATTLE_SPEEDS, [1, 2, 4, 8, 16]);
+  assert.equal(fmtBattleTime(75.9), '1:15');
+  assert.equal(fmtBattleTime(null), '-');
 });
 
 test('createLeadGate: the match waits while it is more than `lead` steps ahead of the playhead', async () => {
