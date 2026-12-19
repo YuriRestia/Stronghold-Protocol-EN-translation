@@ -12,8 +12,9 @@
 // Values are in funds. Numbers come from the data; the few weights of the bot's own judgement are labelled bot tuning.
 
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
-import { gdOf, isBondBlocked } from './botPrtsMacro.js';
+import { gdOf, isBondBlocked, prtsState } from './botPrtsMacro.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
+import { prtsUnitRow } from './botPrtsUnitProfile.js';
 
 /** Garrison eventType → the event the reader names (effectsMeta.js GARRISON_HOOK). */
 export const TRAIT_EVENTS = Object.freeze({
@@ -59,6 +60,15 @@ export const SUPPLY_SHARED_W = 0.35;
 export const POINTS_PER_FUND = 3.5;
 // Bot tuning: cap of the stack-supply points of one unit (botPrtsEconomy.js STACK_SOURCE_CAP).
 export const SUPPLY_POINTS_CAP = 40;
+
+// check_ab_flag → the status whose entry an _enemy_abflag_inrange trait watches (server/sim/content/garrisons/battle.js
+// AB_FLAG_STATUS: 16 = 'freeze', the only value the data uses)
+const AB_FLAG_STATUS = Object.freeze({ 16: 'freeze' });
+// IN_BATTLE event keys (bbStr.key, else effectKey) with a default number of events per battle the reader can derive
+// before her first battle with the source (server/sim/content/garrisons/battle.js header): an enemy in range ENTERING
+// a status, and every deploy (all fielded operators deploy once at the battle's start)
+const EVENT_STATUS_ENTRY = 'act1autochess_gar_event_enemy_abflag_inrange';
+const EVENT_DEPLOY = 'act2autochess_gar_event_onstart';
 
 const ids = (s) => String(s ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 const num = (v, d = 0) => {
@@ -168,6 +178,10 @@ export function readGarrison(gd, g, rec = null) {
   }
   if (key && typeof bs.chessId === 'string') return Object.assign(out, { kind: 'unit', chess: bs.chessId, amount: 1 });
   if (g.eventType === 'IN_BATTLE') {
+    const give = bs.give_garrison_id ?? bs.give_garrion_id;
+    if (give && (key === 'ADD_BOND' || /^give_garri/.test(g.battleRuneKey || ''))) {
+      return readGrant(gd, g, out, give);
+    }
     const bonds = ids(bs.bond_id || bs.check_bond_id);
     if (SCALING_KEY.test(key || '') && bonds.length) {
       return Object.assign(out, { kind: 'scaling', bonds, per: Math.max(1, num(bb.divide_num, 1)) });
@@ -175,11 +189,34 @@ export function readGarrison(gd, g, rec = null) {
     const adds = key === 'ADD_BOND' || Boolean(bs.bond_add_type) || /gar_event_/.test(key || '');
     const targets = bonds.length ? bonds : (bs.bond_type === 'bond_self' ? (rec?.bonds || []) : []);
     if (adds && targets.length) {
-      return Object.assign(out, { kind: 'battleStacks', bonds: targets, cap: num(bb.max_add_count_per_battle, 0) || null });
+      return Object.assign(out, {
+        kind: 'battleStacks',
+        bonds: targets,
+        cap: num(bb.max_add_count_per_battle, 0) || null,
+        // the event the stacks come on (garrisons/battle.js INSTALLERS key), the chance per event (bb.prob) and the
+        // stacks per event (bb.bond_add_count); `status` for a status-entry event (check_ab_flag)
+        trigger: bs.key || key,
+        prob: num(bb.prob, 1),
+        perEvent: num(bb.bond_add_count, 1),
+        status: bb.check_ab_flag != null ? (AB_FLAG_STATUS[num(bb.check_ab_flag)] ?? null) : null,
+      });
     }
     return Object.assign(out, { kind: 'combat' });
   }
   return out;
+}
+
+/**
+ * An IN_BATTLE trait that hands another trait (bbStr.give_garrison_id) to an operator of her board at the battle's
+ * start (server/sim/content/garrisons/battle.js install: ADD_BOND or a give_garri* battleRuneKey). `grants`: the given
+ * trait as read with no carrier (a 'bond_self' given trait has no known alliances then and reads as 'combat');
+ * `checkBond`: the receiver must be a member of one of these (bbStr.check_bond_id). The rune key names one receiver
+ * (give_garrison_to_front: the tile in front; give_garrison_to_most_right: the rightmost of the row), so one is counted.
+ */
+function readGrant(gd, g, out, give) {
+  const g2 = typeof gd?.garrison === 'function' ? gd.garrison(give) : null;
+  const grants = g2 && g2 !== g && g2.eventType === 'IN_BATTLE' ? readGarrison(gd, g2, null) : null;
+  return Object.assign(out, { kind: 'grant', grants, checkBond: ids(g.bbStr?.check_bond_id) });
 }
 
 const traitCache = new WeakMap();
@@ -380,6 +417,52 @@ function stacksOf(m, ps, t, rec, count = null) {
     if (n > 0) out.set(b, (out.get(b) || 0) + n);
   });
   return out;
+}
+
+// ---- what an alliance gives a member at her stack level (alliance step 2) -----------------------------------------
+
+/**
+ * The numbers of an alliance's stack-dependent effects at `layers` stacks, as the game shows them: for each
+ * data/bonds.json effectDescParams entry (the "{i:format}（受层数影响）" values of effectDesc), bb[base] + bb[perStack] ×
+ * layers (server/sim/content/bonds/core.js reads the same bb fields: Kjerag base_ex_damage_scale +
+ * ex_damage_scale_per_stack · L). [] for an unknown alliance or one with no such entry.
+ * @returns {{ index: number, base: string, perStack: string|null, format: string|null, value: number }[]}
+ */
+export function allianceEffectValues(gd, bondId, layers = 0) {
+  const bond = gd?.bond?.(bondId);
+  const bb = bond?.bb || {};
+  const out = [];
+  for (const p of bond?.effectDescParams || []) {
+    if (!p?.base || !(p.base in bb)) continue;
+    const per = p.perStack && p.perStack in bb ? num(bb[p.perStack]) : 0;
+    out.push({
+      index: num(p.index),
+      base: p.base,
+      perStack: p.perStack || null,
+      format: p.format ?? null,
+      value: num(bb[p.base]) + per * Math.max(0, layers),
+    });
+  }
+  return out;
+}
+
+/**
+ * Alliance step 2: what alliance `bondId` gives operator `id` on her board at her stack level, as far as the data
+ * fields say. `member`: the operator carries the alliance (data/chess.json bonds); `active`: it is on, or this operator
+ * would light it (activeOrLit); `layers`: her stacks (PlayerState layers); `values`: allianceEffectValues at those
+ * stacks, only for an active member. `reach: 'unread'`: who an effect reaches beyond its members and the condition it
+ * needs (Kjerag's "against cold and frozen enemies", Victoria's "carrying equipment", Arcane's debuff on the target of
+ * magic damage) are in effectDesc text and the sim code only, so no damage multiplier is derived from them here.
+ * @returns {{ member: boolean, active: boolean, layers: number, values: object[], reach: 'unread' }}
+ */
+export function allianceGainFor(m, ps, ctx, id, bondId) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  const rec = gd.chess(id);
+  const member = !!rec && (rec.bonds || []).includes(bondId);
+  const blocked = isBondBlocked(m, gd, bondId);
+  const active = member && !blocked && activeOrLit(gd, ps, ctx, bondId, rec);
+  const layers = ps.layers?.[bondId] ?? 0;
+  return { member, active, layers, values: active ? allianceEffectValues(gd, bondId, layers) : [], reach: 'unread' };
 }
 
 // ---- item worth on her board (row 8d) -----------------------------------------------------------------------------
@@ -640,23 +723,163 @@ export function buySellPays(m, ps, ctx, id, price) {
   return traitBuyValues(m, ps, ctx, id, price).buySell > 1e-9;
 }
 
+// ---- battle stack sources (playbook UV1: a way to gain stacks) -----------------------------------------------------
+
+/**
+ * A battle stack trait read by its per-battle cap, as before the event reading: a native trait with a cap and no
+ * chance per event (Degenbrecher's deploy +8, at most 24). Any other battle stack trait (no cap, a chance per event,
+ * or a trait handed to another operator) is read by its expected stacks per battle (battleStacksPerBattle).
+ */
+function capReadTrait(t) {
+  return t.kind === 'battleStacks' && !!t.cap && !(t.prob < 1);
+}
+
+/** The alliances a trait hands to a receiver feeds in battle (a grant's given battleStacks trait), or []. */
+function grantBonds(t) {
+  return t.kind === 'grant' && t.grants?.kind === 'battleStacks' ? t.grants.bonds : [];
+}
+
+/**
+ * Row UV4 sibling: keep what the planner's first rehearsal of this round gained per alliance (`sim.layerGains`, the
+ * BattleResult perPlayer `layerGains`) and the operators that fought it (`sim.pp.unitStats`, kind 'op'), so the
+ * stack reader can split an event trait's measured stacks over its sources (battleRecord). Cleared without a result.
+ * @param {any} m @param {any} ps @param {null | { layerGains?: object, pp?: any }} sim
+ */
+export function prtsNoteBattleGains(m, ps, sim) {
+  const st = prtsState(ps);
+  const pp = sim?.pp;
+  if (!pp || !Number.isInteger(m?.round)) {
+    st.battleGains = null;
+    return;
+  }
+  st.battleGains = {
+    round: m.round,
+    gains: { ...(sim.layerGains || pp.layerGains || {}) },
+    units: (pp.unitStats || []).filter((u) => u && u.kind === 'op' && typeof u.defId === 'string').map((u) => u.defId),
+  };
+}
+
+/**
+ * The seat's latest battle with recorded stack gains: this round's first rehearsal (prtsNoteBattleGains), else her own
+ * last real battle (Match lastResults, kept through the prep until the next combat starts: match/combat.js). Null
+ * without either. { gains: { bondId: n }, units: chess ids of the operators that fought }.
+ */
+function battleRecord(m, ps) {
+  const st = ps?.botStrategyState?.prts?.battleGains;
+  if (st && st.round === m?.round) return st;
+  const r = m?.lastResults instanceof Map ? m.lastResults.get(ps.playerId) : null;
+  if (!r || !Array.isArray(r.unitStats)) return null;
+  const units = r.unitStats.filter((u) => u && u.kind === 'op' && typeof u.defId === 'string').map((u) => u.defId);
+  return { gains: r.layerGains || {}, units };
+}
+
+/**
+ * Stacks of `bondId` one event source gained in her latest battle (battleRecord), or null when that battle had no
+ * event source of it (no battle with such a source yet). The alliance's battle gain, less the caps of the cap-read
+ * traits that fought (capReadTrait: counted at their cap, so their share is taken out at most), split evenly over the
+ * event sources that fought (battle stack traits read by events, and operators that hand one to a receiver). The
+ * result has no per-unit attribution (BattleResult layerGains is per alliance), hence the even split. Cached on ctx.
+ */
+function observedSourceShare(m, ps, ctx, bondId) {
+  const memo = ctx._battleShare || (ctx._battleShare = new Map());
+  if (memo.has(bondId)) return memo.get(bondId);
+  const gd = ctx.gd;
+  const record = battleRecord(m, ps);
+  let share = null;
+  if (record) {
+    let fixed = 0;
+    let sources = 0;
+    for (const id of record.units) {
+      for (const t of traitsOf(gd, gd.chess(id))) {
+        if (t.kind === 'battleStacks' && t.bonds.includes(bondId)) {
+          if (capReadTrait(t)) fixed += t.cap;
+          else sources++;
+        } else if (grantBonds(t).includes(bondId)) {
+          sources++;
+        }
+      }
+    }
+    if (sources > 0) share = Math.max(0, (Number(record.gains?.[bondId]) || 0) - fixed) / sources;
+  }
+  memo.set(bondId, share);
+  return share;
+}
+
+/**
+ * Default events per battle of an event trait before her first battle with such a source (bot tuning, conservative,
+ * for the owner's review): a status entry (EVENT_STATUS_ENTRY) counts one entry per unit of her board (and `rec`, the
+ * unit valued) whose profile row of this round measured that status on enemies (data/prts-unit-profiles.json
+ * `suppliesStatus`, status-seconds > 0): a supplier puts it on at least once; a deploy event (EVENT_DEPLOY) counts the
+ * one deploy at the battle's start; any other event (skill use, kills, knock-outs, ammo) counts 0 until a battle
+ * measures it (observedSourceShare).
+ */
+function defaultBattleEvents(m, ps, ctx, rec, t) {
+  if (t.trigger === EVENT_DEPLOY) return 1;
+  if (t.trigger !== EVENT_STATUS_ENTRY || !t.status) return 0;
+  const gd = ctx.gd;
+  const round = Number.isInteger(m?.round) && m.round > 0 ? m.round : 1;
+  const pieceIds = boardPieces(ps).map((p) => p.id);
+  const own = rec ? (rec.chessId ?? rec.id) : null;
+  if (own && !pieceIds.some((x) => gd.baseIdOf(x) === gd.baseIdOf(own))) pieceIds.push(own);
+  let n = 0;
+  for (const id of pieceIds) {
+    const row = prtsUnitRow(gd, id, { round });
+    if (num(row?.suppliesStatus?.[t.status]) > 0) n++;
+  }
+  return n;
+}
+
+/**
+ * Expected stacks of `bondId` per battle from battle trait `t` of `rec`: its cap for a cap-read trait (as before);
+ * otherwise what one source gained in her latest battle (observedSourceShare), else the default events
+ * (defaultBattleEvents) × the chance per event × the stacks per event; never above the trait's cap.
+ */
+function battleStacksPerBattle(m, ps, ctx, rec, t, bondId) {
+  if (capReadTrait(t)) return t.cap;
+  const seen = observedSourceShare(m, ps, ctx, bondId);
+  const n = seen ?? defaultBattleEvents(m, ps, ctx, rec, t) * t.prob * t.perEvent;
+  return t.cap ? Math.min(n, t.cap) : n;
+}
+
+/**
+ * True when her board (other than `rec`'s own operator) holds a receiver for grant `t`: a member of one of its
+ * check bonds, or any other operator when it names none.
+ */
+function hasGrantReceiver(ctx, ps, rec, t) {
+  const gd = ctx.gd;
+  const own = gd.baseIdOf(rec.chessId ?? rec.id);
+  return boardPieces(ps).some((p) => {
+    if (gd.baseIdOf(p.id) === own) return false;
+    if (!t.checkBond.length) return true;
+    return (gd.chess(p.id)?.bonds || []).some((b) => t.checkBond.includes(b));
+  });
+}
+
 /**
  * Stacks per alliance one prep of holding `rec` on the board supplies (prep start / prep end stack traits and the
- * battle stacks its traits give, capped per battle); recurring sources only.
+ * battle stacks its traits give: battleStacksPerBattle; a trait it hands to one receiver of her board counts as its
+ * own, read the same way); recurring sources only.
  */
 export function recurringSupply(m, ps, ctx, rec, { fielded = true } = {}) {
   const gd = ctx.gd;
   const out = new Map();
+  const add = (b, n) => {
+    if (n > 0) out.set(b, (out.get(b) || 0) + n);
+  };
   for (const t of traitsOf(gd, rec)) {
     if (t.inBoard && !fielded) continue;
     if (t.kind === 'stacks' && (t.event === 'prepStart' || t.event === 'prepEnd')) {
       for (const [b, n] of stacksOf(m, ps, t, rec)) {
         if (t.requireActive && !activeOrLit(gd, ps, ctx, b, rec)) continue;
-        out.set(b, (out.get(b) || 0) + n);
+        add(b, n);
       }
-    } else if (t.kind === 'battleStacks' && t.cap) {
+    } else if (t.kind === 'battleStacks') {
       for (const b of t.bonds) {
-        if (activeOrLit(gd, ps, ctx, b, rec)) out.set(b, (out.get(b) || 0) + t.cap);
+        if (activeOrLit(gd, ps, ctx, b, rec)) add(b, battleStacksPerBattle(m, ps, ctx, rec, t, b));
+      }
+    } else if (grantBonds(t).length && hasGrantReceiver(ctx, ps, rec, t)) {
+      for (const b of grantBonds(t)) {
+        if (activeOrLit(gd, ps, ctx, b, rec)) add(b, battleStacksPerBattle(m, ps, ctx, rec, t.grants, b));
       }
     }
   }

@@ -10,11 +10,14 @@ import {
   MERGE_OFFER_NOW,
   mergeRewardNet,
   prtsBuyLoopSteps,
+  prtsBuyScore,
   prtsMergeOfferRead,
   prtsMergeOrder,
+  prtsOfferPick,
   prtsSpendPlan,
   prtsTakeOffers,
 } from '../../server/match/botPrtsEconomy.js';
+import { stackSupplyPoints } from '../../server/match/botPrtsTraits.js';
 import { mergeReadHolds, predictMergeOffer } from '../../server/match/botPrtsForesight.js';
 import { readItemResults } from '../../server/match/botPrtsItems.js';
 import { MODZ_PREFIX } from '../../shared/modZ.js';
@@ -343,4 +346,94 @@ test('SP16: her offer pick and the plan stay bounded per context', () => {
   assert.equal(prtsMergeOfferRead(h.m, p0, id, ctx, MERGE_OFFER_NOW), first, 'a second read of the same position is cached');
   prtsTakeOffers(h.m, p0);
   assert.equal(p0.offers.length, 0);
+});
+
+// Kjerag fixtures (data/chess.json bonds include kjeragShip)
+const KJ_MATTERHORN = 'chess_char_1_02_a';
+const KJ_CLIFFHEART = 'chess_char_2_03_a';
+const KJ_SNOW_HUNTER = 'chess_char_3_11_a';
+const KJ_GNOSIS = 'chess_char_4_13_a'; // profile rows: suppliesStatus.freeze > 0 (a freeze supplier)
+const KJ_PRAMANIX = 'chess_char_3_14_a'; // garrison_28_a: a battle stack source of Kjerag (no cap)
+const KJ_DEGENBRECHER = 'chess_char_6_19_a'; // tier 6; garrison_155_a: on deploy +8 own active alliances, at most 24
+
+/**
+ * A Kjerag anchor at 4 of 6 members (three fielded plus a freeze supplier), shop level 3, with a pair of a tier-3
+ * non-Kjerag operator in the hand and its third copy in the shop next to Pramanix at 1 fund (the price she pays with
+ * the Sciurus discount), funds for one of the two.
+ */
+function kjeragAnchor(seed) {
+  const s = seat(seed, { round: 9, level: 3, funds: 3 });
+  const { h, gd, p0, card, candidates, pairUp } = s;
+  p0.botStrategyState.prts.focus = 'kjeragShip';
+  h.m.disabledBonds = [];
+  for (const id of [KJ_MATTERHORN, KJ_CLIFFHEART, KJ_SNOW_HUNTER, KJ_GNOSIS]) {
+    give(h.m, p0, id, 'board', legalTileFor(h.m, p0, id));
+  }
+  p0.recompute();
+  const pairId = candidates.find((id) => gd.tierOf(id) === 3 && !(gd.chess(id)?.bonds || []).includes('kjeragShip')
+    && gd.mergeCount(id) === 3);
+  pairUp(pairId);
+  const member = { ...card(KJ_PRAMANIX), basePrice: 1 };
+  p0.shop.slots = p0.shop.slots.map((x, i) => {
+    if (i === 0) return member;
+    if (i === 1) return card(pairId);
+    return x ? { ...x, sold: true } : x;
+  });
+  return { ...s, pairId };
+}
+
+test('SP18: a 1-fund main-alliance member she would field is not passed for a merge she has not read', (t) => {
+  const { h, p0 } = kjeragAnchor(181);
+  const real = h.m.rngShop;
+  // a shop stream that cannot be cloned: the merge has no read and keeps the tier value
+  h.m.rngShop = Object.assign(() => real(), { state: () => 'opaque' });
+  try {
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    const member = plan.options.find((o) => o.idx === 0);
+    const merge = plan.options.find((o) => o.idx === 1);
+    t.diagnostic(`member ${member?.v?.toFixed(1)} (protect ${member?.protect}), unread merge ${merge?.v?.toFixed(1)}`);
+    assert.ok(member?.protect, 'Pramanix at 1 fund is a protected member');
+    assert.ok(merge?.unread, 'the merge is valued by the tier value');
+    assert.ok(merge.v > member.v, 'by value alone the merge would win');
+    assert.deepEqual(plan.buys, [0], 'she buys the member, not the unread merge');
+  } finally {
+    h.m.rngShop = real;
+    h.m.dispose();
+  }
+});
+
+test('SP18: with the merge reward read, member and merge are compared by value', (t) => {
+  const { h, p0 } = kjeragAnchor(181);
+  try {
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    const member = plan.options.find((o) => o.idx === 0);
+    const merge = plan.options.find((o) => o.idx === 1);
+    t.diagnostic(`member ${member?.v?.toFixed(1)}, read merge ${merge?.v?.toFixed(1)}`);
+    assert.ok(member && merge && !merge.unread, 'the merge reward is read');
+    assert.deepEqual(plan.buys, [merge.v > member.v ? 1 : 0], 'the higher value is bought');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('SP18: a tier-6 main-alliance member in a merge offer is valued with its member worth', (t) => {
+  const { h, gd, p0 } = kjeragAnchor(182);
+  try {
+    h.m.round = 7; // before round 8 her offer pick adds no NNUE board delta: the score is prtsBuyScore alone
+    const ctx = buildContext(h.m, p0);
+    const other = (gd.visibleChess || []).find((id) => gd.tierOf(id) === 6 && !gd.isGolden(id)
+      && !(gd.chess(id)?.bonds || []).includes('kjeragShip') && !gd.chess(id)?.diyFor);
+    const offerOf = (list) => ({ tier: 6, source: 'merge', slots: list.map((id) => ({ kind: 'chess', id, price: 0, sold: false })) });
+    const worth = prtsBuyScore(h.m, p0, KJ_DEGENBRECHER, ctx);
+    const otherWorth = prtsBuyScore(h.m, p0, other, ctx);
+    const supply = stackSupplyPoints(h.m, p0, ctx, KJ_DEGENBRECHER).points;
+    t.diagnostic(`Degenbrecher ${worth.toFixed(1)} (stack supply ${supply.toFixed(1)}), ${other} ${otherWorth.toFixed(1)}`);
+    assert.ok(supply > 0, 'its Kjerag stacks are part of its worth');
+    assert.equal(prtsOfferPick(h.m, p0, offerOf([KJ_DEGENBRECHER]), ctx).score, worth,
+      'the offer values it by the same buy score as a shop card');
+    const pick = prtsOfferPick(h.m, p0, offerOf([other, KJ_DEGENBRECHER]), ctx);
+    assert.equal(pick.idx, worth > otherWorth ? 1 : 0, 'the pick is the higher worth');
+  } finally {
+    h.m.dispose();
+  }
 });

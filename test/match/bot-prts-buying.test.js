@@ -541,3 +541,60 @@ test('PRTS buying: a paid level-up leaves the funds the plan holds; the curve st
     }
   }
 });
+
+// Kjerag fixtures (data/chess.json: price 3, 3, 3 and 4) and the strategy with the first-Kjerag-buy price
+// (data/bands.json band_sciurus: first_buy_in_round_char_price_change { price 1, bond kjeragShip })
+const KJ_PRAMANIX = 'chess_char_3_14_a';
+const KJ_KJERA = 'chess_char_3_20_a';
+const KJ_SILVERASH = 'chess_char_4_22_a';
+const KJ_REIGNFROST = 'chess_char_5_14_a';
+
+/** A Kjerag seat at shop level 5 with `band` and `funds`, the shop showing `ids`. */
+function kjeragShop(seed, band, funds, ids) {
+  const s = seat(seed, { round: 8, level: 5, funds });
+  s.p0.bandId = band;
+  s.p0.counters = {};
+  s.p0.botStrategyState.prts.focus = 'kjeragShip';
+  s.setShop(ids);
+  return s;
+}
+
+test('PRTS buying: a first-buy price is one token: three 3-fund cards cost 1 + 3 + 3 in the plan (alliance step 4)', () => {
+  const { h, p0 } = kjeragShop(20401, 'band_sciurus', 7, [KJ_PRAMANIX, KJ_KJERA, KJ_SILVERASH]);
+  try {
+    assert.ok([0, 1, 2].every((i) => p0.priceOf(p0.shop.slots[i]) === 1), 'the live shop shows every card at 1');
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    assert.deepEqual([...plan.buys].sort(), [0, 1, 2], 'all three fit in 7 funds');
+    assert.equal(plan.held, 7, 'priced 1 + 3 + 3, not 1 + 1 + 1');
+    assert.deepEqual(plan.options.map((o) => o.price), [3, 3, 3], 'each valued at its price without the token');
+    assert.equal(plan.token.unused, true);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS buying: the token goes to the dearest card, bought first (alliance step 4)', () => {
+  const { h, p0 } = kjeragShop(20402, 'band_sciurus', 5, [KJ_PRAMANIX, KJ_REIGNFROST]);
+  try {
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    assert.deepEqual(plan.buys, [1, 0], 'Reignfrost (4) first, then Pramanix (3)');
+    assert.equal(plan.held, 4, '1 + 3: the token saves 3 on the 4-fund card');
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0, infinite: false, foresight: true }));
+    assert.ok(p0.shop.slots[0].sold && p0.shop.slots[1].sold, 'both bought');
+    assert.equal(p0.funds, 1, 'the game discounted the dearest: 5 - 1 - 3');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS buying: a seat without a first-buy price plans as before (alliance step 4)', () => {
+  const { h, p0 } = kjeragShop(20403, 'band_justin', 7, [KJ_PRAMANIX, KJ_KJERA, KJ_SILVERASH]);
+  try {
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    assert.equal(plan.token, undefined, 'no token');
+    assert.deepEqual(plan.options.map((o) => o.price), [0, 1, 2].map((i) => p0.priceOf(p0.shop.slots[i])));
+    assert.ok(plan.held <= 7 && plan.buys.length === 2, 'two of the three 3-fund cards fit in 7 funds');
+  } finally {
+    h.m.dispose();
+  }
+});

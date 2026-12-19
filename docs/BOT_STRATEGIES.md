@@ -247,7 +247,21 @@ Investor repeats obtain traits only, `effectsMeta.js` investRepeat). A unit that
 owned operator supplies the alliance and at 0.35 otherwise, plus the stacks already banked on an alliance it turns on;
 the Simple Communicator's read result is valued by the same function, and the Communicator is bought when its best line
 beats every operator card she can pay for, net of price (`compareSupplyLines`; with foresight the spending plan's item
-line decides, against the same operator's card and the later shops). The same reader finds her re-trigger
+line decides, against the same operator's card and the later shops). A battle stack trait counts too (playbook
+UV1): one with a per-battle cap and no chance per event at its cap (Degenbrecher's deploy +8, at most 24); any other (no
+cap, a chance per event, or a trait handed to the operator in front, `give_garrison_id`) at what one such source gained
+in her latest battle (the planner's first rehearsal of this round, else her last real battle; the gain per alliance less
+the capped sources' caps, split evenly over the sources that fought: the battle result has no per-unit split), and
+before any such battle at one event per freeze supplier on her board (profile table `suppliesStatus`) or one deploy,
+times the chance (`botPrtsTraits.js` `recurringSupply`; skill, kill, knock-out and ammo events count 0 until a battle
+measures them). `allianceEffectValues` / `allianceGainFor` read an alliance's stack-dependent numbers for a member at her
+stack level (`bb` base + per stack × L); who an effect reaches and its condition (against cold or frozen enemies,
+carrying equipment) are text and sim code only, so no damage multiplier is derived from them yet. A spending plan that
+passes a new main-alliance member she would field, priced at no more than its sale price, takes no merge valued by the
+tier value (no reward read), in the live shop or a later one; a merge she read is compared by value (playbook SP18).
+A strategy whose first qualifying buy of the round is cheaper (`data/bands.json` `first_buy_in_round_char_price_change`,
+`prtsPriceToken`) is a token in the plan: its cards are valued at their price without it, the plan gives it to the
+picked card it saves most on and buys that card first, and carries it unused into the shops it peeks. The same reader finds her re-trigger
 engine (rows 8c, 8d; `botPrtsTraits.js` `seatEngine`, `engineBuyValue`, new `botPrtsRetrigger.js`): a re-trigger
 source fires other operators' when-obtained traits again, a strategy buff (Suzuran's strategy, `data/bands.json`
 `round_start_activate_char_chess_effect_in_board`: at each round start, one fielded operator with an obtain trait, the

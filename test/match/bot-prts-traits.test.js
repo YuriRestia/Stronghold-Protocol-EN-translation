@@ -8,11 +8,15 @@ import assert from 'node:assert/strict';
 import { buildContext, findCycleCandidate, prtsBuyScore } from '../../server/match/botPrtsEconomy.js';
 import { peekSameBondResult } from '../../server/match/botPrtsItems.js';
 import {
+  allianceEffectValues,
   allianceEventEffects,
+  allianceGainFor,
   classifyTraitTable,
   compareSupplyLines,
   obtainRepeat,
   POINTS_PER_FUND,
+  prtsNoteBattleGains,
+  recurringSupply,
   stackSupplyPoints,
   SUPPLY_SHARED_W,
   traitBuyValues,
@@ -247,6 +251,89 @@ test('PRTS traits: round 4 of the recorded seed-42 match, seat s0: the lines her
     t.diagnostic(`lines: ${ranked.slice(0, 5).map((l) => `${l.via} -> ${nm(l.id)} ${l.points.toFixed(1)} - ${l.price}`).join('; ')}`);
     assert.ok(rec && ranked[0].points > 0, 'the best line supplies stacks');
     assert.ok(ranked.some((l) => l.via === 'card' && l.id === TIPPI && l.net > 0), 'the Tippi card is a line');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+// Kjerag fixtures (data/chess.json bonds include kjeragShip): the three battle stack sources and the members around them
+const PRAMANIX = 'chess_char_3_14_a'; // garrison_28_a: an enemy in range enters freeze, 50%: Kjerag +1, no cap
+const SILVERASH = 'chess_char_4_22_a'; // garrison_28_a, same trait
+const REIGNFROST = 'chess_char_5_14_a'; // garrison_126_a: hands garrison_29_a (60%, cap 200) to the Kjerag in front
+const DEGENBRECHER = 'chess_char_6_19_a'; // garrison_155_a: on deploy +8 to her own active alliances, at most 24
+const MATTERHORN = 'chess_char_1_02_a';
+const CLIFFHEART = 'chess_char_2_03_a';
+const SNOW_HUNTER = 'chess_char_3_11_a';
+const GNOSIS = 'chess_char_4_13_a'; // profile rows: suppliesStatus.freeze > 0 in every band
+
+test('PRTS traits: uncapped and handed-on battle stack traits supply their alliance (UV1, alliance step 1)', () => {
+  const { h, gd, p0, field } = seat(40007, { round: 10, level: 5, funds: 0 });
+  try {
+    const kj = 'kjeragShip';
+    const supplyOf = (id) => recurringSupply(h.m, p0, buildContext(h.m, p0), gd.chess(id)).get(kj) || 0;
+    // the readings the data gives
+    const pram = traitsOf(gd, gd.chess(PRAMANIX))[0];
+    assert.deepEqual([pram.kind, pram.cap, pram.prob, pram.perEvent, pram.status], ['battleStacks', null, 0.5, 1, 'freeze']);
+    const rf = traitsOf(gd, gd.chess(REIGNFROST))[0];
+    assert.deepEqual([rf.kind, rf.checkBond, rf.grants?.kind, rf.grants?.bonds, rf.grants?.prob, rf.grants?.cap],
+      ['grant', [kj], 'battleStacks', [kj], 0.6, 200], 'Reignfrost hands the 60% freeze trait to a Kjerag member');
+
+    // Kjerag on (3 members) without a freeze supplier and no battle yet: the default finds no freeze, so 0
+    field([MATTERHORN, CLIFFHEART, SNOW_HUNTER]);
+    assert.ok(p0.bonds[kj]?.active, 'Kjerag is active');
+    for (const id of [PRAMANIX, SILVERASH, REIGNFROST]) assert.equal(supplyOf(id), 0, `${id}: no freeze on her board`);
+
+    // with Gnosis (measured freeze) fielded: one freeze entry per battle by default, × the trait's chance
+    field([GNOSIS]);
+    assert.equal(supplyOf(PRAMANIX), 0.5);
+    assert.equal(supplyOf(SILVERASH), 0.5);
+    assert.equal(supplyOf(REIGNFROST), 0.6, 'the handed trait, for one receiver');
+    for (const id of [PRAMANIX, SILVERASH, REIGNFROST]) {
+      assert.ok(stackSupplyPoints(h.m, p0, buildContext(h.m, p0), id).points > 0, `${id} is valued as a Kjerag source`);
+    }
+    // a capped trait reads as before: Degenbrecher's cap
+    assert.equal(supplyOf(DEGENBRECHER), 24);
+
+    // her last battle measured Kjerag +30 with Degenbrecher (24 at most) and Pramanix, SilverAsh as event sources:
+    // (30 - 24) / 2 = 3 per source; the planner's rehearsal of this round takes precedence once noted
+    h.m.lastResults = new Map([[p0.playerId, {
+      layerGains: { [kj]: 30 },
+      unitStats: [PRAMANIX, SILVERASH, DEGENBRECHER, GNOSIS].map((defId, i) => ({ uid: i + 1, defId, kind: 'op' })),
+    }]]);
+    assert.equal(supplyOf(PRAMANIX), 3);
+    assert.equal(supplyOf(REIGNFROST), 3);
+    prtsNoteBattleGains(h.m, p0, {
+      layerGains: { [kj]: 8 },
+      pp: { unitStats: [PRAMANIX, REIGNFROST, MATTERHORN].map((defId, i) => ({ uid: i + 1, defId, kind: 'op' })) },
+    });
+    assert.equal(supplyOf(SILVERASH), 4, 'this round\'s rehearsal: 8 stacks over 2 sources');
+    assert.equal(supplyOf(DEGENBRECHER), 24, 'still read by its cap');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS traits: an alliance effect\'s numbers at her stack level, from data/bonds.json (alliance step 2)', () => {
+  const { h, gd, p0, field } = seat(40008, { round: 10, level: 5, funds: 0 });
+  try {
+    const close = (a, b) => Math.abs(a - b) < 1e-9;
+    // data/bonds.json kjeragShip: base_ex_damage_scale 1.35 + ex_damage_scale_per_stack 0.01 · L; storm 20 + 0.1 · L
+    const kj = allianceEffectValues(gd, 'kjeragShip', 60);
+    assert.ok(close(kj[0].value, 1.95) && kj[0].base === 'base_ex_damage_scale', JSON.stringify(kj));
+    assert.ok(close(kj[1].value, 26), JSON.stringify(kj));
+    // victoriaShip: base_damage_scale 1.25 + damage_scale_per_stack 0.008 · L
+    assert.ok(close(allianceEffectValues(gd, 'victoriaShip', 25)[0].value, 1.45));
+    // an alliance with no stack-dependent display value (investShip) gives none
+    assert.deepEqual(allianceEffectValues(gd, 'investShip', 50), []);
+
+    field([MATTERHORN, CLIFFHEART, SNOW_HUNTER]);
+    p0.layers.kjeragShip = 40;
+    const ctx = buildContext(h.m, p0);
+    const g = allianceGainFor(h.m, p0, ctx, PRAMANIX, 'kjeragShip');
+    assert.deepEqual([g.member, g.active, g.layers, g.reach], [true, true, 40, 'unread']);
+    assert.ok(close(g.values[0].value, 1.75));
+    const off = allianceGainFor(h.m, p0, ctx, GREYY, 'kjeragShip');
+    assert.deepEqual([off.member, off.values.length], [false, 0], 'a non-member receives nothing');
   } finally {
     h.m.dispose();
   }

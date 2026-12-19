@@ -130,6 +130,7 @@ import {
   recurringSupply,
   stackSupplyPoints,
   traitBuyValues,
+  traitsOf,
 } from './botPrtsTraits.js';
 
 const SILENCE_BASE = 'chess_char_2_02_a';
@@ -1715,8 +1716,12 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     // merge now gains what its predicted offer's best pick is worth above an average pick of that tier
     const net = mergeRewardNet(m, ps, id, ctx, { offerAt });
     // row 6e: a merge held for a higher shop level (prtsHoldMerge) is worth nothing now; the pair waits
-    if (ownedCopies + 1 >= need) s += holdMergeIn(m, ps, ctx, id) ? 0 : mergeValue + (net.reward - net.flat);
-    else if (isDiy) s += 28;
+    if (ownedCopies + 1 >= need) {
+      const held = holdMergeIn(m, ps, ctx, id);
+      s += held ? 0 : mergeValue + (net.reward - net.flat);
+      // playbook SP18: whether this merge's value rests on a reward she read (prtsMergeOfferRead) or on the tier value
+      if (parts && !held) parts.merge = { read: net.predicted };
+    } else if (isDiy) s += 28;
     else if (ownedCopies + 2 >= need) {
       const pairMerge = Math.max(0, mergeValue - net.cost);
       const pairPrice = gd.chessPrice(base);
@@ -2653,6 +2658,10 @@ export function prtsHandStuck(m, ps) {
   return !ps.hand.some((p) => p && p.kind === 'chess' && !isSaleLocked(m, ps, p) && !planProtected(m, ps, p));
 }
 
+// The full-board gate's lineup gain below which a new operator is not bought onto a full board (the value the gate
+// in evalShopChess has always used; bot tuning)
+const FULL_BOARD_GAIN = 2.5;
+
 /**
  * The buy loop's value of one shop operator card (live or peeked), or null when the loop would not buy it: the buy
  * score less its net price, with the full-board gates (a lineup upgrade or a pair worth keeping), +10 while the board
@@ -2660,13 +2669,20 @@ export function prtsHandStuck(m, ps) {
  * buys for 1 and sells for 1) costs nothing to hold, so its price is not taken off. `funds` stands for the seat's funds
  * when it would buy the card. `offerAt` (row SP16): where on the shop stream the card is bought, for the reward offer of
  * a copy that completes a merge (prtsBuyScore); a card of the live shop defaults to now.
- * @returns {{ sc: number, price: number, merges: boolean, forceBuy: boolean, bypassEv: boolean } | null}
+ * `unreadMerge`: it completes a merge valued by the tier value (no reward read); `protect`: a cheap new main-alliance
+ * member she would field (playbook SP18).
+ * @returns {{ sc: number, price: number, merges: boolean, forceBuy: boolean, bypassEv: boolean,
+ *   unreadMerge: boolean, protect: boolean } | null}
  */
-function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardFull, cur, funds = ps.funds, offerAt = undefined }) {
+function evalShopChess(m, ps, slot, ctx, {
+  fillOnly = false, reserve = 0, boardFull, cur, funds = ps.funds, offerAt = undefined, price: priceAt = null, cheapAt = null,
+}) {
   const gd = ctx.gd;
   const rec = gd.chess(slot.id);
   if (!rec) return null;
-  const price = ps.priceOf(slot);
+  // `priceAt`: the price a spending plan pays (step 4: without a once-per-round token); `cheapAt`: the least it may pay
+  // (with the token), which decides whether a member is cheap (playbook SP18)
+  const price = priceAt ?? ps.priceOf(slot);
   const focusCount = ctx.focus ? (ctx.owned.counts.get(ctx.focus) || 0) : 0;
   const focusTop = ctx.focus ? topBondThreshold(gd, ctx.focus) : Infinity;
   const focusNeedMember = !!ctx.focus && focusCount < focusTop;
@@ -2734,7 +2750,7 @@ function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardF
         gain = lineupUpgradeGain(m, ps, slot.id, ctx, cur);
         gains.set(slot.id, gain);
       }
-      if (gain < 2.5 && !needRole && !(wantOffDiy && gain >= 2)) return null;
+      if (gain < FULL_BOARD_GAIN && !needRole && !(wantOffDiy && gain >= 2)) return null;
       sc += Math.min(20, gain * 0.8);
     } else {
       const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
@@ -2753,7 +2769,29 @@ function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardF
   const bypassEv = forceBuy
     || (ownedCopies > 0 && (inFocus || onBoardBase || isDiy || econ.recurringEngine > 0))
     || (isDiy && (inFocus || wantOffDiy));
-  return { sc, price, merges, forceBuy, bypassEv, pair: parts.pair || null };
+  // playbook SP18: a merge valued by the tier value (no reward read), and a cheap new main-alliance member she would
+  // field (fieldsNewMember) that costs nothing to hold (price at most its sale price), which a spending plan never
+  // passes for such a merge
+  const unreadMerge = merges && !!parts.merge && !parts.merge.read;
+  const cheap = (cheapAt ?? price) <= Number(rec.sellPrice ?? 1);
+  const protect = focusNew && cheap && fieldsNewMember(m, ps, slot.id, ctx, cur, boardFull);
+  return { sc, price, merges, forceBuy, bypassEv, pair: parts.pair || null, unreadMerge, protect };
+}
+
+/**
+ * Playbook SP18: true when she would field new operator `id`: a deploy slot is free (the board is not full), or it
+ * passes the full-board gate's lineup test (lineupUpgradeGain at least FULL_BOARD_GAIN, the gate evalShopChess uses;
+ * cached on the lineup `cur` as there).
+ */
+function fieldsNewMember(m, ps, id, ctx, cur, boardFull) {
+  if (!boardFull) return true;
+  const gains = cur._upgradeGain || (cur._upgradeGain = new Map());
+  let gain = gains.get(id);
+  if (gain === undefined) {
+    gain = lineupUpgradeGain(m, ps, id, ctx, cur);
+    gains.set(id, gain);
+  }
+  return gain >= FULL_BOARD_GAIN;
 }
 
 // Bot tuning (not game values) of the prep's spending plan, rows 6b and 6o. Bounds: the current shop and at most
@@ -2802,6 +2840,64 @@ export function prtsNeedTerms(m, ps, ctx) {
       : 0;
     return Math.max(0, SUSTAIN_NEED_WORTH - counted);
   };
+}
+
+// ---- once-per-round price token (alliance step 4) ------------------------------------------------------------------
+//
+// A strategy buff with key FIRST_BUY_PRICE_KEY (data/bands.json buffs; run by server/sim/content/bands/meta.js
+// first_buy_in_round_char_price_change) prices every operator of alliance bbStr.bond at min(price, bb.price) until her
+// first shop buy of one in the round; free picks do not use it (onBuy only). ps.priceOf shows every such card at the
+// discounted price while it is unused, so a plan of several of them reads each at that price. The spending plan
+// instead prices them at their price without it and spends the token once.
+const FIRST_BUY_PRICE_KEY = 'first_buy_in_round_char_price_change';
+
+/** The dearest operator price in the data (chess.json price via gd.chessPrice), memoised per data. */
+const dearestMemo = new WeakMap();
+function dearestChessPrice(gd) {
+  if (dearestMemo.has(gd)) return dearestMemo.get(gd);
+  let best = 0;
+  for (const id of gd.visibleChess || []) best = Math.max(best, Number(gd.chessPrice(id)) || 0);
+  dearestMemo.set(gd, best);
+  return best;
+}
+
+/**
+ * The seat's once-per-round price token, or null when her strategy (or the one it inherits, effectRef) has none.
+ * { bond, price, unused, qualifies(id), basePrice(slot) }:
+ *   price      bb.price (the handler's int(p.price, 1));
+ *   unused     the token still applies this round: a probe card of that alliance priced at `probe` (the dearest
+ *              operator's price twice over plus the token price, so no other price effect of the data — Foresight's
+ *              1-fund discount, a trait's own fixed price — brings it down to the token price) reads at most the token
+ *              price through ps.priceOf (the handler's min);
+ *   basePrice  a qualifying slot's price without the token: its base price moved by the price effects every operator
+ *              gets (measured on a probe of a non-qualifying operator with no price trait), plus its SPA-CC extra.
+ *              A price effect that names one operator would be missed for a qualifying card while the token is on
+ *              (none of the data's: garrison_04 / garrison_13 belong to operators outside Kjerag).
+ */
+export function prtsPriceToken(m, ps, gd = gdOf(m, ps)) {
+  const band = gd.band?.(ps.bandId);
+  const ref = band?.effectRef ? gd.band(band.effectRef) : null;
+  const buff = [...(band?.buffs || []), ...(ref?.buffs || [])].find((b) => b?.key === FIRST_BUY_PRICE_KEY);
+  const bond = buff?.bbStr?.bond;
+  if (!bond || typeof ps.priceOf !== 'function') return null;
+  const price = Math.trunc(Number(buff.bb?.price ?? 1)) || 0;
+  const qualifies = (id) => (gd.chess(id)?.bonds || []).includes(bond);
+  const probePrice = price + 2 * dearestChessPrice(gd);
+  const extra = (slot) => (typeof ps.riskPriceExtra === 'function' ? ps.riskPriceExtra(slot) : 0);
+  const member = (gd.bond(bond)?.members || []).find((id) => gd.chess(id));
+  const probe = member ? { kind: 'chess', id: member, basePrice: probePrice, frozen: false, sold: false } : null;
+  const unused = !!probe && ps.priceOf(probe) - extra(probe) <= price;
+  let shift = 0;
+  if (unused) {
+    const plain = (gd.visibleChess || []).find((id) => !qualifies(id)
+      && !traitsOf(gd, gd.chess(id)).some((t) => t.kind === 'price'));
+    if (plain) {
+      const p = { kind: 'chess', id: plain, basePrice: probePrice, frozen: false, sold: false };
+      shift = Math.min(0, ps.priceOf(p) - extra(p) - probePrice);
+    }
+  }
+  const basePrice = (slot) => Math.max(0, (Number(slot.basePrice) || 0) + shift) + extra(slot);
+  return { bond, price, unused, qualifies, basePrice };
 }
 
 /** True when the slots hold a card worth freezing: a copy that completes a merge, or a missing focus member. */
@@ -2943,16 +3039,28 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304 };
   // row 6o: the needs of her field (the co-op sustain need) are value terms of the cards that fill them
   const needOf = prtsNeedTerms(m, ps, ctx);
+  // step 4: an unused once-per-round price token (prtsPriceToken): its cards are priced without it and the plan spends
+  // it once, on the card where it saves most (live shop) or on the first such card a later shop sells
+  const tokenAll = prtsPriceToken(m, ps, gd);
+  const token = tokenAll?.unused ? tokenAll : null;
+  const netOf = (slot, p) => (p <= Number(gd.chess(slot.id)?.sellPrice ?? 1) ? 0 : p);
   const cache = new Map();
   let evals = 0;
   // the buy loop's value of operator `id` bought from `slot` (a shop card, or the result of an item line), need terms
   // included, and its pair ticket inputs (atFunds); null when the loop would not buy it. `vctx`: a further copy's context
-  // (planCopyContext), whose need terms the copies before it already filled
-  const unitValue = (slot, offerAt = undefined, vctx = ctx) => {
+  // (planCopyContext), whose need terms the copies before it already filled; `priced`: { price, cheapAt } of a token
+  // card (evalShopChess)
+  const unitValue = (slot, offerAt = undefined, vctx = ctx, priced = null) => {
     // past PLAN_MAX_EVALS distinct cards a card counts by the snipe list alone (the plan's cost bound)
     if (evals++ >= PLAN_MAX_EVALS) return null;
-    const ev = evalShopChess(m, ps, slot, vctx, { ...evalOpts, offerAt });
-    return ev ? { sc: ev.sc + (vctx.ahead ? 0 : needOf(slot.id)), pair: ev.pair } : null;
+    const ev = evalShopChess(m, ps, slot, vctx, { ...evalOpts, offerAt, ...(priced || {}) });
+    if (!ev) return null;
+    return {
+      sc: ev.sc + (vctx.ahead ? 0 : needOf(slot.id)),
+      pair: ev.pair,
+      unread: ev.unreadMerge,
+      protect: ev.protect,
+    };
   };
   // row SP17: a card's value at the funds and free refreshes she has when she buys it. Only the pair ticket depends on
   // them (pairTicketValue: the refreshes those funds still pay after the buy); the card was scored at the seat's own
@@ -2992,7 +3100,14 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       const netUnit = unitPrice <= Number(gd.chess(r.id)?.sellPrice ?? 1) ? 0 : unitPrice;
       const v = res.sc + netUnit - price;
       if (!line || v > line.v) {
-        line = { v, pair: res.pair, reads: r.id, carrier: r.carrier.uid, merges: !!ps.completesChessMerge(r.id) };
+        line = {
+          v,
+          pair: res.pair,
+          reads: r.id,
+          carrier: r.carrier.uid,
+          merges: !!ps.completesChessMerge(r.id),
+          unread: res.unread,
+        };
       }
     }
     return line;
@@ -3007,16 +3122,29 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     const key = `${readable ? 'line' : slot.kind}:${slot.id}${ahead ? `+${ahead}` : ''}`
       + `${mergeCard ? `@${live ? 'now' : atKey(offerAt)}` : ''}`;
     if (cache.has(key)) return cache.get(key);
-    const price = ps.priceOf(slot);
+    // step 4: a token card at its price without the token; `save` = what the token takes off it when it gets it, in
+    // funds and in value (the card's net price drops: evalShopChess netPrice)
+    const qual = !!token && slot.kind === 'chess' && token.qualifies(slot.id);
+    const price = qual ? token.basePrice(slot) : ps.priceOf(slot);
+    const tokenPrice = qual ? Math.min(price, token.price) : price;
+    const save = qual && tokenPrice < price
+      ? { funds: price - tokenPrice, value: netOf(slot, price) - netOf(slot, tokenPrice) }
+      : null;
     let v = -Infinity;
     let merges = false;
     let line = null;
     let pair = null;
+    // playbook SP18: a merge valued by the tier value, and a cheap main-alliance member she would field
+    let unread = false;
+    let protect = false;
     if (slot.kind === 'chess') {
-      const res = price <= budget ? unitValue(slot, offerAt, vctx) : null;
+      const priced = qual ? { price, cheapAt: tokenPrice } : null;
+      const res = tokenPrice <= budget ? unitValue(slot, offerAt, vctx, priced) : null;
       if (res != null && res.sc >= minBuyScore) {
         v = res.sc;
         pair = res.pair;
+        unread = res.unread;
+        protect = res.protect;
       }
       merges = completesIn(ps, vctx, slot.id);
     } else if (readable && price <= budget) {
@@ -3025,6 +3153,7 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
         v = line.v;
         pair = line.pair;
         merges = line.merges;
+        unread = line.merges && line.unread;
       } else {
         line = null;
       }
@@ -3034,6 +3163,7 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       v = hit.score - price;
       line = null;
       pair = null;
+      unread = false;
     }
     // the merge whose offer the subsets below read in order: a merge card, or an item line whose result merges
     const mergeId = mergeCard ? slot.id : line?.merges ? line.reads : null;
@@ -3047,6 +3177,13 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
         base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id,
         kind: slot.kind,
         ...(ahead ? { copy: ahead } : {}),
+        ...(unread ? { unread: true } : {}),
+        ...(protect ? { protect: true } : {}),
+        // step 4: a card of the price token (`qual`), what the token saves on it (`save`), and a protected member that
+        // is cheap only with the token (`tokenCheap`)
+        ...(qual ? { qual: true } : {}),
+        ...(save ? { save } : {}),
+        ...(protect && qual && netOf(slot, price) > 0 ? { tokenCheap: true } : {}),
         ...(line ? { reads: line.reads, carrier: line.carrier, readBase: gd.baseIdOf(line.reads) } : {}),
         // the board needs this card fills (prtsNeedGain; already inside `v`): the buy probe's shortlist reads them
         ...(slot.kind === 'chess' && ctx.needs ? { fills: prtsNeedGain(m, ps, vctx, slot.id).fills } : {}),
@@ -3068,42 +3205,58 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       if (prev) {
         const c = valueOf(slot, live, at, prev.length);
         const before = prev[prev.length - 1];
-        if (!c || prev.reduce((a, p) => a + p.price, 0) + c.price > budget) return;
+        if (!c || prev.reduce((a, p) => a + p.price, 0) - (prev[0].save?.funds || 0) + c.price > budget) return;
         const e = { ...c, idx, dep: before.idx, rank: Math.min(c.v, before.rank) };
         prev.push(e);
         out.push(e);
         return;
       }
       const c = valueOf(slot, live, at);
-      if (!c || seen.has(c.base) || c.price > budget) return;
+      if (!c || seen.has(c.base) || c.price - (c.save?.funds || 0) > budget) return;
       seen.add(c.base);
       const e = { ...c, idx, rank: c.v };
       if (base) shown.set(base, [e]);
       out.push(e);
     });
     out.sort((a, b) => b.rank - a.rank || (a.copy || 0) - (b.copy || 0) || a.price - b.price || a.idx - b.idx);
-    return out.slice(0, PLAN_TOP_PER_SHOP).map(({ rank, ...c }) => c);
+    const kept = out.slice(0, PLAN_TOP_PER_SHOP);
+    // playbook SP18: the live shop's best protected member is always a choice of the plan (one more card at most)
+    const guard = live && !kept.some((c) => c.protect) ? out.find((c) => c.protect) : null;
+    if (guard) kept.push(guard);
+    return kept.map(({ rank, ...c }) => c);
   };
 
   const now = freeSlot(ps.hand) >= 0 ? topCards(ps.shop.slots, [], true) : [];
   // `held`: the funds the best plan spends (its buys here, its later buys and the paid refreshes to reach them)
-  let best = { total: -Infinity, horizon: 0, mask: 0, held: 0 };
+  let best = { total: -Infinity, horizon: 0, mask: 0, held: 0, tokenIdx: -1 };
   for (let mask = 0; mask < (1 << now.length); mask++) {
     const picked = now.filter((_, i) => mask & (1 << i));
-    const cost = picked.reduce((a, c) => a + c.price, 0);
+    // step 4: the token goes to the picked token card where it saves most (the game discounts the first such buy, so
+    // the buy loop buys that card first); none picked: the token is still unused for the shops after this one
+    const tokenCard = picked.filter((c) => c.save).sort((a, b) => b.save.funds - a.save.funds
+      || b.save.value - a.save.value || a.idx - b.idx)[0] || null;
+    const tokenLeft = !!token && !picked.some((c) => c.qual);
+    const cost = picked.reduce((a, c) => a + c.price, 0) - (tokenCard ? tokenCard.save.funds : 0);
     const used = picked.reduce((a, c) => a + c.slots, 0);
     if (cost > budget || used > handFree) continue;
     // row SP17: a further copy is bought only with the copy before it
     if (picked.some((c) => c.dep != null && !picked.some((p) => p.idx === c.dep))) continue;
-    // row SP17: each card at the funds the buys before it leave (atFunds)
+    // playbook SP18: a plan that passes a cheap main-alliance member she would field (`protect`) takes no merge valued
+    // by the tier value (`unread`: no reward read), here or in a later shop; a read merge is compared by its value. A
+    // member cheap only with the token is not passed when the plan spends the token on another card.
+    const passes = now.some((c) => c.protect && !picked.includes(c) && !(c.tokenCheap && !tokenLeft));
+    if (passes && picked.some((c) => c.unread)) continue;
+    // row SP17: each card at the funds the buys before it leave (atFunds), the token card first
     let val0 = 0;
     let spent = 0;
     let weak = false;
-    for (const c of picked) {
-      const v = atFunds(c, funds - spent, free);
+    const order = tokenCard ? [tokenCard, ...picked.filter((c) => c !== tokenCard)] : picked;
+    for (const c of order) {
+      const cut = c === tokenCard ? c.save : null;
+      const v = atFunds(c, funds - spent, free) + (cut ? cut.value : 0);
       if (v < minBuyScore) weak = true;
       val0 += v;
-      spent += c.price;
+      spent += c.price - (cut ? cut.funds : 0);
     }
     if (weak) continue;
     // row SP16: the merges of this subset roll their offers one after the other (the buy loop takes the shop's merges
@@ -3129,7 +3282,8 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       after.set(pickBase, (after.get(pickBase) || 0) + 1);
       chain = { rng: read.offer.rng, taken: after };
     }
-    if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask, held: cost };
+    const tokenIdx = tokenCard ? tokenCard.idx : -1;
+    if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask, held: cost, tokenIdx };
     if (depth === 0) continue;
 
     const taken = new Map(chain?.taken || []);
@@ -3146,9 +3300,11 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     const skip = picked.map((c) => c.base);
     const capLeft = budget - cost;
     const slotsLeft = handFree - used;
-    // dp[h][c]: the best total of later cards using h hand slots and exactly c funds
-    let dp = Array.from({ length: slotsLeft + 1 }, () => new Array(Math.max(0, capLeft) + 1).fill(-Infinity));
-    if (capLeft >= 0) dp[0][0] = 0;
+    // dp[t][h][c]: the best total of later cards using h hand slots and exactly c funds, with the price token still
+    // unused (t = 1) or not (t = 0: spent, or none); step 4: while it is unused the first token card bought takes it
+    const blank = () => Array.from({ length: slotsLeft + 1 }, () => new Array(Math.max(0, capLeft) + 1).fill(-Infinity));
+    let dp = [blank(), blank()];
+    if (capLeft >= 0) dp[tokenLeft ? 1 : 0][0][0] = 0;
     for (let j = 1; j <= future.length; j++) {
       // a merge card of shop j rolls its offer from the stream after that shop's draws (an estimate when the plan also
       // buys another merge in the same shop: the knapsack does not order them)
@@ -3166,22 +3322,29 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       }
       for (const g of groups) {
         skip.push(g[0].base);
-        const next = dp.map((row) => row.slice());
-        for (let h = 0; h <= slotsLeft; h++) {
-          for (let f = 0; f <= capLeft; f++) {
-            if (dp[h][f] === -Infinity) continue;
-            let addV = 0;
-            let addF = 0;
-            let addH = 0;
-            for (const c of g) {
-              // row SP17: valued at the funds she has on arrival at shop j, after the refreshes and the buys before it
-              const v = atFunds(c, funds - cost - paid - f - addF, freeAt);
-              if (v < minBuyScore) break;
-              addV += v;
-              addF += c.price;
-              addH += c.slots;
-              if (h + addH > slotsLeft || f + addF > capLeft) break;
-              if (dp[h][f] + addV > next[h + addH][f + addF]) next[h + addH][f + addF] = dp[h][f] + addV;
+        const next = dp.map((plane) => plane.map((row) => row.slice()));
+        for (let t = 0; t <= 1; t++) {
+          for (let h = 0; h <= slotsLeft; h++) {
+            for (let f = 0; f <= capLeft; f++) {
+              if (dp[t][h][f] === -Infinity) continue;
+              let addV = 0;
+              let addF = 0;
+              let addH = 0;
+              // the token goes to this group's first copy when it is still unused and the group is of its alliance
+              const takes = t === 1 && !!g[0].qual;
+              const t2 = takes ? 0 : t;
+              for (const c of g) {
+                if (passes && c.unread) break;
+                const cut = takes && c === g[0] ? c.save : null;
+                // row SP17: valued at the funds she has on arrival at shop j, after the refreshes and the buys before it
+                const v = atFunds(c, funds - cost - paid - f - addF, freeAt) + (cut ? cut.value : 0);
+                if (v < minBuyScore) break;
+                addV += v;
+                addF += c.price - (cut ? cut.funds : 0);
+                addH += c.slots;
+                if (h + addH > slotsLeft || f + addF > capLeft) break;
+                if (dp[t][h][f] + addV > next[t2][h + addH][f + addF]) next[t2][h + addH][f + addF] = dp[t][h][f] + addV;
+              }
             }
           }
         }
@@ -3190,25 +3353,30 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       let later = -Infinity;
       // the funds of the later cards: the least that reaches the best later total
       let laterFunds = 0;
-      for (let h = 0; h <= slotsLeft; h++) {
-        for (let f = 0; f + paid <= capLeft; f++) {
-          if (dp[h][f] > later || (dp[h][f] === later && f < laterFunds)) {
-            later = dp[h][f];
-            laterFunds = f;
+      for (let t = 0; t <= 1; t++) {
+        for (let h = 0; h <= slotsLeft; h++) {
+          for (let f = 0; f + paid <= capLeft; f++) {
+            if (dp[t][h][f] > later || (dp[t][h][f] === later && f < laterFunds)) {
+              later = dp[t][h][f];
+              laterFunds = f;
+            }
           }
         }
       }
       if (!(later > 0)) continue;
       const total = val0 + later - paid - Math.min(j, free) * FREE_REFRESH_WORTH;
-      if (total > best.total + 1e-9) best = { total, horizon: j, mask, held: cost + laterFunds + paid };
+      if (total > best.total + 1e-9) best = { total, horizon: j, mask, held: cost + laterFunds + paid, tokenIdx };
     }
   }
 
   plan.horizon = best.horizon;
   plan.total = Number.isFinite(best.total) ? best.total : 0;
-  plan.buys = now.filter((_, i) => best.mask & (1 << i)).map((c) => c.idx);
+  // step 4: the card the token went to is bought first (the game discounts the round's first such buy)
+  plan.buys = now.filter((_, i) => best.mask & (1 << i)).map((c) => c.idx)
+    .sort((a, b) => (b === best.tokenIdx) - (a === best.tokenIdx));
   plan.options = now;
   plan.held = Number.isFinite(best.total) ? best.held : 0;
+  if (tokenAll) plan.token = { unused: !!token, card: best.tokenIdx };
   if (!plan.buys.length && plan.horizon === 0 && free > 0 && !holdsFreezeTarget(m, ps, ctx, ps.shop.slots)) {
     const next = shops ? shops[0] : peekFutureShops(m, ps, 1)[0];
     plan.freezeLook = holdsFreezeTarget(m, ps, ctx, next?.slots);
@@ -3242,7 +3410,10 @@ function planSig(m, ps) {
   // row SP16: the plan's peeks and merge offer reads depend on the shop stream's position, which other seats move on the
   // shared stream between her slices (botPrtsForesight.js mergeReadHolds)
   const stream = typeof m.rngShop?.state === 'function' ? m.rngShop.state() : '-';
-  return `${m.round}|${ps.funds}|${ps.shop?.level}|${ps.shop?.freeRefreshes}|${commit}|${slots}|${pieces}|${stream}`;
+  // step 4: a once-per-round price token, used or not (prtsPriceToken)
+  const tok = prtsPriceToken(m, ps);
+  const token = tok ? (tok.unused ? 'T' : 't') : '-';
+  return `${m.round}|${ps.funds}|${ps.shop?.level}|${ps.shop?.freeRefreshes}|${commit}|${slots}|${pieces}|${stream}|${token}`;
 }
 
 /**

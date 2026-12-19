@@ -17,6 +17,7 @@ import { ShadowMatch } from './shadowMatch.js';
 import { QUICK_CLEAR, quickClear, rehearsalCap, rehearsalLeaks } from '../sim/rehearsal.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { buildNormalWave } from './waves.js';
+import { prtsNoteBattleGains } from './botPrtsTraits.js';
 import {
   fundsReserveOf,
   gdOf,
@@ -1088,6 +1089,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const simBase = simulateBranchCombat(base.sm, base.sps);
   // UV4: what the first rehearsal of the base board says about her healing (read before the lookahead moves on)
   prtsNoteBleed(m, ps, simBase);
+  // UV1: the stacks that rehearsal gained per alliance, for the stack reader's event sources (botPrtsTraits.js)
+  prtsNoteBattleGains(m, ps, simBase);
   const r2Base = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
     ? advanceOneRoundAndEvaluate(base.sm, base.sps, simBase, { role: effRole, useForesight })
     : { hasR2: false, alive: true, score: 0, r2Layers: base.activeLayers, r2OpeningFunds: 0, r2Elites: base.elites, r2Leaks: 0, r2SimLayers: 0 };
