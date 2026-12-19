@@ -235,7 +235,7 @@ jobs:
             --configs "$CONFIG" \
             --bot "$BOT" \
             --rehearsal "$REHEARSAL" \
-            --jobs 2 \
+            --jobs 4 \
             --quiet \
             "${extra[@]}" \
             --records "bench-out/records" \
