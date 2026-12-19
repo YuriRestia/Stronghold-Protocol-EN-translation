@@ -8,6 +8,7 @@ import {
   prtsBoardNeeds,
   prtsDamageVs,
   prtsDataContext,
+  prtsSupportedHold,
   prtsUnitJobs,
   prtsUnitProfile,
 } from '../../server/match/botPrtsUnitProfile.js';
@@ -86,6 +87,21 @@ test('PRTS unit profile: a healing summon is placed over the hurt allies and its
   const bySummon = Object.values(p.support.bySummon).reduce((n, v) => n + v, 0);
   assert.ok(bySummon > 0, `${owner.chessId}'s summon healed`);
   assert.ok(p.summonHps > 0 && p.hps > p.summonHps, 'counted in the owner\'s heals, the summon share shown');
+  h.m.dispose();
+});
+
+test('PRTS unit profile: a unit that cannot be healed gets no healing from the reference healer, and self-healing is not healing allies', () => {
+  const { h, m } = seat();
+  // by data: the lowest-tier TANK whose trait says it cannot be healed by allies
+  const rec = first(pool().filter((c) => c.profession === 'TANK' && /无法被友方角色治疗|不成为其他角色的治疗目标/.test(c.trait?.desc || '')), (c) => c.tier);
+  const hold = prtsSupportedHold(m, rec.chessId, { round: 9 });
+  assert.ok(hold.supported.rungs.length > 0);
+  assert.equal(hold.supported.healedByOthers, 0, `${rec.chessId} took no heal from the pair (sim: noHeal)`);
+  // a unit that is healed: the same pair heals it (the probe can see healing at all)
+  const plainTank = prtsDataContext(m.gd).blocker;
+  assert.ok(prtsSupportedHold(m, plainTank, { round: 9 }).supported.healedByOthers > 0, `${plainTank} was healed by the pair`);
+  const p = prtsUnitProfile(m, rec.chessId, { round: 2, phase: 1 });
+  assert.equal(p.mech.trait.healsAllies, false, 'its "cannot be healed" clause is no ally healing');
   h.m.dispose();
 });
 

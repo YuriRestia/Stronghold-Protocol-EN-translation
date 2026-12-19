@@ -72,7 +72,7 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
  * Version of the measurement: raise it whenever a probe, a constant or a derived number changes, so a precomputed table
  * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
  */
-export const PRTS_UNIT_PROFILE_VERSION = 4;
+export const PRTS_UNIT_PROFILE_VERSION = 5;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -117,6 +117,11 @@ export const HOLD_STEPS = Object.freeze([0.5, 0.75, 1, 1.5, 2, 3, 4, 6]);
  */
 const WINDOW_MIN = 30;
 const WINDOW_MAX = 75;
+/**
+ * The supported hold's probe length, the same for every operator and the reference (bot tuning: WINDOW_MAX, which holds
+ * two skill cycles of every operator by construction of windowOf).
+ */
+const SUPPORT_SECONDS = 75;
 /** Windows are rounded up to this step so the blocker baselines are shared (bot tuning). */
 const WINDOW_STEP = 5;
 /** HP factor of the deal probe's enemies (bot tuning: nobody dies, no damage lost to overkill). */
@@ -219,14 +224,19 @@ const TRAIT_FACTS = Object.freeze([
   ['hitsAllBlocked', /同时攻击阻挡的所有敌人/],
   ['areaDamage', /群体|范围内的所有敌人/],
   ['slowsOnHit', /停顿|减速/],
-  ['healsAllies', /恢复.*生命|治疗/],
+  // restores OTHER units' HP (the whole text, a "cannot be healed" clause taken out first: NOT_HEALED_RE)
+  ['healsAllies', /(恢复|治疗|回复)[^。；|]{0,6}(友方|友军|队友|周围友)|(友方|友军)[^。；|]{0,10}(恢复|治疗)|为[^。；|]{0,12}(友方|干员)[^。；|]{0,4}治疗/],
+  // restores its OWN HP only
+  ['selfHeals', /(恢复|回复)自身|自身[^。；|]{0,8}(恢复|回复)[^。；|]{0,8}生命/],
   ['elemental', /元素(损伤|伤害)/],
   ['revealsStealth', /隐匿(效果)?失效/],
   ['givesShield', /护盾|屏障/],
   ['buffsAllies', /(友方|干员|单位)[^。；]{0,16}(攻击力|防御力|攻击速度|法术抗性|生命上限)\+/],
 ]);
 /** Facts read from the whole official text (trait, skill, talents), not the trait line alone. */
-const WHOLE_TEXT_FACTS = new Set(['elemental', 'revealsStealth', 'givesShield', 'buffsAllies']);
+const WHOLE_TEXT_FACTS = new Set(['elemental', 'revealsStealth', 'givesShield', 'buffsAllies', 'healsAllies', 'selfHeals']);
+/** "Cannot be healed by allies" clauses, taken out before the heal facts are read (they name 治疗 but heal nobody). */
+const NOT_HEALED_RE = /(无法被|不成为)[^，。；|]*治疗[^，。；|]*/g;
 
 const DIRS = Object.freeze(['RIGHT', 'LEFT', 'UP', 'DOWN']);
 
@@ -380,9 +390,12 @@ const PLAIN_MIN = 3;
 /**
  * Pick a role's standard unit: the median by `key` of the candidates with no extra effect (`extras(x)` = how many it
  * has); with fewer than PLAIN_MIN of them, the median of those with the fewest extras (`fallback: true`, never silent).
- * { id, plain (candidates with none), candidates, extras (of the chosen), fallback }.
+ * `prefer` (a Set of ids): when some of the pool are in it, the median of those (`stable`: the same unit in every band,
+ * prtsProfileContexts). `alt` = the pool's next unit after the chosen one by `key` (else the one before): the stand-in
+ * when the operator measured IS the standard unit, and the second pair of the stability check.
+ * { id, alt, plain (candidates with none), candidates, extras (of the chosen), fallback, stable }.
  */
-function pickPlain(cands, extras, key) {
+function pickPlain(cands, extras, key, { prefer = null } = {}) {
   const scored = cands.map((x) => ({ x, e: extras(x) }));
   const plain = scored.filter((s) => s.e === 0);
   let pool = plain;
@@ -392,19 +405,29 @@ function pickPlain(cands, extras, key) {
     const least = scored.reduce((n, s) => Math.min(n, s.e), Infinity);
     pool = plain.length ? plain : scored.filter((s) => s.e === least);
   }
-  const pick = medianBy(pool.map((s) => ({ ...s.x, _e: s.e })), key);
-  return pick ? { id: pick.id, plain: plain.length, candidates: cands.length, extras: pick._e, fallback } : null;
+  const preferred = prefer ? pool.filter((s) => prefer.has(s.x.id)) : [];
+  const from = preferred.length ? preferred : pool;
+  const sorted = from.map((s) => ({ ...s.x, _e: s.e }))
+    .sort((a, b) => key(a) - key(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  if (!sorted.length) return null;
+  const i = Math.floor((sorted.length - 1) / 2);
+  const pick = sorted[i];
+  const alt = sorted[i + 1] ?? sorted[i - 1] ?? null;
+  return { id: pick.id, alt: alt?.id ?? null, plain: plain.length, candidates: cands.length, extras: pick._e, fallback, stable: preferred.length > 0 };
 }
 
 /**
  * The context by data alone (no table yet: the generator's pass 1, a live profile without a table), with the same
  * plainness rule as prtsProfileContext read from the record's data (its official text facts and lists):
- *   dealer  = RANGED records that attack (attack kind ranged, physical or arts); extras: heals (healsAllies /
- *             healsByAttacking), states a status or condition (statedConditions, dependsOn, slowsOnHit, displaces),
- *             summons (data tokens or the summons fact), a target priority; the median by `stats.atk`;
- *   healer  = records that heal by attack kind; extras: states a status or condition, summons; median by `stats.atk`;
- *   blocker = TANK records that can be healed; extras: heals (self-heal text), states a status or condition; the median
- *             by `stats.maxHp`; no suppliers (the text candidates are tried).
+ *   dealer  = ordinary ranged single-target dealers: RANGED records of attack kind ranged, physical or arts, not TANK,
+ *             blocking at most 1, no area damage (the areaDamage fact); extras: heals (healsAllies / healsByAttacking),
+ *             states a status or condition (statedConditions, dependsOn, slowsOnHit, displaces), summons (data tokens or
+ *             the summons fact), gives allies shields or stat gains (givesShield, buffsAllies), a target priority; the
+ *             median by `stats.atk`;
+ *   healer  = records that heal by attack kind; extras: states a status or condition, summons, gives shields or stat
+ *             gains; median by `stats.atk`;
+ *   blocker = TANK records that can be healed; extras: heals anyone (selfHeals / healsAllies), states a status or
+ *             condition; the median by `stats.maxHp`; no suppliers (the text candidates are tried).
  */
 export function prtsDataContext(gd) {
   return dataContext(gd);
@@ -420,37 +443,61 @@ function dataContext(gd) {
   const heals = (x) => (f(x).healsAllies || f(x).healsByAttacking ? 1 : 0);
   // gives allies something beyond healing (a shield, a stat gain: the text facts givesShield / buffsAllies)
   const gives = (x) => (f(x).givesShield || f(x).buffsAllies ? 1 : 0);
-  const dealer = pickPlain(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && (x.r.dmgType === 'phys' || x.r.dmgType === 'arts')),
+  const dealer = pickPlain(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && (x.r.dmgType === 'phys' || x.r.dmgType === 'arts')
+      && x.r.profession !== 'TANK' && num(x.r.stats?.blockCnt) <= 1 && !f(x).areaDamage),
     (x) => heals(x) + states(x) + summons(x) + gives(x) + (x.r.targetPriority ? 1 : 0), (x) => num(x.r.stats?.atk));
   const healer = pickPlain(recs.filter((x) => x.r.attackKind === 'heal'), (x) => states(x) + summons(x) + gives(x), (x) => num(x.r.stats?.atk));
   const blocker = pickPlain(recs.filter((x) => x.r.profession === 'TANK' && !f(x).cannotBeHealed && num(x.r.stats?.blockCnt) > 0),
-    (x) => heals(x) + states(x), (x) => num(x.r.stats?.maxHp));
+    (x) => (f(x).selfHeals || f(x).healsAllies ? 1 : 0) + states(x), (x) => num(x.r.stats?.maxHp));
   const v = { source: 'data', healer: healer?.id ?? null, dealer: dealer?.id ?? null, blocker: blocker?.id ?? prtsStandardBlocker(gd), suppliers: {}, roles: { healer, dealer, blocker } };
   dataCtxMemo.set(gd, v);
   return v;
 }
 
 /** A table's rows of one band and normal form as objects ({ col: value }). */
-function tableRows(table, band) {
+function tableRows(table, band, { elite = false } = {}) {
   const cols = table?.cols || [];
   const ix = Object.fromEntries(cols.map((c, i) => [c, i]));
-  return (table?.rows || []).filter((r) => r[ix.band] === band && r[ix.elite] === 0)
+  return (table?.rows || []).filter((r) => r[ix.band] === band && (elite || r[ix.elite] === 0))
     .map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
 }
+
+/**
+ * Typical shop level by round (bot tuning: the lead's sweep readings, about 2 at round 4, 3.7 at 7, 4.9 at 10, 5.4 at
+ * 13 [unverified: no sweep file was read here]; level 1 at round 1; linear between): what a board fields by then.
+ */
+const SHOP_LEVEL_BY_ROUND = Object.freeze([[1, 1], [4, 2], [7, 3.7], [10, 4.9], [13, 5.4]]);
+function shopLevel(round) {
+  const pts = SHOP_LEVEL_BY_ROUND;
+  if (round <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    const [r1, l1] = pts[i];
+    const [r0, l0] = pts[i - 1];
+    if (round <= r1) return l0 + ((l1 - l0) * (round - r0)) / (r1 - r0);
+  }
+  return pts[pts.length - 1][1];
+}
+/** Elite forms count as fielded by a band when their tier is at most the shop level minus this (bot tuning). */
+const ELITE_TIER_MARGIN = 2;
+/** A reference unit within this share of the band's typical output fits (bot tuning, the lead's 30 %). */
+const FIT_SHARE = 0.3;
+/** Copies of a reference unit at most (bot tuning). */
+const COPIES_MAX = 3;
 
 /**
  * The measurement context of band `band` from a measured table (the generator's pass 1, or the shipped table): `source`
  * 'table', the standard units of each role — PLAIN ones, so the reference changes nothing but the role (pickPlain:
  * the median of the plain candidates; fewer than PLAIN_MIN: the plainest, `fallback`), all from measurements of the
  * band's normal-form rows:
- *   dealer   = rows whose best position is behind a blocker and that deal damage; extras: it healed allies, it put any
- *              status on an enemy (supplies), it brought or fought with summons, its damage depends on a condition
- *              (measured or stated), it gave allies buffs or shields, it has a target priority; median by plain-target
- *              damage;
- *   healer   = rows that healed allies; extras: it dealt damage, it put any status on an enemy, summons, it gave allies
- *              buffs or shields; median by heal/s;
- *   blocker  = TANK rows that block and can be healed; extras: it healed (itself included: the heal facts of its text, or
- *              measured healing), it put any status on an enemy; median by solo hold;
+ *   dealer   = ordinary ranged single-target dealers: rows whose best position is behind a blocker, that deal damage,
+ *              with a ranged body (basePosition RANGED, attackKind ranged), not TANK, blocking at most 1, no area damage;
+ *              extras: it healed allies (measured or text), it put any status on an enemy (supplies), summons, its damage
+ *              depends on a condition (measured or stated), it gave allies buffs or shields (measured, or the text facts
+ *              buffsAllies / givesShield), it has a target priority; median by plain-target damage;
+ *   healer   = rows that healed allies; extras: it dealt damage, it put any status on an enemy, summons, buffs or shields
+ *              (measured or text); median by heal/s;
+ *   blocker  = TANK rows that block and can be healed; extras: it heals anyone, itself included (selfHeals /
+ *              healsAllies, or measured healing), it put any status on an enemy; median by solo hold;
  *   suppliers = per condition (each status it put on enemies, `burst:<element>` per element it built up), the row with
  *              the most of it (then id).
  * `roles` records, per role, who was chosen, how many candidates and plain candidates there were, and the fallback.
@@ -458,21 +505,116 @@ function tableRows(table, band) {
  */
 export function prtsProfileContext(table, band) {
   if (table?.context?.[band]) return table.context[band];
-  const rows = tableRows(table, band);
+  return prtsProfileContexts(table)[band] ?? null;
+}
+
+/** The plainness rules of the table context (prtsProfileContext header): per role, candidates, extras and the key. */
+const has = (o) => !!o && Object.values(o).some((v) => num(v) > 0);
+const tr = (x, k) => (x.traits || []).includes(k);
+const rowSummons = (x) => (num(x.summons) > 0 || num(x.summonDps) > 0 || num(x.summonHps) > 0 ? 1 : 0);
+const rowBuffs = (x) => (num(x.allyBuff) > 0 || tr(x, 'buffsAllies') || tr(x, 'givesShield') ? 1 : 0);
+// any status, burst or element build-up it puts on enemies
+const rowControl = (x) => (has(x.suppliesStatus) || has(x.suppliesElement) || num(x.bursts) > 0 ? 1 : 0);
+const ROLE_RULES = Object.freeze({
+  // ordinary ranged single-target dealers behind a blocker: a ranged body (data position RANGED, attack kind ranged),
+  // not a defender (TANK) or anything that blocks more than 1, no area damage
+  dealer: {
+    cand: (x) => x.position === 'behind' && num(x.vsPlain) > 0 && x.basePosition === 'RANGED' && x.attackKind === 'ranged'
+      && x.profession !== 'TANK' && num(x.blockCnt) <= 1 && !tr(x, 'areaDamage'),
+    extras: (x) => (num(x.hps) > 0 || tr(x, 'healsAllies') || tr(x, 'healsByAttacking') ? 1 : 0) + rowControl(x) + rowSummons(x)
+      + ((x.conditions || []).length || (x.dependsOn || []).length ? 1 : 0) + rowBuffs(x) + (x.targetPriority ? 1 : 0),
+    key: (x) => num(x.vsPlain),
+  },
+  healer: {
+    cand: (x) => num(x.hps) > 0,
+    extras: (x) => (num(x.vsPlain) > 0 ? 1 : 0) + rowControl(x) + rowSummons(x) + rowBuffs(x),
+    key: (x) => num(x.hps),
+  },
+  blocker: {
+    cand: (x) => x.profession === 'TANK' && !tr(x, 'cannotBeHealed') && num(x.blockCnt) > 0,
+    // and no element injury of its own (the elemental fact: a counter that builds up a burst on its attackers)
+    // nor area damage / a ranged mode of a fortress body (areaDamage, rangedWhenNotBlocking): a plain wall
+    extras: (x) => (tr(x, 'selfHeals') || tr(x, 'healsAllies') || num(x.hps) > 0 ? 1 : 0) + rowControl(x) + (tr(x, 'elemental') ? 1 : 0)
+      + (tr(x, 'areaDamage') || tr(x, 'rangedWhenNotBlocking') ? 1 : 0),
+    key: (x) => num(x.soloHeld) + num(x.soloHp),
+  },
+});
+
+/**
+ * The contexts of every band of a measured table ({ band: context }, prtsProfileContext). Stability across bands: per
+ * role, the units that are plain candidates in EVERY band of the table are preferred; when there are any, the one at
+ * their median by the role's key (each unit's mean over the bands) is the standard unit of every band (`stable`), so
+ * hold numbers compare across bands. Otherwise each band takes its own median plain unit.
+ */
+export function prtsProfileContexts(table) {
+  const ix = Object.fromEntries((table?.cols || []).map((c, i) => [c, i]));
+  const bands = [...new Set((table?.rows || []).map((r) => r[ix.band]))].filter((b) => Number.isInteger(b)).sort((a, b) => a - b);
+  const rowsOf = Object.fromEntries(bands.map((b) => [b, tableRows(table, b)]));
+  const stableIds = {};
+  for (const [role, rule] of Object.entries(ROLE_RULES)) {
+    const plainSets = bands.map((b) => new Set(rowsOf[b].filter((x) => rule.cand(x) && rule.extras(x) === 0).map((x) => x.id)));
+    const all = plainSets.length ? [...plainSets[0]].filter((id) => plainSets.every((s) => s.has(id))) : [];
+    if (!all.length) continue;
+    // the median of the always-plain units by their mean key over the bands
+    const mean = (id) => bands.reduce((n, b) => n + rule.key(rowsOf[b].find((x) => x.id === id) || {}), 0) / bands.length;
+    const m = medianBy(all.map((id) => ({ id })), (x) => mean(x.id));
+    const sorted = all.map((id) => ({ id })).sort((a, b) => mean(a.id) - mean(b.id) || (a.id < b.id ? -1 : 1));
+    const i = sorted.findIndex((x) => x.id === m.id);
+    stableIds[role] = new Set([m.id, sorted[i + 1]?.id ?? sorted[i - 1]?.id].filter(Boolean));
+  }
+  const out = {};
+  for (const b of bands) out[b] = contextOfRows(rowsOf[b], stableIds, tableRows(table, b, { elite: true }));
+  return out;
+}
+
+/**
+ * The reference unit of a role whose strength must fit the band (dealer, healer): plainness decides WHO may be it, the
+ * band decides HOW STRONG. typical = the median `key` of every candidate of the role (plain or not) a board fields by
+ * the band's round: tier ≤ the rounded shop level (shopLevel of the band's round), an elite form when its tier ≤ that
+ * level − ELITE_TIER_MARGIN. Among the plain candidates (both forms, same reach) the one whose key is closest to
+ * typical; when even it is off by more than FIT_SHARE, `copies` of it are fielded — round(typical / its key), 1 to
+ * COPIES_MAX — rather than scaling the pressure: the lane stays the band's own and the reference stays plain (a ladder
+ * scaled for a weak dealer would no longer be the band's pressure). Fewer than PLAIN_MIN plain candidates: `fallback`
+ * (the plainest, as pickPlain). `alt` = the next closest plain one. Ties: the unit preferred across bands (`prefer`),
+ * then id. { id, alt, copies, typical, value (its key), gap (value / typical − 1), plain, candidates, fallback, stable }.
+ */
+function pickFit(allRows, round, rule, prefer) {
+  const level = Math.round(shopLevel(round));
+  const fielded = (x) => num(x.tier) <= level && (!x.elite || num(x.tier) <= level - ELITE_TIER_MARGIN);
+  const cands = allRows.filter((x) => rule.cand(x) && fielded(x));
+  const typical = medianBy(cands, rule.key);
+  const t = typical ? rule.key(typical) : 0;
+  const scored = allRows.filter(rule.cand).map((x) => ({ x, e: rule.extras(x) }));
+  let pool = scored.filter((s) => s.e === 0);
+  const plain = pool.length;
+  let fallback = false;
+  if (plain < PLAIN_MIN) {
+    fallback = true;
+    const least = scored.reduce((n, s) => Math.min(n, s.e), Infinity);
+    if (!plain) pool = scored.filter((s) => s.e === least);
+  }
+  const dist = (s) => Math.abs(rule.key(s.x) - t);
+  pool.sort((a, b) => dist(a) - dist(b) || (prefer?.has(b.x.id) ? 1 : 0) - (prefer?.has(a.x.id) ? 1 : 0) || (a.x.id < b.x.id ? -1 : 1));
+  const pick = pool[0];
+  if (!pick) return null;
+  const v = rule.key(pick.x);
+  const gap = t > 0 ? v / t - 1 : 0;
+  const copies = t > 0 && v > 0 && Math.abs(gap) > FIT_SHARE ? Math.max(1, Math.min(COPIES_MAX, Math.round(t / v))) : 1;
+  return {
+    id: pick.x.id, alt: pool[1]?.x.id ?? null, copies, typical: t, value: v, gap, shopLevel: level,
+    plain, candidates: scored.length, fielded: cands.length, extras: pick.e, fallback, stable: !!prefer?.has(pick.x.id),
+  };
+}
+
+function contextOfRows(rows, stableIds = {}, allRows = rows) {
   if (!rows.length) return null;
-  const solo = (x) => num(x.soloHeld) + num(x.soloHp);
-  const has = (o) => !!o && Object.values(o).some((v) => num(v) > 0);
-  const traits = (x) => x.traits || [];
-  const summons = (x) => (num(x.summons) > 0 || num(x.summonDps) > 0 || num(x.summonHps) > 0 ? 1 : 0);
-  const buffs = (x) => (num(x.allyBuff) > 0 ? 1 : 0);
-  const control = (x) => (has(x.suppliesStatus) || num(x.bursts) > 0 ? 1 : 0);
-  const dealer = pickPlain(rows.filter((x) => x.position === 'behind' && num(x.vsPlain) > 0),
-    (x) => (num(x.hps) > 0 ? 1 : 0) + control(x) + summons(x) + ((x.conditions || []).length || (x.dependsOn || []).length ? 1 : 0) + buffs(x) + (x.targetPriority ? 1 : 0),
-    (x) => num(x.vsPlain));
-  const healer = pickPlain(rows.filter((x) => num(x.hps) > 0),
-    (x) => (num(x.vsPlain) > 0 ? 1 : 0) + control(x) + summons(x) + buffs(x), (x) => num(x.hps));
-  const blocker = pickPlain(rows.filter((x) => x.profession === 'TANK' && !traits(x).includes('cannotBeHealed') && num(x.blockCnt) > 0),
-    (x) => (traits(x).includes('healsAllies') || num(x.hps) > 0 ? 1 : 0) + control(x), solo);
+  const round = PRTS_PROFILE_BANDS[num(rows[0].band)]?.[1] ?? num(rows[0].round);
+  const roles = {
+    dealer: pickFit(allRows, round, ROLE_RULES.dealer, stableIds.dealer),
+    healer: pickFit(allRows, round, ROLE_RULES.healer, stableIds.healer),
+    blocker: pickPlain(rows.filter(ROLE_RULES.blocker.cand), ROLE_RULES.blocker.extras, ROLE_RULES.blocker.key, { prefer: stableIds.blocker || null }),
+  };
+  const { dealer, healer, blocker } = roles;
   const best = new Map();
   const offer = (k, id, v) => {
     if (!(v > 0)) return;
@@ -571,7 +713,10 @@ function mechanicsOf(def, raw) {
   const trait = String(raw?.trait?.desc ?? def?.trait ?? '');
   const all = textOf(raw, def);
   const facts = {};
-  for (const [k, re] of TRAIT_FACTS) facts[k] = WHOLE_TEXT_FACTS.has(k) ? re.test(all) : re.test(trait);
+  const healText = all.replace(NOT_HEALED_RE, '');
+  for (const [k, re] of TRAIT_FACTS) {
+    facts[k] = k === 'healsAllies' || k === 'selfHeals' ? re.test(healText) : WHOLE_TEXT_FACTS.has(k) ? re.test(all) : re.test(trait);
+  }
   const sk = def?.skill || null;
   const tokens = Array.isArray(def?.tokens) ? def.tokens : Array.isArray(raw?.tokens) ? raw.tokens : [];
   return {
@@ -924,12 +1069,15 @@ function supportedProbe(m, p, unit, def, pos, map, seconds, step, pair) {
   const dir = bestDir(def, at[0], at[1], laneKeys).dir;
   const units = [{ ...unit, uid: 1, row: at[0], col: at[1], dir }];
   const taken = new Set([tileKey(at[0], at[1])]);
-  [pair.healer, pair.dealer].forEach((id, i) => {
+  // the pair, each member fielded `healerN` / `dealerN` times (pickFit `copies`): uids 2.. for the healers, 6.. for the dealers
+  [[pair.healer, pair.healerN ?? 1, 2], [pair.dealer, pair.dealerN ?? 1, 6]].forEach(([id, n, uid0]) => {
     const rec = id ? m.gd.chess(id) : null;
-    const t = rec ? anyTile(rec, positionClass(rec), map, p.tiles, at, taken) : null;
-    if (!t) return;
-    taken.add(t.k);
-    units.push({ uid: 2 + i, kind: 'chess', chessId: id, row: t.r, col: t.c, dir: t.dir, items: [] });
+    for (let i = 0; rec && i < n; i++) { // loop-cap: COPIES_MAX
+      const t = anyTile(rec, positionClass(rec), map, p.tiles, at, taken);
+      if (!t) return;
+      taken.add(t.k);
+      units.push({ uid: uid0 + i, kind: 'chess', chessId: id, row: t.r, col: t.c, dir: t.dir, items: [] });
+    }
   });
   if (units.length < 2) return null;
   // its summons: a healing one over the operator and the pair, others over the lane
@@ -938,10 +1086,18 @@ function supportedProbe(m, p, unit, def, pos, map, seconds, step, pair) {
   const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
   const b = newProbe(m, p, units, ground, seconds);
   if (!b) return null;
-  const out = { step, t0, fellAt: null, leaks: 0, blockSeconds: 0, taken: 0, mitigated: 0, absorbed: 0, pairHits: 0, pairFell: 0, hpEnd: 0 };
+  const out = { step, t0, fellAt: null, leaks: 0, blockSeconds: 0, taken: 0, mitigated: 0, absorbed: 0, pairHits: 0, pairFell: 0, hpEnd: 0, healedByOthers: 0, healedSelf: 0 };
   let op = null;
   let mates = [];
   try {
+    // HP it got back, from others (the pair's healer) and from itself or its own units (the sim's `noHeal`: "stops heals
+    // from others, self heals pass", attack/heal.js)
+    b.on('hpChanged', (c) => {
+      if (!op || c?.target !== op || !(num(c.delta) > 0)) return;
+      const src = c.credit || c.source;
+      if (src && ownedBy(src, op)) out.healedSelf += num(c.delta);
+      else out.healedByOthers += num(c.delta);
+    }, { priority: -9000, owner: 'prts-unit-profile' });
     b.on('damageOutput', (c) => {
       if (!op || c?.target !== op || !c.dmg) return;
       const raw = num(c.dmg.amount) * (Number.isFinite(c.dmg.mul) ? c.dmg.mul : 1);
@@ -952,7 +1108,7 @@ function supportedProbe(m, p, unit, def, pos, map, seconds, step, pair) {
     }, { priority: -9000, owner: 'prts-unit-profile' });
     b.start();
     op = unitOf(b, 1);
-    mates = [unitOf(b, 2), unitOf(b, 3)].filter(Boolean);
+    mates = [2, 3, 4, 6, 7, 8].map((u) => unitOf(b, u)).filter(Boolean);
     if (!op) return null;
     // disarmed (no normal attacks; skills, talents and blocking stay): the pair kills, the operator only stalls and
     // absorbs — without it a fast killer "holds" by never being reached (a merchant clearing the lane before contact)
@@ -999,7 +1155,28 @@ function supportedLadder(m, p, unit, def, pos, map, seconds, pair) {
     rungs, stood: rungs.filter((r) => r.fellAt == null).length, held, heldStep: held ? HOLD_STEPS[held - 1] : 0,
     hpAtHeld: held ? rungs[held - 1].hpEnd : 0, first: rungs[0],
     blocked: rungs.reduce((n, r) => n + r.blockSeconds, 0), absorbed: rungs.reduce((n, r) => n + r.absorbed, 0),
+    healedByOthers: rungs.reduce((n, r) => n + r.healedByOthers, 0), healedSelf: rungs.reduce((n, r) => n + r.healedSelf, 0),
+    pair,
   };
+}
+
+/**
+ * The supported hold alone (no other probe): the operator's ladder with `context`'s pair and the reference, at band of
+ * `round` — { supported, holdRef, holds } (holds as prtsUnitJobs). The stability check measures the top holders with a
+ * second plain pair this way.
+ */
+export function prtsSupportedHold(m, chessId, { elite = false, round = 1, context = null } = {}) {
+  const gd = m?.gd;
+  const id = elite ? (gd?.goldenIdOf?.(chessId) || chessId) : chessId;
+  const bi = prtsProfileBand(round);
+  const p = bandPressure(gd, bi);
+  const ref = refStage(gd);
+  const rec = gd?.chess(id);
+  if (!p || !ref || !rec) return null;
+  const ctx = context || dataContext(gd);
+  const supported = supportedLadder(m, p, { kind: 'chess', chessId: id, items: [] }, rec, positionClass(rec), ref.map, SUPPORT_SECONDS, pairFor(ctx, id));
+  const holdRef = holdReference(m, bi, SUPPORT_SECONDS, ctx, p, ref);
+  return { supported, holdRef, holds: supported && holdRef?.blocked > 0 ? clamp01(supported.blocked / (2 * holdRef.blocked)) : 0 };
 }
 
 /**
@@ -1618,6 +1795,13 @@ function baseline(m, bi, seconds, blocker = null) {
 
 const refMemo = new WeakMap();
 
+/** The standard pair for operator `id`: a role whose unit is `id` itself takes its stand-in (`roles.<role>.alt`). */
+function pairFor(ctx, id) {
+  const one = (role) => (ctx[role] !== id ? ctx[role] : ctx.roles?.[role]?.alt ?? null);
+  const n = (role) => Math.max(1, Math.min(COPIES_MAX, Math.floor(num(ctx.roles?.[role]?.copies) || 1)));
+  return { healer: one('healer'), dealer: one('dealer'), healerN: n('healer'), dealerN: n('dealer') };
+}
+
 /**
  * The context blocker's supported ladder in band `bi` over `seconds` with the context's pair (the reference of `holds`),
  * cached per data source: { id, blocked, absorbed, stood }.
@@ -1625,10 +1809,10 @@ const refMemo = new WeakMap();
 function holdReference(m, bi, seconds, ctx, p, ref) {
   const c = cacheOf(refMemo, m.ds || m.gd);
   const wid = ctx.blocker || prtsStandardBlocker(m.gd);
-  const k = `${bi}|${seconds}|${wid}|${ctx.healer}|${ctx.dealer}`;
+  const k = `${bi}|${seconds}|${wid}|${ctx.healer}x${ctx.roles?.healer?.copies ?? 1}|${ctx.dealer}x${ctx.roles?.dealer?.copies ?? 1}`;
   if (c.has(k)) return c.get(k);
   const wrec = wid ? m.gd.chess(wid) : null;
-  const pair = { healer: ctx.healer !== wid ? ctx.healer : null, dealer: ctx.dealer !== wid ? ctx.dealer : null };
+  const pair = pairFor(ctx, wid);
   const l = wrec ? supportedLadder(m, p, { kind: 'chess', chessId: wid, items: [] }, wrec, positionClass(wrec), ref.map, seconds, pair) : null;
   const v = l ? { id: wid, blocked: l.blocked, absorbed: l.absorbed, stood: l.stood } : null;
   if (c.size >= CACHE_MAX) c.clear();
@@ -1665,7 +1849,7 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
     ? { charId: diy.charId, ...(Number.isInteger(diy.skillIndex) ? { skillIndex: diy.skillIndex } : {}), ...(diy.uniEquipId ? { uniEquipId: diy.uniEquipId } : {}) }
     : null;
   const ctx = context || dataContext(gd);
-  const ctxKey = `${phase}:${ctx.healer}:${ctx.dealer}:${ctx.blocker}:${Object.entries(ctx.suppliers || {}).map(([k, v]) => `${k}=${v}`).join(',')}`;
+  const ctxKey = `${phase}:${ctx.healer}x${ctx.roles?.healer?.copies ?? 1}:${ctx.dealer}x${ctx.roles?.dealer?.copies ?? 1}:${ctx.blocker}:${Object.entries(ctx.suppliers || {}).map(([k, v]) => `${k}=${v}`).join(',')}`;
   const key = `${id}|${bi}|${pick ? `${pick.charId}:${pick.skillIndex ?? ''}:${pick.uniEquipId ?? ''}` : ''}|${ctxKey}`;
   if (c.has(key)) return c.get(key);
   const p = bandPressure(gd, bi);
@@ -1716,10 +1900,14 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   const base = baseline(m, bi, seconds, ctx.blocker);
   const support = base ? supportProbe(m, p, unit, rec, pos, ref.map, seconds, base.step, ctx.blocker) : null;
   // the real hold: on the block point with the standard pair behind it, on the same pressure ladder (phase 2)
-  const pair = { healer: ctx.healer !== id ? ctx.healer : null, dealer: ctx.dealer !== id ? ctx.dealer : null };
-  const supported = phase >= 2 ? supportedLadder(m, p, unit, rec, pos, ref.map, seconds, pair) : null;
-  // the same ladder of the context's standard blocker (the median healable defender) with the same pair: the unit of `holds`
-  const holdRef = phase >= 2 ? holdReference(m, bi, seconds, ctx, p, ref) : null;
+  // the operator that IS a standard unit is measured with its stand-in (the role's `alt`), never with a member missing
+  // (a missing dealer leaves the lane's enemies alive and inflates what is blocked: the v4 table's Ashlock)
+  const pair = pairFor(ctx, id);
+  // one common probe length for every operator and the reference (SUPPORT_SECONDS): blocked enemy-seconds compare only
+  // at the same length
+  const supported = phase >= 2 ? supportedLadder(m, p, unit, rec, pos, ref.map, SUPPORT_SECONDS, pair) : null;
+  // the same ladder of the context's standard blocker (the median plain healable defender) with the same pair: the unit of `holds`
+  const holdRef = phase >= 2 ? holdReference(m, bi, SUPPORT_SECONDS, ctx, p, ref) : null;
   const { hpFlow } = windowSpawns(gd, p, seconds);
   const counts = p.spawns.filter((s) => s.time < seconds);
   const meanHp = counts.reduce((n, s) => n + num(gd.enemy(s.key)?.stats?.maxHp) * num(p.mods.hpMul || 1) * s.count, 0)

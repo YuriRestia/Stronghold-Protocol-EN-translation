@@ -32,24 +32,37 @@ test('PRTS unit profile context: a unit with control, healing or summons is neve
   // a pass-1 table of band 0 (synthetic rows in the generator's columns): five back-line dealers, of which the median
   // by damage would be the one that heals and puts enemies to sleep; three healers, the median one deals damage too
   const row = (o) => COLS.map((c) => (c in o ? o[c] : null));
-  const base = { band: 0, elite: 0, position: 'behind', hps: 0, suppliesStatus: {}, suppliesElement: {}, bursts: 0, summons: 0, summonDps: 0, summonHps: 0, conditions: [], dependsOn: [], allyBuff: 0, targetPriority: null, traits: [] };
+  const base = {
+    band: 0, elite: 0, tier: 1, position: 'behind', basePosition: 'RANGED', attackKind: 'ranged', profession: 'SNIPER', blockCnt: 1,
+    hps: 0, suppliesStatus: {}, suppliesElement: {}, bursts: 0, summons: 0, summonDps: 0, summonHps: 0, conditions: [], dependsOn: [],
+    allyBuff: 0, targetPriority: null, traits: [],
+  };
+  const heal = { attackKind: 'heal', profession: 'MEDIC' };
   const rows = [
     row({ ...base, id: 'd1', vsPlain: 100 }),
     row({ ...base, id: 'd2', vsPlain: 200 }),
     row({ ...base, id: 'dx', vsPlain: 300, hps: 40, suppliesStatus: { sleep: 12 } }),
     row({ ...base, id: 'd4', vsPlain: 400 }),
     row({ ...base, id: 'ds', vsPlain: 350, summons: 1, summonDps: 50 }),
-    row({ ...base, id: 'h1', position: 'behind', vsPlain: 0, hps: 50 }),
-    row({ ...base, id: 'hx', position: 'behind', vsPlain: 80, hps: 60 }),
-    row({ ...base, id: 'h2', position: 'behind', vsPlain: 0, hps: 70 }),
-    row({ ...base, id: 'h3', position: 'behind', vsPlain: 0, hps: 90 }),
+    // a defender body behind the wall (blocks 3, area damage): never a reference dealer, however close its damage
+    row({ ...base, id: 'dt', vsPlain: 300, profession: 'TANK', blockCnt: 3, basePosition: 'MELEE', attackKind: 'melee', traits: ['areaDamage', 'rangedWhenNotBlocking'] }),
+    row({ ...base, id: 'da', vsPlain: 300, traits: ['areaDamage'] }),
+    row({ ...base, ...heal, id: 'h1', vsPlain: 0, hps: 50 }),
+    row({ ...base, ...heal, id: 'hx', vsPlain: 80, hps: 60 }),
+    row({ ...base, ...heal, id: 'h2', vsPlain: 0, hps: 70 }),
+    row({ ...base, ...heal, id: 'h3', vsPlain: 0, hps: 90 }),
   ];
   const ctx = prtsProfileContext({ cols: [...COLS], rows }, 0);
-  assert.ok(!['dx', 'ds', 'hx'].includes(ctx.dealer), `dealer ${ctx.dealer} is plain`);
-  assert.equal(ctx.dealer, 'd2', 'the median of the plain dealers d1, d2, d4');
-  assert.equal(ctx.healer, 'h2', 'the median of the plain healers h1, h2, h3');
-  // candidates: the five dealers and the healer that also deals damage behind a blocker
-  assert.deepEqual([ctx.roles.dealer.plain, ctx.roles.dealer.candidates, ctx.roles.dealer.fallback], [3, 6, false]);
+  assert.ok(!['dx', 'ds', 'dt', 'da', 'hx'].includes(ctx.dealer), `dealer ${ctx.dealer} is plain`);
+  // typical = the median of the fielded candidates (d1, d2, dx, d4, ds: dt and da are no candidates) = 300; the plain
+  // ones closest to it are d2 and d4 (100 off), then id
+  assert.equal(ctx.roles.dealer.typical, 300);
+  assert.equal(ctx.dealer, 'd2');
+  // healers: typical 60 (40, 50, 60, 70, 90); the plain ones closest are h1 and h2 (10 off); the tie goes to the unit
+  // preferred across bands (the median of the always-plain h1, h2, h3: h2)
+  assert.equal(ctx.healer, 'h2');
+  assert.equal(ctx.roles.healer.stable, true);
+  assert.deepEqual([ctx.roles.dealer.plain, ctx.roles.dealer.candidates, ctx.roles.dealer.fallback], [3, 5, false]);
   // fewer than 3 plain candidates: the plainest, flagged
   const few = prtsProfileContext({ cols: [...COLS], rows: rows.filter((r) => !['d1', 'd4'].includes(r[0])) }, 0);
   assert.equal(few.roles.dealer.fallback, true);

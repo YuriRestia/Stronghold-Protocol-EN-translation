@@ -683,7 +683,8 @@ jobs:
     needs: [unit-profiles-pass2]
     if: inputs.job == 'unit-profiles'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # the merge takes seconds; the stability check measures 4 bands × 15 operators with the second pair
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -706,6 +707,14 @@ jobs:
           gzip -k -9 unit-profiles/prts-unit-profiles.json
           echo "gzip bytes: $(wc -c < unit-profiles/prts-unit-profiles.json.gz)" | tee -a unit-profiles/summary.txt
           cat unit-profiles/summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install for the stability check (npm ci)
+        run: npm ci --no-audit --no-fund
+
+      - name: Stability check (top 15 holders per band under the second plain pair)
+        run: |
+          set -euo pipefail
+          node tools/prts-unit-profiles.mjs --stability unit-profiles/prts-unit-profiles.json --out unit-profiles/stability.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload table
         uses: actions/upload-artifact@v7

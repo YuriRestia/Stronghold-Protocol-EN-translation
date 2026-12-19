@@ -69,6 +69,8 @@ function args(argv) {
       o.pass = Number(v());
       if (o.pass !== 1 && o.pass !== 2) fail('bad --pass (1 or 2)');
     } else if (a === '--context') o.context = v();
+    else if (a === '--stability') o.stability = v();
+    else if (a === '--top') o.top = Number(v());
     else if (a === '--out') o.out = v();
     else if (a === '--summary') o.summary = v();
     else if (a === '--merge') {
@@ -79,7 +81,7 @@ function args(argv) {
     else fail(`unknown option ${a}`);
   }
   if (!o.out) fail('--out is required');
-  if (!o.merge && o.pass === 2 && !o.context) fail('--pass 2 needs --context <the merged pass-1 table>');
+  if (!o.merge && !o.stability && o.pass === 2 && !o.context) fail('--pass 2 needs --context <the merged pass-1 table>');
   return o;
 }
 
@@ -107,9 +109,9 @@ function writeCapped(file, obj, maxBytes) {
 /** The table's columns (one row per item). */
 export const COLS = Object.freeze([
   'id', 'band', 'elite', 'round', 'window', 'tier', 'price', 'profession', 'subProfessionId', 'blockCnt',
-  'traits', 'dependsOn', 'targetPriority', 'summons', 'allyBuff',
+  'traits', 'dependsOn', 'targetPriority', 'summons', 'allyBuff', 'attackKind', 'basePosition',
   'soloHeld', 'soloStep', 'soloHp', 'soloRungs',
-  'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked',
+  'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked', 'holdHealedByOthers', 'holdHealedSelf',
   'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps',
   'dps', 'dpsInSkill', 'dpsOutSkill', 'airDps', 'summonDps', 'split',
   'vsPlain', 'vsHighDef', 'vsHighRes', 'hpScaled', 'hpRealPerSec',
@@ -132,6 +134,7 @@ function rowOf(p, band, elite, P) {
     p.id, band, elite ? 1 : 0, p.round, p.window, p.tier, p.price, p.mech.profession, p.mech.subProfessionId, p.mech.blockCnt,
     traits, [...p.mech.dependsOn].sort(), p.mech.targetPriority ?? null,
     p.mech.summonIds.length + num0(p.seen.summons), round2(p.supplies.allyBuffSeconds + p.supplies.shield),
+    p.mech.attackKind ?? null, p.mech.position ?? null,
     p.solo?.held ?? 0, p.solo?.heldStep ?? 0, round2(p.solo?.hpAtHeld ?? 0),
     (p.solo?.rungs || []).map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.hpEnd)]),
     // the supported hold (pass 2; null in pass 1): rungs fully held, their top step, HP there; per rung [step, fellAt,
@@ -140,6 +143,7 @@ function rowOf(p, band, elite, P) {
     p.supported ? p.supported.rungs.map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.blockSeconds), Math.round(r.absorbed), r.pairHits, r.pairFell]) : null,
     p.supported ? round2(p.supported.blocked) : null, p.supported ? Math.round(p.supported.absorbed) : null,
     p.holdRef ? round2(p.holdRef.blocked) : null,
+    p.supported ? Math.round(p.supported.healedByOthers) : null, p.supported ? Math.round(p.supported.healedSelf) : null,
     p.position?.best ?? null, p.position?.shelter ? 1 : 0, round2(p.position?.ratio ?? null),
     round2(p.position?.front?.dps ?? null), round2(p.position?.behind?.dps ?? null),
     round2(p.dps), round2(p.dpsInSkill), round2(p.dpsOutSkill), round2(p.airDps), round2(p.summonDps),
@@ -249,8 +253,56 @@ function merge(o) {
   console.log(JSON.stringify(summary));
 }
 
+/** Rank change (places) over which the stability check flags an operator. */
+const STABILITY_MAX_SHIFT = 3;
+
+/**
+ * The stability check of a final table (`--stability <table> --out <report> [--top 15] [--bands …]`): per band, the top
+ * holders by `holds` (normal form) measured again with the SECOND plain pair (each role's `alt` of the table context:
+ * the next plain unit of the role) by botPrtsUnitProfile.js prtsSupportedHold; their ranks under both pairs and a flag
+ * where a rank moved more than STABILITY_MAX_SHIFT places. Writes { bands: { band: { pairA, pairB, rows, flagged } } }.
+ */
+async function stability(o) {
+  const { makeMatch } = await import(pathToFileURL(path.join(ROOT, 'test/match/harness.js')).href);
+  const P = await import(pathToFileURL(path.join(ROOT, 'server/match/botPrtsUnitProfile.js')).href);
+  let t;
+  try {
+    t = JSON.parse(fs.readFileSync(o.stability, 'utf8'));
+  } catch (e) {
+    return fail(`cannot read ${o.stability}: ${e.message}`);
+  }
+  if (t.version !== P.PRTS_UNIT_PROFILE_VERSION || t.pass !== 2 || !t.context) fail(`${o.stability} is not a final table of this version`);
+  const h = makeMatch({ mode: 'solo', seed: 7 });
+  h.start();
+  h.toPrep(2);
+  const ix = Object.fromEntries(t.cols.map((c, i) => [c, i]));
+  const top = Number.isInteger(o.top) && o.top > 0 ? o.top : 15;
+  const out = { hash: t.hash, version: t.version, top, maxShift: STABILITY_MAX_SHIFT, bands: {} };
+  for (const band of (o.bands ?? Object.keys(t.context).map(Number)).sort((a, b) => a - b)) {
+    const a = t.context[band];
+    if (!a?.roles?.healer?.alt || !a?.roles?.dealer?.alt) continue;
+    const b = { ...a, healer: a.roles.healer.alt, dealer: a.roles.dealer.alt, roles: { ...a.roles, healer: { ...a.roles.healer, alt: a.healer }, dealer: { ...a.roles.dealer, alt: a.dealer } } };
+    const rows = t.rows.filter((r) => r[ix.band] === band && r[ix.elite] === 0)
+      .map((r) => ({ id: r[ix.id], a: r[ix.jobs]?.holds ?? 0 }))
+      .sort((x, y) => y.a - x.a || (x.id < y.id ? -1 : 1)).slice(0, top);
+    for (const r of rows) r.b = round2(P.prtsSupportedHold(h.m, r.id, { round: P.PRTS_PROFILE_BANDS[band][1], context: b })?.holds ?? 0);
+    const rankB = [...rows].sort((x, y) => y.b - x.b || (x.id < y.id ? -1 : 1)).map((r) => r.id);
+    rows.forEach((r, i) => {
+      r.rankA = i + 1;
+      r.rankB = rankB.indexOf(r.id) + 1;
+      r.flag = Math.abs(r.rankA - r.rankB) > STABILITY_MAX_SHIFT;
+    });
+    out.bands[band] = { pairA: { healer: a.healer, dealer: a.dealer }, pairB: { healer: b.healer, dealer: b.dealer }, rows, flagged: rows.filter((r) => r.flag).map((r) => r.id) };
+  }
+  h.m.dispose();
+  writeCapped(o.out, out, 1_000_000);
+  const flagged = Object.values(out.bands).reduce((n, x) => n + x.flagged.length, 0);
+  console.log(`stability: ${flagged} of the top ${top} per band moved more than ${STABILITY_MAX_SHIFT} places under the second plain pair`);
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const o = args(process.argv.slice(2));
   if (o.merge) merge(o);
+  else if (o.stability) await stability(o);
   else await measure(o);
 }
