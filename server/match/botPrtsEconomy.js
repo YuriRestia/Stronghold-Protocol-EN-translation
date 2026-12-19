@@ -111,6 +111,16 @@ import { prtsEquip } from './botPrtsHumanItems.js';
 import { prtsProbeBuyPick } from './botPrtsProbe.js';
 import { prtsTraceOf, pushPrtsTrace, traceNum, tracePiece } from './botPrtsTrace.js';
 import {
+  ANSWERED_AT,
+  PRTS_JOB_NEED,
+  prtsDiyKey,
+  prtsProfileBand,
+  prtsUnitRow,
+  prtsUnitTable,
+  prtsWaveTraits,
+} from './botPrtsUnitProfile.js';
+import { prtsWaveRoutes } from './botPrtsWave.js';
+import {
   engineBuyValue,
   engineLineupPoints,
   engineTarget,
@@ -396,7 +406,218 @@ export function buildContext(m, ps, cachedModel = null) {
     mateClaims,
     roles: { blockers, antiAir, healers, sustain, total: ps.allChess().length },
     hasTeamMedic: typeof m.teamMedicGranted === 'function' && m.teamMedicGranted(),
+    // playbook UV4, UV16-UV18: what her fielded board supplies per job against the coming wave, from the shipped profile
+    // table only; null without a table (every need term then plays as before the table existed)
+    needs: prtsBoardNeedGrades(m, ps, gd),
   };
+}
+
+// ---- board needs from the measured profile table (playbook rows UV4, UV16, UV17, UV18) ----
+//
+// The table (data/prts-unit-profiles.json, read through botPrtsUnitProfile.js prtsUnitRow) gives every operator job
+// scores 0..1 per round band and the wave-trait answers it measured; nothing here measures anything in a match. Needs
+// are coarse grades, never fine ranks: a job is short, enough or more than enough, and a candidate's value gains from a
+// job only by the part of a short need it fills (NEED_JOB_WORTH per job unit). Heals are graded and reported, but their
+// value stays with the existing healer and co-op sustain terms (prtsBuyScore's healer line, prtsNeedTerms), so a healer
+// is not counted twice.
+
+/** Bot tuning: two need totals or job scores closer than this are equal (coarse grades, not fine ranks). */
+export const NEED_EQUAL = 0.1;
+/**
+ * Bot tuning: buy-score points per job unit of a short need a candidate fills. 16 is the worth of the class terms the
+ * table terms replace when a table is loaded: prtsBuyScore's +16 for a blocker while she fields fewer than two and +16
+ * for anti-air against a flying wave; one full job unit filled is worth one of those.
+ */
+export const NEED_JOB_WORTH = 16;
+/**
+ * Bot tuning: buy-score points for answering an unanswered wave trait in full (its whole gap to ANSWERED_AT); the same
+ * anchor as NEED_JOB_WORTH (the anti-air term this replaces for a flying wave).
+ */
+export const TRAIT_ANSWER_WORTH = 16;
+/** Jobs whose short need is a value term of a buy (heals: see the header above; control and support have no need). */
+const NEED_VALUE_JOBS = Object.freeze(['holds', 'deals', 'reaches']);
+/** Jobs whose short need the lineup keeps filled (deals and reaches are already in unitStandAloneScore: DPS, range). */
+const NEED_LINEUP_JOBS = Object.freeze(['holds']);
+/** Wave traits whose missing answer is a need (UV16; keys of botPrtsUnitProfile.js prtsWaveTraits). */
+const NEED_TRAITS = Object.freeze(['stealth', 'fly', 'unblockable']);
+/**
+ * The first round band (rounds 1-3, botPrtsUnitProfile.js PRTS_PROFILE_BANDS[0]): its holding numbers moved under a
+ * second reference pair (version 6 build), so there holding is only "has a blocker / has none" (bot tuning).
+ */
+const HOLD_BINARY_BAND = 0;
+/** Ground lanes assumed without a wave preview (botPrtsUnitProfile.js prtsBoardNeeds: the stages' two gates). */
+const DEFAULT_GROUND_LANES = 2;
+
+const needRowMemo = new WeakMap();
+
+/**
+ * The table row of an operator for a round, memoised per table (at most every id or custom key × 4 bands); `diy`: the
+ * custom pick in that slot (its own row: prtsDiyKey), else none. A custom pick the table lacks has no row (unmeasured).
+ */
+function needRowOf(gd, id, round, diy = null) {
+  const t = prtsUnitTable(gd);
+  if (!t || typeof id !== 'string') return null;
+  let memo = needRowMemo.get(t);
+  if (!memo) {
+    memo = new Map();
+    needRowMemo.set(t, memo);
+  }
+  const key = `${diy ? prtsDiyKey(gd, id, diy) : id}|${gd.chess(id)?.isGolden ? 1 : 0}|${prtsProfileBand(round)}`;
+  if (!memo.has(key)) memo.set(key, prtsUnitRow(gd, id, { round, diy }));
+  return memo.get(key);
+}
+
+/** The custom pick a seat fields in slot `id` (PlayerState diyPickOf), or null. */
+function diyOf(ps, id) {
+  return typeof ps?.diyPickOf === 'function' ? ps.diyPickOf(id) : null;
+}
+
+/**
+ * What one operator brings to the needs, from its table row, or null without a row (unmeasured: it counts for nothing,
+ * never as zero strength in a comparison). A unit can hold only when its data puts it on the road (melee position) with
+ * a block count; a shelter-flagged one (row `shelter`: damage behind a blocker >= 1.5 x in front, measured) never counts
+ * toward holding, whatever its hold score (UV18).
+ */
+function needUnitOf(gd, id, round, diy = null) {
+  const row = needRowOf(gd, id, round, diy);
+  if (!row) return null;
+  const rec = gd.chess(id);
+  const shelter = !!row.shelter;
+  const canHold = !shelter && !!rec && basePositionClass(rec) === 'melee' && (rec.stats?.blockCnt ?? 1) > 0;
+  const jobs = row.jobs || {};
+  const binary = prtsProfileBand(round) === HOLD_BINARY_BAND;
+  return {
+    shelter,
+    canHold,
+    holds: !canHold ? 0 : binary ? 1 : Number(jobs.holds) || 0,
+    deals: Number(jobs.deals) || 0,
+    reaches: Number(jobs.reaches) || 0,
+    heals: Number(jobs.heals) || 0,
+    answers: row.answers || {},
+  };
+}
+
+/** One grade: 'short' | 'enough' | 'more' (more than enough), equal within NEED_EQUAL. */
+export function prtsNeedGrade(supply, need) {
+  if (supply < need - NEED_EQUAL) return 'short';
+  if (supply > need + NEED_EQUAL) return 'more';
+  return 'enough';
+}
+
+/** The jobs and answers a set of a seat's pieces supplies (unmeasured pieces counted apart, never as zero strength). */
+function needSupplyOf(gd, ps, pieces, round) {
+  const s = { holds: 0, deals: 0, reaches: 0, heals: 0, answered: {}, unmeasured: 0 };
+  for (const k of NEED_TRAITS) s.answered[k] = 0;
+  for (const p of pieces) {
+    if (!p || p.kind !== 'chess' || typeof p.id !== 'string') continue;
+    const u = needUnitOf(gd, p.id, round, diyOf(ps, p.id));
+    if (!u) {
+      s.unmeasured++;
+      continue;
+    }
+    for (const k of ['holds', 'deals', 'reaches', 'heals']) s[k] += u[k];
+    for (const k of NEED_TRAITS) s.answered[k] += Number(u.answers[k]) || 0;
+  }
+  // the first band's holding is binary: having one blocker is the whole need (HOLD_BINARY_BAND)
+  if (prtsProfileBand(round) === HOLD_BINARY_BAND) s.holds = Math.min(1, s.holds);
+  return s;
+}
+
+/**
+ * Step 1 of the profile wiring: her fielded board's needs for the coming round, graded. null without a loaded table.
+ * { round, band, lanes, need, supply, grade, deficit, traits }:
+ *   need     per job: botPrtsUnitProfile.js PRTS_JOB_NEED x the wave's ground lanes (DEFAULT_GROUND_LANES without a
+ *            preview); reaches + 1 when the wave flies; holding in the first band is 1 (has a blocker);
+ *   grade    per job: prtsNeedGrade(supply, need); holding has a ceiling (UV17): past its need it is 'more' and a
+ *            candidate's holding fills nothing;
+ *   deficit  per job: need - supply while short, else 0;
+ *   traits   per special trait the coming wave has (NEED_TRAITS, UV16): { enemies, answered, grade, deficit } against
+ *            botPrtsUnitProfile.js ANSWERED_AT.
+ */
+export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
+  if (!prtsUnitTable(gd)) return null;
+  const round = Number.isInteger(m?.round) && m.round > 0 ? m.round : 1;
+  const band = prtsProfileBand(round);
+  const routes = m?.wave ? prtsWaveRoutes(m) : [];
+  const ground = routes.filter((l) => !l.fly).length;
+  const lanes = ground > 0 ? ground : DEFAULT_GROUND_LANES;
+  const present = m?.wave ? prtsWaveTraits(m, round) : {};
+  const need = {
+    holds: band === HOLD_BINARY_BAND ? 1 : PRTS_JOB_NEED.holds * lanes,
+    deals: PRTS_JOB_NEED.deals * lanes,
+    reaches: PRTS_JOB_NEED.reaches * lanes + (present.fly > 0 ? 1 : 0),
+    heals: PRTS_JOB_NEED.heals * lanes,
+  };
+  const board = [...(ps.board?.values?.() || [])];
+  const supply = needSupplyOf(gd, ps, board, round);
+  const grade = {};
+  const deficit = {};
+  for (const k of Object.keys(need)) {
+    grade[k] = prtsNeedGrade(supply[k], need[k]);
+    deficit[k] = grade[k] === 'short' ? need[k] - supply[k] : 0;
+  }
+  const traits = {};
+  for (const k of NEED_TRAITS) {
+    if (!(present[k] > 0)) continue;
+    const answered = supply.answered[k];
+    const g = prtsNeedGrade(answered, ANSWERED_AT);
+    traits[k] = { enemies: present[k], answered, grade: g, deficit: g === 'short' ? ANSWERED_AT - answered : 0 };
+  }
+  return { round, band, lanes, need, supply, grade, deficit, traits };
+}
+
+/**
+ * Step 2: what operator `id` gains for the needs of her board (ctx.needs), in buy-score points: per short job of
+ * NEED_VALUE_JOBS, NEED_JOB_WORTH x the part of the deficit its job score fills (a score under NEED_EQUAL fills
+ * nothing); per unanswered wave trait, TRAIT_ANSWER_WORTH x the share of the gap to ANSWERED_AT its answer fills. Zero
+ * for every need that is enough, without a table, without a row (unmeasured), and for a copy of an operator she owns (it
+ * goes to a merge or the bench, not to a new place on the board). `fills`: the needs it fills, for the trace and the
+ * buy probe's shortlist; `role`: it fills holding or a wave trait (the needs the class blocker / anti-air terms stood for).
+ * @returns {{ points: number, fills: string[], role: boolean }}
+ */
+export function prtsNeedGain(m, ps, ctx, id) {
+  const none = { points: 0, fills: [], role: false };
+  const nd = ctx?.needs;
+  if (!nd) return none;
+  const gd = ctx.gd;
+  if (ctx.owned?.bases?.has(gd.baseIdOf(id))) return none;
+  const u = needUnitOf(gd, id, nd.round, diyOf(ps, id));
+  if (!u) return none;
+  let points = 0;
+  const fills = [];
+  for (const k of NEED_VALUE_JOBS) {
+    const d = nd.deficit[k];
+    const c = u[k];
+    if (!(d > 0) || c < NEED_EQUAL) continue;
+    points += NEED_JOB_WORTH * Math.min(c, d);
+    fills.push(k);
+  }
+  for (const [k, t] of Object.entries(nd.traits)) {
+    const c = Number(u.answers[k]) || 0;
+    if (!(t.deficit > 0) || c < NEED_EQUAL) continue;
+    points += TRAIT_ANSWER_WORTH * Math.min(c, t.deficit) / ANSWERED_AT;
+    fills.push(k);
+  }
+  return { points, fills, role: fills.some((k) => k === 'holds' || NEED_TRAITS.includes(k)) };
+}
+
+/**
+ * The lineup's share of the needs (only while a need of her fielded board is short): for holding, NEED_JOB_WORTH x the
+ * set's holding up to its need (the ceiling, UV17); for each unanswered wave trait, TRAIT_ANSWER_WORTH x the set's answer
+ * up to ANSWERED_AT over ANSWERED_AT. So a unit bought for a short need is not left on the bench while that need is
+ * short; with every need enough this adds nothing. 0 without a table.
+ */
+function needLineupPoints(ps, ctx, set) {
+  const nd = ctx.needs;
+  if (!nd) return 0;
+  const shortJobs = NEED_LINEUP_JOBS.filter((k) => nd.grade[k] === 'short');
+  const shortTraits = Object.keys(nd.traits).filter((k) => nd.traits[k].grade === 'short');
+  if (!shortJobs.length && !shortTraits.length) return 0;
+  const s = needSupplyOf(ctx.gd, ps, set, nd.round);
+  let v = 0;
+  for (const k of shortJobs) v += NEED_JOB_WORTH * Math.min(s[k], nd.need[k]);
+  for (const k of shortTraits) v += TRAIT_ANSWER_WORTH * Math.min(s.answered[k], ANSWERED_AT) / ANSWERED_AT;
+  return v;
 }
 
 function unitStandAloneScore(m, ps, piece, ctx) {
@@ -630,6 +851,9 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     v += Math.min(healers, 1) * 4;
     v -= Math.max(0, healers - 1) * 10;
   }
+
+  // the board's short needs (profile table): a unit bought for one is not left on the bench while it is short
+  v += needLineupPoints(ps, ctx, set);
 
   return v;
 }
@@ -1284,8 +1508,14 @@ export function prtsBuyScore(m, ps, id, ctx) {
     s -= 12;
   }
 
-  if (isBlockerRec(rec) && ctx.roles.blockers < 2) s += 16;
-  if (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2) s += 16;
+  if (ctx.needs) {
+    // UV4 / UV16-UV18 with the profile table loaded: the board's measured needs replace the class blocker and anti-air
+    // terms below (a shelter-flagged unit fills no holding need; holding past its need adds nothing)
+    s += prtsNeedGain(m, ps, ctx, id).points;
+  } else {
+    if (isBlockerRec(rec) && ctx.roles.blockers < 2) s += 16;
+    if (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2) s += 16;
+  }
   if (isHealerRec(rec) && !ctx.hasTeamMedic) {
     s += ctx.roles.healers === 0 && m.round >= 4 ? 20 : ctx.roles.healers >= 2 ? -14 : ctx.roles.healers === 1 && m.round >= 9 ? 6 : 0;
   }
@@ -2118,8 +2348,12 @@ function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardF
   const deployedSustain = cur.set.filter((p) => isTeamSustainRec(gd.chess(p.id))).length;
   const wantSustain = sustainNeedOf(m, ps).wantCount;
   if (boardFull && !forceBuy) {
-    const needRole = (isBlockerRec(rec) && ctx.roles.blockers < 2)
-      || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2)
+    // a role need lets a card past the full-board gate: with the profile table, a short holding need or an unanswered
+    // wave trait it fills (prtsNeedGain `role`); without it, the class blocker and anti-air counts as before
+    const classRole = ctx.needs
+      ? prtsNeedGain(m, ps, ctx, slot.id).role
+      : (isBlockerRec(rec) && ctx.roles.blockers < 2) || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2);
+    const needRole = classRole
       || (isTeamSustainRec(rec) && !ctx.hasTeamMedic && deployedSustain < wantSustain);
     if (ownedCopies === 0) {
       // the lineup gain depends only on the lineup `cur` (rebuilt whenever what she owns changes), so it is kept on it:
@@ -2175,7 +2409,9 @@ const FIRST_HEALER_POINTS = 20;
  * Row 6o: the need terms of the spending plan, as a function of an operator id: the buy-score points a card earns for
  * filling a need of her field that prtsBuyScore does not already count. Today the co-op sustain need (the healer buyer's
  * `buyNeededCoopHealer` rule: a sustain unit of an operator she does not own while she owns fewer distinct ones than
- * sustainNeedOf wants); blockers and anti-air are need terms of prtsBuyScore itself (+16 each). 0 for any other card.
+ * sustainNeedOf wants); blockers and anti-air are need terms of prtsBuyScore itself (+16 each), and with the profile
+ * table loaded the board's measured needs are (prtsNeedGain: holding, damage, reach and the coming wave's unanswered
+ * traits, from ctx.needs), so the plan counts them through evalShopChess. 0 for any other card.
  */
 export function prtsNeedTerms(m, ps, ctx) {
   const gd = ctx.gd;
@@ -2392,6 +2628,8 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
         base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id,
         kind: slot.kind,
         ...(line ? { reads: line.reads, carrier: line.carrier, readBase: gd.baseIdOf(line.reads) } : {}),
+        // the board needs this card fills (prtsNeedGain; already inside `v`): the buy probe's shortlist reads them
+        ...(slot.kind === 'chess' && ctx.needs ? { fills: prtsNeedGain(m, ps, ctx, slot.id).fills } : {}),
       }
       : null;
     cache.set(key, out);

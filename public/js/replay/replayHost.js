@@ -2,7 +2,7 @@
 // deterministic BattleSpec rewind player (drives FieldView + RewindTape + BattleMetrics).
 
 import { genUrl } from '../gen.js';
-import { BOT_DATA_FILES } from '../battle/botHost.js';
+import { fetchBotDataFiles } from '../battle/botHost.js';
 import { loadBrowserSim } from '../battle/simLoader.js';
 import { rosterOf } from '../battle/runner.js';
 import { trackCombat } from '../battle/metrics.js';
@@ -110,13 +110,9 @@ export function createReplayWorkerClient({ createWorker = () => new Worker(WORKE
 
       await readyPromise;
 
-      const files = {};
       const healthP = globalThis.fetch(genUrl('/healthz')).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      await Promise.all(BOT_DATA_FILES.map(async (name) => {
-        const res = await globalThis.fetch(genUrl(`/data/${name}.json`), { cache: 'no-cache' });
-        if (!res.ok) throw new Error(`Failed loading /data/${name}.json (${res.status})`);
-        files[name] = await res.arrayBuffer();
-      }));
+      // the optional files (BOT_OPTIONAL_DATA_FILES: the PRTS profile table) are left out when missing
+      const files = await fetchBotDataFiles(genUrl, { cache: 'no-cache' });
       const health = await healthP;
       const appVersion = health?.version || null;
       const transfer = Object.values(files);

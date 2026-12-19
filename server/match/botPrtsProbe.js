@@ -398,8 +398,16 @@ export function prtsProbeBuyPick(m, ps, plan) {
   const unit = (o) => o.kind === 'chess' && !!slotOf(o) && !slotOf(o).sold && o.price <= ps.funds;
   const best = plan.options.find((o) => o.idx === plan.buys[0]);
   if (!best || !unit(best) || ps.completesChessMerge(slotOf(best).id)) return null;
+  // the profile table shortlists (UV4, UV16): among the rivals within the margin, one that fills a board need the
+  // static pick leaves open (the plan's `fills`, botPrtsEconomy.js prtsNeedGain) is tested first; the order of the rest
+  // stays the plan's. The simulation still judges: the table never picks without a strictly better probe.
+  const bestFills = new Set(best.fills || []);
+  const opensNeed = (o) => (o.fills || []).some((k) => !bestFills.has(k));
   const rivals = plan.options
     .filter((o) => o !== best && unit(o) && best.v - o.v <= PROBE_MARGIN && !ps.completesChessMerge(slotOf(o).id))
+    .map((o, i) => ({ o, i, first: opensNeed(o) ? 0 : 1 }))
+    .sort((a, b) => a.first - b.first || a.i - b.i)
+    .map((x) => x.o)
     .slice(0, width - 1);
   if (!rivals.length) return null;
   if (prtsProbeAllowance(m) - usedOf(m, ps) < 2) return null;
@@ -429,7 +437,9 @@ export function prtsProbeBuyPick(m, ps, plan) {
   }
   if (tested.length < 2) return null;
   const none = prtsProbeWave(m, ps, {});
-  const parts = tested.map(([o, p]) => `${nameOf(gd, slotOf(o).id)} ${probeText(p)}`);
+  // a card that fills a board need says which (the table explains, the probe decides)
+  const needText = (o) => (o.fills?.length ? ` [${o.fills.join('+')}]` : '');
+  const parts = tested.map(([o, p]) => `${nameOf(gd, slotOf(o).id)}${needText(o)} ${probeText(p)}`);
   let line = `probe: ${parts.join(' vs ')}; no buy ${probeText(none)} -> ${nameOf(gd, slotOf(pick).id)}`;
   if (line.length > LINE_MAX) line = `${line.slice(0, LINE_MAX - 1)}…`;
   if (pick !== best) l.changed.set(ps.seat, (l.changed.get(ps.seat) || 0) + 1);

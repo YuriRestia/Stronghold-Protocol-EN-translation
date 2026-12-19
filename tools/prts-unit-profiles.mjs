@@ -14,6 +14,10 @@
 //   options: --bands 0,1,2,3   --forms normal,elite   --ids chess_a,chess_b (a smoke subset)
 //            --max-seconds 2400 (wall-clock cap of one run)   --max-bytes 16000000 (output size cap)
 //
+// PRTS's own custom (自选) picks are items too (diyPickItems: every distinct pick of botPrtsMacro.js PRTS_DIY_BY_SEAT,
+// with every skill the operator has in that slot, her module kept), measured with that pick in the slot; their rows are
+// keyed by botPrtsUnitProfile.js prtsDiyKey (`diy:<slot>:<charId>:<skillIndex>:<uniEquipId or ->`) and the pick list is
+// part of the input hash. An --ids subset leaves them out.
 // Items are (operator, form, band) in a fixed order (sorted ids, normal before elite, bands ascending); shard i/n takes
 // the items whose index ≡ i (mod n). One process measures one shard, item after item (one worker). Over a cap the run
 // stops, deletes its partial output and exits 2; the merge refuses a missing, duplicate or foreign shard (exit 2).
@@ -25,6 +29,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkDiyPick } from '../shared/diy.js';
+import { PRTS_DIY_BY_SEAT } from '../server/match/botPrtsMacro.js';
+import { prtsDiyKey } from '../server/match/botPrtsUnitProfile.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -38,8 +45,44 @@ const MAX_SECONDS = 2400;
 const MAX_BYTES = 16_000_000;
 const FORMAT = 1;
 
-/** The inputs' hash: sha256 over each HASH_FILES file (path + bytes) and the profile module version; 16 hex digits. */
-export function unitTableHash(root, version) {
+/** Skill indices tried per custom pick (data skill slots are 0-2; a wider range costs nothing: checkDiyPick refuses). */
+const DIY_SKILL_TRIES = 10;
+
+/**
+ * PRTS's own custom (自选) picks as table items, every skill the operator has in that slot: one item per distinct
+ * (slot, operator, module) of botPrtsMacro.js PRTS_DIY_BY_SEAT (imported, not copied), and per skill index the pick
+ * check accepts (shared/diy.js checkDiyPick: a prototype keeps its locked skill only), the module PRTS uses kept
+ * (null where she uses none). Sorted by key. [{ key, slot, pick: { charId, skillIndex, uniEquipId } }]; the key is
+ * botPrtsUnitProfile.js prtsDiyKey (slot chess id + charId + skillIndex + uniEquipId).
+ * @param {object} data the parsed data files (chess, backups)
+ */
+export function diyPickItems(data, { bySeat = PRTS_DIY_BY_SEAT } = {}) {
+  const seen = new Map();
+  for (const seat of bySeat) {
+    for (const [slot, p] of Object.entries(seat)) {
+      for (let skillIndex = 0; skillIndex < DIY_SKILL_TRIES; skillIndex++) {
+        const ok = checkDiyPick(slot, { charId: p.charId, skillIndex, uniEquipId: p.uniEquipId ?? null }, data);
+        if (!ok.ok || ok.pick.skillIndex !== skillIndex) continue;
+        const pick = { charId: ok.pick.charId, skillIndex, uniEquipId: ok.pick.uniEquipId ?? null };
+        const key = prtsDiyKey(null, slot, pick);
+        if (!seen.has(key)) seen.set(key, { key, slot, pick });
+      }
+    }
+  }
+  return [...seen.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/** The data files diyPickItems reads, from disk. */
+function diyDataOf(root) {
+  const read = (n) => JSON.parse(fs.readFileSync(path.join(root, `data/${n}.json`), 'utf8'));
+  return { chess: read('chess'), backups: read('backups') };
+}
+
+/**
+ * The inputs' hash: sha256 over each HASH_FILES file (path + bytes), the profile module version and her custom pick
+ * items (diyPickItems: a changed pick list makes a table stale); 16 hex digits.
+ */
+export function unitTableHash(root, version, picks = diyPickItems(diyDataOf(root))) {
   const h = createHash('sha256');
   h.update(`v${version}\n`);
   for (const f of HASH_FILES) {
@@ -47,6 +90,7 @@ export function unitTableHash(root, version) {
     h.update(`${f}\n`);
     h.update(fs.existsSync(p) ? fs.readFileSync(p) : Buffer.from('missing'));
   }
+  h.update(`diy\n${picks.map((x) => x.key).join('\n')}\n`);
   return h.digest('hex').slice(0, 16);
 }
 
@@ -181,7 +225,17 @@ async function measure(o) {
     for (const form of ['normal', 'elite']) {
       if (!o.forms.includes(form)) continue;
       if (form === 'elite' && !gd.goldenIdOf?.(id)) continue;
-      for (const band of bands) items.push([id, form === 'elite', band]);
+      for (const band of bands) items.push([id, form === 'elite', band, null]);
+    }
+  }
+  // her own custom picks, every skill (diyPickItems), after the pool, in key order; left out of an --ids smoke subset
+  if (!o.ids) {
+    for (const d of diyPickItems(gd.raw)) {
+      for (const form of ['normal', 'elite']) {
+        if (!o.forms.includes(form)) continue;
+        if (form === 'elite' && !gd.goldenIdOf?.(d.slot)) continue;
+        for (const band of bands) items.push([d.slot, form === 'elite', band, d]);
+      }
     }
   }
   const [si, sn] = o.shard;
@@ -200,13 +254,19 @@ async function measure(o) {
   }
   const rows = [];
   const p0 = P.prtsUnitProfileProbes();
-  for (const [id, elite, band] of mine) {
+  for (const [id, elite, band, d] of mine) {
     if ((Date.now() - t0) / 1000 > o.maxSeconds) {
       fs.rmSync(o.out, { force: true });
       fail(`over the time cap of ${o.maxSeconds} s after ${rows.length}/${mine.length} items; partial output deleted`);
     }
-    const prof = P.prtsUnitProfile(m, id, { elite, round: P.PRTS_PROFILE_BANDS[band][1], phase: o.pass, context: context[band] || null });
-    if (prof) rows.push(rowOf(prof, band, elite, P));
+    const prof = P.prtsUnitProfile(m, id, {
+      elite, round: P.PRTS_PROFILE_BANDS[band][1], phase: o.pass, context: context[band] || null, diy: d ? d.pick : null,
+    });
+    if (!prof) continue;
+    const row = rowOf(prof, band, elite, P);
+    // a custom pick's row is keyed by its pick (prtsDiyKey), not by the slot's chess id
+    if (d) row[0] = d.key;
+    rows.push(row);
   }
   const c = process.cpuUsage(c0);
   h.m.dispose();
@@ -282,7 +342,7 @@ async function stability(o) {
     const a = t.context[band];
     if (!a?.roles?.healer?.alt || !a?.roles?.dealer?.alt) continue;
     const b = { ...a, healer: a.roles.healer.alt, dealer: a.roles.dealer.alt, roles: { ...a.roles, healer: { ...a.roles.healer, alt: a.healer }, dealer: { ...a.roles.dealer, alt: a.dealer } } };
-    const rows = t.rows.filter((r) => r[ix.band] === band && r[ix.elite] === 0)
+    const rows = t.rows.filter((r) => r[ix.band] === band && r[ix.elite] === 0 && !String(r[ix.id]).startsWith(P.DIY_KEY_PREFIX))
       .map((r) => ({ id: r[ix.id], a: r[ix.jobs]?.holds ?? 0 }))
       .sort((x, y) => y.a - x.a || (x.id < y.id ? -1 : 1)).slice(0, top);
     for (const r of rows) r.b = round2(P.prtsSupportedHold(h.m, r.id, { round: P.PRTS_PROFILE_BANDS[band][1], context: b })?.holds ?? 0);

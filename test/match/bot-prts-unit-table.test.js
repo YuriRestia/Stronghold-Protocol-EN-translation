@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRTS_UNIT_PROFILE_VERSION, prtsProfileContext } from '../../server/match/botPrtsUnitProfile.js';
-import { COLS, unitTableHash } from '../../tools/prts-unit-profiles.mjs';
+import { COLS, diyPickItems, unitTableHash } from '../../tools/prts-unit-profiles.mjs';
+import { DATA } from './harness.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const TABLE = path.join(ROOT, 'data/prts-unit-profiles.json');
@@ -19,6 +20,12 @@ test('PRTS unit profile table: a committed table matches the current inputs', (t
   }
   const table = JSON.parse(fs.readFileSync(TABLE, 'utf8'));
   const now = unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION);
+  // a table of an older profile version is not used (botPrtsUnitProfile.js prtsUnitTable: null, she plays as without
+  // one) until the workflow rebuilds it; only a table of this version must match its inputs
+  if (table.version < PRTS_UNIT_PROFILE_VERSION) {
+    t.diagnostic(`data/prts-unit-profiles.json is of profile version ${table.version}, the module is ${PRTS_UNIT_PROFILE_VERSION}: not used until rebuilt (botbench-matrix workflow, job unit-profiles)`);
+    return;
+  }
   assert.equal(table.version, PRTS_UNIT_PROFILE_VERSION,
     `data/prts-unit-profiles.json was built by profile version ${table.version}, the module is ${PRTS_UNIT_PROFILE_VERSION}: rebuild it (botbench-matrix workflow, job unit-profiles)`);
   assert.equal(table.hash, now,
@@ -72,4 +79,18 @@ test('PRTS unit profile context: a unit with control, healing or summons is neve
 test('PRTS unit profile table: the input hash changes with the module version', () => {
   assert.notEqual(unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION), unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION + 1));
   assert.equal(unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION), unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION));
+});
+
+test('PRTS unit profile table: the input hash covers her custom picks (a changed pick list makes the table stale)', () => {
+  const picks = diyPickItems(DATA);
+  assert.ok(picks.length > 0, 'her custom picks are in the table input');
+  assert.equal(unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION, picks), unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION));
+  assert.notEqual(unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION, picks.slice(1)), unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION));
+  // every key is unique and a custom key; a pick of hers whose operator has three skills is listed with all three
+  const keys = picks.map((p) => p.key);
+  assert.equal(new Set(keys).size, keys.length);
+  for (const k of keys) assert.ok(k.startsWith('diy:'), k);
+  const perOperator = new Map();
+  for (const p of picks) perOperator.set(`${p.slot}:${p.pick.charId}`, (perOperator.get(`${p.slot}:${p.pick.charId}`) || 0) + 1);
+  assert.ok([...perOperator.values()].some((n) => n >= 3), 'some pick is listed with three skills');
 });

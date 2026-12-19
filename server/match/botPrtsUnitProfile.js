@@ -72,7 +72,8 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
  * Version of the measurement: raise it whenever a probe, a constant or a derived number changes, so a precomputed table
  * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
  */
-export const PRTS_UNIT_PROFILE_VERSION = 6;
+// 7: the table also holds PRTS's own custom (自选) picks, every skill (prtsDiyKey rows; tools/prts-unit-profiles.mjs)
+export const PRTS_UNIT_PROFILE_VERSION = 7;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -154,8 +155,11 @@ const HP_CHECK_SHARE = 0.05;
 const HP_SCALED_RATIO = 2;
 /** Speed factor of the answers probe's enemies (bot tuning: they stay in reach a while). */
 const ANSWER_SPEED_MUL = 0.5;
-/** A trait of the coming wave counts as answered at this board total of its answer scores (bot tuning). */
-const ANSWERED_AT = 0.5;
+/**
+ * A trait of the coming wave counts as answered at this board total of its answer scores (bot tuning). Exported: the
+ * spending plan's wave-trait needs (botPrtsEconomy.js prtsBoardNeedGrades) grade against the same line.
+ */
+export const ANSWERED_AT = 0.5;
 /** Handbook text of an unblockable enemy (botPrtsWave.js TEXT_CLASSES `unblockable`). */
 const UNBLOCKABLE_RE = /无法被阻挡|不可阻挡|无法阻挡/;
 /** Fixed seed of every probe battle (bot tuning). */
@@ -204,11 +208,15 @@ const STATED_CONDITIONS = Object.freeze([
 const DEPENDS_ON = (re) => new RegExp(`(${re.source})[^，。；]{0,10}(的敌人|的目标|状态下|时[^，。；]{0,6}(伤害|攻击力))`);
 
 /**
- * What a board needs per ground lane of the coming round, in job units (bot tuning): one full holder, the lane's enemy
+ * What a board needs per ground lane of the coming round, in job units (bot tuning): one reference-grade holder, the lane's enemy
  * HP flow removed once, half of the lane's healing demand covered, one lane's reach; plus one anti-air when the wave
- * has air. Control and support have no need: they add to the others.
+ * has air. Control and support have no need: they add to the others. Exported as PRTS_JOB_NEED: the spending plan's
+ * board needs (botPrtsEconomy.js prtsBoardNeedGrades) use the same per-lane needs.
  */
-const NEED = Object.freeze({ holds: 1, deals: 1, heals: 0.5, reaches: 1 });
+// holds: 0.5 is the reference blocker's own score (prtsUnitJobs divides by 2 x its blocked enemy-seconds), so a lane's
+// holding need is one reference-grade holder; at 1 no measured unit could fill a lane and holding never read as enough.
+const NEED = Object.freeze({ holds: 0.5, deals: 1, heals: 0.5, reaches: 1 });
+export const PRTS_JOB_NEED = NEED;
 
 /**
  * Trait facts the official trait text states (data/chess.json `trait.desc`; class → pattern). Read, never acted on by
@@ -454,11 +462,15 @@ function dataContext(gd) {
   return v;
 }
 
-/** A table's rows of one band and normal form as objects ({ col: value }). */
+/**
+ * A table's rows of one band and normal form as objects ({ col: value }). Custom-pick rows (id: a prtsDiyKey) are left
+ * out: the reference pair, blocker and suppliers are fielded by chess id, which a custom key is not.
+ */
 function tableRows(table, band, { elite = false } = {}) {
   const cols = table?.cols || [];
   const ix = Object.fromEntries(cols.map((c, i) => [c, i]));
-  return (table?.rows || []).filter((r) => r[ix.band] === band && (elite || r[ix.elite] === 0))
+  return (table?.rows || [])
+    .filter((r) => r[ix.band] === band && (elite || r[ix.elite] === 0) && !String(r[ix.id]).startsWith(DIY_KEY_PREFIX))
     .map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
 }
 
@@ -666,25 +678,55 @@ export function prtsUnitTable(gd) {
   return v;
 }
 
-/** The table row of an operator (its form and the round's band) as an object, or null. */
-export function prtsUnitRow(gd, chessId, { round = 1 } = {}) {
+/** First characters of a custom-pick row id (prtsDiyKey). */
+export const DIY_KEY_PREFIX = 'diy:';
+
+/**
+ * The table key of a 自选 (custom) pick: `diy:<slot>:<charId>:<skillIndex>:<uniEquipId or ->`, where `slot` is the
+ * slot's normal chess id (an elite piece's base id; the form is the row's `elite` column). The four parts are what the
+ * fought record is composed of (shared/diy.js diyRecord: slot identity + the operator's body, skill and module), so one
+ * key is one measured unit. Stable: no field of it depends on the match. Null without a pick.
+ * @param {object} gd GameData (baseIdOf)
+ * @param {string} chessId the slot's chess id (normal or elite)
+ * @param {{ charId: string, skillIndex?: number, uniEquipId?: string|null } | null} pick
+ */
+export function prtsDiyKey(gd, chessId, pick) {
+  if (!pick || typeof pick.charId !== 'string' || typeof chessId !== 'string') return null;
+  const slot = typeof gd?.baseIdOf === 'function' ? gd.baseIdOf(chessId) : chessId;
+  const skill = Number.isInteger(pick.skillIndex) ? pick.skillIndex : '';
+  return `${DIY_KEY_PREFIX}${slot}:${pick.charId}:${skill}:${pick.uniEquipId || '-'}`;
+}
+
+/**
+ * The table row of an operator (its form and the round's band) as an object, or null; with `diy` (the 自选 pick in slot
+ * `chessId`) the row of that pick's key (prtsDiyKey).
+ */
+export function prtsUnitRow(gd, chessId, { round = 1, diy = null } = {}) {
   const t = prtsUnitTable(gd);
   if (!t || typeof chessId !== 'string') return null;
-  // rows carry the measured record's own id: the elite (`_b`) id for an elite row
+  // rows carry the measured record's own id: the elite (`_b`) id for an elite row; a custom pick's key for a pick
   const golden = !!gd.chess?.(chessId)?.isGolden;
-  const r = t.byKey.get(`${chessId}|${golden ? 1 : 0}|${prtsProfileBand(round)}`);
+  const id = diy ? prtsDiyKey(gd, chessId, diy) : chessId;
+  if (!id) return null;
+  const r = t.byKey.get(`${id}|${golden ? 1 : 0}|${prtsProfileBand(round)}`);
   return r ? Object.fromEntries(t.cols.map((c, i) => [c, r[i]])) : null;
 }
 
 /**
- * Jobs and answers of an operator for the coming round: the table row first; a live profile only when the table has no
- * row (a 自选 pick — the operator in the slot is not in the table — or no table at all). { source: 'table' | 'live',
- * jobs, answers, row | profile }.
+ * Jobs and answers of an operator for the coming round: { source, jobs, answers, row | profile | mech }.
+ *   'table'  the table row (an operator of the pool, or a custom pick whose key the table holds: PRTS's own picks);
+ *   'data'   a custom pick the table does not hold (a human's seat under AI 托管 can hold any operator): no probe battle
+ *            in a match decision; the mechanics layer only (mechanicsOf on the composed record: class, block count,
+ *            attack kind, position, trait facts), `jobs` and `answers` null = UNMEASURED. A caller must leave such a
+ *            unit out of its sums or comparisons (count it apart), never read null as zero strength;
+ *   'live'   an operator of the pool with no table at all: a live profile (tools and tests; no PRTS decision calls this
+ *            without a table).
  */
 export function prtsUnitLookup(m, chessId, { round = 1, diy = null } = {}) {
   const gd = m?.gd;
-  const row = diy ? null : prtsUnitRow(gd, chessId, { round });
+  const row = prtsUnitRow(gd, chessId, { round, diy });
   if (row) return { source: 'table', jobs: row.jobs, answers: row.answers, row };
+  if (diy) return { source: 'data', jobs: null, answers: null, mech: prtsDiyMechanics(m, chessId, diy) };
   const t = prtsUnitTable(gd);
   const context = t ? prtsProfileContext(t.table, prtsProfileBand(round)) : null;
   const profile = prtsUnitProfile(m, chessId, { round, diy, context });
@@ -746,6 +788,20 @@ function mechanicsOf(def, raw) {
     statedConditions: STATED_CONDITIONS.filter(([, re]) => re.test(all)).map(([k]) => k),
     dependsOn: STATED_CONDITIONS.filter(([, re]) => DEPENDS_ON(re).test(all)).map(([k]) => k),
   };
+}
+
+/**
+ * The data-only estimate of a custom pick the table does not hold (prtsUnitLookup source 'data'): the mechanics layer of
+ * the composed record (simdata getChess(slot, { diy }); no battle). Null when the record cannot be composed.
+ */
+export function prtsDiyMechanics(m, chessId, pick) {
+  let def;
+  try {
+    def = m?.ds?.getChess?.(chessId, { diy: pick }) || null;
+  } catch {
+    return null;
+  }
+  return def ? mechanicsOf(def, null) : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1671,6 +1727,31 @@ export function prtsUnitAnswers(profile) {
  */
 export function prtsWaveAnswers(m, ps, ctx = {}) {
   const round = Number.isInteger(ctx.round) ? ctx.round : num(m?.round) || 1;
+  const present = prtsWaveTraits(m, round);
+  const answered = {};
+  for (const k of Object.keys(present)) answered[k] = 0;
+  let unmeasured = 0;
+  for (const piece of ps?.board?.values?.() || []) {
+    if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
+    const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
+    const ans = prtsUnitLookup(m, piece.id, { round, diy }).answers;
+    // an unmeasured unit (answers null) is counted apart, never as answering nothing
+    if (!ans) {
+      unmeasured++;
+      continue;
+    }
+    for (const k of Object.keys(answered)) answered[k] += num(ans[k]);
+  }
+  const unanswered = Object.keys(present).filter((k) => answered[k] < ANSWERED_AT).sort();
+  return { round, present, answered, unanswered, unmeasured };
+}
+
+/**
+ * The enemy traits the coming wave of `m` has, as { trait: enemies } (the `present` of prtsWaveAnswers): stealth, fly
+ * (fly / hover / an air group), unblockable, def / res (an enemy at or over the band's high-DEF / high-RES target). Data
+ * and the cached enemy probes only (botPrtsWave.js prtsEnemyTraits); {} without a wave.
+ */
+export function prtsWaveTraits(m, round = num(m?.round) || 1) {
   const tg = prtsBandTargets(m.gd, prtsProfileBand(round));
   const present = {};
   for (const l of prtsWaveRoutes(m)) {
@@ -1685,16 +1766,7 @@ export function prtsWaveAnswers(m, ps, ctx = {}) {
       if (num(t.res) >= tg.highRes.res) mark('res');
     }
   }
-  const answered = {};
-  for (const k of Object.keys(present)) answered[k] = 0;
-  for (const piece of ps?.board?.values?.() || []) {
-    if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
-    const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
-    const ans = prtsUnitLookup(m, piece.id, { round, diy }).answers || {};
-    for (const k of Object.keys(answered)) answered[k] += num(ans[k]);
-  }
-  const unanswered = Object.keys(present).filter((k) => answered[k] < ANSWERED_AT).sort();
-  return { round, present, answered, unanswered };
+  return present;
 }
 
 /**
@@ -2057,12 +2129,18 @@ export function prtsBoardNeeds(m, ps, ctx = {}) {
   const lanes = Math.max(1, Number.isInteger(ctx.lanes) ? ctx.lanes : 2);
   const totals = { holds: 0, heals: 0, deals: 0, reaches: 0, control: 0, support: 0 };
   const units = [];
+  let unmeasured = 0;
   for (const piece of ps?.board?.values?.() || []) {
     if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
     const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
-    const jobs = prtsUnitLookup(m, piece.id, { round, diy }).jobs || prtsUnitJobs(m, null);
+    const jobs = prtsUnitLookup(m, piece.id, { round, diy }).jobs;
     units.push({ uid: piece.uid, id: piece.id, jobs });
-    for (const k of Object.keys(totals)) totals[k] += jobs[k];
+    // an unmeasured unit (jobs null: a custom pick the table lacks) is counted apart, never as zero strength
+    if (!jobs) {
+      unmeasured++;
+      continue;
+    }
+    for (const k of Object.keys(totals)) totals[k] += num(jobs[k]);
   }
   const need = {
     holds: NEED.holds * lanes,
@@ -2079,7 +2157,7 @@ export function prtsBoardNeeds(m, ps, ctx = {}) {
       short = k;
     }
   }
-  return { round, totals, need, short, units };
+  return { round, totals, need, short, units, unmeasured };
 }
 
 /** Forget the cached profiles and baselines of a data source (tests: a second measurement from scratch). */

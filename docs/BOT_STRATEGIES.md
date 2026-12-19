@@ -140,7 +140,19 @@ a refresh, free or paid, only when it leads to a card worth its cost; a free ref
 next prep, and funds left at the end buy the alliance coin, kept for the next prep. The plan comes first (row 6o: "what
 use is a shop foresight when she already spent all her money"): her needs are value terms of the cards that fill them
 (`prtsNeedTerms`: the co-op sustain need of a team without Touch, counted once with the buy score's own first-healer,
-blocker and anti-air terms), and an item of this shop whose result she reads is a line of the same plan, buy it and
+blocker and anti-air terms). With the shipped operator profile table (`data/prts-unit-profiles.json`, read through
+`botPrtsUnitProfile.js`; never measured in a match) her board's needs come from it (`botPrtsEconomy.js`
+`prtsBoardNeedGrades`, built with every buy context): the fielded units' holding, damage, reach and healing against the
+coming wave's ground lanes, each graded short, enough or more than enough (scores within 0.1 are equal), and every
+stealth, flying or unblockable trait of the wave her board does not answer. In rounds 1-3 holding is only "has a blocker
+or not"; an operator the table flags to shelter (its damage behind a blocker is 1.5 times its damage blocking) never
+counts toward holding and is never wanted for it; holding past its need adds nothing. A card's buy and reward value
+gains 16 points per job unit of a short need it fills and up to 16 for each unanswered trait it answers
+(`prtsNeedGain`; heals stay with the healer terms), in place of the class blocker and anti-air terms; the lineup keeps
+a short holding need and an unanswered trait filled, and the buy probe tests a close rival that fills a need the static
+pick leaves open first, the simulation still deciding. Without the table (or with one of an older profile version)
+she plays as before. Her own custom (自选) picks are rows of the table too, every skill of each pick (`prtsDiyKey`); a
+custom pick the table lacks is read from its data only and counts as unmeasured, never measured live in a match. An item of this shop whose result she reads is a line of the same plan, buy it and
 equip it on that carrier, valued as buying the operator it gives at the item's price (`botPrtsItems.js`
 `readItemResults`, by the item's buff key: the Simple Communicator's single draw, Mimicry on a pair; the plan's carrier
 gets it). The funds the plan spends (`held`: its buys here and later, the paid refreshes to them) are kept from every

@@ -19,7 +19,12 @@ import {
 import { RehearsalRun, rehearsalCap } from '../../server/sim/rehearsal.js';
 import { createRng } from '../../server/sim/rng.js';
 import { buildNormalWave } from '../../server/match/waves.js';
-import { give, legalTileFor, makeMatch } from './harness.js';
+import { DATA, give, legalTileFor, makeMatch } from './harness.js';
+
+// These fixtures (Kazemaru / Meteor and the count-6 shop) were chosen for their static order before her buy value read the
+// profile table's board needs (botPrtsEconomy.js prtsNeedGain), which moves that order; the probe mechanism is tested on
+// those close calls, so the matches here run without the table (test/match/bot-prts-needs.test.js covers the needs).
+const DATA_NO_TABLE = Object.fromEntries(Object.entries(DATA).filter(([k]) => k !== 'prts-unit-profiles'));
 
 // operators by id (appellations from data/i18n/en.json)
 const INSIDER = 'chess_char_1_01_a';
@@ -35,7 +40,9 @@ const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
 
 /** Seat 0 at a round 8 prep (a fixed wave), two tier-1 units fielded, shop level 3, `funds`, the shop `ids`. */
 function seat({ count = 16, funds = 30, ids = [] } = {}) {
-  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 20101, seats: botSeats(4), botStrategy: 'prts', botRehearsal: count });
+  const h = makeMatch({
+    mode: 'coop', difficulty: 'ABYSS', seed: 20101, seats: botSeats(4), botStrategy: 'prts', botRehearsal: count, data: DATA_NO_TABLE,
+  });
   h.start();
   h.toPrep(1);
   const m = h.m;

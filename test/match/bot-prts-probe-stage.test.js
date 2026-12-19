@@ -25,7 +25,11 @@ const GUM = 'chess_char_1_10_a';
 const KAZEMARU = 'chess_char_2_11_a';
 const METEOR = 'chess_char_3_17_a';
 
-const NODE = createBotWorkerEnv(DATA);
+// The Kazemaru / Meteor fixture was chosen for its static order (Kazemaru first, Meteor within the margin) before her buy
+// value read the profile table's board needs (botPrtsEconomy.js prtsNeedGain), which moves that order; the probe stage is
+// tested on that close pair, so these matches run without the table (test/match/bot-prts-needs.test.js covers the needs).
+const DATA_NO_TABLE = Object.fromEntries(Object.entries(DATA).filter(([k]) => k !== 'prts-unit-profiles'));
+const NODE = createBotWorkerEnv(DATA_NO_TABLE);
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true,
@@ -36,7 +40,7 @@ const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
  * board of bot-prts-probe.test.js), as the server sends it with a host task (count 6: one buy decision is probed).
  */
 function probeWorld() {
-  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 20101, seats: botSeats(4), botStrategy: 'prts' });
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', seed: 20101, seats: botSeats(4), botStrategy: 'prts', data: DATA_NO_TABLE });
   try {
     h.start();
     h.toPrep(1);

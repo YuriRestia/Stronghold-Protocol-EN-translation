@@ -32,9 +32,44 @@ export const BOT_WORKER_URL = genUrl('/js/battle/botWorker.js'); // (fork) in th
  */
 export const BOT_SCREEN_WAIT_MS = 10000;
 
-/** What the match code reads: server/data.js DATA_FILES but the art manifest, which is the page's business. */
+/**
+ * What the match code reads: server/data.js DATA_FILES but the art manifest, which is the page's business, plus the optional
+ * files below.
+ */
 export const BOT_DATA_FILES = Object.freeze(['config', 'chess', 'bonds', 'garrisons', 'items', 'bands', 'effects', 'choices',
-  'enemies', 'factions', 'waves', 'stages', 'bosses', 'tokens', 'backups']);
+  'enemies', 'factions', 'waves', 'stages', 'bosses', 'tokens', 'backups', 'prts-unit-profiles']);
+
+/**
+ * Files the Worker may go without (fork): the PRTS operator profile table (tools/prts-unit-profiles.mjs). Without it her
+ * decisions read no profile, as before the table existed (botPrtsUnitProfile.js prtsUnitTable returns null), so a missing
+ * or unreadable copy is left out instead of failing the Worker's start.
+ */
+export const BOT_OPTIONAL_DATA_FILES = Object.freeze(['prts-unit-profiles']);
+
+/**
+ * Fetch the bot data files as bytes into `files`: a required file that fails throws, an optional one is left out.
+ * @param {(url: string) => string} urlOf
+ * @param {RequestInit} [init]
+ */
+export async function fetchBotDataFiles(urlOf, init = undefined) {
+  const files = {};
+  await Promise.all(BOT_DATA_FILES.map(async (name) => {
+    const optional = BOT_OPTIONAL_DATA_FILES.includes(name);
+    let res;
+    try {
+      res = await globalThis.fetch(urlOf(`/data/${name}.json`), init);
+    } catch (e) {
+      if (optional) return;
+      throw e;
+    }
+    if (!res.ok) {
+      if (optional) return;
+      throw new Error(`data/${name}.json: ${res.status}`);
+    }
+    files[name] = await res.arrayBuffer();
+  }));
+  return files;
+}
 
 /**
  * The content a Worker is given. A room's set (a plugin or an old version) comes checked from content.js, and a browser that has no
@@ -49,12 +84,7 @@ async function officialOrRoomContent(cs, contentFor = appContentFor) {
     if (!content) throw new Error('this page does not hold the room\'s content');
     return { content: { ...content, traitRuntimeVerified: await checkOperatorTraitRuntime(content.data) }, transfer: [] };
   }
-  const files = {};
-  await Promise.all(BOT_DATA_FILES.map(async (name) => {
-    const res = await globalThis.fetch(genUrl(`/data/${name}.json`));
-    if (!res.ok) throw new Error(`data/${name}.json: ${res.status}`);
-    files[name] = await res.arrayBuffer();
-  }));
+  const files = await fetchBotDataFiles(genUrl);
   return { content: { files }, transfer: Object.values(files) };
 }
 
