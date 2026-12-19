@@ -74,6 +74,8 @@ import {
   prtsChooseLineup,
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
+import { cloneShadowForPlan } from './botPrtsPlanner.js';
+import { prtsWaveSummary } from './botPrtsWave.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -388,13 +390,103 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
 export const PRTS_REHEARSAL_LIMITS = Object.freeze({ stage: 0, tickBudget: 0, order: 'losses' });
 
 /**
- * createRehearsalSteps with PRTS's ranking (PRTS_REHEARSAL_LIMITS); the other options are the caller's. (fork) A job on the
+ * Per seat: the prep-end projections of this prep (prtsPrepEndState), one per set of operators on the board, while the
+ * round, funds and layers are the ones they were made from. A prep's candidates field one or a few lineups, so a prep
+ * copies the match once per lineup at most.
+ */
+const prepEndMemo = new WeakMap();
+
+/**
+ * The seat's bond layers and funds as its battle will start with `board` (a candidate's planned board: 'r,c' → piece),
+ * for the rehearsal (crew-docs/PRTS-playbook.md row 6l, the rehearsal's accuracy). Match.endPrep runs every seat's
+ * `onPrepEnd` effects (<休整期结束时>: 助力 deputShip adds layers to every active bond, 维多利亚's hammers, …) and then
+ * `PlayerState.endPrep` (funds lost unless the band keeps them) after the bot's rehearsal and before the battle is built,
+ * so a rehearsal of the live layers rehearsed a board weaker or stronger than the one that fights: seed 10001 round 8
+ * ai_2, five bonds +2 … +6 layers, 5 leaks predicted, 6 real; the real spec re-simulated with the rehearsal's layers gives
+ * 5 (I:/ClaudeCrew/work/lead-prts/wave/d2b.log). This runs the same two steps on a detached copy of the match
+ * (botPrtsPlanner.js cloneShadowForPlan: its own random streams, nothing live touched) with the board's operators on
+ * their tiles and every other operator in the hand (the active bonds are what the effects read). Only this seat's own
+ * effects: a teammate's prep-end effect on this seat is not projected.
+ * @returns {null | { layers: Record<string, number>, funds: number }} null when the copy cannot be made
+ */
+export function prtsPrepEndState(m, ps, board) {
+  if (!m?.wave || !board || typeof m.botFor !== 'function') return null;
+  const base = `${m.round}|${ps.funds}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}`;
+  const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
+  const key = placed.map(([k, p]) => `${p.uid}@${k}`).join(' ');
+  let memo = prepEndMemo.get(ps);
+  if (!memo || memo.base !== base) {
+    memo = { base, posts: new Map() };
+    prepEndMemo.set(ps, memo);
+  }
+  if (memo.posts.has(key)) return memo.posts.get(key);
+  let post;
+  try {
+    const { sm, sps } = cloneShadowForPlan(m, ps);
+    const want = new Set(placed.map(([, p]) => p.uid));
+    for (const [, p] of [...sps.board]) {
+      if (p.kind !== 'chess' || want.has(p.uid)) continue;
+      const idx = freeSlot(sps.hand);
+      if (idx >= 0) tryAction(() => sps.move(p.uid, { area: 'hand', idx }));
+    }
+    // two passes, like the planner's own deployment: a piece whose tile was still taken gets it on the second
+    for (let pass = 0; pass < 2; pass++) {
+      for (const [k, p] of placed) {
+        const loc = sps.find(p.uid);
+        if (!loc || (loc.area === 'board' && loc.key === k)) continue;
+        const [r, c] = parseKey(k);
+        tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'));
+      }
+    }
+    sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
+    sps.endPrep();
+    post = { layers: { ...(sps.layers || {}) }, funds: Number(sps.funds) || 0 };
+  } catch {
+    post = null;
+  }
+  memo.posts.set(key, post);
+  return post;
+}
+
+/**
+ * `m` for createRehearsalSteps with every normal-field candidate input of `ps` moved to its prep-end state
+ * (prtsPrepEndState of the candidate's planned board): each bond of the battle input gains what the prep end adds to it,
+ * and `contentInfo.funds` is what the prep end leaves. Everything else reads and writes the match itself (a Proxy;
+ * methods bound to the match). `m` itself on a round without a wave (a boss round's candidates are built elsewhere).
+ */
+function prepEndMatch(m, ps) {
+  if (!m?.wave) return m;
+  const patch = (opts, board) => {
+    const input = opts?.players?.[0];
+    const post = input ? prtsPrepEndState(m, ps, board) : null;
+    if (!post) return opts;
+    for (const [id, n] of Object.entries(post.layers)) {
+      const d = n - (Number(ps.layers?.[id]) || 0);
+      const b = input.bonds?.[id];
+      if (d && b && typeof b.layers === 'number') b.layers += d;
+    }
+    if (input.contentInfo && typeof input.contentInfo === 'object' && 'funds' in input.contentInfo) input.contentInfo.funds = post.funds;
+    return opts;
+  };
+  return new Proxy(m, {
+    get(t, k) {
+      if (k === '_normalOpts') return (p, o = {}) => (p === ps && o.preview ? patch(t._normalOpts(p, o), o.board || p.board) : t._normalOpts(p, o));
+      const v = Reflect.get(t, k, t);
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+    set: (t, k, v) => Reflect.set(t, k, v, t),
+  });
+}
+
+/**
+ * createRehearsalSteps with PRTS's ranking (PRTS_REHEARSAL_LIMITS); the other options are the caller's. A wave round's
+ * candidates fight with the layers and funds the prep end leaves (prtsPrepEndState, prepEndMatch). (fork) A job on the
  * host page's simulation pool (botRehearsalPool.js, live play only) also grows while its window lasts: once every candidate
  * is in, the refined copies of the best so far are added (prtsExtendCandidates), up to POOL_MAX_CANDIDATES. A count-based
  * rehearsal (sweeps, tests, the server) never takes that path.
  */
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
-  const job = yield* createRehearsalSteps(m, ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
+  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
   return job;
 }
@@ -422,8 +514,9 @@ export function prtsExtendCandidates(m, ps, chosen, ranked, have) {
     }
   }
   if (!fresh.length) return { plans: [], inputs: [] };
-  // the inputs of [best, ...fresh] (createRehearsalSteps takes two at least); `limits` keeps it from building a battle
-  const job = runSteps(createRehearsalSteps(m, ps, chosen, [ranked[0], ...fresh], { limits: PRTS_REHEARSAL_LIMITS,
+  // the inputs of [best, ...fresh] (createRehearsalSteps takes two at least); `limits` keeps it from building a battle;
+  // the same prep-end state as the job's own candidates (prtsRehearsalSteps)
+  const job = runSteps(createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, [ranked[0], ...fresh], { limits: PRTS_REHEARSAL_LIMITS,
     candidateLimit: fresh.length + 1, maxCandidates: fresh.length + 1 }));
   if (!job) return { plans: [], inputs: [] };
   return { plans: job.plans.slice(1), inputs: job.inputs.slice(1) };
@@ -756,6 +849,144 @@ function refineSummons(ctx, plan, rank = 0) {
   return changed;
 }
 
+/**
+ * Rows 6a / 6l: the share of its job (lane reach; a healer: the allies it covers) a frail unit moved out of ranged reach
+ * keeps at least. A tuning choice of this bot, not a game value: the move is only a candidate, the rehearsal judges it.
+ * A move off a death hazard alone keeps the whole job (the brief: only when an equal tile exists).
+ */
+const FRAIL_JOB_KEEP = 0.5;
+
+/** Per board tile ('r,c'): how many of `from` ('r,c' keys) lie within `radius` tiles of it, centre to centre. */
+function countNear(from, radius, out = new Map()) {
+  if (!(radius > 0) || !from.size) return out;
+  const src = [...from].map(parseKey);
+  for (let r = FIELD.r0; r <= FIELD.r1; r++) {
+    for (let c = FIELD.c0; c <= FIELD.c1; c++) {
+      const n = src.filter(([sr, sc]) => (r - sr) ** 2 + (c - sc) ** 2 <= radius * radius + 1e-9).length;
+      if (n) out.set(tileKey(r, c), (out.get(tileKey(r, c)) || 0) + n);
+    }
+  }
+  return out;
+}
+
+/**
+ * Rows 6a / 6l, the coming wave's threats on the own board (prtsWaveSummary): `exposure` per tile, the route tiles from
+ * which a ranged enemy reaches it while it still walks — every route tile before the first planned blocker of a ground
+ * route (a held enemy fights its blocker), every tile of a flying route — by the largest reach of its kind; `hazard`, the
+ * tiles within the largest death hazard's radius of where the planned blockers hold the enemies (they are knocked out
+ * there). Ranged reach is not split by route: the field model keeps no enemy keys per route, so every route of the kind
+ * counts.
+ */
+function threatZones(ctx, plan) {
+  const w = prtsWaveSummary(ctx.m, ctx.ps);
+  const contact = contactOf(ctx, plan);
+  const groundSrc = new Set();
+  const flySrc = new Set();
+  const deaths = new Set();
+  ctx.model.routes.forEach((rt, ri) => {
+    const held = !rt.fly && contact.has(ri) ? contact.get(ri) : -1;
+    if (held >= 0) deaths.add(rt.tiles[held]);
+    const end = held >= 0 ? held : rt.tiles.length;
+    for (let i = 0; i < end; i++) (rt.fly ? flySrc : groundSrc).add(rt.tiles[i]);
+  });
+  const exposure = countNear(flySrc, w.flyReach, countNear(groundSrc, w.groundReach));
+  return { exposure, hazard: new Set(countNear(deaths, w.hazardRadius).keys()) };
+}
+
+/**
+ * Rows 6a / 6l: the frail units of a plan — not a blocker holding an enemy road tile, and an attack-to-heal medic
+ * (`subProfessionId` incantationmedic: Vendela, Titi, Reed The Flame Shadow), a healer, a summon, or an operator below the
+ * lineup's median max HP and median DEF (its record's stats).
+ */
+function frailUnits(ctx, plan) {
+  const ops = [];
+  for (const [uid] of plan) {
+    const r = ctx.rec(uid);
+    if (r && !ctx.isToken(uid)) ops.push(r.stats || {});
+  }
+  const median = (xs) => { const s = xs.slice().sort((a, b) => a - b); return s.length ? s[(s.length - 1) >> 1] : 0; };
+  const hpMid = median(ops.map((s) => s.maxHp || 0));
+  const defMid = median(ops.map((s) => s.def || 0));
+  const out = [];
+  for (const [uid, key] of plan) {
+    const r = ctx.rec(uid);
+    if (!r || (isBlockerRec(r) && ctx.model.ground.has(key))) continue;
+    const p = ctx.byUid.get(uid);
+    const incant = p?.kind === 'chess' && ctx.gd.chess(p.id)?.subProfessionId === 'incantationmedic';
+    const weak = (r.stats?.maxHp || 0) < hpMid && (r.stats?.def || 0) < defMid;
+    if (incant || ctx.isHeal(uid) || ctx.isToken(uid) || weak) out.push(uid);
+  }
+  return out;
+}
+
+/**
+ * A frail unit's job behind the blockers: a healer, the allies it covers (healAreaScore); any other unit, the enemies of
+ * each ground route where its first planned blocker holds them (that blocker's tile inside the unit's range), plus the
+ * enemies of each flying route it reaches (laneScore of that route's tiles, own tile included).
+ */
+function frailJob(ctx, plan, uid, key, dir, contact) {
+  if (ctx.isHeal(uid)) return healAreaScore(ctx, plan, uid, key, dir);
+  const r = ctx.rec(uid);
+  const [row, col] = parseKey(key);
+  const area = new Set(rangeTiles(r, row, col, dir));
+  const air = hitsFlyRec(r);
+  let s = 0;
+  ctx.model.routes.forEach((rt, ri) => {
+    if (rt.fly) {
+      if (air && rt.tiles.some((k) => area.has(k))) s += rt.n;
+    } else if (contact.has(ri) && area.has(rt.tiles[contact.get(ri)])) {
+      s += rt.n;
+    }
+  });
+  return s;
+}
+
+/**
+ * Rows 6a / 6l: each frail unit (frailUnits) standing in the wave's ranged reach or on a death hazard (threatZones) moves
+ * to the free legal tile off the hazard that is least exposed to ranged enemies (fewest reaching route tiles; none: out
+ * of reach, behind the blockers) and less exposed than its own tile — or, on a hazard only, off it and no more exposed —,
+ * where its job behind the blockers (frailJob) is above 0 and keeps FRAIL_JOB_KEEP of the job it had (less exposed) or
+ * all of it (a hazard only); the largest job breaks a tie; the facing is the one doing the job best. A wave without
+ * ranged enemies or death hazards changes nothing: a frail medic may stand forward then (row 6a).
+ */
+function refineFrail(ctx, plan) {
+  const w = prtsWaveSummary(ctx.m, ctx.ps);
+  if (!(w.reach > 0) && !(w.hazardRadius > 0)) return false;
+  const zones = threatZones(ctx, plan);
+  const contact = contactOf(ctx, plan);
+  const exp = (k) => zones.exposure.get(k) || 0;
+  let changed = false;
+  for (const uid of frailUnits(ctx, plan)) {
+    const key = plan.get(uid);
+    const here = exp(key);
+    const onHazard = zones.hazard.has(key);
+    if (!here && !onHazard) continue;
+    const job = (k, dir) => frailJob(ctx, plan, uid, k, dir, contact);
+    const had = job(key, plan.dirOf(uid));
+    const taken = new Set(plan.values());
+    let best = null;
+    for (let row = FIELD.r1; row >= FIELD.r0; row--) {
+      for (let col = FIELD.c0; col <= FIELD.c1; col++) {
+        const k = tileKey(row, col);
+        if (taken.has(k) || zones.hazard.has(k) || !ctx.canSit(uid, k, plan)) continue;
+        const e = exp(k);
+        if (e > here || (e === here && !onHazard)) continue;
+        const need = Math.max(1e-6, had * (e < here ? FRAIL_JOB_KEEP : 1));
+        for (const dir of PLAN_DIRS) {
+          const v = job(k, dir);
+          if (v + 1e-9 < need) continue;
+          if (!best || e < best.e || (e === best.e && v > best.v + 1e-9)) best = { k, dir, v, e };
+        }
+      }
+    }
+    if (!best) continue;
+    plan.set(uid, best.k);
+    plan.dirs.set(uid, best.dir);
+    changed = true;
+  }
+  return changed;
+}
+
 const REFINE_STEPS = Object.freeze({
   front: refineFrontRow,
   facing: refineFacings,
@@ -763,12 +994,19 @@ const REFINE_STEPS = Object.freeze({
   mire: refineMire,
   summon: (ctx, plan) => refineSummons(ctx, plan, 0),
   summon2: (ctx, plan) => refineSummons(ctx, plan, 1),
+  frail: refineFrail,
 });
+
+/** The refinement orders of prtsRefinedPlans, by expected effect (the measured rounds). */
+const REFINE_ORDERS = Object.freeze([['facing1', 'mire', 'summon'], ['summon'], ['front', 'facing1'], ['facing'], ['summon2'], ['facing1']]);
+/** Rows 6a / 6l: put first when the wave has ranged enemies or death hazards (prtsWaveSummary). */
+const THREAT_ORDERS = Object.freeze([['frail'], ['frail', 'facing1', 'mire', 'summon']]);
 
 /**
  * Refined copies of `plan` worth a rehearsal slot, by expected effect (the measured rounds: a summon's tile and a
  * dealer's facing each turned a leaking round into a clean one): every refinement together, the summons on their best
- * guessed tile alone, the facings alone, the summons on their second guess, the front row with its facings. Copies
+ * guessed tile alone, the facings alone, the summons on their second guess, the front row with its facings. A wave with
+ * ranged enemies or death hazards (prtsWaveSummary) puts the frail units out of their reach first (rows 6a / 6l). Copies
  * equal to `plan` or to each other are left out. No randomness, no simulation: the rehearsal judges them.
  */
 export function prtsRefinedPlans(m, ps, chosen, plan) {
@@ -776,7 +1014,13 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
   const ctx = refineContext(m, ps, chosen);
   const seen = new Set([planSignature(plan)]);
   const out = [];
-  const orders = [['facing1', 'mire', 'summon'], ['summon'], ['front', 'facing1'], ['facing'], ['summon2'], ['facing1']];
+  const w = prtsWaveSummary(m, ps);
+  // a threat variant second, behind the measured best refinement, the combined one after the front row (round 4 of the
+  // recorded match, I:/ClaudeCrew/work/lead-prts/wave/meas4b.log: both first pushed the front-row variant, the round's
+  // best, out of a count of 6)
+  const orders = w.reach > 0 || w.hazardRadius > 0
+    ? [REFINE_ORDERS[0], THREAT_ORDERS[0], REFINE_ORDERS[1], REFINE_ORDERS[2], THREAT_ORDERS[1], ...REFINE_ORDERS.slice(3)]
+    : REFINE_ORDERS;
   for (const names of orders) {
     const next = copyPlan(plan);
     let any = false;

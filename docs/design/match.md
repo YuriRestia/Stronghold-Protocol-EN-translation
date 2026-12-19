@@ -189,7 +189,11 @@ later packages copy into its own code. Its rehearsals use their own ranking (`li
 leader damage and layer gains, more kills, then fewer own operators lost, then the quicker clear) and, on wave rounds,
 put refined copies of the first candidate in about half of the other rehearsal slots without adding candidates
 (`botPrtsPlacement.js prtsRefinedPlans`: one suspect facing turned to its lane, summons on the tiles a static guess
-rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). A count above 8
+rates best, the damage dealer behind two front-row blockers, off mire tiles; with ranged enemies or death hazards in
+the wave preview (`botPrtsWave.js prtsWaveSummary`: `applyWay` / `rangeRadius`, `PollutedDie`), the frail units off the
+hazards and out of the walking enemies' reach behind the blockers; the rehearsal picks). Unlike the legacy bot's, her
+wave-round candidates fight with the bond layers and funds the prep end leaves (`prtsPrepEndState`: the seat's own
+`onPrepEnd` effects and `endPrep` on a detached copy of the match with each candidate's board). A count above 8
 (`opts.botRehearsal`, sweeps and tests only, up to 64; `SP_BOT_REHEARSAL` and host tasks stay at 8 at most) also plans a
 fixed grid of layout settings (`SWEEP_LAYOUT_VARIANTS`) on wave rounds, keeps every distinct plan and fills the slots left
 with refined copies of the plans, then of those copies, never a duplicate (a board short of distinct layouts rehearses

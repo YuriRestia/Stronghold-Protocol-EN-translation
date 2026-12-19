@@ -1,6 +1,6 @@
 // (fork) PRTS's own rehearsal judge and refined layout candidates (server/sim/rehearsal.js order 'losses',
-// server/match/botPrtsPlacement.js prtsRefinedPlans; crew-docs/PRTS-playbook.md rows 6c2, 6k, 6l, 6m, 6n). Small
-// synthetic boards: no recording, no full match.
+// server/match/botPrtsPlacement.js prtsRefinedPlans and prtsPrepEndState, server/match/botPrtsWave.js;
+// crew-docs/PRTS-playbook.md rows 6a, 6c2, 6k, 6l, 6m, 6n). Small synthetic boards: no recording, no full match.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
@@ -9,7 +9,8 @@ import { PRTS_REHEARSAL_LIMITS, prtsArrangeSteps, prtsNormalSustainArrangeSteps,
 import { REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
 import { POOL_MAX_CANDIDATES } from '../../server/match/botRehearsalPool.js';
 import { RehearsalRun, RehearsalScore } from '../../server/sim/rehearsal.js';
-import { DATA, makeMatch } from './harness.js';
+import { prtsWaveSummary } from '../../server/match/botPrtsWave.js';
+import { DATA, give, makeMatch } from './harness.js';
 
 /** A finished stand-in battle: `deaths` own operators lost, cleared at `time` game seconds. */
 const fakeBattle = ({ leaks = 0, kills = 9, deaths = 0, time = 50, gains = {} }) => ({
@@ -191,6 +192,107 @@ test('PRTS candidates: a sweep count above 8 rehearses more distinct layouts; 6 
   const sustain = [8, 16, 40, 64].map((n) => candidatesAt(n, prtsNormalSustainArrangeSteps));
   for (const list of sustain) assert.equal(new Set(list).size, list.length, 'sustain path: no duplicates');
   t.diagnostic(`sustain path candidates at 8 / 16 / 40 / 64: ${sustain.map((l) => l.length).join(' / ')}`);
+});
+
+test('PRTS wave reading: ranged reach, death hazards and flyers come from the enemy records (rows 6a, 6l)', () => {
+  const { h, m, ps } = prepSeat();
+  const base = m.wave;
+  const withEnemy = (key) => ({ ...base, spawns: base.spawns.map((s) => ({ ...s, enemyKey: key })) });
+  m.wave = withEnemy('enemy_1275_dwlock_2'); // 萨卡兹王庭军精锐术师: RANGED, rangeRadius 2.5
+  let w = prtsWaveSummary(m, ps);
+  assert.equal(w.groundReach, 2.5);
+  assert.equal(w.hazardRadius, 0);
+  m.wave = withEnemy('enemy_1267_nhpbr'); // 萨卡兹枯朽战士: MELEE, PollutedDie.projectile_range 2
+  w = prtsWaveSummary(m, ps);
+  assert.equal(w.reach, 0, 'a melee enemy reaches nobody');
+  assert.deepEqual(w.hazards.map((x) => [x.key, x.radius, x.seconds]), [['enemy_1267_nhpbr', 2, 8]]);
+  m.wave = withEnemy('enemy_1272_nhtank'); // 萨卡兹枯朽战车: ALL, 2.2
+  assert.equal(prtsWaveSummary(m, ps).groundReach, 2.2);
+  m.wave = base;
+  h.m.dispose();
+});
+
+test('PRTS candidates: a frail attack-to-heal medic in ranged reach gets a variant behind the blockers, not without ranged enemies (row 6a)', () => {
+  const { h, m, ps, model } = prepSeat();
+  const vendela = chessBy('Vendela');
+  const defenders = [chessBy('Liskarm'), chessBy('Texas')];
+  assert.ok(vendela && defenders.every(Boolean), 'data has the operators');
+  assert.equal(vendela.subProfessionId, 'incantationmedic');
+  // the longest ground route; both defenders on its first legal road tiles from the 5th on (the enemies walk 4 tiles
+  // first: on this stage's small board the whole road is within 2.5 tiles of the back, so the hold must come early)
+  const rt = model.routes.filter((r) => !r.fly).sort((a, b) => b.tiles.length - a.tiles.length)[0];
+  const legalD = defenders.map((d) => new Set(legalKeys(ps, d)));
+  const roadIdx = rt.tiles.map((k, i) => [k, i]).filter(([k, i]) => i >= 4 && legalD.every((s) => s.has(k)));
+  assert.ok(roadIdx.length >= 2, 'road tiles for the blockers');
+  const [[k1, i1], [k2]] = roadIdx;
+  const plan = new LayoutPlan([[401, k1], [402, k2]]);
+  const chosen = defenders.map((d, i) => ({ uid: 401 + i, id: d.chessId, kind: 'chess' }));
+  const held = Math.min(i1, rt.tiles.indexOf(k2));
+  const upstream = rt.tiles.slice(0, held).map(parseKey);
+  const dist = (k) => { const [r, c] = parseKey(k); return Math.min(...upstream.map(([ur, uc]) => Math.hypot(r - ur, c - uc))); };
+  // Vendela on a free legal tile right beside the walking enemies, her range on the road
+  const taken = new Set(plan.values());
+  const spot = legalKeys(ps, vendela).filter((k) => !taken.has(k) && dist(k) <= 1.5).find((k) => {
+    const [r, c] = parseKey(k);
+    return ['RIGHT', 'LEFT', 'UP', 'DOWN'].some((dir) => rangeTiles(vendela, r, c, dir).some((t) => model.index.has(t)));
+  });
+  assert.ok(spot, 'a forward tile for her');
+  plan.set(403, spot);
+  plan.dirs.set(403, ['RIGHT', 'LEFT', 'UP', 'DOWN'].find((dir) => { const [r, c] = parseKey(spot); return rangeTiles(vendela, r, c, dir).some((t) => model.index.has(t)); }));
+  chosen.push({ uid: 403, id: vendela.chessId, kind: 'chess' });
+  const base = m.wave;
+  const withEnemy = (key) => ({ ...base, spawns: base.spawns.map((s) => ({ ...s, enemyKey: key })) });
+  // ranged enemies come: a variant takes her out of their reach (2.5 tiles of the road they walk before the blockers)
+  m.wave = withEnemy('enemy_1275_dwlock_2');
+  const ranged = prtsRefinedPlans(m, ps, chosen, plan);
+  const back = ranged.find((v) => v.get(403) !== spot);
+  assert.ok(back, 'a variant moves her');
+  assert.ok(dist(back.get(403)) > 2.5, `${back.get(403)} is out of reach of the walking enemies`);
+  assert.ok(ranged.indexOf(back) <= 1, 'the threat variant is among the first two (a count of 6 rehearses it)');
+  assert.equal(plan.get(403), spot, 'the default candidate is untouched');
+  // no ranged enemy (and no death hazard): she may stay forward, no variant moves her
+  m.wave = withEnemy('enemy_1010_demon'); // 萨卡兹大剑手: MELEE
+  const melee = prtsRefinedPlans(m, ps, chosen, plan);
+  assert.ok(melee.every((v) => v.get(403) === spot), 'no variant moves her without ranged enemies');
+  m.wave = base;
+  h.m.dispose();
+});
+
+test('PRTS rehearsal: the candidates fight with the layers and funds the prep end leaves (助力 +2 on every active bond)', () => {
+  const h = makeMatch({ mode: 'solo', fake: true, seed: 90, botStrategy: 'prts',
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }] });
+  try {
+    h.start();
+    h.toPrep(1);
+    const m = h.m;
+    const ps = m.order[0];
+    assert.ok(m.wave, 'a prep with a wave');
+    for (const p of [...ps.board.values(), ...ps.hand.filter(Boolean)]) if (p.kind === 'chess') ps.returnCopies(p);
+    ps.board.clear();
+    ps.hand.fill(null);
+    ps.layers = {};
+    // two 助力 and two 精准 (test/content/bonds_addon.test.js 助力 meta): 助力 adds 2 layers to both at the prep end
+    for (const id of ['chess_char_1_13_a', 'chess_char_6_14_a', 'chess_char_1_09_a', 'chess_char_4_06_a']) give(m, ps, id, 'hand');
+    ps.funds = 7;
+    ps.recompute();
+    m.botRehearsal = 2;
+    const job = runSteps(prtsArrangeSteps(m, ps, { final: true, defer: true }));
+    assert.ok(job && job.inputs.length >= 2, 'a rehearsal job with candidates');
+    // the board of the first candidate is on the live board (the deferred job applies it); the real prep end follows,
+    // as Match.endPrep runs it, and the battle's input is built from what it leaves
+    assert.ok(ps.bonds.deputShip?.active, '助力 is active on the board');
+    m.dispatch(ps, 'onPrepEnd', { round: m.round });
+    ps.endPrep();
+    const real = m._normalOpts(ps).players[0];
+    const reh = job.inputs[0].players[0];
+    const layersOf = (input) => Object.fromEntries(Object.entries(input.bonds).map(([id, b]) => [id, b.layers]));
+    assert.equal(real.bonds.deputShip.layers, 2, 'the prep end added layers');
+    assert.deepEqual(layersOf(reh), layersOf(real), 'the rehearsal fights with the battle\'s layers');
+    assert.equal(reh.contentInfo.funds, real.contentInfo.funds, 'and its funds');
+    assert.equal(job.inputs[0].seed, m._normalOpts(ps).seed, 'on the battle\'s seed');
+  } finally {
+    h.m.dispose();
+  }
 });
 
 test('PRTS candidates: Match takes a rehearsal count up to POOL_MAX_CANDIDATES (64)', () => {
