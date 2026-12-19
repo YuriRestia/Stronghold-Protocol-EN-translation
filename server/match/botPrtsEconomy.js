@@ -70,6 +70,7 @@ import {
   foresightSmartLevelSix,
   foresightSnipeSteps,
   peekFutureShops,
+  predictMergeOffer,
   refreshCostForSteps,
   scoreForesightSlot,
 } from './botPrtsForesight.js';
@@ -1377,11 +1378,89 @@ function mergeValueOf(m, ps, rec, ctx, econ, { inFocus, isDiy, onBoardBase }) {
   const liveEngine = econ.gainCountLive || econ.stackPerRound > 0 || liveRecurringOf(econ) >= 2 || econ.estGoldPerRound > 0;
   const matters = inFocus || isDiy || liveEngine || tier >= level || (onBoardBase && tier >= 3);
   if (matters) return MERGE_DONE_KEEP;
-  const rewardTier = Math.min(level + 1, 6);
-  return Math.min(MERGE_DONE_LOOSE, TIER_POWER[rewardTier] * MERGE_REWARD_W + TIER_POWER[tier] * MERGE_ELITE_W);
+  return Math.min(MERGE_DONE_LOOSE, mergeRewardFlat(ctx.gd, ps) * MERGE_REWARD_W + TIER_POWER[tier] * MERGE_ELITE_W);
 }
 
-export function prtsBuyScore(m, ps, id, ctx) {
+/** The merge reward's tier power: TIER_POWER of the offer's tier (gamedata rewardOffer: min(level + tierOffset, maxTier)). */
+function mergeRewardFlat(gd, ps) {
+  const ro = typeof gd.rewardOffer === 'function' ? gd.rewardOffer() : { tierOffset: 1, maxTier: 6 };
+  const tier = Math.max(1, Math.min(6, (ps.shop?.level ?? 1) + (ro.tierOffset ?? 1), ro.maxTier ?? 6));
+  return TIER_POWER[tier];
+}
+
+/**
+ * Row SP16: `offerAt` for an acquisition that happens now (a live shop card, a reward pick): the offer rolls from the
+ * shop stream as it stands.
+ */
+export const MERGE_OFFER_NOW = Object.freeze({ rng: null, taken: null });
+// Bot tuning (row SP16, bounds): merge offers read per buy context (each read: rewardOffer().count pool rolls and one
+// offer pick, prtsOfferPick, over the predicted operators); past it a merge is valued by the tier fallback.
+export const MERGE_READS_PER_CTX = 12;
+// Bot tuning (row SP16): how deep a reward chains. 1: a predicted offer's pick that would itself complete a merge is
+// valued with the tier fallback for its own reward (its stream position is known, its pick's state is not).
+export const MERGE_OFFER_CHAIN_MAX = 1;
+
+/**
+ * Row SP16: the predicted reward offer of acquiring `id` at `offerAt` (botPrtsForesight.js predictMergeOffer) and the
+ * pick she would take from it (prtsOfferPick, the same scores prtsTakeOffers takes it by), or null: no prediction
+ * possible (see predictMergeOffer), the chain depth (MERGE_OFFER_CHAIN_MAX) or the context's read budget
+ * (MERGE_READS_PER_CTX) reached. { offer, pick, pickId, score } with `score` in buy-score points. Cached per context,
+ * stream position and pool lowering.
+ */
+export function prtsMergeOfferRead(m, ps, id, ctx, offerAt = MERGE_OFFER_NOW) {
+  if (!offerAt || (ctx._offerDepth || 0) >= MERGE_OFFER_CHAIN_MAX) return null;
+  const stream = offerAt.rng ?? m?.rngShop;
+  const state = typeof stream?.state === 'function' ? String(stream.state()) : null;
+  const takenKey = offerAt.taken ? [...offerAt.taken].map(([b, n]) => `${b}:${n}`).join() : '';
+  const cache = ctx._mergeOffers || (ctx._mergeOffers = new Map());
+  const key = state == null ? null : `${id}|${state}|${takenKey}|${ps.shop?.level}`;
+  if (key && cache.has(key)) return cache.get(key);
+  if ((ctx._mergeReads || 0) >= MERGE_READS_PER_CTX) return null;
+  ctx._mergeReads = (ctx._mergeReads || 0) + 1;
+  const offer = predictMergeOffer(m, ps, id, offerAt);
+  let out = null;
+  if (offer && offer.ids.length) {
+    const slots = offer.ids.map((x) => ({ kind: 'chess', id: x, price: 0, sold: false }));
+    ctx._offerDepth = (ctx._offerDepth || 0) + 1;
+    try {
+      const pick = prtsOfferPick(m, ps, { tier: offer.tier, source: 'merge', slots }, ctx);
+      if (pick.idx >= 0) out = { offer, pick: pick.idx, pickId: offer.ids[pick.idx], score: pick.score };
+    } finally {
+      ctx._offerDepth--;
+    }
+  }
+  if (key) cache.set(key, out);
+  return out;
+}
+
+/**
+ * Row SP16 with the user's addition (cheap reward rolls): what the merge reward a copy of `id` leads to is worth, net of
+ * what still has to be paid to reach that merge. `stillNeeded`: copies she still lacks after this one (data
+ * mergeCount, gamedata upgradeNum, less the normal copies she owns, less this one); `cost`: those copies at their shop
+ * price. `reward`: the best pick of the predicted offer when this copy completes the merge at `offerAt`
+ * (prtsMergeOfferRead), else the tier fallback (an average operator of the reward tier, TIER_POWER × MERGE_REWARD_W:
+ * a later merge rolls from a stream position no read can know). `net = reward − cost`: an operator that merges at 2
+ * copies is the cheapest reward roll when its one missing copy costs less than the two another lacks.
+ * { reward, flat, predicted, read, stillNeeded, cost, net }.
+ */
+export function mergeRewardNet(m, ps, id, ctx, { offerAt = null } = {}) {
+  const gd = ctx.gd;
+  const base = gd.baseIdOf(id);
+  const need = gd.mergeCount(base) || 3;
+  const owned = ctx.copies.get(base) || 0;
+  const stillNeeded = Math.max(0, need - owned - 1);
+  const flat = mergeRewardFlat(gd, ps) * MERGE_REWARD_W;
+  const read = stillNeeded === 0 && offerAt ? prtsMergeOfferRead(m, ps, id, ctx, offerAt) : null;
+  const reward = read ? read.score : flat;
+  const cost = stillNeeded * gd.chessPrice(base);
+  return { reward, flat, predicted: !!read, read, stillNeeded, cost, net: reward - cost };
+}
+
+/**
+ * `offerAt` (row SP16): where the acquisition of `id` happens on the shop stream, for a copy that completes a merge
+ * ({ rng, taken } for predictMergeOffer; MERGE_OFFER_NOW for one taken now); null values its reward by the tier fallback.
+ */
+export function prtsBuyScore(m, ps, id, ctx, { offerAt = null } = {}) {
   const gd = ctx.gd;
   const rec = gd.chess(id);
   if (!rec) return 0;
@@ -1472,14 +1551,21 @@ export function prtsBuyScore(m, ps, id, ctx) {
   }
 
   const hasElite = ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id));
-  if (!rec.isGolden && ownedCopies > 0) {
+  // a first copy of an operator that merges at 2 copies (data mergeCount) already leaves its merge one copy short, as a
+  // pair does for 3: it holds the same pair ticket
+  const startsPair = !isDiy && ownedCopies === 0 && need > 1 && ownedCopies + 2 >= need;
+  if (!rec.isGolden && (ownedCopies > 0 || startsPair)) {
     const onBoardBase = [...ps.board.values()].some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === base);
     const mergeValue = mergeValueOf(m, ps, rec, ctx, econ, { inFocus, isDiy, onBoardBase });
+    // row SP16: the reward a copy leads to, net of the copies still to buy (mergeRewardNet); a copy that completes the
+    // merge now gains what its predicted offer's best pick is worth above an average pick of that tier
+    const net = mergeRewardNet(m, ps, id, ctx, { offerAt });
     // row 6e: a merge held for a higher shop level (prtsHoldMerge) is worth nothing now; the pair waits
-    if (ownedCopies + 1 >= need) s += prtsHoldMerge(m, ps, id) ? 0 : mergeValue;
+    if (ownedCopies + 1 >= need) s += prtsHoldMerge(m, ps, id) ? 0 : mergeValue + (net.reward - net.flat);
     else if (isDiy) s += 28;
-    else if (ownedCopies + 2 >= need) s += pairTicketValue(m, ps, base, ctx, mergeValue, gd.chessPrice(base));
-    else s += 2;
+    else if (ownedCopies + 2 >= need) {
+      s += pairTicketValue(m, ps, base, ctx, Math.max(0, mergeValue - net.cost), gd.chessPrice(base));
+    } else s += 2;
   }
 
   if (!ctx.owned.bases.has(base)) {
@@ -1899,70 +1985,182 @@ export function prtsInvestorSpendDown(m, ps) {
  * assembling hyper seat and a missing Kjerag member on the assembling Jessica seat; a full hand makes room first
  * (makePrtsHandRoom), and a morph that is sold on arrival is sold at once.
  */
+/**
+ * The pick PRTS takes from one offer and its score: each slot scored by her own valuation (prtsBuyScore and the NNUE
+ * board delta for chess from round 8, effect classes for items), a missing Investor member first on the assembling
+ * hyper seat and a missing Kjerag member on the assembling Jessica seat. prtsTakeOffers takes this pick, and a merge's
+ * predicted offer is valued by it (prtsMergeOfferRead), so the pick she values is the pick she takes. `offerAt` is
+ * passed to prtsBuyScore: a reward pick that completes a merge rolls its own offer at once, at the stream it names.
+ * { idx, score } (idx -1: nothing to take).
+ */
+export function prtsOfferPick(m, ps, offer, ctx, { offerAt = null } = {}) {
+  const gd = ctx.gd;
+  const focus = ctx.focus;
+  const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
+  const boardUnits = m.round >= 8 ? [...ps.board.values()].filter((p) => p?.kind === 'chess') : null;
+  const baseNnue = boardUnits ? nnueScoreBoard(m, ps, boardUnits).value : 0;
+  let best = -1;
+  let bestScore = -Infinity;
+  const scores = [];
+
+  (offer?.slots || []).forEach((slot, idx) => {
+    if (!slot || slot.sold) return;
+    let sc;
+    if (slot.kind === 'item') {
+      const rec = gd.item(slot.id);
+      const effKey = rec?.buffs?.[0]?.key || '';
+      if (!canUseItemPiece(m, ps, slot.id)) sc = -10;
+      else if (rec?.canGiveBond) sc = 80;
+      else if (effKey === 'use_equip_upgrade_char' || effKey === 'equip_round_start_upgrade_char') sc = 50;
+      else if (effKey === 'use_equip_reward_char_chess') sc = 35;
+      else if (effKey === 'use_equip_reward_special_goods_char_chess') sc = 30;
+      else if (rec?.giveBondId && rec.giveBondId === focus && ownEffect !== 'band_cannot') sc = 32;
+      else sc = 10 + (gd.tierOf(slot.id) || 1) * 5;
+    } else {
+      sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt });
+      if (boardUnits && sc > -50) {
+        const virtualPiece = { id: slot.id, kind: 'chess', items: [] };
+        let trialUnits;
+        if (boardUnits.length < ps.deployCap) {
+          trialUnits = [...boardUnits, virtualPiece];
+        } else {
+          let minIdx = 0;
+          let minTier = Infinity;
+          for (let i = 0; i < boardUnits.length; i++) {
+            const t = (gd.tierOf(boardUnits[i].id) || 1) + (gd.isGolden(boardUnits[i].id) ? 10 : 0);
+            if (t < minTier) {
+              minTier = t;
+              minIdx = i;
+            }
+          }
+          trialUnits = boardUnits.slice();
+          trialUnits[minIdx] = virtualPiece;
+        }
+        const delta = (nnueScoreBoard(m, ps, trialUnits).value - baseNnue) * 12;
+        sc += Math.max(-10, Math.min(18, delta));
+      }
+    }
+    scores[idx] = sc;
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = idx;
+    }
+  });
+
+  // the hyper seat assembling Investor takes a member it does not own yet over the scored pick, and so does the
+  // solo Jessica seat assembling Kjerag (botPrtsPager.js pagerOfferPick)
+  const investorPick = investorOfferPick(m, ps, offer);
+  const pagerPick = pagerOfferPick(m, ps, offer);
+  if (investorPick >= 0) best = investorPick;
+  else if (pagerPick >= 0) best = pagerPick;
+  return { idx: best, score: best >= 0 ? (scores[best] ?? bestScore) : -Infinity };
+}
+
+// Bot tuning (row SP16, bounds): the merges of one shop whose orders are compared (2 merges: 2 orders, 4 offer reads).
+export const MERGE_ORDER_MAX = 2;
+// Bot tuning: merge read lines in her trace per prep (the theater's thoughts).
+const MERGE_TRACE_PREP_MAX = 4;
+
+/**
+ * Row SP16: which of the live shop's merges she takes first when she can take two this step. Each order is valued by
+ * the picks of the offers it rolls: the first merge's offer from the stream as it stands, the second's from the stream
+ * that offer leaves, with the copies the first merge and its pick take (prtsMergeOfferRead). The order with the higher
+ * sum goes first. Read at the moment of acting (the same generator step as the buy), so it is exact on the shared stream
+ * too (mergeReadHolds). Null when fewer than two merges pass the merge step's gate (`hold(idx)`) and are affordable
+ * together, when a read is
+ * not possible, or when the first pick lands on the other merge's base. { first, second, total, other, reads }.
+ */
+export function prtsMergeOrder(m, ps, ctx, { hold = null } = {}) {
+  const gd = ctx.gd;
+  const cands = [];
+  (ps.shop?.slots || []).forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'chess' || cands.length >= MERGE_ORDER_MAX) return;
+    if (!prtsMergesNow(m, ps, slot.id) || cands.some((c) => c.base === gd.baseIdOf(slot.id))) return;
+    const price = ps.priceOf(slot);
+    // the same gate as the buy loop's merge step: what the spending plan holds for its other buys stays
+    if (price > ps.funds || (hold && ps.funds - price < hold(idx))) return;
+    cands.push({ idx, id: slot.id, base: gd.baseIdOf(slot.id), price });
+  });
+  if (cands.length < 2) return null;
+  const [a, b] = cands;
+  if (a.price + b.price > ps.funds) return null;
+  const orderTotal = (x, y) => {
+    const first = prtsMergeOfferRead(m, ps, x.id, ctx, MERGE_OFFER_NOW);
+    if (!first || gd.baseIdOf(first.pickId) === y.base) return null;
+    const taken = new Map(first.offer.taken);
+    const pickBase = gd.baseIdOf(first.pickId);
+    taken.set(pickBase, (taken.get(pickBase) || 0) + 1);
+    const second = prtsMergeOfferRead(m, ps, y.id, ctx, { rng: first.offer.rng, taken });
+    return second ? { first: x.idx, second: y.idx, total: first.score + second.score, reads: [first, second] } : null;
+  };
+  const ab = orderTotal(a, b);
+  const ba = orderTotal(b, a);
+  if (!ab || !ba) return null;
+  const win = ba.total > ab.total + 1e-9 ? ba : ab;
+  const lose = win === ab ? ba : ab;
+  return { ...win, other: lose.total };
+}
+
+/**
+ * Row SP16: before she buys a merge she read, the pick she valued it by is kept (prtsState mergeWant: the round, the
+ * offer's operators and the pick), so prtsTakeOffers takes that pick from that offer when it rolls as read, though the
+ * merge itself changes her board before she picks. Cleared by the pick, or by a read that is not possible.
+ */
+function rememberMergeWant(m, ps, ctx, idx) {
+  const slot = ps.shop.slots[idx];
+  const read = slot ? prtsMergeOfferRead(m, ps, slot.id, ctx, MERGE_OFFER_NOW) : null;
+  prtsState(ps).mergeWant = read ? { round: m.round, ids: read.offer.ids.slice(), pickId: read.pickId } : null;
+}
+
+/** The index of the remembered pick (rememberMergeWant) in `offer`, or -1 when it is not the offer she read. */
+function mergeWantIdx(m, ps, offer) {
+  const want = prtsState(ps).mergeWant;
+  if (!want || want.round !== m.round || offer?.source !== 'merge') return -1;
+  const ids = (offer.slots || []).map((s) => s?.id);
+  if (ids.length !== want.ids.length || ids.some((id, i) => id !== want.ids[i])) return -1;
+  const idx = ids.indexOf(want.pickId);
+  return idx >= 0 && !offer.slots[idx].sold ? idx : -1;
+}
+
+/**
+ * Row SP16 trace: one thoughts line when she buys a merge whose offer she read (what it will offer, which pick she
+ * wants) and, when two merges were ordered, the order and its gain. At most MERGE_TRACE_PREP_MAX lines a prep; untraced
+ * matches and the planner's copies do nothing.
+ */
+function noteMergeRead(m, ps, ctx, idx, ordered) {
+  if (!m?.onBotTrace || m._botPrtsPlanning) return;
+  const st = prtsState(ps);
+  if (st.mergeTrace?.round !== m.round) st.mergeTrace = { round: m.round, n: 0 };
+  if (st.mergeTrace.n >= MERGE_TRACE_PREP_MAX) return;
+  const slot = ps.shop.slots[idx];
+  const read = slot ? prtsMergeOfferRead(m, ps, slot.id, ctx, MERGE_OFFER_NOW) : null;
+  if (!read) return;
+  st.mergeTrace.n++;
+  const gd = ctx.gd;
+  const nameOf = (id) => gd.chess(id)?.appellation || id;
+  let reason = `merge ${nameOf(slot.id)}: offer ${read.offer.ids.map(nameOf).join(', ')} (tier ${read.offer.tier}); `
+    + `wants ${nameOf(read.pickId)} (${traceNum(read.score)})`;
+  if (ordered) {
+    const then = ps.shop.slots[ordered.second];
+    reason += `; first, then ${nameOf(then?.id)}: ${traceNum(ordered.total)} vs ${traceNum(ordered.other)} the other way`;
+  }
+  emitPrtsTrace(m, ps, { stage: 'MERGE', goal: 'Merge offer read ahead', reason, econGate: `${ps.funds}g` });
+}
+
 export function prtsTakeOffers(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const cachedModel = ps.offers?.length ? fieldModel(m, ps) : null;
 
   for (let guard = 0; guard < 6 && ps.offers?.length; guard++) {
     const offer = ps.offers[0];
     const ctx = buildContext(m, ps, cachedModel);
-    const boardUnits = m.round >= 8 ? [...ps.board.values()].filter((p) => p?.kind === 'chess') : null;
-    const baseNnue = boardUnits ? nnueScoreBoard(m, ps, boardUnits).value : 0;
-    let best = -1;
-    let bestScore = -Infinity;
-
-    offer.slots.forEach((slot, idx) => {
-      if (!slot || slot.sold) return;
-      let sc;
-      if (slot.kind === 'item') {
-        const rec = gd.item(slot.id);
-        const effKey = rec?.buffs?.[0]?.key || '';
-        if (!canUseItemPiece(m, ps, slot.id)) sc = -10;
-        else if (rec?.canGiveBond) sc = 80;
-        else if (effKey === 'use_equip_upgrade_char' || effKey === 'equip_round_start_upgrade_char') sc = 50;
-        else if (effKey === 'use_equip_reward_char_chess') sc = 35;
-        else if (effKey === 'use_equip_reward_special_goods_char_chess') sc = 30;
-        else if (rec?.giveBondId && rec.giveBondId === focus && ownEffect !== 'band_cannot') sc = 32;
-        else sc = 10 + (gd.tierOf(slot.id) || 1) * 5;
-      } else {
-        sc = prtsBuyScore(m, ps, slot.id, ctx);
-        if (boardUnits && sc > -50) {
-          const virtualPiece = { id: slot.id, kind: 'chess', items: [] };
-          let trialUnits;
-          if (boardUnits.length < ps.deployCap) {
-            trialUnits = [...boardUnits, virtualPiece];
-          } else {
-            let minIdx = 0;
-            let minTier = Infinity;
-            for (let i = 0; i < boardUnits.length; i++) {
-              const t = (gd.tierOf(boardUnits[i].id) || 1) + (gd.isGolden(boardUnits[i].id) ? 10 : 0);
-              if (t < minTier) {
-                minTier = t;
-                minIdx = i;
-              }
-            }
-            trialUnits = boardUnits.slice();
-            trialUnits[minIdx] = virtualPiece;
-          }
-          const delta = (nnueScoreBoard(m, ps, trialUnits).value - baseNnue) * 12;
-          sc += Math.max(-10, Math.min(18, delta));
-        }
-      }
-      if (sc > bestScore) {
-        bestScore = sc;
-        best = idx;
-      }
-    });
-
-    // the hyper seat assembling Investor takes a member it does not own yet over the scored pick, and so does the
-    // solo Jessica seat assembling Kjerag (botPrtsPager.js pagerOfferPick)
-    const investorPick = investorOfferPick(m, ps, offer);
-    const pagerPick = pagerOfferPick(m, ps, offer);
-    if (investorPick >= 0) best = investorPick;
-    else if (pagerPick >= 0) best = pagerPick;
+    // row SP16: the offer of a merge she read gives the pick she valued it by (rememberMergeWant); any other offer is
+    // scored now, and a pick that completes a merge rolls its offer from the stream as it stands
+    const wanted = mergeWantIdx(m, ps, offer);
+    const best = wanted >= 0 ? wanted : prtsOfferPick(m, ps, offer, ctx, { offerAt: MERGE_OFFER_NOW }).idx;
+    if (wanted >= 0) prtsState(ps).mergeWant = null;
 
     if (best < 0) break;
     if (freeSlot(ps.hand) < 0) makePrtsHandRoom(m, ps, ctx);
@@ -2293,10 +2491,11 @@ export function prtsHandStuck(m, ps) {
  * score less its net price, with the full-board gates (a lineup upgrade or a pair worth keeping), +10 while the board
  * has room. Row 6r: a card whose price is no more than its sale value (chess.json sellPrice; Minimalist, garrison_13_a,
  * buys for 1 and sells for 1) costs nothing to hold, so its price is not taken off. `funds` stands for the seat's funds
- * when it would buy the card.
+ * when it would buy the card. `offerAt` (row SP16): where on the shop stream the card is bought, for the reward offer of
+ * a copy that completes a merge (prtsBuyScore); a card of the live shop defaults to now.
  * @returns {{ sc: number, price: number, merges: boolean, forceBuy: boolean, bypassEv: boolean } | null}
  */
-function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardFull, cur, funds = ps.funds }) {
+function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardFull, cur, funds = ps.funds, offerAt = undefined }) {
   const gd = ctx.gd;
   const rec = gd.chess(slot.id);
   if (!rec) return null;
@@ -2338,7 +2537,8 @@ function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardF
   if (boardFull && !merges && funds - price < reserve) return null;
 
   const netPrice = price <= Number(rec.sellPrice ?? 1) ? 0 : price;
-  let sc = prtsBuyScore(m, ps, slot.id, ctx) - netPrice;
+  const at = offerAt !== undefined ? offerAt : ((ps.shop?.slots || []).includes(slot) ? MERGE_OFFER_NOW : null);
+  let sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt: at }) - netPrice;
   const forceBuy = merges
     || (focusNew && (focusCount < 3 || focusCount + 1 >= focusTop))
     || (isFocusDiy && ownedCopies === 0 && funds >= price + 4)
@@ -2569,11 +2769,18 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   let evals = 0;
   // the buy loop's value of operator `id` bought from `slot` (a shop card, or the result of an item line), need terms
   // included; null when the loop would not buy it
-  const unitValue = (slot) => {
+  const unitValue = (slot, offerAt = undefined) => {
     // past PLAN_MAX_EVALS distinct cards a card counts by the snipe list alone (the plan's cost bound)
     if (evals++ >= PLAN_MAX_EVALS) return null;
-    const ev = evalShopChess(m, ps, slot, ctx, evalOpts);
+    const ev = evalShopChess(m, ps, slot, ctx, { ...evalOpts, offerAt });
     return ev ? ev.sc + needOf(slot.id) : null;
+  };
+  // row SP16: a card that completes a merge is valued with the offer it rolls where the plan buys it (`at`: the
+  // stream after the refreshes and the merges before it), so its cache entry is per stream position
+  const atKey = (at) => {
+    if (!at) return 'est';
+    const s = at.rng && typeof at.rng.state === 'function' ? at.rng.state() : 'now';
+    return `${s}|${at.taken ? [...at.taken].map(([b, n]) => `${b}:${n}`).join() : ''}`;
   };
   // rows 6i, 6j2: an item of this shop whose result she reads (botPrtsItems.js readItemResults) is the line "buy the
   // item, equip it on that carrier": valued as buying the operator it gives directly, at the item's price instead of
@@ -2593,17 +2800,19 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     }
     return line;
   };
-  const valueOf = (slot, live = false) => {
+  const valueOf = (slot, live = false, at = null) => {
     if (!slot || slot.sold || !slot.id) return null;
     const readable = live && slot.kind === 'item';
-    const key = `${readable ? 'line' : slot.kind}:${slot.id}`;
+    const mergeCard = slot.kind === 'chess' && !!ps.completesChessMerge(slot.id);
+    const offerAt = live ? MERGE_OFFER_NOW : at;
+    const key = `${readable ? 'line' : slot.kind}:${slot.id}${mergeCard ? `@${live ? 'now' : atKey(offerAt)}` : ''}`;
     if (cache.has(key)) return cache.get(key);
     const price = ps.priceOf(slot);
     let v = -Infinity;
     let merges = false;
     let line = null;
     if (slot.kind === 'chess') {
-      const sc = price <= budget ? unitValue(slot) : null;
+      const sc = price <= budget ? unitValue(slot, offerAt) : null;
       if (sc != null && sc >= minBuyScore) v = sc;
       merges = !!ps.completesChessMerge(slot.id);
     } else if (readable && price <= budget) {
@@ -2625,6 +2834,7 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
         v,
         price,
         slots: merges ? 0 : 1,
+        ...(mergeCard ? { mergeId: slot.id } : {}),
         base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id,
         kind: slot.kind,
         ...(line ? { reads: line.reads, carrier: line.carrier, readBase: gd.baseIdOf(line.reads) } : {}),
@@ -2635,11 +2845,11 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     cache.set(key, out);
     return out;
   };
-  const topCards = (slots, skip, live = false) => {
+  const topCards = (slots, skip, live = false, at = null) => {
     const out = [];
     const seen = new Set(skip);
     (slots || []).forEach((slot, idx) => {
-      const c = valueOf(slot, live);
+      const c = valueOf(slot, live, at);
       if (!c || seen.has(c.base) || c.price > budget) return;
       seen.add(c.base);
       out.push({ ...c, idx });
@@ -2656,17 +2866,41 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     const cost = picked.reduce((a, c) => a + c.price, 0);
     const used = picked.reduce((a, c) => a + c.slots, 0);
     if (cost > budget || used > handFree) continue;
-    const val0 = picked.reduce((a, c) => a + c.v, 0);
+    // row SP16: the merges of this subset roll their offers one after the other (the buy loop takes them first): each
+    // after the first is valued at the stream the earlier offers leave, with the copies their merges and picks take
+    // (prtsMergeOfferRead); the shops after them are peeked from that stream
+    let val0 = picked.reduce((a, c) => a + c.v, 0);
+    let chain = null;
+    for (const c of picked) {
+      if (!c.mergeId) continue;
+      const read = prtsMergeOfferRead(m, ps, c.mergeId, ctx, chain ?? MERGE_OFFER_NOW);
+      if (!read) {
+        chain = null;
+        break;
+      }
+      if (chain) {
+        const atNow = prtsMergeOfferRead(m, ps, c.mergeId, ctx, MERGE_OFFER_NOW);
+        if (atNow) val0 += read.score - atNow.score;
+      }
+      const after = new Map(read.offer.taken);
+      const pickBase = gd.baseIdOf(read.pickId);
+      after.set(pickBase, (after.get(pickBase) || 0) + 1);
+      chain = { rng: read.offer.rng, taken: after };
+    }
     if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask, held: cost };
     if (depth === 0) continue;
 
-    const taken = new Map();
+    const taken = new Map(chain?.taken || []);
     for (const c of picked) {
+      if (c.mergeId && chain) continue;
       // an item line takes the copy it gives from the pool, as a card does
       const b = c.kind === 'chess' ? c.base : c.readBase;
       if (b) taken.set(b, (taken.get(b) || 0) + 1);
     }
-    const future = shops ? shops.slice(0, depth) : peekFutureShops(m, ps, depth, { taken });
+    const streams = [];
+    const future = shops
+      ? shops.slice(0, depth)
+      : peekFutureShops(m, ps, depth, { taken, rng: chain?.rng ?? null, streams });
     const skip = picked.map((c) => c.base);
     const capLeft = budget - cost;
     const slotsLeft = handFree - used;
@@ -2674,7 +2908,10 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     let dp = Array.from({ length: slotsLeft + 1 }, () => new Array(Math.max(0, capLeft) + 1).fill(-Infinity));
     if (capLeft >= 0) dp[0][0] = 0;
     for (let j = 1; j <= future.length; j++) {
-      const cards = topCards(future[j - 1]?.slots, skip);
+      // a merge card of shop j rolls its offer from the stream after that shop's draws (an estimate when the plan also
+      // buys another merge in the same shop: the knapsack does not order them)
+      const at = streams[j - 1] ? { rng: streams[j - 1], taken } : null;
+      const cards = topCards(future[j - 1]?.slots, skip, false, at);
       for (const c of cards) {
         skip.push(c.base);
         const next = dp.map((row) => row.slice());
@@ -2742,7 +2979,10 @@ function planSig(m, ps) {
   const slots = (ps.shop?.slots || []).map((s) => (s ? `${s.kind}:${s.id}:${s.sold ? 1 : 0}` : '-')).join();
   const pieces = [...ps.allChess(), ...ps.hand.filter((q) => q?.kind === 'item')].map((q) => `${q.uid}:${q.id}`).join();
   const commit = prtsCurveLevelPrice(m, ps);
-  return `${m.round}|${ps.funds}|${ps.shop?.level}|${ps.shop?.freeRefreshes}|${commit}|${slots}|${pieces}`;
+  // row SP16: the plan's peeks and merge offer reads depend on the shop stream's position, which other seats move on the
+  // shared stream between her slices (botPrtsForesight.js mergeReadHolds)
+  const stream = typeof m.rngShop?.state === 'function' ? m.rngShop.state() : '-';
+  return `${m.round}|${ps.funds}|${ps.shop?.level}|${ps.shop?.freeRefreshes}|${commit}|${slots}|${pieces}|${stream}`;
 }
 
 /**
@@ -2901,13 +3141,20 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
         const price = ps.priceOf(slot);
         if (price > ps.funds || !prtsMergesNow(m, ps, slot.id)) return;
         if (hold && ps.funds - price < hold(idx)) return;
-        const sc = prtsBuyScore(m, ps, slot.id, ctx) - price;
+        const sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt: MERGE_OFFER_NOW }) - price;
         if (sc > bestMergeScore + 1e-9 || (bestMergeSlot >= 0 && Math.abs(sc - bestMergeScore) <= 1e-9 && price < bestMergePrice)) {
           bestMergeScore = sc;
           bestMergeSlot = idx;
           bestMergePrice = price;
         }
       });
+      // row SP16: with two merges to take, the order that rolls the better offers goes first (prtsMergeOrder)
+      const ordered = bestMergeSlot >= 0 ? prtsMergeOrder(m, ps, ctx, { hold }) : null;
+      if (ordered && ordered.first !== bestMergeSlot) bestMergeSlot = ordered.first;
+      if (bestMergeSlot >= 0) {
+        rememberMergeWant(m, ps, ctx, bestMergeSlot);
+        noteMergeRead(m, ps, ctx, bestMergeSlot, ordered);
+      }
       if (bestMergeSlot >= 0 && tryAction(() => ps.buy(bestMergeSlot))) {
         memo = null;
         yield;

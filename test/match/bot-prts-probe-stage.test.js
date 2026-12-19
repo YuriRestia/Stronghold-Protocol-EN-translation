@@ -22,12 +22,14 @@ import { DATA, give, legalTileFor, makeMatch } from './harness.js';
 // operators by id (appellations from data/i18n/en.json), as in bot-prts-probe.test.js
 const INSIDER = 'chess_char_1_01_a';
 const GUM = 'chess_char_1_10_a';
-const KAZEMARU = 'chess_char_2_11_a';
+const GRAVEL = 'chess_char_2_12_a';
 const METEOR = 'chess_char_3_17_a';
 
-// The Kazemaru / Meteor fixture was chosen for its static order (Kazemaru first, Meteor within the margin) before her buy
+// The Gravel / Meteor fixture was chosen for its static order (Gravel first, Meteor within the margin) before her buy
 // value read the profile table's board needs (botPrtsEconomy.js prtsNeedGain), which moves that order; the probe stage is
 // tested on that close pair, so these matches run without the table (test/match/bot-prts-needs.test.js covers the needs).
+// Gravel took Kazemaru's place once an operator that merges at 2 copies (data mergeCount) held a pair ticket from its
+// first copy, which put Kazemaru past the margin; Gravel merges at the default 3.
 const DATA_NO_TABLE = Object.fromEntries(Object.entries(DATA).filter(([k]) => k !== 'prts-unit-profiles'));
 const NODE = createBotWorkerEnv(DATA_NO_TABLE);
 
@@ -36,7 +38,7 @@ const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
 }));
 
 /**
- * The snapshot of seat 0 at a round 5 prep (a fixed wave) whose shop holds Kazemaru and Meteor within the margin (the
+ * The snapshot of seat 0 at a round 5 prep (a fixed wave) whose shop holds Gravel and Meteor within the margin (the
  * board of bot-prts-probe.test.js), as the server sends it with a host task (count 6: one buy decision is probed).
  */
 function probeWorld() {
@@ -67,7 +69,7 @@ function probeWorld() {
     p0.funds = 30;
     for (const id of [INSIDER, GUM]) give(m, p0, id, 'board', legalTileFor(m, p0, id));
     const { chess, item } = gd.shopSlots(3);
-    const ids = [KAZEMARU, METEOR];
+    const ids = [GRAVEL, METEOR];
     p0.shop.slots = [
       ...Array.from({ length: chess }, (_, i) => (ids[i]
         ? { kind: 'chess', id: ids[i], basePrice: gd.chessPrice(ids[i]), frozen: false, sold: false }
@@ -76,11 +78,11 @@ function probeWorld() {
     ];
     p0.shop.layout = { chess, item };
     p0.recompute();
-    // the board this test relies on: the two cards within the margin, Kazemaru the static pick
+    // the board this test relies on: the two cards within the margin, Gravel the static pick
     const plan = prtsSpendPlan(m, p0, buildContext(m, p0), { shops: [] });
     const vOf = (id) => plan.options.find((o) => p0.shop.slots[o.idx].id === id)?.v;
-    assert.equal(p0.shop.slots[plan.buys[0]].id, KAZEMARU, 'the static pick');
-    assert.ok(vOf(KAZEMARU) - vOf(METEOR) <= PROBE_MARGIN, 'the two are within the margin');
+    assert.equal(p0.shop.slots[plan.buys[0]].id, GRAVEL, 'the static pick');
+    assert.ok(vOf(GRAVEL) - vOf(METEOR) <= PROBE_MARGIN, 'the two are within the margin');
     return wire(buildWorld(m, p0, m.newBotTask(p0)));
   } finally {
     h.m.dispose();

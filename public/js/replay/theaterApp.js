@@ -1052,7 +1052,7 @@ function AimSlot({ slot, mark, row, horizon, bought, read = null, offer = null }
     ${tags.map(([c, t]) => html` <em class=${cx('th-tag', c)}>${t}</em>`)}
     ${mark?.why ? html` <span class="th-why">${mark.why}</span>` : null}
     ${read ? html`<${ReadLine} read=${read} now=${row === 0} />` : null}
-    ${offer ? html`<span class="th-why th-gives">merge offer if bought now: ${offer.ids.length ? offer.ids.map(chessName).join(', ') : 'none'}</span>` : null}
+    ${offer ? html`<span class="th-why th-gives">merge offer if bought now: ${offer.ids.length ? offer.ids.map(chessName).join(', ') : 'none'}${Number.isInteger(offer.pick) && offer.ids[offer.pick] ? `; she wants ${chessName(offer.ids[offer.pick])}` : ''}</span>` : null}
   </span>`;
 }
 
@@ -1110,7 +1110,7 @@ function ForesightPanel() {
       <h4>Last action</h4>
       <div>${last ? `R${last.r}: ${describeAction(last, data).label}` : html`<span class="th-empty">None yet</span>`}</div>
       <h4>Merge rewards</h4>
-      <div class="th-sec">${aim?.merge ? html`<div class="th-why">A merge now brings a free pick of ${aim.merge.count} tier ${aim.merge.tier} operators: she values it at that tier's mean price and cannot see which ones. "Merge offer if bought now" on a card is the theater's own peek at the shop stream.</div>` : ''}</div>
+      <div class="th-sec">${aim?.merge ? html`<div class="th-why">A merge now brings a free pick of ${aim.merge.count} tier ${aim.merge.tier} operators. She reads the offer ahead from the shop stream and values the merge by the pick she wants from it (a merge she cannot read, or a later one, by an average operator of that tier). "Merge offer if bought now" on a card is her read.</div>` : ''}</div>
       <div class="th-sec">${waiting?.slots?.length ? html`<div class="th-row"><b>Offer waiting</b>${waiting.label ? ` · ${waiting.label}` : ''}: ${waiting.slots.map((s) => slotName(s)).join(', ')}</div>` : ''}</div>
       <div class="th-sec">${rewards.length ? rewards.map((r) => html`<div class="th-row">R${r.r}${r.source ? ` · ${r.source}` : ''}: ${(r.offer || []).map((id, i) => html`<span class="th-slot">${i === r.idx ? html`<b>${chessName(id) || '-'}</b>` : chessName(id) || '-'}${i < r.offer.length - 1 ? ', ' : ''}</span>`)}</div>`)
         : html`<div class="th-empty">None yet</div>`}</div>

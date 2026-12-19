@@ -176,8 +176,14 @@ test('PRTS traits: a stack supplier for an alliance with no source outscores an 
   try {
     field([GREYY, INSIDER]);
     const ctx0 = buildContext(h.m, p0);
-    const plain = plainTier(2, ['skillfulShip', 'swiftShip']).filter((id) => gd.chessPrice(id) === gd.chessPrice(TIPPI));
-    assert.ok(plain.length, 'a plain tier 2 operator of the same price');
+    // "equal" by data: the same price and the same merge count (gd.mergeCount); an operator that merges from fewer
+    // copies (Kazemaru, 2) is worth a pair ticket from its first copy, a value Tippi's supply is not measured against.
+    // Kazemaru is the only plain tier 2 operator in the data, so the plain units of her price at her tier or above
+    // (tier 3 also costs 3: Meteor) stand in; a higher tier at the same price is no weaker a comparison
+    const avoid = ['skillfulShip', 'swiftShip'];
+    const plain = [...plainTier(2, avoid), ...plainTier(3, avoid)].filter((id) => gd.chessPrice(id) === gd.chessPrice(TIPPI)
+      && gd.mergeCount(id) === gd.mergeCount(TIPPI));
+    assert.ok(plain.length, 'a plain operator of tier 2 or above, of the same price and merge count');
     const plainBest = Math.max(...plain.map((id) => prtsBuyScore(h.m, p0, id, ctx0)));
     const s0 = stackSupplyPoints(h.m, p0, ctx0, TIPPI);
     assert.ok(s0.points > 0 && s0.bonds.every((b) => b.sole), `Tippi supplies Agile and Swift, no other source: ${JSON.stringify(s0)}`);

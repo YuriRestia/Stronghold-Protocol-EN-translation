@@ -1,0 +1,266 @@
+// PRTS reads a merge's reward offer ahead (playbook row SP16): the offer predicted from the shop stream is the one the
+// real merge rolls (shop buys and reward picks, shared and per-seat streams), reading it changes nothing, two merges
+// are taken in the order that rolls the better offers, the pick she takes is the one she valued, a merge she cannot read
+// falls back to the tier value, and a copy's reward is weighed against the copies still to buy.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildContext,
+  MERGE_OFFER_NOW,
+  mergeRewardNet,
+  prtsBuyLoopSteps,
+  prtsMergeOfferRead,
+  prtsMergeOrder,
+  prtsTakeOffers,
+} from '../../server/match/botPrtsEconomy.js';
+import { mergeReadHolds, predictMergeOffer } from '../../server/match/botPrtsForesight.js';
+import { MODZ_PREFIX } from '../../shared/modZ.js';
+import { give, makeMatch } from './harness.js';
+
+const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
+  seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true,
+}));
+
+function runGen(gen) {
+  let r;
+  do r = gen.next();
+  while (!r.done);
+  return r.value;
+}
+
+/** A co-op ABYSS match of PRTS seats with seat 0 emptied, at `round` and shop `level`, with `funds`. */
+function seat(seed, { round = 6, level = 4, funds = 60 } = {}) {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed, seats: botSeats(4), botStrategy: 'prts' });
+  h.start();
+  h.toPrep(1);
+  const gd = h.m.gd;
+  const p0 = h.m.order[0];
+  h.m.round = round;
+  p0.lp = 25;
+  for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+    if (q?.kind === 'chess') p0.sell(q.uid);
+    else if (q?.kind === 'item') p0.destroy(q.uid);
+  }
+  p0.hand.fill(null);
+  p0.temp.fill(null);
+  p0.offers = [];
+  p0.shop.level = level;
+  p0.shop.freeRefreshes = 0;
+  p0.shop.frozen = false;
+  p0.botStrategyState = { prts: { role: 'anchor', foresight: true } };
+  p0.funds = funds;
+  const card = (id) => ({ kind: 'chess', id, basePrice: gd.chessPrice(id), frozen: false, sold: false });
+  // normal operators of the shop's tiers with copies to spare, whose elite runs no module code
+  const candidates = (gd.visibleChess || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+    && (gd.tierOf(id) || 1) <= level && h.m.pool.left(gd.baseIdOf(id)) >= 6
+    && !String(gd.chess(gd.goldenIdOf(id))?.module?.id || '').startsWith(MODZ_PREFIX));
+  /** Holds the copies `id` lacks for its merge but one (data mergeCount), in the hand. */
+  const pairUp = (id) => {
+    for (let i = 0; i < gd.mergeCount(id) - 1; i++) give(h.m, p0, id, 'hand');
+  };
+  return { h, gd, p0, card, candidates, pairUp };
+}
+
+const lastOfferIds = (ps) => (ps.offers.at(-1)?.slots || []).map((s) => s.id);
+
+test('SP16: the predicted merge offer is the real roll after the real shop buy (seeds, levels)', () => {
+  let checked = 0;
+  for (const seed of [31, 32, 33]) {
+    for (const [round, level] of [[4, 3], [7, 4], [10, 5]]) {
+      const { h, p0, card, candidates, pairUp } = seat(seed, { round, level });
+      const id = candidates[(seed + level) % candidates.length];
+      pairUp(id);
+      p0.shop.slots[0] = card(id);
+      const read = predictMergeOffer(h.m, p0, id);
+      assert.ok(read && read.ids.length > 0, `R${round} L${level}: a read`);
+      assert.ok(p0.buy(0).ok, 'the buy goes through');
+      assert.deepEqual(lastOfferIds(p0), read.ids, `seed ${seed} R${round}: the merge rolled the read offer`);
+      assert.equal(h.m.rngShop.state(), read.rng.state(), 'the stream ends where the read ended');
+      checked++;
+    }
+  }
+  assert.equal(checked, 9);
+});
+
+test('SP16: the read holds on a seat stream (botTasks withSeatStreams) and for a reward pick that merges', () => {
+  const { h, gd, p0, card, candidates, pairUp } = seat(41, { round: 8, level: 5 });
+  assert.equal(mergeReadHolds(h.m), h.m.seatStreams ? 'prep' : 'step');
+  const id = candidates[3];
+  pairUp(id);
+  p0.shop.slots[0] = card(id);
+  const task = h.m.newBotTask(p0);
+  h.m.withSeatStreams(task, () => {
+    const read = predictMergeOffer(h.m, p0, id);
+    assert.ok(read, 'a read on the seat stream');
+    assert.ok(p0.buy(0).ok);
+    assert.deepEqual(lastOfferIds(p0), read.ids, 'the seat stream rolled the read offer');
+  });
+
+  // a reward pick goes through the same merge path: the pick that completes a pair rolls the read offer
+  const other = candidates.find((x) => gd.baseIdOf(x) !== gd.baseIdOf(id) && gd.mergeCount(x) === 3);
+  p0.offers = [];
+  pairUp(other);
+  p0.pushRewardOffer('test', { ids: [other] });
+  const read = predictMergeOffer(h.m, p0, other);
+  assert.ok(p0.pickReward(0).ok);
+  assert.deepEqual(lastOfferIds(p0), read.ids, 'the reward pick rolled the read offer');
+});
+
+test('SP16: reading a merge offer and valuing it changes no live state', () => {
+  const { h, p0, card, candidates, pairUp } = seat(51, { round: 7, level: 4 });
+  const id = candidates[5];
+  pairUp(id);
+  p0.shop.slots[0] = card(id);
+  const snap = () => JSON.stringify({
+    rng: h.m.rngShop.state(),
+    pool: [...h.m.pool.entries].map(([b, e]) => [b, e.left]),
+    hand: p0.hand.map((q) => q && `${q.uid}:${q.id}:${q.poolCopies}`),
+    offers: p0.offers.length,
+    shop: p0.shop.slots,
+    funds: p0.funds,
+  });
+  const before = snap();
+  const ctx = buildContext(h.m, p0);
+  assert.ok(predictMergeOffer(h.m, p0, id));
+  assert.ok(prtsMergeOfferRead(h.m, p0, id, ctx, MERGE_OFFER_NOW));
+  mergeRewardNet(h.m, p0, id, ctx, { offerAt: MERGE_OFFER_NOW });
+  assert.equal(snap(), before);
+});
+
+test('SP16: two merges in one shop go in the order whose offers she values more, and the reads are the real rolls', () => {
+  let found = null;
+  for (const seed of [61, 62, 63, 64, 65, 66]) {
+    // the first offer rolls at the same stream position whichever merge goes first: the order shows only when a merged
+    // operator is of the reward tier (its copies leave the pool the offer rolls from). Shop level 6: reward tier 6.
+    const s = seat(seed, { round: 10, level: 6, funds: 60 });
+    const { h, gd, p0, card, candidates, pairUp } = s;
+    const three = candidates.filter((x) => gd.mergeCount(x) === 3 && gd.tierOf(x) === 6);
+    const pairs = [];
+    for (let i = 0; i < three.length; i++) for (let j = i + 1; j < three.length; j++) pairs.push([three[i], three[j]]);
+    for (const [a, b] of pairs.slice(0, 12)) {
+      if (found) break;
+      if (gd.baseIdOf(a) === gd.baseIdOf(b)) continue;
+      pairUp(a);
+      pairUp(b);
+      p0.shop.slots[0] = card(a);
+      p0.shop.slots[1] = card(b);
+      const ord = prtsMergeOrder(h.m, p0, buildContext(h.m, p0));
+      if (ord && Math.abs(ord.total - ord.other) > 1e-6) found = { ...s, a, b, ord };
+      else {
+        for (const q of [...p0.hand]) if (q?.kind === 'chess') p0.sell(q.uid);
+        p0.shop.slots[0] = null;
+        p0.shop.slots[1] = null;
+      }
+    }
+    if (found) break;
+  }
+  assert.ok(found, 'a pair of merges whose orders differ for her board');
+  const { p0, ord } = found;
+  assert.ok(ord.total > ord.other, 'the order taken is the better one');
+
+  // the reads of the chosen order are what the real buys roll
+  assert.ok(p0.buy(ord.first).ok);
+  assert.deepEqual(lastOfferIds(p0), ord.reads[0].offer.ids, 'the first merge rolled its read');
+  const pick = p0.offers[0].slots.findIndex((s) => s.id === ord.reads[0].pickId);
+  assert.ok(p0.pickReward(pick).ok);
+  assert.ok(p0.buy(ord.second).ok);
+  assert.deepEqual(lastOfferIds(p0), ord.reads[1].offer.ids, 'the second merge rolled the read after the first');
+});
+
+test('SP16: her buy loop takes the better order first and then takes the pick she valued', () => {
+  let done = false;
+  for (const seed of [61, 62, 63, 64, 65, 66, 67, 68]) {
+    const { h, gd, p0, card, candidates, pairUp } = seat(seed, { round: 10, level: 6, funds: 30 });
+    const three = candidates.filter((x) => gd.mergeCount(x) === 3 && gd.tierOf(x) === 6);
+    const [a, b] = [three[seed % three.length], three[(seed * 3 + 1) % three.length]];
+    if (gd.baseIdOf(a) === gd.baseIdOf(b)) continue;
+    pairUp(a);
+    pairUp(b);
+    p0.shop.slots[0] = card(a);
+    p0.shop.slots[1] = card(b);
+    const ord = prtsMergeOrder(h.m, p0, buildContext(h.m, p0));
+    if (!ord || !(ord.total > ord.other + 1e-6)) continue;
+    const firstId = p0.shop.slots[ord.first].id;
+    const want = ord.reads[0].pickId;
+    const bought = [];
+    const realBuy = p0.buy.bind(p0);
+    p0.buy = (idx) => {
+      const id = p0.shop.slots[idx]?.id;
+      const r = realBuy(idx);
+      if (r?.ok) bought.push(id);
+      return r;
+    };
+    const realPick = p0.pickReward.bind(p0);
+    const picked = [];
+    p0.pickReward = (idx) => {
+      picked.push(p0.offers[0]?.slots[idx]?.id);
+      return realPick(idx);
+    };
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0, infinite: false, foresight: true }));
+    assert.equal(bought[0], firstId, `seed ${seed}: the better order's merge first`);
+    assert.equal(picked[0], want, `seed ${seed}: the pick she valued the merge by`);
+    done = true;
+    break;
+  }
+  assert.ok(done, 'a seed with two merges whose orders differ');
+});
+
+test('SP16: a merge she cannot read falls back to the tier value', () => {
+  const { h, gd, p0, card, candidates, pairUp } = seat(71, { round: 7, level: 4 });
+  const id = candidates[2];
+  pairUp(id);
+  p0.shop.slots[0] = card(id);
+  const ctx = buildContext(h.m, p0);
+  // a later merge (no stream position): the tier fallback
+  const later = mergeRewardNet(h.m, p0, id, ctx, { offerAt: null });
+  assert.equal(later.predicted, false);
+  assert.equal(later.reward, later.flat);
+  // a stream that cannot be cloned: no read, the tier fallback
+  const real = h.m.rngShop;
+  h.m.rngShop = Object.assign(() => real(), { state: () => 'opaque' });
+  try {
+    assert.equal(predictMergeOffer(h.m, p0, id), null);
+    const net = mergeRewardNet(h.m, p0, id, buildContext(h.m, p0), { offerAt: MERGE_OFFER_NOW });
+    assert.equal(net.predicted, false);
+    assert.equal(net.reward, net.flat);
+  } finally {
+    h.m.rngShop = real;
+  }
+  // a copy that completes no merge has nothing to read
+  const single = candidates.find((x) => gd.baseIdOf(x) !== gd.baseIdOf(id));
+  assert.equal(predictMergeOffer(h.m, p0, single), null);
+  // with a read, the reward is the pick's value
+  const now = mergeRewardNet(h.m, p0, id, buildContext(h.m, p0), { offerAt: MERGE_OFFER_NOW });
+  assert.equal(now.predicted, true);
+  assert.equal(now.reward, now.read.score);
+});
+
+test('SP16 (cheap reward rolls): equal rewards, the merge needing fewer further copies is worth exactly the saved cost more', () => {
+  const { h, gd, p0 } = seat(81, { round: 6, level: 4 });
+  // by data: an operator that merges at 2 copies, and one of the same tier and price that merges at 3
+  const two = (gd.visibleChess || []).find((id) => !gd.isGolden(id) && gd.mergeCount(id) === 2);
+  assert.ok(two, 'the data has an operator that merges at 2 copies');
+  const three = (gd.visibleChess || []).find((id) => !gd.isGolden(id) && gd.mergeCount(id) === 3
+    && gd.tierOf(id) === gd.tierOf(two) && gd.chessPrice(id) === gd.chessPrice(two) && !gd.chess(id)?.diyFor);
+  assert.ok(three, 'an operator of the same tier and price that merges at 3');
+  const ctx = buildContext(h.m, p0);
+  const a = mergeRewardNet(h.m, p0, two, ctx);
+  const b = mergeRewardNet(h.m, p0, three, ctx);
+  assert.equal(a.reward, b.reward, 'the same reward (the same tier)');
+  assert.equal(a.stillNeeded, 1, 'a first copy of a 2-copy operator leaves one to buy');
+  assert.equal(b.stillNeeded, 2, 'a first copy of a 3-copy operator leaves two');
+  assert.equal(a.net - b.net, gd.chessPrice(three), 'worth more by the price of the copy it does not need');
+});
+
+test('SP16: her offer pick and the plan stay bounded per context', () => {
+  const { h, p0, card, candidates, pairUp } = seat(91, { round: 7, level: 4 });
+  const id = candidates[1];
+  pairUp(id);
+  p0.shop.slots[0] = card(id);
+  const ctx = buildContext(h.m, p0);
+  const first = prtsMergeOfferRead(h.m, p0, id, ctx, MERGE_OFFER_NOW);
+  assert.equal(prtsMergeOfferRead(h.m, p0, id, ctx, MERGE_OFFER_NOW), first, 'a second read of the same position is cached');
+  prtsTakeOffers(h.m, p0);
+  assert.equal(p0.offers.length, 0);
+});

@@ -21,15 +21,17 @@ import { createRng } from '../../server/sim/rng.js';
 import { buildNormalWave } from '../../server/match/waves.js';
 import { DATA, give, legalTileFor, makeMatch } from './harness.js';
 
-// These fixtures (Kazemaru / Meteor and the count-6 shop) were chosen for their static order before her buy value read the
+// These fixtures (Gravel / Meteor and the count-6 shop) were chosen for their static order before her buy value read the
 // profile table's board needs (botPrtsEconomy.js prtsNeedGain), which moves that order; the probe mechanism is tested on
 // those close calls, so the matches here run without the table (test/match/bot-prts-needs.test.js covers the needs).
+// Gravel took Kazemaru's place once an operator that merges at 2 copies (data mergeCount) held a pair ticket from its
+// first copy, which put Kazemaru past the margin; Gravel merges at the default 3, so the pair does not depend on it.
 const DATA_NO_TABLE = Object.fromEntries(Object.entries(DATA).filter(([k]) => k !== 'prts-unit-profiles'));
 
 // operators by id (appellations from data/i18n/en.json)
 const INSIDER = 'chess_char_1_01_a';
 const GUM = 'chess_char_1_10_a';
-const KAZEMARU = 'chess_char_2_11_a';
+const GRAVEL = 'chess_char_2_12_a';
 const SKADI = 'chess_char_3_05_a';
 const BLEMISHINE = 'chess_char_3_12_a';
 const METEOR = 'chess_char_3_17_a';
@@ -141,23 +143,23 @@ test('PRTS probe: the result equals the real battle on that board', () => {
 });
 
 test('PRTS probe: a buy the simulation finds strictly better wins within the margin', () => {
-  // the static score prefers Kazemaru; on this wave Meteor leaks one fewer
-  const { h, m, gd, p0 } = seat({ ids: [KAZEMARU, METEOR] });
+  // the static score prefers Gravel; on this wave Meteor leaks fewer
+  const { h, m, gd, p0 } = seat({ ids: [GRAVEL, METEOR] });
   try {
     const plan = prtsSpendPlan(m, p0, buildContext(m, p0), { shops: [] });
     const vOf = (id) => plan.options.find((o) => p0.shop.slots[o.idx].id === id)?.v;
-    assert.equal(p0.shop.slots[plan.buys[0]].id, KAZEMARU, 'the static pick');
-    assert.ok(vOf(KAZEMARU) - vOf(METEOR) <= PROBE_MARGIN, 'the two are within the margin');
+    assert.equal(p0.shop.slots[plan.buys[0]].id, GRAVEL, 'the static pick');
+    assert.ok(vOf(GRAVEL) - vOf(METEOR) <= PROBE_MARGIN, 'the two are within the margin');
     const pick = prtsProbeBuyPick(m, p0, plan);
     assert.ok(pick && pick.changed, 'the probe changed the pick');
     assert.equal(p0.shop.slots[pick.slot].id, METEOR);
-    assert.match(pick.line, /^probe: Kazemaru \d+ leaks .* vs Meteor \d+ leaks/);
+    assert.match(pick.line, /^probe: Gravel \d+ leaks .* vs Meteor \d+ leaks/);
     assert.ok(pick.line.length <= 200, 'a bounded trace line');
   } finally {
     h.m.dispose();
   }
   // the buy loop itself buys Meteor first (a fresh seat: nothing memoised)
-  const b = seat({ ids: [KAZEMARU, METEOR] });
+  const b = seat({ ids: [GRAVEL, METEOR] });
   try {
     const first = firstBuy(b.p0, prtsBuyLoopSteps(b.m, b.p0, { fillOnly: false, maxRefreshes: 0, infinite: false }));
     assert.equal(first, METEOR, `first buy ${b.gd.chess(first)?.appellation}`);
@@ -166,11 +168,11 @@ test('PRTS probe: a buy the simulation finds strictly better wins within the mar
     b.h.m.dispose();
   }
   // the timed path (a server simulation pool, or the host browser's Worker) keeps the static order
-  const t = seat({ ids: [KAZEMARU, METEOR] });
+  const t = seat({ ids: [GRAVEL, METEOR] });
   try {
     t.m.simPool = {};
     const first = firstBuy(t.p0, prtsBuyLoopSteps(t.m, t.p0, { fillOnly: false, maxRefreshes: 0, infinite: false }));
-    assert.equal(first, KAZEMARU, `first buy ${gd.chess(first)?.appellation}`);
+    assert.equal(first, GRAVEL, `first buy ${gd.chess(first)?.appellation}`);
     assert.equal(prtsProbeStats(t.m, t.p0).sims, 0, 'nothing simulated in the timed path');
   } finally {
     t.h.m.dispose();

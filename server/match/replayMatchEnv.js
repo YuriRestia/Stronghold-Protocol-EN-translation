@@ -11,9 +11,9 @@ import { Battle } from '../sim/Battle.js';
 import { DataSource } from '../sim/simdata.js';
 import { getDefaultRegistry } from './effectsMeta.js';
 import { registerDslMeta } from './dslMeta.js';
-import { peekFutureShops, scoreForesightSlot } from './botPrtsForesight.js';
+import { peekFutureShops, predictMergeOffer, scoreForesightSlot } from './botPrtsForesight.js';
 import { fundsReserveOf, topBondThreshold } from './botPrtsMacro.js';
-import { buildContext, prtsSpendPlan } from './botPrtsEconomy.js';
+import { buildContext, MERGE_OFFER_NOW, prtsMergeOfferRead, prtsSpendPlan } from './botPrtsEconomy.js';
 import { ENGINE_BONDS } from './botPrtsEngine.js';
 import { readItemResults } from './botPrtsItems.js';
 import {
@@ -633,40 +633,27 @@ function createThinker(getM, errors) {
   }
 
   /**
-   * What a merge pays: the reward offer's tier (gamedata rewardOffer: min(shop level + tierOffset, maxTier), the one
-   * number she values it by, botPrtsTraits.js mergeRewardFunds) and, for each card of the shop now that completes a
-   * merge, the offer it would roll if bought now: the theater's own peek, not hers — acquireChess and _mergeChess take
-   * the copies from the pool, then pushRewardOffer draws `count` different operators from m.rngShop (player/acquire.js),
-   * here on a clone of that stream and a read-only view of the lowered pool counts.
+   * What a merge pays: the reward offer's tier (gamedata rewardOffer: min(shop level + tierOffset, maxTier)) and, for
+   * each card of the shop now that completes a merge, the offer it would roll if bought now. Her own read
+   * (botPrtsForesight.js predictMergeOffer, the one she values the merge by: the real path's pool and 自选 stock takes,
+   * then `count` different operators from a clone of m.rngShop), with the pick she would take (`pick`, an index into
+   * `ids`, or null when she reads no pick; economy prtsMergeOfferRead).
    */
   function mergeOffersOf(m, ps, gd) {
     if (typeof gd.rewardOffer !== 'function' || !m.rngShop?.clone || !m.pool) return null;
     const ro = gd.rewardOffer();
     const tier = Math.min((ps.shop?.level ?? 1) + ro.tierOffset, ro.maxTier);
     const offers = [];
+    let ctx = null;
     (ps.shop.slots || []).forEach((slot, idx) => {
-      if (!slot || slot.sold || slot.kind !== 'chess' || !slot.id || !ps.completesChessMerge?.(slot.id)) return;
-      const base = gd.baseIdOf(slot.id);
-      // a custom (自选) piece comes from the seat's own stock: its pool is not the shared one, so no peek
-      if (typeof ps.poolOf === 'function' && ps.poolOf(base) !== m.pool) return;
-      let heldCopies = 0;
-      for (const p of ps.allChess()) if (!gd.isGolden(p.id) && gd.baseIdOf(p.id) === base) heldCopies += p.poolCopies || 0;
-      const taken = 1 + Math.max(0, (gd.goldenCopies || 0) - heldCopies - 1);
-      const pool = Object.create(m.pool);
-      const entries = new Map(m.pool.entries);
-      const e = entries.get(base);
-      if (e) entries.set(base, { ...e, left: e.left - taken });
-      pool.entries = entries;
-      const rng = m.rngShop.clone();
-      const extra = typeof ps.diyStockEntries === 'function' ? ps.diyStockEntries() : null;
-      const ids = [];
-      const fresh = (id) => !ids.includes(id);
-      for (let i = 0; i < Math.min(ro.count, THOUGHT_RESULTS_MAX); i++) {
-        let id = null;
-        for (let tt = tier; tt >= 1 && !id; tt--) id = pool.roll(rng, { tier: tt, filter: fresh, extra });
-        if (id) ids.push(id);
-      }
-      offers.push({ idx, id: slot.id, ids });
+      if (!slot || slot.sold || slot.kind !== 'chess' || !slot.id) return;
+      const offer = predictMergeOffer(m, ps, slot.id);
+      if (!offer) return;
+      ctx ??= buildContext(m, ps);
+      const read = prtsMergeOfferRead(m, ps, slot.id, ctx, MERGE_OFFER_NOW);
+      const ids = offer.ids.slice(0, THOUGHT_RESULTS_MAX);
+      const pick = read && read.pick < ids.length ? read.pick : null;
+      offers.push({ idx, id: slot.id, ids, pick });
     });
     return { tier, count: ro.count, offers };
   }

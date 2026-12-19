@@ -11,6 +11,7 @@ import { freeSlot } from './board.js';
 import { computeBonds } from './bondsMeta.js';
 import { TICK } from '../sim/constants.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
+import { MODZ_PREFIX } from '../../shared/modZ.js';
 import { ruleOption } from '../../shared/plugins/rules.js';
 import {
   gdOf,
@@ -91,9 +92,12 @@ function poolAfterTaking(pool, taken) {
  * `taken` (base id -> copies) peeks the shops as they come after the seat bought those copies first (poolAfterTaking).
  * A test match's queued next shop (g.test shop, `ps._testShopNext`, player/economy.js _consumeTestShop) is the next
  * refresh's shop and draws no rng, so it is step 1 here too.
+ * `rng` starts the peek from that stream (cloned, never advanced) instead of the shop stream as it stands: the stream
+ * after merges bought first (a merge's reward offer draws from it, predictMergeOffer). `streams`, an array, receives a
+ * clone of the stream after each step (the position a merge bought from that shop rolls its offer at).
  * Never mutates `m.rngShop`, `m.pool`, `m.itemPool`, or `ps.shop`.
  */
-export function peekFutureShops(m, ps, maxDepth = 4, { level = null, taken = null } = {}) {
+export function peekFutureShops(m, ps, maxDepth = 4, { level = null, taken = null, rng: from = null, streams = null } = {}) {
   if (!m?.rngShop || typeof m.rngShop.clone !== 'function' || !m?.pool || !ps) return [];
   const depth = Math.max(0, Math.trunc(maxDepth));
   if (depth === 0) return [];
@@ -102,7 +106,7 @@ export function peekFutureShops(m, ps, maxDepth = 4, { level = null, taken = nul
   const lvl = level ?? ps.shop?.level ?? 1;
   const { chess: nChess, item: nItem } = gd.shopSlots(lvl);
   const extra = diyRollEntriesAtLevel(ps, lvl);
-  const rng = m.rngShop.clone();
+  const rng = (from && typeof from.clone === 'function' ? from : m.rngShop).clone();
   const pool = poolAfterTaking(m.pool, taken);
   const queued = m.test === true && level == null && Array.isArray(ps._testShopNext) ? ps._testShopNext : null;
 
@@ -140,9 +144,101 @@ export function peekFutureShops(m, ps, maxDepth = 4, { level = null, taken = nul
       slots.push(id ? { kind: 'item', id, basePrice: gd.itemPrice(id), frozen: false, sold: false } : null);
     }
     results.push({ step, slots });
+    if (Array.isArray(streams)) streams[step - 1] = rng.clone();
   }
+  // a queued test shop draws nothing: its stream is the start
+  if (Array.isArray(streams) && queued && depth >= 1 && !streams[0]) streams[0] = (from || m.rngShop).clone();
 
   return results;
+}
+
+/**
+ * True when a merge of `goldenId` runs Fish Edition module code before its reward offer rolls (player/acquire.js
+ * _mergeChess -> grantModZBonds: Typhon's V refresh draws the shop stream and queues its own offer first, Viviana's V
+ * grants a free Nearl): the elite's active module is one of those (shared/modZ.js MODZ_PREFIX). No merge offer is
+ * predicted for it.
+ */
+function eliteRunsModuleCode(gd, goldenId) {
+  const mod = gd.chess(goldenId)?.module;
+  return !!mod?.active && typeof mod.id === 'string' && mod.id.startsWith(MODZ_PREFIX);
+}
+
+/**
+ * Row SP16: the reward offer the next acquisition of `chessId` would roll, read ahead like the future shops. It follows
+ * the real path step by step (player/acquire.js): acquireChess takes the incoming copy from the base's pool (the shared
+ * pool, or her own 自选 stock, player/diy.js poolOf); _mergeChess consumes the incoming copy and the first
+ * mergeCount - 1 normal copies in _chessLocations order (temp, hand, board), tops the elite up to goldenCopies from that
+ * pool, then pushRewardOffer rolls rewardOffer().count different operators of tier min(shop level + tierOffset,
+ * maxTier) (a tier with none left tops up from the tier below) from the shop stream, the pool lowered by those takes
+ * and her 自选 stock (diyStockEntries) in the draw. Clones only: no stream, pool, stock or seat is written.
+ * `rng` reads it from that stream instead of the shop stream as it stands (an offer after earlier merges or
+ * refreshes); `taken` (base id -> copies) lowers the shared pool first (copies bought or picked before this one).
+ * Returns { id, base, tier, ids, rng, taken } (`rng`: the stream after the offer's draws, `taken`: `taken` plus this
+ * merge's takes from the shared pool) or null when no prediction is possible: the copy completes no merge, the match has
+ * no clonable shop stream or pool, or the elite runs module code first (eliteRunsModuleCode).
+ * The read is exact at the moment it is made; mergeReadHolds says how long it stays exact.
+ */
+export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null } = {}) {
+  if (!ps || typeof ps.completesChessMerge !== 'function' || !ps.completesChessMerge(chessId)) return null;
+  const stream = rng ?? m?.rngShop;
+  if (!stream || typeof stream.clone !== 'function' || !m?.pool) return null;
+  const gd = gdOf(m, ps);
+  if (typeof gd.rewardOffer !== 'function') return null;
+  const base = gd.baseIdOf(chessId);
+  const goldenId = gd.goldenIdOf(base);
+  const need = gd.mergeCount(base);
+  if (!goldenId || !(need > 1) || eliteRunsModuleCode(gd, goldenId)) return null;
+
+  // the takes of acquireChess (1, the incoming copy) and _mergeChess (the top-up to goldenCopies)
+  const own = typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool;
+  const shared = own === m.pool;
+  let lowered = 0;
+  if (own?.entries?.get?.(base)) {
+    let copies = 1;
+    let consumed = 1;
+    const locs = typeof ps._chessLocations === 'function' ? ps._chessLocations() : [];
+    for (const l of locs) {
+      if (consumed >= need) break;
+      if (gd.isGolden(l.piece.id) || gd.baseIdOf(l.piece.id) !== base) continue;
+      copies += l.piece.poolCopies || 0;
+      consumed++;
+    }
+    lowered = 1 + Math.max(0, (gd.goldenCopies || 0) - copies);
+  }
+  const after = new Map(taken || []);
+  if (shared && lowered > 0) after.set(base, (after.get(base) || 0) + lowered);
+  const pool = poolAfterTaking(m.pool, after);
+  // her 自选 stock as diyStockEntries() reads it at the roll, lowered by the takes when the base is one of hers
+  let extra = null;
+  if (ps.diyStock?.entries?.size) {
+    extra = [...ps.diyStock.entries]
+      .map(([id, e]) => (!shared && id === base ? [id, { ...e, left: e.left - lowered }] : [id, e]))
+      .filter(([, e]) => e.left > 0);
+    if (!extra.length) extra = null;
+  }
+
+  const ro = gd.rewardOffer();
+  const tier = Math.min((ps.shop?.level ?? 1) + ro.tierOffset, ro.maxTier);
+  const r = stream.clone();
+  const ids = [];
+  const fresh = (id) => !ids.includes(id);
+  for (let i = 0; i < ro.count; i++) { // loop-cap: rewardOffer().count <= MAX_OFFER_SLOTS
+    let id = null;
+    for (let tt = tier; tt >= 1 && !id; tt--) id = pool.roll(r, { tier: tt, filter: fresh, extra });
+    if (id) ids.push(id);
+  }
+  return { id: chessId, base, tier, ids, rng: r, taken: after };
+}
+
+/**
+ * How long a merge offer read stays exact. With seat streams (match/botTasks.js withSeatStreams: a bot seat draws from
+ * a stream of its own while its steps run, every step of its prep) only her own draws move it: refreshes, merges (their
+ * offers) and module refreshes; 'prep'. On the shared stream every seat's refresh and merge draws from it, human intents
+ * and other bots' slices included, between her generator's slices (match/prep.js drive: one slice per scheduler
+ * callback); a read is exact only in the step that acts on it: 'step'.
+ */
+export function mergeReadHolds(m) {
+  return m?.seatStreams ? 'prep' : 'step';
 }
 
 /**

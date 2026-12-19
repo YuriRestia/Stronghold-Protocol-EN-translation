@@ -210,6 +210,16 @@ payout read from a copy of the item random stream (`botPrtsItems.js` `peekRandom
 on the carrier whose result, read the same way, is worth most (`peekSameBondResult`). She freezes the shop only for a
 card she cannot pay now but the next prep's known funds pay, buys it first at the next prep while it is still wanted
 (`botPrtsEconomy.js` `prtsMaybeFreeze`, `prtsBuyFrozenTargets`), and never for one card more than 2 preps in a row.
+A merge's reward offer is read ahead (row SP16; `botPrtsForesight.js` `predictMergeOffer`). It follows the real path:
+the incoming copy and the elite's top-up come from the shared pool or her custom stock, then 3 different operators of
+the reward tier are rolled on a clone of the shop stream. A read is exact when made. On seat streams it stays exact
+through her prep until her own refresh or merge. On the shared stream other seats move it between her slices, so it is
+re-read in the step that acts (`mergeReadHolds`). A copy that completes a merge is valued by the best pick of that offer
+(`prtsMergeOfferRead`, scored by `prtsOfferPick`, the same scores she picks by), above or below an average pick of that
+tier. A later merge, one whose elite runs Fish Edition module code first, or one past the read budget (12 per context,
+chain depth 1) keeps the tier value. Every merge copy's reward is weighed against the copies still to buy
+(`mergeRewardNet`). With two merges in the shop she compares both orders (`prtsMergeOrder`), and her trace shows one
+`MERGE` line per read merge, at most 4 per prep.
 What a trait pays comes from a reader of the tables the game executes (`botPrtsTraits.js`, rows 6h2, 6h3, 6j, 6j2):
 every operator's garrisons (`data/garrisons.json` eventType / effectKey / bb / bbStr, run by
 `server/sim/content/garrisons/meta.js`) are read as rewards per event (obtain, sale, prep start, prep end, refresh,
