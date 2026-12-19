@@ -351,8 +351,12 @@ const LIVE_BATTLE_PHASES = new Set([PHASE.COMBAT, PHASE.UNITE, PHASE.FINAL_ASSAU
 const LIVE_TICKERS_MAX = 20;
 /** Steps the Worker may run ahead of the page's playhead before it waits (runToEnd lifts it). */
 export const LIVE_LEAD = 60;
-/** The player actions a step is taken after (runBrowserMatch's snapshot points). */
-const LIVE_PS_METHODS = ['buy', 'refresh', 'freeze', 'levelUp', 'sell', 'move', 'equip', 'useArt', 'destroy', 'unequip', 'pickReward', 'rollShop', 'acquireChess', 'acquireItem'];
+/**
+ * The player actions a step is taken after (runBrowserMatch's snapshot points). `startRound` comes first so its round
+ * start roll is taped once the round start is done: the roll keeps the frozen slots and only then clears the freeze
+ * (player/round.js startRound), and a step taken after the roll alone showed last round's freeze on the seat's own step.
+ */
+const LIVE_PS_METHODS = ['startRound', 'buy', 'refresh', 'freeze', 'levelUp', 'sell', 'move', 'equip', 'useArt', 'destroy', 'unequip', 'pickReward', 'rollShop', 'acquireChess', 'acquireItem'];
 const LIVE_M_METHODS = ['_applyCard', '_applyBand', 'pickPersonalChoice', 'requestOffer', 'requestOfferRefresh', 'setAutoplay'];
 
 function stripT(msg) {

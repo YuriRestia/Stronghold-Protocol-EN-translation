@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { prtsBuyLoopSteps, prtsMaybeFreeze, prtsNativeSellJunk } from '../../server/match/botPrtsEconomy.js';
+import { prtsBuyFrozenTargets, prtsBuyLoopSteps, prtsMaybeFreeze, prtsNativeSellJunk } from '../../server/match/botPrtsEconomy.js';
 import { scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
 import {
   equipPrtsItemsFull,
@@ -281,6 +281,70 @@ test('PRTS tempo: Greyy is cycled at price 1 or under Investor, not at price 2 (
     assert.equal(p0.priceOf(slot), 2);
     assert.ok(scoreCycleShopSlot(h.m, p0, gd, slot, 1, 0) < 1000, 'price 2, no Investor: break-even, no cycle');
     assert.ok(scoreCycleShopSlot(h.m, p0, gd, slot, 2, 0) >= 1000, 'under Investor the cycle pays');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+/** A shop level 3 seat (her merges are not held there) with a pair of `id`, one on the board and one in the hand. */
+function pairSeat(seed, id, { round, funds }) {
+  const s = seat(seed, { round, level: 3, funds });
+  s.field([id]);
+  give(s.h.m, s.p0, id, 'hand');
+  s.p0.recompute();
+  s.setShop([id]);
+  return s;
+}
+
+test('PRTS freeze: an unaffordable third copy is frozen, and the next prep buys it first (the stuck-shop report)', () => {
+  // Lappland (tier 2, price 3): funds 1 now, the round 4 income (gamedata.js income: min(3 + r, 12) = 7) pays it
+  const { h, gd, p0 } = pairSeat(30040, LAPPLAND, { round: 3, funds: 1 });
+  try {
+    assert.equal(prtsHoldMerge(h.m, p0, LAPPLAND), false, 'level 3: the merge is not held');
+    prtsMaybeFreeze(h.m, p0);
+    assert.equal(p0.shop.frozen, true, 'frozen for the copy she cannot pay now');
+    assert.deepEqual(p0.botStrategyState.prts.freeze.ids, [LAPPLAND]);
+
+    // the next round start keeps the frozen card and unfreezes the shop (player/round.js startRound)
+    h.m.round = 4;
+    p0.startRound(4);
+    assert.equal(p0.shop.frozen, false);
+    assert.equal(p0.shop.slots[0].id, LAPPLAND, 'the card was kept');
+    assert.equal(prtsBuyFrozenTargets(h.m, p0), 1, 'bought first');
+    assert.ok(p0.allChess().some((q) => gd.baseIdOf(q.id) === LAPPLAND && gd.isGolden(q.id)), 'merged');
+    assert.equal(prtsBuyFrozenTargets(h.m, p0), 0, 'once per prep');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS freeze: never for a card the next prep cannot pay, nor for one card three preps in a row', () => {
+  // the shop's prices (2-4) stay under every round's income (5 from round 2), so the card is made dearer than the round
+  // 2 income here (a price rise or a withheld income would do the same)
+  const a = pairSeat(30041, LAPPLAND, { round: 1, funds: 1 });
+  try {
+    a.p0.shop.slots[0].basePrice = a.gd.income(2) + 1;
+    assert.ok(a.p0.priceOf(a.p0.shop.slots[0]) > a.gd.income(2));
+    assert.equal(prtsHoldMerge(a.h.m, a.p0, LAPPLAND), false);
+    prtsMaybeFreeze(a.h.m, a.p0);
+    assert.equal(a.p0.shop.frozen, false, 'not frozen: the next prep could not buy it either');
+  } finally {
+    a.h.m.dispose();
+  }
+
+  const { h, p0 } = pairSeat(30042, LAPPLAND, { round: 3, funds: 1 });
+  try {
+    const frozen = [];
+    for (const round of [3, 4, 5]) {
+      // the same unbought copy shown again at funds 1 (each round start unfreezes the shop)
+      h.m.round = round;
+      p0.shop.frozen = false;
+      for (const s of p0.shop.slots) if (s) s.frozen = false;
+      p0.funds = 1;
+      prtsMaybeFreeze(h.m, p0);
+      frozen.push(p0.shop.frozen);
+    }
+    assert.deepEqual(frozen, [true, true, false], 'two preps in a row at most');
   } finally {
     h.m.dispose();
   }

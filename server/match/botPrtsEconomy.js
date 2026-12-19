@@ -2709,11 +2709,75 @@ function bankLeftoverWithCoin(m, ps) {
   }
 }
 
+// Bot tuning (the lead's freeze rule, 2026-12-19): one card justifies a freeze in at most this many preps in a row. A
+// card still unbought after that is not worth keeping the shop for, so the next round start rerolls it.
+const FREEZE_STREAK_MAX = 2;
+
 /**
- * The maybeFreeze owner: freezes the shop (free) when it shows something the seat wants but cannot pay now: a copy that
- * completes a merge, a custom operator whose elite it lacks, a missing focus member, a bond-giving item, a missing
- * Investor member on the assembling hyper seat (investorShopPick at any price), or a missing Kjerag member on the
- * assembling Jessica seat (prtsPagerFreeze).
+ * The funds the next prep opens with as far as they are known now: the next round's income (gamedata.js `income`, the
+ * value player/round.js startRound credits) and the pending funds so far, plus the funds a band that keeps them
+ * carries over. This round's battle coins and the onIncome effects are not known yet.
+ */
+function nextPrepFunds(m, ps) {
+  const gd = gdOf(m, ps);
+  const income = typeof gd.income === 'function' ? Number(gd.income(m.round + 1)) || 0 : 0;
+  const kept = gd.leftoverKeptBands?.includes(ps.bandId) ? ps.funds : 0;
+  return income + (Number(ps.pendingFunds) || 0) + kept;
+}
+
+/**
+ * Why `slot` is worth a freeze, or null: a copy that completes a merge she takes now (prtsMergesNow: never a copy whose
+ * merge she holds), a custom operator whose elite she lacks, a missing focus member while the focus is short of its top
+ * threshold, a bond-giving item.
+ */
+function freezeReasonOf(m, ps, slot) {
+  if (!slot || slot.sold) return null;
+  const gd = gdOf(m, ps);
+  if (slot.kind === 'item') return gd.item(slot.id)?.canGiveBond ? 'bondItem' : null;
+  const rec = gd.chess(slot.id);
+  if (!rec) return null;
+  if (prtsMergesNow(m, ps, slot.id)) return 'merge';
+  const base = gd.baseIdOf(slot.id);
+  if (rec.diyFor && !ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id))) return 'custom';
+  const focus = prtsState(ps).focus ?? null;
+  if (!focus || !(rec.bonds || []).includes(focus)) return null;
+  const owned = ownedBandSummary(m, ps);
+  if ((owned.counts.get(focus) || 0) >= topBondThreshold(gd, focus) || owned.bases.has(base)) return null;
+  return 'focus';
+}
+
+/**
+ * The fill pass's first purchase: the operator cards her last prep froze the shop for (`prtsState(ps).freeze`), bought
+ * before anything else spends the funds while they are still worth it (freezeReasonOf, read again on this prep's plan)
+ * and affordable above the reserve, with a free hand slot. A target she cannot or no longer wants to buy is dropped:
+ * the round start already unfroze the shop (player/round.js startRound), so nothing holds her refreshes. Once per prep.
+ * Returns how many she bought.
+ * @param {{ reserve?: number }} [opts]
+ */
+export function prtsBuyFrozenTargets(m, ps, { reserve = 0 } = {}) {
+  const fz = prtsState(ps).freeze;
+  if (!fz || fz.round !== m.round - 1 || !Array.isArray(fz.ids) || !fz.ids.length || fz.tried === m.round) return 0;
+  fz.tried = m.round;
+  let bought = 0;
+  // each purchase marks one slot sold, so the shop's slot count bounds the loop
+  for (let guard = 0; guard < ps.shop.slots.length; guard++) {
+    if (freeSlot(ps.hand) < 0) break;
+    const idx = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'chess' && fz.ids.includes(s.id)
+      && ps.priceOf(s) <= ps.funds - reserve && freezeReasonOf(m, ps, s));
+    if (idx < 0 || !tryAction(() => ps.buy(idx))) break;
+    bought++;
+    prtsTakeOffers(m, ps);
+  }
+  return bought;
+}
+
+/**
+ * The maybeFreeze owner: freezes the shop (free) when it shows a card the seat wants but cannot pay now and can pay
+ * at the next prep start (nextPrepFunds): a missing Investor member on the assembling hyper seat (investorShopPick at
+ * any price) or a card freezeReasonOf names; a missing Kjerag member on the assembling Jessica seat freezes it too
+ * (prtsPagerFreeze, bought first by the next fill pass). The targets go to `prtsState(ps).freeze`, which the next prep's
+ * fill pass buys first (prtsBuyFrozenTargets); a card that was the target of the last FREEZE_STREAK_MAX preps in a row
+ * freezes nothing.
  */
 export function prtsMaybeFreeze(m, ps) {
   if (!ps) return;
@@ -2721,36 +2785,35 @@ export function prtsMaybeFreeze(m, ps) {
   // from here on would pay funds the prep end takes away (botPrtsItems.js useImmediateConsumables, row 6f follow-up)
   prtsState(ps).spendDoneRound = m.round;
   if (ps.shop.frozen) return;
-  const gd = gdOf(m, ps);
   const st = prtsState(ps);
-  const focus = st.focus ?? null;
-  const focusOwned = ownedBandSummary(m, ps);
-  const focusNeed = !!focus && (focusOwned.counts.get(focus) || 0) < topBondThreshold(gd, focus);
+  const prev = st.freeze?.round === m.round - 1 && st.freeze.streak ? st.freeze.streak : {};
+  const nextFunds = nextPrepFunds(m, ps);
+  const worth = (slot) => !!slot && ps.priceOf(slot) <= nextFunds && (prev[slot.id] || 0) < FREEZE_STREAK_MAX;
+  const freezeFor = (ids) => {
+    if (!tryAction(() => ps.freeze())) return;
+    const streak = {};
+    for (const id of ids) streak[id] = (prev[id] || 0) + 1;
+    st.freeze = { round: m.round, ids, streak };
+  };
 
   // the Investor member the assembling hyper seat would buy at any price, frozen when it cannot pay it
   const investorIdx = investorShopPick(m, ps, { reserve: -Infinity });
-  if (investorIdx >= 0 && ps.priceOf(ps.shop.slots[investorIdx]) > ps.funds - fundsReserveOf(m, ps)) {
-    tryAction(() => ps.freeze());
+  const investorSlot = investorIdx >= 0 ? ps.shop.slots[investorIdx] : null;
+  if (investorSlot && ps.priceOf(investorSlot) > ps.funds - fundsReserveOf(m, ps) && worth(investorSlot)) {
+    freezeFor([investorSlot.id]);
     return;
   }
-  if (prtsPagerFreeze(m, ps)) return;
+  if (prtsPagerFreeze(m, ps)) {
+    st.freeze = { round: m.round, ids: [], streak: {} };
+    return;
+  }
 
-  const shouldFreeze = ps.shop.slots.some((slot) => {
-    if (!slot || slot.sold) return false;
-    const price = ps.priceOf(slot);
-    if (price <= ps.funds) return false;
-    if (slot.kind === 'item') return !!gd.item(slot.id)?.canGiveBond;
-    const rec = gd.chess(slot.id);
-    if (!rec) return false;
-    const base = gd.baseIdOf(slot.id);
-    const ownsElite = ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id));
-    if (prtsMergesNow(m, ps, slot.id)) return true;
-    if (rec.diyFor && !ownsElite) return true;
-    if (focusNeed && !focusOwned.bases.has(base) && (rec.bonds || []).includes(focus)) return true;
-    return false;
-  });
-
-  if (shouldFreeze) tryAction(() => ps.freeze());
+  const ids = [];
+  for (const slot of ps.shop.slots) {
+    if (!slot || slot.sold || ps.priceOf(slot) <= ps.funds || !worth(slot) || !freezeReasonOf(m, ps, slot)) continue;
+    if (!ids.includes(slot.id)) ids.push(slot.id);
+  }
+  if (ids.length) freezeFor(ids);
 }
 
 /**
@@ -3280,15 +3343,17 @@ export function prtsSellBench(m, ps, { role = 'anchor' } = {}) {
 }
 
 /**
- * The buyLoopSteps owner's fill pass: the hyper seat's missing Investor members first, the Jessica seat's missing
- * Kjerag members and its hunt refreshes (botPrtsPager.js, at most its per-prep refresh count), then the native loop
- * without paid refreshes, with the Investor check after each of its steps.
+ * The buyLoopSteps owner's fill pass: the hyper seat's missing Investor members first, the cards her last prep froze
+ * the shop for (prtsBuyFrozenTargets), the Jessica seat's missing Kjerag members and its hunt refreshes
+ * (botPrtsPager.js, at most its per-prep refresh count), then the native loop without paid refreshes, with the
+ * Investor check after each of its steps.
  * @param {{ reserve?: number }} [opts]
  */
 export function* prtsFillBuySteps(m, ps, { reserve = 0, foresight = true } = {}) {
   // the pass's hand-room sales ask planProtected: the custom tier 6 operators are under it from here
   protectPrtsBenchDiy(m, ps);
   if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
+  if (prtsBuyFrozenTargets(m, ps, { reserve })) yield;
   protectInvestorMembers(m, ps);
   const pagerOpts = { reserve, isProtected: planProtected, takeOffers: prtsTakeOffers };
   if (prtsBuyMissingKjerag(m, ps, pagerOpts)) yield;

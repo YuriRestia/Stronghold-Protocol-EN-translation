@@ -142,7 +142,9 @@ pair and leaves its third copy in the shop (a merge there brings only a tier 2-3
 on arrival) unless she is at 14 LP or less or her hand is nearly full (`botPrtsMacro.js` `prtsHoldMerge`); with
 Justin Jr. she keeps the round 1 savings pot until the round 4 pot merges it into the golden pot and opens a pot on a
 payout read from a copy of the item random stream (`botPrtsItems.js` `peekRandomCoin`); the Simple Communicator goes
-on the carrier whose result, read the same way, is worth most (`peekSameBondResult`). A point no owner took would reach a no-op that only counts the miss
+on the carrier whose result, read the same way, is worth most (`peekSameBondResult`). She freezes the shop only for a
+card she cannot pay now but the next prep's known funds pay, buys it first at the next prep while it is still wanted
+(`botPrtsEconomy.js` `prtsMaybeFreeze`, `prtsBuyFrozenTargets`), and never for one card more than 2 preps in a row. A point no owner took would reach a no-op that only counts the miss
 (`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
 `bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
 the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code

@@ -181,6 +181,39 @@ test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the
   assert.ok(Number.isFinite(tape.battleEnd(b.battleId)), 'battle end time');
 });
 
+// seed 5 (FUNNY co-op, the unedited legacy bot, whose freezes do not move with PRTS tuning): seats 0 and 2 freeze their
+// shops in the round 2 prep. The tape code is the same for every strategy.
+test('a frozen shop is taped unfrozen from the next round start on, and the tape keeps advancing', async () => {
+  const steps = [];
+  const out = await runLiveMatch(env, { ...OPTS, seed: 5, maxRound: 3 }, { step: (s) => steps.push(structuredClone(s)) });
+  assert.deepEqual(out.errors, []);
+  assert.deepEqual(steps.map((s) => s.seq), steps.map((_, i) => i + 1));
+  const tape = createLiveTape();
+  for (const s of steps) tape.push(s);
+  const freezes = steps.filter((s) => s.act?.a === 'freeze' && s.act.on);
+  assert.ok(freezes.length > 0, 'a seat froze its shop');
+  for (const fz of freezes) {
+    const seat = Number(fz.act.s.slice(1));
+    const at = tape.first() + steps.indexOf(fz);
+    assert.equal(tape.view(at, seat).priv.shop.frozen, true, 'the freeze step shows the frozen shop');
+    // from the seat's own round start step on (the seats start their rounds in seat order), every step of the next
+    // round shows the freeze over (player/round.js startRound)
+    const next = steps.filter((s) => s.round === fz.round + 1);
+    if (!next.length) continue;
+    const own = next.findIndex((s) => s.act?.s === fz.act.s);
+    assert.ok(own >= 0, `the next round has a step of ${fz.act.s}`);
+    for (const s of next.slice(own)) {
+      const v = tape.view(tape.first() + steps.indexOf(s), seat);
+      if (s.act?.s === fz.act.s && s.act.a === 'freeze') break;
+      assert.equal(v.priv.shop.frozen, false, `step ${s.seq} (${s.phase} ${s.act?.s}:${s.act?.a}) shows the old freeze`);
+      assert.ok(v.priv.shop.slots.every((x) => !x || !x.frozen), `step ${s.seq} shows a frozen slot`);
+    }
+    if (next.some((s) => s.phase === 'PREP')) {
+      assert.ok(next.some((s) => s.phase === 'PREP' && s.act?.s === fz.act.s), `${fz.act.s} acts in the next prep`);
+    }
+  }
+});
+
 test('battle playback arithmetic: forward slices, a jump back restarts, clamped to the end', () => {
   assert.equal(ticksTo(10, 15), 150);
   assert.equal(ticksTo(15, 10), 0);
