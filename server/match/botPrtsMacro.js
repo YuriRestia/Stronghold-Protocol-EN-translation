@@ -4,6 +4,7 @@
 // Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only, JSON state on ps.botStrategyState.
 
 import { planOf } from './aiPlan.js';
+import { prtsBandFactor, prtsBandWorth } from './botPrtsDraft.js';
 import { engineOpportunity } from './botPrtsEngine.js';
 import { prtsBountyKillChance } from './botPrtsOdds.js';
 import {
@@ -159,6 +160,12 @@ const HYPER_PICK_SCORE = Object.freeze({
 // Bot tuning: when she picks for an anchor seat, COOP_BAND_SCORE less this share of the strategy's hyper affinity, so
 // hyper-leaning strategies drop below the anchor-leaning ones.
 const ANCHOR_AFFINITY_WEIGHT = 0.5;
+
+// Bot tuning: the score a strategy loses per unit of worth the match's bans take (botPrtsDraft.js prtsBandWorth): the
+// top hyper pick score (HYPER_PICK_SCORE band_lisa), so a strategy left with nothing loses a whole top pick.
+const BAN_WORTH_WEIGHT = 100;
+// The most ban-moved strategies one draft trace line lists.
+const BAN_TRACE_MAX = 4;
 
 const SOLO_BAND_SCORE = Object.freeze({
   band_amiya: 98,
@@ -482,7 +489,9 @@ export function prtsPickWantsHyper(m, ps, gd = gdOf(m, ps)) {
  * role fit (prtsPickWantsHyper): a hyper pick ranks HYPER_PICK_SCORE (Suzuran first), an anchor pick ranks
  * COOP_BAND_SCORE less ANCHOR_AFFINITY_WEIGHT × the strategy's hyper affinity, and only an anchor pick may take Touch
  * (shouldDraftTeamMedic: the team's first anchor pick with two PRTS seats or more, the lone-AI-seat rule otherwise). A
- * departed seat keeps band_amedic.
+ * departed seat keeps band_amedic. Every score loses (1 − worth) × BAN_WORTH_WEIGHT, the worth of the strategy under
+ * the match's bans for the role she picks for (botPrtsDraft.js prtsBandWorth; a strategy whose effect needs a banned
+ * alliance is worth 0 and not drafted); with no ban touching a strategy its score is as before.
  */
 export function pickPrtsBand(m, ps) {
   const gd = gdOf(m, ps);
@@ -492,11 +501,26 @@ export function pickPrtsBand(m, ps) {
 
   const isValidBand = (id) => {
     if (bandTakenByOther(m, ps, id)) return false;
-    return !gd.bandBondIds(id).some((b) => isBondBlocked(m, gd, b));
+    return prtsBandWorth(m, gd, id).factor > 0;
   };
   const validIds = ids.filter(isValidBand);
   const candidates = validIds.length ? validIds : ids.filter((id) => !bandTakenByOther(m, ps, id));
   if (!candidates.length) return gd.defaultBandId;
+  const banMoved = [];
+  const banScore = (id, role) => {
+    const w = prtsBandWorth(m, gd, id, role);
+    if (Math.abs(w.factor - 1) > 1e-9) banMoved.push({ id, factor: w.factor, reason: w.reason });
+    return (1 - w.factor) * BAN_WORTH_WEIGHT;
+  };
+  const traceBans = () => {
+    if (!banMoved.length) return;
+    const top = banMoved.sort((a, b) => a.factor - b.factor || (a.id < b.id ? -1 : 1)).slice(0, BAN_TRACE_MAX);
+    emitPrtsTrace(m, ps, {
+      stage: 'BAND_DRAFT',
+      goal: `draft: ${top.map((x) => `${x.id} x${Math.round(x.factor * 100) / 100}`).join(', ')}`,
+      reason: top.map((x) => `${x.id}: ${x.reason}`).join(' | ').slice(0, 600),
+    });
+  };
 
   const isDeparted = !m.isSolo && ps.alive === false;
   if (isDeparted) {
@@ -540,8 +564,11 @@ export function pickPrtsBand(m, ps) {
         score = (COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.5))
           - affinity * ANCHOR_AFFINITY_WEIGHT;
       }
+      score -= banScore(id, wantHyper ? 'hyper' : 'anchor');
       for (const b of gd.bandBondIds(id)) {
         if (claimedBonds.has(b)) score -= 50;
+        // a banned alliance is priced by the ban worth above (a strategy that only needed it is not a candidate)
+        if (isBondBlocked(m, gd, b)) continue;
         const reach = poolReachCount(m, gd, b, null, 6);
         if (reach < topBondThreshold(gd, b)) score -= 50;
       }
@@ -555,6 +582,7 @@ export function pickPrtsBand(m, ps) {
       }
     }
     if (scored) {
+      traceBans();
       const top3 = scored.sort((a, b) => b.score - a.score).slice(0, 3);
       emitPrtsTrace(m, ps, {
         stage: 'BAND_DRAFT',
@@ -591,6 +619,7 @@ export function pickPrtsBand(m, ps) {
     const effect = bandEffectId(gd, id);
     const desc = String(gd.band(id)?.desc || '');
     let score = SOLO_BAND_SCORE[effect] ?? SOLO_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.6);
+    score -= banScore(id, 'hyper');
     if (/暂存/.test(desc) || effect === 'band_yu') score -= 80;
     score += jitter * (idx + 1);
     if (scoredSolo) scoredSolo.push({ label: `${gd.band(id)?.name || id} (${id})`, score: Math.round(score) });
@@ -600,6 +629,7 @@ export function pickPrtsBand(m, ps) {
     }
   }
   if (scoredSolo) {
+    traceBans();
     emitPrtsTrace(m, ps, {
       stage: 'BAND_DRAFT',
       goal: `Draft ${gd.band(bestId)?.name || bestId}`,
@@ -825,14 +855,15 @@ export function evaluateTeammateStance(m, gd, mate) {
  *   4-PRTS team and beside one human; fewer beside humans holding hyper strategies).
  * - 'anchor': the other PRTS seats, absorbing leaks so the hypers can greed.
  * Seats the AI plays (bots, humans handed to the AI, departed seats) take roles by the same rule, from the team as it
- * stands; only seats a human plays count as humans. effectivePrtsRole's LP danger demotion applies on top.
+ * stands; only seats a human plays count as humans. effectivePrtsRole's LP danger demotion applies on top. The
+ * affinity is scaled by the strategy's worth under the match's bans (botPrtsDraft.js prtsBandFactor).
  */
 export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
   if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
   if (!ps || m?.isSolo) return 'hyper';
   const gd = gdOf(m, ps);
   if (ps.bandId && bandEffectId(gd, ps.bandId) === TEAM_MEDIC_BAND) return 'support';
-  return prtsTeamRoles(m, gd).get(ps) || 'anchor';
+  return prtsTeamRoles(m, gd, { bandFactor: (id) => prtsBandFactor(m, gd, id) }).get(ps) || 'anchor';
 }
 
 /**

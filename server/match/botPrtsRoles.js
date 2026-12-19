@@ -233,9 +233,11 @@ export function prtsHyperSlots({ prts = 0, humans = 0, hyperHumans = 0, target =
  * public state (strategies held, who plays each seat, alive, the match's bans), so every seat's view (each host-browser
  * Worker plays one seat) computes the same map; it follows the strategy, never the seat number or the pick order. A
  * seat handed to the AI or left by its human changes the team make-up and so the map. With both infinite engines
- * (Investor, Visionary) banned every non-Touch seat is an anchor.
+ * (Investor, Visionary) banned every non-Touch seat is an anchor. `bandFactor` (optional, (bandId) => number) scales
+ * each strategy's affinity by its worth under the match's bans (botPrtsDraft.js prtsBandFactor), so a strategy the bans
+ * cripple does not take a hyper slot ahead of a healthy one; absent, the affinity is used as it is.
  */
-export function prtsTeamRoles(m, gd = m?.gd) {
+export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
   const roles = new Map();
   const order = m?.order || [];
   const alive = (typeof m?.alivePlayers === 'function' ? m.alivePlayers() : order).filter((p) => p && p.alive !== false);
@@ -259,7 +261,12 @@ export function prtsTeamRoles(m, gd = m?.gd) {
     prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans, target: prtsHyperTarget(m) }),
   );
   const ranked = candidates
-    .map((p) => ({ p, affinity: bandHyperAffinity(gd, p.bandId), fit: bandFocusFit(gd, p.bandId), seat: seatOf(p) }))
+    .map((p) => ({
+      p,
+      affinity: bandHyperAffinity(gd, p.bandId) * (bandFactor && p.bandId ? bandFactor(p.bandId) : 1),
+      fit: bandFocusFit(gd, p.bandId),
+      seat: seatOf(p),
+    }))
     .sort((a, b) => (b.affinity - a.affinity) || (b.fit - a.fit) || (a.seat - b.seat));
   for (let i = 0; i < slots; i++) {
     roles.set(ranked[i].p, 'hyper');

@@ -6,7 +6,7 @@
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
-import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsState, tryAction } from './botPrtsMacro.js';
+import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
 import { traitBuyValues } from './botPrtsTraits.js';
 import {
   ASTGENNE_BASE,
@@ -18,7 +18,6 @@ import {
   isCustomKeepId,
   isInfiniteViableSeed,
   prtsLevelUpAllowed,
-  prtsTeamRoles,
   rolePolicyOf,
   saleLockedUids,
   SARIA_BASE,
@@ -89,7 +88,7 @@ const ENGINE_PRINTER_BASES = new Set([
   SARIA_BASE,
 ]);
 
-const ENGINE_BRIDGE_BONUS = Object.freeze({
+export const ENGINE_BRIDGE_BONUS = Object.freeze({
   chess_char_5_01_a: 28, // Executor Alter: ammo -> +visiShip / +lateranoShip battery
   chess_char_4_25_a: 22, // Civilight Eterna: +1/+2 extra in-battle layers to tile in front
   chess_char_5_11_a: 20, // Saria: copies prep-end printer in front
@@ -138,9 +137,10 @@ export function isDesignatedEngineSeat(m, ps) {
   if (cachedRole === 'hyper' || cachedRole === 'anchor' || cachedRole === 'support') {
     return effectivePrtsRole(m, ps, { rawRole: cachedRole }) === 'hyper';
   }
-  // a seat not synced yet: its team role from the strategies held (prtsTeamRoles), as the synced role would be
+  // a seat not synced yet: its team role from the strategies held (prtsRoleOf: prtsTeamRoles with the ban worth), as
+  // the synced role would be
   if (!isAiSeat(ps)) return false;
-  if (prtsTeamRoles(m, gdOf(m, ps)).get(ps) !== 'hyper') return false;
+  if (prtsRoleOf(m, ps) !== 'hyper') return false;
   return effectivePrtsRole(m, ps, { rawRole: 'hyper' }) === 'hyper';
 }
 

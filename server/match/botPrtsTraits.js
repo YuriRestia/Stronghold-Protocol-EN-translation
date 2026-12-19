@@ -1175,6 +1175,16 @@ function seeRounds(m, gd, base, level) {
   return perRoll > 0 ? 1 / (perRoll * (1 + HUNT_REFRESHES_PER_ROUND)) : Infinity;
 }
 
+/**
+ * The reachability rule of engineTarget for chess `id` (a draft-time aid, botPrtsDraft.js): the rounds until her shop
+ * can level to its tier at her affordable pace plus the rounds until a shop at that level shows it at the pool's odds.
+ */
+export function engineReachRounds(m, ps, gd, id) {
+  const base = gd.baseIdOf(id);
+  const level = gd.tierOf(id) || 1;
+  return levelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, ps.shop?.level ?? 1));
+}
+
 /** True when a merge she can finish soon (a pair one copy short) brings a reward offer of `tier` (gamedata rewardOffer). */
 function rewardOfferBrings(gd, ps, tier) {
   const ro = typeof gd.rewardOffer === 'function' ? gd.rewardOffer() : { tierOffset: 1, maxTier: 6 };

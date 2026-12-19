@@ -264,6 +264,25 @@ first, so Touch never takes a hyper slot, and the shuffled draft order, not the 
 the later anchor picks take the best anchor-leaning strategy. A lone AI seat beside humans takes Touch only beside
 fragile human strategies, and a seat gone before its pick still drafts Touch while nobody holds it.
 
+She reads the match's bans before she picks (`botPrtsDraft.js` `prtsBandWorth`). The drawn bans are public by then:
+they are drawn at match setup and shown in the briefing (`m.public.drawnDisabledBonds`) before the strategy draft. A
+strategy's worth under the bans has two parts, half each (bot tuning). The effect part comes from the data. A buff
+that names an alliance the bans remove (`bbStr.bond` / `bond_id`, `gd.bandBondIds`) makes the strategy worth 0, and
+she does not draft it (Sciurus with Kjerag banned). A chess-pool grant is worth what the pool still gives over what it
+gives unbanned: price × the copies an elite stands for, plus a hyper seat's engine-bridge bonus while an economy
+alliance of the operator stays open. A ban can raise this: with Laterano, Durable, Arcane and Precision banned,
+Paganini's tier 4+ Laterano grant can only be Executor the Ex Foedere. Laterano alone leaves four operators,
+copy-weighted. An empty pool grants nothing (`rollPool` returns null). A re-trigger strategy is worth the engine stream
+it can still run from an empty early seat: each round, the best when-obtained operator her reachability rule reaches by
+then (Suzuran: Flametail is Kazimierz only, so with Kazimierz banned the stream falls to x0.72). The alliance part is the
+share of the alliances top-10% human seats played the strategy with, round-13 focus (`BAND_FOCUS_PRIOR`, shrunk by 4
+pseudo-seats, plus 4 for each alliance its effect names), that the bans leave. It is compared with what an ordinary draw
+of the difficulty leaves and capped at 1, so only a draw that hits those alliances harder than usual lowers it. Her
+pick score loses (1 − worth) × 100 within its role class, and the team's hyper ranking (`prtsTeamRoles` option
+`bandFactor`, used by `prtsRoleOf`) multiplies each strategy's affinity by its worth, so a crippled strategy does not
+keep a hyper slot ahead of a healthy one. With no ban touching a strategy, its score is as before. Her trace shows one
+`draft:` line listing the strategies the bans moved.
+
 Tuning switch for sweeps: the Match option `prtsHypers` (1 or 2; `tools/botbench.mjs --prts-hypers N`, the
 `botbench-matrix` workflow's `prts_hypers` input) sets the team's hyper target that both the role map and her pick read
 (`botPrtsRoles.js` `prtsHyperTarget`). Absent or any other value, the default 2: live rooms, the host-browser copy of a

@@ -30,7 +30,12 @@ import {
 } from '../../server/match/botPrtsItems.js';
 import { isTeamSustainRec, prtsLevelUp } from '../../server/match/botPrtsMacro.js';
 import { levelTargetsOf } from '../../server/match/botPrtsRoles.js';
-import { engineTarget } from '../../server/match/botPrtsTraits.js';
+import {
+  ENGINE_HORIZON_ROUNDS,
+  engineGoal,
+  engineLevelTarget,
+  engineTarget,
+} from '../../server/match/botPrtsTraits.js';
 import { DATA, give, legalTileFor, makeMatch } from './harness.js';
 
 // operators by id (appellations from data/i18n/en.json)
@@ -422,63 +427,77 @@ test('PRTS buying: no path spends what the spending plan holds (row 6o guard)', 
   }
 });
 
-test('PRTS buying: a level target two levels up is weighed before the buys; never greed in LP danger (rows 6o, 8d)', () => {
-  // Suzuran's strategy (a re-trigger source): her engine target (botPrtsTraits.js engineTarget) sets a level target
-  const setUp = (lp, round) => {
-    const s = seat(81009, { round, level: 3, funds: 0 });
-    const { p0 } = s;
+test('PRTS buying: a reachable engine level target is weighed before the buys; none in LP danger or beyond reach (rows 6o, 8d)', () => {
+  // Suzuran's strategy (a re-trigger source): her engine target (botPrtsTraits.js engineTarget) sets a level target, but
+  // only one she reaches within ENGINE_HORIZON_ROUNDS; a further one is engineGoal's `later`, which steers nothing.
+  // The seat: an anchor (the hyper Investor seat's level cap is the human curve, botPrtsRoles.js prtsLevelUpAllowed),
+  // a low-value unit in the shop, and funds for it or the level-up, not both.
+  const prepare = ({ lp, round, level, seed }) => {
+    const s = seat(seed, { round, level, funds: 0 });
+    const { p0, setShop, plainTier } = s;
     p0.bandId = 'band_lisa';
     p0.lp = lp;
-    // an anchor seat: the hyper Investor seat's level cap is the human curve (botPrtsRoles.js prtsLevelUpAllowed)
     p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
-    return s;
+    const unit = plainTier(1)[0];
+    setShop([unit]);
+    p0.shop.upgradePrice = Math.max(1, p0.shop.upgradePrice);
+    p0.funds = p0.shop.upgradePrice + p0.priceOf(p0.shop.slots[0]) - 1;
+    return { ...s, unit };
   };
-  // the latest early round whose hyper curve stays at or below the level two under the engine target
-  const probe = setUp(25, 5);
-  let level = null;
-  let round = null;
-  try {
-    const t = engineTarget(probe.h.m, probe.p0);
-    assert.ok(t, 'precondition: an engine target on the Suzuran seat');
-    level = t.level - 2;
-    const targets = levelTargetsOf(probe.h.m, probe.p0, 'anchor');
-    for (let r = 2; r <= 6; r++) if (targets[r] <= level) round = r;
-  } finally {
-    probe.h.m.dispose();
+  // the fill pass, then the level-up step, as a prep runs them
+  const step = (s) => {
+    const { h, gd, p0, unit } = s;
+    const before = p0.shop.level;
+    runGen(prtsFillBuySteps(h.m, p0, { reserve: 0, foresight: true }));
+    prtsLevelUp(h.m, p0, { role: 'anchor', hold: prtsPlanHold(h.m, p0, { foresight: true, levelUp: true }) });
+    return {
+      leveled: p0.shop.level > before,
+      bought: p0.allChess().some((q) => gd.baseIdOf(q.id) === gd.baseIdOf(unit)),
+      level: p0.shop.level,
+    };
+  };
+  // find the situations the rule allows: the curve alone takes no level-up there, and the engine target is either one
+  // level up and reachable (`inside`), or only a later goal beyond the horizon (`beyond`)
+  // (two seeds of the match's drawn pool: 81021 shows a reachable tier 3 target from shop level 2, 81009 only a tier 4
+  // one past the horizon from level 3)
+  let inside = null;
+  let beyond = null;
+  for (const seed of [81021, 81009]) {
+    for (let round = 2; round <= 6 && !(inside && beyond); round++) {
+      for (let level = 1; level <= 4 && !(inside && beyond); level++) {
+        const s = prepare({ lp: 25, round, level, seed });
+        try {
+          const { h, p0 } = s;
+          if (levelTargetsOf(h.m, p0, 'anchor')[round] > level) continue;
+          const t = engineTarget(h.m, p0);
+          const later = engineGoal(h.m, p0).later;
+          if (!inside && t?.levelUp && t.level === level + 1 && t.reach <= ENGINE_HORIZON_ROUNDS
+            && engineLevelTarget(h.m, p0) === level + 1) inside = { round, level, seed };
+          if (!beyond && !engineLevelTarget(h.m, p0) && later && later.level > level
+            && later.reach > ENGINE_HORIZON_ROUNDS) beyond = { round, level, seed };
+        } finally {
+          s.h.m.dispose();
+        }
+      }
+    }
   }
-  assert.ok(level >= 1 && round != null, `precondition: a target two shop levels up (level ${level}, round ${round})`);
-  const run = (lp) => {
-    const { h, gd, p0, setShop, plainTier } = setUp(lp, round);
+  assert.ok(inside, 'precondition: a reachable engine target one shop level up where the curve alone does not level');
+  assert.ok(beyond, 'precondition: an engine goal beyond the horizon where the curve alone does not level');
+
+  const run = (where, lp) => {
+    const s = prepare({ lp, ...where });
     try {
-      p0.shop.level = level;
-      assert.ok(engineTarget(h.m, p0)?.level === level + 2 || lp < 15, 'precondition: the target two levels up');
-      const curve = levelTargetsOf(h.m, p0, 'anchor')[h.m.round];
-      assert.ok(curve <= level, `precondition: the curve (${curve}) alone takes no level-up at ${level}`);
-      // a low-value unit and funds for it or the level-up, not both
-      const unit = plainTier(1)[0];
-      setShop([unit]);
-      p0.shop.upgradePrice = Math.max(1, p0.shop.upgradePrice);
-      p0.funds = p0.shop.upgradePrice + p0.priceOf(p0.shop.slots[0]) - 1;
-      const before = p0.shop.level;
-      runGen(prtsFillBuySteps(h.m, p0, { reserve: 0, foresight: true }));
-      const plan = prtsCurrentPlan(h.m, p0, { foresight: true });
-      const hold = prtsPlanHold(h.m, p0, { foresight: true, levelUp: true });
-      prtsLevelUp(h.m, p0, { role: 'anchor', hold });
-      return {
-        leveled: p0.shop.level > before,
-        bought: p0.allChess().some((q) => gd.baseIdOf(q.id) === gd.baseIdOf(unit)),
-        level: plan?.level ?? null,
-        hold,
-        funds: p0.funds,
-      };
+      return step(s);
     } finally {
-      h.m.dispose();
+      s.h.m.dispose();
     }
   };
-  const safe = run(25);
+  const safe = run(inside, 25);
   assert.ok(safe.leveled && !safe.bought, `levels toward the target before the low-value unit: ${JSON.stringify(safe)}`);
-  const danger = run(5);
+  const danger = run(inside, 5);
   assert.ok(!danger.leveled, `no greed level-up in LP danger: ${JSON.stringify(danger)}`);
+  const far = run(beyond, 25);
+  assert.ok(!far.leveled, `a goal beyond the horizon does not make her level early: ${JSON.stringify(far)}`);
 });
 
 test('PRTS buying: a paid level-up leaves the funds the plan holds; the curve step is a commitment it sees (row 6o)', () => {
