@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { createReplayWorkerEnv, runBrowserMatch, runLiveMatch, createLeadGate, liveActionKey } from '../../server/match/replayMatchEnv.js';
 import { createLiveTape, seekPlan, ticksTo, fmtBattleTime, BATTLE_TICK, BATTLE_SPEEDS, SEEK_SLICE_TICKS } from '../../public/js/replay/liveTape.js';
 import { getData } from '../../server/data.js';
+import { packRecordGzip, unpackRecordFile, liveOptsFromRecord } from '../../public/js/replay/recordModel.js';
+import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS as SHARED_TOP_TEAMS } from '../../shared/botLineups.js';
+import { TOP_TEAM_LINEUPS, BOTBENCH_SUITE_PACKS } from '../../tools/botbench-suites.mjs';
 
 const data = getData({ log: { info() {}, warn() {}, error() {}, debug() {} } });
 const env = createReplayWorkerEnv(data);
@@ -249,4 +252,66 @@ test('createLeadGate: the match waits while it is more than `lead` steps ahead o
   gate.runToEnd();
   await g2;
   gate.cancel();
+});
+
+// (fork) forced strategies (opts.bandSeats: the sweeps' band override, replayMatchEnv.js forceBands)
+const bandActions = (actions) => Object.fromEntries(actions.filter((a) => a.a === 'band').map((a) => [a.s, a.id]));
+
+test('bandSeats: forced strategies land on their seats, the taped views and her thoughts carry them', async () => {
+  const forced = Object.fromEntries(NO_TOUCH_LINEUP.map((id, i) => [i, id]));
+  const steps = [];
+  const out = await runLiveMatch(env, { ...OPTS, botStrategy: 'prts', maxRound: 1, bandSeats: forced }, { step: (s) => steps.push(structuredClone(s)) });
+  assert.deepEqual(out.errors, []);
+  assert.deepEqual(bandActions(out.actions), { s0: 'band_justin', s1: 'band_mlyss', s2: 'band_duyaoy', s3: 'band_cannot' });
+  const tape = createLiveTape();
+  for (const s of steps) tape.push(s);
+  for (const seat of [0, 1, 2, 3]) {
+    const v = tape.view(tape.last(), seat);
+    assert.equal(v.pub.players.find((p) => p.seat === seat).bandId, NO_TOUCH_LINEUP[seat], `seat ${seat} public band`);
+    assert.equal(v.thoughts.band, NO_TOUCH_LINEUP[seat], `seat ${seat} thoughts band`);
+    assert.ok(['anchor', 'hyper', 'support'].includes(v.thoughts.role), `seat ${seat} role ${v.thoughts.role}`);
+  }
+  // before the draft the seats hold no strategy yet (the page shows "picking...")
+  assert.ok(steps[0].pub.players.every((p) => !p.bandId));
+  // a strategy this mode does not offer fails the run instead of playing a plain match
+  await assert.rejects(runLiveMatch(env, { ...OPTS, maxRound: 1, bandSeats: { 0: 'band_nope' } }, {}), /does not offer/);
+});
+
+test('bandSeats: no forcing plays exactly as before (absent, empty or other seats only)', async () => {
+  const plain = await runLiveMatch(env, OPTS, {});
+  const empty = await runLiveMatch(env, { ...OPTS, bandSeats: {} }, {});
+  const junk = await runLiveMatch(env, { ...OPTS, bandSeats: { 7: 'band_cannot', 1: '' } }, {});
+  assert.equal(JSON.stringify(empty.actions), JSON.stringify(plain.actions));
+  assert.equal(JSON.stringify(junk.actions), JSON.stringify(plain.actions));
+});
+
+test('bandSeats: export -> load -> re-run keeps the forced strategies and the own picks', async () => {
+  // seats 1 and 3 forced, seats 0 and 2 on their own pick (their recorded band must not be forced on the re-run)
+  const opts = { ...OPTS, maxRound: undefined, seed: 5, bandSeats: { 1: 'band_cannot', 3: 'band_justin' } };
+  const first = await runLiveMatch(env, opts, {});
+  assert.equal(first.diverged, null);
+  assert.deepEqual(first.record.bandSeats, { 1: 'band_cannot', 3: 'band_justin' });
+  const picks = bandActions(first.record.actions);
+  assert.equal(picks.s1, 'band_cannot');
+  assert.equal(picks.s3, 'band_justin');
+  const file = await packRecordGzip(first.record);
+  const { record } = await unpackRecordFile(file);
+  const again = liveOptsFromRecord(record);
+  assert.deepEqual(again.bandSeats, { 1: 'band_cannot', 3: 'band_justin' });
+  const rerun = await runLiveMatch(env, { ...again, expect: record.actions.map(liveActionKey) }, {});
+  assert.equal(rerun.diverged, null);
+  assert.deepEqual(rerun.record.actions, first.record.actions);
+  assert.deepEqual(bandActions(rerun.record.actions), picks);
+  // a record with nothing forced carries no bandSeats and re-runs on her own picks
+  const own = await runBrowserMatch(env, { ...OPTS, maxRound: undefined, seed: 5, captureSnapshots: false, trace: false });
+  assert.equal(own.record.bandSeats, undefined);
+  assert.deepEqual(liveOptsFromRecord(own.record).bandSeats, {});
+});
+
+test('shared/botLineups.js matches tools/botbench-suites.mjs (the theater presets cannot drift from the sweeps)', () => {
+  assert.deepEqual(SHARED_TOP_TEAMS.map((l) => [...l]), TOP_TEAM_LINEUPS.map((l) => [...l]));
+  const notouch = BOTBENCH_SUITE_PACKS.all3.find((e) => e.id === 'notouch');
+  const seats = Object.fromEntries(notouch.band.split(',').map((kv) => kv.split(':')));
+  assert.deepEqual([...NO_TOUCH_LINEUP], [0, 1, 2, 3].map((i) => seats[i]));
+  assert.ok(Object.isFrozen(SHARED_TOP_TEAMS) && SHARED_TOP_TEAMS.every((l) => Object.isFrozen(l) && l.length === 4));
 });

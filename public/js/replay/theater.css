@@ -18,6 +18,21 @@
 .th-group { display: inline-flex; align-items: center; gap: 3px; }
 .th-bar .th-seat small { color: #8fa39a; font-size: 10px; }
 .th-bar .th-seat.on small { color: #d9f5ea; }
+/* a seat's strategy (icon + short name) and PRTS role: seat buttons, the thoughts header, the form's seat table */
+.th-float .bandicon, .th-modal .bandicon { --bi: 16px; vertical-align: middle; }
+.th-head-seat .bandicon { --bi: 18px; }
+.th-tag-band { white-space: nowrap; }
+.th-role { font-size: 11px; color: #d9f5ea; }
+.th-role.is-hyper { color: #ff9f6b; }
+.th-role.is-anchor { color: #6bc4ff; }
+.th-role.is-support { color: #9be37a; }
+.th-head-seat { margin-left: 6px; font-size: 12px; color: #f2f2f2; }
+.th-band-pick { display: flex; align-items: center; gap: 4px; }
+.th-band-pick select { flex: 1; min-width: 0; }
+.th-seat-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.th-seat-table th { text-align: left; color: #6f7f78; font-weight: normal; }
+.th-seat-table td, .th-seat-table th { padding: 2px 4px; }
+.th-seat-table tr.is-on td { background: rgba(78, 216, 175, .12); }
 .th-bar .th-play { min-width: 52px; }
 .th-bar .th-status { color: #8fa39a; white-space: nowrap; font-size: 11px; }
 .th-bar .th-label { color: #e7c96b; font-size: 11px; }

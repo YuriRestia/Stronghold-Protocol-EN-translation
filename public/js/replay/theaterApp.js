@@ -15,6 +15,9 @@
 // (LAYOUT_KEY, one small versioned JSON). H hides all of it. A battle on screen plays at 1x-16x (the runner's setSpeed),
 // F held runs it at 16x, +5 s / +15 s and the time bar step the sim forward in bounded catch-up slices (stepPaused), and a
 // jump back restarts the battle with b.start `elapsed` (the runner's silent catch-up: a deterministic re-simulation).
+// The start form can force each seat's strategy (opts.bandSeats: replayMatchEnv.js forceBands, the sweeps' band override;
+// presets from shared/botLineups.js); the seat buttons, the thoughts header and the form's seat table show each seat's
+// strategy and PRTS role as the tape has them. A record keeps its forced strategies (record.bandSeats) for a re-run.
 
 import '../ui/compat.js';
 import { render } from '../../vendor/preact.module.js';
@@ -29,12 +32,13 @@ import { net } from '../net.js';
 import { data } from '../data.js';
 import { installAudio, audio } from '../audio.js';
 import { settingsStore } from '../ui/settings.js';
-import { GAME_FILES } from '../ui/gameComponents.js';
+import { GAME_FILES, BandIcon } from '../ui/gameComponents.js';
 import { battleRunner } from '../battle/runner.js';
 import { initLang, tickerText } from '../ui/lang.js';
-import { unpackRecordFile, packRecordGzip, describeAction } from './recordModel.js';
+import { unpackRecordFile, packRecordGzip, describeAction, liveOptsFromRecord } from './recordModel.js';
 import { createReplayWorkerClient } from './replayHost.js';
 import { createLiveTape, BATTLE_SPEEDS, SEEK_SLICE_TICKS, seekPlan, ticksTo, fmtBattleTime } from './liveTape.js';
+import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS } from '../../../shared/botLineups.js';
 
 const DIFFS = ['ABYSS', 'HARD', 'NORMAL', 'FUNNY'];
 const SPEEDS = [0.5, 1, 2, 4, 8];
@@ -167,6 +171,9 @@ const T = {
   at: -1, tapeRev: 0, battle: null, record: null, errors: [], diverged: null, loaded: null, fallback: null,
   notes: [], error: null, runToEnd: false,
   layout: loadLayout(), bare: false, vw: 0, bspeed: 1, fast: false, seeking: false,
+  // the start form's forced strategies (seat → band id; a seat absent: her own pick) and the run settings a loaded
+  // record hands the form (formFrom)
+  bandSeats: {}, bandPreset: null, formFrom: null,
 };
 const subs = new Set();
 function setT(patch) {
@@ -191,6 +198,51 @@ const bandName = (id) => data.lookup('bands', id)?.name || id || '';
 const slotName = (s) => (s.kind === 'item' ? itemName(s.id) : chessName(s.id));
 const stepLabel = (step) => (step?.kind === 'battle' ? 'Battle' : step?.act ? describeAction(step.act, data).label : step?.phase || 'Step');
 const roleName = (r) => (r ? r[0].toUpperCase() + r.slice(1) : null);
+const shortName = (s, n = 11) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * The strategies a seat may draft in this mode, by sortId (GameData.bandAllowed / bandIds: bands.json modeTypeList
+ * lists MULTI for co-op, SINGLE for solo).
+ */
+function legalBands(mode) {
+  const type = mode === 'solo' ? 'SINGLE' : 'MULTI';
+  return Object.entries(data.get('bands') || {})
+    .filter(([, b]) => !Array.isArray(b?.modeTypeList) || b.modeTypeList.includes(type))
+    .sort(([a, x], [b, y]) => (Number(x?.sortId) || 99) - (Number(y?.sortId) || 99) || (a < b ? -1 : 1))
+    .map(([id]) => id);
+}
+
+/**
+ * What the tape says of `seat` at step `abs`: the strategy it drafted (null before its pick), whether the run forced
+ * one, PRTS's role now and its changes ([round, role] pairs).
+ */
+function seatInfo(abs, seat) {
+  const v = abs >= 0 ? tape.view(abs, seat) : null;
+  const p = v?.pub?.players?.find((x) => x.seat === seat);
+  const t = v?.thoughts;
+  const forced = T.opts?.bandSeats?.[seat] ?? null;
+  return {
+    seat, name: p?.name || `Seat ${seat + 1}`, band: p?.bandId || null, forced, alive: p?.alive !== false,
+    prts: !!t?.prts, role: t?.prts ? t.role || null : null, roles: t?.prts && Array.isArray(t.roles) ? t.roles : [],
+  };
+}
+
+const roleHistory = (info) => (info.roles.length ? info.roles.map(([r, x]) => `R${r} ${x}`).join(' → ') : '');
+
+/** The seat button's tooltip: full strategy name, forced or her own pick, role and its history. */
+function seatTitle(info) {
+  const band = info.band ? bandName(info.band) : 'picking…';
+  const how = info.forced ? (info.band && info.band !== info.forced ? ` (forced ${bandName(info.forced)}: taken, she got the first free one)` : ' (forced)') : info.band ? ' (her own pick)' : '';
+  const role = info.role ? ` · role ${roleName(info.role)}${info.roles.length > 1 ? ` (${roleHistory(info)})` : ''}` : info.prts ? ' · role not known yet' : '';
+  return `Seat ${info.seat + 1}: ${info.name} · ${band}${how}${role}${info.alive ? '' : ' · out'} (key ${info.seat + 1})`;
+}
+
+/** Icon + short strategy name ("picking…" before the draft), then the role once known. */
+function SeatTag({ info, n = 11 }) {
+  if (!info.band) return html`<span class="th-tag-band th-why">picking…</span>`;
+  const name = bandName(info.band);
+  return html`<span class="th-tag-band"><${BandIcon} bandId=${info.band} size="sm" /> ${shortName(name, n)}${info.forced ? '*' : ''}</span>${info.role ? html` <b class=${cx('th-role', `is-${info.role}`)}>${roleName(info.role)}</b>` : null}`;
+}
 const ENGINE_LABELS = { infinite: 'Infinite engine possible', econ_hybrid: 'Economy hybrid', pos_stack: 'Positional stacking' };
 const NR = () => html`<span class="th-nr">not recorded</span>`;
 
@@ -486,26 +538,6 @@ function rerunBlocker(rec) {
   return null;
 }
 
-function optsFromRecord(rec) {
-  const botStrategySeats = {};
-  rec.seats.forEach((s, i) => {
-    const id = rec.botIds?.[s.seat];
-    if (typeof id === 'string' && id) botStrategySeats[i] = id;
-  });
-  const lobby = rec.lobbyRules && typeof rec.lobbyRules === 'object' && Object.keys(rec.lobbyRules).length ? rec.lobbyRules : undefined;
-  return {
-    mode: rec.mode === 'solo' ? 'solo' : 'coop',
-    players: rec.seats.length,
-    difficulty: rec.difficulty || 'ABYSS',
-    seed: rec.seed,
-    botStrategy: rec.botStrategy,
-    botStrategySeats,
-    botRehearsal: Number.isInteger(rec.botRehearsal) ? rec.botRehearsal : 2,
-    seatStreams: typeof rec.seatStreams === 'boolean' ? rec.seatStreams : rec.actions.some((a) => a && a.a === 'task'),
-    rules: lobby,
-  };
-}
-
 async function loadFile(file) {
   try {
     const payload = await unpackRecordFile(file);
@@ -516,7 +548,10 @@ async function loadFile(file) {
       return;
     }
     const guessed = !Number.isInteger(rec.botRehearsal);
-    await startLive(optsFromRecord(rec), { expectActions: rec.actions, loaded: { name: file.name, actions: rec.actions.length, guessed, file } });
+    const opts = liveOptsFromRecord(rec);
+    // the form shows what the file runs with (its strategies included), so a new run can start from it
+    setT({ formFrom: opts, bandSeats: { ...opts.bandSeats }, bandPreset: null });
+    await startLive(opts, { expectActions: rec.actions, loaded: { name: file.name, actions: rec.actions.length, guessed, file } });
   } catch (err) {
     setT({ error: err?.message || 'Could not read the file', launcher: true });
   }
@@ -611,14 +646,34 @@ function Launcher() {
   const bots = th.bots;
   const botId = bot && bots.includes(bot) ? bot : (bots.includes('prts') ? 'prts' : bots[0] || 'legacy');
   const seatCount = mode === 'solo' ? 1 : players;
+  const bands = th.booted ? legalBands(mode) : [];
+  // the forced strategies of the seats this run has, and only those this mode offers
+  const forcedSeats = () => {
+    const out = {};
+    for (let i = 0; i < seatCount; i++) if (th.bandSeats[i] && bands.includes(th.bandSeats[i])) out[i] = th.bandSeats[i];
+    return out;
+  };
   const run = () => {
     const overrides = {};
     for (let i = 0; i < seatCount; i++) if (seatBots[i]) overrides[i] = seatBots[i];
-    startLive({ mode, players: seatCount, difficulty, seed: Number(seed) || 1, botStrategy: botId, botStrategySeats: overrides, botRehearsal: Number(rehearsal), seatStreams });
+    startLive({ mode, players: seatCount, difficulty, seed: Number(seed) || 1, botStrategy: botId, botStrategySeats: overrides, botRehearsal: Number(rehearsal), seatStreams, bandSeats: forcedSeats() });
   };
   useEffect(() => {
     if (th.booted && qs.get('autorun') === '1' && !th.liveId) run();
   }, [th.booted]);
+  // a loaded record's settings fill the form (its strategies are in th.bandSeats already)
+  useEffect(() => {
+    const o = th.formFrom;
+    if (!o) return;
+    setMode(o.mode);
+    setPlayers(o.players);
+    setDifficulty(o.difficulty);
+    setSeed(o.seed);
+    setBot(o.botStrategy);
+    setRehearsal(o.botRehearsal);
+    setSeatStreams(o.seatStreams);
+    setSeatBots({ ...(o.botStrategySeats || {}) });
+  }, [th.formFrom]);
   if (!th.launcher) return null;
   const options = REHEARSALS.some(([n]) => n === rehearsal) ? REHEARSALS : [...REHEARSALS, [rehearsal, `${rehearsal} layouts`]];
   return html`<div class="th-backdrop" role="dialog" aria-modal="true" aria-label="Live match theater">
@@ -638,6 +693,8 @@ function Launcher() {
         <label><span><input type="checkbox" checked=${seatStreams} onChange=${(e) => setSeatStreams(e.target.checked)} /> Per-seat RNG streams</span></label>
       </div>
       <p class="th-hint">More layouts play PRTS at her strongest; each prep then simulates that many battles per seat, so the match runs slower.</p>
+      <${StrategyPicker} seatCount=${seatCount} bands=${bands} />
+      <${SeatTable} />
       ${seatCount > 1 ? html`<details><summary class="th-hint" style="cursor:pointer">Per-seat bot overrides</summary><div class="th-grid">
         ${Array.from({ length: seatCount }, (_, i) => html`<label>Seat ${i + 1}<select value=${seatBots[i] || ''} onChange=${(e) => setSeatBots({ ...seatBots, [i]: e.target.value })}>
           <option value="">Default (${botId})</option>${bots.map((b) => html`<option value=${b}>${b}</option>`)}</select></label>`)}
@@ -654,6 +711,74 @@ function Launcher() {
       ${th.error || th.bootError ? html`<div class="th-error">${th.error || th.bootError}</div>` : null}
     </div>
   </div>`;
+}
+
+/**
+ * The start form's strategy per seat: her own pick (the default) or one the mode offers, forced the sweeps' way
+ * (opts.bandSeats). A strategy goes to one seat only (the draft refuses a teammate's: 队友已选), so another seat's forced
+ * one is greyed out. Presets: all her own picks, the No Touch lineup, a random top-team lineup (shared/botLineups.js).
+ */
+function StrategyPicker({ seatCount, bands }) {
+  const th = useTheater();
+  const picks = th.bandSeats;
+  const setPick = (seat, id) => {
+    const next = { ...picks };
+    if (id) next[seat] = id;
+    else delete next[seat];
+    setT({ bandSeats: next, bandPreset: null });
+  };
+  const lineup = (ids, label) => {
+    const next = {};
+    ids.slice(0, seatCount).forEach((id, i) => { if (bands.includes(id)) next[i] = id; });
+    setT({ bandSeats: next, bandPreset: label });
+  };
+  const randomTop = () => {
+    const k = Math.floor(Math.random() * TOP_TEAM_LINEUPS.length);
+    lineup(TOP_TEAM_LINEUPS[k], `Top-team lineup ${k + 1} of ${TOP_TEAM_LINEUPS.length}`);
+  };
+  const seatOf = (id) => Object.entries(picks).find(([s, b]) => b === id && Number(s) < seatCount)?.[0];
+  const unknown = Object.entries(picks).filter(([s, id]) => Number(s) < seatCount && !bands.includes(id));
+  const forcedAny = Object.keys(picks).some((s) => Number(s) < seatCount);
+  return html`<h3>Strategies</h3>
+    <div class="th-actions" style="margin-top:0">
+      <button type="button" onClick=${() => setT({ bandSeats: {}, bandPreset: null })}>Her own picks</button>
+      <button type="button" disabled=${!bands.length} title=${NO_TOUCH_LINEUP.map(bandName).join(', ')} onClick=${() => lineup(NO_TOUCH_LINEUP, 'No Touch lineup')}>No Touch lineup</button>
+      <button type="button" disabled=${!bands.length} title="One of the frozen top 10% human team lineups the sweeps play, seat k gets its strategy k" onClick=${randomTop}>Random top-team lineup</button>
+      ${th.bandPreset ? html`<span class="th-hint">${th.bandPreset}</span>` : null}
+    </div>
+    <div class="th-grid">
+      ${Array.from({ length: seatCount }, (_, i) => html`<label>Seat ${i + 1} strategy
+        <span class="th-band-pick">${picks[i] ? html`<${BandIcon} bandId=${picks[i]} size="sm" />` : null}
+        <select value=${picks[i] || ''} disabled=${!bands.length} onChange=${(e) => setPick(i, e.target.value)}>
+          <option value="">Her own pick</option>
+          ${bands.map((id) => {
+            const at = seatOf(id);
+            const other = at != null && Number(at) !== i;
+            return html`<option value=${id} disabled=${other}>${bandName(id)}${other ? ` (seat ${Number(at) + 1})` : ''}</option>`;
+          })}
+        </select></span></label>`)}
+    </div>
+    ${unknown.length ? html`<div class="th-error">${unknown.map(([s, id]) => `Seat ${Number(s) + 1}: ${bandName(id)}`).join(', ')}: not offered in this mode, the seat drafts her own pick.</div>` : null}
+    <p class="th-hint">A forced strategy is drafted the way the sweeps force it, and her role follows the strategy she holds. A strategy goes to one seat only.${forcedAny ? ' A seat on her own pick drafts in the random draft order and can take a strategy forced on a later seat; that seat then gets the first free strategy (the seat buttons say so).' : ''}</p>`;
+}
+
+/** The seats of the match on screen: strategy and role at the newest step, to pick a seat to watch by role. */
+function SeatTable() {
+  const th = useTheater();
+  const abs = tape.last();
+  const step = tape.at(abs);
+  if (!th.liveId || !step) return null;
+  const infos = step.seats.map((s) => seatInfo(abs, s.seat));
+  return html`<h3>This match (seed ${th.opts?.seed ?? '-'}, R${step.round})</h3>
+    <table class="th-seat-table"><thead><tr><th>Seat</th><th>Strategy</th><th>Role</th><th></th></tr></thead><tbody>
+      ${infos.map((info) => html`<tr class=${cx(info.seat === th.seat && 'is-on')}>
+        <td>${info.seat + 1}${info.alive ? '' : ' (out)'}</td>
+        <td title=${seatTitle(info)}>${info.band ? html`<${BandIcon} bandId=${info.band} size="sm" /> ${bandName(info.band)}` : html`<span class="th-why">picking…</span>`}
+          <span class="th-why">${info.forced ? (info.band && info.band !== info.forced ? ` forced ${bandName(info.forced)} (taken)` : ' forced') : info.band ? ' her own pick' : ''}</span></td>
+        <td>${info.role ? html`<b class=${cx('th-role', `is-${info.role}`)}>${roleName(info.role)}</b>${info.roles.length > 1 ? html` <span class="th-why">${roleHistory(info)}</span>` : null}` : html`<span class="th-why">${info.prts ? 'not known yet' : 'not a PRTS seat'}</span>`}</td>
+        <td><button type="button" onClick=${() => { switchSeat(info.seat); setT({ launcher: false }); }}>Watch</button></td>
+      </tr>`)}
+    </tbody></table>`;
 }
 
 /** A draggable, collapsible floating panel; only its own box takes pointer events. */
@@ -729,7 +854,6 @@ function TheaterBar() {
   }
   const step = tape.at(th.at);
   const seats = step?.seats || [];
-  const pubPlayers = step?.pub?.players || [];
   const isLive = th.at >= 0 && th.at === tape.last();
   const pos = posOf('bar');
   const off = th.at < 0;
@@ -737,12 +861,9 @@ function TheaterBar() {
     <span class="th-grip th-head" title="Drag to move" onPointerDown=${(e) => startDrag(e, 'bar')}>::</span>
     <span class="th-group">
       ${seats.map((s) => {
-        const p = pubPlayers.find((x) => x.seat === s.seat);
-        const band = p?.bandId ? bandName(p.bandId) : '';
-        const role = s.thoughts?.role ? ` · ${s.thoughts.role}` : '';
-        return html`<button type="button" class=${cx('th-seat', s.seat === th.seat && 'on')}
-          title=${`Seat ${s.seat + 1}: ${p?.name || ''}${band ? ` · ${band}` : ''}${role} (key ${s.seat + 1})`}
-          onClick=${() => switchSeat(s.seat)}>${s.seat + 1}${band ? html` <small>${band.length > 10 ? `${band.slice(0, 9)}…` : band}</small>` : null}${p?.alive === false ? ' (out)' : ''}</button>`;
+        const info = seatInfo(th.at, s.seat);
+        return html`<button type="button" class=${cx('th-seat', s.seat === th.seat && 'on')} title=${seatTitle(info)}
+          onClick=${() => switchSeat(s.seat)}>${s.seat + 1} <small><${SeatTag} info=${info} n=${10} /></small>${info.alive ? '' : ' (out)'}</button>`;
       })}
     </span>
     <span class="th-group">
@@ -925,7 +1046,10 @@ function ThoughtsPanel() {
         : html`<span class="th-empty">Not yet this round.</span>`}
         <div class="th-why">Up to ${t.cap ?? '?'} layouts. Candidates tried and predicted leaks: not recorded (the rehearsal keeps them inside its job).</div></div>`;
   }
-  return html`<${Float} id="thoughts" title=${`Thoughts · seat ${th.seat + 1}`}>${body}</${Float}>`;
+  // strategy and role up front, in the header line (it stays when the panel is collapsed)
+  const info = v ? seatInfo(th.at, v.seat) : null;
+  const head = info ? html`<span class="th-head-seat" title=${seatTitle(info)}><${SeatTag} info=${info} n=${16} /></span>` : null;
+  return html`<${Float} id="thoughts" title=${`Thoughts · seat ${th.seat + 1}`} head=${head}>${body}</${Float}>`;
 }
 
 function NotesPanel() {

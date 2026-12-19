@@ -79,6 +79,38 @@ export async function packRecordGzip(record) {
   return new Blob([gz], { type: 'application/gzip' });
 }
 
+/**
+ * The live theater's run options for re-running a bot-only record (theaterApp.js loadFile → runLiveMatch): its seed and
+ * settings, the per-seat bot ids, and (fork) the strategies the run forced (`record.bandSeats`; a seat absent drafted
+ * her own pick, so her recorded band is not forced: that would skip her draw). Older records without a rehearsal count
+ * get 2.
+ * @param {object} rec
+ */
+export function liveOptsFromRecord(rec) {
+  const botStrategySeats = {};
+  rec.seats.forEach((s, i) => {
+    const id = rec.botIds?.[s.seat];
+    if (typeof id === 'string' && id) botStrategySeats[i] = id;
+  });
+  const lobby = rec.lobbyRules && typeof rec.lobbyRules === 'object' && Object.keys(rec.lobbyRules).length ? rec.lobbyRules : undefined;
+  const bandSeats = {};
+  for (const [seat, id] of Object.entries(rec.bandSeats && typeof rec.bandSeats === 'object' ? rec.bandSeats : {})) {
+    if (/^[0-3]$/.test(seat) && typeof id === 'string' && id) bandSeats[seat] = id;
+  }
+  return {
+    mode: rec.mode === 'solo' ? 'solo' : 'coop',
+    players: rec.seats.length,
+    difficulty: rec.difficulty || 'ABYSS',
+    seed: rec.seed,
+    botStrategy: rec.botStrategy,
+    botStrategySeats,
+    botRehearsal: Number.isInteger(rec.botRehearsal) ? rec.botRehearsal : 2,
+    seatStreams: typeof rec.seatStreams === 'boolean' ? rec.seatStreams : rec.actions.some((a) => a && a.a === 'task'),
+    rules: lobby,
+    bandSeats,
+  };
+}
+
 function lookupName(data, kind, id) {
   if (!data || !id) return id || '';
   if (typeof data.lookup === 'function') {

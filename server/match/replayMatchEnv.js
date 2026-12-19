@@ -5,6 +5,7 @@ import { MatchCore } from './MatchCore.js';
 import { VirtualScheduler } from './scheduler.js';
 import { installRecorder, finishRecord } from './records.js';
 import { BUILTIN_BOTS, builtinBotStrategy } from './botStrategyList.js';
+import { defineBotStrategy } from './botStrategyContract.js';
 import { GameData } from './gamedata.js';
 import { Battle } from '../sim/Battle.js';
 import { DataSource } from '../sim/simdata.js';
@@ -115,7 +116,35 @@ function replayOptions(opts = {}) {
     rehearsal: Number.isInteger(opts.botRehearsal) && opts.botRehearsal >= 0 ? Math.min(POOL_MAX_CANDIDATES, opts.botRehearsal) : 2,
     seatStreams: opts.seatStreams === true,
     rules: opts.rules && typeof opts.rules === 'object' ? opts.rules : undefined,
+    bandSeats: bandSeatsOf(opts.bandSeats),
   };
+}
+
+/** (fork) `opts.bandSeats` ({ seat: band id }) normalized: integer seats 0-3 with a non-empty id; null when none. */
+function bandSeatsOf(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const [seat, id] of Object.entries(raw)) {
+    if (/^[0-3]$/.test(seat) && typeof id === 'string' && id) out[seat] = id;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/**
+ * (fork) Force a seat's strategy draft the way the sweeps do (tools/botbench.mjs `--band` / `--band-by-seed`): every
+ * strategy is wrapped with a pickBand that returns the forced band for that seat and otherwise calls its own pick, so
+ * a seat left to her own pick draws exactly as before. The strategy ids stay the same (botFor, PRTS's role code). An id
+ * the mode does not offer fails the run.
+ */
+function forceBands(m, bandSeats) {
+  if (!bandSeats) return;
+  const legal = new Set(m.gd.bandIds());
+  for (const [seat, id] of Object.entries(bandSeats)) {
+    if (!legal.has(id)) throw new Error(`bandSeats: seat ${Number(seat) + 1} names ${id}, which this mode does not offer`);
+  }
+  const force = (s) => defineBotStrategy({ id: s.id, base: s, pickBand: (mm, ps) => bandSeats[ps.seat] ?? s.pickBand(mm, ps) });
+  m.bot = force(m.bot);
+  m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
 }
 
 /** A bot-only MatchCore on a virtual clock (every seat `ai_<n>`), with the recorder installed by the caller. */
@@ -125,7 +154,7 @@ function createReplayMatch(env, opts, { sched, errors, onEnd, onBotTrace = null,
   for (let i = 0; i < o.players; i++) {
     seats.push({ seat: i, playerId: `ai_${i}`, name: `AI-${i + 1}`, isBot: true, connected: true });
   }
-  return new MatchCore({
+  const m = new MatchCore({
     roomCode: 'REPLAY',
     mode: o.mode,
     difficulty: o.difficulty,
@@ -146,13 +175,16 @@ function createReplayMatch(env, opts, { sched, errors, onEnd, onBotTrace = null,
     onEnd,
     onBotTrace,
   });
+  forceBands(m, o.bandSeats);
+  return m;
 }
 
 /**
  * The finished record plus the theater's own run settings (botStrategy / botIds as before; botRehearsal and
- * seatStreams so a loaded file can be run again with the same settings).
+ * seatStreams so a loaded file can be run again with the same settings; (fork) `bandSeats`, the forced strategies, only
+ * when some were forced: a seat absent from it drafted her own pick).
  */
-function closeRecord(m, summary, appVersion, { botStrategy, rehearsal, seatStreams }) {
+function closeRecord(m, summary, appVersion, { botStrategy, rehearsal, seatStreams, bandSeats }) {
   const record = finishRecord(m, summary);
   if (appVersion) record.app = appVersion;
   const botIds = {};
@@ -163,6 +195,7 @@ function closeRecord(m, summary, appVersion, { botStrategy, rehearsal, seatStrea
   record.botIds = botIds;
   record.botRehearsal = rehearsal;
   record.seatStreams = seatStreams;
+  if (bandSeats) record.bandSeats = { ...bandSeats };
   return { record, botIds };
 }
 
@@ -175,7 +208,7 @@ function closeRecord(m, summary, appVersion, { botStrategy, rehearsal, seatStrea
  * @param {{ yield?: () => Promise<void>, onProgress?: (info: object) => void, isCancelled?: () => boolean, appVersion?: string | null }} [hooks]
  */
 export async function runBrowserMatch(env, opts = {}, hooks = {}) {
-  const { botStrategy, rehearsal, seatStreams } = replayOptions(opts);
+  const { botStrategy, rehearsal, seatStreams, bandSeats } = replayOptions(opts);
   const captureSnapshots = opts.captureSnapshots !== false;
   const traceOn = opts.trace !== false;
   const sliceMs = Number.isFinite(opts.sliceMs) && opts.sliceMs > 0 ? opts.sliceMs : 28;
@@ -329,7 +362,7 @@ export async function runBrowserMatch(env, opts = {}, hooks = {}) {
     return { cancelled: true };
   }
 
-  const { record, botIds } = closeRecord(m, summary, hooks.appVersion, { botStrategy, rehearsal, seatStreams });
+  const { record, botIds } = closeRecord(m, summary, hooks.appVersion, { botStrategy, rehearsal, seatStreams, bandSeats });
 
   m.dispose();
 
@@ -671,7 +704,7 @@ function createThinker(getM, errors) {
  *   isCancelled?: () => boolean, yield?: () => Promise<void>, appVersion?: string | null }} [hooks]
  */
 export async function runLiveMatch(env, opts = {}, hooks = {}) {
-  const { botStrategy, rehearsal, seatStreams } = replayOptions(opts);
+  const { botStrategy, rehearsal, seatStreams, bandSeats } = replayOptions(opts);
   const sliceMs = Number.isFinite(opts.sliceMs) && opts.sliceMs > 0 ? opts.sliceMs : 28;
   const maxSteps = Number.isFinite(opts.maxSteps) && opts.maxSteps > 0 ? opts.maxSteps : 5e6;
   const maxRound = Number.isInteger(opts.maxRound) && opts.maxRound > 0 ? opts.maxRound : Infinity;
@@ -933,7 +966,7 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
     diverged = { at: Math.min(scanned, expect.length), want: expect[scanned] ?? 'end of record', got: scanned < expect.length ? 'end of match' : liveActionKey(rec.actions[expect.length]) };
   }
   takeStep('end');
-  const { record, botIds } = closeRecord(m, summary, hooks.appVersion, { botStrategy, rehearsal, seatStreams });
+  const { record, botIds } = closeRecord(m, summary, hooks.appVersion, { botStrategy, rehearsal, seatStreams, bandSeats });
   m.dispose();
   return { cancelled: false, stopped: false, record, errors, botIds, diverged, steps: seq };
 }
