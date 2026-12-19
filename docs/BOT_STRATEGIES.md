@@ -154,6 +154,21 @@ PRTS like a bot seat: the prep preamble builds her plan and protection from the 
 sold, and an item a human owns is never destroyed to make room. The other profiles (`legacy-layered`, `evobot`,
 `rlbot`, …) keep legacy underneath and are unchanged.
 
+Her co-op role follows the strategy each seat holds, not the seat number or the pick order (`botPrtsRoles.js`
+`prtsTeamRoles`). Each strategy has a hyper affinity, the share of top 10% human teams' seats holding it that played
+hyper (`HYPER_AFFINITY`: Jessica 84, Muelsyse 77, Suzuran and Du Yaoye 73, Cannot 67, Justin Jr. 50, Paganini and
+Emperor 40; Touch 0; an unlisted strategy 10). Touch seats play support; the other AI seats are ranked by affinity,
+then by whether the strategy's own alliance is a hyper focus (Yan, Kjerag, Arcane: +1; Sargon, Laterano, Siracusa: -1),
+then by the lower seat, and the first `prtsHyperSlots` of them play hyper, the rest anchor. Slots: 2 with no human or
+one human (4 PRTS: 2 + 2; 3 PRTS + 1 human: 2 hypers + 1 anchor whatever the human plays); with two humans or more, 2
+less the humans holding a hyper-leaning strategy (affinity 60 or more); a lone AI seat beside humans plays hyper only
+when no human holds one; two AI seats or more always keep an anchor. The map reads public state only (strategies, who
+plays each seat, alive, bans), so every seat's view computes the same one, and a seat handed to the AI changes it. With
+Investor and Visionary both banned every seat anchors; the LP demotion of `effectivePrtsRole` still applies. Her own
+strategy pick (`pickPrtsBand`) follows the same mix: while the team's hyper slots are not filled by hyper-leaning
+strategies she takes one (Suzuran, Jessica, Muelsyse, Du Yaoye, Cannot), else the best anchor-leaning one; Touch is no
+longer forced in a lobby with two AI seats or more, only a lone AI seat beside fragile human strategies takes it.
+
 An override belongs to the seat number, not to who sits there: an AI teammate and a human under AI takeover on that
 seat both play it, as both play `SP_BOT_STRATEGY` on a seat without one. Every hook of a seat (band and card
 picks, private bounty choices, both prep stages, plugin offers and the bounty estimate shown to an advisor) comes

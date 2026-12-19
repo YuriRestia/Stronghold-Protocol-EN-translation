@@ -125,6 +125,138 @@ export function isInfiniteViableSeed(m, ps) {
   return !isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'visiShip');
 }
 
+// Bot tuning (playbook rows 7b-7d): hyper affinity of a strategy (band effect id) = the percent of the top 10% human
+// teams' seats holding it that played hyper (peak alliance stack total >= 1000) [src:
+// I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §1, 43 teams / 172 seats, 2026-12-19]. Listed: the strategies the
+// owner's brief names, plus Fang (4 seats). Touch (band_amedic) is a support strategy: 0, the owner's call (the sample
+// had 3 Touch seats). A strategy not listed, Catherine (3 seats) and the other small samples included, takes
+// DEFAULT_HYPER_AFFINITY: anchor-leaning.
+export const HYPER_AFFINITY = Object.freeze({
+  band_jesica: 84,
+  band_mlyss: 77,
+  band_lisa: 73,
+  band_duyaoy: 73,
+  band_cannot: 67,
+  band_justin: 50,
+  band_paganini: 40,
+  band_emperor: 40,
+  band_fang: 25,
+  band_damaztic: 0,
+  band_chiave: 0,
+  band_pepe: 0,
+  band_sciurus: 0,
+  band_narant: 0,
+  band_ducklord: 0,
+  band_quintus: 0,
+  band_orchid: 0,
+  band_amedic: 0,
+});
+
+export const DEFAULT_HYPER_AFFINITY = 10;
+
+// A strategy at or above this affinity is hyper-leaning (Jessica, Muelsyse, Suzuran, Du Yaoye, Cannot); Justin Jr.,
+// Paganini and Emperor (40-50 %) are flex and rank by affinity like the rest.
+export const HYPER_LEANING_AFFINITY = 60;
+
+// Hyper seats per team the mix aims at: the owner's target, 2 hypers in a 4-PRTS team and with one human (top teams:
+// mean 1.9 hyper seats per team [src: I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §0, H1000 row]).
+export const TEAM_HYPER_TARGET = 2;
+
+// The focus alliances of top-team hyper seats (Yan, Kjerag, Arcane most) and anchor seats (Sargon, Laterano, Siracusa)
+// [src: I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §2]: a strategy whose own alliances are among them breaks an
+// affinity tie.
+const HYPER_FOCUS_BONDS = Object.freeze(['yanShip', 'kjeragShip', 'arcaneShip']);
+const ANCHOR_FOCUS_BONDS = Object.freeze(['sargonShip', 'lateranoShip', 'siracusaShip']);
+
+function bandEffectOf(gd, bandId) {
+  return gd?.band?.(bandId)?.effectRef ?? bandId;
+}
+
+/** The hyper affinity (0-100) of a strategy, by its effect id; DEFAULT_HYPER_AFFINITY when unknown or none. */
+export function bandHyperAffinity(gd, bandId) {
+  if (!bandId) return DEFAULT_HYPER_AFFINITY;
+  return HYPER_AFFINITY[bandEffectOf(gd, bandId)] ?? HYPER_AFFINITY[bandId] ?? DEFAULT_HYPER_AFFINITY;
+}
+
+/** True for a hyper-leaning strategy (affinity >= HYPER_LEANING_AFFINITY). */
+export function isHyperLeaningBand(gd, bandId) {
+  return !!bandId && bandHyperAffinity(gd, bandId) >= HYPER_LEANING_AFFINITY;
+}
+
+/** +1 per alliance of the strategy that is a hyper focus, -1 per anchor focus one (gd.bandBondIds). */
+function bandFocusFit(gd, bandId) {
+  if (!bandId || typeof gd?.bandBondIds !== 'function') return 0;
+  let fit = 0;
+  for (const b of gd.bandBondIds(bandId)) {
+    if (HYPER_FOCUS_BONDS.includes(b)) fit++;
+    if (ANCHOR_FOCUS_BONDS.includes(b)) fit--;
+  }
+  return fit;
+}
+
+/** True for a seat the AI plays (bot, AI 托管, a human who left); the same rule as botPrtsMacro.js isAiSeat. */
+function aiPlayed(p) {
+  return !!p && !!(p.isBot || p.autoplay || p.left);
+}
+
+/**
+ * How many PRTS seats of a team play hyper, from the team's make-up:
+ * - one human or none: TEAM_HYPER_TARGET (the owner's mix: 4 PRTS = 2 + 2; 3 PRTS + 1 human = 2 hypers + 1 anchor,
+ *   whatever the human plays);
+ * - two humans or more: the target less the humans holding a hyper-leaning strategy (each assumed to play hyper);
+ * - a lone PRTS seat beside humans: hyper only when no human holds a hyper-leaning strategy;
+ * - two PRTS seats or more always keep one anchor (a Touch seat counts as it).
+ * The compositions other than the owner's two are the lead's reading of the same idea (2026-12-19).
+ */
+export function prtsHyperSlots({ prts = 0, humans = 0, hyperHumans = 0 } = {}) {
+  if (prts <= 0) return 0;
+  if (prts === 1 && humans > 0) return hyperHumans === 0 ? 1 : 0;
+  let slots = humans <= 1 ? TEAM_HYPER_TARGET : Math.max(0, TEAM_HYPER_TARGET - hyperHumans);
+  if (prts >= 2) slots = Math.min(slots, prts - 1);
+  return slots;
+}
+
+/**
+ * The team role of every alive seat the AI plays: Map(seat -> 'hyper' | 'anchor' | 'support'). Touch seats are
+ * 'support'; the other PRTS seats are ranked by the hyper affinity of the strategy they hold, then by how well its own
+ * alliances fit a hyper focus, then by the lower seat, and the first prtsHyperSlots of them play hyper. Read only from
+ * public state (strategies held, who plays each seat, alive, the match's bans), so every seat's view (each host-browser
+ * Worker plays one seat) computes the same map; it follows the strategy, never the seat number or the pick order. A
+ * seat handed to the AI or left by its human changes the team make-up and so the map. With both infinite engines
+ * (Investor, Visionary) banned every non-Touch seat is an anchor.
+ */
+export function prtsTeamRoles(m, gd = m?.gd) {
+  const roles = new Map();
+  const order = m?.order || [];
+  const alive = (typeof m?.alivePlayers === 'function' ? m.alivePlayers() : order).filter((p) => p && p.alive !== false);
+  const ai = alive.filter(aiPlayed);
+  const humans = alive.filter((p) => !aiPlayed(p));
+  const seatOf = (p) => p.seat ?? order.indexOf(p);
+  const candidates = [];
+  for (const p of ai) {
+    if (p.bandId && bandEffectOf(gd, p.bandId) === 'band_amedic') roles.set(p, 'support');
+    else {
+      roles.set(p, 'anchor');
+      candidates.push(p);
+    }
+  }
+  const viable = !!gd
+    && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'visiShip'));
+  if (!viable) return roles;
+  const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
+  const slots = Math.min(
+    candidates.length,
+    prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans }),
+  );
+  const ranked = candidates
+    .map((p) => ({ p, affinity: bandHyperAffinity(gd, p.bandId), fit: bandFocusFit(gd, p.bandId), seat: seatOf(p) }))
+    .sort((a, b) => (b.affinity - a.affinity) || (b.fit - a.fit) || (a.seat - b.seat));
+  for (let i = 0; i < slots; i++) {
+    roles.set(ranked[i].p, 'hyper');
+  }
+  return roles;
+}
+
 /**
  * Resolves the effective PRTS role for a seat, falling back cleanly from hyper -> anchor when
  * infinite fuel bonds are banned or LP is too fragile to farm safely.

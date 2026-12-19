@@ -7,15 +7,18 @@ import { planOf } from './aiPlan.js';
 import { engineOpportunity } from './botPrtsEngine.js';
 import { prtsBountyKillChance } from './botPrtsOdds.js';
 import {
+  bandHyperAffinity,
   CUSTOM_KEEP_TIER,
   designatedPrtsRole,
   effectivePrtsRole,
   HYPER_BAND_ORDER,
   INVESTOR_BOND,
   isAssemblingInvestor,
-  isInfiniteViableSeed,
+  isHyperLeaningBand,
   levelTargetsOf,
+  prtsHyperSlots,
   prtsLevelUpAllowed,
+  prtsTeamRoles,
   rolePolicyOf,
 } from './botPrtsRoles.js';
 
@@ -139,6 +142,21 @@ const COOP_BAND_SCORE = Object.freeze({
   band_cannot: 60,
   band_cathy: 58,
 });
+
+// Bot tuning (playbook row 7b): her co-op pick when the team still needs a hyper strategy. Suzuran first ("naturally
+// so good for hypercarry", the owner, 2026-12-19), then the other hyper-leaning strategies by hyper affinity
+// (botPrtsRoles.js HYPER_AFFINITY). A strategy not listed scores half its affinity.
+const HYPER_PICK_SCORE = Object.freeze({
+  band_lisa: 100,
+  band_jesica: 98,
+  band_mlyss: 96,
+  band_duyaoy: 94,
+  band_cannot: 92,
+});
+
+// Bot tuning: when she picks for an anchor seat, COOP_BAND_SCORE less this share of the strategy's hyper affinity, so
+// hyper-leaning strategies drop below the anchor-leaning ones.
+const ANCHOR_AFFINITY_WEIGHT = 0.5;
 
 const SOLO_BAND_SCORE = Object.freeze({
   band_amiya: 98,
@@ -387,12 +405,12 @@ export function collectPublicTeammateClaims(m, ps, gd) {
 }
 
 /**
- * Conditional Touch (band_amedic) selector for co-op:
+ * Conditional Touch (band_amedic) selector for co-op, asked only when her pick is for an anchor seat (pickPrtsBand):
  * - Never duplicates an already-picked Touch, and defers if a departed seat will take it.
- * - Multi-bot lobbies (aliveBots >= 2): guarantees Touch once at least 1 mate picked (or last pick)
- *   to supply cross-board healers without blocking the #1 scaling Band pick.
- * - Lone bot with 3 humans (aliveBots === 1): steps into Touch when >=2 humans drafted fragile
- *   low-LP scalers (avg start LP <= 24), otherwise drafts a scaling Band itself.
+ * - Two AI seats or more: no forced Touch (top teams play it on 7 % of teams, playbook row 7b); it competes in the
+ *   anchor ranking at its COOP_BAND_SCORE.
+ * - Lone AI seat beside humans: steps into Touch when >=2 humans drafted fragile low-LP strategies
+ *   (avg start LP <= 24), otherwise drafts by the anchor ranking.
  */
 export function hasTeamMedic(m, gd = null) {
   return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
@@ -421,12 +439,9 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
   if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
   if (unpickedMates.some((p) => p.alive === false)) return null;
 
-  // In multi-bot lobbies, one bot takes Touch (free deployed Medic/SP battery for all 4 boards);
-  // in lone-bot human lobbies, take Touch only for fragile low-LP human scalers (avgStartLp <= 24).
+  // In lone-bot human lobbies, take Touch only for fragile low-LP human scalers (avgStartLp <= 24).
   const aliveBots = order.filter((p) => p && p.alive !== false && p.isBot).length;
-  if (aliveBots >= 2) {
-    return (pickedMates.length >= 1 || unpickedMates.length <= 1) ? medicBand : null;
-  }
+  if (aliveBots >= 2) return null;
 
   const pickedHumans = pickedMates.filter((p) => !p.isBot);
   if (pickedHumans.length >= 2) {
@@ -437,8 +452,27 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
 }
 
 /**
- * PRTS Band draft picker: deterministic 1 m.rngBots() draw, public-state teammate deconfliction,
- * conditional Touch + top-3 scaling co-op rankings (keeping departed seats on band_amedic).
+ * True when the co-op seat `ps`, about to pick its strategy, should pick a hyper-leaning one: the team's PRTS hyper
+ * slots (botPrtsRoles.js prtsHyperSlots, from the alive seats as they stand: the humans' strategies picked so far
+ * count, an unpicked human counts as no hyper) are not yet filled by the hyper-leaning strategies other AI seats
+ * picked. Public state only, so the team ends with about TEAM_HYPER_TARGET hyper-leaning strategies whatever the
+ * draft order; the role then follows the strategy (prtsTeamRoles).
+ */
+export function prtsPickWantsHyper(m, ps, gd = gdOf(m, ps)) {
+  const alive = (m.order || []).filter((p) => p && (p === ps || p.alive !== false));
+  const ai = alive.filter((p) => p === ps || isAiSeat(p));
+  const humans = alive.filter((p) => p !== ps && !isAiSeat(p));
+  const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
+  const slots = prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans });
+  const held = ai.filter((p) => p !== ps && isHyperLeaningBand(gd, p.bandId)).length;
+  return held < slots;
+}
+
+/**
+ * PRTS Band draft picker: deterministic 1 m.rngBots() draw, public-state teammate deconfliction. In co-op she picks by
+ * role fit (prtsPickWantsHyper): a hyper pick ranks HYPER_PICK_SCORE (Suzuran first), an anchor pick ranks
+ * COOP_BAND_SCORE less ANCHOR_AFFINITY_WEIGHT × the strategy's hyper affinity, and only an anchor pick may take the
+ * lone-AI-seat Touch (shouldDraftTeamMedic). A departed seat keeps band_amedic.
  */
 export function pickPrtsBand(m, ps) {
   const gd = gdOf(m, ps);
@@ -464,13 +498,14 @@ export function pickPrtsBand(m, ps) {
   const tracing = !!m?.onBotTrace && typeof m.recordBotTrace === 'function' && !m._botPrtsPlanning;
 
   if (!m.isSolo) {
-    const teamMedic = shouldDraftTeamMedic(m, ps, gd, candidates);
+    const wantHyper = prtsPickWantsHyper(m, ps, gd);
+    const teamMedic = wantHyper ? null : shouldDraftTeamMedic(m, ps, gd, candidates);
     if (teamMedic) {
       if (tracing) {
         emitPrtsTrace(m, ps, {
           stage: 'BAND_DRAFT',
           goal: `Draft Team Medic (${gd.band(teamMedic)?.name || teamMedic})`,
-          reason: 'Co-op multi-bot lobby needs one Touch for free team Medic & SP battery across all boards.',
+          reason: 'Lone AI seat beside fragile human strategies: Touch gives every board a free Medic and SP battery.',
         });
       }
       return teamMedic;
@@ -486,7 +521,14 @@ export function pickPrtsBand(m, ps) {
       const id = candidates[idx];
       const effect = bandEffectId(gd, id);
       const desc = String(gd.band(id)?.desc || '');
-      let score = COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.5);
+      const affinity = bandHyperAffinity(gd, id);
+      let score;
+      if (wantHyper) {
+        score = HYPER_PICK_SCORE[effect] ?? HYPER_PICK_SCORE[id] ?? affinity * 0.5;
+      } else {
+        score = (COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[id] ?? (50 + Math.max(0, gd.startLp(id) - 20) * 0.5))
+          - affinity * ANCHOR_AFFINITY_WEIGHT;
+      }
       for (const b of gd.bandBondIds(id)) {
         if (claimedBonds.has(b)) score -= 50;
         const reach = poolReachCount(m, gd, b, null, 6);
@@ -505,10 +547,10 @@ export function pickPrtsBand(m, ps) {
       const top3 = scored.sort((a, b) => b.score - a.score).slice(0, 3);
       emitPrtsTrace(m, ps, {
         stage: 'BAND_DRAFT',
-        goal: `Draft ${gd.band(bestId)?.name || bestId}`,
+        goal: `Draft ${gd.band(bestId)?.name || bestId} (${wantHyper ? 'hyper' : 'anchor'} pick)`,
         reason: claimedBonds.size
-          ? `Highest co-op Band score while avoiding teammate-claimed bonds (${[...claimedBonds].join(', ')}).`
-          : 'Top co-op Band score for this seed.',
+          ? `Best ${wantHyper ? 'hyper' : 'anchor'} strategy while avoiding teammate-claimed bonds (${[...claimedBonds].join(', ')}).`
+          : `Best ${wantHyper ? 'hyper' : 'anchor'} strategy for the team's role mix.`,
         plannerTop: top3,
       });
     }
@@ -765,53 +807,21 @@ export function evaluateTeammateStance(m, gd, mate) {
 }
 
 /**
- * Dynamic human-aware co-op role stance assignment:
- * - 'support': Touch (band_amedic) if ever drafted (or departed takeover).
- * - 'hyper': primary scaling/engine batteries pushing Hidden Core layers and R15 boss nuke (yields to healthy human carries).
- * - 'anchor': tempo-first scaling seats catching Unite leaks while preserving clean late-game power.
+ * The seat's co-op role stance, from the strategies the team holds (playbook rows 7b-7d; botPrtsRoles.js
+ * prtsTeamRoles):
+ * - 'support': Touch (band_amedic).
+ * - 'hyper': the PRTS seats whose strategies have the highest hyper affinity, as many as the team's mix allows (2 in a
+ *   4-PRTS team and beside one human; fewer beside humans holding hyper strategies).
+ * - 'anchor': the other PRTS seats, absorbing leaks so the hypers can greed.
  * Seats the AI plays (bots, humans handed to the AI, departed seats) take roles by the same rule, from the team as it
- * stands this round; only seats a human plays count as humans.
+ * stands; only seats a human plays count as humans. effectivePrtsRole's LP danger demotion applies on top.
  */
 export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
   if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
   if (!ps || m?.isSolo) return 'hyper';
   const gd = gdOf(m, ps);
   if (ps.bandId && bandEffectId(gd, ps.bandId) === TEAM_MEDIC_BAND) return 'support';
-
-  const alive = (typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []))
-    .filter((p) => p && p.alive !== false);
-  const humans = alive.filter((p) => !isAiSeat(p));
-  const nonMedicBots = alive.filter((p) => isAiSeat(p) && bandEffectId(gd, p.bandId) !== TEAM_MEDIC_BAND);
-
-  let healthyHumanHypers = 0;
-  let strugglingHumans = 0;
-  for (const h of humans) {
-    const info = evaluateTeammateStance(m, gd, h);
-    if (info.healthyHyper) healthyHumanHypers++;
-    if (info.struggling) strugglingHumans++;
-  }
-
-  let hyperCap;
-  if (!isInfiniteViableSeed(m, ps) || healthyHumanHypers >= 1) hyperCap = 0;
-  else if (strugglingHumans >= 2 && nonMedicBots.length > 1) hyperCap = 0;
-  else hyperCap = Math.min(1, nonMedicBots.length);
-
-  const ranked = nonMedicBots.map((bot) => {
-    const effect = bot.bandId ? bandEffectId(gd, bot.bandId) : '';
-    const orderIdx = HYPER_BAND_ORDER.indexOf(effect);
-    const rank = orderIdx >= 0 ? orderIdx : 99;
-    let engineScore = 0;
-    for (const bondId of ROLE_ENGINE_BONDS) {
-      if (bot.bonds?.[bondId]?.active) engineScore += bot.layers?.[bondId] || 0;
-    }
-    const bandScore = COOP_BAND_SCORE[effect] ?? COOP_BAND_SCORE[bot.bandId] ?? 0;
-    return { bot, rank, engineScore, bandScore };
-  }).sort((a, b) => (a.rank - b.rank)
-    || (b.engineScore - a.engineScore)
-    || (b.bandScore - a.bandScore)
-    || ((a.bot.seat ?? 99) - (b.bot.seat ?? 99)));
-
-  return ranked.slice(0, hyperCap).some((r) => r.bot === ps) ? 'hyper' : 'anchor';
+  return prtsTeamRoles(m, gd).get(ps) || 'anchor';
 }
 
 /**

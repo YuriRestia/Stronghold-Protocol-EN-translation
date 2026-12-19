@@ -12,11 +12,11 @@ import {
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
-  HYPER_BAND_ORDER,
   investorShopPick,
   isCustomKeepId,
   isInfiniteViableSeed,
   prtsLevelUpAllowed,
+  prtsTeamRoles,
   rolePolicyOf,
   saleLockedUids,
   SARIA_BASE,
@@ -157,19 +157,10 @@ export function isDesignatedEngineSeat(m, ps) {
   if (cachedRole === 'hyper' || cachedRole === 'anchor' || cachedRole === 'support') {
     return effectivePrtsRole(m, ps, { rawRole: cachedRole }) === 'hyper';
   }
-  const gd = gdOf(m, ps);
-  const bandEffect = (id) => (id && gd?.band(id)?.effectRef) || id;
-  if (!isAiSeat(ps) || bandEffect(ps.bandId) === 'band_amedic') return false;
-  const alive = (m?.order || []).filter((p) => p && p.alive !== false && isAiSeat(p) && bandEffect(p.bandId) !== 'band_amedic');
-  if (!alive.length) return true;
-  const ranked = alive.slice().sort((a, b) => {
-    const ia = HYPER_BAND_ORDER.indexOf(bandEffect(a.bandId));
-    const ib = HYPER_BAND_ORDER.indexOf(bandEffect(b.bandId));
-    const ra = ia >= 0 ? ia : 99;
-    const rb = ib >= 0 ? ib : 99;
-    return ra - rb || (a.seat ?? 99) - (b.seat ?? 99);
-  });
-  return ranked[0] === ps && effectivePrtsRole(m, ps, { rawRole: 'hyper' }) === 'hyper';
+  // a seat not synced yet: its team role from the strategies held (prtsTeamRoles), as the synced role would be
+  if (!isAiSeat(ps)) return false;
+  if (prtsTeamRoles(m, gdOf(m, ps)).get(ps) !== 'hyper') return false;
+  return effectivePrtsRole(m, ps, { rawRole: 'hyper' }) === 'hyper';
 }
 
 export function hasPrepFinPrinter(gd, ps) {

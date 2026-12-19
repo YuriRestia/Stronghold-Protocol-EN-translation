@@ -283,6 +283,10 @@ async function runOne(cfg, seed) {
             leaks: leaked.length, bountyLeaks: leaked.filter((l) => l.tag === 'bounty').length,
             bountyKeys: leaked.filter((l) => l.tag === 'bounty').map((l) => l.enemyKey),
           };
+          // a PRTS seat's designated role this round (botPrtsMacro.js syncPrtsState), for the per-strategy role share
+          const prtsSt = ps.botStrategyState?.prts;
+          const role = prtsSt?.designatedRole || prtsSt?.role;
+          if (role) row.players[ps.playerId].role = role;
         }
         if (m.teamLp != null) row.teamLp = m.teamLp;
         rec.rounds.push(row);

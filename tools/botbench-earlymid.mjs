@@ -176,7 +176,7 @@ const BAND_ROUND = MID.to; // the strategy table reads life points and survival 
  * (truncated matches have no win and are left out). Also the same numbers for teams with and without Touch.
  */
 export function topTeamsBreakdown(rows) {
-  const blank = () => ({ seats: 0, lp: [], alive: 0, aliveN: 0, teams: 0, fa: 0, faN: 0 });
+  const blank = () => ({ seats: 0, lp: [], alive: 0, aliveN: 0, teams: 0, fa: 0, faN: 0, hyper: 0, roleN: 0 });
   const bands = new Map();
   const touch = { with: blank(), without: blank() };
   for (const r of rows) {
@@ -191,6 +191,12 @@ export function topTeamsBreakdown(rows) {
       const g = bands.get(band) ?? blank();
       bands.set(band, g);
       g.seats++;
+      // the seat's designated PRTS role at its first recorded round (botbench rows `role`; older rows have none)
+      const role = (r.rounds || []).find((x) => x.players?.[pid]?.role)?.players[pid].role;
+      if (role) {
+        g.roleN++;
+        if (role === 'hyper') g.hyper++;
+      }
       const p = end?.players?.[pid];
       if (p) {
         g.lp.push(p.lp);
@@ -219,16 +225,17 @@ export function renderTopTeams(suites, names = {}) {
   if (!shown.length) return [];
   const label = (id) => (names[id] ? `${id} (${names[id]})` : id);
   const out = ['### topteams: per strategy', ''];
-  out.push(`Seats that played the strategy; life points and share alive after round ${BAND_ROUND} (those seats); final-area clear rate of the teams that contained it. "n/a" = not recorded or the run stopped before.`, '');
+  out.push(`Seats that played the strategy; share of them PRTS designated hyper (first recorded round); life points and share alive after round ${BAND_ROUND} (those seats); final-area clear rate of the teams that contained it. "n/a" = not recorded or the run stopped before.`, '');
   for (const { bots } of shown) {
     for (const { bot, rows } of bots) {
       const { bands, touch } = topTeamsBreakdown(rows);
       const cut = [...new Set(rows.filter((r) => r && r.stoppedAfter != null).map((r) => r.stoppedAfter))].sort((a, b) => a - b);
       out.push(`#### ${bot}${cut.length ? ` (stopped after round ${cut.join(' / ')})` : ''}`, '');
-      out.push(`| strategy | seats | LP r${BAND_ROUND} | alive r${BAND_ROUND} | FA clear (teams) |`, '|---|---:|---:|---:|---:|');
+      out.push(`| strategy | seats | hyper | LP r${BAND_ROUND} | alive r${BAND_ROUND} | FA clear (teams) |`, '|---|---:|---:|---:|---:|---:|');
       const ranked = [...bands].sort((a, b) => b[1].seats - a[1].seats || (a[0] < b[0] ? -1 : 1));
       for (const [id, g] of ranked) {
-        out.push(`| ${label(id)} | ${g.seats} | ${f(avg(g.lp), 1)} | ${pct(g.aliveN ? g.alive / g.aliveN : null)} | ${g.faN ? `${g.fa}/${g.faN} (${pct(g.fa / g.faN)})` : 'n/a'} |`);
+        const hyper = g.roleN ? `${g.hyper}/${g.roleN} (${pct(g.hyper / g.roleN)})` : 'n/a';
+        out.push(`| ${label(id)} | ${g.seats} | ${hyper} | ${f(avg(g.lp), 1)} | ${pct(g.aliveN ? g.alive / g.aliveN : null)} | ${g.faN ? `${g.fa}/${g.faN} (${pct(g.fa / g.faN)})` : 'n/a'} |`);
       }
       out.push('');
       const row = (g) => `teams ${g.teams}, LP r${BAND_ROUND} ${f(avg(g.lp), 1)}, alive ${pct(g.aliveN ? g.alive / g.aliveN : null)}, FA ${g.faN ? `${g.fa}/${g.faN} (${pct(g.fa / g.faN)})` : 'n/a'}`;

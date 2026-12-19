@@ -292,28 +292,30 @@ test('prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies 
       if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
     }
     const [p0, p1, p2, p3] = h.m.order;
+    // (playbook row 7b) picks go by role fit: the two hyper slots first (Suzuran, Jessica), then anchor strategies;
+    // no forced Touch in a multi-bot lobby
     const b0 = pickPrtsBand(h.m, p0);
-    assert.equal(b0, 'band_justin');
+    assert.equal(b0, 'band_lisa');
     p0.bandId = b0;
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
     const b1 = pickPrtsBand(h.m, p1);
-    assert.equal(b1, 'band_amedic');
+    assert.equal(b1, 'band_jesica');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.equal(b2, 'band_mlyss');
+    assert.equal(b2, 'band_sciurus');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
     const b3Alive = pickPrtsBand(h.m, p3);
-    assert.equal(b3Alive, 'band_sciurus');
+    assert.equal(b3Alive, 'band_damaztic');
     p3.bandId = b3Alive;
-    assert.equal(hasTeamMedic(h.m), true);
+    assert.equal(hasTeamMedic(h.m), false);
 
-    // Lone bot + 3 fragile low-LP humans (avg start LP <= 24) steps into Touch;
-    // lone bot + 3 high-LP/sturdy humans skips Touch for a scaling carry Band.
+    // Lone bot + 3 fragile low-LP humans (avg start LP <= 24) holding hyper strategies anchors and steps into Touch;
+    // lone bot + 3 high-LP/sturdy humans skips Touch for the best anchor strategy.
     p0.isBot = false;
     p1.isBot = false;
     p2.isBot = false;
@@ -335,7 +337,7 @@ test('prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies 
       h.m.draft.picks[p1.playerId] = p1.bandId;
       h.m.draft.picks[p2.playerId] = p2.bandId;
     }
-    assert.equal(pickPrtsBand(h.m, p3), 'band_justin');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
 
     p3.alive = false;
     const b3Departed = pickPrtsBand(h.m, p3);
@@ -675,7 +677,8 @@ test('prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquida
     ps.funds = 25;
     const beforeRefFunds = ps.funds;
     runGen(naturalInfiniteSteps(h.m, ps, { maxActions: 10, reserve: 0, profitOnly: true }));
-    assert.equal(ps.funds, beforeRefFunds, 'profitOnly loop must not burn paid refreshes pre-merge');
+    // (a sale may add a fund: seat 0's strategy and role come from the role-fit draft)
+    assert.ok(ps.funds >= beforeRefFunds, 'profitOnly loop must not burn paid refreshes pre-merge');
 
     // 3) Advance to R15 Hidden Core and verify R15 buyLoop preserves gold, prtsBossItemHunt sells unfielded elites, and arrange builds plans.
     const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
@@ -784,7 +787,8 @@ test('prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fall
       if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
     }
     h.m.disabledBonds = [];
-    p0.bandId = 'band_justin';
+    // two hyper-leaning strategies held (Jessica, Muelsyse): the last pick is an anchor one (role fit, playbook row 7b)
+    p0.bandId = 'band_jesica';
     p1.bandId = 'band_amedic';
     p2.bandId = 'band_mlyss';
     if (h.m.draft?.picks) {
@@ -794,7 +798,12 @@ test('prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fall
     }
     assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
     h.m.disabledBonds = ['kjeragShip'];
-    assert.equal(pickPrtsBand(h.m, p3), 'band_amiya');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_damaztic');
+    // one hyper-leaning strategy held: the last pick fills the second hyper slot, Suzuran first
+    h.m.disabledBonds = [];
+    p0.bandId = 'band_justin';
+    if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = p0.bandId;
+    assert.equal(pickPrtsBand(h.m, p3), 'band_lisa');
 
     h.m.disabledBonds = [];
     h.toPrep(6);
@@ -875,13 +884,14 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
     p2.bandId = 'band_damaztic';
     p3.bandId = 'band_jesica';
 
+    // (playbook rows 7b-7d) roles follow the strategies: Jessica 84 and Muelsyse 77 hyper, 2 + 2
     assert.equal(prtsRoleOf(h.m, p1), 'hyper');
     assert.equal(prtsRoleOf(h.m, p0), 'anchor');
     assert.equal(prtsRoleOf(h.m, p2), 'anchor');
-    assert.equal(prtsRoleOf(h.m, p3), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p3), 'hyper');
     assert.equal(prtsRoleOf(h.m, p2, { stance: 'hyper' }), 'hyper');
 
-    // Mixed lobby: healthy hyper human -> bots yield hyper and all anchor.
+    // Mixed lobby, two humans, one holding a hyper strategy (Jessica): one PRTS hyper (Muelsyse), one anchor.
     h.toPrep(6);
     h.m.disabledBonds = [];
     p0.bandId = 'band_justin';
@@ -894,16 +904,19 @@ test('prts Stage 6B role stances adapt to humans, peekFutureShops is exact and n
     p3.lp = 22;
     h.m.lastResults.set(p0.playerId, { perfect: true, leaked: [] });
     h.m.lastResults.set(p3.playerId, { perfect: true, leaked: [] });
-    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
+    assert.equal(prtsRoleOf(h.m, p1), 'hyper');
     assert.equal(prtsRoleOf(h.m, p2), 'anchor');
 
-    // Worst case: 3 struggling humans + 1 non-medic bot -> lone bot steps up as hyper carry.
+    // Lone bot beside 3 humans: it anchors while a human holds a hyper strategy (Jessica), whatever their LP.
     p2.isBot = false;
     p0.lp = 6;
     p2.lp = 8;
     p3.lp = 7;
     h.m.lastResults.set(p3.playerId, { perfect: false, leaked: [{ key: 'enemy_1', counted: true }] });
-    assert.equal(prtsRoleOf(h.m, p1), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
+    p3.bandId = 'band_chiave';
+    assert.equal(prtsRoleOf(h.m, p1), 'hyper', 'no human hyper strategy: the lone bot greeds');
+    p3.bandId = 'band_jesica';
 
     // Restore bot flags and verify peekFutureShops matches ps.refresh() bit-for-bit with zero rngShop mutation.
     p0.isBot = true;
@@ -2842,8 +2855,10 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     p3.bandId = 'band_amiya';
     h.m.disabledBonds = [];
     const roles = h.m.order.map((p) => prtsRoleOf(h.m, p));
-    assert.equal(roles.filter((r) => r === 'hyper').length, 1, 'strictly 1 hyper seat in 4-bot infinite-viable lobby');
-    assert.equal(roles[1], 'hyper', 'band_mlyss takes single designated hyper slot');
+    // (playbook row 7d) a 4-PRTS team plays 2 hypers + 2 anchors: Muelsyse 77 and Justin Jr. 50 outrank the rest
+    assert.equal(roles.filter((r) => r === 'hyper').length, 2, '2 hyper seats in a 4-bot infinite-viable lobby');
+    assert.equal(roles[1], 'hyper', 'band_mlyss takes a hyper slot');
+    assert.equal(roles[0], 'hyper', 'band_justin takes the second hyper slot');
 
     h.m.disabledBonds = ['investShip', 'visiShip'];
     for (const p of h.m.order) {
@@ -3483,13 +3498,16 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
       mate.botStrategyState = { prts: {} };
     }
     h.m.disabledBonds = [];
+    // (playbook row 7d) two hypers beside Touch: Du Yaoye 73 and Justin Jr. 50; Sciurus anchors
     assert.equal(prtsRoleOf(h.m, p0), 'hyper');
-    assert.equal(prtsRoleOf(h.m, p1), 'anchor');
-    assert.equal(isDesignatedEngineSeat(h.m, p0), true, 'justin outranks duyaoy under unified HYPER_BAND_ORDER');
-    assert.equal(isDesignatedEngineSeat(h.m, p1), false, 'duyaoy must not also claim engine seat when justin is hyper');
+    assert.equal(prtsRoleOf(h.m, p1), 'hyper');
+    assert.equal(prtsRoleOf(h.m, p2), 'anchor');
+    assert.equal(isDesignatedEngineSeat(h.m, p0), true, 'an unsynced hyper seat is an engine seat');
+    assert.equal(isDesignatedEngineSeat(h.m, p1), true, 'both hyper seats are engine seats');
+    assert.equal(isDesignatedEngineSeat(h.m, p2), false, 'the anchor is no engine seat');
     const bridgeRec = h.m.gd.chess('chess_char_1_11_a');
     assert.ok(neededHandEngineBonds(h.m, p0, bridgeRec).length >= 2);
-    assert.deepEqual(neededHandEngineBonds(h.m, p1, bridgeRec), [], 'anchor seat must not lock hand engine bridges');
+    assert.deepEqual(neededHandEngineBonds(h.m, p2, bridgeRec), [], 'anchor seat must not lock hand engine bridges');
 
     // 2) foresightSnipeSteps triggers on a 1-paid-refresh R8 anchor T3 merge (score 88, net 84 >= 82).
     p1.funds = 25;

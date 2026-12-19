@@ -77,8 +77,26 @@ test('topteams summary: per strategy table and the Touch line, truncated runs in
   assert.equal(touch.with.teams, 1);
   assert.equal(touch.without.teams, 2);
   const md = renderTopTeams([{ suite: 'topteams', bots: [{ bot: 'prts', rows }] }], { band_lisa: 'Suzuran', band_amedic: 'Touch' }).join('\n');
-  assert.match(md, /\| band_lisa \(Suzuran\) \| 3 \| 20\.0 \| 100\.0% \| 1\/2 \(50\.0%\) \|/);
-  assert.match(md, /\| band_cannot \| 3 \| 10\.0 \| 50\.0% \| 1\/2 \(50\.0%\) \|/);
+  assert.match(md, /\| band_lisa \(Suzuran\) \| 3 \| n\/a \| 20\.0 \| 100\.0% \| 1\/2 \(50\.0%\) \|/);
+  assert.match(md, /\| band_cannot \| 3 \| n\/a \| 10\.0 \| 50\.0% \| 1\/2 \(50\.0%\) \|/);
+  // the role each strategy's seats played: the designated role of the first recorded round (botbench rows `role`)
+  const withRoles = [
+    row(4, ['band_lisa', 'band_cannot', 'band_justin', 'band_mlyss'], null, false, {
+      rounds: [
+        { round: 1, players: { ai_0: { lp: 20, alive: true, role: 'hyper' }, ai_1: { lp: 27, alive: true, role: 'anchor' } } },
+        { round: 2, players: { ai_0: { lp: 20, alive: true, role: 'anchor' }, ai_2: { lp: 23, alive: true, role: 'hyper' } } },
+      ],
+    }),
+  ];
+  const byRole = topTeamsBreakdown(withRoles).bands;
+  assert.equal(byRole.get('band_lisa').hyper, 1, 'the first recorded round counts');
+  assert.equal(byRole.get('band_cannot').roleN, 1);
+  assert.equal(byRole.get('band_cannot').hyper, 0);
+  assert.equal(byRole.get('band_justin').hyper, 1);
+  assert.equal(byRole.get('band_mlyss').roleN, 0);
+  const md2 = renderTopTeams([{ suite: 'topteams', bots: [{ bot: 'prts', rows: withRoles }] }]).join('\n');
+  assert.match(md2, /\| band_lisa \| 1 \| 1\/1 \(100\.0%\) \|/);
+  assert.match(md2, /\| band_mlyss \| 1 \| n\/a \|/);
   assert.match(md, /With band_amedic \(Touch\): teams 1,/);
   assert.match(md, /stopped after round 5/);
   assert.deepEqual(renderTopTeams([{ suite: 'duck32', bots: [] }]), []);
