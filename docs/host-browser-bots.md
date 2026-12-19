@@ -446,6 +446,54 @@ teammates' progress UI do not change.
 
 Battle work and prep work never overlap, because they belong to different phases.
 
+### B14. PRTS seats think side by side (fork, the owner's decision 2026-12-19)
+
+**What changes for PRTS seats played in a browser.** Each PRTS seat gets **15 real seconds** of rehearsal from its plan ack
+(`botTasks.js` `PRTS_WINDOW_MS`), always ending **3 s before the prep timer** (`PRTS_PREP_MARGIN_MS`; `_botWindowMs`). The
+seats still **plan** one at a time in seat order (their buys change the shared pool), but a PRTS seat past its plan ack
+**rehearses beside the next seats** (`_botRehearsing`), so three PRTS seats wait about 15 s together, not 3 × 15 s. The
+humans' all-Ready hurry does not cut a PRTS window (`fullWindow`). A seat done early readies early. Its final batch waits
+only while a seat still plans or is still to plan (its sales could make that plan stale); in a boss round it also waits for
+the seats that started before it, because their final stage buys items from the shared stock in seat order
+(`_botHoldFinal`). A rehearsing seat whose browser is lost goes back to the front of the queue with a fresh snapshot.
+Every other strategy keeps its one-seat-at-a-time prep and today's frames: it waits until no PRTS seat rehearses.
+
+**The simulation pool.** The page runs a pool of simulation Workers (`public/js/battle/candidatePool.js`): bot Workers in
+a pool role, with the same content as the bot Worker, built lazily at the first PRTS rehearsal, reused, ended with the
+match. Size `min(8, hardwareConcurrency − 2)`, none on a touch-primary screen (a phone: the single Worker, as before). A
+PRTS seat's **wave-round** rehearsal goes to it (`ShadowMatch.poolRehearsal`, `botRehearsalPool.js`): the bot Worker
+builds the candidates as BattleSpecs, each pool Worker runs one candidate to its end (`CandidateRun`) and returns its
+outcome. Seats share the Workers fairly (round robin, a share of the live Workers per seat with work). The candidates go
+out only after the plan ack. A pool Worker that cannot start or fails is dropped for good and its candidate goes back to
+the bot Worker, which simulates it itself: fewer Workers, never a lost candidate.
+
+**Same pick as one Worker.** The outcomes are ranked in candidate order (`pickOutcomes`), so the pick equals the
+sequential `RehearsalRun` over the same candidates whatever order they finish in (its early stop drops only candidates
+that can never win). That holds without the adaptive limits only, so the pool takes only PRTS's ranking, and never a boss
+field (the Final Assault item hunt counts each operator's leader damage during the rehearsal, which a spec run does not
+report): those stay on the bot Worker.
+
+**More candidates while the window lasts (piece 6).** Once every candidate is in, a pooled PRTS job adds the refined copies
+(`prtsRefinedPlans`) of the finished candidates, best first, up to 8 at a time (`prtsExtendCandidates`), all distinct, at most
+**64 per seat and prep** (`POOL_MAX_CANDIDATES`). It is done when nothing new is left or the window ends (the best so far
+stands). Only the pooled live path grows: sweeps, tests and Node runs keep their fixed count and their results.
+
+**The record.** A final batch carries `rehearsal: { candidates, completed, choice, simulated, pooled? }`; the server checks it
+(`rehearsalMark`, at most 64 indices) and the record keeps it as a `rehearsal` action of that seat (`records.js`). Record
+replay (`tools/replay-record.mjs`) replays the recorded layout moves and treats the mark as an observation; the theater's
+seed re-run is count-based and skips the marks in its divergence check. A re-run that rehearses exactly the marked set is not
+built.
+
+| Cap | Value |
+|-----|-------|
+| Workers per page | 8 (`POOL_MAX_WORKERS`), `hardwareConcurrency − 2`, 0 on a phone |
+| Candidates per seat and prep | 64 |
+| Window per PRTS seat | 15 s from its plan ack, ending 3 s before the prep timer |
+| Memory per pool Worker | not measured: each is one more bot Worker with its own copy of the data [unverified] |
+
+What a real browser must still show: the Workers start and load on the owner's desktop and on a phone (none there), the
+host's frame rate while up to 8 Workers run, memory per Worker, and the wall time of 1, 2 and 3 PRTS seats.
+
 ## Part C: what gets retired (piece 10)
 
 **As built:** decision 7 settled the frames and files below. Upstream's `b.rehearsal` frames, `rehearsal.js`, `rehearsalWorker.js`,

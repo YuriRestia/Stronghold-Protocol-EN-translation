@@ -10,7 +10,10 @@
 //   --configs   comma list of <solo|coopN>:<FUNNY|NORMAL|HARD|ABYSS> (coopN = N bot seats, 1–4)
 //   --seeds N   matches per config (seeds S..S+N−1, default 10)
 //   --seed-list (fork) named suite (`abyss-full64`, `abyss-duck32`) or comma-separated seeds (overrides --seeds/--seed)
-//   --rehearsal layouts each bot rehearses per prep (default: the Match default)
+//   --rehearsal layouts each bot rehearses per prep (default: the Match default; (fork) up to 64, the legacy bot uses 8 at most)
+//   --max-round N (fork) end each match after round N's battle and settlement (1-15): the rounds played stay valid in
+//               the JSON, records and prepStats; `stoppedAfter: N` marks the record, and the tables print n/a for the
+//               win, boss and Hidden Core columns ("stopped after round N")
 //   --json F    write the raw per-match records to F (the input of --compare)
 //   --bot ID    registered strategy ID (docs/BOT_STRATEGIES.md); default legacy (SP_BOT_STRATEGY and
 //               SP_BOT_STRATEGY_SEATS are not read)
@@ -133,6 +136,11 @@ if (traceOn && !recordsDir) throw new Error('--trace needs --records D (the trac
 const TRACE_FILE_MAX = 20 * 1000 * 1000;
 const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0)) : undefined;
 const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'true' || opt['seat-streams'] === '1';
+// (fork) --max-round N: each match ends cleanly after round N's battle and settlement (a truncated run: no win, boss or
+// Hidden Core numbers; the summaries print n/a for them and say "stopped after round N")
+const maxRound = opt['max-round'] != null && opt['max-round'] !== true && String(opt['max-round']).trim() !== ''
+  ? Math.trunc(Number(opt['max-round'])) : null;
+if (maxRound != null && !(maxRound >= 1 && maxRound <= 15)) throw new Error('--max-round: a round from 1 to 15');
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -224,6 +232,20 @@ async function runOne(cfg, seed) {
       return endPrep();
     };
   }
+  // --max-round: the settlement of round N finishes the match instead of starting round N + 1 (the match's own finish:
+  // its result, record and summary are those of a match that ended there). A boss round has no settlement and plays out.
+  let stopped = false;
+  if (maxRound != null) {
+    const afterSettle = m.afterSettle.bind(m);
+    m.afterSettle = () => {
+      if (m.round >= maxRound && m.alivePlayers().length && !m.ended) {
+        stopped = true;
+        m.finish({ victory: false, reason: 'stopped' });
+        return;
+      }
+      afterSettle();
+    };
+  }
   let last = '';
   const t0 = performance.now();
   m.start();
@@ -270,6 +292,7 @@ async function runOne(cfg, seed) {
   // Keep diagnostics in the JSON so a nonzero benchmark count is actionable.
   if (errors.length) rec.errorMessages = errors;
   if (m.errors.length) rec.matchErrors = m.errors;
+  if (stopped) rec.stoppedAfter = maxRound; // the summaries print n/a for win, boss and Hidden Core numbers
   rec.victory = !!(summary && summary.victory);
   rec.roundsPassed = summary ? summary.roundsPassed : 0;
   rec.hidden = !!(summary && summary.hiddenReached);
@@ -369,6 +392,12 @@ if (!isMainThread) {
 }
 
 // ---- tables ---------------------------------------------------------------------------------------------------
+/** (fork) "stopped after round N" when any record of these was cut by --max-round, else ''. */
+function stoppedLabel(records) {
+  const at = [...new Set(records.filter((r) => r && r.stoppedAfter != null).map((r) => r.stoppedAfter))].sort((a, b) => a - b);
+  return at.length ? `stopped after round ${at.join(' / ')}` : '';
+}
+
 function stats(records) {
   const preps = records.flatMap((r) => r.preps);
   const heur = preps.map((p) => p.ms - p.rehMs);
@@ -435,12 +464,16 @@ function compare(runs, names) {
   console.log('\n| config | run | matches | wins | HC unlock | HC win | boss layers | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
   console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const c of cfgs) runs.forEach((rs, i) => {
-    const s = stats(rs.filter((r) => r.config === c));
+    const recs = rs.filter((r) => r.config === c);
+    const s = stats(recs);
     if (!s.n) return;
+    // (fork) --max-round: a truncated match has no win, boss or Hidden Core outcome
+    const cut = stoppedLabel(recs);
     const hcUnlPct = Math.round((100 * s.hidden) / s.n);
     const hcWinPct = Math.round((100 * s.hiddenWins) / s.n);
-    const bossL = s.r14Layers == null ? 'n/a' : s.r14Layers.toFixed(0);
-    console.log(`| ${c} | ${names[i]} | ${s.n} | ${s.wins} (${Math.round((100 * s.wins) / s.n)} %) | ${s.hidden} (${hcUnlPct} %) | ${s.hiddenWins} (${hcWinPct} %) | ${bossL} | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${s.reachedBoss} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
+    const bossL = cut || s.r14Layers == null ? 'n/a' : s.r14Layers.toFixed(0);
+    const na = (text) => (cut ? 'n/a' : text);
+    console.log(`| ${c} | ${names[i]}${cut ? ` (${cut})` : ''} | ${s.n} | ${na(`${s.wins} (${Math.round((100 * s.wins) / s.n)} %)`)} | ${na(`${s.hidden} (${hcUnlPct} %)`)} | ${na(`${s.hiddenWins} (${hcWinPct} %)`)} | ${bossL} | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${na(String(s.reachedBoss))} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
   });
   console.log('\n| config | run | shop level R4/7/10/13 | board value R4/7/10/13 | Σ bond tiers | activated layers | elites deployed |');
   console.log('|---|---|---|---|---|---|---|');

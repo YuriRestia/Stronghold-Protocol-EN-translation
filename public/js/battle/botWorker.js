@@ -24,6 +24,15 @@
 //               | { t: 'batch', id, batch: 'plan', moves, ms }  then, after the ack:
 //               | { t: 'batch', id, batch: 'final', moves, memo, ms, finished }
 //               | { t: 'failed', id, message }
+// (fork, docs/host-browser-bots.md B14) the simulation pool:
+//   onmessage ← { t: 'task', …, pool?, parallel?, fullWindow? }  `pool`: the page has a pool, a PRTS seat's wave-round
+//                                                               rehearsal goes to it; `parallel`: post the plan, then let the
+//                                                               next task start while this one rehearses; `fullWindow`: a
+//                                                               hurry does not cut the rehearsal (the deadline still does)
+//             ← { t: 'ack', id, stale?, budgetMs? }             `budgetMs`: the window from this ack, in place of the task's
+//   postMessage → { t: 'candidates', id, playerId, cap, items: [{ index, spec }] } | { t: 'candidates-cancel', id }
+//   onmessage ← { t: 'candidate-result', id, index, outcome?, failed? }
+//   as a pool Worker: onmessage ← { t: 'candidate', id, spec, cap, playerId } → postMessage { t: 'candidate-done', id, outcome }
 //
 // A running job stops at its next slice when cancelled. `budgetMs` bounds the rehearsal; past it the best layout so far stands.
 
@@ -80,13 +89,59 @@ const breathe = () => new Promise((resolve) => {
   port2.postMessage(0);
 });
 
-/** @param {any} job @param {(budgetMs: number) => boolean} step @param {number} [deadline] */
-async function slices(job, step, deadline = Infinity) {
+/** Wait `ms`, or until `promise` settles, whichever is first. */
+const waitFor = (promise, ms) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  promise.then(() => { clearTimeout(timer); resolve(); }, () => { clearTimeout(timer); resolve(); });
+});
+
+/**
+ * @param {any} job @param {(budgetMs: number) => boolean} step @param {number} [deadline]
+ * @param {() => (Promise<void> | null)} [idle] (fork) a pooled rehearsal with nothing to simulate here: wait for its next
+ *   outcome (at most one slice) instead of spinning
+ */
+async function slices(job, step, deadline = Infinity, idle = null) {
   for (;;) {
     if (step(SLICE_MS)) return true;
-    await breathe();
-    if (job.cancelled || job.hurried || performance.now() >= deadline) return false;
+    const wait = idle ? idle() : null;
+    if (wait) await waitFor(wait, SLICE_MS);
+    else await breathe();
+    // (fork) a seat with a full window (`fullWindow`: PRTS) ignores the humans' hurry; its deadline still stands
+    if (job.cancelled || (job.hurried && !job.fullWindow) || performance.now() >= deadline) return false;
   }
+}
+
+/**
+ * (fork) The pool of this task's rehearsal (botRehearsalPool.js): the candidates go to the page, which hands them to its
+ * simulation Workers (candidatePool.js), and each outcome comes back as `candidate-result`.
+ * @type {Map<string, (index: number, outcome: any, failed: boolean) => void>}
+ */
+const candidateWaits = new Map();
+function pagePool(taskId) {
+  return {
+    // `offset`: a later batch of the same task (its list grew) carries its candidates' own indices
+    submit({ specs, playerId, cap, offset = 0 }, onResult) {
+      candidateWaits.set(taskId, onResult);
+      self.postMessage({ t: 'candidates', id: taskId, playerId, cap, items: specs.map((spec, i) => ({ index: offset + i, spec })) });
+      return {
+        cancel() {
+          if (!candidateWaits.delete(taskId)) return;
+          self.postMessage({ t: 'candidates-cancel', id: taskId });
+        },
+      };
+    },
+  };
+}
+
+/** (fork) One pooled candidate, when this Worker is a pool Worker: stepped in slices, its outcome posted. */
+async function runCandidate(job) {
+  const run = new mods.CandidateRun(() => mods.candidateBattle(job.spec, world.ds), job.cap);
+  const step = (ms) => {
+    const t0 = performance.now();
+    return run.run(() => performance.now() - t0 >= ms);
+  };
+  await slices(job, step);
+  if (!job.cancelled) self.postMessage({ t: 'candidate-done', id: job.id, outcome: run.outcome(job.playerId) });
 }
 
 /** Live boss fields, stepped together on a timer: they do not wait in the queue, and nothing in the queue waits for them. */
@@ -137,8 +192,17 @@ async function runBattle(job) {
   if (!job.cancelled) self.postMessage({ t: 'battle-done', id: job.id, ...run.output() });
 }
 
+/**
+ * (fork) Tasks past their plan batch whose rehearsal runs beside the next task (`parallel`, PRTS seats with the page's
+ * pool): their cancel, hurry and outcomes find them here.
+ * @type {Map<string, any>}
+ */
+const rehearsing = new Map();
+
 async function runTask(job) {
-  const run = mods.createBotRun(job.world, world.envFor(job.world.match.modeId));
+  const env = world.envFor(job.world.match.modeId);
+  // (fork) the page has a simulation pool: a PRTS seat's wave-round rehearsal goes to it (botRehearsalPool.js)
+  const run = mods.createBotRun(job.world, job.pool ? { ...env, candidatePool: pagePool(job.id) } : env);
   const t0 = performance.now();
   if (job.world.pick) { // a band or card pick: one move, nothing to rehearse
     self.postMessage({ t: 'batch', id: job.id, batch: 'final', ms: performance.now() - t0, finished: true, ...run.pick() });
@@ -149,11 +213,29 @@ async function runTask(job) {
   const ack = await new Promise((resolve) => waitingAck.set(job.id, resolve));
   waitingAck.delete(job.id);
   if (job.cancelled || ack.stale) return;
-  const t1 = performance.now();
-  const deadline = Number.isFinite(job.budgetMs) ? t1 + job.budgetMs : Infinity;
-  const finished = await slices(job, run.rehearse, deadline);
-  if (job.cancelled) return;
-  self.postMessage({ t: 'batch', id: job.id, batch: 'final', ms: performance.now() - t1, finished, ...run.finish() });
+  const rehearse = async () => {
+    const t1 = performance.now();
+    // (fork) the server's window for this seat, counted from its ack (botTasks.js): the ack's own when it names one
+    const budget = Number.isFinite(ack.budgetMs) ? ack.budgetMs : job.budgetMs;
+    const deadline = Number.isFinite(budget) ? t1 + budget : Infinity;
+    const finished = await slices(job, run.rehearse, deadline, run.idle);
+    if (job.cancelled) { dropPool(job.id); return; }
+    const final = run.finish();
+    const stats = run.rehearsalStats?.();
+    self.postMessage({ t: 'batch', id: job.id, batch: 'final', ms: performance.now() - t1, finished, ...final,
+      ...(stats ? { rehearsal: stats } : {}) });
+  };
+  if (!job.parallel) { await rehearse(); return; }
+  // the next task's plan does not wait for this rehearsal: it runs on, and posts its final batch when it is done
+  rehearsing.set(job.id, job);
+  rehearse().catch((e) => {
+    if (!job.cancelled) self.postMessage({ t: 'failed', id: job.id, message: String((e && e.message) || e) });
+  }).finally(() => rehearsing.delete(job.id));
+}
+
+/** (fork) A task's pooled candidates are no longer wanted: the page drops them. */
+function dropPool(taskId) {
+  if (candidateWaits.delete(taskId)) self.postMessage({ t: 'candidates-cancel', id: taskId });
 }
 
 async function pump() {
@@ -162,7 +244,9 @@ async function pump() {
     running = queue.shift();
     try {
       if (!world) throw new Error('simulation data not loaded');
-      await (running.t === 'battle' ? runBattle(running) : runTask(running));
+      if (running.t === 'battle') await runBattle(running);
+      else if (running.t === 'candidate') await runCandidate(running); // (fork) a pool Worker's job
+      else await runTask(running);
     } catch (e) {
       if (!running.cancelled) self.postMessage({ t: 'failed', id: running.id, message: String((e && e.message) || e) });
     }
@@ -179,8 +263,12 @@ self.onmessage = (ev) => {
       break;
     case 'battle':
     case 'task':
+    case 'candidate':
       queue.push({ ...msg, cancelled: false });
       pump();
+      break;
+    case 'candidate-result': // (fork) one pooled candidate's outcome, or `failed`: simulate it here
+      candidateWaits.get(msg.id)?.(msg.index, msg.outcome ?? null, msg.failed === true);
       break;
     case 'ack':
       waitingAck.get(msg.id)?.(msg);
@@ -199,7 +287,7 @@ self.onmessage = (ev) => {
       break;
     }
     case 'hurry': {
-      const job = running && running.id === msg.id ? running : queue.find((x) => x.id === msg.id);
+      const job = running && running.id === msg.id ? running : rehearsing.get(msg.id) || queue.find((x) => x.id === msg.id);
       if (job) job.hurried = true;
       break;
     }
@@ -208,7 +296,10 @@ self.onmessage = (ev) => {
       const i = queue.findIndex((job) => job.id === msg.id);
       if (i >= 0) queue.splice(i, 1);
       if (running && running.id === msg.id) running.cancelled = true;
+      const parallel = rehearsing.get(msg.id);
+      if (parallel) parallel.cancelled = true;
       waitingAck.get(msg.id)?.({ stale: true });
+      dropPool(msg.id);
       break;
     }
     default:

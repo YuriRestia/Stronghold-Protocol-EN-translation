@@ -5,8 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
-import { PRTS_REHEARSAL_LIMITS, prtsArrangeSteps, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
+import { PRTS_REHEARSAL_LIMITS, prtsArrangeSteps, prtsNormalSustainArrangeSteps, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
 import { REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
+import { POOL_MAX_CANDIDATES } from '../../server/match/botRehearsalPool.js';
 import { RehearsalRun, RehearsalScore } from '../../server/sim/rehearsal.js';
 import { DATA, makeMatch } from './harness.js';
 
@@ -150,7 +151,7 @@ test('PRTS candidates: a ranged dealer facing away from the lane gets a variant 
  * The candidates of one final arrangement (prtsArrangeSteps, deferred: the job is built, nothing is simulated) at a
  * rehearsal count, on the same solo seat at round 8's prep (the rounds before played with rehearsal off).
  */
-function candidatesAt(count) {
+function candidatesAt(count, steps = prtsArrangeSteps) {
   const h = makeMatch({ mode: 'solo', difficulty: 'ABYSS', fake: true, seed: 101, botStrategy: 'prts',
     seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }] });
   try {
@@ -159,7 +160,7 @@ function candidatesAt(count) {
     const m = h.m;
     assert.ok(m.wave, 'a prep with a wave');
     m.botRehearsal = count;
-    const job = runSteps(prtsArrangeSteps(m, m.order[0], { final: true, defer: true }));
+    const job = runSteps(steps(m, m.order[0], { final: true, defer: true }));
     assert.ok(job, 'the arrangement returns a rehearsal job');
     return job.plans.map((pl) => [...pl.entries()].sort((a, b) => a[0] - b[0]).map(([u, k]) => `${u}@${k}:${pl.dirOf(u)}`).join(' '));
   } finally {
@@ -176,11 +177,24 @@ test('PRTS candidates: a sweep count above 8 rehearses more distinct layouts; 6 
   assert.equal(new Set(sixteen).size, sixteen.length, 'every candidate is a distinct layout');
   assert.deepEqual(sixteen.slice(0, 1), eight.slice(0, 1), 'the default candidate is the same');
   assert.deepEqual(candidatesAt(REHEARSAL_MAX_CANDIDATES), sixteen, 'the same seed builds the same list');
-  t.diagnostic(`candidates at 6 / 8 / 16: ${six.length} / ${eight.length} / ${sixteen.length}`);
+  // sweeps at 40 (and the 64 ceiling): every candidate distinct, never more than the count, the start unchanged
+  const forty = candidatesAt(40);
+  const sixtyFour = candidatesAt(POOL_MAX_CANDIDATES);
+  for (const [n, list] of [[40, forty], [POOL_MAX_CANDIDATES, sixtyFour]]) {
+    assert.ok(list.length <= n, `${n}: never more than the count`);
+    assert.equal(new Set(list).size, list.length, `${n}: no duplicates`);
+    assert.deepEqual(list.slice(0, 1), eight.slice(0, 1), `${n}: the default candidate first`);
+  }
+  assert.ok(forty.length >= sixteen.length && sixtyFour.length >= forty.length, 'a larger count never builds fewer');
+  t.diagnostic(`candidates at 6 / 8 / 16 / 40 / 64: ${six.length} / ${eight.length} / ${sixteen.length} / ${forty.length} / ${sixtyFour.length}`);
+  // the sustain / hyper path on the same board
+  const sustain = [8, 16, 40, 64].map((n) => candidatesAt(n, prtsNormalSustainArrangeSteps));
+  for (const list of sustain) assert.equal(new Set(list).size, list.length, 'sustain path: no duplicates');
+  t.diagnostic(`sustain path candidates at 8 / 16 / 40 / 64: ${sustain.map((l) => l.length).join(' / ')}`);
 });
 
-test('PRTS candidates: Match takes a rehearsal count up to REHEARSAL_MAX_CANDIDATES', () => {
-  for (const [want, got] of [[6, 6], [8, 8], [12, 12], [99, REHEARSAL_MAX_CANDIDATES]]) {
+test('PRTS candidates: Match takes a rehearsal count up to POOL_MAX_CANDIDATES (64)', () => {
+  for (const [want, got] of [[6, 6], [8, 8], [12, 12], [40, 40], [99, POOL_MAX_CANDIDATES]]) {
     const h = makeMatch({ mode: 'solo', fake: true, botRehearsal: want });
     assert.equal(h.m.botRehearsal, got, `botRehearsal ${want}`);
     h.m.dispose();

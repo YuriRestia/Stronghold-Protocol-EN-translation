@@ -411,7 +411,9 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
   const sliceMs = Number.isFinite(opts.sliceMs) && opts.sliceMs > 0 ? opts.sliceMs : 28;
   const maxSteps = Number.isFinite(opts.maxSteps) && opts.maxSteps > 0 ? opts.maxSteps : 5e6;
   const maxRound = Number.isInteger(opts.maxRound) && opts.maxRound > 0 ? opts.maxRound : Infinity;
-  const expect = Array.isArray(opts.expect) ? opts.expect : null;
+  // (fork) a live record's PRTS rehearsal marks (records.js `rehearsal`) come only from a browser's timed window; a re-run
+  // here is count-based and makes none, so they are no divergence
+  const expect = Array.isArray(opts.expect) ? opts.expect.filter((k) => !String(k).includes('|rehearsal|')) : null;
 
   const sched = new VirtualScheduler();
   let summary = null;

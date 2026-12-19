@@ -352,9 +352,11 @@ test('no screen can draw these frames: only botHost.js in the page\'s code knows
   walk(root);
   assert.deepEqual(knowing, ['battle/botHost.js']);
   const imports = [...fs.readFileSync(path.join(root, 'battle/botHost.js'), 'utf8').matchAll(/^import .* from '([^']+)';/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['../content.js', '../gen.js', './simLoader.js', '../loadLater.js']);
+  assert.deepEqual(imports, ['../content.js', '../gen.js', './simLoader.js', '../loadLater.js', './candidatePool.js']);
   const later = fs.readFileSync(path.join(root, 'loadLater.js'), 'utf8');
   assert.equal(/^import /m.test(later), false, 'loadLater.js (the screen settle) imports nothing, so no store either');
+  const pool = fs.readFileSync(path.join(root, 'battle/candidatePool.js'), 'utf8');
+  assert.equal(/^import /m.test(pool), false, 'candidatePool.js (the simulation pool) imports nothing, so no store either');
 });
 
 test('(review) a hurry ends a task\'s wait for the screen: the Worker starts at once and hears the hurry right after the task', async () => {

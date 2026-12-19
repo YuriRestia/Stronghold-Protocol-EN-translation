@@ -16,6 +16,8 @@ import { MatchSpDraft } from './match/spDraft.js';
 import { MatchViews } from './match/views.js';
 import { MatchPhases } from './match/phases.js';
 import { decode } from './botWorld.js';
+import { createPooledRehearsalJob, poolableLimits } from './botRehearsalPool.js';
+import { DEFAULT_VERSION } from '../../shared/versions.js';
 
 /** The real methods the bot and the prep handlers call, by container (a live trace; the strict shadow test reports others). */
 const BORROWED = [
@@ -64,6 +66,8 @@ export class ShadowMatch {
     this.botRehearsal = world.task.count;
     this.botRehearsalDelegate = false;
     this.simPool = null;
+    /** (fork) the host page's simulation pool for a PRTS seat's rehearsal (botRehearsalPool.js), when the page has one */
+    this.candidatePool = env.candidatePool ?? null;
     this.externalAI = null;
     this.fields = [];
     this.test = false;
@@ -91,6 +95,18 @@ export class ShadowMatch {
   }
 
   botFor(ps) { return this.strategyOf(this.strategies[ps.seat]); }
+
+  /**
+   * (fork) bot.js createRehearsalSteps' `pooled` hook: a wave round's PRTS rehearsal on the page's pool
+   * (botRehearsalPool.js). Null — the Worker simulates the candidates itself, as before — without a pool, on a boss field,
+   * for any other ranking, a gameplay-plugin room or an old version.
+   */
+  poolRehearsal({ ps, chosen, plans, inputs, cap = null, limits = null }) {
+    if (!this.candidatePool || !this.wave || !poolableLimits(limits)) return null;
+    if (this.requireCs || (this.version && this.version !== DEFAULT_VERSION)) return null;
+    if (!Array.isArray(inputs) || inputs.length < 2) return null;
+    return createPooledRehearsalJob(this, ps, chosen, plans, inputs, cap, limits, this.candidatePool);
+  }
 }
 
 for (const [part, names] of BORROWED) {

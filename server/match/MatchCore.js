@@ -7,7 +7,8 @@
 
 import { isContentHash } from '../../shared/plugins/identity.js';
 import { ruleDataPatch, rulesChangeData } from '../../shared/ruleData.js';
-import { PHASE, modeIdFor, normalizeRules, REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
+import { PHASE, modeIdFor, normalizeRules } from '../../shared/constants.js';
+import { POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
 import { DEFAULT_VERSION, versionById } from '../../shared/versions.js';
 import { Battle } from '../sim/Battle.js';
 import { DataSource } from '../sim/simdata.js';
@@ -187,11 +188,12 @@ export class MatchCore {
     this.gameSpeed = Number.isFinite(opts.combatSpeed) && opts.combatSpeed > 0 ? Math.min(opts.combatSpeed, 200) : GAME_SPEED;
     /**
      * layouts a bot rehearses per prep with the real simulation (bot.js; 0 = heuristic placement only). (fork) The
-     * option goes up to REHEARSAL_MAX_CANDIDATES (16) for sweeps and tests; SP_BOT_REHEARSAL stays 0…8 and host-run
-     * seats use botTaskLayouts (still at most 8). The legacy bot's candidate lists stop at 8 whatever the count.
+     * option goes up to POOL_MAX_CANDIDATES (64, the live per-prep cap of a pooled PRTS rehearsal) for sweeps and tests;
+     * SP_BOT_REHEARSAL stays 0…8 and host-run seats use botTaskLayouts (still at most 8). The legacy bot's candidate
+     * lists stop at 8 whatever the count.
      */
     const wantRehearsal = opts.botRehearsal ?? parseBotRehearsal(readEnv('SP_BOT_REHEARSAL'));
-    this.botRehearsal = Number.isInteger(wantRehearsal) && wantRehearsal >= 0 ? Math.min(wantRehearsal, REHEARSAL_MAX_CANDIDATES) : BOT_REHEARSAL_DEFAULT;
+    this.botRehearsal = Number.isInteger(wantRehearsal) && wantRehearsal >= 0 ? Math.min(wantRehearsal, POOL_MAX_CANDIDATES) : BOT_REHEARSAL_DEFAULT;
     this.bot = resolveBot(opts.botStrategy ?? readEnv('SP_BOT_STRATEGY'));
     /** per-seat overrides of this.bot (seat → strategy; empty by default — botFor) */
     this.seatBots = resolveSeatBots(opts.botStrategySeats ?? readEnv('SP_BOT_STRATEGY_SEATS'));
@@ -251,6 +253,8 @@ export class MatchCore {
     this._botQueue = [];
     /** @type {null | { entry: any, task: any, stale: number }} the seat the executor is playing */
     this._botActive = null;
+    /** @type {Map<string, any>} (fork) PRTS seats past their plan, rehearsing beside the seat planning (match/botTasks.js) */
+    this._botRehearsing = new Map();
     this._botPumpQueued = false;
     /** @type {Map<string, number>} 'round:seat' → tasks started (a retry rolls differently from the attempt that went stale) */
     this._botAttempts = new Map();

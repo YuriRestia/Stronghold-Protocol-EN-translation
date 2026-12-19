@@ -190,8 +190,12 @@ leader damage and layer gains, more kills, then fewer own operators lost, then t
 put refined copies of the first candidate in about half of the other rehearsal slots without adding candidates
 (`botPrtsPlacement.js prtsRefinedPlans`: one suspect facing turned to its lane, summons on the tiles a static guess
 rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). A count above 8
-(`opts.botRehearsal`, sweeps and tests only, up to `REHEARSAL_MAX_CANDIDATES` 16; `SP_BOT_REHEARSAL` and host tasks stay
-at 8 at most) keeps every plan and fills the slots left with refined copies of the next plans in turn. See
+(`opts.botRehearsal`, sweeps and tests only, up to 64; `SP_BOT_REHEARSAL` and host tasks stay at 8 at most) also plans a
+fixed grid of layout settings (`SWEEP_LAYOUT_VARIANTS`) on wave rounds, keeps every distinct plan and fills the slots left
+with refined copies of the plans, then of those copies, never a duplicate (a board short of distinct layouts rehearses
+fewer; boss rounds stay at their own 16). Played in a
+browser, PRTS seats rehearse side by side for 15 s each on the page's simulation pool, the pooled list growing to 64
+([host-browser bots B14](../host-browser-bots.md)). See
 [the strategy guide](../BOT_STRATEGIES.md#the-prts-strategy-a-sealed-profile-fork).
 
 The optional `botbench --layers` audit wraps only benchmark match instances and records actual banked layers,

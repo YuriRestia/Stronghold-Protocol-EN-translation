@@ -11,7 +11,9 @@
 //     also the slots its effects left, `after: 'refresh'`, when they differ from the roll: GitHub #90) and `gain` (a
 //     piece a seat got outside its own action: round rewards, cards, bands, items; inside an action it is the action's `got`).
 //   * AI seats played in a browser (botExecution 'host') draw from streams of their own (match/botTasks.js): `task` in the
-//     same list where such a turn got its streams (`ph` the phase), and `st: 1` on everything that ran on them.
+//     same list where such a turn got its streams (`ph` the phase), and `st: 1` on everything that ran on them. (fork) A PRTS
+//     seat's final batch adds `rehearsal` { candidates, completed, choice, simulated, pooled? }: what its window simulated
+//     and chose (docs/host-browser-bots.md B14; an observation, no action to replay).
 //   * rounds — at each SETTLE, per seat: LP, shop level, funds, board value, units, elites, bonds and tiers, layers, items,
 //     leaks (botbench's row, tools/botbench.mjs); a round without a SETTLE gets one too: `noSettle: true` when the next
 //     round starts (the Final Assault won goes straight to the Hidden Core), `final: true` for the round the match ended in
@@ -90,6 +92,16 @@ export function installRecorder(m, { detail = false } = {}) {
       streams++;
       try { return withSeatStreams.call(this, task, fn); } finally { streams--; }
     };
+    // (fork) a PRTS seat's rehearsal mark (match/botTasks.js rehearsalMark, docs/host-browser-bots.md B14): which candidates
+    // the live window simulated and which it chose, so a re-run can rehearse exactly those (at most 64 indices)
+    const noteBotRehearsal = m._noteBotRehearsal;
+    if (typeof noteBotRehearsal === 'function') {
+      m._noteBotRehearsal = function (ps, task, raw) {
+        const mark = noteBotRehearsal.call(this, ps, task, raw);
+        if (mark) rec.actions.push({ ...base(ps), a: 'rehearsal', ...mark });
+        return mark;
+      };
+    }
   }
   // one action at a time per seat: an action's nested calls (a buy that merges, a sell that stows) are part of it
   const open = new Map();

@@ -21,6 +21,7 @@ import { contentFor as appContentFor } from '../content.js';
 import { genUrl } from '../gen.js';
 import { checkOperatorTraitRuntime } from './simLoader.js';
 import { whenScreenSettled } from '../loadLater.js';
+import { createCandidatePool, defaultPoolSize } from './candidatePool.js';
 
 export const BOT_WORKER_URL = genUrl('/js/battle/botWorker.js'); // (fork) in this page's server generation
 
@@ -65,8 +66,46 @@ async function officialOrRoomContent(cs, contentFor = appContentFor) {
  * @returns {null | { busy: () => number, task: Function, ack: Function, hurry: Function, cancel: Function, clear: () => void, dispose: () => void }}
  */
 export function installBotHost({ net, loadContent = officialOrRoomContent, createWorker = () => new Worker(BOT_WORKER_URL, { type: 'module' }), log = console, doc = globalThis.document,
-  screenSettled = whenScreenSettled } = {}) {
+  screenSettled = whenScreenSettled, poolSize = defaultPoolSize() } = {}) {
   if (!net || typeof net.on !== 'function') return null;
+  /**
+   * (fork) The simulation pool of PRTS rehearsals (candidatePool.js, docs/host-browser-bots.md B14): bot Workers of the live
+   * one's content set, built at the first candidates and ended with it. Null until then, and always with `poolSize` 0.
+   * @type {null | ReturnType<typeof createCandidatePool>}
+   */
+  let pool = null;
+  const endPool = () => { const p = pool; pool = null; if (p) p.dispose(); };
+  /** A pool Worker: the bot Worker's script, booted with the same content as the live one. */
+  const spawnPoolWorker = (cs) => (onMessage, onFail) => {
+    const port = createWorker();
+    let ready = () => {};
+    let loadedOk = () => {};
+    let loadedErr = () => {};
+    const scriptRan = new Promise((resolve) => { ready = resolve; });
+    const engineIn = new Promise((resolve, reject) => { loadedOk = resolve; loadedErr = reject; });
+    port.onmessage = (ev) => {
+      const msg = ev && ev.data;
+      if (!msg) return;
+      if (msg.t === 'ready') { ready(); return; }
+      if (msg.t === 'loaded') { loadedOk(); return; }
+      if (msg.t === 'load-failed') { loadedErr(new Error(msg.message)); return; }
+      onMessage(msg);
+    };
+    port.onerror = (ev) => onFail(String((ev && ev.message) || 'the Worker failed'));
+    const loaded = scriptRan.then(() => loadContent(cs)).then(({ content, transfer }) => {
+      port.postMessage({ t: 'content', content }, transfer);
+      return engineIn;
+    });
+    return { post: (msg) => port.postMessage(msg), loaded, terminate: () => port.terminate() };
+  };
+  /** The bot Worker's `candidates`: to the pool (built on first use), every outcome back to that Worker. */
+  const onCandidates = (inst, msg) => {
+    if (!pool) pool = createCandidatePool({ size: poolSize, spawn: spawnPoolWorker(inst.cs), log });
+    const { id } = msg;
+    pool.submit(id, { items: Array.isArray(msg.items) ? msg.items : [], playerId: msg.playerId, cap: msg.cap }, (index, outcome, failed) => {
+      if (w === inst) inst.port.postMessage({ t: 'candidate-result', id, index, outcome, failed });
+    });
+  };
   /** @type {any} the live Worker; replaced as a whole, so a late callback of the old one finds itself unknown */
   let w = null;
   /** The browser cannot run a module Worker: every job is answered as failed at once. */
@@ -115,6 +154,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
   const kill = () => {
     const dead = w;
     w = null;
+    endPool(); // its Workers hold the dead one's content set
     if (dead) { try { dead.port.terminate(); } catch { /* ignore */ } }
   };
 
@@ -123,6 +163,8 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
     if (msg.t === 'ready') { inst.ready(); return; }
     if (msg.t === 'loaded') { inst.onLoaded(); return; }
     if (msg.t === 'load-failed') { inst.onLoaded(new Error(msg.message)); return; }
+    if (msg.t === 'candidates') { if (jobs.has(msg.id)) onCandidates(inst, msg); return; }
+    if (msg.t === 'candidates-cancel') { pool?.cancel(msg.id); return; }
     const job = jobs.get(msg.id);
     if (!job) return; // an answer to a job that was dropped
     if (msg.t === 'failed') {
@@ -223,6 +265,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
   };
 
   const drop = (id) => {
+    pool?.cancel(id);
     if (jobs.delete(id)) w?.port.postMessage({ t: 'cancel', id });
   };
 
@@ -235,7 +278,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
     screen = null;
   };
 
-  const startTask = (id, world, { budgetMs, onBatch, onFail, onReady, cs = null }) => {
+  const startTask = (id, world, { budgetMs, onBatch, onFail, onReady, cs = null, parallel = false, fullWindow = false }) => {
     const job = {
       fail: onFail,
       onReady,
@@ -243,14 +286,16 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
       hurried: false,
       onMessage(m) {
         if (m.t !== 'batch') return;
-        if (m.batch === 'final') jobs.delete(id);
+        if (m.batch === 'final') { jobs.delete(id); pool?.cancel(id); }
         onBatch(m);
       },
       /** Hand the task to the Worker: once the screen has settled, or at once on a hurry (every human is Ready). */
       go() {
         if (job.posted || jobs.get(id) !== job) return;
         job.posted = true;
-        post(id, { t: 'task', id, world, budgetMs }, cs);
+        // (fork) `pool`: this page has a simulation pool; `parallel` / `fullWindow`: the server's PRTS window (botTasks.js)
+        post(id, { t: 'task', id, world, budgetMs, ...(poolSize > 0 ? { pool: true } : {}), ...(parallel ? { parallel: true } : {}),
+          ...(fullWindow ? { fullWindow: true } : {}) }, cs);
       },
     };
     jobs.set(id, job);
@@ -270,15 +315,18 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
     startTask(taskId, msg.world, {
       budgetMs: msg.budgetMs,
       cs,
-      onBatch: (b) => net.send('b.botMoves', { taskId, batch: b.batch, moves: b.moves, ...(b.memo ? { memo: b.memo } : {}) }),
+      parallel: msg.parallel === true,
+      fullWindow: msg.fullWindow === true,
+      onBatch: (b) => net.send('b.botMoves', { taskId, batch: b.batch, moves: b.moves, ...(b.memo ? { memo: b.memo } : {}),
+        ...(b.rehearsal ? { rehearsal: b.rehearsal } : {}) }),
       onFail: () => net.send('b.botMoves', { taskId, error: true }),
       onReady: starting ? () => net.send('b.botLoaded', { taskId }) : undefined,
     });
   };
 
-  const ack = (id, { stale = false } = {}) => {
+  const ack = (id, { stale = false, budgetMs } = {}) => {
     if (stale) jobs.delete(id);
-    if (w) w.port.postMessage({ t: 'ack', id, stale });
+    if (w) w.port.postMessage({ t: 'ack', id, stale, ...(Number.isFinite(budgetMs) ? { budgetMs } : {}) });
   };
   /** (fork review) A hurry also ends a task's wait for the screen: the humans are waiting for this seat now. */
   const hurry = (id) => {
@@ -315,7 +363,7 @@ export function installBotHost({ net, loadContent = officialOrRoomContent, creat
       else setTimeout(start, 1000);
     });
   });
-  const offAck = net.on('b.botAck', (msg) => { if (msg && typeof msg.taskId === 'string') ack(msg.taskId, { stale: !!msg.stale }); });
+  const offAck = net.on('b.botAck', (msg) => { if (msg && typeof msg.taskId === 'string') ack(msg.taskId, { stale: !!msg.stale, budgetMs: msg.budgetMs }); });
   const offHurry = net.on('b.botHurry', (msg) => { if (msg && typeof msg.taskId === 'string') hurry(msg.taskId); });
   const offDrop = net.on('b.botCancel', (msg) => { if (msg && typeof msg.taskId === 'string') drop(msg.taskId); });
   const onVisibility = () => { if (asked) reportTab(); };

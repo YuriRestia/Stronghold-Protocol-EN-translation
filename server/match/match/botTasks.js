@@ -42,12 +42,41 @@ export const BOT_PLAN_MS = 10000;
 export const BOT_START_MS = 30000;
 /** Wall-clock ms on top of a seat's rehearsal budget for the final batch to arrive. */
 export const BOT_GRACE_MS = 3000;
+/**
+ * (fork, the owner's decision 2026-12-19; docs/host-browser-bots.md B14) A PRTS seat played in a browser thinks for this
+ * long from its plan ack, beside the other PRTS seats (each on its share of the page's simulation pool), not after them.
+ * The humans' all-Ready hurry does not cut it.
+ */
+export const PRTS_WINDOW_MS = 15000;
+/** That window always ends this long before the prep timer. */
+export const PRTS_PREP_MARGIN_MS = 3000;
 
 /** What a bot's move list may contain. Never g.leave, g.autoplay, g.pause or g.test. */
 const BOT_INTENTS = new Set(['g.buy', 'g.refresh', 'g.freeze', 'g.levelUp', 'g.sell', 'g.move', 'g.equip', 'g.art',
   'g.destroy', 'g.unequip', 'g.reward', 'g.choice', 'g.ready', 'g.band']);
 /** The one move with no intent: the rule-level temp resolve bot.js calls (`ps.resolveTemp`). Only this path accepts it. */
 const RESOLVE_TEMP = 'bot.resolveTemp';
+
+/** (fork) The most candidates a rehearsal mark may name (botRehearsalPool.js POOL_MAX_CANDIDATES). */
+const MARK_MAX = 64;
+const markInt = (v, max) => (Number.isInteger(v) && v >= 0 && v <= max ? v : null);
+
+/**
+ * (fork) A final batch's rehearsal mark, checked: `{ candidates, completed, choice, simulated: [index…], pooled? }` with every
+ * number inside the candidate count (at most 64), or null. What a re-run needs to pick the same layout: which candidates
+ * the live window simulated, and which it chose.
+ */
+export function rehearsalMark(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidates = markInt(raw.candidates, MARK_MAX);
+  if (candidates == null) return null;
+  const completed = markInt(raw.completed, candidates);
+  const choice = markInt(raw.choice, Math.max(0, candidates - 1));
+  if (completed == null || choice == null || !Array.isArray(raw.simulated) || raw.simulated.length > candidates) return null;
+  const simulated = [...new Set(raw.simulated)].filter((i) => markInt(i, candidates - 1) != null).sort((a, b) => a - b);
+  if (simulated.length !== raw.simulated.length) return null;
+  return { candidates, completed, choice, simulated, ...(raw.pooled === true ? { pooled: 1 } : {}) };
+}
 
 /** A strategy whose decision hooks throw: what the server holds in host mode. Its id and external `decide` stay usable. */
 export function guardBotStrategy(strategy) {
@@ -127,11 +156,65 @@ export class MatchBotTasks {
     this.later(this.scaled(DELAYS.BOT_ACTION), () => { this._botPumpQueued = false; this._pumpBotQueue(); });
   }
 
-  /** Start the next seat that still wants its prep. */
+  /**
+   * Start the next seat that still wants its prep. One seat at a time plans (its buys change the shared pool the next one
+   * rolls from); (fork) a PRTS seat past its plan rehearses beside the next ones (`_botRehearsing`), and a seat of another
+   * strategy waits until none rehearses, so it plays exactly as before.
+   */
   _pumpBotQueue() {
     while (!this._botActive && this._botQueue.length) { // loop-cap: the queue (one shift a pass)
-      const entry = this._botQueue.shift();
+      const entry = this._botQueue[0];
+      if (this._botRehearsing.size && this._botEntryLive(entry) && !this._botParallel(entry)) break;
+      this._botQueue.shift();
       if (this._botEntryLive(entry)) this._startBotTask(entry);
+    }
+    this._botFlushFinals();
+  }
+
+  /** (fork) A seat whose rehearsal runs beside the others: a PRTS prep played in a human's browser. */
+  _botParallel(entry) {
+    return !this.botExecutor && !entry.pick && this.botFor(entry.ps)?.id === 'prts';
+  }
+
+  /** (fork) The task of `taskId`: the one planning, or a PRTS seat rehearsing beside it. */
+  _botActiveOf(taskId) {
+    if (this._botActive && this._botActive.task.id === taskId) return this._botActive;
+    return this._botRehearsing.get(taskId) || null;
+  }
+
+  /** (fork) The task is still the match's (planning or rehearsing). */
+  _botLive(active) {
+    return this._botActive === active || this._botRehearsing.get(active.task.id) === active;
+  }
+
+  /** (fork) A PRTS seat's window from its plan ack: PRTS_WINDOW_MS, ending PRTS_PREP_MARGIN_MS before the prep timer. */
+  _botWindowMs() {
+    if (!(this.deadline > 0)) return PRTS_WINDOW_MS;
+    return Math.max(0, Math.min(PRTS_WINDOW_MS, Math.floor(this.deadline - this.sched.now() - PRTS_PREP_MARGIN_MS)));
+  }
+
+  /**
+   * (fork) A PRTS seat's final batch waits while a seat still plans or is still to plan (its sales could make that plan
+   * stale), and in a boss round also for the seats that started before it (their final stage buys items from the shared
+   * stock in seat order). Otherwise it is applied as it comes: a seat done early readies early.
+   */
+  _botHoldFinal(active) {
+    if (this._botActive || this._botQueue.some((e) => this._botEntryLive(e))) return true;
+    if (this.wave) return false;
+    for (const other of this._botRehearsing.values()) {
+      if (other === active) return false;
+      if (other.entry.ps.alive) return true;
+    }
+    return false;
+  }
+
+  /** (fork) Apply the held final batches that may go now, in the order their seats started. */
+  _botFlushFinals() {
+    for (const active of [...this._botRehearsing.values()]) {
+      if (!active.heldFinal || this._botHoldFinal(active)) continue;
+      const held = active.heldFinal;
+      active.heldFinal = null;
+      this.receiveBotBatch(active.task.id, held);
     }
   }
 
@@ -142,14 +225,16 @@ export class MatchBotTasks {
 
   /** Send one seat's snapshot to the executor. With no executor the seat keeps its board and readies up. */
   _startBotTask(entry) {
-    const executor = this.botExecutor ? null : this._botExecutorFor(undefined, entry.ps ? [entry.ps.playerId] : null);
+    // (fork) a PRTS seat whose executor was lost while it rehearsed comes back with the browsers it already tried
+    const executor = this.botExecutor ? null : this._botExecutorFor(entry.tried, entry.ps ? [entry.ps.playerId] : null);
     if (!this.botExecutor && !executor) {
       this.botTaskStats.noHost++;
       this._finishBotSeat(entry);
       return;
     }
     const task = this.newBotTask(entry.ps);
-    this._botActive = { entry, task, stale: 0, executor, tried: new Set(executor ? [executor] : []), timer: null, hurried: false };
+    const tried = new Set([...(entry.tried || []), ...(executor ? [executor] : [])]);
+    this._botActive = { entry, task, stale: 0, executor, tried, timer: null, hurried: false };
     this._submitBotTask(this._botActive);
   }
 
@@ -172,12 +257,15 @@ export class MatchBotTasks {
       }
       return;
     }
-    active.budgetMs = active.entry.pick ? 0 : this._botSeatBudgetMs();
+    // (fork) a PRTS seat gets its own window (re-set at its plan ack: _botWindowMs) and rehearses beside the next seats
+    active.parallel = this._botParallel(active.entry);
+    active.budgetMs = active.entry.pick ? 0 : active.parallel ? this._botWindowMs() : this._botSeatBudgetMs();
     active.hurried = this._botHurryRound === this.round;
     this.botTaskStats.sent++;
     // armed first: an answer that comes back with the frame itself cannot race the timeout
     this._armBotTimer(active, BOT_RECEIPT_MS);
-    if (!this.sendTo(active.executor, { t: 'b.botTask', taskId: active.task.id, world, budgetMs: active.budgetMs, ...this._botContent() })) this._botFailover(active);
+    if (!this.sendTo(active.executor, { t: 'b.botTask', taskId: active.task.id, world, budgetMs: active.budgetMs, ...this._botContent(),
+      ...(active.parallel ? { parallel: true, fullWindow: true } : {}) })) this._botFailover(active);
   }
 
   /**
@@ -203,7 +291,7 @@ export class MatchBotTasks {
     active.timerAt = this.sched.now() + ms;
     active.timer = this.later(ms, () => {
       active.timer = null;
-      if (this._botActive !== active) return;
+      if (!this._botLive(active)) return;
       this.botTaskStats.timeouts++;
       this.log.warn?.(`[match ${this.roomCode}] bot ${active.entry.ps.playerId}: ${active.executor} went silent`);
       this._botHostStrike(active.executor);
@@ -219,6 +307,16 @@ export class MatchBotTasks {
   _botFailover(active) {
     this._clearBotTimer(active);
     if (active.executor) this.sendTo(active.executor, { t: 'b.botCancel', taskId: active.task.id });
+    // (fork) a PRTS seat that was rehearsing beside the others: back to the front of the queue with a fresh snapshot (its
+    // plan's moves stay), so the seat planning now is not displaced
+    if (this._botRehearsing.get(active.task.id) === active) {
+      this._botRehearsing.delete(active.task.id);
+      if (!this._botEntryLive(active.entry)) { this.later(0, () => this._pumpBotQueue()); return; }
+      this.botTaskStats.failovers++;
+      this._botQueue.unshift({ ...active.entry, tried: active.tried });
+      this.later(0, () => this._pumpBotQueue());
+      return;
+    }
     const next = this._botEntryLive(active.entry) ? this._botExecutorFor(active.tried, active.entry.ps ? [active.entry.ps.playerId] : null) : null;
     if (!next) { this._endBotTask(active); return; }
     this.botTaskStats.failovers++;
@@ -230,8 +328,8 @@ export class MatchBotTasks {
 
   /** The active task, when this frame is from its executor and names it; anything else is stale or forged and changes nothing. */
   _botTaskOf(ps, taskId) {
-    const active = this._botActive;
-    return active && active.executor === ps.playerId && active.task.id === taskId ? active : null;
+    const active = this._botActiveOf(taskId);
+    return active && active.executor === ps.playerId ? active : null;
   }
 
   /**
@@ -295,8 +393,17 @@ export class MatchBotTasks {
     }
     if (msg.batch !== 'plan') return OK;
     if (res.stale) this.botTaskStats.stale++;
-    this.sendTo(ps.playerId, { t: 'b.botAck', taskId: msg.taskId, ...(res.stale ? { stale: true } : {}) });
-    if (!res.stale && this._botActive === active) {
+    // (fork) a PRTS seat's window counts from this ack, beside the next seats: the next one plans at once
+    const parallel = !res.stale && this._botActive === active && active.parallel;
+    if (parallel) active.budgetMs = this._botWindowMs();
+    this.sendTo(ps.playerId, { t: 'b.botAck', taskId: msg.taskId, ...(res.stale ? { stale: true } : {}),
+      ...(parallel ? { budgetMs: active.budgetMs } : {}) });
+    if (parallel) {
+      this._botActive = null;
+      this._botRehearsing.set(active.task.id, active);
+      this._armBotTimer(active, active.budgetMs + BOT_GRACE_MS);
+      this.later(0, () => this._pumpBotQueue());
+    } else if (!res.stale && this._botActive === active) {
       // the frame may have crossed a hurry: the Worker hears of it now
       if (this._botHurryRound === this.round && !active.hurried) this._botSendHurry(active);
       this._armBotTimer(active, active.budgetMs + BOT_GRACE_MS);
@@ -317,8 +424,9 @@ export class MatchBotTasks {
   /** An executor disconnected, left or went hidden. */
   _botTaskHostLost(ps) {
     this._botWorkerUp.delete(ps.playerId); // (fork review) its next page starts a Worker of its own
-    const active = this._botActive;
-    if (active && active.executor === ps.playerId) this._botFailover(active);
+    // (fork) every task of that browser: the one planning and the PRTS seats rehearsing beside it
+    const lost = [...this._botRehearsing.values(), ...(this._botActive ? [this._botActive] : [])].filter((a) => a.executor === ps.playerId);
+    for (const active of lost) if (this._botLive(active)) this._botFailover(active);
   }
 
   _botSendHurry(active) {
@@ -346,12 +454,20 @@ export class MatchBotTasks {
    * underneath it: applying stops, moves already applied stay, and the seat gets a fresh snapshot.
    * @returns {{ ok: true, applied: number } | { ok: true, applied: number, stale: string } | { error: string, detail?: string }}
    */
-  receiveBotBatch(taskId, { batch, moves, memo } = {}) {
-    const active = this._botActive;
-    if (!active || active.task.id !== taskId) return { ok: true, applied: 0, stale: 'gone' };
+  receiveBotBatch(taskId, { batch, moves, memo, rehearsal } = {}) {
+    const active = this._botActiveOf(taskId);
+    if (!active) return { ok: true, applied: 0, stale: 'gone' };
     if ((batch !== 'plan' && batch !== 'final') || !Array.isArray(moves) || moves.length > MAX_BATCH_MOVES) return fail(ERR.BAD_MSG, 'bad bot batch');
     if (!this._botEntryLive(active.entry)) { this._endBotTask(active); return { ok: true, applied: 0, stale: 'gone' }; }
+    // (fork) a rehearsing PRTS seat sends no plan, and its final may have to wait for the seats still planning
+    if (this._botActive !== active && batch === 'plan') return fail(ERR.BAD_MSG, 'bad bot batch');
+    if (batch === 'final' && this._botActive !== active && this._botHoldFinal(active)) {
+      this._clearBotTimer(active); // the executor is done; nothing more is waited for from it
+      active.heldFinal = { batch, moves, memo, rehearsal };
+      return { ok: true, applied: 0, held: true };
+    }
     const { ps } = active.entry;
+    if (batch === 'final' && rehearsal) this._noteBotRehearsal(ps, active.task, rehearsal); // (fork) the record's mark
     let applied = 0;
     let stale = null;
     for (const move of moves) {
@@ -393,9 +509,19 @@ export class MatchBotTasks {
     return null;
   }
 
+  /**
+   * (fork) A PRTS seat's rehearsal mark from its final batch: what was simulated and chosen (docs/host-browser-bots.md
+   * B14). The record observes this call (records.js); nothing in the match reads it. A malformed mark is dropped.
+   */
+  _noteBotRehearsal(ps, task, raw) {
+    void ps; void task;
+    return rehearsalMark(raw);
+  }
+
   _endBotTask(active) {
     this._clearBotTimer(active);
     if (this._botActive === active) this._botActive = null;
+    if (this._botRehearsing.get(active.task.id) === active) this._botRehearsing.delete(active.task.id);
     this._finishBotSeat(active.entry);
     this.later(0, () => this._pumpBotQueue());
   }
@@ -413,6 +539,13 @@ export class MatchBotTasks {
   /** The prep ended, or the seat changed hands: nothing queued or running for it may still apply. */
   cancelBotTasks(playerId = null) {
     this._botQueue = playerId ? this._botQueue.filter((e) => e.ps.playerId !== playerId) : [];
+    // (fork) the PRTS seats rehearsing beside the others, a held final included
+    for (const active of [...this._botRehearsing.values()]) {
+      if (playerId && active.entry.ps.playerId !== playerId) continue;
+      this._clearBotTimer(active);
+      this._botRehearsing.delete(active.task.id);
+      if (active.executor) this.sendTo(active.executor, { t: 'b.botCancel', taskId: active.task.id });
+    }
     if (this._botActive && (!playerId || this._botActive.entry.ps.playerId === playerId)) {
       const active = this._botActive;
       this._clearBotTimer(active);

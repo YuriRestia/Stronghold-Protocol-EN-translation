@@ -13,6 +13,8 @@ import { GameData } from './gamedata.js';
 import { Battle } from '../sim/Battle.js';
 import { DataSource } from '../sim/simdata.js';
 
+// (fork) a pooled rehearsal candidate (botRehearsalPool.js): what a pool Worker runs
+export { CandidateRun, candidateBattle } from './botRehearsalPool.js';
 export { createBotBattleRun, createBotBossRun, createBotRun };
 
 /**

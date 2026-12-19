@@ -197,8 +197,9 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
         if (JSON.stringify(ids) !== JSON.stringify(a.ids)) why = `R${a.r} ${a.s} shop ${JSON.stringify(ids)}, record ${JSON.stringify(a.ids)}`;
         else checks.shops++;
       }
-    } else if (a.a === 'gain' || a.a === 'autoplay') {
-      // an observation / a seat setting: the replay acts for every seat itself
+    } else if (a.a === 'gain' || a.a === 'autoplay' || a.a === 'rehearsal') {
+      // an observation / a seat setting: the replay acts for every seat itself ((fork) `rehearsal`: what a PRTS seat's
+      // browser simulated and chose; its layout moves are the recorded actions)
     } else if (a.a === 'loadout') {
       if (!toRound(a.r === 0 ? 0 : a.r)) why = `no round ${a.r}`;
       else if (refused(m.setLoadout(ps.playerId, a.loadout, a.ops))) why = 'loadout refused';

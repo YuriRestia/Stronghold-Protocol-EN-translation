@@ -430,7 +430,7 @@ dealer covering both the tile and the preceding contact, with different allies a
 the exposure model ranks positions. Boss rounds place wider healing ranges first; on equal exposure scores, medics
 prefer allied estimated DPS not already covered by another placed medic, then tile noise (#315).
 **Rehearsal:** with `opts.botRehearsal = N` (default 6, §37.47; 3 before; (fork) the option takes up to
-`REHEARSAL_MAX_CANDIDATES` 16, `SP_BOT_REHEARSAL` 0–8, and the legacy bot's lists stop at 8) the bot simulates the N best
+64 (`POOL_MAX_CANDIDATES`), `SP_BOT_REHEARSAL` 0–8, and the legacy bot's lists stop at 8) the bot simulates the N best
 distinct layout variants once each with the real `Battle` and `Match._normalOpts`, including `onBattleStart`, enemy
 replacements, teammate effects and in-battle layer gains. [ASSUMED] Every candidate uses the normal field seed (#315)
 and its own clone of the current meta RNG. A boss round (`m.wave` null, `bossGroupOf` already planned) rehearses the

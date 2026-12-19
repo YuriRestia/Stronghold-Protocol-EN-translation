@@ -75,12 +75,30 @@ export function createBotRun(world, env) {
     m,
     ps,
     plan() {
-      job = drive(bot.prepBegin(m, ps, { delegate: false, pooled: false })) || null;
+      // (fork) a PRTS seat with the page's simulation pool (env.candidatePool) offers its wave-round rehearsal to it
+      // (ShadowMatch.poolRehearsal); every other seat rehearses here exactly as before
+      const pooled = !!m.candidatePool && bot.id === 'prts';
+      job = drive(bot.prepBegin(m, ps, { delegate: false, pooled })) || null;
       return { moves: take() };
     },
     rehearse(budgetMs = Infinity) {
       if (!job || job.done) return true;
       return job.run(budgetMs);
+    },
+    /** A promise for the next pooled outcome while the job has nothing to simulate here; null otherwise. */
+    idle() {
+      return job && !job.done && typeof job.idle === 'function' ? job.idle() : null;
+    },
+    /**
+     * What the rehearsal simulated and chose, for the record's mark (match/botTasks.js rehearsalMark): null without a job. A
+     * job run here simulated its candidates in order, so its simulated set is the first `considered` of them.
+     */
+    rehearsalStats() {
+      const s = job && job.stats;
+      if (!s) return null;
+      const candidates = s.candidates ?? job.plans?.length ?? 0;
+      const simulated = Array.isArray(s.simulated) ? s.simulated : Array.from({ length: Math.min(candidates, s.considered || 0) }, (_, i) => i);
+      return { candidates, completed: s.completed || 0, choice: s.choice || 0, simulated, ...(s.pooled ? { pooled: true } : {}) };
     },
     pick() {
       let move;
@@ -93,7 +111,10 @@ export function createBotRun(world, env) {
     },
     finish() {
       // out of budget: `job.best` holds the best layout so far (bot.js createRehearsalJob), which stands as the result
-      if (job && !job.done) job.done = true;
+      if (job && !job.done) {
+        job.cancel?.(); // a pooled job: what the pool still holds is dropped
+        job.done = true;
+      }
       drive(bot.prepEnd(m, ps, job));
       return { moves: take(), memo: encodeMemo(ps) };
     },

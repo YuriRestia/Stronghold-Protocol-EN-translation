@@ -153,8 +153,10 @@ export function renderEarlyMid(suites) {
   const out = ['### Early and mid game', ''];
   out.push('Per seat and round, from the start of the match. Early = rounds 1-5, mid = rounds 6-10. "n/a" = not recorded in these results.', '');
   for (const { suite, bots } of suites) {
+    // (fork) botbench --max-round: say where the matches stopped; rounds after it have nothing to measure (n/a)
+    const cut = [...new Set(bots.flatMap((b) => b.rows).filter((r) => r && r.stoppedAfter != null).map((r) => r.stoppedAfter))].sort((a, b) => a - b);
     for (const [title, phase] of [['Early game (rounds 1-5)', EARLY], ['Mid game (rounds 6-10)', MID]]) {
-      out.push(`#### ${suite}: ${title}`, '');
+      out.push(`#### ${suite}: ${title}${cut.length ? ` (stopped after round ${cut.join(' / ')})` : ''}`, '');
       out.push(`| metric | ${bots.map((b) => b.bot).join(' | ')} |`);
       out.push(`|---|${bots.map(() => '---:').join('|')}|`);
       const per = bots.map((b) => phaseMetrics(b.rows, phase));

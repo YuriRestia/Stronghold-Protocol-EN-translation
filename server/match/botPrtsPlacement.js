@@ -38,7 +38,8 @@ import {
 } from './board.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { DIRS, frontOf } from '../sim/dir.js';
-import { REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
+// (fork) 64: the most candidates one PRTS prep rehearses, live (pooled) or count-based (MatchCore botRehearsal)
+import { POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
@@ -386,21 +387,71 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
  */
 export const PRTS_REHEARSAL_LIMITS = Object.freeze({ stage: 0, tickBudget: 0, order: 'losses' });
 
-/** createRehearsalSteps with PRTS's ranking (PRTS_REHEARSAL_LIMITS); the other options are the caller's. */
+/**
+ * createRehearsalSteps with PRTS's ranking (PRTS_REHEARSAL_LIMITS); the other options are the caller's. (fork) A job on the
+ * host page's simulation pool (botRehearsalPool.js, live play only) also grows while its window lasts: once every candidate
+ * is in, the refined copies of the best so far are added (prtsExtendCandidates), up to POOL_MAX_CANDIDATES. A count-based
+ * rehearsal (sweeps, tests, the server) never takes that path.
+ */
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
-  return yield* createRehearsalSteps(m, ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
+  const job = yield* createRehearsalSteps(m, ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
+  if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
+  return job;
+}
+
+/** New candidates one growth of a pooled rehearsal adds at most (a pool's worth: candidatePool POOL_MAX_WORKERS). */
+const EXTEND_BATCH = 8;
+
+/**
+ * (fork) More candidates for a pooled PRTS rehearsal: the refined copies (prtsRefinedPlans) of the finished candidates
+ * `ranked`, best first, that no candidate `have` already is, up to EXTEND_BATCH, with their battle inputs built the way
+ * createRehearsalSteps builds them (nothing is simulated here). Deterministic for the same outcomes.
+ * @returns {{ plans: any[], inputs: object[] }}
+ */
+export function prtsExtendCandidates(m, ps, chosen, ranked, have) {
+  const seen = new Set(have.map(planSignature));
+  const fresh = [];
+  for (const base of ranked) {
+    if (fresh.length >= EXTEND_BATCH) break;
+    for (const pl of prtsRefinedPlans(m, ps, chosen, base)) {
+      const sig = planSignature(pl);
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      fresh.push(pl);
+      if (fresh.length >= EXTEND_BATCH) break;
+    }
+  }
+  if (!fresh.length) return { plans: [], inputs: [] };
+  // the inputs of [best, ...fresh] (createRehearsalSteps takes two at least); `limits` keeps it from building a battle
+  const job = runSteps(createRehearsalSteps(m, ps, chosen, [ranked[0], ...fresh], { limits: PRTS_REHEARSAL_LIMITS,
+    candidateLimit: fresh.length + 1, maxCandidates: fresh.length + 1 }));
+  if (!job) return { plans: [], inputs: [] };
+  return { plans: job.plans.slice(1), inputs: job.inputs.slice(1) };
 }
 
 /**
  * The most candidates a PRTS prep rehearses at a count of up to 8 (every live and default setting), and the count past
  * which her candidate lists grow (withRefinedPlans): only a sweep or test asks for more (MatchCore botRehearsal, up to
- * REHEARSAL_MAX_CANDIDATES).
+ * POOL_MAX_CANDIDATES).
  */
 const FIXED_REHEARSAL_SLOTS = 8;
 
-/** PRTS's rehearsal count: m.botRehearsal within 1…REHEARSAL_MAX_CANDIDATES. */
+/**
+ * (fork) The layout-model settings a count above FIXED_REHEARSAL_SLOTS (sweeps only) also tries on a wave round: how long
+ * enemies are held, how much kills weigh, how far apart the units stand, how much the road and healing cover cost. A
+ * tuning choice of this bot, not a game value: the same knobs as REHEARSAL_VARIANTS, spread over a wider range.
+ */
+const SWEEP_LAYOUT_VARIANTS = Object.freeze([
+  ...[3, 5, 7, 10].flatMap((hold) => [1, 2.5].flatMap((kill) => [4, 99].map((spread) => Object.freeze({ hold, kill, spread })))),
+  ...[0.05, 0.3].map((roadPenalty) => Object.freeze({ roadPenalty })),
+  ...[1.5, 2].map((secondHold) => Object.freeze({ secondHold, healHold: secondHold })),
+  Object.freeze({ hold: 12, kill: 1, spread: 2 }),
+  Object.freeze({ hold: 2, kill: 4, spread: 6 }),
+]);
+
+/** PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES. */
 function prtsRehearsalBudget(m) {
-  return Math.max(1, Math.min(REHEARSAL_MAX_CANDIDATES, m.botRehearsal || 0));
+  return Math.max(1, Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0));
 }
 
 /**
@@ -768,6 +819,14 @@ function withRefinedPlans(m, ps, chosen, plans, budget) {
       add(pl);
     }
   }
+  // (fork, sweeps at 40) deeper: the refined copies of the list's refined copies, in list order, until the budget is full
+  // or nothing new comes; every candidate stays distinct, so a board that cannot fill the budget rehearses fewer
+  for (let i = 1; i < out.length && out.length < budget; i++) { // loop-cap: the list, at most `budget` (≤ 64) entries
+    for (const pl of prtsRefinedPlans(m, ps, chosen, out[i])) {
+      if (out.length >= budget) break;
+      add(pl);
+    }
+  }
   return out.slice(0, budget);
 }
 
@@ -902,7 +961,7 @@ function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
  * PRTS's default arrangement step generator, the arrangeSteps owner's path for every board the boss, sustain and hyper
  * paths do not take (rounds 1 to 3, solo, Touch games and the rest): selects the squad with prtsChooseLineup,
  * withdraws bench pieces safely, builds up to botRehearsal high-contrast candidates (8 at most in live play: host-browser
- * botTaskLayouts; a sweep's count up to REHEARSAL_MAX_CANDIDATES fills more through withRefinedPlans), and invokes createRehearsalSteps / applyPlanSteps cleanly for host delegation
+ * botTaskLayouts; a sweep's count up to POOL_MAX_CANDIDATES fills more through withRefinedPlans), and invokes createRehearsalSteps / applyPlanSteps cleanly for host delegation
  * parity. It offers no alternative lineups and does not avoid infection tiles (the sustain path does).
  */
 export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
@@ -1089,6 +1148,15 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
             healHold: 1.5,
             spread: 5,
           }));
+        }
+
+        // (fork) a sweep's count above 8 (up to 64): more layouts of the same model, a fixed grid, each kept only when
+        // it is a layout no candidate has yet (addPlan), so the list never pads with duplicates
+        if (budget > FIXED_REHEARSAL_SLOTS) {
+          for (const variant of SWEEP_LAYOUT_VARIANTS) {
+            if (plans.length >= budget) break;
+            addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }));
+          }
         }
       }
     }
@@ -2329,6 +2397,14 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       }
     }
 
+    // (fork) a sweep's count above 8: the same grid as the default path, distinct layouts only (SWEEP_LAYOUT_VARIANTS)
+    if (final && m.wave && prtsRehearsalBudget(m) > FIXED_REHEARSAL_SLOTS) {
+      for (const variant of SWEEP_LAYOUT_VARIANTS) {
+        if (plans.length >= prtsRehearsalBudget(m)) break;
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+      }
+    }
+
     if (final && m.wave) {
       if (effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }) === 'hyper') {
         const combatSet = prtsChooseLineup(m, ps, undefined, { ignoreHyperRig: true }).set;
@@ -2355,7 +2431,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
   }
 
-  // 12 at every count up to 8; a sweep's larger count (up to REHEARSAL_MAX_CANDIDATES) raises it
+  // 12 at every count up to 8; a sweep's larger count (up to POOL_MAX_CANDIDATES) raises it
   const maxPlans = Math.min(Math.max(12, m.botRehearsal || 0), Math.max(m.botRehearsal || 0, 8) + 4);
   // the refined copies of the first plan go inside the first botRehearsal slots, which a synchronous rehearsal
   // simulates too; the list keeps its length (a count above 8 also fills it: withRefinedPlans)
@@ -2370,7 +2446,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
         delegate,
         pooled,
         candidateLimit: candidatePlans.length,
-        maxCandidates: Math.min(REHEARSAL_MAX_CANDIDATES, candidatePlans.length),
+        maxCandidates: Math.min(POOL_MAX_CANDIDATES, candidatePlans.length),
       });
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
