@@ -1,0 +1,177 @@
+// Early and mid game section of the botbench sweep summary.
+//
+// Two halves:
+//   * prepStatsOf(full, maxRound): a SMALL per-round, per-seat aggregate of what one seat did in each prep (shop
+//     refreshes, purchases, sales, own battle clear time), read from the match's own record (server/match/records.js).
+//     tools/botbench.mjs stores it in the shard result as `prepStats`, so the summary job does not need the full records.
+//   * renderEarlyMid(suites): the markdown section, one table for rounds 1-5 and one for rounds 6-10, a column per bot.
+//     The CI summary job calls the CLI: node tools/botbench-earlymid.mjs merged_groups.json bot1,bot2 >> summary.md
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+export const EARLY = Object.freeze({ from: 1, to: 5 });
+export const MID = Object.freeze({ from: 6, to: 10 });
+const MAX_ROUND = MID.to;
+
+/**
+ * Per prep and seat, rounds 1..maxRound only (at most 4 seats x 10 rounds of a few numbers each).
+ * paid / free: shop refreshes; wasted: refreshes after the seat's last purchase of that prep (none followed by a buy);
+ * bought / sold: units and items taken from or sold to the shop; rebought: ids both bought and sold in the same prep;
+ * clear: seconds the seat's own battle lasted, or null.
+ */
+export function prepStatsOf(full, maxRound = MAX_ROUND) {
+  const byKey = new Map();
+  const slot = (r, s) => {
+    const key = `${r}:${s}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, { round: r, seat: s, paid: 0, free: 0, wasted: 0, bought: 0, sold: 0, rebought: 0, clear: null, boughtIds: [], soldIds: [], lastBuy: -1, refreshAt: [] });
+    }
+    return byKey.get(key);
+  };
+  (full.actions || []).forEach((a, i) => {
+    if (!a || a.bot == null || !(a.r >= 1 && a.r <= maxRound) || typeof a.s !== 'string') return;
+    const seat = Number(a.s.slice(1));
+    if (!Number.isInteger(seat)) return;
+    if (a.a === 'refresh') {
+      const e = slot(a.r, seat);
+      if (a.free) e.free++;
+      else e.paid++;
+      e.refreshAt.push(i);
+    } else if (a.a === 'buy') {
+      const e = slot(a.r, seat);
+      e.bought++;
+      e.boughtIds.push(a.id);
+      e.lastBuy = i;
+    } else if (a.a === 'sell') {
+      const e = slot(a.r, seat);
+      e.sold++;
+      e.soldIds.push(a.id);
+    }
+  });
+  for (const b of full.battles || []) {
+    if (!b || b.kind !== 'normal' || !(b.r >= 1 && b.r <= maxRound)) continue;
+    const m = /^n:s(\d+)$/.exec(b.field || '');
+    if (!m || typeof b.time !== 'number') continue;
+    slot(b.r, Number(m[1])).clear = b.time;
+  }
+  const out = [];
+  for (const e of byKey.values()) {
+    const wasted = e.refreshAt.filter((i) => i > e.lastBuy).length;
+    const left = [...e.boughtIds];
+    let rebought = 0;
+    for (const id of e.soldIds) {
+      const at = left.indexOf(id);
+      if (at >= 0) {
+        left.splice(at, 1);
+        rebought++;
+      }
+    }
+    out.push({ round: e.round, seat: e.seat, paid: e.paid, free: e.free, wasted, bought: e.bought, sold: e.sold, rebought, clear: e.clear });
+  }
+  return out.sort((a, b) => a.round - b.round || a.seat - b.seat);
+}
+
+const seatOfPid = (pid) => {
+  const m = /(\d+)$/.exec(String(pid));
+  return m ? Number(m[1]) : null;
+};
+const avg = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
+const f = (x, d = 2) => (x == null ? 'n/a' : x.toFixed(d));
+const pct = (x) => (x == null ? 'n/a' : `${(100 * x).toFixed(1)}%`);
+
+/** The numbers of one bot over one phase: every value is a number or null (nothing to measure). */
+export function phaseMetrics(rows, phase) {
+  const seatRounds = []; // one entry per seat that fought in a round of the phase
+  const ends = []; // the seats at the phase's last round
+  const firstElite = [];
+  let seats = 0;
+  const preps = [];
+  for (const m of rows) {
+    const stats = new Map((m.prepStats || []).map((p) => [`${p.round}:${p.seat}`, p]));
+    const eliteRound = new Map();
+    for (const row of m.rounds || []) {
+      for (const [pid, p] of Object.entries(row.players || {})) {
+        const seat = seatOfPid(pid);
+        if ((p.elites || 0) > 0 && !eliteRound.has(seat)) eliteRound.set(seat, row.round);
+        if (row.round < phase.from || row.round > phase.to) continue;
+        if (p.leaks != null && p.total != null) seatRounds.push({ ...p, round: row.round });
+        const st = stats.get(`${row.round}:${seat}`);
+        if (st && p.leaks != null) preps.push({ ...st, lost: p.lost });
+        if (row.round === phase.to) ends.push(p);
+      }
+    }
+    const players = new Set();
+    for (const row of m.rounds || []) {
+      for (const pid of Object.keys(row.players || {})) players.add(seatOfPid(pid));
+    }
+    seats += players.size;
+    for (const [, r] of eliteRound) firstElite.push(r);
+  }
+  const clears = preps.filter((p) => p.clear != null).map((p) => p.clear);
+  return {
+    seatRounds: seatRounds.length,
+    perfect: seatRounds.length ? seatRounds.filter((p) => !p.leaks).length / seatRounds.length : null,
+    leaks: avg(seatRounds.map((p) => p.leaks || 0)),
+    lpEnd: avg(ends.map((p) => p.lp)),
+    alive: ends.length ? ends.filter((p) => p.alive).length / ends.length : null,
+    unspent: avg(seatRounds.filter((p) => p.lost != null).map((p) => p.lost)),
+    paid: avg(preps.map((p) => p.paid)),
+    free: avg(preps.map((p) => p.free)),
+    wasted: avg(preps.map((p) => p.wasted)),
+    rebought: preps.reduce((s, p) => s + p.rebought, 0),
+    prepsMeasured: preps.length,
+    level: avg(ends.map((p) => p.level)),
+    value: avg(ends.map((p) => p.value)),
+    elite: avg(firstElite.filter((r) => r <= phase.to)),
+    eliteShare: seats ? firstElite.filter((r) => r <= phase.to).length / seats : null,
+    clear: avg(clears),
+    clearN: clears.length,
+  };
+}
+
+const LABELS = (phase) => [
+  ['Seat-rounds measured', (m) => String(m.seatRounds)],
+  ['Rounds cleared with no leaks', (m) => pct(m.perfect)],
+  ['Leaks per round (own field)', (m) => f(m.leaks)],
+  [`Life points after round ${phase.to}`, (m) => f(m.lpEnd, 1)],
+  [`Seats still alive after round ${phase.to}`, (m) => pct(m.alive)],
+  ['Funds left unspent at the end of prep', (m) => f(m.unspent)],
+  ['Paid refreshes per round', (m) => f(m.paid)],
+  ['Free refreshes per round', (m) => f(m.free)],
+  ['Refreshes with no purchase after them, per round', (m) => f(m.wasted)],
+  ['Units bought and sold again in the same prep (total)', (m) => (m.prepsMeasured ? String(m.rebought) : 'n/a')],
+  [`Shop level after round ${phase.to}`, (m) => f(m.level)],
+  [`Board value after round ${phase.to}`, (m) => f(m.value, 1)],
+  [`Seats with a merged (elite) unit by round ${phase.to}`, (m) => pct(m.eliteShare)],
+  ['Average round of the first merged unit', (m) => f(m.elite, 1)],
+  ['Average clear time of own battle (s)', (m) => (m.clearN ? f(m.clear, 1) : 'n/a')],
+];
+
+/** suites: [{ suite, bots: [{ bot, rows }] }] -> markdown lines. */
+export function renderEarlyMid(suites) {
+  const out = ['### Early and mid game', ''];
+  out.push('Per seat and round, from the start of the match. Early = rounds 1-5, mid = rounds 6-10. "n/a" = not recorded in these results.', '');
+  for (const { suite, bots } of suites) {
+    for (const [title, phase] of [['Early game (rounds 1-5)', EARLY], ['Mid game (rounds 6-10)', MID]]) {
+      out.push(`#### ${suite}: ${title}`, '');
+      out.push(`| metric | ${bots.map((b) => b.bot).join(' | ')} |`);
+      out.push(`|---|${bots.map(() => '---:').join('|')}|`);
+      const per = bots.map((b) => phaseMetrics(b.rows, phase));
+      for (const [label, fn] of LABELS(phase)) out.push(`| ${label} | ${per.map(fn).join(' | ')} |`);
+      out.push('');
+    }
+  }
+  return out;
+}
+
+// CLI: node tools/botbench-earlymid.mjs merged_groups.json bot1,bot2   (prints the section)
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const groups = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  const bots = String(process.argv[3] || '').split(',').filter(Boolean);
+  const suites = groups.map((g) => ({
+    suite: g.suite,
+    bots: bots.map((bot, i) => ({ bot, rows: JSON.parse(readFileSync(g.paths[i], 'utf8')) })),
+  }));
+  process.stdout.write(`\n${renderEarlyMid(suites).join('\n')}\n`);
+}

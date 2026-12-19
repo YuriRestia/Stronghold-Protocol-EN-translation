@@ -471,6 +471,7 @@ jobs:
             }
             fs.writeFileSync("summary.md", out.join("\n") + "\n");
           '
+          node tools/botbench-earlymid.mjs merged_groups.json "$BOTS" >> summary.md
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
           cat summary.md
 

@@ -70,6 +70,7 @@ import { profileFromData } from '../server/match/botStrategies.js';
 import { VirtualScheduler } from '../server/match/scheduler.js';
 import { getData } from '../server/data.js';
 import { resolveSeedList } from './botbench-suites.mjs';
+import { prepStatsOf } from './botbench-earlymid.mjs';
 
 const argv = isMainThread ? process.argv.slice(2) : workerData.argv;
 const opt = {};
@@ -283,6 +284,8 @@ async function runOne(cfg, seed) {
   rec.players = (summary && summary.players ? summary.players : []).map((p) => ({ pid: p.playerId, band: p.bandId, rounds: p.roundsPassed, merges: p.stats.merges, spent: p.stats.gold }));
   if (recordsDir && summary) {
     const full = finishRecord(m, summary);
+    // rounds 1-10 only, a few numbers per seat and round: the sweep summary's "Early and mid game" section reads it
+    if (full) rec.prepStats = prepStatsOf(full);
     const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
     if (full) writeFileSync(`${stem}.json.gz`, gzipSync(JSON.stringify(full)));
     if (full && sampled) writeFileSync(`${stem}.knobs.json`, JSON.stringify(sampled.knobs)); // read by game-vectors extract
