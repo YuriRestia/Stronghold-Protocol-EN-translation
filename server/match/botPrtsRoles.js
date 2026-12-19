@@ -158,18 +158,32 @@ export const DEFAULT_HYPER_AFFINITY = 10;
 // Paganini and Emperor (40-50 %) are flex and rank by affinity like the rest.
 export const HYPER_LEANING_AFFINITY = 60;
 
-// Hyper seats per team the mix aims at: the owner's target, 2 hypers in a 4-PRTS team and with one human (top teams:
-// mean 1.9 hyper seats per team [src: I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §0, H1000 row]).
+// Hyper seats per team at most: the forced `prtsHypers: 2` target and the cap of the auto mode (top teams: mean 1.9
+// hyper seats per team [src: I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §0, H1000 row]).
 export const TEAM_HYPER_TARGET = 2;
 
+// Bot tuning (the owner's call, 2026-12-19: the hyper count follows the carry strategies the team holds): a seat is
+// carry-suited when its strategy's hyper affinity × its worth under the match's bans reaches this line, the two-thirds
+// majority: at least two in three top 10% human seats holding the strategy played hyper [src:
+// I:/ClaudeCrew/work/lead-prts/roles/roles-out.md §1, 43 teams / 172 seats]. In that table no strategy with 4 seats or
+// more lies between Justin Jr. (6 of 12, a coin flip) and Cannot (8 of 12 = 66.7 %), so unbanned the line keeps the
+// five hyper-leaning strategies (Jessica, Muelsyse, Suzuran, Du Yaoye, Cannot) and nothing else; a ban that dents a
+// strategy's worth (botPrtsDraft.js prtsBandWorth) can take it below.
+export const CARRY_SUITED_AFFINITY = 200 / 3;
+
 /**
- * The team's hyper target in this match: the tuning switch `m.prtsHypers` (Match option `prtsHypers`, 1 or 2, set by
- * sweeps: tools/botbench.mjs --prts-hypers) when it is set, else TEAM_HYPER_TARGET. A match without the option (live
- * rooms, the host-browser copy, the theater) plays the default.
+ * The team's hyper mode in this match: the tuning switch `m.prtsHypers` (Match option `prtsHypers`, set by sweeps:
+ * tools/botbench.mjs --prts-hypers) forces 1 or 2; anything else, absent included (live rooms, the host-browser copy,
+ * the theater), is 'auto': the count follows the carry-suited strategies the team holds (prtsAutoHyperSlots).
  */
-export function prtsHyperTarget(m) {
+export function prtsHyperMode(m) {
   const n = m?.prtsHypers;
-  return n === 1 || n === 2 ? n : TEAM_HYPER_TARGET;
+  return n === 1 || n === 2 ? n : 'auto';
+}
+
+/** True when a strategy's hyper affinity scaled by `factor` (its ban worth, 1 when none) is carry-suited. */
+export function isCarrySuited(gd, bandId, factor = 1) {
+  return !!bandId && bandHyperAffinity(gd, bandId) * factor >= CARRY_SUITED_AFFINITY;
 }
 
 // The focus alliances of top-team hyper seats (Yan, Kjerag, Arcane most) and anchor seats (Sargon, Laterano, Siracusa)
@@ -210,8 +224,9 @@ function aiPlayed(p) {
 }
 
 /**
- * How many PRTS seats of a team play hyper, from the team's make-up:
- * - one human or none: the target (`target`, TEAM_HYPER_TARGET by default: the owner's mix: 4 PRTS = 2 hypers + 1
+ * How many PRTS seats of a team play hyper with a forced target (`prtsHypers` 1 or 2; the auto mode uses
+ * prtsAutoHyperSlots), from the team's make-up:
+ * - one human or none: the target (`target`, TEAM_HYPER_TARGET by default: the earlier mix: 4 PRTS = 2 hypers + 1
  *   anchor + 1 Touch support; 3 PRTS + 1 human = 2 hypers + 1 anchor or Touch, whatever the human plays);
  * - two humans or more: the target less the humans holding a hyper-leaning strategy (each assumed to play hyper);
  * - a lone PRTS seat beside humans: hyper only when no human holds a hyper-leaning strategy;
@@ -227,9 +242,26 @@ export function prtsHyperSlots({ prts = 0, humans = 0, hyperHumans = 0, target =
 }
 
 /**
+ * The PRTS hyper slots in the auto mode: the carry-suited PRTS seats (`carry`), at most TEAM_HYPER_TARGET in all with
+ * the humans holding a hyper-leaning strategy (each assumed to play hyper, with one human too); with no such human at
+ * least one PRTS hyper (the best-ranked seat, below the line too: a team needs a carry). A lone PRTS seat beside humans
+ * and the one anchor of two PRTS seats or more follow prtsHyperSlots.
+ */
+export function prtsAutoHyperSlots({ prts = 0, humans = 0, hyperHumans = 0, carry = 0 } = {}) {
+  if (prts <= 0) return 0;
+  if (prts === 1 && humans > 0) return hyperHumans === 0 ? 1 : 0;
+  let slots = Math.min(carry, Math.max(0, TEAM_HYPER_TARGET - hyperHumans));
+  if (hyperHumans === 0) slots = Math.max(1, slots);
+  if (prts >= 2) slots = Math.min(slots, prts - 1);
+  return slots;
+}
+
+/**
  * The team role of every alive seat the AI plays: Map(seat -> 'hyper' | 'anchor' | 'support'). Touch seats are
  * 'support'; the other PRTS seats are ranked by the hyper affinity of the strategy they hold, then by how well its own
- * alliances fit a hyper focus, then by the lower seat, and the first prtsHyperSlots of them play hyper. Read only from
+ * alliances fit a hyper focus, then by the lower seat, and the first N of them play hyper: in the auto mode (the
+ * default, prtsHyperMode) N = prtsAutoHyperSlots from the seats whose scaled affinity reaches CARRY_SUITED_AFFINITY,
+ * with `prtsHypers` 1 or 2 N = prtsHyperSlots with that target. Read only from
  * public state (strategies held, who plays each seat, alive, the match's bans), so every seat's view (each host-browser
  * Worker plays one seat) computes the same map; it follows the strategy, never the seat number or the pick order. A
  * seat handed to the AI or left by its human changes the team make-up and so the map. With both infinite engines
@@ -256,10 +288,6 @@ export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
     && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'visiShip'));
   if (!viable) return roles;
   const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
-  const slots = Math.min(
-    candidates.length,
-    prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans, target: prtsHyperTarget(m) }),
-  );
   const ranked = candidates
     .map((p) => ({
       p,
@@ -268,6 +296,15 @@ export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
       seat: seatOf(p),
     }))
     .sort((a, b) => (b.affinity - a.affinity) || (b.fit - a.fit) || (a.seat - b.seat));
+  const mode = prtsHyperMode(m);
+  const team = { prts: ai.length, humans: humans.length, hyperHumans };
+  const wanted = mode === 'auto'
+    ? prtsAutoHyperSlots({
+      ...team,
+      carry: ranked.filter((x) => x.p.bandId && x.affinity >= CARRY_SUITED_AFFINITY).length,
+    })
+    : prtsHyperSlots({ ...team, target: mode });
+  const slots = Math.min(candidates.length, wanted);
   for (let i = 0; i < slots; i++) {
     roles.set(ranked[i].p, 'hyper');
   }

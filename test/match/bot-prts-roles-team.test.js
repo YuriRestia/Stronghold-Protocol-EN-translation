@@ -12,8 +12,12 @@ import { give, giveItem, legalTileFor, makeMatch } from './harness.js';
 
 const HYPER_LEANING = new Set(['band_jesica', 'band_mlyss', 'band_lisa', 'band_duyaoy', 'band_cannot']);
 
-/** A co-op ABYSS match; `humans` lists the seats a human plays. Bans are cleared so every strategy is legal. */
-function teamMatch(humans = []) {
+/**
+ * A co-op ABYSS match; `humans` lists the seats a human plays. Bans are cleared so every strategy is legal. `hypers` sets
+ * the tuning switch: 2 (the forced mix the earlier tests were written for) unless given; 'auto' leaves it unset (the
+ * default auto mode).
+ */
+function teamMatch(humans = [], { hypers = 2 } = {}) {
   const seats = Array.from({ length: 4 }, (_, i) => ({
     seat: i,
     playerId: humans.includes(i) ? `p_${i}` : `ai_${i}`,
@@ -24,6 +28,8 @@ function teamMatch(humans = []) {
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 42, seats, botStrategy: 'prts' });
   h.start();
   h.m.disabledBonds = [];
+  if (hypers === 'auto') delete h.m.prtsHypers;
+  else h.m.prtsHypers = hypers;
   return h;
 }
 
@@ -230,7 +236,7 @@ test('PRTS strategy pick: Touch held by a human or not selectable means no secon
   }
 });
 
-test('PRTS tuning switch: prtsHypers 1 gives the team one hyper; absent or invalid equals the default 2', () => {
+test('PRTS tuning switch: prtsHypers 1 gives the team one hyper, 2 two; absent or invalid plays auto', () => {
   assert.equal(prtsRoles.prtsHyperSlots({ prts: 4, humans: 0, hyperHumans: 0, target: 1 }), 1);
   assert.equal(prtsRoles.prtsHyperSlots({ prts: 3, humans: 1, hyperHumans: 0, target: 1 }), 1);
   assert.equal(prtsRoles.prtsHyperSlots({ prts: 4, humans: 0, hyperHumans: 0 }), 2);
@@ -252,13 +258,101 @@ test('PRTS tuning switch: prtsHypers 1 gives the team one hyper; absent or inval
       return out;
     };
     const absent = byOption(undefined);
-    assert.deepEqual(byOption(2), absent, 'prtsHypers 2 is the default');
     assert.deepEqual(byOption(3), absent, 'an invalid value is ignored');
     assert.deepEqual(byOption(null), absent);
+    assert.deepEqual(byOption('auto'), absent);
+    const two = byOption(2);
+    for (const r of two.slice(0, 3)) assert.equal(count(r, 'hyper'), 2, `${r}`);
+    assert.equal(two[3].filter((b) => HYPER_LEANING.has(b)).length, 2, `${two[3]}`);
+    assert.notDeepEqual(two, absent, 'auto is not the forced 2');
     const one = byOption(1);
     for (const r of one.slice(0, 3)) assert.equal(count(r, 'hyper'), 1, `${r}`);
     const bands = one[3];
     assert.equal(bands.filter((b) => HYPER_LEANING.has(b)).length, 1, `${bands}`);
+    assert.equal(bands.filter((b) => b === 'band_amedic').length, 1, `${bands}`);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS auto hypers: the carry line is the two-thirds majority and keeps the five hyper-leaning strategies', () => {
+  assert.ok(Math.abs(prtsRoles.CARRY_SUITED_AFFINITY - 200 / 3) < 1e-9);
+  const h = teamMatch([], { hypers: 'auto' });
+  try {
+    assert.equal(prtsRoles.prtsHyperMode(h.m), 'auto', 'absent = auto');
+    for (const id of HYPER_LEANING) assert.equal(prtsRoles.isCarrySuited(h.m.gd, id), true, id);
+    for (const id of ['band_justin', 'band_paganini', 'band_emperor', 'band_amedic', 'band_kirara']) {
+      assert.equal(prtsRoles.isCarrySuited(h.m.gd, id), false, id);
+    }
+    assert.equal(prtsRoles.isCarrySuited(h.m.gd, 'band_cannot', 0.9), false, 'a dented Cannot falls below the line');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS auto hypers: her own 4-PRTS draft ends with one carry strategy, Touch on the first anchor pick, two anchors', () => {
+  const h = teamMatch([], { hypers: 'auto' });
+  try {
+    for (const order of [[0, 1, 2, 3], [2, 0, 3, 1], [3, 2, 1, 0]]) {
+      const bands = draft(h, order);
+      assert.equal(bands.filter((b) => prtsRoles.isCarrySuited(h.m.gd, b)).length, 1, `order ${order}: ${bands}`);
+      assert.equal(bands[order[0]], 'band_lisa', 'Suzuran is her one hyper pick');
+      assert.equal(bands[order[1]], 'band_amedic', 'the first anchor pick takes Touch');
+      assert.equal(bands.filter((b) => b === 'band_amedic').length, 1, `${bands}`);
+      const r = roles(h);
+      assert.equal(r[order[0]], 'hyper');
+      assert.deepEqual([count(r, 'hyper'), count(r, 'anchor'), count(r, 'support')], [1, 2, 1], `${bands} ${r}`);
+    }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS auto hypers: a forced lineup plays as many hypers as it holds carry strategies, 1 to 2', () => {
+  const h = teamMatch([], { hypers: 'auto' });
+  try {
+    // three carry strategies: the two best (Jessica 84, Muelsyse 77) carry, Suzuran 73 anchors (one anchor kept anyway)
+    setBands(h, ['band_jesica', 'band_lisa', 'band_mlyss', 'band_chiave']);
+    assert.deepEqual(roles(h), ['hyper', 'anchor', 'hyper', 'anchor']);
+    // two carry strategies: both
+    setBands(h, ['band_justin', 'band_lisa', 'band_mlyss', 'band_paganini']);
+    assert.deepEqual(roles(h), ['anchor', 'hyper', 'hyper', 'anchor']);
+    // one carry strategy: one hyper
+    setBands(h, ['band_chiave', 'band_pepe', 'band_jesica', 'band_sciurus']);
+    assert.deepEqual(roles(h), ['anchor', 'anchor', 'hyper', 'anchor']);
+    // none carry-suited: the best ranked still plays hyper (Justin Jr. 50 over Paganini 40)
+    setBands(h, ['band_paganini', 'band_chiave', 'band_justin', 'band_pepe']);
+    assert.deepEqual(roles(h), ['anchor', 'anchor', 'hyper', 'anchor']);
+    // every seat's view computes the same map
+    const team = prtsRoles.prtsTeamRoles(h.m, h.m.gd);
+    h.m.order.forEach((p, i) => assert.equal(team.get(p), roles(h)[i]));
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS auto hypers: a ban that zeroes a carry strategy\'s worth takes it out of the count', () => {
+  const h = teamMatch([], { hypers: 'auto' });
+  try {
+    setBands(h, ['band_duyaoy', 'band_chiave', 'band_jesica', 'band_pepe']);
+    assert.deepEqual(roles(h), ['hyper', 'anchor', 'hyper', 'anchor'], 'unbanned: Du Yaoye and Jessica carry');
+    // Du Yaoye's effect names Yan (botPrtsDraft.js prtsBandWorth: worth 0 with Yan banned)
+    h.m.disabledBonds = ['yanShip'];
+    assert.deepEqual(roles(h), ['anchor', 'anchor', 'hyper', 'anchor'], 'Yan banned: only Jessica carries');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS auto hypers: a human on a carry strategy counts toward the two, and she then drafts no hyper', () => {
+  const h = teamMatch([0], { hypers: 'auto' });
+  try {
+    setBands(h, ['band_jesica', 'band_lisa', 'band_mlyss', 'band_chiave']);
+    assert.deepEqual(roles(h), [null, 'anchor', 'hyper', 'anchor'], 'the human on Jessica + Muelsyse 77 make the two');
+    setBands(h, ['band_chiave', 'band_lisa', 'band_mlyss', 'band_pepe']);
+    assert.deepEqual(roles(h), [null, 'hyper', 'hyper', 'anchor'], 'a human off carry: both PRTS carry strategies carry');
+    const bands = draft(h, [1, 2, 3], { 0: 'band_jesica' });
+    assert.equal(bands.slice(1).filter((b) => prtsRoles.isCarrySuited(h.m.gd, b)).length, 0, `${bands}`);
     assert.equal(bands.filter((b) => b === 'band_amedic').length, 1, `${bands}`);
   } finally {
     h.m.dispose();

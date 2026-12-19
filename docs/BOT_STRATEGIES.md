@@ -249,15 +249,24 @@ Her co-op role follows the strategy each seat holds, not the seat number or the 
 hyper (`HYPER_AFFINITY`: Jessica 84, Muelsyse 77, Suzuran and Du Yaoye 73, Cannot 67, Justin Jr. 50, Paganini and
 Emperor 40; Touch 0; an unlisted strategy 10). Touch seats play support; the other AI seats are ranked by affinity,
 then by whether the strategy's own alliance is a hyper focus (Yan, Kjerag, Arcane: +1; Sargon, Laterano, Siracusa: -1),
-then by the lower seat, and the first `prtsHyperSlots` of them play hyper, the rest anchor. Slots: 2 with no human or
-one human (4 PRTS: 2 hypers + 1 anchor + 1 Touch support; 3 PRTS + 1 human: 2 hypers + 1 anchor or Touch whatever the
-human plays); with two humans or more, 2 less the humans holding a hyper-leaning strategy (affinity 60 or more); a lone
-AI seat beside humans plays hyper only when no human holds one; two AI seats or more always keep an anchor (a Touch seat
-counts as it). The map reads public state only (strategies, who plays each seat, alive, bans), so every seat's view
-computes the same one, and a seat handed to the AI changes it. With Investor and Visionary both banned every seat
-anchors; the LP demotion of `effectivePrtsRole` still applies. Her own strategy pick (`pickPrtsBand`) follows the same
-mix: while the team's hyper slots are not filled by hyper-leaning strategies she takes one (Suzuran, Jessica, Muelsyse,
-Du Yaoye, Cannot), else an anchor pick. With two PRTS seats or more the team's first anchor pick takes Touch when it is
+then by the lower seat, and the first N of them play hyper, the rest anchor. The hyper count is not fixed (the owner's
+call, 2026-12-19): by default (`prtsHyperMode` 'auto', `prtsAutoHyperSlots`) it is how many strategies in the team
+are really suited to carry, at least one, at most two. A seat is carry-suited when its affinity × its worth under the
+bans reaches `CARRY_SUITED_AFFINITY`, the two-thirds line (bot tuning: at least two in three top 10% seats holding the
+strategy played hyper; unbanned that keeps exactly Jessica, Muelsyse, Suzuran, Du Yaoye and Cannot, since no strategy
+with 4 seats or more lies between Justin Jr. 50 and Cannot 67). The carry-suited AI seats play hyper, at most 2 in all
+with the humans holding a hyper-leaning strategy (affinity 60 or more, each assumed to play hyper); with no such human
+the best-ranked AI seat plays hyper even below the line, as a team needs a carry. A lone AI seat beside humans plays
+hyper only when no human holds a hyper-leaning strategy; two AI seats or more always keep an anchor (a Touch seat counts
+as it). With the forced switch (`prtsHypers` 1 or 2, `prtsHyperSlots`) the count is that target with no human or one
+human, with two humans or more the target less the hyper-leaning humans, and the same lone-seat and anchor rules. The
+map reads public state only (strategies, who plays each seat, alive, bans), so every seat's view computes the same one,
+and a seat handed to the AI changes it. With Investor and Visionary both banned every seat anchors; the LP demotion of
+`effectivePrtsRole` still applies. Her own strategy pick (`pickPrtsBand`, `prtsPickWantsHyper`) follows the same rule:
+in the auto mode she takes a hyper-leaning strategy (Suzuran, Jessica, Muelsyse, Du Yaoye, Cannot) only while no
+strategy the team holds, human or AI, is carry-suited, else an anchor pick, so her own 4-PRTS draft ends with one
+carry, Touch and two anchors, while a lineup that already holds two carry strategies plays two hypers; with a forced
+target she fills its hyper slots with hyper-leaning strategies first. With two PRTS seats or more the team's first anchor pick takes Touch when it is
 selectable and no seat (human or AI) holds it (`shouldDraftTeamMedic`; the owner's call, 2026-12-19, after the team
 without it cleared the first area in 48 % of the lead's sweep matches against 75 % with it [unverified]): the hyper picks always come
 first, so Touch never takes a hyper slot, and the shuffled draft order, not the seat number, decides which seat it is;
@@ -283,10 +292,10 @@ pick score loses (1 − worth) × 100 within its role class, and the team's hype
 keep a hyper slot ahead of a healthy one. With no ban touching a strategy, its score is as before. Her trace shows one
 `draft:` line listing the strategies the bans moved.
 
-Tuning switch for sweeps: the Match option `prtsHypers` (1 or 2; `tools/botbench.mjs --prts-hypers N`, the
-`botbench-matrix` workflow's `prts_hypers` input) sets the team's hyper target that both the role map and her pick read
-(`botPrtsRoles.js` `prtsHyperTarget`). Absent or any other value, the default 2: live rooms, the host-browser copy of a
-match and the theater never set it.
+Tuning switch for sweeps: the Match option `prtsHypers` (1 or 2 forces the team's hyper target that both the role map
+and her pick read; `tools/botbench.mjs --prts-hypers 1|2|auto`, the `botbench-matrix` workflow's `prts_hypers` input;
+`botPrtsRoles.js` `prtsHyperMode`). Absent, `auto` or any other value plays the default auto mode: live rooms, the
+host-browser copy of a match and the theater never set it.
 
 An override belongs to the seat number, not to who sits there: an AI teammate and a human under AI takeover on that
 seat both play it, as both play `SP_BOT_STRATEGY` on a seat without one. Every hook of a seat (band and card

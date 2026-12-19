@@ -15,10 +15,11 @@ import {
   HYPER_BAND_ORDER,
   INVESTOR_BOND,
   isAssemblingInvestor,
+  isCarrySuited,
   isHyperLeaningBand,
   levelTargetsOf,
+  prtsHyperMode,
   prtsHyperSlots,
-  prtsHyperTarget,
   prtsLevelUpAllowed,
   prtsTeamRoles,
   rolePolicyOf,
@@ -435,7 +436,8 @@ export function hasDuckLordLobby(m, gd = null) {
  * - Never duplicates an already-picked Touch (a human's included), only from the selectable `candidates`, and defers
  *   if a departed seat will take it.
  * - Two PRTS seats or more (alive seats the AI plays, isAiSeat): the first anchor pick of the team takes Touch (the
- *   owner's call, 2026-12-19: a 4-PRTS team is 2 hypers + 1 anchor + 1 Touch support). Her hyper picks come first
+ *   owner's call, 2026-12-19: her own 4-PRTS draft is 1 hyper + Touch support + 2 anchors in the auto mode, 2 hypers +
+ *   1 anchor + Touch with `prtsHypers` 2). Her hyper picks come first
  *   (prtsPickWantsHyper fills the hyper slots before any anchor pick), so Touch never displaces one, and the draft
  *   order (shuffled, rngDraft) decides which seat it is, not the seat number; taking it at the first anchor pick also
  *   means a later pick (another anchor, a seat whose turn times out) cannot leave the team without it.
@@ -469,19 +471,26 @@ export function shouldDraftTeamMedic(m, ps, gd, candidates) {
  * True when the co-op seat `ps`, about to pick its strategy, should pick a hyper-leaning one: the team's PRTS hyper
  * slots (botPrtsRoles.js prtsHyperSlots, from the alive seats as they stand: the humans' strategies picked so far
  * count, an unpicked human counts as no hyper) are not yet filled by the hyper-leaning strategies other AI seats
- * picked. Public state only, so the team ends with about the match's hyper target (prtsHyperTarget: 2, or the
- * `prtsHypers` tuning switch) of hyper-leaning strategies whatever the draft order; the role then follows the strategy
- * (prtsTeamRoles).
+ * picked. Public state only, so the team ends with about the forced target (`prtsHypers` 1 or 2) of hyper-leaning
+ * strategies whatever the draft order; the role then follows the strategy (prtsTeamRoles).
+ * In the auto mode (the default, prtsHyperMode) she wants a hyper pick only while no strategy the team holds is
+ * carry-suited (a human's hyper-leaning one, or another AI seat's whose affinity × ban worth reaches
+ * CARRY_SUITED_AFFINITY): her own draft aims at one carry, and the team's first anchor pick then takes Touch. A dented
+ * first carry pick lets the next one try again, never past the hyper slots of a forced 2.
  */
 export function prtsPickWantsHyper(m, ps, gd = gdOf(m, ps)) {
   const alive = (m.order || []).filter((p) => p && (p === ps || p.alive !== false));
   const ai = alive.filter((p) => p === ps || isAiSeat(p));
   const humans = alive.filter((p) => p !== ps && !isAiSeat(p));
   const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
-  const target = prtsHyperTarget(m);
-  const slots = prtsHyperSlots({ prts: ai.length, humans: humans.length, hyperHumans, target });
-  const held = ai.filter((p) => p !== ps && isHyperLeaningBand(gd, p.bandId)).length;
-  return held < slots;
+  const mates = ai.filter((p) => p !== ps);
+  const held = mates.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
+  const team = { prts: ai.length, humans: humans.length, hyperHumans };
+  const mode = prtsHyperMode(m);
+  if (mode !== 'auto') return held < prtsHyperSlots({ ...team, target: mode });
+  if (hyperHumans > 0) return false;
+  if (mates.some((p) => isCarrySuited(gd, p.bandId, prtsBandFactor(m, gd, p.bandId)))) return false;
+  return held < prtsHyperSlots(team);
 }
 
 /**

@@ -134,6 +134,8 @@ test('PRTS draft bans: with no ban the draft is the one before this change (fixe
   };
   for (const [seed, picks] of Object.entries(before)) {
     const h = teamMatch(Number(seed));
+    // recorded with the fixed 2-hyper mix, the default then (the auto mode is botPrtsRoles.js prtsHyperMode)
+    h.m.prtsHypers = 2;
     h.m.disabledBonds = [];
     h.runToPhase('BATTLE_CHECK');
     assert.equal(h.m.order.map((p) => p.bandId).join(','), picks, `seed ${seed}`);
@@ -144,6 +146,9 @@ test('PRTS draft bans: a crippled forced strategy loses its hyper slot to a heal
   const h = teamMatch();
   const gd = h.m.gd;
   setBands(h, ['band_lisa', 'band_duyaoy', 'band_justin', 'band_amedic']);
+  // the forced 2-hyper mix: two slots to rank for (the auto mode drops a crippled strategy from the count instead:
+  // bot-prts-roles-team.test.js)
+  h.m.prtsHypers = 2;
   h.m.disabledBonds = [];
   const plain = h.m.order.map((p) => prtsRoleOf(h.m, p));
   assert.deepEqual(plain, ['hyper', 'hyper', 'anchor', 'support']);

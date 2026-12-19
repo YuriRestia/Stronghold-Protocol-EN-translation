@@ -46,8 +46,9 @@
 //               The forced hook also skips the weighted picker's RNG draw. See docs/BOT_STRATEGIES.md.
 //   --band-by-seed L (fork) a band lineup per seed, `10001=band_a+band_b+band_c+band_d,10002=...` (seat order, band ids
 //               checked against data/bands.json); every seed of the run needs an entry. Not with --band.
-//   --prts-hypers N (fork) PRTS tuning switch: the team's hyper slots, 1 or 2 (Match option prtsHypers,
-//               botPrtsRoles.js prtsHyperTarget; absent = the default 2). Records carry rec.prtsHypers when given.
+//   --prts-hypers N (fork) PRTS tuning switch: the team's hyper slots, 1 or 2 forced, or auto (Match option
+//               prtsHypers, botPrtsRoles.js prtsHyperMode; absent = auto, the default). Records carry rec.prtsHypers
+//               when given.
 //
 // Per match: victory, rounds passed, LP left (the alive players at the end; a won Final Assault: the team LP), and per
 // bot and round: LP, shop level, deployed units, active bonds and Σ bond tiers, activated layers, board value (Σ shop
@@ -149,10 +150,13 @@ const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'tru
 const maxRound = opt['max-round'] != null && opt['max-round'] !== true && String(opt['max-round']).trim() !== ''
   ? Math.trunc(Number(opt['max-round'])) : null;
 if (maxRound != null && !(maxRound >= 1 && maxRound <= 15)) throw new Error('--max-round: a round from 1 to 15');
-// (fork) --prts-hypers N: the PRTS team's hyper slots for this sweep (1 or 2); absent, the match default
+// (fork) --prts-hypers N: the PRTS team's hyper slots for this sweep (1 or 2 forced, or auto); absent, the match
+// default (auto)
 const prtsHypersRaw = opt['prts-hypers'] != null && opt['prts-hypers'] !== true ? String(opt['prts-hypers']).trim() : '';
-const prtsHypers = prtsHypersRaw === '' ? null : Number(prtsHypersRaw);
-if (prtsHypers != null && prtsHypers !== 1 && prtsHypers !== 2) throw new Error('--prts-hypers: 1 or 2');
+const prtsHypers = prtsHypersRaw === '' ? null : prtsHypersRaw === 'auto' ? 'auto' : Number(prtsHypersRaw);
+if (prtsHypers != null && prtsHypers !== 1 && prtsHypers !== 2 && prtsHypers !== 'auto') {
+  throw new Error('--prts-hypers: 1, 2 or auto');
+}
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();

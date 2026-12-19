@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 // (fork) botbench --prts-hypers N: the PRTS tuning switch reaches the match (Match option prtsHypers), the record says
-// so, and the team's own strategy picks follow it; absent, the default 2. Two one-round co-op matches.
+// so, and the team's own strategy picks follow it; absent, the default auto (her own draft: one carry). Four one-round
+// co-op matches.
 const root = new URL('../', import.meta.url);
 const HYPER_LEANING = new Set(['band_jesica', 'band_mlyss', 'band_lisa', 'band_duyaoy', 'band_cannot']);
 
@@ -21,23 +22,30 @@ function bench(dir, name, extra = []) {
   return { rec, bands, hypers: bands.filter((b) => HYPER_LEANING.has(b)).length };
 }
 
-test('botbench --prts-hypers 1 gives the PRTS team one hyper pick; absent, the default two', () => {
+test('botbench --prts-hypers 2 gives the PRTS team two hyper picks; absent or auto, her own draft aims at one', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'botbench-prtshypers-'));
   try {
+    const two = bench(dir, 'two', ['--prts-hypers', '2']);
+    assert.equal(two.rec.prtsHypers, 2, 'the record carries the switch');
+    assert.equal(two.hypers, 2, `${two.bands}`);
+    assert.equal(two.bands.filter((b) => b === 'band_amedic').length, 1, `${two.bands}`);
     const one = bench(dir, 'one', ['--prts-hypers', '1']);
-    assert.equal(one.rec.prtsHypers, 1, 'the record carries the switch');
+    assert.equal(one.rec.prtsHypers, 1);
     assert.equal(one.hypers, 1, `${one.bands}`);
     assert.equal(one.bands.filter((b) => b === 'band_amedic').length, 1, `${one.bands}`);
+    const auto = bench(dir, 'auto', ['--prts-hypers', 'auto']);
+    assert.equal(auto.rec.prtsHypers, 'auto');
+    assert.equal(auto.hypers, 1, `${auto.bands}`);
     const plain = bench(dir, 'plain');
     assert.ok(!('prtsHypers' in plain.rec), 'no switch, no field');
-    assert.equal(plain.hypers, 2, `${plain.bands}`);
+    assert.equal(plain.hypers, 1, `${plain.bands}`);
     assert.equal(plain.bands.filter((b) => b === 'band_amedic').length, 1, `${plain.bands}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('botbench --prts-hypers refuses a value other than 1 or 2', () => {
+test('botbench --prts-hypers refuses a value other than 1, 2 or auto', () => {
   const child = spawnSync(process.execPath, ['tools/botbench.mjs', '--configs', 'coop4:FUNNY', '--seeds', '1',
     '--prts-hypers', '3', '--json', '-'], { cwd: root, encoding: 'utf8' });
   assert.notEqual(child.status, 0);
