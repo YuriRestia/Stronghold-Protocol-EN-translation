@@ -72,7 +72,7 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
  * Version of the measurement: raise it whenever a probe, a constant or a derived number changes, so a precomputed table
  * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
  */
-export const PRTS_UNIT_PROFILE_VERSION = 3;
+export const PRTS_UNIT_PROFILE_VERSION = 4;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -222,9 +222,11 @@ const TRAIT_FACTS = Object.freeze([
   ['healsAllies', /恢复.*生命|治疗/],
   ['elemental', /元素(损伤|伤害)/],
   ['revealsStealth', /隐匿(效果)?失效/],
+  ['givesShield', /护盾|屏障/],
+  ['buffsAllies', /(友方|干员|单位)[^。；]{0,16}(攻击力|防御力|攻击速度|法术抗性|生命上限)\+/],
 ]);
 /** Facts read from the whole official text (trait, skill, talents), not the trait line alone. */
-const WHOLE_TEXT_FACTS = new Set(['elemental', 'revealsStealth']);
+const WHOLE_TEXT_FACTS = new Set(['elemental', 'revealsStealth', 'givesShield', 'buffsAllies']);
 
 const DIRS = Object.freeze(['RIGHT', 'LEFT', 'UP', 'DOWN']);
 
@@ -372,20 +374,58 @@ function medianBy(list, key) {
 
 const dataCtxMemo = new WeakMap();
 
+/** Plain candidates of a role at least (fewer: the plainest available, flagged `fallback`). */
+const PLAIN_MIN = 3;
+
 /**
- * The context by data alone (no table yet: the generator's pass 1, a live profile without a table): healer = the median
- * by `stats.atk` of the visible normal records that heal by attack kind; dealer = the median by `stats.atk` of the
- * RANGED records that attack (attack kind ranged, physical or arts, not healers); blocker = prtsStandardBlocker; no
- * suppliers (the text candidates are tried).
+ * Pick a role's standard unit: the median by `key` of the candidates with no extra effect (`extras(x)` = how many it
+ * has); with fewer than PLAIN_MIN of them, the median of those with the fewest extras (`fallback: true`, never silent).
+ * { id, plain (candidates with none), candidates, extras (of the chosen), fallback }.
  */
+function pickPlain(cands, extras, key) {
+  const scored = cands.map((x) => ({ x, e: extras(x) }));
+  const plain = scored.filter((s) => s.e === 0);
+  let pool = plain;
+  let fallback = false;
+  if (plain.length < PLAIN_MIN) {
+    fallback = true;
+    const least = scored.reduce((n, s) => Math.min(n, s.e), Infinity);
+    pool = plain.length ? plain : scored.filter((s) => s.e === least);
+  }
+  const pick = medianBy(pool.map((s) => ({ ...s.x, _e: s.e })), key);
+  return pick ? { id: pick.id, plain: plain.length, candidates: cands.length, extras: pick._e, fallback } : null;
+}
+
+/**
+ * The context by data alone (no table yet: the generator's pass 1, a live profile without a table), with the same
+ * plainness rule as prtsProfileContext read from the record's data (its official text facts and lists):
+ *   dealer  = RANGED records that attack (attack kind ranged, physical or arts); extras: heals (healsAllies /
+ *             healsByAttacking), states a status or condition (statedConditions, dependsOn, slowsOnHit, displaces),
+ *             summons (data tokens or the summons fact), a target priority; the median by `stats.atk`;
+ *   healer  = records that heal by attack kind; extras: states a status or condition, summons; median by `stats.atk`;
+ *   blocker = TANK records that can be healed; extras: heals (self-heal text), states a status or condition; the median
+ *             by `stats.maxHp`; no suppliers (the text candidates are tried).
+ */
+export function prtsDataContext(gd) {
+  return dataContext(gd);
+}
+
 function dataContext(gd) {
   if (dataCtxMemo.has(gd)) return dataCtxMemo.get(gd);
   const recs = Object.values(gd?.raw?.chess || {}).filter((r) => r && !r.isGolden && !r.isHidden && r.visible !== false && !r.isDiy)
-    .map((r) => ({ id: r.chessId, r }));
-  const healer = medianBy(recs.filter((x) => x.r.attackKind === 'heal'), (x) => num(x.r.stats?.atk))?.id ?? null;
-  const dealer = medianBy(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && (x.r.dmgType === 'phys' || x.r.dmgType === 'arts')),
-    (x) => num(x.r.stats?.atk))?.id ?? null;
-  const v = { source: 'data', healer, dealer, blocker: prtsStandardBlocker(gd), suppliers: {} };
+    .map((r) => ({ id: r.chessId, r, mech: mechanicsOf(null, r) }));
+  const f = (x) => x.mech.trait;
+  const states = (x) => (x.mech.statedConditions.length ? 1 : 0) + (x.mech.dependsOn.length ? 1 : 0) + (f(x).slowsOnHit ? 1 : 0) + (f(x).displaces ? 1 : 0);
+  const summons = (x) => (x.mech.summonIds.length || f(x).summons ? 1 : 0);
+  const heals = (x) => (f(x).healsAllies || f(x).healsByAttacking ? 1 : 0);
+  // gives allies something beyond healing (a shield, a stat gain: the text facts givesShield / buffsAllies)
+  const gives = (x) => (f(x).givesShield || f(x).buffsAllies ? 1 : 0);
+  const dealer = pickPlain(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && (x.r.dmgType === 'phys' || x.r.dmgType === 'arts')),
+    (x) => heals(x) + states(x) + summons(x) + gives(x) + (x.r.targetPriority ? 1 : 0), (x) => num(x.r.stats?.atk));
+  const healer = pickPlain(recs.filter((x) => x.r.attackKind === 'heal'), (x) => states(x) + summons(x) + gives(x), (x) => num(x.r.stats?.atk));
+  const blocker = pickPlain(recs.filter((x) => x.r.profession === 'TANK' && !f(x).cannotBeHealed && num(x.r.stats?.blockCnt) > 0),
+    (x) => heals(x) + states(x), (x) => num(x.r.stats?.maxHp));
+  const v = { source: 'data', healer: healer?.id ?? null, dealer: dealer?.id ?? null, blocker: blocker?.id ?? prtsStandardBlocker(gd), suppliers: {}, roles: { healer, dealer, blocker } };
   dataCtxMemo.set(gd, v);
   return v;
 }
@@ -400,13 +440,20 @@ function tableRows(table, band) {
 
 /**
  * The measurement context of band `band` from a measured table (the generator's pass 1, or the shipped table): `source`
- * 'table', and, from the band's normal-form rows —
- *   healer   = the median by measured heal/s of the rows that healed allies;
- *   dealer   = the median by plain-target damage of the rows whose best position is behind a blocker and that do not
- *              heal (a standard back-line dealer);
- *   blocker  = the median by solo hold of the TANK rows that can be healed (no cannotBeHealed trait);
+ * 'table', the standard units of each role — PLAIN ones, so the reference changes nothing but the role (pickPlain:
+ * the median of the plain candidates; fewer than PLAIN_MIN: the plainest, `fallback`), all from measurements of the
+ * band's normal-form rows:
+ *   dealer   = rows whose best position is behind a blocker and that deal damage; extras: it healed allies, it put any
+ *              status on an enemy (supplies), it brought or fought with summons, its damage depends on a condition
+ *              (measured or stated), it gave allies buffs or shields, it has a target priority; median by plain-target
+ *              damage;
+ *   healer   = rows that healed allies; extras: it dealt damage, it put any status on an enemy, summons, it gave allies
+ *              buffs or shields; median by heal/s;
+ *   blocker  = TANK rows that block and can be healed; extras: it healed (itself included: the heal facts of its text, or
+ *              measured healing), it put any status on an enemy; median by solo hold;
  *   suppliers = per condition (each status it put on enemies, `burst:<element>` per element it built up), the row with
  *              the most of it (then id).
+ * `roles` records, per role, who was chosen, how many candidates and plain candidates there were, and the fallback.
  * A table that already carries `context[band]` (the generator writes the one it measured with) gives that one.
  */
 export function prtsProfileContext(table, band) {
@@ -414,9 +461,18 @@ export function prtsProfileContext(table, band) {
   const rows = tableRows(table, band);
   if (!rows.length) return null;
   const solo = (x) => num(x.soloHeld) + num(x.soloHp);
-  const healer = medianBy(rows.filter((x) => num(x.hps) > 0 && !(x.traits || []).includes('noAttack') && x.profession === 'MEDIC'), (x) => num(x.hps))?.id ?? null;
-  const dealer = medianBy(rows.filter((x) => x.position === 'behind' && num(x.hps) === 0 && num(x.vsPlain) > 0), (x) => num(x.vsPlain))?.id ?? null;
-  const blocker = medianBy(rows.filter((x) => x.profession === 'TANK' && !(x.traits || []).includes('cannotBeHealed') && num(x.blockCnt) > 0), solo)?.id ?? null;
+  const has = (o) => !!o && Object.values(o).some((v) => num(v) > 0);
+  const traits = (x) => x.traits || [];
+  const summons = (x) => (num(x.summons) > 0 || num(x.summonDps) > 0 || num(x.summonHps) > 0 ? 1 : 0);
+  const buffs = (x) => (num(x.allyBuff) > 0 ? 1 : 0);
+  const control = (x) => (has(x.suppliesStatus) || num(x.bursts) > 0 ? 1 : 0);
+  const dealer = pickPlain(rows.filter((x) => x.position === 'behind' && num(x.vsPlain) > 0),
+    (x) => (num(x.hps) > 0 ? 1 : 0) + control(x) + summons(x) + ((x.conditions || []).length || (x.dependsOn || []).length ? 1 : 0) + buffs(x) + (x.targetPriority ? 1 : 0),
+    (x) => num(x.vsPlain));
+  const healer = pickPlain(rows.filter((x) => num(x.hps) > 0),
+    (x) => (num(x.vsPlain) > 0 ? 1 : 0) + control(x) + summons(x) + buffs(x), (x) => num(x.hps));
+  const blocker = pickPlain(rows.filter((x) => x.profession === 'TANK' && !traits(x).includes('cannotBeHealed') && num(x.blockCnt) > 0),
+    (x) => (traits(x).includes('healsAllies') || num(x.hps) > 0 ? 1 : 0) + control(x), solo);
   const best = new Map();
   const offer = (k, id, v) => {
     if (!(v > 0)) return;
@@ -428,7 +484,7 @@ export function prtsProfileContext(table, band) {
     for (const [el, v] of Object.entries(x.suppliesElement || {})) offer(`burst:${el}`, x.id, num(v) * (num(x.bursts) > 0 ? 1 : 0));
   }
   const suppliers = Object.fromEntries([...best.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, v.id]));
-  return { source: 'table', healer, dealer, blocker, suppliers };
+  return { source: 'table', healer: healer?.id ?? null, dealer: dealer?.id ?? null, blocker: blocker?.id ?? null, suppliers, roles: { healer, dealer, blocker } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -630,6 +686,45 @@ function patientTiles(map, tiles, area, r, c, taken, n) {
   return list.sort((x, y) => x.d - y.d || (x.k < y.k ? -1 : 1)).slice(0, n);
 }
 
+/**
+ * The operator's summon pieces as battle units (a board piece of its own: PlayerState round.js battleInput `{ kind:
+ * 'token', tokenId, ownerUid }` — a skill's placed summon, such as 赫默's 医疗探机, takes the field from its tile only
+ * when its owner's skill releases it, tokens.js releaseSkillSummon; not placed ⇒ none). gd.placeableTokens gives which
+ * and how many (deploy limit, at most 9). Placement, per piece, from the token's own data range grid and position: a
+ * healing summon (data attackKind / dmgType 'heal') on the deploy tile whose range covers the most of `healKeys` (the
+ * hurt allies' tiles), any other on the one covering the most of `laneKeys`; a summon that must stand in its owner's
+ * range (data `ownerRange`) only inside `ownerArea`; ties by tile key. Free tiles only (`taken`, updated).
+ */
+function summonUnits(m, chessId, map, taken, { healKeys = [], laneKeys = [], ownerArea = null } = {}) {
+  const out = [];
+  if (typeof m.gd.placeableTokens !== 'function') return out;
+  let uid = 20;
+  for (const { tokenId, count } of m.gd.placeableTokens(chessId) || []) {
+    const t = m.gd.token(tokenId);
+    if (!t) continue;
+    const heal = t.attackKind === 'heal' || t.dmgType === 'heal';
+    const want = heal ? healKeys : laneKeys;
+    const pos = positionClass(t);
+    for (let i = 0; i < count; i++) { // loop-cap: deploy limit ≤ 9 (gamedata.js placeableTokens)
+      let best = null;
+      for (const k of map.keys()) {
+        if (taken.has(k) || (t.ownerRange && ownerArea && !ownerArea.has(k))) continue;
+        const [r, c] = k.split(',').map(Number);
+        if (!canPlace(map, pos, r, c)) continue;
+        const d = bestDir(t, r, c, want);
+        if (!best || d.n > best.n || (d.n === best.n && k < best.k)) best = { k, r, c, dir: d.dir, n: d.n };
+      }
+      if (!best) break;
+      taken.add(best.k);
+      out.push({ uid: uid++, kind: 'token', tokenId, row: best.r, col: best.c, dir: best.dir, ownerUid: 1, covers: best.n, heal });
+    }
+  }
+  return out;
+}
+
+/** Battle input of summon units (the placement notes `covers` / `heal` stripped). */
+const tokenInputs = (list) => list.map(({ covers, heal, ...u }) => u);
+
 // ---------------------------------------------------------------------------------------------------------------
 // probes
 
@@ -753,7 +848,9 @@ function holdProbe(m, p, unit, def, pos, map, seconds, step) {
   const laneKeys = p.tiles.map(([r, c]) => tileKey(r, c));
   const dir = bestDir(def, t[0], t[1], laneKeys).dir;
   const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
-  const b = newProbe(m, p, [{ ...unit, uid: 1, row: t[0], col: t[1], dir }], ground, seconds);
+  const own = tileKey(t[0], t[1]);
+  const sums = unit.diy ? [] : summonUnits(m, unit.chessId, map, new Set([own]), { healKeys: [own], laneKeys, ownerArea: new Set(rangeTiles(def, t[0], t[1], dir)) });
+  const b = newProbe(m, p, [{ ...unit, uid: 1, row: t[0], col: t[1], dir }, ...tokenInputs(sums)], ground, seconds);
   if (!b) return null;
   const out = { step, tile: tileKey(t[0], t[1]), t0, fellAt: null, leaks: 0, spawned: 0, kills: 0, blockSeconds: 0, hpEnd: 0, taken: 0 };
   let op = null;
@@ -835,6 +932,9 @@ function supportedProbe(m, p, unit, def, pos, map, seconds, step, pair) {
     units.push({ uid: 2 + i, kind: 'chess', chessId: id, row: t.r, col: t.c, dir: t.dir, items: [] });
   });
   if (units.length < 2) return null;
+  // its summons: a healing one over the operator and the pair, others over the lane
+  const allyKeys = units.map((u) => tileKey(u.row, u.col));
+  if (!unit.diy) units.push(...tokenInputs(summonUnits(m, unit.chessId, map, taken, { healKeys: allyKeys, laneKeys, ownerArea: new Set(rangeTiles(def, at[0], at[1], dir)) })));
   const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
   const b = newProbe(m, p, units, ground, seconds);
   if (!b) return null;
@@ -929,6 +1029,11 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     const st = sr ? anyTile(sr, positionClass(sr), map, p.tiles, wall, new Set([at.k])) : null;
     if (!st) return null;
     units.push({ uid: 3, kind: 'chess', chessId: supplier, row: st.r, col: st.c, dir: st.dir, items: [] });
+  }
+  if (!unit.diy) {
+    const taken = new Set(units.map((u) => tileKey(u.row, u.col)));
+    const front = p.tiles.slice(0, WALL_INDEX + 1).map(([r, c]) => tileKey(r, c));
+    units.push(...tokenInputs(summonUnits(m, unit.chessId, map, taken, { healKeys: [tileKey(wall[0], wall[1]), at.k], laneKeys: front, ownerArea: at.area })));
   }
   const b = newProbe(m, p, units, [...ground.map((s) => big(s)), ...air], seconds);
   if (!b) return null;
@@ -1069,7 +1174,13 @@ function supportProbe(m, p, unit, def, pos, map, seconds, step, blocker = null) 
     const taken = new Set([at.k, tileKey(wall[0], wall[1])]);
     patientTiles(map, p.tiles, at.area, at.r, at.c, taken, PATIENTS).forEach((t, i) => {
       units.push({ uid: 3 + i, kind: 'chess', chessId: wid, row: t.r, col: t.c, dir: wallDir, items: [] });
+      taken.add(t.k);
     });
+    // its summons: a healing one over the blocker and the patients (the hurt allies), others over the lane
+    if (!unit.diy) {
+      const hurt = units.filter((u) => u.uid !== 1).map((u) => tileKey(u.row, u.col));
+      units.push(...tokenInputs(summonUnits(m, unit.chessId, map, taken, { healKeys: hurt, laneKeys: p.tiles.slice(0, WALL_INDEX + 1).map(([r, c]) => tileKey(r, c)), ownerArea: at.area })));
+    }
   }
   const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
   const b = newProbe(m, p, units, ground, seconds);
@@ -1180,7 +1291,8 @@ function answersProbe(m, p, unit, def, pos, map, seconds, bi) {
     t += 4;
   }
   if (!spawns.length) return null;
-  const b = newProbe(m, p, [{ ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir }], spawns, seconds);
+  const sums = unit.diy ? [] : summonUnits(m, unit.chessId, map, new Set([at.k]), { healKeys: [at.k], laneKeys: p.tiles.map(([r, c]) => tileKey(r, c)), ownerArea: at.area });
+  const b = newProbe(m, p, [{ ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir }, ...tokenInputs(sums)], spawns, seconds);
   if (!b) return null;
   const out = { keys, stealth: { dmg: 0, hidden: 0, visibleUnblocked: 0, reveal: 0, revealInSkill: 0 }, unblockable: { dmg: 0 }, fly: { dmg: 0 } };
   const traitOf = new Map(Object.entries(keys).filter(([, k]) => k).map(([tr, k]) => [k, tr]));

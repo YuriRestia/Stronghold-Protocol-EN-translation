@@ -50,6 +50,7 @@ export function unitTableHash(root, version) {
   return h.digest('hex').slice(0, 16);
 }
 
+const num0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const round2 = (x) => (Number.isFinite(x) ? Math.round(x * 100) / 100 : null);
 
 function args(argv) {
@@ -106,7 +107,7 @@ function writeCapped(file, obj, maxBytes) {
 /** The table's columns (one row per item). */
 export const COLS = Object.freeze([
   'id', 'band', 'elite', 'round', 'window', 'tier', 'price', 'profession', 'subProfessionId', 'blockCnt',
-  'traits', 'dependsOn',
+  'traits', 'dependsOn', 'targetPriority', 'summons', 'allyBuff',
   'soloHeld', 'soloStep', 'soloHp', 'soloRungs',
   'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked',
   'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps',
@@ -129,7 +130,8 @@ function rowOf(p, band, elite, P) {
   const traits = Object.entries(p.mech.trait).filter(([, v]) => v).map(([k]) => k).sort();
   return [
     p.id, band, elite ? 1 : 0, p.round, p.window, p.tier, p.price, p.mech.profession, p.mech.subProfessionId, p.mech.blockCnt,
-    traits, [...p.mech.dependsOn].sort(),
+    traits, [...p.mech.dependsOn].sort(), p.mech.targetPriority ?? null,
+    p.mech.summonIds.length + num0(p.seen.summons), round2(p.supplies.allyBuffSeconds + p.supplies.shield),
     p.solo?.held ?? 0, p.solo?.heldStep ?? 0, round2(p.solo?.hpAtHeld ?? 0),
     (p.solo?.rungs || []).map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.hpEnd)]),
     // the supported hold (pass 2; null in pass 1): rungs fully held, their top step, HP there; per rung [step, fellAt,

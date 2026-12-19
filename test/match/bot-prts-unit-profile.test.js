@@ -7,6 +7,7 @@ import {
   clearPrtsUnitProfiles,
   prtsBoardNeeds,
   prtsDamageVs,
+  prtsDataContext,
   prtsUnitJobs,
   prtsUnitProfile,
 } from '../../server/match/botPrtsUnitProfile.js';
@@ -73,6 +74,28 @@ test('PRTS unit profile: a healer heals several hurt allies and keeps the standa
   assert.ok(p.seen.healsAllies);
   const heals = prtsUnitJobs(m, p).heals;
   assert.ok(heals > 0 && heals < 1, `heals ${heals} is measured against a demand it does not saturate`);
+  h.m.dispose();
+});
+
+test('PRTS unit profile: a healing summon is placed over the hurt allies and its healing counts for its owner', () => {
+  const { h, m } = seat();
+  // by data: an operator whose placeable summon heals (gamedata placeableTokens, token attack kind 'heal')
+  const owner = first(pool().filter((c) => (m.gd.placeableTokens(c.chessId) || []).some((t) => m.gd.token(t.tokenId)?.attackKind === 'heal')), (c) => c.tier);
+  assert.ok(owner, 'the data has an operator with a healing summon');
+  const p = prtsUnitProfile(m, owner.chessId, { round: 9, phase: 1 });
+  const bySummon = Object.values(p.support.bySummon).reduce((n, v) => n + v, 0);
+  assert.ok(bySummon > 0, `${owner.chessId}'s summon healed`);
+  assert.ok(p.summonHps > 0 && p.hps > p.summonHps, 'counted in the owner\'s heals, the summon share shown');
+  h.m.dispose();
+});
+
+test('PRTS unit profile: the data context\'s standard pair is plain', () => {
+  const { h, m } = seat();
+  const ctx = prtsDataContext(m.gd);
+  const dealer = DATA.chess[ctx.dealer];
+  assert.ok(dealer && dealer.attackKind === 'ranged' && !(dealer.tokens || []).length && !dealer.targetPriority);
+  assert.equal(ctx.roles.dealer.extras, 0);
+  assert.equal(ctx.roles.healer.extras, 0);
   h.m.dispose();
 });
 
