@@ -51,7 +51,7 @@ on:
         default: ''
         type: string
       suite_pack:
-        description: 'Optional multi-suite pack (all3 = 0-Touch 64 + Duck Lord 32 + 1-Touch 64 in one run; overrides band/seed_suite)'
+        description: 'Optional multi-suite pack (v2 = ownpicks 64 + topteams 64 + Duck Lord 32; all3 = 0-Touch 64 + Duck Lord 32 + 1-Touch 64; overrides band/seed_suite)'
         required: false
         default: ''
         type: string
@@ -108,7 +108,7 @@ jobs:
         run: |
           node --input-type=module -e '
             import fs from "node:fs";
-            import { resolveSeedList, resolveSuitePack } from "./tools/botbench-suites.mjs";
+            import { bandBySeedArg, resolveSeedList, resolveSuitePack } from "./tools/botbench-suites.mjs";
             const bots = String(process.env.BOTS || "").split(",").map(s => s.trim()).filter(Boolean);
             if (!bots.length || bots.some(b => !/^[a-zA-Z0-9_-]+$/.test(b))) {
               throw new Error("Invalid bots list");
@@ -162,6 +162,7 @@ jobs:
                       rehearsal,
                       max_round: maxRound,
                       band: entry.band || "",
+                      band_by_seed: bandBySeedArg(entry, chunk),
                       seat_streams: seatStreams ? "true" : "",
                       trace: trace ? "true" : "",
                     });
@@ -223,6 +224,7 @@ jobs:
           REHEARSAL: ${{ matrix.rehearsal }}
           MAX_ROUND: ${{ matrix.max_round }}
           BAND: ${{ matrix.band }}
+          BAND_BY_SEED: ${{ matrix.band_by_seed }}
           SEAT_STREAMS: ${{ matrix.seat_streams }}
           TRACE: ${{ matrix.trace }}
         run: |
@@ -237,6 +239,9 @@ jobs:
           fi
           if [[ -n "${BAND:-}" ]]; then
             extra+=(--band "$BAND")
+          fi
+          if [[ -n "${BAND_BY_SEED:-}" ]]; then
+            extra+=(--band-by-seed "$BAND_BY_SEED")
           fi
           if [[ "${TRACE:-}" == "true" ]]; then
             extra+=(--trace)

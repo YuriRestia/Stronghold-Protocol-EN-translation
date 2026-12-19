@@ -167,7 +167,85 @@ export function renderEarlyMid(suites) {
   return out;
 }
 
-// CLI: node tools/botbench-earlymid.mjs merged_groups.json bot1,bot2   (prints the section)
+const TOUCH = 'band_amedic';
+const BAND_ROUND = MID.to; // the strategy table reads life points and survival after round 10
+
+/**
+ * Per strategy (band id) of one bot's `topteams` matches: seats that played it, average life points and share alive after
+ * round 10 (matches that never reached round 10 add nothing), and the final-area clear rate of the teams containing it
+ * (truncated matches have no win and are left out). Also the same numbers for teams with and without Touch.
+ */
+export function topTeamsBreakdown(rows) {
+  const blank = () => ({ seats: 0, lp: [], alive: 0, aliveN: 0, teams: 0, fa: 0, faN: 0 });
+  const bands = new Map();
+  const touch = { with: blank(), without: blank() };
+  for (const r of rows) {
+    if (!r) continue;
+    const byPid = new Map((r.players || []).filter((p) => p.band).map((p) => [p.pid, p.band]));
+    const end = (r.rounds || []).find((x) => x.round === BAND_ROUND);
+    const decided = r.stoppedAfter == null; // a truncated match has no win
+    const group = touch[[...byPid.values()].includes(TOUCH) ? 'with' : 'without'];
+    group.teams++;
+    if (decided) { group.faN++; if (r.victory) group.fa++; }
+    for (const [pid, band] of byPid) {
+      const g = bands.get(band) ?? blank();
+      bands.set(band, g);
+      g.seats++;
+      const p = end?.players?.[pid];
+      if (p) {
+        g.lp.push(p.lp);
+        g.aliveN++;
+        if (p.alive) g.alive++;
+        group.lp.push(p.lp);
+        group.aliveN++;
+        if (p.alive) group.alive++;
+      }
+    }
+    for (const band of new Set(byPid.values())) {
+      const g = bands.get(band);
+      g.teams++;
+      if (decided) { g.faN++; if (r.victory) g.fa++; }
+    }
+  }
+  return { bands, touch };
+}
+
+/**
+ * The topteams strategy section. suites: as renderEarlyMid; names: band id -> English name (ids without one print as the id).
+ * Returns [] when there is no topteams suite.
+ */
+export function renderTopTeams(suites, names = {}) {
+  const shown = suites.filter((s) => s.suite === 'topteams');
+  if (!shown.length) return [];
+  const label = (id) => (names[id] ? `${id} (${names[id]})` : id);
+  const out = ['### topteams: per strategy', ''];
+  out.push(`Seats that played the strategy; life points and share alive after round ${BAND_ROUND} (those seats); final-area clear rate of the teams that contained it. "n/a" = not recorded or the run stopped before.`, '');
+  for (const { bots } of shown) {
+    for (const { bot, rows } of bots) {
+      const { bands, touch } = topTeamsBreakdown(rows);
+      const cut = [...new Set(rows.filter((r) => r && r.stoppedAfter != null).map((r) => r.stoppedAfter))].sort((a, b) => a - b);
+      out.push(`#### ${bot}${cut.length ? ` (stopped after round ${cut.join(' / ')})` : ''}`, '');
+      out.push(`| strategy | seats | LP r${BAND_ROUND} | alive r${BAND_ROUND} | FA clear (teams) |`, '|---|---:|---:|---:|---:|');
+      const ranked = [...bands].sort((a, b) => b[1].seats - a[1].seats || (a[0] < b[0] ? -1 : 1));
+      for (const [id, g] of ranked) {
+        out.push(`| ${label(id)} | ${g.seats} | ${f(avg(g.lp), 1)} | ${pct(g.aliveN ? g.alive / g.aliveN : null)} | ${g.faN ? `${g.fa}/${g.faN} (${pct(g.fa / g.faN)})` : 'n/a'} |`);
+      }
+      out.push('');
+      const row = (g) => `teams ${g.teams}, LP r${BAND_ROUND} ${f(avg(g.lp), 1)}, alive ${pct(g.aliveN ? g.alive / g.aliveN : null)}, FA ${g.faN ? `${g.fa}/${g.faN} (${pct(g.fa / g.faN)})` : 'n/a'}`;
+      out.push(`With ${label(TOUCH)}: ${row(touch.with)}. Without: ${row(touch.without)}.`, '');
+    }
+  }
+  return out;
+}
+
+/** band id -> English name from data/bands.json + data/i18n/en.json (`names`, a zh -> en map); ids with no entry are left out. */
+export function bandNames(root = new URL('../', import.meta.url)) {
+  const bands = JSON.parse(readFileSync(new URL('data/bands.json', root), 'utf8'));
+  const en = JSON.parse(readFileSync(new URL('data/i18n/en.json', root), 'utf8')).names || {};
+  return Object.fromEntries(Object.entries(bands).filter(([, b]) => en[b?.name]).map(([id, b]) => [id, en[b.name]]));
+}
+
+// CLI: node tools/botbench-earlymid.mjs merged_groups.json bot1,bot2   (prints the sections)
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const groups = JSON.parse(readFileSync(process.argv[2], 'utf8'));
   const bots = String(process.argv[3] || '').split(',').filter(Boolean);
@@ -176,4 +254,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     bots: bots.map((bot, i) => ({ bot, rows: JSON.parse(readFileSync(g.paths[i], 'utf8')) })),
   }));
   process.stdout.write(`\n${renderEarlyMid(suites).join('\n')}\n`);
+  const top = renderTopTeams(suites, bandNames());
+  if (top.length) process.stdout.write(`\n${top.join('\n')}\n`);
 }

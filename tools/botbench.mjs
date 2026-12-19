@@ -44,6 +44,8 @@
 //               gd.bandBondIds() intact for later effects. Previously these were replaced with [ID] and [] for
 //               the entire match. These are different experiments; rerun both sides when comparing old results.
 //               The forced hook also skips the weighted picker's RNG draw. See docs/BOT_STRATEGIES.md.
+//   --band-by-seed L (fork) a band lineup per seed, `10001=band_a+band_b+band_c+band_d,10002=...` (seat order, band ids
+//               checked against data/bands.json); every seed of the run needs an entry. Not with --band.
 //
 // Per match: victory, rounds passed, LP left (the alive players at the end; a won Final Assault: the team LP), and per
 // bot and round: LP, shop level, deployed units, active bonds and Σ bond tiers, activated layers, board value (Σ shop
@@ -72,7 +74,7 @@ import { defineBotStrategy } from '../server/match/botStrategyContract.js';
 import { profileFromData } from '../server/match/botStrategies.js';
 import { VirtualScheduler } from '../server/match/scheduler.js';
 import { getData } from '../server/data.js';
-import { resolveSeedList } from './botbench-suites.mjs';
+import { parseBandBySeed, resolveSeedList } from './botbench-suites.mjs';
 import { prepStatsOf } from './botbench-earlymid.mjs';
 
 const argv = isMainThread ? process.argv.slice(2) : workerData.argv;
@@ -122,7 +124,11 @@ const sampler = opt.sampler ? (await import('./profile-sampler.mjs')).sampleProf
 // (fork) --seat-bots / --band by seat: checked against every config's seat count, so a typo never runs a plain bench
 const seatBots = opt['seat-bots'] && opt['seat-bots'] !== true ? String(opt['seat-bots']) : null;
 const bandList = opt.band && opt.band !== true && String(opt.band).includes(':') ? Object.fromEntries(String(opt.band).split(',').map((kv) => kv.split(':').map((x) => x.trim()))) : null;
-const bandFor = (seat) => (bandList ? bandList[seat] : opt.band && opt.band !== true ? String(opt.band) : undefined);
+// (fork) --band-by-seed: a band lineup per seed, `10001=band_a+band_b+band_c+band_d,10002=...` (seat order); every seed
+// of the run needs a full entry, so a typo or a missing seed fails before any match runs
+const bandBySeed = opt['band-by-seed'] && opt['band-by-seed'] !== true ? parseBandBySeed(String(opt['band-by-seed'])) : null;
+if (bandBySeed && opt.band) throw new Error('--band-by-seed and --band: give one');
+const bandFor = (seat, seed) => (bandBySeed ? bandBySeed.get(seed)?.[seat] : bandList ? bandList[seat] : opt.band && opt.band !== true ? String(opt.band) : undefined);
 for (const [what, seats] of [['--seat-bots', seatBots ? seatBots.split(',').map((p) => p.split(':')[0].trim()) : []], ['--band', bandList ? Object.keys(bandList) : []]]) {
   for (const s of seats) for (const c of configs) if (!/^\d+$/.test(s) || Number(s) >= c.players) throw new Error(`${what}: seat ${s} does not exist in ${c.name}`);
 }
@@ -157,8 +163,8 @@ async function runOne(cfg, seed) {
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
   // Test-only band forcing overrides the selected picker, preserving real band metadata for custom strategies.
-  if (opt.band) {
-    const force = (s) => defineBotStrategy({ id: s.id, base: s, pickBand: (mm, ps) => bandFor(ps.seat) ?? s.pickBand(mm, ps) });
+  if (opt.band || bandBySeed) {
+    const force = (s) => defineBotStrategy({ id: s.id, base: s, pickBand: (mm, ps) => bandFor(ps.seat, seed) ?? s.pickBand(mm, ps) });
     m.bot = force(m.bot);
     m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
   }
@@ -356,6 +362,15 @@ function traceFileText(m, rec, summary) {
   }
   if (truncated) out.push(JSON.stringify({ kind: 'truncated', bytes }) + '\n');
   return out.join('');
+}
+
+if (bandBySeed) {
+  const run = seedList ?? Array.from({ length: seeds }, (_, i) => seed0 + i);
+  for (const sd of run) {
+    const lineup = bandBySeed.get(sd);
+    if (!lineup) throw new Error(`--band-by-seed: no lineup for seed ${sd}`);
+    for (const c of configs) if (lineup.length < c.players) throw new Error(`--band-by-seed: seed ${sd} has ${lineup.length} bands for ${c.name}`);
+  }
 }
 
 const tasks = [];
