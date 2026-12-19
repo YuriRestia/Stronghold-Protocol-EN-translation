@@ -1205,6 +1205,17 @@ function prtsBuyScore(m, ps, id, ctx) {
   return s;
 }
 
+/**
+ * True for a piece the seat gained after its last prep ended (not on its seen list, `ps.botStrategyState.prts.seen`,
+ * written by finishLayout): an operator a mutation cell's transformation or a battle result granted at SETTLE, or one
+ * gained at the round start, that no placement step has fielded yet. False before the seat has a seen list (its first
+ * prep, a seat just handed to the AI). The salvaged copy of legacy's guard [src: server/match/bot.js:2291 unseen].
+ */
+function unseenSincePrepEnd(ps, piece) {
+  const seen = ps.botStrategyState?.prts?.seen;
+  return Array.isArray(seen) && !seen.includes(piece.uid);
+}
+
 function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly = false, keepFresh = false, keepEngine = true } = {}) {
   const gd = ctx.gd;
   const focus = ctx.focus;
@@ -1225,7 +1236,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
     if (planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
     if (gd.isGolden(piece.id)) continue;
-    if (keepFresh && piece.boughtRound === m.round) continue;
+    if (keepFresh && (piece.boughtRound === m.round || unseenSincePrepEnd(ps, piece))) continue;
     const rec = gd.chess(piece.id);
     if (!rec || rec.diyFor) continue;
 
@@ -1252,7 +1263,9 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
 function activeBoardAndDeckDrop(gd, ps, piece) {
   const rec = gd.chess(piece?.id);
   if (!rec) return false;
-  const deckBonds = (rec.bonds || []).filter((b) => gd.bond(b)?.activeType === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
+  // the bonds that count the hand are marked by countMode (data/bonds.json: visiShip, miraShip, investShip); their
+  // activeType is 'ALL'
+  const deckBonds = (rec.bonds || []).filter((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
   if (!deckBonds.length) return false;
   const before = computeBonds(gd, ps);
   const nextBoard = new Map([...ps.board].filter(([, p]) => p.uid !== piece.uid));

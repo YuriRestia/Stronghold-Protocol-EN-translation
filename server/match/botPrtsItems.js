@@ -1110,8 +1110,12 @@ function equipRemainingPrtsItems(m, ps) {
     let best = null;
     let bestScore = -Infinity;
     const mod = faItemMods(rec);
+    // a Doctor's Projection (both qualities) refuses an elite (builtinMeta.js: BAD_TARGET 'already elite'), and the
+    // carrier scores favour elites: offered one, the equip fails and the item waits in the hand through the battle
+    const promotes = effKey === 'use_equip_upgrade_char' || effKey === 'equip_round_start_upgrade_char';
     for (const p of ps.board.values()) {
       if (p?.kind !== 'chess') continue;
+      if (promotes && gd.isGolden(p.id)) continue;
       const sc = mod
         ? scoreBossItemOnCarrier(m, ps, p, rec, model, T)
         : scoreSupportCarrier(m, ps, p, rec, focus, second);

@@ -1152,7 +1152,12 @@ test('prts Stage 7B R15 spendDown invests pre-rehearsal gold in boss gear while 
     econ('spendDown', h.m, ps);
 
     assert.ok(ps.find(benchElite.uid), 'R15 spendDown (sellBench: false) must preserve bench elites for rehearsal');
-    assert.ok(totalBoardItems() > itemsBefore, 'R15 spendDown must equip boss gear before rehearsal');
+    // the bought gear goes on a deployed piece: one more item on the board, or the same count when it replaced an item
+    // on a full carrier (a third item replaces one, META.md §6.2 Equipment)
+    const faBase = h.m.gd.item(faItemId)?.baseId;
+    const gearOnBoard = [...ps.board.values()].some((p) => (p?.items || []).some((it) => it.id === faItemId
+      || (faBase && h.m.gd.item(it.id)?.baseId === faBase)));
+    assert.ok(totalBoardItems() > itemsBefore || gearOnBoard, 'R15 spendDown must equip boss gear before rehearsal');
     assert.ok(ps.funds < 25, 'R15 spendDown should roll/invest expiring R15 gold pre-rehearsal');
     checkInvariants(h.m);
   } finally {

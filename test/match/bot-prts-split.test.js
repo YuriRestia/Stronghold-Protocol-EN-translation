@@ -8,8 +8,15 @@ import { readFileSync } from 'node:fs';
 import { bountyKillChance, faItemMods } from '../../server/match/bot.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { PRTS_BOT, PRTS_MAX_REFRESHES } from '../../server/match/botPrts.js';
-import { fundsReserveOf, prtsDiyT6PicksForSeat } from '../../server/match/botPrtsMacro.js';
-import { prtsHandStuck, prtsMainBuySteps, prtsPrepPreamble } from '../../server/match/botPrtsEconomy.js';
+import { fundsReserveOf, prtsDiyT6PicksForSeat, prtsState } from '../../server/match/botPrtsMacro.js';
+import {
+  prtsBuyLoopSteps,
+  prtsHandStuck,
+  prtsMainBuySteps,
+  prtsNativeSellJunk,
+  prtsPrepPreamble,
+} from '../../server/match/botPrtsEconomy.js';
+import { equipPrtsItemsFull } from '../../server/match/botPrtsItems.js';
 import { cloneShadowForPlan, runPrtsBaseBranch } from '../../server/match/botPrtsPlanner.js';
 import { customKeepUids, effectivePrtsRole } from '../../server/match/botPrtsRoles.js';
 import {
@@ -573,4 +580,88 @@ test('PRTS split: a taken-over seat keeps its protected pieces in the first prep
   const res = play(custom);
   assert.equal(res.locked, true, 'the custom tier 6 operator is locked on the human seat handed to the AI');
   assert.equal(res.kept, true, 'and kept through the takeover prep');
+});
+
+// ---- defects found after the cut (crew-docs/PRTS-cut-diagnosis.md) ----
+
+// the bonds whose count includes the hand (data/bonds.json countMode BOARD_AND_DECK)
+const HAND_BONDS = ['visiShip', 'miraShip', 'investShip'];
+const plainDealer = (c) => c.attackKind !== 'none' && c.attackKind !== 'heal' && c.dmgType !== 'heal'
+  && !(c.bonds || []).some((b) => HAND_BONDS.includes(b));
+
+test('PRTS cut fix: a Projection the priority pass leaves never goes to an elite carrier', () => {
+  const { h, m, ps, gd } = soloSeat();
+  try {
+    clearSeat(ps);
+    // round 9: the priority pass (equipDoctorsProjection) waits for a tier 5 operator, the remaining-items pass places it
+    // once a tier 4 normal one is deployed
+    m.round = 9;
+    const projId = itemWhere((rec) => effectOf(rec) === 'use_equip_upgrade_char');
+    assert.ok(projId, 'a Doctor\'s Projection exists');
+    const eliteId = gd.chess(chessOfTier(3, plainDealer)[0])?.goldenId;
+    const [normalId] = chessOfTier(4, plainDealer);
+    assert.ok(eliteId && normalId, 'a tier 3 elite dealer and a tier 4 dealer exist');
+    const elite = give(m, ps, eliteId, 'board', legalTileFor(m, ps, eliteId));
+    const normal = give(m, ps, normalId, 'board', legalTileFor(m, ps, normalId));
+    const proj = giveItem(m, ps, projId, 'hand');
+    ps.recompute();
+
+    equipPrtsItemsFull(m, ps);
+
+    // the engine refuses a Projection on an elite (builtinMeta.js use_equip_upgrade_char: BAD_TARGET 'already elite'),
+    // so an elite pick leaves it in the hand for the battle
+    assert.ok(!ps.hand.includes(proj) && !ps.temp.includes(proj), 'the Projection was used');
+    assert.ok(gd.isGolden(ps.find(normal.uid)?.piece?.id), 'the normal operator was promoted');
+    assert.ok(ps.find(elite.uid), 'the elite is untouched');
+  } finally { h.m.dispose(); }
+});
+
+test('PRTS cut fix: the bench sale keeps a hand-counted bond member whose sale lowers its active tier', () => {
+  const { h, m, ps } = soloSeat();
+  try {
+    clearSeat(ps);
+    // round 7 (before the singles sale of round 9), shop level 5 (tier 3 is below the keep tier), LP below the engine
+    // bridge lock
+    m.round = 7;
+    ps.shop.level = 5;
+    ps.lp = 10;
+    for (const id of chessOfTier(5, plainDealer)) {
+      if (ps.deployCount >= ps.deployCap) break;
+      const at = legalTileFor(m, ps, id);
+      if (at) give(m, ps, id, 'board', at);
+    }
+    assert.equal(ps.deployCount, ps.deployCap, 'a full board of tier 5 dealers');
+    const visi = ['chess_char_3_03_a', 'chess_char_3_14_a'].map((id) => give(m, ps, id, 'hand'));
+    ps.recompute();
+    assert.ok(ps.bonds.visiShip?.active, 'precondition: Visionary active through the hand');
+
+    prtsNativeSellJunk(m, ps, { role: 'anchor' });
+
+    assert.ok(visi.every((p) => ps.find(p.uid)), 'both members kept: selling either lowers the active tier');
+    assert.ok(ps.bonds.visiShip?.active, 'Visionary stays active');
+  } finally { h.m.dispose(); }
+});
+
+test('PRTS cut fix: the buy loop\'s hand shed keeps a piece gained since the last prep end', () => {
+  const { h, m, ps } = soloSeat();
+  try {
+    clearSeat(ps);
+    m.round = 7;
+    ps.funds = 0;
+    ps.lp = 10;
+    // a crowded hand (nine tier 3 pieces seen at the last prep end) and one tier 1 piece gained after it (as at SETTLE),
+    // none of them bought this round
+    const seenPieces = chessOfTier(3, plainDealer).slice(0, ps.hand.length - 1).map((id) => give(m, ps, id, 'hand'));
+    const late = give(m, ps, chessOfTier(1, plainDealer)[0], 'hand');
+    for (const p of [...seenPieces, late]) p.boughtRound = m.round - 1;
+    prtsState(ps).seen = seenPieces.map((p) => p.uid);
+    ps.recompute();
+
+    const steps = prtsBuyLoopSteps(m, ps, { fillOnly: true, maxRefreshes: 0 });
+    // loop-cap: the loop's own pass limit bounds the generator
+    for (let step = steps.next(); !step.done; step = steps.next());
+
+    assert.ok(ps.find(late.uid), 'the piece gained since the last prep end stays');
+    assert.equal(seenPieces.filter((p) => ps.find(p.uid)).length, seenPieces.length - 1, 'a seen piece went instead');
+  } finally { h.m.dispose(); }
 });
