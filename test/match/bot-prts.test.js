@@ -2358,6 +2358,11 @@ test('Stage 14A-3 simulateBranchCombat reports real leaks and planPrtsPrep evalu
     assert.ok(emptySim.leaks > 0, `empty R8 board combat sim must report real leaks > 0 (got ${emptySim.leaks})`);
 
     // 2) Full 2-round lookahead returns finite r2 metrics and leaves live match/seat completely untouched.
+    // The lookahead needs a seat that survives the round it simulates. How much LP seat 0 has left by round 8 on this
+    // seed depends on how she played rounds 1-7 (20 LP before the row SP17 spending change, 9 after it, where the base
+    // branch's 9 leaks end her and no second round opens), so the seat starts this check at the strategy's full LP:
+    // the test is about the lookahead's mechanics, not about that seed's first seven rounds.
+    p0.lp = h.m.gd.band(p0.bandId)?.totalHp ?? 24;
     const planned = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true });
     assert.ok(planned && Array.isArray(planned.scores) && planned.scores.length >= 1);
     const baseScore = planned.scores.find((s) => s.id === 'base');

@@ -294,11 +294,13 @@ test('PRTS buying: a healer need and Archetto one refresh away: both when funds 
       assert.deepEqual(plan.buys, [], `nothing now: ${JSON.stringify(plan)}`);
       assert.equal(plan.horizon, 1);
       assert.ok(plan.total > papyrus.v, `Archetto's line ${plan.total} over Papyrus ${papyrus.v}`);
-      // the healer buyer, asked first, leaves the funds the plan holds
+      // the healer buyer, asked first, leaves the funds the plan holds. The seat's own plan (prtsPlanHold) peeks the live
+      // next shop, so the test queue that shows Archetto there goes in first (row SP17: without it that plan walked to
+      // whatever the unrigged roll showed, which held every fund only by chance)
+      queueNext();
       const hold = prtsPlanHoldFn(h.m, p0, { foresight: true });
       assert.equal(hold(), p0.funds);
       assert.equal(buyNeededCoopHealer(h.m, p0, { reserve: 0, hold }), false, 'no healer from the planned funds');
-      queueNext();
       runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 24, infinite: false }));
       const owned = p0.allChess().map((q) => gd.baseIdOf(q.id));
       assert.ok(owned.includes(ARCHETTO), `Archetto: ${owned.join(' ')}`);

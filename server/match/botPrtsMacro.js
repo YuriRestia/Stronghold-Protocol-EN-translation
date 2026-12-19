@@ -281,16 +281,19 @@ export const MERGE_HOLD_MAX_DANGER_LP = 14;
  * wait for a higher shop level: below MERGE_HOLD_BELOW_LEVEL, before the boss round, with LP above
  * MERGE_HOLD_MAX_DANGER_LP and at least two free hand slots (a bench down to its last slot merges: the merge frees two;
  * a full hand cannot buy at all, docs/design/match.md §6.2). A custom (自选) operator merges at once (row 6q).
+ * Row SP17: `completes` / `freeHand` replace the seat's own merge check and free hand slots for a copy a spending plan
+ * buys after others of the same shop (the copies before it are not owned yet).
  */
-export function prtsHoldMerge(m, ps, chessId) {
-  if (!ps || typeof ps.completesChessMerge !== 'function' || !ps.completesChessMerge(chessId)) return false;
+export function prtsHoldMerge(m, ps, chessId, { completes = null, freeHand = null } = {}) {
+  if (!ps || typeof ps.completesChessMerge !== 'function') return false;
+  if (!(completes ?? ps.completesChessMerge(chessId))) return false;
   const gd = gdOf(m, ps);
   const rec = gd.chess(chessId);
   if (!rec || rec.isGolden || rec.diyFor) return false;
   if ((ps.shop?.level ?? 1) >= MERGE_HOLD_BELOW_LEVEL) return false;
   if (m.round >= gd.bossRound) return false;
   if ((ps.lp ?? 0) <= MERGE_HOLD_MAX_DANGER_LP) return false;
-  return (ps.hand || []).filter((p) => !p).length >= 2;
+  return (freeHand ?? (ps.hand || []).filter((p) => !p).length) >= 2;
 }
 
 /** Row 6e: true when buying `chessId` completes a merge she takes now (prtsHoldMerge does not hold it). */

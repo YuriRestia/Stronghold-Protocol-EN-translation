@@ -1052,21 +1052,31 @@ function AimSlot({ slot, mark, row, horizon, bought, read = null, offer = null }
     ${tags.map(([c, t]) => html` <em class=${cx('th-tag', c)}>${t}</em>`)}
     ${mark?.why ? html` <span class="th-why">${mark.why}</span>` : null}
     ${read ? html`<${ReadLine} read=${read} now=${row === 0} />` : null}
-    ${offer ? html`<span class="th-why th-gives">merge offer if bought now: ${offer.ids.length ? offer.ids.map(chessName).join(', ') : 'none'}${Number.isInteger(offer.pick) && offer.ids[offer.pick] ? `; she wants ${chessName(offer.ids[offer.pick])}` : ''}</span>` : null}
+    ${offer ? html`<span class="th-why th-gives">merge offer if bought now: ${offerText(offer)}</span>` : null}
   </span>`;
+}
+
+/** A merge offer she read (ids, pick): "A, B, C; she wants B". */
+function offerText(offer) {
+  const list = offer.ids.length ? offer.ids.map(chessName).join(', ') : 'none';
+  const want = Number.isInteger(offer.pick) && offer.ids[offer.pick] ? `; she wants ${chessName(offer.ids[offer.pick])}` : '';
+  return `${list}${want}`;
 }
 
 /**
  * What an item gives (her read of its result, botPrtsItems.js readItemResults): the plan's line when she plans it
  * (buy, equip on that carrier), else each carrier's result. `now`: a card of the shop now (a later shop's card is read
- * on the stream as it stands now).
+ * on the stream as it stands now). A result that completes a merge also shows the reward offer it would roll and her
+ * pick (`read.offers`, row SP17); with her line, only its result's.
  */
 function ReadLine({ read, now }) {
   const pick = read.pick;
   const each = read.results.map(([carrier, id]) => `${chessName(id)} on ${chessName(carrier)}`).join(' · ');
+  const offers = (read.offers || []).filter((o) => !pick || o.id === pick.gives);
   return html`<span class="th-why th-gives" title=${each}>${pick
     ? html`gives <b>${chessName(pick.gives)}</b> on ${chessName(pick.carrier) || 'a carrier'} (her line)`
-    : html`gives ${each}`}${now ? '' : ' (as read now)'}</span>`;
+    : html`gives ${each}`}${now ? '' : ' (as read now)'}</span>${offers.map((o) => html`<span class="th-why th-gives">${
+    pick ? 'merge offer if used now' : `${chessName(o.id)} merges, offer if used now`}: ${offerText(o)}</span>`)}`;
 }
 
 function ForesightPanel() {

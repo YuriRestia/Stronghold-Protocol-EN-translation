@@ -403,8 +403,9 @@ export function prtsProbeBuyPick(m, ps, plan) {
   // stays the plan's. The simulation still judges: the table never picks without a strictly better probe.
   const bestFills = new Set(best.fills || []);
   const opensNeed = (o) => (o.fills || []).some((k) => !bestFills.has(k));
+  // a further copy of an operator (the plan's `copy`, row SP17) is the same unit as its first copy: no rival
   const rivals = plan.options
-    .filter((o) => o !== best && unit(o) && best.v - o.v <= PROBE_MARGIN && !ps.completesChessMerge(slotOf(o).id))
+    .filter((o) => o !== best && !o.copy && unit(o) && best.v - o.v <= PROBE_MARGIN && !ps.completesChessMerge(slotOf(o).id))
     .map((o, i) => ({ o, i, first: opensNeed(o) ? 0 : 1 }))
     .sort((a, b) => a.first - b.first || a.i - b.i)
     .map((x) => x.o)

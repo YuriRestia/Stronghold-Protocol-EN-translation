@@ -612,19 +612,44 @@ function createThinker(getM, errors) {
     };
     const lines = new Map();
     for (const o of plan.options || []) if (o.reads) lines.set(o.idx, { gives: o.reads, carrier: pieceId.get(o.carrier) ?? null });
+    // row SP17: a result that completes a merge rolls its reward offer from the shop stream as it stands (the item's
+    // draw is on the meta stream): her read of that offer (predictMergeOffer) and the pick she would take, per result
+    // operator, for the items of the shop now and the items she holds (a later shop's item is read as it stands now, so
+    // no offer is shown for it). Its own context: the plan's has spent its merge read budget (MERGE_READS_PER_CTX).
+    let offerCtx = null;
+    const offersOf = (results) => {
+      const out = [];
+      for (const [, id] of results) {
+        if (out.length >= THOUGHT_RESULTS_MAX || out.some((o) => o.id === id)) continue;
+        const offer = predictMergeOffer(m, ps, id);
+        if (!offer) continue;
+        offerCtx ??= buildContext(m, ps);
+        const read = prtsMergeOfferRead(m, ps, id, offerCtx, MERGE_OFFER_NOW);
+        const ids = offer.ids.slice(0, THOUGHT_RESULTS_MAX);
+        out.push({ id, ids, pick: read && read.pick < ids.length ? read.pick : null });
+      }
+      return out;
+    };
     const reads = [];
     [ps.shop.slots, ...raw.map((r) => r.slots)].forEach((slots, row) => {
       (slots || []).forEach((slot, idx) => {
         if (!slot || slot.sold || slot.kind !== 'item' || reads.length >= THOUGHT_READS_MAX) return;
         const results = resultsOf(slot.id);
-        if (results.length) reads.push({ row, idx, id: slot.id, results, pick: row === 0 ? lines.get(idx) ?? null : null });
+        if (!results.length) return;
+        const offers = row === 0 ? offersOf(results) : [];
+        reads.push({
+          row, idx, id: slot.id, results, pick: row === 0 ? lines.get(idx) ?? null : null,
+          ...(offers.length ? { offers } : {}),
+        });
       });
     });
     const held = [];
     for (const p of [...ps.hand, ...(ps.temp || [])]) {
       if (!p || p.kind !== 'item' || held.length >= THOUGHT_READS_MAX) continue;
       const results = resultsOf(p.id);
-      if (results.length) held.push({ uid: p.uid, id: p.id, results });
+      if (!results.length) continue;
+      const offers = offersOf(results);
+      held.push({ uid: p.uid, id: p.id, results, ...(offers.length ? { offers } : {}) });
     }
     return {
       buys: plan.buys.slice(), horizon: plan.horizon, depth: plan.depth, total: Math.round(plan.total * 10) / 10,

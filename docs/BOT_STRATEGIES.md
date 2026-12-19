@@ -220,6 +220,16 @@ tier. A later merge, one whose elite runs Fish Edition module code first, or one
 chain depth 1) keeps the tier value. Every merge copy's reward is weighed against the copies still to buy
 (`mergeRewardNet`). With two merges in the shop she compares both orders (`prtsMergeOrder`), and her trace shows one
 `MERGE` line per read merge, at most 4 per prep.
+An item line whose result completes a merge is valued with that offer read too (row SP17): the item's draw is on the
+meta stream and neither buying nor equipping it draws on the shop stream, so the offer rolls from the shop stream as it
+stands; she remembers the pick as for a bought merge and traces it, and the theater shows the offer under the item's
+result (shop items and the items she holds). The spending plan values every card at the funds and free refreshes she
+will have when she buys it (row SP17): the pair ticket's chance of the third copy counts only the refreshes those funds
+still pay, so a card she walks to is worth on arrival what the plan valued it at (seed 42 round 2: a Matterhorn pair
+read at 71.2 three refreshes out was 40 on arrival). Two or more copies of one operator in a shop are separate cards:
+each further copy is valued as the next copy (owned copies plus the ones before it: a pair ticket, or the merge at the
+tier value, held below shop level 3 as above), counts toward the 3 kept cards and the 32 evaluations, and is bought
+only with the copies before it.
 What a trait pays comes from a reader of the tables the game executes (`botPrtsTraits.js`, rows 6h2, 6h3, 6j, 6j2):
 every operator's garrisons (`data/garrisons.json` eventType / effectKey / bb / bbStr, run by
 `server/sim/content/garrisons/meta.js`) are read as rewards per event (obtain, sale, prep start, prep end, refresh,

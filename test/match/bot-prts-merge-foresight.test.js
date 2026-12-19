@@ -12,11 +12,16 @@ import {
   prtsBuyLoopSteps,
   prtsMergeOfferRead,
   prtsMergeOrder,
+  prtsSpendPlan,
   prtsTakeOffers,
 } from '../../server/match/botPrtsEconomy.js';
 import { mergeReadHolds, predictMergeOffer } from '../../server/match/botPrtsForesight.js';
+import { readItemResults } from '../../server/match/botPrtsItems.js';
 import { MODZ_PREFIX } from '../../shared/modZ.js';
-import { give, makeMatch } from './harness.js';
+import { give, legalTileFor, makeMatch } from './harness.js';
+
+// data/items.json: the Simple Communicator, an operator sharing an alliance with the carrier (one draw)
+const COMMUNICATOR = 'chess_item_2_06_e_a';
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true,
@@ -251,6 +256,81 @@ test('SP16 (cheap reward rolls): equal rewards, the merge needing fewer further 
   assert.equal(a.stillNeeded, 1, 'a first copy of a 2-copy operator leaves one to buy');
   assert.equal(b.stillNeeded, 2, 'a first copy of a 3-copy operator leaves two');
   assert.equal(a.net - b.net, gd.chessPrice(three), 'worth more by the price of the copy it does not need');
+});
+
+test('SP17 (job A): an item whose result completes a merge is valued, bought and picked by the offer she read', () => {
+  let found = null;
+  for (const seed of [111, 112, 113]) {
+    const s = seat(seed, { round: 6, level: 4, funds: 0 });
+    const { h, gd, p0, candidates, pairUp } = s;
+    for (const carrier of candidates.filter((id) => (gd.chess(id)?.bonds || []).length > 0).slice(0, 24)) {
+      give(h.m, p0, carrier, 'board', legalTileFor(h.m, p0, carrier));
+      p0.recompute();
+      const first = (readItemResults(h.m, p0, COMMUNICATOR) || [])[0];
+      const id = first?.id;
+      if (id && gd.baseIdOf(id) !== gd.baseIdOf(carrier) && !gd.isGolden(id) && gd.mergeCount(id) === 3
+        && candidates.includes(id)) {
+        pairUp(id);
+        // the pair's copies came from the pool: the result is read again with them owned
+        const again = (readItemResults(h.m, p0, COMMUNICATOR) || [])[0];
+        if (again?.id === id && p0.completesChessMerge(id)) {
+          found = { ...s, id, carrier: again.carrier };
+          break;
+        }
+      }
+      for (const q of p0.allChess()) p0.sell(q.uid);
+    }
+    if (found) break;
+    s.h.m.dispose();
+  }
+  assert.ok(found, 'a carrier whose Communicator result completes a merge');
+  const { h, gd, p0, id } = found;
+  try {
+    const { chess, item } = gd.shopSlots(4);
+    p0.shop.slots = [
+      ...Array.from({ length: chess }, () => null),
+      ...Array.from({ length: item }, () => ({ kind: 'item', id: COMMUNICATOR, basePrice: gd.itemPrice(COMMUNICATOR), frozen: false, sold: false })),
+    ];
+    const itemIdx = chess;
+    p0.funds = p0.priceOf(p0.shop.slots[itemIdx]);
+    const read = prtsMergeOfferRead(h.m, p0, id, buildContext(h.m, p0), MERGE_OFFER_NOW);
+    const predicted = predictMergeOffer(h.m, p0, id);
+    assert.ok(read && predicted, 'the offer of the merge the result completes is read');
+
+    // the line is valued with that read: against the tier value (a shop stream that cannot be cloned), the difference is
+    // exactly the read pick's worth above an average pick of the tier
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    const line = plan.options.find((o) => o.idx === itemIdx);
+    assert.ok(line && line.reads === id, `the item line gives ${id}: ${JSON.stringify(plan.options)}`);
+    assert.deepEqual(plan.buys, [itemIdx]);
+    const flat = mergeRewardNet(h.m, p0, id, buildContext(h.m, p0)).flat;
+    const real = h.m.rngShop;
+    h.m.rngShop = Object.assign(() => real(), { state: () => 'opaque' });
+    let tierLine;
+    try {
+      tierLine = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] }).options.find((o) => o.idx === itemIdx);
+    } finally {
+      h.m.rngShop = real;
+    }
+    assert.ok(tierLine, 'the line with the tier value');
+    assert.ok(Math.abs((line.v - tierLine.v) - (read.score - flat)) < 1e-6,
+      `read ${line.v}, tier ${tierLine.v}, pick ${read.score} vs average ${flat}`);
+
+    // her buy loop buys the item, equips it on the carrier, the merge rolls the read offer and she takes her read pick
+    const rolled = [];
+    const realPick = p0.pickReward.bind(p0);
+    p0.pickReward = (idx) => {
+      rolled.push({ ids: (p0.offers[0]?.slots || []).map((x) => x.id), pick: p0.offers[0]?.slots[idx]?.id });
+      return realPick(idx);
+    };
+    runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0, infinite: false, foresight: true }));
+    assert.ok(p0.shop.slots[itemIdx].sold, 'the Communicator was bought');
+    assert.ok(p0.allChess().some((q) => q.id === gd.goldenIdOf(gd.baseIdOf(id))), 'the merge happened');
+    assert.deepEqual(rolled[0]?.ids, predicted.ids, 'the merge rolled the read offer');
+    assert.equal(rolled[0]?.pick, read.pickId, 'she took the pick she valued the line by');
+  } finally {
+    h.m.dispose();
+  }
 });
 
 test('SP16: her offer pick and the plan stay bounded per context', () => {

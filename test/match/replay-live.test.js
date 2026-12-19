@@ -275,6 +275,18 @@ test('foresight item reads and merge offer peeks: the operator an item gives and
         const got = a.got?.[0]?.id;
         const base = (id) => (data.chess[id]?.isGolden ? data.chess[id].baseId : id);
         assert.equal(base(got), want, `R${a.r} ${a.s}: ${a.item} on ${a.id} gives the operator read before`);
+        // row SP17: a result that completes a merge rolls the offer the tape showed for it (when this run has one)
+        const o = h.offers?.find((x) => x.id === want);
+        if (o) {
+          const rolled = (tape.view(i, seat).priv.shop.rewardOffer?.slots || []).map((x) => x.id);
+          assert.deepEqual(rolled, o.ids, `R${a.r} ${a.s}: ${a.item} on ${a.id} merges with the offer shown`);
+        }
+      }
+    }
+    for (const r of [...(before?.reads || []), ...(before?.held || [])]) {
+      for (const o of r.offers || []) {
+        assert.ok(typeof o.id === 'string' && Array.isArray(o.ids) && o.ids.length <= 6);
+        assert.ok(o.pick === null || (Number.isInteger(o.pick) && o.pick < o.ids.length));
       }
     }
     if (a.a === 'buy') {
