@@ -18,6 +18,8 @@
 // with every skill the operator has in that slot, her module kept), measured with that pick in the slot; their rows are
 // keyed by botPrtsUnitProfile.js prtsDiyKey (`diy:<slot>:<charId>:<skillIndex>:<uniEquipId or ->`) and the pick list is
 // part of the input hash. An --ids subset leaves them out.
+// The boss probes (one per leader the data's hardest co-op mode can draw: botPrtsUnitProfile.js bossReadings) run in
+// pass 2 for the last band's items only, both forms and the custom picks; the other bands' rows carry null there.
 // Items are (operator, form, band) in a fixed order (sorted ids, normal before elite, bands ascending); shard i/n takes
 // the items whose index ≡ i (mod n). One process measures one shard, item after item (one worker). Over a cap the run
 // stops, deletes its partial output and exits 2; the merge refuses a missing, duplicate or foreign shard (exit 2).
@@ -37,7 +39,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Data files the measurement reads (operators, their kits' data, enemies, stages, waves, factions, modes). */
 export const HASH_FILES = Object.freeze([
-  'data/backups.json', 'data/chess.json', 'data/config.json', 'data/enemies.json', 'data/factions.json',
+  'data/backups.json', 'data/bosses.json', 'data/chess.json', 'data/config.json', 'data/enemies.json', 'data/factions.json',
   'data/stages.json', 'data/tokens.json', 'data/tuning.json', 'data/waves.json',
 ]);
 /** Default caps (bot tuning): one run's wall-clock seconds and one output file's bytes. */
@@ -96,6 +98,18 @@ export function unitTableHash(root, version, picks = diyPickItems(diyDataOf(root
 
 const num0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const round2 = (x) => (Number.isFinite(x) ? Math.round(x * 100) / 100 : null);
+// shares of a multi-million pool are small: 4 decimals
+const round4 = (x) => (Number.isFinite(x) ? Math.round(x * 10000) / 10000 : null);
+const roundAll = (o, f = round2) => Object.fromEntries(Object.entries(o || {}).sort().map(([k, v]) => [k, f(v)]));
+
+/** The per-leader cells of a profile's boss readings (COLS `bosses`), keyed by boss id, in id order. */
+function bossCells(boss) {
+  return Object.fromEntries(Object.entries(boss.bosses || {}).sort().map(([id, b]) => [id, {
+    d: round2(b.dps), di: round2(b.dpsInSkill), do: round2(b.dpsOutSkill), s: round4(b.share), p: round2(b.partDps),
+    e: round2(b.escortDps), k: b.escortKills, c: b.casts, st: roundAll(b.statuses), x: roundAll(b.refused, (v) => v),
+    el: roundAll(b.element), r: round4(b.rank),
+  }]));
+}
 
 function args(argv) {
   const o = { bands: null, forms: ['normal', 'elite'], ids: null, shard: [0, 1], out: null, merge: null, summary: null, maxSeconds: MAX_SECONDS, maxBytes: MAX_BYTES, pass: 2, context: null };
@@ -156,10 +170,12 @@ export const COLS = Object.freeze([
   'traits', 'dependsOn', 'targetPriority', 'summons', 'allyBuff', 'attackKind', 'basePosition',
   'soloHeld', 'soloStep', 'soloHp', 'soloRungs',
   'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked', 'holdHealedByOthers', 'holdHealedSelf',
-  'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps',
+  'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps', 'positionDummyDps',
   'dps', 'dpsInSkill', 'dpsOutSkill', 'airDps', 'summonDps', 'split',
   'dummyDps', 'skillDmgPerCast', 'topDps', 'laneKills', 'laneLeaks', 'crowd', 'summonsMade',
   'stTarget', 'stDps', 'stDpsInSkill', 'stDpsOutSkill', 'stKills', 'stTtk', 'groundEvades',
+  'stVsPlain', 'stVsHighDef', 'stVsHighRes',
+  'bossRank', 'bossMinRank', 'hiddenRank', 'hiddenMinRank', 'bosses',
   'vsPlain', 'vsHighDef', 'vsHighRes', 'hpScaled', 'hpRealPerSec',
   'vsDef', 'vsRes', 'flatPerSec',
   'hps', 'summonHps', 'healTargets', 'blockerGain',
@@ -191,8 +207,10 @@ function rowOf(p, band, elite, P) {
     p.supported ? round2(p.supported.blocked) : null, p.supported ? Math.round(p.supported.absorbed) : null,
     p.holdRef ? round2(p.holdRef.blocked) : null,
     p.supported ? Math.round(p.supported.healedByOthers) : null, p.supported ? Math.round(p.supported.healedSelf) : null,
+    // the position: real-HP lane runs in each position (version 9); the dummies' plain-target damage [front, behind]
     p.position?.best ?? null, p.position?.shelter ? 1 : 0, round2(p.position?.ratio ?? null),
     round2(p.position?.front?.dps ?? null), round2(p.position?.behind?.dps ?? null),
+    p.position ? [round2(p.position.front?.dummyDps ?? null), round2(p.position.behind?.dummyDps ?? null)] : null,
     round2(p.dps), round2(p.dpsInSkill), round2(p.dpsOutSkill), round2(p.airDps), round2(p.summonDps),
     // the damage split per second of the lane reading (real HP), the dummy probe's without one
     a ? Object.fromEntries(Object.entries(a.dmg).map(([k, v]) => [k, round2(v / win)])) : null,
@@ -206,6 +224,15 @@ function rowOf(p, band, elite, P) {
     p.stTarget ? [p.stTarget.key, Math.round(p.stTarget.hp)] : null,
     round2(p.stDps), round2(p.stDpsInSkill), round2(p.stDpsOutSkill), p.stKills, round2(p.stTtk),
     round2(p.seen.groundEvades),
+    // the single target's damage per second against the band's plain / high-DEF / high-RES targets
+    round2(p.stVs?.plain?.total ?? null), round2(p.stVs?.highDef?.total ?? null), round2(p.stVs?.highRes?.total ?? null),
+    // the leaders (the last band only, else null): the ranks (botPrtsUnitProfile.js bossReadings) and per leader
+    // { d: dmg/s on it, di / do: in / out of skill, s: share of its pool removed, p: on its parts, e: on the escorts
+    // (dmg/s), k: escorts knocked out, c: casts, st: { status: uptime share }, x: { status: refused }, el: { element:
+    // build-up per s }, r: rank }
+    p.boss ? round4(p.boss.rank) : null, p.boss ? round4(p.boss.min) : null,
+    p.boss ? round4(p.boss.hiddenRank) : null, p.boss ? round4(p.boss.hiddenMin) : null,
+    p.boss ? bossCells(p.boss) : null,
     round2(p.vs.plain.total), round2(p.vs.highDef.total), round2(p.vs.highRes.total),
     // the HP check: the damage types whose amount per hit moved with the target's HP; the lane's damage per second
     p.hpCheck?.scaledTypes ?? [], round2(p.hpCheck?.realPerSec ?? null),

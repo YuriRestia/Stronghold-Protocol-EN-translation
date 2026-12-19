@@ -62,6 +62,9 @@ test('PRTS unit profile: a sturdy melee blocker out-holds a frail ranged unit; d
   assert.ok(ps.deal.dmg.phys > 0 && ps.deal.dmg.arts === 0);
   assert.ok(prtsDamageVs(ps, 1000, 0).total < prtsDamageVs(ps, 0, 0).total);
   assert.equal(prtsDamageVs(ps, 0, 60).total, prtsDamageVs(ps, 0, 0).total);
+  // the boss probe runs for the last band only (round 9 is not in it, phase 2 here)
+  assert.equal(ps.boss, null, 'no boss readings before the last band');
+  assert.equal(prtsUnitJobs(m, ps).dealsBoss, 0);
   h.m.dispose();
 });
 
@@ -140,6 +143,70 @@ test('PRTS unit profile: the damage numbers come from a real-HP lane, and a sing
   assert.ok(p.stDps > 0, 'it damaged the single target');
   const j = prtsUnitJobs(m, p);
   assert.ok(j.dealsSingle >= 0 && j.dealsSingle <= 1 && j.dealsSingleRank >= j.dealsSingle);
+  // the single target read like the lane: its hits on the DEF / RES grids against the band's three standard targets; a
+  // physical dealer loses to DEF, not to RES, and the job reads the plain target, not the one enemy's armour
+  const v = p.stVs;
+  assert.ok(v && v.plain.total > 0, 'the single target has a plain-target reading');
+  assert.ok(v.highDef.total < v.plain.total, 'high DEF lowers a physical dealer\'s single-target reading');
+  assert.equal(v.highRes.total, v.plain.total, 'high RES leaves it as it is');
+  assert.ok(Math.abs(j.dealsSingleRank - (v.plain.total * 30) / p.stTarget.hp) < 1e-9, 'dealsSingle reads the plain target');
+  h.m.dispose();
+});
+
+test('PRTS unit profile: the position comes from the real-HP lane runs, and the operator is hit (a when-hit skill casts)', () => {
+  const { h, m } = seat();
+  // by data: the lowest-tier operator (then id) whose skill charges when it takes damage (data skill spType)
+  const rec = first(pool().filter((c) => c.skill?.spType === 'INCREASE_WHEN_TAKEN_DAMAGE' && c.stats.blockCnt > 0), (c) => c.tier);
+  assert.ok(rec, 'the data has a blocker with a hurt-charged skill');
+  const p = prtsUnitProfile(m, rec.chessId, { round: 13, phase: 1 });
+  // both positions run at real HP; the chosen one is the profile's lane, its dummy twin the deal
+  assert.ok(p.laneFront && p.laneBehind && p.laneFront.realHp && p.laneBehind.realHp, 'a lane run in each position');
+  assert.equal(p.position.from, 'lane');
+  const plain = (d) => prtsDamageVs(d, p.targets.plain.def, p.targets.plain.res).total;
+  assert.equal(p.position.front.dps, plain(p.laneFront));
+  assert.equal(p.position.behind.dps, plain(p.laneBehind));
+  assert.equal(p.position.front.dummyDps, plain(p.front), 'the dummies\' number stays beside it');
+  const best = plain(p.laneFront) > plain(p.laneBehind) ? 'front' : 'behind';
+  assert.equal(p.position.best, best);
+  assert.equal(p.lane, best === 'front' ? p.laneFront : p.laneBehind);
+  assert.equal(p.deal.place, p.lane.place, 'the dummy reading is of the same position');
+  // hittable, never falling: blocking it takes hits, its hurt-charged skill fires (0 casts while it was invulnerable)
+  assert.ok(p.laneFront.taken > 0, 'it took damage blocking');
+  assert.ok(p.laneFront.skill.casts > 0, `its hurt-charged skill cast (${p.laneFront.skill.state})`);
+  h.m.dispose();
+});
+
+test('PRTS unit profile: the boss probe fights each of the data\'s leaders with its escorts at one seat\'s pool, last band only', () => {
+  const { h, m } = seat();
+  const sniper = first(pool().filter((c) => c.tier === 1 && c.profession === 'SNIPER'), (c) => c.stats.maxHp);
+  // the data's hardest co-op mode: type MULTI, the last in sortId order
+  const modes = Object.entries(DATA.config.modes).filter(([, md]) => md.type === 'MULTI' && md.inScope !== false && Number.isInteger(md.bossRound));
+  const [modeId, mode] = modes.sort((a, b) => a[1].sortId - b[1].sortId || (a[0] < b[0] ? -1 : 1)).pop();
+  const fields = [];
+  const real = m.newBattle.bind(m);
+  m.newBattle = (opts, o) => {
+    if (opts.bossId) fields.push(opts);
+    return real(opts, o);
+  };
+  const p = prtsUnitProfile(m, sniper.chessId, { round: 13 });
+  const bosses = Object.values(DATA.bosses);
+  assert.equal(fields.length, bosses.length, 'one fight per leader');
+  for (const b of bosses) {
+    const f = fields.find((x) => x.bossId === b.bossId);
+    const tpl = b.templates[modeId];
+    assert.ok(f && f.modeId === modeId && f.round === tpl.round && f.waveId === tpl.template, `${b.bossId} on its own template`);
+    assert.equal(f.kind, b.hidden ? 'hidden' : 'boss');
+    // the pool: the table value of one seat, never multiplied
+    assert.equal(f.sharedBoss.maxHp, b.bloodPoint[mode.difficulty], `${b.bossId} pool`);
+    const lead = f.spawns.find((s) => s.tag === 'boss');
+    assert.equal(lead.enemyKey, b.enemyKey);
+    assert.equal(lead.mods.hpMul, undefined, 'the leader takes no HP multiplier (its HP is the pool)');
+    for (const e of b.escortsByTemplate[tpl.template] || []) assert.ok(f.spawns.some((s) => s.enemyKey === e.key), `${b.bossId} escort ${e.key}`);
+    assert.ok(Number.isFinite(p.boss.bosses[b.bossId].dps));
+  }
+  assert.ok(Object.values(p.boss.bosses).some((x) => x.dps > 0 && x.share > 0), 'it damaged a leader');
+  const j = prtsUnitJobs(m, p);
+  assert.ok(j.bossRank > 0 && j.dealsBoss === Math.min(1, j.bossRank) && j.hiddenRank >= 0);
   h.m.dispose();
 });
 

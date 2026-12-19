@@ -157,9 +157,23 @@ profile version 8 a row's damage comes from real-HP probes: the lane reading (th
 arriving at its spawn times; `dps`, kills, leaks, crowd in range; `deals` = its share of the lane's HP flow) with an
 uncapped twin at the top hold step's HP (`dealsTopRank`), and a single-target reading against the lane's highest-HP
 enemy, refielded at each knock-out (`stDps`, `dealsSingle` against removing its HP once in 30 s, `dealsSingleRank`
-uncapped). The immortal ×1000 dummies only give the position, the DEF / RES shape and the conditions; a damage type whose
+uncapped). The immortal ×1000 dummies only give the DEF / RES shape and the conditions; a damage type whose
 amount per hit moves with the target's HP is flagged HP-scaled (`hpScaled`), and `groundEvades` is the window share the
-operator is airborne (only flying enemies select it). The needs read `deals` only for now. An item of this shop whose result she reads is a line of the same plan, buy it and
+operator is airborne (only flying enemies select it). Since version 9 the position (behind the wall or blocking in front
+of it, `shelter`, `behindOverFront`) comes from real-HP lane runs in both positions (`positionDummyDps` keeps the
+dummies' numbers); the operator is hittable but never falls in the damage and boss probes (a lethal hit stops at 1 HP,
+its HP is set back to full after every tick), so hurt-charged and when-hit skills and damage moved onto its summons run;
+the behind tile covers the lane tile the wall's blocked enemies stand on; the single target is also read against the
+band's plain / high-DEF / high-RES targets (`stVsPlain`, `stVsHighDef`, `stVsHighRes`), and `dealsSingle` uses the
+plain one. The last band also carries a boss reading: each leader of `data/bosses.json` fought on its own template of
+the data's hardest co-op mode (escorts and parts as `buildBossWave` builds them, one seat's pool, 75 game seconds),
+per leader in the `bosses` column (damage per second on it, in and out of skill, the share of its pool removed, damage
+on parts and escorts apart, statuses and their uptime on it, refused statuses, element build-up, casts), with ranks
+over the ordinary and the hidden-core leaders (`bossRank` / `bossMinRank`, `hiddenRank` / `hiddenMinRank`: damage per
+second × the fight's countdown / the pool, draw-weighted mean and minimum; jobs `dealsBoss`, `dealsHidden`, 1 = alone
+it removes its seat's share before the countdown ends). The needs read `deals` only for now; a hyper carry or custom
+pick choice for the boss rounds could rank candidates by `hiddenRank` / `bossRank` (the mean for the leader a match
+draws, the minimum for the worst match-up) and sum `dealsBoss` over a board against 1 per seat. An item of this shop whose result she reads is a line of the same plan, buy it and
 equip it on that carrier, valued as buying the operator it gives at the item's price (`botPrtsItems.js`
 `readItemResults`, by the item's buff key: the Simple Communicator's single draw, Mimicry on a pair; the plan's carrier
 gets it). The funds the plan spends (`held`: its buys here and later, the paid refreshes to them) are kept from every
