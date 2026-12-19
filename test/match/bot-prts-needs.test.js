@@ -180,15 +180,18 @@ test('PRTS custom picks: her own pick resolves from the table, an unknown one fr
   const src = TABLE.rows.find((r) => r[ix.band] === 1 && r[ix.elite] === 0);
   const row = src.slice();
   row[ix.id] = key;
-  const data = { ...DATA_CUR, 'prts-unit-profiles': { ...DATA_CUR['prts-unit-profiles'], rows: [...TABLE.rows, row] } };
+  // a pick the table lacks (a human's seat under AI control can hold any operator of the custom pool): another pick of
+  // the same slot, with its own rows taken out of this test's table (the shipped table holds all of her picks)
+  const other = PRTS_DIY_BY_SEAT.map((s) => s[slot]).find((p) => p && p.charId !== pick.charId);
+  assert.ok(other, 'another pick of the same slot');
+  const otherKey = prtsDiyKey(null, slot, other);
+  const rows = TABLE.rows.filter((r) => r[ix.id] !== key && r[ix.id] !== otherKey);
+  const data = { ...DATA_CUR, 'prts-unit-profiles': { ...DATA_CUR['prts-unit-profiles'], rows: [...rows, row] } };
   const h = prepMatch({ data });
   const probes = prtsUnitProfileProbes();
   const own = prtsUnitLookup(h.m, slot, { round: 5, diy: pick });
   assert.equal(own.source, 'table');
   assert.deepEqual(own.jobs, src[ix.jobs]);
-  // a pick the table lacks (another operator of the custom pool: a human's seat under AI control)
-  const other = PRTS_DIY_BY_SEAT.map((s) => s[slot]).find((p) => p && p.charId !== pick.charId);
-  assert.ok(other, 'another pick of the same slot');
   const unknown = prtsUnitLookup(h.m, slot, { round: 5, diy: other });
   assert.equal(unknown.source, 'data');
   assert.equal(unknown.jobs, null, 'unmeasured, not zero');
