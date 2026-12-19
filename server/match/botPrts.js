@@ -452,7 +452,7 @@ export const PRTS_ECONOMY = defineTactic({
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       const h = opts.fillOnly ? 'buyLoopSteps:fill' : 'buyLoopSteps:main';
       const steps = opts.fillOnly
-        ? prtsFillBuySteps(m, ps, { reserve: fundsReserveOf(m, ps) })
+        ? prtsFillBuySteps(m, ps, { reserve: fundsReserveOf(m, ps), foresight: ctx.params?.foresight !== false })
         : prtsMainPassSteps(ctx, opts);
       return yield* ownSteps(h, ctx, opts.fillOnly ? 'fill' : 'main', steps);
     },
@@ -487,7 +487,7 @@ export const PRTS_ECONOMY = defineTactic({
           prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: HIDDEN_CORE_SPEND_REFRESHES, checkRefresh: null });
           return;
         }
-        prtsSpendDown(m, ps);
+        prtsSpendDown(m, ps, { foresight: ctx.params?.foresight !== false });
       });
     },
     maybeFreeze(ctx) {

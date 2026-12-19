@@ -66,11 +66,32 @@ function hasProjectionCarrier(gd, ps, rec, minTier) {
 }
 
 /**
+ * The shared pool as it would be after the seat takes `taken` copies (base id -> count) from it: a read-only overlay
+ * whose roll / tierShares (server/match/pool.js) see the lowered counts. A purchase takes its copy from the pool
+ * (player/acquire.js acquireChess -> pool.take), so the shops after it are drawn from those counts. The live pool is
+ * never written.
+ */
+function poolAfterTaking(pool, taken) {
+  if (!taken || !taken.size) return pool;
+  const view = Object.create(pool);
+  const entries = new Map(pool.entries);
+  for (const [base, n] of taken) {
+    const e = entries.get(base);
+    if (e && n > 0) entries.set(base, { ...e, left: e.left - n });
+  }
+  view.entries = entries;
+  return view;
+}
+
+/**
  * Deterministically peek the next `maxDepth` full shop refreshes using `m.rngShop.clone()`
  * (at current shop level or an override `level` such as Shop-L6 upgrade evaluation).
+ * `taken` (base id -> copies) peeks the shops as they come after the seat bought those copies first (poolAfterTaking).
+ * A test match's queued next shop (g.test shop, `ps._testShopNext`, player/economy.js _consumeTestShop) is the next
+ * refresh's shop and draws no rng, so it is step 1 here too.
  * Never mutates `m.rngShop`, `m.pool`, `m.itemPool`, or `ps.shop`.
  */
-export function peekFutureShops(m, ps, maxDepth = 4, { level = null } = {}) {
+export function peekFutureShops(m, ps, maxDepth = 4, { level = null, taken = null } = {}) {
   if (!m?.rngShop || typeof m.rngShop.clone !== 'function' || !m?.pool || !ps) return [];
   const depth = Math.max(0, Math.trunc(maxDepth));
   if (depth === 0) return [];
@@ -80,6 +101,8 @@ export function peekFutureShops(m, ps, maxDepth = 4, { level = null } = {}) {
   const { chess: nChess, item: nItem } = gd.shopSlots(lvl);
   const extra = diyRollEntriesAtLevel(ps, lvl);
   const rng = m.rngShop.clone();
+  const pool = poolAfterTaking(m.pool, taken);
+  const queued = m.test === true && level == null && Array.isArray(ps._testShopNext) ? ps._testShopNext : null;
 
   let bias = null;
   if (ruleOption(m?.rules, 'shopBias') === 'bondBias') {
@@ -94,13 +117,19 @@ export function peekFutureShops(m, ps, maxDepth = 4, { level = null } = {}) {
   const results = [];
 
   for (let step = 1; step <= depth; step++) {
+    if (step === 1 && queued) {
+      const price = (s) => (s.kind === 'chess' ? gd.chessPrice(s.id) : gd.itemPrice(s.id));
+      const slots = queued.map((s) => ({ kind: s.kind, id: s.id, basePrice: price(s), frozen: false, sold: false }));
+      results.push({ step, slots });
+      continue;
+    }
     const slots = [];
     for (let i = 0; i < nChess; i++) {
-      const id = m.pool.roll(rng, { maxTier: lvl, extra });
+      const id = pool.roll(rng, { maxTier: lvl, extra });
       slots.push(id ? { kind: 'chess', id, basePrice: gd.chessPrice(id), frozen: false, sold: false } : null);
     }
     for (let i = 0; i < nItem; i++) {
-      let id = m.pool.rollItem(rng, lvl, m.itemPool, bias);
+      let id = pool.rollItem(rng, lvl, m.itemPool, bias);
       const rec = id ? gd.item(id) : null;
       if (rec && vicActive && rec.giveBondId === 'victoriaShip'
         && !rec.isGolden && rec.goldenId && m.itemPool?.canGain?.(rec.goldenId)) {
@@ -123,7 +152,12 @@ export function refreshCostForSteps(gd, ps, steps) {
   return paid * (gd.refreshPrice ?? 2);
 }
 
-function scoreForesightSlot(m, ps, gd, slot, {
+/**
+ * The snipe list's score of one shop card (85 and up), or null: a finished merge, a tier 6 (or hyper tier 5) focus /
+ * active core / custom unit, a hyper seat's engine units, a bond-giving item, Doctor's Projection, a golden item merge.
+ * foresightSnipeSteps acts on it alone; the prep's spending plan (botPrtsEconomy.js prtsSpendPlan) takes it as one input.
+ */
+export function scoreForesightSlot(m, ps, gd, slot, {
   role = 'anchor',
   focus = null,
   ownedCounts = null,

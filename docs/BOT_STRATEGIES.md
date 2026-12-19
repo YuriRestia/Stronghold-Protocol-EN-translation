@@ -134,7 +134,10 @@ ID, or `external`, prevents startup. Programmatic matches pass `opts.hostBotStra
 legacy code runs under it. Every decision point (the registry hooks, the prep preamble, the prep actions of
 `server/match/botPrep.js` `createPrepSteps`, the temp row and the free hand slot at the prep end) has exactly one PRTS
 owner, and no PRTS tactic hands a point on to legacy. The profile sets no legacy tunable; its main buy pass has its own
-cap of 24 paid refreshes. A point no owner took would reach a no-op that only counts the miss
+cap of 24 paid refreshes. With foresight on (the default) she plans each buy over the current shop and the next shops
+(`botPrtsEconomy.js` `prtsSpendPlan`: at most 4 shops ahead, 3 cards a shop, 8 peeks a plan, no simulation) and takes
+a refresh, free or paid, only when it leads to a card worth its cost; a free refresh she cannot use is kept for the
+next prep, and funds left at the end buy the alliance coin, kept for the next prep. A point no owner took would reach a no-op that only counts the miss
 (`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
 `bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
 the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code

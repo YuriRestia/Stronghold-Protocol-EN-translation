@@ -348,6 +348,9 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
       if (!p || p.kind !== 'item' || tried.has(p.uid) || !canUseItemPiece(m, ps, p.id)) return false;
       if (keepList?.includes(p.id)) return false;
       const rec = gd.item(p.id);
+      // row 6d: alliance coins bought with the spend-down's last funds are kept for the next prep (botPrtsEconomy.js
+      // bankLeftoverWithCoin); cracking them now would give back a fund the prep end takes away
+      if (st.bankedCoinRound === m.round && String(p.id).startsWith('chess_item_1_03_e_')) return false;
       return isPriorityStackOrCoinItem(rec) || itemEffectKey(rec) === 'use_equip_reward_char_chess';
     });
     if (!item) break;

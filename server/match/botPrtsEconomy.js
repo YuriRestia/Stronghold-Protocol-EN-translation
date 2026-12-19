@@ -61,7 +61,14 @@ import {
   shouldRunNaturalInfinite,
   topUncappedActiveBond,
 } from './botPrtsEngine.js';
-import { foresightHasCycleHit, foresightSmartLevelSix, foresightSnipeSteps } from './botPrtsForesight.js';
+import {
+  foresightHasCycleHit,
+  foresightSmartLevelSix,
+  foresightSnipeSteps,
+  peekFutureShops,
+  refreshCostForSteps,
+  scoreForesightSlot,
+} from './botPrtsForesight.js';
 import {
   pagerKeepUids,
   pagerOfferPick,
@@ -189,6 +196,10 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
     recurringEngine: 0,
     isRefreshEngine: false,
     isGainCountEngine: false,
+    gainCountLive: false,
+    stackPerRound: 0,
+    // the alliances a recurring trait of this unit adds stacks to (a gain counter only while its alliance is on)
+    stackBonds: new Set(),
     isPosMultiplier: false,
   };
   if (!rec) return out;
@@ -235,6 +246,16 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
         if (hits) out.recurringEngine += 2;
       }
     } else if (g.eventType === 'SERVER_PREP_START' || g.eventType === 'SERVER_PREP_FIN') {
+      // a stack source: every prep, +count stacks to each of its own active alliances (SERVER_ADD_BOND_CHESS_ALL,
+      // Tippi garrison_80_a "使自身已激活的盟约层数+2") or to its own and the operator's in front (SERVER_ADD_BOND_POSITION,
+      // Archetto garrison_150_a "使自身及身前一格干员的已激活盟约分别各层数+3")
+      if (g.effectKey === 'SERVER_ADD_BOND_CHESS_ALL' || g.effectKey === 'SERVER_ADD_BOND_POSITION') {
+        out.stackPerRound += Number(bb.count) || 0;
+        for (const b of rec.bonds || []) out.stackBonds.add(b);
+      } else if (g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST' || (g.effectKey === 'SERVER_ADD_BOND_METHOD'
+        && (bs.add_method !== 'round_gain_char' || bondList(bs.bond).some((b) => activeBonds.has(b))))) {
+        for (const b of bondList(bs.bond)) out.stackBonds.add(b);
+      }
       if (isMultiplierGarrisonKey(g.effectKey)) {
         out.isPosMultiplier = true;
         out.recurringEngine += 3;
@@ -247,6 +268,8 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
       } else if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && bs.add_method === 'round_gain_char') {
         out.isGainCountEngine = true;
         const hits = bondList(bs.bond).some((b) => activeBonds.has(b));
+        // the trait stacks only an active alliance (Grain Buds, garrison_31_a: "已激活的【炎】层数+1"): row 6j
+        if (hits) out.gainCountLive = true;
         out.recurringEngine += hits ? 3 : 1;
         out.estLayersPerRound += (Number(bb.multi) || 1) * (hits ? 6 : 2);
       } else if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && (bs.add_method === 'shoplv' || bs.add_method === 'same_row')) {
@@ -287,6 +310,7 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
       if (addsLayer && targetBonds.length) {
         const hitsFocus = targetBonds.some((b) => b === focus || b === second);
         const hitsActive = targetBonds.some((b) => activeBonds.has(b));
+        for (const b of targetBonds) out.stackBonds.add(b);
         if (hitsFocus || hitsActive) {
           out.recurringEngine += hitsFocus ? 3 : 2;
           const cap = Number(bb.max_add_count_per_battle) || (Number(bb.bond_add_count) || 4) * 3;
@@ -1073,7 +1097,106 @@ function isWantedMultiplierRec(gd, ps, rec, inFocus) {
   return true;
 }
 
-function prtsBuyScore(m, ps, id, ctx) {
+// Bot tuning, not game values (playbook rows 6j, 6p, 6q): buy-score points per alliance stack a stack source adds over
+// the preps left, when the alliance has no other stack source on the seat and when it already has one, and their cap.
+const STACK_SOLE_W = 1;
+const STACK_SHARED_W = 0.35;
+const STACK_SOURCE_CAP = 40;
+// Bot tuning: the share of a threshold bonus kept when the alliance it turns on scales with stacks and has none and no
+// source to get them (row 6j: "active at 0 stacks it is worth little").
+const IDLE_ACTIVATION_SHARE = 0.5;
+// Bot tuning: buy-score value of a merge whose elite does nothing special for this board (row 6q): the reward offer of
+// tier min(level + 1, 6) (gamedata.js rewardOffer) times REWARD_W plus the elite's tier power times ELITE_W.
+const MERGE_REWARD_W = 1.5;
+const MERGE_ELITE_W = 1.2;
+
+/** The engine weight of analyzeChessGarrisons, none for a gain counter whose alliance is off (row 6j). */
+function liveRecurringOf(econ) {
+  return econ.isGainCountEngine && !econ.gainCountLive && !(econ.stackPerRound > 0) ? 0 : econ.recurringEngine;
+}
+
+/**
+ * True when an alliance's effect grows with its stacks: a per-stack parameter or a stack milestone in its record
+ * (data/bonds.json effectDescParams[].perStack, layerMilestones; Agile: attack_speed_per_stack, 40-stack milestone).
+ */
+function layerScalingBond(gd, bondId) {
+  const bond = gd.bond(bondId);
+  if (!bond) return false;
+  return (bond.effectDescParams || []).some((p) => p && p.perStack) || (bond.layerMilestones || []).length > 0;
+}
+
+/** Alliance id -> owned bases whose recurring traits add stacks to it (analyzeChessGarrisons stackBonds). */
+function ownedStackSources(m, ps, ctx) {
+  if (ctx._stackSources) return ctx._stackSources;
+  const gd = ctx.gd;
+  const out = new Map();
+  const seen = new Set();
+  for (const piece of ps.allChess()) {
+    const base = gd.baseIdOf(piece.id);
+    if (seen.has(base)) continue;
+    seen.add(base);
+    const rec = gd.chess(piece.id);
+    if (!rec) continue;
+    const e = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+    for (const b of e.stackBonds) {
+      if (!out.has(b)) out.set(b, new Set());
+      out.get(b).add(base);
+    }
+  }
+  ctx._stackSources = out;
+  return out;
+}
+
+/** True when the alliance is active, or this unit (a base the seat does not own yet) turns it on. */
+function bondLiveWith(gd, ps, ctx, bondId, base) {
+  if (ps.bonds?.[bondId]?.active) return true;
+  if (ctx.owned.bases.has(base)) return false;
+  const bond = gd.bond(bondId);
+  const th = Array.isArray(bond?.thresholds) && bond.thresholds.length ? bond.thresholds : [2];
+  return (ctx.owned.counts.get(bondId) || 0) + 1 >= th[0];
+}
+
+/**
+ * Row 6p: what a stack source is worth on this board. Each prep it adds `stackPerRound` stacks to its own active
+ * alliances (analyzeChessGarrisons); over the preps left before the boss round that is perRound x preps stacks per
+ * alliance, worth STACK_SOLE_W a stack when no other owned operator stacks that alliance, STACK_SHARED_W otherwise.
+ * Only alliances whose effect grows with stacks (layerScalingBond) and that are active, or that this unit turns on,
+ * count; an alliance it cannot stack on this board gives nothing (row 6j). The alliances of the operator in front of
+ * Archetto are not known before placement and are not counted.
+ */
+function stackSourceValue(m, ps, rec, ctx, econ) {
+  const per = econ.stackPerRound || 0;
+  if (!(per > 0) || m.round >= ctx.gd.bossRound) return 0;
+  const gd = ctx.gd;
+  const base = gd.baseIdOf(rec.chessId ?? rec.id);
+  const preps = Math.max(0, gd.bossRound - m.round);
+  const sources = ownedStackSources(m, ps, ctx);
+  let v = 0;
+  for (const b of rec.bonds || []) {
+    if (isBondBlocked(m, gd, b) || !layerScalingBond(gd, b) || !bondLiveWith(gd, ps, ctx, b, base)) continue;
+    const others = [...(sources.get(b) || [])].filter((x) => x !== base).length;
+    v += per * preps * (others === 0 ? STACK_SOLE_W : STACK_SHARED_W);
+  }
+  return Math.min(STACK_SOURCE_CAP, v);
+}
+
+/**
+ * Row 6q: the buy-score value of completing a merge. An elite that matters on this board (a focus member, a custom
+ * operator, a live engine or stack source, a tier at least the shop level, a fielded tier 3+) keeps the full value
+ * (MERGE_DONE_KEEP); any other is worth its reward offer plus its own tier (MERGE_REWARD_W, MERGE_ELITE_W), at most
+ * MERGE_DONE_LOOSE.
+ */
+function mergeValueOf(m, ps, rec, ctx, econ, { inFocus, isDiy, onBoardBase }) {
+  const tier = Math.max(1, Math.min(6, rec.tier || 1));
+  const level = ps.shop?.level ?? 1;
+  const liveEngine = econ.gainCountLive || econ.stackPerRound > 0 || liveRecurringOf(econ) >= 2 || econ.estGoldPerRound > 0;
+  const matters = inFocus || isDiy || liveEngine || tier >= level || (onBoardBase && tier >= 3);
+  if (matters) return MERGE_DONE_KEEP;
+  const rewardTier = Math.min(level + 1, 6);
+  return Math.min(MERGE_DONE_LOOSE, TIER_POWER[rewardTier] * MERGE_REWARD_W + TIER_POWER[tier] * MERGE_ELITE_W);
+}
+
+export function prtsBuyScore(m, ps, id, ctx) {
   const gd = ctx.gd;
   const rec = gd.chess(id);
   if (!rec) return 0;
@@ -1111,12 +1234,15 @@ function prtsBuyScore(m, ps, id, ctx) {
     const visiBlocked = isBondBlocked(m, gd, 'visiShip');
     const investBlocked = isBondBlocked(m, gd, 'investShip');
 
-    s += econ.recurringEngine * 5 + econ.gainLayersActive * 1.4;
+    // row 6j: a gain counter whose alliance is off works for nothing on this board, so its engine weight is not counted
+    s += liveRecurringOf(econ) * 5 + econ.gainLayersActive * 1.4;
     if (m.round <= 12) {
       s += Math.min(18, econ.estLayersPerRound * 0.45) + Math.min(10, econ.estGoldPerRound * 3.5);
     }
     if (econ.gainMorph > 0) s += 38;
-    if (econ.isGainCountEngine) s += 26;
+    // a gain counter is worth its bonus only while the alliance it stacks is on (row 6j: Grain Buds without Yan)
+    if (econ.gainCountLive) s += 26;
+    s += stackSourceValue(m, ps, rec, ctx, econ);
     if (econ.isRefreshEngine) s += 22;
     if (inFocus && isWantedMultiplierRec(gd, ps, rec, inFocus)) s += 12;
     if (hyperFarm && m.round >= 7) {
@@ -1159,11 +1285,8 @@ function prtsBuyScore(m, ps, id, ctx) {
 
   const hasElite = ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id));
   if (!rec.isGolden && ownedCopies > 0) {
-    const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
     const onBoardBase = [...ps.board.values()].some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === base);
-    const benchPairRoom = ctx.pairs < 5 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3;
-    const keepMerge = inFocus || isDiy || econ.recurringEngine > 0 || (rec.tier || 1) >= minPairTier || onBoardBase || benchPairRoom;
-    const mergeValue = keepMerge ? MERGE_DONE_KEEP : MERGE_DONE_LOOSE;
+    const mergeValue = mergeValueOf(m, ps, rec, ctx, econ, { inFocus, isDiy, onBoardBase });
     if (ownedCopies + 1 >= need) s += mergeValue;
     else if (isDiy) s += 28;
     else if (ownedCopies + 2 >= need) s += pairTicketValue(m, ps, base, ctx, mergeValue, gd.chessPrice(base));
@@ -1182,9 +1305,14 @@ function prtsBuyScore(m, ps, id, ctx) {
       const n = ctx.owned.counts.get(b) || 0;
       const th = Array.isArray(bond.thresholds) && bond.thresholds.length ? bond.thresholds : [2];
       const nextHits = th.includes(n + 1);
-      if (b === second) s += nextHits ? 20 : 10;
+      // row 6j: turning on an alliance that grows with stacks, with no stack yet and no source for it (this unit
+      // included), is worth part of a threshold
+      const idle = nextHits && n + 1 === th[0] && layerScalingBond(gd, b) && !(ps.layers?.[b] > 0)
+        && !(econ.stackPerRound > 0) && !ownedStackSources(m, ps, ctx).has(b);
+      const hitShare = idle ? IDLE_ACTIVATION_SHARE : 1;
+      if (b === second) s += nextHits ? 20 * hitShare : 10;
       else if (b === 'investShip' && n < 4 && m.round < gd.bossRound) s += nextHits ? 28 : 14;
-      else if (nextHits) s += bond.isCore ? 14 : 11;
+      else if (nextHits) s += (bond.isCore ? 14 : 11) * hitShare;
       else if (!bond.isCore) s += 3 + Math.min(4, n * 1.5);
     }
   } else if (hasElite && !(hyperFarm && m.round <= 11 && base === SWIRE_ALTER_BASE)) {
@@ -1935,7 +2063,14 @@ export function findCycleCandidate(m, ps, ctx) {
       return;
     }
 
-    const profitCycle = econ.gainFreeRefresh + econ.gainGoldNext >= price - 1 && (econ.gainFreeRefresh > 0 || econ.gainGoldNext > 0);
+    // Rows 6h / 6h2: a buy-and-sell pays only with a real fund profit (the sale, 1 fund — chess.json sellPrice — and
+    // the next-round funds it gives come to more than its price after discounts, e.g. a 1-fund operator at Foresight's
+    // 150 stacks) or under an active Investor, which multiplies what obtaining it gives. A free refresh alone (Provence)
+    // is no reason: the unit is kept.
+    const saleValue = Number(rec.sellPrice ?? 1);
+    const fundProfit = saleValue + econ.gainGoldNext > price;
+    const profitCycle = fundProfit
+      || (invMul >= 2 && econ.gainFreeRefresh + econ.gainGoldNext >= price - 1 && (econ.gainFreeRefresh > 0 || econ.gainGoldNext > 0));
     const denom = invMul >= 2 ? Math.max(1, netCost) : Math.max(1, price - 1);
     const layerPerGold = totalLayers / denom;
     const minRate = m.round >= 8 ? 2.2 : 3.2;
@@ -1966,12 +2101,261 @@ export function prtsHandStuck(m, ps) {
 }
 
 /**
+ * The buy loop's value of one shop operator card (live or peeked), or null when the loop would not buy it: the buy
+ * score less its net price, with the full-board gates (a lineup upgrade or a pair worth keeping), +10 while the board
+ * has room. Row 6r: a card whose price is no more than its sale value (chess.json sellPrice; Minimalist, garrison_13_a,
+ * buys for 1 and sells for 1) costs nothing to hold, so its price is not taken off. `funds` stands for the seat's funds
+ * when it would buy the card.
+ * @returns {{ sc: number, price: number, merges: boolean, forceBuy: boolean, bypassEv: boolean } | null}
+ */
+function evalShopChess(m, ps, slot, ctx, { fillOnly = false, reserve = 0, boardFull, cur, funds = ps.funds }) {
+  const gd = ctx.gd;
+  const rec = gd.chess(slot.id);
+  if (!rec) return null;
+  const price = ps.priceOf(slot);
+  const focusCount = ctx.focus ? (ctx.owned.counts.get(ctx.focus) || 0) : 0;
+  const focusTop = ctx.focus ? topBondThreshold(gd, ctx.focus) : Infinity;
+  const focusNeedMember = !!ctx.focus && focusCount < focusTop;
+  const base = gd.baseIdOf(slot.id);
+  const ownedCopies = rec.isGolden ? 0 : (ctx.copies.get(base) || 0);
+  const merges = ps.completesChessMerge(slot.id);
+  const isDiy = !!rec.diyFor;
+  const inFocus = !!ctx.focus && (rec.bonds || []).includes(ctx.focus);
+  const focusNew = focusNeedMember && inFocus && !ctx.owned.bases.has(base);
+  const isFocusDiy = isDiy && inFocus;
+  const wantOffDiy = isDiy && !inFocus && (
+    ownedCopies > 0
+    || (!ctx.owned.bases.has(base) && ctx.offDiyBases.size === 0 && ctx.eliteCount >= 2
+      && (m.round >= 10 || !focusNeedMember))
+  );
+  const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
+  const hyperFarm = isHyperFarmingActive(m, ps, effRole);
+  const owned304Loop = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
+  const isEngineCarrierR5 = hyperFarm
+    && ((rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active)
+      || (m.round <= 11 && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
+        && base === SWIRE_ALTER_BASE && owned304Loop < 4)
+      || (m.round >= 8 && (!!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || owned304Loop >= 2)
+        && (base === DUSK_BASE || base === ASTGENNE_BASE))
+      || (base === EXECUTOR_ALTER_BASE && !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150)
+      || (base === MOUNTAIN_BASE && !isBondBlocked(m, gd, 'investShip') && (ps.layers?.investShip || 0) < 100));
+  const wantHandEngine = hyperFarm
+    && ((neededHandEngineBonds(m, ps, rec).length > 0 && countFree(ps.hand) >= 2)
+      || (isEngineCarrierR5 && countFree(ps.hand) >= 2));
+
+  if (fillOnly && boardFull && !merges && !focusNew && !isFocusDiy && !wantOffDiy && !wantHandEngine) return null;
+  if (boardFull && !merges && funds - price < reserve) return null;
+
+  const netPrice = price <= Number(rec.sellPrice ?? 1) ? 0 : price;
+  let sc = prtsBuyScore(m, ps, slot.id, ctx) - netPrice;
+  const forceBuy = merges
+    || (focusNew && (focusCount < 3 || focusCount + 1 >= focusTop))
+    || (isFocusDiy && ownedCopies === 0 && funds >= price + 4)
+    || (m.round < gd.bossRound && econ.gainMorph > 0);
+
+  const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
+  const deployedSustain = cur.set.filter((p) => isTeamSustainRec(gd.chess(p.id))).length;
+  const wantSustain = sustainNeedOf(m, ps).wantCount;
+  if (boardFull && !forceBuy) {
+    const needRole = (isBlockerRec(rec) && ctx.roles.blockers < 2)
+      || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2)
+      || (isTeamSustainRec(rec) && !ctx.hasTeamMedic && deployedSustain < wantSustain);
+    if (ownedCopies === 0) {
+      // the lineup gain depends only on the lineup `cur` (rebuilt whenever what she owns changes), so it is kept on it:
+      // the spending plan asks for the same cards in every shop it peeks
+      const gains = cur._upgradeGain || (cur._upgradeGain = new Map());
+      let gain = gains.get(slot.id);
+      if (gain === undefined) {
+        gain = lineupUpgradeGain(m, ps, slot.id, ctx, cur);
+        gains.set(slot.id, gain);
+      }
+      if (gain < 2.5 && !needRole && !(wantOffDiy && gain >= 2)) return null;
+      sc += Math.min(20, gain * 0.8);
+    } else {
+      const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
+      const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
+      const keepPair = inFocus || wantOffDiy
+        || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 5)
+        || (m.round < gd.bossRound && econ.recurringEngine > 0)
+        || (inSecond && ctx.pairs < 4 && countFree(ps.hand) >= 2)
+        || (ctx.pairs < 4 && (rec.tier || 1) >= minPairTier && countFree(ps.hand) >= 3)
+        || (ctx.pairs < 4 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3);
+      if (rec.isGolden || !keepPair) return null;
+    }
+  }
+
+  if (!boardFull) sc += 10;
+  const bypassEv = forceBuy
+    || (ownedCopies > 0 && (inFocus || onBoardBase || isDiy || econ.recurringEngine > 0))
+    || (isDiy && (inFocus || wantOffDiy));
+  return { sc, price, merges, forceBuy, bypassEv };
+}
+
+// Bot tuning (not game values) of the prep's spending plan, rows 6b and 6o. Bounds: the current shop and at most
+// PLAN_MAX_DEPTH shops past it (peekFutureShops, never more than the funds and free refreshes can reach), at most
+// PLAN_TOP_PER_SHOP cards kept per shop, and one peek per subset of the current shop's kept cards (at most
+// 2 ** PLAN_TOP_PER_SHOP = 8 peeks of PLAN_MAX_DEPTH shops per plan; no battle is simulated).
+const PLAN_MAX_DEPTH = 4;
+const PLAN_TOP_PER_SHOP = 3;
+// at most this many distinct operator cards get the buy loop's full evaluation per plan (the rest: the snipe list)
+const PLAN_MAX_EVALS = 32;
+// Bot tuning: what a free refresh kept for the next prep is worth in buy-score points (row 6b: "worth 1 fund"; the buy
+// loop counts a fund as one point, the price it takes off a card's score).
+const FREE_REFRESH_WORTH = 1;
+
+/** True when the slots hold a card worth freezing: a copy that completes a merge, or a missing focus member. */
+function holdsFreezeTarget(m, ps, ctx, slots) {
+  const gd = ctx.gd;
+  return (slots || []).some((s) => {
+    if (!s || s.sold || s.kind !== 'chess') return false;
+    if (ps.completesChessMerge(s.id)) return true;
+    const rec = gd.chess(s.id);
+    return !!ctx.focus && (rec?.bonds || []).includes(ctx.focus) && !ctx.owned.bases.has(gd.baseIdOf(s.id))
+      && (ctx.owned.counts.get(ctx.focus) || 0) < topBondThreshold(gd, ctx.focus);
+  });
+}
+
+/**
+ * Row 6o, foresight first: the prep's spending plan over the current shop and the shops the next refreshes will show
+ * (peekFutureShops, which never touches the rng, the pool or the shop). Each card is valued as the buy loop values it
+ * (evalShopChess), or by the snipe list (scoreForesightSlot, less its price) when that is higher; items count by the
+ * snipe list only. For every subset of the current shop's best cards the shops after buying them are peeked (a buy
+ * takes its copy from the pool, so it changes what the refreshes draw), and the affordable set of later cards with the
+ * best total is taken per horizon (a small knapsack over funds and hand slots). The horizon's paid refreshes cost their
+ * funds and each free refresh used costs FREE_REFRESH_WORTH. The plan is the subset and horizon with the best total;
+ * equal totals take the nearer horizon.
+ * `shops` replaces the peek (tests); `freezeLook` is set when nothing is worth buying, the current shop holds nothing
+ * worth freezing and a free refresh would show something that is (row 6b).
+ * @returns {{ horizon: number, buys: number[], total: number, depth: number, freezeLook: boolean }}
+ */
+export function prtsSpendPlan(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = null, cur = null, shops = null,
+  maxDepth = PLAN_MAX_DEPTH } = {}) {
+  const gd = ctx.gd;
+  const full = boardFull ?? ps.allChess().length >= ps.deployCap;
+  const lineup = cur ?? prtsChooseLineup(m, ps, ctx, { fast: true });
+  const funds = ps.funds;
+  const budget = full ? funds - reserve : funds;
+  const handFree = countFree(ps.hand);
+  const free = Math.max(0, ps.shop.freeRefreshes || 0);
+  const refreshPrice = Math.max(1, gd.refreshPrice ?? 1);
+  const reach = free + Math.floor(Math.max(0, budget) / refreshPrice);
+  const depth = Math.max(0, Math.min(maxDepth, reach, shops ? shops.length : maxDepth));
+  const minBuyScore = full ? 6 : 2;
+  const evalOpts = { fillOnly, reserve, boardFull: full, cur: lineup, funds };
+  const plan = { horizon: 0, buys: [], total: 0, depth, freezeLook: false };
+
+  const role = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
+  const ownedCounts = new Map();
+  const ownedInvestBases = new Set();
+  let ownedSwire304 = 0;
+  for (const piece of ps.allChess()) {
+    const pb = gd.baseIdOf(piece.id);
+    if (!gd.isGolden(piece.id)) ownedCounts.set(pb, (ownedCounts.get(pb) || 0) + 1);
+    if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
+    if ((gd.chess(piece.id)?.bonds || []).includes('investShip')) ownedInvestBases.add(pb);
+  }
+  const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304 };
+  const cache = new Map();
+  let evals = 0;
+  const valueOf = (slot) => {
+    if (!slot || slot.sold || !slot.id) return null;
+    const key = `${slot.kind}:${slot.id}`;
+    if (cache.has(key)) return cache.get(key);
+    const price = ps.priceOf(slot);
+    let v = -Infinity;
+    let merges = false;
+    if (slot.kind === 'chess') {
+      // past PLAN_MAX_EVALS distinct cards a card counts by the snipe list alone (the plan's cost bound)
+      const ev = price <= budget && evals++ < PLAN_MAX_EVALS ? evalShopChess(m, ps, slot, ctx, evalOpts) : null;
+      if (ev && ev.sc >= minBuyScore) v = ev.sc;
+      merges = !!ps.completesChessMerge(slot.id);
+    }
+    const hit = scoreForesightSlot(m, ps, gd, slot, snipeOpts);
+    if (hit) v = Math.max(v, hit.score - price);
+    const out = Number.isFinite(v) && v >= minBuyScore
+      ? { v, price, slots: merges ? 0 : 1, base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id, kind: slot.kind }
+      : null;
+    cache.set(key, out);
+    return out;
+  };
+  const topCards = (slots, skip) => {
+    const out = [];
+    const seen = new Set(skip);
+    (slots || []).forEach((slot, idx) => {
+      const c = valueOf(slot);
+      if (!c || seen.has(c.base) || c.price > budget) return;
+      seen.add(c.base);
+      out.push({ ...c, idx });
+    });
+    out.sort((a, b) => b.v - a.v || a.price - b.price || a.idx - b.idx);
+    return out.slice(0, PLAN_TOP_PER_SHOP);
+  };
+
+  const now = freeSlot(ps.hand) >= 0 ? topCards(ps.shop.slots, []) : [];
+  let best = { total: -Infinity, horizon: 0, mask: 0 };
+  for (let mask = 0; mask < (1 << now.length); mask++) {
+    const picked = now.filter((_, i) => mask & (1 << i));
+    const cost = picked.reduce((a, c) => a + c.price, 0);
+    const used = picked.reduce((a, c) => a + c.slots, 0);
+    if (cost > budget || used > handFree) continue;
+    const val0 = picked.reduce((a, c) => a + c.v, 0);
+    if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask };
+    if (depth === 0) continue;
+
+    const taken = new Map();
+    for (const c of picked) if (c.kind === 'chess') taken.set(c.base, (taken.get(c.base) || 0) + 1);
+    const future = shops ? shops.slice(0, depth) : peekFutureShops(m, ps, depth, { taken });
+    const skip = picked.map((c) => c.base);
+    const capLeft = budget - cost;
+    const slotsLeft = handFree - used;
+    // dp[h][c]: the best total of later cards using h hand slots and exactly c funds
+    let dp = Array.from({ length: slotsLeft + 1 }, () => new Array(Math.max(0, capLeft) + 1).fill(-Infinity));
+    if (capLeft >= 0) dp[0][0] = 0;
+    for (let j = 1; j <= future.length; j++) {
+      const cards = topCards(future[j - 1]?.slots, skip);
+      for (const c of cards) {
+        skip.push(c.base);
+        const next = dp.map((row) => row.slice());
+        for (let h = 0; h <= slotsLeft; h++) {
+          for (let f = 0; f <= capLeft; f++) {
+            if (dp[h][f] === -Infinity) continue;
+            const h2 = h + c.slots;
+            const f2 = f + c.price;
+            if (h2 > slotsLeft || f2 > capLeft) continue;
+            if (dp[h][f] + c.v > next[h2][f2]) next[h2][f2] = dp[h][f] + c.v;
+          }
+        }
+        dp = next;
+      }
+      const paid = refreshCostForSteps(gd, ps, j);
+      let later = -Infinity;
+      for (let h = 0; h <= slotsLeft; h++) {
+        for (let f = 0; f + paid <= capLeft; f++) if (dp[h][f] > later) later = dp[h][f];
+      }
+      if (!(later > 0)) continue;
+      const total = val0 + later - paid - Math.min(j, free) * FREE_REFRESH_WORTH;
+      if (total > best.total + 1e-9) best = { total, horizon: j, mask };
+    }
+  }
+
+  plan.horizon = best.horizon;
+  plan.total = Number.isFinite(best.total) ? best.total : 0;
+  plan.buys = now.filter((_, i) => best.mask & (1 << i)).map((c) => c.idx);
+  if (!plan.buys.length && plan.horizon === 0 && free > 0 && !holdsFreezeTarget(m, ps, ctx, ps.shop.slots)) {
+    const next = shops ? shops[0] : peekFutureShops(m, ps, 1)[0];
+    plan.freezeLook = holdsFreezeTarget(m, ps, ctx, next?.slots);
+  }
+  return plan;
+}
+
+/**
  * Native PRTS buy/cycle/refresh loop: the fill pass (`fillOnly`) and the buy loop inside the main pass
  * (prtsMainBuySteps), and the planner's alternative branches. The round plan comes from the prep preamble; the loop
  * runs the natural infinite itself only with `infinite` (the planner's branches), the main pass owns it otherwise.
  * No paid refresh while the hand is stuck (prtsHandStuck).
  */
-export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, infinite = true } = {}) {
+export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, infinite = true, foresight = true } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
@@ -2118,94 +2502,30 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       continue;
     }
 
-    // 3. Evaluate best shop chess purchase.
-    const focusCount = ctx.focus ? (ctx.owned.counts.get(ctx.focus) || 0) : 0;
-    const focusTop = ctx.focus ? topBondThreshold(gd, ctx.focus) : Infinity;
-    const focusNeedMember = !!ctx.focus && focusCount < focusTop;
+    // 3. Evaluate best shop chess purchase (evalShopChess), with the next shops in view when foresight is on: the
+    // spending plan (prtsSpendPlan) names the buys of this shop and whether a refresh leads to better ones (row 6o).
     let bestSlot = -1;
     let bestScore = -Infinity;
     let bestPrice = Infinity;
     let bypassEv = false;
+    const evalOpts = { fillOnly, reserve, boardFull, cur };
 
-    ps.shop.slots.forEach((slot, idx) => {
-      if (!slot || slot.sold || slot.kind !== 'chess') return;
-      const price = ps.priceOf(slot);
-      if (price > ps.funds || freeSlot(ps.hand) < 0) return;
-
-      const rec = gd.chess(slot.id);
-      if (!rec) return;
-      const base = gd.baseIdOf(slot.id);
-      const ownedCopies = rec.isGolden ? 0 : (ctx.copies.get(base) || 0);
-      const merges = ps.completesChessMerge(slot.id);
-      const isDiy = !!rec.diyFor;
-      const inFocus = !!ctx.focus && (rec.bonds || []).includes(ctx.focus);
-      const focusNew = focusNeedMember && inFocus && !ctx.owned.bases.has(base);
-      const isFocusDiy = isDiy && inFocus;
-      const wantOffDiy = isDiy && !inFocus && (
-        ownedCopies > 0
-        || (!ctx.owned.bases.has(base) && ctx.offDiyBases.size === 0 && ctx.eliteCount >= 2
-          && (m.round >= 10 || !focusNeedMember))
-      );
-      const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
-      const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-      const hyperFarm = isHyperFarmingActive(m, ps, effRole);
-      const owned304Loop = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
-      const isEngineCarrierR5 = hyperFarm
-        && ((rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active)
-          || (m.round <= 11 && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
-            && base === SWIRE_ALTER_BASE && owned304Loop < 4)
-          || (m.round >= 8 && (!!ps.bonds?.investShip?.active || !!ps.bonds?.visiShip?.active || owned304Loop >= 2)
-            && (base === DUSK_BASE || base === ASTGENNE_BASE))
-          || (base === EXECUTOR_ALTER_BASE && !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150)
-          || (base === MOUNTAIN_BASE && !isBondBlocked(m, gd, 'investShip') && (ps.layers?.investShip || 0) < 100));
-      const wantHandEngine = hyperFarm
-        && ((neededHandEngineBonds(m, ps, rec).length > 0 && countFree(ps.hand) >= 2)
-          || (isEngineCarrierR5 && countFree(ps.hand) >= 2));
-
-      if (fillOnly && boardFull && !merges && !focusNew && !isFocusDiy && !wantOffDiy && !wantHandEngine) return;
-      if (boardFull && !merges && ps.funds - price < reserve) return;
-
-      let sc = prtsBuyScore(m, ps, slot.id, ctx) - price;
-      const forceBuy = merges
-        || (focusNew && (focusCount < 3 || focusCount + 1 >= focusTop))
-        || (isFocusDiy && ownedCopies === 0 && ps.funds >= price + 4)
-        || (m.round < gd.bossRound && econ.gainMorph > 0);
-
-      const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
-      const deployedSustain = cur.set.filter((p) => isTeamSustainRec(gd.chess(p.id))).length;
-      const wantSustain = sustainNeedOf(m, ps).wantCount;
-      if (boardFull && !forceBuy) {
-        const needRole = (isBlockerRec(rec) && ctx.roles.blockers < 2)
-          || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2)
-          || (isTeamSustainRec(rec) && !ctx.hasTeamMedic && deployedSustain < wantSustain);
-        if (ownedCopies === 0) {
-          const gain = lineupUpgradeGain(m, ps, slot.id, ctx, cur);
-          if (gain < 2.5 && !needRole && !(wantOffDiy && gain >= 2)) return;
-          sc += Math.min(20, gain * 0.8);
-        } else {
-          const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
-          const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
-          const keepPair = inFocus || wantOffDiy
-            || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 5)
-            || (m.round < gd.bossRound && econ.recurringEngine > 0)
-            || (inSecond && ctx.pairs < 4 && countFree(ps.hand) >= 2)
-            || (ctx.pairs < 4 && (rec.tier || 1) >= minPairTier && countFree(ps.hand) >= 3)
-            || (ctx.pairs < 4 && (rec.tier || 1) <= 3 && countFree(ps.hand) >= 3);
-          if (rec.isGolden || !keepPair) return;
+    if (freeSlot(ps.hand) >= 0) {
+      ps.shop.slots.forEach((slot, idx) => {
+        if (!slot || slot.sold || slot.kind !== 'chess') return;
+        const price = ps.priceOf(slot);
+        if (price > ps.funds) return;
+        const ev = evalShopChess(m, ps, slot, ctx, { ...evalOpts, funds: ps.funds });
+        if (!ev) return;
+        const sc = ev.sc;
+        if (sc > bestScore + 1e-9 || (Math.abs(sc - bestScore) <= 1e-9 && price < bestPrice)) {
+          bestScore = sc;
+          bestSlot = idx;
+          bestPrice = price;
+          bypassEv = ev.bypassEv;
         }
-      }
-
-      if (!boardFull) sc += 10;
-
-      if (sc > bestScore + 1e-9 || (Math.abs(sc - bestScore) <= 1e-9 && price < bestPrice)) {
-        bestScore = sc;
-        bestSlot = idx;
-        bestPrice = price;
-        bypassEv = forceBuy
-          || (ownedCopies > 0 && (inFocus || onBoardBase || isDiy || econ.recurringEngine > 0))
-          || (isDiy && (inFocus || wantOffDiy));
-      }
-    });
+      });
+    }
 
     const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     const rollBuffer = refreshCost > 0 ? Math.max(2, reserve) : reserve;
@@ -2213,8 +2533,14 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       && ps.funds >= refreshCost + rollBuffer;
     const minBuyScore = boardFull ? 6 : 2;
     let shouldBuy = bestSlot >= 0 && bestScore >= minBuyScore;
+    // the fill pass buys by its own rule; there the plan only decides whether a free refresh is worth taking
+    const plan = foresight ? prtsSpendPlan(m, ps, ctx, { ...evalOpts, fillOnly: false }) : null;
 
-    if (shouldBuy && boardFull && !bypassEv && canPaidRefresh && refreshCost > 0) {
+    if (plan && !fillOnly) {
+      // the plan replaces the blind refresh-versus-buy check below: it sees what the refreshes would show
+      shouldBuy = plan.buys.length > 0;
+      if (shouldBuy) bestSlot = plan.buys[0];
+    } else if (shouldBuy && boardFull && !bypassEv && canPaidRefresh && refreshCost > 0) {
       const ev = refreshMergeEv(m, ps, ctx);
       if (bestScore < (ev * bestPrice) / refreshCost) shouldBuy = false;
     }
@@ -2232,11 +2558,15 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       continue;
     }
 
-    // 4. Refresh decisions: free refreshes, rigged band refreshes, refresh-engine stacks, or paid shop rolls.
+    // 4. Refresh decisions: free refreshes, rigged band refreshes, refresh-engine stacks, or paid shop rolls. With
+    // foresight a refresh needs a target: the plan's horizon (rows 6b, 6h: a free refresh carries over to the next prep,
+    // `shop.freeRefreshes`, so one that can buy nothing is kept), or, with nothing affordable, a free refresh to a shop
+    // worth freezing. Without foresight a refresh must leave at least the cheapest card's fund (1, chess.json price).
     const bandRigged = fillOnly && ctx.focus && bandRefreshGain(m, ps, ctx.focus, { sure: true }) >= 1;
     const refreshLayerGain = m.round < gd.bossRound ? refreshLayers(m, ps) : 0;
+    const wantRefresh = plan ? plan.horizon >= 1 : ps.funds - refreshCost >= 1;
 
-    if (ps.shop.freeRefreshes > 0 && freeRefreshesTaken < 24) {
+    if (ps.shop.freeRefreshes > 0 && freeRefreshesTaken < 24 && (wantRefresh || plan?.freezeLook)) {
       if (!tryAction(() => ps.refresh())) return;
       freeRefreshesTaken++;
       continue;
@@ -2254,7 +2584,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       continue;
     }
 
-    if (canPaidRefresh && (!ps.shop.frozen || paidRefreshes === 0) && !prtsHandStuck(m, ps)) {
+    if (canPaidRefresh && wantRefresh && (!ps.shop.frozen || paidRefreshes === 0) && !prtsHandStuck(m, ps)) {
       if (!tryAction(() => ps.refresh())) return;
       paidRefreshes++;
       continue;
@@ -2268,9 +2598,11 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
  * The spendDown owner outside the Hidden Core: the funds this prep would lose go on priority items, cycles, merges,
  * custom operators and focus members, then on refreshes (at most 10 passes), never past a frozen shop or one that shows
  * something wanted, and none while the hand is stuck (prtsHandStuck). A missing Investor or Kjerag member is bought
- * first. A band that keeps its funds spends nothing.
+ * first. A band that keeps its funds spends nothing. With foresight a refresh needs a target in the next shops
+ * (prtsSpendPlan), and the funds still left buy alliance coins to keep (bankLeftoverWithCoin).
+ * @param {{ foresight?: boolean }} [opts]
  */
-export function prtsSpendDown(m, ps) {
+export function prtsSpendDown(m, ps, { foresight = true } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return;
@@ -2309,11 +2641,46 @@ export function prtsSpendDown(m, ps) {
       return ps.completesChessMerge(slot.id)
         || (!!rec?.diyFor && !ps.allChess().some((p) => gd.baseIdOf(p.id) === gd.baseIdOf(slot.id) && gd.isGolden(p.id)));
     });
-    if (ps.shop.frozen || holdsWanted) return;
+    if (ps.shop.frozen || holdsWanted) break;
 
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-    if (cost > 0 && prtsHandStuck(m, ps)) return;
-    if (ps.funds < cost || !tryAction(() => ps.refresh())) return;
+    if (cost > 0 && prtsHandStuck(m, ps)) break;
+    // rows 6b / 6o: a refresh needs a target the next shops show (the spending plan, items included through the snipe
+    // list); without foresight it must leave at least the cheapest card's fund
+    if (foresight) {
+      const plan = prtsSpendPlan(m, ps, ctx, { reserve });
+      if (plan.buys.length) {
+        if (tryAction(() => ps.buy(plan.buys[0]))) continue;
+        break;
+      }
+      if (plan.horizon < 1) break;
+    } else if (ps.funds - cost < 1) {
+      break;
+    }
+    if (ps.funds < cost || !tryAction(() => ps.refresh())) break;
+  }
+  bankLeftoverWithCoin(m, ps);
+}
+
+/** The alliance coin (盟约之币): price 1, destroyed on equip for 1 fund (data/items.json equip_destory_gain_random_coin). */
+const ALLIANCE_COIN_ID = 'chess_item_1_03_e_a';
+
+/**
+ * Row 6d: the funds left at the end of the spend-down are lost at the prep end (META §1 prep end), so each fund left
+ * buys the alliance coin from the shop when it shows one, and coins are kept in the hand for the rest of this prep
+ * (prtsState(ps).bankedCoinRound, read by useImmediateConsumables) to give their fund back at the next prep. Never with
+ * fewer than two free hand slots, in the last round, nor on a band that keeps its funds.
+ */
+function bankLeftoverWithCoin(m, ps) {
+  const gd = gdOf(m, ps);
+  if (gd.leftoverKeptBands?.includes(ps.bandId) || m.round >= gd.lastRound) return;
+  for (let guard = 0; guard < ps.shop.slots.length; guard++) {
+    if (ps.funds < 1 || countFree(ps.hand) < 2) return;
+    const idx = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'item' && s.id === ALLIANCE_COIN_ID
+      && ps.priceOf(s) <= ps.funds);
+    if (idx < 0) return;
+    if (!tryAction(() => ps.buy(idx))) return;
+    prtsState(ps).bankedCoinRound = m.round;
   }
 }
 
@@ -2889,7 +3256,7 @@ export function prtsSellBench(m, ps, { role = 'anchor' } = {}) {
  * without paid refreshes, with the Investor check after each of its steps.
  * @param {{ reserve?: number }} [opts]
  */
-export function* prtsFillBuySteps(m, ps, { reserve = 0 } = {}) {
+export function* prtsFillBuySteps(m, ps, { reserve = 0, foresight = true } = {}) {
   // the pass's hand-room sales ask planProtected: the custom tier 6 operators are under it from here
   protectPrtsBenchDiy(m, ps);
   if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
@@ -2901,7 +3268,7 @@ export function* prtsFillBuySteps(m, ps, { reserve = 0 } = {}) {
     yield;
     prtsBuyMissingKjerag(m, ps, pagerOpts);
   }
-  return yield* investorFirstSteps(m, ps, prtsBuyLoopSteps(m, ps, { fillOnly: true, maxRefreshes: 0 }), { reserve });
+  return yield* investorFirstSteps(m, ps, prtsBuyLoopSteps(m, ps, { fillOnly: true, maxRefreshes: 0, foresight }), { reserve });
 }
 
 function traceInfiniteRun(m, ps, role, reserve, maxActions) {
@@ -3007,7 +3374,7 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
     if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false })) break;
     yield;
   }
-  const loop = prtsBuyLoopSteps(m, ps, { fillOnly: false, maxRefreshes, infinite: false });
+  const loop = prtsBuyLoopSteps(m, ps, { fillOnly: false, maxRefreshes, infinite: false, foresight: useForesight });
   const res = yield* investorFirstSteps(m, ps, loop, { reserve });
   if (buyInvestorMembersFirst(m, ps, { reserve })) yield;
   protectInvestorMembers(m, ps);
