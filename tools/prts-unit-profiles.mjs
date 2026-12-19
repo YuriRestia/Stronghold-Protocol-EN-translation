@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// tools/prts-unit-profiles.mjs — (fork) the PRTS operator profile table: every operator of the data (normal and elite
+// form) measured at every round band by server/match/botPrtsUnitProfile.js, written as one compact, deterministic JSON
+// file. Meant for GitHub runners (.github/workflows/botbench-matrix.yml, input `job: unit-profiles`), not a home PC.
+//
+//   node tools/prts-unit-profiles.mjs --shard 3/32 --out shard-3.json     one shard of the stable item order
+//   node tools/prts-unit-profiles.mjs --merge shard-*.json --out unit-profiles.json [--summary summary.json]
+//   options: --bands 0,1,2,3   --forms normal,elite   --ids chess_a,chess_b (a smoke subset)
+//            --max-seconds 2400 (wall-clock cap of one run)   --max-bytes 16000000 (output size cap)
+//
+// Items are (operator, form, band) in a fixed order (sorted ids, normal before elite, bands ascending); shard i/n takes
+// the items whose index ≡ i (mod n). One process measures one shard, item after item (one worker). Over a cap the run
+// stops, deletes its partial output and exits 2; the merge refuses a missing, duplicate or foreign shard (exit 2).
+// Every file carries `hash`: the inputs the profiles depend on (the data files in HASH_FILES and the profile module's
+// PRTS_UNIT_PROFILE_VERSION); test/match/bot-prts-unit-table.test.js fails when a committed table's hash is stale.
+// No timestamps, numbers rounded (round2), rows sorted: the same inputs give the same bytes.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Data files the measurement reads (operators, their kits' data, enemies, stages, waves, factions, modes). */
+export const HASH_FILES = Object.freeze([
+  'data/backups.json', 'data/chess.json', 'data/config.json', 'data/enemies.json', 'data/factions.json',
+  'data/stages.json', 'data/tokens.json', 'data/tuning.json', 'data/waves.json',
+]);
+/** Default caps (bot tuning): one run's wall-clock seconds and one output file's bytes. */
+const MAX_SECONDS = 2400;
+const MAX_BYTES = 16_000_000;
+const FORMAT = 1;
+
+/** The inputs' hash: sha256 over each HASH_FILES file (path + bytes) and the profile module version; 16 hex digits. */
+export function unitTableHash(root, version) {
+  const h = createHash('sha256');
+  h.update(`v${version}\n`);
+  for (const f of HASH_FILES) {
+    const p = path.join(root, f);
+    h.update(`${f}\n`);
+    h.update(fs.existsSync(p) ? fs.readFileSync(p) : Buffer.from('missing'));
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
+const round2 = (x) => (Number.isFinite(x) ? Math.round(x * 100) / 100 : null);
+
+function args(argv) {
+  const o = { bands: null, forms: ['normal', 'elite'], ids: null, shard: [0, 1], out: null, merge: null, summary: null, maxSeconds: MAX_SECONDS, maxBytes: MAX_BYTES };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const v = () => argv[++i];
+    if (a === '--bands') o.bands = v().split(',').map(Number);
+    else if (a === '--forms') o.forms = v().split(',');
+    else if (a === '--ids') o.ids = v().split(',');
+    else if (a === '--shard') {
+      const [s, n] = v().split('/').map(Number);
+      if (!(Number.isInteger(s) && Number.isInteger(n) && n > 0 && s >= 0 && s < n)) fail(`bad --shard (i/n with 0 <= i < n)`);
+      o.shard = [s, n];
+    } else if (a === '--out') o.out = v();
+    else if (a === '--summary') o.summary = v();
+    else if (a === '--merge') {
+      o.merge = [];
+      while (argv[i + 1] && !argv[i + 1].startsWith('--')) o.merge.push(argv[++i]);
+    } else if (a === '--max-seconds') o.maxSeconds = Number(v());
+    else if (a === '--max-bytes') o.maxBytes = Number(v());
+    else fail(`unknown option ${a}`);
+  }
+  if (!o.out) fail('--out is required');
+  return o;
+}
+
+function fail(msg) {
+  console.error(`prts-unit-profiles: ${msg}`);
+  process.exit(2);
+}
+
+/** Write `obj` to `file` through a temporary file, refusing more than `maxBytes` (nothing left behind on failure). */
+function writeCapped(file, obj, maxBytes) {
+  const text = `${JSON.stringify(obj)}\n`;
+  const bytes = Buffer.byteLength(text);
+  if (bytes > maxBytes) fail(`output ${bytes} bytes is over the cap of ${maxBytes}; nothing written`);
+  const tmp = `${file}.partial`;
+  try {
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    fail(`write failed: ${e.message}`);
+  }
+  return bytes;
+}
+
+/** The table's columns (one row per item). */
+export const COLS = Object.freeze([
+  'id', 'band', 'elite', 'round', 'window', 'tier', 'price', 'profession', 'subProfessionId', 'blockCnt',
+  'traits', 'dependsOn',
+  'holdHeld', 'holdStep', 'hpAtHeld', 'holdRungs',
+  'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps',
+  'dps', 'dpsInSkill', 'dpsOutSkill', 'airDps', 'summonDps', 'split',
+  'vsPlain', 'vsHighDef', 'vsHighRes', 'hpScaled', 'hpRealPerSec',
+  'vsDef', 'vsRes', 'flatPerSec',
+  'hps', 'summonHps', 'healTargets', 'blockerGain',
+  'skillState', 'casts', 'firstCast', 'uptime',
+  'conditions', 'supplied', 'suppliesStatus', 'suppliesElement', 'bursts',
+  'answers', 'jobs',
+]);
+
+/** One table row of a profile (COLS order). */
+function rowOf(p, band, elite, P) {
+  const d = p.deal;
+  const win = d ? Math.max(1, d.window - d.t0) : 1;
+  const per = (list) => (list && list.some((x) => x > 0) ? list.map((x) => round2(x / win)) : null);
+  const jobs = P.prtsUnitJobs(null, p);
+  const ans = P.prtsUnitAnswers(p);
+  const traits = Object.entries(p.mech.trait).filter(([, v]) => v).map(([k]) => k).sort();
+  return [
+    p.id, band, elite ? 1 : 0, p.round, p.window, p.tier, p.price, p.mech.profession, p.mech.subProfessionId, p.mech.blockCnt,
+    traits, [...p.mech.dependsOn].sort(),
+    p.ladder?.held ?? 0, p.ladder?.heldStep ?? 0, round2(p.ladder?.hpAtHeld ?? 0),
+    (p.ladder?.rungs || []).map((r) => [r.step, round2(r.fellAt), r.leaks, round2(r.hpEnd)]),
+    p.position?.best ?? null, p.position?.shelter ? 1 : 0, round2(p.position?.ratio ?? null),
+    round2(p.position?.front?.dps ?? null), round2(p.position?.behind?.dps ?? null),
+    round2(p.dps), round2(p.dpsInSkill), round2(p.dpsOutSkill), round2(p.airDps), round2(p.summonDps),
+    d ? Object.fromEntries(Object.entries(d.dmg).map(([k, v]) => [k, round2(v / win)])) : null,
+    round2(p.vs.plain.total), round2(p.vs.highDef.total), round2(p.vs.highRes.total),
+    p.hpCheck?.scaled ? 1 : 0, round2(p.hpCheck?.realPerSec ?? null),
+    per(d?.vsDef), per(d?.vsRes), d ? round2((d.flat + d.dmg.hpLoss) / win) : 0,
+    round2(p.hps), round2(p.summonHps), p.support?.healTargets ?? 0, round2(p.blockerGain),
+    p.skill?.state ?? 'none', p.skill?.casts ?? 0, round2(p.skill?.firstCast ?? null), round2(p.skill?.uptime ?? 0),
+    p.conditions.map((c) => [c.condition, round2(c.ratio), c.alone ? 1 : 0, round2(c.online)]),
+    p.supplied.map((s) => [s.condition, s.supplier, round2(s.dps), round2(s.alone)]),
+    Object.fromEntries(Object.entries(p.supplies.statuses).sort().map(([k, v]) => [k, round2(v)])),
+    Object.fromEntries(Object.entries(p.supplies.element).sort().map(([k, v]) => [k, round2(v)])),
+    p.supplies.bursts,
+    Object.fromEntries(Object.entries(ans).map(([k, v]) => [k, round2(v)])),
+    Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, round2(v)])),
+  ];
+}
+
+async function measure(o) {
+  const t0 = Date.now();
+  const c0 = process.cpuUsage();
+  const { makeMatch } = await import(pathToFileURL(path.join(ROOT, 'test/match/harness.js')).href);
+  const P = await import(pathToFileURL(path.join(ROOT, 'server/match/botPrtsUnitProfile.js')).href);
+  const hash = unitTableHash(ROOT, P.PRTS_UNIT_PROFILE_VERSION);
+  const h = makeMatch({ mode: 'solo', seed: 7 });
+  h.start();
+  h.toPrep(2);
+  const m = h.m;
+  const gd = m.gd;
+  const bands = o.bands ?? P.PRTS_PROFILE_BANDS.map((_, i) => i);
+  const ids = (o.ids ?? Object.values(gd.raw.chess).filter((r) => !r.isGolden && !r.isHidden && r.visible !== false && !r.isDiy).map((r) => r.chessId)).sort();
+  const items = [];
+  for (const id of ids) {
+    for (const form of ['normal', 'elite']) {
+      if (!o.forms.includes(form)) continue;
+      if (form === 'elite' && !gd.goldenIdOf?.(id)) continue;
+      for (const band of bands) items.push([id, form === 'elite', band]);
+    }
+  }
+  const [si, sn] = o.shard;
+  const mine = items.filter((_, i) => i % sn === si);
+  const rows = [];
+  const p0 = P.prtsUnitProfileProbes();
+  for (const [id, elite, band] of mine) {
+    if ((Date.now() - t0) / 1000 > o.maxSeconds) {
+      fs.rmSync(o.out, { force: true });
+      fail(`over the time cap of ${o.maxSeconds} s after ${rows.length}/${mine.length} items; partial output deleted`);
+    }
+    const prof = P.prtsUnitProfile(m, id, { elite, round: P.PRTS_PROFILE_BANDS[band][1] });
+    if (prof) rows.push(rowOf(prof, band, elite, P));
+  }
+  const c = process.cpuUsage(c0);
+  h.m.dispose();
+  const out = {
+    format: FORMAT, version: P.PRTS_UNIT_PROFILE_VERSION, hash, shard: [si, sn], items: items.length, measured: mine.length,
+    probes: P.prtsUnitProfileProbes() - p0, cpuSeconds: round2((c.user + c.system) / 1e6), cols: COLS, rows,
+  };
+  const bytes = writeCapped(o.out, out, o.maxBytes);
+  console.log(`shard ${si}/${sn}: ${rows.length} rows of ${mine.length} items, ${out.probes} probe battles, ${out.cpuSeconds} s CPU, ${bytes} bytes`);
+}
+
+function merge(o) {
+  const parts = o.merge.map((f) => {
+    try {
+      return JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch (e) {
+      return fail(`cannot read shard ${f}: ${e.message}`);
+    }
+  });
+  if (!parts.length) fail('no shard files');
+  const { hash, version, items, format } = parts[0];
+  const n = parts[0].shard?.[1];
+  const seen = new Set();
+  for (const p of parts) {
+    if (p.hash !== hash || p.version !== version || p.format !== format || p.items !== items || p.shard?.[1] !== n) fail(`shard ${p.shard} was built from other inputs or another split`);
+    if (seen.has(p.shard[0])) fail(`shard ${p.shard[0]} given twice`);
+    seen.add(p.shard[0]);
+  }
+  const missing = [];
+  for (let i = 0; i < n; i++) if (!seen.has(i)) missing.push(i);
+  if (missing.length) fail(`missing shard(s) ${missing.join(', ')} of ${n}`);
+  const rows = parts.flatMap((p) => p.rows);
+  rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) || a[2] - b[2] || a[1] - b[1]);
+  const measured = parts.reduce((s, p) => s + p.measured, 0);
+  if (measured !== items) fail(`shards cover ${measured} of ${items} items`);
+  const out = { format, version, hash, items, cols: parts[0].cols, rows };
+  const bytes = writeCapped(o.out, out, o.maxBytes);
+  const cpuSeconds = round2(parts.reduce((s, p) => s + p.cpuSeconds, 0));
+  const summary = { hash, version, rows: rows.length, items, shards: n, probes: parts.reduce((s, p) => s + p.probes, 0), cpuSeconds, bytes };
+  if (o.summary) writeCapped(o.summary, summary, 100_000);
+  console.log(JSON.stringify(summary));
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const o = args(process.argv.slice(2));
+  if (o.merge) merge(o);
+  else await measure(o);
+}

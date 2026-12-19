@@ -1,0 +1,1513 @@
+// server/match/botPrtsUnitProfile.js — (fork) PRTS measures what one of her own operators is worth on a board: a
+// two-layer profile, regenerable from data + sim with no manual edits, never its tier or class name (the same idea as
+// botPrtsWave.js prtsEnemyTraits for enemies, and botPrtsProbe.js for buy choices). tools/prts-unit-profiles.mjs
+// writes the whole pool into a table; live, a profile costs a few probe battles (changes/bot-prts.md).
+//
+// Layer 1, "how it works" (`mech`): mechanics read from the operator's own record by id (data/chess.json, or the 自选
+// slot's composed def: simdata getChess(slot, { diy })) — subclass, attack kind, damage type, block count, range tiles,
+// anti-air, target priority, its summons, its skill's SP data — and the facts its official trait / skill / talent text
+// states (TRAIT_FACTS, STATED_CONDITIONS, DEPENDS_ON: read the way botPrtsWave.js TEXT_CLASSES reads enemy handbook
+// lines), plus the mechanics only the sim shows (`seen`): its skill ran, it attacked at range while blocking nothing, it
+// healed allies, it put a status on an enemy, it moved an enemy (Battle.displace), it gave other allies buffs or
+// shields, it brought summons.
+// Layer 2, "how strong it is": the measured numbers of the probe battles below.
+//
+// Where every number comes from:
+//   * the stage: the data's reference stage (the active stage with the highest `weight`, then id; data/stages.json), its
+//     own ground path (`groundPathsWithDevices`) from the round lane's gate to the objective, its deploy map; no stage
+//     devices (its crates and its timed 寒冷 are the stage's, not the operator's);
+//   * the pressure: the round band's own wave template (gd.roundCfg(r).template, data/waves.json) — its literal
+//     placeholder enemies, the template's standard set — on ONE lane: the template's ground gate with the most enemies,
+//     at the round's scale (gd.enemyScale, waves.js roundMods); the hold ladder multiplies the enemies' HP and ATK by
+//     HOLD_STEPS; its most common flyer flies the same tiles;
+//   * the operator: the real sim (Match.newBattle with `preview`), its kit live as in a match: SP gain, automatic casts,
+//     the skill and module the record's default loadout plays (a bot's seat fields every operator that way, PlayerState
+//     header "every operator of a bot is 潜能 6, 精英2 Lv.60"); the elite (`_b`) record for an elite;
+//   * the window: at least two full skill cycles from the record's skill data (initSp → spCost at its SP rate, plus the
+//     duration, twice), never under WINDOW_MIN nor over WINDOW_MAX (bot tuning).
+//
+// Probes (each one battle):
+//   * "hold" ladder: the operator alone on the lane's block point, its kit live, the lane's enemies killable, at
+//     HOLD_STEPS × the lane's HP and ATK, one step after the other until it falls or lets an enemy past. Read per step:
+//     when it fell, leaks, blocked enemy-seconds, HP at the end; the highest step held.
+//   * "deal": an invulnerable, disarmed, silenced wall (the standard blocker) on the block point; the operator
+//     invulnerable on its best tile; the lane's enemies (ground and air) at DEAL_HP_MUL × HP so nobody dies and no damage
+//     is lost to overkill. Read: HP removed per damage type, per summon, from flyers, during and outside its skill;
+//     every hit recomputed against DEF / RES grids with the sim's own formula; the target's state at each hit (a status,
+//     an element burst) and who put it there; control time it put on enemies; element build-up and bursts; enemies moved.
+//     Run in two positions for one that can block: behind the wall, not blocking, its blocked enemies in range; and on
+//     the lane in front of it, blocking. The best (plain-target damage) is the profile's deal; a dealer whose damage
+//     behind is SHELTER_RATIO × its damage blocking is one to shelter (`position`). When a share of its damage is true,
+//     elemental or 流失 the probe runs once more at the band's real HP: the HP-based part a dummy inflates is kept from
+//     that run (`hpCheck`), never reduced by DEF / RES.
+//   * "answers": alone, invulnerable, no wall, against one enemy per wave trait (stealth, unblockable, flyer; keys of
+//     botPrtsWave.js prtsEnemyTraits): damage to each, damage through stealth, 反隐 it applies (`answers`).
+//   * "supplied deal" (only for an operator whose damage depends on a condition it does not create alone): the same with
+//     a standard supplier of that condition fielded beside it (chooseSupplier: by data text, then verified to supply it).
+//   * "support": the standard blocker (kit live, NOT protected) on the block point at the first ladder step the blocker
+//     alone does not hold, PATIENTS more copies of it (disarmed, silenced, losing PATIENT_DRAIN of their HP per second,
+//     never below 1) on the tiles in the operator's range, the operator beside them; and the same without the operator.
+//     Read: effective healing on allies (actual HP restored — hook `hpChanged`, which a full-HP heal never fires, so no
+//     overheal), per summon, allies reached, the blocker's time standing with and without it, buff-seconds and shields
+//     it gave other allies.
+// Jobs (0..1) are derived in prtsUnitJobs; the board's totals and its short job in prtsBoardNeeds. Nothing here decides a
+// buy, a reward or a lineup yet.
+// Pure ESM (browser Worker safe): no Node built-ins, no Math.random; a match without `newBattle` yields no profile.
+
+import { TICK } from '../sim/constants.js';
+import { mitigate } from '../sim/attack.js';
+import { GEO } from '../../shared/constants.js';
+import { FIELD, buildDeployMap, canPlace, positionClass, tileKey } from './board.js';
+import { enemyStealthed } from '../sim/targeting.js';
+import { rangeTiles } from './bot.js';
+import { roundMods } from './waves.js';
+import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
+
+/**
+ * Version of the measurement: raise it whenever a probe, a constant or a derived number changes, so a precomputed table
+ * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
+ */
+export const PRTS_UNIT_PROFILE_VERSION = 2;
+
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+/**
+ * The sim's base damage of one instance against target stats `ts` (attack/calculation.js calculateBaseDamage, rebuilt
+ * on the public `mitigate` of sim/attack.js: the instance's and the source's DEF / RES penetration, then its own
+ * multiplier and the source's dealt multipliers; 'resolved' damage as stated). Target-side taken multipliers are left
+ * out: a standard target has none.
+ */
+function calculateBaseDamage(dmg, type, ts, ss, target) {
+  let final = dmg.calculation === 'resolved' ? dmg.amount : mitigate(dmg.amount, type, ts, {
+    defIgnorePct: num(dmg.defIgnorePct) + (ss ? num(ss.defIgnorePct) : 0),
+    defIgnoreFlat: num(dmg.defIgnoreFlat) + (ss ? num(ss.defIgnoreFlat) : 0),
+    resIgnorePct: num(dmg.resIgnorePct) + (ss ? num(ss.resIgnorePct) : 0),
+    resIgnoreFlat: num(dmg.resIgnoreFlat) + (ss ? num(ss.resIgnoreFlat) : 0),
+    elementalRes: type === 'elemental' ? num(target?.def?.epDamageResistance) : 0,
+  });
+  let mul = Number.isFinite(dmg.mul) ? dmg.mul : 1;
+  if (ss && dmg.calculation !== 'resolved') {
+    mul *= num(ss.dmgDealtMul ?? 1) * (type === 'phys' ? num(ss.physDealtMul ?? 1) : type === 'arts' ? num(ss.artsDealtMul ?? 1) : 1);
+  }
+  final *= mul;
+  return final > 0 && Number.isFinite(final) ? final : 0;
+}
+
+const clamp01 = (x) => Math.max(0, Math.min(1, Number.isFinite(x) ? x : 0));
+
+/**
+ * Round bands a profile is measured for: [first, last]. Bot tuning: the normal rounds of the data's modes are 1-13 (14+
+ * are boss rounds and take the last band); the edges follow the scale steps of gd.enemyScale (1-3, 4-7, 8-10, 11-13).
+ */
+export const PRTS_PROFILE_BANDS = Object.freeze([[1, 3], [4, 7], [8, 10], [11, 13]]);
+/**
+ * The hold ladder: multipliers on the lane enemies' HP and ATK (on top of the round's scale). Bot tuning: step 1 is the
+ * band's own lane; 6 × is past what any round 13 lane sends (gd.enemyScale grows 0.75 → 1.87 HP over rounds 1-13).
+ */
+export const HOLD_STEPS = Object.freeze([1, 1.5, 2, 3, 4, 6]);
+/**
+ * Probe window bounds in game seconds (bot tuning). The lead's note puts typical normal-round clears at about 30-70 s in
+ * rounds 1-10 [unverified: no sweep summary with clear times was found]; the window is two skill cycles inside them.
+ */
+const WINDOW_MIN = 30;
+const WINDOW_MAX = 75;
+/** Windows are rounded up to this step so the blocker baselines are shared (bot tuning). */
+const WINDOW_STEP = 5;
+/** HP factor of the deal probe's enemies (bot tuning: nobody dies, no damage lost to overkill). */
+const DEAL_HP_MUL = 1000;
+/** Speed factor of the deal probe's flyers (bot tuning: they stay in reach a while). */
+const AIR_SPEED_MUL = 0.5;
+/** Flyers in the deal probe (bot tuning). */
+const AIR_COUNT = 2;
+/** The hold probe's block point: this lane tile from the gate (bot tuning, as botPrtsWave.js PROBE_ALLY_INDEX). */
+const HOLD_INDEX = 3;
+/** The deal / support probes' blocker stands here on the lane (bot tuning: lane in front of it for a melee dealer). */
+const WALL_INDEX = 4;
+/** Hurt allies of the support probe besides the blocker, and the share of their HP they lose per second (bot tuning). */
+const PATIENTS = 2;
+const PATIENT_DRAIN = 0.02;
+/** Supplier candidates tried per condition at most (bot tuning). */
+const SUPPLY_TRIES = 3;
+/** Conditions measured with a supplier per operator at most (bot tuning). */
+const SUPPLY_MAX = 2;
+/**
+ * A damage dealer to shelter: its damage behind a blocker is at least this many times its damage blocking (bot tuning).
+ */
+const SHELTER_RATIO = 1.5;
+/**
+ * The deal probe is run again at the band's real enemy HP when this share of its damage is true, elemental or 流失 (the
+ * types a percent-of-HP effect uses; bot tuning); the HP-based part counts as HP-scaled when the dummy's reading is over
+ * HP_SCALED_RATIO × the real one (the ×DEAL_HP_MUL dummy inflated it).
+ */
+const HP_CHECK_SHARE = 0.05;
+const HP_SCALED_RATIO = 2;
+/** Speed factor of the answers probe's enemies (bot tuning: they stay in reach a while). */
+const ANSWER_SPEED_MUL = 0.5;
+/** A trait of the coming wave counts as answered at this board total of its answer scores (bot tuning). */
+const ANSWERED_AT = 0.5;
+/** Handbook text of an unblockable enemy (botPrtsWave.js TEXT_CLASSES `unblockable`). */
+const UNBLOCKABLE_RE = /无法被阻挡|不可阻挡|无法阻挡/;
+/** Fixed seed of every probe battle (bot tuning). */
+const PROBE_SEED = 1;
+/** Profiles kept per data source at most; past it the cache starts over (bounded memory, bot tuning). */
+const CACHE_MAX = 2048;
+/** Lane tiles in reach that count as full reach (bot tuning: a 3-3 sniper grid covers about 6 lane tiles). */
+const REACH_FULL_TILES = 6;
+/** Statuses that stop an enemy (SIM.md §3 catalogue: no move, no attack or no block); the rest of a status counts half. */
+const HARD_CONTROL = new Set(['stun', 'freeze', 'sleep', 'bind', 'levitate', 'fear']);
+/** Statuses that slow an enemy (counted half in control). */
+const SOFT_CONTROL = new Set(['slow', 'sluggish', 'cold', 'tremble']);
+/**
+ * DEF / RES grids every probe hit is recomputed on with the sim's own formula (attack/calculation.js
+ * calculateBaseDamage: DEF subtracted with its 5 % floor, RES a percentage), so the damage against any target is read
+ * off the grid (linear between points). Bot tuning: the steps; the data's normal and elite enemies sit inside them.
+ */
+const DEF_STEP = 50;
+const DEF_MAX = 2000;
+const RES_STEP = 5;
+const RES_MAX = 100;
+export const DEF_GRID = Object.freeze(Array.from({ length: DEF_MAX / DEF_STEP + 1 }, (_, i) => i * DEF_STEP));
+export const RES_GRID = Object.freeze(Array.from({ length: RES_MAX / RES_STEP + 1 }, (_, i) => i * RES_STEP));
+/** Percentiles of the band's enemy DEF / RES for the standard targets (bot tuning): plain = p50, high = p90. */
+const P_PLAIN = 0.5;
+const P_HIGH = 0.9;
+/**
+ * A hit on a target in state S that does this many times the mean unmitigated damage of its hits on targets in no state
+ * marks the operator's damage as conditional on S (bot tuning); at least COND_MIN_HITS such hits.
+ */
+const COND_RATIO = 1.3;
+const COND_MIN_HITS = 5;
+/**
+ * Conditions the official text names (word → condition key: a sim status, or `burst:<element>` — the element keys of
+ * sim/constants.js ELEMENT and their official names).
+ */
+const STATED_CONDITIONS = Object.freeze([
+  ['stun', /晕眩/], ['freeze', /冻结/], ['slow', /减速/], ['sluggish', /停顿/], ['bind', /束缚/], ['sleep', /沉睡|睡眠/],
+  ['levitate', /浮空/], ['fragile', /脆弱/], ['cold', /寒冷/],
+  ['burst:burn', /灼燃/], ['burst:neural', /神经/], ['burst:apoptosis', /凋亡/], ['burst:erosion', /侵蚀/], ['burst:necrosis', /坏死/],
+]);
+/**
+ * The text says its damage DEPENDS on the condition, not that it causes it: the condition word followed, within the same
+ * clause, by 的敌人 / 的目标 ("对晕眩的敌人", "攻击处于凋亡损伤爆发的目标"), or 若…则 / 时 after the word.
+ */
+const DEPENDS_ON = (re) => new RegExp(`(${re.source})[^，。；]{0,10}(的敌人|的目标|状态下|时[^，。；]{0,6}(伤害|攻击力))`);
+
+/**
+ * What a board needs per ground lane of the coming round, in job units (bot tuning): one full holder, the lane's enemy
+ * HP flow removed once, half of the lane's healing demand covered, one lane's reach; plus one anti-air when the wave
+ * has air. Control and support have no need: they add to the others.
+ */
+const NEED = Object.freeze({ holds: 1, deals: 1, heals: 0.5, reaches: 1 });
+
+/**
+ * Trait facts the official trait text states (data/chess.json `trait.desc`; class → pattern). Read, never acted on by
+ * name: they describe how it works, the measurements say how strong.
+ */
+const TRAIT_FACTS = Object.freeze([
+  ['rangedWhenNotBlocking', /不阻挡敌人时.*远程|可以进行远程攻击/],
+  ['cannotBeHealed', /无法被友方角色治疗|不成为其他角色的治疗目标/],
+  ['healsByAttacking', /攻击敌人时.*治疗/],
+  ['noAttack', /不攻击/],
+  ['displaces', /位移|推|拉/],
+  ['summons', /召唤|浮游单元|炼金单元/],
+  ['hitsAllBlocked', /同时攻击阻挡的所有敌人/],
+  ['areaDamage', /群体|范围内的所有敌人/],
+  ['slowsOnHit', /停顿|减速/],
+  ['healsAllies', /恢复.*生命|治疗/],
+  ['elemental', /元素(损伤|伤害)/],
+  ['revealsStealth', /隐匿(效果)?失效/],
+]);
+/** Facts read from the whole official text (trait, skill, talents), not the trait line alone. */
+const WHOLE_TEXT_FACTS = new Set(['elemental', 'revealsStealth']);
+
+const DIRS = Object.freeze(['RIGHT', 'LEFT', 'UP', 'DOWN']);
+
+// ---------------------------------------------------------------------------------------------------------------
+// stage and pressure (data only)
+
+const stageMemo = new WeakMap();
+
+/** The data's reference stage: active, highest `weight`, then id (data/stages.json). */
+function refStage(gd) {
+  if (stageMemo.has(gd)) return stageMemo.get(gd);
+  let best = null;
+  for (const [id, st] of Object.entries(gd?.raw?.stages || {})) {
+    if (!st || st.active !== true || !Array.isArray(st.rows)) continue;
+    const w = num(st.weight);
+    if (!best || w > best.w || (w === best.w && id < best.id)) best = { id, w, st };
+  }
+  const v = best ? { id: best.id, stage: best.st, map: buildDeployMap(best.st) } : null;
+  stageMemo.set(gd, v);
+  return v;
+}
+
+/** The stage's own-board tiles [[r, c]…] of the ground path start->end, the objective left out (botPrtsWave.js routeTiles). */
+function laneTiles(stage, start, end) {
+  const paths = stage.groundPathsWithDevices || stage.groundPaths || {};
+  const path = paths[`${start[0]},${start[1]}->${end[0]},${end[1]}`];
+  if (!Array.isArray(path)) return [];
+  const own = path.filter(([r, c]) => r >= FIELD.r0 && r <= FIELD.r1 && c >= 0 && c <= FIELD.c1);
+  if (own.length > 1) own.pop();
+  return own.map(([r, c]) => [r, c]);
+}
+
+/** The round of band `bi` the probes play: the band's last round with a normal wave template, else its first. */
+function bandRound(gd, bi) {
+  const [lo, hi] = PRTS_PROFILE_BANDS[bi];
+  for (let r = hi; r >= lo; r--) {
+    const id = gd.roundCfg?.(r)?.template;
+    if (typeof id === 'string' && gd.wave(id)?.kind === 'normal') return r;
+  }
+  return lo;
+}
+
+/** Index of the band of `round` (rounds past the last band take the last). */
+export function prtsProfileBand(round) {
+  const r = Math.max(1, Math.floor(num(round)) || 1);
+  for (let i = 0; i < PRTS_PROFILE_BANDS.length; i++) if (r <= PRTS_PROFILE_BANDS[i][1]) return i;
+  return PRTS_PROFILE_BANDS.length - 1;
+}
+
+const pressureMemo = new WeakMap();
+
+/**
+ * One lane's pressure of band `bi` (header): { round, stageId, gate, end, tiles, spawns: [{ time, key, count, interval }],
+ * flyKey, mods } or null (no template, no stage path). Spawns are cut to a window by `windowSpawns`.
+ */
+function bandPressure(gd, bi) {
+  let memo = pressureMemo.get(gd);
+  if (!memo) {
+    memo = new Map();
+    pressureMemo.set(gd, memo);
+  }
+  if (memo.has(bi)) return memo.get(bi);
+  const ref = refStage(gd);
+  const round = bandRound(gd, bi);
+  const tpl = gd.wave(gd.roundCfg?.(round)?.template);
+  let v = null;
+  if (ref && tpl && Array.isArray(tpl.routes) && Array.isArray(tpl.spawns)) {
+    const mods = roundMods(gd.enemyScale(round));
+    const gates = new Map();
+    const fly = new Map();
+    for (const s of tpl.spawns) {
+      const rt = tpl.routes[s?.routeIndex ?? 0];
+      if (!rt || !gd.enemy(s.key)) continue;
+      const n = Math.max(1, num(s.count));
+      if (rt.motion === 'FLY') {
+        fly.set(s.key, (fly.get(s.key) || 0) + n);
+        continue;
+      }
+      const k = `${rt.start}->${rt.end}`;
+      const g = gates.get(k) || { k, start: rt.start, end: rt.end, n: 0, list: [] };
+      g.n += n;
+      g.list.push({ time: num(s.time), key: s.key, count: n, interval: num(s.interval) });
+      gates.set(k, g);
+    }
+    const lane = [...gates.values()].sort((a, b) => b.n - a.n || (a.k < b.k ? -1 : 1))[0];
+    const tiles = lane ? laneTiles(ref.stage, lane.start, lane.end) : [];
+    if (lane && tiles.length > WALL_INDEX + 1) {
+      const flyKey = [...fly.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0]?.[0] ?? null;
+      v = { round, stageId: ref.id, gate: lane.start, end: lane.end, tiles, spawns: lane.list, flyKey, mods };
+    }
+  }
+  memo.set(bi, v);
+  return v;
+}
+
+/**
+ * The lane's ground spawns inside `seconds` at ladder step `step` (HP and ATK × step), their first spawn time and the
+ * step-1 scaled HP per second (data maxHp × hpMul).
+ */
+function windowSpawns(gd, p, seconds, step = 1) {
+  const list = p.spawns.filter((s) => s.time < seconds);
+  const mods = { ...p.mods, hpMul: num(p.mods.hpMul || 1) * step, atkMul: num(p.mods.atkMul || 1) * step };
+  const ground = list.map((s) => ({ time: s.time, enemyKey: s.key, routeIndex: 0, count: s.count, interval: s.interval, mods }));
+  const t0 = list.reduce((t, s) => Math.min(t, s.time), Infinity);
+  const hp = list.reduce((n, s) => n + num(gd.enemy(s.key)?.stats?.maxHp) * num(p.mods.hpMul || 1) * s.count, 0);
+  return { ground, t0: Number.isFinite(t0) ? t0 : 0, hpFlow: hp / seconds };
+}
+
+/** The probe routes: the lane on the ground, and the same tiles flown. */
+function probeRoutes(p) {
+  return [
+    { motion: 'WALK', start: p.gate, end: p.end, checkpoints: [] },
+    { motion: 'FLY', start: p.gate, end: p.end, checkpoints: p.tiles.slice(1) },
+  ];
+}
+
+/**
+ * The standard blocker / wall: the data's sturdiest defender (highest `stats.maxHp` of profession TANK, then id) whose
+ * trait does not say it cannot be healed (TRAIT_FACTS cannotBeHealed) — a healer beside it must be able to heal it.
+ */
+const wallMemo = new WeakMap();
+const factRe = (k) => TRAIT_FACTS.find(([x]) => x === k)[1];
+const NO_HEAL_RE = factRe('cannotBeHealed');
+export function prtsStandardBlocker(gd) {
+  if (wallMemo.has(gd)) return wallMemo.get(gd);
+  let best = null;
+  for (const [id, r] of Object.entries(gd?.raw?.chess || {})) {
+    if (!r || r.profession !== 'TANK' || r.isHidden || r.isGolden || NO_HEAL_RE.test(String(r.trait?.desc || ''))) continue;
+    const hp = num(r.stats?.maxHp);
+    if (!best || hp > best.hp || (hp === best.hp && id < best.id)) best = { id, hp };
+  }
+  const id = best ? best.id : null;
+  wallMemo.set(gd, id);
+  return id;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// layer 1: how it works (data)
+
+/** Seconds per SP point of a skill (data spType: by time at stats.spRecovery per second, else one per attack interval). */
+function secondsPerSp(def) {
+  const t = String(def?.skill?.spType || '').toLowerCase();
+  if (t.includes('attack') || t.includes('hit') || t.includes('hurt') || t.includes('defen')) return Math.max(0.1, num(def?.stats?.bat) || 1);
+  return 1 / Math.max(0.1, num(def?.stats?.spRecovery) || 1);
+}
+
+/** The probe window of a record (header): two full skill cycles, inside WINDOW_MIN..WINDOW_MAX, rounded to WINDOW_STEP. */
+function windowOf(def) {
+  const sk = def?.skill;
+  let need = 0;
+  if (sk && num(sk.spCost) > 0) {
+    const per = secondsPerSp(def);
+    need = (Math.max(0, num(sk.spCost) - num(sk.initSp)) * per) + num(sk.duration) + (num(sk.spCost) * per) + num(sk.duration);
+  }
+  const w = Math.max(WINDOW_MIN, Math.min(WINDOW_MAX, need));
+  return Math.min(WINDOW_MAX, Math.ceil(w / WINDOW_STEP) * WINDOW_STEP);
+}
+
+/** The official trait, skill and talent text of a record (data/chess.json), one string. */
+function textOf(raw, def) {
+  const texts = [raw?.trait?.desc, raw?.skill?.desc, ...(Array.isArray(raw?.talents) ? raw.talents.map((t) => t?.desc) : []), def?.trait];
+  return texts.filter((t) => typeof t === 'string').join('\n');
+}
+
+/** Layer 1 from the record (header). */
+function mechanicsOf(def, raw) {
+  const trait = String(raw?.trait?.desc ?? def?.trait ?? '');
+  const all = textOf(raw, def);
+  const facts = {};
+  for (const [k, re] of TRAIT_FACTS) facts[k] = WHOLE_TEXT_FACTS.has(k) ? re.test(all) : re.test(trait);
+  const sk = def?.skill || null;
+  const tokens = Array.isArray(def?.tokens) ? def.tokens : Array.isArray(raw?.tokens) ? raw.tokens : [];
+  return {
+    profession: def?.profession ?? raw?.profession ?? null,
+    subProfessionId: def?.subProf ?? raw?.subProfessionId ?? null,
+    position: def?.position ?? raw?.position ?? null,
+    attackKind: def?.attackKind ?? raw?.attackKind ?? null,
+    dmgType: def?.dmgType ?? raw?.dmgType ?? null,
+    blockCnt: num(def?.stats?.blockCnt ?? raw?.stats?.blockCnt),
+    rangeTiles: Array.isArray(def?.rangeGrid) ? def.rangeGrid.length : Array.isArray(raw?.rangeGrid) ? raw.rangeGrid.length : 0,
+    canHitFly: !!(def?.canHitFly ?? raw?.canHitFly),
+    targetPriority: def?.targetPriority ?? raw?.targetPriority ?? null,
+    summonIds: tokens.map((t) => (typeof t === 'string' ? t : t?.id)).filter((t) => typeof t === 'string').slice(0, 8),
+    skill: sk ? { id: sk.id, spType: sk.spType ?? null, spCost: num(sk.spCost), initSp: num(sk.initSp), duration: num(sk.duration), skillType: sk.skillType ?? null } : null,
+    trait: facts,
+    statedConditions: STATED_CONDITIONS.filter(([, re]) => re.test(all)).map(([k]) => k),
+    dependsOn: STATED_CONDITIONS.filter(([, re]) => DEPENDS_ON(re).test(all)).map(([k]) => k),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// placement (data: the record's range grid and position on the reference stage's deploy map)
+
+function covered(def, r, c, dir, keys) {
+  const area = new Set(rangeTiles(def, r, c, dir));
+  let n = 0;
+  for (const k of keys) if (area.has(k)) n++;
+  return { n, area };
+}
+
+/** The best facing on (r, c): most lane tiles covered, then DIRS order. */
+function bestDir(def, r, c, keys) {
+  let best = null;
+  for (const dir of DIRS) {
+    const { n, area } = covered(def, r, c, dir, keys);
+    if (!best || n > best.n) best = { dir, n, area };
+  }
+  return best;
+}
+
+/** The first placeable lane tile from index `i` toward the gate (then away) for placement class `pos`, not in `taken`. */
+function laneTileFrom(map, pos, tiles, i, taken = new Set()) {
+  for (let d = 0; d < tiles.length; d++) {
+    for (const j of [i - d, i + d]) {
+      const t = tiles[j];
+      if (!t || taken.has(tileKey(t[0], t[1]))) continue;
+      if (canPlace(map, pos, t[0], t[1])) return t;
+    }
+  }
+  return null;
+}
+
+/**
+ * A unit's tile by a blocker on `wall`, by position kind:
+ *   'behind': not blocking — a deploy tile off the lane, or a lane tile past the wall, whose range covers the wall's
+ *     tile (where its blocked enemies stand) and the most lane tiles in front of it (a ranged-capable record stands on
+ *     either tile class, board.js canPlace; the reference stage has ground deploy tiles only); null when none covers;
+ *   'front': blocking — the lane tile in front of the wall (toward the gate).
+ * `taken`: tile keys already used. Returns { k, r, c, dir, n (lane tiles in front covered), area, kind } or null.
+ */
+function sideTile(def, pos, map, tiles, wall, taken = new Set(), kind = 'behind') {
+  const front = tiles.slice(0, WALL_INDEX + 1).map(([r, c]) => tileKey(r, c));
+  const wallKey = tileKey(wall[0], wall[1]);
+  const laneIndex = new Map(tiles.map(([r, c], i) => [tileKey(r, c), i]));
+  const used = new Set([...taken, wallKey]);
+  if (kind === 'front') {
+    for (let i = WALL_INDEX - 1; i >= 0; i--) {
+      const [r, c] = tiles[i];
+      const k = tileKey(r, c);
+      if (used.has(k) || !canPlace(map, pos, r, c)) continue;
+      const d = bestDir(def, r, c, front);
+      return { k, r, c, dir: d.dir, n: d.n, area: d.area, kind };
+    }
+    return null;
+  }
+  let best = null;
+  for (const k of map.keys()) {
+    const li = laneIndex.get(k);
+    if (used.has(k) || (li != null && li <= WALL_INDEX)) continue;
+    const [r, c] = k.split(',').map(Number);
+    if (!canPlace(map, pos, r, c)) continue;
+    const d = bestDir(def, r, c, front);
+    if (!d.area.has(wallKey)) continue;
+    // off the lane before a lane tile past the wall (an enemy that gets past the wall reaches the latter)
+    const off = li == null ? 1 : 0;
+    if (!best || d.n > best.n || (d.n === best.n && (off > best.off || (off === best.off && k < best.k)))) best = { k, r, c, dir: d.dir, n: d.n, area: d.area, off, kind };
+  }
+  return best;
+}
+
+/** A tile by the wall: `kind` first, the other kind when it has none. */
+const anyTile = (def, pos, map, tiles, wall, taken, kind = 'behind') =>
+  sideTile(def, pos, map, tiles, wall, taken, kind) || sideTile(def, pos, map, tiles, wall, taken, kind === 'behind' ? 'front' : 'behind');
+
+/** Up to `n` deploy tiles inside `area`, off the lane, not in `taken` (nearest to (r, c) first, then key). */
+function patientTiles(map, tiles, area, r, c, taken, n) {
+  const onLane = new Set(tiles.map(([a, b]) => tileKey(a, b)));
+  const list = [];
+  for (const k of map.keys()) {
+    if (onLane.has(k) || taken.has(k) || !area?.has(k)) continue;
+    const [a, b] = k.split(',').map(Number);
+    list.push({ k, r: a, c: b, d: Math.hypot(a - r, b - c) });
+  }
+  // tiles outside the area when the range holds too few (a melee healer): the nearest deploy tiles
+  if (list.length < n) {
+    for (const k of map.keys()) {
+      if (onLane.has(k) || taken.has(k) || list.some((x) => x.k === k)) continue;
+      const [a, b] = k.split(',').map(Number);
+      list.push({ k, r: a, c: b, d: 100 + Math.hypot(a - r, b - c) });
+    }
+  }
+  return list.sort((x, y) => x.d - y.d || (x.k < y.k ? -1 : 1)).slice(0, n);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// probes
+
+let probeCount = 0;
+
+function newProbe(m, p, units, spawns, seconds) {
+  if (typeof m?.newBattle !== 'function') return null;
+  let b;
+  try {
+    b = m.newBattle({
+      seed: PROBE_SEED, kind: 'normal', modeId: m.modeId, round: p.round, stageId: p.stageId, rect: { ...GEO.NORMAL_RECT },
+      timeLimit: seconds + 30,
+      players: [{ playerId: 'probe', seat: 0, side: 'L', colOffset: 0, bonds: {}, units }],
+      spawns: spawns.map((s) => ({ ...s, mods: { ...s.mods }, ownerPlayerId: 'probe' })),
+      routes: probeRoutes(p), flags: { ...(m.gd?.dp || {}) }, fieldId: 'probe', enemyOverrides: {}, waveId: null,
+      // no stage devices (SIM.md §1 `devices: false`): the reference stage's crates and its 盟约寒风 (a timed 寒冷 on every
+      // enemy) are the stage's, not the operator's — with them a stage status reads as the operator's condition
+      recordEvents: false, devices: false,
+    }, { preview: true });
+  } catch {
+    return null;
+  }
+  if (!b || typeof b.step !== 'function' || typeof b.start !== 'function' || typeof b.on !== 'function') return null;
+  probeCount++;
+  return b;
+}
+
+/** Is `u` the operator or one of its summons (`ownerUnit` chain)? */
+function ownedBy(u, op) {
+  for (let x = u, i = 0; x && i < 4; x = x.ownerUnit, i++) if (x === op) return true; // loop-cap: 4 owner links
+  return false;
+}
+
+const unitOf = (b, uid) => (b.allyUnits || []).find((u) => u && u.kind === 'op' && u.uid === uid) || null;
+
+/**
+ * Hooks every probe reads for its operator: the skill (from the sim state every tick: `skill.activations`, the active
+ * flag — a passive skill is reported as passive, never as "never cast") and what only the sim shows — statuses put on
+ * enemies (as new control coverage per enemy and status, so a refresh is not counted twice), buffs and shields given to
+ * other allies (Battle.addBuff, wrapped like botPrtsWave.js wraps fx), enemies moved (Battle.displace, wrapped: only in
+ * a probe where the operator is the one unit able to act), attacks at range while blocking nothing.
+ */
+function watch(b, getOp, { displace = false } = {}) {
+  const w = {
+    firstCast: null, activeTicks: 0, ticks: 0,
+    control: {}, controlSeconds: 0, hardSeconds: 0,
+    buffSeconds: 0, shield: 0, buffKeys: [], moved: 0, rangedUnblocked: 0, attacks: 0,
+  };
+  const until = new Map();
+  b.on('statusApplied', (c) => {
+    const op = getOp();
+    if (!op || !c?.source || !ownedBy(c.source, op) || c.target?.side === 'ally' || typeof c.status !== 'string') return;
+    const d = num(c.duration);
+    if (!(d > 0) || !Number.isFinite(d)) return;
+    const k = `${c.target.id}|${c.status}`;
+    const from = Math.max(b.time, until.get(k) ?? 0);
+    const add = Math.max(0, b.time + d - from);
+    until.set(k, Math.max(until.get(k) ?? 0, b.time + d));
+    if (until.size > 512) until.clear();
+    w.control[c.status] = (w.control[c.status] || 0) + add;
+    if (HARD_CONTROL.has(c.status)) w.hardSeconds += add;
+    w.controlSeconds += HARD_CONTROL.has(c.status) ? add : SOFT_CONTROL.has(c.status) ? add * 0.5 : 0;
+  }, { priority: -9000, owner: 'prts-unit-profile' });
+  b.on('attack', (c) => {
+    const op = getOp();
+    if (!op || c?.attacker !== op) return;
+    w.attacks++;
+    const t = Array.isArray(c.targets) ? c.targets[0] : null;
+    if (t && t.side !== 'ally' && !(op.blocking?.length) && Math.hypot(num(t.x) - num(op.x), num(t.y) - num(op.y)) > 1.5) w.rangedUnblocked++;
+  }, { priority: -9000, owner: 'prts-unit-profile' });
+  const add0 = b.addBuff;
+  b.addBuff = function probeBuff(unit, spec) {
+    const out = add0.call(this, unit, spec);
+    try {
+      const op = getOp();
+      if (op && out && spec?.source && ownedBy(spec.source, op) && unit?.side === 'ally' && !ownedBy(unit, op) && !spec.status) {
+        const d = num(spec.duration);
+        w.buffSeconds += d > 0 && Number.isFinite(d) ? d : TICK;
+        w.shield += num(out.shield);
+        if (w.buffKeys.length < 8 && !w.buffKeys.includes(String(spec.key))) w.buffKeys.push(String(spec.key));
+      }
+    } catch { /* a probe never breaks */ }
+    return out;
+  };
+  if (displace && typeof b.displace === 'function') {
+    const d0 = b.displace;
+    b.displace = function probeDisplace(...args) {
+      if (args[0]?.side !== 'ally') w.moved++;
+      return d0.apply(this, args);
+    };
+  }
+  w.tick = () => {
+    const op = getOp();
+    w.ticks++;
+    const sk = op?.skill;
+    if (!sk) return;
+    if (sk.active && sk.kind !== 'passive') w.activeTicks++;
+    if (w.firstCast == null && (num(sk.activations) > 0 || (sk.active && sk.kind !== 'passive'))) w.firstCast = b.time;
+  };
+  w.skill = () => {
+    const sk = getOp()?.skill;
+    const casts = num(sk?.activations);
+    let state;
+    if (!sk || sk.noSkill) state = 'none';
+    else if (sk.kind === 'passive') state = 'passive';
+    else if (casts > 0 || w.activeTicks > 0) state = 'fired';
+    else if (num(sk.spTotal ?? sk.sp) < num(sk.spCost)) state = 'spShort';
+    else state = 'readyUnused';
+    return {
+      state, casts, firstCast: w.firstCast, uptime: w.ticks > 0 ? w.activeTicks / w.ticks : 0,
+      spEnd: num(sk?.spTotal ?? sk?.sp), spCost: num(sk?.spCost),
+    };
+  };
+  return w;
+}
+
+/** One rung of the hold ladder (header). */
+function holdProbe(m, p, unit, def, pos, map, seconds, step) {
+  const t = laneTileFrom(map, pos, p.tiles, HOLD_INDEX);
+  if (!t) return null;
+  const laneKeys = p.tiles.map(([r, c]) => tileKey(r, c));
+  const dir = bestDir(def, t[0], t[1], laneKeys).dir;
+  const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
+  const b = newProbe(m, p, [{ ...unit, uid: 1, row: t[0], col: t[1], dir }], ground, seconds);
+  if (!b) return null;
+  const out = { step, tile: tileKey(t[0], t[1]), t0, fellAt: null, leaks: 0, spawned: 0, kills: 0, blockSeconds: 0, hpEnd: 0, taken: 0 };
+  let op = null;
+  try {
+    const w = watch(b, () => op);
+    b.start();
+    op = unitOf(b, 1);
+    if (!op) return null;
+    const seen = new Set();
+    const ticks = Math.ceil(seconds / TICK);
+    for (let i = 0; i < ticks && !b.finished; i++) { // loop-cap: the window's ticks
+      b.step();
+      w.tick();
+      for (const e of b.enemies || []) if (e) seen.add(e);
+      if (out.fellAt == null && (!op.alive || op.isDown)) {
+        out.fellAt = b.time;
+        out.leaks = num(b.leakedCount);
+        out.spawned = seen.size;
+        out.kills = num(op.stats?.kills);
+        break;
+      }
+      out.blockSeconds += (op.blocking?.length || 0) * TICK;
+    }
+    if (out.fellAt == null) {
+      out.leaks = num(b.leakedCount);
+      out.spawned = seen.size;
+      out.kills = num(op.stats?.kills);
+      out.hpEnd = op.s?.maxHp > 0 ? Math.max(0, op.hp) / op.s.maxHp : 0;
+    }
+    out.taken = num(op.stats?.taken);
+    out.skill = w.skill();
+  } catch {
+    return null;
+  }
+  out.held = out.fellAt == null && out.leaks === 0;
+  return out;
+}
+
+/**
+ * The hold ladder (header): rungs at HOLD_STEPS until one is not held. { rungs, held (rungs held), heldStep (its
+ * multiplier, 0 for none), hpAtHeld (HP left at the highest rung held), first (rung 1) }.
+ */
+function holdLadder(m, p, unit, def, pos, map, seconds) {
+  const rungs = [];
+  for (const step of HOLD_STEPS) { // loop-cap: HOLD_STEPS
+    const r = holdProbe(m, p, unit, def, pos, map, seconds, step);
+    if (!r) break;
+    rungs.push(r);
+    if (!r.held) break;
+  }
+  if (!rungs.length) return null;
+  const held = rungs.filter((r) => r.held).length;
+  return { rungs, held, heldStep: held ? HOLD_STEPS[held - 1] : 0, hpAtHeld: held ? rungs[held - 1].hpEnd : 0, first: rungs[0] };
+}
+
+/**
+ * Probe "deal" (header). Options: `place` — 'behind' (not blocking, the default; the other kind when it has no such
+ * tile) or 'front' (on the lane in front of the wall, blocking); `supplier` (a chess id) fields a standard supplier of a
+ * condition beside it; `realHp` keeps the band's real enemy HP (enemies die) for the HP-based check.
+ */
+function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place = 'behind', realHp = false } = {}) {
+  const wid = prtsStandardBlocker(m.gd);
+  const wall = laneTileFrom(map, 'melee', p.tiles, WALL_INDEX);
+  if (!wid || !wall) return null;
+  const at = place === 'front' ? sideTile(def, pos, map, p.tiles, wall, new Set(), 'front') : anyTile(def, pos, map, p.tiles, wall, new Set());
+  if (!at) return null;
+  const laneKeys = p.tiles.map(([r, c]) => tileKey(r, c));
+  const wallDir = bestDir(m.gd.chess(wid), wall[0], wall[1], laneKeys).dir;
+  const { ground, t0 } = windowSpawns(m.gd, p, seconds);
+  const hpMul = realHp ? 1 : DEAL_HP_MUL;
+  const big = (s, speed = 1) => ({ ...s, mods: { ...s.mods, hpMul: num(s.mods.hpMul || 1) * hpMul, speedMul: num(s.mods.speedMul || 1) * speed } });
+  const spawnKeys = new Set([...ground.map((s) => s.enemyKey), p.flyKey]);
+  const air = p.flyKey ? [big({ time: t0, enemyKey: p.flyKey, routeIndex: 1, count: AIR_COUNT, interval: 2, mods: p.mods }, AIR_SPEED_MUL)] : [];
+  const units = [
+    { ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir },
+    { uid: 2, kind: 'chess', chessId: wid, row: wall[0], col: wall[1], dir: wallDir, items: [] },
+  ];
+  if (supplier) {
+    const sr = m.gd.chess(supplier);
+    const st = sr ? anyTile(sr, positionClass(sr), map, p.tiles, wall, new Set([at.k])) : null;
+    if (!st) return null;
+    units.push({ uid: 3, kind: 'chess', chessId: supplier, row: st.r, col: st.c, dir: st.dir, items: [] });
+  }
+  const b = newProbe(m, p, units, [...ground.map((s) => big(s)), ...air], seconds);
+  if (!b) return null;
+  const out = {
+    tile: at.k, dir: at.dir, place: at.kind, laneCovered: at.n, t0, window: seconds, supplier, realHp,
+    // HP removed by the sim's damage types (SIM.md §4: 'phys', 'arts', 'true', 'elemental'; anything else → other) and by
+    // 流失 (attack/health.js loseHp: no damage hooks, hook `hpChanged` kind 'hpLoss'), its own type
+    dmg: { phys: 0, arts: 0, true: 0, elemental: 0, other: 0, hpLoss: 0 }, airDmg: 0, total: 0, inSkill: 0, outSkill: 0, firstHit: null,
+    // HP removed from enemy-side units the wave did not send (enemy summons and decoys made in the fight; part of the totals)
+    toSpawned: 0,
+    // enemy attacks aimed at it (hook enemyAttackStart): its exposure in this position, per second of the window
+    attackedBy: 0, blocked: 0,
+    // HP removed by each of its summons (defId → HP), part of the totals above
+    bySummon: {},
+    // the same hits recomputed against the DEF / RES grids (phys on DEF, arts on RES, the rest as dealt)
+    vsDef: DEF_GRID.map(() => 0), vsRes: RES_GRID.map(() => 0), flat: 0,
+    element: {}, bursts: 0,
+    // per target state at the hit: unmitigated damage, hits, who put the state there ('' = no state)
+    cond: {}, condFirst: {},
+  };
+  let op = null;
+  let sup = null;
+  const note = (src, target, v) => {
+    if (src !== op) out.bySummon[src.defId || 'summon'] = (out.bySummon[src.defId || 'summon'] || 0) + v;
+    if (target?.isFlying) out.airDmg += v;
+    if (target?.defId && !spawnKeys.has(target.defId)) out.toSpawned += v;
+    if (op.skill?.active && op.skill.kind !== 'passive') out.inSkill += v;
+    else out.outSkill += v;
+    if (out.firstHit == null) out.firstHit = b.time;
+  };
+  try {
+    const w = watch(b, () => op, { displace: !supplier });
+    b.on('damageApplied', (c) => {
+      const src = c?.credit || c?.source;
+      if (!op || !src || !ownedBy(src, op) || c.target?.side === 'ally') return;
+      const v = num(c.hpRemoved);
+      if (!(v > 0)) return;
+      const ty = c.dmg?.type;
+      out.dmg[Object.hasOwn(out.dmg, ty) && ty !== 'hpLoss' ? ty : 'other'] += v;
+      note(src, c.target, v);
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    // 流失 on enemies (no damage hooks: attack/health.js loseHp → applyHpDecrease, kind 'hpLoss')
+    b.on('hpChanged', (c) => {
+      const src = c?.credit || c?.source;
+      if (!op || c?.kind !== 'hpLoss' || !src || !ownedBy(src, op) || c.target?.side === 'ally' || !(num(c.delta) < 0)) return;
+      out.dmg.hpLoss += -num(c.delta);
+      note(src, c.target, -num(c.delta));
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('enemyAttackStart', (c) => {
+      if (op && Array.isArray(c?.targets) && c.targets.includes(op)) out.attackedBy++;
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('damageOutput', (c) => {
+      const src = c?.source;
+      if (!op || !src || !ownedBy(c.credit || src, op) || c.target?.side === 'ally' || !c.dmg) return;
+      const ty = c.dmg.type;
+      const ss = src.s || null;
+      if (ty === 'phys') {
+        for (let i = 0; i < DEF_GRID.length; i++) out.vsDef[i] += calculateBaseDamage(c.dmg, ty, { def: DEF_GRID[i], res: 0 }, ss, c.target);
+      } else if (ty === 'arts') {
+        for (let i = 0; i < RES_GRID.length; i++) out.vsRes[i] += calculateBaseDamage(c.dmg, ty, { def: 0, res: RES_GRID[i] }, ss, c.target);
+      } else {
+        out.flat += num(c.amount);
+      }
+      const raw = calculateBaseDamage(c.dmg, ty, { def: 0, res: 0 }, ss, c.target);
+      // a status, or an element burst's lock (attack/element.js: buff `<element>Burst`, flag `burstLock`), and its source
+      const st = [];
+      for (const bf of c.target.buffs || []) {
+        const k = bf?.status || (bf?.flags?.burstLock ? `burst:${String(bf.key).replace(/Burst$/, '')}` : null);
+        if (!k || st.some((x) => x.k === k) || st.length >= 4) continue;
+        const s = bf.source;
+        st.push({ k, by: !s ? 'none' : ownedBy(s, op) ? 'self' : sup && s === sup ? 'supplier' : s.side === 'enemy' ? 'enemy' : String(s.defId || 'other') });
+      }
+      for (const { k, by } of st.length ? st : [{ k: '', by: '' }]) {
+        const e = out.cond[k] || (out.cond[k] = { dmg: 0, hits: 0, by: {} });
+        e.dmg += raw;
+        e.hits++;
+        if (by) e.by[by] = (e.by[by] || 0) + 1;
+        if (k && out.condFirst[k] == null) out.condFirst[k] = b.time;
+      }
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('elementHit', (c) => {
+      if (!op || !c?.source || !ownedBy(c.credit || c.source, op)) return;
+      const el = String(c.dmg?.element || 'element');
+      out.element[el] = (out.element[el] || 0) + num(c.dmg?.amount) * (Number.isFinite(c.dmg?.mul) ? c.dmg.mul : 1);
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('elementBurst', (c) => {
+      const src = c?.credit || c?.source;
+      if (op && src && ownedBy(src, op)) out.bursts++;
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.start();
+    op = unitOf(b, 1);
+    const wu = unitOf(b, 2);
+    sup = supplier ? unitOf(b, 3) : null;
+    if (!op || !wu || (supplier && !sup)) return null;
+    for (const u of [op, wu, sup]) if (u) b.addBuff(u, { key: 'probe:hold', flags: { invulnerable: true }, persist: true });
+    b.applyStatus(wu, 'disarm', { duration: seconds + 10, source: wu });
+    b.applyStatus(wu, 'silence', { duration: seconds + 10, source: wu });
+    const ticks = Math.ceil(seconds / TICK);
+    for (let i = 0; i < ticks && !b.finished; i++) { // loop-cap: the window's ticks
+      b.step();
+      w.tick();
+      out.blocked += (op.blocking?.length || 0) * TICK;
+    }
+    out.skill = w.skill();
+    out.control = { ...w.control };
+    out.controlSeconds = w.controlSeconds;
+    out.hardSeconds = w.hardSeconds;
+    out.moved = w.moved;
+    out.rangedUnblocked = w.rangedUnblocked;
+    out.attacks = w.attacks;
+    out.summons = (b.allyUnits || []).filter((u) => u && u !== op && u.kind === 'token' && ownedBy(u, op)).length;
+  } catch {
+    return null;
+  }
+  out.total = out.dmg.phys + out.dmg.arts + out.dmg.true + out.dmg.elemental + out.dmg.other + out.dmg.hpLoss;
+  // the HP-based share: true, elemental and 流失 (the types a percent-of-HP effect deals)
+  out.hpBased = out.dmg.true + out.dmg.elemental + out.dmg.hpLoss;
+  return out;
+}
+
+/**
+ * Probe "support" (header; the operator invulnerable: its own survival is the ladder's) at ladder step `step`; with `unit` null the blocker alone (the baseline, no patients).
+ * Returns { step, blockerFell, blockerTaken, heal (effective, on allies other than its own units), healInSkill,
+ * healTargets, bySummon, patientDrain (HP the patients lost to the drain), buffSeconds, shield, buffKeys, skill } or null.
+ */
+function supportProbe(m, p, unit, def, pos, map, seconds, step) {
+  const wid = prtsStandardBlocker(m.gd);
+  const wall = laneTileFrom(map, 'melee', p.tiles, WALL_INDEX);
+  if (!wid || !wall) return null;
+  const wrec = m.gd.chess(wid);
+  const laneKeys = p.tiles.map(([r, c]) => tileKey(r, c));
+  const wallDir = bestDir(wrec, wall[0], wall[1], laneKeys).dir;
+  const units = [{ uid: 2, kind: 'chess', chessId: wid, row: wall[0], col: wall[1], dir: wallDir, items: [] }];
+  if (unit) {
+    const at = anyTile(def, pos, map, p.tiles, wall, new Set());
+    if (!at) return null;
+    units.unshift({ ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir });
+    const taken = new Set([at.k, tileKey(wall[0], wall[1])]);
+    patientTiles(map, p.tiles, at.area, at.r, at.c, taken, PATIENTS).forEach((t, i) => {
+      units.push({ uid: 3 + i, kind: 'chess', chessId: wid, row: t.r, col: t.c, dir: wallDir, items: [] });
+    });
+  }
+  const { ground, t0 } = windowSpawns(m.gd, p, seconds, step);
+  const b = newProbe(m, p, units, ground, seconds);
+  if (!b) return null;
+  const out = {
+    step, t0, blockerFell: null, blockerTaken: 0, heal: 0, healInSkill: 0, healTargets: 0, bySummon: {}, patients: 0,
+    patientDrain: 0, buffSeconds: 0, shield: 0, buffKeys: [],
+  };
+  let op = null;
+  const targets = new Set();
+  try {
+    const w = watch(b, () => op);
+    b.on('hpChanged', (c) => {
+      const src = c?.credit || c?.source;
+      if (!op || !src || !(num(c.delta) > 0) || c.target?.side !== 'ally' || !ownedBy(src, op) || ownedBy(c.target, op)) return;
+      out.heal += num(c.delta);
+      if (src !== op) out.bySummon[src.defId || 'summon'] = (out.bySummon[src.defId || 'summon'] || 0) + num(c.delta);
+      if (op.skill?.active && op.skill.kind !== 'passive') out.healInSkill += num(c.delta);
+      targets.add(c.target);
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.start();
+    op = unit ? unitOf(b, 1) : null;
+    const wu = unitOf(b, 2);
+    if (!wu || (unit && !op)) return null;
+    // the operator itself does not fall here (its own survival is the hold ladder's): what it gives is measured to the end
+    if (op) b.addBuff(op, { key: 'probe:hold', flags: { invulnerable: true }, persist: true });
+    const patients = [];
+    for (let i = 0; i < PATIENTS; i++) {
+      const u = unitOf(b, 3 + i);
+      if (!u) continue;
+      b.applyStatus(u, 'disarm', { duration: seconds + 10, source: u });
+      b.applyStatus(u, 'silence', { duration: seconds + 10, source: u });
+      patients.push(u);
+    }
+    out.patients = patients.length;
+    const ticks = Math.ceil(seconds / TICK);
+    for (let i = 0; i < ticks && !b.finished; i++) { // loop-cap: the window's ticks
+      // the patients' drain (bot tuning PATIENT_DRAIN): a direct HP loss, never below 1, so the healing demand is steady
+      for (const u of patients) {
+        if (!u.alive || !(u.s?.maxHp > 0)) continue;
+        const loss = Math.min(Math.max(0, u.hp - 1), u.s.maxHp * PATIENT_DRAIN * TICK);
+        u.hp -= loss;
+        out.patientDrain += loss;
+      }
+      b.step();
+      w.tick();
+      if (out.blockerFell == null && (!wu.alive || wu.isDown)) out.blockerFell = b.time;
+    }
+    out.blockerTaken = num(wu.stats?.taken);
+    out.healTargets = targets.size;
+    out.buffSeconds = w.buffSeconds;
+    out.shield = w.shield;
+    out.buffKeys = w.buffKeys;
+    if (unit) out.skill = w.skill();
+  } catch {
+    return null;
+  }
+  return out;
+}
+
+/**
+ * The answers probe's enemies of band `bi` by data criteria, keyed by botPrtsWave.js prtsEnemyTraits trait keys: `stealth`
+ * (data acTypes INVISIBLE, as prtsEnemyTraits reads it) and `unblockable` (handbook text, TEXT_CLASSES `unblockable`):
+ * the band's own enemies first (prtsBandTargets keys), else the data's; the lowest data HP, then key.
+ */
+const answerMemo = new WeakMap();
+function answerEnemies(gd, bi) {
+  let memo = answerMemo.get(gd);
+  if (!memo) {
+    memo = new Map();
+    answerMemo.set(gd, memo);
+  }
+  if (memo.has(bi)) return memo.get(bi);
+  const band = new Set(prtsBandTargets(gd, bi).keys);
+  const tests = {
+    stealth: (e) => (e.acTypes || []).includes('INVISIBLE'),
+    unblockable: (e) => (e.abilities || []).some((a) => UNBLOCKABLE_RE.test(String(a?.text || ''))),
+  };
+  const v = {};
+  for (const [trait, ok] of Object.entries(tests)) {
+    const all = Object.entries(gd?.raw?.enemies || {}).filter(([, e]) => e && ok(e));
+    const pick = (list) => list.sort((a, b) => num(a[1].stats?.maxHp) - num(b[1].stats?.maxHp) || (a[0] < b[0] ? -1 : 1))[0]?.[0] ?? null;
+    v[trait] = pick(all.filter(([k]) => band.has(k))) || pick(all);
+  }
+  memo.set(bi, v);
+  return v;
+}
+
+/**
+ * Probe "answers": the operator alone (invulnerable, no wall, so nothing else blocks or reveals) on its usual tile beside
+ * the block point, against one enemy per wave trait (answerEnemies; the lane's flyer for `fly`) at DEAL_HP_MUL × HP and
+ * ANSWER_SPEED_MUL speed, spaced out. Read per trait: HP it removed from that enemy; for stealth also the HP removed
+ * while the enemy was still hidden (targeting.js enemyStealthed: area damage that gets through) and the 反隐 it put on
+ * enemies (status `reveal`, in and outside its skill). { stealth, unblockable, fly } or null.
+ */
+function answersProbe(m, p, unit, def, pos, map, seconds, bi) {
+  const wall = laneTileFrom(map, 'melee', p.tiles, WALL_INDEX);
+  if (!wall) return null;
+  const at = anyTile(def, pos, map, p.tiles, wall, new Set());
+  if (!at) return null;
+  const keys = { ...answerEnemies(m.gd, bi), fly: p.flyKey };
+  const mods = { ...p.mods, hpMul: num(p.mods.hpMul || 1) * DEAL_HP_MUL, speedMul: num(p.mods.speedMul || 1) * ANSWER_SPEED_MUL };
+  const spawns = [];
+  let t = Math.max(1, windowSpawns(m.gd, p, seconds).t0);
+  for (const trait of ['stealth', 'unblockable', 'fly']) {
+    if (!keys[trait]) continue;
+    spawns.push({ time: t, enemyKey: keys[trait], routeIndex: trait === 'fly' ? 1 : 0, count: 1, interval: 0, mods, tag: null });
+    t += 4;
+  }
+  if (!spawns.length) return null;
+  const b = newProbe(m, p, [{ ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir }], spawns, seconds);
+  if (!b) return null;
+  const out = { keys, stealth: { dmg: 0, hidden: 0, reveal: 0, revealInSkill: 0 }, unblockable: { dmg: 0 }, fly: { dmg: 0 } };
+  const traitOf = new Map(Object.entries(keys).filter(([, k]) => k).map(([tr, k]) => [k, tr]));
+  let op = null;
+  const until = new Map();
+  try {
+    const add = (c, v) => {
+      const tr = traitOf.get(c.target?.defId);
+      if (!tr) return;
+      out[tr].dmg += v;
+      if (tr === 'stealth' && enemyStealthed(c.target)) out.stealth.hidden += v;
+    };
+    b.on('damageApplied', (c) => {
+      const src = c?.credit || c?.source;
+      if (op && src && ownedBy(src, op) && num(c.hpRemoved) > 0) add(c, num(c.hpRemoved));
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('hpChanged', (c) => {
+      const src = c?.credit || c?.source;
+      if (op && c?.kind === 'hpLoss' && src && ownedBy(src, op) && num(c.delta) < 0) add(c, -num(c.delta));
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('statusApplied', (c) => {
+      if (!op || c?.status !== 'reveal' || !c.source || !ownedBy(c.source, op) || c.target?.side === 'ally') return;
+      const d = num(c.duration);
+      if (!(d > 0) || !Number.isFinite(d)) return;
+      const k = String(c.target.id);
+      const add = Math.max(0, b.time + d - Math.max(b.time, until.get(k) ?? 0));
+      until.set(k, Math.max(until.get(k) ?? 0, b.time + d));
+      out.stealth.reveal += add;
+      if (op.skill?.active && op.skill.kind !== 'passive') out.stealth.revealInSkill += add;
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.start();
+    op = unitOf(b, 1);
+    if (!op) return null;
+    b.addBuff(op, { key: 'probe:hold', flags: { invulnerable: true }, persist: true });
+    const ticks = Math.ceil(seconds / TICK);
+    for (let i = 0; i < ticks && !b.finished; i++) b.step(); // loop-cap: the window's ticks
+  } catch {
+    return null;
+  }
+  const win = Math.max(1, seconds - spawns[0].time);
+  for (const tr of ['stealth', 'unblockable', 'fly']) out[tr].dps = out[tr].dmg / win;
+  out.stealth.hiddenDps = out.stealth.hidden / win;
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// damage by target type and conditions
+
+/** Linear read of a grid at x. */
+function gridAt(grid, step, vals, x) {
+  const v = Math.max(0, Math.min(grid[grid.length - 1], num(x)));
+  const i = Math.min(grid.length - 2, Math.floor(v / step));
+  const f = (v - grid[i]) / step;
+  return vals[i] * (1 - f) + vals[i + 1] * f;
+}
+
+/** Percentile `q` of a sorted list. */
+const pct = (list, q) => (list.length ? list[Math.min(list.length - 1, Math.floor(q * (list.length - 1) + 0.5))] : 0);
+
+const targetMemo = new WeakMap();
+
+/**
+ * The band's standard targets from data/enemies.json: every enemy the band can field (the factions.json entries of the
+ * band's half — `firstHalf` against generation.firstHalfMaxRound — with their N / E keys, and the band template's own
+ * keys); plain = (p50 DEF, p50 RES), highDef = (p90 DEF, p50 RES), highRes = (p50 DEF, p90 RES). Round scale mods do not
+ * touch DEF or RES (waves.js roundMods: HP, ATK, speed).
+ */
+export function prtsBandTargets(gd, bi) {
+  let memo = targetMemo.get(gd);
+  if (!memo) {
+    memo = new Map();
+    targetMemo.set(gd, memo);
+  }
+  if (memo.has(bi)) return memo.get(bi);
+  const round = bandRound(gd, bi);
+  const g = gd.factions?.generation || {};
+  const halfMax = Number.isInteger(g.firstHalfMaxRound) ? g.firstHalfMaxRound : Math.floor((Number.isInteger(g.maxLevelCnt) ? g.maxLevelCnt : 15) / 2);
+  const half = round <= halfMax;
+  const keys = new Set();
+  for (const e of Object.values(gd.factions?.entries || {})) {
+    if (!e || !!e.firstHalf !== half) continue;
+    keys.add(e.key);
+    for (const x of [...(e.N || []), ...(e.E || [])]) if (typeof x?.key === 'string') keys.add(x.key);
+  }
+  for (const s of gd.wave(gd.roundCfg?.(round)?.template)?.spawns || []) if (typeof s?.key === 'string') keys.add(s.key);
+  const defs = [];
+  const ress = [];
+  for (const k of keys) {
+    const st = gd.enemy(k)?.stats;
+    if (!st) continue;
+    defs.push(num(st.def));
+    ress.push(num(st.res));
+  }
+  defs.sort((a, b) => a - b);
+  ress.sort((a, b) => a - b);
+  const v = {
+    n: defs.length,
+    keys: [...keys].filter((k) => gd.enemy(k)).sort(),
+    plain: { def: pct(defs, P_PLAIN), res: pct(ress, P_PLAIN) },
+    highDef: { def: pct(defs, P_HIGH), res: pct(ress, P_PLAIN) },
+    highRes: { def: pct(defs, P_PLAIN), res: pct(ress, P_HIGH) },
+  };
+  memo.set(bi, v);
+  return v;
+}
+
+/**
+ * Damage per second of a deal probe reading (or a profile, in its best position) against a target of `def` / `res`: its
+ * physical and arts hits recomputed with the sim's own formula; true, elemental and 流失 as dealt (`hp`: never reduced
+ * by DEF / RES). A profile whose HP-based part read HP-scaled (hpCheck.scaled: the ×DEAL_HP_MUL dummy inflated it) takes
+ * that part from the probe at the band's real HP, times `hpScale` (the target's HP over the band lane's mean HP).
+ * { phys, arts, hp, total }.
+ */
+export function prtsDamageVs(profileOrDeal, def, res, { hpScale = 1 } = {}) {
+  const prof = profileOrDeal?.vsDef ? null : profileOrDeal;
+  const d = prof ? prof.best || prof.deal : profileOrDeal;
+  if (!d) return { phys: 0, arts: 0, hp: 0, total: 0 };
+  const win = Math.max(1, d.window - d.t0);
+  const phys = gridAt(DEF_GRID, DEF_STEP, d.vsDef, def) / win;
+  const arts = gridAt(RES_GRID, RES_STEP, d.vsRes, res) / win;
+  const chk = prof?.hpCheck;
+  const hp = chk?.scaled ? chk.realPerSec * hpScale : (num(d.flat) + num(d.dmg?.hpLoss)) / win;
+  return { phys, arts, hp, total: phys + arts + hp };
+}
+
+/**
+ * Damage per second of a profile against the coming wave of `m` (botPrtsWave.js prtsWaveRoutes): the mean over the
+ * wave's enemies of prtsDamageVs at each enemy's data DEF / RES (the wave's `overrides` applied), weighted by count ×
+ * data HP (where the wave's HP is). Null without a wave.
+ */
+export function prtsDamageVsWave(m, profile) {
+  const lanes = prtsWaveRoutes(m);
+  if (!lanes.length || !profile) return null;
+  const ov = m.wave?.overrides || {};
+  let w = 0;
+  let sum = 0;
+  const meanHp = Math.max(1, num(profile.pressure?.meanHp));
+  for (const l of lanes) {
+    for (const g of l.groups) {
+      const st = { ...(m.gd.enemy(g.key)?.stats || {}), ...(ov[g.key]?.stats || {}) };
+      const hp = Math.max(1, num(st.maxHp));
+      const k = g.count * hp;
+      sum += k * prtsDamageVs(profile, st.def, st.res, { hpScale: hp / meanHp }).total;
+      w += k;
+    }
+  }
+  return w > 0 ? sum / w : null;
+}
+
+/**
+ * The answer scores (0..1) of a profile to the wave traits, keyed by botPrtsWave.js prtsEnemyTraits keys (sources):
+ *   stealth     = 1 when it put 反隐 on an enemy (status `reveal`: measured), else its damage per second to the stealthed
+ *                 enemy over its plain damage per second — however it got through (it blocked it, which lifts 隐匿; an
+ *                 aura that lifts it without a status; area damage on the hidden enemy: `hiddenDps`), alone in the probe;
+ *   fly         = its damage per second to the lane's flyer / the lane's HP flow (measured over data);
+ *   unblockable = its damage per second to the unblockable enemy / the lane's HP flow (measured over data);
+ *   def / res   = its damage on the band's high-DEF / high-RES target over its plain damage (the sim's formula).
+ * `revealInSkill` tells a skill-only revealer (reveal seconds in skill / all reveal seconds).
+ */
+export function prtsUnitAnswers(profile) {
+  const a = profile?.answers;
+  const flow = Math.max(1, num(profile?.pressure?.hpFlow));
+  const plain = Math.max(1e-6, num(profile?.vs?.plain?.total));
+  const st = a?.stealth;
+  return {
+    stealth: clamp01(num(st?.reveal) > 0 ? 1 : num(st?.dps) / plain),
+    revealInSkill: num(st?.reveal) > 0 ? num(st.revealInSkill) / st.reveal : 0,
+    fly: clamp01(num(a?.fly?.dps) / flow),
+    unblockable: clamp01(num(a?.unblockable?.dps) / flow),
+    def: clamp01(num(profile?.vs?.highDef?.total) / plain),
+    res: clamp01(num(profile?.vs?.highRes?.total) / plain),
+  };
+}
+
+/**
+ * Which enemy traits the coming wave of `m` has (botPrtsWave.js prtsEnemyTraits per wave group: stealth, fly / hover,
+ * unblockable; def / res: an enemy at or over the band's high-DEF / high-RES target) and how much of each her fielded
+ * board answers (the sum of prtsUnitAnswers over the board pieces): { round, present: { trait: enemies }, answered:
+ * { trait: total }, unanswered: [trait…] } — a present trait with a total under ANSWERED_AT (bot tuning) is unanswered.
+ * @param {object} m the match (or shadow match), its `wave` the coming one
+ * @param {object} ps her PlayerState
+ * @param {{ round?: number }} [ctx]
+ */
+export function prtsWaveAnswers(m, ps, ctx = {}) {
+  const round = Number.isInteger(ctx.round) ? ctx.round : num(m?.round) || 1;
+  const tg = prtsBandTargets(m.gd, prtsProfileBand(round));
+  const present = {};
+  for (const l of prtsWaveRoutes(m)) {
+    for (const g of l.groups) {
+      const t = prtsEnemyTraits(m, g.key, g.routeIndex ?? 0);
+      if (!t) continue;
+      const mark = (k) => { present[k] = (present[k] || 0) + g.count; };
+      if (t.stealth) mark('stealth');
+      if (t.fly || t.hover || g.air) mark('fly');
+      if (t.unblockable) mark('unblockable');
+      if (num(t.def) >= tg.highDef.def) mark('def');
+      if (num(t.res) >= tg.highRes.res) mark('res');
+    }
+  }
+  const answered = {};
+  for (const k of Object.keys(present)) answered[k] = 0;
+  for (const piece of ps?.board?.values?.() || []) {
+    if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
+    const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
+    const ans = prtsUnitAnswers(prtsUnitProfile(m, piece.id, { round, diy }));
+    for (const k of Object.keys(answered)) answered[k] += num(ans[k]);
+  }
+  const unanswered = Object.keys(present).filter((k) => answered[k] < ANSWERED_AT).sort();
+  return { round, present, answered, unanswered };
+}
+
+/**
+ * Conditional damage from the deal probe (header): for each target state its hits met, the mean unmitigated damage per
+ * hit against the mean on targets in no state. A state with ratio ≥ COND_RATIO over at least COND_MIN_HITS hits is a
+ * condition (ratio null: every hit met the state). `alone` = its own kit created it (a hit found it put there by itself,
+ * or it put that status / burst on an enemy), `by` = who put it there per hit, `online` = the first such hit (s).
+ */
+function conditionsOf(deal, mech) {
+  const out = [];
+  if (!deal) return out;
+  const none = deal.cond[''];
+  const base = none && none.hits > 0 ? none.dmg / none.hits : 0;
+  for (const [k, e] of Object.entries(deal.cond)) {
+    if (!k || e.hits < COND_MIN_HITS) continue;
+    const ratio = base > 0 ? (e.dmg / e.hits) / base : null;
+    if (ratio != null && ratio < COND_RATIO) continue;
+    const alone = num(e.by.self) > 0 || (k.startsWith('burst:') ? deal.bursts > 0 : num(deal.control?.[k]) > 0);
+    out.push({ condition: k, ratio, hits: e.hits, by: { ...e.by }, alone, online: deal.condFirst[k] ?? null, stated: mech.statedConditions.includes(k) });
+  }
+  return out;
+}
+
+/** What it supplies others can use (measured): statuses it put on enemies (s), element build-up, bursts, ally buffs. */
+function suppliesOf(deal, support) {
+  return {
+    statuses: { ...(deal?.control || {}) },
+    element: { ...(deal?.element || {}) },
+    bursts: num(deal?.bursts),
+    allyBuffSeconds: num(support?.buffSeconds),
+    shield: num(support?.shield),
+  };
+}
+
+/**
+ * Standard supplier candidates of condition `k` by data criteria: the visible normal records whose official text names
+ * the condition (STATED_CONDITIONS) and that are not marked as depending on it (DEPENDS_ON), lowest tier first, then id.
+ */
+function supplierCandidates(gd, k, exclude) {
+  const re = STATED_CONDITIONS.find(([x]) => x === k)?.[1];
+  if (!re) return [];
+  const dep = DEPENDS_ON(re);
+  const list = [];
+  for (const r of Object.values(gd?.raw?.chess || {})) {
+    if (!r || r.isGolden || r.isHidden || r.visible === false || r.isDiy || gd.baseIdOf?.(r.chessId) === gd.baseIdOf?.(exclude)) continue;
+    const text = textOf(r, null);
+    if (re.test(text) && !dep.test(text)) list.push(r);
+  }
+  return list.sort((a, b) => num(a.tier) - num(b.tier) || (a.chessId < b.chessId ? -1 : 1)).map((r) => r.chessId);
+}
+
+/** Did the supplied probe's hits meet condition `k` put there by the supplier? */
+const suppliedHits = (deal, k) => num(deal?.cond?.[k]?.by?.supplier);
+
+/**
+ * The conditions of a profile worth a supplied probe: those its damage showed (ratio ≥ COND_RATIO or every hit) that it
+ * did not create alone, then those its text says it depends on that it did not show — SUPPLY_MAX at most.
+ */
+function supplyWanted(conditions, mech) {
+  const out = [];
+  for (const c of conditions) if (!c.alone && STATED_CONDITIONS.some(([x]) => x === c.condition)) out.push(c.condition);
+  for (const k of mech.dependsOn) if (!out.includes(k) && !conditions.some((c) => c.condition === k && c.alone)) out.push(k);
+  return out.slice(0, SUPPLY_MAX);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// profiles
+
+const cache = new WeakMap();
+const baseMemo = new WeakMap();
+
+function cacheOf(memo, src) {
+  let c = memo.get(src);
+  if (!c) {
+    c = new Map();
+    memo.set(src, c);
+  }
+  return c;
+}
+
+/**
+ * The standard blocker alone in band `bi` over `seconds`, cached per data source: its support probe without the operator
+ * at the HOLD_STEPS rungs, one after the other, until it falls (the support step: healing then has real demand); the
+ * top rung when it never falls.
+ */
+function baseline(m, bi, seconds) {
+  const c = cacheOf(baseMemo, m.ds || m.gd);
+  const k = `${bi}|${seconds}`;
+  if (c.has(k)) return c.get(k);
+  const p = bandPressure(m.gd, bi);
+  const ref = refStage(m.gd);
+  const wid = prtsStandardBlocker(m.gd);
+  let v = null;
+  if (p && ref && wid) {
+    for (const step of HOLD_STEPS) { // loop-cap: HOLD_STEPS
+      const alone = supportProbe(m, p, null, null, null, ref.map, seconds, step);
+      if (!alone) break;
+      v = { id: wid, ...alone };
+      if (alone.blockerFell != null) break;
+    }
+  }
+  if (c.size >= CACHE_MAX) c.clear();
+  c.set(k, v);
+  return v;
+}
+
+/**
+ * A measured, two-layer profile of operator `chessId` (header), cached per data source, operator, elite form, 自选 pick
+ * and round band. Fields:
+ *   id, round, band, stageId, window (s), tier, price, diy,
+ *   mech (layer 1: data), seen (layer 1: the sim),
+ *   ladder: { rungs, held, heldStep, hpAtHeld, first }, deal, support, base (the blocker alone at the support step),
+ *   supplied: [{ condition, supplier, supplierHits, dps, alone }] (alone = its own deal probe's dps),
+ *   dps, dpsInSkill, dpsOutSkill, airDps, summonDps, hps, summonHps, holdShare, stopShare (rung 1), blockerGain (s),
+ *   skill: { state ('fired' | 'passive' | 'none' | 'spShort' | 'readyUnused'), casts, firstCast, uptime, spEnd, spCost },
+ *   targets, vs: { plain, highDef, highRes } (damage per second by type), conditions, supplies, pressure.
+ * `elite` takes the record's elite (`_b`) form; `diy` ({ charId, skillIndex?, uniEquipId? }) is the 自选 pick in slot
+ * `chessId`: the operator in the slot is what is fought. Null without probe battles.
+ * @param {object} m a match (or the host's shadow match): `gd`, `ds`, `modeId`, `newBattle`
+ */
+export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = null } = {}) {
+  const gd = m?.gd;
+  if (!gd || typeof chessId !== 'string') return null;
+  const id = elite ? (gd.goldenIdOf?.(chessId) || chessId) : chessId;
+  const bi = prtsProfileBand(round);
+  const c = cacheOf(cache, m.ds || gd);
+  const pick = diy && typeof diy.charId === 'string'
+    ? { charId: diy.charId, ...(Number.isInteger(diy.skillIndex) ? { skillIndex: diy.skillIndex } : {}), ...(diy.uniEquipId ? { uniEquipId: diy.uniEquipId } : {}) }
+    : null;
+  const key = `${id}|${bi}|${pick ? `${pick.charId}:${pick.skillIndex ?? ''}:${pick.uniEquipId ?? ''}` : ''}`;
+  if (c.has(key)) return c.get(key);
+  const p = bandPressure(gd, bi);
+  const ref = refStage(gd);
+  let def;
+  try {
+    def = m.ds?.getChess?.(id, pick ? { diy: pick } : null) || null;
+  } catch {
+    def = null;
+  }
+  const raw = pick ? null : gd.chess(id);
+  if (!p || !ref || (!def && !raw)) return null;
+  const rec = def || raw;
+  const pos = positionClass(raw || def);
+  const seconds = windowOf(def);
+  const unit = { kind: 'chess', chessId: id, items: [], ...(pick ? { diy: pick } : {}) };
+  const mech = mechanicsOf(def, raw);
+  const tg = prtsBandTargets(gd, bi);
+  const ladder = holdLadder(m, p, unit, rec, pos, ref.map, seconds);
+  // position variants: behind a blocker (not blocking) for everyone; on the block point, blocking, for one that can block
+  const behind = dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: 'behind' });
+  const front = mech.blockCnt > 0 && behind?.place !== 'front' ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: 'front' }) : null;
+  const plainOf = (d) => (d ? prtsDamageVs(d, tg.plain.def, tg.plain.res).total : 0);
+  const deal = front && plainOf(front) > plainOf(behind) ? front : behind || front;
+  const position = {
+    best: deal?.place ?? null,
+    front: front ? { dps: plainOf(front), laneCovered: front.laneCovered, attackedBy: front.attackedBy, blocked: front.blocked } : null,
+    behind: behind && behind.place === 'behind' ? { dps: plainOf(behind), laneCovered: behind.laneCovered, attackedBy: behind.attackedBy, blocked: behind.blocked } : null,
+  };
+  position.ratio = position.front && position.behind && position.front.dps > 0 ? position.behind.dps / position.front.dps : null;
+  // a damage dealer to shelter: the measurement is the proof, the trait text (rangedWhenNotBlocking) the explanation
+  position.shelter = !!(position.behind && (position.front ? position.behind.dps >= SHELTER_RATIO * Math.max(1e-6, position.front.dps) : false));
+  position.why = position.shelter && mech.trait.rangedWhenNotBlocking ? 'trait: attacks at range when not blocking' : null;
+  // HP-based damage at the band's real HP (header): only when the dummy reading has a true / elemental / 流失 share
+  let hpCheck = null;
+  if (deal && deal.total > 0 && deal.hpBased / deal.total >= HP_CHECK_SHARE) {
+    const real = dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true });
+    const win = Math.max(1, seconds - deal.t0);
+    const dummyPerSec = deal.hpBased / win;
+    const realPerSec = real ? real.hpBased / win : 0;
+    hpCheck = {
+      dummyPerSec, realPerSec, scaled: realPerSec > 0 && dummyPerSec > HP_SCALED_RATIO * realPerSec,
+      split: real ? { true: real.dmg.true / win, elemental: real.dmg.elemental / win, hpLoss: real.dmg.hpLoss / win } : null,
+      toSpawned: real ? real.toSpawned / win : 0,
+    };
+  }
+  const answers = answersProbe(m, p, unit, rec, pos, ref.map, seconds, bi);
+  const base = baseline(m, bi, seconds);
+  const support = base ? supportProbe(m, p, unit, rec, pos, ref.map, seconds, base.step) : null;
+  const { hpFlow } = windowSpawns(gd, p, seconds);
+  const counts = p.spawns.filter((s) => s.time < seconds);
+  const meanHp = counts.reduce((n, s) => n + num(gd.enemy(s.key)?.stats?.maxHp) * num(p.mods.hpMul || 1) * s.count, 0)
+    / Math.max(1, counts.reduce((n, s) => n + s.count, 0));
+  const dealWin = deal ? Math.max(1, seconds - deal.t0) : 1;
+  const up = deal?.skill?.uptime ?? 0;
+  const first = ladder?.first || null;
+  const end = first ? (first.fellAt ?? seconds) : 0;
+  const conditions = conditionsOf(deal, mech);
+  const supplied = [];
+  if (deal) {
+    for (const k of supplyWanted(conditions, mech)) {
+      for (const sid of supplierCandidates(gd, k, id).slice(0, SUPPLY_TRIES)) { // loop-cap: SUPPLY_TRIES
+        const d = dealProbe(m, p, unit, rec, pos, ref.map, seconds, { supplier: sid, place: deal.place });
+        const hits = suppliedHits(d, k);
+        if (!d || hits <= 0) continue;
+        supplied.push({ condition: k, supplier: sid, supplierHits: hits, dps: d.total / dealWin, alone: deal.total / dealWin, vsPlain: null, deal: d });
+        break;
+      }
+      if (!supplied.some((s) => s.condition === k)) supplied.push({ condition: k, supplier: null, supplierHits: 0, dps: null, alone: deal.total / dealWin });
+    }
+  }
+  const summonDmg = deal ? Object.values(deal.bySummon).reduce((n, v) => n + v, 0) : 0;
+  const supWin = support ? Math.max(1, seconds - support.t0) : 1;
+  // the skill as the probe that let it run most shows it: an invulnerable unit gains no SP from being hit (a hurt-SP
+  // skill only charges in the hold ladder), a heal-triggered one only fires beside the hurt allies
+  const skill = [deal?.skill, first?.skill, support?.skill].filter(Boolean)
+    .sort((a, b) => b.casts - a.casts || (b.firstCast != null) - (a.firstCast != null))[0] || null;
+  const out = {
+    id, round: p.round, band: bi, stageId: p.stageId, window: seconds, diy: pick,
+    tier: num(rec.tier ?? raw?.tier), price: num(gd.chessPrice?.(id) ?? raw?.price),
+    mech,
+    seen: {
+      skill: skill?.state ?? 'none',
+      healsAllies: num(support?.heal) > 0,
+      attacksAtRange: num(deal?.rangedUnblocked) > 0,
+      controls: num(deal?.controlSeconds) > 0,
+      movesEnemies: num(deal?.moved) > 0,
+      buffsAllies: num(support?.buffSeconds) > 0,
+      shields: num(support?.shield) > 0,
+      summons: num(deal?.summons),
+    },
+    // `deal` / `best`: the deal probe in its best position; `front` / `behind`: both variants (null when not run)
+    ladder, deal, best: deal, front, behind, position, hpCheck, answers, support, base, supplied,
+    dps: deal ? deal.total / dealWin : 0,
+    // per second of skill time and of the rest (the window share each had)
+    dpsInSkill: deal && up > 0 ? deal.inSkill / (dealWin * up) : 0,
+    dpsOutSkill: deal && up < 1 ? deal.outSkill / (dealWin * (1 - up)) : 0,
+    airDps: deal ? deal.airDmg / dealWin : 0,
+    summonDps: summonDmg / dealWin,
+    hps: support ? support.heal / supWin : 0,
+    summonHps: support ? Object.values(support.bySummon).reduce((n, v) => n + v, 0) / supWin : 0,
+    holdShare: first ? clamp01((end - first.t0) / Math.max(1, seconds - first.t0)) : 0,
+    stopShare: first && first.spawned > 0 ? Math.max(0, 1 - first.leaks / first.spawned) : 0,
+    // seconds the standard blocker stood longer beside it than alone (the window's end when it never fell)
+    blockerGain: support && base ? (support.blockerFell ?? seconds) - (base.blockerFell ?? seconds) : 0,
+    skill,
+    pressure: { round: p.round, hpFlow, meanHp, flyKey: p.flyKey },
+  };
+  out.targets = { n: tg.n, plain: tg.plain, highDef: tg.highDef, highRes: tg.highRes };
+  out.vs = {
+    plain: prtsDamageVs(out, tg.plain.def, tg.plain.res),
+    highDef: prtsDamageVs(out, tg.highDef.def, tg.highDef.res),
+    highRes: prtsDamageVs(out, tg.highRes.def, tg.highRes.res),
+  };
+  for (const s of supplied) s.vsPlain = s.deal ? prtsDamageVs(s.deal, tg.plain.def, tg.plain.res).total : null;
+  out.conditions = conditions;
+  out.supplies = suppliesOf(deal, support);
+  Object.freeze(out);
+  if (c.size >= CACHE_MAX) c.clear();
+  c.set(key, out);
+  return out;
+}
+
+/**
+ * The jobs of a profile as scores 0..1 (sources):
+ *   holds    = the hold ladder: (rungs held + HP left at the highest held) / (HOLD_STEPS + 1); none held: rung 1's
+ *              holdShare × stopShare / (HOLD_STEPS + 1) (measured);
+ *   deals    = dps / the lane's enemy HP flow (data HP × round scale per second of the window): 1 = alone it removes the
+ *              lane's HP as fast as it comes (measured over data);
+ *   heals    = effective healing per second on allies / the support probe's healing demand (the standard blocker's damage
+ *              taken per second alone at that step + the patients' drain per second): 1 = it covers the demand;
+ *   reaches  = half lane reach (lane tiles in range from its tile / REACH_FULL_TILES, bot tuning) and half anti-air
+ *              (it removed HP from a flyer: measured);
+ *   control  = control enemy-seconds it put on enemies (hard control in full, slows half; measured) / the window: 1 = one
+ *              enemy stopped the whole window;
+ *   support  = buff-seconds it gave other allies / the window (measured) plus the blocker's extra standing time beside
+ *              it / the window, capped at 1.
+ * @param {object} _m the match (kept for the call shape of prtsBoardNeeds)
+ */
+export function prtsUnitJobs(_m, profile) {
+  if (!profile) return { holds: 0, heals: 0, deals: 0, reaches: 0, control: 0, support: 0 };
+  const w = Math.max(1, profile.window);
+  const base = profile.base;
+  const n = HOLD_STEPS.length + 1;
+  const ld = profile.ladder;
+  const holds = !ld ? 0 : ld.held > 0 ? (ld.held + ld.hpAtHeld) / n : (profile.holdShare * profile.stopShare) / n;
+  const sup = profile.support;
+  const supWin = sup ? Math.max(1, w - sup.t0) : 1;
+  const demand = base && sup
+    ? base.blockerTaken / Math.max(TICK, (base.blockerFell ?? w) - base.t0) + sup.patientDrain / supWin
+    : 0;
+  return {
+    holds: clamp01(holds),
+    heals: clamp01(demand > 0 ? profile.hps / demand : 0),
+    deals: clamp01(profile.pressure.hpFlow > 0 ? profile.dps / profile.pressure.hpFlow : 0),
+    reaches: clamp01(0.5 * Math.min(1, num(profile.deal?.laneCovered) / REACH_FULL_TILES) + (profile.airDps > 0 ? 0.5 : 0)),
+    control: clamp01(num(profile.deal?.controlSeconds) / w),
+    support: clamp01(num(sup?.buffSeconds) / w + Math.max(0, profile.blockerGain) / w),
+  };
+}
+
+/**
+ * Her fielded board's job totals for the coming round and the short job: { round, totals, need, short, units:
+ * [{ uid, id, jobs }] }. `need` = NEED per ground lane (bot tuning) × the wave's ground lanes (ctx.lanes, else 2 — the
+ * stages' two gates); air in the wave (ctx.air) adds one anti-air to `reaches`. `short` = the job of holds / heals /
+ * deals / reaches with the lowest total ÷ need below 1, else null. Control and support are totalled, never short.
+ * @param {object} m the match (or shadow match)
+ * @param {object} ps her PlayerState (board: 'r,c' → piece; `diyPickOf` for 自选 slots)
+ * @param {{ round?: number, lanes?: number, air?: boolean }} [ctx]
+ */
+export function prtsBoardNeeds(m, ps, ctx = {}) {
+  const round = Number.isInteger(ctx.round) ? ctx.round : num(m?.round) || 1;
+  const lanes = Math.max(1, Number.isInteger(ctx.lanes) ? ctx.lanes : 2);
+  const totals = { holds: 0, heals: 0, deals: 0, reaches: 0, control: 0, support: 0 };
+  const units = [];
+  for (const piece of ps?.board?.values?.() || []) {
+    if (!piece || piece.kind !== 'chess' || typeof piece.id !== 'string') continue;
+    const diy = typeof ps.diyPickOf === 'function' ? ps.diyPickOf(piece.id) : null;
+    const jobs = prtsUnitJobs(m, prtsUnitProfile(m, piece.id, { round, diy }));
+    units.push({ uid: piece.uid, id: piece.id, jobs });
+    for (const k of Object.keys(totals)) totals[k] += jobs[k];
+  }
+  const need = {
+    holds: NEED.holds * lanes,
+    heals: NEED.heals * lanes,
+    deals: NEED.deals * lanes,
+    reaches: NEED.reaches * lanes + (ctx.air ? 1 : 0),
+  };
+  let short = null;
+  let worst = 1;
+  for (const k of Object.keys(need)) {
+    const r = totals[k] / need[k];
+    if (r < worst) {
+      worst = r;
+      short = k;
+    }
+  }
+  return { round, totals, need, short, units };
+}
+
+/** Forget the cached profiles and baselines of a data source (tests: a second measurement from scratch). */
+export function clearPrtsUnitProfiles(m) {
+  const src = m?.ds || m?.gd;
+  if (!src) return;
+  cache.delete(src);
+  baseMemo.delete(src);
+}
+
+/** Probe battles built so far in this process (cost reporting and tests). */
+export function prtsUnitProfileProbes() {
+  return probeCount;
+}

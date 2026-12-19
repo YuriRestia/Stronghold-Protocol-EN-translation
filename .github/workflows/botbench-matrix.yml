@@ -70,14 +70,24 @@ on:
         required: false
         default: false
         type: boolean
+      job:
+        description: 'sweep = the botbench sweep (default; every other input applies); unit-profiles = build the PRTS operator profile table (tools/prts-unit-profiles.mjs; the sweep inputs are ignored)'
+        required: false
+        default: 'sweep'
+        type: choice
+        options:
+          - sweep
+          - unit-profiles
   push:
     tags:
       - 'bench-prts-*'
 
 # One sweep per branch AND sweep spec: a rerun of the same bots / seeds / bands on a branch replaces the older run
 # (it is stale), while sweeps with a different spec run side by side. Free runners still cap concurrent jobs.
+# A unit-profiles run has its own group (per branch): it neither cancels nor is cancelled by a sweep; the sweep group
+# string is the same as before the `job` input existed.
 concurrency:
-  group: botbench-matrix-${{ github.ref }}-${{ inputs.bots }}-${{ inputs.suite_pack }}-${{ inputs.seed_suite }}-${{ inputs.seed_start }}-${{ inputs.band }}-${{ inputs.prts_hypers }}
+  group: ${{ inputs.job == 'unit-profiles' && format('botbench-unit-profiles-{0}', github.ref) || format('botbench-matrix-{0}-{1}-{2}-{3}-{4}-{5}-{6}', github.ref, inputs.bots, inputs.suite_pack, inputs.seed_suite, inputs.seed_start, inputs.band, inputs.prts_hypers) }}
   cancel-in-progress: true
 
 permissions:
@@ -86,6 +96,7 @@ permissions:
 jobs:
   plan:
     name: plan matrix
+    if: inputs.job != 'unit-profiles'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -308,7 +319,7 @@ jobs:
   summarize:
     name: summarize comparison
     needs: [plan, bench]
-    if: always()
+    if: always() && inputs.job != 'unit-profiles'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -530,4 +541,87 @@ jobs:
           path: |
             merged
             summary.md
+          retention-days: 7
+
+  # (fork) job: unit-profiles — the PRTS operator profile table (tools/prts-unit-profiles.mjs). 8 runners × 4 processes
+  # (one per core) = 32 shards of the generator's stable item order; one merge job checks every shard is there and
+  # uploads the one `unit-profiles` artifact (table + summary: input hash, rows, CPU seconds). Nothing is committed.
+  unit-profiles:
+    name: unit profiles r${{ matrix.runner }}
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run 4 generator shards (one per core)
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          mkdir -p unit-out
+          pids=()
+          for k in 0 1 2 3; do
+            s=$((RUNNER * 4 + k))
+            node tools/prts-unit-profiles.mjs --shard "$s/32" --max-seconds 2400 --out "unit-out/shard-$s.json" > "unit-out/shard-$s.log" 2>&1 &
+            pids+=($!)
+          done
+          status=0
+          for p in "${pids[@]}"; do wait "$p" || status=1; done
+          cat unit-out/*.log
+          exit $status
+
+      - name: Upload shards
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-shard-${{ matrix.runner }}
+          path: unit-out/shard-*.json
+          retention-days: 3
+
+  unit-profiles-merge:
+    name: unit profiles merge
+    needs: [unit-profiles]
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download shards
+        uses: actions/download-artifact@v7
+        with:
+          pattern: unit-shard-*
+          path: unit-shards
+          merge-multiple: true
+
+      - name: Merge (fails on a missing or foreign shard)
+        run: |
+          set -euo pipefail
+          mkdir -p unit-profiles
+          node tools/prts-unit-profiles.mjs --merge unit-shards/shard-*.json --out unit-profiles/prts-unit-profiles.json --summary unit-profiles/summary.json
+          gzip -k -9 unit-profiles/prts-unit-profiles.json
+          echo "gzip bytes: $(wc -c < unit-profiles/prts-unit-profiles.json.gz)" | tee -a unit-profiles/summary.txt
+          cat unit-profiles/summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload table
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-profiles
+          path: unit-profiles
           retention-days: 7
