@@ -89,7 +89,16 @@ export function createReplayWorkerClient({ createWorker = () => new Worker(WORKE
           }
         };
         worker.onmessage = onMsg;
+        // (live theater) a crash or a message that cannot be read reaches the page's listeners too, so a live match on
+        // screen is not left waiting for steps that never come
+        const tell = (message) => {
+          for (const fn of [...listeners]) {
+            try { fn({ t: 'worker-crashed', message }); } catch (err) { console.warn('[replay] worker listener failed', err); }
+          }
+        };
+        worker.onmessageerror = () => tell('a Worker message could not be read');
         worker.onerror = (e) => {
+          tell(e?.message || 'Replay worker crashed');
           const err = new Error(e?.message || 'Replay worker crashed');
           reject(err);
           loadedReject?.(err);

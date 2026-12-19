@@ -5,7 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createReplayWorkerEnv, runBrowserMatch, runLiveMatch, createLeadGate, liveActionKey } from '../../server/match/replayMatchEnv.js';
-import { createLiveTape, seekPlan, ticksTo, fmtBattleTime, BATTLE_TICK, BATTLE_SPEEDS, SEEK_SLICE_TICKS } from '../../public/js/replay/liveTape.js';
+import {
+  createLiveTape, seekPlan, skipTarget, ticksTo, fmtBattleTime, BATTLE_TICK, BATTLE_SPEEDS, SEEK_SLICE_TICKS, SKIP_AHEAD_S,
+} from '../../public/js/replay/liveTape.js';
 import { getData } from '../../server/data.js';
 import { packRecordGzip, unpackRecordFile, liveOptsFromRecord } from '../../public/js/replay/recordModel.js';
 import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS as SHARED_TOP_TEAMS } from '../../shared/botLineups.js';
@@ -235,6 +237,57 @@ test('battle playback arithmetic: forward slices, a jump back restarts, clamped 
   assert.deepEqual(BATTLE_SPEEDS, [1, 2, 4, 8, 16]);
   assert.equal(fmtBattleTime(75.9), '1:15');
   assert.equal(fmtBattleTime(null), '-');
+  // the skip-ahead buttons: the battle clock when pressed + their seconds, a forward seek of that many ticks
+  assert.deepEqual(SKIP_AHEAD_S, [10, 30]);
+  assert.equal(skipTarget(7, 10), 17);
+  assert.equal(skipTarget(null, 10), null);
+  assert.equal(skipTarget(undefined, 10), null);
+  const skip = seekPlan(7, skipTarget(7, 10), 90);
+  assert.equal(skip.mode, 'forward');
+  assert.equal(skip.ticks, 300);
+});
+
+// The foresight panel's item reads (botPrtsItems.js readItemResults) and merge offer peeks (replayMatchEnv.js
+// mergeOffersOf): what the tape says an item or a merge will give is what the next step shows it gave.
+test('foresight item reads and merge offer peeks: the operator an item gives and the offer a merge rolls', async () => {
+  const steps = [];
+  const out = await runLiveMatch(env, { ...PRTS_OPTS, maxRound: 6 }, { step: (s) => steps.push(structuredClone(s)) });
+  assert.deepEqual(out.errors, []);
+  const tape = createLiveTape();
+  for (const s of steps) tape.push(s);
+  let reads = 0;
+  let merges = 0;
+  for (let i = 1; i < steps.length; i++) {
+    const a = steps[i].act;
+    if (!a) continue;
+    const seat = Number(a.s.slice(1));
+    const before = tape.view(i - 1, seat).aim;
+    for (const r of [...(before?.reads || []), ...(before?.held || [])]) {
+      assert.ok(r.results.length >= 1 && r.results.length <= 6);
+      for (const [carrier, id] of r.results) assert.ok(typeof carrier === 'string' && typeof id === 'string');
+    }
+    if (a.a === 'equip') {
+      const h = before?.held?.find((x) => x.uid === a.itemUid);
+      const want = h?.results.find(([carrier]) => carrier === a.id)?.[1];
+      if (want) {
+        reads++;
+        // the copy it gives can finish a merge on arrival: then the elite of that operator comes back
+        const got = a.got?.[0]?.id;
+        const base = (id) => (data.chess[id]?.isGolden ? data.chess[id].baseId : id);
+        assert.equal(base(got), want, `R${a.r} ${a.s}: ${a.item} on ${a.id} gives the operator read before`);
+      }
+    }
+    if (a.a === 'buy') {
+      const o = before?.merge?.offers?.find((x) => x.idx === a.slot && x.id === a.id);
+      if (o) {
+        merges++;
+        const got = (tape.view(i, seat).priv.shop.rewardOffer?.slots || []).map((x) => x.id);
+        assert.deepEqual(got, o.ids, `R${a.r} ${a.s}: the merge of ${a.id} offers what the peek showed`);
+      }
+    }
+  }
+  assert.ok(reads > 0, 'an item read was used');
+  assert.ok(merges > 0, 'a peeked merge was bought');
 });
 
 test('createLeadGate: the match waits while it is more than `lead` steps ahead of the playhead', async () => {

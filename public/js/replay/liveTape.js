@@ -23,6 +23,15 @@ export const BATTLE_SPEEDS = Object.freeze([1, 2, 4, 8, 16]);
 /** Ticks one forward catch-up step runs (the runner's own catch-up bound, runner.js CATCHUP_TICKS). */
 export const SEEK_SLICE_TICKS = 240;
 
+/** The battle bar's skip-ahead buttons, in game seconds (a page control, no game value). */
+export const SKIP_AHEAD_S = Object.freeze([10, 30]);
+
+/** The game time `s` seconds after `now` (the battle clock read when the button is pressed), or null without a clock. */
+export function skipTarget(now, s) {
+  const t = Number(now);
+  return now != null && Number.isFinite(t) && Number.isFinite(Number(s)) ? t + Number(s) : null;
+}
+
 /** Ticks from game time `now` to `target` (0 when it is not ahead), on the sim's tick grid. */
 export function ticksTo(now, target) {
   const n = Math.round((Number(target) - Number(now)) / BATTLE_TICK);

@@ -15,6 +15,7 @@ import { peekFutureShops, scoreForesightSlot } from './botPrtsForesight.js';
 import { fundsReserveOf, topBondThreshold } from './botPrtsMacro.js';
 import { buildContext, prtsSpendPlan } from './botPrtsEconomy.js';
 import { ENGINE_BONDS } from './botPrtsEngine.js';
+import { readItemResults } from './botPrtsItems.js';
 import {
   effectivePrtsRole, hyperLevelCapOf, isAssemblingInvestor, isHyperFarmingActive, levelTargetsOf,
   saleLockedUids, SWIRE_ALTER_BASE, INVESTOR_BOND,
@@ -441,6 +442,9 @@ const THOUGHT_LIST_MAX = 12;
 const THOUGHT_ROLES_MAX = 16;
 const THOUGHT_MARKS_MAX = 40;
 const THOUGHT_ERRORS_MAX = 20;
+/** Item reads and merge offer peeks per seat and step (each a handful of ids), and results per item. */
+const THOUGHT_READS_MAX = 12;
+const THOUGHT_RESULTS_MAX = 6;
 /** The opt-in lineup trace (m._prtsTrace) keeps the current round only, and never more than this many entries. */
 const LIVE_PRTS_TRACE_MAX = 2000;
 
@@ -593,10 +597,78 @@ function createThinker(getM, errors) {
         marks.push({ row, idx, id: slot.id, buy, snipe: hit ? hit.score : null, why: whyOf(ps, gd, slot, ctx) });
       });
     });
+    // rows 6i, 6j2, 6o: the operator each item gives on each carrier (botPrtsItems.js readItemResults, a clone of the
+    // meta stream: the draw as it stands now), for the shop cards and the items she holds; `pick` is the plan's line for
+    // a card of the shop now (buy it, equip it on that carrier)
+    const pieceId = new Map(ps.allChess().map((p) => [p.uid, p.id]));
+    // one entry per carrier operator and result (two copies of a carrier read the same)
+    const resultsOf = (id) => {
+      const out = new Map();
+      for (const r of readItemResults(m, ps, id) || []) {
+        const k = `${r.carrier.id}|${r.id}`;
+        if (!out.has(k) && out.size < THOUGHT_RESULTS_MAX) out.set(k, [r.carrier.id, r.id]);
+      }
+      return [...out.values()];
+    };
+    const lines = new Map();
+    for (const o of plan.options || []) if (o.reads) lines.set(o.idx, { gives: o.reads, carrier: pieceId.get(o.carrier) ?? null });
+    const reads = [];
+    [ps.shop.slots, ...raw.map((r) => r.slots)].forEach((slots, row) => {
+      (slots || []).forEach((slot, idx) => {
+        if (!slot || slot.sold || slot.kind !== 'item' || reads.length >= THOUGHT_READS_MAX) return;
+        const results = resultsOf(slot.id);
+        if (results.length) reads.push({ row, idx, id: slot.id, results, pick: row === 0 ? lines.get(idx) ?? null : null });
+      });
+    });
+    const held = [];
+    for (const p of [...ps.hand, ...(ps.temp || [])]) {
+      if (!p || p.kind !== 'item' || held.length >= THOUGHT_READS_MAX) continue;
+      const results = resultsOf(p.id);
+      if (results.length) held.push({ uid: p.uid, id: p.id, results });
+    }
     return {
       buys: plan.buys.slice(), horizon: plan.horizon, depth: plan.depth, total: Math.round(plan.total * 10) / 10,
-      freezeLook: !!plan.freezeLook, reserve, marks,
+      freezeLook: !!plan.freezeLook, reserve, marks, reads, held, merge: mergeOffersOf(m, ps, gd),
     };
+  }
+
+  /**
+   * What a merge pays: the reward offer's tier (gamedata rewardOffer: min(shop level + tierOffset, maxTier), the one
+   * number she values it by, botPrtsTraits.js mergeRewardFunds) and, for each card of the shop now that completes a
+   * merge, the offer it would roll if bought now: the theater's own peek, not hers — acquireChess and _mergeChess take
+   * the copies from the pool, then pushRewardOffer draws `count` different operators from m.rngShop (player/acquire.js),
+   * here on a clone of that stream and a read-only view of the lowered pool counts.
+   */
+  function mergeOffersOf(m, ps, gd) {
+    if (typeof gd.rewardOffer !== 'function' || !m.rngShop?.clone || !m.pool) return null;
+    const ro = gd.rewardOffer();
+    const tier = Math.min((ps.shop?.level ?? 1) + ro.tierOffset, ro.maxTier);
+    const offers = [];
+    (ps.shop.slots || []).forEach((slot, idx) => {
+      if (!slot || slot.sold || slot.kind !== 'chess' || !slot.id || !ps.completesChessMerge?.(slot.id)) return;
+      const base = gd.baseIdOf(slot.id);
+      // a custom (自选) piece comes from the seat's own stock: its pool is not the shared one, so no peek
+      if (typeof ps.poolOf === 'function' && ps.poolOf(base) !== m.pool) return;
+      let heldCopies = 0;
+      for (const p of ps.allChess()) if (!gd.isGolden(p.id) && gd.baseIdOf(p.id) === base) heldCopies += p.poolCopies || 0;
+      const taken = 1 + Math.max(0, (gd.goldenCopies || 0) - heldCopies - 1);
+      const pool = Object.create(m.pool);
+      const entries = new Map(m.pool.entries);
+      const e = entries.get(base);
+      if (e) entries.set(base, { ...e, left: e.left - taken });
+      pool.entries = entries;
+      const rng = m.rngShop.clone();
+      const extra = typeof ps.diyStockEntries === 'function' ? ps.diyStockEntries() : null;
+      const ids = [];
+      const fresh = (id) => !ids.includes(id);
+      for (let i = 0; i < Math.min(ro.count, THOUGHT_RESULTS_MAX); i++) {
+        let id = null;
+        for (let tt = tier; tt >= 1 && !id; tt--) id = pool.roll(rng, { tier: tt, filter: fresh, extra });
+        if (id) ids.push(id);
+      }
+      offers.push({ idx, id: slot.id, ids });
+    });
+    return { tier, count: ro.count, offers };
   }
 
   /** What her aim depends on: her seat, the shown shops, and the teammates her context reads. */
@@ -606,8 +678,11 @@ function createThinker(getM, errors) {
     const next = raw.map((r) => r.slots.map((s) => (s ? s.id : '-')).join()).join('|');
     const team = m.order.map((p) => `${p.alive ? 1 : 0}:${p.lp}:${p.bandId}:${JSON.stringify(p.bonds || {})}`).join('|');
     const st = ps.botStrategyState?.prts || {};
+    // the item reads and the merge offer peeks draw on clones of the meta and shop streams: their positions count too
+    const held = [...ps.hand, ...(ps.temp || [])].filter((p) => p?.kind === 'item').map((p) => p.id).join();
+    const streams = `${m.rngMeta?.state?.() ?? '-'}:${m.rngShop?.state?.() ?? '-'}`;
     return [m.round, m.phase, ps.funds, ps.shop.level, ps.shop.freeRefreshes, ps.hand.filter(Boolean).length, own, shop,
-      next, team, st.role, st.focus, st.second].join('#');
+      next, team, st.role, st.focus, st.second, held, streams].join('#');
   }
 
   return {

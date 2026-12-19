@@ -112,6 +112,12 @@
   padding: 8px 12px; background: rgba(60, 38, 8, .95); border: 1px solid #c79a3a; color: #f6e2b3; font: 12px/1.4 sans-serif;
 }
 .th-banner button { margin-left: 8px; }
+.th-banner.th-errors { top: 92px; z-index: 402; background: rgba(70, 16, 12, .95); border-color: #d0604f; color: #ffd9d2; }
+.th-gives { display: block; color: #9fc3e8; white-space: normal; }
+.th-screen-failed {
+  position: fixed; z-index: 10; left: 50%; top: 45%; transform: translateX(-50%); padding: 12px 16px;
+  background: #0b0f0d; border: 1px solid #d0604f; color: #ffd9d2; font: 13px/1.4 sans-serif;
+}
 
 .th-backdrop { position: fixed; z-index: 450; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .72); }
 .th-modal {

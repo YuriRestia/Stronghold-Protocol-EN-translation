@@ -21,7 +21,7 @@
 
 import '../ui/compat.js';
 import { render } from '../../vendor/preact.module.js';
-import { useEffect, useReducer, useRef, useState } from '../../vendor/hooks.module.js';
+import { useEffect, useErrorBoundary, useReducer, useRef, useState } from '../../vendor/hooks.module.js';
 import { installDeviceSupport } from '../ui/device.js';
 import { html, UiHosts } from '../ui/components.js';
 import { ToastHost, toast } from '../ui/toasts.js';
@@ -37,7 +37,7 @@ import { battleRunner } from '../battle/runner.js';
 import { initLang, tickerText } from '../ui/lang.js';
 import { unpackRecordFile, packRecordGzip, describeAction, liveOptsFromRecord } from './recordModel.js';
 import { createReplayWorkerClient } from './replayHost.js';
-import { createLiveTape, BATTLE_SPEEDS, SEEK_SLICE_TICKS, seekPlan, ticksTo, fmtBattleTime } from './liveTape.js';
+import { createLiveTape, BATTLE_SPEEDS, SEEK_SLICE_TICKS, SKIP_AHEAD_S, seekPlan, skipTarget, ticksTo, fmtBattleTime } from './liveTape.js';
 import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS } from '../../../shared/botLineups.js';
 
 const DIFFS = ['ABYSS', 'HARD', 'NORMAL', 'FUNNY'];
@@ -47,6 +47,8 @@ const REHEARSALS = [[64, '64 layouts (most, slowest)'], [40, '40 layouts'], [16,
   [2, '2 layouts (fast)'], [1, '1 layout'], [0, '0 (heuristic only)']];
 const NOTES_MAX = 200;
 const TICKER_KEEP = 20;
+/** page-side errors kept in the error strip (the newest) */
+const ERRORS_KEPT = 5;
 /** real ms the playhead waits before a step of that kind, at speed 1 */
 const DELAYS = { action: 900, phase: 1200, battle: 400, end: 600, afterBattle: 1500 };
 const BATTLE_PHASES = new Set(['COMBAT', 'UNITE', 'FINAL_ASSAULT', 'HIDDEN_CORE']);
@@ -170,6 +172,8 @@ const T = {
   playing: true, speed: 1, seat: Math.max(0, Math.min(3, Number(qs.get('seat')) || 0)), muted: false,
   at: -1, tapeRev: 0, battle: null, record: null, errors: [], diverged: null, loaded: null, fallback: null,
   notes: [], error: null, runToEnd: false,
+  // page-side errors (reportError) and the Worker's failure while a match was on screen (the tape stays browsable)
+  pageErrors: [], workerError: null,
   layout: loadLayout(), bare: false, vw: 0, bspeed: 1, fast: false, seeking: false,
   // the start form's forced strategies (seat → band id; a seat absent: her own pick) and the run settings a loaded
   // record hands the form (formFrom)
@@ -279,10 +283,41 @@ let playTimer = null;
 /** the battle on screen: { battleId, waiting, base, msg } (waiting: the playhead holds until it ends; base: its own pace) */
 let shown = null;
 
-/** Put step `abs` of seat `seat` on the real screen. `forward`: reached by playing (its tickers run). */
-function showStep(abs, seat = T.seat, { forward = false, playBattle = false } = {}) {
+/**
+ * A page-side failure, shown in the error strip (at most ERRORS_KEPT kept) and the console; the theater stays usable.
+ * An error that happens again keeps one entry with its count.
+ */
+function reportError(where, err) {
+  const text = `${where}: ${err?.message || String(err)}`.slice(0, 300);
+  console.error(`[theater] ${where}`, err);
+  const list = T.pageErrors.slice();
+  const same = list.find((e) => e.text === text);
+  if (same) same.n++;
+  else list.push({ text, n: 1 });
+  setT({ pageErrors: list.slice(-ERRORS_KEPT) });
+}
+window.addEventListener('error', (e) => reportError('page error', e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => reportError('unhandled promise', e.reason));
+
+/**
+ * Put step `abs` of seat `seat` on the real screen. `forward`: reached by playing (its tickers run). A failure while
+ * putting it up is reported, and the playhead still moves there, so the controls keep working.
+ */
+function showStep(abs, seat = T.seat, opts = {}) {
+  try {
+    putStep(abs, seat, opts);
+  } catch (err) {
+    reportError(`showing step ${abs - tape.first() + 1}`, err);
+    const v = tape.view(abs, seat);
+    if (v) setT({ at: abs, seat: v.seat, battle: null });
+  }
+}
+
+function putStep(abs, seat, { forward = false, playBattle = false }) {
   const v = tape.view(abs, seat);
   if (!v || !v.pub) return;
+  // leaving a battle (a jump to a prep step, a skip): drop its seek and its field first
+  if (!BATTLE_PHASES.has(v.step.phase)) leaveBattle();
   const s = store.get();
   if (s.me.playerId !== v.playerId) {
     const name = v.pub.players?.find((p) => p.playerId === v.playerId)?.name || v.playerId;
@@ -310,7 +345,6 @@ function showStep(abs, seat = T.seat, { forward = false, playBattle = false } = 
       }))].slice(-TICKER_KEEP),
     }));
   }
-  if (!BATTLE_PHASES.has(v.step.phase)) shown = null;
   if (playBattle && v.battle) startBattle(v.battle, forward);
   if (T.running) client.post({ t: 'live-ctl', id: T.liveId, op: 'playhead', seq: v.step.seq });
   setT({ at: abs, seat: v.seat, battle: v.battle ? { battleId: v.battle.battleId, kind: v.battle.kind } : null });
@@ -323,6 +357,9 @@ function showStep(abs, seat = T.seat, { forward = false, playBattle = false } = 
 function startBattle(msg, wait, elapsed = 0) {
   if (!battleRunner) return;
   seekJob = null;
+  // a seek's hold would keep the new battle paused
+  holdBattle(false);
+  if (T.seeking) setT({ seeking: false });
   battleRunner.clear();
   pinned = null;
   const base = Number(msg.speed) > 0 ? Number(msg.speed) : 2;
@@ -355,7 +392,18 @@ function setBattleSpeed(mult) {
   applyBattleSpeed();
 }
 
-/** A forward seek in progress: the battle is held (setPaused) and stepped in catch-up slices, one per frame. */
+/**
+ * Hold (or release) the battle on screen through m.public.hold. The runner follows m.public on every store change
+ * (runner.js: setPaused(pub.paused || pub.hold), the browser test harness's hold), so a bare setPaused(true) was undone
+ * at once by the store patch its own publishState makes; the hold has to live in m.public.
+ */
+function holdBattle(on) {
+  const pub = store.get().match?.public;
+  if (!pub || !!pub.hold === on) return;
+  store.patch('match', { public: { ...pub, hold: on } });
+}
+
+/** A forward seek in progress: the battle is held (holdBattle) and stepped in catch-up slices, one per frame. */
 let seekJob = null;
 function seekBattle(target) {
   const c = battleClock();
@@ -367,25 +415,39 @@ function seekBattle(target) {
     startBattle(shown.msg, shown.waiting, plan.target);
     return;
   }
-  const job = { battleId: shown.battleId, target: plan.target };
+  const job = { battleId: shown.battleId, target: plan.target, slices: 0 };
   seekJob = job;
   setT({ seeking: true });
   const done = () => {
     if (seekJob === job) seekJob = null;
-    battleRunner.setPaused(false);
+    holdBattle(false);
     setT({ seeking: false });
   };
   const slice = () => {
     if (seekJob !== job) { done(); return; }
     const now = battleClock();
     const n = now && now.time != null ? ticksTo(now.time, job.target) : 0;
-    if (!now || !shown || shown.battleId !== job.battleId || n <= 0 || store.get().match?.battle?.done) { done(); return; }
-    // the match views may un-pause the runner between frames (m.public.paused is false here): hold it again each slice
-    battleRunner.setPaused(true);
+    // bounded: a seek never needs more slices than its plan (a slice that moves nothing would otherwise loop for good)
+    if (!now || !shown || shown.battleId !== job.battleId || n <= 0 || job.slices++ > plan.slices + 2 || store.get().match?.battle?.done) {
+      done();
+      return;
+    }
+    // a step shown meanwhile put a fresh m.public without the hold: hold it again each slice
+    holdBattle(true);
     battleRunner.stepPaused(Math.min(SEEK_SLICE_TICKS, n));
     requestAnimationFrame(slice);
   };
   slice();
+}
+
+/**
+ * Stop whatever the battle on screen was doing (a seek, the wait for its end): the playhead leaves it. The field
+ * itself stays until the step's phase clears it (the runner drops it at the next prep, as in a match).
+ */
+function leaveBattle() {
+  seekJob = null;
+  if (T.seeking) setT({ seeking: false });
+  shown = null;
 }
 
 // the battle on screen ended: the playhead may go on
@@ -481,8 +543,35 @@ function goLive() {
   setPlaying(true);
 }
 
+/**
+ * The Worker stopped the match (an exception in the match, or the Worker itself crashed). With steps on the tape the
+ * theater stays open on them (the error is shown in the strip); with none the start form shows it.
+ */
+function workerFailed(message) {
+  const text = message || 'The match failed';
+  console.error('[theater] worker:', text);
+  clearTimeout(playTimer);
+  playTimer = null;
+  if (tape.last() < 0) setT({ running: false, error: text, launcher: true });
+  else setT({ running: false, playing: false, workerError: text });
+}
+
 client.onMessage((msg) => {
-  if (!msg || msg.id !== T.liveId) return;
+  if (!msg) return;
+  // the Worker crashed (replayHost.js worker-crashed): whatever match it ran is gone
+  if (msg.t === 'worker-crashed') {
+    if (T.running) workerFailed(`The simulation Worker crashed: ${msg.message || 'no message'}`);
+    return;
+  }
+  if (msg.id !== T.liveId) return;
+  try {
+    onWorkerMessage(msg);
+  } catch (err) {
+    reportError(`handling the Worker's ${msg.t}`, err);
+  }
+});
+
+function onWorkerMessage(msg) {
   if (msg.t === 'live-step') {
     tape.push(msg.step);
     if (T.at >= 0 && T.at < tape.first()) T.at = tape.first(); // the step shown was dropped by the cap
@@ -495,9 +584,9 @@ client.onMessage((msg) => {
   else if (msg.t === 'live-done') {
     setT({ running: false, ended: true, record: msg.record, errors: msg.errors || [], diverged: msg.diverged || T.diverged });
     if (msg.diverged && T.loaded) toast('The re-run did not match the loaded record', 'warn');
-  } else if (msg.t === 'failed') setT({ running: false, error: msg.message || 'The match failed', launcher: true });
+  } else if (msg.t === 'failed') workerFailed(msg.message);
   else if (msg.t === 'cancelled') setT({ running: false });
-});
+}
 
 function runToEnd() {
   if (!T.running) return;
@@ -833,8 +922,7 @@ function BattleControls() {
     <select value=${th.bspeed} title="Battle speed (hold F for ${FAST_SPEED}x)" onChange=${(e) => setBattleSpeed(Number(e.target.value))}>
       ${BATTLE_SPEEDS.map((s) => html`<option value=${s}>${s}x</option>`)}
     </select>
-    <button type="button" disabled=${time == null} title="5 s of battle time forward" onClick=${() => seekBattle(time + 5)}>+5 s</button>
-    <button type="button" disabled=${time == null} title="15 s of battle time forward" onClick=${() => seekBattle(time + 15)}>+15 s</button>
+    ${SKIP_AHEAD_S.map((s) => html`<button type="button" disabled=${time == null || th.seeking} title=${`${s} s of battle time forward`} onClick=${() => seekBattle(skipTarget(battleClock()?.time, s))}>+${s} s</button>`)}
     ${total != null ? html`<input class="th-seek" type="range" min="0" max=${Math.ceil(total)} step="1" value=${drag ?? Math.floor(time ?? 0)}
         title="Battle time: drag to jump (back restarts the battle and catches up to that time)"
         onInput=${(e) => setDrag(Number(e.target.value))}
@@ -951,7 +1039,7 @@ function StepsPanel() {
 }
 
 /** One shop card with what she makes of it: plans to buy / refreshing toward / on her snipe list / bought later. */
-function AimSlot({ slot, mark, row, horizon, bought }) {
+function AimSlot({ slot, mark, row, horizon, bought, read = null, offer = null }) {
   if (!slot) return html`<span class="th-slot th-empty">-</span>`;
   const tags = [];
   if (mark?.buy) tags.push(['is-buy', 'plans to buy']);
@@ -963,7 +1051,22 @@ function AimSlot({ slot, mark, row, horizon, bought }) {
     ${slotName(slot)} <i>${slot.price ?? ''}</i>${slot.sold ? ' (sold)' : ''}
     ${tags.map(([c, t]) => html` <em class=${cx('th-tag', c)}>${t}</em>`)}
     ${mark?.why ? html` <span class="th-why">${mark.why}</span>` : null}
+    ${read ? html`<${ReadLine} read=${read} now=${row === 0} />` : null}
+    ${offer ? html`<span class="th-why th-gives">merge offer if bought now: ${offer.ids.length ? offer.ids.map(chessName).join(', ') : 'none'}</span>` : null}
   </span>`;
+}
+
+/**
+ * What an item gives (her read of its result, botPrtsItems.js readItemResults): the plan's line when she plans it
+ * (buy, equip on that carrier), else each carrier's result. `now`: a card of the shop now (a later shop's card is read
+ * on the stream as it stands now).
+ */
+function ReadLine({ read, now }) {
+  const pick = read.pick;
+  const each = read.results.map(([carrier, id]) => `${chessName(id)} on ${chessName(carrier)}`).join(' · ');
+  return html`<span class="th-why th-gives" title=${each}>${pick
+    ? html`gives <b>${chessName(pick.gives)}</b> on ${chessName(pick.carrier) || 'a carrier'} (her line)`
+    : html`gives ${each}`}${now ? '' : ' (as read now)'}</span>`;
 }
 
 function ForesightPanel() {
@@ -988,16 +1091,30 @@ function ForesightPanel() {
     const rows = v.foresight ? [{ step: 0, slots: now.map((s) => (s ? { kind: s.kind, id: s.id, price: s.price ?? s.basePrice, sold: !!s.sold } : null)) }, ...v.foresight] : null;
     const last = tape.lastActOf(th.seat, th.at);
     const rewards = tape.rewardsOf(th.seat, th.at);
-    body = html`${plan}
-      ${rows ? rows.map((row, ri) => html`<div class=${cx('th-row', ri > 0 && ri <= horizon && 'in-plan')}>
-        <b>${ri === 0 ? 'Shop now' : `After ${row.step} refresh${row.step > 1 ? 'es' : ''}`}</b>${ri > 0 && ri <= horizon ? html` <span class="th-why">within her plan</span>` : null}
-        <div class="th-slots">${row.slots.map((s, i) => html`<${AimSlot} slot=${s} row=${ri} horizon=${horizon} mark=${markOf(ri, i, s)} bought=${!!(s && bought.get(s.id))} />`)}</div></div>`)
-        : html`<div class="th-empty">Shown during the preparation phase.</div>`}
+    const readOf = (row, idx, slot) => aim?.reads?.find((r) => r.row === row && r.idx === idx && slot && r.id === slot.id) || null;
+    const offerOf = (row, idx, slot) => (row === 0 && slot ? aim?.merge?.offers?.find((o) => o.idx === idx && o.id === slot.id) || null : null);
+    const waiting = v.priv?.shop?.rewardOffer;
+    // Fixed sections, each its own element, inside a wrapper keyed by the step: the panel's top-level children used to
+    // switch between null, one element and arrays from step to step, and Preact's diff of that list threw
+    // (insertBefore: "not a child of this node", seed 42 seat 1 from R7) and left the whole page un-rendered.
+    body = html`<div class="th-fs" key=${`${th.at}:${th.seat}`}>
+      <div class="th-sec">${plan}</div>
+      <div class="th-sec">${rows ? rows.map((row, ri) => html`<div class=${cx('th-row', ri > 0 && ri <= horizon && 'in-plan')}>
+        <b>${ri === 0 ? 'Shop now' : `After ${row.step} refresh${row.step > 1 ? 'es' : ''}`}</b>
+        <span class="th-why">${ri > 0 && ri <= horizon ? ' within her plan' : ''}</span>
+        <div class="th-slots">${row.slots.map((s, i) => html`<${AimSlot} slot=${s} row=${ri} horizon=${horizon} mark=${markOf(ri, i, s)}
+          bought=${!!(s && bought.get(s.id))} read=${readOf(ri, i, s)} offer=${offerOf(ri, i, s)} />`)}</div></div>`)
+        : html`<div class="th-empty">Shown during the preparation phase.</div>`}</div>
+      <div class="th-sec">${aim?.held?.length ? html`<h4>Items she holds</h4>
+        ${aim.held.map((h) => html`<div class="th-row"><span class="th-slot is-item">${itemName(h.id)} <${ReadLine} read=${h} now=${true} /></span></div>`)}` : ''}</div>
       <h4>Last action</h4>
       <div>${last ? `R${last.r}: ${describeAction(last, data).label}` : html`<span class="th-empty">None yet</span>`}</div>
       <h4>Merge rewards</h4>
-      ${rewards.length ? rewards.map((r) => html`<div class="th-row">R${r.r}${r.source ? ` · ${r.source}` : ''}: ${(r.offer || []).map((id, i) => html`<span class="th-slot">${i === r.idx ? html`<b>${chessName(id) || '-'}</b>` : chessName(id) || '-'}${i < r.offer.length - 1 ? ', ' : ''}</span>`)}</div>`)
-        : html`<div class="th-empty">None yet</div>`}`;
+      <div class="th-sec">${aim?.merge ? html`<div class="th-why">A merge now brings a free pick of ${aim.merge.count} tier ${aim.merge.tier} operators: she values it at that tier's mean price and cannot see which ones. "Merge offer if bought now" on a card is the theater's own peek at the shop stream.</div>` : ''}</div>
+      <div class="th-sec">${waiting?.slots?.length ? html`<div class="th-row"><b>Offer waiting</b>${waiting.label ? ` · ${waiting.label}` : ''}: ${waiting.slots.map((s) => slotName(s)).join(', ')}</div>` : ''}</div>
+      <div class="th-sec">${rewards.length ? rewards.map((r) => html`<div class="th-row">R${r.r}${r.source ? ` · ${r.source}` : ''}: ${(r.offer || []).map((id, i) => html`<span class="th-slot">${i === r.idx ? html`<b>${chessName(id) || '-'}</b>` : chessName(id) || '-'}${i < r.offer.length - 1 ? ', ' : ''}</span>`)}</div>`)
+        : html`<div class="th-empty">None yet</div>`}</div>
+    </div>`;
   }
   return html`<${Float} id="foresight" title=${`Foresight · seat ${th.seat + 1}`}>${body}</${Float}>`;
 }
@@ -1049,7 +1166,8 @@ function ThoughtsPanel() {
   // strategy and role up front, in the header line (it stays when the panel is collapsed)
   const info = v ? seatInfo(th.at, v.seat) : null;
   const head = info ? html`<span class="th-head-seat" title=${seatTitle(info)}><${SeatTag} info=${info} n=${16} /></span>` : null;
-  return html`<${Float} id="thoughts" title=${`Thoughts · seat ${th.seat + 1}`} head=${head}>${body}</${Float}>`;
+  // keyed by the step, like the foresight body: a new step mounts a fresh body instead of diffing a changed shape
+  return html`<${Float} id="thoughts" title=${`Thoughts · seat ${th.seat + 1}`} head=${head}><div key=${`${th.at}:${th.seat}`}>${body}</div></${Float}>`;
 }
 
 function NotesPanel() {
@@ -1088,8 +1206,53 @@ function NotesPanel() {
   </${Float}>`;
 }
 
+/**
+ * Catches a render error of one part of the page (a panel, the bar, the game screen): an uncaught one used to stop
+ * every later render of the page, so the theater looked frozen. The part is reported in the error strip, left out, and
+ * tried again when the shown step or seat changes.
+ */
+function Guard({ name, fallback = null, children }) {
+  const th = useTheater();
+  const [error, reset] = useErrorBoundary((err) => reportError(`the ${name}`, err));
+  const at = `${th.at}:${th.seat}`;
+  const failedAt = useRef(null);
+  if (error && failedAt.current == null) failedAt.current = at;
+  useEffect(() => {
+    if (error && failedAt.current !== at) {
+      failedAt.current = null;
+      reset();
+    }
+  }, [at, error]);
+  if (error) return fallback;
+  return children;
+}
+
+/** The Worker's failure and the page's own errors: shown, never fatal (the controls keep working). */
+function ErrorStrip() {
+  const th = useTheater();
+  if (th.bare || th.launcher || (!th.workerError && !th.pageErrors.length)) return null;
+  return html`<div class="th-banner th-errors" role="alert">
+    ${th.workerError ? html`<div><b>The match stopped:</b> ${th.workerError}. The steps taped so far can still be browsed; start a new match from the Panels menu.</div>` : null}
+    ${th.pageErrors.map((e) => html`<div><b>Page error</b> (${e.text})${e.n > 1 ? ` ×${e.n}` : ''}</div>`)}
+    <button type="button" onClick=${() => setT({ pageErrors: [], workerError: null })}>Dismiss</button>
+  </div>`;
+}
+
+/** The game screen, guarded: a step it cannot draw shows a note in its place and the theater goes on. */
+function TheaterScreen() {
+  const note = html`<div class="th-screen-failed">The match screen could not draw this step (see the error strip). Go to another step.</div>`;
+  return html`<${Guard} name="match screen" fallback=${note}><${GameScreen} /></${Guard}>`;
+}
+
 function TheaterChrome() {
-  return html`<${TheaterBar} /><${Banner} /><${StepsPanel} /><${ForesightPanel} /><${ThoughtsPanel} /><${NotesPanel} /><${Launcher} />`;
+  return html`<${Guard} name="control bar"><${TheaterBar} /></${Guard}>
+    <${ErrorStrip} />
+    <${Guard} name="banner"><${Banner} /></${Guard}>
+    <${Guard} name="steps panel"><${StepsPanel} /></${Guard}>
+    <${Guard} name="foresight panel"><${ForesightPanel} /></${Guard}>
+    <${Guard} name="thoughts panel"><${ThoughtsPanel} /></${Guard}>
+    <${Guard} name="notes panel"><${NotesPanel} /></${Guard}>
+    <${Launcher} />`;
 }
 
 // ---- boot ------------------------------------------------------------------------------------------------------------
@@ -1108,7 +1271,7 @@ async function boot() {
     // opened to be watched: sound on (the browser starts it at the first click, e.g. Start), with a mute button
     installAudio({ getManifest: () => data.get('assets'), subscribe: store.subscribe, getState: store.get, selectRoute, settings: settingsStore.get() });
     audio.setVolumes({ muted: false });
-    render(html`<div class="app-root"><div class="app-bg" aria-hidden="true"></div><${GameScreen} /><${ToastHost} /><${UiHosts} /><${GuideHost} /></div>`, document.getElementById('app'));
+    render(html`<div class="app-root"><div class="app-bg" aria-hidden="true"></div><${TheaterScreen} /><${ToastHost} /><${UiHosts} /><${GuideHost} /></div>`, document.getElementById('app'));
     const info = await client.init();
     setT({ booted: true, bots: info.bots || ['legacy'], appVersion: info.appVersion || null });
   } catch (err) {
