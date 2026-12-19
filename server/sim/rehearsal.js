@@ -3,7 +3,8 @@
 // with the fewest counted leaks, then the most leader damage, then the most kills, then the earliest candidate — on a
 // boss field (Final Assault, Hidden Core) leader damage less a leak's cost first (§37.61, FA_LEAK_SECONDS)
 // (server/match/bot.js); a caller's `limits.order` 'losses' (the PRTS bot) adds kills, own losses and clear time to the
-// tie-breaks (REHEARSAL_ORDERS). Both sides
+// tie-breaks, and the role orders 'anchor', 'hyper' and 'boss' (the PRTS bot by role) rank by their own keys
+// (REHEARSAL_ORDERS). Both sides
 // step the same BattleSpecs in the same order and use THIS module, so a rehearsal delegated to a browser picks exactly
 // the candidate the server would pick — including the early stop (a candidate whose counted leaks already exceed the
 // best finished one's can no longer win) and the tick cap (the field's time limit + 5 s of slack).
@@ -56,8 +57,60 @@ export function quickClear(battle, result) {
  * 'losses': after counted leaks, leader damage and the layers gained, more kills, then fewer own operators lost
  * (`perPlayer.deaths`), then the quicker clear, then the default number (the PRTS bot, crew-docs/PRTS-playbook.md
  * rows 6c2 and 6l).
+ * The judge orders by role (the PRTS bot, playbook row RH2), each a strict order of the keys in ORDER_KEYS, then the
+ * default number:
+ * 'anchor': fewer counted leaks, more layers gained, fewer own operators lost, the quicker clear;
+ * 'hyper': more layers gained, fewer counted leaks, fewer own operators lost, the quicker clear;
+ * 'boss': the quicker clear (on a boss field: the boss pool emptied sooner), then more leader damage; nothing else.
+ * Leader damage and kills, which the anchor and hyper orders do not speak about, rank below their keys. On a boss field
+ * the anchor and hyper orders rank as 'boss' (a boss field has one job).
  */
-export const REHEARSAL_ORDERS = Object.freeze([null, 'losses']);
+export const REHEARSAL_ORDERS = Object.freeze([null, 'losses', 'anchor', 'hyper', 'boss']);
+
+/** The keys of each ranked order, first decides (REHEARSAL_ORDERS); 'losses' as its own code ranks a normal field. */
+const ORDER_KEYS = Object.freeze({
+  losses: Object.freeze(['leaks', 'boss', 'gain', 'kills', 'deaths', 'time']),
+  anchor: Object.freeze(['leaks', 'gain', 'deaths', 'time', 'boss', 'kills']),
+  hyper: Object.freeze(['gain', 'leaks', 'deaths', 'time', 'boss', 'kills']),
+  boss: Object.freeze(['time', 'boss']),
+});
+
+/** Keys where the smaller value is the better one (the others: the larger). */
+const LOWER_BETTER = new Set(['leaks', 'deaths', 'time']);
+
+/** Whether an order's first key is the counted leaks (only then may a candidate leaking more be stopped early). */
+const leaksFirst = (order) => order === null || order === 'losses' || order === 'anchor';
+
+/**
+ * The order a battle is ranked by: a role order ('anchor', 'hyper') on a boss field ranks as 'boss'.
+ * @param {null | string} order
+ * @param {any} [battle]
+ */
+export function rankedOrder(order, battle = null) {
+  if ((order === 'anchor' || order === 'hyper') && bossField(battle)) return 'boss';
+  return order;
+}
+
+/**
+ * Two rehearsal outcomes on a ranked order (REHEARSAL_ORDERS except null): negative when `a` is better, positive when
+ * `b` is, 0 when they are equal on every key. An outcome: `{ leaks, boss, gain, kills, deaths, time }` (time: the clear
+ * time, Infinity when not cleared).
+ * @param {string} order
+ * @param {{ leaks: number, boss: number, gain: number, kills: number, deaths: number, time: number }} a
+ * @param {{ leaks: number, boss: number, gain: number, kills: number, deaths: number, time: number }} b
+ */
+export function compareRehearsalOutcomes(order, a, b) {
+  const keys = ORDER_KEYS[order];
+  if (!keys) throw new RangeError(`Unknown rehearsal order ${order}`);
+  for (const k of keys) {
+    const x = a[k];
+    const y = b[k];
+    if (x === y) continue;
+    const aBetter = LOWER_BETTER.has(k) ? x < y : x > y;
+    return aBetter ? -1 : 1;
+  }
+  return 0;
+}
 
 /**
  * The best candidate of a rehearsal so far: `index` into the candidate order, `leaks` / `boss` / `score`.
@@ -68,7 +121,7 @@ export const REHEARSAL_ORDERS = Object.freeze([null, 'losses']);
 export class RehearsalScore {
   /**
    * @param {string} playerId whose leaks and kills the candidates are compared by
-   * @param {{ order?: null | 'losses' }} [opts]
+   * @param {{ order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' }} [opts]
    */
   constructor(playerId, { order = null } = {}) {
     this.playerId = playerId;
@@ -97,6 +150,8 @@ export class RehearsalScore {
    */
   alive(battle) {
     if (bossField(battle)) return true;
+    // an order that ranks something above the leaks (the hyper's layers gained) can still pick a candidate leaking more
+    if (!leaksFirst(this.order)) return true;
     return !(this.leaks < Infinity && rehearsalLeaks(battle, this.playerId) > this.leaks);
   }
 
@@ -137,6 +192,15 @@ export class RehearsalScore {
       this.index = candidateIndex;
       return true;
     };
+    // a judge order by role (playbook RH2): a strict order of its keys, then the default number; the first candidate
+    // scored is the best so far
+    const ranked = rankedOrder(this.order, battle);
+    if (ranked && ranked !== 'losses') {
+      if (this.score === -Infinity) return take();
+      const c = compareRehearsalOutcomes(ranked, { leaks, boss, gain, kills, deaths, time }, this);
+      if (c !== 0) return c < 0 ? take() : false;
+      return score > this.score ? take() : false;
+    }
     if (bossField(battle) && this.leaks < Infinity && (boss > 0 || this.boss > 0)) {
       const value = boss * Math.max(0, 1 - leaks / FA_LEAK_SECONDS), best = this.boss * Math.max(0, 1 - this.leaks / FA_LEAK_SECONDS);
       if (Math.abs(value - best) > 1e-6) {
@@ -174,7 +238,7 @@ export class RehearsalRun {
    *   never scored, never picked
    * @param {string} playerId whose leaks and kills the candidates are compared by
    * @param {number} cap ticks per candidate ({@link rehearsalCap})
-   * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number, order?: null | 'losses' }} [opts]
+   * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number, order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' }} [opts]
    *   a factory that throws is reported and skipped; `order` picks a ranking of REHEARSAL_ORDERS (absent: the default)
    */
   constructor(candidates, playerId, cap, { onError = null, stage = 0, tickBudget = 0, order = null } = {}) {

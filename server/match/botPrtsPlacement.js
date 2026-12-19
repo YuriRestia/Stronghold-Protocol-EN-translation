@@ -35,7 +35,7 @@ import {
   positionClass,
   tileKey,
 } from './board.js';
-import { computeBonds, pieceBonds } from './bondsMeta.js';
+import { computeBonds, pieceBonds, thresholdsOf } from './bondsMeta.js';
 import { DIRS, frontOf } from '../sim/dir.js';
 // (fork) 64: the most candidates one PRTS prep rehearses, live (pooled) or count-based (MatchCore botRehearsal)
 import { POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
@@ -71,8 +71,10 @@ import {
   isBlockerRec,
   makePrtsHandRoom,
   prtsChooseLineup,
+  prtsLineupScore,
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
+import { prtsRehearsalLimits } from './botPrtsJudge.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
 import { prtsProbeCharge } from './botPrtsProbe.js';
 import {
@@ -391,9 +393,11 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
 // PRTS's own rehearsal judge and refined layout candidates (crew-docs/PRTS-playbook.md rows 6c, 6c2, 6g, 6k, 6l, 6m, 6n)
 
 /**
- * The rehearsal limits of every PRTS rehearsal: no adaptive stop, no tick budget, and the 'losses' ranking
- * (server/sim/rehearsal.js REHEARSAL_ORDERS): on equal leaks, leader damage and layers gained, more kills, then fewer own
- * operators lost, then the quicker clear. The candidates and their number are the caller's; only the ranking changes.
+ * The rehearsal limits of a solo PRTS rehearsal (and of a probe's single candidate, which no order changes): no adaptive
+ * stop, no tick budget, and the 'losses' ranking (server/sim/rehearsal.js REHEARSAL_ORDERS): on equal leaks, leader damage
+ * and layers gained, more kills, then fewer own operators lost, then the quicker clear. A co-op seat and every boss round
+ * rank by the judge order of her role instead (playbook RH2, botPrtsJudge.js prtsRehearsalLimits). The candidates and
+ * their number are the caller's; only the ranking changes.
  */
 export const PRTS_REHEARSAL_LIMITS = Object.freeze({ stage: 0, tickBudget: 0, order: 'losses' });
 
@@ -487,7 +491,8 @@ function prepEndMatch(m, ps) {
 }
 
 /**
- * createRehearsalSteps with PRTS's ranking (PRTS_REHEARSAL_LIMITS); the other options are the caller's. A wave round's
+ * createRehearsalSteps with PRTS's ranking (the judge order of her role, prtsRehearsalLimits); the other options are the
+ * caller's. A wave round's
  * candidates fight with the layers and funds the prep end leaves (prtsPrepEndState, prepEndMatch). (fork) A job on the
  * host page's simulation pool (botRehearsalPool.js, live play only) also grows while its window lasts: once every candidate
  * is in, the refined copies of the best so far are added (prtsExtendCandidates), up to POOL_MAX_CANDIDATES. A count-based
@@ -497,7 +502,7 @@ function prepEndMatch(m, ps) {
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
   const charged = prtsProbeCharge(m, ps);
   if (charged > 0) opts = { ...opts, candidateLimit: Math.min(opts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps)) };
-  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
+  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits: prtsRehearsalLimits(m, ps) });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
   return job;
 }
@@ -527,7 +532,7 @@ export function prtsExtendCandidates(m, ps, chosen, ranked, have) {
   if (!fresh.length) return { plans: [], inputs: [] };
   // the inputs of [best, ...fresh] (createRehearsalSteps takes two at least); `limits` keeps it from building a battle;
   // the same prep-end state as the job's own candidates (prtsRehearsalSteps)
-  const job = runSteps(createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, [ranked[0], ...fresh], { limits: PRTS_REHEARSAL_LIMITS,
+  const job = runSteps(createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, [ranked[0], ...fresh], { limits: prtsRehearsalLimits(m, ps),
     candidateLimit: fresh.length + 1, maxCandidates: fresh.length + 1 }));
   if (!job) return { plans: [], inputs: [] };
   return { plans: job.plans.slice(1), inputs: job.inputs.slice(1) };
@@ -1387,11 +1392,27 @@ function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
 }
 
 /**
+ * The candidate list with `pl` (row RH4's lineup candidate) among its first `limit` entries, the ones a rehearsal of
+ * `limit` candidates simulates: kept as is when `pl` is absent or already there; else moved (or added) to the last of
+ * those places, never the first (the base layout), so a rehearsal of 2 or more candidates always simulates it. The
+ * candidate it pushes past `limit` is not simulated: the count stays the rehearsal's.
+ */
+function keepCandidate(list, pl, limit) {
+  if (!pl || limit < 2) return list;
+  const at = list.indexOf(pl);
+  if (at >= 0 && at < limit) return list;
+  const rest = list.filter((x) => x !== pl);
+  const pos = Math.min(limit - 1, rest.length);
+  return [...rest.slice(0, pos), pl, ...rest.slice(pos)];
+}
+
+/**
  * PRTS's default arrangement step generator, the arrangeSteps owner's path for every board the boss, sustain and hyper
  * paths do not take (rounds 1 to 3, solo, Touch games and the rest): selects the squad with prtsChooseLineup,
  * withdraws bench pieces safely, builds up to botRehearsal high-contrast candidates (8 at most in live play: host-browser
  * botTaskLayouts; a sweep's count up to POOL_MAX_CANDIDATES fills more through withRefinedPlans), and invokes createRehearsalSteps / applyPlanSteps cleanly for host delegation
- * parity. It offers no alternative lineups and does not avoid infection tiles (the sustain path does).
+ * parity. Its one alternative lineup is row RH4's (buildOneShortLineup: her main alliance one member below a threshold);
+ * it does not avoid infection tiles (the sustain path does).
  */
 export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
   const gd = gdOf(m, ps);
@@ -1436,6 +1457,9 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
   };
 
   const budget = prtsRehearsalBudget(m, ps);
+  /** pieces a lineup candidate brings in (row RH4), rehearsed and applied with the chosen ones, and its plan */
+  const shortIns = [];
+  let shortPlan = null;
   const bossWave = !m.wave && m.round >= gd.bossRound && !!m.bossGroupOf?.(ps)?.wave;
   if (bossWave) {
     const leadInfo = fieldModel(m, ps, true).lead;
@@ -1526,6 +1550,22 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         addPlan(basePlan);
         addedBase = true;
 
+        // row RH4: her main alliance one member below the threshold she reaches, one candidate, right after the base
+        // layouts so the budget always rehearses it (it takes the place of the last layout variant)
+        const short = buildOneShortLineup(m, ps, chosen);
+        if (short) {
+          const pl = yield* prtsPlanLayoutSteps(m, ps, short.set, LAYOUT_PARAMS);
+          if (pl && pl.size) {
+            pl.lineup = new Set(short.set.map((p) => p.uid));
+            pl.swaps = short.swaps;
+            addPlan(pl);
+            if (plans.includes(pl)) {
+              shortIns.push(...short.ins);
+              shortPlan = pl;
+            }
+          }
+        }
+
         if (plans.length < budget) {
           addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
             ...LAYOUT_PARAMS,
@@ -1577,11 +1617,19 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     if (!addedBase && basePlan) addPlan(basePlan);
   }
 
-  const ranked = final && m.wave && m.botRehearsal > 0 ? withRefinedPlans(m, ps, chosen, plans, budget) : plans;
-  const candidatePlans = ranked.slice(0, budget);
+  // a lineup candidate (row RH4) rehearses and applies with the pieces it brings in; every other plan keeps her lineup
+  const rehChosen = shortIns.length ? [...chosen, ...shortIns] : chosen;
+  if (shortIns.length) {
+    const ownLineup = new Set(chosen.map((p) => p.uid));
+    for (const pl of plans) {
+      if (!pl.lineup) pl.lineup = ownLineup;
+    }
+  }
+  const ranked = final && m.wave && m.botRehearsal > 0 ? withRefinedPlans(m, ps, rehChosen, plans, budget) : plans;
+  const candidatePlans = keepCandidate(ranked.slice(0, budget), shortPlan, budget);
   if (final && (m.wave || bossWave) && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
-      const job = yield* prtsRehearsalSteps(m, ps, chosen, candidatePlans, {
+      const job = yield* prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, {
         delegate,
         pooled,
         candidateLimit: budget,
@@ -1590,8 +1638,8 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
     }
-    const chosenPlan = prtsRehearse(m, ps, chosen, candidatePlans);
-    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, chosenPlan);
+    const chosenPlan = prtsRehearse(m, ps, rehChosen, candidatePlans);
+    yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, chosenPlan);
     return null;
   }
 
@@ -2434,6 +2482,52 @@ function activeCoreBondSum(baseBonds, nextBonds, gd) {
   return dropPenalty;
 }
 
+/**
+ * Row RH4: her main alliance one member below a threshold she reaches, as a lineup candidate the rehearsal judges (the
+ * judge order by role, RH2). Only when the chosen set's member count of her focus alliance is exactly one of its
+ * thresholds (data/bonds.json `thresholds`, bondsMeta.js thresholdsOf), so one member fewer drops that tier; never for a
+ * downward-count alliance, nor where benching a member keeps the count (an alliance that counts the hand). Each fielded
+ * member is tried out, each benched non-member (hand or board, not the temp row) in, and the pair her lineup score
+ * (prtsLineupScore) rates best is kept, among those whose focus count is exactly one less. Generic: the alliance is her
+ * focus, its numbers from the data.
+ * @returns {null | { set: any[], ins: any[], swaps: Array<[number, number]>, bond: string, count: number }}
+ */
+export function buildOneShortLineup(m, ps, chosen, ctx = null) {
+  const gd = gdOf(m, ps);
+  const focus = prtsState(ps).focus;
+  const bond = focus ? gd.bond(focus) : null;
+  if (!bond || bond.thresholdTemplate === 'count_threshold_downward' || !chosen.length) return null;
+  const all = ps.allChess();
+  const bondsOf = (set) => {
+    const uids = new Set(set.map((p) => p.uid));
+    return computeBonds(gd, {
+      board: new Map(set.map((p, i) => [String(i), p])),
+      hand: all.filter((p) => !uids.has(p.uid)),
+      layers: ps.layers,
+      bondCountBonus: ps.bondCountBonus,
+    })[focus];
+  };
+  const base = bondsOf(chosen);
+  if (!base?.active || !thresholdsOf(bond).includes(base.count)) return null;
+  const inSet = new Set(chosen.map((p) => p.uid));
+  const isMember = (p) => pieceBonds(gd, p, m.rules).includes(focus);
+  const members = chosen.filter((p) => p?.kind === 'chess' && isMember(p));
+  const outsiders = all.filter((p) => !inSet.has(p.uid) && !isMember(p) && ps.find(p.uid)?.area !== 'temp');
+  if (!members.length || !outsiders.length) return null;
+  const sctx = ctx || buildContext(m, ps);
+  let best = null;
+  for (const inn of outsiders) {
+    for (const out of members) {
+      const set = chosen.map((p) => (p.uid === out.uid ? inn : p));
+      if (bondsOf(set)?.count !== base.count - 1) continue;
+      const score = prtsLineupScore(m, ps, set, sctx);
+      if (!best || score > best.score + 1e-9) best = { set, out, inn, score };
+    }
+  }
+  if (!best) return null;
+  return { set: best.set, ins: [best.inn], swaps: [[best.out.uid, best.inn.uid]], bond: focus, count: base.count - 1 };
+}
+
 function buildHealerSwapLineup(m, ps, chosen, model, { maxSustain = 1 } = {}) {
   if (!chosen.length) return null;
   const gd = gdOf(m, ps);
@@ -2707,6 +2801,8 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   let rehChosen = chosen.slice();
   const known = new Set(rehChosen.map((p) => p.uid));
   const ownLineup = new Set(chosen.map((p) => p.uid));
+  /** row RH4's lineup candidate, kept inside the rehearsed count */
+  let shortPlan = null;
   const addAlt = (alt, pl) => {
     if (!pl || !pl.size) return;
     pl.lineup = new Set(alt.set.map((p) => p.uid));
@@ -2747,6 +2843,17 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
         secondHold: 1.5,
         spread: 2,
       }, safeOpts));
+    }
+
+    // row RH4: her main alliance one member below the threshold she reaches, one candidate (kept inside the rehearsed
+    // count below, keepCandidate)
+    if (final && m.wave) {
+      const short = buildOneShortLineup(m, ps, chosen);
+      if (short) {
+        const pl = yield* prtsPlanLayoutSteps(m, ps, short.set, LAYOUT_PARAMS, safeOpts);
+        addAlt(short, pl);
+        if (pl && plans.includes(pl)) shortPlan = pl;
+      }
     }
 
     // Put 0-Touch `+1 Team Sustain` bench swap right inside early rehearsal candidates before generic variants.
@@ -2841,7 +2948,8 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const ranked = final && m.wave && m.botRehearsal > 0
     ? withRefinedPlans(m, ps, rehChosen, plans.slice(0, maxPlans), refineBudget)
     : plans;
-  const candidatePlans = ranked.slice(0, maxPlans);
+  // the rehearsal simulates the first refineBudget of these (prtsRehearsalSteps' count): row RH4's candidate is one of them
+  const candidatePlans = keepCandidate(ranked.slice(0, maxPlans), shortPlan, refineBudget);
   if (final && m.wave && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
       const job = yield* prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, {

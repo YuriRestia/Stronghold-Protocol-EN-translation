@@ -14,7 +14,7 @@ import {
 import { countFree, freeSlot, parseKey } from './board.js';
 import { encode, MATCH_FIELDS } from './botWorld.js';
 import { ShadowMatch } from './shadowMatch.js';
-import { rehearsalCap, rehearsalLeaks } from '../sim/rehearsal.js';
+import { QUICK_CLEAR, quickClear, rehearsalCap, rehearsalLeaks } from '../sim/rehearsal.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { buildNormalWave } from './waves.js';
 import {
@@ -37,6 +37,7 @@ import {
   prtsInvestorTradeLoop,
   prtsMainBuySteps,
   prtsNativeSellJunk,
+  prtsNoteBleed,
   prtsPlanAllowsRefresh,
   prtsPlanHold,
   prtsPlanHoldFn,
@@ -59,6 +60,7 @@ import {
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
 import { foresightHasCycleHit } from './botPrtsForesight.js';
+import { prtsCombatWeights, prtsJudgeOrder } from './botPrtsJudge.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
 import { inheritPrtsProbe } from './botPrtsProbe.js';
 import { frontOf } from '../sim/dir.js';
@@ -785,9 +787,14 @@ export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
     const layerGains = pp?.layerGains || {};
     const simLayers = Object.values(layerGains).reduce((a, n) => a + (Number(n) || 0), 0);
     const coins = Math.max(0, Number(pp?.coins) || 0);
-    return { leaks, kills, simLayers, layerGains, coins, pp };
+    // the judge order's other keys (playbook RH2): own operators knocked out, the clear's unused share of the time limit
+    // (quickClear / QUICK_CLEAR: 0..1, 0 when not cleared), and the battle's enemies (the bound of leaks and kills)
+    const deaths = Math.max(0, Number(pp?.deaths) || 0);
+    const quick = quickClear(battle, res) / QUICK_CLEAR;
+    const enemies = Math.max(0, Number(pp?.total ?? res?.total) || 0);
+    return { leaks, kills, simLayers, layerGains, coins, deaths, quick, enemies, time: Number(res?.time) || 0, pp };
   } catch {
-    return { leaks: 0, kills: 0, simLayers: 0, layerGains: {}, coins: 0, pp: null };
+    return { leaks: 0, kills: 0, simLayers: 0, layerGains: {}, coins: 0, deaths: 0, quick: 0, enemies: 0, time: 0, pp: null };
   }
 }
 
@@ -858,6 +865,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
       r2Elites: leaf2.elites,
       r2Leaks: sim2.leaks,
       r2SimLayers: sim2.simLayers,
+      r2Sim: sim2,
     };
   } catch {
     return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
@@ -868,15 +876,37 @@ function tapeSig(tape) {
   return tape.map((s) => `${s.op}:${JSON.stringify(s.args || [])}`).join('|');
 }
 
-function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0 } = {}) {
+/** The planner's per-layer weight of this round's rehearsal and of the next round's (bot tuning, unchanged). */
+const R1_LAYER_WEIGHT = 1.4;
+const R2_LAYER_WEIGHT = 1.1;
+
+/**
+ * One rehearsed battle's combat term by the judge order (playbook RH2, botPrtsJudge.js prtsCombatWeights): layers gained,
+ * counted leaks, own losses, the quicker clear and kills, each weighted under one step of the criterion above it.
+ * 'losses' (solo) keeps today's term: layers − leaks × lpPenalty + kills × 0.5.
+ */
+function combatTerm(order, sim, { layer, lpPenalty, deployCap }) {
+  const w = prtsCombatWeights(order, { layer, lpPenalty, enemies: sim.enemies, deployCap });
+  return (sim.simLayers || 0) * w.layer
+    - (sim.leaks || 0) * w.leak
+    - (sim.deaths || 0) * w.death
+    + (sim.quick || 0) * w.quick
+    + (sim.kills || 0) * w.kill;
+}
+
+function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0, order = 'losses', deployCap = 0 } = {}) {
   const farmBoost = isHyperBattery
     ? ((visiL < 150 ? (sim.layerGains?.visiShip || 0) : 0)
       + (invL < 100 ? (sim.layerGains?.investShip || 0) : 0)) * 2.5
     : 0;
-  const r1Combat = sim.simLayers * 1.4 + farmBoost + sim.kills * 0.5 - sim.leaks * lpPenalty;
+  const r1Combat = combatTerm(order, sim, { layer: R1_LAYER_WEIGHT, lpPenalty, deployCap }) + farmBoost;
   if (!r2.hasR2) return f.econScore + r1Combat;
+  // the next round's rehearsal by the same role order; 'losses' (solo) keeps its term of layers − leaks
+  const r2Combat = r2.r2Sim && order !== 'losses'
+    ? combatTerm(order, r2.r2Sim, { layer: R2_LAYER_WEIGHT, lpPenalty, deployCap })
+    : r2.r2SimLayers * R2_LAYER_WEIGHT - r2.r2Leaks * lpPenalty;
   const r2Value = r2.alive
-    ? r2.score + r2.r2SimLayers * 1.1 - r2.r2Leaks * lpPenalty + r2.r2OpeningFunds * 2
+    ? r2.score + r2Combat + r2.r2OpeningFunds * 2
     : -1000;
   return r1Combat + r2Value;
 }
@@ -1050,9 +1080,14 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
   const scores = [];
-  const totalOpts = { isHyperBattery, visiL, invL };
+  // her judge order by role (playbook RH2): the combat term's weights and the gates below follow it
+  const order = prtsJudgeOrder(m, ps);
+  const hyperOrder = order === 'hyper';
+  const totalOpts = { isHyperBattery, visiL, invL, order, deployCap: ps.deployCap };
 
   const simBase = simulateBranchCombat(base.sm, base.sps);
+  // UV4: what the first rehearsal of the base board says about her healing (read before the lookahead moves on)
+  prtsNoteBleed(m, ps, simBase);
   const r2Base = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
     ? advanceOneRoundAndEvaluate(base.sm, base.sps, simBase, { role: effRole, useForesight })
     : { hasR2: false, alive: true, score: 0, r2Layers: base.activeLayers, r2OpeningFunds: 0, r2Elites: base.elites, r2Leaks: 0, r2SimLayers: 0 };
@@ -1078,9 +1113,11 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const survivingAlts = [];
   for (const alt of uniqueAlts) {
     if (!alt.tape.length) continue;
-    const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: base.leaks + r1AllowExtra });
+    // RH2: a hyper ranks the layers gained above the leaks, so her alternative's battle runs to its end (a leak cut
+    // short would hide the layers it was leaking for)
+    const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: hyperOrder ? Infinity : base.leaks + r1AllowExtra });
     const fatalAlt = sim.leaks >= ps.lp && !(base.leaks >= ps.lp && sim.leaks < base.leaks);
-    const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra;
+    const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra && !(hyperOrder && sim.simLayers > base.simLayers);
     const r2 = (!fatalAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
       ? advanceOneRoundAndEvaluate(alt.sm, alt.sps, sim, {
         role: effRole,
@@ -1133,16 +1170,26 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       && (alt.r2Layers >= base.r2Layers + 40 || alt.r2OpeningFunds >= base.r2OpeningFunds + 6)) {
       maxExtraLeaks = 1;
     }
-    if (alt.leaks > base.leaks + maxExtraLeaks) continue;
-    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks) continue;
+    // RH2 gates, the first criterion of her order strict against the base branch: a hyper's alternative that gains more
+    // layers in this round's rehearsal passes the leak gates (stacks before leaks, no LP floor; elimination above still
+    // stops it); an anchor's alternative never leaks more than the base this round (no leaks first), its lookahead may
+    if (alt.leaks > base.leaks + (order === 'anchor' ? 0 : maxExtraLeaks)) {
+      if (!(hyperOrder && alt.simLayers > base.simLayers)) continue;
+    }
+    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks && !(hyperOrder && alt.simLayers > base.simLayers)) continue;
 
     const beatMargin = (isHyperBattery && alt.engineProgress > base.engineProgress) ? 15 : 25;
     const beatsTotal = alt.total >= base.total + beatMargin;
     const savedLeaks = baseTwoRdLeaks - altTwoRdLeaks;
+    // a hyper saves leaks only at no cost in layers (her order puts the layers first)
     const saferClear = baseTwoRdLeaks > 0
       && (savedLeaks >= 2 || (savedLeaks >= 1 && (ps.lp <= 18 || base.leaks >= ps.lp)))
+      && !(hyperOrder && alt.simLayers < base.simLayers)
       && alt.total >= base.total + 5;
-    if ((beatsTotal || saferClear) && alt.total > winner.total) {
+    // RH2 for a hyper: more layers in this round's rehearsal take the base's place on the margin saferClear uses (the
+    // base no longer wins every tie of a perfect clear)
+    const greedier = hyperOrder && alt.simLayers > base.simLayers && alt.total >= base.total + 5;
+    if ((beatsTotal || saferClear || greedier) && alt.total > winner.total) {
       winner = alt;
     }
   }

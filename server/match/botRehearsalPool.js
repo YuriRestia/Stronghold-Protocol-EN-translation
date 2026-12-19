@@ -14,15 +14,19 @@
 // Runs in Node and in a browser Worker: no Node APIs. The wall clock is only read for the caller's slice budget.
 
 import { buildBattleSpec, createBattleFromSpec } from '../sim/spec.js';
-import { rehearsalCap, RehearsalScore } from '../sim/rehearsal.js';
+import { REHEARSAL_ORDERS, rehearsalCap, RehearsalScore } from '../sim/rehearsal.js';
 import { morphBattleOpt } from '../../shared/plugins/rules.js';
 
 /** The most candidates one pooled rehearsal takes (owner's cap, 2026-12-19). */
 export const POOL_MAX_CANDIDATES = 64;
 
-/** The rehearsal limits the pool may take: PRTS's ranking with no adaptive stop (the pick does not depend on the order). */
+/**
+ * The rehearsal limits the pool may take: one of PRTS's rankings ('losses' or a role order, REHEARSAL_ORDERS) with no
+ * adaptive stop (the pick does not depend on the order). A role order that ranks the layers gained above the leaks stops
+ * no candidate early (RehearsalScore.alive), so scoring every candidate in full picks the same index there too.
+ */
 export function poolableLimits(limits) {
-  return !!limits && limits.order === 'losses' && !limits.stage && !limits.tickBudget;
+  return !!limits && limits.order !== null && REHEARSAL_ORDERS.includes(limits.order) && !limits.stage && !limits.tickBudget;
 }
 
 /**

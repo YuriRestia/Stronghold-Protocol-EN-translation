@@ -420,7 +420,8 @@ export function buildContext(m, ps, cachedModel = null) {
 // are coarse grades, never fine ranks: a job is short, enough or more than enough, and a candidate's value gains from a
 // job only by the part of a short need it fills (NEED_JOB_WORTH per job unit). Heals are graded and reported, but their
 // value stays with the existing healer and co-op sustain terms (prtsBuyScore's healer line, prtsNeedTerms), so a healer
-// is not counted twice.
+// is not counted twice. Only the healing the round's first rehearsal showed missing (prtsBleedNeed: operators fell) is a
+// value term, the part of the heals deficit above the base need.
 
 /** Bot tuning: two need totals or job scores closer than this are equal (coarse grades, not fine ranks). */
 export const NEED_EQUAL = 0.1;
@@ -551,12 +552,18 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
   };
   const board = [...(ps.board?.values?.() || [])];
   const supply = needSupplyOf(gd, ps, board, round);
+  // UV4: the healing need grows by what the planner's first rehearsal of this round saw bleed past her healing
+  const bleed = prtsBleedNeed(gd, ps, round);
+  const baseHeals = need.heals;
+  if (bleed) need.heals += bleed.extra;
   const grade = {};
   const deficit = {};
   for (const k of Object.keys(need)) {
     grade[k] = prtsNeedGrade(supply[k], need[k]);
     deficit[k] = grade[k] === 'short' ? need[k] - supply[k] : 0;
   }
+  // the share of the healing deficit only the bleed adds: the base need stays with the healer terms (no double count)
+  if (bleed) bleed.deficit = grade.heals === 'short' ? Math.max(0, need.heals - Math.max(supply.heals, baseHeals)) : 0;
   const traits = {};
   for (const k of NEED_TRAITS) {
     if (!(present[k] > 0)) continue;
@@ -564,7 +571,85 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
     const g = prtsNeedGrade(answered, ANSWERED_AT);
     traits[k] = { enemies: present[k], answered, grade: g, deficit: g === 'short' ? ANSWERED_AT - answered : 0 };
   }
-  return { round, band, lanes, need, supply, grade, deficit, traits };
+  return { round, band, lanes, need, supply, grade, deficit, traits, bleed: bleed ? { ...bleed, base: baseHeals } : null };
+}
+
+// ---- healing need from the first rehearsal (playbook UV4) ----
+//
+// The planner's first rehearsal of a round (botPrtsPlanner.js planPrtsPrep: the base branch's board, simulated once on
+// this round's wave, rounds 6 to the boss round) leaves its healing facts here (prtsNoteBleed): her operators knocked
+// out, the damage they took, the healing her units did, the battle's length. When operators fell, the damage the healing
+// did not return is the board's bleeding: per second, over the table's reference healing demand (one heals job unit),
+// it is the extra healing need of this round. The reading is of the next wave only, from one battle, totals over the
+// board (not per lane).
+
+/**
+ * Per profile table and band: the reference healing demand in HP per second, the median over the band's healer rows of
+ * hps / jobs.heals (botPrtsUnitProfile.js prtsUnitJobs: heals = effective healing per second / the support probe's
+ * healing demand), rows with a heals score strictly between 0 and 1 (a clamped 1 does not give its demand).
+ */
+const demandMemo = new WeakMap();
+
+function referenceHealDemand(gd, band) {
+  const t = prtsUnitTable(gd);
+  if (!t) return 0;
+  let memo = demandMemo.get(t);
+  if (!memo) {
+    memo = new Map();
+    demandMemo.set(t, memo);
+  }
+  if (memo.has(band)) return memo.get(band);
+  const ix = Object.fromEntries(t.cols.map((c, i) => [c, i]));
+  const ratios = [];
+  for (const r of t.table.rows) {
+    if (r[ix.band] !== band) continue;
+    const heals = Number(r[ix.jobs]?.heals);
+    const hps = Number(r[ix.hps]);
+    if (heals > 0 && heals < 1 && hps > 0) ratios.push(hps / heals);
+  }
+  ratios.sort((a, b) => a - b);
+  const d = ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0;
+  memo.set(band, d);
+  return d;
+}
+
+/**
+ * Row UV4: keep the healing facts of the planner's first rehearsal of this round (`sim`: botPrtsPlanner.js
+ * simulateBranchCombat's result, its `pp` the BattleResult perPlayer entry) on the seat's PRTS state: operators knocked
+ * out (`deaths`), the damage her operators took (unitStats `taken`, operators only), the healing her units did
+ * (`healingDone`), and the battle's game seconds. Cleared when the battle gave no result.
+ * @param {any} m @param {any} ps @param {null | { pp?: any, time?: number }} sim
+ */
+export function prtsNoteBleed(m, ps, sim) {
+  const st = prtsState(ps);
+  const pp = sim?.pp;
+  if (!pp || !Number.isInteger(m?.round)) {
+    st.bleed = null;
+    return;
+  }
+  const ops = (pp.unitStats || []).filter((u) => u && u.kind === 'op');
+  st.bleed = {
+    round: m.round,
+    deaths: Math.max(0, Number(pp.deaths) || 0),
+    taken: ops.reduce((s, u) => s + (Number(u.taken) || 0), 0),
+    healed: Math.max(0, Number(pp.healingDone) || 0),
+    time: Math.max(0, Number(sim.time) || 0),
+  };
+}
+
+/**
+ * The extra healing need of this round in heals job units, or null when there is none: no reading of this round, no
+ * operator knocked out (a board whose operators all stood was covered for this wave), no damage left unhealed, no
+ * reference demand. extra = (damage taken − healing done) / battle seconds / referenceHealDemand(band).
+ * @returns {null | { extra: number, deaths: number, uncovered: number, demand: number }}
+ */
+function prtsBleedNeed(gd, ps, round) {
+  const b = ps?.botStrategyState?.prts?.bleed;
+  if (!b || b.round !== round || !(b.deaths > 0) || !(b.time > 0)) return null;
+  const uncovered = Math.max(0, b.taken - b.healed) / b.time;
+  const demand = referenceHealDemand(gd, prtsProfileBand(round));
+  if (!(uncovered > 0) || !(demand > 0)) return null;
+  return { extra: uncovered / demand, deaths: b.deaths, uncovered, demand };
 }
 
 /**
@@ -593,6 +678,13 @@ export function prtsNeedGain(m, ps, ctx, id) {
     points += NEED_JOB_WORTH * Math.min(c, d);
     fills.push(k);
   }
+  // UV4: healing past the base need, only while the round's first rehearsal bled (prtsBleedNeed; the base need stays
+  // with the healer terms)
+  const bleedDeficit = nd.bleed?.deficit || 0;
+  if (bleedDeficit > 0 && u.heals >= NEED_EQUAL) {
+    points += NEED_JOB_WORTH * Math.min(u.heals, bleedDeficit);
+    fills.push('heals');
+  }
   for (const [k, t] of Object.entries(nd.traits)) {
     const c = Number(u.answers[k]) || 0;
     if (!(t.deficit > 0) || c < NEED_EQUAL) continue;
@@ -613,11 +705,15 @@ function needLineupPoints(ps, ctx, set) {
   if (!nd) return 0;
   const shortJobs = NEED_LINEUP_JOBS.filter((k) => nd.grade[k] === 'short');
   const shortTraits = Object.keys(nd.traits).filter((k) => nd.traits[k].grade === 'short');
-  if (!shortJobs.length && !shortTraits.length) return 0;
+  // the grown need itself (not the fielded board's deficit), so a healer fielded for it is not benched once it covers it
+  const bleeding = (nd.bleed?.extra || 0) > 0;
+  if (!shortJobs.length && !shortTraits.length && !bleeding) return 0;
   const s = needSupplyOf(ctx.gd, ps, set, nd.round);
   let v = 0;
   for (const k of shortJobs) v += NEED_JOB_WORTH * Math.min(s[k], nd.need[k]);
   for (const k of shortTraits) v += TRAIT_ANSWER_WORTH * Math.min(s.answered[k], ANSWERED_AT) / ANSWERED_AT;
+  // UV4: while the first rehearsal bled, the set's healing above the base need up to the grown need (prtsBleedNeed)
+  if (bleeding) v += NEED_JOB_WORTH * Math.max(0, Math.min(s.heals, nd.need.heals) - nd.bleed.base);
   return v;
 }
 
@@ -671,6 +767,15 @@ function unitStandAloneScore(m, ps, piece, ctx) {
   if (rec.attackKind === 'none' && !isHealerRec(rec)) v -= 8;
   if (ctx.fly > 0 && hitsFlyRec(rec)) v += 6;
   return v;
+}
+
+/**
+ * Her lineup score of a set of pieces (the score prtsChooseLineup climbs by), for a lineup candidate built elsewhere
+ * (botPrtsPlacement.js buildOneShortLineup, playbook RH4).
+ * @param {any} m @param {any} ps @param {any[]} set @param {any} [ctx]
+ */
+export function prtsLineupScore(m, ps, set, ctx = buildContext(m, ps)) {
+  return lineupScore(m, ps, set, ctx);
 }
 
 function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone = null, { ignoreHyperRig = false } = {}) {

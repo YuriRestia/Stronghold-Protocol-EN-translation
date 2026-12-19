@@ -304,6 +304,29 @@ rehearsal candidates (frail units out of the ranged lanes' reach and off the are
 units behind the blockers off the death areas, stealth coverage, the dealers facing the area enemies' approach); the
 rehearsal decides. Her trace shows the read as one `WAVE` line per seat and round.
 
+Her rehearsals are judged by her role (playbook RH2, `botPrtsJudge.js` `prtsJudgeOrder`; `server/sim/rehearsal.js`
+orders `anchor`, `hyper`, `boss`). A co-op anchor (support included) ranks fewer counted leaks, then more stacks gained,
+then fewer own operators lost, then the quicker clear; a hyper (her designated role, before the LP demotion: no LP floor)
+ranks more stacks first, then leaks, losses and clear time; a boss round (its round record in the mode data says
+`isBoss` or `isHidden`) ranks only the boss pool emptied soonest, then the most leader damage, for either role; solo keeps
+the `losses` order. Leader damage and kills rank below those keys, and only an order that ranks leaks first stops a
+leaking candidate early, so a hyper's candidates run to their cap. The layout rehearsal, the page's pool, the buy probes
+(`prtsProbeCompare`) and the planner use the same order. The planner keeps its weighted score: the criterion an order
+ranks first keeps today's weight (a layer 1.4, a leak 12 to 45 by LP), each one below gets a weight whose whole range
+stays under one step of the one above, bounded by the battle's enemies and the deploy cap (`prtsCombatWeights`); a hyper
+alternative that gains more stacks this round passes the leak gates and needs only the +5 margin, an anchor alternative
+never leaks more than the base this round. The anchor's "fewest own losses when a unite phase is coming" is not split
+out: the unite phase (`unite.js` `planUnite`) runs only when an alive seat leaked and another was perfect, which she
+cannot know at prep time. Her main alliance one member below a threshold she reaches is one lineup candidate (row RH4,
+`botPrtsPlacement.js` `buildOneShortLineup`: only when its fielded count is exactly a threshold of `data/bonds.json`, one
+member out and her best benched non-member in by her lineup score), on the default and sustain paths, kept among the
+candidates the prep's count simulates (`keepCandidate`): no extra battle. When the planner's first rehearsal of the round
+(rounds 6 to the boss round) shows her operators knocked out, the damage they took less the healing her units did, per
+second, over the profile table's reference healing demand (the band's median of `hps / jobs.heals`) is added to that
+round's healing need (`prtsNoteBleed`, `prtsBoardNeedGrades` `bleed`); the part of the heals deficit above the base need
+is a buy value (`prtsNeedGain`) and a lineup value (`needLineupPoints`), the base need staying with the healer terms. It
+reads the next wave only, from one battle, totals over the board, not per lane; a calm board changes nothing.
+
 Her co-op role follows the strategy each seat holds, not the seat number or the pick order (`botPrtsRoles.js`
 `prtsTeamRoles`). Each strategy has a hyper affinity, the share of top 10% human teams' seats holding it that played
 hyper (`HYPER_AFFINITY`: Jessica 84, Muelsyse 77, Suzuran and Du Yaoye 73, Cannot 67, Justin Jr. 50, Paganini and

@@ -24,12 +24,13 @@
 //
 // Pure ESM (browser Worker safe): no Node APIs; the only clock reading is the CPU meter around a simulation.
 
-import { RehearsalRun, RehearsalScore, rehearsalCap } from '../sim/rehearsal.js';
+import { RehearsalRun, RehearsalScore, compareRehearsalOutcomes, rehearsalCap } from '../sim/rehearsal.js';
 import { LEGACY_PREP_ACTIONS, runSteps } from './bot.js';
 import { freeSlot } from './board.js';
 import { POOL_MAX_CANDIDATES, candidateSpec } from './botRehearsalPool.js';
 import { emitPrtsTrace, gdOf, isHealerRec, tryAction } from './botPrtsMacro.js';
 import { buildContext, isBlockerRec, prtsChooseLineup } from './botPrtsEconomy.js';
+import { prtsJudgeOrder } from './botPrtsJudge.js';
 import { PRTS_REHEARSAL_LIMITS, prtsPlanLayoutSteps } from './botPrtsPlacement.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
 import { simMeter } from './simMeter.js';
@@ -362,10 +363,14 @@ function prepareProbe(m, ps, { add, drop, plan }) {
 }
 
 /**
- * PRTS's judge order on two probes (server/sim/rehearsal.js RehearsalScore 'losses'): fewer leaks, more leader damage,
- * more layers gained, more kills, fewer own losses, the quicker clear. Negative when `a` is better, 0 when equal.
+ * PRTS's judge order on two probes. `order` 'losses' (the default; server/sim/rehearsal.js RehearsalScore 'losses'):
+ * fewer leaks, more leader damage, more layers gained, more kills, fewer own losses, the quicker clear. A role order
+ * ('anchor', 'hyper', 'boss'; botPrtsJudge.js prtsJudgeOrder, playbook RH2) ranks by its own keys
+ * (compareRehearsalOutcomes), the order the layout rehearsal uses. Negative when `a` is better, 0 when equal.
+ * @param {object} a @param {object} b @param {string} [order]
  */
-export function prtsProbeCompare(a, b) {
+export function prtsProbeCompare(a, b, order = 'losses') {
+  if (order !== 'losses') return compareRehearsalOutcomes(order, a, b);
   if (a.leaks !== b.leaks) return a.leaks - b.leaks;
   if (a.boss !== b.boss) return b.boss - a.boss;
   if (a.gain !== b.gain) return b.gain - a.gain;
@@ -426,12 +431,14 @@ export function prtsProbeBuyPick(m, ps, plan) {
   if (!bestProbe) return null;
   let pick = best;
   let pickProbe = bestProbe;
+  // her judge order by role (playbook RH2), the order her layout rehearsal ranks this wave by
+  const order = prtsJudgeOrder(m, ps);
   const tested = [[best, bestProbe]];
   for (const o of rivals) {
     const probe = prtsProbeWave(m, ps, { add: o.idx });
     if (!probe) break;
     tested.push([o, probe]);
-    if (prtsProbeCompare(probe, pickProbe) < 0) {
+    if (prtsProbeCompare(probe, pickProbe, order) < 0) {
       pick = o;
       pickProbe = probe;
     }
