@@ -158,6 +158,8 @@ export const COLS = Object.freeze([
   'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked', 'holdHealedByOthers', 'holdHealedSelf',
   'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps',
   'dps', 'dpsInSkill', 'dpsOutSkill', 'airDps', 'summonDps', 'split',
+  'dummyDps', 'skillDmgPerCast', 'topDps', 'laneKills', 'laneLeaks', 'crowd', 'summonsMade',
+  'stTarget', 'stDps', 'stDpsInSkill', 'stDpsOutSkill', 'stKills', 'stTtk', 'groundEvades',
   'vsPlain', 'vsHighDef', 'vsHighRes', 'hpScaled', 'hpRealPerSec',
   'vsDef', 'vsRes', 'flatPerSec',
   'hps', 'summonHps', 'healTargets', 'blockerGain',
@@ -169,6 +171,7 @@ export const COLS = Object.freeze([
 /** One table row of a profile (COLS order). */
 function rowOf(p, band, elite, P) {
   const d = p.deal;
+  const a = p.lane || d;
   const win = d ? Math.max(1, d.window - d.t0) : 1;
   const per = (list) => (list && list.some((x) => x > 0) ? list.map((x) => round2(x / win)) : null);
   const jobs = P.prtsUnitJobs(null, p);
@@ -191,9 +194,21 @@ function rowOf(p, band, elite, P) {
     p.position?.best ?? null, p.position?.shelter ? 1 : 0, round2(p.position?.ratio ?? null),
     round2(p.position?.front?.dps ?? null), round2(p.position?.behind?.dps ?? null),
     round2(p.dps), round2(p.dpsInSkill), round2(p.dpsOutSkill), round2(p.airDps), round2(p.summonDps),
-    d ? Object.fromEntries(Object.entries(d.dmg).map(([k, v]) => [k, round2(v / win)])) : null,
+    // the damage split per second of the lane reading (real HP), the dummy probe's without one
+    a ? Object.fromEntries(Object.entries(a.dmg).map(([k, v]) => [k, round2(v / win)])) : null,
+    // the immortal-dummy reading; damage per cast in skill; the lane at the top hold step (uncapped); the lane's
+    // knock-outs and counted leaks; enemies in range [dummy mean, dummy max, lane mean, lane max]; summons that took the
+    // field [dummy, lane]
+    round2(p.dummyDps), round2(p.skillDmgPerCast), round2(p.topDps), p.lane?.kills ?? null, p.lane?.leaks ?? null,
+    d ? [round2(d.crowd.mean), d.crowd.max, round2(p.lane?.crowd?.mean ?? null), p.lane?.crowd?.max ?? null] : null,
+    d ? [d.summonsMade, p.lane?.summonsMade ?? null] : null,
+    // the single target [enemy key, real HP], its damage per second (all, in, out of skill), knock-outs, first one (s)
+    p.stTarget ? [p.stTarget.key, Math.round(p.stTarget.hp)] : null,
+    round2(p.stDps), round2(p.stDpsInSkill), round2(p.stDpsOutSkill), p.stKills, round2(p.stTtk),
+    round2(p.seen.groundEvades),
     round2(p.vs.plain.total), round2(p.vs.highDef.total), round2(p.vs.highRes.total),
-    p.hpCheck?.scaled ? 1 : 0, round2(p.hpCheck?.realPerSec ?? null),
+    // the HP check: the damage types whose amount per hit moved with the target's HP; the lane's damage per second
+    p.hpCheck?.scaledTypes ?? [], round2(p.hpCheck?.realPerSec ?? null),
     per(d?.vsDef), per(d?.vsRes), d ? round2((d.flat + d.dmg.hpLoss) / win) : 0,
     round2(p.hps), round2(p.summonHps), p.support?.healTargets ?? 0, round2(p.blockerGain),
     p.skill?.state ?? 'none', p.skill?.casts ?? 0, round2(p.skill?.firstCast ?? null), round2(p.skill?.uptime ?? 0),

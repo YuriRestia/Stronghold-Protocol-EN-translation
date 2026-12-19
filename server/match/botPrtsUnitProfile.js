@@ -42,9 +42,19 @@
 //     an element burst) and who put it there; control time it put on enemies; element build-up and bursts; enemies moved.
 //     Run in two positions for one that can block: behind the wall, not blocking, its blocked enemies in range; and on
 //     the lane in front of it, blocking. The best (plain-target damage) is the profile's deal; a dealer whose damage
-//     behind is SHELTER_RATIO × its damage blocking is one to shelter (`position`). When a share of its damage is true,
-//     elemental or 流失 the probe runs once more at the band's real HP: the HP-based part a dummy inflates is kept from
-//     that run (`hpCheck`), never reduced by DEF / RES.
+//     behind is SHELTER_RATIO × its damage blocking is one to shelter (`position`). The dummies give the position, the
+//     DEF / RES shape and the conditions only: immortal enemies pile up at the wall all window (an area hit lands on a
+//     crowd no lane keeps), a percent-of-HP hit reads ×DEAL_HP_MUL, and nothing dies, so kill-triggered kits never run.
+//   * "lane" (the damage numbers): the same tile at the band's real HP, the lane's enemies dying and arriving at the
+//     band's own spawn times; HP actually removed (overkill is not counted), knock-outs, counted leaks, the enemies in
+//     its range (mean, max). Once more at LANE_TOP_STEP × HP (`laneTop`, the uncapped rank). `hpCheck`: per damage type
+//     the mean amount per hit on the dummies against the lane's — a type whose amount moved with the target's HP is
+//     HP-scaled whatever its type — and the factor the dummy's grids are read at (prtsDamageVs).
+//   * "single": the same tile, the lane's highest-HP enemy (data maxHp) alone at the band's real HP, a fresh copy
+//     where it fell each time it is knocked out (at most SINGLE_KILLS_MAX): HP removed per second in and out of its
+//     skill, knock-outs, the first one's time (percent-of-HP, execute thresholds and ramps act as in play).
+//   A hit counts in its skill while the skill runs or when the sim marks it as skill damage (`isSkill`: an instant cast,
+//   the attack it charges, a counter it triggers).
 //   * "answers": alone, invulnerable, no wall, against one enemy per wave trait (stealth, unblockable, flyer; keys of
 //     botPrtsWave.js prtsEnemyTraits): damage to each, damage through stealth, 反隐 it applies (`answers`).
 //   * "supplied deal" (only for an operator whose damage depends on a condition it does not create alone): the same with
@@ -73,7 +83,9 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
  * (tools/prts-unit-profiles.mjs) built with an older one reads as stale (test/match/bot-prts-unit-table.test.js).
  */
 // 7: the table also holds PRTS's own custom (自选) picks, every skill (prtsDiyKey rows; tools/prts-unit-profiles.mjs)
-export const PRTS_UNIT_PROFILE_VERSION = 7;
+// 8: damage from real-HP lane readings (kills, leaks, crowd), a single-target reading, the HP check on every damage
+//    type, instant skills' damage counted in skill, uncapped rank numbers, the 起飞 share (seen.groundEvades)
+export const PRTS_UNIT_PROFILE_VERSION = 8;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -147,12 +159,25 @@ const SUPPLY_MAX = 2;
  */
 const SHELTER_RATIO = 1.5;
 /**
- * The deal probe is run again at the band's real enemy HP when this share of its damage is true, elemental or 流失 (the
- * types a percent-of-HP effect uses; bot tuning); the HP-based part counts as HP-scaled when the dummy's reading is over
- * HP_SCALED_RATIO × the real one (the ×DEAL_HP_MUL dummy inflated it).
+ * A damage type counts as HP-scaled when its mean amount per hit on the ×DEAL_HP_MUL dummies is over this many times its
+ * mean amount per hit at the band's real HP (bot tuning: damage computed from the target's HP; the pile of immortal
+ * dummies changes how many hits land, not what one hit deals).
  */
-const HP_CHECK_SHARE = 0.05;
 const HP_SCALED_RATIO = 2;
+/**
+ * The lane reading's uncapped twin runs at the top hold step's enemy HP (HOLD_STEPS: "past what any round 13 lane
+ * sends"), so a dealer that clears the band's own lane still shows how much more it could remove.
+ */
+const LANE_TOP_STEP = HOLD_STEPS[HOLD_STEPS.length - 1];
+/**
+ * The single-target reference (bot tuning): removing the single target's real HP once in this many seconds is a
+ * single-target score of 1 (WINDOW_MIN, the shortest probe window).
+ */
+const SINGLE_KILL_SECONDS = WINDOW_MIN;
+/** Fresh copies of the single target per probe at most (bot tuning: bounds the spawns). */
+const SINGLE_KILLS_MAX = 64;
+/** Summons counted per probe at most (bot tuning: bounds the set). */
+const SUMMONS_SEEN_MAX = 256;
 /** Speed factor of the answers probe's enemies (bot tuning: they stay in reach a while). */
 const ANSWER_SPEED_MUL = 0.5;
 /**
@@ -755,9 +780,15 @@ function windowOf(def) {
   return Math.min(WINDOW_MAX, Math.ceil(w / WINDOW_STEP) * WINDOW_STEP);
 }
 
-/** The official trait, skill and talent text of a record (data/chess.json), one string. */
+/**
+ * The official trait, skill and talent text of a record (data/chess.json), one string. A custom (自选) pick has no
+ * chess record: its composed def's skill and talents carry the text as `description` (simdata getChess(slot, { diy })).
+ */
 function textOf(raw, def) {
-  const texts = [raw?.trait?.desc, raw?.skill?.desc, ...(Array.isArray(raw?.talents) ? raw.talents.map((t) => t?.desc) : []), def?.trait];
+  const talents = (list, k) => (Array.isArray(list) ? list.map((t) => t?.[k]) : []);
+  const texts = raw
+    ? [raw.trait?.desc, raw.skill?.desc, ...talents(raw.talents, 'desc'), def?.trait]
+    : [def?.trait, def?.skill?.description, ...talents(def?.talents, 'description')];
   return texts.filter((t) => typeof t === 'string').join('\n');
 }
 
@@ -1249,9 +1280,11 @@ export function prtsSupportedHold(m, chessId, { elite = false, round = 1, contex
 /**
  * Probe "deal" (header). Options: `place` — 'behind' (not blocking, the default; the other kind when it has no such
  * tile) or 'front' (on the lane in front of the wall, blocking); `supplier` (a chess id) fields a standard supplier of a
- * condition beside it; `realHp` keeps the band's real enemy HP (enemies die) for the HP-based check.
+ * condition beside it; `realHp` keeps the band's real enemy HP × `hpStep` (enemies die and keep arriving at the band's
+ * own spawn times: the lane reading); `single` (an enemy key, with `realHp`) fields that one enemy alone at the band's
+ * real HP, a fresh copy taking its place at once each time it is knocked out (the single-target reading).
  */
-function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place = 'behind', realHp = false } = {}) {
+function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place = 'behind', realHp = false, hpStep = 1, single = null } = {}) {
   const wid = prtsStandardBlocker(m.gd);
   const wall = laneTileFrom(map, 'melee', p.tiles, WALL_INDEX);
   if (!wid || !wall) return null;
@@ -1259,11 +1292,15 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
   if (!at) return null;
   const laneKeys = p.tiles.map(([r, c]) => tileKey(r, c));
   const wallDir = bestDir(m.gd.chess(wid), wall[0], wall[1], laneKeys).dir;
-  const { ground, t0 } = windowSpawns(m.gd, p, seconds);
-  const hpMul = realHp ? 1 : DEAL_HP_MUL;
+  const win = windowSpawns(m.gd, p, seconds);
+  const t0 = win.t0;
+  const ground = single
+    ? [{ time: t0, enemyKey: single, routeIndex: 0, count: 1, interval: 0, mods: { ...p.mods } }]
+    : win.ground;
+  const hpMul = realHp ? num(hpStep) || 1 : DEAL_HP_MUL;
   const big = (s, speed = 1) => ({ ...s, mods: { ...s.mods, hpMul: num(s.mods.hpMul || 1) * hpMul, speedMul: num(s.mods.speedMul || 1) * speed } });
   const spawnKeys = new Set([...ground.map((s) => s.enemyKey), p.flyKey]);
-  const air = p.flyKey ? [big({ time: t0, enemyKey: p.flyKey, routeIndex: 1, count: AIR_COUNT, interval: 2, mods: p.mods }, AIR_SPEED_MUL)] : [];
+  const air = p.flyKey && !single ? [big({ time: t0, enemyKey: p.flyKey, routeIndex: 1, count: AIR_COUNT, interval: 2, mods: p.mods }, AIR_SPEED_MUL)] : [];
   const units = [
     { ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir },
     { uid: 2, kind: 'chess', chessId: wid, row: wall[0], col: wall[1], dir: wallDir, items: [] },
@@ -1297,14 +1334,27 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     element: {}, bursts: 0,
     // per target state at the hit: unmitigated damage, hits, who put the state there ('' = no state)
     cond: {}, condFirst: {},
+    // per damage type: hits and their amount before the target's HP clamps it (damageApplied `amount`): the per-hit
+    // amount moves with the target's HP only for damage computed from it (hpCheck)
+    hits: { phys: 0, arts: 0, true: 0, elemental: 0, other: 0 }, amount: { phys: 0, arts: 0, true: 0, elemental: 0, other: 0 },
+    // enemies knocked out (not leaks) and counted leaks; the enemies in its range, sampled once a second (mean, max)
+    kills: 0, leaks: 0, crowd: { mean: 0, max: 0 },
+    // its own summons on the field at once at most, and how many took the field in all (at most SUMMONS_SEEN_MAX);
+    // the window share it held 起飞 (flag `liftoff`)
+    summonsMax: 0, summonsMade: 0, liftoff: 0,
+    // `single`: the enemy, its HP, knock-outs and the first one's time
+    single: single ? { key: single, hp: num(m.gd.enemy(single)?.stats?.maxHp) * num(p.mods.hpMul || 1), kills: 0, firstKillAt: null } : null,
   };
   let op = null;
   let sup = null;
-  const note = (src, target, v) => {
+  // its skill counts as running for a hit while the skill is active, or for a hit the sim marks as skill damage (an
+  // instant skill: the cast, the next attack it charges or a counter it triggers is over before the tick ends)
+  const inSkillNow = (dmg) => op.skill && op.skill.kind !== 'passive' && (op.skill.active || !!dmg?.isSkill);
+  const note = (src, target, v, dmg = null) => {
     if (src !== op) out.bySummon[src.defId || 'summon'] = (out.bySummon[src.defId || 'summon'] || 0) + v;
     if (target?.isFlying) out.airDmg += v;
     if (target?.defId && !spawnKeys.has(target.defId)) out.toSpawned += v;
-    if (op.skill?.active && op.skill.kind !== 'passive') out.inSkill += v;
+    if (inSkillNow(dmg)) out.inSkill += v;
     else out.outSkill += v;
     if (out.firstHit == null) out.firstHit = b.time;
   };
@@ -1316,8 +1366,26 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
       const v = num(c.hpRemoved);
       if (!(v > 0)) return;
       const ty = c.dmg?.type;
-      out.dmg[Object.hasOwn(out.dmg, ty) && ty !== 'hpLoss' ? ty : 'other'] += v;
-      note(src, c.target, v);
+      const k = Object.hasOwn(out.hits, ty) ? ty : 'other';
+      out.dmg[k] += v;
+      out.hits[k]++;
+      out.amount[k] += Math.max(v, num(c.amount));
+      note(src, c.target, v, c.dmg);
+    }, { priority: -9000, owner: 'prts-unit-profile' });
+    b.on('death', (c) => {
+      const e = c?.unit;
+      if (!op || !e || e.side !== 'enemy' || c.reason === 'leak') return;
+      out.kills++;
+      const s = out.single;
+      // the single target: a fresh copy at once where it fell, walking on to the objective (bounded: SINGLE_KILLS_MAX)
+      if (!s || e.defId !== s.key || s.kills >= SINGLE_KILLS_MAX) return;
+      s.kills++;
+      if (s.firstKillAt == null) s.firstKillAt = b.time;
+      const at = [Math.round(num(e.y)), Math.round(num(e.x))];
+      b.spawnEnemy(s.key, {
+        pos: [num(e.y), num(e.x)], route: { motion: 'WALK', start: at, end: p.end, checkpoints: [] },
+        mods: { ...p.mods }, ownerPlayerId: 'probe',
+      });
     }, { priority: -9000, owner: 'prts-unit-profile' });
     // 流失 on enemies (no damage hooks: attack/health.js loseHp → applyHpDecrease, kind 'hpLoss')
     b.on('hpChanged', (c) => {
@@ -1376,11 +1444,33 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     b.applyStatus(wu, 'disarm', { duration: seconds + 10, source: wu });
     b.applyStatus(wu, 'silence', { duration: seconds + 10, source: wu });
     const ticks = Math.ceil(seconds / TICK);
+    const perSecond = Math.max(1, Math.round(1 / TICK));
+    let samples = 0;
+    let crowd = 0;
+    let lifted = 0;
+    const made = new Set();
     for (let i = 0; i < ticks && !b.finished; i++) { // loop-cap: the window's ticks
       b.step();
       w.tick();
       out.blocked += (op.blocking?.length || 0) * TICK;
+      if (op.s?.flags?.liftoff) lifted++;
+      for (const u of b.allyUnits || []) {
+        if (u && u !== op && u.kind === 'token' && u.alive && made.size < SUMMONS_SEEN_MAX && ownedBy(u, op)) made.add(u);
+      }
+      if (i % perSecond === 0) {
+        const keys = op.rangeKeys || op.baseRangeKeys || [];
+        const n = typeof b.enemiesInKeys === 'function' ? b.enemiesInKeys(keys, op, op.profile).length : 0;
+        samples++;
+        crowd += n;
+        out.crowd.max = Math.max(out.crowd.max, n);
+        const mine = (b.allyUnits || []).filter((u) => u && u !== op && u.kind === 'token' && u.alive && ownedBy(u, op)).length;
+        out.summonsMax = Math.max(out.summonsMax, mine);
+      }
     }
+    out.crowd.mean = samples > 0 ? crowd / samples : 0;
+    out.liftoff = ticks > 0 ? lifted / ticks : 0;
+    out.summonsMade = made.size;
+    out.leaks = num(b.leakedCount);
     out.skill = w.skill();
     out.control = { ...w.control };
     out.controlSeconds = w.controlSeconds;
@@ -1648,10 +1738,59 @@ export function prtsBandTargets(gd, bi) {
 }
 
 /**
+ * The single target of band pressure `p` (header): the lane's enemy with the highest data `maxHp` (then key), fought
+ * at the band's real HP; null without one.
+ */
+function singleTarget(gd, p) {
+  let best = null;
+  for (const s of p.spawns) {
+    const hp = num(gd.enemy(s.key)?.stats?.maxHp);
+    if (hp > 0 && (!best || hp > best.hp || (hp === best.hp && s.key < best.key))) best = { key: s.key, hp };
+  }
+  return best ? best.key : null;
+}
+
+/** Damage types of the hit tallies (deal probe `hits` / `amount`). */
+const HIT_TYPES = Object.freeze(['phys', 'arts', 'true', 'elemental', 'other']);
+
+/**
+ * The HP check of a profile (header), for every damage type: its mean amount per hit on the ×DEAL_HP_MUL dummies against
+ * the lane reading's (real HP), and `scaled` when the first is over HP_SCALED_RATIO × the second (its amount moved with
+ * the target's HP, whatever the type). `keep` = per type the lane reading's damage over the dummy's (the factor the
+ * dummy's DEF / RES grids are read at, prtsDamageVs); `scaledTypes` lists the scaled ones. Per second over `win`.
+ */
+function hpCheckOf(deal, lane, win) {
+  const perHit = (d, t) => (d.hits[t] > 0 ? d.amount[t] / d.hits[t] : 0);
+  const types = {};
+  const scaledTypes = [];
+  for (const t of HIT_TYPES) {
+    if (!(deal.hits[t] > 0)) continue;
+    const dummy = perHit(deal, t);
+    const real = perHit(lane, t);
+    const scaled = real > 0 && dummy > HP_SCALED_RATIO * real;
+    if (scaled) scaledTypes.push(t);
+    types[t] = { dummyPerHit: dummy, realPerHit: real, dummyPerSec: deal.dmg[t] / win, realPerSec: lane.dmg[t] / win, scaled };
+  }
+  const ratio = (a, b) => (b > 0 ? a / b : 0);
+  const flat = (d) => d.dmg.true + d.dmg.elemental + d.dmg.other;
+  const keep = {
+    phys: ratio(lane.dmg.phys, deal.dmg.phys),
+    arts: ratio(lane.dmg.arts, deal.dmg.arts),
+    flat: ratio(flat(lane), flat(deal)),
+    hpLoss: ratio(lane.dmg.hpLoss, deal.dmg.hpLoss),
+  };
+  return {
+    types, scaledTypes, scaled: scaledTypes.length > 0, keep,
+    dummyPerSec: deal.total / win, realPerSec: lane.total / win, toSpawned: lane.toSpawned / win,
+  };
+}
+
+/**
  * Damage per second of a deal probe reading (or a profile, in its best position) against a target of `def` / `res`: its
  * physical and arts hits recomputed with the sim's own formula; true, elemental and 流失 as dealt (`hp`: never reduced
- * by DEF / RES). A profile whose HP-based part read HP-scaled (hpCheck.scaled: the ×DEAL_HP_MUL dummy inflated it) takes
- * that part from the probe at the band's real HP, times `hpScale` (the target's HP over the band lane's mean HP).
+ * by DEF / RES). A profile with a lane reading (hpCheck) reads each part at the lane's level: the dummy's grid × that
+ * type's `keep` (lane damage over dummy damage: real HP, enemies dying, a lane-sized crowd), the DEF / RES shape staying
+ * the dummy's; a type that read HP-scaled is also × `hpScale` (the target's HP over the band lane's mean HP).
  * { phys, arts, hp, total }.
  */
 export function prtsDamageVs(profileOrDeal, def, res, { hpScale = 1 } = {}) {
@@ -1659,10 +1798,13 @@ export function prtsDamageVs(profileOrDeal, def, res, { hpScale = 1 } = {}) {
   const d = prof ? prof.best || prof.deal : profileOrDeal;
   if (!d) return { phys: 0, arts: 0, hp: 0, total: 0 };
   const win = Math.max(1, d.window - d.t0);
-  const phys = gridAt(DEF_GRID, DEF_STEP, d.vsDef, def) / win;
-  const arts = gridAt(RES_GRID, RES_STEP, d.vsRes, res) / win;
   const chk = prof?.hpCheck;
-  const hp = chk?.scaled ? chk.realPerSec * hpScale : (num(d.flat) + num(d.dmg?.hpLoss)) / win;
+  const scaledBy = (t) => (chk?.types?.[t]?.scaled ? hpScale : 1);
+  const k = chk?.keep || { phys: 1, arts: 1, flat: 1, hpLoss: 1 };
+  const phys = (gridAt(DEF_GRID, DEF_STEP, d.vsDef, def) / win) * k.phys * scaledBy('phys');
+  const arts = (gridAt(RES_GRID, RES_STEP, d.vsRes, res) / win) * k.arts * scaledBy('arts');
+  const flatScale = ['true', 'elemental', 'other'].some((t) => chk?.types?.[t]?.scaled) ? hpScale : 1;
+  const hp = (num(d.flat) / win) * k.flat * flatScale + (num(d.dmg?.hpLoss) / win) * k.hpLoss;
   return { phys, arts, hp, total: phys + arts + hp };
 }
 
@@ -1966,19 +2108,13 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   // a damage dealer to shelter: the measurement is the proof, the trait text (rangedWhenNotBlocking) the explanation
   position.shelter = !!(position.behind && (position.front ? position.behind.dps >= SHELTER_RATIO * Math.max(1e-6, position.front.dps) : false));
   position.why = position.shelter && mech.trait.rangedWhenNotBlocking ? 'trait: attacks at range when not blocking' : null;
-  // HP-based damage at the band's real HP (header): only when the dummy reading has a true / elemental / 流失 share
-  let hpCheck = null;
-  if (deal && deal.total > 0 && deal.hpBased / deal.total >= HP_CHECK_SHARE) {
-    const real = dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true });
-    const win = Math.max(1, seconds - deal.t0);
-    const dummyPerSec = deal.hpBased / win;
-    const realPerSec = real ? real.hpBased / win : 0;
-    hpCheck = {
-      dummyPerSec, realPerSec, scaled: realPerSec > 0 && dummyPerSec > HP_SCALED_RATIO * realPerSec,
-      split: real ? { true: real.dmg.true / win, elemental: real.dmg.elemental / win, hpLoss: real.dmg.hpLoss / win } : null,
-      toSpawned: real ? real.toSpawned / win : 0,
-    };
-  }
+  // the lane reading (header): the same tile at the band's real HP, enemies dying and arriving at the band's spawn
+  // times; its uncapped twin at LANE_TOP_STEP × HP; the single-target reading against the lane's toughest enemy
+  const lane = deal ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true }) : null;
+  const laneTop = deal ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true, hpStep: LANE_TOP_STEP }) : null;
+  const stKey = singleTarget(gd, p);
+  const single = deal && stKey ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true, single: stKey }) : null;
+  const hpCheck = deal && lane ? hpCheckOf(deal, lane, Math.max(1, seconds - deal.t0)) : null;
   const answers = answersProbe(m, p, unit, rec, pos, ref.map, seconds, bi);
   const base = baseline(m, bi, seconds, ctx.blocker);
   const support = base ? supportProbe(m, p, unit, rec, pos, ref.map, seconds, base.step, ctx.blocker) : null;
@@ -1996,7 +2132,10 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   const meanHp = counts.reduce((n, s) => n + num(gd.enemy(s.key)?.stats?.maxHp) * num(p.mods.hpMul || 1) * s.count, 0)
     / Math.max(1, counts.reduce((n, s) => n + s.count, 0));
   const dealWin = deal ? Math.max(1, seconds - deal.t0) : 1;
-  const up = deal?.skill?.uptime ?? 0;
+  // the damage numbers come from the lane reading (real HP); the immortal-dummy probe without one
+  const area = lane || deal;
+  const up = area?.skill?.uptime ?? 0;
+  const casts = num(area?.skill?.casts);
   const first = ladder?.first || null;
   const end = first ? (first.fellAt ?? seconds) : 0;
   const conditions = conditionsOf(deal, mech);
@@ -2016,7 +2155,8 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
       if (!supplied.some((s) => s.condition === k)) supplied.push({ condition: k, supplier: null, supplierHits: 0, dps: null, alone: deal.total / dealWin });
     }
   }
-  const summonDmg = deal ? Object.values(deal.bySummon).reduce((n, v) => n + v, 0) : 0;
+  const summonDmg = area ? Object.values(area.bySummon).reduce((n, v) => n + v, 0) : 0;
+  const stWin = single ? Math.max(1, seconds - single.t0) : 1;
   const supWin = support ? Math.max(1, seconds - support.t0) : 1;
   // the skill as the probe that let it run most shows it: an invulnerable unit gains no SP from being hit (a hurt-SP
   // skill only charges in the hold ladder), a heal-triggered one only fires beside the hurt allies
@@ -2035,16 +2175,34 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
       buffsAllies: num(support?.buffSeconds) > 0,
       shields: num(support?.shield) > 0,
       summons: num(deal?.summons),
+      // the window share it held 起飞 (sim flag `liftoff`): no ground enemy selects it, only flying ones
+      // (targeting.js evadesGround); 1 = airborne the whole window
+      groundEvades: num(deal?.liftoff),
     },
-    // `deal` / `best`: the deal probe in its best position; `front` / `behind`: both variants (null when not run)
+    // `deal` / `best`: the deal probe in its best position (immortal dummies: position, DEF / RES shape, conditions);
+    // `front` / `behind`: both variants (null when not run); `lane` / `laneTop` / `single`: the real-HP readings
     ladder, solo: ladder, supported, holdRef, context: { ...ctx, suppliers: { ...(ctx.suppliers || {}) } }, phase,
-    deal, best: deal, front, behind, position, hpCheck, answers, support, base, supplied,
-    dps: deal ? deal.total / dealWin : 0,
-    // per second of skill time and of the rest (the window share each had)
-    dpsInSkill: deal && up > 0 ? deal.inSkill / (dealWin * up) : 0,
-    dpsOutSkill: deal && up < 1 ? deal.outSkill / (dealWin * (1 - up)) : 0,
-    airDps: deal ? deal.airDmg / dealWin : 0,
+    deal, best: deal, front, behind, position, hpCheck, answers, support, base, supplied, lane, laneTop, single,
+    dps: area ? area.total / dealWin : 0,
+    // the immortal-dummy reading, for comparison (inflated by the pile at the wall and by HP-scaled damage)
+    dummyDps: deal ? deal.total / dealWin : 0,
+    // per second of skill time and of the rest (the window share each had); an instant skill (no running time) reads
+    // its damage per cast instead
+    dpsInSkill: area && up > 0 ? area.inSkill / (dealWin * up) : 0,
+    dpsOutSkill: area && up < 1 ? area.outSkill / (dealWin * (1 - up)) : 0,
+    skillDmgPerCast: area && casts > 0 ? area.inSkill / casts : 0,
+    airDps: area ? area.airDmg / dealWin : 0,
     summonDps: summonDmg / dealWin,
+    // the lane at LANE_TOP_STEP × HP: the uncapped twin of `dps`
+    topDps: laneTop ? laneTop.total / dealWin : 0,
+    // the single target (header): HP removed per second, in and out of its skill, knock-outs, the first one's time
+    // from its spawn (null: never knocked out in the window)
+    stDps: single ? single.total / stWin : 0,
+    stDpsInSkill: single && num(single.skill?.uptime) > 0 ? single.inSkill / (stWin * single.skill.uptime) : 0,
+    stDpsOutSkill: single && num(single.skill?.uptime) < 1 ? single.outSkill / (stWin * (1 - num(single.skill?.uptime))) : 0,
+    stKills: single?.single?.kills ?? 0,
+    stTtk: single?.single?.firstKillAt != null ? single.single.firstKillAt - single.t0 : null,
+    stTarget: single?.single ? { key: single.single.key, hp: single.single.hp } : null,
     hps: support ? support.heal / supWin : 0,
     summonHps: support ? Object.values(support.bySummon).reduce((n, v) => n + v, 0) / supWin : 0,
     holdShare: first ? clamp01((end - first.t0) / Math.max(1, seconds - first.t0)) : 0,
@@ -2077,8 +2235,12 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
  *              Blocked enemy-seconds hold both how long it stood and how many it held at once. Without a supported
  *              ladder (phase 1) the solo ladder's score;
  *   solo     = the same of the solo ladder (self-sufficiency: alone, nobody killing or healing for it);
- *   deals    = dps / the lane's enemy HP flow (data HP × round scale per second of the window): 1 = alone it removes the
- *              lane's HP as fast as it comes (measured over data);
+ *   deals    = dps (the lane reading: real HP, enemies dying and arriving at the band's spawn times) / the lane's enemy HP
+ *              flow (data HP × round scale per second of the window): 1 = alone it removes the lane's HP as fast as it
+ *              comes (measured over data); `dealsRank` the same unclamped; `dealsTopRank` = topDps (the lane at
+ *              LANE_TOP_STEP × HP) / the same flow, uncapped (up to LANE_TOP_STEP): orders the dealers that clear the lane;
+ *   dealsSingle = stDps × SINGLE_KILL_SECONDS / the single target's real HP (bot tuning reference: its HP removed once
+ *              in SINGLE_KILL_SECONDS is 1), clamped 0..1; `dealsSingleRank` the same uncapped;
  *   heals    = effective healing per second on allies / the support probe's healing demand (the standard blocker's damage
  *              taken per second alone at that step + the patients' drain per second): 1 = it covers the demand;
  *   reaches  = half lane reach (lane tiles in range from its tile / REACH_FULL_TILES, bot tuning) and half anti-air
@@ -2090,7 +2252,9 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
  * @param {object} _m the match (kept for the call shape of prtsBoardNeeds)
  */
 export function prtsUnitJobs(_m, profile) {
-  if (!profile) return { holds: 0, solo: 0, heals: 0, deals: 0, reaches: 0, control: 0, support: 0 };
+  if (!profile) {
+    return { holds: 0, solo: 0, heals: 0, deals: 0, dealsRank: 0, dealsTopRank: 0, dealsSingle: 0, dealsSingleRank: 0, reaches: 0, control: 0, support: 0 };
+  }
   const w = Math.max(1, profile.window);
   const base = profile.base;
   const n = HOLD_STEPS.length + 1;
@@ -2104,11 +2268,19 @@ export function prtsUnitJobs(_m, profile) {
   const demand = base && sup
     ? base.blockerTaken / Math.max(TICK, (base.blockerFell ?? w) - base.t0) + sup.patientDrain / supWin
     : 0;
+  const flow = num(profile.pressure?.hpFlow);
+  const dealsRank = flow > 0 ? num(profile.dps) / flow : 0;
+  const stHp = num(profile.stTarget?.hp);
+  const dealsSingleRank = stHp > 0 ? (num(profile.stDps) * SINGLE_KILL_SECONDS) / stHp : 0;
   return {
     holds: clamp01(holds),
     solo: clamp01(solo),
     heals: clamp01(demand > 0 ? profile.hps / demand : 0),
-    deals: clamp01(profile.pressure.hpFlow > 0 ? profile.dps / profile.pressure.hpFlow : 0),
+    deals: clamp01(dealsRank),
+    dealsRank,
+    dealsTopRank: flow > 0 ? num(profile.topDps) / flow : 0,
+    dealsSingle: clamp01(dealsSingleRank),
+    dealsSingleRank,
     reaches: clamp01(0.5 * Math.min(1, num(profile.deal?.laneCovered) / REACH_FULL_TILES) + (profile.airDps > 0 ? 0.5 : 0)),
     control: clamp01(num(profile.deal?.controlSeconds) / w),
     support: clamp01(num(sup?.buffSeconds) / w + Math.max(0, profile.blockerGain) / w),

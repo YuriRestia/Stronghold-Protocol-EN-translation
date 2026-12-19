@@ -152,7 +152,14 @@ gains 16 points per job unit of a short need it fills and up to 16 for each unan
 a short holding need and an unanswered trait filled, and the buy probe tests a close rival that fills a need the static
 pick leaves open first, the simulation still deciding. Without the table (or with one of an older profile version)
 she plays as before. Her own custom (自选) picks are rows of the table too, every skill of each pick (`prtsDiyKey`); a
-custom pick the table lacks is read from its data only and counts as unmeasured, never measured live in a match. An item of this shop whose result she reads is a line of the same plan, buy it and
+custom pick the table lacks is read from its data only and counts as unmeasured, never measured live in a match. Since
+profile version 8 a row's damage comes from real-HP probes: the lane reading (the band's own lane, enemies dying and
+arriving at its spawn times; `dps`, kills, leaks, crowd in range; `deals` = its share of the lane's HP flow) with an
+uncapped twin at the top hold step's HP (`dealsTopRank`), and a single-target reading against the lane's highest-HP
+enemy, refielded at each knock-out (`stDps`, `dealsSingle` against removing its HP once in 30 s, `dealsSingleRank`
+uncapped). The immortal ×1000 dummies only give the position, the DEF / RES shape and the conditions; a damage type whose
+amount per hit moves with the target's HP is flagged HP-scaled (`hpScaled`), and `groundEvades` is the window share the
+operator is airborne (only flying enemies select it). The needs read `deals` only for now. An item of this shop whose result she reads is a line of the same plan, buy it and
 equip it on that carrier, valued as buying the operator it gives at the item's price (`botPrtsItems.js`
 `readItemResults`, by the item's buff key: the Simple Communicator's single draw, Mimicry on a pair; the plan's carrier
 gets it). The funds the plan spends (`held`: its buys here and later, the paid refreshes to them) are kept from every

@@ -13,6 +13,7 @@ import {
   prtsUnitProfile,
 } from '../../server/match/botPrtsUnitProfile.js';
 import { DATA, makeMatch } from './harness.js';
+import { diyPickItems } from '../../tools/prts-unit-profiles.mjs';
 
 function seat() {
   const h = makeMatch({ mode: 'solo', seed: 7 });
@@ -113,6 +114,75 @@ test('PRTS unit profile: the data context\'s standard pair is plain', () => {
   assert.equal(ctx.roles.dealer.extras, 0);
   assert.equal(ctx.roles.healer.extras, 0);
   h.m.dispose();
+});
+
+/** Her custom picks whose composed record's text (skill or talents, `description`) matches `re`, in key order. */
+function picksByText(m, re, where = 'skill') {
+  return diyPickItems(m.gd.raw).filter((d) => {
+    const def = m.ds.getChess(d.slot, { diy: d.pick });
+    const text = where === 'skill'
+      ? String(def?.skill?.description || '')
+      : (def?.talents || []).map((t) => t?.description || '').join('\n');
+    return re.test(text);
+  });
+}
+
+test('PRTS unit profile: the damage numbers come from a real-HP lane, and a single-target reading fights the lane\'s toughest enemy at real HP', () => {
+  const { h, m } = seat();
+  const sniper = first(pool().filter((c) => c.tier === 1 && c.profession === 'SNIPER'), (c) => c.stats.maxHp);
+  const p = prtsUnitProfile(m, sniper.chessId, { round: 9, phase: 1 });
+  assert.ok(p.lane && p.lane.realHp && p.single && p.single.realHp, 'the lane and single-target probes ran at real HP');
+  assert.equal(p.dps, p.lane.total / Math.max(1, p.window - p.deal.t0), 'dps is the lane reading');
+  assert.ok(p.lane.kills > 0, 'enemies die in the lane reading');
+  // the single target: real scale (the round's HP multiplier, nowhere near the dummies' ×1000), one enemy key
+  const data = DATA.enemies[p.stTarget.key]?.stats?.maxHp;
+  assert.ok(data > 0 && p.stTarget.hp / data > 0.25 && p.stTarget.hp / data < 5, `${p.stTarget.key} at ${p.stTarget.hp} HP`);
+  assert.ok(p.stDps > 0, 'it damaged the single target');
+  const j = prtsUnitJobs(m, p);
+  assert.ok(j.dealsSingle >= 0 && j.dealsSingle <= 1 && j.dealsSingleRank >= j.dealsSingle);
+  h.m.dispose();
+});
+
+test('PRTS unit profile: a percent-of-HP dealer is rechecked at real HP whatever its damage type', () => {
+  const { h, m } = seat();
+  // by data: the first custom pick whose skill text deals a share of the target's HP as physical or arts damage
+  const pick = picksByText(m, /(当前|最大)生命值\d+(\.\d+)?%的(法术|物理)伤害/)[0];
+  assert.ok(pick, 'the data has a percent-of-HP physical or arts skill');
+  const def = m.ds.getChess(pick.slot, { diy: pick.pick });
+  const type = /%的法术伤害/.test(def.skill.description) ? 'arts' : 'phys';
+  const p = prtsUnitProfile(m, pick.slot, { round: 13, phase: 1, diy: pick.pick });
+  assert.ok(p.skill.casts > 0, 'the skill ran');
+  assert.ok(p.hpCheck.scaledTypes.includes(type), `${type} read HP-scaled (${p.hpCheck.scaledTypes})`);
+  assert.ok(p.dps * 10 < p.dummyDps, `the lane reading (${Math.round(p.dps)}) is not the dummies' (${Math.round(p.dummyDps)})`);
+  assert.ok(p.vs.plain.total * 10 < p.dummyDps, 'the DEF / RES readings follow the lane level');
+  h.m.dispose();
+});
+
+test('PRTS unit profile: an operator that summons on an enemy knock-down fields more summons when enemies die', () => {
+  const { h, m } = seat();
+  // by data: the first custom pick whose talent text summons when an enemy is knocked down, on a skill whose own text
+  // summons nothing (so only knock-downs make summons)
+  const pick = picksByText(m, /(被击倒|倒下)[^。；]{0,16}召唤/, 'talents')
+    .find((d) => !/召唤/.test(String(m.ds.getChess(d.slot, { diy: d.pick })?.skill?.description || '')));
+  assert.ok(pick, 'the data has a knock-down summoner');
+  const p = prtsUnitProfile(m, pick.slot, { round: 13, phase: 1, diy: pick.pick });
+  assert.ok(p.lane.summonsMade > p.deal.summonsMade, `summons: ${p.lane.summonsMade} with real HP, ${p.deal.summonsMade} on immortal dummies`);
+  h.m.dispose();
+});
+
+test('PRTS unit profile: the uncapped numbers order two dealers the clamped job ties', () => {
+  // two profiles that both remove the lane's HP flow (deals 1) but differ at the top hold step and on the single target
+  const base = { window: 60, pressure: { hpFlow: 500, meanHp: 1000 }, stTarget: { key: 'x', hp: 30000 } };
+  const a = { ...base, dps: 600, topDps: 1800, stDps: 900 };
+  const b = { ...base, dps: 520, topDps: 900, stDps: 1500 };
+  const ja = prtsUnitJobs(null, a);
+  const jb = prtsUnitJobs(null, b);
+  assert.equal(ja.deals, 1);
+  assert.equal(jb.deals, 1);
+  assert.ok(ja.dealsTopRank > jb.dealsTopRank, 'the top hold step orders the area dealers');
+  assert.equal(ja.dealsSingle, 0.9);
+  assert.equal(jb.dealsSingle, 1);
+  assert.ok(jb.dealsSingleRank > 1 && jb.dealsSingleRank > ja.dealsSingleRank, 'the uncapped single-target number orders them');
 });
 
 test('PRTS unit profile: a 自选 slot is profiled by the operator in it; board needs total the fielded jobs', () => {
