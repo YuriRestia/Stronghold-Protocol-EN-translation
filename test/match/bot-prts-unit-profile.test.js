@@ -6,6 +6,7 @@ import {
   HOLD_STEPS,
   clearPrtsUnitProfiles,
   prtsBoardNeeds,
+  prtsBossBenchmarks,
   prtsDamageVs,
   prtsDataContext,
   prtsSupportedHold,
@@ -188,8 +189,15 @@ test('PRTS unit profile: the boss probe fights each of the data\'s leaders with 
     if (opts.bossId) fields.push(opts);
     return real(opts, o);
   };
-  const p = prtsUnitProfile(m, sniper.chessId, { round: 13 });
+  // the benchmark flags as the table's last-band context carries them: every leader a benchmark but the first ordinary
+  // one in id order (data-flag based: the ranks must leave a flagged leader out and keep its row)
   const bosses = Object.values(DATA.bosses);
+  const flagged = bosses.filter((b) => !b.hidden).map((b) => b.bossId).sort()[0];
+  const bossBench = {
+    refs: {}, min: 0.5,
+    bosses: Object.fromEntries(bosses.map((b) => [b.bossId, { ratio: b.bossId === flagged ? 0.1 : 1, benchmark: b.bossId !== flagged, by: {} }])),
+  };
+  const p = prtsUnitProfile(m, sniper.chessId, { round: 13, context: { ...prtsDataContext(m.gd), bossBench } });
   assert.equal(fields.length, bosses.length, 'one fight per leader');
   for (const b of bosses) {
     const f = fields.find((x) => x.bossId === b.bossId);
@@ -207,7 +215,70 @@ test('PRTS unit profile: the boss probe fights each of the data\'s leaders with 
   assert.ok(Object.values(p.boss.bosses).some((x) => x.dps > 0 && x.share > 0), 'it damaged a leader');
   const j = prtsUnitJobs(m, p);
   assert.ok(j.bossRank > 0 && j.dealsBoss === Math.min(1, j.bossRank) && j.hiddenRank >= 0);
+  // the flagged leader: a per-leader row, out of the rank (the draw-weighted mean of the benchmark leaders)
+  const rows = p.boss.bosses;
+  assert.ok(rows[flagged] && rows[flagged].benchmark === false && Number.isFinite(rows[flagged].rank), `${flagged} keeps its row`);
+  const ordinary = Object.values(rows).filter((x) => !x.hidden && x.benchmark);
+  const mean = ordinary.reduce((n, x) => n + x.weight * x.rank, 0) / ordinary.reduce((n, x) => n + x.weight, 0);
+  assert.ok(Math.abs(p.boss.rank - mean) < 1e-12, 'the rank reads the benchmark leaders only');
   h.m.dispose();
+});
+
+test('PRTS unit profile: the boss benchmarks fight every leader with the data\'s plain physical and arts dealers', () => {
+  const { h, m } = seat();
+  const v = prtsBossBenchmarks(m);
+  assert.ok(v && v.refs.phys && v.refs.arts, 'two reference dealers');
+  assert.equal(DATA.chess[v.refs.phys].dmgType, 'phys');
+  assert.equal(DATA.chess[v.refs.arts].dmgType, 'arts');
+  assert.deepEqual(Object.keys(v.bosses).sort(), Object.keys(DATA.bosses).sort(), 'one entry per leader');
+  for (const [id, b] of Object.entries(v.bosses)) {
+    const seen = Object.values(b.by).map((x) => x.ratio).filter((x) => x != null);
+    assert.equal(b.ratio, seen.length ? Math.min(...seen) : null, `${id}: the lower reference ratio`);
+    assert.equal(b.benchmark, b.ratio != null && b.ratio >= v.min, `${id}: benchmark = ratio at least ${v.min}`);
+  }
+  // a plain armoured leader reads 1 for a reference (only its DEF / RES between the hits and its HP)
+  assert.ok(Object.values(v.bosses).some((b) => Object.values(b.by).some((x) => x.ratio != null && Math.abs(x.ratio - 1) < 1e-9)));
+  h.m.dispose();
+});
+
+/** Battles a profile builds, by `fieldId` (the summons' hold runs say 'probe-summons'). */
+function countFields(m) {
+  const n = {};
+  const real = m.newBattle.bind(m);
+  m.newBattle = (opts, o) => {
+    n[opts.fieldId] = (n[opts.fieldId] || 0) + 1;
+    return real(opts, o);
+  };
+  return n;
+}
+
+test('PRTS unit profile: a summoner\'s blocking summons hold the lane with no wall; a non-summoner runs no extra battle', () => {
+  const { h, m } = seat();
+  // by data: the first custom pick whose skill text summons a number of units at once
+  const pick = picksByText(m, /立即召唤\d+只/)[0];
+  assert.ok(pick, 'the data has a skill that summons several units at once');
+  const n = countFields(m);
+  const p = prtsUnitProfile(m, pick.slot, { round: 13, phase: 1, diy: pick.pick });
+  assert.ok(p.lane.summonsMade > 0, 'it fielded summons in the lane run');
+  assert.ok(p.summonHold && p.summonHold.wall === false && p.summonHold.realHp, 'the no-wall lane run happened');
+  // the no-wall run, and its reference (the standard blocker alone) unless an earlier summoner of this band cached it
+  assert.ok(n['probe-summons'] >= 1 && n['probe-summons'] <= 2, `${n['probe-summons']} no-wall battles`);
+  assert.ok(p.summonHold.summonBlocked > 0 && p.summonHold.summonsMax > 0, 'its summons blocked enemies');
+  assert.ok(p.summonRef && p.summonRef.blocked > 0, 'the standard blocker blocked alone in that lane');
+  const j = prtsUnitJobs(m, p);
+  assert.ok(j.holdsBySummons > 0, `holdsBySummons ${j.holdsBySummons}`);
+  assert.equal(j.holdsBySummons, Math.min(1, p.summonHold.summonBlocked / (2 * p.summonRef.blocked)));
+  // a unit with no summon in its lane run: 0, and no no-wall battle
+  h.m.dispose();
+  const s2 = seat();
+  const sniper = first(pool().filter((c) => c.tier === 1 && c.profession === 'SNIPER' && !(s2.m.gd.placeableTokens(c.chessId) || []).length), (c) => c.stats.maxHp);
+  const n2 = countFields(s2.m);
+  const q = prtsUnitProfile(s2.m, sniper.chessId, { round: 13, phase: 1 });
+  assert.equal(q.lane.summonsMade, 0);
+  assert.equal(q.summonHold, null);
+  assert.equal(n2['probe-summons'] ?? 0, 0, 'no extra battle');
+  assert.equal(prtsUnitJobs(s2.m, q).holdsBySummons, 0);
+  s2.h.m.dispose();
 });
 
 test('PRTS unit profile: a percent-of-HP dealer is rechecked at real HP whatever its damage type', () => {

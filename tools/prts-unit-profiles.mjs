@@ -19,7 +19,11 @@
 // keyed by botPrtsUnitProfile.js prtsDiyKey (`diy:<slot>:<charId>:<skillIndex>:<uniEquipId or ->`) and the pick list is
 // part of the input hash. An --ids subset leaves them out.
 // The boss probes (one per leader the data's hardest co-op mode can draw: botPrtsUnitProfile.js bossReadings) run in
-// pass 2 for the last band's items only, both forms and the custom picks; the other bands' rows carry null there.
+// pass 2 for the last band's items only, both forms and the custom picks; the other bands' rows carry null there. Each
+// pass-2 run first fights the leaders with the two reference dealers (prtsBossBenchmarks: 2 × the leaders' battles, once
+// per run) and stores which leaders are damage benchmarks in the last band's `context.bossBench`; the ranks read only
+// those. A unit that fields a summon in its lane run costs one battle more (the summons' hold with no wall), plus one
+// per run, band and window for its reference.
 // Items are (operator, form, band) in a fixed order (sorted ids, normal before elite, bands ascending); shard i/n takes
 // the items whose index ≡ i (mod n). One process measures one shard, item after item (one worker). Over a cap the run
 // stops, deletes its partial output and exits 2; the merge refuses a missing, duplicate or foreign shard (exit 2).
@@ -107,9 +111,27 @@ function bossCells(boss) {
   return Object.fromEntries(Object.entries(boss.bosses || {}).sort().map(([id, b]) => [id, {
     d: round2(b.dps), di: round2(b.dpsInSkill), do: round2(b.dpsOutSkill), s: round4(b.share), p: round2(b.partDps),
     e: round2(b.escortDps), k: b.escortKills, c: b.casts, st: roundAll(b.statuses), x: roundAll(b.refused, (v) => v),
-    el: roundAll(b.element), r: round4(b.rank),
+    el: roundAll(b.element), r: round4(b.rank), a: round4(b.armour ?? null), b: b.benchmark ? 1 : 0,
   }]));
 }
+
+/** The boss benchmark flags (botPrtsUnitProfile.js prtsBossBenchmarks) as the last band's context stores them, rounded. */
+function benchOf(v) {
+  if (!v) return null;
+  return {
+    refs: { ...v.refs }, min: v.min,
+    bosses: Object.fromEntries(Object.entries(v.bosses).sort().map(([id, b]) => [id, {
+      ratio: round4(b.ratio), benchmark: b.benchmark,
+      by: Object.fromEntries(Object.entries(b.by).sort().map(([k, x]) => [k, { ratio: round4(x.ratio), hits: x.hits }])),
+    }])),
+  };
+}
+
+/** The hold of a profile's summons in one lane run (COLS summonLane / summonNoWall): [blocked enemy-s, most up at once,
+ * made, knocked out, leaks, first leak (s), held with no leak (s)], or null for a run that did not happen. */
+const summonCells = (d) => (d
+  ? [round2(d.summonBlocked), d.summonsMax, d.summonsMade, d.summonsDown, d.leaks, round2(d.firstLeakAt), round2(d.heldFor)]
+  : null);
 
 function args(argv) {
   const o = { bands: null, forms: ['normal', 'elite'], ids: null, shard: [0, 1], out: null, merge: null, summary: null, maxSeconds: MAX_SECONDS, maxBytes: MAX_BYTES, pass: 2, context: null };
@@ -170,6 +192,7 @@ export const COLS = Object.freeze([
   'traits', 'dependsOn', 'targetPriority', 'summons', 'allyBuff', 'attackKind', 'basePosition',
   'soloHeld', 'soloStep', 'soloHp', 'soloRungs',
   'holdHeld', 'holdStep', 'holdHp', 'holdRungs', 'holdBlocked', 'holdAbsorbed', 'holdRefBlocked', 'holdHealedByOthers', 'holdHealedSelf',
+  'summonLane', 'summonNoWall', 'summonRefBlocked',
   'position', 'shelter', 'behindOverFront', 'frontDps', 'behindDps', 'positionDummyDps',
   'dps', 'dpsInSkill', 'dpsOutSkill', 'airDps', 'summonDps', 'split',
   'dummyDps', 'skillDmgPerCast', 'topDps', 'laneKills', 'laneLeaks', 'crowd', 'summonsMade',
@@ -207,6 +230,9 @@ function rowOf(p, band, elite, P) {
     p.supported ? round2(p.supported.blocked) : null, p.supported ? Math.round(p.supported.absorbed) : null,
     p.holdRef ? round2(p.holdRef.blocked) : null,
     p.supported ? Math.round(p.supported.healedByOthers) : null, p.supported ? Math.round(p.supported.healedSelf) : null,
+    // the hold of its summons (version 10): in the lane run (the wall there) and in the no-wall run (a unit that fielded
+    // a summon only, else null); the standard blocker's blocked enemy-s alone in the no-wall lane (holdsBySummons' unit)
+    summonCells(p.lane), summonCells(p.summonHold), p.summonRef ? round2(p.summonRef.blocked) : null,
     // the position: real-HP lane runs in each position (version 9); the dummies' plain-target damage [front, behind]
     p.position?.best ?? null, p.position?.shelter ? 1 : 0, round2(p.position?.ratio ?? null),
     round2(p.position?.front?.dps ?? null), round2(p.position?.behind?.dps ?? null),
@@ -229,7 +255,7 @@ function rowOf(p, band, elite, P) {
     // the leaders (the last band only, else null): the ranks (botPrtsUnitProfile.js bossReadings) and per leader
     // { d: dmg/s on it, di / do: in / out of skill, s: share of its pool removed, p: on its parts, e: on the escorts
     // (dmg/s), k: escorts knocked out, c: casts, st: { status: uptime share }, x: { status: refused }, el: { element:
-    // build-up per s }, r: rank }
+    // build-up per s }, r: rank, a: its direct hits' armour ratio, b: 1 = a damage benchmark, read by the ranks }
     p.boss ? round4(p.boss.rank) : null, p.boss ? round4(p.boss.min) : null,
     p.boss ? round4(p.boss.hiddenRank) : null, p.boss ? round4(p.boss.hiddenMin) : null,
     p.boss ? bossCells(p.boss) : null,
@@ -296,6 +322,10 @@ async function measure(o) {
   }
   const rows = [];
   const p0 = P.prtsUnitProfileProbes();
+  // the last band's boss benchmark flags (prtsBossBenchmarks: 2 reference dealers × the data's leaders, once per run,
+  // counted in `probes`), stored in its context so the table carries them and every item of the run reads the same ones
+  const last = P.PRTS_PROFILE_BANDS.length - 1;
+  if (o.pass === 2 && context[last]) context[last].bossBench = benchOf(P.prtsBossBenchmarks(m));
   for (const [id, elite, band, d] of mine) {
     if ((Date.now() - t0) / 1000 > o.maxSeconds) {
       fs.rmSync(o.out, { force: true });

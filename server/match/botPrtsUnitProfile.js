@@ -64,7 +64,14 @@
 //     bossPoolHp, never multiplied), the standard wall on the escorts' lane, the operator on the tile kind of its
 //     position, hittable but never falling. Read over BOSS_SECONDS: HP removed from the leader (in and out of its
 //     skill), from its parts and from the escorts apart, the share of the pool removed, the statuses it put on the
-//     leader (uptime) and the ones the leader refused, element build-up on it, casts.
+//     leader (uptime) and the ones the leader refused, element build-up on it, casts, and its direct hits' armour ratio
+//     (damage done / the same hits on the leader's plain DEF / RES). The damage ranks read only the benchmark leaders
+//     (bossBenchmarks: the data's plain physical and arts dealers fight each leader once per data source; a leader
+//     whose mechanics leave under BOSS_TAKEN_MIN of what its armour alone leaves is kept as a row, out of the ranks).
+//   * "summons' hold" (only for an operator that fielded a summon in its lane run): the lane run again with no wall,
+//     the operator in its position, hittable but never falling, its summons the only thing in the lane. Read in both
+//     runs: enemy-seconds its summons blocked, most summons up at once, summons knocked out, leaks, the seconds the lane
+//     held with no leak; `holdsBySummons` against the standard blocker alone in the same lane (summonHoldRef).
 //   A hit counts in its skill while the skill runs or when the sim marks it as skill damage (`isSkill`: an instant cast,
 //   the attack it charges, a counter it triggers).
 //   * "answers": alone, invulnerable, no wall, against one enemy per wave trait (stealth, unblockable, flyer; keys of
@@ -100,7 +107,9 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
 //    type, instant skills' damage counted in skill, uncapped rank numbers, the 起飞 share (seen.groundEvades)
 // 9: the position from real-HP lane runs, the operator hittable but never falling, the behind tile covers where the
 //    wall's blocked enemies stand, the single target read on DEF / RES grids, the boss probe (last band)
-export const PRTS_UNIT_PROFILE_VERSION = 9;
+// 10: the hold of a summoner's summons (`holdsBySummons`: a no-wall lane run for units that field a summon), the boss
+//    damage ranks over the benchmark leaders only (bossBenchmarks: a leader whose mechanics take damage off stays a row)
+export const PRTS_UNIT_PROFILE_VERSION = 10;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -202,6 +211,15 @@ const BOSS_SECONDS = WINDOW_MAX;
  * players alive, `perPlayer`), so the pool is the table value of one player, never multiplied.
  */
 const BOSS_SEATS = 1;
+/**
+ * A leader is a damage benchmark when the reference dealers' direct hits on it did at least this share of what its plain
+ * DEF / RES alone leaves (bossBenchmarks; the lower of the two references). Bot tuning: half, between the measured
+ * ratios of the version 10 data — 0.79 to 1.06 for nine leaders, 0.23 for the hidden-core 铳 (its ×0.2 while its
+ * springs live) [src: I:/ClaudeCrew/work/lead-prts/sum12/bench3.log]; a mechanic that takes half the damage off or more.
+ */
+const BOSS_TAKEN_MIN = 0.5;
+/** Damage types a leader's armour reading compares (SIM.md §4: DEF takes off 'phys', RES 'arts', 'true' passes both). */
+const PLAIN_TYPES = new Set(['phys', 'arts', 'true']);
 /** Summons counted per probe at most (bot tuning: bounds the set). */
 const SUMMONS_SEEN_MAX = 256;
 /** Speed factor of the answers probe's enemies (bot tuning: they stay in reach a while). */
@@ -492,8 +510,8 @@ export function prtsDataContext(gd) {
   return dataContext(gd);
 }
 
-function dataContext(gd) {
-  if (dataCtxMemo.has(gd)) return dataCtxMemo.get(gd);
+/** The data's records as dataContext reads them ({ id, r, mech }) and its plainness counters. */
+function contextRecords(gd) {
   const recs = Object.values(gd?.raw?.chess || {}).filter((r) => r && !r.isGolden && !r.isHidden && r.visible !== false && !r.isDiy)
     .map((r) => ({ id: r.chessId, r, mech: mechanicsOf(null, r) }));
   const f = (x) => x.mech.trait;
@@ -502,9 +520,21 @@ function dataContext(gd) {
   const heals = (x) => (f(x).healsAllies || f(x).healsByAttacking ? 1 : 0);
   // gives allies something beyond healing (a shield, a stat gain: the text facts givesShield / buffsAllies)
   const gives = (x) => (f(x).givesShield || f(x).buffsAllies ? 1 : 0);
-  const dealer = pickPlain(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && (x.r.dmgType === 'phys' || x.r.dmgType === 'arts')
+  return { recs, f, states, summons, heals, gives };
+}
+
+/** The plain dealer by data (dataContext `dealer`), of the damage types in `types`. */
+function plainDealer(gd, types = ['phys', 'arts']) {
+  const { recs, f, states, summons, heals, gives } = contextRecords(gd);
+  return pickPlain(recs.filter((x) => x.r.position === 'RANGED' && x.r.attackKind === 'ranged' && types.includes(x.r.dmgType)
       && x.r.profession !== 'TANK' && num(x.r.stats?.blockCnt) <= 1 && !f(x).areaDamage),
     (x) => heals(x) + states(x) + summons(x) + gives(x) + (x.r.targetPriority ? 1 : 0), (x) => num(x.r.stats?.atk));
+}
+
+function dataContext(gd) {
+  if (dataCtxMemo.has(gd)) return dataCtxMemo.get(gd);
+  const { recs, f, states, summons, gives } = contextRecords(gd);
+  const dealer = plainDealer(gd);
   const healer = pickPlain(recs.filter((x) => x.r.attackKind === 'heal'), (x) => states(x) + summons(x) + gives(x), (x) => num(x.r.stats?.atk));
   const blocker = pickPlain(recs.filter((x) => x.r.profession === 'TANK' && !f(x).cannotBeHealed && num(x.r.stats?.blockCnt) > 0),
     (x) => (f(x).selfHeals || f(x).healsAllies ? 1 : 0) + states(x), (x) => num(x.r.stats?.maxHp));
@@ -1012,7 +1042,8 @@ const tokenInputs = (list) => list.map(({ covers, heal, ...u }) => u);
 
 let probeCount = 0;
 
-function newProbe(m, p, units, spawns, seconds) {
+/** A probe battle (`fieldId`: 'probe'; the summons' hold runs say 'probe-summons', so a test can tell them apart). */
+function newProbe(m, p, units, spawns, seconds, fieldId = 'probe') {
   if (typeof m?.newBattle !== 'function') return null;
   let b;
   try {
@@ -1021,7 +1052,7 @@ function newProbe(m, p, units, spawns, seconds) {
       timeLimit: seconds + 30,
       players: [{ playerId: 'probe', seat: 0, side: 'L', colOffset: 0, bonds: {}, units }],
       spawns: spawns.map((s) => ({ ...s, mods: { ...s.mods }, ownerPlayerId: 'probe' })),
-      routes: probeRoutes(p), flags: { ...(m.gd?.dp || {}) }, fieldId: 'probe', enemyOverrides: {}, waveId: null,
+      routes: probeRoutes(p), flags: { ...(m.gd?.dp || {}) }, fieldId, enemyOverrides: {}, waveId: null,
       // no stage devices (SIM.md §1 `devices: false`): the reference stage's crates and its 盟约寒风 (a timed 寒冷 on every
       // enemy) are the stage's, not the operator's — with them a stage status reads as the operator's condition
       recordEvents: false, devices: false,
@@ -1343,9 +1374,14 @@ function keepStanding(b, op) {
  * tile) or 'front' (on the lane in front of the wall, blocking); `supplier` (a chess id) fields a standard supplier of a
  * condition beside it; `realHp` keeps the band's real enemy HP × `hpStep` (enemies die and keep arriving at the band's
  * own spawn times: the lane reading); `single` (an enemy key, with `realHp`) fields that one enemy alone at the band's
- * real HP, a fresh copy taking its place at once each time it is knocked out (the single-target reading).
+ * real HP, a fresh copy taking its place at once each time it is knocked out (the single-target reading). `wall: false`
+ * fields no wall (its tile only places the operator; the summons' hold: the operator's summons, or the reference
+ * blocker, are the only thing in the lane); `standing: false` lets the operator fall (the reference blocker of
+ * summonHoldRef); `summons: false` places no summons of its record.
  */
-function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place = 'behind', realHp = false, hpStep = 1, single = null } = {}) {
+function dealProbe(m, p, unit, def, pos, map, seconds, {
+  supplier = null, place = 'behind', realHp = false, hpStep = 1, single = null, wall: withWall = true, standing = true, summons = true,
+} = {}) {
   const wid = prtsStandardBlocker(m.gd);
   const wall = laneTileFrom(map, 'melee', p.tiles, WALL_INDEX);
   if (!wid || !wall) return null;
@@ -1362,22 +1398,20 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
   const big = (s, speed = 1) => ({ ...s, mods: { ...s.mods, hpMul: num(s.mods.hpMul || 1) * hpMul, speedMul: num(s.mods.speedMul || 1) * speed } });
   const spawnKeys = new Set([...ground.map((s) => s.enemyKey), p.flyKey]);
   const air = p.flyKey && !single ? [big({ time: t0, enemyKey: p.flyKey, routeIndex: 1, count: AIR_COUNT, interval: 2, mods: p.mods }, AIR_SPEED_MUL)] : [];
-  const units = [
-    { ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir },
-    { uid: 2, kind: 'chess', chessId: wid, row: wall[0], col: wall[1], dir: wallDir, items: [] },
-  ];
+  const units = [{ ...unit, uid: 1, row: at.r, col: at.c, dir: at.dir }];
+  if (withWall) units.push({ uid: 2, kind: 'chess', chessId: wid, row: wall[0], col: wall[1], dir: wallDir, items: [] });
   if (supplier) {
     const sr = m.gd.chess(supplier);
     const st = sr ? anyTile(sr, positionClass(sr), map, p.tiles, wall, new Set([at.k])) : null;
     if (!st) return null;
     units.push({ uid: 3, kind: 'chess', chessId: supplier, row: st.r, col: st.c, dir: st.dir, items: [] });
   }
-  if (!unit.diy) {
+  if (!unit.diy && summons) {
     const taken = new Set(units.map((u) => tileKey(u.row, u.col)));
     const front = p.tiles.slice(0, WALL_INDEX + 1).map(([r, c]) => tileKey(r, c));
     units.push(...tokenInputs(summonUnits(m, unit.chessId, map, taken, { healKeys: [tileKey(wall[0], wall[1]), at.k], laneKeys: front, ownerArea: at.area })));
   }
-  const b = newProbe(m, p, units, [...ground.map((s) => big(s)), ...air], seconds);
+  const b = newProbe(m, p, units, [...ground.map((s) => big(s)), ...air], seconds, withWall ? 'probe' : 'probe-summons');
   if (!b) return null;
   const out = {
     tile: at.k, dir: at.dir, place: at.kind, laneCovered: at.n, t0, window: seconds, supplier, realHp,
@@ -1403,6 +1437,12 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     // its own summons on the field at once at most, and how many took the field in all (at most SUMMONS_SEEN_MAX);
     // the window share it held 起飞 (flag `liftoff`)
     summonsMax: 0, summonsMade: 0, liftoff: 0,
+    // the hold of its summons: enemy-seconds they blocked (Σ over its live summons of enemies blocked × tick), summons
+    // knocked out, the time of the first counted leak (null: none) and the seconds from the first spawn to it (the
+    // window's end when nothing leaked)
+    summonBlocked: 0, summonsDown: 0, firstLeakAt: null, heldFor: 0, wall: withWall,
+    // when the operator fell (`standing: false` only; null: it stood)
+    fellAt: null,
     // `single`: the enemy, its HP, knock-outs and the first one's time
     single: single ? { key: single, hp: num(m.gd.enemy(single)?.stats?.maxHp) * num(p.mods.hpMul || 1), kills: 0, firstKillAt: null } : null,
   };
@@ -1435,6 +1475,7 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     }, { priority: -9000, owner: 'prts-unit-profile' });
     b.on('death', (c) => {
       const e = c?.unit;
+      if (op && e && e !== op && e.side === 'ally' && e.kind === 'token' && ownedBy(e, op)) out.summonsDown++;
       if (!op || !e || e.side !== 'enemy' || c.reason === 'leak') return;
       out.kills++;
       const s = out.single;
@@ -1500,12 +1541,14 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     op = unitOf(b, 1);
     const wu = unitOf(b, 2);
     sup = supplier ? unitOf(b, 3) : null;
-    if (!op || !wu || (supplier && !sup)) return null;
+    if (!op || (withWall && !wu) || (supplier && !sup)) return null;
     // the wall and the supplier are scaffolding (invulnerable); the operator is hittable but never falls (keepStanding)
     for (const u of [wu, sup]) if (u) b.addBuff(u, { key: 'probe:hold', flags: { invulnerable: true }, persist: true });
-    const stand = keepStanding(b, op);
-    b.applyStatus(wu, 'disarm', { duration: seconds + 10, source: wu });
-    b.applyStatus(wu, 'silence', { duration: seconds + 10, source: wu });
+    const stand = standing ? keepStanding(b, op) : { prevented: 0, tick() {} };
+    if (wu) {
+      b.applyStatus(wu, 'disarm', { duration: seconds + 10, source: wu });
+      b.applyStatus(wu, 'silence', { duration: seconds + 10, source: wu });
+    }
     const ticks = Math.ceil(seconds / TICK);
     const perSecond = Math.max(1, Math.round(1 / TICK));
     let samples = 0;
@@ -1516,10 +1559,14 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
       b.step();
       stand.tick();
       w.tick();
-      out.blocked += (op.blocking?.length || 0) * TICK;
+      if (op.alive && !op.isDown) out.blocked += (op.blocking?.length || 0) * TICK;
+      else if (out.fellAt == null) out.fellAt = b.time;
       if (op.s?.flags?.liftoff) lifted++;
+      if (out.firstLeakAt == null && num(b.leakedCount) > 0) out.firstLeakAt = b.time;
       for (const u of b.allyUnits || []) {
-        if (u && u !== op && u.kind === 'token' && u.alive && made.size < SUMMONS_SEEN_MAX && ownedBy(u, op)) made.add(u);
+        if (!u || u === op || u.kind !== 'token' || !u.alive || !ownedBy(u, op)) continue;
+        if (made.size < SUMMONS_SEEN_MAX) made.add(u);
+        out.summonBlocked += (u.blocking?.length || 0) * TICK;
       }
       if (i % perSecond === 0) {
         const keys = op.rangeKeys || op.baseRangeKeys || [];
@@ -1535,6 +1582,7 @@ function dealProbe(m, p, unit, def, pos, map, seconds, { supplier = null, place 
     out.liftoff = ticks > 0 ? lifted / ticks : 0;
     out.summonsMade = made.size;
     out.leaks = num(b.leakedCount);
+    out.heldFor = Math.max(0, (out.firstLeakAt ?? b.time) - t0);
     out.skill = w.skill();
     out.control = { ...w.control };
     out.controlSeconds = w.controlSeconds;
@@ -1835,10 +1883,14 @@ function bossSetup(gd, bossId) {
     const map = buildDeployMap(ref.stage, { field: 'bossL' });
     const wall = tiles.length > WALL_INDEX + 1 ? laneTileFrom(map, 'melee', tiles, WALL_INDEX) : null;
     if (weight > 0 && wall && wave.spawns.some((s) => s.tag === 'boss')) {
+      // the leader's plain DEF / RES: its data record under the template's own stat overrides (waves.json `overrides`,
+      // what the fight starts it with), before any buff of the fight
+      const st = { ...(bgd.enemy?.(boss.enemyKey)?.stats || {}), ...(wave.overrides?.[boss.enemyKey]?.stats || {}) };
       v = {
         bossId, enemyKey: boss.enemyKey, hidden, weight, modeId: mode.id, gd: bgd, round: tpl.round, template: tpl.template,
         stageId: ref.id, wave, map, tiles, wall, hp: bossPoolHp(bgd, bossId, BOSS_SEATS),
         countdown: num(bgd.bossLevelTime?.(tpl.round)) * num(bgd.combatTimeScale || 1),
+        plain: { def: num(st.def), res: num(st.res) },
       };
     }
   }
@@ -1897,9 +1949,15 @@ function bossProbe(m, s, unit, def, pos, place, seconds) {
     bossId: s.bossId, hidden: s.hidden, pool: s.hp, window: seconds, bossAt: null, tile: at.k, place: at.kind,
     boss: 0, inSkill: 0, outSkill: 0, parts: 0, escorts: 0, escortKills: 0, share: 0, cleared: false,
     statuses: {}, refused: {}, element: {}, bursts: 0, skill: null, taken: 0, saved: 0,
+    // its direct hits on the leader (physical, arts, true): the damage they did (damageApplied `amount`, after the
+    // leader's own injury effects: dodge, damage-taken multipliers, barriers, the hit limit) and the same hits
+    // recomputed on the leader's plain DEF / RES with the sim's formula (calculateBaseDamage at damageOutput): their
+    // ratio is how much the leader's mechanics take off what its armour alone leaves (bossBenchmarks)
+    plainHits: 0, plainDmg: 0, plainApplied: 0,
   };
   let op = null;
   const until = new Map();
+  const direct = new WeakSet();
   const inSkillNow = (dmg) => op.skill && op.skill.kind !== 'passive' && (op.skill.active || !!dmg?.isSkill);
   const note = (target, v, dmg) => {
     if (target?.isBoss) {
@@ -1911,9 +1969,19 @@ function bossProbe(m, s, unit, def, pos, place, seconds) {
   };
   try {
     const w = watch(b, () => op);
+    b.on('damageOutput', (c) => {
+      const src = c?.source;
+      const ty = c?.dmg?.type;
+      if (!op || !src || !ownedBy(c.credit || src, op) || !c.target?.isBoss || !PLAIN_TYPES.has(ty)) return;
+      out.plainHits++;
+      out.plainDmg += calculateBaseDamage(c.dmg, ty, s.plain, src.s || null, c.target);
+      direct.add(c.dmg);
+    }, { priority: -9000, owner: 'prts-unit-profile' });
     b.on('damageApplied', (c) => {
       const src = c?.credit || c?.source;
-      if (!op || !src || !ownedBy(src, op) || c.target?.side !== 'enemy' || !(num(c.hpRemoved) > 0)) return;
+      if (!op || !src || !ownedBy(src, op) || c.target?.side !== 'enemy') return;
+      if (c.target.isBoss && c.dmg && direct.has(c.dmg)) out.plainApplied += Math.max(0, num(c.amount));
+      if (!(num(c.hpRemoved) > 0)) return;
       note(c.target, num(c.hpRemoved), c.dmg);
     }, { priority: -9000, owner: 'prts-unit-profile' });
     b.on('hpChanged', (c) => {
@@ -1982,18 +2050,72 @@ function bossProbe(m, s, unit, def, pos, place, seconds) {
   return out;
 }
 
+/** A leader's armour ratio (bossBenchmarks) from one boss probe: damage done / the same hits on its plain armour. */
+const armourRatio = (r) => (r && r.plainHits > 0 && r.plainDmg > 0 ? r.plainApplied / r.plainDmg : null);
+
+const benchMemo = new WeakMap();
+
+/**
+ * Which leaders are damage benchmarks (header; the boss damage ranks read only these), cached per data source: the
+ * reference dealers — the data's plain physical and plain arts dealer (plainDealer: dataContext's dealer rule, one per
+ * damage type, since a leader's mechanic can stop one type only: an arts barrier) — each fought in the boss probe
+ * against each leader, behind the standard wall. Per leader and reference { ratio, hits }: ratio = the damage its direct
+ * hits did / the same hits recomputed on the leader's plain DEF / RES (bossProbe `plainApplied` / `plainDmg`) — 1 when
+ * only the leader's armour stands between the hits and its HP, far below 1 when its mechanics take damage off (a
+ * damage-taken reduction, dodging, a barrier, invulnerable phases). `ratio` = the lowest of the references that hit it;
+ * a leader is a benchmark when that is at least BOSS_TAKEN_MIN; one no reference hit (ratio null) is not one.
+ * { refs: { phys, arts }, bosses: { id: { ratio, benchmark, by: { phys: { ratio, hits }, arts } } } } or null.
+ */
+function bossBenchmarks(m) {
+  const gd = m?.gd;
+  if (!gd || typeof m?.newBattle !== 'function') return null;
+  const c = cacheOf(benchMemo, m.ds || gd);
+  if (c.has('bench')) return c.get('bench');
+  const refs = { phys: plainDealer(gd, ['phys'])?.id ?? null, arts: plainDealer(gd, ['arts'])?.id ?? null };
+  const bosses = {};
+  for (const id of Object.keys(gd.raw?.bosses || {}).sort()) { // loop-cap: the data's leaders (data/bosses.json)
+    const s = bossSetup(gd, id);
+    if (!s) continue;
+    const by = {};
+    for (const [ty, ref] of Object.entries(refs)) { // loop-cap: two reference dealers
+      const rec = ref ? gd.chess(ref) : null;
+      if (!rec) continue;
+      const r = bossProbe(m, s, { kind: 'chess', chessId: ref, items: [] }, rec, positionClass(rec), 'behind', BOSS_SECONDS);
+      by[ty] = { ratio: armourRatio(r), hits: r ? r.plainHits : 0 };
+    }
+    const seen = Object.values(by).map((x) => x.ratio).filter((x) => x != null);
+    const ratio = seen.length ? Math.min(...seen) : null;
+    bosses[id] = { ratio, benchmark: ratio != null && ratio >= BOSS_TAKEN_MIN, by };
+  }
+  const v = { refs, bosses };
+  c.set('bench', v);
+  return v;
+}
+
+/**
+ * The leaders the boss damage ranks read (bossBenchmarks): { refs, min, bosses: { id: { ratio, benchmark, by } } } —
+ * the table generator stores it in the last band's context (`bossBench`), so the flags are part of the table. Null
+ * without probe battles.
+ */
+export function prtsBossBenchmarks(m) {
+  const v = bossBenchmarks(m);
+  return v ? { refs: v.refs, min: BOSS_TAKEN_MIN, bosses: v.bosses } : null;
+}
+
 /**
  * The boss readings of an operator (header; the last band, phase 2): one boss probe per leader the hardest co-op mode
  * can draw (bossSetup: its bossWeights / hiddenBossWeights above 0), at the profile's position `place`. Per leader
  * { dps, dpsInSkill, dpsOutSkill, share, partDps, escortDps, escortKills, statuses (uptime share of the leader's time on
- * the field), refused, element (per second), bursts, casts, rank }; rank = dps × the fight's countdown / the pool: the
- * pools of one seat it alone would remove before the countdown ends (uncapped). Aggregates over the ordinary leaders
- * (`rank`, `min`) and over the hidden-core ones (`hiddenRank`, `hiddenMin`): the mean weighted by the mode's draw
- * weight (the leader a match meets on average) and the lowest. { modeId, window, bosses, rank, min, hiddenRank,
- * hiddenMin } or null.
+ * the field), refused, element (per second), bursts, casts, rank, armour (its own hits' armour ratio, bossBenchmarks),
+ * benchmark }; rank = dps × the fight's countdown / the pool: the pools of one seat it alone would remove before the
+ * countdown ends (uncapped). Aggregates over the ordinary leaders (`rank`, `min`) and over the hidden-core ones
+ * (`hiddenRank`, `hiddenMin`) that are damage benchmarks (`bench`: bossBenchmarks of `ctx`, a leader whose mechanics
+ * take damage off is kept as a row and left out of them): the mean weighted by the mode's draw weight (the leader a
+ * match meets on average) and the lowest. { modeId, window, bosses, rank, min, hiddenRank, hiddenMin, bench } or null.
  */
-function bossReadings(m, unit, def, pos, place) {
+function bossReadings(m, unit, def, pos, place, ctx) {
   const ids = Object.keys(m.gd?.raw?.bosses || {}).sort();
+  const bench = ctx?.bossBench || prtsBossBenchmarks(m);
   const bosses = {};
   let modeId = null;
   const agg = { false: { w: 0, sum: 0, min: Infinity }, true: { w: 0, sum: 0, min: Infinity } };
@@ -2007,6 +2129,7 @@ function bossReadings(m, unit, def, pos, place) {
     const up = num(r.skill?.uptime);
     const dps = r.boss / win;
     const rank = s.hp > 0 && s.countdown > 0 ? (dps * s.countdown) / s.hp : 0;
+    const benchmark = !!bench?.bosses?.[id]?.benchmark;
     bosses[id] = {
       hidden: s.hidden, weight: s.weight, pool: s.hp, countdown: s.countdown, tile: r.tile, place: r.place,
       dps, dpsInSkill: up > 0 ? r.inSkill / (win * up) : 0, dpsOutSkill: up < 1 ? r.outSkill / (win * (1 - up)) : 0,
@@ -2014,7 +2137,9 @@ function bossReadings(m, unit, def, pos, place) {
       statuses: Object.fromEntries(Object.entries(r.statuses).map(([k, v]) => [k, Math.min(1, v / win)])),
       refused: { ...r.refused }, element: Object.fromEntries(Object.entries(r.element).map(([k, v]) => [k, v / win])),
       bursts: r.bursts, casts: num(r.skill?.casts), skillState: r.skill?.state ?? 'none', taken: r.taken, saved: r.saved, rank,
+      armour: armourRatio(r), benchmark,
     };
+    if (!benchmark) continue;
     const a = agg[String(s.hidden)];
     a.w += s.weight;
     a.sum += s.weight * rank;
@@ -2026,6 +2151,7 @@ function bossReadings(m, unit, def, pos, place) {
   return {
     modeId, window: BOSS_SECONDS, bosses,
     rank: mean(agg.false), min: low(agg.false), hiddenRank: mean(agg.true), hiddenMin: low(agg.true),
+    bench: bench ? { refs: { ...bench.refs }, min: bench.min } : null,
   };
 }
 
@@ -2398,6 +2524,32 @@ function holdReference(m, bi, seconds, ctx, p, ref) {
   return v;
 }
 
+const summonRefMemo = new WeakMap();
+
+/**
+ * The reference of the summons' hold (holdsBySummons), cached per data source: the context's standard blocker (as
+ * holdReference) alone in the lane with no wall — the deal probe at the band's real HP (`realHp`, step 1) over `seconds`,
+ * on the lane in front of the wall's tile (`front`), its own summons left out, and able to fall (`standing: false`, as
+ * a summon falls) — the place the summons of the no-wall run take. { id, blocked (enemy-seconds it blocked), heldFor,
+ * leaks, fellAt } or null.
+ */
+function summonHoldRef(m, bi, seconds, ctx, p, ref) {
+  const c = cacheOf(summonRefMemo, m.ds || m.gd);
+  const wid = ctx.blocker || prtsStandardBlocker(m.gd);
+  const k = `${bi}|${seconds}|${wid}`;
+  if (c.has(k)) return c.get(k);
+  const wrec = wid ? m.gd.chess(wid) : null;
+  const d = wrec
+    ? dealProbe(m, p, { kind: 'chess', chessId: wid, items: [] }, wrec, positionClass(wrec), ref.map, seconds, {
+      place: 'front', realHp: true, wall: false, standing: false, summons: false,
+    })
+    : null;
+  const v = d ? { id: wid, blocked: d.blocked, heldFor: d.heldFor, leaks: d.leaks, fellAt: d.fellAt ?? null } : null;
+  if (c.size >= CACHE_MAX) c.clear();
+  c.set(k, v);
+  return v;
+}
+
 /**
  * A measured, two-layer profile of operator `chessId` (header), cached per data source, operator, elite form, 自选 pick
  * and round band. Fields:
@@ -2410,7 +2562,8 @@ function holdReference(m, bi, seconds, ctx, p, ref) {
  *   dps, dpsInSkill, dpsOutSkill, airDps, summonDps, hps, summonHps, holdShare, stopShare (rung 1), blockerGain (s),
  *   skill: { state ('fired' | 'passive' | 'none' | 'spShort' | 'readyUnused'), casts, firstCast, uptime, spEnd, spCost },
  *   targets, vs: { plain, highDef, highRes } (damage per second by type), stVs (the same of the single target),
- *   boss (bossReadings: the last band, phase 2), conditions, supplies, pressure.
+ *   boss (bossReadings: the last band, phase 2), summonHold / summonRef (the summons' hold: the no-wall lane run of a
+ *   unit that fielded a summon, and its reference; null otherwise), conditions, supplies, pressure.
  * `elite` takes the record's elite (`_b`) form; `diy` ({ charId, skillIndex?, uniEquipId? }) is the 自选 pick in slot
  * `chessId`: the operator in the slot is what is fought. `context` ({ healer, dealer, blocker, suppliers }:
  * prtsProfileContext of a measured table) sets the standard pair, the heal probe's blocker and the preferred condition
@@ -2482,11 +2635,17 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   // the uncapped twin at LANE_TOP_STEP × HP and the single-target reading against the lane's toughest enemy, in that
   // position
   const laneTop = deal ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true, hpStep: LANE_TOP_STEP }) : null;
+  // the hold of its summons (header): only for one that fielded a summon in that lane run — the same lane with no wall,
+  // its summons the only thing in it, against the standard blocker alone in the same lane (summonHoldRef)
+  const summonHold = lane && lane.summonsMade > 0
+    ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: lane.place, realHp: true, wall: false })
+    : null;
+  const summonRef = summonHold ? summonHoldRef(m, bi, seconds, ctx, p, ref) : null;
   const stKey = singleTarget(gd, p);
   const single = deal && stKey ? dealProbe(m, p, unit, rec, pos, ref.map, seconds, { place: deal.place, realHp: true, single: stKey }) : null;
   // the leaders (header): the last band only (bosses are fought with late boards), phase 2 (no context needed, so the
   // generator's first pass leaves them out)
-  const boss = deal && phase >= 2 && bi === PRTS_PROFILE_BANDS.length - 1 ? bossReadings(m, unit, rec, pos, deal.place) : null;
+  const boss = deal && phase >= 2 && bi === PRTS_PROFILE_BANDS.length - 1 ? bossReadings(m, unit, rec, pos, deal.place, ctx) : null;
   const hpCheck = deal && lane ? hpCheckOf(deal, lane, Math.max(1, seconds - deal.t0)) : null;
   const answers = answersProbe(m, p, unit, rec, pos, ref.map, seconds, bi);
   const base = baseline(m, bi, seconds, ctx.blocker);
@@ -2558,6 +2717,9 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
     // leaders (bossReadings; null outside the last band and in phase 1)
     ladder, solo: ladder, supported, holdRef, context: { ...ctx, suppliers: { ...(ctx.suppliers || {}) } }, phase,
     deal, best: deal, front, behind, laneFront, laneBehind, position, hpCheck, answers, support, base, supplied, lane, laneTop, single, boss,
+    // `summonHold`: the no-wall lane run of a summoner (null: no summon in the lane run, not run); `summonRef`: the
+    // standard blocker alone in that lane (summonHoldRef)
+    summonHold, summonRef,
     dps: area ? area.total / dealWin : 0,
     // the immortal-dummy reading, for comparison (inflated by the pile at the wall and by HP-scaled damage)
     dummyDps: deal ? deal.total / dealWin : 0,
@@ -2618,6 +2780,13 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
  *              blocker with the same pair (measured over measured): the standard defender reads 0.5, twice its stall 1.
  *              Blocked enemy-seconds hold both how long it stood and how many it held at once. Without a supported
  *              ladder (phase 1) the solo ladder's score;
+ *   holdsBySummons = the hold of its own summons (a summoner whose summons block): in the lane with no wall (the deal
+ *              probe at the band's real HP, the operator in its position, hittable but never falling, its summons the
+ *              only thing in the lane: `summonHold`) the enemy-seconds its summons blocked / 2 × the enemy-seconds the
+ *              context's standard blocker blocked alone in the same lane, on the lane tile in front of the wall's,
+ *              able to fall (summonHoldRef, measured over measured): 0.5 = its summons hold the lane as well as the
+ *              standard blocker does, 1 = twice that; 0 without a summon in the lane run (no extra battle);
+ *              `holds` does not include it;
  *   solo     = the same of the solo ladder (self-sufficiency: alone, nobody killing or healing for it);
  *   deals    = dps (the lane reading: real HP, enemies dying and arriving at the band's spawn times) / the lane's enemy HP
  *              flow (data HP × round scale per second of the window): 1 = alone it removes the lane's HP as fast as it
@@ -2630,7 +2799,8 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
  *              removed once in SINGLE_KILL_SECONDS is 1), clamped 0..1; `dealsSingleRank` the same uncapped; a profile
  *              without stVs reads stDps (its damage on that one enemy);
  *   dealsBoss / dealsHidden = the boss readings' rank (bossReadings: dps × the fight's countdown / one seat's pool,
- *              the draw-weighted mean over the ordinary / hidden-core leaders; 1 = alone it removes its seat's share of
+ *              the draw-weighted mean over the ordinary / hidden-core leaders that are damage benchmarks — a leader whose
+ *              mechanics take damage off, bossBenchmarks, stays a per-leader row only; 1 = alone it removes its seat's share of
  *              the pool before the visible countdown ends, the data's levelMaxPlayTime, after which the overtime drains
  *              team LP), clamped 0..1; `bossRank`, `bossMinRank`, `hiddenRank`, `hiddenMinRank` uncapped (0 outside the
  *              last band);
@@ -2647,7 +2817,7 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
 export function prtsUnitJobs(_m, profile) {
   if (!profile) {
     return {
-      holds: 0, solo: 0, heals: 0, deals: 0, dealsRank: 0, dealsTopRank: 0, dealsSingle: 0, dealsSingleRank: 0,
+      holds: 0, holdsBySummons: 0, solo: 0, heals: 0, deals: 0, dealsRank: 0, dealsTopRank: 0, dealsSingle: 0, dealsSingleRank: 0,
       dealsBoss: 0, bossRank: 0, bossMinRank: 0, dealsHidden: 0, hiddenRank: 0, hiddenMinRank: 0, reaches: 0, control: 0, support: 0,
     };
   }
@@ -2671,8 +2841,11 @@ export function prtsUnitJobs(_m, profile) {
   const dealsSingleRank = stHp > 0 ? (stRef * SINGLE_KILL_SECONDS) / stHp : 0;
   const bossRank = num(profile.boss?.rank);
   const hiddenRank = num(profile.boss?.hiddenRank);
+  const sh = profile.summonHold;
+  const shRef = num(profile.summonRef?.blocked);
   return {
     holds: clamp01(holds),
+    holdsBySummons: sh && shRef > 0 ? clamp01(sh.summonBlocked / (2 * shRef)) : 0,
     solo: clamp01(solo),
     heals: clamp01(demand > 0 ? profile.hps / demand : 0),
     deals: clamp01(dealsRank),
@@ -2744,6 +2917,8 @@ export function clearPrtsUnitProfiles(m) {
   cache.delete(src);
   baseMemo.delete(src);
   refMemo.delete(src);
+  benchMemo.delete(src);
+  summonRefMemo.delete(src);
 }
 
 /** Probe battles built so far in this process (cost reporting and tests). */

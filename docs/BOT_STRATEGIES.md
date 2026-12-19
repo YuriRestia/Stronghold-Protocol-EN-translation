@@ -171,7 +171,14 @@ per leader in the `bosses` column (damage per second on it, in and out of skill,
 on parts and escorts apart, statuses and their uptime on it, refused statuses, element build-up, casts), with ranks
 over the ordinary and the hidden-core leaders (`bossRank` / `bossMinRank`, `hiddenRank` / `hiddenMinRank`: damage per
 second × the fight's countdown / the pool, draw-weighted mean and minimum; jobs `dealsBoss`, `dealsHidden`, 1 = alone
-it removes its seat's share before the countdown ends). The needs read `deals` only for now; a hyper carry or custom
+it removes its seat's share before the countdown ends). Since version 10 the ranks read only the leaders that stand
+and take damage: the data's plain physical and arts dealers fight each leader once per run, and a leader whose
+mechanics leave under half of what its plain DEF / RES alone leaves (`BOSS_TAKEN_MIN`; the hidden-core OpFor: Gun on
+this data) stays a per-leader row, out of the ranks (the table's last-band `context.bossBench`, boss cells `a` / `b`).
+Version 10 also measures the hold of a summoner's summons: a unit that fields a summon in its lane run fights that lane
+again with no wall (`summonLane`, `summonNoWall`: blocked enemy-seconds, most up at once, made, knocked out, leaks, the
+seconds held with no leak), and `holdsBySummons` = its summons' blocked enemy-seconds / 2 × the standard blocker's alone
+in the same lane (`summonRefBlocked`; 0.5 = as good as it); `holds` leaves it out. The needs read `deals` only for now; a hyper carry or custom
 pick choice for the boss rounds could rank candidates by `hiddenRank` / `bossRank` (the mean for the leader a match
 draws, the minimum for the worst match-up) and sum `dealsBoss` over a board against 1 per seat. An item of this shop whose result she reads is a line of the same plan, buy it and
 equip it on that carrier, valued as buying the operator it gives at the item's price (`botPrtsItems.js`
