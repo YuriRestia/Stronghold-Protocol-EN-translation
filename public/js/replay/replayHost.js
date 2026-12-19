@@ -31,6 +31,8 @@ export function createReplayWorkerClient({ createWorker = () => new Worker(WORKE
   let cachedAppVersion = null;
   let jobSeq = 0;
   let activeJob = null;
+  /** @type {Set<(msg: any) => void>} */
+  const listeners = new Set();
 
   function resetWorker() {
     if (worker) {
@@ -54,6 +56,10 @@ export function createReplayWorkerClient({ createWorker = () => new Worker(WORKE
         const onMsg = (ev) => {
           const m = ev.data;
           if (!m || typeof m !== 'object') return;
+          // (live theater) every message also goes to the page's own listeners (theaterApp.js: live-* frames)
+          for (const fn of [...listeners]) {
+            try { fn(m); } catch (err) { console.warn('[replay] worker listener failed', err); }
+          }
           if (m.t === 'ready') {
             resolve();
           } else if (m.t === 'loaded') {
@@ -138,6 +144,16 @@ export function createReplayWorkerClient({ createWorker = () => new Worker(WORKE
         activeJob = { id, resolve, reject, onProgress };
         worker.postMessage({ t: 'run-match', id, opts });
       });
+    },
+    /** (live theater) Post a message to the booted Worker. */
+    async post(msg) {
+      await boot();
+      worker.postMessage(msg);
+    },
+    /** (live theater) Listen to every Worker message; returns the unsubscribe. */
+    onMessage(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
     },
     cancelMatch() {
       if (!activeJob || !worker) return;

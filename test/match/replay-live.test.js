@@ -1,0 +1,151 @@
+// The live theater (theater.html): the Worker side (server/match/replayMatchEnv.js runLiveMatch / createLeadGate) tapes a
+// step for every seat's action with the real m.public / m.private shapes of EVERY seat and PRTS' foresight,
+// deterministically for a seed; the page's tape (public/js/replay/liveTape.js) gives back exactly those views for any
+// seat at any step and enforces its caps.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createReplayWorkerEnv, runBrowserMatch, runLiveMatch, createLeadGate, liveActionKey } from '../../server/match/replayMatchEnv.js';
+import { createLiveTape } from '../../public/js/replay/liveTape.js';
+import { getData } from '../../server/data.js';
+
+const data = getData({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+const env = createReplayWorkerEnv(data);
+const OPTS = { mode: 'coop', players: 4, difficulty: 'FUNNY', seed: 11, botStrategy: 'legacy', botRehearsal: 0, maxRound: 2 };
+
+/** The steps as the Worker posts them (a structured clone, like postMessage). */
+async function collect(opts = OPTS) {
+  const steps = [];
+  const out = await runLiveMatch(env, opts, { step: (s) => steps.push(structuredClone(s)) });
+  return { out, steps };
+}
+
+test('runLiveMatch steps: every seat taped with real views, foresight in prep, battle starts per seat', async () => {
+  const { out, steps } = await collect();
+  assert.equal(out.stopped, true);
+  assert.deepEqual(out.errors, []);
+  assert.equal(out.steps, steps.length);
+  assert.deepEqual(steps.map((s) => s.seq), steps.map((_, i) => i + 1));
+  const first = steps[0];
+  assert.ok(first.pub && Array.isArray(first.pub.players) && first.pub.players.length === 4 && first.pub.t === undefined);
+  assert.deepEqual(first.seats.map((s) => s.seat), [0, 1, 2, 3]);
+  for (const s of first.seats) assert.ok(s.priv && Array.isArray(s.priv.board) && s.priv.shop, 'every seat private view');
+  // a step after an action of every seat, not only one watched seat
+  const actors = new Set(steps.filter((s) => s.kind === 'action').map((s) => s.act?.s));
+  for (const k of ['s0', 's1', 's2', 's3']) assert.ok(actors.has(k), `steps for ${k}`);
+  const prep = steps.filter((s) => s.phase === 'PREP');
+  assert.ok(prep.length > 0);
+  for (const s of prep) for (const st of s.seats) {
+    assert.deepEqual(st.foresight.map((r) => r.step), [1, 2, 3, 4]);
+    for (const row of st.foresight) for (const slot of row.slots) if (slot) assert.ok(typeof slot.id === 'string' && Number.isFinite(slot.price));
+  }
+  const battle = steps.find((s) => s.kind === 'battle');
+  assert.ok(battle, 'a battle step');
+  for (const seat of [0, 1, 2, 3]) {
+    const b = battle.battles[seat];
+    assert.equal(b.t, 'b.start');
+    assert.equal(b.authoritative, false);
+    assert.equal(b.elapsed, 0);
+    assert.ok(b.spec.players.some((p) => p.playerId === `ai_${seat}`), `seat ${seat} gets its own field`);
+  }
+});
+
+test('runLiveMatch is deterministic for a seed and reports a divergence from expected actions', async () => {
+  const a = await collect();
+  const b = await collect();
+  assert.deepEqual(a.steps.map((s) => JSON.stringify({ ...s, serverNow: 0 })), b.steps.map((s) => JSON.stringify({ ...s, serverNow: 0 })));
+  assert.equal(a.out.diverged, null);
+  const ref = await runLiveMatch(env, { ...OPTS, maxRound: 1, expect: ['x|y|z|'] }, {});
+  assert.equal(ref.diverged.at, 0);
+  assert.equal(ref.diverged.want, 'x|y|z|');
+  assert.equal(liveActionKey({ r: 1, s: 's0', a: 'shop', ids: ['a', null] }), '1|s0|shop|a,');
+});
+
+test('liveTape: one entry per step, jumping and seat switching return the views as emitted', async () => {
+  const views = [];
+  const steps = [];
+  // what each seat's screen showed at each step, built from the live match at that moment (no null shortcuts)
+  await runLiveMatch(env, OPTS, { step: (s) => steps.push(structuredClone(s)) });
+  const tape = createLiveTape();
+  const resolved = new Map();
+  let pub = null;
+  for (const s of steps) {
+    tape.push(s);
+    pub = s.pub ?? pub;
+    for (const st of s.seats) if (st.priv) resolved.set(st.seat, st.priv);
+    views.push({ pub, privs: [0, 1, 2, 3].map((k) => resolved.get(k)), seats: s.seats });
+  }
+  assert.equal(tape.size, steps.length);
+  assert.equal(tape.last() - tape.first() + 1, steps.length);
+  for (const i of [0, Math.floor(steps.length / 3), Math.floor(steps.length / 2), steps.length - 1]) {
+    for (const seat of [0, 1, 2, 3]) {
+      const v = tape.view(i, seat);
+      assert.equal(v.seat, seat);
+      assert.equal(v.playerId, `ai_${seat}`);
+      assert.deepEqual(v.priv, views[i].privs[seat], `step ${i} seat ${seat} private view`);
+      assert.deepEqual({ ...v.pub, serverNow: 0 }, { ...views[i].pub, serverNow: 0 });
+      assert.deepEqual(v.foresight, views[i].seats[seat].foresight);
+    }
+  }
+  // a seat switch at a past prep step: that seat's own private view at that same moment
+  const past = steps.findIndex((s) => s.phase === 'PREP' && s.kind === 'action' && s.act?.s === 's2');
+  const v0 = tape.view(past, 0);
+  const v2 = tape.view(past, 2);
+  assert.notDeepEqual(v0.priv, v2.priv);
+  assert.deepEqual(v2.priv, views[past].privs[2]);
+  // the step list of a seat holds its own actions; nearest lands on its step at or before the moment
+  const round = steps[past].round;
+  const list1 = tape.seatSteps(1, round);
+  assert.ok(list1.length > 0);
+  for (const i of list1) assert.ok(tape.at(i).kind === 'battle' || tape.at(i).act.s === 's1');
+  const n1 = tape.nearest(1, past);
+  assert.ok(list1.includes(n1));
+  // in a battle every seat replays its own field
+  const bi = steps.findIndex((s) => s.kind === 'battle');
+  for (const seat of [0, 1, 2, 3]) assert.ok(tape.view(bi, seat).battle.spec.players.some((p) => p.playerId === `ai_${seat}`));
+});
+
+test('liveTape caps: steps and bytes, the oldest round dropped first', () => {
+  const step = (seq, round, bytes = 10) => ({ seq, round, kind: 'action', phase: 'PREP', pub: { round }, seats: [{ seat: 0, playerId: 'ai_0', priv: { seq } }], bytes });
+  const tape = createLiveTape({ maxSteps: 5, maxBytes: 1e9 });
+  for (let i = 1; i <= 3; i++) tape.push(step(i, 1));
+  for (let i = 4; i <= 6; i++) tape.push(step(i, 2));
+  assert.equal(tape.size, 3, 'round 1 dropped whole');
+  assert.deepEqual(tape.dropped, [1]);
+  assert.equal(tape.at(tape.first()).seq, 4);
+  assert.equal(tape.view(5, 0).priv.seq, 6);
+  const small = createLiveTape({ maxSteps: 100, maxBytes: 25 });
+  for (let i = 1; i <= 4; i++) small.push(step(i, 3));
+  assert.ok(small.bytes <= 25);
+  assert.equal(small.size, 2);
+  assert.equal(small.at(small.last()).seq, 4);
+});
+
+test('a full live run re-runs a batch record exactly (the .json.gz load path) and exports the same format', async () => {
+  const opts = { ...OPTS, maxRound: undefined, seed: 5, captureSnapshots: false, trace: false };
+  const batch = await runBrowserMatch(env, opts);
+  let n = 0;
+  const live = await runLiveMatch(env, { ...opts, expect: batch.record.actions.map(liveActionKey) }, { step: () => { n++; } });
+  assert.equal(live.diverged, null);
+  assert.equal(live.steps, n);
+  assert.deepEqual(live.record.actions, batch.record.actions);
+  assert.deepEqual(Object.keys(live.record).sort(), Object.keys(batch.record).sort());
+  assert.equal(live.record.botRehearsal, 0);
+  assert.equal(live.record.seatStreams, false);
+});
+
+test('createLeadGate: the match waits while it is more than `lead` steps ahead of the playhead', async () => {
+  const gate = createLeadGate({ lead: 2 });
+  await gate.gate(2);
+  let passed = false;
+  const g = gate.gate(5).then(() => { passed = true; });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(passed, false);
+  gate.setPlayhead(3);
+  await g;
+  gate.setPlayhead(1); // browsing back never pulls the brake below the furthest step shown
+  await gate.gate(5);
+  const g2 = gate.gate(100);
+  gate.runToEnd();
+  await g2;
+  gate.cancel();
+});

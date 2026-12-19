@@ -203,6 +203,7 @@ function LauncherModal({ open, canClose, bots, busy, progress, error, onRun, onC
       <div class="rp-panel rp-modal">
         <div class="rp-modal__head">
           <h2>Interactive 3D Match Replay Theater</h2>
+          <a href="/theater.html" style="color:var(--text-lo);font-size:12px">Live theater on the real match screen</a>
           ${canClose ? html`<button type="button" class="rp-btn" onClick=${onClose}>Close</button>` : null}
         </div>
 
@@ -410,6 +411,16 @@ function ReplayApp() {
           onState: (st) => { if (alive) setCombatState(st); },
         });
         setReady(true);
+
+        // (live theater, theater.html) a record it cannot re-run comes here: ?handoff=1, the file by postMessage
+        const opener = globalThis.opener;
+        if (new URLSearchParams(globalThis.location.search).get('handoff') === '1' && opener) {
+          globalThis.addEventListener('message', (ev) => {
+            if (ev.source !== opener || ev.origin !== globalThis.location.origin || ev.data?.t !== 'theater-file') return;
+            if (ev.data.file instanceof Blob) handleOpenFile(ev.data.file);
+          });
+          opener.postMessage({ t: 'theater-ready' }, globalThis.location.origin);
+        }
 
         const bootInfo = await worker.init();
         if (alive) setBots(bootInfo.bots || ['legacy']);
