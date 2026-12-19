@@ -20,9 +20,9 @@ import {
   positionPlanSteps,
   rangeRec,
   rangeTiles,
-  rehearse,
   REHEARSAL_VARIANTS,
   routeExposureTiles,
+  runSteps,
 } from './bot.js';
 import {
   basePositionClass,
@@ -30,6 +30,7 @@ import {
   fieldTile,
   freeSlot,
   legalTiles,
+  ownerRangeKeys,
   parseKey,
   placeClass,
   positionClass,
@@ -374,6 +375,373 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------------
+// PRTS's own rehearsal judge and refined layout candidates (crew-docs/PRTS-playbook.md rows 6c, 6c2, 6g, 6k, 6l, 6m, 6n)
+
+/**
+ * The rehearsal limits of every PRTS rehearsal: no adaptive stop, no tick budget, and the 'losses' ranking
+ * (server/sim/rehearsal.js REHEARSAL_ORDERS): on equal leaks, leader damage and layers gained, more kills, then fewer own
+ * operators lost, then the quicker clear. The candidates and their number are the caller's; only the ranking changes.
+ */
+export const PRTS_REHEARSAL_LIMITS = Object.freeze({ stage: 0, tickBudget: 0, order: 'losses' });
+
+/** createRehearsalSteps with PRTS's ranking (PRTS_REHEARSAL_LIMITS); the other options are the caller's. */
+function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
+  return yield* createRehearsalSteps(m, ps, chosen, plans, { ...opts, limits: PRTS_REHEARSAL_LIMITS });
+}
+
+/** Synchronous rehearsal (bot.js rehearse) with PRTS's ranking: the winning plan, or the first when nothing is compared. */
+export function prtsRehearse(m, ps, chosen, plans) {
+  const job = runSteps(prtsRehearsalSteps(m, ps, chosen, plans));
+  if (!job) return plans[0];
+  job.run();
+  return job.best;
+}
+
+/**
+ * A unit faces away from the lane when its range there scores below this share of its best facing's (laneScore).
+ * A tuning choice of this bot, not a game value: the measured boards of rows 6c / 6c2 (work/lead-prts/theater/exp/face.log).
+ */
+const FACING_SUSPECT = 0.25;
+/**
+ * Row 6k: the damage dealer's place in the front row, counted from the first contact (0): behind two blockers, as Yuri
+ * placed round 4 (Wild Mane, Liskarm, then Lappland). A tuning choice of this bot, not a game value.
+ */
+const FRONT_DEALER_SLOT = 2;
+/** Extra weight of an ally on an enemy road tile (the front line) inside a healing summon's area (row 6n). */
+const HEAL_FRONT_WEIGHT = 2;
+
+/** Mire tiles (`tile_mire`, stages.json `special.mire`: slows allies on them too) of this player's deploy map. */
+export function mireTilesOf(m, ps) {
+  const tiles = new Set();
+  const st = m?.stage;
+  const rows = Array.isArray(st?.rows) ? st.rows : null;
+  const legend = st?.tiles && typeof st.tiles === 'object' ? st.tiles : null;
+  if (!rows || !legend || !ps?.deployMap) return tiles;
+  const field = typeof m.deployFieldOf === 'function' ? m.deployFieldOf(ps) : 'normal';
+  for (const [r, c] of legalTiles(ps.deployMap(), 'all')) {
+    const [sr, sc] = fieldTile(field, r, c);
+    const g = rows[sr]?.[sc];
+    const t = g != null && Object.hasOwn(legend, g) ? legend[g] : null;
+    if (t && (t.special === 'mire' || t.tileKey === 'tile_mire')) tiles.add(tileKey(r, c));
+  }
+  return tiles;
+}
+
+function copyPlan(plan) {
+  const out = new LayoutPlan(plan);
+  for (const [uid, dir] of plan.dirs || []) out.dirs.set(uid, dir);
+  if (plan.lineup) out.lineup = plan.lineup;
+  if (plan.swaps) out.swaps = plan.swaps;
+  return out;
+}
+
+/**
+ * How well a range reaches the enemies' lanes: each covered route tile counts its enemies, more toward the spawn (an
+ * enemy met there is met sooner), times the airflow factor of that facing. With `contact` (route index → the first
+ * tile a planned blocker holds, contactOf) a ground route's tiles past that blocker do not count: the enemies are held
+ * there and never walk on (row 6c: facing back at the own team wastes the hits).
+ */
+function laneScore(model, rec, key, dir, contact = null, { ownTile = true } = {}) {
+  const [r, c] = parseKey(key);
+  const air = hitsFlyRec(rec);
+  let s = 0;
+  for (const k of rangeTiles(rec, r, c, dir)) {
+    if (!ownTile && k === key) continue;
+    for (const [ri, i] of model.index.get(k) || []) {
+      const rt = model.routes[ri];
+      if (rt.fly && !air) continue;
+      if (!rt.fly && contact && contact.has(ri) && i > contact.get(ri)) continue;
+      const prog = rt.tiles.length > 1 ? i / (rt.tiles.length - 1) : 1;
+      s += rt.n * (2 - prog);
+    }
+  }
+  return s * airflowAtkMul(model, key, dir);
+}
+
+/** Per ground route of the model: the index of the first route tile a planned blocker (operator) stands on. */
+function contactOf(ctx, plan) {
+  const out = new Map();
+  for (const [uid, key] of plan) {
+    const r = ctx.rec(uid);
+    if (!r || ctx.isToken(uid) || !isBlockerRec(r)) continue;
+    for (const [ri, i] of ctx.model.index.get(key) || []) {
+      if (ctx.model.routes[ri].fly) continue;
+      if (!out.has(ri) || i < out.get(ri)) out.set(ri, i);
+    }
+  }
+  return out;
+}
+
+/** Shared reads of one refinement pass: records, legal tiles, the field model and the tiles to keep off. */
+function refineContext(m, ps, chosen) {
+  const gd = gdOf(m, ps);
+  const model = fieldModel(m, ps, false);
+  const map = ps.deployMap();
+  const byUid = new Map(chosen.map((p) => [p.uid, p]));
+  const recs = new Map();
+  const legal = new Map();
+  const rec = (uid) => {
+    if (recs.has(uid)) return recs.get(uid);
+    const p = byUid.get(uid);
+    const r = !p ? null : p.kind === 'token' ? gd.token(p.id) : rangeRec(ps, gd.chess(p.id));
+    recs.set(uid, r || null);
+    return r || null;
+  };
+  const legalOf = (uid) => {
+    if (legal.has(uid)) return legal.get(uid);
+    const p = byUid.get(uid);
+    const r = rec(uid);
+    const cls = !p || !r ? null : p.kind === 'token' ? positionClass(r) : placeClass(ps, gd.chess(p.id) || r);
+    const set = new Set(cls ? legalTiles(map, cls).map(([lr, lc]) => tileKey(lr, lc)) : []);
+    legal.set(uid, set);
+    return set;
+  };
+  return {
+    m, ps, gd, model, byUid, rec, avoid: infectionTilesOf(m, ps), mire: mireTilesOf(m, ps),
+    dps: (uid) => effDps(model, rec(uid)),
+    isToken: (uid) => byUid.get(uid)?.kind === 'token',
+    isHeal: (uid) => { const r = rec(uid); return !!r && (r.attackKind === 'heal' || isHealerRec(r)); },
+    /** a legal tile for `uid` in `plan`: its class, no infection tile, a "召唤者攻击范围内" summon inside its owner's range */
+    canSit(uid, key, plan) {
+      if (!legalOf(uid).has(key) || this.avoid.has(key)) return false;
+      const r = rec(uid);
+      if (!r?.ownerRange) return true;
+      const owner = byUid.get(byUid.get(uid)?.ownerUid);
+      const ownerKey = owner ? plan.get(owner.uid) : null;
+      if (!ownerKey) return false;
+      const [orow, ocol] = parseKey(ownerKey);
+      const grid = rangeRec(ps, gd.chess(owner.id))?.rangeGrid;
+      return ownerRangeKeys(grid, orow, ocol, plan.dirOf(owner.uid)).has(key);
+    },
+  };
+}
+
+/**
+ * The facing of `uid` at `key` that reaches the lanes best (PLAN_DIRS order breaks ties). Its own tile is in every
+ * facing's range, so it does not count here.
+ */
+function bestLaneDir(ctx, uid, key, contact) {
+  const r = ctx.rec(uid);
+  let best = PLAN_DIRS[0];
+  let bestS = -Infinity;
+  for (const dir of PLAN_DIRS) {
+    const s = laneScore(ctx.model, r, key, dir, contact, { ownTile: false });
+    if (s > bestS + 1e-9) {
+      best = dir;
+      bestS = s;
+    }
+  }
+  return { dir: best, score: bestS };
+}
+
+/**
+ * Row 6c / 6c2: a damage dealer (a line attacker, a ranged unit) facing away from the lanes it could cover turns to
+ * its best facing there. Healers keep theirs.
+ */
+function refineFacings(ctx, plan, { only = 0 } = {}) {
+  const contact = contactOf(ctx, plan);
+  const suspects = [];
+  for (const [uid, key] of plan) {
+    if (ctx.isHeal(uid) || !(ctx.dps(uid) > 0)) continue;
+    const cur = plan.dirOf(uid);
+    const curS = laneScore(ctx.model, ctx.rec(uid), key, cur, contact, { ownTile: false });
+    const best = bestLaneDir(ctx, uid, key, contact);
+    if (best.dir !== cur && curS < FACING_SUSPECT * best.score) {
+      suspects.push({ uid, dir: best.dir, road: ctx.model.ground.has(key) ? 1 : 0, lost: (best.score - curS) * ctx.dps(uid) });
+    }
+  }
+  // `only` > 0: the most suspect units alone — a unit on the road (it meets the enemies first) before the rest, then
+  // the most reach × DPS lost
+  suspects.sort((a, b) => b.road - a.road || b.lost - a.lost || a.uid - b.uid);
+  for (const s of only > 0 ? suspects.slice(0, only) : suspects) plan.dirs.set(s.uid, s.dir);
+  return suspects.length > 0;
+}
+
+/**
+ * Row 6k: when the first blocker the enemies meet is the line's strongest damage dealer and a sturdier blocker (more
+ * DEF) stands further back, the sturdier one takes the first contact and the dealer the tile right behind it, each
+ * facing the lane; the unit on that tile moves to the sturdier one's old tile.
+ */
+function refineFrontRow(ctx, plan) {
+  const line = [];
+  for (const [uid, key] of plan) {
+    const r = ctx.rec(uid);
+    const g = ctx.model.ground.get(key);
+    if (!r || !g || ctx.isToken(uid) || !isBlockerRec(r) || ctx.isHeal(uid)) continue;
+    line.push({ uid, key, prog: g.prog, dps: ctx.dps(uid), def: r.stats?.def || 0, hp: r.stats?.maxHp || 0 });
+  }
+  if (line.length < 2) return false;
+  line.sort((a, b) => a.prog - b.prog || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const front = line[0];
+  if (!line.every((o) => o === front || o.dps < front.dps)) return false;
+  if (!line.some((o) => o.def > front.def)) return false;
+  // the others move up one tile each, in their order; the dealer takes the tile with (up to) two of them ahead
+  const order = line.slice(1);
+  order.splice(Math.min(FRONT_DEALER_SLOT, order.length), 0, front);
+  const moves = order.map((o, i) => [o, line[i].key]).filter(([o, key]) => o.key !== key);
+  const next = copyPlan(plan);
+  for (const [o, key] of moves) next.set(o.uid, key);
+  if (!moves.every(([o, key]) => ctx.canSit(o.uid, key, next))) return false;
+  const contact = contactOf(ctx, next);
+  for (const [o, key] of moves) {
+    plan.set(o.uid, key);
+    plan.dirs.set(o.uid, bestLaneDir(ctx, o.uid, key, contact).dir);
+  }
+  return true;
+}
+
+/** Allies of `plan` (not `uid` itself) inside `uid`'s range at `key` facing `dir`, the front line weighted. */
+function healAreaScore(ctx, plan, uid, key, dir) {
+  const [r, c] = parseKey(key);
+  const area = new Set(rangeTiles(ctx.rec(uid), r, c, dir));
+  let s = 0;
+  for (const [other, k] of plan) {
+    if (other === uid || !area.has(k)) continue;
+    s += 1 + (ctx.model.ground.has(k) ? HEAL_FRONT_WEIGHT : 0);
+  }
+  return s;
+}
+
+/**
+ * Row 6g: a unit off the enemy road standing on a mire tile moves to a free plain neighbour tile where the same facing
+ * does at least the same job (lane reach; a healer: the allies it covers). A blocker keeps its road tile.
+ */
+function refineMire(ctx, plan) {
+  if (!ctx.mire.size) return false;
+  let changed = false;
+  for (const [uid, key] of [...plan]) {
+    if (!ctx.mire.has(key)) continue;
+    const r = ctx.rec(uid);
+    if (!r || (isBlockerRec(r) && ctx.model.ground.has(key))) continue;
+    const dir = plan.dirOf(uid);
+    const contact = contactOf(ctx, plan);
+    const job = (k) => (ctx.isHeal(uid) ? healAreaScore(ctx, plan, uid, k, dir) : laneScore(ctx.model, r, k, dir, contact));
+    const taken = new Set(plan.values());
+    const need = job(key);
+    const [row, col] = parseKey(key);
+    let best = null;
+    let bestV = -Infinity;
+    for (const [dr, dc] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      const k = tileKey(row + dr, col + dc);
+      if (taken.has(k) || ctx.mire.has(k) || !ctx.canSit(uid, k, plan)) continue;
+      const v = job(k);
+      if (v + 1e-9 >= need && v > bestV + 1e-9) {
+        best = k;
+        bestV = v;
+      }
+    }
+    if (best) {
+      plan.set(uid, best);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Rows 6m / 6n, the owner's rule: a summon stands where it is effective, and the rehearsal decides where that is. This
+ * static guess only picks which few tiles are worth a rehearsal slot: the lanes its range reaches (plus the road it
+ * blocks) for a summon that attacks or blocks, the planned allies inside its range (front line weighted) for one that
+ * heals or does neither — a support or aura summon. Summons are moved after the operators, so the allies are final.
+ */
+function summonGuess(ctx, plan, uid, key, dir) {
+  const r = ctx.rec(uid);
+  const blocks = (r.stats?.blockCnt || 0) > 0;
+  const fights = !ctx.isHeal(uid) && (ctx.dps(uid) > 0 || blocks);
+  if (!fights) return healAreaScore(ctx, plan, uid, key, dir);
+  return laneScore(ctx.model, r, key, dir, contactOf(ctx, plan)) + (blocks ? ctx.model.ground.get(key)?.flow || 0 : 0);
+}
+
+/** Free legal (tile, facing) options of a summon better than where it stands, best guess first (one per tile). */
+function summonOptions(ctx, plan, uid) {
+  const key = plan.get(uid);
+  const here = summonGuess(ctx, plan, uid, key, plan.dirOf(uid));
+  const taken = new Set(plan.values());
+  const out = [];
+  for (let row = FIELD.r1; row >= FIELD.r0; row--) {
+    for (let col = FIELD.c0; col <= FIELD.c1; col++) {
+      const k = tileKey(row, col);
+      if (taken.has(k) || !ctx.canSit(uid, k, plan)) continue;
+      let best = null;
+      for (const dir of PLAN_DIRS) {
+        const v = summonGuess(ctx, plan, uid, k, dir);
+        if (v > here + 1e-9 && (!best || v > best.v + 1e-9)) best = { key: k, dir, v };
+      }
+      if (best) out.push(best);
+    }
+  }
+  return out.sort((a, b) => b.v - a.v);
+}
+
+/** Every summon of the plan to its `rank`-th option (summonOptions); false when no summon has one. */
+function refineSummons(ctx, plan, rank = 0) {
+  let changed = false;
+  for (const uid of [...plan.keys()]) {
+    if (!ctx.isToken(uid) || !ctx.rec(uid)) continue;
+    const opt = summonOptions(ctx, plan, uid)[rank];
+    if (!opt) continue;
+    plan.set(uid, opt.key);
+    plan.dirs.set(uid, opt.dir);
+    changed = true;
+  }
+  return changed;
+}
+
+const REFINE_STEPS = Object.freeze({
+  front: refineFrontRow,
+  facing: refineFacings,
+  facing1: (ctx, plan) => refineFacings(ctx, plan, { only: 1 }),
+  mire: refineMire,
+  summon: (ctx, plan) => refineSummons(ctx, plan, 0),
+  summon2: (ctx, plan) => refineSummons(ctx, plan, 1),
+});
+
+/**
+ * Refined copies of `plan` worth a rehearsal slot, by expected effect (the measured rounds: a summon's tile and a
+ * dealer's facing each turned a leaking round into a clean one): every refinement together, the summons on their best
+ * guessed tile alone, the facings alone, the summons on their second guess, the front row with its facings. Copies
+ * equal to `plan` or to each other are left out. No randomness, no simulation: the rehearsal judges them.
+ */
+export function prtsRefinedPlans(m, ps, chosen, plan) {
+  if (!plan || !plan.size || !m.wave) return [];
+  const ctx = refineContext(m, ps, chosen);
+  const seen = new Set([planSignature(plan)]);
+  const out = [];
+  const orders = [['facing1', 'mire', 'summon'], ['summon'], ['front', 'facing1'], ['facing'], ['summon2'], ['facing1']];
+  for (const names of orders) {
+    const next = copyPlan(plan);
+    let any = false;
+    for (const name of names) any = REFINE_STEPS[name](ctx, next) || any;
+    if (!any) continue;
+    const sig = planSignature(next);
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(next);
+  }
+  return out;
+}
+
+/**
+ * The candidate list with refined copies of its first plan right behind it: about half of the rehearsal budget's other
+ * slots (at least one), the list never longer than it was, so a prep simulates as many battles as before.
+ */
+function withRefinedPlans(m, ps, chosen, plans, budget) {
+  const slots = Math.ceil((budget - 1) / 2);
+  if (plans.length < 2 || slots < 1) return plans;
+  const extra = prtsRefinedPlans(m, ps, chosen, plans[0]).slice(0, slots);
+  if (!extra.length) return plans;
+  const seen = new Set();
+  const out = [];
+  for (const pl of [plans[0], ...extra, ...plans.slice(1)]) {
+    const sig = planSignature(pl);
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(pl);
+  }
+  return out.slice(0, plans.length);
+}
+
 function lisaGainScore(m, ps, piece) {
   const gd = gdOf(m, ps);
   const rec = gd.chess(piece?.id);
@@ -698,10 +1066,11 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     if (!addedBase && basePlan) addPlan(basePlan);
   }
 
-  const candidatePlans = plans.slice(0, budget);
+  const ranked = final && m.wave && m.botRehearsal > 0 ? withRefinedPlans(m, ps, chosen, plans, budget) : plans;
+  const candidatePlans = ranked.slice(0, budget);
   if (final && (m.wave || bossWave) && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
-      const job = yield* createRehearsalSteps(m, ps, chosen, candidatePlans, {
+      const job = yield* prtsRehearsalSteps(m, ps, chosen, candidatePlans, {
         delegate,
         pooled,
         candidateLimit: budget,
@@ -710,7 +1079,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
     }
-    const chosenPlan = rehearse(m, ps, chosen, candidatePlans);
+    const chosenPlan = prtsRehearse(m, ps, chosen, candidatePlans);
     yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, chosenPlan);
     return null;
   }
@@ -1344,7 +1713,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   if (final && candidatePlans.length > 1 && m.botRehearsal > 0 && !m.wave
     && (m.round === gd.hiddenRound || m.round === gd.bossRound)) {
     if (defer) {
-      const job = yield* createRehearsalSteps(m, ps, rehChosen, candidatePlans, {
+      const job = yield* prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, {
         delegate,
         pooled,
         candidateLimit: candidatePlans.length,
@@ -1353,7 +1722,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
     }
-    const best = rehearse(m, ps, rehChosen, candidatePlans);
+    const best = prtsRehearse(m, ps, rehChosen, candidatePlans);
     yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, best);
     return null;
   }
@@ -1958,10 +2327,16 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   }
 
   const maxPlans = Math.min(12, Math.max(m.botRehearsal || 0, 8) + 4);
-  const candidatePlans = plans.slice(0, maxPlans);
+  // the refined copies of the first plan go inside the first botRehearsal slots, which a synchronous rehearsal
+  // simulates too; the list keeps its length
+  const refineBudget = Math.max(1, Math.min(8, m.botRehearsal || 0));
+  const ranked = final && m.wave && m.botRehearsal > 0
+    ? withRefinedPlans(m, ps, rehChosen, plans.slice(0, maxPlans), refineBudget)
+    : plans;
+  const candidatePlans = ranked.slice(0, maxPlans);
   if (final && m.wave && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
-      const job = yield* createRehearsalSteps(m, ps, rehChosen, candidatePlans, {
+      const job = yield* prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, {
         delegate,
         pooled,
         candidateLimit: candidatePlans.length,
@@ -1970,7 +2345,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
     }
-    const best = rehearse(m, ps, rehChosen, candidatePlans);
+    const best = prtsRehearse(m, ps, rehChosen, candidatePlans);
     yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, best);
     return null;
   }

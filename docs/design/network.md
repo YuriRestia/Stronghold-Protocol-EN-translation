@@ -403,8 +403,10 @@ removed. It also clears tasks when leaving the match or losing its connection.
 - S→C `b.pool { hp, max, teamLp, acked: { [fieldId]: cumulative damage counted }, risk? }` (boss rounds, ≤ 4 Hz; exact numbers, never rounded) — clients reconcile their `LocalBossPool`: an authoritative field shows server hp − (local cumulative damage − acked), while a non-authoritative display replica (`replica: true`, including a former authority after `b.end takeover`) tracks `serverHp` directly so local divergence never kills the leader visually while the server pool still holds HP. Pools never hold less than 1 HP (`BOSS_POOL_MIN_HP`: `SharedBossPool` and `LocalBossPool`; a browser pool reads any finite rest below 1 as 0 — §20.5); the 'cleared'-result dust rule (a boss field whose client result is `'cleared'` while < 1 HP is left on the server empties the pool) only catches noise at that boundary.
 - S→C `b.rehearsal { taskId, playerId, cap, specs, limits? }` — ask the host to test AI teammate `playerId`'s layouts when
   host rehearsal is enabled. `specs` contains one BattleSpec per candidate; `cap` is the per-candidate simulation tick limit.
-  Optional `limits: { stage, tickBudget }` selects adaptive stopping and a strict total tick budget shared by server
-  and Worker. Omission preserves legacy behavior. See [BOT_STRATEGIES](../BOT_STRATEGIES.md).
+  Optional `limits: { stage, tickBudget, order? }` selects adaptive stopping and a strict total tick budget shared by server
+  and Worker; (fork) `order: 'losses'` (the PRTS bot) ranks candidates of equal leaks, leader damage and layer gains by
+  kills, then fewer own operators lost, then the quicker clear (`server/sim/rehearsal.js` REHEARSAL_ORDERS). Omission
+  preserves legacy behavior. See [BOT_STRATEGIES](../BOT_STRATEGIES.md).
   `taskId` is `<prefix>.<round>.<seat>.<seq>` and identifies this prep task.
 - C→S `b.rehearsalResult { taskId, choice?, error? }` — return the chosen candidate's index, or `error: true` if the
   task failed. Only a valid index for the current host's live task is accepted. No answer within the configured

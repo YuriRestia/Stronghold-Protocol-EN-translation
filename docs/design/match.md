@@ -185,7 +185,11 @@ free hand slot included, has one PRTS owner and none falls through to `bot.js`; 
 It plays every seat of the room it is asked to play, a human seat under AI 托管 included, building its plan and
 protection from that seat on the first prep and never destroying a human's item for room. From `bot.js` it still uses
 neutral helpers (field model, DPS maths, layout container and rehearsal) and a few layout candidate generators that
-later packages copy into its own code. See
+later packages copy into its own code. Its rehearsals use their own ranking (`limits.order` 'losses': on equal leaks,
+leader damage and layer gains, more kills, then fewer own operators lost, then the quicker clear) and, on wave rounds,
+put refined copies of the first candidate in about half of the other rehearsal slots without adding candidates
+(`botPrtsPlacement.js prtsRefinedPlans`: one suspect facing turned to its lane, summons on the tiles a static guess
+rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). See
 [the strategy guide](../BOT_STRATEGIES.md#the-prts-strategy-a-sealed-profile-fork).
 
 The optional `botbench --layers` audit wraps only benchmark match instances and records actual banked layers,

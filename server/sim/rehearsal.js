@@ -2,7 +2,8 @@
 // (DESIGN §14 rehearsal delegation). The candidates of one rehearsal are simulated once each and the winner is the one
 // with the fewest counted leaks, then the most leader damage, then the most kills, then the earliest candidate — on a
 // boss field (Final Assault, Hidden Core) leader damage less a leak's cost first (§37.61, FA_LEAK_SECONDS)
-// (server/match/bot.js). Both sides
+// (server/match/bot.js); a caller's `limits.order` 'losses' (the PRTS bot) adds kills, own losses and clear time to the
+// tie-breaks (REHEARSAL_ORDERS). Both sides
 // step the same BattleSpecs in the same order and use THIS module, so a rehearsal delegated to a browser picks exactly
 // the candidate the server would pick — including the early stop (a candidate whose counted leaks already exceed the
 // best finished one's can no longer win) and the tick cap (the field's time limit + 5 s of slack).
@@ -51,19 +52,43 @@ export function quickClear(battle, result) {
 }
 
 /**
+ * Optional rankings a caller may ask for (`limits.order`); `null` is the default ranking every strategy had before.
+ * 'losses': after counted leaks, leader damage and the layers gained, more kills, then fewer own operators lost
+ * (`perPlayer.deaths`), then the quicker clear, then the default number (the PRTS bot, crew-docs/PRTS-playbook.md
+ * rows 6c2 and 6l).
+ */
+export const REHEARSAL_ORDERS = Object.freeze([null, 'losses']);
+
+/**
  * The best candidate of a rehearsal so far: `index` into the candidate order, `leaks` / `boss` / `score`.
  * Counted leaks rank first; leader damage breaks a leak tie; `score` (the old −1000/kills/position number) breaks the rest.
- * A boss field ranks leader damage less a leak's cost first (§37.61, FA_LEAK_SECONDS).
+ * A boss field ranks leader damage less a leak's cost first (§37.61, FA_LEAK_SECONDS). `order` 'losses' adds kills,
+ * own losses and clear time before `score` (REHEARSAL_ORDERS).
  */
 export class RehearsalScore {
-  /** @param {string} playerId whose leaks and kills the candidates are compared by */
-  constructor(playerId) {
+  /**
+   * @param {string} playerId whose leaks and kills the candidates are compared by
+   * @param {{ order?: null | 'losses' }} [opts]
+   */
+  constructor(playerId, { order = null } = {}) {
     this.playerId = playerId;
+    this.order = order;
     this.index = 0;
     this.leaks = Infinity;
     this.boss = -Infinity;
     this.gain = -Infinity;
+    this.kills = -Infinity;
+    this.deaths = Infinity;
+    this.time = Infinity;
     this.score = -Infinity;
+  }
+
+  /** 'losses' order: more kills, then fewer own losses, then the quicker clear; null when equal on all three. */
+  _lossesBetter(kills, deaths, time) {
+    if (kills !== this.kills) return kills > this.kills;
+    if (deaths !== this.deaths) return deaths < this.deaths;
+    if (time !== this.time) return time < this.time;
+    return null;
   }
 
   /**
@@ -97,29 +122,36 @@ export class RehearsalScore {
     const score = -leaks * 1000 + (pp.killed || 0) + quickClear(battle, r) - candidateIndex * 0.01;
     // §37.37: the layers the battle gained (its 特质 and bonds, `layerGains`) break a leak and leader-damage tie
     const gain = Object.values(pp.layerGains || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+    // the 'losses' order's keys: kills, own operators knocked out (BattleResult perPlayer.deaths), clear time
+    const kills = pp.killed || 0;
+    const deaths = Math.max(0, Number(pp.deaths) || 0);
+    const time = r.reason === 'cleared' && Number.isFinite(r.time) ? r.time : Infinity;
+    const take = () => {
+      this.score = score;
+      this.leaks = leaks;
+      this.boss = boss;
+      this.gain = gain;
+      this.kills = kills;
+      this.deaths = deaths;
+      this.time = time;
+      this.index = candidateIndex;
+      return true;
+    };
     if (bossField(battle) && this.leaks < Infinity && (boss > 0 || this.boss > 0)) {
       const value = boss * Math.max(0, 1 - leaks / FA_LEAK_SECONDS), best = this.boss * Math.max(0, 1 - this.leaks / FA_LEAK_SECONDS);
       if (Math.abs(value - best) > 1e-6) {
         if (value < best) return false;
-        this.score = score;
-        this.leaks = leaks;
-        this.boss = boss;
-        this.gain = gain;
-        this.index = candidateIndex;
-        return true;
+        return take();
       }
     }
-    const better = leaks < this.leaks
-      || (leaks === this.leaks && boss > this.boss)
-      || (leaks === this.leaks && boss === this.boss && gain > this.gain)
-      || (leaks === this.leaks && boss === this.boss && gain === this.gain && score > this.score);
-    if (!better) return false;
-    this.score = score;
-    this.leaks = leaks;
-    this.boss = boss;
-    this.gain = gain;
-    this.index = candidateIndex;
-    return true;
+    if (leaks !== this.leaks) return leaks < this.leaks ? take() : false;
+    if (boss !== this.boss) return boss > this.boss ? take() : false;
+    if (gain !== this.gain) return gain > this.gain ? take() : false;
+    if (this.order === 'losses') {
+      const better = this._lossesBetter(kills, deaths, time);
+      if (better !== null) return better ? take() : false;
+    }
+    return score > this.score ? take() : false;
   }
 }
 
@@ -142,20 +174,22 @@ export class RehearsalRun {
    *   never scored, never picked
    * @param {string} playerId whose leaks and kills the candidates are compared by
    * @param {number} cap ticks per candidate ({@link rehearsalCap})
-   * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number }} [opts] a factory that throws is reported and skipped
+   * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number, order?: null | 'losses' }} [opts]
+   *   a factory that throws is reported and skipped; `order` picks a ranking of REHEARSAL_ORDERS (absent: the default)
    */
-  constructor(candidates, playerId, cap, { onError = null, stage = 0, tickBudget = 0 } = {}) {
+  constructor(candidates, playerId, cap, { onError = null, stage = 0, tickBudget = 0, order = null } = {}) {
     this.candidates = candidates;
     this.cap = cap;
     if (!Number.isInteger(stage) || stage < 0 || stage > 8
-      || !Number.isSafeInteger(tickBudget) || tickBudget < 0) throw new RangeError('Invalid rehearsal limits');
+      || !Number.isSafeInteger(tickBudget) || tickBudget < 0
+      || !REHEARSAL_ORDERS.includes(order)) throw new RangeError('Invalid rehearsal limits');
     this.stage = stage;
     this.tickBudget = tickBudget;
     this.totalTicks = 0;
     this.completed = 0;
     this.zeroComplete = false;
     this.stopReason = null;
-    this.score = new RehearsalScore(playerId);
+    this.score = new RehearsalScore(playerId, { order });
     this.onError = onError;
     this.index = 0;
     this.ticks = 0;
