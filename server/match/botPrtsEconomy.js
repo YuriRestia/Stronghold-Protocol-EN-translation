@@ -2819,7 +2819,12 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     // foresight a refresh needs a target: the plan's horizon (rows 6b, 6h: a free refresh carries over to the next prep,
     // `shop.freeRefreshes`, so one that can buy nothing is kept), or, with nothing affordable, a free refresh to a shop
     // worth freezing. Without foresight a refresh must leave at least the cheapest card's fund (1, chess.json price).
-    const bandRigged = fillOnly && ctx.focus && bandRefreshGain(m, ps, ctx.focus, { sure: true }) >= 1;
+    // A rigged band refresh pays for the focus member it shows, so it needs a hand that can take it (prtsHandStuck); a
+    // refresh-engine stack pays from the refresh itself and needs no slot.
+    const bandRigged = fillOnly
+      && ctx.focus
+      && bandRefreshGain(m, ps, ctx.focus, { sure: true }) >= 1
+      && !prtsHandStuck(m, ps);
     const refreshLayerGain = m.round < gd.bossRound ? refreshLayers(m, ps) : 0;
     const wantRefresh = plan ? plan.horizon >= 1 : ps.funds - refreshCost >= 1;
 
