@@ -2267,6 +2267,12 @@ test('Stage 14A-2 native buy loop buys R10 deployed pairs and R8 combat gear abo
       const c = h.m.gd.chess(id);
       return c && !h.m.gd.isGolden(id) && !c.diyFor && (c.tier || 1) === 2 && !(c.bonds || []).includes(focus);
     });
+    // the pair belongs to her plan: its alliances are her second alliances. (Rebuilt 2026-12-20: this pass relied on
+    // her round plan happening to pick the unit's alliance, Precision, as a second alliance; the value reading of
+    // playbook UV22 to UV27 picks Arcane for this seat, and a pair of no plan alliance is left in the shop by her
+    // spending plan. The intent, the full-board pair gate of prtsBuyLoopSteps, is kept by stating the condition.)
+    const pairSeconds = (h.m.gd.chess(t2PairId)?.bonds || []).filter((b) => b !== focus);
+    Object.assign(p0.botStrategyState.prts, { seconds: pairSeconds, second: pairSeconds[0] ?? null });
     const fillerIds = [...h.m.pool.entries.keys()].filter((id) => {
       const c = h.m.gd.chess(id);
       return c && !h.m.gd.isGolden(id) && !c.diyFor && id !== t2PairId && (c.tier || 1) >= 2;

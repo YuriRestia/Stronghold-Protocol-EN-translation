@@ -301,23 +301,27 @@ test('PRTS traits: uncapped and handed-on battle stack traits supply their allia
     for (const id of [PRAMANIX, SILVERASH, REIGNFROST]) {
       assert.ok(stackSupplyPoints(h.m, p0, buildContext(h.m, p0), id).points > 0, `${id} is valued as a Kjerag source`);
     }
-    // a capped trait reads as before: Degenbrecher's cap
-    assert.equal(supplyOf(DEGENBRECHER), 24);
+    // a trait on deploy reads one deploy a battle × its gain, up to its cap (playbook UV23: a battle deploys each
+    // fielded unit once unless something redeploys it): Degenbrecher +8, not her cap of 24. (Rebuilt 2026-12-20: it
+    // asserted the cap, the reading the owner ruled wrong; the intent, how a capped battle trait reads, is kept.)
+    assert.equal(supplyOf(DEGENBRECHER), 8);
 
-    // her last battle measured Kjerag +30 with Degenbrecher (24 at most) and Pramanix, SilverAsh as event sources:
-    // (30 - 24) / 2 = 3 per source; the planner's rehearsal of this round takes precedence once noted
+    // her last battle measured Kjerag +30 with Degenbrecher, Pramanix and SilverAsh as event sources: a deploy trait is
+    // an event source like the others now, so 30 / 3 = 10 each (each under its cap); the planner's rehearsal of this
+    // round takes precedence once noted
     h.m.lastResults = new Map([[p0.playerId, {
       layerGains: { [kj]: 30 },
       unitStats: [PRAMANIX, SILVERASH, DEGENBRECHER, GNOSIS].map((defId, i) => ({ uid: i + 1, defId, kind: 'op' })),
     }]]);
-    assert.equal(supplyOf(PRAMANIX), 3);
-    assert.equal(supplyOf(REIGNFROST), 3);
+    assert.equal(supplyOf(PRAMANIX), 10);
+    assert.equal(supplyOf(REIGNFROST), 10);
+    assert.equal(supplyOf(DEGENBRECHER), 10, 'the measured share, under its cap of 24');
     prtsNoteBattleGains(h.m, p0, {
       layerGains: { [kj]: 8 },
       pp: { unitStats: [PRAMANIX, REIGNFROST, MATTERHORN].map((defId, i) => ({ uid: i + 1, defId, kind: 'op' })) },
     });
     assert.equal(supplyOf(SILVERASH), 4, 'this round\'s rehearsal: 8 stacks over 2 sources');
-    assert.equal(supplyOf(DEGENBRECHER), 24, 'still read by its cap');
+    assert.equal(supplyOf(DEGENBRECHER), 4, 'the same share a source, up to its cap');
   } finally {
     h.m.dispose();
   }

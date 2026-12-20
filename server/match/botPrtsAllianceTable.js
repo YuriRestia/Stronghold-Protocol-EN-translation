@@ -28,6 +28,22 @@
 //   - miraShip: bb.probk has no use in the code (addon/meta.js:8).
 //   - skillfulShip: addon/meta.js:150-161 handles a refresh reward (bond_layer_refresh_shop_award_equip) that the
 //     default data does not carry; not a row effect.
+//
+// Deploys and redeploys (playbook UV23). Every redeploy fires the battle's `deploy` hook again with `initial: false`
+// (server/sim/battle/deploy.js:76; the battle's opening deploys are `initial: true`), so an effect on deploy fires once
+// more per redeploy. A row's `redeploys` says how the alliance itself causes redeploys:
+//   - 'jump' (raidShip): a member idle for bb.no_attack_duration s, or with its skill ready, and no enemy in range
+//     retreats and is redeployed at once next to the most advanced ground enemy it can reach (addon/battle.js:414-482);
+//   - 'exit' (indomShip): a ground operator knocked out or retreating is redeployed at once with the chance
+//     min(1, base_prob + prob_per_stack · L) (addon/battle.js:593-619);
+//   - 'revive' (egirShip tier 2): a member's first knock-out of the battle is redeployed for free, at most
+//     bb.max_free_respawn_cnt in a battle (core.js:593-637).
+// None of these gives a count per battle in the code: how often a member idles, is knocked out or retreats depends on
+// the battle, so the count is measured (botPrtsRedeploy.js, a cached probe battle). An effect on deploy says with
+// `deployCap` what bounds it: 'battle' (a cap per battle that the deploys fill: kazimierzShip's ATK, core.js:705-710) or
+// 'deploy' (each deploy starts it again: a timed buff, SP on deploy). Operator traits on deploy
+// (act2autochess_gar_event_onstart: bond_add_count stacks a deploy up to max_add_count_per_battle,
+// server/sim/content/garrisons/battle.js:356-361) are read by botPrtsTraits.js, not here.
 
 /** Who an effect applies to. */
 export const ALLIANCE_REACH = Object.freeze([
@@ -116,14 +132,24 @@ function fx(e) {
   });
 }
 
-/** One alliance: its effects, what grows its own stacks apart from operator traits, and the files read. */
-function row({ effects, stackTrigger = [], note = null }) {
+/** How an alliance causes redeploys (header "Deploys and redeploys"). */
+export const REDEPLOY_CAUSES = Object.freeze(['jump', 'exit', 'revive']);
+
+/**
+ * One alliance: its effects, what grows its own stacks apart from operator traits, how it causes redeploys (null when
+ * it does not: `{ cause, who, tier, base, perStack, params, src }`, `who` an ALLIANCE_REACH value) and the files read.
+ */
+function row({ effects, stackTrigger = [], redeploys = null, note = null }) {
   const src = new Set();
   for (const e of effects) src.add(e.src.split(':')[0]);
   for (const t of stackTrigger) src.add(t.src.split(':')[0]);
+  if (redeploys) src.add(redeploys.src.split(':')[0]);
   return Object.freeze({
     effects: Object.freeze(effects.map(fx)),
     stackTrigger: Object.freeze(stackTrigger.map((t) => Object.freeze({ fields: Object.freeze([]), ...t }))),
+    redeploys: redeploys
+      ? Object.freeze({ tier: 1, base: null, perStack: null, params: Object.freeze({}), ...redeploys })
+      : null,
     src: Object.freeze([...src]),
     note,
   });
@@ -217,15 +243,19 @@ export const ALLIANCE_TABLE = Object.freeze({
     ],
     // each devoured operator adds its tier to the alliance once (no bb field: the unit's tier)
     stackTrigger: [{ event: 'devour', src: `${CORE}:544-547` }],
+    // the free revive is battle.redeploy (core.js:612-616): a deploy with `initial: false`
+    redeploys: { cause: 'revive', who: 'members', tier: 2, params: { max: 'max_free_respawn_cnt' },
+      src: `${CORE}:593-637` },
   }),
   siracusaShip: row({
     effects: [
+      // each deploy of a member (a redeploy too) starts the timed buff again
       { tier: 1, reach: 'members', kind: 'aspd', form: 'points', base: 'base_attack_speed',
         perStack: 'attack_speed_per_stack', params: { seconds: 'base_duration', secondsPerStack: 'duration_per_stack' },
-        condition: { type: 'onEvent', event: 'memberDeploy' }, src: `${CORE}:670-675` },
+        condition: { type: 'onEvent', event: 'memberDeploy' }, deployCap: 'deploy', src: `${CORE}:670-675` },
       { tier: 2, reach: 'members', kind: 'stealth', form: 'seconds', base: 'base_duration',
         perStack: 'duration_per_stack', params: { members: 'power_bond_char_cnt' },
-        condition: { type: 'onEvent', event: 'memberDeploy' }, src: `${CORE}:676-679` },
+        condition: { type: 'onEvent', event: 'memberDeploy' }, deployCap: 'deploy', src: `${CORE}:676-679` },
       { tier: 2, reach: 'enemyTarget', kind: 'trueDamage', form: 'flat', base: 'base_damage', perStack: 'damage_per_stack',
         params: { prob: 'prob', fear: 'fear', after: 'end_duration' }, condition: { type: 'hidden' },
         src: `${CORE}:681-698` },
@@ -233,9 +263,12 @@ export const ALLIANCE_TABLE = Object.freeze({
   }),
   kazimierzShip: row({
     effects: [
+      // every deploy of the owner's operators (opening deploys and redeploys) adds atk_when_born, up to a cap per
+      // battle of base_max_atk_when_born + max_atk_when_born_per_stack · L: the opening deploys fill it only while
+      // deploys × atk_when_born reach it (8 deploys × 0.2 = 1.6 = the cap at 110 stacks in the default data)
       { tier: 1, reach: 'members', kind: 'atk', form: 'pct', base: 'atk_when_born',
         params: { cap: 'base_max_atk_when_born', capPerStack: 'max_atk_when_born_per_stack' },
-        condition: { type: 'perDeploy' }, src: `${CORE}:704-717` },
+        condition: { type: 'perDeploy' }, deployCap: 'battle', src: `${CORE}:704-717` },
       { tier: 2, reach: 'enemyField', kind: 'trueDamage', form: 'mul', base: 'damage_atk_scale',
         params: { interval: 'damage_interval', stun: 'stun', radius: 'range_radius' }, condition: { type: 'blocking' },
         src: `${CORE}:718-736` },
@@ -302,11 +335,16 @@ export const ALLIANCE_TABLE = Object.freeze({
     stackTrigger: [{ event: 'prepEnd', fields: ['layer', 'more_layer'], src: `${ADDON_META}:107-117` }],
   }),
   visiShip: row({
+    // its second step is gated by stacks, not by members (playbook UV27): with its 2 members, the shop price of its own
+    // members drops by `discount` once its stacks reach layer1, of every operator once they reach layer2, for the rest
+    // of the match (latched, addon/meta.js:69-80, 120-133)
     effects: [
       { tier: 1, reach: 'economy', kind: 'funds', form: 'count', base: 'count', params: { every: 'layer' },
         src: `${ADDON_META}:45-64` },
-      { tier: 1, reach: 'economy', kind: 'price', form: 'flat', base: 'discount',
-        params: { own: 'layer1', all: 'layer2' }, src: `${ADDON_META}:69-134` },
+      { tier: 1, reach: 'economy', kind: 'price', form: 'flat', base: 'discount', scope: 'members',
+        condition: { type: 'milestone', param: 'layer1' }, src: `${ADDON_META}:69-134` },
+      { tier: 1, reach: 'economy', kind: 'price', form: 'flat', base: 'discount', scope: 'all',
+        condition: { type: 'milestone', param: 'layer2' }, replaces: 1, src: `${ADDON_META}:69-134` },
     ],
   }),
   miraShip: row({
@@ -319,8 +357,12 @@ export const ALLIANCE_TABLE = Object.freeze({
   }),
   investShip: row({
     effects: [
-      // ×count; ×(count + 1) from the data's layerMilestones layer (100)
+      // every obtain trait of the owner runs ×count; ×(count + `plus`) from the data's layerMilestones entry of
+      // bond_layer_char_garrison_bonus (layer 100): a step gated by stacks, not by members (playbook UV27)
       { tier: 1, reach: 'economy', kind: 'traitRepeat', form: 'count', base: 'count', src: `${EFFECTS_META}:204-214` },
+      { tier: 1, reach: 'economy', kind: 'traitRepeat', form: 'count', base: 'count', plus: 1, replaces: 0,
+        condition: { type: 'milestone', milestoneEffect: 'bond_layer_char_garrison_bonus' },
+        src: `${EFFECTS_META}:204-214` },
     ],
   }),
   raidShip: row({
@@ -332,6 +374,9 @@ export const ALLIANCE_TABLE = Object.freeze({
       { tier: 1, reach: 'allOps', kind: 'aspd', form: 'points', base: 'power_attack_speed',
         condition: { type: 'milestone', param: 'power_bond_stack_cnt' }, src: `${ADDON}:156-166` },
     ],
+    // the jump is a retreat and a free redeploy on the landing tile with SP kept (addon/battle.js:477-482): every
+    // effect on deploy fires again; the ATK / HP buff above holds from the landing until the member leaves the field
+    redeploys: { cause: 'jump', who: 'members', params: { idle: 'no_attack_duration' }, src: `${ADDON}:414-482` },
   }),
   indomShip: row({
     effects: [
@@ -340,6 +385,10 @@ export const ALLIANCE_TABLE = Object.freeze({
       { tier: 2, reach: 'allOps', kind: 'sp', form: 'flat', base: 'sp', params: { members: 'power_bond_char_cnt' },
         condition: { type: 'onEvent', event: 'knockout' }, src: `${ADDON}:602-605` },
     ],
+    // a knock-out, a retreat or a merchant withdrawal of a ground operator rolls the chance; a hit is battle.redeploy
+    // at once, free, where it lies (addon/battle.js:606-610)
+    redeploys: { cause: 'exit', who: 'groundOps', base: 'base_prob', perStack: 'prob_per_stack',
+      src: `${ADDON}:593-619` },
   }),
   maniShip: row({
     effects: [
@@ -363,7 +412,7 @@ export const ALLIANCE_TABLE = Object.freeze({
       { tier: 1, reach: 'members', kind: 'hp', form: 'pct', base: 'max_hp', condition: { type: 'singleMember' },
         src: `${ADDON}:211-215` },
       { tier: 1, reach: 'members', kind: 'sp', form: 'flat', base: 'sp', condition: { type: 'onEvent', event: 'deploy' },
-        src: `${ADDON}:573-576` },
+        deployCap: 'deploy', src: `${ADDON}:573-576` },
     ],
   }),
   suntShip: row({

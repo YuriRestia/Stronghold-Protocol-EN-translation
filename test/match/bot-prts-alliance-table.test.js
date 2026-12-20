@@ -13,6 +13,7 @@ import {
   ALLIANCE_KINDS,
   ALLIANCE_REACH,
   ALLIANCE_TABLE,
+  REDEPLOY_CAUSES,
   STACK_TRIGGERS,
 } from '../../server/match/botPrtsAllianceTable.js';
 
@@ -76,6 +77,33 @@ test('PRTS alliance table: every cited sim file exists and the lines are inside 
     r.effects.forEach((e, i) => checkSrc(`${id} effect ${i}`, e.src));
     for (const t of r.stackTrigger) checkSrc(`${id} stack trigger`, t.src);
   }
+});
+
+test('PRTS alliance table: redeploys, deploy caps and stack-gated steps name real fields and files (UV23, UV27)', () => {
+  for (const [id, r] of Object.entries(ALLIANCE_TABLE)) {
+    const bond = BONDS[id];
+    const bb = bond.bb || {};
+    if (r.redeploys) {
+      const rd = r.redeploys;
+      assert.ok(REDEPLOY_CAUSES.includes(rd.cause), `${id}: redeploy cause ${rd.cause}`);
+      assert.ok(ALLIANCE_REACH.includes(rd.who), `${id}: redeploy reach ${rd.who}`);
+      assert.ok(rd.tier >= 1 && rd.tier <= (bond.thresholds || []).length, `${id}: redeploy tier ${rd.tier}`);
+      for (const f of fieldsOf(rd)) assert.ok(f in bb, `${id} redeploys: bb.${f}`);
+      checkSrc(`${id} redeploys`, rd.src);
+    }
+    r.effects.forEach((e, i) => {
+      if (e.deployCap != null) assert.ok(['battle', 'deploy'].includes(e.deployCap), `${id} effect ${i}: deployCap`);
+      const ms = e.condition.milestoneEffect;
+      if (ms) assert.ok((bond.layerMilestones || []).some((x) => x.effect === ms), `${id} effect ${i}: milestone ${ms}`);
+    });
+  }
+  // the three alliances whose code redeploys an operator, and only they
+  assert.deepEqual(Object.keys(ALLIANCE_TABLE).filter((id) => ALLIANCE_TABLE[id].redeploys).sort(),
+    ['egirShip', 'indomShip', 'raidShip']);
+  // Raid's jump is a retreat plus a free redeploy (the cited lines call battle.redeploy with keepSp)
+  const battle = readFileSync(path.join(ROOT, 'server/sim/content/bonds/addon/battle.js'), 'utf8').split('\n');
+  const [a, b] = ALLIANCE_TABLE.raidShip.redeploys.src.split(':')[1].split('-').map(Number);
+  assert.ok(battle.slice(a - 1, b).join('\n').includes('keepSp: true'), 'the jump redeploys with SP kept');
 });
 
 test('PRTS alliance table: the rows read in the code say what the code runs', () => {

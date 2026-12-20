@@ -1133,8 +1133,10 @@ export function buildPrtsRoundPlan(m, ps) {
   }
 
   // playbook UV19: the second alliances by what their benefit does for the core's centerpiece
-  // (botPrtsSecondAlliance.js), every one that pays for its board slots, best first
-  const read = prtsSecondAlliances(m, ps, focus, { ctx: { gd, owned } });
+  // (botPrtsSecondAlliance.js), every one that pays for its board slots, best first; UV25: last round's picks keep
+  // their place against a challenger within the pivot margin (the same core only: another core reads afresh)
+  const prev = st.focus === focus ? prtsSecondList(st) : [];
+  const read = prtsSecondAlliances(m, ps, focus, { ctx: { gd, owned }, prev });
   let seconds = read.picked.slice();
   // the designated hyper seat assembling Investor plays it as its first second alliance (botPrtsRoles.js
   // isAssemblingInvestor: the engine role's own assembly, not a worth reading)

@@ -284,11 +284,26 @@ each live alliance by what its table effects do for those carriers at the stacks
 and those of the members she would add, averaged over the preps left): ATK and attack speed over what the core already
 gives of the same kind, multipliers as they are, the arts-taken debuff on the arts share, SP on skill end as extra
 casts on the skill share, and, when the core grows on its members' skill starts, that effect in proportion to the extra
-casts; an effect whose condition her board cannot meet (a milestone out of reach, a reposition, a timed effect) adds
-nothing. The stacks its members make for the core and the funds an economy alliance pays on its stacks count in
-buy-score points; each off-core member costs what its own worth falls short of the weakest carrier. Every alliance worth
-more than 0 whose off-core members fit the board slots the core leaves is played, best first (`seconds` in her state,
-`second` the first); the assembling Investor seat still plays Investor first. A `SECOND` trace line states the
+casts; DEF / RES ignore as the ratio of each carrier's measured damage curve (profile `vsDef` / `vsRes`) at the lowered
+armour of the coming wave and the match's boss leader; an effect whose condition her board cannot meet (a milestone out
+of reach, a timed effect) adds nothing. A redeploy is a deploy (UV23): Raid's jump, Resilient's immediate redeploy and
+Aegir's free revive are counted in one probe battle of the coming wave per candidate (`botPrtsRedeploy.js`, cached; only
+when her board has an effect on deploy), and each measured redeploy fires what is on deploy again: the core's ATK per
+deploy up to its cap per battle (Kazimierz: the opening deploys fill it only below 110 stacks), operator traits that
+gain stacks a deploy up to their cap (the trait reader now reads them by deploys × gain, not at the cap), and Raid's own
+buff from a jump's landing. The stacks its members make for the core, an obtain-trait repeat on the obtain traits she
+will still fire (Investor), and the funds an economy alliance pays on the stacks her sources make (Foresight's discount
+at its stack milestone too, read with its 2 members, UV27) count in buy-score points; an economy payout counts its funds
+a prep for an anchor and over the preps left for a hyper (UV24). Each outsider (a member that is not a core member)
+costs what its own worth falls short of the weakest carrier, its full slot when none of the core's members belongs to
+the alliance; a core member of the alliance may take a weak carrier's place for the deals it gives up (UV22). Before the
+picks, a benefit of one kind bought with outsider slots that another candidate's outsiders buy more of per slot is
+worth nothing (UV22). Every alliance worth more than 0 whose outsiders fit the board slots the core leaves is played,
+best first (`seconds` in her state, `second` the first), an anchor's economy-only candidates after the combat ones its
+carriers use, last round's picks kept against a challenger within the pivot margin (the funds lost selling the
+outsiders of it she owns: shop price less sale price; 0 when she owns none, UV25); the assembling Investor seat still
+plays Investor first. Not valued: survival (HP, DEF, revives and redeploys as survival), a timed buff on deploy made
+longer by redeploys, summons, control, true damage, the refresh economy, a trait granted to another operator. A `SECOND` trace line states the
 centerpiece and each alliance's worth, and the theater lists every second alliance; the best 4 with their worth are
 kept for the theater's "her plan" card (`secondWorth`). That card (`public/js/replay/theaterApp.js` `PlanPanel`, data
 from `server/match/replayMatchEnv.js` `planCardOf` and the aim's `values` / `funds`, theater only) shows per step her

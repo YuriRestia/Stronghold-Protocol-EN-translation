@@ -1122,11 +1122,26 @@ export function buySellPays(m, ps, ctx, id, price) {
 
 /**
  * A battle stack trait read by its per-battle cap, as before the event reading: a native trait with a cap and no
- * chance per event (Degenbrecher's deploy +8, at most 24). Any other battle stack trait (no cap, a chance per event,
- * or a trait handed to another operator) is read by its expected stacks per battle (battleStacksPerBattle).
+ * chance per event, on an event other than a deploy. A trait on deploy (EVENT_DEPLOY: bond_add_count a deploy, at
+ * most max_add_count_per_battle, server/sim/content/garrisons/battle.js:356-361) reaches its cap only when the unit is
+ * deployed often enough (Degenbrecher +8 a deploy, at most 24: three deploys), and a battle deploys each fielded unit
+ * once unless something redeploys it (playbook UV23): it is read by deploys × gain a deploy, up to its cap
+ * (battleStacksPerBattle, deployStackTraits). Any other battle stack trait (no cap, a chance per event, or a trait
+ * handed to another operator) is read by its expected stacks per battle.
  */
 function capReadTrait(t) {
-  return t.kind === 'battleStacks' && !!t.cap && !(t.prob < 1);
+  return t.kind === 'battleStacks' && !!t.cap && !(t.prob < 1) && t.trigger !== EVENT_DEPLOY;
+}
+
+/**
+ * Playbook UV23: the stack traits of `rec` that fire on each deploy (EVENT_DEPLOY), as { bonds, perDeploy, cap }:
+ * `perDeploy` = chance × bond_add_count, `cap` = max_add_count_per_battle (null: none). A redeploy is a deploy, so
+ * `deploys` deploys in a battle give min(cap, deploys × perDeploy) stacks to each alliance of `bonds`.
+ */
+export function deployStackTraits(gd, rec) {
+  return traitsOf(gd, rec)
+    .filter((t) => t.kind === 'battleStacks' && t.trigger === EVENT_DEPLOY)
+    .map((t) => ({ bonds: t.bonds, perDeploy: t.prob * t.perEvent, cap: t.cap }));
 }
 
 /** The alliances a trait hands to a receiver feeds in battle (a grant's given battleStacks trait), or []. */
