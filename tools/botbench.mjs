@@ -198,6 +198,11 @@ async function runOne(cfg, seed) {
   const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(prtsHypers != null ? { prtsHypers } : {}), ...(prtsHyperJudge != null ? { prtsHyperJudge } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
+  // (fork) each seat's custom (自选) loadout as fielded: pid -> [[slot, charId, skillIndex], …] (at most 4 a seat;
+  // seats without picks left out); the sweep summary's custom pick table reads it (botbench-earlymid.mjs)
+  const diy = m.order.filter((ps) => Object.keys(ps.diy || {}).length)
+    .map((ps) => [ps.playerId, Object.entries(ps.diy).slice(0, 4).map(([slot, p]) => [slot, p.charId, p.skillIndex])]);
+  if (diy.length) rec.diy = Object.fromEntries(diy);
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;
   const traceSnapshot = opt.layers ? traceLayers(m, rec) : null;
   // rehearsal stepping time (Battle.step of the rehearsal fields)

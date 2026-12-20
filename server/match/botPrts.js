@@ -19,12 +19,10 @@ import {
   isTeamSustainRec,
   pickPrtsBand,
   pickPrtsCard,
-  PRTS_DIY_PICKS,
-  PRTS_DIY_T5_BY_SEAT,
-  PRTS_DIY_T6_BY_SEAT,
-  prtsDiyPicksForSeat,
-  prtsDiyT5PicksForSeat,
-  prtsDiyT6PicksForSeat,
+  PRTS_DIY_ALL_SLOTS,
+  PRTS_DIY_T5_SLOTS,
+  PRTS_DIY_T6_SLOTS,
+  prtsDiyPicksFor,
   prtsLevelUp,
   prtsRoleOf,
   prtsState,
@@ -375,31 +373,34 @@ function traceBattleBoard(trace, m, ps) {
 
 // ---- the tactics ----
 
+// Custom (自选) picks: the loadout of a seat is drawn from her one pool for the match and seat (botPrtsMacro.js
+// prtsDiyPicksFor, playbook DR7); the tactics differ only in the slots they fill.
+
 export const PRTS_DIY = defineTactic({
   id: 'prts-diy',
-  describe: 'PRTS per-seat sim-tuned custom operator rosters',
-  diyPicks: () => PRTS_DIY_PICKS,
-  diyPicksForSeat: (_params, seat) => prtsDiyPicksForSeat(seat),
+  describe: 'PRTS custom operators in all four slots, drawn from her pool per match and seat',
+  diyPicks: () => prtsDiyPicksFor(null, 0, PRTS_DIY_ALL_SLOTS),
+  diyPicksForSeat: (_params, seat, m) => prtsDiyPicksFor(m, seat, PRTS_DIY_ALL_SLOTS),
   tunables: () => ({ DIY_PIECE_BONUS: 24 }),
 });
 
 export const PRTS_DIY_T5 = defineTactic({
   id: 'prts-diy-t5',
-  describe: 'PRTS per-seat 2-slot T5-only custom operator rosters (zero Shop-L6 waste)',
-  diyPicks: () => PRTS_DIY_T5_BY_SEAT[0],
-  diyPicksForSeat: (_params, seat) => prtsDiyT5PicksForSeat(seat),
+  describe: 'PRTS custom operators in the two tier 5 slots only (zero Shop-L6 waste), drawn from her pool',
+  diyPicks: () => prtsDiyPicksFor(null, 0, PRTS_DIY_T5_SLOTS),
+  diyPicksForSeat: (_params, seat, m) => prtsDiyPicksFor(m, seat, PRTS_DIY_T5_SLOTS),
   tunables: () => ({ DIY_PIECE_BONUS: 16 }),
 });
 
 /**
- * The `prts` profile's custom operator picks: per-seat 2-slot tier 6 carries. No legacy tunable (legacy's
- * DIY_PIECE_BONUS is read only by legacy code, which no longer runs under the profile).
+ * The `prts` profile's custom operator picks: the two tier 6 slots, drawn from her pool per match and seat. No legacy
+ * tunable (legacy's DIY_PIECE_BONUS is read only by legacy code, which no longer runs under the profile).
  */
 export const PRTS_DIY_T6 = defineTactic({
   id: 'prts-diy-t6',
-  describe: 'PRTS per-seat 2-slot T6-only DIY carries (zero Shop-L5 dilution, free L5 merge rewards)',
-  diyPicks: () => PRTS_DIY_T6_BY_SEAT[0],
-  diyPicksForSeat: (_params, seat) => prtsDiyT6PicksForSeat(seat),
+  describe: 'PRTS custom operators in the two tier 6 slots only (zero Shop-L5 dilution, free L5 merge rewards), drawn from her pool',
+  diyPicks: () => prtsDiyPicksFor(null, 0, PRTS_DIY_T6_SLOTS),
+  diyPicksForSeat: (_params, seat, m) => prtsDiyPicksFor(m, seat, PRTS_DIY_T6_SLOTS),
 });
 
 /** Owner of the draft points: the band and card picks and the bounty kill odds. */

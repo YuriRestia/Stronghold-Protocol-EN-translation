@@ -1,8 +1,11 @@
 // server/match/botPrtsMacro.js — Macro strategy for Native PRTS v2:
-// per-seat diverse DIY rosters, Band draft, SP_DRAFT card picker,
+// her custom pick pool and the seed-drawn loadouts, Band draft, SP_DRAFT card picker,
 // public-state co-op deconfliction, and dynamic Shop L6 leveling.
-// Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only, JSON state on ps.botStrategyState.
+// Pure ESM (browser Worker safe): relative imports only, seeded m.rngBots() only (the loadout draw: its own
+// deriveSeed streams), JSON state on ps.botStrategyState.
 
+import { diyRecord, diySlot } from '../../shared/diy.js';
+import { createRng, deriveSeed } from '../sim/rng.js';
 import { planOf } from './aiPlan.js';
 import { prtsBandFactor, prtsBandWorth } from './botPrtsDraft.js';
 import { engineOpportunity } from './botPrtsEngine.js';
@@ -25,89 +28,215 @@ import {
   rolePolicyOf,
 } from './botPrtsRoles.js';
 import { engineLevelTarget } from './botPrtsTraits.js';
+import { PRTS_PROFILE_BANDS, prtsUnitRow } from './botPrtsUnitProfile.js';
 
 export { HYPER_BAND_ORDER };
 
-export const PRTS_DIY_BY_SEAT = Object.freeze([
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4133_logos', skillIndex: 2, uniEquipId: 'uniequip_002_logos' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
-  }),
+// ---- her custom (自选) picks: one pool, a loadout per match and seat (playbook DR7, DR7b) ----
+
+const S2 = 1;
+const S3 = 2;
+const SLOT_5A = 'chess_char_5_diy1_a';
+const SLOT_5B = 'chess_char_5_diy2_a';
+const SLOT_6A = 'chess_char_6_diy1_a';
+const SLOT_6B = 'chess_char_6_diy2_a';
+
+/** The two tier 5 custom slots (data/backups.json `diy.slots`). */
+export const PRTS_DIY_T5_SLOTS = Object.freeze([SLOT_5A, SLOT_5B]);
+/** The two tier 6 custom slots: the `prts` profile's loadout (PRTS_DIY_T6). */
+export const PRTS_DIY_T6_SLOTS = Object.freeze([SLOT_6A, SLOT_6B]);
+/** All four custom slots, tier 5 then tier 6 (data order). */
+export const PRTS_DIY_ALL_SLOTS = Object.freeze([...PRTS_DIY_T5_SLOTS, ...PRTS_DIY_T6_SLOTS]);
+
+const poolPick = (charId, uniEquipId, skills, tableSlots) => Object.freeze({
+  charId,
+  uniEquipId,
+  skills: Object.freeze(skills),
+  tableSlots: Object.freeze(tableSlots),
+});
+
+/**
+ * Her custom pick pool (a loadout is data, like a player's saved one): each operator with the module she fields, the
+ * skill rule agreed with the owner on 2026-12-20 (playbook DR7b; `skills`: one index = that skill always, two = drawn
+ * at even odds from the match seed; indices are 0-based as in the picks, S2 = 1, S3 = 2), and `tableSlots`, the slots
+ * the profile table measures it in (tools/prts-unit-profiles.mjs diyPickItems: every skill of each). A slot of the
+ * table is only where the row was measured, not where she may field it: any owned pick fits any slot.
+ * Order: the table's lane damage rank at her agreed skill (version 10, last band), the ranking used when the match
+ * has no table.
+ */
+export const PRTS_DIY_POOL = Object.freeze([
+  // Ch'en the Dawnstreak (Yan)
+  poolPick('char_1050_chen3', 'uniequip_002_chen3', [S3], [SLOT_5B, SLOT_6B]),
+  // Clementia (Ægir)
+  poolPick('char_4231_clemnt', null, [S2, S3], [SLOT_5B]),
+  // Wiš'adel
+  poolPick('char_1035_wisdel', 'uniequip_002_wisdel', [S3], [SLOT_6A]),
+  // Talulah
+  poolPick('char_4247_oxi', null, [S3], [SLOT_5A]),
+  // Kal'tsit Esperanta
+  poolPick('char_1052_kalts2', null, [S2], [SLOT_5A]),
+  // Morpheus (Victoria)
+  poolPick('char_4152_morphs', 'uniequip_002_morphs', [S3], [SLOT_6B]),
+  // Angelina the Mellow Wish (Siracusa)
+  poolPick('char_1015_aglna2', null, [S2, S3], [SLOT_5B, SLOT_6B]),
+  // Logos
+  poolPick('char_4133_logos', 'uniequip_002_logos', [S3], [SLOT_6A]),
+  // Sakiko Togawa
+  poolPick('char_4182_oblvns', 'uniequip_002_oblvns', [S3], [SLOT_6A]),
 ]);
 
-export const PRTS_DIY_PICKS = PRTS_DIY_BY_SEAT[0];
+/**
+ * The round of the profile band the picks are ranked at: the last one (rounds 11-13), where a tier 6 custom piece
+ * plays. Read when called (botPrtsUnitProfile.js is part of an import cycle through bot.js).
+ */
+const rankRound = () => PRTS_PROFILE_BANDS[PRTS_PROFILE_BANDS.length - 1][1];
 
-export function prtsDiyPicksForSeat(seat) {
-  const idx = ((seat | 0) % PRTS_DIY_BY_SEAT.length + PRTS_DIY_BY_SEAT.length) % PRTS_DIY_BY_SEAT.length;
-  return PRTS_DIY_BY_SEAT[idx];
+/**
+ * The skill a pool pick fields this match: its one agreed skill, or one of its skills at even odds from its own stream
+ * (deriveSeed(match seed, `prts-diy:<operator>`): no shop, meta or bot stream is drawn, and a pick's draw does not
+ * depend on the others in the pool or on the seat that holds it).
+ * @param {number} seed the match seed
+ * @param {{ charId: string, skills: readonly number[] }} entry a PRTS_DIY_POOL entry
+ * @returns {number}
+ */
+export function prtsDiySkillFor(seed, entry) {
+  const skills = entry.skills;
+  if (skills.length <= 1) {
+    return skills[0];
+  }
+  const rng = createRng(deriveSeed((Number(seed) >>> 0) || 1, `prts-diy:${entry.charId}`));
+  return skills[Math.min(skills.length - 1, Math.floor(rng() * skills.length))];
 }
 
-export const PRTS_DIY_T5_BY_SEAT = Object.freeze([
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_450_necras', skillIndex: 2, uniEquipId: 'uniequip_002_necras' }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_2025_shu', skillIndex: 2, uniEquipId: 'uniequip_002_shu' }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
-  }),
-  Object.freeze({
-    chess_char_5_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
-    chess_char_5_diy2_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-  }),
-]);
-
-export function prtsDiyT5PicksForSeat(seat) {
-  const idx = ((seat | 0) % PRTS_DIY_T5_BY_SEAT.length + PRTS_DIY_T5_BY_SEAT.length) % PRTS_DIY_T5_BY_SEAT.length;
-  return PRTS_DIY_T5_BY_SEAT[idx];
+/**
+ * The profile table's damage grade of a pool pick at a skill, or null when the table has no row for it: the elite
+ * form's last-band row of its highest-tier measured slot (a pick without a module reads the same in a tier 5 and a
+ * tier 6 slot). `lane` = jobs.dealsRank (its share of the lane's HP flow, the reading her board needs use), `single` =
+ * jobs.dealsSingleRank (the tie-break).
+ * @param {object} gd GameData (raw data, chess) with the table
+ * @param {{ charId: string, uniEquipId: string|null, tableSlots: readonly string[] }} entry
+ * @param {number} skillIndex
+ * @returns {{ lane: number, single: number } | null}
+ */
+export function prtsDiyGrade(gd, entry, skillIndex) {
+  if (!gd?.raw) {
+    return null;
+  }
+  const slots = entry.tableSlots
+    .map((id) => diySlot(id, gd.raw))
+    .filter(Boolean)
+    .sort((a, b) => b.tier - a.tier);
+  const pick = { charId: entry.charId, skillIndex, uniEquipId: entry.uniEquipId };
+  for (const slot of slots) {
+    const row = prtsUnitRow(gd, slot.goldenId, { round: rankRound(), diy: pick });
+    if (row?.jobs) {
+      return { lane: Number(row.jobs.dealsRank) || 0, single: Number(row.jobs.dealsSingleRank) || 0 };
+    }
+  }
+  return null;
 }
 
-export const PRTS_DIY_T6_BY_SEAT = Object.freeze([
-  Object.freeze({
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' }),
-  }),
-  Object.freeze({
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
-  }),
-  Object.freeze({
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1052_kalts2', skillIndex: 1, uniEquipId: null }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
-  }),
-  Object.freeze({
-    chess_char_6_diy1_a: Object.freeze({ charId: 'char_1035_wisdel', skillIndex: 2, uniEquipId: 'uniequip_002_wisdel' }),
-    chess_char_6_diy2_a: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 1, uniEquipId: null }),
-  }),
-]);
+/** The core alliances of a pool pick (its composed record's bonds that are core), [] without data. */
+function coreAlliancesOf(gd, entry) {
+  if (!gd?.raw) {
+    return [];
+  }
+  let rec;
+  try {
+    rec = diyRecord(entry.tableSlots[0], { charId: entry.charId, skillIndex: entry.skills[0], uniEquipId: entry.uniEquipId }, { elite: false, data: gd.raw });
+  } catch {
+    rec = null;
+  }
+  return (rec?.bonds || []).filter((b) => gd.bond?.(b)?.isCore);
+}
 
-export function prtsDiyT6PicksForSeat(seat) {
-  const idx = ((seat | 0) % PRTS_DIY_T6_BY_SEAT.length + PRTS_DIY_T6_BY_SEAT.length) % PRTS_DIY_T6_BY_SEAT.length;
-  return PRTS_DIY_T6_BY_SEAT[idx];
+/**
+ * The pool in her loadout order for a match: each pick with its skill this match (prtsDiySkillFor), ranked by the table
+ * grade at that skill (lane damage, then single target), the pool order breaking ties and ranking what the table lacks.
+ * @param {number} seed
+ * @param {object|null} gd
+ */
+export function prtsDiyRanked(seed, gd) {
+  const rows = PRTS_DIY_POOL.map((entry, order) => {
+    const skillIndex = prtsDiySkillFor(seed, entry);
+    return { entry, order, skillIndex, grade: prtsDiyGrade(gd, entry, skillIndex), core: coreAlliancesOf(gd, entry) };
+  });
+  const lane = (r) => (r.grade ? r.grade.lane : -Infinity);
+  const single = (r) => (r.grade ? r.grade.single : -Infinity);
+  return rows.sort((a, b) => lane(b) - lane(a) || single(b) - single(a) || a.order - b.order);
+}
+
+/**
+ * A seat's loadout for the match (playbook DR7): the team's PRTS seats draft the ranked pool (prtsDiyRanked) in a snake
+ * order over `slots.length` rounds, starting from a seat drawn from the seed (deriveSeed(seed, 'prts-diy-order')), so
+ * every seat gets a strong and a weaker pick and the team fields as much of the pool as it can (the game allows one pick
+ * on several players: each has its own stock, shared/diy.js validateDiyPicks checks one roster). A seat never takes an
+ * operator twice (one owned operator fills one slot) nor a second pick of a core alliance it already holds; a pick a
+ * teammate holds is taken only when no other pick fits. Each pick goes to a free slot the table measured it in, else to
+ * the first free slot. Same seed, seat, team and slots: the same loadout.
+ * @param {{ seed: number, seat: number, teamSeats?: number[], slots: readonly string[], gd?: object|null }} opts
+ * @returns {Readonly<Record<string, { charId: string, skillIndex: number, uniEquipId: string|null }>>}
+ */
+export function prtsDiyLoadout({ seed, seat, teamSeats = [seat], slots, gd = null }) {
+  const team = [...new Set([...teamSeats, seat])].sort((a, b) => a - b);
+  const ranked = prtsDiyRanked(seed, gd);
+  const start = Math.floor(createRng(deriveSeed((Number(seed) >>> 0) || 1, 'prts-diy-order'))() * team.length);
+  const forward = team.map((_, i) => team[(start + i) % team.length]);
+  const held = new Map(team.map((s) => [s, []]));
+  const taken = new Set();
+  for (let round = 0; round < slots.length; round++) {
+    for (const s of round % 2 ? [...forward].reverse() : forward) {
+      const mine = held.get(s);
+      const fits = (r) => !mine.some((x) => x.entry.charId === r.entry.charId)
+        && !r.core.some((b) => mine.some((x) => x.core.includes(b)));
+      const pick = ranked.find((r) => fits(r) && !taken.has(r.entry.charId)) ?? ranked.find(fits);
+      if (pick) {
+        mine.push(pick);
+        taken.add(pick.entry.charId);
+      }
+    }
+  }
+  // the picks with a measured slot among these take it first (her match decisions read a pick's row by its slot), in
+  // draft order; the rest fill the slots left
+  const out = {};
+  const put = (r, slot) => {
+    out[slot] = Object.freeze({ charId: r.entry.charId, skillIndex: r.skillIndex, uniEquipId: r.entry.uniEquipId });
+  };
+  const rest = [];
+  for (const r of held.get(seat)) {
+    const slot = slots.find((id) => !(id in out) && r.entry.tableSlots.includes(id));
+    if (slot) {
+      put(r, slot);
+    } else {
+      rest.push(r);
+    }
+  }
+  for (const r of rest) {
+    put(r, slots.find((id) => !(id in out)));
+  }
+  return Object.freeze(Object.fromEntries(slots.filter((id) => id in out).map((id) => [id, out[id]])));
+}
+
+/**
+ * The loadout of PRTS seat `seat` in match `m` (MatchCore setup, the profile's diyPicksFor): its team is every bot seat
+ * of its squad played by the same strategy; a human seat is never in it (a human, under AI 托管 or not, keeps the picks
+ * the seat brought: MatchCore asks only bot seats, and a human's picks come from its seat, PlayerState). Without a
+ * match: seed 1, the seat alone, no table.
+ * @param {any} m the match (seed, order, botFor, gd, squads) or null
+ * @param {number} seat
+ * @param {readonly string[]} slots
+ */
+export function prtsDiyPicksFor(m, seat, slots) {
+  if (!m?.order) {
+    return prtsDiyLoadout({ seed: 1, seat, slots });
+  }
+  const self = m.order.find((p) => p.seat === seat) ?? null;
+  const botId = self && typeof m.botFor === 'function' ? m.botFor(self)?.id ?? null : null;
+  const squad = m.squads && self ? self.squad : null;
+  const teamSeats = m.order
+    .filter((p) => p.isBot && (squad == null || p.squad === squad) && (typeof m.botFor !== 'function' || m.botFor(p)?.id === botId))
+    .map((p) => p.seat);
+  return prtsDiyLoadout({ seed: m.seed, seat, teamSeats, slots, gd: m.gd });
 }
 
 const TEAM_MEDIC_BAND = 'band_amedic';

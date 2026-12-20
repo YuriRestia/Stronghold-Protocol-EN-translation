@@ -133,9 +133,12 @@ function checkSpec(tid, name, spec) {
  * `diyPicks(params)`: optional, the seat's 自选 (custom operator) picks for the match, `{ [slotBaseId]: { charId,
  * skillIndex, uniEquipId } }` or null; the topmost tactic that returns picks sets them, at match setup (Match.js,
  * PlayerState setDiy). A tactic with diyPicks needs no decision point (rlbot #197 I1).
+ * `diyPicksForSeat(params, seat, match)`: optional, the same per seat; `match` is the match being set up (its seed and
+ * seats: a loadout drawn per match, botPrtsMacro.js prtsDiyPicksFor), absent outside a match.
  * @param {{ id: string, describe?: string, params?: Record<string, object>,
  *   at?: Partial<Record<keyof typeof DECISION_POINTS, Function>>, tunables?: (params: object) => object,
- *   diyPicks?: (params: object) => object|null, diyPicksForSeat?: (params: object, seat: number) => object|null }} def
+ *   diyPicks?: (params: object) => object|null,
+ *   diyPicksForSeat?: (params: object, seat: number, match?: object) => object|null }} def
  */
 export function defineTactic(def) {
   if (!def || typeof def !== 'object') throw new TypeError('Tactic: object required');
@@ -343,7 +346,7 @@ export function defineProfile({ id, tactics = [], base = 'legacy', maxRefreshes 
   let diyPicksFor = null;
   for (const e of entries) {
     if (e.tactic.diyPicksForSeat) {
-      diyPicksFor = (seat) => e.tactic.diyPicksForSeat(e.params, seat);
+      diyPicksFor = (seat, match) => e.tactic.diyPicksForSeat(e.params, seat, match);
       break;
     }
   }

@@ -12,7 +12,7 @@ import {
   prtsSpendPlan,
 } from '../../server/match/botPrtsEconomy.js';
 import { basePositionClass } from '../../server/match/board.js';
-import { PRTS_DIY_BY_SEAT } from '../../server/match/botPrtsMacro.js';
+import { PRTS_DIY_POOL } from '../../server/match/botPrtsMacro.js';
 import {
   PRTS_UNIT_PROFILE_VERSION,
   prtsDiyKey,
@@ -173,8 +173,12 @@ test('PRTS needs: without a table the plan is today\'s (no needs, class terms, n
 });
 
 test('PRTS custom picks: her own pick resolves from the table, an unknown one from data; no probe battle either way', () => {
-  // her first seat's first custom pick, and a table row for it (a copy of the first row, keyed by the pick)
-  const [slot, pick] = Object.entries(PRTS_DIY_BY_SEAT[0])[0];
+  // a pick of her pool in a slot the table measures it in, at its first agreed skill, and a table row for it (a copy of
+  // the first row, keyed by the pick)
+  const poolPick = (e) => ({ charId: e.charId, skillIndex: e.skills[0], uniEquipId: e.uniEquipId });
+  const first = PRTS_DIY_POOL.find((e) => PRTS_DIY_POOL.some((o) => o !== e && o.tableSlots.includes(e.tableSlots[0])));
+  const slot = first.tableSlots[0];
+  const pick = poolPick(first);
   const key = prtsDiyKey(null, slot, pick);
   const ix = Object.fromEntries(TABLE.cols.map((c, i) => [c, i]));
   const src = TABLE.rows.find((r) => r[ix.band] === 1 && r[ix.elite] === 0);
@@ -182,8 +186,9 @@ test('PRTS custom picks: her own pick resolves from the table, an unknown one fr
   row[ix.id] = key;
   // a pick the table lacks (a human's seat under AI control can hold any operator of the custom pool): another pick of
   // the same slot, with its own rows taken out of this test's table (the shipped table holds all of her picks)
-  const other = PRTS_DIY_BY_SEAT.map((s) => s[slot]).find((p) => p && p.charId !== pick.charId);
-  assert.ok(other, 'another pick of the same slot');
+  const otherEntry = PRTS_DIY_POOL.find((e) => e !== first && e.tableSlots.includes(slot));
+  assert.ok(otherEntry, 'another pick of the same slot');
+  const other = poolPick(otherEntry);
   const otherKey = prtsDiyKey(null, slot, other);
   const rows = TABLE.rows.filter((r) => r[ix.id] !== key && r[ix.id] !== otherKey);
   const data = { ...DATA_CUR, 'prts-unit-profiles': { ...DATA_CUR['prts-unit-profiles'], rows: [...rows, row] } };

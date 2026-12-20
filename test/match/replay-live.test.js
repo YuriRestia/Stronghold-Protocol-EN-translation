@@ -251,7 +251,9 @@ test('battle playback arithmetic: forward slices, a jump back restarts, clamped 
 // mergeOffersOf): what the tape says an item or a merge will give is what the next step shows it gave.
 test('foresight item reads and merge offer peeks: the operator an item gives and the offer a merge rolls', async () => {
   const steps = [];
-  const out = await runLiveMatch(env, { ...PRTS_OPTS, maxRound: 6 }, { step: (s) => steps.push(structuredClone(s)) });
+  // seed 12: a run whose first 6 rounds hold both an item read that is used and a peeked merge bought (seed 11 lost its
+  // item read when her custom loadouts became seed-drawn, 2026-12-20)
+  const out = await runLiveMatch(env, { ...PRTS_OPTS, seed: 12, maxRound: 6 }, { step: (s) => steps.push(structuredClone(s)) });
   assert.deepEqual(out.errors, []);
   const tape = createLiveTape();
   for (const s of steps) tape.push(s);

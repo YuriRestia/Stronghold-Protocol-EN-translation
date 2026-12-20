@@ -14,8 +14,9 @@
 //   options: --bands 0,1,2,3   --forms normal,elite   --ids chess_a,chess_b (a smoke subset)
 //            --max-seconds 2400 (wall-clock cap of one run)   --max-bytes 16000000 (output size cap)
 //
-// PRTS's own custom (自选) picks are items too (diyPickItems: every distinct pick of botPrtsMacro.js PRTS_DIY_BY_SEAT,
-// with every skill the operator has in that slot, her module kept), measured with that pick in the slot; their rows are
+// PRTS's own custom (自选) picks are items too (diyPickItems: every pick of botPrtsMacro.js PRTS_DIY_POOL in each slot
+// its `tableSlots` lists, with every skill the operator has in that slot, her module kept), measured with that pick in
+// the slot; their rows are
 // keyed by botPrtsUnitProfile.js prtsDiyKey (`diy:<slot>:<charId>:<skillIndex>:<uniEquipId or ->`) and the pick list is
 // part of the input hash. An --ids subset leaves them out.
 // The boss probes (one per leader the data's hardest co-op mode can draw: botPrtsUnitProfile.js bossReadings) run in
@@ -36,7 +37,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkDiyPick } from '../shared/diy.js';
-import { PRTS_DIY_BY_SEAT } from '../server/match/botPrtsMacro.js';
+import { PRTS_DIY_POOL } from '../server/match/botPrtsMacro.js';
 import { prtsDiyKey } from '../server/match/botPrtsUnitProfile.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -56,16 +57,18 @@ const DIY_SKILL_TRIES = 10;
 
 /**
  * PRTS's own custom (自选) picks as table items, every skill the operator has in that slot: one item per distinct
- * (slot, operator, module) of botPrtsMacro.js PRTS_DIY_BY_SEAT (imported, not copied), and per skill index the pick
- * check accepts (shared/diy.js checkDiyPick: a prototype keeps its locked skill only), the module PRTS uses kept
- * (null where she uses none). Sorted by key. [{ key, slot, pick: { charId, skillIndex, uniEquipId } }]; the key is
- * botPrtsUnitProfile.js prtsDiyKey (slot chess id + charId + skillIndex + uniEquipId).
+ * (slot, operator, module) of botPrtsMacro.js PRTS_DIY_POOL (imported, not copied: each pick in every slot of its
+ * `tableSlots`), and per skill index the pick check accepts (shared/diy.js checkDiyPick: a prototype keeps its locked
+ * skill only), whatever skill rule she plays it with, the module PRTS uses kept (null where she uses none). Sorted by
+ * key. [{ key, slot, pick: { charId, skillIndex, uniEquipId } }]; the key is botPrtsUnitProfile.js prtsDiyKey (slot
+ * chess id + charId + skillIndex + uniEquipId).
  * @param {object} data the parsed data files (chess, backups)
+ * @param {{ pool?: ReadonlyArray<{ charId: string, uniEquipId: string|null, tableSlots: readonly string[] }> }} [opts]
  */
-export function diyPickItems(data, { bySeat = PRTS_DIY_BY_SEAT } = {}) {
+export function diyPickItems(data, { pool = PRTS_DIY_POOL } = {}) {
   const seen = new Map();
-  for (const seat of bySeat) {
-    for (const [slot, p] of Object.entries(seat)) {
+  for (const p of pool) {
+    for (const slot of p.tableSlots) {
       for (let skillIndex = 0; skillIndex < DIY_SKILL_TRIES; skillIndex++) {
         const ok = checkDiyPick(slot, { charId: p.charId, skillIndex, uniEquipId: p.uniEquipId ?? null }, data);
         if (!ok.ok || ok.pick.skillIndex !== skillIndex) continue;

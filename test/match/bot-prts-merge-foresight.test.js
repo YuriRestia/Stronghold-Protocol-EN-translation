@@ -176,19 +176,41 @@ test('SP16: two merges in one shop go in the order whose offers she values more,
   assert.deepEqual(lastOfferIds(p0), ord.reads[1].offer.ids, 'the second merge rolled the read after the first');
 });
 
+/** A shop stream that returns `values` in turn (cyclic), clonable at its position like the match's. */
+function scriptedStream(values, at = 0) {
+  let i = at;
+  const next = () => values[i++ % values.length];
+  next.clone = () => scriptedStream(values, i);
+  next.state = () => `scripted:${i}`;
+  return next;
+}
+
 test('SP16: her buy loop takes the better order first and then takes the pick she valued', () => {
+  // A constructed case, not a seed search. The two orders differ only through the copies each merge takes from the
+  // shared pool before its offer rolls (botPrtsForesight.js predictMergeOffer `lowered`): a copy-weighted roll
+  // (pool.js roll) that lands between the two merging operators reads one entry later when the earlier one is lowered.
+  // So the merges are the first and the last tier 6 operator of the pool's order, and the offer's first draw is set a
+  // quarter copy into each entry in turn until the orders' offers, and so their values, differ.
+  const { h, gd, p0, card, candidates, pairUp } = seat(61, { round: 10, level: 6, funds: 30 });
+  const order = [...h.m.pool.entries.keys()];
+  const at = (x) => order.indexOf(gd.baseIdOf(x));
+  const three = candidates.filter((x) => gd.mergeCount(x) === 3 && gd.tierOf(x) === 6).sort((x, y) => at(x) - at(y));
+  const [a, b] = [three[0], three[three.length - 1]];
+  assert.notEqual(gd.baseIdOf(a), gd.baseIdOf(b));
+  pairUp(a);
+  pairUp(b);
+  p0.shop.slots[0] = card(a);
+  p0.shop.slots[1] = card(b);
+  const eligible = h.m.pool._eligible({ tier: 6, extra: p0.diyStock?.entries?.size ? [...p0.diyStock.entries] : null });
+  const total = eligible.reduce((s, [, n]) => s + n, 0);
   let done = false;
-  for (const seed of [61, 62, 63, 64, 65, 66, 67, 68]) {
-    const { h, gd, p0, card, candidates, pairUp } = seat(seed, { round: 10, level: 6, funds: 30 });
-    const three = candidates.filter((x) => gd.mergeCount(x) === 3 && gd.tierOf(x) === 6);
-    const [a, b] = [three[seed % three.length], three[(seed * 3 + 1) % three.length]];
-    if (gd.baseIdOf(a) === gd.baseIdOf(b)) continue;
-    pairUp(a);
-    pairUp(b);
-    p0.shop.slots[0] = card(a);
-    p0.shop.slots[1] = card(b);
+  let cum = 0;
+  for (const [, n] of eligible) {
+    h.m.rngShop = scriptedStream([(cum + 0.25) / total, 0.37, 0.71, 0.13, 0.58, 0.91]);
+    cum += n;
     const ord = prtsMergeOrder(h.m, p0, buildContext(h.m, p0));
     if (!ord || !(ord.total > ord.other + 1e-6)) continue;
+    const where = `${a} and ${b}, first draw ${((cum - n + 0.25) / total).toFixed(4)}`;
     const firstId = p0.shop.slots[ord.first].id;
     const want = ord.reads[0].pickId;
     const bought = [];
@@ -206,12 +228,12 @@ test('SP16: her buy loop takes the better order first and then takes the pick sh
       return realPick(idx);
     };
     runGen(prtsBuyLoopSteps(h.m, p0, { fillOnly: false, maxRefreshes: 0, infinite: false, foresight: true }));
-    assert.equal(bought[0], firstId, `seed ${seed}: the better order's merge first`);
-    assert.equal(picked[0], want, `seed ${seed}: the pick she valued the merge by`);
+    assert.equal(bought[0], firstId, `${where}: the better order's merge first`);
+    assert.equal(picked[0], want, `${where}: the pick she valued the merge by`);
     done = true;
     break;
   }
-  assert.ok(done, 'a seed with two merges whose orders differ');
+  assert.ok(done, 'a case with two merges whose orders differ');
 });
 
 test('SP16: a merge she cannot read falls back to the tier value', () => {

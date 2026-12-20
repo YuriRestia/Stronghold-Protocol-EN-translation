@@ -343,7 +343,8 @@ export class MatchCore {
     this.itemPool = new SharedItemPool(this.gd, () => this.order, this.roomScale);
     for (const ps of this.order) {
       const prof = ps.isBot ? profileOf(this.botFor(ps)) : null;
-      const picks = prof ? (typeof prof.diyPicksFor === 'function' ? prof.diyPicksFor(ps.seat) : prof.diyPicks) : null;
+      // the match itself goes along: a per-seat picker may draw its loadout from the seed (botPrtsMacro.js prtsDiyPicksFor)
+      const picks = prof ? (typeof prof.diyPicksFor === 'function' ? prof.diyPicksFor(ps.seat, this) : prof.diyPicks) : null;
       if (picks) ps.setDiy(picks, { bot: true, ...(this.diyKitted ? { kitted: this.diyKitted } : {}) });
     }
     const off = new Set([...bans.drawn, ...bans.staticOff]);

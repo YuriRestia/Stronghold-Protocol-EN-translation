@@ -6,6 +6,8 @@
 //     tools/botbench.mjs stores it in the shard result as `prepStats`, so the summary job does not need the full records.
 //   * renderEarlyMid(suites): the markdown section, one table for rounds 1-5 and one for rounds 6-10, a column per bot.
 //     The CI summary job calls the CLI: node tools/botbench-earlymid.mjs merged_groups.json bot1,bot2 >> summary.md
+//   * (fork) renderDiyPicks(suites, names): per bot, a row per custom (自选) pick and skill the seats held (botbench rows
+//     `diy`), how many seats and how many of those matches cleared the first area (won the Final Assault).
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -245,6 +247,75 @@ export function renderTopTeams(suites, names = {}) {
   return out;
 }
 
+/** At most this many custom pick rows per bot (9 picks × 3 skills fit). */
+const DIY_ROWS_MAX = 32;
+
+/**
+ * (fork) Per custom pick and skill of one bot's rows (botbench `diy`: pid -> [[slot, charId, skillIndex], …]): the seats
+ * that held it and, of those, the seats whose match cleared the first area (`victory`; a match stopped by --max-round has
+ * no win and is left out of that count, `decided`). Map key `<charId>:<skillIndex>`.
+ * @param {object[]} rows
+ * @returns {Map<string, { charId: string, skillIndex: number, seats: number, decided: number, cleared: number }>}
+ */
+export function diyPickBreakdown(rows) {
+  const out = new Map();
+  for (const r of rows) {
+    if (!r || !r.diy) continue;
+    const decided = r.stoppedAfter == null;
+    for (const picks of Object.values(r.diy)) {
+      for (const [, charId, skillIndex] of Array.isArray(picks) ? picks : []) {
+        const key = `${charId}:${skillIndex}`;
+        const g = out.get(key) ?? { charId, skillIndex, seats: 0, decided: 0, cleared: 0 };
+        out.set(key, g);
+        g.seats++;
+        if (decided) {
+          g.decided++;
+          if (r.victory) g.cleared++;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * (fork) The custom pick section: per suite and bot with any `diy` rows, a table of pick (English name), skill (S1..S3),
+ * seats and first-area clears of those seats' matches. names: charId -> English name (ids without one print as the id).
+ * Returns [] when no row carries custom picks.
+ */
+export function renderDiyPicks(suites, names = {}) {
+  const out = [];
+  for (const { suite, bots } of suites) {
+    for (const { bot, rows } of bots) {
+      const picks = [...diyPickBreakdown(rows).values()]
+        .sort((a, b) => b.seats - a.seats || (a.charId < b.charId ? -1 : a.charId > b.charId ? 1 : a.skillIndex - b.skillIndex))
+        .slice(0, DIY_ROWS_MAX);
+      if (!picks.length) continue;
+      if (!out.length) {
+        out.push('### Custom picks', '');
+        out.push('Per custom pick and the skill it fielded: the seats that held it and how many of those seats\' matches cleared the first area (won the Final Assault). "n/a" = every such match stopped early.', '');
+      }
+      out.push(`#### ${suite}: ${bot}`, '', '| pick | skill | seats | first area cleared |', '|---|---|---:|---:|');
+      for (const g of picks) {
+        const name = names[g.charId] ? `${names[g.charId]} (${g.charId})` : g.charId;
+        out.push(`| ${name} | S${g.skillIndex + 1} | ${g.seats} | ${g.decided ? `${g.cleared}/${g.decided} (${pct(g.cleared / g.decided)})` : 'n/a'} |`);
+      }
+      out.push('');
+    }
+  }
+  return out;
+}
+
+/**
+ * charId -> English name of the custom-pick operators: data/backups.json `units` (the operator's Chinese name) and
+ * data/i18n/en.json `names`; ids with no entry are left out (the summary then prints the id).
+ */
+export function operatorNames(root = new URL('../', import.meta.url)) {
+  const units = JSON.parse(readFileSync(new URL('data/backups.json', root), 'utf8')).units || {};
+  const en = JSON.parse(readFileSync(new URL('data/i18n/en.json', root), 'utf8')).names || {};
+  return Object.fromEntries(Object.entries(units).filter(([, u]) => en[u?.name]).map(([id, u]) => [id, en[u.name]]));
+}
+
 /** band id -> English name from data/bands.json + data/i18n/en.json (`names`, a zh -> en map); ids with no entry are left out. */
 export function bandNames(root = new URL('../', import.meta.url)) {
   const bands = JSON.parse(readFileSync(new URL('data/bands.json', root), 'utf8'));
@@ -263,4 +334,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   process.stdout.write(`\n${renderEarlyMid(suites).join('\n')}\n`);
   const top = renderTopTeams(suites, bandNames());
   if (top.length) process.stdout.write(`\n${top.join('\n')}\n`);
+  const diy = renderDiyPicks(suites, operatorNames());
+  if (diy.length) process.stdout.write(`\n${diy.join('\n')}\n`);
 }

@@ -37,9 +37,8 @@ import {
   isTeamSustainRec,
   ownedBandSummary,
   pickPrtsBand,
-  prtsDiyPicksForSeat,
-  prtsDiyT5PicksForSeat,
-  prtsDiyT6PicksForSeat,
+  PRTS_DIY_POOL,
+  prtsDiyPicksFor,
   prtsLevelUp,
   prtsRoleOf,
   syncPrtsState,
@@ -215,64 +214,35 @@ test('prts is registered in BOT_STRATEGIES, builtinBotStrategy, and passes Worke
   assert.ok(walked.has('botPrtsForesight.js'));
 });
 
-test('prts per-seat diyPicksForSeat validates for seats 0..3 and assigns distinct squads', () => {
+test('prts custom pick tactics draw valid loadouts from her pool for seats 0..3 and spread the pool over the team', () => {
   const profile = profileOf('prts');
   assert.ok(profile?.tactics?.length);
-  assert.equal(typeof PRTS_DIY.diyPicksForSeat, 'function');
-
-  const seenChars = new Set();
-  const seatSets = [];
-  for (let seat = 0; seat < 4; seat++) {
-    const picks = prtsDiyPicksForSeat(seat);
-    assert.deepEqual(PRTS_DIY.diyPicksForSeat({}, seat), picks);
-    const res = validateDiyPicks(picks, {
-      data: { chess: DATA.chess, backups: DATA.backups },
-      kitted: KITTED_CHARS,
-    });
-    assert.equal(res.ok, true, `seat ${seat}: ${JSON.stringify(res)}`);
-    seatSets.push(Object.values(res.picks).map((p) => p.charId).sort());
-    for (const p of Object.values(res.picks)) seenChars.add(p.charId);
-  }
-
-  for (const id of ['char_4247_oxi', 'char_4231_clemnt', 'char_1015_aglna2', 'char_4182_oblvns', 'char_1050_chen3', 'char_4152_morphs', 'char_1052_kalts2', 'char_1035_wisdel', 'char_4133_logos']) {
-    assert.ok(seenChars.has(id), `expected ${id} in PRTS per-seat DIY pool`);
-  }
-  assert.notDeepEqual(seatSets[0], seatSets[1], 'seat 0 and seat 1 DIY rosters should be distinct');
-
   assert.equal(typeof profile.diyPicksFor, 'function');
-  assert.equal(typeof PRTS_DIY_T5.diyPicksForSeat, 'function');
-  for (let seat = 0; seat < 4; seat++) {
-    const picksT5 = prtsDiyT5PicksForSeat(seat);
-    assert.deepEqual(PRTS_DIY_T5.diyPicksForSeat({}, seat), picksT5);
-    const keys = Object.keys(picksT5);
-    assert.equal(keys.length, 2);
-    assert.ok(keys.every((k) => k.startsWith('chess_char_5_diy')), `seat ${seat} T5 DIY must omit T6 slots`);
-    const res = validateDiyPicks(picksT5, {
-      data: { chess: DATA.chess, backups: DATA.backups },
-      kitted: KITTED_CHARS,
-    });
-    assert.equal(res.ok, true, `T5 seat ${seat}: ${JSON.stringify(res)}`);
-  }
-
-  assert.equal(typeof PRTS_DIY_T6.diyPicksForSeat, 'function');
-  const seenT6 = [];
-  for (let seat = 0; seat < 4; seat++) {
-    const picksT6 = prtsDiyT6PicksForSeat(seat);
-    assert.deepEqual(PRTS_DIY_T6.diyPicksForSeat({}, seat), picksT6);
-    const keys = Object.keys(picksT6);
-    assert.equal(keys.length, 2);
-    assert.ok(keys.every((k) => k.startsWith('chess_char_6_diy')), `seat ${seat} T6 DIY must omit T5 slots`);
-    const res = validateDiyPicks(picksT6, {
-      data: { chess: DATA.chess, backups: DATA.backups },
-      kitted: KITTED_CHARS,
-    });
-    assert.equal(res.ok, true, `T6 seat ${seat}: ${JSON.stringify(res)}`);
-    seenT6.push(Object.values(res.picks).map((p) => p.charId).sort());
-  }
-  assert.notDeepEqual(seenT6[0], seenT6[1], 'seat 0 and seat 1 T6 DIY rosters should be distinct');
-
   const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 77, seats: botSeats(4), botStrategy: 'prts' });
   try {
+    // a stand-in match of four PRTS seats on this data and table, as the tactics see it at setup
+    const m = { seed: 77, gd: h.m.gd, order: h.m.order.map((ps) => ({ seat: ps.seat, isBot: true })), botFor: () => ({ id: 'prts' }) };
+    const cases = [[PRTS_DIY, 'chess_char_', 4], [PRTS_DIY_T5, 'chess_char_5_diy', 2], [PRTS_DIY_T6, 'chess_char_6_diy', 2]];
+    for (const [tactic, prefix, n] of cases) {
+      assert.equal(typeof tactic.diyPicksForSeat, 'function');
+      const seen = new Set();
+      const sets = [];
+      for (let seat = 0; seat < 4; seat++) {
+        const picks = tactic.diyPicksForSeat({}, seat, m);
+        const keys = Object.keys(picks);
+        assert.equal(keys.length, n, `${tactic.id} seat ${seat}: ${n} slots`);
+        assert.ok(keys.every((k) => k.startsWith(prefix)), `${tactic.id} seat ${seat}: only its own tier's slots`);
+        const res = validateDiyPicks(picks, { data: { chess: DATA.chess, backups: DATA.backups }, kitted: KITTED_CHARS });
+        assert.equal(res.ok, true, `${tactic.id} seat ${seat}: ${JSON.stringify(res)}`);
+        sets.push(Object.values(res.picks).map((p) => p.charId).sort());
+        for (const p of Object.values(res.picks)) seen.add(p.charId);
+      }
+      assert.notDeepEqual(sets[0], sets[1], `${tactic.id}: seat 0 and seat 1 hold different picks`);
+      // two slots x four seats = 8 picks of a pool of 9, all different; four slots x four seats hold the whole pool
+      assert.equal(seen.size, Math.min(PRTS_DIY_POOL.length, 4 * n), `${tactic.id}: as much of the pool as the team can field`);
+      assert.deepEqual(tactic.diyPicks({}), prtsDiyPicksFor(null, 0, Object.keys(tactic.diyPicks({}))), `${tactic.id}: the static picks are seat 0 of seed 1`);
+    }
+
     h.start();
     const diy0 = h.m.order[0].diy || {};
     const keys0 = Object.keys(diy0);

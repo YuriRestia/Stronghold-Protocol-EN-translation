@@ -216,9 +216,25 @@ function legalBands(mode) {
     .map(([id]) => id);
 }
 
+/** At most this many custom picks are listed per seat (the data has four slots). */
+const DIY_SHOWN_MAX = 4;
+
+/**
+ * The seat's custom (自选) picks as the match fixed them (its private view's `diy`: slot → { charId, skillIndex }), in
+ * slot order: the operator's name from the page's data and the skill as "S1".."S3" (skillIndex is 0-based).
+ */
+function diyPicksOf(priv) {
+  const diy = priv?.diy && typeof priv.diy === 'object' ? priv.diy : {};
+  const units = data.get('backups')?.units || {};
+  return Object.keys(diy).sort().slice(0, DIY_SHOWN_MAX).map((slot) => {
+    const p = diy[slot] || {};
+    return { slot, name: units[p.charId]?.name || p.charId || '?', skill: Number.isInteger(p.skillIndex) ? `S${p.skillIndex + 1}` : '' };
+  });
+}
+
 /**
  * What the tape says of `seat` at step `abs`: the strategy it drafted (null before its pick), whether the run forced
- * one, PRTS's role now and its changes ([round, role] pairs).
+ * one, PRTS's role now and its changes ([round, role] pairs), and its custom picks with their skills.
  */
 function seatInfo(abs, seat) {
   const v = abs >= 0 ? tape.view(abs, seat) : null;
@@ -228,6 +244,7 @@ function seatInfo(abs, seat) {
   return {
     seat, name: p?.name || `Seat ${seat + 1}`, band: p?.bandId || null, forced, alive: p?.alive !== false,
     prts: !!t?.prts, role: t?.prts ? t.role || null : null, roles: t?.prts && Array.isArray(t.roles) ? t.roles : [],
+    diy: diyPicksOf(v?.priv),
   };
 }
 
@@ -859,12 +876,13 @@ function SeatTable() {
   if (!th.liveId || !step) return null;
   const infos = step.seats.map((s) => seatInfo(abs, s.seat));
   return html`<h3>This match (seed ${th.opts?.seed ?? '-'}, R${step.round})</h3>
-    <table class="th-seat-table"><thead><tr><th>Seat</th><th>Strategy</th><th>Role</th><th></th></tr></thead><tbody>
+    <table class="th-seat-table"><thead><tr><th>Seat</th><th>Strategy</th><th>Role</th><th>Custom picks</th><th></th></tr></thead><tbody>
       ${infos.map((info) => html`<tr class=${cx(info.seat === th.seat && 'is-on')}>
         <td>${info.seat + 1}${info.alive ? '' : ' (out)'}</td>
         <td title=${seatTitle(info)}>${info.band ? html`<${BandIcon} bandId=${info.band} size="sm" /> ${bandName(info.band)}` : html`<span class="th-why">picking…</span>`}
           <span class="th-why">${info.forced ? (info.band && info.band !== info.forced ? ` forced ${bandName(info.forced)} (taken)` : ' forced') : info.band ? ' her own pick' : ''}</span></td>
         <td>${info.role ? html`<b class=${cx('th-role', `is-${info.role}`)}>${roleName(info.role)}</b>${info.roles.length > 1 ? html` <span class="th-why">${roleHistory(info)}</span>` : null}` : html`<span class="th-why">${info.prts ? 'not known yet' : 'not a PRTS seat'}</span>`}</td>
+        <td>${info.diy.length ? info.diy.map((d) => `${d.name} ${d.skill}`).join(', ') : html`<span class="th-why">none</span>`}</td>
         <td><button type="button" onClick=${() => { switchSeat(info.seat); setT({ launcher: false }); }}>Watch</button></td>
       </tr>`)}
     </tbody></table>`;

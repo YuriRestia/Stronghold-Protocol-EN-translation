@@ -353,6 +353,21 @@ round's healing need (`prtsNoteBleed`, `prtsBoardNeedGrades` `bleed`); the part 
 is a buy value (`prtsNeedGain`) and a lineup value (`needLineupPoints`), the base need staying with the healer terms. It
 reads the next wave only, from one battle, totals over the board, not per lane; a calm board changes nothing.
 
+Her custom (自选) loadout is drawn per match and seat from one pool (`botPrtsMacro.js` `PRTS_DIY_POOL`, playbook DR7 /
+DR7b): her nine picks, each with its module and the skill agreed with the owner (one fixed skill, or two drawn at even
+odds from the match seed on the pick's own stream, `deriveSeed(seed, 'prts-diy:<operator>')`, so no shop, meta or bot
+stream moves). `prtsDiyRanked` orders the picks by the profile table's lane damage at the skill drawn (`jobs.dealsRank`,
+last band, elite form, the row of the pick's highest-tier measured slot; single target breaks ties; the pool order
+without a table), and `prtsDiyLoadout` lets the team's PRTS seats (the bot seats of a squad playing the same strategy)
+draft them in a snake order from a seed-drawn first seat over the tactic's slots (`prts`: the two tier 6 slots): never
+an operator twice in a loadout (one owned operator fills one slot, shared/diy.js `validateDiyPicks`), at most one pick
+per core alliance, a pick a teammate holds only when nothing else fits (the game allows it: each player has a stock of
+its own). A pick goes to a slot the table measured it in when one is free, since the table keys a pick by its slot. The
+same seed, seat and team give the same loadout. A human seat, under AI 托管 or not, keeps the picks it brought (only bot
+seats are asked at setup, `MatchCore.js`). The skill in use is in the record (`setup.diy`), the theater's seat table
+("S2" / "S3"), the botbench rows (`diy`) and the sweep summary's custom pick table (`botbench-earlymid.mjs`
+`renderDiyPicks`).
+
 Her co-op role follows the strategy each seat holds, not the seat number or the pick order (`botPrtsRoles.js`
 `prtsTeamRoles`). Each strategy has a hyper affinity, the share of top 10% human teams' seats holding it that played
 hyper (`HYPER_AFFINITY`: Jessica 84, Muelsyse 77, Suzuran and Du Yaoye 73, Cannot 67, Justin Jr. 50, Paganini and

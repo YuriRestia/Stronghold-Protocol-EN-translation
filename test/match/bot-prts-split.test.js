@@ -8,7 +8,13 @@ import { readFileSync } from 'node:fs';
 import { bountyKillChance, faItemMods } from '../../server/match/bot.js';
 import { profileOf } from '../../server/match/botTactics.js';
 import { PRTS_BOT, PRTS_MAX_REFRESHES } from '../../server/match/botPrts.js';
-import { fundsReserveOf, prtsDiyT6PicksForSeat, prtsState } from '../../server/match/botPrtsMacro.js';
+import { fundsReserveOf, prtsState } from '../../server/match/botPrtsMacro.js';
+
+/** A human's saved tier 6 custom loadout (data, as the room sends it): Talulah S3 and Ch'en the Dawnstreak S3. */
+const HUMAN_T6_PICKS = Object.freeze({
+  chess_char_6_diy1_a: { charId: 'char_4247_oxi', skillIndex: 2, uniEquipId: null },
+  chess_char_6_diy2_a: { charId: 'char_1050_chen3', skillIndex: 2, uniEquipId: 'uniequip_002_chen3' },
+});
 import {
   prtsBuyLoopSteps,
   prtsHandStuck,
@@ -535,7 +541,7 @@ test('PRTS split: a taken-over seat keeps its protected pieces in the first prep
   const custom = 'chess_char_6_diy1_a';
   const play = (benchFirst) => {
     const seats = [
-      { seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: prtsDiyT6PicksForSeat(0) },
+      { seat: 0, playerId: 'p_0', name: 'P0', isBot: false, connected: true, diy: HUMAN_T6_PICKS },
       ...botSeats(4).slice(1),
     ];
     const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', fake: true, seed: 31, seats, botStrategy: 'prts' });

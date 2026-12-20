@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepStatsOf, phaseMetrics, renderEarlyMid, EARLY } from '../tools/botbench-earlymid.mjs';
+import { prepStatsOf, phaseMetrics, renderEarlyMid, EARLY, diyPickBreakdown, renderDiyPicks, operatorNames } from '../tools/botbench-earlymid.mjs';
 
 const full = {
   actions: [
@@ -46,4 +46,22 @@ test('renderEarlyMid prints one table per phase with a column per bot', () => {
   assert.match(text, /#### demo: Mid game \(rounds 6-10\)/);
   assert.match(text, /\| Rounds cleared with no leaks \| n\/a \| 50\.0% \|/);
   if (process.env.SHOW_EARLYMID) console.log(text);
+});
+
+test('custom pick table: seats per pick and skill, first-area clears of their matches, stopped matches left out', () => {
+  const rows = [
+    { victory: true, diy: { s0: [['chess_char_6_diy1_a', 'char_4231_clemnt', 1]], s1: [['chess_char_6_diy1_a', 'char_4231_clemnt', 2]] } },
+    { victory: false, diy: { s0: [['chess_char_6_diy1_a', 'char_4231_clemnt', 1]] } },
+    { victory: false, stoppedAfter: 10, diy: { s0: [['chess_char_6_diy1_a', 'char_4231_clemnt', 1]] } },
+    { victory: true },
+  ];
+  const by = diyPickBreakdown(rows);
+  assert.deepEqual(by.get('char_4231_clemnt:1'), { charId: 'char_4231_clemnt', skillIndex: 1, seats: 3, decided: 2, cleared: 1 });
+  assert.deepEqual(by.get('char_4231_clemnt:2'), { charId: 'char_4231_clemnt', skillIndex: 2, seats: 1, decided: 1, cleared: 1 });
+  const names = operatorNames();
+  assert.equal(names.char_4231_clemnt, 'Clementia', 'names from the data and the English pack');
+  const text = renderDiyPicks([{ suite: 'demo', bots: [{ bot: 'prts', rows }] }], names).join('\n');
+  assert.match(text, /\| Clementia \(char_4231_clemnt\) \| S2 \| 3 \| 1\/2 \(50\.0%\) \|/);
+  assert.match(text, /\| Clementia \(char_4231_clemnt\) \| S3 \| 1 \| 1\/1 \(100\.0%\) \|/);
+  assert.deepEqual(renderDiyPicks([{ suite: 'demo', bots: [{ bot: 'legacy', rows: [{ victory: true }] }] }]), [], 'no custom picks, no section');
 });
