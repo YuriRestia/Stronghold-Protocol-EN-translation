@@ -14,7 +14,7 @@
 // Runs in Node and in a browser Worker: no Node APIs. The wall clock is only read for the caller's slice budget.
 
 import { buildBattleSpec, createBattleFromSpec } from '../sim/spec.js';
-import { REHEARSAL_ORDERS, rehearsalCap, RehearsalScore } from '../sim/rehearsal.js';
+import { REHEARSAL_ORDERS, rehearsalCap, rehearsalOutcome, RehearsalScore } from '../sim/rehearsal.js';
 import { morphBattleOpt } from '../../shared/plugins/rules.js';
 
 /** The most candidates one pooled rehearsal takes (owner's cap, 2026-12-19). */
@@ -23,7 +23,9 @@ export const POOL_MAX_CANDIDATES = 64;
 /**
  * The rehearsal limits the pool may take: one of PRTS's rankings ('losses' or a role order, REHEARSAL_ORDERS) with no
  * adaptive stop (the pick does not depend on the order). A role order that ranks the layers gained above the leaks stops
- * no candidate early (RehearsalScore.alive), so scoring every candidate in full picks the same index there too.
+ * no candidate early (RehearsalScore.alive), so scoring every candidate in full picks the same index there too. Limits
+ * that keep every outcome (`outcomes`, a hyper's two prepared layouts) are poolable: the pooled job keeps them itself
+ * (`job.outcomes`).
  */
 export function poolableLimits(limits) {
   return !!limits && limits.order !== null && REHEARSAL_ORDERS.includes(limits.order) && !limits.stage && !limits.tickBudget;
@@ -79,25 +81,11 @@ export class CandidateRun {
 /**
  * What RehearsalScore.note reads of a finished battle, for one player, as plain data that crosses a postMessage: the
  * battle's kind and time limit, the result's reason, time and synthetic flag, and that player's counted leaks, leader
- * damage, kills, own losses and layers gained.
+ * damage, kills, own losses and layers gained (server/sim/rehearsal.js rehearsalOutcome, the record a sequential run
+ * keeps too).
  */
 export function candidateOutcome(battle, playerId) {
-  const r = battle && typeof battle.result === 'function' ? battle.result() : null;
-  if (!r) return null;
-  const pp = r.perPlayer && r.perPlayer[playerId];
-  const mine = pp ? {
-    leaked: (pp.leaked || []).map((l) => ({ counted: !!l && l.counted !== false })),
-    bossDamage: Number(pp.bossDamage) || 0,
-    killed: pp.killed || 0,
-    deaths: Number(pp.deaths) || 0,
-    layerGains: { ...(pp.layerGains || {}) },
-  } : null;
-  return {
-    kind: battle.kind ?? null,
-    timeLimit: Number.isFinite(battle.timeLimit) ? battle.timeLimit : null,
-    result: { reason: r.reason ?? null, time: Number.isFinite(r.time) ? r.time : null, synthetic: !!r.synthetic,
-      perPlayer: mine ? { [playerId]: mine } : {} },
-  };
+  return rehearsalOutcome(battle, playerId);
 }
 
 /**
@@ -167,6 +155,12 @@ export function createPooledRehearsalJob(m, ps, chosen, plans, inputs, cap, limi
   const job = {
     chosen, plans: plans.slice(0, n), inputs: inputs.slice(0, n), cap: ticks, limits, stats: null, best: plans[0], done: false,
     pending: false, pooled: true, handle: null,
+    /**
+     * (fork, playbook RH2) Every candidate's outcome by index (undefined while out, null for none): the same record a
+     * sequential run keeps in `limits.outcomes`, so the pick of another order over these battles is known without
+     * another battle (botPrtsPlacement.js prtsPrepareTwoPicks).
+     */
+    outcomes,
     run(budgetMs = Infinity) {
       if (job.done) return true;
       if (!job.submitted) submit();

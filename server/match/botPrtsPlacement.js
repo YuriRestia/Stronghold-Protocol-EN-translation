@@ -38,7 +38,7 @@ import {
 import { computeBonds, pieceBonds, thresholdsOf } from './bondsMeta.js';
 import { DIRS, frontOf } from '../sim/dir.js';
 // (fork) 64: the most candidates one PRTS prep rehearses, live (pooled) or count-based (MatchCore botRehearsal)
-import { POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
+import { pickOutcomes, POOL_MAX_CANDIDATES } from './botRehearsalPool.js';
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import {
   gdOf,
@@ -74,7 +74,7 @@ import {
   prtsLineupScore,
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
-import { prtsRehearsalLimits } from './botPrtsJudge.js';
+import { prtsJudgeOrder, prtsRehearsalLimits } from './botPrtsJudge.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
 import { prtsProbeCharge } from './botPrtsProbe.js';
 import {
@@ -502,8 +502,49 @@ function prepEndMatch(m, ps) {
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
   const charged = prtsProbeCharge(m, ps);
   if (charged > 0) opts = { ...opts, candidateLimit: Math.min(opts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps)) };
-  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits: prtsRehearsalLimits(m, ps) });
+  const limits = prtsRehearsalLimits(m, ps);
+  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
+  if (job && Array.isArray(limits.outcomes)) prtsPrepareTwoPicks(m, ps, job, limits);
+  return job;
+}
+
+/**
+ * (fork, playbook RH2 / RH5) The hyper's two prepared layouts from one rehearsal. Her job ran (or runs) every candidate
+ * under the 'hyper' order with no early stop and kept each outcome (`job.outcomes` on the page's pool, else
+ * `limits.outcomes`, filled by RehearsalRun), so the pick under 'hyper' and the pick under 'anchor' are both known from
+ * the same battles. `job.best` becomes the pick of the order her signal calls for when it is read: bot.js prepEnd reads it
+ * once, as it commits the layout, so a teammate's forecast that arrives after her rehearsal switches her to the other
+ * prepared layout and nothing is rehearsed again. The run's own pick (what the job's rehearsal writes into `job.best`)
+ * stands while no outcome is in. `job.fieldedIndex()` names the candidate fielded now (the record's mark, botRunner.js),
+ * `job.twoPicks()` both picks.
+ * @param {any} m @param {any} ps @param {any} job @param {{ outcomes: any[] }} limits
+ */
+export function prtsPrepareTwoPicks(m, ps, job, limits) {
+  const outcomes = () => (Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes);
+  const pickOf = (order) => {
+    const list = outcomes();
+    if (!list.some(Boolean)) return null;
+    return pickOutcomes(list, ps.playerId, order).index;
+  };
+  /** what the rehearsal itself picked (the 'hyper' order): the layout while no outcome is in */
+  let ran = job.best;
+  job.twoPicks = () => ({ hyper: pickOf('hyper'), anchor: pickOf('anchor') });
+  job.fieldedIndex = () => {
+    const index = pickOf(prtsJudgeOrder(m, ps) === 'hyper' ? 'hyper' : 'anchor');
+    return index != null && job.plans[index] ? index : null;
+  };
+  Object.defineProperty(job, 'best', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const index = job.fieldedIndex();
+      return index != null ? job.plans[index] : ran;
+    },
+    set(plan) {
+      ran = plan;
+    },
+  });
   return job;
 }
 

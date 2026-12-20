@@ -341,9 +341,7 @@ leaking candidate early, so a hyper's candidates run to their cap. The layout re
 ranks first keeps today's weight (a layer 1.4, a leak 12 to 45 by LP), each one below gets a weight whose whole range
 stays under one step of the one above, bounded by the battle's enemies and the deploy cap (`prtsCombatWeights`); a hyper
 alternative that gains more stacks this round passes the leak gates and needs only the +5 margin, an anchor alternative
-never leaks more than the base this round. The anchor's "fewest own losses when a unite phase is coming" is not split
-out: the unite phase (`unite.js` `planUnite`) runs only when an alive seat leaked and another was perfect, which she
-cannot know at prep time. Her main alliance one member below a threshold she reaches is one lineup candidate (row RH4,
+never leaks more than the base this round. Her main alliance one member below a threshold she reaches is one lineup candidate (row RH4,
 `botPrtsPlacement.js` `buildOneShortLineup`: only when its fielded count is exactly a threshold of `data/bonds.json`, one
 member out and her best benched non-member in by her lineup score), on the default and sustain paths, kept among the
 candidates the prep's count simulates (`keepCandidate`): no extra battle. When the planner's first rehearsal of the round
@@ -352,6 +350,27 @@ second, over the profile table's reference healing demand (the band's median of 
 round's healing need (`prtsNoteBleed`, `prtsBoardNeedGrades` `bleed`); the part of the heals deficit above the base need
 is a buy value (`prtsNeedGain`) and a lineup value (`needLineupPoints`), the base need staying with the healer terms. It
 reads the next wave only, from one battle, totals over the board, not per lane; a calm board changes nothing.
+
+PRTS seats tell each other before the battle whether they expect to leak (row RH5, `botPrtsLeakSignal.js`). The
+planner's first rehearsal of her board (rounds 6 to the boss round) is her forecast, `ps._botLeakSignal = { round,
+leak }`; in a browser-run room her plan batch carries it to the server (about 40 bytes, `botWorld.js`
+`encodePlanMemo` / `applyPlanMemo`), before the next seat's snapshot is built. A seat reads a teammate's forecast of this
+round only when that teammate is earlier in the seat order, since every run mode plans the seats one at a time in that
+order; any other teammate (a later seat, a human, another strategy's bot, an earlier seat that published nothing)
+counts by whether its last real battle leaked (`lastResults`), and with no battle yet (round 1) it may leak. So the
+reading is the same on the server, in the host's Worker and on its pool, whatever order the seats finish thinking in.
+The layout rehearsal's own result is not published: in a browser-run room it ends after the next seat's snapshot. A
+designated hyper judges by the stacks-first order only while every anchor teammate (an alive seat that is not a hyper,
+a human included) is taken to clear without a leak, else by the anchor order (row RH2). She prepares both layouts from
+one rehearsal: it runs every candidate to its end under the hyper order (no early stop, as before) and keeps each
+outcome (`RehearsalRun` `outcomes`, the pooled job's `outcomes`), and the layout committed is the pick of the order the
+signal calls for when `prepEnd` reads `job.best` (`botPrtsPlacement.js` `prtsPrepareTwoPicks`): a forecast that changes
+after her rehearsal switches her to the other prepared layout with no battle more. In a server-run room her rehearsal
+stays on the server's thread instead of the host's browser or the room pool, which answer only an index. Her planner and
+buy probes read the order when they run. An anchor that hears a teammate will leak expects a unite phase and judges by
+the `unite` order: fewer leaks, then fewer own operators lost, then more stacks, then the quicker clear (the planner:
+every loss of a full board weighs less than one leak, and an alternative that loses more operators than the base at
+equal leaks does not take its place). A boss round keeps the boss order.
 
 Her custom (自选) loadout is drawn per match and seat from one pool (`botPrtsMacro.js` `PRTS_DIY_POOL`, playbook DR7 /
 DR7b): her nine picks, each with its module and the skill agreed with the owner (one fixed skill, or two drawn at even
@@ -420,12 +439,13 @@ Tuning switch for sweeps: the Match option `prtsHypers` (1 or 2 forces the team'
 and her pick read; `tools/botbench.mjs --prts-hypers 1|2|auto`, the `botbench-matrix` workflow's `prts_hypers` input;
 `botPrtsRoles.js` `prtsHyperMode`). Absent, `auto` or any other value plays the default auto mode: live rooms, the
 host-browser copy of a match and the theater never set it.
-A measurement switch beside it: the Match option `prtsHyperJudge` `'anchor'` (`tools/botbench.mjs --prts-hyper-judge
-hyper|anchor`, the workflow's `prts_hyper_judge` input) judges a designated hyper by the anchor order everywhere the
-order is read (the layout rehearsal and the page's pool, the buy probes, the planner's weights and leak gates;
-`botPrtsJudge.js` `prtsHyperJudge`); her role, picks and every other hyper rule stay. It travels in the bot world
-(`botWorld.js` `MATCH_FIELDS`), so the planner's shadow reads it too. Absent, `'hyper'` or any other value plays the
-default; live rooms never set it.
+A measurement switch beside it: the Match option `prtsHyperJudge` (`tools/botbench.mjs --prts-hyper-judge
+signal|anchor|always`, the workflow's `prts_hyper_judge` input) judges a designated hyper by the anchor order
+(`'anchor'`) or by the stacks-first order whatever her anchors signal (`'always'`, the default before row RH5)
+everywhere the order is read (the layout rehearsal and the page's pool, the buy probes, the planner's weights and leak
+gates; `botPrtsJudge.js` `prtsHyperJudge`); her role, picks and every other hyper rule stay, and only the default keeps
+two prepared layouts. It travels in the bot world (`botWorld.js` `MATCH_FIELDS`), so the planner's shadow reads it too.
+Absent, `'signal'` or any other value plays the default (the signal decides); live rooms never set it.
 
 An override belongs to the seat number, not to who sits there: an AI teammate and a human under AI takeover on that
 seat both play it, as both play `SP_BOT_STRATEGY` on a seat without one. Every hook of a seat (band and card

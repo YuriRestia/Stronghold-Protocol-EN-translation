@@ -10,6 +10,7 @@
 // A bot's band or card pick is a small task on the same frames: one `final` batch with one move (design B10).
 //
 // Live frames: b.botTask → b.botReceived (at once) → b.botMoves { batch: 'plan' } → b.botAck → b.botMoves { batch: 'final' }.
+// (fork) A PRTS seat's plan batch may carry a memo with its leak forecast of the round (botWorld.js applyPlanMemo).
 // A receipt with `starting: true` says the page's Worker is still starting: b.botLoaded then opens the plan window, and
 // BOT_START_MS bounds the wait for it, so a Worker that never comes up still fails over.
 // b.botHurry stops the rehearsal at the best layout so far, b.botCancel drops the task. No receipt, a silent executor, a
@@ -21,7 +22,7 @@
 import { PHASE, ERR } from '../../../shared/constants.js';
 import { validateC2S } from '../../../shared/protocol.js';
 import { createRng, deriveSeed } from '../../sim/rng.js';
-import { buildWorld, seatHash, applyMemo } from '../botWorld.js';
+import { buildWorld, seatHash, applyMemo, applyPlanMemo } from '../botWorld.js';
 import { DELAYS, OK, fail } from './common.js';
 
 /** Uids reserved per task: far more pieces than a prep can create (a batch holds at most MAX_BATCH_MOVES moves). */
@@ -499,6 +500,9 @@ export class MatchBotTasks {
       if (ps.ready) break;
     }
     if (batch === 'final') applyMemo(ps, memo);
+    // (fork, PRTS playbook RH5) a plan that stands carries the seat's leak forecast to the seats after it (their
+    // snapshots are built after this ack); a stale plan's is dropped with it, the fresh attempt sends its own
+    else if (!stale) applyPlanMemo(ps, memo, this.round);
     try { this.flush(); } catch (e) { this.reportError('flush', e); }
     if (stale) {
       if (++active.stale >= MAX_BOT_ATTEMPTS) { this._endBotTask(active); return { ok: true, applied, stale }; }

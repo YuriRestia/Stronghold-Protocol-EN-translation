@@ -45,18 +45,24 @@ test('botbench --prts-hypers 2 gives the PRTS team two hyper picks; absent or au
   }
 });
 
-test('botbench --prts-hyper-judge anchor reaches the record; a value other than hyper or anchor is refused', () => {
+test('botbench --prts-hyper-judge anchor / always reach the record; a value other than signal, anchor or always is refused', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'botbench-prtshyperjudge-'));
   try {
     const anchor = bench(dir, 'anchor', ['--prts-hyper-judge', 'anchor']);
     assert.equal(anchor.rec.prtsHyperJudge, 'anchor', 'the record carries the switch');
+    const always = bench(dir, 'always', ['--prts-hyper-judge', 'always']);
+    assert.equal(always.rec.prtsHyperJudge, 'always', 'the unconditional stacks-first order');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const child = spawnSync(process.execPath, ['tools/botbench.mjs', '--configs', 'coop4:FUNNY', '--seeds', '1',
-    '--prts-hyper-judge', 'boss', '--json', '-'], { cwd: root, encoding: 'utf8' });
-  assert.notEqual(child.status, 0);
-  assert.match(child.stderr, /--prts-hyper-judge/);
+  // 'hyper' named the unconditional default before the leak signal (playbook RH5): refused, so an old sweep input cannot
+  // silently measure the new default under the old name
+  for (const value of ['boss', 'hyper']) {
+    const child = spawnSync(process.execPath, ['tools/botbench.mjs', '--configs', 'coop4:FUNNY', '--seeds', '1',
+      '--prts-hyper-judge', value, '--json', '-'], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(child.status, 0, value);
+    assert.match(child.stderr, /--prts-hyper-judge/);
+  }
 });
 
 test('botbench --prts-hypers refuses a value other than 1, 2 or auto', () => {

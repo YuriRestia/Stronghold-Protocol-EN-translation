@@ -3,7 +3,7 @@
 // with the fewest counted leaks, then the most leader damage, then the most kills, then the earliest candidate — on a
 // boss field (Final Assault, Hidden Core) leader damage less a leak's cost first (§37.61, FA_LEAK_SECONDS)
 // (server/match/bot.js); a caller's `limits.order` 'losses' (the PRTS bot) adds kills, own losses and clear time to the
-// tie-breaks, and the role orders 'anchor', 'hyper' and 'boss' (the PRTS bot by role) rank by their own keys
+// tie-breaks, and the role orders 'anchor', 'hyper', 'boss' and 'unite' (the PRTS bot by role) rank by their own keys
 // (REHEARSAL_ORDERS). Both sides
 // step the same BattleSpecs in the same order and use THIS module, so a rehearsal delegated to a browser picks exactly
 // the candidate the server would pick — including the early stop (a candidate whose counted leaks already exceed the
@@ -62,10 +62,12 @@ export function quickClear(battle, result) {
  * 'anchor': fewer counted leaks, more layers gained, fewer own operators lost, the quicker clear;
  * 'hyper': more layers gained, fewer counted leaks, fewer own operators lost, the quicker clear;
  * 'boss': the quicker clear (on a boss field: the boss pool emptied sooner), then more leader damage; nothing else.
- * Leader damage and kills, which the anchor and hyper orders do not speak about, rank below their keys. On a boss field
- * the anchor and hyper orders rank as 'boss' (a boss field has one job).
+ * 'unite': the anchor's order when a teammate is expected to leak (playbook RH5, a unite phase coming): fewer counted
+ * leaks, fewer own operators lost, more layers gained, the quicker clear.
+ * Leader damage and kills, which the role orders do not speak about, rank below their keys. On a boss field the role
+ * orders ('anchor', 'hyper', 'unite') rank as 'boss' (a boss field has one job).
  */
-export const REHEARSAL_ORDERS = Object.freeze([null, 'losses', 'anchor', 'hyper', 'boss']);
+export const REHEARSAL_ORDERS = Object.freeze([null, 'losses', 'anchor', 'hyper', 'boss', 'unite']);
 
 /** The keys of each ranked order, first decides (REHEARSAL_ORDERS); 'losses' as its own code ranks a normal field. */
 const ORDER_KEYS = Object.freeze({
@@ -73,22 +75,52 @@ const ORDER_KEYS = Object.freeze({
   anchor: Object.freeze(['leaks', 'gain', 'deaths', 'time', 'boss', 'kills']),
   hyper: Object.freeze(['gain', 'leaks', 'deaths', 'time', 'boss', 'kills']),
   boss: Object.freeze(['time', 'boss']),
+  unite: Object.freeze(['leaks', 'deaths', 'gain', 'time', 'boss', 'kills']),
 });
 
 /** Keys where the smaller value is the better one (the others: the larger). */
 const LOWER_BETTER = new Set(['leaks', 'deaths', 'time']);
 
 /** Whether an order's first key is the counted leaks (only then may a candidate leaking more be stopped early). */
-const leaksFirst = (order) => order === null || order === 'losses' || order === 'anchor';
+const leaksFirst = (order) => order === null || order === 'losses' || order === 'anchor' || order === 'unite';
+
+/** The role orders, which rank as 'boss' on a boss field. */
+const ROLE_ORDERS = new Set(['anchor', 'hyper', 'unite']);
 
 /**
- * The order a battle is ranked by: a role order ('anchor', 'hyper') on a boss field ranks as 'boss'.
+ * The order a battle is ranked by: a role order ('anchor', 'hyper', 'unite') on a boss field ranks as 'boss'.
  * @param {null | string} order
  * @param {any} [battle]
  */
 export function rankedOrder(order, battle = null) {
-  if ((order === 'anchor' || order === 'hyper') && bossField(battle)) return 'boss';
+  if (ROLE_ORDERS.has(order) && bossField(battle)) return 'boss';
   return order;
+}
+
+/**
+ * What RehearsalScore.note reads of a finished battle, for one player, as plain data (it crosses a postMessage, and a
+ * rehearsal that keeps every candidate's outcome stores it, RehearsalRun `outcomes`): the battle's kind and time limit,
+ * the result's reason, time and synthetic flag, and that player's counted leaks, leader damage, kills, own losses and
+ * layers gained. Scoring it (`{ kind, timeLimit, result: () => outcome.result }`) gives what scoring the battle gives.
+ * @returns {null | { kind: any, timeLimit: number | null, result: object }}
+ */
+export function rehearsalOutcome(battle, playerId) {
+  const r = battle && typeof battle.result === 'function' ? battle.result() : null;
+  if (!r) return null;
+  const pp = r.perPlayer && r.perPlayer[playerId];
+  const mine = pp ? {
+    leaked: (pp.leaked || []).map((l) => ({ counted: !!l && l.counted !== false })),
+    bossDamage: Number(pp.bossDamage) || 0,
+    killed: pp.killed || 0,
+    deaths: Number(pp.deaths) || 0,
+    layerGains: { ...(pp.layerGains || {}) },
+  } : null;
+  return {
+    kind: battle.kind ?? null,
+    timeLimit: Number.isFinite(battle.timeLimit) ? battle.timeLimit : null,
+    result: { reason: r.reason ?? null, time: Number.isFinite(r.time) ? r.time : null, synthetic: !!r.synthetic,
+      perPlayer: mine ? { [playerId]: mine } : {} },
+  };
 }
 
 /**
@@ -238,15 +270,21 @@ export class RehearsalRun {
    *   never scored, never picked
    * @param {string} playerId whose leaks and kills the candidates are compared by
    * @param {number} cap ticks per candidate ({@link rehearsalCap})
-   * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number, order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' }} [opts]
-   *   a factory that throws is reported and skipped; `order` picks a ranking of REHEARSAL_ORDERS (absent: the default)
+   * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number,
+   *   order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' | 'unite', outcomes?: null | any[] }} [opts]
+   *   a factory that throws is reported and skipped; `order` picks a ranking of REHEARSAL_ORDERS (absent: the default);
+   *   `outcomes` (an array, absent: none kept) receives each scored candidate's outcome at its index
+   *   ({@link rehearsalOutcome}), so the pick of another order over the same battles is known without another battle
+   *   (the PRTS hyper's two prepared layouts, playbook RH2); a candidate stopped early or never built leaves no entry
    */
-  constructor(candidates, playerId, cap, { onError = null, stage = 0, tickBudget = 0, order = null } = {}) {
+  constructor(candidates, playerId, cap, { onError = null, stage = 0, tickBudget = 0, order = null, outcomes = null } = {}) {
     this.candidates = candidates;
     this.cap = cap;
     if (!Number.isInteger(stage) || stage < 0 || stage > 8
       || !Number.isSafeInteger(tickBudget) || tickBudget < 0
-      || !REHEARSAL_ORDERS.includes(order)) throw new RangeError('Invalid rehearsal limits');
+      || !REHEARSAL_ORDERS.includes(order)
+      || (outcomes !== null && !Array.isArray(outcomes))) throw new RangeError('Invalid rehearsal limits');
+    this.outcomes = outcomes;
     this.stage = stage;
     this.tickBudget = tickBudget;
     this.totalTicks = 0;
@@ -313,7 +351,10 @@ export class RehearsalRun {
             if (!complete) battle.forceEnd('timeout');
             // Adaptive candidates interrupted by a cap cannot displace a completed result.
             const result = complete ? battle.result() : null;
-            if (!this.stage || (complete && !result?.errors)) this.score.note(battle, this.index);
+            if (!this.stage || (complete && !result?.errors)) {
+              this.score.note(battle, this.index);
+              if (this.outcomes) this.outcomes[this.index] = rehearsalOutcome(battle, this.score.playerId);
+            }
             if (complete) {
               this.completed++;
               if (result?.reason === 'cleared' && !result.synthetic && !result.errors

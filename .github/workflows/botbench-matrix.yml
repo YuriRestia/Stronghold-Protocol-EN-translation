@@ -46,9 +46,9 @@ on:
         default: ''
         type: string
       prts_hyper_judge:
-        description: 'Optional PRTS measurement: the order a designated hyper is judged by, hyper (default) or anchor (botbench --prts-hyper-judge)'
+        description: 'Optional PRTS measurement: how a designated hyper is judged, signal (default: stacks-first while her anchors signal no leak), anchor or always (botbench --prts-hyper-judge)'
         required: false
-        default: 'hyper'
+        default: 'signal'
         type: string
       band:
         description: 'Optional botbench --band override (e.g. 0:band_justin,1:band_mlyss,2:band_sciurus,3:band_amiya)'
@@ -126,7 +126,7 @@ jobs:
           REHEARSAL: ${{ inputs.rehearsal || '6' }}
           MAX_ROUND: ${{ inputs.max_round || '' }}
           PRTS_HYPERS: ${{ inputs.prts_hypers || '' }}
-          PRTS_HYPER_JUDGE: ${{ inputs.prts_hyper_judge || 'hyper' }}
+          PRTS_HYPER_JUDGE: ${{ inputs.prts_hyper_judge || 'signal' }}
           BAND: ${{ inputs.band || '' }}
         run: |
           node --input-type=module -e '
@@ -159,8 +159,8 @@ jobs:
             const maxRound = maxRaw;
             const prtsHypers = String(process.env.PRTS_HYPERS || "").trim();
             if (prtsHypers && !/^(1|2|auto)$/.test(prtsHypers)) throw new Error("Invalid prts_hypers (1, 2, auto or empty)");
-            const prtsHyperJudge = String(process.env.PRTS_HYPER_JUDGE || "hyper").trim() || "hyper";
-            if (!/^(hyper|anchor)$/.test(prtsHyperJudge)) throw new Error("Invalid prts_hyper_judge (hyper or anchor)");
+            const prtsHyperJudge = String(process.env.PRTS_HYPER_JUDGE || "signal").trim() || "signal";
+            if (!/^(signal|anchor|always)$/.test(prtsHyperJudge)) throw new Error("Invalid prts_hyper_judge (signal, anchor or always)");
             const suitesSpec = suitePack
               ? resolveSuitePack(suitePack)
               : [{ id: "default", seedSuite, band, shardScale: 1 }];

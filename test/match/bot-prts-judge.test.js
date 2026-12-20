@@ -83,7 +83,7 @@ test('PRTS judge: only an order ranking leaks first stops a leaking candidate ea
     const running = { ...fake({ leaks: 3 }), finished: false };
     assert.equal(s.alive(running), order === 'hyper', `${order}: a candidate leaking more ${order === 'hyper' ? 'runs on' : 'stops'}`);
   }
-  assert.deepEqual(REHEARSAL_ORDERS, [null, 'losses', 'anchor', 'hyper', 'boss']);
+  assert.deepEqual(REHEARSAL_ORDERS, [null, 'losses', 'anchor', 'hyper', 'boss', 'unite']);
 });
 
 test('PRTS judge: the pool takes every role order and picks what the sequential score picks', () => {
@@ -120,6 +120,9 @@ test('PRTS judge: her order from the round data and her designated role, no LP f
     const bossRounds = rounds.filter((r) => gd.roundCfg(r)?.isBoss || gd.roundCfg(r)?.isHidden);
     assert.ok(bossRounds.length >= 1, 'the mode data flags a boss round');
     const waveRound = rounds.find((r) => gd.roundCfg(r) && !bossRounds.includes(r));
+    // her teammate cleared its last battle without a leak (playbook RH5's signal: the hyper order holds, the anchor's
+    // unite rank stays off); test/match/bot-prts-leak-signal.test.js covers the signal itself
+    m.lastResults = new Map([['ai_1', { leaked: [], perfect: true }]]);
     ps.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper' } };
     m.round = bossRounds[0];
     assert.equal(prtsBossRound(m, ps), true);
@@ -139,11 +142,14 @@ test('PRTS judge: her order from the round data and her designated role, no LP f
   }
 });
 
-test('PRTS judge: the prtsHyperJudge switch judges a designated hyper as an anchor; the default changes nothing', () => {
+test('PRTS judge: the prtsHyperJudge switch: anchor forces the anchor order, always the hyper order, the default reads the signal', () => {
   const seats = [0, 1].map((i) => ({ seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true }));
   const bounds = { layer: 1.4, lpPenalty: 25, enemies: 30, deployCap: 9 };
-  /** Her order, the order in the planner's shadow copy and the planner weights of one hyper seat on a wave round. */
-  const read = (prtsHyperJudge) => {
+  /**
+   * Her order, the order in the planner's shadow copy and the planner weights of one hyper seat on a wave round, her
+   * anchor teammate's last battle `mateLeaked` or clean.
+   */
+  const read = (prtsHyperJudge, { mateLeaked = false } = {}) => {
     const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', seed: 5, seats, botStrategy: 'prts', prtsHyperJudge });
     try {
       h.start();
@@ -152,7 +158,11 @@ test('PRTS judge: the prtsHyperJudge switch judges a designated hyper as an anch
       const gd = m.gd;
       m.round = Array.from({ length: gd.lastRound }, (_, i) => i + 1)
         .find((r) => gd.roundCfg(r) && !gd.roundCfg(r).isBoss && !gd.roundCfg(r).isHidden);
+      m.lastResults = new Map([['ai_1', mateLeaked
+        ? { leaked: [{ counted: true }], perfect: false }
+        : { leaked: [], perfect: true }]]);
       ps.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper' } };
+      m.order[1].botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor' } };
       const order = prtsJudgeOrder(m, ps);
       const { sm, sps } = cloneShadowForPlan(m, ps);
       return {
@@ -174,18 +184,74 @@ test('PRTS judge: the prtsHyperJudge switch judges a designated hyper as an anch
   assert.equal(anchored.shadow, 'anchor', 'the planner\'s shadow copy carries the switch');
   assert.deepEqual(anchored.weights, prtsCombatWeights('anchor', bounds), 'the planner weights of an anchor');
   assert.equal(anchored.role, 'hyper', 'her role stays hyper');
-  for (const value of [undefined, 'hyper', 'bogus']) {
-    const plain = read(value);
-    assert.equal(plain.field, undefined, `${value}: no field on the match`);
-    assert.equal(plain.order, 'hyper', `${value}: the hyper order`);
-    assert.equal(plain.limits, 'hyper');
-    assert.equal(plain.shadow, 'hyper');
-    assert.deepEqual(plain.weights, prtsCombatWeights('hyper', bounds));
+  assert.equal(read('anchor', { mateLeaked: false }).order, 'anchor', 'anchor: forced whatever the signal');
+  for (const mateLeaked of [false, true]) {
+    const always = read('always', { mateLeaked });
+    assert.equal(always.field, 'always', 'the Match option sets the field');
+    assert.equal(always.order, 'hyper', `always: the hyper order (anchor leaked: ${mateLeaked})`);
+    assert.equal(always.limits, 'hyper');
+    assert.equal(always.shadow, 'hyper', 'the planner\'s shadow copy carries the switch');
   }
-  // the reader: only 'anchor' switches
+  for (const value of [undefined, 'signal', 'hyper', 'bogus']) {
+    const quiet = read(value);
+    assert.equal(quiet.field, undefined, `${value}: no field on the match`);
+    assert.equal(quiet.order, 'hyper', `${value}: her anchor clean, the hyper order`);
+    assert.equal(quiet.limits, 'hyper');
+    assert.equal(quiet.shadow, 'hyper');
+    assert.deepEqual(quiet.weights, prtsCombatWeights('hyper', bounds));
+    const loud = read(value, { mateLeaked: true });
+    assert.equal(loud.order, 'anchor', `${value}: her anchor leaked, the anchor order`);
+    assert.equal(loud.limits, 'anchor');
+    assert.equal(loud.shadow, 'anchor', 'the shadow copy reads the same signal');
+    assert.deepEqual(loud.weights, prtsCombatWeights('anchor', bounds));
+  }
+  // the reader: 'anchor' and 'always' switch, anything else is the signal
   assert.equal(prtsHyperJudge({ prtsHyperJudge: 'anchor' }), 'anchor');
-  assert.equal(prtsHyperJudge({}), 'hyper');
-  assert.equal(prtsHyperJudge(null), 'hyper');
+  assert.equal(prtsHyperJudge({ prtsHyperJudge: 'always' }), 'always');
+  assert.equal(prtsHyperJudge({ prtsHyperJudge: 'hyper' }), 'signal');
+  assert.equal(prtsHyperJudge({}), 'signal');
+  assert.equal(prtsHyperJudge(null), 'signal');
+});
+
+test('PRTS judge: the unite order ranks own losses right after the leaks; the anchor order is unchanged', () => {
+  const lossless = fake({ leaks: 0, deaths: 0, gains: { b: 2 } });
+  const greedy = fake({ leaks: 0, deaths: 3, gains: { b: 9 } });
+  for (const list of [[lossless, greedy], [greedy, lossless]]) {
+    assert.equal(pick('unite', list), list.indexOf(lossless), 'unite: fewer own losses before more layers');
+    assert.equal(pick('anchor', list), list.indexOf(greedy), 'anchor: more layers before own losses, as before');
+  }
+  // leaks still first; then losses, then layers, then the clear time
+  assert.equal(pick('unite', [fake({ leaks: 1, deaths: 0 }), fake({ leaks: 0, deaths: 5 })]), 1, 'unite: no leaks first');
+  assert.equal(pick('unite', [fake({ gains: { b: 1 } }), fake({ gains: { b: 3 } })]), 1, 'unite: then more layers');
+  assert.equal(pick('unite', [fake({ time: 60 }), fake({ time: 40 })]), 1, 'unite: then the quicker clear');
+  // leaks first: a candidate leaking more is stopped early, as under the anchor order
+  const s = new RehearsalScore('s0', { order: 'unite' });
+  s.note(fake({ leaks: 0 }), 0);
+  assert.equal(s.alive({ ...fake({ leaks: 3 }), finished: false }), false);
+  // a boss field ranks as 'boss'
+  const slowKill = fake({ kind: 'boss', time: 80, boss: 9000, deaths: 0 });
+  const fastKill = fake({ kind: 'boss', time: 60, boss: 8000, deaths: 4 });
+  assert.equal(pick('unite', [slowKill, fastKill]), 1);
+  // the pool and the probes rank the same way
+  const outcomes = [lossless, greedy].map((b) => ({ kind: b.kind, timeLimit: b.timeLimit, result: b.result() }));
+  assert.equal(poolableLimits({ stage: 0, tickBudget: 0, order: 'unite' }), true);
+  assert.equal(pickOutcomes(outcomes, 's0', 'unite').index, 0);
+  const a = { leaks: 0, boss: 0, gain: 9, kills: 5, deaths: 3, time: 50 };
+  const b = { leaks: 0, boss: 0, gain: 2, kills: 5, deaths: 0, time: 50 };
+  assert.ok(prtsProbeCompare(b, a, 'unite') < 0, 'probes: the lossless one under unite');
+  assert.ok(prtsProbeCompare(a, b, 'anchor') < 0, 'probes: the greedy one under anchor');
+  // the planner weights: today's leak penalty first, every loss of a full board under one leak; the anchor's unchanged
+  const bounds = { layer: 1.4, lpPenalty: 25, enemies: 30, deployCap: 9 };
+  const un = prtsCombatWeights('unite', bounds);
+  const an = prtsCombatWeights('anchor', bounds);
+  assert.equal(un.leak, bounds.lpPenalty);
+  assert.ok(bounds.deployCap * un.death < un.leak, 'unite: every loss under one leak');
+  assert.ok(un.death > an.death, 'unite: a loss weighs more than under the anchor order');
+  assert.equal(un.layer, an.layer, 'the layers keep the planner\'s weight');
+  assert.equal(un.quick, an.quick);
+  assert.equal(un.kill, an.kill);
+  assert.deepEqual(an, { layer: 1.4, leak: 25, death: 1.4 / 11, quick: 1.4 / 11 / 2, kill: 1.4 / 11 / (2 * 31) },
+    'the anchor weights are bit-for-bit today\'s');
 });
 
 test('PRTS judge: the planner weights keep each criterion under one step of the one above', () => {

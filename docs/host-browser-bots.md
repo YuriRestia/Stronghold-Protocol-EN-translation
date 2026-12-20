@@ -458,6 +458,12 @@ the seats that started before it, because their final stage buys items from the 
 (`_botHoldFinal`). A rehearsing seat whose browser is lost goes back to the front of the queue with a fresh snapshot.
 Every other strategy keeps its one-seat-at-a-time prep and today's frames: it waits until no PRTS seat rehearses.
 
+**The leak forecast (playbook RH5).** A PRTS seat's plan batch may carry a memo with one field, its leak forecast of the
+round (`_botLeakSignal { round, leak }`, about 43 B; `botWorld.js` `encodePlanMemo`). The server stores only that, checked,
+and only when the plan stands (`applyPlanMemo`), before the next seat's snapshot is built; the seats after it read it
+there, the seats before it never (`botPrtsLeakSignal.js`). No frame is added. A hyper's layout rehearsal on the pool keeps
+every outcome (`job.outcomes`), so her two prepared layouts are the sequential run's.
+
 **The simulation pool.** The page runs a pool of simulation Workers (`public/js/battle/candidatePool.js`): bot Workers in
 a pool role, with the same content as the bot Worker, built lazily at the first PRTS rehearsal, reused, ended with the
 match. Size `min(8, hardwareConcurrency − 2)`, none on a touch-primary screen (a phone: the single Worker, as before). A

@@ -62,6 +62,7 @@ import {
 } from './botPrtsEngine.js';
 import { foresightHasCycleHit } from './botPrtsForesight.js';
 import { prtsCombatWeights, prtsJudgeOrder } from './botPrtsJudge.js';
+import { prtsPublishLeakForecast } from './botPrtsLeakSignal.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
 import { inheritPrtsProbe } from './botPrtsProbe.js';
 import { frontOf } from '../sim/dir.js';
@@ -1084,17 +1085,22 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   // her judge order by role (playbook RH2): the combat term's weights and the gates below follow it
   const order = prtsJudgeOrder(m, ps);
   const hyperOrder = order === 'hyper';
+  // the orders that rank the leaks first ('unite': the anchor's order when a teammate may leak, RH5)
+  const leaksFirstOrder = order === 'anchor' || order === 'unite';
   const totalOpts = { isHyperBattery, visiL, invL, order, deployCap: ps.deployCap };
 
   const simBase = simulateBranchCombat(base.sm, base.sps);
   // UV4: what the first rehearsal of the base board says about her healing (read before the lookahead moves on)
   prtsNoteBleed(m, ps, simBase);
+  // RH5: that rehearsal is her forecast of this round's leaks, for the PRTS seats after her (botPrtsLeakSignal.js)
+  prtsPublishLeakForecast(m, ps, simBase.leaks);
   // UV1: the stacks that rehearsal gained per alliance, for the stack reader's event sources (botPrtsTraits.js)
   prtsNoteBattleGains(m, ps, simBase);
   const r2Base = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
     ? advanceOneRoundAndEvaluate(base.sm, base.sps, simBase, { role: effRole, useForesight })
     : { hasR2: false, alive: true, score: 0, r2Layers: base.activeLayers, r2OpeningFunds: 0, r2Elites: base.elites, r2Leaks: 0, r2SimLayers: 0 };
   base.leaks = simBase.leaks;
+  base.deaths = simBase.deaths;
   base.kills = simBase.kills;
   base.simLayers = simBase.simLayers;
   base.visiSimGain = simBase.layerGains?.visiShip || 0;
@@ -1129,6 +1135,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       })
       : { hasR2: false, alive: !fatalAlt, score: 0, r2Layers: alt.activeLayers, r2OpeningFunds: 0, r2Elites: alt.elites, r2Leaks: 0, r2SimLayers: 0, r2Skipped: true };
     alt.leaks = sim.leaks;
+    alt.deaths = sim.deaths;
     alt.kills = sim.kills;
     alt.simLayers = sim.simLayers;
     alt.visiSimGain = sim.layerGains?.visiShip || 0;
@@ -1176,9 +1183,12 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     // RH2 gates, the first criterion of her order strict against the base branch: a hyper's alternative that gains more
     // layers in this round's rehearsal passes the leak gates (stacks before leaks, no LP floor; elimination above still
     // stops it); an anchor's alternative never leaks more than the base this round (no leaks first), its lookahead may
-    if (alt.leaks > base.leaks + (order === 'anchor' ? 0 : maxExtraLeaks)) {
+    if (alt.leaks > base.leaks + (leaksFirstOrder ? 0 : maxExtraLeaks)) {
       if (!(hyperOrder && alt.simLayers > base.simLayers)) continue;
     }
+    // RH5, the unite order (own losses right after the leaks): at the base's leaks, an alternative that loses more own
+    // operators this round does not take its place
+    if (order === 'unite' && alt.leaks === base.leaks && (alt.deaths || 0) > (base.deaths || 0)) continue;
     if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks && !(hyperOrder && alt.simLayers > base.simLayers)) continue;
 
     const beatMargin = (isHyperBattery && alt.engineProgress > base.engineProgress) ? 15 : 25;

@@ -201,11 +201,12 @@ export class MatchCore {
     if (opts.prtsHypers === 1 || opts.prtsHypers === 2) this.prtsHypers = opts.prtsHypers;
     /**
      * (fork) PRTS measurement switch for sweeps (tools/botbench.mjs --prts-hyper-judge): 'anchor' judges a designated
-     * hyper's rehearsals, probes and planner by the anchor order (botPrtsJudge.js prtsHyperJudge). Any other value,
-     * 'hyper' or none (live rooms), keeps the default. It travels in the bot world (botWorld.js MATCH_FIELDS), so the
-     * planner's shadow and a host-run copy read it too.
+     * hyper's rehearsals, probes and planner by the anchor order, 'always' by the hyper order whatever her anchors
+     * signal (botPrtsJudge.js prtsHyperJudge). Any other value, 'signal' or none (live rooms), keeps the default: the
+     * hyper order while her anchors are taken to clear without a leak. It travels in the bot world (botWorld.js
+     * MATCH_FIELDS), so the planner's shadow and a host-run copy read it too.
      */
-    if (opts.prtsHyperJudge === 'anchor') this.prtsHyperJudge = 'anchor';
+    if (opts.prtsHyperJudge === 'anchor' || opts.prtsHyperJudge === 'always') this.prtsHyperJudge = opts.prtsHyperJudge;
     this.bot = resolveBot(opts.botStrategy ?? readEnv('SP_BOT_STRATEGY'));
     /** per-seat overrides of this.bot (seat → strategy; empty by default — botFor) */
     this.seatBots = resolveSeatBots(opts.botStrategySeats ?? readEnv('SP_BOT_STRATEGY_SEATS'));

@@ -3,7 +3,8 @@
 // would send. Used by the host's Worker and, in Node, by the parity test's fake host; it has no idea which one runs it.
 //
 //   const run = createBotRun(world, env);
-//   run.plan()          → { moves }: economy and the default layout (`batch: 'plan'`)
+//   run.plan()          → { moves, memo? }: economy and the default layout (`batch: 'plan'`); (fork) `memo`: a PRTS
+//                         seat's leak forecast of the round, when it published one (botPrtsLeakSignal.js)
 //   run.rehearse(ms)    → true when finished, false when `ms` ran out (the best layout so far stands)
 //   run.finish()        → { moves, memo }: the rehearsed layout, temp and Ready (`batch: 'final'`)
 //   run.pick()          → { moves, memo }: a band or card pick (`world.pick`), one move in one `final` batch
@@ -13,7 +14,7 @@
 //
 // Runs in Node and in a browser Worker: no Node APIs. The probe stage reads the wall clock only for its own time cap.
 
-import { encodeMemo, seatHash } from './botWorld.js';
+import { encodeMemo, encodePlanMemo, seatHash } from './botWorld.js';
 import { ShadowMatch } from './shadowMatch.js';
 import { chooseBotBand } from './match/phases.js';
 import { PROBE_PASSES, PROBE_STAGE_MS, prtsProbeResult, prtsProbeStats } from './botPrtsProbe.js';
@@ -89,7 +90,9 @@ export function createBotRun(world, env) {
       // (ShadowMatch.poolRehearsal); every other seat rehearses here exactly as before
       const pooled = !!m.candidatePool && bot.id === 'prts';
       job = drive(bot.prepBegin(m, ps, { delegate: false, pooled })) || null;
-      return { moves: take() };
+      // (fork, PRTS playbook RH5) the seat's leak forecast of this round, for the seats after it (botWorld.js encodePlanMemo)
+      const memo = encodePlanMemo(ps, m.round);
+      return { moves: take(), ...(memo ? { memo } : {}) };
     },
     rehearse(budgetMs = Infinity) {
       if (!job || job.done) return true;
@@ -108,7 +111,10 @@ export function createBotRun(world, env) {
       if (!s) return null;
       const candidates = s.candidates ?? job.plans?.length ?? 0;
       const simulated = Array.isArray(s.simulated) ? s.simulated : Array.from({ length: Math.min(candidates, s.considered || 0) }, (_, i) => i);
-      return { candidates, completed: s.completed || 0, choice: s.choice || 0, simulated, ...(s.pooled ? { pooled: true } : {}) };
+      // (fork, PRTS playbook RH2) a hyper's job with two prepared layouts names the one it fielded
+      const fielded = typeof job.fieldedIndex === 'function' ? job.fieldedIndex() : null;
+      const choice = Number.isInteger(fielded) ? fielded : s.choice || 0;
+      return { candidates, completed: s.completed || 0, choice, simulated, ...(s.pooled ? { pooled: true } : {}) };
     },
     pick() {
       let move;
