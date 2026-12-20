@@ -45,6 +45,7 @@ import {
   hasDuckLordLobby,
   hasTeamMedic,
   isHealerRec,
+  isPrtsSecond,
   isTeamSustainRec,
   ownedBandSummary,
   prtsState,
@@ -2720,7 +2721,7 @@ function buildDpsDropHealerLineup(m, ps, chosen, model) {
       if (losesOnlyAir && !hitsFlyRec(inRec)) continue;
       const inTier = gd.tierOf(inP.id) || 1;
       const inFocus = !!st.focus && (inRec?.bonds || []).includes(st.focus);
-      const inSecond = !!st.second && (inRec?.bonds || []).includes(st.second);
+      const inSecond = (inRec?.bonds || []).some((b) => isPrtsSecond(st, b));
       const inActiveBond = (inRec?.bonds || []).some((b) => ps.bonds?.[b]?.active);
       const isStronger = gd.isGolden(inP.id) || !!inRec?.diyFor
         || inTier >= outTier

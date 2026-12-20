@@ -13,7 +13,7 @@
 
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
-import { gdOf, isBondBlocked, prtsState } from './botPrtsMacro.js';
+import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 
@@ -890,7 +890,7 @@ function freeCarrierSlots(gd, ps) {
 function membersNeeded(m, gd, ps, bondId) {
   if (!bondId || isBondBlocked(m, gd, bondId)) return 0;
   const st = ps.botStrategyState?.prts || {};
-  const plays = bondId === st.focus || bondId === st.second || !!ps.bonds?.[bondId]?.active;
+  const plays = bondId === st.focus || isPrtsSecond(st, bondId) || !!ps.bonds?.[bondId]?.active;
   if (!plays) return 0;
   const th = gd.bond(bondId)?.thresholds;
   const top = Array.isArray(th) && th.length ? th[th.length - 1] : 0;

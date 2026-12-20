@@ -25,6 +25,7 @@ import {
   prtsDiyPicksFor,
   prtsLevelUp,
   prtsRoleOf,
+  prtsSecondList,
   prtsState,
   tryAction,
 } from './botPrtsMacro.js';
@@ -241,6 +242,7 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
     role,
     targetBond: st.focus || null,
     secondBond: st.second || null,
+    secondBonds: prtsSecondList(st),
     engineMode: st.engineMode || 'none',
     econGate: `L${lv} · ${ps.funds}g (res ${reserve}g)`,
     goal: tapeLen ? `ShadowMatch -> ${planned.bestId} (${tapeLen} ops)` : 'ShadowMatch -> base',
@@ -273,7 +275,8 @@ function tracePlanChoice(m, ps, planned) {
 }
 
 /**
- * Hook counters: the focus and second bond the seat plays this round, once per seat and round. Both come from the
+ * Hook counters: the focus and second bonds the seat plays this round (`second` the first, `seconds` all of them,
+ * best first), once per seat and round. All come from the
  * seat's own round plan (botPrtsMacro.js buildPrtsRoundPlan, built by the prep preamble).
  */
 function traceFocus(m, ps) {
@@ -281,7 +284,15 @@ function traceFocus(m, ps) {
   if (!trace || !firstThisRound(ps, 'focus', m.round)) return;
   const st = prtsState(ps);
   const source = st.focus ? 'prts plan' : 'none';
-  pushPrtsTrace(trace, { k: 'focus', r: m.round, s: ps.seat, focus: st.focus || null, second: st.second || null, source });
+  pushPrtsTrace(trace, {
+    k: 'focus',
+    r: m.round,
+    s: ps.seat,
+    focus: st.focus || null,
+    second: st.second || null,
+    seconds: prtsSecondList(st),
+    source,
+  });
 }
 
 // ---- opt-in lineup trace (botPrtsTrace.js): runs only while a tool sets m._prtsTrace ----
@@ -531,10 +542,11 @@ function* prtsMainPassSteps(ctx, opts) {
       role,
       targetBond: st.focus || null,
       secondBond: st.second || null,
+      secondBonds: prtsSecondList(st),
       engineMode: st.engineMode || 'none',
       econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g (res ${reserve}g)`,
       goal: `R${m.round} ${role.toUpperCase()} stance`,
-      reason: `LP ${ps.lp} · ${hasTeamMedic(m, gd) ? '1-Touch' : '0-Touch'} · Engine: ${st.engineMode || 'none'} (Inv ${invL}, Visi ${visiL})${st.second ? ` · Addon: ${st.second}` : ''}.`,
+      reason: `LP ${ps.lp} · ${hasTeamMedic(m, gd) ? '1-Touch' : '0-Touch'} · Engine: ${st.engineMode || 'none'} (Inv ${invL}, Visi ${visiL})${st.second ? ` · Addon: ${prtsSecondList(st).join(', ')}` : ''}.`,
     });
   }
 

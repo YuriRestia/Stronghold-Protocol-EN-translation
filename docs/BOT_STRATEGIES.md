@@ -268,7 +268,22 @@ that meets a condition for others adds the deals it switches on to the same line
 among its suppliers, an item condition by the members its next granted items cover; never its own deals), and as the
 first supplier of a status the stacks other units' traits make only then (`stackSupplyPoints` `enables`). Timed effects
 (skill start, deploy, ammo, hits), positional ones (Aegir's devour chain) and Kjerag's cold wind are recorded but not
-valued. A spending plan that
+valued. Her second alliances are chosen by value (playbook UV19, `botPrtsSecondAlliance.js`; the fixed order and the
+owned-count pick are gone): she reads her core alliance's centerpiece (the members she can field, owned or with copies
+in the pool, as many by measured deals as the core's highest threshold that fits the board; their arts and skill share
+of damage; and what the core itself gives them, read at face value, a stacking buff at its data maximum), then values
+each live alliance by what its table effects do for those carriers at the stacks she can make for it (her own sources
+and those of the members she would add, averaged over the preps left): ATK and attack speed over what the core already
+gives of the same kind, multipliers as they are, the arts-taken debuff on the arts share, SP on skill end as extra
+casts on the skill share, and, when the core grows on its members' skill starts, that effect in proportion to the extra
+casts; an effect whose condition her board cannot meet (a milestone out of reach, a reposition, a timed effect) adds
+nothing. The stacks its members make for the core and the funds an economy alliance pays on its stacks count in
+buy-score points; each off-core member costs what its own worth falls short of the weakest carrier. Every alliance worth
+more than 0 whose off-core members fit the board slots the core leaves is played, best first (`seconds` in her state,
+`second` the first); the assembling Investor seat still plays Investor first. A `SECOND` trace line states the
+centerpiece and each alliance's worth, and the theater lists every second alliance. Not valued by this reading:
+`valued: false` effects, timed effects other than SP on skill end, DEF / RES ignore, HP and DEF, redeploys and revives,
+price and refresh economy, Investor's obtain repeat, and alliances counted on elites or on exactly one member. A spending plan that
 passes a new main-alliance member she would field, priced at no more than its sale price, takes no merge valued by the
 tier value (no reward read), in the live shop or a later one; a merge she read is compared by value (playbook SP18).
 A strategy whose first qualifying buy of the round is cheaper (`data/bands.json` `first_buy_in_round_char_price_change`,
@@ -311,8 +326,8 @@ buys. Her trace shows one `ENGINE` line per seat and prep. A point no owner took
 (`m._botSealedMisses`, opt-in for tools and tests); the tests require zero misses. What is still shared with
 `bot.js` is neutral: the field model, ranges, DPS maths, layer arithmetic, the layout container, applying a layout and
 the layout rehearsal, plus a few layout candidate generators that later packages copy into PRTS's own code
-(`crew-docs/PRTS-split-design.md` is the plan). Her focus and second bond come from her own round plan, built once per
-prep, never from legacy's `bondPlan`. A human seat handed to the AI (AI 托管) or left behind in a `prts` room is played by
+(`crew-docs/PRTS-split-design.md` is the plan). Her focus bond and second alliances come from her own round plan, built
+once per prep, never from legacy's `bondPlan`. A human seat handed to the AI (AI 托管) or left behind in a `prts` room is played by
 PRTS like a bot seat: the prep preamble builds her plan and protection from the seat as it stands before anything is
 sold, and an item a human owns is never destroyed: not to make room, and not by an equip on a full carrier, which
 replaces (destroys) one of its items (every PRTS equip goes through `botPrtsHumanItems.js` `prtsEquip`, which refuses

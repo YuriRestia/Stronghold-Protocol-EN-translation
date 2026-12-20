@@ -15,7 +15,7 @@
 
 import { legalTiles, parseKey, placeClass, tileKey } from './board.js';
 import { frontOf } from '../sim/dir.js';
-import { emitPrtsTrace, gdOf, isHealerRec, prtsState, tryAction } from './botPrtsMacro.js';
+import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
 import { isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
 import { grantedBases, seatEngine } from './botPrtsTraits.js';
 
@@ -310,7 +310,7 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
   }
   if (!grants.size) return out;
   const focus = prtsState(ps).focus ?? null;
-  const second = prtsState(ps).second ?? null;
+  const seconds = prtsSecondList(prtsState(ps));
   const boardBases = new Set([...ps.board.values()].filter((p) => p?.kind === 'chess').map((p) => gd.baseIdOf(p.id)));
   const fresh = [...(ps.hand || []), ...(ps.temp || [])]
     .filter((p) => p?.kind === 'chess' && !seen.includes(p.uid) && !gd.isGolden(p.id) && grants.has(gd.baseIdOf(p.id)));
@@ -318,7 +318,7 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
     const base = gd.baseIdOf(p.id);
     const others = ps.allChess().filter((q) => q.uid !== p.uid && !gd.isGolden(q.id) && gd.baseIdOf(q.id) === base).length;
     const bonds = gd.chess(p.id)?.bonds || [];
-    const uses = boardBases.has(base) || bonds.some((b) => b === focus || b === second || ps.bonds?.[b]?.active);
+    const uses = boardBases.has(base) || bonds.some((b) => b === focus || seconds.includes(b) || ps.bonds?.[b]?.active);
     const inHand = (ps.hand || []).some((q) => q?.uid === p.uid);
     const room = inHand || (ps.hand || []).some((q) => q == null);
     if (others >= 1 && uses && room && gd.goldenIdOf(base)) {

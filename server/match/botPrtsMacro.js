@@ -27,6 +27,7 @@ import {
   prtsTeamRoles,
   rolePolicyOf,
 } from './botPrtsRoles.js';
+import { prtsSecondAlliances, secondAllianceTraceLine } from './botPrtsSecondAlliance.js';
 import { engineLevelTarget } from './botPrtsTraits.js';
 import { PRTS_PROFILE_BANDS, prtsUnitRow } from './botPrtsUnitProfile.js';
 
@@ -359,18 +360,6 @@ const SOLO_BAND_SCORE = Object.freeze({
   band_lisa: 71,
 });
 
-const ADDON_ENGINE_ORDER = Object.freeze([
-  'investShip',
-  'arcaneShip',
-  'skillfulShip',
-  'swiftShip',
-  'preciShip',
-  'raidShip',
-  'miraShip',
-  'visiShip',
-  'indomShip',
-]);
-
 export const BOND_ITEM_BY_BOND = Object.freeze({
   victoriaShip: 'chess_item_1_01_e_a',
   steadShip: 'chess_item_1_02_e_a',
@@ -442,6 +431,21 @@ export function prtsState(ps) {
     ps.botStrategyState.prts = {};
   }
   return ps.botStrategyState.prts;
+}
+
+/**
+ * Playbook UV19: her second alliances, best first, from a seat state or a buy context (`seconds`, set by
+ * buildPrtsRoundPlan; a state written before the list existed has only `second`). `second` is always the first of
+ * them, for the readers that take one (bot.js's layout helpers).
+ */
+export function prtsSecondList(src) {
+  if (Array.isArray(src?.seconds)) return src.seconds;
+  return src?.second ? [src.second] : [];
+}
+
+/** Playbook UV19: true when `bondId` is one of the second alliances of a seat state or buy context. */
+export function isPrtsSecond(src, bondId) {
+  return !!bondId && prtsSecondList(src).includes(bondId);
 }
 
 // Row 6e, bot tuning (Yuri's rule): a merge's reward offer is of tier min(shop level + 1, 6) (gamedata.js rewardOffer
@@ -855,7 +859,6 @@ export function pickPrtsCard(m, ps, cards, available) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus || null;
-  const second = st.second || null;
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
   const ownEffect = bandEffectId(gd, ps.bandId);
   const role = prtsRoleOf(m, ps);
@@ -904,7 +907,7 @@ export function pickPrtsCard(m, ps, cards, available) {
             let weight = 0.2;
             for (const bid of bondList(bs.bond_list)) {
               if (bid === focus) weight = Math.max(weight, 3.0);
-              else if (bid === second || ps.bonds?.[bid]?.active) weight = Math.max(weight, 2.0);
+              else if (isPrtsSecond(st, bid) || ps.bonds?.[bid]?.active) weight = Math.max(weight, 2.0);
               else if (mateClaims.has(bid)) weight = Math.max(weight, 1.5);
             }
             s = Math.max(s, 8 + weight * count * 1.4 + hyperBonus);
@@ -917,7 +920,7 @@ export function pickPrtsCard(m, ps, cards, available) {
             s = Math.max(s, 20);
             break;
           case 'single_special_choice_gain_bond_chess': {
-            const rel = bs.bond === focus ? 1.4 : bs.bond === second ? 1.0 : 0.4;
+            const rel = bs.bond === focus ? 1.4 : isPrtsSecond(st, bs.bond) ? 1.0 : 0.4;
             s = Math.max(s, 6 + rel * 10);
             break;
           }
@@ -1065,7 +1068,9 @@ export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {})
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   if (st.focus && isBondBlocked(m, gd, st.focus)) st.focus = null;
-  if (st.second && isBondBlocked(m, gd, st.second)) st.second = null;
+  const seconds = prtsSecondList(st).filter((id) => !isBondBlocked(m, gd, id));
+  st.seconds = seconds;
+  st.second = seconds[0] ?? null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.role = prtsRoleOf(m, ps, { stance });
   // the planner's shadow syncs with the effective role as its stance: the designated role (designatedPrtsRole, which
@@ -1077,13 +1082,15 @@ export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {})
 }
 
 /**
- * The seat's own round plan: its focus and second bond (ps.botStrategyState.prts `focus` / `second`, which every
- * PRTS decision reads) and the plan the protection channel reads (ps._botSelf: the focus and second bonds, the keep
- * list and `keepCustomTier`, so planProtected keeps the custom tier 6 operators, owned yet or not). Built once per
- * prep by the prep preamble (botPrtsEconomy.js prtsPrepPreamble), from the seat as it stands, so a seat handed to the
- * AI mid-match gets one on its first prep. The designated hyper seat assembling Investor plays Investor as its second
- * bond (the assembly of botPrtsRoles.js isAssemblingInvestor). Never writes legacy's focus memory (`_botFocus`,
- * `_botFocusId`).
+ * The seat's own round plan: its focus bond and second alliances (ps.botStrategyState.prts `focus`, `seconds` best
+ * first and `second` the first of them, which every PRTS decision reads through prtsSecondList / isPrtsSecond) and the
+ * plan the protection channel reads (ps._botSelf: the focus and second bonds, the keep list and `keepCustomTier`, so
+ * planProtected keeps the custom tier 6 operators, owned yet or not). Built once per prep by the prep preamble
+ * (botPrtsEconomy.js prtsPrepPreamble), from the seat as it stands, so a seat handed to the AI mid-match gets one on
+ * its first prep. The second alliances are every one whose benefit to the core's centerpiece pays for its board slots
+ * (playbook UV19, botPrtsSecondAlliance.js prtsSecondAlliances; one `SECOND` trace line states the reading); the
+ * designated hyper seat assembling Investor plays Investor first (the assembly of botPrtsRoles.js
+ * isAssemblingInvestor). Never writes legacy's focus memory (`_botFocus`, `_botFocusId`).
  */
 export function buildPrtsRoundPlan(m, ps) {
   if (!ps) return null;
@@ -1122,53 +1129,32 @@ export function buildPrtsRoundPlan(m, ps) {
     }
   }
 
-  const prevSecond = st.second ?? null;
-  let second = null;
-  let bestSecondScore = 0;
-  for (const id of ADDON_ENGINE_ORDER) {
-    if (id === focus || isBondBlocked(m, gd, id)) continue;
-    const bond = gd.bond(id);
-    if (!bond) continue;
-    const ownedCount = owned.counts.get(id) || 0;
-    const layers = ps.layers?.[id] || 0;
-    const invBonus = id === 'investShip' ? 6 : 0;
-    const activeBonus = ps.bonds?.[id]?.active ? 16 : 0;
-    const lockBonus = id === prevSecond && (layers >= 8 || ps.bonds?.[id]?.active) ? 22 : 0;
-    const score = ownedCount * 10 + Math.min(20, layers / 5) + (ownedCount > 0 ? 4 + invBonus : 0) + activeBonus + lockBonus;
-    if (score > bestSecondScore) {
-      bestSecondScore = score;
-      second = id;
-    }
-  }
-  for (const id of gd.bondIds) {
-    if (id === focus || isBondBlocked(m, gd, id)) continue;
-    const bond = gd.bond(id);
-    if (!bond || bond.isCore || bond.thresholdTemplate === 'count_threshold_downward') continue;
-    const ownedCount = owned.counts.get(id) || 0;
-    const layers = ps.layers?.[id] || 0;
-    if (ownedCount <= 0 && layers < 8) continue;
-    const activeBonus = ps.bonds?.[id]?.active ? 16 : 0;
-    const lockBonus = id === prevSecond && (layers >= 8 || ps.bonds?.[id]?.active) ? 22 : 0;
-    const score = ownedCount * 8 + Math.min(24, layers / 4) + activeBonus + lockBonus;
-    if (score > bestSecondScore) {
-      bestSecondScore = score;
-      second = id;
-    }
-  }
+  // playbook UV19: the second alliances by what their benefit does for the core's centerpiece
+  // (botPrtsSecondAlliance.js), every one that pays for its board slots, best first
+  const read = prtsSecondAlliances(m, ps, focus, { ctx: { gd, owned } });
+  let seconds = read.picked.slice();
+  // the designated hyper seat assembling Investor plays it as its first second alliance (botPrtsRoles.js
+  // isAssemblingInvestor: the engine role's own assembly, not a worth reading)
   if (focus !== INVESTOR_BOND && isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) {
-    second = INVESTOR_BOND;
+    seconds = [INVESTOR_BOND, ...seconds.filter((id) => id !== INVESTOR_BOND)];
   }
 
   st.focus = focus;
-  st.second = second;
+  st.seconds = seconds;
+  st.second = seconds[0] ?? null;
   st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
+  emitPrtsTrace(m, ps, {
+    stage: 'SECOND',
+    goal: seconds.length ? `Second alliances: ${seconds.join(', ')}` : 'No second alliance pays for its slots',
+    reason: secondAllianceTraceLine(gd, read),
+  });
 
   const bonds = [];
   if (focus) bonds.push(Object.freeze({ id: focus, priority: 5 }));
   const focusOwned = focus ? (owned.counts.get(focus) || 0) : 0;
-  if (second && m.round >= 5 && focusOwned >= 3) {
-    bonds.push(Object.freeze({ id: second, priority: 2 }));
+  if (m.round >= 5 && focusOwned >= 3) {
+    for (const id of seconds) bonds.push(Object.freeze({ id, priority: 2 }));
   }
 
   const keepSet = new Set();

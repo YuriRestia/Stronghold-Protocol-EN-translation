@@ -146,9 +146,10 @@ export const ALLIANCE_TABLE = Object.freeze({
       { tier: 1, reach: 'members', kind: 'aspd', form: 'points', base: 'base_attack_speed',
         params: { seconds: 'base_time', secondsPerStack: 'time_per_stack', maxStacks: 'max_buff_stack_cnt' },
         condition: { type: 'onEvent', event: 'memberSkillStart' }, src: `${CORE}:222-256` },
+      // per skill-start buff the member holds (syncAtk counts them; the buffs stack to max_buff_stack_cnt)
       { tier: 2, reach: 'members', kind: 'atk', form: 'pct', base: 'base_atk',
-        params: { members: 'power_bond_char_cnt' }, condition: { type: 'onEvent', event: 'memberSkillStart' },
-        src: `${CORE}:229-238` },
+        params: { members: 'power_bond_char_cnt', maxStacks: 'max_buff_stack_cnt' },
+        condition: { type: 'onEvent', event: 'memberSkillStart' }, src: `${CORE}:226-238` },
     ],
     note: 'the time_per_stack growth lengthens each skill-start buff; its uptime depends on skill timing (not read)',
   }),

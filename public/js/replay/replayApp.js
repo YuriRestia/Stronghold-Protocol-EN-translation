@@ -127,7 +127,8 @@ function ThoughtBubble({ trace, roundTraces = [], botId, onSelectTrace }) {
   const tags = [];
   if (trace.role) tags.push(`Role: ${trace.role}`);
   if (trace.targetBond) tags.push(`Bond: ${nameOfBond(trace.targetBond)}`);
-  if (trace.secondBond) tags.push(`Addon: ${nameOfBond(trace.secondBond)}`);
+  const addons = trace.secondBonds?.length ? trace.secondBonds : (trace.secondBond ? [trace.secondBond] : []);
+  if (addons.length) tags.push(`Addon: ${addons.map(nameOfBond).join(', ')}`);
   if (trace.engineMode && trace.engineMode !== 'none') tags.push(`Engine: ${trace.engineMode}`);
   if (trace.econGate) tags.push(trace.econGate);
 

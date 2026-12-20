@@ -544,7 +544,12 @@ function createThinker(getM, errors) {
     const ar = arranged.get(ps.seat);
     return {
       bot, prts: true, role, designated, roles: log.slice(),
-      focus: bondOf(ps, gd, st.focus), second: bondOf(ps, gd, st.second), band: ps.bandId ?? null, engine: st.engineMode ?? null,
+      focus: bondOf(ps, gd, st.focus),
+      second: bondOf(ps, gd, st.second),
+      // playbook UV19: every second alliance she plays, best first (`second` is the first)
+      seconds: (Array.isArray(st.seconds) ? st.seconds : (st.second ? [st.second] : [])).map((b) => bondOf(ps, gd, b)),
+      band: ps.bandId ?? null,
+      engine: st.engineMode ?? null,
       level: { now: ps.shop?.level ?? null, target: Number.isFinite(target) ? target : null, cap: Number.isFinite(cap) ? cap : null },
       reserve, flags, locked, keep, pairs,
       traces: tl && tl.r === m.round ? tl.lines.slice() : [],
@@ -564,7 +569,7 @@ function createThinker(getM, errors) {
     if (rec?.diyFor) return 'custom operator';
     if (bonds.includes(INVESTOR_BOND)) return 'Investor piece';
     if (bonds.some((b) => ENGINE_BONDS.includes(b))) return 'engine piece';
-    if (ctx.second && bonds.includes(ctx.second)) return 'second alliance member';
+    if (bonds.some((b) => (ctx.seconds || (ctx.second ? [ctx.second] : [])).includes(b))) return 'second alliance member';
     return null;
   }
 
@@ -694,7 +699,7 @@ function createThinker(getM, errors) {
     const held = [...ps.hand, ...(ps.temp || [])].filter((p) => p?.kind === 'item').map((p) => p.id).join();
     const streams = `${m.rngMeta?.state?.() ?? '-'}:${m.rngShop?.state?.() ?? '-'}`;
     return [m.round, m.phase, ps.funds, ps.shop.level, ps.shop.freeRefreshes, ps.hand.filter(Boolean).length, own, shop,
-      next, team, st.role, st.focus, st.second, held, streams].join('#');
+      next, team, st.role, st.focus, (st.seconds || [st.second]).join('+'), held, streams].join('#');
   }
 
   return {

@@ -28,9 +28,11 @@ import {
   hasTeamMedic,
   isBondBlocked,
   isHealerRec,
+  isPrtsSecond,
   isTeamSustainRec,
   ownedBandSummary,
   PRTS_LEVEL_TARGET,
+  prtsSecondList,
   prtsState,
   topBondThreshold,
   tryAction,
@@ -333,10 +335,10 @@ export function peekSameBondResult(m, ps, carrier) {
 /**
  * What a free operator `id` is worth to the seat, on the Communicator's own scale: 3 for a copy that completes a merge
  * or a focus member she lacks (while the focus is short of its top threshold), 2 for a focus copy toward a pair,
- * 1.5 for a new member of the second alliance, else its tier / 6 (a free unit sells for 1 fund). Row 6j2: at least
+ * 1.5 for a new member of one of her second alliances (`seconds`, playbook UV19), else its tier / 6 (a free unit sells for 1 fund). Row 6j2: at least
  * what the stacks it would supply are worth on her board (the trait reader, the same logic as a unit card's buy score).
  */
-function freeUnitValue(m, ps, id, focus, second) {
+function freeUnitValue(m, ps, id, focus, seconds) {
   const gd = gdOf(m, ps);
   const rec = id ? gd.chess(id) : null;
   if (!rec) return 0;
@@ -351,7 +353,7 @@ function freeUnitValue(m, ps, id, focus, second) {
     if (copies === 0 && short) return 3;
     return Math.max(2, supply);
   }
-  if (second && bonds.includes(second) && copies === 0) return Math.max(1.5, supply);
+  if (bonds.some((b) => seconds.includes(b)) && copies === 0) return Math.max(1.5, supply);
   return Math.max((gd.tierOf(id) || 1) / 6, supply);
 }
 
@@ -380,13 +382,13 @@ function communicatorSupplyWins(m, ps, rec, price) {
  * The best Communicator carrier by its read result: { carrier, value, id }, or null when none reads. Only carriers
  * with a free equipment slot (a full one would lose an item to the replace rule, docs/design/match.md §6.2 Equipment).
  */
-function bestCommunicatorUse(m, ps, rec, focus, second) {
+function bestCommunicatorUse(m, ps, rec, focus, seconds) {
   let best = null;
   for (const piece of legalCarriersFor(m, ps, rec, false)) {
     if (!hasFreeEquipSlot(m, ps, piece, rec)) continue;
     const id = peekSameBondResult(m, ps, piece);
     if (!id) continue;
-    const value = freeUnitValue(m, ps, id, focus, second);
+    const value = freeUnitValue(m, ps, id, focus, seconds);
     if (!best || value > best.value) best = { carrier: piece, value, id };
   }
   return best;
@@ -468,7 +470,7 @@ function legalCarriersFor(m, ps, itemRec, preferDeployed = true) {
   return list;
 }
 
-function pickIdTagCarrier(m, ps, itemRec, focus, second) {
+function pickIdTagCarrier(m, ps, itemRec, focus, seconds) {
   const gd = gdOf(m, ps);
   const candidates = legalCarriersFor(m, ps, itemRec, false);
   const consume = typeof itemRec.kind === 'string' && itemRec.kind.startsWith('consume_on_equip');
@@ -483,7 +485,7 @@ function pickIdTagCarrier(m, ps, itemRec, focus, second) {
     for (const b of bonds) {
       if (b === 'emptyShip') continue;
       if (b === focus) score += 10;
-      else if (b === second) score += 6;
+      else if (seconds.includes(b)) score += 6;
       else if (ps.bonds?.[b]?.active) score += 5;
       else score += 1;
     }
@@ -495,7 +497,7 @@ function pickIdTagCarrier(m, ps, itemRec, focus, second) {
   return best;
 }
 
-function pickSameBondCarrier(m, ps, itemRec, focus, second) {
+function pickSameBondCarrier(m, ps, itemRec, focus, seconds) {
   const gd = gdOf(m, ps);
   const candidates = legalCarriersFor(m, ps, itemRec, false);
   const consume = typeof itemRec.kind === 'string' && itemRec.kind.startsWith('consume_on_equip');
@@ -508,7 +510,7 @@ function pickSameBondCarrier(m, ps, itemRec, focus, second) {
     if (!bonds.length) continue;
     let score = free ? 12 : -5;
     if (bonds.includes(focus)) score += 20;
-    if (bonds.includes(second)) score += 8;
+    if (bonds.some((b) => seconds.includes(b))) score += 8;
     for (const b of bonds) {
       if (b !== focus && ps.bonds?.[b]?.active) score += 3;
     }
@@ -597,7 +599,7 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const second = st.second ?? null;
+  const seconds = prtsSecondList(st);
   const keepList = planOf(m, ps).items?.keep;
   const tried = new Set();
 
@@ -630,16 +632,16 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
       const cands = legalCarriersFor(m, ps, rec, false);
       target = cands.find((p) => hasFreeEquipSlot(m, ps, p, rec)) || null;
     } else if (key === 'use_equip_reward_char_chess_bond_layer') {
-      target = pickIdTagCarrier(m, ps, rec, focus, second);
+      target = pickIdTagCarrier(m, ps, rec, focus, seconds);
     } else if (key === 'use_equip_reward_char_chess_with_same_bond') {
       // row 6i: with the result read, the carrier whose result is worth most; a result worth less than
       // COMM_USE_VALUE is left for a later shop level (a wider draw) or roll, at most COMM_MAX_HOLD_ROUNDS
-      const use = bestCommunicatorUse(m, ps, rec, focus, second);
+      const use = bestCommunicatorUse(m, ps, rec, focus, seconds);
       if (use && use.value < COMM_USE_VALUE && canKeepItem(m, ps, item, COMM_MAX_HOLD_ROUNDS)) {
         noteItemHeld(m, ps, item);
         continue;
       }
-      target = use ? use.carrier : pickSameBondCarrier(m, ps, rec, focus, second);
+      target = use ? use.carrier : pickSameBondCarrier(m, ps, rec, focus, seconds);
     } else if (key === 'use_equip_reward_special_goods_char_chess') {
       target = pickPagingCarrier(m, ps, rec, focus);
     } else if (key === 'use_equip_reward_char_chess') {
@@ -667,7 +669,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const second = st.second ?? null;
+  const seconds = prtsSecondList(st);
   const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const bankReserve = fundsReserveOf(m, ps);
   const counts = copyCountsMap(gd, ps);
@@ -697,7 +699,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
     if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       if (ps.funds - price >= bankReserve || !bankReserve) priority = 100;
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
-      const matchesFocus = rec.giveBondId === focus || (rec.giveBondId === second && hasMorph);
+      const matchesFocus = rec.giveBondId === focus || (seconds.includes(rec.giveBondId) && hasMorph);
       if (matchesFocus && (hasMorph || ownEffect === 'band_damaztic' || focus === 'yanShip')
         && !holdsBondItemFor(rec.giveBondId) && ps.funds - price >= Math.max(bankReserve, 4)) {
         priority = 86;
@@ -714,7 +716,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
         && poolLeftOf(gd.baseIdOf(p.id)) > 0);
       if (hasLivePair && ps.funds - price >= Math.max(bankReserve, 4)) priority = 84;
     } else if (effKey === 'use_equip_reward_char_chess_with_same_bond' && m.round < gd.bossRound
-      && ps.funds - price >= bankReserve && ((bestCommunicatorUse(m, ps, rec, focus, second)?.value ?? 0) >= 3
+      && ps.funds - price >= bankReserve && ((bestCommunicatorUse(m, ps, rec, focus, seconds)?.value ?? 0) >= 3
         || communicatorSupplyWins(m, ps, rec, price))) {
       // row 6i: the Communicator whose read result is a focus member she lacks or a merge copy (a single-alliance
       // focus carrier makes that certain) is bought before an off-plan unit; row 6j2: also when its read result is the
@@ -805,7 +807,7 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const second = st.second ?? null;
+  const seconds = prtsSecondList(st);
   const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const reserve = fundsReserveOf(m, ps);
   const freeHandCount = countFree(ps.hand);
@@ -873,7 +875,7 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 5 && m.round <= gd.bossRound) {
       const hasBridgeReady = hasMorph || hasOffFactionT6Diy || ownEffect === 'band_damaztic' || focus === 'yanShip';
       const matchesBridge = rec.giveBondId === focus
-        || (hasMorph && (rec.giveBondId === second
+        || (hasMorph && (seconds.includes(rec.giveBondId)
           || (!!gd.bond(rec.giveBondId)?.isCore && !!ps.bonds?.[rec.giveBondId]?.active)));
       const matchesSpeculative = spareOnly && m.round < gd.bossRound && rec.giveBondId === focus && !hasEquippedBondItemFor(rec.giveBondId);
       const minHandFree = m.round === gd.bossRound && hasOffFactionT6Diy ? 1 : 2;
@@ -1215,7 +1217,7 @@ function isDamaztiStagedOffFactionDiy(m, gd, piece, focus) {
   return !pieceBonds(gd, piece, m.rules).includes(focus);
 }
 
-function pickBondEmblemCarrier(m, ps, itemRec, focus, second) {
+function pickBondEmblemCarrier(m, ps, itemRec, focus, seconds) {
   const gd = gdOf(m, ps);
   if (!itemRec?.giveBondId || itemRec.canGiveBond) return null;
   const targetBond = itemRec.giveBondId;
@@ -1249,12 +1251,12 @@ function pickBondEmblemCarrier(m, ps, itemRec, focus, second) {
       const dCount = (nextState.count || 0) - (prevState.count || 0);
       if (dTier > 0) {
         if (bId === targetBond && targetBond === focus) s += 200;
-        else if (gd.bond(bId)?.isCore || bId === second) s += 120;
+        else if (gd.bond(bId)?.isCore || seconds.includes(bId)) s += 120;
         else s += 60;
       }
       if (dCount > 0) {
         if (bId === targetBond && targetBond === focus) s += 35;
-        else if (bId === second || nextState.active) s += 15;
+        else if (seconds.includes(bId) || nextState.active) s += 15;
       }
     }
 
@@ -1266,7 +1268,7 @@ function pickBondEmblemCarrier(m, ps, itemRec, focus, second) {
   return best;
 }
 
-function scoreSupportCarrier(m, ps, piece, rec, focus, second) {
+function scoreSupportCarrier(m, ps, piece, rec, focus, seconds) {
   const gd = gdOf(m, ps);
   if (!piece || piece.kind !== 'chess') return -Infinity;
   const c = gd.chess(piece.id);
@@ -1295,7 +1297,7 @@ function scoreSupportCarrier(m, ps, piece, rec, focus, second) {
     s += dealer ? 32 : 4;
   }
   if (focus && pb.includes(focus)) s += 16;
-  else if (second && pb.includes(second)) s += 8;
+  else if (pb.some((b) => seconds.includes(b))) s += 8;
   if (focus === 'victoriaShip' && ps.bonds?.victoriaShip?.active && rec.category !== 'SURVIVAL' && pb.includes('victoriaShip')) {
     s += 28;
   }
@@ -1331,7 +1333,7 @@ function equipRemainingPrtsItems(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const second = st.second ?? null;
+  const seconds = prtsSecondList(st);
   const preBoss = m.round < gd.bossRound;
   const needTopCapHold = !!focus && topBondThreshold(gd, focus) > ps.deployCap;
   const hasStagedDiy = !!bestOffFactionDiyCarry(m, ps, gd, focus);
@@ -1392,7 +1394,7 @@ function equipRemainingPrtsItems(m, ps) {
     }
 
     if (rec.giveBondId && !rec.canGiveBond) {
-      const bondCarrier = pickBondEmblemCarrier(m, ps, rec, focus, second);
+      const bondCarrier = pickBondEmblemCarrier(m, ps, rec, focus, seconds);
       if (bondCarrier && prtsEquip(m, ps, item, bondCarrier)) continue;
     }
 
@@ -1407,7 +1409,7 @@ function equipRemainingPrtsItems(m, ps) {
       if (promotes && gd.isGolden(p.id)) continue;
       const sc = mod
         ? scoreBossItemOnCarrier(m, ps, p, rec, model, T)
-        : scoreSupportCarrier(m, ps, p, rec, focus, second);
+        : scoreSupportCarrier(m, ps, p, rec, focus, seconds);
       if (sc > bestScore) {
         bestScore = sc;
         best = p;
@@ -1768,7 +1770,7 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0, hold = null } = {}) {
     const slotQ = sustainQuality(gd, rec, false, isInfection);
     const bonds = rec.bonds || [];
     const inFocus = !!(st.focus && bonds.includes(st.focus));
-    const inSecond = !!(st.second && bonds.includes(st.second));
+    const inSecond = bonds.some((b) => isPrtsSecond(st, b));
     const inActiveBond = bonds.some((b) => ps.bonds?.[b]?.active);
     const isEngineHealer = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
       && !isBondBlocked(m, gd, b));

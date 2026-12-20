@@ -29,12 +29,14 @@ import {
   hasTeamMedic,
   isBondBlocked,
   isHealerRec,
+  isPrtsSecond,
   isTeamSustainRec,
   ownedBandSummary,
   prtsCurveLevelPrice,
   prtsHoldMerge,
   prtsLevelUp,
   prtsMergesNow,
+  prtsSecondList,
   prtsState,
   syncPrtsState,
   topBondThreshold,
@@ -210,8 +212,11 @@ function sellOnArrivalMorph(m, ps, rec, focus) {
 /**
  * Derive exact economic and stack-printing properties of a chess record directly from its
  * runtime garrisonIds so custom/plugin operators are scored automatically without hardcoded IDs.
+ * `second`: her second alliances (playbook UV19: a list, best first; one id or null is read as a list of it).
  */
 export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
+  const seconds = Array.isArray(second) ? second : (second ? [second] : []);
+  const named = (b) => b === focus || seconds.includes(b);
   const gd = gdOf(m, ps);
   const out = {
     gainLayersActive: 0,
@@ -236,11 +241,10 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
   if (!rec) return out;
 
   const invMul = investorMultiplier(ps);
-  const inFocusOrSecond = (focus && (rec.bonds || []).includes(focus))
-    || (second && (rec.bonds || []).includes(second));
+  const inFocusOrSecond = (rec.bonds || []).some(named);
   const activeBonds = new Set(Object.entries(ps.bonds || {}).filter(([, b]) => b && b.active).map(([id]) => id));
   if (focus) activeBonds.add(focus);
-  if (second) activeBonds.add(second);
+  for (const b of seconds) activeBonds.add(b);
 
   for (const [b, n] of acquireLayers(m, ps, rec)) {
     if (activeBonds.has(b)) out.gainLayersActive += n * invMul;
@@ -292,7 +296,7 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
         out.recurringEngine += 3;
       }
       if (g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST') {
-        const hits = bondList(bs.bond).some((b) => b === focus || b === second || activeBonds.has(b));
+        const hits = bondList(bs.bond).some((b) => named(b) || activeBonds.has(b));
         out.estLayersPerRound += Math.round(
           (15 / Math.max(1, Number(bb.count) || 3)) * (Number(bb.layer) || 2) * (hits ? 2 : 1),
         );
@@ -304,7 +308,7 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
         out.recurringEngine += hits ? 3 : 1;
         out.estLayersPerRound += (Number(bb.multi) || 1) * (hits ? 6 : 2);
       } else if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && (bs.add_method === 'shoplv' || bs.add_method === 'same_row')) {
-        const hitsM = bondList(bs.bond).some((b) => b === focus || b === second || activeBonds.has(b));
+        const hitsM = bondList(bs.bond).some((b) => named(b) || activeBonds.has(b));
         out.estLayersPerRound += (Number(bb.multi) || 1) * (bs.add_method === 'shoplv' ? ps.shop.level : 4) * (hitsM ? 1 : 0.4);
       } else if (g.effectKey === 'SERVER_ADD_BOND_POSITION') {
         out.estLayersPerRound += (Number(bb.count) || 3) * 3;
@@ -324,7 +328,7 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
         out.recurringEngine += 1;
       }
       if (g.effectKey === 'SERVER_ONCE_GOLD_WITH_BOND_CONDITION') {
-        if (bondList(bs.bond).some((b) => b === focus || b === second || activeBonds.has(b))) {
+        if (bondList(bs.bond).some((b) => named(b) || activeBonds.has(b))) {
           out.estGoldPerRound += (Number(bb.count) || 1) * (rec.isGolden ? 2 : 1) * invMul;
         }
         if (bondList(bs.bond).some((b) => activeBonds.has(b))) out.benchPassive = true;
@@ -339,13 +343,13 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
         || Boolean(bs.bond_add_type)
         || /gar_event_/.test(g.effectKey || '');
       if (addsLayer && targetBonds.length) {
-        const hitsFocus = targetBonds.some((b) => b === focus || b === second);
+        const hitsFocus = targetBonds.some(named);
         const hitsActive = targetBonds.some((b) => activeBonds.has(b));
         for (const b of targetBonds) out.stackBonds.add(b);
         if (hitsFocus || hitsActive) {
           out.recurringEngine += hitsFocus ? 3 : 2;
           const cap = Number(bb.max_add_count_per_battle) || (Number(bb.bond_add_count) || 4) * 3;
-          const matchCount = targetBonds.filter((b) => b === focus || b === second || activeBonds.has(b)).length || 1;
+          const matchCount = targetBonds.filter((b) => named(b) || activeBonds.has(b)).length || 1;
           out.estLayersPerRound += Math.min(60, cap * matchCount * (rec.isGolden ? 1.5 : 1) * 0.55);
         }
       }
@@ -361,7 +365,9 @@ export function buildContext(m, ps, cachedModel = null) {
   const owned = ownedBandSummary(m, ps);
   const model = cachedModel ?? fieldModel(m, ps);
   const focus = st.focus ?? null;
-  const second = st.second ?? null;
+  // playbook UV19: her second alliances, best first (`second` the first of them)
+  const seconds = prtsSecondList(st);
+  const second = seconds[0] ?? null;
   const copies = copyCountsMap(gd, ps);
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
 
@@ -401,6 +407,7 @@ export function buildContext(m, ps, cachedModel = null) {
     owned,
     focus,
     second,
+    seconds,
     copies,
     pairs,
     eliteCount,
@@ -755,7 +762,7 @@ function unitStandAloneScore(m, ps, piece, ctx) {
   if (rec.diyFor) {
     const pb = pieceBonds(gd, piece, m.rules);
     const diyInBond = (ctx.focus && pb.includes(ctx.focus))
-      || (ctx.second && pb.includes(ctx.second))
+      || pb.some((b) => isPrtsSecond(ctx, b))
       || pb.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
     if (isBoss) {
       v += rec.isGolden ? (diyInBond ? 44 : 34) : (diyInBond ? 26 : 16);
@@ -777,11 +784,11 @@ function unitStandAloneScore(m, ps, piece, ctx) {
   }
 
   if (m.round < gd.bossRound) {
-    const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+    const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
     const engineHits = econ.recurringEngine > 0 || (ctx.focus && engineFor(m, rec, ctx.focus));
     if (engineHits) v += rec.isGolden ? 30 : 18;
     const inFocusOrSecond = (ctx.focus && (rec.bonds || []).includes(ctx.focus))
-      || (ctx.second && (rec.bonds || []).includes(ctx.second));
+      || (rec.bonds || []).some((b) => isPrtsSecond(ctx, b));
     if (isMultiplierUnit(gd, rec) && (rec.isGolden || inFocusOrSecond)) v += 10;
     if (m.round <= 12) {
       v += Math.min(24, econ.estLayersPerRound * 0.6) + Math.min(14, econ.estGoldPerRound * 4);
@@ -832,7 +839,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
           v -= 18;
         }
       } else {
-        const dupEcon = analyzeChessGarrisons(m, ps, gd.chess(p.id), ctx.focus, ctx.second);
+        const dupEcon = analyzeChessGarrisons(m, ps, gd.chess(p.id), ctx.focus, ctx.seconds);
         const keepDup = ((gd.tierOf(p.id) || 1) >= 5 && dupEcon.estLayersPerRound >= 20)
           || dupEcon.estGoldPerRound >= 3
           || (!ignoreHyperRig && hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE);
@@ -1056,7 +1063,7 @@ function lowUnitBlock(m, ps, ctx, piece, keepUids, hyperFarm) {
   if (keepUids.has(piece.uid)) return 'investor keep';
   if (promotionTier(gd, piece) > 2) return 'tier';
   if (hyperFarm && HYPER_RIG_BASES.has(gd.baseIdOf(piece.id))) return 'hyper rig';
-  const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+  const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
   const printsOnBoard = !econ.benchPassive && (econ.estLayersPerRound > 0 || econ.estGoldPerRound > 0 || econ.isPosMultiplier);
   return printsOnBoard ? 'board printer' : null;
 }
@@ -1082,7 +1089,7 @@ export function protectedBondTiers(ctx, bonds) {
   const out = new Map();
   for (const [id, b] of Object.entries(bonds)) {
     if (!b?.tier) continue;
-    const named = id === ctx.focus || id === ctx.second;
+    const named = id === ctx.focus || isPrtsSecond(ctx, id);
     const pastFirstTier = b.tier >= 2 && id !== ELITE_BOND;
     if (named || pastFirstTier) {
       out.set(id, b.tier);
@@ -1137,6 +1144,7 @@ function startPromoteTrace(m, ps, ctx, best, call) {
     lp: ps.lp ?? null,
     focus: ctx.focus ?? null,
     second: ctx.second ?? null,
+    seconds: prtsSecondList(ctx),
   };
   if (!detail) return { ...head, set: best.set.map((p) => p.uid), bench: best.bench.map((p) => p.uid), it: [] };
   return {
@@ -1315,7 +1323,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     let pv = sv;
     for (const b of rec?.bonds || []) {
       if (isBondBlocked(m, gd, b)) continue;
-      pv += b === ctx.focus ? 14 : b === ctx.second ? 8 : ps.bonds?.[b]?.active ? 6 : 2;
+      pv += b === ctx.focus ? 14 : isPrtsSecond(ctx, b) ? 8 : ps.bonds?.[b]?.active ? 6 : 2;
     }
     pieceVal.set(p.uid, pv);
   }
@@ -1650,9 +1658,9 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
   const need = gd.mergeCount(base) || 3;
   const isDiy = !!rec.diyFor;
   const focus = ctx.focus;
-  const second = ctx.second;
+  const seconds = prtsSecondList(ctx);
   const inFocus = !!focus && (rec.bonds || []).includes(focus);
-  const econ = analyzeChessGarrisons(m, ps, rec, focus, second);
+  const econ = analyzeChessGarrisons(m, ps, rec, focus, seconds);
   const prior = nnueUnitPrior(base);
 
   const focusCount = focus ? (ctx.owned.counts.get(focus) || 0) : 0;
@@ -1775,7 +1783,7 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
       const idle = nextHits && n + 1 === th[0] && layerScalingBond(gd, b) && !(ps.layers?.[b] > 0)
         && !(recurringSupply(m, ps, ctx, rec).get(b) > 0) && !ownedSupplyMap(m, ps, ctx).has(b);
       const hitShare = idle ? IDLE_ACTIVATION_SHARE : 1;
-      if (b === second) s += nextHits ? 20 * hitShare : 10;
+      if (seconds.includes(b)) s += nextHits ? 20 * hitShare : 10;
       else if (b === 'investShip' && n < 4 && m.round < gd.bossRound) s += nextHits ? 28 : 14;
       else if (nextHits) s += (bond.isCore ? 14 : 11) * hitShare;
       else if (!bond.isCore) s += 3 + Math.min(4, n * 1.5);
@@ -1842,7 +1850,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
     const base = gd.baseIdOf(piece.id);
     if (keepPairs && (ctx.copies.get(base) || 0) >= 2 && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base))) continue;
 
-    const econ = analyzeChessGarrisons(m, ps, rec, focus, ctx.second);
+    const econ = analyzeChessGarrisons(m, ps, rec, focus, ctx.seconds);
     if (keepEngine && m.round < gd.bossRound && (econ.benchPassive || econ.isGainCountEngine || econ.isRefreshEngine)) continue;
 
     const inFocus = !!focus && (rec.bonds || []).includes(focus);
@@ -1972,7 +1980,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     if (!c) continue;
     const bList = c.bonds || [];
     if ((ctx.focus && bList.includes(ctx.focus))
-      || (ctx.second && bList.includes(ctx.second))
+      || bList.some((b) => isPrtsSecond(ctx, b))
       || (gd.tierOf(p.id) || 1) >= keepTierMin) {
       keepBases.add(gd.baseIdOf(p.id));
     }
@@ -2010,7 +2018,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     // row 6s: a bench unit whose trait pays while it is held is no junk whatever its tier: a stack source with one of
     // its own alliances active (row 6j: one whose alliances are off stacks nothing), a bench passive, a live gain
     // counter, a refresh engine (analyzeChessGarrisons)
-    const benchEcon = analyzeChessGarrisons(m, ps, c, ctx.focus, ctx.second);
+    const benchEcon = analyzeChessGarrisons(m, ps, c, ctx.focus, ctx.seconds);
     const stacksLive = benchEcon.stackPerRound > 0 && [...(benchEcon.stackBonds || [])].some((b) => ps.bonds?.[b]?.active);
     const paysHeld = m.round < gd.bossRound && (stacksLive || benchEcon.benchPassive
       || benchEcon.gainCountLive || benchEcon.isRefreshEngine);
@@ -2454,14 +2462,14 @@ export function prtsSellJunk(m, ps) {
     const copies = ctx.copies.get(base) || 0;
     const need = gd.mergeCount(base) || 3;
     const pairLive = copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
-    const econ = analyzeChessGarrisons(m, ps, rec, focus, ctx.second);
+    const econ = analyzeChessGarrisons(m, ps, rec, focus, ctx.seconds);
     const isUniqueBase = !bench.some((other) => other && other.uid !== piece.uid && gd.baseIdOf(other.id) === base)
       && ![...ps.board.values()].some((other) => other && gd.baseIdOf(other.id) === base);
     const countsDeck = (rec.bonds || []).some((b) => {
       const bond = gd.bond(b);
       if (bond?.countMode !== 'BOARD_AND_DECK' || isBondBlocked(m, gd, b)) return false;
       if (m.round >= gd.bossRound) return ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) >= 20;
-      return b === ctx.second || (b === 'investShip' && effRole === 'hyper') || ps.bonds?.[b]?.active;
+      return isPrtsSecond(ctx, b) || (b === 'investShip' && effRole === 'hyper') || ps.bonds?.[b]?.active;
     }) && isUniqueBase;
     const needInvBridge = !isBondBlocked(m, gd, 'investShip')
       && (rec.bonds || []).includes('investShip')
@@ -2650,7 +2658,7 @@ export function findCycleCandidate(m, ps, ctx, { hold = null } = {}) {
     const rec = gd.chess(slot.id);
     if (!rec) return;
 
-    const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+    const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
 
     if (econ.gainMorph > 0 && ps.funds - price >= 0) {
       const score = 1000 * econ.gainMorph;
@@ -2725,7 +2733,7 @@ function evalShopChess(m, ps, slot, ctx, {
     || (!ctx.owned.bases.has(base) && ctx.offDiyBases.size === 0 && ctx.eliteCount >= 2
       && (m.round >= 10 || !focusNeedMember))
   );
-  const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.second);
+  const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
   const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
   const hyperFarm = isHyperFarmingActive(m, ps, effRole);
   const owned304Loop = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
@@ -2778,7 +2786,7 @@ function evalShopChess(m, ps, slot, ctx, {
       if (gain < FULL_BOARD_GAIN && !needRole && !(wantOffDiy && gain >= 2)) return null;
       sc += Math.min(20, gain * 0.8);
     } else {
-      const inSecond = !!ctx.second && (rec.bonds || []).includes(ctx.second);
+      const inSecond = (rec.bonds || []).some((b) => isPrtsSecond(ctx, b));
       const minPairTier = m.round <= 8 ? Math.max(1, ps.shop.level - 1) : 3;
       const keepPair = inFocus || wantOffDiy
         || (m.round < gd.bossRound && onBoardBase && ctx.pairs < 5)
@@ -3562,7 +3570,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     }
 
     const ctx = buildContext(m, ps, cachedModel);
-    const ownSig = `${ps.allChess().map((p) => `${p.uid}:${p.id}`).join()}|${ctx.focus}|${ctx.second}`;
+    const ownSig = `${ps.allChess().map((p) => `${p.uid}:${p.id}`).join()}|${ctx.focus}|${prtsSecondList(ctx).join('+')}`;
     if (!memo || memo.sig !== ownSig) {
       memo = { sig: ownSig, cur: prtsChooseLineup(m, ps, ctx, { fast: true }) };
     }
@@ -3656,7 +3664,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
               const frec = gd.chess(fresh.id);
               const fbase = gd.baseIdOf(fresh.id);
               const keepMorph = !sellOnArrivalMorph(m, ps, frec, ctx.focus);
-              const fecon = analyzeChessGarrisons(m, ps, frec, ctx.focus, ctx.second);
+              const fecon = analyzeChessGarrisons(m, ps, frec, ctx.focus, ctx.seconds);
               const fcopies = copyCountsMap(gd, ps).get(fbase) || 0;
               const need = gd.mergeCount(fbase) || 3;
               const focusNeed = ctx.focus && !preOwnedBases.has(fbase)
@@ -4039,7 +4047,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false, ho
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return assembled;
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const second = st.second ?? null;
+  const seconds = prtsSecondList(st);
 
   const isBossRound = m.round === gd.bossRound;
   const isWaveTrade = m.round >= 4 && m.round < gd.bossRound;
@@ -4169,7 +4177,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false, ho
       const rec = gd.chess(slot.id);
       if (!rec) return;
 
-      const econ = analyzeChessGarrisons(m, ps, rec, focus, second);
+      const econ = analyzeChessGarrisons(m, ps, rec, focus, seconds);
       let activeGain = 0;
       for (const [b, n] of acquireLayers(m, ps, rec)) {
         if (activeBonds.has(b)) activeGain += n;
@@ -4216,7 +4224,7 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false, ho
           tryAction(() => ps.sell(fresh.uid));
           continue;
         }
-        const fecon = analyzeChessGarrisons(m, ps, frec, focus, second);
+        const fecon = analyzeChessGarrisons(m, ps, frec, focus, seconds);
         const postOwned = ownedBandSummary(m, ps);
         const focusNeed = !!focus && !ownedBefore.has(fbase)
           && (frec?.bonds || []).includes(focus)
@@ -4257,7 +4265,7 @@ function rankedCoopSustainPieces(m, ps) {
     const bonds = rec?.bonds || [];
     const inFocus = !!(st.focus && bonds.includes(st.focus));
     const focusMulti = inFocus && (ps.bonds?.[st.focus]?.count || 0) >= 2;
-    const inSecond = !!(st.second && bonds.includes(st.second));
+    const inSecond = bonds.some((b) => isPrtsSecond(st, b));
     const inActiveCore = bonds.some((b) => gd.bond(b)?.isCore && ps.bonds?.[b]?.active);
     const isEng = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
       && !isBondBlocked(m, gd, b));

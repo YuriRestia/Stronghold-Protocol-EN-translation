@@ -1166,7 +1166,9 @@ function ThoughtsPanel() {
     body = html`<dl class="th-kv">
         <dt>Role</dt><dd>${t.role ? html`<b>${roleName(t.role)}</b>${t.designated && t.designated !== t.role ? html` <span class="th-why">(designated ${t.designated})</span>` : null} <span class="th-why">· ${changes}</span>` : NR()}</dd>
         <dt>Focus</dt><dd>${t.focus ? bondLine(t.focus) : html`<span class="th-empty">none yet</span>`}</dd>
-        <dt>Second</dt><dd>${t.second ? bondLine(t.second) : html`<span class="th-empty">none yet</span>`}</dd>
+        <dt>Second</dt><dd>${t.seconds?.length
+          ? t.seconds.map((b, i) => html`${i ? ' · ' : ''}${bondLine(b)}`)
+          : (t.second ? bondLine(t.second) : html`<span class="th-empty">none yet</span>`)}</dd>
         <dt>Strategy</dt><dd>${t.band ? bandName(t.band) : NR()}</dd>
         <dt>Engine</dt><dd>${t.engine ? ENGINE_LABELS[t.engine] || t.engine : NR()}</dd>
         <dt>Shop level</dt><dd>L${lv.now ?? '?'}${lv.target != null ? ` · target L${lv.target} this round` : ''}${lv.cap != null ? ` · cap L${lv.cap}` : ''}</dd>
