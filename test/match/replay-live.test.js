@@ -5,13 +5,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { NOTE_STAGES, noteRaw, noteText } from '../../public/js/replay/thoughtNotes.js';
+import { layoutLines, NOTE_STAGES, noteRaw, noteText } from '../../public/js/replay/thoughtNotes.js';
 import { createReplayWorkerEnv, runBrowserMatch, runLiveMatch, createLeadGate, liveActionKey } from '../../server/match/replayMatchEnv.js';
 import {
   createLiveTape, seekPlan, skipTarget, ticksTo, fmtBattleTime, BATTLE_TICK, BATTLE_SPEEDS, SEEK_SLICE_TICKS, SKIP_AHEAD_S,
 } from '../../public/js/replay/liveTape.js';
 import { getData } from '../../server/data.js';
-import { packRecordGzip, unpackRecordFile, liveOptsFromRecord } from '../../public/js/replay/recordModel.js';
+import { packRecordGzip, unpackRecordFile, liveOptsFromRecord, readReasoning, withReasoning } from '../../public/js/replay/recordModel.js';
 import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS as SHARED_TOP_TEAMS } from '../../shared/botLineups.js';
 import { TOP_TEAM_LINEUPS, BOTBENCH_SUITE_PACKS } from '../../tools/botbench-suites.mjs';
 
@@ -21,7 +21,8 @@ const EN = JSON.parse(readFileSync(new URL('../../data/i18n/en.json', import.met
 const enName = (file) => (id) => EN[file]?.[id]?.name || id;
 const ENGINE_WORDS = { infinite: 'Infinite engine possible', econ_hybrid: 'Economy hybrid', pos_stack: 'Positional stacking' };
 const NOTE_NAMES = {
-  bond: enName('bonds'), chess: enName('chess'), band: enName('bands'), engine: (mode) => ENGINE_WORDS[mode] || 'her economy plan',
+  bond: enName('bonds'), chess: enName('chess'), token: enName('tokens'), band: enName('bands'),
+  engine: (mode) => ENGINE_WORDS[mode] || 'her economy plan',
 };
 const env = createReplayWorkerEnv(data);
 const OPTS = { mode: 'coop', players: 4, difficulty: 'FUNNY', seed: 11, botStrategy: 'legacy', botRehearsal: 0, maxRound: 2 };
@@ -289,6 +290,48 @@ test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the
   // the battle end times reached the tape
   const b = steps[battle].battles[0];
   assert.ok(Number.isFinite(tape.battleEnd(b.battleId)), 'battle end time');
+});
+
+test('her reasoning: the layout record reaches the thoughts, the export keeps notes and layouts, an old export still loads', async (t) => {
+  const steps = [];
+  const taped = await runLiveMatch(env, PRTS_OPTS, { step: (s) => steps.push(structuredClone(s)) });
+  assert.deepEqual(taped.errors, []);
+  const all = steps.flatMap((s) => s.seats.map((x) => x.thoughts)).filter(Boolean);
+  // the layout record of a rehearsed final layout (botPrtsPlacement.js prtsLayoutRecord) in the thoughts
+  const reh = all.map((x) => x.rehearsal).find((r) => r?.layout);
+  assert.ok(reh, 'a rehearsed layout carries its record');
+  const l = reh.layout;
+  assert.equal(l.win, reh.pick, 'the record names the pick');
+  assert.ok(l.cands.some((c) => c.i === l.win) && l.cands.some((c) => c.i === 0), 'the winner and the first candidate are listed');
+  for (const c of l.cands) assert.ok(typeof c.k === 'string', 'every listed candidate has a kind');
+  // in plain words, no game-data id on screen
+  const lines = layoutLines(l, NOTE_NAMES);
+  const text = [lines.head, ...lines.changes.map((c) => c.text), lines.outcome, ...lines.others, ...lines.away].filter(Boolean).join(' ');
+  assert.doesNotMatch(text, /Ship|chess_char_|token_|band_|undefined|NaN/);
+  t.diagnostic(`layout words: ${text.slice(0, 700)}`);
+  // the export: notes, layout and plan card per seat and round, within the cap
+  const rs = taped.reasoning;
+  assert.ok(rs && rs.v === 1 && Array.isArray(rs.rounds) && rs.rounds.length > 0);
+  assert.ok(JSON.stringify(rs).length <= rs.cap, 'within its cap');
+  assert.ok(rs.rounds.some((x) => x.notes.length > 0) && rs.rounds.some((x) => x.layout?.layout) && rs.rounds.some((x) => x.plan));
+  const seats = [0, 1, 2, 3].map((seat) => ({ seat, playerId: `ai_${seat}`, name: `AI${seat}`, bot: true }));
+  const record = { mode: 'coop', difficulty: 'FUNNY', seed: 11, botStrategy: 'prts', botRehearsal: 2, seats, actions: taped.actions };
+  const before = (await packRecordGzip(record)).size;
+  const blob = await packRecordGzip(withReasoning(record, rs));
+  const loaded = await unpackRecordFile(blob);
+  assert.deepEqual(loaded.record.actions, record.actions, 'the record\'s own fields are untouched');
+  const read = readReasoning(loaded.record);
+  assert.equal(read.size, rs.rounds.length);
+  const x = rs.rounds.find((r) => r.layout?.layout);
+  assert.deepEqual(read.get(`${x.s}|${x.r}`).layout, x.layout, 'the layout record round-trips');
+  assert.deepEqual(read.get(`${x.s}|${x.r}`).notes, x.notes, 'the notes round-trip');
+  assert.deepEqual(liveOptsFromRecord(loaded.record), liveOptsFromRecord(record), 'the re-run options ignore it');
+  t.diagnostic(`export gz ${before} → ${blob.size} bytes; reasoning ${JSON.stringify(rs).length} chars raw over ${rs.rounds.length} seat-rounds`);
+  // an older export (no reasoning) still loads and re-runs
+  const old = await unpackRecordFile(await packRecordGzip(record));
+  assert.equal(readReasoning(old.record), null);
+  assert.equal(withReasoning(record, null), record, 'no reasoning: the record as it is');
+  assert.deepEqual(liveOptsFromRecord(old.record), liveOptsFromRecord(record));
 });
 
 // seed 5 (FUNNY co-op, the unedited legacy bot, whose freezes do not move with PRTS tuning): seats 0 and 2 freeze their

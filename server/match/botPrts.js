@@ -76,6 +76,7 @@ import {
   prtsDefaultArrangeSteps,
   prtsFinishLayout,
   prtsHiddenCoreArrangeSteps,
+  prtsLayoutRecord,
   prtsNormalSustainArrangeSteps,
 } from './botPrtsPlacement.js';
 import { foresightBestHiddenCoreTarget } from './botPrtsForesight.js';
@@ -330,6 +331,30 @@ function lastLineupAnswer(trace, m, ps, from) {
 }
 
 /**
+ * (fork, the theater's brief, item 6) One LAYOUT note per traced arrangement with a rehearsal: the fielded candidate, its
+ * kind, its outcome against the first candidate's, and the operators of it that face away from every lane the wave uses
+ * (`layout.away`, flagged so the notes show it). Written after the layout stands; changes nothing.
+ */
+function traceLayoutNote(m, ps, layout) {
+  const w = layout.cands.find((x) => x.i === layout.win) || null;
+  const f = layout.cands.find((x) => x.i === 0) || null;
+  const kind = layout.label?.k ?? 'other';
+  const keys = (o) => (!o ? 'none' : o.stop != null ? `stopped at ${o.stop} leaks` : `leaks ${o.leaks} lost ${o.lost} gain ${o.gain}`);
+  const tok = new Set(layout.tok || []);
+  emitPrtsTrace(m, ps, {
+    stage: 'LAYOUT',
+    goal: `Layout ${layout.win + 1} of ${layout.n} (${kind}${layout.label?.st ? ` ${layout.label.st.join('+')}` : ''})`,
+    reason: `${layout.beat} by ${layout.order || 'default'}: ${keys(w?.o)} vs first ${keys(f?.o)}; away `
+      + `${layout.away.map((a) => `${a.u}@${a.t}:${a.d}`).join(' ') || 'none'}`,
+    layout: {
+      win: layout.win, n: layout.n, k: kind, st: layout.label?.st ?? null, beat: layout.beat, order: layout.order,
+      w: w?.o ?? null, f: f?.o ?? null, moved: layout.chg.length,
+      away: layout.away.map((a) => ({ ...a, id: layout.ids[a.u] ?? null, ...(tok.has(a.u) ? { tok: 1 } : {}) })),
+    },
+  });
+}
+
+/**
  * The board the seat takes into battle, compared with the PRTS chooser's last answer (if this prep's arrangement used
  * it), the rehearsal's pick and the pieces that arrived after the arrangement; then the PRTS lineup rule's answer on
  * exactly this board ('audit' entry), which changes nothing.
@@ -365,6 +390,18 @@ function traceBattleBoard(trace, m, ps) {
       alt: !!best?.lineup,
       swaps: best?.swaps ?? null,
     };
+    // (fork, the theater's brief) which candidates she tried, how each was expected to go and why the fielded one won
+    // (botPrtsPlacement.js prtsLayoutRecord: labels and outcomes only, read after the job; nothing decides on it)
+    let layout;
+    try {
+      layout = prtsLayoutRecord(m, ps, job);
+    } catch {
+      layout = null;
+    }
+    if (layout) {
+      entry.rehearsal.layout = layout;
+      traceLayoutNote(m, ps, layout);
+    }
   }
   if (chooser) {
     const chosen = new Set(chooser.out);

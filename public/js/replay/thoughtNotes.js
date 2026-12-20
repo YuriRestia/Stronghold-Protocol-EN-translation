@@ -3,9 +3,11 @@
 // `gate` (the funds line), `top` (the compared options), the entry's structured fields (`role`, `focus`, `seconds`,
 // `engine`) and, for SECOND, the parsed reading (`second`). Each stage the bot emits (server/match/botPrts*.js
 // emitPrtsTrace: BAND_DRAFT, SP_DRAFT, SECOND, MACRO, PLANNER, PLACEMENT, BOSS_PREP, INFINITE, FORESIGHT, MERGE, PROBE,
-// ENGINE, WAVE) has a renderer that reads that stage's known format; what it cannot read stays in `raw` (the page shows
-// it collapsed), never as the main text. Pure: no imports; names come from the caller (`names`), so no game-data id
-// reaches the text when the names resolve.
+// ENGINE, WAVE, LAYOUT) has a renderer that reads that stage's known format; what it cannot read stays in `raw` (the
+// page shows it collapsed), never as the main text. A LAYOUT note whose fielded layout has an operator facing away
+// from the enemy's path comes back with `away: true` (the page marks it). layoutLines turns the layout record
+// (botPrtsPlacement.js prtsLayoutRecord) into the sentences of "The layout she chose" and "Layout rehearsal". Pure: no
+// imports; names come from the caller (`names`), so no game-data id reaches the text when the names resolve.
 
 /**
  * @typedef {{ bond: (id: string) => string, chess: (id: string) => string, band: (id: string) => string,
@@ -228,7 +230,188 @@ function renderWave(n) {
   return { text: `The coming wave: ${lanes.join('; ')}.` };
 }
 
+// ---- the layout record (server/match/botPrtsPlacement.js prtsLayoutRecord, botPrts.js traceLayoutNote) ---------------
+
+/** The refinement steps (botPrtsPlacement.js REFINE_STEPS) in words: why a unit was moved (`move`) or turned (`turn`). */
+const STEP_WORDS = {
+  facing: { turn: 'it faced away from the lanes it could cover, so it turns to the lane it reaches best' },
+  facing1: { turn: 'it faced away from the lanes it could cover, so it turns to the lane it reaches best' },
+  front: { move: 'the sturdier blocker takes the first contact and the damage dealer stands behind the front-row blockers' },
+  mire: { move: 'off a mire tile, which slows her own units too' },
+  summon: { move: 'a summon onto the tile its range is expected to work best' },
+  summon2: { move: 'a summon onto its second-best tile' },
+  frail: { move: 'a frail unit out of reach of the lanes with ranged or area enemies' },
+  hazard: { move: 'off the death and attack areas of the enemies her blockers hold' },
+  air: { move: 'an anti-air unit onto the flyers\' least covered lane' },
+  stealth: { move: 'to cover the lane the stealth enemies take' },
+  early: { turn: 'to face the area enemies\' approach and hit them before they reach the blockers' },
+  neighbour: {
+    move: 'onto the tile a neighbour stack trait feeds, for its stacks',
+    turn: 'the stack trait\'s holder faces a better neighbour, for its stacks (the lanes are not weighed)',
+  },
+  redeployers: { move: 'a jumping operator trades places with a blocker that stays on the lane' },
+  defeat: { move: 'an operator that gains stacks when knocked out goes forward to meet the wave first' },
+  devour: { move: 'the devour chain re-ordered so the member who gains most ends it' },
+};
+
+const KIND_WORDS = {
+  default: 'her planner\'s base layout',
+  engine: 'her re-trigger engine\'s layout',
+  position: 'her positional-stacking layout',
+  safe: 'her layout off the infection tiles',
+  legacy: 'the shared planner\'s layout',
+  'legacy-safe': 'the shared planner\'s layout off the infection tiles',
+  'legacy-variant': 'a variant of the shared planner\'s layout',
+  carry: 'a layout for the infection tiles',
+  variant: 'a planner variant',
+  sweep: 'a planner variant from the wide grid',
+  'leader-chain': 'a layout that chains her units on the leader',
+  'leader-hold': 'a layout that holds the leader',
+  strike: 'a layout that strikes the leader in pairs',
+  'devour-feed': 'a devour-feeding layout',
+  boss: 'a boss-round layout',
+};
+const LINEUP_WORDS = {
+  short: 'a lineup one member short of her main alliance\'s threshold',
+  healer: 'a lineup with a healer swapped in',
+  'dealer-out': 'a lineup that trades a damage dealer for sustain',
+  combat: 'her combat lineup, without the stacking rig',
+};
+const PARAM_WORDS = {
+  hold: 'holding', kill: 'kills', spread: 'spread', secondHold: 'second blocker', healHold: 'healer cover',
+  roadPenalty: 'road cost', body: 'leader body', strike: 'strike', strikeSafe: 'strike safety',
+};
+const ORDER_WORDS = {
+  anchor: 'fewest leaks first', hyper: 'most stacks first', unite: 'fewest leaks, ready to help a teammate',
+  boss: 'leader damage first', losses: 'fewest leaks, then fewest losses',
+};
+const DIR_WORDS = { LEFT: 'left', RIGHT: 'right', UP: 'up', DOWN: 'down' };
+/** The key that decided between two layouts (server/sim/rehearsal.js decidingKey), in words. */
+const KEY_WORDS = {
+  leaks: 'fewer leaks', gain: 'more stacks gained', lost: 'fewer operators lost', time: 'a quicker clear',
+  boss: 'more leader damage', kills: 'more kills',
+};
+
+/** Why a facing is flagged (botPrtsPlacement.js facesAway): 'a' no lane at all, 'b' only the lane tiles behind it. */
+const awayWords = (w) => (w === 'b'
+  ? 'away from the enemies\' approach, it reaches only the lane behind it, where enemies arrive after passing it'
+  : 'away from the enemy\'s path, its range reaches none of the lanes this wave uses');
+
+const tileWords = (k) => {
+  const x = /^(\d+),(\d+)$/.exec(String(k || ''));
+  return x ? `row ${x[1]}, column ${x[2]}` : 'an unrecorded tile';
+};
+const dirWord = (d) => DIR_WORDS[d] || 'an unrecorded way';
+
+/** A candidate's kind in words (its label: botPrtsPlacement.js tagPlan / refinedLabel). */
+export function layoutKindWords(c) {
+  if (!c || !c.k) return 'another layout';
+  if (c.k === 'lineup') return LINEUP_WORDS[c.lu] || 'a lineup with other operators';
+  if (c.k === 'refined') {
+    const base = c.of ? (KIND_WORDS[c.of] || (c.of === 'refined' ? 'a refined copy' : 'another layout')) : 'her first layout';
+    const steps = [...new Set((c.st || []).map((s) => (s === 'facing1' ? 'facing' : s === 'summon2' ? 'summon' : s)))];
+    const what = steps.map((s) => ({
+      facing: 'facings', front: 'front row', mire: 'off mire', summon: 'summons', frail: 'frail units back', hazard: 'off hazard areas',
+      air: 'anti-air', stealth: 'stealth lane', early: 'early hits', neighbour: 'neighbour stacks', redeployers: 'jumpers off the lanes',
+      defeat: 'knock-out stackers forward', devour: 'devour chain',
+    }[s] || 'another step'));
+    return `a refined copy of ${base} (${list(what)})`;
+  }
+  const word = KIND_WORDS[c.k] || 'another layout';
+  if ((c.k === 'variant' || c.k === 'sweep' || c.k === 'legacy-variant') && c.p && Object.keys(c.p).length) {
+    return `${word} (${Object.entries(c.p).map(([k, v]) => `${PARAM_WORDS[k] || 'setting'} ${v}`).join(', ')})`;
+  }
+  return word;
+}
+
+/** An outcome in words: "1 leak, 0 operators lost, 12 stacks" / "stopped early after 3 leaks" / not recorded. */
+function outcomeShort(o) {
+  if (!o) return 'its outcome is not recorded';
+  if (o.stop != null) return `stopped early after ${plural(o.stop, 'leak')} (it could no longer win)`;
+  return `${plural(o.leaks, 'leak')}, ${plural(o.lost, 'operator')} lost, ${plural(o.gain, 'stack')}`;
+}
+
+/**
+ * The layout record in plain sentences: `{ head, changes, outcome, others, away }` — head: which candidate she fielded
+ * and of what kind; changes: one sentence per operator whose tile or facing differs from her first layout, with the rule
+ * that made it; outcome: what it was expected to do against her first layout; others: the other candidates tried (for
+ * a collapsed list); away: the fielded operators facing away from the enemy's path. `names.chess` / `names.token` name
+ * the units (the record's `ids`); no id reaches the text when they resolve.
+ * @param {object} rec @param {{ chess: (id: string) => string, token?: (id: string) => string }} names
+ */
+export function layoutLines(rec, names) {
+  if (!rec || !Array.isArray(rec.cands)) return null;
+  const tok = new Set(rec.tok || []);
+  const unit = (u) => {
+    const id = rec.ids?.[u];
+    if (!id) return 'an operator';
+    return (tok.has(Number(u)) && names.token ? names.token(id) : names.chess(id)) || 'an operator';
+  };
+  const win = rec.cands.find((c) => c.i === rec.win) || null;
+  const first = rec.cands.find((c) => c.i === 0) || null;
+  const order = ORDER_WORDS[rec.order] ? `her judge order (${ORDER_WORDS[rec.order]})` : 'her judge order';
+  let head;
+  if (rec.win === 0) {
+    head = `She kept her first layout, ${layoutKindWords(first)}: none of the ${plural(Math.max(0, rec.n - 1), 'other layout')} did better by ${order}.`;
+  } else if (rec.win > 0) {
+    head = `She fielded layout ${rec.win + 1} of ${rec.n}, ${layoutKindWords(win)}, over her first layout, ${layoutKindWords(first)}.`;
+  } else {
+    head = 'The fielded layout is not one of the candidates she rehearsed.';
+  }
+  const changes = (rec.chg || []).map((c) => {
+    const moved = c.f !== c.t;
+    const step = (c.r || []).map((s) => STEP_WORDS[s]).find(Boolean);
+    const why = step ? (moved ? step.move || step.turn : step.turn || step.move)
+      : `${layoutKindWords(win)} places it there`;
+    const text = moved
+      ? `Moved ${unit(c.u)} ${c.f ? `from ${tileWords(c.f)} ` : ''}to ${tileWords(c.t)}, facing ${dirWord(c.d)}: ${why}.`
+      : `Turned ${unit(c.u)} to face ${dirWord(c.d)}: ${why}.`;
+    return { text, away: !!(c.a || c.b), back: !!c.b };
+  });
+  let outcome = null;
+  if (rec.win > 0) {
+    const w = win?.o;
+    const f = first?.o;
+    const said = (o, who, whose) => (!o ? `${whose} outcome is not recorded`
+      : o.stop != null ? `${whose} rehearsal was stopped early after ${plural(o.stop, 'leak')}`
+        : `${who} was expected to leak ${o.leaks}, lose ${plural(o.lost, 'operator')} and gain ${plural(o.gain, 'stack')}`);
+    const on = KEY_WORDS[rec.by] ? ` on ${KEY_WORDS[rec.by]}` : '';
+    const beat = {
+      better: `It ranked ahead${on}, by ${order}.`,
+      tied: `It tied her first layout on every key ${order} ranks and won the last tie-break.`,
+      worse: 'Her first layout ranked ahead of it, yet it was fielded (her signal changed which order judged).',
+    }[rec.beat] || '';
+    outcome = `${said(w, 'It', 'Its')}; ${said(f, 'her first layout', 'her first layout\'s')}. ${beat}`.trim();
+  } else if (rec.win === 0 && first?.o) {
+    outcome = `It was expected to: ${outcomeShort(first.o)}.`;
+  }
+  const others = rec.cands.filter((c) => c.i !== rec.win && c.i !== 0)
+    .map((c) => `Layout ${c.i + 1}, ${layoutKindWords(c)}: ${outcomeShort(c.o)}.`);
+  const away = (rec.away || []).map((a) => `${unit(a.u)} faces ${dirWord(a.d)} at ${tileWords(a.t)}: ${awayWords(a.w)}.`);
+  const tried = rec.sim ? `${plural(rec.sim, 'layout')} simulated${rec.stopped ? `, ${rec.stopped} stopped early` : ''}.` : null;
+  return { head, changes, outcome, others, away, tried };
+}
+
+function renderLayout(n, names) {
+  const l = n.layout;
+  if (!l || !Number.isInteger(l.win) || !Number.isInteger(l.n)) return null;
+  const kind = layoutKindWords({ k: l.k, st: l.st });
+  const head = l.win === 0
+    ? `Kept her first layout (${kind}) after rehearsing ${plural(l.n, 'layout')}.`
+    : `Fielded layout ${l.win + 1} of ${l.n}: ${kind}.`;
+  const tail = l.win > 0 && l.w && l.f && l.w.stop == null
+    ? ` Expected ${plural(l.w.leaks, 'leak')} and ${plural(l.w.gain, 'stack')}, against ${l.f.stop != null ? `her first layout stopped early after ${plural(l.f.stop, 'leak')}` : `${plural(l.f.leaks, 'leak')} and ${plural(l.f.gain, 'stack')} for her first layout`}.`
+    : '';
+  const away = (l.away || []).map((a) => `${(a.tok ? names.token?.(a.id) : names.chess(a.id)) || 'an operator'} faces `
+    + `${dirWord(a.d)} at ${tileWords(a.t)} (${a.w === 'b' ? 'only the lane behind it' : 'no lane at all'})`);
+  return {
+    text: `${head}${tail}${away.length ? ` Faces away from the enemy's path: ${list(away)}.` : ''}`,
+    away: away.length > 0,
+  };
+}
+
 const RENDERERS = {
+  LAYOUT: renderLayout,
   SECOND: renderSecond,
   MACRO: renderMacro,
   PLANNER: renderPlanner,
@@ -266,6 +449,6 @@ export function noteText(n, names, ctx = {}) {
   } catch {
     out = null;
   }
-  if (out?.text) return { text: out.text, raw: out.raw ?? null, parsed: true };
+  if (out?.text) return { text: out.text, raw: out.raw ?? null, parsed: true, ...(out.away ? { away: true } : {}) };
   return { text: 'A note this page cannot put into words yet (the raw text is below).', raw: noteRaw(n), parsed: false };
 }

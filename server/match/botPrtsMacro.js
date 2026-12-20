@@ -1083,6 +1083,43 @@ export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {})
 
 // The rows of `prtsState(ps).secondWorth` kept for the theater's plan card (the seat state travels in replay files).
 const SECOND_WORTH_ROWS = 4;
+/** (fork, the theater's plan card) Per row of the detail: the most worth kinds and outsiders it lists. */
+const SECOND_DETAIL_KINDS_MAX = 8;
+const SECOND_DETAIL_OUTSIDERS_MAX = 6;
+
+/**
+ * (fork, the theater's plan card) What the plan card's second-alliance rows lack, per seat, for the reading of this
+ * round: per row of `secondWorth` the worth's parts by kind (`kinds`, points), the slot cost, the projected stacks at
+ * the boss round (`boss`), the outsiders it fields (`out`, chess ids), and the core's boss-round projection (`core`).
+ * Kept beside the seat state, not in it: the seat state is the host-run bot's memo (capped at 4 KB, botWorld.js
+ * encodeMemo), which this would grow, so a host-run seat's detail stays in that browser and only this process's seats
+ * show it. Read by the theater (replayMatchEnv.js secondRowsOf); nothing decides on it.
+ */
+const SECOND_DETAIL = new WeakMap();
+
+/** The second-alliance detail of `ps` for its last reading (see SECOND_DETAIL), or null. */
+export function prtsSecondDetail(ps) {
+  return (ps && SECOND_DETAIL.get(ps)) || null;
+}
+
+const r1 = (x) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null);
+
+/** The detail of one reading (prtsSecondAlliances' result): capped rows, plain data. */
+function secondDetailOf(round, read) {
+  const rows = read.ranked.slice(0, SECOND_WORTH_ROWS).map((o) => {
+    const kinds = {};
+    for (const [k, v] of Object.entries(o.kinds || {}).slice(0, SECOND_DETAIL_KINDS_MAX)) kinds[k] = r1(v);
+    return {
+      id: o.id,
+      kinds,
+      cost: r1(o.parts?.cost ?? 0),
+      boss: r1(o.boss),
+      out: (o.members || []).slice(0, SECOND_DETAIL_OUTSIDERS_MAX),
+    };
+  });
+  const proj = read.centerpiece?.projection;
+  return { round, rows, core: { id: read.centerpiece?.focus ?? null, boss: proj ? r1(proj.boss) : null } };
+}
 
 /**
  * The seat's own round plan: its focus bond and second alliances (ps.botStrategyState.prts `focus`, `seconds` best
@@ -1159,6 +1196,11 @@ export function buildPrtsRoundPlan(m, ps) {
       picked: read.picked.includes(o.id),
     })),
   };
+  try {
+    SECOND_DETAIL.set(ps, secondDetailOf(m.round, read));
+  } catch {
+    SECOND_DETAIL.delete(ps);
+  }
   st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
   emitPrtsTrace(m, ps, {

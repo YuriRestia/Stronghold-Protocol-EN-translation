@@ -93,6 +93,8 @@ import { prtsWaveRoutes, prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js
 import { devourOfLayout, devourSetup, devourUnits, devourWorth } from './botPrtsDevour.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 import { MOVE_SCALE } from '../sim/constants.js';
+import { compareRehearsalOutcomes, decidingKey, outcomeKeys, rankedOrder } from '../sim/rehearsal.js';
+import { prtsTraceOf } from './botPrtsTrace.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -579,7 +581,15 @@ export function prtsLineupBattleOpts(m, ps, ids) {
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
   const charged = prtsProbeCharge(m, ps);
   if (charged > 0) opts = { ...opts, candidateLimit: Math.min(opts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps)) };
-  const limits = prtsRehearsalLimits(m, ps);
+  let limits = prtsRehearsalLimits(m, ps);
+  // (fork, the theater's layout record) while a trace runs, the run on this thread writes each candidate's outcome into
+  // `limits.record` (server/sim/rehearsal.js RehearsalRun `record`), read back by prtsLayoutRecord. Not enumerable: it
+  // never crosses a b.rehearsal frame or a pool's postMessage (JSON and structured clones skip it), and nothing that
+  // decides reads it.
+  if (prtsTraceOf(m)) {
+    limits = { ...limits };
+    Object.defineProperty(limits, 'record', { value: [], enumerable: false, configurable: true });
+  }
   const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
   if (job && Array.isArray(limits.outcomes)) prtsPrepareTwoPicks(m, ps, job, limits);
@@ -623,6 +633,164 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
     },
   });
   return job;
+}
+
+/** (fork, the theater's layout record) The most candidates one record lists: the winner, the first, then the rest. */
+export const LAYOUT_RECORD_CANDS_MAX = 16;
+/** The most characters one record takes as JSON; past it the other candidates go first (then their labels). */
+export const LAYOUT_RECORD_CHARS_MAX = 2000;
+
+/** The outcome keys a record shows: leaks, operators lost, stacks gained, kills, the clear time (null: not cleared), boss damage. */
+function recordKeys(k) {
+  return {
+    leaks: k.leaks, lost: k.lost, gain: k.gain, kills: k.kills,
+    time: Number.isFinite(k.time) ? Math.round(k.time * 10) / 10 : null,
+    ...(k.boss > 0 ? { boss: Math.round(k.boss) } : {}),
+  };
+}
+
+/** A label as the record lists it (no change list: the winner's changes are listed against the first candidate). */
+function labelBrief(label) {
+  if (!label) return { k: null };
+  const out = { k: label.k };
+  if (label.st) out.st = label.st.slice(0, 8);
+  if (label.of) out.of = label.of.k;
+  if (label.lu) out.lu = label.lu;
+  if (label.p) out.p = label.p;
+  return out;
+}
+
+/**
+ * (fork, the theater's brief) The layout record of a finished arrangement job, for the theater only (botPrts.js
+ * traceBattleBoard, while a trace runs; never read by a decision): which candidate was fielded (`win`, an index into
+ * the job's plans; `first` is 0, her usual layout, the one applied before the rehearsal), under which judge order, and
+ * whether it beat the first one on that order's keys or tied it (`beat`: 'first' when the winner is the first
+ * candidate, 'better', 'tied', 'worse', or 'unknown' when an outcome is missing); per candidate tried (LAYOUT_RECORD_
+ * CANDS_MAX, the winner and the first one always) its label and its outcome (recordKeys, or `stop` with the leaks it
+ * had when the rehearsal stopped it early); the winner's units whose tile or facing differ from the first candidate's
+ * (`chg`: uid, tiles, facings, the refinement steps that changed it when the winner is a refined copy, `a` when the
+ * new facing reaches no lane the wave uses: facesAway); every attacking unit of the winner and of the first candidate
+ * facing away from every lane (`away`, `awayFirst`); and the chess ids of the uids it names (`ids`, tokens in `tok`).
+ * The outcomes come from the run on this thread (`limits.record`), a pooled job's own (`job.outcomes`) or a hyper's
+ * kept outcomes; a rehearsal another browser ran leaves only the labels and the index. Within LAYOUT_RECORD_CHARS_MAX.
+ * @returns {null | object} null without candidates
+ */
+export function prtsLayoutRecord(m, ps, job) {
+  const plans = Array.isArray(job?.plans) ? job.plans : null;
+  if (!plans || !plans.length) return null;
+  const win = plans.indexOf(job.best);
+  const limits = job.limits || null;
+  const order = typeof job.fieldedIndex === 'function'
+    ? (prtsJudgeOrder(m, ps) === 'hyper' ? 'hyper' : 'anchor')
+    : (limits?.order ?? null);
+  const src = Array.isArray(limits?.record) && limits.record.some(Boolean) ? limits.record
+    : Array.isArray(job.outcomes) ? job.outcomes
+      : Array.isArray(limits?.outcomes) ? limits.outcomes : null;
+  const exempt = limits?.lossExempt ?? null;
+  const full = (i) => {
+    const o = src?.[i];
+    if (!o || o.stopped) return null;
+    return outcomeKeys(o, ps.playerId, exempt);
+  };
+  const shown = (i) => {
+    const o = src?.[i];
+    if (!o) return null;
+    if (o.stopped) return { stop: o.leaks, at: Number.isFinite(o.at) ? Math.round(o.at * 10) / 10 : null };
+    const k = full(i);
+    return k ? recordKeys(k) : null;
+  };
+  let beat = 'unknown';
+  // the first key of the order on which the winner and the first candidate differ ('leaks', 'gain', 'lost', 'time' …)
+  let by = null;
+  if (win === 0) beat = 'first';
+  else if (win > 0) {
+    const a = full(win);
+    const b = full(0);
+    const ranked = order ? rankedOrder(order, { kind: src?.[win]?.kind ?? null }) : null;
+    if (src?.[0]?.stopped) {
+      beat = 'better';
+      by = 'leaks';
+    } else if (a && b && ranked) {
+      const c = compareRehearsalOutcomes(ranked, a, b);
+      beat = c < 0 ? 'better' : c === 0 ? 'tied' : 'worse';
+      by = decidingKey(ranked, a, b);
+    }
+  }
+  let ctx = null;
+  try {
+    ctx = refineContext(m, ps, Array.isArray(job.chosen) ? job.chosen : []);
+  } catch {
+    ctx = null;
+  }
+  const winner = win >= 0 ? plans[win] : null;
+  const first = plans[0];
+  const named = new Set();
+  const chg = [];
+  if (winner && winner !== first) {
+    const rules = new Map((winner.label?.ch || []).map((c) => [c.u, c.r]));
+    for (const [uid, t] of winner) {
+      if (chg.length >= LAYOUT_LABEL_CHANGES_MAX) break;
+      const f = first.get(uid) ?? null;
+      const d0 = first.has(uid) ? first.dirOf(uid) : null;
+      const d = winner.dirOf(uid);
+      if (f === t && d0 === d) continue;
+      const c = { u: uid, f, t, d0, d };
+      if (rules.has(uid)) c.r = rules.get(uid);
+      const flag = ctx ? facesAway(ctx, uid, t, d) : null;
+      if (flag) c[flag] = 1;
+      chg.push(c);
+      named.add(uid);
+    }
+  }
+  const awayOf = (pl) => {
+    const out = [];
+    if (!ctx || !pl) return out;
+    for (const [uid, key] of pl) {
+      if (out.length >= LAYOUT_LABEL_CHANGES_MAX) break;
+      const flag = facesAway(ctx, uid, key, pl.dirOf(uid));
+      if (flag) {
+        out.push({ u: uid, t: key, d: pl.dirOf(uid), w: flag });
+        named.add(uid);
+      }
+    }
+    return out;
+  };
+  const away = awayOf(winner);
+  const awayFirst = winner === first ? away : awayOf(first);
+  const idx = [];
+  if (win >= 0) idx.push(win);
+  if (win !== 0) idx.push(0);
+  for (let i = 1; i < plans.length && idx.length < LAYOUT_RECORD_CANDS_MAX; i++) if (i !== win && src?.[i]) idx.push(i);
+  const cands = idx.map((i) => ({ i, ...labelBrief(plans[i].label), o: shown(i) }));
+  const ids = {};
+  const tok = [];
+  const pieceOf = new Map((Array.isArray(job.chosen) ? job.chosen : []).map((p) => [p.uid, p]));
+  for (const uid of named) {
+    const p = pieceOf.get(uid);
+    if (!p) continue;
+    ids[uid] = p.id;
+    if (p.kind === 'token') tok.push(uid);
+  }
+  const rec = {
+    n: plans.length,
+    sim: src ? src.filter(Boolean).length : 0,
+    stopped: src ? src.filter((o) => o?.stopped).length : 0,
+    order,
+    win,
+    beat,
+    by,
+    label: winner ? labelBrief(winner.label) : null,
+    chg,
+    away,
+    awayFirst,
+    ids,
+    ...(tok.length ? { tok } : {}),
+    cands,
+  };
+  // within the cap: the other candidates go first (from the last), then the labels' planner settings
+  while (JSON.stringify(rec).length > LAYOUT_RECORD_CHARS_MAX && rec.cands.length > 2) rec.cands.pop(); // loop-cap: ≤ 16 candidates
+  if (JSON.stringify(rec).length > LAYOUT_RECORD_CHARS_MAX) for (const c of rec.cands) delete c.p;
+  return rec;
 }
 
 /** New candidates one growth of a pooled rehearsal adds at most (a pool's worth: candidatePool POOL_MAX_WORKERS). */
@@ -731,7 +899,125 @@ function copyPlan(plan) {
   for (const [uid, dir] of plan.dirs || []) out.dirs.set(uid, dir);
   if (plan.lineup) out.lineup = plan.lineup;
   if (plan.swaps) out.swaps = plan.swaps;
+  // the label is the copy's own (prtsRefinedPlans writes it): a copy is a new candidate
   return out;
+}
+
+// ---- (fork, the theater's layout record) candidate labels: what each layout candidate is and what changed it ----------
+//
+// Every candidate a PRTS prep rehearses carries `plan.label`: { k: kind, … } — 'default' (her planner's base layout),
+// 'engine' (the re-trigger engine's layout), 'position' (positional stacking), 'safe' (off the infection tiles),
+// 'legacy' / 'legacy-safe' (the shared planner's), 'carry', 'lineup' (a lineup with other operators: `lu` says which),
+// 'variant' / 'legacy-variant' / 'sweep' (a planner setting: `p` holds it), the boss round's 'leader-chain',
+// 'leader-hold', 'strike', 'devour-feed', and 'refined' (a refined copy: `st` the refinement steps in order, `of` the
+// kind it was copied from, `ch` per moved or turned unit { u: uid, f / t: tile before / after, d0 / d: facing before /
+// after, r: the steps that changed it, a: 1 when the new facing reaches no lane the wave uses, b: 1 when it reaches only
+// lane tiles behind it, away from the enemies' approach: facesAway }). No names: uids, tiles
+// and step names; the theater turns them into words. Labels are plain data written once per candidate: nothing reads
+// them to decide (planSignature, the rehearsal and the pick do not look at them).
+
+/** The most changes one label lists (a board fields at most 9 operators, plus their summons). */
+export const LAYOUT_LABEL_CHANGES_MAX = 12;
+/** The most refinement steps one change names. */
+const LABEL_RULES_MAX = 4;
+
+/** Tag `plan` with its kind when it has none yet (the first tag wins: a plan offered twice is the same candidate). */
+function tagPlan(plan, kind, extra = null) {
+  if (plan && plan.size && !plan.label) plan.label = extra ? { k: kind, ...extra } : { k: kind };
+  return plan;
+}
+
+/** A planner setting as the label keeps it: its own keys only, numbers rounded (a variant object of this file). */
+function paramsLabel(params) {
+  const out = {};
+  for (const [k, v] of Object.entries(params || {})) if (Number.isFinite(v)) out[k] = Math.round(v * 100) / 100;
+  return out;
+}
+
+/** Where `key` stands along route `rt` (tiles from the spawn): its own index on it, else the nearest route tile's. */
+function placeOnRoute(rt, key) {
+  const own = rt.tiles.indexOf(key);
+  if (own >= 0) return own;
+  const [r, c] = parseKey(key);
+  let best = 0;
+  let bestD = Infinity;
+  rt.tiles.forEach((k, i) => {
+    const [tr, tc] = parseKey(k);
+    const d = Math.max(Math.abs(tr - r), Math.abs(tc - c));
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+/**
+ * The lane tiles the range of `rec` at `key` facing `dir` reaches (its own tile not counted), each weighted by its
+ * route's enemies: `ahead` the tiles nearer the spawn than where it stands (the enemies meet them first), `behind` the
+ * tiles past it toward the objective (the enemies reach them only after passing it). Flyers' routes only for anti-air.
+ */
+function facingReach(ctx, rec, key, dir) {
+  const [r, c] = parseKey(key);
+  const air = hitsFlyRec(rec);
+  let ahead = 0;
+  let behind = 0;
+  for (const k of rangeTiles(rec, r, c, dir)) {
+    if (k === key) continue;
+    for (const [ri, i] of ctx.model.index.get(k) || []) {
+      const rt = ctx.model.routes[ri];
+      if (rt.fly && !air) continue;
+      const at = placeOnRoute(rt, key);
+      if (i < at) ahead += rt.n;
+      else if (i > at) behind += rt.n;
+    }
+  }
+  return { ahead, behind };
+}
+
+/**
+ * Item 6 of the theater brief, for an attacking unit (it deals damage, it is no healer) at `key` facing `dir`: 'a' when
+ * its range there reaches no tile of any lane the wave uses while another facing would; 'b' when it reaches only lane
+ * tiles behind it (toward the objective, where the enemies arrive only after passing it) while another facing reaches
+ * tiles ahead of it (toward the spawn): it faces away from the enemies' approach. null otherwise. Read-only.
+ * @returns {null | 'a' | 'b'}
+ */
+function facesAway(ctx, uid, key, dir) {
+  const rec = ctx.rec(uid);
+  if (!rec || !key || ctx.isHeal(uid) || !(ctx.dps(uid) > 0)) return null;
+  const here = facingReach(ctx, rec, key, dir);
+  const others = PLAN_DIRS.filter((d) => d !== dir).map((d) => facingReach(ctx, rec, key, d));
+  if (here.ahead + here.behind === 0) return others.some((o) => o.ahead + o.behind > 0) ? 'a' : null;
+  // 'b' only for a unit standing on a lane: off it, ahead and behind are read from the nearest lane tile and say little
+  if (here.ahead === 0 && ctx.model.index.has(key) && others.some((o) => o.ahead > 0)) return 'b';
+  return null;
+}
+
+/** uid → 'tile|facing' of a plan: what one refinement step's change is measured against. */
+function planPlaces(plan) {
+  return new Map([...plan].map(([uid, key]) => [uid, `${key}|${plan.dirOf(uid)}`]));
+}
+
+/**
+ * The 'refined' label of `next`, a copy of `base`: per unit whose tile or facing differs from `base`, the change and the
+ * steps that made it (`touched`: uid → the step names in order), capped at LAYOUT_LABEL_CHANGES_MAX.
+ */
+function refinedLabel(ctx, base, next, names, touched) {
+  const ch = [];
+  for (const [uid, rules] of touched) {
+    if (ch.length >= LAYOUT_LABEL_CHANGES_MAX) break;
+    const f = base.get(uid) ?? null;
+    const t = next.get(uid) ?? null;
+    const d0 = base.dirOf(uid);
+    const d = next.dirOf(uid);
+    if (f === t && d0 === d) continue;
+    const c = { u: uid, f, t, d0, d, r: rules.slice(0, LABEL_RULES_MAX) };
+    const away = facesAway(ctx, uid, t, d);
+    if (away) c[away] = 1;
+    ch.push(c);
+  }
+  const of = base.label ? { k: base.label.k, ...(base.label.st ? { st: base.label.st.slice() } : {}) } : null;
+  return { k: 'refined', st: names.slice(), ...(of ? { of } : {}), ch };
 }
 
 /**
@@ -1940,12 +2226,25 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
   for (const names of orders) {
     const next = copyPlan(plan);
     let any = false;
-    for (const name of names) any = REFINE_STEPS[name](ctx, next) || any;
+    // (fork, the theater's layout record) which step moved or turned which unit: read around each step, never fed back
+    const touched = new Map();
+    for (const name of names) {
+      const before = planPlaces(next);
+      const changed = REFINE_STEPS[name](ctx, next);
+      any = changed || any;
+      if (!changed) continue;
+      for (const [uid, key] of next) {
+        if (before.get(uid) === `${key}|${next.dirOf(uid)}`) continue;
+        if (!touched.has(uid)) touched.set(uid, []);
+        if (!touched.get(uid).includes(name)) touched.get(uid).push(name);
+      }
+    }
     if (!any) continue;
     if (devour && downAtStart(next) > baseDown) continue;
     const sig = planSignature(next);
     if (seen.has(sig)) continue;
     seen.add(sig);
+    next.label = refinedLabel(ctx, plan, next, names, touched);
     out.push(next);
   }
   return out;
@@ -2116,8 +2415,10 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
 
   const plans = [];
   const seen = new Set();
-  const addPlan = (pl) => {
+  // `kind` / `extra`: the candidate's label (tagPlan), for the theater's layout record only
+  const addPlan = (pl, kind = 'other', extra = null) => {
     if (!pl || !pl.size) return;
+    tagPlan(pl, kind, extra);
     const sig = planSignature(pl);
     if (seen.has(sig)) return;
     seen.add(sig);
@@ -2133,7 +2434,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     const leadInfo = fieldModel(m, ps, true).lead;
     addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, leadInfo
       ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT }
-      : LAYOUT_PARAMS));
+      : LAYOUT_PARAMS), 'default');
 
     if (final && m.botRehearsal === 0 && plans.length) {
       const st = prtsState(ps);
@@ -2148,10 +2449,10 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
 
     if (final && m.botRehearsal > 0 && plans.length) {
       const chain = leaderChainPlan(m, ps, chosen, plans[0]);
-      if (chain) addPlan(chain);
+      if (chain) addPlan(chain, 'leader-chain');
 
       for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
-        addPlan(holdPlan);
+        addPlan(holdPlan, 'leader-hold');
       }
 
       if (leadInfo?.strike) {
@@ -2160,7 +2461,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
           body: FA_BODY_WEIGHT,
           strike: FA_STRIKE_PAIR,
           strikeSafe: FA_STRIKE_SAFE,
-        }));
+        }), 'strike');
       }
 
       const st = prtsState(ps);
@@ -2168,32 +2469,25 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
       const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
       if (plans.length < budget) {
         const pos = yield* positionPlanSteps(m, ps, chosen, plans[0], devourCtx);
-        if (pos) addPlan(pos);
+        if (pos) addPlan(pos, 'position');
       }
       if (plans.length < budget) {
         for (const variant of yield* devourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
-          addPlan(variant);
+          addPlan(variant, 'devour-feed');
           if (plans.length >= budget) break;
         }
       }
       if (plans.length < budget) {
-        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-          ...LAYOUT_PARAMS,
-          body: FA_BODY_WEIGHT,
-          spread: 3,
-          secondHold: 0.2,
-        }));
+        const v = { body: FA_BODY_WEIGHT, spread: 3, secondHold: 0.2 };
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }), 'variant', { p: paramsLabel(v) });
       }
       if (plans.length < budget) {
-        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-          ...LAYOUT_PARAMS,
-          body: FA_BODY_WEIGHT,
-          kill: 3,
-        }));
+        const v = { body: FA_BODY_WEIGHT, kill: 3 };
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }), 'variant', { p: paramsLabel(v) });
       }
     }
   } else {
-    const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
+    const basePlan = tagPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'default');
     let addedBase = false;
 
     if (final && m.wave && basePlan) {
@@ -2209,13 +2503,13 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
       const lisaCombined = yield* engineConstrainedPlanSteps(m, ps, chosen, { basePlan });
 
       if (m.botRehearsal === 0) {
-        addPlan(lisaCombined || pos || basePlan);
+        addPlan(lisaCombined || pos || basePlan, lisaCombined ? 'engine' : pos ? 'position' : 'default');
         addedBase = true;
       } else {
         // Put positional-stacking layouts ahead of base combat layout so 0-leak rounds capture free stacks.
-        if (lisaCombined) addPlan(lisaCombined);
-        if (pos) addPlan(pos);
-        addPlan(basePlan);
+        if (lisaCombined) addPlan(lisaCombined, 'engine');
+        if (pos) addPlan(pos, 'position');
+        addPlan(basePlan, 'default');
         addedBase = true;
 
         // row RH4: her main alliance one member below the threshold she reaches, one candidate, right after the base
@@ -2226,7 +2520,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
           if (pl && pl.size) {
             pl.lineup = new Set(short.set.map((p) => p.uid));
             pl.swaps = short.swaps;
-            addPlan(pl);
+            addPlan(pl, 'lineup', { lu: 'short' });
             if (plans.includes(pl)) {
               shortIns.push(...short.ins);
               shortPlan = pl;
@@ -2235,41 +2529,23 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         }
 
         if (plans.length < budget) {
-          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-            ...LAYOUT_PARAMS,
-            hold: 6,
-            kill: 2.2,
-            secondHold: 1.0,
-            healHold: 1.0,
-            spread: 3,
-          }));
+          const v = { hold: 6, kill: 2.2, secondHold: 1.0, healHold: 1.0, spread: 3 };
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }), 'variant', { p: paramsLabel(v) });
         }
         if (plans.length < budget) {
-          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-            ...LAYOUT_PARAMS,
-            hold: 8,
-            kill: 1.5,
-            secondHold: 1.2,
-            healHold: 1.2,
-            roadPenalty: 0.25,
-            spread: 8,
-          }));
+          const v = { hold: 8, kill: 1.5, secondHold: 1.2, healHold: 1.2, roadPenalty: 0.25, spread: 8 };
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }), 'variant', { p: paramsLabel(v) });
         }
 
         for (const variant of REHEARSAL_VARIANTS) {
           if (plans.length >= budget) break;
           if (!Object.keys(variant).length) continue;
-          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }));
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }), 'variant', { p: paramsLabel(variant) });
         }
 
         if (plans.length < budget) {
-          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-            ...LAYOUT_PARAMS,
-            hold: 9,
-            secondHold: 1.5,
-            healHold: 1.5,
-            spread: 5,
-          }));
+          const v = { hold: 9, secondHold: 1.5, healHold: 1.5, spread: 5 };
+          addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }), 'variant', { p: paramsLabel(v) });
         }
 
         // (fork) a sweep's count above 8 (up to 64): more layouts of the same model, a fixed grid, each kept only when
@@ -2277,12 +2553,12 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         if (budget > FIXED_REHEARSAL_SLOTS) {
           for (const variant of SWEEP_LAYOUT_VARIANTS) {
             if (plans.length >= budget) break;
-            addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }));
+            addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }), 'sweep', { p: paramsLabel(variant) });
           }
         }
       }
     }
-    if (!addedBase && basePlan) addPlan(basePlan);
+    if (!addedBase && basePlan) addPlan(basePlan, 'default');
   }
 
   // a lineup candidate (row RH4) rehearses and applies with the pieces it brings in; every other plan keeps her lineup
@@ -2728,8 +3004,11 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
 
   const plans = [];
   const seen = new Set();
-  const addPlan = (pl) => {
+  // `kind`: the candidate's label (tagPlan), for the theater's layout record only; the boss path's many generators are
+  // labelled 'boss' unless named here
+  const addPlan = (pl, kind = 'boss') => {
     if (!pl || !pl.size) return;
+    tagPlan(pl, kind);
     const sig = planSignature(pl);
     if (seen.has(sig)) return;
     seen.add(sig);
@@ -2741,9 +3020,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const leadInfo = fieldModel(m, ps, true).lead;
   const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
   const basePlan = yield* planLayoutSteps(m, ps, chosen, bodyParams);
-  if (basePlan) addPlan(basePlan);
-  if (leadInfo) addPlan(yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS));
-  if (basePlan) addPlan(leaderChainPlan(m, ps, chosen, basePlan));
+  if (basePlan) addPlan(basePlan, 'default');
+  if (leadInfo) addPlan(yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'legacy');
+  if (basePlan) addPlan(leaderChainPlan(m, ps, chosen, basePlan), 'leader-chain');
 
   let rehChosen = chosen.slice();
   const known = new Set(rehChosen.map((p) => p.uid));
@@ -3426,8 +3705,10 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
 
   const plans = [];
   const seen = new Set();
-  const addPlan = (pl) => {
+  // `kind` / `extra`: the candidate's label (tagPlan), for the theater's layout record only
+  const addPlan = (pl, kind = 'other', extra = null) => {
     if (!pl || !pl.size) return;
+    tagPlan(pl, kind, extra);
     const sig = planSignature(pl);
     if (seen.has(sig)) return;
     seen.add(sig);
@@ -3438,11 +3719,11 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const noTouch = !m.isSolo && !hasTeamMedic(m, gd);
   const model = fieldModel(m, ps, false);
 
-  const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
+  const basePlan = tagPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'default');
   let safePlan = null;
   if (infectionTiles.size > 0) {
     const candidateSafe = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { occupied: infectionTiles });
-    if (candidateSafe && candidateSafe.size === chosen.length) safePlan = candidateSafe;
+    if (candidateSafe && candidateSafe.size === chosen.length) safePlan = tagPlan(candidateSafe, 'safe');
   }
   const safeOpts = safePlan ? { occupied: infectionTiles } : {};
   const primaryPlan = safePlan || basePlan;
@@ -3471,11 +3752,11 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const ownLineup = new Set(chosen.map((p) => p.uid));
   /** row RH4's lineup candidate, kept inside the rehearsed count */
   let shortPlan = null;
-  const addAlt = (alt, pl) => {
+  const addAlt = (alt, pl, lu = 'other') => {
     if (!pl || !pl.size) return;
     pl.lineup = new Set(alt.set.map((p) => p.uid));
     pl.swaps = alt.swaps;
-    addPlan(pl);
+    addPlan(pl, 'lineup', { lu });
     for (const q of alt.ins || []) {
       if (!known.has(q.uid)) {
         known.add(q.uid);
@@ -3485,32 +3766,28 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   };
 
   if (m.botRehearsal === 0) {
-    addPlan(lisaCombined || pos || primaryPlan);
-    addPlan(basePlan);
+    addPlan(lisaCombined || pos || primaryPlan, lisaCombined ? 'engine' : pos ? 'position' : 'default');
+    addPlan(basePlan, 'default');
   } else {
-    const legacyBasePlan = yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS);
+    const legacyBasePlan = tagPlan(yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'legacy');
     let legacySafePlan = null;
     if (infectionTiles.size > 0) {
       const candSafe = yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { occupied: infectionTiles });
-      if (candSafe && candSafe.size === chosen.length) legacySafePlan = candSafe;
+      if (candSafe && candSafe.size === chosen.length) legacySafePlan = tagPlan(candSafe, 'legacy-safe');
     }
 
-    if (lisaCombined) addPlan(lisaCombined);
-    if (pos) addPlan(pos);
-    if (safePlan) addPlan(safePlan);
-    addPlan(basePlan);
-    if (legacySafePlan) addPlan(legacySafePlan);
-    if (legacyBasePlan) addPlan(legacyBasePlan);
+    if (lisaCombined) addPlan(lisaCombined, 'engine');
+    if (pos) addPlan(pos, 'position');
+    if (safePlan) addPlan(safePlan, 'safe');
+    addPlan(basePlan, 'default');
+    if (legacySafePlan) addPlan(legacySafePlan, 'legacy-safe');
+    if (legacyBasePlan) addPlan(legacyBasePlan, 'legacy');
     if (infectionTiles.size > 0 && (hasTeamMedic(m, gd) || hasChosenSustain)) {
-      addPlan(yield* buildOriginiumCarryPlanSteps(m, ps, chosen, infectionTiles, model));
+      addPlan(yield* buildOriginiumCarryPlanSteps(m, ps, chosen, infectionTiles, model), 'carry');
     }
     if (final && hasDuckLordLobby(m, gd) && m.round >= 5) {
-      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-        ...LAYOUT_PARAMS,
-        hold: 7.5,
-        secondHold: 1.5,
-        spread: 2,
-      }, safeOpts));
+      const v = { hold: 7.5, secondHold: 1.5, spread: 2 };
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }, safeOpts), 'variant', { p: paramsLabel(v) });
     }
 
     // row RH4: her main alliance one member below the threshold she reaches, one candidate (kept inside the rehearsed
@@ -3519,7 +3796,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       const short = buildOneShortLineup(m, ps, chosen);
       if (short) {
         const pl = yield* prtsPlanLayoutSteps(m, ps, short.set, LAYOUT_PARAMS, safeOpts);
-        addAlt(short, pl);
+        addAlt(short, pl, 'short');
         if (pl && plans.includes(pl)) shortPlan = pl;
       }
     }
@@ -3532,44 +3809,39 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       if (healerAlt) {
         if (infectionTiles.size > 0) {
           const healSafe = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, { occupied: infectionTiles });
-          if (healSafe && healSafe.size === healerAlt.set.length) addAlt(healerAlt, healSafe);
+          if (healSafe && healSafe.size === healerAlt.set.length) addAlt(healerAlt, healSafe, 'healer');
         }
         const healBase = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
           ...LAYOUT_PARAMS,
           hold: 6,
           healHold: 3.5,
         });
-        addAlt(healerAlt, healBase);
-        addAlt(healerAlt, yield* planLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, safeOpts));
+        addAlt(healerAlt, healBase, 'healer');
+        addAlt(healerAlt, yield* planLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, safeOpts), 'healer');
       }
     }
 
     if (final && m.wave && noTouch && hasChosenSustain) {
       const dpsAlt = buildDpsDropHealerLineup(m, ps, chosen, model);
       if (dpsAlt) {
-        addAlt(dpsAlt, yield* planLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts));
-        addAlt(dpsAlt, yield* prtsPlanLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts));
+        addAlt(dpsAlt, yield* planLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts), 'dealer-out');
+        addAlt(dpsAlt, yield* prtsPlanLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts), 'dealer-out');
       }
     }
 
     if (hasChosenHealer || (noTouch && hasChosenSustain)) {
-      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
-        ...LAYOUT_PARAMS,
-        hold: 6,
-        healHold: 3.5,
-        secondHold: 1.0,
-        spread: 3,
-      }, safeOpts));
+      const v = { hold: 6, healHold: 3.5, secondHold: 1.0, spread: 3 };
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }, safeOpts), 'variant', { p: paramsLabel(v) });
     }
 
     let addedLegacyVariants = 0;
     for (const variant of REHEARSAL_VARIANTS) {
       if (plans.length >= 9) break;
       if (!Object.keys(variant).length) continue;
-      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts), 'variant', { p: paramsLabel(variant) });
       if (addedLegacyVariants < 2) {
         const before = plans.length;
-        addPlan(yield* planLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+        addPlan(yield* planLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts), 'legacy-variant', { p: paramsLabel(variant) });
         if (plans.length > before) addedLegacyVariants++;
       }
     }
@@ -3578,7 +3850,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     if (final && m.wave && prtsRehearsalBudget(m, ps) > FIXED_REHEARSAL_SLOTS) {
       for (const variant of SWEEP_LAYOUT_VARIANTS) {
         if (plans.length >= prtsRehearsalBudget(m, ps)) break;
-        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts));
+        addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts), 'sweep', { p: paramsLabel(variant) });
       }
     }
 
@@ -3594,7 +3866,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
             ins,
             swaps: outs.map((o, idx) => [o.uid, ins[idx].uid]),
           };
-          addAlt(alt, yield* prtsPlanLayoutSteps(m, ps, combatSet, LAYOUT_PARAMS, safeOpts));
+          addAlt(alt, yield* prtsPlanLayoutSteps(m, ps, combatSet, LAYOUT_PARAMS, safeOpts), 'combat');
         }
       }
       // (PRTS split) legacy's co-op alternative lineups (bot.js coopAltLineups, legacy chooseLineup judgment) are no

@@ -7,8 +7,10 @@ import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import {
   PRTS_REHEARSAL_LIMITS,
+  LAYOUT_RECORD_CHARS_MAX,
   prtsArrangeSteps,
   prtsDevourPlan,
+  prtsLayoutRecord,
   prtsNormalSustainArrangeSteps,
   prtsPlanDevour,
   prtsRefinedPlans,
@@ -163,7 +165,109 @@ test('PRTS candidates: a ranged dealer facing away from the lane gets a variant 
   const good = new LayoutPlan([[201, pick.k]]);
   good.dirs.set(201, turned.dirOf(201));
   assert.equal(prtsRefinedPlans(m, ps, chosen, good).length, 0, 'nothing to refine');
+  // the theater's layout record: the turned copy names its rule and the unit no longer faces away; the first
+  // candidate's unit is listed as facing away from every lane
+  const ch = turned.label.ch.find((c) => c.u === 201);
+  assert.equal(turned.label.k, 'refined');
+  assert.ok(ch && ch.r.length > 0 && ch.r.every((r) => typeof r === 'string'), 'the change names the step that made it');
+  assert.equal(ch.d0, pick.away);
+  assert.equal(ch.d, turned.dirOf(201));
+  assert.equal(ch.a, undefined, 'the new facing reaches the lane');
+  const rec = prtsLayoutRecord(m, ps, { plans: [plan, turned], best: turned, chosen, limits: { order: 'losses' } });
+  assert.equal(rec.win, 1);
+  assert.deepEqual(rec.awayFirst.map((a) => a.u), [201], 'her first layout faces away from the lane');
+  assert.deepEqual(rec.away, [], 'the fielded one does not');
+  assert.equal(rec.chg[0].u, 201);
+  assert.deepEqual(rec.chg[0].r, ch.r, 'the winner\'s change carries its rule');
+  assert.equal(rec.ids[201], sniper.chessId);
+  assert.equal(rec.beat, 'unknown', 'no outcome was simulated');
   h.m.dispose();
+});
+
+/** uid → 'tile:facing' of a plan. */
+const placesOf = (pl) => new Map([...pl].map(([u, k]) => [u, `${k}:${pl.dirOf(u)}`]));
+
+test('PRTS candidates carry their kind; every moved or turned unit of a refined copy carries its rule (two boards)', (t) => {
+  const boards = [{ seed: 101, round: 8 }, { seed: 202, round: 6 }];
+  let refined = 0;
+  for (const { seed, round } of boards) {
+    const h = makeMatch({ mode: 'solo', difficulty: 'ABYSS', fake: true, seed, botStrategy: 'prts',
+      seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }] });
+    try {
+      h.start();
+      h.toPrep(round);
+      const m = h.m;
+      const ps = m.order[0];
+      assert.ok(m.wave, 'a prep with a wave');
+      m.botRehearsal = 16;
+      const job = runSteps(prtsArrangeSteps(m, ps, { final: true, defer: true }));
+      assert.ok(job, 'a rehearsal job');
+      for (const pl of job.plans) assert.ok(pl.label && typeof pl.label.k === 'string', `seed ${seed}: every candidate has a kind`);
+      assert.ok(job.plans.some((pl) => pl.label.k === 'default'), 'her planner\'s base layout is labelled');
+      // every refined copy of the first candidate (prtsRefinedPlans): its kind, its steps, and per changed unit the rule
+      const base = job.plans[0];
+      const copies = prtsRefinedPlans(m, ps, job.chosen, base);
+      for (const pl of copies) {
+        assert.equal(pl.label.k, 'refined');
+        assert.ok(pl.label.st.length > 0);
+        const before = placesOf(base);
+        const changed = [...placesOf(pl)].filter(([u, x]) => before.get(u) !== x).map(([u]) => u).sort((a, b) => a - b);
+        const listed = pl.label.ch.map((c) => c.u).sort((a, b) => a - b);
+        assert.deepEqual(listed, changed.slice(0, 12), `seed ${seed}: every moved or turned unit is listed`);
+        for (const c of pl.label.ch) {
+          assert.ok(c.r.length > 0 && c.r.every((r) => pl.label.st.includes(r)), 'a change names a step of its copy');
+          assert.ok(c.f !== c.t || c.d0 !== c.d, 'a change changes something');
+        }
+        refined++;
+      }
+      t.diagnostic(`seed ${seed} R${round}: ${job.plans.length} candidates, kinds ${[...new Set(job.plans.map((p) => p.label.k))].join(', ')}, `
+        + `${copies.length} refined copies of the first`);
+    } finally {
+      h.m.dispose();
+    }
+  }
+  assert.ok(refined > 0, 'the boards produced refined copies');
+});
+
+test('PRTS layout record: the same choices with recording on and off; the record names the winner and its outcome', (t) => {
+  /** One prep's final arrangement at seed 101 round 8 with 6 layouts rehearsed, traced or not. */
+  const prep = (traced) => {
+    const h = makeMatch({ mode: 'solo', difficulty: 'ABYSS', fake: true, seed: 101, botStrategy: 'prts',
+      seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }] });
+    try {
+      h.start();
+      h.toPrep(8);
+      const m = h.m;
+      const ps = m.order[0];
+      m.botRehearsal = 6;
+      if (traced) m._prtsTrace = [];
+      const job = runSteps(prtsArrangeSteps(m, ps, { final: true, defer: true }));
+      job.run();
+      const board = [...ps.board].map(([k, p]) => `${p.uid}@${k}:${p.dir}`).sort().join(' ');
+      const plans = job.plans.map((pl) => [...placesOf(pl)].sort((a, b) => a[0] - b[0]).join(' '));
+      return { choice: job.stats.choice, best: job.plans.indexOf(job.best), board, plans, rec: traced ? prtsLayoutRecord(m, ps, job) : null,
+        record: job.limits?.record ?? null, enumerable: Object.keys(job.limits || {}) };
+    } finally {
+      h.m.dispose();
+    }
+  };
+  const off = prep(false);
+  const on = prep(true);
+  assert.equal(on.choice, off.choice, 'the same rehearsal choice');
+  assert.equal(on.best, off.best);
+  assert.deepEqual(on.plans, off.plans, 'the same candidates');
+  assert.equal(on.board, off.board, 'the same board (moves) after the arrangement');
+  assert.equal(off.record, null, 'nothing recorded without a trace');
+  assert.ok(!on.enumerable.includes('record'), 'the record never crosses a frame (not enumerable)');
+  assert.ok(on.record.filter(Boolean).length >= 2, 'outcomes recorded');
+  const rec = on.rec;
+  assert.equal(rec.win, on.best, 'the record names the fielded candidate');
+  assert.ok(rec.cands.some((c) => c.i === rec.win) && rec.cands.some((c) => c.i === 0));
+  const w = rec.cands.find((c) => c.i === rec.win);
+  assert.ok(w.o && (w.o.stop != null || Number.isInteger(w.o.leaks)), 'the winner\'s outcome');
+  assert.ok(['first', 'better', 'tied', 'worse'].includes(rec.beat), `beat ${rec.beat}`);
+  assert.ok(JSON.stringify(rec).length <= LAYOUT_RECORD_CHARS_MAX, 'within its cap');
+  t.diagnostic(`record ${JSON.stringify(rec).length} chars: ${JSON.stringify(rec).slice(0, 600)}`);
 });
 
 /**

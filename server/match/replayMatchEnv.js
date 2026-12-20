@@ -12,7 +12,7 @@ import { DataSource } from '../sim/simdata.js';
 import { getDefaultRegistry } from './effectsMeta.js';
 import { registerDslMeta } from './dslMeta.js';
 import { peekFutureShops, predictMergeOffer, scoreForesightSlot } from './botPrtsForesight.js';
-import { fundsReserveOf, topBondThreshold } from './botPrtsMacro.js';
+import { fundsReserveOf, prtsSecondDetail, topBondThreshold } from './botPrtsMacro.js';
 import {
   buildContext, MERGE_OFFER_NOW, prtsBoardNeedGrades, prtsBuyScore, prtsMergeOfferRead, prtsSpendPlan,
 } from './botPrtsEconomy.js';
@@ -453,6 +453,17 @@ const THOUGHT_RESULTS_MAX = 6;
 /** The plan card: teammates' leak readings at most (a room's seats), and the board need jobs it shows. */
 const THOUGHT_SEATS_MAX = 8;
 const NEED_JOBS = Object.freeze(['holds', 'deals', 'heals', 'reaches']);
+/** A layout record the thoughts carry (botPrtsPlacement.js LAYOUT_RECORD_CHARS_MAX keeps it under this). */
+const LAYOUT_JSON_MAX = 2400;
+/** A LAYOUT note's facts (botPrts.js traceLayoutNote: at most 12 operators facing away). */
+const LAYOUT_NOTE_JSON_MAX = 1600;
+// The export's reasoning (createThinker reasoning()): what one match file keeps of her notes, layouts and plan cards.
+// 14 rounds (+ the hidden one) × 4 seats is 60 entries; the char cap is the brief's ~2 MB raw of added data.
+const REASONING_VERSION = 1;
+const REASONING_ENTRIES_MAX = 128;
+const REASONING_NOTES_MAX = 32;
+const REASONING_CHARS_MAX = 2_000_000;
+
 /** The opt-in lineup trace (m._prtsTrace) keeps the current round only, and never more than this many entries. */
 const LIVE_PRTS_TRACE_MAX = 2000;
 
@@ -522,6 +533,17 @@ function createThinker(getM, errors) {
   const aims = new Map();
   // per seat: the last `SECOND` trace line read (parseSecondLine) and its round
   const secondReads = new Map();
+  // the export's reasoning (reasoning() below): per seat and round, in the order they began
+  const archive = new Map();
+  function archiveOf(seat, round) {
+    const key = `${seat}|${round}`;
+    let a = archive.get(key);
+    if (!a) {
+      if (archive.size >= REASONING_ENTRIES_MAX) archive.delete(archive.keys().next().value);
+      archive.set(key, (a = { s: seat, r: round, notes: [], layout: null, plan: null }));
+    }
+    return a;
+  }
   let traceN = 0;
   let read = 0;
   let failures = 0;
@@ -538,11 +560,15 @@ function createThinker(getM, errors) {
       if (!e || !Number.isInteger(e.s)) continue;
       if (e.k === 'final') {
         const r = e.rehearsal;
-        arranged.set(e.s, {
+        const value = {
           r: e.r, path: e.path ?? null, via: cutText(e.via),
           rehearsed: !!r, done: r ? !!r.done : null, pick: r && Number.isInteger(r.pick) ? r.pick : null,
           alt: r ? !!r.alt : null, swaps: r && Array.isArray(r.swaps) ? r.swaps.length : null,
-        });
+          // the layout record (botPrtsPlacement.js prtsLayoutRecord, within its own LAYOUT_RECORD_CHARS_MAX)
+          layout: r?.layout && JSON.stringify(r.layout).length <= LAYOUT_JSON_MAX ? r.layout : null,
+        };
+        arranged.set(e.s, value);
+        archiveOf(e.s, e.r).layout = value;
       } else if (e.k === 'plan') {
         planned.set(e.s, {
           r: e.r, best: e.best ?? null, tape: e.tape ?? 0, n: e.n ?? 0, alt: Number.isFinite(e.alt) ? e.alt : null,
@@ -604,9 +630,12 @@ function createThinker(getM, errors) {
    * and the redeploys she measured), each with the stacks she holds now (ps.layers). Every picked row first, then the
    * best SECOND_UNPICKED_MAX not picked; null before her reading this round.
    */
-  function secondRowsOf(ps, worthRows, read) {
+  function secondRowsOf(ps, worthRows, read, detail = null) {
     if (!worthRows && !read) return null;
     const traced = new Map((read?.rows || []).map((r) => [r.id, r]));
+    // the reading's detail (botPrtsMacro.js prtsSecondDetail): the worth's parts by kind, the slot cost, the boss-round
+    // stacks and the outsiders, for the rows it covers (the reading's first rows)
+    const more = new Map((detail?.rows || []).map((r) => [r.id, r]));
     const rows = (worthRows || []).map((r) => ({ ...r }));
     for (const r of read?.rows || []) {
       if (!rows.some((x) => x.id === r.id)) rows.push({ id: r.id, worth: r.worth, tier: r.tier, slots: r.slots, picked: r.picked });
@@ -616,6 +645,10 @@ function createThinker(getM, errors) {
       now: ps.layers?.[r.id] ?? 0,
       stacks: traced.get(r.id)?.stacks ?? null,
       redeploys: traced.get(r.id)?.redeploys ?? null,
+      kinds: more.get(r.id)?.kinds ?? null,
+      cost: more.get(r.id)?.cost ?? null,
+      boss: more.get(r.id)?.boss ?? null,
+      out: more.get(r.id)?.out ?? null,
     }));
     const picked = out.filter((r) => r.picked);
     const rest = out.filter((r) => !r.picked).slice(0, SECOND_UNPICKED_MAX);
@@ -658,15 +691,19 @@ function createThinker(getM, errors) {
     const lo = st.leftover;
     const sr = secondReads.get(ps.seat);
     const read = sr && sr.r === m.round ? sr : null;
+    const dt = prtsSecondDetail(ps);
+    const detail = dt && dt.round === m.round ? dt : null;
     return {
       order: prtsJudgeOrder(m, ps),
       leak: leakOf(m, ps),
       needs: needsOf(m, ps),
-      seconds: secondRowsOf(ps, sw?.round === m.round && Array.isArray(sw.rows) ? sw.rows : null, read),
+      seconds: secondRowsOf(ps, sw?.round === m.round && Array.isArray(sw.rows) ? sw.rows : null, read, detail),
       core: read ? {
         ...read.core,
         now: read.core.id ? ps.layers?.[read.core.id] ?? 0 : null,
         carriers: read.core.carriers.slice(0, THOUGHT_LIST_MAX),
+        // the core's projected stacks at the boss round (the same reading's projection)
+        boss: detail && detail.core.id === read.core.id ? detail.core.boss : null,
       } : null,
       exempt: exemptOf(m, ps),
       leftover: lo?.round === m.round ? {
@@ -721,6 +758,8 @@ function createThinker(getM, errors) {
     } catch (e) {
       fail('plan card', e);
     }
+    // the export keeps the round's last plan card of the seat (reasoning())
+    if (card && Number.isInteger(m.round)) archiveOf(ps.seat, m.round).plan = card;
     return {
       bot, prts: true, role, designated, roles: log.slice(), plan: card,
       focus: bondOf(ps, gd, st.focus),
@@ -921,7 +960,10 @@ function createThinker(getM, errors) {
       let tl = traces.get(seat);
       if (!tl || tl.r !== entry.round) traces.set(seat, (tl = { r: entry.round, lines: [] }));
       const ids = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string').slice(0, THOUGHT_TRACES_MAX) : null);
-      tl.lines.push({
+      // a LAYOUT line's facts (botPrts.js traceLayoutNote): the page writes its sentence from them
+      const lay = entry.stage === 'LAYOUT' && entry.layout && typeof entry.layout === 'object'
+        && JSON.stringify(entry.layout).length <= LAYOUT_NOTE_JSON_MAX ? entry.layout : null;
+      const line = {
         n: ++traceN, step, stage: cutText(entry.stage), goal: cutWords(entry.goal), reason: cutWords(entry.reason),
         gate: cutText(entry.econGate),
         top: Array.isArray(entry.plannerTop) ? entry.plannerTop.slice(0, 4).map((c) => ({ label: cutText(c?.label), score: Number(c?.score) || 0 })) : null,
@@ -931,8 +973,15 @@ function createThinker(getM, errors) {
         seconds: ids(entry.secondBonds),
         engine: cutText(entry.engineMode ?? null),
         second: read ? { core: { ...read.core, carriers: read.core.carriers.slice(0, 4) }, rows: read.rows.slice(0, 6) } : null,
-      });
+        ...(lay ? { layout: lay } : {}),
+      };
+      tl.lines.push(line);
       if (tl.lines.length > THOUGHT_TRACES_MAX) tl.lines.shift();
+      // the export keeps every line of the round (up to REASONING_NOTES_MAX a seat and round), not only the last ones
+      if (Number.isInteger(entry.round)) {
+        const a = archiveOf(seat, entry.round);
+        if (a.notes.length < REASONING_NOTES_MAX) a.notes.push(line);
+      }
     },
     /** The seat's thoughts now, or null when unchanged since its previous step. */
     thoughts(ps) {
@@ -971,6 +1020,49 @@ function createThinker(getM, errors) {
       }
       aims.set(ps.seat, { key, value });
       return value;
+    },
+    /**
+     * Her reasoning for the export (theaterApp.js exportRecord puts it in the file as `record.reasoning`): per seat and
+     * round her notes, the layout record and the round's last plan card, oldest first, within REASONING_CHARS_MAX as
+     * JSON. Over it the oldest detail goes first: the oldest rounds' plan cards, then their layouts' other candidates,
+     * then their notes, then whole rounds; `trimmed` names what went. null when nothing was kept.
+     */
+    reasoning() {
+      const rounds = [...archive.values()].map((a) => ({
+        s: a.s, r: a.r, notes: a.notes.slice(), layout: a.layout ? { ...a.layout } : null, plan: a.plan,
+      }));
+      if (!rounds.length) return null;
+      const out = { v: REASONING_VERSION, cap: REASONING_CHARS_MAX, rounds, trimmed: null };
+      // sizes per entry (+1 for its comma), so a trim re-measures only the entry it changed
+      const sizeOf = (x) => JSON.stringify(x).length + 1;
+      const sizes = new Map(rounds.map((x) => [x, sizeOf(x)]));
+      let size = 128;
+      for (const n of sizes.values()) size += n;
+      const trimmed = { plans: 0, candidates: 0, notes: 0, rounds: 0 };
+      const drop = (fn) => {
+        for (const x of out.rounds) { // loop-cap: REASONING_ENTRIES_MAX entries
+          if (size <= REASONING_CHARS_MAX) return;
+          if (!fn(x)) continue;
+          const n = sizeOf(x);
+          size += n - sizes.get(x);
+          sizes.set(x, n);
+        }
+      };
+      drop((x) => { if (!x.plan) return false; x.plan = null; trimmed.plans++; return true; });
+      drop((x) => {
+        const cands = x.layout?.layout?.cands;
+        if (!Array.isArray(cands) || cands.length <= 2) return false;
+        trimmed.candidates += cands.length - 2;
+        x.layout = { ...x.layout, layout: { ...x.layout.layout, cands: cands.slice(0, 2) } };
+        return true;
+      });
+      drop((x) => { if (!x.notes.length) return false; trimmed.notes += x.notes.length; x.notes = []; return true; });
+      while (size > REASONING_CHARS_MAX && out.rounds.length > 1) { // loop-cap: REASONING_ENTRIES_MAX entries
+        size -= sizes.get(out.rounds.shift());
+        trimmed.rounds++;
+      }
+      if (trimmed.plans || trimmed.candidates || trimmed.notes || trimmed.rounds) out.trimmed = trimmed;
+      return out;
     },
     /** After a step: the lineup trace keeps the current round only (and at most LIVE_PRTS_TRACE_MAX entries). */
     afterStep() {
@@ -1270,7 +1362,7 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
   if (cancelled || stopped) {
     m.dispose();
     // the actions so far (a stopped run has no record): tests compare runs with and without the tape
-    return { cancelled, stopped, errors, diverged, steps: seq, actions: rec.actions };
+    return { cancelled, stopped, errors, diverged, steps: seq, actions: rec.actions, reasoning: thinker ? thinker.reasoning() : null };
   }
   if (expect && !diverged && scanned !== expect.length) {
     diverged = { at: Math.min(scanned, expect.length), want: expect[scanned] ?? 'end of record', got: scanned < expect.length ? 'end of match' : liveActionKey(rec.actions[expect.length]) };
@@ -1278,5 +1370,7 @@ export async function runLiveMatch(env, opts = {}, hooks = {}) {
   takeStep('end');
   const { record, botIds } = closeRecord(m, summary, hooks.appVersion, { botStrategy, rehearsal, seatStreams, bandSeats });
   m.dispose();
-  return { cancelled: false, stopped: false, record, errors, botIds, diverged, steps: seq };
+  // her reasoning per seat and round, for the export (the record itself is the same with or without the tape)
+  const reasoning = thinker ? thinker.reasoning() : null;
+  return { cancelled: false, stopped: false, record, errors, botIds, diverged, steps: seq, reasoning };
 }

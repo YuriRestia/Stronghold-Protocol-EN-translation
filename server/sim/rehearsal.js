@@ -199,6 +199,41 @@ export function rehearsalOutcome(battle, playerId) {
 }
 
 /**
+ * The keys the ranked orders compare, read from a rehearsalOutcome record (or a pooled candidate's, the same shape) for
+ * `playerId`: { leaks, boss, gain, kills, deaths, lost, time } as RehearsalScore.note computes them from the battle
+ * (`lost`: operatorsLost with the caller's exemption; `time`: the clear time, Infinity when not cleared). null when the
+ * record holds no result for that player. Read-only: the theater's layout record (the PRTS bot) reads it.
+ * @param {any} outcome @param {string} playerId @param {any} [lossExempt]
+ */
+export function outcomeKeys(outcome, playerId, lossExempt = null) {
+  const r = outcome && outcome.result;
+  const pp = r && !r.synthetic && r.perPlayer && r.perPlayer[playerId];
+  if (!pp) return null;
+  return {
+    leaks: (pp.leaked || []).filter((l) => l && l.counted !== false).length,
+    boss: Math.max(0, Number(pp.bossDamage) || 0),
+    gain: Object.values(pp.layerGains || {}).reduce((s, n) => s + (Number(n) || 0), 0),
+    kills: pp.killed || 0,
+    deaths: Math.max(0, Number(pp.deaths) || 0),
+    lost: operatorsLost(Array.isArray(pp.down) ? pp.down : [], Array.isArray(pp.active) ? pp.active : [], lossExempt),
+    time: r.reason === 'cleared' && Number.isFinite(r.time) ? r.time : Infinity,
+  };
+}
+
+/**
+ * The first key of a ranked order on which outcomes `a` and `b` (outcomeKeys) differ, or null when they are equal on
+ * every key (the theater's layout record: what decided between two candidates).
+ * @param {string} order @param {any} a @param {any} b
+ */
+export function decidingKey(order, a, b) {
+  for (const k of ORDER_KEYS[order] || []) if (a[k] !== b[k]) return k;
+  return null;
+}
+
+/** The most candidates a rehearsal's `record` (RehearsalRun) keeps an entry for: the pool's cap, POOL_MAX_CANDIDATES. */
+export const REHEARSAL_RECORD_MAX = 64;
+
+/**
  * Two rehearsal outcomes on a ranked order (REHEARSAL_ORDERS except null): negative when `a` is better, positive when
  * `b` is, 0 when they are equal on every key. An outcome: `{ leaks, boss, gain, kills, deaths, lost, time }` (time: the
  * clear time, Infinity when not cleared; lost: operatorsLost, the key the orders rank own losses by).
@@ -362,10 +397,14 @@ export class RehearsalRun {
    *   a factory that throws is reported and skipped; `order` picks a ranking of REHEARSAL_ORDERS (absent: the default);
    *   `outcomes` (an array, absent: none kept) receives each scored candidate's outcome at its index
    *   ({@link rehearsalOutcome}), so the pick of another order over the same battles is known without another battle
-   *   (the PRTS hyper's two prepared layouts, playbook RH2); a candidate stopped early or never built leaves no entry
+   *   (the PRTS hyper's two prepared layouts, playbook RH2); a candidate stopped early or never built leaves no entry;
+   *   `record` (an array, absent: none kept; the theater's layout record, the PRTS bot while a trace runs) receives the
+   *   same outcome for a scored candidate and `{ stopped: true, leaks, at }` (its counted leaks and game time when it
+   *   was stopped) for one stopped early, for the first REHEARSAL_RECORD_MAX candidates. It is only written, never read
+   *   here: the scoring, the early stop and the pick are the same with and without it
    */
   constructor(candidates, playerId, cap, {
-    onError = null, stage = 0, tickBudget = 0, order = null, outcomes = null, lossExempt = null,
+    onError = null, stage = 0, tickBudget = 0, order = null, outcomes = null, lossExempt = null, record = null,
   } = {}) {
     this.candidates = candidates;
     this.cap = cap;
@@ -373,8 +412,10 @@ export class RehearsalRun {
       || !Number.isSafeInteger(tickBudget) || tickBudget < 0
       || !REHEARSAL_ORDERS.includes(order)
       || (outcomes !== null && !Array.isArray(outcomes))
+      || (record !== null && !Array.isArray(record))
       || !isLossExempt(lossExempt)) throw new RangeError('Invalid rehearsal limits');
     this.outcomes = outcomes;
+    this.record = record;
     this.stage = stage;
     this.tickBudget = tickBudget;
     this.totalTicks = 0;
@@ -436,6 +477,10 @@ export class RehearsalRun {
             if ((this.ticks & 63) === 0 && !this.score.alive(battle)) { beaten = true; break; }
             if (outOfBudget && (n & 3) === 0 && outOfBudget()) { this.spent = n; return false; }
           }
+          if (beaten && this.record && this.index < REHEARSAL_RECORD_MAX) {
+            this.record[this.index] = { stopped: true, leaks: rehearsalLeaks(battle, this.score.playerId),
+              at: Number.isFinite(battle.time) ? battle.time : null };
+          }
           if (!beaten) {
             const complete = battle.finished;
             if (!complete) battle.forceEnd('timeout');
@@ -444,6 +489,7 @@ export class RehearsalRun {
             if (!this.stage || (complete && !result?.errors)) {
               this.score.note(battle, this.index);
               if (this.outcomes) this.outcomes[this.index] = rehearsalOutcome(battle, this.score.playerId);
+              if (this.record && this.index < REHEARSAL_RECORD_MAX) this.record[this.index] = rehearsalOutcome(battle, this.score.playerId);
             }
             if (complete) {
               this.completed++;

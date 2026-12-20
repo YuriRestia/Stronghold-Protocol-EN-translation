@@ -80,6 +80,37 @@ export async function packRecordGzip(record) {
 }
 
 /**
+ * (fork) The theater's export: the record with her reasoning (server/match/replayMatchEnv.js createThinker reasoning():
+ * per seat and round her notes, layout record and plan card) as `record.reasoning`, which older readers ignore. The
+ * record's own fields are untouched; without reasoning the record is exported as it is.
+ * @param {object} record @param {object | null} reasoning
+ */
+export function withReasoning(record, reasoning) {
+  return reasoning && Array.isArray(reasoning.rounds) ? { ...record, reasoning } : record;
+}
+
+/**
+ * The reasoning a loaded record carries, by `${seat}|${round}` → { notes, layout, plan }; null for a record without it
+ * (an older export) or one whose reasoning does not read. Only well-formed entries are kept.
+ * @param {object} record
+ * @returns {null | Map<string, { notes: object[], layout: object | null, plan: object | null }>}
+ */
+export function readReasoning(record) {
+  const rs = record?.reasoning;
+  if (!rs || typeof rs !== 'object' || !Array.isArray(rs.rounds)) return null;
+  const out = new Map();
+  for (const x of rs.rounds) {
+    if (!x || !Number.isInteger(x.s) || !Number.isInteger(x.r)) continue;
+    out.set(`${x.s}|${x.r}`, {
+      notes: Array.isArray(x.notes) ? x.notes.filter((n) => n && typeof n === 'object') : [],
+      layout: x.layout && typeof x.layout === 'object' ? x.layout : null,
+      plan: x.plan && typeof x.plan === 'object' ? x.plan : null,
+    });
+  }
+  return out.size ? out : null;
+}
+
+/**
  * The live theater's run options for re-running a bot-only record (theaterApp.js loadFile → runLiveMatch): its seed and
  * settings, the per-seat bot ids, and (fork) the strategies the run forced (`record.bandSeats`; a seat absent drafted
  * her own pick, so her recorded band is not forced: that would skip her draw). Older records without a rehearsal count

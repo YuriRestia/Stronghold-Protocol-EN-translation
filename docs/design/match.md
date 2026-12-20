@@ -202,7 +202,15 @@ alone after the front-row copy, and together with the general refinements: the f
 lanes that carry ranged enemies and off death / attack areas; an anti-air unit onto the flyers' least covered lane;
 every unit but the road blockers off the death and attack areas of the enemies their blockers hold; a revealing unit
 (its text: "隐匿…失效") over a stealth lane, or a spare blocker onto a stealth lane nobody holds; the dealers facing the
-area enemies' approach. A trace (`onBotTrace`, stage `WAVE`) shows one line of what she read per seat and round. Unlike the legacy bot's, her
+area enemies' approach. A trace (`onBotTrace`, stage `WAVE`) shows one line of what she read per seat and round. Every
+candidate carries a label (`plan.label`: its kind — her planner's base layout, the engine or positional layout, a
+lineup with other operators, a planner variant, a refined copy with its steps and, per moved or turned unit, the step
+that did it); while a trace runs (`m._prtsTrace`, the theater) the rehearsal on this thread also keeps each candidate's
+outcome (`server/sim/rehearsal.js` RehearsalRun `record`, written only, never read to decide), and the final layout's
+trace entry carries `botPrtsPlacement.js prtsLayoutRecord`: the fielded candidate, the order that judged it, its
+outcome and her first candidate's, the units it moved or turned, and every attacking unit facing away from the lanes
+(none reached, or only the lane tiles behind it), with one `LAYOUT` trace line. A rehearsal another browser ran leaves
+only the labels and the picked index. Unlike the legacy bot's, her
 wave-round candidates fight with the bond layers and funds the prep end leaves (`prtsPrepEndState`: the seat's own
 `onPrepEnd` effects and `endPrep` on a detached copy of the match with each candidate's board). A count above 8
 (`opts.botRehearsal`, sweeps and tests only, up to 64; `SP_BOT_REHEARSAL` and host tasks stay at 8 at most) also plans a

@@ -36,9 +36,9 @@ import { settingsStore } from '../ui/settings.js';
 import { GAME_FILES, BandIcon } from '../ui/gameComponents.js';
 import { battleRunner } from '../battle/runner.js';
 import { initLang, tickerText } from '../ui/lang.js';
-import { unpackRecordFile, packRecordGzip, describeAction, liveOptsFromRecord } from './recordModel.js';
+import { unpackRecordFile, packRecordGzip, describeAction, liveOptsFromRecord, readReasoning, withReasoning } from './recordModel.js';
 import { createReplayWorkerClient } from './replayHost.js';
-import { noteText } from './thoughtNotes.js';
+import { layoutLines, noteText } from './thoughtNotes.js';
 import { createLiveTape, BATTLE_SPEEDS, SEEK_SLICE_TICKS, SKIP_AHEAD_S, seekPlan, skipTarget, ticksTo, fmtBattleTime } from './liveTape.js';
 import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS } from '../../../shared/botLineups.js';
 
@@ -176,6 +176,8 @@ const T = {
   playing: true, speed: 1, seat: Math.max(0, Math.min(3, Number(qs.get('seat')) || 0)), muted: false,
   at: -1, tapeRev: 0, battle: null, record: null, errors: [], diverged: null, loaded: null, fallback: null,
   notes: [], error: null, runToEnd: false,
+  // her reasoning: this run's (the Worker's live-done, for the export) and a loaded file's (recordModel.js readReasoning)
+  reasoning: null, fileReasoning: null,
   // page-side errors (reportError) and the Worker's failure while a match was on screen (the tape stays browsable)
   pageErrors: [], workerError: null,
   layout: loadLayout(), bare: false, vw: 0, bspeed: 1, fast: false, seeking: false,
@@ -270,12 +272,27 @@ function SeatTag({ info, n = 11 }) {
 }
 const ENGINE_LABELS = { infinite: 'Infinite engine possible', econ_hybrid: 'Economy hybrid', pos_stack: 'Positional stacking' };
 /** The names her notes read through (thoughtNotes.js noteText). */
-const NOTE_NAMES = { bond: bondName, chess: chessName, band: bandName, engine: (mode) => ENGINE_LABELS[mode] || 'her economy plan' };
+const tokenName = (id) => data.lookup('tokens', id)?.name || chessName(id);
+const NOTE_NAMES = {
+  bond: bondName, chess: chessName, token: tokenName, band: bandName, engine: (mode) => ENGINE_LABELS[mode] || 'her economy plan',
+};
+
+/**
+ * A seat's thoughts at a step with what a loaded file's reasoning adds where the tape has none (an older or diverged
+ * re-run): its notes of that round and its layout record. The tape's own thoughts win.
+ */
+function withFileReasoning(t, seat, round, th) {
+  const f = th.fileReasoning?.get(`${seat}|${round}`);
+  if (!t || !t.prts || !f) return t;
+  const traces = t.traces?.length ? t.traces : f.notes.slice(-6);
+  const rehearsal = t.rehearsal ?? (f.layout?.r === round ? f.layout : null);
+  return { ...t, traces, rehearsal, plan: t.plan ?? f.plan };
+}
 /** A heading per note stage (thoughtNotes.js NOTE_STAGES). */
 const NOTE_TITLES = {
   SECOND: 'Second alliances', MACRO: 'Round stance', PLANNER: 'Buying plan', PLACEMENT: 'Layout', BOSS_PREP: 'Hidden Core',
   INFINITE: 'Funds engine', FORESIGHT: 'Looking ahead', BAND_DRAFT: 'Strategy draft', SP_DRAFT: 'Tactic draft',
-  MERGE: 'Merge', PROBE: 'Buy test', ENGINE: 'Re-trigger engine', WAVE: 'Wave read',
+  MERGE: 'Merge', PROBE: 'Buy test', ENGINE: 'Re-trigger engine', WAVE: 'Wave read', LAYOUT: 'Layout chosen',
 };
 const NR = () => html`<span class="th-nr">not recorded</span>`;
 
@@ -611,7 +628,7 @@ function onWorkerMessage(msg) {
     if (!T.runToEnd || msg.step.seq % 50 === 0 || msg.step.kind === 'end') setT({ tapeRev: T.tapeRev + 1 });
   } else if (msg.t === 'live-answer' && msg.msg?.t) net._emit(msg.msg.t, msg.msg);
   else if (msg.t === 'live-done') {
-    setT({ running: false, ended: true, record: msg.record, errors: msg.errors || [], diverged: msg.diverged || T.diverged });
+    setT({ running: false, ended: true, record: msg.record, reasoning: msg.reasoning || null, errors: msg.errors || [], diverged: msg.diverged || T.diverged });
     if (msg.diverged && T.loaded) toast('The re-run did not match the loaded record', 'warn');
   } else if (msg.t === 'failed') workerFailed(msg.message);
   else if (msg.t === 'cancelled') setT({ running: false });
@@ -639,7 +656,8 @@ async function startLive(opts, { expectActions = null, loaded = null } = {}) {
   resetScreen();
   const liveId = T.liveId + 1;
   setT({
-    liveId, running: true, ended: false, opts, record: null, errors: [], diverged: null, loaded, fallback: null,
+    liveId, running: true, ended: false, opts, record: null, reasoning: null, fileReasoning: loaded ? T.fileReasoning : null,
+    errors: [], diverged: null, loaded, fallback: null,
     launcher: false, error: null, at: -1, battle: null, runToEnd: false,
   });
   await client.post({ t: 'live-start', id: liveId, opts, ...(expectActions ? { expectActions } : {}) });
@@ -667,8 +685,9 @@ async function loadFile(file) {
     }
     const guessed = !Number.isInteger(rec.botRehearsal);
     const opts = liveOptsFromRecord(rec);
-    // the form shows what the file runs with (its strategies included), so a new run can start from it
-    setT({ formFrom: opts, bandSeats: { ...opts.bandSeats }, bandPreset: null });
+    // the form shows what the file runs with (its strategies included), so a new run can start from it; her reasoning
+    // in the file (an export that has it) fills the panels wherever the re-run's tape has none
+    setT({ formFrom: opts, bandSeats: { ...opts.bandSeats }, bandPreset: null, fileReasoning: readReasoning(rec) });
     await startLive(opts, { expectActions: rec.actions, loaded: { name: file.name, actions: rec.actions.length, guessed, file } });
   } catch (err) {
     setT({ error: err?.message || 'Could not read the file', launcher: true });
@@ -694,7 +713,8 @@ async function exportRecord() {
   const rec = T.record;
   if (!rec) return;
   try {
-    const blob = await packRecordGzip(rec);
+    // her reasoning per seat and round rides in the file (`record.reasoning`), older readers ignore it
+    const blob = await packRecordGzip(withReasoning(rec, T.reasoning));
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1162,10 +1182,29 @@ function ForesightPanel() {
 const bondLine = (b) => (b ? html`${bondName(b.id)} <span class="th-why">${b.count}/${b.top ?? '?'}${b.active ? ' active' : ''}${b.layers ? ` · ${b.layers} stacks` : ''}</span>` : html`<span class="th-empty">none</span>`);
 const pieceList = (ids) => (ids && ids.length ? ids.map(chessName).join(', ') : html`<span class="th-empty">none</span>`);
 
+/**
+ * Why she fielded this layout, in plain sentences (thoughtNotes.js layoutLines of the layout record): the candidate,
+ * one line per operator she moved or turned against her first layout (an operator facing away from the enemy's path
+ * marked), the expected outcome against her first layout, and the other candidates tried, collapsed.
+ */
+function LayoutWhy({ layout }) {
+  const l = layout ? layoutLines(layout, NOTE_NAMES) : null;
+  if (!l) return null;
+  const awayTag = html` <em class="th-tag is-aim" title="Its range reaches none of the lanes this wave uses">faces away from the enemy's path</em>`;
+  return html`<div>
+    <div class="th-row">${l.head}</div>
+    ${l.changes.map((c) => html`<div class="th-row">${c.text}${c.away ? awayTag : null}</div>`)}
+    ${l.outcome ? html`<div class="th-row">${l.outcome}</div>` : null}
+    ${l.away.length ? html`<div class="th-row">${l.away.map((x) => html`<div>${x}${awayTag}</div>`)}</div>` : null}
+    ${l.others.length ? html`<details><summary class="th-hint" style="cursor:pointer">Other layouts tried (${l.others.length})${l.tried ? ` · ${l.tried}` : ''}</summary>
+      ${l.others.map((x) => html`<div class="th-why">${x}</div>`)}</details>` : (l.tried ? html`<div class="th-why">${l.tried}</div>` : null)}
+  </div>`;
+}
+
 function ThoughtsPanel() {
   const th = useTheater();
   const v = th.at >= 0 ? tape.view(th.at, th.seat) : null;
-  const t = v?.thoughts;
+  const t = v ? withFileReasoning(v.thoughts, v.seat, v.step.round, th) : null;
   let body;
   if (!v) body = html`<div class="th-empty">No step yet.</div>`;
   else if (!t) body = html`<div>Thoughts: ${NR()}</div>`;
@@ -1193,7 +1232,7 @@ function ThoughtsPanel() {
       ${t.traces?.length ? html`<ul class="th-traces">${t.traces.map((x) => {
         const note = noteText(x, NOTE_NAMES, { band: t.band });
         return html`<li class=${cx(x.step === v.step.seq && 'is-now')}>
-          <b>${NOTE_TITLES[x.stage] || 'Note'}</b>${x.step === v.step.seq ? html` <em class="th-tag is-buy">this step</em>` : null}
+          <b>${NOTE_TITLES[x.stage] || 'Note'}</b>${x.step === v.step.seq ? html` <em class="th-tag is-buy">this step</em>` : null}${note.away ? html` <em class="th-tag is-aim">faces away from the enemy's path</em>` : null}
           <div>${note.text}</div>
           ${note.raw ? html`<details><summary class="th-hint" style="cursor:pointer">raw</summary><div class="th-why">${note.raw}</div></details>` : null}
         </li>`;
@@ -1205,7 +1244,9 @@ function ThoughtsPanel() {
         ? html`Final layout: candidate ${reh.pick != null ? reh.pick + 1 : '?'}${reh.alt ? ' (an alternative lineup)' : ''}${reh.swaps ? `, ${reh.swaps} swap${reh.swaps > 1 ? 's' : ''}` : ''}${reh.done === false ? ' (rehearsal not finished)' : ''} · path ${reh.path || '?'}`
         : html`Final layout without a rehearsal (path ${reh.path || '?'})`)
         : html`<span class="th-empty">No layout rehearsed yet this round.</span>`}
-        ${reh?.rehearsed ? html`<div class="th-why">She tries up to ${t.cap ?? '?'} layouts. Which ones she tried and how each was expected to go is not recorded.</div>` : null}</div>`;
+        ${reh?.rehearsed ? (reh.layout
+          ? html`<${LayoutWhy} layout=${reh.layout} />`
+          : html`<div class="th-why">She tries up to ${t.cap ?? '?'} layouts. Which ones she tried and how each was expected to go is not recorded.</div>`) : null}</div>`;
   }
   // strategy and role up front, in the header line (it stays when the panel is collapsed)
   const info = v ? seatInfo(th.at, v.seat) : null;
@@ -1296,18 +1337,32 @@ function SecondRow({ row, played }) {
   const bits = [`worth ${row.worth}`, `tier ${row.tier}`, `${row.slots} board slot${row.slots === 1 ? '' : 's'} for operators from outside her core`];
   bits.push(`${row.now} stacks now`);
   if (row.stacks != null) bits.push(`about ${row.stacks} a battle until the boss round`);
+  if (row.boss != null) bits.push(`about ${row.boss} at the boss round`);
   if (row.redeploys) bits.push(`${row.redeploys} redeploys measured a battle`);
+  // the worth's parts by kind (botPrtsSecondAlliance.js tierWorth `kinds`) less what its outsiders' board slots cost
+  const parts = row.kinds ? Object.entries(row.kinds).map(([k, v]) => `${WORTH_KIND_LABELS[k] || 'other'} ${v}`) : [];
   return html`<div class="th-row">${row.picked || played ? html`<b>${bondName(row.id)}</b>` : bondName(row.id)}
     <span class="th-why">${bits.join(' · ')}</span>
+    ${parts.length || row.cost ? html`<div class="th-why">Worth: ${parts.length ? parts.join(' + ') : 'nothing'}${row.cost ? `, less ${row.cost} for the board slots` : ''}</div>` : null}
+    ${row.out?.length ? html`<div class="th-why">Fields from outside her core: ${row.out.map(chessName).join(', ')}</div>` : null}
     <div class="th-why">${secondReason(row, played)}</div></div>`;
 }
+
+/** The kinds a second alliance's worth is made of (botPrtsSecondAlliance.js addKind: the table's effect kinds and its own). */
+const WORTH_KIND_LABELS = {
+  atk: 'attack', aspd: 'attack speed', dmgMul: 'damage', trueDamage: 'true damage', penetrate: 'penetration', def: 'defence',
+  hp: 'health', block: 'block', control: 'control', dmgTaken: 'damage taken', artsTaken: 'arts taken', ammo: 'ammo', sp: 'skill uptime',
+  spCost: 'skill cost', summon: 'summons', stealth: 'stealth', revive: 'revives', redeploy: 'redeploys', deploy: 'redeploy buffs',
+  knockout: 'knock-out stacks', stacks: 'stacks', funds: 'funds', price: 'discounts', refresh: 'refreshes', items: 'items',
+  memberCount: 'member count', traitRepeat: 'trait repeats',
+};
 
 /** The core's centerpiece: the carriers she counts on and the core's own stacks. */
 function CoreBlock({ core }) {
   if (!core) return html`<div class="th-empty">Not read this round yet.</div>`;
   return html`<div>
     <div class="th-row">${core.id ? html`<b>${bondName(core.id)}</b> tier ${core.tier}` : 'No core alliance'}
-      ${core.id ? html` <span class="th-why">${core.now} stacks now · about ${core.stacks} a battle until the boss round</span>` : null}</div>
+      ${core.id ? html` <span class="th-why">${core.now} stacks now · about ${core.stacks} a battle until the boss round${core.boss != null ? ` · about ${core.boss} at the boss round` : ''}</span>` : null}</div>
     <div class="th-row">Carried by ${core.carriers.length
       ? core.carriers.map((c, i) => html`${i ? ', ' : ''}${chessName(c.id)} <span class="th-why">(damage rating ${c.deals})</span>`)
       : html`<span class="th-empty">nobody yet</span>`}</div>
@@ -1323,8 +1378,10 @@ function LayoutBlock({ reh, cap, order }) {
   if (reh.alt) kind.push('a lineup with other operators');
   if (reh.swaps) kind.push(`${reh.swaps} operator${reh.swaps > 1 ? 's' : ''} swapped in`);
   return html`<div>
-    <div class="th-row">Candidate <b>${reh.pick != null ? reh.pick + 1 : '?'}</b> of up to ${cap ?? '?'} · ${path}${kind.length ? ` · ${kind.join(', ')}` : ''}${reh.done === false ? ' (rehearsal not finished)' : ''}</div>
-    <div class="th-why">Judged as ${ORDER_LABELS[order] || order || '?'}. How many candidates ran, what kind each was and their leaks, operators still down, stacks and times: not recorded.</div>
+    <div class="th-row">Candidate <b>${reh.pick != null ? reh.pick + 1 : '?'}</b> of ${reh.layout ? reh.layout.n : `up to ${cap ?? '?'}`} · ${path}${kind.length ? ` · ${kind.join(', ')}` : ''}${reh.done === false ? ' (rehearsal not finished)' : ''}</div>
+    ${reh.layout
+      ? html`<div class="th-why">Judged as ${ORDER_LABELS[reh.layout.order] || ORDER_LABELS[order] || order || '?'}.</div><${LayoutWhy} layout=${reh.layout} />`
+      : html`<div class="th-why">Judged as ${ORDER_LABELS[order] || order || '?'}. How many candidates ran, what kind each was and their leaks, operators still down, stacks and times: not recorded.</div>`}
   </div>`;
 }
 
@@ -1341,7 +1398,7 @@ function ExemptBlock({ exempt }) {
 function PlanPanel() {
   const th = useTheater();
   const v = th.at >= 0 ? tape.view(th.at, th.seat) : null;
-  const t = v?.thoughts;
+  const t = v ? withFileReasoning(v.thoughts, v.seat, v.step.round, th) : null;
   const p = t?.plan;
   let body;
   if (!v) body = html`<div class="th-empty">No step yet.</div>`;

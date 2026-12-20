@@ -126,7 +126,7 @@ self.onmessage = async (ev) => {
         yield: breathe,
       });
       if (out?.cancelled) self.postMessage({ t: 'cancelled', id });
-      else self.postMessage({ t: 'live-done', id, record: out.record, errors: out.errors, botIds: out.botIds, diverged: out.diverged });
+      else self.postMessage({ t: 'live-done', id, record: out.record, errors: out.errors, botIds: out.botIds, diverged: out.diverged, reasoning: out.reasoning ?? null });
     } catch (e) {
       self.postMessage({ t: 'failed', id, message: String(e?.message || e) });
     } finally {
