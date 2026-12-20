@@ -763,8 +763,23 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
 }
 
 /**
+ * The maximum HP of the seat's operators the battle ended with knocked out (playbook UV4, the healing need): a fallen
+ * operator took exactly its HP plus every heal it received (sim/attack/health.js clamps `taken` at the HP left, line
+ * 104; sim/attack/heal.js counts only the HP a heal restored), so this is the damage her healing did not return on the
+ * operators it failed to keep standing. Operators that stood are left out.
+ */
+function fallenOperatorHp(battle, playerId) {
+  const side = (battle.players || []).find((p) => p && p.playerId === playerId);
+  let hp = 0;
+  for (const u of side?.units || []) {
+    if (u && u.kind === 'op' && !u.alive) hp += Math.max(0, Number(u.s?.maxHp) || 0);
+  }
+  return hp;
+}
+
+/**
  * Simulate the prepared ShadowMatch board against the current round wave and read
- * real per-player leaks, kills, bounty coins, and battle layer gains.
+ * real per-player leaks, kills, bounty coins, and battle layer gains. `fallenHp`: fallenOperatorHp.
  */
 export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
   try {
@@ -794,9 +809,15 @@ export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
     const deaths = Math.max(0, Number(pp?.deaths) || 0);
     const quick = quickClear(battle, res) / QUICK_CLEAR;
     const enemies = Math.max(0, Number(pp?.total ?? res?.total) || 0);
-    return { leaks, kills, simLayers, layerGains, coins, deaths, quick, enemies, time: Number(res?.time) || 0, pp };
+    const fallenHp = fallenOperatorHp(battle, sps.playerId);
+    return {
+      leaks, kills, simLayers, layerGains, coins, deaths, quick, enemies, time: Number(res?.time) || 0, pp, fallenHp,
+    };
   } catch {
-    return { leaks: 0, kills: 0, simLayers: 0, layerGains: {}, coins: 0, deaths: 0, quick: 0, enemies: 0, time: 0, pp: null };
+    return {
+      leaks: 0, kills: 0, simLayers: 0, layerGains: {}, coins: 0, deaths: 0, quick: 0, enemies: 0, time: 0, pp: null,
+      fallenHp: 0,
+    };
   }
 }
 
@@ -1099,6 +1120,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const r2Base = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
     ? advanceOneRoundAndEvaluate(base.sm, base.sps, simBase, { role: effRole, useForesight })
     : { hasR2: false, alive: true, score: 0, r2Layers: base.activeLayers, r2OpeningFunds: 0, r2Elites: base.elites, r2Leaks: 0, r2SimLayers: 0 };
+  // UV4 (carried need): the lookahead's own battle of the base branch one round on, if it ran (no extra battle), is her
+  // reading of the next round's healing need; botPrtsEconomy.js prtsBleedNeed weighs it below this round's
+  prtsNoteBleed(m, ps, r2Base.hasR2 ? r2Base.r2Sim : null, { ahead: true });
   base.leaks = simBase.leaks;
   base.deaths = simBase.deaths;
   base.kills = simBase.kills;

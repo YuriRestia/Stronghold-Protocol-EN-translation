@@ -35,6 +35,7 @@ import {
   prtsAfterTapeSteps,
   prtsChooseLineup,
   prtsFillBuySteps,
+  prtsLeftoverSpend,
   prtsMainBuySteps,
   prtsMaybeFreeze,
   prtsPlanHold,
@@ -677,6 +678,14 @@ export const PRTS_PLACEMENT = defineTactic({
       const { match: m, player: ps } = ctx;
       ownHook('finishLayout', ctx, 'finish', () => {
         prtsFinishLayout(m, ps);
+        // playbook SP15: the funds the prep end would lose, spent once the layout stands (botPrtsEconomy.js
+        // prtsLeftoverSpend); a merge it completes may put a reward in the temp row, which Ready refuses, so the temp
+        // row and a hand slot are settled again as resolveTemp / freeHandSlot do
+        protectInvestorMembers(m, ps);
+        protectPrtsBenchDiy(m, ps);
+        prtsLeftoverSpend(m, ps);
+        if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
+        if (freeSlot(ps.hand) < 0) prtsFreeHandSlot(m, ps, { isProtected: prtsKeeps });
         // the seen list: what the seat owns as its prep ends (botPrtsPrepEnd.js keepFresh reads it next prep)
         prtsState(ps).seen = ps.allChess().map((p) => p.uid);
       });

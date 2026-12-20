@@ -13,7 +13,11 @@ import { getDefaultRegistry } from './effectsMeta.js';
 import { registerDslMeta } from './dslMeta.js';
 import { peekFutureShops, predictMergeOffer, scoreForesightSlot } from './botPrtsForesight.js';
 import { fundsReserveOf, topBondThreshold } from './botPrtsMacro.js';
-import { buildContext, MERGE_OFFER_NOW, prtsMergeOfferRead, prtsSpendPlan } from './botPrtsEconomy.js';
+import {
+  buildContext, MERGE_OFFER_NOW, prtsBoardNeedGrades, prtsBuyScore, prtsMergeOfferRead, prtsSpendPlan,
+} from './botPrtsEconomy.js';
+import { prtsJudgeOrder } from './botPrtsJudge.js';
+import { LEAK_SIGNAL_FIELD, prtsLeakedLastRound } from './botPrtsLeakSignal.js';
 import { ENGINE_BONDS } from './botPrtsEngine.js';
 import { readItemResults } from './botPrtsItems.js';
 import {
@@ -445,6 +449,9 @@ const THOUGHT_ERRORS_MAX = 20;
 /** Item reads and merge offer peeks per seat and step (each a handful of ids), and results per item. */
 const THOUGHT_READS_MAX = 12;
 const THOUGHT_RESULTS_MAX = 6;
+/** The plan card: teammates' leak readings at most (a room's seats), and the board need jobs it shows. */
+const THOUGHT_SEATS_MAX = 8;
+const NEED_JOBS = Object.freeze(['holds', 'deals', 'heals', 'reaches']);
 /** The opt-in lineup trace (m._prtsTrace) keeps the current round only, and never more than this many entries. */
 const LIVE_PRTS_TRACE_MAX = 2000;
 
@@ -503,6 +510,69 @@ function createThinker(getM, errors) {
     top: Number.isFinite(topBondThreshold(gd, id)) ? topBondThreshold(gd, id) : null,
   } : null);
 
+  /**
+   * Playbook RH5: what she takes each alive teammate to do this round (botPrtsLeakSignal.js prtsMateMayLeak's rule: an
+   * earlier seat's forecast of this round, else its last real battle) and her own forecast (null before her planner ran).
+   */
+  function leakOf(m, ps) {
+    const order = Array.isArray(m.order) ? m.order : [];
+    const me = order.indexOf(ps);
+    const mates = order
+      .filter((p) => p && p !== ps && p.alive !== false)
+      .slice(0, THOUGHT_SEATS_MAX)
+      .map((p) => {
+        const own = p[LEAK_SIGNAL_FIELD];
+        const forecast = order.indexOf(p) < me && own?.round === m.round && typeof own.leak === 'boolean';
+        return {
+          seat: p.seat,
+          leak: forecast ? own.leak : prtsLeakedLastRound(m, p),
+          from: forecast ? 'forecast' : 'last battle',
+        };
+      });
+    const mine = ps[LEAK_SIGNAL_FIELD];
+    return { own: mine?.round === m.round ? !!mine.leak : null, mates };
+  }
+
+  /**
+   * Her board needs as the buy score reads them (botPrtsEconomy.js prtsBoardNeedGrades): per job need, supply and grade,
+   * the wave traits she must answer, and the healing need's bleed (its extra, the round of the reading that set it and
+   * that reading's weight: 1 this round, less when carried or read ahead). null without a profile table.
+   */
+  function needsOf(m, ps) {
+    const g = prtsBoardNeedGrades(m, ps);
+    if (!g) return null;
+    const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+    const jobs = {};
+    for (const k of NEED_JOBS) jobs[k] = { need: r2(g.need[k]), supply: r2(g.supply[k]), grade: g.grade[k] ?? null };
+    const traits = Object.entries(g.traits || {})
+      .slice(0, THOUGHT_LIST_MAX)
+      .map(([k, t]) => ({ k, enemies: t.enemies, answered: r2(t.answered), grade: t.grade }));
+    const bleed = g.bleed ? { extra: r2(g.bleed.extra), from: g.bleed.from, weight: g.bleed.weight } : null;
+    return { lanes: g.lanes, jobs, traits, bleed };
+  }
+
+  /**
+   * The theater's "her plan" card, per step (bounded: a few hundred bytes): her judge order this prep
+   * (botPrtsJudge.js prtsJudgeOrder: anchor / hyper / unite / boss / losses), the leak reading it follows, her board
+   * needs, the second alliances' worth this round (prtsState `secondWorth`, botPrtsMacro.js buildPrtsRoundPlan) and the
+   * leftover pass of this prep once it ran (`leftover`, botPrtsEconomy.js prtsLeftoverSpend). The shop cards' values
+   * and the funds the spending plan holds are in her `aim` (aimOf); her custom picks are in the seat's private view.
+   */
+  function planCardOf(m, ps, st) {
+    const sw = st.secondWorth;
+    const lo = st.leftover;
+    return {
+      order: prtsJudgeOrder(m, ps),
+      leak: leakOf(m, ps),
+      needs: needsOf(m, ps),
+      seconds: sw?.round === m.round && Array.isArray(sw.rows) ? sw.rows.slice(0, THOUGHT_LIST_MAX) : null,
+      leftover: lo?.round === m.round ? {
+        kept: !!lo.kept, from: lo.from, level: lo.level, left: lo.left,
+        buys: (lo.buys || []).slice(0, THOUGHT_LIST_MAX),
+      } : null,
+    };
+  }
+
   function thoughtsOf(m, ps) {
     readTrace(m);
     const bot = m.botFor(ps)?.id ?? null;
@@ -542,8 +612,14 @@ function createThinker(getM, errors) {
     const tl = traces.get(ps.seat);
     const pl = planned.get(ps.seat);
     const ar = arranged.get(ps.seat);
+    let card = null;
+    try {
+      card = planCardOf(m, ps, st);
+    } catch (e) {
+      fail('plan card', e);
+    }
     return {
-      bot, prts: true, role, designated, roles: log.slice(),
+      bot, prts: true, role, designated, roles: log.slice(), plan: card,
       focus: bondOf(ps, gd, st.focus),
       second: bondOf(ps, gd, st.second),
       // playbook UV19: every second alliance she plays, best first (`second` is the first)
@@ -656,9 +732,38 @@ function createThinker(getM, errors) {
       const offers = offersOf(results);
       held.push({ uid: p.uid, id: p.id, results, ...(offers.length ? { offers } : {}) });
     }
+    // the plan card: each card of the shop now with her buy score (prtsBuyScore; a merge at its tier value, no offer read:
+    // the plan's reads are in `options`), the plan's value of it when the plan kept it (net of price, needs included),
+    // the needs it fills, whether its merge value rests on a read offer, and the card's own reason (whyOf)
+    const r1 = (x) => Math.round(x * 10) / 10;
+    const values = [];
+    (ps.shop.slots || []).forEach((slot, idx) => {
+      if (!slot || slot.sold || !slot.id || values.length >= THOUGHT_MARKS_MAX) return;
+      const o = (plan.options || []).find((x) => x.idx === idx) || null;
+      values.push({
+        idx,
+        id: slot.id,
+        score: slot.kind === 'chess' ? r1(prtsBuyScore(m, ps, slot.id, ctx)) : null,
+        plan: o && Number.isFinite(o.v) ? r1(o.v) : null,
+        fills: Array.isArray(o?.fills) ? o.fills.slice(0, THOUGHT_RESULTS_MAX) : [],
+        merge: o?.mergeId ? (o.unread ? 'tier value' : 'read offer') : null,
+        protect: !!o?.protect,
+        why: whyOf(ps, gd, slot, ctx),
+      });
+    });
+    // the funds the plan holds (prtsPlanHold reads `held`): its buys in this shop, the rest for later shops and their
+    // paid refreshes; a level-up the plan weighed (`level`: its price and whether the plan kept it)
+    const nowSpend = plan.buys.reduce((a, idx) => a + ((plan.options || []).find((o) => o.idx === idx)?.price || 0), 0);
     return {
       buys: plan.buys.slice(), horizon: plan.horizon, depth: plan.depth, total: Math.round(plan.total * 10) / 10,
       freezeLook: !!plan.freezeLook, reserve, marks, reads, held, merge: mergeOffersOf(m, ps, gd),
+      values,
+      funds: {
+        now: ps.funds,
+        planHeld: Math.max(0, plan.held || 0),
+        nowSpend,
+        level: plan.level ? { price: plan.level.price, kept: !!plan.level.kept } : null,
+      },
     };
   }
 

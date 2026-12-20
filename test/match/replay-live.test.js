@@ -165,6 +165,25 @@ test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the
   const all = steps.flatMap((s) => s.seats.map((x) => x.thoughts)).filter(Boolean);
   assert.ok(all.some((t) => t.traces?.length), 'trace lines');
   assert.ok(all.some((t) => t.rehearsal?.rehearsed), 'a rehearsed final layout');
+  // the "her plan" card (replayMatchEnv.js planCardOf): judge order, leak reading, needs, second alliances' worth and
+  // the leftover pass, bounded per step
+  const plans = all.filter((t) => t.prts).map((t) => t.plan);
+  assert.ok(plans.length > 0 && plans.every(Boolean), 'every PRTS thought carries the plan card');
+  for (const p of plans) {
+    assert.ok(['anchor', 'hyper', 'unite', 'boss', 'losses'].includes(p.order), `judge order ${p.order}`);
+    assert.ok(Array.isArray(p.leak.mates) && p.leak.mates.length <= 8);
+    for (const x of p.leak.mates) assert.ok(typeof x.leak === 'boolean' && ['forecast', 'last battle'].includes(x.from));
+    if (p.needs) {
+      assert.deepEqual(Object.keys(p.needs.jobs), ['holds', 'deals', 'heals', 'reaches']);
+      assert.ok(p.needs.traits.length <= 12);
+    }
+    assert.ok(p.seconds == null || (p.seconds.length <= 4 && p.seconds.every((r) => typeof r.id === 'string' && Number.isFinite(r.worth))));
+    assert.ok(p.leftover == null || (p.leftover.buys.length <= 4 && Number.isInteger(p.leftover.left)));
+    assert.ok(JSON.stringify(p).length < 2500, 'the plan card stays small');
+  }
+  assert.ok(plans.some((p) => p.needs), 'board needs read');
+  assert.ok(plans.some((p) => p.seconds), 'second alliances\' worth read');
+  assert.ok(plans.some((p) => p.leftover), 'a leftover pass after placement reached the tape');
   const prep = steps.filter((s) => s.phase === 'PREP');
   for (const seat of [0, 1, 2, 3]) {
     const aims = prep.map((s) => tape.view(tape.first() + steps.indexOf(s), seat).aim).filter(Boolean);
@@ -172,7 +191,12 @@ test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the
     for (const a of aims) {
       assert.ok(Array.isArray(a.buys) && Number.isInteger(a.horizon) && a.marks.length <= 40);
       for (const m of a.marks) assert.ok(m.row >= 0 && m.row <= 4 && typeof m.id === 'string');
+      // the plan card's shop values (one per card of the shop now) and the funds the plan holds
+      assert.ok(Array.isArray(a.values) && a.values.length <= 40);
+      for (const x of a.values) assert.ok(Number.isInteger(x.idx) && typeof x.id === 'string' && Array.isArray(x.fills));
+      assert.ok(Number.isInteger(a.funds.now) && a.funds.planHeld >= 0 && a.funds.nowSpend >= 0);
     }
+    assert.ok(aims.some((a) => a.values.some((x) => x.score != null)), `seat ${seat}: a card scored`);
   }
   const battle = steps.findIndex((s) => s.kind === 'battle');
   assert.equal(tape.view(battle, 0).aim, null, 'no aim outside prep');

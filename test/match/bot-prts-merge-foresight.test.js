@@ -370,6 +370,37 @@ test('SP16: her offer pick and the plan stay bounded per context', () => {
   assert.equal(p0.offers.length, 0);
 });
 
+test('SP16: a second copy in the same shop reads the offer it rolls once the first is bought, on the same budget', () => {
+  const { h, gd, p0, card, candidates } = seat(92, { round: 7, level: 4 });
+  try {
+    const id = candidates.find((x) => gd.mergeCount(x) === 3);
+    give(h.m, p0, id, 'hand');
+    p0.shop.slots = p0.shop.slots.map((x, i) => (i < 2 ? card(id) : (x ? { ...x, sold: true } : x)));
+    assert.equal(predictMergeOffer(h.m, p0, id), null, 'one owned copy and one bought complete no merge');
+    const read = predictMergeOffer(h.m, p0, id, { ahead: 1 });
+    assert.ok(read && read.ids.length > 0, 'the second copy, after the first, reads an offer');
+    assert.equal(predictMergeOffer(h.m, p0, id, { ahead: 2 }), null, 'with two copies before it, the second would merge first');
+    // the plan values the further copy by that read, and its read counts against the buy context's budget
+    const ctx = buildContext(h.m, p0);
+    const plan = prtsSpendPlan(h.m, p0, ctx);
+    const copy = plan.options.find((o) => o.idx === 1);
+    assert.ok(copy && copy.copy === 1, `the second copy is a card: ${JSON.stringify(plan.options)}`);
+    assert.equal(copy.mergeId, id, 'the further copy is a merge card');
+    assert.ok(!copy.unread, 'its merge value rests on the read offer, not the tier value');
+    assert.ok((ctx._mergeReads || 0) >= 1, 'the further copy\'s read was counted on the buy context');
+    assert.deepEqual(plan.buys, [0, 1], 'both copies');
+    // the real buys, one after the other, roll exactly that offer
+    const before = h.m.rngShop.state();
+    assert.ok(p0.buy(0).ok);
+    assert.equal(h.m.rngShop.state(), before, 'the first buy draws nothing from the shop stream');
+    assert.ok(p0.buy(1).ok);
+    assert.deepEqual(lastOfferIds(p0), read.ids, 'the merge rolled the read offer');
+    assert.equal(h.m.rngShop.state(), read.rng.state(), 'the stream ends where the read ended');
+  } finally {
+    h.m.dispose();
+  }
+});
+
 // Kjerag fixtures (data/chess.json bonds include kjeragShip)
 const KJ_MATTERHORN = 'chess_char_1_02_a';
 const KJ_CLIFFHEART = 'chess_char_2_03_a';

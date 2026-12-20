@@ -11,7 +11,8 @@
 // that). Loading a record re-runs it from its seed and settings and compares every action; a record that cannot be
 // re-run, or diverges, can open in the classic theater (replay.html?handoff=1, the file by postMessage).
 // The theater's own chrome floats over the game screen and leaves it clear: a draggable control bar and draggable,
-// collapsible panels (steps, foresight with what PRTS aims at, her thoughts, notes), their places kept in localStorage
+// collapsible panels (steps, foresight with what PRTS aims at, her thoughts, her plan: needs, card values, funds held,
+// notes), their places kept in localStorage
 // (LAYOUT_KEY, one small versioned JSON). H hides all of it. A battle on screen plays at 1x-16x (the runner's setSpeed),
 // F held runs it at 16x, +5 s / +15 s and the time bar step the sim forward in bounded catch-up slices (stepPaused), and a
 // jump back restarts the battle with b.start `elapsed` (the runner's silent catch-up: a deterministic re-simulation).
@@ -66,8 +67,8 @@ const tape = createLiveTape();
 // ---- the floating layout (localStorage, one versioned JSON; positions in CSS px) -------------------------------------
 const LAYOUT_KEY = 'sp.theater.layout';
 const LAYOUT_VERSION = 1;
-const PANELS = ['steps', 'foresight', 'thoughts', 'notes'];
-const PANEL_TITLES = { steps: 'Steps', foresight: 'Foresight', thoughts: 'Thoughts', notes: 'Notes' };
+const PANELS = ['steps', 'foresight', 'thoughts', 'plan', 'notes'];
+const PANEL_TITLES = { steps: 'Steps', foresight: 'Foresight', thoughts: 'Thoughts', plan: 'Her plan', notes: 'Notes' };
 const PANEL_W = 300;
 const TOP = 46;
 
@@ -106,6 +107,8 @@ function defaultOf(id) {
     case 'steps': return { x: right, y: TOP, c: false, h: false, maxH: Math.round(H * 0.3) };
     case 'foresight': return { x: right, y: Math.round(TOP + H * 0.3 + 40), c: false, h: false, maxH: Math.round(H * 0.3) };
     case 'thoughts': return { x: Math.max(8, right - PANEL_W - 8), y: TOP, c: false, h: false, maxH: Math.round(H * 0.6) };
+    // the plan card: left of the thoughts, starting collapsed so the default layout keeps the screen as clear as before
+    case 'plan': return { x: Math.max(8, right - 2 * (PANEL_W + 8)), y: TOP, c: true, h: false, maxH: Math.round(H * 0.7) };
     default: return { x: Math.max(8, right - PANEL_W - 8), y: Math.round(H * 0.68), c: true, h: false, maxH: Math.round(H * 0.3) };
   }
 }
@@ -1200,6 +1203,103 @@ function ThoughtsPanel() {
   return html`<${Float} id="thoughts" title=${`Thoughts · seat ${th.seat + 1}`} head=${head}><div key=${`${th.at}:${th.seat}`}>${body}</div></${Float}>`;
 }
 
+// ---- the "her plan" card (server/match/replayMatchEnv.js planCardOf and aimOf `values` / `funds`) -----------------------
+const ORDER_LABELS = {
+  anchor: 'anchor (fewest leaks first)',
+  hyper: 'hyper (stacks first, her anchors clear)',
+  unite: 'unite (a teammate may leak: ready to help)',
+  boss: 'boss (leader damage first)',
+  losses: 'solo (fewest losses)',
+};
+const JOB_LABELS = { holds: 'Holding', deals: 'Damage', heals: 'Healing', reaches: 'Reach' };
+const num = (x) => (Number.isFinite(x) ? String(Math.round(x * 100) / 100) : '?');
+
+/** Her leak reading: her own forecast and what she takes each teammate to do (forecast or last battle). */
+function leakLine(leak) {
+  if (!leak) return NR();
+  const own = leak.own == null ? 'no forecast yet' : leak.own ? 'she expects to leak' : 'she expects no leak';
+  const mates = (leak.mates || []).map((x) => `seat ${x.seat + 1} ${x.leak ? 'may leak' : 'clean'} (${x.from})`).join(' · ');
+  return html`${own}${mates ? html` <span class="th-why">· ${mates}</span>` : null}`;
+}
+
+/** The board needs: per job need / supply / grade, the wave traits, and the healing need's bleed and its source. */
+function NeedsBlock({ needs }) {
+  if (!needs) return html`<div class="th-empty">No profile table loaded: needs not read.</div>`;
+  const bleed = needs.bleed;
+  return html`<div>
+    ${Object.entries(needs.jobs || {}).map(([k, j]) => html`<div class="th-row">
+      <b>${JOB_LABELS[k] || k}</b> ${num(j.supply)} of ${num(j.need)}
+      <em class=${cx('th-tag', j.grade === 'short' && 'is-buy')}>${j.grade || '?'}</em></div>`)}
+    ${needs.traits?.length ? html`<div class="th-why">Wave traits: ${needs.traits.map((x) => `${x.k} ×${x.enemies} (${x.grade})`).join(' · ')}</div>` : null}
+    <div class="th-why">${bleed
+      ? `Healing need +${num(bleed.extra)} from the round ${bleed.from} rehearsal${bleed.weight < 1 ? ` (counted at ${Math.round(bleed.weight * 100)} %: ${bleed.from > (needs.round ?? bleed.from) ? 'read ahead' : 'carried'})` : ''}`
+      : 'No extra healing need (no operator fell in her rehearsals).'} ${needs.lanes ? `· ${needs.lanes} ground lane${needs.lanes > 1 ? 's' : ''}` : ''}</div>
+  </div>`;
+}
+
+/** Each card of the shop now: her buy score, the plan's value when kept, the needs it fills and its reason. */
+function ValueRow({ value, slot }) {
+  const tags = [];
+  if (value.plan != null) tags.push(`plan ${value.plan}`);
+  if (value.merge) tags.push(`merge: ${value.merge}`);
+  if (value.protect) tags.push('needed member');
+  if (value.fills?.length) tags.push(`fills ${value.fills.map((f) => JOB_LABELS[f] || f).join(', ')}`);
+  return html`<div class="th-row"><span class=${cx('th-slot', slot?.kind === 'item' && 'is-item')}>${slot ? slotName(slot) : value.id}
+    <i>${slot?.price ?? ''}</i></span>
+    ${value.score != null ? html` <b>${value.score}</b>` : null}
+    ${tags.length ? html` <span class="th-why">${tags.join(' · ')}</span>` : null}
+    ${value.why ? html` <span class="th-why">(${value.why})</span>` : null}</div>`;
+}
+
+/** Funds now and why they are held: the plan's later buys, a level-up it kept, the band reserve, the leftover pass. */
+function FundsBlock({ aim, leftover }) {
+  const f = aim?.funds;
+  const later = f ? Math.max(0, f.planHeld - f.nowSpend) : 0;
+  return html`<div>
+    ${f ? html`<div class="th-row"><b>${f.now}</b> funds · plan spends ${f.nowSpend} now${later ? `, holds ${later} for ${aim.horizon ? `the cards ${aim.horizon} refresh${aim.horizon > 1 ? 'es' : ''} on` : 'later buys'}` : ''}</div>` : html`<div>Spending plan: ${NR()}</div>`}
+    ${f?.level ? html`<div class="th-why">Level-up ${f.level.price}: ${f.level.kept ? 'kept by the plan (its funds are held)' : 'weighed and passed for buys'}</div>` : null}
+    ${aim?.reserve ? html`<div class="th-why">Keeps ${aim.reserve} funds: her strategy carries funds to the next prep</div>` : null}
+    ${leftover ? html`<div class="th-why">${leftover.kept
+      ? `After placement: ${leftover.from} funds carried (her strategy keeps them), none spent`
+      : `After placement: ${leftover.from} funds would lapse${leftover.level ? `; level-up ${leftover.level}` : ''}${leftover.buys.length ? `; bought ${leftover.buys.map((b) => `${chessName(b.id)} (${b.score})`).join(', ')}` : ''}; ${leftover.left} left`}</div>` : null}
+  </div>`;
+}
+
+function PlanPanel() {
+  const th = useTheater();
+  const v = th.at >= 0 ? tape.view(th.at, th.seat) : null;
+  const t = v?.thoughts;
+  const p = t?.plan;
+  let body;
+  if (!v) body = html`<div class="th-empty">No step yet.</div>`;
+  else if (!t) body = html`<div>Plan: ${NR()}</div>`;
+  else if (!t.prts) body = html`<div class="th-empty">Seat ${v.seat + 1} plays ${t.bot || 'an unknown bot'}: the plan card is recorded for PRTS seats only.</div>`;
+  else {
+    const aim = v.aim;
+    const slots = v.priv?.shop?.slots || [];
+    const info = seatInfo(th.at, v.seat);
+    body = html`<dl class="th-kv">
+        <dt>Role</dt><dd>${t.role ? html`<b>${roleName(t.role)}</b>` : NR()}</dd>
+        <dt>Judged as</dt><dd>${p?.order ? ORDER_LABELS[p.order] || p.order : NR()}</dd>
+        <dt>Leaks</dt><dd>${leakLine(p?.leak)}</dd>
+        <dt>Core</dt><dd>${t.focus ? bondLine(t.focus) : html`<span class="th-empty">none yet</span>`}</dd>
+        <dt>Seconds</dt><dd>${p?.seconds?.length
+          ? p.seconds.map((r, i) => html`${i ? ' · ' : ''}${r.picked ? html`<b>${bondName(r.id)}</b>` : bondName(r.id)} <span class="th-why">${r.worth} (tier ${r.tier}, ${r.slots} slot${r.slots === 1 ? '' : 's'})</span>`)
+          : html`<span class="th-empty">not read this round</span>`}</dd>
+        <dt>Custom</dt><dd>${info.diy.length ? info.diy.map((d) => `${d.name} ${d.skill}`).join(', ') : html`<span class="th-empty">none</span>`}</dd>
+      </dl>
+      <h4>Board needs</h4>
+      <${NeedsBlock} needs=${p?.needs ? { ...p.needs, round: tape.at(th.at)?.round } : null} />
+      <h4>Shop cards (score, plan value)</h4>
+      ${aim?.values?.length
+        ? aim.values.map((x) => html`<${ValueRow} value=${x} slot=${slots[x.idx]} />`)
+        : html`<div class="th-empty">Shown during the preparation phase.</div>`}
+      <h4>Funds</h4>
+      <${FundsBlock} aim=${aim} leftover=${p?.leftover} />`;
+  }
+  return html`<${Float} id="plan" title=${`Her plan · seat ${th.seat + 1}`}><div key=${`${th.at}:${th.seat}`}>${body}</div></${Float}>`;
+}
+
 function NotesPanel() {
   const th = useTheater();
   const [text, setText] = useState('');
@@ -1281,6 +1381,7 @@ function TheaterChrome() {
     <${Guard} name="steps panel"><${StepsPanel} /></${Guard}>
     <${Guard} name="foresight panel"><${ForesightPanel} /></${Guard}>
     <${Guard} name="thoughts panel"><${ThoughtsPanel} /></${Guard}>
+    <${Guard} name="plan panel"><${PlanPanel} /></${Guard}>
     <${Guard} name="notes panel"><${NotesPanel} /></${Guard}>
     <${Launcher} />`;
 }

@@ -173,13 +173,20 @@ function eliteRunsModuleCode(gd, goldenId) {
  * and her 自选 stock (diyStockEntries) in the draw. Clones only: no stream, pool, stock or seat is written.
  * `rng` reads it from that stream instead of the shop stream as it stands (an offer after earlier merges or
  * refreshes); `taken` (base id -> copies) lowers the shared pool first (copies bought or picked before this one).
+ * `ahead` (n > 0): the read for a further copy a plan buys in the same shop after n copies of the same operator, which
+ * are counted as owned (bought from the shop now, each taking one copy from that pool, into the hand). Buying draws
+ * nothing from the shop stream (player/economy.js buy), so the stream between those buys does not move; the copy
+ * completes the merge only when the copies owned plus the n before it are exactly one short (an earlier copy would
+ * have merged otherwise).
  * Returns { id, base, tier, ids, rng, taken } (`rng`: the stream after the offer's draws, `taken`: `taken` plus this
- * merge's takes from the shared pool) or null when no prediction is possible: the copy completes no merge, the match has
- * no clonable shop stream or pool, or the elite runs module code first (eliteRunsModuleCode).
+ * merge's takes from the shared pool, the n copies' included) or null when no prediction is possible: the copy completes
+ * no merge, the match has no clonable shop stream or pool, or the elite runs module code first (eliteRunsModuleCode).
  * The read is exact at the moment it is made; mergeReadHolds says how long it stays exact.
  */
-export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null } = {}) {
-  if (!ps || typeof ps.completesChessMerge !== 'function' || !ps.completesChessMerge(chessId)) return null;
+export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null, ahead = 0 } = {}) {
+  const before = Math.max(0, Math.trunc(Number(ahead) || 0));
+  if (!ps || typeof ps.completesChessMerge !== 'function') return null;
+  if (!before && !ps.completesChessMerge(chessId)) return null;
   const stream = rng ?? m?.rngShop;
   if (!stream || typeof stream.clone !== 'function' || !m?.pool) return null;
   const gd = gdOf(m, ps);
@@ -188,14 +195,20 @@ export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null } =
   const goldenId = gd.goldenIdOf(base);
   const need = gd.mergeCount(base);
   if (!goldenId || !(need > 1) || eliteRunsModuleCode(gd, goldenId)) return null;
+  if (before) {
+    const rec = gd.chess(chessId);
+    const owned = typeof ps.countCopies === 'function' ? ps.countCopies(base) : NaN;
+    if (!rec || rec.isGolden || owned + before + 1 !== need) return null;
+  }
 
-  // the takes of acquireChess (1, the incoming copy) and _mergeChess (the top-up to goldenCopies)
+  // the takes of acquireChess (1, the incoming copy; 1 each for the copies bought before it) and _mergeChess (the
+  // top-up to goldenCopies)
   const own = typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool;
   const shared = own === m.pool;
   let lowered = 0;
   if (own?.entries?.get?.(base)) {
-    let copies = 1;
-    let consumed = 1;
+    let copies = 1 + before;
+    let consumed = 1 + before;
     const locs = typeof ps._chessLocations === 'function' ? ps._chessLocations() : [];
     for (const l of locs) {
       if (consumed >= need) break;
@@ -203,7 +216,7 @@ export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null } =
       copies += l.piece.poolCopies || 0;
       consumed++;
     }
-    lowered = 1 + Math.max(0, (gd.goldenCopies || 0) - copies);
+    lowered = 1 + before + Math.max(0, (gd.goldenCopies || 0) - copies);
   }
   const after = new Map(taken || []);
   if (shared && lowered > 0) after.set(base, (after.get(base) || 0) + lowered);

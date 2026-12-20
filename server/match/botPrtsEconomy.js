@@ -34,6 +34,7 @@ import {
   ownedBandSummary,
   prtsCurveLevelPrice,
   prtsHoldMerge,
+  prtsLeftoverLevelPrice,
   prtsLevelUp,
   prtsMergesNow,
   prtsSecondList,
@@ -598,10 +599,11 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
 //
 // The planner's first rehearsal of a round (botPrtsPlanner.js planPrtsPrep: the base branch's board, simulated once on
 // this round's wave, rounds 6 to the boss round) leaves its healing facts here (prtsNoteBleed): her operators knocked
-// out, the damage they took, the healing her units did, the battle's length. When operators fell, the damage the healing
-// did not return is the board's bleeding: per second, over the table's reference healing demand (one heals job unit),
-// it is the extra healing need of this round. The reading is of the next wave only, from one battle, totals over the
-// board (not per lane).
+// out, the damage they took, the healing her units did, the battle's length, the HP of the operators that fell. When
+// operators fell, the HP the healing did not return on them is the board's bleeding: per second, over the table's
+// reference healing demand (one heals job unit), it is the extra healing need. A reading carries into the next rounds
+// at BLEED_DECAY per round, and the lookahead's battle one round on (no extra battle) adds a decayed reading of the next
+// round. Each reading is from one battle, totals over the board (not per lane).
 
 /**
  * Per profile table and band: the reference healing demand in HP per second, the median over the band's healer rows of
@@ -633,43 +635,102 @@ function referenceHealDemand(gd, band) {
   return d;
 }
 
-/**
- * Row UV4: keep the healing facts of the planner's first rehearsal of this round (`sim`: botPrtsPlanner.js
- * simulateBranchCombat's result, its `pp` the BattleResult perPlayer entry) on the seat's PRTS state: operators knocked
- * out (`deaths`), the damage her operators took (unitStats `taken`, operators only), the healing her units did
- * (`healingDone`), and the battle's game seconds. Cleared when the battle gave no result.
- * @param {any} m @param {any} ps @param {null | { pp?: any, time?: number }} sim
- */
-export function prtsNoteBleed(m, ps, sim) {
-  const st = prtsState(ps);
+// Bot tuning (UV4, the carried need; lead's brief 2026-12-20): a healing need read in an earlier round counts at this
+// share per round since it was read, so one clean rehearsal does not drop a healer bought for it at once; a reading of
+// the next round (the planner's lookahead battle) counts at the same share, one round away.
+export const BLEED_DECAY = 0.5;
+// Bot tuning: how many rounds back a reading still counts (each one at BLEED_DECAY per round); the readings kept are
+// at most this many, so the seat state stays bounded.
+export const BLEED_CARRY_ROUNDS = 2;
+
+/** One rehearsal's healing facts (prtsNoteBleed), or null without a battle result. */
+function bleedReading(round, sim) {
   const pp = sim?.pp;
-  if (!pp || !Number.isInteger(m?.round)) {
-    st.bleed = null;
-    return;
-  }
+  if (!pp || !Number.isInteger(round)) return null;
   const ops = (pp.unitStats || []).filter((u) => u && u.kind === 'op');
-  st.bleed = {
-    round: m.round,
+  return {
+    round,
     deaths: Math.max(0, Number(pp.deaths) || 0),
     taken: ops.reduce((s, u) => s + (Number(u.taken) || 0), 0),
     healed: Math.max(0, Number(pp.healingDone) || 0),
     time: Math.max(0, Number(sim.time) || 0),
+    // botPrtsPlanner.js fallenOperatorHp: the HP of the operators that ended knocked out (absent: not measured)
+    fallen: Number.isFinite(sim.fallenHp) ? Math.max(0, sim.fallenHp) : null,
   };
 }
 
 /**
- * The extra healing need of this round in heals job units, or null when there is none: no reading of this round, no
- * operator knocked out (a board whose operators all stood was covered for this wave), no damage left unhealed, no
- * reference demand. extra = (damage taken − healing done) / battle seconds / referenceHealDemand(band).
- * @returns {null | { extra: number, deaths: number, uncovered: number, demand: number }}
+ * Row UV4: keep the healing facts of the planner's first rehearsal of this round (`sim`: botPrtsPlanner.js
+ * simulateBranchCombat's result, its `pp` the BattleResult perPlayer entry) on the seat's PRTS state: operators knocked
+ * out (`deaths`), the damage her operators took (unitStats `taken`, operators only), the healing her units did
+ * (`healingDone`), the battle's game seconds and the HP of the operators that fell (`fallen`, sim.fallenHp). Cleared
+ * when the battle gave no result. The reading it replaces, if of an earlier round and with operators knocked out, is
+ * kept in `bleedPast` (at most BLEED_CARRY_ROUNDS, none older than that), which prtsBleedNeed carries forward.
+ * `ahead`: `sim` is the lookahead's battle one round on (botPrtsPlanner.js advanceOneRoundAndEvaluate, the base
+ * branch), kept as `bleedAhead` of round + 1 (null clears it).
+ * @param {any} m @param {any} ps @param {null | { pp?: any, time?: number, fallenHp?: number }} sim
+ */
+export function prtsNoteBleed(m, ps, sim, { ahead = false } = {}) {
+  const st = prtsState(ps);
+  const round = Number.isInteger(m?.round) ? m.round : null;
+  if (ahead) {
+    st.bleedAhead = round == null ? null : bleedReading(round + 1, sim);
+    return;
+  }
+  const prev = st.bleed;
+  if (round != null && prev && prev.round < round && prev.deaths > 0) {
+    const past = (Array.isArray(st.bleedPast) ? st.bleedPast : []).filter((b) => b && b.round !== prev.round);
+    st.bleedPast = [prev, ...past]
+      .filter((b) => round - b.round <= BLEED_CARRY_ROUNDS)
+      .slice(0, BLEED_CARRY_ROUNDS);
+  }
+  st.bleed = bleedReading(round, sim);
+}
+
+/**
+ * The HP per second one reading says her healing did not return: only on the operators that fell (`fallen`, their HP:
+ * see botPrtsPlanner.js fallenOperatorHp), never more than the board's damage taken less its healing done. The board
+ * total alone (the first version) also counted the HP survivors lost and kept, which overstated the need of a board
+ * whose operators mostly stood. A reading without `fallen` (from before it was measured) keeps the board total. 0 when
+ * no operator fell.
+ */
+function bleedRate(b) {
+  if (!b || !(b.deaths > 0) || !(b.time > 0)) return 0;
+  const board = Math.max(0, b.taken - b.healed);
+  const lost = Number.isFinite(b.fallen) ? Math.min(b.fallen, board) : board;
+  return lost / b.time;
+}
+
+/**
+ * The extra healing need of this round in heals job units, or null when there is none: the largest of this round's
+ * reading, an earlier reading carried at BLEED_DECAY per round (at most BLEED_CARRY_ROUNDS back) and the lookahead's
+ * reading of the next round at BLEED_DECAY. A reading counts only when operators fell (a board whose operators all
+ * stood was covered for that wave) and bled (bleedRate). extra = rate / referenceHealDemand(band) × weight.
+ * `from`: the round of the reading that set it; `weight`: its share (1 for this round's).
+ * @returns {null | { extra: number, deaths: number, uncovered: number, demand: number, from: number, weight: number }}
  */
 function prtsBleedNeed(gd, ps, round) {
-  const b = ps?.botStrategyState?.prts?.bleed;
-  if (!b || b.round !== round || !(b.deaths > 0) || !(b.time > 0)) return null;
-  const uncovered = Math.max(0, b.taken - b.healed) / b.time;
+  const st = ps?.botStrategyState?.prts;
+  if (!st) return null;
   const demand = referenceHealDemand(gd, prtsProfileBand(round));
-  if (!(uncovered > 0) || !(demand > 0)) return null;
-  return { extra: uncovered / demand, deaths: b.deaths, uncovered, demand };
+  if (!(demand > 0)) return null;
+  const readings = [st.bleed, ...(Array.isArray(st.bleedPast) ? st.bleedPast : [])].map((b) => [b, false]);
+  readings.push([st.bleedAhead, true]);
+  let best = null;
+  for (const [b, ahead] of readings) {
+    if (!b || !Number.isInteger(b.round)) continue;
+    const gap = round - b.round;
+    // the lookahead's reading is of a wave the planner built itself (its own seed): an estimate, never full weight,
+    // and of no use once its round has come and gone
+    if (ahead ? gap > 0 || gap < -1 : gap < 0 || gap > BLEED_CARRY_ROUNDS) continue;
+    const weight = ahead ? BLEED_DECAY : BLEED_DECAY ** gap;
+    const uncovered = bleedRate(b);
+    const extra = uncovered / demand * weight;
+    if (extra > 0 && (!best || extra > best.extra)) {
+      best = { extra, deaths: b.deaths, uncovered, demand, from: b.round, weight };
+    }
+  }
+  return best;
 }
 
 /**
@@ -1551,11 +1612,16 @@ export function prtsMergeOfferRead(m, ps, id, ctx, offerAt = MERGE_OFFER_NOW) {
   const stream = offerAt.rng ?? m?.rngShop;
   const state = typeof stream?.state === 'function' ? String(stream.state()) : null;
   const takenKey = offerAt.taken ? [...offerAt.taken].map(([b, n]) => `${b}:${n}`).join() : '';
-  const cache = ctx._mergeOffers || (ctx._mergeOffers = new Map());
-  const key = state == null ? null : `${id}|${state}|${takenKey}|${ps.shop?.level}`;
+  // `offerAt.ahead`: a further copy bought after that many copies in the same shop (predictMergeOffer `ahead`)
+  const ahead = Math.max(0, Math.trunc(Number(offerAt.ahead) || 0));
+  // the cache and the read budget belong to the buy context a further copy's context was made from (planCopyContext
+  // `_budgetCtx`), so the reads of further copies count against the same MERGE_READS_PER_CTX
+  const owner = ctx._budgetCtx || ctx;
+  const cache = owner._mergeOffers || (owner._mergeOffers = new Map());
+  const key = state == null ? null : `${id}|${state}|${takenKey}|${ps.shop?.level}|a${ahead}`;
   if (key && cache.has(key)) return cache.get(key);
-  if ((ctx._mergeReads || 0) >= MERGE_READS_PER_CTX) return null;
-  ctx._mergeReads = (ctx._mergeReads || 0) + 1;
+  if ((owner._mergeReads || 0) >= MERGE_READS_PER_CTX) return null;
+  owner._mergeReads = (owner._mergeReads || 0) + 1;
   const offer = predictMergeOffer(m, ps, id, offerAt);
   let out = null;
   if (offer && offer.ids.length) {
@@ -1600,8 +1666,9 @@ export function mergeRewardNet(m, ps, id, ctx, { offerAt = null } = {}) {
  * shown in the same shop: those copies count as owned (ctx.copies, ctx.owned.bases / counts, ctx.pairs), so the copy
  * is valued as the next copy really is (a pair ticket, or the merge), and the new-operator terms (alliance counts,
  * focus member, board needs) are not counted twice. `freeHand`: her free hand slots once those copies are in hand
- * (prtsHoldMerge's rule). Shares the context's caches; the plan asks it for no merge offer read (the copies before it
- * are not owned yet, so predictMergeOffer cannot follow the real path: the merge keeps the tier value).
+ * (prtsHoldMerge's rule). Shares the context's caches and its merge read budget (`_budgetCtx`). A further copy that
+ * completes the merge reads its offer with the copies before it counted as owned (predictMergeOffer `ahead`: the
+ * stream does not move between buys in one shop), at the position of the shop it is bought in.
  */
 function planCopyContext(ctx, id, n, freeHand) {
   if (!(n > 0)) return ctx;
@@ -1620,7 +1687,18 @@ function planCopyContext(ctx, id, n, freeHand) {
   }
   const need = gd.mergeCount(base) || 3;
   const pairs = ctx.pairs + (had + 1 < need && had + n + 1 >= need ? 1 : 0);
-  return { ...ctx, copies, owned, pairs, ahead: { base, n, freeHand } };
+  return { ...ctx, copies, owned, pairs, ahead: { base, n, freeHand }, _budgetCtx: ctx._budgetCtx || ctx };
+}
+
+/**
+ * Where a copy of `id` is bought for its merge offer read (row SP16): `shopAt` (the shop's stream position, or null),
+ * and in a further copy's context (planCopyContext) the copies before it in the same shop (`ahead`); null when no read
+ * applies (another operator's further copy, or no shop position).
+ */
+function copyOfferAt(ctx, id, shopAt) {
+  if (!ctx.ahead) return shopAt;
+  if (!shopAt || ctx.ahead.base !== ctx.gd.baseIdOf(id)) return null;
+  return { ...shopAt, ahead: ctx.ahead.n };
 }
 
 /** True when acquiring `id` completes a merge, counting the copies a plan context holds ahead (planCopyContext). */
@@ -2753,9 +2831,10 @@ function evalShopChess(m, ps, slot, ctx, {
   if (boardFull && !merges && funds - price < reserve) return null;
 
   const netPrice = price <= Number(rec.sellPrice ?? 1) ? 0 : price;
-  // a further copy of a plan (ctx.ahead) reads no offer: its earlier copies are not owned yet (planCopyContext)
-  const at = ctx.ahead ? null
-    : offerAt !== undefined ? offerAt : ((ps.shop?.slots || []).includes(slot) ? MERGE_OFFER_NOW : null);
+  // a further copy of a plan (ctx.ahead) reads its offer with the copies before it in the same shop counted as owned
+  // (copyOfferAt; the stream does not move between buys in one shop)
+  const shopAt = offerAt !== undefined ? offerAt : ((ps.shop?.slots || []).includes(slot) ? MERGE_OFFER_NOW : null);
+  const at = copyOfferAt(ctx, slot.id, shopAt);
   const parts = {};
   let sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt: at, parts }) - netPrice;
   const forceBuy = merges
@@ -3162,7 +3241,9 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     if (!slot || slot.sold || !slot.id) return null;
     const readable = live && slot.kind === 'item' && !ahead;
     const vctx = slot.kind === 'chess' ? planCopyContext(ctx, slot.id, ahead, handFree - ahead) : ctx;
-    const mergeCard = slot.kind === 'chess' && !ahead && !!ps.completesChessMerge(slot.id);
+    // a further copy that completes the merge (completesIn: the copies before it counted) is a merge card too: its
+    // offer is read at this shop with those copies owned (copyOfferAt)
+    const mergeCard = slot.kind === 'chess' && (ahead ? completesIn(ps, vctx, slot.id) : !!ps.completesChessMerge(slot.id));
     const offerAt = live ? MERGE_OFFER_NOW : at;
     const key = `${readable ? 'line' : slot.kind}:${slot.id}${ahead ? `+${ahead}` : ''}`
       + `${mergeCard ? `@${live ? 'now' : atKey(offerAt)}` : ''}`;
@@ -3315,16 +3396,22 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       ...picked.filter((c) => c.mergeId && c.kind !== 'chess'),
     ];
     let chain = null;
+    // a further copy's merge (c.copy) reads with the copies before it in this shop counted as owned (copyOfferAt)
+    const withCopies = (at, c) => (c.copy ? { ...at, ahead: c.copy } : at);
+    // the slots of the copies a chained further-copy merge consumed: its offer's `taken` already holds their takes
+    const chainedDeps = new Set();
     for (const c of merging) {
-      const read = prtsMergeOfferRead(m, ps, c.mergeId, ctx, chain ?? MERGE_OFFER_NOW);
+      const read = prtsMergeOfferRead(m, ps, c.mergeId, ctx, withCopies(chain ?? MERGE_OFFER_NOW, c));
       if (!read) {
         chain = null;
+        chainedDeps.clear();
         break;
       }
       if (chain) {
-        const atNow = prtsMergeOfferRead(m, ps, c.mergeId, ctx, MERGE_OFFER_NOW);
+        const atNow = prtsMergeOfferRead(m, ps, c.mergeId, ctx, withCopies(MERGE_OFFER_NOW, c));
         if (atNow) val0 += read.score - atNow.score;
       }
+      for (let d = c; d?.dep != null; d = picked.find((p) => p.idx === d.dep)) chainedDeps.add(d.dep);
       const after = new Map(read.offer.taken);
       const pickBase = gd.baseIdOf(read.pickId);
       after.set(pickBase, (after.get(pickBase) || 0) + 1);
@@ -3336,7 +3423,7 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
 
     const taken = new Map(chain?.taken || []);
     for (const c of picked) {
-      if (c.mergeId && chain) continue;
+      if (chain && (c.mergeId || chainedDeps.has(c.idx))) continue;
       // an item line takes the copy it gives from the pool, as a card does
       const b = c.kind === 'chess' ? c.base : c.readBase;
       if (b) taken.set(b, (taken.get(b) || 0) + 1);
@@ -3934,6 +4021,80 @@ function bankLeftoverWithCoin(m, ps) {
     if (!tryAction(() => ps.buy(idx))) return;
     prtsState(ps).bankedCoinRound = m.round;
   }
+}
+
+// Bot tuning (playbook SP15): the hand slots the leftover pass leaves free, for the next prep's first buy (a full hand
+// refuses every purchase, player/economy.js buy) and a merge reward's pick.
+const LEFTOVER_FREE_HAND = 1;
+// Bot tuning: purchases per leftover pass at most (each is a shop card, so the shop's slots bound it anyway); it also
+// bounds the pass's note on the seat state (`leftover.buys`), which travels in replay files.
+export const LEFTOVER_MAX_BUYS = 4;
+
+/**
+ * The leftover pass's best card of the live shop, or null: an operator card she can pay with a hand slot left
+ * (LEFTOVER_FREE_HAND; a copy that completes a merge needs only one free slot, the merge frees the others), not a merge
+ * she holds for a higher shop level (prtsHoldMerge), and worth more than 0 by her buy score (prtsBuyScore, a merge's
+ * reward read at the shop as it stands). The price is not taken off: the funds lapse otherwise. Ties: the lower slot.
+ */
+function bestLeftoverCard(m, ps, ctx) {
+  const gd = ctx.gd;
+  const free = countFree(ps.hand);
+  let best = null;
+  (ps.shop?.slots || []).forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'chess') return;
+    const rec = gd.chess(slot.id);
+    if (!rec || (rec.isDiy && !rec.diyFor)) return;
+    const price = ps.priceOf(slot);
+    if (price > ps.funds) return;
+    const merges = !!ps.completesChessMerge(slot.id);
+    if (merges ? free < 1 : free <= LEFTOVER_FREE_HAND) return;
+    if (merges && prtsHoldMerge(m, ps, slot.id)) return;
+    const score = prtsBuyScore(m, ps, slot.id, ctx, { offerAt: MERGE_OFFER_NOW });
+    if (!(score > 0)) return;
+    if (!best || score > best.score) best = { idx, id: slot.id, price, score };
+  });
+  return best;
+}
+
+/**
+ * Playbook SP15, the leftover pass: after her layout is committed and before Ready (botPrts.js PRTS_PLACEMENT
+ * finishLayout), the funds the prep end would lose are spent on what she can still use. Which funds are leftovers,
+ * from the code: the prep end zeroes the funds unless the seat's strategy keeps them (player/round.js:97,
+ * gamedata.js leftoverKeptBands, the default list `band_cannot`). On a strategy that keeps them nothing is a leftover:
+ * every fund she holds carries to the next prep, the band's reserve (botPrtsMacro.js fundsReserveOf) and what she
+ * holds for a foreseen shop included, so the pass does nothing. On any other strategy every fund still in hand lapses:
+ * a hold for a foreseen shop ends with this prep (no shop is left in it), so all of it is a leftover.
+ * In order: one level-up her curve takes by the next round (botPrtsMacro.js prtsLeftoverLevelPrice: next round she
+ * would pay this price less 1); then the live shop's operator cards her buy score values above 0, best first
+ * (bestLeftoverCard: a card bought now is hers next prep, and one she does not want sells for its sale price then); then
+ * alliance coins to keep (bankLeftoverWithCoin). Never a purchase of no value; no refresh (the spend-down's refresh
+ * rules already ran) and no item for a carrier (equipping would change the rehearsed board). Nothing in the last round.
+ * Deterministic: no random draw, ties by slot. Notes `prtsState(ps).leftover` = { round, kept, from, level, buys, left }
+ * (`buys`: at most LEFTOVER_MAX_BUYS { id, price, score }).
+ */
+export function prtsLeftoverSpend(m, ps) {
+  if (!ps?.shop) return null;
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const note = { round: m.round, kept: false, from: ps.funds, level: 0, buys: [], left: ps.funds };
+  st.leftover = note;
+  if (gd.leftoverKeptBands?.includes(ps.bandId)) {
+    note.kept = true;
+    return note;
+  }
+  if (m.round >= gd.lastRound || !(ps.funds > 0)) return note;
+  const level = prtsLeftoverLevelPrice(m, ps);
+  if (level > 0 && tryAction(() => ps.levelUp())) note.level = level;
+  for (let guard = 0; guard < LEFTOVER_MAX_BUYS && ps.funds > 0; guard++) {
+    const best = bestLeftoverCard(m, ps, buildContext(m, ps));
+    if (!best || !tryAction(() => ps.buy(best.idx))) break;
+    note.buys.push({ id: best.id, price: best.price, score: Math.round(best.score * 10) / 10 });
+    // a copy that completed a merge opens its reward offer: taken now, as every buy path does
+    prtsTakeOffers(m, ps);
+  }
+  bankLeftoverWithCoin(m, ps);
+  note.left = ps.funds;
+  return note;
 }
 
 // Bot tuning (the lead's freeze rule, 2026-12-19): one card justifies a freeze in at most this many preps in a row. A

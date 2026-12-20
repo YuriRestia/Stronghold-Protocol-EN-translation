@@ -137,7 +137,13 @@ owner, and no PRTS tactic hands a point on to legacy. The profile sets no legacy
 cap of 24 paid refreshes. With foresight on (the default) she plans each buy over the current shop and the next shops
 (`botPrtsEconomy.js` `prtsSpendPlan`: at most 4 shops ahead, 3 cards a shop, 8 peeks a plan, no simulation) and takes
 a refresh, free or paid, only when it leads to a card worth its cost; a free refresh she cannot use is kept for the
-next prep, and funds left at the end buy the alliance coin, kept for the next prep. The plan comes first (row 6o: "what
+next prep, and funds left at the end buy the alliance coin, kept for the next prep. Once her layout stands
+(`botPrts.js` `finishLayout`), a leftover pass spends what the prep end would lose (row SP15, `prtsLeftoverSpend`): the
+prep end zeroes the funds unless the strategy keeps them (`player/round.js` endPrep, `gamedata.js` `leftoverKeptBands`),
+so on such a strategy nothing is a leftover and the pass does nothing; on any other every fund still held lapses (a hold
+for a foreseen shop ends with the prep). In order: one level-up her curve takes by the next round
+(`prtsLeftoverLevelPrice`), then the live shop's cards her buy score values above 0, best first, one hand slot left free,
+at most 4, then alliance coins; never a refresh, an item for a carrier or anything in the last round. The plan comes first (row 6o: "what
 use is a shop foresight when she already spent all her money"): her needs are value terms of the cards that fill them
 (`prtsNeedTerms`: the co-op sustain need of a team without Touch, counted once with the buy score's own first-healer,
 blocker and anti-air terms). With the shipped operator profile table (`data/prts-unit-profiles.json`, read through
@@ -227,9 +233,11 @@ result (shop items and the items she holds). The spending plan values every card
 will have when she buys it (row SP17): the pair ticket's chance of the third copy counts only the refreshes those funds
 still pay, so a card she walks to is worth on arrival what the plan valued it at (seed 42 round 2: a Matterhorn pair
 read at 71.2 three refreshes out was 40 on arrival). Two or more copies of one operator in a shop are separate cards:
-each further copy is valued as the next copy (owned copies plus the ones before it: a pair ticket, or the merge at the
-tier value, held below shop level 3 as above), counts toward the 3 kept cards and the 32 evaluations, and is bought
-only with the copies before it.
+each further copy is valued as the next copy (owned copies plus the ones before it: a pair ticket, or the merge, held
+below shop level 3 as above), counts toward the 3 kept cards and the 32 evaluations, and is bought only with the copies
+before it. A further copy that completes the merge reads its offer with the copies before it counted as owned
+(`predictMergeOffer` `ahead`: a buy draws nothing from the shop stream, so the stream does not move between buys in one
+shop), at that shop's stream position, on the buy context's read budget (`MERGE_READS_PER_CTX`).
 What a trait pays comes from a reader of the tables the game executes (`botPrtsTraits.js`, rows 6h2, 6h3, 6j, 6j2):
 every operator's garrisons (`data/garrisons.json` eventType / effectKey / bb / bbStr, run by
 `server/sim/content/garrisons/meta.js`) are read as rewards per event (obtain, sale, prep start, prep end, refresh,
@@ -281,7 +289,12 @@ nothing. The stacks its members make for the core and the funds an economy allia
 buy-score points; each off-core member costs what its own worth falls short of the weakest carrier. Every alliance worth
 more than 0 whose off-core members fit the board slots the core leaves is played, best first (`seconds` in her state,
 `second` the first); the assembling Investor seat still plays Investor first. A `SECOND` trace line states the
-centerpiece and each alliance's worth, and the theater lists every second alliance. Not valued by this reading:
+centerpiece and each alliance's worth, and the theater lists every second alliance; the best 4 with their worth are
+kept for the theater's "her plan" card (`secondWorth`). That card (`public/js/replay/theaterApp.js` `PlanPanel`, data
+from `server/match/replayMatchEnv.js` `planCardOf` and the aim's `values` / `funds`, theater only) shows per step her
+role and judge order with the leak reading it follows, her core and second alliances, her board needs and the healing
+need's source, each card of the shop now with her buy score, the plan's value, the needs it fills and its reason, the
+funds her plan holds and for what, the leftover pass and her custom picks. Not valued by this reading:
 `valued: false` effects, timed effects other than SP on skill end, DEF / RES ignore, HP and DEF, redeploys and revives,
 price and refresh economy, Investor's obtain repeat, and alliances counted on elites or on exactly one member. A spending plan that
 passes a needed new main-alliance member (one she would field, so it raises her count toward the next threshold, or one
@@ -368,8 +381,15 @@ candidates the prep's count simulates (`keepCandidate`): no extra battle. When t
 (rounds 6 to the boss round) shows her operators knocked out, the damage they took less the healing her units did, per
 second, over the profile table's reference healing demand (the band's median of `hps / jobs.heals`) is added to that
 round's healing need (`prtsNoteBleed`, `prtsBoardNeedGrades` `bleed`); the part of the heals deficit above the base need
-is a buy value (`prtsNeedGain`) and a lineup value (`needLineupPoints`), the base need staying with the healer terms. It
-reads the next wave only, from one battle, totals over the board, not per lane; a calm board changes nothing.
+is a buy value (`prtsNeedGain`) and a lineup value (`needLineupPoints`), the base need staying with the healer terms.
+Only the HP of the operators that fell counts (`botPrtsPlanner.js` `fallenOperatorHp`: a fallen operator took its HP plus
+every heal it received, `sim/attack/health.js` clamps `taken` at the HP left), at most the board's damage taken less its
+healing done; the board total alone also counted what the survivors lost and kept standing. A reading carries into the
+next rounds at half its weight per round (`BLEED_DECAY`, at most `BLEED_CARRY_ROUNDS` 2 back, bot tuning), so one clean
+rehearsal does not bench or sell a healer bought for it; the planner's lookahead battle of the base branch one round on
+(no extra battle; a wave the planner builds itself from the next round's composition, so an estimate) adds a reading of
+the next round, also at half weight. The need is the largest of those readings. Each reading is one battle, totals over
+the board, not per lane; a calm board changes nothing.
 
 PRTS seats tell each other before the battle whether they expect to leak (row RH5, `botPrtsLeakSignal.js`). The
 planner's first rehearsal of her board (rounds 6 to the boss round) is her forecast, `ps._botLeakSignal = { round,

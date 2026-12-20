@@ -1081,6 +1081,9 @@ export function syncPrtsState(m, ps, { stance = 'auto', foresight = true } = {})
   return st;
 }
 
+// The rows of `prtsState(ps).secondWorth` kept for the theater's plan card (the seat state travels in replay files).
+const SECOND_WORTH_ROWS = 4;
+
 /**
  * The seat's own round plan: its focus bond and second alliances (ps.botStrategyState.prts `focus`, `seconds` best
  * first and `second` the first of them, which every PRTS decision reads through prtsSecondList / isPrtsSecond) and the
@@ -1142,6 +1145,18 @@ export function buildPrtsRoundPlan(m, ps) {
   st.focus = focus;
   st.seconds = seconds;
   st.second = seconds[0] ?? null;
+  // the theater's plan card (server/match/replayMatchEnv.js thoughtsOf): the best second alliances' worth this round,
+  // SECOND_WORTH_ROWS at most (the reading's own ranking, botPrtsSecondAlliance.js prtsSecondAlliances)
+  st.secondWorth = {
+    round: m.round,
+    rows: read.ranked.slice(0, SECOND_WORTH_ROWS).map((o) => ({
+      id: o.id,
+      worth: Math.round(o.worth * 10) / 10,
+      tier: o.tier,
+      slots: o.slots,
+      picked: read.picked.includes(o.id),
+    })),
+  };
   st.engineMode = engineOpportunity(m, ps).mode;
   st.round = m.round;
   emitPrtsTrace(m, ps, {
@@ -1235,6 +1250,29 @@ export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
   const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
   const bleedingWeak = curLv + 1 >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
   return !bleedingWeak && curLv < target ? price : 0;
+}
+
+/**
+ * Playbook SP15, the leftover pass (botPrtsEconomy.js prtsLeftoverSpend): the price of a level-up her curve takes by
+ * the next round, or 0. Taken with funds the prep end would lose, it costs nothing real and saves next round's price
+ * (the upgrade price drops by 1 a round, player/round.js:33, so next round's would be this price less 1). Wanted when
+ * the shop level is below the next round's curve target or her re-trigger engine's level (engineLevelTarget), within
+ * her role's level rules (prtsLevelUpAllowed), not to level 6 (its own rules in prtsLevelWant), with no offer open and
+ * no plan holding the level.
+ */
+export function prtsLeftoverLevelPrice(m, ps, { role = null } = {}) {
+  const gd = gdOf(m, ps);
+  if (!ps?.shop || ps.shop.level >= gd.maxShopLevel || ps.offers?.length) return 0;
+  const ext = planOf(m, ps).economy;
+  if (ext?.holdLevel && ps.shop.level >= ext.level) return 0;
+  const price = Math.max(0, ps.shop.upgradePrice);
+  const curLv = ps.shop.level;
+  if (price === 0 || ps.funds < price || curLv + 1 >= 6) return 0;
+  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
+  if (!prtsLevelUpAllowed(m, ps, effRole)) return 0;
+  const targets = levelTargetsOf(m, ps, effRole) || PRTS_LEVEL_TARGET;
+  const next = targets[Math.min(targets.length - 1, m.round + 1)];
+  return curLv < Math.max(next, engineLevelTarget(m, ps)) ? price : 0;
 }
 
 /**
