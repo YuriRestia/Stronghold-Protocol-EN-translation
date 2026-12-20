@@ -16,8 +16,15 @@ import {
 } from '../../server/match/botPrtsEconomy.js';
 import { fieldModel, LayoutPlan } from '../../server/match/bot.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
-import { peekSameBondResult } from '../../server/match/botPrtsItems.js';
-import { prtsRedeployerPlan, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
+import { findBestPrtsShopItem, peekSameBondResult } from '../../server/match/botPrtsItems.js';
+import {
+  drainKnockouts,
+  drainPerSecond,
+  drainStackGain,
+  expectedKnockouts,
+  respawnSeconds,
+} from '../../server/match/botPrtsKnockouts.js';
+import { prtsDefeatStackerPlan, prtsRedeployerPlan, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
 import { projectionReach, prtsStackProjection } from '../../server/match/botPrtsStackProjection.js';
 import { buildNormalWave } from '../../server/match/waves.js';
 import { frontOf } from '../../server/sim/dir.js';
@@ -29,6 +36,7 @@ import {
   allianceGainFor,
   classifyTraitTable,
   compareSupplyLines,
+  defeatStackTraits,
   enablerDeals,
   neighbourStackTraits,
   obtainRepeat,
@@ -288,6 +296,144 @@ test('PRTS layout: the jumpers-off-the-lanes copy exists exactly with an allianc
     assert.equal(exits.length, 2);
     const ko = build(exits, stayers);
     assert.equal(prtsRedeployerPlan(h.m, p0, ko.pieces, ko.plan), null, 'a knock-out redeployer is left where it stands');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+// UV31: the operators whose own knock-out gives stacks, the alliance that redeploys a knocked-out ground operator and
+// the item that drains its carrier, all found from the records (nothing named)
+const SELF_DEAD = 'act1autochess_gar_event_selfdead';
+const exitBondOf = () => Object.keys(DATA.bonds).find((b) => allianceRow(b)?.redeploys?.cause === 'exit');
+const drainItemOf = () => Object.keys(DATA.items).filter((id) => drainPerSecond(DATA.items[id]) > 0 && !DATA.items[id].isGolden)
+  .sort()[0];
+
+test('PRTS traits: a knock-out stack trait is read from the records, per knock-out, uncapped (UV31 step 1)', () => {
+  const { h, gd } = seat(40001, { round: 10, level: 5, funds: 0 });
+  try {
+    let holders = 0;
+    for (const id of Object.keys(DATA.chess)) {
+      const rec = gd.chess(id);
+      const recs = (rec?.garrisonIds || []).map((g) => gd.garrison(g))
+        .filter((g) => g?.eventType === 'IN_BATTLE' && g.bbStr?.key === SELF_DEAD);
+      const read = defeatStackTraits(gd, rec);
+      assert.deepEqual(read.map((t) => [t.bonds, t.perKo]),
+        recs.map((g) => [String(g.bbStr.bond_id).split(','), Number(g.bb.bond_add_count)]), id);
+      for (const t of read) assert.equal(t.cap, null, `${id}: no cap per battle in the data`);
+      if (read.length) holders++;
+    }
+    assert.ok(holders > 0, 'some operator gains stacks when knocked out');
+    // the drain item: periodic_damage bb.damage a second (server/sim/content/items/battle.js:420-424)
+    const drain = drainItemOf();
+    assert.ok(drain, 'an item drains its carrier');
+    const buff = DATA.items[drain].buffs.find((b) => b.bbStr?.key === 'periodic_damage');
+    assert.equal(drainPerSecond(DATA.items[drain]), buff.bb.damage);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS knock-outs: lives in a battle with the immediate redeploy and the game\'s own (UV31 step 2)', () => {
+  // a life longer than the battle: none; no life known: none
+  assert.equal(expectedKnockouts(100, 90, 0.5, 16), 0);
+  assert.equal(expectedKnockouts(null, 90, 0.5, 16), 0);
+  // certain redeploy: every life that fits
+  assert.equal(expectedKnockouts(20, 90, 1, 16), 4);
+  // the game's own redeploy after 16 s: knock-outs at 20, 56 (and 92 > 90): two
+  assert.equal(expectedKnockouts(20, 90, 0, 16), 2);
+  // more chance, more knock-outs, never more than certain
+  const a = expectedKnockouts(20, 90, 0.5, 16);
+  assert.ok(a >= 2 && a <= 4, `${a}`);
+  // no game redeploy: a miss ends the battle (1 + p + p² + p³)
+  assert.ok(Math.abs(expectedKnockouts(20, 90, 0.5) - 1.875) < 1e-9);
+  // a drain of 60 a second on 1200 HP: a life of 20 s at most; with no measured life the knock-outs it adds are all
+  const d = drainKnockouts({ hp: 1200, drain: 60, seconds: 90, p: 1, respawn: 16 });
+  assert.deepEqual([d.with, d.without, d.added], [4, 0, 4]);
+  // a measured life shorter than the drain's adds nothing
+  assert.equal(drainKnockouts({ hp: 1200, drain: 60, seconds: 90, p: 1, life: 10, respawn: 16 }).added, 0);
+});
+
+/** An exit alliance's knock-out stacker (a ground member whose knock-out feeds it) and another ground member. */
+function exitPair(gd, p0) {
+  const exitBond = exitBondOf();
+  const normal = (id) => gd.chess(id) && !gd.isGolden(id) && !gd.chess(id).diyFor && !gd.chess(id).isHidden;
+  const melee = (id) => gd.chess(id).position === 'MELEE' && placeClass(p0, gd.chess(id)) === 'melee';
+  const members = gd.bond(exitBond).members.filter((id) => normal(id) && melee(id)).sort();
+  const feeds = (id) => defeatStackTraits(gd, gd.chess(id)).some((t) => t.bonds.includes(exitBond));
+  return { exitBond, stacker: members.find(feeds), other: members.find((id) => !feeds(id)) };
+}
+
+test('PRTS layout: a knock-out stacker stands where the wave reaches it first while the exit alliance is active (UV31 step 3)', () => {
+  const { h, gd, p0 } = seat(40001, { round: 10, level: 5, funds: 0 });
+  try {
+    h.m.wave = buildNormalWave(gd, h.m.rngWaves, h.m.factions, 10);
+    const { stacker, other } = exitPair(gd, p0);
+    assert.ok(stacker && other, 'a stacker and another ground member of the exit alliance');
+    const map = p0.deployMap();
+    const tilesOf = (id) => new Set(legalTiles(map, placeClass(p0, gd.chess(id))).map(([r, c]) => tileKey(r, c)));
+    const lanes = fieldModel(h.m, p0, false).routes.filter((rt) => !rt.fly && rt.tiles.length)
+      .sort((a, b) => (b.n - a.n) || (a.tiles.join(' ') < b.tiles.join(' ') ? -1 : 1));
+    const st = tilesOf(stacker);
+    const lane = lanes.find((l) => l.tiles.filter((k) => st.has(k)).length >= 2);
+    assert.ok(lane, 'a ground lane with two legal tiles for the stacker');
+    const laneTiles = lane.tiles.filter((k) => st.has(k));
+    const back = laneTiles[laneTiles.length - 1];
+    const allLane = new Set(lanes.flatMap((l) => l.tiles));
+    const off = [...tilesOf(other)].filter((k) => !allLane.has(k)).sort()[0];
+    assert.ok(off, 'an off-lane tile for the other member');
+    const pieces = [{ uid: 9100, kind: 'chess', id: stacker, items: [] }, { uid: 9101, kind: 'chess', id: other, items: [] }];
+    const build = (withOther) => {
+      const plan = new LayoutPlan([[9100, back], ...(withOther ? [[9101, off]] : [])]);
+      plan.dirs.set(9100, 'LEFT');
+      if (withOther) plan.dirs.set(9101, 'LEFT');
+      return plan;
+    };
+    const copy = prtsDefeatStackerPlan(h.m, p0, pieces, build(true));
+    assert.ok(copy, 'a copy with the exit alliance active');
+    const at = copy.get(9100);
+    assert.ok(lane.tiles.indexOf(at) < lane.tiles.indexOf(back), `forward on its lane: ${back} -> ${at}`);
+    assert.ok(st.has(at), 'a legal tile');
+    assert.equal(copy.get(9101), off, 'the other member stays');
+    // alone, the exit alliance is not active (and not in her plan): no copy
+    assert.equal(prtsDefeatStackerPlan(h.m, p0, pieces.slice(0, 1), build(false)), null, 'no exit alliance, no copy');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS items: a drain item is valued on a knock-out stacker by the knock-outs it adds, and bought for it (UV31 step 5)', () => {
+  const { h, gd, p0, setShop } = seat(40001, { round: 10, level: 5, funds: 30 });
+  try {
+    h.m.wave = buildNormalWave(gd, h.m.rngWaves, h.m.factions, 10);
+    const { exitBond, stacker, other } = exitPair(gd, p0);
+    const drain = drainItemOf();
+    give(h.m, p0, stacker, 'board', legalTileFor(h.m, p0, stacker));
+    give(h.m, p0, other, 'board', legalTileFor(h.m, p0, other));
+    p0.recompute();
+    assert.ok(p0.bonds[exitBond]?.active, 'the exit alliance is active');
+    const pieceOf = (id) => [...p0.board.values()].find((p) => p.id === id);
+    const rec = gd.chess(stacker);
+    const g = drainStackGain(h.m, p0, gd, pieceOf(stacker), gd.item(drain));
+    // the knock-outs it adds (no measured life yet: all of them) × the stacks a knock-out gives the active alliances
+    const per = defeatStackTraits(gd, rec).reduce((s, t) => s + t.bonds.filter((b) => p0.bonds[b]?.active).length * t.perKo, 0);
+    const k = drainKnockouts({
+      hp: rec.stats.maxHp, drain: drainPerSecond(gd.item(drain)), seconds: h.m.wave.timeLimit,
+      p: Math.min(1, gd.bond(exitBond).bb.base_prob + gd.bond(exitBond).bb.prob_per_stack * (p0.layers[exitBond] || 0)),
+      respawn: respawnSeconds(rec),
+    });
+    assert.ok(g.stacks > 0, `stacks a battle (${g.stacks})`);
+    assert.ok(Math.abs(g.stacks - k.added * per) < 1e-9, `${g.stacks} = ${k.added} knock-outs × ${per}`);
+    assert.equal(drainStackGain(h.m, p0, gd, pieceOf(other), gd.item(drain)).stacks, 0, 'no knock-out trait, no gain');
+    // the shop: bought for the stacker in the combat-gear band (60 + tier)
+    setShop([], drain);
+    const best = findBestPrtsShopItem(h.m, p0);
+    assert.ok(best, 'the drain item is wanted');
+    assert.equal(p0.shop.slots[best.slotIdx].id, drain);
+    assert.equal(best.priority, 60 + (gd.item(drain).tier || 1));
+    // without the exit alliance the drain is the cost it was: no gain
+    p0.sell(pieceOf(other).uid);
+    p0.recompute();
+    assert.equal(drainStackGain(h.m, p0, gd, pieceOf(stacker), gd.item(drain)).stacks, 0, 'no exit alliance, no gain');
   } finally {
     h.m.dispose();
   }

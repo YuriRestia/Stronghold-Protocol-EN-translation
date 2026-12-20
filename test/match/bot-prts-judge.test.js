@@ -13,6 +13,7 @@ import {
   prtsJudgeOrder,
   prtsRehearsalLimits,
 } from '../../server/match/botPrtsJudge.js';
+import { prtsLossCounter } from '../../server/match/botPrtsKnockouts.js';
 import { cloneShadowForPlan } from '../../server/match/botPrtsPlanner.js';
 import { prtsProbeCompare } from '../../server/match/botPrtsProbe.js';
 import { designatedPrtsRole } from '../../server/match/botPrtsRoles.js';
@@ -265,4 +266,33 @@ test('PRTS judge: the planner weights keep each criterion under one step of the 
   assert.ok(below(an) < an.layer, 'anchor: every loss, the clear and the kills under one layer');
   assert.ok(bounds.enemies * an.kill < an.quick, 'kills under the quicker clear');
   assert.deepEqual(prtsCombatWeights('losses', bounds), { layer: 1.4, leak: 25, death: 0, quick: 0, kill: 0.5 }, 'solo: today\'s weights');
+});
+
+// UV31 step 4: the planner's own losses (botPrtsPlanner.js simulateBranchCombat) come from the battle's events; the
+// layout rehearsal's ranking (server/sim/rehearsal.js ORDER_KEYS 'deaths' = BattleResult perPlayer.deaths) is the sim's
+// and unchanged
+test('PRTS judge: an operator that came back is no loss, nor a wanted knock-out (UV31)', () => {
+  const hooks = { death: [], deploy: [] };
+  const battle = { on: (ev, fn) => hooks[ev].push(fn) };
+  const emit = (ev, c) => hooks[ev].forEach((fn) => fn(c));
+  const op = (uid) => ({ uid, kind: 'op', ownerId: 'p1' });
+  const c = prtsLossCounter(battle, 'p1', new Set([3]));
+  // uid 1 knocked out and redeployed (a revive, an immediate or a timed redeploy): no loss
+  emit('death', { unit: op(1), reason: 'killed' });
+  emit('deploy', { unit: op(1), initial: false });
+  assert.equal(c.lost(), 0);
+  // uid 2 knocked out and not back: one loss; a retreat is no loss
+  emit('death', { unit: op(2), reason: 'killed' });
+  emit('death', { unit: { ...op(4) }, reason: 'retreat' });
+  assert.equal(c.lost(), 1);
+  // uid 3 is a wanted knock-out (a stacker under an exit alliance): never a loss; another player's never counts
+  emit('death', { unit: op(3), reason: 'killed' });
+  emit('death', { unit: { uid: 5, kind: 'op', ownerId: 'p2' }, reason: 'killed' });
+  assert.equal(c.lost(), 1);
+  // a move is no return; a battle without hooks has no counter
+  emit('deploy', { unit: op(2), initial: false, move: true });
+  assert.equal(c.lost(), 1);
+  assert.equal(prtsLossCounter({}, 'p1'), null);
+  // the legacy and PRTS rehearsal orders are as they were: 'deaths' is still a key of the sim's orders
+  assert.deepEqual([...REHEARSAL_ORDERS], [null, 'losses', 'anchor', 'hyper', 'boss', 'unite']);
 });

@@ -39,6 +39,7 @@ import {
 } from './botPrtsMacro.js';
 import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
+import { drainPerSecond, drainStackGain } from './botPrtsKnockouts.js';
 import { compareSupplyLines, stackSupplyPoints, SUPPLY_POINTS_CAP } from './botPrtsTraits.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 import {
@@ -50,6 +51,12 @@ import {
   isHyperFarmItemId,
   isHyperFarmingActive,
 } from './botPrtsRoles.js';
+
+/**
+ * Bot tuning (UV31): the shop priority base of a drain item with a knock-out stacker to carry it, + its tier: the band of
+ * combat gear that completes a merge (findBestPrtsShopItem 60 + tier), below the economy and bond items above it.
+ */
+const DRAIN_STACK_PRIORITY = 60;
 
 const COIN_CONSUMABLE_KEYS = new Set([
   'gain_coin_when_round_start',
@@ -696,7 +703,11 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
     const effKey = itemEffectKey(rec);
     let priority = 0;
 
-    if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
+    if (m.round < gd.bossRound && ps.funds - price >= bankReserve && drainStackCarrier(m, ps, rec)) {
+      // UV31: a drain item with a knock-out stacker to carry it (drainStackCarrier), in the band of the combat gear that
+      // completes a merge (60 + tier below)
+      priority = DRAIN_STACK_PRIORITY + (rec.tier || 1);
+    } else if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       if (ps.funds - price >= bankReserve || !bankReserve) priority = 100;
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       const matchesFocus = rec.giveBondId === focus || (seconds.includes(rec.giveBondId) && hasMorph);
@@ -1323,6 +1334,31 @@ function sellOffYanMorphBringers(m, ps) {
 }
 
 /**
+ * UV31, step 5 (the owner's rule: on an operator that gains stacks when knocked out, an item that drains its wearer is a
+ * benefit, not a cost): the deployed carrier a drain item (botPrtsKnockouts.js drainPerSecond) adds the most alliance
+ * stacks a battle to (drainStackGain: the knock-outs the drain adds × the stacks each gives, no HP cost counted), among
+ * those with a free slot it may take; ties by uid. { piece, stacks } or null when none gains (not a drain item, no exit
+ * alliance active or planned, no knock-out stacker on the board).
+ */
+function drainStackCarrier(m, ps, itemRec) {
+  if (!(drainPerSecond(itemRec) > 0)) return null;
+  const gd = gdOf(m, ps);
+  let best = null;
+  for (const p of ps.board.values()) {
+    if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, itemRec)) continue;
+    const c = gd.chess(p.id);
+    if (!c || (itemForbidsDiy(itemRec) && chessIsDiy(c))) continue;
+    if ((p.items || []).some((it) => gd.item(it.id)?.baseId === itemRec.baseId)) continue;
+    const g = drainStackGain(m, ps, gd, p, itemRec);
+    if (!(g.stacks > 0)) continue;
+    if (!best || g.stacks > best.stacks + 1e-9 || (Math.abs(g.stacks - best.stacks) <= 1e-9 && p.uid < best.piece.uid)) {
+      best = { piece: p, stacks: g.stacks };
+    }
+  }
+  return best;
+}
+
+/**
  * The items left in the hand and temp row after the priority passes go on their carriers (PRTS's own carrier scores:
  * scoreBossItemOnCarrier for damage items, scoreSupportCarrier for the rest, bond emblems by pickBondEmblemCarrier,
  * the mutation cell by prtsCellTarget). An item no deployed carrier takes stays in the hand. At the Final Assault the
@@ -1397,6 +1433,11 @@ function equipRemainingPrtsItems(m, ps) {
       const bondCarrier = pickBondEmblemCarrier(m, ps, rec, focus, seconds);
       if (bondCarrier && prtsEquip(m, ps, item, bondCarrier)) continue;
     }
+
+    // UV31: a drain item goes on the knock-out stacker it adds the most stacks a battle to (drainStackCarrier); with
+    // none, the carrier scores below as before
+    const stacker = drainStackCarrier(m, ps, rec);
+    if (stacker && prtsEquip(m, ps, item, stacker.piece)) continue;
 
     let best = null;
     let bestScore = -Infinity;

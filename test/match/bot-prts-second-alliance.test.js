@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 import { FIELD, canPlace, placeClass, tileKey } from '../../server/match/board.js';
+import { allianceRow } from '../../server/match/botPrtsAllianceTable.js';
 import { buildPrtsRoundPlan, prtsState } from '../../server/match/botPrtsMacro.js';
 import {
   PROBE_BATTLES_PER_PREP,
@@ -70,12 +71,9 @@ const NOT_REACHED = Object.freeze({
   // the opening deploys fill the ATK cap (0.5 + 0.01 · L, under 8 × 0.2 below 110) and a jump adds no ATK; at the stacks
   // a Kazimierz board holds by then it does (the UV23 test below)
   'kazimierzShip+raidShip': 'from 0 stacks at round 10 the projection stays under 110, where the opening deploys fill the cap',
-  // its free revive and Resilient's redeploys feed nothing on deploy on an Ægir board; what they save in leaks and
-  // losses is not read since UV30 (the with/without pair is gone)
-  'egirShip+indomShip': 'an Ægir board has no effect on deploy, and what Resilient saves is not read (UV30: no pair)',
-  // UV30: the redeploy count is her real battle's: on her own layout of the round-10 wave its members are knocked out
-  // 0.06 times (seed 777) and about once (42, 1234), and Resilient redeploys only on a knock-out (addon/battle.js:594)
-  'kazimierzShip+indomShip': 'on her real layout of this wave its members are barely knocked out on seed 777, so it redeploys little',
+  // UV31 (2026-12-20) took Ægir and Kazimierz with Resilient out of this list: Resilient's redeploy is read for every
+  // ground operator from the knock-outs of her real battle with the game's own redeploy time, its SP on a knock-out as
+  // skill uptime, and the knock-out stack traits' stacks enter the projection
   'siracusaShip+miraShip': "Foresight's funds per slot displace it on two seeds; its refresh chance is not valued",
 });
 
@@ -702,9 +700,36 @@ test('PRTS second alliance: no with/without pair counts; the probe battles stay 
   assert.equal(old.memo?.d, undefined, 'and are dropped from the memo');
 });
 
+test('PRTS skill uptime: SP a second while charging shortens the charge only (UV31)', () => {
+  // the constructed 30 SP, 10 s skill on 1 SP a second: a cycle of 40 s (uptime 0.25); 1 SP a second more halves the
+  // charge (10 + 30 / 2 = 25 s, uptime 0.4); none changes nothing
+  const f = { ...CYCLE, dps: 1, dpsIn: 2.5, dpsOut: 0.5, perCast: 0, hps: 0, hpsIn: 0, hpsOut: 0 };
+  assert.equal(skillCycle(f, []).cycle, 40);
+  assert.equal(skillCycle(f, [], { rate: 1 }).cycle, 25);
+  const g = skillUptimeGain(f, [], { rate: 1 });
+  assert.ok(Math.abs(g.damage - (0.4 - 0.25) * 2) < 1e-9, `extra uptime × the gap: ${g.damage}`);
+  assert.equal(skillUptimeGain(f, [], { rate: 0 }).damage, 0);
+});
+
+test('PRTS second alliance: an exit redeploy is read from her real battle\'s knock-outs (UV31)', () => {
+  const exitBond = Object.keys(DATA.bonds).find((b) => allianceRow(b)?.redeploys?.cause === 'exit');
+  for (const seed of SEEDS) {
+    const r = readingsFor(seed).kazimierzShip;
+    const o = r.ranked.find((x) => x.id === exitBond);
+    assert.ok(o, `seed ${seed}: the exit alliance is read`);
+    // the probe's knock-outs of her ground operators, and the redeploys they give at the projected chance
+    assert.ok(o.parts.knockouts > 0, `seed ${seed}: knock-outs measured (${o.parts.knockouts})`);
+    assert.ok(o.parts.redeploys > 0, `seed ${seed}: redeploys read (${o.parts.redeploys})`);
+    // knock-out stacks to the alliance itself enter its projection: the boss round's stacks are above none
+    if (o.parts.koStacks > 0) assert.ok(o.boss > 0, `seed ${seed}: ${o.parts.koStacks} stacks a battle reach the boss round (${o.boss})`);
+    // the SP on a knock-out is read only from the tier that has it
+    if (o.tier < 2) assert.equal(o.parts.koSp || 0, 0, `seed ${seed}: no knock-out SP below its tier`);
+  }
+});
+
 test('PRTS second alliance: no alliance id in the decision modules, and the fixed order is gone', () => {
   for (const file of ['server/match/botPrtsSecondAlliance.js', 'server/match/botPrtsRedeploy.js', 'server/match/botPrtsSkillUptime.js',
-    'server/match/botPrtsStackProjection.js']) {
+    'server/match/botPrtsStackProjection.js', 'server/match/botPrtsKnockouts.js']) {
     const src = readFileSync(path.join(ROOT, file), 'utf8');
     const code = src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.equal(/['"`][A-Za-z]+Ship['"`]/.test(code), false, `${file}: no alliance id literal`);

@@ -87,6 +87,7 @@ import {
   traceEngine,
 } from './botPrtsRetrigger.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
+import { activeExitAlliance, defeatGains } from './botPrtsKnockouts.js';
 import { neighbourStackTraits } from './botPrtsTraits.js';
 import { prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js';
 
@@ -1589,6 +1590,79 @@ function refineRedeployers(ctx, plan) {
 }
 
 /**
+ * UV31: the operators of `plan` whose knock-out gives stacks (botPrtsKnockouts.js defeatGains: a knock-out stack trait
+ * feeding an alliance active on the plan's board) and that an exit alliance brings back (a ground operator, support
+ * isGroundOp: MELEE position), when such an alliance (a table row with `redeploys.cause` 'exit') is active on the plan's
+ * board or is in her round plan (the focus or a second). Empty otherwise.
+ */
+function planDefeatStackers(ctx, plan) {
+  const bonds = planBonds(ctx, plan);
+  const st = prtsState(ctx.ps);
+  const planned = [st.focus, ...(Array.isArray(st.seconds) ? st.seconds : [])]
+    .some((id) => id && allianceRow(id)?.redeploys?.cause === 'exit');
+  if (!activeExitAlliance(bonds) && !planned) return [];
+  const out = [];
+  for (const [uid] of plan) {
+    const p = ctx.byUid.get(uid);
+    if (!p || p.kind !== 'chess') continue;
+    const rec = ctx.gd.chess(p.id);
+    if (rec?.position !== 'MELEE') continue;
+    if (defeatGains(ctx.gd, rec, (b) => !!bonds[b]?.active).size > 0) out.push(uid);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * UV31 (the owner's rule, 2026-12-20: an operator that gains stacks when knocked out wants to be knocked out as often as
+ * possible, and the exit alliance brings it back to be knocked out again): each such operator (planDefeatStackers)
+ * stands where the wave reaches it first, the operators who stay holding the lanes behind it. Per holder, by uid: the
+ * ground lane it stands on (it keeps that lane held, from further forward), else the busiest ground lane no holder took
+ * yet (groundLanes: the wave's enemies on it); on it, the legal tile nearest the spawn ahead of where it stands, free or
+ * taken by an operator that is not a holder and may stand on the holder's tile (the two trade places: that one stays
+ * behind it). Moved dealers face their best lane. True when the plan changed; the rehearsal judges it.
+ */
+function refineDefeatStackers(ctx, plan) {
+  const holders = planDefeatStackers(ctx, plan);
+  if (!holders.length) return false;
+  const lanes = groundLanes(ctx);
+  if (!lanes.length) return false;
+  const locked = new Set(holders);
+  const taken = new Set();
+  let moved = false;
+  for (const uid of holders) {
+    const from = plan.get(uid);
+    const own = lanes.find((l) => l.set.has(from));
+    const lane = own || lanes.find((l) => !taken.has(l)) || lanes[0];
+    taken.add(lane);
+    const at = own ? lane.tiles.indexOf(from) : lane.tiles.length;
+    const occupant = new Map([...plan].map(([u, key]) => [key, u]));
+    for (let i = 0; i < Math.min(at, lane.tiles.length); i++) {
+      const key = lane.tiles[i];
+      if (!ctx.canSit(uid, key, plan)) continue;
+      const occ = occupant.get(key) ?? null;
+      if (occ != null && (locked.has(occ) || ctx.isToken(occ) || !ctx.canSit(occ, from, plan))) continue;
+      plan.set(uid, key);
+      if (occ != null) plan.set(occ, from);
+      const front = contactOf(ctx, plan);
+      for (const u of [uid, occ]) {
+        if (u == null || ctx.isHeal(u) || !(ctx.dps(u) > 0)) continue;
+        plan.dirs.set(u, bestLaneDir(ctx, u, plan.get(u), front).dir);
+      }
+      moved = true;
+      break;
+    }
+  }
+  return moved;
+}
+
+/** UV31: the knock-out stackers copy of `plan` (refineDefeatStackers) on its own, or null when it changes nothing. */
+export function prtsDefeatStackerPlan(m, ps, chosen, plan) {
+  if (!plan || !plan.size || !m.wave) return null;
+  const next = copyPlan(plan);
+  return refineDefeatStackers(refineContext(m, ps, chosen), next) ? next : null;
+}
+
+/**
  * UV30: the jumpers-off-the-lanes copy of `plan` (refineRedeployers) on its own, or null when it changes nothing (no
  * operator an active alliance relocates by a jump stands on a lane, or no legal arrangement holds the lanes with
  * operators who stay). For tests and measurements; prtsRefinedPlans makes the same copy.
@@ -1601,6 +1675,7 @@ export function prtsRedeployerPlan(m, ps, chosen, plan) {
 
 const REFINE_STEPS = Object.freeze({
   redeployers: refineRedeployers,
+  defeat: refineDefeatStackers,
   neighbour: refineNeighbour,
   front: refineFrontRow,
   facing: refineFacings,
@@ -1629,6 +1704,11 @@ const NEIGHBOUR_ORDER = Object.freeze(['neighbour']);
  * (refineRedeployers), ahead of the neighbour copy: it changes the plan only on a board with such an operator on a lane.
  */
 const REDEPLOY_ORDER = Object.freeze(['redeployers']);
+/**
+ * UV31: the knock-out stackers forward on the lanes (refineDefeatStackers), right after the jumpers' copy: it changes the
+ * plan only on a board with such an operator while an exit alliance is active or planned, so elsewhere it takes no slot.
+ */
+const DEFEAT_ORDER = Object.freeze(['defeat']);
 
 /**
  * Rows 6l / 6l2: the wave steps the coming wave calls for, most important first (a tuning choice of this bot): the frail
@@ -1668,9 +1748,9 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
   // best, out of a count of 6)
   const steps = waveSteps(w);
   const orders = steps.length
-    ? [REFINE_ORDERS[0], steps, REDEPLOY_ORDER, NEIGHBOUR_ORDER, REFINE_ORDERS[1], REFINE_ORDERS[2],
+    ? [REFINE_ORDERS[0], steps, REDEPLOY_ORDER, DEFEAT_ORDER, NEIGHBOUR_ORDER, REFINE_ORDERS[1], REFINE_ORDERS[2],
       ...(steps.length > 1 ? steps.map((s) => [s]) : []), [...steps, ...THREAT_TAIL], ...REFINE_ORDERS.slice(3)]
-    : [REFINE_ORDERS[0], REDEPLOY_ORDER, NEIGHBOUR_ORDER, ...REFINE_ORDERS.slice(1)];
+    : [REFINE_ORDERS[0], REDEPLOY_ORDER, DEFEAT_ORDER, NEIGHBOUR_ORDER, ...REFINE_ORDERS.slice(1)];
   for (const names of orders) {
     const next = copyPlan(plan);
     let any = false;

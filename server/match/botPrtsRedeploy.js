@@ -118,11 +118,13 @@ function probeKey(m, built) {
 /**
  * Redeploys per battle of each operator of `ids` (chess ids she would field) in this round's real battle (header) with
  * that lineup on her board. Returns { units:
- * Map<chess id, { redeploys, firstAt, exits, caught }>, seconds (the battle's length), leaks (counted), lost (own
- * operators knocked out), measured: true }; null when no probe can run (no wave, no sim battle, nothing placed);
+ * Map<chess id, { redeploys, firstAt, exits, caught, kos, koAt, life }>, seconds (the battle's length), leaks (counted), lost
+ * (own operators knocked out), measured: true }; null when no probe can run (no wave, no sim battle, nothing placed);
  * PROBE_SKIPPED when the seat's budget for this prep is spent. `firstAt`: the game second of its first redeploy, null
  * without one; `exits`: its knock-outs, retreats and withdrawals; `caught`: enemies it knocked out after its first
- * redeploy.
+ * redeploy; `kos`: its knock-outs alone (UV31), `koAt`: the game second of its first knock-out, null without one,
+ * `life`: the mean seconds on the field of a life that ended in a knock-out (from its deploy to that knock-out), null
+ * without one.
  */
 export function prtsRedeployProbe(m, ps, { ids }) {
   const gd = m?.gd;
@@ -160,14 +162,19 @@ function runProbe(m, built, wave) {
   // only the sim's battle can be measured (a test's stand-in has no redeploy)
   if (!b || typeof b.on !== 'function' || typeof b.step !== 'function' || typeof b.redeploy !== 'function') return null;
   const units = input.units.filter((u) => u.kind === 'chess');
-  const byUid = new Map(units.map((u) => [u.uid, { id: u.chessId, redeploys: 0, firstAt: null, exits: 0, caught: 0 }]));
+  const byUid = new Map(units.map((u) => [u.uid, {
+    id: u.chessId, redeploys: 0, firstAt: null, exits: 0, caught: 0, kos: 0, koAt: null, koLife: 0, since: 0,
+  }]));
   let res;
   try {
     b.on('deploy', (c) => {
       const u = c?.unit;
-      if (!u || c.initial || c.move || u.kind !== 'op') return;
+      if (!u || c.move || u.kind !== 'op') return;
       const row = byUid.get(u.uid);
       if (!row) return;
+      // UV31: a life starts at each deploy (the opening one included)
+      row.since = num(b.time);
+      if (c.initial) return;
       row.redeploys++;
       if (row.firstAt == null) row.firstAt = num(b.time);
     }, { priority: -9000, owner: 'prts-redeploy-probe' });
@@ -177,6 +184,13 @@ function runProbe(m, built, wave) {
       if (u.kind === 'op') {
         const row = EXIT_REASONS.has(c.reason) ? byUid.get(u.uid) : null;
         if (row) row.exits++;
+        // UV31: a knock-out ('killed', the event a knock-out stack trait fires on, garrisons/battle.js:308) and the
+        // game second of the first one (botPrtsKnockouts.js reads a life from it)
+        if (row && c.reason === 'killed') {
+          row.kos++;
+          if (row.koAt == null) row.koAt = num(b.time);
+          row.koLife += Math.max(0, num(b.time) - row.since);
+        }
         return;
       }
       // an enemy knocked out by an operator after its first redeploy: one it reached only because it moved
@@ -198,9 +212,17 @@ function runProbe(m, built, wave) {
       prev.redeploys = (prev.redeploys + r.redeploys) / 2;
       prev.exits = (prev.exits + r.exits) / 2;
       prev.caught = (prev.caught + r.caught) / 2;
+      const lives = prev.life != null && r.kos > 0 ? [prev.life, r.koLife / r.kos] : null;
+      prev.kos = (prev.kos + r.kos) / 2;
       if (prev.firstAt == null) prev.firstAt = r.firstAt;
+      if (prev.koAt == null || (r.koAt != null && r.koAt < prev.koAt)) prev.koAt = r.koAt;
+      if (lives) prev.life = (lives[0] + lives[1]) / 2;
+      else if (prev.life == null && r.kos > 0) prev.life = r.koLife / r.kos;
     } else {
-      out.set(r.id, { redeploys: r.redeploys, firstAt: r.firstAt, exits: r.exits, caught: r.caught });
+      out.set(r.id, {
+        redeploys: r.redeploys, firstAt: r.firstAt, exits: r.exits, caught: r.caught, kos: r.kos, koAt: r.koAt,
+        life: r.kos > 0 ? r.koLife / r.kos : null,
+      });
     }
   }
   // the battle's counted leaks (as the planner reads a rehearsal: botPrtsPlanner.js simulate) and her operators off the

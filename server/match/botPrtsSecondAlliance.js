@@ -43,6 +43,10 @@
 //                                               of the core for the part of the battle it would not cover, operator
 //                                               traits that gain stacks a deploy up to their cap, the alliance's own
 //                                               buff from a jump's landing;
+//        knockout (UV31)                        an exit redeploy read from the probe's knock-outs (botPrtsKnockouts.js):
+//                                               its redeploys at each battle's projected chance, its SP on a knock-out as
+//                                               skill uptime (kind 'sp', knockoutSpGain), the knock-out traits' stacks to
+//                                               the candidate (into its projection) and to the core (exitKnockouts);
 //        stacks                                 stacks it makes for the core (members' traits, an effect that adds stacks
 //                                               to active alliances, an obtain-trait repeat on the core's obtain traits);
 //        funds                                  economy payouts, a price discount at a stack milestone (a step gated by
@@ -66,6 +70,13 @@
 
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
+import {
+  defeatGains,
+  exitChance,
+  expectedKnockouts,
+  noteKnockoutLives,
+  respawnSeconds,
+} from './botPrtsKnockouts.js';
 import { gdOf, isBondBlocked, ownedBandSummary, prtsState } from './botPrtsMacro.js';
 import { prtsRedeployProbe } from './botPrtsRedeploy.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
@@ -639,7 +650,6 @@ function measureRedeploys(m, ps, env, cp, bondId, row, tier, units) {
   const rd = row.redeploys;
   if (!rd || tier < rd.tier) return null;
   if (env.redeploys.has(bondId)) return env.redeploys.get(bondId);
-  const bb = env.gd.bond(bondId)?.bb || {};
   // the lineup secondAllianceWorth chose for the probe (the carriers and the stack sources first), else this reading's
   const lineup = env.redeployLineups.get(bondId) || units;
   const args = { bondId, ids: lineup.map((u) => u.id) };
@@ -647,42 +657,136 @@ function measureRedeploys(m, ps, env, cp, bondId, row, tier, units) {
   // the count is measured only when something on the board fires on deploy (the core's ATK per deploy, a deploy stack
   // trait, a landing buff of the candidate); otherwise only the comparison reads the battle
   const gd = env.gd;
+  const exit = rd.cause === 'exit';
+  // UV31: an exit redeploy is also read for what knock-outs give: its own SP on a knock-out (from the tier it needs) and
+  // the knock-out stack traits of the lineup that feed the candidate or the core
+  const koSp = exit && row.effects.some((e) => e.valued && e.tier <= tier && isKnockoutSp(e));
+  const koFeeds = exit && [...cp.fieldable, ...lineup].some((u) => {
+    const g = defeatGains(gd, u.rec, (b) => b === bondId || b === cp.focus);
+    return g.size > 0;
+  });
   const usesDeploy = !!corePerDeploy(gd, cp.focus, cp.tier, cp.layers)
     || cp.fieldable.some((u) => deployStackTraits(gd, u.rec).length > 0)
     || lineup.some((u) => deployStackTraits(gd, u.rec).length > 0)
-    || row.effects.some((e) => e.valued && e.tier <= tier && e.condition?.type === 'relocated');
+    || row.effects.some((e) => e.valued && e.tier <= tier && e.condition?.type === 'relocated')
+    || koSp || koFeeds;
   if (!usesDeploy) {
-    env.redeploys.set(bondId, null);
+    // a knock-out effect of a higher tier may still use the battle: a later tier reads again
+    if (!(exit && row.effects.some((e) => e.valued && e.tier > tier && isKnockoutSp(e)))) env.redeploys.set(bondId, null);
     return null;
   }
-  // the candidate's projected stacks (the exit roll's perStack), as secondAllianceWorth reads them
-  const layers = projectedStacks(m, ps, env, bondId, lineup).layers;
   const probe = prtsRedeployProbe(m, ps, args);
-  const chance = rd.cause === 'exit' && rd.base
-    ? Math.min(1, num(bb[rd.base]) + (rd.perStack ? num(bb[rd.perStack]) * Math.max(0, layers) : 0))
-    : null;
   const round = num(m?.round);
   let out = null;
   if (probe && !probe.skipped) {
     const rate = new Map();
-    for (const u of lineup) {
-      if (!redeployScope(rd.who, u, bondId)) continue;
-      const r = probe.units.get(u.id);
-      if (!r) continue;
-      rate.set(u.id, { redeploys: chance != null ? num(r.exits) * chance : num(r.redeploys), firstAt: r.firstAt });
+    let ko = null;
+    if (exit) {
+      ko = exitKnockouts(m, ps, env, cp, bondId, lineup, probe);
+      for (const [id, x] of ko.units) rate.set(id, x);
+      // the measured lives, for an item reading without a battle of its own (botPrtsKnockouts.js drainStackGain)
+      noteKnockoutLives(gd, ps, new Map([...probe.units].map(([id, r]) => [id, r.life ?? r.koAt])));
+    } else {
+      for (const u of lineup) {
+        if (!redeployScope(rd.who, u, bondId)) continue;
+        const r = probe.units.get(u.id);
+        if (!r) continue;
+        rate.set(u.id, { redeploys: num(r.redeploys), firstAt: r.firstAt });
+      }
     }
     const rows = [...rate.values()];
     const mean = rows.length ? rows.reduce((s, r) => s + r.redeploys, 0) / rows.length : 0;
     const shares = rows.filter((r) => r.firstAt != null).map((r) => Math.max(0, 1 - r.firstAt / probe.seconds));
     const relocated = rows.length ? shares.reduce((s, x) => s + x, 0) / rows.length : 0;
-    remember(memo.w, { r: round, rd: round2(mean), fa: round2(relocated), s: round2(probe.seconds) });
-    out = { rate, mean: memoMean(memo.w, 'rd') ?? mean, relocated: memoMean(memo.w, 'fa') ?? relocated, seconds: probe.seconds };
+    remember(memo.w, {
+      r: round, rd: round2(mean), fa: round2(relocated), s: round2(probe.seconds),
+      ...(ko ? { ko: round2(ko.ground), ks: round2(ko.own), kc: round2(ko.core) } : {}),
+    });
+    out = {
+      rate,
+      mean: memoMean(memo.w, 'rd') ?? mean,
+      relocated: memoMean(memo.w, 'fa') ?? relocated,
+      seconds: probe.seconds,
+      knockouts: ko ? { ground: ko.ground, own: ko.own, core: ko.core } : null,
+    };
   } else if (probe?.skipped && memo.w.length) {
     // the budget is spent: what earlier preps measured
-    out = { rate: new Map(), mean: memoMean(memo.w, 'rd'), relocated: memoMean(memo.w, 'fa'), seconds: memoMean(memo.w, 's') };
+    const k = memoMean(memo.w, 'ko');
+    out = {
+      rate: new Map(),
+      mean: memoMean(memo.w, 'rd'),
+      relocated: memoMean(memo.w, 'fa'),
+      seconds: memoMean(memo.w, 's'),
+      knockouts: exit && k != null ? { ground: k, own: memoMean(memo.w, 'ks') ?? 0, core: memoMean(memo.w, 'kc') ?? 0 } : null,
+    };
   }
   env.redeploys.set(bondId, out);
   return out;
+}
+
+/** UV31: a table effect giving SP to the operators on the field on a knock-out (kind 'sp', form 'flat'). */
+const isKnockoutSp = (e) => e.kind === 'sp' && e.form === 'flat' && e.condition?.type === 'onEvent'
+  && e.condition.event === 'knockout';
+
+/**
+ * UV31: the knock-outs and redeploys of an exit alliance `bondId` (botPrtsKnockouts.js) on `lineup` from the probe's
+ * battle `probe`, read battle by battle at the candidate's projected stacks (the chance base + perStack · L of each
+ * battle, botPrtsKnockouts.js exitChance), each battle weighing the same. Per operator: its measured life (`life`: the
+ * mean seconds from a deploy to the knock-out that ended it; else its first knock-out `koAt`; none: no knock-out),
+ * knock-outs E[KO] = expectedKnockouts(life, the battle's length, p) — p for a
+ * ground operator (the alliance's reach, addon/battle.js:592 isGroundOp), 0 for another — and redeploys p · (E[KO] + its
+ * measured retreats). The knock-out stack traits of the lineup (defeatGains) add E[KO] × their stacks a battle to the
+ * candidate (`own`, which raises the chance: the projection is read again with them) and to the core (`core`). Returns
+ * { units: Map<id, { redeploys, firstAt, kos, koAt }> (ground operators), ground (E[KO] of the ground operators, summed),
+ * own, core }.
+ */
+function exitKnockouts(m, ps, env, cp, bondId, lineup, probe) {
+  const gd = env.gd;
+  const T = num(probe.seconds);
+  const read = (battles) => {
+    const n = Math.max(1, battles.length);
+    const units = new Map();
+    let ground = 0;
+    let own = 0;
+    let core = 0;
+    for (const u of lineup) {
+      const r = probe.units.get(u.id);
+      if (!r) continue;
+      const scoped = redeployScope('groundOps', u, bondId);
+      const gains = defeatGains(gd, u.rec, (b) => b === bondId || b === cp.focus);
+      const retreats = Math.max(0, num(r.exits) - num(r.kos));
+      let kos = 0;
+      let rds = 0;
+      // its measured life (deploy to knock-out, the mean of the lives that ended in one), else its first knock-out, and
+      // its own redeploy time (the game brings it back after it without the roll)
+      const life = r.life ?? r.koAt;
+      const respawn = respawnSeconds(u.rec);
+      const base = life != null ? expectedKnockouts(life, T, 0, respawn) : 0;
+      let added = 0;
+      for (const L of battles) {
+        const p = scoped ? exitChance(gd, bondId, L) : 0;
+        const k = life != null ? expectedKnockouts(life, T, p, respawn) : 0;
+        kos += k / n;
+        added += Math.max(0, k - base) / n;
+        rds += (p * (k + retreats)) / n;
+      }
+      if (scoped) {
+        units.set(u.id, { redeploys: rds, firstAt: r.firstAt, kos, koAt: r.koAt });
+        ground += kos;
+      }
+      // the candidate's own stacks come only while it is active: every knock-out; the core's would come without the
+      // candidate too: only the knock-outs its redeploys add
+      own += kos * num(gains.get(bondId));
+      if (cp.focus && cp.focus !== bondId) core += added * num(gains.get(cp.focus));
+    }
+    return { units, ground, own, core };
+  };
+  const first = projectedStacks(m, ps, env, bondId, lineup);
+  const pass = read(first.battles?.length ? first.battles : [first.layers]);
+  if (!(pass.own > 0)) return pass;
+  // the candidate's own knock-out stacks raise its chance in the battles after them
+  const again = projectedStacks(m, ps, env, bondId, lineup, pass.own);
+  return read(again.battles?.length ? again.battles : [again.layers]);
 }
 
 /** Measured redeploys of `u` a battle under `rd` (0 outside the alliance's reach). */
@@ -705,8 +809,14 @@ function redeploysOf(rd, who, u, bondId) {
  */
 function redeployBenefit(env, cp, bondId, who, rd, units) {
   const gd = env.gd;
-  const out = { damage: 0, coreStacks: 0, ownStacks: 0, redeploys: 0, timed: 0 };
+  const out = { damage: 0, coreStacks: 0, ownStacks: 0, redeploys: 0, timed: 0, koStacks: 0, koCore: 0 };
   if (!rd) return out;
+  // UV31: the stacks the lineup's knock-out traits make a battle (exitKnockouts), to the candidate and to the core
+  if (rd.knockouts) {
+    out.koStacks = num(rd.knockouts.own);
+    out.koCore = num(rd.knockouts.core);
+    out.ownStacks += out.koStacks;
+  }
   for (const u of units) out.redeploys += redeploysOf(rd, who, u, bondId);
   for (const u of units) {
     const n = redeploysOf(rd, who, u, bondId);
@@ -719,7 +829,7 @@ function redeployBenefit(env, cp, bondId, who, rd, units) {
       if (t.bonds.includes(bondId)) out.ownStacks += extra;
     }
   }
-  const battles = coreBattlesWith(cp, out.coreStacks);
+  const battles = coreBattlesWith(cp, out.coreStacks + out.koCore);
   const w = 1 / battles.length;
   if (out.redeploys > 0) {
     for (const L of battles) {
@@ -734,6 +844,29 @@ function redeployBenefit(env, cp, bondId, who, rd, units) {
   out.timed = timedRefresh(env, cp, bondId, who, rd, units, battles);
   out.damage += out.timed;
   return out;
+}
+
+/**
+ * UV31: what an alliance's SP on a knock-out (isKnockoutSp: bb[base] SP to every operator on the field each time a
+ * ground operator of the owner is knocked out, addon/battle.js:600-605) gives the board `units` at `tier`: the measured
+ * knock-outs of her ground operators a battle (exitKnockouts `ground`) × the SP over the battle's length is SP a second
+ * more while each skill charges (botPrtsSkillUptime.js skillUptimeGain `rate`), read as the Swift refund is: extra time
+ * in skill × its output gap, in deals units. A unit without a measured cycle gets nothing here. { damage }.
+ */
+function knockoutSpGain(row, tier, bb, rd, units) {
+  const T = num(rd?.seconds);
+  const kos = num(rd?.knockouts?.ground);
+  if (!(T > 0) || !(kos > 0)) return { damage: 0 };
+  let sp = 0;
+  for (const e of row.effects) if (e.valued && e.tier <= tier && isKnockoutSp(e)) sp += num(bb[e.base]);
+  if (!(sp > 0)) return { damage: 0 };
+  const rate = (sp * kos) / T;
+  let damage = 0;
+  for (const u of units) {
+    const g = skillUptimeGain(u.cycle, [], { rate });
+    if (g && g.damage > 0) damage += u.deals * g.damage;
+  }
+  return { damage };
 }
 
 /**
@@ -953,6 +1086,22 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     parts.stacks += pts;
     addKind('deploy', pts);
   }
+  // UV31: the core's stacks from the lineup's knock-out traits (E[KO] × stacks a knock-out, exitKnockouts), kind
+  // 'knockout'; the tier's SP on each ground operator's knock-out to every operator on the field, as skill uptime on
+  // each unit's measured cycle (knockoutSpGain)
+  parts.koStacks = round2(redeploy.koStacks);
+  if (redeploy.koCore > 0 && cp.focus) {
+    const pts = corePoints(m, ps, env, cp, redeploy.koCore);
+    parts.stacks += pts;
+    addKind('knockout', pts);
+  }
+  const koSp = knockoutSpGain(row, tier, bb, rd, units);
+  parts.koSp = round2(koSp.damage);
+  parts.knockouts = round2(rd?.knockouts?.ground ?? 0);
+  if (koSp.damage > 0) {
+    parts.damage += koSp.damage;
+    addKind('sp', koSp.damage * NEED_JOB_WORTH);
+  }
   // UV30 (the owner's ruling, 2026-12-20: "drop the pair, fix the layout"): the with/without battle no longer feeds
   // the worth; what a jump costs on her board is the layout's job (botPrtsPlacement.js refineRedeployers)
   parts.timed = round2(redeploy.timed);
@@ -1091,15 +1240,23 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
   const pool = fieldableMembers(m, gd, e, bondId).filter((u) => !coreBases.has(u.base) && !carrierBases.has(u.base));
   const lit = litContext(gd, e.ctx, bondId);
   const supplyOf = (u) => num(recurringSupply(m, ps, u.owned ? e.ctx : lit, u.rec).get(bondId));
+  // UV31: on equal supply, a member whose knock-out trait feeds the candidate or the core first (its stacks are read
+  // from the probe's knock-outs, exitKnockouts, which needs it in the probe's lineup)
+  const koFeeds = (u) => (defeatGains(gd, u.rec, (b) => b === bondId || b === cp.focus).size > 0 ? 1 : 0);
   const bySupply = pool.slice().sort((a, b) => (b.owned - a.owned) || (supplyOf(b) - supplyOf(a))
-    || (b.deals - a.deals) || (a.id < b.id ? -1 : 1));
+    || (koFeeds(b) - koFeeds(a)) || (b.deals - a.deals) || (a.id < b.id ? -1 : 1));
   // UV23: the redeploy probe fields the carriers and the candidate's stack sources first, at the first tier that has
   // its redeploys (one probe per candidate, measureRedeploys)
   const rdTier = allianceRow(bondId).redeploys?.tier;
   if (rdTier && !e.redeployLineups.has(bondId)) {
+    // UV31: a core member of the candidate whose knock-out trait feeds it or the core takes the place of the weakest
+    // carrier that is not a bridge, as the swapped reads below field it (its knock-outs are measured only when fielded)
+    const feedIns = swapIns.filter((u) => koFeeds(u)).slice(0, swapOuts.length);
+    const outIds = new Set(swapOuts.slice(0, feedIns.length).map((u) => u.id));
+    const fielded = [...cp.carriers.filter((u) => !outIds.has(u.id)), ...feedIns];
     const th = (bond.thresholds || [])[rdTier - 1];
-    const need = th == null ? 0 : Math.max(0, th - bridges.length);
-    e.redeployLineups.set(bondId, [...cp.carriers, ...bySupply.slice(0, Math.min(need, slots, bySupply.length))]);
+    const need = th == null ? 0 : Math.max(0, th - bridges.length - feedIns.length);
+    e.redeployLineups.set(bondId, [...fielded, ...bySupply.slice(0, Math.min(need, slots, bySupply.length))]);
   }
   (bond.thresholds || []).forEach((n, i) => {
     const reads = [];

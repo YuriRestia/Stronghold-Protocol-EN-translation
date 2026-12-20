@@ -95,9 +95,11 @@ export function skillCycleFacts(row) {
 /**
  * The steady cycle of a skill with facts `f` under refund `rolls`: { timed, cycle (expected seconds per cast), uptime
  * (share of time in skill, timed kinds), castsPerSec }, or null when a refund cannot change it (passive, toggle, no
- * SP cost, no measured charge rate or duration, a kind the sim does not refund).
+ * SP cost, no measured charge rate or duration, a kind the sim does not refund). UV31: `rate` SP a second more while the
+ * skill charges (SP an event of the battle gives every operator on the field; gainSp drops it while a timed skill runs,
+ * skills.js:373, so it adds to the charge rate only).
  */
-export function skillCycle(f, rolls = []) {
+export function skillCycle(f, rolls = [], { rate = 0 } = {}) {
   if (!f || !(f.cost > 0) || !(f.spRate > 0)) return null;
   const timed = TIMED_KINDS.includes(f.kind);
   if (!timed && !CAST_KINDS.includes(f.kind)) return null;
@@ -109,8 +111,9 @@ export function skillCycle(f, rolls = []) {
   if (!timed && f.atkRate > 0) floor = Math.max(floor, 1 / f.atkRate);
   if (f.manual) floor = Math.max(floor, AUTO_OP_COOLDOWN);
   let cycle = 0;
+  const charge = f.spRate + Math.max(0, num(rate));
   for (const o of refundOutcomes(rolls, f.cost)) {
-    cycle += o.prob * Math.max(floor, active + (f.cost - o.sp) / f.spRate);
+    cycle += o.prob * Math.max(floor, active + (f.cost - o.sp) / charge);
   }
   if (!(cycle > 0)) return null;
   return { timed, cycle, uptime: timed ? active / cycle : 0, castsPerSec: 1 / cycle };
@@ -123,13 +126,13 @@ export function skillCycle(f, rolls = []) {
  * Timed: (uptime with − without) × (output in skill − out of it); a skill whose output in skill is lower adds nothing.
  * Cast kinds: extra casts per second × the damage per cast, less the normal attack the cast takes the place of (a cast
  * that is the next attack). Null without facts (the caller's reading without the model); zeros when the refund cannot
- * change the cycle.
+ * change the cycle. UV31: `rate`, SP a second more while charging (skillCycle), read the same way.
  */
-export function skillUptimeGain(f, rolls) {
+export function skillUptimeGain(f, rolls, { rate = 0 } = {}) {
   if (!f) return null;
   const zero = { damage: 0, heal: 0, casts: 0, uptime: [0, 0], refund: 0 };
   const before = skillCycle(f, []);
-  const after = skillCycle(f, rolls);
+  const after = skillCycle(f, rolls, { rate });
   if (!before || !after) return zero;
   const out = {
     ...zero,

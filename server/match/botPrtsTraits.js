@@ -71,6 +71,8 @@ const AB_FLAG_STATUS = Object.freeze({ 16: 'freeze' });
 // a status, and every deploy (all fielded operators deploy once at the battle's start)
 const EVENT_STATUS_ENTRY = 'act1autochess_gar_event_enemy_abflag_inrange';
 const EVENT_DEPLOY = 'act2autochess_gar_event_onstart';
+// the holder's own knock-out (server/sim/content/garrisons/battle.js:305-326, reason 'killed')
+const EVENT_SELF_DEAD = 'act1autochess_gar_event_selfdead';
 
 const ids = (s) => String(s ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 const num = (v, d = 0) => {
@@ -1192,6 +1194,19 @@ export function deployStackTraits(gd, rec) {
   return traitsOf(gd, rec)
     .filter((t) => t.kind === 'battleStacks' && t.trigger === EVENT_DEPLOY)
     .map((t) => ({ bonds: t.bonds, perDeploy: t.prob * t.perEvent, cap: t.cap }));
+}
+
+/**
+ * Playbook UV31: the stack traits of `rec` that fire when the holder itself is knocked out (EVENT_SELF_DEAD:
+ * server/sim/content/garrisons/battle.js:305-326 fires on `death` with reason 'killed' only, and on a 替身 swap for a text
+ * that names one), as { bonds, perKo, cap }: `perKo` = chance × bond_add_count, `cap` = max_add_count_per_battle (null:
+ * none; the data's knock-out traits carry none, data/garrisons.json garrison_40 / 46 / 75). The stacks go to the listed
+ * alliances that are active (fireGain `requireActive: true`, :217-219).
+ */
+export function defeatStackTraits(gd, rec) {
+  return traitsOf(gd, rec)
+    .filter((t) => t.kind === 'battleStacks' && t.trigger === EVENT_SELF_DEAD)
+    .map((t) => ({ bonds: t.bonds, perKo: t.prob * t.perEvent, cap: t.cap }));
 }
 
 /** The alliances a trait hands to a receiver feeds in battle (a grant's given battleStacks trait), or []. */

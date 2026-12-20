@@ -313,8 +313,8 @@ has an effect on deploy). Since UV30 the probe is the round's real battle: built
 the layers and funds the prep end leaves) with the candidate's lineup laid out by her own layout planner (the base
 plan, ties broken without drawing from her decision stream; an operator she does not hold fields a bare copy). It
 runs where she runs, on the server or in the host browser's bot Worker, with no frame added; the count is taken from
-that base plan, not from the rehearsal's pick. A redeploy the code rolls a chance for is read as the operator's measured exits
-× that chance at the projected stacks, and each measurement is kept in her memo (3 preps) so an operator or a prep the
+that base plan, not from the rehearsal's pick. A redeploy the code rolls a chance for is read from the operator's
+measured knock-outs and retreats at the projected stacks (UV31, below), and each measurement is kept in her memo (3 preps) so an operator or a prep the
 probe did not cover reads the mean. Each redeploy fires what is on deploy again, read at the projected stacks battle by
 battle: operator traits that gain stacks a deploy up to their cap (the trait reader reads them by deploys × gain, not
 at the cap), the core's ATK per deploy up to its cap at that battle's core stacks plus what these redeploys add it
@@ -427,7 +427,35 @@ stands: `server/sim/content/bonds/addon/battle.js` 414-468). Each jumper on a la
 free legal tile off the lanes whose range covers the least of them (or trades places with an operator who stays off
 them); each lane a jumper blocked takes a staying blocker, the most loaded lanes first when there are too few, on the
 free lane tile nearest the objective. A redeploy after a knock-out or a revive (`cause` 'exit', 'revive': Resilient,
-Ægir) is left where her layout puts it: those operators must be in the fight to redeploy at all.
+Ægir) is left where her layout puts it: those operators must be in the fight to redeploy at all. UV31 goes further for
+the operators whose own knock-out gives stacks (`botPrtsTraits.js` `defeatStackTraits`: an IN_BATTLE trait on
+`act1autochess_gar_event_selfdead`, `server/sim/content/garrisons/battle.js` 305-326, no cap per battle in the data):
+when an alliance that redeploys a knocked-out ground operator (`cause` 'exit') is active on the plan's board or in her
+round plan, one more copy (`refineDefeatStackers`, right after the jumpers' copy) moves each such ground operator
+forward on its own lane (else onto the busiest lane no such operator took) to the legal tile nearest the spawn, trading
+places with an operator who then stays behind it; the rehearsal judges it, and no candidate count is raised.
+
+Knock-outs as a resource (UV31, `botPrtsKnockouts.js`). The owner's rule: an operator that gains stacks when knocked
+out wants to be knocked out as often as possible, and Resilient brings it back to be knocked out again. Resilient's
+immediate redeploy reaches every ground operator of its owner (a melee-position operator, `support` `isGroundOp`) at
+`base_prob` + `prob_per_stack` · L, certain from 205 stacks, and from its 3-member tier every operator on the field gains
+`sp` on each ground knock-out (`server/sim/content/bonds/addon/battle.js` 592-611); without the roll the game redeploys
+a knocked-out operator after its redeploy time (`server/sim/battle/deploy.js` 138, 238-251). The redeploy probe counts
+each operator's knock-outs and the mean length of a life that ended in one; the reading fits those lives into the
+battle's measured length with the immediate redeploy at each projected battle's chance and the game's own after the
+redeploy time (the DP a natural redeploy costs, healing and the HP alliances add are not read). Resilient's redeploys
+are that chance × (knock-outs + measured retreats); its SP on a knock-out is SP a second more while each skill charges
+(`botPrtsSkillUptime.js` `rate`), read as skill uptime like Swift's refund; the knock-out traits' stacks to Resilient
+enter its projection, and those to the core count the knock-outs Resilient adds. A core member whose knock-out feeds the
+candidate or the core is fielded in that candidate's probe in place of the weakest carrier that is not a member. Her
+planner's own losses (`botPrtsPlanner.js` `simulateBranchCombat`, `prtsLossCounter`) no longer count an operator that
+came back, nor a knock-out stacker while Resilient is active; the layout rehearsal's ranking is the sim's
+(`server/sim/rehearsal.js` ORDER_KEYS `deaths` = BattleResult `perPlayer.deaths`, every knock-out) and is unchanged:
+changing it needs a per-player count of operators lost that leaves those out, which the sim does not keep. The item
+that drains its carrier (`periodic_damage`, `server/sim/content/items/battle.js` 420-424) goes on the stacker it adds the
+most stacks to: its maximum HP against the drain over the battle's length gives the knock-outs it adds (with the
+carrier's measured life when a probe kept one), with no HP cost counted, and the shop buys it for one at priority 60 +
+its tier (`botPrtsItems.js` `drainStackCarrier`).
 
 Her rehearsals are judged by her role (playbook RH2, `botPrtsJudge.js` `prtsJudgeOrder`; `server/sim/rehearsal.js`
 orders `anchor`, `hyper`, `boss`). A co-op anchor (support included) ranks fewer counted leaks, then more stacks gained,
