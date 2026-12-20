@@ -17,7 +17,7 @@ import { ShadowMatch } from './shadowMatch.js';
 import { QUICK_CLEAR, quickClear, rehearsalCap, rehearsalLeaks } from '../sim/rehearsal.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { buildNormalWave } from './waves.js';
-import { knockoutWanted, prtsLossCounter } from './botPrtsKnockouts.js';
+import { prtsLossExempt, prtsOperatorsLost } from './botPrtsKnockouts.js';
 import { prtsNoteBattleGains } from './botPrtsTraits.js';
 import {
   fundsReserveOf,
@@ -789,9 +789,6 @@ export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
       fieldId: `r:${sps.playerId}`,
     };
     const battle = sm.newBattle(opts, { preview: true });
-    // UV31: her own losses, read from the battle's events (botPrtsKnockouts.js prtsLossCounter): an operator that came
-    // back is no loss, nor a knock-out stacker while an exit alliance brings it back
-    const losses = prtsLossCounter(battle, sps.playerId, knockoutWanted(gdOf(sm, sps), sps));
     const cap = Math.min(Math.max(1950, rehearsalCap(sm.wave?.timeLimit)), 3600);
     let ticks = 0;
     while (!battle.finished && ticks < cap) {
@@ -808,10 +805,13 @@ export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
     const layerGains = pp?.layerGains || {};
     const simLayers = Object.values(layerGains).reduce((a, n) => a + (Number(n) || 0), 0);
     const coins = Math.max(0, Number(pp?.coins) || 0);
-    // the judge order's other keys (playbook RH2): own operators lost (UV31: the loss counter above; a battle without
-    // hooks: BattleResult perPlayer.deaths, every knock-out), the clear's unused share of the time limit
+    // the judge order's other keys (playbook RH2): own operators lost (UV31: the rehearsal's own count,
+    // botPrtsKnockouts.js prtsOperatorsLost: down at the end less her exemption; a stand-in battle with no units of its
+    // own: BattleResult perPlayer.deaths, every knock-out), the clear's unused share of the time limit
     // (quickClear / QUICK_CLEAR: 0..1, 0 when not cleared), and the battle's enemies (the bound of leaks and kills)
-    const deaths = losses ? losses.lost() : Math.max(0, Number(pp?.deaths) || 0);
+    const deaths = Array.isArray(battle.players)
+      ? prtsOperatorsLost(battle, sps.playerId, prtsLossExempt(gdOf(sm, sps), sps))
+      : Math.max(0, Number(pp?.deaths) || 0);
     const quick = quickClear(battle, res) / QUICK_CLEAR;
     const enemies = Math.max(0, Number(pp?.total ?? res?.total) || 0);
     const fallenHp = fallenOperatorHp(battle, sps.playerId);

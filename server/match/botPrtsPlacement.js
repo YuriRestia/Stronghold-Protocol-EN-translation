@@ -599,7 +599,7 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
   const pickOf = (order) => {
     const list = outcomes();
     if (!list.some(Boolean)) return null;
-    return pickOutcomes(list, ps.playerId, order).index;
+    return pickOutcomes(list, ps.playerId, order, limits?.lossExempt ?? null).index;
   };
   /** what the rehearsal itself picked (the 'hyper' order): the layout while no outcome is in */
   let ran = job.best;

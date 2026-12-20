@@ -31,6 +31,7 @@ import { POOL_MAX_CANDIDATES, candidateSpec } from './botRehearsalPool.js';
 import { emitPrtsTrace, gdOf, isHealerRec, tryAction } from './botPrtsMacro.js';
 import { buildContext, isBlockerRec, prtsChooseLineup } from './botPrtsEconomy.js';
 import { prtsJudgeOrder } from './botPrtsJudge.js';
+import { prtsLossExempt } from './botPrtsKnockouts.js';
 import { PRTS_REHEARSAL_LIMITS, prtsPlanLayoutSteps } from './botPrtsPlacement.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
 import { simMeter } from './simMeter.js';
@@ -285,8 +286,14 @@ function probeAsk(m, ps, opts) {
     spec: candidateSpec(sm, battleOpts),
     cap: rehearsalCap(sm.wave.timeLimit),
     playerId: sps.playerId,
-    meta: { added: fresh ? fresh.id : null, dropped, plan: layout },
+    meta: { added: fresh ? fresh.id : null, dropped, plan: layout, lossExempt: prtsLossExempt(gdOf(sm, sps), sps) },
   };
+}
+
+/** UV31: a probe's rehearsal limits, PRTS's with the copy's loss exemption (botPrtsKnockouts.js prtsLossExempt). */
+function probeLimits(sm, sps) {
+  const lossExempt = prtsLossExempt(gdOf(sm, sps), sps);
+  return lossExempt ? { ...PRTS_REHEARSAL_LIMITS, lossExempt } : PRTS_REHEARSAL_LIMITS;
 }
 
 /**
@@ -295,12 +302,14 @@ function probeAsk(m, ps, opts) {
  */
 export function prtsProbeResult(ask, outcome) {
   if (!ask || !outcome) return null;
-  const score = new RehearsalScore(ask.playerId, { order: PRTS_REHEARSAL_LIMITS.order });
+  const score = new RehearsalScore(ask.playerId, {
+    order: PRTS_REHEARSAL_LIMITS.order, lossExempt: ask.meta?.lossExempt ?? null,
+  });
   score.note({ kind: outcome.kind, timeLimit: outcome.timeLimit ?? undefined, result: () => outcome.result }, 0);
   if (!Number.isFinite(score.leaks)) return null;
   const s = score;
   return {
-    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, time: s.time,
+    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, lost: s.lost, time: s.time,
     added: ask.meta.added, dropped: ask.meta.dropped, plan: ask.meta.plan,
   };
 }
@@ -310,12 +319,12 @@ function probeOnCopy(m, ps, opts) {
   if (!prep) return null;
   const { sm, sps, battleOpts, fresh, dropped, layout } = prep;
   const run = new RehearsalRun([() => sm.newBattle(battleOpts, { preview: true })], sps.playerId,
-    rehearsalCap(sm.wave.timeLimit), PRTS_REHEARSAL_LIMITS);
+    rehearsalCap(sm.wave.timeLimit), probeLimits(sm, sps));
   run.run();
   const s = run.score;
   if (!Number.isFinite(s.leaks)) return null;
   return {
-    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, time: s.time,
+    leaks: s.leaks, boss: s.boss, gain: s.gain, kills: s.kills, deaths: s.deaths, lost: s.lost, time: s.time,
     added: fresh ? fresh.id : null, dropped, plan: layout,
   };
 }
@@ -375,13 +384,14 @@ export function prtsProbeCompare(a, b, order = 'losses') {
   if (a.boss !== b.boss) return b.boss - a.boss;
   if (a.gain !== b.gain) return b.gain - a.gain;
   if (a.kills !== b.kills) return b.kills - a.kills;
-  if (a.deaths !== b.deaths) return a.deaths - b.deaths;
+  // UV31: own operators lost as the rehearsal counts them (server/sim/rehearsal.js operatorsLost)
+  if (a.lost !== b.lost) return a.lost - b.lost;
   if (a.time !== b.time) return a.time < b.time ? -1 : 1;
   return 0;
 }
 
 const nameOf = (gd, id) => gd.chess(id)?.appellation || id;
-const probeText = (p) => (p ? `${p.leaks} leaks ${p.kills} kills ${p.deaths} lost` : 'not tested');
+const probeText = (p) => (p ? `${p.leaks} leaks ${p.kills} kills ${p.lost} lost` : 'not tested');
 /** A trace line is cut to this many characters (the theater cuts again: replayMatchEnv.js cutText). */
 const LINE_MAX = 200;
 

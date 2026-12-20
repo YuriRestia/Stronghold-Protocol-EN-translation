@@ -142,11 +142,12 @@ test('leak signal: the hyper ignores another hyper; the anchor hears any teammat
   }
 });
 
-/** A finished stand-in battle of `pid` with the given outcome. */
+/** A finished stand-in battle of `pid` with the given outcome (`deaths` operators down at the end: UV31's `down`). */
 const standIn = (pid, { leaks = 0, gain = 0, deaths = 0, time = 50 }) => ({
   kind: 'normal', timeLimit: 120, finished: true, step() {}, forceEnd() {},
   result: () => ({ time, reason: 'cleared', perPlayer: { [pid]: {
     leaked: Array.from({ length: leaks }, () => ({ counted: true })), killed: 9, deaths, bossDamage: 0, layerGains: gain ? { b: gain } : {},
+    down: Array.from({ length: deaths }, (_, i) => 100 + i), active: [],
   } } }),
 });
 

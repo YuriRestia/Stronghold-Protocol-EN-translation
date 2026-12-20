@@ -22,9 +22,16 @@
 //
 // No alliance, operator or item is named in this file. Pure ESM (browser Worker safe), arithmetic only.
 
-import { allianceRow } from './botPrtsAllianceTable.js';
+import { ALLIANCE_TABLE, allianceRow } from './botPrtsAllianceTable.js';
 import { prtsState } from './botPrtsMacro.js';
 import { defeatStackTraits } from './botPrtsTraits.js';
+import {
+  activeTiers,
+  downAtEnd,
+  LOSS_EXEMPT_GATES_MAX,
+  LOSS_EXEMPT_UNITS_MAX,
+  operatorsLost,
+} from '../sim/rehearsal.js';
 
 /** The item buff that drains its carrier (server/sim/content/items/battle.js:420 BY_BUFF.periodic_damage). */
 const DRAIN_BUFF = 'periodic_damage';
@@ -129,46 +136,51 @@ export function drainKnockouts({ hp, drain, seconds, p, life = null, respawn = n
   return { with: w, without, added: Math.max(0, w - without) };
 }
 
-/**
- * UV31: the uids of the operators of seat `ps` whose knock-outs are no loss to her: with an exit alliance active
- * (activeExitAlliance on ps.bonds), every board operator whose knock-out trait feeds an alliance active there and that
- * the alliance brings back (a ground operator, support isGroundOp: MELEE position). Empty otherwise.
- */
-export function knockoutWanted(gd, ps) {
-  const out = new Set();
-  const bonds = ps?.bonds || {};
-  if (!activeExitAlliance(bonds)) return out;
-  for (const p of ps.board?.values?.() || []) {
-    if (p?.kind !== 'chess') continue;
-    const rec = gd.chess(p.id);
-    if (rec?.position !== 'MELEE') continue;
-    if (defeatGains(gd, rec, (b) => !!bonds[b]?.active).size > 0) out.add(p.uid);
-  }
-  return out;
+/** The alliances whose table row redeploys a knocked-out ground operator ('exit'), with the tier the row needs. */
+function exitGates() {
+  return Object.keys(ALLIANCE_TABLE).sort()
+    .filter((id) => ALLIANCE_TABLE[id]?.redeploys?.cause === 'exit')
+    .map((id) => [id, Math.max(1, Number(ALLIANCE_TABLE[id].redeploys.tier) || 1)])
+    .slice(0, LOSS_EXEMPT_GATES_MAX);
 }
 
 /**
- * UV31: own operators lost in `battle` for player `playerId`, counted from the battle's events: a knock-out ('killed',
- * the reason BattleResult perPlayer.deaths counts at deploy.js:136) is a loss until the operator is deployed again (an
- * immediate redeploy, a revive or the game's own redeploy: it came back), and never for an operator of `wanted`
- * (knockoutWanted). Attach before the battle steps; null for a battle without hooks (a test's stand-in). `lost()` reads
- * the count so far.
+ * UV31: seat `ps`'s loss exemption for her rehearsals and her planner (server/sim/rehearsal.js isLossExempt, read by
+ * operatorsLost): `gate` the exit alliances with their tier; `units` every operator she holds (board, hand, temp: a
+ * candidate may field any of them) that such an alliance brings back (a ground operator, support isGroundOp: MELEE
+ * position) and whose knock-out trait feeds alliances (defeatStackTraits), with those alliances. The battle decides the
+ * rest per candidate: the exemption holds where a gate alliance is active at its tier and one of the operator's fed
+ * alliances is active, the rule of her layout copy (planDefeatStackers). By uid, at most LOSS_EXEMPT_UNITS_MAX; null
+ * when she holds no such operator (nothing to send).
  */
-export function prtsLossCounter(battle, playerId, wanted = new Set()) {
-  if (!battle || typeof battle.on !== 'function') return null;
-  const down = new Set();
-  const opts = { priority: -9000, owner: 'prts-loss-counter' };
-  battle.on('death', (c) => {
-    const u = c?.unit;
-    if (!u || u.kind !== 'op' || u.ownerId !== playerId || c.reason !== 'killed' || wanted.has(u.uid)) return;
-    down.add(u.uid);
-  }, opts);
-  battle.on('deploy', (c) => {
-    const u = c?.unit;
-    if (!u || u.kind !== 'op' || c.initial || c.move) return;
-    down.delete(u.uid);
-  }, opts);
-  return { lost: () => down.size };
+export function prtsLossExempt(gd, ps) {
+  const gate = exitGates();
+  if (!gate.length) return null;
+  const pieces = [
+    ...(ps?.board?.values?.() || []),
+    ...(Array.isArray(ps?.hand) ? ps.hand : []),
+    ...(Array.isArray(ps?.temp) ? ps.temp : []),
+  ];
+  const units = new Map();
+  for (const p of pieces) {
+    if (p?.kind !== 'chess' || !Number.isSafeInteger(p.uid)) continue;
+    const rec = gd.chess(p.id);
+    if (rec?.position !== 'MELEE') continue;
+    const feeds = [...new Set(defeatStackTraits(gd, rec).flatMap((t) => t.bonds))].sort();
+    if (feeds.length) units.set(p.uid, feeds);
+  }
+  if (!units.size) return null;
+  const list = [...units].sort((a, b) => a[0] - b[0]).slice(0, LOSS_EXEMPT_UNITS_MAX);
+  return { gate, units: list };
+}
+
+/**
+ * UV31: her own operators lost in a finished `battle` (`playerId`'s): the rehearsal's own count (server/sim/rehearsal.js
+ * operatorsLost over downAtEnd and activeTiers) with her exemption (prtsLossExempt), so her planner and her rehearsals
+ * count by one function.
+ */
+export function prtsOperatorsLost(battle, playerId, exempt) {
+  return operatorsLost(downAtEnd(battle, playerId), activeTiers(battle, playerId), exempt);
 }
 
 /** Bot tuning: the measured lives a seat keeps (one per operator base, the latest probe's). */

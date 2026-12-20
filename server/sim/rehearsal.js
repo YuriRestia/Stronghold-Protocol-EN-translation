@@ -4,7 +4,9 @@
 // boss field (Final Assault, Hidden Core) leader damage less a leak's cost first (§37.61, FA_LEAK_SECONDS)
 // (server/match/bot.js); a caller's `limits.order` 'losses' (the PRTS bot) adds kills, own losses and clear time to the
 // tie-breaks, and the role orders 'anchor', 'hyper', 'boss' and 'unite' (the PRTS bot by role) rank by their own keys
-// (REHEARSAL_ORDERS). Both sides
+// (REHEARSAL_ORDERS). Those PRTS orders count her own operators lost as the operators still down at the battle's end
+// (knocked out and not back, operatorsLost), less the caller's exempt set (`limits.lossExempt`, playbook UV31); the
+// default order and the knock-out count `perPlayer.deaths` are untouched. Both sides
 // step the same BattleSpecs in the same order and use THIS module, so a rehearsal delegated to a browser picks exactly
 // the candidate the server would pick — including the early stop (a candidate whose counted leaks already exceed the
 // best finished one's can no longer win) and the tick cap (the field's time limit + 5 s of slack).
@@ -69,17 +71,87 @@ export function quickClear(battle, result) {
  */
 export const REHEARSAL_ORDERS = Object.freeze([null, 'losses', 'anchor', 'hyper', 'boss', 'unite']);
 
-/** The keys of each ranked order, first decides (REHEARSAL_ORDERS); 'losses' as its own code ranks a normal field. */
+/**
+ * The keys of each ranked order, first decides (REHEARSAL_ORDERS); 'losses' as its own code ranks a normal field. Every
+ * one is a PRTS order (the default, null, has no keys). `lost` (playbook UV31): her operators still down at the end less
+ * the exempt set (operatorsLost); `deaths` (every knock-out, BattleResult perPlayer.deaths) is still recorded and
+ * compared by a caller that asks for it, but no order ranks by it.
+ */
 const ORDER_KEYS = Object.freeze({
-  losses: Object.freeze(['leaks', 'boss', 'gain', 'kills', 'deaths', 'time']),
-  anchor: Object.freeze(['leaks', 'gain', 'deaths', 'time', 'boss', 'kills']),
-  hyper: Object.freeze(['gain', 'leaks', 'deaths', 'time', 'boss', 'kills']),
+  losses: Object.freeze(['leaks', 'boss', 'gain', 'kills', 'lost', 'time']),
+  anchor: Object.freeze(['leaks', 'gain', 'lost', 'time', 'boss', 'kills']),
+  hyper: Object.freeze(['gain', 'leaks', 'lost', 'time', 'boss', 'kills']),
   boss: Object.freeze(['time', 'boss']),
-  unite: Object.freeze(['leaks', 'deaths', 'gain', 'time', 'boss', 'kills']),
+  unite: Object.freeze(['leaks', 'lost', 'gain', 'time', 'boss', 'kills']),
 });
 
 /** Keys where the smaller value is the better one (the others: the larger). */
-const LOWER_BETTER = new Set(['leaks', 'deaths', 'time']);
+const LOWER_BETTER = new Set(['leaks', 'deaths', 'lost', 'time']);
+
+/** The most entries a loss exemption takes (`limits.lossExempt`): its gate alliances and its operators. */
+export const LOSS_EXEMPT_GATES_MAX = 8;
+export const LOSS_EXEMPT_UNITS_MAX = 32;
+/** The most alliances one exempt operator's entry names. */
+const LOSS_EXEMPT_FEEDS_MAX = 8;
+
+/**
+ * Whether `x` is a loss exemption (null / undefined: none): { gate: [[bondId, tier]], units: [[uid, [bondId…]]] }
+ * within the caps above, plain JSON (it crosses the b.rehearsal frame and the pool's postMessage).
+ */
+export function isLossExempt(x) {
+  if (x == null) return true;
+  if (typeof x !== 'object' || !Array.isArray(x.gate) || !Array.isArray(x.units)) return false;
+  if (x.gate.length > LOSS_EXEMPT_GATES_MAX || x.units.length > LOSS_EXEMPT_UNITS_MAX) return false;
+  const gateOk = x.gate.every((g) => Array.isArray(g) && g.length === 2 && typeof g[0] === 'string'
+    && Number.isInteger(g[1]) && g[1] >= 1);
+  const unitOk = x.units.every((u) => Array.isArray(u) && u.length === 2 && Number.isSafeInteger(u[0])
+    && Array.isArray(u[1]) && u[1].length <= LOSS_EXEMPT_FEEDS_MAX && u[1].every((b) => typeof b === 'string'));
+  return gateOk && unitOk;
+}
+
+/**
+ * The uids of `playerId`'s operators still down at the end of `battle`: knocked out (their last removal's reason is
+ * 'killed', server/sim/battle/deploy.js _remove `removeReason`) and not back on the field (`alive` false). A redeploy of
+ * any kind (the immediate one, a revive, the timed one) sets `alive` again, so an operator that came back is not here;
+ * one that left by a retreat is not a knock-out. Sorted, plain numbers.
+ */
+export function downAtEnd(battle, playerId) {
+  const side = Array.isArray(battle?.players) ? battle.players.find((p) => p && p.playerId === playerId) : null;
+  const out = [];
+  for (const u of side?.units || []) {
+    if (u && u.kind === 'op' && !u.alive && u.removeReason === 'killed' && u.uid != null) out.push(u.uid);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** `playerId`'s active alliances in `battle` with their tier ([[bondId, tier]], sorted by id): its bond snapshot. */
+export function activeTiers(battle, playerId) {
+  const ps = typeof battle?.getPlayer === 'function' ? battle.getPlayer(playerId) : null;
+  const out = [];
+  for (const [id, b] of Object.entries(ps?.bonds || {})) {
+    if (b && b.active) out.push([id, Number(b.tier) || 0]);
+  }
+  return out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+/**
+ * Own operators lost (playbook UV31): of `down` (downAtEnd), those the exemption `exempt` (isLossExempt) does not cover.
+ * An operator of `exempt.units` is covered when one gate alliance is active at its tier or above in `active`
+ * (activeTiers) and one of the operator's own listed alliances is active. The one rule the rehearsal, the pool's
+ * outcomes, the buy probes and the PRTS planner all count by.
+ */
+export function operatorsLost(down, active, exempt = null) {
+  const list = Array.isArray(down) ? down : [];
+  if (!exempt || !Array.isArray(exempt.units) || !exempt.units.length) return list.length;
+  const tiers = new Map(Array.isArray(active) ? active : []);
+  const open = (exempt.gate || []).some(([id, tier]) => (tiers.get(id) || 0) >= tier);
+  if (!open) return list.length;
+  const covered = new Set();
+  for (const [uid, feeds] of exempt.units) {
+    if ((feeds || []).some((b) => tiers.has(b))) covered.add(uid);
+  }
+  return list.filter((uid) => !covered.has(uid)).length;
+}
 
 /** Whether an order's first key is the counted leaks (only then may a candidate leaking more be stopped early). */
 const leaksFirst = (order) => order === null || order === 'losses' || order === 'anchor' || order === 'unite';
@@ -100,8 +172,8 @@ export function rankedOrder(order, battle = null) {
 /**
  * What RehearsalScore.note reads of a finished battle, for one player, as plain data (it crosses a postMessage, and a
  * rehearsal that keeps every candidate's outcome stores it, RehearsalRun `outcomes`): the battle's kind and time limit,
- * the result's reason, time and synthetic flag, and that player's counted leaks, leader damage, kills, own losses and
- * layers gained. Scoring it (`{ kind, timeLimit, result: () => outcome.result }`) gives what scoring the battle gives.
+ * the result's reason, time and synthetic flag, and that player's counted leaks, leader damage, kills, own losses, layers
+ * gained, and (UV31) the uids of its operators down at the end (downAtEnd) with its active alliances (activeTiers). Scoring it (`{ kind, timeLimit, result: () => outcome.result }`) gives what scoring the battle gives.
  * @returns {null | { kind: any, timeLimit: number | null, result: object }}
  */
 export function rehearsalOutcome(battle, playerId) {
@@ -114,6 +186,9 @@ export function rehearsalOutcome(battle, playerId) {
     killed: pp.killed || 0,
     deaths: Number(pp.deaths) || 0,
     layerGains: { ...(pp.layerGains || {}) },
+    // UV31: what operatorsLost needs, so the scorer applies its exemption to a pooled outcome as to the battle
+    down: downAtEnd(battle, playerId),
+    active: activeTiers(battle, playerId),
   } : null;
   return {
     kind: battle.kind ?? null,
@@ -125,8 +200,8 @@ export function rehearsalOutcome(battle, playerId) {
 
 /**
  * Two rehearsal outcomes on a ranked order (REHEARSAL_ORDERS except null): negative when `a` is better, positive when
- * `b` is, 0 when they are equal on every key. An outcome: `{ leaks, boss, gain, kills, deaths, time }` (time: the clear
- * time, Infinity when not cleared).
+ * `b` is, 0 when they are equal on every key. An outcome: `{ leaks, boss, gain, kills, deaths, lost, time }` (time: the
+ * clear time, Infinity when not cleared; lost: operatorsLost, the key the orders rank own losses by).
  * @param {string} order
  * @param {{ leaks: number, boss: number, gain: number, kills: number, deaths: number, time: number }} a
  * @param {{ leaks: number, boss: number, gain: number, kills: number, deaths: number, time: number }} b
@@ -155,9 +230,12 @@ export class RehearsalScore {
    * @param {string} playerId whose leaks and kills the candidates are compared by
    * @param {{ order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' }} [opts]
    */
-  constructor(playerId, { order = null } = {}) {
+  constructor(playerId, { order = null, lossExempt = null } = {}) {
     this.playerId = playerId;
     this.order = order;
+    // UV31: the operators whose knock-outs are no loss to the caller (isLossExempt); read by the PRTS orders only
+    this.lossExempt = lossExempt;
+    this.lost = Infinity;
     this.index = 0;
     this.leaks = Infinity;
     this.boss = -Infinity;
@@ -168,10 +246,10 @@ export class RehearsalScore {
     this.score = -Infinity;
   }
 
-  /** 'losses' order: more kills, then fewer own losses, then the quicker clear; null when equal on all three. */
-  _lossesBetter(kills, deaths, time) {
+  /** 'losses' order: more kills, then fewer own operators lost (`lost`), then the quicker clear; null when all equal. */
+  _lossesBetter(kills, lost, time) {
     if (kills !== this.kills) return kills > this.kills;
-    if (deaths !== this.deaths) return deaths < this.deaths;
+    if (lost !== this.lost) return lost < this.lost;
     if (time !== this.time) return time < this.time;
     return null;
   }
@@ -213,6 +291,13 @@ export class RehearsalScore {
     const kills = pp.killed || 0;
     const deaths = Math.max(0, Number(pp.deaths) || 0);
     const time = r.reason === 'cleared' && Number.isFinite(r.time) ? r.time : Infinity;
+    // UV31, the PRTS orders' `lost`: her operators down at the end less the exempt set (operatorsLost), from a pooled
+    // outcome's own record (`down`, `active`) or the battle itself; the default order never reads it
+    const lost = this.order === null ? 0 : operatorsLost(
+      Array.isArray(pp.down) ? pp.down : downAtEnd(battle, this.playerId),
+      Array.isArray(pp.active) ? pp.active : activeTiers(battle, this.playerId),
+      this.lossExempt,
+    );
     const take = () => {
       this.score = score;
       this.leaks = leaks;
@@ -220,6 +305,7 @@ export class RehearsalScore {
       this.gain = gain;
       this.kills = kills;
       this.deaths = deaths;
+      this.lost = lost;
       this.time = time;
       this.index = candidateIndex;
       return true;
@@ -229,7 +315,7 @@ export class RehearsalScore {
     const ranked = rankedOrder(this.order, battle);
     if (ranked && ranked !== 'losses') {
       if (this.score === -Infinity) return take();
-      const c = compareRehearsalOutcomes(ranked, { leaks, boss, gain, kills, deaths, time }, this);
+      const c = compareRehearsalOutcomes(ranked, { leaks, boss, gain, kills, deaths, lost, time }, this);
       if (c !== 0) return c < 0 ? take() : false;
       return score > this.score ? take() : false;
     }
@@ -244,7 +330,7 @@ export class RehearsalScore {
     if (boss !== this.boss) return boss > this.boss ? take() : false;
     if (gain !== this.gain) return gain > this.gain ? take() : false;
     if (this.order === 'losses') {
-      const better = this._lossesBetter(kills, deaths, time);
+      const better = this._lossesBetter(kills, lost, time);
       if (better !== null) return better ? take() : false;
     }
     return score > this.score ? take() : false;
@@ -271,19 +357,23 @@ export class RehearsalRun {
    * @param {string} playerId whose leaks and kills the candidates are compared by
    * @param {number} cap ticks per candidate ({@link rehearsalCap})
    * @param {{ onError?: (e: Error, index: number) => void, stage?: number, tickBudget?: number,
-   *   order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' | 'unite', outcomes?: null | any[] }} [opts]
+   *   order?: null | 'losses' | 'anchor' | 'hyper' | 'boss' | 'unite', outcomes?: null | any[], lossExempt?: any }} [opts]
+   *   `lossExempt` (UV31, isLossExempt): the operators whose knock-outs the PRTS orders do not count as lost;
    *   a factory that throws is reported and skipped; `order` picks a ranking of REHEARSAL_ORDERS (absent: the default);
    *   `outcomes` (an array, absent: none kept) receives each scored candidate's outcome at its index
    *   ({@link rehearsalOutcome}), so the pick of another order over the same battles is known without another battle
    *   (the PRTS hyper's two prepared layouts, playbook RH2); a candidate stopped early or never built leaves no entry
    */
-  constructor(candidates, playerId, cap, { onError = null, stage = 0, tickBudget = 0, order = null, outcomes = null } = {}) {
+  constructor(candidates, playerId, cap, {
+    onError = null, stage = 0, tickBudget = 0, order = null, outcomes = null, lossExempt = null,
+  } = {}) {
     this.candidates = candidates;
     this.cap = cap;
     if (!Number.isInteger(stage) || stage < 0 || stage > 8
       || !Number.isSafeInteger(tickBudget) || tickBudget < 0
       || !REHEARSAL_ORDERS.includes(order)
-      || (outcomes !== null && !Array.isArray(outcomes))) throw new RangeError('Invalid rehearsal limits');
+      || (outcomes !== null && !Array.isArray(outcomes))
+      || !isLossExempt(lossExempt)) throw new RangeError('Invalid rehearsal limits');
     this.outcomes = outcomes;
     this.stage = stage;
     this.tickBudget = tickBudget;
@@ -291,7 +381,7 @@ export class RehearsalRun {
     this.completed = 0;
     this.zeroComplete = false;
     this.stopReason = null;
-    this.score = new RehearsalScore(playerId, { order });
+    this.score = new RehearsalScore(playerId, { order, lossExempt });
     this.onError = onError;
     this.index = 0;
     this.ticks = 0;

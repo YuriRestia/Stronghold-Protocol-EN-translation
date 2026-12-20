@@ -35,7 +35,10 @@ import {
   skillCycle,
   skillUptimeGain,
 } from '../../server/match/botPrtsSkillUptime.js';
-import { allianceGainFor, allianceReceived, recurringSupply } from '../../server/match/botPrtsTraits.js';
+import { allianceGainFor, allianceReceived, defeatStackTraits, recurringSupply } from '../../server/match/botPrtsTraits.js';
+import { runSteps } from '../../server/match/bot.js';
+import { prtsArrangeSteps, prtsDefeatStackerPlan } from '../../server/match/botPrtsPlacement.js';
+import { rehearsalCap, rehearsalOutcome, RehearsalScore } from '../../server/sim/rehearsal.js';
 import { PRTS_UNIT_PROFILE_VERSION, prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
 import { buildNormalWave } from '../../server/match/waves.js';
 import { DATA, makeMatch } from './harness.js';
@@ -724,6 +727,81 @@ test('PRTS second alliance: an exit redeploy is read from her real battle\'s kno
     if (o.parts.koStacks > 0) assert.ok(o.boss > 0, `seed ${seed}: ${o.parts.koStacks} stacks a battle reach the boss round (${o.boss})`);
     // the SP on a knock-out is read only from the tier that has it
     if (o.tier < 2) assert.equal(o.parts.koSp || 0, 0, `seed ${seed}: no knock-out SP below its tier`);
+  }
+});
+
+// UV31 step 4b: the Kazimierz board of seed 777 at round 10 with Resilient active (its 6 strongest members by deals, a
+// ground Resilient member whose knock-out gives stacks, another ground Resilient member), her real candidate list at a
+// count of 8, every candidate simulated once (7 battles). The legacy order's pick and score are pinned to what the
+// rehearsal module of the commit before this change gave on these battles (I:/ClaudeCrew/work/lead-prts/uv31/m2.txt).
+test('PRTS rehearsal: the legacy order picks as before; her order takes the forward-stacker copy (UV31)', () => {
+  const seed = 777;
+  const core = 'kazimierzShip';
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: false, seed, seats: botSeats(4), botStrategy: 'prts' });
+  h.start();
+  h.toPrep(1);
+  const m = h.m;
+  try {
+    const gd = m.gd;
+    const p0 = m.order[0];
+    m.round = ROUND;
+    m.disabledBonds = [];
+    m.wave = buildNormalWave(gd, m.rngWaves, m.factions, ROUND);
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+      else if (q?.kind === 'item') p0.destroy(q.uid);
+    }
+    p0.shop.level = 5;
+    p0.botStrategyState = { prts: { role: 'anchor', foresight: true } };
+    const exitBond = Object.keys(DATA.bonds).find((b) => allianceRow(b)?.redeploys?.cause === 'exit');
+    const normal = (id) => gd.chess(id) && !gd.isGolden(id) && !gd.chess(id).diyFor && !gd.chess(id).isHidden;
+    const feeds = (id) => defeatStackTraits(gd, gd.chess(id)).length > 0;
+    const exitMembers = gd.bond(exitBond).members.filter((id) => normal(id) && gd.chess(id).position === 'MELEE').sort();
+    const inCore = (id) => ((gd.chess(id).bonds || []).includes(core) ? 1 : 0);
+    const stacker = exitMembers.filter(feeds).sort((a, b) => inCore(b) - inCore(a))[0];
+    const other = exitMembers.find((id) => id !== stacker && gd.baseIdOf(id) !== gd.baseIdOf(stacker));
+    const members = gd.bond(core).members
+      .filter((id) => normal(id) && gd.baseIdOf(id) !== gd.baseIdOf(stacker) && gd.baseIdOf(id) !== gd.baseIdOf(other))
+      .map((id) => ({ id, deals: prtsUnitRow(gd, id, { round: ROUND })?.jobs?.deals || 0 }))
+      .sort((a, b) => (b.deals - a.deals) || (a.id < b.id ? -1 : 1)).slice(0, 6).map((x) => x.id);
+    for (const id of [...members, stacker, other]) {
+      const piece = p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(m, p0, id);
+      if (at) p0.board.set(tileKey(at[0], at[1]), piece);
+      else p0.hand[p0.hand.findIndex((x) => x == null)] = piece;
+    }
+    p0.recompute();
+    m.botRehearsal = 8;
+    const job = runSteps(prtsArrangeSteps(m, p0, { final: true, defer: true }));
+    const limits = job.limits || {};
+    assert.ok(limits.lossExempt, 'her limits carry the loss exemption');
+    assert.equal(JSON.stringify(limits.lossExempt).length, 54, 'its size in the task');
+    const sig = (pl) => [...pl.entries()].sort((a, b) => a[0] - b[0]).map(([u, k]) => `${u}@${k}:${pl.dirOf(u)}`).join(' ');
+    const copy = prtsDefeatStackerPlan(m, p0, job.chosen, job.plans[0]);
+    const copyIdx = copy ? job.plans.findIndex((pl) => sig(pl) === sig(copy)) : -1;
+    assert.ok(copyIdx > 0, 'the forward-stacker copy is a candidate');
+    const outcomes = job.inputs.map((input) => {
+      const b = m.newBattle(input, { preview: true });
+      const cap = rehearsalCap(m.wave.timeLimit);
+      for (let t = 0; t < cap && !b.finished; t++) b.step();
+      if (!b.finished) b.forceEnd('timeout');
+      return rehearsalOutcome(b, p0.playerId);
+    });
+    const score = (order, exempt) => {
+      const s = new RehearsalScore(p0.playerId, { order, lossExempt: exempt });
+      outcomes.forEach((o, i) => s.note({ kind: o.kind, timeLimit: o.timeLimit ?? undefined, result: () => o.result }, i));
+      return s;
+    };
+    // the legacy order: the choice and the score of before
+    const legacy = score(null, null);
+    assert.equal(legacy.index, 6);
+    assert.equal(legacy.score, 26.179297368421054);
+    // her order with her exemption takes the forward-stacker copy (it knocked out twice, ended with none down, gained
+    // more stacks); ranked by every knock-out, as before, it was candidate 0
+    assert.equal(limits.order, 'unite');
+    assert.equal(score(limits.order, limits.lossExempt).index, copyIdx);
+  } finally {
+    m.dispose();
   }
 });
 

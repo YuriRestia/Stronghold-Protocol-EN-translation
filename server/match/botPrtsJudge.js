@@ -25,6 +25,8 @@
 //
 // Pure ESM (browser Worker safe): no Node APIs.
 
+import { prtsLossExempt } from './botPrtsKnockouts.js';
+import { gdOf } from './botPrtsMacro.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
 import { prtsAnchorsQuiet, prtsTeammateMayLeak } from './botPrtsLeakSignal.js';
 
@@ -102,8 +104,14 @@ export function prtsTwoPicks(m, ps) {
  * @returns {{ stage: number, tickBudget: number, order: string, outcomes?: any[] }}
  */
 export function prtsRehearsalLimits(m, ps) {
-  if (prtsTwoPicks(m, ps)) return { stage: 0, tickBudget: 0, order: 'hyper', outcomes: [] };
-  return LIMITS[prtsJudgeOrder(m, ps)];
+  // UV31: her loss exemption (botPrtsKnockouts.js prtsLossExempt) rides with the limits on every route a rehearsal
+  // takes (the server's run, the pool, the host's b.rehearsal task); absent when she holds no knock-out stacker
+  const exempt = prtsLossExempt(gdOf(m, ps), ps);
+  if (prtsTwoPicks(m, ps)) {
+    return { stage: 0, tickBudget: 0, order: 'hyper', outcomes: [], ...(exempt ? { lossExempt: exempt } : {}) };
+  }
+  const base = LIMITS[prtsJudgeOrder(m, ps)];
+  return exempt ? Object.freeze({ ...base, lossExempt: exempt }) : base;
 }
 
 /**

@@ -12,7 +12,10 @@ import { RehearsalRun, RehearsalScore } from '../../server/sim/rehearsal.js';
 import { prtsWaveSummary } from '../../server/match/botPrtsWave.js';
 import { DATA, give, makeMatch } from './harness.js';
 
-/** A finished stand-in battle: `deaths` own operators lost, cleared at `time` game seconds. */
+/**
+ * A finished stand-in battle: `deaths` own operators lost (knocked out and down at the end: the `down` list the PRTS
+ * orders read since UV31), cleared at `time` game seconds.
+ */
 const fakeBattle = ({ leaks = 0, kills = 9, deaths = 0, time = 50, gains = {} }) => ({
   kind: 'normal',
   timeLimit: 120,
@@ -20,7 +23,10 @@ const fakeBattle = ({ leaks = 0, kills = 9, deaths = 0, time = 50, gains = {} })
   step() {},
   result: () => ({
     time, reason: 'cleared',
-    perPlayer: { s0: { leaked: Array.from({ length: leaks }, () => ({ counted: true })), killed: kills, deaths, layerGains: gains } },
+    perPlayer: { s0: {
+      leaked: Array.from({ length: leaks }, () => ({ counted: true })), killed: kills, deaths, layerGains: gains,
+      down: Array.from({ length: deaths }, (_, i) => 100 + i), active: [],
+    } },
   }),
 });
 

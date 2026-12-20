@@ -13,11 +13,14 @@ import { ShadowMatch } from '../../server/match/shadowMatch.js';
 import { createCandidatePool, poolSizeFor, POOL_MAX_WORKERS } from '../../public/js/battle/candidatePool.js';
 import { makeMatch } from './harness.js';
 
-/** A finished stand-in battle for the ranking. */
+/** A finished stand-in battle for the ranking (`deaths` operators down at the end: UV31's `down`). */
 const fake = ({ leaks = 0, kills = 9, deaths = 0, time = 50, boss = 0, kind = 'normal' }) => ({
   kind, timeLimit: 120, finished: true, step() {}, forceEnd() {},
   result: () => ({ time, reason: 'cleared',
-    perPlayer: { s0: { leaked: Array.from({ length: leaks }, () => ({ counted: true })), killed: kills, deaths, bossDamage: boss, layerGains: {} } } }),
+    perPlayer: { s0: {
+      leaked: Array.from({ length: leaks }, () => ({ counted: true })), killed: kills, deaths, bossDamage: boss, layerGains: {},
+      down: Array.from({ length: deaths }, (_, i) => 100 + i), active: [],
+    } } }),
 });
 
 /** A fixed shuffle (no randomness in tests): the outcomes come back in this order. */

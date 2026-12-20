@@ -4,7 +4,18 @@
 // Stand-in battles and a constructed co-op seat: no recording, no full match.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REHEARSAL_ORDERS, RehearsalScore, compareRehearsalOutcomes } from '../../server/sim/rehearsal.js';
+import {
+  activeTiers,
+  compareRehearsalOutcomes,
+  downAtEnd,
+  isLossExempt,
+  LOSS_EXEMPT_UNITS_MAX,
+  operatorsLost,
+  REHEARSAL_ORDERS,
+  RehearsalRun,
+  RehearsalScore,
+} from '../../server/sim/rehearsal.js';
+import { ALLIANCE_TABLE } from '../../server/match/botPrtsAllianceTable.js';
 import { pickOutcomes, poolableLimits } from '../../server/match/botRehearsalPool.js';
 import {
   prtsBossRound,
@@ -13,14 +24,21 @@ import {
   prtsJudgeOrder,
   prtsRehearsalLimits,
 } from '../../server/match/botPrtsJudge.js';
-import { prtsLossCounter } from '../../server/match/botPrtsKnockouts.js';
+import { prtsOperatorsLost } from '../../server/match/botPrtsKnockouts.js';
 import { cloneShadowForPlan } from '../../server/match/botPrtsPlanner.js';
 import { prtsProbeCompare } from '../../server/match/botPrtsProbe.js';
 import { designatedPrtsRole } from '../../server/match/botPrtsRoles.js';
 import { makeMatch } from './harness.js';
 
-/** A stand-in battle of seat s0: `kind` 'normal' or a boss field ('boss' / 'hidden'), its result as given. */
-const fake = ({ kind = 'normal', leaks = 0, kills = 9, deaths = 0, time = 50, gains = {}, boss = 0, reason = 'cleared' }) => ({
+/**
+ * A stand-in battle of seat s0: `kind` 'normal' or a boss field ('boss' / 'hidden'), its result as given. `deaths`
+ * operators knocked out and still down at the end (UV31: the PRTS orders read the down list, `down`, as a pooled
+ * outcome carries it; `active` its alliances), unless `down` is given.
+ */
+const fake = ({
+  kind = 'normal', leaks = 0, kills = 9, deaths = 0, time = 50, gains = {}, boss = 0, reason = 'cleared',
+  down = null, active = [],
+}) => ({
   kind,
   timeLimit: 120,
   finished: true,
@@ -31,6 +49,8 @@ const fake = ({ kind = 'normal', leaks = 0, kills = 9, deaths = 0, time = 50, ga
       s0: {
         leaked: Array.from({ length: leaks }, () => ({ counted: true })),
         killed: kills, deaths, layerGains: gains, bossDamage: boss,
+        down: down ?? Array.from({ length: deaths }, (_, i) => 100 + i),
+        active,
       },
     },
   }),
@@ -237,8 +257,8 @@ test('PRTS judge: the unite order ranks own losses right after the leaks; the an
   const outcomes = [lossless, greedy].map((b) => ({ kind: b.kind, timeLimit: b.timeLimit, result: b.result() }));
   assert.equal(poolableLimits({ stage: 0, tickBudget: 0, order: 'unite' }), true);
   assert.equal(pickOutcomes(outcomes, 's0', 'unite').index, 0);
-  const a = { leaks: 0, boss: 0, gain: 9, kills: 5, deaths: 3, time: 50 };
-  const b = { leaks: 0, boss: 0, gain: 2, kills: 5, deaths: 0, time: 50 };
+  const a = { leaks: 0, boss: 0, gain: 9, kills: 5, deaths: 3, lost: 3, time: 50 };
+  const b = { leaks: 0, boss: 0, gain: 2, kills: 5, deaths: 0, lost: 0, time: 50 };
   assert.ok(prtsProbeCompare(b, a, 'unite') < 0, 'probes: the lossless one under unite');
   assert.ok(prtsProbeCompare(a, b, 'anchor') < 0, 'probes: the greedy one under anchor');
   // the planner weights: today's leak penalty first, every loss of a full board under one leak; the anchor's unchanged
@@ -268,31 +288,75 @@ test('PRTS judge: the planner weights keep each criterion under one step of the 
   assert.deepEqual(prtsCombatWeights('losses', bounds), { layer: 1.4, leak: 25, death: 0, quick: 0, kill: 0.5 }, 'solo: today\'s weights');
 });
 
-// UV31 step 4: the planner's own losses (botPrtsPlanner.js simulateBranchCombat) come from the battle's events; the
-// layout rehearsal's ranking (server/sim/rehearsal.js ORDER_KEYS 'deaths' = BattleResult perPlayer.deaths) is the sim's
-// and unchanged
-test('PRTS judge: an operator that came back is no loss, nor a wanted knock-out (UV31)', () => {
-  const hooks = { death: [], deploy: [] };
-  const battle = { on: (ev, fn) => hooks[ev].push(fn) };
-  const emit = (ev, c) => hooks[ev].forEach((fn) => fn(c));
-  const op = (uid) => ({ uid, kind: 'op', ownerId: 'p1' });
-  const c = prtsLossCounter(battle, 'p1', new Set([3]));
-  // uid 1 knocked out and redeployed (a revive, an immediate or a timed redeploy): no loss
-  emit('death', { unit: op(1), reason: 'killed' });
-  emit('deploy', { unit: op(1), initial: false });
-  assert.equal(c.lost(), 0);
-  // uid 2 knocked out and not back: one loss; a retreat is no loss
-  emit('death', { unit: op(2), reason: 'killed' });
-  emit('death', { unit: { ...op(4) }, reason: 'retreat' });
-  assert.equal(c.lost(), 1);
-  // uid 3 is a wanted knock-out (a stacker under an exit alliance): never a loss; another player's never counts
-  emit('death', { unit: op(3), reason: 'killed' });
-  emit('death', { unit: { uid: 5, kind: 'op', ownerId: 'p2' }, reason: 'killed' });
-  assert.equal(c.lost(), 1);
-  // a move is no return; a battle without hooks has no counter
-  emit('deploy', { unit: op(2), initial: false, move: true });
-  assert.equal(c.lost(), 1);
-  assert.equal(prtsLossCounter({}, 'p1'), null);
-  // the legacy and PRTS rehearsal orders are as they were: 'deaths' is still a key of the sim's orders
+// UV31 step 4b (the owner's approval, 2026-12-20): PRTS's orders count her own operators lost as the operators still
+// down at the end less her exemption (server/sim/rehearsal.js operatorsLost); her planner counts by the same function
+// (botPrtsKnockouts.js prtsOperatorsLost); `perPlayer.deaths` and the default order are untouched
+const EXIT = Object.keys(ALLIANCE_TABLE).find((b) => ALLIANCE_TABLE[b]?.redeploys?.cause === 'exit');
+const OTHER = Object.keys(ALLIANCE_TABLE).find((b) => b !== EXIT);
+
+test('PRTS judge: operators lost are those still down at the end, less the exempt stackers while the gate holds (UV31)', () => {
+  // a battle stand-in with units and a bond snapshot, as the sim's battle has them
+  const unit = (uid, alive, reason = null, kind = 'op') => ({ uid, kind, alive, removeReason: reason });
+  const battle = (units, bonds) => ({ players: [{ playerId: 'p1', units }], getPlayer: () => ({ bonds }) });
+  const units = [
+    unit(1, true, 'killed'), // knocked out and back (any redeploy): not down
+    unit(2, false, 'killed'), // knocked out, not back: down
+    unit(3, false, 'retreat'), // retreated: no knock-out
+    unit(4, false, 'killed'), // the stacker, down at the end
+    unit(5, false, 'killed', 'token'), // a summon is no operator
+  ];
+  const on = { [EXIT]: { active: true, tier: 1 }, [OTHER]: { active: true, tier: 2 } };
+  const b = battle(units, on);
+  assert.deepEqual(downAtEnd(b, 'p1'), [2, 4]);
+  assert.deepEqual(activeTiers(b, 'p1').map(([id]) => id), [EXIT, OTHER].sort());
+  const exempt = { gate: [[EXIT, 1]], units: [[4, [EXIT]]] };
+  assert.equal(isLossExempt(exempt), true);
+  assert.equal(operatorsLost(downAtEnd(b, 'p1'), activeTiers(b, 'p1'), null), 2, 'no exemption: both down');
+  assert.equal(prtsOperatorsLost(b, 'p1', exempt), 1, 'the stacker under an active gate is no loss');
+  // the gate closed (the exit alliance not active on this candidate's board): it is a loss again
+  assert.equal(prtsOperatorsLost(battle(units, { [OTHER]: { active: true, tier: 2 } }), 'p1', exempt), 2);
+  // the gate at a tier the board does not reach: a loss
+  assert.equal(prtsOperatorsLost(b, 'p1', { gate: [[EXIT, 2]], units: [[4, [EXIT]]] }), 2);
+  // its fed alliance not active: a loss
+  assert.equal(prtsOperatorsLost(b, 'p1', { gate: [[EXIT, 1]], units: [[4, ['nonexistentShip']]] }), 2);
+  // malformed or over the caps: refused by the run
+  assert.equal(isLossExempt({ gate: [], units: Array.from({ length: LOSS_EXEMPT_UNITS_MAX + 1 }, (_, i) => [i, []]) }), false);
+  assert.equal(isLossExempt({ gate: [['x', 0]], units: [] }), false);
+  assert.throws(() => new RehearsalRun([], 'p1', 10, { order: 'unite', lossExempt: { gate: 'x' } }), RangeError);
+  // the orders keep their names; 'deaths' is still recorded, the PRTS orders rank by 'lost'
   assert.deepEqual([...REHEARSAL_ORDERS], [null, 'losses', 'anchor', 'hyper', 'boss', 'unite']);
+  const x = { leaks: 0, boss: 0, gain: 1, kills: 1, deaths: 9, lost: 0, time: 50 };
+  const y = { ...x, deaths: 0, lost: 1 };
+  for (const order of ['losses', 'anchor', 'hyper', 'unite']) {
+    assert.ok(compareRehearsalOutcomes(order, x, y) < 0, `${order}: ranks by lost, not by deaths`);
+  }
+});
+
+test('PRTS judge: five knock-outs that came back under Resilient against a clean board with fewer stacks (UV31)', () => {
+  // equal leaks (none). A: the stacker was knocked out five times and came back each time (down at the end: none),
+  // 20 stacks gained. B: no knock-out at all, 8 stacks gained
+  const a = fake({ leaks: 0, deaths: 5, down: [], gains: { b: 20 }, active: [[EXIT, 1]] });
+  const b = fake({ leaks: 0, deaths: 0, gains: { b: 8 }, active: [[EXIT, 1]] });
+  const exempt = { gate: [[EXIT, 1]], units: [[7, [EXIT]]] };
+  const outcomes = (list) => list.map((x) => ({ kind: x.kind, timeLimit: x.timeLimit, result: x.result() }));
+  for (const list of [[a, b], [b, a]]) {
+    const ia = list.indexOf(a);
+    // hyper: more stacks first; anchor: no leaks, then more stacks; unite: no leaks, then the fewest casualties, then
+    // more stacks: A has none (everything came back), so its stacks decide; the old count (5 knock-outs) picked B
+    for (const order of ['hyper', 'anchor', 'unite']) {
+      assert.equal(pickOutcomes(outcomes(list), 's0', order, exempt).index, ia, `${order}: A`);
+    }
+    // the stacker still down at the end: exempt while Resilient is active, so unite still takes A
+    const aDown = fake({ leaks: 0, deaths: 5, down: [7], gains: { b: 20 }, active: [[EXIT, 1]] });
+    const swapped = list.map((x) => (x === a ? aDown : x));
+    assert.equal(pickOutcomes(outcomes(swapped), 's0', 'unite', exempt).index, ia, 'unite: an exempt stacker down is no casualty');
+    // without Resilient active on that board it is one casualty, and unite takes the clean board B
+    const aNoGate = fake({ leaks: 0, deaths: 5, down: [7], gains: { b: 20 }, active: [] });
+    const closed = list.map((x) => (x === a ? aNoGate : x));
+    assert.equal(pickOutcomes(outcomes(closed), 's0', 'unite', exempt).index, list.indexOf(b), 'unite: a real casualty');
+    // the battle-level route scores the same as the pool's (RehearsalScore on the stand-in battles)
+    const s = new RehearsalScore('s0', { order: 'unite', lossExempt: exempt });
+    list.forEach((x, i) => s.note(x, i));
+    assert.equal(s.index, ia);
+  }
 });

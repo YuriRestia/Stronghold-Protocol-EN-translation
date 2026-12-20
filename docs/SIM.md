@@ -39,7 +39,10 @@ server/sim/
                    then the earlier candidate (a boss field: leader damage less a leak's cost first, no early stop —
                    §37.61); the same early stop and tick cap on both sides; optional orders (`limits.order`:
                    'losses', and the PRTS role orders 'anchor', 'hyper', 'boss', REHEARSAL_ORDERS) rank by their
-                   own keys, and only an order ranking leaks first stops a candidate early
+                   own keys, and only an order ranking leaks first stops a candidate early; those orders rank own
+                   losses by `lost` (`operatorsLost`: the player's operators still down at the end — `removeReason`
+                   'killed' and not `alive`, read off the battle or a pooled outcome's `down` / `active` — less the
+                   caller's `limits.lossExempt`), not by `perPlayer.deaths`; the default order never reads it
   simdata.js       data access + normalisation (data/*.json, research fallback)
   content/index.js installContent / setupUnitKit / registerAllMeta
   content/enemies/ helpers.js, archetypes.js, one kit file per special type + leaders.js (content/enemies.js builds KITS)

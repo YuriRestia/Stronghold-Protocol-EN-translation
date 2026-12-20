@@ -448,10 +448,14 @@ are that chance × (knock-outs + measured retreats); its SP on a knock-out is SP
 (`botPrtsSkillUptime.js` `rate`), read as skill uptime like Swift's refund; the knock-out traits' stacks to Resilient
 enter its projection, and those to the core count the knock-outs Resilient adds. A core member whose knock-out feeds the
 candidate or the core is fielded in that candidate's probe in place of the weakest carrier that is not a member. Her
-planner's own losses (`botPrtsPlanner.js` `simulateBranchCombat`, `prtsLossCounter`) no longer count an operator that
-came back, nor a knock-out stacker while Resilient is active; the layout rehearsal's ranking is the sim's
-(`server/sim/rehearsal.js` ORDER_KEYS `deaths` = BattleResult `perPlayer.deaths`, every knock-out) and is unchanged:
-changing it needs a per-player count of operators lost that leaves those out, which the sim does not keep. The item
+own operators lost, in every PRTS order of the layout rehearsal (`losses`, `anchor`, `hyper`, `unite`: the key `lost`
+in `server/sim/rehearsal.js` ORDER_KEYS, which used `deaths`), in the pool's ranking, in her buy probes and in her
+planner, are one count (`operatorsLost`): her operators still down at the end of the battle (knocked out and not back:
+any redeploy brings one back), less her exemption (`botPrtsKnockouts.js` `prtsLossExempt`, sent as `limits.lossExempt`):
+every ground operator she holds whose knock-out trait feeds alliances, exempt on a candidate where Resilient is active
+at its tier and one of those alliances is active. It is read off the battle itself (`downAtEnd`, `activeTiers`), and a
+pooled outcome carries the same two lists, so the server's run, the pool workers and the host's `b.rehearsal` task rank
+alike; `perPlayer.deaths` (every knock-out) and the legacy order are untouched. The item
 that drains its carrier (`periodic_damage`, `server/sim/content/items/battle.js` 420-424) goes on the stacker it adds the
 most stacks to: its maximum HP against the drain over the battle's length gives the knock-outs it adds (with the
 carrier's measured life when a probe kept one), with no HP cost counted, and the shop buys it for one at priority 60 +
@@ -459,7 +463,8 @@ its tier (`botPrtsItems.js` `drainStackCarrier`).
 
 Her rehearsals are judged by her role (playbook RH2, `botPrtsJudge.js` `prtsJudgeOrder`; `server/sim/rehearsal.js`
 orders `anchor`, `hyper`, `boss`). A co-op anchor (support included) ranks fewer counted leaks, then more stacks gained,
-then fewer own operators lost, then the quicker clear; a hyper (her designated role, before the LP demotion: no LP floor)
+then fewer own operators lost (since UV31: still down at the end, less her exemption, above), then the quicker clear; a
+hyper (her designated role, before the LP demotion: no LP floor)
 ranks more stacks first, then leaks, losses and clear time; a boss round (its round record in the mode data says
 `isBoss` or `isHidden`) ranks only the boss pool emptied soonest, then the most leader damage, for either role; solo keeps
 the `losses` order. Leader damage and kills rank below those keys, and only an order that ranks leaks first stops a

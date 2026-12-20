@@ -103,11 +103,13 @@ export function candidateBattle(spec, ds) {
 
 /**
  * Rank the outcomes in candidate order, as RehearsalRun does: index i's outcome, or null / undefined for a candidate that
- * left none (not built, failed, not finished in time).
+ * left none (not built, failed, not finished in time). `lossExempt` (UV31, server/sim/rehearsal.js isLossExempt): the
+ * caller's loss exemption, applied to each outcome's own `down` / `active` record as RehearsalRun applies it to the
+ * battle; the pool's workers never see it.
  * @returns {{ index: number, scored: number }} the winner (0 when nothing was scored) and how many were ranked
  */
-export function pickOutcomes(outcomes, playerId, order = null) {
-  const score = new RehearsalScore(playerId, { order });
+export function pickOutcomes(outcomes, playerId, order = null, lossExempt = null) {
+  const score = new RehearsalScore(playerId, { order, lossExempt });
   let scored = 0;
   for (let i = 0; i < outcomes.length; i++) {
     const o = outcomes[i];
@@ -194,7 +196,7 @@ export function createPooledRehearsalJob(m, ps, chosen, plans, inputs, cap, limi
     extend: null,
     /** The best of the finished candidates (in order) and the stats of what was simulated. */
     refresh() {
-      const { index, scored } = pickOutcomes(outcomes, ps.playerId, limits?.order ?? null);
+      const { index, scored } = pickOutcomes(outcomes, ps.playerId, limits?.order ?? null, limits?.lossExempt ?? null);
       job.best = job.plans[index] || job.best;
       job.stats = { pooled: true, candidates: n, completed: scored, choice: index,
         simulated: outcomes.map((o, i) => (o !== undefined ? i : -1)).filter((i) => i >= 0) };
@@ -245,7 +247,7 @@ export function createPooledRehearsalJob(m, ps, chosen, plans, inputs, cap, limi
     const out = [];
     for (let k = 0; k < n; k++) { // loop-cap: the candidates (one taken a pass)
       if (!left.some(Boolean)) break;
-      const { index } = pickOutcomes(left, ps.playerId, limits?.order ?? null);
+      const { index } = pickOutcomes(left, ps.playerId, limits?.order ?? null, limits?.lossExempt ?? null);
       if (!left[index]) break;
       out.push(job.plans[index]);
       left[index] = null;

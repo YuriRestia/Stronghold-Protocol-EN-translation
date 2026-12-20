@@ -134,8 +134,8 @@ test('PRTS probe: the result equals the real battle on that board', () => {
     const real = run.score;
     assert.ok(real.leaks > 0, 'a wave the board cannot hold (the comparison is not trivial)');
     assert.deepEqual(
-      { leaks: probe.leaks, kills: probe.kills, deaths: probe.deaths, time: probe.time, gain: probe.gain },
-      { leaks: real.leaks, kills: real.kills, deaths: real.deaths, time: real.time, gain: real.gain },
+      { leaks: probe.leaks, kills: probe.kills, deaths: probe.deaths, lost: probe.lost, time: probe.time, gain: probe.gain },
+      { leaks: real.leaks, kills: real.kills, deaths: real.deaths, lost: real.lost, time: real.time, gain: real.gain },
     );
   } finally {
     h.m.dispose();
