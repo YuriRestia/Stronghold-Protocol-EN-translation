@@ -209,6 +209,60 @@ test('PRTS probe: the probes stay inside the prep rehearsal count and the layout
   }
 });
 
+// Kjerag (data/chess.json prices 3 and 2) and the strategy with the first-Kjerag-buy price (data/bands.json
+// band_sciurus: first_buy_in_round_char_price_change { price 1, bond kjeragShip })
+const KJ_CLIFFHEART = 'chess_char_2_03_a';
+const KJ_MATTERHORN = 'chess_char_1_02_a';
+
+/** Seat 0 as seat() builds it, a Kjerag focus, strategy `band`, the shop Matterhorn then Cliffheart. */
+function tokenSeat(band, funds) {
+  const s = seat({ funds, ids: [KJ_MATTERHORN, KJ_CLIFFHEART] });
+  s.p0.bandId = band;
+  s.p0.counters = {};
+  s.p0.botStrategyState.prts.focus = 'kjeragShip';
+  s.p0.recompute();
+  return s;
+}
+
+test('PRTS probe: while the first-buy price is unspent the probe never moves it off its card (alliance step 4)', () => {
+  // 3 funds: Cliffheart at 1 with the token, then Matterhorn at 2. Matterhorn first would take the token (saving 1, not
+  // 2) and leave Cliffheart at 3, which the funds no longer reach.
+  const { h, m, p0 } = tokenSeat('band_sciurus', 3);
+  try {
+    const plan = prtsSpendPlan(m, p0, buildContext(m, p0), { shops: [] });
+    const opt = (id) => plan.options.find((o) => p0.shop.slots[o.idx].id === id);
+    assert.equal(plan.token?.unused, true);
+    assert.equal(plan.token.card, opt(KJ_CLIFFHEART).idx, 'the token saves most on Cliffheart');
+    assert.equal(plan.buys[0], plan.token.card, 'bought first');
+    assert.equal(plan.held, 3, '1 + 2');
+    assert.ok(opt(KJ_CLIFFHEART).v - opt(KJ_MATTERHORN).v <= PROBE_MARGIN, 'Matterhorn is within the margin');
+    const pick = prtsProbeBuyPick(m, p0, plan);
+    assert.ok(!pick || pick.slot === plan.token.card, `the probe keeps the token card first (${pick?.line})`);
+  } finally {
+    h.m.dispose();
+  }
+  // the buy loop buys Cliffheart first and both cards for the planned funds
+  const b = tokenSeat('band_sciurus', 3);
+  try {
+    const first = firstBuy(b.p0, prtsBuyLoopSteps(b.m, b.p0, { fillOnly: false, maxRefreshes: 0, infinite: false }));
+    assert.equal(first, KJ_CLIFFHEART, `first buy ${b.gd.chess(first)?.appellation}`);
+    assert.ok(b.p0.shop.slots[0].sold && b.p0.shop.slots[1].sold, 'both bought');
+    assert.equal(b.p0.funds, 0, 'funds after the buys: 3 - 3, as planned');
+  } finally {
+    b.h.m.dispose();
+  }
+  // without the token the probe weighs the two as before
+  const n = tokenSeat('band_justin', 5);
+  try {
+    const plan = prtsSpendPlan(n.m, n.p0, buildContext(n.m, n.p0), { shops: [] });
+    assert.equal(plan.token, undefined, 'no token');
+    assert.ok(prtsProbeBuyPick(n.m, n.p0, plan), 'Matterhorn is probed against Cliffheart');
+    assert.ok(prtsProbeStats(n.m, n.p0).sims >= 2);
+  } finally {
+    n.h.m.dispose();
+  }
+});
+
 test('PRTS probe: no live state changes, and a repeated probe is memoised', () => {
   const { h, m, p0 } = seat({ ids: [BLEMISHINE, SKADI] });
   try {

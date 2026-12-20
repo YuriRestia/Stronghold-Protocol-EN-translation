@@ -393,6 +393,10 @@ const LINE_MAX = 200;
  * itself; then the board without a buy, when the budget still allows (shown in the trace only). An alternative takes
  * the static pick's place only when its probe is strictly better on the judge order (prtsProbeCompare); equal probes
  * keep the static order. Nothing is probed without a rival within the margin.
+ * Alliance step 4: while the once-per-round price token is unspent (the plan's `token.unused`, botPrtsEconomy.js
+ * prtsPriceToken), a card of the token's alliance (`qual`) is no rival: bought first it would take the discount the plan
+ * gave the card it saves most on (`token.card`, bought first), or kept for a later shop. A rival outside the alliance
+ * leaves the token where the plan put it. The token card's affordability counts its discounted price.
  * @returns {null | { slot: number, changed: boolean, line: string }} null: the static pick stands untested
  */
 export function prtsProbeBuyPick(m, ps, plan) {
@@ -400,7 +404,10 @@ export function prtsProbeBuyPick(m, ps, plan) {
   if (width < 2 || !plan?.buys?.length || !Array.isArray(plan.options)) return null;
   const gd = gdOf(m, ps);
   const slotOf = (o) => ps.shop.slots[o.idx];
-  const unit = (o) => o.kind === 'chess' && !!slotOf(o) && !slotOf(o).sold && o.price <= ps.funds;
+  const tokenOpen = !!plan.token?.unused;
+  // the price the buy pays now: the token card's less what the token saves on it
+  const payNow = (o) => o.price - (tokenOpen && o.idx === plan.token.card && o.save ? o.save.funds : 0);
+  const unit = (o) => o.kind === 'chess' && !!slotOf(o) && !slotOf(o).sold && payNow(o) <= ps.funds;
   const best = plan.options.find((o) => o.idx === plan.buys[0]);
   if (!best || !unit(best) || ps.completesChessMerge(slotOf(best).id)) return null;
   // the profile table shortlists (UV4, UV16): among the rivals within the margin, one that fills a board need the
@@ -410,7 +417,8 @@ export function prtsProbeBuyPick(m, ps, plan) {
   const opensNeed = (o) => (o.fills || []).some((k) => !bestFills.has(k));
   // a further copy of an operator (the plan's `copy`, row SP17) is the same unit as its first copy: no rival
   const rivals = plan.options
-    .filter((o) => o !== best && !o.copy && unit(o) && best.v - o.v <= PROBE_MARGIN && !ps.completesChessMerge(slotOf(o).id))
+    .filter((o) => o !== best && !o.copy && unit(o) && best.v - o.v <= PROBE_MARGIN && !ps.completesChessMerge(slotOf(o).id)
+      && !(tokenOpen && o.qual))
     .map((o, i) => ({ o, i, first: opensNeed(o) ? 0 : 1 }))
     .sort((a, b) => a.first - b.first || a.i - b.i)
     .map((x) => x.o)

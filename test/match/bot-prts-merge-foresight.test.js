@@ -381,9 +381,10 @@ const KJ_DEGENBRECHER = 'chess_char_6_19_a'; // tier 6; garrison_155_a: on deplo
 /**
  * A Kjerag anchor at 4 of 6 members (three fielded plus a freeze supplier), shop level 3, with a pair of a tier-3
  * non-Kjerag operator in the hand and its third copy in the shop next to Pramanix at 1 fund (the price she pays with
- * the Sciurus discount), funds for one of the two.
+ * the Sciurus discount), funds for one of the two. `fullPrice`: Pramanix at its data price (chess.json 3) instead;
+ * `pairTier`: the pair's tier.
  */
-function kjeragAnchor(seed) {
+function kjeragAnchor(seed, { fullPrice = false, pairTier = 3 } = {}) {
   const s = seat(seed, { round: 9, level: 3, funds: 3 });
   const { h, gd, p0, card, candidates, pairUp } = s;
   p0.botStrategyState.prts.focus = 'kjeragShip';
@@ -392,10 +393,10 @@ function kjeragAnchor(seed) {
     give(h.m, p0, id, 'board', legalTileFor(h.m, p0, id));
   }
   p0.recompute();
-  const pairId = candidates.find((id) => gd.tierOf(id) === 3 && !(gd.chess(id)?.bonds || []).includes('kjeragShip')
+  const pairId = candidates.find((id) => gd.tierOf(id) === pairTier && !(gd.chess(id)?.bonds || []).includes('kjeragShip')
     && gd.mergeCount(id) === 3);
   pairUp(pairId);
-  const member = { ...card(KJ_PRAMANIX), basePrice: 1 };
+  const member = fullPrice ? card(KJ_PRAMANIX) : { ...card(KJ_PRAMANIX), basePrice: 1 };
   p0.shop.slots = p0.shop.slots.map((x, i) => {
     if (i === 0) return member;
     if (i === 1) return card(pairId);
@@ -434,6 +435,67 @@ test('SP18: with the merge reward read, member and merge are compared by value',
     assert.ok(member && merge && !merge.unread, 'the merge reward is read');
     assert.deepEqual(plan.buys, [merge.v > member.v ? 1 : 0], 'the higher value is bought');
   } finally {
+    h.m.dispose();
+  }
+});
+
+/** Seat 0's spending plan of a Kjerag anchor (kjeragAnchor), with the member and the merge options. */
+function anchorPlan(h, p0) {
+  const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+  return { plan, member: plan.options.find((o) => o.idx === 0), merge: plan.options.find((o) => o.idx === 1) };
+}
+
+test('SP18: a needed main-alliance member at full price beats a merge she has not read', (t) => {
+  const { h, p0 } = kjeragAnchor(181, { fullPrice: true });
+  const real = h.m.rngShop;
+  // a shop stream that cannot be cloned: the merge has no read and keeps the tier value
+  h.m.rngShop = Object.assign(() => real(), { state: () => 'opaque' });
+  try {
+    assert.equal(p0.priceOf(p0.shop.slots[0]), 3, 'Pramanix at its full price');
+    const { plan, member, merge } = anchorPlan(h, p0);
+    t.diagnostic(`member ${member?.v?.toFixed(1)}, unread merge ${merge?.v?.toFixed(1)} (assumed reward ${merge?.guess})`);
+    assert.ok(member?.protect, 'a new Kjerag member she would field is needed at any price');
+    assert.ok(merge?.unread && merge.guess > 0, 'the merge rests on an assumed reward');
+    assert.ok(merge.v > member.v, 'by its tier value the merge would win');
+    assert.ok(merge.v - merge.guess < member.v, 'what she knows of the merge (the elite) is worth less');
+    assert.deepEqual(plan.buys, [0], 'she buys the member');
+  } finally {
+    h.m.rngShop = real;
+    h.m.dispose();
+  }
+});
+
+test('SP18: a full-price needed member loses only to a read merge really worth more', (t) => {
+  // the same anchor with a tier-1 pair: the read offer at seed 181 is worth more than the member, at seed 182 less
+  for (const [seed, winner] of [[181, 'merge'], [182, 'member']]) {
+    const { h, p0 } = kjeragAnchor(seed, { fullPrice: true, pairTier: 1 });
+    try {
+      const { plan, member, merge } = anchorPlan(h, p0);
+      t.diagnostic(`seed ${seed}: member ${member?.v?.toFixed(1)}, read merge ${merge?.v?.toFixed(1)}`);
+      assert.ok(member?.protect && merge && !merge.unread, 'a needed member against a read merge');
+      assert.equal(merge.v > member.v ? 'merge' : 'member', winner, `seed ${seed}: the fixture's order`);
+      assert.deepEqual(plan.buys, [winner === 'merge' ? 1 : 0], `seed ${seed}: the higher real value is bought`);
+    } finally {
+      h.m.dispose();
+    }
+  }
+});
+
+test('SP18: a main-alliance operator she already owns is no needed member, so an unread merge keeps its value', (t) => {
+  const { h, p0 } = kjeragAnchor(181, { fullPrice: true });
+  give(h.m, p0, KJ_PRAMANIX, 'hand');
+  p0.recompute();
+  const real = h.m.rngShop;
+  h.m.rngShop = Object.assign(() => real(), { state: () => 'opaque' });
+  try {
+    const { plan, member, merge } = anchorPlan(h, p0);
+    t.diagnostic(`second Pramanix ${member?.v?.toFixed(1)}, unread merge ${merge?.v?.toFixed(1)}`);
+    assert.ok(merge?.unread, 'the merge is unread');
+    assert.ok(!member?.protect, 'a second copy is not a new member');
+    assert.deepEqual(plan.buys, [merge.v > (member?.v ?? -Infinity) ? 1 : 0], 'compared by value, unprotected');
+    assert.deepEqual(plan.buys, [1], 'the merge');
+  } finally {
+    h.m.rngShop = real;
     h.m.dispose();
   }
 });

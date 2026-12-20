@@ -284,11 +284,16 @@ more than 0 whose off-core members fit the board slots the core leaves is played
 centerpiece and each alliance's worth, and the theater lists every second alliance. Not valued by this reading:
 `valued: false` effects, timed effects other than SP on skill end, DEF / RES ignore, HP and DEF, redeploys and revives,
 price and refresh economy, Investor's obtain repeat, and alliances counted on elites or on exactly one member. A spending plan that
-passes a new main-alliance member she would field, priced at no more than its sale price, takes no merge valued by the
-tier value (no reward read), in the live shop or a later one; a merge she read is compared by value (playbook SP18).
-A strategy whose first qualifying buy of the round is cheaper (`data/bands.json` `first_buy_in_round_char_price_change`,
-`prtsPriceToken`) is a token in the plan: its cards are valued at their price without it, the plan gives it to the
-picked card it saves most on and buys that card first, and carries it unused into the shops it peeks. The same reader finds her re-trigger
+passes a needed new main-alliance member (one she would field, so it raises her count toward the next threshold, or one
+that fills a board need the needs reading names), at any price, counts a merge valued by the tier value (no reward read),
+in the live shop or a later one, only at what she knows of it: the elite, without the reward points the tier value
+assumes (a read merge is the elite plus the pick she read, so an unread one is a read one whose pick is unknown). A
+merge she read is compared by its full value (playbook SP18). A strategy whose first qualifying buy of the round is
+cheaper (`data/bands.json` `first_buy_in_round_char_price_change`, `prtsPriceToken`) is a token in the plan: its cards
+are valued at their price without it, the plan gives it to the picked card it saves most on and buys that card first,
+and carries it unused into the shops it peeks. While it is unspent the buy probe (`botPrtsProbe.js` `prtsProbeBuyPick`)
+tests no rival of the token's alliance, so a probe never moves the discount off that card; rivals outside the alliance
+are tested as before. The same reader finds her re-trigger
 engine (rows 8c, 8d; `botPrtsTraits.js` `seatEngine`, `engineBuyValue`, new `botPrtsRetrigger.js`): a re-trigger
 source fires other operators' when-obtained traits again, a strategy buff (Suzuran's strategy, `data/bands.json`
 `round_start_activate_char_chess_effect_in_board`: at each round start, one fielded operator with an obtain trait, the
