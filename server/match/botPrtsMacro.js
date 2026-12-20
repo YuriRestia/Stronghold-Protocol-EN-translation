@@ -60,27 +60,30 @@ const poolPick = (charId, uniEquipId, skills, tableSlots) => Object.freeze({
  * skill rule agreed with the owner on 2026-12-20 (playbook DR7b; `skills`: one index = that skill always, two = drawn
  * at even odds from the match seed; indices are 0-based as in the picks, S2 = 1, S3 = 2), and `tableSlots`, the slots
  * the profile table measures it in (tools/prts-unit-profiles.mjs diyPickItems: every skill of each). A slot of the
- * table is only where the row was measured, not where she may field it: any owned pick fits any slot.
+ * table is only where the row was measured, not where she may field it: any owned pick fits any slot. The table keys
+ * a pick by its slot (botPrtsUnitProfile.js prtsDiyKey), and her loadouts (`prts`) fill the tier 6 slots, so every
+ * pick lists at least one of them; Talulah, Kal'tsit Esperanta, Clementia and Angelina the Mellow Wish list both
+ * (the owner asked for tier 6 rows on 2026-12-20; the two slots have the same tier and shop level,
+ * data/backups.json `diy.slots`).
+ * A pick fielded in a slot the table lacks reads as unmeasured (botPrtsUnitProfile.js prtsUnitLookup 'data').
  * Order: the table's lane damage rank at her agreed skill (version 10, last band), the ranking used when the match
- * has no table.
+ * has no table. Logos left the pool on the owner's decision of 2026-12-20 (eight picks).
  */
 export const PRTS_DIY_POOL = Object.freeze([
   // Ch'en the Dawnstreak (Yan)
   poolPick('char_1050_chen3', 'uniequip_002_chen3', [S3], [SLOT_5B, SLOT_6B]),
   // Clementia (Ægir)
-  poolPick('char_4231_clemnt', null, [S2, S3], [SLOT_5B]),
+  poolPick('char_4231_clemnt', null, [S2, S3], [SLOT_5B, SLOT_6A, SLOT_6B]),
   // Wiš'adel
   poolPick('char_1035_wisdel', 'uniequip_002_wisdel', [S3], [SLOT_6A]),
   // Talulah
-  poolPick('char_4247_oxi', null, [S3], [SLOT_5A]),
+  poolPick('char_4247_oxi', null, [S3], [SLOT_5A, SLOT_6A, SLOT_6B]),
   // Kal'tsit Esperanta
-  poolPick('char_1052_kalts2', null, [S2], [SLOT_5A]),
+  poolPick('char_1052_kalts2', null, [S2], [SLOT_5A, SLOT_6A, SLOT_6B]),
   // Morpheus (Victoria)
   poolPick('char_4152_morphs', 'uniequip_002_morphs', [S3], [SLOT_6B]),
   // Angelina the Mellow Wish (Siracusa)
-  poolPick('char_1015_aglna2', null, [S2, S3], [SLOT_5B, SLOT_6B]),
-  // Logos
-  poolPick('char_4133_logos', 'uniequip_002_logos', [S3], [SLOT_6A]),
+  poolPick('char_1015_aglna2', null, [S2, S3], [SLOT_5B, SLOT_6A, SLOT_6B]),
   // Sakiko Togawa
   poolPick('char_4182_oblvns', 'uniequip_002_oblvns', [S3], [SLOT_6A]),
 ]);
@@ -136,10 +139,13 @@ export function prtsDiyGrade(gd, entry, skillIndex) {
   return null;
 }
 
-/** The core alliances of a pool pick (its composed record's bonds that are core), [] without data. */
-function coreAlliancesOf(gd, entry) {
+/**
+ * The alliances of a pool pick: `bonds`, its composed record's bonds (shared/diy.js diyRecord: derived from the
+ * operator's factions), and `core`, those that are core alliances; both [] without data.
+ */
+function alliancesOf(gd, entry) {
   if (!gd?.raw) {
-    return [];
+    return { bonds: [], core: [] };
   }
   let rec;
   try {
@@ -147,7 +153,21 @@ function coreAlliancesOf(gd, entry) {
   } catch {
     rec = null;
   }
-  return (rec?.bonds || []).filter((b) => gd.bond?.(b)?.isCore);
+  const bonds = Array.isArray(rec?.bonds) ? [...rec.bonds] : [];
+  return { bonds, core: bonds.filter((b) => gd.bond?.(b)?.isCore) };
+}
+
+/**
+ * Whether a ranked pick is banned this match, given `off`, the alliances switched off (the drawn bans and the mode's
+ * static list, MatchCore.js setup): every core alliance it has is off, or every alliance it has is off, in which case
+ * the game gives it no stock at all (server/match/player/diy.js buildDiyStock). A pick with no alliance, or with only
+ * the never-banned 协防 (emptyShip), is never banned.
+ * @param {{ bonds: string[], core: string[] }} row
+ * @param {Set<string>} off
+ */
+function isBannedPick(row, off) {
+  const allOff = (list) => list.length > 0 && list.every((b) => off.has(b));
+  return allOff(row.core) || allOff(row.bonds);
 }
 
 /**
@@ -159,7 +179,8 @@ function coreAlliancesOf(gd, entry) {
 export function prtsDiyRanked(seed, gd) {
   const rows = PRTS_DIY_POOL.map((entry, order) => {
     const skillIndex = prtsDiySkillFor(seed, entry);
-    return { entry, order, skillIndex, grade: prtsDiyGrade(gd, entry, skillIndex), core: coreAlliancesOf(gd, entry) };
+    const { bonds, core } = alliancesOf(gd, entry);
+    return { entry, order, skillIndex, grade: prtsDiyGrade(gd, entry, skillIndex), bonds, core };
   });
   const lane = (r) => (r.grade ? r.grade.lane : -Infinity);
   const single = (r) => (r.grade ? r.grade.single : -Infinity);
@@ -171,25 +192,47 @@ export function prtsDiyRanked(seed, gd) {
  * order over `slots.length` rounds, starting from a seat drawn from the seed (deriveSeed(seed, 'prts-diy-order')), so
  * every seat gets a strong and a weaker pick and the team fields as much of the pool as it can (the game allows one pick
  * on several players: each has its own stock, shared/diy.js validateDiyPicks checks one roster). A seat never takes an
- * operator twice (one owned operator fills one slot) nor a second pick of a core alliance it already holds; a pick a
- * teammate holds is taken only when no other pick fits. Each pick goes to a free slot the table measured it in, else to
- * the first free slot. Same seed, seat, team and slots: the same loadout.
- * @param {{ seed: number, seat: number, teamSeats?: number[], slots: readonly string[], gd?: object|null }} opts
+ * operator twice (one owned operator fills one slot) nor a second pick of a core alliance it already holds. The
+ * match's bans (`off`, the alliances switched off: they come from the seed, drawn at setup before the loadouts,
+ * MatchCore.js) steer the draft, the owner's decision of 2026-12-20: a seat takes, in this order, the best fitting pick
+ * that is not banned (isBannedPick) and no teammate holds; then a pick with no core alliance a teammate holds (a pick of
+ * 协防 alone is never banned); then any pick that is not banned; then what is left, banned picks last. Each pick goes
+ * to a free slot the table measured it in, else to the first free slot. Same seed, seat, team, slots and bans: the
+ * same loadout. With nothing banned it is the draft of before (untaken picks first, in rank order) up to which
+ * teammate's pick a seat shares once the pool runs out (one with no core alliance first): the `prts` profile's two
+ * tier 6 slots on up to four seats never run it out.
+ * @param {{ seed: number, seat: number, teamSeats?: number[], slots: readonly string[], gd?: object|null,
+ *   off?: Iterable<string> }} opts
  * @returns {Readonly<Record<string, { charId: string, skillIndex: number, uniEquipId: string|null }>>}
  */
-export function prtsDiyLoadout({ seed, seat, teamSeats = [seat], slots, gd = null }) {
+export function prtsDiyLoadout({ seed, seat, teamSeats = [seat], slots, gd = null, off = [] }) {
   const team = [...new Set([...teamSeats, seat])].sort((a, b) => a - b);
-  const ranked = prtsDiyRanked(seed, gd);
+  const offSet = new Set(off);
+  const ranked = prtsDiyRanked(seed, gd).map((r) => ({ ...r, banned: isBannedPick(r, offSet) }));
   const start = Math.floor(createRng(deriveSeed((Number(seed) >>> 0) || 1, 'prts-diy-order'))() * team.length);
   const forward = team.map((_, i) => team[(start + i) % team.length]);
   const held = new Map(team.map((s) => [s, []]));
   const taken = new Set();
+  // the steps of a seat's pick, first match wins (each over the ranked pool, among the picks that fit the seat)
+  const steps = [
+    (r) => !r.banned && !taken.has(r.entry.charId),
+    (r) => !r.banned && r.core.length === 0,
+    (r) => !r.banned,
+    (r) => !taken.has(r.entry.charId),
+    () => true,
+  ];
   for (let round = 0; round < slots.length; round++) {
     for (const s of round % 2 ? [...forward].reverse() : forward) {
       const mine = held.get(s);
       const fits = (r) => !mine.some((x) => x.entry.charId === r.entry.charId)
         && !r.core.some((b) => mine.some((x) => x.core.includes(b)));
-      const pick = ranked.find((r) => fits(r) && !taken.has(r.entry.charId)) ?? ranked.find(fits);
+      let pick = null;
+      for (const step of steps) {
+        pick = ranked.find((r) => fits(r) && step(r)) ?? null;
+        if (pick) {
+          break;
+        }
+      }
       if (pick) {
         mine.push(pick);
         taken.add(pick.entry.charId);
@@ -220,9 +263,11 @@ export function prtsDiyLoadout({ seed, seat, teamSeats = [seat], slots, gd = nul
 /**
  * The loadout of PRTS seat `seat` in match `m` (MatchCore setup, the profile's diyPicksFor): its team is every bot seat
  * of its squad played by the same strategy; a human seat is never in it (a human, under AI 托管 or not, keeps the picks
- * the seat brought: MatchCore asks only bot seats, and a human's picks come from its seat, PlayerState). Without a
- * match: seed 1, the seat alone, no table.
- * @param {any} m the match (seed, order, botFor, gd, squads) or null
+ * the seat brought: MatchCore asks only bot seats, and a human's picks come from its seat, PlayerState). The bans are
+ * the match's own (`disabledBonds` + `staticInactiveBonds`), which MatchCore.js sets from the seed's setup stream
+ * (pool.js drawDisabledBonds on rngSetup) just before it asks for the loadouts; a match without them (a tool's stub)
+ * drafts with none. Without a match: seed 1, the seat alone, no table, no bans.
+ * @param {any} m the match (seed, order, botFor, gd, squads, disabledBonds, staticInactiveBonds) or null
  * @param {number} seat
  * @param {readonly string[]} slots
  */
@@ -236,7 +281,10 @@ export function prtsDiyPicksFor(m, seat, slots) {
   const teamSeats = m.order
     .filter((p) => p.isBot && (squad == null || p.squad === squad) && (typeof m.botFor !== 'function' || m.botFor(p)?.id === botId))
     .map((p) => p.seat);
-  return prtsDiyLoadout({ seed: m.seed, seat, teamSeats, slots, gd: m.gd });
+  // an array on a live match (MatchCore.js); a Set is read the same
+  const listOf = (x) => (Array.isArray(x) || x instanceof Set ? [...x] : []);
+  const off = [...listOf(m.disabledBonds), ...listOf(m.staticInactiveBonds)];
+  return prtsDiyLoadout({ seed: m.seed, seat, teamSeats, slots, gd: m.gd, off });
 }
 
 const TEAM_MEDIC_BAND = 'band_amedic';

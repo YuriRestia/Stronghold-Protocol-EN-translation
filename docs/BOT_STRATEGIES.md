@@ -373,17 +373,27 @@ every loss of a full board weighs less than one leak, and an alternative that lo
 equal leaks does not take its place). A boss round keeps the boss order.
 
 Her custom (自选) loadout is drawn per match and seat from one pool (`botPrtsMacro.js` `PRTS_DIY_POOL`, playbook DR7 /
-DR7b): her nine picks, each with its module and the skill agreed with the owner (one fixed skill, or two drawn at even
-odds from the match seed on the pick's own stream, `deriveSeed(seed, 'prts-diy:<operator>')`, so no shop, meta or bot
-stream moves). `prtsDiyRanked` orders the picks by the profile table's lane damage at the skill drawn (`jobs.dealsRank`,
-last band, elite form, the row of the pick's highest-tier measured slot; single target breaks ties; the pool order
-without a table), and `prtsDiyLoadout` lets the team's PRTS seats (the bot seats of a squad playing the same strategy)
-draft them in a snake order from a seed-drawn first seat over the tactic's slots (`prts`: the two tier 6 slots): never
-an operator twice in a loadout (one owned operator fills one slot, shared/diy.js `validateDiyPicks`), at most one pick
-per core alliance, a pick a teammate holds only when nothing else fits (the game allows it: each player has a stock of
-its own). A pick goes to a slot the table measured it in when one is free, since the table keys a pick by its slot. The
-same seed, seat and team give the same loadout. A human seat, under AI 托管 or not, keeps the picks it brought (only bot
-seats are asked at setup, `MatchCore.js`). The skill in use is in the record (`setup.diy`), the theater's seat table
+DR7b): her eight picks (Logos left the pool on the owner's decision of 2026-12-20), each with its module and the skill
+agreed with the owner (one fixed skill, or two drawn at even odds from the match seed on the pick's own stream,
+`deriveSeed(seed, 'prts-diy:<operator>')`, so no shop, meta or bot stream moves), and the slots the profile table
+measures it in (every pick at least one tier 6 slot; Talulah, Kal'tsit Esperanta, Clementia and Angelina the Mellow
+Wish both). `prtsDiyRanked` orders the picks by the profile table's lane damage at the skill drawn (`jobs.dealsRank`,
+last band, elite form, the row of the pick's highest-tier measured slot that the table holds; single target breaks
+ties; the pool order without a table), and `prtsDiyLoadout` lets the team's PRTS seats (the bot seats of a squad
+playing the same strategy) draft them in a snake order from a seed-drawn first seat over the tactic's slots (`prts`:
+the two tier 6 slots): never an operator twice in a loadout (one owned operator fills one slot, shared/diy.js
+`validateDiyPicks`), at most one pick per core alliance. The match's bans steer the draft (the owner's decision of
+2026-12-20: the bans come from the seed). `MatchCore.js` draws them from the seed's setup stream (`pool.js`
+`drawDisabledBonds` on `rngSetup`) just before it asks the bot seats for their loadouts, and `prtsDiyPicksFor` passes
+`disabledBonds` + `staticInactiveBonds` on. A pick is banned when every core alliance it has is off, or every
+alliance it has (the game then gives it no stock, `player/diy.js` `buildDiyStock`); a pick of 协防 alone is never
+banned. A seat takes the best fitting pick that is neither banned nor held by a teammate, then a pick with no core
+alliance a teammate holds (the game allows a shared pick: each player has a stock of its own), then any pick that is
+not banned, then what is left. With nothing banned this is the draft of before on the `prts` slots. A pick goes to a
+slot the table measured it in when one is free, since the table keys a pick by its slot. The same seed, seat, team and
+bans give the same loadout. A setup reroll in the briefing (`setupVote.js` `completeSetupReroll`) draws new bans but
+keeps every loadout, a human's as well. A human seat, under AI 托管 or not, keeps the picks it brought (only bot seats
+are asked at setup, `MatchCore.js`). The skill in use is in the record (`setup.diy`), the theater's seat table
 ("S2" / "S3"), the botbench rows (`diy`) and the sweep summary's custom pick table (`botbench-earlymid.mjs`
 `renderDiyPicks`).
 
