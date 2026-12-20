@@ -5,14 +5,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildContext, findCycleCandidate, prtsBuyScore } from '../../server/match/botPrtsEconomy.js';
-import { peekSameBondResult } from '../../server/match/botPrtsItems.js';
+import { allianceRow } from '../../server/match/botPrtsAllianceTable.js';
 import {
+  buildContext,
+  findCycleCandidate,
+  NEED_JOB_WORTH,
+  prtsBuyScore,
+  prtsNeedGain,
+} from '../../server/match/botPrtsEconomy.js';
+import { peekSameBondResult } from '../../server/match/botPrtsItems.js';
+import { prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
+import {
+  allianceDamageMul,
   allianceEffectValues,
   allianceEventEffects,
   allianceGainFor,
   classifyTraitTable,
   compareSupplyLines,
+  enablerDeals,
   obtainRepeat,
   POINTS_PER_FUND,
   prtsNoteBattleGains,
@@ -330,10 +340,172 @@ test('PRTS traits: an alliance effect\'s numbers at her stack level, from data/b
     p0.layers.kjeragShip = 40;
     const ctx = buildContext(h.m, p0);
     const g = allianceGainFor(h.m, p0, ctx, PRAMANIX, 'kjeragShip');
-    assert.deepEqual([g.member, g.active, g.layers, g.reach], [true, true, 40, 'unread']);
+    assert.deepEqual([g.member, g.active, g.layers, g.reach], [true, true, 40, 'read']);
     assert.ok(close(g.values[0].value, 1.75));
     const off = allianceGainFor(h.m, p0, ctx, GREYY, 'kjeragShip');
-    assert.deepEqual([off.member, off.values.length], [false, 0], 'a non-member receives nothing');
+    assert.deepEqual([off.member, off.values.length, off.damageMul], [false, 0, 1], 'a non-member receives nothing');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+/** Normal pool operators with a profile row this round, by their alliances and the statuses their row supplies. */
+function byStatus(gd, round, { bond = null, notBond = null, supplies = null, lacks = null }) {
+  return Object.keys(DATA.chess).filter((id) => {
+    const rec = gd.chess(id);
+    if (!rec || gd.isGolden(id) || rec.diyFor) return false;
+    if (bond && !(rec.bonds || []).includes(bond)) return false;
+    if (notBond && (rec.bonds || []).includes(notBond)) return false;
+    const row = prtsUnitRow(gd, id, { round });
+    if (!row) return false;
+    const s = row.suppliesStatus || {};
+    if (supplies && !supplies.some((k) => s[k] > 0)) return false;
+    if (lacks && lacks.some((k) => s[k] > 0)) return false;
+    return true;
+  });
+}
+
+test('PRTS traits: the multiplier a member receives follows the table\'s condition (alliance step 2)', () => {
+  const { h, gd, p0, field } = seat(40009, { round: 10, level: 5, funds: 0 });
+  try {
+    const close = (a, b) => Math.abs(a - b) < 1e-9;
+    const kj = 'kjeragShip';
+    // three Kjerag members whose rows put neither cold nor freeze on enemies, and a freeze supplier of no Kjerag
+    const members = byStatus(gd, 10, { bond: kj, lacks: ['cold', 'freeze'] }).slice(0, 3);
+    const freezer = byStatus(gd, 10, { notBond: kj, supplies: ['freeze'] })[0];
+    assert.equal(members.length, 3);
+    assert.ok(freezer, 'the data has a freeze supplier outside Kjerag');
+    field(members);
+    p0.layers[kj] = 60;
+    assert.ok(p0.bonds[kj]?.active && p0.bonds[kj].tier === 1, 'Kjerag on at its first tier');
+    // data/bonds.json kjeragShip: base_damage_scale 1.25; base_ex_damage_scale 1.35 + 0.01 · 60 against cold / frozen
+    const without = allianceGainFor(h.m, p0, buildContext(h.m, p0), members[0], kj);
+    assert.ok(close(without.damageMul, 1.25), `no supplier fielded: ${without.damageMul}`);
+    field([freezer]);
+    const ctx = buildContext(h.m, p0);
+    const met = allianceGainFor(h.m, p0, ctx, members[0], kj);
+    assert.ok(close(met.damageMul, 1.95), `a freeze supplier fielded: ${met.damageMul}`);
+    assert.equal(met.received.effects[1].cover, 1);
+    assert.equal(met.received.effects[0].cover, 0, 'the 1.25 is replaced, not stacked');
+    // the supplier itself is no member: nothing
+    assert.equal(allianceGainFor(h.m, p0, ctx, freezer, kj).damageMul, 1);
+    // forcing the condition off gives the base again (the enabler reading's comparison)
+    const off = allianceDamageMul(h.m, p0, ctx, members[0], { assume: { status: { cold: false, freeze: false } } });
+    assert.ok(close(off.byBond[kj].dmgMul, 1.25));
+  } finally {
+    h.m.dispose();
+  }
+});
+
+/** The battle stack traits of an operator that fire on an enemy entering `status` (read by the trait reader). */
+const makesOn = (gd, id, status) => traitsOf(gd, gd.chess(id)).some((t) => t.kind === 'battleStacks' && t.status === status);
+
+test('PRTS traits: a freeze supplier is worth what it switches on for Kjerag, counted once (alliance step 3)', (t) => {
+  // round 13 (the profile table's last band): the cheap Kjerag members' measured deals are small, her damage is short
+  const R = 13;
+  let kjeragValue;
+  const { h, gd, p0, field } = seat(40010, { round: R, level: 5, funds: 0 });
+  try {
+    const kj = 'kjeragShip';
+    const close = (a, b) => Math.abs(a - b) < 1e-9;
+    const dealsAt = (id) => Number(prtsUnitRow(gd, id, { round: R })?.jobs?.deals) || 0;
+    // fixtures from the data: Kjerag members with no cold / freeze of their own, the stack makers among them first
+    const plain = byStatus(gd, R, { bond: kj, lacks: ['cold', 'freeze'] });
+    const makers = plain.filter((id) => makesOn(gd, id, 'freeze'));
+    const members = [...makers, ...plain.filter((id) => !makers.includes(id))].slice(0, 3);
+    const spare = plain.find((id) => !members.includes(id));
+    const freezer = byStatus(gd, R, { notBond: kj, supplies: ['freeze'] })[0];
+    const memberFreezer = byStatus(gd, R, { bond: kj, supplies: ['freeze'] })[0];
+    const tier = gd.tierOf(freezer);
+    // a same-tier non-member with no cold / freeze, sharing no alliance with the supplier, the closest solo deals
+    const twin = byStatus(gd, R, { notBond: kj, lacks: ['cold', 'freeze'] })
+      .filter((id) => gd.tierOf(id) === tier
+        && !(gd.chess(id).bonds || []).some((b) => (gd.chess(freezer).bonds || []).includes(b)))
+      .sort((a, b) => Math.abs(dealsAt(a) - dealsAt(freezer)) - Math.abs(dealsAt(b) - dealsAt(freezer)))[0];
+    assert.ok(makers.length >= 1 && spare && freezer && memberFreezer && twin, 'fixtures found');
+    field(members);
+    p0.layers[kj] = 60;
+    let ctx = buildContext(h.m, p0);
+    assert.ok(ctx.needs?.deficit?.deals > 0, `her damage is short: ${JSON.stringify(ctx.needs && {
+      need: ctx.needs.need, supply: ctx.needs.supply, members })}`);
+
+    // 3b: the freeze supplier switches 1.25 -> 1.95 on the fielded members' deals; nothing of its own
+    const fg = prtsNeedGain(h.m, p0, ctx, freezer);
+    const expect = members.reduce((s, id) => s + dealsAt(id) * (1.95 - 1.25), 0);
+    assert.ok(close(fg.deals.enables, expect), `enabler deals ${fg.deals.enables} = ${expect}`);
+    assert.ok(close(fg.deals.own, dealsAt(freezer)), 'its own deals at x1: it is no member');
+    // no double count: one deals line, never more than the deficit
+    assert.ok(fg.points <= NEED_JOB_WORTH * ctx.needs.deficit.deals + 1e-9);
+    // the stacks its freeze lets the makers make, as stack points (first supplier only)
+    const sp = stackSupplyPoints(h.m, p0, ctx, freezer);
+    assert.ok(sp.bonds.some((b) => b.bond === kj && b.enables && b.points > 0), JSON.stringify(sp.bonds));
+    const vFreezer = prtsBuyScore(h.m, p0, freezer, ctx);
+    const vTwin = prtsBuyScore(h.m, p0, twin, ctx);
+    t.diagnostic(`freezer ${vFreezer.toFixed(1)} vs twin ${vTwin.toFixed(1)}; need ${fg.points.toFixed(1)}, `
+      + `stacks ${sp.points.toFixed(1)}`);
+    assert.ok(vFreezer > vTwin + 10, 'the freeze supplier is valued well above a same-tier non-member');
+    kjeragValue = vFreezer;
+
+    // a member supplier: its own deals carry its own condition (x1.95), the others' gain is the enabler part
+    const mg = prtsNeedGain(h.m, p0, ctx, memberFreezer);
+    assert.ok(close(mg.deals.own, dealsAt(memberFreezer) * 1.95), `member supplier own ${mg.deals.own}`);
+    assert.ok(close(mg.deals.enables, expect), 'its own deals are not in the enabler part');
+
+    // a member's worth rises with the multiplier once a supplier is fielded
+    const before = prtsNeedGain(h.m, p0, ctx, spare).deals.own;
+    field([freezer]);
+    ctx = buildContext(h.m, p0);
+    const after = prtsNeedGain(h.m, p0, ctx, spare).deals.own;
+    assert.ok(close(before, dealsAt(spare) * 1.25) && close(after, dealsAt(spare) * 1.95), `${before} -> ${after}`);
+    // a second supplier is worth less than the first: half the switch, no stacks
+    const second = enablerDeals(h.m, p0, ctx, memberFreezer);
+    assert.ok(second.deals < fg.deals.enables && close(second.deals, expect / 2), `second ${second.deals}`);
+    assert.ok(!stackSupplyPoints(h.m, p0, ctx, memberFreezer).bonds.some((b) => b.enables), 'no stacks for the second');
+  } finally {
+    h.m.dispose();
+  }
+
+  // the same supplier on a board with no Kjerag member switches nothing on and is worth less
+  const s2 = seat(40011, { round: R, level: 5, funds: 0 });
+  try {
+    const gd = s2.gd;
+    const kj = 'kjeragShip';
+    const freezer = byStatus(gd, R, { notBond: kj, supplies: ['freeze'] })[0];
+    // three units of no Kjerag and none of the supplier's alliances, with small measured deals like the members above
+    const others = byStatus(gd, R, { notBond: kj, lacks: ['cold', 'freeze'] })
+      .filter((id) => gd.tierOf(id) <= 3 && Number(prtsUnitRow(gd, id, { round: R })?.jobs?.deals) < 0.1
+        && !(gd.chess(id).bonds || []).some((b) => (gd.chess(freezer).bonds || []).includes(b)))
+      .slice(0, 3);
+    s2.field(others);
+    const ctx = buildContext(s2.h.m, s2.p0);
+    assert.equal(enablerDeals(s2.h.m, s2.p0, ctx, freezer).deals, 0);
+    assert.ok(!stackSupplyPoints(s2.h.m, s2.p0, ctx, freezer).bonds.some((b) => b.enables));
+    const plainValue = prtsBuyScore(s2.h.m, s2.p0, freezer, ctx);
+    t.diagnostic(`freezer on a board with no Kjerag member ${plainValue.toFixed(1)} (Kjerag board ${kjeragValue.toFixed(1)})`);
+    assert.ok(plainValue < kjeragValue, 'worth less where it switches nothing on');
+  } finally {
+    s2.h.m.dispose();
+  }
+});
+
+test('PRTS traits: an item-granting trait enables an item-conditioned alliance (alliance step 3)', () => {
+  const { h, gd, p0, field } = seat(40012, { round: 10, level: 5, funds: 0 });
+  try {
+    // the alliance whose table condition needs the receiver to carry an item, and an operator whose trait grants one
+    const vb = Object.keys(DATA.bonds).find((b) => (allianceRow(b)?.effects || [])
+      .some((e) => e.condition.type === 'carriesItem' && e.tier === 1 && e.kind === 'dmgMul'));
+    const th = gd.bond(vb).thresholds[0];
+    const members = Object.keys(DATA.chess).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && (gd.chess(id).bonds || []).includes(vb) && Number(prtsUnitRow(gd, id, { round: 10 })?.jobs?.deals) > 0)
+      .slice(0, th);
+    const granter = Object.keys(DATA.chess).find((id) => !gd.isGolden(id) && !(gd.chess(id).bonds || []).includes(vb)
+      && traitsOf(gd, gd.chess(id)).some((x) => x.kind === 'item' && x.event === 'obtain'));
+    assert.ok(vb && members.length === th && granter, 'fixtures found');
+    field(members);
+    assert.ok(p0.bonds[vb]?.active);
+    const e = enablerDeals(h.m, p0, buildContext(h.m, p0), granter);
+    assert.ok(e.deals > 0 && e.parts.some((p) => p.bond === vb && p.condition === 'carriesItem' && p.covers >= 1),
+      JSON.stringify(e.parts));
   } finally {
     h.m.dispose();
   }

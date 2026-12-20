@@ -12,6 +12,7 @@
 // Values are in funds. Numbers come from the data; the few weights of the bot's own judgement are labelled bot tuning.
 
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
+import { allianceRow } from './botPrtsAllianceTable.js';
 import { gdOf, isBondBlocked, prtsState } from './botPrtsMacro.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
@@ -447,22 +448,416 @@ export function allianceEffectValues(gd, bondId, layers = 0) {
 }
 
 /**
- * Alliance step 2: what alliance `bondId` gives operator `id` on her board at her stack level, as far as the data
- * fields say. `member`: the operator carries the alliance (data/chess.json bonds); `active`: it is on, or this operator
- * would light it (activeOrLit); `layers`: her stacks (PlayerState layers); `values`: allianceEffectValues at those
- * stacks, only for an active member. `reach: 'unread'`: who an effect reaches beyond its members and the condition it
- * needs (Kjerag's "against cold and frozen enemies", Victoria's "carrying equipment", Arcane's debuff on the target of
- * magic damage) are in effectDesc text and the sim code only, so no damage multiplier is derived from them here.
- * @returns {{ member: boolean, active: boolean, layers: number, values: object[], reach: 'unread' }}
+ * Alliance step 2: what alliance `bondId` gives operator `id` on her board at her stack level. `member`: the operator
+ * carries the alliance (data/chess.json bonds); `active`: it is on, or this operator would light it (activeOrLit);
+ * `layers`: her stacks (PlayerState layers); `values`: allianceEffectValues at those stacks, only for an active member;
+ * `reach: 'read'`: who each effect reaches and what it needs come from the alliance table (botPrtsAllianceTable.js),
+ * read by allianceReceived; `received` is that reading and `damageMul` the damage multiplier it gives this unit
+ * (allianceDamageParts). Options as allianceReceived.
+ * @returns {{ member: boolean, active: boolean, layers: number, values: object[], reach: 'read', received: object,
+ *   damageMul: number }}
  */
-export function allianceGainFor(m, ps, ctx, id, bondId) {
+export function allianceGainFor(m, ps, ctx, id, bondId, opts = {}) {
   const gd = ctx?.gd || gdOf(m, ps);
   const rec = gd.chess(id);
   const member = !!rec && (rec.bonds || []).includes(bondId);
   const blocked = isBondBlocked(m, gd, bondId);
   const active = member && !blocked && activeOrLit(gd, ps, ctx, bondId, rec);
   const layers = ps.layers?.[bondId] ?? 0;
-  return { member, active, layers, values: active ? allianceEffectValues(gd, bondId, layers) : [], reach: 'unread' };
+  const received = allianceReceived(m, ps, ctx, id, bondId, opts);
+  return {
+    member,
+    active,
+    layers,
+    values: active ? allianceEffectValues(gd, bondId, layers) : [],
+    reach: 'read',
+    received,
+    damageMul: damageMulOf(received.parts, received.artsShare),
+  };
+}
+
+// ---- the multiplier a unit receives (alliance step 2; botPrtsAllianceTable.js) ------------------------------------
+//
+// For a unit of her board (or a candidate joining it) and an alliance at her tier and stacks, each effect of the
+// alliance's table row is read: does it reach the unit (reach), does its condition hold on her board (condition, as a
+// share 0..1 or null when it cannot be read at buy time), and its value at her stacks (bb base + perStack · L). Only
+// the damage kinds are turned into a multiplier: ATK +% (summed over alliances, the sim's direct-multiply percentages
+// add: support directMods, server/sim/constants.js:318 DIRECT_BONUS_STACKING 'add'), attack speed points (attack rate ×
+// (100 + Σ) / 100 from a base of 100, capped at 600: server/sim/units.js:6-7, 160, 172), damage multipliers (multiply),
+// and an arts-taken debuff (on the unit's arts share of its damage, profile `split`). This is first order: it ignores
+// the target's DEF / RES (ATK is not damage one for one), the unit's other bonuses (a +12 ASPD on a unit already at
+// +100 is worth less), and how much of its damage is skill damage that does not follow attack speed.
+// Not valued (cover null): effects on an event of the battle with a duration (skill start, deploy, ammo used, a
+// knock-out, a hit), while hidden, relocated, blocking or not, against a target below some HP, ammo skills, and the
+// rows marked `valued: false` (Aegir's devour chain: who devours whom depends on the tiles and facings of the battle).
+
+/** Damage share keys of a profile row's `split` (botPrtsUnitProfile.js columns). */
+const SPLIT_KEYS = Object.freeze(['phys', 'arts', 'true', 'elemental']);
+/** Attack speed bounds of the sim (server/sim/units.js:6 clamp(…, 20, 600)) and its base. */
+const ASPD_BASE = 100;
+const ASPD_MAX = 600;
+
+const roundRowMemo = new WeakMap();
+
+/** The profile row of `id` for the coming round (round 1 before the match counts rounds), memoised per GameData. */
+function roundRow(m, gd, id) {
+  const round = Number.isInteger(m?.round) && m.round > 0 ? m.round : 1;
+  let memo = roundRowMemo.get(gd);
+  if (!memo) {
+    memo = new Map();
+    roundRowMemo.set(gd, memo);
+  }
+  const key = `${id}|${round}`;
+  if (!memo.has(key)) memo.set(key, prtsUnitRow(gd, id, { round }));
+  return memo.get(key);
+}
+
+/** Arts share of a row's measured damage (0 without a row or with no damage). */
+function artsShareOf(row) {
+  const s = row?.split || {};
+  const all = SPLIT_KEYS.reduce((a, k) => a + num(s[k]), 0);
+  return all > 0 ? num(s.arts) / all : 0;
+}
+
+/**
+ * Her field as the alliance reader sees it: the board's chess pieces ({ id, rec, items: item ids, tile: [row, col] or
+ * null, joining: false }) plus the joining candidate (no tile, no items) when it is not one of them.
+ */
+function fieldOf(gd, ps, joiningId = null) {
+  const out = [];
+  for (const [key, p] of ps.board?.entries?.() || []) {
+    if (p?.kind !== 'chess') continue;
+    const t = /^(\d+),(\d+)$/.exec(String(key));
+    out.push({
+      id: p.id,
+      rec: gd.chess(p.id),
+      items: (p.items || []).map((it) => it?.id ?? it).filter(Boolean),
+      tile: t ? [+t[1], +t[2]] : null,
+      joining: false,
+    });
+  }
+  if (joiningId && !out.some((u) => u.id === joiningId)) {
+    out.push({ id: joiningId, rec: gd.chess(joiningId), items: [], tile: null, joining: true });
+  }
+  return out;
+}
+
+/**
+ * The tier of `bondId` she would have with `joining` (a chess id) added: her bond count (PlayerState bonds), + 1 for a
+ * member whose base she does not own, against data/bonds.json thresholds; at least her current tier.
+ */
+function allianceTierWith(gd, ps, ctx, bondId, joining) {
+  const bond = gd.bond(bondId);
+  const st = ps.bonds?.[bondId];
+  let count = num(st?.count);
+  const rec = joining ? gd.chess(joining) : null;
+  if (rec && (rec.bonds || []).includes(bondId) && !ctx?.owned?.bases?.has(gd.baseIdOf(joining))) {
+    const onBoard = boardPieces(ps).some((p) => gd.baseIdOf(p.id) === gd.baseIdOf(joining));
+    if (!onBoard) count++;
+  }
+  let tier = 0;
+  (bond?.thresholds || []).forEach((t, i) => {
+    if (count >= t) tier = i + 1;
+  });
+  return { tier: Math.max(tier, st?.active ? num(st.tier, 1) : 0), count };
+}
+
+/**
+ * Alliances that make their members receive every active core alliance (a table row with a `memberCount` effect
+ * that reaches `members`: Harmony, server/sim/content/support/index.js:300-308), active on her board.
+ */
+function coreMemberGrants(gd, ps) {
+  return Object.keys(ps.bonds || {}).filter((b) => ps.bonds[b]?.active
+    && (allianceRow(b)?.effects || []).some((e) => e.kind === 'memberCount' && e.reach === 'members'));
+}
+
+/** True when `rec` receives `bondId` as a member: its own bonds, or a core alliance through an active grant. */
+function receivesAsMember(gd, ps, rec, bondId) {
+  if (!rec) return false;
+  const own = rec.bonds || [];
+  if (own.includes(bondId)) return true;
+  return !!gd.bond(bondId)?.isCore && coreMemberGrants(gd, ps).some((g) => own.includes(g));
+}
+
+/** bb[base] + bb[perStack] · L of an effect, or null when it has no base field. */
+function effectValueAt(bb, e, layers) {
+  if (!e.base) return null;
+  return num(bb[e.base]) + (e.perStack ? num(bb[e.perStack]) * Math.max(0, layers) : 0);
+}
+
+/** Tile offsets of the 4 / 8 tiles next to a unit (server/sim/content/support N4 / N8). */
+const NEAR4 = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1]]);
+const NEAR8 = Object.freeze([...NEAR4, [1, 1], [1, -1], [-1, 1], [-1, -1]]);
+
+/** Does effect `e` reach unit `u` of her field (`members`: the field units that are members)? */
+function effectReaches(gd, e, u, member, members, wide) {
+  const pos = u.rec?.position;
+  switch (e.reach) {
+    case 'members': return member;
+    case 'allOps': return true;
+    case 'rangedOps': return pos === 'RANGED';
+    case 'groundOps': return pos === 'MELEE';
+    case 'eliteOps': return !!u.rec?.isGolden;
+    case 'nonMembers': return !member;
+    case 'enemyTarget': return true;
+    case 'adjacent': {
+      if (member) return true;
+      if (!u.tile) return false;
+      const near = wide ? NEAR8 : NEAR4;
+      return members.some((x) => x.tile && near.some(([dr, dc]) => x.tile[0] === u.tile[0] + dr && x.tile[1] === u.tile[1] + dc));
+    }
+    default: return false;
+  }
+}
+
+/** The field units that supply one of `statuses` on enemies (profile row suppliesStatus, status-seconds > 0). */
+function statusSuppliers(m, gd, field, statuses) {
+  return field.filter((u) => {
+    const s = roundRow(m, gd, u.id)?.suppliesStatus || {};
+    return statuses.some((k) => num(s[k]) > 0);
+  });
+}
+
+/**
+ * The share (0..1) of the time effect `e`'s condition holds for unit `u`, or null when it cannot be read at buy time.
+ * `assume`: { status: { [status]: boolean } forces a status condition met / unmet; items: n forces the unit's carried
+ * item count } (the enabler readings compare the two).
+ */
+function conditionCover(m, gd, bb, e, u, field, members, layers, count, assume) {
+  const c = e.condition || {};
+  switch (c.type) {
+    case 'none': return 1;
+    case 'targetStatus': {
+      const forced = (c.statuses || []).map((s) => assume?.status?.[s]).filter((v) => v !== undefined);
+      if (forced.length) return forced.some(Boolean) ? 1 : 0;
+      return statusSuppliers(m, gd, field, c.statuses || []).length ? 1 : 0;
+    }
+    case 'carriesItem': {
+      const n = assume?.items ?? u.items.length;
+      return n >= num(c.min, 1) ? 1 : 0;
+    }
+    case 'memberArtsHit':
+      return members.some((x) => artsShareOf(roundRow(m, gd, x.id)) > 0) ? 1 : 0;
+    case 'elite': return u.rec?.isGolden ? 1 : 0;
+    case 'milestone': return layers >= num(bb[c.param], Infinity) ? 1 : 0;
+    case 'singleMember': {
+      const th = gd.bond?.(e.bondId)?.thresholds;
+      return count === (Array.isArray(th) && th.length ? th[0] : 1) ? 1 : 0;
+    }
+    case 'perDeploy': return 1;
+    default: return null;
+  }
+}
+
+/**
+ * Alliance step 2: how alliance `bondId` reaches unit `id` of her board (or a candidate: `joining: true` adds it to
+ * the field when it is not on the board). `parts`: { atkPct, aspd, dmgMul, artsMul } this alliance alone gives the
+ * unit (expected over the condition's share); `effects`: per table effect { index, kind, reach, value, cover, reaches }
+ * (cover null = not valued); `tier`, `layers`; `artsShare` of the unit's damage. A blocked alliance, one under its
+ * first tier or one the table lacks gives nothing.
+ */
+export function allianceReceived(m, ps, ctx, id, bondId, { joining = false, assume = null } = {}) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  const parts = { atkPct: 0, aspd: 0, dmgMul: 1, artsMul: 1 };
+  const out = { bondId, tier: 0, layers: ps.layers?.[bondId] ?? 0, parts, effects: [], artsShare: 0 };
+  const r = allianceRow(bondId);
+  const bond = gd.bond(bondId);
+  if (!r || !bond || isBondBlocked(m, gd, bondId)) return out;
+  const { tier, count } = allianceTierWith(gd, ps, ctx, bondId, joining ? id : null);
+  out.tier = tier;
+  if (tier < 1) return out;
+  const field = fieldOf(gd, ps, joining ? id : null);
+  const u = field.find((x) => x.id === id) || { id, rec: gd.chess(id), items: [], tile: null, joining: true };
+  const members = field.filter((x) => receivesAsMember(gd, ps, x.rec, bondId));
+  const member = receivesAsMember(gd, ps, u.rec, bondId);
+  const bb = bond.bb || {};
+  const L = out.layers;
+  out.artsShare = artsShareOf(roundRow(m, gd, id));
+  const read = r.effects.map((e, index) => {
+    const on = e.tier <= tier && e.valued;
+    const wide = e.params?.wide ? L >= num(bb[e.params.wide], Infinity) : false;
+    const reaches = on && effectReaches(gd, e, u, member, members, wide);
+    let value = effectValueAt(bb, e, L);
+    if (e.condition?.type === 'perDeploy') {
+      // core.js:705-716: every deploy of her operators (the battle's initial ones) adds bb.base, up to cap + per · L
+      const cap = num(bb[e.params.cap]) + num(bb[e.params.capPerStack]) * L;
+      value = Math.min(cap, field.length * num(bb[e.base]));
+    }
+    if (e.condition?.perItem) {
+      // core.js:324-330: per carried item, + the normal share, + the golden share more for a golden item
+      const items = assume?.items != null ? Array(assume.items).fill('') : u.items;
+      value = items.reduce((s, it) => s + num(bb[e.base]) + (/_b$/.test(it) ? num(bb[e.params.golden]) : 0), 0);
+    }
+    const cover = reaches ? conditionCover(m, gd, bb, { ...e, bondId }, u, field, members, L, count, assume) : 0;
+    return { index, kind: e.kind, reach: e.reach, form: e.form, value, cover, reaches, replaces: e.replaces };
+  });
+  // an effect that takes another's place holds for its own cover; the replaced one keeps the rest
+  for (const x of read) {
+    if (x.replaces != null && x.cover > 0 && read[x.replaces].cover != null) {
+      read[x.replaces] = { ...read[x.replaces], cover: read[x.replaces].cover * (1 - x.cover) };
+    }
+  }
+  for (const x of read) {
+    if (!x.reaches || !(x.cover > 0) || x.value == null) continue;
+    if (x.kind === 'atk' && x.form === 'pct') parts.atkPct += x.cover * x.value;
+    else if (x.kind === 'aspd' && x.form === 'points') parts.aspd += x.cover * x.value;
+    else if (x.kind === 'dmgMul' && x.form === 'mul') parts.dmgMul *= 1 + x.cover * (x.value - 1);
+    else if (x.kind === 'artsTaken' && x.form === 'mul') parts.artsMul *= 1 + x.cover * (x.value - 1);
+  }
+  out.effects = read;
+  return out;
+}
+
+/** The damage multiplier of summed alliance parts on a unit with arts share `arts` (see the header above). */
+function damageMulOf(parts, arts) {
+  const aspd = Math.min(ASPD_MAX, ASPD_BASE + parts.aspd) / ASPD_BASE;
+  return (1 + parts.atkPct) * aspd * parts.dmgMul * (1 + arts * (parts.artsMul - 1));
+}
+
+/**
+ * Alliance step 2: the damage multiplier unit `id` receives from every alliance of the table at her tiers and stacks
+ * (alliances she has at tier 1 or more, with `joining` the candidate added). `byBond`: each alliance's parts. 1 for a
+ * unit no alliance reaches.
+ * @returns {{ mul: number, byBond: Record<string, object> }}
+ */
+export function allianceDamageMul(m, ps, ctx, id, { joining = false, assume = null } = {}) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  const sum = { atkPct: 0, aspd: 0, dmgMul: 1, artsMul: 1 };
+  const byBond = {};
+  const bonds = new Set(Object.keys(ps.bonds || {}));
+  if (joining) for (const b of gd.chess(id)?.bonds || []) bonds.add(b);
+  let arts = 0;
+  for (const b of bonds) {
+    const r = allianceReceived(m, ps, ctx, id, b, { joining, assume });
+    if (r.tier < 1) continue;
+    arts = r.artsShare;
+    const p = r.parts;
+    if (p.atkPct || p.aspd || p.dmgMul !== 1 || p.artsMul !== 1) byBond[b] = p;
+    sum.atkPct += p.atkPct;
+    sum.aspd += p.aspd;
+    sum.dmgMul *= p.dmgMul;
+    sum.artsMul *= p.artsMul;
+  }
+  return { mul: damageMulOf(sum, arts), byBond };
+}
+
+// ---- enabler worth (alliance step 3b) -------------------------------------------------------------------------------
+//
+// A unit that switches on an alliance's condition for other units is worth the damage it switches on. Accounting (no
+// double count, test/match/bot-prts-traits.test.js 'alliance step 3'):
+//   - member worth (3a): a candidate's own deals × the multiplier it receives (allianceDamageMul with it joining, its
+//     own supply counted, since its own status meets its own condition) — botPrtsEconomy.js needUnitOf;
+//   - enabler deals (here): the OTHER fielded units' deals gained with the condition met over not met, never the
+//     candidate's own (that is in its member worth); a status condition's gain is shared among its suppliers (the
+//     fielded ones plus the candidate: a second supplier is worth half of it, a third a third), an item condition's gain
+//     is that of the members its next granted items cover;
+//   - both are deals job units added into ONE need line (prtsNeedGain: NEED_JOB_WORTH × min(sum, the deals deficit)),
+//     so together they never fill more than the board's damage deficit;
+//   - the stacks other units' traits make only with the candidate's status fielded are stack points
+//     (stackSupplyPoints 'enables' entries: only while no other supplier is fielded, only for a source that supplies 0
+//     now), under the same SUPPLY_POINTS_CAP as the candidate's own stacks; the multiplier above reads the CURRENT
+//     stacks, the stacks' future worth stays with stackFunds, so the two do not overlap.
+
+/** The deals job score of a field unit for the coming round (profile row jobs.deals), 0 without a row. */
+function dealsOf(m, gd, id) {
+  return num(roundRow(m, gd, id)?.jobs?.deals);
+}
+
+/** Item-grant traits of `rec` whose next firing comes while she holds it: { amount } per firing (obtain, prep start / end). */
+function itemGrantsOf(m, gd, rec) {
+  return traitsOf(gd, rec).filter((t) => t.kind === 'item'
+    && ['obtain', 'prepStart', 'prepEnd'].includes(t.event)
+    && (!t.rounds?.length || t.rounds.some((r) => r >= (m?.round ?? 1))));
+}
+
+/**
+ * Alliance step 3b: the deals job units candidate `id` switches on for the OTHER units of her field, through the
+ * conditions of her alliances at tier 1 or more (botPrtsAllianceTable.js): a `targetStatus` condition when its profile
+ * row supplies one of the statuses, a `carriesItem` condition when one of its traits grants items. `parts`: per
+ * alliance and condition { bond, condition, gain, suppliers | covers, deals }.
+ * @returns {{ deals: number, parts: object[] }}
+ */
+export function enablerDeals(m, ps, ctx, id) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  const out = { deals: 0, parts: [] };
+  const rec = gd.chess(id);
+  if (!rec) return out;
+  const own = gd.baseIdOf(id);
+  const field = fieldOf(gd, ps).filter((u) => gd.baseIdOf(u.id) !== own);
+  const supplied = roundRow(m, gd, id)?.suppliesStatus || {};
+  const grants = itemGrantsOf(m, gd, rec);
+  for (const b of Object.keys(ps.bonds || {})) {
+    const r = allianceRow(b);
+    if (!r || !ps.bonds[b]?.active || isBondBlocked(m, gd, b)) continue;
+    const conds = new Map();
+    for (const e of r.effects) {
+      if (e.valued && e.tier <= num(ps.bonds[b].tier, 1)) conds.set(JSON.stringify(e.condition), e.condition);
+    }
+    for (const c of conds.values()) {
+      if (c.type === 'targetStatus' && (c.statuses || []).some((s) => num(supplied[s]) > 0)) {
+        const met = { status: Object.fromEntries(c.statuses.map((s) => [s, true])) };
+        const unmet = { status: Object.fromEntries(c.statuses.map((s) => [s, false])) };
+        let gain = 0;
+        for (const u of field) {
+          const d = dealsOf(m, gd, u.id);
+          if (!(d > 0)) continue;
+          gain += d * (allianceDamageMul(m, ps, ctx, u.id, { assume: met }).mul
+            - allianceDamageMul(m, ps, ctx, u.id, { assume: unmet }).mul);
+        }
+        const suppliers = statusSuppliers(m, gd, field, c.statuses).length;
+        const deals = gain / (suppliers + 1);
+        if (deals > 0) out.parts.push({ bond: b, condition: c.type, gain, suppliers, deals });
+        out.deals += Math.max(0, deals);
+      } else if (c.type === 'carriesItem' && c.items === 'any' && grants.length) {
+        // the members carrying nothing, best gain first; the loose items she already holds cover the first ones
+        const gains = [];
+        for (const u of field) {
+          if (u.items.length || !receivesAsMember(gd, ps, u.rec, b)) continue;
+          const d = dealsOf(m, gd, u.id);
+          const g = d * (allianceDamageMul(m, ps, ctx, u.id, { assume: { items: 1 } }).mul
+            - allianceDamageMul(m, ps, ctx, u.id, { assume: { items: 0 } }).mul);
+          if (g > 0) gains.push(g);
+        }
+        gains.sort((x, y) => y - x);
+        const held = heldLooseItems(gd, ps, (it) => !!it);
+        const next = grants.reduce((s, t) => s + num(t.amount, 1), 0);
+        const covered = gains.slice(held, held + next);
+        const deals = covered.reduce((s, g) => s + g, 0);
+        if (deals > 0) out.parts.push({ bond: b, condition: c.type, gain: deals, covers: covered.length, deals });
+        out.deals += deals;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Stacks per battle other fielded units' traits make only with candidate `rec`'s statuses on enemies: their battle
+ * stack traits (and traits they hand on) that fire on a status entry the candidate's row supplies, on an alliance she
+ * has active, read at the default one entry per battle × the chance × the stacks per entry (defaultBattleEvents with
+ * the candidate as the only supplier). Only while no other fielded unit supplies that status and the source supplies
+ * that alliance nothing now (the first supplier's worth). Map alliance → stacks.
+ */
+function enabledStacks(m, ps, ctx, rec) {
+  const gd = ctx.gd;
+  const out = new Map();
+  const own = gd.baseIdOf(rec.chessId ?? rec.id);
+  const supplied = roundRow(m, gd, rec.chessId ?? rec.id)?.suppliesStatus || {};
+  const field = fieldOf(gd, ps).filter((u) => gd.baseIdOf(u.id) !== own);
+  for (const u of field) {
+    const now = recurringSupply(m, ps, ctx, u.rec);
+    for (const t of traitsOf(gd, u.rec)) {
+      const g = t.kind === 'battleStacks' ? t : (grantBonds(t).length && hasGrantReceiver(ctx, ps, u.rec, t) ? t.grants : null);
+      if (!g || g.trigger !== EVENT_STATUS_ENTRY || !g.status || !(num(supplied[g.status]) > 0)) continue;
+      if (statusSuppliers(m, gd, field, [g.status]).length) continue;
+      const n = g.cap ? Math.min(g.cap, g.prob * g.perEvent) : g.prob * g.perEvent;
+      for (const b of g.bonds) {
+        if (!ps.bonds?.[b]?.active || (now.get(b) || 0) > 0) continue;
+        out.set(b, (out.get(b) || 0) + n);
+      }
+    }
+  }
+  return out;
 }
 
 // ---- item worth on her board (row 8d) -----------------------------------------------------------------------------
@@ -931,6 +1326,16 @@ export function stackSupplyPoints(m, ps, ctx, id) {
     const w = stackFunds(m, ps, ctx, b, { joining: rec, projected: (per + otherPer) * preps });
     const pts = stacks * w * POINTS_PER_FUND * (others.length ? SUPPLY_SHARED_W : SUPPLY_SOLE_W);
     if (pts > 0) out.bonds.push({ bond: b, perPrep: per, stacks, fundsPerStack: w, sole: !others.length, points: pts });
+    out.points += pts;
+  }
+  // alliance step 3b: the stacks other fielded units make only with this unit's status on enemies (enabledStacks),
+  // weighed like its own stacks (sole while no owned unit supplies that alliance now)
+  for (const [b, per] of enabledStacks(m, ps, ctx, rec)) {
+    const others = [...(supply.get(b)?.keys() || [])].filter((x) => x !== base);
+    const stacks = per * preps;
+    const w = stackFunds(m, ps, ctx, b, { projected: stacks });
+    const pts = stacks * w * POINTS_PER_FUND * (others.length ? SUPPLY_SHARED_W : SUPPLY_SOLE_W);
+    if (pts > 0) out.bonds.push({ bond: b, perPrep: per, stacks, fundsPerStack: w, enables: true, points: pts });
     out.points += pts;
   }
   if (!ctx.owned?.bases?.has(base)) {

@@ -255,8 +255,20 @@ the capped sources' caps, split evenly over the sources that fought: the battle 
 before any such battle at one event per freeze supplier on her board (profile table `suppliesStatus`) or one deploy,
 times the chance (`botPrtsTraits.js` `recurringSupply`; skill, kill, knock-out and ammo events count 0 until a battle
 measures them). `allianceEffectValues` / `allianceGainFor` read an alliance's stack-dependent numbers for a member at her
-stack level (`bb` base + per stack × L); who an effect reaches and its condition (against cold or frozen enemies,
-carrying equipment) are text and sim code only, so no damage multiplier is derived from them yet. A spending plan that
+stack level (`bb` base + per stack × L). Who an effect reaches, its condition and what grows the alliance's own stacks
+are not in the data, so they are written down by hand in `botPrtsAllianceTable.js` (one row per alliance of
+`data/bonds.json`, each effect with its reach, kind, value form, condition and the sim lines it was read from; a test
+keeps the rows, the bb field names and the cited files in step), the one place where per-alliance facts are keyed by id.
+`allianceReceived` / `allianceDamageMul` turn a row into the multiplier a unit receives on her board: ATK +% summed,
+attack speed over a base of 100, damage multipliers and the arts-taken debuff on its arts share, each effect weighted by
+the share its condition holds (a status condition holds when a fielded unit's profile row supplies the status, an item
+condition by what the receiving member itself carries). Her board's damage need and a card's damage line take the
+measured deals × that multiplier (the table measures operators alone, so this is a first-order correction). A card
+that meets a condition for others adds the deals it switches on to the same line (`enablerDeals`: a status gain split
+among its suppliers, an item condition by the members its next granted items cover; never its own deals), and as the
+first supplier of a status the stacks other units' traits make only then (`stackSupplyPoints` `enables`). Timed effects
+(skill start, deploy, ammo, hits), positional ones (Aegir's devour chain) and Kjerag's cold wind are recorded but not
+valued. A spending plan that
 passes a new main-alliance member she would field, priced at no more than its sale price, takes no merge valued by the
 tier value (no reward read), in the live shop or a later one; a merge she read is compared by value (playbook SP18).
 A strategy whose first qualifying buy of the round is cheaper (`data/bands.json` `first_buy_in_round_char_price_change`,

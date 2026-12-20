@@ -122,6 +122,8 @@ import {
 } from './botPrtsUnitProfile.js';
 import { prtsWaveRoutes } from './botPrtsWave.js';
 import {
+  allianceDamageMul,
+  enablerDeals,
   engineBuyValue,
   engineLineupPoints,
   engineTarget,
@@ -480,8 +482,14 @@ function diyOf(ps, id) {
  * never as zero strength in a comparison). A unit can hold only when its data puts it on the road (melee position) with
  * a block count; a shelter-flagged one (row `shelter`: damage behind a blocker >= 1.5 x in front, measured) never counts
  * toward holding, whatever its hold score (UV18).
+ * `dealsMul` (alliance step 3a): the alliance damage multiplier the unit receives on her board (botPrtsTraits.js
+ * allianceDamageMul), applied to `deals` before any NEED_EQUAL cut. The table measures every operator alone with no
+ * alliance (botPrtsUnitProfile.js probe battles: bonds {}, no layer gains), so this is the measured number times a
+ * first-order multiplier: it misses what the alliance does to the unit's skill timing, enemies' DEF / RES under an ATK
+ * bonus, statuses and timed effects the table marks unread (skill start, deploy, ammo, a target's HP), and Aegir's
+ * devour chain (not valued: a devoured member's own damage still counts here, the marker's gain does not).
  */
-function needUnitOf(gd, id, round, diy = null) {
+function needUnitOf(gd, id, round, diy = null, dealsMul = 1) {
   const row = needRowOf(gd, id, round, diy);
   if (!row) return null;
   const rec = gd.chess(id);
@@ -493,7 +501,7 @@ function needUnitOf(gd, id, round, diy = null) {
     shelter,
     canHold,
     holds: !canHold ? 0 : binary ? 1 : Number(jobs.holds) || 0,
-    deals: Number(jobs.deals) || 0,
+    deals: (Number(jobs.deals) || 0) * (dealsMul > 0 ? dealsMul : 1),
     reaches: Number(jobs.reaches) || 0,
     heals: Number(jobs.heals) || 0,
     answers: row.answers || {},
@@ -507,13 +515,16 @@ export function prtsNeedGrade(supply, need) {
   return 'enough';
 }
 
-/** The jobs and answers a set of a seat's pieces supplies (unmeasured pieces counted apart, never as zero strength). */
-function needSupplyOf(gd, ps, pieces, round) {
+/**
+ * The jobs and answers a set of a seat's pieces supplies (unmeasured pieces counted apart, never as zero strength);
+ * `mulOf(piece)`: the alliance damage multiplier of a piece's deals (alliance step 3a), 1 when omitted.
+ */
+function needSupplyOf(gd, ps, pieces, round, mulOf = null) {
   const s = { holds: 0, deals: 0, reaches: 0, heals: 0, answered: {}, unmeasured: 0 };
   for (const k of NEED_TRAITS) s.answered[k] = 0;
   for (const p of pieces) {
     if (!p || p.kind !== 'chess' || typeof p.id !== 'string') continue;
-    const u = needUnitOf(gd, p.id, round, diyOf(ps, p.id));
+    const u = needUnitOf(gd, p.id, round, diyOf(ps, p.id), mulOf ? mulOf(p) : 1);
     if (!u) {
       s.unmeasured++;
       continue;
@@ -552,7 +563,8 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
     heals: PRTS_JOB_NEED.heals * lanes,
   };
   const board = [...(ps.board?.values?.() || [])];
-  const supply = needSupplyOf(gd, ps, board, round);
+  // alliance step 3a: each fielded unit's deals with the alliance multiplier it receives on this board
+  const supply = needSupplyOf(gd, ps, board, round, (p) => allianceDamageMul(m, ps, { gd }, p.id).mul);
   // UV4: the healing need grows by what the planner's first rehearsal of this round saw bleed past her healing
   const bleed = prtsBleedNeed(gd, ps, round);
   const baseHeals = need.heals;
@@ -660,7 +672,11 @@ function prtsBleedNeed(gd, ps, round) {
  * for every need that is enough, without a table, without a row (unmeasured), and for a copy of an operator she owns (it
  * goes to a merge or the bench, not to a new place on the board). `fills`: the needs it fills, for the trace and the
  * buy probe's shortlist; `role`: it fills holding or a wave trait (the needs the class blocker / anti-air terms stood for).
- * @returns {{ points: number, fills: string[], role: boolean }}
+ * Its deals (alliance step 3) are its own deals × the alliance multiplier it would receive joining her board plus the
+ * deals it switches on for her other units (botPrtsTraits.js enablerDeals), one line against the deals deficit;
+ * `deals`: { own, mul, enables, parts } of that reading. Shop cards, merge reward options (prtsOfferPick) and the
+ * operators items bring (the spending plan's item lines, unitValue) all reach this through prtsBuyScore.
+ * @returns {{ points: number, fills: string[], role: boolean, deals?: object }}
  */
 export function prtsNeedGain(m, ps, ctx, id) {
   const none = { points: 0, fills: [], role: false };
@@ -668,13 +684,17 @@ export function prtsNeedGain(m, ps, ctx, id) {
   if (!nd) return none;
   const gd = ctx.gd;
   if (ctx.owned?.bases?.has(gd.baseIdOf(id))) return none;
-  const u = needUnitOf(gd, id, nd.round, diyOf(ps, id));
+  // alliance step 3: its own deals with the multiplier it would receive (3a) plus the other units' deals it switches on
+  // (3b), one deals line, so the two together fill at most the deficit (botPrtsTraits.js enabler accounting)
+  const mul = allianceDamageMul(m, ps, ctx, id, { joining: true }).mul;
+  const u = needUnitOf(gd, id, nd.round, diyOf(ps, id), mul);
   if (!u) return none;
+  const enables = enablerDeals(m, ps, ctx, id);
   let points = 0;
   const fills = [];
   for (const k of NEED_VALUE_JOBS) {
     const d = nd.deficit[k];
-    const c = u[k];
+    const c = k === 'deals' ? u.deals + enables.deals : u[k];
     if (!(d > 0) || c < NEED_EQUAL) continue;
     points += NEED_JOB_WORTH * Math.min(c, d);
     fills.push(k);
@@ -692,7 +712,12 @@ export function prtsNeedGain(m, ps, ctx, id) {
     points += TRAIT_ANSWER_WORTH * Math.min(c, t.deficit) / ANSWERED_AT;
     fills.push(k);
   }
-  return { points, fills, role: fills.some((k) => k === 'holds' || NEED_TRAITS.includes(k)) };
+  return {
+    points,
+    fills,
+    role: fills.some((k) => k === 'holds' || NEED_TRAITS.includes(k)),
+    deals: { own: u.deals, mul, enables: enables.deals, parts: enables.parts },
+  };
 }
 
 /**
