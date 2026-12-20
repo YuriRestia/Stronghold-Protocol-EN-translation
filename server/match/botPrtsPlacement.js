@@ -89,7 +89,10 @@ import {
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { activeExitAlliance, defeatGains } from './botPrtsKnockouts.js';
 import { neighbourStackTraits } from './botPrtsTraits.js';
-import { prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js';
+import { prtsWaveRoutes, prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js';
+import { devourOfLayout, devourSetup, devourUnits, devourWorth } from './botPrtsDevour.js';
+import { prtsUnitRow } from './botPrtsUnitProfile.js';
+import { MOVE_SCALE } from '../sim/constants.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -1462,22 +1465,21 @@ function planJumpers(ctx, plan) {
 
 /**
  * The ground lanes of the field model: { tiles (spawn to objective), set, n (the wave's enemies on it, the field
- * model's route count) }, most loaded first (the tile list breaks ties).
+ * model's route counts) }, most loaded first (the tile list breaks ties). LAY1: routes with the same tiles are one lane
+ * (as botPrtsWave.js prtsWaveRoutes reads them), their counts summed: the field model keeps one route per spawn route,
+ * and the fixture's boards had six routes on one lane, so "a tile more than one lane crosses" and "the busiest lane no
+ * holder took yet" read duplicates as other lanes.
  */
 function groundLanes(ctx) {
-  return ctx.model.routes.filter((rt) => !rt.fly)
-    .map((rt) => ({ tiles: rt.tiles, set: new Set(rt.tiles), n: Number(rt.n) || 0 }))
-    .sort((a, b) => (b.n - a.n) || (a.tiles.join(' ') < b.tiles.join(' ') ? -1 : 1));
-}
-
-/** The blockers of `plan` on `lane`, split into the jumpers and the operators who stay. */
-function laneBlockers(ctx, plan, lane, jumpers) {
-  const out = { stay: [], jump: [] };
-  for (const [uid, key] of plan) {
-    if (!lane.set.has(key) || ctx.isToken(uid) || !isBlockerRec(ctx.rec(uid))) continue;
-    (jumpers.has(uid) ? out.jump : out.stay).push(uid);
+  const lanes = new Map();
+  for (const rt of ctx.model.routes) {
+    if (rt.fly) continue;
+    const id = rt.tiles.join(' ');
+    const lane = lanes.get(id);
+    if (lane) lane.n += Number(rt.n) || 0;
+    else lanes.set(id, { tiles: rt.tiles, set: new Set(rt.tiles), n: Number(rt.n) || 0, id });
   }
-  return out;
+  return [...lanes.values()].sort((a, b) => (b.n - a.n) || (a.id < b.id ? -1 : 1));
 }
 
 /**
@@ -1490,18 +1492,24 @@ function laneBlockers(ctx, plan, lane, jumpers) {
  * The owner's rule (2026-12-20, how good players set Raid up): every lane keeps a stable holder who does not jump, and
  * a jumper enters the fight by jumping, because the jump is what fires the landing buff and every deploy effect. The
  * sim jumps a member only with no ground enemy in its range (addon/battle.js:446, after its skill is ready or it has
- * not attacked for bb.no_attack_duration seconds, :430-444) and lands it next to one of the most advanced ground
- * enemies wherever it stands (raidTargets :389, raidTile :324): a member on a lane, or with a lane in range, fights
- * there and seldom jumps. So:
- *   1. each jumper whose tile or range touches a ground lane moves to the free legal tile and facing whose range
- *      covers the least of the lanes (laneScore: the wave's enemies on the covered route tiles), off the lanes, best
- *      none at all; with no free tile off the lanes it trades places with an operator that stays and stands off them
- *      (a blocker first), when each may stand on the other's tile;
- *   2. each ground lane a jumper blocked in `plan` and now held by no staying blocker, most loaded first (when the
- *      board has too few staying blockers, the busiest lanes get them), takes one: a staying blocker that is the only
- *      staying blocker of no lane, off the lanes first, onto the free legal tile of the lane nearest the objective.
- * Dealers moved onto a lane face their best lane; a moved jumper keeps the facing chosen in step 1. True when the plan
- * changed; the rehearsal judges it against her default layout.
+ * not attacked for bb.no_attack_duration seconds since its deploy, :430-444) and lands it next to one of the most
+ * advanced ground enemies wherever it stands (raidTargets :389, raidTile :324).
+ *
+ * LAY1, traced on the real battles of the five UV30 boards (I:/ClaudeCrew/work/lead-prts/lay1/tr-*.txt): where a
+ * jumper stands does not change its first jump. On every board the jumpers on the lanes' objective-side tiles jumped at
+ * 9-10 s in her default layout too, because no enemy had reached their range yet, and landed at the head of the wave
+ * ahead of every holder (Victoria seed 777: the same battle tick for tick with the jumpers moved, 13 leaks both). Moving
+ * them off the lanes (the UV30 copy) only made a jumper whose range the wave reached before its trigger jump as well:
+ * Kazimierz seed 1234, a member on the lanes' shared tile that never jumped and held it in the default layout jumped at
+ * 10 s from its new tile onto the other lane's front, was knocked out alone at 30.7 s, and the copy leaked 8 against 4.
+ * What a jump leaves is its home tile, empty for the rest of the battle. So:
+ *   - a jumper on a lane whose range no enemy reaches at home before its first trigger (firstArrivals, jumpTrigger)
+ *     leaves anyway: it trades places with a staying blocker off the lanes (most block count first), who holds the lane
+ *     tile it leaves; the jumper keeps its facing (its landing reach turns with it);
+ *   - a jumper the wave reaches before its trigger fights where it stands like a holder and is not moved;
+ *   - with no such jumper, or no staying blocker off the lanes to take its tile, the copy is not made (the rule from
+ *     the board: too few staying blockers for the lanes the jumpers leave).
+ * The stayers moved onto a lane face their best lane. True when the plan changed; the rehearsal judges it.
  */
 function refineRedeployers(ctx, plan) {
   const jumpers = planJumpers(ctx, plan);
@@ -1509,84 +1517,99 @@ function refineRedeployers(ctx, plan) {
   const lanes = groundLanes(ctx);
   // a road tile of the field model (its ground map, the planner's own reading) or a tile of a ground route
   const onLane = (key) => ctx.model.ground.has(key) || lanes.some((l) => l.set.has(key));
-  const next = copyPlan(plan);
+  const arrival = firstArrivals(ctx);
   const stays = (u) => !jumpers.has(u) && !ctx.isToken(u) && isBlockerRec(ctx.rec(u));
-  // the enemy-weighted lane tiles a range covers at `key` facing `dir` (0: no enemy comes into range from the lanes)
-  const contact = (uid, key, dir) => laneScore(ctx.model, ctx.rec(uid), key, dir);
-  const quiet = (uid, key) => {
-    let best = null;
-    for (const dir of PLAN_DIRS) {
-      const s = contact(uid, key, dir);
-      if (!best || s < best.s - 1e-9) best = { dir, s };
-    }
-    return best;
-  };
-  // the lanes a jumper of `plan` blocks: step 2 keeps them held
-  const heldByJumpers = lanes.filter((l) => laneBlockers(ctx, plan, l, jumpers).jump.length > 0);
-  let moved = false;
-  // step 1: the jumpers out of contact
-  for (const uid of [...jumpers].sort((a, b) => a - b)) {
-    const from = next.get(uid);
-    if (!onLane(from) && !(contact(uid, from, next.dirOf(uid)) > 0)) continue;
-    const used = new Set(next.values());
-    let best = null;
-    for (const key of ctx.legalOf(uid)) {
-      if (used.has(key) || onLane(key) || !ctx.canSit(uid, key, next)) continue;
-      const q = quiet(uid, key);
-      if (!best || q.s < best.s - 1e-9) best = { key, ...q };
-    }
-    if (best) {
-      next.set(uid, best.key);
-      next.dirs.set(uid, best.dir);
-      moved = true;
-      continue;
-    }
-    let swap = null;
-    for (const [other, key] of next) {
-      if (other === uid || jumpers.has(other) || ctx.isToken(other) || onLane(key)) continue;
-      if (!ctx.canSit(uid, key, next) || !ctx.canSit(other, from, next)) continue;
-      const rank = [stays(other) ? 1 : 0, -quiet(uid, key).s];
-      if (!swap || rank[0] > swap.rank[0] || (rank[0] === swap.rank[0] && rank[1] > swap.rank[1] + 1e-9)) {
-        swap = { other, key, rank };
-      }
-    }
-    if (swap) {
-      next.set(swap.other, from);
-      next.set(uid, swap.key);
-      next.dirs.set(uid, quiet(uid, swap.key).dir);
-      moved = true;
-    }
-  }
-  // step 2: the lanes the jumpers left, held by operators who stay
-  // the only staying blocker of some lane: moving it would open that lane
-  const needed = (u) => lanes.some((l) => {
-    const b = laneBlockers(ctx, next, l, jumpers);
-    return b.stay.length === 1 && b.stay[0] === u;
+  // the jumpers that leave their tile at their first trigger: no enemy reaches their range at home before it
+  const leaving = [...jumpers].filter((uid) => {
+    const key = plan.get(uid);
+    if (!key || !onLane(key)) return false;
+    const [r, c] = parseKey(key);
+    const t = jumpTrigger(ctx, uid);
+    if (t == null) return false;
+    let first = Infinity;
+    for (const k of rangeTiles(ctx.rec(uid), r, c, plan.dirOf(uid))) first = Math.min(first, arrival.get(k) ?? Infinity);
+    return first >= t;
   });
-  for (const lane of heldByJumpers) {
-    const b = laneBlockers(ctx, next, lane, jumpers);
-    if (b.stay.length) continue;
-    if (b.jump.length) continue;
-    const used = new Set(next.values());
-    // the lane's free tiles from the objective back
-    const tiles = lane.tiles.slice().reverse().filter((k) => !used.has(k));
-    const stayer = [...next].filter(([u]) => stays(u) && !needed(u))
-      .sort((x, y) => ((onLane(x[1]) ? 1 : 0) - (onLane(y[1]) ? 1 : 0)) || (x[0] - y[0]))
-      .map(([u]) => u)
-      .find((u) => tiles.some((k) => ctx.canSit(u, k, next)));
-    if (stayer == null) continue;
-    next.set(stayer, tiles.find((k) => ctx.canSit(stayer, k, next)));
+  if (!leaving.length) return false;
+  // the busiest lanes' jumpers first (the wave's enemies on the lanes their tile is on), then by uid
+  const load = (key) => lanes.reduce((s, l) => s + (l.set.has(key) ? l.n : 0), 0);
+  leaving.sort((a, b) => (load(plan.get(b)) - load(plan.get(a))) || (a - b));
+  const taken = new Set();
+  let moved = false;
+  for (const uid of leaving) {
+    const from = plan.get(uid);
+    let pick = null;
+    for (const [other, key] of plan) {
+      if (taken.has(other) || !stays(other) || onLane(key)) continue;
+      if (!ctx.canSit(other, from, plan) || !ctx.canSit(uid, key, plan)) continue;
+      // the stayer that reaches the lanes least where it stands gives up least, then the one that blocks most
+      const reach = laneScore(ctx.model, ctx.rec(other), key, plan.dirOf(other));
+      const block = Number(ctx.rec(other)?.stats?.blockCnt) || 0;
+      if (!pick || reach < pick.reach - 1e-9 || (Math.abs(reach - pick.reach) <= 1e-9
+        && (block > pick.block || (block === pick.block && other < pick.other)))) pick = { other, key, reach, block };
+    }
+    if (!pick) continue;
+    plan.set(pick.other, from);
+    plan.set(uid, pick.key);
+    taken.add(pick.other);
     moved = true;
   }
   if (!moved) return false;
-  const front = contactOf(ctx, next);
-  for (const [uid, key] of next) {
-    if (jumpers.has(uid) || key === plan.get(uid) || ctx.isHeal(uid) || !(ctx.dps(uid) > 0)) continue;
-    next.dirs.set(uid, bestLaneDir(ctx, uid, key, front).dir);
+  // the stayers now on the lanes face their best lane; a jumper keeps its facing (its landing reach turns with it,
+  // addon/battle.js:280-285)
+  const front = contactOf(ctx, plan);
+  for (const u of taken) {
+    if (ctx.isHeal(u) || !(ctx.dps(u) > 0)) continue;
+    plan.dirs.set(u, bestLaneDir(ctx, u, plan.get(u), front).dir);
   }
-  for (const [uid, key] of next) plan.set(uid, key);
-  for (const [uid, dir] of next.dirs) plan.dirs.set(uid, dir);
   return true;
+}
+
+/**
+ * LAY1: per tile of a ground lane of the wave (prtsWaveRoutes: tiles from the gate), the game second its first enemy
+ * reaches it: each spawn's time (wave spawns `time`) + the tile's index along its lane / the enemy's speed in tiles per
+ * second (data stats.moveSpeed × the spawn's mods.speedMul × the sim's MOVE_SCALE, server/sim/ai.js:891,
+ * server/sim/constants.js:15). Paths are walked tile by tile at that speed; a block on the way delays it (not read).
+ */
+function firstArrivals(ctx) {
+  const out = new Map();
+  const wave = ctx.m.wave;
+  const lanes = prtsWaveRoutes(ctx.m).filter((l) => !l.fly);
+  for (const s of Array.isArray(wave?.spawns) ? wave.spawns : []) {
+    if (!s || s.tag === 'part' || typeof s.enemyKey !== 'string') continue;
+    const ri = Number.isInteger(s.routeIndex) ? s.routeIndex : 0;
+    const lane = lanes.find((l) => l.routes.includes(ri));
+    const speed = (Number(ctx.gd.enemy(s.enemyKey)?.stats?.moveSpeed) || 0) * (Number(s.mods?.speedMul) || 1) * MOVE_SCALE;
+    if (!lane || !(speed > 0)) continue;
+    const t0 = Number(s.time) || 0;
+    lane.tiles.forEach((k, i) => {
+      const t = t0 + i / speed;
+      if (!(out.get(k) <= t)) out.set(k, t);
+    });
+  }
+  return out;
+}
+
+/**
+ * LAY1: the game second a jumper's first jump comes due when no enemy is in its range (addon/battle.js:414-446): the
+ * alliance's idle time (its table row's `redeploys.params.idle` field of bonds.json bb, from the deploy, :417, :430,
+ * :443), or sooner a skill on a time SP charge that the profile table measured casting first (row `firstCast`; its skill
+ * being ready is the other trigger, :442). null without an idle time.
+ */
+function jumpTrigger(ctx, uid) {
+  const p = ctx.byUid.get(uid);
+  const rec = p ? ctx.gd.chess(p.id) : null;
+  let idle = null;
+  for (const b of rec?.bonds || []) {
+    const rd = allianceRow(b)?.redeploys;
+    if (rd?.cause !== 'jump' || !rd.params?.idle) continue;
+    const v = Number(ctx.gd.bond(b)?.bb?.[rd.params.idle]);
+    if (Number.isFinite(v) && v >= 0) idle = idle == null ? v : Math.min(idle, v);
+  }
+  if (idle == null) return null;
+  const row = prtsUnitRow(ctx.gd, p.id, { round: ctx.m.round });
+  const cast = Number(row?.firstCast);
+  return row?.skillCycle?.spType === 'time' && Number.isFinite(cast) && cast >= 0 ? Math.min(idle, cast) : idle;
 }
 
 /**
@@ -1620,13 +1643,24 @@ function planDefeatStackers(ctx, plan) {
  * yet (groundLanes: the wave's enemies on it); on it, the legal tile nearest the spawn ahead of where it stands, free or
  * taken by an operator that is not a holder and may stand on the holder's tile (the two trade places: that one stays
  * behind it). Moved dealers face their best lane. True when the plan changed; the rehearsal judges it.
+ * LAY1 (traced on the real battle, I:/ClaudeCrew/work/lead-prts/lay1/tr-defeat.txt): a holder on a tile more than one
+ * lane crosses moves only by trading places with a blocker, who keeps that tile held. Ægir seed 1234: the holder on the
+ * lanes' shared last tile moved to a free tile at the front of one lane, the shared tile stood empty, and the copy
+ * leaked 8 against 4. On a board whose devour is active the copy is also dropped when its devour leaves more operators
+ * down at battle start than the plan's (prtsRefinedPlans): Ægir seed 42, the trade put a non-member in front of a
+ * member, which devoured it at 0 s. And with the devour active its members neither move nor trade here: their tiles
+ * are the devour chain, which the devour copy arranges (refineDevour puts a knock-out stacker where it is devoured,
+ * and the devour's knock-out is a knock-out its trait counts, core.js:572-574); Ægir seed 1234, with the shared-tile
+ * rule, still moved two members and the battle gained 31 stacks against 60 and leaked 9 against 4.
  */
 function refineDefeatStackers(ctx, plan) {
-  const holders = planDefeatStackers(ctx, plan);
+  const devour = planDevour(ctx, plan);
+  const chain = (u) => !!devour?.units.get(u)?.member;
+  const holders = planDefeatStackers(ctx, plan).filter((u) => !chain(u));
   if (!holders.length) return false;
   const lanes = groundLanes(ctx);
   if (!lanes.length) return false;
-  const locked = new Set(holders);
+  const locked = new Set([...holders, ...[...plan.keys()].filter(chain)]);
   const taken = new Set();
   let moved = false;
   for (const uid of holders) {
@@ -1635,12 +1669,16 @@ function refineDefeatStackers(ctx, plan) {
     const lane = own || lanes.find((l) => !taken.has(l)) || lanes[0];
     taken.add(lane);
     const at = own ? lane.tiles.indexOf(from) : lane.tiles.length;
+    // LAY1: a tile more than one lane crosses holds them all; moving forward on one lane opens the others (lanes are
+    // distinct tile lists, groundLanes)
+    const shared = lanes.filter((l) => l.set.has(from)).length > 1;
     const occupant = new Map([...plan].map(([u, key]) => [key, u]));
     for (let i = 0; i < Math.min(at, lane.tiles.length); i++) {
       const key = lane.tiles[i];
       if (!ctx.canSit(uid, key, plan)) continue;
       const occ = occupant.get(key) ?? null;
       if (occ != null && (locked.has(occ) || ctx.isToken(occ) || !ctx.canSit(occ, from, plan))) continue;
+      if (shared && (occ == null || !isBlockerRec(ctx.rec(occ)))) continue;
       plan.set(uid, key);
       if (occ != null) plan.set(occ, from);
       const front = contactOf(ctx, plan);
@@ -1653,6 +1691,142 @@ function refineDefeatStackers(ctx, plan) {
     }
   }
   return moved;
+}
+
+/**
+ * LAY1: the battle-start devour on `plan`'s board (botPrtsDevour.js: the alliances computeBonds reads there, the chess
+ * units' devour facts), or null when no devour alliance is active on it: { setup, units, bonds }.
+ */
+function planDevour(ctx, plan) {
+  const bonds = planBonds(ctx, plan);
+  const setup = devourSetup(ctx.gd, ctx.ps, bonds);
+  if (!setup) return null;
+  const pieces = [...plan.keys()].map((uid) => ctx.byUid.get(uid)).filter((p) => p && p.kind === 'chess');
+  const round = Number.isInteger(ctx.m.round) && ctx.m.round > 0 ? ctx.m.round : 1;
+  return { setup, units: devourUnits(ctx.gd, ctx.ps, pieces, setup, round), bonds };
+}
+
+/** LAY1: the devour of `plan` itself (devourOfLayout on its tiles and facings). */
+function devourOnPlan(d, plan) {
+  return devourOfLayout(d.setup, d.units, (uid) => plan.get(uid) ?? null, (uid) => plan.dirOf(uid));
+}
+
+/** LAY1: the battle's length for the devour's lost time: the wave's time limit (waves.js, gd.combatTimeLimit), 0 without. */
+function devourSeconds(m) {
+  const t = Number(m?.wave?.timeLimit);
+  return Number.isFinite(t) && t > 0 ? t : 0;
+}
+
+/**
+ * Devour worths within this are equal: the profile table stores jobs.deals to two decimals (data/prts-unit-profiles.json
+ * `jobs`), so a smaller difference is under what it measured. Measured without it on the fixture's Ægir boards
+ * (I:/ClaudeCrew/work/lead-prts/lay1/devour1.txt): copies that differed by a few base ATK on the receiver (under 0.001)
+ * changed the battles both ways (seed 777 0 → 1 leak, seed 1234 5 → 8).
+ */
+const DEVOUR_EPS = 0.01;
+
+/**
+ * LAY1 (the owner's brief, 2026-12-20): the devour alliance's members trade tiles so the chain ends on the member who
+ * gains most, its early members those whose knock-out is cheapest or pays. The chain's shape is the tiles and facings:
+ * which tile marks which (botPrtsDevour.js devourOfLayout) does not change when members trade member tiles and each
+ * takes the facing of the tile it moves to, so only who stands where changes. Start: the tiles ranked by the marks they
+ * make (most first), then the marks they take (fewest first); the members by measured deals (the profile table, most
+ * first), a member whose knock-out gives stacks to an alliance active on the board (botPrtsKnockouts.js defeatGains)
+ * last, so it stands where it is devoured. Then pairwise trades while the devour's worth grows (devourWorth: each
+ * operator's deals × the factor the devour gives it: a marker's ATK gain, an operator left down its lost time), then
+ * more knock-outs that pay, then fewer left down; from that start and from the plan's own arrangement, the better one.
+ * Members carrying the four-way item keep the plan (their marks move with the item). True when the plan changed
+ * and the devour's worth beats the plan's; no simulation: the rehearsal judges it.
+ */
+function refineDevour(ctx, plan) {
+  const d = planDevour(ctx, plan);
+  if (!d) return false;
+  const members = [...plan.keys()].filter((uid) => d.units.get(uid)?.member).sort((a, b) => a - b);
+  if (members.length < 2 || members.some((uid) => d.units.get(uid).fourWay)) return false;
+  const slots = members.map((uid) => ({ key: plan.get(uid), dir: plan.dirOf(uid) }));
+  const seconds = devourSeconds(ctx.m);
+  const pays = (uid) => {
+    const p = ctx.byUid.get(uid);
+    return defeatGains(ctx.gd, p ? ctx.gd.chess(p.id) : null, (b) => b === d.setup.id || !!d.bonds[b]?.active).size > 0;
+  };
+  // asg[i]: the slot member i stands on
+  const score = (asg) => {
+    const at = new Map(members.map((uid, i) => [uid, slots[asg[i]]]));
+    const dv = devourOfLayout(d.setup, d.units, (uid) => at.get(uid)?.key ?? plan.get(uid) ?? null,
+      (uid) => at.get(uid)?.dir ?? plan.dirOf(uid));
+    let paid = 0;
+    for (const uid of dv.knocked) if (pays(uid)) paid++;
+    return [devourWorth(d.units, dv, seconds), paid, -dv.down.size];
+  };
+  const better = (a, b) => a[0] > b[0] + DEVOUR_EPS
+    || (Math.abs(a[0] - b[0]) <= DEVOUR_EPS && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])));
+  const legal = (i, s) => ctx.canSit(members[i], slots[s].key, plan);
+  // the start: tiles by marks made, then marks taken (on the plan's own devour: the shape does not depend on who)
+  const now = devourOnPlan(d, plan);
+  const slotRank = members.map((uid, s) => ({ s, made: (now.markedBy.get(uid) || []).length, taken: now.hits.get(uid) || 0 }))
+    .sort((a, b) => (b.made - a.made) || (a.taken - b.taken) || (a.s - b.s)).map((x) => x.s);
+  const memberRank = members.map((uid, i) => i).sort((a, b) => ((pays(members[a]) ? 1 : 0) - (pays(members[b]) ? 1 : 0))
+    || (d.units.get(members[b]).deals - d.units.get(members[a]).deals) || (members[a] - members[b]));
+  const greedy = new Array(members.length).fill(-1);
+  const used = new Set();
+  for (const i of memberRank) {
+    const s = slotRank.find((x) => !used.has(x) && legal(i, x));
+    if (s == null) break;
+    greedy[i] = s;
+    used.add(s);
+  }
+  const identity = members.map((_, i) => i);
+  const climb = (start) => {
+    let cur = start;
+    let curS = score(cur);
+    for (let pass = 0; pass < members.length; pass++) { // loop-cap: one pass per member (≤ the board's 9 operators)
+      let improved = false;
+      for (let i = 0; i < members.length; i++) {
+        for (let j = i + 1; j < members.length; j++) {
+          if (!legal(i, cur[j]) || !legal(j, cur[i])) continue;
+          const nx = cur.slice();
+          [nx[i], nx[j]] = [nx[j], nx[i]];
+          const s = score(nx);
+          if (better(s, curS)) {
+            cur = nx;
+            curS = s;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+    return { asg: cur, s: curS };
+  };
+  const base = score(identity);
+  let best = climb(identity);
+  if (!greedy.includes(-1)) {
+    const g = climb(greedy);
+    if (better(g.s, best.s)) best = g;
+  }
+  if (!better(best.s, base)) return false;
+  members.forEach((uid, i) => {
+    plan.set(uid, slots[best.asg[i]].key);
+    plan.dirs.set(uid, slots[best.asg[i]].dir);
+  });
+  return true;
+}
+
+/** LAY1: the devour copy of `plan` (refineDevour) on its own, or null when it changes nothing. */
+export function prtsDevourPlan(m, ps, chosen, plan) {
+  if (!plan || !plan.size || !m.wave) return null;
+  const next = copyPlan(plan);
+  return refineDevour(refineContext(m, ps, chosen), next) ? next : null;
+}
+
+/**
+ * LAY1: the devour of `plan` on its board, for tests and measurements: { markedBy, gains, knocked, revived, down,
+ * stacks } (botPrtsDevour.js devourOfLayout), or null when no devour alliance is active on it.
+ */
+export function prtsPlanDevour(m, ps, chosen, plan) {
+  if (!plan || !plan.size) return null;
+  const d = planDevour(refineContext(m, ps, chosen), plan);
+  return d ? devourOnPlan(d, plan) : null;
 }
 
 /** UV31: the knock-out stackers copy of `plan` (refineDefeatStackers) on its own, or null when it changes nothing. */
@@ -1676,6 +1850,7 @@ export function prtsRedeployerPlan(m, ps, chosen, plan) {
 const REFINE_STEPS = Object.freeze({
   redeployers: refineRedeployers,
   defeat: refineDefeatStackers,
+  devour: refineDevour,
   neighbour: refineNeighbour,
   front: refineFrontRow,
   facing: refineFacings,
@@ -1709,6 +1884,11 @@ const REDEPLOY_ORDER = Object.freeze(['redeployers']);
  * plan only on a board with such an operator while an exit alliance is active or planned, so elsewhere it takes no slot.
  */
 const DEFEAT_ORDER = Object.freeze(['defeat']);
+/**
+ * LAY1: the devour alliance's members re-ordered along the chain (refineDevour), right after the knock-out stackers'
+ * copy: it changes the plan only on a board whose devour is active, so elsewhere it takes no slot.
+ */
+const DEVOUR_ORDER = Object.freeze(['devour']);
 
 /**
  * Rows 6l / 6l2: the wave steps the coming wave calls for, most important first (a tuning choice of this bot): the frail
@@ -1748,14 +1928,21 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
   // best, out of a count of 6)
   const steps = waveSteps(w);
   const orders = steps.length
-    ? [REFINE_ORDERS[0], steps, REDEPLOY_ORDER, DEFEAT_ORDER, NEIGHBOUR_ORDER, REFINE_ORDERS[1], REFINE_ORDERS[2],
-      ...(steps.length > 1 ? steps.map((s) => [s]) : []), [...steps, ...THREAT_TAIL], ...REFINE_ORDERS.slice(3)]
-    : [REFINE_ORDERS[0], REDEPLOY_ORDER, DEFEAT_ORDER, NEIGHBOUR_ORDER, ...REFINE_ORDERS.slice(1)];
+    ? [REFINE_ORDERS[0], steps, REDEPLOY_ORDER, DEFEAT_ORDER, DEVOUR_ORDER, NEIGHBOUR_ORDER, REFINE_ORDERS[1],
+      REFINE_ORDERS[2], ...(steps.length > 1 ? steps.map((s) => [s]) : []), [...steps, ...THREAT_TAIL],
+      ...REFINE_ORDERS.slice(3)]
+    : [REFINE_ORDERS[0], REDEPLOY_ORDER, DEFEAT_ORDER, DEVOUR_ORDER, NEIGHBOUR_ORDER, ...REFINE_ORDERS.slice(1)];
+  // LAY1: on a board whose devour is active a copy that moves or turns a unit changes who devours whom; one whose devour
+  // leaves more operators down at battle start than the plan's is not offered (the refinements do not read the devour)
+  const devour = planDevour(ctx, plan);
+  const downAtStart = (pl) => devourOnPlan(devour, pl).down.size;
+  const baseDown = devour ? downAtStart(plan) : 0;
   for (const names of orders) {
     const next = copyPlan(plan);
     let any = false;
     for (const name of names) any = REFINE_STEPS[name](ctx, next) || any;
     if (!any) continue;
+    if (devour && downAtStart(next) > baseDown) continue;
     const sig = planSignature(next);
     if (seen.has(sig)) continue;
     seen.add(sig);

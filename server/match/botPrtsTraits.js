@@ -13,6 +13,7 @@
 
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
+import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
@@ -512,7 +513,8 @@ export function allianceGainFor(m, ps, ctx, id, bondId, opts = {}) {
 // +100 is worth less), and how much of its damage is skill damage that does not follow attack speed.
 // Not valued (cover null): effects on an event of the battle with a duration (skill start, deploy, ammo used, a
 // knock-out, a hit), while hidden, relocated, blocking or not, against a target below some HP, ammo skills, and the
-// rows marked `valued: false` (Aegir's devour chain: who devours whom depends on the tiles and facings of the battle).
+// rows marked `valued: false`. LAY1: the devour chain, which depends on tiles and facings, is read apart
+// (devourMulOf below, botPrtsDevour.js) on the line her layout copy builds, and multiplies the unit's factor.
 
 /** Damage share keys of a profile row's `split` (botPrtsUnitProfile.js columns). */
 const SPLIT_KEYS = Object.freeze(['phys', 'arts', 'true', 'elemental']);
@@ -790,7 +792,35 @@ export function allianceDamageMul(m, ps, ctx, id, { joining = false, assume = nu
     sum.artsMul *= p.artsMul;
     sum.spMul *= p.spMul;
   }
-  return { mul: damageMulOf(sum, arts), byBond };
+  const devour = devourMulOf(m, ps, ctx, gd, id, joining);
+  return { mul: damageMulOf(sum, arts) * devour, byBond, devour };
+}
+
+/**
+ * LAY1: the factor the battle-start devour gives unit `id` of her field (with the candidate joining), read on the line
+ * her layout copy builds (botPrtsDevour.js devourLineReading: the most measured deals at the back, where it gains the
+ * line's base ATK; a knock-out stacker at the front): the marker's damage × (ATK + gained base ATK) / ATK, a member the
+ * marks leave down × the share of the battle it is back (the wave's time limit against its redeploy time). 1 when the
+ * devour alliance is not active (with the candidate) or the unit is not a member.
+ */
+function devourMulOf(m, ps, ctx, gd, id, joining) {
+  const d = devourAlliance();
+  if (!d || isBondBlocked(m, gd, d.id)) return 1;
+  const { tier, count } = allianceTierWith(gd, ps, ctx, d.id, joining ? id : null);
+  if (tier < 1) return 1;
+  const setup = devourSetup(gd, ps, { [d.id]: { active: true, tier, count } });
+  if (!setup) return 1;
+  const field = fieldOf(gd, ps, joining ? id : null);
+  const at = field.findIndex((u) => u.id === id);
+  if (at < 0 || !(field[at].rec?.bonds || []).includes(d.id)) return 1;
+  const round = Number.isInteger(m?.round) && m.round > 0 ? m.round : 1;
+  const pieces = field.map((u, i) => ({ uid: i + 1, kind: 'chess', id: u.id, items: u.items }));
+  const units = devourUnits(gd, ps, pieces, setup, round);
+  const pays = (uid) => defeatStackTraits(gd, field[uid - 1]?.rec)
+    .some((t) => t.bonds.some((b) => b === d.id || ps.bonds?.[b]?.active));
+  const dv = devourLineReading(setup, units, { pays });
+  const seconds = num(m?.wave?.timeLimit, 0);
+  return devourFactors(units, dv, Number.isFinite(seconds) ? seconds : 0).get(at + 1) ?? 1;
 }
 
 // ---- enabler worth (alliance step 3b) -------------------------------------------------------------------------------

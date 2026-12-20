@@ -61,7 +61,9 @@
 //      anchor seat ranks an economy-only candidate after every combat candidate its carriers use (UV24); last round's
 //      picks keep their place against a challenger within the pivot margin (UV25, pivotMargin).
 //
-// Not valued (the table writes them down; listed in the docs): the devour chain and other `valued: false` effects, timed
+// LAY1: the devour chain of a core that devours is read on the line her layout copy builds (centerpieceDevour: the
+// carriers' deals × what the chain gives or costs each). Not valued (the table writes them down; listed in the
+// docs): the other `valued: false` effects, timed
 // effects on an event of the battle other than SP on skill end and a core buff a member deploy restarts, HP, DEF and
 // damage taken (survival is the needs reading's job; UV30: the with/without battle no longer counts, the layout keeps
 // redeployers off the lanes they would open instead), summons, control, true damage,
@@ -69,6 +71,7 @@
 // (botPrtsSkillUptime.js reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
 
 import { allianceRow } from './botPrtsAllianceTable.js';
+import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
 import {
   defeatGains,
@@ -419,6 +422,31 @@ function readingEnv(m, ps, ctx) {
 }
 
 /**
+ * LAY1: the battle-start devour of core `focus` (when it is the table's devour alliance, botPrtsDevour.js) on the line
+ * her layout copy builds from the carriers (devourLineReading): { line, factors: Map chess id → factor, down: ids },
+ * or null when the core has no devour or is under its first tier. A carrier whose knock-out gives stacks to the core or
+ * an alliance active on her board goes to the front of the line.
+ */
+function centerpieceDevour(m, ps, gd, focus, tier, carriers) {
+  const d = devourAlliance();
+  if (!d || d.id !== focus || tier < 1) return null;
+  const setup = devourSetup(gd, ps, { [focus]: { active: true, tier, count: carriers.length } });
+  if (!setup) return null;
+  const round = Number.isInteger(m?.round) && m.round > 0 ? m.round : 1;
+  const pieces = carriers.map((u, i) => ({ uid: i + 1, kind: 'chess', id: u.id, items: [] }));
+  const units = devourUnits(gd, ps, pieces, setup, round);
+  const pays = (uid) => defeatGains(gd, gd.chess(carriers[uid - 1]?.id), (b) => b === focus || !!ps.bonds?.[b]?.active).size > 0;
+  const dv = devourLineReading(setup, units, { pays });
+  const seconds = num(m?.wave?.timeLimit, 0);
+  const f = devourFactors(units, dv, Number.isFinite(seconds) ? seconds : 0);
+  return {
+    line: dv.line.map((uid) => carriers[uid - 1].id),
+    factors: new Map(carriers.map((u, i) => [u.id, f.get(i + 1) ?? 1])),
+    down: [...dv.down].map((uid) => carriers[uid - 1].id),
+  };
+}
+
+/**
  * The centerpiece of her core alliance `focus` (step 1 of the header): `carriers` (the members she can field, the
  * top-threshold count by deals), `layers` (the core's projected stacks), `supply` (ATK %, attack speed points and
  * multiplier the core gives them, and the battle events it grows on), and a summary (deals, arts and skill shares
@@ -432,6 +460,7 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
   let tier = 0;
   let layers = 0;
   let projection = null;
+  let devour = null;
   if (focus && gd.bond(focus) && !isBondBlocked(m, gd, focus)) {
     all = fieldableMembers(m, gd, e, focus);
     // the highest threshold of the core that fits her board (a top threshold above the board size is not played)
@@ -442,6 +471,8 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
     tier = tierAt(gd.bond(focus), carriers.length);
     projection = projectedStacks(m, ps, e, focus, carriers);
     layers = projection.layers;
+    devour = centerpieceDevour(m, ps, gd, focus, tier, carriers);
+    if (devour) carriers = carriers.map((u) => ({ ...u, deals: u.deals * (devour.factors.get(u.id) ?? 1) }));
   } else {
     carriers = [...e.owned.values()].map((id) => unitFacts(m, gd, id, true))
       .sort((a, b) => (b.deals - a.deals) || (a.id < b.id ? -1 : 1)).slice(0, e.deployCap);
@@ -462,6 +493,9 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
     layers,
     // UV29: the core's stacks battle by battle until the boss round (null with no focus)
     projection,
+    // LAY1: the battle-start devour on the line her layout copy builds (null unless the core is the devour alliance):
+    // { line (chess ids, back first), factors (id → the factor its deals carry above), down (ids left down) }
+    devour,
     supply,
     deals,
     arts: share((u) => u.arts),

@@ -494,8 +494,8 @@ function diyOf(ps, id) {
  * allianceDamageMul), applied to `deals` before any NEED_EQUAL cut. The table measures every operator alone with no
  * alliance (botPrtsUnitProfile.js probe battles: bonds {}, no layer gains), so this is the measured number times a
  * first-order multiplier: it misses what the alliance does to the unit's skill timing, enemies' DEF / RES under an ATK
- * bonus, statuses and timed effects the table marks unread (skill start, deploy, ammo, a target's HP), and Aegir's
- * devour chain (not valued: a devoured member's own damage still counts here, the marker's gain does not).
+ * bonus, statuses and timed effects the table marks unread (skill start, deploy, ammo, a target's HP). LAY1: the
+ * devour chain is in the multiplier, read on the line her layout copy builds (botPrtsTraits.js devourMulOf).
  */
 function needUnitOf(gd, id, round, diy = null, dealsMul = 1) {
   const row = needRowOf(gd, id, round, diy);

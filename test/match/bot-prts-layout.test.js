@@ -5,7 +5,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
-import { PRTS_REHEARSAL_LIMITS, prtsArrangeSteps, prtsNormalSustainArrangeSteps, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
+import {
+  PRTS_REHEARSAL_LIMITS,
+  prtsArrangeSteps,
+  prtsDevourPlan,
+  prtsNormalSustainArrangeSteps,
+  prtsPlanDevour,
+  prtsRefinedPlans,
+} from '../../server/match/botPrtsPlacement.js';
+import { devourAlliance, devourFactors, devourOfLayout, devourSetup, devourUnits, devourWorth } from '../../server/match/botPrtsDevour.js';
+import { prtsCenterpiece } from '../../server/match/botPrtsSecondAlliance.js';
+import { allianceDamageMul } from '../../server/match/botPrtsTraits.js';
+import { prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
+import { buildNormalWave } from '../../server/match/waves.js';
 import { REHEARSAL_MAX_CANDIDATES } from '../../shared/constants.js';
 import { POOL_MAX_CANDIDATES } from '../../server/match/botRehearsalPool.js';
 import { RehearsalRun, RehearsalScore } from '../../server/sim/rehearsal.js';
@@ -296,6 +308,146 @@ test('PRTS rehearsal: the candidates fight with the layers and funds the prep en
     assert.deepEqual(layersOf(reh), layersOf(real), 'the rehearsal fights with the battle\'s layers');
     assert.equal(reh.contentInfo.funds, real.contentInfo.funds, 'and its funds');
     assert.equal(job.inputs[0].seed, m._normalOpts(ps).seed, 'on the battle\'s seed');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+// ---- LAY1: the battle-start devour (server/match/botPrtsDevour.js) ------------------------------------------------
+
+test('PRTS devour model: order, chain, gains, knock-outs and revives as the sim runs them (core.js devour)', () => {
+  const setup = { id: 'x', hit: 5000, hpMul: 1, revives: 1, rowFirst: false, itemBuff: null };
+  const unit = (uid, member, hp, baseAtk, tier = 2) => [uid, {
+    uid, id: `u${uid}`, member, tier, hp, loss: 4000, baseAtk, atk: baseAtk, block: 1, fourWay: false, respawn: 60, deals: 1,
+  }];
+  // A B C (members) and D (not one) in a row from the left, all facing right
+  const units = new Map([unit(1, true, 9000, 100), unit(2, true, 3000, 200), unit(3, true, 9000, 300), unit(4, false, 100, 50, 1)]);
+  const tiles = new Map([[1, '9,2'], [2, '9,3'], [3, '9,4'], [4, '9,5']]);
+  const dv = devourOfLayout(setup, units, (uid) => tiles.get(uid), () => 'RIGHT');
+  assert.deepEqual(dv.order, [1, 2, 3], 'members act from the left (egirOrder)');
+  assert.deepEqual(dv.markedBy.get(1), [2, 3, 4], 'the back member marks the line through the members');
+  assert.deepEqual(dv.markedBy.get(2), [3, 4]);
+  assert.deepEqual(dv.markedBy.get(3), [4], 'a non-member ends the chain');
+  assert.equal(dv.gains.get(1).atk, 550, 'the marker gains the marked base ATK');
+  assert.equal(dv.gains.get(3).atk, 50);
+  assert.equal(dv.hits.get(3), 2, 'one mark from every member behind it');
+  // B falls to the first mark; C takes two (9000 - 2 x 4000 > 0); D falls to the first and its later marks cancel
+  assert.deepEqual([...dv.knocked].sort(), [2, 4]);
+  assert.deepEqual([...dv.revived], [2], 'the one revive goes to the member');
+  assert.deepEqual([...dv.down], [4], 'a non-member stays down');
+  assert.equal(dv.stacks, 2 + 2 + 1, 'each devoured operator adds its tier once');
+  const none = devourOfLayout({ ...setup, revives: 0 }, units, (uid) => tiles.get(uid), () => 'RIGHT');
+  assert.deepEqual([...none.down].sort(), [2, 4], 'without the second tier the member stays down too');
+  // the factor: the back member's damage x (ATK + gain) / ATK; a member down misses its redeploy time of the battle
+  const f = devourFactors(units, none, 120);
+  assert.equal(f.get(1), 1 + 550 / 100);
+  assert.equal(f.get(2), (1 + 350 / 200) * (1 - 60 / 120));
+});
+
+/** The second-alliance fixture's Ægir board at round 10 (its members by measured deals, top threshold), seed `seed`. */
+function devourSeat(seed) {
+  const core = Object.keys(DATA.bonds).find((b) => b === devourAlliance()?.id);
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: false, seed,
+    seats: Array.from({ length: 4 }, (_, i) => ({ seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true })),
+    botStrategy: 'prts' });
+  h.start();
+  h.toPrep(1);
+  const m = h.m;
+  const gd = m.gd;
+  const p0 = m.order[0];
+  m.round = 10;
+  m.disabledBonds = [];
+  m.wave = buildNormalWave(gd, m.rngWaves, m.factions, 10);
+  for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+    if (q?.kind === 'chess') p0.sell(q.uid);
+    else if (q?.kind === 'item') p0.destroy(q.uid);
+  }
+  p0.shop.level = 5;
+  p0.botStrategyState = { prts: { role: 'anchor', foresight: true } };
+  const top = Math.max(...gd.bond(core).thresholds.filter((t) => t <= 8));
+  const members = gd.bond(core).members.filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor)
+    .map((id) => ({ id, deals: prtsUnitRow(gd, id, { round: 10 })?.jobs?.deals || 0 }))
+    .sort((a, b) => (b.deals - a.deals) || (a.id < b.id ? -1 : 1)).slice(0, top);
+  for (const { id } of members) {
+    const piece = p0.newPiece('chess', id, { poolCopies: 0 });
+    const free = legalTiles(p0.deployMap(), placeClass(p0, gd.chess(id))).map(([r, c]) => tileKey(r, c))
+      .filter((k) => !p0.board.has(k)).sort((a, b) => parseKey(b)[0] - parseKey(a)[0] || parseKey(a)[1] - parseKey(b)[1]);
+    p0.board.set(free[0], piece);
+  }
+  p0.recompute();
+  m.botRehearsal = 8;
+  const job = runSteps(prtsArrangeSteps(m, p0, { final: true, defer: true }));
+  return { h, m, gd, p0, core, job, chosen: job.chosen || [...p0.board.values()].filter((p) => p.kind === 'chess') };
+}
+
+test('PRTS devour: her model of her first candidate gives each marker the base ATK and block the sim gives it (LAY1)', () => {
+  const { h, m, p0, job, chosen } = devourSeat(777);
+  try {
+    const dv = prtsPlanDevour(m, p0, chosen, job.plans[0]);
+    assert.ok(dv, 'the devour is active on the board');
+    const b = m.newBattle(job.inputs[0], { preview: true });
+    b.start();
+    let markers = 0;
+    for (const u of b.players[0].units) {
+      if (u.kind !== 'op') continue;
+      const buff = (u.buffs || []).find((x) => x.key === 'bond:egir:devour');
+      const g = dv.gains.get(u.uid);
+      assert.equal(buff?.mods?.atkFinal ?? 0, g?.atk ?? 0, `uid ${u.uid}: the base ATK it gained`);
+      assert.equal(buff?.mods?.blockCnt ?? 0, g?.block ?? 0, `uid ${u.uid}: the block count it gained`);
+      if (g?.atk > 0) markers++;
+    }
+    assert.ok(markers >= 2, 'a chain on the board');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS devour copy: the members re-ordered along a scrambled chain read more devour worth (LAY1)', () => {
+  const { h, m, gd, p0, job, chosen } = devourSeat(777);
+  try {
+    const plan = job.plans[0];
+    const dv = prtsPlanDevour(m, p0, chosen, plan);
+    const setup = devourSetup(gd, p0, p0.bonds);
+    const units = devourUnits(gd, p0, chosen, setup, m.round);
+    const worth = (pl) => devourWorth(units, prtsPlanDevour(m, p0, chosen, pl), m.wave.timeLimit);
+    // the receiver (most base ATK gained) trades tiles with the member that gains least, both legal on the other's
+    const byGain = [...dv.gains].sort((a, b) => b[1].atk - a[1].atk).map(([uid]) => uid);
+    const legal = (uid, key) => legalTiles(p0.deployMap(), placeClass(p0, gd.chess(chosen.find((p) => p.uid === uid).id)))
+      .some(([r, c]) => tileKey(r, c) === key);
+    const top = byGain[0];
+    const low = byGain.slice().reverse().find((u) => u !== top && legal(u, plan.get(top)) && legal(top, plan.get(u)));
+    assert.ok(low != null, 'a legal trade');
+    const scrambled = new LayoutPlan(plan);
+    for (const [uid, dir] of plan.dirs) scrambled.dirs.set(uid, dir);
+    scrambled.set(top, plan.get(low));
+    scrambled.set(low, plan.get(top));
+    scrambled.dirs.set(top, plan.dirOf(low));
+    scrambled.dirs.set(low, plan.dirOf(top));
+    const copy = prtsDevourPlan(m, p0, chosen, scrambled);
+    assert.ok(copy, 'the copy is made');
+    assert.ok(worth(copy) > worth(scrambled) + 0.01, `devour worth ${worth(copy)} over ${worth(scrambled)}`);
+    // only members trade, and each takes its new tile's facing: the set of tiles and facings stays
+    const shape = (pl) => [...pl].map(([uid, k]) => `${k}:${pl.dirOf(uid)}`).sort().join(' ');
+    assert.equal(shape(copy), shape(scrambled));
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS devour reading: the line\'s back member carries the gain, the centerpiece reads it (LAY1)', () => {
+  const { h, m, p0, core } = devourSeat(42);
+  try {
+    const cp = prtsCenterpiece(m, p0, core);
+    assert.ok(cp.devour, 'the core devours');
+    const back = cp.devour.line[0];
+    assert.ok(cp.devour.factors.get(back) > 1, 'the back of the line gains');
+    const dealsOf = (id) => prtsUnitRow(m.gd, id, { round: m.round })?.jobs?.deals || 0;
+    const top = cp.carriers.map((u) => u.id).sort((a, b) => dealsOf(b) - dealsOf(a))[0];
+    assert.equal(back, top, 'the most measured deals at the back');
+    const onBoard = [...p0.board.values()].find((p) => p.kind === 'chess' && p.id === back);
+    assert.ok(onBoard, 'the back member is fielded');
+    const read = allianceDamageMul(m, p0, null, back);
+    assert.ok(read.devour > 1, 'her multiplier for it carries the devour');
   } finally {
     h.m.dispose();
   }

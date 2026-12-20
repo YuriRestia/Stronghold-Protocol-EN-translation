@@ -233,8 +233,11 @@ export const ALLIANCE_TABLE = Object.freeze({
       // already, or one that marked it. The MARKER (the member at the back of the chain) gains the marked operators'
       // base ATK (最终加算) and block count (:511-521); every mark costs its target bb.damage_value as a physical HP
       // loss less its DEF (:523-543), so a marked member or non-member may be knocked out (members revive at tier 2,
-      // up to 3). Positional and order-dependent: not valued from board state at buy time (an open item).
+      // up to 3). Positional and order-dependent: the generic reader skips it (`valued: false`); botPrtsDevour.js
+      // reads it on a layout and on the line her layout copy builds (LAY1). `itemBuff`: the buff key of the item whose
+      // holder marks its four neighbours instead (core.js:493-495).
       { tier: 1, reach: 'devourChain', kind: 'atk', form: 'flat', base: null, params: { hpLoss: 'damage_value' },
+        itemBuff: 'act1autochess_equip_acarm078_global_buff',
         condition: { type: 'onEvent', event: 'devour' }, valued: false, src: `${CORE}:470-549` },
       { tier: 1, reach: 'devourChain', kind: 'block', form: 'count', base: null,
         condition: { type: 'onEvent', event: 'devour' }, valued: false, src: `${CORE}:511-521` },

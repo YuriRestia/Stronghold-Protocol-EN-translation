@@ -275,8 +275,14 @@ measured deals × that multiplier (the table measures operators alone, so this i
 that meets a condition for others adds the deals it switches on to the same line (`enablerDeals`: a status gain split
 among its suppliers, an item condition by the members its next granted items cover; never its own deals), and as the
 first supplier of a status the stacks other units' traits make only then (`stackSupplyPoints` `enables`). Timed effects
-(skill start, deploy, ammo, hits), positional ones (Aegir's devour chain) and Kjerag's cold wind are recorded but not
-valued. Her second alliances are chosen by value (playbook UV19, `botPrtsSecondAlliance.js`; the fixed order and the
+(skill start, deploy, ammo, hits) and Kjerag's cold wind are recorded but not valued. Aegir's devour chain (LAY1,
+`botPrtsDevour.js`) is read as the sim runs it (members by board position, the column from the left then the higher
+row, each marking the operator in front and, through every marked member, the next; a marker gains the marked base ATK
+after its percentages and their block counts; each mark costs 5000 less the target's DEF; from 5 members the first 3
+members knocked out come back at once: `server/sim/content/bonds/core.js` 402-417, 470-549, 593-637) on the line her
+layout copy builds, the most measured deals at the back and a knock-out stacker at the front: a marker's damage factor
+× (ATK + gained base ATK) / ATK, a member left down × the share of the battle it is back; her multiplier and the
+centerpiece's carriers carry it. Not read: HP a kit gives and a kit's own answer to a lethal loss. Her second alliances are chosen by value (playbook UV19, `botPrtsSecondAlliance.js`; the fixed order and the
 owned-count pick are gone): she reads her core alliance's centerpiece (the members she can field, owned or with copies
 in the pool, as many by measured deals as the core's highest threshold that fits the board; their arts and skill share
 of damage; and what the core itself gives them, read at face value, a stacking buff at its data maximum), then values
@@ -423,17 +429,27 @@ jump (a table row with `redeploys.cause` 'jump': Raid) one more copy (UV30, `ref
 neighbour copy) applies the owner's rule for such boards: every lane keeps a holder who does not jump, and a jumper
 enters the fight by jumping (the sim jumps a member only with no ground enemy in its range, after its skill is ready or
 it has not attacked for its idle seconds, and lands it next to one of the most advanced ground enemies wherever it
-stands: `server/sim/content/bonds/addon/battle.js` 414-468). Each jumper on a lane, or with a lane in range, moves to the
-free legal tile off the lanes whose range covers the least of them (or trades places with an operator who stays off
-them); each lane a jumper blocked takes a staying blocker, the most loaded lanes first when there are too few, on the
-free lane tile nearest the objective. A redeploy after a knock-out or a revive (`cause` 'exit', 'revive': Resilient,
+stands: `server/sim/content/bonds/addon/battle.js` 414-468). LAY1, traced on five real battles: where a jumper stands
+does not change its first jump, which comes at its idle time from any tile the wave has not reached by then and lands
+at the head of the wave, so only the lane tile it leaves matters. A jumper on a lane whose range the wave reaches no
+sooner than its trigger (the spawn times plus the tiles over the enemies' speed × the sim's 0.5 tiles a second per
+speed point, `server/sim/ai.js` 891; the idle time, or a measured first cast of a time-charged skill) trades that tile
+with a staying blocker off the lanes, the one reaching the lanes least first; a jumper the wave reaches first fights
+where it stands like a holder and stays; with no such trade there is no copy (too few staying blockers for the lanes
+the jumpers leave). A redeploy after a knock-out or a revive (`cause` 'exit', 'revive': Resilient,
 Ægir) is left where her layout puts it: those operators must be in the fight to redeploy at all. UV31 goes further for
 the operators whose own knock-out gives stacks (`botPrtsTraits.js` `defeatStackTraits`: an IN_BATTLE trait on
 `act1autochess_gar_event_selfdead`, `server/sim/content/garrisons/battle.js` 305-326, no cap per battle in the data):
 when an alliance that redeploys a knocked-out ground operator (`cause` 'exit') is active on the plan's board or in her
 round plan, one more copy (`refineDefeatStackers`, right after the jumpers' copy) moves each such ground operator
-forward on its own lane (else onto the busiest lane no such operator took) to the legal tile nearest the spawn, trading
-places with an operator who then stays behind it; the rehearsal judges it, and no candidate count is raised.
+forward on its own lane (else onto the busiest lane no such operator took; routes with the same tiles are one lane) to
+the legal tile nearest the spawn, trading places with an operator who then stays behind it; one on a tile several lanes
+cross moves only by trading with a blocker, who holds that tile, and with the devour active the devour members stay
+(their tiles are the chain). One more copy (LAY1, `refineDevour`, right after it) has the devour members trade member
+tiles, each taking its new tile's facing, so the chain ends on the member gaining most and starts with those whose
+knock-out costs least or pays, kept only when the devour's worth grows past the profile table's two-decimal
+resolution. On a board whose devour is active any refined copy whose devour leaves more operators down at battle start
+than the plan's is not offered. The rehearsal judges them all, and no candidate count is raised.
 
 Knock-outs as a resource (UV31, `botPrtsKnockouts.js`). The owner's rule: an operator that gains stacks when knocked
 out wants to be knocked out as often as possible, and Resilient brings it back to be knocked out again. Resilient's

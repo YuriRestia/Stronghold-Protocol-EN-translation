@@ -363,7 +363,10 @@ function exitPair(gd, p0) {
   return { exitBond, stacker: members.find(feeds), other: members.find((id) => !feeds(id)) };
 }
 
-test('PRTS layout: a knock-out stacker stands where the wave reaches it first while the exit alliance is active (UV31 step 3)', () => {
+/** Every tile of the lanes, in lane order, each once. */
+const allLaneTiles = (lanes) => [...new Set(lanes.flatMap((l) => l.tiles))];
+
+test('PRTS layout: a knock-out stacker stands where the wave reaches it first while the exit alliance is active (UV31 step 3)', (t) => {
   const { h, gd, p0 } = seat(40001, { round: 10, level: 5, funds: 0 });
   try {
     h.m.wave = buildNormalWave(gd, h.m.rngWaves, h.m.factions, 10);
@@ -371,12 +374,17 @@ test('PRTS layout: a knock-out stacker stands where the wave reaches it first wh
     assert.ok(stacker && other, 'a stacker and another ground member of the exit alliance');
     const map = p0.deployMap();
     const tilesOf = (id) => new Set(legalTiles(map, placeClass(p0, gd.chess(id))).map(([r, c]) => tileKey(r, c)));
-    const lanes = fieldModel(h.m, p0, false).routes.filter((rt) => !rt.fly && rt.tiles.length)
-      .sort((a, b) => (b.n - a.n) || (a.tiles.join(' ') < b.tiles.join(' ') ? -1 : 1));
+    // Rebuilt 2026-12-20 for LAY1 with the same intent (the stacker moves forward on its own lane): routes with the same
+    // tiles are one lane, and the stacker starts on its lane's last legal tile that no other lane crosses (a tile
+    // several lanes cross now moves only by a trade with a blocker, checked below)
+    const routes = fieldModel(h.m, p0, false).routes.filter((rt) => !rt.fly && rt.tiles.length);
+    const lanes = [...new Map(routes.map((rt) => [rt.tiles.join(' '), rt])).values()];
+    const crossed = (k) => lanes.filter((l) => l.tiles.includes(k)).length;
     const st = tilesOf(stacker);
-    const lane = lanes.find((l) => l.tiles.filter((k) => st.has(k)).length >= 2);
-    assert.ok(lane, 'a ground lane with two legal tiles for the stacker');
-    const laneTiles = lane.tiles.filter((k) => st.has(k));
+    const own = (l) => l.tiles.filter((k) => st.has(k) && crossed(k) === 1);
+    const lane = lanes.find((l) => own(l).length >= 2);
+    assert.ok(lane, 'a ground lane with two legal tiles for the stacker that only it crosses');
+    const laneTiles = own(lane);
     const back = laneTiles[laneTiles.length - 1];
     const allLane = new Set(lanes.flatMap((l) => l.tiles));
     const off = [...tilesOf(other)].filter((k) => !allLane.has(k)).sort()[0];
@@ -396,6 +404,28 @@ test('PRTS layout: a knock-out stacker stands where the wave reaches it first wh
     assert.equal(copy.get(9101), off, 'the other member stays');
     // alone, the exit alliance is not active (and not in her plan): no copy
     assert.equal(prtsDefeatStackerPlan(h.m, p0, pieces.slice(0, 1), build(false)), null, 'no exit alliance, no copy');
+    // LAY1: on a tile several lanes cross, the stacker moves forward only by trading with a blocker, who holds that tile
+    // the lane the copy moves it along: the busiest one through its tile (the routes' counts summed per lane)
+    const load = (l) => routes.filter((rt) => rt.tiles.join(' ') === l.tiles.join(' ')).reduce((s, rt) => s + rt.n, 0);
+    const busiest = lanes.slice().sort((a, b) => (load(b) - load(a)) || (a.tiles.join(' ') < b.tiles.join(' ') ? -1 : 1));
+    const both = (k) => st.has(k) && tilesOf(other).has(k);
+    const shared = allLaneTiles(lanes).filter((k) => both(k) && crossed(k) > 1).at(-1);
+    const along = shared ? busiest.find((l) => l.tiles.includes(shared)) : null;
+    const ahead = along?.tiles.find((k) => both(k) && crossed(k) === 1);
+    t.diagnostic(`shared-tile trade checked: ${!!(ahead && along.tiles.indexOf(ahead) < along.tiles.indexOf(shared))}`);
+    if (ahead && along.tiles.indexOf(ahead) < along.tiles.indexOf(shared)) {
+      const two = (otherAt) => {
+        const plan = new LayoutPlan([[9100, shared], [9101, otherAt]]);
+        plan.dirs.set(9100, 'LEFT');
+        plan.dirs.set(9101, 'LEFT');
+        return plan;
+      };
+      const traded = prtsDefeatStackerPlan(h.m, p0, pieces, two(ahead));
+      assert.ok(traded, 'a trade with the blocker ahead');
+      assert.equal(traded.get(9100), ahead, 'the stacker takes the blocker\'s tile');
+      assert.equal(traded.get(9101), shared, 'the blocker holds the shared tile');
+      assert.equal(prtsDefeatStackerPlan(h.m, p0, pieces, two(off)), null, 'no blocker ahead: the shared tile stays held');
+    }
   } finally {
     h.m.dispose();
   }
