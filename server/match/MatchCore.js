@@ -199,6 +199,13 @@ export class MatchCore {
      * (botPrtsRoles.js prtsHyperMode). Any other value, 'auto' or none (live rooms), plays the default auto mode.
      */
     if (opts.prtsHypers === 1 || opts.prtsHypers === 2) this.prtsHypers = opts.prtsHypers;
+    /**
+     * (fork) PRTS measurement switch for sweeps (tools/botbench.mjs --prts-hyper-judge): 'anchor' judges a designated
+     * hyper's rehearsals, probes and planner by the anchor order (botPrtsJudge.js prtsHyperJudge). Any other value,
+     * 'hyper' or none (live rooms), keeps the default. It travels in the bot world (botWorld.js MATCH_FIELDS), so the
+     * planner's shadow and a host-run copy read it too.
+     */
+    if (opts.prtsHyperJudge === 'anchor') this.prtsHyperJudge = 'anchor';
     this.bot = resolveBot(opts.botStrategy ?? readEnv('SP_BOT_STRATEGY'));
     /** per-seat overrides of this.bot (seat → strategy; empty by default — botFor) */
     this.seatBots = resolveSeatBots(opts.botStrategySeats ?? readEnv('SP_BOT_STRATEGY_SEATS'));

@@ -6,8 +6,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { REHEARSAL_ORDERS, RehearsalScore, compareRehearsalOutcomes } from '../../server/sim/rehearsal.js';
 import { pickOutcomes, poolableLimits } from '../../server/match/botRehearsalPool.js';
-import { prtsBossRound, prtsCombatWeights, prtsJudgeOrder, prtsRehearsalLimits } from '../../server/match/botPrtsJudge.js';
+import {
+  prtsBossRound,
+  prtsCombatWeights,
+  prtsHyperJudge,
+  prtsJudgeOrder,
+  prtsRehearsalLimits,
+} from '../../server/match/botPrtsJudge.js';
+import { cloneShadowForPlan } from '../../server/match/botPrtsPlanner.js';
 import { prtsProbeCompare } from '../../server/match/botPrtsProbe.js';
+import { designatedPrtsRole } from '../../server/match/botPrtsRoles.js';
 import { makeMatch } from './harness.js';
 
 /** A stand-in battle of seat s0: `kind` 'normal' or a boss field ('boss' / 'hidden'), its result as given. */
@@ -129,6 +137,55 @@ test('PRTS judge: her order from the round data and her designated role, no LP f
   } finally {
     h.m.dispose();
   }
+});
+
+test('PRTS judge: the prtsHyperJudge switch judges a designated hyper as an anchor; the default changes nothing', () => {
+  const seats = [0, 1].map((i) => ({ seat: i, playerId: `ai_${i}`, name: `AI${i}`, isBot: true, connected: true }));
+  const bounds = { layer: 1.4, lpPenalty: 25, enemies: 30, deployCap: 9 };
+  /** Her order, the order in the planner's shadow copy and the planner weights of one hyper seat on a wave round. */
+  const read = (prtsHyperJudge) => {
+    const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', seed: 5, seats, botStrategy: 'prts', prtsHyperJudge });
+    try {
+      h.start();
+      const m = h.m;
+      const ps = m.order[0];
+      const gd = m.gd;
+      m.round = Array.from({ length: gd.lastRound }, (_, i) => i + 1)
+        .find((r) => gd.roundCfg(r) && !gd.roundCfg(r).isBoss && !gd.roundCfg(r).isHidden);
+      ps.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper' } };
+      const order = prtsJudgeOrder(m, ps);
+      const { sm, sps } = cloneShadowForPlan(m, ps);
+      return {
+        field: m.prtsHyperJudge,
+        order,
+        limits: prtsRehearsalLimits(m, ps).order,
+        shadow: prtsJudgeOrder(sm, sps),
+        weights: prtsCombatWeights(order, bounds),
+        role: designatedPrtsRole(m, ps),
+      };
+    } finally {
+      h.m.dispose();
+    }
+  };
+  const anchored = read('anchor');
+  assert.equal(anchored.field, 'anchor', 'the Match option sets the field');
+  assert.equal(anchored.order, 'anchor', 'a designated hyper gets the anchor order');
+  assert.equal(anchored.limits, 'anchor', 'her layout rehearsal (and the pool) rank by it');
+  assert.equal(anchored.shadow, 'anchor', 'the planner\'s shadow copy carries the switch');
+  assert.deepEqual(anchored.weights, prtsCombatWeights('anchor', bounds), 'the planner weights of an anchor');
+  assert.equal(anchored.role, 'hyper', 'her role stays hyper');
+  for (const value of [undefined, 'hyper', 'bogus']) {
+    const plain = read(value);
+    assert.equal(plain.field, undefined, `${value}: no field on the match`);
+    assert.equal(plain.order, 'hyper', `${value}: the hyper order`);
+    assert.equal(plain.limits, 'hyper');
+    assert.equal(plain.shadow, 'hyper');
+    assert.deepEqual(plain.weights, prtsCombatWeights('hyper', bounds));
+  }
+  // the reader: only 'anchor' switches
+  assert.equal(prtsHyperJudge({ prtsHyperJudge: 'anchor' }), 'anchor');
+  assert.equal(prtsHyperJudge({}), 'hyper');
+  assert.equal(prtsHyperJudge(null), 'hyper');
 });
 
 test('PRTS judge: the planner weights keep each criterion under one step of the one above', () => {

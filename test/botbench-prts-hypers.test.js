@@ -45,6 +45,20 @@ test('botbench --prts-hypers 2 gives the PRTS team two hyper picks; absent or au
   }
 });
 
+test('botbench --prts-hyper-judge anchor reaches the record; a value other than hyper or anchor is refused', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'botbench-prtshyperjudge-'));
+  try {
+    const anchor = bench(dir, 'anchor', ['--prts-hyper-judge', 'anchor']);
+    assert.equal(anchor.rec.prtsHyperJudge, 'anchor', 'the record carries the switch');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const child = spawnSync(process.execPath, ['tools/botbench.mjs', '--configs', 'coop4:FUNNY', '--seeds', '1',
+    '--prts-hyper-judge', 'boss', '--json', '-'], { cwd: root, encoding: 'utf8' });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /--prts-hyper-judge/);
+});
+
 test('botbench --prts-hypers refuses a value other than 1, 2 or auto', () => {
   const child = spawnSync(process.execPath, ['tools/botbench.mjs', '--configs', 'coop4:FUNNY', '--seeds', '1',
     '--prts-hypers', '3', '--json', '-'], { cwd: root, encoding: 'utf8' });

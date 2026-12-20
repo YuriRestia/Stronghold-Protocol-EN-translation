@@ -393,6 +393,12 @@ Tuning switch for sweeps: the Match option `prtsHypers` (1 or 2 forces the team'
 and her pick read; `tools/botbench.mjs --prts-hypers 1|2|auto`, the `botbench-matrix` workflow's `prts_hypers` input;
 `botPrtsRoles.js` `prtsHyperMode`). Absent, `auto` or any other value plays the default auto mode: live rooms, the
 host-browser copy of a match and the theater never set it.
+A measurement switch beside it: the Match option `prtsHyperJudge` `'anchor'` (`tools/botbench.mjs --prts-hyper-judge
+hyper|anchor`, the workflow's `prts_hyper_judge` input) judges a designated hyper by the anchor order everywhere the
+order is read (the layout rehearsal and the page's pool, the buy probes, the planner's weights and leak gates;
+`botPrtsJudge.js` `prtsHyperJudge`); her role, picks and every other hyper rule stay. It travels in the bot world
+(`botWorld.js` `MATCH_FIELDS`), so the planner's shadow reads it too. Absent, `'hyper'` or any other value plays the
+default; live rooms never set it.
 
 An override belongs to the seat number, not to who sits there: an AI teammate and a human under AI takeover on that
 seat both play it, as both play `SP_BOT_STRATEGY` on a seat without one. Every hook of a seat (band and card

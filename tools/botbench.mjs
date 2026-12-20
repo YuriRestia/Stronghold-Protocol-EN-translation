@@ -49,6 +49,9 @@
 //   --prts-hypers N (fork) PRTS tuning switch: the team's hyper slots, 1 or 2 forced, or auto (Match option
 //               prtsHypers, botPrtsRoles.js prtsHyperMode; absent = auto, the default). Records carry rec.prtsHypers
 //               when given.
+//   --prts-hyper-judge J (fork) PRTS measurement switch: the order a designated hyper is judged by, hyper (the
+//               default) or anchor (Match option prtsHyperJudge, botPrtsJudge.js prtsHyperJudge). Records carry
+//               rec.prtsHyperJudge when given.
 //
 // Per match: victory, rounds passed, LP left (the alive players at the end; a won Final Assault: the team LP), and per
 // bot and round: LP, shop level, deployed units, active bonds and Σ bond tiers, activated layers, board value (Σ shop
@@ -157,6 +160,15 @@ const prtsHypers = prtsHypersRaw === '' ? null : prtsHypersRaw === 'auto' ? 'aut
 if (prtsHypers != null && prtsHypers !== 1 && prtsHypers !== 2 && prtsHypers !== 'auto') {
   throw new Error('--prts-hypers: 1, 2 or auto');
 }
+// (fork) --prts-hyper-judge J: the order a designated hyper is judged by for this sweep (hyper or anchor); absent, the
+// match default (hyper)
+const prtsHyperJudgeRaw = opt['prts-hyper-judge'] != null && opt['prts-hyper-judge'] !== true
+  ? String(opt['prts-hyper-judge']).trim()
+  : '';
+const prtsHyperJudge = prtsHyperJudgeRaw === '' ? null : prtsHyperJudgeRaw;
+if (prtsHyperJudge != null && prtsHyperJudge !== 'hyper' && prtsHyperJudge !== 'anchor') {
+  throw new Error('--prts-hyper-judge: hyper or anchor');
+}
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -170,6 +182,7 @@ async function runOne(cfg, seed) {
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
     seatStreams,
     ...(prtsHypers != null ? { prtsHypers } : {}),
+    ...(prtsHyperJudge != null ? { prtsHyperJudge } : {}),
     botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
@@ -182,7 +195,7 @@ async function runOne(cfg, seed) {
   // detail mode: funds by source, bench, PRTS roles, battle ends, joint defence (records.js header); the live server never sets it
   if (recordsDir) installRecorder(m, { detail: true });
   if (traceOn) m._prtsTrace = [];
-  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(prtsHypers != null ? { prtsHypers } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(prtsHypers != null ? { prtsHypers } : {}), ...(prtsHyperJudge != null ? { prtsHyperJudge } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;

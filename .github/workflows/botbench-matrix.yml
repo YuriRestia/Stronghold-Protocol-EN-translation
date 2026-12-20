@@ -45,6 +45,11 @@ on:
         required: false
         default: ''
         type: string
+      prts_hyper_judge:
+        description: 'Optional PRTS measurement: the order a designated hyper is judged by, hyper (default) or anchor (botbench --prts-hyper-judge)'
+        required: false
+        default: 'hyper'
+        type: string
       band:
         description: 'Optional botbench --band override (e.g. 0:band_justin,1:band_mlyss,2:band_sciurus,3:band_amiya)'
         required: false
@@ -87,7 +92,7 @@ on:
 # A unit-profiles run has its own group (per branch): it neither cancels nor is cancelled by a sweep; the sweep group
 # string is the same as before the `job` input existed.
 concurrency:
-  group: ${{ inputs.job == 'unit-profiles' && format('botbench-unit-profiles-{0}', github.ref) || format('botbench-matrix-{0}-{1}-{2}-{3}-{4}-{5}-{6}', github.ref, inputs.bots, inputs.suite_pack, inputs.seed_suite, inputs.seed_start, inputs.band, inputs.prts_hypers) }}
+  group: ${{ inputs.job == 'unit-profiles' && format('botbench-unit-profiles-{0}', github.ref) || format('botbench-matrix-{0}-{1}-{2}-{3}-{4}-{5}-{6}-{7}', github.ref, inputs.bots, inputs.suite_pack, inputs.seed_suite, inputs.seed_start, inputs.band, inputs.prts_hypers, inputs.prts_hyper_judge) }}
   cancel-in-progress: true
 
 permissions:
@@ -121,6 +126,7 @@ jobs:
           REHEARSAL: ${{ inputs.rehearsal || '6' }}
           MAX_ROUND: ${{ inputs.max_round || '' }}
           PRTS_HYPERS: ${{ inputs.prts_hypers || '' }}
+          PRTS_HYPER_JUDGE: ${{ inputs.prts_hyper_judge || 'hyper' }}
           BAND: ${{ inputs.band || '' }}
         run: |
           node --input-type=module -e '
@@ -153,6 +159,8 @@ jobs:
             const maxRound = maxRaw;
             const prtsHypers = String(process.env.PRTS_HYPERS || "").trim();
             if (prtsHypers && !/^(1|2|auto)$/.test(prtsHypers)) throw new Error("Invalid prts_hypers (1, 2, auto or empty)");
+            const prtsHyperJudge = String(process.env.PRTS_HYPER_JUDGE || "hyper").trim() || "hyper";
+            if (!/^(hyper|anchor)$/.test(prtsHyperJudge)) throw new Error("Invalid prts_hyper_judge (hyper or anchor)");
             const suitesSpec = suitePack
               ? resolveSuitePack(suitePack)
               : [{ id: "default", seedSuite, band, shardScale: 1 }];
@@ -181,6 +189,7 @@ jobs:
                       rehearsal,
                       max_round: maxRound,
                       prts_hypers: prtsHypers,
+                      prts_hyper_judge: prtsHyperJudge,
                       band: entry.band || "",
                       band_by_seed: bandBySeedArg(entry, chunk),
                       seat_streams: seatStreams ? "true" : "",
@@ -200,6 +209,7 @@ jobs:
                       rehearsal,
                       max_round: maxRound,
                       prts_hypers: prtsHypers,
+                      prts_hyper_judge: prtsHyperJudge,
                       band: entry.band || "",
                       seat_streams: seatStreams ? "true" : "",
                       trace: trace ? "true" : "",
@@ -245,6 +255,7 @@ jobs:
           REHEARSAL: ${{ matrix.rehearsal }}
           MAX_ROUND: ${{ matrix.max_round }}
           PRTS_HYPERS: ${{ matrix.prts_hypers }}
+          PRTS_HYPER_JUDGE: ${{ matrix.prts_hyper_judge }}
           BAND: ${{ matrix.band }}
           BAND_BY_SEED: ${{ matrix.band_by_seed }}
           SEAT_STREAMS: ${{ matrix.seat_streams }}
@@ -258,6 +269,9 @@ jobs:
           fi
           if [[ -n "${PRTS_HYPERS:-}" ]]; then
             extra+=(--prts-hypers "$PRTS_HYPERS")
+          fi
+          if [[ -n "${PRTS_HYPER_JUDGE:-}" ]]; then
+            extra+=(--prts-hyper-judge "$PRTS_HYPER_JUDGE")
           fi
           if [[ "${SEAT_STREAMS:-}" == "true" || "${SEAT_STREAMS:-}" == "1" ]]; then
             extra+=(--seat-streams)

@@ -10,6 +10,10 @@
 //            clear;
 //   solo: 'losses', the order every PRTS seat had before (nobody else holds the lane in solo).
 //
+// Measurement switch for sweeps: the Match option `prtsHyperJudge` 'anchor' (tools/botbench.mjs --prts-hyper-judge) judges
+// a designated hyper by the 'anchor' order (prtsHyperJudge below); everything else about her hyper role stays. Default
+// 'hyper' (absent, or any other value: live rooms never set it).
+//
 // The anchor's "fewest own losses when a unite phase is coming" (above the layers) is not split out: a unite phase (联防,
 // server/match/unite.js planUnite) runs after the normal combats only when an alive seat leaked and another was perfect,
 // which depends on the teammates' battles of this round; she cannot know it at prep time.
@@ -36,13 +40,23 @@ export function prtsBossRound(m, ps = null) {
 }
 
 /**
+ * The order a designated hyper is judged by in this match: the measurement switch `m.prtsHyperJudge` (Match option
+ * `prtsHyperJudge`, set by sweeps) 'anchor', else 'hyper' (the default; absent or any other value).
+ * @param {any} m
+ * @returns {'hyper' | 'anchor'}
+ */
+export function prtsHyperJudge(m) {
+  return m?.prtsHyperJudge === 'anchor' ? 'anchor' : 'hyper';
+}
+
+/**
  * The judge order of this seat this prep (see the header): 'boss' | 'hyper' | 'anchor' | 'losses'.
  * @param {any} m @param {any} ps
  */
 export function prtsJudgeOrder(m, ps) {
   if (prtsBossRound(m, ps)) return 'boss';
   if (m?.isSolo) return 'losses';
-  return designatedPrtsRole(m, ps) === 'hyper' ? 'hyper' : 'anchor';
+  return designatedPrtsRole(m, ps) === 'hyper' ? prtsHyperJudge(m) : 'anchor';
 }
 
 /**
