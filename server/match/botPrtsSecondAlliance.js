@@ -43,8 +43,6 @@
 //                                               of the core for the part of the battle it would not cover, operator
 //                                               traits that gain stacks a deploy up to their cap, the alliance's own
 //                                               buff from a jump's landing;
-//        survival                               the leaks and own losses its movement and redeploys save, measured with
-//                                               and without it (UV22), once three comparisons are kept;
 //        stacks                                 stacks it makes for the core (members' traits, an effect that adds stacks
 //                                               to active alliances, an obtain-trait repeat on the core's obtain traits);
 //        funds                                  economy payouts, a price discount at a stack milestone (a step gated by
@@ -61,15 +59,15 @@
 //
 // Not valued (the table writes them down; listed in the docs): the devour chain and other `valued: false` effects, timed
 // effects on an event of the battle other than SP on skill end and a core buff a member deploy restarts, HP, DEF and
-// damage taken (survival is the needs reading's job, apart from the measured comparison), summons, control, true damage,
+// damage taken (survival is the needs reading's job; UV30: the with/without battle no longer counts, the layout keeps
+// redeployers off the lanes they would open instead), summons, control, true damage,
 // the refresh economy, a trait granted to another operator that fires on its deploy, healing a refund adds
 // (botPrtsSkillUptime.js reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
 
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
-import { prtsCombatWeights, prtsJudgeOrder, prtsLpPenalty } from './botPrtsJudge.js';
 import { gdOf, isBondBlocked, ownedBandSummary, prtsState } from './botPrtsMacro.js';
-import { PROBE_BATTLES_PER_PREP, prtsProbeBattles, prtsRedeployProbe } from './botPrtsRedeploy.js';
+import { prtsRedeployProbe } from './botPrtsRedeploy.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { litContext, projectionReach, prtsStackProjection } from './botPrtsStackProjection.js';
@@ -80,7 +78,6 @@ import {
   ownedSupplyMap,
   POINTS_PER_FUND,
   recurringSupply,
-  stackFundAnchor,
   stackFunds,
   SUPPLY_POINTS_CAP,
   SUPPLY_SHARED_W,
@@ -405,8 +402,6 @@ function readingEnv(m, ps, ctx) {
     // UV29: stack projections of this reading (projectedStacks)
     projections: new Map(),
     supplyMemo: new Map(),
-    // UV22: the probe arguments each redeploying candidate was read with (compareOneCandidate)
-    probeArgs: new Map(),
   };
   if (!env.ctx.owned) env.ctx.owned = ownedBandSummary(m, ps);
   return env;
@@ -596,15 +591,17 @@ function redeployScope(who, u, bondId) {
 
 /** Bot tuning: the measurements of earlier preps a seat keeps per alliance (her memo, prtsState `redeployMemo`). */
 const MEMO_KEEP = 3;
-/** Bot tuning: the with/without comparisons she needs kept before their mean counts in a worth (UV22, tierWorth). */
-const SURVIVAL_PAIRS = MEMO_KEEP;
 
-/** The seat's kept measurements of `bondId` ({ w: with-probe entries, d: with/without differences }). */
+/**
+ * The seat's kept redeploy counts of `bondId` ({ w: with-probe entries }: read when this prep's probe budget is spent).
+ * UV30: the with/without comparison is gone (the owner's ruling, 2026-12-20); an older memo's kept pairs are dropped.
+ */
 function redeployMemo(ps, bondId) {
   const st = prtsState(ps);
   if (!st.redeployMemo || typeof st.redeployMemo !== 'object') st.redeployMemo = {};
   const e = st.redeployMemo[bondId];
-  if (!e || !Array.isArray(e.w) || !Array.isArray(e.d)) st.redeployMemo[bondId] = { w: [], d: [] };
+  if (!e || !Array.isArray(e.w)) st.redeployMemo[bondId] = { w: [] };
+  else if (e.d) delete e.d;
   return st.redeployMemo[bondId];
 }
 
@@ -623,59 +620,43 @@ function memoMean(list, k) {
 }
 
 /**
- * UV23 / UV22: the redeploys candidate `bondId` causes (its row's `redeploys`) and what its movement and redeploys
- * change in leaks and losses, measured by the redeploy probe (botPrtsRedeploy.js) once a reading (cached on `env`). The
- * probe fields the first lineup of the candidate read at a tier that has the redeploys; only redeploys of the operators
- * its `who` reaches count (another alliance's revive is not this one's).
+ * UV23 / UV22: the redeploys candidate `bondId` causes (its row's `redeploys`), measured by the redeploy probe
+ * (botPrtsRedeploy.js) once a reading (cached on `env`). The probe fields the first lineup of the candidate read at a
+ * tier that has the redeploys, in this round's real battle laid out by her layout planner (UV30); only redeploys of the
+ * operators its `who` reaches count (another alliance's revive is not this one's).
  *
  * The count is an expectation, not one battle's luck (UV23): a redeploy the code rolls a chance for (cause 'exit': the
  * row's base + perStack · L, addon/battle.js:593-611) is read as the operator's measured exits × that chance at the
- * candidate's projected stacks; a jump or a free revive has no roll and is read as measured. Each measurement is kept
- * in her memo per alliance (MEMO_KEEP preps): an operator the probe did not field, and a prep whose probe budget is spent
+ * candidate's projected stacks; a jump or a free revive has no roll and is read as measured. Each count is kept in her
+ * memo per alliance (MEMO_KEEP preps): an operator the probe did not field, and a prep whose probe budget is spent
  * (PROBE_BATTLES_PER_PREP), read the mean of what was kept.
  *
- * The comparison (UV22): a second battle with the alliance off, the same lineup and layout, run only while the budget
- * keeps a battle for each candidate still to be measured this reading (`env.pendingProbes`); its leaks and own knock-outs
- * less the first's are kept too, and a reading without its own comparison reads the kept mean.
  *
  * Returns { rate (Map<id, { redeploys, firstAt }>), mean, relocated (the mean share of the battle after a first
- * redeploy, for an operator with no rate), seconds, survival: { leaks, lost, n } (n: the comparisons read) } or null.
+ * redeploy, for an operator with no rate), seconds } or null.
  */
-function measureRedeploys(m, ps, env, cp, bondId, row, tier, units, layers) {
+function measureRedeploys(m, ps, env, cp, bondId, row, tier, units) {
   const rd = row.redeploys;
   if (!rd || tier < rd.tier) return null;
   if (env.redeploys.has(bondId)) return env.redeploys.get(bondId);
   const bb = env.gd.bond(bondId)?.bb || {};
   // the lineup secondAllianceWorth chose for the probe (the carriers and the stack sources first), else this reading's
   const lineup = env.redeployLineups.get(bondId) || units;
-  const count = lineup.filter((u) => u.bonds.includes(bondId)).length;
-  const bonds = { [bondId]: { count, active: true, tier, layers: Math.round(layers) } };
-  if (cp.focus && cp.tier > 0) {
-    const n = lineup.filter((u) => u.bonds.includes(cp.focus)).length;
-    bonds[cp.focus] = { count: n, active: true, tier: cp.tier, layers: Math.round(cp.layers) };
-  }
-  const jumpers = rd.cause === 'jump' ? lineup.filter((u) => redeployScope(rd.who, u, bondId)).map((u) => u.id) : [];
-  const args = { bondId, ids: lineup.map((u) => u.id), bonds, jumpers, scope: rd.who };
-  env.probeArgs.set(bondId, args);
+  const args = { bondId, ids: lineup.map((u) => u.id) };
   const memo = redeployMemo(ps, bondId);
-  // the comparisons of earlier preps (this prep's, compareOneCandidate, runs after the reading and feeds the next)
-  const survival = () => {
-    const pairs = memo.d.filter((x) => x.r < num(m?.round));
-    return { leaks: memoMean(pairs, 'lk') ?? 0, lost: memoMean(pairs, 'ls') ?? 0, n: pairs.length };
-  };
   // the count is measured only when something on the board fires on deploy (the core's ATK per deploy, a deploy stack
-  // trait, a landing buff of the candidate); otherwise only what earlier comparisons kept is read (survival)
+  // trait, a landing buff of the candidate); otherwise only the comparison reads the battle
   const gd = env.gd;
   const usesDeploy = !!corePerDeploy(gd, cp.focus, cp.tier, cp.layers)
     || cp.fieldable.some((u) => deployStackTraits(gd, u.rec).length > 0)
     || lineup.some((u) => deployStackTraits(gd, u.rec).length > 0)
     || row.effects.some((e) => e.valued && e.tier <= tier && e.condition?.type === 'relocated');
   if (!usesDeploy) {
-    const kept = survival();
-    const out = kept.n ? { rate: new Map(), mean: 0, relocated: 0, seconds: 0, survival: kept } : null;
-    env.redeploys.set(bondId, out);
-    return out;
+    env.redeploys.set(bondId, null);
+    return null;
   }
+  // the candidate's projected stacks (the exit roll's perStack), as secondAllianceWorth reads them
+  const layers = projectedStacks(m, ps, env, bondId, lineup).layers;
   const probe = prtsRedeployProbe(m, ps, args);
   const chance = rd.cause === 'exit' && rd.base
     ? Math.min(1, num(bb[rd.base]) + (rd.perStack ? num(bb[rd.perStack]) * Math.max(0, layers) : 0))
@@ -700,64 +681,8 @@ function measureRedeploys(m, ps, env, cp, bondId, row, tier, units, layers) {
     // the budget is spent: what earlier preps measured
     out = { rate: new Map(), mean: memoMean(memo.w, 'rd'), relocated: memoMean(memo.w, 'fa'), seconds: memoMean(memo.w, 's') };
   }
-  if (out) out.survival = survival();
   env.redeploys.set(bondId, out);
   return out;
-}
-
-/**
- * UV22, the comparison: the probe battle of candidate `bondId` (the lineup measureRedeploys read, `args`) against the
- * same lineup with the alliance off, in the layout she would play without it (nobody stood off the lanes for a jump).
- * Kept in her memo as { lk, ls }: the leaks and own operators off the field at the end without it, less with it, each
- * bounded by what its moved operators did in the first battle (no more leaks saved than the enemies they knocked out
- * after a redeploy, no more caused than their redeploys, no more operators kept or lost than those it redeployed): the
- * rest of a difference is the two battles drifting apart. Returns the kept entry, or null (no battle, budget spent).
- */
-export function prtsCompareRedeploys(m, ps, args) {
-  const first = prtsRedeployProbe(m, ps, args);
-  if (!first || first.skipped) return null;
-  const off = prtsRedeployProbe(m, ps, { ...args, jumpers: [], without: true });
-  if (!off || off.skipped) return null;
-  const gd = m.gd;
-  let moved = 0;
-  let caught = 0;
-  let reached = 0;
-  for (const id of args.ids) {
-    const rec = gd.chess(id);
-    const u = { bonds: rec?.bonds || [], melee: rec?.position === 'MELEE' };
-    const r = redeployScope(args.scope, u, args.bondId) ? first.units.get(id) : null;
-    if (!r) continue;
-    moved += num(r.redeploys);
-    caught += num(r.caught);
-    if (num(r.redeploys) > 0) reached++;
-  }
-  const entry = {
-    r: num(m?.round),
-    lk: round2(Math.max(-moved, Math.min(caught, off.leaks - first.leaks))),
-    ls: round2(Math.max(-reached, Math.min(reached, off.lost - first.lost))),
-  };
-  remember(redeployMemo(ps, args.bondId).d, entry);
-  return { ...entry, with: { leaks: first.leaks, lost: first.lost }, without: { leaks: off.leaks, lost: off.lost } };
-}
-
-/**
- * UV22: after the ranking, one comparison a prep (prtsCompareRedeploys) for the best-ranked candidate with redeploys
- * whose worth is above 0 and whose memo holds fewer than SURVIVAL_PAIRS comparisons, while the probe budget holds the
- * battles it needs. It feeds the readings of later preps (the memo), not this one: a pair counts only among
- * SURVIVAL_PAIRS kept. Returns the candidate compared, or null.
- */
-function compareOneCandidate(m, ps, env, reads) {
-  const left = PROBE_BATTLES_PER_PREP - prtsProbeBattles(ps, m.round);
-  const pick = reads
-    .filter((r) => r.best.worth > 0 && env.probeArgs.has(r.id) && redeployMemo(ps, r.id).d.length < SURVIVAL_PAIRS)
-    .sort((a, b) => b.best.worth - a.best.worth)[0];
-  if (!pick) return null;
-  const memo = redeployMemo(ps, pick.id);
-  if (memo.d.some((x) => x.r === num(m?.round))) return null;
-  // the first battle may already be cached (measureRedeploys); the comparison needs at most two
-  const needs = env.redeploys.get(pick.id)?.rate?.size ? 1 : 2;
-  if (left < needs) return null;
-  return prtsCompareRedeploys(m, ps, env.probeArgs.get(pick.id)) ? pick.id : null;
 }
 
 /** Measured redeploys of `u` a battle under `rd` (0 outside the alliance's reach). */
@@ -856,23 +781,6 @@ function timedRefresh(env, cp, bondId, who, rd, units, battles) {
   return out;
 }
 
-/**
- * UV22: buy-score points of `leaks` fewer counted leaks and `lost` fewer own operators knocked out a battle, with the
- * planner's own trade of them against layers (botPrtsJudge.js prtsCombatWeights by her judge order, a layer weighted 1;
- * prtsLpPenalty), a layer read as one stack of her core (botPrtsTraits.js stackFunds × POINTS_PER_FUND; the game's
- * stack price, stackFundAnchor, with no core). Negative when the alliance makes things worse.
- */
-function survivalPoints(m, ps, env, cp, leaks, lost) {
-  if (!leaks && !lost) return 0;
-  const w = prtsCombatWeights(prtsJudgeOrder(m, ps), {
-    layer: 1,
-    lpPenalty: prtsLpPenalty(ps),
-    enemies: (m?.wave?.spawns || []).length,
-    deployCap: env.deployCap,
-  });
-  const perStack = (cp.focus ? stackFunds(m, ps, env.ctx, cp.focus) : 0) || stackFundAnchor(env.gd);
-  return (num(leaks) * w.leak + num(lost) * w.death) * perStack * POINTS_PER_FUND;
-}
 
 /**
  * The worth of candidate `bondId` at tier `tier` with `bridges` (core members) and outsiders `off` on the board.
@@ -890,7 +798,7 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   // UV29: the candidate's stacks battle by battle until the boss round, with every unit of this board fielded
   const first = projectedStacks(m, ps, env, bondId, units);
   const who = row.redeploys?.who;
-  const rd = measureRedeploys(m, ps, env, cp, bondId, row, tier, units, first.layers);
+  const rd = measureRedeploys(m, ps, env, cp, bondId, row, tier, units);
   const redeploy = redeployBenefit(env, cp, bondId, who, rd, units);
   const stacks = redeploy.ownStacks > 0 ? projectedStacks(m, ps, env, bondId, units, redeploy.ownStacks) : first;
   const items = (ps.allChess?.() || []).reduce((s, p) => s + (p.items || []).length, 0)
@@ -1045,17 +953,8 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     parts.stacks += pts;
     addKind('deploy', pts);
   }
-  // UV22: what its movement and redeploys change in leaks and own losses, measured with and without it (kind
-  // 'survival'; a measured loss is a cost), counted once she has SURVIVAL_PAIRS comparisons: one pair of battles
-  // drifts apart by several leaks either way (measured 2026-12-20: −3 to +4 leaks on one board over three seeds), so
-  // a single pair is reported (parts.survivalSeen) but decides nothing
-  if (rd?.survival) {
-    const pts = survivalPoints(m, ps, env, cp, rd.survival.leaks, rd.survival.lost);
-    parts.survivalSeen = round2(pts);
-    parts.survivalPairs = rd.survival.n;
-    parts.survival = rd.survival.n >= SURVIVAL_PAIRS ? pts : 0;
-    addKind('survival', parts.survival);
-  }
+  // UV30 (the owner's ruling, 2026-12-20: "drop the pair, fix the layout"): the with/without battle no longer feeds
+  // the worth; what a jump costs on her board is the layout's job (botPrtsPlacement.js refineRedeployers)
   parts.timed = round2(redeploy.timed);
   // the stacks its outsiders' own traits make for the core alliance (UV1: a way to gain stacks)
   if (cp.focus) {
@@ -1081,8 +980,7 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   }
   parts.cost += swapCost;
   const benefit = Object.values(kinds).reduce((s, p) => s + p, 0);
-  // a measured loss in leaks or own operators (survival below 0) is a cost of the alliance, never a benefit
-  const worth = benefit - parts.cost * NEED_JOB_WORTH + Math.min(0, num(parts.survival));
+  const worth = benefit - parts.cost * NEED_JOB_WORTH;
   return {
     id: bondId,
     tier,
@@ -1316,8 +1214,6 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
     if (r.best) reads.push(r);
   }
   applyOpportunityCost(reads, free);
-  // UV22: one with/without comparison for a contender with redeploys, kept for the readings of later preps
-  const compared = compareOneCandidate(m, ps, env, reads);
   // UV24: an anchor ranks an economy-only candidate after every combat candidate whose benefit reaches its carriers
   const anchorEcon = env.role !== 'hyper'
     && reads.some((r) => !r.best.economy && r.best.worth > 0 && r.best.parts.damage + r.best.parts.link > 0);
@@ -1334,7 +1230,7 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
     chosen.push(opt);
     free -= opt.slots;
   }
-  return { centerpiece: cp, ranked: reads.map((r) => r.best), picked, chosen, role: env.role, compared };
+  return { centerpiece: cp, ranked: reads.map((r) => r.best), picked, chosen, role: env.role };
 }
 
 /**

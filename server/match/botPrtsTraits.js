@@ -127,7 +127,12 @@ export function readGarrison(gd, g, rec = null) {
     case 'SERVER_ADD_BOND_CHESS_ALL':
       return stacks({ target: 'own', bonds: [], amount: num(bb.count) });
     case 'SERVER_ADD_BOND_POSITION':
-      return stacks({ target: 'ownAndNeighbour', bonds: [], amount: num(bb.count), requireActive: true });
+      // the holder and the operator one tile in front of it (bbStr.dir 'front') or behind it ('behind') along its
+      // facing: each one's active alliances +bb.count (garrisons/meta.js:203-216, support/meta.js:86-91 frontPiece)
+      return stacks({
+        target: 'ownAndNeighbour', bonds: [], amount: num(bb.count), requireActive: true,
+        side: bs.dir === 'behind' ? -1 : 1,
+      });
     case 'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER':
       return stacks({ target: 'topActive', bonds: [], amount: num(bb.count), requireActive: true });
     case 'SERVER_ADD_ACT_BOND_DIFF_LV_MOST_LAYER':
@@ -236,6 +241,19 @@ export function traitsOf(gd, rec) {
   const list = (rec.garrisonIds || []).map((gid) => gd.garrison(gid)).filter(Boolean).map((g) => readGarrison(gd, g, rec));
   byId.set(id, list);
   return list;
+}
+
+/**
+ * UV30: the neighbour stack traits of a chess record (SERVER_ADD_BOND_POSITION, data/garrisons.json): at the prep start or
+ * prep end, with the holder on the board (conditionkey character_target_inboard), the holder and the operator on the
+ * tile `side` steps along its facing (1: in front, −1: behind; support/meta.js frontPiece) each add `amount` stacks to
+ * each of their own active alliances (garrisons/meta.js:203-216), so an alliance both carry gets it twice.
+ * @returns {{ event: string, amount: number, side: number }[]}
+ */
+export function neighbourStackTraits(gd, rec) {
+  return traitsOf(gd, rec)
+    .filter((t) => t.kind === 'stacks' && t.target === 'ownAndNeighbour' && (t.event === 'prepStart' || t.event === 'prepEnd'))
+    .map((t) => ({ event: t.event, amount: num(t.amount), side: t.side ?? 1 }));
 }
 
 /**

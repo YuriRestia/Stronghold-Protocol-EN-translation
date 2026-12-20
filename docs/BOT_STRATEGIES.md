@@ -289,8 +289,12 @@ the seat's obtain repeat, the alliance's own repeat once its projection passes t
 that work off the board (one copy each, by the chance she has seen one), an active alliance's stacks to every active
 alliance, and counter traits at her income and her own refresh and buy rates; every stack effect is read at each
 battle's projected stacks, each battle left (the boss round's included) weighing the same, and a milestone counts for
-the battles past it. Not projected: strategy and card grants, items that add stacks, the bonus a neighbour trait gives
-the operator in front (her layout does not stand a member there), battle traits with no measured gain. ATK and attack speed over what the core already
+the battles past it. A neighbour stack trait (UV30, `botPrtsTraits.js` `neighbourStackTraits`, `SERVER_ADD_BOND_POSITION`:
+at the prep start or end, its holder on the board and the operator one tile in front of it, or behind it, along its
+facing each add the amount to their own active alliances) also counts for this alliance a prep when another fielded
+unit is a member that can stand next to the holder on her deploy map; her layout refinements include one that stands
+such a member on the fed tile (`refineNeighbour`). Not projected: strategy and card grants, items that add stacks,
+battle traits with no measured gain. ATK and attack speed over what the core already
 gives of the same kind, multipliers as they are, the arts-taken debuff on the arts share, SP refunded on skill end as
 skill uptime (UV28, `botPrtsSkillUptime.js`: the refund rolls that reach a carrier, Swift's own members below its
 40-stack milestone and every operator at it, shorten the charge after each cast; the sim gains no SP while a timed
@@ -303,8 +307,13 @@ unit receives, `botPrtsTraits.js` `allianceReceived`, so a Swift member's own bu
 grows on its members' skill starts, that effect in proportion to the extra casts; DEF / RES ignore as the ratio of each carrier's measured damage curve (profile `vsDef` / `vsRes`) at the lowered
 armour of the coming wave and the match's boss leader; an effect whose condition her board cannot meet (a milestone out
 of reach, a timed effect) adds nothing. A redeploy is a deploy (UV23): Raid's jump, Resilient's immediate redeploy and
-Aegir's free revive are counted in one probe battle of the coming wave per candidate (`botPrtsRedeploy.js`, cached; only
-when her board has an effect on deploy); a redeploy the code rolls a chance for is read as the operator's measured exits
+Aegir's free revive are counted in one probe battle per candidate (`botPrtsRedeploy.js`, cached; only when her board
+has an effect on deploy). Since UV30 the probe is the round's real battle: built as her rehearsal builds a candidate
+(`botPrtsPlacement.js` `prtsLineupBattleOpts`: the field seed, wave and bounties of the round and seat, start effects,
+the layers and funds the prep end leaves) with the candidate's lineup laid out by her own layout planner (the base
+plan, ties broken without drawing from her decision stream; an operator she does not hold fields a bare copy). It
+runs where she runs, on the server or in the host browser's bot Worker, with no frame added; the count is taken from
+that base plan, not from the rehearsal's pick. A redeploy the code rolls a chance for is read as the operator's measured exits
 × that chance at the projected stacks, and each measurement is kept in her memo (3 preps) so an operator or a prep the
 probe did not cover reads the mean. Each redeploy fires what is on deploy again, read at the projected stacks battle by
 battle: operator traits that gain stacks a deploy up to their cap (the trait reader reads them by deploys × gain, not
@@ -312,13 +321,12 @@ at the cap), the core's ATK per deploy up to its cap at that battle's core stack
 (Kazimierz: 50% + 1% a stack, so the opening deploys fill it below 110 stacks and only redeploys fill it past), a timed
 buff of the core each member deploy restarts only for the part of the battle it would not already cover (Siracusa's
 duration grows with its stacks and outlasts the battle at endgame stacks), and Raid's own buff from a jump's landing.
-What a candidate's movement and redeploys change in leaks and own operators off the field at the end (UV22) is measured
-by one comparison a prep, after the ranking, for the best positive candidate with redeploys and fewer than 3 kept:
-the same lineup with the alliance off, in the layout she would play without it, bounded by what its moved operators did
-(no more leaks saved than the enemies they knocked out after a redeploy); it is converted with the planner's own trade
-of leaks and losses against layers (`prtsCombatWeights` by her judge order, `prtsLpPenalty`), a layer as one stack of
-her core, and counts once 3 comparisons are kept (one pair of battles drifts by several leaks either way). The probe
-runs at most 3 battles per seat and prep (`PROBE_BATTLES_PER_PREP`); a cached result costs none. With room for two
+The with/without comparison of UV22 is gone (UV30, the owner's ruling "drop the pair, fix the layout"): a candidate is
+worth its structural benefit only (deploy effects and stacks at projected values, the landing buff, the measured
+redeploy count). What a jump costs on her board is her layout's job: on her real layouts Raid's members stood on the
+lanes' shared tiles near the objective, jumped forward and were knocked out there, and the lanes leaked (Ægir seed 42:
+6 leaks against 0 without Raid). The probe runs at most 3 battles per seat and prep (`PROBE_BATTLES_PER_PREP`); a
+cached result costs none. With room for two
 candidates' outsiders together, neither displaces the other (opportunity cost applies only when they compete for the
 slots). The stacks its members make for the core, an obtain-trait repeat on the obtain traits she
 will still fire (Investor), and the funds an economy alliance pays on the stacks her sources make (Foresight's discount
@@ -405,7 +413,21 @@ leave with the sim kit's own radius and duration, the statuses it puts on operat
 the probe did not show is reported as no geometry and not used). `prtsRefinedPlans` turns it into at most 2 + 5 extra
 rehearsal candidates (frail units out of the ranged lanes' reach and off the areas, anti-air on the flyers' lane, the
 units behind the blockers off the death areas, stealth coverage, the dealers facing the area enemies' approach); the
-rehearsal decides. Her trace shows the read as one `WAVE` line per seat and round.
+rehearsal decides. Her trace shows the read as one `WAVE` line per seat and round. On every board with a fielded
+neighbour stack trait one more refined copy (UV30, `refineNeighbour`, right after the first refined copy and the wave
+steps) stands the operator of the plan whose alliances active on that board count most (her focus and second
+alliances first) on the tile the trait feeds, when it can legally stand there, the displaced operator taking its tile;
+with no legal move the holder turns to a better neighbour. It takes the place of a later copy: no candidate count is
+raised, and the rehearsal still picks by her judge order. On a board where an active alliance relocates operators by a
+jump (a table row with `redeploys.cause` 'jump': Raid) one more copy (UV30, `refineRedeployers`, ahead of the
+neighbour copy) applies the owner's rule for such boards: every lane keeps a holder who does not jump, and a jumper
+enters the fight by jumping (the sim jumps a member only with no ground enemy in its range, after its skill is ready or
+it has not attacked for its idle seconds, and lands it next to one of the most advanced ground enemies wherever it
+stands: `server/sim/content/bonds/addon/battle.js` 414-468). Each jumper on a lane, or with a lane in range, moves to the
+free legal tile off the lanes whose range covers the least of them (or trades places with an operator who stays off
+them); each lane a jumper blocked takes a staying blocker, the most loaded lanes first when there are too few, on the
+free lane tile nearest the objective. A redeploy after a knock-out or a revive (`cause` 'exit', 'revive': Resilient,
+Ægir) is left where her layout puts it: those operators must be in the fight to redeploy at all.
 
 Her rehearsals are judged by her role (playbook RH2, `botPrtsJudge.js` `prtsJudgeOrder`; `server/sim/rehearsal.js`
 orders `anchor`, `hyper`, `boss`). A co-op anchor (support included) ranks fewer counted leaks, then more stacks gained,

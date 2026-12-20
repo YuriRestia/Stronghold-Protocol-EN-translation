@@ -6,38 +6,36 @@
 // redeploy and Ægir's free revive cause redeploys (botPrtsAllianceTable.js `redeploys`), but the code gives no count
 // per battle for any of them: a jump needs a member idle with no enemy in range, the others a knock-out or a retreat,
 // and how often that happens depends on the battle. So the count is measured, in the style of botPrtsWave.js
-// prtsEnemyTraits: one probe battle of the coming wave against the lineup she would field, the alliance active at the
-// tier and stacks she would play it at, counting each operator's deploys with `initial: false`.
+// prtsEnemyTraits: one probe battle of the coming wave against the lineup she would field, counting each operator's
+// deploys with `initial: false`.
 //
-// The probe's layout (no layout planner runs here): melee operators on the ground lanes' tiles nearest the objective,
-// the others on the legal tiles nearest a lane (a deploy map tile of their class), each facing the lanes' gates. It is a
-// measurement of the alliance's mechanics on a plausible board, not her real layout; her rehearsal still picks that.
+// UV30 (the owner's ruling, 2026-12-20: battles are deterministic, so measure the real one): the probe is this round's
+// real normal-field battle, built as her rehearsal builds a candidate (botPrtsPlacement.js prtsLineupBattleOpts: the
+// field seed n:<round>:<seat>, the round's wave and her bounties, start effects, the layers and funds the prep end
+// leaves) with the lineup laid out by her own layout planner. Its result is exact for that battle, and for this round
+// only: the next round is measured again.
 //
-// The same battle also counts what the owner's ruling on jumping and redeploys is about (playbook UV22: "they can catch
-// leaks, their HP gets refreshed"): the counted leaks, her own operators knocked out, and each operator's exits (a
-// knock-out, retreat or merchant withdrawal: the events Resilient's chance rolls on, addon/battle.js:594). Run once more
-// with the alliance off (`without`, the same lineup; the caller passes no jumpers, so the layout is the one she would
-// play without a jump), the difference is what the alliance's movement and redeploys are worth in leaks and losses;
-// botPrtsSecondAlliance.js converts it with the judge's weights.
+// The same battle also counts the counted leaks, her own operators knocked out, and each operator's exits (a knock-out,
+// retreat or merchant withdrawal: the events Resilient's chance rolls on, addon/battle.js:594). The with/without pair
+// of UV22 is gone (the owner's ruling, 2026-12-20: "drop the pair, fix the layout"): what a jump opens is her layout's
+// job (botPrtsPlacement.js refineRedeployers).
 //
-// Cost: one battle of the round's wave, at most its time limit, per (round, stage, wave, alliance, tier, stacks,
-// lineup, with or without), cached per data source (at most PROBE_CACHE_MAX entries; the oldest is dropped), and at
-// most PROBE_BATTLES_PER_PREP battles per seat and prep (a cached result costs none; past the budget the caller reads
-// what earlier preps measured). Only an alliance whose table row has `redeploys` is probed (botPrtsSecondAlliance.js
+// Cost: one battle of the round's wave, at most its time limit, per (round, seat seed, wave, layers, board; one battle
+// serves every candidate with the same lineup), cached per data source (at most PROBE_CACHE_MAX entries; the oldest is dropped), and at most
+// PROBE_BATTLES_PER_PREP battles per seat and prep (a cached result costs none; past the budget the caller reads what
+// earlier preps measured). Only an alliance whose table row has `redeploys` is probed (botPrtsSecondAlliance.js
 // decides). A match whose battle class is not the sim (tests' FakeBattle) measures nothing: the result is null and the
 // redeploys read as unmeasured (0). Pure ESM (browser Worker safe): no Node APIs.
 
-import { canPlace, legalTiles, placeClass, tileKey } from './board.js';
-import { prtsWaveRoutes } from './botPrtsWave.js';
+import { prtsLineupBattleOpts } from './botPrtsPlacement.js';
 import { TICK } from '../sim/constants.js';
-import { GEO } from '../../shared/constants.js';
 
-/** Bot tuning: the probe battle's seed (any fixed value: the probe must be deterministic). */
-const PROBE_SEED = 1;
 /** Bot tuning: cached probe results per data source (botPrtsWave.js PROBE_CACHE_MAX is 512 for one battle per enemy). */
 const PROBE_CACHE_MAX = 256;
 /** Bot tuning: game seconds past the wave's time limit the loop may run (rehearsal.js caps at the limit + 5 s). */
 const PROBE_SLACK_SECONDS = 5;
+/** Bot tuning: lineups whose real-battle options one seat keeps for its prep (one per redeploying candidate). */
+const LAYOUT_KEEP = 8;
 
 /**
  * Bot tuning: the most probe battles one seat runs in one prep (the reading before UV22's comparison probed at most
@@ -83,82 +81,56 @@ function takeBattle(ps, round) {
 /** What prtsRedeployProbe returns when the seat's budget for this prep is spent. */
 export const PROBE_SKIPPED = Object.freeze({ skipped: true });
 
-const parseKey = (k) => k.split(',').map(Number);
+/** Per seat: { round, list: [{ key, value }] } the real-battle options of each lineup it measured this prep. */
+const layouts = new WeakMap();
 
-/** Chebyshev distance from tile `k` to the nearest tile of `lane` (Infinity without one). */
-function laneDistance(k, laneKeys) {
-  const [r, c] = parseKey(k);
-  let best = Infinity;
-  for (const t of laneKeys) {
-    const [tr, tc] = parseKey(t);
-    best = Math.min(best, Math.max(Math.abs(tr - r), Math.abs(tc - c)));
+/**
+ * The real battle of lineup `ids` this round (prtsLineupBattleOpts), planned once per seat, prep and lineup: { opts,
+ * sig } or null.
+ */
+function lineupBattle(m, ps, ids) {
+  const key = ids.slice().sort().join(',');
+  let e = layouts.get(ps);
+  if (!e || e.round !== m.round) {
+    e = { round: m.round, list: [] };
+    layouts.set(ps, e);
   }
-  return best;
+  const hit = e.list.find((x) => x.key === key);
+  if (hit) return hit.value;
+  const value = prtsLineupBattleOpts(m, ps, ids);
+  e.list.push({ key, value });
+  while (e.list.length > LAYOUT_KEEP) e.list.shift();
+  return value;
 }
 
 /**
- * The probe's units on her deploy map (header): the jumpers first (`jumpers`: the operators an alliance relocates by a
- * jump, addon/battle.js:414-468, which jumps only a member with no enemy in range) on the legal tiles farthest from
- * the lanes, as a player stands them to jump; then melee on lane tiles from the objective end; then the rest on the
- * legal tiles nearest a lane, reading order on ties. A unit with no free legal tile is left out.
+ * The probe's cache key on its built battle `built` (lineupBattle), or null without a battle. The battle is the same
+ * for every alliance the lineup carries, so one battle serves every candidate with that lineup.
  */
-function probeUnits(m, ps, ids, jumpers = new Set()) {
-  const gd = m.gd;
-  const map = typeof ps?.deployMap === 'function' ? ps.deployMap() : null;
-  if (!map) return [];
-  const lanes = prtsWaveRoutes(m).filter((l) => !l.fly);
-  const laneKeys = [...new Set(lanes.flatMap((l) => l.tiles))];
-  const nearGoal = lanes.flatMap((l) => l.tiles.slice().reverse());
-  const gateCol = lanes.length ? parseKey(lanes[0].gate)[1] : 0;
-  const taken = new Set();
-  const out = [];
-  const recs = ids.map((id, i) => ({ id, i, rec: gd.chess(id) })).filter((x) => x.rec);
-  // jumpers first, then melee units take the lane tiles, so a ranged unit never takes a blocker's tile
-  const rank = (x) => (jumpers.has(x.id) ? 0 : placeClass(ps, x.rec) === 'melee' ? 1 : 2);
-  recs.sort((a, b) => (rank(a) - rank(b)) || (a.i - b.i));
-  for (const { id, rec } of recs) {
-    const pos = placeClass(ps, rec);
-    let tile = null;
-    if (jumpers.has(id)) {
-      const free = legalTiles(map, pos).map(([r, c]) => tileKey(r, c)).filter((k) => !taken.has(k));
-      free.sort((a, b) => laneDistance(b, laneKeys) - laneDistance(a, laneKeys));
-      tile = free[0] || null;
-    } else if (pos === 'melee') {
-      tile = nearGoal.find((k) => !taken.has(k) && canPlace(map, pos, ...parseKey(k))) || null;
-    }
-    if (!tile) {
-      const free = legalTiles(map, pos).map(([r, c]) => tileKey(r, c)).filter((k) => !taken.has(k));
-      free.sort((a, b) => laneDistance(a, laneKeys) - laneDistance(b, laneKeys));
-      tile = free[0] || null;
-    }
-    if (!tile) continue;
-    taken.add(tile);
-    const [row, col] = parseKey(tile);
-    out.push({ uid: out.length + 1, kind: 'chess', chessId: id, row, col, dir: gateCol < col ? 'LEFT' : 'RIGHT', items: [] });
-  }
-  return out;
+function probeKey(m, built) {
+  if (!built) return null;
+  const input = built.opts.players?.[0];
+  const layers = Object.entries(input?.bonds || {})
+    .map(([id, b]) => `${id}:${b?.tier ?? 0}:${Math.round(num(b?.layers))}`).sort();
+  return [m.round, m.stageId, m.wave?.templateId ?? '', built.opts.seed, layers.join('+'), built.sig].join('|');
 }
 
 /**
- * Redeploys per battle of each operator of `ids` (chess ids she would field) with alliance `bondId` active at `tier`
- * and the bonds of `bonds` ({ [bondId]: { count, active, tier, layers } }, the alliance and her core), measured in
- * one probe battle of the coming wave (header). `jumpers`: the ids an alliance that jumps relocates (stood off the
- * lanes). `without`: the same battle with `bondId` taken out of `bonds` (the same layout, the jumpers still stood off
- * the lanes). Returns { units: Map<chess id, { redeploys, firstAt, exits }>, seconds (the battle's length), leaks
- * (counted), lost (own operators knocked out), measured: true }; null when no probe can run (no wave, no sim battle,
- * nothing placed); PROBE_SKIPPED when the seat's budget for this prep is spent. `firstAt`: the game second of its first
- * redeploy, null without one; `exits`: its knock-outs, retreats and withdrawals.
+ * Redeploys per battle of each operator of `ids` (chess ids she would field) in this round's real battle (header) with
+ * that lineup on her board. Returns { units:
+ * Map<chess id, { redeploys, firstAt, exits, caught }>, seconds (the battle's length), leaks (counted), lost (own
+ * operators knocked out), measured: true }; null when no probe can run (no wave, no sim battle, nothing placed);
+ * PROBE_SKIPPED when the seat's budget for this prep is spent. `firstAt`: the game second of its first redeploy, null
+ * without one; `exits`: its knock-outs, retreats and withdrawals; `caught`: enemies it knocked out after its first
+ * redeploy.
  */
-export function prtsRedeployProbe(m, ps, { bondId, ids, bonds, jumpers = [], without = false }) {
+export function prtsRedeployProbe(m, ps, { ids }) {
   const gd = m?.gd;
   const wave = m?.wave;
   if (!gd || !wave || !Array.isArray(wave.spawns) || !wave.spawns.length || typeof m.newBattle !== 'function') return null;
-  const fielded = { ...(bonds || {}) };
-  if (without) delete fielded[bondId];
-  const layers = Object.entries(fielded).map(([id, b]) => `${id}:${b.tier}:${Math.round(num(b.layers))}`).sort();
-  const jump = new Set(jumpers);
-  const key = [m.round, m.stageId, wave.templateId ?? '', bondId, without ? 'without' : 'with', layers.join('+'),
-    ids.slice().sort().join(','), [...jump].sort().join(',')].join('|');
+  const built = lineupBattle(m, ps, ids);
+  const key = probeKey(m, built);
+  if (key == null) return null;
   let memo = cache.get(gd);
   if (!memo) {
     memo = new Map();
@@ -166,36 +138,28 @@ export function prtsRedeployProbe(m, ps, { bondId, ids, bonds, jumpers = [], wit
   }
   if (memo.has(key)) return memo.get(key);
   if (!takeBattle(ps, m.round)) return PROBE_SKIPPED;
-  const value = runProbe(m, ps, ids, fielded, wave, jump);
+  const value = runProbe(m, built.opts, wave);
   if (memo.size >= PROBE_CACHE_MAX) memo.delete(memo.keys().next().value);
   memo.set(key, value);
   return value;
 }
 
-function runProbe(m, ps, ids, bonds, wave, jumpers) {
-  const gd = m.gd;
-  const units = probeUnits(m, ps, ids, jumpers);
-  if (!units.length) return null;
-  const pid = 'probe';
-  const spawns = wave.spawns
-    .filter((s) => s && typeof s.enemyKey === 'string' && gd.enemy(s.enemyKey))
-    .map((s) => ({ ...s, mods: { ...(s.mods || {}) }, ownerPlayerId: pid }));
-  const limit = num(wave.timeLimit, 0);
-  if (!spawns.length || !(limit > 0)) return null;
+function runProbe(m, built, wave) {
+  const opts = structuredClone({ ...built, sharedBoss: null });
+  const input = opts.players?.[0];
+  if (!input || !Array.isArray(input.units) || !input.units.length) return null;
+  const limit = num(opts.timeLimit ?? wave.timeLimit, 0);
+  if (!(limit > 0)) return null;
+  const pid = input.playerId;
   let b;
   try {
-    b = m.newBattle({
-      seed: PROBE_SEED, kind: 'normal', modeId: m.modeId, round: m.round, stageId: m.stageId,
-      rect: { ...GEO.NORMAL_RECT }, timeLimit: limit,
-      players: [{ playerId: pid, seat: 0, side: 'L', colOffset: 0, bonds: structuredClone(bonds || {}), units }],
-      spawns, routes: wave.routes, flags: { layerGainsEnabled: true, ...(gd.dp || {}) }, fieldId: 'probe-redeploy',
-      enemyOverrides: wave.overrides || {}, waveId: wave.templateId ?? null, recordEvents: false,
-    }, { preview: true });
+    b = m.newBattle({ ...opts, fieldId: 'probe-redeploy', recordEvents: false }, { preview: true });
   } catch {
     return null;
   }
   // only the sim's battle can be measured (a test's stand-in has no redeploy)
   if (!b || typeof b.on !== 'function' || typeof b.step !== 'function' || typeof b.redeploy !== 'function') return null;
+  const units = input.units.filter((u) => u.kind === 'chess');
   const byUid = new Map(units.map((u) => [u.uid, { id: u.chessId, redeploys: 0, firstAt: null, exits: 0, caught: 0 }]));
   let res;
   try {

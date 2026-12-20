@@ -9,12 +9,18 @@ import { allianceRow } from '../../server/match/botPrtsAllianceTable.js';
 import {
   buildContext,
   findCycleCandidate,
+  isBlockerRec,
   NEED_JOB_WORTH,
   prtsBuyScore,
   prtsNeedGain,
 } from '../../server/match/botPrtsEconomy.js';
+import { fieldModel, LayoutPlan } from '../../server/match/bot.js';
+import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import { peekSameBondResult } from '../../server/match/botPrtsItems.js';
+import { prtsRedeployerPlan, prtsRefinedPlans } from '../../server/match/botPrtsPlacement.js';
 import { projectionReach, prtsStackProjection } from '../../server/match/botPrtsStackProjection.js';
+import { buildNormalWave } from '../../server/match/waves.js';
+import { frontOf } from '../../server/sim/dir.js';
 import { prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
 import {
   allianceDamageMul,
@@ -24,6 +30,7 @@ import {
   classifyTraitTable,
   compareSupplyLines,
   enablerDeals,
+  neighbourStackTraits,
   obtainRepeat,
   POINTS_PER_FUND,
   prtsNoteBattleGains,
@@ -143,6 +150,144 @@ test('PRTS traits: the reader classifies real traits by event and reward from th
       'prepEnd:stacks/obtained', 'prepEnd:stacks/spent']) {
       assert.ok(table[k] > 0, `${k} is read for some operator: ${JSON.stringify(table)}`);
     }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS traits: a neighbour trait feeds the operator in front or behind; projected and laid out (UV30)', () => {
+  const { h, gd, p0 } = seat(40001, { round: 10, level: 5, funds: 0 });
+  try {
+    // the reader, from the records: every SERVER_ADD_BOND_POSITION trait, its side from bbStr.dir and its amount
+    // bb.count (server/sim/content/garrisons/meta.js:203-216)
+    let read = 0;
+    for (const id of Object.keys(DATA.chess)) {
+      const rec = gd.chess(id);
+      const recs = (rec?.garrisonIds || []).map((g) => gd.garrison(g)).filter((g) => g?.effectKey === 'SERVER_ADD_BOND_POSITION');
+      assert.deepEqual(neighbourStackTraits(gd, rec).map((t) => [t.side, t.amount]),
+        recs.map((g) => [g.bbStr?.dir === 'behind' ? -1 : 1, Number(g.bb?.count)]), id);
+      read += recs.length;
+    }
+    assert.ok(read > 0, 'some operator holds one');
+    // no trait that makes stacks, normal and elite (so only the neighbour bonus differs below)
+    const plain = (id) => [id, gd.goldenIdOf(gd.baseIdOf(id))].every((x) => !x || !gd.chess(x)
+      || traitsOf(gd, gd.chess(x)).every((t) => !['stacks', 'battleStacks', 'grant'].includes(t.kind)));
+    const usable = (id) => gd.chess(id) && !gd.isGolden(id) && !gd.chess(id).diyFor && !gd.chess(id).isHidden && plain(id);
+    const map = p0.deployMap();
+    const tiles = (id) => legalTiles(map, placeClass(p0, gd.chess(id))).map(([r, c]) => tileKey(r, c));
+    // Archetto (front, prep start, +3; her elite +6) and an Agile member she can stand in front of it
+    const [holder] = neighbourStackTraits(gd, gd.chess(ARCHETTO));
+    assert.equal(holder.side, 1);
+    const member = gd.bond('skillfulShip').members.filter((id) => id !== ARCHETTO && usable(id)).sort()[0];
+    const other = Object.keys(DATA.chess).filter((id) => usable(id) && !(gd.chess(id).bonds || []).includes('skillfulShip')
+      && (gd.chess(id).bonds || []).length > 0).sort()[0];
+    assert.ok(member && other, 'a plain Agile member and a plain operator of another alliance');
+    // the projection counts it a prep (the boss round's prep included) when the lineup gives it an Agile neighbour
+    const ctx = { gd };
+    const fed = prtsStackProjection(h.m, p0, ctx, 'skillfulShip', { lineup: [{ id: ARCHETTO }, { id: member }] });
+    const none = prtsStackProjection(h.m, p0, ctx, 'skillfulShip', { lineup: [{ id: ARCHETTO }, { id: other }] });
+    assert.ok(fed.boss - none.boss >= holder.amount * fed.battles.length - 1e-9,
+      `${fed.boss} vs ${none.boss}: +${holder.amount} for each of ${fed.battles.length} preps at least`);
+    assert.ok(fed.sources.some((s) => s.id === ARCHETTO && s.from === 'neighbour'), 'credited to the holder');
+    assert.ok(!none.sources.some((s) => s.from === 'neighbour'), 'no Agile neighbour, no bonus');
+
+    // the layout: a plan with the member off the holder's fed tile gets a refined copy with it there
+    h.m.wave = buildNormalWave(gd, h.m.rngWaves, h.m.factions, 10);
+    give(h.m, p0, ARCHETTO, 'board', legalTileFor(h.m, p0, ARCHETTO));
+    give(h.m, p0, member, 'board', legalTileFor(h.m, p0, member));
+    p0.recompute();
+    const pieces = [...p0.board.values()].filter((p) => p.kind === 'chess');
+    const a = pieces.find((p) => p.id === ARCHETTO);
+    const b = pieces.find((p) => p.id === member);
+    const memberTiles = new Set(tiles(member));
+    // a holder tile and facing whose fed tile the member may stand on, the member placed elsewhere
+    let spot = null;
+    for (const k of tiles(ARCHETTO)) {
+      for (const dir of ['RIGHT', 'LEFT', 'UP', 'DOWN']) {
+        const [r, c] = k.split(',').map(Number);
+        const f = tileKey(...frontOf(r, c, dir, holder.side));
+        const away = [...memberTiles].find((x) => x !== f && x !== k);
+        if (!spot && memberTiles.has(f) && away) spot = { k, dir, f, away };
+      }
+    }
+    assert.ok(spot, 'a legal fed tile for the member');
+    const plan = new LayoutPlan([[a.uid, spot.k], [b.uid, spot.away]]);
+    plan.dirs.set(a.uid, spot.dir);
+    plan.dirs.set(b.uid, 'RIGHT');
+    const refined = prtsRefinedPlans(h.m, p0, pieces, plan);
+    assert.ok(refined.some((pl) => pl.get(b.uid) === tileKey(...frontOf(...pl.get(a.uid).split(',').map(Number),
+      pl.dirOf(a.uid), holder.side))), 'a refined copy stands the member on the fed tile');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS layout: the jumpers-off-the-lanes copy exists exactly with an alliance that jumps; lanes keep a stayer (UV30)', () => {
+  const { h, gd, p0 } = seat(40001, { round: 10, level: 5, funds: 0 });
+  try {
+    h.m.wave = buildNormalWave(gd, h.m.rngWaves, h.m.factions, 10);
+    const map = p0.deployMap();
+    const lanes = fieldModel(h.m, p0, false).routes.filter((rt) => !rt.fly).map((rt) => new Set(rt.tiles));
+    const onLane = (k) => lanes.some((l) => l.has(k));
+    const tilesOf = (id) => legalTiles(map, placeClass(p0, gd.chess(id))).map(([r, c]) => tileKey(r, c));
+    const normal = (id) => gd.chess(id) && !gd.isGolden(id) && !gd.chess(id).diyFor && !gd.chess(id).isHidden;
+    const melee = (id) => placeClass(p0, gd.chess(id)) === 'melee' && isBlockerRec(gd.chess(id));
+    // the alliances by their table rows: one whose redeploy is a jump, one whose redeploy follows a knock-out
+    const byCause = (cause) => Object.keys(DATA.bonds).find((b) => allianceRow(b)?.redeploys?.cause === cause
+      && gd.bond(b)?.thresholds?.[0] === 2);
+    const jumpBond = byCause('jump');
+    const exitBond = byCause('exit');
+    assert.ok(jumpBond && exitBond, 'a jumping and a knock-out alliance with a threshold of 2 in the table');
+    const membersOf = (b) => gd.bond(b).members.filter((id) => normal(id) && melee(id)).sort();
+    const others = Object.keys(DATA.chess).filter((id) => normal(id) && melee(id)
+      && !(gd.chess(id).bonds || []).some((b) => allianceRow(b)?.redeploys)).sort();
+    // a plan: `lane` ids on lane tiles from the objective back, `back` ids on legal tiles off the lanes
+    const build = (laneIds, backIds) => {
+      const pieces = [];
+      const plan = new LayoutPlan();
+      const used = new Set();
+      let uid = 9000;
+      const place = (id, wantLane) => {
+        const k = tilesOf(id).filter((t) => !used.has(t) && onLane(t) === wantLane)
+          .sort((a, b) => (wantLane ? b.localeCompare(a) : a.localeCompare(b)))[0];
+        assert.ok(k, `${id}: a legal ${wantLane ? 'lane' : 'off-lane'} tile`);
+        used.add(k);
+        const p = { uid: uid++, kind: 'chess', id, items: [] };
+        pieces.push(p);
+        plan.set(p.uid, k);
+        plan.dirs.set(p.uid, 'LEFT');
+      };
+      for (const id of laneIds) place(id, true);
+      for (const id of backIds) place(id, false);
+      return { pieces, plan };
+    };
+    const jumpers = membersOf(jumpBond).slice(0, 2);
+    const stayers = others.slice(0, 2);
+    assert.equal(jumpers.length, 2);
+    assert.equal(stayers.length, 2);
+    // two jumping members on the lanes, the stayers behind: a copy, every operator on a legal tile of its own, the
+    // jumpers off the lanes, and no lane whose blockers are all jumpers
+    const { pieces, plan } = build(jumpers, stayers);
+    const copy = prtsRedeployerPlan(h.m, p0, pieces, plan);
+    assert.ok(copy, 'a copy with jumpers on the lanes');
+    const keys = [...copy.values()];
+    assert.equal(new Set(keys).size, keys.length, 'one operator a tile');
+    const byUid = new Map(pieces.map((p) => [p.uid, p]));
+    for (const [uid, k] of copy) assert.ok(tilesOf(byUid.get(uid).id).includes(k), `${byUid.get(uid).id} legal at ${k}`);
+    const isJumper = (uid) => jumpers.includes(byUid.get(uid).id);
+    for (const [uid, k] of copy) if (isJumper(uid)) assert.ok(!onLane(k), `jumper ${byUid.get(uid).id} off the lanes (${k})`);
+    for (const lane of lanes) {
+      const blockers = [...copy].filter(([, k]) => lane.has(k)).map(([u]) => u);
+      if (blockers.length) assert.ok(blockers.some((u) => !isJumper(u)), 'a lane keeps a blocker who stays');
+    }
+    // one member only: the alliance is not active, nobody jumps, no copy
+    const one = build([jumpers[0]], [stayers[0]]);
+    assert.equal(prtsRedeployerPlan(h.m, p0, one.pieces, one.plan), null, 'no active jumping alliance, no copy');
+    // a knock-out redeployer stays in the fight: two members of that alliance on the lanes give no copy
+    const exits = membersOf(exitBond).filter((id) => !(gd.chess(id).bonds || []).includes(jumpBond)).slice(0, 2);
+    assert.equal(exits.length, 2);
+    const ko = build(exits, stayers);
+    assert.equal(prtsRedeployerPlan(h.m, p0, ko.pieces, ko.plan), null, 'a knock-out redeployer is left where it stands');
   } finally {
     h.m.dispose();
   }

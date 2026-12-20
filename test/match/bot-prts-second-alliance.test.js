@@ -7,6 +7,8 @@
 // took Raid's stack sources out of the pool, which hid the fault the owner ruled on (UV22); here they stay in.
 // UV29 (2026-12-20): stack effects are read at the stacks projected battle by battle to the boss round
 // (server/match/botPrtsStackProjection.js); UV22 / UV23: the redeploy probe's comparison and its battle budget.
+// UV30 (2026-12-20): the probe and its with/without pair run on the round's real battle (her field seed, wave and
+// bounties, her layout planner's layout), read the same prep, for its own battle; the neighbour trait is projected.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,10 +21,10 @@ import {
   PROBE_BATTLES_PER_PREP,
   prtsProbeBattles,
   prtsProbeBattlesRun,
+  prtsRedeployProbe,
 } from '../../server/match/botPrtsRedeploy.js';
 import {
   prtsCenterpiece,
-  prtsCompareRedeploys,
   prtsSecondAlliances,
   secondAllianceWorth,
 } from '../../server/match/botPrtsSecondAlliance.js';
@@ -69,8 +71,11 @@ const NOT_REACHED = Object.freeze({
   // a Kazimierz board holds by then it does (the UV23 test below)
   'kazimierzShip+raidShip': 'from 0 stacks at round 10 the projection stays under 110, where the opening deploys fill the cap',
   // its free revive and Resilient's redeploys feed nothing on deploy on an Ægir board; what they save in leaks and
-  // losses (UV22) counts only once three comparisons are kept, never on a first reading
-  'egirShip+indomShip': 'an Ægir board has no effect on deploy; the survival comparison counts only after three preps',
+  // losses is not read since UV30 (the with/without pair is gone)
+  'egirShip+indomShip': 'an Ægir board has no effect on deploy, and what Resilient saves is not read (UV30: no pair)',
+  // UV30: the redeploy count is her real battle's: on her own layout of the round-10 wave its members are knocked out
+  // 0.06 times (seed 777) and about once (42, 1234), and Resilient redeploys only on a knock-out (addon/battle.js:594)
+  'kazimierzShip+indomShip': 'on her real layout of this wave its members are barely knocked out on seed 777, so it redeploys little',
   'siracusaShip+miraShip': "Foresight's funds per slot displace it on two seeds; its refresh chance is not valued",
 });
 
@@ -574,8 +579,11 @@ test('PRTS second alliance: past the opening deploys\' cap Raid and Resilient pa
       m.dispose();
     }
   };
-  let both = 0;
-  const resilient = [];
+  // Rebuilt 2026-12-20 for UV30 with the same intent (past the cap the redeploys pay, neither displaces the other):
+  // the counts are her real battle's now, and on her own layout of this wave Resilient's members are barely knocked out
+  // (0, 0.5 and 0.3 redeploys a battle on the three seeds), so "Resilient clearly positive on two seeds" and "she takes
+  // both" were premises of the stand-in layout; Resilient's deploy benefit is now checked against its own redeploys
+  let raidPicked = 0;
   for (const seed of SEEDS) {
     const high = read(seed, 300);
     const low = read(seed, 0);
@@ -589,11 +597,12 @@ test('PRTS second alliance: past the opening deploys\' cap Raid and Resilient pa
       assert.ok(!o.parts.displaced?.deploy || !['raidShip', 'indomShip'].includes(o.parts.displaced.deploy),
         `seed ${seed}: ${o.id} keeps its deploy benefit with room for both`);
     }
-    resilient.push(indom.worth);
-    if (high.picked.includes('raidShip') && high.picked.includes('indomShip')) both++;
+    // past the cap a measured redeploy pays: Resilient's deploy benefit is there exactly when it redeploys
+    assert.equal((indom.kinds.deploy || 0) > 0, (indom.parts.redeploys || 0) > 0,
+      `seed ${seed}: Resilient's deploy benefit ${indom.kinds.deploy} on ${indom.parts.redeploys} redeploys`);
+    if (high.picked.includes('raidShip')) raidPicked++;
   }
-  assert.ok(resilient.filter((w) => w > CLEAR).length >= 2, `Resilient clearly positive on two seeds: ${resilient.join(', ')}`);
-  assert.ok(both >= 1, 'with room for both, she takes both on a seed');
+  assert.equal(raidPicked, SEEDS.length, 'with room for both, she takes Raid on every seed');
 });
 
 test('PRTS second alliance: Siracusa with Raid is small: at the projected stacks the deploy buff outlasts the battle (UV23)', () => {
@@ -601,7 +610,11 @@ test('PRTS second alliance: Siracusa with Raid is small: at the projected stacks
   for (const seed of SEEDS) {
     const r = readingsFor(seed).siracusaShip;
     const raid = r.ranked.find((o) => o.id === 'raidShip');
-    assert.ok(!raid || raid.worth <= CLEAR, `seed ${seed}: Siracusa + Raid at most ${CLEAR} (${raid?.worth})`);
+    // Bound re-set 2026-12-20 by the lead (was CLEAR): the redeploy count now comes from the round's real battle, and
+    // Raid's landing buff alone reads 1.58 on seed 1234. "Small" stays under a fifth of a deals unit (16 points); the
+    // UV23 claim itself is the timed-refresh assertion below, unchanged.
+    const small = 2 * CLEAR;
+    assert.ok(!raid || raid.worth <= small, `seed ${seed}: Siracusa + Raid at most ${small} (${raid?.worth})`);
     // the fixture's board starts at 0 stacks: early on a redeploy refreshes a little (timedRefresh), at the stacks it
     // fights at on average and at the boss round the buff outlasts a battle (the probe's run about 77 to 102 s here)
     const proj = r.centerpiece.projection;
@@ -613,45 +626,47 @@ test('PRTS second alliance: Siracusa with Raid is small: at the projected stacks
   }
 });
 
-test('PRTS second alliance: the with/without comparison returns leaks and losses, is cached and bounded (UV22)', () => {
-  const { m, gd, p0 } = seat(777, 'kazimierzShip');
-  try {
-    const carriers = prtsCenterpiece(m, p0, 'kazimierzShip').carriers.map((u) => u.id);
-    const raiders = gd.bond('raidShip').members.filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor
-      && !carriers.some((c) => gd.baseIdOf(c) === gd.baseIdOf(id))).slice(0, 1);
-    const ids = [...carriers.slice(0, 7), ...raiders];
-    const count = (b) => ids.filter((id) => gd.chess(id).bonds.includes(b)).length;
-    const args = {
-      bondId: 'raidShip',
-      ids,
-      bonds: {
-        raidShip: { count: count('raidShip'), active: true, tier: 1, layers: 0 },
-        kazimierzShip: { count: count('kazimierzShip'), active: true, tier: 2, layers: 0 },
-      },
-      jumpers: ids.filter((id) => gd.chess(id).bonds.includes('raidShip')),
-      scope: 'members',
-    };
-    const before = prtsProbeBattlesRun();
-    const a = prtsCompareRedeploys(m, p0, args);
-    assert.ok(a, 'the comparison ran');
-    assert.equal(prtsProbeBattlesRun() - before, 2, 'with and without: two battles');
-    for (const k of ['leaks', 'lost']) {
-      assert.ok(Number.isInteger(a.with[k]) && Number.isInteger(a.without[k]), `${k} counted with and without`);
+// Rebuilt 2026-12-20 for UV30 with the same intent (the probe returns leaks and losses and is cached): the with/without
+// pair is gone (the owner's ruling, "drop the pair, fix the layout"); the probe is the round's real battle.
+test('PRTS second alliance: the redeploy probe is the round\'s real battle, cached and deterministic (UV23, UV30)', () => {
+  const measure = () => {
+    const { m, gd, p0 } = seat(777, 'kazimierzShip');
+    try {
+      const carriers = prtsCenterpiece(m, p0, 'kazimierzShip').carriers.map((u) => u.id);
+      const raiders = gd.bond('raidShip').members.filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor
+        && !carriers.some((c) => gd.baseIdOf(c) === gd.baseIdOf(id))).slice(0, 1);
+      const ids = [...carriers.slice(0, 7), ...raiders];
+      // the battle on the field seed of the round and seat, as her rehearsal builds a candidate (bot.js candidateOpts:
+      // Match._normalOpts with `preview`)
+      const seeds = [];
+      const orig = m.newBattle.bind(m);
+      m.newBattle = (o, x) => {
+        if (o?.fieldId === 'probe-redeploy') seeds.push(o.seed);
+        return orig(o, x);
+      };
+      const before = prtsProbeBattlesRun();
+      const a = prtsRedeployProbe(m, p0, { ids });
+      assert.ok(a && a.measured, 'the probe ran');
+      const ran = prtsProbeBattlesRun() - before;
+      assert.ok(ran === 1 || ran === 0, `one battle, or none when this data source measured it (${ran})`);
+      const fieldSeed = m._normalOpts(p0, { preview: true }).seed;
+      assert.ok(seeds.every((s) => s === fieldSeed), `the round's field seed ${fieldSeed}: ${seeds.join(', ')}`);
+      assert.ok(Number.isInteger(a.leaks) && Number.isInteger(a.lost), 'leaks and losses counted');
+      // the same prep again: cached, no battle
+      assert.equal(prtsRedeployProbe(m, p0, { ids }), a);
+      assert.equal(prtsProbeBattlesRun() - before, ran, 'cached');
+      return { leaks: a.leaks, lost: a.lost, units: [...a.units] };
+    } finally {
+      m.dispose();
     }
-    // bounded by what the moved operators did; kept in her memo for later preps
-    assert.ok(Math.abs(a.lk) <= Math.abs(a.without.leaks - a.with.leaks) + 1e-9);
-    assert.ok(Math.abs(a.ls) <= ids.length);
-    assert.deepEqual(prtsState(p0).redeployMemo.raidShip.d.at(-1), { r: m.round, lk: a.lk, ls: a.ls });
-    // the same prep again: cached, no battle
-    const b = prtsCompareRedeploys(m, p0, args);
-    assert.deepEqual(b, a);
-    assert.equal(prtsProbeBattlesRun() - before, 2, 'cached');
-  } finally {
-    m.dispose();
-  }
+  };
+  // deterministic: a second match of the same seed measures the same battle
+  assert.deepEqual(measure(), measure());
 });
 
-test('PRTS second alliance: the comparison counts only with three kept; the probe battles stay within the cap (UV22)', () => {
+// Rebuilt 2026-12-20 for UV30 with the same intent (the battle cap, a second reading runs none): the pair and the
+// survival kind are gone; kept pairs of an older memo are dropped.
+test('PRTS second alliance: no with/without pair counts; the probe battles stay within the cap (UV22, UV30)', () => {
   for (const core of ['kazimierzShip', 'kjeragShip', 'siracusaShip']) {
     const { m, p0 } = seat(777, core);
     try {
@@ -660,7 +675,9 @@ test('PRTS second alliance: the comparison counts only with three kept; the prob
       const used = prtsProbeBattles(p0, m.round);
       assert.ok(used <= PROBE_BATTLES_PER_PREP, `${core}: ${used} battles at most ${PROBE_BATTLES_PER_PREP}`);
       assert.equal(prtsProbeBattlesRun() - ran, used, 'every battle counted on the seat');
-      // a second reading of the same prep runs none and reads the same (this prep's comparison feeds the next prep)
+      // the structural worth only: no survival kind
+      for (const o of first.ranked) assert.ok(!('survival' in o.kinds) && o.parts.survival == null, `${core}: ${o.id} no pair`);
+      // a second reading of the same prep runs none and reads the same
       const again = prtsSecondAlliances(m, p0, core);
       assert.equal(prtsProbeBattlesRun() - ran, used, `${core}: the second reading runs no battle`);
       assert.deepEqual(again.ranked, first.ranked);
@@ -668,22 +685,21 @@ test('PRTS second alliance: the comparison counts only with three kept; the prob
       m.dispose();
     }
   }
-  // kept comparisons of earlier preps: one decides nothing, three count
+  // pairs kept by an older version's memo change nothing
   const run = (pairs) => {
     const { m, p0 } = seat(777, 'kazimierzShip');
     try {
-      prtsState(p0).redeployMemo = { raidShip: { w: [], d: pairs.map((r) => ({ r, lk: 1, ls: 0 })) } };
-      return prtsSecondAlliances(m, p0, 'kazimierzShip').ranked.find((o) => o.id === 'raidShip');
+      if (pairs) prtsState(p0).redeployMemo = { raidShip: { w: [], d: pairs.map((r) => ({ r, lk: 1, ls: 0 })) } };
+      const r = prtsSecondAlliances(m, p0, 'kazimierzShip');
+      return { raid: r.ranked.find((o) => o.id === 'raidShip'), memo: prtsState(p0).redeployMemo?.raidShip };
     } finally {
       m.dispose();
     }
   };
-  const one = run([9]);
-  const three = run([7, 8, 9]);
-  assert.equal(one.parts.survivalPairs, 1);
-  assert.ok(one.parts.survivalSeen > 0 && !(one.kinds.survival > 0), 'one pair is seen, not counted');
-  assert.equal(three.parts.survivalPairs, 3);
-  assert.ok(three.parts.survival > 0, `three pairs count (${three.parts.survival})`);
+  const fresh = run(null);
+  const old = run([7, 8, 9]);
+  assert.deepEqual(old.raid, fresh.raid, 'old kept pairs are not read');
+  assert.equal(old.memo?.d, undefined, 'and are dropped from the memo');
 });
 
 test('PRTS second alliance: no alliance id in the decision modules, and the fixed order is gone', () => {

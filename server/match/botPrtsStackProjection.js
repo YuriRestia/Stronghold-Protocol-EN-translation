@@ -25,23 +25,31 @@
 //     copy each, weighted by the chance she has seen it by then at those odds; board-only makers that are not in the
 //     lineup take a slot the option does not have, so they are left out;
 //   - an alliance-wide stack effect of an alliance active on her board (the alliance table's kind 'stacks', reach
-//     'activeAlliances': bb[base] a prep, bb[upper] from its second tier).
+//     'activeAlliances': bb[base] a prep, bb[upper] from its second tier);
+//   - UV30, the neighbour bonus of a neighbour stack trait (botPrtsTraits.js neighbourStackTraits, SERVER_ADD_BOND_POSITION:
+//     the holder and the operator one tile in front of it or behind it each add the amount to their own active
+//     alliances, garrisons/meta.js:203-216): for a fielded holder, the amount to this alliance a prep when another
+//     fielded unit is a member of it and can stand next to the holder on her deploy map (a legal tile of its class
+//     orthogonally next to a legal tile of the holder's: the holder may face any way, so its fed tile is any of the
+//     four). Her layout puts a member there (botPrtsPlacement.js refineNeighbour); the holder's own share is the trait
+//     reader's already.
 // Counter traits (funds spent, refreshes, operators gained) fire with her expected round counters: her income of that
 // round as funds spent (gamedata income) and her own refresh and buy rates this match.
 //
-// Not projected (no source in her data): strategy and card grants of stacks, items that add stacks, the bonus a
-// neighbour trait gives the operator in front of it (SERVER_ADD_BOND_POSITION: her layout does not stand a member there),
-// battle traits with no measured gain and no default event count (botPrtsTraits.js defaultBattleEvents).
+// Not projected (no source in her data): strategy and card grants of stacks, items that add stacks, battle traits with
+// no measured gain and no default event count (botPrtsTraits.js defaultBattleEvents).
 //
 // A first-order reading: she reads during the prep, after this prep's prep start traits have fired, and the first step
 // counts them again (one prep's prep start gain at most).
 //
 // Arithmetic only: no battle, no RNG. Pure ESM (browser Worker safe).
 
+import { legalTiles, placeClass, tileKey } from './board.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { topBondThreshold } from './botPrtsMacro.js';
 import {
   allianceEventEffects,
+  neighbourStackTraits,
   obtainRepeat,
   obtainStackGains,
   prtsLevelRounds,
@@ -54,6 +62,26 @@ import {
 const LAYER_CAP = 999;
 
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+
+/** The four orthogonal steps: a holder's fed tile for each facing (sim/dir.js frontOf, one tile). */
+const STEPS = Object.freeze([[0, 1], [0, -1], [1, 0], [-1, 0]]);
+
+/**
+ * True when a unit of record `b` can stand orthogonally next to one of record `a` on her deploy map (a legal tile of
+ * each class, board.js placeClass / legalTiles). Without a deploy map: true (nothing to check against).
+ */
+function canNeighbour(ps, a, b, memo) {
+  const map = typeof ps?.deployMap === 'function' ? ps.deployMap() : null;
+  if (!map) return true;
+  const ca = placeClass(ps, a);
+  const cb = placeClass(ps, b);
+  const key = `nb|${ca}|${cb}`;
+  if (memo.has(key)) return memo.get(key);
+  const tb = new Set(legalTiles(map, cb).map(([r, c]) => tileKey(r, c)));
+  const ok = legalTiles(map, ca).some(([r, c]) => STEPS.some(([dr, dc]) => tb.has(tileKey(r + dr, c + dc))));
+  memo.set(key, ok);
+  return ok;
+}
 
 /**
  * A context in which `bondId` reads as lit for every operator (the trait reader's activeOrLit: no base owned, the
@@ -221,6 +249,18 @@ export function prtsStackProjection(m, ps, ctx, bondId, { lineup = [], perBattle
     else units.set(base, { id: u.id, base, owned: false, fielded: true });
   }
 
+  // UV30: the neighbour bonus a fielded holder's trait gives this alliance a prep (header): its amount once per trait
+  // when another fielded unit is a member and can stand next to it
+  const fieldedRecs = [...units.values()].filter((u) => u.fielded).map((u) => ({ base: u.base, rec: gd.chess(u.id) }))
+    .filter((x) => x.rec);
+  const neighbourOf = (rec, base) => {
+    const traits = neighbourStackTraits(gd, rec);
+    if (!traits.length) return 0;
+    const fed = fieldedRecs.some((x) => x.base !== base && (x.rec.bonds || []).includes(bondId)
+      && canNeighbour(ps, rec, x.rec, supplied));
+    return fed ? traits.reduce((s, t) => s + t.amount, 0) : 0;
+  };
+
   for (const u of units.values()) {
     const rec = gd.chess(u.id);
     if (!rec) continue;
@@ -231,6 +271,8 @@ export function prtsStackProjection(m, ps, ctx, bondId, { lineup = [], perBattle
     const q = want > 0 ? odds(u.base, num(gd.tierOf?.(u.base), 1), 0) : 0;
     const eliteRec = !elite && want > 0 && gd.goldenIdOf ? gd.chess(gd.goldenIdOf(u.base)) : null;
     const once = obtainOnce(rec);
+    const nb = u.fielded ? neighbourOf(rec, u.base) : 0;
+    const nbEl = u.fielded && eliteRec ? neighbourOf(eliteRec, u.base) : nb;
     for (let t = 0; t < steps; t++) {
       // the chance the merge is done by prep t: every copy it still needs seen in preps 0..t
       const pe = eliteRec ? atLeast(t + 1, q, want) : 0;
@@ -238,6 +280,11 @@ export function prtsStackProjection(m, ps, ctx, bondId, { lineup = [], perBattle
       const pEl = eliteRec ? supplyOf(eliteRec, u.fielded, 'prep', t) : p;
       prep[t] += p + pe * Math.max(0, pEl - p);
       credit(u.id, u.owned ? 'owned' : 'lineup', p + pe * Math.max(0, pEl - p));
+      if (nb > 0 || nbEl > 0) {
+        const n = nb + pe * Math.max(0, nbEl - nb);
+        prep[t] += n;
+        credit(u.id, 'neighbour', n);
+      }
       if (u.fielded && t < preps) {
         const b = supplyOf(rec, true, 'battle', t);
         const bEl = eliteRec ? supplyOf(eliteRec, true, 'battle', t) : b;
